@@ -1,0 +1,18 @@
+dump rc=0
+replay rc=0
+re-dump equal
+CREATE DATABASE d_f
+CREATE TABLE d_f.base
+CREATE TABLE d_f.zzz_src
+CREATE VIEW d_f.zzz_view
+CREATE MATERIALIZED VIEW d_f.aaa_eval
+CREATE MATERIALIZED VIEW d_f.aaa_index
+CREATE MATERIALIZED VIEW d_f.aaa_projection
+CREATE TABLE d_f.aaa_proxy
+CREATE MATERIALIZED VIEW d_f.aaa_remote
+CREATE VIEW d_f.after_remote
+CREATE MATERIALIZED VIEW d_f.aaa_unknown
+CREATE VIEW d_f.after_unknown
+CREATE MATERIALIZED VIEW d_f.aaa_remote_unknown
+Warning: d_f.aaa_remote_unknown has an argument to remote whose dependencies the client could not determine. Check the replay order.
+Warning: d_f.aaa_unknown has an argument to eval whose dependencies the client could not determine. Check the replay order.

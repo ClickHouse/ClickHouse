@@ -8184,7 +8184,7 @@ bool ClientBase::tryRunDumpSchema()
         getClientConfiguration().getString("dump-schema"),
         getClientConfiguration().getString("dump-schema-exclude", ""),
         getClientConfiguration().getString("dump-schema-dir", ""),
-        output_stream,
+        *std_out,
         error_stream);
     return true;
 }

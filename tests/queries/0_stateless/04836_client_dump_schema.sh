@@ -118,7 +118,7 @@ echo '--- a table named like a TimeSeries helper that its table does not have is
 uuid=$(run "
 SET enable_time_series_table = 1;
 CREATE DATABASE ${D}_t;
-CREATE TABLE ${D}_t.ts ENGINE = TimeSeries SETTINGS store_time_ranges = 0;
+CREATE TABLE ${D}_t.ts ENGINE = TimeSeries SETTINGS version = 12, store_time_ranges = 0;
 SELECT uuid FROM system.tables WHERE database = '${D}_t' AND name = 'ts';
 ")
 run "CREATE TABLE ${D}_t.\`.inner_id.timeranges.${uuid}\` (x UInt8) ENGINE = Memory"

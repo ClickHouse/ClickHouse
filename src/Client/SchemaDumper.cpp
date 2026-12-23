@@ -7,16 +7,22 @@
 #include <Core/Protocol.h>
 #include <Core/ProtocolDefines.h>
 #include <Core/Settings.h>
+#include <Core/UUID.h>
 #include <DataTypes/DataTypeAggregateFunction.h>
 #include <DataTypes/DataTypeFactory.h>
+#include <Databases/DatabaseFactory.h>
 #include <Databases/TablesDependencyGraph.h>
 #include <Databases/removeWhereConditionPlaceholder.h>
 #include <IO/ConnectionTimeouts.h>
+#include <IO/Operators.h>
+#include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
 #include <Interpreters/ClientInfo.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
+#include <Interpreters/InterpreterCreateQuery.h>
 #include <Interpreters/StorageID.h>
+#include <Interpreters/getNamedCollectionsOfQuery.h>
 #include <Interpreters/misc.h>
 #include <Parsers/ASTColumnDeclaration.h>
 #include <Parsers/ASTCreateQuery.h>
@@ -40,12 +46,17 @@
 #include <Parsers/ParserSelectWithUnionQuery.h>
 #include <Parsers/Prometheus/TimeSeriesVersion.h>
 #include <Parsers/parseQuery.h>
+#include <Storages/Distributed/parseRemoteFunctionArguments.h>
+#include <Storages/StorageFactory.h>
 #include <Storages/TimeSeries/createTimeSeriesInnerTable.h>
 #include <TableFunctions/TableFunctionFactory.h>
 #include <base/EnumReflection.h>
 #include <Common/Exception.h>
+#include <Common/MapWithMemoryTracking.h>
 #include <Common/OptimizedRegularExpression.h>
+#include <Common/SetWithMemoryTracking.h>
 #include <Common/StringUtils.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/escapeForFileName.h>
 #include <Common/quoteString.h>
@@ -59,7 +70,6 @@
 #include <map>
 #include <memory>
 #include <optional>
-#include <ostream>
 #include <set>
 #include <string_view>
 #include <utility>
@@ -312,6 +322,7 @@ struct SchemaObject
     /// The settings that replaying its CREATE needs.
     SettingValues settings;
     bool emit = true;
+    bool preserve_uuid = false;
 
     [[nodiscard]] QualifiedName key() const { return {database, name}; }
     [[nodiscard]] const ASTCreateQuery & create() const { return ast->as<const ASTCreateQuery &>(); }
@@ -390,6 +401,33 @@ std::optional<String> plainName(const IAST & node)
     return std::nullopt;
 }
 
+/// Read only strings we can reconstruct from the syntax. Evaluating an arbitrary constant expression
+/// here could run a scalar subquery from the stored definition.
+std::optional<String> constantString(const IAST & node)
+{
+    if (node.as<ASTLiteral>())
+        return plainName(node);
+    const auto * function = node.as<ASTFunction>();
+    if (!function || !equalsCaseInsensitive(function->name, "concat") || !function->arguments)
+        return std::nullopt;
+
+    String text;
+    for (const auto & argument : function->arguments->children)
+    {
+        const auto part = constantString(*argument);
+        if (!part)
+            return std::nullopt;
+        text += *part;
+    }
+    return text;
+}
+
+/// Some table functions also accept unquoted identifiers instead of strings.
+std::optional<String> tableArgument(const IAST & node)
+{
+    return node.as<ASTFunction>() ? constantString(node) : plainName(node);
+}
+
 /// Splits `db.t` at its first dot, like `registerStorageAlias` does; a name without a dot is in `database`.
 QualifiedName splitName(const String & name, const String & database)
 {
@@ -443,7 +481,7 @@ NameMatcher exactMatcher(const String & name)
 }
 
 /// Parses `text` with `parser`, or returns nullptr when it does not parse, including when the parser throws.
-ASTPtr tryParse(IParser & parser, const String & text)
+ASTPtr tryParseAST(IParser & parser, const String & text)
 {
     try
     {
@@ -515,8 +553,65 @@ void addFunctionCalls(const IAST & node, std::set<String> & calls)
     }
 }
 
-/// What a stored CREATE of an object names. It reads literals and identifiers only and evaluates nothing, so it
-/// over-approximates.
+/// A server can have engines or table functions this client was built without. Recognize the
+/// `collection[, key = value ...]` form even if the catalog hides that collection.
+std::optional<String> unregisteredCollection(const ASTs & arguments, size_t position)
+{
+    if (position >= arguments.size())
+        return std::nullopt;
+    const auto * identifier = arguments[position]->as<ASTIdentifier>();
+    if (!identifier)
+        return std::nullopt;
+    for (size_t i = position + 1; i < arguments.size(); ++i)
+    {
+        const auto * override = arguments[i]->as<ASTFunction>();
+        if (!override || override->name != "equals")
+            return std::nullopt;
+    }
+    return identifier->name();
+}
+
+/// An identifier can name a collection even when `system.named_collections` hides it from this session.
+/// Check the argument positions registered by the engine or table function, as in `getNamedCollectionsOfDefinition`.
+std::optional<String> collectionOfCall(const ASTFunction & function, bool is_engine, const ASTs & arguments)
+{
+    if (arguments.empty())
+        return std::nullopt;
+
+    size_t position = 0;
+    if (is_engine)
+    {
+        const auto & storages = StorageFactory::instance().getAllStorages();
+        const auto it = storages.find(function.name);
+        if (it == storages.end())
+            return unregisteredCollection(arguments, 0);
+        if (!it->second.features.named_collection_argument)
+            return std::nullopt;
+    }
+    else
+    {
+        const auto properties = TableFunctionFactory::instance().tryGetProperties(function.name);
+        if (!properties)
+            return unregisteredCollection(arguments, function.name.ends_with("Cluster") ? 1 : 0);
+        if (!properties->named_collection_argument)
+            return std::nullopt;
+        position = *properties->named_collection_argument;
+    }
+
+    const auto * identifier = position < arguments.size() ? arguments[position]->as<ASTIdentifier>() : nullptr;
+    if (!identifier)
+        return std::nullopt;
+
+    /// In `remote(cluster, db, table)` the first identifier names a cluster. A collection takes only overrides.
+    if (readsRemotely(function.name) && arguments.size() > 1)
+    {
+        const auto * second = arguments[1]->as<ASTFunction>();
+        if (!second || second->name != "equals")
+            return std::nullopt;
+    }
+    return identifier->name();
+}
+
 /// The values of `collection` with the `key = value` overrides among `arguments`, where a computed one is unknown.
 std::map<String, std::optional<String>> collectionValuesWithOverrides(
     const CollectionValues & collection_values, const String & collection, const ASTs & arguments)
@@ -528,8 +623,8 @@ std::map<String, std::optional<String>> collectionValuesWithOverrides(
     {
         const auto * equals = argument->as<ASTFunction>();
         if (equals && equals->name == "equals" && equals->arguments && equals->arguments->children.size() == 2)
-            if (const auto key = plainName(*equals->arguments->children[0]))
-                values[*key] = plainName(*equals->arguments->children[1]);
+            if (const auto key = tableArgument(*equals->arguments->children[0]))
+                values[*key] = tableArgument(*equals->arguments->children[1]);
     }
     return values;
 }
@@ -538,6 +633,8 @@ struct NamedObjects
 {
     /// The objects it may read when it is created.
     std::set<QualifiedName> names;
+    /// Sources that `mergeTreeAnalyzeIndexesUUID` binds by UUID even after replay.
+    VectorWithMemoryTracking<UUID> table_uuids;
     /// Names that may not name a table here: two consecutive plain arguments of a table function or an engine, and what
     /// a string that the server parses later reads.
     std::set<QualifiedName> uncertain;
@@ -551,24 +648,25 @@ struct NamedObjects
     std::vector<NameMatcher> merge_databases;
     /// The plain sharding keys of a `Distributed` engine, which the server lists as tables.
     std::set<String> sharding_keys;
-    /// The identifier arguments of the table functions and engines it calls, which can name a named collection.
-    std::set<String> call_identifiers;
+    /// Named collections in the definition and in strings the server parses later.
+    SetWithMemoryTracking<String> named_collections;
     /// Whether it reads the table of a named collection, whose values this client may not see, so any table.
     bool reads_collection = false;
+    /// A function whose source cannot be determined without running an expression.
+    String unresolved_function;
 };
 
 /// Collects what the stored CREATE of an object in `database` names, where `read_sources` gives the dumped sources of
-/// each dumped `Overlay`, `Remote` or `Cluster` database, `inner_owner` the owner of each hidden helper table and `collections` the named
-/// collections, unless this session cannot list them, with `collection_values`.
+/// each dumped `Overlay`, `Remote` or `Cluster` database, `inner_owner` the owner of each hidden helper table and
+/// `collection_values` the named collections this session can see.
 class NameCollector
 {
 public:
     NameCollector(
         const String & database_, const NamesByDatabase & emitted_, const std::map<String, std::set<String>> & read_sources_,
-        const std::map<QualifiedName, InnerOwner> & inner_owner_, const std::optional<std::set<String>> & collections_,
-        const CollectionValues & collection_values_)
+        const std::map<QualifiedName, InnerOwner> & inner_owner_, const CollectionValues & collection_values_)
         : database(database_), emitted(emitted_), read_sources(read_sources_), inner_owner(inner_owner_)
-        , collections(collections_), collection_values(collection_values_), binding(database_)
+        , collection_values(collection_values_), binding(database_)
     {
     }
 
@@ -579,7 +677,6 @@ private:
     const NamesByDatabase & emitted;
     const std::map<String, std::set<String>> & read_sources;
     const std::map<QualifiedName, InnerOwner> & inner_owner;
-    const std::optional<std::set<String>> & collections;
     const CollectionValues & collection_values;
     const NameMatcher any_name = [](const String &) { return true; };
     NamedObjects result;
@@ -606,8 +703,6 @@ private:
         return name;
     }
 
-    bool isCollection(const String & name) const { return collections && collections->contains(name); }
-
     std::map<String, std::optional<String>> collectionValues(const String & collection, const ASTs & arguments) const
     {
         return collectionValuesWithOverrides(collection_values, collection, arguments);
@@ -617,6 +712,31 @@ private:
     /// `structure` read, and `remote` its table. A value this session cannot see can name any table.
     void addCollectionCall(const ASTFunction & function, const String & collection, const ASTs & arguments)
     {
+        result.named_collections.insert(collection);
+        /// In `remote(nc, database = tableFunction(...))` the override supplies the entire source,
+        /// even when the collection itself is hidden.
+        if (readsRemotely(function.name))
+        {
+            for (const auto & argument : arguments)
+            {
+                const auto * equals = argument->as<ASTFunction>();
+                if (!equals || equals->name != "equals" || !equals->arguments || equals->arguments->children.size() != 2)
+                    continue;
+                const auto & pair = equals->arguments->children;
+                const auto key = tableArgument(*pair[0]);
+                const auto * nested = pair[1]->as<ASTFunction>();
+                if ((key == "db" || key == "database") && nested && TableFunctionFactory::instance().isTableFunctionName(nested->name))
+                {
+                    addCall(*nested, false);
+                    return;
+                }
+            }
+        }
+        if (!collection_values.contains(collection))
+        {
+            result.reads_collection = true;
+            return;
+        }
         const auto values = collectionValues(collection, arguments);
         if (auto structure = values.find("structure"); structure != values.end())
         {
@@ -625,7 +745,7 @@ private:
             else
                 result.reads_collection = true;
         }
-        if (function.name != "remote" && function.name != "remoteSecure")
+        if (!readsRemotely(function.name))
         {
             if (readsClickHouseTables(function.name))
                 result.reads_collection = true;
@@ -699,7 +819,7 @@ private:
     void addStructure(const String & text)
     {
         ParserColumnDeclarationList parser;
-        if (const ASTPtr columns = tryParse(parser, text))
+        if (const ASTPtr columns = tryParseAST(parser, text))
         {
             forEachNode(*columns, [&](const IAST & column_node)
             {
@@ -798,26 +918,42 @@ private:
                     result.uncertain.emplace(first->empty() ? binding : *first, *second); /// '' is the current database.
     }
 
+    /// These arguments are known to name a database and a table. An expression we cannot read
+    /// statically can match any name in that position.
+    void addTableSource(const std::optional<String> & db, const std::optional<String> & table)
+    {
+        if (db && table)
+            result.uncertain.emplace(db->empty() ? binding : *db, *table);
+        else
+            addMatches(db ? exactMatcher(db->empty() ? binding : *db) : any_name, table ? exactMatcher(*table) : any_name);
+    }
+
     /// A table function or a table engine. What it reads on other servers is not read on this one.
     void addCall(const ASTFunction & function, bool is_engine)
     {
         if (function.arguments)
             forEachNode(*function.arguments, [&](const IAST & node) { addStructure(node); });
         ASTs arguments = function.arguments ? function.arguments->children : ASTs{};
-        for (const auto & argument : arguments)
-            if (const auto * identifier = argument->as<ASTIdentifier>())
-                result.call_identifiers.insert(identifier->name());
         if (equalsCaseInsensitive(function.name, "merge"))
         {
             if (arguments.size() == 1 || arguments.size() == 2)
                 addMerge(arguments);
             return;
         }
-        /// A literal `eval` query is read like a dictionary source's query; a computed one names nothing.
         if (function.name == "eval")
         {
-            if (const auto text = arguments.size() == 1 ? plainName(*arguments[0]) : std::nullopt)
-                addText(ParserSelectWithUnionQuery(), *text);
+            const auto text = arguments.size() == 1 ? constantString(*arguments[0]) : std::nullopt;
+            if (!text || !addText(ParserSelectWithUnionQuery(), *text))
+                result.unresolved_function = function.name;
+            return;
+        }
+        if (function.name == "mergeTreeAnalyzeIndexesUUID")
+        {
+            const auto uuid = arguments.empty() ? std::nullopt : constantString(*arguments[0]);
+            if (!uuid)
+                throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                    "Cannot resolve the source UUID of mergeTreeAnalyzeIndexesUUID for --dump-schema");
+            result.table_uuids.push_back(parseFromString<UUID>(*uuid));
             return;
         }
         /// A parameterized view call.
@@ -825,29 +961,29 @@ private:
         if (!is_engine
             && (function.name.contains('.') || (own_tables != emitted.end() && own_tables->second.contains(function.name))))
             added->insert(splitName(function.name, binding));
-        if (const auto * identifier = arguments.empty() ? nullptr : arguments[0]->as<ASTIdentifier>();
-            identifier && isCollection(identifier->name()))
+        if (readsRemotely(function.name))
+            arguments.erase(std::remove_if(arguments.begin(), arguments.end(), [](const ASTPtr & argument)
+            {
+                return argument->as<ASTSetQuery>() != nullptr;
+            }), arguments.end());
+        if (const auto collection = collectionOfCall(function, is_engine, arguments))
         {
-            addCollectionCall(function, identifier->name(), arguments);
+            addCollectionCall(function, *collection, arguments);
             return;
         }
         if (!readsClickHouseTables(function.name))
             return;
-        /// `loop` reads a table function, or the table of a database and a table name, which it can compute.
-        if (function.name == "loop")
+        /// The `mergeTree*` functions take a database and a table before any projection, index or predicate.
+        if ((function.name == "loop" || function.name.starts_with("mergeTree")) && arguments.size() >= 2)
         {
-            if (const auto * nested = arguments.size() == 1 ? arguments[0]->as<ASTFunction>() : nullptr)
+            addTableSource(tableArgument(*arguments[0]), tableArgument(*arguments[1]));
+            return;
+        }
+        if (function.name == "loop" && arguments.size() == 1)
+        {
+            if (const auto * nested = arguments[0]->as<ASTFunction>())
             {
                 addCall(*nested, false);
-                return;
-            }
-            const auto database_name = arguments.size() == 2 ? plainName(*arguments[0]) : std::nullopt;
-            const auto table_name = arguments.size() == 2 ? plainName(*arguments[1]) : std::nullopt;
-            if (arguments.size() == 2 && (!database_name || !table_name))
-            {
-                addMatches(
-                    database_name ? exactMatcher(database_name->empty() ? binding : *database_name) : any_name,
-                    table_name ? exactMatcher(*table_name) : any_name);
                 return;
             }
         }
@@ -857,28 +993,36 @@ private:
                 forEachNode(*function.arguments, [&](const IAST & node) { remote_nodes.insert(&node); });
             /// The table follows the address or the cluster, as a qualified name, a database and a table, or a table
             /// function; the arguments after it are credentials or a sharding key.
-            arguments.erase(std::remove_if(arguments.begin(), arguments.end(), [](const ASTPtr & argument)
+            if (function.name == "Distributed" && arguments.size() >= 3)
             {
-                return argument->as<ASTSetQuery>() != nullptr;
-            }), arguments.end());
-            if (function.name == "Distributed" && arguments.size() > 3)
-                if (const auto * key = dynamic_cast<const ASTIdentifier *>(arguments[3].get()); key && key->name_parts.size() == 1)
-                    result.sharding_keys.insert(key->name());
+                if (arguments.size() > 3)
+                    if (const auto * key = dynamic_cast<const ASTIdentifier *>(arguments[3].get()); key && key->name_parts.size() == 1)
+                        result.sharding_keys.insert(key->name());
+                addTableSource(tableArgument(*arguments[1]), tableArgument(*arguments[2]));
+                return;
+            }
             if (arguments.size() > 1)
             {
                 const auto * nested = arguments[1]->as<ASTFunction>();
                 if (nested && TableFunctionFactory::instance().isTableFunctionName(nested->name))
                     addCall(*nested, false);
-                else if (!add(*arguments[1], ""))
+                else if (const auto * id = arguments[1]->as<ASTIdentifier>(); id && id->compound())
+                    add(*id, "");
+                else
                 {
-                    addPair(arguments, 1);
-                    /// The server folds a computed database or table name, which this client does not, so it can be any.
-                    const auto database_name = plainName(*arguments[1]);
-                    const auto table_name = arguments.size() > 2 ? plainName(*arguments[2]) : std::nullopt;
-                    if (!database_name || (arguments.size() > 2 && !table_name))
-                        addMatches(
-                            database_name && !database_name->empty() ? exactMatcher(*database_name) : any_name,
-                            table_name ? exactMatcher(*table_name) : any_name);
+                    const auto db = tableArgument(*arguments[1]);
+                    /// An unknown expression can name the entire `db.table`, in which case the next
+                    /// argument can be a user name. It cannot narrow the set of candidate tables.
+                    if (!db)
+                    {
+                        result.unresolved_function = function.name;
+                        return;
+                    }
+                    const auto name = tryParseRemoteDatabaseArgument(*db, arguments[1]->as<ASTLiteral>() != nullptr);
+                    if (name && !name->database.empty())
+                        added->emplace(name->database, name->table);
+                    else if (arguments.size() > 2)
+                        addTableSource(db, tableArgument(*arguments[2]));
                 }
             }
             return;
@@ -940,20 +1084,25 @@ private:
 
     /// A string that the server parses later, read 8 strings deep at most: query settings and `eval` nest strings
     /// that the server limits only by its stack size.
-    void addText(IParser && parser, const String & text)
+    bool addText(IParser && parser, const String & text)
     {
-        const ASTPtr ast = string_depth < 8 ? tryParse(parser, text) : nullptr;
+        const ASTPtr ast = string_depth < 8 ? tryParseAST(parser, text) : nullptr;
         if (!ast)
-            return;
+            return false;
         ++string_depth;
         visit(*ast, false);
         --string_depth;
         addFunctionCalls(*ast, result.calls);
+        return true;
     }
 };
 
 NamedObjects NameCollector::collect(const ASTCreateQuery & create)
 {
+    const auto collection = InterpreterCreateQuery::getNamedCollectionOfDictionarySource(create);
+    if (collection && !collection->empty())
+        result.named_collections.insert(*collection);
+
     const bool clickhouse_source = create.dictionary && create.dictionary->source && create.dictionary->source->elements
         && equalsCaseInsensitive(create.dictionary->source->name, "clickhouse");
     std::vector<const IAST *> source_expressions;
@@ -983,22 +1132,22 @@ NamedObjects NameCollector::collect(const ASTCreateQuery & create)
         std::optional<String> source_table;
         /// The source's own values override those of its named collection.
         std::map<String, std::optional<String>> source;
-        std::optional<String> collection;
         for (const auto & element : create.dictionary->source->elements->children)
         {
             const auto * pair = element->as<ASTPair>();
             const auto text = pair && pair->second ? plainName(*pair->second) : std::nullopt;
             if (!text)
                 continue;
-            if (pair->first == "name" && isCollection(*text))
-                collection = text;
-            else
-                source.emplace(pair->first, text);
+            source.emplace(pair->first, text);
         }
-        if (collection)
+        if (collection && !collection->empty())
+        {
+            if (!collection_values.contains(*collection))
+                result.reads_collection = true;
             for (const auto & [key, value] : collectionValues(*collection, {}))
                 if (key != "database" || !source.contains("db"))
                     source.emplace(key == "database" ? "db" : key, value);
+        }
         for (const auto & [key, text] : source)
         {
             if (!text)
@@ -1029,42 +1178,6 @@ NamedObjects NameCollector::collect(const ASTCreateQuery & create)
     std::erase_if(unqualified_reads, [&](const QualifiedName & name) { return with_names.contains(name.second); });
     result.referenced.insert(unqualified_reads.begin(), unqualified_reads.end());
     return std::move(result);
-}
-
-/// The named collections a CREATE passes by name to an engine, a table function or a dictionary source, or names in the
-/// `collection_name` setting of a `Replicated` database.
-std::set<String> namedCollectionUses(const ASTCreateQuery & create, const std::set<String> & collections)
-{
-    std::set<String> uses;
-    auto add_arguments = [&](const IAST * call)
-    {
-        const auto * function = call ? call->as<ASTFunction>() : nullptr;
-        if (function && function->arguments)
-            for (const auto & argument : function->arguments->children)
-                if (const auto * identifier = argument->as<ASTIdentifier>(); identifier && collections.contains(identifier->name()))
-                    uses.insert(identifier->name());
-    };
-    forEachNode(create, [&](const IAST & node)
-    {
-        if (const auto * table = node.as<ASTTableExpression>())
-            add_arguments(table->table_function.get());
-        else if (const auto * storage = node.as<ASTStorage>())
-        {
-            add_arguments(storage->engine);
-            if (storage->settings)
-                for (const auto & change : storage->settings->changes)
-                    if (change.name == "collection_name" && change.value.getType() == Field::Types::String
-                        && collections.contains(change.value.safeGet<String>()))
-                        uses.insert(change.value.safeGet<String>());
-        }
-    });
-    add_arguments(create.as_table_function);
-    if (create.dictionary && create.dictionary->source && create.dictionary->source->elements)
-        for (const auto & element : create.dictionary->source->elements->children)
-            if (const auto * pair = element->as<ASTPair>(); pair && pair->first == "name" && pair->second)
-                if (auto name = plainName(*pair->second); name && collections.contains(*name))
-                    uses.insert(*name);
-    return uses;
 }
 
 /// A state type without a version has its function's default one, but a fresh CREATE pins the current one, so the dump
@@ -1103,6 +1216,12 @@ void prepareForReplay(SchemaObject & object)
 {
     auto & create = object.ast->as<ASTCreateQuery &>();
     bool changed = object.create_query.contains("AggregateFunction(") && pinDefaultStateVersions(create);
+    /// `system.tables.create_table_query` omits UUIDs by default. Keep the ones that other objects use.
+    if (object.preserve_uuid && create.uuid == UUIDHelpers::Nil)
+    {
+        create.uuid = object.uuid;
+        changed = true;
+    }
     if (create.is_materialized_view && create.refresh_strategy)
     {
         create.is_create_empty = true;
@@ -1173,7 +1292,7 @@ std::vector<size_t> stronglyConnectedComponents(const std::vector<size_t> & node
 /// Orders the emitted objects by dependency level, ties by name. Objects in or after a cycle come last, the way
 /// `RESTORE` treats them, ordered by their edges where the cycle allows.
 std::vector<size_t> orderObjects(
-    const VectorWithMemoryTracking<SchemaObject> & objects, const std::map<QualifiedName, size_t> & index, std::ostream & err)
+    const VectorWithMemoryTracking<SchemaObject> & objects, const std::map<QualifiedName, size_t> & index, WriteBuffer & err)
 {
     TablesDependencyGraph graph("--dump-schema");
     for (const auto & object : objects)
@@ -1275,7 +1394,7 @@ std::vector<size_t> orderObjects(
             }
         }
         err << "Warning: cyclic dependencies between dumped objects: " << written
-            << "; they are written last and may fail to replay.\n";
+            << "; they are written last and may fail to replay.\n" << flush;
     }
     return order;
 }
@@ -1316,7 +1435,7 @@ std::optional<std::vector<String>> orderDatabases(const std::vector<String> & da
 
 /// Warns when stored CREATE statements contain masked credentials.
 void reportMaskedSecrets(
-    const VectorWithMemoryTracking<SchemaObject> & objects, const std::map<String, String> & database_queries, std::ostream & err)
+    const VectorWithMemoryTracking<SchemaObject> & objects, const std::map<String, String> & database_queries, WriteBuffer & err)
 {
     /// `SHOW CREATE DATABASE` is masked by the same path, and a credential lives on the database
     /// itself for the engines that carry one (`PostgreSQL`, `MySQL`, a data lake catalog, ...).
@@ -1334,9 +1453,9 @@ void reportMaskedSecrets(
     for (const auto & name : masked)
         err << "Warning: " << name
             << " has credentials masked as [HIDDEN] in its stored CREATE; replaying this dump would "
-               "create it with that literal instead of the real value.\n";
+               "create it with that literal instead of the real value.\n" << flush;
     if (!masked.empty())
-        err << "Warning: re-run with a session allowed to see secrets to dump those objects faithfully.\n";
+        err << "Warning: re-run with a session allowed to see secrets to dump those objects faithfully.\n" << flush;
 }
 
 /// The settings that keep the stored shape of `object` on replay.
@@ -1363,7 +1482,7 @@ SettingValues replaySettings(const SchemaObject & object)
 /// Writes the settings that the statements need, the CREATE of each database, then each object, switching the session
 /// database that unqualified names use.
 void render(
-    std::ostream & out, const std::vector<String> & databases, const std::map<String, String> & database_queries,
+    auto & out, const std::vector<String> & databases, const std::map<String, String> & database_queries,
     const std::vector<const SchemaObject *> & objects)
 {
     SettingValues needed;
@@ -1398,8 +1517,8 @@ void dumpDatabaseSchema(
     const String & databases,
     const String & exclude_databases,
     const String & output_dir,
-    std::ostream & out,
-    std::ostream & err)
+    WriteBuffer & out,
+    WriteBuffer & err)
 {
     /// The dump's own queries are ClickHouse SQL and must fail rather than return part of a result.
     /// A value derived from `compatibility` is not sent as the user's change, like an ordinary query.
@@ -1526,7 +1645,7 @@ void dumpDatabaseSchema(
             /// `Overlay` is how clickhouse-local shows its own `default`.
             if (const auto & engine = database_info.at(db).engine; engine != "Atomic" && engine != "Ordinary" && engine != "Overlay")
                 err << "Warning: database `default` has engine " << engine << ", but the dump creates it with IF NOT EXISTS, "
-                    << "so a replay keeps the existing `default` of the target with its own engine.\n";
+                    << "so a replay keeps the existing `default` of the target with its own engine.\n" << flush;
         }
         database_asts.emplace(db, parseCreate(query, "database " + backQuoteIfNeed(db)));
         database_queries.emplace(db, std::move(query));
@@ -1553,30 +1672,26 @@ void dumpDatabaseSchema(
             else if (!DatabaseCatalog::isPredefinedDatabase(*source))
                 err << "Warning: database " << backQuoteIfNeed(db) << " is an Overlay of database " << backQuoteIfNeed(*source)
                     << ", which is outside the dumped database(s) and will not be created by this dump; replaying this dump into a "
-                    << "fresh instance requires it to already exist.\n";
+                    << "fresh instance requires it to already exist.\n" << flush;
         }
     }
 
     /// The named collections, whose tables can be any, and their values that name a table.
-    std::optional<std::set<String>> collections;
     CollectionValues collection_values;
     try
     {
-        std::set<String> names;
         const String collections_query = "SELECT name, mapFilter((k, v) -> k IN ('db', 'database', 'table', 'query', 'where', "
             "'structure'), collection) FROM system.named_collections";
         for (const auto & row : fetch(collections_query))
         {
-            const auto & name = row[0].safeGet<String>();
-            names.insert(name);
+            auto & values = collection_values[row[0].safeGet<String>()];
             for (const auto & entry : row[1].safeGet<Map>())
             {
                 const auto & pair = entry.safeGet<Tuple>();
                 const auto & value = pair[1].safeGet<String>();
-                collection_values[name][pair[0].safeGet<String>()] = value == "[HIDDEN]" ? std::nullopt : std::optional<String>(value);
+                values[pair[0].safeGet<String>()] = value == "[HIDDEN]" ? std::nullopt : std::optional<String>(value);
             }
         }
-        collections = std::move(names);
     }
     catch (const Exception & e)
     {
@@ -1597,15 +1712,18 @@ void dumpDatabaseSchema(
             continue;
         const auto & arguments = engine->arguments->children;
         std::optional<String> source;
-        if (const auto * identifier = arguments[0]->as<ASTIdentifier>(); identifier && collections && collections->contains(identifier->name()))
+        if (const auto * identifier = arguments[0]->as<ASTIdentifier>(); identifier && engine->name != "Cluster")
         {
             /// `Remote(collection[, key = value...])` reads the database the collection names, see `DatabaseRemote`.
             const auto values = collectionValuesWithOverrides(collection_values, identifier->name(), arguments);
             auto it = values.find("database");
             if (it == values.end())
                 it = values.find("db");
-            source = it == values.end() ? std::optional<String>("default") : it->second;
-            /// A value this session cannot see can name any dumped database.
+            if (it != values.end())
+                source = it->second;
+            else if (collection_values.contains(identifier->name()))
+                source = "default";
+            /// A hidden value or an entire hidden collection can name any dumped database.
             if (!source)
                 for (const auto & other : dumped)
                     if (other != db)
@@ -1681,15 +1799,31 @@ void dumpDatabaseSchema(
     std::map<QualifiedName, std::set<QualifiedName>> unseen_references;
     std::map<QualifiedName, std::set<String>> outside_merge_databases;
     std::map<QualifiedName, std::set<String>> function_calls;
-    std::map<QualifiedName, std::set<String>> call_identifiers;
+    UnorderedMapWithMemoryTracking<UUID, SchemaObject *> objects_by_uuid;
+    MapWithMemoryTracking<QualifiedName, SetWithMemoryTracking<String>> named_collections;
     std::set<QualifiedName> collection_readers;
+    MapWithMemoryTracking<QualifiedName, String> unresolved_functions;
     for (const auto & object : objects)
     {
-        NamedObjects named = NameCollector(object.database, emitted, read_sources, inner_owner, collections, collection_values)
+        NamedObjects named = NameCollector(object.database, emitted, read_sources, inner_owner, collection_values)
             .collect(object.create());
         /// The names that the server computed or a local table expression gives, which are not guesses.
         std::set<QualifiedName> & referenced = named.referenced;
         std::set<QualifiedName> & names = named.names;
+        if (!named.table_uuids.empty() && objects_by_uuid.empty())
+            for (auto & candidate : objects)
+                if (candidate.emit && candidate.uuid != UUIDHelpers::Nil)
+                    objects_by_uuid.emplace(candidate.uuid, &candidate);
+        for (const auto & uuid : named.table_uuids)
+        {
+            auto it = objects_by_uuid.find(uuid);
+            if (it == objects_by_uuid.end())
+                throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                    "Cannot dump {} for --dump-schema: mergeTreeAnalyzeIndexesUUID references UUID {}, "
+                    "which has no CREATE statement in the dump", fullName(object.key()), uuid);
+            it->second->preserve_uuid = true;
+            referenced.insert(it->second->key());
+        }
         for (const auto & [db, table] : object.loading_dependencies)
         {
             const QualifiedName name{db.empty() ? object.database : db, table};
@@ -1715,11 +1849,13 @@ void dumpDatabaseSchema(
             if (dumped.contains(name.first))
                 names.insert(name);
         function_calls[object.key()] = std::move(named.calls);
-        call_identifiers[object.key()] = std::move(named.call_identifiers);
+        named_collections[object.key()] = std::move(named.named_collections);
 
         const QualifiedName self = owner_of(object.key());
         if (named.reads_collection)
             collection_readers.insert(self);
+        if (!named.unresolved_function.empty())
+            unresolved_functions.emplace(self, std::move(named.unresolved_function));
         for (const auto & matches : named.merge_databases)
             for (const auto & [db, _] : database_info)
                 if (!dumped.contains(db) && !DatabaseCatalog::isPredefinedDatabase(db) && matches(db))
@@ -1801,10 +1937,13 @@ void dumpDatabaseSchema(
         object.edges = std::move(kept);
     }
 
-    /// A reader of a named collection can read any table, so it goes after every emitted object that does not depend on
-    /// it. This orders the readers among themselves too, without a cycle.
+    /// An unknown query or a hidden collection can read any table. Put the reader after every emitted object
+    /// that does not depend on it, without creating a cycle.
+    auto unknown_readers = collection_readers;
+    for (const auto & [reader, _] : unresolved_functions)
+        unknown_readers.insert(reader);
     std::map<QualifiedName, std::set<String>> reader_databases;
-    for (const auto & reader : collection_readers)
+    for (const auto & reader : unknown_readers)
     {
         std::map<QualifiedName, std::vector<QualifiedName>> dependents;
         for (const auto & object : objects)
@@ -1873,12 +2012,15 @@ void dumpDatabaseSchema(
             continue;
         prepareForReplay(object);
         object.settings = replaySettings(object);
+        if (object.preserve_uuid && database_info.at(object.database).engine == "Replicated")
+            err << "Warning: replaying " << fullName(object.key()) << " in a Replicated database requires "
+                << "database_replicated_allow_explicit_uuid = 1 to keep the UUID used by mergeTreeAnalyzeIndexesUUID.\n" << flush;
     }
 
     for (const auto & [name, edges] : outside_edges)
         for (const auto & edge : edges)
             err << "Warning: " << fullName(name) << " may depend on " << fullName(edge)
-                << ", which is outside the dumped database(s).\n";
+                << ", which is outside the dumped database(s).\n" << flush;
     /// The tables of a database outside the dump are not listed, and a broad regexp names only a few databases.
     for (const auto & [name, outside] : outside_merge_databases)
     {
@@ -1887,53 +2029,58 @@ void dumpDatabaseSchema(
         auto it = outside.begin();
         for (size_t i = 0; i < shown; ++i, ++it)
             err << "Warning: " << fullName(name) << " may read tables of database " << backQuoteIfNeed(*it)
-                << ", which is outside the dumped database(s).\n";
+                << ", which is outside the dumped database(s).\n" << flush;
         if (it != outside.end())
             err << "Warning: " << fullName(name) << " may read tables of " << std::distance(it, outside.end())
-                << " more databases outside the dumped database(s).\n";
+                << " more databases outside the dumped database(s).\n" << flush;
     }
     for (const auto & [name, references] : unseen_references)
         for (const auto & reference : references)
             err << "Warning: " << fullName(name) << " references " << fullName(reference)
-                << ", which this session cannot see or which does not exist.\n";
+                << ", which this session cannot see or which does not exist.\n" << flush;
 
     /// A named collection lives on the server, not in a database, and its values can hold credentials, so the dump
     /// reports its uses instead of creating it.
-    if (!collections)
-        err << "Warning: this session cannot read system.named_collections, so named-collection uses were not checked.\n";
-    else
+    auto report_collection = [&](const String & object, const String & collection)
     {
-        for (const auto & db : target_databases)
-            for (const auto & collection : namedCollectionUses(database_asts.at(db)->as<const ASTCreateQuery &>(), *collections))
-                err << "Warning: database " << backQuoteIfNeed(db) << " uses named collection " << backQuoteIfNeed(collection)
-                    << ", which the dump does not create; create it before replaying.\n";
-        for (const auto & object : objects)
-        {
-            if (!object.emit)
-                continue;
-            /// Also the calls in the strings that the server parses later, such as a dictionary source's query.
-            auto uses = namedCollectionUses(object.create(), *collections);
-            for (const auto & name : call_identifiers.at(object.key()))
-                if (collections->contains(name))
-                    uses.insert(name);
-            for (const auto & collection : uses)
-                err << "Warning: " << fullName(object.key()) << " uses named collection " << backQuoteIfNeed(collection)
-                    << ", which the dump does not create; create it before replaying.\n";
-        }
+        if (!collection_values.contains(collection))
+            err << "Warning: " << object << " may use named collection " << backQuoteIfNeed(collection)
+                << ", which this session cannot see. Make sure it exists before replaying.\n" << flush;
+        else
+            err << "Warning: " << object << " uses named collection " << backQuoteIfNeed(collection)
+                << ", which the dump does not create; create it before replaying.\n" << flush;
+    };
+    for (const auto & db : target_databases)
+    {
+        const auto & create = database_asts.at(db)->as<const ASTCreateQuery &>();
+        auto uses = getNamedCollectionsOfDefinition(create);
+        const auto * engine = create.storage ? create.storage->engine : nullptr;
+        if (engine && engine->arguments && !DatabaseFactory::instance().tryGetDatabaseEngineFeatures(engine->name))
+            if (const auto name = unregisteredCollection(engine->arguments->children, 0))
+                uses.used.insert(*name);
+        for (const auto & collection : uses.used)
+            report_collection("database " + backQuoteIfNeed(db), collection);
     }
+    for (const auto & object : objects)
+        if (object.emit)
+            for (const auto & collection : named_collections.at(object.key()))
+                report_collection(fullName(object.key()), collection);
+    for (const auto & [reader, function] : unresolved_functions)
+        err << "Warning: " << fullName(reader) << " has an argument to " << function
+            << " whose dependencies the client could not determine. Check the replay order.\n" << flush;
     if (collection_readers.size() > 1)
     {
         String readers;
         for (const auto & reader : collection_readers)
             readers += (readers.empty() ? "" : ", ") + fullName(reader);
         err << "Warning: " << readers << " read named collections whose values this session cannot see, so their order among "
-            << "themselves is a guess; re-run with a session allowed to see secrets to order them.\n";
+            << "themselves is a guess; re-run with a session allowed to see secrets to order them.\n" << flush;
     }
 
     for (const auto & object : objects)
         if (object.emit && object.definer)
             err << "Warning: " << fullName(object.key()) << " runs as definer user " << backQuoteIfNeed(*object.definer)
-                << ", which the dump does not create; create it before replaying.\n";
+                << ", which the dump does not create; create it before replaying.\n" << flush;
 
     /// The server inlines SQL user-defined functions into most stored CREATEs, but not into a dictionary's attributes or
     /// into a string such as a dictionary source's query or a `structure`.
@@ -1945,7 +2092,7 @@ void dumpDatabaseSchema(
             for (const auto & function : function_calls.at(object.key()))
                 if (user_functions.contains(function))
                     err << "Warning: " << fullName(object.key()) << " calls user-defined function " << backQuoteIfNeed(function)
-                        << ", which the dump does not create; create it before replaying.\n";
+                        << ", which the dump does not create; create it before replaying.\n" << flush;
 
     reportMaskedSecrets(objects, database_queries, err);
 
@@ -1957,16 +2104,16 @@ void dumpDatabaseSchema(
         for (size_t i : order)
             ordered.push_back(&objects[i]);
         render(out, orderDatabases(target_databases, overlay_sources).value_or(target_databases), database_queries, ordered);
-        out.flush();
-        if (out.fail())
-            throw Exception(ErrorCodes::CANNOT_WRITE_TO_FILE, "Failed writing the schema dump to the output");
+        out.next();
         return;
     }
 
     for (const auto & [reader, later_databases] : reader_files_after)
         for (const auto & database : later_databases)
-            err << "Warning: " << fullName(reader) << " reads a named collection, so it may read a table of database "
-                << backQuoteIfNeed(database) << ", whose file is replayed after its own.\n";
+            err << "Warning: " << fullName(reader)
+                << (unresolved_functions.contains(reader) ? " has a computed source" : " reads a named collection")
+                << ", so it may read a table of database "
+                << backQuoteIfNeed(database) << ", whose file is replayed after its own.\n" << flush;
 
     /// Each database's tables land in their own file, so the files must be replayed in order too.
     const auto database_order = orderDatabases(target_databases, database_edges);
@@ -2015,6 +2162,7 @@ void dumpDatabaseSchema(
         out << "Dumped database " << backQuoteIfNeed(db) << " schema to " << file_path(db).string() << '\n';
     if (has_cross_database_dependency)
         out << "Note: some tables depend on tables in another dumped database; replay these files in the order printed above.\n";
+    out.next();
 }
 
 }

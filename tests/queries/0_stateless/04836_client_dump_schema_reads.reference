@@ -11,7 +11,6 @@ CREATE DICTIONARY d_s.aab_query_merge
 CREATE DICTIONARY d_s.aad_filter
 CREATE DICTIONARY d_s.aae_query_filter
 CREATE DICTIONARY d_s.aai_condition
-CREATE DICTIONARY d_s.aaj_nested
 CREATE DICTIONARY d_s.aak_expression
 CREATE DICTIONARY d_s.aal_expression
 CREATE DICTIONARY d_s.aam_filter_eval
@@ -24,6 +23,8 @@ CREATE DICTIONARY d_s.aac_expression
 CREATE VIEW d_s.aaf_remote
 CREATE MATERIALIZED VIEW d_s.aag_eval
 CREATE MATERIALIZED VIEW d_s.aah_inner
+CREATE DICTIONARY d_s.aaj_nested
+Warning: d_s.aaj_nested has an argument to eval whose dependencies the client could not determine. Check the replay order.
 --- what merge and Distributed may read outside the dump
 Warning: d_w.merge_db may read tables of database d_b, which is outside the dumped database(s).
 Warning: d_w.merge_regexp may read tables of database d_b, which is outside the dumped database(s).

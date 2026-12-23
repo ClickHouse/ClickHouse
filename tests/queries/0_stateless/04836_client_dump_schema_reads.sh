@@ -34,7 +34,7 @@ CREATE MATERIALIZED VIEW zzz_mv ENGINE = Memory AS SELECT id FROM base;
 CREATE MATERIALIZED VIEW aah_inner ENGINE = Memory AS SELECT s.id AS id FROM base AS s INNER JOIN merge('${D}_s', '^[.]inner_id[.]') AS t ON s.id = t.id;
 CREATE DICTIONARY aai_condition (id UInt64, v UInt64) PRIMARY KEY id SOURCE(CLICKHOUSE(QUERY 'SELECT id, v FROM merge(''${D}_s'', ''^zzz_src\$'') WHERE {condition}')) LAYOUT(FLAT()) LIFETIME(0) SETTINGS(dictionary_lazy_load = 0);
 "
-# A string 9 strings deep is not read: `aaj_nested` comes after `zzz_src`, read 8 strings deep, but before `zzz_view`.
+# The ninth nested string exceeds the inspection limit. Warn and put `aaj_nested` after its possible sources.
 # The eager `aam_filter_eval` (a filter that calls `eval`) and `aan_eval_filter` (an `eval` with a filter) read `zzz_src` 3 strings deep.
 nested="SELECT id, v FROM ${D}_s.zzz_src WHERE id IN (SELECT id FROM eval(\$t9\$SELECT id FROM ${D}_s.zzz_view\$t9\$))"
 for i in 8 7 6 5 4 3 2; do nested="SELECT * FROM eval(\$t$i\$$nested\$t$i\$)"; done
