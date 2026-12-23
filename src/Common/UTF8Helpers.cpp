@@ -10,6 +10,8 @@
 #    include <unicode/uchar.h>
 #    include <unicode/ucptrie.h>
 #    include <unicode/umutablecptrie.h>
+#    include <unicode/uset.h>
+#    include <Common/VectorWithMemoryTracking.h>
 #endif
 
 #include <algorithm>
@@ -105,6 +107,7 @@ struct CodePointProperties
     static constexpr UInt8 REGIONAL_INDICATOR = 16; /// A half of a flag.
     static constexpr UInt8 PRIVATE_USE = 32;
     static constexpr UInt8 GRAPHEME_EXTEND = 64;    /// `Grapheme_Cluster_Break=Extend`, e.g. an emoji modifier (a skin tone).
+    static constexpr UInt8 EMOJI_MODIFIER_BASE = 128; /// A pictograph that an emoji modifier right after it continues.
 
     UInt8 bits = 0;
 
@@ -143,6 +146,8 @@ UInt8 computeProperties(UChar32 code_point)
         bits |= CodePointProperties::EXTENDS;
     if (u_getIntPropertyValue(code_point, UCHAR_GRAPHEME_CLUSTER_BREAK) == U_GCB_EXTEND)
         bits |= CodePointProperties::GRAPHEME_EXTEND;
+    if (u_hasBinaryProperty(code_point, UCHAR_EMOJI_MODIFIER_BASE))
+        bits |= CodePointProperties::EMOJI_MODIFIER_BASE;
     if (u_hasBinaryProperty(code_point, UCHAR_EXTENDED_PICTOGRAPHIC))
         bits |= CodePointProperties::PICTOGRAPHIC;
     if (u_hasBinaryProperty(code_point, UCHAR_REGIONAL_INDICATOR))
@@ -150,22 +155,47 @@ UInt8 computeProperties(UChar32 code_point)
     return bits;
 }
 
-/// `computeProperties` of every code point, which takes about 10 ms to build once and 17 KiB.
+/// The properties that `computeProperties` reads, and the code points where it checks a range of its own (the tags).
+constexpr UProperty enumerated_properties[]
+    = {UCHAR_GENERAL_CATEGORY, UCHAR_EAST_ASIAN_WIDTH, UCHAR_HANGUL_SYLLABLE_TYPE, UCHAR_GRAPHEME_CLUSTER_BREAK};
+constexpr UProperty binary_properties[] = {UCHAR_NONCHARACTER_CODE_POINT, UCHAR_EMOJI_PRESENTATION, UCHAR_REGIONAL_INDICATOR,
+    UCHAR_EMOJI_MODIFIER_BASE, UCHAR_EXTENDED_PICTOGRAPHIC};
+constexpr UChar32 own_boundaries[] = {0xE0020, 0xE0080};
+
+/// `computeProperties` of every code point, about 17 KiB. It is computed once per range of code points where all the
+/// properties that it reads are the same.
 const UCPTrie * buildPropertiesTrie()
 {
     UErrorCode status = U_ZERO_ERROR;
-    UMutableCPTrie * builder = umutablecptrie_open(0, 0, &status);
-    UChar32 run_start = 0;
-    UInt8 run_bits = computeProperties(0);
-    for (UChar32 code_point = 1; code_point <= UCHAR_MAX_VALUE + 1; ++code_point)
+    VectorWithMemoryTracking<UChar32> boundaries(std::begin(own_boundaries), std::end(own_boundaries));
+    boundaries.push_back(0);
+    for (const UProperty property : enumerated_properties)
     {
-        const UInt8 bits = code_point <= UCHAR_MAX_VALUE ? computeProperties(code_point) : UInt8(~run_bits);
-        if (bits == run_bits)
-            continue;
-        umutablecptrie_setRange(builder, run_start, code_point - 1, run_bits, &status);
-        run_start = code_point;
-        run_bits = bits;
+        const UCPMap * map = u_getIntPropertyMap(property, &status);
+        for (UChar32 start = 0; U_SUCCESS(status) && start <= UCHAR_MAX_VALUE;)
+        {
+            start = ucpmap_getRange(map, start, UCPMAP_RANGE_NORMAL, 0, nullptr, nullptr, nullptr) + 1;
+            boundaries.push_back(start);
+        }
     }
+    for (const UProperty property : binary_properties)
+    {
+        const USet * set = u_getBinaryPropertySet(property, &status);
+        for (int32_t i = 0; U_SUCCESS(status) && i < uset_getRangeCount(set); ++i)
+        {
+            UChar32 first = 0;
+            UChar32 last = 0;
+            uset_getItem(set, i, &first, &last, nullptr, 0, &status);
+            boundaries.push_back(first);
+            boundaries.push_back(last + 1);
+        }
+    }
+    std::ranges::sort(boundaries);
+    boundaries.erase(std::unique(boundaries.begin(), boundaries.end()), boundaries.end());
+
+    UMutableCPTrie * builder = umutablecptrie_open(0, 0, &status);
+    for (size_t i = 0; U_SUCCESS(status) && i + 1 < boundaries.size(); ++i)
+        umutablecptrie_setRange(builder, boundaries[i], boundaries[i + 1] - 1, computeProperties(boundaries[i]), &status);
     const UCPTrie * trie = umutablecptrie_buildImmutable(builder, UCPTRIE_TYPE_FAST, UCPTRIE_VALUE_BITS_8, &status);
     umutablecptrie_close(builder);
     if (U_FAILURE(status))
@@ -200,6 +230,12 @@ constexpr UInt32 zero_width_joiner = 0x200D;
 constexpr UInt32 variation_selector_15 = 0xFE0E;
 constexpr UInt32 variation_selector_16 = 0xFE0F;
 
+/// A skin tone, which continues an emoji modifier base right before it.
+bool isEmojiModifier(UInt32 code_point)
+{
+    return code_point >= 0x1F3FB && code_point <= 0x1F3FF;
+}
+
 /// A code point that the variation selector 16 turns into an emoji with a pictograph: a keycap base.
 bool isKeycapBase(UInt32 code_point)
 {
@@ -212,6 +248,8 @@ struct CharacterJoiner
     size_t character_width = 0;
     /// The last code point is a pictograph or a keycap base, which the variation selector 16 right after it makes 2 wide.
     bool after_emoji_base = false;
+    /// The last code point is an emoji modifier base, which an emoji modifier right after it continues.
+    bool after_modifier_base = false;
     /// The last code point is a pictograph or extends one (UAX #29 GB11), so a joiner after it joins the next pictograph.
     bool after_pictograph = false;
     bool after_joiner = false;
@@ -234,6 +272,7 @@ struct CharacterJoiner
         character_width = properties.width();
         after_pictograph = properties.has(CodePointProperties::PICTOGRAPHIC);
         after_emoji_base = after_pictograph || isKeycapBase(code_point);
+        after_modifier_base = properties.has(CodePointProperties::EMOJI_MODIFIER_BASE);
         after_joiner = false;
         lone_regional_indicator = properties.has(CodePointProperties::REGIONAL_INDICATOR);
         return std::nullopt;
@@ -252,6 +291,7 @@ private:
         const bool joined = std::exchange(after_joiner, false);
         const bool pairs = std::exchange(lone_regional_indicator, false);
         const bool after_base = std::exchange(after_emoji_base, false);
+        const bool modifies = std::exchange(after_modifier_base, false);
         if (character_width == 0)
             return start(code_point, properties);
 
@@ -283,12 +323,17 @@ private:
             return start(code_point, properties);
         }
 
-        /// An emoji modifier continues a pictograph, and so does a pictograph after a joiner.
-        if ((after_pictograph && properties.has(CodePointProperties::GRAPHEME_EXTEND))
-            || (joined && properties.has(CodePointProperties::PICTOGRAPHIC)))
+        /// An emoji modifier continues an emoji modifier base right before it, another `Extend` code point continues a
+        /// pictograph, and so does a pictograph after a joiner.
+        const bool continues = isEmojiModifier(code_point)
+            ? modifies
+            : (after_pictograph && properties.has(CodePointProperties::GRAPHEME_EXTEND))
+                || (joined && properties.has(CodePointProperties::PICTOGRAPHIC));
+        if (continues)
         {
             after_pictograph = true;
             after_emoji_base = properties.has(CodePointProperties::PICTOGRAPHIC);
+            after_modifier_base = properties.has(CodePointProperties::EMOJI_MODIFIER_BASE);
             return widen(properties.width());
         }
         return start(code_point, properties);

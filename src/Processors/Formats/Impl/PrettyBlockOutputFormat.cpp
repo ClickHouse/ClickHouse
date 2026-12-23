@@ -249,33 +249,52 @@ void PrettyBlockOutputFormat::calculateWidths(
                 serialization->serializeText(*column, j, out_serialize, format_settings);
             }
 
-            /// Avoid calculating the width of too long strings by limiting their size in bytes: a value is measured one column
-            /// beyond the limit, and a column takes at most 32 bytes (`👩🏻‍❤️‍💋‍👩🏼` takes 35 bytes for 2 columns). A string of
-            /// many combining or non-printable characters can still be measured narrower. A single-line value is cut by the
-            /// width measured here, so it is measured beyond `max_value_width` too, unless it is too short to be cut: a byte
-            /// takes at most 8 columns (a tab).
+            /// Avoid calculating the width of too long strings: each line is measured to one column beyond the limit, until the
+            /// first line that reaches it, and on at most 32 bytes per column (`👩🏻‍❤️‍💋‍👩🏼` takes 35 bytes for 2 columns). A
+            /// string of many combining or non-printable characters can still be measured narrower. A single-line value is cut by
+            /// the width measured here, so it is measured beyond `max_value_width` too, unless it is too short to be cut: a byte
+            /// takes at most one column, and a tab 8.
             if (effective_value_width_limit)
             {
-                const bool can_be_cut = !split_by_lines && value_width_limit / 8 < serialized_value.size();
+                const bool can_be_cut = !split_by_lines && value_width_limit
+                    && (value_width_limit < serialized_value.size()
+                        || value_width_limit < serialized_value.size() + 7 * std::ranges::count(serialized_value, '\t'));
                 const size_t probe_width = can_be_cut
                     ? std::max<size_t>(value_width_limit, effective_value_width_limit)
                     : effective_value_width_limit;
-                /// Clamp before multiplying: the limit comes from settings and can be large enough to wrap.
-                size_t max_byte_size = (std::min<size_t>(probe_width, std::numeric_limits<size_t>::max() / 32 - 1) + 1) * 32;
-                if (serialized_value.size() > max_byte_size)
+                /// A value of fewer bytes than the columns to measure is measured whole.
+                if (!serialized_value.empty() && serialized_value.size() - 1 > probe_width)
                 {
-                    /// A color change that the cut splits is kept whole, as it takes no columns.
+                    /// Clamp before multiplying: the limit comes from settings and can be large enough to wrap.
+                    const size_t max_byte_size = (std::min<size_t>(probe_width, std::numeric_limits<size_t>::max() / 32 - 1) + 1) * 32;
                     const char * data = serialized_value.data();
-                    const char * search_from = data + max_byte_size - std::min(max_byte_size, UTF8::max_sgr_sequence_size);
-                    if (const char * escape = find_last_symbols_or_null<'\x1b'>(search_from, data + max_byte_size))
+                    size_t measured_size = std::min(serialized_value.size(), max_byte_size);
+                    /// A color change that the cut splits is kept whole, as it takes no columns.
+                    const char * search_from = data + measured_size - std::min(measured_size, UTF8::max_sgr_sequence_size);
+                    if (const char * escape = find_last_symbols_or_null<'\x1b'>(search_from, data + measured_size))
                     {
                         size_t sgr_size = 0;
                         const auto * escape_bytes = reinterpret_cast<const UInt8 *>(escape);
                         if (UTF8::matchSGRSequence(escape_bytes, data + serialized_value.size() - escape, sgr_size)
                             == UTF8::SGRSequence::Complete)
-                            max_byte_size = std::max<size_t>(max_byte_size, escape - data + sgr_size);
+                            measured_size = std::max<size_t>(measured_size, escape - data + sgr_size);
                     }
-                    serialized_value.resize(max_byte_size);
+
+                    const char * end = data + measured_size;
+                    const char * line = data;
+                    while (true)
+                    {
+                        const char * line_end = split_by_lines ? find_first_symbols<'\n'>(line, end) : end;
+                        const size_t line_size = line_end - line;
+                        const size_t line_keep = UTF8::computeBytesToWidth(
+                            reinterpret_cast<const UInt8 *>(line), line_size, prefix, probe_width + 1);
+                        if (line_keep < line_size || line_end == end)
+                        {
+                            serialized_value.resize(line - data + line_keep);
+                            break;
+                        }
+                        line = line_end + 1;
+                    }
                 }
             }
 
