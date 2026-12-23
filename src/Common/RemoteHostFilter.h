@@ -30,6 +30,16 @@ public:
 
     void checkHostAndPort(const std::string & host, const std::string & port) const; /// Does the same as checkURL, but for host and port.
 
+    /// Returns whether a connection to some port of `host` can be allowed, for checks that do not know the port,
+    /// such as a name resolution. A `<host>` entry matches by its host part, a `<host_regexp>` matches the bare
+    /// host name, and an `<s3_bucket>` entry `host/bucket` matches both `host` and the virtual-hosted `bucket.host`.
+    bool checkHostName(const std::string & host) const;
+
+    /// Returns whether a connection to `host` on `port` is allowed: as `checkURL` does, and also by an `<s3_bucket>`
+    /// entry whose endpoint is `host` (on `port`, if the entry has a port), or `bucket.host` for the virtual-hosted
+    /// style. For the checks that know the endpoint but not the rest of the URL, such as a connection pool.
+    bool checkHostAndPortOrBucketEndpoint(const std::string & host, UInt16 port) const;
+
     /// Parses a `host[:port]` string, checks it as checkHostAndPort does, and returns it rebuilt as
     /// `host:port` with an explicit port - the string to hand to a client library in place of the
     /// original value, so the library dials exactly what the filter saw. A string whose re-parse by

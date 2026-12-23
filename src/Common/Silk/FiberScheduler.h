@@ -32,6 +32,11 @@ bool isFiberSchedulerInitialized();
 
 bool isInsideFiber();
 
+/// The id of the current fiber if it is a Silk fiber that was not started by `spawn`, such as a fiber of a library
+/// that uses Silk directly. `FiberLocal` is not swapped for such a fiber: it acts as a `thread_local` of the thread
+/// that runs the fiber, and the fiber may resume on another thread after a suspension.
+std::optional<uint64_t> getCurrentForeignFiberId() noexcept;
+
 class [[nodiscard]] ThreadModeScope
 {
 public:

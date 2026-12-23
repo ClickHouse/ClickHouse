@@ -17,11 +17,13 @@
 #include <Common/FieldVisitorToString.h>
 #include <Parsers/ASTFunctionWithKeyValueArguments.h>
 #include <Parsers/ASTDictionaryAttributeDeclaration.h>
+#include <Poco/Net/IPAddress.h>
 #include <Poco/String.h>
 #include <Dictionaries/DictionaryFactory.h>
 #include <Dictionaries/DictionarySourceFactory.h>
 #include <Functions/FunctionFactory.h>
 #include <Common/DNSResolver.h>
+#include <Common/NameResolutionFilter.h>
 #include <Common/NamedCollections/NamedCollections.h>
 #include <Common/NetException.h>
 #include <Common/isLocalAddress.h>
@@ -37,6 +39,7 @@ namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
     extern const int INCORRECT_DICTIONARY_DEFINITION;
+    extern const int UNACCEPTABLE_URL;
 }
 
 
@@ -858,6 +861,29 @@ getDictionaryConfigurationFromAST(const ASTCreateQuery & query, ContextPtr conte
     return conf;
 }
 
+namespace
+{
+
+/// Resolves the address of a `ClickHouse` dictionary source to decide whether it is this server. A source on this
+/// server is queried in process, without a connection, so `remote_url_allow_hosts` does not apply to it, and
+/// `check_name_resolution` must not reject the resolution that decides it. A literal IP address and `localhost` are
+/// resolved without a DNS request, so they are not checked here. A source on another server is checked when it
+/// connects. Other names are checked as every resolution: they would make a DNS request.
+Poco::Net::SocketAddress resolveClickHouseDictionarySourceAddress(const String & host, UInt16 port)
+{
+    /// `DNSResolver` accepts an IPv6 address in brackets as well.
+    std::string_view unbracketed = host;
+    if (unbracketed.size() >= 2 && unbracketed.front() == '[' && unbracketed.back() == ']')
+        unbracketed = unbracketed.substr(1, unbracketed.size() - 2);
+    Poco::Net::IPAddress literal;
+    std::optional<NameResolutionFilter::InternalScope> internal_scope;
+    if (Poco::Net::IPAddress::tryParse(std::string(unbracketed), literal) || Poco::icompare(host, "localhost") == 0)
+        internal_scope.emplace();
+    return DNSResolver::instance().resolveAddress(host, port);
+}
+
+}
+
 std::optional<ClickHouseDictionarySourceInfo>
 getInfoIfClickHouseDictionarySource(DictionaryConfigurationPtr & config, ContextPtr global_context)
 {
@@ -880,11 +906,20 @@ getInfoIfClickHouseDictionarySource(DictionaryConfigurationPtr & config, Context
 
     try
     {
-        info.is_local = isLocalAddress(DNSResolver::instance().resolveAddress(host, port), default_port);
+        info.is_local = isLocalAddress(resolveClickHouseDictionarySourceAddress(host, port), default_port);
     }
     catch (const NetException &)
     {
         /// Server may fail to start if we cannot resolve some hostname.
+        info.host_unresolved = true;
+        tryLogCurrentException(__PRETTY_FUNCTION__);
+    }
+    catch (const Exception & e)
+    {
+        /// The same for a host that `check_name_resolution` does not allow to resolve: the loader of the dictionary
+        /// rejects it.
+        if (e.code() != ErrorCodes::UNACCEPTABLE_URL)
+            throw;
         info.host_unresolved = true;
         tryLogCurrentException(__PRETTY_FUNCTION__);
     }
@@ -970,7 +1005,7 @@ ClickHouseDictionarySourceEndpoint getClickHouseDictionarySourceEndpoint(
         endpoint.has_credentials = config.has(settings_config_prefix + ".user") || config.has(settings_config_prefix + ".password");
     }
 
-    endpoint.is_local = isLocalAddress(DNSResolver::instance().resolveAddress(endpoint.host, endpoint.port), default_port);
+    endpoint.is_local = isLocalAddress(resolveClickHouseDictionarySourceAddress(endpoint.host, endpoint.port), default_port);
     return endpoint;
 }
 
