@@ -8205,7 +8205,7 @@ std::optional<UInt16> Context::getTCPPortSecure() const
 
 UInt16 Context::getBoundTCPPort() const
 {
-    const auto & config = getConfigRef();
+    const auto & config = getConfigRefSlow();
     const Int32 offset = getPortOffsetFromConfig(config);
     if (config.has("tcp_port"))
         return applyPortOffset(getTCPPort(), offset);
@@ -8217,7 +8217,7 @@ UInt16 Context::getBoundTCPPort() const
 
 std::optional<UInt16> Context::getBoundTCPPortSecure() const
 {
-    const auto & config = getConfigRef();
+    const auto & config = getConfigRefSlow();
     auto port = getTCPPortSecure();
     if (!port)
         return {};
@@ -8228,7 +8228,7 @@ std::optional<UInt16> Context::getLocalPortForRemoteAddresses(bool secure) const
 {
     /// Without an offset the bound and the configured ports coincide, so the default port keeps
     /// deciding locality, exactly as it did before `port_offset` existed.
-    if (getPortOffsetFromConfig(getConfigRef()) == 0)
+    if (getPortOffsetFromConfig(getConfigRefSlow()) == 0)
         return {};
     return secure ? getBoundTCPPortSecure().value_or(0) : getBoundTCPPort();
 }

@@ -1446,7 +1446,7 @@ static WorkerAddress resolveWorkerAddress(
     /// talking to shifted ones. A cluster whose nodes use different offsets cannot be resolved
     /// from the local configuration at all: there, every worker must advertise its actual
     /// `streaming_exchange_port` in the cluster entry.
-    const Int32 port_offset = getPortOffsetFromConfig(context->getConfigRef());
+    const Int32 port_offset = getPortOffsetFromConfig(context->getConfigRefSlow());
 
     address.streaming_exchange_port = cluster_streaming_exchange_port != 0
         ? cluster_streaming_exchange_port
