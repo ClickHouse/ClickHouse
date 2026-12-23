@@ -10,3 +10,5 @@
 0	0
 1	3
 2	5000
+=== a chain of message types of a schema that is too long ===
+TOO_DEEP_RECURSION

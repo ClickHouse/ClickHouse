@@ -6,12 +6,12 @@
 
 #include <Common/Base64.h>
 #include <Common/Exception.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/checkStackSize.h>
 #include <IO/WriteHelpers.h>
 
 #include <google/protobuf/descriptor.h>
 #include <google/protobuf/descriptor.pb.h>
-#include <google/protobuf/descriptor_database.h>
 #include <google/protobuf/dynamic_message.h>
 #include <google/protobuf/message.h>
 
@@ -21,6 +21,7 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int INCORRECT_DATA;
+    extern const int TOO_DEEP_RECURSION;
 }
 
 namespace
@@ -28,6 +29,8 @@ namespace
 
 using ProtobufField = google::protobuf::FieldDescriptor;
 using ProtobufMessage = google::protobuf::Message;
+
+constexpr size_t max_depth_of_prototypes = 1000;
 
 class MCAPProtobufMessageDecoder final : public IMCAPMessageDecoder
 {
@@ -39,14 +42,13 @@ public:
         if (!files.ParseFromArray(schema.data.data(), static_cast<int>(schema.data.size())))
             throw Exception(ErrorCodes::INCORRECT_DATA, "The schema '{}' is not a Protobuf FileDescriptorSet", schema.name);
 
-        for (const auto & file : files.file())
-            if (!database.Add(file))
-                throw Exception(ErrorCodes::INCORRECT_DATA, "The schema '{}' has the file '{}' more than once", schema.name, file.name());
+        buildFiles(files, schema.name);
 
         const auto * descriptor = pool.FindMessageTypeByName(std::string(schema.name));
         if (!descriptor)
-            throw Exception(ErrorCodes::INCORRECT_DATA, "The Protobuf schema of a channel has no valid message type '{}'", schema.name);
+            throw Exception(ErrorCodes::INCORRECT_DATA, "The Protobuf schema of a channel has no message type '{}'", schema.name);
 
+        checkDepthOfPrototypes(*descriptor, schema.name);
         message.reset(factory.GetPrototype(descriptor)->New());
     }
 
@@ -59,10 +61,125 @@ public:
 
 private:
     const UInt64 max_array_size;
-    google::protobuf::SimpleDescriptorDatabase database;
-    google::protobuf::DescriptorPool pool{&database};
+    google::protobuf::DescriptorPool pool;
     google::protobuf::DynamicMessageFactory factory{&pool};
     std::unique_ptr<ProtobufMessage> message;
+
+    /// A file is built after the files that it imports, so that the library does not look for them with recursive calls.
+    void buildFiles(const google::protobuf::FileDescriptorSet & files, std::string_view schema_name)
+    {
+        UnorderedMapWithMemoryTracking<std::string_view, int> index_by_name;
+        for (int i = 0; i < files.file_size(); ++i)
+            if (!index_by_name.emplace(files.file(i).name(), i).second)
+                throw Exception(ErrorCodes::INCORRECT_DATA, "The schema '{}' has the file '{}' more than once", schema_name, files.file(i).name());
+
+        VectorWithMemoryTracking<int> num_imports_to_build(files.file_size());
+        VectorWithMemoryTracking<VectorWithMemoryTracking<int>> importers(files.file_size());
+        VectorWithMemoryTracking<int> ready;
+        for (int i = 0; i < files.file_size(); ++i)
+        {
+            for (const auto & import : files.file(i).dependency())
+            {
+                const auto imported = index_by_name.find(import);
+                if (imported == index_by_name.end())
+                    throw Exception(ErrorCodes::INCORRECT_DATA,
+                        "The schema '{}' has the file '{}', which imports the file '{}' that the schema does not have",
+                        schema_name, files.file(i).name(), import);
+                importers[imported->second].push_back(i);
+                ++num_imports_to_build[i];
+            }
+            if (num_imports_to_build[i] == 0)
+                ready.push_back(i);
+        }
+
+        int num_built = 0;
+        while (!ready.empty())
+        {
+            const int file = ready.back();
+            ready.pop_back();
+            if (!pool.BuildFile(files.file(file)))
+                throw Exception(ErrorCodes::INCORRECT_DATA, "The schema '{}' has the file '{}', which is not valid", schema_name, files.file(file).name());
+
+            ++num_built;
+            for (const int importer : importers[file])
+                if (--num_imports_to_build[importer] == 0)
+                    ready.push_back(importer);
+        }
+
+        if (num_built != files.file_size())
+            throw Exception(ErrorCodes::INCORRECT_DATA, "The schema '{}' has files that import each other", schema_name);
+    }
+
+    /// The library makes the prototype of a message type together with the prototypes of the types of its fields, with recursive
+    /// calls. The schema is input data, so the chain of such types is limited to keep the stack safe.
+    static void checkDepthOfPrototypes(const google::protobuf::Descriptor & root, std::string_view schema_name)
+    {
+        struct Frame
+        {
+            const google::protobuf::Descriptor * type;
+            int next_field = 0;
+            size_t depth = 1;
+        };
+
+        /// The length of the longest chain from each type. Zero while the type is in `stack`.
+        UnorderedMapWithMemoryTracking<const google::protobuf::Descriptor *, size_t> depths;
+        VectorWithMemoryTracking<const google::protobuf::Descriptor *> starts{&root};
+        VectorWithMemoryTracking<Frame> stack;
+        size_t max_depth = 0;
+        bool has_cycle = false;
+
+        while (!starts.empty())
+        {
+            const auto * start = starts.back();
+            starts.pop_back();
+            if (!depths.emplace(start, 0).second)
+                continue;
+
+            stack.push_back({start});
+            while (!stack.empty())
+            {
+                Frame & frame = stack.back();
+                if (frame.next_field == frame.type->field_count())
+                {
+                    const size_t depth = frame.depth;
+                    depths[frame.type] = depth;
+                    max_depth = std::max(max_depth, depth);
+                    stack.pop_back();
+                    if (!stack.empty())
+                        stack.back().depth = std::max(stack.back().depth, depth + 1);
+                    continue;
+                }
+
+                const auto * field = frame.type->field(frame.next_field);
+                ++frame.next_field;
+                if (field->cpp_type() != ProtobufField::CPPTYPE_MESSAGE)
+                    continue;
+
+                /// The prototype of the type of a repeated field or of a field of a `oneof` is made later, and it starts its own chain.
+                const auto * type = field->message_type();
+                if (field->is_repeated() || field->real_containing_oneof())
+                {
+                    starts.push_back(type);
+                    continue;
+                }
+
+                const auto [found, is_new] = depths.emplace(type, 0);
+                if (is_new)
+                    stack.push_back({type});
+                else if (found->second == 0)
+                    has_cycle = true;
+                else
+                    frame.depth = std::max(frame.depth, found->second + 1);
+            }
+        }
+
+        /// With types that are fields of each other, the chain is not longer than the number of all the types.
+        const size_t depth = has_cycle ? depths.size() : max_depth;
+        if (depth > max_depth_of_prototypes)
+            throw Exception(ErrorCodes::TOO_DEEP_RECURSION,
+                "The Protobuf schema '{}' has a chain of {} message types that are fields of each other, and the maximum is {}",
+                schema_name, depth, max_depth_of_prototypes);
+    }
 
     void writeMessage(const ProtobufMessage & value, WriteBuffer & out) const
     {
