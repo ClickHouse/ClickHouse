@@ -1594,7 +1594,7 @@ std::pair<ContextPtr, ContextPtr> InsertDependenciesBuilder::createSelectInsertC
     if (metadata->sql_security_type != SQLSecurityType::DEFINER && metadata->sql_security_type != SQLSecurityType::NONE)
     {
         select_context->setQueryAccessInfo(parent_select_context->getQueryAccessInfoPtr());
-        /// An `INSERT` has no result to filter (a `DEFINER` or `NONE` view drops the caller's filter in `getSQLSecurityOverriddenContext`).
+        /// An `INSERT` has no result to filter.
         select_context->setSetting("additional_result_filter", Field{""});
     }
     // Processing of blocks for MVs is done block by block, and there will
