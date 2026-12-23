@@ -262,26 +262,28 @@ DESCRIBE file('data-small.csv', CSV)
 └──────┴──────────────────┴──────────────┴────────────────────┴─────────┴──────────────────┴────────────────┘
 ```
 
-Here, ClickHouse could guess column types for our CSV file efficiently. If we don't want ClickHouse to guess, we can disable this with the following option:
+To read all columns as strings, disable best-effort type inference for the query.
 
 ```sql
-SET input_format_csv_use_best_effort_in_schema_inference = 0
+DESCRIBE file('data-small.csv', CSV)
+SETTINGS input_format_csv_use_best_effort_in_schema_inference = 0
 ```
 
-All column types will be treated as a `String` in this case.
+### Preserving identifiers during inference {#preserving-identifiers-during-inference}
 
-### Preserving identifiers during inference
-
-An identifier can consist entirely of digits and still need to be read as text. Use [`schema_inference_hints`](/reference/settings/formats/schema-inference#schema_inference_hints) to specify a type for that column while leaving the others to inference.
-
-In this [five-row spreadsheet export](https://spreadsheettoapp.ai/examples/csv-workbook-identifier-handoff.csv), automatic inference reads `001` and `1` as the same integer. It does the same for `010` and `10`. The query still reads five rows, but it sees only three distinct identifiers. A `String` hint preserves all five identifiers and lets ClickHouse infer a numeric type for `Quantity`:
+To preserve leading zeros in identifiers, use [`schema_inference_hints`](/reference/settings/formats/schema-inference#schema_inference_hints) to read `ExternalID` as a `String`. ClickHouse still infers a numeric type for `Quantity`.
 
 ```sql
 SELECT
     count() AS row_count,
     uniqExact(ExternalID) AS distinct_ids,
     sum(Quantity) AS total_quantity
-FROM url('https://spreadsheettoapp.ai/examples/csv-workbook-identifier-handoff.csv', CSVWithNames)
+FROM format(CSVWithNames, 'ExternalID,Label,Quantity
+001,North branch,6
+1,East branch,14
+010,West branch,6
+10,Central branch,14
+9876543210987654,Test branch,8')
 SETTINGS schema_inference_hints = 'ExternalID String'
 ```
 
@@ -290,6 +292,8 @@ SETTINGS schema_inference_hints = 'ExternalID String'
 │         5 │            5 │             48 │
 └───────────┴──────────────┴────────────────┘
 ```
+
+Without the hint, ClickHouse reads `001` and `1` as the same integer, and likewise for `010` and `10`. The query then returns only three distinct identifiers.
 
 ### Exporting and importing CSV with explicit column types {#exporting-and-importing-csv-with-explicit-column-types}
 
