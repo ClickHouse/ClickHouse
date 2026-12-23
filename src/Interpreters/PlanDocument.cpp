@@ -163,6 +163,11 @@ PlanDocument::RuntimeFilterUses parseRuntimeFilterUses(FieldReader & reader, con
         auto & use = uses.emplace_back();
         use.id = use_reader.getString("id");
         use.key = use_reader.getString("key");
+        /// Each end of a filter has its own flag, see `PlanDocument::RuntimeFilterUse`.
+        if (name == "build_runtime_filters")
+            use.excludes = use_reader.getBoolOr("excludes", false);
+        else
+            use.keeps_null = use_reader.getBoolOr("keeps_null", false);
         use_reader.checkNoOtherFields();
         if (use.id.empty() || use.key.empty())
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
@@ -537,6 +542,10 @@ public:
             writeJSONString(filters[i].id, out, format_settings);
             writeString(", \"key\": ", out);
             writeJSONString(filters[i].key, out, format_settings);
+            if (filters[i].excludes)
+                writeString(", \"excludes\": true", out);
+            if (filters[i].keeps_null)
+                writeString(", \"keeps_null\": true", out);
             writeChar('}', out);
         }
         writeChar(']', out);

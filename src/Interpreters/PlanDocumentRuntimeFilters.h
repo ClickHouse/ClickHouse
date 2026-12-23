@@ -17,6 +17,8 @@ struct PlanDocumentRuntimeFilterPlaces
     /// For a join between a node that applies a filter and the join that makes it: the pairs of columns of an
     /// equality of its `on` expression through which the key values of the filter pass from one column to the other.
     MapWithMemoryTracking<size_t, SetWithMemoryTracking<std::pair<String, String>>> equal_key_columns_of_join;
+    /// The ids of the filters with `excludes`: they drop the rows that have a match in the join.
+    SetWithMemoryTracking<String> filters_that_exclude;
 };
 
 /// A runtime filter drops rows of a node before they come to the join that makes the filter. A filter is ready at some
@@ -32,6 +34,8 @@ struct PlanDocumentRuntimeFilterPlaces
 ///    by an equality.
 ///  - The `on` expression of the join has an equality of the key column, as it comes to the join, and the key of the
 ///    filter, and the join returns nothing for a row of that input without a match.
+///  - A filter with `excludes` drops the rows with a match. Its join is an anti join, the filter is applied below the
+///    input whose rows the join returns, and that equality is the whole `on` expression.
 ///
 /// Throws when a filter of the document is not in such a place.
 PlanDocumentRuntimeFilterPlaces checkPlanDocumentRuntimeFilters(const PlanDocument & document, const ContextPtr & context);

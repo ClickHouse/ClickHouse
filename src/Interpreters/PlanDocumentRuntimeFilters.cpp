@@ -92,7 +92,11 @@ public:
             for (const size_t input : node.inputs)
                 consumers[input].push_back(index);
             for (const auto & filter : node.build_runtime_filters)
-                build_places.emplace(filter.id, BuildPlace{.join = index, .key = filter.key});
+            {
+                build_places.emplace(filter.id, BuildPlace{.join = index, .key = filter.key, .excludes = filter.excludes});
+                if (filter.excludes)
+                    places.filters_that_exclude.insert(filter.id);
+            }
         }
     }
 
@@ -109,6 +113,7 @@ private:
     {
         size_t join = 0;
         String key;
+        bool excludes = false;
     };
 
     /// One node applies one filter: `apply_node` and `filter`. `join` is the join that makes the filter.
@@ -142,7 +147,7 @@ private:
 
             if (consumer == build.join)
             {
-                checkJoinThatMakesFilter(place, input_position, names, build.key);
+                checkJoinThatMakesFilter(place, input_position, names, build);
                 setBuildInput(place, 1 - input_position);
                 return;
             }
@@ -275,16 +280,21 @@ private:
         return result;
     }
 
-    /// The pairs of columns that the `on` expression of the join compares with an equality, which `AND` joins to the
-    /// other conditions.
-    [[nodiscard]] VectorWithMemoryTracking<std::pair<String, String>> equalColumnsOf(const Node & join) const
+    /// The conditions that `AND` joins in the `on` expression of the join.
+    [[nodiscard]] ASTs conditionsOfOn(const Node & join) const
     {
         ParserExpression parser;
         ASTs conjuncts;
         collectConjuncts(parse(parser, join.condition, join, "the `on` expression"), conjuncts);
+        return conjuncts;
+    }
 
+    /// The pairs of columns that the `on` expression of the join compares with an equality, which `AND` joins to the
+    /// other conditions.
+    [[nodiscard]] VectorWithMemoryTracking<std::pair<String, String>> equalColumnsOf(const Node & join) const
+    {
         VectorWithMemoryTracking<std::pair<String, String>> equal_columns;
-        for (const auto & conjunct : conjuncts)
+        for (const auto & conjunct : conditionsOfOn(join))
         {
             const auto * function = conjunct->as<ASTFunction>();
             if (!function || function->name != "equals" || !function->arguments || function->arguments->children.size() != 2)
@@ -324,10 +334,13 @@ private:
         return names;
     }
 
-    void checkJoinThatMakesFilter(const Place & place, size_t input_position, const ColumnNames & names, const String & build_key) const
+    void checkJoinThatMakesFilter(const Place & place, size_t input_position, const ColumnNames & names, const BuildPlace & build) const
     {
         const auto & join = place.join;
-        if (!returnsNothingWithoutMatch(join, input_position))
+        const auto & build_key = build.key;
+        if (build.excludes)
+            checkJoinDropsRowsWithMatch(place, input_position);
+        else if (!returnsNothingWithoutMatch(join, input_position))
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
                 "Plan document: the node '{}' applies the runtime filter '{}' below the input {} of the join node '{}'. A "
                 "join of this kind returns the rows of this input that have no match, so the filter cannot drop them",
@@ -342,6 +355,31 @@ private:
             "it to the column '{}', which comes to the join as: {}. The `on` expression of the join must have an equality "
             "of these two columns, joined to its other conditions with `AND`",
             join.id, place.filter.id, build_key, place.apply_node.id, place.filter.key, fmt::join(names, ", "));
+    }
+
+    /// A filter with `excludes` drops the rows that have a match in the other input. Only an anti join returns nothing
+    /// for such a row, and only for a row of the input whose rows it returns: the left input of a `left anti` join, the
+    /// right input of a `right anti` join. With one more condition in `on`, a row with an equal key could be a row
+    /// without a match, which the join returns.
+    void checkJoinDropsRowsWithMatch(const Place & place, size_t input_position) const
+    {
+        const auto & join = place.join;
+        const bool returns_rows_of_input
+            = (join.join_kind == "left" && input_position == 0) || (join.join_kind == "right" && input_position == 1);
+        if (join.join_strictness != "anti" || !returns_rows_of_input)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "Plan document: the join node '{}' makes the runtime filter '{}' with `excludes`, and the node '{}' applies "
+                "it below the input {} of the join. Such a filter drops the rows that have a match, so the join must have "
+                "the strictness anti, and the filter must be applied below the input whose rows the join returns: the "
+                "input 0 of a left join, the input 1 of a right join",
+                join.id, place.filter.id, place.apply_node.id, input_position);
+
+        if (conditionsOfOn(join).size() != 1)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "Plan document: the join node '{}' makes the runtime filter '{}' with `excludes`, so its `on` expression "
+                "must be only the equality of the two key columns. With one more condition, a row with an equal key "
+                "can be a row without a match, which the join returns",
+                join.id, place.filter.id);
     }
 
     void setBuildInput(const Place & place, size_t build_input)

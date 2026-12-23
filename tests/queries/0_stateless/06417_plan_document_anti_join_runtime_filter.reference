@@ -1,0 +1,62 @@
+-- the orders of the customers that are not blocked, then the same query
+1000	5044500
+1000	5044500
+-- a key that can be `NULL`: the filter keeps the rows with `NULL`, then the same query
+2372	11896185	1429
+2372	11896185	1429
+-- a filter node applies the filter
+1186	2982360	715
+1186	2982360	715
+-- a `right anti` join returns the rows of its right input, so the filter is applied below the input 1
+2372	11896185	1429
+-- the filter drops rows before they come to the join
+1000
+1	1
+-- the step that makes the filter is above the right input of the join
+Output: o_id, o_ref, b_ref
+
+Expression (((Project names + Projection) + Post Join Actions))
+└──Join (JOIN FillRightFirst)
+   ├──Expression ((Left Pre Join Actions + ((Change column names to column identifiers + (Project names + Projection)) + (WHERE + Change column names to column identifiers))))
+   │  └──ReadFromMergeTree (default.t_doc_orders)
+   └──Expression ((Right Pre Join Actions + Change column names to column identifiers))
+      └──BuildRuntimeFilter (Build runtime join filter on b_ref)
+         └──Expression ((Project names + (Projection + Change column names to column identifiers)))
+            └──ReadFromMergeTree (default.t_doc_blocked)
+-- the document of that plan
+{"version": 1, "result": "join_3", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_doc_orders", "columns": ["o_id", "o_ref"], "apply_runtime_filters": [{"id": "rf_1", "key": "o_ref", "keeps_null": true}]},
+  {"id": "read_2", "op": "read", "table": "default.t_doc_blocked", "columns": ["b_ref"]},
+  {"id": "join_3", "op": "join", "inputs": ["read_1", "read_2"], "kind": "left", "strictness": "anti", "on": "o_ref = b_ref", "build_runtime_filters": [{"id": "rf_1", "key": "b_ref", "excludes": true}]}]}
+-- the document of a query for which the server adds such a filter, on a key that cannot be `NULL`
+{"version": 1, "result": "project_4", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_doc_orders", "columns": ["o_id", "o_cust"], "apply_runtime_filters": [{"id": "rf_1", "key": "o_cust"}]},
+  {"id": "read_2", "op": "read", "table": "default.t_doc_blocked", "columns": ["b_cust"]},
+  {"id": "join_3", "op": "join", "inputs": ["read_1", "read_2"], "kind": "left", "strictness": "anti", "on": "o_cust = b_cust", "build_runtime_filters": [{"id": "rf_1", "key": "b_cust", "excludes": true}]},
+  {"id": "project_4", "op": "project", "input": "join_3", "columns": ["o_id"]}]}
+-- and on a key that can be `NULL`
+{"version": 1, "result": "project_4", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_doc_orders", "columns": ["o_id", "o_ref"], "apply_runtime_filters": [{"id": "rf_1", "key": "o_ref", "keeps_null": true}]},
+  {"id": "read_2", "op": "read", "table": "default.t_doc_blocked", "columns": ["b_ref"]},
+  {"id": "join_3", "op": "join", "inputs": ["read_1", "read_2"], "kind": "left", "strictness": "anti", "on": "o_ref = b_ref", "build_runtime_filters": [{"id": "rf_1", "key": "b_ref", "excludes": true}]},
+  {"id": "project_4", "op": "project", "input": "join_3", "columns": ["o_id"]}]}
+-- only an anti join drops the rows that have a match
+-- a `left anti` join returns no rows of its right input, so the filter is not for the input 1
+-- an anti join returns the rows without a match, so a filter without `excludes` cannot drop them
+-- with one more condition, a row with an equal key can be a row without a match
+-- without `keeps_null` the filter would drop the rows with `NULL`, which the join returns
+-- `keeps_null` is only for a key that can be `NULL`
+-- a plan for a cluster: the filter goes from the stage of the join to the stage of the read
+2372	11896185	1429
+-- the document of that plan
+{"version": 1, "result": "exchange_8", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_doc_orders", "columns": ["o_id", "o_ref"], "mode": "parallel", "apply_runtime_filters": [{"id": "rf_1", "key": "o_ref", "keeps_null": true}]},
+  {"id": "exchange_2", "op": "exchange", "input": "read_1", "kind": "shuffle", "keys": ["o_ref"]},
+  {"id": "read_3", "op": "read", "table": "default.t_doc_blocked", "columns": ["b_ref"], "mode": "parallel"},
+  {"id": "exchange_4", "op": "exchange", "input": "read_3", "kind": "shuffle", "keys": ["b_ref"]},
+  {"id": "project_5", "op": "project", "input": "exchange_4", "columns": ["b_ref AS b_ref_2"]},
+  {"id": "join_6", "op": "join", "inputs": ["exchange_2", "project_5"], "kind": "left", "strictness": "anti", "on": "o_ref = b_ref_2", "build_runtime_filters": [{"id": "rf_1", "key": "b_ref_2", "excludes": true}]},
+  {"id": "project_7", "op": "project", "input": "join_6", "columns": ["o_id", "o_ref", "b_ref_2 AS b_ref"]},
+  {"id": "exchange_8", "op": "exchange", "input": "project_7", "kind": "gather"}]}
+-- a plan for a cluster with the inputs of the join in the other order
+2372	11896185	1429

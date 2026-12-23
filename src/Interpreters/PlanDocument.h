@@ -44,6 +44,16 @@ namespace DB
 /// The document names both places. The server does not move a filter: it only checks that the rows which the filter
 /// drops in that place cannot be in the result, see `checkPlanDocumentRuntimeFilters`.
 ///
+/// The filter of an anti join has `"excludes": true` where the join makes it. A `left anti` join returns the rows of
+/// its left input that have no match, so the filter drops the rows of the left input whose key is among the values of
+/// the right input. For a `right anti` join the inputs change places. A row with `NULL` in the key has no match, so
+/// where the key column can have `NULL` the node that applies the filter says `"keeps_null": true`:
+///
+///   {"id": "o", "op": "read", "table": "db.orders", "columns": ["o_cust", "o_total"],
+///    "apply_runtime_filters": [{"id": "rf", "key": "o_cust", "keeps_null": true}]},
+///   {"id": "j", "op": "join", "inputs": ["o", "c"], "kind": "left", "strictness": "anti", "on": "o_cust = c_id",
+///    "build_runtime_filters": [{"id": "rf", "key": "c_id", "excludes": true}]}
+///
 /// A `window` node sorts its input by the partition keys and then by the order elements, and adds one column for
 /// each function. With `"sorted_input": true` it does not sort: the document says that the rows come in this order
 /// already. The server checks that: the input must be a `window` node that sorts by the same columns first and has no
@@ -141,6 +151,10 @@ struct PlanDocument
     {
         String id;
         String key;
+        /// In `build_runtime_filters`: the filter drops the rows whose key value is among the values of `key`.
+        bool excludes = false;
+        /// In `apply_runtime_filters`: the filter passes a row that has `NULL` in `key`.
+        bool keeps_null = false;
     };
     using RuntimeFilterUses = VectorWithMemoryTracking<RuntimeFilterUse>;
 

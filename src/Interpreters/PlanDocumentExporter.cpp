@@ -619,6 +619,39 @@ private:
     VectorWithMemoryTracking<LambdaScope> lambda_scopes;
 };
 
+/// A condition that applies a runtime filter: the call of `__applyFilter`, and whether a row with `NULL` in the key
+/// passes.
+struct AppliedRuntimeFilter
+{
+    const ActionsDAG::Node * call = nullptr;
+    bool keeps_null = false;
+};
+
+/// The server writes `or(__applyFilter(id, key), isNull(key))` for the filter of an anti join over a key that can be
+/// `NULL`, and only the call for the other filters. Nothing for another condition.
+std::optional<AppliedRuntimeFilter> tryGetAppliedRuntimeFilter(const ActionsDAG::Node & condition)
+{
+    if (isApplyRuntimeFilter(condition))
+        return AppliedRuntimeFilter{.call = &condition};
+
+    const bool is_function = condition.type == ActionsDAG::ActionType::FUNCTION && condition.function_base;
+    if (!is_function || condition.function_base->getName() != "or" || condition.children.size() != 2)
+        return {};
+
+    const auto & call = *condition.children[0];
+    const auto & null_check = *condition.children[1];
+    const bool is_null_check = null_check.type == ActionsDAG::ActionType::FUNCTION && null_check.function_base
+        && null_check.function_base->getName() == "isNull" && null_check.children.size() == 1;
+    if (!isApplyRuntimeFilter(call) || call.children.size() != 2 || !is_null_check)
+        return {};
+
+    const auto * key = ExpressionWriter::tryGetInput(*call.children[1]);
+    const auto * checked = ExpressionWriter::tryGetInput(*null_check.children[0]);
+    if (!key || !checked || key->result_name != checked->result_name)
+        return {};
+    return AppliedRuntimeFilter{.call = &call, .keeps_null = true};
+}
+
 class PlanDocumentExporter
 {
 public:
@@ -1455,7 +1488,7 @@ private:
         collectConjuncts(*condition_node, conjuncts);
         const bool has_conditions_of_the_server = std::ranges::any_of(conjuncts, [](const ActionsDAG::Node * conjunct)
         {
-            return isApplyRuntimeFilter(*conjunct) || isTopKFilter(*conjunct) || isImpliedIndexHint(*conjunct);
+            return tryGetAppliedRuntimeFilter(*conjunct) || isTopKFilter(*conjunct) || isImpliedIndexHint(*conjunct);
         });
 
         auto condition_writer = makeWriter(input.columns, input.node);
@@ -1468,8 +1501,11 @@ private:
             ASTs other_conditions;
             for (const auto * conjunct : conjuncts)
             {
-                if (isApplyRuntimeFilter(*conjunct))
-                    runtime_filters.push_back(exportAppliedRuntimeFilter(*conjunct, input));
+                if (const auto applied = tryGetAppliedRuntimeFilter(*conjunct))
+                {
+                    runtime_filters.push_back(exportAppliedRuntimeFilter(*applied->call, input));
+                    runtime_filters.back().keeps_null = applied->keeps_null;
+                }
                 else if (!isTopKFilter(*conjunct) && !isImpliedIndexHint(*conjunct))
                     other_conditions.push_back(condition_writer.write(*conjunct));
             }
@@ -1616,11 +1652,6 @@ private:
             const auto & columns = input == 0 ? left.columns : right.columns;
             for (const auto & [build, key_at_join] : filters_of_inputs->second[input])
             {
-                /// A filter for an anti join drops the rows that have a match, so it must know all key values.
-                if (!build->allowsNotExactFilter())
-                    throw Exception(ErrorCodes::NOT_IMPLEMENTED,
-                        "Plan document: a runtime filter that drops the rows with a match has no form in a plan document");
-
                 const auto & plan_name = build->getFilterColumnName();
                 const auto & key_type = build->getInputHeaders().front()->getByName(plan_name).type;
                 const bool is_column_of_input = key_at_join && std::ranges::find(columns, names.get(*key_at_join)) != columns.end();
@@ -1629,8 +1660,11 @@ private:
                         "Plan document: a runtime filter is made from the column '{}' of the plan, which is not a column of "
                         "the join's input in the document or is converted to another type first", plan_name);
 
+                /// A filter for an anti join drops the rows that have a match, so it must know all key values.
                 filters.push_back(PlanDocument::RuntimeFilterUse{
-                    .id = runtimeFilterId(build->getFilterKey()), .key = names.get(*key_at_join)});
+                    .id = runtimeFilterId(build->getFilterKey()),
+                    .key = names.get(*key_at_join),
+                    .excludes = !build->allowsNotExactFilter()});
             }
         }
         return filters;

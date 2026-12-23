@@ -754,14 +754,17 @@ private:
 
     /// The condition of a `read` or `filter` node, and a call of `__applyFilter` for each runtime filter that the node
     /// applies. The calls are in the condition, so the planner and the read handle them as the ones that the server
-    /// adds to a query: a read can move them to `PREWHERE` together with the rest of the condition.
+    /// adds to a query: a read can move them to `PREWHERE` together with the rest of the condition. With `keeps_null`
+    /// the text is the one that the server writes for the filter of an anti join over a key that can be `NULL`.
     String conditionWithRuntimeFilters(const Node & node, const char * what) const
     {
         String condition = node.condition.empty() ? "" : checkedExpression(node.condition, node, what);
         for (const auto & filter : node.apply_runtime_filters)
         {
-            const auto call = fmt::format("{}({}, {})",
+            auto call = fmt::format("{}({}, {})",
                 APPLY_RUNTIME_FILTER_FUNCTION, quoteString(runtimeFilterLookupKey(filter.id)), backQuote(filter.key));
+            if (filter.keeps_null)
+                call = fmt::format("({} OR isNull({}))", call, backQuote(filter.key));
             condition = condition.empty() ? call : fmt::format("({}) AND {}", condition, call);
         }
         return condition;
@@ -774,6 +777,7 @@ private:
         for (const auto & filter : node.apply_runtime_filters)
         {
             const auto & type = header.getByName(filter.key).type;
+            checkKeepsNull(node, filter, type);
             const auto [known_type, is_new] = key_type_of_runtime_filter.emplace(filter.id, type);
             if (!is_new && !known_type->second->equals(*type))
                 throw Exception(ErrorCodes::NOT_IMPLEMENTED,
@@ -781,6 +785,29 @@ private:
                     "node applies it to a column of the type {}. A plan document has no form for a runtime filter over "
                     "columns of more than one type", node.id, filter.id, type->getName(), known_type->second->getName());
         }
+    }
+
+    /// A filter with `excludes` drops the rows that have a match. A row with `NULL` in the key has no match, so
+    /// without `keeps_null` on a key that can be `NULL` the filter would drop rows of the result. On another key, or
+    /// for another filter, the flag would only add a condition that is always false.
+    void checkKeepsNull(const Node & node, const PlanDocument::RuntimeFilterUse & filter, const DataTypePtr & key_type) const
+    {
+        const bool excludes = runtime_filter_places.filters_that_exclude.contains(filter.id);
+        const bool must_keep_null = excludes && isNullableOrLowCardinalityNullable(key_type);
+        if (filter.keeps_null == must_keep_null)
+            return;
+
+        if (must_keep_null)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "Plan document: the node '{}' applies the runtime filter '{}', which has `excludes`, to the column '{}' of "
+                "the type {}. A row with `NULL` in this column has no match in the join, so the filter must not drop it: "
+                "the entry of the filter in `apply_runtime_filters` must have `\"keeps_null\": true`",
+                node.id, filter.id, filter.key, key_type->getName());
+
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "Plan document: the node '{}' applies the runtime filter '{}' to the column '{}' of the type {} with "
+            "`keeps_null`. Only a filter with `excludes` on a column that can have `NULL` has this field",
+            node.id, filter.id, filter.key, key_type->getName());
     }
 
     QueryPlan importFilter(size_t index)
@@ -951,7 +978,7 @@ private:
             header, filter.key, key_type, filter.id, runtimeFilterLookupKey(filter.id),
             RuntimeFilterBuildOptions{
                 .geometry = QueryPlanOptimizations::makeJoinRuntimeFilterGeometry(QueryPlanOptimizationSettings(context)),
-                .polarity = RuntimeFilterPolarity::Contains,
+                .polarity = filter.excludes ? RuntimeFilterPolarity::NotContains : RuntimeFilterPolarity::Contains,
                 .track_key_range = false,
                 .distinct_keys_hint = std::nullopt,
                 .distinct_keys_hint_matches_filter_key = false});
@@ -965,7 +992,9 @@ private:
     {
         auto & join = findJoinStep(plan, node);
         join.setHasRuntimeFilters();
-        join.setRuntimeFilterKeepsMatchingRows();
+        /// As the server does: a filter with `excludes` leaves the rows without a match for the join.
+        if (std::ranges::none_of(node.build_runtime_filters, &PlanDocument::RuntimeFilterUse::excludes))
+            join.setRuntimeFilterKeepsMatchingRows();
 
         const auto is_made_from_right_input = [&](const PlanDocument::RuntimeFilterUse & filter)
         {
