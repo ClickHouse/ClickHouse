@@ -1673,6 +1673,32 @@ bool ParserCreateViewQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expec
             "When creating a refreshable materialized view you can't declare 'POPULATE': "
             "the first refresh fills the view (declare 'EMPTY' to skip it)");
 
+    auto make_view_query = [&]
+    {
+        auto * table_id = table->as<ASTTableIdentifier>();
+        rejectNilUUIDClause(attach, table_id->has_uuid, table_id->uuid);
+
+        auto query = make_intrusive<ASTCreateQuery>();
+        query->attach = attach;
+        query->if_not_exists = if_not_exists;
+        query->is_ordinary_view = is_ordinary_view;
+        query->is_materialized_view = is_materialized_view;
+        query->setIsTemporary(is_temporary);
+        query->database = table_id->getDatabase();
+        query->table = table_id->getTable();
+        query->uuid = table_id->uuid;
+        query->has_uuid = table_id->uuid != UUIDHelpers::Nil;
+        query->has_uuid_clause = table_id->has_uuid;
+        query->cluster = cluster_str;
+
+        if (query->database)
+            query->children.push_back(query->database);
+        if (query->table)
+            query->children.push_back(query->table);
+
+        return query;
+    };
+
     /// AS SELECT ...
     if (!s_as.ignore(pos, expected))
     {
@@ -1681,31 +1707,7 @@ bool ParserCreateViewQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expec
 
         /// ATTACH of a previously detached view: the stored metadata owns its definition, the caller parses the trailing clauses.
         pos = pos_after_name;
-
-        auto * short_attach_table_id = table->as<ASTTableIdentifier>();
-        rejectNilUUIDClause(attach, short_attach_table_id->has_uuid, short_attach_table_id->uuid);
-
-        auto query = make_intrusive<ASTCreateQuery>();
-        node = query;
-
-        query->attach = attach;
-        query->if_not_exists = if_not_exists;
-        query->is_ordinary_view = is_ordinary_view;
-        query->is_materialized_view = is_materialized_view;
-        query->cluster = cluster_str;
-        query->setIsTemporary(is_temporary);
-
-        query->database = short_attach_table_id->getDatabase();
-        query->table = short_attach_table_id->getTable();
-        query->uuid = short_attach_table_id->uuid;
-        query->has_uuid = short_attach_table_id->uuid != UUIDHelpers::Nil;
-        query->has_uuid_clause = short_attach_table_id->has_uuid;
-
-        if (query->database)
-            query->children.push_back(query->database);
-        if (query->table)
-            query->children.push_back(query->table);
-
+        node = make_view_query();
         return true;
     }
 
@@ -1720,31 +1722,12 @@ bool ParserCreateViewQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expec
     if (!comment)
         comment = select_comment;
 
-    auto query = make_intrusive<ASTCreateQuery>();
+    auto query = make_view_query();
     node = query;
 
-    query->attach = attach;
-    query->if_not_exists = if_not_exists;
-    query->is_ordinary_view = is_ordinary_view;
-    query->is_materialized_view = is_materialized_view;
     query->is_populate = is_populate;
     query->is_create_empty = is_create_empty;
     query->replace_view = replace_view;
-    query->setIsTemporary(is_temporary);
-
-    auto * table_id = table->as<ASTTableIdentifier>();
-    rejectNilUUIDClause(attach, table_id->has_uuid, table_id->uuid);
-    query->database = table_id->getDatabase();
-    query->table = table_id->getTable();
-    query->uuid = table_id->uuid;
-    query->has_uuid = table_id->uuid != UUIDHelpers::Nil;
-    query->has_uuid_clause = table_id->has_uuid;
-    query->cluster = cluster_str;
-
-    if (query->database)
-        query->children.push_back(query->database);
-    if (query->table)
-        query->children.push_back(query->table);
 
     query->set(query->columns_list, columns_list);
     query->set(query->aliases_list, aliases_list);
