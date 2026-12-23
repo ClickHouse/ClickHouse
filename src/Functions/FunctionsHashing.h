@@ -1356,8 +1356,48 @@ private:
         executeFixedSizeType<ValueBytesHash<sizeof(FromType), reverse_bytes, false>, first>(key_cols, column, vec_to);
     }
 
-    /// The types that get to `executeGeneric` as numbers in memory (`DateTime64`, `Time`, `Time64`, intervals) are hashed
-    /// as their little-endian bytes, so that the hash does not depend on the byte order of the platform.
+    /// The bytes of a number of a type that has no branch of its own in `executeAny`: `DateTime64`, `Time`, `Time64`,
+    /// intervals, `BFloat16`, the decimals and the big integers. The hash is the one of `executeGeneric`, which hashes
+    /// a `LowCardinality` column of numbers. Returns whether the column is one of numbers.
+    template <bool first>
+    bool executeNumberBytes(
+        const KeyColumnsType & key_cols, const IDataType & type, const IColumn * column, typename ColumnVector<ToType>::Container & vec_to) const
+    {
+        if (!type.isValueRepresentedByNumber())
+            return false;
+        const auto * column_const = typeid_cast<const ColumnConst *>(column);
+        const IColumn & values = column_const ? column_const->getDataColumn() : *column;
+        if (!dynamic_cast<const ColumnFixedSizeHelper *>(&values))
+            return false;
+
+        static constexpr bool reverse_bytes = std::endian::native == std::endian::big;
+        switch (values.sizeOfValueIfFixed())
+        {
+            case 2:
+                executeFixedSizeType<ValueBytesHash<2, reverse_bytes, true>, first>(key_cols, column, vec_to);
+                return true;
+            case 4:
+                executeFixedSizeType<ValueBytesHash<4, reverse_bytes, true>, first>(key_cols, column, vec_to);
+                return true;
+            case 8:
+                executeFixedSizeType<ValueBytesHash<8, reverse_bytes, true>, first>(key_cols, column, vec_to);
+                return true;
+            case 16:
+                executeFixedSizeType<ValueBytesHash<16, reverse_bytes, false>, first>(key_cols, column, vec_to);
+                return true;
+            case 32:
+                executeFixedSizeType<ValueBytesHash<32, reverse_bytes, false>, first>(key_cols, column, vec_to);
+                return true;
+            case 64:
+                executeFixedSizeType<ValueBytesHash<64, reverse_bytes, false>, first>(key_cols, column, vec_to);
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    /// The numbers that get to `executeGeneric` (in a `LowCardinality` column) are hashed as their little-endian bytes,
+    /// so that the hash does not depend on the byte order of the platform.
     static bool isNumberInBigEndianByteOrder(const IDataType & type)
     {
         if constexpr (std::endian::native == std::endian::big)
@@ -2022,16 +2062,10 @@ private:
         else if (which.isUInt16()) executeIntType<UInt16, first>(key_cols, icolumn, vec_to);
         else if (which.isUInt32()) executeIntType<UInt32, first>(key_cols, icolumn, vec_to);
         else if (which.isUInt64()) executeIntType<UInt64, first>(key_cols, icolumn, vec_to);
-        else if (which.isUInt128()) executeBigIntType<UInt128, first>(key_cols, icolumn, vec_to);
-        else if (which.isUInt256()) executeBigIntType<UInt256, first>(key_cols, icolumn, vec_to);
-        else if (which.isUInt512()) executeBigIntType<UInt512, first>(key_cols, icolumn, vec_to);
         else if (which.isInt8()) executeIntType<Int8, first>(key_cols, icolumn, vec_to);
         else if (which.isInt16()) executeIntType<Int16, first>(key_cols, icolumn, vec_to);
         else if (which.isInt32()) executeIntType<Int32, first>(key_cols, icolumn, vec_to);
         else if (which.isInt64()) executeIntType<Int64, first>(key_cols, icolumn, vec_to);
-        else if (which.isInt128()) executeBigIntType<Int128, first>(key_cols, icolumn, vec_to);
-        else if (which.isInt256()) executeBigIntType<Int256, first>(key_cols, icolumn, vec_to);
-        else if (which.isInt512()) executeBigIntType<Int512, first>(key_cols, icolumn, vec_to);
         else if (which.isUUID()) executeBigIntType<UUID, first>(key_cols, icolumn, vec_to);
         else if (which.isIPv4()) executeIntType<IPv4, first>(key_cols, icolumn, vec_to);
         else if (which.isIPv6()) executeBigIntType<IPv6, first>(key_cols, icolumn, vec_to);
@@ -2040,12 +2074,6 @@ private:
         else if (which.isDate()) executeIntType<UInt16, first>(key_cols, icolumn, vec_to);
         else if (which.isDate32()) executeIntType<Int32, first>(key_cols, icolumn, vec_to);
         else if (which.isDateTime()) executeIntType<UInt32, first>(key_cols, icolumn, vec_to);
-        /// TODO: executeIntType() for Decimal32/64 leads to incompatible result
-        else if (which.isDecimal32()) executeBigIntType<Decimal32, first>(key_cols, icolumn, vec_to);
-        else if (which.isDecimal64()) executeBigIntType<Decimal64, first>(key_cols, icolumn, vec_to);
-        else if (which.isDecimal128()) executeBigIntType<Decimal128, first>(key_cols, icolumn, vec_to);
-        else if (which.isDecimal256()) executeBigIntType<Decimal256, first>(key_cols, icolumn, vec_to);
-        else if (which.isDecimal512()) executeBigIntType<Decimal512, first>(key_cols, icolumn, vec_to);
         else if (which.isFloat32()) executeIntType<Float32, first>(key_cols, icolumn, vec_to);
         else if (which.isFloat64()) executeIntType<Float64, first>(key_cols, icolumn, vec_to);
         else if (which.isString()) executeString<first>(key_cols, icolumn, vec_to);
@@ -2053,7 +2081,8 @@ private:
         else if (which.isArray()) executeArray<first>(key_cols, from_type, icolumn, vec_to);
         else if (which.isNothing()) executeNothing<first>(key_cols, icolumn, vec_to);
         else if (which.isNullable()) executeNullable<first>(key_cols, from_type, icolumn, vec_to);
-        else executeGeneric<first>(key_cols, icolumn, vec_to, from_type);
+        else if (!executeNumberBytes<first>(key_cols, *from_type, icolumn, vec_to))
+            executeGeneric<first>(key_cols, icolumn, vec_to, from_type);
     }
 
     /// Return a fixed random-looking magic number when input is empty.
