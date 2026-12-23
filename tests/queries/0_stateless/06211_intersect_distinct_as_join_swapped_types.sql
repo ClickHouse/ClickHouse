@@ -1,10 +1,10 @@
 -- `INTERSECT DISTINCT` must return the column types of the first query.
--- The planner casts the second query to these types only if `IDataType::equals` says that the types are different.
--- But `equals` ignores some differences: the time zone of `DateTime`, `Bool` vs `UInt8`, and the parameters of an
--- aggregate function. In these cases, the second query keeps its own type.
--- When the join swaps its inputs, it returns the columns of the second query, so the result gets the wrong type,
--- for example the time zone of the second query.
+-- The planner casts the second query to these types, also when they differ only in the time zone of `DateTime`.
+-- But it does not cast `Bool` vs `UInt8` or the parameters of an aggregate function, which `IDataType::equals`
+-- ignores. In these cases, the second query keeps its own type.
+-- When the join swaps its inputs, it returns the columns of the second query, so the result gets the wrong type.
 -- So in these cases, the join keeps the first query on the left side, even with `query_plan_join_swap_table = 'true'`.
+-- When only a time zone differs, the second query is cast, so the join can swap.
 -- The `EXPLAIN` checks return 1 when the first query is the left side of the join.
 
 SET rewrite_intersect_except_distinct_to_join = 1, query_plan_optimize_join_order_limit = 10, query_plan_join_swap_table = 'true';
@@ -37,6 +37,10 @@ SELECT finalizeAggregation(s), toTypeName(s) FROM (SELECT s FROM t_first INTERSE
 SELECT max(explain LIKE '%Input (left): __set_operation_0_%') FROM (EXPLAIN actions = 1 SELECT s FROM t_first INTERSECT DISTINCT SELECT s FROM t_second);
 
 -- Only the second column differs in type: the join keeps its sides.
+SELECT k, b, toTypeName(b) FROM (SELECT k, b FROM t_first INTERSECT DISTINCT SELECT k, b FROM t_second);
+SELECT max(explain LIKE '%Input (left): __set_operation_0_%') FROM (EXPLAIN actions = 1 SELECT k, b FROM t_first INTERSECT DISTINCT SELECT k, b FROM t_second);
+
+-- Only the second column differs, in the time zone: it is cast.
 SELECT k, d, toTypeName(d) FROM (SELECT k, d FROM t_first INTERSECT DISTINCT SELECT k, d FROM t_second);
 SELECT max(explain LIKE '%Input (left): __set_operation_0_%') FROM (EXPLAIN actions = 1 SELECT k, d FROM t_first INTERSECT DISTINCT SELECT k, d FROM t_second);
 
