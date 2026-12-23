@@ -85,6 +85,14 @@ def spark_ndv(spark, local_path, table_name):
     return ndv
 
 
+def assert_ndv_matches_spark(spark, local_path, table_name, clickhouse_ndv, distinct_nonempty_strings):
+    # Spark's DataSketches update skips zero-length strings. ClickHouse counts the empty string
+    # once, including after merging Spark's sketch with a new batch containing empty strings.
+    spark_stats = spark_ndv(spark, local_path, table_name)
+    assert spark_stats["s"] == distinct_nonempty_strings
+    assert clickhouse_ndv == {**spark_stats, "s": distinct_nonempty_strings + 1}
+
+
 def test_writes_table_statistics_ndv_spark_interop(started_cluster_iceberg_with_spark):
     instance = started_cluster_iceberg_with_spark.instances["node1"]
     spark = started_cluster_iceberg_with_spark.spark_session
@@ -101,12 +109,15 @@ def test_writes_table_statistics_ndv_spark_interop(started_cluster_iceberg_with_
     _, _, clickhouse_ndv = current_statistics(local_path)
     fix_version_hint_for_spark(local_path)
     assert spark_sketch_estimates(spark, table_name) == clickhouse_ndv
-    assert spark_ndv(spark, local_path, table_name) == clickhouse_ndv
+    assert_ndv_matches_spark(spark, local_path, table_name, clickhouse_ndv, distinct_nonempty_strings=200)
 
-    # The next ClickHouse insert overlaps the first one and unions with Spark's zstd-compressed sketches, so it matches
-    # Spark's full scan only if both engines hash the same bytes for every type.
+    # The next insert overlaps the first one and unions with Spark's zstd-compressed sketches.
+    # The overlapping non-empty values must be hashed identically by both engines.
     default_upload_directory(started_cluster_iceberg_with_spark, storage_type, local_path, local_path)
     instance.query(f"INSERT INTO {table_name} {values(500, 1000)}", settings=settings)
     default_download_directory(started_cluster_iceberg_with_spark, storage_type, local_path, local_path)
     _, _, clickhouse_ndv = current_statistics(local_path)
-    assert spark_ndv(spark, local_path, table_name) == clickhouse_ndv
+    fix_version_hint_for_spark(local_path)
+    spark.sql(f"REFRESH TABLE default.{table_name}")
+    assert spark_sketch_estimates(spark, table_name) == clickhouse_ndv
+    assert_ndv_matches_spark(spark, local_path, table_name, clickhouse_ndv, distinct_nonempty_strings=300)
