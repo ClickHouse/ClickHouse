@@ -1,0 +1,41 @@
+-- ASOF LEFT and INNER JOIN semantics
+1	9.5
+2	\N
+3	\N
+1	9.5
+2	0
+3	0
+1	9.5
+1	9.5
+2	8.5
+3	\N
+-- Inclusive bound and +1ms miss across >, >=, <, <=, and reversed operands
+1	0	1	1	0	1
+-- USING, constant folding, Nullable/LowCardinality bounds, and chained joins
+1	0	1	1	1	1	1	1
+-- Key types: temporal units, Decimal scale, integer overflow, Float32 ULP & Inf
+1
+0
+1
+1
+1
+1
+0
+1
+0
+0
+0
+1
+1
+0
+0
+-- Algorithms, plan serialization, stats cache, AST formatting, and EXPLAIN
+1
+1
+1
+1
+1
+2
+2
+SELECT 1 FROM t1 ASOF LEFT JOIN t2 ON (t1.a = t2.a) AND (t1.t >= t2.t) TOLERANCE toIntervalSecond(5)
+1

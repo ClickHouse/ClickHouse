@@ -1,6 +1,8 @@
 #pragma once
 
+#include <Common/IntervalKind.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <Core/Field.h>
 #include <Core/Joins.h>
 #include <DataTypes/IDataType_fwd.h>
 #include <Interpreters/JoinExpressionActions.h>
@@ -41,6 +43,9 @@ struct JoinOperator
     /// but residual filter is used to filter rows after join.
     /// For INNER JOINs, residual filter is the same as expression
     VectorWithMemoryTracking<JoinActionRef> residual_filter = {};
+
+    std::optional<Field> asof_tolerance = {};
+    std::optional<IntervalKind> asof_tolerance_interval_kind = {};
 
     /// Runtime filters that `HashJoin` should publish as shared `FixedHashMap` runtime filters.
     /// Set by the `joinRuntimeFilter` optimizer pass.

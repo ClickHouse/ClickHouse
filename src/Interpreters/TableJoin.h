@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Core/Field.h>
 #include <Core/Joins.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Core/Names.h>
@@ -200,6 +201,7 @@ private:
     std::optional<JoinOperator> join_operator;
 
     ASOFJoinInequality asof_inequality = ASOFJoinInequality::GreaterOrEquals;
+    std::optional<Field> asof_tolerance = {};
 
     NamesAndTypesList columns_from_left_table;
     NamesAndTypesList result_columns_from_left_table;
@@ -490,6 +492,9 @@ public:
 
     void setAsofInequality(ASOFJoinInequality inequality) { asof_inequality = inequality; }
     ASOFJoinInequality getAsofInequality() const { return asof_inequality; }
+
+    void setAsofTolerance(std::optional<Field> tolerance) { asof_tolerance = std::move(tolerance); }
+    const std::optional<Field> & getAsofTolerance() const { return asof_tolerance; }
 
     ASTPtr leftKeysList() const;
     ASTPtr rightKeysList() const; /// For ON syntax only

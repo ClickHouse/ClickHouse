@@ -51,6 +51,7 @@ struct InsertKeysArgs
     const IColumn * asof_column = nullptr;
     TypeIndex asof_type{};
     ASOFJoinInequality asof_inequality{};
+    const std::optional<Field> * asof_tolerance = nullptr;
 };
 
 /// Emplaces the selected rows in order, skipping NULL keys and rows excluded by the ON mask. Each call to `store` must
@@ -175,6 +176,7 @@ NO_INLINE BuildResult insertKeys(Map & map, KeyGetter & key_getter, const Insert
     [[maybe_unused]] const IColumn * const asof_column = args.asof_column;
     [[maybe_unused]] const TypeIndex asof_type = args.asof_type;
     [[maybe_unused]] const ASOFJoinInequality asof_inequality = args.asof_inequality;
+    [[maybe_unused]] const std::optional<Field> * const asof_tolerance = args.asof_tolerance;
 
     /// The store writes `result` only for a key that is already in the map. The loop has no register left for it, so a write on
     /// every row would cost a load and a store.
@@ -195,7 +197,8 @@ NO_INLINE BuildResult insertKeys(Map & map, KeyGetter & key_getter, const Insert
             {
                 Mapped * time_series_map = &emplace_result.getMapped();
                 if (emplace_result.isInserted())
-                    time_series_map = new (time_series_map) Mapped(createAsofRowRef(asof_type, asof_inequality));
+                    time_series_map = new (time_series_map) Mapped(
+                        createAsofRowRef(asof_type, asof_inequality, asof_tolerance ? *asof_tolerance : std::optional<Field>{}));
                 (*time_series_map)->insert(*asof_column, block_no, ind);
             }
             else if constexpr (std::is_same_v<Maps, HashJoin::MapsOne>)
@@ -305,6 +308,7 @@ BuildResult HashJoinTable::insertTyped(
         args.asof_column = rows.key_columns.back();
         args.asof_type = *settings.asof_type;
         args.asof_inequality = settings.asof_inequality;
+        args.asof_tolerance = settings.asof_tolerance;
     }
     /// The skip bytes of the block, for the inserts of all slots.
     if constexpr (PreparedKeyGetter<KeyGetter>)

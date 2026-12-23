@@ -139,6 +139,21 @@ public:
         is_natural = value;
     }
 
+    [[nodiscard]] bool hasTolerance() const
+    {
+        return children[tolerance_child_index] != nullptr;
+    }
+
+    [[nodiscard]] const QueryTreeNodePtr & getTolerance() const
+    {
+        return children[tolerance_child_index];
+    }
+
+    [[nodiscard]] QueryTreeNodePtr & getTolerance()
+    {
+        return children[tolerance_child_index];
+    }
+
     /// Mark this join as a USING-style join (used when synthesizing USING from NATURAL JOIN)
     void setUsingJoinExpression()
     {
@@ -224,7 +239,8 @@ private:
     static constexpr size_t left_table_expression_child_index = 0;
     static constexpr size_t right_table_expression_child_index = 1;
     static constexpr size_t join_expression_child_index = 2;
-    static constexpr size_t children_size = join_expression_child_index + 1;
+    static constexpr size_t tolerance_child_index = 3;
+    static constexpr size_t children_size = tolerance_child_index + 1;
 };
 
 class CrossJoinNode;

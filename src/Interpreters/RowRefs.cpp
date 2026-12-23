@@ -18,10 +18,13 @@
 #include <Interpreters/HashJoin/gatherJoinOutputColumns.h>
 #include <Interpreters/RowDataStore.h>
 #include <base/Decimal.h>
+#include <base/extended_types.h>
 #include <base/sort.h>
 #include <base/types.h>
 #include <Common/Exception.h>
 #include <Common/FailPoint.h>
+#include <Common/FieldVisitorConvertToNumber.h>
+#include <Common/NaNUtils.h>
 #include <Common/RadixSort.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/assert_cast.h>
@@ -101,6 +104,7 @@ class SortedLookupVector : public SortedLookupVectorBase
 
     /// Decimal and DateTime64 wrap an integer, radix sort works on it.
     using KeyNative = NativeType<TKey>;
+    using ToleranceValue = std::conditional_t<is_floating_point<TKey>, Float64, KeyNative>;
     static constexpr bool can_radix_sort = std::is_arithmetic_v<KeyNative> && !is_floating_point<KeyNative>;
 
 public:
@@ -111,6 +115,46 @@ public:
     static constexpr bool take_last = (inequality == ASOFJoinInequality::Greater || inequality == ASOFJoinInequality::GreaterOrEquals);
     /// Less and GreaterOrEquals need the first entry greater than the value, the other two the first entry not less than it.
     static constexpr bool use_upper_bound = (inequality == ASOFJoinInequality::Less || inequality == ASOFJoinInequality::GreaterOrEquals);
+
+    explicit SortedLookupVector(const std::optional<Field> & tolerance_ = {})
+    {
+        if (!tolerance_)
+            return;
+
+        if constexpr (is_decimal<TKey>)
+            tolerance = tolerance_->safeGet<DecimalField<TKey>>().getValue().value;
+        else if constexpr (is_floating_point<TKey>)
+            tolerance = applyVisitor(FieldVisitorConvertToNumber<Float64>(), *tolerance_);
+        else
+            tolerance = applyVisitor(FieldVisitorConvertToNumber<KeyNative>(), *tolerance_);
+    }
+
+    ALWAYS_INLINE bool withinTolerance(TKey probe, TKey matched) const
+    {
+        const TKey hi_key = take_last ? probe : matched;
+        const TKey lo_key = take_last ? matched : probe;
+
+        if constexpr (is_floating_point<TKey>)
+        {
+            const Float64 hi = static_cast<Float64>(hi_key);
+            const Float64 lo = static_cast<Float64>(lo_key);
+            if (!isFinite(hi) || !isFinite(lo))
+                return false;
+            return (hi - lo) <= *tolerance;
+        }
+        else
+        {
+            using Unsigned = make_unsigned_t<KeyNative>;
+            const auto to_unsigned = [](TKey v) -> Unsigned
+            {
+                if constexpr (is_decimal<TKey>)
+                    return static_cast<Unsigned>(v.value);
+                else
+                    return static_cast<Unsigned>(v);
+            };
+            return static_cast<Unsigned>(to_unsigned(hi_key) - to_unsigned(lo_key)) <= static_cast<Unsigned>(*tolerance);
+        }
+    }
 
     void insert(const IColumn & asof_column, UInt32 block_no, size_t row_num) override
     {
@@ -187,11 +231,15 @@ public:
                 return nullptr;
         }
 
+        if (tolerance.has_value() && !withinTolerance(k, entries[pos].value))
+            return nullptr;
+
         size_t row_ref_index = entries[pos].row_ref_index;
         return &row_refs[row_ref_index];
     }
 
 private:
+    std::optional<ToleranceValue> tolerance;
     std::atomic<bool> sorted = false;
     mutable std::mutex lock;
     Entries entries;
@@ -575,7 +623,7 @@ void StoredColumnsIndex::resolveEmitColumns(
     }
 }
 
-AsofRowRefs createAsofRowRef(TypeIndex type, ASOFJoinInequality inequality)
+AsofRowRefs createAsofRowRef(TypeIndex type, ASOFJoinInequality inequality, const std::optional<Field> & tolerance)
 {
     AsofRowRefs result;
     auto call = [&](const auto & t)
@@ -584,16 +632,16 @@ AsofRowRefs createAsofRowRef(TypeIndex type, ASOFJoinInequality inequality)
         switch (inequality)
         {
             case ASOFJoinInequality::LessOrEquals:
-                result = std::make_unique<SortedLookupVector<T, ASOFJoinInequality::LessOrEquals>>();
+                result = std::make_unique<SortedLookupVector<T, ASOFJoinInequality::LessOrEquals>>(tolerance);
                 break;
             case ASOFJoinInequality::Less:
-                result = std::make_unique<SortedLookupVector<T, ASOFJoinInequality::Less>>();
+                result = std::make_unique<SortedLookupVector<T, ASOFJoinInequality::Less>>(tolerance);
                 break;
             case ASOFJoinInequality::GreaterOrEquals:
-                result = std::make_unique<SortedLookupVector<T, ASOFJoinInequality::GreaterOrEquals>>();
+                result = std::make_unique<SortedLookupVector<T, ASOFJoinInequality::GreaterOrEquals>>(tolerance);
                 break;
             case ASOFJoinInequality::Greater:
-                result = std::make_unique<SortedLookupVector<T, ASOFJoinInequality::Greater>>();
+                result = std::make_unique<SortedLookupVector<T, ASOFJoinInequality::Greater>>(tolerance);
                 break;
             default:
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "Invalid ASOF Join order");

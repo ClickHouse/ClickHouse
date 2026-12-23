@@ -17,6 +17,7 @@
 #include <Processors/Transforms/MergeJoinTransform.h>
 #include <Processors/Transforms/SquashingTransform.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
+#include <Common/FieldVisitorToString.h>
 #include <Common/JSONBuilder.h>
 #include <Common/typeid_cast.h>
 #include <Core/BlockNameMap.h>
@@ -80,7 +81,11 @@ VectorWithMemoryTracking<std::pair<String, String>> describeJoinActions(const Jo
         description.emplace_back("Constant expression value", *join_expression_value ? "true" : "false");
 
     if (table_join.strictness() == JoinStrictness::Asof)
+    {
         description.emplace_back("ASOF inequality", toString(table_join.getAsofInequality()));
+        if (const auto & asof_tolerance = table_join.getAsofTolerance())
+            description.emplace_back("ASOF tolerance", applyVisitor(FieldVisitorToString(), *asof_tolerance));
+    }
 
     if (!table_join.getClauses().empty())
     {

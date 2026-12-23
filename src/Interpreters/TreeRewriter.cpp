@@ -723,6 +723,11 @@ void collectJoinedColumns(TableJoin & analyzed_join, ASTTableJoin & table_join,
 {
     chassert(tables.size() >= 2);
 
+    if (table_join.tolerance_expression)
+        throw Exception(
+            ErrorCodes::NOT_IMPLEMENTED,
+            "TOLERANCE for ASOF JOIN is not supported in TreeRewriter");
+
     if (table_join.using_expression_list)
     {
         const auto & keys = table_join.using_expression_list->as<ASTExpressionList &>();

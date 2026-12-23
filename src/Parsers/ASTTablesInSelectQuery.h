@@ -85,6 +85,7 @@ struct ASTTableJoin : public IAST
     /// Condition. One of fields is non-nullptr.
     ASTPtr using_expression_list;
     ASTPtr on_expression;
+    ASTPtr tolerance_expression;
 
     using IAST::IAST;
     String getID(char) const override { return "TableJoin"; }

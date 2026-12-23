@@ -9,6 +9,9 @@
 #include <IO/Operators.h>
 #include <IO/WriteBufferFromString.h>
 
+#include <DataTypes/DataTypeInterval.h>
+#include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypesNumber.h>
 
@@ -595,6 +598,34 @@ std::unique_ptr<JoinStepLogical> buildJoinStepLogical(
     }
 
     auto join_expression_node = getJoinExpressionFromNode(join_node);
+
+    if (join_node.hasTolerance())
+    {
+        const auto & tolerance_node = join_node.getTolerance();
+        const auto * tolerance_constant = tolerance_node->as<ConstantNode>();
+        if (!tolerance_constant)
+            throw Exception(
+                ErrorCodes::INVALID_JOIN_ON_EXPRESSION,
+                "TOLERANCE for ASOF JOIN must be a constant number or INTERVAL, got {}",
+                tolerance_node->formatASTForErrorMessage());
+
+        if (tolerance_constant->getValue().isNull())
+            throw Exception(
+                ErrorCodes::INVALID_JOIN_ON_EXPRESSION,
+                "TOLERANCE for ASOF JOIN must not be NULL");
+
+        const auto unwrapped_type = removeNullable(removeLowCardinality(tolerance_constant->getResultType()));
+        auto & join_operator = build_context.join_operator;
+        if (const auto * interval_type = typeid_cast<const DataTypeInterval *>(unwrapped_type.get()))
+            join_operator.asof_tolerance_interval_kind = interval_type->getKind();
+        else if (!WhichDataType(unwrapped_type).isNumber() || isBool(unwrapped_type))
+            throw Exception(
+                ErrorCodes::INVALID_JOIN_ON_EXPRESSION,
+                "TOLERANCE for ASOF JOIN must be a numeric or INTERVAL constant, got {}",
+                unwrapped_type->getName());
+
+        join_operator.asof_tolerance = tolerance_constant->getValue();
+    }
 
     const auto & query_settings = build_context.planner_context->getQueryContext()->getSettingsRef();
     const auto & join_algorithms = query_settings[Setting::join_algorithm];

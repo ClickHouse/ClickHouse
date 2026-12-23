@@ -29,6 +29,7 @@
 #include <Storages/IStorage.h>
 #include <Storages/StorageValues.h>
 #include <Common/Exception.h>
+#include <Common/FieldVisitorHash.h>
 #include <Common/SipHash.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/logger_useful.h>
@@ -565,7 +566,13 @@ void calculateHashTableCacheKeys(
             /// changes which rows match and thus the output, so the same inputs under different
             /// inequalities must not share collected statistics.
             if (table_join.strictness() == JoinStrictness::Asof)
+            {
                 frame.hash.update(static_cast<uint8_t>(table_join.getAsofInequality()));
+                const auto & asof_tolerance = table_join.getAsofTolerance();
+                frame.hash.update(asof_tolerance.has_value());
+                if (asof_tolerance)
+                    applyVisitor(FieldVisitorHash(frame.hash), *asof_tolerance);
+            }
             frame.hash.update(table_join.joinUseNulls());
             /// The residual on-clause predicate is a DAG whose node names come from
             /// `calculateActionNodeName` and are therefore branch-local; hash what it computes instead.

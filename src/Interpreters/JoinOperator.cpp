@@ -6,13 +6,16 @@
 #include <Core/ProtocolDefines.h>
 
 #include <Columns/IColumn.h>
+#include <Common/FieldVisitorToString.h>
 #include <Common/MemoryTrackerUtils.h>
 #include <Common/formatReadable.h>
 #include <Common/logger_useful.h>
 #include <Core/Settings.h>
 #include <Core/SettingsQuirks.h>
 #include <DataTypes/IDataType.h>
+#include <IO/ReadHelpers.h>
 #include <IO/WriteBufferFromString.h>
+#include <IO/WriteHelpers.h>
 #include <IO/Operators.h>
 #include <Processors/QueryPlan/QueryPlanSerializationSettings.h>
 
@@ -626,6 +629,23 @@ void JoinOperator::serialize(WriteBuffer & out, const ActionsDAG * actions_dag, 
 
     if (step_version >= 1)
         serializeJoinSetOperation(set_operation, out);
+
+    if (step_version < 2 && asof_tolerance.has_value())
+        throw Exception(
+            ErrorCodes::SUPPORT_IS_DISABLED,
+            "Serializing ASOF JOIN with TOLERANCE requires query plan serialization version >= {}",
+            DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_ASOF_TOLERANCE);
+
+    if (step_version >= 2)
+    {
+        writeBinary(asof_tolerance.has_value(), out);
+        if (asof_tolerance)
+            writeFieldBinary(*asof_tolerance, out);
+
+        writeBinary(asof_tolerance_interval_kind.has_value(), out);
+        if (asof_tolerance_interval_kind)
+            writeBinary(asof_tolerance_interval_kind->toBinary(), out);
+    }
 }
 
 static VectorWithMemoryTracking<JoinActionRef> deserializeNodeList(ReadBuffer & in, const ActionsDAG::NodeRawConstPtrs & id_to_node, JoinExpressionActions & expression_actions)
@@ -668,15 +688,42 @@ JoinOperator JoinOperator::deserialize(ReadBuffer & in, JoinExpressionActions & 
     if (step_version >= 1)
         result.set_operation = deserializeJoinSetOperation(in);
 
+    if (step_version >= 2)
+    {
+        bool has_tolerance = false;
+        readBinary(has_tolerance, in);
+        if (has_tolerance)
+            result.asof_tolerance = readFieldBinary(in);
+
+        bool has_interval_kind = false;
+        readBinary(has_interval_kind, in);
+        if (has_interval_kind)
+        {
+            UInt8 kind_value = 0;
+            readBinary(kind_value, in);
+            result.asof_tolerance_interval_kind = IntervalKind::fromBinary(kind_value);
+        }
+
+        if (has_interval_kind && !has_tolerance)
+            throw Exception(ErrorCodes::INCORRECT_DATA, "ASOF tolerance interval kind set without a tolerance value");
+        if (has_tolerance && result.strictness != JoinStrictness::Asof)
+            throw Exception(ErrorCodes::INCORRECT_DATA, "ASOF tolerance is only valid for ASOF JOIN");
+    }
+
     return result;
 }
 
 String JoinOperator::dump() const
 {
-    return fmt::format("JoinOperator(kind={}, strictness={}{}, locality={}, expression=[{}], residual_filter=[{}])",
+    return fmt::format("JoinOperator(kind={}, strictness={}{}, locality={}, expression=[{}], residual_filter=[{}]{})",
         toString(kind), toString(strictness), set_operation == JoinSetOperation::None ? "" : fmt::format(", set_operation={}", toString(set_operation)), toString(locality),
         fmt::join(expression | std::views::transform(&JoinActionRef::dump), ", "),
-        fmt::join(residual_filter | std::views::transform(&JoinActionRef::dump), ", "));
+        fmt::join(residual_filter | std::views::transform(&JoinActionRef::dump), ", "),
+        asof_tolerance
+            ? fmt::format(", asof_tolerance={}{}",
+                applyVisitor(FieldVisitorToString(), *asof_tolerance),
+                asof_tolerance_interval_kind ? fmt::format(" {}", asof_tolerance_interval_kind->toKeyword()) : "")
+            : "");
 }
 
 }

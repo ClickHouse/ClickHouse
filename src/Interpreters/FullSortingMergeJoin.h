@@ -93,6 +93,10 @@ public:
         if (table_join->getMixedJoinExpression())
             return false;
 
+        /// `MergeJoinAlgorithm` compares via `IColumn::compareAt` without key distance.
+        if (table_join->getAsofTolerance().has_value())
+            return false;
+
         bool support_storage = !table_join->isSpecialStorage();
 
         const auto & on_expr = table_join->getOnlyClause();

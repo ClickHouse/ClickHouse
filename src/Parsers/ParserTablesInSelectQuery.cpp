@@ -365,10 +365,18 @@ bool ParserTablesInSelectQueryElement::parseImpl(Pos & pos, ASTPtr & node, Expec
             }
         }
 
+        if (ParserKeyword(Keyword::TOLERANCE).ignore(pos, expected))
+        {
+            if (!ParserExpression().parse(pos, table_join->tolerance_expression, expected))
+                return false;
+        }
+
         if (table_join->using_expression_list)
             table_join->children.emplace_back(table_join->using_expression_list);
         if (table_join->on_expression)
             table_join->children.emplace_back(table_join->on_expression);
+        if (table_join->tolerance_expression)
+            table_join->children.emplace_back(table_join->tolerance_expression);
 
         res->table_join = table_join;
     }
@@ -964,6 +972,34 @@ For example, consider the following tables:
 <Note>
 Of the JOIN algorithms, only [`hash`](/concepts/features/operations/select/join-algorithms#hash) and [`full_sorting_merge`](/concepts/features/operations/select/join-algorithms#full-sorting-merge) support `ASOF` strictness. See [Supported JOIN types per algorithm](/concepts/features/operations/select/join-algorithms#supported-join-types-per-algorithm).
 `ASOF` is **not** supported in the [Join](/reference/engines/table-engines/special/join) table engine.
+</Note>
+
+### TOLERANCE {#asof-join-tolerance}
+
+By default `ASOF JOIN` matches the closest row regardless of how far away it is. An optional `TOLERANCE` clause caps that distance:
+
+```sql
+SELECT trades.time, trades.price, quotes.bid
+FROM trades
+ASOF LEFT JOIN quotes
+ON trades.symbol = quotes.symbol AND trades.time >= quotes.time
+TOLERANCE INTERVAL 5 SECOND
+```
+
+Only matches whose distance is less than or equal to the bound are returned (inclusive). With `ASOF LEFT JOIN`, a left row whose closest match exceeds the bound is kept with default or `NULL` values on the right according to [`join_use_nulls`](/reference/settings/session-settings/join#join_use_nulls); with `ASOF JOIN`, it is dropped.
+
+The bound must be a constant expression: either an `INTERVAL` (for date/time `ASOF` keys) or a non-negative number in the native units of the `ASOF` key (for example, `TOLERANCE 5000` equals `TOLERANCE INTERVAL 5 SECOND` for `DateTime64(3)`).
+
+The following are rejected with an error:
+
+- `MONTH`, `QUARTER`, and `YEAR` intervals, which do not have a fixed duration.
+- An `INTERVAL` applied to a non-date/time key.
+- A bound finer than the key's resolution (such as `INTERVAL 1 MICROSECOND` on `DateTime64(3)` or `0.5` on an integer key).
+- Negative bounds, `NaN`, non-finite floats, `NULL`, non-numeric/`INTERVAL` types, or bounds exceeding the range of the `ASOF` key type.
+- `Enum` and `Bool` `ASOF` keys.
+
+<Note>
+`TOLERANCE` is supported by hash-based [`join_algorithm`](/reference/settings/session-settings/join#join_algorithm) algorithms (`hash`, `parallel_hash`, `default`, `auto`). `full_sorting_merge` declines joins with `TOLERANCE`: if another algorithm is enabled it is used as fallback, otherwise the query fails with `NOT_IMPLEMENTED`.
 </Note>
 
 ## PASTE JOIN usage {#paste-join-usage}

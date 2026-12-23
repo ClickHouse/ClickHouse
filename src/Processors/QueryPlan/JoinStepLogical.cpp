@@ -1,4 +1,8 @@
 #include <Columns/ColumnConst.h>
+#include <Common/FieldVisitorConvertToNumber.h>
+#include <Common/FieldVisitorToString.h>
+#include <Common/IntervalKind.h>
+#include <Common/NaNUtils.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
@@ -22,6 +26,7 @@
 #include <Core/Settings.h>
 
 #include <DataTypes/DataTypesNumber.h>
+#include <DataTypes/DataTypesDecimal.h>
 #include <DataTypes/DataTypeDynamic.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeLowCardinality.h>
@@ -55,6 +60,7 @@
 #include <Interpreters/PasteJoin.h>
 #include <Interpreters/TableJoin.h>
 #include <Interpreters/HashTablesStatistics.h>
+#include <Interpreters/convertFieldToType.h>
 
 #include <IO/Operators.h>
 
@@ -78,6 +84,7 @@
 #include <Storages/StorageJoin.h>
 
 #include <Processors/QueryPlan/Optimizations/joinOrder.h>
+#include <base/arithmeticOverflow.h>
 #include <algorithm>
 #include <memory>
 #include <optional>
@@ -102,6 +109,138 @@ namespace ErrorCodes
     extern const int INVALID_JOIN_ON_EXPRESSION;
     extern const int INCORRECT_DATA;
     extern const int ILLEGAL_COLUMN;
+}
+
+namespace
+{
+Field convertToleranceToStorageField(const Field & value, const DataTypePtr & unwrapped)
+{
+    try
+    {
+        WhichDataType which(unwrapped);
+
+        if (which.isEnum() || isBool(unwrapped))
+            throw Exception(ErrorCodes::INVALID_JOIN_ON_EXPRESSION,
+                "TOLERANCE for ASOF JOIN is not supported for ASOF key type {}",
+                unwrapped->getName());
+
+        /// Keep Float64 to avoid Float32 ULP rounding.
+        if (which.isFloat() || which.isBFloat16())
+        {
+            Float64 v = applyVisitor(FieldVisitorConvertToNumber<Float64>(), value);
+            if (!isFinite(v) || v < 0)
+                throw Exception(ErrorCodes::INVALID_JOIN_ON_EXPRESSION,
+                    "TOLERANCE for ASOF JOIN must be a finite non-negative number");
+            return Field(v);
+        }
+
+        /// Bare numbers are ticks (10^-S s); convertFieldToType(..., DataTypeDateTime64) would rescale by 10^S.
+        if (which.isDateTime64())
+        {
+            Field ticks = convertFieldToType(value, DataTypeInt64(), nullptr, {}, /*strict=*/true);
+            if (ticks.isNull() || ticks.safeGet<Int64>() < 0)
+                throw Exception(ErrorCodes::INVALID_JOIN_ON_EXPRESSION,
+                    "TOLERANCE for ASOF JOIN cannot be represented exactly in the ASOF key type {}",
+                    unwrapped->getName());
+            return DecimalField<DateTime64>(DateTime64(ticks.safeGet<Int64>()), getDecimalScale(*unwrapped));
+        }
+
+        DataTypePtr target_type = unwrapped;
+        if (which.isDate())
+            target_type = std::make_shared<DataTypeUInt16>();
+        else if (which.isDate32())
+            target_type = std::make_shared<DataTypeInt32>();
+        else if (which.isDateTime())
+            target_type = std::make_shared<DataTypeUInt32>();
+        else if (which.isTime())
+            target_type = std::make_shared<DataTypeInt32>();
+
+        Field converted = convertFieldToType(value, *target_type, nullptr, {}, /*strict=*/true);
+        if (converted.isNull())
+            throw Exception(ErrorCodes::INVALID_JOIN_ON_EXPRESSION,
+                "TOLERANCE for ASOF JOIN cannot be represented exactly in the ASOF key type {}",
+                unwrapped->getName());
+        return converted;
+    }
+    catch (const Exception & e)
+    {
+        if (e.code() == ErrorCodes::INVALID_JOIN_ON_EXPRESSION)
+            throw;
+        throw Exception(ErrorCodes::INVALID_JOIN_ON_EXPRESSION,
+            "TOLERANCE for ASOF JOIN cannot be represented exactly in the ASOF key type {}",
+            unwrapped->getName());
+    }
+}
+
+Field convertAsofToleranceToKeyUnits(
+    const Field & tolerance,
+    std::optional<IntervalKind> interval_kind,
+    const DataTypePtr & key_type)
+{
+    const DataTypePtr unwrapped = removeNullable(removeLowCardinality(key_type));
+
+    Float64 magnitude = 0;
+    try
+    {
+        magnitude = applyVisitor(FieldVisitorConvertToNumber<Float64>(), tolerance);
+    }
+    catch (const Exception &)
+    {
+        throw Exception(ErrorCodes::INVALID_JOIN_ON_EXPRESSION,
+            "TOLERANCE for ASOF JOIN must be a non-negative number or INTERVAL");
+    }
+
+    if (isNaN(magnitude) || magnitude < 0)
+        throw Exception(ErrorCodes::INVALID_JOIN_ON_EXPRESSION,
+            "TOLERANCE for ASOF JOIN must not be negative or NaN");
+
+    if (!interval_kind)
+        return convertToleranceToStorageField(tolerance, unwrapped);
+
+    if (!interval_kind->isFixedLength())
+        throw Exception(ErrorCodes::INVALID_JOIN_ON_EXPRESSION,
+            "TOLERANCE for ASOF JOIN cannot be given in {}, because it is not a fixed length of time",
+            interval_kind->toString());
+
+    Field exact_units = convertFieldToType(tolerance, DataTypeInt128(), nullptr, {}, /*strict=*/true);
+    if (exact_units.isNull())
+        throw Exception(ErrorCodes::INVALID_JOIN_ON_EXPRESSION,
+            "TOLERANCE for ASOF JOIN INTERVAL count is out of range");
+
+    Int128 total_ns = 0;
+    if (common::mulOverflow(exact_units.safeGet<Int128>(), Int128(interval_kind->toAvgNanoseconds()), total_ns))
+        throw Exception(ErrorCodes::INVALID_JOIN_ON_EXPRESSION,
+            "TOLERANCE for ASOF JOIN is too large to express as a duration");
+
+    Int128 ns_per_key_unit = 0;
+    WhichDataType which(unwrapped);
+    if (which.isDateTime64())
+    {
+        const UInt32 scale = getDecimalScale(*unwrapped);
+        if (scale > 9)
+            throw Exception(ErrorCodes::INVALID_JOIN_ON_EXPRESSION,
+                "Unsupported DateTime64 scale {} for ASOF JOIN TOLERANCE", scale);
+        ns_per_key_unit = 1;
+        for (UInt32 i = scale; i < 9; ++i)
+            ns_per_key_unit *= 10;
+    }
+    else if (which.isDateTime() || which.isTime())
+        ns_per_key_unit = Int128(1'000'000'000);
+    else if (which.isDate() || which.isDate32())
+        ns_per_key_unit = Int128(1'000'000'000) * 86400;
+    else
+        throw Exception(ErrorCodes::INVALID_JOIN_ON_EXPRESSION,
+            "TOLERANCE for ASOF JOIN was given as an INTERVAL, but the ASOF key has type {}, "
+            "which is not a date or time type",
+            key_type->getName());
+
+    if (total_ns % ns_per_key_unit != 0)
+        throw Exception(ErrorCodes::INVALID_JOIN_ON_EXPRESSION,
+            "TOLERANCE for ASOF JOIN is finer than the resolution of the ASOF key type {}",
+            key_type->getName());
+
+    return convertToleranceToStorageField(Field(total_ns / ns_per_key_unit), unwrapped);
+}
 }
 
 static std::optional<ASOFJoinInequality> operatorToAsofInequality(JoinConditionOperator op)
@@ -348,6 +487,10 @@ VectorWithMemoryTracking<std::pair<String, String>> JoinStepLogical::describeJoi
 
     description.emplace_back("Type", toString(join_operator.kind));
     description.emplace_back("Strictness", toString(join_operator.strictness));
+    if (join_operator.asof_tolerance)
+        description.emplace_back("ASOF tolerance", fmt::format("{}{}",
+            applyVisitor(FieldVisitorToString(), *join_operator.asof_tolerance),
+            join_operator.asof_tolerance_interval_kind ? fmt::format(" {}", join_operator.asof_tolerance_interval_kind->toKeyword()) : ""));
     if (join_operator.set_operation != JoinSetOperation::None)
         description.emplace_back("Set operation", String(toString(join_operator.set_operation)));
     description.emplace_back("Locality", toString(join_operator.locality));
@@ -2342,6 +2485,9 @@ static QueryPlanNode buildPhysicalJoinImpl(
             used_expressions.push_back(rhs);
 
             table_join->setAsofInequality(*asof_inequality_op);
+            if (join_operator.asof_tolerance)
+                table_join->setAsofTolerance(convertAsofToleranceToKeyUnits(
+                    *join_operator.asof_tolerance, join_operator.asof_tolerance_interval_kind, lhs.getType()));
             table_join_clauses.front().addKey(lhs.getColumnName(), rhs.getColumnName(), /* null_safe_comparison = */ false);
         }
         if (found_asof_predicate_it == join_expression.end())
@@ -3396,7 +3542,11 @@ void registerJoinStep(QueryPlanStepRegistry & registry);
 void registerJoinStep(QueryPlanStepRegistry & registry)
 {
     /// Version 1 adds the set operation of the join.
-    const QueryPlanStepRegistry::StepVersions versions{{0, 0}, {1, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_SET_OPERATION_AS_JOIN}};
+    /// Version 2 adds the ASOF `TOLERANCE` bound and optional `IntervalKind`.
+    const QueryPlanStepRegistry::StepVersions versions{
+        {0, 0},
+        {1, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_SET_OPERATION_AS_JOIN},
+        {2, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_ASOF_TOLERANCE}};
     registry.registerStep("Join", JoinStepLogical::deserialize, versions);
 }
 

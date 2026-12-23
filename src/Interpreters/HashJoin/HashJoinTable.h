@@ -7,6 +7,7 @@
 #include <Interpreters/HashJoin/KeyGetter.h>
 #include <Interpreters/JoinUtils.h>
 #include <Columns/IColumn.h>
+#include <Core/Field.h>
 #include <Common/Arena.h>
 #include <Common/HashTable/Prefetching.h>
 
@@ -233,6 +234,7 @@ public:
         bool must_keep_right_blocks;
         std::optional<TypeIndex> asof_type;
         ASOFJoinInequality asof_inequality;
+        const std::optional<Field> * asof_tolerance = nullptr;
     };
 
     /// Routes `rows` over the slots and inserts the rows of each slot under its lock. Keys and row lists go to the arena of

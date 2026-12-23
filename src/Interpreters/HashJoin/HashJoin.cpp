@@ -1208,7 +1208,8 @@ bool HashJoin::addBlockToJoin(const Block & source_block, size_t /* num_rows */,
                         .enable_software_prefetch = enableSoftwarePrefetch(),
                         .must_keep_right_blocks = mustKeepRightBlocks(),
                         .asof_type = getAsofType(),
-                        .asof_inequality = getAsofInequality()};
+                        .asof_inequality = getAsofInequality(),
+                        .asof_tolerance = &getAsofTolerance()};
                     const BuildResult result = data->tables[onexpr_idx]->insert<Maps>(
                         settings,
                         {key_columns, stored_columns->selector, stored_columns->block_no, null_map, join_mask_col},
@@ -2079,6 +2080,11 @@ void HashJoin::releaseJoinMaps()
         table->releaseArenas();
     }
     data->setBytes(data->bucket_bytes, 0);
+}
+
+const std::optional<Field> & HashJoin::getAsofTolerance() const
+{
+    return table_join->getAsofTolerance();
 }
 
 const ColumnWithTypeAndName & HashJoin::rightAsofKeyColumn() const
