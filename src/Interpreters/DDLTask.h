@@ -100,6 +100,8 @@ struct DDLLogEntry
     Strings initiator_user_roles;
 
     void setSettingsIfRequired(ContextPtr context);
+    /// The version becomes at least `INITIATOR_USER_VERSION`, so that the entry stores the user.
+    void setInitiatorUserIfRequired(ContextPtr context);
     [[nodiscard]] String toString() const;
     void parse(const String & data);
     void assertVersion() const;
