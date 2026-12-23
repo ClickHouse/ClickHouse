@@ -854,7 +854,6 @@ crash_log:
 #
 #     flush_interval_milliseconds: ''
 #     max_size_rows: ''
-#     reserved_size_rows: ''
 #     buffer_size_rows_flush_threshold: ''
 #     flush_on_crash: ''
 #     skip_alias_columns: ''
