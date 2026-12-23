@@ -2,7 +2,7 @@
 
 #include <Columns/ColumnsNumber.h>
 #include <Core/Block.h>
-#include <Core/ProtocolDefines.h>
+#include <Core/QueryPlanProtocolDefines.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Functions/FunctionFactory.h>
 #include <IO/ReadBufferFromString.h>

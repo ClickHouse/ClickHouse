@@ -121,6 +121,9 @@ reads of segments that are close in the file are merged into one request (up to 
 files and 16 MiB for remote storage). Filter pushdown reduces the amount of data read and decoded
 by selective queries.
 
+`PREWHERE` is supported. Its conditions that the scan applies exactly are not evaluated again, and a column that
+only they use is not read.
+
 A query with a `WHERE` condition records which ranges of 65536 rows of a file returned no rows, so that with
 the [query condition cache](/concepts/features/performance/caches/query-condition-cache) a later query with the
 same condition does not read them.

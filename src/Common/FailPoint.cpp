@@ -132,6 +132,7 @@ namespace DB
     PAUSEABLE(distributed_cache_temp_pause_before_read) \
     PAUSEABLE(distributed_cache_temp_pause_before_renewal_batch) \
     PAUSEABLE(distributed_cache_pause_after_request_header) \
+    PAUSEABLE(distributed_cache_server_pause_drop_cache) \
     REGULAR(distributed_cache_temp_renewal_due_soon) \
     ONCE(distributed_cache_fail_continue_read_request) \
     ONCE(distributed_cache_fail_choose_server) \
@@ -321,6 +322,7 @@ namespace DB
     REGULAR(plain_rewritable_object_storage_azure_not_found_on_init) \
     PAUSEABLE(storage_merge_tree_background_clear_old_parts_pause) \
     PAUSEABLE(storage_merge_tree_load_mutations_pause_before_read) \
+    PAUSEABLE(storage_merge_tree_load_mutations_pause_after_failed_read) \
     PAUSEABLE(merge_tree_drop_all_data_pause_before_removing_parts) \
     PAUSEABLE(storage_merge_create_children_plans_pause) \
     PAUSEABLE_ONCE(storage_shared_merge_tree_mutate_pause_before_wait) \
@@ -378,6 +380,8 @@ namespace DB
     ONCE(backup_from_snapshot_fail_before_progress_cleanup) \
     ONCE(backup_fail_writing_file) \
     ONCE(backup_fail_before_writing_metadata) \
+    ONCE(backup_fail_while_finalizing_archive) \
+    ONCE(backup_fail_before_removing_lock_file) \
     ONCE(backup_fail_after_writing_encryption_config) \
     ONCE(backup_fail_lock_file_check_after_creation) \
     ONCE(backup_fail_lock_file_removal) \
