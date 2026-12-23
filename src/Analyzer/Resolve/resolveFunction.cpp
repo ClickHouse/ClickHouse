@@ -39,6 +39,7 @@
 #include <Core/UUID.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNothing.h>
@@ -53,6 +54,7 @@
 #include <Interpreters/ExternalDictionariesLoader.h>
 #include <Interpreters/formatWithPossiblyHidingSecrets.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
+#include <Storages/StorageSet.h>
 #include <Interpreters/misc.h>
 #include <Functions/IFunctionAdaptors.h>
 #include <Functions/FunctionFactory.h>
@@ -999,13 +1001,18 @@ static std::shared_ptr<ListNode> makeInArrayArgumentsList(
     /// such as `Array(...)` or `Map(...)`, are left as they are - the `Nullable` wrapper would be
     /// rejected when the column is created. `Tuple(...)` is left as it is as well: a tuple array
     /// that contains `NULL` already has `Nullable(Tuple(...))` elements, and the tuple comparison
-    /// gives the same results as the scalar one without the wrapper.
-    if ((rhs_has_null || !compare_nulls)
-        && !isTuple(common_type))
-        common_type = makeNullableOrLowCardinalityNullableSafe(common_type);
+    /// gives the same results as the scalar one without the wrapper. A `SimpleAggregateFunction` is
+    /// replaced with its storage type for the element it converts, which has the same column.
+    const bool make_nullable = (rhs_has_null || !compare_nulls)
+        && !isTuple(common_type) && !isNullableOrLowCardinalityNullable(common_type);
 
     for (const auto & arg : array_elements)
-        array_arguments_list->getNodes().push_back(cast_node_to_type(arg, common_type, scope));
+    {
+        const auto target_type = make_nullable
+            ? makeNullableOrLowCardinalityNullableSafe(removeSimpleAggregateFunction(common_type, arg->getResultType()))
+            : common_type;
+        array_arguments_list->getNodes().push_back(cast_node_to_type(arg, target_type, scope));
+    }
 
     return array_arguments_list;
 }
@@ -2687,7 +2694,9 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
             /// If its single column is an Array one dimension deeper than the left argument,
             /// interpret it as the set of the array's elements, exactly like an array subquery,
             /// an array literal, or an array-returning function on the right side of IN.
-            flattenArrayTableExpressionOnRightOfIn(in_second_argument, in_first_argument, table_node->getStorageSnapshot(), scope.context);
+            /// A set-backed table, also behind a `StorageAlias`, cannot be read, so it is never flattened.
+            if (!getSetStorageFromTable(table_node->getStorage(), scope.context))
+                flattenArrayTableExpressionOnRightOfIn(in_second_argument, in_first_argument, table_node->getStorageSnapshot(), scope.context);
         }
         else if (table_function_node)
         {
@@ -3013,8 +3022,9 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                         if (!is_number_comparison && !tryGetLeastSupertype(DataTypes{left_type, right_type}))
                         {
                             DataTypePtr cast_elements_to = left_type;
-                            if (isNullableOrLowCardinalityNullable(right_type) || !compare_nulls)
-                                cast_elements_to = makeNullableOrLowCardinalityNullableSafe(cast_elements_to);
+                            if ((isNullableOrLowCardinalityNullable(right_type) || !compare_nulls)
+                                && !isNullableOrLowCardinalityNullable(left_type))
+                                cast_elements_to = makeNullableOrLowCardinalityNullableSafe(removeSimpleAggregateFunction(left_type, right_type));
                             right_argument = castNodeToType(right_argument, cast_elements_to, scope);
                         }
                     }

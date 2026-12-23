@@ -10,7 +10,7 @@
 #include <Client/ConnectionPool.h>
 #include <Core/Block.h>
 #include <Core/Joins.h>
-#include <Core/ProtocolDefines.h>
+#include <Core/QueryPlanProtocolDefines.h>
 #include <IO/SipHashingWriteBuffer.h>
 #include <IO/WriteHelpers.h>
 #include <Parsers/IAST.h>
@@ -868,11 +868,11 @@ static UInt64 mixGroupByCapsIntoKey(const QueryPlan::Node & aggregating_node, UI
 /// and with it the verdict that a run stores in the statistics (see `Aggregator::adaptiveStagingVerdict`).
 /// The limit sets the count that the pruning compares with, so both depend on it. Such a step then keeps
 /// statistics of its own: the same aggregation without the pruning, or with another limit, neither follows
-/// its verdict nor overwrites it.
+/// its verdict nor overwrites it. A `max` or `min` rank is not mixed in: `adaptiveTopKPruningFreesStaging` never weighs it.
 static UInt64 mixAdaptiveTopKPruningIntoKey(const AggregatingStep & aggregating, UInt64 key)
 {
     const auto & params = aggregating.getParams();
-    if (!params.adaptiveTopKPrunes())
+    if (!params.adaptiveTopKPrunes() || params.bucket_top_k_extremum != Aggregator::Params::BucketTopKExtremum::None)
         return key;
 
     SipHash hash;
