@@ -547,16 +547,7 @@ NameAndTypePair chooseSmallestColumnToReadFromStorage(
         throw Exception(ErrorCodes::UNSUPPORTED_METHOD,
             "Cannot read from table expression with no columns");
 
-    /// Skip the columns the storage cannot read with this query, unless none is left: then `read` reports why.
-    if (const auto unreadable = storage->getUnreadableColumns(query_context); !unreadable.empty())
-    {
-        NamesAndTypesList readable;
-        for (const auto & column : column_names_and_types)
-            if (!unreadable.contains(column.getNameInStorage()))
-                readable.push_back(column);
-        if (!readable.empty())
-            column_names_and_types = std::move(readable);
-    }
+    column_names_and_types = storage->removeUnreadableColumns(std::move(column_names_and_types), query_context);
 
     return ExpressionActions::getCheapestColumnToRead(
         column_names_and_types, storage->getColumnSizes(), /*skip_subcolumns=*/ !filtered_by_allowed_columns);
@@ -1125,7 +1116,10 @@ void updatePrewhereOutputsIfNeeded(SelectQueryInfo & table_expression_query_info
     prewhere_outputs.insert(prewhere_outputs.end(), required_output_nodes.begin(), required_output_nodes.end());
 }
 
+/// `storage_id` is the name the analyzer resolved the table by: a concurrent `EXCHANGE TABLES` can rename the storage
+/// while the query reads it, and the row policies of the new name do not apply.
 std::optional<FilterDAGInfo> buildRowPolicyFilterIfNeeded(const StoragePtr & storage,
+    const StorageID & storage_id,
     SelectQueryInfo & table_expression_query_info,
     PlannerContextPtr & planner_context,
     std::set<std::string> & used_row_policies,
@@ -1133,7 +1127,7 @@ std::optional<FilterDAGInfo> buildRowPolicyFilterIfNeeded(const StoragePtr & sto
 {
     const auto & query_context = planner_context->getQueryContext();
 
-    auto row_policy_filter = getEffectiveRowPolicyFilter(*storage, query_context);
+    auto row_policy_filter = getEffectiveRowPolicyFilter(*storage, storage_id, query_context);
     if (!row_policy_filter)
         return {};
 
@@ -1317,14 +1311,23 @@ bool lateralSubqueryHasVolatileHiddenFilter(const QueryTreeNodePtr & node, const
     /// Mirror the read-planning path, which attaches both kinds of hidden filters to table functions too,
     /// and matches `additional_table_filters` by the original alias of the table expression.
     StoragePtr storage;
+    StorageID storage_id = StorageID::createEmpty();
     if (const auto * table_node = node->as<TableNode>())
+    {
         storage = table_node->getStorage();
+        storage_id = table_node->getStorageID();
+    }
     else if (const auto * table_function_node = node->as<TableFunctionNode>())
+    {
         storage = table_function_node->getStorage();
+
+        if (storage)
+            storage_id = table_function_node->getStorageID();
+    }
 
     if (storage)
     {
-        if (auto row_policy_filter = getEffectiveRowPolicyFilter(*storage, query_context);
+        if (auto row_policy_filter = getEffectiveRowPolicyFilter(*storage, storage_id, query_context);
             row_policy_filter && astContainsFunctionVolatileInScopeOfQuery(row_policy_filter->expression, query_context))
             return true;
 
@@ -1548,6 +1551,7 @@ bool containsWindowFunction(const IAST & node)
 /// - ORDER BY items must be plain column references resolved to this view
 void pushOrderByIntoView(
     const StoragePtr & storage,
+    const StorageID & storage_id,
     const StorageSnapshotPtr & storage_snapshot,
     const SelectQueryInfo & select_query_info,
     const QueryTreeNodePtr & table_expression,
@@ -1642,7 +1646,7 @@ void pushOrderByIntoView(
     /// `StorageView` does not support prewhere), so pushing `LIMIT` would
     /// truncate before the row-policy filter runs and could return fewer rows
     /// than expected.
-    if (getEffectiveRowPolicyFilter(*storage, query_context))
+    if (getEffectiveRowPolicyFilter(*storage, storage_id, query_context))
         return;
 
     /// Skip when `additional_table_filters` matches this view: the additional
@@ -1957,8 +1961,11 @@ bool allowParallelReplicasForJoinTree(
     if (!join_node)
         return true;
 
-    const auto & left_table_expr = join_node->getLeftTableExpressionNode();
-    const auto * left_table = typeid_cast<const TableNode *>(left_table_expr.get());
+    /// An `ARRAY JOIN` expands each row of its table expression on its own, so the table under it is checked.
+    const IQueryTreeNode * left_table_expr = join_node->getLeftTableExpressionNode().get();
+    while (const auto * array_join_node = left_table_expr->as<ArrayJoinNode>())
+        left_table_expr = array_join_node->getTableExpressionNode().get();
+    const auto * left_table = typeid_cast<const TableNode *>(left_table_expr);
     if (left_table && left_table->getStorage()->isView())
         return false;
 
@@ -1979,7 +1986,6 @@ bool allowParallelReplicasForJoinTree(
         return left_table_expr->getNodeType() != QueryTreeNodeType::QUERY
             && left_table_expr->getNodeType() != QueryTreeNodeType::UNION
             && left_table_expr->getNodeType() != QueryTreeNodeType::JOIN
-            && left_table_expr->getNodeType() != QueryTreeNodeType::ARRAY_JOIN
             && left_table_expr->getNodeType() != QueryTreeNodeType::CROSS_JOIN;
     }
 
@@ -2049,13 +2055,14 @@ bool canAnswerWholeTableAggregateFromMetadata(
         return false;
 
     const auto & storage = table_node ? table_node->getStorage() : table_function_node->getStorage();
+    const auto & storage_id = table_node ? table_node->getStorageID() : table_function_node->getStorageID();
     const auto & storage_snapshot = table_node ? table_node->getStorageSnapshot() : table_function_node->getStorageSnapshot();
 
     /// `totalRows` and the column stats describe the live table, not the snapshot pinned for this query.
     if (context->getPinnedStorageSnapshot(storage->getStorageID().uuid))
         return false;
 
-    if (getEffectiveRowPolicyFilter(*storage, context))
+    if (getEffectiveRowPolicyFilter(*storage, storage_id, context))
         return false;
 
     SelectQueryInfo additional_filter_query_info;
@@ -2223,6 +2230,7 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
     if (table_node || table_function_node)
     {
         const auto & storage = table_node ? table_node->getStorage() : table_function_node->getStorage();
+        const auto & storage_id = table_node ? table_node->getStorageID() : table_function_node->getStorageID();
         const auto & storage_snapshot = table_node ? table_node->getStorageSnapshot() : table_function_node->getStorageSnapshot();
 
         auto table_expression_query_info = select_query_info;
@@ -2244,7 +2252,7 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
             /// above, so it must run inside the same `!only_analyze` branch — otherwise
             /// the check at the top of the function would see a null `additional_filter_ast`
             /// and fail to block the pushdown when `additional_table_filters` are configured.
-            pushOrderByIntoView(storage, storage_snapshot, select_query_info, table_expression, is_single_table_expression, query_context, table_expression_query_info);
+            pushOrderByIntoView(storage, storage_id, storage_snapshot, select_query_info, table_expression, is_single_table_expression, query_context, table_expression_query_info);
         }
 
         const size_t effective_max_threads = getEffectiveMaxThreads(*query_context);
@@ -2286,7 +2294,7 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
             /// planning further down: the trivial-LIMIT optimization must be disabled
             /// whenever those filters actually apply, so the flags must agree.
             bool has_additional_filters = !!table_expression_query_info.additional_filter_ast
-                || !!getEffectiveRowPolicyFilter(*storage, query_context);
+                || !!getEffectiveRowPolicyFilter(*storage, storage_id, query_context);
             if (!has_additional_filters)
                 max_block_size_limited = mainQueryNodeBlockSizeByLimit(select_query_info);
             if (max_block_size_limited)
@@ -2539,7 +2547,7 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
                 }
 
                 auto row_policy_filter_info = buildRowPolicyFilterIfNeeded(
-                    storage, table_expression_query_info, planner_context, used_row_policies, std::move(row_policy_required_names));
+                    storage, storage_id, table_expression_query_info, planner_context, used_row_policies, std::move(row_policy_required_names));
                 if (row_policy_filter_info)
                 {
                     /// The policy of a view is a filter above its plan, so the condition would see the rows that the policy hides.
@@ -2711,7 +2719,7 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
                         /// enforces the view policy in the right namespace and handles the Distributed
                         /// policy (not propagated to shards — see issue #28334) and used_row_policies
                         /// bookkeeping correctly, so we fall back to it whenever any policy is present.
-                        const bool has_row_policy = getEffectiveRowPolicyFilter(*storage, query_context)
+                        const bool has_row_policy = getEffectiveRowPolicyFilter(*storage, storage_id, query_context)
                             || getEffectiveRowPolicyFilter(*underlying_dist, query_context);
 
                         /// Also suppress when shard pruning is forced. The pushdown ships the outer
@@ -4318,13 +4326,12 @@ JoinTreeQueryPlan buildJoinTreeQueryPlan(const QueryTreeNodePtr & query_node,
 
     /// In case of n-way JOINs the table expression stack contains several join nodes;
     /// the parent JOIN node of the leftmost leaf is needed to evaluate parallel-replicas
-    /// eligibility for the whole join tree.
+    /// eligibility for the whole join tree. An ARRAY JOIN is not that node: the check looks through it.
     QueryTreeNodePtr parent_join_tree_for_leftmost = join_tree_node;
     for (const auto & node : table_expressions_stack)
     {
         if (node->getNodeType() == QueryTreeNodeType::JOIN ||
-            node->getNodeType() == QueryTreeNodeType::CROSS_JOIN ||
-            node->getNodeType() == QueryTreeNodeType::ARRAY_JOIN)
+            node->getNodeType() == QueryTreeNodeType::CROSS_JOIN)
         {
             parent_join_tree_for_leftmost = node;
             break;

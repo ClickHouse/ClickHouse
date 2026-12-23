@@ -31,11 +31,11 @@
 #include <Storages/StorageFactory.h>
 #include <Storages/StorageMaterializedView.h>
 #include <Storages/StreamingSQLSecurity.h>
-#include <Storages/StreamingStorageRegistry.h>
 #include <boost/algorithm/string/split.hpp>
 #include <boost/algorithm/string/trim.hpp>
 #include <Common/Exception.h>
 #include <Common/Macros.h>
+#include <Common/NamedCollections/NamedCollectionsFactory.h>
 #include <Common/RemoteHostFilter.h>
 #include <Common/Stopwatch.h>
 #include <Common/logger_useful.h>
@@ -133,6 +133,7 @@ StorageRabbitMQ::StorageRabbitMQ(
         const ColumnsDescription & columns_,
         const String & comment,
         std::unique_ptr<RabbitMQSettings> rabbitmq_settings_,
+        bool use_server_credentials,
         LoadingStrictnessLevel mode)
         : IStreamingStorage(table_id_)
         , WithContext(context_->getGlobalContext())
@@ -226,15 +227,30 @@ StorageRabbitMQ::StorageRabbitMQ(
     }
     else if ((*rabbitmq_settings)[RabbitMQSetting::rabbitmq_host_port].changed)
     {
-        username = setting_rabbitmq_username.empty() ? config.getString("rabbitmq.username", "") : setting_rabbitmq_username;
-        if (setting_rabbitmq_password.empty())
-            password = config.getString("rabbitmq.password", "");
-        else
-            password = setting_rabbitmq_password;
+        username = setting_rabbitmq_username;
+        password = setting_rabbitmq_password;
+        if (use_server_credentials)
+        {
+            if (username.empty())
+                username = config.getString("rabbitmq.username", "");
+            if (password.empty())
+                password = config.getString("rabbitmq.password", "");
+        }
         if (username.empty() || password.empty())
-            throw Exception(
-                ErrorCodes::BAD_ARGUMENTS,
-                "No username or password. They can be specified either in config or in storage settings");
+        {
+            /// A stored definition still loads, and it cannot log in.
+            if (isFreshDefinition(mode))
+                throw Exception(
+                    ErrorCodes::BAD_ARGUMENTS,
+                    "No username or password: set `rabbitmq_username` and `rabbitmq_password`. The username and the password of "
+                    "the `<rabbitmq>` section of the server configuration are used only when `rabbitmq_host_port` comes from a "
+                    "named collection defined in the server configuration");
+            LOG_ERROR(
+                log,
+                "No username or password: set `rabbitmq_username` and `rabbitmq_password`. The username and the password of "
+                "the `<rabbitmq>` section of the server configuration are used only when `rabbitmq_host_port` comes from a "
+                "named collection defined in the server configuration");
+        }
 
         parsed_address = parseAddress(getContext()->getMacros()->expand((*rabbitmq_settings)[RabbitMQSetting::rabbitmq_host_port]), 5672);
         if (parsed_address.first.empty())
@@ -401,7 +417,7 @@ Names StorageRabbitMQ::parseSettings(String settings_list)
 }
 
 
-AMQP::ExchangeType StorageRabbitMQ::defineExchangeType(String exchange_type_)
+AMQP::ExchangeType StorageRabbitMQ::defineExchangeType(const String & exchange_type_)
 {
     AMQP::ExchangeType type = {};
     if (exchange_type_ != ExchangeType::DEFAULT)
@@ -844,7 +860,6 @@ void StorageRabbitMQ::startup()
 
     if (getContext()->getMessageQueueDisableInsertion())
     {
-        StreamingStorageRegistry::instance().registerTable(getStorageID());
         LOG_INFO(log, "Streaming to views is disabled");
         return;
     }
@@ -858,7 +873,6 @@ void StorageRabbitMQ::startup()
         streaming_task->activate();
         init_task->activateAndSchedule();
     }
-    StreamingStorageRegistry::instance().registerTable(getStorageID());
 }
 
 void StorageRabbitMQ::publisherCleanupFunc()
@@ -883,12 +897,8 @@ void StorageRabbitMQ::scheduleStreamingTasksImpl()
 }
 
 
-void StorageRabbitMQ::shutdown(bool is_drop)
+void StorageRabbitMQ::stopConsumption()
 {
-    /// Needed to make this method idempotent
-    if (shutdown_called.exchange(true))
-        return;
-
     LOG_TRACE(log, "Deactivating init task");
     deactivateTask(init_task, true);
 
@@ -909,6 +919,22 @@ void StorageRabbitMQ::shutdown(bool is_drop)
 
     LOG_TRACE(log, "Deactivating streaming task");
     deactivateTask(streaming_task, true);
+}
+
+void StorageRabbitMQ::stopBackgroundWrites()
+{
+    /// Without it the in-flight cycle would keep streaming from the stopped consumers until the time limit.
+    auto lock = stream_control.block();
+    stopConsumption();
+}
+
+void StorageRabbitMQ::shutdown(bool is_drop)
+{
+    /// Needed to make this method idempotent
+    if (shutdown_called.exchange(true))
+        return;
+
+    stopConsumption();
 
     /// Inserts are possible even if streaming to views is disabled, so close their idle connections in any case.
     publisher_cleanup_task->deactivate();
@@ -916,7 +942,6 @@ void StorageRabbitMQ::shutdown(bool is_drop)
 
     if (getContext()->getMessageQueueDisableInsertion())
     {
-        StreamingStorageRegistry::instance().unregisterTable(getStorageID(), /* if_exists */ true);
         LOG_TRACE(log, "Shutdown finished");
         return;
     }
@@ -952,15 +977,7 @@ void StorageRabbitMQ::shutdown(bool is_drop)
         tryLogCurrentException(log);
     }
 
-    StreamingStorageRegistry::instance().unregisterTable(getStorageID(), /* if_exists */ true);
     LOG_TRACE(log, "Shutdown finished");
-}
-
-void StorageRabbitMQ::renameInMemory(const StorageID & new_table_id)
-{
-    const auto prev_storage_id = getStorageID();
-    IStorage::renameInMemory(new_table_id);
-    StreamingStorageRegistry::instance().renameTable(prev_storage_id, getStorageID(), /* if_exists */ true);
 }
 
 void StorageRabbitMQ::checkTableCanBeRenamed(const StorageID & new_name) const
@@ -1383,6 +1400,17 @@ void checkCertificateSource(const RabbitMQSettings & settings, const NamedCollec
     }
 }
 
+/// The server `<rabbitmq>` credentials go only to the destination of a config-defined collection, compared by value.
+bool hasDestinationFromServerConfig(const RabbitMQSettings & settings, const NamedCollection * collection, const ContextPtr & context)
+{
+    if (!collection)
+        return false;
+    const auto stored = NamedCollectionFactory::instance().get(collection->getName(), context);
+    return stored->getSourceId() == NamedCollection::SourceId::CONFIG
+        && stored->getOrDefault<String>("rabbitmq_host_port", "") == settings[RabbitMQSetting::rabbitmq_host_port].value
+        && stored->getOrDefault<String>("rabbitmq_address", "") == String(settings[RabbitMQSetting::rabbitmq_address].value);
+}
+
 SecretArgumentsSpec rabbitMQSecretArguments()
 {
     return {
@@ -1430,6 +1458,7 @@ void registerStorageRabbitMQ(StorageFactory & factory)
             rabbitmq_settings->loadFromQuery(*args.storage_def);
 
         checkCertificateSource(*rabbitmq_settings, named_collection.get(), args.storage_def->settings);
+        const bool use_server_credentials = hasDestinationFromServerConfig(*rabbitmq_settings, named_collection.get(), args.getLocalContext());
 
         if (!(*rabbitmq_settings)[RabbitMQSetting::rabbitmq_host_port].changed
            && !(*rabbitmq_settings)[RabbitMQSetting::rabbitmq_address].changed)
@@ -1458,7 +1487,7 @@ void registerStorageRabbitMQ(StorageFactory & factory)
         StreamingSQLSecurity::checkDefinerNotFromNamedCollection(
             args.query, args.mode, named_collection_name, definer_key_from_named_collection);
         auto storage = std::make_shared<StorageRabbitMQ>(
-            args.table_id, args.getContext(), args.columns, args.comment, std::move(rabbitmq_settings), args.mode);
+            args.table_id, args.getContext(), args.columns, args.comment, std::move(rabbitmq_settings), use_server_credentials, args.mode);
         storage->setDefinerKeyFromNamedCollection(named_collection_name, definer_key_from_named_collection);
         return storage;
     };
@@ -1624,21 +1653,38 @@ CREATE TABLE queue (
     value UInt64,
     date DateTime
   ) ENGINE = RabbitMQ SETTINGS rabbitmq_host_port = 'localhost:5672',
+                            rabbitmq_username = 'root',
+                            rabbitmq_password = 'clickhouse',
                             rabbitmq_exchange_name = 'exchange1',
                             rabbitmq_format = 'JSONEachRow',
                             rabbitmq_num_consumers = 5,
                             date_time_input_format = 'best_effort';
 ```
 
-The RabbitMQ server configuration should be added using the ClickHouse config file.
-
-Required configuration:
+The `<rabbitmq>` section of the server configuration can set a username and a password:
 
 ```xml
 <rabbitmq>
     <username>root</username>
     <password>clickhouse</password>
 </rabbitmq>
+```
+
+Since version 27.1, they are used only by a table whose `rabbitmq_host_port` comes from a [named collection](/concepts/features/configuration/server-config/named-collections) defined in the server configuration file.
+The query must not change `rabbitmq_host_port` or `rabbitmq_address` of that collection.
+A table that names its own host sets `rabbitmq_username` and `rabbitmq_password`.
+
+```xml
+<named_collections>
+    <rabbitmq_server>
+        <rabbitmq_host_port>localhost:5672</rabbitmq_host_port>
+    </rabbitmq_server>
+</named_collections>
+```
+
+```sql
+CREATE TABLE queue (key UInt64, value UInt64)
+ENGINE = RabbitMQ(rabbitmq_server, rabbitmq_exchange_name = 'exchange1', rabbitmq_format = 'JSONEachRow');
 ```
 
 Additional configuration:
@@ -1696,6 +1742,8 @@ CREATE TABLE queue (
     key UInt64,
     value UInt64
   ) ENGINE = RabbitMQ SETTINGS rabbitmq_host_port = 'localhost:5672',
+                            rabbitmq_username = 'root',
+                            rabbitmq_password = 'clickhouse',
                             rabbitmq_exchange_name = 'exchange1',
                             rabbitmq_exchange_type = 'headers',
                             rabbitmq_routing_key_list = 'format=logs,type=report,year=2020',
