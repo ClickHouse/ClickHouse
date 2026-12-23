@@ -1,68 +1,16 @@
-prewhere and where
 499
-Condition: (a in (-Inf, 499])
-Granules: 5/100
-subquery and outer where
-499
-Condition: (a in (-Inf, 499])
-Granules: 5/100
-row policy and where
-499
-Condition: (a in (-Inf, 499])
-Granules: 5/100
-optimize_and_compare_chain = 0
-499
-Condition: true
-Granules: 100/100
-query_plan_enable_optimizations = 0
-499
-Condition: true
-Granules: 100/100
-the filter has the bound
-499
-Condition: (a in (-Inf, 499])
-Granules: 5/100
-Condition: (a in (-Inf, 499])
-Granules: 5/100
-Condition: (a in (-Inf, 499])
-Granules: 5/100
-Condition: (a in (-Inf, 499])
-Granules: 5/100
-one conjunction
-499
-Condition: (a in (-Inf, 499])
-Granules: 5/100
-swapped operands
-499
-Condition: (a in (-Inf, 499])
-Granules: 5/100
-the strict bound wins
-500
-Condition: (a in (-Inf, 499])
-Granules: 5/100
-Condition: (a in (-Inf, 499])
-Granules: 5/100
-the smaller bound wins
-300
-Condition: (a in (-Inf, 299])
-Granules: 3/100
-lower bound
-500
-Condition: (a in [9500, +Inf))
-Granules: 6/100
-equality cycle
-1
-Condition: (a in [77, 77])
-Granules: 1/100
-both sides
-200
-Condition: and((a in [200, +Inf)), (a in (-Inf, 399]))
-Granules: 3/100
-the query does not execute the bound
-0
-user indexHint is not evidence
-Condition: true
-Granules: 100/100
-OR is not a chain
-Condition: true
-Granules: 100/100
+prewhere and where	Condition: (a in (-Inf, 499])
+subquery and outer where	Condition: (a in (-Inf, 499])
+row policy and where	Condition: (a in (-Inf, 499])
+optimize_and_compare_chain = 0	Condition: true
+query_plan_enable_optimizations = 0	Condition: true
+one conjunction	Condition: (a in (-Inf, 499])
+the filter has the bound	Condition: (a in (-Inf, 499])
+the filter has the bound	Condition: (a in (-Inf, 499])
+the tightest bound	Condition: (a in (-Inf, 299])
+the tightest bound	Condition: (a in (-Inf, 299])
+both sides	Condition: and((a in [200, +Inf)), (a in (-Inf, 399]))
+equality cycle	Condition: (a in [77, 77])
+user indexHint is not evidence	Condition: true
+OR is not a chain	Condition: true
+executed bounds	0
