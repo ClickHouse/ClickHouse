@@ -3817,6 +3817,45 @@ def test_table_engine_unsupported_structure_error(started_cluster):
     pg_manager.execute("DROP TABLE mpg_like_source")
 
 
+def test_table_engine_long_replication_slot_name(started_cluster):
+    # The default replication slot name here is exactly 63 bytes. The temporary slot name used to be the slot
+    # name plus `_tmp`, which PostgreSQL truncated back to the name of the main slot, so dropping the
+    # temporary slot after the initial sync dropped the main one and replication stopped.
+    # https://github.com/ClickHouse/ClickHouse/issues/144463
+    table = "long_slot_name_tmp_suffix"
+    slot = f"postgres_database_{table}_ch_replication_slot"
+    assert len(slot) == 63
+
+    pg_manager.create_postgres_table(table)
+    instance.query(
+        f"INSERT INTO postgres_database.{table} SELECT number, number from numbers(0, 50)"
+    )
+
+    instance.query(f"DROP TABLE IF EXISTS {table} SYNC")
+    instance.query(
+        f"""
+        SET enable_materialized_postgresql_table=1;
+        CREATE TABLE {table} (key Int32, value Int32)
+        ENGINE=MaterializedPostgreSQL('{started_cluster.postgres_ip}:{started_cluster.postgres_port}', 'postgres_database', '{table}', 'postgres', '{pg_pass}') ORDER BY key
+        """
+    )
+    assert_eq_with_retry(instance, f"SELECT count() FROM {table}", "50\n")
+
+    instance.query(
+        f"INSERT INTO postgres_database.{table} SELECT number, number from numbers(50, 50)"
+    )
+    assert_eq_with_retry(instance, f"SELECT count() FROM {table}", "100\n")
+
+    cursor = pg_manager.get_db_cursor()
+    cursor.execute(
+        f"SELECT slot_name FROM pg_replication_slots WHERE slot_name LIKE 'postgres_database_{table}%'"
+    )
+    assert [row[0] for row in cursor.fetchall()] == [slot]
+
+    instance.query(f"DROP TABLE {table} SYNC")
+    pg_manager.execute(f"DROP TABLE {table}")
+
+
 if __name__ == "__main__":
     cluster.start()
     input("Cluster created, press any key to destroy...")

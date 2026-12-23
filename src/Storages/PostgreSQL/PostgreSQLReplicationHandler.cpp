@@ -221,6 +221,15 @@ namespace
         return name;
     }
 
+    /// PostgreSQL truncates identifiers to 63 bytes, so for a long slot name a plain `_tmp` suffix would be cut off
+    /// and the temporary slot would resolve to the main one (and dropping it would drop the main slot).
+    String getTemporaryReplicationSlotName(const String & replication_slot)
+    {
+        static constexpr size_t postgres_identifier_max_size = 63;
+        static constexpr std::string_view suffix = "_tmp";
+        return replication_slot.substr(0, postgres_identifier_max_size - suffix.size()) + String(suffix);
+    }
+
     String getReplicationSlotName(
         const String & postgres_database,
         const String & postgres_schema,
@@ -280,7 +289,7 @@ PostgreSQLReplicationHandler::PostgreSQLReplicationHandler(
     , user_managed_slot(!replication_settings[MaterializedPostgreSQLSetting::materialized_postgresql_replication_slot].value.empty())
     , user_provided_snapshot(replication_settings[MaterializedPostgreSQLSetting::materialized_postgresql_snapshot])
     , replication_slot(getReplicationSlotName(postgres_database_, postgres_schema, postgres_table_, clickhouse_uuid_, replication_settings))
-    , tmp_replication_slot(replication_slot + "_tmp")
+    , tmp_replication_slot(getTemporaryReplicationSlotName(replication_slot))
     , publication_name(getPublicationName(postgres_database_, postgres_schema, postgres_table_))
     , legacy_replication_slot(getReplicationSlotName(postgres_database_, /* postgres_schema */ "", postgres_table_, clickhouse_uuid_, replication_settings))
     , legacy_publication_name(getPublicationName(postgres_database_, /* postgres_schema */ "", postgres_table_))
@@ -553,7 +562,7 @@ void PostgreSQLReplicationHandler::adoptLegacyReplicationIdentityIfNeeded(pqxx::
         legacy_replication_slot, replication_slot, doubleQuoteString(legacy_publication_name), doubleQuoteString(publication_name));
 
     replication_slot = legacy_replication_slot;
-    tmp_replication_slot = replication_slot + "_tmp";
+    tmp_replication_slot = getTemporaryReplicationSlotName(replication_slot);
     publication_name = legacy_publication_name;
 }
 
