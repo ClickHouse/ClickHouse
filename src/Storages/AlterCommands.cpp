@@ -2943,7 +2943,6 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
     if (!is_parameterized_view && all_columns.empty())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot DROP or CLEAR all columns");
 
-    /// The storage's own answer: a `Buffer` takes it from its destination.
     const bool new_defaults_share_nested_offsets
         = isSecondaryDDLReplay(context) || default_expr_list->children.empty() || table->sharesNestedOffsets();
     validateColumnsDefaultsAndGetSampleBlock(

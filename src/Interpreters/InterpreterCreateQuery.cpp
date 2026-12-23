@@ -3511,7 +3511,7 @@ void validateVirtualColumns(IStorage & storage, const ASTCreateQuery & create, L
     validateColumnsAgainstVirtuals(metadata->columns, metadata->virtuals, reject_reserved_names, storage.getName());
 }
 
-/// With independent `n.*` arrays a column default must not name `n`; `getColumnsDescription` checked the defaults without the storage.
+/// A column default must not name `n` when the storage keeps the `n.*` arrays independent.
 void validateDefaultsWithStorageNestedOffsets(const IStorage & storage, const ASTCreateQuery & create, LoadingStrictnessLevel mode, ContextPtr context)
 {
     if (mode == LoadingStrictnessLevel::RESTORE || isReplayedTableDefinition(mode, create, context) || !create.columns_list

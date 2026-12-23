@@ -200,7 +200,7 @@ QueryTreeNodePtr IdentifierResolver::tryResolveIdentifierAsNestedPrefix(
     const AnalysisTableExpressionData & table_expression_data,
     const ContextPtr & context)
 {
-    /// The arrays `n.*` have independent sizes there, so they do not form a `Nested`.
+    /// Without shared offsets the `n.*` arrays have independent sizes, so they do not form a `Nested`.
     if (!table_expression_data.shares_nested_offsets)
         return nullptr;
 
