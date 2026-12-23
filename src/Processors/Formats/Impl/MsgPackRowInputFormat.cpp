@@ -3,6 +3,7 @@
 #include <Common/assert_cast.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/checkStackSize.h>
+#include <Common/quoteString.h>
 #include <Core/Defines.h>
 #include <Core/UUID.h>
 #include <IO/ReadBufferFromMemory.h>
@@ -869,6 +870,8 @@ DataTypePtr MsgPackSchemaReader::getDataType(const char *& pos, const char * end
             /// given back when its type is dropped, and what the array charged when it has no type.
             const UInt64 charged_before_array = tuple_elements_in_row;
             DataTypePtr first_type;
+            /// The `Tuple` elements inside the type of the first element, which every copy of that type also has.
+            UInt64 first_type_charge = 0;
             DataTypes tuple_types;
             bool has_unknown_type = false;
             for (size_t i = 0; i != header.length; ++i)
@@ -891,6 +894,7 @@ DataTypePtr MsgPackSchemaReader::getDataType(const char *& pos, const char * end
                 if (!first_type)
                 {
                     first_type = std::move(nested_type);
+                    first_type_charge = tuple_elements_in_row - charged_before_element;
                     continue;
                 }
 
@@ -905,8 +909,13 @@ DataTypePtr MsgPackSchemaReader::getDataType(const char *& pos, const char * end
                         continue;
                     }
                     /// The array becomes a `Tuple` with a type for every element: its size is charged to the row before
-                    /// any element type is copied. The elements before are all equal to the first one.
-                    chargeTupleElements(header.length);
+                    /// any element type is copied. The elements before are all equal to the first one, and the `i - 1`
+                    /// copies of its type are charged with the `Tuple` elements inside it, as every copy is a separate
+                    /// part of the result: the generic code after inference (`makeNullableRecursively`) builds a new
+                    /// type for each, which references the same nested objects. So the charge of a row is the number of
+                    /// `Tuple` elements in its types written out in full. No overflow: `i < header.length <= 2^32 - 1` and
+                    /// `first_type_charge <= MAX_TUPLE_ELEMENTS_IN_ROW`.
+                    chargeTupleElements(header.length + (i - 1) * first_type_charge);
                     tuple_types.reserve(header.length);
                     tuple_types.assign(i, first_type);
                 }
@@ -1064,9 +1073,11 @@ void registerMsgPackSchemaReader(FormatFactory & factory)
     factory.registerAdditionalInfoForSchemaCacheGetter("MsgPack", [](const FormatSettings & settings)
     {
             String result = getAdditionalFormatInfoForAllRowBasedFormats(settings);
+            /// The names are quoted: `schema_inference_hints` in the common part is free text too, and two free texts
+            /// without quotes could give equal keys for different settings.
             return result + fmt::format(
                 ", number_of_columns={}, column_names_for_schema_inference={}",
-                settings.msgpack.number_of_columns, settings.column_names_for_schema_inference);
+                settings.msgpack.number_of_columns, quoteString(settings.column_names_for_schema_inference));
     });
     /// A row is as many values as there are columns.
     factory.registerNumRowsDependOnColumnNamesChecker("MsgPack", [](const FormatSettings &) { return true; });

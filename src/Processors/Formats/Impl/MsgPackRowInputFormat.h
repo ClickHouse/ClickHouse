@@ -76,11 +76,14 @@ private:
     /// Counts the elements of an inferred `Tuple` against the limit of the row, before their types are copied.
     void chargeTupleElements(UInt64 elements);
 
-    /// The most elements of the `Tuple` types kept while inferring one row (an array of elements of different types
-    /// becomes a `Tuple` with one element per array element). Inferred elements are `Nullable` by default: the name of a
-    /// `Tuple` of 8192 elements of `Nullable(Int64)` (17 bytes with the separator) has about 140 KB, below the default
-    /// `max_query_size` of 256 KiB, so such an inferred structure of scalars can still be written in a query. It also
-    /// bounds the references to one type object, because the first type of an array is copied once per element before.
+    /// The most elements of the `Tuple` types held while inferring one row (an array of elements of different types
+    /// becomes a `Tuple` with one element per array element), counted as if the types were written out in full: a type
+    /// copied into a `Tuple` counts with its own `Tuple` elements for every copy. Inferred elements are `Nullable` by
+    /// default: the name of a `Tuple` of 8192 elements of `Nullable(Int64)` (17 bytes with the separator) has about
+    /// 140 KB, below the default `max_query_size` of 256 KiB, so such an inferred structure of scalars can still be
+    /// written in a query. It also
+    /// bounds the references to one type object, because the first type of an array is copied once per element before,
+    /// and the generic code after inference builds a new type for every copy that references the same nested objects.
     static constexpr UInt64 MAX_TUPLE_ELEMENTS_IN_ROW = 8192;
 
     PeekableReadBuffer buf;

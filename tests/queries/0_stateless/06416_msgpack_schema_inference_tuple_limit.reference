@@ -12,3 +12,6 @@ c1 Nullable(Int64)
 c2 139280
 -- an array of elements of one type is not limited
 Array(Nullable(Int64))	100000
+-- every copy of a type in a Tuple counts with its own Tuple elements
+8010
+Too many elements in the Tuple types

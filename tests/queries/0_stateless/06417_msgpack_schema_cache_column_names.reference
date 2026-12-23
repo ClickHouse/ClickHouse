@@ -4,3 +4,4 @@ x	Nullable(Int64)
 y	Nullable(Int64)					
 c1	Nullable(Int64)					
 c2	Nullable(Int64)					
+x	UInt8					
