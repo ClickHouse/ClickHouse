@@ -6,7 +6,7 @@
 
 #include <Formats/FormatSettings.h>
 #include <Interpreters/Context_fwd.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <Processors/ISource.h>
 #include <Storages/ObjectStorage/DataLakes/Lance/LanceScanDescription.h>
 #include <Storages/ObjectStorage/DataLakes/Lance/LanceWrapper.h>
