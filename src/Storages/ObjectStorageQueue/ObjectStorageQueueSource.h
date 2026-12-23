@@ -316,8 +316,8 @@ private:
         time_t last_modified = 0;
     };
     std::vector<ProcessedFile> processed_files;
-    /// Stays true if `createReader` throws: it could take a file which is not in `processed_files` yet.
-    bool creating_reader = false;
+    /// `createReader` failed and the file which it took from the iterator, if any, is not in `processed_files`.
+    bool failed_without_file = false;
     Source::ReaderHolder reader;
 };
 

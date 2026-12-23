@@ -1,3 +1,4 @@
+import gzip
 import json
 import logging
 import time
@@ -2656,6 +2657,94 @@ def test_ordered_retries_failed_file_before_newer_files(started_cluster, with_bu
 
     # Every file is loaded exactly once, the failed one included.
     assert sorted(values) == get_values()
+
+    node.query(f"DROP TABLE {table_name}_mv SYNC")
+    node.query(f"DROP TABLE {table_name} SYNC")
+    node.query(f"DROP TABLE {dst_table_name} SYNC")
+
+
+@pytest.mark.parametrize("loading_retries", [0, 3])
+def test_ordered_file_which_cannot_be_opened(started_cluster, loading_retries):
+    """
+    A file which cannot be opened (no row is read from it) must be counted as failed,
+    the same as a file with a read error. Otherwise nothing ends its retries:
+    it is either skipped without a record or taken again forever, blocking newer files.
+    """
+    node = started_cluster.instances["instance_without_keeper_fault_injection"]
+
+    table_name = f"test_ordered_open_{generate_random_string()}"
+    dst_table_name = f"{table_name}_dst"
+    keeper_path = f"/clickhouse/test_{table_name}"
+    files_path = f"{table_name}_data"
+
+    # The first file is not a gzip file, so its header cannot be read.
+    put_s3_file_content(started_cluster, f"{files_path}/a.json.gz", b"not gzip")
+    put_s3_file_content(
+        started_cluster,
+        f"{files_path}/b.json.gz",
+        gzip.compress(b'{"value": 2}\n'),
+    )
+
+    create_table(
+        started_cluster,
+        node,
+        table_name,
+        "ordered",
+        files_path,
+        format="value UInt64",
+        file_format="JSONEachRow",
+        additional_settings={
+            "keeper_path": keeper_path,
+            "s3queue_loading_retries": loading_retries,
+            "max_processed_files_before_commit": 1,
+            "polling_min_timeout_ms": 100,
+            "polling_max_timeout_ms": 100,
+            "polling_backoff_ms": 0,
+            "processing_threads_num": 1,
+            # With parallel parsing the header is read when the reader is created.
+            "input_format_parallel_parsing": 1,
+        },
+    )
+
+    node.query(
+        f"CREATE TABLE {dst_table_name} (value UInt64) ENGINE = MergeTree ORDER BY value"
+    )
+    node.query(
+        f"""
+        CREATE MATERIALIZED VIEW {table_name}_mv TO {dst_table_name} AS
+        SELECT value FROM {table_name}
+        """
+    )
+
+    def get_values():
+        return [
+            int(value)
+            for value in node.query(
+                f"SELECT value FROM {dst_table_name} ORDER BY value"
+            ).split()
+        ]
+
+    # The second file is loaded after the first one is given up.
+    for _ in range(100):
+        if get_values():
+            break
+        time.sleep(0.5)
+    assert [2] == get_values()
+
+    # The first file failed while it was opened, not while it was read.
+    assert node.contains_in_log(
+        f"Got an error while opening file {files_path}/a.json.gz"
+    )
+
+    # The first file is failed for good, after all its retries.
+    zk = started_cluster.get_kazoo_client("zoo1")
+    failed_nodes = zk.get_children(f"{keeper_path}/failed")
+    assert len(failed_nodes) == 1, failed_nodes
+    assert not failed_nodes[0].endswith(".retriable"), failed_nodes
+    data, _ = zk.get(f"{keeper_path}/failed/{failed_nodes[0]}")
+    failed_file = json.loads(data)
+    assert failed_file["file_path"].endswith("a.json.gz"), failed_file
+    assert int(failed_file["retries"]) == loading_retries, failed_file
 
     node.query(f"DROP TABLE {table_name}_mv SYNC")
     node.query(f"DROP TABLE {table_name} SYNC")

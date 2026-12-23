@@ -1314,8 +1314,8 @@ bool StorageObjectStorageQueue::streamToViews(size_t streaming_tasks_index, UInt
         SCOPE_EXIT({
             if (has_files_for_retry)
             {
-                ProfileEvents::increment(ProfileEvents::ObjectStorageQueueIteratorInvalidations);
                 file_iterator->invalidate();
+                ProfileEvents::increment(ProfileEvents::ObjectStorageQueueIteratorInvalidations);
             }
         });
 
