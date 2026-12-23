@@ -354,3 +354,48 @@ TEST(SLRUCache, noOnRemoveEntryCallback)
     value = slru_cache.get("key1");
     ASSERT_TRUE(value == nullptr);
 }
+
+TEST(SLRUCache, maxSizeOfEntry)
+{
+    using SimpleCacheBase = DB::CacheBase<int, size_t, std::hash<int>, ValueWeight>;
+
+    struct Entry
+    {
+        int key;
+        size_t weight;
+        bool is_protected;
+    };
+
+    /// The bound is exact: `set` keeps an entry of `expected` under `key` in a cache of 20 that holds `entries`, and
+    /// evicts a heavier one right away.
+    auto check = [](double size_ratio, const std::vector<Entry> & entries, int key, size_t expected)
+    {
+        for (size_t weight : {expected, expected + 1})
+        {
+            SimpleCacheBase slru_cache("SLRU", CurrentMetrics::end(), CurrentMetrics::end(), /*max_size_in_bytes=*/20, /*max_count=*/0, size_ratio);
+            for (const auto & entry : entries)
+            {
+                slru_cache.set(entry.key, std::make_shared<size_t>(entry.weight));
+                if (entry.is_protected)
+                    ASSERT_NE(slru_cache.get(entry.key), nullptr);
+            }
+            EXPECT_EQ(slru_cache.maxSizeOfEntry(key), expected) << "key " << key;
+
+            slru_cache.set(key, std::make_shared<size_t>(weight));
+            EXPECT_EQ(slru_cache.contains(key), weight == expected) << "key " << key << ", weight " << weight;
+        }
+    };
+
+    /// The protected limit is 10. A new entry gets the room that the protected entry leaves, and so does one that replaces
+    /// a probationary entry and is heavier than the protected limit. One that replaces the protected entry gets its room too.
+    const std::vector<Entry> entries{{1, 6, true}, {2, 2, false}, {3, 1, false}};
+    check(0.5, entries, 4, 14);
+    check(0.5, entries, 3, 14);
+    check(0.5, entries, 1, 20);
+
+    /// The protected limit is 15, and the protected entries leave 8. An entry up to the protected limit that replaces
+    /// another is protected, so it is kept even when it is heavier than that room.
+    const std::vector<Entry> mostly_protected{{1, 6, true}, {5, 6, true}, {3, 1, false}};
+    check(0.75, mostly_protected, 4, 8);
+    check(0.75, mostly_protected, 3, 15);
+}

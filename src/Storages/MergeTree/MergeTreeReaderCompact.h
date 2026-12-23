@@ -43,6 +43,8 @@ public:
 
     bool canReadWholeColumnsCacheStripe(size_t mark) override;
 
+    void finishColumnsCacheWrites() override;
+
 protected:
     /// Fills the positions of the columns in the part, and decides which of them can use the columns cache.
     void fillColumnPositions();
