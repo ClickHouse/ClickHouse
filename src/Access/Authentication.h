@@ -63,6 +63,18 @@ struct Authentication
       */
     static bool mysqlNative41CannotVerify(const AuthenticationData & authentication_method);
 
+    /// Whether a SCRAM-SHA-256 client proof derived with `salt` can be checked against this method: a `plaintext_password`,
+    /// or a `scram_sha256_password` with this very salt, neither with a one-time password, which the proof cannot carry.
+    static bool scramProofCanVerify(const AuthenticationData & authentication_method, const String & salt);
+
+    /** The same reasoning as `mysqlNative41CannotVerify` for a SCRAM-SHA-256 client proof derived with `salt`: a locally verified
+      * method that limits the session (`GRANTS`) or its lifetime (`VALID UNTIL`) takes part in the fail-close combination of
+      * `IAccessStorage::authenticateImpl` when it accepts the same password. If the proof cannot be checked against it, it would
+      * silently drop out of that combination, so a password shared with it would be accepted with the broader rights or the longer
+      * lifetime of another method.
+      */
+    static bool scramProofCannotEnforce(const AuthenticationData & authentication_method, const String & salt);
+
     /// Whether this authentication method accepts an empty password, judged by its password hash or by the absence of a password,
     /// with the same checks as a login. Ignores `VALID UNTIL`. Methods verified by an external system (LDAP, HTTP, Kerberos, JWT)
     /// and key- or certificate-based methods do not count, nor do methods with a one-time password, which is a secret on its own.

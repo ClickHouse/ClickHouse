@@ -20,14 +20,19 @@
 #include <Parsers/Lexer.h>
 #include <Parsers/ParserPreparedStatement.h>
 #include <Poco/RandomStream.h>
+#include <Access/Authentication.h>
 #include <Access/Credentials.h>
+#include <Common/Hex.h>
+#include <Common/OpenSSLHelpers.h>
 #include <algorithm>
 #include <array>
 #include <chrono>
 #include <limits>
 #include <optional>
+#include <span>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -35,6 +40,8 @@
 #include <Access/AccessControl.h>
 #include <Access/User.h>
 #include <fmt/core.h>
+
+#include "config.h"
 
 namespace DB
 {
@@ -44,6 +51,7 @@ namespace ErrorCodes
     extern const int ATTEMPT_TO_READ_AFTER_EOF;
     extern const int BAD_ARGUMENTS;
     extern const int CANNOT_READ_ALL_DATA;
+    extern const int LOGICAL_ERROR;
     extern const int UNKNOWN_PACKET_FROM_CLIENT;
     extern const int UNEXPECTED_PACKET_FROM_CLIENT;
     extern const int NOT_IMPLEMENTED;
@@ -1699,35 +1707,6 @@ public:
     }
 };
 
-class CleartextPasswordAuth : public AuthenticationMethod
-{
-public:
-    void authenticate(
-        const String & user_name,
-        Session & session,
-        Messaging::MessageTransport & mt,
-        const Poco::Net::SocketAddress & address) override
-    {
-        mt.send(Messaging::AuthenticationCleartextPassword(), true);
-
-        Messaging::FrontMessageType type = mt.receiveMessageType();
-        if (type == Messaging::FrontMessageType::PASSWORD_MESSAGE)
-        {
-            std::unique_ptr<Messaging::PasswordMessage> password = mt.receive<Messaging::PasswordMessage>();
-            setPassword(user_name, password->password, session, address);
-        }
-        else
-            throw Exception(ErrorCodes::UNEXPECTED_PACKET_FROM_CLIENT,
-                    "Client sent wrong message or closed the connection. Message byte was {}.",
-                    static_cast<Int32>(type));
-    }
-
-    [[nodiscard]] AuthenticationType getType() const override
-    {
-        return AuthenticationType::PLAINTEXT_PASSWORD;
-    }
-};
-
 /// The position after the first occurrence of `pattern` (an attribute name with `=`, such as `r=`) in a SCRAM message
 /// of the client. Throws if there is none.
 inline size_t findScramAttributePosition(const String & key, const String & pattern)
@@ -1763,6 +1742,11 @@ inline String parseScramAttribute(const String & key, const String & pattern)
 
 class ScrambleSHA256Auth : public AuthenticationMethod
 {
+    static constexpr int num_iterations = 4096;
+
+    /// The key of the salts shown for the names that have no salt of their own (`getMockSalt`).
+    const String mock_salt_secret;
+
     /// Both SASL messages of the SCRAM exchange are sent with the `PasswordMessage` type byte.
     static void expectPasswordMessage(Messaging::MessageTransport & mt)
     {
@@ -1773,17 +1757,72 @@ class ScrambleSHA256Auth : public AuthenticationMethod
                     static_cast<Int32>(type));
     }
 
+    /// The salt of a name that has no SCRAM verifier this exchange can use. It is formatted as a salt generated for
+    /// `scram_sha256_password` (64 uppercase hex characters) and stays the same for the name, so that such a name cannot
+    /// be told from a user that has one.
+    String getMockSalt(const String & user_name) const
+    {
+#if USE_SSL
+        const auto digest = hmacSHA256(
+            std::span(reinterpret_cast<const uint8_t *>(mock_salt_secret.data()), mock_salt_secret.size()), user_name);
+
+        String salt;
+        salt.resize(digest.size() * 2);
+        char * pos = salt.data();
+        for (UInt8 byte : digest)
+        {
+            writeHexByteUppercase(byte, pos);
+            pos += 2;
+        }
+        return salt;
+#else
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "SCRAM-SHA-256 authentication requires ClickHouse built with SSL support");
+#endif
+    }
+
+    struct ExchangeResult
+    {
+        String proof;
+        /// The authentication message without the proof, from which the client computed the proof.
+        String auth_message;
+    };
+
+    /// Runs the messages of the SCRAM exchange with `salt` up to the final message of the client.
+    static ExchangeResult exchange(const String & salt, Messaging::MessageTransport & mt)
+    {
+        ExchangeResult result;
+
+        mt.send(Messaging::AuthenticationSASL(), true);
+        expectPasswordMessage(mt);
+        auto rsp = mt.receive<Messaging::SASLInitialResponse>();
+
+        auto server_nonce = generateNonce();
+        auto client_nonce = parseClientNonce(rsp->sasl_mechanism);
+        result.auth_message += fmt::format("n={},r={}", parseUsername(rsp->sasl_mechanism), client_nonce);
+        auto nonce = client_nonce + server_nonce;
+
+        auto sasl_continue_message = fmt::format("r={},s={},i={}", nonce, salt, num_iterations);
+        mt.send(Messaging::AuthenticationSASLContinue(sasl_continue_message), true);
+        result.auth_message += "," + sasl_continue_message;
+        expectPasswordMessage(mt);
+        auto rsp_continue = mt.receive<Messaging::SASLResponse>();
+        result.proof = parseProof(rsp_continue->sasl_mechanism);
+        auto proof_position = findProofPosition(rsp_continue->sasl_mechanism);
+        result.auth_message += "," + rsp_continue->sasl_mechanism.substr(0, proof_position - 3);
+
+        return result;
+    }
+
     enum class ScramSaltKind : uint8_t
     {
-        /// The user has no `scram_sha256_password` at all.
+        /// The user has no method that a SCRAM client proof can be checked against.
         NoScram,
-        /// Live verifiers sharing a single salt, which PostgreSQL SCRAM can offer on the wire.
+        /// Live methods that the proof derived from a single salt can be checked against.
         Live,
-        /// Only expired verifiers: the salt is still usable to run the exchange and report invalid credentials.
+        /// Only expired methods: the salt is still usable to run the exchange and report invalid credentials.
         ExpiredOnly,
-        /// A live verifier that PostgreSQL SCRAM cannot represent: a second factor, several different salts to
-        /// choose from, or another method that narrows the session and which a SCRAM client proof cannot be checked
-        /// against.
+        /// A live verifier that PostgreSQL SCRAM cannot represent: several different salts to choose from, or another
+        /// method that narrows the session and which a SCRAM client proof cannot be checked against.
         UnsupportedConfiguration,
     };
 
@@ -1795,13 +1834,6 @@ class ScrambleSHA256Auth : public AuthenticationMethod
         bool has_live_alternative = false;
     };
 
-    /// A method that limits the session (`GRANTS`) or its lifetime (`VALID UNTIL`) takes part in the fail-close
-    /// combination of `IAccessStorage::authenticateImpl` when it accepts the same credential.
-    static bool methodNarrowsSession(const AuthenticationData & auth_method)
-    {
-        return auth_method.getValidUntil() != 0 || !auth_method.getGrants().structurallyEmpty();
-    }
-
     ScramSalt getScramSalt(const String & user_name, Session & session) const
     {
         const auto & access_control = session.globalContext()->getAccessControl();
@@ -1810,96 +1842,105 @@ class ScrambleSHA256Auth : public AuthenticationMethod
         ScramSalt result;
         std::optional<String> expired_scram_salt;
         std::optional<String> live_scram_salt;
-        bool unsupported_configuration = false;
+        bool several_live_scram_salts = false;
+        bool live_plaintext = false;
+        bool expired_plaintext = false;
 
+        UserPtr user;
         if (auto id = access_control.find<User>(user_name))
+            user = access_control.tryRead<User>(*id);
+
+        if (user)
         {
-            if (auto user = access_control.tryRead<User>(*id))
+            /// First pass: choose the salt that `AuthenticationSASLContinue` would send.
+            for (const auto & auth_method : user->authentication_methods)
             {
-                /// First pass: choose the salt that `AuthenticationSASLContinue` would send.
-                for (const auto & auth_method : user->authentication_methods)
+                const auto type = auth_method.getType();
+                const auto valid_until = auth_method.getValidUntil();
+                const bool expired = valid_until && now > valid_until;
+
+                if (type == AuthenticationType::NO_PASSWORD && !expired)
+                    result.has_live_alternative = true;
+
+                if (type != AuthenticationType::SCRAM_SHA256_PASSWORD && type != AuthenticationType::PLAINTEXT_PASSWORD)
+                    continue;
+
+                /// PostgreSQL SCRAM cannot carry a second factor, so such a method can neither serve the exchange nor
+                /// match its proof. It can only make the configuration unsupported through the fail-close pass below.
+                if (auth_method.getOneTimePassword())
+                    continue;
+
+                /// The proof is checked against the stored password itself, whatever salt was sent.
+                if (type == AuthenticationType::PLAINTEXT_PASSWORD)
                 {
-                    if (auth_method.getType() != AuthenticationType::SCRAM_SHA256_PASSWORD)
-                        continue;
-
-                    const auto valid_until = auth_method.getValidUntil();
-                    if (valid_until && now > valid_until)
-                    {
-                        if (!expired_scram_salt)
-                            expired_scram_salt = auth_method.getSalt();
-                        continue;
-                    }
-
-                    /// PostgreSQL SCRAM cannot represent a second factor.
-                    if (auth_method.getOneTimePassword())
-                    {
-                        unsupported_configuration = true;
-                        continue;
-                    }
-
-                    /// Several live verifiers are representable as long as they agree on the salt: the exchange sends a
-                    /// single salt in `AuthenticationSASLContinue`, and the client proof derived from it is then checked
-                    /// against every stored salted password of the user. Differing salts cannot be represented, because
-                    /// only one of them can be sent on the wire.
-                    if (live_scram_salt && *live_scram_salt != auth_method.getSalt())
-                    {
-                        unsupported_configuration = true;
-                        continue;
-                    }
-
-                    live_scram_salt = auth_method.getSalt();
+                    (expired ? expired_plaintext : live_plaintext) = true;
+                    continue;
                 }
 
-                /// Second pass: look for the other authentication methods of the user.
-                for (const auto & auth_method : user->authentication_methods)
+                if (expired)
                 {
-                    const auto type = auth_method.getType();
-                    const auto valid_until = auth_method.getValidUntil();
-                    const bool expired = valid_until && now > valid_until;
-
-                    /// The only other authentication methods the PostgreSQL protocol can offer on the wire.
-                    if (!expired
-                        && (type == AuthenticationType::NO_PASSWORD || type == AuthenticationType::PLAINTEXT_PASSWORD))
-                        result.has_live_alternative = true;
-
-                    if (!live_scram_salt)
-                        continue;
-
-                    /// `IAccessStorage::authenticateImpl` fails close for ambiguous credentials: when the same
-                    /// credential is accepted by several methods, the session is limited to the intersection of their
-                    /// `GRANTS` and expires at the earliest of their `VALID UNTIL`, even when that moment has already
-                    /// passed. That scan re-checks the credential against the other methods, but a SCRAM client proof
-                    /// can only be checked against a `scram_sha256_password` method that uses the very salt sent in
-                    /// `AuthenticationSASLContinue`: the proof is derived from the salted password and the salt is part
-                    /// of the authentication message. A method that could narrow the session but cannot be matched by
-                    /// the proof would silently drop out of the combination, so a password shared with such a method
-                    /// would be accepted over PostgreSQL while the native protocol rejects it as expired or grants it
-                    /// less. Refuse to run the exchange in that case instead of authenticating with weaker checks.
-                    if (!methodNarrowsSession(auth_method))
-                        continue;
-                    /// Methods verified against an external system never take part in the combination.
-                    if (!authenticationTypeIsVerifiedLocally(type))
-                        continue;
-                    if (type == AuthenticationType::SCRAM_SHA256_PASSWORD && auth_method.getSalt() == *live_scram_salt)
-                        continue;
-
-                    unsupported_configuration = true;
+                    if (!expired_scram_salt)
+                        expired_scram_salt = auth_method.getSalt();
+                    continue;
                 }
+
+                /// Several live verifiers are representable as long as they agree on the salt: the exchange sends a
+                /// single salt in `AuthenticationSASLContinue`, and the client proof derived from it is then checked
+                /// against every stored salted password of the user. Differing salts cannot be represented, because
+                /// only one of them can be sent on the wire.
+                if (live_scram_salt && *live_scram_salt != auth_method.getSalt())
+                {
+                    several_live_scram_salts = true;
+                    continue;
+                }
+
+                live_scram_salt = auth_method.getSalt();
             }
         }
 
-        if (unsupported_configuration)
-            result.kind = ScramSaltKind::UnsupportedConfiguration;
-        else if (live_scram_salt)
+        if (live_scram_salt && !several_live_scram_salts)
         {
             result.kind = ScramSaltKind::Live;
             result.salt = *live_scram_salt;
+        }
+        else if (several_live_scram_salts)
+        {
+            if (live_plaintext)
+            {
+                result.kind = ScramSaltKind::Live;
+                result.salt = getMockSalt(user_name);
+            }
+            else
+                result.kind = ScramSaltKind::UnsupportedConfiguration;
+        }
+        else if (live_plaintext)
+        {
+            result.kind = ScramSaltKind::Live;
+            result.salt = expired_scram_salt ? *expired_scram_salt : getMockSalt(user_name);
         }
         else if (expired_scram_salt)
         {
             result.kind = ScramSaltKind::ExpiredOnly;
             result.salt = *expired_scram_salt;
         }
+        else if (expired_plaintext)
+        {
+            result.kind = ScramSaltKind::ExpiredOnly;
+            result.salt = getMockSalt(user_name);
+        }
+
+        /// Second pass. `IAccessStorage::authenticateImpl` fails close for ambiguous credentials: when the same credential
+        /// is accepted by several methods, the session is limited to the intersection of their `GRANTS` and expires at the
+        /// earliest of their `VALID UNTIL`, even when that moment has already passed. That scan re-checks the credential
+        /// against the other methods, but a SCRAM client proof can only be checked against the methods for which
+        /// `Authentication::scramProofCanVerify` holds with the very salt sent in `AuthenticationSASLContinue`. A method that
+        /// could narrow the session but cannot be matched by the proof would silently drop out of the combination, so a
+        /// password shared with such a method would be accepted over PostgreSQL while the native protocol rejects it as
+        /// expired or grants it less. Refuse to run the exchange in that case instead of authenticating with weaker checks.
+        if (user && result.kind == ScramSaltKind::Live
+            && std::ranges::any_of(user->authentication_methods, [&](const AuthenticationData & auth_method)
+                { return Authentication::scramProofCannotEnforce(auth_method, result.salt); }))
+            result.kind = ScramSaltKind::UnsupportedConfiguration;
 
         return result;
     }
@@ -1925,6 +1966,11 @@ class ScrambleSHA256Auth : public AuthenticationMethod
     }
 
 public:
+    explicit ScrambleSHA256Auth(String mock_salt_secret_)
+        : mock_salt_secret(std::move(mock_salt_secret_))
+    {
+    }
+
     bool isSupportedForUser(const String & user_name, Session & session) const override
     {
         const auto scram_salt = getScramSalt(user_name, session);
@@ -1996,35 +2042,24 @@ public:
         Messaging::MessageTransport & mt,
         const Poco::Net::SocketAddress & address) override
     {
-        static constexpr int num_iterations = 4096;
-
-        String auth_message;
-
         const auto scram_salt = getScramSalt(user_name, session);
         if (scram_salt.kind == ScramSaltKind::UnsupportedConfiguration || scram_salt.kind == ScramSaltKind::NoScram)
+        {
+            mockExchange(user_name, mt);
             throw Exception(ErrorCodes::NOT_IMPLEMENTED,
                 "PostgreSQL protocol does not support this `scram_sha256_password` authentication configuration");
+        }
 
-        mt.send(Messaging::AuthenticationSASL(), true);
-        expectPasswordMessage(mt);
-        auto rsp = mt.receive<Messaging::SASLInitialResponse>();
-
-        auto server_nonce = generateNonce();
-        auto client_nonce = parseClientNonce(rsp->sasl_mechanism);
-        auth_message += fmt::format("n={},r={}", parseUsername(rsp->sasl_mechanism), client_nonce);
-        auto nonce = client_nonce + server_nonce;
-
-        auto sasl_continue_message = fmt::format("r={},s={},i={}", nonce, scram_salt.salt, num_iterations);
-        mt.send(Messaging::AuthenticationSASLContinue(sasl_continue_message), true);
-        auth_message += "," + sasl_continue_message;
-        expectPasswordMessage(mt);
-        auto rsp_continue = mt.receive<Messaging::SASLResponse>();
-        auto proof = parseProof(rsp_continue->sasl_mechanism);
-        auto proof_position = findProofPosition(rsp_continue->sasl_mechanism);
-        auth_message += "," + rsp_continue->sasl_mechanism.substr(0, proof_position - 3);
-
-        auto credentials = ScramSHA256Credentials(user_name, proof, auth_message, num_iterations);
+        const auto result = exchange(scram_salt.salt, mt);
+        auto credentials = ScramSHA256Credentials(user_name, result.proof, result.auth_message, num_iterations, scram_salt.salt);
         session.authenticate(credentials, address);
+    }
+
+    /// The exchange for a name that cannot log in with SCRAM, so that its messages are the same as for a user that can.
+    /// Never authenticates: the caller throws the reason why the login fails.
+    void mockExchange(const String & user_name, Messaging::MessageTransport & mt) const
+    {
+        exchange(getMockSalt(user_name), mt);
     }
 
     [[nodiscard]] AuthenticationType getType() const override
@@ -2038,6 +2073,9 @@ class AuthenticationManager
 private:
     LoggerPtr log = getLogger("AuthenticationManager");
     UnorderedMapWithMemoryTracking<AuthenticationType, std::shared_ptr<AuthenticationMethod>> type_to_method = {};
+    /// Every name that cannot log in without a password goes through a SCRAM exchange, so that the messages of the server
+    /// reveal neither whether the user exists nor how it authenticates.
+    std::shared_ptr<ScrambleSHA256Auth> scram_method;
 
 public:
     explicit AuthenticationManager(const VectorWithMemoryTracking<std::shared_ptr<AuthenticationMethod>> & auth_methods)
@@ -2046,6 +2084,14 @@ public:
         {
             type_to_method[method->getType()] = method;
         }
+
+        if (auto it = type_to_method.find(AuthenticationType::SCRAM_SHA256_PASSWORD); it != type_to_method.end())
+            scram_method = std::dynamic_pointer_cast<ScrambleSHA256Auth>(it->second);
+        if (!scram_method)
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "PostgreSQL protocol requires the SCRAM-SHA-256 authentication method");
+
+        /// A SCRAM client proof is checked against the password of a `plaintext_password` user, see `checkScramSHA256Authentication`.
+        type_to_method[AuthenticationType::PLAINTEXT_PASSWORD] = scram_method;
     }
 
     void authenticate(
@@ -2056,19 +2102,44 @@ public:
     {
         try
         {
-            const auto user_authentication_types = session.getAuthenticationTypesOrLogInFailure(user_name);
+            std::unordered_set<AuthenticationType> user_authentication_types;
+            try
+            {
+                user_authentication_types = session.getAuthenticationTypesOrLogInFailure(user_name);
+            }
+            catch (...)
+            {
+                scram_method->mockExchange(user_name, mt);
+                throw;
+            }
 
             for (auto user_authentication_type : user_authentication_types)
             {
                 if (type_to_method.contains(user_authentication_type) && type_to_method[user_authentication_type]->isSupportedForUser(user_name, session))
                 {
-                    type_to_method[user_authentication_type]->authenticate(user_name, session, mt, address);
+                    if (user_authentication_type == AuthenticationType::NO_PASSWORD)
+                    {
+                        /// `NoPasswordAuth` sends nothing before it logs in, so a denied login looks like any other.
+                        try
+                        {
+                            type_to_method[user_authentication_type]->authenticate(user_name, session, mt, address);
+                        }
+                        catch (...)
+                        {
+                            scram_method->mockExchange(user_name, mt);
+                            throw;
+                        }
+                    }
+                    else
+                        type_to_method[user_authentication_type]->authenticate(user_name, session, mt, address);
+
                     mt.send(Messaging::AuthenticationOk(), true);
                     LOG_DEBUG(log, "Authentication for user {} was successful.", user_name);
                     return;
                 }
             }
 
+            scram_method->mockExchange(user_name, mt);
             throw Exception(ErrorCodes::NOT_IMPLEMENTED, "None of the authentication methods registered for the user are supported");
         }
         catch (const Exception &)

@@ -27,6 +27,9 @@ $CLICKHOUSE_CLIENT --query "CREATE USER ${USER_PLAINTEXT} HOST IP '127.0.0.1' ID
 
 CLICKHOUSE_PORT_POSTGRESQL="$CLICKHOUSE_PORT_POSTGRESQL" USER_NONEXISTENT="$USER_NONEXISTENT" USER_SHA256="$USER_SHA256" \
     USER_SCRAM="$USER_SCRAM" USER_PLAINTEXT="$USER_PLAINTEXT" python3 - <<'PYTHON'
+import base64
+import hashlib
+import hmac
 import os
 import socket
 import struct
@@ -60,17 +63,32 @@ def describe(message):
     return f"unexpected {message_type!r}"
 
 
-def first_message(user, password=None):
+def send_password_message(sock, body):
+    sock.sendall(b"p" + struct.pack(">i", 4 + len(body)) + body)
+
+
+def first_message(user, password="dummy"):
     """Sends a `StartupMessage` for the user and returns the first backend message. If the server asks for a
-    cleartext password and one is given, answers it and returns the next message instead."""
+    SCRAM-SHA-256 exchange, runs it with the password and returns the message after the final client message instead."""
     sock = socket.create_connection(("127.0.0.1", port), timeout=30)
     sock.settimeout(30)
     payload = ("user\x00" + user + "\x00\x00").encode()
     sock.sendall(struct.pack(">ii", 8 + len(payload), 196608) + payload)
     message = read_message(sock)
-    if password is not None and message[0] == b"R" and struct.unpack(">i", message[1][:4])[0] == 3:
-        body = password.encode() + b"\x00"
-        sock.sendall(b"p" + struct.pack(">i", 4 + len(body)) + body)
+    if message[0] == b"R" and struct.unpack(">i", message[1][:4])[0] == 10:
+        client_first_bare = "n=,r=" + base64.b64encode(os.urandom(18)).decode()
+        client_first = ("n,," + client_first_bare).encode()
+        send_password_message(sock, b"SCRAM-SHA-256\x00" + struct.pack(">i", len(client_first)) + client_first)
+        server_first = read_message(sock)[1][4:].decode()
+        attributes = dict(attribute.split("=", 1) for attribute in server_first.split(","))
+        salted_password = hashlib.pbkdf2_hmac(
+            "sha256", password.encode(), base64.b64decode(attributes["s"]), int(attributes["i"]))
+        client_key = hmac.new(salted_password, b"Client Key", hashlib.sha256).digest()
+        client_final_without_proof = "c=biws,r=" + attributes["r"]
+        auth_message = ",".join([client_first_bare, server_first, client_final_without_proof]).encode()
+        signature = hmac.new(hashlib.sha256(client_key).digest(), auth_message, hashlib.sha256).digest()
+        proof = base64.b64encode(bytes(a ^ b for a, b in zip(client_key, signature))).decode()
+        send_password_message(sock, (client_final_without_proof + ",p=" + proof).encode())
         message = read_message(sock)
     sock.close()
     return message

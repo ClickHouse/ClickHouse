@@ -473,10 +473,9 @@ def test_mysql_protocol_user_altered_during_authentication(started_cluster):
 
 
 def test_postgresql_protocol_requires_totp(started_cluster):
-    """The PostgreSQL protocol must enforce TOTP. A SCRAM proof is derived from the password
-    alone and cannot carry a one-time password, so the server refuses the SCRAM exchange for
-    a `scram_sha256_password` user with TOTP. For cleartext password authentication the client
-    appends the TOTP to the password."""
+    """The PostgreSQL protocol must enforce TOTP. Every password is checked with a SCRAM proof,
+    which is derived from the password alone and cannot carry a one-time password, so a user with
+    TOTP cannot log in over this protocol, whatever its password method."""
 
     def connect(user, password):
         return psycopg2.connect(
@@ -495,7 +494,7 @@ def test_postgresql_protocol_requires_totp(started_cluster):
     with pytest.raises(psycopg2.OperationalError, match="Invalid user or password"):
         connect(scram_user, f"abacaba+{get_otp(scram_user)}")
 
-    # Cleartext password authentication enforces the second factor.
+    # The same for a `plaintext_password` user with TOTP, with or without a valid code.
     # The message is intentionally generic and does not reveal the reason.
     user = "totuser_postgresql_plaintext"
     with pytest.raises(psycopg2.OperationalError, match="Invalid user or password"):
@@ -504,13 +503,8 @@ def test_postgresql_protocol_requires_totp(started_cluster):
     with pytest.raises(psycopg2.OperationalError, match="Invalid user or password"):
         connect(user, "aa+bb+000000000")
 
-    conn = connect(user, f"aa+bb+{get_otp(user)}")
-    try:
-        cursor = conn.cursor()
-        cursor.execute("SELECT currentUser()")
-        assert cursor.fetchall() == [(user,)]
-    finally:
-        conn.close()
+    with pytest.raises(psycopg2.OperationalError, match="Invalid user or password"):
+        connect(user, f"aa+bb+{get_otp(user)}")
 
 
 def test_one_time_only_no_password(started_cluster):

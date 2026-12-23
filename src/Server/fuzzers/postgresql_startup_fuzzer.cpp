@@ -7,12 +7,10 @@
 /** Feeds arbitrary bytes to the message parsers that the PostgreSQL compatibility server runs before the user is
   * authenticated, in the order of `PostgreSQLHandler::startup`: the header of the first message, a second one after
   * an `SSLRequest` or a `GSSENCRequest` (the TLS handshake itself is not run), then a `CancelRequest` or the
-  * `StartupMessage` (with the limit of its size), and then the messages of one authentication method:
-  * a `PasswordMessage` for `CleartextPasswordAuth`, or the `SASLInitialResponse` and the `SASLResponse` of
-  * `ScrambleSHA256Auth` with the parsing of their SCRAM attributes.
+  * `StartupMessage` (with the limit of its size), and then the `SASLInitialResponse` and the `SASLResponse` of the
+  * SCRAM exchange of `ScrambleSHA256Auth` with the parsing of their SCRAM attributes.
   *
   * The first byte of the input is the size of the pieces the bytes arrive in (0 means all at once), as with a socket.
-  * The second byte chooses the authentication method.
   */
 
 using namespace DB;
@@ -44,12 +42,11 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size);
 
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size)
 {
-    if (size < 2)
+    if (size < 1)
         return 0;
 
     const size_t piece_size = data[0] == 0 ? size : data[0];
-    const bool use_scram = data[1] & 1;
-    PiecewiseReadBuffer in(reinterpret_cast<const char *>(data + 2), size - 2, piece_size);
+    PiecewiseReadBuffer in(reinterpret_cast<const char *>(data + 1), size - 1, piece_size);
     /// Nothing is sent: the server's answers do not depend on the bytes the client sends before authentication.
     MessageTransport transport(&in, nullptr);
 
@@ -81,14 +78,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size)
         if (!receivePasswordMessageType(transport))
             return 0;
 
-        if (!use_scram)
-        {
-            /// `CleartextPasswordAuth::authenticate`.
-            transport.receive<PasswordMessage>();
-            return 0;
-        }
-
-        /// `ScrambleSHA256Auth::authenticate`.
+        /// `ScrambleSHA256Auth::exchange`.
         auto initial_response = transport.receive<SASLInitialResponse>();
         (void)PGAuthentication::parseScramAttribute(initial_response->sasl_mechanism, "r=");
         (void)PGAuthentication::parseScramAttribute(initial_response->sasl_mechanism, "n=");

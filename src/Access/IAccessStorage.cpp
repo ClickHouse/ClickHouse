@@ -676,6 +676,16 @@ std::optional<AuthResult> IAccessStorage::authenticateImpl(
                 && std::ranges::any_of(user->authentication_methods, Authentication::mysqlNative41CannotVerify))
                 throw Exception(ErrorCodes::WRONG_PASSWORD, "Invalid credentials");
 
+            /// The same for the salt the PostgreSQL frontend chose for the SCRAM exchange. See `Authentication::scramProofCannotEnforce`.
+            if (const auto * scram_credentials = typeid_cast<const ScramSHA256Credentials *>(&credentials);
+                scram_credentials
+                && std::ranges::any_of(user->authentication_methods, [&](const AuthenticationData & auth_method)
+                    {
+                        return authenticationTypeIsAllowed(auth_method.getType(), allow_no_password, allow_plaintext_password)
+                            && Authentication::scramProofCannotEnforce(auth_method, scram_credentials->getSalt());
+                    }))
+                throw Exception(ErrorCodes::WRONG_PASSWORD, "Invalid credentials");
+
             bool skipped_not_allowed_authentication_methods = false;
 
             bool need_second_factor = false;

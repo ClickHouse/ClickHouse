@@ -2734,6 +2734,7 @@ void ServerSettings::checkUnknownSettings(const Poco::Util::AbstractConfiguratio
 
         /// Networking and protocols
         "protocols",
+        "postgresql_mock_salt_secret",
         "grpc",
         "http_options_response",
         "http_server_default_response",
