@@ -220,7 +220,8 @@ void pushLimitByIntoSort(const Stack & stack, bool push_down_limit)
     /// `arrayJoin` expansion, silently dropping rows that should have produced output.
     /// See issue #82279 for sibling guards in `liftUpFunctions`, `optimizeLazyMaterialization`,
     /// `optimizeTopK`, and `topKThroughJoin`.
-    if (expr_step->getExpression().hasArrayJoin())
+    /// A function that depends on the other rows, such as `rowNumberInAllBlocks`, must also see the rows the cap drops.
+    if (expr_step->getExpression().hasArrayJoin() || hasRowDependentFunctions(expr_step->getExpression()))
         return;
 
     /// Pushing down `LIMIT BY` adds a parallel pre-cap before the final single-stream
