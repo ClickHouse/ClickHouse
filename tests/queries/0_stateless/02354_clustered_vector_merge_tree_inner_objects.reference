@@ -1,0 +1,19 @@
+Hidden objects
+_ivf_quantizer_<uuid>	MergeTree	level	level, cid
+Centroids table
+level	UInt8
+cid	UInt64
+cid_end	UInt64
+parent	UInt64
+vec	Array(Float32)
+active	Bool
+generation	UInt32
+generation_size	UInt32
+split_from	UInt64
+created_at	DateTime
+The centroids table keeps its name after RENAME
+1
+The centroids table is dropped with the table
+0
+Other tables have no hidden objects
+0

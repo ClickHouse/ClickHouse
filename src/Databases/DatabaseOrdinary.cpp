@@ -35,6 +35,7 @@
 #include <Parsers/ParserCreateQuery.h>
 #include <Parsers/isDiskFunction.h>
 #include <Parsers/parseQuery.h>
+#include <Storages/MergeTree/IVFOrganization.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Storages/StorageProxy.h>
 #include <Storages/StorageReplicatedMergeTree.h>
@@ -717,6 +718,12 @@ bool DatabaseOrdinary::shouldLazyLoad(const ASTCreateQuery & query, const Qualif
         return false;
 
     if (query.storage && query.storage->engine && isEagerEngine(query.storage->engine->name))
+        return false;
+
+    /// A lazy proxy would hide the organization of a ClusteredVectorMergeTree table from the guards of DETACH, RENAME DATABASE and
+    /// cross-database RENAME TABLE: the centroids table of the table is in the same database.
+    /// Load it eagerly, as for TimeSeries.
+    if (isIVFOrganizedCreateQuery(query))
         return false;
 
     /// Already handled by `StorageTableFunctionProxy`.

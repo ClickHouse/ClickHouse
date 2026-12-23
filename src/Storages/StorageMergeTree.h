@@ -6,6 +6,7 @@
 #include <Core/Names.h>
 #include <Storages/AlterCommands.h>
 #include <Storages/IStorage.h>
+#include <Storages/MergeTree/IVFOrganization.h>
 #include <Storages/MergeTree/MergeTreeCleanupThread.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/MergeTree/MergeTreeDataSelectExecutor.h>
@@ -52,7 +53,8 @@ public:
         ContextMutablePtr context_,
         const String & date_column_name,
         const MergingParams & merging_params_,
-        std::unique_ptr<MergeTreeSettings> settings_);
+        std::unique_ptr<MergeTreeSettings> settings_,
+        const String & engine_name_ = {});
 
     void startup() override;
     void flushAndPrepareForShutdown() override;
@@ -60,7 +62,9 @@ public:
 
     ~StorageMergeTree() override;
 
-    std::string getName() const override { return merging_params.getModeName() + "MergeTree"; }
+    std::string getName() const override { return engine_name; }
+
+    IVFCentroidsCache & getIVFCentroidsCache() const { return ivf_centroids_cache; }
 
     bool supportsStreaming() const override { return true; }
 
@@ -175,6 +179,12 @@ public:
     void detachPartAfterFailedFsync(const DataPartPtr & part);
 
 private:
+
+    /// The name of the engine in the CREATE query, e.g. `ReplacingMergeTree`.
+    const String engine_name;
+
+    /// The centroids in memory of a ClusteredVectorMergeTree table, see getIVFCentroids.
+    mutable IVFCentroidsCache ivf_centroids_cache;
 
     /// Mutex and condvar for synchronous mutations wait
     std::mutex mutation_wait_mutex;

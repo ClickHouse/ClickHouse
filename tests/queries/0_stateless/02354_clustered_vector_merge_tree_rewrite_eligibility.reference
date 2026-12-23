@@ -1,0 +1,32 @@
+Rewritten
+1
+1
+[0,1,2]
+[0,1,2]
+[0,1,2]
+Not rewritten
+0
+0
+0
+0
+0
+0
+0
+0
+0
+0
+0
+0
+Results of queries which are not rewritten
+9
+0	10
+0	0
+9	9
+0
+Result limits
+0
+6
+6
+Distance of the vector of an outer query
+[0,0]	9
+[100,100]	9

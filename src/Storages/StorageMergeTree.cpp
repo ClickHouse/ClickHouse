@@ -1,5 +1,6 @@
 #include <base/pathToString.h>
 #include <Storages/StorageMergeTree.h>
+#include <Storages/MergeTree/IVFOrganization.h>
 #include <Storages/StorageProxy.h>
 
 #include <optional>
@@ -277,7 +278,8 @@ StorageMergeTree::StorageMergeTree(
     ContextMutablePtr context_,
     const String & date_column_name,
     const MergingParams & merging_params_,
-    std::unique_ptr<MergeTreeSettings> storage_settings_)
+    std::unique_ptr<MergeTreeSettings> storage_settings_,
+    const String & engine_name_)
     : MergeTreeData(
           table_id_,
           metadata_,
@@ -287,6 +289,8 @@ StorageMergeTree::StorageMergeTree(
           std::move(storage_settings_),
           false, /// require_part_metadata
           mode)
+    /// Without the name of the engine (e.g. in tests), the name of the merging mode.
+    , engine_name(engine_name_.empty() ? merging_params_.getModeName() + "MergeTree" : engine_name_)
     , writer(*this)
     , merger_mutator(*this)
     , cleanup_thread(*this)
@@ -1067,8 +1071,10 @@ void StorageMergeTree::checkAlterIsPossible(const AlterCommands & commands, Cont
     MergeTreeData::checkAlterIsPossible(commands, local_context);
 }
 
-void StorageMergeTree::checkTableCanBeRenamed(const StorageID & /*new_name*/) const
+void StorageMergeTree::checkTableCanBeRenamed(const StorageID & new_name) const
 {
+    /// The checks of `MergeTreeData` (e.g. of `ClusteredVectorMergeTree` tables) apply as well.
+    MergeTreeData::checkTableCanBeRenamed(new_name);
     if (leader_election_ptr)
     {
         /// The data directory lives on shared object storage and the lease path is fixed
@@ -1086,8 +1092,10 @@ void StorageMergeTree::checkTableCanBeRenamed(const StorageID & /*new_name*/) co
     }
 }
 
-void StorageMergeTree::checkTableCanBeRenamedByDatabaseRename(const String & /*new_database_name*/) const
+void StorageMergeTree::checkTableCanBeRenamedByDatabaseRename(const String & new_database_name) const
 {
+    /// The checks of `MergeTreeData` (e.g. of `ClusteredVectorMergeTree` tables) apply as well.
+    MergeTreeData::checkTableCanBeRenamedByDatabaseRename(new_database_name);
     if (leader_election_ptr)
     {
         /// Same invariant as `checkTableCanBeRenamed`, reached via the `RENAME DATABASE` path:
@@ -1205,6 +1213,10 @@ void StorageMergeTree::alter(
     auto settings_defaults = getDefaultSettings();
     commands.apply(
         new_metadata, local_context, (*old_storage_settings)[MergeTreeSetting::share_nested_offsets], settings_defaults.get());
+    /// As at CREATE TABLE, a reference to the table itself in __ivfAssign(..., 'table') becomes the UUID of the table, which stays
+    /// valid after RENAME and EXCHANGE.
+    if (new_metadata.hasIVFOrganization())
+        rewriteIVFSelfReferences(table_id, new_metadata.columns);
 
     auto [auto_statistics_types, statistics_changed] = getNewImplicitStatisticsTypes(new_metadata, *old_storage_settings);
     addImplicitStatistics(new_metadata.columns, auto_statistics_types);
@@ -5702,6 +5714,9 @@ void StorageMergeTree::backupData(BackupEntriesCollector & backup_entries_collec
             "BACKUP is not supported for UNIQUE KEY tables yet: a restored part is renamed, and "
             "the delete bitmaps held for it are filed under its old name.");
 
+    /// The centroids of a table organized by IVF are in its hidden objects, which a backup of the table does not contain.
+    if (auto ivf_metadata = getInMemoryMetadataPtr(local_context, false); ivf_metadata && ivf_metadata->hasIVFOrganization())
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "BACKUP is not supported for ClusteredVectorMergeTree tables");
     if (leader_election_ptr)
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "BACKUP is not supported under `leader_election`");
 
