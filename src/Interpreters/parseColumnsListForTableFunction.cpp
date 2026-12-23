@@ -440,11 +440,36 @@ bool columnsMatchForColumnUUIDReset(const ColumnsDescription & candidate, const 
     if (candidate_columns.size() != expected_columns.size())
         return false;
 
-    auto candidate_it = candidate_columns.begin();
-    auto expected_it = expected_columns.begin();
-    for (; candidate_it != candidate_columns.end(); ++candidate_it, ++expected_it)
+    auto candidate_it = candidate.begin();
+    auto expected_it = expected.begin();
+    for (; candidate_it != candidate.end(); ++candidate_it, ++expected_it)
     {
         if (candidate_it->name != expected_it->name || !candidate_it->type->equals(*expected_it->type))
+            return false;
+
+        /// A schema declaration carries all of its column attributes into the table metadata. Data rows
+        /// interpreted as columns produce synthetic columns without a default, codec, TTL or comment. Compare
+        /// the declaration attributes too, without evaluating expressions or comparing their formatting, so a
+        /// data row like `c1 String DEFAULT noSuchFunction(1) ...` is not mistaken for the table's schema.
+        const bool candidate_has_default = candidate_it->default_desc.expression != nullptr;
+        const bool expected_has_default = expected_it->default_desc.expression != nullptr;
+        if (candidate_has_default != expected_has_default)
+            return false;
+        if (candidate_has_default
+            && (candidate_it->default_desc.kind != expected_it->default_desc.kind
+                || candidate_it->default_desc.ephemeral_default != expected_it->default_desc.ephemeral_default))
+            return false;
+        if ((candidate_it->codec != nullptr) != (expected_it->codec != nullptr))
+            return false;
+        if ((candidate_it->ttl != nullptr) != (expected_it->ttl != nullptr))
+            return false;
+        if (candidate_it->comment != expected_it->comment)
+            return false;
+        if (candidate_it->subcolumn_codecs.empty() != expected_it->subcolumn_codecs.empty())
+            return false;
+        if (candidate_it->settings != expected_it->settings)
+            return false;
+        if (candidate_it->statistics.empty() != expected_it->statistics.empty())
             return false;
 
         const UUID candidate_uuid = candidate.getUUID(candidate_it->name);
@@ -556,14 +581,27 @@ bool tryResetColumnUUIDsInStructureArgument(
     return true;
 }
 
-ASTPtr * getStructureKeyValueArgument(IAST * argument)
+ASTPtr * getStructureKeyValueArgument(IAST * argument, const ContextPtr & context)
 {
     auto * function = argument ? argument->as<ASTFunction>() : nullptr;
     if (!function || function->name != "equals" || !function->arguments || function->arguments->children.size() != 2)
         return nullptr;
 
-    const auto * key = function->arguments->children[0]->as<ASTIdentifier>();
-    if (!key || key->name() != "structure")
+    /// Named collection arguments accept both an identifier and a constant-expression key, so match the
+    /// same key representations as the consumer instead of only an `ASTIdentifier`.
+    ASTPtr evaluated_key;
+    try
+    {
+        evaluated_key = evaluateConstantExpressionOrIdentifierAsLiteral(function->arguments->children[0], context);
+    }
+    catch (...) // Ok: a non-constant key expression is not a named-collection override.
+    {
+        return nullptr;
+    }
+
+    const auto * key_literal = evaluated_key ? evaluated_key->as<ASTLiteral>() : nullptr;
+    if (!key_literal || key_literal->value.getType() != Field::Types::String
+        || key_literal->value.safeGet<String>() != "structure")
         return nullptr;
 
     return &function->arguments->children[1];
@@ -649,7 +687,7 @@ void resetColumnUUIDsInTableFunctionStructure(
         VectorWithMemoryTracking<ASTPtr *> positional_args;
         for (auto & arg : args)
         {
-            if (ASTPtr * value = getStructureKeyValueArgument(arg.get()))
+            if (ASTPtr * value = getStructureKeyValueArgument(arg.get(), context))
             {
                 tryResetColumnUUIDsInStructureArgument(*value, context);
                 has_structure_key_value = true;
@@ -689,7 +727,7 @@ void resetColumnUUIDsInTableFunctionStructure(
         bool handled_key_value = false;
         for (auto & arg : args)
         {
-            if (ASTPtr * value = getStructureKeyValueArgument(arg.get()))
+            if (ASTPtr * value = getStructureKeyValueArgument(arg.get(), context))
             {
                 tryResetColumnUUIDsInStructureArgument(*value, context);
                 handled_key_value = true;
@@ -722,7 +760,7 @@ void resetColumnUUIDsInTableFunctionStructure(
     if (name == "elasticsearch")
     {
         for (auto & arg : args)
-            if (ASTPtr * value = getStructureKeyValueArgument(arg.get()))
+            if (ASTPtr * value = getStructureKeyValueArgument(arg.get(), context))
                 tryResetColumnUUIDsInStructureArgument(*value, context);
         return;
     }
@@ -754,7 +792,7 @@ void resetColumnUUIDsInTableFunctionStructure(
         bool has_structure_key_value = false;
         for (auto & arg : args)
         {
-            if (ASTPtr * value = getStructureKeyValueArgument(arg.get()))
+            if (ASTPtr * value = getStructureKeyValueArgument(arg.get(), context))
             {
                 tryResetColumnUUIDsInStructureArgument(*value, context);
                 has_structure_key_value = true;

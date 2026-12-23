@@ -197,7 +197,10 @@ StorageObjectStorageCluster::StorageObjectStorageCluster(
             if (configuration->shouldReloadSchemaForConsistency(context_))
             {
                 if (auto metadata_snapshot = configuration->buildStorageMetadataFromState(*state, context_))
+                {
+                    metadata_snapshot->columns.preserveColumnUUIDsFrom(metadata.columns);
                     metadata = *metadata_snapshot;
+                }
             }
         }
     }
@@ -629,7 +632,10 @@ void StorageObjectStorageCluster::updateExternalDynamicMetadataIfExists(ContextP
     if (configuration->shouldReloadSchemaForConsistency(query_context))
     {
         if (auto metadata_snapshot = configuration->buildStorageMetadataFromState(*state, query_context))
+        {
+            metadata_snapshot->columns.preserveColumnUUIDsFrom(current_metadata->columns);
             new_metadata = *metadata_snapshot;
+        }
     }
 
     setInMemoryMetadata(new_metadata.withVirtuals(VirtualColumnUtils::getVirtualsForFileLikeStorage(

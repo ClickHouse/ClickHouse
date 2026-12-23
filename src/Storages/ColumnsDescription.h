@@ -220,6 +220,8 @@ public:
     UUID getUUID(const String & column_name) const;
     void setUUID(const String & column_name, UUID uuid);
     void resetColumnUUIDs();
+    /// Copies the identities of columns present in both descriptions, matching them by name.
+    void preserveColumnUUIDsFrom(const ColumnsDescription & other);
 
     /// Every nonzero column UUID has to identify exactly one column of the table. The check is not done
     /// in `setUUID`/`parse`, so stored metadata stays loadable and setting an identity stays O(1).

@@ -340,6 +340,19 @@ void ColumnsDescription::resetColumnUUIDs()
     column_uuids.reset();
 }
 
+void ColumnsDescription::preserveColumnUUIDsFrom(const ColumnsDescription & other)
+{
+    for (const auto & column : columns)
+    {
+        if (!other.has(column.name))
+            continue;
+
+        const UUID uuid = other.getUUID(column.name);
+        if (uuid != UUIDHelpers::Nil)
+            setUUID(column.name, uuid);
+    }
+}
+
 ColumnsDescription & ColumnsDescription::operator=(const ColumnsDescription & other)
 {
     if (this != &other)

@@ -424,7 +424,10 @@ StorageObjectStorage::StorageObjectStorage(
             if (configuration->shouldReloadSchemaForConsistency(context))
             {
                 if (auto metadata_snapshot = configuration->buildStorageMetadataFromState(*state, context))
+                {
+                    metadata_snapshot->columns.preserveColumnUUIDsFrom(metadata.columns);
                     metadata = *metadata_snapshot;
+                }
             }
         }
     }
@@ -702,7 +705,10 @@ void StorageObjectStorage::updateExternalDynamicMetadataIfExists(ContextPtr quer
     if (configuration->shouldReloadSchemaForConsistency(query_context))
     {
         if (auto metadata_snapshot = configuration->buildStorageMetadataFromState(*state, query_context))
+        {
+            metadata_snapshot->columns.preserveColumnUUIDsFrom(current_metadata->columns);
             new_metadata = *metadata_snapshot;
+        }
     }
 
     auto metadata_with_virtuals = new_metadata.withVirtuals(VirtualColumnUtils::getVirtualsForFileLikeStorage(
@@ -920,8 +926,11 @@ void StorageObjectStorage::read(
             if (configuration->shouldReloadSchemaForConsistency(local_context))
             {
                 if (auto rebuilt = configuration->buildStorageMetadataFromState(*state, local_context))
+                {
+                    rebuilt->columns.preserveColumnUUIDsFrom(storage_snapshot->metadata->columns);
                     pinned = rebuilt->withVirtuals(VirtualColumnUtils::getVirtualsForFileLikeStorage(
                         rebuilt->columns, local_context, format_settings, configuration->partition_strategy_type));
+                }
             }
 
             storage_snapshot = std::make_shared<StorageSnapshot>(

@@ -898,7 +898,13 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
         table = resolveStorageProxyLoading(DatabaseCatalog::instance().tryGetTable(table_id, getContext()));
     }
 
-    if (table_id && alter.command_list)
+    /// A caller without ALTER privileges must not learn whether the target database exists or supports
+    /// UUIDs from how the declarations below are normalized. The normalization is only an optimization
+    /// for the authorized execution path; the access check that follows rejects the query otherwise.
+    const bool may_normalize_column_uuids = getContext()->isDDLOrOnClusterInternal() || skip_access_check
+        || getContext()->getAccess()->isGranted(getRequiredAccess(table));
+
+    if (table_id && alter.command_list && may_normalize_column_uuids)
     {
         const bool enable_column_uuids = getContext()->getServerSettings()[ServerSetting::enable_uuids_for_columns];
         /// On a `Replicated` database the statement is applied by the initiator only, and `ON CLUSTER`
