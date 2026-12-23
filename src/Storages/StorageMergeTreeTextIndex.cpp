@@ -429,8 +429,9 @@ VirtualColumnsDescription StorageMergeTreeTextIndex::createVirtuals()
     return desc;
 }
 
-void StorageMergeTreeTextIndex::checkAccess(const ContextPtr & context, const StorageID & source_storage_id, const IMergeTreeIndex & index)
+void StorageMergeTreeTextIndex::checkAccess(const ContextPtr & context, const IStorage & source_table, const IMergeTreeIndex & index)
 {
+    const auto source_storage_id = source_table.getStorageID();
     /// The checks below are for the user who runs the query, so a shard of a distributed query may run it only as the
     /// initiating user: authenticated by the interserver secret, or reached by `remote(...)` as the same user, which the
     /// initiator confirms by pushing its roles (it does not when it rewrote the initial user to the connection user).
@@ -471,7 +472,7 @@ void StorageMergeTreeTextIndex::readImpl(
     size_t max_block_size,
     size_t num_streams)
 {
-    checkAccess(context, source_table->getStorageID(), *text_index);
+    checkAccess(context, *source_table, *text_index);
 
     auto sample_block = std::make_shared<const Block>(storage_snapshot->getSampleBlockForColumns(column_names));
     auto this_ptr = std::static_pointer_cast<StorageMergeTreeTextIndex>(shared_from_this());
