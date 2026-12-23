@@ -164,9 +164,8 @@ size_t codePointWidth(UInt32 code_point) noexcept;
   */
 size_t computeBytesBeforeWidth(const UInt8 * data, size_t size, size_t prefix, size_t limit) noexcept;
 
-/// The size in bytes of the first character of `data`: its first code point and the code points that continue it,
-/// as `computeWidth` counts them (an emoji with its modifiers, variation selectors and joined parts, a letter with
-/// its combining marks, a flag). 0 for an empty `data`.
+/// The size in bytes of the first character of `data` as `computeWidth` counts it: an emoji sequence, a letter with its
+/// combining marks, a flag. 0 for an empty `data`.
 size_t computeCharacterSize(const UInt8 * data, size_t size) noexcept;
 
 /** Calculate the number of bytes before limit-th code point.

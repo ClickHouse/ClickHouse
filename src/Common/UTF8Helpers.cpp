@@ -243,8 +243,7 @@ bool isEmojiPresentationBase(UInt32 code_point)
     return isExtendedPictographic(code_point) || code_point == '#' || code_point == '*' || (code_point >= '0' && code_point <= '9');
 }
 
-/// Groups code points into characters, as a terminal draws them: an emoji with its modifiers, variation selectors and
-/// the pictographs joined to it by ZERO WIDTH JOINERs, a letter with its combining marks, a pair of regional indicators.
+/// Groups code points into characters as a terminal draws them: emoji sequences, letters with combining marks, flags.
 struct CharacterJoiner
 {
     UInt32 first_code_point = 0;
@@ -443,7 +442,6 @@ size_t computeWidthImpl(const UInt8 * data, size_t size, size_t prefix, size_t l
                         next_width += added ? *added : code_point_width;
                     }
 
-                    /// A character is cut before its first code point.
                     if constexpr (mode == BytesBeforeLimit)
                         if (next_width > limit)
                             return added ? character_start : code_point_start;

@@ -260,8 +260,7 @@ void PrettyBlockOutputFormat::calculateWidths(
                 size_t max_byte_size = std::min<UInt64>(effective_value_width_limit, std::numeric_limits<size_t>::max() / 4) * 4;
                 if (serialized_value.size() > max_byte_size)
                 {
-                    /// A character can take more than 4 bytes per column (an emoji sequence), so the prefix also
-                    /// holds the first character beyond the limit: a value wider than the limit is measured wider.
+                    /// An emoji sequence takes more than 4 bytes per column: keep the first character beyond the limit too.
                     const auto * data = reinterpret_cast<const UInt8 *>(serialized_value.data());
                     size_t keep = UTF8::computeBytesBeforeWidth(data, serialized_value.size(), prefix, effective_value_width_limit);
                     if (keep < serialized_value.size())

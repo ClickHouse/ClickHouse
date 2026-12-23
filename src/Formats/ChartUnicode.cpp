@@ -345,7 +345,6 @@ public:
         bool bold = text.role == TextRole::Title;
         Cell * previous = nullptr;
 
-        /// The code points after the first one of a cell are written after it.
         const auto append_to_previous = [&](std::string_view bytes)
         {
             if (!previous || bytes.empty())

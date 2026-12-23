@@ -17,9 +17,8 @@ class WriteBuffer;
 /// line), starting at 0.
 /// - A cell holds the bytes of one visible character, as a `String` rather than a `char`, because a character can be
 ///   several UTF-8 bytes (`─`, `é`, `键`).
-/// - The code points that continue a character (combining marks, a virama, joiners, emoji modifiers; see
-///   `UTF8::computeCharacterSize`) go into its cell: `e` followed by U+0301 is one cell `é`, which keeps identifiers
-///   such as `café` and `क्ष` intact.
+/// - The code points that continue a character (combining marks, a virama, joiners, emoji modifiers) go into its cell:
+///   `e` followed by U+0301 is one cell `é`, which keeps identifiers such as `café` and `क्ष` intact.
 /// - A character of display width 2 (e.g. CJK) takes two cells: the first holds the character, the second is an empty
 ///   continuation that `writeTo` skips, so every following column stays in place.
 /// - The grid grows as text is put into it: writing beyond the current size adds lines and pads them with spaces.
