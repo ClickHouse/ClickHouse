@@ -2972,9 +2972,8 @@ static QueryPlanNode buildPhysicalJoinImpl(
     /// join, over the right columns as they were stored, and only the hash family evaluates it at all.
     /// `DirectKeyValueJoin` declines a mixed condition, so such a join always runs an algorithm that
     /// reads the key-value storage as an ordinary stream. Handing it a pre-converted right side would
-    /// shadow the non-`Nullable` columns the mixed condition is built on with same-named `Nullable`
-    /// ones, and `HashJoin`, which resolves those columns by name, would then evaluate the condition
-    /// over mismatched column types.
+    /// replace the non-`Nullable` columns the mixed condition is built on with `Nullable` ones, and
+    /// the condition would then read columns of other types.
     const bool right_nullable_from_prepared_storage = prepared_join_storage && !use_block_nested_loop
         && !(prepared_join_storage.storage_key_value && build_mixed_join_expression);
 
@@ -3431,7 +3430,7 @@ static QueryPlanNode buildPhysicalJoinImpl(
             join_algorithm_ptr = std::make_shared<ConstantJoin>(
                 table_join, right_sample_block, *folded_predicate_value, join_algorithm_params.join_any_take_last_row);
         else if (isPaste(join_operator.kind))
-            join_algorithm_ptr = std::make_shared<PasteJoin>(table_join, right_sample_block);
+            join_algorithm_ptr = std::make_shared<PasteJoin>(table_join);
     }
 
     if (!join_algorithm_ptr)

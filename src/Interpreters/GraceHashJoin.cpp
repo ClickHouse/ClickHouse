@@ -485,7 +485,7 @@ bool GraceHashJoin::hasMemoryOverflow(size_t total_rows, size_t total_bytes) con
     /// One row can't be split, avoid loop
     if (total_rows < 2)
         return false;
-    /// Only the threshold decides when to spill now, the size limits are caps checked in `addChunk`.
+    /// Only the threshold decides when to spill, the size limits are caps checked in `addChunk`.
     /// Half of it, because the hash table doubles in power-of-two steps and briefly holds 3x while resizing.
     bool has_overflow = external_join_threshold > 0 && total_bytes * 2 >= external_join_threshold;
 

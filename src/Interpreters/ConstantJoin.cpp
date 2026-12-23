@@ -512,7 +512,8 @@ public:
         for (size_t i = 0; i != block.columns(); ++i)
         {
             const auto & left_column = block.getByPosition(i);
-            result_sample.insert(left_column);
+            /// The sample owns no column of the probe block, so that the last part is their only owner.
+            result_sample.insert(left_column.cloneEmpty());
             src_left_columns.push_back(left_column.column.get());
         }
 

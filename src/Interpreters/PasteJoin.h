@@ -19,9 +19,8 @@ namespace ErrorCodes
 class PasteJoin : public IJoin
 {
 public:
-    explicit PasteJoin(std::shared_ptr<TableJoin> table_join_, SharedHeader & right_sample_block_)
+    explicit PasteJoin(std::shared_ptr<TableJoin> table_join_)
         : table_join(table_join_)
-        , right_sample_header(right_sample_block_)
     {
         if (!isPaste(table_join->kind()))
             throw Exception(ErrorCodes::LOGICAL_ERROR, "PasteJoin expects PASTE JOIN, got {}", toString(table_join->kind()));
@@ -79,7 +78,6 @@ public:
 
 private:
     std::shared_ptr<TableJoin> table_join;
-    SharedHeader right_sample_header;
 };
 
 }

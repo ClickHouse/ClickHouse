@@ -160,10 +160,6 @@ DataTypePtr getComparisonTypeOfKey(const DataTypePtr & type);
 void checkTypesOfKeys(const Block & block_left, const Names & key_names_left,
                       const Block & block_right, const Names & key_names_right);
 
-/// Check both keys and conditions
-void checkTypesOfKeys(const Block & block_left, const Names & key_names_left, const String & condition_name_left,
-                      const Block & block_right, const Names & key_names_right, const String & condition_name_right);
-
 void createMissedColumns(Block & block);
 /// `sources[i]` is the column of the left or of the right totals that column `i` of `out_block` holds.
 void joinTotals(

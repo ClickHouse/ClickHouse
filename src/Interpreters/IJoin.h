@@ -22,7 +22,6 @@ namespace ErrorCodes
 }
 
 class TableJoin;
-class NotJoinedBlocks;
 class IChunksStream;
 using ChunksStreamPtr = std::shared_ptr<IChunksStream>;
 

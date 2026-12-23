@@ -1764,9 +1764,9 @@ void MergeJoin::changeLeftColumns(Block & block, MutableColumns && columns) cons
 /// has one join output header for a spill-capable hash join and its MergeJoin fallback
 /// (the header of the hash join), so this join must emit exactly
 /// the same set - and the standalone `partial_merge` then also stops materializing columns a
-/// `ColumnPermuteTransform` would drop right after. Mirrors `HashJoinResult`: keep the output
-/// left columns by name AND multiplicity; the auxiliary condition column survives too, its
-/// dedicated `erase` in the probe tails runs after this.
+/// `ColumnPermuteTransform` would drop right after. It keeps the output left columns by name
+/// and multiplicity; the auxiliary condition column survives too, its dedicated `erase` in the
+/// probe tails runs after this.
 std::set<size_t> MergeJoin::getNonOutputLeftPositions(const Block & block) const
 {
     std::unordered_map<std::string_view, size_t> left_output_remaining;
