@@ -47,7 +47,7 @@
 #include <Common/ThreadPool_fwd.h>
 #include <Storages/MergeTree/PatchParts/PatchPartsUtils.h>
 #include <Storages/MergeTree/PatchParts/PatchPartIndex.h>
-#include <Storages/MergeTree/UniqueKey/DeleteBitmapSnapshot.h>
+#include <Storages/MergeTree/UniqueKey/DeleteBitmap_fwd.h>
 
 #include <boost/multi_index_container.hpp>
 #include <boost/multi_index/ordered_index.hpp>
@@ -763,6 +763,8 @@ public:
     /// rewrite values but leave the on-disk defaultness stats untouched, so those stats can no
     /// longer be trusted by the sparsity optimizations. Always false outside the Cloud build.
     bool hasEnabledMaskingPolicies(const ContextPtr & query_context) const;
+    /// Same, for the policies of the table named `storage_id`.
+    static bool hasEnabledMaskingPolicies(const StorageID & storage_id, const ContextPtr & query_context);
 
     /// Snapshot for MergeTree contains the current set of data parts
     /// and mutations required to be applied at the moment of the start of query.

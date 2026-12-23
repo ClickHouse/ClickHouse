@@ -124,6 +124,8 @@ public:
         /// Whether a column may have the `Quantized` codec. Checked before construction, so a table function and
         /// `Alias` (which has no columns of its own) are answered after it by IStorage::supportsQuantizedCodec().
         bool supports_quantized_codec = false;
+        /// A table of this engine that failed to load can be dropped by its metadata: its DROP involves only its data directory (opt-in).
+        bool supports_drop_without_loading = false;
         IsExpressionArgumentFn * is_expression_argument_fn = nullptr;
     };
 
@@ -175,6 +177,7 @@ public:
         .stores_data_on_disk = false,
         .supports_temporary = false,
         .supports_quantized_codec = false,
+        .supports_drop_without_loading = false,
         .is_expression_argument_fn = nullptr,
     }, Documentation documentation = {});
 

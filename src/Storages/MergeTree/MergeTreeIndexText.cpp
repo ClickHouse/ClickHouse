@@ -14,6 +14,7 @@
 #include <Common/Logger.h>
 #include <Common/formatReadable.h>
 #include <Common/logger_useful.h>
+#include <Common/quoteString.h>
 #include <Common/typeid_cast.h>
 #include <Core/ColumnWithTypeAndName.h>
 #include <Core/Settings.h>
@@ -347,25 +348,27 @@ static void checkTokenRowsInPart(const TokenPostingsInfo & info, size_t part_row
     }
 }
 
-/// A segment holds distinct row ids of its closed row range and no more row ids than the token has.
-static UInt64 getMaxSegmentCardinality(const TokenPostingsInfo & info, size_t segment_idx)
+UInt64 TokenPostingsInfo::getMaxSegmentCardinality(size_t segment_idx) const
 {
-    const auto & range = info.ranges[segment_idx];
+    /// `deserializeTokenInfo` checked that the range is not inverted.
+    const auto & range = ranges[segment_idx];
     chassert(range.begin <= range.end);
-    return std::min<UInt64>(info.cardinality, range.end - range.begin + 1);
+    return std::min<UInt64>(cardinality, range.end - range.begin + 1);
 }
 
 /// The row range of a segment is written as its first and its last row id, so a decoded segment must start and end at them.
 /// Together with the order of the row ids, which the decoders verify, this keeps every row id inside the range.
-static void checkSegmentRowRange(const TokenPostingsInfo & info, size_t segment_idx, UInt64 cardinality, UInt64 first_row_id, UInt64 last_row_id)
+/// The count matters for the lazy cursor, which takes it from the segment header, while the eager readers count the distinct
+/// row ids they decode.
+void TokenPostingsInfo::checkSegmentRowRange(size_t segment_idx, UInt64 segment_cardinality, UInt64 first_row_id, UInt64 last_row_id) const
 {
-    const auto & range = info.ranges[segment_idx];
+    const auto & range = ranges[segment_idx];
 
-    if (cardinality == 0 || first_row_id != range.begin || last_row_id != range.end)
+    if (segment_cardinality == 0 || first_row_id != range.begin || last_row_id != range.end || segment_cardinality > getMaxSegmentCardinality(segment_idx))
     {
         throw Exception(ErrorCodes::CORRUPTED_DATA,
             "Corrupted data in text index: posting list segment {} has {} row ids from {} to {} while its row range is [{}, {}]",
-            segment_idx, cardinality, first_row_id, last_row_id, range.begin, range.end);
+            segment_idx, segment_cardinality, first_row_id, last_row_id, range.begin, range.end);
     }
 }
 
@@ -454,10 +457,10 @@ PostingListPtr PostingsSerialization::deserializeToBitmap(ReadBuffer & istr, con
     }
     else
     {
-        resolveCodec(info.header).decode(istr, getMaxSegmentCardinality(info, segment_idx), *postings, postings_scoring, raw_data_buffer);
+        resolveCodec(info.header).decode(istr, info.getMaxSegmentCardinality(segment_idx), *postings, postings_scoring, raw_data_buffer);
     }
 
-    checkSegmentRowRange(info, segment_idx, postings->cardinality(), postings->minimum(), postings->maximum());
+    info.checkSegmentRowRange(segment_idx, postings->cardinality(), postings->minimum(), postings->maximum());
     return postings;
 }
 
@@ -474,7 +477,7 @@ void PostingsSerialization::deserializeToArray(ReadBuffer & istr, const TokenPos
     else
     {
         const auto & codec = resolveCodec(info.header);
-        const UInt64 max_cardinality = getMaxSegmentCardinality(info, segment_idx);
+        const UInt64 max_cardinality = info.getMaxSegmentCardinality(segment_idx);
 
         if (weights && postings_scoring != TextIndexScoringKind::None)
         {
@@ -492,7 +495,7 @@ void PostingsSerialization::deserializeToArray(ReadBuffer & istr, const TokenPos
     }
 
     size_t cardinality = row_ids.size() - old_size;
-    checkSegmentRowRange(info, segment_idx, cardinality, cardinality ? row_ids[old_size] : 0, cardinality ? row_ids.back() : 0);
+    info.checkSegmentRowRange(segment_idx, cardinality, cardinality ? row_ids[old_size] : 0, cardinality ? row_ids.back() : 0);
 }
 
 
@@ -1371,7 +1374,11 @@ PostingListPtr MergeTreeIndexGranuleText::readPostingsBlock(
 
     auto hash = TextIndexPostingsCache::hash(index_id_for_caches, token_info.offsets[block_idx], static_cast<UInt8>(TextIndexPostingsCacheKind::Roaring));
     auto cell = condition_text.postingsCache()->getOrSet(hash, load_postings);
-    return std::get<PostingListPtr>(cell->value);
+    auto postings = std::get<PostingListPtr>(cell->value);
+
+    /// `deserializeToBitmap` checked the segment against the range of the token that built it, maybe another one.
+    token_info.checkSegmentRowRange(block_idx, postings->cardinality(), postings->minimum(), postings->maximum());
+    return postings;
 }
 
 void MergeTreeIndexGranuleText::analyzePostings(PostingsSerialization & postings_serialization, MergeTreeIndexDeserializationState & state)
@@ -2977,7 +2984,7 @@ void MergeTreeIndexAggregatorText::addDocumentsFromMap(ColumnPtr column, size_t 
     /// buffer must be padded: PaddedPODArray is, std::string is not.
     PaddedPODArray<UInt8> token;
     /// Keys already seen in this row; drives `is_duplicate`. See ITokenizer.h.
-    absl::flat_hash_set<std::string_view> keys_in_row;
+    AbslFlatHashSet<std::string_view> keys_in_row;
 
     for (size_t i = start_row; i < start_row + rows_read; ++i)
     {
@@ -3523,31 +3530,57 @@ void textIndexValidator(const IndexDescription & index, bool is_stored_definitio
     MergeTreeIndexTextPostprocessor postprocessor(postprocessor_ast, index);
 }
 
-static TextIndexScoringKind getTextIndexScoringKind(const IndexDescription & index)
+namespace
 {
-    if (index.type != TEXT_INDEX_NAME)
-        return TextIndexScoringKind::None;
 
+/// Whether the posting lists of a text index with positions are written without a codec, so without the block index of phrase search.
+bool hasPositionsWithoutPostingListCodec(const IndexDescription & index, const MergeTreeSettings & settings)
+{
+    auto options = convertArgumentsToOptionsMap(index.arguments);
+    if (!extractFieldOption<UInt64>(options, ARGUMENT_POSITIONS).value_or(DEFAULT_POSITIONS))
+        return false;
+
+    String posting_list_codec_name = extractFieldOption<String>(options, ARGUMENT_POSTING_LIST_CODEC)
+        .value_or(settings[MergeTreeSetting::text_index_posting_list_codec].toString());
+    return PostingListCodecFactory::createPostingListCodec(posting_list_codec_name, index.name)->getType() == IPostingListCodec::Type::None;
+}
+
+TextIndexScoringKind getTextIndexScoringKind(const IndexDescription & index)
+{
     auto options = convertArgumentsToOptionsMap(index.arguments);
     return parseTextIndexScoringKind(extractFieldOption<String>(options, ARGUMENT_SCORING).value_or("none"));
 }
 
-void textIndexCheckScoringAllowed(const IndexDescription & index, const IndexDescription * old_index, const MergeTreeSettings & settings)
+}
+
+void textIndexCheckProperties(
+    const IndexDescription & index, const MergeTreeSettings & settings, const IndexDescription * old_index, const MergeTreeSettings & old_settings)
 {
-    if (settings[MergeTreeSetting::allow_experimental_text_index_scoring])
+    if (index.type != TEXT_INDEX_NAME)
         return;
+
+    /// Nothing is inherited from an index of another type.
+    if (old_index && old_index->type != TEXT_INDEX_NAME)
+        old_index = nullptr;
+
+    if (hasPositionsWithoutPostingListCodec(index, settings)
+        && !(old_index && hasPositionsWithoutPostingListCodec(*old_index, old_settings)))
+    {
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "Text index {} with argument '{}' requires a posting list codec, but its codec is 'none'. "
+            "Set the index argument '{}' or the table setting `text_index_posting_list_codec` to 'pfor' or 'bitpacking'",
+            backQuote(index.name), ARGUMENT_POSITIONS, ARGUMENT_POSTING_LIST_CODEC);
+    }
 
     const auto scoring = getTextIndexScoringKind(index);
-    if (scoring == TextIndexScoringKind::None)
-        return;
-
-    /// An index inherited from the old metadata stays usable after the setting is turned off.
-    if (old_index && getTextIndexScoringKind(*old_index) != TextIndexScoringKind::None)
-        return;
-
-    throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
-        "Text index scoring '{}' is experimental. Enable it with the MergeTree setting "
-        "`allow_experimental_text_index_scoring = 1`.", toString(scoring));
+    if (scoring != TextIndexScoringKind::None
+        && !settings[MergeTreeSetting::allow_experimental_text_index_scoring]
+        && !(old_index && getTextIndexScoringKind(*old_index) != TextIndexScoringKind::None))
+    {
+        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+            "Text index scoring '{}' is experimental. Enable it with the MergeTree setting "
+            "`allow_experimental_text_index_scoring = 1`.", toString(scoring));
+    }
 }
 
 }
