@@ -1,0 +1,16 @@
+<clickhouse>
+    <protocols>
+        <!-- Clients of this endpoint go to the leader of a partition. Those of the other one stay where they are. -->
+        <kh_cluster>
+            <type>kafka</type>
+            <port>19093</port>
+            <default_session_user>default</default_session_user>
+            <database>default</database>
+            <table>kafka_log</table>
+            <topics>orders,payments</topics>
+            <partitions>2</partitions>
+            <broker_id from_env="BROKER_ID"/>
+            <brokers>1@10.5.93.11:19093,2@10.5.93.12:19093,3@10.5.93.13:19093</brokers>
+        </kh_cluster>
+    </protocols>
+</clickhouse>

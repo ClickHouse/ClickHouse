@@ -1,0 +1,845 @@
+"""Contract tests: small, exact, and each about one promise. They use the protocol directly.
+
+Every function gets a running cluster with its tables empty. Most share one cluster, see `check.py`.
+"""
+import glob
+import os
+import time
+
+from wire import OUT_OF_RANGE, STORAGE_ERROR, Client, encode_batch
+
+TESTS = []
+
+
+def test(**cluster_options):
+    def decorate(function):
+        function.cluster_options = cluster_options
+        TESTS.append(function)
+        return function
+    return decorate
+
+
+def values(prefix, count):
+    return [f"{prefix}{i}".encode() for i in range(count)]
+
+
+def put(client, items, partition=0, **options):
+    error, base = client.produce({partition: encode_batch(items, **options)})[partition]
+    assert error == 0, f"Produce error {error}"
+    return [(base + i, v) for i, v in enumerate(items)]
+
+
+def eventually(call, what, timeout=20):
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            result = call()
+            if result:
+                return result
+        except (OSError, RuntimeError):
+            pass
+        assert time.monotonic() < deadline, f"Timed out: {what}"
+        time.sleep(0.05)
+
+
+@test()
+def replicas_agree(c):
+    a, b = Client(c.a.host), Client(c.b.host)
+    log = put(a, values("a", 3)) + put(b, values("b", 2)) + put(a, values("c", 1))
+    log.sort()
+    assert a.read(log[0][0], len(log)) == b.read(log[0][0], len(log)) == log
+
+
+@test()
+def offset_below_the_log_is_out_of_range(c):
+    """After `TRUNCATE` a consumer with an old offset must learn that records are gone."""
+    client = Client(c.b.host)
+    old = put(Client(c.a.host), values("old", 5))
+    client.read(old[0][0], 5)
+    c.a.query("TRUNCATE TABLE kafka_log", alter_sync=2)
+    new = put(Client(c.a.host), values("new", 2))
+    eventually(lambda: client.fetch(new[0][0])[3], "the new records")
+    # The replica may first have to find its position again. In the meantime it can still have all records, but it must not skip any.
+    answers = []
+    eventually(lambda: answers.append(client.fetch(old[1][0])) or answers[-1][0] == OUT_OF_RANGE, "the error")
+    assert all(error in (OUT_OF_RANGE, STORAGE_ERROR) or not found or found == (old[1:] + new)[:len(found)] for error, _, _, found in answers), answers
+    eventually(lambda: client.offsets(timestamp=-2) == (0, new[0][0]), "the earliest offset")
+    assert client.read(new[0][0], 2) == new
+
+
+@test()
+def offset_above_the_log_is_not_silently_accepted(c):
+    """The offsets of a table that was dropped and created again start over. An old cursor must not wait and then skip records."""
+    for i in range(5):
+        old = put(Client(c.a.host), values(f"old{i}", 2))
+    Client(c.b.host).read(old[0][0], 2)
+    for replica in c.replicas:
+        replica.query("DROP TABLE kafka_log SYNC")
+    c.create()
+    new = put(Client(c.a.host), values("new", 2))
+    client = Client(c.b.host)
+    eventually(lambda: client.fetch(new[0][0])[3], "the new records")
+    error, _, _, records = client.fetch(old[-1][0] + 1)
+    assert error == OUT_OF_RANGE, (error, records)
+
+
+@test()
+def lagging_replica_does_not_reset_consumers(c):
+    """An offset that exists elsewhere but not yet here is not out of range, or `auto.offset.reset` would move the cursor."""
+    a, b = Client(c.a.host), Client(c.b.host)
+    first = put(a, values("first", 1))
+    b.read(first[0][0], 1)
+    c.b.query("SYSTEM STOP FETCHES kafka_log")
+    ahead = put(a, values("ahead", 3))
+    for _ in range(3):
+        error, _, _, records = b.fetch(ahead[-1][0] + 1)
+        assert error != OUT_OF_RANGE and not records, (error, records)
+    c.b.query("SYSTEM START FETCHES kafka_log")
+    assert b.read(ahead[0][0], 3) == ahead
+
+
+@test()
+def part_lost_everywhere_is_reported(c):
+    """ClickHouse replaces a part that no replica has with an empty one. Consumers continue, and an operator can see the loss."""
+    a = Client(c.a.host)
+    for replica in c.replicas:
+        replica.query("SYSTEM STOP MERGES kafka_log")
+    batches = [put(a, values(f"batch{i}-", 2)) for i in range(3)]
+    c.sync()
+    lost = batches[1][0][0] >> 20
+    for replica in c.replicas:
+        part = replica.query(f"SELECT name FROM system.parts WHERE table = 'kafka_log' AND active AND min_block_number = {lost}")
+        path = replica.query(f"SELECT path FROM system.parts WHERE table = 'kafka_log' AND name = '{part}'")
+        replica.stop(kill=True)
+        import shutil
+        shutil.rmtree(path)
+    for replica in c.replicas:
+        replica.start()
+    eventually(lambda: c.b.query(f"SELECT count() FROM system.parts WHERE table = 'kafka_log' AND active AND min_block_number <= {lost} AND max_block_number >= {lost}") == "1",
+               "the empty part", 60)
+    assert Client(c.b.host).read(batches[0][0][0], 4) == batches[0] + batches[2]
+    lost_parts = [int(r.query("SELECT lost_part_count FROM system.replicas WHERE table = 'kafka_log'")) for r in c.replicas]
+    assert max(lost_parts) == 1, f"The loss is not reported: {lost_parts}"
+
+
+@test(partitions=1024)
+def all_partitions_in_one_fetch(c):
+    a = Client(c.a.host)
+    record = put(a, values("x", 1), partition=1000)
+    result = a.fetch_many({p: 0 for p in range(1024)} | {1000: record[0][0]})
+    assert result[1000][3] == record
+
+
+@test()
+def rejected_batch_does_not_affect_others(c):
+    """A constraint of the table rejects one batch. The other batches of the same insert must be stored."""
+    from concurrent.futures import ThreadPoolExecutor
+    c.a.query("ALTER TABLE kafka_log ADD CONSTRAINT no_poison CHECK value != 'poison'", alter_sync=2)
+    clients = [Client(c.a.host) for _ in range(24)]
+    for _ in range(5):
+        with ThreadPoolExecutor(24) as pool:
+            errors = list(pool.map(lambda i: clients[i].produce({0: encode_batch([b"poison" if i == 0 else b"good"])})[0][0], range(24)))
+        assert errors[0] not in (0, STORAGE_ERROR), f"The rejected batch needs an error that is not retriable, got {errors[0]}"
+        assert not any(errors[1:]), f"Other producers failed: {errors}"
+
+
+@test()
+def values_and_order_survive(c):
+    a = Client(c.a.host)
+    log = put(a, [None, b"", b"\0\xff" * 100] + values("v", 2000))
+    c.a.query("OPTIMIZE TABLE kafka_log FINAL")
+    c.sync()
+    assert Client(c.b.host).read(log[0][0], len(log)) == log
+
+
+@test()
+def keys_and_headers_survive(c):
+    """Bytes, and the difference between null and empty. Headers keep their order, and a name can repeat."""
+    raw = bytes(range(256))
+    records = [
+        (None, None, []),
+        (b"", b"", [(b"", None), (b"", b"")]),
+        (raw, raw, [(b"trace", raw), (b"trace", None), (b"another", b""), (b"trace", b"last")]),
+        (b"tombstone", None, []),
+        ("\u6f22\u5b57".encode(), b"x" * 100_000, [(f"h{i}".encode(), b"v" * i) for i in range(200)]),
+    ]
+    keys, items, headers = zip(*records)
+    base = put(Client(c.a.host), items, keys=keys, headers=headers)[0][0]
+    expected = [(base + i, *record) for i, record in enumerate(records)]
+    c.sync()
+    assert Client(c.b.host).read(base, len(records), whole=True) == expected
+    c.b.restart()  # Now they come from the table and not from the buffer.
+    assert Client(c.b.host).read(base, len(records), whole=True, timeout=60) == expected
+
+
+@test()
+def both_timestamps_are_kept(c):
+    """The one of the message comes from the producer and can be anything. The one of the insert comes from the server."""
+    begin = int(time.time() * 1000)
+    for stamp in (1, 1_000_000_000_000, begin + 86400_000):
+        put(Client(c.a.host), values("x", 2), timestamp=stamp)
+    end = int(time.time() * 1000)
+    c.a.query("OPTIMIZE TABLE kafka_log FINAL", alter_sync=2)
+    c.sync()
+    for r in c.replicas:
+        rows = [row.split("\t") for row in r.query(
+            "SELECT timestamp_ms, toUnixTimestamp64Milli(inserted_at) FROM kafka_log ORDER BY _block_number, ordinal").splitlines()]
+        assert [int(row[0]) for row in rows] == [x for x in (1, 1_000_000_000_000, begin + 86400_000) for _ in range(2)]
+        inserted = [int(row[1]) for row in rows]
+        assert begin <= inserted[0] and inserted == sorted(inserted) and inserted[-1] <= end, (begin, inserted, end)
+
+
+@test()
+def malformed_requests_do_not_hurt(c):
+    import socket
+    import struct
+    for frame in (b"\xff\xff\xff\xff", struct.pack(">i", 1 << 30), struct.pack(">ihhih", 10, 0, 3, 1, 4), b"GET / HTTP/1.1\r\n\r\n",
+                  struct.pack(">ihhih", 14, 99, 0, 1, 4) + b"wire"):
+        with socket.create_connection((c.a.host, 19092), timeout=10) as s:
+            s.sendall(frame)
+            s.shutdown(socket.SHUT_WR)
+            assert s.recv(100) == b"", frame
+    a = Client(c.a.host)
+    good = encode_batch(values("x", 2))
+    for bad in (b"", good[:30], good[:-1], good[:70] + b"\x01" + good[71:], encode_batch([])):
+        assert a.produce({0: bad})[0][0] != 0
+    assert a.fetch(-5)[0] == OUT_OF_RANGE
+    assert put(a, values("ok", 1))
+
+
+def insert_sql(value, count=1):
+    return f"INSERT INTO kafka_log SELECT 'orders', 0, generateUUIDv7(), number, 0, NULL, '{value}', [] FROM numbers({count})"
+
+
+@test(keepers=1)
+def insert_that_keeper_never_saw_is_not_consumed(c):
+    """The commit fails, and so does the check whether it did. The writer keeps the part, but it will be removed later."""
+    from concurrent.futures import ThreadPoolExecutor
+    a, b = Client(c.a.host), Client(c.b.host)
+    log = put(a, values("before", 2))
+    assert a.read(log[0][0], 2) == b.read(log[0][0], 2) == log
+    c.a.query("SYSTEM ENABLE FAILPOINT rmt_commit_part_pause_before_multi")
+    c.a.query("SYSTEM ENABLE FAILPOINT replicated_merge_tree_commit_zk_fail_when_recovering_from_hw_fault")
+    with ThreadPoolExecutor(1) as pool:
+        insert = pool.submit(c.a.query, insert_sql("phantom"), True, 60, insert_keeper_max_retries=1)
+        c.a.query("SYSTEM WAIT FAILPOINT rmt_commit_part_pause_before_multi PAUSE")
+        c.keepers[0].restart()
+        c.a.query("SYSTEM DISABLE FAILPOINT rmt_commit_part_pause_before_multi")
+        answer = insert.result()
+    c.a.query("SYSTEM DISABLE FAILPOINT replicated_merge_tree_commit_zk_fail_when_recovering_from_hw_fault")
+    assert "UNKNOWN_STATUS_OF_INSERT" in answer, answer
+    assert c.a.query("SELECT count() FROM kafka_log WHERE value = 'phantom'") == "1", "The failure was not reproduced"
+    eventually(lambda: c.b.query("INSERT INTO kafka_log SELECT 'orders', 0, generateUUIDv7(), 0, 0, NULL, 'after', []") == "", "writes on B")
+    at, seen, deadline = log[0][0], [], time.monotonic() + 6
+    while time.monotonic() < deadline:
+        error, _, _, records = a.fetch(at)
+        seen += records
+        at = seen[-1][0] + 1 if seen else at
+    assert b"phantom" not in [v for _, v in seen], f"A consumer got a record that is stored nowhere else: {seen}"
+
+
+@test()
+def insert_without_quorum_is_not_consumed(c):
+    """A block with a pending quorum can still be withdrawn."""
+    from concurrent.futures import ThreadPoolExecutor
+    a = Client(c.a.host)
+    log = put(a, values("before", 2))
+    a.read(log[0][0], 2)
+    c.b.query("SYSTEM STOP FETCHES kafka_log")
+    with ThreadPoolExecutor(1) as pool:
+        insert = pool.submit(c.a.query, insert_sql("pending"), True, 60, insert_quorum=2, insert_quorum_parallel=1, insert_quorum_timeout=20000)
+        eventually(lambda: c.a.query("SELECT count() FROM kafka_log WHERE value = 'pending'") == "1", "the local part")
+        for _ in range(5):
+            _, _, _, records = a.fetch(log[-1][0] + 1)
+            assert not records, f"Consumed before the quorum: {records}"
+        c.b.query("SYSTEM START FETCHES kafka_log")
+        assert insert.result() == ""
+    assert [v for _, v in a.read(log[-1][0] + 1, 1)] == [b"pending"]
+
+
+@test()
+def row_policy_rejects_a_batch_before_it_is_stored(c):
+    """Otherwise the producer gets an error for a stored batch and repeats it."""
+    c.a.query("CREATE ROW POLICY hide ON kafka_log USING topic != 'orders' TO ALL")
+    assert Client(c.a.host).produce({0: encode_batch(values("x", 1))})[0][0] != 0
+    c.a.query("DROP ROW POLICY hide ON kafka_log")
+    assert c.a.query("SELECT count() FROM kafka_log") == "0"
+
+
+# --- idempotent producers and quorum ---
+
+OUT_OF_ORDER, DUPLICATE, OLD_EPOCH, UNKNOWN_PRODUCER, FEW_REPLICAS, FEW_REPLICAS_AFTER_APPEND = 45, 46, 47, 59, 19, 20
+
+
+class Idempotent:
+    def __init__(self, client):
+        error, self.id, self.epoch = client.init_producer_id()
+        assert error == 0 and self.id >= 0 and self.epoch == 0
+
+    def send(self, client, sequence, items, partition=0, epoch=None, **options):
+        """error, offset"""
+        batch = encode_batch(items, self.id, self.epoch if epoch is None else epoch, sequence)
+        return client.produce({partition: batch}, **options)[partition]
+
+
+@test()
+def repeated_batch_is_stored_once(c):
+    """On the same replica, on the other one, and after a restart of both. The answer is always the original offset."""
+    a, b = Client(c.a.host), Client(c.b.host)
+    p = Idempotent(a)
+    first = p.send(a, 0, values("a", 3))
+    second = p.send(b, 3, values("b", 2))
+    assert first[0] == second[0] == 0 and first[1] < second[1]
+    for client in (a, b, a):
+        assert p.send(client, 0, values("a", 3)) == first
+        assert p.send(client, 3, values("b", 2)) == second
+    for replica in c.replicas:
+        replica.restart()
+    a, b = Client(c.a.host), Client(c.b.host)
+    eventually(lambda: p.send(b, 3, values("b", 2)) == second, "the original offset after a restart")
+    eventually(lambda: p.send(a, 5, values("c", 1))[0] == 0, "the next batch")
+    assert [v for _, v in a.read(first[1], 6)] == values("a", 3) + values("b", 2) + values("c", 1)
+    c.sync()
+    assert c.a.query("SELECT count() FROM kafka_log") == c.b.query("SELECT count() FROM kafka_log") == "6"
+
+
+@test()
+def wrong_sequences_are_rejected(c):
+    a, b = Client(c.a.host), Client(c.b.host)
+    p = Idempotent(a)
+    assert p.send(a, 5, values("x", 1))[0] == UNKNOWN_PRODUCER, "The start is missing"
+    for i in range(7):
+        assert p.send((a, b)[i % 2], i, values(f"v{i}-", 1))[0] == 0
+    for client in (a, b):
+        assert p.send(client, 8, values("x", 1))[0] == OUT_OF_ORDER, "A gap"
+        assert p.send(client, 0, values("x", 1))[0] == DUPLICATE, "Too old to know its offset"
+    assert p.send(b, 0, values("new", 1), epoch=1)[0] == 0
+    assert p.send(a, 7, values("x", 1))[0] == OLD_EPOCH
+    assert p.send(a, 0, values("other", 1), partition=0, epoch=2)[0] == 0
+    c.sync()
+    assert c.b.query("SELECT count() FROM kafka_log") == "9"
+
+
+@test()
+def concurrent_retries_on_both_replicas_are_stored_once(c):
+    from concurrent.futures import ThreadPoolExecutor
+    clients = [Client(r.host) for r in c.replicas for _ in range(8)]
+    p = Idempotent(clients[0])
+    with ThreadPoolExecutor(len(clients)) as pool:
+        for i in range(20):
+            answers = list(pool.map(lambda client: p.send(client, i, values(f"v{i}-", 1)), clients))
+            offsets = {offset for error, offset in answers if not error}
+            assert len(offsets) == 1 and {e for e, _ in answers} <= {0, STORAGE_ERROR}, answers
+    c.sync()
+    assert c.a.query("SELECT count(), uniqExact(value) FROM kafka_log") == "20\t20"
+
+
+@test()
+def sequence_wraps_around(c):
+    a = Client(c.a.host)
+    p = Idempotent(a)
+    assert p.send(a, 0, values("x", 1))[0] == 0
+    name = c.a.query("SELECT name FROM system.zookeeper WHERE path = '/kafka_log/kafka_producers'")
+    assert name == f"orders:0:{p.id}"
+    # Move the state near the end of the sequences. The other replica reads it from Keeper.
+    c.b.query(f"INSERT INTO system.zookeeper (name, path, value) VALUES ('{name}', '/kafka_log/kafka_producers', '1 0 {2**31 - 5} 3 0')")
+    b = Client(c.b.host)
+    assert p.send(b, 2**31 - 2, values("y", 4))[0] == 0
+    assert p.send(b, 2, values("z", 1))[0] == 0
+    assert p.send(a, 3, values("z", 1))[0] == 0
+
+
+sequence_wraps_around.cluster_options = {"server_config": "<allow_zookeeper_write>1</allow_zookeeper_write>"}
+
+
+@test()
+def acks_all_waits_for_the_other_replica(c):
+    from concurrent.futures import ThreadPoolExecutor
+    a, other, b = Client(c.a.host), Client(c.a.host), Client(c.b.host)
+    p = Idempotent(a)
+    assert p.send(a, 0, values("ok", 1), acks=-1)[0] == 0
+    assert c.b.query("SELECT count() FROM kafka_log") == "1", "Acknowledged before it was on two replicas"
+    c.b.query("SYSTEM STOP FETCHES kafka_log")
+    with ThreadPoolExecutor(1) as pool:
+        waiting = pool.submit(p.send, a, 1, values("slow", 1), acks=-1, timeout_ms=3000)
+        eventually(lambda: c.a.query("SELECT count() FROM kafka_log") == "2", "the local part")
+        start = time.monotonic()
+        plain = put(other, values("plain", 1))
+        assert time.monotonic() - start < 2, "A producer with acks=1 waited for the quorum of another one"
+        assert waiting.result()[0] == FEW_REPLICAS_AFTER_APPEND
+    assert p.send(a, 1, values("slow", 1), acks=-1)[0] == FEW_REPLICAS_AFTER_APPEND, "Still on one replica"
+    c.b.query("SYSTEM START FETCHES kafka_log")
+    result = eventually(lambda: (lambda r: r if r[0] == 0 else None)(p.send(a, 1, values("slow", 1), acks=-1)), "the quorum")
+    assert result[1] < plain[0][0]
+    assert [v for _, v in b.read(0, 3)] == [b"ok0", b"slow0", b"plain0"]
+
+
+@test()
+def acks_all_fails_without_the_other_replica(c):
+    a = Client(c.a.host)
+    p = Idempotent(a)
+    c.b.stop(kill=True)
+    eventually(lambda: c.a.query("SELECT active_replicas FROM system.replicas WHERE table = 'kafka_log'") == "1", "the loss of B", 30)
+    assert p.send(a, 0, values("x", 1), acks=-1)[0] == FEW_REPLICAS
+    assert c.a.query("SELECT count() FROM kafka_log") == "0"
+    assert p.send(a, 0, values("x", 1), acks=1)[0] == 0
+
+
+# --- the listener ---
+
+@test()
+def config_reload_changes_the_endpoint(c):
+    old = Client(c.a.host)
+    assert old.produce({3: encode_batch(values("x", 1))})[3][0] != 0, "There is one partition"
+    config = c.a.config.read_text()
+    c.a.config.write_text(config.replace("<partitions>1</partitions>", "<partitions>4</partitions>"))
+    c.a.query("SYSTEM RELOAD CONFIG")
+    eventually(lambda: Client(c.a.host).produce({3: encode_batch(values("y", 1))})[3][0] == 0, "the new number of partitions")
+    # Nothing changed, so connections must survive.
+    client = Client(c.a.host)
+    put(client, values("a", 1))
+    c.a.query("SYSTEM RELOAD CONFIG")
+    put(client, values("b", 1))
+
+
+@test(endpoint="<max_connections>5</max_connections>")
+def connections_are_limited(c):
+    clients = [Client(c.a.host) for _ in range(5)]
+    for client in clients:
+        put(client, values("x", 1))
+    extra = Client(c.a.host)
+    try:
+        extra.produce({0: encode_batch(values("y", 1))})
+        raise AssertionError("The sixth connection was accepted")
+    except (OSError, RuntimeError, EOFError):
+        pass
+    assert c.a.query("SELECT 1") == "1"
+    clients.pop().close()
+    eventually(lambda: put(Client(c.a.host), values("z", 1)), "a free place")
+
+
+@test()
+def stops_quickly_with_waiting_consumers(c):
+    """`check.py` also looks for errors in the log."""
+    import threading
+    a = Client(c.a.host)
+    offset = put(a, values("x", 1))[0][0]
+    assert a.read(offset, 1)
+    waiting = Client(c.a.host)
+
+    def wait():
+        try:
+            waiting.fetch(offset + 1, wait_ms=25000)
+        except (OSError, RuntimeError, EOFError):
+            pass
+    thread = threading.Thread(target=wait)
+    thread.start()
+    time.sleep(0.5)
+    start = time.monotonic()
+    c.a.stop()
+    assert time.monotonic() - start < 15, "The server waited for an idle consumer"
+    thread.join()
+
+
+# --- found by the second review ---
+
+@test(replicas=3, session_timeout_ms=3000)
+def withdrawn_batch_does_not_block_its_producer(c):
+    """The only replica that has a batch dies before the quorum. No later batch may be stored before the producer has repeated this one."""
+    a, b = Client(c.a.host), Client(c.b.host)
+    p = Idempotent(a)
+    assert p.send(a, 0, values("first", 1), acks=-1)[0] == 0
+    for replica in c.replicas[1:]:
+        replica.query("SYSTEM STOP FETCHES kafka_log")
+    assert p.send(a, 1, values("withdrawn", 1), acks=-1, timeout_ms=1000)[0] == FEW_REPLICAS_AFTER_APPEND
+    c.a.stop(kill=True)
+    assert p.send(b, 1, values("withdrawn", 1), acks=-1, timeout_ms=1000)[0] == FEW_REPLICAS_AFTER_APPEND
+    early = p.send(b, 2, values("next", 1), acks=-1, timeout_ms=1000)
+    for replica in c.replicas[1:]:
+        replica.query("SYSTEM START FETCHES kafka_log")
+    again = eventually(lambda: (lambda r: r if r[0] not in (FEW_REPLICAS, FEW_REPLICAS_AFTER_APPEND, STORAGE_ERROR) else None)(
+        p.send(b, 1, values("withdrawn", 1), acks=-1, timeout_ms=2000)), "an answer for the withdrawn batch", 60)
+    assert again[0] == 0, f"The producer is stuck: {again}, the next batch got {early}"
+    assert early[0] in (FEW_REPLICAS, FEW_REPLICAS_AFTER_APPEND), f"A batch was stored after one that could be withdrawn: {early}"
+    following = p.send(b, 2, values("next", 1), acks=-1)
+    assert following[0] == 0 and following[1] > again[1]
+
+
+@test(connect_to=[2, 1], delay_keeper=True, session_timeout_ms=30000)
+def late_commit_does_not_lose_the_batch(c):
+    """The connection breaks, and Keeper gets the commit only after the writer has looked for it and started again."""
+    from concurrent.futures import ThreadPoolExecutor
+    a, b = Client(c.a.host, timeout=60), Client(c.b.host)
+    p = Idempotent(a)
+    assert p.send(a, 0, values("first", 1))[0] == 0
+    pause = "FAILPOINT rmt_commit_part_pause_before_multi"
+    c.a.query(f"SYSTEM ENABLE {pause}")
+    with ThreadPoolExecutor(1) as pool:
+        sending = pool.submit(p.send, a, 1, values("late", 1), timeout_ms=60000)
+        c.a.query(f"SYSTEM WAIT {pause} PAUSE")
+        c.delay.hold()
+        c.a.query(f"SYSTEM NOTIFY {pause}")
+        eventually(lambda: any(b"/kafka_producers/" in data for _, data in c.delay.held), "the commit request")
+        c.a.query(f"SYSTEM ENABLE {pause}")  # It works once.
+        c.delay.disconnect()
+        try:
+            c.a.query(f"SYSTEM WAIT {pause} PAUSE", timeout=20)
+            is_repeated = True
+        except TimeoutError:
+            is_repeated = False
+        c.delay.deliver()
+        time.sleep(1)
+        c.a.query(f"SYSTEM DISABLE {pause}")
+        error, offset = sending.result()
+    assert is_repeated, "The writer did not start again"
+    if error:
+        error, offset = eventually(lambda: (lambda r: r if r[0] == 0 else None)(p.send(a, 1, values("late", 1))), "an answer", 30)
+    c.sync()
+    assert c.a.query("SELECT count() FROM kafka_log WHERE value = 'late0'") == "1", f"Acknowledged at {offset}, but it is not stored"
+    assert b.read(offset, 1) == [(offset, b"late0")]
+
+
+@test(buckets=4, partitions=8)
+def dropped_partition_does_not_disturb_the_others(c):
+    a = Client(c.a.host)
+    logs = {p: put(a, values(f"p{p}-", 3), p) for p in range(8)}
+    ids = {p: c.a.query(f"SELECT DISTINCT _partition_id FROM kafka_log WHERE partition_id = {p}") for p in range(8)}
+    dropped = 0
+    kept = next(p for p in range(8) if ids[p] != ids[dropped])
+    clients = [Client(r.host) for r in c.replicas]
+    for client in clients:
+        assert client.read(logs[dropped][0][0], 3, dropped) == logs[dropped]
+        assert client.read(logs[kept][0][0], 3, kept) == logs[kept]
+    resets = [r.query("SELECT sum(value) FROM system.events WHERE event = 'KafkaBrokerFollowerResets'") for r in c.replicas]
+    c.a.query(f"ALTER TABLE kafka_log DROP PARTITION ID '{ids[dropped]}'")
+    c.sync()
+    for client in clients:
+        eventually(lambda: client.fetch(logs[dropped][0][0], dropped)[0] == OUT_OF_RANGE, "the end of the dropped records")
+        assert client.fetch(logs[kept][0][0], kept)[0] == 0
+    new = put(a, values("new", 2), dropped)
+    assert new[0][0] > logs[dropped][-1][0], "An offset was used again"
+    for client in clients:
+        assert client.read(new[0][0], 2, dropped) == new
+        assert eventually(lambda: client.offsets(dropped, timestamp=-2), "offsets") == (0, new[0][0])
+    more = put(a, values("more", 1), kept)
+    assert clients[1].read(more[0][0], 1, kept) == more
+    assert resets == [r.query("SELECT sum(value) FROM system.events WHERE event = 'KafkaBrokerFollowerResets'") for r in c.replicas]
+
+
+@test()
+def oldest_part_can_be_dropped(c):
+    """Like after a `TTL`. The rest of the log stays readable, and the earliest offset moves."""
+    a, b = Client(c.a.host), Client(c.b.host)
+    logs = [put(a, values(f"{i}-", 2)) for i in range(4)]
+    c.sync()
+    for client in (a, b):
+        assert client.offsets(timestamp=-2) == (0, logs[0][0][0])
+    for r in c.replicas:
+        r.query("SYSTEM STOP MERGES kafka_log")
+    part = c.a.query("SELECT name FROM system.parts WHERE active AND table = 'kafka_log' ORDER BY min_block_number LIMIT 1")
+    c.a.query(f"ALTER TABLE kafka_log DROP PART '{part}'")
+    c.sync()
+    first = int(c.a.query(f"SELECT min(_block_number) * {1 << 20} FROM kafka_log"))
+    assert first > logs[0][0][0], "Nothing was dropped"
+    for client in (a, b):
+        eventually(lambda: client.offsets(timestamp=-2) == (0, first), "the new earliest offset")
+        assert client.fetch(logs[0][0][0])[0] == OUT_OF_RANGE
+        rest = [x for log in logs for x in log if x[0] >= first]
+        assert client.read(first, len(rest)) == rest
+
+
+@test()
+def changed_column_type_is_an_error(c):
+    a, b = Client(c.a.host), Client(c.b.host)
+    log = put(a, values("x", 2))
+    assert b.read(log[0][0], 2) == log
+    c.a.query("ALTER TABLE kafka_log MODIFY COLUMN key String DEFAULT ''", alter_sync=2, mutations_sync=2)
+    error, _ = a.produce({0: encode_batch(values("y", 1))})[0]
+    assert error == STORAGE_ERROR
+    c.a.query("ALTER TABLE kafka_log MODIFY COLUMN key Nullable(String)", alter_sync=2, mutations_sync=2)
+    more = eventually(lambda: [x for x in [a.produce({0: encode_batch(values("z", 1))})[0]] if x[0] == 0], "writes after the type is restored")
+    assert b.read(more[0][1], 1) == [(more[0][1], b"z0")]
+
+
+@test(profile="<max_rows_to_read>60</max_rows_to_read><read_overflow_mode>break</read_overflow_mode><limit>7</limit><max_result_rows>5</max_result_rows>"
+              "<insert_deduplication_token>same</insert_deduplication_token>")
+def profile_limits_do_not_hide_records(c):
+    """The profile of the server applies to what the endpoint reads and writes."""
+    a, b = Client(c.a.host), Client(c.b.host)
+    everything = [x for i in range(4) for x in put(a, values(f"{i}-", 50))]
+    assert b.read(everything[0][0], 200) == everything, "The buffer"
+    c.b.restart()
+    b = Client(c.b.host)
+    assert eventually(lambda: b.read(everything[0][0], 200), "the history") == everything
+    assert b.offsets(timestamp=-2) == (0, everything[0][0])
+
+
+@test(endpoint="<producer_expiration_seconds>4</producer_expiration_seconds>")
+def idle_producers_are_forgotten(c):
+    a = Client(c.a.host)
+    idle, active = Idempotent(a), Idempotent(a)
+    assert idle.send(a, 0, values("i", 1))[0] == 0
+    count = lambda: int(c.a.query("SELECT count() FROM system.zookeeper WHERE path = '/kafka_log/kafka_producers'"))
+    sequence, deadline = 0, time.monotonic() + 30
+    while sequence < 8 or count() != 1:
+        assert time.monotonic() < deadline, f"{count()} producers are left"
+        assert active.send(a, sequence, values("a", 1))[0] == 0
+        sequence += 1
+        time.sleep(0.5)
+    assert idle.send(a, 1, values("i", 1))[0] == UNKNOWN_PRODUCER
+    assert active.send(a, sequence, values("a", 1))[0] == 0
+
+
+@test(partitions=2)
+def consumer_of_an_empty_partition_is_at_the_end(c):
+    """Block numbers grow with the records of other partitions. Clients compare their position with the high watermark."""
+    a, b = Client(c.a.host), Client(c.b.host)
+    positions = []
+    for i in range(3):
+        put(a, values(i, 2), 1)
+        c.sync()
+        positions.append(eventually(lambda: [x for x in [b.offsets(0)] if x[0] == 0], "offsets")[0][1])
+        for position in positions:
+            assert b.fetch(position, 0)[:2] == (0, position), "Not at the end"
+    first = put(a, values("first", 1), 0)
+    for position in positions:
+        assert b.read(position, 1, 0) == first
+
+
+@test()
+def read_only_replica_does_not_keep_its_producers(c):
+    clients = [Client(r.host) for r in c.replicas]
+    assert [x.leader() for x in clients] == [1, 2]
+    for keeper in c.keepers:
+        keeper.stop(kill=True)
+    eventually(lambda: [x.leader() for x in clients] == [2, 1], "read-only replicas", timeout=60)
+    for keeper in c.keepers:
+        keeper.start(wait=False)
+    eventually(lambda: [x.leader() for x in clients] == [1, 2], "writable replicas", timeout=60)
+    put(clients[0], values("x", 1))
+
+
+@test(partitions=2)
+def expired_records_are_out_of_range(c):
+    """A `TTL` puts an empty part in the place of the removed ones, so no blocks are missing."""
+    clients = [Client(r.host) for r in c.replicas]
+    old = put(clients[0], values("old", 3), timestamp=int(time.time() * 1000) - 3600_000)
+    quiet = put(clients[0], values("quiet", 1), 1, timestamp=int(time.time() * 1000) - 3600_000)
+    new = put(clients[0], values("new", 2))
+    c.sync()
+    for client in clients:
+        assert client.offsets(timestamp=-2) == (0, old[0][0])
+        assert client.read(quiet[0][0], 1, 1) == quiet
+        assert client.read(old[0][0], 5) == old + new
+    c.a.query("ALTER TABLE kafka_log MODIFY SETTING ttl_only_drop_parts = 1, merge_with_ttl_timeout = 0")
+    c.a.query("ALTER TABLE kafka_log MODIFY TTL toDateTime(intDiv(timestamp_ms, 1000)) + INTERVAL 10 MINUTE", mutations_sync=2)
+    for r in c.replicas:
+        eventually(lambda: r.query("SELECT count() FROM kafka_log") == "2", "the records to expire", timeout=60)
+    for client in clients:
+        assert eventually(lambda: client.offsets(timestamp=-2) == (0, new[0][0]), "the new earliest offset")
+        assert client.fetch(old[0][0])[0] == OUT_OF_RANGE, "A consumer skips the removed records without noticing"
+        assert client.read(new[0][0], 2) == new
+        assert client.fetch(quiet[0][0] + 1, 1)[0] == 0, "This consumer has read everything"
+    last = put(clients[0], values("last", 1), 1)
+    for client in clients:
+        assert client.read(quiet[0][0] + 1, 1, 1) == last
+
+
+# --- found by the third review ---
+
+@test(partitions=2)
+def consumer_at_the_end_survives_a_truncate(c):
+    """It has read everything, so the new records are the next ones for it. `OFFSET_OUT_OF_RANGE` would make it jump over them."""
+    clients = [Client(r.host) for r in c.replicas]
+    old = put(clients[0], values("old", 5))
+    for client in clients:
+        assert client.read(old[0][0], 5) == old
+        assert client.fetch(old[-1][0] + 1)[0] == 0
+    end = eventually(lambda: [x for x in [clients[0].offsets()] if x[0] == 0], "offsets")[0][1]
+    c.a.query("TRUNCATE TABLE kafka_log", alter_sync=2)
+    for client in clients:
+        eventually(lambda: client.fetch(old[0][0])[0] == OUT_OF_RANGE, "the end of the old records")
+        eventually(lambda: client.offsets()[1] > end, "the new position")
+    positions = {old[-1][0] + 1, end, clients[0].offsets()[1]}
+    seen = []
+
+    def poll():
+        seen.extend((i, p, client.fetch(p, wait_ms=1)[0]) for i, client in enumerate(clients) for p in positions)
+
+    for _ in range(5):
+        poll()
+    new = put(clients[0], values("new", 2))
+    for _ in range(20):
+        poll()
+    assert not [x for x in seen if x[2] == OUT_OF_RANGE], seen
+    for client in clients:
+        for position in positions:
+            assert client.read(position, 2) == new
+
+
+@test(partitions=3, table_settings=", old_parts_lifetime = 1")
+def removed_records_do_not_disturb_who_has_read_them(c):
+    """Also not a partition without records, and not after a restart, when the bounds come from the table."""
+    for r in c.replicas:
+        r.query("SYSTEM STOP MERGES kafka_log")
+    a = Client(c.a.host)
+    quiet = put(a, values("quiet", 1), 1)
+    log = [put(a, values(f"{i}-", 2)) for i in range(4)]
+    c.sync()
+    c.b.restart()
+    c.b.query("SYSTEM STOP MERGES kafka_log")
+    clients = [Client(r.host) for r in c.replicas]
+    empty = {}
+    for client in clients:
+        assert eventually(lambda: client.offsets(1, timestamp=-2), "offsets") == (0, quiet[0][0])
+        empty[client] = client.offsets(2)[1]
+    for i in range(3):
+        part = c.a.query("SELECT name FROM system.parts WHERE active AND table = 'kafka_log' ORDER BY min_block_number LIMIT 1")
+        c.a.query(f"ALTER TABLE kafka_log DROP PART '{part}'", alter_sync=2)
+        for client in clients:
+            eventually(lambda: client.offsets(timestamp=-2) == (0, log[i][0][0]), "the new earliest offset")
+            assert client.fetch(quiet[0][0], 1)[0] == OUT_OF_RANGE
+            assert client.fetch(quiet[0][0] + 1, 1)[0] == 0, f"Dropped {i + 1} parts"
+            assert client.fetch(empty[client], 2)[0] == 0, f"Dropped {i + 1} parts"
+    last = [put(a, values("last", 1), p) for p in (1, 2)]
+    for client in clients:
+        assert client.read(quiet[0][0] + 1, 1, 1) == last[0]
+        assert client.read(empty[client], 1, 2) == last[1]
+
+
+@test()
+def removed_middle_part_is_reported(c):
+    """Consumers go on after it, but the operator can see that they skipped something."""
+    c.a.query("SYSTEM STOP MERGES kafka_log")
+    c.b.query("SYSTEM STOP MERGES kafka_log")
+    log = [put(Client(c.a.host), values(f"{i}-", 2)) for i in range(4)]
+    c.sync()
+    c.b.restart()  # So that the records are not in the buffer.
+    c.b.query("SYSTEM STOP MERGES kafka_log")
+    client = Client(c.b.host)
+    assert eventually(lambda: client.offsets(timestamp=-2), "offsets") == (0, log[0][0][0])
+    part = c.a.query("SELECT name FROM system.parts WHERE active AND table = 'kafka_log' ORDER BY min_block_number LIMIT 1 OFFSET 1")
+    c.a.query(f"ALTER TABLE kafka_log DROP PART '{part}'", alter_sync=2)
+    assert client.read(log[0][0][0], 6) == log[0] + log[2] + log[3]
+    assert c.b.query("SELECT sum(value) FROM system.events WHERE event = 'KafkaBrokerRemovedRanges'") == "1"
+
+
+@test(replicas=3, session_timeout_ms=3000)
+def withdrawn_batch_does_not_stop_consumers(c):
+    """One replica gives up the batch. The other one, which only learns that, must not wait for it either."""
+    others = c.replicas[1:]
+    a = Client(c.a.host)
+    first = put(a, values("first", 1))
+    c.sync()
+    for replica in others:
+        replica.query("SYSTEM STOP MERGES kafka_log")
+        replica.query("SYSTEM STOP FETCHES kafka_log")
+    assert a.produce({0: encode_batch(values("withdrawn", 1))}, acks=-1, timeout_ms=1000)[0][0] == FEW_REPLICAS_AFTER_APPEND
+    c.a.stop(kill=True)
+    for replica in others:
+        replica.query("SYSTEM START FETCHES kafka_log")
+    b = Client(c.b.host)
+    later = eventually(lambda: [x for x in [b.produce({0: encode_batch(values("later", 1))})[0]] if x[0] == 0], "a write", 60)[0][1]
+    for replica in others:
+        assert Client(replica.host).read(first[0][0], 2, timeout=60) == first + [(later, b"later0")], replica.name
+
+
+@test(replicas=3)
+def new_replica_completes_a_pending_quorum(c):
+    """The replica that waited for the part is replaced. The copy of the new one counts, or consumers would wait forever."""
+    for replica in c.replicas[1:]:
+        replica.query("SYSTEM STOP FETCHES kafka_log")
+    a = Client(c.a.host)
+    assert a.produce({0: encode_batch(values("x", 1))}, acks=-1, timeout_ms=1000)[0][0] == FEW_REPLICAS_AFTER_APPEND
+    for r in c.replicas[1:]:
+        r.query("DROP TABLE kafka_log SYNC")
+    c.create(replicas=[c.b])
+    base = int(c.a.query(f"SELECT min(_block_number) * {1 << 20} FROM kafka_log"))
+    for r in (c.a, c.b):
+        assert Client(r.host).read(base, 1, timeout=60) == [(base, b"x0")]
+
+
+@test()
+def truncate_forgets_a_pending_quorum(c):
+    a = Client(c.a.host)
+    p = Idempotent(a)
+    c.b.query("SYSTEM STOP FETCHES kafka_log")
+    assert p.send(a, 0, values("x", 1), acks=-1, timeout_ms=1000)[0] == FEW_REPLICAS_AFTER_APPEND
+    c.a.query("TRUNCATE TABLE kafka_log")
+    c.b.query("SYSTEM START FETCHES kafka_log")
+    # It was never confirmed, so the producer sends it again.
+    log = [(eventually(lambda: [x for x in [p.send(a, i, values(v, 1), acks=-1)] if x[0] == 0], v, 30)[0][1], f"{v}0".encode())
+           for i, v in enumerate("xy")]
+    for r in c.replicas:
+        assert Client(r.host).read(log[0][0], 2) == log
+
+
+# --- found by the fourth review ---
+
+@test(table_settings=", old_parts_lifetime = 1, cleanup_delay_period = 1, cleanup_delay_period_random_add = 0, max_cleanup_delay_period = 1")
+def refetched_part_keeps_its_records(c):
+    """The only part of a bucket is found broken and fetched again. Nothing was removed, so no offset may become out of range.
+
+    The part is not fetched before its outdated copy is gone, so this must not take long.
+    """
+    a, b = Client(c.a.host), Client(c.b.host)
+    log = put(a, values("x", 5))
+    c.sync()
+    assert b.read(log[0][0], 5) == log
+    c.b.query("SYSTEM STOP FETCHES kafka_log")
+    path = c.b.query("SELECT path FROM system.parts WHERE active AND table = 'kafka_log'")
+    for file in glob.glob(f"{path}/*.bin"):
+        os.truncate(file, 1)
+    c.b.query("CHECK TABLE kafka_log")
+    eventually(lambda: c.b.query("SELECT count() FROM system.parts WHERE active AND table = 'kafka_log'") == "0", "the broken part to go")
+    seen = set()
+    deadline = time.monotonic() + 3
+    while time.monotonic() < deadline:
+        seen.add(b.fetch(log[0][0], wait_ms=1)[0])
+        seen.add(("earliest", b.offsets(timestamp=-2)))
+        time.sleep(0.05)
+    c.b.query("SYSTEM START FETCHES kafka_log")
+    assert b.read(log[0][0], 5, timeout=60) == log
+    assert eventually(lambda: b.offsets(timestamp=-2) == (0, log[0][0]), "the earliest offset")
+    assert OUT_OF_RANGE not in seen, seen
+    assert not [x for x in seen if isinstance(x, tuple) and x[1][0] == 0 and x[1][1] > log[0][0]], seen
+
+
+@test()
+def deleted_records_do_not_stop_consumers(c):
+    """A lightweight `DELETE` hides all rows of the first part, but the part still has them."""
+    a, b = Client(c.a.host), Client(c.b.host)
+    old = [x for i in range(3) for x in put(a, values(f"{i}-", 2))]
+    c.a.query("OPTIMIZE TABLE kafka_log FINAL", alter_sync=2)
+    for r in c.replicas:
+        r.query("SYSTEM STOP MERGES kafka_log")
+    new = put(a, values("new", 2))
+    c.sync()
+    for r in c.replicas:
+        r.query("SYSTEM START MERGES kafka_log")
+    c.a.query("DELETE FROM kafka_log WHERE value LIKE '%-%'", lightweight_deletes_sync=2)
+    for client in (a, b):
+        eventually(lambda: client.offsets(timestamp=-2) == (0, new[0][0]), "the new earliest offset")
+        assert client.fetch(old[0][0])[0] == OUT_OF_RANGE
+        assert client.read(new[0][0], 2) == new
+
+
+@test(partitions=2)
+def newest_part_can_be_dropped(c):
+    """Nothing comes after the hole, but all records before it stay readable. The server restarts, so they are not in the buffer."""
+    for r in c.replicas:
+        r.query("SYSTEM STOP MERGES kafka_log")
+    a = Client(c.a.host)
+    log = [put(a, values(f"{i}-", 2)) for i in range(3)]
+    c.sync()
+    c.b.restart()
+    c.b.query("SYSTEM STOP MERGES kafka_log")
+    b = Client(c.b.host)
+    eventually(lambda: b.offsets(1)[0] == 0, "the replica to be ready")
+    part = c.a.query("SELECT name FROM system.parts WHERE active AND table = 'kafka_log' ORDER BY min_block_number DESC LIMIT 1")
+    c.a.query(f"ALTER TABLE kafka_log DROP PART '{part}'", alter_sync=2)
+    assert b.read(log[0][0][0], 4) == log[0] + log[1]
+    assert eventually(lambda: b.offsets(timestamp=-2) == (0, log[0][0][0]), "the earliest offset")
+    assert b.fetch(log[1][-1][0] + 1)[0] == 0
+    new = put(a, values("new", 1))
+    assert b.read(log[1][-1][0] + 1, 1) == new

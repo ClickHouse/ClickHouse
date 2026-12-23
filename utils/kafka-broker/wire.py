@@ -1,0 +1,183 @@
+"""The Kafka protocol by hand, for requests that a client library would not send."""
+import socket
+import struct
+import time
+
+NONE, OUT_OF_RANGE, STORAGE_ERROR = 0, 1, 56
+
+
+def _crc_table():
+    table = []
+    for i in range(256):
+        for _ in range(8):
+            i = i >> 1 ^ (0x82F63B78 if i & 1 else 0)
+        table.append(i)
+    return table
+
+
+CRC = _crc_table()
+
+
+def crc32c(data):
+    crc = 0xFFFFFFFF
+    for byte in data:
+        crc = CRC[(crc ^ byte) & 255] ^ crc >> 8
+    return crc ^ 0xFFFFFFFF
+
+
+def varint(value):
+    value = value << 1 ^ value >> 63
+    out = bytearray()
+    while value >= 128:
+        out.append(value & 127 | 128)
+        value >>= 7
+    out.append(value)
+    return bytes(out)
+
+
+def read_varint(data, at):
+    value = shift = 0
+    while True:
+        byte = data[at]
+        at += 1
+        value |= (byte & 127) << shift
+        if byte < 128:
+            return value >> 1 ^ -(value & 1), at
+        shift += 7
+
+
+def nullable(data):
+    return varint(-1) if data is None else varint(len(data)) + data
+
+
+def encode_batch(values, producer_id=-1, epoch=-1, sequence=-1, attributes=0, timestamp=None, keys=None, headers=None):
+    """`keys` and `headers`, if given, have an item for every value. The headers of a record are a list of names and values."""
+    timestamp = timestamp or int(time.time() * 1000)
+    records = b""
+    for i, value in enumerate(values):
+        record = b"\0" + varint(0) + varint(i) + nullable(keys[i] if keys else None) + nullable(value)
+        items = headers[i] if headers else []
+        record += varint(len(items)) + b"".join(varint(len(name)) + name + nullable(item) for name, item in items)
+        records += varint(len(record)) + record
+    body = struct.pack(">hiqqqhii", attributes, len(values) - 1, timestamp, timestamp, producer_id, epoch, sequence, len(values)) + records
+    return struct.pack(">qiib", 0, len(body) + 9, -1, 2) + struct.pack(">I", crc32c(body)) + body
+
+
+def decode_batches(data, whole=False):
+    """[(offset, value)], or [(offset, key, value, headers)]"""
+    result, at = [], 0
+    while at < len(data):
+        base, length = struct.unpack_from(">qi", data, at)
+        assert crc32c(data[at + 21:at + 12 + length]) == struct.unpack_from(">I", data, at + 17)[0], "Bad CRC"
+        count, = struct.unpack_from(">i", data, at + 57)
+        p = at + 61
+        for _ in range(count):
+            size, p = read_varint(data, p)
+            end = p + size
+            _, q = read_varint(data, p + 1)
+            delta, q = read_varint(data, q)
+
+            def read_bytes():
+                nonlocal q
+                length, q = read_varint(data, q)
+                start, q = q, q + max(length, 0)
+                return None if length < 0 else bytes(data[start:q])
+
+            key, value = read_bytes(), read_bytes()
+            if whole:
+                items, q = read_varint(data, q)
+                result.append((base + delta, key, value, [(read_bytes(), read_bytes()) for _ in range(items)]))
+                assert q == end, "Bad record length"
+            else:
+                result.append((base + delta, value))
+            p = end
+        at += 12 + length
+    return result
+
+
+class Client:
+    def __init__(self, host, port=19092, timeout=30):
+        self.socket = socket.create_connection((host, port), timeout=timeout)
+        self.file = self.socket.makefile("rb")
+
+    def close(self):
+        self.file.close()
+        self.socket.close()
+
+    def request(self, key, version, body):
+        frame = struct.pack(">hhih", key, version, 7, 4) + b"wire" + body
+        self.socket.sendall(struct.pack(">i", len(frame)) + frame)
+        size = self.file.read(4)
+        if len(size) < 4:
+            raise ConnectionError("The broker closed the connection")
+        data = self.file.read(struct.unpack(">i", size)[0])
+        return data[4:]
+
+    def init_producer_id(self):
+        """error, producer id, epoch"""
+        return struct.unpack(">ihqh", self.request(22, 0, struct.pack(">hi", -1, 30000)))[1:]
+
+    def produce(self, batches, topic="orders", acks=1, timeout_ms=10000):
+        """`batches`: {partition: bytes}. Returns {partition: (error, base offset)}."""
+        body = struct.pack(">hhiih", -1, acks, timeout_ms, 1, len(topic)) + topic.encode() + struct.pack(">i", len(batches))
+        for partition, batch in batches.items():
+            body += struct.pack(">ii", partition, len(batch)) + batch
+        data = self.request(0, 3, body)
+        at = 4 + 2 + len(topic) + 4
+        return {p: (e, o) for p, e, o, _ in (struct.unpack_from(">ihqq", data, at + 22 * i) for i in range(len(batches)))}
+
+    def offsets(self, partition=0, topic="orders", timestamp=-1):
+        """error, offset"""
+        data = self.request(2, 1, struct.pack(">iih", -1, 1, len(topic)) + topic.encode() + struct.pack(">iiq", 1, partition, timestamp))
+        return struct.unpack_from(">hqq", data, 4 + 2 + len(topic) + 4 + 4)[::2]
+
+    def leader(self, partition=0, topic="orders"):
+        data = self.request(3, 4, struct.pack(">ih", 1, len(topic)) + topic.encode() + b"\0")
+        at = 4  # Throttle time.
+        def number(form):
+            nonlocal at
+            at += struct.calcsize(form)
+            return struct.unpack_from(form, data, at - struct.calcsize(form))[0]
+        def text():
+            nonlocal at
+            length = number(">h")
+            at += max(0, length)
+        for _ in range(number(">i")):
+            number(">i"), text(), number(">i"), text()
+        text(), number(">i"), number(">i"), number(">h"), text(), number(">b")
+        for _ in range(number(">i")):
+            _, index, leader = number(">h"), number(">i"), number(">i")
+            for _ in range(2):
+                count = number(">i")
+                at += 4 * count
+            if index == partition:
+                return leader
+
+    def fetch_many(self, offsets, topic="orders", wait_ms=300, max_bytes=1 << 20, whole=False):
+        """`offsets`: {partition: offset}. Returns {partition: (error, high watermark, log start, [(offset, value)])}."""
+        body = struct.pack(">iiiibih", -1, wait_ms, 1, max_bytes, 0, 1, len(topic)) + topic.encode() + struct.pack(">i", len(offsets))
+        for partition, offset in offsets.items():
+            body += struct.pack(">iqqi", partition, offset, -1, max_bytes)
+        data = self.request(1, 6, body)
+        at, result = 4 + 4 + 2 + len(topic) + 4, {}
+        for _ in offsets:
+            partition, error, high, _, start, aborted, size = struct.unpack_from(">ihqqqii", data, at)
+            at += 38 + 16 * max(aborted, 0)
+            result[partition] = (error, high, start, [r for r in decode_batches(data[at:at + max(size, 0)], whole) if r[0] >= offsets[partition]])
+            at += max(size, 0)
+        return result
+
+    def fetch(self, offset, partition=0, **options):
+        return self.fetch_many({partition: offset}, **options)[partition]
+
+    def read(self, offset, count, partition=0, timeout=20, **options):
+        """Follows the log until `count` records. Retriable errors are repeated, like a real client does."""
+        records, deadline = [], time.monotonic() + timeout
+        while len(records) < count:
+            assert time.monotonic() < deadline, f"Got {len(records)} of {count} records from {offset}"
+            error, _, _, found = self.fetch(records[-1][0] + 1 if records else offset, partition, **options)
+            assert error in (NONE, STORAGE_ERROR), f"Fetch error {error} at {records[-1][0] + 1 if records else offset}, {len(records)} records so far, bounds {self.offsets(partition, timestamp=-2)}-{self.offsets(partition)}"
+            if error:
+                time.sleep(0.02)
+            records += found
+        return records

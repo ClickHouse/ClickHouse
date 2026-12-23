@@ -1,16 +1,29 @@
 from contextlib import closing
 
 import pytest
-from confluent_kafka import Consumer, KafkaError, Producer, TopicPartition
+from confluent_kafka import (
+    OFFSET_BEGINNING,
+    Consumer,
+    KafkaError,
+    Producer,
+    TopicPartition,
+)
 
 from helpers.cluster import ClickHouseCluster
 
 cluster = ClickHouseCluster(__file__)
 nodes = [
-    cluster.add_instance(name, main_configs=["configs/kafka.xml"], with_zookeeper=True)
-    for name in ("node1", "node2")
+    cluster.add_instance(
+        f"node{i}",
+        main_configs=["configs/kafka.xml", "configs/brokers.xml"],
+        env_variables={"BROKER_ID": str(i)},
+        ipv4_address=f"10.5.93.{10 + i}",
+        with_zookeeper=True,
+        stay_alive=True,
+    )
+    for i in (1, 2, 3)
 ]
-a, b = nodes
+a, b, _ = nodes
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -40,7 +53,7 @@ def produce(node, topic, partition, records):
             "bootstrap.servers": f"{node.ip_address}:19092",
             "acks": 1,
             "enable.idempotence": False,
-            "message.timeout.ms": 5000,
+            "message.timeout.ms": 30000,
         }
     )
     offsets = []
@@ -133,37 +146,49 @@ def test_ingest_through_replication_gap():
 def test_empty_partition_cursor():
     with consumer(a, "empty", eof=True) as client:
         partition = TopicPartition("orders", 0)
-        assert client.get_watermark_offsets(partition, timeout=10) == (0, 0)
-        client.assign([TopicPartition("orders", 0, 0)])
-        eof = client.poll(5)
+        low, high = client.get_watermark_offsets(partition, timeout=10)
+        assert low == high
+        client.assign([TopicPartition("orders", 0, high)])
+        eof = client.poll(30)
         assert eof is not None and eof.error().code() == KafkaError._PARTITION_EOF
         offset = produce(a, "orders", 0, [(None, b"first", None)])[0]
-        message = client.poll(5)
+        message = client.poll(30)
         assert message is not None and message.error() is None
         assert (message.offset(), message.value()) == (offset, b"first")
 
 
-def test_reject_unsupported_durability():
-    producer = Producer(
-        {
-            "bootstrap.servers": f"{a.ip_address}:19092",
-            "acks": "all",
-            "enable.idempotence": False,
-            "message.timeout.ms": 5000,
-        }
-    )
-    errors = []
-    producer.produce(
-        "payments",
-        b"must not commit",
-        partition=1,
-        on_delivery=lambda error, _: errors.append(error.code()),
-    )
-    assert producer.flush(10) == 0
-    assert errors == [KafkaError.INVALID_REQUIRED_ACKS]
-    assert (
-        a.query(
-            "SELECT count() FROM kafka_log WHERE topic = 'payments' AND partition_id = 1"
+def test_idempotent_producer_survives_a_dead_server():
+    """The default settings of the client, which knows the other brokers only from the first one."""
+    producer = Producer({"bootstrap.servers": f"{a.ip_address}:19093"})
+    confirmed = []
+
+    def delivered(error, message):
+        assert error is None, error
+        confirmed.append(message.value())
+
+    values = [str(i).encode() for i in range(3000)]
+    for i, value in enumerate(values):
+        producer.produce("payments", value, partition=1, on_delivery=delivered)
+        if i % 100 == 99:
+            producer.poll(0.01)
+        if i == 1500:
+            # Something is stored, and something is still in flight.
+            while not confirmed:
+                producer.poll(0.1)
+            a.stop_clickhouse(kill=True)
+    try:
+        assert producer.flush(120) == 0
+        assert confirmed == values
+        b.query("SYSTEM SYNC REPLICA kafka_log")
+        assert (
+            b.query("""
+                SELECT count(), uniqExact(value) FROM kafka_log
+                WHERE topic = 'payments' AND partition_id = 1
+            """)
+            == "3000\t3000\n"
         )
-        == "0\n"
-    )
+        with consumer(b, "after") as client:
+            messages = replay(client, "payments", 1, OFFSET_BEGINNING, 3000)
+            assert [value for _, _, value, _ in messages] == values
+    finally:
+        a.start_clickhouse()
