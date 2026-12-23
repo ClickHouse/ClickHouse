@@ -1597,13 +1597,14 @@ void FuzzConfig::validateClickHouseHealth()
                 /// arrayZip + arrayJoin emits one row per pattern while reading text_log only once.
                 "(SELECT t.1 x, t.2 y FROM ("
                 "SELECT arrayJoin(arrayZip("
-                "[countIf(msg ILIKE concat('%','POTENTIALLY','_BROKEN','_DATA','_PART','%')),"
-                " countIf(msg ILIKE concat('%','REPLICA','_ALREADY','_EXISTS','%') AND {}),"
-                /// The code name only: the words "logical error" also appear in ProfileEvent descriptions and other messages
+                /// The code names only: words such as "logical error" also appear in ProfileEvent descriptions and other messages
+                "[countIf(position(msg, concat('POTENTIALLY','_BROKEN','_DATA','_PART')) > 0),"
+                " countIf(position(msg, concat('REPLICA','_ALREADY','_EXISTS')) > 0 AND {}),"
                 " countIf(position(msg, concat('LOGICAL','_ERROR')) > 0),"
-                " countIf(msg ILIKE concat('%','CORRUPTED','_DATA','%')),"
-                " countIf(msg ILIKE concat('%','CHECKSUM','_DOESNT','_MATCH','%')),"
-                " countIf(msg ILIKE concat('%','DATA','_AFTER','_MERGE','_DIFF','_FROM','_EXPECTED','%'))],"
+                /// A corrupted compressed block header is reported as TOO_LARGE_SIZE_COMPRESSED: "Most likely corrupted data."
+                " countIf(multiSearchAny(msg, [concat('CORRUPTED','_DATA'), concat('TOO','_LARGE','_SIZE','_COMPRESSED')])),"
+                " countIf(position(msg, concat('CHECKSUM','_DOESNT','_MATCH')) > 0),"
+                " countIf(position(msg, concat('DATA','_AFTER','_MERGE','_DIFF','_FROM','_EXPECTED')) > 0)],"
                 "[toUInt64(3),toUInt64(8),toUInt64(10),toUInt64(11),toUInt64(12),toUInt64(13)])) AS t"
                 /// Match the server's own words: it echoes the statement at Debug/Trace and quotes it after `(in query:`.
                 " FROM (SELECT splitByString(' in scope ', splitByString('(query: ', splitByString('(in query: ', message)[1])[1])[1] AS msg, message"
@@ -1657,19 +1658,19 @@ void FuzzConfig::validateClickHouseHealth()
         static const DB::Strings detail_queries = {
             R"(SELECT "database", "table", "name" FROM "system"."detached_parts" WHERE startsWith("name", 'broken') LIMIT 3)",
             R"(SELECT "database", "table", "lost_part_count" FROM "system"."replicas" WHERE "lost_part_count" > 0 LIMIT 3)",
-            R"(SELECT "message" FROM "system"."text_log" WHERE event_time >= now() - toIntervalSecond(60) AND level <= 'Information' AND splitByString(' in scope ', splitByString('(query: ', splitByString('(in query: ', message)[1])[1])[1] ILIKE concat('%', 'POTENTIALLY', '_BROKEN', '_DATA', '_PART', '%') ORDER BY event_time DESC LIMIT 3)",
+            R"(SELECT "message" FROM "system"."text_log" WHERE event_time >= now() - toIntervalSecond(60) AND level <= 'Information' AND position(splitByString(' in scope ', splitByString('(query: ', splitByString('(in query: ', message)[1])[1])[1], concat('POTENTIALLY', '_BROKEN', '_DATA', '_PART')) > 0 ORDER BY event_time DESC LIMIT 3)",
             "",
             "",
             /// A table stuck shutting down is readonly without any error recorded
             R"(SELECT "database", "table", "readonly_duration", multiIf("is_session_expired", 'Keeper session expired', "zookeeper_exception" != '', "zookeeper_exception", "last_queue_update_exception" != '', "last_queue_update_exception", 'no error recorded, the table may be stuck shutting down') FROM "system"."replicas" WHERE readonly_start_time < now() - toIntervalSecond(180) LIMIT 3)",
             R"(SELECT "database", "table", "part_name", "exception" FROM "system"."part_log" WHERE )" + unexpected_part_error + " AND event_time > (now() - toIntervalSecond(60)) ORDER BY event_time DESC LIMIT 3",
-            R"(SELECT "message" FROM (SELECT splitByString(' in scope ', splitByString('(query: ', splitByString('(in query: ', message)[1])[1])[1] AS msg, message, event_time FROM "system"."text_log" WHERE event_time >= now() - toIntervalSecond(60) AND level <= 'Information') WHERE msg ILIKE concat('%', 'REPLICA', '_ALREADY', '_EXISTS', '%') AND )"
+            R"(SELECT "message" FROM (SELECT splitByString(' in scope ', splitByString('(query: ', splitByString('(in query: ', message)[1])[1])[1] AS msg, message, event_time FROM "system"."text_log" WHERE event_time >= now() - toIntervalSecond(60) AND level <= 'Information') WHERE position(msg, concat('REPLICA', '_ALREADY', '_EXISTS')) > 0 AND )"
                 + expected_replica_already_exists + " ORDER BY event_time DESC LIMIT 3",
             R"(SELECT "database", "table", "last_exception" FROM "system"."replication_queue" WHERE )" + unexpected_queue_error + " LIMIT 3",
             R"(SELECT "message" FROM "system"."text_log" WHERE event_time >= now() - toIntervalSecond(60) AND level <= 'Information' AND position(splitByString(' in scope ', splitByString('(query: ', splitByString('(in query: ', message)[1])[1])[1], concat('LOGICAL', '_ERROR')) > 0 ORDER BY event_time DESC LIMIT 3)",
-            R"(SELECT "message" FROM "system"."text_log" WHERE event_time >= now() - toIntervalSecond(60) AND level <= 'Information' AND splitByString(' in scope ', splitByString('(query: ', splitByString('(in query: ', message)[1])[1])[1] ILIKE concat('%', 'CORRUPTED', '_DATA', '%') ORDER BY event_time DESC LIMIT 3)",
-            R"(SELECT "message" FROM "system"."text_log" WHERE event_time >= now() - toIntervalSecond(60) AND level <= 'Information' AND splitByString(' in scope ', splitByString('(query: ', splitByString('(in query: ', message)[1])[1])[1] ILIKE concat('%', 'CHECKSUM', '_DOESNT', '_MATCH', '%') ORDER BY event_time DESC LIMIT 3)",
-            R"(SELECT "message" FROM "system"."text_log" WHERE event_time >= now() - toIntervalSecond(60) AND level <= 'Information' AND splitByString(' in scope ', splitByString('(query: ', splitByString('(in query: ', message)[1])[1])[1] ILIKE concat('%', 'DATA', '_AFTER', '_MERGE', '_DIFF', '_FROM', '_EXPECTED', '%') ORDER BY event_time DESC LIMIT 3)",
+            R"(SELECT "message" FROM "system"."text_log" WHERE event_time >= now() - toIntervalSecond(60) AND level <= 'Information' AND multiSearchAny(splitByString(' in scope ', splitByString('(query: ', splitByString('(in query: ', message)[1])[1])[1], [concat('CORRUPTED', '_DATA'), concat('TOO', '_LARGE', '_SIZE', '_COMPRESSED')]) ORDER BY event_time DESC LIMIT 3)",
+            R"(SELECT "message" FROM "system"."text_log" WHERE event_time >= now() - toIntervalSecond(60) AND level <= 'Information' AND position(splitByString(' in scope ', splitByString('(query: ', splitByString('(in query: ', message)[1])[1])[1], concat('CHECKSUM', '_DOESNT', '_MATCH')) > 0 ORDER BY event_time DESC LIMIT 3)",
+            R"(SELECT "message" FROM "system"."text_log" WHERE event_time >= now() - toIntervalSecond(60) AND level <= 'Information' AND position(splitByString(' in scope ', splitByString('(query: ', splitByString('(in query: ', message)[1])[1])[1], concat('DATA', '_AFTER', '_MERGE', '_DIFF', '_FROM', '_EXPECTED')) > 0 ORDER BY event_time DESC LIMIT 3)",
             R"(SELECT "database", "table", "type", "last_exception", "num_tries" FROM "system"."replication_queue" WHERE )"
                 + unexpected_queue_error + " AND num_tries > 5 ORDER BY num_tries DESC LIMIT 3"};
 
