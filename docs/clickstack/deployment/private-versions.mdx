@@ -5,11 +5,12 @@ sidebarTitle: 'Component versions'
 description: 'Current container image tags and compatible versions for ClickHouse Observability Private and its PromQL alerting add-on'
 doc_type: 'reference'
 keywords: ['clickstack', 'clickhouse observability private', 'versions', 'images', 'observability']
+hidden: true
 ---
 
 This page lists the current versions of the ClickHouse Observability Private components. Use these tags when you pull images, copy them into your own registry, and set them in a bundle's `settings.env`. There is one section for each install bundle: the base install, which every deployment needs, and the optional PromQL alerting add-on.
 
-All images are in a private Amazon ECR registry owned by ClickHouse, `654654567411.dkr.ecr.us-west-2.amazonaws.com`. ClickHouse grants pull access to an IAM role in your AWS account.
+All images are in a private Amazon ECR registry owned by ClickHouse. To pull them, follow [Pull access](#pull-access).
 
 <Warning>
 When you copy images into your own registry, keep the tags exactly as ClickHouse publishes them. Do not use `latest` or retag images, so that the version running in your cluster can always be matched to this page.
@@ -42,3 +43,39 @@ PromQL alerting is an optional add-on. You need these components only if you use
 |:----------|:--------|:------|
 | `clickstack/clickstack` Helm chart | `3.9.1` or newer | Minimum chart version for PromQL alerting. See [Helm](/clickstack/deployment/helm) for the chart. |
 | ClickHouse server and Keeper | `26.11.22.26-alpine` | PromQL alerting runs on the `TimeSeries` table engine. The PromQL alerting bundle sets this tag in the ClickStack Helm values. |
+
+## Pull access {#pull-access}
+
+ClickHouse grants pull access to an IAM role in your AWS account. You need the role even if your cluster runs outside AWS.
+
+1. Create an IAM role for ECR access, as in [step 1 of Deploy ClickHouse Private on AWS](https://clickhouse.com/docs/cloud/clickhouse-private/tutorials/deploy-aws#step-1-create-iam-role-for-ecr-access). On Amazon EKS, you can instead use the role your nodes already pull images with, or an IRSA or Pod Identity service account. Either way, the role needs this policy. Replace `<clickhouse-account-id>` with the ClickHouse AWS account ID from your ClickHouse contact:
+
+    ```json
+    {
+      "Version": "2012-10-17",
+      "Statement": [
+        { "Effect": "Allow", "Action": "ecr:GetAuthorizationToken", "Resource": "*" },
+        {
+          "Effect": "Allow",
+          "Action": ["ecr:BatchGetImage", "ecr:GetDownloadUrlForLayer"],
+          "Resource": "arn:aws:ecr:us-west-2:<clickhouse-account-id>:repository/*"
+        }
+      ]
+    }
+    ```
+
+    The role can pull only from the repositories ClickHouse grants it, so the wildcard covers the PromQL alerting images as well, without changing the policy.
+
+2. Send the role ARN to your ClickHouse contact. ClickHouse adds it to the repository policies and tells you when it is done.
+
+3. Check access from a shell that uses the role's credentials. Replace `<registry>` with `<clickhouse-account-id>.dkr.ecr.us-west-2.amazonaws.com`, and `<tag>` with the `hyperdx` tag above:
+
+    ```bash
+    aws ecr get-login-password --region us-west-2 |
+      docker login --username AWS --password-stdin <registry>
+    docker pull <registry>/hyperdx:<tag>
+    ```
+
+    A `403 Forbidden` error means the role is not on the repository policy yet. Confirm the role ARN with your ClickHouse contact.
+
+Clusters outside Amazon EKS have no AWS identity, and an ECR login token expires after 12 hours. Copy the images into a registry your cluster already pulls from, and keep their tags.
