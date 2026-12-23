@@ -60,10 +60,10 @@ static constexpr const char * DICTIONARY_CONTEXT = "dictionary";
 ColumnsDescription StorageSystemCompletions::getColumnsDescription()
 {
     auto description = ColumnsDescription{
-        {"word", std::make_shared<DataTypeString>(), "Completion token."},
-        {"context", std::make_shared<DataTypeString>(), "Token entity kind (e.g. table)."},
+        {"word", make_intrusive<DataTypeString>(), "Completion token."},
+        {"context", make_intrusive<DataTypeString>(), "Token entity kind (e.g. table)."},
         {"belongs",
-         std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>()),
+         make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>()),
          "Token for entity, this token belongs to (e.g. name of owning database)."}};
     return description;
 }
@@ -304,6 +304,9 @@ static void fillDataWithKeywords(MutableColumns & res_columns)
 
 static void fillDataWithClusters(MutableColumns & res_columns, const ContextPtr & context)
 {
+    if (!context->getAccess()->isGranted(AccessType::SELECT, DatabaseCatalog::SYSTEM_DATABASE, "clusters", "cluster"))
+        return;
+
     const auto & clusters = context->getClusters();
     for (const auto & [cluster_name, _] : clusters)
     {
@@ -326,6 +329,9 @@ static void fillDataWithMacros(MutableColumns & res_columns, const ContextPtr & 
 
 static void fillDataWithPolicies(MutableColumns & res_columns, const ContextPtr & context)
 {
+    if (!context->getAccess()->isGranted(AccessType::SELECT, DatabaseCatalog::SYSTEM_DATABASE, "storage_policies", "policy_name"))
+        return;
+
     for (const auto & [policy_name, _] : context->getPoliciesMap())
     {
         res_columns[0]->insert(policy_name);
