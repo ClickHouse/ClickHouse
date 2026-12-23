@@ -55,14 +55,6 @@ namespace DeleteBitmapFileOps
         const BitmapFile & file,
         const DeleteBitmap & bitmap);
 
-    /// Copy a bitmap file under a carried name. The version travels with the bytes: renumbering
-    /// it to the destination's csn would land a copy newest-by-number and stale-by-content.
-    MergeTreeDataPartChecksum carryBitmap(
-        const IDataPartStorage & from,
-        const BitmapFile & from_file,
-        IDataPartStorage & to,
-        const BitmapFile & to_file);
-
     /// Null when the file is absent -- the one outcome a caller interprets rather than treats as
     /// a failure.
     DeleteBitmapPtr tryReadBitmap(const IDataPartStorage & holder, const BitmapFile & file);
