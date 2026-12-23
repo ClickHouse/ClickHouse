@@ -88,6 +88,7 @@ void applyPatchesToBlock(
     const Block & key_columns,
     const std::vector<PatchReadResultToApply> & patch_read_results,
     UInt64 source_data_version,
+    const String & part_name,
     NameSet * patched_columns = nullptr);
 
 /// Helpers defined in applyPatches.cpp, shared with the legacy formats (applyPatchesLegacy.cpp).

@@ -19,7 +19,7 @@
 #include <Common/SipHash.h>
 #include <Common/logger_useful.h>
 #include <Core/Names.h>
-#include <absl/container/flat_hash_map.h>
+#include <Common/AbslFlatHashMap.h>
 #include <base/types.h>
 #include <algorithm>
 #include <optional>
@@ -350,7 +350,7 @@ ColumnRawPtrs extractRawColumns(const Block & block, const Names & column_names)
     return out;
 }
 
-Block getBlockWithSortingKey(const Block & block, const Block & key_columns, const KeyDescription & sorting_key)
+Block getBlockWithSortingKey(const Block & block, const Block & key_columns, const KeyDescription & sorting_key, const String & part_name)
 {
     Block result;
     /// `key_columns` holds the key materialized once per main block, before any patch was applied,
@@ -365,6 +365,9 @@ Block getBlockWithSortingKey(const Block & block, const Block & key_columns, con
     /// Key comparisons require the same column class on all sides.
     for (auto & column : result)
     {
+        if (!column.column)
+            throw Exception(ErrorCodes::LOGICAL_ERROR,
+                "Column '{}' required to apply patch parts by sorting key has no data in part '{}'", column.name, part_name);
         column.column = recursiveRemoveLowCardinality(removeSpecialRepresentations(column.column->convertToFullColumnIfConst()));
         column.type = recursiveRemoveLowCardinality(column.type);
     }
@@ -471,7 +474,7 @@ struct RunEntry
 struct EqualRunScratch
 {
     /// Identities need a mixing hash: absl takes the control tag from the top bits of the hash.
-    absl::flat_hash_map<UInt128, UInt32, UInt128Hash> run_map;
+    AbslFlatHashMap<UInt128, UInt32, UInt128Hash> run_map;
     PaddedPODArray<RunEntry> run_entries;
     /// Rows [first, second) of each cursor in the run that may match a main row.
     VectorWithMemoryTracking<std::pair<size_t, size_t>> patch_ranges;
@@ -800,7 +803,8 @@ void updateHashWithColumn(SipHash & hash, const ColumnWithTypeAndName & column)
     hash.update(type_name.data(), type_name.size());
 }
 
-std::vector<PatchIndicesPtr> applyPatchesMergeOnKey(const Block & result_block, const Block & key_columns, const MergeOnKeyGroup & group)
+std::vector<PatchIndicesPtr> applyPatchesMergeOnKey(
+    const Block & result_block, const Block & key_columns, const MergeOnKeyGroup & group, const String & part_name)
 {
     ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::ApplyPatchMergeOnKeyMicroseconds);
     size_t main_rows = result_block.rows();
@@ -810,11 +814,11 @@ std::vector<PatchIndicesPtr> applyPatchesMergeOnKey(const Block & result_block, 
 
     const auto & sorting_key = *group.sorting_key;
     const auto & reverse_flags = sorting_key.reverse_flags;
-    auto sorting_key_block = getBlockWithSortingKey(result_block, key_columns, sorting_key);
+    auto sorting_key_block = getBlockWithSortingKey(result_block, key_columns, sorting_key, part_name);
     BlockCursor result_cursor(sorting_key_block, sorting_key);
 
     PatchIndicesGroups indices_groups;
-    absl::flat_hash_map<UInt128, size_t, UInt128TrivialHash> group_index_by_columns;
+    AbslFlatHashMap<UInt128, size_t, UInt128TrivialHash> group_index_by_columns;
     std::vector<Block> patch_blocks; // Keeps columns referenced by cursors alive.
     std::vector<BlockCursor> cursors;
 
@@ -892,6 +896,7 @@ void applyPatchesToBlock(
     const Block & key_columns,
     const std::vector<PatchReadResultToApply> & patch_read_results,
     UInt64 source_data_version,
+    const String & part_name,
     NameSet * patched_columns)
 {
     applyPatchesToBlockLegacy(result_block, versions_block, patch_read_results, source_data_version, patched_columns);
@@ -925,7 +930,7 @@ void applyPatchesToBlock(
     /// and is applied directly, without combining with other patches.
     for (const auto & group : merge_on_key_groups)
     {
-        auto merge_on_key_patches = applyPatchesMergeOnKey(result_block, key_columns, group);
+        auto merge_on_key_patches = applyPatchesMergeOnKey(result_block, key_columns, group, part_name);
 
         for (auto & patch_indices : merge_on_key_patches)
         {
