@@ -123,7 +123,10 @@ public:
     bool insertFromColumns(const Columns & columns, size_t max_keys, size_t & rows_taken);
     bool insertFromBlock(const ColumnsWithTypeAndName & columns);
 
-    void fillSetElements();
+    /// Keeps the elements of the set in explicit form. They are dropped once they exceed `elements_limits` (zero means no limit),
+    /// as with `max_elements_to_fill`: the caller can use only elements within them. Unlike `limits`, these bound only the
+    /// explicit elements: the set itself is built completely and filters rows as usual.
+    void fillSetElements(const SizeLimits & elements_limits = {});
     bool insertFromColumns(const Columns & columns, SetKeyColumns & holder);
     void appendSetElements(SetKeyColumns & holder);
 
@@ -141,8 +144,10 @@ public:
     /** For columns of 'block', check belonging of corresponding rows to the set.
       * Return UInt8 column with the result.
       * A set in memory can spill to disk during the call, as described at `setSpillSettings`.
+      * With `compare_nulls = false`, as for `in`, an outer NULL in a key component is not a member even of a
+      * set that holds NULLs, such as a `Set` table.
       */
-    ColumnPtr execute(const ColumnsWithTypeAndName & columns, bool negative) const;
+    ColumnPtr execute(const ColumnsWithTypeAndName & columns, bool negative, bool compare_nulls = true) const;
 
     bool hasNull() const;
 
@@ -181,7 +186,8 @@ public:
     const SizeLimits limits;
 
     /** With `transform_null_in = 0`, an outer NULL in any key component excludes the row from the set
-      * and never matches on lookup. With `transform_null_in = 1`, NULLs match in nullable key components.
+      * and never matches on lookup. With `transform_null_in = 1`, NULLs match in nullable key components
+      * when the caller compares NULLs.
       * A NULL field inside a non-null tuple is part of that component's value in either mode.
       *
       * A more standard-compliant behavior would return NULL if the left-hand side is NULL and the set is not
@@ -191,6 +197,8 @@ public:
       */
     const bool transform_null_in;
 
+    /// Explicit elements are dropped once the set has more keys, see `use_index_for_in_with_subqueries_max_values`. The set
+    /// still filters rows, but index analysis cannot use it then.
     const size_t max_elements_to_fill;
 
 private:
@@ -229,6 +237,8 @@ private:
 
     /// Do we need to additionally store all elements of the set in explicit form for subsequent use for index.
     bool fill_set_elements = false;
+    /// See `fillSetElements`.
+    SizeLimits set_elements_limits;
 
     /// Whether `insertFromColumns` finds the keys a block adds with a filter of all its rows, which is cheaper when most of
     /// them are new, or with the numbers of the rows that add a key. Decided by the previous block.
@@ -267,7 +277,7 @@ private:
     /// and adds the rows that cannot be members of the set to `non_member_rows`: the NULLs that match
     /// nothing, the values that do not fit the key type, and the `DateTime64` values that the key type does
     /// not hold exactly.
-    ColumnPtr castToKeyType(const ColumnWithTypeAndName & column, size_t key, ColumnPtr & non_member_rows) const;
+    ColumnPtr castToKeyType(const ColumnWithTypeAndName & column, size_t key, ColumnPtr & non_member_rows, bool compare_nulls) const;
 
     template <typename Method>
     size_t insertFromBlockImpl(
@@ -280,7 +290,7 @@ private:
         ColumnUInt64::Container * out_new_rows,
         size_t max_keys);
 
-    template <typename Method, bool has_null_map, bool build_filter, bool collect_new_rows>
+    template <typename Method, typename State, bool has_null_map, bool build_filter, bool collect_new_rows>
     size_t insertFromBlockImplCase(
         Method & method,
         const ColumnRawPtrs & key_columns,
@@ -289,7 +299,8 @@ private:
         std::optional<NullMapView> null_map,
         ColumnUInt8::Container * out_filter,
         ColumnUInt64::Container * out_new_rows,
-        size_t max_keys);
+        size_t max_keys,
+        bool asks_few_rows);
 
     template <typename Method>
     void executeImpl(
@@ -300,14 +311,15 @@ private:
         size_t rows,
         std::optional<NullMapView> null_map) const;
 
-    template <typename Method, bool has_null_map>
+    template <typename Method, typename State, bool has_null_map>
     void executeImplCase(
         Method & method,
         const ColumnRawPtrs & key_columns,
         ColumnUInt8::Container & vec_res,
         bool negative,
         size_t rows,
-        std::optional<NullMapView> null_map) const;
+        std::optional<NullMapView> null_map,
+        bool asks_few_rows) const;
 
     /// Returns whether the keys of the set, its table and arena, take at least the smallest run of its
     /// builder (see `DiskSetBuilder::getMinBytesInRun`). Spilling fewer keys would release less
@@ -367,6 +379,9 @@ private:
         const Method & method, const SizeLimits & builder_limits, bool requested) const;
 
     void executeDiskSet(const ColumnRawPtrs & key_columns, ColumnUInt8::Container & vec_res, bool negative, std::optional<NullMapView> null_map) const;
+
+    /// Stops keeping the explicit elements.
+    void dropSetElements();
 };
 
 using SetPtr = std::shared_ptr<Set>;
