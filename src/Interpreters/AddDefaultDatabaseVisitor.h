@@ -496,6 +496,9 @@ private:
         auto qualified_identifier = make_intrusive<ASTTableIdentifier>(database_name, identifier.name());
         if (!identifier.alias.empty())
             qualified_identifier->setAlias(identifier.alias);
+        /// Qualifying only adds the database, so an explicit `UUID '...'` clause still applies.
+        qualified_identifier->uuid = identifier.uuid;
+        qualified_identifier->has_uuid = identifier.has_uuid;
         ast = qualified_identifier;
     }
 
@@ -647,6 +650,12 @@ private:
 
     void visitDDL(ASTPtr & /* parent */, ASTSystemQuery & query, ASTPtr &) const
     {
+        /// The `tables` of `FLUSH LOGS` are names of system logs.
+        if (query.type == ASTSystemQuery::Type::FLUSH_ASYNC_INSERT_QUEUE && !only_replace_current_database_function)
+            for (auto & table : query.tables)
+                if (table.first.empty())
+                    table.first = database_name;
+
         if (!query.table || query.database || only_replace_current_database_function)
             return;
 

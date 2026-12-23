@@ -1,6 +1,7 @@
 #include <Columns/ColumnString.h>
 #include <DataTypes/DataTypeString.h>
 #include <Functions/FunctionFactory.h>
+#include <Functions/FunctionGeometryDomainChecked.h>
 #include <Functions/geometryConverters.h>
 #include <Common/WKB.h>
 
@@ -12,13 +13,37 @@ namespace DB
 
 namespace ErrorCodes
 {
-extern const int BAD_ARGUMENTS;
+extern const int ILLEGAL_TYPE_OF_ARGUMENT;
 }
 
 namespace
 {
 
-class FunctionWKB final : public IFunction
+/// `wkb` serializes exactly the named geometry types it has a transform for. Returns `nullptr` for
+/// anything else, including `Ring` and the anonymous structural types (`Array(Tuple(Float64,
+/// Float64))` and friends) that the geometry dispatch otherwise reads: they have no WKB
+/// representation. Shared by `getReturnTypeImpl` and `executeImpl` so the domain is one predicate.
+std::shared_ptr<IWKBTransform> tryGetWKBTransform(const DataTypePtr & type)
+{
+    const auto & name = type->getName();
+    if (name == WKBPointTransform::name)
+        return std::make_shared<WKBPointTransform>();
+    if (name == WKBLineStringTransform::name)
+        return std::make_shared<WKBLineStringTransform>();
+    if (name == WKBPolygonTransform::name)
+        return std::make_shared<WKBPolygonTransform>();
+    if (name == WKBMultiPointTransform::name)
+        return std::make_shared<WKBMultiPointTransform>();
+    if (name == WKBMultiLineStringTransform::name)
+        return std::make_shared<WKBMultiLineStringTransform>();
+    if (name == WKBMultiPolygonTransform::name)
+        return std::make_shared<WKBMultiPolygonTransform>();
+    if (name == WKBGeometryCollectionTransform::name)
+        return std::make_shared<WKBGeometryCollectionTransform>();
+    return nullptr;
+}
+
+class FunctionWKB final : public FunctionGeometryDomainChecked
 {
 public:
     static inline const char * name = "wkb";
@@ -36,6 +61,24 @@ public:
         return "(Any) -> String";
     }
 
+    /// The `ColumnsWithTypeAndName` overload lives in the base: it forwards to the check below.
+    using FunctionGeometryDomainChecked::getReturnTypeImpl;
+
+    [[nodiscard]] DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
+    {
+        /// Stated here, so an argument `wkb` cannot serialize is refused during analysis rather than
+        /// only once a row reaches `executeImpl`. `ILLEGAL_TYPE_OF_ARGUMENT` is the code
+        /// `FunctionBaseVariantAdaptor` reads as type incompatibility, so a `Variant` alternative
+        /// `wkb` refuses is skipped instead of failing the query.
+        if (!tryGetWKBTransform(arguments[0]))
+            throw Exception(
+                ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
+                "{} function is not supported for type {}",
+                getName(),
+                arguments[0]->getName());
+        return make_intrusive<DataTypeString>();
+    }
+
     [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override { return make_intrusive<DataTypeString>(); }
 
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
@@ -45,23 +88,13 @@ public:
     {
         auto res_column = ColumnString::create();
 
-        std::shared_ptr<IWKBTransform> transform;
-        if (arguments[0].type->getName() == WKBPointTransform::name)
-            transform = std::make_shared<WKBPointTransform>();
-        else if (arguments[0].type->getName() == WKBLineStringTransform::name)
-            transform = std::make_shared<WKBLineStringTransform>();
-        else if (arguments[0].type->getName() == WKBPolygonTransform::name)
-            transform = std::make_shared<WKBPolygonTransform>();
-        else if (arguments[0].type->getName() == WKBMultiPointTransform::name)
-            transform = std::make_shared<WKBMultiPointTransform>();
-        else if (arguments[0].type->getName() == WKBMultiLineStringTransform::name)
-            transform = std::make_shared<WKBMultiLineStringTransform>();
-        else if (arguments[0].type->getName() == WKBMultiPolygonTransform::name)
-            transform = std::make_shared<WKBMultiPolygonTransform>();
-        else if (arguments[0].type->getName() == WKBGeometryCollectionTransform::name)
-            transform = std::make_shared<WKBGeometryCollectionTransform>();
-        else
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "wkb function is not supported for type {}", arguments[0].type->getName());
+        auto transform = tryGetWKBTransform(arguments[0].type);
+        if (!transform)
+            throw Exception(
+                ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
+                "{} function is not supported for type {}",
+                getName(),
+                arguments[0].type->getName());
 
         for (size_t i = 0; i < input_rows_count; ++i)
         {

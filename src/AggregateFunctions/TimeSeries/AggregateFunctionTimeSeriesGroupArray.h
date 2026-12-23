@@ -1,5 +1,7 @@
 #pragma once
 
+#include <bit>
+
 #include <AggregateFunctions/IAggregateFunction.h>
 #include <AggregateFunctions/TimeSeries/AggregateFunctionTimeseriesSamples.h>
 #include <DataTypes/DataTypeArray.h>
@@ -123,6 +125,77 @@ public:
             const auto & value_column = typeid_cast<const ValueColumnType &>(*columns[1]);
             data(place).add(timestamp_column.getData()[row_num], value_column.getData()[row_num]);
         }
+    }
+
+    /// Rows usually come in runs of one series (tables are sorted by series, timestamp): each run of equal `places[i]` is added at once.
+    void addBatch( /// NOLINT
+        size_t row_begin,
+        size_t row_end,
+        AggregateDataPtr * places,
+        size_t place_offset,
+        const IColumn ** columns,
+        Arena * arena,
+        ssize_t if_argument_pos = -1) const override
+    {
+        if (array_of_pairs_argument || array_arguments)
+        {
+            Base::addBatch(row_begin, row_end, places, place_offset, columns, arena, if_argument_pos);
+            return;
+        }
+
+        const UInt8 * flags = nullptr;
+        if (if_argument_pos >= 0)
+            flags = typeid_cast<const ColumnUInt8 &>(*columns[if_argument_pos]).getData().data();
+
+        const TimestampType * timestamp_data = typeid_cast<const TimestampColumnType &>(*columns[0]).getData().data();
+        const ValueType * value_data = typeid_cast<const ValueColumnType &>(*columns[1]).getData().data();
+
+        size_t i = row_begin;
+        while (i < row_end)
+        {
+            AggregateDataPtr place = places[i];
+            size_t run_end = i + 1;
+            while (run_end < row_end && places[run_end] == place)
+                ++run_end;
+
+            if (place)
+            {
+                Samples & samples = data(place + place_offset);
+                if (flags)
+                {
+                    for (size_t j = i; j != run_end; ++j)
+                    {
+                        if (flags[j])
+                            samples.add(timestamp_data[j], value_data[j]);
+                    }
+                }
+                else if (run_end == i + 1)
+                {
+                    samples.add(timestamp_data[i], value_data[i]);
+                }
+                else
+                {
+                    samples.addManyInGrowingChunks(timestamp_data + i, value_data + i, run_end - i);
+                }
+            }
+
+            i = run_end;
+        }
+    }
+
+    void addBatchWithNonNullPlaces( /// NOLINT
+        size_t row_begin,
+        size_t row_end,
+        AggregateDataPtr * places,
+        size_t place_offset,
+        const IColumn ** columns,
+        Arena * arena,
+        ssize_t if_argument_pos = -1) const override
+    {
+        if (array_of_pairs_argument || array_arguments)
+            Base::addBatchWithNonNullPlaces(row_begin, row_end, places, place_offset, columns, arena, if_argument_pos);
+        else
+            addBatch(row_begin, row_end, places, place_offset, columns, arena, if_argument_pos);
     }
 
     void addBatchSinglePlace(
@@ -327,6 +400,50 @@ public:
         });
 
         offsets_to.push_back(offsets_to.back() + num_samples);
+    }
+
+    void insertResultIntoBatch(
+        size_t row_begin,
+        size_t row_end,
+        AggregateDataPtr * places,
+        size_t place_offset,
+        IColumn & to,
+        Arena * arena) const override
+    {
+        if (to.empty())
+        {
+            /// Reserved before any state is freed: allow one partition of overshoot beyond the adaptive merge target of 4 MiB.
+            static constexpr size_t max_samples = (8 << 20) / (sizeof(TimestampType) + sizeof(ValueType));
+            size_t num_samples = 0;
+            for (size_t i = row_begin; i < row_end; ++i)
+            {
+                const auto size = data(places[i] + place_offset).sizeIfSorted();
+                if (!size || *size > max_samples - num_samples)
+                    return Base::insertResultIntoBatch(row_begin, row_end, places, place_offset, to, arena);
+                num_samples += *size;
+            }
+
+            /// Pays off only when power-of-two growth leaves plenty of slack; both element widths are powers of two.
+            if (std::bit_ceil(num_samples) < num_samples + num_samples / 2)
+                return Base::insertResultIntoBatch(row_begin, row_end, places, place_offset, to, arena);
+
+            try
+            {
+                auto & tuple = typeid_cast<ColumnTuple &>(typeid_cast<ColumnArray &>(to).getData());
+                if (tuple.tupleSize() == 2)
+                {
+                    typeid_cast<TimestampColumnType &>(tuple.getColumn(0)).getData().reserve_exact(num_samples);
+                    typeid_cast<ValueColumnType &>(tuple.getColumn(1)).getData().reserve_exact(num_samples);
+                }
+            }
+            catch (...)
+            {
+                Base::destroyBatch(row_begin, row_end, places, place_offset);
+                throw;
+            }
+        }
+
+        Base::insertResultIntoBatch(row_begin, row_end, places, place_offset, to, arena);
     }
 
 private:
