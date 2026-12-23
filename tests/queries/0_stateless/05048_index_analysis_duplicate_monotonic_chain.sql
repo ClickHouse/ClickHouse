@@ -1,3 +1,4 @@
+-- Random settings limits: force_primary_key_reverse_order=(0, 0); min_marks_per_part_to_load_statistics=(0, 0)
 -- Two condition atoms over one key column carry chains built independently, so index analysis may
 -- only share a transformed range between chains that compute the same thing.
 
@@ -100,6 +101,8 @@ WHERE toStartOfDay(ts, 'UTC') >= toDateTime(1700006400) AND toStartOfDay(ts, 'As
 -- sparse representation. That representation is selected per query rather than left to the runner's
 -- randomization of `use_lightweight_primary_key_index_analysis`.
 -- Statistics part pruning is off here for the same reason: it increments the same event earlier.
+-- The first line keeps the key ascending, whose order sets how many ranges each query checks, and
+-- loads statistics without deferring, which would analyse a filter of two conditions twice.
 -- Parallel replicas are off as well: a distributed analysis reports its applications on the replica that ran it, and the coordinator does not collect all of them.
 SELECT count() FROM t_dup_chain_pk
 WHERE toStartOfHour(ts, 'UTC') >= toDateTime(1700010000) AND toStartOfHour(ts, 'UTC') <= toDateTime(1700020000)
