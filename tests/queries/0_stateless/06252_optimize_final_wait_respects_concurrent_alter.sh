@@ -215,3 +215,7 @@ wait
 check_waiting_optimize_merged
 
 $CLICKHOUSE_CLIENT --query "SELECT id, d, x FROM t_dedup_alias_target ORDER BY id, x"
+
+$CLICKHOUSE_CLIENT --query "
+    DROP TABLE t_rename, t_add, t_dedup_add_column, t_dedup_no_alter, t_dedup_add_projection, t_dedup_partitions,
+        t_dedup_before_read, t_dedup_alias, t_dedup_alias_target"
