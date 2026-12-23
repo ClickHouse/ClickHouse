@@ -1,0 +1,17 @@
+<!-- Converting a constant `String` to a full column writes the same value once per row: a short value and a
+     100-byte value. `materialize` keeps the value out of constant folding.
+     ARRAY JOIN with lazy replication off writes each 16-byte string of the table 100 times. -->
+<test>
+    <settings>
+        <max_threads>1</max_threads>
+    </settings>
+
+    <create_query>CREATE TABLE string_replicate_16b (s String) ENGINE = Memory</create_query>
+    <fill_query>INSERT INTO string_replicate_16b SELECT leftPad(toString(number), 16, 'x') FROM numbers(2000000)</fill_query>
+
+    <query>SELECT materialize('hello world') FROM numbers(200000000) FORMAT Null</query>
+    <query>SELECT materialize(repeat('a', 100)) FROM numbers(60000000) FORMAT Null</query>
+    <query>SELECT x, s FROM string_replicate_16b ARRAY JOIN range(100) AS x SETTINGS enable_lazy_columns_replication = 0 FORMAT Null</query>
+
+    <drop_query>DROP TABLE IF EXISTS string_replicate_16b</drop_query>
+</test>

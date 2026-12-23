@@ -24,6 +24,7 @@ namespace DB
 
 class ClientInfo;
 class ASTSQLSecurity;
+struct StorageID;
 
 /// Common metadata for all storages. Contains all possible parts of CREATE
 /// query from all storages, but only some subset used.
@@ -150,6 +151,16 @@ struct StorageInMemoryMetadata
     /// Sets SQL security for the storage.
     void setSQLSecurity(const ASTSQLSecurity & sql_security);
 
+    /// With `SQL SECURITY DEFINER`, makes the definer a dependency of `table_id`, so that the user can't be dropped.
+    /// Throws if the definer is a `CURRENT_USER` that was not resolved, as in a stored definition.
+    void addDefinerDependency(const StorageID & table_id) const;
+
+    /// The same after an `ALTER`, which also removes the dependency if the table no longer has `SQL SECURITY DEFINER`.
+    void updateDefinerDependency(const StorageID & table_id) const;
+
+    /// With `SQL SECURITY DEFINER`, removes the dependency of the dropped `table_id` on the definer.
+    void removeDefinerDependency(const StorageID & table_id) const;
+
     void setDataLakeTableState(const DataLakeTableStateSnapshot & datalake_table_state_);
     UUID getDefinerID(ContextPtr context) const;
 
@@ -157,6 +168,9 @@ struct StorageInMemoryMetadata
     /// If the SQL security wasn't set, this is equivalent to `Context::createCopy(context)`.
     /// The context from this function must be used every time whenever views execute any read/write operations or subqueries.
     ContextMutablePtr getSQLSecurityOverriddenContext(ContextPtr context, const ClientInfo * client_info = nullptr) const;
+
+    /// Restricts the settings of a context returned by `getSQLSecurityOverriddenContext`. Call it again after replacing them.
+    static void restrictSQLSecurityOverriddenSettings(Context & context);
 
     /// Returns combined set of columns
     const ColumnsDescription & getColumns() const;
