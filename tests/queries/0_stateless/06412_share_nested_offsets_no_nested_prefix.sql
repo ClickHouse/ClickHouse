@@ -71,7 +71,6 @@ DROP TABLE IF EXISTS t1_buffer_def;
 DROP TABLE IF EXISTS t0_mv_def;
 DROP TABLE IF EXISTS t0_mv_virt;
 DROP TABLE IF EXISTS t0_mv_inner;
-DROP TABLE IF EXISTS t0_ts;
 
 CREATE TABLE t0_alias ENGINE = Alias('t0');
 SELECT n FROM t0_alias; -- { serverError UNKNOWN_IDENTIFIER }
@@ -107,8 +106,12 @@ CREATE MATERIALIZED VIEW t0_mv_inner (k UInt64, n Nested(a UInt64, b String), x 
     ENGINE = MergeTree ORDER BY k SETTINGS share_nested_offsets = 0 AS SELECT k, `n.a`, `n.b` FROM t0_src; -- { serverError UNKNOWN_IDENTIFIER }
 EXISTS TABLE t0_mv_inner;
 SET allow_experimental_time_series_table = 1;
-CREATE TABLE t0_ts ENGINE = TimeSeries TAGS INNER COLUMNS (`n.a` Array(UInt64), `n.b` Array(String), x String ALIAS toString(n))
+-- A refused TimeSeries CREATE keeps the inner tables it created before the refused one: give it a database of its own.
+DROP DATABASE IF EXISTS {CLICKHOUSE_DATABASE_1:Identifier};
+CREATE DATABASE {CLICKHOUSE_DATABASE_1:Identifier} ENGINE = Atomic;
+CREATE TABLE {CLICKHOUSE_DATABASE_1:Identifier}.t0_ts ENGINE = TimeSeries TAGS INNER COLUMNS (`n.a` Array(UInt64), `n.b` Array(String), x String ALIAS toString(n))
     TAGS ENGINE = MergeTree PRIMARY KEY metric_name ORDER BY (metric_name, id) SETTINGS share_nested_offsets = 0; -- { serverError UNKNOWN_IDENTIFIER }
+DROP DATABASE {CLICKHOUSE_DATABASE_1:Identifier};
 CREATE TABLE t1_buffer_def (k UInt64, n Nested(a UInt64, b String), x String ALIAS toString(n))
     ENGINE = Buffer(currentDatabase(), t1, 1, 1000, 1000, 1000000, 1000000, 1000000000, 1000000000);
 SELECT x FROM t1_buffer_def;
