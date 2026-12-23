@@ -1211,7 +1211,7 @@ namespace
                 if (cur > end || cur + expected_remaining_size > end) [[unlikely]]
                     RETURN_ERROR(
                         ErrorCodes::CANNOT_PARSE_DATETIME,
-                        "Unable to parse fragment {} from {} because mysqlMonthOfYearTextLong requires the second parg size >= {}",
+                        "Unable to parse fragment {} from {} because mysqlMonthOfYearTextLong requires the second part size >= {}",
                         fragment,
                         std::string_view(cur, end - cur),
                         expected_remaining_size)
@@ -1412,7 +1412,7 @@ namespace
                 if (cur > end || cur + expected_remaining_size > end) [[unlikely]]
                     RETURN_ERROR(
                         ErrorCodes::CANNOT_PARSE_DATETIME,
-                        "Unable to parse fragment {} from {} because mysqlDayOfWeekTextLong requires the second parg size >= {}",
+                        "Unable to parse fragment {} from {} because mysqlDayOfWeekTextLong requires the second part size >= {}",
                         fragment,
                         std::string_view(cur, end - cur),
                         expected_remaining_size)
