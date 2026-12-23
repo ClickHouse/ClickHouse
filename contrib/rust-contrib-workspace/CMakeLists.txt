@@ -39,11 +39,11 @@ endif()
 # Skip in tidy builds where CMAKE_AR is a dummy script that doesn't extract archives.
 # Skip in sanitizer builds where instrumentation adds special symbols (e.g.,
 # ___asan_globals_registered) that the partial link + strip process breaks.
-# Skip on Darwin where objects are Mach-O, and on Windows where they are COFF (ld.lld -r only handles ELF).
+# Skip on Darwin where objects are Mach-O (ld.lld -r only handles ELF).
 # Skip on ppc64le where ld.lld -r produces broken .eh_frame relocations.
 # Skip with ENABLE_CFI, where the library is LLVM bitcode: the partial link would run LTO and lower the CFI checks of
 # these objects on their own, apart from the rest of the program.
-if (NOT CMAKE_AR MATCHES "dummy_compiler_linker" AND NOT SANITIZE AND NOT ENABLE_CFI AND NOT OS_DARWIN AND NOT OS_WINDOWS
+if (NOT CMAKE_AR MATCHES "dummy_compiler_linker" AND NOT SANITIZE AND NOT ENABLE_CFI AND NOT OS_DARWIN
     AND NOT CMAKE_SYSTEM_PROCESSOR STREQUAL "ppc64le")
     # Use ld.lld for partial linking — it's a cross-linker that handles all ELF architectures,
     # unlike the host ld which may not support the target architecture.

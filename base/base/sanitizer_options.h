@@ -111,6 +111,10 @@ const char * __tsan_default_suppressions()
     /// when a guest faults with `webassembly_udf_signals_based_traps` enabled. The handler gets that far
     /// only for a fault raised by an instruction of the generated guest code, so it never interrupts the
     /// allocator. The entry also hides any other signal-unsafe call made under this handler.
+    ///
+    /// The `tokio` entry: a multi-threaded `tokio` runtime hands a new `ScheduledIo` to the I/O driver
+    /// thread through its epoll token, and ThreadSanitizer reports the `Arc::new` write in `allocate`
+    /// against the driver's reads. It also matches the allocation stack, so it hides every report on a `ScheduledIo`.
     return "race:^NonblockingBoundedQueue<DB::KeeperRequestForSession>::tryPush\n"
            "race:^NonblockingBoundedQueue<DB::KeeperResponseForSession>::tryPush\n"
            "race:^DB::getRequestBytesCost\n"
@@ -123,7 +127,8 @@ const char * __tsan_default_suppressions()
            "race:oneshot::receiver::AsyncReceiver*::poll\n"
            "race:kanal::signal::Signal*::recv\n"
            "race:kanal::signal::Signal*::wake\n"
-           "race:kanal::signal::Signal*::send\n";
+           "race:kanal::signal::Signal*::send\n"
+           "race:tokio::runtime::io::registration_set::RegistrationSet*::allocate\n";
 }
 #endif
 

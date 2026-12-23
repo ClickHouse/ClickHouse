@@ -67,7 +67,7 @@
 #include <Databases/DataLake/Common.h>
 #include <Databases/DataLake/ICatalog.h>
 #include <Interpreters/Context.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <Storages/ObjectStorage/DataLakes/Common/Common.h>
 #include <Storages/ObjectStorage/DataLakes/DataLakeStorageSettings.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergMetadataFilesCache.h>
@@ -1853,7 +1853,7 @@ static std::vector<std::pair<String, String>> parseTransformAndColumnPairs(ASTPt
 }
 
 std::pair<Poco::JSON::Object::Ptr, String> createEmptyMetadataFile(
-    String path_location,
+    const String & path_location,
     const ColumnsDescription & columns,
     ASTPtr partition_by,
     ASTPtr order_by,

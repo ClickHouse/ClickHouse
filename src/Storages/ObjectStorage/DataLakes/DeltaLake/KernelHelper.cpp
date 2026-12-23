@@ -5,6 +5,8 @@
 #include <Storages/ObjectStorage/Local/Configuration.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/Local/LocalObjectStorage.h>
 #include <Storages/ObjectStorage/DataLakes/DeltaLake/KernelHelper.h>
+#include <Storages/ObjectStorage/DataLakes/DeltaLake/KernelObjectStorage.h>
+#include <Storages/ObjectStorage/DataLakes/DataLakeStorageSettings.h>
 #include <Storages/ObjectStorage/DataLakes/DeltaLake/KernelUtils.h>
 #include <Storages/ObjectStorage/DataLakes/Common/Common.h>
 #include <Access/ContextAccess.h>
@@ -23,7 +25,8 @@
 #include <ranges>
 
 #include <boost/algorithm/string/predicate.hpp>
-#include <boost/algorithm/string/replace.hpp>
+
+#include <Poco/URI.h>
 
 #if USE_AZURE_BLOB_STORAGE
 #include <Storages/ObjectStorage/Azure/Configuration.h>
@@ -98,10 +101,25 @@ void setBuilderOption(BuilderGuard & guard, const std::string & name, std::strin
 /// The kernel parses the location as a URL, where `#` would start a fragment.
 std::string escapeForKernelUrl(std::string path)
 {
-    boost::replace_all(path, "#", "%23");
-    return path;
+    /// It also decodes `%XX`, drops tabs and newlines and, in a `file` URL, splits at `\`.
+    std::string escaped;
+    Poco::URI::encode(path, "?#", escaped);
+    return escaped;
 }
 
+}
+
+::ExclusiveEngineBuilder * IKernelHelper::createReadBuilder(ObjectMetadataCachePtr metadata_cache) const
+{
+    auto * builder = createBuilder();
+    if (!read_object_storage)
+        return builder;
+    return builderWithObjectStorage(
+        builder,
+        read_object_storage,
+        getTableLocation(),
+        getTableDirectoryKey(),
+        metadata_cache ? std::move(metadata_cache) : createObjectMetadataCache());
 }
 
 std::string IKernelHelper::resolveDataFilePath(const std::string & path, const DB::ContextPtr &) const
@@ -626,11 +644,17 @@ class LocalKernelHelper final : public IKernelHelper
 public:
     /// `resolved_path` is `path_` resolved the same way the local object storage resolves the keys of data files.
     LocalKernelHelper(const std::string & path_, const std::string & resolved_path)
-        : table_location(getTableLocation(resolved_path)), path(path_), directory(resolved_path)
+        : absolute_path(getAbsolutePath(resolved_path))
+        , table_location("file://" + escapeForKernelUrl(absolute_path) + "/")
+        , path(path_)
+        , directory(resolved_path)
     {
     }
 
     [[nodiscard]] const std::string & getTableLocation() const override { return table_location; }
+
+    /// A catalog reader passes a local path to the engine verbatim (`DatabaseDataLake::getStorageEndpointForTable`).
+    [[nodiscard]] std::string getCatalogLocation() const override { return "file://" + absolute_path + "/"; }
 
     [[nodiscard]] const std::string & getDataPath() const override { return path; }
 
@@ -662,6 +686,11 @@ public:
             "get_engine_builder");
     }
 
+    [[nodiscard]] std::string getTableDirectoryKey() const override
+    {
+        return std::filesystem::absolute(directory).lexically_normal().string();
+    }
+
     /// The kernel's local `object_store` backend requires the table directory to exist before `get_engine_builder`; create it here.
     void prepareForTableCreation() const override
     {
@@ -669,18 +698,19 @@ public:
     }
 
 private:
+    const std::string absolute_path;
     const std::string table_location;
     const std::string path;
     const std::string directory;
 
     /// The kernel accepts only an absolute `file://` URL. A relative path stays relative to the directory
     /// the local object storage reads from (the current directory in `clickhouse-local`).
-    static std::string getTableLocation(const std::string & resolved_path)
+    static std::string getAbsolutePath(const std::string & resolved_path)
     {
-        std::string absolute_path = std::filesystem::absolute(resolved_path).lexically_normal().string();
-        while (absolute_path.size() > 1 && absolute_path.ends_with('/'))
-            absolute_path.pop_back();
-        return "file://" + escapeForKernelUrl(absolute_path) + "/";
+        std::string normalized = std::filesystem::absolute(resolved_path).lexically_normal().string();
+        while (normalized.size() > 1 && normalized.ends_with('/'))
+            normalized.pop_back();
+        return normalized;
     }
 };
 }
@@ -695,7 +725,15 @@ namespace S3AuthSetting
     extern const S3AuthSettingsString region;
 }
 
-DeltaLake::KernelHelperPtr getKernelHelper(
+namespace DataLakeStorageSetting
+{
+    extern const DataLakeStorageSettingsBool delta_lake_read_through_object_storage;
+}
+
+namespace
+{
+
+DeltaLake::KernelHelperPtr createKernelHelper(
     const StorageObjectStorageConfigurationPtr & configuration,
     const ObjectStoragePtr & object_storage)
 {
@@ -730,6 +768,18 @@ DeltaLake::KernelHelperPtr getKernelHelper(
                                 "Unsupported storage type: {}", configuration->getType());
         }
     }
+}
+
+}
+
+DeltaLake::KernelHelperPtr getKernelHelper(
+    const StorageObjectStorageConfigurationPtr & configuration,
+    const ObjectStoragePtr & object_storage)
+{
+    auto helper = createKernelHelper(configuration, object_storage);
+    if ((*configuration->getDataLakeSettings())[DataLakeStorageSetting::delta_lake_read_through_object_storage])
+        helper->readThroughObjectStorage(object_storage);
+    return helper;
 }
 
 }
