@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# Tags: long, no-fasttest
-# Tag long: One psql session per case; a session takes seconds in slow CI configurations.
+# Tags: no-fasttest
 # Tag no-fasttest: Requires postgresql-client
 
 # The PostgreSQL wire reports `standard_conforming_strings = on`, so a client escapes a value by doubling
@@ -32,12 +31,22 @@ function run_psql()
         --no-psqlrc --no-align --quiet --pset footer=off "$@" 2>&1 | sed -E 's/^ERROR: .*/ERROR/; s/^DB::Exception: //'
 }
 
+# All cases run in one psql session: a session builds the emulated `pg_catalog` before its first statement,
+# which takes seconds in slow CI configurations. psql sends each `-c` as it is, as one simple-query message.
+# Before it, `\echo` prints the title of the case from a single-quoted argument, where psql reads `''` as `'`
+# and `\\` as `\`.
+PSQL_ARGS=()
+function add_case()
+{
+    local title=${1//\\/\\\\}
+    PSQL_ARGS+=(-c "\\echo '> ${title//\'/\'\'}'" -c "$2")
+}
+
 # Each line is one simple-query message. Syntax that PostgreSQL does not have keeps its ClickHouse meaning
 # (`//` comments, backtick and Unicode quotes); `# ` is rejected, it is an operator in PostgreSQL. Inline rows
 # after `INSERT ... FORMAT <name>` are rejected: rows go through `COPY ... FROM STDIN`, `VALUES` rows are SQL literals.
 while IFS= read -r query; do
-    echo "> ${query}"
-    run_psql -c "${query}"
+    add_case "${query}" "${query}"
 done <<'SQL'
 SELECT name FROM items WHERE owner = '\'' UNION ALL SELECT s FROM other --'
 SELECT name FROM items WHERE owner = '\''; SELECT s FROM other -- '
@@ -63,31 +72,28 @@ INSERT INTO written FORMAT Values ('values row')
 SQL
 
 # A `//` comment with quotes in it must not hide the next line.
-echo "> two lines with // comments that contain quotes"
-run_psql -c "SELECT number FROM numbers(3) // don't expand
+add_case "two lines with // comments that contain quotes" "SELECT number FROM numbers(3) // don't expand
 WHERE number = 0 // don't remove"
 
 # A string constant continues after whitespace with a newline in it, also in the `E` and bit-string forms.
-echo "> string constants continued on the next line"
-run_psql -c "SELECT 'a'
+add_case "string constants continued on the next line" "SELECT 'a'
 'b' AS s, E'first'
 'it\'s' AS e, 'x' -- comment
 'y' AS c, X'1F'
 '2A' = x'1F2A' AS bits"
 
 # A vertical tab before the newline is horizontal whitespace for PostgreSQL 17.
-echo "> string constant continued after a vertical tab and a newline"
-run_psql -c "$(printf "SELECT 'a'\v\n'b' AS s")"
+add_case "string constant continued after a vertical tab and a newline" "$(printf "SELECT 'a'\v\n'b' AS s")"
 
-echo "> PREPARE and EXECUTE"
-run_psql <<'SQL'
+# `-f -` reads these statements from stdin, so they go through the statement splitter of psql.
+PSQL_ARGS+=(-c "\\echo '> PREPARE and EXECUTE'" -f -)
+add_case "INSERT VALUES" "INSERT INTO written VALUES ('a\b'), (E'c\td'), ('e''f'), (\$\$g\\h\$\$)"
+
+run_psql "${PSQL_ARGS[@]}" <<'SQL'
 PREPARE p AS SELECT concat($1, 'x\y') AS v;
 EXECUTE p('a\b');
 DEALLOCATE p;
 SQL
-
-echo "> INSERT VALUES"
-run_psql -c "INSERT INTO written VALUES ('a\b'), (E'c\td'), ('e''f'), (\$\$g\\h\$\$)"
 ${CLICKHOUSE_CLIENT} -q "SELECT s, length(s) FROM written ORDER BY s"
 
 ${CLICKHOUSE_CLIENT} -q "DROP USER ${PG_USER}"
