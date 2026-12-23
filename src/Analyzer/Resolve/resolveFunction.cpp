@@ -110,7 +110,6 @@ namespace Setting
     extern const SettingsUInt64 max_bytes_in_set;
     extern const SettingsOverflowMode set_overflow_mode;
     extern const SettingsMap additional_table_filters;
-    extern const SettingsUInt64 max_expanded_ast_elements;
 }
 
 namespace
@@ -2416,11 +2415,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
             return resolver && resolver->isHigherOrderFunction();
         };
 
-        /// The work of the rewrite is counted for the whole query, like the copies of lambdas in `resolveLambda`.
-        const auto * root_scope = &scope;
-        while (root_scope->parent_scope)
-            root_scope = root_scope->parent_scope;
-        size_t max_composition_tree_size = root_scope->context->getSettingsRef()[Setting::max_expanded_ast_elements];
+        CountLambdaCopy count_lambda_copy = [&](const QueryTreeNodePtr & tree) { countLambdaCopy(tree, scope); };
 
         /// Resolves an identifier operand of a composition: a lambda bound to the name in an
         /// enclosing scope (WITH (x -> x + 1) AS f SELECT arrayMap(f | f, ...)) or the name of
@@ -2434,7 +2429,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
             auto function_lookup = tryResolveIdentifier({operand_identifier, IdentifierLookupContext::FUNCTION}, scope, {});
             if (function_lookup.resolved_identifier && function_lookup.resolved_identifier->getNodeType() == QueryTreeNodeType::LAMBDA)
             {
-                chargeCompositionWork(function_lookup.resolved_identifier, 1, max_composition_tree_size, composition_work_tree_size);
+                countLambdaCopy(function_lookup.resolved_identifier, scope);
                 return function_lookup.resolved_identifier->clone();
             }
 
@@ -2496,11 +2491,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
         {
             if (isFunctionComposition(*argument_node))
                 argument_node = fuseCompositionToLambda(
-                    argument_node->as<FunctionNode &>(),
-                    resolve_identifier_operand,
-                    is_higher_order_function,
-                    max_composition_tree_size,
-                    composition_work_tree_size);
+                    argument_node->as<FunctionNode &>(), resolve_identifier_operand, is_higher_order_function, count_lambda_copy);
         }
 
         /// Free placeholders in the lambda position of a higher-order function lift the

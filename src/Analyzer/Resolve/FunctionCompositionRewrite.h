@@ -93,8 +93,8 @@ QueryTreeNodePtr liftPlaceholdersToLambda(const QueryTreeNodePtr & node, const I
   */
 using ResolveIdentifierOperand = std::function<QueryTreeNodePtr(const IdentifierNode &, std::optional<size_t> required_arity)>;
 
-/// Add `times` the number of nodes of the tree to `charged_nodes`, and throw `BAD_ARGUMENTS` if it exceeds `max_tree_size`.
-void chargeCompositionWork(const QueryTreeNodePtr & node, size_t times, size_t max_tree_size, size_t & charged_nodes);
+/// Counts the nodes of a tree that the rewrite is about to walk or copy against the limit of the query; throws if it is exceeded.
+using CountLambdaCopy = std::function<void(const QueryTreeNodePtr &)>;
 
 /** Fuse a `__compose(f, g)` node (produced by the `f | g` operator) into a single unresolved
   * lambda `(args...) -> g(f(args...))` by substituting the body of `f` for the argument of `g`.
@@ -107,13 +107,12 @@ void chargeCompositionWork(const QueryTreeNodePtr & node, size_t times, size_t m
   * The lambda arguments of `f` are renamed to names that occur in neither operand, so a column
   * referenced from the body of `g` can never be captured by an argument of `f` accidentally.
   *
-  * Every walk and copy of a tree that the rewrite makes is charged to `charged_nodes` first; more than `max_tree_size` throws `BAD_ARGUMENTS`.
+  * `count_lambda_copy` is called before every copy of a body, before each renaming walk and before the walk of the body of `g`.
   */
 QueryTreeNodePtr fuseCompositionToLambda(
     const FunctionNode & compose_node,
     const ResolveIdentifierOperand & resolve_identifier_operand,
     const IsHigherOrderFunction & is_higher_order_function,
-    size_t max_tree_size,
-    size_t & charged_nodes);
+    const CountLambdaCopy & count_lambda_copy);
 
 }

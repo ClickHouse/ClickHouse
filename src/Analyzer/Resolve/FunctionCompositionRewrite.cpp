@@ -1,25 +1,17 @@
 #include <Analyzer/Resolve/FunctionCompositionRewrite.h>
 
 #include <Analyzer/ArrayJoinNode.h>
-#include <Analyzer/ColumnTransformers.h>
 #include <Analyzer/ConstantNode.h>
 #include <Analyzer/FunctionNode.h>
 #include <Analyzer/IdentifierNode.h>
 #include <Analyzer/JoinNode.h>
 #include <Analyzer/LambdaNode.h>
-#include <Analyzer/MatcherNode.h>
 #include <Analyzer/QueryNode.h>
-#include <Analyzer/TableFunctionNode.h>
 #include <Analyzer/UnionNode.h>
-
-#include <Core/Field.h>
 
 #include <Parsers/ASTFunction.h>
 
-#include <Common/CurrentMemoryTracker.h>
 #include <Common/Exception.h>
-#include <Common/SettingsChanges.h>
-#include <Common/VectorWithMemoryTracking.h>
 #include <Common/checkStackSize.h>
 #include <Common/quoteString.h>
 
@@ -57,139 +49,6 @@ String placeholderName(size_t placeholder_number)
 {
     return "_" + std::to_string(placeholder_number);
 }
-
-/// One, and also each element of an array, a tuple, a map or an object.
-size_t countFieldValues(const Field & field)
-{
-    size_t values = 0;
-    VectorWithMemoryTracking<const Field *> fields_to_count{&field};
-    while (!fields_to_count.empty())
-    {
-        const Field * field_to_count = fields_to_count.back();
-        fields_to_count.pop_back();
-        ++values;
-
-        switch (field_to_count->getType())
-        {
-            case Field::Types::Array:
-                for (const auto & element : field_to_count->safeGet<Array>())
-                    fields_to_count.push_back(&element);
-                break;
-            case Field::Types::Tuple:
-                for (const auto & element : field_to_count->safeGet<Tuple>())
-                    fields_to_count.push_back(&element);
-                break;
-            case Field::Types::Map:
-                for (const auto & element : field_to_count->safeGet<Map>())
-                    fields_to_count.push_back(&element);
-                break;
-            case Field::Types::Object:
-                for (const auto & [_, element] : field_to_count->safeGet<Object>())
-                    fields_to_count.push_back(&element);
-                break;
-            default:
-                break;
-        }
-    }
-    return values;
-}
-
-size_t countSettingsChanges(const SettingsChanges & settings_changes)
-{
-    size_t values = 0;
-    for (const auto & change : settings_changes)
-        values += countFieldValues(change.value);
-    return values;
-}
-
-/// A copy of a node also copies the names and settings that it holds besides its children, so each of them,
-/// and each element of a setting value, counts as a node.
-size_t countNodeWithNames(const IQueryTreeNode & node)
-{
-    size_t names = 0;
-    switch (node.getNodeType())
-    {
-        case QueryTreeNodeType::IDENTIFIER:
-            names = node.as<IdentifierNode &>().getIdentifier().getPartsSize();
-            break;
-        case QueryTreeNodeType::LAMBDA_ARGS:
-            names = node.as<LambdaArgumentsNode &>().getNames().size();
-            break;
-        case QueryTreeNodeType::MATCHER:
-        {
-            const auto & matcher_node = node.as<MatcherNode &>();
-            names = matcher_node.getQualifiedIdentifier().getPartsSize();
-            /// The matcher also keeps the full name of each of its column identifiers in a set.
-            for (const auto & identifier : matcher_node.getColumnsIdentifiers())
-                names += identifier.getPartsSize() + 1;
-            break;
-        }
-        case QueryTreeNodeType::TRANSFORMER:
-            if (const auto * except_node = node.as<ExceptColumnTransformerNode>())
-                names = except_node->getExceptColumnNames().size();
-            else if (const auto * replace_node = node.as<ReplaceColumnTransformerNode>())
-                names = replace_node->getReplacementsNames().size();
-            break;
-        case QueryTreeNodeType::QUERY:
-        {
-            const auto & query_node = node.as<QueryNode &>();
-            names = countSettingsChanges(query_node.getSettingsChanges()) + query_node.getDefaultSettings().size()
-                + query_node.getQueryParameters().size() + query_node.getProjectionColumns().size()
-                + query_node.getProjectionAliasesToOverride().size();
-            break;
-        }
-        case QueryTreeNodeType::UNION:
-        {
-            const auto & union_node = node.as<UnionNode &>();
-            names = countSettingsChanges(union_node.getSettingsChanges()) + union_node.getDefaultSettings().size()
-                + union_node.getQueryParameters().size() + union_node.getRecursiveCTEKeyColumns().size();
-            break;
-        }
-        case QueryTreeNodeType::TABLE_FUNCTION:
-            names = countSettingsChanges(node.as<TableFunctionNode &>().getSettingsChanges());
-            break;
-        default:
-            break;
-    }
-    return std::max<size_t>(1, names);
-}
-
-/// The number of nodes reachable through `getChildren`, counted up to `max_tree_size + 1`.
-size_t countTreeNodes(const QueryTreeNodePtr & node, size_t max_tree_size)
-{
-    size_t tree_size = 0;
-    VectorWithMemoryTracking<const IQueryTreeNode *> nodes_to_count{node.get()};
-    while (!nodes_to_count.empty() && tree_size <= max_tree_size)
-    {
-        const auto * node_to_count = nodes_to_count.back();
-        nodes_to_count.pop_back();
-        tree_size += countNodeWithNames(*node_to_count);
-
-        for (const auto & child : node_to_count->getChildren())
-            if (child)
-                nodes_to_count.push_back(child.get());
-    }
-    return tree_size;
-}
-
-void chargeTreeNodes(size_t tree_size, size_t times, size_t max_tree_size, size_t & charged_nodes)
-{
-    if (times == 0)
-        return;
-
-    if (charged_nodes > max_tree_size || tree_size > (max_tree_size - charged_nodes) / times)
-        throw Exception(ErrorCodes::BAD_ARGUMENTS,
-            "Query tree is too big. Maximum: {}",
-            max_tree_size);
-
-    charged_nodes += tree_size * times;
-
-    /// The copies are small allocations, which the memory tracker counts but does not refuse.
-    CurrentMemoryTracker::check();
-}
-
-/// The nodes of one level of a tupleElement chain: the function, its two argument lists and the constant.
-constexpr size_t tuple_element_tree_size = 4;
 
 /// Returns 0 for the anonymous placeholder `_`, N for a numbered placeholder `_N`
 /// (a positive integer without leading zeros), and nothing for any other name.
@@ -575,17 +434,11 @@ void collectUsedNames(const QueryTreeNodePtr & node, NameSet & used_names)
         collectUsedNames(child, used_names);
 }
 
-struct ReplacementCharge
-{
-    size_t replacement_size;
-    size_t max_tree_size;
-    size_t & charged_nodes;
-};
-
 /// Replace free occurrences of the identifier `name` in the expression with (a clone of) the
 /// `replacement` node. A member access on the identifier, e.g. `t.a.b` for `name` = `t`,
 /// becomes the corresponding `tupleElement` chain over the replacement.
-void substituteIdentifier(QueryTreeNodePtr & node, const String & name, const QueryTreeNodePtr & replacement, ReplacementCharge & charge)
+void substituteIdentifier(
+    QueryTreeNodePtr & node, const String & name, const QueryTreeNodePtr & replacement, const CountLambdaCopy & count_lambda_copy)
 {
     checkStackSize();
 
@@ -600,9 +453,7 @@ void substituteIdentifier(QueryTreeNodePtr & node, const String & name, const Qu
             if (parts.at(0) != name)
                 return;
 
-            chargeTreeNodes(charge.replacement_size, 1, charge.max_tree_size, charge.charged_nodes);
-            chargeTreeNodes(tuple_element_tree_size, parts.size() - 1, charge.max_tree_size, charge.charged_nodes);
-
+            count_lambda_copy(replacement);
             auto result = replacement->clone();
             for (size_t i = 1; i < parts.size(); ++i)
             {
@@ -623,7 +474,7 @@ void substituteIdentifier(QueryTreeNodePtr & node, const String & name, const Qu
             if (std::find(argument_names.begin(), argument_names.end(), name) != argument_names.end())
                 return;
 
-            substituteIdentifier(lambda_node.getExpression(), name, replacement, charge);
+            substituteIdentifier(lambda_node.getExpression(), name, replacement, count_lambda_copy);
             return;
         }
         case QueryTreeNodeType::FUNCTION:
@@ -650,7 +501,7 @@ void substituteIdentifier(QueryTreeNodePtr & node, const String & name, const Qu
     }
 
     for (auto & child : node->getChildren())
-        substituteIdentifier(child, name, replacement, charge);
+        substituteIdentifier(child, name, replacement, count_lambda_copy);
 }
 
 [[noreturn]] void throwInvalidOperand(const QueryTreeNodePtr & operand)
@@ -667,23 +518,18 @@ QueryTreeNodePtr normalizeOperandToLambda(
     bool is_left_operand,
     const ResolveIdentifierOperand & resolve_identifier_operand,
     const IsHigherOrderFunction & is_higher_order_function,
-    size_t max_tree_size,
-    size_t & charged_nodes)
+    const CountLambdaCopy & count_lambda_copy)
 {
     switch (operand->getNodeType())
     {
         case QueryTreeNodeType::LAMBDA:
-            chargeCompositionWork(operand, 1, max_tree_size, charged_nodes);
             return operand->clone();
         case QueryTreeNodeType::FUNCTION:
         {
             const auto & function_operand = operand->as<FunctionNode &>();
             if (isFunctionComposition(*operand))
-                return fuseCompositionToLambda(
-                    function_operand, resolve_identifier_operand, is_higher_order_function, max_tree_size, charged_nodes);
+                return fuseCompositionToLambda(function_operand, resolve_identifier_operand, is_higher_order_function, count_lambda_copy);
 
-            /// One walk here, and a walk and a copy in `liftPlaceholdersToLambda`.
-            chargeCompositionWork(operand, 3, max_tree_size, charged_nodes);
             if (collectFreePlaceholderNames(operand, is_higher_order_function).empty())
                 throwInvalidOperand(operand);
 
@@ -728,14 +574,6 @@ bool isFunctionComposition(const IQueryTreeNode & node)
 bool isFunctionComposition(const ASTFunction & function)
 {
     return function.isOperator() && function.name == function_composition_name;
-}
-
-void chargeCompositionWork(const QueryTreeNodePtr & node, size_t times, size_t max_tree_size, size_t & charged_nodes)
-{
-    if (!node || times == 0)
-        return;
-
-    chargeTreeNodes(countTreeNodes(node, max_tree_size), times, max_tree_size, charged_nodes);
 }
 
 NameSet collectFreePlaceholderNames(const QueryTreeNodePtr & node, const IsHigherOrderFunction & is_higher_order_function)
@@ -833,8 +671,7 @@ QueryTreeNodePtr fuseCompositionToLambda(
     const FunctionNode & compose_node,
     const ResolveIdentifierOperand & resolve_identifier_operand,
     const IsHigherOrderFunction & is_higher_order_function,
-    size_t max_tree_size,
-    size_t & charged_nodes)
+    const CountLambdaCopy & count_lambda_copy)
 {
     if (!compose_node.getParameters().getNodes().empty() || compose_node.hasWindow()
         || compose_node.getNullsAction() != NullsAction::EMPTY)
@@ -849,9 +686,9 @@ QueryTreeNodePtr fuseCompositionToLambda(
             operands.size(), compose_node.formatASTForErrorMessage());
 
     auto left = normalizeOperandToLambda(
-        operands[0], true /*is_left_operand*/, resolve_identifier_operand, is_higher_order_function, max_tree_size, charged_nodes);
+        operands[0], true /*is_left_operand*/, resolve_identifier_operand, is_higher_order_function, count_lambda_copy);
     auto right = normalizeOperandToLambda(
-        operands[1], false /*is_left_operand*/, resolve_identifier_operand, is_higher_order_function, max_tree_size, charged_nodes);
+        operands[1], false /*is_left_operand*/, resolve_identifier_operand, is_higher_order_function, count_lambda_copy);
 
     auto & left_lambda = left->as<LambdaNode &>();
     auto & right_lambda = right->as<LambdaNode &>();
@@ -873,9 +710,7 @@ QueryTreeNodePtr fuseCompositionToLambda(
     /// the fused lambda instead. So the preferred name is disambiguated with a counter until it
     /// occurs in neither operand.
     NameSet used_names;
-    chargeCompositionWork(left, 1, max_tree_size, charged_nodes);
     collectUsedNames(left, used_names);
-    chargeCompositionWork(right, 1, max_tree_size, charged_nodes);
     collectUsedNames(right, used_names);
 
     const auto left_argument_names = left_lambda.getArguments().getNames();
@@ -892,16 +727,14 @@ QueryTreeNodePtr fuseCompositionToLambda(
 
         fused_argument_names.push_back(fresh_name);
         auto fresh_argument = std::make_shared<IdentifierNode>(Identifier(std::move(fresh_name)));
-        ReplacementCharge rename_charge{countTreeNodes(fresh_argument, max_tree_size), max_tree_size, charged_nodes};
-        chargeCompositionWork(left_body, 1, max_tree_size, charged_nodes);
-        substituteIdentifier(left_body, left_argument_names[i], fresh_argument, rename_charge);
+        count_lambda_copy(left_body);
+        substituteIdentifier(left_body, left_argument_names[i], fresh_argument, count_lambda_copy);
     }
 
     /// The composition itself: the body of the left lambda becomes the argument of the right one.
     auto fused_body = right_lambda.getExpression();
-    chargeCompositionWork(fused_body, 1, max_tree_size, charged_nodes);
-    ReplacementCharge left_body_charge{countTreeNodes(left_body, max_tree_size), max_tree_size, charged_nodes};
-    substituteIdentifier(fused_body, right_argument_names[0], left_body, left_body_charge);
+    count_lambda_copy(fused_body);
+    substituteIdentifier(fused_body, right_argument_names[0], left_body, count_lambda_copy);
 
     auto fused_arguments = std::make_shared<LambdaArgumentsNode>(std::move(fused_argument_names));
     auto fused = std::make_shared<LambdaNode>(std::move(fused_arguments), std::move(fused_body), false /*is_operator*/);

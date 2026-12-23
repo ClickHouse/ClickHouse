@@ -40,6 +40,7 @@
 #include <Analyzer/Resolve/TableFunctionsWithClusterAlternativesVisitor.h>
 #include <Analyzer/Resolve/TypoCorrection.h>
 
+#include <Common/CurrentMemoryTracker.h>
 #include <Common/FieldVisitorToString.h>
 #include <Common/logger_useful.h>
 #include <Common/NamePrompter.h>
@@ -4248,6 +4249,34 @@ ProjectionName QueryAnalyzer::resolveWindow(QueryTreeNodePtr & node, IdentifierR
     return result_projection_name;
 }
 
+void QueryAnalyzer::countLambdaCopy(const QueryTreeNodePtr & node, IdentifierResolveScope & scope)
+{
+    VectorWithMemoryTracking<const IQueryTreeNode *> nodes_to_count{node.get()};
+    while (!nodes_to_count.empty())
+    {
+        const auto * node_to_count = nodes_to_count.back();
+        nodes_to_count.pop_back();
+        ++lambda_copies_tree_size;
+
+        for (const auto & child : node_to_count->getChildren())
+            if (child)
+                nodes_to_count.push_back(child.get());
+    }
+
+    const auto * root_scope = &scope;
+    while (root_scope->parent_scope)
+        root_scope = root_scope->parent_scope;
+
+    size_t max_size = root_scope->context->getSettingsRef()[Setting::max_expanded_ast_elements];
+    if (lambda_copies_tree_size > max_size)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "Query tree is too big. Maximum: {}",
+            max_size);
+
+    /// The copies are small allocations, which the memory tracker counts but does not refuse.
+    CurrentMemoryTracker::check();
+}
+
 /** Resolve lambda function.
   * This function modified lambda_node during resolve. It is caller responsibility to clone lambda before resolve
   * if it is needed for later use.
@@ -4306,27 +4335,7 @@ ProjectionNames QueryAnalyzer::resolveLambda(const QueryTreeNodePtr & lambda_nod
 
     /// A lambda can ignore its arguments or return one of them, so the result does not show how big the expansion is.
     /// Count the nodes of every copy of a lambda against the limit of the whole query.
-    VectorWithMemoryTracking<const IQueryTreeNode *> nodes_to_count{lambda_node_to_resolve.get()};
-    while (!nodes_to_count.empty())
-    {
-        const auto * node_to_count = nodes_to_count.back();
-        nodes_to_count.pop_back();
-        ++lambda_copies_tree_size;
-
-        for (const auto & child : node_to_count->getChildren())
-            if (child)
-                nodes_to_count.push_back(child.get());
-    }
-
-    const auto * root_scope = &scope;
-    while (root_scope->parent_scope)
-        root_scope = root_scope->parent_scope;
-
-    size_t max_size = root_scope->context->getSettingsRef()[Setting::max_expanded_ast_elements];
-    if (lambda_copies_tree_size > max_size)
-        throw Exception(ErrorCodes::BAD_ARGUMENTS,
-            "Query tree is too big. Maximum: {}",
-            max_size);
+    countLambdaCopy(lambda_node_to_resolve, scope);
 
     /// Initialize aliases in lambda scope
     QueryExpressionsAliasVisitor visitor(scope.aliases, scope.context);

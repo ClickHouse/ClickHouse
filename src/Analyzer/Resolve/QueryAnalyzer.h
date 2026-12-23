@@ -307,6 +307,9 @@ private:
         const QueryTreeNodes & lambda_arguments,
         IdentifierResolveScope & scope);
 
+    /// Count the nodes of a copy of a lambda against `max_expanded_ast_elements` of the whole query, and check the memory limit
+    void countLambdaCopy(const QueryTreeNodePtr & node, IdentifierResolveScope & scope);
+
     ProjectionNames resolveFunction(QueryTreeNodePtr & function_node, IdentifierResolveScope & scope, bool allow_niladic_functions = true);
 
     ProjectionNames resolveExpressionNode(
@@ -430,9 +433,6 @@ private:
 
     /// The number of nodes in all the copies of lambdas made by the analysis, including the copies that were dropped
     size_t lambda_copies_tree_size = 0;
-
-    /// The number of nodes that the function composition operator walked and copied, including the copies that were dropped
-    size_t composition_work_tree_size = 0;
 
     /// Global scalar subquery to scalar value map
     std::unordered_map<QueryTreeNodePtrWithHash, Block> scalar_subquery_to_scalar_value_local;
