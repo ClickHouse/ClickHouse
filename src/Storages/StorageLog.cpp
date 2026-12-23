@@ -33,7 +33,6 @@
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/NestedUtils.h>
-#include <DataTypes/Serializations/SerializationArray.h>
 #include <DataTypes/TypeTree.h>
 
 #include <Interpreters/Context.h>
@@ -137,8 +136,6 @@ private:
     /// so that shared substreams (like Nested array offsets) are read only once
     /// from the underlying file stream.
     String getCacheKey(const NameAndTypePair & name_and_type_on_disk) const;
-    /// The name in storage the keys of the substreams of the column are built from.
-    String getNameInStorageForSubstreamsCache(const NameAndTypePair & name_and_type) const;
     void fillPhysicalColumns(Columns & result_columns, size_t max_rows_to_read);
     void fillVirtualColumns(Columns & result_columns, UInt64 num_rows) const;
 
@@ -208,19 +205,6 @@ String LogSource::getCacheKey(const NameAndTypePair & name_and_type_on_disk) con
     /// share the same SubstreamsCache, so that shared substreams like Nested array offsets
     /// are read only once from the underlying file stream.
     if (Nested::isSubcolumnOfNested(name_in_storage, storage->columns_with_collected_nested))
-        return Nested::splitName(name_in_storage).first;
-
-    return name_in_storage;
-}
-
-String LogSource::getNameInStorageForSubstreamsCache(const NameAndTypePair & name_and_type) const
-{
-    auto name_in_storage = name_and_type.getNameInStorage();
-
-    /// The sizes `n.a.size0` of a member are the sizes of the collected `n`, from which `Nested::convertToSubcolumns` reads
-    /// the other members, so they take the cache key of the sizes of `n`.
-    if (SerializationArray::isTopLevelArraySizesSubcolumn(name_and_type)
-        && Nested::isSubcolumnOfNested(name_in_storage, storage->columns_with_collected_nested))
         return Nested::splitName(name_in_storage).first;
 
     return name_in_storage;
@@ -312,11 +296,11 @@ void LogSource::readPrefix(const NameAndTypePair & name_and_type, ISerialization
     auto serialization = IDataType::getSerialization(name_and_type);
 
     ISerialization::DeserializeBinaryBulkSettings settings;
-    settings.name_in_storage = getNameInStorageForSubstreamsCache(name_and_type);
+    settings.name_in_storage = name_and_type.getNameInStorage();
     settings.getter = [&](const ISerialization::SubstreamPath & path) -> ReadBuffer *
     {
         if (cache.contains(ISerialization::getSubstreamsCacheKeyForStream(
-                settings.name_in_storage, path, /*share_nested_offsets=*/ true)))
+                name_and_type.getNameInStorage(), path, /*share_nested_offsets=*/ true)))
             return nullptr;
 
         String data_file_name = ISerialization::getFileNameForStream(name_and_type, path, {});
@@ -340,14 +324,14 @@ void LogSource::readData(const NameAndTypePair & name_and_type, MutableColumnPtr
     size_t max_rows_to_read, ISerialization::SubstreamsCache & cache)
 {
     ISerialization::DeserializeBinaryBulkSettings settings; /// TODO Use avg_value_size_hint.
-    settings.name_in_storage = getNameInStorageForSubstreamsCache(name_and_type);
+    settings.name_in_storage = name_and_type.getNameInStorage();
     const auto & [name, type] = name_and_type;
     auto serialization = IDataType::getSerialization(name_and_type);
 
     settings.getter = [&] (const ISerialization::SubstreamPath & path) -> ReadBuffer *
     {
         if (cache.contains(ISerialization::getSubstreamsCacheKeyForStream(
-                settings.name_in_storage, path, /*share_nested_offsets=*/ true)))
+                name_and_type.getNameInStorage(), path, /*share_nested_offsets=*/ true)))
             return nullptr;
 
         String data_file_name = ISerialization::getFileNameForStream(name_and_type, path, {});
@@ -1123,7 +1107,9 @@ Pipe StorageLog::createReadingPipe(
     Pipes pipes;
 
     auto [physical_column_names, virtual_column_names] = VirtualColumnUtils::splitPhysicalAndVirtualColumnNames(column_names, storage_snapshot);
-    auto physical_columns = Nested::convertToSubcolumns(storage_snapshot->getColumnsByNames(GetColumnsOptions(GetColumnsOptions::All).withSubcolumns(), physical_column_names));
+    /// The members of a flattened `Nested` group are read under their own names: all of them read the shared sizes of
+    /// the group under one substreams cache key, see `getCacheKey`.
+    auto physical_columns = storage_snapshot->getColumnsByNames(GetColumnsOptions(GetColumnsOptions::All).withSubcolumns(), physical_column_names);
     auto virtual_columns = storage_snapshot->getColumnsByNames(GetColumnsOptions(GetColumnsOptions::All).withVirtuals(VirtualsKind::All, VirtualsMaterializationPlace::Reader), virtual_column_names);
 
     for (size_t stream = 0; stream < num_streams; ++stream)
