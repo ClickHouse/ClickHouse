@@ -14,6 +14,9 @@ S=$CLICKHOUSE_SCHEMA_FILES
 UA=${CLICKHOUSE_DATABASE}_ua
 UB=${CLICKHOUSE_DATABASE}_ub
 DB=$CLICKHOUSE_DATABASE
+# The exports whose temporary files are counted write to their own directory: other `.tmp` files in
+# `format_schema_path` belong to queries running in parallel.
+D=${N}_dir
 
 function query()
 {
@@ -28,6 +31,7 @@ function error() { grep -oE 'ACCESS_DENIED|FILE_ALREADY_EXISTS|BAD_ARGUMENTS' ||
 function cleanup()
 {
     rm -f "$S/$N".* "$S/${N}"_*.* "$S/__cache__/$N".* "$S/__CACHE__/$N".* "$CLICKHOUSE_USER_FILES/${N}"_*.pb "$CLICKHOUSE_TMP/${N}"_local.proto
+    rm -rf "${S:?}/$D"
     $CLICKHOUSE_CLIENT -q "DROP TABLE IF EXISTS a_data"
     $CLICKHOUSE_CLIENT -q "DROP TABLE IF EXISTS b_data"
     $CLICKHOUSE_CLIENT -q "DROP USER IF EXISTS $UA, $UB"
@@ -105,15 +109,16 @@ query "$UB" "$B_CAPNP SETTINGS output_format_schema = '$N.capnp'" | error
 cmp -s "$S/$N.capnp" "$S/${N}_orig.capnp" && echo 'unchanged'
 
 echo "-- a schema that does not compile is not published, the name stays free"
-query default "SELECT count() FROM numbers(1) FORMAT Protobuf SETTINGS output_format_schema = '${N}_bad.proto'" | grep -q 'Exception' && echo 'error'
-test -e "$S/${N}_bad.proto" && echo 'created' || echo 'not created'
-query default "SELECT count() AS cnt FROM numbers(1) FORMAT Protobuf SETTINGS output_format_schema = '${N}_bad.proto'" | hex
-query default "SELECT count() FROM numbers(1) FORMAT CapnProto SETTINGS output_format_schema = '${N}_bad.capnp'" | grep -q 'Exception' && echo 'error'
-test -e "$S/${N}_bad.capnp" && echo 'created' || echo 'not created'
+mkdir -p "$S/$D"
+query default "SELECT count() FROM numbers(1) FORMAT Protobuf SETTINGS output_format_schema = '$D/bad.proto'" | grep -q 'Exception' && echo 'error'
+test -e "$S/$D/bad.proto" && echo 'created' || echo 'not created'
+query default "SELECT count() AS cnt FROM numbers(1) FORMAT Protobuf SETTINGS output_format_schema = '$D/bad.proto'" | hex
+query default "SELECT count() FROM numbers(1) FORMAT CapnProto SETTINGS output_format_schema = '$D/bad.capnp'" | grep -q 'Exception' && echo 'error'
+test -e "$S/$D/bad.capnp" && echo 'created' || echo 'not created'
 echo "-- a query that fails before it runs does not take the name"
-query "$UB" "$A_EXPORT SETTINGS output_format_schema = '${N}_denied.proto'" | error
-test -e "$S/${N}_denied.proto" && echo 'created' || echo 'not created'
-ls "$S" | grep -c '\.tmp$'
+query "$UB" "$A_EXPORT SETTINGS output_format_schema = '$D/denied.proto'" | error
+test -e "$S/$D/denied.proto" && echo 'created' || echo 'not created'
+ls "$S/$D" | grep -c '\.tmp$'
 
 echo "-- clickhouse-local writes its own file and replaces it"
 $CLICKHOUSE_LOCAL -q "SELECT toUInt64(1) AS a FORMAT Protobuf SETTINGS output_format_schema = '$CLICKHOUSE_TMP/${N}_local.proto'" > /dev/null
