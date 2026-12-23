@@ -175,3 +175,35 @@ SELECT k, n.a, n.b FROM t_nested_default;
 
 DROP TABLE t_nested_default;
 DROP TABLE t_nested_default_dst;
+
+-- A source that reads a column given with a NULL whose default reads an omitted member does not give the sizes.
+CREATE TABLE t_nested_default
+(
+    k UInt8,
+    `n.a` Array(UInt8) DEFAULT range(x),
+    `n.b` Array(UInt8),
+    x UInt8 DEFAULT length(`n.b`)
+)
+ENGINE = Memory;
+
+INSERT INTO t_nested_default (k, x) SELECT 1, CAST(NULL AS Nullable(UInt8)) SETTINGS insert_null_as_default = 1;
+INSERT INTO t_nested_default (k, x) SELECT 2, CAST(0 AS Nullable(UInt8)) SETTINGS insert_null_as_default = 1;
+
+SELECT k, n.a, n.b, x FROM t_nested_default ORDER BY k;
+
+DROP TABLE t_nested_default;
+
+-- The filled member takes the default of its element type, also one with no literal of its own like QBit.
+CREATE TABLE t_nested_default
+(
+    k UInt8,
+    `n.a` Array(UInt8) DEFAULT range(k),
+    `n.b` Array(QBit(Float32, 16))
+)
+ENGINE = Memory;
+
+INSERT INTO t_nested_default (k) VALUES (0), (2);
+
+SELECT k, n.a, n.b FROM t_nested_default ORDER BY k;
+
+DROP TABLE t_nested_default;

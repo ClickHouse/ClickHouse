@@ -585,7 +585,8 @@ void addDefaultRequiredExpressionsRecursively(
         {
             const auto & sizes_source = sizes_source_it->second;
             const auto & nested_type = array_type->getNestedType();
-            auto replicate = makeASTFunction("replicate", make_intrusive<ASTLiteral>(nested_type->getDefault()), make_intrusive<ASTIdentifier>(sizes_source));
+            auto default_value = makeASTFunction("defaultValueOfTypeName", make_intrusive<ASTLiteral>(nested_type->getName()));
+            auto replicate = makeASTFunction("replicate", std::move(default_value), make_intrusive<ASTIdentifier>(sizes_source));
             auto expr = makeASTFunction("_CAST", std::move(replicate), make_intrusive<ASTLiteral>(column.type->getName()));
             default_expr_list_accum->children.emplace_back(setAlias(expr, required_column_name));
             added_columns.emplace(required_column_name);
@@ -905,7 +906,8 @@ NameToNameMap getNestedSizesSources(const Block & block, const NamesAndTypesList
         if (readsByName(*column_default.expression, members_without_default, nested_names_without_default))
             return {};
 
-    /// The members without a default get their sizes from the source, so the source must not read them.
+    /// The members without a default get their sizes from the source, so the source must not read them. The defaults of
+    /// the columns in `block` are followed too: `null_as_default` evaluates them for a `Nullable` input.
     NameToNameMap result;
     for (const auto & [nested_name, nested_sources] : sources)
     {
@@ -914,7 +916,7 @@ NameToNameMap getNestedSizesSources(const Block & block, const NamesAndTypesList
 
         for (const auto & source : nested_sources)
         {
-            auto read_columns = getColumnsReadByDefault(source, columns, column_defaults, block);
+            auto read_columns = getColumnsReadByDefault(source, columns, column_defaults, /*available_columns=*/ {});
             if (std::ranges::none_of(read_columns, [&](const String & name) { return members_without_default.contains(name); }))
             {
                 result.emplace(nested_name, source);
