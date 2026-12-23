@@ -9,7 +9,7 @@
 // and 1 for `depth`.
 // A case without a marker must stay silent.
 //
-// The block under `if` is gated by its lines: 10, braces included.
+// The block under `if` is gated by its lines, braces included: 10 in this directory, which its `.clang-tidy` sets.
 
 #include <coroutine>
 #include <initializer_list>

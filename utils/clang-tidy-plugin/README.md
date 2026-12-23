@@ -54,7 +54,7 @@ Not seen by the check: a child replaced by an assignment to `children[i]` withou
 
 ## `clickhouse-early-exit-else`, `clickhouse-early-exit-tail`, `clickhouse-early-exit-trailing`
 
-Report an `if` with a braced block of at least `LineThreshold` lines (10, braces included) that an early exit would un-nest. The three shapes:
+Report an `if` with a braced block of at least `LineThreshold` lines (20, braces included) that an early exit would un-nest. The three shapes:
 
 ```cpp
 if (part)                                 /// clickhouse-early-exit-else: the `else` always leaves
@@ -109,4 +109,4 @@ clang-tidy-23 --load=build_clang_tidy_plugin/libclickhouse_clang_tidy_plugin.so 
 
 ## Tests
 
-`tests/<name of the check>/*.cpp` are the fixtures of a check of the fields: each declaration that the check is expected to report has a marker, `// EXPECT: field <lines>` or, for a finding that needs `FollowRecords`, `// EXPECT(FollowRecords): field <lines>`, where `<lines>` is the number of lines the finding spans. `undecided` in place of `field` marks a field that the translation unit cannot judge. `tests/nesting/*.cpp` are the fixtures of the four checks of `NestingChecks.cpp`, which run on them together: the marker is `// EXPECT: <check> <lines>` with `else`, `tail`, `trailing` or `depth` for the check. Each CI job runs its checks on their fixtures, those of the fields with and without the option, before it analyzes anything, and fails when the findings differ from the markers.
+`tests/<name of the check>/*.cpp` are the fixtures of a check of the fields: each declaration that the check is expected to report has a marker, `// EXPECT: field <lines>` or, for a finding that needs `FollowRecords`, `// EXPECT(FollowRecords): field <lines>`, where `<lines>` is the number of lines the finding spans. `undecided` in place of `field` marks a field that the translation unit cannot judge. `tests/nesting/*.cpp` are the fixtures of the four checks of `NestingChecks.cpp`, which run on them together: the marker is `// EXPECT: <check> <lines>` with `else`, `tail`, `trailing` or `depth` for the check. Their blocks are written for a `LineThreshold` of 10, which `tests/nesting/.clang-tidy` sets, so a case stays short enough to read. Each CI job runs its checks on their fixtures, those of the fields with and without the option, before it analyzes anything, and fails when the findings differ from the markers.

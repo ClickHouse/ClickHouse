@@ -282,7 +282,7 @@ class EarlyExitCheck : public ClangTidyCheck
 public:
     EarlyExitCheck(StringRef name, ClangTidyContext * context)
         : ClangTidyCheck(name, context)
-        , line_threshold(Options.get("LineThreshold", 10U))
+        , line_threshold(Options.get("LineThreshold", 20U))
     {
     }
 
