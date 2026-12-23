@@ -13,7 +13,6 @@
 #include <IO/SocketPeerClosed.h>
 #include <IO/WriteBufferFromPocoSocket.h>
 #include <IO/WriteHelpers.h>
-#include <base/scope_guard.h>
 #include <base/sleep.h>
 #include <base/unaligned.h>
 
@@ -31,10 +30,9 @@
 
 #include "config.h"
 
-#if USE_KRB5
-#    include <gssapi/gssapi.h>
-#    include <gssapi/gssapi_ext.h>
-#    include <gssapi/gssapi_krb5.h>
+#if USE_SSL
+#    include <Storages/ObjectStorage/HDFS/Client/KerberosSASL.h>
+#    include <Common/Kerberos/GSSKerberosContext.h>
 #endif
 
 
@@ -306,67 +304,7 @@ private:
     bool complete = false;
 };
 
-#if USE_KRB5
-
-String gssMessage(OM_uint32 major, OM_uint32 minor)
-{
-    String result;
-    for (auto [code, type] : {std::pair{major, GSS_C_GSS_CODE}, std::pair{minor, GSS_C_MECH_CODE}})
-    {
-        OM_uint32 context = 0;
-        do
-        {
-            OM_uint32 status = 0;
-            gss_buffer_desc buffer{0, nullptr};
-            gss_display_status(&status, code, type, GSS_C_NO_OID, &context, &buffer);
-            if (buffer.length)
-            {
-                if (!result.empty())
-                    result += ", ";
-                result.append(static_cast<const char *>(buffer.value), buffer.length);
-            }
-            gss_release_buffer(&status, &buffer);
-        } while (context != 0);
-    }
-    return result;
-}
-
-[[noreturn]] void throwGSSError(const String & what, OM_uint32 major, OM_uint32 minor)
-{
-    throw Exception(ErrorCodes::KERBEROS_ERROR, "{}: {}", what, gssMessage(major, minor));
-}
-
-/// Acquires the credentials of the initiator from the ticket cache.
-gss_cred_id_t acquireCredentials(const String & principal, const String & ticket_cache_path)
-{
-    OM_uint32 minor = 0;
-    gss_name_t name = GSS_C_NO_NAME;
-    SCOPE_EXIT({ if (name != GSS_C_NO_NAME) { OM_uint32 status = 0; gss_release_name(&status, &name); } });
-    if (!principal.empty())
-    {
-        gss_buffer_desc buffer{principal.size(), const_cast<char *>(principal.data())};
-        OM_uint32 major = gss_import_name(&minor, &buffer, GSS_C_NT_USER_NAME, &name);
-        if (GSS_ERROR(major))
-            throwGSSError(fmt::format("Cannot import the Kerberos principal {}", principal), major, minor);
-    }
-
-    gss_cred_id_t credentials = GSS_C_NO_CREDENTIAL;
-    OM_uint32 major = 0;
-    if (ticket_cache_path.empty())
-    {
-        major = gss_acquire_cred(&minor, name, GSS_C_INDEFINITE, GSS_C_NO_OID_SET, GSS_C_INITIATE, &credentials, nullptr, nullptr);
-    }
-    else
-    {
-        gss_key_value_element_desc element{"ccache", ticket_cache_path.c_str()};
-        gss_key_value_set_desc store{1, &element};
-        major = gss_acquire_cred_from(
-            &minor, name, GSS_C_INDEFINITE, GSS_C_NO_OID_SET, GSS_C_INITIATE, &store, &credentials, nullptr, nullptr);
-    }
-    if (GSS_ERROR(major))
-        throwGSSError("Cannot acquire the Kerberos credentials for HDFS", major, minor);
-    return credentials;
-}
+#if USE_SSL
 
 /// `GSSAPI` with Kerberos: https://www.rfc-editor.org/rfc/rfc4752
 class GSSAPIMechanism : public SaslMechanism
@@ -374,129 +312,19 @@ class GSSAPIMechanism : public SaslMechanism
 public:
     /// The server is the configured `expected_principal`, so Kerberos authenticates exactly it.
     GSSAPIMechanism(const String & protocol, const String & server_id, const Credentials & client_credentials, const String & expected_principal)
+        : client(createGSSAPIInitiator(protocol, server_id, client_credentials, expected_principal))
     {
-        /// The same as `SaslRpcClient.getServerPrincipal` in Hadoop.
-        const String advertised = protocol + "/" + server_id;
-        if (expected_principal.substr(0, expected_principal.find('@')) != advertised)
-            throw Exception(ErrorCodes::ACCESS_DENIED, "HDFS has the Kerberos principal {}, expected {}", advertised, expected_principal);
-
-        gss_buffer_desc name_buffer{expected_principal.size(), const_cast<char *>(expected_principal.data())};
-        OM_uint32 minor = 0;
-        OM_uint32 major = gss_import_name(&minor, &name_buffer, const_cast<gss_OID>(GSS_KRB5_NT_PRINCIPAL_NAME), &target);
-        if (GSS_ERROR(major))
-            throwGSSError(fmt::format("Cannot import the Kerberos principal {}", expected_principal), major, minor);
-        try
-        {
-            credentials = acquireCredentials(client_credentials.kerberos_principal, client_credentials.kerberos_ticket_cache_path);
-        }
-        catch (...)
-        {
-            gss_release_name(&minor, &target);
-            throw;
-        }
     }
 
-    ~GSSAPIMechanism() override
-    {
-        OM_uint32 minor = 0;
-        if (context != GSS_C_NO_CONTEXT)
-            gss_delete_sec_context(&minor, &context, GSS_C_NO_BUFFER);
-        if (credentials != GSS_C_NO_CREDENTIAL)
-            gss_release_cred(&minor, &credentials);
-        if (target != GSS_C_NO_NAME)
-            gss_release_name(&minor, &target);
-    }
-
-    String evaluate(std::string_view challenge) override
-    {
-        OM_uint32 minor = 0;
-        gss_buffer_desc input{challenge.size(), const_cast<char *>(challenge.data())};
-
-        if (!established)
-        {
-            gss_buffer_desc output{0, nullptr};
-            SCOPE_EXIT({ OM_uint32 status = 0; gss_release_buffer(&status, &output); });
-            OM_uint32 major = gss_init_sec_context(
-                &minor, credentials, &context, target, const_cast<gss_OID>(gss_mech_krb5),
-                GSS_C_MUTUAL_FLAG | GSS_C_SEQUENCE_FLAG | GSS_C_INTEG_FLAG | GSS_C_CONF_FLAG,
-                0, GSS_C_NO_CHANNEL_BINDINGS, challenge.empty() ? GSS_C_NO_BUFFER : &input,
-                nullptr, &output, &flags, nullptr);
-            if (GSS_ERROR(major))
-                throwGSSError("Kerberos authentication to HDFS failed", major, minor);
-            established = !(major & GSS_S_CONTINUE_NEEDED);
-            /// The server is authenticated by the mutual authentication of the context.
-            if (established && !(flags & GSS_C_MUTUAL_FLAG))
-                throw Exception(ErrorCodes::KERBEROS_ERROR, "The Kerberos context with HDFS has no mutual authentication");
-            return String(static_cast<const char *>(output.value), output.length);
-        }
-
-        /// The last step: the server offers the security layers and the maximum size of a message,
-        /// and the client selects the layer "none", as only the `auth` quality of protection is supported.
-        if (challenge.empty())
-            return {};
-
-        gss_buffer_desc unwrapped{0, nullptr};
-        SCOPE_EXIT({ OM_uint32 status = 0; gss_release_buffer(&status, &unwrapped); });
-        OM_uint32 major = gss_unwrap(&minor, context, &input, &unwrapped, nullptr, nullptr);
-        if (GSS_ERROR(major))
-            throwGSSError("Cannot unwrap the security layer offer of HDFS", major, minor);
-        if (unwrapped.length != 4)
-            throw Exception(ErrorCodes::KERBEROS_ERROR, "Invalid security layer offer of size {} from HDFS", unwrapped.length);
-        constexpr UInt8 SECURITY_LAYER_NONE = 1;
-        if (!(static_cast<const UInt8 *>(unwrapped.value)[0] & SECURITY_LAYER_NONE))
-            throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
-                "The HDFS server requires a signed or encrypted connection (hadoop.rpc.protection), which is not supported");
-
-        char selection[4] = {static_cast<char>(SECURITY_LAYER_NONE), 0, 0, 0};
-        gss_buffer_desc selection_buffer{sizeof(selection), selection};
-        gss_buffer_desc wrapped{0, nullptr};
-        SCOPE_EXIT({ OM_uint32 status = 0; gss_release_buffer(&status, &wrapped); });
-        major = gss_wrap(&minor, context, 0, GSS_C_QOP_DEFAULT, &selection_buffer, nullptr, &wrapped);
-        if (GSS_ERROR(major))
-            throwGSSError("Cannot wrap the security layer selection for HDFS", major, minor);
-        complete = true;
-        return String(static_cast<const char *>(wrapped.value), wrapped.length);
-    }
-
-    [[nodiscard]] bool isComplete() const override { return complete; }
+    String evaluate(std::string_view challenge) override { return client.evaluate(challenge); }
+    [[nodiscard]] bool isComplete() const override { return client.isComplete(); }
 
 private:
-    gss_name_t target = GSS_C_NO_NAME;
-    gss_cred_id_t credentials = GSS_C_NO_CREDENTIAL;
-    gss_ctx_id_t context = GSS_C_NO_CONTEXT;
-    OM_uint32 flags = 0;
-    bool established = false;
-    bool complete = false;
+    GSSAPIClient client;
 };
 
 #endif
 
-}
-
-
-String getKerberosPrincipalFromCache([[maybe_unused]] const String & principal, [[maybe_unused]] const String & ticket_cache_path)
-{
-#if USE_KRB5
-    gss_cred_id_t credentials = acquireCredentials(principal, ticket_cache_path);
-    gss_name_t name = GSS_C_NO_NAME;
-    gss_buffer_desc buffer{0, nullptr};
-    SCOPE_EXIT({
-        OM_uint32 status = 0;
-        gss_release_buffer(&status, &buffer);
-        gss_release_name(&status, &name);
-        gss_release_cred(&status, &credentials);
-    });
-    OM_uint32 minor = 0;
-    OM_uint32 major = gss_inquire_cred(&minor, credentials, &name, nullptr, nullptr, nullptr);
-    if (GSS_ERROR(major))
-        throwGSSError("Cannot get the Kerberos principal for HDFS", major, minor);
-    major = gss_display_name(&minor, name, &buffer, nullptr);
-    if (GSS_ERROR(major))
-        throwGSSError("Cannot get the Kerberos principal for HDFS", major, minor);
-    return String(static_cast<const char *>(buffer.value), buffer.length);
-#else
-    throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "Kerberos authentication to HDFS is disabled, because ClickHouse was built without krb5");
-#endif
 }
 
 
@@ -727,11 +555,11 @@ private:
                     }
                     else
                     {
-#if USE_KRB5
+#if USE_SSL
                         mechanism = std::make_unique<GSSAPIMechanism>(chosen->protocol.value_or(""), chosen->server_id.value_or(""), client.credentials,
                             client.getExpectedServerPrincipal(address.host()));
 #else
-                        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "Kerberos authentication to HDFS is disabled, because ClickHouse was built without krb5");
+                        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "Kerberos authentication to HDFS is disabled, because ClickHouse was built without SSL");
 #endif
                     }
 
