@@ -3,6 +3,7 @@
 #include <base/types.h>
 #include <Common/TransactionID.h>
 #include <Columns/IColumn.h>
+#include <Storages/MergeTree/UniqueKey/DeleteBitmap_fwd.h>
 
 #include <map>
 #include <memory>
@@ -24,10 +25,6 @@ class ReadBuffer;
 class WriteBuffer;
 
 using BitmapVersion = CSN;
-
-class DeleteBitmap;
-using DeleteBitmapPtr = std::shared_ptr<DeleteBitmap>;
-using ConstDeleteBitmapPtr = std::shared_ptr<const DeleteBitmap>;
 
 struct DeleteRowsWithPart
 {

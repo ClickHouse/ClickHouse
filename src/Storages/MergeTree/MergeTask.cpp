@@ -57,6 +57,7 @@
 #include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Storages/MergeTree/RowsSourcesTemporaryFile.h>
 #include <Storages/MergeTree/TextIndexUtils.h>
+#include <Storages/MergeTree/UniqueKey/DeleteBitmapSnapshot.h>
 #include <Storages/MergeTree/UniqueKey/UniqueKeyMergedIndex.h>
 #include <fmt/ranges.h>
 #include <Common/DimensionalMetrics.h>

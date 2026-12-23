@@ -81,9 +81,12 @@ DeleteBitmapStore::readBitmap(const MergeTreePartInfo & part_info, CSN snapshot_
 
     const auto part = findPart(part_info);
     if (!part)
+    {
+        throwIfRemovedDuringRead(part_info, *entry);
         throw Exception(ErrorCodes::LOGICAL_ERROR,
             "Delete bitmap versions of part {} are indexed, but the part is in neither Active nor "
             "Outdated", part_info.getPartNameV1());
+    }
 
     /// The newest visible version names the union.
     const CSN newest = csns.back();
@@ -91,6 +94,10 @@ DeleteBitmapStore::readBitmap(const MergeTreePartInfo & part_info, CSN snapshot_
     auto load = [&]
     {
         const auto versions = pinVersions(*entry, newest);
+        /// The pinning skips a version whose holder is out of the set, so a drop that took the parts before it
+        /// would make the read find nothing. The drop erases the entry under the exclusive parts lock that the
+        /// pinning took shared, so it is seen here.
+        throwIfRemovedDuringRead(part_info, *entry);
         auto united = std::make_shared<DeleteBitmap>();
 
         /// Several versions can land between two reads, so the longest cached union may be more than one version
@@ -115,7 +122,7 @@ DeleteBitmapStore::readBitmap(const MergeTreePartInfo & part_info, CSN snapshot_
         }
 
         for (size_t i = cached_prefix_size; i < versions.size(); ++i)
-            united->merge(*readVersion(*part, versions[i]));
+            united->merge(*readVersion(*part, *entry, versions[i]));
 
         return united;
     };
@@ -172,6 +179,14 @@ DeleteBitmapStore::PartEntryPtr DeleteBitmapStore::findEntry(const MergeTreePart
     std::lock_guard lock(entries_mutex);
     const auto it = entries.find(part);
     return it == entries.end() ? nullptr : it->second;
+}
+
+void DeleteBitmapStore::throwIfRemovedDuringRead(const MergeTreePartInfo & part, const PartEntry & entry) const
+{
+    std::lock_guard lock(entries_mutex);
+    const auto it = entries.find(part);
+    if (it == entries.end() || it->second.get() != &entry)
+        throw Exception(ErrorCodes::ABORTED, "Part {} was removed while its delete bitmap was being read", part.getPartNameV1());
 }
 
 void DeleteBitmapStore::dropPart(const IMergeTreeDataPart & part, const DataPartsAnyLock & parts_lock)
@@ -403,7 +418,7 @@ DeleteBitmapStore::pinVersions(PartEntry & entry, CSN newest) const
     return versions;
 }
 
-DeleteBitmapPtr DeleteBitmapStore::readVersion(const IMergeTreeDataPart & part, const Version & version) const
+DeleteBitmapPtr DeleteBitmapStore::readVersion(const IMergeTreeDataPart & part, const PartEntry & entry, const Version & version) const
 {
     ProfileEventTimeIncrement<Time::Microseconds> measure(ProfileEvents::UniqueKeyBitmapLoadMicroseconds);
     const String name = partNameV1(part);
@@ -416,6 +431,9 @@ DeleteBitmapPtr DeleteBitmapStore::readVersion(const IMergeTreeDataPart & part, 
     const auto file = version.fileFor(name);
     if (auto held = DeleteBitmapFileOps::tryReadBitmap(version.held_in->getDataPartStorage(), file))
         return held;
+
+    if (!findPart(part.info))
+        throwIfRemovedDuringRead(part.info, entry);
 
     throw Exception(ErrorCodes::LOGICAL_ERROR,
         "Delete bitmap version {} of part {} is indexed as held by part {}, but that part's "

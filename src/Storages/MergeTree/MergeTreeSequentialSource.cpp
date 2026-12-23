@@ -23,6 +23,7 @@
 #include <Storages/MergeTree/PatchParts/RangesInPatchParts.h>
 #include <Processors/Merges/Algorithms/MergeTreeReadInfo.h>
 #include <Storages/MergeTree/MergedPartOffsets.h>
+#include <Storages/MergeTree/UniqueKey/DeleteBitmap.h>
 #include <Storages/MergeTree/checkDataPart.h>
 #include <Common/FailPoint.h>
 #include <Common/ThrottlerArray.h>

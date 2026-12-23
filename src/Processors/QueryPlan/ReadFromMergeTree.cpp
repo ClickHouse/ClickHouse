@@ -98,6 +98,7 @@
 #include <Storages/MergeTree/MergeTreeWhereOptimizer.h>
 #include <Storages/MergeTree/RangesInDataPart.h>
 #include <Storages/MergeTree/RequestResponse.h>
+#include <Storages/MergeTree/UniqueKey/DeleteBitmapSnapshot.h>
 #include <Storages/MergeTree/extractStringRangeFilters.h>
 #include <Storages/Statistics/ConditionSelectivityEstimator.h>
 #include <Storages/StorageSnapshot.h>
@@ -2053,6 +2054,7 @@ static bool missingColumnReadsPhysicalColumns(
     const StorageSnapshotPtr & storage_snapshot,
     const GetColumnsOptions & storage_options,
     const TryGetColumnInPart & try_get_column_in_part,
+    bool share_nested,
     NameSet & visited)
 {
     /// Defaults can be cyclic, and the expression can be arbitrarily deep.
@@ -2078,6 +2080,16 @@ static bool missingColumnReadsPhysicalColumns(
     if (!column_default && col_in_storage && col_in_storage->isSubcolumn())
         column_default = storage_snapshot->getDefault(col_in_storage->getNameInStorage());
 
+    if (share_nested && !col_in_storage && !column_default)
+    {
+        for (const auto & member : storage_snapshot->metadata->getColumns().getNested(column_name))
+            if (isArray(member.type)
+                && missingColumnReadsPhysicalColumns(
+                    member.name, storage_snapshot, storage_options, try_get_column_in_part, share_nested, visited))
+                return true;
+        return false;
+    }
+
     if (!column_default || !column_default->expression)
         return false;
 
@@ -2086,7 +2098,7 @@ static bool missingColumnReadsPhysicalColumns(
 
     for (const auto & identifier : identifiers)
     {
-        if (missingColumnReadsPhysicalColumns(identifier, storage_snapshot, storage_options, try_get_column_in_part, visited))
+        if (missingColumnReadsPhysicalColumns(identifier, storage_snapshot, storage_options, try_get_column_in_part, share_nested, visited))
             return true;
     }
 
@@ -2216,7 +2228,7 @@ static std::optional<size_t> estimateReadBytes(
                 /// in that case. A default that reads nothing costs nothing, and the estimate over
                 /// the remaining columns stays valid.
                 NameSet visited;
-                if (missingColumnReadsPhysicalColumns(col_name, storage_snapshot, storage_options, try_get_column_in_part, visited))
+                if (missingColumnReadsPhysicalColumns(col_name, storage_snapshot, storage_options, try_get_column_in_part, share_nested, visited))
                     return std::nullopt;
                 continue;
             }

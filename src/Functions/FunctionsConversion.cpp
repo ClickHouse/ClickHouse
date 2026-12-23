@@ -1280,7 +1280,7 @@ static ColumnPtr extractTupleElementConversionFailures(
             {
                 const auto & source_nulls = assert_cast<const ColumnUInt8 &>(*source_null_map).getData();
                 for (size_t row = 0; row < rows; ++row)
-                    failures[row] |= result_nulls[row] & ~source_nulls[row];
+                    failures[row] |= static_cast<UInt8>(result_nulls[row] != 0) & !source_nulls[row];
             }
             else
             {
