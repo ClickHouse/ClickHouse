@@ -7,7 +7,7 @@
             <default_session_user>default</default_session_user>
             <database>default</database>
             <table>kafka_log</table>
-            <topics>orders,payments</topics>
+            <topics>orders,payments,events</topics>
             <partitions>2</partitions>
             <brokers>1@10.5.93.11:19093,2@10.5.93.12:19093,3@10.5.93.13:19093</brokers>
         </kh_cluster>
