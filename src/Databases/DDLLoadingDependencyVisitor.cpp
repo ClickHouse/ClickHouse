@@ -16,7 +16,7 @@
 #include <Parsers/ASTSelectWithUnionQuery.h>
 #include <Parsers/ASTTTLElement.h>
 #include <Poco/String.h>
-#include <Storages/MergeTree/IvfOrganization.h>
+#include <Storages/MergeTree/IVFOrganization.h>
 
 
 namespace DB
@@ -39,10 +39,10 @@ TableNamesSet getLoadingDependenciesFromCreateQuery(ContextPtr global_context, c
 
     /// The table depends on the hidden centroids table of its IVF organization, which also prevents dropping or renaming it on its own.
     const auto * create = ast->as<ASTCreateQuery>();
-    if (create && create->uuid != UUIDHelpers::Nil && isIvfOrganizedCreateQuery(*create))
+    if (create && create->uuid != UUIDHelpers::Nil && isIVFOrganizedCreateQuery(*create))
     {
         const StorageID table_id(table.database, table.table, create->uuid);
-        const StorageID centroids_table_id = getIvfCentroidsTableID(table_id);
+        const StorageID centroids_table_id = getIVFCentroidsTableID(table_id);
         data.dependencies.emplace(centroids_table_id.getDatabaseName(), centroids_table_id.getTableName());
     }
 

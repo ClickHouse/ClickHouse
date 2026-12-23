@@ -17,7 +17,7 @@
 #include <QueryPipeline/QueryPipeline.h>
 #include <QueryPipeline/Pipe.h>
 #include <Storages/StorageDictionary.h>
-#include <Storages/MergeTree/IvfOrganization.h>
+#include <Storages/MergeTree/IVFOrganization.h>
 #include <Common/assert_cast.h>
 #include <Common/TargetSpecific.h>
 #include <Common/VectorWithMemoryTracking.h>
@@ -854,8 +854,8 @@ private:
     }
 };
 
-/// The centroids of a `ClusteredVectorMergeTree` table in memory (see `getIvfCentroids`).
-struct IvfCentroids : public IIvfCentroids
+/// The centroids of a `ClusteredVectorMergeTree` table in memory (see `getIVFCentroids`).
+struct IVFCentroids : public IIVFCentroids
 {
     Centroids centroids;
     /// The cluster id of each centroid, by its position in the matrices of `centroids`.
@@ -863,12 +863,12 @@ struct IvfCentroids : public IIvfCentroids
     bool cosine = false;
 };
 
-std::shared_ptr<const IvfCentroids> getIvfCentroidsOfTable(const String & table_uuid, const ContextPtr & context, bool for_insert)
+std::shared_ptr<const IVFCentroids> getIVFCentroidsOfTable(const String & table_uuid, const ContextPtr & context, bool for_insert)
 {
-    const auto centroids = getIvfCentroids(table_uuid, context, for_insert,
-        [](const Block & rows, const IvfOrganization & organization, const String & source) -> std::shared_ptr<const IIvfCentroids>
+    const auto centroids = getIVFCentroids(table_uuid, context, for_insert,
+        [](const Block & rows, const IVFOrganization & organization, const String & source) -> std::shared_ptr<const IIVFCentroids>
         {
-            auto result = std::make_shared<IvfCentroids>();
+            auto result = std::make_shared<IVFCentroids>();
             bool pulled = false;
             auto pull = [&](Block & block)
             {
@@ -883,7 +883,7 @@ std::shared_ptr<const IvfCentroids> getIvfCentroidsOfTable(const String & table_
             result->cosine = organization.distance_function == "cosineDistance";
             return result;
         });
-    return std::static_pointer_cast<const IvfCentroids>(centroids);
+    return std::static_pointer_cast<const IVFCentroids>(centroids);
 }
 
 /// The vectors of a column `Array(Float32|Float64|BFloat16|Int8|UInt8)`, converted to `Array(Float32)` for the kernels.
@@ -958,13 +958,13 @@ bool isReferenceVectorType(const DataTypePtr & type)
 
 /// `__ivfAssign(vec, table_uuid)`: the cluster of each vector in the `ClusteredVectorMergeTree` table with this UUID, i.e. its
 /// nearest centroid, as `assignCentroid` (including the two-level search) with cluster ids of the whole `UInt64` range.
-class FunctionIvfAssign : public IFunction
+class FunctionIVFAssign : public IFunction
 {
 public:
     static constexpr auto name = "__ivfAssign";
 
-    explicit FunctionIvfAssign(ContextPtr context_) : context(std::move(context_)) {}
-    static FunctionPtr create(ContextPtr context_) { return std::make_shared<FunctionIvfAssign>(context_); }
+    explicit FunctionIVFAssign(ContextPtr context_) : context(std::move(context_)) {}
+    static FunctionPtr create(ContextPtr context_) { return std::make_shared<FunctionIVFAssign>(context_); }
 
     [[nodiscard]] String getName() const override { return name; }
     [[nodiscard]] size_t getNumberOfArguments() const override { return 2; }
@@ -990,7 +990,7 @@ public:
         if (input_rows_count == 0)
             return ColumnUInt64::create();
 
-        const auto table = getIvfCentroidsOfTable(
+        const auto table = getIVFCentroidsOfTable(
             assert_cast<const ColumnConst &>(*arguments[1].column).getValue<String>(), context, /*for_insert=*/ true);
 
         /// A vector of a cosine table is normalized as the reference vector of `__ivfProbe`, so that both agree on its direction.
@@ -1018,7 +1018,7 @@ private:
 /// vector search with the reference vector `vec` reads, nearest first: the `nprobe` clusters whose centroids are nearest to `vec` by
 /// the distance function of the table, and with `epsilon` > 0 only those within `(1 + epsilon)` times the distance of the nearest.
 /// With a coarse level, the nearest centroids are searched under the coarse centroids nearest to `vec`, so they are approximate.
-class FunctionIvfProbe : public IFunction
+class FunctionIVFProbe : public IFunction
 {
 public:
     static constexpr auto name = "__ivfProbe";
@@ -1027,8 +1027,8 @@ public:
     /// hold this many times nprobe leaves on average.
     static constexpr size_t COARSE_LEAVES_PER_PROBE = 4;
 
-    explicit FunctionIvfProbe(ContextPtr context_) : context(std::move(context_)) {}
-    static FunctionPtr create(ContextPtr context_) { return std::make_shared<FunctionIvfProbe>(context_); }
+    explicit FunctionIVFProbe(ContextPtr context_) : context(std::move(context_)) {}
+    static FunctionPtr create(ContextPtr context_) { return std::make_shared<FunctionIVFProbe>(context_); }
 
     [[nodiscard]] String getName() const override { return name; }
     [[nodiscard]] size_t getNumberOfArguments() const override { return 4; }
@@ -1059,7 +1059,7 @@ public:
         auto result_offsets = ColumnArray::ColumnOffsets::create();
         if (input_rows_count != 0)
         {
-            const auto table = getIvfCentroidsOfTable(
+            const auto table = getIVFCentroidsOfTable(
                 assert_cast<const ColumnConst &>(*arguments[1].column).getValue<String>(), context, /*for_insert=*/ false);
             const UInt64 nprobe = arguments[2].column->getUInt(0);
             const Float64 epsilon = arguments[3].column->getFloat64(0);
@@ -1116,7 +1116,7 @@ private:
                 distance(cosine, static_cast<Float64>(scores[i]), vec_sq_norm, static_cast<Float64>(matrix.centroid_sq_norms[i])), by_position ? static_cast<UInt32>(i) : matrix.ids[i]);
     }
 
-    static void probe(const IvfCentroids & table, const Float32 * vec, size_t dim, UInt64 nprobe, Float64 epsilon, PaddedPODArray<UInt64> & ids)
+    static void probe(const IVFCentroids & table, const Float32 * vec, size_t dim, UInt64 nprobe, Float64 epsilon, PaddedPODArray<UInt64> & ids)
     {
         Float64 vec_sq_norm = 0;
         for (size_t i = 0; i < dim; ++i)
@@ -1163,7 +1163,7 @@ private:
             ids.push_back(cluster_ids[candidates[i].second]);
     }
 
-    /// Held, not weak, as in FunctionIvfAssign.
+    /// Held, not weak, as in FunctionIVFAssign.
     const ContextPtr context;
 };
 
@@ -1221,7 +1221,7 @@ REGISTER_FUNCTION(AssignCentroid)
     FunctionDocumentation::IntroducedIn ivf_introduced_in = {26, 12};
     FunctionDocumentation ivf_documentation = {ivf_description, ivf_syntax, ivf_arguments, {}, ivf_returned_value, {}, ivf_introduced_in,
         FunctionDocumentation::Category::Internal};
-    factory.registerFunction<FunctionIvfAssign>(ivf_documentation);
+    factory.registerFunction<FunctionIVFAssign>(ivf_documentation);
 
     FunctionDocumentation::Description probe_description =
         "Internal function used by the `ClusteredVectorMergeTree` engine to find the clusters which a vector search reads: the "
@@ -1236,7 +1236,7 @@ REGISTER_FUNCTION(AssignCentroid)
     FunctionDocumentation::ReturnedValue probe_returned_value = {"The ids of the nearest clusters.", {"Array(UInt64)"}};
     FunctionDocumentation probe_documentation = {probe_description, probe_syntax, probe_arguments, {}, probe_returned_value, {},
         ivf_introduced_in, FunctionDocumentation::Category::Internal};
-    factory.registerFunction<FunctionIvfProbe>(probe_documentation);
+    factory.registerFunction<FunctionIVFProbe>(probe_documentation);
 }
 
 }

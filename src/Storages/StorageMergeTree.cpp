@@ -1,6 +1,6 @@
 #include <base/pathToString.h>
 #include <Storages/StorageMergeTree.h>
-#include <Storages/MergeTree/IvfOrganization.h>
+#include <Storages/MergeTree/IVFOrganization.h>
 #include <Storages/StorageProxy.h>
 
 #include <optional>
@@ -1215,8 +1215,8 @@ void StorageMergeTree::alter(
         new_metadata, local_context, (*old_storage_settings)[MergeTreeSetting::share_nested_offsets], settings_defaults.get());
     /// As at CREATE TABLE, a reference to the table itself in __ivfAssign(..., 'table') becomes the UUID of the table, which stays
     /// valid after RENAME and EXCHANGE.
-    if (new_metadata.hasIvfOrganization())
-        rewriteIvfSelfReferences(table_id, new_metadata.columns);
+    if (new_metadata.hasIVFOrganization())
+        rewriteIVFSelfReferences(table_id, new_metadata.columns);
 
     auto [auto_statistics_types, statistics_changed] = getNewImplicitStatisticsTypes(new_metadata, *old_storage_settings);
     addImplicitStatistics(new_metadata.columns, auto_statistics_types);
@@ -5715,7 +5715,7 @@ void StorageMergeTree::backupData(BackupEntriesCollector & backup_entries_collec
             "the delete bitmaps held for it are filed under its old name.");
 
     /// The centroids of a table organized by IVF are in its hidden objects, which a backup of the table does not contain.
-    if (auto ivf_metadata = getInMemoryMetadataPtr(local_context, false); ivf_metadata && ivf_metadata->hasIvfOrganization())
+    if (auto ivf_metadata = getInMemoryMetadataPtr(local_context, false); ivf_metadata && ivf_metadata->hasIVFOrganization())
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "BACKUP is not supported for ClusteredVectorMergeTree tables");
     if (leader_election_ptr)
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "BACKUP is not supported under `leader_election`");

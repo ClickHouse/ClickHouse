@@ -1,4 +1,4 @@
-#include <Analyzer/Passes/IvfClusterPruningPass.h>
+#include <Analyzer/Passes/IVFClusterPruningPass.h>
 
 #include <Analyzer/AggregationUtils.h>
 #include <Analyzer/ColumnNode.h>
@@ -27,7 +27,7 @@
 #include <Interpreters/DatabaseCatalog.h>
 
 #include <Storages/MergeTree/MergeTreeData.h>
-#include <Storages/MergeTree/IvfOrganization.h>
+#include <Storages/MergeTree/IVFOrganization.h>
 #include <Storages/StorageInMemoryMetadata.h>
 #include <Storages/StorageProxy.h>
 
@@ -137,10 +137,10 @@ bool isNearestRowsQuery(const QueryNode & query_node)
     return true;
 }
 
-class IvfClusterPruningVisitor : public InDepthQueryTreeVisitorWithContext<IvfClusterPruningVisitor>
+class IVFClusterPruningVisitor : public InDepthQueryTreeVisitorWithContext<IVFClusterPruningVisitor>
 {
 public:
-    using Base = InDepthQueryTreeVisitorWithContext<IvfClusterPruningVisitor>;
+    using Base = InDepthQueryTreeVisitorWithContext<IVFClusterPruningVisitor>;
     using Base::Base;
 
     void enterImpl(QueryTreeNodePtr & node)
@@ -171,10 +171,10 @@ public:
 
         /// The table must be organized by IVF; CREATE has validated that cid is in the primary key, so cid IN (...) prunes.
         auto data_metadata = table_node->getStorageSnapshot()->metadata;
-        if (!data_metadata->hasIvfOrganization())
+        if (!data_metadata->hasIVFOrganization())
             return;
 
-        const IvfOrganization organization = parseIvfOrganization(data_metadata->getIvfOrganizationAST());
+        const IVFOrganization organization = parseIVFOrganization(data_metadata->getIVFOrganizationAST());
         const String & vec_column_name = organization.vector_column;
         const String & cid_column_name = organization.cluster_id_column;
         const String & metric_name = organization.distance_function;
@@ -228,7 +228,7 @@ public:
             return;
 
         /// Until the centroids are trained there are no clusters to prune by, and every row must be read.
-        const StorageID centroids_id = getIvfCentroidsTableID(data_table_id);
+        const StorageID centroids_id = getIVFCentroidsTableID(data_table_id);
         auto centroids_storage = DatabaseCatalog::instance().tryGetTable(centroids_id, context);
         if (!centroids_storage)
             throw Exception(ErrorCodes::UNKNOWN_TABLE,
@@ -288,9 +288,9 @@ public:
 
 }
 
-void IvfClusterPruningPass::run(QueryTreeNodePtr & query_tree_node, ContextPtr context)
+void IVFClusterPruningPass::run(QueryTreeNodePtr & query_tree_node, ContextPtr context)
 {
-    IvfClusterPruningVisitor visitor(std::move(context));
+    IVFClusterPruningVisitor visitor(std::move(context));
     visitor.visit(query_tree_node);
 }
 

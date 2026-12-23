@@ -1,6 +1,6 @@
 #include <base/pathToString.h>
 #include <Storages/MergeTree/IDataPartStorage.h>
-#include <Storages/MergeTree/IvfOrganization.h>
+#include <Storages/MergeTree/IVFOrganization.h>
 #include <Storages/MergeTree/MergeTreeDataPartWriterWide.h>
 #include <Storages/MergeTree/MergeTreeVirtualColumns.h>
 #include <Storages/Statistics/Statistics.h>
@@ -4061,7 +4061,7 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::createMergedStream() const
 
     /// Not for the parts of projections: the observer sees the rows of the part of the table.
     if (!global_ctx->parent_part)
-        global_ctx->ivf_merge_observer = IvfMergeObserver::tryCreate(
+        global_ctx->ivf_merge_observer = IVFMergeObserver::tryCreate(
             *global_ctx->metadata_snapshot, global_ctx->data->getStorageID(), global_ctx->future_part->name);
 
     /// We count total amount of bytes in parts

@@ -187,7 +187,7 @@ private:
     void checkDictionaryEngineAccess(ASTCreateQuery & create) const;
 
     /// A table built and checked by `doCreateTable`, but not yet added to its database; see
-    /// `createIvfTableWithTraining` for an example.
+    /// `createIVFTableWithTraining` for an example.
     struct UnpublishedTable;
     using UnpublishedTablePtr = std::shared_ptr<UnpublishedTable>;
 
@@ -208,8 +208,8 @@ private:
     BlockIO fillTableIfNeeded(const ASTCreateQuery & create, const String & published_table_name = {});
 
     /// CREATE of a table organized by IVF: creates the hidden objects, builds and checks the table, and returns the
-    /// pipeline which trains the centroids and then adds the table to its database (see `makeIvfCreatePipeline`).
-    BlockIO createIvfTableWithTraining(ASTCreateQuery & create, const TableProperties & properties, LoadingStrictnessLevel mode);
+    /// pipeline which trains the centroids and then adds the table to its database (see `makeIVFCreatePipeline`).
+    BlockIO createIVFTableWithTraining(ASTCreateQuery & create, const TableProperties & properties, LoadingStrictnessLevel mode);
 
     /// Whether this CREATE MATERIALIZED VIEW ... POPULATE should be populated atomically: the feature
     /// setting is enabled and the query is an immediate INSERT SELECT into a non-window, non-clone view.

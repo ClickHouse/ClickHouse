@@ -22,7 +22,7 @@
 #include <Common/FieldVisitorConvertToNumber.h>
 #include <Storages/IStorage.h>
 #include <Storages/MemorySettings.h>
-#include <Storages/MergeTree/IvfOrganization.h>
+#include <Storages/MergeTree/IVFOrganization.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Storages/StorageMaterializedView.h>
@@ -1917,7 +1917,7 @@ void DatabaseCatalog::undropTable(const StorageID & table_id, std::function<void
         {
             ASTPtr dropped_create = DatabaseOnDisk::parseQueryFromMetadata(
                 log, getContext(), db_disk, it_dropped_table->metadata_path, /*throw_on_error*/ true, /*remove_empty*/ false);
-            if (const auto * create = typeid_cast<const ASTCreateQuery *>(dropped_create.get()); create && isIvfOrganizedCreateQuery(*create))
+            if (const auto * create = typeid_cast<const ASTCreateQuery *>(dropped_create.get()); create && isIVFOrganizedCreateQuery(*create))
                 throw Exception(ErrorCodes::NOT_IMPLEMENTED, "UNDROP is not supported for ClusteredVectorMergeTree tables");
         }
         /// Check the limit before moving the metadata file: a table that cannot be attached must

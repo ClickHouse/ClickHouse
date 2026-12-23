@@ -15,7 +15,7 @@
 #include <Storages/IStorage.h>
 #include <Storages/StorageMaterializedView.h>
 #include <Parsers/ASTCreateQuery.h>
-#include <Storages/MergeTree/IvfOrganization.h>
+#include <Storages/MergeTree/IVFOrganization.h>
 #include <Storages/StorageTableFunction.h>
 #include <Storages/StorageTableProxy.h>
 #include <Storages/StorageTimeSeries.h>
@@ -358,7 +358,7 @@ BlockIO InterpreterDropQuery::executeToTableImpl(const ContextPtr & context_, AS
             if (current_query_ptr->as<const ASTDropQuery &>().table && !table->isDictionary())
             {
                 if (auto create_query = database->tryGetCreateTableQuery(table_id.table_name, context_))
-                    if (const auto * create = create_query->as<ASTCreateQuery>(); create && isIvfOrganizedCreateQuery(*create))
+                    if (const auto * create = create_query->as<ASTCreateQuery>(); create && isIVFOrganizedCreateQuery(*create))
                         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "DETACH TABLE is not supported for ClusteredVectorMergeTree tables");
             }
 
@@ -463,7 +463,7 @@ BlockIO InterpreterDropQuery::executeToTableImpl(const ContextPtr & context_, AS
             bool has_ivf_organization = false;
             if (auto create_query = database->tryGetCreateTableQuery(table_id.table_name, context_))
                 if (const auto * create = create_query->as<ASTCreateQuery>())
-                    has_ivf_organization = isIvfOrganizedCreateQuery(*create);
+                    has_ivf_organization = isIVFOrganizedCreateQuery(*create);
 
             TableExclusiveLockHolder table_lock;
             if (database->getUUID() == UUIDHelpers::Nil)
@@ -525,7 +525,7 @@ BlockIO InterpreterDropQuery::executeToTableImpl(const ContextPtr & context_, AS
                     {
                         try
                         {
-                            dropIvfInnerObjects(table_id, context_, /*sync=*/ false);
+                            dropIVFInnerObjects(table_id, context_, /*sync=*/ false);
                         }
                         catch (...)
                         {
@@ -539,7 +539,7 @@ BlockIO InterpreterDropQuery::executeToTableImpl(const ContextPtr & context_, AS
 
             /// Drop the hidden objects owned by the IVF organization of the table.
             if (has_ivf_organization)
-                dropIvfInnerObjects(table_id, context_, query.sync);
+                dropIVFInnerObjects(table_id, context_, query.sync);
         }
 
         db = database;
@@ -933,7 +933,7 @@ BlockIO InterpreterDropQuery::executeToDatabaseImpl(const ASTDropQuery & query, 
                 continue;
 
             /// The centroids of a ClusteredVectorMergeTree table are not data: they are dropped with the table, but not truncated.
-            if (isIvfInnerObject(table_ptr->getStorageID()))
+            if (isIVFInnerObject(table_ptr->getStorageID()))
                 continue;
 
             const auto & storage_id = table_ptr->getStorageID();

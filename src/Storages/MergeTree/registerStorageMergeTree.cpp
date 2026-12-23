@@ -3,7 +3,7 @@
 #include <Storages/MergeTree/MergeTreeIndexMinMax.h>
 #include <Storages/MergeTree/MergeTreeIndices.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
-#include <Storages/MergeTree/IvfOrganization.h>
+#include <Storages/MergeTree/IVFOrganization.h>
 #include <Storages/MergeTree/UniqueKey/UniqueKeyEncoding.h>
 #include <Storages/MergeTree/extractZooKeeperPathFromReplicatedTableDef.h>
 #include <Storages/StorageFactory.h>
@@ -594,7 +594,7 @@ static StoragePtr create(const StorageFactory::Arguments & args)
     else if (name_part == "ClusteredVector")
     {
         /// ClusteredVectorMergeTree has no merging mode of its own; its arguments describe how the rows are organized for vector
-        /// search (see IvfOrganization.h).
+        /// search (see IVFOrganization.h).
     }
     else if (!name_part.empty())
         throw Exception(ErrorCodes::UNKNOWN_STORAGE, "Unknown storage {}",
@@ -1097,7 +1097,7 @@ static StoragePtr create(const StorageFactory::Arguments & args)
 
             /// The arguments are checked here, the columns and the primary key in MergeTreeData::checkProperties.
             metadata.ivf_organization = ivf_organization;
-            parseIvfOrganization(metadata.ivf_organization);
+            parseIVFOrganization(metadata.ivf_organization);
         }
 
         /// Previously validated definitions must stay loadable even if the current strictness settings

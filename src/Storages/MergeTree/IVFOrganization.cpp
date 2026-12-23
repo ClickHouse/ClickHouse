@@ -1,4 +1,4 @@
-#include <Storages/MergeTree/IvfOrganization.h>
+#include <Storages/MergeTree/IVFOrganization.h>
 #include <Storages/StorageTableProxy.h>
 
 #include <Access/Common/AccessFlags.h>
@@ -119,7 +119,7 @@ constexpr UInt64 IVF_COARSE_LEVEL_MIN_LEAVES = 8192;
 const std::set<String> ivf_distance_functions = {"L2Distance", "cosineDistance"};
 
 /// length(vec) = dimensions, the expression of the constraint IVF_DIMENSIONS_CONSTRAINT.
-ASTPtr makeIvfDimensionsCheck(const String & vector_column, UInt64 dimensions)
+ASTPtr makeIVFDimensionsCheck(const String & vector_column, UInt64 dimensions)
 {
     return makeASTOperator("equals", makeASTFunction("length", make_intrusive<ASTIdentifier>(vector_column)), make_intrusive<ASTLiteral>(dimensions));
 }
@@ -189,7 +189,7 @@ void getClustering(const ASTPtr & ast, String & clustering_function, Array & clu
 
 }
 
-IvfOrganization parseIvfOrganization(const ASTPtr & organization)
+IVFOrganization parseIVFOrganization(const ASTPtr & organization)
 {
     const auto * function = organization ? organization->as<ASTFunction>() : nullptr;
     if (!function || function->name != "IVF")
@@ -203,7 +203,7 @@ IvfOrganization parseIvfOrganization(const ASTPtr & organization)
             "ClusteredVectorMergeTree must have the arguments vector column, distance function and dimensions, followed by named "
             "arguments, e.g. ClusteredVectorMergeTree(vec, 'L2Distance', 768, samples = 'samples', clustering = hierarchicalKMeans(1024))");
 
-    IvfOrganization result;
+    IVFOrganization result;
     result.vector_column = getColumnArgument(children[ARG_VECTOR_COLUMN], ARG_VECTOR_COLUMN);
     result.cluster_id_column = DEFAULT_CLUSTER_ID_COLUMN;
 
@@ -298,7 +298,7 @@ namespace
 {
 
 /// An unqualified samples table name refers to the database of the table.
-QualifiedTableName resolveSamplesTable(const IvfOrganization & arguments, const String & current_database)
+QualifiedTableName resolveSamplesTable(const IVFOrganization & arguments, const String & current_database)
 {
     auto samples_table = QualifiedTableName::parseFromString(arguments.samples_table);
     if (samples_table.database.empty())
@@ -308,7 +308,7 @@ QualifiedTableName resolveSamplesTable(const IvfOrganization & arguments, const 
 
 }
 
-bool isIvfOrganizedCreateQuery(const ASTCreateQuery & create)
+bool isIVFOrganizedCreateQuery(const ASTCreateQuery & create)
 {
     return create.storage && create.storage->engine && create.storage->engine->name == "ClusteredVectorMergeTree";
 }
@@ -372,17 +372,17 @@ ASTPtr prependColumnToKey(const String & column_name, const IAST * key, const ch
 
 }
 
-void addIvfClusterIdColumn(ASTCreateQuery & create)
+void addIVFClusterIdColumn(ASTCreateQuery & create)
 {
     /// Without a column list (e.g. CREATE TABLE ... AS other_table) there is nothing to add to; such queries are rejected later.
-    if (!isIvfOrganizedCreateQuery(create) || !create.columns_list || !create.columns_list->columns)
+    if (!isIVFOrganizedCreateQuery(create) || !create.columns_list || !create.columns_list->columns)
         return;
 
     auto & storage = *create.storage;
     auto organization = makeASTFunction("IVF");
     if (storage.engine->arguments)
         organization->arguments->children = storage.engine->arguments->children;
-    const IvfOrganization arguments = parseIvfOrganization(organization);
+    const IVFOrganization arguments = parseIVFOrganization(organization);
     const String & cluster_id_column = arguments.cluster_id_column;
 
     /// The added column's expression reads the vector column, so the vector column is checked first: otherwise the analysis of
@@ -412,7 +412,7 @@ void addIvfClusterIdColumn(ASTCreateQuery & create)
         checkVectorColumnType(arguments.vector_column, DataTypeFactory::instance().get(type));
 
     /// cid UInt64 MATERIALIZED __ivfAssign(vec, 'table'). The reference to the table is replaced by its UUID when the table is
-    /// created (see rewriteIvfSelfReferences). Precomputed cluster ids can be inserted with the setting
+    /// created (see rewriteIVFSelfReferences). Precomputed cluster ids can be inserted with the setting
     /// insert_allow_materialized_columns.
     auto declaration = make_intrusive<ASTColumnDeclaration>();
     declaration->name = cluster_id_column;
@@ -427,7 +427,7 @@ void addIvfClusterIdColumn(ASTCreateQuery & create)
     auto constraint = make_intrusive<ASTConstraintDeclaration>();
     constraint->name = IVF_DIMENSIONS_CONSTRAINT;
     constraint->type = ASTConstraintDeclaration::Type::CHECK;
-    constraint->set(constraint->expr, makeIvfDimensionsCheck(arguments.vector_column, arguments.dimensions));
+    constraint->set(constraint->expr, makeIVFDimensionsCheck(arguments.vector_column, arguments.dimensions));
     if (!create.columns_list->constraints)
         create.columns_list->set(create.columns_list->constraints, make_intrusive<ASTExpressionList>());
     create.columns_list->constraints->children.push_back(constraint);
@@ -450,12 +450,12 @@ namespace
 
 /// Contract of clustering functions: the result is either the leaf centroids, Array(Array(Float32)), or the tree of centroids,
 /// Array(Tuple(vec Array(Float32), level UInt8, cid UInt32, parent UInt32)) with named elements in any order.
-struct IvfClusteringResult
+struct IVFClusteringResult
 {
     bool is_tree = false;
 };
 
-IvfClusteringResult checkClusteringResultType(const DataTypePtr & type, const String & clustering_function)
+IVFClusteringResult checkClusteringResultType(const DataTypePtr & type, const String & clustering_function)
 {
     const auto float32 = make_intrusive<DataTypeFloat32>();
     const auto vector = make_intrusive<DataTypeArray>(float32);
@@ -480,7 +480,7 @@ IvfClusteringResult checkClusteringResultType(const DataTypePtr & type, const St
     const std::map<String, DataTypePtr> expected_elements = {
         {"vec", vector}, {"level", make_intrusive<DataTypeUInt8>()}, {"cid", make_intrusive<DataTypeUInt32>()},
         {"parent", make_intrusive<DataTypeUInt32>()}};
-    IvfClusteringResult result{.is_tree = true};
+    IVFClusteringResult result{.is_tree = true};
     std::set<String> seen;
     for (size_t i = 0; i < tuple->getElements().size(); ++i)
     {
@@ -497,7 +497,7 @@ IvfClusteringResult checkClusteringResultType(const DataTypePtr & type, const St
 /// Instantiates the clustering function of the organization on the vector column of its samples table. This runs the function's own
 /// validation of its parameters and of the argument type, so the organization does not need to know the specifics of each algorithm.
 std::pair<StoragePtr, AggregateFunctionPtr> getClusteringFunction(
-    const IvfOrganization & arguments, const QualifiedTableName & samples_table, ContextPtr context)
+    const IVFOrganization & arguments, const QualifiedTableName & samples_table, ContextPtr context)
 {
     auto samples_storage = DatabaseCatalog::instance().tryGetTable(StorageID(samples_table.database, samples_table.table), context);
     if (!samples_storage)
@@ -528,8 +528,8 @@ namespace
 {
 
 /// Whether the expression of the cluster id column is the one the engine generates: __ivfAssign over the vector column with this
-/// table, by its name or by its UUID (rewriteIvfSelfReferences replaces the first by the second).
-bool isIvfClusterIdExpression(const ASTPtr & expression, const String & vector_column, const StorageID & table_id)
+/// table, by its name or by its UUID (rewriteIVFSelfReferences replaces the first by the second).
+bool isIVFClusterIdExpression(const ASTPtr & expression, const String & vector_column, const StorageID & table_id)
 {
     const auto * function = expression ? expression->as<ASTFunction>() : nullptr;
     if (!function || function->name != "__ivfAssign" || !function->arguments || function->arguments->children.size() != 2)
@@ -547,7 +547,7 @@ bool isIvfClusterIdExpression(const ASTPtr & expression, const String & vector_c
 
 }
 
-void checkIvfOrganizationForTable(
+void checkIVFOrganizationForTable(
     const StorageInMemoryMetadata & metadata,
     const KeyDescription & primary_key,
     bool check_samples_table,
@@ -556,7 +556,7 @@ void checkIvfOrganizationForTable(
     ContextPtr context)
 {
     const String & current_database = table_id.getDatabaseName();
-    const IvfOrganization arguments = parseIvfOrganization(metadata.ivf_organization);
+    const IVFOrganization arguments = parseIVFOrganization(metadata.ivf_organization);
 
     /// The vector column is Array(Float32|Float64|BFloat16).
     const auto vector_column = metadata.getColumns().tryGetPhysical(arguments.vector_column);
@@ -592,7 +592,7 @@ void checkIvfOrganizationForTable(
             throw Exception(ErrorCodes::NOT_IMPLEMENTED, "GROUP BY TTL is not supported for ClusteredVectorMergeTree tables");
 
         /// Precomputed cluster ids bypass the check of the vector length in __ivfAssign, so the constraint must stay.
-        const auto expected_check_hash = makeIvfDimensionsCheck(arguments.vector_column, arguments.dimensions)->getTreeHash(/*ignore_aliases=*/ true);
+        const auto expected_check_hash = makeIVFDimensionsCheck(arguments.vector_column, arguments.dimensions)->getTreeHash(/*ignore_aliases=*/ true);
         const auto & constraints = metadata.getConstraints().getConstraints();
         if (std::none_of(constraints.begin(), constraints.end(), [&](const ASTPtr & constraint)
             {
@@ -605,7 +605,7 @@ void checkIvfOrganizationForTable(
 
         const auto cluster_id_default = metadata.getColumns().getDefault(arguments.cluster_id_column);
         if (!cluster_id_default || cluster_id_default->kind != ColumnDefaultKind::Materialized
-            || !isIvfClusterIdExpression(cluster_id_default->expression, arguments.vector_column, table_id))
+            || !isIVFClusterIdExpression(cluster_id_default->expression, arguments.vector_column, table_id))
             throw Exception(ErrorCodes::NOT_IMPLEMENTED,
                 "Cluster id column {} of ClusteredVectorMergeTree must be MATERIALIZED __ivfAssign({}, '<this table>'), other expressions "
                 "are not supported", backQuoteIfNeed(arguments.cluster_id_column), backQuoteIfNeed(arguments.vector_column));
@@ -697,7 +697,7 @@ Block executeInternalSelect(const String & select_query, ContextPtr select_conte
     query_context->makeQueryContext();
     query_context->setCurrentQueryId({});
     /// The rows go to a table: a part of the result must not be written as if training had completed.
-    removeResultSettingsForIvfInternalQuery(query_context);
+    removeResultSettingsForIVFInternalQuery(query_context);
 
     std::optional<ThreadGroupSwitcher> switcher;
     if (!use_current_thread_group)
@@ -762,7 +762,7 @@ UInt64 executeInternalInsert(const String & insert_query, ContextPtr insert_cont
 
 }
 
-StorageID getIvfCentroidsTableID(const StorageID & table_id)
+StorageID getIVFCentroidsTableID(const StorageID & table_id)
 {
     return StorageID(table_id.getDatabaseName(), getInnerObjectName("ivf_quantizer", table_id));
 }
@@ -776,9 +776,9 @@ bool isSharedCatalogReplay([[maybe_unused]] const ContextPtr & context)
 #endif
 }
 
-void createIvfInnerObjects(const StorageID & table_id, const StorageInMemoryMetadata & metadata, ContextPtr context)
+void createIVFInnerObjects(const StorageID & table_id, const StorageInMemoryMetadata & metadata, ContextPtr context)
 {
-    if (!metadata.hasIvfOrganization() || isSharedCatalogReplay(context))
+    if (!metadata.hasIVFOrganization() || isSharedCatalogReplay(context))
         return;
 
     /// The internal objects are named after the table UUID, so that they survive RENAME of the table.
@@ -790,10 +790,10 @@ void createIvfInnerObjects(const StorageID & table_id, const StorageInMemoryMeta
     auto internal_context = Context::createCopy(context->getGlobalContext());
     internal_context->applySettingsChanges(context->getSettingsRef().changes());
 
-    const IvfOrganization arguments = parseIvfOrganization(metadata.ivf_organization);
-    const StorageID centroids_table_id = getIvfCentroidsTableID(table_id);
+    const IVFOrganization arguments = parseIVFOrganization(metadata.ivf_organization);
+    const StorageID centroids_table_id = getIVFCentroidsTableID(table_id);
 
-    /// The training reads the samples as the user who creates the table (see runIvfTraining), who must be allowed to read the
+    /// The training reads the samples as the user who creates the table (see runIVFTraining), who must be allowed to read the
     /// samples it uses.
     const auto samples_table = resolveSamplesTable(arguments, table_id.getDatabaseName());
     context->checkAccess(AccessType::SELECT, samples_table.database, samples_table.table, arguments.vector_column);
@@ -816,25 +816,25 @@ void createIvfInnerObjects(const StorageID & table_id, const StorageInMemoryMeta
         {
             try
             {
-                dropIvfInnerObjects(table_id, context, /*sync=*/ false);
+                dropIVFInnerObjects(table_id, context, /*sync=*/ false);
             }
             catch (...)
             {
-                tryLogCurrentException(getLogger("IvfCreate"), "Failed to drop the centroids table after a failed CREATE");
+                tryLogCurrentException(getLogger("IVFCreate"), "Failed to drop the centroids table after a failed CREATE");
             }
         }
         throw;
     }
 }
 
-void dropIvfInnerObjects(const StorageID & table_id, ContextPtr context, bool sync)
+void dropIVFInnerObjects(const StorageID & table_id, ContextPtr context, bool sync)
 {
     if (table_id.uuid == UUIDHelpers::Nil || isSharedCatalogReplay(context))
         return;
 
     /// Like the inner table of a materialized view: no DDL guards (they must be taken in name order), and synchronous as the drop of
     /// the table (only the query waits, not a background drop task).
-    dropInnerObject(getIvfCentroidsTableID(table_id), context, sync);
+    dropInnerObject(getIVFCentroidsTableID(table_id), context, sync);
 }
 
 namespace
@@ -842,7 +842,7 @@ namespace
 
 /// A centroid of the result of the clustering function, with the level, id and parent (an id at level + 1, 0 = none) that it has
 /// there. Plain centroids are leaves numbered from 1 in their order.
-struct IvfTrainedCentroid
+struct IVFTrainedCentroid
 {
     UInt8 level = 0;
     UInt64 id = 0;
@@ -850,14 +850,14 @@ struct IvfTrainedCentroid
 };
 
 /// The centroids of a training, before they get the cluster ids of the table: one row of vectors per node.
-struct IvfTrainedCentroids
+struct IVFTrainedCentroids
 {
-    VectorWithMemoryTracking<IvfTrainedCentroid> nodes;
+    VectorWithMemoryTracking<IVFTrainedCentroid> nodes;
     ColumnPtr vectors;
 };
 
 /// Reads the result of the clustering function (one row, see checkClusteringResultType).
-IvfTrainedCentroids readClusteringResult(const ColumnWithTypeAndName & result)
+IVFTrainedCentroids readClusteringResult(const ColumnWithTypeAndName & result)
 {
     if (result.column->size() != 1)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "The clustering function returned {} rows instead of one", result.column->size());
@@ -865,7 +865,7 @@ IvfTrainedCentroids readClusteringResult(const ColumnWithTypeAndName & result)
     const auto & array = assert_cast<const ColumnArray &>(*full);
     const auto & array_type = assert_cast<const DataTypeArray &>(*result.type);
 
-    IvfTrainedCentroids centroids;
+    IVFTrainedCentroids centroids;
     const size_t size = array.getData().size();
     centroids.nodes.resize(size);
     const auto * tuple_type = typeid_cast<const DataTypeTuple *>(array_type.getNestedType().get());
@@ -891,7 +891,7 @@ IvfTrainedCentroids readClusteringResult(const ColumnWithTypeAndName & result)
 /// Checks the trained centroids as a whole before anything is written, so the table keeps reading all rows instead of using wrong
 /// centroids: num_clusters leaves (level 0), the declared dimensions, unique non-zero ids per level, a parent one level up for every
 /// centroid below the top level, and a level 1 in a tree with the coarse level.
-void checkTrainedCentroids(const IvfTrainedCentroids & centroids, UInt64 dimensions, UInt64 num_clusters, bool require_level_1)
+void checkTrainedCentroids(const IVFTrainedCentroids & centroids, UInt64 dimensions, UInt64 num_clusters, bool require_level_1)
 {
     const auto & vectors = assert_cast<const ColumnArray &>(*centroids.vectors);
 
@@ -940,7 +940,7 @@ void checkTrainedCentroids(const IvfTrainedCentroids & centroids, UInt64 dimensi
 
 /// For cosine distance the centroids are normalized, because rows are assigned by L2 distance, which agrees with cosine distance only
 /// for unit vectors.
-void normalizeTrainedCentroids(IvfTrainedCentroids & centroids)
+void normalizeTrainedCentroids(IVFTrainedCentroids & centroids)
 {
     auto vectors = IColumn::mutate(std::move(centroids.vectors));
     auto & array = assert_cast<ColumnArray &>(*vectors);
@@ -981,7 +981,7 @@ ColumnPtr assignNearest(const ColumnPtr & vectors, const ColumnPtr & candidates,
 /// the leaves under the nearest ones (see __ivfAssign): about the square root of their number of coarse centroids, trained with
 /// hierarchicalKMeans over the leaves, as level 1. Every leaf gets its nearest coarse centroid as parent; the clusters split from a
 /// leaf later inherit its parent.
-void deriveCoarseLevel(IvfTrainedCentroids & centroids, bool cosine, UInt64 seed, ContextPtr context)
+void deriveCoarseLevel(IVFTrainedCentroids & centroids, bool cosine, UInt64 seed, ContextPtr context)
 {
     const UInt64 num_leaves = centroids.nodes.size();
     const UInt64 num_coarse = static_cast<UInt64>(std::llround(std::sqrt(static_cast<double>(num_leaves))));
@@ -1020,7 +1020,7 @@ void deriveCoarseLevel(IvfTrainedCentroids & centroids, bool cosine, UInt64 seed
 /// leaves, ordered by parent, get ranges of cluster ids of equal size covering the leaf ids of the epoch, so that the leaves under one
 /// coarse centroid have neighbouring ids; the leaf ids of the clustering function are not kept. The centroids above the leaves get the
 /// ids of their level (see ivfUpperLevelClusterId), and so do the parents.
-Block buildCentroidsBlock(const IvfTrainedCentroids & centroids, UInt64 num_clusters, UInt64 epoch)
+Block buildCentroidsBlock(const IVFTrainedCentroids & centroids, UInt64 num_clusters, UInt64 epoch)
 {
     const UInt64 first_leaf_id = ivfFirstLeafIdOfEpoch(epoch);
     const UInt64 end_cluster_id = ivfEndClusterIdOfEpoch(epoch);
@@ -1061,7 +1061,7 @@ Block buildCentroidsBlock(const IvfTrainedCentroids & centroids, UInt64 num_clus
         vectors->insertFrom(*centroids.vectors, order[row]);
     }
 
-    /// The columns of the INSERT of IvfTraining.
+    /// The columns of the INSERT of IVFTraining.
     return Block{
         {std::move(levels), make_intrusive<DataTypeUInt8>(), "level"},
         {std::move(ids), make_intrusive<DataTypeUInt64>(), "cid"},
@@ -1075,11 +1075,11 @@ Block buildCentroidsBlock(const IvfTrainedCentroids & centroids, UInt64 num_clus
 
 }
 
-IvfTraining prepareIvfTraining(const StorageID & table_id, const StorageInMemoryMetadata & metadata, ContextPtr context)
+IVFTraining prepareIVFTraining(const StorageID & table_id, const StorageInMemoryMetadata & metadata, ContextPtr context)
 {
-    const IvfOrganization arguments = parseIvfOrganization(metadata.ivf_organization);
+    const IVFOrganization arguments = parseIVFOrganization(metadata.ivf_organization);
     const auto samples_table = resolveSamplesTable(arguments, table_id.getDatabaseName());
-    const StorageID centroids_table_id = getIvfCentroidsTableID(table_id);
+    const StorageID centroids_table_id = getIVFCentroidsTableID(table_id);
 
     Strings clustering_parameters;
     for (const auto & parameter : arguments.clustering_parameters)
@@ -1090,7 +1090,7 @@ IvfTraining prepareIvfTraining(const StorageID & table_id, const StorageInMemory
     const UInt64 num_clusters = arguments.clustering_parameters[0].safeGet<UInt64>();
 
     /// Only the aggregation runs as a query, with the grants, row policies, memory and progress of the user's query; the result
-    /// (at most the centroids) is turned into the rows of the centroids table in memory, see runIvfTraining.
+    /// (at most the centroids) is turned into the rows of the centroids table in memory, see runIVFTraining.
     const String select_query = fmt::format("SELECT {}({})({}) FROM {}",
         backQuoteIfNeed(arguments.clustering_function), fmt::join(clustering_parameters, ", "),
         backQuoteIfNeed(arguments.vector_column), samples_storage->getStorageID().getFullTableName());
@@ -1103,7 +1103,7 @@ IvfTraining prepareIvfTraining(const StorageID & table_id, const StorageInMemory
     if (arguments.clustering_function == "hierarchicalKMeans" && arguments.clustering_parameters.size() > 4)
         coarse_seed = arguments.clustering_parameters[4].safeGet<UInt64>();
 
-    return IvfTraining{
+    return IVFTraining{
         .table_id = table_id,
         .select_query = select_query,
         .insert_query = insert_query,
@@ -1117,15 +1117,15 @@ IvfTraining prepareIvfTraining(const StorageID & table_id, const StorageInMemory
         .coarse_seed = coarse_seed};
 }
 
-static Block buildIvfCentroids(const IvfTraining & training, const ColumnWithTypeAndName & clustering_result, ContextPtr context)
+static Block buildIVFCentroids(const IVFTraining & training, const ColumnWithTypeAndName & clustering_result, ContextPtr context)
 {
     /// The query is analyzed again when it runs, after the samples table may have been replaced: its result is checked again, as
-    /// in prepareIvfTraining, before its columns are read.
+    /// in prepareIVFTraining, before its columns are read.
     if (checkClusteringResultType(clustering_result.type, clustering_result.name).is_tree != training.is_tree)
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
             "The clustering function {} returned {} while the centroids were trained, unlike when the CREATE query was analyzed",
             clustering_result.name, clustering_result.type->getName());
-    IvfTrainedCentroids centroids = readClusteringResult(clustering_result);
+    IVFTrainedCentroids centroids = readClusteringResult(clustering_result);
     checkTrainedCentroids(centroids, training.dimensions, training.num_clusters, training.is_tree && training.with_coarse_level);
     if (training.cosine)
         normalizeTrainedCentroids(centroids);
@@ -1138,7 +1138,7 @@ static Block buildIvfCentroids(const IvfTraining & training, const ColumnWithTyp
     return buildCentroidsBlock(centroids, training.num_clusters, /*epoch=*/ 0);
 }
 
-UInt64 runIvfTraining(const IvfTraining & training, ContextPtr query_context)
+UInt64 runIVFTraining(const IVFTraining & training, ContextPtr query_context)
 {
     /// The samples are read with the user, roles and therefore row policies of the query, and its progress is the progress of the
     /// query. The hidden objects are written internally, since they need no grants of the user.
@@ -1148,7 +1148,7 @@ UInt64 runIvfTraining(const IvfTraining & training, ContextPtr query_context)
     const Block result = executeInternalSelect(training.select_query, query_context, /*use_current_thread_group=*/ true);
     if (result.rows() != 1 || result.columns() != 1)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "The clustering query returned {} rows and {} columns", result.rows(), result.columns());
-    return executeInternalInsert(training.insert_query, insert_context, buildIvfCentroids(training, result.getByPosition(0), insert_context));
+    return executeInternalInsert(training.insert_query, insert_context, buildIVFCentroids(training, result.getByPosition(0), insert_context));
 }
 
 namespace
@@ -1158,10 +1158,10 @@ namespace
 /// and returns one status row per phase. Running as a pipeline (rather than inside the interpreter) is what lets the client of the query keep the connection
 /// and see progress, however long training takes: the server sends progress packets while the pipeline runs. If a phase fails, the
 /// hidden objects are dropped again and the table is not created.
-class IvfCreateSource final : public ISource
+class IVFCreateSource final : public ISource
 {
 public:
-    IvfCreateSource(IvfTraining training_, std::function<bool()> add_table_, std::function<void()> start_table_, ContextPtr context_)
+    IVFCreateSource(IVFTraining training_, std::function<bool()> add_table_, std::function<void()> start_table_, ContextPtr context_)
         : ISource(std::make_shared<const Block>(getHeader()), /*enable_auto_progress=*/ false)
         , training(std::move(training_))
         , add_table(std::move(add_table_))
@@ -1170,13 +1170,13 @@ public:
     {
     }
 
-    ~IvfCreateSource() override
+    ~IVFCreateSource() override
     {
         /// Also when the query is cancelled, which does not call generate again.
         dropInnerObjectsIfNotAdded();
     }
 
-    String getName() const override { return "IvfCreate"; }
+    String getName() const override { return "IVFCreate"; }
 
     static Block getHeader()
     {
@@ -1212,7 +1212,7 @@ private:
     Chunk trainAndCreate()
     {
         Stopwatch training_watch;
-        const UInt64 rows = runIvfTraining(training, context);
+        const UInt64 rows = runIVFTraining(training, context);
         const Float64 training_seconds = training_watch.elapsedSeconds();
         String training_details = fmt::format("{} clusters of {} dimensions", training.num_clusters, training.dimensions);
         if (rows > training.num_clusters)
@@ -1249,15 +1249,15 @@ private:
         dropped = true;
         try
         {
-            dropIvfInnerObjects(training.table_id, context, /*sync=*/ false);
+            dropIVFInnerObjects(training.table_id, context, /*sync=*/ false);
         }
         catch (...)
         {
-            tryLogCurrentException(getLogger("IvfCreate"), "Failed to drop the hidden objects after a failed CREATE");
+            tryLogCurrentException(getLogger("IVFCreate"), "Failed to drop the hidden objects after a failed CREATE");
         }
     }
 
-    IvfTraining training;
+    IVFTraining training;
     std::function<bool()> add_table;
     std::function<void()> start_table;
     ContextPtr context;
@@ -1268,7 +1268,7 @@ private:
 
 }
 
-ASTPtr makeIvfOrganization(const ASTCreateQuery & create)
+ASTPtr makeIVFOrganization(const ASTCreateQuery & create)
 {
     auto organization = makeASTFunction("IVF");
     if (create.storage && create.storage->engine && create.storage->engine->arguments)
@@ -1277,14 +1277,14 @@ ASTPtr makeIvfOrganization(const ASTCreateQuery & create)
     return organization;
 }
 
-QueryPipeline makeIvfCreatePipeline(
-    IvfTraining training, std::function<bool()> add_table, std::function<void()> start_table, ContextPtr context)
+QueryPipeline makeIVFCreatePipeline(
+    IVFTraining training, std::function<bool()> add_table, std::function<void()> start_table, ContextPtr context)
 {
-    return QueryPipeline(std::make_shared<IvfCreateSource>(
+    return QueryPipeline(std::make_shared<IVFCreateSource>(
         std::move(training), std::move(add_table), std::move(start_table), std::move(context)));
 }
 
-bool rewriteIvfSelfReferences(const StorageID & table_id, ColumnsDescription & columns)
+bool rewriteIVFSelfReferences(const StorageID & table_id, ColumnsDescription & columns)
 {
     if (table_id.uuid == UUIDHelpers::Nil)
         return false;
@@ -1326,19 +1326,19 @@ bool rewriteIvfSelfReferences(const StorageID & table_id, ColumnsDescription & c
     return !rewritten.empty();
 }
 
-std::shared_ptr<IvfMergeObserver> IvfMergeObserver::tryCreate(
+std::shared_ptr<IVFMergeObserver> IVFMergeObserver::tryCreate(
     const StorageInMemoryMetadata & metadata, const StorageID & table_id, const String & part_name)
 {
-    if (!metadata.hasIvfOrganization())
+    if (!metadata.hasIVFOrganization())
         return nullptr;
-    const IvfOrganization arguments = parseIvfOrganization(metadata.ivf_organization);
+    const IVFOrganization arguments = parseIVFOrganization(metadata.ivf_organization);
     if (arguments.target_cluster_size == 0)
         return nullptr;
-    return std::shared_ptr<IvfMergeObserver>(
-        new IvfMergeObserver(arguments.cluster_id_column, arguments.target_cluster_size, table_id, part_name));
+    return std::shared_ptr<IVFMergeObserver>(
+        new IVFMergeObserver(arguments.cluster_id_column, arguments.target_cluster_size, table_id, part_name));
 }
 
-IvfMergeObserver::IvfMergeObserver(String cluster_id_column_, UInt64 target_cluster_size_, StorageID table_id_, String part_name_)
+IVFMergeObserver::IVFMergeObserver(String cluster_id_column_, UInt64 target_cluster_size_, StorageID table_id_, String part_name_)
     : cluster_id_column(std::move(cluster_id_column_))
     , target_cluster_size(target_cluster_size_)
     , table_id(std::move(table_id_))
@@ -1346,7 +1346,7 @@ IvfMergeObserver::IvfMergeObserver(String cluster_id_column_, UInt64 target_clus
 {
 }
 
-void IvfMergeObserver::consume(const Block & block)
+void IVFMergeObserver::consume(const Block & block)
 {
     const auto column = block.getByName(cluster_id_column).column->convertToFullColumnIfConst()->convertToFullColumnIfSparse();
     const auto & cluster_ids = assert_cast<const ColumnUInt64 &>(*column).getData();
@@ -1362,7 +1362,7 @@ void IvfMergeObserver::consume(const Block & block)
     }
 }
 
-void IvfMergeObserver::closeCluster()
+void IVFMergeObserver::closeCluster()
 {
     if (!has_cluster)
         return;
@@ -1378,25 +1378,25 @@ void IvfMergeObserver::closeCluster()
     cluster_rows = 0;
 }
 
-void IvfMergeObserver::finish()
+void IVFMergeObserver::finish()
 {
     closeCluster();
     if (num_large_clusters == 0)
         return;
-    LOG_INFO(getLogger("IvfMergeObserver"),
+    LOG_INFO(getLogger("IVFMergeObserver"),
         "Merge into part {} of IVF table {}: {} of {} clusters exceed target_cluster_size = {} (largest: cluster {} with {} rows); "
         "they could be split here",
         part_name, table_id.getNameForLogs(), num_large_clusters, num_clusters, target_cluster_size, largest_cluster, largest_cluster_rows);
 }
 
-bool isIvfInnerObject(const StorageID & table_id)
+bool isIVFInnerObject(const StorageID & table_id)
 {
     static constexpr std::string_view prefix = "_ivf_quantizer_";
     UUID owner_uuid;
     return table_id.table_name.starts_with(prefix) && tryParse(owner_uuid, table_id.table_name.substr(prefix.size()));
 }
 
-void removeResultSettingsForIvfInternalQuery(ContextMutablePtr context)
+void removeResultSettingsForIVFInternalQuery(ContextMutablePtr context)
 {
     context->setSetting("max_result_rows", Field(UInt64(0)));
     context->setSetting("max_result_bytes", Field(UInt64(0)));
@@ -1412,8 +1412,8 @@ void removeResultSettingsForIvfInternalQuery(ContextMutablePtr context)
 }
 
 
-std::shared_ptr<const IIvfCentroids> getIvfCentroids(
-    const String & table_uuid, const ContextPtr & context, bool for_insert, const IvfCentroidsBuilder & build)
+std::shared_ptr<const IIVFCentroids> getIVFCentroids(
+    const String & table_uuid, const ContextPtr & context, bool for_insert, const IVFCentroidsBuilder & build)
 {
     UUID uuid;
     if (!tryParse(uuid, table_uuid) || uuid == UUIDHelpers::Nil)
@@ -1432,17 +1432,17 @@ std::shared_ptr<const IIvfCentroids> getIvfCentroids(
         throw_unknown();
     const auto table = castStorage<StorageMergeTree>(storage, DeferredTable::Load);
     const auto metadata = table ? table->getInMemoryMetadataPtr(context, /*bypass_metadata_cache=*/ false) : nullptr;
-    if (!metadata || !metadata->hasIvfOrganization())
+    if (!metadata || !metadata->hasIVFOrganization())
         throw_unknown();
 
-    const IvfOrganization organization = parseIvfOrganization(metadata->ivf_organization);
+    const IVFOrganization organization = parseIVFOrganization(metadata->ivf_organization);
     /// A writer inserts the vector column (the cluster id is computed from it), so `INSERT` on that column is enough.
     if (!for_insert
         || !context->getAccess()->isGranted(
             AccessType::INSERT, table_id.getDatabaseName(), table_id.getTableName(), organization.vector_column))
         context->checkAccess(AccessType::SELECT, table_id.getDatabaseName(), table_id.getTableName(), organization.vector_column);
 
-    const StorageID centroids_table_id = getIvfCentroidsTableID(table_id);
+    const StorageID centroids_table_id = getIVFCentroidsTableID(table_id);
     const auto centroids_table = castStorage<MergeTreeData>(
         DatabaseCatalog::instance().getTable(centroids_table_id, context->getGlobalContext()), DeferredTable::Load);
     if (!centroids_table)
@@ -1459,7 +1459,7 @@ std::shared_ptr<const IIvfCentroids> getIvfCentroids(
     const UInt128 version = hash.get128();
 
     /// Held while the centroids are built: the queries which need them would only build them as well.
-    auto & cache = table->getIvfCentroidsCache();
+    auto & cache = table->getIVFCentroidsCache();
     std::lock_guard lock(cache.mutex);
     if (cache.centroids && cache.version == version)
         return cache.centroids;

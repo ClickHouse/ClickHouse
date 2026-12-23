@@ -2,7 +2,7 @@
 -- The engine is supported in Atomic databases only.
 
 -- Tests that merges of a ClusteredVectorMergeTree table with target_cluster_size report the clusters of the new part which exceed it
--- (see IvfMergeObserver), and change neither the rows nor the centroids. Tables without target_cluster_size report nothing.
+-- (see IVFMergeObserver), and change neither the rows nor the centroids. Tables without target_cluster_size report nothing.
 
 SET allow_experimental_clustered_vector_merge_tree = 1;
 
@@ -30,10 +30,10 @@ SELECT count() FROM system.parts WHERE database = currentDatabase() AND table = 
 SYSTEM FLUSH LOGS text_log;
 SELECT extract(message, '\\d+ of \\d+ clusters exceed target_cluster_size = \\d+')
 FROM system.text_log
-WHERE event_date >= yesterday() AND event_time >= now() - 600 AND logger_name = 'IvfMergeObserver' AND message LIKE '%IVF table ' || currentDatabase() || '.tab (%';
+WHERE event_date >= yesterday() AND event_time >= now() - 600 AND logger_name = 'IVFMergeObserver' AND message LIKE '%IVF table ' || currentDatabase() || '.tab (%';
 SELECT count()
 FROM system.text_log
-WHERE event_date >= yesterday() AND event_time >= now() - 600 AND logger_name = 'IvfMergeObserver' AND message LIKE '%IVF table ' || currentDatabase() || '.tab\\_no\\_target %';
+WHERE event_date >= yesterday() AND event_time >= now() - 600 AND logger_name = 'IVFMergeObserver' AND message LIKE '%IVF table ' || currentDatabase() || '.tab\\_no\\_target %';
 
 DROP TABLE IF EXISTS tab_no_target;
 DROP TABLE IF EXISTS tab;

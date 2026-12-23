@@ -92,7 +92,7 @@
 #include <Interpreters/DDLTask.h>
 #include <Interpreters/InterpreterFactory.h>
 #include <Interpreters/InterpreterCreateQuery.h>
-#include <Storages/MergeTree/IvfOrganization.h>
+#include <Storages/MergeTree/IVFOrganization.h>
 #include <Interpreters/replaceLegacyToTime.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
 #include <Interpreters/InterpreterInsertQuery.h>
@@ -1502,7 +1502,7 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
     /// A new ClusteredVectorMergeTree table gets its cluster id column and the ORDER BY prefix. The definition is
     /// stored with them, so a stored definition (ATTACH, a replica or RESTORE replaying it) already has them.
     if (mode == LoadingStrictnessLevel::CREATE && !create.attach)
-        addIvfClusterIdColumn(create);
+        addIVFClusterIdColumn(create);
 
     TableProperties properties;
     TableLockHolder as_storage_lock;
@@ -2900,7 +2900,7 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
     /// after the UUID of the table, which the server assigns, and its centroids are trained by that query. Checked
     /// before ON CLUSTER sends the query to other hosts and before the paths of CREATE OR REPLACE TEMPORARY TABLE; the
     /// other unsupported forms are checked below.
-    if (!create.attach && isIvfOrganizedCreateQuery(create))
+    if (!create.attach && isIVFOrganizedCreateQuery(create))
     {
         if (!create.cluster.empty())
             throw Exception(ErrorCodes::NOT_IMPLEMENTED,
@@ -3070,7 +3070,7 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
 
     /// ATTACH TABLE (with the stored or a full definition) would take the table without creating or checking its hidden objects,
     /// whose names also depend on the database. Stored tables are loaded by their database, not by this query.
-    if (create.attach && isIvfOrganizedCreateQuery(create))
+    if (create.attach && isIVFOrganizedCreateQuery(create))
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "ATTACH TABLE is not supported for ClusteredVectorMergeTree tables");
 
     /// Both a definition supplied to this interpreter directly (RESTORE re-parses one from a backup)
@@ -3369,7 +3369,7 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
                 "ClusteredVectorMergeTree is not supported as the engine of the inner table of a materialized view");
     }
 
-    if (!create.attach && isIvfOrganizedCreateQuery(create))
+    if (!create.attach && isIVFOrganizedCreateQuery(create))
     {
         /// These create the table under a temporary name and rename it, which skips creating the hidden objects of the
         /// table.
@@ -3507,10 +3507,10 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
     }
 
     /// A table organized by IVF trains its centroids first, in the pipeline of this query, and is created only then.
-    if (!create.attach && !create.isTemporary() && isIvfOrganizedCreateQuery(create))
+    if (!create.attach && !create.isTemporary() && isIVFOrganizedCreateQuery(create))
     {
         ddl_guard.reset();
-        return createIvfTableWithTraining(create, properties, mode);
+        return createIVFTableWithTraining(create, properties, mode);
     }
 
     /// Actually creates table
@@ -3581,7 +3581,7 @@ struct InterpreterCreateQuery::UnpublishedTable
     }
 };
 
-BlockIO InterpreterCreateQuery::createIvfTableWithTraining(
+BlockIO InterpreterCreateQuery::createIVFTableWithTraining(
     ASTCreateQuery & create, const TableProperties & properties, LoadingStrictnessLevel mode)
 {
     /// The hidden objects are named after the UUID of the table, which is assigned here, before the table exists.
@@ -3598,30 +3598,30 @@ BlockIO InterpreterCreateQuery::createIvfTableWithTraining(
 
     const StorageID table_id(create.getDatabase(), create.getTable(), create.uuid);
     StorageInMemoryMetadata metadata;
-    metadata.ivf_organization = makeIvfOrganization(create);
-    createIvfInnerObjects(table_id, metadata, getContext());
+    metadata.ivf_organization = makeIVFOrganization(create);
+    createIVFInnerObjects(table_id, metadata, getContext());
 
     /// The table is built and checked before the training, so that a wrong declaration fails at once rather than after
     /// the training; it is added to the database after the training.
     UnpublishedTablePtr table;
-    std::optional<IvfTraining> training;
+    std::optional<IVFTraining> training;
     try
     {
         DDLGuardPtr ddl_guard;
         if (!doCreateTable(create, properties, ddl_guard, mode, &table))
         {
-            dropIvfInnerObjects(table_id, getContext(), /*sync=*/ false);
+            dropIVFInnerObjects(table_id, getContext(), /*sync=*/ false);
             return {};
         }
         ddl_guard.reset();
         /// The UUID was assigned above, not by the user.
         table->clear_caches = table->clear_caches && has_explicit_uuid;
-        training.emplace(prepareIvfTraining(table_id, metadata, getContext()));
+        training.emplace(prepareIVFTraining(table_id, metadata, getContext()));
     }
     catch (...)
     {
         table.reset();
-        dropIvfInnerObjects(table_id, getContext(), /*sync=*/ false);
+        dropIVFInnerObjects(table_id, getContext(), /*sync=*/ false);
         throw;
     }
 
@@ -3657,7 +3657,7 @@ BlockIO InterpreterCreateQuery::createIvfTableWithTraining(
     };
 
     BlockIO io;
-    io.pipeline = makeIvfCreatePipeline(std::move(*training), std::move(add_table), std::move(start_table), getContext());
+    io.pipeline = makeIVFCreatePipeline(std::move(*training), std::move(add_table), std::move(start_table), getContext());
     return io;
 }
 
@@ -3800,8 +3800,8 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
 
     /// References of the table to itself in __ivfAssign are replaced by its UUID.
     ColumnsDescription columns = properties.columns;
-    if (!create.attach && isIvfOrganizedCreateQuery(create) && create.columns_list && create.columns_list->columns
-        && rewriteIvfSelfReferences(StorageID(create.getDatabase(), create.getTable(), create.uuid), columns))
+    if (!create.attach && isIVFOrganizedCreateQuery(create) && create.columns_list && create.columns_list->columns
+        && rewriteIVFSelfReferences(StorageID(create.getDatabase(), create.getTable(), create.uuid), columns))
         create.columns_list->setOrReplace(create.columns_list->columns, formatColumns(columns));
 
     String storage_name = create.is_dictionary ? "Dictionary" : "Table";

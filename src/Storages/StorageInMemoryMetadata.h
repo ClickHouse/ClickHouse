@@ -322,8 +322,8 @@ struct StorageInMemoryMetadata
     ASTPtr getUniqueKeyAST() const { return unique_key.definition_ast; }
 
     /// Returns the organization of a ClusteredVectorMergeTree table or nullptr for other tables.
-    ASTPtr getIvfOrganizationAST() const { return ivf_organization; }
-    bool hasIvfOrganization() const { return ivf_organization != nullptr; }
+    ASTPtr getIVFOrganizationAST() const { return ivf_organization; }
+    bool hasIVFOrganization() const { return ivf_organization != nullptr; }
     /// Storage has user-defined (in CREATE query) unique key.
     bool isUniqueKeyDefined() const;
     /// Storage has unique key (at least one column).

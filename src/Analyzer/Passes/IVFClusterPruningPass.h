@@ -7,10 +7,10 @@ namespace DB
 
 /// For a ClusteredVectorMergeTree table, rewrites ORDER BY dist(vec, q) LIMIT k by adding WHERE cid IN (SELECT cid FROM centroids
 /// WHERE level = 0 ORDER BY dist(vec, q) LIMIT nprobe), so that primary key pruning reads only the probed clusters.
-class IvfClusterPruningPass final : public IQueryTreePass
+class IVFClusterPruningPass final : public IQueryTreePass
 {
 public:
-    String getName() override { return "IvfClusterPruning"; }
+    String getName() override { return "IVFClusterPruning"; }
 
     String getDescription() override
     {

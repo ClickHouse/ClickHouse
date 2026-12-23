@@ -6,7 +6,7 @@
 #include <Core/Names.h>
 #include <Storages/AlterCommands.h>
 #include <Storages/IStorage.h>
-#include <Storages/MergeTree/IvfOrganization.h>
+#include <Storages/MergeTree/IVFOrganization.h>
 #include <Storages/MergeTree/MergeTreeCleanupThread.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/MergeTree/MergeTreeDataSelectExecutor.h>
@@ -64,7 +64,7 @@ public:
 
     std::string getName() const override { return engine_name; }
 
-    IvfCentroidsCache & getIvfCentroidsCache() const { return ivf_centroids_cache; }
+    IVFCentroidsCache & getIVFCentroidsCache() const { return ivf_centroids_cache; }
 
     bool supportsStreaming() const override { return true; }
 
@@ -183,8 +183,8 @@ private:
     /// The name of the engine in the CREATE query, e.g. `ReplacingMergeTree`.
     const String engine_name;
 
-    /// The centroids in memory of a ClusteredVectorMergeTree table, see getIvfCentroids.
-    mutable IvfCentroidsCache ivf_centroids_cache;
+    /// The centroids in memory of a ClusteredVectorMergeTree table, see getIVFCentroids.
+    mutable IVFCentroidsCache ivf_centroids_cache;
 
     /// Mutex and condvar for synchronous mutations wait
     std::mutex mutation_wait_mutex;
