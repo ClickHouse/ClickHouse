@@ -220,8 +220,6 @@ namespace
         /// The range is (start_time - window, end_time] at the result scale. The table function converts the bounds to the scale
         /// of the table itself, rounding them towards the inside of the range. The query reads the tags of the time series with
         /// `timeSeriesIdToGroup`, so the selector registers them (`store_tags_in_context = true`).
-        TimestampType min_time = node_range.start_time - node_range.window + 1;
-        TimestampType max_time = node_range.end_time;
 
 
         builder.from_table_function = makeASTFunction(
