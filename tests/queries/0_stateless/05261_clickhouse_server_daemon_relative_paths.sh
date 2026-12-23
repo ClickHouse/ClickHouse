@@ -17,9 +17,13 @@ work="${CLICKHOUSE_TMP}/${CLICKHOUSE_DATABASE}_05261"
 rm -rf "$work"
 mkdir -p "$work/conf" "$work/run" "$work/data"
 
+current_pid_file=""
 server_pid=""
 cleanup()
 {
+    if [ -z "$server_pid" ] && [ -n "$current_pid_file" ] && [ -f "$current_pid_file" ]; then
+        server_pid=$(cat "$current_pid_file" 2>/dev/null)
+    fi
     [ -n "$server_pid" ] && kill -9 "$server_pid" 2>/dev/null
     rm -rf "$work"
 }
@@ -41,49 +45,91 @@ cat > "$work/conf/config.xml" <<EOF
 </clickhouse>
 EOF
 
-# The config is reached through `..` to check that the path is resolved against the start directory
-# rather than merely prefixed with it.
-cd "$work/run" || exit 1
-$CLICKHOUSE_BINARY server --daemon \
-    -C ../conf/config.xml \
-    -P server.pid \
-    -L server.log \
-    -E server.err.log \
-    -- --logger.stderr=stderr.log --logger.stdout=stdout.log \
-    >/dev/null 2>&1
+is_running()
+{
+    local pid="$1"
+    kill -0 "$pid" 2>/dev/null || return 1
+    if [ -r "/proc/$pid/status" ] && grep -q '^State:[[:space:]]*Z' "/proc/$pid/status" 2>/dev/null; then
+        return 1
+    fi
+    return 0
+}
 
-for _ in {1..600}; do
-    grep -q 'Ready for connections' server.log 2>/dev/null && break
-    sleep 0.1
-done
+run_daemon_case()
+{
+    local label="$1"
+    local expected_log="$2"
+    local expected_files="$3"
+    shift 3
 
-if ! grep -q 'Ready for connections' server.log 2>/dev/null; then
-    echo "server did not start"
-    exit 1
-fi
-
-[ -f server.log ] && echo "log file created"
-[ -f server.err.log ] && echo "error log file created"
-[ -f stderr.log ] && echo "stderr file created"
-[ -f stdout.log ] && echo "stdout file created"
-
-server_pid=$(cat server.pid 2>/dev/null)
-if [ -n "$server_pid" ] && kill -0 "$server_pid" 2>/dev/null; then
-    echo "pid file points to the running server"
-else
-    echo "pid file does not point to the running server"
-    exit 1
-fi
-
-kill -TERM "$server_pid"
-for _ in {1..600}; do
-    kill -0 "$server_pid" 2>/dev/null || break
-    sleep 0.1
-done
-
-if kill -0 "$server_pid" 2>/dev/null; then
-    echo "server did not stop"
-else
+    local pid_file="server.pid"
+    current_pid_file="$work/run/$pid_file"
     server_pid=""
-    echo "server stopped"
-fi
+    rm -f "$current_pid_file"
+
+    cd "$work/run" || exit 1
+    if ! $CLICKHOUSE_BINARY server --daemon -C ../conf/config.xml -P "$pid_file" "$@" >/dev/null 2>&1; then
+        echo "$label: server failed to launch"
+        exit 1
+    fi
+
+    for _ in {1..600}; do
+        grep -q 'Ready for connections' "$expected_log" 2>/dev/null && break
+        sleep 0.1
+    done
+
+    if ! grep -q 'Ready for connections' "$expected_log" 2>/dev/null; then
+        echo "$label: server did not start"
+        exit 1
+    fi
+
+    for path in $expected_files; do
+        if [ -f "$path" ]; then
+            echo "$label: created $(basename "$path")"
+        else
+            echo "$label: missing $path"
+            exit 1
+        fi
+    done
+
+    server_pid=$(cat "$current_pid_file" 2>/dev/null)
+    if [ -n "$server_pid" ] && is_running "$server_pid"; then
+        echo "$label: pid file ok"
+    else
+        echo "$label: pid file does not point to the running server"
+        exit 1
+    fi
+
+    kill -TERM "$server_pid"
+    for _ in {1..600}; do
+        is_running "$server_pid" || break
+        sleep 0.1
+    done
+
+    if is_running "$server_pid"; then
+        echo "$label: server did not stop"
+        exit 1
+    fi
+
+    server_pid=""
+    current_pid_file=""
+    echo "$label: stopped"
+}
+
+# 1. Plain relative filenames (`-L log`), plus `-E`, `--logger.stderr`, `--logger.stdout`, and `../` in `-C`.
+run_daemon_case "plain" \
+    "$work/run/server.log" \
+    "$work/run/server.log $work/run/server.err.log $work/run/stderr.log $work/run/stdout.log" \
+    -L server.log -E server.err.log -- --logger.stderr=stderr.log --logger.stdout=stdout.log
+
+# 2. Relative path in a subdirectory that does not exist yet (`-L logs/log`).
+run_daemon_case "subdir" \
+    "$work/run/logs/server.log" \
+    "$work/run/logs/server.log $work/run/logs/stderr.log $work/run/logs/stdout.log" \
+    -L logs/server.log
+
+# 3. Relative path with `./` prefix (`-L ./log`).
+run_daemon_case "dot" \
+    "$work/run/dot.log" \
+    "$work/run/dot.log" \
+    -L ./dot.log

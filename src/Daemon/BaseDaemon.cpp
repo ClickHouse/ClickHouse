@@ -47,6 +47,7 @@
 #include <Common/FilesystemIsolation.h>
 #include <Common/Jemalloc.h>
 #include <Common/getMultipleKeysFromConfig.h>
+#include <Common/CoverageCollection.h>
 #include <Common/ClickHouseRevision.h>
 #include <Common/Config/ConfigProcessor.h>
 #include <Common/Config/getConfigPath.h>
@@ -478,23 +479,28 @@ void BaseDaemon::initializeImpl(Application & self)
     bool is_daemon = config().getBool("application.runAsDaemon", false);
     if (is_daemon)
     {
-        /// `--daemon` changes the current directory, so resolve the relative file paths from the command line
+        /// `--daemon` changes the current directory, so resolve relative file paths from the command line
         /// against the directory the server was started from before the `chdir` below. The command line
         /// arguments sit in a read-only layer, so the resolved paths go into a layer above it. An empty value
         /// is not a path: it disables the `logger.log` and `logger.errorlog` file channels, so leave it alone.
         Poco::AutoPtr<Poco::Util::MapConfiguration> absolute_paths = new Poco::Util::MapConfiguration;
+        bool has_resolved = false;
         for (const auto * key : {"config-file", "pid", "logger.log", "logger.errorlog", "logger.stderr", "logger.stdout"})
         {
             if (config().has(key))
             {
                 std::string value = config().getString(key);
-                if (!value.empty() && !fs::path(value).is_absolute())
+                if (!value.empty() && !pathFromString(value).is_absolute())
                 {
-                    absolute_paths->setString(key, (fs::path(original_working_directory) / value).string());
+                    absolute_paths->setString(
+                        key,
+                        pathToGenericString(pathFromString(original_working_directory) / pathFromString(value)));
+                    has_resolved = true;
                 }
             }
         }
-        config().add(absolute_paths, PRIO_APPLICATION - 101);
+        if (has_resolved)
+            config().add(absolute_paths, PRIO_APPLICATION - 101);
 
         /** When creating pid file and looking for config, will search for paths relative to the working path of the program when started.
           */
@@ -503,34 +509,9 @@ void BaseDaemon::initializeImpl(Application & self)
 
     loadConfiguration();
 
-<<<<<<< HEAD
-#if USE_JEMALLOC
-    Jemalloc::setup(
-        config().getBool(Jemalloc::config_enable_global_profiler, Jemalloc::default_enable_global_profiler),
-        config().getBool(Jemalloc::config_enable_background_threads, Jemalloc::default_enable_background_threads),
-        config().getUInt64(Jemalloc::config_max_background_threads_num, Jemalloc::default_max_background_threads_num),
-        config().getBool(Jemalloc::config_collect_global_profile_samples_in_trace_log, Jemalloc::default_collect_global_profile_samples_in_trace_log),
-        config().getUInt64(Jemalloc::config_profiler_sampling_rate, Jemalloc::default_profiler_sampling_rate));
-||||||| e5b52dca7f9
 #if defined(__ELF__) && !defined(OS_FREEBSD) && WITH_COVERAGE_DEPTH
     /// As early as possible, so that the coverage of the startup (and of its failure) is attributed too.
     initCoverageFromEnvironment(config().getString("logger.log", ""));
-#endif
-
-#if USE_JEMALLOC
-    Jemalloc::setup(
-        config().getBool(Jemalloc::config_enable_global_profiler, Jemalloc::default_enable_global_profiler),
-        config().getBool(Jemalloc::config_enable_background_threads, Jemalloc::default_enable_background_threads),
-        config().getUInt64(Jemalloc::config_max_background_threads_num, Jemalloc::default_max_background_threads_num),
-        config().getBool(Jemalloc::config_collect_global_profile_samples_in_trace_log, Jemalloc::default_collect_global_profile_samples_in_trace_log),
-        config().getUInt64(Jemalloc::config_profiler_sampling_rate, Jemalloc::default_profiler_sampling_rate));
-#endif
-
-=======
-#if defined(__ELF__) && !defined(OS_FREEBSD) && WITH_COVERAGE_DEPTH
-    /// As early as possible, so that the coverage of the startup (and of its failure) is attributed too.
-    initCoverageFromEnvironment(config().getString("logger.log", ""));
->>>>>>> upstream/master
 #endif
 
     /// This must be done before creation of any files (including logs).
@@ -620,8 +601,13 @@ void BaseDaemon::initializeImpl(Application & self)
     }
 
     std::string log_path = config().getString("logger.log", "");
+    std::string log_dir;
     if (!log_path.empty())
+    {
         log_path = pathToGenericString(pathFromString(log_path).replace_filename(""));
+        if (!log_path.empty())
+            log_dir = createDirectory(log_path);
+    }
 
     /** Redirect stdout, stderr to separate files in the log directory (or in the specified file).
       * Some libraries write to stderr in case of errors in debug mode,
@@ -680,11 +666,10 @@ void BaseDaemon::initializeImpl(Application & self)
     }
 
     /// Change path for logging.
-    if (!log_path.empty())
+    if (!log_dir.empty())
     {
-        std::string path = createDirectory(log_path);
         if (is_daemon)
-            changeDirectory(path);
+            changeDirectory(log_dir);
     }
     else if (is_daemon)
     {
