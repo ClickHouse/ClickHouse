@@ -87,9 +87,7 @@ void AnthropicProvider::call(const AIChatRequest & ai_request, const ConnectionT
         root->set("tool_choice", tool_choice);
     }
 
-    std::ostringstream body_stream; /// STYLE_CHECK_ALLOW_STD_STRING_STREAM
-    root->stringify(body_stream);
-    String body = std::move(body_stream).str();
+    String body = root->stringify();
 
     auto session = makeHTTPSession(HTTPConnectionGroupType::HTTP, uri, timeouts, ProxyConfiguration{});
 
@@ -185,9 +183,7 @@ void AnthropicProvider::call(const AIChatRequest & ai_request, const ConnectionT
             if (!input)
                 throw Exception(ErrorCodes::MALFORMED_AI_PROVIDER_RESPONSE,
                     "Anthropic response output is missing for tool_use block");
-            std::ostringstream ss; /// STYLE_CHECK_ALLOW_STD_STRING_STREAM
-            input->stringify(ss);
-            response.result = ss.str();
+            response.result = input->stringify();
             break;
         }
     }
