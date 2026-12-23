@@ -57,8 +57,8 @@ NameSet getColumnsReadByDefault(
 
 /// For each `Nested` structure with no member in `block`, the member of `required_columns` with a `DEFAULT` or
 /// `MATERIALIZED` expression whose array sizes its members without a default take. The source must not read the
-/// missing members without a default or their structure as a whole, also through the default of a column in `block`
-/// that `null_as_default` evaluates.
+/// missing members without a default, also through the default of a column in `block` that `null_as_default` evaluates.
+/// A structure that any default reads as a whole gets no source.
 NameToNameMap getNestedSizesSources(
     const Block & block, const NamesAndTypesList & required_columns, const ColumnsDescription & columns, bool null_as_default);
 

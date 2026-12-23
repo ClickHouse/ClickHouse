@@ -892,29 +892,37 @@ NameToNameMap getNestedSizesSources(
     if (sources.empty())
         return {};
 
-    /// The members without a default get their sizes from the source, so the source must read neither them nor their whole
-    /// structure, like `getSubcolumn(n, 'b')`. The default of a column in `block` is followed only if `null_as_default`
-    /// evaluates it for a `Nullable` input.
+    /// The analyzer builds a structure read as a whole, like `getSubcolumn(n, 'b')`, only from its physical members, not
+    /// from the aliases that the filled members become. So a structure that any default reads as a whole gets no source.
     auto column_defaults = columns.getDefaults();
+    NameSet nested_names_read_whole;
+    for (const auto & [_, column_default] : column_defaults)
+    {
+        RequiredSourceColumnsVisitor::Data data;
+        RequiredSourceColumnsVisitor(data).visit(column_default.expression->clone());
+        for (const auto & name : data.requiredColumns())
+            if (nested_names_without_default.contains(name))
+                nested_names_read_whole.insert(name);
+    }
+
+    /// The members without a default get their sizes from the source, so the source must not read them. The default of
+    /// a column in `block` is followed only if `null_as_default` evaluates it for a `Nullable` input.
     Block available_columns;
     for (const auto & column : block)
         if (const auto * column_in_table = columns.tryGet(column.name);
             !column_in_table || !convertsNullToDefault(block, column.name, column_in_table->type, null_as_default))
             available_columns.insert(column);
 
-    auto reads_missing = [&](const String & name)
-    { return members_without_default.contains(name) || nested_names_without_default.contains(name); };
-
     NameToNameMap result;
     for (const auto & [nested_name, nested_sources] : sources)
     {
-        if (!nested_names_without_default.contains(nested_name))
+        if (!nested_names_without_default.contains(nested_name) || nested_names_read_whole.contains(nested_name))
             continue;
 
         for (const auto & source : nested_sources)
         {
             auto read_columns = getColumnsReadByDefault(source, columns, column_defaults, available_columns);
-            if (std::ranges::none_of(read_columns, reads_missing))
+            if (std::ranges::none_of(read_columns, [&](const String & name) { return members_without_default.contains(name); }))
             {
                 result.emplace(nested_name, source);
                 break;

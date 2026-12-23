@@ -141,6 +141,36 @@ SELECT k, n.a, n.b FROM t_nested_default;
 
 DROP TABLE t_nested_default;
 
+-- A column that reads the whole structure leaves it without a size source as before: the members stay empty with an empty
+-- source, and the insert is rejected with a nonempty one.
+CREATE TABLE t_nested_default
+(
+    k UInt8,
+    `n.a` Array(UInt8) DEFAULT [],
+    `n.b` Array(UInt8),
+    b_len UInt64 MATERIALIZED length(getSubcolumn(n, 'b'))
+)
+ENGINE = Memory;
+
+INSERT INTO t_nested_default (k) VALUES (1);
+
+SELECT k, n.a, n.b, b_len FROM t_nested_default;
+
+DROP TABLE t_nested_default;
+
+CREATE TABLE t_nested_default
+(
+    k UInt8,
+    `n.a` Array(UInt8) DEFAULT [1, 2],
+    `n.b` Array(UInt8),
+    b_len UInt64 MATERIALIZED length(getSubcolumn(n, 'b'))
+)
+ENGINE = Memory;
+
+INSERT INTO t_nested_default (k) VALUES (1); -- { serverError SIZES_OF_ARRAYS_DONT_MATCH }
+
+DROP TABLE t_nested_default;
+
 -- A member not read from a Buffer table does not give the sizes: its stored value may differ from its default.
 CREATE TABLE t_nested_default_dst (k UInt8, `n.a` Array(UInt8)) ENGINE = Memory;
 INSERT INTO t_nested_default_dst VALUES (1, []);
