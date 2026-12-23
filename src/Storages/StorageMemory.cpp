@@ -5,6 +5,7 @@
 #include <Common/SipHash.h>
 #include <Common/ServerOwnedMemory.h>
 #include <Common/MemoryTrackerUtils.h>
+#include <Common/LockMemoryExceptionInThread.h>
 #include <Core/Settings.h>
 
 #include <Interpreters/TemporaryDataOnDisk.h>
@@ -306,6 +307,8 @@ void StorageMemory::readImpl(
     size_t /*max_block_size*/,
     size_t num_streams)
 {
+    storage_snapshot->check(column_names);
+
     query_plan.addStep(std::make_unique<ReadFromMemoryStorageStep>(
         column_names, query_info, storage_snapshot, context, shared_from_this(), num_streams, delay_read_for_global_subqueries));
 }
@@ -523,27 +526,31 @@ void StorageMemory::alter(const DB::AlterCommands & params, DB::ContextPtr conte
     /// Check that the resulting metadata does not exceed max_query_size before mutating any in-memory state.
     checkMetadataDoesNotExceedMaxQuerySize(table_id, new_metadata, context);
 
-    if (params.isSettingsAlter())
+    std::unique_lock<std::mutex> lock;
+    std::unique_ptr<MemorySettings> changed_settings_ptr;
+    std::unique_ptr<BlocksWithCounts> new_data;
+    if (std::ranges::any_of(params, &AlterCommand::isSettingsAlter))
     {
         const auto settings_changes_ast = new_metadata.getSettingsChanges();
         auto & settings_changes = settings_changes_ast->as<ASTSetQuery &>();
         const auto current_settings_snapshot = memory_settings.get();
         const auto & current_settings = *current_settings_snapshot;
-        auto changed_settings_ptr = std::make_unique<MemorySettings>(current_settings);
+        changed_settings_ptr = std::make_unique<MemorySettings>(current_settings);
         auto & changed_settings = *changed_settings_ptr;
         changed_settings.applyChanges(settings_changes.changes);
         changed_settings.sanityCheck();
 
         /// Installed under `mutex` together with the trimmed data, so that an `INSERT` finishing meanwhile
         /// (`MemorySink::onFinish`) evicts by either the old or the new limits, and never reads freed settings.
-        std::lock_guard lock(mutex);
+        /// Both are installed only after `alterTable` stored the new definition, so `mutex` is held until then.
+        lock = std::unique_lock(mutex);
 
         /// When modifying the values of max_bytes_to_keep and max_rows_to_keep to be smaller than the old values,
         /// the old data needs to be removed.
         if (!current_settings[MemorySetting::max_bytes_to_keep] || current_settings[MemorySetting::max_bytes_to_keep] > changed_settings[MemorySetting::max_bytes_to_keep]
             || !current_settings[MemorySetting::max_rows_to_keep] || current_settings[MemorySetting::max_rows_to_keep] > changed_settings[MemorySetting::max_rows_to_keep])
         {
-            auto new_data = std::make_unique<BlocksWithCounts>(*(data.get()));
+            new_data = std::make_unique<BlocksWithCounts>(*(data.get()));
             while (!new_data->blocks.empty()
                    && ((changed_settings[MemorySetting::max_bytes_to_keep] && new_data->bytes > changed_settings[MemorySetting::max_bytes_to_keep])
                        || (changed_settings[MemorySetting::max_rows_to_keep] && new_data->rows > changed_settings[MemorySetting::max_rows_to_keep])))
@@ -563,13 +570,18 @@ void StorageMemory::alter(const DB::AlterCommands & params, DB::ContextPtr conte
                 new_data->blocks.erase(new_data->blocks.begin());
                 ++new_data->first_block_number;
             }
-
-            setData(std::move(new_data));
         }
-        memory_settings.set(std::move(changed_settings_ptr));
     }
 
     DatabaseCatalog::instance().getDatabase(table_id.database_name)->alterTable(context, table_id, new_metadata, /*validate_new_create_query=*/true);
+
+    /// The new definition is stored, so applying it to the running table must not fail on a memory limit.
+    LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Global);
+
+    if (new_data)
+        setData(std::move(new_data));
+    if (changed_settings_ptr)
+        memory_settings.set(std::move(changed_settings_ptr));
     setInMemoryMetadata(new_metadata);
 }
 
@@ -582,7 +594,7 @@ namespace
         MemoryBackup(
             ContextPtr context_,
             const StorageMetadataPtr & metadata_snapshot_,
-            const std::shared_ptr<const Blocks> blocks_,
+            const std::shared_ptr<const Blocks> & blocks_,
             const String & data_path_in_backup,
             const TemporaryDataOnDiskScopePtr & tmp_data_,
             const ReadSettings & read_settings_)
@@ -805,9 +817,8 @@ void StorageMemory::restoreDataImpl(const BackupPtr & backup, const String & dat
         }
     }
 
-    /// `RESTORE` holds only a shared table lock, so it can overlap an `INSERT`. Serialize the clone,
-    /// append and publication with the inserts: otherwise an insert published in between would be lost,
-    /// and the restore would publish different blocks under the same `version` as that insert, leaving
+    /// Under `mutex`, like `INSERT`, `ALTER` and mutations, so that they and this restore do not overwrite each other's data.
+    /// Otherwise the restore could also publish different blocks under the same `version` as an insert, leaving
     /// `getModificationHash` unchanged although the data changed.
     std::lock_guard lock(mutex);
 

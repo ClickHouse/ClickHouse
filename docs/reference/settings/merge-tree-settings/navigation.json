@@ -30,6 +30,7 @@
     "reference/settings/merge-tree-settings/inactive-parts",
     "reference/settings/merge-tree-settings/index-granularity",
     "reference/settings/merge-tree-settings/kill-delay-period",
+    "reference/settings/merge-tree-settings/leader-election",
     "reference/settings/merge-tree-settings/map-buckets",
     "reference/settings/merge-tree-settings/map-serialization-version",
     "reference/settings/merge-tree-settings/marks",

@@ -42,10 +42,10 @@ uint64_t KeeperLogStore::start_index() const
     return changelog.getStartIndex();
 }
 
-void KeeperLogStore::init(uint64_t last_commited_log_index, uint64_t logs_to_keep)
+void KeeperLogStore::init(uint64_t last_commited_log_index, uint64_t logs_to_keep, bool load_last_commited_entry)
 {
     ProfiledExclusiveLock lock(changelog_lock, ProfileEvents::KeeperChangelogLockWaitMicroseconds);
-    changelog.readChangelogAndInitWriter(last_commited_log_index, logs_to_keep);
+    changelog.readChangelogAndInitWriter(last_commited_log_index, logs_to_keep, load_last_commited_entry);
 }
 
 uint64_t KeeperLogStore::next_slot() const
@@ -193,6 +193,23 @@ bool KeeperLogStore::compact(uint64_t last_log_index)
     ProfiledExclusiveLock lock(changelog_lock, ProfileEvents::KeeperChangelogLockWaitMicroseconds);
     changelog.compact(last_log_index);
     return true;
+}
+
+bool KeeperLogStore::discard_all(uint64_t last_log_index)
+{
+    {
+        ProfiledExclusiveLock lock(changelog_lock, ProfileEvents::KeeperChangelogLockWaitMicroseconds);
+        changelog.discardAllEntries(last_log_index);
+    }
+
+    if (discard_all_callback)
+        discard_all_callback(last_log_index);
+    return true;
+}
+
+void KeeperLogStore::setDiscardAllCallback(std::function<void(uint64_t)> callback)
+{
+    discard_all_callback = std::move(callback);
 }
 
 bool KeeperLogStore::flush()
