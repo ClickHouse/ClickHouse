@@ -67,4 +67,7 @@ $CLICKHOUSE_CLIENT -q "
         countIf(event_type = 'MultiPartUploadComplete')
     FROM system.blob_storage_log
     WHERE event_date >= yesterday() AND remote_path LIKE '$prefix/multipart/%';
+
+    DROP TABLE one_request;
+    DROP TABLE multipart;
 "
