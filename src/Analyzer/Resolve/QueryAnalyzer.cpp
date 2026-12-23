@@ -76,13 +76,11 @@
 
 #include <AggregateFunctions/IAggregateFunction.h>
 #include <AggregateFunctions/AggregateFunctionFactory.h>
-#include <WindowFunctions/WindowFunctionFactory.h>
 
 #include <Functions/FunctionFactory.h>
 #include <Functions/IFunctionAdaptors.h>
 #include <Functions/UserDefined/UserDefinedExecutableFunctionFactory.h>
 #include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
-#include <Functions/UserDefined/UserDefinedWebAssembly.h>
 #include <Formats/FormatFactory.h>
 #include <Columns/IColumn.h>
 #include <Interpreters/DatabaseCatalog.h>
@@ -1843,31 +1841,6 @@ IdentifierResolveResult QueryAnalyzer::tryResolveIdentifierFromCTE(
     }
 
     return { .resolved_identifier = cte_node, .resolve_place = IdentifierResolvePlace::CTE };
-}
-
-String QueryAnalyzer::getRegisteredFunctionName(const String & function_name, bool is_window_call, const IdentifierResolveScope & scope) const
-{
-    /// A name registered as written keeps its meaning and its result name.
-    if (FunctionFactory::instance().has(function_name)
-        || AggregateFunctionFactory::instance().isAggregateFunctionName(function_name)
-        || WindowFunctionFactory::instance().isWindowFunctionName(function_name)
-        || UserDefinedSQLFunctionFactory::instance().has(function_name)
-        || UserDefinedExecutableFunctionFactory::has(function_name, scope.context) /// NOLINT(readability-static-accessed-through-instance)
-        || UserDefinedWebAssemblyFunctionFactory::instance().has(function_name))
-        return function_name;
-
-    /// Otherwise the registered spelling found ignoring case, or the name unchanged.
-    if (is_window_call)
-    {
-        if (auto name = WindowFunctionFactory::instance().tryGetNameIgnoringCase(function_name))
-            return std::move(*name);
-    }
-    else if (auto resolver = FunctionFactory::instance().tryGet(function_name, scope.context, FunctionFactory::Case::Insensitive))
-        return resolver->getName();
-
-    if (auto name = AggregateFunctionFactory::instance().tryGetNameWithCombinatorsIgnoringCase(function_name))
-        return std::move(*name);
-    return function_name;
 }
 
 QueryTreeNodePtr QueryAnalyzer::tryResolveJoinUsingKey(

@@ -45,6 +45,12 @@ SecretArgumentsResult findSecretArguments(const FunctionNode & function)
     return SecretArgumentsRegistry::instance().find(ASTFunction::Kind::ORDINARY_FUNCTION, FunctionTreeNodeImpl<FunctionNode>(function));
 }
 
+SecretArgumentsResult findSecretArguments(const FunctionNode & function, const String & function_name)
+{
+    return SecretArgumentsRegistry::instance().find(
+        ASTFunction::Kind::ORDINARY_FUNCTION, FunctionTreeNodeImpl<FunctionNode>(function, function_name));
+}
+
 SecretArgumentsResult findSecretArguments(const TableFunctionNode & function)
 {
     return SecretArgumentsRegistry::instance().find(ASTFunction::Kind::ORDINARY_FUNCTION, FunctionTreeNodeImpl<TableFunctionNode>(function));

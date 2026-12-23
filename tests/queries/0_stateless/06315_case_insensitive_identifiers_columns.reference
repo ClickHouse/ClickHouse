@@ -23,7 +23,7 @@ point.x	point.y
 -- JSON path is read as written
 upper	lower	\N
 7	\N	UInt32
-j.Abc	getSubcolumn(j, \'Abc\')
+j.Abc	getsubcolumn(j, \'Abc\')
 7	7
 -- tuple elements
 3	4

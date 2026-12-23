@@ -48,7 +48,7 @@ bob	1
 id	name
 1	a
 2	A
-toString(id)	concat(name, \'ABC\')
+tostring(id)	concat(name, \'ABC\')
 1	aABC
 2	AABC
 1	2
@@ -58,7 +58,7 @@ toString(id)	concat(name, \'ABC\')
 id	name
 1	a
 2	A
-toString(id)	concat(name, \'ABC\')
+tostring(id)	concat(name, \'ABC\')
 1	aABC
 2	AABC
 1	2
@@ -67,7 +67,7 @@ toString(id)	concat(name, \'ABC\')
 Id	UserName
 1	alice
 2	bob
-toString(id)
+tostring(id)
 1
 2
 id	Id	UserName

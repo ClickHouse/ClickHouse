@@ -125,10 +125,9 @@ SELECT j.Abc FROM remote('127.0.0.2', currentDatabase(), 'tjc');
 SELECT j.abc FROM remote('127.0.0.2', currentDatabase(), 'tjc');
 SELECT j.Abc, j.abc FROM remote('127.0.0.2', currentDatabase(), 'tjc'); -- { serverError MULTIPLE_EXPRESSIONS_FOR_ALIAS }
 
-SELECT '-- an unaliased function column with ORDER BY ... WITH FILL is unreachable through a shard (accepted limitation)';
--- The shard lower-cases the function-derived result name, but the WITH FILL step still looks it up as written.
-SELECT * FROM cluster('test_cluster_two_shards', view(SELECT toDate(1), number AS x FROM numbers(2) ORDER BY x ASC WITH FILL FROM 0 TO 3 STEP 1)); -- { serverError THERE_IS_NO_COLUMN }
--- A lower-case alias on the column is the workaround: its name does not change when lower-cased.
+SELECT '-- an unaliased function column with ORDER BY ... WITH FILL is read through a shard';
+SELECT * FROM cluster('test_cluster_two_shards', view(SELECT toDate(1), number AS x FROM numbers(2) ORDER BY x ASC WITH FILL FROM 0 TO 3 STEP 1)) ORDER BY ALL;
+SELECT * FROM cluster('test_cluster_two_shards', view(SELECT toDate(number) FROM numbers(2) ORDER BY toDate(number) ASC WITH FILL TO toDate(3))) ORDER BY ALL;
 SELECT * FROM cluster('test_cluster_two_shards', view(SELECT toDate(1) AS d0, number AS x FROM numbers(2) ORDER BY x ASC WITH FILL FROM 0 TO 3 STEP 1)) ORDER BY x, d0;
 
 SELECT '-- an object named by an identifier in a table function argument is looked up in lower case';

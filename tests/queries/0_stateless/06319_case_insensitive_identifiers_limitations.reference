@@ -46,7 +46,19 @@ j.abc
 -- two dynamic paths that differ only in case cannot be selected together through a shard
 1
 2
--- an unaliased function column with ORDER BY ... WITH FILL is unreachable through a shard (accepted limitation)
+-- an unaliased function column with ORDER BY ... WITH FILL is read through a shard
+1970-01-01	2
+1970-01-01	2
+1970-01-02	0
+1970-01-02	0
+1970-01-02	1
+1970-01-02	1
+1970-01-01
+1970-01-01
+1970-01-02
+1970-01-02
+1970-01-03
+1970-01-03
 1970-01-02	0
 1970-01-02	0
 1970-01-02	1
