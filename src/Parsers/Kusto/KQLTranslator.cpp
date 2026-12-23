@@ -20,6 +20,7 @@
 
 #include <fmt/format.h>
 #include <Common/MapWithMemoryTracking.h>
+#include <Common/SetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 
 
@@ -188,6 +189,14 @@ public:
         select->setExpression(ASTSelectQuery::Expression::SELECT, expressionList(std::move(columns)));
         select->distinct = distinct;
         stage = Stage::Project;
+    }
+
+    /// A filter in this SELECT is analyzed together with aggregation aliases.
+    [[nodiscard]] ASTPtr whereBeforeAggregation() const
+    {
+        if (stage == Stage::Where)
+            return select->where();
+        return {};
     }
 
     void setAggregation(ASTs columns, ASTs group_by)
@@ -575,25 +584,101 @@ private:
                 ASTs precomputed;
                 size_t ordinal = 1;
 
+                /// Explicit aliases and bare group keys keep their names even if another
+                /// expression with the same default name comes before them.
+                SetWithMemoryTracking<String> reserved_names;
+                const auto reserve_referenced_names = [&](const ASTPtr & expression)
+                {
+                    ASTs pending{expression};
+                    while (!pending.empty())
+                    {
+                        ASTPtr node = std::move(pending.back());
+                        pending.pop_back();
+                        /// Names inside a subquery belong to its own scope.
+                        if (node->as<ASTSubquery>())
+                            continue;
+                        if (const auto * identifier = node->as<ASTIdentifier>())
+                            reserved_names.insert(identifier->shortName());
+                        for (const auto & child : node->children)
+                            pending.push_back(child);
+                    }
+                };
+                bool has_precomputed_keys = false;
+                /// Internal aliases are visible while the grouping expressions are evaluated.
+                /// Generated output names must not reuse them.
+                for (size_t i = 1; i <= op.by_expressions.size(); ++i)
+                    reserved_names.insert(fmt::format("__kql_groupkey_{}", i));
+                for (const auto & named : op.by_expressions)
+                {
+                    if (!named.alias.empty())
+                        reserved_names.insert(named.alias);
+                    else if (const auto * identifier = named.expression->as<ASTIdentifier>())
+                        reserved_names.insert(identifier->shortName());
+
+                    /// Computed keys read their inputs in an inner SELECT, where
+                    /// the generated output names cannot shadow those inputs.
+                    if (!named.alias.empty() || !named.expression->as<ASTIdentifier>())
+                        has_precomputed_keys = true;
+                }
+                for (const auto & named : op.expressions)
+                {
+                    reserve_referenced_names(named.expression);
+                    if (!named.alias.empty() && !named.alias_is_generated)
+                        reserved_names.insert(named.alias);
+                }
+
+                /// Without computed keys, a preceding WHERE remains in the same SELECT.
+                /// Reserve its input columns so generated aliases do not replace them.
+                if (!has_precomputed_keys)
+                    if (ASTPtr filter = builder.whereBeforeAggregation())
+                        reserve_referenced_names(filter);
+
+                SetWithMemoryTracking<String> output_names;
+                const auto unique_default_name = [&](const String & base)
+                {
+                    if (!reserved_names.contains(base) && output_names.insert(base).second)
+                        return base;
+                    for (size_t suffix = 1; ; ++suffix)
+                    {
+                        String candidate = fmt::format("{}{}", base, suffix);
+                        if (!reserved_names.contains(candidate) && output_names.insert(candidate).second)
+                            return candidate;
+                    }
+                };
+
                 for (const auto & named : op.by_expressions)
                 {
                     ASTPtr key = named.expression;
-                    const String name = named.alias.empty() ? defaultGroupKeyName(key, ordinal) : named.alias;
-
-                    /// A bare column groups by itself.
-                    if (key->as<ASTIdentifier>() && named.alias.empty())
+                    const auto * identifier = key->as<ASTIdentifier>();
+                    String name;
+                    if (!named.alias.empty())
                     {
-                        columns.push_back(key->clone());
+                        name = named.alias;
+                        output_names.insert(name);
+                    }
+                    else if (identifier)
+                    {
+                        name = identifier->shortName();
+                        if (!output_names.insert(name).second)
+                            name = unique_default_name(name);
+                    }
+                    else
+                        name = unique_default_name(defaultGroupKeyName(key, ordinal));
+
+                    /// A bare column groups by itself. Only duplicate output names need an alias.
+                    if (identifier && named.alias.empty())
+                    {
+                        ASTPtr projected = key->clone();
+                        if (name != identifier->shortName())
+                            projected->setAlias(name);
+                        columns.push_back(projected);
                         group_by.push_back(key->clone());
                         ++ordinal;
                         continue;
                     }
 
-                    /// Anything computed is evaluated one level down under a name of our own.
-                    /// Kusto names `bin(Timestamp, 1h)` after its source column, and grouping
-                    /// by `Timestamp` when `Timestamp AS` is also in the select list either
-                    /// fails to resolve or - under `prefer_column_name_to_alias` - silently
-                    /// groups by the raw column instead of the binned value.
+                    /// Compute expressions before aggregating, under names that cannot
+                    /// shadow the source columns used by other grouping keys.
                     const String internal = fmt::format("__kql_groupkey_{}", ordinal);
                     ++ordinal;
 
@@ -618,7 +703,18 @@ private:
                 for (const auto & named : op.expressions)
                 {
                     ASTPtr aggregate = named.expression->clone();
-                    const String name = named.alias.empty() ? defaultAggregateName(aggregate) : named.alias;
+                    String name;
+                    if (!named.alias.empty() && !named.alias_is_generated)
+                    {
+                        name = named.alias;
+                        output_names.insert(name);
+                    }
+                    else
+                    {
+                        const String default_name = named.alias_is_generated ? named.alias : defaultAggregateName(aggregate);
+                        if (!default_name.empty())
+                            name = unique_default_name(default_name);
+                    }
                     if (!name.empty())
                         aggregate->setAlias(name);
                     columns.push_back(aggregate);

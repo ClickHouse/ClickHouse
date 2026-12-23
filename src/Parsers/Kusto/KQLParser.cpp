@@ -1712,6 +1712,7 @@ KQLNamedExpression KQLParser::parseNamedExpression()
                     || (name == "count_distinctif" && function->name == "uniqExactIf")))
             {
                 named.alias = name + "_";
+                named.alias_is_generated = true;
                 if (function->arguments && !function->arguments->children.empty())
                     if (const auto * identifier = function->arguments->children.front()->as<ASTIdentifier>())
                         named.alias += identifier->shortName();

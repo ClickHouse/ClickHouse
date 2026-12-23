@@ -32,6 +32,8 @@ struct KQLNamedExpression
 {
     String alias;
     ASTPtr expression;
+    /// Distinguish parser-generated distinct-count names from user-specified aliases.
+    bool alias_is_generated = false;
 };
 
 struct KQLSortItem
