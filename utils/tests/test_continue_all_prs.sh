@@ -66,8 +66,8 @@ grep -q 'TIMEOUT' "$scratch/timeout.log"
 [[ ! -e "${worktree_base}-0/tmp/continue-all-prs/codex-home" ]]
 
 worker="${worktree_base}-0"
-submodule="$worker/contrib/FP16"
-git clone --quiet --shared "$repo/contrib/FP16" "$submodule"
+submodule="$worker/contrib/morton-nd"
+git clone --quiet --shared "$repo/contrib/morton-nd" "$submodule"
 git -C "$submodule" checkout --detach --quiet HEAD~1
 printf 'dirty\n' > "$submodule/continue-all-prs-test-untracked"
 [[ -n "$(git -C "$submodule" status --short)" ]]
@@ -78,7 +78,7 @@ PATH="$bin:$PATH" CONTINUE_ALL_PRS_PRS_FILE="$pr_file" \
 
 [[ -z "$(git -C "$worker" status --short)" ]]
 [[ -z "$(git -C "$submodule" status --short)" ]]
-[[ "$(git -C "$submodule" rev-parse HEAD)" == "$(git -C "$worker" rev-parse HEAD:contrib/FP16)" ]]
+[[ "$(git -C "$submodule" rev-parse HEAD)" == "$(git -C "$worker" rev-parse HEAD:contrib/morton-nd)" ]]
 
 # Shutdown must also remove the disposable triage `CODEX_HOME`, including when
 # the regular per-PR cleanup has not run yet.
