@@ -136,7 +136,7 @@ void optimizePrimaryKeyConditionAndLimit(const Stack & stack, const QueryPlanOpt
 
     auto collected = collectFiltersAndLimitOfSource(stack);
     for (auto & filter : collected.filters)
-        source_step_with_filter->addFilter(std::move(filter.dag), std::move(filter.column_name));
+        source_step_with_filter->addFilter(std::move(filter.dag), filter.column_name);
     if (collected.limit)
         source_step_with_filter->setLimit(*collected.limit);
     /// A plan built for distributed execution keeps the ranges: its reads are chosen and split into tasks by them.
