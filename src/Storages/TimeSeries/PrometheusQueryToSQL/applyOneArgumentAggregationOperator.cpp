@@ -32,7 +32,7 @@ namespace
             {"sum", {"sumForEach"}},
             {"min", {"minForEach"}},
             {"max", {"maxForEach"}},
-            {"avg", {"avgForEach"}},
+            {"avg", {"timeSeriesAvgForEach"}},
 
             {"count",
              {

@@ -2,7 +2,7 @@
 #include <Common/ProfileEvents.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/logger_useful.h>
-#include <DataTypes/DataTypeFactory.h>
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNothing.h>
 #include <DataTypes/DataTypeNullable.h>
@@ -27,6 +27,7 @@
 namespace ProfileEvents
 {
     extern const Event TextFormatRowsParsedInBatches;
+    extern const Event TextFormatRowsSkippedInBatches;
 }
 
 namespace DB
@@ -41,11 +42,18 @@ namespace ErrorCodes
 
 namespace
 {
+    /// For `countRows`. `skipRows` of the reader of the format finds the ends of many rows in one pass, which costs
+    /// more than `skipRow` if the pass stops after a few rows: it must skip at least this number of rows to be
+    /// called again right after the row it has stopped at.
+    constexpr size_t MIN_ROWS_TO_SKIP_AT_ONCE = 8;
+    /// Otherwise, the most rows that are skipped one by one before `skipRows` is called again.
+    constexpr size_t MAX_ROWS_TO_SKIP_ONE_BY_ONE = 64;
+
     bool checkIfAllValuesAreTypeNames(const VectorWithMemoryTracking<String> & names)
     {
         for (const auto & name : names)
         {
-            if (!DataTypeFactory::instance().tryGet(name))
+            if (!tryGetStoredDataType(name))
                 return false;
         }
         return true;
@@ -142,14 +150,23 @@ void RowInputFormatWithNamesAndTypes<FormatReaderImpl>::readPrefix()
         /// Check that types from input matches types from header.
         for (size_t i = 0; i < type_names.size(); ++i)
         {
-            if (column_mapping->column_indexes_for_input_fields[i] &&
-                data_types[*column_mapping->column_indexes_for_input_fields[i]]->getName() != type_names[i])
+            const auto & column_index = column_mapping->column_indexes_for_input_fields[i];
+            if (!column_index)
+                continue;
+
+            const String type_name = data_types[*column_index]->getName();
+            if (type_name == type_names[i])
+                continue;
+
+            /// A header written by an older version can spell the type the way `getStoredDataType` reads it.
+            const auto stored_type = tryGetStoredDataType(type_names[i]);
+            if (!stored_type || stored_type->getName() != type_name || !isRewrittenStoredDataType(type_names[i]))
             {
                 throw Exception(
                     ErrorCodes::INCORRECT_DATA,
                     "Type of '{}' must be {}, not {}",
-                    getPort().getHeader().getByPosition(*column_mapping->column_indexes_for_input_fields[i]).name,
-                    data_types[*column_mapping->column_indexes_for_input_fields[i]]->getName(), type_names[i]);
+                    getPort().getHeader().getByPosition(*column_index).name,
+                    type_name, type_names[i]);
             }
         }
     }
@@ -396,6 +413,38 @@ size_t RowInputFormatWithNamesAndTypes<FormatReaderImpl>::countRows(size_t max_b
         else
             is_first_row = false;
 
+        if (rows_to_skip_one_by_one)
+        {
+            --rows_to_skip_one_by_one;
+        }
+        else
+        {
+            const size_t max_rows_to_skip = max_block_size - num_rows;
+            const size_t skipped_rows = format_reader->skipRows(max_rows_to_skip);
+
+            /// The row that `skipRows` has stopped at is skipped with `skipRow`. If it has skipped too few rows
+            /// to be worth it, or none, so are the rows after it: one, then twice as many every time.
+            rows_to_skip_one_by_one = 1;
+            if (skipped_rows >= MIN_ROWS_TO_SKIP_AT_ONCE || skipped_rows == max_rows_to_skip)
+            {
+                next_rows_to_skip_one_by_one = 1;
+            }
+            else
+            {
+                rows_to_skip_one_by_one += next_rows_to_skip_one_by_one;
+                next_rows_to_skip_one_by_one = std::min(next_rows_to_skip_one_by_one * 2, MAX_ROWS_TO_SKIP_ONE_BY_ONE);
+            }
+
+            if (skipped_rows)
+            {
+                ProfileEvents::increment(ProfileEvents::TextFormatRowsSkippedInBatches, skipped_rows);
+                num_rows += skipped_rows;
+                continue;
+            }
+
+            --rows_to_skip_one_by_one;
+        }
+
         format_reader->skipRow();
         ++num_rows;
     }
@@ -415,6 +464,8 @@ void RowInputFormatWithNamesAndTypes<FormatReaderImpl>::resetParser()
     column_mapping->names_of_columns.clear();
     end_of_stream = false;
     is_header_detected = false;
+    rows_to_skip_one_by_one = 0;
+    next_rows_to_skip_one_by_one = 1;
     batch_reader.reset();
 }
 
@@ -542,7 +593,7 @@ NamesAndTypesList FormatWithNamesAndTypesSchemaReader::readSchema()
 
         NamesAndTypesList result;
         for (size_t i = 0; i != data_type_names.size(); ++i)
-            result.emplace_back(column_names[i], DataTypeFactory::instance().get(data_type_names[i]));
+            result.emplace_back(column_names[i], getStoredDataType(data_type_names[i]));
         return result;
     }
 

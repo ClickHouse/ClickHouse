@@ -1410,6 +1410,14 @@ Number of threads in the thread pool used for the index analysis of MergeTree pa
 
 Number of queued or active jobs in the thread pool used for the index analysis of MergeTree parts on stateless workers.
 
+### MergeTreeLeaderElectionFollower {#mergetreeleaderelectionfollower}
+
+Number of MergeTree tables with `leader_election` enabled for which this instance is currently a follower (the table is in read-only mode).
+
+### MergeTreeLeaderElectionLeader {#mergetreeleaderelectionleader}
+
+Number of MergeTree tables with `leader_election` enabled for which this instance currently holds the leader lease and accepts writes.
+
 ### MergeTreeOutdatedPartsLoaderThreads {#mergetreeoutdatedpartsloaderthreads}
 
 Number of threads in the threadpool for loading Outdated data parts.
