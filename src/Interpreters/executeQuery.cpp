@@ -4446,23 +4446,17 @@ static void dropFuzzedCopy(const FuzzedCopy & copy, const ContextPtr & context)
             {
                 /// Released before the drop, which waits until nothing uses the table.
                 auto [database, table] = DatabaseCatalog::instance().tryGetByUUID(copy.uuid);
-                if (!database && !copy.table_name.empty())
+                if (!database && !copy.database_name.empty())
                 {
-                    table = copy.table.lock();
-                    database = table ? DatabaseCatalog::instance().tryGetDatabase(copy.database_name) : nullptr;
-                    expected_table = table;
-                    drop->uuid = UUIDHelpers::Nil;
-                }
-                else if (!database && !copy.database_name.empty())
-                {
+                    /// The database engine has no UUIDs, so the copy is found by its name.
                     database = DatabaseCatalog::instance().tryGetDatabase(copy.database_name);
-                    if (database && database->getUUID() == UUIDHelpers::Nil && database->getDatabaseComment() == toString(copy.uuid))
-                    {
+                    if (!copy.table_name.empty())
+                        table = expected_table = copy.table.lock();
+                    else if (database && database->getUUID() == UUIDHelpers::Nil && database->getDatabaseComment() == toString(copy.uuid))
                         expected_database = database;
-                        drop->uuid = UUIDHelpers::Nil;
-                    }
-                    else
-                        database = nullptr;
+                    if (!expected_table && !expected_database)
+                        return;
+                    drop->uuid = UUIDHelpers::Nil;
                 }
                 if (!database)
                     return;
