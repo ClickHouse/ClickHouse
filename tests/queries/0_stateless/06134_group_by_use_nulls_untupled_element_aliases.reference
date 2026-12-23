@@ -246,3 +246,20 @@ a qualified matcher of an alias of a tuple whose element passes a lambda that us
 10
 10
 30
+a qualified matcher of an alias of a tuple whose element calls a SQL user defined function that calls a lambda with a free name bound around the matcher
+10
+10
+10
+30
+10
+10
+10
+30
+10
+10
+10
+30
+10
+10
+10
+30

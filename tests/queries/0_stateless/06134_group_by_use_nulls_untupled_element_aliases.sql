@@ -215,3 +215,20 @@ FROM numbers(3) GROUP BY number WITH CUBE ORDER BY ALL;
 WITH 10 AS v, (x -> v) AS h, tuple(arrayMap(h, [number])[1]) AS t, (v -> f(t.*)) AS g, (x -> sum(x)) AS f
 SELECT g(number) AS r
 FROM numbers(3) GROUP BY GROUPING SETS ((number), ()) ORDER BY ALL SETTINGS enable_identifier_resolve_cache = 0;
+
+SELECT 'a qualified matcher of an alias of a tuple whose element calls a SQL user defined function that calls a lambda with a free name bound around the matcher';
+DROP FUNCTION IF EXISTS function_06134_h;
+CREATE FUNCTION function_06134_h AS x -> h(x);
+WITH 10 AS v, (x -> v) AS h, tuple(function_06134_h(number)) AS t, (v -> f(t.*)) AS g, (x -> sum(x)) AS f
+SELECT g(number) AS r
+FROM numbers(3) GROUP BY number WITH ROLLUP ORDER BY ALL;
+WITH 10 AS v, (x -> v) AS h, tuple(function_06134_h(number)) AS t, (v -> f(t.*)) AS g, (x -> sum(x)) AS f
+SELECT g(number) AS r
+FROM numbers(3) GROUP BY number WITH CUBE ORDER BY ALL;
+WITH 10 AS v, (x -> v) AS h, tuple(function_06134_h(number)) AS t, (v -> f(t.*)) AS g, (x -> sum(x)) AS f
+SELECT g(number) AS r
+FROM numbers(3) GROUP BY GROUPING SETS ((number), ()) ORDER BY ALL SETTINGS enable_identifier_resolve_cache = 0;
+WITH 10 AS v, (x -> v) AS h, tuple(arrayMap(function_06134_h, [number])[1]) AS t, (v -> f(t.*)) AS g, (x -> sum(x)) AS f
+SELECT g(number) AS r
+FROM numbers(3) GROUP BY number WITH ROLLUP ORDER BY ALL;
+DROP FUNCTION function_06134_h;

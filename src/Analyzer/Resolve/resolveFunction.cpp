@@ -1734,6 +1734,7 @@ bool isExpressionResolvedTheSameInInnerScope(
     /// Returns false if the name refers to something that cannot be checked.
     auto follow_lambda = [&](const std::string & name)
     {
+        const std::string * lambda_name = &name;
         const auto * lambda = findAliasInScopes(name, IdentifierLookupContext::FUNCTION, alias_scope);
         for (size_t followed_aliases = 0; lambda && followed_aliases < max_followed_lambdas; ++followed_aliases)
         {
@@ -1742,14 +1743,22 @@ bool isExpressionResolvedTheSameInInnerScope(
                 break;
             if (!lambda_identifier->getIdentifier().isShort())
                 return false;
-            const auto & lambda_name = lambda_identifier->getIdentifier().getFullName();
-            if (bound_names.contains(lambda_name))
+            lambda_name = &lambda_identifier->getIdentifier().getFullName();
+            if (bound_names.contains(*lambda_name))
                 return false;
-            lambda = findAliasInScopes(lambda_name, IdentifierLookupContext::FUNCTION, alias_scope);
+            lambda = findAliasInScopes(*lambda_name, IdentifierLookupContext::FUNCTION, alias_scope);
         }
 
+        /** The body of a SQL user defined function is resolved where it is called, like the body of a lambda, and it can
+          * call the lambdas of that scope by their names. It is not followed: the expression is resolved in its own scope.
+          *
+          * CREATE FUNCTION h_udf AS x -> h(x);
+          * WITH 10 AS v, (x -> v) AS h, tuple(h_udf(number)) AS t, (v -> f(t.*)) AS g, (x -> sum(x)) AS f SELECT g(number)
+          * FROM numbers(3) GROUP BY number WITH ROLLUP SETTINGS group_by_use_nulls = 1;
+          */
         if (!lambda)
-            return true;
+            return !typeid_cast<const ASTCreateSQLFunctionQuery *>(
+                UserDefinedSQLFunctionFactory::instance().tryGet(*lambda_name).get());
 
         if (lambda->getNodeType() != QueryTreeNodeType::LAMBDA)
             return false;
