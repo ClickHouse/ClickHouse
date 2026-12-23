@@ -38,6 +38,7 @@
 #include <Storages/MergeTree/TextIndexCache.h>
 #include <Storages/VirtualColumnUtils.h>
 #include <absl/container/inlined_vector.h>
+#include <fmt/ranges.h>
 #include <DataTypes/DataTypeMapHelpers.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeFixedString.h>
@@ -1179,6 +1180,69 @@ MergeTreeIndexConditionText::stringLikeToPatterns(const Field & field, bool case
     return compile_pattern(pattern);
 }
 
+std::vector<OptimizedRegularExpression> MergeTreeIndexConditionText::regexpToDictionaryPattern(const String & regexp) const
+{
+    if (has_postprocessor || (has_preprocessor && !preprocessor->isCaseMapping()))
+        return {};
+
+    const RegexpAnalysisResult result = OptimizedRegularExpression::analyze(regexp, /*ignore_case_insensitive_flags=*/ true);
+
+    /// A plain literal is left out: as `LIKE '%literal%'` it can be answered exactly instead of as a hint.
+    if (result.is_trivial)
+        return {};
+
+    const size_t min_pattern_length = std::max<size_t>(1, getContext()->getSettingsRef()[Setting::text_index_like_min_pattern_length]);
+
+    /// The part of a match under the longest run of ASCII letters and digits of a literal lies inside one token:
+    /// a case variant of an ASCII letter is an ASCII letter or a non-ASCII code point, and only ASCII bytes separate tokens.
+    std::vector<String> runs;
+    auto add_longest_run = [&](std::string_view literal)
+    {
+        std::string_view longest;
+        for (size_t pos = 0; pos < literal.size();)
+        {
+            const size_t start = pos;
+            while (pos < literal.size() && isAlphaNumericASCII(literal[pos]))
+                ++pos;
+            if (pos - start > longest.size())
+                longest = literal.substr(start, pos - start);
+            if (pos == start)
+                ++pos;
+        }
+
+        if (longest.size() < min_pattern_length)
+            return false;
+        runs.emplace_back(longest);
+        return true;
+    };
+
+    /// `required_substring` occurs in every match, and so does one of `alternatives`.
+    if (!add_longest_run(result.required_substring)
+        && (result.alternatives.empty() || !std::ranges::all_of(result.alternatives, add_longest_run)))
+        return {};
+
+    /// With an `i` flag, re2 folds the case of a token as `match` folds the case of the value.
+    if (!result.has_case_insensitive_flag && has_preprocessor)
+    {
+        for (auto & run : runs)
+            run = preprocessor->processConstant(run);
+    }
+
+    std::ranges::sort(runs);
+    runs.erase(std::unique(runs.begin(), runs.end()), runs.end());
+
+    String pattern = result.has_case_insensitive_flag ? "(?i)" : "";
+    if (runs.size() == 1)
+        pattern += runs.front();
+    else
+        pattern += fmt::format("(?:{})", fmt::join(runs, "|"));
+
+    std::vector<OptimizedRegularExpression> patterns;
+    patterns.emplace_back(
+        Regexps::createRegexp</*like=*/ false, /*similar_to=*/ false, /*no_capture=*/ true, /*case_insensitive=*/ false>(pattern));
+    return patterns;
+}
+
 /// Converts a Field value to its text representation using `serializeText`,
 /// matching the format produced by `JSONAllValues`.
 static String serializeFieldAsText(const Field & value, const DataTypePtr & type)
@@ -2054,12 +2118,28 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
         /// Compile the pattern as the execution does, so an invalid regexp raises exception instead of being silently pruned.
         Regexps::createRegexp</*like=*/ false, /*similar_to=*/ false, /*no_capture=*/ true, /*case_insensitive=*/ false>(pattern);
 
-        out.function = RPNElement::FUNCTION_HAS_ANY_ELEMENTS;
         auto tokens_for_queries = regexpToTokensForQueries(pattern);
 
         if (tokens_for_queries.empty())
-            return false;
+        {
+            /// No complete token is required: search the dictionary for the tokens that contain a part of every match.
+            if (tokenizer->getType() != ITokenizer::Type::SplitByNonAlpha || !candidate_for_exact_mode
+                || !settings[Setting::use_text_index_like_evaluation_by_dictionary_scan])
+                return false;
 
+            auto patterns = regexpToDictionaryPattern(pattern);
+            if (patterns.size() != 1)
+                return false;
+
+            out.function = RPNElement::FUNCTION_LIKE;
+            out.text_search_queries.emplace_back(
+                std::make_shared<TextSearchQuery>(
+                    function_name, TextSearchMode::Any, allow_direct_read ? getHintOrNoneMode() : TextIndexDirectReadMode::None,
+                    VectorWithMemoryTracking<String>(), std::move(patterns), VectorWithMemoryTracking<String>(), automaton_budget.get()));
+            return true;
+        }
+
+        out.function = RPNElement::FUNCTION_HAS_ANY_ELEMENTS;
         for (auto & tokens : tokens_for_queries)
             out.text_search_queries.emplace_back(std::make_shared<TextSearchQuery>(function_name, TextSearchMode::All, direct_read_mode, std::move(tokens)));
 

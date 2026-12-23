@@ -310,6 +310,8 @@ private:
     /// `ascii_case_folding`: the case-insensitive search folds ASCII letters only, as `positionCaseInsensitive` does, not `ilike`.
     [[nodiscard]] std::vector<OptimizedRegularExpression>
     stringLikeToPatterns(const Field & field, bool case_insensitive, bool allow_arbitrary_patterns, bool ascii_case_folding = false) const;
+    /// One pattern that every `splitByNonAlpha` token containing a match of `regexp` satisfies, for a hint, or nothing.
+    [[nodiscard]] std::vector<OptimizedRegularExpression> regexpToDictionaryPattern(const String & regexp) const;
 
     /// `lhs IN rhs`, or `has(rhs, lhs)` with a constant array `rhs`, which the index treats as `lhs IN rhs`.
     bool tryPrepareSetForTextSearch(const RPNBuilderTreeNode & lhs, const RPNBuilderTreeNode & rhs, const String & function_name, RPNElement & out) const;

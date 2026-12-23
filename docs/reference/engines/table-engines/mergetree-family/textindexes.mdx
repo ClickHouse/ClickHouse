@@ -1629,6 +1629,12 @@ Needles that span several tokens keep using the complete tokens of the needle an
 
 As a special case, if the index tokenizer is `array`, then _any_ pattern qualifies for the optimization: anchors, punctuation, `_` wildcards, several `%`-separated needles and escaped metacharacters.
 
+Since version 27.1, `match`, `fullMatch` and `REGEXP` use the same dictionary scan with the `splitByNonAlpha` tokenizer when the regular expression has no complete token to search.
+The scan finds the tokens that contain the longest alphanumeric part of every alternative, for example `duckdb` and `postgres` for `(?i)(duckdb|postgres(?:ql)?)`.
+A case-insensitive flag such as `(?i)` is applied to the tokens as the regular expression applies it, including Unicode case folding.
+The result is used as a [direct read as a hint](#direct-read), so the preprocessor may be `lower`, `upper`, `lowerUTF8`, `upperUTF8` or `caseFoldUTF8`.
+A plain literal such as `match(col, 'value')` is not served this way.
+
 When the optimization is enabled, LIKE/ILIKE queries should be significantly faster than a full-table scan. However, when the pattern matches most dictionary tokens, the performance can be worse compared to a full-table scan. Luckily, there is a fallback mechanism to prevent that.
 
 The speed-up of a `value%` or `%value` pattern comes from skipping granules, so it depends on how the matching rows are laid out. Needles that match rows in every granule prune nothing, and the query pays for the dictionary scan on top of the full scan it would have done anyway. Disable [use_text_index_like_evaluation_by_dictionary_scan](/reference/settings/session-settings/use-text#use_text_index_like_evaluation_by_dictionary_scan) for such workloads.
@@ -1640,8 +1646,8 @@ The fallback mechanism is controlled by two settings:
 - [text_index_like_min_pattern_length](/reference/settings/session-settings/text-index#text_index_like_min_pattern_length)
 - [text_index_like_max_postings_to_read](/reference/settings/session-settings/text-index#text_index_like_max_postings_to_read)
 
-This optimization supports only functions `like`, `ilike`, `startsWith`, `endsWith`, the [`position` and `countSubstrings` checks](#functions-example-position), and the functions `multiSearchAny`, `multiSearchAnyUTF8`, `multiSearchAnyCaseInsensitive` and `multiSearchAnyCaseInsensitiveUTF8` with one needle.
-It generally requires an index without a preprocessor or postprocessor (`ilike` also accepts the `lower` or `upper` as the preprocessor function).
+This optimization supports only functions `like`, `ilike`, `startsWith`, `endsWith`, `match`, `fullMatch`, the [`position` and `countSubstrings` checks](#functions-example-position), and the functions `multiSearchAny`, `multiSearchAnyUTF8`, `multiSearchAnyCaseInsensitive` and `multiSearchAnyCaseInsensitiveUTF8` with one needle.
+It generally requires an index without a preprocessor or postprocessor (`ilike` also accepts the `lower` or `upper` as the preprocessor function, and `match` the preprocessors listed above).
 
 For `ilike`, the search falls back to full-table scan in one special case, for both the `splitByNonAlpha` and the `array` tokenizer:
 

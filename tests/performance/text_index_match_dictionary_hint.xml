@@ -1,0 +1,39 @@
+<test>
+  <settings>
+    <use_query_condition_cache>0</use_query_condition_cache>
+    <max_threads>4</max_threads>
+  </settings>
+
+  <create_query>
+    CREATE TABLE tab
+    (
+        id UInt64,
+        s String,
+        INDEX idx(s) TYPE text(tokenizer = 'splitByNonAlpha', preprocessor = lowerUTF8(s))
+    )
+    ENGINE = MergeTree
+    ORDER BY id
+  </create_query>
+
+  <fill_query>
+    INSERT INTO tab
+    SELECT
+        number,
+        concat(
+            'w', toString(number % 100000), ' the quick brown fox jumps over the lazy dog ',
+            multiIf(
+                number % 50000 = 1, 'built against libmysqlclient',
+                number % 50000 = 2, 'stored in PostgreSQL',
+                number % 50000 = 3, 'a DuckDB benchmark',
+                number % 50000 = 4, 'an sqlite3 file',
+                'plain text'))
+    FROM numbers(5000000)
+  </fill_query>
+
+  <!-- No complete token: served by the dictionary scan as a hint. -->
+  <query>SELECT count() FROM tab WHERE match(s, '(?i)(duckdb|mysql|postgres(?:ql)?|sqlite|mongodb)')</query>
+  <query>SELECT count() FROM tab WHERE match(s, '(duckdb|mysql|postgres(?:ql)?|sqlite|mongodb)')</query>
+  <query>SELECT count() FROM tab WHERE match(s, '(?i)sqlite')</query>
+
+  <drop_query>DROP TABLE IF EXISTS tab</drop_query>
+</test>

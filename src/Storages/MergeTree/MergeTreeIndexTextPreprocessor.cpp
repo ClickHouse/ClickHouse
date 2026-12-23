@@ -175,15 +175,18 @@ MergeTreeIndexTextPreprocessor::MergeTreeIndexTextPreprocessor(ASTPtr expression
         /// ILIKE on the column. Nested expressions and lowerUTF8/upperUTF8 do not: ICU full case mapping turns
         /// non-ASCII characters into ASCII letters (`ß` into `SS`), inventing tokens that contain a needle
         /// which ILIKE never finds in the row, so the index would report rows the predicate rejects.
+        /// That is harmless where the index only gives a hint, which accepts every case mapping.
         const auto * func = expression_ast->as<ASTFunction>();
         if (func && func->arguments && func->arguments->children.size() == 1)
         {
             const auto & name = getFunctionCanonicalNameIfAny(func->name);
-            if (name == "lower" || name == "upper")
+            const bool is_ascii = name == "lower" || name == "upper";
+            if (is_ascii || name == "lowerUTF8" || name == "upperUTF8" || name == "caseFoldUTF8")
             {
                 const auto & arg = func->arguments->children.front();
                 const auto index_expression_names = getIndexExpressionNames(index_description);
-                is_ascii_lower_or_upper = std::ranges::find(index_expression_names, arg->getColumnName()) != index_expression_names.end();
+                is_case_mapping = std::ranges::find(index_expression_names, arg->getColumnName()) != index_expression_names.end();
+                is_ascii_lower_or_upper = is_case_mapping && is_ascii;
             }
         }
     }
