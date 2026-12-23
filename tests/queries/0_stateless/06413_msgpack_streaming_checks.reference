@@ -1,0 +1,33 @@
+-- endless nested arrays for an array of numbers
+(ILLEGAL_COLUMN)
+(ILLEGAL_COLUMN)
+(ILLEGAL_COLUMN)
+(ILLEGAL_COLUMN)
+(ILLEGAL_COLUMN)
+-- strings, binaries and extensions of 16 MiB that do not fit the column, and an endless array for a string
+(ILLEGAL_COLUMN)
+(INCORRECT_DATA)
+(ILLEGAL_COLUMN)
+(INCORRECT_DATA)
+(ILLEGAL_COLUMN)
+(BAD_ARGUMENTS)
+(ILLEGAL_COLUMN)
+-- nested values that match the type
+ab	abc	129440743495415807670381713415221633377	61616161-6161-6161-6161-616161616161
+[[1,2],[],[3]]	(1,'x',[2])	{1:[2,3],4:[]}
+-- the UUID extension in schema inference
+(UNEXPECTED_END_OF_FILE)
+(INCORRECT_DATA)
+(BAD_ARGUMENTS)
+(INCORRECT_DATA)
+(BAD_ARGUMENTS)
+c1	Array(Nullable(UUID))					
+-- the type of an array is folded element by element
+c1	Array(Nullable(Int64))					
+c1	Nullable(Tuple(Nullable(Int64), Nullable(String), Nullable(Int64)))					
+c1	Nullable(Tuple(Nullable(Int64), Nullable(Int64), Nullable(String)))					
+(ONLY_NULLS_WHILE_READING_SCHEMA)
+(ONLY_NULLS_WHILE_READING_SCHEMA)
+(UNEXPECTED_END_OF_FILE)
+1	Array(Nullable(Int64))	1000000	1000000
+Nullable(Int64)	1	x

@@ -285,6 +285,14 @@ ALWAYS_INLINE inline bool parseHeader(const char * begin, const char * end, Valu
     }
 }
 
+/// The checks of the extensions that ClickHouse reads, shared by reading and schema inference.
+/// `BAD_ARGUMENTS` for an extension type other than the UUID.
+void checkExtensionType(Int8 type);
+/// `INCORRECT_DATA` for a UUID extension of a size other than 16 bytes.
+void checkUUIDExtensionSize(UInt64 length);
+/// Both.
+void checkExtension(const ValueHeader & header);
+
 /// True for the values that have a payload of `length` bytes after the header.
 inline bool hasPayload(ValueKind kind)
 {
@@ -298,7 +306,11 @@ class ValueScanner
 {
 public:
     /// A `max_depth` of 0 means no limit. Otherwise an array or a map nested deeper gives `TOO_DEEP_RECURSION`.
-    explicit ValueScanner(size_t max_depth_ = 0) : max_depth(max_depth_) {}
+    /// With `check_extensions_`, every extension is checked with `checkExtension`, as reading checks it.
+    explicit ValueScanner(size_t max_depth_ = 0, bool check_extensions_ = false)
+        : max_depth(max_depth_), check_extensions(check_extensions_)
+    {
+    }
 
     /// Starts a new value.
     void reset()
@@ -315,6 +327,7 @@ private:
     bool scanWithDepthLimit(const char * data, size_t size, size_t & offset);
 
     size_t max_depth;
+    bool check_extensions;
     /// Without a depth limit: the number of values that are not yet read, the value itself included.
     UInt64 missing_values = 1;
     /// With a depth limit, for every array and map that is open: the number of its keys, values and elements that are not

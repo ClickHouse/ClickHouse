@@ -1,6 +1,7 @@
 #include <Formats/MsgPack.h>
 
 #include <Common/Exception.h>
+#include <Formats/MsgPackExtensionTypes.h>
 
 #include <limits>
 #include <string_view>
@@ -11,6 +12,7 @@ namespace DB
 
 namespace ErrorCodes
 {
+    extern const int BAD_ARGUMENTS;
     extern const int INCORRECT_DATA;
     extern const int TOO_DEEP_RECURSION;
     extern const int TOO_LARGE_STRING_SIZE;
@@ -23,6 +25,24 @@ namespace MsgPack
 void throwUnusedFormatByte()
 {
     throw Exception(ErrorCodes::INCORRECT_DATA, "Error occurred while parsing msgpack data.");
+}
+
+void checkExtensionType(Int8 type)
+{
+    if (type != Int8(MsgPackExtensionTypes::UUIDType))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unsupported MsgPack extension type: {:x}", type);
+}
+
+void checkUUIDExtensionSize(UInt64 length)
+{
+    if (length != 16)
+        throw Exception(ErrorCodes::INCORRECT_DATA, "Unexpected size of the MessagePack UUID extension: {}", length);
+}
+
+void checkExtension(const ValueHeader & header)
+{
+    checkExtensionType(header.extension_type);
+    checkUUIDExtensionSize(header.length);
 }
 
 bool ValueScanner::scan(const char * data, size_t size, size_t & offset)
@@ -50,6 +70,8 @@ bool ValueScanner::scan(const char * data, size_t size, size_t & offset)
             if (header.length > static_cast<size_t>(end - begin) - header.size)
                 break;
             value_size += header.length;
+            if (check_extensions && header.kind == ValueKind::Extension)
+                checkExtension(header);
         }
         else if (header.kind == ValueKind::Array)
             items = header.length;
@@ -92,6 +114,8 @@ bool ValueScanner::scanWithDepthLimit(const char * data, size_t size, size_t & o
             if (header.length > static_cast<size_t>(end - begin) - header.size)
                 return false;
             value_size += header.length;
+            if (check_extensions && header.kind == ValueKind::Extension)
+                checkExtension(header);
         }
         else if (header.kind == ValueKind::Array || header.kind == ValueKind::Map)
         {

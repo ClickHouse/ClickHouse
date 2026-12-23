@@ -1,5 +1,7 @@
 #pragma once
 
+#include <Common/StringWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Formats/MsgPack.h>
 #include <IO/PeekableReadBuffer.h>
 #include <Processors/Formats/IRowInputFormat.h>
@@ -28,11 +30,35 @@ private:
     size_t countRows(size_t max_block_size) override;
     bool supportsCountRows() const override { return true; }
 
-    /// Inserts one complete value from memory into the column. The value was checked by `MsgPack::ValueScanner`.
-    void insertValue(const char *& pos, const char * end, IColumn & column, const DataTypePtr & type, UInt8 * read);
+    /// Reads one value from the stream into the column.
+    void readValue(IColumn & top_column, const DataTypePtr & top_type, UInt8 * read);
+
+    /// An array, tuple or map that is being read.
+    struct OpenContainer
+    {
+        enum class Kind : uint8_t
+        {
+            Array,
+            Tuple,
+            Map,
+        };
+
+        Kind kind;
+        /// The type of the array, tuple or map, without `Nullable`.
+        const IDataType * type;
+        /// The nested column of an array, the tuple column, the column of the key and value tuples of a map.
+        IColumn * column;
+        /// The number of items: elements, or keys and values.
+        UInt64 size;
+        /// The item that is read now.
+        UInt64 index;
+    };
 
     std::unique_ptr<PeekableReadBuffer> buf;
     MsgPack::ValueScanner scanner;
+    VectorWithMemoryTracking<OpenContainer> open_containers;
+    /// The payload of a string, binary or extension that crosses the end of the buffer.
+    StringWithMemoryTracking payload_storage;
     const DataTypes data_types;
     const bool null_as_default;
     const bool check_conversion_from_numbers_to_enum;
