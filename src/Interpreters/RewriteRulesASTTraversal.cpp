@@ -12,6 +12,9 @@
 #include <Common/StringUtils.h>
 #include <Core/Settings.h>
 #include <functional>
+#include <limits>
+#include <optional>
+#include <type_traits>
 #include <queue>
 #include <unordered_map>
 #include <unordered_set>
@@ -43,6 +46,46 @@ namespace ErrorCodes
 namespace
 {
 
+/// The literal of a typed parameter keeps the `Field` kind of the parameter type (`{p:Int64}` gives an
+/// `Int64` field, `{p:UInt128}` a `UInt128` one), while the parser gives an integer literal the
+/// narrowest kind: `UInt64` if it is not negative, `Int64` otherwise. The tree hash folds in the kind,
+/// so a rule written against `42` would not match `42` supplied as `{p:Int64}`. An integer value
+/// that a written literal could have is therefore given the kind the parser would give it.
+ASTPtr normalizeIntegerLiteral(const ASTPtr & node)
+{
+    const Field & value = node->as<ASTLiteral>()->value;
+    std::optional<Field> normalized;
+    auto normalize = [&]<typename T>(const T & x)
+    {
+        if constexpr (std::is_same_v<T, Int64>)
+        {
+            if (x >= 0)
+                normalized = Field(static_cast<UInt64>(x));
+        }
+        /// The other kinds are at least 128 bits wide, so both bounds are representable.
+        else if (x >= 0 && x <= T(std::numeric_limits<UInt64>::max()))
+            normalized = Field(static_cast<UInt64>(x));
+        else if (x < 0 && x >= T(std::numeric_limits<Int64>::min()))
+            normalized = Field(static_cast<Int64>(x));
+    };
+    switch (value.getType())
+    {
+        case Field::Types::Int64: normalize(value.safeGet<Int64>()); break;
+        case Field::Types::UInt128: normalize(value.safeGet<UInt128>()); break;
+        case Field::Types::Int128: normalize(value.safeGet<Int128>()); break;
+        case Field::Types::UInt256: normalize(value.safeGet<UInt256>()); break;
+        case Field::Types::Int256: normalize(value.safeGet<Int256>()); break;
+        case Field::Types::UInt512: normalize(value.safeGet<UInt512>()); break;
+        case Field::Types::Int512: normalize(value.safeGet<Int512>()); break;
+        default: break;
+    }
+    if (!normalized || normalized->getType() == value.getType())
+        return node;
+    ASTPtr res = node->clone();
+    res->as<ASTLiteral>()->value = std::move(*normalized);
+    return res;
+}
+
 /// A typed (non-`String`) query parameter is not substituted as a bare literal: `makeASTForQueryParameter`
 /// wraps it as `_CAST(<literal>, '<type>')` (see `ReplaceQueryParameterVisitor`). Rewrite-rule matching
 /// runs after that substitution, so without unwrapping a rule written against a bare literal (e.g. a
@@ -72,7 +115,7 @@ ASTPtr unwrapQueryParameterCast(const ASTPtr & node)
             break;
         const ASTPtr & argument = func->arguments->children[0];
         if (argument->as<ASTLiteral>())
-            return argument;
+            return normalizeIntegerLiteral(argument);
         const auto * inner = argument->as<ASTFunction>();
         if (!inner || !inner->isQueryParameterSubstitution())
             break;
