@@ -38,6 +38,21 @@
 'blob', 'account', '[HIDDEN]');
 'blob', 'account', '[HIDDEN]');
 'blob', 'account', '[HIDDEN]');
+-- 'account', 'plain_key\n'
+'blob', 'account', '[HIDDEN]');
+'blob', 'account', '[HIDDEN]');
+'blob', 'account', '[HIDDEN]');
+'blob', 'account', '[HIDDEN]');
+-- 'account', 'plain\nkey plain_key', 'CSV'
+'blob', 'account', '[HIDDEN]', 'CSV');
+'blob', 'account', '[HIDDEN]', 'CSV');
+'blob', 'account', '[HIDDEN]', 'CSV');
+'blob', 'account', '[HIDDEN]', 'CSV');
+-- NOSIGN, 'account', ' plain_key '
+'blob', NOSIGN, '[HIDDEN]', '[HIDDEN]');
+'blob', NOSIGN, '[HIDDEN]', '[HIDDEN]');
+'blob', NOSIGN, '[HIDDEN]', '[HIDDEN]');
+'blob', NOSIGN, '[HIDDEN]', '[HIDDEN]');
 -- 'account', 'plain_key'
 'blob', 'account', '[HIDDEN]');
 'blob', 'account', '[HIDDEN]');
@@ -68,3 +83,8 @@
 'blob', 'CSV', 'ZSTD', 'wildcard', false, 'auto');
 'blob', 'CSV', 'ZSTD', 'wildcard', false, 'auto');
 'blob', 'CSV', 'ZSTD', 'wildcard', false, 'auto');
+-- other positions
+SELECT * FROM azureBlobStorage('https://account.blob.core.windows.net/container/blob', '[HIDDEN]', 'CSV');
+BACKUP TABLE t TO AzureBlobStorage('https://account.blob.core.windows.net', '[HIDDEN]', '[HIDDEN]', 'account', '[HIDDEN]');
+BACKUP TABLE t TO AzureBlobStorage('https://account.blob.core.windows.net', equals(container, 'container'), equals(blob_path, 'blob'), 'account', '[HIDDEN]');
+BACKUP TABLE t TO AzureBlobStorage('https://account.blob.core.windows.net', 'container', 'blob', 'account', '[HIDDEN]');

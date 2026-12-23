@@ -108,15 +108,16 @@ void maskAzureKeyValueArgument(FunctionSecretArgumentsFinder & finder, size_t in
 }
 
 /// Whether an argument after the blob path is a format, compression, partition strategy, flag or structure, and so no credential.
-bool isAzureNonSecretArgument(const AbstractFunction::Argument & argument)
+bool isAzureNonSecretArgument(const AbstractFunction::Argument & argument, bool can_be_structure)
 {
     String value;
     if (!FunctionSecretArgumentsFinder::tryGetStringFromArgument(argument, &value))
         return argument.tryGetLiteralText(&value) && !value.contains('\''); /// An array literal can hold the key.
-    return value == "auto" || KnownFormatNames::instance().exists(value) || isKnownCompressionMethodHint(value)
-        || magic_enum::enum_contains<PartitionStrategyFactory::StrategyType>(value, magic_enum::case_insensitive)
-        /// A column list has a space between a name and its type, an account key has none.
-        || std::ranges::any_of(value, isWhitespaceASCII);
+    if (value == "auto" || KnownFormatNames::instance().exists(value) || isKnownCompressionMethodHint(value)
+        || magic_enum::enum_contains<PartitionStrategyFactory::StrategyType>(value, magic_enum::case_insensitive))
+        return true;
+    /// A column list has a space between a name and its type. An account key has none, but can be copied with one around it.
+    return can_be_structure && trim(value, isWhitespaceASCII).contains(' ');
 }
 
 /// Hides the secrets of the positional arguments `(url, container, blob_path, ...)`, given by their raw indexes. The
@@ -137,10 +138,19 @@ void maskAzurePositionalArguments(FunctionSecretArgumentsFinder & finder, const 
         return;
     }
 
-    auto can_be_secret = [&](size_t slot)
-    { return slot < positional.size() && !isAzureNonSecretArgument(*arguments.at(positional[slot])); };
+    /// No container name has a '=': it is a shared access signature followed by an extra argument.
+    String container;
+    if (positional.size() > 1 && finder.tryGetStringFromArgument(positional[1], &container) && container.contains('='))
+        finder.markSecretArgument(positional[1]);
 
     static constexpr size_t ACCOUNT_NAME_SLOT = 3;
+    static constexpr size_t ACCOUNT_KEY_SLOT = 4;
+    auto can_be_secret = [&](size_t slot)
+    {
+        const bool can_be_structure = slot + 1 == positional.size() && slot != ACCOUNT_KEY_SLOT;
+        return slot < positional.size() && !isAzureNonSecretArgument(*arguments.at(positional[slot]), can_be_structure);
+    };
+
     for (size_t slot = ACCOUNT_NAME_SLOT; slot < positional.size(); ++slot)
     {
         const bool is_account_name = slot == ACCOUNT_NAME_SLOT && can_be_secret(slot + 1);
@@ -160,17 +170,18 @@ void findAzureSecretArguments(FunctionSecretArgumentsFinder & finder, size_t sta
     {
         const auto argument = arguments.at(i);
         const auto function = argument->getFunction();
-        /// Hidden whole, its keys included: a key can be written as anything, a credential too.
-        if (function && function->name() == "extra_credentials")
+        const bool is_extra_credentials = function && function->name() == "extra_credentials";
+        const bool is_key_value = function && function->name() == "equals";
+        /// `extra_credentials` is hidden whole, its keys included: a key can be written as anything, a credential too.
+        /// A backup destination takes only literals, so any other function can nest a credential.
+        if (is_extra_credentials || (function && is_backup && !is_key_value))
             finder.markSecretArgument(i);
-        else if (i < start || argument->isSettings())
+        if (i < start || argument->isSettings())
             continue;
-        else if (function && function->name() == "equals")
+        if (is_key_value)
             maskAzureKeyValueArgument(finder, i, *function);
-        /// A backup destination takes only literals, so anything else can nest a credential.
-        else if (function && is_backup)
-            finder.markSecretArgument(i);
-        else
+        /// Without a named collection, a backup destination takes only positional arguments.
+        if ((!is_extra_credentials && !is_key_value) || (is_backup && !is_named_collection))
             positional.push_back(i);
     }
 
