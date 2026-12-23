@@ -1371,7 +1371,10 @@ public:
         const Settings & settings,
         ContextPtr local_context) const override;
 
-    /// Change MergeTreeSettings
+    /// Change MergeTreeSettings.
+    /// `run_sanity_checks = false` is for rolling back to the settings that were in effect before a failed `ALTER`:
+    /// it skips the settings sanity check and the validation of the storage policy change, which may reject
+    /// going back to the old policy, so that the rollback itself does not throw.
     void changeSettings(
         const ASTPtr & new_settings,
         AlterLockHolder & table_lock_holder,
@@ -1584,6 +1587,12 @@ public:
         const WriteSettings & write_settings);
 
     virtual std::vector<MergeTreeMutationStatus> getMutationsStatus() const = 0;
+
+    /// The user to record as the author of a mutation entry created by `query_context`.
+    /// Returns an empty string when the `persist_mutation_author` setting is disabled, which
+    /// keeps the serialized mutation entry byte-for-byte identical to the format used by
+    /// servers that do not know about the `author` field.
+    String getMutationAuthor(const ContextPtr & query_context) const;
 
     /// Returns true if table can create new parts with adaptive granularity
     /// Has additional constraint in replicated version

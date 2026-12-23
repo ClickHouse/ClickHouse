@@ -423,6 +423,7 @@ namespace MergeTreeSetting
     extern const MergeTreeSettingsBool prewarm_statistics_cache;
     extern const MergeTreeSettingsBool prewarm_mark_cache;
     extern const MergeTreeSettingsBool primary_key_lazy_load;
+    extern const MergeTreeSettingsBool persist_mutation_author;
     extern const MergeTreeSettingsBool apply_patches_on_merge;
     extern const MergeTreeSettingsMergeTreePatchPartsVersion patch_parts_version;
     extern const MergeTreeSettingsBool enforce_index_structure_match_on_partition_manipulation;
@@ -480,6 +481,7 @@ namespace FailPoints
     /// already queued in the thread pool and check that none of them runs.
     extern const char mt_pause_before_loading_queued_outdated_part[];
     extern const char slowdown_system_parts_enumeration[];
+    extern const char merge_tree_change_settings_throw_after_publish[];
 }
 
 namespace ErrorCodes
@@ -499,6 +501,7 @@ namespace ErrorCodes
     extern const int BACKUP_VERSION_NOT_SUPPORTED;
     extern const int BAD_TYPE_OF_FIELD;
     extern const int BAD_ARGUMENTS;
+    extern const int TOO_LARGE_STRING_SIZE;
     extern const int INVALID_PARTITION_VALUE;
     extern const int METADATA_MISMATCH;
     extern const int PART_IS_TEMPORARILY_LOCKED;
@@ -9378,7 +9381,12 @@ void MergeTreeData::changeSettings(
                 /// StoragePolicy of different version or name is guaranteed to have different pointer
                 if (new_storage_policy != old_storage_policy)
                 {
-                    checkStoragePolicy(new_storage_policy);
+                    /// A rollback restores the policy that was in effect before the failed `ALTER`. Going back
+                    /// from a policy that only added volumes is rejected by `checkStoragePolicy` as removing a
+                    /// volume, and a rollback that throws here would leave the new settings published, including
+                    /// the settings that gate the on-disk format, such as `persist_mutation_author`.
+                    if (run_sanity_checks)
+                        checkStoragePolicy(new_storage_policy);
 
                     std::unordered_set<String> all_diff_disk_names;
                     for (const auto & disk : new_storage_policy->getDisks())
@@ -9390,7 +9398,7 @@ void MergeTreeData::changeSettings(
                     {
                         auto disk = new_storage_policy->getDiskByName(disk_name);
 
-                        if (containsTableDataOnNewDisk(disk))
+                        if (run_sanity_checks && containsTableDataOnNewDisk(disk))
                             throw Exception(
                                 ErrorCodes::BAD_ARGUMENTS,
                                 "New storage policy contain disks which already contain data of a table with the same name");
@@ -9426,6 +9434,13 @@ void MergeTreeData::changeSettings(
             = (*storage_settings.get())[MergeTreeSetting::escape_index_filenames] != (*copy)[MergeTreeSetting::escape_index_filenames];
 
         storage_settings.set(std::move(copy));
+
+        /// The new settings are already published: a failure from here on must be rolled back by the caller.
+        fiu_do_on(FailPoints::merge_tree_change_settings_throw_after_publish,
+        {
+            throw Exception(ErrorCodes::FAULT_INJECTED, "Injected failure in changeSettings after publishing the new settings");
+        });
+
         setFilenameRegexpForCachePrewarming(getSettings());
 
         /// Route the new `StorageInMemoryMetadata` clone (and the deeper clone produced by
@@ -18004,6 +18019,34 @@ MergeTreeSettingsPtr MergeTreeData::getSettings(const SettingsChanges * settings
     }
 
     return data_settings;
+}
+
+/// The author is stored inside the mutation entry, which lives in a ClickHouse Keeper node for
+/// `ReplicatedMergeTree`, so its size is bounded. A longer user name is rejected instead of being
+/// truncated: two users whose names share the first bytes would otherwise be recorded as the same
+/// author, which silently defeats the attribution the column exists for.
+static constexpr size_t MAX_MUTATION_AUTHOR_SIZE = 256;
+
+String MergeTreeData::getMutationAuthor(const ContextPtr & query_context) const
+{
+    if (!(*getSettings())[MergeTreeSetting::persist_mutation_author])
+        return {};
+
+    /// The mutation is attributed to the user who issued the query, not to the one the query
+    /// arrived as on this node: for a distributed or `ON CLUSTER` query `current_user` is the
+    /// inter-server user, while `initial_user` is the human who started it.
+    const auto & client_info = query_context->getClientInfo();
+    String author = client_info.initial_user.empty() ? client_info.current_user : client_info.initial_user;
+
+    if (author.size() > MAX_MUTATION_AUTHOR_SIZE)
+        throw Exception(
+            ErrorCodes::TOO_LARGE_STRING_SIZE,
+            "Cannot record the mutation author: the user name is {} bytes long, while at most {} bytes are supported. "
+            "Use a shorter user name or disable the `persist_mutation_author` setting of the table",
+            author.size(),
+            MAX_MUTATION_AUTHOR_SIZE);
+
+    return author;
 }
 
 StorageMetadataHandle MergeTreeData::getInMemoryMetadataPtr(ContextPtr query_context, bool bypass_metadata_cache) const
