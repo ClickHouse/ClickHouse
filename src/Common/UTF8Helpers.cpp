@@ -197,6 +197,7 @@ CodePointProperties getProperties(UInt32 code_point)
 #endif
 
 constexpr UInt32 zero_width_joiner = 0x200D;
+constexpr UInt32 variation_selector_15 = 0xFE0E;
 constexpr UInt32 variation_selector_16 = 0xFE0F;
 
 /// A code point that the variation selector 16 turns into an emoji with a pictograph: a keycap base.
@@ -265,7 +266,8 @@ private:
             /// A control or a format character, e.g. ZERO WIDTH SPACE, is not a part of a character.
             if (!properties.has(CodePointProperties::EXTENDS | CodePointProperties::GRAPHEME_EXTEND))
                 return start(code_point, properties);
-            if (!properties.has(CodePointProperties::GRAPHEME_EXTEND))
+            /// A text presentation selector ends an emoji sequence (UTS #51).
+            if (!properties.has(CodePointProperties::GRAPHEME_EXTEND) || code_point == variation_selector_15)
                 after_pictograph = false;
             /// An emoji that is narrow as text is wide as an emoji.
             if (code_point == variation_selector_16 && after_base)

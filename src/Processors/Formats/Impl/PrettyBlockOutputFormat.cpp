@@ -252,28 +252,30 @@ void PrettyBlockOutputFormat::calculateWidths(
             /// Avoid calculating the width of too long strings by limiting their size in bytes: a value is measured one column
             /// beyond the limit, and a column takes at most 32 bytes (`👩🏻‍❤️‍💋‍👩🏼` takes 35 bytes for 2 columns). A string of
             /// many combining or non-printable characters can still be measured narrower. A single-line value is cut by the
-            /// width measured here, so it is measured beyond `max_value_width` too.
+            /// width measured here, so it is measured beyond `max_value_width` too, unless it is too short to be cut: a byte
+            /// takes at most 8 columns (a tab).
             if (effective_value_width_limit)
             {
-                const size_t probe_width = split_by_lines
-                    ? effective_value_width_limit
-                    : std::max<size_t>(value_width_limit, effective_value_width_limit);
+                const bool can_be_cut = !split_by_lines && value_width_limit / 8 < serialized_value.size();
+                const size_t probe_width = can_be_cut
+                    ? std::max<size_t>(value_width_limit, effective_value_width_limit)
+                    : effective_value_width_limit;
                 /// Clamp before multiplying: the limit comes from settings and can be large enough to wrap.
-                const size_t max_byte_size = (std::min<size_t>(probe_width, std::numeric_limits<size_t>::max() / 32 - 1) + 1) * 32;
+                size_t max_byte_size = (std::min<size_t>(probe_width, std::numeric_limits<size_t>::max() / 32 - 1) + 1) * 32;
                 if (serialized_value.size() > max_byte_size)
                 {
-                    serialized_value.resize(max_byte_size);
-                    /// The rest of a color change that the cut splits would be measured as text.
-                    const char * begin = serialized_value.data();
-                    const char * end = begin + serialized_value.size();
-                    const char * search_from = end - std::min(serialized_value.size(), UTF8::max_sgr_sequence_size);
-                    if (const char * escape = find_last_symbols_or_null<'\x1b'>(search_from, end))
+                    /// A color change that the cut splits is kept whole, as it takes no columns.
+                    const char * data = serialized_value.data();
+                    const char * search_from = data + max_byte_size - std::min(max_byte_size, UTF8::max_sgr_sequence_size);
+                    if (const char * escape = find_last_symbols_or_null<'\x1b'>(search_from, data + max_byte_size))
                     {
                         size_t sgr_size = 0;
-                        if (UTF8::matchSGRSequence(reinterpret_cast<const UInt8 *>(escape), end - escape, sgr_size)
-                            == UTF8::SGRSequence::Incomplete)
-                            serialized_value.resize(escape - begin);
+                        const auto * escape_bytes = reinterpret_cast<const UInt8 *>(escape);
+                        if (UTF8::matchSGRSequence(escape_bytes, data + serialized_value.size() - escape, sgr_size)
+                            == UTF8::SGRSequence::Complete)
+                            max_byte_size = std::max<size_t>(max_byte_size, escape - data + sgr_size);
                     }
+                    serialized_value.resize(max_byte_size);
                 }
             }
 

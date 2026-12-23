@@ -46,7 +46,8 @@ INSERT INTO strings VALUES
     (38, '1F600 1161 200D 1F600', '😀ᅡ‍😀'),
     (39, 'A9 200D 2665 FE0F', '©‍♥️'),
     (40, '1F6D1 FF9E 200D 1F6D1', '🛑ﾞ‍🛑'),
-    (41, '1F6D1 200C 200D 1F6D1', '🛑‌‍🛑');
+    (41, '1F6D1 200C 200D 1F6D1', '🛑‌‍🛑'),
+    (42, '2764 FE0E 200D 1F525', '❤︎‍🔥');
 
 SELECT n, name, lengthUTF8(s) = length(splitByChar(' ', name)) AS code_points, visibleWidth(s) FROM strings ORDER BY n;
 
@@ -73,6 +74,8 @@ SELECT repeat('a', 200) AS s, 1 AS x FORMAT PrettyCompactMonoBlock SETTINGS outp
 SELECT repeat('👩🏻‍❤️‍💋‍👩🏼', 9) AS s, 1 AS x FORMAT PrettyCompactMonoBlock SETTINGS output_format_pretty_max_value_width = 16, output_format_pretty_multiline_fields = 0;
 -- A color change that the measured prefix of a long value splits is not measured as text.
 SELECT concat(repeat('\x1b[31m', 4), 'a', repeat('\x1b[38;2;255;127;0m', 6), '\x1b[0m') AS s, 1 AS x FORMAT PrettyCompactMonoBlock SETTINGS output_format_pretty_max_value_width = 5, output_format_pretty_multiline_fields = 0;
+-- An escape that does not start a color change is text, and it is cut.
+SELECT concat('\x1b[', repeat('0', 160), 'x') AS s, 1 AS x FORMAT PrettyCompactMonoBlock SETTINGS output_format_pretty_max_value_width = 4, output_format_pretty_multiline_fields = 0;
 -- The same in a later line of a value with many lines: the lines are measured separately.
 SELECT concat('abcd\n', repeat('👨‍👩‍👧‍👦', 8)) AS s, 1 AS x FORMAT PrettyCompactMonoBlock SETTINGS output_format_pretty_max_value_width = 10;
 -- A later line is measured too when an earlier one is short in columns but long in bytes.
