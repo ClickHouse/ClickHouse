@@ -594,6 +594,20 @@ The `transform` function does not work with `NULL`.
 
 `s1 || s2` – The `concat(s1, s2) function.`
 
+Since version 27.1, when the first operand is an array and the second is not, or the first is a tuple and the second is not, the second operand is added to the first as an element:
+
+```sql
+SELECT [1, 2] || 3, (1, 2) || 3;
+```
+
+```text
+┌─concat([1, 2], 3)─┬─concat((1, 2), 3)─┐
+│ [1,2,3]           │ (1,2,3)           │
+└───────────────────┴───────────────────┘
+```
+
+The setting `function_concat_appends_elements_to_arrays_and_tuples` set to `0` restores the earlier behavior, which converts both operands to strings.
+
 ## Lambda Creation Operator {#lambda-creation-operator}
 
 `x -> expr` – The `lambda(x, expr) function.`
