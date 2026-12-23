@@ -8,6 +8,7 @@
 #include <Common/Stopwatch.h>
 #include <Common/OpenTelemetryTraceContext.h>
 #include <Common/logger_useful.h>
+#include <base/scope_guard.h>
 
 #include <atomic>
 #include <utility>
@@ -37,6 +38,7 @@ namespace ProfileEvents
     extern const Event ConcurrencyControlWaitMicroseconds;
     extern const Event ConcurrencyControlPreemptedMicroseconds;
     extern const Event ConcurrencyControlSlotsAcquired;
+    extern const Event ConcurrencyControlSlotsAcquiredNonCompeting;
     extern const Event ConcurrencyControlPreemptions;
     extern const Event ConcurrencyControlUpscales;
     extern const Event ConcurrencyControlDownscales;
@@ -134,10 +136,12 @@ void CPULeaseAllocation::Lease::reset()
 }
 
 CPULeaseAllocation::RequestChain::RequestChain(CPULeaseAllocation * lease, size_t max_threads_, ResourceLink master_link_, ResourceLink worker_link_)
-    : master_link(master_link_)
+    : lease_ptr(lease)
+    , master_link(master_link_)
     , worker_link(worker_link_)
     , requests(max_threads_) // NOTE: it should not be reallocated after initialization because we use raw pointers and iterators
-    , head(requests.begin())
+    , next_enqueue(requests.begin())
+    , next_grant(requests.begin())
     , tail(requests.begin())
 {
     chassert(max_threads_ > 0);
@@ -145,83 +149,159 @@ CPULeaseAllocation::RequestChain::RequestChain(CPULeaseAllocation * lease, size_
         request.lease = lease;
 }
 
-void CPULeaseAllocation::RequestChain::finish()
+ResourceCost CPULeaseAllocation::RequestChain::getMaxConsumed() const
 {
+    auto it = tail;
+    for (size_t i = 0; i < requests.size(); ++i)
+    {
+        if (it->state == RequestState::CONSUMING)
+            return it->max_consumed;
+        it = next(it);
+    }
+    return tail->max_consumed;
+}
+
+void CPULeaseAllocation::RequestChain::removeCredit(const Request & request, ResourceCost amount)
+{
+    chassert(amount >= 0 && amount <= request.cost);
+    if (amount == 0)
+        return;
+
+    // Removing a quantum closes a gap in the cumulative CPU budget. Later requests
+    // must expire earlier by the same amount; already consumed CPU remains a debt.
+    lease_ptr->requested_ns -= amount;
+    for (auto & later : requests)
+    {
+        if (later.state != RequestState::FREE && later.state != RequestState::FAILED && later.max_consumed > request.max_consumed)
+            later.max_consumed -= amount;
+    }
+}
+
+void CPULeaseAllocation::RequestChain::finish(bool return_unused)
+{
+    for (size_t i = 0; i < requests.size(); ++i)
+    {
+        if (tail->state == RequestState::CONSUMING)
+            break;
+        tail = next(tail);
+    }
+
+    chassert(tail->state == RequestState::CONSUMING);
+
+    if (return_unused)
+    {
+        ResourceCost unused = std::clamp<ResourceCost>(tail->max_consumed - lease_ptr->consumed_ns, 0, tail->cost);
+        removeCredit(*tail, unused);
+    }
+
+    if (lease_ptr && lease_ptr->settings.trace_cpu_scheduling)
+    {
+        OpenTelemetry::TracingContextGuard trace_guard(*lease_ptr->trace_context);
+        OpenTelemetry::SpanHolder span("CPU_LEASE_REQUEST_FINISH");
+        span.addAttribute("workload", lease_ptr->settings.workload);
+        span.addAttribute("lease_id", lease_ptr->getLeaseId());
+        span.addAttribute("request_seq", tail->request_seq);
+    }
+
     tail->finish();
     if (tail->is_master_slot)
         request_master_slot = true;
-    ++tail;
-    if (tail == requests.end())
-        tail = requests.begin();
+    tail->state = RequestState::FREE;
+    tail = next(tail);
 }
 
-void CPULeaseAllocation::RequestChain::granted()
+void CPULeaseAllocation::RequestChain::markGranted(Request * request)
 {
-    ++head;
-    if (head == requests.end())
-        head = requests.begin();
+    chassert(request);
+    chassert(request->state == RequestState::INFLIGHT);
+    if (lease_ptr->settings.trace_cpu_scheduling)
+        request->grant_time_ns = clock_gettime_ns(CLOCK_MONOTONIC);
+    request->state = RequestState::GRANTED;
+    chassert(enqueued_count > 0);
+    --enqueued_count;
+
+    if (cancelers > 0)
+        cancel_cv.notify_all();
+}
+
+void CPULeaseAllocation::RequestChain::markFailed(Request * request)
+{
+    chassert(request);
+    chassert(request->state == RequestState::INFLIGHT);
+    request->state = RequestState::FAILED;
+    chassert(enqueued_count > 0);
+    --enqueued_count;
+
+    if (cancelers > 0)
+        cancel_cv.notify_all();
 }
 
 bool CPULeaseAllocation::RequestChain::enqueue(ResourceCost cost, ResourceCost requested_ns_)
 {
-    chassert(!enqueued);
+    chassert(canEnqueue());
 
-    head->reset(cost);
-    head->is_master_slot = std::exchange(request_master_slot, false);
-    head->max_consumed = requested_ns_;  // Lease expires if we consume what we requested
+    next_enqueue->reset(cost);
+    next_enqueue->is_master_slot = request_master_slot;
+    next_enqueue->max_consumed = requested_ns_;  // Lease expires if we consume what we requested
+    if (lease_ptr->settings.trace_cpu_scheduling)
+        next_enqueue->enqueue_time_ns = clock_gettime_ns(CLOCK_MONOTONIC);
+    next_enqueue->grant_time_ns = 0;
+    next_enqueue->request_seq = ++request_seq_counter;
 
-    // Master and worker are distinct resources, each with its own per-query scheduling state, so
-    // enqueue to the leaf this request actually targets. `ResourceLink::enqueue` stamps the scheduling
-    // pointers (cleared by `reset()` on renewal) and uses `enqueueRequest` — not the budget-aware
-    // variant, which would redistribute resource between requests from different queries; we budget
-    // per query independently for better fairness.
-    const ResourceLink & link = head->is_master_slot ? master_link : worker_link;
-    if (link.enqueue(&*head))
+    // Preserve this resource's per-query scheduling context. Queue budgets must not redistribute
+    // consumption between queries: the allocation tracks its own requested CPU time.
+    const ResourceLink & link = next_enqueue->is_master_slot ? master_link : worker_link;
+    if (link.enqueue(&*next_enqueue))
     {
-        head->is_noncompeting = false;
-        enqueued = true;
+        next_enqueue->is_noncompeting = false;
+        next_enqueue->state = RequestState::INFLIGHT;
+        master_pending |= next_enqueue->is_master_slot;
+        request_master_slot = false;
+        ++enqueued_count;
+        ++pending_count;
+        next_enqueue = next(next_enqueue);
         return true; // Request is enqueued to the scheduler queue, we will wait for it to be granted
     }
     else // noncompeting slot - provide immediately for free
     {
-        head->is_noncompeting = true;
+        next_enqueue->is_noncompeting = true;
+        next_enqueue->state = RequestState::GRANTED;
+        master_pending |= next_enqueue->is_master_slot;
+        request_master_slot = false;
+        next_enqueue->grant_time_ns = next_enqueue->enqueue_time_ns;
+        ++pending_count;
+        next_enqueue = next(next_enqueue);
         return false; // No need to enqueue, we will grant it immediately
     }
 }
 
-bool CPULeaseAllocation::RequestChain::cancel(std::unique_lock<std::mutex> & lock)
+void CPULeaseAllocation::RequestChain::cancel(std::unique_lock<std::mutex> & lock)
 {
-    if (enqueued)
+    ++cancelers;
+    SCOPE_EXIT({ --cancelers; });
+    for (auto & request : requests)
     {
-        auto * queue = head->is_master_slot ? master_link.queue : worker_link.queue;
+        if (request.state != RequestState::INFLIGHT)
+            continue;
+
+        auto * queue = request.is_master_slot ? master_link.queue : worker_link.queue;
         chassert(queue);
-        bool canceled = queue->cancelRequest(&*head);
+        bool canceled = queue->cancelRequest(&request);
         if (!canceled) // Request is currently processed by the scheduler thread, we have to wait
         {
-            // Several parking threads can wait here, so wait for a new generation rather than `enqueued`
-            const UInt64 gen = cancel_generation;
-            cancel_cv.wait(lock, [this, gen] { return cancel_generation != gen; });
+            cancel_cv.wait(lock, [&request] { return request.state != RequestState::INFLIGHT; });
         }
         else
         {
-            enqueued = false;
-            // Return the master-slot bit taken by `enqueue`, as `finish` does
-            if (head->is_master_slot)
+            --enqueued_count;
+            lease_ptr->scheduled_increment.sub();
+            removeCredit(request, request.cost);
+            request.state = RequestState::FAILED;
+            if (request.is_master_slot)
                 request_master_slot = true;
         }
-        return canceled;
     }
-    return false;
-}
-
-void CPULeaseAllocation::RequestChain::scheduled()
-{
-    // It is either executed (granted) or failed, but it is not enqueued anymore
-    enqueued = false;
-
-    // Wake all `cancel` waiters
-    ++cancel_generation;
-    cancel_cv.notify_all();
+    chassert(enqueued_count == 0);
 }
 
 CPULeaseAllocation::CPULeaseAllocation(SlotCount max_threads_, ResourceLink master_link_, ResourceLink worker_link_, CPULeaseSettings settings_, SlotCount initial_max_slots_)
@@ -250,9 +330,26 @@ CPULeaseAllocation::CPULeaseAllocation(SlotCount max_threads_, ResourceLink mast
     if (wait_thread_group)
         wait_counters = &wait_thread_group->performance_counters;
 
+    if (settings.trace_cpu_scheduling)
+        trace_context = OpenTelemetry::CurrentContext();
+
     std::unique_lock lock{mutex};
-    if (!schedule(lock))
-        grantImpl(lock);
+    try
+    {
+        while (allocated + requests.getPendingCount() < effectiveMaxSlots() && requests.canEnqueue())
+        {
+            if (!schedule(lock))
+                grantImpl(lock);
+        }
+    }
+    catch (...)
+    {
+        // A later enqueue can fail after earlier requests have entered scheduler queues.
+        // The allocation must detach them before its partially constructed members are destroyed.
+        lock.unlock();
+        free();
+        throw;
+    }
 }
 
 CPULeaseAllocation::~CPULeaseAllocation()
@@ -283,6 +380,23 @@ void CPULeaseAllocation::free()
     // Properly cancel pending resource request (if any)
     requests.cancel(lock);
 
+    // Process any buffered grants that arrived before or during cancellation
+    while (requests.hasGrantReady())
+    {
+        Request & current = requests.peekNextGrant();
+        if (current.state == RequestState::FAILED)
+        {
+            requests.advanceGrant(/* was_granted = */ false);
+            continue;
+        }
+
+        chassert(current.state == RequestState::GRANTED);
+        ++allocated;
+        ++granted;
+
+        requests.advanceGrant(/* was_granted = */ true);
+    }
+
     // Finish all resource requests in consumption state
     while (allocated > 0)
     {
@@ -310,6 +424,8 @@ void CPULeaseAllocation::free()
 [[nodiscard]] AcquiredSlotPtr CPULeaseAllocation::acquire()
 {
     std::unique_lock lock{mutex};
+    if (exception)
+        throw Exception(ErrorCodes::RESOURCE_ACCESS_DENIED, "CPU Resource request failed: {}", getExceptionMessage(exception, /* with_stacktrace = */ false));
     if (threads.leased.count() == max_threads)
         return {}; // Max number of threads already acquired
     return acquireImpl(lock);
@@ -319,7 +435,10 @@ AcquiredSlotPtr CPULeaseAllocation::acquireImpl(std::unique_lock<std::mutex> &)
 {
     ProfileEvents::increment(ProfileEvents::ConcurrencyControlSlotsAcquired);
     acquired_increment.add();
-    return AcquiredSlotPtr(new Lease(std::static_pointer_cast<CPULeaseAllocation>(shared_from_this()), upscale()));
+    auto slot = AcquiredSlotPtr(new Lease(std::static_pointer_cast<CPULeaseAllocation>(shared_from_this()), upscale()));
+    if (requests.isNonCompeting(slot->slot_id))
+        ProfileEvents::increment(ProfileEvents::ConcurrencyControlSlotsAcquiredNonCompeting);
+    return slot;
 }
 
 size_t CPULeaseAllocation::upscale()
@@ -457,25 +576,22 @@ bool CPULeaseAllocation::parkLease(Lease & lease)
 
     setParked(thread_num);
 
-    // We already have one free slot (the parked thread's), cancel the pending request.
-    if (requests.hasEnqueued() && allocated >= effectiveMaxSlots())
+    // Parking reduces the request ceiling, including capacity reserved by pending requests.
+    if (requests.hasEnqueued() && allocated + requests.getPendingCount() > effectiveMaxSlots())
     {
-        if (requests.cancel(lock)) // removed before the scheduler processed it -> drop schedule()'s enqueue
-        {
-            scheduled_increment.sub();
-            wait_timer.reset();
-        }
+        requests.cancel(lock);
+        wait_timer.reset();
+        grantImpl(lock);
     }
 
     // Return surplus quanta to the scheduler now instead of waiting for consume() of another thread.
-    // TODO(serxa): requested_ns is not lowered here, so the next preemption is delayed by up to one quantum per parked thread.
     while (allocated > effectiveMaxSlots())
     {
         --allocated;
         --granted;
         if (granted == 0 && !exception) // only on the transition to non-acquirable, not every decrement
             acquirable.store(false, std::memory_order_relaxed);
-        requests.finish();
+        requests.finish(/* return_unused = */ true);
     }
 
     // A preempted thread can run on the parked thread's slot
@@ -518,78 +634,122 @@ void CPULeaseAllocation::unparkLease(Lease & lease)
     }
 
     // Re-request the quantum that the park gave back
-    if (!shutdown && allocated < effectiveMaxSlots() && !requests.hasEnqueued())
+    if (!shutdown && !exception)
     {
         try
         {
-            if (!schedule(lock))
-                grantImpl(lock);
+            while (allocated + requests.getPendingCount() < effectiveMaxSlots() && requests.canEnqueue())
+            {
+                if (!schedule(lock))
+                    grantImpl(lock);
+            }
         }
         catch (...)
         {
-            // `unpark` runs in a destructor and must not throw. Keep the error for the next `renew`, and wake
-            // threads in `waitForGrant`: nothing was enqueued, so `failed` will not be called.
-            if (!exception)
-                exception = std::current_exception();
-            for (auto & cv : threads.wake)
-                cv.notify_one();
+            // `unpark` runs in a destructor and must not throw. An enqueue failure has no
+            // scheduler callback, so record it here and wake the query threads.
+            setException(std::current_exception());
         }
     }
 }
 
-void CPULeaseAllocation::failed(const std::exception_ptr & ptr)
+void CPULeaseAllocation::setException(const std::exception_ptr & ptr) noexcept
+{
+    if (!exception)
+        exception = ptr;
+    if (!shutdown)
+        acquirable.store(true, std::memory_order_relaxed);
+
+    for (auto & cv : threads.wake)
+        cv.notify_one();
+}
+
+void CPULeaseAllocation::failed(const std::exception_ptr & ptr, Request * request)
 {
     // This code runs in the scheduler thread, so we have to keep it fast and simple
     std::unique_lock lock{mutex};
-    requests.scheduled();
+    requests.markFailed(request);
     scheduled_increment.sub();
     wait_timer.reset();
-    failImpl(lock, ptr);
-}
-
-void CPULeaseAllocation::failImpl(std::unique_lock<std::mutex> &, const std::exception_ptr & ptr)
-{
-    exception = ptr;
-
-    // Notify all preempted threads to wake and throw an exception
-    for (auto & cv : threads.wake)
-        cv.notify_one();
+    if (requests.hasEnqueued() && !shutdown)
+        wait_timer.emplace(wait_counters->timer(ProfileEvents::ConcurrencyControlWaitMicroseconds));
+    setException(ptr);
 
     LOG_EVENT(F);
 }
 
-void CPULeaseAllocation::grant()
+void CPULeaseAllocation::grant(Request * request)
 {
     // This code runs in the scheduler thread, so we have to keep it fast and simple
     std::unique_lock lock{mutex};
-    requests.scheduled();
+    requests.markGranted(request);
     scheduled_increment.sub();
     wait_timer.reset();
+    if (requests.hasEnqueued() && !shutdown)
+        wait_timer.emplace(wait_counters->timer(ProfileEvents::ConcurrencyControlWaitMicroseconds));
     try
     {
         grantImpl(lock);
     }
     catch (...)
     {
-        // The next request's queue may be purged by another resource's scheduler thread; fail the allocation instead of throwing
-        failImpl(lock, std::current_exception());
+        // Refilling the window can fail after this request was granted. Report the
+        // error to the query without letting it escape the scheduler thread.
+        setException(std::current_exception());
     }
 }
 
 void CPULeaseAllocation::grantImpl(std::unique_lock<std::mutex> & lock)
 {
-    // Cycle is required to deal with noncompeting requests, so the main case is a single iteration here
-    do
+    while (true)
     {
+        if (!requests.hasGrantReady())
+        {
+            // Refill after canceled requests too: a parked worker must not remove
+            // the last renewal that can resume the master.
+            while (allocated + requests.getPendingCount() < effectiveMaxSlots() && requests.canEnqueue() && !shutdown && !exception)
+            {
+                if (!schedule(lock))
+                    break; // Process the immediately granted non-competing request.
+            }
+            if (!requests.hasGrantReady())
+                break;
+        }
+        Request & current = requests.peekNextGrant();
+        if (current.state == RequestState::FAILED)
+        {
+            requests.advanceGrant(/* was_granted = */ false);
+            continue;
+        }
+
+        chassert(current.state == RequestState::GRANTED);
         ++allocated;
         ++granted;
         if (granted > 0 && !shutdown)
             acquirable.store(true, std::memory_order_relaxed);
         LOG_EVENT(G);
-        requests.granted();
-    } while (!schedule(lock));
+
+        requests.advanceGrant(/* was_granted = */ true);
+    }
 
     resumePreempted();
+}
+
+void CPULeaseAllocation::RequestChain::traceGrant(const Request & request) const
+{
+    if (!lease_ptr->settings.trace_cpu_scheduling)
+        return;
+
+    // Both normal grants and grants drained by `free` pass through `advanceGrant`.
+    OpenTelemetry::TracingContextGuard trace_guard(*lease_ptr->trace_context);
+    OpenTelemetry::SpanHolder span("CPU_LEASE_REQUEST");
+    span.addAttribute("workload", lease_ptr->settings.workload);
+    span.addAttribute("lease_id", lease_ptr->getLeaseId());
+    span.addAttribute("request_seq", request.request_seq);
+    span.addAttribute("is_master", request.is_master_slot);
+    span.addAttribute("is_noncompeting", request.is_noncompeting);
+    if (request.grant_time_ns >= request.enqueue_time_ns && request.enqueue_time_ns > 0)
+        span.addAttribute("wait_queue_us", (request.grant_time_ns - request.enqueue_time_ns) / 1000);
 }
 
 void CPULeaseAllocation::setMax(SlotCount new_max)
@@ -606,15 +766,15 @@ void CPULeaseAllocation::setMax(SlotCount new_max)
     const bool growing = new_max > current_max_slots;
     current_max_slots = new_max;
 
-    // Only growth needs an immediate kick: it may need to enqueue a new resource request
-    // for the additional capacity. The grant chain (driven by grantImpl after each scheduler
-    // grant) then naturally fills up to `current_max_slots` one request at a time.
-    // Shrinking does not reclaim already-granted slots — it simply caps future grants
-    // because the next `schedule()` will see `allocated >= current_max_slots` and bail out.
-    if (growing && !shutdown && allocated < effectiveMaxSlots() && !requests.hasEnqueued())
+    // Growth fills the pending request window for the additional capacity.
+    // Shrinking only caps future requests; existing requests keep their capacity reserved.
+    if (growing && !shutdown && !exception)
     {
-        if (!schedule(lock))
-            grantImpl(lock); // Non-competing path: grant immediately and chain.
+        while (allocated + requests.getPendingCount() < effectiveMaxSlots() && requests.canEnqueue())
+        {
+            if (!schedule(lock))
+                grantImpl(lock); // Non-competing path: grant immediately and chain.
+        }
     }
 }
 
@@ -769,7 +929,7 @@ void CPULeaseAllocation::consume(std::unique_lock<std::mutex> & lock, ResourceCo
             acquirable.store(false, std::memory_order_relaxed);
         requests.finish();
         LOG_EVENT(C);
-        if (!requests.hasEnqueued()) // In case if we renew the last slot, otherwise the next request is already scheduled
+        if (allocated + requests.getPendingCount() < effectiveMaxSlots() && requests.canEnqueue())
         {
             if (!schedule(lock))
                 grantImpl(lock);
@@ -804,15 +964,17 @@ void CPULeaseAllocation::finishConsumedRequests(std::unique_lock<std::mutex> & l
 
 bool CPULeaseAllocation::schedule(std::unique_lock<std::mutex> &)
 {
-    if (allocated >= effectiveMaxSlots() || shutdown)
+    if (allocated + requests.getPendingCount() >= effectiveMaxSlots() || !requests.canEnqueue() || shutdown || exception)
         return true;
 
     ResourceCost cost = settings.quantum_ns + std::max<ResourceCost>(0, consumed_ns - requested_ns);
+    bool enqueued = requests.enqueue(cost, requested_ns + cost);
     requested_ns += cost;
-    if (requests.enqueue(cost, requested_ns))
+    if (enqueued)
     {
         scheduled_increment.add();
-        wait_timer.emplace(wait_counters->timer(ProfileEvents::ConcurrencyControlWaitMicroseconds));
+        if (!wait_timer.has_value())
+            wait_timer.emplace(wait_counters->timer(ProfileEvents::ConcurrencyControlWaitMicroseconds));
         LOG_EVENT(E);
         return true;
     }
