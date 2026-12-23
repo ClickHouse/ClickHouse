@@ -324,9 +324,6 @@ BlockIO InterpreterCreateQuery::createDatabase(ASTCreateQuery & create)
         throw Exception(ErrorCodes::DATABASE_ALREADY_EXISTS, "Database {} already exists.", database_name);
     }
 
-    const UUID uuid_in_query = create.uuid;
-    checkNameOfFuzzedDatabaseCopy(database_name, uuid_in_query, getContext()->getDatabaseDisk());
-
     auto db_num_limit = getContext()->getGlobalContext()->getMaxDatabaseNumToThrow();
     if (db_num_limit > 0 && !internal)
     {
@@ -463,10 +460,6 @@ BlockIO InterpreterCreateQuery::createDatabase(ASTCreateQuery & create)
 
     DatabasePtr database = DatabaseFactory::instance().get(
         create, pathToGenericString(metadata_path / ""), getContext(), mode, internal, is_metadata_replay, is_restore_from_backup);
-
-    /// A database can keep its metadata and data on a disk of its own.
-    if (database->getDisk() != default_db_disk)
-        checkNameOfFuzzedDatabaseCopy(database_name, uuid_in_query, database->getDisk());
 
     if (create.uuid != UUIDHelpers::Nil)
         create.setDatabase(TABLE_WITH_UUID_NAME_PLACEHOLDER);

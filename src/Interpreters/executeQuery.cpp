@@ -21,7 +21,6 @@
 #include <Common/Stopwatch.h>
 #include <Common/checkStackSize.h>
 #include <Common/scope_guard_safe.h>
-#include <Common/UnorderedSetWithMemoryTracking.h>
 
 #include <Interpreters/normalizeDivision.h>
 #include <Interpreters/AsynchronousInsertQueue.h>
@@ -106,10 +105,8 @@
 #include <Interpreters/executeQuery.h>
 #include <Interpreters/reattachRandomTables.h>
 #include <Databases/IDatabase.h>
-#include <Disks/IDisk.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/QueryMetadataCache.h>
-#include <base/pathToString.h>
 #include <Common/ProfileEvents.h>
 #include <Common/ElapsedTimeProfileEventIncrement.h>
 #include <Parsers/ASTSystemQuery.h>
@@ -304,7 +301,6 @@ namespace ErrorCodes
     extern const int ABORTED;
     extern const int FAULT_INJECTED;
     extern const int QUERY_IS_PROHIBITED;
-    extern const int DATABASE_ALREADY_EXISTS;
 }
 
 namespace FailPoints
@@ -4292,56 +4288,11 @@ static bool isReadOnlyQuery(const ASTPtr & ast)
         || kind == IAST::QueryKind::Exists;
 }
 
-/// A database engine without UUIDs ignores `uuid` in the top-level statement (a nested one rejects it), so a top-level database
-/// copy also keeps its name, and carries its UUID as its comment to be told from other databases.
-struct FuzzedCopy
+/// The name of a database copy. A database engine without UUIDs ignores the UUID, so such a copy is found by its name. And since no
+/// other database, attached or detached, ever had this name, the copy cannot take over another one's metadata and data.
+static String getFuzzedDatabaseName(const UUID & uuid)
 {
-    UUID uuid;
-    String database_name;
-};
-
-/// The UUIDs of the copies of the fuzzed statements that run now, in all sessions.
-struct RunningFuzzedCopies
-{
-    std::mutex mutex;
-    UnorderedSetWithMemoryTracking<UUID> uuids TSA_GUARDED_BY(mutex);
-};
-
-static RunningFuzzedCopies & getRunningFuzzedCopies()
-{
-    static RunningFuzzedCopies running;
-    return running;
-}
-
-static void setFuzzedCopiesRunning(const VectorWithMemoryTracking<FuzzedCopy> & copies, bool is_running)
-{
-    auto & running = getRunningFuzzedCopies();
-    std::lock_guard lock(running.mutex);
-    for (const auto & copy : copies)
-    {
-        if (is_running)
-            running.uuids.insert(copy.uuid);
-        else
-            running.uuids.erase(copy.uuid);
-    }
-}
-
-void checkNameOfFuzzedDatabaseCopy(const String & database_name, const UUID & uuid, const DiskPtr & disk)
-{
-    if (uuid == UUIDHelpers::Nil)
-        return;
-    {
-        auto & running = getRunningFuzzedCopies();
-        std::lock_guard lock(running.mutex);
-        if (!running.uuids.contains(uuid))
-            return;
-    }
-    if (disk->existsFile(pathToGenericString(DatabaseCatalog::getMetadataFilePath(database_name)))
-        || disk->existsDirectory(pathToGenericString(DatabaseCatalog::getMetadataDirPath(database_name)))
-        || disk->existsDirectory(pathToGenericString(DatabaseCatalog::getDataDirPath(database_name))))
-        throw Exception(ErrorCodes::DATABASE_ALREADY_EXISTS,
-            "The AST fuzzer does not create database {}: a database of this name is detached or left files behind on disk {}",
-            database_name, disk->getName());
+    return "fuzz_" + toString(uuid);
 }
 
 /// Nothing else drops the databases and tables the fuzzer creates, so each one gets a UUID chosen here, to be found and dropped
@@ -4349,9 +4300,9 @@ void checkNameOfFuzzedDatabaseCopy(const String & database_name, const UUID & uu
 /// on their own. A temporary table goes with the fuzzed query's session, and an `ATTACH` without a definition brings back an
 /// existing object with its own UUID. Returns nothing for a statement with a table `ATTACH` that has a definition and no `FROM`,
 /// which is not run: with a new UUID the replicas of a `Replicated` database fail to replay it, and without one nothing drops it.
-static std::optional<VectorWithMemoryTracking<FuzzedCopy>> assignUUIDsToFuzzedCreates(const ASTPtr & ast)
+static std::optional<VectorWithMemoryTracking<UUID>> assignUUIDsToFuzzedCreates(const ASTPtr & ast)
 {
-    VectorWithMemoryTracking<FuzzedCopy> copies;
+    VectorWithMemoryTracking<UUID> uuids;
     VectorWithMemoryTracking<ASTPtr> statements{ast};
     while (!statements.empty())
     {
@@ -4376,24 +4327,17 @@ static std::optional<VectorWithMemoryTracking<FuzzedCopy>> assignUUIDsToFuzzedCr
                 create->create_or_replace = false;
                 create->replace_view = false;
                 create->uuid = UUIDHelpers::generateV4();
-                String database_name;
-                /// Only `MaterializedPostgreSQL`, which keeps the UUID, accepts TABLE OVERRIDE, and a COMMENT after it does not reparse.
-                if (statement == ast && !create->table && !create->table_overrides)
-                {
-                    database_name = create->getDatabase();
-                    create->reset(create->comment);
-                    create->set(create->comment, make_intrusive<ASTLiteral>(toString(create->uuid)));
-                }
-                copies.push_back({.uuid = create->uuid, .database_name = std::move(database_name)});
+                if (!create->table)
+                    create->setDatabase(getFuzzedDatabaseName(create->uuid));
+                uuids.push_back(create->uuid);
             }
         }
     }
-    return copies;
+    return uuids;
 }
 
-/// Drops the database or table the fuzzer created with this UUID, or the database copy without a UUID under its recorded name,
-/// if it still exists, under its current name.
-static void dropFuzzedCopy(const FuzzedCopy & copy, const ContextPtr & context)
+/// Drops the database or table the fuzzer created with this UUID, if it still exists, under its current name.
+static void dropFuzzedCopy(const UUID & uuid, const ContextPtr & context)
 {
     /// A killed waiting drop can stop part way (e.g. after a view's inner table), so a copy still there is dropped without waiting.
     for (const bool wait : {true, false})
@@ -4405,24 +4349,17 @@ static void dropFuzzedCopy(const FuzzedCopy & copy, const ContextPtr & context)
             drop->if_exists = true;
             drop->sync = wait;
             /// Checked under the DDL guard of the drop, so a later object with the same name is not dropped.
-            drop->uuid = copy.uuid;
-            DatabasePtr expected_database;
+            drop->uuid = uuid;
             {
                 /// Released before the drop, which waits until nothing uses the table.
-                auto [database, table] = DatabaseCatalog::instance().tryGetByUUID(copy.uuid);
-                if (!database && !copy.database_name.empty())
-                {
-                    database = DatabaseCatalog::instance().tryGetDatabase(copy.database_name);
-                    if (database && database->getUUID() == UUIDHelpers::Nil && database->getDatabaseComment() == toString(copy.uuid))
-                    {
-                        expected_database = database;
-                        drop->uuid = UUIDHelpers::Nil;
-                    }
-                    else
-                        database = nullptr;
-                }
+                auto [database, table] = DatabaseCatalog::instance().tryGetByUUID(uuid);
                 if (!database)
-                    return;
+                {
+                    database = DatabaseCatalog::instance().tryGetDatabase(getFuzzedDatabaseName(uuid));
+                    if (!database)
+                        return;
+                    drop->uuid = database->getUUID();
+                }
                 if (table)
                 {
                     const auto table_id = table->getStorageID();
@@ -4443,9 +4380,7 @@ static void dropFuzzedCopy(const FuzzedCopy & copy, const ContextPtr & context)
                 drop_context->setProcessListElement(context->getProcessListElementSafe());
             else
                 drop_context->setSetting("database_atomic_wait_for_drop_and_detach_synchronously", Field(false));
-            InterpreterDropQuery interpreter(drop, drop_context);
-            interpreter.setExpectedDatabase(std::move(expected_database));
-            interpreter.execute();
+            InterpreterDropQuery(drop, drop_context).execute();
             return;
         }
         catch (...)
@@ -4581,8 +4516,8 @@ static void executeASTFuzzerQueries(const ASTPtr & ast, const ContextMutablePtr 
         /// The DDL worker can run an ON CLUSTER query after the client's next query, so run it on this server only.
         removeOnClusterFromFuzzedQuery(fuzzed_ast);
 
-        const auto created_copies = assignUUIDsToFuzzedCreates(fuzzed_ast);
-        if (!created_copies)
+        const auto created_uuids = assignUUIDsToFuzzedCreates(fuzzed_ast);
+        if (!created_uuids)
             continue;
 
         /// The fuzzer can produce structurally invalid ASTs (e.g. mismatched children counts)
@@ -4624,8 +4559,8 @@ static void executeASTFuzzerQueries(const ASTPtr & ast, const ContextMutablePtr 
             if (fuzz_session_context)
                 fuzz_session_context->setCurrentTransaction(NO_TRANSACTION_PTR);
 
-            for (const auto & copy : *created_copies)
-                dropFuzzedCopy(copy, context);
+            for (const auto & uuid : *created_uuids)
+                dropFuzzedCopy(uuid, context);
         };
 
         try
@@ -4716,8 +4651,6 @@ static void executeASTFuzzerQueries(const ASTPtr & ast, const ContextMutablePtr 
                 /// `~$_3` lambda destructors (#105741). The callbacks are never invoked
                 /// by `executeASTFuzzerQueries` itself, so destroying them earlier loses
                 /// nothing.
-                SCOPE_EXIT(setFuzzedCopiesRunning(*created_copies, false));
-                setFuzzedCopiesRunning(*created_copies, true);
                 auto result = executeQuery(fuzzed_query, fuzz_context, QueryFlags{.internal = true});
 
                 if (result.second.pipeline.initialized())
