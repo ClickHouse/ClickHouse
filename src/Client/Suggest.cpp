@@ -3,11 +3,10 @@
 
 #include <AggregateFunctions/AggregateFunctionFactory.h>
 #include <AggregateFunctions/Combinators/AggregateFunctionCombinatorFactory.h>
-#include <Columns/ColumnString.h>
+#include <Columns/IColumn.h>
 #include <Common/Exception.h>
 #include <Common/QueryScope.h>
 #include <Common/setThreadName.h>
-#include <Common/typeid_cast.h>
 #include <Common/Macros.h>
 #include <Core/Protocol.h>
 #include <IO/WriteBufferFromFileDescriptor.h>
@@ -287,14 +286,14 @@ void Suggest::fillWordsFromBlock(const Block & block)
     if (block.columns() != 1)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Wrong number of columns received for query to read words for suggestion");
 
-    const ColumnString & column = typeid_cast<const ColumnString &>(*block.getByPosition(0).column);
+    const auto & column = *block.getByPosition(0).column;
 
     size_t rows = block.rows();
 
     Words new_words;
     new_words.reserve(rows);
     for (size_t i = 0; i < rows; ++i)
-        new_words.emplace_back(column[i].safeGet<String>());
+        new_words.emplace_back(column.getDataAt(i));
 
     addWords(std::move(new_words));
 }
