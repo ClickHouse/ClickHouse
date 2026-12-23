@@ -1698,14 +1698,15 @@ By default the [tags](#tags-table) table has no `TTL`: a time series stays in it
 ## Caching series identifiers {#caching-series-identifiers}
 
 For repeated writes of one float sample per series, you can cache the identifier of each series by its metric name
-and labels. This example sets a 64 MiB budget for one table.
+and labels. The setting requires [version](#schema-versioning) )DOCS_MD" + id_cache_version + R"DOCS_MD( or later, even when set to zero.
+An existing table keeps its version after a server upgrade. Check it with `SHOW CREATE TABLE` before enabling the cache.
+This example sets a 64 MiB budget for one table.
 
 ```sql
 ALTER TABLE my_table MODIFY SETTING series_id_cache_size_bytes = 67108864;
 ```
 
-This cache applies to [version](#schema-versioning) )DOCS_MD" + id_cache_version + R"DOCS_MD( or later with the default
-`Tuple(UInt64, UUID)` identifier and its default expression, the standard inner [tags](#tags-table) table,
+The cache requires the default `Tuple(UInt64, UUID)` identifier and its default expression, the standard inner [tags](#tags-table) table,
 an empty `tags_to_columns`, `DateTime64` timestamps and tag deduplication enabled. Each series in the block
 must have exactly one float sample. Trailing metadata rows are allowed. Blocks with histograms, multiple
 samples per series or interleaved metadata use the usual insert path. The cache matches labels in input order.
@@ -1761,7 +1762,7 @@ Here is a list of settings which can be specified while defining a `TimeSeries` 
 
 | Name | Type | Default | Description |
 |---|---|---|---|
-| `version` | UInt64 | )DOCS_MD" + latest_version + R"DOCS_MD( | The version of the table: it identifies the set of the target tables and their structure. The version is pinned automatically when a table is created and can't be changed afterwards, normally it should be omitted in the `CREATE TABLE` query (see [Schema versioning](#schema-versioning)) |
+| `version` | UInt64 | )DOCS_MD" + latest_version + R"DOCS_MD( | The table version determines the target tables, their structure and the supported settings. The version is pinned automatically when a table is created and can't be changed afterwards, normally it should be omitted in the `CREATE TABLE` query (see [Schema versioning](#schema-versioning)) |
 | `tags_to_columns` | Map | {} | Map specifying which tags should be put to separate columns in the [tags](#tags-table) table. Syntax: `{'tag1': 'column1', 'tag2' : column2, ...}` |
 | `store_time_ranges` | Bool | true | If set to true then the table stores the time range of each time series in the [time ranges](#time-ranges-table) table and uses it to filter time series by time. Set to false to disable the time ranges table. Applies to tables of [version](#schema-versioning) 8 to )DOCS_MD" + last_time_ranges_version + R"DOCS_MD( only: the earlier versions use `store_min_time_and_max_time` instead, the later versions filter time series by the `bucket` column of the [tags](#tags-table) table |
 | `samples_bucket_step_seconds` | UInt64 | 3600 | The length in seconds of the time buckets of the [samples](#samples-table) table: a row of the table contains the samples of one time series with timestamps in one bucket, and the `bucket` column contains the end of the bucket, i.e. the timestamp rounded up to a multiple of this setting. The default is 1 hour; the effective value is pinned into the table definition at CREATE time |
@@ -1800,13 +1801,16 @@ The following settings apply to tables of earlier [versions](#schema-versioning)
 ## Schema versioning {#schema-versioning}
 
 The `TimeSeries` table engine and the PromQL execution layer are under active development:
-the set of the target tables and their structure can change between ClickHouse versions.
+the target tables, their structure and the supported settings can change between ClickHouse versions.
 To make such changes detectable, every `TimeSeries` table stores its version in the [version](#settings) setting.
 The version is pinned automatically into the `CREATE` query when a table is created - its value is the latest version known to the server (currently )DOCS_MD" + latest_version + R"DOCS_MD() -
 persists in the table metadata, and can't be changed by `ALTER`. Tables created before the setting was introduced are considered as version 0.
 Normally the setting should just be omitted in the `CREATE TABLE` query - then the table gets the latest version.
 An explicit `version` is accepted if the server supports that version; then the table is defined the way that version does it (see [Version history](#version-history)).
 `CREATE TABLE ... AS other_table` doesn't copy the version of the other table, see [Creating a table AS existing table](#create-as).
+
+After a downgrade, a server that encounters a newer table version attaches the table even if it does not recognize some settings.
+You can inspect the definition with `SHOW CREATE TABLE` or remove the table with `DROP TABLE`. Reading and writing require a server that supports the table version.
 
 A server supports a range of versions, and the minimum version can differ for reading with `SELECT`, for writing with `INSERT`
 or the Prometheus remote-write protocol, and for evaluating PromQL (the [prometheusQuery](/reference/functions/table-functions/prometheusQuery),
@@ -1840,6 +1844,7 @@ the `promql` dialect, and the Prometheus HTTP query API):
 | )DOCS_MD" + end_inclusive_buckets_version + R"DOCS_MD( | The time buckets of the [samples](#samples-table), [recent samples](#recent-samples-table) and [tags](#tags-table) tables are left-open and right-closed: a bucket contains the timestamps in `(bucket - step, bucket]`, and the column `bucket` is the end of the bucket, i.e. the timestamp rounded up to a multiple of the length of the buckets. PromQL reads samples in ranges `(t - window, t]`, so such a range with `t` and `window` aligned to the buckets covers whole buckets. The TTL of an inner recent samples table counts from the end of the bucket, and the default partition keys of the inner tables take the time one second before it: `toYYYYMM(toDateTime64(bucket, 0, 'UTC') - 1)` for the samples and tags tables, `toStartOfInterval(toDateTime(bucket, 'UTC') - 1, toIntervalHour(5))` for the recent samples table |
 | )DOCS_MD" + plain_default_id_version + R"DOCS_MD( | The default type of the `id` column is `Tuple(UInt64, UUID)`, generated by `tuple(sipHash64(metric_name), reinterpretAsUUID(sipHash128(tags)))`. Tables of earlier versions use `Tuple(UInt64, LowCardinality(UUID))` by default. A table of any version can declare another type (see [The `id` column](#id-column)) |
 | )DOCS_MD" + downsampling_version + R"DOCS_MD( | The [`samples_downsampling_periods`](#settings) setting was introduced: levels of the form `offset:interval` become `TTL ... GROUP BY` rules of the inner [samples](#samples-table) table that keep the last float sample and the last histogram sample of each interval. Tables of earlier versions must not have the setting |
+| )DOCS_MD" + id_cache_version + R"DOCS_MD( | The [`series_id_cache_size_bytes`](#caching-series-identifiers) setting was introduced. The stored data did not change |
 
 # Functions {#functions}
 

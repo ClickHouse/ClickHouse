@@ -10,11 +10,11 @@ SET async_insert = 0;
 SET max_insert_block_size = 8192, min_insert_block_size_bytes = 0, max_insert_block_size_bytes = 0;
 SET log_queries = 1, log_profile_events = 1, log_queries_probability = 1, log_queries_min_query_duration_ms = 0;
 
-DROP TABLE IF EXISTS ts, ts_custom, ts_v15;
+DROP TABLE IF EXISTS ts, ts_custom, ts_v16, ts_v17;
 
 -- Plain `MergeTree` keeps duplicate tag writes visible even after merges.
 CREATE TABLE ts ENGINE = TimeSeries
-SETTINGS version = 16, recent_samples_ttl_seconds = 0, series_id_cache_size_bytes = 1048576
+SETTINGS version = 17, recent_samples_ttl_seconds = 0, series_id_cache_size_bytes = 1048576
 TAGS INNER COLUMNS (id Tuple(UInt64, UUID) DEFAULT tuple(sipHash64(metric_name), reinterpretAsUUID(sipHash128(tags))))
 TAGS INNER ENGINE = MergeTree PARTITION BY metric_name ORDER BY (bucket, metric_name, id);
 
@@ -91,13 +91,18 @@ ALTER TABLE ts MODIFY SETTING tags_deduplication_cache_size_bytes = 0;
 INSERT INTO ts (metric_name, tags, samples) SETTINGS log_comment = 'series_id_12_no_dedup' VALUES ('cpu', {}, [(toDateTime64(6, 3), 6.)]);
 SELECT count() FROM timeSeriesTags(ts) WHERE metric_name = 'cpu';
 
--- A copy downgraded to version 15 cannot inherit the cache setting.
-CREATE TABLE ts_v15 AS ts SETTINGS version = 15;
-ALTER TABLE ts_v15 MODIFY SETTING series_id_cache_size_bytes = 1048576; -- { serverError INVALID_SETTING_VALUE }
+-- A server supporting only versions through 16 cannot parse the setting, even when set to zero.
+CREATE TABLE ts_v16 ENGINE = TimeSeries SETTINGS version = 16, series_id_cache_size_bytes = 0; -- { serverError INVALID_SETTING_VALUE }
+CREATE TABLE ts_v16 AS ts SETTINGS version = 16;
+ALTER TABLE ts_v16 MODIFY SETTING series_id_cache_size_bytes = 0; -- { serverError INVALID_SETTING_VALUE }
+ALTER TABLE ts_v16 MODIFY SETTING series_id_cache_size_bytes = 1048576; -- { serverError INVALID_SETTING_VALUE }
+CREATE TABLE ts_v17 AS ts SETTINGS version = 17;
+SELECT name, position(create_table_query, 'series_id_cache_size_bytes = 1048576') > 0
+FROM system.tables WHERE database = currentDatabase() AND name IN ('ts_v16', 'ts_v17') ORDER BY name;
 
 -- A matching tuple type alone does not establish that the generator is canonical.
 CREATE TABLE ts_custom ENGINE = TimeSeries
-SETTINGS version = 16, recent_samples_ttl_seconds = 0, series_id_cache_size_bytes = 1048576
+SETTINGS version = 17, recent_samples_ttl_seconds = 0, series_id_cache_size_bytes = 1048576
 TAGS INNER COLUMNS (id Tuple(UInt64, UUID) DEFAULT tuple(sipHash64(tags), reinterpretAsUUID(sipHash128(metric_name, tags))));
 INSERT INTO ts_custom (metric_name, tags, samples) VALUES ('cpu', {}, [(toDateTime64(10, 3), 1.)]);
 INSERT INTO ts_custom (metric_name, tags, samples) SETTINGS log_comment = 'series_id_13_custom' VALUES ('cpu', {}, [(toDateTime64(11, 3), 2.)]);
@@ -130,4 +135,4 @@ WHERE event_date >= yesterday() AND current_database = currentDatabase() AND is_
     AND type = 'QueryFinish' AND startsWith(log_comment, 'series_id_')
 ORDER BY log_comment;
 
-DROP TABLE ts, ts_custom, ts_v15;
+DROP TABLE ts, ts_custom, ts_v16, ts_v17;

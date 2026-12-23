@@ -6,7 +6,7 @@ SET log_queries = 1, log_profile_events = 1, log_queries_probability = 1, log_qu
 
 DROP TABLE IF EXISTS ts_churn;
 CREATE TABLE ts_churn ENGINE = TimeSeries
-SETTINGS version = 16, recent_samples_ttl_seconds = 0, series_id_cache_size_bytes = 1048576
+SETTINGS version = 17, recent_samples_ttl_seconds = 0, series_id_cache_size_bytes = 1048576
 TAGS INNER ENGINE = MergeTree ORDER BY (bucket, metric_name, id);
 
 -- The first sighting should not allocate one entry per series. Repetition teaches the cache.

@@ -12,6 +12,8 @@ cpu	2
 mem	1
 2
 3
+ts_v16	0
+ts_v17	1
 1
 2
 cpu	1

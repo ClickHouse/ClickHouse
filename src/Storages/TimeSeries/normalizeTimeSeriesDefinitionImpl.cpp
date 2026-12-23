@@ -992,6 +992,7 @@ namespace
         if (new_version < TimeSeriesVersion::MIN_WITH_SAMPLES_DOWNSAMPLING)
             old_settings.removeSetting("samples_downsampling_periods");
 
+        /// Earlier servers cannot load `series_id_cache_size_bytes` even though the cache leaves the stored data unchanged.
         if (new_version < TimeSeriesVersion::MIN_WITH_SERIES_ID_CACHE)
             old_settings.removeSetting("series_id_cache_size_bytes");
 
