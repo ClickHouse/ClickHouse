@@ -132,6 +132,7 @@ namespace DB
     PAUSEABLE(distributed_cache_temp_pause_before_read) \
     PAUSEABLE(distributed_cache_temp_pause_before_renewal_batch) \
     PAUSEABLE(distributed_cache_pause_after_request_header) \
+    PAUSEABLE(distributed_cache_server_pause_drop_cache) \
     REGULAR(distributed_cache_temp_renewal_due_soon) \
     ONCE(distributed_cache_fail_continue_read_request) \
     ONCE(distributed_cache_fail_choose_server) \
@@ -379,6 +380,8 @@ namespace DB
     ONCE(backup_from_snapshot_fail_before_progress_cleanup) \
     ONCE(backup_fail_writing_file) \
     ONCE(backup_fail_before_writing_metadata) \
+    ONCE(backup_fail_while_finalizing_archive) \
+    ONCE(backup_fail_before_removing_lock_file) \
     ONCE(backup_fail_after_writing_encryption_config) \
     ONCE(backup_fail_lock_file_check_after_creation) \
     ONCE(backup_fail_lock_file_removal) \
@@ -445,6 +448,7 @@ namespace DB
     PAUSEABLE_ONCE(mt_move_partition_pause_before_commit) \
     PAUSEABLE_ONCE(mt_drop_partition_pause_after_merges_stopped) \
     PAUSEABLE(mt_merge_selecting_task_pause_after_selection) \
+    PAUSEABLE_ONCE(mt_merge_selecting_task_pause_before_mutate_task) \
     PAUSEABLE_ONCE(mt_merge_task_pause_before_transaction_commit) \
     PAUSEABLE_ONCE(mt_pause_before_loading_outdated_part) \
     PAUSEABLE(mt_pause_before_loading_queued_outdated_part) \

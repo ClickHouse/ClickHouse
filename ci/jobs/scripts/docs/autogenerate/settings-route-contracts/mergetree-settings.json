@@ -15,6 +15,7 @@
     {"prefix":"index_granularity","mode":"token","target":"/reference/settings/merge-tree-settings/index-granularity"},
     {"prefix":"kill_delay_period","mode":"token","target":"/reference/settings/merge-tree-settings/kill-delay-period"},
     {"prefix":"use_minimalistic","mode":"token","target":"/reference/settings/merge-tree-settings/use-minimalistic"},
+    {"prefix":"leader_election","mode":"token","target":"/reference/settings/merge-tree-settings/leader-election"},
     {"prefix":"merge_selecting","mode":"token","target":"/reference/settings/merge-tree-settings/merge-selecting"},
     {"prefix":"inactive_parts","mode":"token","target":"/reference/settings/merge-tree-settings/inactive-parts"},
     {"prefix":"max_replicated","mode":"token","target":"/reference/settings/merge-tree-settings/max-replicated"},
