@@ -17,5 +17,5 @@ ALTER TABLE ttl_swap RENAME COLUMN tmp TO y SETTINGS mutations_sync = 2;
 ALTER TABLE ttl_swap UPDATE d1 = toDateTime('2095-01-01', 'UTC') WHERE 1 SETTINGS mutations_sync = 2;
 SYSTEM START TTL MERGES ttl_swap;
 OPTIMIZE TABLE ttl_swap FINAL;
-SELECT w, y FROM ttl_swap;
+SELECT w, x, y FROM ttl_swap;
 DROP TABLE ttl_swap;
