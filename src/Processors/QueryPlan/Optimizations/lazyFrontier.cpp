@@ -35,9 +35,6 @@ namespace
 /// its body, which its capture function says, or, for a lambda that captures nothing, the function of its constant.
 bool canBeRecomputed(const ActionsDAG::Node * node)
 {
-    if (node->isArrayJoin())
-        return false;
-
     if (node->type == ActionsDAG::ActionType::COLUMN)
     {
         if (!node->is_deterministic_constant)

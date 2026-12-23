@@ -1,8 +1,11 @@
 #include <gtest/gtest.h>
 
+#include <Common/tests/gtest_global_register.h>
+
 #include <Core/Block.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypesNumber.h>
+#include <Functions/FunctionFactory.h>
 #include <Interpreters/ActionsDAG.h>
 #include <Processors/QueryPlan/BuildRuntimeFilterStep.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
@@ -113,6 +116,7 @@ TEST(MergedPlanDAG, MergesAChainIntoOneDAG)
 
 TEST(MergedPlanDAG, TreatsArrayJoinAsASource)
 {
+    tryRegisterFunctions();
     auto array_type = DB::make_intrusive<DataTypeArray>(DB::make_intrusive<DataTypeUInt64>());
     const Block header{ColumnWithTypeAndName{array_type->createColumn(), array_type, "arr"}};
 
@@ -120,7 +124,7 @@ TEST(MergedPlanDAG, TreatsArrayJoinAsASource)
     auto & source = plan.addSource(header);
 
     ActionsDAG dag(header.getColumnsWithTypeAndName());
-    dag.getOutputs() = {&dag.addArrayJoin(*dag.getOutputs()[0], "joined")};
+    dag.getOutputs() = {&dag.addFunction(FunctionFactory::instance().get("arrayJoin", nullptr), {dag.getOutputs()[0]}, "joined")};
 
     auto & expression = plan.addStep(std::make_unique<ExpressionStep>(source.step->getOutputHeader(), std::move(dag)), source);
 

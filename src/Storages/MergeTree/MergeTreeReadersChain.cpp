@@ -283,8 +283,7 @@ static NameSet collectColumnsConsumedByChainActions(const RangeReaders & range_r
         NameSet consumed_here;
         for (const auto & node : dag.getNodes())
         {
-            /// `arrayJoin` is rejected for mutations in `MutationsInterpreter` (it changes the
-            /// row count), so a mutation step's DAG never contains an ARRAY_JOIN node.
+            /// mutations reject arrayJoin, it changes the row count
             chassert(!node.isArrayJoin());
 
             if (node.type != ActionsDAG::ActionType::FUNCTION)

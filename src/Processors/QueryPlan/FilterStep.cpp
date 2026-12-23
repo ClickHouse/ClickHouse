@@ -133,10 +133,10 @@ FilterStep::UnneededColumnsPlan FilterStep::analyzeUnneededColumns(
 
     /// What removeUnusedActions would keep once the outputs are pruned. It folds constants before it
     /// collects the nodes to keep, and folding clears the children of a folded node, so stop at such a
-    /// node to see the same set. ARRAY_JOIN is always a root there.
+    /// node to see the same set. `arrayJoin` is always a root there.
     auto roots = plan.neededDAGOutputs(old_outputs);
     for (const auto & node : dag.getNodes())
-        if (node.isArrayJoin())
+        if (node.changesNumberOfRows())
             roots.push_back(&node);
 
     const auto is_folded_constant = [](const ActionsDAG::Node * node) { return node->column && !node->children.empty(); };
@@ -302,7 +302,7 @@ static bool isTrivialSubtree(const ActionsDAG::Node * node)
     while (node->type == ActionsDAG::ActionType::ALIAS)
         node = node->children.at(0);
 
-    return node->type != ActionsDAG::ActionType::FUNCTION && node->type != ActionsDAG::ActionType::ARRAY_JOIN;
+    return node->type != ActionsDAG::ActionType::FUNCTION;
 }
 
 /// Is the node a column of the AND chain itself, not the result of an atom split from the chain before?
@@ -341,7 +341,7 @@ bool canBeMovedToTheFrontOfAndChain(const ActionsDAG::Node * atom)
 {
     return allReachableNodes({atom}, [](const ActionsDAG::Node * node)
     {
-        if (node->isArrayJoin() || node->type == ActionsDAG::ActionType::PLACEHOLDER)
+        if (node->type == ActionsDAG::ActionType::PLACEHOLDER)
             return false;
 
         if (node->type == ActionsDAG::ActionType::FUNCTION && !node->column)
@@ -474,7 +474,7 @@ static bool canGroupAndArguments(const ActionsDAG::NodeRawConstPtrs & arguments)
 /// For example, `number % 17` is safe on zero, but `intDiv(10, number)` needs a filter that excludes zero.
 static bool canEvaluateOnDiscardedRows(const ActionsDAG::Node & node, bool force_lazy)
 {
-    if (node.isArrayJoin() || node.type == ActionsDAG::ActionType::PLACEHOLDER)
+    if (node.type == ActionsDAG::ActionType::PLACEHOLDER)
         return false;
     if (node.result_type && WhichDataType(node.result_type).isFunction())
         return false;
@@ -568,7 +568,7 @@ static std::unordered_set<const ActionsDAG::Node *> findNodesUsedByOtherOutputs(
 /// Is the node computed by an expression, rather than being an input or a constant?
 static bool isComputedNode(const ActionsDAG::Node * node)
 {
-    return (node->type == ActionsDAG::ActionType::FUNCTION || node->type == ActionsDAG::ActionType::ARRAY_JOIN) && !node->column;
+    return node->type == ActionsDAG::ActionType::FUNCTION && !node->column;
 }
 
 /// For every computed node, the index of the last atom that needs it, or `SIZE_MAX` if another output of the step needs it.

@@ -244,7 +244,6 @@ inline bool isLambdaBodySuitableForConstantFolding(const ExpressionActions & exp
                         return false;
                 }
                 break;
-            case ActionsDAG::ActionType::ARRAY_JOIN:
             case ActionsDAG::ActionType::PLACEHOLDER:
                 return false;
             case ActionsDAG::ActionType::INPUT:

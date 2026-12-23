@@ -138,16 +138,14 @@ TEST(ActionsDAGPartialResultTypeDrift, DriftBehindAliasDoesNotAbortHeaderComputa
     EXPECT_EQ(result.getByName("negate_result").type->getName(), expected_result_type);
 }
 
-/// `ARRAY_JOIN` must not hide the drift either. It extracts the nested column of its argument, so
-/// keeping the declared nested type from analysis while extracting a drifted one would let a
-/// downstream function be executed on a mismatched column, exactly as an alias would.
+/// a changed element type must not reach negate with a stale column
 TEST(ActionsDAGPartialResultTypeDrift, DriftBehindArrayJoinDoesNotAbortHeaderComputation)
 {
     tryRegisterFunctions();
 
     ActionsDAG dag;
     const auto & input = dag.addInput("a", make_intrusive<DataTypeArray>(make_intrusive<DataTypeFloat64>()));
-    const auto & array_join = dag.addArrayJoin(input, "a_array_join");
+    const auto & array_join = dag.addFunction(FunctionFactory::instance().get("arrayJoin", getContext().context), {&input}, "a_array_join");
     auto function = FunctionFactory::instance().get("negate", getContext().context);
     const auto & function_node = dag.addFunction(function, {&array_join}, "negate_result");
     dag.getOutputs().clear();
@@ -294,18 +292,41 @@ TEST(ActionsDAGPartialResultTypeDrift, DriftInCapturedLambdaUnderArrayMapIsRecov
     }
 }
 
-/// The one-row path needs the `ARRAY_JOIN` type carried too. There the branch leaves the column null
-/// (arrayJoin changes the row count, so it is skipped for non-header evaluation) but the TYPE is still
-/// handed to the parent. If that were the stale declared type, a wrapper-sensitive folder such as
-/// `isNullable` would see no difference and fold a definitive `0` for the optimizer callers instead of
-/// remaining unknown.
+TEST(ActionsDAGPartialResultTypeDrift, OneRowEvaluationRequiresRowCountPreservation)
+{
+    tryRegisterFunctions();
+    ActionsDAG dag;
+    auto type = make_intrusive<DataTypeArray>(make_intrusive<DataTypeUInt8>());
+    const Field values = Array{UInt64(1), UInt64(2)};
+    const auto & array = dag.addColumn(type->createColumnConst(1, values), type, "a");
+    auto & factory = FunctionFactory::instance();
+    dag.getOutputs() = {
+        &dag.addFunction(factory.get("arrayJoin", getContext().context), {&array}, "x"),
+        &dag.addFunction(factory.get("materialize", getContext().context), {&array}, "y")};
+
+    auto header = dag.updateHeader({});
+    const auto & element = header.getByName("x");
+    EXPECT_EQ(element.type->getName(), "UInt8");
+    ASSERT_TRUE(element.column);
+    EXPECT_TRUE(element.column->empty());
+    EXPECT_FALSE(isColumnConst(*element.column));
+
+    ActionsDAG::IntermediateExecutionResult columns;
+    const auto result = ActionsDAG::evaluatePartialResult(columns, dag.getOutputs(), 1);
+    EXPECT_EQ(result.at(0).column, nullptr);
+    ASSERT_TRUE(result.at(1).column);
+    ASSERT_EQ(result.at(1).column->size(), 1u);
+    EXPECT_EQ((*result.at(1).column)[0], values);
+}
+
+/// isNullable folds from the type alone, so a stale type must not reach it
 TEST(ActionsDAGPartialResultTypeDrift, DriftBehindArrayJoinFoldsNoValueForOneRowCallers)
 {
     tryRegisterFunctions();
 
     ActionsDAG dag;
     const auto & input = dag.addInput("a", make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()));
-    const auto & array_join = dag.addArrayJoin(input, "a_array_join");
+    const auto & array_join = dag.addFunction(FunctionFactory::instance().get("arrayJoin", getContext().context), {&input}, "a_array_join");
     auto function = FunctionFactory::instance().get("isNullable", getContext().context);
     const auto & function_node = dag.addFunction(function, {&array_join}, "isNullable_result");
     dag.getOutputs().clear();

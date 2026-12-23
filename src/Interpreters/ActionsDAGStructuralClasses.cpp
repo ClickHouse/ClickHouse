@@ -152,7 +152,7 @@ ActionsDAGStructuralClasses::NodeClasses ActionsDAGStructuralClasses::classify(c
         return scope.get(node.children.front());
 
     /// These nodes give another value for the same input.
-    if (node.type == ActionType::ARRAY_JOIN || node.type == ActionType::PLACEHOLDER || !node.isDeterministic())
+    if (node.type == ActionType::PLACEHOLDER || !node.isDeterministic())
         return {.main = createClass(), .substitute = {}};
 
     if (node.type == ActionType::INPUT)

@@ -35,8 +35,8 @@ struct LambdaCapture;
   *   needs the same argument names;
   * - they are lambdas with the same type and captured values, and bodies of the same class.
   *
-  * A node that does not compute one value for the same input is in a class of its own: a non-deterministic function, an
-  * `ARRAY_JOIN`, a placeholder and a set (`IN`).
+  * A node that does not compute one value for the same input is in a class of its own: a non-deterministic function
+  * such as `arrayJoin`, a placeholder and a set (`IN`).
   *
   * A node can also have a substitute class: the class that it has if the function names are replaced as given in
   * `Options::function_substitutions`. It is used for a partition key with `moduloLegacy` and a predicate with `modulo`.

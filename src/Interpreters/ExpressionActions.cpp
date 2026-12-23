@@ -9,9 +9,7 @@
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/TableJoin.h>
 #include <Interpreters/Context.h>
-#include <Columns/ColumnArray.h>
 #include <Columns/ColumnFunction.h>
-#include <Columns/ColumnReplicated.h>
 #include <Columns/validateColumnType.h>
 #include <Common/typeid_cast.h>
 #include <DataTypes/DataTypeArray.h>
@@ -54,7 +52,6 @@ namespace ErrorCodes
     extern const int NOT_FOUND_COLUMN_IN_BLOCK;
     extern const int TOO_MANY_TEMPORARY_COLUMNS;
     extern const int TOO_MANY_TEMPORARY_NON_CONST_COLUMNS;
-    extern const int TYPE_MISMATCH;
 }
 
 static UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> processShortCircuitFunctions(
@@ -310,13 +307,6 @@ static bool findLazyExecutedNodes(
         if (!lazy_execution_infos[child].can_be_lazy_executed || not_lazy_executed_nodes.contains(child))
             continue;
 
-        /// We cannot propagate lazy execution through arrayJoin, because when we execute
-        /// arrayJoin we need to know the exact offset of it's argument to replicate the other arguments.
-        /// We cannot determine the exact offset without it's argument execution, because the offset
-        /// can depend on on it.
-        /// Example: arrayJoin(range(number)), we use lazy execution for masked function execution,
-        /// but if we filter column number by mask and then execute function range() and arrayJoin, we will get
-        /// the offset that is differ from what we would get without filtering.
         switch (child->type)
         {
             case ActionsDAG::ActionType::FUNCTION:
@@ -696,10 +686,7 @@ void ExpressionActions::linearizeActions(
 
     std::unordered_map<const Node *, bool> has_order_sensitive_functions_cache;
 
-    /// There are independent queues for arrayJoin and other actions.
-    /// We delay creation of arrayJoin as long as we can, so that they will be executed closer to end.
     std::queue<const Node *> ready_nodes;
-    std::queue<const Node *> ready_array_joins;
 
     for (const auto & node : nodes)
     {
@@ -711,11 +698,10 @@ void ExpressionActions::linearizeActions(
     /// If argument is removed, it's position may be reused by other action.
     std::stack<size_t> free_positions;
 
-    while (!ready_nodes.empty() || !ready_array_joins.empty())
+    while (!ready_nodes.empty())
     {
-        auto & stack = ready_nodes.empty() ? ready_array_joins : ready_nodes;
-        const Node * node = stack.front();
-        stack.pop();
+        const Node * node = ready_nodes.front();
+        ready_nodes.pop();
 
         auto cur_index = reverse_info.reverse_index[node];
         auto & cur = data[cur_index];
@@ -786,10 +772,7 @@ void ExpressionActions::linearizeActions(
             ++parent_data.num_created_children;
 
             if (parent_data.num_created_children == parent->children.size())
-            {
-                auto & push_stack = parent->type == ActionsDAG::ActionType::ARRAY_JOIN ? ready_array_joins : ready_nodes;
-                push_stack.push(parent);
-            }
+                ready_nodes.push(parent);
         }
     }
 
@@ -888,12 +871,6 @@ std::string ExpressionActions::Action::toString() const
             out << ")";
             break;
 
-        case ActionsDAG::ActionType::ARRAY_JOIN:
-            out << "ARRAY JOIN ";
-            display_preview(node->children.front()->result_name);
-            out << " " << arguments.front();
-            break;
-
         case ActionsDAG::ActionType::INPUT:
             out << "INPUT " << arguments.front();
             break;
@@ -977,29 +954,7 @@ namespace
     };
 }
 
-static void replicateColumns(ColumnsWithTypeAndName & columns, IColumn::OffsetsView offsets)
-{
-    for (auto & column : columns)
-        if (column.column)
-            column.column = column.column->replicate(offsets);
-}
-
-static void replicateColumnsLazily(ColumnsWithTypeAndName & columns, IColumn::OffsetsView offsets, const ColumnPtr & indexes)
-{
-    for (auto & column : columns)
-    {
-        if (column.column)
-        {
-            if (isLazyReplicationUseful(column.column))
-                column.column = ColumnReplicated::create(column.column, indexes);
-            else
-                column.column = column.column->replicate(offsets);
-        }
-    }
-}
-
-
-static void executeAction(const ExpressionActions::Action & action, ExecutionContext & execution_context, bool dry_run, bool allow_duplicates_in_input, bool enable_lazy_columns_replication)
+static void executeAction(const ExpressionActions::Action & action, ExecutionContext & execution_context, bool dry_run, bool allow_duplicates_in_input)
 {
     auto & inputs = execution_context.inputs;
     auto & columns = execution_context.columns;
@@ -1082,43 +1037,6 @@ static void executeAction(const ExpressionActions::Action & action, ExecutionCon
                         columns[action.arguments[i].pos] = std::move(arguments[i]);
                 }
             }
-            break;
-        }
-
-        case ActionsDAG::ActionType::ARRAY_JOIN:
-        {
-            size_t array_join_key_pos = action.arguments.front().pos;
-            auto array_join_key = columns[array_join_key_pos];
-
-            /// Remove array join argument in advance if it is not needed.
-            if (!action.arguments.front().needed_later)
-                columns[array_join_key_pos] = {};
-
-            array_join_key.column = array_join_key.column->convertToFullColumnIfConst()->convertToFullColumnIfReplicated();
-
-            const auto * array = getArrayJoinColumnRawPtr(array_join_key.column);
-            if (!array)
-                throw Exception(ErrorCodes::TYPE_MISMATCH, "ARRAY JOIN of not array nor map: {}", action.node->result_name);
-
-            if (enable_lazy_columns_replication)
-            {
-                ColumnPtr indexes = convertOffsetsToIndexes(array->getOffsets());
-                replicateColumnsLazily(columns, array->getOffsets(), indexes);
-                replicateColumnsLazily(inputs, array->getOffsets(), indexes);
-            }
-            else
-            {
-                replicateColumns(columns, array->getOffsets());
-                replicateColumns(inputs, array->getOffsets());
-            }
-
-            auto & res_column = columns[action.result_position];
-
-            res_column.column = array->getDataPtr();
-            res_column.type = getArrayJoinDataType(array_join_key.type)->getNestedType();
-            res_column.name = action.node->result_name;
-
-            num_rows = res_column.column->size();
             break;
         }
 
@@ -1232,7 +1150,7 @@ void ExpressionActions::execute(
     {
         try
         {
-            executeAction(action, execution_context, dry_run, allow_duplicates_in_input, settings.enable_lazy_columns_replication);
+            executeAction(action, execution_context, dry_run, allow_duplicates_in_input);
             checkLimits(execution_context.columns);
         }
         catch (Exception & e)
@@ -1361,7 +1279,7 @@ Columns ExpressionActions::executeOnColumns(
     {
         try
         {
-            executeAction(action, execution_context, dry_run, /*allow_duplicates_in_input=*/false, settings.enable_lazy_columns_replication);
+            executeAction(action, execution_context, dry_run, /*allow_duplicates_in_input=*/false);
             checkLimits(execution_context.columns);
         }
         catch (Exception & e)

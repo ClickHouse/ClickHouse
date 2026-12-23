@@ -1,6 +1,7 @@
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
 
 #include <DataTypes/hasNullable.h>
+#include <Functions/FunctionFactory.h>
 #include <Functions/IFunction.h>
 #include <Interpreters/ActionsDAG.h>
 #include <Interpreters/ExpressionActions.h>
@@ -86,8 +87,11 @@ bool isPartitionKeyFunctionOfKeys(
     const ActionsDAG & key_actions,
     const Names & key_names)
 {
-    if (key_actions.hasStatefulFunctions() || key_actions.hasNonDeterministic())
+    if (key_actions.hasStatefulFunctions())
         return false;
+    for (const auto & node : key_actions.getNodes())
+        if (!node.isDeterministic() && !node.isArrayJoin())
+            return false;
 
     /// We are interested only in calculations required to obtain the keys (and not aggregate function arguments for example).
     auto key_nodes = key_actions.findInOutputs(key_names);
@@ -102,7 +106,7 @@ bool isPartitionKeyFunctionOfKeys(
 
     auto irreducible_nodes = removeInjectiveFunctionsFromResultsRecursively(key_dag);
 
-    /// An `ARRAY_JOIN` node (see `buildArrayJoinDAG`) is an exploded array element, and the partition
+    /// An `arrayJoin` result (see `buildArrayJoinDAG`) is an exploded array element, and the partition
     /// key must not be matched through it: equal exploded values may come from unrelated source rows
     /// lying in different partitions. E.g. with `PARTITION BY length(arr)` and the key being the element
     /// of `ARRAY JOIN arr`, the arrays `[1]` and `[1, 2]` lie in different partitions but both produce
@@ -145,7 +149,7 @@ ActionsDAG buildArrayJoinDAG(const ArrayJoinStep & array_join)
     std::erase_if(dag.getOutputs(), [&](const auto * output) { return !array_join.getOutputHeader()->has(output->result_name); });
     for (auto & output : dag.getOutputs())
         if (joined.contains(output->result_name))
-            output = &dag.addArrayJoin(*output, output->result_name);
+            output = &dag.addFunction(FunctionFactory::instance().get("arrayJoin", nullptr), {output}, output->result_name);
     return dag;
 }
 

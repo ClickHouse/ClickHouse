@@ -50,7 +50,7 @@ bool isPartitionKeyFunctionOfKeys(
     const Names & key_names);
 
 /// Returns the transformation applied by an `ArrayJoinStep` as an `ActionsDAG`: every column of the
-/// step's input passes through unchanged, and each array-joined column becomes an `ARRAY_JOIN` node
+/// step's input passes through unchanged, and each array-joined column becomes an `arrayJoin` call
 /// over its source array.
 ///
 /// The passes above compose this DAG into `key_actions` when they look through an ARRAY JOIN. An

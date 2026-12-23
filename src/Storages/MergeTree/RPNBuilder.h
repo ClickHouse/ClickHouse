@@ -67,7 +67,7 @@ public:
     /// Convert node to function node or null optional
     [[nodiscard]] std::optional<RPNBuilderFunctionTreeNode> toFunctionNodeOrNull() const;
 
-    /// If this node is the `ARRAY_JOIN` action `arrayJoin(x)`, return its argument node `x`; otherwise std::nullopt.
+    /// If this node is the function call `arrayJoin(x)`, return its argument node `x`; otherwise std::nullopt.
     [[nodiscard]] std::optional<RPNBuilderTreeNode> getArrayJoinArgument() const;
 
 protected:

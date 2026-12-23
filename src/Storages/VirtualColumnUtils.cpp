@@ -732,10 +732,6 @@ bool isDeterministicInScopeOfQuery(const ActionsDAG::Node * node)
 {
     return allReachableNodes({node}, [](const ActionsDAG::Node * cur)
     {
-        /// `ARRAY JOIN` is the `arrayJoin` function in another node type, and that function is not deterministic.
-        if (cur->isArrayJoin())
-            return false;
-
         return allNodeFunctions(*cur, [](const IFunctionBase & function) { return function.isDeterministicInScopeOfQuery(); });
     });
 }

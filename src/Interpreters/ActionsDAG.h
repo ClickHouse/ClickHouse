@@ -84,9 +84,7 @@ public:
         COLUMN,
         /// Another one name for column.
         ALIAS,
-        /// Function arrayJoin. Specially separated because it changes the number of rows.
-        ARRAY_JOIN,
-        FUNCTION,
+        FUNCTION = 4, /// 3 is the wire tag of arrayJoin from older servers
         /// Placeholder node for correlated column
         PLACEHOLDER,
     };
@@ -125,8 +123,8 @@ public:
 
         /// If result of this not is deterministic. Checks only this node, not a subtree.
         [[nodiscard]] bool isDeterministic() const;
-        /// an arrayJoin call, or the action that a plan of an older server has for it
         [[nodiscard]] bool isArrayJoin() const;
+        [[nodiscard]] bool changesNumberOfRows() const;
         /// Follows alias nodes to the expression they name.
         [[nodiscard]] const Node * getWithoutAlias() const;
         void toTree(JSONBuilder::JSONMap & map) const;
@@ -255,7 +253,6 @@ public:
         bool is_masked_secret = false,
         bool is_runtime_filter_id = false);
     const Node & addAlias(const Node & child, std::string alias);
-    const Node & addArrayJoin(const Node & child, std::string result_name);
     const Node & addFunction(
             const FunctionOverloadResolverPtr & function,
             NodeRawConstPtrs children,
@@ -343,8 +340,8 @@ public:
     bool removeUnusedActions(const NameSet & required_names, bool allow_remove_inputs = true, bool allow_constant_folding = true);
 
     /// Remove the given nodes, bypassing `removeUnusedActions`'s row-changing
-    /// carve-out for ARRAY_JOIN. Nodes still required by any output are kept.
-    /// Caller MUST ensure removed ARRAY_JOIN is recomputed elsewhere in the plan.
+    /// carve-out for `arrayJoin`. Nodes still required by any output are kept.
+    /// Caller MUST ensure removed `arrayJoin` is recomputed elsewhere in the plan.
     /// Returns count of removed nodes.
     size_t removeNodes(const UnorderedSetWithMemoryTracking<const Node *> & to_remove);
 
@@ -397,7 +394,7 @@ public:
     /// Returns true for stateful functions or functions non-deterministic within the query,
     /// including functions in lambda bodies.
     [[nodiscard]] bool hasNonDeterministicOrStatefulFunctions() const;
-    [[nodiscard]] bool trivial() const noexcept; /// If actions has no functions or array join.
+    [[nodiscard]] bool trivial() const noexcept; /// If actions has no functions.
     void assertDeterministic() const; /// Throw if not isDeterministic.
     [[nodiscard]] bool hasNonDeterministic() const;
     /// A lambda keeps its body in an inner DAG that neither `getNodes()` nor a walk over `Node::children`

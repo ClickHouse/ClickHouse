@@ -540,9 +540,10 @@ SharedHeader makeArrayJoinHeader(const String & passthrough)
 /// The `arrayJoin(arr) AS arr` form of ARRAY JOIN, which keeps `passthrough`.
 std::unique_ptr<ExpressionStep> makeArrayJoinExpressionStep(const String & passthrough)
 {
+    tryRegisterFunctions();
     const auto header = makeArrayJoinHeader(passthrough);
     ActionsDAG dag(header->getColumnsWithTypeAndName());
-    const auto & array_join = dag.addArrayJoin(*dag.getInputs().back(), "arr");
+    const auto & array_join = dag.addFunction(FunctionFactory::instance().get("arrayJoin", getContext().context), {dag.getInputs().back()}, "arr");
     dag.addOrReplaceInOutputs(array_join);
     return std::make_unique<ExpressionStep>(header, std::move(dag));
 }

@@ -219,7 +219,7 @@ static std::optional<StreamDisjointnessProperty> applyStreamDisjointness(
     if (const auto * array_join = typeid_cast<const ArrayJoinStep *>(&step))
     {
         /// `ARRAY JOIN` keeps every emitted row in its source row's stream, so disjointness survives.
-        /// `buildArrayJoinDAG` records exploded columns as `ARRAY_JOIN` nodes so the key check can reject
+        /// `buildArrayJoinDAG` records exploded columns as `arrayJoin` calls so the key check can reject
         /// dependencies through them, rather than matching an element to its source array of the same name.
         /// Other key columns remain traceable to the partitioning expression.
         property->column_actions.mergeInplace(buildArrayJoinDAG(*array_join));

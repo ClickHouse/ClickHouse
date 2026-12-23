@@ -43,6 +43,7 @@
 #include <Planner/PlannerActionsVisitor.h>
 
 #include <algorithm>
+#include <span>
 #include <stack>
 #include <string>
 #include <unordered_map>
@@ -423,7 +424,12 @@ bool ActionsDAG::Node::isDeterministic() const
 
 bool ActionsDAG::Node::isArrayJoin() const
 {
-    return type == ActionType::ARRAY_JOIN || (type == ActionType::FUNCTION && function_base->getName() == "arrayJoin");
+    return type == ActionType::FUNCTION && function_base->getName() == "arrayJoin";
+}
+
+bool ActionsDAG::Node::changesNumberOfRows() const
+{
+    return isArrayJoin();
 }
 
 const ActionsDAG::Node * ActionsDAG::Node::getWithoutAlias() const
@@ -874,24 +880,6 @@ const ActionsDAG::Node & ActionsDAG::addColumn(
 const ActionsDAG::Node & ActionsDAG::addAlias(const Node & child, std::string alias)
 {
     return addNode(createAlias(child, std::move(alias)));
-}
-
-const ActionsDAG::Node & ActionsDAG::addArrayJoin(const Node & child, std::string result_name)
-{
-    const auto & array_type = getArrayJoinDataType(child.result_type);
-    if (!array_type)
-        throw Exception(ErrorCodes::TYPE_MISMATCH, "ARRAY JOIN requires array argument");
-
-    if (result_name.empty())
-        result_name = "arrayJoin(" + child.result_name + ")";
-
-    Node node;
-    node.type = ActionType::ARRAY_JOIN;
-    node.result_type = array_type->getNestedType();
-    node.result_name = std::move(result_name);
-    node.children.emplace_back(&child);
-
-    return addNode(std::move(node));
 }
 
 const ActionsDAG::Node & ActionsDAG::addFunction(
@@ -1355,9 +1343,8 @@ bool ActionsDAG::removeUnusedActions(bool allow_remove_inputs, bool allow_consta
     roots.reserve(outputs.size() + (allow_remove_inputs ? 0 : inputs.size()));
     roots = outputs;
 
-    /// We cannot remove arrayJoin because it changes the number of rows.
     for (auto & node : nodes)
-        if (node.isArrayJoin())
+        if (node.changesNumberOfRows())
             roots.push_back(&node);
 
     if (!allow_remove_inputs)
@@ -1376,8 +1363,7 @@ bool ActionsDAG::removeUnusedActions(const UnorderedSetWithMemoryTracking<const 
 
     for (auto & node : nodes)
     {
-        /// We cannot remove arrayJoin because it changes the number of rows.
-        if (node.isArrayJoin())
+        if (node.changesNumberOfRows())
             roots.push_back(&node);
 
         if (node.type == ActionType::INPUT && used_inputs.contains(&node))
@@ -1704,10 +1690,7 @@ EquivalenceClasses buildStructuralEquivalenceClasses(const ActionsDAG & dag)
 
     for (const auto & node : dag.getNodes())
     {
-        /// INPUT / PLACEHOLDER are positional, ARRAY_JOIN changes row count
-        if (node.type == ActionType::INPUT
-            || node.type == ActionType::PLACEHOLDER
-            || node.isArrayJoin())
+        if (node.type == ActionType::INPUT || node.type == ActionType::PLACEHOLDER)
             continue;
 
         if (node.type == ActionType::ALIAS)
@@ -2001,95 +1984,30 @@ void ActionsDAG::substituteInputForConsumersOnly(const std::string & input_name,
     }
 }
 
-static void executeArrayJoinForPartialResult(
-    const ActionsDAG::Node & node, ColumnWithTypeAndName key, size_t input_rows_count, ColumnWithTypeAndName & res_column)
-{
-    /// Carry the ACTUAL nested type, as the `ALIAS` case does and as `ExpressionActions::executeAction`
-    /// does here: the declared `result_type` is stale, and keeping it would hide the difference from the
-    /// `FUNCTION` check. Runs before the early exits, which leave the column null but still hand the TYPE
-    /// to the parent.
-    if (const auto & key_array_type = getArrayJoinDataType(key.type))
-        res_column.type = key_array_type->getNestedType();
-
-    if (!key.column)
-        return;
-
-    /// arrayJoin changes the number of rows, which would break partial evaluation
-    /// where other columns maintain input_rows_count. Skip it for non-header evaluation.
-    if (input_rows_count > 0)
-        return;
-
-    key.column = key.column->convertToFullColumnIfConst();
-
-    const auto * array = getArrayJoinColumnRawPtr(key.column);
-    if (!array)
-        throw Exception(ErrorCodes::TYPE_MISMATCH, "ARRAY JOIN of not array nor map: {}", node.result_name);
-
-    res_column.column = input_rows_count < array->size() ? array->getDataInRange(0, input_rows_count) : array->getDataPtr();
-}
-
 static ColumnWithTypeAndName executeActionForPartialResult(
     const ActionsDAG::Node * node,
     ColumnsWithTypeAndName arguments,
     size_t input_rows_count,
-    bool only_constant_arguments)
+    bool has_all_arguments)
 {
     ColumnWithTypeAndName res_column;
     res_column.type = node->result_type;
     res_column.name = node->result_name;
 
-    if (node->isArrayJoin())
-    {
-        executeArrayJoinForPartialResult(*node, arguments.at(0), input_rows_count, res_column);
-        return res_column;
-    }
-
     switch (node->type)
     {
         case ActionsDAG::ActionType::FUNCTION:
         {
+            if (input_rows_count && node->changesNumberOfRows())
+                break;
+
             try
             {
-                /// Do not fold when an argument's type differs from the type this node was resolved
-                /// for. The comparison is exact, not wrapper-stripped: `isNullable` derives its value
-                /// from the argument type alone, so a wrapper-only difference would give a wrong value
-                /// with an unchanged result type.
-                bool argument_types_drifted = false;
-                const auto & expected_argument_types = node->function_base->getArgumentTypes();
-                if (expected_argument_types.size() == arguments.size())
-                {
-                    for (size_t i = 0; i < arguments.size(); ++i)
-                    {
-                        if (!arguments[i].type || !expected_argument_types[i])
-                            continue;
-                        if (!arguments[i].type->equals(*expected_argument_types[i]))
-                        {
-                            argument_types_drifted = true;
-                            break;
-                        }
-                    }
-                }
-
-                if (argument_types_drifted)
-                {
-                    /// An empty column of the declared type keeps header computation going; with one row
-                    /// the column stays null, because callers read any non-null output as definitive.
-                    /// `DataTypeFunction` (a captured lambda) is the one type here that cannot be
-                    /// instantiated - it inherits `IDataTypeDummy::createColumn`, which throws
-                    /// `NOT_IMPLEMENTED` - so it is left null too. (`DataTypeNothing` and `DataTypeSet`
-                    /// share that base but do override `createColumn`.)
-                    if (input_rows_count == 0 && !typeid_cast<const DataTypeFunction *>(res_column.type.get()))
-                        res_column.column = res_column.type->createColumn();
-                    break;
-                }
-
-                if (only_constant_arguments)
+                if (has_all_arguments)
                     res_column.column = node->function->execute(arguments, res_column.type, input_rows_count, true);
                 else
                     res_column.column = node->function_base->getConstantResultForNonConstArguments(arguments, res_column.type);
 
-                /// Arguments did not drift (checked above), so a result-type mismatch here is a genuine
-                /// function contract violation rather than an EXCHANGE TABLES race.
                 if (res_column.column && !columnMatchesType(*res_column.column, *res_column.type))
                     throw Exception(
                         ErrorCodes::LOGICAL_ERROR,
@@ -2113,9 +2031,6 @@ static ColumnWithTypeAndName executeActionForPartialResult(
             break;
         }
 
-        case ActionsDAG::ActionType::ARRAY_JOIN:
-            UNREACHABLE();
-
         case ActionsDAG::ActionType::COLUMN:
         {
             ColumnPtr column = node->column;
@@ -2128,10 +2043,7 @@ static ColumnWithTypeAndName executeActionForPartialResult(
 
         case ActionsDAG::ActionType::ALIAS:
         {
-            /// Carry the argument's ACTUAL type, not just its column, as
-            /// `ExpressionActions::executeAction` does: an alias never changes a value, so copying a
-            /// drifted column under the stale declared type would hide the difference from the
-            /// `FUNCTION` check above and a function behind the alias would still be executed on it.
+            /// keep the actual type so that a parent sees a mismatch
             res_column.column = arguments.at(0).column;
             if (arguments.at(0).type)
                 res_column.type = arguments.at(0).type;
@@ -2278,6 +2190,17 @@ ColumnsWithTypeAndName ActionsDAG::evaluatePartialResult(
                 return;
             }
 
+            if (node->type == ActionType::INPUT)
+            {
+                if (params.throw_on_error)
+                    throw Exception(ErrorCodes::NOT_FOUND_COLUMN_IN_BLOCK, "Not found column {}", node->result_name);
+                return;
+            }
+
+            std::span<const DataTypePtr> expected_types;
+            if (node->type == ActionType::FUNCTION)
+                expected_types = node->function_base->getArgumentTypes();
+
             ColumnsWithTypeAndName arguments(node->children.size());
             bool has_all_arguments = true;
             for (size_t i = 0; i < arguments.size(); ++i)
@@ -2285,34 +2208,39 @@ ColumnsWithTypeAndName ActionsDAG::evaluatePartialResult(
                 const auto * child = node->children[i];
                 if (auto it = node_to_column.find(child); it != node_to_column.end())
                     arguments[i] = it->second;
+                else if (child->type == ActionType::INPUT)
+                    arguments[i] = {nullptr, child->result_type, child->result_name};
                 else
-                    arguments[i] = ColumnWithTypeAndName{nullptr, child->result_type, child->result_name};
+                    return; /// a parent like isNullable could fold from a stale type alone
 
                 if (!arguments[i].column)
-                    has_all_arguments = false;
-                if (!has_all_arguments && params.throw_on_error)
-                    throw Exception(ErrorCodes::NOT_FOUND_COLUMN_IN_BLOCK, "Not found column {}", child->result_name);
-            }
-
-            if (node->type == ActionsDAG::ActionType::INPUT && params.throw_on_error)
-                throw Exception(ErrorCodes::NOT_FOUND_COLUMN_IN_BLOCK,
-                                "Not found column {}",
-                                node->result_name);
-
-            if (node->type != ActionsDAG::ActionType::INPUT)
-            {
-                if (node->type == ActionType::FUNCTION && params.skip_materialize && node->function_base->getName() == "materialize")
                 {
-                    node_to_column[node] = arguments.at(0);
+                    if (params.throw_on_error)
+                        throw Exception(ErrorCodes::NOT_FOUND_COLUMN_IN_BLOCK, "Not found column {}", child->result_name);
+                    has_all_arguments = false;
                 }
 
-                if (has_all_arguments)
-                    node_to_column[node] = executeActionForPartialResult(node, std::move(arguments), input_rows_count, true);
-                else if (params.allow_unknown_function_arguments)
-                    node_to_column[node] = executeActionForPartialResult(node, std::move(arguments), input_rows_count, false);
-                else /// Recorded as unknown: a column-less entry.
-                    node_to_column.try_emplace(node, ColumnWithTypeAndName{nullptr, node->result_type, node->result_name});
+                if (expected_types.size() == arguments.size() && expected_types[i] && arguments[i].type
+                    && !arguments[i].type->equals(*expected_types[i]))
+                {
+                    /// a header needs an empty column, a one-row probe gets no result
+                    if (!input_rows_count)
+                    {
+                        ColumnPtr column;
+                        if (!WhichDataType(node->result_type).isFunction())
+                            column = node->result_type->createColumn();
+                        node_to_column[node] = {column, node->result_type, node->result_name};
+                    }
+                    return;
+                }
             }
+
+            if (has_all_arguments || params.allow_unknown_function_arguments)
+                node_to_column[node] = executeActionForPartialResult(node, std::move(arguments), input_rows_count, has_all_arguments);
+            else if (params.skip_materialize && node->type == ActionType::FUNCTION && node->function_base->getName() == "materialize")
+                node_to_column[node] = arguments.at(0);
+            else
+                node_to_column[node] = {nullptr, node->result_type, node->result_name};
         },
         [&](const Node * node) { return node_to_column.contains(node); });
 
@@ -2723,10 +2651,6 @@ std::string ActionsDAG::dumpDAG() const
                 out << "FUNCTION ";
                 break;
 
-            case ActionsDAG::ActionType::ARRAY_JOIN:
-                out << "ARRAY JOIN ";
-                break;
-
             case ActionsDAG::ActionType::INPUT:
                 out << "INPUT ";
                 break;
@@ -2806,7 +2730,7 @@ bool ActionsDAG::hasNonDeterministicOrStatefulFunctions() const
 bool ActionsDAG::trivial() const noexcept
 {
     for (const auto & node : nodes)
-        if (node.type == ActionType::FUNCTION || node.type == ActionType::ARRAY_JOIN)
+        if (node.type == ActionType::FUNCTION)
             return false;
 
     return true;
@@ -3254,7 +3178,7 @@ void ActionsDAG::mergeInplace(ActionsDAG && second, UnorderedMapWithMemoryTracki
             if (!retyped)
             {
                 auto prefix = cloneSubDAG(sources, /*remove_aliases=*/ false);
-                if (!prefix.hasArrayJoin() && !prefix.hasNonDeterministic())
+                if (!prefix.hasNonDeterministic())
                     rebound_actions = merge(std::move(prefix), index_hint->getActions().clone());
             }
 
@@ -3702,7 +3626,7 @@ std::optional<ActionsDAG::SplitArrayJoinResult> ActionsDAG::extractFirstArrayJoi
         return {};
     const Node * array_join = &*it;
 
-    /// ARRAY_JOIN and its argument go to `before`, the rest to `after`; the crossing columns get unique names.
+    /// columns that cross from before to after get unique names
     auto split_res = split({array_join}, /*create_split_nodes_mapping=*/true, /*avoid_duplicate_inputs=*/true);
     ActionsDAG before = std::move(split_res.first);
     ActionsDAG after = std::move(split_res.second);
@@ -4908,12 +4832,6 @@ std::optional<ActionsDAG> buildFilterActionsDAGImpl(
                 result_node = &result_dag.addAlias(*(node_to_result_node.find(child)->second), node->result_name);
                 break;
             }
-            case ActionsDAG::ActionType::ARRAY_JOIN:
-            {
-                const auto * child = node->children.front();
-                result_node = &result_dag.addArrayJoin(*(node_to_result_node.find(child)->second), {});
-                break;
-            }
             case ActionsDAG::ActionType::FUNCTION:
             {
                 ActionsDAG::NodeRawConstPtrs function_children;
@@ -5772,6 +5690,9 @@ void ActionsDAG::serialize(
     serializeNodes(out, version, registry, input_header);
 }
 
+/// older servers know arrayJoin only as this tag, without a function name
+static constexpr UInt8 legacy_array_join = 3;
+
 void ActionsDAG::serializeNodes(
     WriteBuffer & out, ActionsDAGSerializationVersion version, SerializedSetsRegistry & registry, const Block * input_header) const
 {
@@ -5795,13 +5716,9 @@ void ActionsDAG::serializeNodes(
         /// `__getScalar` reads the sender's query scalars, which a receiver may not have, so ship its value.
         const bool write_as_column = !registry.for_cache_key && node.type == ActionType::FUNCTION && node.column
             && node.function_base->getName() == "__getScalar";
-        ActionType type = node.type;
-        if (write_as_column)
-            type = ActionType::COLUMN;
-        /// an older server knows arrayJoin only as this action
-        else if (node.isArrayJoin())
-            type = ActionType::ARRAY_JOIN;
-        writeIntBinary(static_cast<UInt8>(type), out);
+        const ActionType type = write_as_column ? ActionType::COLUMN : node.type;
+        const bool write_as_array_join = node.isArrayJoin();
+        writeIntBinary(write_as_array_join ? legacy_array_join : static_cast<UInt8>(type), out);
         /// A cache key must not depend on branch-local column names, and must still tell two same-typed
         /// inputs apart - see `Node::updateHash`, which this mirrors.
         if (registry.for_cache_key)
@@ -5878,19 +5795,7 @@ void ActionsDAG::serializeNodes(
             }
         }
 
-        if (type == ActionType::INPUT)
-        {
-            /// nothing to serialize
-        }
-        else if (type == ActionType::COLUMN)
-        {
-            /// nothing to serialize, column is already serialized
-        }
-        else if (type == ActionType::ALIAS)
-        {
-            /// nothing to serialize
-        }
-        else if (type == ActionType::FUNCTION)
+        if (type == ActionType::FUNCTION && !write_as_array_join)
         {
             writeStringBinary(node.function_base->getName(), out);
             /// A cache key has to tell apart two functions of one name that captured different settings
@@ -5908,11 +5813,7 @@ void ActionsDAG::serializeNodes(
                 function_capture->getActionsDAGForSemanticAnalysis().serializeNodes(out, version, registry, input_header);
             }
         }
-        else if (type == ActionType::ARRAY_JOIN)
-        {
-            /// nothing to serialize
-        }
-        else
+        else if (type == ActionType::PLACEHOLDER)
         {
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Unknown node type {}", static_cast<size_t>(type));
         }
@@ -5994,7 +5895,7 @@ ActionsDAG ActionsDAG::deserializeNodes(
         readIntBinary(action_type, in);
         if (action_type > static_cast<UInt8>(ActionType::FUNCTION))
             throw Exception(ErrorCodes::INCORRECT_DATA, "Unknown action type {}", size_t(action_type));
-        node.type = static_cast<ActionType>(action_type);
+        node.type = action_type == legacy_array_join ? ActionType::FUNCTION : static_cast<ActionType>(action_type);
 
         readStringBinary(node.result_name, in);
         node.result_type = decodeDataType(in, max_type_complexity);
@@ -6061,7 +5962,17 @@ ActionsDAG ActionsDAG::deserializeNodes(
         else if (node.type == ActionType::FUNCTION)
         {
             String function_name;
-            readStringBinary(function_name, in);
+            if (action_type == legacy_array_join)
+            {
+                if (column_flags || node.children.size() != 1)
+                    throw Exception(ErrorCodes::INCORRECT_DATA, "Invalid serialized array join {}", node.result_name);
+                const auto array_type = getArrayJoinDataType(node.children.front()->result_type);
+                if (!array_type || !node.result_type->equals(*array_type->getNestedType()))
+                    throw Exception(ErrorCodes::INCORRECT_DATA, "Invalid type for serialized array join {}", node.result_name);
+                function_name = "arrayJoin";
+            }
+            else
+                readStringBinary(function_name, in);
 
             ColumnsWithTypeAndName arguments;
             arguments.reserve(node.children.size());
@@ -6121,27 +6032,6 @@ ActionsDAG ActionsDAG::deserializeNodes(
                         rhs_type->getName(),
                         lhs_type->getName());
             }
-        }
-        else if (node.type == ActionType::ARRAY_JOIN)
-        {
-            /// nothing to deserialize
-            if (node.children.size() != 1)
-                throw Exception(ErrorCodes::INCORRECT_DATA, "Deserialized array join must have one children");
-
-            /// `ExpressionActions` replaces the result with the nested column of the argument and its type,
-            /// so the declared type must be that one, the same as in `addArrayJoin`.
-            const auto & child_type = node.children.front()->result_type;
-            const auto array_type = getArrayJoinDataType(child_type);
-            if (!array_type)
-                throw Exception(ErrorCodes::INCORRECT_DATA,
-                    "Deserialized array join {} has argument of type {}, which is not an array nor map",
-                    node.result_name, child_type->getName());
-
-            const auto & nested_type = array_type->getNestedType();
-            if (!node.result_type->equals(*nested_type))
-                throw Exception(ErrorCodes::INCORRECT_DATA,
-                    "Deserialized array join {} has invalid type. Expected {}, deserialized {}.",
-                    node.result_name, nested_type->getName(), node.result_type->getName());
         }
         else
         {

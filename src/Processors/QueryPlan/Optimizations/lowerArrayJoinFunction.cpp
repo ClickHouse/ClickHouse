@@ -46,9 +46,6 @@ size_t tryLowerArrayJoinFunction(QueryPlan::Node * parent_node, QueryPlan::Nodes
         return 0;
 
     auto & dag = expression_step ? expression_step->getExpression() : filter_step->getExpression();
-    if (!dag.hasArrayJoin())
-        return 0;
-
     auto extracted = dag.extractFirstArrayJoin();
     if (!extracted)
         return 0;

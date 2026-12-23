@@ -138,11 +138,6 @@ void appendColumnNameWithoutAlias(const ActionsDAG::Node & node, WriteBuffer & o
         case ActionsDAG::ActionType::ALIAS:
             appendColumnNameWithoutAlias(*node.children.front(), out, context, legacy);
             break;
-        case ActionsDAG::ActionType::ARRAY_JOIN:
-            writeCString("arrayJoin(", out);
-            appendColumnNameWithoutAlias(*node.children.front(), out, context, legacy);
-            writeChar(')', out);
-            break;
         case ActionsDAG::ActionType::FUNCTION:
         {
             if (const auto * func_capture = typeid_cast<const ExecutableFunctionCapture *>(node.function.get()))

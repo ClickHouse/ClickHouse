@@ -1486,12 +1486,6 @@ static const ActionsDAG::Node & cloneDAGWithInversionPushDown(
             handled_inversion = true;
             break;
         }
-        case ActionsDAG::ActionType::ARRAY_JOIN:
-        {
-            const auto & arg = cloneDAGWithInversionPushDown(*node.children.front(), inverted_dag, inputs_mapping, context, false, /* boolean_context */ false);
-            res = &inverted_dag.addArrayJoin(arg, {});
-            break;
-        }
         case ActionsDAG::ActionType::FUNCTION:
         {
             auto name = node.function_base->getName();
@@ -3128,7 +3122,7 @@ std::vector<KeyCondition::DeterministicKeyDag> KeyCondition::collectKeyWrappingD
         if (required.size() != 1 || required.front().name != expr_name)
             continue;
 
-        if (sub.hasNonDeterministic() || sub.hasStatefulFunctions() || sub.hasArrayJoin())
+        if (sub.hasNonDeterministic() || sub.hasStatefulFunctions())
             continue;
 
         DeterministicKeyTransformDag transform_dag;
@@ -5896,9 +5890,6 @@ const ActionsDAG::Node & copyWithoutRedundantIfNullOrCoalesce(
             break;
         case ActionsDAG::ActionType::ALIAS:
             copy = &dag.addAlias(*children.front(), node.result_name);
-            break;
-        case ActionsDAG::ActionType::ARRAY_JOIN:
-            copy = &dag.addArrayJoin(*children.front(), {});
             break;
         case ActionsDAG::ActionType::FUNCTION:
             copy = &dag.addFunction(node.function_base, std::move(children), {});

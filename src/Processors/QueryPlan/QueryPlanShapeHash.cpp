@@ -335,10 +335,6 @@ UInt128 hashNodeOfDAG(const ActionsDAG::Node & node, const Block * input_header,
             hash.update(ActionType::PLACEHOLDER);
             hashString(node.result_type->getName(), hash);
             return hash.get128();
-        case ActionType::ARRAY_JOIN:
-            hash.update(ActionType::ARRAY_JOIN);
-            hash.update(hashes.at(node.children.front()));
-            return hash.get128();
         case ActionType::ALIAS:
             break;
     }

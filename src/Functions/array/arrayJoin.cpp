@@ -1,5 +1,4 @@
 #include <Functions/IFunction.h>
-#include <Functions/FunctionHelpers.h>
 #include <Functions/FunctionFactory.h>
 #include <DataTypes/DataTypeArray.h>
 #include <Interpreters/ArrayJoinAction.h>
@@ -14,9 +13,7 @@ namespace ErrorCodes
     extern const int ILLEGAL_TYPE_OF_ARGUMENT;
 }
 
-/** arrayJoin(arr) - a special function - it can not be executed directly;
-  *                     is used only to get the result type of the corresponding expression.
-  */
+/// the plan lowers it to an array join step, so only a header is computed here
 class FunctionArrayJoin final : public IFunction
 {
 public:
@@ -26,8 +23,6 @@ public:
         return std::make_shared<FunctionArrayJoin>();
     }
 
-
-    /// Get the function name.
     [[nodiscard]] String getName() const override
     {
         return name;
@@ -38,7 +33,6 @@ public:
         return 1;
     }
 
-    /** It could return many different values for single argument. */
     [[nodiscard]] bool isDeterministic() const override
     {
         return false;
@@ -49,31 +43,45 @@ public:
         return false;
     }
 
-    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
-    [[nodiscard]] bool useDefaultImplementationForLowCardinalityColumns() const override { return false; }
+    [[nodiscard]] bool isSuitableForConstantFolding() const override
+    {
+        return false;
+    }
 
-    /// No declarative signature here on purpose: for a `Map(K, V)` argument the return type is the
-    /// map's *named* `Tuple(keys, values)`, and the DSL cannot express named tuples. An unnamed
-    /// `Tuple(K, V)` would lose the element names that `untuple` relies on, so `getReturnTypeImpl`
-    /// below stays authoritative.
+    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override
+    {
+        return false;
+    }
+
+    [[nodiscard]] bool useDefaultImplementationForNulls() const override
+    {
+        return false;
+    }
+
+    [[nodiscard]] bool useDefaultImplementationForNothing() const override
+    {
+        return false;
+    }
+
+    [[nodiscard]] bool useDefaultImplementationForLowCardinalityColumns() const override
+    {
+        return false;
+    }
+
+    /// the signature dsl cannot express the named tuple of a map
     [[nodiscard]] DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
     {
         const auto & arr = getArrayJoinDataType(arguments[0]);
         if (!arr)
             throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Argument for function {} must be Array or Map", getName());
         return arr->getNestedType();
-
     }
 
-    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName &, const DataTypePtr &, size_t /*input_rows_count*/) const override
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName &, const DataTypePtr & result_type, size_t input_rows_count) const override
     {
+        if (input_rows_count == 0)
+            return result_type->createColumn();
         throw Exception(ErrorCodes::FUNCTION_IS_SPECIAL, "Function {} must not be executed directly.", getName());
-    }
-
-    /// Because of function cannot be executed directly.
-    [[nodiscard]] bool isSuitableForConstantFolding() const override
-    {
-        return false;
     }
 };
 

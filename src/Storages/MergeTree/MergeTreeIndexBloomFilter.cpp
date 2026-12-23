@@ -432,11 +432,9 @@ private:
                 return query_argument && query.scope->depth == index.scope->depth && query_argument == getLambdaArgumentIndex(index);
             }
             case ActionsDAG::ActionType::FUNCTION:
+            {
                 if (query.node->function_base->getName() != index.node->function_base->getName())
                     return false;
-                [[fallthrough]];
-            case ActionsDAG::ActionType::ARRAY_JOIN:
-            {
                 if (query.node->children.size() != index.node->children.size())
                     return false;
                 for (size_t i = 0; i < query.node->children.size(); ++i)

@@ -398,9 +398,6 @@ namespace QueryPlanFormat
                     return name.size() <= max_length ? name : inner;
                 }
 
-                case ActionType::ARRAY_JOIN:
-                    return "arrayJoin(" + formatNodePretty(node->children.front(), pretty_names, runtime_filter_names, subquery_set_names, cache, budget, max_length) + ")";
-
                 case ActionType::FUNCTION:
                 {
                     auto func_name = node->function_base->getName();

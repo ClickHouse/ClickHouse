@@ -974,11 +974,6 @@ void removeInjectiveFunctionsFromResultsRecursively(const ActionsDAG::Node * nod
             chassert(node->children.size() == 1);
             removeInjectiveFunctionsFromResultsRecursively(node->children.at(0), irreducible, visited);
             break;
-        case ActionsDAG::ActionType::ARRAY_JOIN:
-            /// The result of an ARRAY JOIN is not a per-row function of its child, so it cannot be
-            /// reduced any further (see `buildArrayJoinDAG` for how such nodes enter key expressions).
-            irreducible.insert(node);
-            break;
         case ActionsDAG::ActionType::COLUMN:
             irreducible.insert(node);
             break;
@@ -1026,8 +1021,6 @@ bool allOutputsDependsOnlyOnAllowedNodes(
                 chassert(node->children.size() == 1);
                 res = allOutputsDependsOnlyOnAllowedNodes(irreducible_nodes, matches, node->children.at(0), visited);
                 break;
-            case ActionsDAG::ActionType::ARRAY_JOIN:
-                UNREACHABLE();
             case ActionsDAG::ActionType::COLUMN:
                 /// Constants doesn't matter, so let's always consider them matched.
                 res = true;

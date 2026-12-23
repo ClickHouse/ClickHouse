@@ -9,6 +9,7 @@
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnSet.h>
 #include <Columns/ColumnsNumber.h>
+#include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeFunction.h>
 #include <DataTypes/DataTypeSet.h>
 #include <DataTypes/DataTypesBinaryEncoding.h>
@@ -162,6 +163,28 @@ TEST(ActionsDAGDeserialization, ValidStreamMatchesSerialize)
     ASSERT_EQ(restored.getOutputs().size(), 1);
     EXPECT_EQ(restored.getOutputs()[0]->result_name, "plus(a, a)");
     EXPECT_TRUE(restored.getOutputs()[0]->result_type->equals(*u16));
+}
+
+TEST(ActionsDAGDeserialization, ArrayJoinUsesLegacyEncoding)
+{
+    WriteBufferFromOwnString stream;
+    writeVarUInt(2, stream);
+    writeNode(stream, ActionType::INPUT, "a", make_intrusive<DataTypeArray>(u8), {});
+    writeNode(stream, static_cast<ActionType>(3), "x", u8, {0});
+    writeIds(stream, {0});
+    writeIds(stream, {1});
+
+    const auto data = stream.str();
+    auto dag = deserializeDag(data);
+    ASSERT_EQ(dag.getOutputs().size(), 1);
+    const auto & node = *dag.getOutputs().front();
+    ASSERT_EQ(node.type, ActionType::FUNCTION);
+    EXPECT_EQ(node.function_base->getName(), "arrayJoin");
+
+    WriteBufferFromOwnString out;
+    SerializedSetsRegistry registry;
+    dag.serialize(out, ActionsDAGSerializationVersion(0), registry);
+    EXPECT_EQ(out.str(), data);
 }
 
 TEST(ActionsDAGDeserialization, RejectsForwardReference)

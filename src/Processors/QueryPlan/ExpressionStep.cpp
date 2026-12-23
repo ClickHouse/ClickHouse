@@ -225,7 +225,7 @@ ExpressionStep::analyzeUnneededColumns(const VectorWithMemoryTracking<size_t> & 
     /// a folded node, so those children are dropped. Stop at such a node to see the same.
     auto roots = plan.neededDAGOutputs(actions_dag.getOutputs());
     for (const auto & node : actions_dag.getNodes())
-        if (node.isArrayJoin())
+        if (node.changesNumberOfRows())
             roots.push_back(&node);
 
     const auto is_folded_constant = [](const ActionsDAG::Node * node)

@@ -1279,7 +1279,7 @@ static size_t tryPushDownOverJoinStep(QueryPlan::Node * parent_node, QueryPlan::
             /* remove_aliases= */ false);
         projectDagInputs(pre_filter_dag);
 
-        /// Snapshot ARRAY_JOIN nodes from `pre_filter_dag` so we can drop them
+        /// Snapshot `arrayJoin` calls from `pre_filter_dag` so we can drop them
         /// after the merge: `removeUnusedActions` would keep them via its
         /// row-changing carve-out, but they are re-evaluated by `JoinStepLogical`'s
         /// per-side Pre Join Actions above, causing duplicate row expansion.

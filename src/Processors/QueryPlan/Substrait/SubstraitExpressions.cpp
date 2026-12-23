@@ -657,7 +657,6 @@ SubstraitExpressionConverter::convertNodeImpl(const ActionsDAG::Node & node)
             if (isConstantNode(node))
                 return constant_to_literal();
             return convertFunction(node);
-        case ActionsDAG::ActionType::ARRAY_JOIN: return blocked("ARRAY JOIN has no Substrait representation");
         case ActionsDAG::ActionType::PLACEHOLDER: return blocked("correlated columns have no Substrait representation");
     }
 }

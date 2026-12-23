@@ -26,7 +26,7 @@ namespace DB
   ///     `tryGetString` returns the column name, but only when the caller allows identifiers.
   ///     A DAG never holds a named collection or a table function, so an `INPUT` is always a column.
   ///   - `ALIAS`: the constructor removes it with `unwrapAlias`. The finder sees the child instead.
-  ///   - `ARRAY_JOIN`, `PLACEHOLDER`: every question answers false. The finder then hides the argument.
+  ///   - `PLACEHOLDER`: every question answers false. The finder then hides the argument.
 class FunctionActionsDAG : public AbstractFunction
 {
 public:

@@ -537,11 +537,11 @@ JoinStepLogical::analyzeUnneededColumns(const VectorWithMemoryTracking<size_t> &
 
     /// What removeUnusedActions would keep. It folds constants before it collects the nodes to keep, and
     /// folding clears the children of a folded node, so stop at such a node to see the same set.
-    /// ARRAY_JOIN is always a root there, and so is every input while inputs may not be removed.
+    /// `arrayJoin` is always a root there, and so is every input while inputs may not be removed.
     auto roots = kept_output_nodes;
     roots.insert(roots.end(), plan.extra_pruning_roots.begin(), plan.extra_pruning_roots.end());
     for (const auto & node : actions_dag.getNodes())
-        if (node.isArrayJoin())
+        if (node.changesNumberOfRows())
             roots.push_back(&node);
     const auto is_folded_constant = [](const ActionsDAG::Node * node) { return node->column && !node->children.empty(); };
     auto surviving_nodes = findReachableNodes(roots, is_folded_constant);

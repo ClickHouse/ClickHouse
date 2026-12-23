@@ -740,25 +740,6 @@ void ScopeStack::addAlias(const std::string & name, std::string alias)
     }
 }
 
-void ScopeStack::addArrayJoin(const std::string & source_name, std::string result_name)
-{
-    getColumnLevel(source_name);
-
-    const auto * source_node = stack.front().index->tryGetNode(source_name);
-    if (!source_node)
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Expression with arrayJoin cannot depend on lambda argument: {}",
-                        source_name);
-
-    const auto & node = stack.front().actions_dag.addArrayJoin(*source_node, std::move(result_name));
-    stack.front().index->addNode(&node);
-
-    for (size_t j = 1; j < stack.size(); ++j)
-    {
-        const auto & input = stack[j].actions_dag.addInput({node.column, node.result_type, node.result_name});
-        stack[j].index->addNode(&input);
-    }
-}
-
 void ScopeStack::addFunction(
     const FunctionOverloadResolverPtr & function,
     const Names & argument_names,
@@ -767,6 +748,9 @@ void ScopeStack::addFunction(
     size_t level = 0;
     for (const auto & argument : argument_names)
         level = std::max(level, getColumnLevel(argument));
+
+    if (level && function->getName() == "arrayJoin")
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Expression with arrayJoin cannot depend on lambda argument: {}", argument_names.front());
 
     ActionsDAG::NodeRawConstPtrs children;
     children.reserve(argument_names.size());
@@ -1010,21 +994,6 @@ void ActionsMatcher::visit(const ASTFunction & node, const ASTPtr & ast, Data & 
 
     if (node.name == "lambda")
         throw Exception(ErrorCodes::UNEXPECTED_EXPRESSION, "Unexpected lambda expression");
-
-    /// Function arrayJoin.
-    if (node.name == "arrayJoin")
-    {
-        if (node.arguments->children.size() != 1)
-            throw Exception(ErrorCodes::TYPE_MISMATCH, "arrayJoin requires exactly 1 argument");
-        checkFunctionHasEmptyNullsAction(node);
-
-        ASTPtr arg = node.arguments->children.at(0);
-        visit(arg, data);
-        if (!data.only_consts)
-            data.addArrayJoin(arg->getColumnName(), column_name);
-
-        return;
-    }
 
     if (node.name == "grouping")
     {
@@ -1679,6 +1648,9 @@ void ActionsMatcher::visit(const ASTFunction & node, const ASTPtr & ast, Data & 
 
     if (data.only_consts)
     {
+        if (function_builder->getName() == "arrayJoin")
+            return;
+
         for (const auto & argument_name : argument_names)
         {
             if (!data.hasColumn(argument_name))

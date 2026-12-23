@@ -1,7 +1,10 @@
 #include <gtest/gtest.h>
 
+#include <Common/tests/gtest_global_register.h>
+
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypesNumber.h>
+#include <Functions/FunctionFactory.h>
 #include <Interpreters/ActionsDAG.h>
 
 using namespace DB;
@@ -9,11 +12,12 @@ using namespace DB;
 /// An unused arrayJoin whose name a passenger already has: the element must cross the step under another name.
 TEST(ActionsDAGExtractArrayJoin, UnusedResultDoesNotShadowPassenger)
 {
+    tryRegisterFunctions();
     auto element_type = DB::make_intrusive<DataTypeUInt8>();
     ActionsDAG dag;
     const auto & array = dag.addInput("a", DB::make_intrusive<DataTypeArray>(element_type));
     const auto & passenger = dag.addInput("x", element_type);
-    dag.addArrayJoin(array, "x");
+    dag.addFunction(FunctionFactory::instance().get("arrayJoin", nullptr), {&array}, "x");
     dag.getOutputs() = {&passenger};
 
     auto res = dag.extractFirstArrayJoin();

@@ -4,6 +4,7 @@
 #include <Formats/FormatSettings.h>
 #include <Interpreters/SetSerialization.h>
 #include <DataTypes/DataTypeArray.h>
+#include <Functions/FunctionFactory.h>
 #include <Functions/IFunctionAdaptors.h>
 #include <Functions/array/emptyArrayToSingle.h>
 #include <Processors/QueryPlan/QueryPlanFormat.h>
@@ -88,7 +89,8 @@ std::optional<ActionsDAG> ArrayJoinStep::toActionsDAG() const
             array = &dag.addFunction(std::make_shared<FunctionToOverloadResolverAdaptor>(FunctionEmptyArrayToSingle::createImpl()), {array}, {});
         }
         /// the alias keeps the column name, the index still sees arrayJoin(col)
-        dag.addOrReplaceInOutputs(dag.addAlias(dag.addArrayJoin(*array, {}), name));
+        const auto & element = dag.addFunction(FunctionFactory::instance().get("arrayJoin", nullptr), {array}, {});
+        dag.addOrReplaceInOutputs(dag.addAlias(element, name));
     }
     return dag;
 }
