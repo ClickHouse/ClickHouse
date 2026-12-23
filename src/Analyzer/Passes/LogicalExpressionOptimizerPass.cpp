@@ -2176,12 +2176,12 @@ public:
     TableExpressionNodes preserved_join_tables;
     /// the join evaluates an input-less conjunct of ON with its left side
     bool join_left_side_preserved = false;
-    /// ON of the ASOF join that is visited
-    const IQueryTreeNode * asof_join_expression = nullptr;
     /// The ON expression of a join is visited. A join takes its keys out of the operands of the expression, and some
     /// joins need them: an ASOF join its inequality, a table of the `Join` engine its keys. So the expression has
     /// to keep its operands: it is not a constant even if it cannot hold.
     bool is_join_expression = false;
+    /// the visited ON expression is of an ASOF join
+    bool is_asof_join_expression = false;
 
     /// Whether the join may evaluate `node` with a preserved side: it reads a column of `preserved_join_tables` (constant folding in the
     /// join can drop every other column), or no column outside lambda and `indexHint` arguments, as the join evaluates that on the left.
@@ -2221,15 +2221,18 @@ public:
         return !reads_other_table;
     }
 
-    void visitWithPreservedJoinSides(QueryTreeNodePtr & node, TableExpressionNodes tables, bool left_side_preserved, bool is_join)
+    void visitWithPreservedJoinSides(
+        QueryTreeNodePtr & node, TableExpressionNodes tables, bool left_side_preserved, bool is_join, bool is_asof_join)
     {
         std::swap(preserved_join_tables, tables);
         std::swap(join_left_side_preserved, left_side_preserved);
         std::swap(is_join_expression, is_join);
+        std::swap(is_asof_join_expression, is_asof_join);
         visit(node);
         std::swap(preserved_join_tables, tables);
         std::swap(join_left_side_preserved, left_side_preserved);
         std::swap(is_join_expression, is_join);
+        std::swap(is_asof_join_expression, is_asof_join);
     }
 
     bool needChildVisit(QueryTreeNodePtr & parent, QueryTreeNodePtr & child)
@@ -2243,7 +2246,7 @@ public:
         /// a subquery is a separate query, the sides of a join around it do not apply
         if (isQueryOrUnionNode(child))
         {
-            visitWithPreservedJoinSides(child, {}, false, false);
+            visitWithPreservedJoinSides(child, {}, false, false, false);
             return false;
         }
 
@@ -2265,10 +2268,7 @@ public:
                 || (join_node->getKind() == JoinKind::Right && isGlobalJoin(*join_node, getSettings()));
         }
 
-        const auto * outer_asof_join_expression
-            = std::exchange(asof_join_expression, join_node->getStrictness() == JoinStrictness::Asof ? child.get() : nullptr);
-        visitWithPreservedJoinSides(child, std::move(tables), left_side_preserved, true);
-        asof_join_expression = outer_asof_join_expression;
+        visitWithPreservedJoinSides(child, std::move(tables), left_side_preserved, true, join_node->getStrictness() == JoinStrictness::Asof);
         return false;
     }
 
@@ -2798,8 +2798,8 @@ private:
             if (hasAggregateFunctionNodes(node) || hasFunctionNode(node, "arrayJoin"))
                 return;
 
-            /// The constant would drop the keys and the inequality of an ASOF join.
-            if (node.get() == asof_join_expression)
+            /// The constant would also drop the keys and the inequality of an ASOF join, from an `and` nested in ON too.
+            if (is_asof_join_expression)
                 return;
 
             node = std::make_shared<ConstantNode>(0u, function_node.getResultType());
