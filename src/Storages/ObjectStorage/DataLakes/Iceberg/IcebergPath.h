@@ -146,6 +146,13 @@ public:
     /// Throws `ACCESS_DENIED` if the source grant of the query does not allow the file at the storage path.
     void checkAccess(const String & storage_path) const;
 
+    /// Metadata-only reads need the resolved path only when the source grant has a filter.
+    void checkAccess(const IcebergPathFromMetadata & metadata_path) const
+    {
+        if (blob_storage.check_access)
+            (void)resolve(metadata_path);
+    }
+
     /// A key for the storage object that `resolve(metadata_path)` addresses, the same for paths the storage treats alike.
     [[nodiscard]] String storageIdentity(const IcebergPathFromMetadata & metadata_path) const;
     /// `std::nullopt` instead of the exception of `resolve`.

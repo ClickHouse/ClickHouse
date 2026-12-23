@@ -2315,6 +2315,7 @@ struct RequestedColumn
 /// `name_mapping` is the table property `schema.name-mapping.default`, nullptr when absent.
 std::optional<MinMaxCountStatistics> getManifestMinMaxCountStatistics(
     const Iceberg::ManifestFileIterator::ManifestFileEntriesHandle & manifest_file,
+    const Iceberg::IcebergPathResolver & path_resolver,
     const IcebergSchemaProcessor & schema_processor,
     const std::vector<RequestedColumn> & requested_columns,
     const IcebergNameMapping * name_mapping)
@@ -2349,6 +2350,8 @@ std::optional<MinMaxCountStatistics> getManifestMinMaxCountStatistics(
         const auto & parsed_entry = *entry->parsed_entry;
         if (parsed_entry.record_count < 0)
             return {};
+
+        path_resolver.checkAccess(parsed_entry.file_path_key);
         manifest_result.total_rows += parsed_entry.record_count;
         if (parsed_entry.record_count == 0)
             continue;
@@ -2504,8 +2507,8 @@ IcebergMetadata::getMinMaxCountStatistics(
                             actual_data_snapshot->format_version, actual_data_snapshot->legacy_schema_scope);
                         auto & manifest_result = workers_state->manifest_results[manifest];
                         manifest_result = getManifestMinMaxCountStatistics(
-                            manifest_file, *persistent_components.schema_processor, workers_state->requested_columns,
-                            actual_data_snapshot->name_mapping.get());
+                            manifest_file, persistent_components.path_resolver, *persistent_components.schema_processor,
+                            workers_state->requested_columns, actual_data_snapshot->name_mapping.get());
                         if (!manifest_result)
                             workers_state->failed = true;
                     }
