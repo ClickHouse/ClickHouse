@@ -61,7 +61,7 @@ For `INNER`, `LEFT`, `RIGHT`, and `FULL` JOINs, [`parallel_hash_join_threshold`]
 
 **When it is used.** The `hash` algorithm is the most general implementation. It supports every combination of JOIN type and strictness that ClickHouse implements, with `ASOF` limited to `INNER` and `LEFT` JOINs. It is the only algorithm that supports multiple JOIN keys combined with `OR` in the `ON` clause. The `auto` value supports such JOINs because it executes them with `hash`. Together with `parallel_hash` and `grace_hash`, it also supports conditions that compare columns of both tables in addition to an equality key.
 
-**Memory and spilling.** The hash table and the rows of the right-hand side must fit into memory. Memory use can exceed the uncompressed size of the right-hand side, because the hash table is resized in steps and is not always full. When a spill threshold is set, the JOIN starts in memory and switches to the `grace_hash` algorithm once the right-hand side exceeds the threshold. A split hash table can first switch to the denser [Robin Hood mode](/concepts/features/operations/select/join-memory-management#robin-hood-mode-under-memory-pressure) to avoid spilling or exceeding the memory limit. See [JOIN memory management and spilling](/concepts/features/operations/select/join-memory-management).
+**Memory and spilling.** The hash table and the rows of the right-hand side must fit into memory. Memory use can exceed the uncompressed size of the right-hand side, because the hash table is resized in steps and is not always full. When the right-hand side exceeds the spill threshold, the JOIN normally switches to [`grace_hash`](#grace-hash). If the plan must preserve the order of the left input, it switches to [`partial_merge`](#partial-merge) instead. A split hash table can first switch to the denser [Robin Hood mode](/concepts/features/operations/select/join-memory-management#robin-hood-mode-under-memory-pressure) to avoid spilling or exceeding the memory limit. See [JOIN memory management and spilling](/concepts/features/operations/select/join-memory-management).
 
 **Limitations.** When the hash table is not split, the build phase runs in a single thread. It can dominate the query time when the right-hand side is much larger than its estimate.
 
@@ -100,7 +100,7 @@ The `grace_hash` algorithm is a hash JOIN that does not require the right-hand s
 
 The initial number of buckets is [`grace_hash_join_initial_buckets`](/reference/settings/session-settings/grace-hash#grace_hash_join_initial_buckets), rounded up to a power of two. If the in-memory hash table exceeds the spill threshold, ClickHouse doubles the number of buckets and moves the rows that no longer belong to the current bucket. The number of buckets cannot exceed [`grace_hash_join_max_buckets`](/reference/settings/session-settings/grace-hash#grace_hash_join_max_buckets).
 
-**When it is used.** The `hash` and `parallel_hash` algorithms switch to `grace_hash` automatically when the right-hand side exceeds the spill threshold. Selecting `grace_hash` explicitly makes the JOIN partition the right-hand side from the first block, without an in-memory phase. The algorithm supports `INNER`, `LEFT`, `RIGHT`, and `FULL` JOINs with `ALL`, `ANY`, `SEMI`, and `ANTI` strictness.
+**When it is used.** The `hash` and `parallel_hash` algorithms switch to `grace_hash` at the spill threshold unless the plan requires the left input to stay in order. Selecting `grace_hash` explicitly makes the JOIN partition the right-hand side from the first block, without an in-memory phase. The algorithm supports `INNER`, `LEFT`, `RIGHT`, and `FULL` JOINs with `ALL`, `ANY`, `SEMI`, and `ANTI` strictness.
 
 **Memory and spilling.** Memory use is bounded by the spill threshold. A larger initial number of buckets reduces memory use and increases execution time. The algorithm requires a non-zero spill threshold and configured temporary storage. Without a threshold, ClickHouse skips `grace_hash` when other algorithms are listed in `join_algorithm`, and rejects the query when `grace_hash` is the only value.
 
@@ -252,13 +252,13 @@ ClickHouse tries the listed algorithms in order and selects the first one that s
 - `CROSS JOIN`, JOINs with a constant `ON` condition, and `PASTE JOIN` use dedicated implementations.
 - An `ON` clause without an equality condition between the tables is handled by `inequality` or by the block nested loop fallback.
 
-When a spill threshold is in effect and temporary storage is configured, `parallel_hash` and `hash` run as a spilling hash JOIN that switches to `grace_hash` when the right-hand side exceeds the threshold. See [spill thresholds](/concepts/features/operations/select/join-memory-management#spill-thresholds).
+When a spill threshold is in effect and temporary storage is configured, `parallel_hash` and `hash` can spill to disk. The spill algorithm is `partial_merge` when the plan must preserve the left input order and `grace_hash` otherwise. See [spill thresholds](/concepts/features/operations/select/join-memory-management#spill-thresholds).
 
 ### The `auto` value {#the-auto-value}
 
 With `join_algorithm = 'auto'`, ClickHouse selects the implementation as follows:
 
-1. If a spill threshold is in effect, temporary storage is configured, and `grace_hash` supports the JOIN, ClickHouse uses a hash JOIN that switches to `grace_hash` when the right-hand side exceeds the threshold.
+1. If a spill threshold is in effect, temporary storage is configured, and `grace_hash` supports the JOIN, ClickHouse uses a spilling hash JOIN with the same choice of spill algorithm described above.
 2. Otherwise, if `partial_merge` supports the JOIN, ClickHouse starts with `hash` and switches to `partial_merge` when the right-hand side reaches a [hard limit](/concepts/features/operations/select/join-memory-management#hard-limits). The rows that are already in the hash table are moved to the `partial_merge` JOIN.
 3. Otherwise, ClickHouse uses `hash`.
 
