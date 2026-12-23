@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Core/NamesAndTypes.h>
 #include <Parsers/IAST_fwd.h>
 
 namespace DB
@@ -13,5 +14,11 @@ namespace DB
 /// parameters of a lambda, is defined more than once or also outside lambdas, or the identifier is shadowed by
 /// a parameter of a lambda. Subqueries are not visited.
 void substituteLambdaAliases(ASTPtr & ast);
+
+/// `TreeRewriter` also substituted an alias by its full name, so `c.x` meant the expression with the alias `c.x`, even when
+/// there is a column `c.x`. The analyzer looks up an alias only by the first part of a compound identifier, so it would take
+/// the column, or find nothing. So the compound aliases (outside subqueries) and the identifiers that refer to them are
+/// renamed to `<new_name_prefix><number>`, a name that is not used in the expression and is not a name of `columns`.
+void renameCompoundAliases(ASTPtr & ast, const NamesAndTypesList & columns, const String & new_name_prefix);
 
 }

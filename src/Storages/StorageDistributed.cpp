@@ -55,7 +55,6 @@
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTSelectQuery.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
-#include <Parsers/ASTSubquery.h>
 #include <Parsers/ASTSetQuery.h>
 #include <Parsers/IAST.h>
 #include <Parsers/IdentifierQuotingStyle.h>
@@ -88,7 +87,6 @@
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/ExpressionContainsArrayJoin.h>
 #include <Interpreters/TreeOptimizer.h>
-#include <Interpreters/misc.h>
 #include <Interpreters/substituteLambdaAliases.h>
 #include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
 #include <Functions/UserDefined/UserDefinedSQLFunctionVisitor.h>
@@ -144,7 +142,6 @@
 
 #include <memory>
 #include <filesystem>
-#include <unordered_set>
 
 namespace fs = std::filesystem;
 
@@ -419,89 +416,6 @@ std::string makeFormattedListOfShards(const ClusterPtr & cluster)
     return buf.str();
 }
 
-/// Collects the aliases of the sharding key that contain a dot (e.g. `a AS \`c.x\``), skipping subqueries,
-/// and all the names of identifiers and aliases, including the ones inside subqueries.
-void collectCompoundAliasesOfShardingKey(const ASTPtr & ast, std::vector<String> & compound_aliases, std::unordered_set<String> & used_names, bool inside_subquery)
-{
-    if (ast->as<ASTSubquery>() || ast->as<ASTSelectWithUnionQuery>())
-        inside_subquery = true;
-
-    const String & alias = ast->tryGetAlias();
-    if (!alias.empty())
-    {
-        used_names.insert(alias);
-        if (!inside_subquery && alias.contains('.') && std::find(compound_aliases.begin(), compound_aliases.end(), alias) == compound_aliases.end())
-            compound_aliases.push_back(alias);
-    }
-
-    if (const auto * identifier = ast->as<ASTIdentifier>())
-    {
-        used_names.insert(identifier->name());
-        if (!identifier->name_parts.empty())
-            used_names.insert(identifier->name_parts.front());
-    }
-
-    for (const auto & child : ast->children)
-        collectCompoundAliasesOfShardingKey(child, compound_aliases, used_names, inside_subquery);
-}
-
-/// Renames the compound aliases and the identifiers that refer to them, outside the expressions that define them.
-void renameCompoundAliasesOfShardingKey(ASTPtr & ast, const std::unordered_map<String, String> & new_names, std::vector<String> & defining_aliases)
-{
-    if (ast->as<ASTSubquery>() || ast->as<ASTSelectWithUnionQuery>())
-        return;
-
-    const String alias = ast->tryGetAlias();
-    auto new_alias = new_names.find(alias);
-
-    if (auto * identifier = ast->as<ASTIdentifier>())
-    {
-        /// An identifier that has an alias itself (`c.x AS z`) also refers to the compound alias. But `c.x AS \`c.x\``
-        /// defines the alias by the column, as `TreeRewriter` did not substitute an alias into its own definition.
-        auto it = new_names.find(identifier->name());
-        if (it != new_names.end() && it->first != alias
-            && std::find(defining_aliases.begin(), defining_aliases.end(), it->first) == defining_aliases.end())
-        {
-            ast = make_intrusive<ASTIdentifier>(it->second);
-            if (!alias.empty())
-                ast->setAlias(alias);
-        }
-        if (new_alias != new_names.end())
-            ast->setAlias(new_alias->second);
-        return;
-    }
-
-    if (new_alias != new_names.end())
-        defining_aliases.push_back(alias);
-
-    if (auto * function = ast->as<ASTFunction>(); function && function->arguments)
-    {
-        auto & arguments = function->arguments->children;
-        bool is_in = functionIsInOrGlobalInOperator(function->name);
-        for (size_t i = 0; i < arguments.size(); ++i)
-        {
-            /// The right side of `IN` may name a table. But a compound alias of the key is still an alias there:
-            /// `TreeRewriter` substituted it (`MarkTableIdentifiersVisitor` keeps the known aliases), and the analyzer
-            /// resolves an identifier on the right of `IN` as an expression before trying a table. An identifier there
-            /// that defines a compound alias (`b IN (arr AS \`c.x\`)`) is visited too, so that the alias is renamed.
-            if (is_in && i == 1)
-            {
-                const auto * right_identifier = arguments[i]->as<ASTIdentifier>();
-                if (right_identifier && !new_names.contains(right_identifier->name())
-                    && !new_names.contains(right_identifier->tryGetAlias()))
-                    continue;
-            }
-            renameCompoundAliasesOfShardingKey(arguments[i], new_names, defining_aliases);
-        }
-    }
-
-    if (new_alias != new_names.end())
-    {
-        defining_aliases.pop_back();
-        ast->setAlias(new_alias->second);
-    }
-}
-
 ExpressionActionsPtr buildShardingKeyExpression(const ASTPtr & sharding_key, ContextPtr context, const NamesAndTypesList & columns, bool project)
 {
     /// A wildcard or a column matcher would be expanded into the columns that the table has now, so the
@@ -550,32 +464,7 @@ ExpressionActionsPtr buildShardingKeyExpression(const ASTPtr & sharding_key, Con
             /*is_create_parameterized_view=*/ false, /*replace_only_to_literals=*/ true, /*max_literal_size=*/ std::nullopt};
         ExecuteScalarSubqueriesVisitor(udf_scalar_subqueries_data).visit(folded_query);
     }
-    std::vector<String> compound_aliases;
-    std::unordered_set<String> used_names;
-    collectCompoundAliasesOfShardingKey(folded_query, compound_aliases, used_names, /*inside_subquery=*/ false);
-    if (!compound_aliases.empty())
-    {
-        /// A new name must not refer to anything else: a column, another alias or a lambda's argument.
-        for (const auto & column : columns)
-        {
-            used_names.insert(column.name);
-            used_names.insert(column.name.substr(0, column.name.find('.')));
-        }
-        std::unordered_map<String, String> compound_alias_new_names;
-        size_t suffix = 0;
-        for (const auto & compound_alias : compound_aliases)
-        {
-            String new_name;
-            do
-            {
-                new_name = fmt::format("__sharding_key_compound_alias_{}", suffix++);
-            } while (used_names.contains(new_name));
-            used_names.insert(new_name);
-            compound_alias_new_names.emplace(compound_alias, std::move(new_name));
-        }
-        std::vector<String> defining_aliases;
-        renameCompoundAliasesOfShardingKey(folded_query, compound_alias_new_names, defining_aliases);
-    }
+    renameCompoundAliases(folded_query, columns, "__sharding_key_compound_alias_");
     substituteLambdaAliases(folded_query);
     TreeOptimizer::foldIfWithConstantCondition(folded_query);
     return analyzeExpressionToActions(folded_query, columns, context, project, CompileExpressions::no, /*build_subquery_sets=*/ false);

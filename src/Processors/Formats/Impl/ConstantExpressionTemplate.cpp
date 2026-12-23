@@ -546,7 +546,9 @@ ConstantExpressionTemplate::TemplateStructure::TemplateStructure(LiteralsInfo & 
             /*is_create_parameterized_view=*/ false, /*replace_only_to_literals=*/ true, /*max_literal_size=*/ std::nullopt};
         ExecuteScalarSubqueriesVisitor(scalar_subqueries_data).visit(expression);
     }
-    /// `TreeRewriter` also substituted the aliases defined in the bodies of lambdas outside them, where the analysis does not see them.
+    /// `TreeRewriter` also substituted the aliases defined in the bodies of lambdas outside them, where the analysis does not see them,
+    /// and resolved a compound alias (`c.x`) by its full name, while the analysis looks up only its first part.
+    renameCompoundAliases(expression, literals.getNamesAndTypesList(), "__values_compound_alias_");
     substituteLambdaAliases(expression);
     TreeOptimizer::foldIfWithConstantCondition(expression);
 

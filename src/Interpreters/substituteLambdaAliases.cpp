@@ -1,6 +1,7 @@
 #include <Interpreters/substituteLambdaAliases.h>
 
 #include <Common/checkStackSize.h>
+#include <Interpreters/misc.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
@@ -11,6 +12,7 @@
 #include <Common/VectorWithMemoryTracking.h>
 
 #include <algorithm>
+#include <fmt/format.h>
 
 
 namespace DB
@@ -133,8 +135,13 @@ void substituteLambdaAliasesImpl(
         ast->setAlias(alias);
 
         /// The expression may refer to other aliases of lambdas, which are not seen outside them either: `(a AS c) + (c AS z)`.
+        /// Its identifiers mean what they meant where the alias is defined, so the lambdas around this identifier and
+        /// their parameters do not shadow them: in `arrayMap(a -> c, arrayMap(x -> (7 AS a) + (a AS c), [1]))` the
+        /// expression of `c` is `a`, the alias, and not the parameter of the outer lambda.
+        VectorWithMemoryTracking<const IAST *> defining_scope_lambdas;
+        VectorWithMemoryTracking<String> defining_scope_parameters;
         expanding.push_back(name);
-        substituteLambdaAliasesImpl(ast, aliases, lambdas, lambda_parameters, expanding);
+        substituteLambdaAliasesImpl(ast, aliases, defining_scope_lambdas, defining_scope_parameters, expanding);
         expanding.pop_back();
         return;
     }
@@ -163,6 +170,130 @@ void substituteLambdaAliasesImpl(
     }
 }
 
+/// Collects the aliases that contain a dot (e.g. `a AS \`c.x\``), skipping subqueries,
+/// and all the names of identifiers and aliases, including the ones inside subqueries.
+void collectCompoundAliases(
+    const ASTPtr & ast,
+    VectorWithMemoryTracking<String> & compound_aliases,
+    UnorderedSetWithMemoryTracking<String> & used_names,
+    bool inside_subquery)
+{
+    checkStackSize();
+
+    if (ast->as<ASTSubquery>() || ast->as<ASTSelectWithUnionQuery>())
+        inside_subquery = true;
+
+    const String & alias = ast->tryGetAlias();
+    if (!alias.empty())
+    {
+        used_names.insert(alias);
+        if (!inside_subquery && alias.contains('.') && std::find(compound_aliases.begin(), compound_aliases.end(), alias) == compound_aliases.end())
+            compound_aliases.push_back(alias);
+    }
+
+    if (const auto * identifier = ast->as<ASTIdentifier>())
+    {
+        used_names.insert(identifier->name());
+        if (!identifier->name_parts.empty())
+            used_names.insert(identifier->name_parts.front());
+    }
+
+    for (const auto & child : ast->children)
+        collectCompoundAliases(child, compound_aliases, used_names, inside_subquery);
+}
+
+/// Renames the compound aliases and the identifiers that refer to them, outside the expressions that define them.
+void renameCompoundAliasesImpl(
+    ASTPtr & ast,
+    const UnorderedMapWithMemoryTracking<String, String> & new_names,
+    VectorWithMemoryTracking<String> & defining_aliases)
+{
+    checkStackSize();
+
+    if (ast->as<ASTSubquery>() || ast->as<ASTSelectWithUnionQuery>())
+        return;
+
+    const String alias = ast->tryGetAlias();
+    auto new_alias = new_names.find(alias);
+
+    if (auto * identifier = ast->as<ASTIdentifier>())
+    {
+        /// An identifier that has an alias itself (`c.x AS z`) also refers to the compound alias. But `c.x AS \`c.x\``
+        /// defines the alias by the column, as `TreeRewriter` did not substitute an alias into its own definition.
+        auto it = new_names.find(identifier->name());
+        if (it != new_names.end() && it->first != alias
+            && std::find(defining_aliases.begin(), defining_aliases.end(), it->first) == defining_aliases.end())
+        {
+            ast = make_intrusive<ASTIdentifier>(it->second);
+            if (!alias.empty())
+                ast->setAlias(alias);
+        }
+        if (new_alias != new_names.end())
+            ast->setAlias(new_alias->second);
+        return;
+    }
+
+    if (new_alias != new_names.end())
+        defining_aliases.push_back(alias);
+
+    if (auto * function = ast->as<ASTFunction>(); function && function->arguments)
+    {
+        auto & arguments = function->arguments->children;
+        bool is_in = functionIsInOrGlobalInOperator(function->name);
+        for (size_t i = 0; i < arguments.size(); ++i)
+        {
+            /// The right side of `IN` may name a table. But a compound alias is still an alias there:
+            /// `TreeRewriter` substituted it (`MarkTableIdentifiersVisitor` keeps the known aliases), and the analyzer
+            /// resolves an identifier on the right of `IN` as an expression before trying a table. An identifier there
+            /// that defines a compound alias (`b IN (arr AS \`c.x\`)`) is visited too, so that the alias is renamed.
+            if (is_in && i == 1)
+            {
+                const auto * right_identifier = arguments[i]->as<ASTIdentifier>();
+                if (right_identifier && !new_names.contains(right_identifier->name())
+                    && !new_names.contains(right_identifier->tryGetAlias()))
+                    continue;
+            }
+            renameCompoundAliasesImpl(arguments[i], new_names, defining_aliases);
+        }
+    }
+
+    if (new_alias != new_names.end())
+    {
+        defining_aliases.pop_back();
+        ast->setAlias(new_alias->second);
+    }
+}
+
+}
+
+void renameCompoundAliases(ASTPtr & ast, const NamesAndTypesList & columns, const String & new_name_prefix)
+{
+    VectorWithMemoryTracking<String> compound_aliases;
+    UnorderedSetWithMemoryTracking<String> used_names;
+    collectCompoundAliases(ast, compound_aliases, used_names, /*inside_subquery=*/ false);
+    if (compound_aliases.empty())
+        return;
+
+    /// A new name must not refer to anything else: a column, another alias or a lambda's argument.
+    for (const auto & column : columns)
+    {
+        used_names.insert(column.name);
+        used_names.insert(column.name.substr(0, column.name.find('.')));
+    }
+    UnorderedMapWithMemoryTracking<String, String> new_names;
+    size_t suffix = 0;
+    for (const auto & compound_alias : compound_aliases)
+    {
+        String new_name;
+        do
+        {
+            new_name = fmt::format("{}{}", new_name_prefix, suffix++);
+        } while (used_names.contains(new_name));
+        used_names.insert(new_name);
+        new_names.emplace(compound_alias, std::move(new_name));
+    }
+    VectorWithMemoryTracking<String> defining_aliases;
+    renameCompoundAliasesImpl(ast, new_names, defining_aliases);
 }
 
 void substituteLambdaAliases(ASTPtr & ast)
