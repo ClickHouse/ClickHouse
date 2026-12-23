@@ -1,0 +1,14 @@
+another compatibility	QueryStart	1	1
+another compatibility	QueryFinish	1	1
+explicit values	QueryStart	1	1
+explicit values	QueryFinish	1	1
+future compatibility	QueryStart	0	1
+future compatibility	QueryFinish	0	1
+no compatibility	QueryStart	0	1
+no compatibility	QueryFinish	0	1
+oldest compatibility	QueryStart	1	1
+oldest compatibility	QueryFinish	1	1
+only compatibility	QueryStart	1	1
+only compatibility	QueryFinish	1	1
+reset to default	QueryStart	1	1
+reset to default	QueryFinish	1	1

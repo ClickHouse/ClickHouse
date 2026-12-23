@@ -25,9 +25,11 @@
 #include <Storages/System/MutableColumnsAndConstraints.h>
 #include <base/types.h>
 #include <Common/NamePrompter.h>
+#include <Common/ServerOwnedMemory.h>
 #include <Common/FieldVisitorToString.h>
 #include <Common/typeid_cast.h>
 #include <base/sanitizer_defs.h>
+#include <base/unaligned.h>
 
 #include <boost/program_options.hpp>
 #include <Poco/Util/AbstractConfiguration.h>
@@ -37,6 +39,9 @@
 #include <bit>
 #include <bitset>
 #include <cstring>
+#include <limits>
+#include <mutex>
+#include <span>
 
 namespace
 {
@@ -13401,8 +13406,9 @@ struct SettingsImpl : public BaseSettings<SettingsTraits>
     /// Dumps profile events to column of type Map(String, String)
     void dumpToMapColumn(IColumn * column, bool changed_only, bool show_secrets);
 
-    /// The changed settings as an owning name -> value-string map (same values as dumpToMapColumn).
-    [[nodiscard]] FlatStringMap changedToFlatMap(bool show_secrets) const;
+    [[nodiscard]] String changedToPackedString() const;
+    [[nodiscard]] String getValueStringForLog(size_t index) const;
+    static void insertPackedStringIntoMapColumn(std::string_view packed, IColumn & column);
 
     /// Check that there is no user-level settings at the top level in config.
     /// This is a common source of mistake (user don't know where to write user-level setting).
@@ -13423,6 +13429,7 @@ struct SettingsImpl : public BaseSettings<SettingsTraits>
 
 private:
     void applyCompatibilitySetting(const String & compatibility);
+    void applyCompatibilityHistory(size_t begin);
 
     /// Which settings the compatibility setting changed, as a bitmap over setting indexes. An old
     /// `compatibility` value marks hundreds of them on every query that sets it, so a hash set of names
@@ -13433,6 +13440,10 @@ private:
         = (static_cast<size_t>(SettingsTraits::SettingID_::NUM_SETTINGS) + 63) / 64;
     std::array<UInt64, num_setting_bitmap_words> settings_changed_by_compatibility_setting = {};
     size_t num_settings_changed_by_compatibility_setting = 0;
+    /// The oldest version of the changes history that the compatibility setting reverted.
+    size_t compatibility_history_begin = 0;
+
+    friend struct CompatibilityChanges;
 
     [[nodiscard]] bool isChangedByCompatibility(size_t index) const
     {
@@ -13547,44 +13558,6 @@ void SettingsImpl::dumpToMapColumn(IColumn * column, bool changed_only, bool sho
     }
 
     offsets.push_back(offsets.back() + size);
-}
-
-FlatStringMap SettingsImpl::changedToFlatMap(bool show_secrets) const
-{
-    FlatStringMap result;
-
-    /// What makes this dump large is an old `compatibility` value, and how many settings that changed
-    /// is already known, so the buffer can be sized up front instead of growing a dozen times. A name
-    /// and its value take 38 bytes on average.
-    const size_t expected_entries = num_settings_changed_by_compatibility_setting + 32;
-    result.reserve(expected_entries, expected_entries * 48);
-
-    const auto & accessor = Traits::Accessor::instance();
-    const size_t num_settings = accessor.size();
-    for (size_t i = 0; i < num_settings; ++i)
-    {
-        if (!accessor.isValueChanged(*this, i))
-            continue;
-
-        const auto & name = accessor.getName(i);
-        auto value = accessor.getValueString(*this, i);
-        if (!show_secrets)
-            CoreSettings::maskSettingValue(String(name), value);
-        result.add(name, value);
-    }
-
-    for (const auto & custom : custom_settings_map)
-    {
-        if (!custom.second.changed)
-            continue;
-
-        auto value = custom.second.toString(show_secrets);
-        if (!show_secrets)
-            CoreSettings::maskSettingValue(custom.first, value);
-        result.add(custom.first, value);
-    }
-
-    return result;
 }
 
 void SettingsImpl::checkNoSettingNamesAtTopLevel(const Poco::Util::AbstractConfiguration & config, const String & config_path)
@@ -13801,19 +13774,25 @@ void SettingsImpl::applyCompatibilitySetting(const String & compatibility_value)
         return;
 
     ClickHouseVersion version(compatibility_value);
+    const auto & resolved_history = getResolvedCompatibilityHistory();
+    auto begin = std::ranges::partition_point(resolved_history, [&](const auto & changes) { return version >= changes.first; });
+    applyCompatibilityHistory(begin - resolved_history.begin());
+}
+
+void SettingsImpl::applyCompatibilityHistory(size_t begin)
+{
+    compatibility_history_begin = begin;
+
     const auto & accessor = Traits::Accessor::instance();
     const auto & resolved_history = getResolvedCompatibilityHistory();
     /// Keep blockers across versions to skip earlier changes to the same setting.
     std::bitset<static_cast<size_t>(SettingsTraits::SettingID_::NUM_SETTINGS)> blocked_settings;
     /// Iterate through ClickHouse version in descending order and apply reversed
     /// changes for each version that is higher that version from compatibility setting
-    for (auto it = resolved_history.rbegin(); it != resolved_history.rend(); ++it)
+    for (size_t i = resolved_history.size(); i > begin; --i)
     {
-        if (version >= it->first)
-            break;
-
         /// Apply reversed changes from this version.
-        for (const auto & change : it->second)
+        for (const auto & change : resolved_history[i - 1].second)
         {
             if (change.compatibility_mode == SettingsChangesHistory::SettingChange::CompatibilitySetting::Ignore)
                 blocked_settings.set(change.index);
@@ -13841,6 +13820,212 @@ void SettingsImpl::applyCompatibilitySetting(const String & compatibility_value)
             markChangedByCompatibility(change.index);
         }
     }
+}
+
+/// All that a value of the compatibility setting changes. It is computed once for every version of the changes history.
+struct CompatibilityChanges
+{
+    struct Change
+    {
+        size_t index;
+        String value;
+    };
+
+    /// In the order of the indexes.
+    VectorWithMemoryTracking<Change> changes;
+
+    explicit CompatibilityChanges(size_t history_begin)
+    {
+        SettingsImpl settings;
+        settings.applyCompatibilityHistory(history_begin);
+
+        const auto & accessor = SettingsTraits::Accessor::instance();
+        for (size_t i = 0; i < accessor.size(); ++i)
+        {
+            if (settings.isChangedByCompatibility(i))
+                changes.push_back({i, settings.getValueStringForLog(i)});
+        }
+    }
+
+    static const VectorWithMemoryTracking<Change> & get(size_t history_begin)
+    {
+        static const size_t size = getResolvedCompatibilityHistory().size();
+        static std::vector<std::once_flag> once(size);
+        static std::vector<std::unique_ptr<const CompatibilityChanges>> cache(size);
+
+        std::call_once(once.at(history_begin), [&]
+        {
+            ServerOwnedMemoryScope not_charged_to_the_query;
+            cache[history_begin] = std::make_unique<const CompatibilityChanges>(history_begin);
+        });
+        return cache[history_begin]->changes;
+    }
+};
+
+namespace
+{
+
+/// The format of `changedToPackedString`: the position in the changes history that the compatibility setting reverted, or
+/// `NO_COMPATIBILITY`, and then the differences from what it changes in the order of the indexes. A difference is an index and
+/// a value, or only an index with `UNCHANGED_FLAG`. The custom settings are at the end, with a name after `CUSTOM_SETTING`.
+constexpr UInt16 NO_COMPATIBILITY = std::numeric_limits<UInt16>::max();
+constexpr UInt16 CUSTOM_SETTING = std::numeric_limits<UInt16>::max();
+constexpr UInt16 UNCHANGED_FLAG = 1 << 15;
+static_assert(static_cast<size_t>(SettingsTraits::SettingID_::NUM_SETTINGS) < UNCHANGED_FLAG);
+
+/// The names of the settings in one buffer: in `Accessor` they are scattered in memory, which is noticeably slower to read.
+class FlatNames
+{
+public:
+    FlatNames()
+    {
+        const auto & accessor = SettingsTraits::Accessor::instance();
+        ends.reserve(accessor.size());
+        for (size_t i = 0; i < accessor.size(); ++i)
+        {
+            data += accessor.getName(i);
+            ends.push_back(data.size());
+        }
+    }
+
+    std::string_view operator[](size_t index) const
+    {
+        const size_t begin = index ? ends[index - 1] : 0;
+        return {data.data() + begin, ends[index] - begin};
+    }
+
+private:
+    String data;
+    VectorWithMemoryTracking<size_t> ends;
+};
+
+}
+
+String SettingsImpl::getValueStringForLog(size_t index) const
+{
+    const auto & accessor = Traits::Accessor::instance();
+    auto value = accessor.getValueString(*this, index);
+    CoreSettings::maskSettingValue(accessor.getName(index), value);
+    return value;
+}
+
+String SettingsImpl::changedToPackedString() const
+{
+    WriteBufferFromOwnString out;
+
+    std::span<const CompatibilityChanges::Change> by_compatibility;
+    if (num_settings_changed_by_compatibility_setting)
+    {
+        by_compatibility = CompatibilityChanges::get(compatibility_history_begin);
+        writePODBinary(static_cast<UInt16>(compatibility_history_begin), out);
+    }
+    else
+    {
+        writePODBinary(NO_COMPATIBILITY, out);
+    }
+
+    const auto & accessor = Traits::Accessor::instance();
+    const size_t num_settings = accessor.size();
+    auto it = by_compatibility.begin();
+    for (size_t i = 0; i < num_settings; ++i)
+    {
+        const auto * expected = it != by_compatibility.end() && it->index == i ? &*it++ : nullptr;
+        if (!accessor.isValueChanged(*this, i))
+        {
+            if (expected)
+                writePODBinary(static_cast<UInt16>(i | UNCHANGED_FLAG), out);
+            continue;
+        }
+
+        const auto value = getValueStringForLog(i);
+        if (expected && value == expected->value)
+            continue;
+
+        writePODBinary(static_cast<UInt16>(i), out);
+        writeStringBinary(value, out);
+    }
+
+    for (const auto & custom : custom_settings_map)
+    {
+        if (!custom.second.changed)
+            continue;
+
+        auto value = custom.second.toString(/* show_secrets */ false);
+        CoreSettings::maskSettingValue(custom.first, value);
+        writePODBinary(CUSTOM_SETTING, out);
+        writeStringBinary(custom.first, out);
+        writeStringBinary(value, out);
+    }
+
+    return std::move(out.str());
+}
+
+void SettingsImpl::insertPackedStringIntoMapColumn(std::string_view packed, IColumn & column)
+{
+    /// Write into the subcolumns directly: IColumn::insert(Field) reaches
+    /// ColumnUnique::uniqueInsert(Field), which clones a whole ColumnString per boxed value.
+    /// Both key and value are LowCardinality here, so that would be two clones per entry.
+    auto & column_map = typeid_cast<ColumnMap &>(column);
+    auto & tuple_column = column_map.getNestedData();
+    auto & key_column = typeid_cast<ColumnLowCardinality &>(tuple_column.getColumn(0));
+    auto & value_column = typeid_cast<ColumnLowCardinality &>(tuple_column.getColumn(1));
+
+    static const FlatNames names;
+
+    auto insert = [&](std::string_view name, std::string_view value)
+    {
+        key_column.insertData(name.data(), name.size());
+        value_column.insertData(value.data(), value.size());
+    };
+
+    const char * pos = packed.data();
+    const char * end = pos + packed.size();
+    auto read_index = [&]
+    {
+        const auto index = unalignedLoad<UInt16>(pos);
+        pos += sizeof(index);
+        return index;
+    };
+    auto read_string = [&]
+    {
+        UInt64 size = 0;
+        pos = readVarUInt(size, pos, end - pos);
+        pos += size;
+        return std::string_view(pos - size, size);
+    };
+
+    std::span<const CompatibilityChanges::Change> by_compatibility;
+    if (const auto history_begin = read_index(); history_begin != NO_COMPATIBILITY)
+        by_compatibility = CompatibilityChanges::get(history_begin);
+
+    auto it = by_compatibility.begin();
+    auto insert_by_compatibility_before = [&](size_t index)
+    {
+        for (; it != by_compatibility.end() && it->index < index; ++it)
+            insert(names[it->index], it->value);
+    };
+
+    while (pos != end)
+    {
+        const auto index_with_flag = read_index();
+        if (index_with_flag == CUSTOM_SETTING)
+        {
+            insert_by_compatibility_before(CUSTOM_SETTING);
+            const auto name = read_string();
+            insert(name, read_string());
+            continue;
+        }
+
+        const size_t index = index_with_flag & ~UNCHANGED_FLAG;
+        insert_by_compatibility_before(index);
+        if (it != by_compatibility.end() && it->index == index)
+            ++it;
+        if (!(index_with_flag & UNCHANGED_FLAG))
+            insert(names[index], read_string());
+    }
+    insert_by_compatibility_before(CUSTOM_SETTING);
+
+    column_map.getNestedColumn().getOffsets().push_back(key_column.size());
 }
 
 IMPLEMENT_SETTINGS_TRAITS_CUSTOM_IMPL(SettingsTraits, LIST_OF_SETTINGS, Settings, Setting)
@@ -14135,9 +14320,14 @@ void Settings::dumpToMapColumn(IColumn * column, bool changed_only, bool show_se
     impl->dumpToMapColumn(column, changed_only, show_secrets);
 }
 
-FlatStringMap Settings::changedToFlatMap(bool show_secrets) const
+String Settings::changedToPackedString() const
 {
-    return impl->changedToFlatMap(show_secrets);
+    return impl->changedToPackedString();
+}
+
+void Settings::insertPackedStringIntoMapColumn(std::string_view packed, IColumn & column)
+{
+    SettingsImpl::insertPackedStringIntoMapColumn(packed, column);
 }
 
 void writeQueryParameters(const NameToNameMap & parameters, WriteBuffer & out)

@@ -6,7 +6,6 @@
 #include <Interpreters/ClientInfo.h>
 #include <Parsers/IAST.h>
 #include <Storages/ColumnsDescription.h>
-#include <Common/FlatStringMap.h>
 #include <Common/ProfileEvents.h>
 #include <Common/TransactionID.h>
 
@@ -120,13 +119,14 @@ struct QueryLogElement
 
     std::vector<UInt64> thread_ids;
     UInt64 peak_threads_usage = 0;
-    /// Self-contained snapshots (owning): the profile events, changed settings, and async-read counters as
-    /// the name->value forms they are dumped to. Kept as values (not a shared Settings/counter) so the
+    /// Self-contained snapshots (owning): the profile events, changed settings, and async-read counters in
+    /// the forms they are dumped from. Kept as values (not a shared Settings/counter) so the
     /// element owns all its memory - see SystemLog::add.
     std::optional<ProfileEvents::Counters::Snapshot> profile_counters;
     std::map<String, UInt64> async_read_counters;
     /// Unset when the settings were not dumped, which is not the same as a query that changed none.
-    std::optional<FlatStringMap> query_settings;
+    /// See `Settings::changedToPackedString`.
+    std::optional<String> query_settings;
 
     bool is_internal{};
 

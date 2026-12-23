@@ -716,7 +716,7 @@ QueryLogElement logQueryStart(
         if (elem.type >= settings[Setting::log_queries_min_type] && !settings[Setting::log_queries_min_query_duration_ms].totalMilliseconds())
         {
             if (settings[Setting::log_query_settings])
-                elem.query_settings = settings.changedToFlatMap(/* show_secrets */ false);
+                elem.query_settings = settings.changedToPackedString();
             else if (settings[Setting::log_query_settings].changed)
                 LOG_TRACE(
                     getLogger("executeQuery"),
@@ -1198,7 +1198,7 @@ static void logQueryFinishImpl(
             /// Unset unless the QUERY_START row was logged and built them already. Settings cannot change
             /// while the query runs, so building them here gives the same values.
             if (settings[Setting::log_query_settings] && !elem.query_settings)
-                elem.query_settings = settings.changedToFlatMap(/* show_secrets */ false);
+                elem.query_settings = settings.changedToPackedString();
 
             if (auto query_log = context->getQueryLog())
             {
@@ -1378,7 +1378,7 @@ void logQueryException(
     if (query_log)
     {
         if (settings[Setting::log_query_settings] && !elem.query_settings)
-            elem.query_settings = settings.changedToFlatMap(/* show_secrets */ false);
+            elem.query_settings = settings.changedToPackedString();
 
         attachQueryPlan(context, elem);
         query_log->add([&](QueryLogElement & e) { e = elem; });
@@ -1464,7 +1464,7 @@ void logExceptionBeforeStart(
         elem.tid = txn->tid;
 
     if (settings[Setting::log_query_settings])
-        elem.query_settings = settings.changedToFlatMap(/* show_secrets */ false);
+        elem.query_settings = settings.changedToPackedString();
 
     bool log_error = elem.exception_code != ErrorCodes::QUERY_WAS_CANCELLED_BY_CLIENT && elem.exception_code !=  ErrorCodes::QUERY_WAS_CANCELLED;
 
