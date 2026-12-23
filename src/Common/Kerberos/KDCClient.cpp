@@ -436,8 +436,6 @@ Credential KDCClient::getInitialCredential(const Keytab & keytab, const Principa
                 preauthentication_data.push_back(PreauthenticationData{PreauthenticationType::FX_COOKIE, std::move(*cookie)});
             preauthentication_data.push_back(PreauthenticationData{
                 PreauthenticationType::ENC_TIMESTAMP, encodeEncryptedDataWithoutKeyVersion(key->key.type, cipher)});
-            LOG_TRACE(log, "The KDC of realm {} requires pre-authentication of {}, using an encrypted timestamp with {}",
-                realm, client.toString(), encryptionTypeName(key->key.type));
             continue;
         }
         if (message_type != MessageType::AS_REP)

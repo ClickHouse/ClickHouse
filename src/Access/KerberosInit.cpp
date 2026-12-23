@@ -74,8 +74,6 @@ void kerberosInitImpl(
     const String & keytab_file, const String & principal_name, const String & cache_name, bool force, KerberosInitCacheOfOtherPrincipal other_principal)
 {
     auto log = getLogger("KerberosInit");
-    LOG_TRACE(log, "Trying to authenticate with Kerberos v5");
-
     if (!std::filesystem::exists(keytab_file))
         throw Exception(ErrorCodes::KERBEROS_ERROR, "Keytab file does not exist");
 
@@ -84,10 +82,8 @@ void kerberosInitImpl(
     /// The callers pass the name of the keytab login cache of the principal (`getKeytabLoginCacheName`), never a name
     /// from the configuration.
     const String cache = Kerberos::resolveCredentialCacheName(cache_name, "the credential cache of the keytab login", Kerberos::KeytabLoginCache::ALLOW);
-    LOG_TRACE(log, "Using cache: {}", cache);
 
     const Kerberos::PrincipalName principal = Kerberos::parseConfiguredPrincipal(*config, principal_name);
-    LOG_TRACE(log, "Using principal: {}", principal.toString());
     /// The name of a keytab login cache comes from the principal with its realm. If `default_realm` was reloaded since the
     /// caller named the cache, the tickets of this principal must not go into the cache of the other one.
     if (Kerberos::isKeytabLoginCacheName(cache_name) && cache_name != getKeytabLoginCacheName(principal.toString()))
@@ -110,37 +106,29 @@ void kerberosInitImpl(
         ? Kerberos::findUsableTicketGrantingTicket(*contents, {}, now, config->getClockSkew(), Kerberos::getUsableSessionKeyTypes(*config))
         : nullptr;
     if (!force && cached_ticket_granting_ticket && hasFreshTicket(*cached_ticket_granting_ticket, *config, now))
-    {
-        LOG_TRACE(log, "The cache already has a ticket-granting ticket that is not due for renewal");
         return;
-    }
 
     const Kerberos::KDCClient kdc_client(config);
     std::optional<Kerberos::Credential> ticket_granting_ticket;
 
     if (cached_ticket_granting_ticket && canBeRenewed(*cached_ticket_granting_ticket, *config, now))
     {
-        LOG_TRACE(log, "Trying to renew credentials");
         /// As `kinit` does: the KDC may refuse a renewal (for example after a policy change), a new ticket from the keytab is
         /// obtained then. Nothing is changed before the new ticket is there.
         try
         {
             ticket_granting_ticket = kdc_client.renewCredential(*cached_ticket_granting_ticket);
-            LOG_TRACE(log, "Successful renewal");
         }
         catch (const Exception & e)
         {
-            LOG_DEBUG(log, "Renew failed: {}", e.message());
+            LOG_DEBUG(log, "The KDC refused to renew the ticket of {}, logging in with the keytab: {}", principal.toString(), e.message());
         }
     }
 
     if (!ticket_granting_ticket)
     {
-        LOG_TRACE(log, "Using keytab: {}", keytab_file);
         const Kerberos::Keytab keytab = Kerberos::Keytab::loadFromFile(keytab_file);
-        LOG_TRACE(log, "Trying to get initial credentials");
         ticket_granting_ticket = kdc_client.getInitialCredential(keytab, principal);
-        LOG_TRACE(log, "Got initial credentials");
     }
 
     /// The cache is read again under its lock, so that tickets stored by others since it was read above are kept.
@@ -181,9 +169,6 @@ void kerberosInitImpl(
                 current->addOrReplace(*ticket_granting_ticket);
             return true;
         });
-    LOG_TRACE(log, "Stored credentials");
-
-    LOG_TRACE(log, "Authenticated to Kerberos v5");
 }
 
 }

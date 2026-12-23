@@ -202,7 +202,6 @@ String KDCTCPTransport::exchangeBefore(std::string_view realm, std::string_view 
             }
             try
             {
-                LOG_TRACE(log, "Sending a request of {} bytes to the KDC {} of realm {}", request.size(), address.toString(), realm);
                 String reply = exchangeWithKDC(address, request, settings, attempt_deadline_ns);
                 if (!isServiceUnavailableError(reply))
                     return reply;

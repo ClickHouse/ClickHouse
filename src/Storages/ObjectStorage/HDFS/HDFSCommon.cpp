@@ -103,7 +103,6 @@ void loadFromConfig(
 /// `hadoop_security_kerberos_ticket_cache_path` of the same section.
 void runKinit(const KerberosParameters & kerberos, const String & login_cache)
 {
-    LOG_DEBUG(getLogger("HDFSClient"), "Running KerberosInit");
     try
     {
         kerberosInit(kerberos.keytab, kerberos.principal, login_cache);
@@ -112,7 +111,6 @@ void runKinit(const KerberosParameters & kerberos, const String & login_cache)
     {
         throw Exception(ErrorCodes::KERBEROS_ERROR, "KerberosInit failure: {}", getExceptionMessage(e, false));
     }
-    LOG_DEBUG(getLogger("HDFSClient"), "Finished KerberosInit");
 }
 #endif // USE_SSL
 

@@ -1395,7 +1395,6 @@ void initKerberos(const KafkaProperties & properties, [[maybe_unused]] const Str
         LOG_WARNING(log, "sasl.kerberos.kinit.cmd configuration parameter is ignored.");
 
     const String keytab = properties.getString("sasl.kerberos.keytab");
-    LOG_DEBUG(log, "Running KerberosInit");
     /// A KDC that cannot be reached must not stop the tables while the ticket granting ticket in the cache is
     /// still valid: it is renewed early, at 80% of its lifetime. Nothing is weakened by going on: the GSSAPI
     /// exchange of every connection still needs a valid ticket of this principal and fails without one.
@@ -1415,7 +1414,6 @@ void initKerberos(const KafkaProperties & properties, [[maybe_unused]] const Str
             "KerberosInit failure: {}. The connections use the tickets that are already in the credential cache",
             getExceptionMessageForLogging(e, false));
     }
-    LOG_DEBUG(log, "Finished KerberosInit");
 #else
     if (properties.has("sasl.kerberos.keytab") || properties.has("sasl.kerberos.principal"))
         LOG_WARNING(log, "Ignoring Kerberos-related parameters because ClickHouse was built without SSL support.");
