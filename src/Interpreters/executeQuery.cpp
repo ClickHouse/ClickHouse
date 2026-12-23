@@ -4298,9 +4298,10 @@ struct FuzzedCopy
 
 /// The name of a copy. A database engine without UUIDs ignores the UUID, so such a database, or a table in it, is found by its name.
 /// And since nothing else, attached or detached, ever had this name, the copy cannot take over the metadata and data of another one.
+/// `QueryFuzzer` cuts names at `__fuzz_`, so with this prefix it does not keep a counter for every copy it fuzzes further.
 static String getNameOfFuzzedCopy(const UUID & uuid)
 {
-    return "fuzz_" + toString(uuid);
+    return "__fuzz_" + toString(uuid);
 }
 
 /// Nothing else drops the databases and tables the fuzzer creates, so each one gets a UUID chosen here, to be found and dropped
@@ -4375,7 +4376,8 @@ static void dropFuzzedCopy(const FuzzedCopy & copy, const ContextPtr & context)
                         database = DatabaseCatalog::instance().tryGetDatabase(name);
                     else
                         table = DatabaseCatalog::instance().tryGetTable({copy.table_database, name}, context->getGlobalContext());
-                    if (!database && !table)
+                    /// A copy that has a UUID is found by it above, so a database that has one here belongs to another session.
+                    if ((!database && !table) || (database && database->getUUID() != UUIDHelpers::Nil))
                         return;
                     drop->uuid = UUIDHelpers::Nil;
                 }
