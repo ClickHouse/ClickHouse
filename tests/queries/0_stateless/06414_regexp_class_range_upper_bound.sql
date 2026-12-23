@@ -27,16 +27,25 @@ SELECT count() FROM t_regexp_class_range WHERE match(s, concat('^public[!-[', ma
 DROP TABLE t_regexp_class_range;
 
 -- The same analysis drives text and n-gram Bloom filter index pruning. The text index uses only the tokens
--- a substring bounds on both sides, so its words have neighbours.
+-- a substring bounds on both sides, so its words have neighbours. A count alone is also what an index that
+-- prunes nothing gives, so the granules each index keeps are asserted first.
 SET use_skip_indexes = 1;
 DROP TABLE IF EXISTS t_regexp_class_range_text;
 CREATE TABLE t_regexp_class_range_text (s String, INDEX idx s TYPE text(tokenizer = 'splitByNonAlpha') GRANULARITY 1) ENGINE = MergeTree ORDER BY tuple() SETTINGS index_granularity = 1;
 INSERT INTO t_regexp_class_range_text VALUES ('a secret b:]'), ('a public b!'), ('a public b a secret b:]'), ('other');
+SELECT extract(explain, 'Granules: [0-9]+/[0-9]+') FROM (
+    EXPLAIN indexes = 1 SELECT count() FROM t_regexp_class_range_text WHERE match(s, '^a public b[!-[:]|a secret b:]$')
+    SETTINGS use_skip_indexes_on_data_read = 0
+) WHERE explain LIKE '%Granules: %/%';
 SELECT count() FROM t_regexp_class_range_text WHERE match(s, '^a public b[!-[:]|a secret b:]$') SETTINGS force_data_skipping_indices = 'idx';
 DROP TABLE t_regexp_class_range_text;
 
 DROP TABLE IF EXISTS t_regexp_class_range_ngrambf;
 CREATE TABLE t_regexp_class_range_ngrambf (s String, INDEX idx s TYPE ngrambf_v1(3, 256, 2, 0) GRANULARITY 1) ENGINE = MergeTree ORDER BY tuple() SETTINGS index_granularity = 1;
 INSERT INTO t_regexp_class_range_ngrambf VALUES ('secret:]'), ('public!'), ('public secret:]'), ('other');
+SELECT extract(explain, 'Granules: [0-9]+/[0-9]+') FROM (
+    EXPLAIN indexes = 1 SELECT count() FROM t_regexp_class_range_ngrambf WHERE match(s, '^public[!-[:]|secret:]$')
+    SETTINGS use_skip_indexes_on_data_read = 0
+) WHERE explain LIKE '%Granules: %/%';
 SELECT count() FROM t_regexp_class_range_ngrambf WHERE match(s, '^public[!-[:]|secret:]$') SETTINGS force_data_skipping_indices = 'idx';
 DROP TABLE t_regexp_class_range_ngrambf;
