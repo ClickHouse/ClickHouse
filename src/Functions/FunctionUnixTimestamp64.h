@@ -50,7 +50,7 @@ public:
 
     [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
     {
-        return std::make_shared<DataTypeInt64>();
+        return make_intrusive<DataTypeInt64>();
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
@@ -133,7 +133,7 @@ public:
         if (arguments.size() == 2)
             timezone = extractTimeZoneNameFromFunctionArguments(arguments, 1, 0, allow_nonconst_timezone_arguments);
 
-        return std::make_shared<DataTypeDateTime64>(target_scale, timezone);
+        return make_intrusive<DataTypeDateTime64>(static_cast<UInt32>(target_scale), timezone);
     }
 
     template <typename T>

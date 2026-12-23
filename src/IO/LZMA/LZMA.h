@@ -12,7 +12,7 @@
   * The library is self-contained: it depends only on the headers from `base`, does not throw exceptions by itself
   * (the only exceptions that can leave it come from memory allocations), and reports errors with `Status`.
   * The wrappers for the rest of the code are `LZMAInflatingReadBuffer` and `LZMADeflatingWriteBuffer`.
-  * Third-party libraries (`libarchive`, `minizip-ng`, `avro`) use it through the facade in `compat/lzma.h`.
+  * Third-party libraries (`libarchive`, `avro`) use it through the facade in `compat/lzma.h`.
   *
   * The formats and the algorithms are by Igor Pavlov (LZMA SDK) and Lasse Collin (XZ Utils), both of which
   * were released into the public domain (the recent versions of XZ Utils are under the 0BSD license).

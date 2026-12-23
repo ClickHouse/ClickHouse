@@ -718,14 +718,14 @@ SELECT intExp2(3);
 
 ## isPrime {#isPrime}
 
-Introduite dans : v26.5.0
+Introduite dans : v26.5.0
 
-Renvoie `1` si l’argument est un nombre premier, sinon `0`.
+Renvoie `1` si l’argument est un nombre premier, sinon `0`. Les nombres négatifs ne sont pas premiers.
 
 Utilise un bitmap de recherche exact pour les petites valeurs et un test [Miller-Rabin](https://en.wikipedia.org/wiki/Miller-Rabin_primality_test) déterministe
 pour les valeurs plus grandes. Le résultat est exact pour tous les types d’entrée pris en charge.
 
-Pour les types d’entiers non signés de plus grande taille (`UInt128`, `UInt256`), utilisez plutôt [`isProbablePrime`](/fr/reference/functions/regular-functions/math-functions#isProbablePrime).
+Pour les types d’entiers de plus grande taille (`Int128`, `UInt128`, `Int256`, `UInt256`), utilisez plutôt [`isProbablePrime`](/fr/reference/functions/regular-functions/math-functions#isProbablePrime).
 
 **Syntaxe**
 
@@ -735,7 +735,7 @@ isPrime(n)
 
 **Arguments**
 
-* `n` — Entier non signé à tester pour déterminer s&#39;il est premier. [`UInt8`](/fr/reference/data-types/int-uint) ou [`UInt16`](/fr/reference/data-types/int-uint) ou [`UInt32`](/fr/reference/data-types/int-uint) ou [`UInt64`](/fr/reference/data-types/int-uint)
+* `n` — Entier à tester pour déterminer s&#39;il est premier. [`Int8`](/fr/reference/data-types/int-uint) ou [`Int16`](/fr/reference/data-types/int-uint) ou [`Int32`](/fr/reference/data-types/int-uint) ou [`Int64`](/fr/reference/data-types/int-uint) ou [`UInt8`](/fr/reference/data-types/int-uint) ou [`UInt16`](/fr/reference/data-types/int-uint) ou [`UInt32`](/fr/reference/data-types/int-uint) ou [`UInt64`](/fr/reference/data-types/int-uint)
 
 **Valeur renvoyée**
 
@@ -783,23 +783,43 @@ SELECT isPrime(18446744073709551615)
 0
 ```
 
+**Nombre négatif**
+
+```sql title=Query
+SELECT isPrime(-7)
+```
+
+```response title=Response
+0
+```
+
+**Résultat d’une soustraction (`Int64`)**
+
+```sql title=Query
+SELECT isPrime(toUInt64(10) - toUInt64(3))
+```
+
+```response title=Response
+1
+```
+
 ## isProbablePrime {#isProbablePrime}
 
-Introduit dans : v26.5.0
+Introduit dans : v26.5.0
 
-Renvoie `1` si l’argument est probablement premier, `0` s’il est assurément composé.
+Renvoie `1` si l’argument est probablement premier, `0` s’il est assurément composé. Les nombres négatifs ne sont pas premiers.
 
-Pour `UInt8`, `UInt16`, `UInt32` et `UInt64`, le résultat est exact et correspond à
+Pour les entiers de 8 à 64 bits, le résultat est exact et correspond à
 [`isPrime`](/fr/reference/functions/regular-functions/math-functions#isPrime). L’argument `rounds` est ignoré.
 
-Pour `UInt128` et `UInt256`, une valeur de retour de `1` est probabiliste. L’argument optionnel `rounds` détermine
-combien d’itérations de [Miller-Rabin](https://en.wikipedia.org/wiki/Miller-Rabin_primality_test) sont utilisées :
+Pour les entiers de 128 et 256 bits, une valeur de retour de `1` est probabiliste. L’argument facultatif `rounds` détermine
+combien d’itérations de [Miller-Rabin](https://en.wikipedia.org/wiki/Miller-Rabin_primality_test) sont utilisées :
 augmenter le nombre d’itérations réduit la probabilité d’un faux positif et accroît le temps d’exécution. Avec des témoins choisis uniformément au hasard,
-le taux de faux positifs pour un composé donné est borné par `4^(-rounds)` ; la valeur par défaut `25`
+le taux de faux positifs pour un composé donné est borné par `4^(-rounds)` ; la valeur par défaut `25`
 maintient cette borne en dessous de `10^-15`, et la valeur maximale `256` la maintient en dessous de `10^-154`.
 
-La fonction est déterministe : les témoins sont initialisés à partir de `n`, de sorte que la même paire `(n, rounds)` produit toujours
-le même résultat. La borne `4^(-rounds)` est la probabilité, pour chaque entrée, avec des témoins choisis uniformément au hasard ;
+La fonction est déterministe : les témoins sont initialisés à partir de `n`, de sorte que la même paire `(n, rounds)` produit toujours
+le même résultat. La borne `4^(-rounds)` est la probabilité, pour chaque entrée, avec des témoins choisis uniformément au hasard ;
 avec notre initialisation déterministe, elle décrit plutôt une fraction des entrées — un composé qui trompe sa
 séquence de témoins renverra systématiquement `1`.
 
@@ -811,8 +831,8 @@ isProbablePrime(n[, rounds])
 
 **Arguments**
 
-* `n` — Entier non signé dont on veut tester la primalité. [`UInt8`](/fr/reference/data-types/int-uint) ou [`UInt16`](/fr/reference/data-types/int-uint) ou [`UInt32`](/fr/reference/data-types/int-uint) ou [`UInt64`](/fr/reference/data-types/int-uint) ou [`UInt128`](/fr/reference/data-types/int-uint) ou [`UInt256`](/fr/reference/data-types/int-uint)
-* `rounds` — Constante entière positive facultative dans `[1, 256]`. Nombre d’itérations de Miller-Rabin pour `UInt128`/`UInt256` (ignoré pour les types de taille inférieure). Valeur par défaut : `25`. [`UInt8`](/fr/reference/data-types/int-uint) ou [`UInt16`](/fr/reference/data-types/int-uint) ou [`UInt32`](/fr/reference/data-types/int-uint) ou [`UInt64`](/fr/reference/data-types/int-uint)
+* `n` — Entier dont on veut tester la primalité. [`Int8`](/fr/reference/data-types/int-uint) ou [`Int16`](/fr/reference/data-types/int-uint) ou [`Int32`](/fr/reference/data-types/int-uint) ou [`Int64`](/fr/reference/data-types/int-uint) ou [`Int128`](/fr/reference/data-types/int-uint) ou [`Int256`](/fr/reference/data-types/int-uint) ou [`UInt8`](/fr/reference/data-types/int-uint) ou [`UInt16`](/fr/reference/data-types/int-uint) ou [`UInt32`](/fr/reference/data-types/int-uint) ou [`UInt64`](/fr/reference/data-types/int-uint) ou [`UInt128`](/fr/reference/data-types/int-uint) ou [`UInt256`](/fr/reference/data-types/int-uint)
+* `rounds` — Constante entière positive facultative dans `[1, 256]`. Nombre d’itérations de Miller-Rabin pour les entiers de 128 et 256 bits (ignoré pour les types de taille inférieure). Valeur par défaut : `25`. [`UInt8`](/fr/reference/data-types/int-uint) ou [`UInt16`](/fr/reference/data-types/int-uint) ou [`UInt32`](/fr/reference/data-types/int-uint) ou [`UInt64`](/fr/reference/data-types/int-uint)
 
 **Valeur renvoyée**
 
@@ -870,7 +890,7 @@ SELECT isProbablePrime(toUInt256('5789604461865809771178549250434395392663499233
 1
 ```
 
-**Vérification plus rapide, mais avec un niveau de confiance moindre : 5 tours**
+**Vérification plus rapide, mais avec un niveau de confiance moindre : 5 itérations**
 
 ```sql title=Query
 SELECT isProbablePrime(toUInt256('57896044618658097711785492504343953926634992332820282019728792003956564819949'), 5)
@@ -878,6 +898,16 @@ SELECT isProbablePrime(toUInt256('5789604461865809771178549250434395392663499233
 
 ```response title=Response
 1
+```
+
+**Nombre négatif**
+
+```sql title=Query
+SELECT isProbablePrime(-7)
+```
+
+```response title=Response
+0
 ```
 
 ## lgamma {#lgamma}

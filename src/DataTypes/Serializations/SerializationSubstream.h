@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Columns/IColumn_fwd.h>
+#include <DataTypes/DataTypePtr_fwd.h>
 #include <base/types.h>
 
 #include <functional>
@@ -16,7 +17,6 @@ namespace DB
 {
 
 class IDataType;
-using DataTypePtr = std::shared_ptr<const IDataType>;
 class ISerialization;
 using SerializationPtr = std::shared_ptr<const ISerialization>;
 class SerializationInfo;
@@ -110,7 +110,6 @@ struct SerializationSubstream
 
         NullableElements,
         NullMap,
-        NullMapHidden,
         SparseNullMap,
 
         TupleElement,
@@ -162,6 +161,8 @@ struct SerializationSubstream
         ObjectTypedSharedDataHeader,
         ObjectTypedSharedDataPathsData,
         ObjectTypedSharedDataPathsMarks,
+        /// The SHARED typed paths of Object stored in the streams of ordinary typed paths, each behind ObjectTypedPath.
+        ObjectTypedSharedDataPaths,
         /// A SHARED typed path of Object: the identity element of the resolved path, with no file of its own.
         ObjectTypedSharedDataPath,
         ObjectStructure,
