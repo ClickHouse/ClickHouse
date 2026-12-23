@@ -2990,13 +2990,10 @@ void writeFileFooter(FileWriteState & file,
 
     if (variant_type_hints->size() != 0)
     {
-        std::ostringstream // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-            oss;
-        Poco::JSON::Stringifier::stringify(variant_type_hints, oss);
 
         parq::KeyValue key_value;
         key_value.__set_key(String(CLICKHOUSE_VARIANT_TYPE_HINTS_METADATA_KEY));
-        key_value.__set_value(oss.str());
+        key_value.__set_value(Poco::JSON::Stringifier::stringify(variant_type_hints));
 
         meta.key_value_metadata.push_back(std::move(key_value));
         meta.__isset.key_value_metadata = true;
@@ -3008,13 +3005,10 @@ void writeFileFooter(FileWriteState & file,
         for (const auto & path : variant_wrapper_paths)
             wrapper_paths->add(path);
 
-        std::ostringstream // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-            oss;
-        Poco::JSON::Stringifier::stringify(wrapper_paths, oss);
 
         parq::KeyValue key_value;
         key_value.__set_key(String(CLICKHOUSE_VARIANT_WRAPPER_PATHS_METADATA_KEY));
-        key_value.__set_value(oss.str());
+        key_value.__set_value(Poco::JSON::Stringifier::stringify(wrapper_paths));
 
         meta.key_value_metadata.push_back(std::move(key_value));
         meta.__isset.key_value_metadata = true;
