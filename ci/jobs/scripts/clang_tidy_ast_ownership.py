@@ -26,6 +26,9 @@ check:
   `forEachPointerToChild`, or not the definition of a class the field
   points to. Such a finding stands only when no analyzed translation unit
   could tell, see `undecided_by_all`.
+
+The checks to run are an argument, a `CheckSet`: the job of the checks of
+nesting runs its own with the code of this module, see `clang_tidy_nesting.py`.
 """
 
 import glob
@@ -41,14 +44,42 @@ from ci.jobs.scripts import clang_tidy_changed_files as limited_check
 from ci.praktika.result import Result
 from ci.praktika.utils import Shell, Utils
 
-# Name of the result this module reports inside the job.
-RESULT_NAME = "AST ownership"
 
-CHECKS = ("clickhouse-ast-owning-field", "clickhouse-ast-unnamed-child-pointer")
+class Check(NamedTuple):
+    name: str
+    # The directory of its fixtures. The checks of one directory run on it together.
+    fixtures: str
+    # The word for its finding in a marker of a fixture.
+    marker: str
+    # The check has the option `FollowRecords`.
+    follows_records: bool = False
+
+
+class CheckSet(NamedTuple):
+    """The checks one job runs."""
+
+    # Name of the result this module reports inside the job.
+    result_name: str
+    checks: tuple[Check, ...]
+
+
+AST_OWNERSHIP = CheckSet(
+    "AST ownership",
+    (
+        Check("clickhouse-ast-owning-field", "clickhouse-ast-owning-field", "field", follows_records=True),
+        Check(
+            "clickhouse-ast-unnamed-child-pointer",
+            "clickhouse-ast-unnamed-child-pointer",
+            "field",
+            follows_records=True,
+        ),
+    ),
+)
+
 PLUGIN_DIR = "utils/clang-tidy-plugin"
 PLUGIN_LIBRARY = "libclickhouse_clang_tidy_plugin.so"
 
-# The fixtures of a check are `tests/<name of the check>/*.cpp`. They are
+# The fixtures of a check are `tests/<its directory>/*.cpp`. They are
 # compiled by themselves, without the compilation database of the build.
 FIXTURES_DIR = f"{PLUGIN_DIR}/tests"
 FIXTURE_COMPILE_ARGS = ("--", "-std=c++23")
@@ -68,7 +99,7 @@ _SPAN_NOTE_RE = re.compile(r": note: this finding spans (?P<span>\d+) lines$")
 # the translation unit cannot judge.
 UNDECIDED_ENDING = "cannot be told here"
 _MARKER_RE = re.compile(
-    r"// EXPECT(?P<records>\(FollowRecords\))?: (?P<kind>field|undecided) (?P<span>\d+)"
+    r"// EXPECT(?P<records>\(FollowRecords\))?: (?P<kind>[a-z]+) (?P<span>\d+)"
 )
 
 
@@ -82,9 +113,12 @@ class Change(NamedTuple):
 
 
 class Finding(NamedTuple):
+    check: Check
     file: str
     line: int
-    # The lines from `line` to the line of the name of the field.
+    # The lines of the finding, from `line` on, as the check states them in
+    # its note: to the line of the name of the field, to the last line of the
+    # shape of the `if`, the line alone for a statement that is nested too deep.
     span: int
     # The translation unit could not tell whether the field is a finding.
     undecided: bool
@@ -203,7 +237,7 @@ def changed_lines_from_ci(info, repo_dir):
 
 
 def touches(change, finding):
-    """True when the change touches the lines of the declaration the finding is about."""
+    """True when the change touches the lines of the finding."""
     first, last = finding.line, finding.line + finding.span - 1
     return any(first <= line <= last for line in change.lines) or any(
         first <= point < last for point in change.deletion_points
@@ -220,20 +254,23 @@ def check_config(checks, follow_records):
     warning that these options silence would fail the translation unit.
     """
     options = ", ".join(
-        f"{check}.FollowRecords: {str(follow_records).lower()}" for check in checks
+        f"{check.name}.FollowRecords: {str(follow_records).lower()}"
+        for check in checks
+        if check.follows_records
     )
     return (
-        f"{{InheritParentConfig: true, Checks: '-*,{','.join(checks)}', "
+        f"{{InheritParentConfig: true, Checks: '-*,{','.join(check.name for check in checks)}', "
         f"CheckOptions: {{{options}}}}}"
     )
 
 
-def findings_of(output):
-    """The findings of the checks in the output of clang-tidy."""
+def findings_of(output, checks):
+    """The findings of `checks` in the output of clang-tidy."""
+    by_name = {check.name: check for check in checks}
     findings = []
     for diagnostic in limited_check.parse_diagnostics(output):
         name = _CHECK_NAME_RE.search(diagnostic["message"])
-        if diagnostic["level"] != "warning" or name is None or name.group("check") not in CHECKS:
+        if diagnostic["level"] != "warning" or name is None or name.group("check") not in by_name:
             continue
         rows = diagnostic["text"].splitlines()
         spans = [match.group("span") for match in map(_SPAN_NOTE_RE.search, rows) if match]
@@ -243,6 +280,7 @@ def findings_of(output):
             )
         findings.append(
             Finding(
+                check=by_name[name.group("check")],
                 file=os.path.realpath(diagnostic["file"]),
                 line=int(_LINE_RE.match(rows[0]).group("line")),
                 span=int(spans[0]),
@@ -372,8 +410,11 @@ def expected_in_fixture(path, follow_records):
     return sorted(expected)
 
 
-def check_on_fixtures(tidy, plugin, repo_dir, log_dir):
-    """Run every check on its fixtures and compare the findings with their markers.
+def check_on_fixtures(checks, tidy, plugin, repo_dir, log_dir):
+    """Run `checks` on their fixtures and compare the findings with their markers.
+
+    The checks of one directory of fixtures run on it together, with their
+    option `FollowRecords` on and off when they have it.
 
     A module that is loaded and reports nothing looks like a clean change. So
     the fixtures are checked in every run, with the clang-tidy binary and the
@@ -381,21 +422,31 @@ def check_on_fixtures(tidy, plugin, repo_dir, log_dir):
     """
     stop_watch = Utils.Stopwatch()
     fixtures_dir = f"{repo_dir}/{FIXTURES_DIR}"
-    fixtures = {check: sorted(glob.glob(f"{fixtures_dir}/{check}/*.cpp")) for check in CHECKS}
-    without = [check for check, paths in fixtures.items() if not paths]
+    checks_of = {}
+    for check in checks:
+        checks_of.setdefault(check.fixtures, []).append(check)
+    fixtures = {
+        directory: sorted(glob.glob(f"{fixtures_dir}/{directory}/*.cpp")) for directory in checks_of
+    }
+    without = [directory for directory, paths in fixtures.items() if not paths]
     if without:
         raise RuntimeError(f"No fixtures in {fixtures_dir} for {without}")
     log_file = f"{log_dir}/fixtures.log"
     differences = []
     with open(log_file, "w", encoding="utf-8") as log:
-        for check, follow_records in itertools.product(CHECKS, (True, False)):
-            for path in fixtures[check]:
-                name = f"{check}/{os.path.basename(path)}, FollowRecords: {follow_records}"
+        for directory, together in checks_of.items():
+            has_option = any(check.follows_records for check in together)
+            for follow_records, path in itertools.product(
+                (True, False) if has_option else (False,), fixtures[directory]
+            ):
+                name = f"{directory}/{os.path.basename(path)}"
+                if has_option:
+                    name += f", FollowRecords: {follow_records}"
                 command, output, returncode = run_clang_tidy(
                     tidy,
                     plugin,
                     [
-                        f"--config={check_config([check], follow_records)}",
+                        f"--config={check_config(together, follow_records)}",
                         path,
                         *FIXTURE_COMPILE_ARGS,
                         f"-I{fixtures_dir}",
@@ -411,8 +462,8 @@ def check_on_fixtures(tidy, plugin, repo_dir, log_dir):
                     continue
                 expected = expected_in_fixture(path, follow_records)
                 found = sorted(
-                    (finding.line, finding.span, "undecided" if finding.undecided else "field")
-                    for finding in findings_of(output)
+                    (finding.line, finding.span, "undecided" if finding.undecided else finding.check.marker)
+                    for finding in findings_of(output, together)
                 )
                 if found != expected:
                     differences.append(
@@ -444,8 +495,8 @@ class Analysis(NamedTuple):
     touched: list
 
 
-def analyze(translation_unit, tidy, plugin, db_dir, filter_regex, log_dir, changes, repo_dir):
-    """Analyze one translation unit, return its `Analysis`.
+def analyze(translation_unit, checks, tidy, plugin, db_dir, filter_regex, log_dir, changes, repo_dir):
+    """Analyze one translation unit with `checks`, return its `Analysis`.
 
     `changes` is the `Change` of every changed file by its resolved path.
     """
@@ -459,7 +510,7 @@ def analyze(translation_unit, tidy, plugin, db_dir, filter_regex, log_dir, chang
         [
             "-p",
             db_dir,
-            f"--config={check_config(CHECKS, follow_records=True)}",
+            f"--config={check_config(checks, follow_records=True)}",
             f"--header-filter={filter_regex}",
             translation_unit,
         ],
@@ -475,7 +526,7 @@ def analyze(translation_unit, tidy, plugin, db_dir, filter_regex, log_dir, chang
     if not error:
         touched = [
             finding
-            for finding in findings_of(output)
+            for finding in findings_of(output, checks)
             if finding.file in changes and touches(changes[finding.file], finding)
         ]
     return Analysis(name, log_file, stop_watch.start_time, stop_watch.duration, error, touched)
@@ -515,8 +566,8 @@ def results_of(analyses, repo_dir):
     return results
 
 
-def run(changes, repo_dir, build_dir, temp_dir):
-    """Run the checks on the lines of `changes` and report them as a single `Result`.
+def run(check_set, changes, repo_dir, build_dir, temp_dir):
+    """Run the checks of `check_set` on the lines of `changes` and report them as a single `Result`.
 
     `changes` is the `Change` of every changed file by its path in the repository.
     """
@@ -525,7 +576,7 @@ def run(changes, repo_dir, build_dir, temp_dir):
     print(f"Changed files the checks analyze: {changed}")
     if not changed:
         return Result.create_from(
-            name=RESULT_NAME,
+            name=check_set.result_name,
             status=Result.Status.SKIPPED,
             stopwatch=stop_watch,
             info="The change touches no C or C++ file that clang-tidy analyzes",
@@ -540,9 +591,9 @@ def run(changes, repo_dir, build_dir, temp_dir):
     build, plugin = build_plugin(tidy, cxx_compiler, repo_dir, temp_dir)
     results = [build]
     if build.is_ok():
-        results.append(check_on_fixtures(tidy, plugin, repo_dir, log_dir))
+        results.append(check_on_fixtures(check_set.checks, tidy, plugin, repo_dir, log_dir))
     if not results[-1].is_ok():
-        return Result.create_from(name=RESULT_NAME, results=results, stopwatch=stop_watch)
+        return Result.create_from(name=check_set.result_name, results=results, stopwatch=stop_watch)
 
     compile_commands = limited_check.load_compile_commands(build_dir, repo_dir)
     translation_units, notes = limited_check.select_translation_units(
@@ -562,7 +613,7 @@ def run(changes, repo_dir, build_dir, temp_dir):
         print(f"NOTE: {note}")
     if not translation_units:
         return Result.create_from(
-            name=RESULT_NAME, results=results, stopwatch=stop_watch, info=notes
+            name=check_set.result_name, results=results, stopwatch=stop_watch, info=notes
         )
 
     entries = [compile_commands[unit] for unit in translation_units]
@@ -584,7 +635,7 @@ def run(changes, repo_dir, build_dir, temp_dir):
         )
         if not results[-1].is_ok():
             return Result.create_from(
-                name=RESULT_NAME, results=results, stopwatch=stop_watch, info=notes
+                name=check_set.result_name, results=results, stopwatch=stop_watch, info=notes
             )
 
     filter_regex = limited_check.header_filter_regex(
@@ -603,6 +654,7 @@ def run(changes, repo_dir, build_dir, temp_dir):
             pool.map(
                 lambda unit: analyze(
                     unit,
+                    check_set.checks,
                     tidy,
                     plugin,
                     database_dir,
@@ -617,5 +669,5 @@ def run(changes, repo_dir, build_dir, temp_dir):
     results.extend(results_of(analyses, repo_dir))
 
     return Result.create_from(
-        name=RESULT_NAME, results=results, stopwatch=stop_watch, info=notes
+        name=check_set.result_name, results=results, stopwatch=stop_watch, info=notes
     )
