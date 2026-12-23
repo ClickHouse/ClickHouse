@@ -272,11 +272,9 @@ BACKUP TABLE nonexistent_04510 TO AzureBlobStorage('DefaultEndpointsProtocol=htt
 BACKUP TABLE nonexistent_04510 TO AzureBlobStorage('http://localhost:11111/acct', 'visible_04510_cont', 'visible_04510_dir/b.zip'); -- { serverError BAD_ARGUMENTS }
 
 -- A named collection can be overridden per statement, and the destination evaluates those overrides as
--- constant expressions. An override this rule cannot read may hold either credential, and hiding a
--- connection string replaces the whole argument, which cannot be combined with hiding account_key, so
--- both shapes hide the locator whole. The last three statements are the controls: a connection string
--- alone still hides only its AccountKey, account_key alone is hidden by itself, and an account url
--- override does not take the replacement path, so it stays visible next to a hidden account_key.
+-- constant expressions. An override this rule cannot read may hold either credential, so its value is
+-- hidden. A connection string hides only its AccountKey, also beside a hidden account_key, and a plain
+-- account url stays visible.
 BACKUP TABLE nonexistent_04510 TO AzureBlobStorage(nc_04510_missing,
                  connection_string = concat('DefaultEndpointsProtocol=https;AccountName=a;AccountKey=',
                  'SEKRIT_AZNCEXPR')); -- { serverError BAD_ARGUMENTS }
@@ -295,8 +293,7 @@ BACKUP TABLE nonexistent_04510 TO AzureBlobStorage(nc_04510_missing,
                  account_key = 'SEKRIT_AZNCURLKEY'); -- { serverError BAD_ARGUMENTS }
 
 -- An override key can be an expression too, and one this rule cannot read hides which credential the
--- value is: both the computed key and a malformed override hide the locator whole, as the S3 form above
--- already does for a key it cannot read.
+-- value is: both the computed key and a malformed override are hidden whole.
 BACKUP TABLE nonexistent_04510 TO AzureBlobStorage(nc_04510_missing,
                  concat('account_', 'key') = 'SEKRIT_AZNCKEYEXPR'); -- { serverError BAD_ARGUMENTS }
 BACKUP TABLE nonexistent_04510 TO AzureBlobStorage(nc_04510_missing,
@@ -311,8 +308,8 @@ BACKUP TABLE nonexistent_04510 TO AzureBlobStorage(nc_04510_missing,
                  blob_path = concat('SEKRIT_AZNCPATHEXPR', '/b.zip')); -- { serverError BAD_ARGUMENTS }
 
 -- connection_string and storage_account_url are mutually exclusive, and the destination reads at most
--- one of them, so an override it never reads holds whatever was written there. The last statement is
--- the control: a key that carries no credential stays visible however often it is repeated.
+-- one of them, but each one hides its secrets. The last statement is the control: a key that carries no
+-- credential stays visible however often it is repeated.
 BACKUP TABLE nonexistent_04510 TO AzureBlobStorage(nc_04510_missing,
                  connection_string = 'http://localhost:11111/acct',
                  storage_account_url = 'DefaultEndpointsProtocol=https;AccountName=a;AccountKey=SEKRIT_AZNCPAIR==;'); -- { serverError BAD_ARGUMENTS }
@@ -343,8 +340,8 @@ BACKUP TABLE nonexistent_04510 TO AzureBlobStorage('http://localhost:11111/visib
 -- The AzureBlobStorage table engine reads its arguments the same way: an override whose value or key
 -- this rule cannot read may hold a credential the engine does read (the parser evaluates both as
 -- constant expressions), an account url is shown only when it is a plain storage account url, and a
--- connection value that is no string is read by neither. A connection string is hidden by replacing
--- its whole argument, which cannot be combined with hiding a following account_key. The last two
+-- connection value that is no string is hidden. A connection string hides its AccountKey beside a
+-- hidden account_key too. The last two
 -- statements are the controls: the connection string alone still hides only its AccountKey, and a
 -- plain account url keeps url, container, path and account name visible beside a hidden account_key.
 CREATE TABLE t_04510_azte1 (x UInt8) ENGINE = AzureBlobStorage(nc_04510_missing,
