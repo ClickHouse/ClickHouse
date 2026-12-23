@@ -267,7 +267,12 @@ static bool normalizationRenamesSelectColumns(const IAST & ast)
 static void collectCallsAndAliases(const IAST & ast, std::unordered_map<String, size_t> & calls, NameSet & aliases)
 {
     if (const auto * function = ast.as<ASTFunction>())
+    {
         ++calls[function->name];
+        if (isASTLambdaFunction(*function))
+            for (const auto & argument : function->arguments->children[0]->as<const ASTFunction &>().arguments->children)
+                aliases.insert(argument->getColumnName());
+    }
 
     if (auto alias = ast.tryGetAlias(); !alias.empty())
         aliases.insert(alias);
@@ -276,8 +281,9 @@ static void collectCallsAndAliases(const IAST & ast, std::unordered_map<String, 
         collectCallsAndAliases(*child, calls, aliases);
 }
 
-/// Whether normalizing the function names renames a call to or from an alias, such as `readWKBPoint(wkb)` in
-/// `WITH x -> x AS readWKBPoint`: a call is resolved to a lambda with an alias of its name before a function.
+/// Whether normalizing the function names renames a call to or from an alias or a lambda argument, such as `readWKBPoint(wkb)`
+/// in `WITH x -> x AS readWKBPoint` or in `readWKBPoint -> readWKBPoint(wkb)`: a call is resolved to a lambda with an alias
+/// of its name, or passed as an argument of its name, before a function.
 /// A call is renamed only from a name that is not canonical to a canonical one, so the number of calls of the alias changes.
 static bool normalizationRenamesCallOfAlias(const IAST & ast)
 {

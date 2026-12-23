@@ -22,6 +22,8 @@ $CLICKHOUSE_LOCAL -q "
     CREATE MATERIALIZED VIEW mv_apply ENGINE = MergeTree ORDER BY id AS SELECT id, COLUMNS('wkb') APPLY (x -> ST_PointFromWKB(x)) FROM pts;
     CREATE MATERIALIZED VIEW mv_lambda ENGINE = MergeTree ORDER BY id
         AS WITH x -> (9., 8.)::Point AS readWKBPoint SELECT id, ST_PointFromWKB(wkb) AS pt FROM pts;
+    CREATE MATERIALIZED VIEW mv_lambda_arg ENGINE = MergeTree ORDER BY id
+        AS WITH (readWKBPoint -> ST_PointFromWKB(wkb)) AS f SELECT id, f(x -> (9., 8.)::Point) AS pt FROM pts;
     CREATE TABLE pts_proj (id UInt32, wkb String, PROJECTION p (SELECT ST_PointFromWKB(wkb), count() GROUP BY ST_PointFromWKB(wkb)))
         ENGINE = MergeTree ORDER BY id;
     INSERT INTO pts_proj SELECT id, wkb FROM pts;
@@ -34,12 +36,13 @@ $CLICKHOUSE_LOCAL -q "
     CREATE TABLE pts_proj_with (id UInt32, geom Geometry, PROJECTION p (WITH ST_AsMVT('l')(geom) AS tile SELECT id, tile GROUP BY id))
         ENGINE = MergeTree ORDER BY id;
     INSERT INTO pts_proj_with SELECT * FROM pts_proj_alias;
-    BACKUP TABLE pts, TABLE v, TABLE mv, TABLE mv_nested, TABLE mv_apply, TABLE mv_lambda, TABLE pts_proj, TABLE pts_proj_key,
-        TABLE pts_proj_alias, TABLE pts_proj_with TO File('${dir}/backup/') FORMAT Null;
+    BACKUP TABLE pts, TABLE v, TABLE mv, TABLE mv_nested, TABLE mv_apply, TABLE mv_lambda, TABLE mv_lambda_arg, TABLE pts_proj,
+        TABLE pts_proj_key, TABLE pts_proj_alias, TABLE pts_proj_with TO File('${dir}/backup/') FORMAT Null;
     DROP TABLE pts_proj_with;
     DROP TABLE pts_proj_alias;
     DROP TABLE pts_proj_key;
     DROP TABLE pts_proj;
+    DROP TABLE mv_lambda_arg;
     DROP TABLE mv_lambda;
     DROP TABLE mv_apply;
     DROP TABLE mv_nested;
@@ -47,7 +50,7 @@ $CLICKHOUSE_LOCAL -q "
     DROP TABLE v;
     DROP TABLE pts" "${local_args[@]}"
 
-for table in pts v mv mv_nested mv_apply mv_lambda pts_proj pts_proj_key pts_proj_alias pts_proj_with; do
+for table in pts v mv mv_nested mv_apply mv_lambda mv_lambda_arg pts_proj pts_proj_key pts_proj_alias pts_proj_with; do
     $CLICKHOUSE_LOCAL --param_metadata="${dir}/backup/metadata/default/${table}.sql" --param_copy="${dir}/${table}.sql" -q "
         SET engine_file_truncate_on_insert = 1;
         INSERT INTO FUNCTION file({copy:String}, 'RawBLOB')
@@ -68,8 +71,8 @@ $CLICKHOUSE_LOCAL -q "
 
 # Without an alias the column of the view or the projection is named after the old function name, which the restored `SELECT`
 # no longer produces, also when the column comes from a subquery or a matcher. A column of a projection keeps that name
-# even with an alias. A call renamed to or from the name of a lambda would call another function.
-for table in mv mv_nested mv_apply mv_lambda pts_proj pts_proj_key pts_proj_alias pts_proj_with; do
+# even with an alias. A call renamed to or from the name of a lambda or of its argument would call another function.
+for table in mv mv_nested mv_apply mv_lambda mv_lambda_arg pts_proj pts_proj_key pts_proj_alias pts_proj_with; do
     $CLICKHOUSE_LOCAL -q "RESTORE TABLE ${table} FROM File('${dir}/backup/') FORMAT Null" "${local_args[@]}" 2>&1 \
         | grep -o -m1 'CANNOT_RESTORE_TABLE'
 done
