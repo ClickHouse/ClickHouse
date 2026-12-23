@@ -49,8 +49,9 @@ constexpr CSN UNBOUNDED_CSN = Tx::MaxCommittedCSN;
   * auto-upgrades to `roaring::Roaring64Map` on the first value above. The
   * choice is internal — the public API is uniformly `UInt64`.
   *
-  * Persistence: one file per bitmap version, named for the part it kills and
-  * kept in the part that wrote it (see the naming block below). Format (all little-endian on the wire):
+  * Persistence: one file per bitmap version, or, for a merge, one file holding the union of its sources' versions,
+  * named for the part it kills and kept in the part that wrote it (see the naming block below). Format (all
+  * little-endian on the wire):
   *   magic(4) "RBM1" | version(4) | body_size(4) | body[body_size] | crc32(4)
   * `version` (`VERSION_R32` / `VERSION_R64`) selects which roaring layout
   * the body uses. CRC covers the LE-encoded magic + version + body_size +
@@ -121,8 +122,8 @@ public:
     ///   carried  `<writer>/delete_bitmap_{csn}_for_{target_part_name}.rbm`
     ///
     /// A writer cannot name its own csn -- that arrives after the commit point -- so a staged
-    /// bitmap takes its writer's `creation_csn`. A carried one was copied in from another part by
-    /// a merge, so its version has to survive the copy, and the name is where it is kept.
+    /// bitmap takes its writer's `creation_csn`. A carried one is written by a merge and has every
+    /// version its sources held, up to the csn in its name.
     /// The csn leads the target because a part name ends in a number: with a trailing csn,
     /// `delete_bitmap_for_all_1_5_1_19.rbm` reads as either target `all_1_5_1` at 19 or target
     /// `all_1_5_1_19`.
