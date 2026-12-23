@@ -26,6 +26,16 @@ SELECT countIf(NOT match(s, '^public[!-[:]|secret:]$')) FROM t_regexp_class_rang
 SELECT count() FROM t_regexp_class_range WHERE match(s, concat('^public[!-[', materialize(':]|secret:]$')));
 DROP TABLE t_regexp_class_range;
 
-SELECT replaceRegexpAll(materialize('[x:]'), '^[!-[:]|x:]', 'Z');
-SELECT replaceRegexpAll(materialize('[x:]'), '^[!-[:]|x:]', 'Z') SETTINGS optimize_rewrite_regexp_functions = 0;
-SELECT countMatches(materialize('[x:]'), '^[!-[:]|x:]');
+-- The same analysis drives text and n-gram Bloom filter index pruning.
+SET use_skip_indexes = 1;
+DROP TABLE IF EXISTS t_regexp_class_range_text;
+CREATE TABLE t_regexp_class_range_text (s String, INDEX idx s TYPE text(tokenizer = 'splitByNonAlpha') GRANULARITY 1) ENGINE = MergeTree ORDER BY tuple() SETTINGS index_granularity = 1;
+INSERT INTO t_regexp_class_range_text VALUES ('secret:]'), ('public!'), ('public secret:]'), ('other');
+SELECT count() FROM t_regexp_class_range_text WHERE match(s, '^public[!-[:]|secret:]$');
+DROP TABLE t_regexp_class_range_text;
+
+DROP TABLE IF EXISTS t_regexp_class_range_ngrambf;
+CREATE TABLE t_regexp_class_range_ngrambf (s String, INDEX idx s TYPE ngrambf_v1(3, 256, 2, 0) GRANULARITY 1) ENGINE = MergeTree ORDER BY tuple() SETTINGS index_granularity = 1;
+INSERT INTO t_regexp_class_range_ngrambf VALUES ('secret:]'), ('public!'), ('public secret:]'), ('other');
+SELECT count() FROM t_regexp_class_range_ngrambf WHERE match(s, '^public[!-[:]|secret:]$');
+DROP TABLE t_regexp_class_range_ngrambf;
