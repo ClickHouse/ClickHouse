@@ -15961,37 +15961,29 @@ MergeTreeData & MergeTreeData::checkStructureAndGetMergeTreeData(
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
             "REPLACE/ATTACH PARTITION FROM a source table with `leader_election` is not supported");
 
-    if (my_snapshot->getColumns().getAllPhysical().sizeOfDifference(src_snapshot->getColumns().getAllPhysical()))
+    const auto & my_columns = my_snapshot->getColumns();
+    const auto & src_columns = src_snapshot->getColumns();
+    const auto my_physical_columns = my_columns.getAllPhysical();
+    if (my_physical_columns.sizeOfDifference(src_columns.getAllPhysical()))
         throw Exception(ErrorCodes::INCOMPATIBLE_COLUMNS, "Tables have different structure");
 
+    for (const auto & column : my_physical_columns)
     {
-        const auto & src_columns = src_snapshot->getColumns();
-        for (const auto & column : my_snapshot->getColumns().getAllPhysical())
-        {
-            DataTypePtr src_type = src_columns.getPhysical(column.name).type;
-            if (!haveSameSimpleAggregateFunctions(src_type, column.type))
-                throw Exception(ErrorCodes::INCOMPATIBLE_COLUMNS,
-                    "Tables have different structure: column {} is {} in the source table and {} in the destination table",
-                    backQuote(column.name), src_type->getName(), column.type->getName());
-        }
-    }
+        const auto & src_column = src_columns.get(column.name);
 
-    /// The `Quantized(...)` codec changes the physical layout of a column: its serialization writes and expects a companion
-    /// codes stream. The serialization is attached according to the table metadata, so a part taken from a table with a
-    /// different (or no) `Quantized` codec on a column would be read incorrectly (e.g. the vectors would be read as zeros).
-    {
-        const auto & src_columns = src_snapshot->getColumns();
-        for (const auto & column : my_snapshot->getColumns().getAllPhysical())
-        {
-            const auto * src_column = src_columns.tryGet(column.name);
-            const String my_signature = getQuantizedCodecSignature(my_snapshot->getColumns().get(column.name).codec);
-            const String src_signature = src_column ? getQuantizedCodecSignature(src_column->codec) : String{};
-            if (my_signature != src_signature)
-                throw Exception(ErrorCodes::INCOMPATIBLE_COLUMNS,
-                    "Tables have different structure: column {} has a different Quantized(...) codec in the source and "
-                    "destination tables. To move the data between such tables, use INSERT ... SELECT",
-                    backQuoteIfNeed(column.name));
-        }
+        if (hasSimpleAggregateFunction(column.type) && !haveSameSimpleAggregateFunctions(src_column.type, column.type))
+            throw Exception(ErrorCodes::INCOMPATIBLE_COLUMNS,
+                "Tables have different structure: column {} is {} in the source table and {} in the destination table",
+                backQuote(column.name), src_column.type->getName(), column.type->getName());
+
+        /// The `Quantized(...)` codec changes the physical layout of a column: its serialization writes and expects a companion
+        /// codes stream. The serialization is attached according to the table metadata, so a part taken from a table with a
+        /// different (or no) `Quantized` codec on a column would be read incorrectly (e.g. the vectors would be read as zeros).
+        if (getQuantizedCodecSignature(my_columns.get(column.name).codec) != getQuantizedCodecSignature(src_column.codec))
+            throw Exception(ErrorCodes::INCOMPATIBLE_COLUMNS,
+                "Tables have different structure: column {} has a different Quantized(...) codec in the source and "
+                "destination tables. To move the data between such tables, use INSERT ... SELECT",
+                backQuoteIfNeed(column.name));
     }
 
     /// The definitions are compared as text, so the text must not depend on whether the user has
