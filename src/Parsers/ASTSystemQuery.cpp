@@ -10,7 +10,7 @@
 #include <Poco/String.h>
 #include <Common/quoteString.h>
 #include <Common/ZooKeeper/ZooKeeper.h>
-#include <Interpreters/InstrumentationManager.h>
+#include <Parsers/InstrumentationTypes.h>
 #include <IO/WriteBuffer.h>
 #include <IO/Operators.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
@@ -83,6 +83,16 @@ void ASTSystemQuery::setTable(const String & name)
     reset(table);
     if (!name.empty())
         set(table, make_intrusive<ASTIdentifier>(name));
+}
+
+ASTPtr ASTSystemQuery::getRewrittenASTWithoutOnCluster(const WithoutOnClusterASTRewriteParams & params) const
+{
+    auto query_ptr = removeOnCluster<ASTSystemQuery>(clone(), params.default_database);
+    if (type == Type::FLUSH_ASYNC_INSERT_QUEUE && !params.default_database.empty())
+        for (auto & entry : query_ptr->as<ASTSystemQuery &>().tables)
+            if (entry.first.empty())
+                entry.first = params.default_database;
+    return query_ptr;
 }
 
 void ASTSystemQuery::formatImpl(WriteBuffer & ostr, const FormatSettings & settings, FormatState & state, FormatStateStacked frame) const
@@ -691,6 +701,7 @@ void ASTSystemQuery::formatImpl(WriteBuffer & ostr, const FormatSettings & setti
         case Type::CLEAR_ICEBERG_METADATA_CACHE:
         case Type::CLEAR_PAIMON_METADATA_CACHE:
         case Type::CLEAR_PARQUET_METADATA_CACHE:
+        case Type::CLEAR_VORTEX_METADATA_CACHE:
         case Type::CLEAR_POINT_IN_POLYGON_CACHE:
         case Type::CLEAR_AVRO_SCHEMA_CACHE:
         case Type::RESET_COVERAGE:
@@ -970,6 +981,11 @@ void ASTSystemQuery::readJSON(const Poco::JSON::Object & json)
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
             "'is_drop_whole_replica' cannot be combined with a database, table, or ZooKeeper-path target "
             "during AST JSON deserialization");
+    /// The parser accepts `FROM TABLE` only for `SYSTEM DROP REPLICA`; `dropDatabaseReplica` ignores `table`,
+    /// so a payload with it would print `FROM TABLE` while dropping the database replica.
+    if (type == Type::DROP_DATABASE_REPLICA && table)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "`SYSTEM DROP DATABASE REPLICA` cannot have a 'table' target during AST JSON deserialization");
     with_tables = r.getBool("with_tables");
     storage_policy = r.getString("storage_policy");
     volume = r.getString("volume");
