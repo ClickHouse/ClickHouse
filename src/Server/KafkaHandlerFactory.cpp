@@ -11,6 +11,7 @@
 #include <Server/KafkaBroker.h>
 #include <Common/StringWithMemoryTracking.h>
 #include <Server/KafkaMemory.h>
+#include <Storages/Kafka/Clients/Protocol/Compression.h>
 #include <Server/TCPServer.h>
 #include <Poco/Net/TCPServerConnection.h>
 #include <Poco/StringTokenizer.h>
@@ -76,7 +77,7 @@ public:
             session.authenticate(endpoint.user, "", socket().peerAddress());
             auto context = session.makeSessionContext();
             const auto address = socket().address();
-            KafkaBroker broker{session, endpoint, address.host().toString(), address.port(), log, writer, groups, responses};
+            KafkaBroker broker{session, endpoint, address.host().toString(), address.port(), log, writer, groups, requests, responses};
             context->checkAccess(AccessType::SELECT, endpoint.table);
             validateKafkaTable(context, endpoint);
             log.start();
@@ -227,6 +228,15 @@ private:
 };
 }
 
+static Kafka::Protocol::CompressionType parseCompression(const String & name)
+{
+    using enum Kafka::Protocol::CompressionType;
+    for (const auto type : {None, Gzip, Snappy, Lz4, Zstd})
+        if (name == Kafka::Protocol::compressionTypeName(type) && Kafka::Protocol::compressionSupported(type))
+            return type;
+    throw Exception(ErrorCodes::INVALID_CONFIG_PARAMETER, "Kafka compression '{}' is not one of none, gzip, snappy, lz4 and zstd", name);
+}
+
 TCPServerConnectionFactory::Ptr createKafkaHandlerFactory(IServer & server, const String & path, const std::optional<String> & user)
 {
     const auto & config = server.config();
@@ -263,7 +273,7 @@ TCPServerConnectionFactory::Ptr createKafkaHandlerFactory(IServer & server, cons
         throw Exception(ErrorCodes::INVALID_CONFIG_PARAMETER, "Kafka broker_id {} is not among the brokers", broker_id);
     return new KafkaHandlerFactory(
         server,
-        {*user, std::move(table), {topics.begin(), topics.end()}, partitions, broker_id, std::move(brokers), producer_expiration, offset_expiration},
+        {*user, std::move(table), {topics.begin(), topics.end()}, partitions, broker_id, std::move(brokers), producer_expiration, offset_expiration, parseCompression(config.getString(path + ".compression", "none"))},
         max_connections);
 }
 }

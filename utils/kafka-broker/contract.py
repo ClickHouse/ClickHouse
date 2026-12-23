@@ -9,7 +9,7 @@ import struct
 import time
 
 from cluster import BLOCK, KAFKA, OFFSET
-from wire import OUT_OF_RANGE, STORAGE_ERROR, Client, encode_batch
+from wire import GZIP, LZ4, OUT_OF_RANGE, SNAPPY, STORAGE_ERROR, ZSTD, Client, codecs, encode_batch, snappy_block, varint
 
 TESTS = []
 
@@ -871,7 +871,7 @@ def offsets_continue_on_the_next_day(c):
     c.sync()
     for r in c.replicas:
         assert r.query(f"SELECT groupArray(o) = {[x[0] for x in log]} FROM (SELECT {OFFSET} AS o FROM kafka_log ORDER BY o)") == "1"
-        assert r.query("SELECT countDistinct(_partition_id) FROM kafka_log WHERE toDate(inserted_at) >= today()") == "2"
+        assert r.query("SELECT countDistinct(_partition_id) FROM kafka_log WHERE toDate(inserted_at) >= toDate(now('UTC'))") == "2"
         r.restart()
     for r in c.replicas:  # Now from the table.
         assert Client(r.host).read(log[0][0], 10, timeout=60) == log
@@ -1223,3 +1223,114 @@ def very_wide_request_takes_few_queries(c):
     result = a.fetch_many({p: o + 1 for p, o in first.items()}, wait_ms=0, max_bytes=8 << 20)
     assert result[7][3] == busy and not any(x[0] or x[3] for p, x in result.items() if p != 7)
     assert queries() - before < 40
+
+
+# --- compression ---
+
+CORRUPT, TOO_LARGE, UNKNOWN_SESSION, UNSUPPORTED = 2, 10, 70, 76
+
+
+@test()
+def compressed_batches_are_stored(c):
+    """The table has the same as without compression, and a repeated batch is recognized."""
+    a, b = Client(c.a.host), Client(c.b.host)
+    log = []
+    for codec in (0, GZIP, SNAPPY, LZ4, ZSTD):
+        items = [b"x" * 3000, None, b"", bytes(range(256)) * 300, f"codec{codec}".encode()]
+        keys, headers = [None, b"key", b"", b"k" * 200, b"\0"], [[], [(b"a", b"1"), (b"a", None)], [], [(b"h", b"v" * 500)], []]
+        batch = encode_batch(items, producer_id=100 + codec, epoch=0, sequence=0, keys=keys, headers=headers, codec=codec)
+        (error, base), = a.produce({0: batch}, version=7).values()
+        assert error == 0, (codec, error)
+        assert b.produce({0: batch}, version=7)[0] == (0, base), "Not recognized as a repeated batch"
+        log += [(base + i, *x) for i, x in enumerate(zip(keys, items, headers))]
+    for client in (a, b):
+        assert client.read(log[0][0], len(log), whole=True) == log
+    c.sync()
+    assert c.b.query("SELECT count(), countIf(value = repeat('x', 3000)), sum(length(value)) FROM kafka_log") == f"25\t5\t{sum(len(x[2] or b'') for x in log)}"
+
+
+def consumers_get(name, codec):
+    @test(endpoint=f"<compression>{name}</compression>")
+    def check(c):
+        """From memory and from the table. What does not get smaller stays as it is."""
+        a = Client(c.a.host)
+        log = put(a, [b'{"event":"page_view","number":%d}' % i for i in range(500)])
+        single = put(a, [os.urandom(100)])
+        c.sync()
+        for source in ("memory", "table"):
+            for r in c.replicas:
+                if source == "table":
+                    r.restart()
+                client = Client(r.host)
+                eventually(lambda: client.fetch(log[0][0], wait_ms=0, version=10)[0] == 0, "the replica to be ready", 60)
+                assert client.read(log[0][0], 501, version=10) == log + single, source
+                raw = client.fetch(log[0][0], version=10, raw=True)[3]
+                assert codecs(raw)[0] == codec and len(raw) < 8000, (source, codecs(raw), len(raw))
+                assert codecs(client.fetch(single[0][0], version=10, raw=True)[3]) == [0], source
+                # Clients that only know older versions of `Fetch` cannot read zstd.
+                assert client.fetch(log[0][0], version=9)[0] == (UNSUPPORTED if codec == ZSTD else 0)
+    check.__name__ = f"consumers_get_{name}"
+    globals()[check.__name__] = check
+
+
+for _name, _codec in (("gzip", GZIP), ("snappy", SNAPPY), ("lz4", LZ4), ("zstd", ZSTD)):
+    consumers_get(_name, _codec)
+
+
+@test()
+def bad_compressed_batches_are_rejected(c):
+    a = Client(c.a.host)
+    good = values("good", 3)
+
+    def error(batch, version=7):
+        return a.produce({0: batch}, version=version)[0][0]
+
+    for codec in (GZIP, SNAPPY, LZ4, ZSTD):
+        whole = encode_batch(good, codec=codec)[61:]
+        for payload in (b"", b"\0", whole[:-1], whole[:len(whole) // 2], whole + b"garbage", b"\xff" * 100):
+            assert error(encode_batch(good, codec=codec, payload=payload)) == CORRUPT, (codec, payload)
+    # Sizes that lie, in both variants of snappy.
+    java = b"\x82SNAPPY\0" + struct.pack(">ii", 1, 1)
+    for payload in (b"\xff\xff\xff\xff\x07", java, java + b"\x7f\xff\xff\xff", java + struct.pack(">i", 5) + b"\xff\xff\xff\xff\x07"):
+        assert error(encode_batch(good, codec=SNAPPY, payload=payload)) == CORRUPT, payload
+    for codec in (5, 6, 7):
+        assert error(encode_batch(good, codec=codec, payload=b"x")) == UNSUPPORTED
+    assert error(encode_batch(good, codec=ZSTD), version=6) == UNSUPPORTED
+    assert error(encode_batch(good, codec=LZ4), version=3) == 0
+    assert a.fetch_many({0: 0}, version=10, session=5) == UNKNOWN_SESSION
+    assert c.a.query("SELECT count() FROM kafka_log") == "3"
+
+
+@test(replicas=1, partitions=100)
+def small_request_cannot_fill_the_memory(c):
+    """A few kilobytes can hold gigabytes."""
+    a = Client(c.a.host, timeout=120)
+    from wire import compress
+
+    def record(size):
+        body = b"\0\0\0" + varint(-1) + varint(size) + bytes(size) + varint(0)
+        return varint(len(body)) + body
+
+    before = c.a.rss_mb()
+    for codec in (GZIP, LZ4, ZSTD):
+        bomb = encode_batch([b""], codec=codec, payload=compress(codec, record((16 << 20) + 1)))
+        assert a.produce({0: bomb}, version=7)[0][0] == TOO_LARGE, codec
+    assert a.produce({0: encode_batch([b""], codec=ZSTD, payload=zstd_of_zeros(1 << 34))}, version=7)[0][0] == TOO_LARGE
+    # Many records in one batch take much more memory than their bytes.
+    empty = b"".join(varint(6 + len(varint(i)) - 1) + b"\0\0" + varint(i) + varint(-1) + varint(-1) + varint(0) for i in range(100_000))
+    assert a.produce({0: encode_batch([b""] * 100_000, codec=ZSTD, payload=compress(ZSTD, empty))}, version=7)[0][0] == 0
+    # Each of these is allowed, but not 100 of them at once. Those that did not fit can be repeated.
+    large = encode_batch([b""], codec=ZSTD, payload=compress(ZSTD, record(15 << 20)))
+    assert len(large) < 2000
+    errors = [error for error, _ in a.produce({p: large for p in range(100)}, version=7).values()]
+    assert set(errors) == {0, STORAGE_ERROR} and errors.count(0) <= 34, errors
+    assert c.a.rss_mb() - before < 3000, (before, c.a.rss_mb())
+    put(Client(c.a.host), values("after", 3))
+
+
+def zstd_of_zeros(size):
+    from compression import zstd
+    out, compressor, chunk = b"", zstd.ZstdCompressor(), bytes(1 << 24)
+    for _ in range(size // len(chunk)):
+        out += compressor.compress(chunk)
+    return out + compressor.flush()

@@ -286,6 +286,11 @@ void RecordBatch::encode(Writer & w, CompressionType compression, int compressio
 
 RecordBatch RecordBatch::decode(Reader & r)
 {
+    return decode(r, default_max_decompressed_size, {});
+}
+
+RecordBatch RecordBatch::decode(Reader & r, size_t max_decompressed_size, const std::function<void(size_t)> & on_decompressed)
+{
     RecordBatch batch;
     batch.base_offset = r.readInt64();
     const Int32 batch_length = r.readInt32();
@@ -355,7 +360,9 @@ RecordBatch RecordBatch::decode(Reader & r)
     }
     else
     {
-        const auto decompressed = decompress(batch.compressionType(), fields.readRaw(fields.remaining()));
+        const auto decompressed = decompress(batch.compressionType(), fields.readRaw(fields.remaining()), max_decompressed_size);
+        if (on_decompressed)
+            on_decompressed(decompressed.size());
         Reader records_reader(decompressed);
         read_records(records_reader);
     }

@@ -1,6 +1,6 @@
 /// Kafka load generator with a correctness oracle. One epoll loop per thread, no client library.
 ///
-///   clang++ -std=c++20 -O3 -march=native -pthread load.cpp -o load
+/// `build_load` of `cluster.py` builds it, with LZ4 from `contrib` and zstd from the system.
 ///
 /// Producers record each acknowledged batch (partition, base offset, count, producer, first sequence) and append it to `--log`.
 /// Consumers verify the CRC of every batch and compare what they received with that log: every acknowledged record at its
@@ -10,6 +10,8 @@
 /// Producers have up to `--in-flight` requests on their connection. After an error they wait for the other answers, then they repeat
 /// everything that is not confirmed, in order.
 /// Prints one JSON object. Exits with 1 on any violation.
+#include <lz4frame.h>
+#include <zstd.h>
 #include <algorithm>
 #include <arpa/inet.h>
 #include <atomic>
@@ -54,6 +56,10 @@ struct Options
     /// A negative control: repeat batches like an idempotent producer, but do not tell the broker.
     bool hide_ids = false;
     int acks = 1; double timeout = 30;
+    /// Of the producers: 0, 3 is LZ4, 4 is zstd. Consumers read all of these.
+    int codec = 0;
+    /// Values like JSON events instead of random bytes. A version of `Fetch` from 10 on is needed for zstd.
+    bool text = false; int fetch_version = 6;
 } opt;
 
 /// Exponential buckets of 2%.
@@ -91,6 +97,24 @@ struct In
     void skip(size_t n) { need(n); p += n; }
     i64 varint() { u64 v = 0; for (int shift = 0;; shift += 7) { need(1); u8 b = *p++; v |= u64(b & 127) << shift; if (b < 128) return i64(v >> 1) ^ -i64(v & 1); } }
 };
+
+static Str compress(int codec, const Str & data)
+{
+    Str out(codec == 3 ? LZ4F_compressFrameBound(data.size(), nullptr) : ZSTD_compressBound(data.size()), 0);
+    size_t n = codec == 3 ? LZ4F_compressFrame(out.data(), out.size(), data.data(), data.size(), nullptr) : ZSTD_compress(out.data(), out.size(), data.data(), data.size(), 3);
+    if (codec == 3 ? LZ4F_isError(n) : ZSTD_isError(n)) die("Cannot compress");
+    out.resize(n); return out;
+}
+static void decompress(int codec, const char * p, size_t n, Str & out)
+{
+    out.resize(std::max<size_t>(out.capacity(), 1 << 20));
+    if (codec == 4) { n = ZSTD_decompress(out.data(), out.size(), p, n); if (ZSTD_isError(n)) die("Bad zstd data"); out.resize(n); return; }
+    if (codec != 3) die("Unexpected codec");
+    static thread_local LZ4F_dctx * context = [] { LZ4F_dctx * c; LZ4F_createDecompressionContext(&c, LZ4F_VERSION); return c; }();
+    size_t done = 0, left = 1;
+    while (left) { size_t to = out.size() - done, from = n; left = LZ4F_decompress(context, out.data() + done, &to, p, &from, nullptr); if (LZ4F_isError(left) || (!to && !from)) die("Bad LZ4 data"); done += to; p += from; n -= from; }
+    out.resize(done);
+}
 
 static u64 mix(u64 x) { x ^= x >> 33; x *= 0xff51afd7ed558ccdULL; x ^= x >> 33; x *= 0xc4ceb9fe1a85ec53ULL; return x ^ x >> 33; }
 constexpr u64 K = 0x9e3779b97f4a7c15ULL;
@@ -203,21 +227,23 @@ struct Worker
         if (opt.idempotent && c.producer_id < 0) { Out init = header(22, 0); init.be<i16>(-1); init.be<i32>(30000); send(c, init); return; }
         if (c.on_wire == c.flights.size()) { c.flights.push_back({c.sequence, 0, c.parts}); c.sequence += opt.batch; }
         auto & f = c.flights[c.on_wire++];
-        Out o = header(0, 3, i32(f.first)); o.be<i16>(-1); o.be<i16>(opt.acks); o.be<i32>(i32(opt.timeout * 1000)); o.be<i32>(1); o.str(opt.topic); o.be<i32>(f.parts.size());
+        Out o = header(0, opt.codec == 4 ? 7 : 3, i32(f.first)); o.be<i16>(-1); o.be<i16>(opt.acks); o.be<i32>(i32(opt.timeout * 1000)); o.be<i32>(1); o.str(opt.topic); o.be<i32>(f.parts.size());
         const i64 t = f.sent = now();
         for (i32 p : f.parts)
         {
             o.be<i32>(p); size_t size_at = o.s.size(); o.be<i32>(0); size_t start = o.s.size();
             o.be<i64>(0); o.be<i32>(0); o.be<i32>(-1); o.s.push_back(2); size_t crc_at = o.s.size(); o.be<u32>(0); size_t body = o.s.size();
-            o.be<i16>(0); o.be<i32>(opt.batch - 1); timespec w; clock_gettime(CLOCK_REALTIME, &w); i64 ms = w.tv_sec * 1000 + w.tv_nsec / 1000000;
+            o.be<i16>(opt.codec); o.be<i32>(opt.batch - 1); timespec w; clock_gettime(CLOCK_REALTIME, &w); i64 ms = w.tv_sec * 1000 + w.tv_nsec / 1000000;
             o.be<i64>(ms); o.be<i64>(ms); o.be<i64>(opt.hide_ids ? -1 : c.producer_id); o.be<i16>(opt.hide_ids ? -1 : c.epoch); o.be<i32>(opt.idempotent && !opt.hide_ids ? i32(f.first) : -1); o.be<i32>(opt.batch);
+            Out plain; Out & to = opt.codec ? plain : o;
             for (int i = 0; i < opt.batch; ++i)
             {
                 Out r; r.s.push_back(0); r.varint(0); r.varint(i); r.varint(-1); r.varint(opt.value);
                 r.be<u64>(run_id << 32 | u64(c.id)); r.be<u64>(f.first + i); r.be<i64>(t);
                 r.s.append(pool, mix(f.first + i) % (pool.size() - opt.value), opt.value - 24); r.varint(0);
-                o.varint(r.s.size()); o.s += r.s;
+                to.varint(r.s.size()); to.s += r.s;
             }
+            if (opt.codec) o.s += compress(opt.codec, plain.s);
             o.put<i32>(start + 8, o.s.size() - start - 12); o.put<u32>(crc_at, crc32c(o.s.data() + body, o.s.size() - body));
             o.put<i32>(size_at, o.s.size() - start);
         }
@@ -236,7 +262,7 @@ struct Worker
         bool failed = false; in.be<i32>(); in.skip(in.be<i16>()); std::vector<i32> retry;
         for (i32 n = in.be<i32>(); n; --n)
         {
-            i32 p = in.be<i32>(); i16 error = in.be<i16>(); i64 base = in.be<i64>(); in.be<i64>();
+            i32 p = in.be<i32>(); i16 error = in.be<i16>(); i64 base = in.be<i64>(); in.be<i64>(); if (opt.codec == 4) in.be<i64>();
             if (opt.idempotent && (!error || error == 46))
             {
                 *confirmed[p] += opt.batch; stats.produced += opt.batch;
@@ -281,15 +307,18 @@ struct Worker
     }
     void fetch(Connection & c)
     {
-        Out o = header(1, 6); o.be<i32>(-1); o.be<i32>(opt.max_wait); o.be<i32>(1); o.be<i32>(opt.fetch_bytes); o.s.push_back(0);
+        Out o = header(1, i16(opt.fetch_version)); o.be<i32>(-1); o.be<i32>(opt.max_wait); o.be<i32>(1); o.be<i32>(opt.fetch_bytes); o.s.push_back(0);
+        if (opt.fetch_version >= 7) { o.be<i32>(0); o.be<i32>(-1); }
         o.be<i32>(1); o.str(opt.topic); o.be<i32>(c.cursors.size());
-        for (auto & k : c.cursors) { o.be<i32>(k.partition); o.be<i64>(k.offset); o.be<i64>(-1); o.be<i32>(opt.fetch_bytes); }
+        for (auto & k : c.cursors) { o.be<i32>(k.partition); if (opt.fetch_version >= 9) o.be<i32>(-1); o.be<i64>(k.offset); o.be<i64>(-1); o.be<i32>(opt.fetch_bytes); }
+        if (opt.fetch_version >= 7) o.be<i32>(0);
         send(c, o);
     }
     void fetched(Connection & c, In in)
     {
         const i64 t = now(); stats.bytes += in.end - in.p; ++stats.fetches; bool any = false;
-        in.skip(8); in.be<i32>(); in.skip(in.be<i16>());
+        in.skip(8); if (opt.fetch_version >= 7) in.skip(6);
+        in.be<i32>(); in.skip(in.be<i16>());
         for (i32 n = in.be<i32>(); n; --n)
         {
             i32 p = in.be<i32>(); i16 error = in.be<i16>(); in.skip(24); in.skip(std::max(0, in.be<i32>()) * 16); i32 size = in.be<i32>();
@@ -301,8 +330,9 @@ struct Worker
             {
                 i64 base = r.be<i64>(); i32 length = r.be<i32>(); r.need(length); In b{r.p, r.p + length}; r.skip(length);
                 b.skip(5); u32 crc = b.be<u32>(); if (crc32c(b.p, b.end - b.p) != crc) violation("bad CRC");
-                b.skip(2 + 4 + 8 + 8 + 8 + 2 + 4); u64 fresh = 0; i64 sent = 0;
-                for (i32 count = b.be<i32>(); count; --count)
+                const int codec = b.be<i16>() & 7; b.skip(4 + 8 + 8 + 8 + 2 + 4); u64 fresh = 0; i64 sent = 0; i32 count = b.be<i32>();
+                static thread_local Str plain; if (codec) { decompress(codec, b.p, b.end - b.p, plain); b = {plain.data(), plain.data() + plain.size()}; }
+                for (; count; --count)
                 {
                     i64 len = b.varint(); In v{b.p, b.p + len}; b.skip(len); v.skip(1); v.varint(); i64 offset = base + v.varint();
                     i64 key = v.varint(); v.skip(std::max<i64>(0, key)); v.varint(); u64 who = v.be<u64>(), seq = v.be<u64>(); sent = v.be<i64>();
@@ -362,6 +392,12 @@ struct Worker
     void run()
     {
         u64 r = 1; pool.resize(1 << 20); for (auto & ch : pool) ch = char(r = mix(r + 1));
+        if (opt.text)
+        {
+            const char * events[] = {"page_view", "add_to_cart", "checkout", "login", "search"}, * places[] = {"DE", "US", "TW", "SE", "BR", "IN"};
+            pool.clear();
+            while (pool.size() < 1 << 20) { char b[256]; r = mix(r + 1); snprintf(b, 256, R"({"user_id":%llu,"event":"%s","country":"%s","url":"/products/%llu","duration_ms":%llu})", (unsigned long long)(r % 1000000), events[r / 7 % 5], places[r / 11 % 6], (unsigned long long)(r / 13 % 5000), (unsigned long long)(r / 17 % 3000)); pool += b; }
+        }
         epoll_event events[256];
         while (true)
         {
@@ -419,9 +455,9 @@ int main(int argc, char ** argv)
     auto split = [](Str s) { std::vector<Str> v; size_t i; while ((i = s.find(',')) != Str::npos) { v.push_back(s.substr(0, i)); s = s.substr(i + 1); } v.push_back(s); return v; };
     for (int i = 1; i < argc; ++i)
     {
-        Str a = argv[i]; if (a == "--faults") { opt.faults = true; continue; } if (a == "--idempotent") { opt.idempotent = true; continue; } if (a == "--hide-ids") { opt.hide_ids = true; continue; } if (i + 1 >= argc) die("No value for " + a); Str v = argv[++i];
+        Str a = argv[i]; if (a == "--faults") { opt.faults = true; continue; } if (a == "--idempotent") { opt.idempotent = true; continue; } if (a == "--hide-ids") { opt.hide_ids = true; continue; } if (a == "--text") { opt.text = true; continue; } if (i + 1 >= argc) die("No value for " + a); Str v = argv[++i];
         if (a == "--produce-to") opt.produce_to = split(v); else if (a == "--consume-from") opt.consume_from = split(v); else if (a == "--topic") opt.topic = v; else if (a == "--log") opt.log = v; else if (a == "--mode") opt.mode = v;
-        else if (a == "--producers") opt.producers = stoi(v); else if (a == "--consumers") opt.consumers = stoi(v); else if (a == "--partitions") opt.partitions = stoi(v); else if (a == "--in-flight") opt.in_flight = stoi(v); else if (a == "--threads") opt.threads = stoi(v);
+        else if (a == "--producers") opt.producers = stoi(v); else if (a == "--consumers") opt.consumers = stoi(v); else if (a == "--partitions") opt.partitions = stoi(v); else if (a == "--codec") opt.codec = stoi(v); else if (a == "--fetch-version") opt.fetch_version = stoi(v); else if (a == "--in-flight") opt.in_flight = stoi(v); else if (a == "--threads") opt.threads = stoi(v);
         else if (a == "--batch") opt.batch = stoi(v); else if (a == "--value") opt.value = stoi(v); else if (a == "--per-request") opt.per_request = stoi(v); else if (a == "--per-fetch") opt.per_fetch = stoi(v); else if (a == "--max-wait") opt.max_wait = stoi(v);
         else if (a == "--fetch-bytes") opt.fetch_bytes = stoi(v); else if (a == "--http-port") opt.http_port = stoi(v); else if (a == "--seconds") opt.seconds = stod(v); else if (a == "--rate") opt.rate = stod(v); else if (a == "--drain") opt.drain = stod(v); else if (a == "--records") opt.records = stoll(v); else if (a == "--acks") opt.acks = stoi(v); else if (a == "--timeout") opt.timeout = stod(v); else if (a == "--port") opt.port = stoi(v); else die("Unknown option " + a);
     }

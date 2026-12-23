@@ -19,6 +19,8 @@ namespace DB
 struct KafkaBroker
 {
     static constexpr size_t max_batch_bytes = 1 << 20;
+    /// Of the records of a compressed batch.
+    static constexpr size_t max_decompressed_batch_bytes = 16 << 20;
 
     Session & session;
     const KafkaEndpoint & endpoint;
@@ -28,6 +30,7 @@ struct KafkaBroker
     KafkaWriter & writer;
     /// Only if the clients know all servers.
     KafkaGroups * groups;
+    KafkaMemory & request_memory;
     KafkaMemory & memory;
     /// Until the response is sent.
     std::optional<KafkaMemory::Lease> response_memory = {};
@@ -58,6 +61,8 @@ private:
         size_t topic;
         size_t partition;
         Kafka::Protocol::RecordBatch batch;
+        /// Of a compressed batch, which can be much larger than its frame.
+        std::optional<KafkaMemory::Lease> memory;
         std::future<KafkaWriter::Result> result;
     };
 

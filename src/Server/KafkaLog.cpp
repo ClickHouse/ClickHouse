@@ -1075,7 +1075,7 @@ KafkaLog::KeyedBatches KafkaLog::readBatches(
             return;
         batch.last_offset_delta = batch.records.back().offset_delta;
         Kafka::Protocol::Writer out;
-        batch.encode(out);
+        batch.encode(out, endpoint.compression);
         result.emplace_back(
             key, Batch{batch.base_offset, batch.base_offset + batch.last_offset_delta, std::make_shared<const String>(out.take())});
         batch = {};

@@ -9,6 +9,7 @@
 #include <Core/UUID.h>
 #include <Interpreters/Context_fwd.h>
 #include <Parsers/StorageID.h>
+#include <Storages/Kafka/Clients/Protocol/Records.h>
 #include <Storages/MergeTree/Streaming/Cursors/CursorPromoter.h>
 
 #include <chrono>
@@ -40,6 +41,8 @@ struct KafkaEndpoint
     std::chrono::milliseconds producer_expiration;
     /// Of the offsets of a consumer group without members.
     std::chrono::milliseconds offset_expiration;
+    /// Of the batches that consumers get.
+    Kafka::Protocol::CompressionType compression;
 };
 
 /// The table is partitioned by day, and by a hash of topic and partition if that is needed. The partitions of all days with the same

@@ -23,21 +23,13 @@ namespace DB::Kafka::Protocol
 namespace
 {
 
-/// Malformed batches must not OOM the server: a few compressed bytes can claim
-/// gigabytes of output, so decompression refuses to produce more than this.
-constexpr size_t max_decompressed_size = 1 << 30;
-
 /// Grow the output buffer of a streaming decompression loop, enforcing the cap.
-void growDecompressionBuffer(StringWithMemoryTracking & out, CompressionType type)
+void growDecompressionBuffer(StringWithMemoryTracking & out, CompressionType type, size_t max_size)
 {
-    if (out.size() >= max_decompressed_size)
-        throw Exception(
-            ErrorKind::Protocol,
-            "Decompressed size of a {} record batch exceeds the limit of {} bytes",
-            compressionTypeName(type),
-            max_decompressed_size);
+    if (out.size() >= max_size)
+        throw DecompressedSizeException(type, max_size);
     constexpr size_t initial_size = 64 * 1024;
-    out.resize(std::min(std::max(out.size() * 2, initial_size), max_decompressed_size));
+    out.resize(std::min(std::max(out.size() * 2, initial_size), max_size));
 }
 
 /// GZIP (zlib-ng in zlib-compat mode).
@@ -112,7 +104,7 @@ Bytes gzipCompress(std::string_view data, int level)
     return out;
 }
 
-StringWithMemoryTracking gzipDecompress(std::string_view data)
+StringWithMemoryTracking gzipDecompress(std::string_view data, size_t max_size)
 {
     z_stream stream{};
     const int init_rc = inflateInit2(&stream, gzip_auto_window_bits);
@@ -134,7 +126,7 @@ StringWithMemoryTracking gzipDecompress(std::string_view data)
         }
 
         if (out_pos == out.size())
-            growDecompressionBuffer(out, CompressionType::Gzip);
+            growDecompressionBuffer(out, CompressionType::Gzip, max_size);
         const size_t out_slice = std::min(out.size() - out_pos, max_zlib_slice);
         stream.next_out = reinterpret_cast<unsigned char *>(out.data() + out_pos);
         stream.avail_out = static_cast<uInt>(out_slice);
@@ -185,7 +177,7 @@ Bytes lz4Compress(std::string_view data, int level)
     return out;
 }
 
-StringWithMemoryTracking lz4Decompress(std::string_view data)
+StringWithMemoryTracking lz4Decompress(std::string_view data, size_t max_size)
 {
     LZ4F_dctx * dctx = nullptr;
     const LZ4F_errorCode_t create_rc = LZ4F_createDecompressionContext(&dctx, LZ4F_VERSION);
@@ -201,7 +193,7 @@ StringWithMemoryTracking lz4Decompress(std::string_view data)
     while (in_pos < data.size() || expected != 0)
     {
         if (out_pos == out.size())
-            growDecompressionBuffer(out, CompressionType::Lz4);
+            growDecompressionBuffer(out, CompressionType::Lz4, max_size);
         size_t dst_size = out.size() - out_pos;
         size_t src_size = data.size() - in_pos;
 
@@ -241,7 +233,7 @@ Bytes zstdCompress(std::string_view data, int level)
 
 /// Streaming decompression: the frame content size can be unknown (streaming
 /// producers), so a one-shot ZSTD_decompress is not an option.
-StringWithMemoryTracking zstdDecompress(std::string_view data)
+StringWithMemoryTracking zstdDecompress(std::string_view data, size_t max_size)
 {
     ZSTD_DStream * stream = ZSTD_createDStream();
     if (stream == nullptr)
@@ -256,7 +248,7 @@ StringWithMemoryTracking zstdDecompress(std::string_view data)
     while (input.pos < input.size || expected != 0)
     {
         if (out_pos == out.size())
-            growDecompressionBuffer(out, CompressionType::Zstd);
+            growDecompressionBuffer(out, CompressionType::Zstd, max_size);
         ZSTD_outBuffer output{out.data(), out.size(), out_pos};
 
         expected = ZSTD_decompressStream(stream, &output, &input);
@@ -305,7 +297,7 @@ UInt32 readBigEndian(const char * data)
 constexpr size_t max_snappy_expansion = 22;
 
 /// Decode one raw snappy block onto the end of `out`, enforcing the cap.
-void snappyUncompressBlock(std::string_view block, StringWithMemoryTracking & out)
+void snappyUncompressBlock(std::string_view block, StringWithMemoryTracking & out, size_t max_size)
 {
     size_t uncompressed_size = 0;
     if (!snappy::GetUncompressedLength(block.data(), block.size(), &uncompressed_size))
@@ -318,11 +310,8 @@ void snappyUncompressBlock(std::string_view block, StringWithMemoryTracking & ou
             "Snappy decompression failed: a block of {} bytes declares {} bytes of data, more than it can hold",
             block.size(),
             uncompressed_size);
-    if (uncompressed_size > max_decompressed_size - out.size())
-        throw Exception(
-            ErrorKind::Protocol,
-            "Decompressed size of a snappy record batch exceeds the limit of {} bytes",
-            max_decompressed_size);
+    if (uncompressed_size > max_size - out.size())
+        throw DecompressedSizeException(CompressionType::Snappy, max_size);
 
     const size_t old_size = out.size();
     out.resize(old_size + uncompressed_size);
@@ -352,7 +341,7 @@ Bytes snappyCompress(std::string_view data)
     return out;
 }
 
-StringWithMemoryTracking snappyDecompress(std::string_view data)
+StringWithMemoryTracking snappyDecompress(std::string_view data, size_t max_size)
 {
     StringWithMemoryTracking out;
 
@@ -373,19 +362,25 @@ StringWithMemoryTracking snappyDecompress(std::string_view data)
                     ErrorKind::Protocol,
                     "Snappy decompression failed: xerial chunk of {} bytes overruns the payload",
                     chunk_size);
-            snappyUncompressBlock(data.substr(pos, chunk_size), out);
+            snappyUncompressBlock(data.substr(pos, chunk_size), out, max_size);
             pos += chunk_size;
         }
         return out;
     }
 
     /// A bare snappy block (the form librdkafka produces).
-    snappyUncompressBlock(data, out);
+    snappyUncompressBlock(data, out, max_size);
     return out;
 }
 
 #endif
 
+}
+
+DecompressedSizeException::DecompressedSizeException(CompressionType type, size_t max_size)
+    : Exception(
+        ErrorKind::Protocol, "Decompressed size of a {} record batch exceeds the limit of {} bytes", compressionTypeName(type), max_size)
+{
 }
 
 bool compressionSupported(CompressionType type)
@@ -431,25 +426,25 @@ Bytes compress(CompressionType type, std::string_view data, int level)
     throw Exception(ErrorKind::Protocol, "Unknown compression type {}", static_cast<Int32>(type));
 }
 
-StringWithMemoryTracking decompress(CompressionType type, std::string_view data)
+StringWithMemoryTracking decompress(CompressionType type, std::string_view data, size_t max_size)
 {
     switch (type)
     {
         case CompressionType::None:
             return StringWithMemoryTracking(data);
         case CompressionType::Gzip:
-            return gzipDecompress(data);
+            return gzipDecompress(data, max_size);
         case CompressionType::Snappy:
 #if USE_SNAPPY
-            return snappyDecompress(data);
+            return snappyDecompress(data, max_size);
 #else
             throw Exception(
                 ErrorKind::NotSupported, "Cannot decompress a snappy record batch: ClickHouse was built without snappy support");
 #endif
         case CompressionType::Lz4:
-            return lz4Decompress(data);
+            return lz4Decompress(data, max_size);
         case CompressionType::Zstd:
-            return zstdDecompress(data);
+            return zstdDecompress(data, max_size);
     }
     throw Exception(ErrorKind::Protocol, "Unknown compression type {}", static_cast<Int32>(type));
 }

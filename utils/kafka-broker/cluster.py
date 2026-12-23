@@ -310,7 +310,7 @@ class Cluster:
 
     def load_command(self, **options):
         options = {"produce_to": self.a.host, "consume_from": self.b.host, "log": self.oracle, "partitions": self.partitions, "port": KAFKA, **options}
-        flags = ["--" + name.replace("_", "-") for name in ("faults", "idempotent", "hide_ids") if options.pop(name, False)]
+        flags = ["--" + name.replace("_", "-") for name in ("faults", "idempotent", "hide_ids", "text") if options.pop(name, False)]
         return [*(["taskset", "-c", self.load_cpus] if self.load_cpus else []), str(ROOT / "tmp/kafka-broker/load"), *flags,
                 *(str(x) for k, v in options.items() for x in ("--" + k.replace("_", "-"), v))]
 
@@ -335,4 +335,8 @@ def build_load():
     source, binary = Path(__file__).with_name("load.cpp"), ROOT / "tmp/kafka-broker/load"
     if not binary.exists() or binary.stat().st_mtime < source.stat().st_mtime:
         binary.parent.mkdir(parents=True, exist_ok=True)
-        subprocess.run(["clang++", "-std=c++20", "-O3", "-march=native", "-pthread", str(source), "-o", str(binary)], check=True)
+        lz4, objects = ROOT / "contrib/lz4/lib", []
+        for name in ("lz4", "lz4hc", "lz4frame", "xxhash"):
+            objects.append(str(binary.with_name(name + ".o")))
+            subprocess.run(["clang", "-O3", "-c", str(lz4 / f"{name}.c"), "-o", objects[-1]], check=True)
+        subprocess.run(["clang++", "-std=c++20", "-O3", "-march=native", "-pthread", f"-I{lz4}", str(source), *objects, "-lzstd", "-o", str(binary)], check=True)

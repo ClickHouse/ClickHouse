@@ -1,9 +1,87 @@
 """The Kafka protocol by hand, for requests that a client library would not send."""
+import gzip
 import socket
 import struct
+import subprocess
 import time
+from compression import zstd
 
 NONE, OUT_OF_RANGE, STORAGE_ERROR = 0, 1, 56
+GZIP, SNAPPY, LZ4, ZSTD = 1, 2, 3, 4
+
+
+def snappy_block(data):
+    """Only literals, which every decoder has to understand."""
+    size, out = len(data), bytearray()
+    while size >= 128:
+        out.append(size & 127 | 128)
+        size >>= 7
+    out.append(size)
+    for i in range(0, len(data), 60):
+        part = data[i:i + 60]
+        out += bytes([len(part) - 1 << 2]) + part
+    return bytes(out)
+
+
+def snappy_unblock(data):
+    at = size = shift = 0
+    while True:
+        byte = data[at]
+        at += 1
+        size |= (byte & 127) << shift
+        shift += 7
+        if byte < 128:
+            break
+    out = bytearray()
+    while at < len(data):
+        tag = data[at]
+        at += 1
+        if tag & 3 == 0:
+            length = tag >> 2
+            if length >= 60:
+                extra = length - 59
+                length = int.from_bytes(data[at:at + extra], "little")
+                at += extra
+            out += data[at:at + length + 1]
+            at += length + 1
+            continue
+        if tag & 3 == 1:
+            length, offset = (tag >> 2 & 7) + 4, (tag >> 5) << 8 | data[at]
+            at += 1
+        else:
+            width = 2 if tag & 3 == 2 else 4
+            length, offset = (tag >> 2) + 1, int.from_bytes(data[at:at + width], "little")
+            at += width
+        for _ in range(length):
+            out.append(out[-offset])
+    assert len(out) == size, "Bad snappy block"
+    return bytes(out)
+
+
+def compress(codec, data):
+    if codec == GZIP:
+        return gzip.compress(data)
+    if codec == SNAPPY:
+        return snappy_block(data)  # Like librdkafka. The Java client frames it, see the Java tests.
+    if codec == LZ4:
+        return subprocess.run(["lz4", "-c"], input=data, capture_output=True, check=True).stdout
+    return zstd.compress(data)
+
+
+def decompress(codec, data):
+    if codec == GZIP:
+        return gzip.decompress(data)
+    if codec == SNAPPY:
+        assert data[:8] == b"\x82SNAPPY\0", "Clients expect the framing of Java"
+        at, out = 16, b""
+        while at < len(data):
+            size, = struct.unpack_from(">i", data, at)
+            out += snappy_unblock(data[at + 4:at + 4 + size])
+            at += 4 + size
+        return out
+    if codec == LZ4:
+        return subprocess.run(["lz4", "-dc"], input=data, capture_output=True, check=True).stdout
+    return zstd.decompress(data)
 
 
 def _crc_table():
@@ -50,8 +128,9 @@ def nullable(data):
     return varint(-1) if data is None else varint(len(data)) + data
 
 
-def encode_batch(values, producer_id=-1, epoch=-1, sequence=-1, attributes=0, timestamp=None, keys=None, headers=None):
-    """`keys` and `headers`, if given, have an item for every value. The headers of a record are a list of names and values."""
+def encode_batch(values, producer_id=-1, epoch=-1, sequence=-1, attributes=0, timestamp=None, keys=None, headers=None, codec=0, payload=None):
+    """`keys` and `headers`, if given, have an item for every value. The headers of a record are a list of names and values.
+    `payload` replaces the compressed records."""
     timestamp = timestamp or int(time.time() * 1000)
     records = b""
     for i, value in enumerate(values):
@@ -59,18 +138,35 @@ def encode_batch(values, producer_id=-1, epoch=-1, sequence=-1, attributes=0, ti
         items = headers[i] if headers else []
         record += varint(len(items)) + b"".join(varint(len(name)) + name + nullable(item) for name, item in items)
         records += varint(len(record)) + record
+    if codec:
+        attributes |= codec
+        records = compress(codec, records) if payload is None else payload
     body = struct.pack(">hiqqqhii", attributes, len(values) - 1, timestamp, timestamp, producer_id, epoch, sequence, len(values)) + records
     return struct.pack(">qiib", 0, len(body) + 9, -1, 2) + struct.pack(">I", crc32c(body)) + body
 
 
-def decode_batches(data, whole=False):
-    """[(offset, value)], or [(offset, key, value, headers)]"""
+def codecs(data):
+    """Of every batch."""
     result, at = [], 0
     while at < len(data):
+        length, = struct.unpack_from(">i", data, at + 8)
+        result.append(struct.unpack_from(">h", data, at + 21)[0] & 7)
+        at += 12 + length
+    return result
+
+
+def decode_batches(data, whole=False):
+    """[(offset, value)], or [(offset, key, value, headers)]"""
+    result, at, log = [], 0, data
+    while at < len(log):
+        data = log
         base, length = struct.unpack_from(">qi", data, at)
         assert crc32c(data[at + 21:at + 12 + length]) == struct.unpack_from(">I", data, at + 17)[0], "Bad CRC"
         count, = struct.unpack_from(">i", data, at + 57)
         p = at + 61
+        codec = struct.unpack_from(">h", data, at + 21)[0] & 7
+        if codec:
+            data, p = decompress(codec, data[p:at + 12 + length]), 0
         for _ in range(count):
             size, p = read_varint(data, p)
             end = p + size
@@ -125,9 +221,9 @@ class Client:
         """error, producer id, epoch"""
         return struct.unpack(">ihqh", self.request(22, 0, struct.pack(">hi", -1, 30000)))[1:]
 
-    def produce(self, batches, topic="orders", acks=1, timeout_ms=10000):
+    def produce(self, batches, topic="orders", acks=1, timeout_ms=10000, version=3):
         """`batches`: {partition: bytes}. Returns {partition: (error, base offset)}."""
-        return self.produced(self.request(0, 3, self.produce_body(batches, topic, acks, timeout_ms)), len(batches), topic)
+        return self.produced(self.request(0, version, self.produce_body(batches, topic, acks, timeout_ms)), len(batches), topic, version)
 
     @staticmethod
     def produce_body(batches, topic="orders", acks=1, timeout_ms=10000):
@@ -137,9 +233,9 @@ class Client:
         return body
 
     @staticmethod
-    def produced(data, count, topic="orders"):
+    def produced(data, count, topic="orders", version=3):
         at = 4 + 2 + len(topic) + 4
-        return {p: (e, o) for p, e, o, _ in (struct.unpack_from(">ihqq", data, at + 22 * i) for i in range(count))}
+        return {p: (e, o) for p, e, o, _ in (struct.unpack_from(">ihqq", data, at + (30 if version >= 5 else 22) * i) for i in range(count))}
 
     def offsets(self, partition=0, topic="orders", timestamp=-1):
         """error, offset"""
@@ -168,17 +264,26 @@ class Client:
             if index == partition:
                 return leader
 
-    def fetch_many(self, offsets, topic="orders", wait_ms=300, max_bytes=1 << 20, whole=False):
+    def fetch_many(self, offsets, topic="orders", wait_ms=300, max_bytes=1 << 20, whole=False, version=6, session=0, raw=False):
         """`offsets`: {partition: offset}. Returns {partition: (error, high watermark, log start, [(offset, value)])}."""
-        body = struct.pack(">iiiibih", -1, wait_ms, 1, max_bytes, 0, 1, len(topic)) + topic.encode() + struct.pack(">i", len(offsets))
+        body = struct.pack(">iiiib", -1, wait_ms, 1, max_bytes, 0) + (struct.pack(">ii", session, -1) if version >= 7 else b"")
+        body += struct.pack(">ih", 1, len(topic)) + topic.encode() + struct.pack(">i", len(offsets))
         for partition, offset in offsets.items():
-            body += struct.pack(">iqqi", partition, offset, -1, max_bytes)
-        data = self.request(1, 6, body)
+            body += struct.pack(">i", partition) + (struct.pack(">i", -1) if version >= 9 else b"") + struct.pack(">qqi", offset, -1, max_bytes)
+        if version >= 7:
+            body += struct.pack(">i", 0)
+        data = self.request(1, version, body)
         at, result = 4 + 4 + 2 + len(topic) + 4, {}
+        if version >= 7:
+            error, assigned = struct.unpack_from(">hi", data, 4)
+            assert assigned == 0, "There are no sessions"
+            if error:
+                return error
+            at += 6
         for _ in offsets:
             partition, error, high, _, start, aborted, size = struct.unpack_from(">ihqqqii", data, at)
             at += 38 + 16 * max(aborted, 0)
-            result[partition] = (error, high, start, [r for r in decode_batches(data[at:at + max(size, 0)], whole) if r[0] >= offsets[partition]])
+            result[partition] = (error, high, start, data[at:at + max(size, 0)] if raw else [r for r in decode_batches(data[at:at + max(size, 0)], whole) if r[0] >= offsets[partition]])
             at += max(size, 0)
         return result
 

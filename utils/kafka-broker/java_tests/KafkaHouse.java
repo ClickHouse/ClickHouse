@@ -74,6 +74,8 @@ public class KafkaHouse implements ClusterInstance
 
     public <K, V> org.apache.kafka.clients.producer.Producer<K, V> producer(Map<String, Object> configs)
     {
-        return Dense.producer(ClusterInstance.super.producer(configs));
+        var c = new HashMap<>(configs);
+        c.putIfAbsent("compression.type", System.getenv("COMPRESSION"));
+        return Dense.producer(ClusterInstance.super.producer(c));
     }
 }

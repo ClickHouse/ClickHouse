@@ -61,6 +61,7 @@ inline constexpr Int16 UNKNOWN_PRODUCER_ID = 59;
 inline constexpr Int16 KAFKA_STORAGE_ERROR = 56;
 inline constexpr Int16 SASL_AUTHENTICATION_FAILED = 58;
 inline constexpr Int16 GROUP_ID_NOT_FOUND = 69;
+inline constexpr Int16 FETCH_SESSION_ID_NOT_FOUND = 70;
 inline constexpr Int16 FENCED_LEADER_EPOCH = 74;
 inline constexpr Int16 INVALID_RECORD = 87;
 inline constexpr Int16 UNKNOWN_LEADER_EPOCH = 75;

@@ -3,7 +3,7 @@
     java_tests.py --binary build/programs/clickhouse
     java_tests.py --binary build/programs/clickhouse --tests consumer.PlaintextConsumerTest
 
-`java_tests/tests.txt` has those that fit. The others need the `consumer` group protocol, transactions, compression, topics made by clients, or the inside
+`java_tests/tests.txt` has those that fit. The others need the `consumer` group protocol, transactions, topics made by clients, or the inside
 of a Kafka broker. With `--tests` any class can be tried. The adapter in `java_tests/` differs from a Kafka cluster in three points:
 - offsets are counted from 0 without gaps, see `Dense.java`,
 - every test has its own consumer groups,
@@ -34,8 +34,8 @@ SOURCES = ["clients/clients-integration-tests/src/test/java", "clients/src/testF
 class Control:
     """What the adapter asks for."""
 
-    def __init__(self, c, creates_topics):
-        self.c, self.creates_topics, self.topics = c, creates_topics, {}
+    def __init__(self, c, first_topics):
+        self.c, self.first_topics, self.topics = c, first_topics, {}
 
     def configure(self):
         def one(replica):
@@ -62,8 +62,9 @@ class Control:
             if replica.process.poll() is not None:
                 replica.start()
         self.c.a.query("TRUNCATE TABLE kafka_log SETTINGS alter_sync = 2")
-        if self.creates_topics:
-            self.topic("topic", 1)
+        if self.first_topics:
+            self.topics.update(dict.fromkeys(self.first_topics, 1))
+            self.configure()
 
     def topic(self, name, partitions):
         if self.topics.get(name) != int(partitions):
@@ -121,12 +122,16 @@ def build(names):
     return f"{classes}:{packages}"
 
 
-def run(binary, class_path, number, name, methods):
+def run(binary, class_path, compression, number, name, methods):
     reports = RESULTS / f"reports/{number}"
-    with cluster.Cluster(binary, subnet=number, replicas=3) as c:
-        # The tests of these classes expect that the first use of a topic creates it.
-        control = serve(Control(c, creates_topics=name.endswith(("PlaintextConsumerTest", "PlaintextConsumerCallbackTest"))))
-        environment = {**os.environ, "CONTROL": control, "BOOTSTRAP": ",".join(f"{r.host}:{cluster.KAFKA}" for r in c.replicas)}
+    with cluster.Cluster(binary, subnet=number, replicas=3, endpoint=f"<compression>{compression}</compression>") as c:
+        first_topics = []
+        if name.endswith(("PlaintextConsumerTest", "PlaintextConsumerCallbackTest")):
+            first_topics = ["topic"]  # The tests of these classes expect that the first use of a topic creates it.
+        elif name.endswith("ProducerCompressionTest"):
+            first_topics = [f"topic_{x}" for x in ("none", "gzip", "snappy", "lz4", "zstd")]  # One restart instead of five.
+        control = serve(Control(c, first_topics))
+        environment = {**os.environ, "CONTROL": control, "COMPRESSION": compression, "BOOTSTRAP": ",".join(f"{r.host}:{cluster.KAFKA}" for r in c.replicas)}
         prefix = "--config=junit.jupiter."
         selected = [f"--select-method={PACKAGE}.{name}#{m}" for m in methods] or [f"--select-class={PACKAGE}.{name}"]
         with open(RESULTS / f"{number}.log", "w") as log:
@@ -146,9 +151,14 @@ def main():
     parser.add_argument("--binary", required=True)
     parser.add_argument("--tests", help="a class such as consumer.PlaintextConsumerTest, instead of those that fit")
     parser.add_argument("--jobs", type=int, default=6)
+    parser.add_argument("--subnet", type=int, default=100, help="the first one, 127.0.<subnet>.x")
+    parser.add_argument("--compression", default="none", help="of the servers, and of the producers that do not set it themselves")
     arguments = parser.parse_args()
     binary = str(Path(arguments.binary).resolve())
     listed = [] if arguments.tests else [line.split() for line in (PROJECT / "tests.txt").read_text().splitlines()]
+    if arguments.compression != "none":
+        # Their large record is all zeros. It is not large anymore then.
+        listed = [x for x in listed if not x[1].endswith("IfLargeRecordNotFirst")]
     names = sorted({name for name, _ in listed}) or [arguments.tests]
     class_path = build(names)
     # `ClusterInstance` is a parameter of the methods in some classes.
@@ -160,10 +170,11 @@ def main():
             if name.startswith("producer."):
                 methods = [f"{m}(org.apache.kafka.common.test.ClusterInstance)" for m in methods]
             shards += [(name, methods[i:i + 10]) for i in range(0, len(methods), 10)]
-    subprocess.run(["rm", "-rf", RESULTS / "reports"], check=True)
+    for number in range(len(shards)):
+        subprocess.run(["rm", "-rf", RESULTS / f"reports/{arguments.subnet + number}"], check=True)
     results = {}
     with ThreadPoolExecutor(arguments.jobs) as pool:
-        for result in pool.map(lambda x: run(binary, class_path, 100 + x[0], *x[1]), enumerate(shards)):
+        for result in pool.map(lambda x: run(binary, class_path, arguments.compression, arguments.subnet + x[0], *x[1]), enumerate(shards)):
             results.update(result)
     failed = {k: v for k, v in results.items() if v is not None} | {f"{n} {m}": "did not run" for n, m in listed if f"{n} {m}" not in results}
     for name, message in sorted(failed.items()):

@@ -10,6 +10,7 @@
             <table>kafka_log</table>
             <topics>orders,payments</topics>
             <partitions>2</partitions>
+            <compression>zstd</compression>
         </kh>
     </protocols>
 </clickhouse>

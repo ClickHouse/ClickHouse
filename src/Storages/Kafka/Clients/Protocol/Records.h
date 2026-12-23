@@ -24,6 +24,7 @@
 #include <Storages/Kafka/Clients/Protocol/Wire.h>
 #include <Storages/Kafka/Clients/Types.h>
 
+#include <functional>
 #include <optional>
 #include <string_view>
 #include <vector>
@@ -103,6 +104,9 @@ struct RecordBatch
     /// Decode one batch. Verifies CRC32C, rejects non-v2 magic, decompresses
     /// compressed record sections (NotSupported for codecs the build lacks).
     static RecordBatch decode(Reader & r);
+    /// Throws `DecompressedSizeException` if the records of a compressed batch have more than `max_decompressed_size` bytes.
+    /// Otherwise calls `on_decompressed` with their size before it creates the records.
+    static RecordBatch decode(Reader & r, size_t max_decompressed_size, const std::function<void(size_t)> & on_decompressed);
 };
 
 struct DecodedBatches

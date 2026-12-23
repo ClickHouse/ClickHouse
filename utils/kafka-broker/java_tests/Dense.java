@@ -39,10 +39,18 @@ class Dense
         try { return m.invoke(target, args); } catch (InvocationTargetException e) { throw e.getCause(); }
     }
 
+    /** The number of records before a stored one does not change, so do not ask for every record. */
+    static final Map<TopicPartition, long[]> known = new ConcurrentHashMap<>();
+    static long storedToDense(TopicPartition tp, long offset)
+    {
+        if (Arrays.binarySearch(known.getOrDefault(tp, new long[0]), offset) < 0) known.put(tp, offsets(tp));
+        return toDense(known.get(tp), offset);
+    }
+
     static RecordMetadata convert(RecordMetadata m)
     {
         if (m == null || !m.hasOffset()) return m;
-        return new RecordMetadata(new TopicPartition(m.topic(), m.partition()), toDense(new TopicPartition(m.topic(), m.partition()), m.offset()), 0,
+        return new RecordMetadata(new TopicPartition(m.topic(), m.partition()), storedToDense(new TopicPartition(m.topic(), m.partition()), m.offset()), 0,
             m.hasTimestamp() ? m.timestamp() : -1, m.serializedKeySize(), m.serializedValueSize());
     }
 

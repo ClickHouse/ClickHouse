@@ -7,6 +7,7 @@
 #include <Storages/Kafka/Clients/Error.h>
 #include <Storages/Kafka/Clients/Protocol/APIKey.h>
 #include <Storages/Kafka/Clients/Protocol/BrokerError.h>
+#include <Storages/Kafka/Clients/Protocol/Compression.h>
 #include <Storages/Kafka/Clients/Protocol/Messages/APIVersions.h>
 #include <Storages/Kafka/Clients/Protocol/Messages/Fetch.h>
 #include <Storages/Kafka/Clients/Protocol/Messages/ListOffsets.h>
@@ -32,6 +33,7 @@ namespace ErrorCodes
 {
     extern const int ACCESS_DENIED;
     extern const int TOO_FEW_LIVE_REPLICAS;
+    extern const int TOO_MANY_SIMULTANEOUS_QUERIES;
     extern const int UNKNOWN_STATUS_OF_INSERT;
     extern const int VIOLATED_CONSTRAINT;
 }
@@ -42,6 +44,8 @@ namespace
 constexpr size_t min_fetch_bytes = 256 << 10;
 constexpr size_t max_fetch_bytes = 64 * 1024 * 1024;
 constexpr Int32 max_fetch_wait_ms = 5000;
+/// Older clients cannot read it (KIP-110).
+constexpr Int16 fetch_zstd_min_version = 10;
 
 LoggerPtr logger()
 {
@@ -51,7 +55,7 @@ LoggerPtr logger()
 
 constexpr APIVersionRange supported_apis[] = {
     {toWire(APIKey::Produce), 3, 7},
-    {toWire(APIKey::Fetch), 4, 6},
+    {toWire(APIKey::Fetch), 4, 10},
     {toWire(APIKey::ListOffsets), 1, 4},
     {toWire(APIKey::Metadata), 4, 8},
     {toWire(APIKey::APIVersions), 0, APIVersionsRequest::max_version},
@@ -116,32 +120,44 @@ size_t checkFanout(const KafkaBroker & broker, const Topics & topics, CountFn &&
     return total;
 }
 
-Int16 decodeBatch(const ProducePartitionData & part, RecordBatch & batch)
+Int16 decodeBatch(
+    KafkaBroker & broker, const ProducePartitionData & part, Int16 version, RecordBatch & batch, std::optional<KafkaMemory::Lease> & memory)
 {
     if (!part.records || part.records->size() < record_batch_header_size)
         return BrokerError::CORRUPT_MESSAGE;
     if (part.records->size() > KafkaBroker::max_batch_bytes)
         return BrokerError::MESSAGE_TOO_LARGE;
 
-    /// Reject compressed input before the client codec decompresses it. The
-    /// attributes follow the base offset, length, leader epoch, magic and CRC.
-    Reader attributes(*part.records);
-    attributes.skip(8 + 4 + 4 + 1 + 4);
-    if (attributes.readInt16() & 7)
+    /// The attributes follow the base offset, length, leader epoch, magic and CRC. The number of records is the end of the header.
+    Reader fields(*part.records);
+    fields.skip(8 + 4 + 4 + 1 + 4);
+    const auto compression = static_cast<CompressionType>(fields.readInt16() & 7);
+    fields.skip(record_batch_header_size - 8 - 4 - 4 - 1 - 4 - 2 - 4);
+    const Int32 count = fields.readInt32();
+    if (count > kafka_offsets_per_block)
+        return BrokerError::MESSAGE_TOO_LARGE;
+    if (!compressionSupported(compression) || (compression == CompressionType::Zstd && version < produce_zstd_min_version))
         return BrokerError::UNSUPPORTED_COMPRESSION_TYPE;
+
+    /// Without waiting, because the connection can hold the memory of earlier requests. The client repeats the batch.
+    const auto reserve = [&](size_t bytes)
+    {
+        auto lease = broker.request_memory.tryReserve(bytes + std::max(count, 0) * sizeof(BatchRecord));
+        if (!lease)
+            throw Exception(ErrorCodes::TOO_MANY_SIMULTANEOUS_QUERIES, "Not enough memory to decompress a batch from a Kafka client");
+        memory.emplace(std::move(*lease));
+    };
 
     try
     {
         Reader reader(*part.records);
-        batch = RecordBatch::decode(reader);
+        batch = RecordBatch::decode(reader, KafkaBroker::max_decompressed_batch_bytes, reserve);
         if (!reader.empty() || batch.records.empty() || batch.last_offset_delta != static_cast<Int32>(batch.records.size() - 1))
             return BrokerError::CORRUPT_MESSAGE;
         const bool is_plain = batch.producer_id == -1 && batch.producer_epoch == -1 && batch.base_sequence == -1;
         const bool is_idempotent = batch.producer_id >= 0 && batch.producer_epoch >= 0 && batch.base_sequence >= 0;
-        if (batch.attributes != 0 || !(is_plain || is_idempotent))
+        if ((batch.attributes & ~7) != 0 || !(is_plain || is_idempotent))
             return BrokerError::INVALID_CONFIG;
-        if (batch.records.size() > static_cast<size_t>(kafka_offsets_per_block))
-            return BrokerError::MESSAGE_TOO_LARGE;
         Int32 ordinal = 0;
         for (const auto & record : batch.records)
         {
@@ -149,6 +165,11 @@ Int16 decodeBatch(const ProducePartitionData & part, RecordBatch & batch)
             if (record.offset_delta != ordinal++ || common::addOverflow(batch.first_timestamp, record.timestamp_delta, timestamp))
                 return BrokerError::INVALID_RECORD;
         }
+    }
+    catch (const DecompressedSizeException &)
+    {
+        /// The Java client splits the batch then.
+        return BrokerError::MESSAGE_TOO_LARGE;
     }
     catch (const Kafka::Exception &)
     {
@@ -285,6 +306,14 @@ String handleFetch(KafkaBroker & broker, Reader & r, const RequestHeader & heade
 {
     const auto request = decodeRequest<FetchRequest>(r, header.api_version);
     const size_t total_parts = checkFanout(broker, request.topics, [](const FetchTopic & t) { return t.partitions.size(); });
+    if (request.session_id != 0)
+    {
+        /// Every response says that there is no session, so that all requests have all partitions.
+        FetchResponse response;
+        response.error_code = BrokerError::FETCH_SESSION_ID_NOT_FOUND;
+        return encodeResponse(header, response);
+    }
+    const bool can_read = broker.endpoint.compression != CompressionType::Zstd || header.api_version >= fetch_zstd_min_version;
     const auto wait = std::chrono::milliseconds(request.min_bytes > 0 ? std::clamp(request.max_wait_ms, 0, max_fetch_wait_ms) : 0);
     const auto deadline = KafkaLog::Clock::now() + wait;
 
@@ -300,7 +329,7 @@ String handleFetch(KafkaBroker & broker, Reader & r, const RequestHeader & heade
         payloads.reserve(total_parts); /// Keep the views in `FetchPartitionResponse` valid until encoding.
         std::shared_ptr<KafkaLog::History> history;
         std::optional<Int16> history_error;
-        if (total_parts > 1 && remaining)
+        if (total_parts > 1 && remaining && can_read)
         {
             VectorWithMemoryTracking<KafkaLog::Position> positions;
             for (const auto & topic : request.topics)
@@ -335,6 +364,8 @@ String handleFetch(KafkaBroker & broker, Reader & r, const RequestHeader & heade
                 };
                 if (!known_topic || !validPartition(broker, part.partition))
                     set_error(BrokerError::UNKNOWN_TOPIC_OR_PARTITION);
+                else if (!can_read)
+                    set_error(BrokerError::UNSUPPORTED_COMPRESSION_TYPE);
                 else if (part.partition_max_bytes < 0)
                     set_error(BrokerError::INVALID_FETCH_SIZE);
                 else if (part.fetch_offset < 0)
@@ -465,12 +496,12 @@ KafkaProduce::KafkaProduce(KafkaBroker & broker, StringWithMemoryTracking frame_
             else
             {
                 auto & item = pending.emplace_back(
-                    Pending{response.responses.size() - 1, topic_response.partition_responses.size() - 1, {}, {}});
-                partition_response.error_code = decodeBatch(part, item.batch);
-                if (partition_response.error_code)
-                    continue;
+                    Pending{response.responses.size() - 1, topic_response.partition_responses.size() - 1, {}, {}, {}});
                 try
                 {
+                    partition_response.error_code = decodeBatch(broker, part, header.api_version, item.batch, item.memory);
+                    if (partition_response.error_code)
+                        continue;
                     item.result = broker.writer.append(
                         broker.session, {topic.name, part.index}, item.batch, /*quorum=*/request.acks == -1, request.timeout_ms);
                 }

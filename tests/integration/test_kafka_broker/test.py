@@ -1,3 +1,4 @@
+import json
 import time
 from contextlib import closing
 
@@ -161,6 +162,38 @@ def test_empty_partition_cursor():
         message = client.poll(30)
         assert message is not None and message.error() is None
         assert (message.offset(), message.value()) == (offset, b"first")
+
+
+@pytest.mark.parametrize("codec", ["gzip", "snappy", "lz4", "zstd"])
+def test_compressed_batches(codec):
+    """The client decides from the versions of the requests whether it can compress, and does not report if it cannot."""
+    sent = []
+    producer = Producer(
+        {
+            "bootstrap.servers": f"{a.ip_address}:19093",
+            "compression.type": codec,
+            "statistics.interval.ms": 100,
+            "stats_cb": lambda text: sent.append(json.loads(text)["tx_bytes"]),
+        }
+    )
+    offsets = []
+    values = [f"{codec} {i} ".encode() * 1000 for i in range(200)]
+    for value in values:
+        producer.produce(
+            "payments",
+            value,
+            partition=0,
+            on_delivery=lambda error, message: offsets.append(message.offset()),
+        )
+    assert producer.flush(30) == 0
+    while not sent or not sent[-1]:
+        producer.poll(0.1)
+    assert sent[-1] < sum(map(len, values)) / 4, "Not compressed"
+    with consumer(a, codec) as client:
+        messages = replay(client, "payments", 0, offsets[0], 200)
+        assert [(offset, value) for offset, _, value, _ in messages] == list(
+            zip(offsets, values)
+        )
 
 
 def test_idempotent_producer_survives_a_dead_server():

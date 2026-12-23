@@ -86,6 +86,7 @@ Then add an endpoint to the configuration of every server. Only `broker_id` diff
 | `partitions` | Number of partitions of every topic, from 1 to 1024 | Required |
 | `broker_id` | Identifies this server in `brokers`. It must be different on every server | `1` |
 | `brokers` | Addresses of all servers, as clients reach them. Without it, clients only know the server that they are connected to, cannot move to another one, and cannot use [consumer groups](#consumer-groups) | Empty |
+| `compression` | How the server compresses batches for consumers: `none`, `gzip`, `snappy`, `lz4` or `zstd`. See [compression](#compression) | `none` |
 | `max_connections` | Further connections are refused | `1024` |
 | `producer_expiration_seconds` | How long the state of an idle producer is kept in ClickHouse Keeper | `604800` (7 days) |
 | `offset_expiration_seconds` | How long the committed offsets of a consumer group are kept after its last member has left | `604800` (7 days) |
@@ -114,6 +115,17 @@ Each commit is a transaction in ClickHouse Keeper, so commit after batches of re
 ## Write small batches fast {#small-batches}
 
 All batches that wait at the same time share an insert, so throughput grows with the number of batches that are in flight, not with the number of Kafka partitions. Keep several requests in flight on each connection. `max.in.flight.requests.per.connection=5` is the most that idempotent producers can use, and the default of the Java client. A server handles up to 100 for each connection.
+
+## Compress batches {#compression}
+
+Producers can use every `compression.type`. The server decompresses the batches, so the table has the same rows as without compression, and its columns are compressed as in every other table.
+
+Consumers get batches as the parameter `compression` says, no matter how the producer has sent them. The server compresses a batch once for all consumers that read it from memory. Batches that would not get smaller are sent as they are.
+
+- `lz4` is a good choice if records look alike, for example JSON. It takes little CPU.
+- `zstd` makes batches smaller, but consumers need a client that supports version 10 of `Fetch` requests (Kafka 2.1). Older ones get the error `UNSUPPORTED_COMPRESSION_TYPE`.
+
+The records of a compressed batch can have at most 16 MiB after decompression.
 
 ## Operate the interface {#operate}
 
@@ -187,8 +199,8 @@ Do not drop the current day or use `TRUNCATE` for retention. They also remove th
 - There is no authentication and no encryption. Every client that reaches the port acts as `default_session_user`. Only expose the port to a trusted network.
 - Consumer groups only have the classic protocol. Consumers with `group.protocol=consumer` cannot join a group. The default of the clients is `classic`.
 - Offsets are not consecutive, so the consumer lag that clients and Kafka tools compute from them is too high.
-- Compressed batches, transactions and topic administration are not supported. Set `compression.type=none` for producers.
-- A batch can have at most 1 MiB and a request 8 MiB.
+- Transactions and topic administration are not supported.
+- A batch can have at most 1 MiB, compressed or not, and a request 8 MiB.
 - Offsets cannot be looked up by timestamp.
 - Do not use `ALTER TABLE ... FORGET PARTITION`. After it, consumers that wait at the start of an empty partition can get `OFFSET_OUT_OF_RANGE`.
 - Insert into the table only through the interface. An SQL `INSERT` can add records to a previous day, and consumers that are already past it miss them. Rows from an SQL `INSERT` are only consumed completely if `ordinal` counts from 0 without gaps for each topic and partition in each block.
