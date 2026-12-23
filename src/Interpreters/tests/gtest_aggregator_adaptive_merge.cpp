@@ -305,3 +305,68 @@ TEST(AggregatorAdaptiveStaging, ConstantSerializedKey)
     const decltype(groups) expected{{{String(100, 'a'), 1}, all_rows}, {{String(100, 'b'), 2}, all_rows}};
     EXPECT_EQ(groups, expected);
 }
+
+/// Three producers freeze at their first key. A follower whose staged records repeat their keys four times, too few for
+/// a thaw of its own, stays frozen while one of the three frozen producers thawed on its own records, and thaws once
+/// two did. Its thaw does not count toward the half, and the verdict of the run counts it as a thawed producer.
+TEST(AggregatorAdaptiveStaging, ThawTogetherAfterHalfOfTheFrozenProducersThawed)
+{
+    MainThreadStatus::getInstance();
+    tryRegisterAggregateFunctions();
+
+    const auto number = std::make_shared<DataTypeUInt64>();
+    const AggregateDescriptions aggregates{makeAggregate("sum", {"n"}, {number})};
+    const Block header({{number->createColumn(), number, "k"}, {number->createColumn(), number, "n"}});
+    Aggregator aggregator(header, makeAdaptiveParams({"k"}, aggregates));
+    auto session = aggregator.createAdaptiveSession(3);
+    AggregatedDataVariants s[3];
+    AdaptiveAggregationProducer p[3]{
+        AdaptiveAggregationProducer(session), AdaptiveAggregationProducer(session), AdaptiveAggregationProducer(session)};
+
+    const auto feed
+        = [&](AdaptiveAggregationProducer & producer, AggregatedDataVariants & source, UInt64 base, UInt64 distinct, size_t rows)
+    {
+        auto keys = ColumnUInt64::create();
+        auto values = ColumnUInt64::create();
+        for (size_t i = 0; i < rows; ++i)
+        {
+            keys->insertValue(base + i % distinct);
+            values->insertValue(i);
+        }
+        ColumnRawPtrs key_columns(1);
+        Aggregator::AggregateColumns aggregate_columns(aggregates.size());
+        bool no_more_keys = false;
+        ASSERT_TRUE(aggregator.executeOnBlock(
+            Columns{std::move(keys), std::move(values)}, 0, rows, source, key_columns, aggregate_columns, no_more_keys, &producer));
+    };
+
+    for (size_t i = 0; i < 3; ++i)
+    {
+        feed(p[i], s[i], 0, 1, 1);
+        ASSERT_TRUE(p[i].isFrozen());
+    }
+    EXPECT_EQ(session->frozen_producers.load(), 3);
+
+    feed(p[1], s[1], 1'000'000, 8'192, 32'768);
+    ASSERT_TRUE(p[1].isFrozen());
+
+    feed(p[0], s[0], 2'000'000, 1'024, 102'400);
+    ASSERT_TRUE(p[0].isBaseline());
+    EXPECT_EQ(session->self_thawed_producers.load(), 1);
+
+    feed(p[1], s[1], 1'000'000, 1, 1);
+    EXPECT_TRUE(p[1].isFrozen());
+
+    feed(p[2], s[2], 3'000'000, 1'024, 102'400);
+    ASSERT_TRUE(p[2].isBaseline());
+    EXPECT_EQ(session->self_thawed_producers.load(), 2);
+
+    feed(p[1], s[1], 1'000'000, 1, 1);
+    EXPECT_TRUE(p[1].isBaseline());
+    EXPECT_EQ(session->self_thawed_producers.load(), 2);
+
+    for (size_t i = 0; i < 3; ++i)
+        aggregator.finishAdaptiveProducer(s[i], p[i]);
+    EXPECT_EQ(session->frozen_producers.load(), 3);
+    EXPECT_EQ(session->thawed_producers, 3);
+}

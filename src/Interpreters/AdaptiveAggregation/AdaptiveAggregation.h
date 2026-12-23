@@ -47,6 +47,9 @@ inline constexpr size_t ADAPTIVE_AGGREGATION_NUM_BUCKETS = 256;
 /// heavy their keys and arguments are. Unless the aggregation has a single input stream, it fires
 /// only while the staged records are a fair share of the thread's rows: a table that absorbs nearly
 /// every row in place loses little to a sliver of repeated misses.
+/// Once at least half of the threads that froze thawed on that evidence, a frozen thread whose staged
+/// records repeat their keys more than twice thaws as well, with neither the bound nor the share: its
+/// stream is cut from the same scan (see `Aggregator::advanceAdaptiveProducer`).
 ///
 /// Merge phase: at the end of input every thread hands its partitions to the session and indexes the cells of its
 /// local table by the same partitions. The merge task owning bucket b then merges the bucket's partitions a few at a
