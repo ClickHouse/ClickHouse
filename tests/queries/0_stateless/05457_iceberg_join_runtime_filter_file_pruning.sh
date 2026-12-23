@@ -36,61 +36,48 @@ SETTINGS="enable_join_runtime_filters = 1, join_algorithm = 'hash', enable_join_
     join_runtime_filter_min_probe_rows = 0, query_plan_join_swap_table = 'false', query_plan_optimize_join_order_randomize = 0,
     use_hash_table_stats_for_join_reordering = 0, enable_parallel_replicas = 0, use_iceberg_metadata_files_cache = 0"
 
-# Runs the query with the pruning on and off: both must return the same rows.
-probe() { # probe <tag> <query> [<extra settings>] [<max_threads>]
-    local extra="${3:+, $3}, max_threads = ${4:-1}"
-    ${CLICKHOUSE_CLIENT} --query "
-        $2 SETTINGS ${SETTINGS}${extra}, use_join_runtime_filters_for_iceberg_pruning = 1, log_comment = '${CLICKHOUSE_DATABASE}_$1_on';
-        $2 SETTINGS ${SETTINGS}${extra}, use_join_runtime_filters_for_iceberg_pruning = 0, log_comment = '${CLICKHOUSE_DATABASE}_$1_off';"
+# Adds the query with the pruning on and off: both must return the same rows. Every query runs in one client call.
+queries=""
+comments=""
+headers=()
+probe() { # probe <header> <tag> <query> [<extra settings>] [<max_threads>]
+    local extra="${4:+, $4}, max_threads = ${5:-1}"
+    headers+=("$1")
+    queries+="
+        $3 SETTINGS ${SETTINGS}${extra}, use_join_runtime_filters_for_iceberg_pruning = 1, log_comment = '${CLICKHOUSE_DATABASE}_$2_on';
+        $3 SETTINGS ${SETTINGS}${extra}, use_join_runtime_filters_for_iceberg_pruning = 0, log_comment = '${CLICKHOUSE_DATABASE}_$2_off';"
+    comments+="${comments:+, }'${CLICKHOUSE_DATABASE}_$2_on', '${CLICKHOUSE_DATABASE}_$2_off'"
 }
 
-# The number of data files the probe pruned, with the pruning on and off; with a second argument `> 0`, whether it pruned any.
-report() { # report <tag> [> 0]
-    ${CLICKHOUSE_CLIENT} --query "
-        SYSTEM FLUSH LOGS query_log;
-        SELECT replaceOne(log_comment, '${CLICKHOUSE_DATABASE}_', ''), ProfileEvents['IcebergRuntimeFilterPrunedFiles'] ${2:-}
-        FROM system.query_log
-        WHERE current_database = currentDatabase() AND type = 'QueryFinish'
-            AND log_comment IN ('${CLICKHOUSE_DATABASE}_$1_on', '${CLICKHOUSE_DATABASE}_$1_off')
-        ORDER BY log_comment DESC
-        SETTINGS enable_parallel_replicas = 0"
-}
+probe '--- A an exact set of keys ---' a "SELECT count(), sum(v) FROM fact AS f INNER JOIN dim AS d ON f.k = d.k"
+probe '--- A2 the same through the iterator wrapper of a static filter ---' a2 "SELECT count(), sum(v) FROM fact AS f INNER JOIN dim AS d ON f.k = d.k WHERE f.v >= 0"
+probe '--- A4 the same with 4 threads ---' a4 "SELECT count(), sum(v) FROM fact AS f INNER JOIN dim AS d ON f.k = d.k" "" 4
+probe '--- B the [min, max] range when the exact set is too large ---' b "SELECT count(), sum(v) FROM fact AS f INNER JOIN dim AS d ON f.k = d.k" "join_runtime_filter_exact_values_limit = 1"
+probe '--- C a key under two casts prunes nothing ---' c "SELECT count(), sum(v) FROM fact AS f INNER JOIN dim64 AS d ON CAST(f.k AS UInt8) = d.k"
+probe '--- D a Nullable key ---' d "SELECT count(), sum(v) FROM fact AS f INNER JOIN dim AS d ON f.nk = d.k"
+probe '--- E a key under one cast ---' e "SELECT count(), sum(v) FROM fact AS f INNER JOIN dim AS d ON f.k32 = d.k"
+probe '--- H LEFT ANTI prunes nothing ---' h "SELECT count() FROM fact AS f LEFT ANTI JOIN dim AS d ON f.k = d.k"
+probe '--- F a key cast to Bool, compared with a UInt8 key ---' f "SELECT count(), sum(v) FROM fact AS f INNER JOIN dim_u8 AS d ON CAST(f.k32 AS Bool) = d.k"
 
-echo '--- A an exact set of keys ---'
-probe a "SELECT count(), sum(v) FROM fact AS f INNER JOIN dim AS d ON f.k = d.k"
-report a
+# Each query returns one row.
+mapfile -t rows < <(${CLICKHOUSE_CLIENT} --query "${queries}")
 
-echo '--- A2 the same through the iterator wrapper of a static filter ---'
-probe a2 "SELECT count(), sum(v) FROM fact AS f INNER JOIN dim AS d ON f.k = d.k WHERE f.v >= 0"
-report a2
+# The number of data files each query pruned, in the order of the queries; for A4, which runs with 4 threads, whether it
+# pruned any.
+mapfile -t pruned < <(${CLICKHOUSE_CLIENT} --query "
+    SYSTEM FLUSH LOGS query_log;
+    SELECT replaceOne(log_comment, '${CLICKHOUSE_DATABASE}_', ''),
+        if(log_comment IN ('${CLICKHOUSE_DATABASE}_a4_on', '${CLICKHOUSE_DATABASE}_a4_off'),
+            toUInt64(ProfileEvents['IcebergRuntimeFilterPrunedFiles'] > 0), ProfileEvents['IcebergRuntimeFilterPrunedFiles'])
+    FROM system.query_log
+    WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment IN (${comments})
+    ORDER BY indexOf([${comments}], log_comment)
+    SETTINGS enable_parallel_replicas = 0")
 
-echo '--- A4 the same with 4 threads ---'
-probe a4 "SELECT count(), sum(v) FROM fact AS f INNER JOIN dim AS d ON f.k = d.k" "" 4
-report a4 "> 0"
-
-echo '--- B the [min, max] range when the exact set is too large ---'
-probe b "SELECT count(), sum(v) FROM fact AS f INNER JOIN dim AS d ON f.k = d.k" "join_runtime_filter_exact_values_limit = 1"
-report b
-
-echo '--- C a key under two casts prunes nothing ---'
-probe c "SELECT count(), sum(v) FROM fact AS f INNER JOIN dim64 AS d ON CAST(f.k AS UInt8) = d.k"
-report c
-
-echo '--- D a Nullable key ---'
-probe d "SELECT count(), sum(v) FROM fact AS f INNER JOIN dim AS d ON f.nk = d.k"
-report d
-
-echo '--- E a key under one cast ---'
-probe e "SELECT count(), sum(v) FROM fact AS f INNER JOIN dim AS d ON f.k32 = d.k"
-report e
-
-echo '--- H LEFT ANTI prunes nothing ---'
-probe h "SELECT count() FROM fact AS f LEFT ANTI JOIN dim AS d ON f.k = d.k"
-report h
-
-echo '--- F a key cast to Bool, compared with a UInt8 key ---'
-probe f "SELECT count(), sum(v) FROM fact AS f INNER JOIN dim_u8 AS d ON CAST(f.k32 AS Bool) = d.k"
-report f
+for i in "${!headers[@]}"; do
+    echo "${headers[i]}"
+    printf '%s\n' "${rows[@]:2*i:2}" "${pruned[@]:2*i:2}"
+done
 
 ${CLICKHOUSE_CLIENT} --query "
     DROP TABLE IF EXISTS fact SYNC;

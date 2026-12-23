@@ -69,7 +69,7 @@ static std::string getFormatNameFromEnv()
     return "";
 }
 
-extern "C" int LLVMFuzzerInitialize(const int * argc, char *** argv);
+extern "C" int LLVMFuzzerInitialize(int * argc, char *** argv);
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size);
 
 #if USE_VORTEX || USE_DWARF_PARSER
@@ -117,7 +117,7 @@ static MapWithMemoryTracking<std::string, std::string> parseSettingsFromArgs(int
     return settings;
 }
 
-extern "C" int LLVMFuzzerInitialize(const int * argc, char *** argv)
+extern "C" int LLVMFuzzerInitialize(int * argc, char *** argv)
 {
     // If it's a merge coordinator don't initialize anything
     if (isMerge(*argc, *argv))

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <string>
+#include <functional>
 #include <base/pathToString.h>
 #include <map>
 #include <mutex>
@@ -148,6 +149,10 @@ struct ObjectMetadata
 {
     uint64_t size_bytes = 0;
     bool is_size_known = true;
+    /// The server removed the `Content-Encoding: gzip` of the object while serving it (GCS decompressive
+    /// transcoding), so the `gzip` implied by the file extension is already undone when reading. Detected only from
+    /// `HeadObject` responses; metadata coming from bucket listings cannot carry this information.
+    bool is_server_side_decompressed = false;
     /// True if this metadata was obtained from a real object-storage request (HEAD/listing).
     /// False for the skip_object_metadata placeholder and for metadata made by `fromTableRecords`.
     bool is_fetched = true;
@@ -207,12 +212,19 @@ struct RelativePathWithMetadata
     std::optional<String> path_for_glob_matching;
     std::optional<String> path_for_deduplication;
     bool derive_file_name_from_url_path = false;
-    /// For the caches of the decoded content of the object, such as the columns cache: the path that
-    /// identifies the object among all storages (with its namespace and connection, see
-    /// `StorageObjectStorageSource::getUniqueStoragePathIdentifier`), and the type of the storage,
-    /// which decides the source grant required to see the cached entries. Such caches are not used
-    /// for an object without them.
+    /// The path that identifies the object among all storages, see `StorageObjectStorageSource::getUniqueStoragePathIdentifier`
+    /// and `getWebObjectIdentity`. The columns cache and the Vortex metadata cache are not used for an object without it.
     std::optional<String> path_for_content_cache;
+    /// The identity of the credentials of the read, empty if the server reads with its own permissions or if a request
+    /// with the credentials has authorized the read. A hit of the Vortex metadata cache sends no request, and a reader
+    /// can be allowed to list objects but not to read them, so the cache is not used for an object without it.
+    std::optional<String> credentials_identity_for_content_cache;
+    /// Whether the read fails instead of getting the bytes of another version than `metadata->etag`, because each request
+    /// checks the ETag (`createReadBuffer`) or the opened local file is checked. The Vortex metadata cache needs it.
+    bool read_pinned_to_etag = false;
+    /// The type of the storage, which decides the source grant required to see the entries of the
+    /// columns cache. `None` for an object that the columns cache does not take, see
+    /// `getColumnsCacheTableUUIDOfExternalFile`.
     ObjectStorageType storage_type_for_content_cache = ObjectStorageType::None;
     /// The table the object is read by, which decides who may see the cached entries, or the nil
     /// UUID for a table function. See `getColumnsCacheTableUUIDOfExternalFile`.
@@ -343,6 +355,19 @@ public:
         size_t max_keys,
         bool with_tags,
         const std::optional<std::string> & start_after) const;
+
+    /// Whether `iterateWithDirectoryFilter` is implemented for this storage. It is for the storages that have
+    /// real directories, where a recursive listing is a walk of the directory tree and every directory costs a request.
+    [[nodiscard]] virtual bool supportsIterationWithDirectoryFilter() const { return false; }
+
+    /// The same as `iterate`, but the directories for which `should_descend` returns false are not listed
+    /// (the argument is the path of a directory with a trailing slash).
+    /// The listing of a glob uses it to skip the directories where nothing can match the glob.
+    /// `should_descend` must refuse every directory below some depth, as the filter of a glob without `**` does:
+    /// unlike `iterate`, this listing goes through the symbolic links to directories, which can form a loop.
+    [[nodiscard]] virtual ObjectStorageIteratorPtr iterateWithDirectoryFilter(
+        const std::string & path_prefix,
+        std::function<bool(const std::string & directory)> should_descend) const;
 
     /// Whether `listObjectsSingleLevel` is implemented for this storage.
     /// When true, the listing of a glob can be parallelized by walking the "directory" tree
