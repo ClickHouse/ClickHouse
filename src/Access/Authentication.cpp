@@ -146,7 +146,7 @@ namespace
 
 #if USE_LIBPQXX
         /// libpq derives the proof from the SASLprep form of the password (`pg_fe_scram_init`); `pg_saslprep` stops at a NUL.
-        if (password.find('\0') == std::string_view::npos)
+        if (!password.contains('\0'))
         {
             const String password_str(password);
             char * prepared = nullptr;

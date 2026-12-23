@@ -1787,7 +1787,7 @@ class ScrambleSHA256Auth : public AuthenticationMethod
 
     /// The salt of a name without a SCRAM verifier this exchange can use: formatted as a generated `scram_sha256_password` salt
     /// (64 uppercase hex) and stable per name, so that such a name cannot be told from a user that has one.
-    String getMockSalt(const String & user_name) const
+    [[nodiscard]] String getMockSalt(const String & user_name) const
     {
 #if USE_SSL
         const auto digest = hmacSHA256(

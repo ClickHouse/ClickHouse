@@ -92,7 +92,7 @@ String expectedServerFinalMessage(const String & password, const ScramSHA256Cred
 }
 
 /// Returns 0 if the login succeeds, else the code of the exception.
-int login(std::vector<AuthenticationData> methods, const ScramSHA256Credentials & credentials)
+int tryLogin(std::vector<AuthenticationData> methods, const ScramSHA256Credentials & credentials)
 {
     AccessControl access_control;
     MemoryAccessStorage storage("memory", access_control.getChangesNotifier(), /* allow_backup = */ false);
@@ -122,16 +122,16 @@ int login(std::vector<AuthenticationData> methods, const ScramSHA256Credentials 
 
 TEST(ScramSHA256Credentials, PlaintextPassword)
 {
-    EXPECT_EQ(login({plaintext("p")}, clientCredentials("p", salt)), 0);
-    EXPECT_EQ(login({plaintext("p")}, clientCredentials("wrong", salt)), ErrorCodes::WRONG_PASSWORD);
+    EXPECT_EQ(tryLogin({plaintext("p")}, clientCredentials("p", salt)), 0);
+    EXPECT_EQ(tryLogin({plaintext("p")}, clientCredentials("wrong", salt)), ErrorCodes::WRONG_PASSWORD);
     /// The proof cannot carry the one-time password.
-    EXPECT_EQ(login({plaintext("p", OneTimePasswordSecret{"JBSWY3DPEHPK3PXP"})}, clientCredentials("p", salt)), ErrorCodes::WRONG_PASSWORD);
+    EXPECT_EQ(tryLogin({plaintext("p", OneTimePasswordSecret{"JBSWY3DPEHPK3PXP"})}, clientCredentials("p", salt)), ErrorCodes::WRONG_PASSWORD);
 }
 
 TEST(ScramSHA256Credentials, ScramPassword)
 {
-    EXPECT_EQ(login({scram("p", salt)}, clientCredentials("p", salt)), 0);
-    EXPECT_EQ(login({scram("p", salt)}, clientCredentials("wrong", salt)), ErrorCodes::WRONG_PASSWORD);
+    EXPECT_EQ(tryLogin({scram("p", salt)}, clientCredentials("p", salt)), 0);
+    EXPECT_EQ(tryLogin({scram("p", salt)}, clientCredentials("wrong", salt)), ErrorCodes::WRONG_PASSWORD);
 }
 
 TEST(ScramSHA256Credentials, MethodThatTheProofCannotCheckNarrowsTheSession)
@@ -139,19 +139,19 @@ TEST(ScramSHA256Credentials, MethodThatTheProofCannotCheckNarrowsTheSession)
     /// The frontend refuses to run the exchange for this user, but the user can be altered while the client answers.
     auto limited = sha256("p");
     limited.setGrants({AccessRightsElement(AccessType::SELECT, "system", "one")});
-    EXPECT_EQ(login({plaintext("p"), limited}, clientCredentials("p", salt)), ErrorCodes::WRONG_PASSWORD);
-    EXPECT_EQ(login({plaintext("p"), sha256("p")}, clientCredentials("p", salt)), 0);
+    EXPECT_EQ(tryLogin({plaintext("p"), limited}, clientCredentials("p", salt)), ErrorCodes::WRONG_PASSWORD);
+    EXPECT_EQ(tryLogin({plaintext("p"), sha256("p")}, clientCredentials("p", salt)), 0);
 }
 
 TEST(ScramSHA256Credentials, ExpiredScramPasswordSharedWithPlaintextPassword)
 {
     auto expired = scram("p", salt);
     expired.setValidUntil(past);
-    EXPECT_EQ(login({plaintext("p"), expired}, clientCredentials("p", salt)), ErrorCodes::WRONG_PASSWORD);
+    EXPECT_EQ(tryLogin({plaintext("p"), expired}, clientCredentials("p", salt)), ErrorCodes::WRONG_PASSWORD);
 
     auto expired_other_password = scram("q", salt);
     expired_other_password.setValidUntil(past);
-    EXPECT_EQ(login({plaintext("p"), expired_other_password}, clientCredentials("p", salt)), 0);
+    EXPECT_EQ(tryLogin({plaintext("p"), expired_other_password}, clientCredentials("p", salt)), 0);
 }
 
 #if USE_LIBPQXX
@@ -159,17 +159,17 @@ TEST(ScramSHA256Credentials, PlaintextPasswordNormalizedWithSASLprep)
 {
     /// A soft hyphen is mapped to nothing by SASLprep, so libpq derives the proof from "ab".
     const String password = "a\xC2\xAD" "b";
-    EXPECT_EQ(login({plaintext(password)}, clientCredentials("ab", salt)), 0);
-    EXPECT_EQ(login({plaintext(password)}, clientCredentials(password, salt)), 0);
-    EXPECT_EQ(login({plaintext(password)}, clientCredentials("a b", salt)), ErrorCodes::WRONG_PASSWORD);
+    EXPECT_EQ(tryLogin({plaintext(password)}, clientCredentials("ab", salt)), 0);
+    EXPECT_EQ(tryLogin({plaintext(password)}, clientCredentials(password, salt)), 0);
+    EXPECT_EQ(tryLogin({plaintext(password)}, clientCredentials("a b", salt)), ErrorCodes::WRONG_PASSWORD);
 }
 #endif
 
 TEST(ScramSHA256Credentials, PlaintextPasswordWithNulByte)
 {
     const String password("pre\0suf", 7);
-    EXPECT_EQ(login({plaintext(password)}, clientCredentials("pre", salt)), ErrorCodes::WRONG_PASSWORD);
-    EXPECT_EQ(login({plaintext(password)}, clientCredentials(password, salt)), 0);
+    EXPECT_EQ(tryLogin({plaintext(password)}, clientCredentials("pre", salt)), ErrorCodes::WRONG_PASSWORD);
+    EXPECT_EQ(tryLogin({plaintext(password)}, clientCredentials(password, salt)), 0);
 }
 
 TEST(ScramSHA256Credentials, ServerFinalMessageOfRFC7677)
