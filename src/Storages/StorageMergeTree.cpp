@@ -540,7 +540,7 @@ StorageMergeTree::StorageMergeTree(
 
     loadMutations();
     loadDeduplicationLog();
-    prewarmCaches(getActivePartsLoadingThreadPool().get(), getCachesToPrewarm(0));
+    tryPrewarmCaches(getActivePartsLoadingThreadPool().get(), getCachesToPrewarm(0));
 }
 
 

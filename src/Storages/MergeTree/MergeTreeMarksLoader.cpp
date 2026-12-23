@@ -46,12 +46,14 @@ namespace ErrorCodes
     extern const int CORRUPTED_DATA;
     extern const int LOGICAL_ERROR;
     extern const int ASYNC_LOAD_CANCELED;
+    extern const int FAULT_INJECTED;
 }
 
 namespace FailPoints
 {
     extern const char marks_loader_hold_task_until_canceled[];
     extern const char merge_tree_marks_load_sync_sleep[];
+    extern const char merge_tree_marks_load_throw[];
 }
 
 MergeTreeMarksGetter::MergeTreeMarksGetter(
@@ -195,6 +197,11 @@ MergeTreeMarksGetterPtr MergeTreeMarksLoader::makeGetter() const
 MarkCache::MappedPtr MergeTreeMarksLoader::loadMarksImpl()
 {
     LOG_TEST(getLogger("MergeTreeMarksLoader"), "Loading marks from path {}", mrk_path);
+
+    fiu_do_on(FailPoints::merge_tree_marks_load_throw,
+    {
+        throw Exception(ErrorCodes::FAULT_INJECTED, "Injected failure while loading marks from {}", mrk_path);
+    });
 
     /// Memory for marks must not be accounted as memory usage for query, because they are stored in shared cache.
     ServerOwnedMemoryScope temporarily_disable_memory_tracker;
