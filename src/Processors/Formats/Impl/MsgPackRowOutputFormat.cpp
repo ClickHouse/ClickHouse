@@ -1,14 +1,11 @@
 #include <Processors/Formats/Impl/MsgPackRowOutputFormat.h>
 #include <Processors/Port.h>
 
-#if USE_MSGPACK
-
 #include <Common/assert_cast.h>
 #include <Common/checkStackSize.h>
 
 #include <Core/UUID.h>
 
-#include <IO/WriteBufferFromString.h>
 #include <IO/WriteHelpers.h>
 
 #include <DataTypes/DataTypeArray.h>
@@ -28,6 +25,7 @@
 #include <Columns/ColumnLowCardinality.h>
 
 #include <Formats/FormatFactory.h>
+#include <Formats/MsgPack.h>
 #include <Formats/MsgPackExtensionTypes.h>
 
 
@@ -39,8 +37,19 @@ namespace ErrorCodes
     extern const int ILLEGAL_COLUMN;
 }
 
+namespace
+{
+
+void writeBinaryString(std::string_view data, WriteBuffer & out)
+{
+    MsgPack::writeBinaryHeader(data.size(), out);
+    out.write(data.data(), data.size());
+}
+
+}
+
 MsgPackRowOutputFormat::MsgPackRowOutputFormat(WriteBuffer & out_, SharedHeader header_, const FormatSettings & format_settings_)
-    : IRowOutputFormat(std::move(header_), out_), packer(out_), format_settings(format_settings_) {}
+    : IRowOutputFormat(std::move(header_), out_), format_settings(format_settings_) {}
 
 void MsgPackRowOutputFormat::serializeField(const IColumn & column, DataTypePtr data_type, size_t row_num)
 {
@@ -48,152 +57,95 @@ void MsgPackRowOutputFormat::serializeField(const IColumn & column, DataTypePtr 
     {
         case TypeIndex::UInt8:
         {
-            packer.pack_uint8(assert_cast<const ColumnUInt8 &>(column).getElement(row_num));
+            MsgPack::writeUnsignedInteger(assert_cast<const ColumnUInt8 &>(column).getElement(row_num), out);
             return;
         }
         case TypeIndex::Date: [[fallthrough]];
         case TypeIndex::UInt16:
         {
-            packer.pack_uint16(assert_cast<const ColumnUInt16 &>(column).getElement(row_num));
+            MsgPack::writeUnsignedInteger(assert_cast<const ColumnUInt16 &>(column).getElement(row_num), out);
             return;
         }
         case TypeIndex::DateTime: [[fallthrough]];
         case TypeIndex::UInt32:
         {
-            packer.pack_uint32(assert_cast<const ColumnUInt32 &>(column).getElement(row_num));
+            MsgPack::writeUnsignedInteger(assert_cast<const ColumnUInt32 &>(column).getElement(row_num), out);
             return;
         }
         case TypeIndex::IPv4:
         {
-            packer.pack_uint32(assert_cast<const ColumnIPv4 &>(column).getElement(row_num));
+            MsgPack::writeUnsignedInteger(assert_cast<const ColumnIPv4 &>(column).getElement(row_num).toUnderType(), out);
             return;
         }
         case TypeIndex::UInt64:
         {
-            packer.pack_uint64(assert_cast<const ColumnUInt64 &>(column).getElement(row_num));
+            MsgPack::writeUnsignedInteger(assert_cast<const ColumnUInt64 &>(column).getElement(row_num), out);
             return;
         }
         case TypeIndex::Enum8: [[fallthrough]];
         case TypeIndex::Int8:
         {
-            packer.pack_int8(assert_cast<const ColumnInt8 &>(column).getElement(row_num));
+            MsgPack::writeSignedInteger(assert_cast<const ColumnInt8 &>(column).getElement(row_num), out);
             return;
         }
         case TypeIndex::Enum16: [[fallthrough]];
         case TypeIndex::Int16:
         {
-            packer.pack_int16(assert_cast<const ColumnInt16 &>(column).getElement(row_num));
+            MsgPack::writeSignedInteger(assert_cast<const ColumnInt16 &>(column).getElement(row_num), out);
             return;
         }
         case TypeIndex::Date32: [[fallthrough]];
         case TypeIndex::Int32:
         {
-            packer.pack_int32(assert_cast<const ColumnInt32 &>(column).getElement(row_num));
+            MsgPack::writeSignedInteger(assert_cast<const ColumnInt32 &>(column).getElement(row_num), out);
             return;
         }
         case TypeIndex::Int64:
         {
-            packer.pack_int64(assert_cast<const ColumnInt64 &>(column).getElement(row_num));
+            MsgPack::writeSignedInteger(assert_cast<const ColumnInt64 &>(column).getElement(row_num), out);
             return;
         }
-        case TypeIndex::Int128:
+        /// The bytes of the value in memory.
+        case TypeIndex::Int128: [[fallthrough]];
+        case TypeIndex::UInt128: [[fallthrough]];
+        case TypeIndex::Int256: [[fallthrough]];
+        case TypeIndex::UInt256: [[fallthrough]];
+        case TypeIndex::Int512: [[fallthrough]];
+        case TypeIndex::UInt512: [[fallthrough]];
+        case TypeIndex::Decimal128: [[fallthrough]];
+        case TypeIndex::Decimal256: [[fallthrough]];
+        case TypeIndex::Decimal512: [[fallthrough]];
+        case TypeIndex::String: [[fallthrough]];
+        case TypeIndex::FixedString: [[fallthrough]];
+        case TypeIndex::IPv6:
         {
-            packer.pack_bin(static_cast<unsigned>(sizeof(Int128)));
-            packer.pack_bin_body(column.getDataAt(row_num).data(), sizeof(Int128)); /// NOLINT(bugprone-suspicious-stringview-data-usage)
-            return;
-        }
-        case TypeIndex::UInt128:
-        {
-            packer.pack_bin(static_cast<unsigned>(sizeof(UInt128)));
-            packer.pack_bin_body(column.getDataAt(row_num).data(), sizeof(UInt128)); /// NOLINT(bugprone-suspicious-stringview-data-usage)
-            return;
-        }
-        case TypeIndex::Int256:
-        {
-            packer.pack_bin(static_cast<unsigned>(sizeof(Int256)));
-            packer.pack_bin_body(column.getDataAt(row_num).data(), sizeof(Int256)); /// NOLINT(bugprone-suspicious-stringview-data-usage)
-            return;
-        }
-        case TypeIndex::Int512:
-        {
-            packer.pack_bin(static_cast<unsigned>(sizeof(Int512)));
-            packer.pack_bin_body(column.getDataAt(row_num).data(), sizeof(Int512)); /// NOLINT(bugprone-suspicious-stringview-data-usage)
-            return;
-        }
-        case TypeIndex::UInt256:
-        {
-            packer.pack_bin(static_cast<unsigned>(sizeof(UInt256)));
-            packer.pack_bin_body(column.getDataAt(row_num).data(), sizeof(UInt256)); /// NOLINT(bugprone-suspicious-stringview-data-usage)
-            return;
-        }
-        case TypeIndex::UInt512:
-        {
-            packer.pack_bin(static_cast<unsigned>(sizeof(UInt512)));
-            packer.pack_bin_body(column.getDataAt(row_num).data(), sizeof(UInt512)); /// NOLINT(bugprone-suspicious-stringview-data-usage)
+            writeBinaryString(column.getDataAt(row_num), out);
             return;
         }
         case TypeIndex::Float32:
         {
-            packer.pack_float(assert_cast<const ColumnFloat32 &>(column).getElement(row_num));
+            MsgPack::writeFloat32(assert_cast<const ColumnFloat32 &>(column).getElement(row_num), out);
             return;
         }
         case TypeIndex::Float64:
         {
-            packer.pack_double(assert_cast<const ColumnFloat64 &>(column).getElement(row_num));
+            MsgPack::writeFloat64(assert_cast<const ColumnFloat64 &>(column).getElement(row_num), out);
             return;
         }
         case TypeIndex::DateTime64:
         {
-            packer.pack_uint64(assert_cast<const DataTypeDateTime64::ColumnType &>(column).getElement(row_num));
+            /// As `uint 64`: a negative value is written as its two's complement.
+            MsgPack::writeUnsignedInteger(static_cast<UInt64>(assert_cast<const DataTypeDateTime64::ColumnType &>(column).getElement(row_num).value), out);
             return;
         }
         case TypeIndex::Decimal32:
         {
-            packer.pack_int32(assert_cast<const ColumnDecimal<Decimal32> &>(column).getElement(row_num));
+            MsgPack::writeSignedInteger(assert_cast<const ColumnDecimal<Decimal32> &>(column).getElement(row_num).value, out);
             return;
         }
         case TypeIndex::Decimal64:
         {
-            packer.pack_int64(assert_cast<const ColumnDecimal<Decimal64> &>(column).getElement(row_num));
-            return;
-        }
-        case TypeIndex::Decimal128:
-        {
-            packer.pack_bin(static_cast<unsigned>(sizeof(Decimal128)));
-            packer.pack_bin_body(column.getDataAt(row_num).data(), sizeof(Decimal128)); /// NOLINT(bugprone-suspicious-stringview-data-usage)
-            return;
-        }
-        case TypeIndex::Decimal256:
-        {
-            packer.pack_bin(static_cast<unsigned>(sizeof(Decimal256)));
-            packer.pack_bin_body(column.getDataAt(row_num).data(), sizeof(Decimal256)); /// NOLINT(bugprone-suspicious-stringview-data-usage)
-            return;
-        }
-        case TypeIndex::Decimal512:
-        {
-            packer.pack_bin(static_cast<unsigned>(sizeof(Decimal512)));
-            packer.pack_bin_body(column.getDataAt(row_num).data(), sizeof(Decimal512)); /// NOLINT(bugprone-suspicious-stringview-data-usage)
-            return;
-        }
-        case TypeIndex::String:
-        {
-            const std::string_view & string = assert_cast<const ColumnString &>(column).getDataAt(row_num);
-            packer.pack_bin(static_cast<unsigned>(string.size()));
-            packer.pack_bin_body(string.data(), static_cast<unsigned>(string.size()));
-            return;
-        }
-        case TypeIndex::FixedString:
-        {
-            const std::string_view & string = assert_cast<const ColumnFixedString &>(column).getDataAt(row_num);
-            packer.pack_bin(static_cast<unsigned>(string.size()));
-            packer.pack_bin_body(string.data(), static_cast<unsigned>(string.size()));
-            return;
-        }
-        case TypeIndex::IPv6:
-        {
-            const std::string_view & data = assert_cast<const ColumnIPv6 &>(column).getDataAt(row_num);
-            packer.pack_bin(static_cast<unsigned>(data.size()));
-            packer.pack_bin_body(data.data(), static_cast<unsigned>(data.size()));
+            MsgPack::writeSignedInteger(assert_cast<const ColumnDecimal<Decimal64> &>(column).getElement(row_num).value, out);
             return;
         }
         case TypeIndex::Array:
@@ -205,7 +157,7 @@ void MsgPackRowOutputFormat::serializeField(const IColumn & column, DataTypePtr 
             ColumnArray::OffsetsView offsets = column_array.getOffsets();
             size_t offset = offsets[static_cast<ssize_t>(row_num) - 1];
             size_t size = offsets[row_num] - offset;
-            packer.pack_array(static_cast<unsigned>(size));
+            MsgPack::writeArrayHeader(size, out);
             for (size_t i = 0; i < size; ++i)
             {
                 serializeField(nested_column, nested_type, offset + i);
@@ -219,7 +171,7 @@ void MsgPackRowOutputFormat::serializeField(const IColumn & column, DataTypePtr 
             const auto & nested_types = tuple_type.getElements();
             const ColumnTuple & column_tuple = assert_cast<const ColumnTuple &>(column);
             const auto & nested_columns = column_tuple.getColumns();
-            packer.pack_array(static_cast<unsigned>(nested_types.size()));
+            MsgPack::writeArrayHeader(nested_types.size(), out);
             for (size_t i = 0; i < nested_types.size(); ++i)
                 serializeField(*nested_columns[i], nested_types[i], row_num);
             return;
@@ -231,12 +183,12 @@ void MsgPackRowOutputFormat::serializeField(const IColumn & column, DataTypePtr 
             if (!column_nullable.isNullAt(row_num))
                 serializeField(column_nullable.getNestedColumn(), nested_type, row_num);
             else
-                packer.pack_nil();
+                MsgPack::writeNil(out);
             return;
         }
         case TypeIndex::Nothing:
         {
-            packer.pack_nil();
+            MsgPack::writeNil(out);
             return;
         }
         case TypeIndex::Map:
@@ -252,7 +204,7 @@ void MsgPackRowOutputFormat::serializeField(const IColumn & column, DataTypePtr 
             const auto & offsets = nested_column.getOffsets();
             size_t offset = offsets[static_cast<ssize_t>(row_num) - 1];
             size_t size = offsets[row_num] - offset;
-            packer.pack_map(static_cast<unsigned>(size));
+            MsgPack::writeMapHeader(size, out);
             for (size_t i = 0; i < size; ++i)
             {
                 serializeField(*key_column, map_type.getKeyType(), offset + i);
@@ -271,36 +223,27 @@ void MsgPackRowOutputFormat::serializeField(const IColumn & column, DataTypePtr 
         }
         case TypeIndex::UUID:
         {
-            const auto & uuid_column = assert_cast<const ColumnUUID &>(column);
+            const UUID value = assert_cast<const ColumnUUID &>(column).getElement(row_num);
             switch (format_settings.msgpack.output_uuid_representation)
             {
                 case FormatSettings::MsgPackUUIDRepresentation::BIN:
                 {
-                    WriteBufferFromOwnString buf;
-                    writeBinary(uuid_column.getElement(row_num), buf);
-                    std::string_view uuid_bin = buf.stringView();
-                    packer.pack_bin(static_cast<unsigned>(uuid_bin.size()));
-                    packer.pack_bin_body(uuid_bin.data(), static_cast<unsigned>(uuid_bin.size()));
+                    MsgPack::writeBinaryHeader(sizeof(UUID), out);
+                    writeBinary(value, out);
                     return;
                 }
                 case FormatSettings::MsgPackUUIDRepresentation::STR:
                 {
-                    WriteBufferFromOwnString buf;
-                    writeText(uuid_column.getElement(row_num), buf);
-                    std::string_view uuid_text = buf.stringView();
-                    packer.pack_str(static_cast<unsigned>(uuid_text.size()));
-                    packer.pack_bin_body(uuid_text.data(), static_cast<unsigned>(uuid_text.size()));
+                    /// The text of a UUID always has 36 characters.
+                    MsgPack::writeStringHeader(36, out);
+                    writeText(value, out);
                     return;
                 }
                 case FormatSettings::MsgPackUUIDRepresentation::EXT:
                 {
-                    WriteBufferFromOwnString buf;
-                    UUID value = uuid_column.getElement(row_num);
-                    writeBinaryBigEndian(UUIDHelpers::getHighBytes(value), buf);
-                    writeBinaryBigEndian(UUIDHelpers::getLowBytes(value), buf);
-                    std::string_view uuid_ext = buf.stringView();
-                    packer.pack_ext(sizeof(UUID), int8_t(MsgPackExtensionTypes::UUIDType));
-                    packer.pack_ext_body(uuid_ext.data(), static_cast<unsigned>(uuid_ext.size()));
+                    MsgPack::writeExtensionHeader(sizeof(UUID), Int8(MsgPackExtensionTypes::UUIDType), out);
+                    writeBinaryBigEndian(UUIDHelpers::getHighBytes(value), out);
+                    writeBinaryBigEndian(UUIDHelpers::getLowBytes(value), out);
                     return;
                 }
             }
@@ -338,16 +281,3 @@ void registerOutputFormatMsgPack(FormatFactory & factory)
 }
 
 }
-
-#else
-
-namespace DB
-{
-class FormatFactory;
-void registerOutputFormatMsgPack(FormatFactory &);
-void registerOutputFormatMsgPack(FormatFactory &)
-{
-}
-}
-
-#endif

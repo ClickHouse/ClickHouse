@@ -967,10 +967,6 @@ if (TARGET ch_contrib::sqlite)
     target_link_libraries(dbms PUBLIC ch_contrib::sqlite)
 endif()
 
-if (TARGET ch_contrib::msgpack)
-    target_link_libraries (clickhouse_common_io PUBLIC ch_contrib::msgpack)
-endif()
-
 if (TARGET ch_contrib::liburing)
     target_link_libraries (clickhouse_common_io PUBLIC ch_contrib::liburing)
     target_include_directories (clickhouse_common_io SYSTEM BEFORE PUBLIC ${LIBURING_COMPAT_INCLUDE_DIR} ${LIBURING_INCLUDE_DIR})

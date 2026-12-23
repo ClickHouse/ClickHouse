@@ -1,12 +1,7 @@
 #pragma once
 
-#include "config.h"
-
-#if USE_MSGPACK
-
 #include <Processors/Formats/IRowOutputFormat.h>
 #include <Formats/FormatSettings.h>
-#include <msgpack.hpp>
 
 
 namespace DB
@@ -24,10 +19,7 @@ private:
     void writeField(const IColumn &, const ISerialization &, size_t) override {}
     void serializeField(const IColumn & column, DataTypePtr data_type, size_t row_num);
 
-    msgpack::packer<DB::WriteBuffer> packer;
     const FormatSettings format_settings;
 };
 
 }
-
-#endif

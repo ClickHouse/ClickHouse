@@ -1,0 +1,70 @@
+-- the shortest encoding of integers at the boundaries
+-9223372036854775808 d38000000000000000
+-2147483649 d3ffffffff7fffffff
+-2147483648 d280000000
+-32769 d2ffff7fff
+-32768 d18000
+-129 d1ff7f
+-128 d080
+-33 d0df
+-32 e0
+-1 ff
+0 00
+127 7f
+128 cc80
+255 ccff
+256 cd0100
+65535 cdffff
+65536 ce00010000
+4294967295 ceffffffff
+4294967296 cf0000000100000000
+9223372036854775807 cf7fffffffffffffff
+18446744073709551615 cfffffffffffffffff
+-- every integer encoding is read
+5
+-1
+200
+300
+70000
+4294967296
+-128
+-32768
+-2147483648
+-9223372036854775808
+5
+0
+1
+-- strings and arrays that cross the end of the read buffer
+300	19555	2850	44850
+300
+300	19555	2850	44850
+300
+300	19555	2850	44850
+300
+300	19555	2850	44850
+300
+-- empty arrays and maps with 16 and 32-bit sizes, followed by more values
+[]
+[1,2]
+[]
+[3]
+{}
+{1:2}
+{}
+3
+-- the UUID extension
+61f0c404-5cb3-11e7-907b-a6006ad3dba0
+61f0c404-5cb3-11e7-907b-a6006ad3dba0
+(CANNOT_READ_ALL_DATA)
+(BAD_ARGUMENTS)
+-- malformed and truncated input
+(INCORRECT_DATA)
+(INCORRECT_DATA)
+(INCORRECT_DATA)
+(INCORRECT_DATA)
+-- schema inference
+INCORRECT_DATA
+TOO_DEEP_RECURSION
+c1	Map(String, Array(Nullable(Int64)))					
+c2	Nullable(Tuple(Nullable(Int64), Nullable(String), Nullable(Float64)))					
+{'a':[1],'b':[]}	(1,'s',1.5)
