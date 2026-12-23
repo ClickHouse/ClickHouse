@@ -31,6 +31,11 @@
 namespace DB
 {
 
+namespace ErrorCodes
+{
+    extern const int LOGICAL_ERROR;
+}
+
 class AnalyzeStepsStats;
 struct ExplainFormatSettings;
 
@@ -167,7 +172,10 @@ public:
     /// complete values is an error, because a `SubqueryPlan` record would make every task re-run
     /// the subquery.
     void serializeForDistributedTask(WriteBuffer & out, QueryPlanSerializationVersion version, const SizeLimits & sets_transfer_limits) const;
-    static QueryPlanAndSets deserialize(ReadBuffer & in, const ContextPtr & context, size_t max_type_complexity, bool skip_data = false);
+    /// `external_data`: the plan is from an untrusted source, e.g. a client, so a step header mismatch is `INCORRECT_DATA`,
+    /// not `LOGICAL_ERROR`.
+    static QueryPlanAndSets deserialize(
+        ReadBuffer & in, const ContextPtr & context, size_t max_type_complexity, bool skip_data = false, bool external_data = false);
     static QueryPlan makeSets(QueryPlanAndSets plan_and_sets, const ContextPtr & context);
 
     static void serializeReadySets(SerializedSetsRegistry & registry, WriteBuffer & out);
@@ -340,6 +348,8 @@ private:
         /// The plan format of the stream, set on deserialize from the field after the version.
         QueryPlanSerializationFormat format = QueryPlanSerializationFormat::Binary;
         bool skip_data = false;
+        /// The error code of a step header mismatch, `INCORRECT_DATA` for a plan from an untrusted source.
+        int header_mismatch_error_code = ErrorCodes::LOGICAL_ERROR;
         /// See `serializeForDistributedTask`.
         bool sets_must_be_ready = false;
         SizeLimits sets_transfer_limits = {};
