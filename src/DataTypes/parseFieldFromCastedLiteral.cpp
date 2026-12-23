@@ -3,9 +3,9 @@
 #include <Common/FieldVisitorToString.h>
 #include <Common/checkStackSize.h>
 #include <Core/DecimalFunctions.h>
-#include <DataTypes/Serializations/SerializationDecimal.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/ReadHelpers.h>
+#include <IO/readDecimalText.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTHelpers.h>
 #include <Parsers/ASTLiteral.h>
@@ -20,6 +20,7 @@ namespace ErrorCodes
 {
     extern const int ARGUMENT_OUT_OF_BOUND;
     extern const int BAD_ARGUMENTS;
+    extern const int DECIMAL_OVERFLOW;
 }
 
 
@@ -61,18 +62,14 @@ Field convertFieldTo(const Field & src, UInt32 scale)
         && src.safeGet<DecimalField<DecimalT>>().getScale() == scale)
         return src;
 
+    const String text = src.getType() == Field::Types::String ? src.safeGet<String>() : applyVisitor(FieldVisitorToString(), src);
+    ReadBufferFromString buf(text);
     DecimalT decimal{};
-    if (src.getType() == Field::Types::String)
-    {
-        ReadBufferFromString buf(src.safeGet<String>());
-        SerializationDecimal<DecimalT>::readText(decimal, buf, DecimalUtils::max_precision<DecimalT>, scale);
-    }
-    else
-    {
-        String str = applyVisitor(FieldVisitorToString(), src);
-        ReadBufferFromString buf(str);
-        SerializationDecimal<DecimalT>::readText(decimal, buf, DecimalUtils::max_precision<DecimalT>, scale);
-    }
+    UInt32 unread_scale = scale;
+    /// The native integer also holds part of the next order of magnitude, e.g. a `DateTime64(9)` after 2001-09-09.
+    readDecimalText(buf, decimal, static_cast<UInt32>(DecimalUtils::max_precision<DecimalT> + 1), unread_scale);
+    if (!mulPow10AddChecked(decimal.value, unread_scale, typename DecimalT::NativeType(0)))
+        throw Exception(ErrorCodes::DECIMAL_OVERFLOW, "Decimal math overflow");
     return DecimalField<DecimalT>(decimal, scale);
 }
 

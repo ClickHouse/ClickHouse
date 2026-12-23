@@ -1,0 +1,17 @@
+state of a table, after ATTACH
+AggregateFunction(timeSeriesLastToGrid(\'1704067200\'::Decimal64(9), \'1704067200\'::Decimal64(9), 1, 60), DateTime64(9, \'UTC\'), Float64)	[5]
+query over remote
+[5]
+[5]
+last value before 10 integer digits and the first one with them
+s_10_digits	AggregateFunction(timeSeriesLastToGrid(\'1000000000\'::Decimal64(9), \'1000000000\'::Decimal64(9), 1, 60), DateTime64(9, \'UTC\'), Float64)
+s_9_digits	AggregateFunction(timeSeriesLastToGrid(\'999999999\'::Decimal64(9), \'999999999\'::Decimal64(9), 1, 60), DateTime64(9, \'UTC\'), Float64)
+largest and smallest Int64, largest Int128
+AggregateFunction(groupArrayInsertAt(\'9223372036.854775807\'::Decimal64(9), 1), DateTime64(9, \'UTC\'), UInt64)
+AggregateFunction(groupArrayInsertAt(\'-9223372036.854775808\'::Decimal64(9), 1), DateTime64(9, \'UTC\'), UInt64)
+id	UInt8
+s_max	AggregateFunction(groupArrayInsertAt(\'9223372036.854775807\'::Decimal64(9), 1), Decimal(18, 9), UInt64)
+s_max_128	AggregateFunction(groupArrayInsertAt(\'170141183460469231731687303715.884105727\'::Decimal128(9), 1), Decimal(38, 9), UInt64)
+s_min	AggregateFunction(groupArrayInsertAt(\'-9223372036.854775808\'::Decimal64(9), 1), Decimal(18, 9), UInt64)
+[9223372036.854775807]	[-9223372036.854775808]	[170141183460469231731687303715.884105727]
+values that do not fit the native integer
