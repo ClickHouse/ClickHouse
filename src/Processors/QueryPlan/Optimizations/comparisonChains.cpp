@@ -243,9 +243,13 @@ private:
             changed.push_back(bound.expression);
         };
 
+        /// written bounds first, an equal derived one must not replace them
+        for (const auto & bound : bounds)
+            tightest.try_emplace(bound.expression, bound);
+
         for (const auto & bound : bounds)
         {
-            take(bound);
+            changed.push_back(bound.expression);
             while (!changed.empty())
             {
                 const auto * from = changed.back();

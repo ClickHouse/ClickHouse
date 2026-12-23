@@ -40,6 +40,9 @@ SELECT trimLeft(explain) FROM (EXPLAIN indexes = 1 SELECT count() FROM t_chain P
 SELECT 'the filter has the bound';
 SELECT count() FROM t_chain PREWHERE a < b WHERE b < 500 AND a < 500;
 SELECT trimLeft(explain) FROM (EXPLAIN indexes = 1 SELECT count() FROM t_chain PREWHERE a < b WHERE b < 500 AND a < 500) WHERE trimLeft(explain) LIKE 'Condition:%' OR trimLeft(explain) LIKE 'Granules:%';
+SELECT trimLeft(explain) FROM (EXPLAIN indexes = 1 SELECT count() FROM t_chain PREWHERE a < b WHERE a < 500 AND b < 500) WHERE trimLeft(explain) LIKE 'Condition:%' OR trimLeft(explain) LIKE 'Granules:%';
+SELECT trimLeft(explain) FROM (EXPLAIN indexes = 1 SELECT count() FROM t_chain_equal PREWHERE a <= b WHERE a < 500 AND b < 500) WHERE trimLeft(explain) LIKE 'Condition:%' OR trimLeft(explain) LIKE 'Granules:%';
+SELECT trimLeft(explain) FROM (EXPLAIN indexes = 1 SELECT count() FROM t_chain_equal PREWHERE a <= b WHERE b < 500 AND a < 500) WHERE trimLeft(explain) LIKE 'Condition:%' OR trimLeft(explain) LIKE 'Granules:%';
 
 SELECT 'one conjunction';
 SELECT count() FROM t_chain WHERE a < b AND b < 500;

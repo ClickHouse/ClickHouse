@@ -22,6 +22,12 @@ the filter has the bound
 499
 Condition: (a in (-Inf, 499])
 Granules: 5/100
+Condition: (a in (-Inf, 499])
+Granules: 5/100
+Condition: (a in (-Inf, 499])
+Granules: 5/100
+Condition: (a in (-Inf, 499])
+Granules: 5/100
 one conjunction
 499
 Condition: (a in (-Inf, 499])
