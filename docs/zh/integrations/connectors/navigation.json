@@ -229,6 +229,7 @@
       "pages": [
         "zh/integrations/connectors/sql-clients/index",
         "zh/integrations/connectors/sql-clients/sql-console",
+        "zh/integrations/connectors/sql-clients/clouddm",
         "zh/integrations/connectors/sql-clients/datagrip",
         "zh/integrations/connectors/sql-clients/dbeaver",
         "zh/integrations/connectors/sql-clients/dbvisualizer",

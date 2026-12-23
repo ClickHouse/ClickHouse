@@ -1,0 +1,56 @@
+---
+slug: /integrations/clouddm
+sidebarTitle: 'CloudDM'
+description: '在 CloudDM 中添加 ClickHouse 数据源，测试连接并执行 SQL 查询。'
+title: '将 CloudDM 连接到 ClickHouse'
+doc_type: 'guide'
+integration:
+  - support_level: 'partner'
+    category: 'sql_client'
+  - website: 'https://www.cdmgr.com/'
+keywords: ['CloudDM', 'ClickHouse', 'SQL 客户端', '数据库管理']
+---
+import { PartnerBadge } from "/snippets/zh/components/PartnerBadge/PartnerBadge.jsx";
+
+<PartnerBadge />
+
+[CloudDM](https://www.cdmgr.com/) 是一款开源的数据库开发和管理工具。你可以在 CloudDM 中连接 ClickHouse，浏览数据库和表，编写 SQL 并查看查询结果。此外还支持 SQL 审核、工单审批、权限管控、数据脱敏、数据库 CI/CD 等能力。
+
+## 前置条件 {#prerequisites}
+
+- 已安装并登录 CloudDM。具体请参阅 [GitHub](https://github.com/ClouGence/open-cdm)。
+- CloudDM 所在的服务器可以访问 ClickHouse 实例。
+- 已获取 ClickHouse 的主机名或 IP 地址、端口、用户名和密码，并确认连接是否需要 SSL。
+
+## 连接数据源并查询 {#connect-and-query}
+
+<Steps>
+  <Step title="添加 ClickHouse 数据源" id="add-clickhouse">
+
+    进入工作台，点击 **实例** > **新增**，选择 **ClickHouse**。
+
+    ![在CloudDM添加数据源](/images/integrations/sql-clients/clouddm1-zh.png)
+
+    为数据源命名，选择所属环境，然后填写 ClickHouse 的地址、端口、用户名和密码。如果实例要求加密连接，请在 **SSH/SSL** 中配置 SSL。
+
+    点击 **测试连接**。测试成功后，点击 **新增数据源**。
+
+    ![连接 ClickHouse 数据源](/images/integrations/sql-clients/clouddm2-zh.png)
+
+  </Step>
+  <Step title="打开查询编辑器" id="open-query-editor">
+
+    点击 **数据查询**。在左侧选择添加数据源时指定的环境，展开刚刚添加的 ClickHouse 数据源。
+    
+    双击目标数据库，打开查询页签。
+
+    在编辑器中输入 SQL，或利用 AI 助手辅助编写 SQL，然后点击 **执行**，可以查看、导出查询结果。
+
+    ![在 CloudDM 查询数据](/images/integrations/sql-clients/clouddm3-zh.png)
+
+  </Step>
+</Steps>
+
+## 了解更多 {#learn-more}
+
+请参阅 [CloudDM 文档](https://www.cdmgr.com/docs/intro/product_intro/)了解 CloudDM 更多功能，并参阅 [ClickHouse 文档](https://clickhouse.com/docs/zh/)了解 ClickHouse 的功能。

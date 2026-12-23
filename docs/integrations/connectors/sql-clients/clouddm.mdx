@@ -1,0 +1,56 @@
+---
+slug: /integrations/clouddm
+sidebarTitle: 'CloudDM'
+description: 'Add ClickHouse as a data source in CloudDM, test the connection, and run SQL queries.'
+title: 'Connect CloudDM to ClickHouse'
+doc_type: 'guide'
+integration:
+  - support_level: 'partner'
+    category: 'sql_client'
+  - website: 'https://www.cdmgr.com/en/'
+keywords: ['CloudDM', 'ClickHouse', 'SQL client', 'database management']
+---
+import { PartnerBadge } from "/snippets/components/PartnerBadge/PartnerBadge.jsx";
+
+<PartnerBadge/>
+
+[CloudDM](https://www.cdmgr.com/en/) is an open-source database development and management tool. You can use CloudDM to connect to ClickHouse, browse databases and tables, write SQL queries, and view the results. CloudDM also supports SQL review, ticket approval workflows, access control, data masking, and database CI/CD.
+
+## Prerequisites {#prerequisites}
+
+- Install CloudDM and sign in. For installation instructions, see the [CloudDM repository on GitHub](https://github.com/ClouGence/open-cdm).
+- Make sure the server running CloudDM can reach your ClickHouse instance.
+- Gather the hostname or IP address, port, username, and password for your ClickHouse instance. Check whether the connection requires SSL.
+
+## Connect to ClickHouse and run a query {#connect-and-query}
+
+<Steps>
+  <Step title="Add a ClickHouse data source" id="add-clickhouse">
+
+    In the CloudDM workspace, click **Instances** > **New** and select **ClickHouse**.
+
+    ![add ClickHouse in CloudDM](/images/integrations/sql-clients/clouddm1-en.png)
+
+    Name the data source, select an environment, and enter the ClickHouse host, port, username, and password. If your instance requires an encrypted connection, configure SSL under **SSH/SSL**.
+
+    Click **Test Connection**. If the test succeeds, click **Add DataSource**.
+
+    ![connect ClickHouse to CloudDM](/images/integrations/sql-clients/clouddm2-en.png)
+
+  </Step>
+  <Step title="Open the query editor" id="open-query-editor">
+
+    Click **SQL Query**. In the left sidebar, select the environment you chose when adding the data source, then expand your new ClickHouse data source.
+
+    Double-click the database you want to query to open a query tab.
+
+    Write a SQL query in the editor or use the AI assistant to help you write it. Click **Run** to run the query. You can then view and export the results.
+
+    ![query data in CloudDM](/images/integrations/sql-clients/clouddm3-en.png)
+
+  </Step>
+</Steps>
+
+## Learn more {#learn-more}
+
+See the [CloudDM documentation](https://www.cdmgr.com/en/docs/intro/product_intro/) to learn more about the features of CloudDM, and the [ClickHouse documentation](/) to learn about the capabilities of ClickHouse.
