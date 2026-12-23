@@ -77,8 +77,6 @@ namespace Setting
     extern const SettingsOverflowMode distinct_overflow_mode;
     extern const SettingsOverflowModeGroupBy group_by_overflow_mode;
     extern const SettingsOverflowMode join_overflow_mode;
-    extern const SettingsOverflowMode read_overflow_mode;
-    extern const SettingsOverflowMode read_overflow_mode_leaf;
     extern const SettingsOverflowMode result_overflow_mode;
     extern const SettingsOverflowMode set_overflow_mode;
     extern const SettingsOverflowMode sort_overflow_mode;
@@ -229,7 +227,7 @@ namespace
                 "Incremental refresh requires exactly one source table, but the query references other tables (in a JOIN or a subquery)");
 
         /// A streaming read reports the cursor after all the rows of the bounded stream, also when the query does not
-        /// need the rest of them (see `MergeTreeBoundedStream::handleStop`). A `LIMIT` stops the read while
+        /// need the rest of them (see `MergeTreeBoundedStream::handleShutdown`). A `LIMIT` stops the read while
         /// the rest of the rows still belongs to the result of the query over the whole source, so these rows would
         /// never be appended. Operations like `DISTINCT` and `LIMIT BY` stop the read only when the rest of the rows
         /// cannot change the result, so they are allowed.
@@ -249,23 +247,20 @@ namespace
             throw Exception(ErrorCodes::NOT_IMPLEMENTED,
                 "The settings `limit` and `offset` are not supported in the query of an incremental refresh");
 
-        /// With the overflow mode `break`, a query that reaches a limit finishes successfully with a partial result,
-        /// while the read reports the cursor after all the rows of the bounded stream: the rows that were not read
-        /// (or not passed further) would never be appended. Only the mode `throw` is allowed: the refresh fails
-        /// and the cursor stays in place. The read limits are an exception for a `MergeTree` source, see below.
+        /// With the overflow mode `break` (or `any` for `group_by_overflow_mode`), a query that reaches a limit
+        /// finishes successfully with a partial result, while the read reports the cursor after all the rows of the
+        /// bounded stream: the rows that were not read (or not passed further, or not aggregated) would never be
+        /// appended. Only the mode `throw` is allowed: the refresh fails and the cursor stays in place.
+        /// The read limits are an exception for a `MergeTree` source, see below.
         auto check_overflow_mode = [](const char * name, OverflowMode mode)
         {
-            if (mode == OverflowMode::BREAK)
+            if (mode != OverflowMode::THROW)
                 throw Exception(ErrorCodes::NOT_IMPLEMENTED,
-                    "The setting `{}` = 'break' is not supported in the query of an incremental refresh, "
-                    "because a partial result would lose the rows of the source", name);
+                    "The setting `{}` = '{}' is not supported in the query of an incremental refresh, "
+                    "because a partial result would lose the rows of the source; only 'throw' is allowed",
+                    name, mode == OverflowMode::BREAK ? "break" : "any");
         };
-        /// The mode `any` of `GROUP BY` drops the rows of the keys that do not fit into the limit, so it is a partial result too.
-        if (const OverflowMode group_by_overflow_mode = query_settings[Setting::group_by_overflow_mode]; group_by_overflow_mode != OverflowMode::THROW)
-            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
-                "The setting `group_by_overflow_mode` = '{}' is not supported in the query of an incremental refresh, "
-                "because a partial result would lose the rows of the source",
-                SettingFieldOverflowModeGroupByTraits::toString(group_by_overflow_mode));
+        check_overflow_mode("group_by_overflow_mode", query_settings[Setting::group_by_overflow_mode]);
         check_overflow_mode("sort_overflow_mode", query_settings[Setting::sort_overflow_mode]);
         check_overflow_mode("result_overflow_mode", query_settings[Setting::result_overflow_mode]);
         check_overflow_mode("timeout_overflow_mode", query_settings[Setting::timeout_overflow_mode]);
@@ -384,6 +379,21 @@ StorageMaterializedView::StorageMaterializedView(
         throw Exception(ErrorCodes::INCORRECT_QUERY,
                         "You must specify where to save results of a MaterializedView query: "
                         "either ENGINE or an existing table in a TO clause");
+
+    /// The `TO` table enforces its own constraints, indices and projections, so the ones of the view would be ignored.
+    if (!has_inner_table && query.columns_list && !isReplayedTableDefinition(mode, query, local_context))
+    {
+        auto check_absent = [&](const ASTExpressionList * list, std::string_view clause)
+        {
+            if (list && !list->children.empty())
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                    "{} is not supported in the column list of a materialized view with TO, define it in the table {}",
+                    clause, to_table_id.getNameForLogs());
+        };
+        check_absent(query.columns_list->constraints, "CONSTRAINT");
+        check_absent(query.columns_list->indices, "INDEX");
+        check_absent(query.columns_list->projections, "PROJECTION");
+    }
 
     if (to_table_engine && to_table_engine->primary_key)
         storage_metadata.primary_key = KeyDescription::getKeyFromAST(to_table_engine->primary_key->ptr(),
@@ -568,22 +578,22 @@ StorageMaterializedView::StorageMaterializedView(
         new_columns_list->set(new_columns_list->columns, query.columns_list->columns->ptr());
         if (query.columns_list->codec_declarations)
             new_columns_list->set(new_columns_list->codec_declarations, query.columns_list->codec_declarations->ptr());
+        if (query.columns_list->constraints)
+            new_columns_list->set(new_columns_list->constraints, query.columns_list->constraints->ptr());
+        /// A new definition passes indices and projections to every engine, so `StorageFactory` rejects them where unsupported.
+        /// A replayed one (a replica of a `Replicated` database) drops them as older servers did, so it cannot fail there.
+        const bool is_replayed_definition = isReplayedTableDefinition(mode, query, local_context);
+        if (query.columns_list->indices && (storage_features.supports_skipping_indices || !is_replayed_definition))
+            new_columns_list->set(new_columns_list->indices, query.columns_list->indices->ptr());
         if (storage_features.supports_skipping_indices)
         {
-            if (query.columns_list->indices)
-                new_columns_list->set(new_columns_list->indices, query.columns_list->indices->ptr());
-            if (query.columns_list->constraints)
-                new_columns_list->set(new_columns_list->constraints, query.columns_list->constraints->ptr());
             if (query.columns_list->primary_key)
                 new_columns_list->set(new_columns_list->primary_key, query.columns_list->primary_key->ptr());
             if (query.columns_list->primary_key_from_columns)
                 new_columns_list->set(new_columns_list->primary_key_from_columns, query.columns_list->primary_key_from_columns->ptr());
         }
-        if (storage_features.supports_projections)
-        {
-            if (query.columns_list->projections)
-                new_columns_list->set(new_columns_list->projections, query.columns_list->projections->ptr());
-        }
+        if (query.columns_list->projections && (storage_features.supports_projections || !is_replayed_definition))
+            new_columns_list->set(new_columns_list->projections, query.columns_list->projections->ptr());
 
         manual_create_query->set(manual_create_query->columns_list, new_columns_list);
 
@@ -656,6 +666,8 @@ void StorageMaterializedView::readImpl(
 {
     auto view_metadata = getInMemoryMetadataPtr(local_context, false);
     auto context = view_metadata->getSQLSecurityOverriddenContext(local_context);
+    /// The target read is a part of the outer plan, whose fallback decision reads the outer query's record.
+    context->shareDistributedPlanLocalObject(*local_context);
 
     StoragePtr storage;
     TableLockHolder lock;
@@ -967,6 +979,7 @@ StorageMaterializedView::prepareRefresh(RefreshMode mode, ContextMutablePtr refr
         refresh_context->setSetting("enable_parallel_replicas", Field(UInt64{0}));
         refresh_context->setSetting("parallel_replicas_for_non_replicated_merge_tree", Field(UInt64{0}));
         refresh_context->setSetting("allow_insert_into_iceberg", Field(UInt64{1}));
+        refresh_context->setSetting("iceberg_insert_snapshot_interval_minutes", Field(Float64{0}));
     }
 
     if (!append)
@@ -1347,12 +1360,31 @@ void StorageMaterializedView::renameInMemory(const StorageID & new_table_id)
 using StorageIDSet = std::unordered_set<StorageID, StorageID::DatabaseAndTableNameHash, StorageID::DatabaseAndTableNameEqual>;
 
 /// Whether the rows written to `table` can be gone after a restart. `nullopt` if that cannot be told yet.
-static std::optional<bool> keepsDataOnlyInMemory(StoragePtr table, bool follow_dependent_views, const ContextPtr & context, StorageIDSet & visited)
+static std::optional<bool> keepsDataOnlyInMemory(
+    StoragePtr table, bool follow_dependent_views, const ContextPtr & context, StorageIDSet & visited, DeferredTable deferred_table)
 {
     bool unknown = false;
     /// `Alias` and a materialized view keep their rows in the table they point to.
     for (size_t depth = 0; table && depth < max_storage_proxy_depth; ++depth)
     {
+        if (deferred_table == DeferredTable::Skip)
+        {
+            /// A table that is not loaded yet is not known yet.
+            if (dynamic_cast<const StorageProxy *>(castStorage<IStorage>(table, DeferredTable::Skip).get()))
+                return std::nullopt;
+        }
+        else
+        {
+            try
+            {
+                castStorage<IStorage>(table, DeferredTable::Load);
+            }
+            catch (...)
+            {
+                /// Ok: a table that cannot be loaded yet is not known yet either.
+                return std::nullopt;
+            }
+        }
         /// A `Buffer` holds inserted rows in memory until it flushes them, even with a destination.
         if (castStorage<StorageMemory>(table, DeferredTable::Load) || castStorage<StorageBuffer>(table, DeferredTable::Load))
             return true;
@@ -1367,7 +1399,7 @@ static std::optional<bool> keepsDataOnlyInMemory(StoragePtr table, bool follow_d
                 auto view = castStorage<StorageMaterializedView>(DatabaseCatalog::instance().tryGetTable(view_id, context), DeferredTable::Load);
                 if (!view)
                     continue;
-                auto res = keepsDataOnlyInMemory(view->tryGetTargetTable(), true, context, visited);
+                auto res = keepsDataOnlyInMemory(view->tryGetTargetTable(), true, context, visited, deferred_table);
                 if (!res)
                     unknown = true;
                 else if (*res)
@@ -1415,7 +1447,7 @@ static std::optional<bool> keepsDataOnlyInMemory(StoragePtr table, bool follow_d
     return false;
 }
 
-std::optional<bool> StorageMaterializedView::refreshTargetKeepsDataOnlyInMemory() const
+std::optional<bool> StorageMaterializedView::refreshTargetKeepsDataOnlyInMemory(DeferredTable deferred_table) const
 {
     if (!refresher)
         return false;
@@ -1425,7 +1457,7 @@ std::optional<bool> StorageMaterializedView::refreshTargetKeepsDataOnlyInMemory(
     if (!target)
         return false;
     StorageIDSet visited;
-    return keepsDataOnlyInMemory(target, refresher->isAppend(), getContext(), visited);
+    return keepsDataOnlyInMemory(target, refresher->isAppend(), getContext(), visited, deferred_table);
 }
 
 void StorageMaterializedView::startup()
@@ -1439,7 +1471,7 @@ void StorageMaterializedView::startup()
     }
 
     if (refresher)
-        refresher->startup(refreshTargetKeepsDataOnlyInMemory());
+        refresher->startup(refreshTargetKeepsDataOnlyInMemory(DeferredTable::Skip));
 }
 
 void StorageMaterializedView::flushAndPrepareForShutdown()

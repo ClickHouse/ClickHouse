@@ -3,6 +3,7 @@
 #include <Backups/BackupFactory.h>
 #include <Backups/BackupFileInfo.h>
 #include <Backups/BackupMetadataHandler.h>
+#include <Backups/BackupUtils.h>
 #include <Backups/BackupIO.h>
 #include <Backups/IBackupEntry.h>
 #include <Backups/BackupIO_S3.h>
@@ -18,6 +19,7 @@
 #include <Common/StackTrace.h>
 #include <Common/StringUtils.h>
 #include <Common/Hex.h>
+#include <Common/LockMemoryExceptionInThread.h>
 #include <base/pathToString.h>
 #include <Common/logger_useful.h>
 #include <Common/quoteString.h>
@@ -1124,6 +1126,10 @@ void BackupImpl::readBackupMetadata()
             size_of_entries += info.size - info.base_size;
         }
 
+        /// UNLOCK keeps no state per data part (see below) and releases the locks of a snapshot, so it is not refused at the memory limit.
+        if (open_mode != OpenMode::UNLOCK)
+            BackupUtils::checkMemoryLimitPeriodically(num_files);
+
         if (!info.object_key.empty())
         {
             if (original_endpoint.empty() || original_namespace.empty())
@@ -2108,7 +2114,16 @@ size_t BackupImpl::copyFileToDisk(const SizeAndChecksum & size_and_checksum,
         /// entries, so forward the copy (and the `sync` request) there. Going through the generic
         /// branch below instead would read the base via the public readFile(), which always requests
         /// unencrypted data and would fail on an encrypted entry (CANNOT_RESTORE_TO_NONENCRYPTED_DISK).
-        getBaseBackup()->copyFileToDisk(std::pair{info.base_size, info.base_checksum}, destination_disk, destination_path, write_mode, sync);
+        auto base = getBaseBackup();
+        if (!base)
+        {
+            throw Exception(
+                ErrorCodes::NO_BASE_BACKUP,
+                "Backup {}: Entry {} is marked to be read from a base backup, but there is no base backup specified",
+                backup_name_for_logging, formatSizeAndChecksum(size_and_checksum));
+        }
+
+        base->copyFileToDisk(std::pair{info.base_size, info.base_checksum}, destination_disk, destination_path, write_mode, sync);
         file_copied = true;
     }
 
@@ -2488,6 +2503,10 @@ bool BackupImpl::tryRemoveAllFiles() noexcept
 {
     try
     {
+        /// The cleanup must not be interrupted by the memory limit: it runs after a failure, often on that limit,
+        /// and an interrupted cleanup leaves the files of the backup behind, its lock file included.
+        LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Global);
+
         std::lock_guard lock{mutex};
         if (!corrupted)
         {

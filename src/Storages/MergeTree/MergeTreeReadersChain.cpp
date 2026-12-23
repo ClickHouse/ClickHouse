@@ -696,6 +696,17 @@ void MergeTreeReadersChain::executeActionsBeforePrewhere(
         evaluateMissingDefaults(range_reader, result, previous_header, read_columns);
 
     apply_patches(ColumnForPatch::Order::AfterEvaluatingDefaults);
+
+    /// Every column of the step is filled here: a null is a bug of a step above, not a missing column.
+    size_t pos = 0;
+    for (const auto & column : merge_tree_reader->getColumns())
+    {
+        if (pos < read_columns.size() && !read_columns[pos])
+            throw Exception(ErrorCodes::LOGICAL_ERROR,
+                "Column '{}' of part '{}' has no data after filling missing columns and evaluating defaults",
+                column.name, merge_tree_reader->data_part_info_for_read->getPartName());
+        ++pos;
+    }
 }
 
 void MergeTreeReadersChain::evaluateMissingDefaults(
@@ -862,7 +873,10 @@ Block MergeTreeReadersChain::executeSortingKeyExpressions(const Block & result_h
             /// Key comparisons require the same column class on all sides.
             auto & key_column = main_block.getByName(name);
 
-            chassert(key_column.column);
+            if (!key_column.column)
+                throw Exception(ErrorCodes::LOGICAL_ERROR,
+                    "Sorting key column '{}' of patch part '{}' has no data in part '{}'",
+                    name, patch.part->getPartName(), range_readers.front().getReader()->data_part_info_for_read->getPartName());
             key_column.column = recursiveRemoveLowCardinality(removeSpecialRepresentations(key_column.column->convertToFullColumnIfConst()));
             key_column.type = recursiveRemoveLowCardinality(key_column.type);
 
@@ -1066,7 +1080,13 @@ void MergeTreeReadersChain::applyPatches(
     if (min_version.has_value())
         source_data_version = std::max(source_data_version, *min_version);
 
-    applyPatchesToBlock(result_block, versions_block, additional_columns, patch_read_results, source_data_version);
+    applyPatchesToBlock(
+        result_block,
+        versions_block,
+        additional_columns,
+        patch_read_results,
+        source_data_version,
+        range_readers.front().getReader()->data_part_info_for_read->getPartName());
 
     result_columns = result_block.getColumns();
     result_columns.resize(result_header.columns());

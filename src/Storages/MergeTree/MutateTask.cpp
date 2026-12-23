@@ -953,6 +953,11 @@ static void splitAndModifyMutationCommands(
         return std::nullopt;
     };
 
+    NameSet columns_read_for_patch;
+    for (const auto & command : commands)
+        if (command.type == MutationCommand::READ_COLUMN && command.read_for_patch)
+            columns_read_for_patch.insert(command.column_name);
+
     if (haveMutationsOfDynamicColumns(part, commands, table_columns) || hasDynamicColumnsWithoutRecordedSubstreams(part)
         || !isWidePart(part) || !isPerFilePartStorage(part->getDataPartStorage())
         || part->getDataPartStorage().getType() != future_storage_type)
@@ -991,11 +996,13 @@ static void splitAndModifyMutationCommands(
                     mutated_columns.emplace(command.column_name);
                 }
                 /// For ordinary column with default or materialized expression, MATERIALIZE COLUMN should not override past values
-                /// So we only mutate column if `command.column_name` is a default/materialized column or if the part does not have physical column file
+                /// So we only mutate column if `command.column_name` is a default/materialized column or if neither the part nor a patch part stores it
                 else
                 {
                     auto column_ordinary = table_columns.getOrdinary().tryGetByName(command.column_name);
-                    if (!column_ordinary || !part->tryGetColumnForTable(command.column_name, table_columns) || !part->hasColumnFiles(*column_ordinary))
+                    if (!column_ordinary
+                        || ((!part->tryGetColumnForTable(command.column_name, table_columns) || !part->hasColumnFiles(*column_ordinary))
+                            && !columns_read_for_patch.contains(command.column_name)))
                     {
                         for_interpreter.push_back(command);
                         mutated_columns.emplace(command.column_name);
@@ -1328,11 +1335,13 @@ static void splitAndModifyMutationCommands(
                     for_interpreter.push_back(std::move(materialize_frozen));
                 }
                 /// For ordinary column with default or materialized expression, MATERIALIZE COLUMN should not override past values
-                /// So we only mutate column if `command.column_name` is a default/materialized column or if the part does not have physical column file
+                /// So we only mutate column if `command.column_name` is a default/materialized column or if neither the part nor a patch part stores it
                 else
                 {
                     auto column_ordinary = table_columns.getOrdinary().tryGetByName(command.column_name);
-                    if (!column_ordinary || !part->tryGetColumnForTable(command.column_name, table_columns) || !part->hasColumnFiles(*column_ordinary))
+                    if (!column_ordinary
+                        || ((!part->tryGetColumnForTable(command.column_name, table_columns) || !part->hasColumnFiles(*column_ordinary))
+                            && !columns_read_for_patch.contains(command.column_name)))
                     {
                         for_interpreter.push_back(command);
                         mutated_columns.emplace(command.column_name);
@@ -3421,6 +3430,11 @@ bool PartMergerWriter::mutateOriginalPartAndPrepareProjections()
 
         if (!ctx->checkOperationIsNotCanceled() || !ctx->mutating_executor->pull(cur_block))
         {
+            /// Before the merge subtasks: `MergeTextIndexesTask` writes the marks of the text index
+            /// from the granularity of the part, whose last granule must have its actual number of rows.
+            if (ctx->out)
+                ctx->out->finalizeIndexGranularity();
+
             finalizeTempProjectionsAndIndexes();
             return false;
         }
@@ -4264,7 +4278,6 @@ private:
         ctx->mutating_pipeline.reset();
 
         auto out_mut = static_pointer_cast<MergedBlockOutputStream>(ctx->out);
-        out_mut->finalizeIndexGranularity();
         out_mut->finalizePart(ctx->new_data_part, ctx->all_gathered_data, ctx->need_sync, nullptr);
         ctx->out.reset();
     }
@@ -4702,7 +4715,6 @@ private:
         if (ctx->out)
         {
             auto out_mut = static_pointer_cast<MergedColumnOnlyOutputStream>(ctx->out);
-            out_mut->finalizeIndexGranularity();
             auto changed_checksums = out_mut->fillChecksums(ctx->new_data_part, ctx->new_data_part->checksums);
 
             /// Record every stream the writer just produced for the mutated columns.

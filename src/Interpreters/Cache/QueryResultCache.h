@@ -9,6 +9,7 @@
 #include <Processors/Chunk.h>
 #include <Processors/Sources/SourceFromChunks.h>
 #include <QueryPipeline/Pipe.h>
+#include <QueryPipeline/StreamLocalLimits.h>
 #include <Parsers/IAST_fwd.h>
 #include <base/UUID.h>
 
@@ -63,13 +64,9 @@ public:
         /// ----------------------------------------------------
         /// The actual key (data which gets hashed):
 
-        /// The hash of the query AST.
+        /// The hash of the query AST, database, settings and inherited storage limits.
         /// Unlike the query string, the AST is agnostic to lower/upper case (SELECT vs. select).
         IASTHash ast_hash;
-
-        /// Note: For a transactionally consistent cache, we would need to include the system settings in the cache key or invalidate the
-        /// cache whenever the settings change. This is because certain settings (e.g. "additional_table_filters") can affect the query
-        /// result.
 
         /// ----------------------------------------------------
         /// Additional stuff data stored in the key, not hashed:
@@ -126,7 +123,9 @@ public:
         /// interpreter, so it takes the decision from here and keeps the exemption of a query served from the cache.
         bool ignore_quota = false;
 
-        /// Ctor to construct a Key for writing into query result cache.
+        /// For both constructors, pass the enclosing queries' storage limits for a subquery (even if
+        /// the list is empty). A top-level query has no enclosing query and passes `nullptr`.
+        /// This overload constructs a key for writing.
         Key(ASTPtr ast_,
             const String & current_database,
             const Settings & settings,
@@ -137,15 +136,15 @@ public:
             std::chrono::time_point<std::chrono::system_clock> created_at_,
             std::chrono::time_point<std::chrono::system_clock> expires_at_,
             bool is_compressed,
-            bool is_subquery_);
+            const StorageLimitsList * subquery_limits = nullptr);
 
-        /// Ctor to construct a Key for reading from query result cache (this operation only needs the AST + user name).
+        /// Construct a key for a lookup without result metadata.
         Key(ASTPtr ast_,
             const String & current_database,
             const Settings & settings,
             const String & query_id_,
             std::optional<UUID> user_id_, const std::vector<UUID> & current_user_roles_,
-            bool is_subquery_);
+            const StorageLimitsList * subquery_limits = nullptr);
 
         bool operator==(const Key & other) const;
     };

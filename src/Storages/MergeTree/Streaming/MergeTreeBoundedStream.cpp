@@ -1,4 +1,5 @@
 #include <Storages/MergeTree/Streaming/MergeTreeBoundedStream.h>
+#include <Storages/MergeTree/Streaming/MergeTreeCommitOrderSourceSnapshot.h>
 #include <Storages/MergeTree/Streaming/Cursors/CursorUtils.h>
 #include <Storages/MergeTree/Streaming/ReadRound/PartitionsClassification.h>
 #include <Storages/MergeTree/Streaming/ReadRound/Plan/AlignStreams.h>
@@ -25,7 +26,6 @@
 #include <Common/logger_useful.h>
 
 #include <memory>
-#include <mutex>
 #include <utility>
 
 namespace DB
@@ -64,12 +64,16 @@ MergeTreeBoundedStream::MergeTreeBoundedStream(
     Names user_requested_columns_,
     size_t requested_num_streams_,
     UInt64 max_block_size_,
-    MergeTreeBoundsSubscriptionPtr subscription_)
+    MergeTreeBoundsSubscriptionPtr subscription_,
+    QuerySnapshotParticipantPtr query_snapshot_participant_,
+    String step_id_)
     : IProcessor({}, {Block(*header_)})
     , header(std::move(header_))
     , subscription(std::move(subscription_))
     , stream_settings(*query_info_.table_expression_modifiers->getStreamSettings())
     , reading_context(makeReadRoundContext(storage_, query_info_, std::move(context_), std::move(user_requested_columns_), requested_num_streams_, max_block_size_, header))
+    , query_snapshot_participant(std::move(query_snapshot_participant_))
+    , step_id(std::move(step_id_))
     , log(getLogger("MergeTreeBoundedStream"))
     , read_state(stream_settings)
     , read_budget(reading_context.context, query_info_.storage_limits)
@@ -90,7 +94,16 @@ IProcessor::Status MergeTreeBoundedStream::handleRunningPipeline()
 
         read_state.finishReadRound(round->partitions, round->end_block_numbers);
 
-        /// TODO: push the query snapshot marker here, before the output is finished.
+        const auto snapshot_id = query_snapshot_participant ? query_snapshot_participant->getRequestedSnapshotId() : std::nullopt;
+        if (snapshot_id.has_value())
+        {
+            auto snapshot = std::make_shared<MergeTreeCommitOrderSourceSnapshot>();
+            snapshot->cursor = mergeTreeCursorToCursorTree(read_state.getPartitionCursors());
+            query_snapshot_participant->addProcessorSnapshot(*snapshot_id, step_id, std::move(snapshot));
+
+            /// TODO: push the query snapshot marker here, before the output is finished.
+        }
+
         surfaceFinalCursor();
 
         output.finish();
@@ -124,29 +137,13 @@ IProcessor::Status MergeTreeBoundedStream::handleRunningPipeline()
     return Status::PortFull;
 }
 
-void MergeTreeBoundedStream::surfaceFinalCursor()
-{
-    auto cursor = reading_context.context->getStreamingCursor();
-    if (!cursor)
-        return;
-
-    final_cursor_surfaced = true;
-    cursor->merge(mergeTreeCursorToCursorTree(read_state.getPartitionCursors()));
-    pending_report.finish();
-}
-
-bool MergeTreeBoundedStream::needsFinalCursor() const
-{
-    return !final_cursor_surfaced && reading_context.context->getStreamingCursor();
-}
-
-IProcessor::Status MergeTreeBoundedStream::handleStop()
+IProcessor::Status MergeTreeBoundedStream::handleShutdown()
 {
     /// The query does not need the rest of the rows of the bounded stream (e.g. a `DISTINCT` by constants or a `LIMIT BY`
-    /// without keys already has its result), so it stopped the read. A bounded read for an incremental refresh still has
-    /// to report the cursor after all the rows of its snapshot: these rows are consumed by the query, although they are not
-    /// read, and the next refresh must not get them again. It holds for every parallel stream of the read, including the
-    /// ones whose round did not start yet (or is being built), as the query may be stopped by another stream: otherwise their
+    /// without keys already has its result), so it stopped the read. A read for an incremental refresh still has to report
+    /// the cursor after all the rows of its snapshot: these rows are consumed by the query, although they are not read, and
+    /// the next refresh must not get them again. It holds for every parallel stream of the read, including the ones whose
+    /// round did not start yet (or is being built), as the query may be stopped by another stream: otherwise their
     /// partitions would be missing from the cursor, and the next refresh would read them again. If the query was stopped by
     /// an exception or was cancelled instead, it fails, and the reported cursor is discarded along with it.
     if (!isCancelled() && needsFinalCursor())
@@ -182,6 +179,22 @@ IProcessor::Status MergeTreeBoundedStream::handleStop()
     return Status::Finished;
 }
 
+void MergeTreeBoundedStream::surfaceFinalCursor()
+{
+    auto cursor = reading_context.context->getStreamingCursor();
+    if (!cursor || final_cursor_surfaced)
+        return;
+
+    final_cursor_surfaced = true;
+    cursor->merge(mergeTreeCursorToCursorTree(read_state.getPartitionCursors()));
+    pending_report.finish();
+}
+
+bool MergeTreeBoundedStream::needsFinalCursor() const
+{
+    return !final_cursor_surfaced && reading_context.context->getStreamingCursor();
+}
+
 IProcessor::Status MergeTreeBoundedStream::prepare()
 {
     const auto status = prepareImpl();
@@ -199,7 +212,7 @@ IProcessor::Status MergeTreeBoundedStream::prepareImpl()
 
     const bool is_read_stopped = output.isFinished() || isCancelled();
     if (is_read_stopped)
-        return handleStop();
+        return handleShutdown();
 
     if (is_round_attached)
         return handleRunningPipeline();
@@ -252,7 +265,7 @@ void MergeTreeBoundedStream::updatePipeline(PipelineUpdate & update)
 
 void MergeTreeBoundedStream::onUpdatePorts()
 {
-    /// A read for an incremental refresh keeps the subscription until it gets its snapshot, see `handleStop`.
+    /// A read for an incremental refresh keeps the subscription until it gets its snapshot, see `handleShutdown`.
     if (outputs.front().isFinished() && !needsFinalCursor())
         subscription->disable();
 }
@@ -280,7 +293,9 @@ ProcessorPtr makeMergeTreeBoundedStream(
     Names user_requested_columns,
     size_t requested_num_streams,
     UInt64 max_block_size,
-    MergeTreeBoundsSubscriptionPtr subscription)
+    MergeTreeBoundsSubscriptionPtr subscription,
+    QuerySnapshotParticipantPtr query_snapshot_participant,
+    String step_id)
 {
     return std::make_shared<MergeTreeBoundedStream>(
         std::move(header),
@@ -290,12 +305,14 @@ ProcessorPtr makeMergeTreeBoundedStream(
         std::move(user_requested_columns),
         requested_num_streams,
         max_block_size,
-        std::move(subscription));
+        std::move(subscription),
+        std::move(query_snapshot_participant),
+        std::move(step_id));
 }
 
 #else
 
-ProcessorPtr makeMergeTreeBoundedStream(SharedHeader, const MergeTreeData &, const SelectQueryInfo &, ContextPtr, Names, size_t, UInt64, MergeTreeBoundsSubscriptionPtr)
+ProcessorPtr makeMergeTreeBoundedStream(SharedHeader, const MergeTreeData &, const SelectQueryInfo &, ContextPtr, Names, size_t, UInt64, MergeTreeBoundsSubscriptionPtr, QuerySnapshotParticipantPtr, String)
 {
     throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Streaming queries are supported only on Linux and macOS");
 }

@@ -861,6 +861,17 @@ def main():
     ):
         runner_options += " --repeat-newly-modified-tests"
 
+    # The tests a PR adds must drop the tables they create. Only a PR stores the key, so
+    # master and the merge queue do not check. Bugfix validation inverts the results, so a
+    # failure for leftover tables there would read as a reproduced bug.
+    new_test_files = info.get_kv_data("new_stateless_test_files")
+    if new_test_files and not is_bugfix_validation:
+        new_tests_file = f"{temp_dir}/new_tests.txt"
+        Path(new_tests_file).write_text(
+            "".join(f"{Path(path).name}\n" for path in new_test_files), encoding="utf-8"
+        )
+        runner_options += f' --new-tests-file "{new_tests_file}"'
+
     rerun_count = 1
     if args.count:
         print(f"Rerun count set from --count: {args.count}")
@@ -2083,7 +2094,10 @@ def main():
                     # The job's goal is only to collect coverage: once the
                     # profile of a completed run is published, failed tests do
                     # not make the job fail. They stay visible in sub-results.
-                    reset_success = True
+                    # Except in a pull request, where a shard can be the only run of its
+                    # configuration: there failed tests must fail the merge check.
+                    if info.pr_number <= 0:
+                        reset_success = True
                 else:
                     print(f"ERROR: coverage merge produced no profile:\n{merge_output}")
 

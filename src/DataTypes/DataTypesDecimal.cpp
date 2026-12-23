@@ -506,6 +506,22 @@ FOR_EACH_ARITHMETIC_TYPE(INVOKE);
 #undef INVOKE
 #undef DISPATCH
 
+template <typename ToDataType>
+void convertFromDecimal128OfWideScaleBatch(
+    const Decimal128 * __restrict from,
+    typename ToDataType::FieldType * __restrict to,
+    size_t size,
+    UInt32 scale)
+{
+    for (size_t i = 0; i < size; ++i)
+        [[clang::always_inline]] DecimalUtils::convertToImpl<typename ToDataType::FieldType, Decimal128, void, true>(from[i], scale, to[i]);
+}
+
+#define DISPATCH(TO_DATA_TYPE) \
+    template void convertFromDecimal128OfWideScaleBatch<TO_DATA_TYPE>(const Decimal128 * __restrict, typename TO_DATA_TYPE::FieldType * __restrict, size_t, UInt32);
+FOR_EACH_INTEGER_DATA_TYPE(DISPATCH)
+#undef DISPATCH
+
 
 template <typename FromDataType, typename ToDataType, typename ReturnType>
 requires (is_arithmetic_v<typename FromDataType::FieldType> && IsDataTypeDecimal<ToDataType>)

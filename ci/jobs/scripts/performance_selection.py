@@ -6,6 +6,7 @@ import http.client
 import json
 import re
 import subprocess
+import sys
 import time
 import urllib.error
 import urllib.parse
@@ -30,7 +31,7 @@ from ci.jobs.scripts.coverage_selection import (
     timestamp,
     validate_snapshots,
 )
-from ci.jobs.scripts.find_tests import Targeting
+from ci.jobs.scripts.find_tests import GitHubUnavailableError, Targeting
 from ci.jobs.scripts.perf import test_discovery
 from ci.jobs.scripts.test_selection_config import (
     INTEGRATION_SELECTION_CONFIG,
@@ -63,6 +64,8 @@ HARNESS_PATHS = (
     "programs/server/users.xml",
     "programs/server/config.d/",
 )
+# What git reports when the transfer broke, not the request: no connection, a TLS or HTTP failure, a cut-off pack.
+GIT_TRANSPORT_ERRORS = ("unable to access", "RPC failed", "early EOF", "unexpected disconnect")
 
 
 def full_suite_reason(info, build_type):
@@ -553,11 +556,31 @@ class PerformanceSelection(Targeting):
         return snapshots, tests, manifests[0]["binary_sha"]
 
     def fetch_revisions(self, *revisions):
-        """The checkout is shallow: fetch the revisions `source` reads, without history."""
-        subprocess.run(
-            ["git", "fetch", "--depth=1", "--no-tags", "--no-recurse-submodules", "origin", *revisions],
-            check=True,
-        )
+        """The checkout is shallow: fetch the revisions `source` reads, without history.
+        A failed transfer is retried like `_github_get`, then `GitHubUnavailableError`."""
+        deadline = time.monotonic() + self.config.github_retry_sec
+        attempt = 0
+        while True:
+            attempt += 1
+            # SIGTERM, so git removes its lock files; a stalled TLS handshake would hold the attempt for 300 s.
+            fetch = subprocess.run(
+                ["timeout", "--kill-after=10", "60",
+                 "git", "fetch", "--depth=1", "--no-tags", "--no-recurse-submodules", "origin", *revisions],
+                stderr=subprocess.PIPE,
+                text=True,
+                errors="replace",
+            )
+            sys.stderr.write(fetch.stderr)
+            if fetch.returncode == 0:
+                return
+            error = fetch.stderr.strip() or f"exit code {fetch.returncode}"
+            if fetch.returncode not in (124, 137) and not any(e in fetch.stderr for e in GIT_TRANSPORT_ERRORS):
+                raise RuntimeError(f"git fetch of {' '.join(revisions)} failed: {error}")
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise GitHubUnavailableError(f"git fetch of {' '.join(revisions)} failed {attempt} times: {error}")
+            print(f"WARNING: git fetch failed, attempt {attempt}, {remaining:.0f} s left to retry")
+            time.sleep(min(2**attempt, remaining))
 
     def source(self, revision, path):
         key = revision, path

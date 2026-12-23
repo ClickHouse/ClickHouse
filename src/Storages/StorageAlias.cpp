@@ -4,6 +4,7 @@
 #include <Storages/StorageFactory.h>
 #include <Storages/StorageTableProxy.h>
 #include <Storages/checkAndGetLiteralArgument.h>
+#include <Interpreters/Access/RowPolicyAlterColumns.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/evaluateConstantExpression.h>
@@ -75,6 +76,12 @@ bool StorageAlias::isMergeTree() const
 {
     auto target = tryGetTargetTable();
     return target && resolveLazyStandIn(target)->isMergeTree();
+}
+
+bool StorageAlias::producesMergeableState(const ContextPtr & query_context) const
+{
+    auto target = tryGetTargetTable();
+    return target && resolveLazyStandIn(target)->producesMergeableState(query_context);
 }
 
 StoragePtr StorageAlias::getTargetTable(std::optional<TargetAccess> access_check) const
@@ -249,6 +256,8 @@ public:
 
     String getName() const override { return "AliasSink"; }
 
+    void setCheckPreconditionsOnStart(bool value) override { check_preconditions_on_start = value; }
+
     void onStart() override
     {
         StoragePtr target = storage.getTargetTable();
@@ -288,6 +297,17 @@ public:
             /* async_insert */ async_insert);
 
         block_io = interpreter.execute();
+
+        /// The nested INSERT is written after the source table of the outer one, so its sinks check before any data flows.
+        if (check_preconditions_on_start)
+        {
+            for (const auto & processor : block_io.pipeline.getProcessors())
+            {
+                if (auto * sink = dynamic_cast<SinkToStorage *>(processor.get()))
+                    sink->setCheckPreconditionsOnStart(true);
+            }
+        }
+
         executor = std::make_unique<PushingPipelineExecutor>(block_io.pipeline);
         executor->start();
     }
@@ -347,6 +367,7 @@ private:
     StorageAlias & storage;
     Block non_materialized_header;
     bool async_insert;
+    bool check_preconditions_on_start = false;
     BlockIO block_io;
     std::unique_ptr<PushingPipelineExecutor> executor;
     /// Memoizes the deduplication data hashes across the sibling chunks of one source block, so a
@@ -416,7 +437,7 @@ SinkToStoragePtr StorageAlias::write(
     return std::make_shared<AliasSink>(*this, local_context, target_metadata, async_insert);
 }
 
-void StorageAlias::checkAlterIsPossible(const AlterCommands & commands, ContextPtr local_context) const
+void StorageAlias::checkAlterIsPossible(const AlterCommands & commands, ContextPtr /*local_context*/) const
 {
     /// `InterpreterAlterQuery` checks the grants (`SELECT` on the table or its columns, its row policy) on the name in the query,
     /// which is the alias, not the target. The refusal does not need the user, so it also holds on the hosts of `ON CLUSTER`.
@@ -442,7 +463,7 @@ void StorageAlias::checkAlterIsPossible(const AlterCommands & commands, ContextP
         }
     }
 
-    getTargetTable()->checkAlterIsPossible(commands, local_context);
+    /// The target checks the commands in `alter`, under its lock.
 }
 
 void StorageAlias::alter(
@@ -451,10 +472,17 @@ void StorageAlias::alter(
     AlterLockHolder & /*table_lock_holder*/,
     DDLGuardPtr & ddl_guard)
 {
+    forwardAlter(params, local_context, ddl_guard, {});
+}
+
+void StorageAlias::forwardAlter(
+    const AlterCommands & params, ContextPtr local_context, DDLGuardPtr & ddl_guard, std::vector<StorageID> aliases)
+{
     auto target_storage = getTargetTable(TargetAccess{local_context, AccessType::ALTER});
 
     /// Read under the alias guard: a concurrent RENAME of the alias can change it after the release.
-    auto alias_database_name = getStorageID().database_name;
+    auto alias_id = getStorageID();
+    aliases.push_back(alias_id);
 
     /// The forwarded ALTER writes the target's metadata, so guard the target, not the alias.
     /// Release the alias guard first to avoid stalling against a RENAME/EXCHANGE that locks both
@@ -468,7 +496,7 @@ void StorageAlias::alter(
     /// metadata change would not be replicated. Check under the target's guard, so a concurrent
     /// RENAME cannot move the target into a Replicated database after the check.
     auto target_storage_id = target_storage->getStorageID();
-    if (alias_database_name != target_storage_id.database_name)
+    if (alias_id.database_name != target_storage_id.database_name)
     {
         auto target_db = DatabaseCatalog::instance().tryGetDatabase(target_storage_id.database_name);
         if (target_db && target_db->getEngineName() == "Replicated")
@@ -486,13 +514,26 @@ void StorageAlias::alter(
     if (auto metadata_cache = local_context->getQueryMetadataCache())
         metadata_cache->clear();
 
-    /// The commands were prepared before this lock, and `ADD ENUM VALUES` stores a type merged from the column's
-    /// type at that time, so prepare them again against the target's current metadata.
+    /// The commands were validated and prepared before this lock. Validate them again against the locked target without
+    /// what `prepare` derived (the skips of `IF [NOT] EXISTS`, the merged type of `ADD ENUM VALUES`), then prepare again.
     AlterCommands commands = params;
+    for (auto & command : commands)
+    {
+        command.ignore = false;
+        if (command.add_enum_values)
+            command.data_type = nullptr;
+    }
+    commands.validate(target_storage, local_context);
     auto target_metadata = target_storage->getInMemoryMetadataPtr(local_context, /*bypass_metadata_cache=*/ true);
     commands.prepare(*target_metadata);
+    /// The row policies of the aliases were checked against the commands as prepared before this lock.
+    for (const auto & id : aliases)
+        checkRowPoliciesBeforeAlter(id, target_metadata->getColumns(), commands, local_context);
     target_storage->checkAlterIsPossible(commands, local_context);
-    target_storage->alter(commands, local_context, target_alter_lock, target_ddl_guard);
+    if (auto * inner_alias = target_storage->as<StorageAlias>())
+        inner_alias->forwardAlter(commands, local_context, target_ddl_guard, std::move(aliases));
+    else
+        target_storage->alter(commands, local_context, target_alter_lock, target_ddl_guard);
 }
 
 void StorageAlias::truncate(

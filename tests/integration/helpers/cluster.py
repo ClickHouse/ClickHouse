@@ -289,6 +289,13 @@ CLICKHOUSE_CI_PRE_ARRAY_COUNT_UINT64_VERSION = "26.7"
 
 ZOOKEEPER_CONTAINERS = ("zoo1", "zoo2", "zoo3")
 
+# The default image tags of `docker_compose_kafka.yml` have no ARM build.
+KAFKA_ARM_IMAGE_TAGS = {
+    "KAFKA_IMAGE_TAG": "7.9.0",
+    "KAFKA_SCHEMA_REGISTRY_IMAGE_TAG": "7.9.0",
+    "KAFKA_ZOOKEEPER_IMAGE_TAG": "3.8",
+}
+
 NET_LOCK_PATH = "/tmp/docker_net.lock"
 try:
     os.remove(NET_LOCK_PATH)
@@ -1898,9 +1905,7 @@ class ClickHouseCluster:
             self.schema_registry_auth_port
         )
         if is_arm():
-            env_variables["KAFKA_IMAGE_TAG"] = "7.9.0"
-            env_variables["KAFKA_SCHEMA_REGISTRY_IMAGE_TAG"] = "7.9.0"
-            env_variables["KAFKA_ZOOKEEPER_IMAGE_TAG"] = "3.8"
+            env_variables.update(KAFKA_ARM_IMAGE_TAGS)
             # The `zookeeper:3.4.9` image put `clientPort=2181` into zoo.cfg itself,
             # but starting from 3.5 the only way to set it is the `;<port>` suffix in
             # ZOO_SERVERS. Without it the client port is not bound and Kafka cannot

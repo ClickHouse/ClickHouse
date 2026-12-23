@@ -62,7 +62,6 @@ public:
     std::string getName() const override { return merging_params.getModeName() + "MergeTree"; }
 
     bool supportsStreaming() const override { return true; }
-    bool reportsStreamingCursor() const override { return true; }
 
     CursorPromotersMap buildPromoters() override;
 
@@ -263,6 +262,11 @@ private:
     /// leave an orphan copy behind whenever the removal is still refused, and every retry of the
     /// statement would add another `_tryN` directory next to it.
     void clonePartsToDetached(const DataPartsVector & parts, ContextPtr query_context);
+
+    /// A fast path for `clonePartsToDetached`, like `checkPartsCanBeRemovedNonTransactionally` is for the
+    /// removal: since the clone runs after the removal is committed, a clone that cannot pick a free name
+    /// in `detached/` would leave the parts neither in the table nor in `detached/`. Find that out first.
+    static void checkPartsCanBeClonedToDetached(const DataPartsVector & parts);
 
     /// Make part state outdated and queue it to remove without timeout
     /// If force, then stop merges and block them until part state became outdated. Throw exception if part doesn't exists
