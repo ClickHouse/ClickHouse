@@ -23,10 +23,16 @@ Nothing is removed when the group below failed the same job (the culprit is belo
 its own run removes it), when the group below has not said yet (see `wait_s`), or when
 the queue has already rebuilt the entry and this run is not its current one.
 
-Because it runs per job, right after the job fails, it acts earlier than the final
-`Finish Workflow` job would. That final job is also the only one that sets the required
-`Mergeable Check` commit status, so this hook sets it to a failure too - GitHub then
-knows the group is not mergeable without waiting for the final job.
+It is wired both as a post-hook of every job and as a workflow post-hook:
+- As a job post-hook it runs right after the job fails, so it acts earlier than the
+  final `Finish Workflow` job would.
+- As a workflow post-hook it runs in the `Finish Workflow` job and sweeps every job
+  that failed the merge group - a safety net for the case a per-job run did not act
+  (it died for an unknown reason, or the group below had not finished the job yet).
+
+The `Finish Workflow` job is also the only one that sets the required `Mergeable Check`
+commit status, so this hook sets it to a failure too - GitHub then knows the group is
+not mergeable without waiting for that job.
 """
 
 import json
@@ -112,7 +118,7 @@ mutation($id: ID!) {
         )
 
     @classmethod
-    def mark_not_mergeable(cls, workflow_name: str, failed_job_name: str) -> None:
+    def mark_not_mergeable(cls, workflow_name: str, failed_job_names: List[str]) -> None:
         """Set the required `Mergeable Check` commit status of the merge group to a
         failure, so GitHub knows the group is not mergeable without waiting for the
         final job (the only other place that sets it). Best effort: an error is reported
@@ -121,10 +127,16 @@ mutation($id: ID!) {
             Settings.READY_FOR_MERGE_CUSTOM_STATUS_NAME
             or f"Ready For Merge [{workflow_name}]"
         )
+        failed_csv = ",".join(failed_job_names)
+        description = (
+            f"Failed: {failed_csv}"
+            if failed_csv and len(failed_csv) < 80
+            else f"Failed: {len(failed_job_names)}"
+        )
         if not GH.post_commit_status(
             name=name,
             status=Result.Status.FAIL,
-            description=f"Failed: {failed_job_name}",
+            description=description,
             url="",
         ):
             error = f"Failed to set the [{name}] commit status for the merge group"
@@ -363,6 +375,19 @@ mutation($id: ID!) {
             print(f"ERROR: failed to comment on PR #{pr_number}")
 
 
+def _failed_merge_group_jobs(workflow) -> List[str]:
+    """Every job of the workflow that failed its merge group, read from the workflow
+    result on the filesystem. Used by the final-job sweep (the workflow post-hook)."""
+    names = []
+    for job_result in Result.from_fs(workflow.name).results:
+        if job_result.name == Settings.FINISH_WORKFLOW_JOB_NAME:
+            continue
+        job_config = next(iter(workflow.find_jobs(job_result.name)), None)
+        if MergeQueue.fails_merge_group(job_config, job_result):
+            names.append(job_result.name)
+    return names
+
+
 def main():
     env = _Environment.get()
     if not Info().is_merge_queue_event:
@@ -371,28 +396,40 @@ def main():
 
     job_name = env.JOB_NAME
     workflow = _get_workflows(name=env.WORKFLOW_NAME)[0]
-    job_config = next(iter(workflow.find_jobs(job_name)), None)
-    result = Result.from_fs(job_name)
-    if not MergeQueue.fails_merge_group(job_config, result):
-        print(f"Job [{job_name}] did not fail the merge group - nothing to do")
+
+    # Wired both as a post-hook of every job and as a workflow post-hook. In the final
+    # `Finish Workflow` job it sweeps every job that failed the merge group (a safety net
+    # for a per-job run that did not act); in any other job it looks at that job alone.
+    if job_name == Settings.FINISH_WORKFLOW_JOB_NAME:
+        failed_job_names = _failed_merge_group_jobs(workflow)
+        report_url = Info().get_report_url(latest=False)
+    else:
+        job_config = next(iter(workflow.find_jobs(job_name)), None)
+        result = Result.from_fs(job_name)
+        failed_job_names = (
+            [job_name] if MergeQueue.fails_merge_group(job_config, result) else []
+        )
+        report_url = Info().get_job_report_url(latest=False)
+
+    if not failed_job_names:
+        print(f"[{job_name}]: no job failed the merge group - nothing to do")
         return
 
+    # `enable_gh_auth` on the job (and the final job's own auth) sets up `gh`. Refresh the
+    # token for this subprocess as a best effort and carry on either way.
     if not GHAuth.auth(workflow, no_strict=True):
-        error = "Failed to authenticate to GitHub to look at the merge queue"
-        print(f"ERROR: {error}")
-        env.add_workflow_error(error)
-        return
+        print("WARNING: GHAuth.auth returned false; relying on the job's gh auth")
 
     # Tell GitHub the group is not mergeable now, with the required status that only the
     # final job sets otherwise, so the queue does not wait for it.
-    MergeQueue.mark_not_mergeable(workflow.name, job_name)
+    MergeQueue.mark_not_mergeable(workflow.name, failed_job_names)
 
-    # Remove the pull request from the queue if this failure came with it (see the
-    # module docstring). Best effort: an error falls back to the queue's own removal.
+    # Remove the pull request from the queue if the failure came with it (see the module
+    # docstring). Best effort: an error falls back to the queue's own removal.
     MergeQueue.try_remove_culprit(
         workflow.name,
-        [job_name],
-        report_url=Info().get_job_report_url(latest=False),
+        failed_job_names,
+        report_url=report_url,
         wait_s=MergeQueue.BASE_WAIT_S,
     )
 
