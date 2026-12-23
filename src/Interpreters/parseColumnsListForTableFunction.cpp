@@ -31,6 +31,7 @@ namespace Setting
 {
     extern const SettingsBool enable_time_time64_type;
     extern const SettingsBool enable_nullable_tuple_type;
+    extern const SettingsBool allow_experimental_fixed_array_type;
     extern const SettingsBool allow_suspicious_fixed_string_types;
     extern const SettingsBool allow_suspicious_low_cardinality_types;
     extern const SettingsBool allow_suspicious_variant_types;
@@ -58,6 +59,7 @@ DataTypeValidationSettings::DataTypeValidationSettings(const DB::Settings & sett
     , validate_nested_types(settings[Setting::validate_experimental_and_suspicious_types_inside_nested_types])
     , enable_time_time64_type(settings[Setting::enable_time_time64_type])
     , enable_nullable_tuple_type(settings[Setting::enable_nullable_tuple_type])
+    , allow_experimental_fixed_array_type(settings[Setting::allow_experimental_fixed_array_type])
 {
 }
 
@@ -202,6 +204,15 @@ void validateDataType(const DataTypePtr & type_to_check, const DataTypeValidatio
             }
         }
 
+        if (!settings.allow_experimental_fixed_array_type && isFixedArray(data_type))
+        {
+            throw Exception(
+                ErrorCodes::ILLEGAL_COLUMN,
+                "Cannot create column with type '{}' because the FixedArray type is experimental. "
+                "Set setting allow_experimental_fixed_array_type = 1 in order to allow it",
+                data_type.getName());
+        }
+
         if (!settings.enable_nullable_tuple_type)
         {
             if (const auto * nullable_type = typeid_cast<const DataTypeNullable *>(&data_type))
@@ -266,6 +277,8 @@ ColumnsDescription parseColumnsListFromString(const std::string & structure, con
     auto structure_context = getStructureContext(context);
     auto columns = InterpreterCreateQuery::getColumnsDescription(*columns_list, structure_context, LoadingStrictnessLevel::CREATE);
     auto validation_settings = DataTypeValidationSettings(structure_context->getSettingsRef());
+    /// The structure of a table function is a query-time schema, not a table column: `FixedArray` is allowed in queries.
+    validation_settings.allow_experimental_fixed_array_type = true;
     for (const auto & [name, type] : columns.getAll())
     {
         validateDataType(type, validation_settings);
@@ -311,6 +324,8 @@ bool tryParseColumnsListFromString(const std::string & structure, ColumnsDescrip
         auto structure_context = getStructureContext(context);
         columns = InterpreterCreateQuery::getColumnsDescription(*columns_list, structure_context, LoadingStrictnessLevel::CREATE);
         auto validation_settings = DataTypeValidationSettings(structure_context->getSettingsRef());
+        /// The structure of a table function is a query-time schema, not a table column: `FixedArray` is allowed in queries.
+        validation_settings.allow_experimental_fixed_array_type = true;
         for (const auto & [name, type] : columns.getAll())
         {
             validateDataType(type, validation_settings);

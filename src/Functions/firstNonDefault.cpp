@@ -1,9 +1,11 @@
+#include <Columns/ColumnFixedArray.h>
 #include <Columns/ColumnObject.h>
 #include <Columns/ColumnTuple.h>
 #include <Columns/ColumnsNumber.h>
 #include <Columns/IColumn.h>
 
 #include <DataTypes/DataTypeEnum.h>
+#include <DataTypes/DataTypeFixedArray.h>
 #include <DataTypes/DataTypeObject.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/getLeastSupertype.h>
@@ -64,6 +66,17 @@ void markNonDefaultRows(const IColumn & column, const IDataType & type, PaddedPO
         for (size_t i = 0; i < tuple_type->getElements().size(); ++i)
             markNonDefaultRows(tuple_column.getColumn(i), *tuple_type->getElement(i), non_default);
     }
+    else if (const auto * fixed_array_type = typeid_cast<const DataTypeFixedArray *>(&type))
+    {
+        /// A row is the default if all of its elements are the defaults of the element type.
+        const auto & fixed_array_column = assert_cast<const ColumnFixedArray &>(column);
+        const size_t n = fixed_array_column.getArraySize();
+        PaddedPODArray<UInt8> non_default_elements(fixed_array_column.getData().size(), 0);
+        markNonDefaultRows(fixed_array_column.getData(), *fixed_array_type->getNestedType(), non_default_elements);
+        for (size_t row = 0; row < non_default.size(); ++row)
+            for (size_t i = 0; i < n; ++i)
+                non_default[row] |= non_default_elements[row * n + i];
+    }
     else if (const auto * object_type = typeid_cast<const DataTypeObject *>(&type))
     {
         const auto & object_column = assert_cast<const ColumnObject &>(column);
@@ -113,6 +126,8 @@ public:
     [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
     [[nodiscard]] bool useDefaultImplementationForLowCardinalityColumns() const override { return false; }
     [[nodiscard]] bool useDefaultImplementationForNulls() const override { return false; }
+    /// The default of `FixedArray(N, T)` is N defaults of `T`, not the empty array of the converted `Array(T)`.
+    [[nodiscard]] bool useDefaultImplementationForFixedArray() const override { return false; }
     [[nodiscard]] bool isVariadic() const override { return true; }
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
     [[nodiscard]] size_t getNumberOfArguments() const override { return 0; }

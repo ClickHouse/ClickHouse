@@ -59,7 +59,8 @@ enum class TypeIndex : uint8_t
     /// hashes of data types depend on the numbers, and so does the order of whatever is ordered by these hashes.
     UInt512,
     Int512,
-    Decimal512
+    Decimal512,
+    FixedArray,
 };
 
 /**
