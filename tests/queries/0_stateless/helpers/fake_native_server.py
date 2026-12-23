@@ -53,21 +53,26 @@ def serverHello(proto_caps="notchunked"):
     return bytes(ba)
 
 
-def serveOneQuery(listener, reply, proto_caps="notchunked"):
-    """Answers the query of one client with `reply`, without parsing what the client sends."""
+END_OF_STREAM = bytes([5])  # the EndOfStream packet
+
+
+def serveQueries(listener, replies, proto_caps="notchunked"):
+    """Answers the queries of one client in order: `replies` is a list of (a part of the text of the query, the reply)."""
     connection, _ = listener.accept()
     with connection:
         connection.settimeout(60)
         received = connection.recv(65536)  # the Hello of the client
         connection.sendall(serverHello(proto_caps))
-        # The addendum and the Query packet follow. Once the text of the query is here, the
-        # client is about to wait for the result.
-        while QUERY.encode() not in received:
-            chunk = connection.recv(65536)
-            if not chunk:
-                return
-            received += chunk
-        connection.sendall(reply)
+        for text, reply in replies:
+            # The addendum and the Query packet follow. Once the text of the query is here, the
+            # client is about to wait for the result.
+            while text.encode() not in received:
+                chunk = connection.recv(65536)
+                if not chunk:
+                    return
+                received += chunk
+            received = received[received.index(text.encode()) + len(text.encode()) :]
+            connection.sendall(reply)
         # The reply may be cut short: signal EOF so that the client gets a short read instead of
         # waiting for the missing bytes, then wait until it closes the connection.
         connection.shutdown(socket.SHUT_WR)
@@ -76,6 +81,11 @@ def serveOneQuery(listener, reply, proto_caps="notchunked"):
                 pass
         except OSError:
             pass
+
+
+def serveOneQuery(listener, reply, proto_caps="notchunked"):
+    """Answers the query of one client with `reply`, without parsing what the client sends."""
+    serveQueries(listener, [(QUERY, reply)], proto_caps)
 
 
 def serveHelloException(listener, packet):

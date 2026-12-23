@@ -12,10 +12,12 @@ CURDIR = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, os.path.join(CURDIR, "helpers"))
 
 from fake_native_server import (
+    END_OF_STREAM,
     QUERY,
     runClientWithFakeServer,
     serveHelloException,
     serveOneQuery,
+    serveQueries,
     writeStringBinary,
     writeVarUInt,
 )
@@ -47,19 +49,29 @@ print("remote LOGICAL_ERROR in the reply to a query: reported")
 
 # The first query fails, so the client reconnects for the second one, and the Hello of that connection is the error.
 def serveReconnection(listener):
-    serveOneQuery(listener, exceptionPacket(62, "The first query failed"))
+    # A test hint makes the client run `SET send_logs_level = 'fatal'` first.
+    serveQueries(
+        listener,
+        [
+            ("send_logs_level", END_OF_STREAM),
+            (QUERY, exceptionPacket(62, "The first query failed")),
+        ],
+    )
     serveHelloException(
         listener,
         exceptionPacket(49, "A logical error of the fake server on reconnection"),
     )
 
 
+# The hint names another code, so the client prints the code of the error it got.
 output, status = runClientWithFakeServer(
-    serveReconnection, query=f"{QUERY}; {QUERY}", extra_args=["--ignore-error"]
+    serveReconnection,
+    query=f"{QUERY};\n{QUERY} -- {{ clientError UNKNOWN_EXCEPTION }}",
+    extra_args=["--ignore-error"],
 )
 # --ignore-error reports every error and exits with success.
 assert status == 0, (status, output)
-assert "Code: 49." in output, output
-assert "(LOGICAL_ERROR)" in output, output
+assert "but got '49'" in output, output
+assert "Error on processing query: Code: 49." in output, output
 assert "A logical error of the fake server on reconnection" in output, output
 print("remote LOGICAL_ERROR in the Hello of a reconnection: reported")
