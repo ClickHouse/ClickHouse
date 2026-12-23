@@ -42,6 +42,8 @@ expect ":) "
 send -- "select zzword"
 expect "select zzword"
 send -- "\t"
+# The editor may redraw the input before printing the completions on the next line.
+expect "\n"
 expect ":) "
 
 # Strip terminal formatting and check the entire list, including duplicate counts.
