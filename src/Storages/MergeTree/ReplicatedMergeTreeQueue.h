@@ -273,7 +273,7 @@ private:
         String & out_postpone_reason,
         MergeTreeDataMergerMutator & merger_mutator,
         MergeTreeData & data,
-        const CommittingBlocks & committing_blocks,
+        const std::optional<CommittingBlocks> & committing_blocks,
         bool merges_delayed_after_startup,
         std::unique_lock<SharedMutex> & state_lock) const;
 
@@ -342,7 +342,7 @@ private:
 
     bool isMergeOfPatchPartsBlocked(const LogEntry & entry, String & out_reason, std::unique_lock<SharedMutex> & /*state_mutex_lock*/) const;
     bool isDropOfPatchPartBlocked(const LogEntry & entry, String & out_reason, std::unique_lock<SharedMutex> & /*state_mutex_lock*/) const;
-    bool havePendingPatchPartsForMutation(const LogEntry & entry, String & out_reason, const CommittingBlocks & committing_blocks, std::unique_lock<SharedMutex> & /*state_mutex_lock*/) const;
+    bool havePendingPatchPartsForMutation(const LogEntry & entry, String & out_reason, const std::optional<CommittingBlocks> & committing_blocks, std::unique_lock<SharedMutex> & /*state_mutex_lock*/) const;
 
     /// Marks the element of the queue as running.
     class CurrentlyExecuting
@@ -497,6 +497,7 @@ public:
 
     /// Build the per-partition cursor promoter map for streaming reads.
     CursorPromotersMap buildPromoters(zkutil::ZooKeeperPtr & zookeeper);
+    std::map<String, WithdrawableBlocks> getWithdrawableBlocks(zkutil::ZooKeeperPtr & zookeeper);
 
     MutationCommands getMutationCommands(const MergeTreeData::DataPartPtr & part, Int64 desired_mutation_version,
                                          Strings & mutation_ids) const;

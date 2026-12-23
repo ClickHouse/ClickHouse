@@ -6,6 +6,7 @@
 
 #include <boost/algorithm/string/join.hpp>
 
+#include <algorithm>
 #include <vector>
 
 namespace DB
@@ -42,14 +43,27 @@ String PartBlockNumberRanges::dumpStructure() const
     return fmt::format("[{}]", boost::algorithm::join(dump, ", "));
 }
 
-MergeTreeCursorPromoter::MergeTreeCursorPromoter(std::set<Int64> committing_parts_, PartBlockNumberRanges virtual_parts_)
-    : committing_parts(std::move(committing_parts_)), virtual_parts(std::move(virtual_parts_))
+MergeTreeCursorPromoter::MergeTreeCursorPromoter(
+    std::set<Int64> committing_parts_, PartBlockNumberRanges virtual_parts_, WithdrawableBlocks withdrawable_)
+    : committing_parts(std::move(committing_parts_)), virtual_parts(std::move(virtual_parts_)), withdrawable(std::move(withdrawable_))
 {
+}
+
+bool MergeTreeCursorPromoter::isCommitted(Int64 left, Int64 right) const
+{
+    if (auto it = withdrawable.pending_quorum.lower_bound(left); it != withdrawable.pending_quorum.end() && *it <= right)
+        return false;
+
+    /// The range of a later merge can include such a block without its rows.
+    return left != right || !withdrawable.uncommitted.contains(left);
 }
 
 bool MergeTreeCursorPromoter::canPromote(Int64 block_number, Int64 left) const
 {
     chassert(block_number < left);
+
+    if (!knows_gaps)
+        return false;
 
     if (auto it = committing_parts.upper_bound(block_number); it != committing_parts.end() && *it < left)
         return false;
@@ -67,6 +81,17 @@ bool MergeTreeCursorPromoter::canPromote(Int64 block_number, Int64 left) const
     return true;
 }
 
+MergeTreeCursorPromoter::MergeTreeCursorPromoter(WithdrawableBlocks withdrawable_)
+    : withdrawable(std::move(withdrawable_))
+    , knows_gaps(false)
+{
+}
+
+Int64 MergeTreeCursorPromoter::getHighestBlock() const
+{
+    return std::max(virtual_parts.getHighestBlock(), committing_parts.empty() ? -1 : *committing_parts.rbegin());
+}
+
 String MergeTreeCursorPromoter::dumpStructure() const
 {
     std::vector<String> committing_parts_strs;
@@ -78,7 +103,8 @@ String MergeTreeCursorPromoter::dumpStructure() const
 
 CursorPromotersMap constructPromoters(
     std::map<String, std::set<Int64>> committing_block_numbers,
-    std::map<String, PartBlockNumberRanges> partition_ranges)
+    std::map<String, PartBlockNumberRanges> partition_ranges,
+    std::map<String, WithdrawableBlocks> withdrawable)
 {
     CursorPromotersMap promoters;
 
@@ -86,7 +112,10 @@ CursorPromotersMap constructPromoters(
         promoters.emplace(
             std::piecewise_construct,
             std::forward_as_tuple(partition_id),
-            std::forward_as_tuple(std::move(committing_block_numbers[partition_id]), std::move(ranges)));
+            std::forward_as_tuple(
+                std::move(committing_block_numbers[partition_id]),
+                std::move(ranges),
+                std::move(withdrawable[partition_id])));
 
     return promoters;
 }

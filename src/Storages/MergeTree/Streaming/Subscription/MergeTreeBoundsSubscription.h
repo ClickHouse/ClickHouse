@@ -23,11 +23,23 @@ struct MergeTreeBoundsSubscription : public IStreamSubscription
         bool was_updated = false;
     };
 
-public:
-    MergeTreeBoundsSubscription(size_t query_subscriptions_count_, size_t current_subscription_index_);
+    /// First to last block.
+    using BlockRanges = std::map<Int64, Int64>;
 
-    bool update(std::map<std::string, int64_t> promoted_partitions, std::set<std::string> removed_partitions);
+public:
+    MergeTreeBoundsSubscription(size_t query_subscriptions_count_, size_t current_subscription_index_, bool pins_schema_ = true);
+
+    bool pinsSchema() const override { return pins_schema; }
+
+    bool update(std::map<std::string, int64_t> promoted_partitions, std::set<std::string> removed_partitions, std::map<std::string, BlockRanges> new_permanent_gaps = {});
     Snapshot snapshot() const;
+
+    /// Ranges below the safe block that were skipped, because no part can ever appear there.
+    BlockRanges permanentGaps(const std::string & partition_id) const;
+    /// Returns false if the partition was removed.
+    bool addPermanentGap(const std::string & partition_id, Int64 first, Int64 last);
+    /// A part covers these blocks now, so nobody needs to know about the gaps between them.
+    void forgetGaps(const std::string & partition_id, Int64 first, Int64 last);
 
     /// Disabled subscription will not be updated anymore.
     void disable();
@@ -39,12 +51,15 @@ public:
 
     const size_t query_subscriptions_count;
     const size_t current_subscription_index;
+    const bool pins_schema;
 
 private:
     mutable std::mutex mutex;
 
     /// Local parts information.
     std::map<std::string, Int64> safe_block_numbers TSA_GUARDED_BY(mutex);
+
+    std::map<std::string, BlockRanges> permanent_gaps TSA_GUARDED_BY(mutex);
 
     /// Runtime information.
     bool is_disabled TSA_GUARDED_BY(mutex) = false;

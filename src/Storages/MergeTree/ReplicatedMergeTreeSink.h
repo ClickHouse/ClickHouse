@@ -8,6 +8,7 @@
 #include <Common/ZooKeeper/ZooKeeperWithFaultInjection.h>
 #include <Processors/Sinks/SinkToStorage.h>
 #include <Interpreters/InsertDeduplication.h>
+#include <Storages/MergeTree/InsertCommitParticipant.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/MergeTree/AsyncBlockIDsCache.h>
 #include <Storages/MergeTree/InsertBlockInfo.h>
@@ -42,6 +43,7 @@ struct DelayedPartInPartition
 
     DeduplicationInfo::Ptr deduplication_info;
     TemporaryPartPtr temp_part;
+    std::shared_ptr<IInsertCommitParticipant> commit_participant;
     UInt64 elapsed_ns;
     ProfileEvents::Counters part_counters;
 };
@@ -115,7 +117,8 @@ protected:
         MergeTreeData::MutableDataPartPtr & part,
         const std::vector<DeduplicationHash> & deduplication_hashes,
         const std::vector<String> & deduplication_block_ids,
-        UInt64 deduplication_cache_min_version = 0);
+        UInt64 deduplication_cache_min_version = 0,
+        IInsertCommitParticipant * commit_participant = nullptr);
 
     StorageReplicatedMergeTree & storage;
     StorageMetadataPtr metadata_snapshot;

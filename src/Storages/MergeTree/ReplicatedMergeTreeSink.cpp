@@ -342,6 +342,9 @@ void ReplicatedMergeTreeSink::consume(Chunk & chunk)
     }
 
     auto deduplication_info = chunk.getChunkInfos().getSafe<DeduplicationInfo>();
+    std::shared_ptr<IInsertCommitParticipant> commit_participant;
+    if (auto info = chunk.getChunkInfos().get<InsertCommitParticipantInfo>(); info && info->table == storage.getStorageID().uuid)
+        commit_participant = info->participant;
 
     IColumn::Selector partition_selector;
     BlocksWithPartition part_blocks = MergeTreeDataWriter::splitBlockIntoParts(std::move(block), max_parts_per_block, metadata_snapshot, context, &partition_selector);
@@ -452,6 +455,7 @@ void ReplicatedMergeTreeSink::consume(Chunk & chunk)
                 .block_with_partition = std::move(current_block),
                 .deduplication_info = std::move(current_deduplication_info),
                 .temp_part = std::move(temp_part),
+                .commit_participant = commit_participant,
                 .elapsed_ns = elapsed_ns,
                 .part_counters = std::move(part_counters),
             });
@@ -515,7 +519,12 @@ void ReplicatedMergeTreeSink::finishDelayed(const ZooKeeperWithFaultInjectionPtr
                 auto deduplication_blocks_ids = getDeduplicationBlockIds(deduplication_hashes);
 
                 auto commit_result = commitPart(
-                    zookeeper, partition.temp_part->part, deduplication_hashes, deduplication_blocks_ids, deduplication_cache_min_version);
+                    zookeeper,
+                    partition.temp_part->part,
+                    deduplication_hashes,
+                    deduplication_blocks_ids,
+                    deduplication_cache_min_version,
+                    partition.commit_participant.get());
                 auto & conflicts = commit_result.conflicts;
                 deduplication_cache_min_version = commit_result.deduplication_cache_min_version;
 
@@ -644,6 +653,9 @@ void ReplicatedMergeTreeSink::finishDelayed(const ZooKeeperWithFaultInjectionPtr
 
                 for (const auto & part : parts_to_wait_for_quorum)
                     resolveQuorum(zookeeper, part);
+
+                /// Streaming reads did not see the part until now.
+                storage.triggerStreamingSubscriptionEnrichment();
             }
         }
 
@@ -787,7 +799,8 @@ ReplicatedMergeTreeSink::CommitPartResult ReplicatedMergeTreeSink::commitPart(
     MergeTreeData::MutableDataPartPtr & part,
     const std::vector<DeduplicationHash> & deduplication_hashes,
     const std::vector<String> & deduplication_block_ids,
-    UInt64 deduplication_cache_min_version)
+    UInt64 deduplication_cache_min_version,
+    IInsertCommitParticipant * commit_participant)
 {
     /// It is possible that we alter a part with different types of source columns.
     /// In this case, if column was not altered, the result type will be different with what we have in metadata.
@@ -1078,6 +1091,11 @@ ReplicatedMergeTreeSink::CommitPartResult ReplicatedMergeTreeSink::commitPart(
 
         get_quorum_ops(ops);
 
+        const size_t participant_ops_begin = ops.size();
+        if (commit_participant)
+            commit_participant->addOperations(block_number, part->rows_count, ops);
+        const size_t participant_ops_end = ops.size();
+
         size_t shared_lock_ops_id_begin = ops.size();
         storage.getLockSharedDataOps(*part, zookeeper, /*replace_zero_copy_lock*/ false, {}, ops);
         size_t shared_lock_op_id_end = ops.size();
@@ -1148,6 +1166,7 @@ ReplicatedMergeTreeSink::CommitPartResult ReplicatedMergeTreeSink::commitPart(
             /// lose data that Keeper has committed.
             auto preserve_part_and_throw_unknown_status = [&](const String & recovery_failure)
             {
+                storage.addPartWithUnknownCommit(part->name);
                 {
                     /// While we could not verify in keeper whether the part was committed, the failed-quorum
                     /// cleanup (ReplicatedMergeTreeRestartingThread::removeFailedQuorumParts) could have concurrently
@@ -1197,6 +1216,9 @@ ReplicatedMergeTreeSink::CommitPartResult ReplicatedMergeTreeSink::commitPart(
                     fiu_do_on(FailPoints::replicated_merge_tree_commit_zk_fail_when_recovering_from_hw_fault, { zookeeper->forceFailureBeforeOperation(); });
                     FailPointInjection::pauseFailPoint(FailPoints::replicated_merge_tree_insert_retry_pause);
                     zookeeper->setKeeper(storage.getZooKeeper());
+                    /// The request can still be on its way to Keeper. It removes this node too, so without the node it cannot
+                    /// succeed anymore, and the checks below are final.
+                    zookeeper->tryRemove(block_number_lock.getPath());
                     node_exists = zookeeper->exists(zkutil::joinZooKeeperPath(storage.replica_path, "parts", part->name));
                     quorum_fail_exists
                         = isQuorumEnabled()
@@ -1297,6 +1319,12 @@ ReplicatedMergeTreeSink::CommitPartResult ReplicatedMergeTreeSink::commitPart(
         }
 
         transaction.rollback();
+
+        if (participant_ops_begin <= failed_op_idx && failed_op_idx < participant_ops_end)
+        {
+            commit_participant->onConflict();
+            throw Exception(ErrorCodes::UNEXPECTED_ZOOKEEPER_ERROR, "Another insert has changed {}: {}", failed_op_path, multi_code);
+        }
 
         if (multi_code == Coordination::Error::ZNONODE && failed_op_idx == block_unlock_op_idx)
             throw Exception(ErrorCodes::QUERY_WAS_CANCELLED,

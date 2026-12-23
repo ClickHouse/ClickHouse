@@ -1670,6 +1670,9 @@ public:
 
     /// Per-partition promoters for streaming reads.
     virtual CursorPromotersMap buildPromoters() = 0;
+
+    /// Blocks of local parts that can still be withdrawn. Much cheaper than `buildPromoters`, which includes them.
+    virtual std::map<String, WithdrawableBlocks> getWithdrawableBlocks() { return {}; }
     void triggerStreamingSubscriptionEnrichment() const;
 
     /// Computes snapshot-related part statistics in a single pass:

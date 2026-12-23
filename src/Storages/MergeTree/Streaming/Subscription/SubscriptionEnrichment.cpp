@@ -11,11 +11,13 @@ static bool partitionBelongsToSubscription(const String & partition_id, size_t s
 bool enrichSubscription(
     MergeTreeBoundsSubscription & subscription,
     const LocalPartsByPartition & local_parts,
-    const CursorPromotersMap & promoters)
+    const CursorPromotersMap & promoters,
+    bool * stopped_at_gap)
 {
     auto safe_block_numbers = subscription.snapshot().safe_block_numbers;
 
     std::map<std::string, int64_t> promoted_partitions;
+    std::map<std::string, MergeTreeBoundsSubscription::BlockRanges> permanent_gaps;
     for (const auto & [partition_id, parts] : local_parts)
     {
         /// If partition is not managed by this subscription - skip.
@@ -35,9 +37,17 @@ bool enrichSubscription(
         Int64 cursor = starting_cursor;
         for (const auto & part : parts)
         {
+            /// A gap cannot start in a part and end after it.
+            if (part.min_block != part.max_block)
+                subscription.forgetGaps(partition_id, part.min_block, part.max_block);
+
             /// Already entirely consumed.
             if (part.max_block <= cursor)
                 continue;
+
+            /// The part can still be withdrawn: its insert waits for a quorum, or its commit has an unknown status.
+            if (!promoter.isCommitted(part.min_block, part.max_block))
+                break;
 
             /// Intersects with the cursor or is contiguous to it — we can read through the part without crossing any gap.
             if (part.min_block <= cursor + 1)
@@ -48,8 +58,13 @@ bool enrichSubscription(
 
             /// A block is still in flight in the gap (being committed, or not yet fetched): stop, don't skip past it.
             if (!promoter.canPromote(cursor, part.min_block))
+            {
+                if (stopped_at_gap)
+                    *stopped_at_gap = true;
                 break;
+            }
 
+            permanent_gaps[partition_id].emplace(cursor + 1, part.min_block - 1);
             cursor = part.max_block;
         }
 
@@ -62,7 +77,7 @@ bool enrichSubscription(
         if (!local_parts.contains(partition_id))
             removed_partitions.insert(partition_id);
 
-    return subscription.update(std::move(promoted_partitions), std::move(removed_partitions));
+    return subscription.update(std::move(promoted_partitions), std::move(removed_partitions), std::move(permanent_gaps));
 }
 
 }

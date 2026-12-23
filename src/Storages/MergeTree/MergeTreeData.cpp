@@ -7030,7 +7030,7 @@ Names expressionSourceColumns(const ASTPtr & ast, const ColumnsDescription & col
 void MergeTreeData::checkAlterIsPossible(const AlterCommands & commands, ContextPtr local_context) const
 {
     /// Reject schema-changing ALTER while a streaming query holds a subscription on this storage.
-    if (subscription_manager.hasSome())
+    if (subscription_manager.pinsSchema())
     {
         const auto forbidden_commands = {
             AlterCommand::ADD_COLUMN,
@@ -18234,10 +18234,29 @@ bool MergeTreeData::scheduleStreamingJob(BackgroundJobsAssignee & assignee)
     for (const auto & part : getDataPartsVectorForInternalUsage())
         local_parts[part->info.getPartitionId()].push_back(part->info);
 
-    auto promoters = buildPromoters();
     bool any_enriched = false;
-    for (auto & subscription : subscriptions)
-        any_enriched |= enrichSubscription(*subscription->as<MergeTreeBoundsSubscription>(), local_parts, promoters);
+    bool stopped_at_gap = false;
+    bool is_first_update = false;
+    for (const auto & subscription : subscriptions)
+        is_first_update |= !subscription->as<MergeTreeBoundsSubscription>()->snapshot().was_updated;
+    const auto enrich = [&](const CursorPromotersMap & promoters)
+    {
+        for (auto & subscription : subscriptions)
+            any_enriched |= enrichSubscription(*subscription->as<MergeTreeBoundsSubscription>(), local_parts, promoters, &stopped_at_gap);
+    };
+
+    /// Usually the new blocks directly follow the previous ones. Then it does not matter which other blocks exist,
+    /// and that takes several consecutive requests to Keeper. But the first update describes all partitions at once.
+    if (!is_first_update)
+    {
+        CursorPromotersMap promoters;
+        auto withdrawable = getWithdrawableBlocks();
+        for (const auto & [partition_id, _] : local_parts)
+            promoters.emplace(partition_id, MergeTreeCursorPromoter(std::move(withdrawable[partition_id])));
+        enrich(promoters);
+    }
+    if (is_first_update || stopped_at_gap)
+        enrich(buildPromoters());
 
     if (any_enriched)
         assignee.trigger();

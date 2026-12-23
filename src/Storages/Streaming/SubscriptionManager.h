@@ -27,7 +27,8 @@ public:
     std::vector<StreamSubscriptionPtr> takeAllSubscriptions();
 
     bool isEmpty() const;
-    bool hasSome() const;
+    /// Whether changes of the schema must be rejected.
+    bool pinsSchema() const;
 
 private:
     /// Lock required for all changes with subscriptions
