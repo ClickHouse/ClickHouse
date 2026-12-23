@@ -60,6 +60,14 @@ SortCursorImpl::SortValueColumn makeSortValueColumn(const IColumn * column, cons
         return result;
     }
 
+    if (const auto * string_column = typeid_cast<const ColumnString *>(column))
+    {
+        result.values = string_column->getChars().data();
+        result.values_type = TypeIndex::String;
+        result.string_offsets = string_column->getOffsets().data();
+        return result;
+    }
+
     auto set_values = [&]<typename T>()
     {
         if (const auto * vector_column = typeid_cast<const ColumnVector<T> *>(column))
@@ -181,7 +189,7 @@ SortQueueVariants::SortQueueVariants(const DataTypes & sort_description_types, c
                         return false;
                     else
                     {
-                        initializeQueues<SpecializedSingleColumnSortCursor<QueueColumnType>>();
+                        initializeQueues<SingleColumnSortCursor<QueueColumnType>>();
                         return true;
                     }
                 });

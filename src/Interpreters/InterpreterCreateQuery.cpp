@@ -53,6 +53,8 @@
 #include <Parsers/ASTColumnsMatcher.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTCreateSQLFunctionQuery.h>
+#include <Parsers/ASTDataType.h>
+#include <Parsers/ASTDictionaryAttributeDeclaration.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTFunctionWithKeyValueArguments.h>
 #include <Parsers/ASTIdentifier.h>
@@ -87,6 +89,7 @@
 #include <Storages/TimeSeries/normalizeTimeSeriesDefinition.h>
 
 #include <Interpreters/Context.h>
+#include <Interpreters/CreateQueryUUIDs.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/ExternalDictionariesLoader.h>
 #include <Interpreters/evaluateConstantExpression.h>
@@ -110,6 +113,7 @@
 
 #include <Access/Common/AccessRightsElement.h>
 
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/dataTypeToAST.h>
 #include <DataTypes/DataTypesNumber.h>
@@ -468,8 +472,21 @@ BlockIO InterpreterCreateQuery::createDatabase(ASTCreateQuery & create)
     TemporaryLockForUUIDDirectory uuid_lock;
     if (need_lock_uuid)
         uuid_lock = TemporaryLockForUUIDDirectory{create.uuid};
-    else if (create.uuid != UUIDHelpers::Nil && !DatabaseCatalog::instance().hasUUIDMapping(create.uuid))
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot find UUID mapping for {}, it's a bug", create.uuid);
+    else if (create.uuid != UUIDHelpers::Nil)
+    {
+        /// A detached database keeps its UUID reserved, so its full definition must name the same UUID.
+        if (!create.attach_short_syntax)
+        {
+            auto stored_ast = DatabaseOnDisk::parseQueryFromMetadata(nullptr, getContext(), default_db_disk, pathToGenericString(metadata_file_path));
+            if (stored_ast->as<ASTCreateQuery &>().uuid != create.uuid)
+                throw Exception(ErrorCodes::INCORRECT_QUERY,
+                    "Cannot attach database {} with UUID {}: the detached database with this name has a different UUID. "
+                    "If you want to attach the detached database, use just ATTACH DATABASE {};",
+                    backQuoteIfNeed(database_name), create.uuid, backQuoteIfNeed(database_name));
+        }
+        if (!DatabaseCatalog::instance().hasUUIDMapping(create.uuid))
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot find UUID mapping for {}, it's a bug", create.uuid);
+    }
 
     DatabasePtr database = DatabaseFactory::instance().get(
         create, pathToGenericString(metadata_path / ""), getContext(), mode, internal, is_metadata_replay, is_restore_from_backup);
@@ -691,7 +708,7 @@ ASTPtr InterpreterCreateQuery::formatProjections(const ProjectionsDescription & 
 }
 
 DataTypePtr InterpreterCreateQuery::getColumnType(
-    const ASTColumnDeclaration & col_decl, const bool make_columns_nullable, const bool pin_current_state_version)
+    const ASTColumnDeclaration & col_decl, const bool make_columns_nullable, const bool pin_current_state_version, const bool stored_definition)
 {
     auto col_type = col_decl.getType();
     if (!col_type)
@@ -700,7 +717,16 @@ DataTypePtr InterpreterCreateQuery::getColumnType(
         return make_intrusive<DataTypeUInt8>();
     }
 
-    DataTypePtr column_type = DataTypeFactory::instance().get(col_type);
+    DataTypePtr column_type = stored_definition ? getStoredDataType(col_type) : DataTypeFactory::instance().get(col_type);
+
+    /// A stored `T NULL` is read like a stored `Nullable(T)`, as `applyNullModifier` does for a replayed `ALTER`:
+    /// for `T` = `SimpleAggregateFunction(f, U)` it is `SimpleAggregateFunction(f, Nullable(U))`.
+    bool null_modifier_applied = false;
+    if (stored_definition && col_decl.null_modifier && *col_decl.null_modifier && !column_type->isNullable())
+    {
+        column_type = getStoredDataType(makeASTDataType("Nullable", col_type));
+        null_modifier_applied = true;
+    }
 
     if (pin_current_state_version)
         /// Spell the state version the column is going to be written with out in the type, so that
@@ -720,10 +746,13 @@ DataTypePtr InterpreterCreateQuery::getColumnType(
 
     if (col_decl.null_modifier)
     {
-        if (column_type->isNullable())
-            throw Exception(ErrorCodes::ILLEGAL_SYNTAX_FOR_DATA_TYPE, "Can't use [NOT] NULL modifier with Nullable type");
-        if (*col_decl.null_modifier)
-            column_type = makeNullable(column_type);
+        if (!null_modifier_applied)
+        {
+            if (column_type->isNullable())
+                throw Exception(ErrorCodes::ILLEGAL_SYNTAX_FOR_DATA_TYPE, "Can't use [NOT] NULL modifier with Nullable type");
+            if (*col_decl.null_modifier)
+                column_type = makeNullable(column_type);
+        }
     }
     else if (make_columns_nullable)
     {
@@ -734,7 +763,8 @@ DataTypePtr InterpreterCreateQuery::getColumnType(
         && default_expr->as<ASTLiteral>() && default_expr->as<ASTLiteral>()->value.isNull()
         && !canContainNull(*column_type) && !hasNullable(column_type))
     {
-        if (column_type->lowCardinality())
+        /// Rewrapping the dictionary type would drop a custom name of the LowCardinality type.
+        if (column_type->lowCardinality() && !column_type->hasCustomName())
         {
             const auto * low_cardinality_type = typeid_cast<const DataTypeLowCardinality *>(column_type.get());
             chassert(low_cardinality_type);
@@ -883,7 +913,13 @@ ColumnsDescription InterpreterCreateQuery::getColumnsDescription(
         }
 
 
-        column_names_and_types.emplace_back(col_decl.name, getColumnType(col_decl, make_columns_nullable, pin_current_state_version));
+        column_names_and_types.emplace_back(
+            col_decl.name,
+            getColumnType(
+                col_decl,
+                make_columns_nullable,
+                pin_current_state_version,
+                /*stored_definition=*/ mode != LoadingStrictnessLevel::CREATE || context_->isRecoveryFromStoredMetadata()));
 
         /// add column to postprocessing if there is a default_expression specified
         getDefaultExpressionInfoInto(col_decl, column_names_and_types.back().type, default_expr_info);
@@ -1386,7 +1422,7 @@ DataTypePtr tryGetTypeOfColumn(const ASTExpressionList & columns_of_table, const
     ColumnsDescription columns;
     for (const auto & child : columns_of_table.children)
         if (const auto * column = child->as<ASTColumnDeclaration>(); column && column->getType() && !columns.has(column->name))
-            columns.add(ColumnDescription(column->name, DataTypeFactory::instance().get(column->getType())));
+            columns.add(ColumnDescription(column->name, getStoredDataType(column->getType())));
     const auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, name);
     return column ? column->type : nullptr;
 }
@@ -2329,6 +2365,12 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
     }
     else if (create.is_dictionary)
     {
+        /// The dictionary reads its attribute types with `getStoredDataType`, so reject the legacy spellings here, like `getColumnType`.
+        /// The recovery of a `Replicated` database replays stored definitions as `CREATE` queries, keep them loading.
+        if (mode == LoadingStrictnessLevel::CREATE && !getContext()->isRecoveryFromStoredMetadata() && create.dictionary_attributes_list)
+            for (const auto & attribute : create.dictionary_attributes_list->children)
+                (void)DataTypeFactory::instance().get(attribute->as<ASTDictionaryAttributeDeclaration &>().type);
+
         if (!create.dictionary || !create.dictionary->source)
             return {};
 
@@ -3147,7 +3189,7 @@ void InterpreterCreateQuery::assertOrSetUUID(ASTCreateQuery & create, const Data
         {
             UUID old_uuid = create.uuid;
             create.uuid = UUIDHelpers::Nil;
-            create.generateRandomUUIDs();
+            generateRandomUUIDs(create);
             LOG_WARNING(
                 &Poco::Logger::get("InterpreterCreateQuery"),
                 "Replaced a user-provided UUID ({}) with a random one ({}) "
@@ -3181,7 +3223,7 @@ void InterpreterCreateQuery::assertOrSetUUID(ASTCreateQuery & create, const Data
                             kind_upper, create.table->formatForErrorMessage());
         }
 
-        create.generateRandomUUIDs();
+        generateRandomUUIDs(create);
     }
     else
     {
@@ -3200,7 +3242,7 @@ void InterpreterCreateQuery::assertOrSetUUID(ASTCreateQuery & create, const Data
         /// The database doesn't support UUID so we'll ignore it. The UUID could be set here because of either
         /// a) the initiator of `ON CLUSTER` query generated it to ensure the same UUIDs are used on different hosts; or
         /// b) `RESTORE from backup` query generated it to ensure the same UUIDs are used on different hosts.
-        create.resetUUIDs();
+        resetUUIDs(create);
     }
 }
 
@@ -5359,7 +5401,7 @@ void InterpreterCreateQuery::prepareOnClusterQuery(ASTCreateQuery & create, Cont
 
     /// For CREATE query generate UUID on initiator, so it will be the same on all hosts.
     /// It will be ignored if database does not support UUIDs.
-    create.generateRandomUUIDs();
+    generateRandomUUIDs(create);
 
     /// The initiator normalizes the query with its own default database, which differs between the replicas
     /// of a cross-replication cluster.
@@ -5514,7 +5556,14 @@ AccessRightsElements InterpreterCreateQuery::getRequiredAccess() const
         {
             const auto & target_id = target.table_id;
             if (target_id)
+            {
+                /// A target can be written with a `UUID` clause, and a table with a UUID is looked up by the UUID alone.
+                /// The UUID of a temporary table is not a secret (it is in the name of the table), and every privilege
+                /// on the database of temporary tables is granted to everyone, so a temporary table of another session
+                /// must not become a target: the view would read from it and write to it.
+                DatabaseCatalog::assertNotTemporaryDatabase(target_id.database_name);
                 required_access.emplace_back(AccessType::SELECT | AccessType::INSERT, target_id.database_name, target_id.table_name);
+            }
         }
     }
 
@@ -5829,6 +5878,28 @@ void InterpreterCreateQuery::convertMergeTreeTableIfPossible(ASTCreateQuery & cr
             "ReplicatedMergeTree. Turn it off with `ALTER TABLE ... MODIFY SETTING table_readonly = 0` first.",
             backQuoteIfNeed(create.getTable()));
 
+    /// The same for `leader_election`: `StorageReplicatedMergeTree` refuses to attach with it, so
+    /// converting would leave a persisted definition that cannot be attached any more. A table whose
+    /// own effective value enables it is refused as well, see `DatabaseOrdinary::hasLeaderElectionAsNotReplicated`.
+    if (to_replicated
+        && (DatabaseOrdinary::hasLeaderElectionAsReplicated(create, getContext())
+            || DatabaseOrdinary::hasLeaderElectionAsNotReplicated(create, getContext())))
+        throw Exception(
+            ErrorCodes::NOT_IMPLEMENTED,
+            "Cannot attach table {} as replicated: it has or would have `leader_election = 1` (from its definition or the "
+            "server's `merge_tree` / `replicated_merge_tree` defaults), which is not supported for ReplicatedMergeTree.",
+            backQuoteIfNeed(create.getTable()));
+
+    /// The other direction: the converted table would take `leader_election` from the server's `merge_tree`
+    /// defaults, which a table is not allowed to do (see `MergeTreeSettingsImpl::loadFromQuery`), so the
+    /// rewritten definition could not be attached.
+    if (!to_replicated && DatabaseOrdinary::hasLeaderElectionAsNotReplicated(create, getContext()))
+        throw Exception(
+            ErrorCodes::NOT_IMPLEMENTED,
+            "Cannot attach table {} as not replicated: it would have `leader_election = 1` from the server's `merge_tree` "
+            "defaults, which a table has to state in its own definition.",
+            backQuoteIfNeed(create.getTable()));
+
     const bool ordinary_database = database->getEngineName() == "Ordinary";
     const bool temporary_uuid = to_replicated && ordinary_database;
     if (temporary_uuid)
@@ -5840,7 +5911,13 @@ void InterpreterCreateQuery::convertMergeTreeTableIfPossible(ASTCreateQuery & cr
     /// metadata rewrite can be rolled back. The other direction takes no Keeper path at all.
     std::optional<TableZnodeInfo> znode_info;
     if (to_replicated)
+    {
         znode_info = DatabaseOrdinary::checkReplicaPathIsSafe(create, getContext(), /*stores_path_literally=*/ordinary_database);
+        if (getContext()->hasZooKeeper() || getContext()->hasAuxiliaryZooKeeper(znode_info->zookeeper_name))
+            StorageReplicatedMergeTree::throwIfReplicaIsActive(
+                getContext()->getDefaultOrAuxiliaryZooKeeper(znode_info->zookeeper_name),
+                znode_info->path + "/replicas/" + znode_info->replica_name);
+    }
 
     /// Ensure the old detached table instance is destroyed before we remove
     /// transaction metadata files. Otherwise the old table's parts still hold

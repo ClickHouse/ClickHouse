@@ -1119,7 +1119,7 @@ struct FormatImpl
 {
     /// Inlined into the per-value loops of every conversion, whichever translation unit instantiates them.
     template <typename ReturnType = void>
-    ALWAYS_INLINE static ReturnType execute(const typename DataType::FieldType x, WriteBuffer & wb, const DataType *, const DateLUTImpl *)
+    ALWAYS_INLINE static ReturnType execute(IntTextArgument<typename DataType::FieldType> x, WriteBuffer & wb, const DataType *, const DateLUTImpl *)
     {
         if constexpr (is_floating_point<typename DataType::FieldType>)
             writeFloatText(x, wb);
@@ -3998,7 +3998,7 @@ struct ConvertImplFromDynamicToColumn
         const ColumnsWithTypeAndName & arguments,
         const DataTypePtr & result_type,
         size_t input_rows_count,
-        const std::function<ColumnPtr(ColumnsWithTypeAndName &, const DataTypePtr)> & nested_convert,
+        const std::function<ColumnPtr(ColumnsWithTypeAndName &, const DataTypePtr &)> & nested_convert,
         bool throw_on_null = false);
 };
 
@@ -4008,7 +4008,7 @@ struct ConvertImplFromVariantToColumn
         const ColumnsWithTypeAndName & arguments,
         const DataTypePtr & result_type,
         size_t input_rows_count,
-        const std::function<ColumnPtr(ColumnsWithTypeAndName &, const DataTypePtr)> & nested_convert,
+        const std::function<ColumnPtr(ColumnsWithTypeAndName &, const DataTypePtr &)> & nested_convert,
         bool throw_on_null = false);
 };
 
@@ -6575,7 +6575,7 @@ private:
     /// throws.
     WrapperType createStringParsingWrapper(bool requested_result_is_nullable) const;
 
-    WrapperType createUInt8ToBoolWrapper(DataTypePtr from_type, DataTypePtr to_type) const;
+    WrapperType createUInt8ToBoolWrapper(const DataTypePtr & from_type, const DataTypePtr & to_type) const;
 
     WrapperType createStringWrapper(const DataTypePtr & from_type) const;
 
@@ -6744,7 +6744,7 @@ FunctionBasePtr createFunctionBaseCast(
     const char * name,
     const ColumnsWithTypeAndName & arguments,
     const DataTypePtr & return_type,
-    std::optional<CastDiagnostic> diagnostic,
+    const std::optional<CastDiagnostic> & diagnostic,
     CastType cast_type,
     bool nulls_from_source_only);
 

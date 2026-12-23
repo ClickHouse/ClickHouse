@@ -631,7 +631,7 @@ bool BSONEachRowRowInputFormat::readField(IColumn & column, const DataTypePtr & 
 {
     if (bson_type == BSONType::NULL_VALUE)
     {
-        if (data_type->isNullable())
+        if (isNullableOrLowCardinalityNullable(data_type))
         {
             column.insertDefault();
             return true;
@@ -1157,7 +1157,10 @@ DataTypePtr BSONEachRowSchemaReader::getDataTypeFromBSONField(BSONType type, boo
         {
             BSONSizeT size = 0;
             readBinaryLittleEndian(size, in);
-            auto subtype = getBSONBinarySubtype(readBSONType(in));
+            const auto subtype_byte = readBSONType(in);
+            const auto subtype = allow_to_skip_unsupported_types
+                ? static_cast<BSONBinarySubtype>(subtype_byte)
+                : getBSONBinarySubtype(subtype_byte);
             in.ignore(size);
             switch (subtype)
             {
@@ -1168,7 +1171,11 @@ DataTypePtr BSONEachRowSchemaReader::getDataTypeFromBSONField(BSONType type, boo
                 case BSONBinarySubtype::UUID:
                     return make_intrusive<DataTypeUUID>();
                 default:
-                    throw Exception(ErrorCodes::UNKNOWN_TYPE, "BSON binary subtype {} is not supported", getBSONBinarySubtypeName(subtype));
+                    if (!allow_to_skip_unsupported_types)
+                        throw Exception(ErrorCodes::UNKNOWN_TYPE, "BSON binary subtype {} is not supported", getBSONBinarySubtypeName(subtype));
+
+                    skip = true;
+                    return nullptr;
             }
         }
         case BSONType::NULL_VALUE:
