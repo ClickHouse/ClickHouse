@@ -80,6 +80,11 @@ SELECT materialize(map('k', CAST([toUInt16(257)], 'Variant(Array(UInt16), String
 -- A NULL of a `Variant` fits a `Nullable` element, and the nested value of a NULL row is not converted.
 SELECT materialize([CAST(NULL, 'Variant(Tuple(Array(UInt8)), String)')]) IN (SELECT [CAST(NULL, 'Nullable(Tuple(Array(UInt8)))')]), materialize([CAST(NULL, 'Variant(Tuple(Array(UInt8)), String)')]) NOT IN (SELECT [CAST(NULL, 'Nullable(Tuple(Array(UInt8)))')]), materialize(map('k', CAST(NULL, 'Variant(Tuple(Array(UInt8)), String)'))) IN (SELECT map('k', CAST(NULL, 'Nullable(Tuple(Array(UInt8)))')));
 1	0	1
+-- A valid `Enum` value inside a `Variant` alternative converts.
+WITH CAST(tuple(CAST('a', 'Enum8(\'a\' = 1)')), 'Variant(Tuple(Enum8(\'a\' = 1)), UInt8)') AS v SELECT materialize([v]) IN (SELECT [tuple('a')]), materialize([v]) NOT IN (SELECT [tuple('a')]), materialize(map('k', v)) IN (SELECT map('k', tuple('a')));
+1	0	1
+WITH CAST(tuple(CAST('b', 'Enum8(\'a\' = 1, \'b\' = 2)')), 'Variant(Tuple(Enum8(\'a\' = 1, \'b\' = 2)), UInt8)') AS v SELECT materialize([v]) IN (SELECT [tuple('a')]), materialize([v]) IN (SELECT [tuple('b')]), materialize([v]) NOT IN (SELECT [tuple('b')]);
+0	1	0
 DROP TABLE IF EXISTS t_nullable_enum;
 CREATE TABLE t_nullable_enum (a Array(Nullable(Tuple(Enum8('a' = 1), Array(UInt16)))), m Map(String, Nullable(Tuple(Enum8('a' = 1), Array(UInt16)))), n Nullable(Tuple(Enum8('a' = 1), Array(UInt16)))) ENGINE = Memory;
 INSERT INTO t_nullable_enum VALUES ([NULL], map('k', NULL), NULL), ([NULL, ('a', [1])], map('k', ('a', [1])), ('a', [1])), ([NULL, ('a', [257])], map('k', ('a', [257])), ('a', [257]));

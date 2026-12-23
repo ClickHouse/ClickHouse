@@ -181,9 +181,9 @@ static ColumnPtr getAccurateCastFailureMapImpl(
         return null_fails ? mergeNullMaps(std::move(failures), null_map) : failures;
     }
 
-    /// A `Variant` converts each alternative on its own, and each row takes the result of its active alternative.
+    /// A `Variant` checks each alternative on its own values, and each row takes the result of its active alternative.
     const auto * from_variant = typeid_cast<const DataTypeVariant *>(from_type.get());
-    if (from_variant && !canBeAccurateCastOrNullTarget(to_type) && !typeid_cast<const DataTypeVariant *>(to_type.get()))
+    if (from_variant && !typeid_cast<const DataTypeVariant *>(to_type.get()))
     {
         const auto & column_variant = assert_cast<const ColumnVariant &>(*column);
         const auto & variant_types = from_variant->getVariants();
