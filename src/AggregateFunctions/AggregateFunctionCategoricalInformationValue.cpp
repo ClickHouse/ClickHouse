@@ -6,7 +6,9 @@
 #include <Columns/ColumnsNumber.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypesNumber.h>
+#include <IO/ArraysLittleEndian.h>
 #include <IO/WriteHelpers.h>
+#include <base/arithmeticOverflow.h>
 
 
 namespace DB
@@ -16,6 +18,7 @@ struct Settings;
 
 namespace ErrorCodes
 {
+    extern const int ARGUMENT_OUT_OF_BOUND;
     extern const int ILLEGAL_TYPE_OF_ARGUMENT;
     extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
 }
@@ -106,27 +109,40 @@ public:
 
     void mergeImpl(AggregateDataPtr __restrict place, ConstAggregateDataPtr rhs, Arena *) const override
     {
+        const auto add_counter = [&](Counter & lhs, Counter value)
+        {
+            Counter sum = 0;
+            if (common::addOverflow(lhs, value, sum))
+                throw Exception(
+                    ErrorCodes::ARGUMENT_OUT_OF_BOUND,
+                    "Cannot merge states of aggregate function {}: the number of rows ({} + {}) does not fit into UInt64",
+                    getName(),
+                    lhs,
+                    value);
+            lhs = sum;
+        };
+
         for (size_t i = 0; i <= category_count; ++i)
         {
-            counter(place, i, false) += counter(rhs, i, false);
-            counter(place, i, true) += counter(rhs, i, true);
+            add_counter(counter(place, i, false), counter(rhs, i, false));
+            add_counter(counter(place, i, true), counter(rhs, i, true));
         }
     }
 
     void serialize(ConstAggregateDataPtr __restrict place, WriteBuffer & buf, std::optional<size_t> /* version */) const override
     {
-        buf.write(place, sizeOfData());
+        writeArrayLittleEndian(reinterpret_cast<const Counter *>(place), (category_count + 1) * 2, buf);
     }
 
     void deserialize(AggregateDataPtr __restrict place, ReadBuffer & buf, std::optional<size_t> /* version */, Arena *) const override
     {
-        buf.readStrict(place, sizeOfData());
+        readArrayLittleEndian(reinterpret_cast<Counter *>(place), (category_count + 1) * 2, buf);
     }
 
     static DataTypePtr createResultType()
     {
-        return std::make_shared<DataTypeArray>(
-            std::make_shared<DataTypeNumber<Float64>>());
+        return make_intrusive<DataTypeArray>(
+            make_intrusive<DataTypeNumber<Float64>>());
     }
 
     void insertResultInto(AggregateDataPtr __restrict place, IColumn & to, Arena *) const override /// NOLINT

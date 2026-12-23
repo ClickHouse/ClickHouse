@@ -1,5 +1,7 @@
 #pragma once
 
+#include <Access/Common/SQLSecurityDefs.h>
+
 #include <optional>
 #include <string>
 #include <unordered_map>
@@ -97,14 +99,26 @@ protected:
     /// Set by SQL-defined handlers so that `currentHandler()` and the query_log can report the handler name.
     void setIntrospectionHandlerName(const String & name_) { introspection_handler_name = name_; }
 
+    /// Set by SQL-defined handlers whose query runs as `definer_` (DEFINER) or with the global context (NONE).
+    void setSQLSecurity(SQLSecurityType type_, std::optional<String> definer_, bool query_requires_mutating_method_)
+    {
+        sql_security_type = type_;
+        sql_security_definer = std::move(definer_);
+        sql_security_query_requires_mutating_method = query_requires_mutating_method_;
+    }
+
+    /// A DEFINER or NONE query does not run as the authenticated user: a request can only bind parameters and choose the format.
+    [[nodiscard]] bool runsWithSQLSecurity() const { return sql_security_type && *sql_security_type != SQLSecurityType::INVOKER; }
+    [[noreturn]] void rejectRequestInput(const String & input) const;
+
     /// The query text belongs to the server rather than to the HTTP request. Its parsing limits must therefore
     /// not be lowered by request settings.
     void setHasServerOwnedQuery() { has_server_owned_query = true; }
 
-    /// Set by SQL-defined handlers, whose query is fully known in advance, so it is known whether it can consume
-    /// the request body at all, and whether the body is the data of the query, to be appended to its text
-    /// (see `SQLDefinedHandler`). The other handlers do not know it: for them the body may be the rest of the
-    /// query text or the data of an `INSERT`, so they have to assume that it is consumed and appended.
+    /// Set by the handlers with a stored query (configuration- and SQL-defined), whose query is known in advance, so
+    /// it is known whether it can consume the request body at all, and whether the body is the data of the query, to
+    /// be appended to its text (see `SQLDefinedHandler`). The dynamic query handler does not know it: its body may be
+    /// the rest of the query text or the data of an `INSERT`, so it has to assume that it is consumed and appended.
     void setRequestBodyContract(bool consumes, bool feeds_to_query)
     {
         body_contract_known = true;
@@ -117,11 +131,15 @@ private:
 
     String introspection_handler_name;
 
+    std::optional<SQLSecurityType> sql_security_type;
+    std::optional<String> sql_security_definer;
+    bool sql_security_query_requires_mutating_method = false;
+
     bool has_server_owned_query = false;
 
-    /// Whether `consumes_request_body` carries a definitive answer. Only SQL-defined handlers set it: for them a
-    /// `POST` request needs `Content-Length` up front only when the body is actually consumed. For the other
-    /// handlers `POST` requires the length unconditionally, as it did before SQL-defined handlers existed.
+    /// Whether `consumes_request_body` carries a definitive answer. Only the handlers with a stored query set it: for
+    /// them a `POST` request needs `Content-Length` up front only when the body is actually consumed. For the dynamic
+    /// query handler `POST` requires the length unconditionally.
     bool body_contract_known = false;
 
     /// Whether a body-carrying method must come with a length up front. Defaults to `false`: for the handlers that
@@ -247,6 +265,9 @@ private:
 
     void releaseOrCloseSession(const String & session_id, bool close_session);
 
+    /// The query context for SQL SECURITY DEFINER or NONE, made from the global context; `caller_context` is the requester's.
+    [[nodiscard]] ContextMutablePtr makeSQLSecurityQueryContext(const ContextPtr & caller_context) const;
+
     static void pushDelayedResults(Output & used_output);
 
 protected:
@@ -311,6 +332,8 @@ public:
         const HTTPHandlerConnectionConfig & connection_config,
         const NameSet & receive_params_,
         const std::string & predefined_query_,
+        bool consumes_request_body_,
+        bool feeds_request_body_to_query_,
         const CompiledRegexPtr & url_regexp_,
         const std::unordered_map<String, CompiledRegexPtr> & header_name_with_regexp_,
         const HTTPResponseHeaderSetup & http_response_headers_override_ = std::nullopt);

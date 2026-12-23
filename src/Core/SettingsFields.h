@@ -3,10 +3,12 @@
 #include <Core/Field.h>
 #include <Core/MultiEnum.h>
 #include <base/types.h>
+#include <Common/SecretString.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Poco/Timespan.h>
 #include <Poco/URI.h>
 
+#include <cstddef>
 #include <string_view>
 
 namespace DB
@@ -23,8 +25,6 @@ struct SettingFieldOps
 {
     void (*assign_from_field)(void * setting, const Field & value);
     Field (*to_field)(const void * setting);
-    bool (*is_changed)(const void * setting);
-    void (*set_changed)(void * setting, bool);
     String (*to_string)(const void * setting);
     void (*parse_from_string)(void * setting, const String & str);
     /// Binary serialization is only implemented by the types used in settings which are serialized
@@ -40,6 +40,8 @@ struct SettingFieldOps
     Field (*cast_value)(const Field & value);
     String (*value_to_string)(const Field & value);
     Field (*string_to_value)(const String & str);
+    /// Byte offset of the `changed` flag within the setting.
+    size_t changed_offset;
 };
 
 /// Named template functions for type-erased dispatch.
@@ -47,8 +49,6 @@ struct SettingFieldOps
 /// which reduces compilation overhead.
 template <typename T> void settingFieldAssignFromField(void * p, const Field & f) { *static_cast<T *>(p) = f; }
 template <typename T> Field settingFieldToField(const void * p) { return static_cast<Field>(*static_cast<const T *>(p)); }
-template <typename T> bool settingFieldIsChanged(const void * p) { return static_cast<const T *>(p)->isChanged(); }
-template <typename T> void settingFieldSetChanged(void * p, bool v) { static_cast<T *>(p)->setChanged(v); }
 template <typename T> String settingFieldToString(const void * p) { return static_cast<const T *>(p)->toString(); }
 template <typename T> void settingFieldParseFromString(void * p, const String & s) { static_cast<T *>(p)->parseFromString(s); }
 template <typename T> void settingFieldWriteBinary(const void * p, WriteBuffer & out) { static_cast<const T *>(p)->writeBinary(out); }
@@ -83,6 +83,15 @@ constexpr auto settingFieldReadBinaryOp()
         return static_cast<void (*)(void *, ReadBuffer &)>(nullptr);
 }
 
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Winvalid-offsetof"
+template <typename T>
+constexpr size_t settingFieldChangedOffset()
+{
+    return offsetof(T, changed);
+}
+#pragma clang diagnostic pop
+
 /// Generate a SettingFieldOps instance for a concrete SettingField type.
 /// Instantiated once per type (not per setting) — the static local is shared.
 template <typename T>
@@ -90,10 +99,11 @@ const SettingFieldOps & settingFieldOps()
 {
     static const SettingFieldOps ops =
     {
-        &settingFieldAssignFromField<T>, &settingFieldToField<T>, &settingFieldIsChanged<T>, &settingFieldSetChanged<T>,
+        &settingFieldAssignFromField<T>, &settingFieldToField<T>,
         &settingFieldToString<T>, &settingFieldParseFromString<T>, settingFieldWriteBinaryOp<T>(), settingFieldReadBinaryOp<T>(),
         &settingFieldTypedCopy<T>,
         &settingFieldCastValue<T>, &settingFieldValueToString<T>, &settingFieldStringToValue<T>,
+        settingFieldChangedOffset<T>(),
     };
     return ops;
 }
@@ -371,6 +381,38 @@ struct SettingFieldString final
     void readBinary(ReadBuffer & in);
 };
 
+struct SettingFieldSecretString final
+{
+    SecretString value;
+    bool changed = false;
+    using ValueType = SecretString;
+
+    explicit SettingFieldSecretString(std::string_view str = {}) : value(str) {}
+    explicit SettingFieldSecretString(const String & str) : SettingFieldSecretString(std::string_view{str}) {}
+    explicit SettingFieldSecretString(const char * str) : SettingFieldSecretString(std::string_view{str}) {}
+    explicit SettingFieldSecretString(const Field & f) : SettingFieldSecretString(f.safeGet<String>()) {}
+    SettingFieldSecretString(const SettingFieldSecretString &) = default;
+    SettingFieldSecretString & operator=(const SettingFieldSecretString &) = default;
+
+    SettingFieldSecretString & operator =(const SecretString & str) { value = str; changed = true; return *this; }
+    SettingFieldSecretString & operator =(std::string_view str) { value = str; changed = true; return *this; }
+    SettingFieldSecretString & operator =(const String & str) { *this = std::string_view{str}; return *this; }
+    SettingFieldSecretString & operator =(const char * str) { *this = std::string_view{str}; return *this; }
+    SettingFieldSecretString & operator =(const Field & f) { *this = f.safeGet<String>(); return *this; }
+
+    [[nodiscard]] bool isChanged() const { return changed; }
+    void setChanged(bool changed_) { changed = changed_; }
+
+    operator const SecretString &() const { return value; } /// NOLINT
+    explicit operator Field() const { return String(value); }
+
+    [[nodiscard]] String toString() const { return String(value); }
+    void parseFromString(const String & str) { *this = str; }
+
+    void writeBinary(WriteBuffer & out) const;
+    void readBinary(ReadBuffer & in);
+};
+
 struct SettingFieldMap final
 {
 public:
@@ -394,6 +436,8 @@ public:
 
     [[nodiscard]] String toString() const;
     void parseFromString(const String & str);
+    void writeBinary(WriteBuffer & out) const;
+    void readBinary(ReadBuffer & in);
 };
 
 struct SettingFieldChar final
@@ -601,22 +645,26 @@ private:
 };
 
 /// Setting field for specifying user-defined timezone. It is basically a string, but it needs validation.
+/// The value is the canonical name of the time zone, see `DateLUTImpl::normalizeTimeZoneName`: a name
+/// from `system.time_zones` or `Fixed/UTC±HH:MM:SS`. An alias - an abbreviation like `PST` or an offset
+/// like `+03:00` - is replaced by the name it stands for when it is assigned. The text of the setting
+/// travels further than the session: to the client with every query, to the other servers of a
+/// distributed query, into the commands of a mutation. This way a peer of a version that does not
+/// know the aliases gets a name that it knows.
 struct SettingFieldTimezone final
 {
     String value;
     bool changed = false;
 
-    explicit SettingFieldTimezone(std::string_view str = {}) { validateTimezone(std::string(str)); value = str; }
-    explicit SettingFieldTimezone(const String & str) { validateTimezone(str); value = str; }
-    explicit SettingFieldTimezone(String && str) { validateTimezone(str); value = std::move(str); }
-    explicit SettingFieldTimezone(const char * str) { validateTimezone(str); value = str; }
-    explicit SettingFieldTimezone(const Field & f) { const String & str = f.safeGet<String>(); validateTimezone(str); value = str; }
+    explicit SettingFieldTimezone(std::string_view str = {}) : value(validatedTimezone(str)) {}
+    explicit SettingFieldTimezone(const String & str) : value(validatedTimezone(str)) {}
+    explicit SettingFieldTimezone(const char * str) : value(validatedTimezone(str)) {}
+    explicit SettingFieldTimezone(const Field & f) : value(validatedTimezone(f.safeGet<String>())) {}
     SettingFieldTimezone(const SettingFieldTimezone &) = default;
     SettingFieldTimezone & operator=(const SettingFieldTimezone &) = default;
 
-    SettingFieldTimezone & operator =(std::string_view str) { validateTimezone(std::string(str)); value = str; changed = true; return *this; }
+    SettingFieldTimezone & operator =(std::string_view str) { value = validatedTimezone(str); changed = true; return *this; }
     SettingFieldTimezone & operator =(const String & str) { *this = std::string_view{str}; return *this; }
-    SettingFieldTimezone & operator =(String && str) { validateTimezone(str); value = std::move(str); changed = true; return *this; }
     SettingFieldTimezone & operator =(const char * str) { *this = std::string_view{str}; return *this; }
     SettingFieldTimezone & operator =(const Field & f) { *this = f.safeGet<String>(); return *this; }
 
@@ -633,7 +681,9 @@ struct SettingFieldTimezone final
     void readBinary(ReadBuffer & in);
 
 private:
-    void validateTimezone(const std::string & tz_str);
+    /// The canonical name of the time zone, or an exception if there is no such time zone.
+    /// An empty name stays empty: it stands for the time zone of the server.
+    static String validatedTimezone(std::string_view tz_str);
 };
 
 /// Can keep a value of any type. Used for user-defined settings.
@@ -691,6 +741,25 @@ public:
 
 private:
     void checkValueNonZero() const;
+};
+
+/// A `UInt64` that is 0 or at least 2, for a limit on the inputs that a merge reads at once: 0 means no
+/// limit, and 1 is rejected, because a merge of one input removes none. Every way of setting the value
+/// checks it, including the string that a serialized query plan carries.
+struct SettingFieldUInt64ZeroOrAtLeastTwo : public SettingFieldUInt64
+{
+public:
+    explicit SettingFieldUInt64ZeroOrAtLeastTwo(UInt64 x = 0);
+    explicit SettingFieldUInt64ZeroOrAtLeastTwo(const Field & f);
+
+    SettingFieldUInt64ZeroOrAtLeastTwo & operator=(UInt64 x);
+    SettingFieldUInt64ZeroOrAtLeastTwo & operator=(const Field & f);
+
+    void parseFromString(const String & str);
+    void readBinary(ReadBuffer & in);
+
+private:
+    void checkValue() const;
 };
 
 }

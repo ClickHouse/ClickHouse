@@ -73,7 +73,7 @@ SelectStreamFactory::SelectStreamFactory(
 
 void SelectStreamFactory::createForShard(
     const Cluster::ShardInfo & shard_info,
-    const ASTPtr & query_ast,
+    const QueryTreeNodePtr & query_tree,
     const StorageID & main_table,
     const ASTPtr & table_func_ptr,
     ContextPtr context,
@@ -84,35 +84,18 @@ void SelectStreamFactory::createForShard(
     AdditionalShardFilterGenerator shard_filter_generator,
     const UnavailableShardTrackerPtr & unavailable_shard_tracker)
 {
-    createForShardImpl(
-        shard_info,
-        query_ast,
-        {},
-        main_table,
-        table_func_ptr,
-        std::move(context),
-        local_plans,
-        remote_shards,
-        shard_count,
-        parallel_replicas_enabled,
-        std::move(shard_filter_generator),
-        unavailable_shard_tracker);
-}
+    if (query.tree != query_tree)
+    {
+        /// Convert grouping function specializations (e.g. __groupingForGroupingSets -> grouping)
+        /// so the AST contains the generic function name that the shard's analyzer can re-resolve.
+        /// Use a clone to keep the original query_tree with specialized functions intact,
+        /// since it is reused later for getSampleBlock / plan building.
+        auto query_tree_for_ast = query_tree->clone();
+        removeGroupingFunctionSpecializations(query_tree_for_ast);
 
-void SelectStreamFactory::createForShardImpl(
-    const Cluster::ShardInfo & shard_info,
-    const ASTPtr & query_ast,
-    const QueryTreeNodePtr & query_tree,
-    const StorageID & main_table,
-    const ASTPtr & table_func_ptr,
-    ContextPtr context,
-    QueryPlanPtrs & local_plans,
-    Shards & remote_shards,
-    UInt32 shard_count,
-    bool parallel_replicas_enabled,
-    AdditionalShardFilterGenerator shard_filter_generator,
-    const UnavailableShardTrackerPtr & unavailable_shard_tracker) const
-{
+        query = {.tree = query_tree, .ast = queryNodeToDistributedSelectQuery(query_tree_for_ast), .header = {}, .planner_context = {}};
+    }
+
     ContextPtr context_without_parallel_replicas;
 
     /// `local_storage` is the table the local plan will read, null when it is not resolved.
@@ -138,7 +121,7 @@ void SelectStreamFactory::createForShardImpl(
         }
 
         local_plans.emplace_back(createLocalPlan(
-            query_ast, *header, local_context, processed_stage, shard_info.shard_num, shard_count));
+            query.ast->clone(), *header, local_context, processed_stage, shard_info.shard_num, shard_count));
     };
 
     // If lazy is true, a lazy pipe will be created. It will try to use the local replica and, if not possible, will use DelayedSource for reading from remote replica.
@@ -155,7 +138,7 @@ void SelectStreamFactory::createForShardImpl(
         if (settings[Setting::serialize_query_plan] && !settings[Setting::distributed_group_by_no_merge])
         {
             query_plan = createLocalPlan(
-                query_ast, *header, context, processed_stage, shard_info.shard_num, shard_count, true, shard_info.default_database);
+                query.ast->clone(), *header, context, processed_stage, shard_info.shard_num, shard_count, true, shard_info.default_database);
 
             /// A table that needs the whole query, such as `ABR`, cannot be read from a serialized plan, so send the SQL.
             if (queryPlanReadsStorageRequiringFullQuery(*query_plan, context))
@@ -171,7 +154,12 @@ void SelectStreamFactory::createForShardImpl(
 
         if (!query_plan)
         {
-            std::tie(shard_header, planner_context) = InterpreterSelectQueryAnalyzer::getSampleBlockAndPlannerContext(query_tree, context, SelectQueryOptions(processed_stage).analyze());
+            /// The same for all shards with this query tree, so do not plan the query again for each of them.
+            if (!query.header)
+                std::tie(query.header, query.planner_context) = InterpreterSelectQueryAnalyzer::getSampleBlockAndPlannerContext(query_tree, context, SelectQueryOptions(processed_stage).analyze());
+
+            shard_header = query.header;
+            planner_context = query.planner_context;
         }
 
         /// Strip initiator-only settings from the query text forwarded to the shard. The AST carries them
@@ -179,8 +167,8 @@ void SelectStreamFactory::createForShardImpl(
         /// which `queryNodeToDistributedSelectQuery` (`QueryNode::toAST`) materializes into the SELECT's
         /// `SETTINGS`. They are irrelevant to the remote query and can trip `UNKNOWN_SETTING` on an older
         /// shard during a rolling upgrade; the inter-server settings packet is stripped separately in
-        /// `updateSettings`. The local plan (`emplace_local_stream`) keeps the unstripped `query_ast`.
-        auto forwarded_query = query_ast->clone();
+        /// `updateSettings`. The local plan (`emplace_local_stream`) keeps the unstripped query.
+        auto forwarded_query = query.ast->clone();
         stripInitiatorOnlySettingsFromQuery(forwarded_query);
 
         remote_shards.emplace_back(Shard{
@@ -306,41 +294,6 @@ void SelectStreamFactory::createForShardImpl(
     }
     else
         emplace_remote_stream();
-}
-
-void SelectStreamFactory::createForShard(
-    const Cluster::ShardInfo & shard_info,
-    const QueryTreeNodePtr & query_tree,
-    const StorageID & main_table,
-    const ASTPtr & table_func_ptr,
-    ContextPtr context,
-    QueryPlanPtrs & local_plans,
-    Shards & remote_shards,
-    UInt32 shard_count,
-    bool parallel_replicas_enabled,
-    AdditionalShardFilterGenerator shard_filter_generator,
-    const UnavailableShardTrackerPtr & unavailable_shard_tracker)
-{
-    /// Convert grouping function specializations (e.g. __groupingForGroupingSets -> grouping)
-    /// so the AST contains the generic function name that the shard's analyzer can re-resolve.
-    /// Use a clone to keep the original query_tree with specialized functions intact,
-    /// since it is reused later for getSampleBlock / plan building.
-    auto query_tree_for_ast = query_tree->clone();
-    removeGroupingFunctionSpecializations(query_tree_for_ast);
-
-    createForShardImpl(
-        shard_info,
-        queryNodeToDistributedSelectQuery(query_tree_for_ast),
-        query_tree,
-        main_table,
-        table_func_ptr,
-        std::move(context),
-        local_plans,
-        remote_shards,
-        shard_count,
-        parallel_replicas_enabled,
-        std::move(shard_filter_generator),
-        unavailable_shard_tracker);
 }
 
 

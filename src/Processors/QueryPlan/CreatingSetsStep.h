@@ -31,6 +31,8 @@ public:
     void describeActions(JSONBuilder::JSONMap & map) const override;
     void describeActions(FormatSettings & settings) const override;
 
+    [[nodiscard]] StepAnalyzer makeAnalyzer() const override;
+
     /// Whether the set fill also feeds an external temporary table (`GLOBAL IN`), attached either at
     /// creation or at pipeline build time (recorded as `external_table_expected` in the latter case).
     [[nodiscard]] bool usesExternalTable() const { return set_and_key->external_table != nullptr || set_and_key->external_table_expected; }
@@ -136,6 +138,7 @@ void reuseBuiltSets(QueryPlan & plan, const BuiltSetsByHashPtr & built);
 void addCreatingSetsStep(QueryPlan & query_plan, PreparedSets::Subqueries subqueries, ContextPtr context);
 
 void addDelayedCreatingSetsStep(QueryPlan & query_plan, PreparedSetsPtr prepared_sets, ContextPtr context);
+void addDelayedCreatingSetsStep(QueryPlan & query_plan, PreparedSets::Subqueries subqueries, ContextPtr context);
 
 QueryPipelineBuilderPtr addCreatingSetsTransform(QueryPipelineBuilderPtr pipeline, PreparedSets::Subqueries subqueries, ContextPtr context);
 

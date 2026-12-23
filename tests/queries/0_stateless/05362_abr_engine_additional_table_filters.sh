@@ -29,20 +29,17 @@ query="SELECT count() FROM abr WHERE ts >= toDateTime('2026-01-01 00:00:00')"
 query_aliased="SELECT count() FROM abr AS a WHERE ts >= toDateTime('2026-01-01 00:00:00')"
 query_alias_table="SELECT count() FROM abr_alias WHERE ts >= toDateTime('2026-01-01 00:00:00')"
 
-for analyzer in 1 0; do
-    echo "enable_analyzer = ${analyzer}"
-    for case in \
-        "fully qualified key|${query}|${CLICKHOUSE_DATABASE}.abr" \
-        "table name key|${query}|abr" \
-        "table alias key|${query_aliased}|a" \
-        "Alias table key|${query_alias_table}|abr_alias"
-    do
-        IFS='|' read -r name q key <<< "${case}"
-        echo "${name}: $(${CLIENT} --enable_analyzer=${analyzer} --query "${q} SETTINGS additional_table_filters = {'${key}': 'account_id = 1'}" 2>&1 | grep -o 'NOT_IMPLEMENTED' | uniq)"
-    done
-    echo "source table key: $(${CLIENT} --enable_analyzer=${analyzer} --query "${query} SETTINGS additional_table_filters = {'${CLICKHOUSE_DATABASE}.events_1': 'account_id = 1'}")"
-    echo "other table key: $(${CLIENT} --enable_analyzer=${analyzer} --query "${query} SETTINGS additional_table_filters = {'other': 'account_id = 1'}")"
+for case in \
+    "fully qualified key|${query}|${CLICKHOUSE_DATABASE}.abr" \
+    "table name key|${query}|abr" \
+    "table alias key|${query_aliased}|a" \
+    "Alias table key|${query_alias_table}|abr_alias"
+do
+    IFS='|' read -r name q key <<< "${case}"
+    echo "${name}: $(${CLIENT} --query "${q} SETTINGS additional_table_filters = {'${key}': 'account_id = 1'}" 2>&1 | grep -o 'NOT_IMPLEMENTED' | uniq)"
 done
+echo "source table key: $(${CLIENT} --query "${query} SETTINGS additional_table_filters = {'${CLICKHOUSE_DATABASE}.events_1': 'account_id = 1'}")"
+echo "other table key: $(${CLIENT} --query "${query} SETTINGS additional_table_filters = {'other': 'account_id = 1'}")"
 
 ${CLIENT} --query "
     DROP TABLE abr_alias;

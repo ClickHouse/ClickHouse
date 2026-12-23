@@ -187,13 +187,12 @@ class _Settings:
     SECRET_CI_DB_CONNECTION: str = ""
     CI_DB_DB_NAME = ""
     CI_DB_TABLE_NAME = ""
-    KEEPER_STRESS_METRICS_DB_NAME = "keeper_stress_tests"
-    KEEPER_STRESS_METRICS_TABLE_NAME = "keeper_metrics_ts"
     CI_DB_INSERT_TIMEOUT_SEC = 20
     CI_DB_QUERY_TIMEOUT_SEC = 60
 
     # to post links for reading statistics in html report (with read-only user)
     CI_DB_READ_USER: str = ""
+    CI_DB_READ_URL: str = ""
 
     # Substrings to classify test failures. Used to generate helper queries for checking failure history.
     # Not required to cover all failures, but recommended to maximize coverage.
@@ -261,8 +260,6 @@ _USER_DEFINED_SETTINGS = [
     "SECRET_CI_DB_CONNECTION",
     "CI_DB_DB_NAME",
     "CI_DB_TABLE_NAME",
-    "KEEPER_STRESS_METRICS_DB_NAME",
-    "KEEPER_STRESS_METRICS_TABLE_NAME",
     "CI_DB_INSERT_TIMEOUT_SEC",
     "GH_AUTH_LAMBDA_NAME",
     "GH_AUTH_LAMBDA_REGION",
@@ -274,6 +271,7 @@ _USER_DEFINED_SETTINGS = [
     "ENABLE_SUBMODULE_CACHE",
     "ENABLE_SUBMODULE_CLONE_AUTH",
     "CI_DB_READ_USER",
+    "CI_DB_READ_URL",
     "TEST_FAILURE_PATTERNS",
     "PRAKTIKA_BASE_VENV",
     "HOST_METRICS_ENABLED",

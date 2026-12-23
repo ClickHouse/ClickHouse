@@ -1,4 +1,5 @@
 #include <memory>
+#include <base/arithmeticOverflow.h>
 #include <stack>
 #include <unordered_set>
 
@@ -46,13 +47,13 @@
 #include <Functions/IFunction.h>
 #include <Functions/IFunctionAdaptors.h>
 #include <Functions/indexHint.h>
-#include <IO/ReadBufferFromString.h>
 #include <IO/WriteHelpers.h>
 #include <Storages/ColumnsDescription.h>
 #include <Storages/HivePartitioningUtils.h>
 #include <Storages/MergeTree/IMergeTreeDataPart.h>
 #include <Storages/StorageSnapshot.h>
 #include <Common/HashTable/HashSet.h>
+#include <Common/iota.h>
 
 
 namespace DB
@@ -70,7 +71,11 @@ namespace ErrorCodes
 namespace VirtualColumnUtils
 {
 
-static bool buildSetsForDagImpl(const ActionsDAG & dag, const ContextPtr & context, bool ordered)
+static bool buildSetsForDagImpl(
+    const ActionsDAG & dag,
+    const ContextPtr & context,
+    bool ordered,
+    const std::optional<SizeLimits> & keep_set_elements_within_limits = {})
 {
     bool all_sets_are_ready = true;
 
@@ -89,7 +94,7 @@ static bool buildSetsForDagImpl(const ActionsDAG & dag, const ContextPtr & conte
                         if (ordered)
                             set_from_subquery->buildOrderedSetInplace(context);
                         else
-                            set_from_subquery->buildSetInplace(context);
+                            set_from_subquery->buildSetInplace(context, keep_set_elements_within_limits);
                     }
 
                     /// The set can stay unbuilt: an in-place build is a no-op once the subquery plan has been
@@ -105,9 +110,10 @@ static bool buildSetsForDagImpl(const ActionsDAG & dag, const ContextPtr & conte
     return all_sets_are_ready;
 }
 
-bool buildSetsForDAG(const ActionsDAG & dag, const ContextPtr & context)
+bool buildSetsForDAG(
+    const ActionsDAG & dag, const ContextPtr & context, const std::optional<SizeLimits> & keep_set_elements_within_limits)
 {
-    return buildSetsForDagImpl(dag, context, /* ordered = */ false);
+    return buildSetsForDagImpl(dag, context, /* ordered = */ false, keep_set_elements_within_limits);
 }
 
 void buildSetsForDAGExcludingGlobalIn(const ActionsDAG & dag, const ContextPtr & context)
@@ -171,9 +177,10 @@ void buildSetsForDAGKeepingElements(const ActionsDAG & dag, const ContextPtr & c
     buildSetsForDagImpl(dag, context, /* ordered = */ false);
 }
 
-ExpressionActionsPtr buildFilterExpression(ActionsDAG dag, ContextPtr context)
+ExpressionActionsPtr
+buildFilterExpression(ActionsDAG dag, ContextPtr context, const std::optional<SizeLimits> & keep_set_elements_within_limits)
 {
-    buildSetsForDAG(dag, context);
+    buildSetsForDAG(dag, context, keep_set_elements_within_limits);
     return std::make_shared<ExpressionActions>(std::move(dag), ExpressionActionsSettings(context));
 }
 
@@ -211,18 +218,18 @@ void filterBlockWithExpression(const ExpressionActionsPtr & actions, Block & blo
 static NamesAndTypesList getCommonVirtualsForFileLikeStorage()
 {
     return {
-        {"_path", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>())},
-        {"_file", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>())},
-        {"_size", makeNullable(std::make_shared<DataTypeUInt64>())},
-        {"_time", makeNullable(std::make_shared<DataTypeDateTime>())},
-        {"_etag", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>())},
-        {"_tags", std::make_shared<DataTypeMap>(std::make_shared<DataTypeString>(), std::make_shared<DataTypeString>())},
-        {"_data_lake_snapshot_version", makeNullable(std::make_shared<DataTypeUInt64>())},
-        {"_row_number", makeNullable(std::make_shared<DataTypeInt64>())},
-        {"_iceberg_metadata_file_path", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>())},
-        {"_table", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>())},
-        {"_last_updated_sequence_number", makeNullable(std::make_shared<DataTypeUInt64>())},
-        {"_row_id", makeNullable(std::make_shared<DataTypeUInt64>())},
+        {"_path", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>())},
+        {"_file", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>())},
+        {"_size", makeNullable(make_intrusive<DataTypeUInt64>())},
+        {"_time", makeNullable(make_intrusive<DataTypeDateTime>())},
+        {"_etag", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>())},
+        {"_tags", make_intrusive<DataTypeMap>(make_intrusive<DataTypeString>(), make_intrusive<DataTypeString>())},
+        {"_data_lake_snapshot_version", makeNullable(make_intrusive<DataTypeUInt64>())},
+        {"_row_number", makeNullable(make_intrusive<DataTypeInt64>())},
+        {"_iceberg_metadata_file_path", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>())},
+        {"_table", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>())},
+        {"_last_updated_sequence_number", makeNullable(make_intrusive<DataTypeUInt64>())},
+        {"_row_id", makeNullable(make_intrusive<DataTypeUInt64>())},
     };
 }
 
@@ -234,7 +241,7 @@ NameSet getVirtualNamesForFileLikeStorage()
 /// Virtual columns that can only be materialized after the read buffer is opened (e.g. HTTP response
 /// headers exposed as `_headers` for web reads). They are not known during object listing, so they must
 /// not participate in the path/file pre-listing predicate split, where the listing-time block can only
-/// materialize `_path`/`_file`/hive columns/`_idx`.
+/// materialize `_path`/`_file`/hive columns.
 static bool isReaderOnlyVirtualColumn(const String & name)
 {
     return name == "_headers";
@@ -316,8 +323,8 @@ VirtualColumnsDescription getVirtualsForFileLikeStorage(
 static void addPathAndFileToVirtualColumns(
     const Block & block,
     MutableColumns & columns,
+    const NamesAndTypesList & partition_columns,
     const String & path,
-    size_t idx,
     const FormatSettings & format_settings,
     const String * file_name = nullptr)
 {
@@ -343,22 +350,16 @@ static void addPathAndFileToVirtualColumns(
         columns[block.getPositionByName("_file")]->insert(file);
     }
 
-    /// Any other column of the block, except `_idx`, is a Hive partition column.
     std::optional<HivePartitioningUtils::HivePartitioningKeysAndValues> keys_and_values;
-    for (size_t pos = 0; pos < block.columns(); ++pos)
+    for (const auto & column : partition_columns)
     {
-        const auto & column = block.getByPosition(pos);
-        if (column.name == "_path" || column.name == "_file" || column.name == "_idx")
-            continue;
-
         if (!keys_and_values)
             keys_and_values = HivePartitioningUtils::parseHivePartitioningKeysAndValues(path);
 
-        ReadBufferFromString buf(HivePartitioningUtils::getPartitionValueFromPath(*keys_and_values, column.name, path));
-        column.type->getDefaultSerialization()->deserializeWholeText(*columns[pos], buf, format_settings);
+        const auto value = HivePartitioningUtils::getPartitionValueFromPath(*keys_and_values, column.getNameInStorage(), path);
+        columns[block.getPositionByName(column.name)]->insert(
+            HivePartitioningUtils::convertPartitionValueToType(value, *column.type, column.getNameInStorage(), path, format_settings));
     }
-
-    columns[block.getPositionByName("_idx")]->insert(idx);
 }
 
 std::optional<ActionsDAG> createPathAndFileFilterDAG(
@@ -386,7 +387,6 @@ std::optional<ActionsDAG> createPathAndFileFilterDAG(
             block.insert({column.type->createColumn(), column.type, column.name});
     }
 
-    block.insert({ColumnUInt64::create(), std::make_shared<DataTypeUInt64>(), "_idx"});
     return splitFilterDagForAllowedInputs(predicate, &block, context);
 }
 
@@ -406,21 +406,28 @@ ColumnPtr getFilterByPathAndFileIndexes(
     const NameSet required = actions->getRequiredColumnsWithTypes().getNameSet();
 
     Block block;
+    /// Every column of the block except `_path` and `_file` is a Hive partition column.
+    NamesAndTypesList partition_columns;
+    auto add_column = [&](const NameAndTypePair & column)
+    {
+        block.insert({column.type->createColumn(), column.type, column.name});
+        if (column.name != "_path" && column.name != "_file")
+            partition_columns.push_back(column);
+    };
+
     NameSet common_virtuals = getVirtualNamesForFileLikeStorage();
     for (const auto & column : virtual_columns)
     {
         if (required.contains(column.name) && (column.name == "_file" || column.name == "_path"
             || (!common_virtuals.contains(column.name) && !isReaderOnlyVirtualColumn(column.name))))
-            block.insert({column.type->createColumn(), column.type, column.name});
+            add_column(column);
     }
 
     for (const auto & column : hive_columns)
     {
         if (required.contains(column.name) && !block.has(column.name))
-            block.insert({column.type->createColumn(), column.type, column.name});
+            add_column(column);
     }
-
-    block.insert({ColumnUInt64::create(), std::make_shared<DataTypeUInt64>(), "_idx"});
 
     const auto hive_format_settings = HivePartitioningUtils::buildHiveFormatSettings(format_settings, context);
 
@@ -433,16 +440,25 @@ ColumnPtr getFilterByPathAndFileIndexes(
         addPathAndFileToVirtualColumns(
             block,
             columns,
+            partition_columns,
             paths[i],
-            /* idx */i,
             hive_format_settings,
             file_names ? &(*file_names)[i] : nullptr);
     }
     block.setColumns(std::move(columns));
 
-    filterBlockWithExpression(actions, block);
+    size_t num_rows = paths.size();
+    actions->execute(block, num_rows, /*dry_run=*/ false, /*allow_duplicates_in_input=*/ true);
+    ColumnPtr filter_column
+        = block.getByName(actions->getActionsDAG().getOutputs().at(0)->result_name).column->convertToFullColumnIfConst();
 
-    return block.getByName("_idx").column;
+    if (ConstantFilterDescription(*filter_column).always_false)
+        return ColumnUInt64::create();
+
+    auto indexes = ColumnUInt64::create(num_rows);
+    iota(indexes->getData().data(), indexes->getData().size(), UInt64{0});
+    FilterDescription filter(*filter_column);
+    return indexes->filter(*filter.data, -1);
 }
 
 /// Builds a `Nullable(UInt64)` row lineage column out of the values materialized in the data file,
@@ -495,7 +511,7 @@ void addRequestedFileLikeStorageVirtualsToChunk(
             else
             {
                 size_t last_slash_pos = virtual_values.path.find_last_of('/');
-                auto filename_from_path = virtual_values.path.substr(last_slash_pos + 1);
+                auto filename_from_path = last_slash_pos == std::string::npos ? virtual_values.path : virtual_values.path.substr(last_slash_pos + 1);
                 chunk.addColumn(virtual_column.type->createColumnConst(chunk.getNumRows(), filename_from_path)->convertToFullColumnIfConst());
             }
         }
@@ -610,7 +626,8 @@ void addRequestedFileLikeStorageVirtualsToChunk(
                 {
                     if (row >= row_positions.size())
                         return std::nullopt;
-                    return *virtual_values.first_row_id + row_positions[row];
+                    /// Row ids are modulo 2^64: `first_row_id` is a writer-declared signed long read as unsigned.
+                    return common::addIgnoreOverflow(*virtual_values.first_row_id, static_cast<UInt64>(row_positions[row]));
                 }));
         }
         else if (virtual_column.name == "_table")
@@ -620,9 +637,15 @@ void addRequestedFileLikeStorageVirtualsToChunk(
             else
                 chunk.addColumn(virtual_column.type->createColumnConstWithDefaultValue(chunk.getNumRows())->convertToFullColumnIfConst());
         }
-        else if (!isReaderOnlyVirtualColumn(virtual_column.name))
+        else if (virtual_column.name == "_headers" && virtual_values.http_response_headers)
         {
-            /// Any other virtual column, except the reader-only ones the caller adds later, is a Hive partition column.
+            /// Added here, in its place among the requested virtual columns, and not by the caller after the other ones:
+            /// the columns of the chunk must go in the order of the header of the source, which is the requested order.
+            chunk.addColumn(virtual_column.type->createColumnConst(chunk.getNumRows(), *virtual_values.http_response_headers)->convertToFullColumnIfConst());
+        }
+        else
+        {
+            /// Any other virtual column is a Hive partition column.
             if (!hive_map)
             {
                 hive_map = HivePartitioningUtils::parseHivePartitioningKeysAndValues(virtual_values.path);
@@ -709,6 +732,10 @@ bool isDeterministicInScopeOfQuery(const ActionsDAG::Node * node)
 {
     return allReachableNodes({node}, [](const ActionsDAG::Node * cur)
     {
+        /// `ARRAY JOIN` is the `arrayJoin` function in another node type, and that function is not deterministic.
+        if (cur->type == ActionsDAG::ActionType::ARRAY_JOIN)
+            return false;
+
         return allNodeFunctions(*cur, [](const IFunctionBase & function) { return function.isDeterministicInScopeOfQuery(); });
     });
 }
@@ -977,7 +1004,7 @@ DataPartsVector filterDataPartsWithExpression(
     for (const auto & part : data_parts)
         all_part_names->insert(part->name);
 
-    Block filtered_block{{std::move(all_part_names), std::make_shared<DataTypeString>(), "part_name"}};
+    Block filtered_block{{std::move(all_part_names), make_intrusive<DataTypeString>(), "part_name"}};
     filterBlockWithExpression(virtual_columns_filter, filtered_block);
 
     if (!filtered_block.rows())

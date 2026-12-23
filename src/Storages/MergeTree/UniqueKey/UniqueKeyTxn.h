@@ -28,15 +28,18 @@ using MutableDataPartStoragePtr = std::shared_ptr<IDataPartStorage>;
 class PartitionWriteGuard;
 
 /// One unique-key write (INSERT, DELETE, MERGE): its part and the bitmaps that kill the rows it replaces
-/// become visible at one csn. Inside the partition's critical section, so `stage` sees every committed write:
-///   0. refuse the write while a part's creation csn is not stamped yet (`UniqueKeyTxnManager::throwIfUnresolvedPart`);
-///   1. stage: write the bitmaps. Durable, not visible;
-///   2. publish: register the part on the transaction. Active, not visible; `addNewPart` refuses a
+/// become visible at one csn:
+///   0. prepare: work that needs no guard, before it is taken.
+/// Then inside the partition's critical section, so `stage` sees every committed write:
+///   1. refuse the write while a part's creation csn is not stamped yet (`UniqueKeyTxnManager::throwIfUnresolvedPart`);
+///   2. stage: write the bitmaps. Durable, not visible;
+///   3. publish: register the part on the transaction. Active, not visible; `addNewPart` refuses a
 ///      committing transaction, so this precedes the commit;
-///   3. commit. A lost Keeper reply is waited out here, so the next writer never stages beside a part that
+///   4. commit. A lost Keeper reply is waited out here, so the next writer never stages beside a part that
 ///      may be live.
 /// Then wait for `latest_snapshot` to reach the csn, so the writer reads its own write.
-/// `UniqueKeyTxnManager` drives the steps; the implementation supplies `stage` and `publish`.
+/// A throw at any step rolls the transaction back. `UniqueKeyTxnManager` drives the steps; the implementation supplies
+/// `stage` and `publish`, and optionally `prepare`.
 class IUniqueKeyCommit
 {
 public:
@@ -65,6 +68,9 @@ public:
     /// Names this write in the commit protocol's log lines
     [[nodiscard]] virtual std::string_view writeKind() const = 0;
 
+    /// Work that needs no partition guard, run before it is taken; a throw rolls the transaction back like one from `stage`
+    virtual void prepare() {}
+
     /// Put everything on disk inside the part this write will publish
     virtual std::optional<StagedWrite> stage(const PartitionWriteGuard & guard) = 0;
 
@@ -73,13 +79,19 @@ public:
         const PartitionWriteGuard & guard, const MergeTreeTransactionPtr & txn, const StagedWrite & staged) = 0;
 };
 
+/// Throws SUPPORT_IS_DISABLED if `current` is set: a unique-key write commits under its own transaction.
+void throwIfInsideTransaction(const MergeTreeTransactionPtr & current, std::string_view operation);
+
 /// Begin the transaction a unique-key write commits under, refusing the query's explicit one.
-MergeTreeTransactionHolder beginUniqueKeyTransaction(const ContextPtr & context, std::string_view operation);
+/// Its snapshot covers the creation csn of every part in `source_parts`.
+MergeTreeTransactionHolder beginUniqueKeyTransaction(
+    const ContextPtr & context, std::string_view operation, const std::vector<MergeTreeDataPartPtr> & source_parts = {});
 
 /// For a caller with no query context that knows the answer -- today only the background merge task,
 /// which is handed the OPTIMIZE query's transaction as a member. Prefer the overload above: it
 /// cannot be passed the wrong transaction.
-MergeTreeTransactionHolder beginUniqueKeyTransaction(const MergeTreeTransactionPtr & current, std::string_view operation);
+MergeTreeTransactionHolder beginUniqueKeyTransaction(
+    const MergeTreeTransactionPtr & current, std::string_view operation, const std::vector<MergeTreeDataPartPtr> & source_parts = {});
 
 class UniqueKeyTxnManager
 {
@@ -90,8 +102,8 @@ public:
 
     /// Commits one unique-key write (INSERT, DELETE, MERGE) under @transaction, returning the csn of the commit point.
     /// Throws ABORTED if a lost commit reply resolves to a rollback, or if the partition has an unresolved part:
-    /// Active, with no creation csn stamped yet. Throws UNKNOWN_STATUS_OF_TRANSACTION if a lost reply is still
-    /// unresolved at shutdown.
+    /// Active, with no creation csn stamped yet. Throws UNKNOWN_STATUS_OF_TRANSACTION if the wait for a lost reply is
+    /// killed or ended by shutdown.
     ///
     /// Commit wait involve:
     /// - commits in flight: writers holding the partition guard;
@@ -100,7 +112,14 @@ public:
     CSN commitTransaction(
         MergeTreeTransactionHolder & transaction, IUniqueKeyCommit & commit);
 
+    /// The creation csn of @part, a part of this table, once a commit still in flight for it has finished.
+    /// Throws SERIALIZATION_ERROR if the creation is not committed.
+    CSN creationCSN(const IMergeTreeDataPart & part);
+
 private:
+    /// Returns once every write that published a part into @partition_id before the call has left its commit.
+    void waitForCommitsInFlight(const String & partition_id);
+
     /// Throws ABORTED if an Active part in @partition_id is unresolved
     void throwIfUnresolvedPart(const String & partition_id, std::string_view kind) const;
 

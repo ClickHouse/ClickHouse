@@ -609,7 +609,7 @@ CREATE TABLE sum_map
     `timeslot` DateTime,
     `statusMap` Nested(status UInt16, requests UInt64)
 )
-ENGINE = Log
+ENGINE = Log;
 
 INSERT INTO sum_map VALUES
     ('2000-01-01', '2000-01-01 00:00:00', [1, 2, 3], [10, 10, 10]),
@@ -657,7 +657,7 @@ CREATE TABLE sum_map
     `timeslot` DateTime,
     `statusMap` Nested(status UInt8, requests UInt8)
 )
-ENGINE = Log
+ENGINE = Log;
 
 INSERT INTO sum_map VALUES
     ('2000-01-01', '2000-01-01 00:00:00', [1, 2, 3], [10, 10, 10]),
@@ -690,7 +690,11 @@ SELECT sumMapFiltered([1, 4, 8])(statusMap.status, statusMap.requests) as summap
 
 Devuelve el valor del siguiente evento que coincide con una cadena de eventos.
 
-*Función experimental. Para habilitarla, `SET allow_experimental_funnel_functions = 1`.*
+*Función experimental. Para habilitarla, `SET enable_funnel_functions = 1`.*
+
+<Note>
+  En las versiones 21.7 a 26.8, habilite `sequenceNextNode` con `SET allow_experimental_funnel_functions = 1;`.
+</Note>
 
 **Sintaxis**
 
@@ -712,7 +716,7 @@ sequenceNextNode(direction, base)(timestamp, event_column, base_condition, event
 
 **Argumentos**
 
-* `timestamp` — Nombre de la columna que contiene la marca temporal. Tipos de datos compatibles: [Date](/es/reference/data-types/date), [DateTime](/es/reference/data-types/datetime) y otros tipos de enteros sin signo.
+* `timestamp` — Nombre de la columna que contiene la marca de tiempo. Tipos de datos compatibles: [Date](/es/reference/data-types/date), [DateTime](/es/reference/data-types/datetime) y otros tipos de enteros sin signo.
 * `event_column` — Nombre de la columna que contiene el valor del siguiente evento que se va a devolver. Tipos de datos compatibles: [String](/es/reference/data-types/string) y [Nullable(String)](/es/reference/data-types/nullable).
 * `base_condition` — Condición que debe cumplir el punto base.
 * `event1`, `event2`, ... — Condiciones que describen la cadena de eventos. [UInt8](/es/reference/data-types/int-uint).

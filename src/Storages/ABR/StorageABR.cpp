@@ -522,7 +522,7 @@ StorageABR::SourceTable StorageABR::resolveSourceTable(UInt64 interval, const Re
     const auto & partition_key = metadata->getPartitionKey();
     const auto settings = castStorage<MergeTreeData>(table.storage, DeferredTable::Load)->getSettings();
     const NamesAndTypesList minmax_columns
-        = MergeTreeData::getMinMaxColumns(partition_key, settings, MergeTreePartMinMaxIndexColumns::PARTITION_KEY_ONLY);
+        = MergeTreeData::getMinMaxColumns(*metadata, settings, MergeTreePartMinMaxIndexColumns::PARTITION_KEY_ONLY);
 
     auto find_idx_in_minmax = [&](const String & column, const DataTypePtr & type) -> size_t
     {

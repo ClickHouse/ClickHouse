@@ -18,15 +18,13 @@ QUERY="SELECT value % 100 AS k, sum(value) FROM ${DATABASE}.abr WHERE ts >= toDa
 
 function check()
 {
-    for analyzer in 1 0; do
-        # The plan of the query on a shard, which reads the `ABR` table up to the mergeable state.
-        echo "$1, enable_analyzer = ${analyzer}, memory-efficient: $(${CLIENT} --enable_analyzer=${analyzer} --stage=with_mergeable_state \
-            --query "EXPLAIN actions = 1 ${QUERY}" | grep -c 'Mode: memory-efficient')"
-        ${CLIENT} --enable_analyzer=${analyzer} --prefer_localhost_replica=0 --query "
-            SELECT count(), sum(s) FROM (
-                SELECT value % 100 AS k, sum(value) AS s FROM remote('127.0.0.2', '${DATABASE}', 'abr')
-                WHERE ts >= toDateTime('2026-01-01 00:00:00') GROUP BY k)"
-    done
+    # The plan of the query on a shard, which reads the `ABR` table up to the mergeable state.
+    echo "$1, memory-efficient: $(${CLIENT} --stage=with_mergeable_state \
+        --query "EXPLAIN actions = 1 ${QUERY}" | grep -c 'Mode: memory-efficient')"
+    ${CLIENT} --prefer_localhost_replica=0 --query "
+        SELECT count(), sum(s) FROM (
+            SELECT value % 100 AS k, sum(value) AS s FROM remote('127.0.0.2', '${DATABASE}', 'abr')
+            WHERE ts >= toDateTime('2026-01-01 00:00:00') GROUP BY k)"
 }
 
 ${CLIENT} --query "
