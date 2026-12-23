@@ -31,12 +31,8 @@ namespace
 const std::string lock_file_name{"lock"};
 const std::string commit_file_name{"committed"};
 const std::string intent_file_name{"intention"};
-/// A replica below its permanent quota only waits for free topic partitions. If it can't take them in this many rounds,
-/// it is probably not polling at all, so the free topic partitions mustn't stay unconsumed because of it. Only the rounds
-/// in which the consumer polled its assignment count, see `lockTemporaryLocksLocked`.
-constexpr size_t MAX_ROUNDS_TO_YIELD_TO_REPLICA_BELOW_QUOTA = 8;
-/// Rounds to reserve free partitions for a lockless replica; past them only its demand keeps the reservation.
-constexpr size_t MAX_ROUNDS_TO_YIELD_TO_LOCKLESS_REPLICA = 8;
+/// Rounds to yield to a replica below its quota or without locks yet; how they are counted differs, see `lockTemporaryLocksLocked`.
+constexpr size_t MAX_ROUNDS_TO_YIELD_TO_REPLICA = 8;
 
 size_t parseDemandRetentionMs(const String & value)
 {
@@ -620,8 +616,7 @@ void KeeperHandlingConsumer::lockTemporaryLocksLocked(
     size_t lockless_replicas_to_reserve_for = 0;
     for (const auto & entry : lockless_rounds_by_replica)
     {
-        const bool initial_window = entry.second <= MAX_ROUNDS_TO_YIELD_TO_LOCKLESS_REPLICA
-            || demand_unaware_lockless.contains(entry.first);
+        const bool initial_window = entry.second <= MAX_ROUNDS_TO_YIELD_TO_REPLICA || demand_unaware_lockless.contains(entry.first);
         bool demanding = false;
         if (const auto demand_it = demand_of_lockless.find(entry.first); demand_it != demand_of_lockless.end())
         {
@@ -654,7 +649,7 @@ void KeeperHandlingConsumer::lockTemporaryLocksLocked(
         tmp_locks_quota = 0;
     }
     /// A replica below its permanent quota only takes free topic partitions, so a temporary lock taken now would block it
-    else if (has_replica_below_quota && rounds_with_replica_below_quota <= MAX_ROUNDS_TO_YIELD_TO_REPLICA_BELOW_QUOTA)
+    else if (has_replica_below_quota && rounds_with_replica_below_quota <= MAX_ROUNDS_TO_YIELD_TO_REPLICA)
     {
         LOG_TRACE(log, "There is at least one replica below its permanent quota, leaving the free topic partitions to it");
         tmp_locks_quota = 0;

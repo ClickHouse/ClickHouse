@@ -176,7 +176,7 @@ lock_count() {
 }
 
 # The real replica must cover the whole topic: the ghost is lockless forever, so after
-# MAX_ROUNDS_TO_YIELD_TO_LOCKLESS_REPLICA rounds it stops yielding. Failures are explicit.
+# MAX_ROUNDS_TO_YIELD_TO_REPLICA rounds it stops yielding. Failures are explicit.
 locks=0
 deadline=$((SECONDS + 300))
 while [ "$SECONDS" -lt "$deadline" ]; do
