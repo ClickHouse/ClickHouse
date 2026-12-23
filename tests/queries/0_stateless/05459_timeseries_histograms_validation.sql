@@ -15,12 +15,15 @@ CREATE TABLE ts_val ENGINE = TimeSeries SETTINGS recent_samples_ttl_seconds = 0
 SAMPLES INNER ENGINE = AggregatingMergeTree SETTINGS max_bytes_to_merge_at_max_space_in_pool = 1;
 
 SELECT '-- is_float is a value of its Bool type: text input is converted to it, binary input other than 0 and 1 is rejected by the validation';
--- A binary format doesn't check the values of a Bool: an array of one histogram in RowBinary, all zeros but the timestamp 100000 and
--- `is_float` = 2. It has the type of the `histograms` column, so the insert doesn't convert it: a conversion would make it `true`.
+-- `Native` doesn't check the values of a Bool (`RowBinary` reads a byte other than 0 and 1 as `true`): one column `h` with an array
+-- of one histogram, all zeros but the timestamp 100000 and `is_float` = 2. The header is the column count, the row count, the name
+-- and the type (its length 522 is the VarUInt 8A04), then the column: the array offset, the tuple elements and five empty arrays.
+-- It has the type of the `histograms` column, so the insert doesn't convert it: a conversion would make it `true`.
 INSERT INTO ts_val (metric_name, tags, histograms)
     SELECT 'm', map('job', 'api'), h
-    FROM format(RowBinary, 'h Array(Tuple(timestamp DateTime64(3), is_float Bool, counter_reset_hint Enum8(''unknown'' = 0, ''reset'' = 1, ''not_reset'' = 2, ''gauge'' = 3), schema Int8, zero_threshold Float64, sum Float64, count_int Int64, zero_count_int Int64, count_float Float64, zero_count_float Float64, positive_int Array(Tuple(index Int32, count Int64)), negative_int Array(Tuple(index Int32, count Int64)), positive_float Array(Tuple(index Int32, count Float64)), negative_float Array(Tuple(index Int32, count Float64)), custom_values Array(Float64)))',
-        unhex(concat('01', 'A086010000000000', '02', repeat('00', 2 + 6 * 8 + 5)))); -- { serverError INCORRECT_DATA }
+    FROM format(Native, concat(unhex('010101688A04'),
+        'Array(Tuple(timestamp DateTime64(3), is_float Bool, counter_reset_hint Enum8(''unknown'' = 0, ''reset'' = 1, ''not_reset'' = 2, ''gauge'' = 3), schema Int8, zero_threshold Float64, sum Float64, count_int Int64, zero_count_int Int64, count_float Float64, zero_count_float Float64, positive_int Array(Tuple(index Int32, count Int64)), negative_int Array(Tuple(index Int32, count Int64)), positive_float Array(Tuple(index Int32, count Float64)), negative_float Array(Tuple(index Int32, count Float64)), custom_values Array(Float64)))',
+        unhex(concat('0100000000000000', 'A086010000000000', '02', repeat('00', 2 + 6 * 8 + 5 * 8))))); -- { serverError INCORRECT_DATA }
 
 SELECT '-- counter_reset_hint is a value of its Enum8 type: a conversion rejects other values, binary input is rejected by the validation';
 INSERT INTO ts_val (metric_name, tags, histograms) SELECT 'm', map('job', 'api'), CAST([(toDateTime64(100, 3), 4)], 'Array(Tuple(timestamp DateTime64(3), counter_reset_hint Int8))'); -- { serverError UNKNOWN_ELEMENT_OF_ENUM }
