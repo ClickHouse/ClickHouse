@@ -3,8 +3,11 @@
 -- `_internal_join_order` uses these names to address each relation, so each of the two orders below joins another
 -- copy with `names_fact` first (the first copy computes `max(kind)`, the second `count()`).
 
-CREATE TABLE names_fact (k UInt64, v UInt64) ENGINE = MergeTree ORDER BY k SETTINGS index_granularity = 8192;
-CREATE TABLE names_dim (k UInt64, kind UInt8) ENGINE = MergeTree ORDER BY k SETTINGS index_granularity = 8192;
+-- The `EXPLAIN` shows the number of granules, so the two settings that set the size of a granule are fixed.
+CREATE TABLE names_fact (k UInt64, v UInt64) ENGINE = MergeTree ORDER BY k
+SETTINGS index_granularity = 8192, index_granularity_bytes = '10Mi';
+CREATE TABLE names_dim (k UInt64, kind UInt8) ENGINE = MergeTree ORDER BY k
+SETTINGS index_granularity = 8192, index_granularity_bytes = '10Mi';
 INSERT INTO names_fact SELECT number % 100, number FROM numbers(1000);
 INSERT INTO names_dim SELECT number, number % 3 FROM numbers(100);
 
