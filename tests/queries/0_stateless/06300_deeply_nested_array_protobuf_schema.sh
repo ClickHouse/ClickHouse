@@ -10,15 +10,14 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
-# Whether 6000 levels of `Array` reach the stack limit depends on the frame sizes of the build: if they don't, the
-# generated schema is rejected by the nesting limit of the Protobuf parser instead. Both end in an exception.
+# `clickhouse-local` runs with a smaller stack, so that 6000 levels of `Array` reach its limit.
 python3 -c "
 query = 'SELECT 1 AS x'
-for _ in range(30):
-    query = 'SELECT ' + '[' * 200 + 'x' + ']' * 200 + ' AS x FROM (' + query + ')'
+for _ in range(40):
+    query = 'SELECT ' + '[' * 150 + 'x' + ']' * 150 + ' AS x FROM (' + query + ')'
 print(query + ' FORMAT Protobuf')" \
-    | ${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}" --data-binary @- \
-    | grep -a -q -E 'TOO_DEEP_RECURSION|CANNOT_PARSE_PROTOBUF_SCHEMA' && echo 'OK' || echo 'FAIL'
+    | (ulimit -s 2560; ${CLICKHOUSE_LOCAL} 2>&1) \
+    | grep -a -q 'TOO_DEEP_RECURSION' && echo 'OK' || echo 'FAIL'
 
 python3 -c "print('SELECT 1 AS \`' + 'a.' * 29999 + 'a\` FORMAT Protobuf')" \
     | ${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}" --data-binary @- \
