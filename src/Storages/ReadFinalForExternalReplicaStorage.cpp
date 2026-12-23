@@ -17,6 +17,7 @@
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/InterpreterSelectQuery.h>
+#include <Storages/StorageSnapshot.h>
 
 
 namespace DB
@@ -35,19 +36,27 @@ namespace ErrorCodes
 namespace
 {
 
-void checkNestedStorageColumn(
-    const StorageMetadataPtr & metadata, const StoragePtr & storage, const String & column_name, const DataTypePtr & expected_type)
+const auto physical_with_subcolumns = GetColumnsOptions(GetColumnsOptions::AllPhysical).withSubcolumns();
+
+void checkNestedStorageColumn(const StorageMetadataPtr & metadata, const StoragePtr & storage, const NameAndTypePair & expected)
 {
-    const auto column = metadata->getColumns().tryGetPhysical(column_name);
+    const auto column = metadata->getColumns().tryGetColumn(physical_with_subcolumns, expected.name);
     if (!column)
         throw Exception(ErrorCodes::NO_SUCH_COLUMN_IN_TABLE,
             "There is no column {} in table {}, which is read as the nested table of a MaterializedPostgreSQL table",
-            backQuote(column_name), storage->getStorageID().getNameForLogs());
+            backQuote(expected.name), storage->getStorageID().getNameForLogs());
 
-    if (!column->type->equals(*expected_type))
+    if (column->getNameInStorage() != expected.getNameInStorage())
+        throw Exception(ErrorCodes::TYPE_MISMATCH,
+            "Column {} of table {}, which is read as the nested table of a MaterializedPostgreSQL table, is read from its column {}, "
+            "but it must be read from column {}",
+            backQuote(expected.name), storage->getStorageID().getNameForLogs(),
+            backQuote(column->getNameInStorage()), backQuote(expected.getNameInStorage()));
+
+    if (!column->type->equals(*expected.type))
         throw Exception(ErrorCodes::TYPE_MISMATCH,
             "Column {} of table {}, which is read as the nested table of a MaterializedPostgreSQL table, has type {}, but it must be {}",
-            backQuote(column_name), storage->getStorageID().getNameForLogs(), column->type->getName(), expected_type->getName());
+            backQuote(expected.name), storage->getStorageID().getNameForLogs(), column->type->getName(), expected.type->getName());
 }
 
 }
@@ -55,7 +64,7 @@ void checkNestedStorageColumn(
 bool needRewriteQueryWithFinalForStorage(const Names & column_names, const StoragePtr & storage)
 {
     const auto metadata = storage->getInMemoryMetadataPtr(CurrentThread::tryGetQueryContext(), false);
-    checkNestedStorageColumn(metadata, storage, "_version", make_intrusive<DataTypeUInt64>());
+    checkNestedStorageColumn(metadata, storage, {"_version", make_intrusive<DataTypeUInt64>()});
     return std::find(column_names.begin(), column_names.end(), "_version") == column_names.end();
 }
 
@@ -63,6 +72,7 @@ void readFinalFromNestedStorage(
     QueryPlan & query_plan,
     StoragePtr nested_storage,
     const Names & column_names,
+    const StorageSnapshotPtr & storage_snapshot,
     SelectQueryInfo & query_info,
     ContextPtr context,
     QueryProcessingStage::Enum processed_stage,
@@ -73,8 +83,11 @@ void readFinalFromNestedStorage(
     auto lock = nested_storage->lockForShare(context->getCurrentQueryId(), context->getSettingsRef()[Setting::lock_acquire_timeout]);
     const auto nested_metadata = nested_storage->getInMemoryMetadataPtr(context, false);
 
-    checkNestedStorageColumn(nested_metadata, nested_storage, "_sign", make_intrusive<DataTypeInt8>());
-    checkNestedStorageColumn(nested_metadata, nested_storage, "_version", make_intrusive<DataTypeUInt64>());
+    checkNestedStorageColumn(nested_metadata, nested_storage, {"_sign", make_intrusive<DataTypeInt8>()});
+    checkNestedStorageColumn(nested_metadata, nested_storage, {"_version", make_intrusive<DataTypeUInt64>()});
+    for (const auto & column_name : column_names)
+        if (auto column = storage_snapshot->tryGetColumn(physical_with_subcolumns, column_name))
+            checkNestedStorageColumn(nested_metadata, nested_storage, *column);
     const String sign_column_name = "_sign";
 
     String filter_column_name;
