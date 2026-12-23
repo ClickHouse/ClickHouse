@@ -91,6 +91,11 @@ rm -f "$USER_FILES_PATH/${CLICKHOUSE_TEST_UNIQUE_NAME}_deep.jsonl" "$USER_FILES_
 echo "-- refreshable materialized view with an inner table"
 run "CREATE MATERIALIZED VIEW mv REFRESH EVERY 1 YEAR APPEND ENGINE = MergeTree ORDER BY tuple() EMPTY AS SELECT a FROM format(JSONEachRow, '$deep_json')"
 
-for t in mv t_file_shallow t_file_deep t_inferred t_over_alias t_over t_max; do
+echo "-- an alias stores no columns: accepted over a view of a deeper type"
+run "CREATE VIEW v_deep AS SELECT a FROM format(JSONEachRow, '$deep_json')"
+run "CREATE TABLE t_alias ENGINE = Alias(v_deep)"
+$CLICKHOUSE_CLIENT -q "SELECT count() FROM t_alias"
+
+for t in t_alias v_deep mv t_file_shallow t_file_deep t_inferred t_over_alias t_over t_max; do
     $CLICKHOUSE_CLIENT -q "DROP TABLE IF EXISTS $t"
 done

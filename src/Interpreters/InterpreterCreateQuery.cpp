@@ -3527,8 +3527,9 @@ void checkForUnsupportedColumns(
         type_name_depth_settings.validate_type_name_depth = true;
         for (const auto & column : metadata_snapshot->getColumns().getAll())
         {
-            /// Not for a data lake: its columns describe existing data, which dropping the refused storage can delete.
-            if (!create.isView() && !storage.isDataLake())
+            /// Not for an alias, which stores no columns, nor for a data lake: its columns describe existing data,
+            /// which dropping the refused storage can delete.
+            if (!create.isView() && !storage.isDataLake() && storage.getName() != "Alias")
                 validateDataType(column.type, type_name_depth_settings);
             if (hasQuantizedCodec(*column.type) && !storage.supportsQuantizedCodec())
                 throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Engine {} doesn't support the Quantized codec of column {}",

@@ -30,3 +30,7 @@ OK
 [[[1]]]
 -- refreshable materialized view with an inner table
 (ILLEGAL_COLUMN)
+-- an alias stores no columns: accepted over a view of a deeper type
+OK
+OK
+1
