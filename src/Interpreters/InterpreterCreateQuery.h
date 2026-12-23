@@ -118,8 +118,10 @@ public:
     /// The grants on the FILE source for the files in `user_files` that a dictionary's source reads and its layout writes.
     static AccessRightsElements getFileAccessOfDictionary(const ASTCreateQuery & create, bool source_replaced_to_null = false);
 
+    /// `is_restore_with_known_structure`: see `ITableFunction::checkCanBeUsedToCreateTable`.
     static std::optional<AccessRightsElement> getRequiredAccessOfTableFunction(
-        const ASTPtr & table_function_ast, const ContextPtr & query_context, bool is_replayed_definition);
+        const ASTPtr & table_function_ast, const ContextPtr & query_context, bool is_replayed_definition,
+        bool is_restore_with_known_structure);
 
     /// Copying the masked parts of a definition (credentials, keys) gives the copy what they reach, so it requires `SELECT`
     /// on the source and no row policy hiding rows of it or of the tables a read of it goes through.
@@ -154,6 +156,7 @@ private:
         ConstraintsDescription constraints;
         ProjectionsDescription projections;
         bool columns_inferred_from_select_query = false;
+        bool columns_inferred_from_table_function = false;
         bool columns_copied_from_as_table = false;
     };
 
@@ -173,7 +176,10 @@ private:
     void checkAccessForTablesOfMaterializedView(const ASTCreateQuery & create) const;
     void validateMaterializedViewColumnsAndEngine(const ASTCreateQuery & create, const TableProperties & properties);
     void setEngine(ASTCreateQuery & create) const;
+    [[nodiscard]] bool isNewTableFromTableFunction(const ASTCreateQuery & create, LoadingStrictnessLevel mode) const;
     void rewriteTableFunctionToTableEngine(ASTCreateQuery & create, TableProperties & properties, LoadingStrictnessLevel mode) const;
+    /// For a function without a table engine: `view(SELECT ...)` becomes `CREATE VIEW`, any other one is refused.
+    void rewriteTableFunctionWithoutTableEngine(ASTCreateQuery & create) const;
     [[nodiscard]] AccessRightsElements getRequiredAccess() const;
 
     /// The part of `getRequiredAccess` for engine settings (`getExportAccess`, `getCreateAccess`), checked again once

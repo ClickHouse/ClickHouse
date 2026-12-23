@@ -6,5 +6,5 @@ or query_id = '...' in place of trace_id
 Requested cluster 'no_such_cluster' not found
 === a malformed trace id is reported by the function ===
 cannot parse 'not-a-uuid' as a trace_id UUID
-=== the structure is static: CREATE TABLE AS traceView ===
+=== the structure is static: ATTACH TABLE AS traceView ===
 2	1

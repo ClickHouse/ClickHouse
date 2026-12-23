@@ -6,6 +6,8 @@
 # `filesystem` has no table engine, so a table created as `filesystem(...)` needs `READ` and `WRITE` on `FILE`, the
 # grants that imply `TABLE ENGINE ON File`. With explicit columns the structure is not inferred, and `ON CLUSTER`
 # creates the table on the hosts with full access, so the grants must be required before the query is sent to them.
+# A new `CREATE TABLE ... AS filesystem(...)` is not supported, so these tables are defined by a full `ATTACH`, which is
+# checked like a `CREATE` and needs a `UUID` in an `Atomic` database. A copy of such a table is not supported either.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -24,8 +26,11 @@ definition="(name String, content Nullable(String)) AS filesystem('${CLICKHOUSE_
 copy_definition="AS ${CLICKHOUSE_DATABASE}.${source_table}"
 file_definition="(line String) AS file('${CLICKHOUSE_TEST_UNIQUE_NAME}/victim.txt', 'LineAsString')"
 
-$CLICKHOUSE_CLIENT -q "
-    CREATE TABLE ${CLICKHOUSE_DATABASE}.${source_table} ${definition};
+new_uuid() { $CLICKHOUSE_CLIENT -q "SELECT generateUUIDv4()"; }
+
+# `send_logs_level=fatal` suppresses the "full table definition is not recommended" warning of a full `ATTACH`.
+$CLICKHOUSE_CLIENT --send_logs_level fatal -q "
+    ATTACH TABLE ${CLICKHOUSE_DATABASE}.${source_table} UUID '$(new_uuid)' ${definition};
     CREATE USER ${user};
     GRANT CREATE TABLE, SELECT ON ${CLICKHOUSE_DATABASE}.*, CLUSTER, CREATE TEMPORARY TABLE ON *.* TO ${user};
     GRANT SHOW COLUMNS ON ${CLICKHOUSE_DATABASE}.${source_table} TO ${user};
@@ -38,7 +43,7 @@ function run_as_user()
     echo "-- ${scenario}"
     local error
     error=$($CLICKHOUSE_CLIENT --user "${user}" --distributed_ddl_output_mode throw -q "${query}" 2>&1 \
-        | grep -o "ACCESS_DENIED\|TABLE ENGINE ON File" | sort -u | paste -sd ' ')
+        | grep -o "ACCESS_DENIED\|TABLE ENGINE ON File\|SUPPORT_IS_DISABLED" | sort -u | paste -sd ' ')
     echo "${error:-OK}"
 }
 
@@ -49,22 +54,30 @@ function create_table()
     run_as_user "${scenario}" "CREATE TABLE ${CLICKHOUSE_DATABASE}.${name} ${on_cluster} ${definition}"
 }
 
+# The same for `ATTACH TABLE <name> UUID <uuid> <on_cluster> <definition>`.
+function attach_table()
+{
+    local scenario=$1 name=$2 on_cluster=$3 definition=$4
+    run_as_user "${scenario}" "ATTACH TABLE ${CLICKHOUSE_DATABASE}.${name} UUID '$(new_uuid)' ${on_cluster} ${definition}"
+}
+
 $CLICKHOUSE_CLIENT -q "GRANT WRITE ON FILE TO ${user}"
 echo "-- WRITE ON FILE"
-create_table "local" "${table}" "" "${definition}"
-create_table "on cluster" "${table}" "${cluster}" "${definition}"
+attach_table "local" "${table}" "" "${definition}"
+attach_table "on cluster" "${table}" "${cluster}" "${definition}"
 create_table "copy" "${copy}" "" "${copy_definition}"
 create_table "file" "${file_table}" "" "${file_definition}"
 
 $CLICKHOUSE_CLIENT -q "REVOKE WRITE ON FILE FROM ${user}; GRANT READ ON FILE TO ${user}"
 echo "-- READ ON FILE"
-create_table "local" "${table}" "" "${definition}"
-create_table "on cluster" "${table}" "${cluster}" "${definition}"
+attach_table "local" "${table}" "" "${definition}"
+attach_table "on cluster" "${table}" "${cluster}" "${definition}"
 
 # Positive control: with both grants, the same queries are allowed, so the refusals above come from the missing grant.
+# A copy stays refused with any grants.
 $CLICKHOUSE_CLIENT -q "GRANT WRITE ON FILE TO ${user}"
 echo "-- READ, WRITE ON FILE"
-create_table "on cluster" "${table}" "${cluster}" "${definition}"
+attach_table "on cluster" "${table}" "${cluster}" "${definition}"
 create_table "copy" "${copy}" "" "${copy_definition}"
 echo "-- content"
 $CLICKHOUSE_CLIENT --user "${user}" -q "SELECT content FROM ${CLICKHOUSE_DATABASE}.${table} WHERE name = 'victim.txt'"

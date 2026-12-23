@@ -14,7 +14,7 @@ backup="Disk('backups', '${CLICKHOUSE_TEST_UNIQUE_NAME}')"
 
 ${CLICKHOUSE_CLIENT} -q "DROP USER IF EXISTS $user"
 ${CLICKHOUSE_CLIENT} <<EOL
-CREATE TABLE $db.src AS url('http://127.0.0.1:1/data.csv', CSV, 'x UInt64');
+CREATE TABLE $db.src (x UInt64) AS url('http://127.0.0.1:1/data.csv', CSV, 'x UInt64');
 BACKUP TABLE $db.src TO $backup FORMAT Null;
 CREATE USER $user;
 GRANT CREATE TABLE, SHOW TABLES, SHOW COLUMNS ON $db.* TO $user;
