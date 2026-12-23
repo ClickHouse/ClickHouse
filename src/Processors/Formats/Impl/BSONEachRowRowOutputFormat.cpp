@@ -44,12 +44,12 @@ namespace ErrorCodes
 /// BSON element names (column names, `Tuple` element names, `Map` keys) are NUL-terminated UTF-8 strings. Write
 /// them as they are, only replacing invalid UTF-8; the input format reads them back verbatim. A zero byte would end
 /// the name early and corrupt the document, so it is written as `\u0000`, as before (see `02593_bson_more_types`).
-static String toValidUTF8String(const String & name)
+static String toValidUTF8String(std::string_view name)
 {
     /// Nothing to replace or escape, the usual case: this runs per row for every `Tuple` element name and `Map` key.
     /// (`isAllASCII` accepts the zero byte, hence the second check.)
     if (isAllASCII(reinterpret_cast<const UInt8 *>(name.data()), name.size()) && !name.contains('\0'))
-        return name;
+        return String(name);
 
     WriteBufferFromOwnString buf;
     {
@@ -326,11 +326,20 @@ size_t BSONEachRowRowOutputFormat::countBSONFieldSize(const IColumn & column, co
             size_t offset = offsets[static_cast<ssize_t>(row_num) - 1];
             size_t map_size = offsets[row_num] - offset;
 
-            WriteBufferFromOwnString buf;
             size_t document_index = nested_document_sizes.size();
             nested_document_sizes.push_back(0);
-            if (map_size)
+            if (map_size && key_type->getTypeId() == TypeIndex::String)
             {
+                const auto & key_strings = assert_cast<const ColumnString &>(*key_column);
+                for (size_t i = 0; i < map_size; ++i)
+                {
+                    String key_name = toValidUTF8String(key_strings.getDataAt(offset + i));
+                    document_size += countBSONFieldSize(*value_column, value_type, offset + i, key_name);
+                }
+            }
+            else if (map_size)
+            {
+                WriteBufferFromOwnString buf;
                 const auto & key_serialization = getMapKeySerialization(key_type);
                 bool is_fixed_string_key = isFixedString(removeLowCardinality(*key_type));
                 for (size_t i = 0; i < map_size; ++i)
@@ -581,9 +590,15 @@ void BSONEachRowRowOutputFormat::serializeField(const IColumn & column, const Da
             writeBSONTypeAndKeyName(BSONType::DOCUMENT, name, out);
             writeBSONSize(nested_document_sizes[next_nested_document++], out);
 
-            WriteBufferFromOwnString buf;
-            if (map_size)
+            if (map_size && key_type->getTypeId() == TypeIndex::String)
             {
+                const auto & key_strings = assert_cast<const ColumnString &>(*key_column);
+                for (size_t i = 0; i < map_size; ++i)
+                    serializeField(*value_column, value_type, offset + i, toValidUTF8String(key_strings.getDataAt(offset + i)));
+            }
+            else if (map_size)
+            {
+                WriteBufferFromOwnString buf;
                 const auto & key_serialization = getMapKeySerialization(key_type);
                 bool is_fixed_string_key = isFixedString(removeLowCardinality(*key_type));
                 for (size_t i = 0; i < map_size; ++i)
