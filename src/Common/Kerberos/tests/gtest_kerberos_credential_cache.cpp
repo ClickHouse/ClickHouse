@@ -1050,3 +1050,87 @@ TEST(KerberosCredentialCache, DefaultNameIsExpandedOnlyWhenUsed)
     EXPECT_EQ(resolveCredentialCacheName("FILE:/tmp/explicit", *config), "FILE:/tmp/explicit");
     EXPECT_THROW(resolveCredentialCacheName("", *config), Exception);
 }
+
+namespace
+{
+
+void appendUInt16(String & out, UInt16 value)
+{
+    out.push_back(static_cast<char>(value >> 8));
+    out.push_back(static_cast<char>(value & 0xFF));
+}
+
+void appendUInt32(String & out, UInt32 value)
+{
+    for (int shift = 24; shift >= 0; shift -= 8)
+        out.push_back(static_cast<char>((value >> shift) & 0xFF));
+}
+
+void appendData(String & out, std::string_view data)
+{
+    appendUInt32(out, static_cast<UInt32>(data.size()));
+    out.append(data);
+}
+
+void appendPrincipal(String & out, std::string_view realm, const std::vector<std::string_view> & components)
+{
+    appendUInt32(out, 1);
+    appendUInt32(out, static_cast<UInt32>(components.size()));
+    appendData(out, realm);
+    for (const auto & component : components)
+        appendData(out, component);
+}
+
+}
+
+TEST(KerberosCredentialCache, RewriteKeepsEntriesByteForByte)
+{
+    /// A version 4 cache with a user to user credential as MIT writes it: two addresses, authorization data and
+    /// the second ticket, which we do not use.
+    String file("\x05\x04\x00\x00", 4);
+    appendPrincipal(file, "R", {"u"});
+    appendPrincipal(file, "R", {"u"});
+    appendPrincipal(file, "R", {"HTTP", "host"});
+    appendUInt16(file, 18);
+    appendData(file, String(32, 'k'));
+    for (UInt32 time : {1000u, 1000u, 2000000000u, 2000000100u})
+        appendUInt32(file, time);
+    file.push_back(1);
+    appendUInt32(file, TicketFlag::FORWARDABLE);
+    appendUInt32(file, 2);
+    appendUInt16(file, 2);
+    appendData(file, String("\x7f\x00\x00\x01", 4));
+    appendUInt16(file, 24);
+    appendData(file, String(16, 'a'));
+    appendUInt32(file, 1);
+    appendUInt16(file, 1);
+    appendData(file, "authorization data");
+    appendData(file, String("\x61\x03\x02\x01\x05", 5));
+    appendData(file, "the second ticket");
+
+    CredentialCacheContents contents = parseCredentialCache(file);
+    ASSERT_EQ(contents.credentials.size(), 1u);
+    EXPECT_TRUE(contents.credentials[0].is_user_to_user);
+    EXPECT_EQ(contents.credentials[0].cache_second_ticket, "the second ticket");
+    EXPECT_EQ(serializeCredentialCache(contents), file);
+
+    /// A credential we add does not change the entries that were there.
+    contents.addOrReplace(makeCredential("u@R", "svc/other@R", 2000000000));
+    const String rewritten = serializeCredentialCache(contents);
+    EXPECT_EQ(rewritten.substr(0, file.size()), file);
+    EXPECT_EQ(parseCredentialCache(rewritten).credentials.size(), 2u);
+}
+
+TEST(KerberosCredentialCache, AddOrReplaceRemovesDuplicates)
+{
+    /// MIT appends, so a cache may have several credentials with the same names.
+    CredentialCacheContents contents;
+    contents.default_principal = PrincipalName::parse("u@R");
+    contents.credentials.push_back(makeCredential("u@R", "HTTP/host@R", 9000));
+    contents.credentials.push_back(makeCredential("u@R", "krbtgt/R@R", 9000));
+    contents.credentials.push_back(makeCredential("u@R", "HTTP/host@R", 8000));
+    contents.addOrReplace(makeCredential("u@R", "HTTP/host@R", 5000));
+    ASSERT_EQ(contents.credentials.size(), 2u);
+    EXPECT_EQ(contents.credentials[0].end_time, 5000);
+    EXPECT_EQ(contents.findCredential(PrincipalName::parse("HTTP/host@R"))->end_time, 5000);
+}

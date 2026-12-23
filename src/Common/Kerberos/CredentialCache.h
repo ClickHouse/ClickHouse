@@ -14,8 +14,8 @@ class Config;
 /// What a credential cache holds: the default principal and the credentials (tickets).
 /// Header fields (such as the KDC time offset) and configuration entries (server realm `X-CACHECONF:`, such as
 /// `fast_avail` of MIT) of the `FILE:` format version 4 are not used, but kept as raw bytes and written back unchanged,
-/// so that MIT tools sharing the cache keep them. Addresses, authorization data and second tickets of credentials are
-/// dropped when reading and written empty.
+/// so that MIT tools sharing the cache keep them. The addresses, authorization data and second tickets of credentials
+/// are kept the same way (`Credential::cache_second_ticket`), so a credential that is not replaced is written byte for byte.
 struct CredentialCacheContents
 {
     PrincipalName default_principal;
@@ -33,7 +33,7 @@ struct CredentialCacheContents
     /// If `realm` is not empty, the ticket granting ticket of that realm `krbtgt/realm@default_realm` is returned instead.
     const Credential * findTicketGrantingTicket(std::string_view realm = {}) const;
 
-    /// Replaces the credential with the same client and server, or appends a new one.
+    /// Replaces the credentials with the same client and server (all of them, a cache may have duplicates), or appends.
     void addOrReplace(Credential credential);
 
     /// The same, but a credential with the same client and server that was issued later (by its start time, else its

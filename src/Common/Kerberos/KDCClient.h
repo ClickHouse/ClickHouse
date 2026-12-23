@@ -86,11 +86,14 @@ enum class CachedServiceTicket : UInt8
 /// (the empty realm), under which a ticket that came through referrals from another realm is stored too, as MIT does.
 /// If `client` is given, it must be the default principal of the cache. An expired ticket granting ticket
 /// throws `Ticket expired` without contacting the KDC. Errors of reading the cache propagate. If the cache cannot be
-/// written (no permission, read-only file system), the ticket is used anyway: a warning is logged once per cache and the
-/// tickets are kept in this process, so that later calls find them. They win over tickets of the cache that are not newer,
-/// and with `Replace` the tickets of the cache for `service` are not returned again. The copy is dropped when the cache
-/// gets another ticket granting ticket. Other errors of writing the cache propagate.
-/// Only service tickets encrypted with a permitted type are returned from the cache.
+/// written (no permission, read-only file system), the ticket is used anyway: a warning is logged and the tickets are
+/// kept in this process until the cache can be written again, so that later calls find them. They win over tickets of
+/// the cache that are not newer, and match only while their client is the default principal of the cache. Other errors
+/// of writing the cache propagate. With `Replace`, the ticket that `Reuse` would return now (the one the server refused)
+/// is remembered by a hash until it expires and never returned again, and every ticket for `service` that could be
+/// returned instead of the new one is removed from the cache and from the tickets of the process.
+/// Of the usable tickets, the one with the latest end time is returned; only one encrypted with a permitted type is
+/// returned, and a malformed ticket that would be returned is an error.
 Credential getServiceTicketUsingCache(
     const KDCClient & kdc_client,
     const String & cache_name,

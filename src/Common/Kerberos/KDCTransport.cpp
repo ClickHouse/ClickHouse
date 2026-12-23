@@ -8,7 +8,7 @@
 #include <Common/Stopwatch.h>
 #include <Common/logger_useful.h>
 
-#include <Poco/Net/NetException.h>
+#include <Poco/Exception.h>
 #include <Poco/Net/SocketAddress.h>
 #include <Poco/Net/StreamSocket.h>
 
@@ -132,8 +132,10 @@ String exchangeWithKDC(
     {
         throw NetException(ErrorCodes::SOCKET_TIMEOUT, "Timeout exceeded while talking to the KDC {}", address.toString());
     }
-    catch (const Poco::Net::NetException & e)
+    catch (const Poco::IOException & e)
     {
+        /// Also the errors that are not `Poco::Net::NetException`, such as `EACCES` or `EMFILE` of `connect`: this address
+        /// failed, the next one is tried.
         throw NetException(ErrorCodes::NETWORK_ERROR, "Cannot talk to the KDC {}: {}", address.toString(), e.displayText());
     }
 }

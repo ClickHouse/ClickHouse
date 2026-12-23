@@ -4,6 +4,8 @@
 #include <Common/Exception.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 
+#include <base/scope_guard.h>
+
 #include <fmt/format.h>
 
 #include <climits>
@@ -35,6 +37,14 @@ namespace
 
 /// The limit of the C library (`SYMLOOP_MAX` on Linux).
 constexpr size_t MAX_SYMBOLIC_LINKS = 40;
+
+/// Linux: `O_PATH` needs only the search permission of the directory, as `stat` of a path does. Elsewhere there is none,
+/// and the directory of a link must be readable.
+#if defined(O_PATH)
+constexpr int DIRECTORY_OPEN_FLAGS = O_PATH | O_DIRECTORY | O_CLOEXEC;
+#else
+constexpr int DIRECTORY_OPEN_FLAGS = O_RDONLY | O_DIRECTORY | O_CLOEXEC;
+#endif
 
 }
 
@@ -141,8 +151,25 @@ String resolveSymbolicLinks(const String & path)
     String current = path;
     for (size_t hop = 0; hop <= MAX_SYMBOLIC_LINKS; ++hop)
     {
+        const std::filesystem::path current_path(current);
+        String link_directory = current_path.parent_path().string();
+        if (link_directory.empty())
+            link_directory = ".";
+        const String name = current_path.filename().string();
+
+        /// The directory is opened once, and the link is examined and read through the descriptor, so that the check
+        /// of the directory below and the read of the link refer to the same directory even if its path is changed.
+        const int directory_fd = ::open(link_directory.c_str(), DIRECTORY_OPEN_FLAGS);
+        if (directory_fd < 0)
+        {
+            if (errno == ENOENT)
+                return current;
+            ErrnoException::throwFromPath(ErrorCodes::CANNOT_STAT, link_directory, "Cannot open the directory {}", link_directory);
+        }
+        SCOPE_EXIT({ [[maybe_unused]] int closed = ::close(directory_fd); });
+
         struct stat link_stat;
-        if (::lstat(current.c_str(), &link_stat) != 0)
+        if (::fstatat(directory_fd, name.c_str(), &link_stat, AT_SYMLINK_NOFOLLOW) != 0)
         {
             if (errno == ENOENT)
                 return current;
@@ -154,18 +181,15 @@ String resolveSymbolicLinks(const String & path)
         /// Anybody can create a link in `/tmp`, where the default cache is: a link planted there by another user would
         /// make us write our tickets into a file that user chose. The kernel (`protected_symlinks`) does not stop it
         /// because the target is opened directly, so links in world writable sticky directories are not followed.
-        String link_directory = std::filesystem::path(current).parent_path().string();
-        if (link_directory.empty())
-            link_directory = ".";
         struct stat directory_stat;
-        if (::stat(link_directory.c_str(), &directory_stat) != 0)
+        if (::fstat(directory_fd, &directory_stat) != 0)
             ErrnoException::throwFromPath(ErrorCodes::CANNOT_STAT, link_directory, "Cannot stat {}", link_directory);
         if ((directory_stat.st_mode & S_ISVTX) && (directory_stat.st_mode & S_IWOTH))
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
                 "{} is a symbolic link in the world writable directory {}, refusing to follow it", current, link_directory);
 
         char buffer[PATH_MAX];
-        ssize_t size = ::readlink(current.c_str(), buffer, sizeof(buffer));
+        ssize_t size = ::readlinkat(directory_fd, name.c_str(), buffer, sizeof(buffer));
         if (size < 0)
             ErrnoException::throwFromPath(ErrorCodes::CANNOT_STAT, current, "Cannot read the symbolic link {}", current);
         if (size == 0 || static_cast<size_t>(size) >= sizeof(buffer))
@@ -173,7 +197,7 @@ String resolveSymbolicLinks(const String & path)
 
         std::filesystem::path target(std::string_view(buffer, static_cast<size_t>(size)));
         if (target.is_relative())
-            target = std::filesystem::path(current).parent_path() / target;
+            target = current_path.parent_path() / target;
         current = target.string();
     }
     throw Exception(ErrorCodes::BAD_ARGUMENTS, "Too many levels of symbolic links in {}", path);

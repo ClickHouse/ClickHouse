@@ -69,6 +69,8 @@ public:
     size_t remaining() const { return data.size() - position; }
     bool atEnd() const { return position == data.size(); }
     size_t getPosition() const { return position; }
+    /// The bytes read since the position `begin`.
+    std::string_view readSince(size_t begin) const { return data.substr(begin, position - begin); }
 
     UInt8 readUInt8()
     {
@@ -164,6 +166,7 @@ bool readCredential(Reader & reader, UInt16 version, Credential & credential)
     credential.ticket_flags = reader.readUInt32();
 
     /// Addresses: count, then type (16 bits) and data for each. Every address takes at least 6 bytes.
+    const size_t unused_fields_begin = reader.getPosition();
     UInt32 address_count = reader.readUInt32();
     if (static_cast<UInt64>(address_count) * 6 > reader.remaining())
         throw Exception(ErrorCodes::INCORRECT_DATA, "Malformed credential cache: too many addresses");
@@ -182,10 +185,13 @@ bool readCredential(Reader & reader, UInt16 version, Credential & credential)
         reader.skip(2);
         reader.skipData();
     }
+    /// Not used, but written back as they were. Both counts zero, the common case, is written so without the copy.
+    if (address_count || authdata_count)
+        credential.cache_addresses_and_authorization_data = reader.readSince(unused_fields_begin);
 
     credential.ticket = reader.readData();
-    /// The second ticket is not used.
-    reader.skipData();
+    /// The second ticket is not used either.
+    credential.cache_second_ticket = reader.readData();
 
     return credential.server.realm != CONFIGURATION_REALM;
 }
@@ -675,15 +681,16 @@ const Credential * CredentialCacheContents::findTicketGrantingTicket(std::string
 
 void CredentialCacheContents::addOrReplace(Credential credential)
 {
-    for (auto & existing : credentials)
+    auto same_name = [&](const Credential & existing) { return existing.client == credential.client && existing.server == credential.server; };
+    auto first = std::find_if(credentials.begin(), credentials.end(), same_name);
+    if (first == credentials.end())
     {
-        if (existing.client == credential.client && existing.server == credential.server)
-        {
-            existing = std::move(credential);
-            return;
-        }
+        credentials.push_back(std::move(credential));
+        return;
     }
-    credentials.push_back(std::move(credential));
+    /// The first one keeps its place, the duplicates after it are removed.
+    credentials.erase(std::remove_if(first + 1, credentials.end(), same_name), credentials.end());
+    *first = std::move(credential);
 }
 
 bool CredentialCacheContents::addOrReplaceIfNotOlder(Credential credential)
@@ -802,12 +809,16 @@ String serializeCredentialCache(const CredentialCacheContents & contents)
         writeTime(out, credential.renew_till);
         out.push_back(credential.is_user_to_user ? 1 : 0);
         writeUInt32(out, credential.ticket_flags);
-        /// No addresses and no authorization data.
-        writeUInt32(out, 0);
-        writeUInt32(out, 0);
+        /// The addresses and the authorization data as they were read, else none.
+        if (credential.cache_addresses_and_authorization_data.empty())
+        {
+            writeUInt32(out, 0);
+            writeUInt32(out, 0);
+        }
+        else
+            out.append(credential.cache_addresses_and_authorization_data);
         writeData(out, credential.ticket);
-        /// No second ticket.
-        writeData(out, {});
+        writeData(out, credential.cache_second_ticket);
     }
     complete = true;
     return out;

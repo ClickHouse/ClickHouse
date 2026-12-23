@@ -16,13 +16,17 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <atomic>
 #include <filesystem>
 #include <limits>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <thread>
 
+#include <fcntl.h>
+#include <sys/resource.h>
 #include <unistd.h>
 
 /// Offline tests of the KDC client against a fake KDC in this process, on loopback TCP ports.
@@ -1373,20 +1377,49 @@ TEST_F(KerberosKDCCacheTest, NotWritableCacheRefusedTicketIsNotReturnedAgain)
     EXPECT_EQ(getServiceTicketUsingCache(makeClient(), file_cache, service).session_key.value, replaced.session_key.value);
     EXPECT_EQ(realm.requests.size(), 1);
 
-    /// Another ticket granting ticket in the cache (an operator ran `kinit` again) drops the copy of the process.
+    /// A refused ticket of the process is not returned again either.
+    Credential again = getServiceTicketUsingCache(makeClient(), file_cache, service, nullptr, CachedServiceTicket::Replace);
+    EXPECT_NE(again.session_key.value, replaced.session_key.value);
+    EXPECT_EQ(getServiceTicketUsingCache(makeClient(), file_cache, service).session_key.value, again.session_key.value);
+    EXPECT_EQ(realm.requests.size(), 2);
+
+    /// When the cache can be written again, the new ticket replaces every ticket of the service there.
     std::filesystem::permissions(directory / "sub", std::filesystem::perms::owner_all);
-    CredentialCacheContents renewed;
-    renewed.default_principal = alice;
-    renewed.credentials.push_back(makeClient().getInitialCredential(keytab, alice));
-    storeCredentialCache(file_cache, renewed);
-    std::filesystem::permissions(directory / "sub", read_only);
+    Credential stored = getServiceTicketUsingCache(makeClient(), file_cache, service, nullptr, CachedServiceTicket::Replace);
+    EXPECT_EQ(realm.requests.size(), 3);
+    auto contents = loadCredentialCache(file_cache);
+    ASSERT_TRUE(contents);
+    EXPECT_EQ(std::count_if(contents->credentials.begin(), contents->credentials.end(),
+        [&](const Credential & credential) { return credential.server == service; }), 1);
+    EXPECT_EQ(contents->findCredential(service)->session_key.value, stored.session_key.value);
+    EXPECT_EQ(getServiceTicketUsingCache(makeClient(), file_cache, service).session_key.value, stored.session_key.value);
+    EXPECT_EQ(realm.requests.size(), 3);
+}
+
+TEST_F(KerberosKDCCacheTest, ReplaceRemovesDuplicates)
+{
+    KDCClient client = makeClient();
+    getServiceTicketUsingCache(client, cache_name, service);
+    /// MIT appends, so the cache may have another ticket for the service, here one that lasts longer than a new one.
+    Credential duplicate = client.getServiceTicket(*loadCredentialCache(cache_name)->findTicketGrantingTicket(), service).ticket;
+    duplicate.end_time += 3600;
+    updateCredentialCache(cache_name, [&](std::optional<CredentialCacheContents> & current)
+    {
+        current->credentials.push_back(duplicate);
+        return true;
+    });
+    EXPECT_EQ(getServiceTicketUsingCache(client, cache_name, service).session_key.value, duplicate.session_key.value);
     realm.requests.clear();
-    Credential after = getServiceTicketUsingCache(makeClient(), file_cache, service);
+
+    /// The server refused it: no ticket for the service but the new one stays, so the refused one is not selected again.
+    Credential replaced = getServiceTicketUsingCache(client, cache_name, service, nullptr, CachedServiceTicket::Replace);
     EXPECT_EQ(realm.requests.size(), 1);
-    EXPECT_NE(after.session_key.value, replaced.session_key.value);
-    EXPECT_EQ(getServiceTicketUsingCache(makeClient(), file_cache, service).session_key.value, after.session_key.value);
+    auto contents = loadCredentialCache(cache_name);
+    ASSERT_TRUE(contents);
+    EXPECT_EQ(std::count_if(contents->credentials.begin(), contents->credentials.end(),
+        [&](const Credential & credential) { return credential.server == service; }), 1);
+    EXPECT_EQ(getServiceTicketUsingCache(client, cache_name, service).session_key.value, replaced.session_key.value);
     EXPECT_EQ(realm.requests.size(), 1);
-    std::filesystem::permissions(directory / "sub", std::filesystem::perms::owner_all);
 }
 
 TEST_F(KerberosKDCCacheTest, TicketOfAnotherRealmDoesNotMatchUnknownRealm)
@@ -1500,6 +1533,42 @@ TEST_F(KerberosKDCClientTest, PassedDeadline)
     {
         EXPECT_TRUE(isKDCUnreachableError(e));
     }
+    EXPECT_TRUE(realm.requests.empty());
+}
+
+TEST_F(KerberosKDCClientTest, LocalSocketErrorFailsTheAddress)
+{
+    KDCTCPTransport transport(config);
+    /// No descriptor is left, so the socket of the connection gets `EMFILE`, which Poco throws as `Poco::IOException`
+    /// rather than `Poco::Net::NetException`. It must be the failure of this address, as a refused connection.
+    int lowest_free = ::open("/dev/null", O_RDONLY | O_CLOEXEC);
+    ASSERT_GE(lowest_free, 0);
+    ::close(lowest_free);
+    struct rlimit saved;
+    ASSERT_EQ(::getrlimit(RLIMIT_NOFILE, &saved), 0);
+    struct rlimit lowered = saved;
+    lowered.rlim_cur = static_cast<rlim_t>(lowest_free);
+    ASSERT_EQ(::setrlimit(RLIMIT_NOFILE, &lowered), 0);
+    std::optional<String> message;
+    bool unreachable = false;
+    try
+    {
+        transport.exchangeBefore("TEST.LOCAL", "request", clock_gettime_ns() + 5'000'000'000);
+    }
+    catch (const DB::Exception & e)
+    {
+        message = e.message();
+        unreachable = isKDCUnreachableError(e);
+    }
+    catch (...)
+    {
+        message = "other exception";
+    }
+    ASSERT_EQ(::setrlimit(RLIMIT_NOFILE, &saved), 0);
+    ASSERT_TRUE(message);
+    EXPECT_TRUE(unreachable) << *message;
+    EXPECT_NE(message->find("Cannot contact any KDC for realm 'TEST.LOCAL'"), String::npos) << *message;
+    EXPECT_NE(message->find("Too many open files"), String::npos) << *message;
     EXPECT_TRUE(realm.requests.empty());
 }
 

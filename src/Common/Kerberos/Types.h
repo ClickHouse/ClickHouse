@@ -107,6 +107,12 @@ struct Credential
     /// `is_skey` of the `FILE:` cache: a user-to-user ticket encrypted in the session key of another ticket.
     /// Such credentials are kept on rewrite but never returned by `CredentialCacheContents::findCredential`.
     bool is_user_to_user = false;
+
+    /// Fields of a `FILE:` cache entry that are not used, as they were read, so that a rewrite keeps them byte for byte:
+    /// the addresses and the authorization data, each with its count, and the second ticket with its length.
+    /// Empty for a credential that did not come from a cache file, which is written without them.
+    String cache_addresses_and_authorization_data;
+    String cache_second_ticket;
 };
 
 struct Time

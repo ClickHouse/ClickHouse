@@ -21,6 +21,8 @@ void lockWholeFile(int fd, short type, const String & path, std::string_view wha
 /// Serialises the users of one file inside this process, from construction to destruction. Two spellings of a path in
 /// the same directory (`.` components, links to the directory) share the mutex; a link as the last component does not,
 /// so callers resolve it first. The mutexes are created on demand and removed when their last user is gone.
+/// The last component is compared as spelled: on a case-insensitive file system (macOS) `cc` and `CC` get two mutexes.
+/// Only systems without open file description locks depend on the mutex, and a lost update there costs a KDC request.
 class InProcessFileLock
 {
 public:
@@ -41,7 +43,8 @@ private:
 /// Follows the symbolic links of the last component of `path` (at most 40), so that the lock, the read and the rename
 /// of a credential cache all refer to the target. A missing target ends the resolution: its path is returned.
 /// A relative link target is relative to the directory of the link. Throws for a loop or an unreadable link, and for a
-/// link in a world writable sticky directory such as `/tmp` (another user may have planted it). Links elsewhere,
+/// link in a world writable sticky directory such as `/tmp` (another user may have planted it); the directory is checked
+/// and the link read through one descriptor of the directory. Links elsewhere,
 /// for example a Kubernetes secret mounted as a link to a file in a hidden directory, are followed.
 String resolveSymbolicLinks(const String & path);
 
