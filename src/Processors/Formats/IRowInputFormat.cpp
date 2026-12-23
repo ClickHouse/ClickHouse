@@ -36,7 +36,7 @@ static bool isConnectionError(int code)
 IRowInputFormat::IRowInputFormat(SharedHeader header, ReadBuffer & in_, Params params_)
     : IInputFormat(std::move(header), &in_)
     , serializations(getPort().getHeader().getSerializations())
-    , params(params_)
+    , params(std::move(params_))
     , block_missing_values(getPort().getHeader().columns())
 {}
 
@@ -237,8 +237,10 @@ Chunk IRowInputFormat::read()
             try
             {
                 info.read_columns.clear();
-                size_t first_column_size_before = columns.empty() ? 0 : columns.front()->size();
+                chassert(columns.empty() || columns.front()->size() == num_rows);
+                const size_t first_column_size_before = num_rows;
                 continue_reading = readRow(columns, info);
+                const size_t first_column_size_after = columns.empty() ? 0 : columns.front()->size();
                 size_t column_size = 0;
                 for (size_t column_idx = 0; column_idx < info.read_columns.size(); ++column_idx)
                 {
@@ -258,7 +260,7 @@ Chunk IRowInputFormat::read()
                 /// A consumed row that was not emitted: `readRow` returned true (the line
                 /// was consumed) but inserted nothing into `columns`, e.g. because
                 /// `format_regexp_skip_unmatched` skipped an unmatched line.
-                bool row_emitted = columns.empty() ? continue_reading : columns.front()->size() > first_column_size_before;
+                bool row_emitted = columns.empty() ? continue_reading : first_column_size_after > first_column_size_before;
                 if (continue_reading || row_emitted)
                 {
                     size_t row_idx = total_rows - total_rows_before_read;
@@ -276,7 +278,7 @@ Chunk IRowInputFormat::read()
                 /// Some formats may read row AND say the read is finished.
                 /// For such a case, get the number or rows from first column.
                 if (!columns.empty())
-                    num_rows = columns.front()->size();
+                    num_rows = first_column_size_after;
 
                 if (!continue_reading)
                     break;

@@ -449,7 +449,7 @@ static void logException(ContextPtr context, QueryLogElement & elem, bool log_er
 }
 
 static void
-addPrivilegesInfoToQueryLogElement(QueryLogElement & element, const ContextPtr context_ptr)
+addPrivilegesInfoToQueryLogElement(QueryLogElement & element, const ContextPtr & context_ptr)
 {
     const auto & privileges_info = context_ptr->getQueryPrivilegesInfo();
     {
@@ -470,7 +470,7 @@ static ProfileEvents::Event queryKindTimeEvent(const ASTPtr & query_ast)
 }
 
 static void
-addStatusInfoToQueryLogElement(QueryLogElement & element, const QueryStatusInfo & info, const ASTPtr query_ast, const ContextPtr context_ptr, std::chrono::system_clock::time_point time)
+addStatusInfoToQueryLogElement(QueryLogElement & element, const QueryStatusInfo & info, const ASTPtr & query_ast, const ContextPtr & context_ptr, std::chrono::system_clock::time_point time)
 {
     UInt64 elapsed_microseconds = info.elapsed_microseconds;
     element.event_time = timeInSeconds(time);
@@ -491,7 +491,7 @@ addStatusInfoToQueryLogElement(QueryLogElement & element, const QueryStatusInfo 
     element.thread_ids = info.thread_ids;
     element.peak_threads_usage = info.peak_threads_usage;
     if (info.profile_counters)
-        element.profile_counters = *info.profile_counters;
+        element.profile_counters.emplace(*info.profile_counters);
 
     /// We need to refresh the access info since dependent views might have added extra information, either during
     /// creation of the view (PushingToViews chain) or while executing its internal SELECT
@@ -766,7 +766,7 @@ QueryLogElement logQueryStart(
     return elem;
 }
 
-static void logQueryMetricLogFinish(ContextPtr context, bool internal, String query_id, std::chrono::system_clock::time_point finish_time, QueryStatusInfoPtr info)
+static void logQueryMetricLogFinish(ContextPtr context, bool internal, const String & query_id, std::chrono::system_clock::time_point finish_time, QueryStatusInfoPtr info)
 {
     if (auto query_metric_log = context->getQueryMetricLog(); query_metric_log && !internal)
     {
@@ -4288,6 +4288,14 @@ static bool isReadOnlyQuery(const ASTPtr & ast)
         || kind == IAST::QueryKind::Exists;
 }
 
+/// The name of a database copy. A database engine without UUIDs ignores the UUID, so such a copy is found by its name. And since no
+/// other database, attached or detached, ever had this name, the copy cannot take over another one's metadata and data.
+/// `QueryFuzzer` cuts names at `__fuzz_`, so with this prefix it does not keep a counter for every copy it fuzzes further.
+static String getFuzzedDatabaseName(const UUID & uuid)
+{
+    return "__fuzz_" + toString(uuid);
+}
+
 /// Nothing else drops the databases and tables the fuzzer creates, so each one gets a UUID chosen here, to be found and dropped
 /// right after its statement. The statements of `PARALLEL WITH` and `EXECUTE AS` run as internal queries, which are not fuzzed
 /// on their own. A temporary table goes with the fuzzed query's session, and an `ATTACH` without a definition brings back an
@@ -4320,6 +4328,8 @@ static std::optional<VectorWithMemoryTracking<UUID>> assignUUIDsToFuzzedCreates(
                 create->create_or_replace = false;
                 create->replace_view = false;
                 create->uuid = UUIDHelpers::generateV4();
+                if (!create->table)
+                    create->setDatabase(getFuzzedDatabaseName(create->uuid));
                 uuids.push_back(create->uuid);
             }
         }
@@ -4345,7 +4355,13 @@ static void dropFuzzedCopy(const UUID & uuid, const ContextPtr & context)
                 /// Released before the drop, which waits until nothing uses the table.
                 auto [database, table] = DatabaseCatalog::instance().tryGetByUUID(uuid);
                 if (!database)
-                    return;
+                {
+                    database = DatabaseCatalog::instance().tryGetDatabase(getFuzzedDatabaseName(uuid));
+                    /// A copy that has a UUID is found by it above, so a database that has one here belongs to another session.
+                    if (!database || database->getUUID() != UUIDHelpers::Nil)
+                        return;
+                    drop->uuid = UUIDHelpers::Nil;
+                }
                 if (table)
                 {
                     const auto table_id = table->getStorageID();
