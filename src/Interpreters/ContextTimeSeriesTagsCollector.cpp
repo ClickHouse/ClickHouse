@@ -673,7 +673,6 @@ void ContextTimeSeriesTagsCollector::storeTagsTyped(
     if (num_found_groups == num_rows_to_store)
         return;
 
-    /// Build the tags of the new identifiers and hash them before taking the exclusive lock.
     VectorWithMemoryTracking<TagsKey> new_keys;
     new_keys.reserve(num_rows_to_store - num_found_groups);
     for (size_t i = 0; i != num_rows; ++i)
@@ -749,7 +748,6 @@ void ContextTimeSeriesTagsCollector::storeTagsGeneric(
     if (num_found_groups == num_rows_to_store)
         return;
 
-    /// Build the tags of the new identifiers and hash them before taking the exclusive lock.
     VectorWithMemoryTracking<TagsKey> new_keys;
     new_keys.reserve(num_rows_to_store - num_found_groups);
     for (size_t i = 0; i != num_rows; ++i)

@@ -40,9 +40,8 @@ VectorWithMemoryTracking<TagNamesAndValuesPtr> extractTagNamesAndValuesFromArgum
     const ColumnsWithTypeAndName & arguments,
     size_t start_argument_index);
 
-/// The same tags as extractTagNamesAndValuesFromArguments() returns, kept as references to the argument columns:
-/// the tags of a row are copied only by getTags(). So ContextTimeSeriesTagsCollector::storeTags() builds the tags
-/// only for rows with new identifiers. If `with_separate_tags` is false, only the tags array argument is used.
+/// The same tags as extractTagNamesAndValuesFromArguments() returns, kept as references to the argument columns.
+/// getTags() copies the tags of a row. If `with_separate_tags` is false, only the tags array argument is used.
 class TagNamesAndValuesRefs : public ContextTimeSeriesTagsCollector::ITagsSource
 {
 public:

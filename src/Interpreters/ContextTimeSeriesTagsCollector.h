@@ -61,15 +61,12 @@ public:
     /// A group is just an integer.
     using Group = UInt64;
 
-    /// Provides the tags of the rows passed to storeTags(). Building a set of tags costs much more than looking up
-    /// an identifier, so storeTags() builds the tags only for rows whose identifiers haven't been stored yet.
-    /// For the other rows it only checks that their tags are the stored ones.
+    /// Provides the tags of the rows passed to storeTags().
     class ITagsSource
     {
     public:
         virtual ~ITagsSource() = default;
 
-        /// Returns the tags of a row.
         [[nodiscard]] virtual TagNamesAndValuesPtr getTags(size_t row) const = 0;
 
         /// Returns true if a row has exactly the specified tags.
