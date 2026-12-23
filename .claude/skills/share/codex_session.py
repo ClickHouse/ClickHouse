@@ -85,13 +85,20 @@ def rollout_rows(path, stream, first, end=None, visible_from=0):
         raise ValueError('Incomplete or inconsistent inherited Codex history')
 
 
+def is_context(part):
+    # Codex records injected context as user messages. These do not start turns.
+    prefixes = ('<environment_context>', '<turn_aborted>', '<permissions instructions>',
+                '# AGENTS.md instructions', '<skill>', '<subagent_notification>',
+                '<user_shell_command>', '<hook_prompt ', '<codex_internal_context',
+                '<goal_context>', '<agent_message_board_notification>', '<recommended_plugins>',
+                'Another language model started to solve this problem and produced a summary of its thinking process.')
+    return part.get('type') in ('input_text', 'output_text') and part['text'].lstrip().startswith(prefixes)
+
+
 def visible_text(item):
-    # Codex also records injected context as user messages.
-    context = ('<environment_context>', '<turn_aborted>', '<permissions instructions>',
-               '# AGENTS.md instructions', '<skill>', '<subagent_notification>')
     return '\n'.join(part['text'] for part in item['content']
                      if part.get('type') in ('input_text', 'output_text')
-                     and not (item['role'] == 'user' and part['text'].lstrip().startswith(context)))
+                     and not (item['role'] == 'user' and is_context(part)))
 
 
 def token_counts(usage):
@@ -105,6 +112,7 @@ def token_counts(usage):
 
 def convert(rows):
     records = []
+    turn_starts = []
     model = None
     previous_legacy_total = None
     seen_responses = set()
@@ -123,11 +131,28 @@ def convert(rows):
         p = row.get('payload') or {}
         if kind == 'event_msg' and p.get('type') == 'task_started':
             has_request_records = False
+        elif kind == 'event_msg' and p.get('type') == 'thread_rolled_back':
+            # Legacy rollouts keep discarded turns in the same file. Truncate
+            # their messages and usage together before appending replacements.
+            count = p.get('num_turns')
+            if type(count) is not int or count < 0:
+                raise ValueError('Invalid Codex rollback count')
+            if count and turn_starts:
+                first = max(0, len(turn_starts) - count)
+                del records[turn_starts[first]:]
+                del turn_starts[first:]
+                has_request_records = False
         elif kind == 'turn_context':
             model = p.get('model')
+        elif kind == 'response_item' and p.get('type') == 'agent_message':
+            turn_starts.append(len(records))
         elif kind == 'response_item' and p.get('type') == 'message':
             if p['role'] not in ('user', 'assistant'):
                 continue
+            # An image-only prompt still starts a turn even though it has no exported text.
+            if (p['role'] == 'user' and not any(is_context(part) for part in p['content'])
+                    and not (row.get('metadata') or {}).get('realtime_session_end_input')):
+                turn_starts.append(len(records))
             if p.get('phase') not in (None, 'commentary', 'partial_answer', 'final_answer'):
                 continue
             text = visible_text(p)
@@ -157,7 +182,8 @@ def convert(rows):
                     continue
             # Keep one usage block per request for long-context pricing. Empty
             # content accounts for tool-only calls without exposing their data.
-            msg = records[-1]['message'] if records else None
+            turn_start = turn_starts[-1] if turn_starts else 0
+            msg = records[-1]['message'] if len(records) > turn_start else None
             if not msg or msg['role'] != 'assistant' or 'usage' in msg:
                 msg = append('assistant', row['timestamp'])
             if p.get('model'):

@@ -70,6 +70,32 @@ class TestCodexSession(unittest.TestCase):
         with self.assertRaises(SystemExit):
             resolve_session(THREAD)
 
+    def test_legacy_rollback(self):
+        def message(role, text):
+            part = dict(type='input_text' if role == 'user' else 'output_text', text=text)
+            return 'response_item', dict(type='message', role=role, content=[part])
+
+        def usage(tokens):
+            return 'event_msg', dict(type='token_count', info=dict(
+                last_token_usage=dict(input_tokens=tokens, output_tokens=1)))
+
+        rows = [
+            ('session_meta', dict(id=THREAD, history_mode='legacy')),
+            message('user', 'Keep'), message('assistant', 'Kept answer'), usage(10),
+            message('user', 'Discard'), message('assistant', 'Discarded answer'), usage(20),
+            message('user', '<turn_aborted>Interrupted</turn_aborted>'),
+            ('event_msg', dict(type='thread_rolled_back', num_turns=1)),
+            message('user', 'Replacement'), message('assistant', 'New answer'), usage(30),
+        ]
+        self.sessions.mkdir()
+        path = self.sessions / f'rollout-2026-12-22T18-00-00-{THREAD}.jsonl'
+        with path.open('w') as stream:
+            for kind, payload in rows:
+                row = dict(timestamp='2026-12-22T18:00:00Z', type=kind, payload=payload)
+                stream.write(json.dumps(row) + '\n')
+        self.assertEqual(messages(resolve_session(THREAD)), [
+            ('Keep', None), ('Kept answer', 10), ('Replacement', None), ('New answer', 30)])
+
     def test_fork_of_reverted_thread(self):
         original, base = write_rollout(self.sessions / '01', THREAD, 'café', 10)
         reverted, fork_base = write_rollout(self.sessions / '02', THREAD, 'new', 20, rollout=REVERT, base=base)
