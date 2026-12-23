@@ -151,6 +151,16 @@ Array(Variant(Float64, UInt64))	[0]
 Array(Variant(Float64, UInt64))	[1.5]
 Map(String, Variant(String, UInt64))	{'k':0}
 Map(String, Variant(String, UInt64))	{'k':'1'}
+Variant(Map(String, Array(UInt8)), Map(String, UInt8))	{'k':1}
+Variant(Map(String, Array(UInt8)), Map(String, UInt8))	{'k':[2]}
+Variant(Map(String, Array(Array(UInt8))), Map(String, Array(UInt8)))	{'k':[1]}
+Variant(Map(String, Array(Array(UInt8))), Map(String, Array(UInt8)))	{'k':[[2]]}
+Tuple(Variant(Map(String, Array(UInt8)), Map(String, UInt8)))	({'k':1})
+Tuple(Variant(Map(String, Array(UInt8)), Map(String, UInt8)))	({'k':[2]})
+Variant(Map(String, Array(UInt8)), Map(String, UInt8))	{'k':1}
+Variant(Map(String, Array(UInt8)), Map(String, UInt8))	{'k':[2]}
+Variant(Map(String, Array(UInt8)), Map(String, UInt8))	{'k':1}
+Variant(Map(String, Array(UInt8)), Map(String, UInt8))	{'k':[2]}
 Array(Variant(Date, String, UInt64))	[0]
 Array(Variant(Date, String, UInt64))	['a']
 Array(Variant(Date, String, UInt64))	['2020-01-01']

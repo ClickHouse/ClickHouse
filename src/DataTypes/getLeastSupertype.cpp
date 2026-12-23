@@ -1072,8 +1072,26 @@ bool hasArrayOfEmptyArrays(const DataTypes & types)
     return false;
 }
 
-/// Arrays of one depth get the common type of their elements, Maps with a lossless common key type that of their values.
-/// Returns nullptr unless every argument is an Array, or every argument is a Map (bare Nothing skipped).
+/// Whether arrays of `element_types` can be cast to an array of `result_element_type`: `CAST` changes the depth only of an
+/// empty `Array(Nothing)`. `if` casts the values of `Map`s as arrays too.
+bool haveArrayDepthOf(const DataTypes & element_types, const IDataType & result_element_type)
+{
+    auto get_depth = [](const IDataType & type) -> size_t
+    {
+        const auto * array_type = typeid_cast<const DataTypeArray *>(&type);
+        return array_type ? array_type->getNumberOfDimensions() : 0;
+    };
+
+    size_t result_depth = get_depth(result_element_type);
+    return std::ranges::all_of(element_types, [&](const DataTypePtr & type)
+    {
+        return typeid_cast<const DataTypeNothing *>(type.get()) || get_depth(*type) == result_depth;
+    });
+}
+
+/// Arrays get the common type of their elements, Maps with a lossless common key type that of their values, if it has the
+/// array depth of each of them. Returns nullptr unless every argument is an Array, or every argument is a Map (bare Nothing
+/// skipped).
 template <typename GetElementSupertype>
 DataTypePtr getLeastSuperTypeForArraysOrMaps(const DataTypes & types, GetElementSupertype && get_element_supertype)
 {
@@ -1108,20 +1126,9 @@ DataTypePtr getLeastSuperTypeForArraysOrMaps(const DataTypes & types, GetElement
     if (have_array)
     {
         auto element_type = get_element_supertype(element_types);
-        if (!element_type)
+        if (!element_type || !haveArrayDepthOf(element_types, *element_type))
             return nullptr;
-
-        auto result_type = make_intrusive<DataTypeArray>(element_type);
-        size_t result_dimensions = result_type->getNumberOfDimensions();
-        for (const auto & type : types)
-        {
-            const auto * array_type = typeid_cast<const DataTypeArray *>(type.get());
-            if (!array_type || typeid_cast<const DataTypeNothing *>(array_type->getNestedType().get()))
-                continue;
-            if (array_type->getNumberOfDimensions() != result_dimensions)
-                return nullptr;
-        }
-        return result_type;
+        return make_intrusive<DataTypeArray>(element_type);
     }
 
     if (hasArrayOfEmptyArrays(key_types))
@@ -1130,7 +1137,7 @@ DataTypePtr getLeastSuperTypeForArraysOrMaps(const DataTypes & types, GetElement
     if (!key_type)
         return nullptr;
     auto value_type = get_element_supertype(element_types);
-    if (!value_type)
+    if (!value_type || !haveArrayDepthOf(element_types, *value_type))
         return nullptr;
     return make_intrusive<DataTypeMap>(key_type, value_type);
 }

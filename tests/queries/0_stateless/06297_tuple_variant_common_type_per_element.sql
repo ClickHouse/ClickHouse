@@ -202,6 +202,12 @@ SELECT toTypeName([map(1, 1), map('a', 1)]), array(map(1, 1), map('a', 1));
 SELECT toTypeName(if(number = 0, [number], [toString(number)])), if(number = 0, [number], [toString(number)]) FROM numbers(2);
 SELECT toTypeName(if(number = 0, [toUInt64(number)], [1.5])), if(number = 0, [toUInt64(number)], [1.5]) FROM numbers(2);
 SELECT toTypeName(if(number = 0, map('k', number), map('k', toString(number)))), if(number = 0, map('k', number), map('k', toString(number))) FROM numbers(2);
+-- `if` casts the values of Maps as arrays, which CAST cannot convert between depths: the Variant of the whole Maps.
+SELECT toTypeName(if(number = 0, map('k', 1), map('k', [2]))), if(number = 0, map('k', 1), map('k', [2])) FROM numbers(2);
+SELECT toTypeName(if(number = 0, map('k', [1]), map('k', [[2]]))), if(number = 0, map('k', [1]), map('k', [[2]])) FROM numbers(2);
+SELECT toTypeName(if(number = 0, tuple(map('k', 1)), tuple(map('k', [2])))), if(number = 0, tuple(map('k', 1)), tuple(map('k', [2]))) FROM numbers(2);
+SELECT toTypeName(multiIf(number = 0, map('k', 1), map('k', [2]))), multiIf(number = 0, map('k', 1), map('k', [2])) FROM numbers(2);
+SELECT toTypeName(CASE WHEN number = 0 THEN map('k', 1) ELSE map('k', [2]) END), CASE WHEN number = 0 THEN map('k', 1) ELSE map('k', [2]) END FROM numbers(2);
 SELECT toTypeName(multiIf(number = 0, [number], number = 1, ['a'], [toDate('2020-01-01')])), multiIf(number = 0, [number], number = 1, ['a'], [toDate('2020-01-01')]) FROM numbers(3);
 SELECT toTypeName(CASE number WHEN 0 THEN [1] ELSE ['a'] END), CASE number WHEN 0 THEN [1] ELSE ['a'] END FROM numbers(2);
 SELECT toTypeName(array([number], [toString(number)])), array([number], [toString(number)]) FROM numbers(2);
