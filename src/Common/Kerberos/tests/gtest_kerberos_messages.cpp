@@ -544,9 +544,114 @@ TEST(KerberosMessages, EncTicketPart)
         bool full = hex == MIT_ENC_TICKET_PART;
         EXPECT_EQ(part.start_time, full ? std::optional<Int64>(SAMPLE_TIME) : std::nullopt);
         EXPECT_EQ(part.renew_till, full ? std::optional<Int64>(SAMPLE_TIME) : std::nullopt);
+        EXPECT_EQ(part.transited.type, 1);
+        EXPECT_EQ(part.transited.contents, "EDU,MIT.,ATHENA.,WASHINGTON.EDU,CS.");
+        ASSERT_EQ(part.addresses.size(), full ? 2U : 0U);
+        for (const auto & address : part.addresses)
+        {
+            EXPECT_EQ(address.type, 2);
+            EXPECT_EQ(address.address, fromHex("12D00023"));
+        }
+        ASSERT_EQ(part.authorization_data.size(), full ? 2U : 0U);
+        for (const auto & entry : part.authorization_data)
+        {
+            EXPECT_EQ(entry.type, AuthorizationDataType::IF_RELEVANT);
+            EXPECT_EQ(entry.data, "foobar");
+        }
+        checkAuthorizationDataIsIgnorable(part.authorization_data, "ticket");
         expectTruncationsThrow(hex, [](std::string_view der) { decodeEncTicketPart(der); });
     }
     expectCorruptionsHandled(MIT_ENC_TICKET_PART, [](std::string_view der) { decodeEncTicketPart(der); });
+}
+
+TEST(KerberosMessages, AuthorizationDataCheck)
+{
+    checkAuthorizationDataIsIgnorable({}, "ticket");
+    checkAuthorizationDataIsIgnorable({{AuthorizationDataType::IF_RELEVANT, "anything"}}, "ticket");
+
+    /// Every other top-level type is critical, also the known containers we do not interpret.
+    for (Int32 type : {AuthorizationDataType::KDC_ISSUED, AuthorizationDataType::AND_OR, AuthorizationDataType::MANDATORY_FOR_KDC,
+             128, 0, -1})
+    {
+        AuthorizationData data{{AuthorizationDataType::IF_RELEVANT, "x"}, {type, "y"}};
+        expectKerberosError([&] { checkAuthorizationDataIsIgnorable(data, "ticket"); });
+    }
+
+    /// The type of the second element of the sample changed to `AD-AND-OR` is decoded, then refused by the check.
+    String der = fromHex(MIT_ENC_TICKET_PART);
+    size_t position = der.rfind(fromHex("A003020101A1080406666F6F626172"));
+    ASSERT_NE(position, String::npos);
+    der[position + 4] = '\x05';
+    EncTicketPart part = decodeEncTicketPart(der);
+    ASSERT_EQ(part.authorization_data.size(), 2U);
+    EXPECT_EQ(part.authorization_data[1].type, AuthorizationDataType::AND_OR);
+    expectKerberosError([&] { checkAuthorizationDataIsIgnorable(part.authorization_data, "ticket"); });
+}
+
+TEST(KerberosMessages, DecodedListsAreBounded)
+{
+    /// A `HostAddresses` of `count` empty addresses inside an `EncKDCRepPart` with the other fields of the sample.
+    auto build = [](size_t count)
+    {
+        EncKDCReplyPart sample = decodeEncKDCReplyPart(fromHex(MIT_ENC_KDC_REP_PART_OPTIONALS_NULL));
+        Writer writer;
+        writer.writeApplication(MessageType::ENC_AS_REP_PART, [&](Writer & application)
+        {
+            application.writeSequence([&](Writer & sequence)
+            {
+                sequence.writeContext(0, [&](Writer & field)
+                {
+                    field.writeSequence([&](Writer & key)
+                    {
+                        key.writeContext(0, [&](Writer & value) { value.writeInteger(sample.key.type); });
+                        key.writeContext(1, [&](Writer & value) { value.writeOctetString(sample.key.value); });
+                    });
+                });
+                sequence.writeContext(1, [&](Writer & field) { field.writeSequence([](Writer &) {}); });
+                sequence.writeContext(2, [&](Writer & field) { field.writeInteger(42); });
+                sequence.writeContext(4, [&](Writer & field) { field.writeFlags(0); });
+                sequence.writeContext(5, [&](Writer & field) { field.writeGeneralizedTime(SAMPLE_TIME); });
+                sequence.writeContext(7, [&](Writer & field) { field.writeGeneralizedTime(SAMPLE_TIME); });
+                sequence.writeContext(9, [&](Writer & field) { field.writeGeneralString("R"); });
+                sequence.writeContext(10, [&](Writer & field)
+                {
+                    field.writeSequence([&](Writer & name)
+                    {
+                        name.writeContext(0, [&](Writer & value) { value.writeInteger(1); });
+                        name.writeContext(1, [&](Writer & value) { value.writeSequence([](Writer & list) { list.writeGeneralString("a"); }); });
+                    });
+                });
+                sequence.writeContext(11, [&](Writer & field)
+                {
+                    field.writeSequence([&](Writer & list)
+                    {
+                        for (size_t i = 0; i < count; ++i)
+                        {
+                            list.writeSequence([&](Writer & address)
+                            {
+                                address.writeContext(0, [&](Writer & value) { value.writeInteger(2); });
+                                address.writeContext(1, [&](Writer & value) { value.writeOctetString(""); });
+                            });
+                        }
+                    });
+                });
+            });
+        });
+        return writer.release();
+    };
+
+    EXPECT_EQ(decodeEncKDCReplyPart(build(MAX_DECODED_LIST_SIZE)).addresses.size(), MAX_DECODED_LIST_SIZE);
+    expectKerberosError([&] { decodeEncKDCReplyPart(build(MAX_DECODED_LIST_SIZE + 1)); });
+
+    /// Principal names with too many components.
+    auto principal = [](size_t count)
+    {
+        Ticket ticket = decodeTicket(fromHex(MIT_TICKET));
+        ticket.server.components.assign(count, "x");
+        return encodeTicket(ticket);
+    };
+    EXPECT_EQ(decodeTicket(principal(MAX_DECODED_LIST_SIZE)).server.components.size(), MAX_DECODED_LIST_SIZE);
+    expectKerberosError([&] { decodeTicket(principal(MAX_DECODED_LIST_SIZE + 1)); });
 }
 
 TEST(KerberosMessages, EncKDCReplyPart)
@@ -563,6 +668,12 @@ TEST(KerberosMessages, EncKDCReplyPart)
         EXPECT_EQ(part.flags, full ? SAMPLE_FLAGS : 0xFE5CBA98);
         EXPECT_EQ(part.start_time, full ? std::optional<Int64>(SAMPLE_TIME) : std::nullopt);
         EXPECT_EQ(part.renew_till, full ? std::optional<Int64>(SAMPLE_TIME) : std::nullopt);
+        ASSERT_EQ(part.addresses.size(), full ? 2U : 0U);
+        for (const auto & address : part.addresses)
+        {
+            EXPECT_EQ(address.type, 2);
+            EXPECT_EQ(address.address, fromHex("12D00023"));
+        }
         expectTruncationsThrow(hex, [](std::string_view der) { decodeEncKDCReplyPart(der); });
     }
     expectCorruptionsHandled(MIT_ENC_KDC_REP_PART, [](std::string_view der) { decodeEncKDCReplyPart(der); });
@@ -644,15 +755,23 @@ TEST(KerberosMessages, Authenticator)
     expectSampleKey(*authenticator.subkey);
     EXPECT_EQ(authenticator.sequence_number, 17U);
 
-    /// Authorization data is never written, so the full sample encodes without its last field.
+    ASSERT_EQ(authenticator.authorization_data.size(), 2U);
+    EXPECT_EQ(authenticator.authorization_data[1].type, AuthorizationDataType::IF_RELEVANT);
+    EXPECT_EQ(authenticator.authorization_data[1].data, "foobar");
+
+    /// Authorization data is written when present, so the full sample encodes back to itself.
+    EXPECT_EQ(toHex(encodeAuthenticator(authenticator)), MIT_AUTHENTICATOR);
+    Authenticator without_authorization_data = authenticator;
+    without_authorization_data.authorization_data.clear();
     String full = fromHex(MIT_AUTHENTICATOR);
-    String encoded = encodeAuthenticator(authenticator);
+    String encoded = encodeAuthenticator(without_authorization_data);
     ASSERT_EQ(encoded.substr(0, 4), fromHex("627A3078"));
     EXPECT_EQ(encoded.substr(4), full.substr(6, full.size() - 6 - 38));
     Authenticator decoded = decodeAuthenticator(encoded);
     EXPECT_EQ(decoded.client, authenticator.client);
     EXPECT_EQ(decoded.checksum->value, "1234");
     EXPECT_EQ(decoded.sequence_number, 17U);
+    EXPECT_TRUE(decoded.authorization_data.empty());
 
     Authenticator minimal = decodeAuthenticator(fromHex(MIT_AUTHENTICATOR_OPTIONALS_EMPTY));
     EXPECT_FALSE(minimal.checksum || minimal.subkey || minimal.sequence_number);

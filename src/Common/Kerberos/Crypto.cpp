@@ -278,8 +278,10 @@ namespace CryptoInternal
 
 String nfold(std::string_view input, size_t output_size)
 {
-    if (input.empty() || output_size == 0)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "n-fold of {} bytes to {} bytes is not defined", input.size(), output_size);
+    /// Callers fold constants of 5 bytes to one block; the bounds keep `std::lcm` and the loop small.
+    constexpr size_t max_nfold_size = 64;
+    if (input.empty() || output_size == 0 || input.size() > max_nfold_size || output_size > max_nfold_size)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "n-fold of {} bytes to {} bytes is not supported", input.size(), output_size);
 
     const size_t input_size = input.size();
     const size_t input_bits = input_size * 8;
@@ -445,6 +447,9 @@ String encryptWithConfounder(const EncryptionKey & key, Int32 usage, std::string
     const Profile & profile = getProfile(key);
     if (confounder.size() != CONFOUNDER_SIZE)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Confounder has {} bytes, expected {}", confounder.size(), CONFOUNDER_SIZE);
+    if (plaintext.size() > MAX_CRYPTO_MESSAGE_SIZE)
+        throw Exception(
+            ErrorCodes::KERBEROS_ERROR, "Plaintext of {} bytes is larger than the limit of {} bytes", plaintext.size(), MAX_CRYPTO_MESSAGE_SIZE);
     ciphertextSize(key.type, plaintext.size());
 
     SecretBuffer encryption_key;
@@ -490,6 +495,9 @@ String decrypt(const EncryptionKey & key, Int32 usage, std::string_view cipherte
     const Profile & profile = getProfile(key);
     if (ciphertext.size() < CONFOUNDER_SIZE + profile.checksum_size)
         throwBadCiphertext();
+    if (ciphertext.size() > MAX_CRYPTO_MESSAGE_SIZE + CONFOUNDER_SIZE + profile.checksum_size)
+        throw Exception(
+            ErrorCodes::KERBEROS_ERROR, "Ciphertext of {} bytes is larger than the limit of {} bytes", ciphertext.size(), MAX_CRYPTO_MESSAGE_SIZE);
 
     const std::string_view encrypted = ciphertext.substr(0, ciphertext.size() - profile.checksum_size);
     const std::string_view expected_tag = ciphertext.substr(encrypted.size());
@@ -500,20 +508,20 @@ String decrypt(const EncryptionKey & key, Int32 usage, std::string_view cipherte
     deriveKeyInto(profile, key, usage, CryptoInternal::INTEGRITY_KEY, integrity_key);
 
     SecretBuffer tag;
-    String data;
-    SCOPE_EXIT(wipe(data));
     if (profile.is_rfc8009)
     {
         const std::array<char, BLOCK_SIZE> zero_iv{};
         hmac(profile.digest_name, integrity_key.view(), {{zero_iv.data(), zero_iv.size()}, encrypted}, tag);
         if (CRYPTO_memcmp(tag.data(), expected_tag.data(), profile.checksum_size) != 0)
             throwBadCiphertext();
-        data = CryptoInternal::decryptCTS(encryption_key.view(), encrypted);
     }
-    else
+
+    /// Initialized directly from the returned value, so no temporary with a copy of the plaintext is left behind.
+    String data = CryptoInternal::decryptCTS(encryption_key.view(), encrypted);
+    SCOPE_EXIT(wipe(data));
+    if (!profile.is_rfc8009)
     {
         /// The MAC covers the plaintext, so decrypt first, but release nothing before the check.
-        data = CryptoInternal::decryptCTS(encryption_key.view(), encrypted);
         hmac(profile.digest_name, integrity_key.view(), {data}, tag);
         if (CRYPTO_memcmp(tag.data(), expected_tag.data(), profile.checksum_size) != 0)
             throwBadCiphertext();

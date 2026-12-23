@@ -61,6 +61,10 @@ size_t ciphertextSize(Int32 enctype, size_t plaintext_size);
 /// Bytes that `encrypt` adds to the plaintext: the confounder and the integrity tag.
 size_t encryptionOverhead(Int32 enctype);
 
+/// The largest plaintext that `encrypt` and `decrypt` accept, to bound their scratch memory (about three times the size).
+constexpr size_t MAX_CRYPTO_MESSAGE_SIZE = 256 * 1024 * 1024;
+
+/// `usage` is a key usage number of `KeyUsage`. Any value is accepted, 0 too: the test vectors of RFC 3961 use it.
 /// Encrypts with a random confounder from the OpenSSL random generator.
 String encrypt(const EncryptionKey & key, Int32 usage, std::string_view plaintext);
 

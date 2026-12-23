@@ -7,7 +7,6 @@
 
 #include <gtest/gtest.h>
 
-#include <atomic>
 #include <filesystem>
 #include <fstream>
 
@@ -48,9 +47,11 @@ class TemporaryDirectory
 public:
     TemporaryDirectory()
     {
-        static std::atomic<int> counter = 0;
-        path = fs::temp_directory_path() / ("kerberos_config_test_" + std::to_string(::getpid()) + "_" + std::to_string(counter++));
-        fs::create_directories(path);
+        /// An unpredictable name, so that nobody can prepare the files of the test.
+        String pattern = (fs::temp_directory_path() / "kerberos_config_test_XXXXXX").string();
+        if (::mkdtemp(pattern.data()) == nullptr)
+            throw std::runtime_error("mkdtemp failed");
+        path = pattern;
     }
 
     ~TemporaryDirectory()
@@ -1008,4 +1009,64 @@ TEST(KerberosConfig, LoadUsesTheEnvironment)
 
     /// The libc has no `unsetenv`, an empty value is the closest to the original.
     ASSERT_EQ(::setenv("KRB5_CONFIG", saved_copy ? saved_copy->c_str() : "", 1), 0);
+}
+
+TEST(KerberosConfig, ManyRelationsInOneSection)
+{
+    /// Each relation is a hash lookup, not a scan of the earlier ones: a file of this size used to take seconds.
+    String text = "[libdefaults]\n";
+    constexpr size_t count = 50000;
+    for (size_t i = 0; i < count; ++i)
+        text += "r" + std::to_string(i) + " = " + std::to_string(i) + "\n";
+    text += "r7* = final\nr7 = dropped\nr9 = again\n";
+    auto config = Config::parse(text);
+    EXPECT_EQ(config->getValues({"libdefaults", "r7"}), strings({"7", "final"}));
+    EXPECT_EQ(config->getValues({"libdefaults", "r9"}), strings({"9", "again"}));
+    EXPECT_EQ(config->getString({"libdefaults", "r" + std::to_string(count - 1)}), std::to_string(count - 1));
+
+    /// A final subsection also drops later relations of its name; sections of the same name still merge.
+    config = Config::parse("[realms]\n A = {\n  k = 1\n }*\n A = 2\n B = {\n  k = 1\n }\n B = {\n  k = 2\n }\n B = 3\n");
+    EXPECT_TRUE(config->getValues({"realms", "A"}).empty());
+    EXPECT_EQ(config->getValues({"realms", "B", "k"}), strings({"1", "2"}));
+    EXPECT_EQ(config->getValues({"realms", "B"}), strings({"3"}));
+}
+
+TEST(KerberosConfig, IncludeDirectoryErrorsPropagate)
+{
+    /// As in MIT, a fragment that is malformed or cannot be read makes the whole configuration fail.
+    {
+        TemporaryDirectory directory;
+        directory.write("conf.d/10-good.conf", "[libdefaults]\n good = 1\n");
+        directory.write("conf.d/20-bad.conf", "[libdefaults]\n a = {\n");
+        expectKerberosError([&] { Config::parse("includedir " + directory.file("conf.d") + "\n"); }, "20-bad.conf");
+    }
+    {
+        TemporaryDirectory directory;
+        directory.write("conf.d/10-good.conf", "[libdefaults]\n good = 1\n");
+        fs::create_symlink(directory.file("missing"), directory.file("conf.d/20-dangling.conf"));
+        expectKerberosError([&] { Config::parse("includedir " + directory.file("conf.d") + "\n"); }, "20-dangling.conf");
+    }
+    if (::geteuid() != 0)
+    {
+        TemporaryDirectory directory;
+        String unreadable = directory.write("conf.d/20-unreadable.conf", "[libdefaults]\n a = 1\n");
+        fs::permissions(unreadable, fs::perms::none);
+        expectKerberosError([&] { Config::parse("includedir " + directory.file("conf.d") + "\n"); }, "20-unreadable.conf");
+    }
+}
+
+TEST(KerberosConfig, IncludeDirectoryEntriesAreLimited)
+{
+    /// Entries with names that are skipped count as well.
+    TemporaryDirectory directory;
+    directory.write("conf.d/a.conf", "[libdefaults]\n a = 1\n");
+    for (size_t i = 0; i < Config::max_directory_entries; ++i)
+        directory.write("conf.d/.skipped" + std::to_string(i), "");
+    expectKerberosError([&] { Config::parse("includedir " + directory.file("conf.d") + "\n"); }, "entries");
+
+    TemporaryDirectory small;
+    small.write("conf.d/a.conf", "[libdefaults]\n a = 1\n");
+    for (size_t i = 0; i + 1 < Config::max_directory_entries; ++i)
+        small.write("conf.d/.skipped" + std::to_string(i), "");
+    EXPECT_EQ(Config::parse("includedir " + small.file("conf.d") + "\n")->getString({"libdefaults", "a"}), "1");
 }

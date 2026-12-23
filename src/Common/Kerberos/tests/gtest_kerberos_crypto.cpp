@@ -535,3 +535,28 @@ TEST(KerberosCrypto, UnsupportedEncryptionTypes)
         }
     }
 }
+
+TEST(KerberosCrypto, NFoldSizesAreBounded)
+{
+    EXPECT_EQ(CryptoInternal::nfold(String(64, 'a'), 64).size(), 64U);
+    EXPECT_ANY_THROW(CryptoInternal::nfold(String(65, 'a'), 16));
+    EXPECT_ANY_THROW(CryptoInternal::nfold("a", 65));
+    EXPECT_ANY_THROW(CryptoInternal::nfold("", 16));
+    EXPECT_ANY_THROW(CryptoInternal::nfold("a", 0));
+}
+
+TEST(KerberosCrypto, MessageSizeLimit)
+{
+    for (Int32 type : supported_types)
+    {
+        const EncryptionKey key = generateRandomKey(type);
+        const size_t overhead = encryptionOverhead(type);
+        /// A ciphertext one byte over the limit is refused before anything is allocated for it.
+        const String too_large(MAX_CRYPTO_MESSAGE_SIZE + overhead + 1, '\0');
+        String message = expectKerberosError([&] { decrypt(key, KeyUsage::GSS_ACCEPTOR_SEAL, too_large); });
+        EXPECT_NE(message.find("larger than the limit"), String::npos) << message;
+        message = expectKerberosError(
+            [&] { encrypt(key, KeyUsage::GSS_ACCEPTOR_SEAL, std::string_view(too_large).substr(0, MAX_CRYPTO_MESSAGE_SIZE + 1)); });
+        EXPECT_NE(message.find("larger than the limit"), String::npos) << message;
+    }
+}

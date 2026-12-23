@@ -591,3 +591,20 @@ TEST(KerberosASN1, TruncationAndCorruption)
         }
     }
 }
+
+TEST(KerberosASN1, WriteElementFromOwnOutput)
+{
+    /// The contents point into the output, which grows while the header is written.
+    for (size_t size : {1, 15, 22, 23, 127, 128, 1000, 70000})
+    {
+        Writer writer;
+        writer.writeOctetString(String(size, 'k'));
+        const String before = writer.data();
+        writer.writeElement(Tag{TagClass::Universal, false, UniversalTag::OCTET_STRING}, writer.data());
+
+        Writer expected;
+        expected.writeOctetString(String(size, 'k'));
+        expected.writeElement(Tag{TagClass::Universal, false, UniversalTag::OCTET_STRING}, before);
+        EXPECT_EQ(writer.data(), expected.data());
+    }
+}

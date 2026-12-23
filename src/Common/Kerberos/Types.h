@@ -95,6 +95,10 @@ struct Credential
 
     /// DER encoding of the `Ticket`.
     String ticket;
+
+    /// `is_skey` of the `FILE:` cache: a user-to-user ticket encrypted in the session key of another ticket.
+    /// Such credentials are kept on rewrite but never returned by `CredentialCacheContents::findCredential`.
+    bool is_user_to_user = false;
 };
 
 struct Time

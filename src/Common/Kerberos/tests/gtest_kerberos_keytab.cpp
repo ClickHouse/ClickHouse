@@ -9,6 +9,10 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <memory>
+
+#include <sys/stat.h>
+#include <unistd.h>
 
 using namespace DB;
 using namespace DB::Kerberos;
@@ -88,6 +92,15 @@ String keytabOf(const std::vector<String> & records)
     for (const auto & item : records)
         out += item;
     return out;
+}
+
+/// A new directory with an unpredictable name.
+std::filesystem::path makeTemporaryDirectory()
+{
+    String pattern = (std::filesystem::temp_directory_path() / "kerberos_keytab_test_XXXXXX").string();
+    if (::mkdtemp(pattern.data()) == nullptr)
+        throw std::runtime_error("mkdtemp failed");
+    return pattern;
 }
 
 PrincipalName http()
@@ -305,9 +318,12 @@ TEST(KerberosKeytab, EveryTruncationIsSafe)
     size_t full = Keytab::parse(data).getEntries().size();
     for (size_t size = 0; size < data.size(); ++size)
     {
+        /// An allocation of the exact size, so that a read past the end is seen by AddressSanitizer.
+        std::unique_ptr<char[]> prefix(new char[size]);
+        std::copy_n(data.data(), size, prefix.get());
         try
         {
-            Keytab keytab = Keytab::parse(std::string_view(data).substr(0, size));
+            Keytab keytab = Keytab::parse(std::string_view(prefix.get(), size));
             /// A cut on a record boundary is a valid shorter keytab.
             EXPECT_LT(keytab.getEntries().size(), full) << size;
         }
@@ -327,8 +343,7 @@ TEST(KerberosKeytab, SizeLimit)
 TEST(KerberosKeytab, LoadFromFile)
 {
     namespace fs = std::filesystem;
-    fs::path directory = fs::temp_directory_path() / ("kerberos_keytab_test_" + std::to_string(::getpid()));
-    fs::create_directories(directory);
+    fs::path directory = makeTemporaryDirectory();
     String path = (directory / "test.keytab").string();
     {
         String data = fromHex(MIT_KEYTAB_HEX);
@@ -345,6 +360,22 @@ TEST(KerberosKeytab, LoadFromFile)
     EXPECT_THROW(Keytab::loadFromFile("FILE:"), Exception);
     EXPECT_THROW(Keytab::loadFromFile((directory / "missing").string()), Exception);
     EXPECT_THROW(Keytab::loadFromFile(directory.string()), Exception);
+
+    /// A NUL byte would cut the name and open another file.
+    EXPECT_THROW(Keytab::loadFromFile(path + String(1, '\0') + "suffix"), Exception);
+
+    /// A FIFO without a writer is refused at once, the open does not wait for a writer.
+    String fifo = (directory / "fifo.keytab").string();
+    ASSERT_EQ(::mkfifo(fifo.c_str(), 0600), 0);
+    EXPECT_THROW(Keytab::loadFromFile(fifo), Exception);
+
+    /// A keytab readable by the group, as some setups have, is accepted: there is no mode check, as in MIT.
+    ASSERT_EQ(::chmod(path.c_str(), 0640), 0);
+    EXPECT_EQ(Keytab::loadFromFile(path).getEntries().size(), 5u);
+
+    /// A symbolic link is followed.
+    fs::create_symlink(path, directory / "link.keytab");
+    EXPECT_EQ(Keytab::loadFromFile((directory / "link.keytab").string()).getEntries().size(), 5u);
     try
     {
         Keytab::loadFromFile("MEMORY:test");
@@ -369,4 +400,75 @@ TEST(KerberosKeytab, DefaultName)
     EXPECT_EQ(resolveDefaultKeytabName(""), "FILE:/etc/krb5.keytab");
     ::setenv("KRB5_KTNAME", "", 1); // NOLINT(concurrency-mt-unsafe)
     EXPECT_EQ(resolveDefaultKeytabName(""), "FILE:/etc/krb5.keytab");
+}
+
+TEST(KerberosKeytab, ComponentCountLimit)
+{
+    std::vector<String> components(256, "c");
+    EXPECT_EQ(Keytab::parse(keytabOf({record(makeEntry("EXAMPLE.COM", components, 1, 18, String(32, 'x')))}))
+        .getEntries().at(0).principal.components.size(), 256u);
+    components.push_back("c");
+    EXPECT_THROW(Keytab::parse(keytabOf({record(makeEntry("EXAMPLE.COM", components, 1, 18, String(32, 'x')))})), Exception);
+}
+
+TEST(KerberosKeytab, KeyVersionMatchOrder)
+{
+    PrincipalName principal = PrincipalName::parse("a@EXAMPLE.COM");
+    String exact = record(makeEntry("EXAMPLE.COM", {"a"}, 44, 18, String(32, 'e'), 300));
+    String truncated = record(makeEntry("EXAMPLE.COM", {"a"}, 44, 18, String(32, 't')));
+    String wildcard = record(makeEntry("EXAMPLE.COM", {"a"}, 0, 18, String(32, 'w')));
+    String other = record(makeEntry("EXAMPLE.COM", {"a"}, 9, 18, String(32, 'o')));
+
+    /// An exact match wins over a truncated one, which wins over the version 0, in any order of the entries.
+    /// The pointers are valid while the keytab lives.
+    for (const auto & entries : {std::vector{wildcard, truncated, exact, other}, std::vector{exact, truncated, wildcard}})
+    {
+        Keytab keytab = Keytab::parse(keytabOf(entries));
+        auto keys = keytab.findKeys(principal, 0, 300);
+        ASSERT_EQ(keys.size(), 1u);
+        EXPECT_EQ(keys[0]->key.value, String(32, 'e'));
+    }
+    for (const auto & entries : {std::vector{wildcard, truncated, other}, std::vector{truncated, wildcard}})
+    {
+        Keytab keytab = Keytab::parse(keytabOf(entries));
+        auto keys = keytab.findKeys(principal, 0, 300);
+        ASSERT_EQ(keys.size(), 1u);
+        EXPECT_EQ(keys[0]->key.value, String(32, 't'));
+    }
+    Keytab with_wildcard = Keytab::parse(keytabOf({other, wildcard}));
+    auto keys = with_wildcard.findKeys(principal, 0, 300);
+    ASSERT_EQ(keys.size(), 1u);
+    EXPECT_EQ(keys[0]->key.value, String(32, 'w'));
+    EXPECT_TRUE(Keytab::parse(keytabOf({other})).findKeys(principal, 0, 300).empty());
+
+    /// Without a requested version every entry matches.
+    EXPECT_EQ(Keytab::parse(keytabOf({wildcard, truncated, exact, other})).findKeys(principal).size(), 4u);
+
+    /// `findAllKeys` returns every kind of match, the best kind first; truncated matches are not ignored.
+    Keytab every_kind = Keytab::parse(keytabOf({wildcard, truncated, exact, other}));
+    auto all = every_kind.findAllKeys(0, 300);
+    ASSERT_EQ(all.size(), 3u);
+    EXPECT_EQ(all[0]->key.value, String(32, 'e'));
+    EXPECT_EQ(all[1]->key.value, String(32, 't'));
+    EXPECT_EQ(all[2]->key.value, String(32, 'w'));
+}
+
+TEST(KerberosKeytab, DistinctPrincipalsAndTypes)
+{
+    std::vector<String> records;
+    for (size_t i = 0; i < 2000; ++i)
+    {
+        records.push_back(record(makeEntry("EXAMPLE.COM", {"p" + std::to_string(i % 100)}, 1, static_cast<Int16>(17 + i % 2), String(16, 'x'))));
+        /// The same components in another realm, and a split that gives the same concatenation, are other principals.
+        records.push_back(record(makeEntry("EXAMPLE.CO", {"Mp" + std::to_string(i % 100)}, 1, 23, String(16, 'x'))));
+    }
+    Keytab keytab = Keytab::parse(keytabOf(records));
+    auto principals = keytab.getPrincipals();
+    ASSERT_EQ(principals.size(), 200u);
+    EXPECT_EQ(principals[0].toString(), "p0@EXAMPLE.COM");
+    EXPECT_EQ(principals[1].toString(), "Mp0@EXAMPLE.CO");
+    auto types = keytab.getEncryptionTypes(PrincipalName::parse("p1@EXAMPLE.COM"));
+    ASSERT_EQ(types.size(), 1u);
+    EXPECT_EQ(types[0], 18);
+    EXPECT_EQ(keytab.getEncryptionTypes(PrincipalName::parse("p2@EXAMPLE.COM")), VectorWithMemoryTracking<Int32>{17});
 }

@@ -2,9 +2,12 @@
 
 #include <Common/Exception.h>
 
+#include <base/scope_guard.h>
+
 #include <openssl/crypto.h>
 
 #include <array>
+#include <functional>
 #include <limits>
 
 namespace DB
@@ -493,15 +496,30 @@ void Writer::writeTagAndLength(Tag tag, size_t length)
 
 void Writer::writeElement(Tag tag, std::string_view contents)
 {
+    /// Writing the header can reallocate `output`, so contents that point into it are copied first.
+    const char * begin = output.data();
+    const std::less<const char *> less;
+    if (!contents.empty() && !less(contents.data(), begin) && less(contents.data(), begin + output.size()))
+    {
+        String copy(contents);
+        SCOPE_EXIT(OPENSSL_cleanse(copy.data(), copy.size()));
+        writeTagAndLength(tag, copy.size());
+        output.append(copy);
+        return;
+    }
     writeTagAndLength(tag, contents.size());
     output.append(contents);
 }
 
 void Writer::appendConstructed(Tag tag, Writer & inner)
 {
+    /// Also on an exception, because the contents may hold keys.
+    SCOPE_EXIT(
+    {
+        OPENSSL_cleanse(inner.output.data(), inner.output.size());
+        inner.output.clear();
+    });
     writeElement(tag, inner.output);
-    OPENSSL_cleanse(inner.output.data(), inner.output.size());
-    inner.output.clear();
 }
 
 void Writer::writeIntegerWithTag(UInt32 number, Int64 value)

@@ -9,6 +9,7 @@
 #include <IO/WriteBufferFromFile.h>
 
 #include <base/clickhouseGetEnv.h>
+#include <base/scope_guard.h>
 #include <base/unaligned.h>
 
 #include <algorithm>
@@ -30,6 +31,8 @@ namespace ErrorCodes
     extern const int BAD_ARGUMENTS;
     extern const int CANNOT_FCNTL;
     extern const int CANNOT_FSTAT;
+    extern const int CANNOT_FSYNC;
+    extern const int CANNOT_OPEN_FILE;
     extern const int CANNOT_WRITE_TO_FILE_DESCRIPTOR;
     extern const int INCORRECT_DATA;
     extern const int TOO_LARGE_SIZE_COMPRESSED;
@@ -45,6 +48,12 @@ namespace
 {
 
 constexpr size_t MAX_CACHE_SIZE = 16 * 1024 * 1024;
+
+/// Real principals have a few components; the bound keeps a small file from expanding into many strings.
+constexpr UInt32 MAX_PRINCIPAL_COMPONENTS = 256;
+
+/// Entries of one cache, configuration entries included. Real caches hold a few dozen.
+constexpr size_t MAX_CACHE_ENTRIES = 65536;
 
 constexpr std::string_view CONFIGURATION_REALM = "X-CACHECONF:";
 
@@ -119,7 +128,7 @@ PrincipalName readPrincipal(Reader & reader)
     UInt32 component_count = reader.readUInt32();
 
     /// Each component and the realm take at least 4 bytes of length.
-    if (static_cast<UInt64>(component_count) * 4 + 4 > reader.remaining())
+    if (component_count > MAX_PRINCIPAL_COMPONENTS || static_cast<UInt64>(component_count) * 4 + 4 > reader.remaining())
         throw Exception(ErrorCodes::INCORRECT_DATA, "Malformed credential cache: too many principal components");
 
     principal.realm = reader.readData();
@@ -146,8 +155,7 @@ bool readCredential(Reader & reader, UInt16 version, Credential & credential)
     credential.start_time = reader.readUInt32();
     credential.end_time = reader.readUInt32();
     credential.renew_till = reader.readUInt32();
-    /// `is_skey` is not used.
-    reader.readUInt8();
+    credential.is_user_to_user = reader.readUInt8() != 0;
     credential.ticket_flags = reader.readUInt32();
 
     /// Addresses: count, then type (16 bits) and data for each. Every address takes at least 6 bytes.
@@ -202,8 +210,9 @@ void writeData(String & out, std::string_view data)
 void writePrincipal(String & out, const PrincipalName & principal)
 {
     writeUInt32(out, static_cast<UInt32>(principal.type));
-    if (principal.components.size() > std::numeric_limits<UInt32>::max())
-        throw Exception(ErrorCodes::INCORRECT_DATA, "Too many principal components");
+    /// The reader refuses more.
+    if (principal.components.size() > MAX_PRINCIPAL_COMPONENTS)
+        throw Exception(ErrorCodes::INCORRECT_DATA, "Too many principal components: {}", principal.components.size());
     writeUInt32(out, static_cast<UInt32>(principal.components.size()));
     writeData(out, principal.realm);
     for (const auto & component : principal.components)
@@ -297,6 +306,15 @@ InMemoryStore & inMemoryStore()
     return store;
 }
 
+/// Paths go to the C library, which would stop at a NUL byte and use another file.
+void checkFileName(const String & path)
+{
+    if (path.empty())
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Empty credential cache file name");
+    if (path.find('\0') != String::npos)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Credential cache file name contains a NUL byte");
+}
+
 /// Waits for the lock; `kinit` of MIT rewrites the file in place under an exclusive lock.
 void lockFile(int fd, short type, const String & path)
 {
@@ -305,22 +323,46 @@ void lockFile(int fd, short type, const String & path)
     lock.l_whence = SEEK_SET;
     lock.l_start = 0;
     lock.l_len = 0;
-    while (::fcntl(fd, F_SETLKW, &lock) != 0)
+#if defined(F_OFD_SETLKW)
+    /// Linux: a lock of the open file description, so that closing another descriptor of the same file in another
+    /// thread does not release it, as it would for a POSIX lock. Both kinds conflict with each other.
+    constexpr int lock_command = F_OFD_SETLKW;
+#else
+    constexpr int lock_command = F_SETLKW;
+#endif
+    while (::fcntl(fd, lock_command, &lock) != 0)
     {
         if (errno != EINTR)
             ErrnoException::throwFromPath(ErrorCodes::CANNOT_FCNTL, path, "Cannot lock the credential cache file {}", path);
     }
 }
 
+/// Makes the rename of a new cache durable.
+void syncParentDirectory(const String & path)
+{
+    String directory = std::filesystem::path(path).parent_path().string();
+    if (directory.empty())
+        directory = ".";
+    int fd = ::open(directory.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (fd < 0)
+        ErrnoException::throwFromPath(
+            ErrorCodes::CANNOT_OPEN_FILE, directory, "Cannot open the directory {} of the credential cache {}", directory, path);
+    SCOPE_EXIT({ [[maybe_unused]] int closed = ::close(fd); });
+    if (::fsync(fd) != 0)
+        ErrnoException::throwFromPath(
+            ErrorCodes::CANNOT_FSYNC, directory, "Cannot sync the directory {} of the credential cache {}", directory, path);
+}
+
 std::optional<CredentialCacheContents> loadFromFile(const String & path)
 {
-    if (path.empty())
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Empty credential cache file name");
+    checkFileName(path);
 
+    /// Without `O_NONBLOCK` the open of a FIFO would wait for a writer; the file type is checked right after.
+    /// Symbolic links are followed as in MIT: the owner and mode checks below apply to the file that was opened.
     std::optional<ReadBufferFromFile> in;
     try
     {
-        in.emplace(path);
+        in.emplace(path, 4096, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
     }
     catch (const ErrnoException & e)
     {
@@ -339,6 +381,13 @@ std::optional<CredentialCacheContents> loadFromFile(const String & path)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Credential cache {} is not a regular file", path);
     if (file_stat.st_uid != ::geteuid() && file_stat.st_uid != 0)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Credential cache {} is owned by the user {}, refusing to use it", path, file_stat.st_uid);
+    /// Others could put their tickets into it. Group or world readable caches are accepted, as in MIT.
+    if ((file_stat.st_mode & (S_IWGRP | S_IWOTH)) != 0)
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS,
+            "Credential cache {} is writable by the group or by others (mode {:o}), refusing to use it",
+            path,
+            static_cast<UInt32>(file_stat.st_mode & 07777));
 
     lockFile(fd, F_RDLCK, path);
 
@@ -367,15 +416,22 @@ std::optional<CredentialCacheContents> loadFromFile(const String & path)
 
 void storeToFile(const String & path, const CredentialCacheContents & contents)
 {
-    if (path.empty())
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Empty credential cache file name");
+    checkFileName(path);
 
     String data = serializeCredentialCache(contents);
+    SCOPE_EXIT(OPENSSL_cleanse(data.data(), data.size()));
+    if (data.size() > MAX_CACHE_SIZE)
+        throw Exception(
+            ErrorCodes::TOO_LARGE_SIZE_COMPRESSED, "Credential cache of {} bytes would be larger than {} bytes", data.size(), MAX_CACHE_SIZE);
+
     String temporary_path = path + ".tmp." + getRandomASCIIString(16);
 
+    /// Only a file this call created is removed on failure, never one that existed.
+    bool created = false;
     try
     {
         WriteBufferFromFile out(temporary_path, 4096, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, /*throttler_=*/ {}, 0600);
+        created = true;
         out.write(data.data(), data.size());
         /// A rename of an unsynced file can leave an empty cache after a power loss.
         out.sync();
@@ -383,12 +439,13 @@ void storeToFile(const String & path, const CredentialCacheContents & contents)
     }
     catch (...)
     {
-        OPENSSL_cleanse(data.data(), data.size());
-        std::error_code ignored;
-        std::filesystem::remove(temporary_path, ignored);
+        if (created)
+        {
+            std::error_code ignored;
+            std::filesystem::remove(temporary_path, ignored);
+        }
         throw;
     }
-    OPENSSL_cleanse(data.data(), data.size());
 
     if (::rename(temporary_path.c_str(), path.c_str()) != 0)
     {
@@ -398,6 +455,7 @@ void storeToFile(const String & path, const CredentialCacheContents & contents)
         ErrnoException::throwFromPathWithErrno(
             ErrorCodes::CANNOT_WRITE_TO_FILE_DESCRIPTOR, path, error, "Cannot replace the credential cache file {}", path);
     }
+    syncParentDirectory(path);
 }
 
 }
@@ -407,7 +465,7 @@ const Credential * CredentialCacheContents::findCredential(const PrincipalName &
     const Credential * best = nullptr;
     for (const auto & credential : credentials)
     {
-        if (!(credential.server == server) || (client && !(credential.client == *client)))
+        if (credential.is_user_to_user || !(credential.server == server) || (client && !(credential.client == *client)))
             continue;
         if (!best || credential.end_time > best->end_time)
             best = &credential;
@@ -478,8 +536,10 @@ CredentialCacheContents parseCredentialCache(std::string_view bytes)
     contents.default_principal = readPrincipal(reader);
 
     /// There is no count of credentials, they last until the end of the data.
-    while (!reader.atEnd())
+    for (size_t entries = 0; !reader.atEnd(); ++entries)
     {
+        if (entries >= MAX_CACHE_ENTRIES)
+            throw Exception(ErrorCodes::INCORRECT_DATA, "Malformed credential cache: more than {} entries", MAX_CACHE_ENTRIES);
         Credential credential;
         if (readCredential(reader, version, credential))
             contents.credentials.push_back(std::move(credential));
@@ -506,8 +566,7 @@ String serializeCredentialCache(const CredentialCacheContents & contents)
         writeTime(out, credential.start_time);
         writeTime(out, credential.end_time);
         writeTime(out, credential.renew_till);
-        /// `is_skey` is false.
-        out.push_back(0);
+        out.push_back(credential.is_user_to_user ? 1 : 0);
         writeUInt32(out, credential.ticket_flags);
         /// No addresses and no authorization data.
         writeUInt32(out, 0);
@@ -554,8 +613,10 @@ void storeCredentialCache(const String & name, const CredentialCacheContents & c
     }
 
     auto & store = inMemoryStore();
+    /// The copy is made before the lock, so that the stored value is replaced by a move that cannot fail halfway.
+    CredentialCacheContents copy = contents;
     std::lock_guard lock(store.mutex);
-    store.caches.insert_or_assign(name, contents);
+    store.caches.insert_or_assign(name, std::move(copy));
 }
 
 }

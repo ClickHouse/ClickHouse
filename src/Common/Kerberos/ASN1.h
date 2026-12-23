@@ -228,7 +228,7 @@ public:
     /// Encoded contents of an OBJECT IDENTIFIER, checked to be valid.
     void writeObjectIdentifier(std::string_view encoded);
 
-    /// A primitive or constructed element with these exact contents.
+    /// A primitive or constructed element with these exact contents. `contents` may point into `data`.
     void writeElement(Tag tag, std::string_view contents);
 
     /// Appends one complete DER element as is, for example the DER of a ticket. Checks that it is exactly one element.

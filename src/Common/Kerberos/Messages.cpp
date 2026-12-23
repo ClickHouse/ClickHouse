@@ -44,6 +44,13 @@ Int32 readMicroseconds(Reader & reader, std::string_view what)
     return value;
 }
 
+/// Called before an element is appended to a decoded list that already has `size` elements.
+void checkListSize(size_t size, std::string_view what)
+{
+    if (size >= MAX_DECODED_LIST_SIZE)
+        throwInvalid(what, fmt::format("more than {} elements", MAX_DECODED_LIST_SIZE));
+}
+
 void writeMicroseconds(Writer & writer, Int32 value)
 {
     if (value < 0 || value > MAX_MICROSECONDS)
@@ -93,7 +100,10 @@ PrincipalName readPrincipalName(Reader & reader, std::string_view what)
         Reader components = field.readSequence("PrincipalName.name-string");
         VectorWithMemoryTracking<String> result;
         while (!components.empty())
+        {
+            checkListSize(result.size(), "PrincipalName.name-string");
             result.push_back(components.readGeneralString("PrincipalName.name-string"));
+        }
         return result;
     });
     fields.finish();
@@ -194,6 +204,7 @@ PreauthenticationDataList readPreauthenticationDataList(Reader & reader, std::st
     PreauthenticationDataList result;
     while (!list.empty())
     {
+        checkListSize(result.size(), what);
         FieldReader fields = openSequence(list, "PA-DATA");
         PreauthenticationData data;
         data.type = fields.required(1, "PA-DATA.padata-type", &Reader::readInt32);
@@ -220,36 +231,65 @@ void writePreauthenticationDataList(Writer & writer, const PreauthenticationData
 }
 
 /// A SEQUENCE OF `SEQUENCE { [0] Int32, [1] OCTET STRING }`, the shape of `HostAddresses` and `AuthorizationData`.
-/// Checks the encoding and ignores the content.
-bool validateTypedValueList(Reader & reader, std::string_view what)
+template <typename Entry>
+VectorWithMemoryTracking<Entry> readTypedValueList(Reader & reader, std::string_view what)
 {
     Reader list = reader.readSequence(what);
+    VectorWithMemoryTracking<Entry> result;
     while (!list.empty())
     {
+        checkListSize(result.size(), what);
         FieldReader fields = openSequence(list, what);
-        fields.required(0, what, &Reader::readInt32);
-        fields.required(1, what, &Reader::readOctetString);
+        Int32 type = fields.required(0, what, &Reader::readInt32);
+        String value = fields.required(1, what, &Reader::readOctetString);
         fields.finish();
+        result.push_back(Entry{type, std::move(value)});
     }
-    return true;
+    return result;
 }
 
-/// `TransitedEncoding ::= SEQUENCE { tr-type [0] Int32, contents [1] OCTET STRING }`.
-bool validateTransited(Reader & reader)
+HostAddresses readHostAddresses(Reader & reader)
+{
+    return readTypedValueList<HostAddress>(reader, "HostAddresses");
+}
+
+AuthorizationData readAuthorizationData(Reader & reader)
+{
+    return readTypedValueList<AuthorizationDataEntry>(reader, "AuthorizationData");
+}
+
+void writeAuthorizationData(Writer & writer, const AuthorizationData & authorization_data)
+{
+    writer.writeSequence([&](Writer & list)
+    {
+        for (const auto & entry : authorization_data)
+        {
+            list.writeSequence([&](Writer & element)
+            {
+                element.writeContext(0, [&](Writer & field) { field.writeInteger(entry.type); });
+                element.writeContext(1, [&](Writer & field) { field.writeOctetString(entry.data); });
+            });
+        }
+    });
+}
+
+TransitedEncoding readTransited(Reader & reader)
 {
     FieldReader fields = openSequence(reader, "TransitedEncoding");
-    fields.required(0, "TransitedEncoding.tr-type", &Reader::readInt32);
-    fields.required(1, "TransitedEncoding.contents", &Reader::readOctetString);
+    TransitedEncoding transited;
+    transited.type = fields.required(0, "TransitedEncoding.tr-type", &Reader::readInt32);
+    transited.contents = fields.required(1, "TransitedEncoding.contents", &Reader::readOctetString);
     fields.finish();
-    return true;
+    return transited;
 }
 
 /// `LastReq ::= SEQUENCE OF SEQUENCE { lr-type [0] Int32, lr-value [1] KerberosTime }`.
 bool validateLastRequest(Reader & reader)
 {
     Reader list = reader.readSequence("LastReq");
-    while (!list.empty())
+    for (size_t count = 0; !list.empty(); ++count)
     {
+        checkListSize(count, "LastReq");
         FieldReader fields = openSequence(list, "LastReq");
         fields.required(0, "LastReq.lr-type", &Reader::readInt32);
         fields.required(1, "LastReq.lr-value", &Reader::readGeneralizedTime);
@@ -400,6 +440,19 @@ String errorCodeText(Int32 error_code)
     }
 }
 
+void checkAuthorizationDataIsIgnorable(const AuthorizationData & authorization_data, std::string_view what)
+{
+    for (const auto & entry : authorization_data)
+    {
+        if (entry.type != AuthorizationDataType::IF_RELEVANT)
+            throw Exception(
+                ErrorCodes::KERBEROS_ERROR,
+                "The {} has authorization data of type {} that is not understood and not wrapped in AD-IF-RELEVANT",
+                what,
+                entry.type);
+    }
+}
+
 Ticket decodeTicket(std::string_view der)
 {
     Reader top(der);
@@ -425,13 +478,15 @@ EncTicketPart decodeEncTicketPart(std::string_view der)
     String realm = fields.required(2, "EncTicketPart.crealm", &Reader::readGeneralString);
     part.client = fields.required(3, "EncTicketPart.cname", readPrincipalName);
     part.client.realm = std::move(realm);
-    fields.required(4, "EncTicketPart.transited", validateTransited);
+    part.transited = fields.required(4, "EncTicketPart.transited", readTransited);
     part.auth_time = fields.required(5, "EncTicketPart.authtime", &Reader::readGeneralizedTime);
     part.start_time = fields.optional(6, "EncTicketPart.starttime", &Reader::readGeneralizedTime);
     part.end_time = fields.required(7, "EncTicketPart.endtime", &Reader::readGeneralizedTime);
     part.renew_till = fields.optional(8, "EncTicketPart.renew-till", &Reader::readGeneralizedTime);
-    fields.optional(9, "EncTicketPart.caddr", [](Reader & field) { return validateTypedValueList(field, "HostAddresses"); });
-    fields.optional(10, "EncTicketPart.authorization-data", [](Reader & field) { return validateTypedValueList(field, "AuthorizationData"); });
+    if (auto addresses = fields.optional(9, "EncTicketPart.caddr", readHostAddresses))
+        part.addresses = std::move(*addresses);
+    if (auto authorization_data = fields.optional(10, "EncTicketPart.authorization-data", readAuthorizationData))
+        part.authorization_data = std::move(*authorization_data);
     fields.finish();
     return part;
 }
@@ -527,7 +582,8 @@ EncKDCReplyPart decodeEncKDCReplyPart(std::string_view der)
     String realm = fields.required(9, "EncKDCRepPart.srealm", &Reader::readGeneralString);
     part.server = fields.required(10, "EncKDCRepPart.sname", readPrincipalName);
     part.server.realm = std::move(realm);
-    fields.optional(11, "EncKDCRepPart.caddr", [](Reader & field) { return validateTypedValueList(field, "HostAddresses"); });
+    if (auto addresses = fields.optional(11, "EncKDCRepPart.caddr", readHostAddresses))
+        part.addresses = std::move(*addresses);
     fields.optional(12, "EncKDCRepPart.encrypted-pa-data", validateMethodData);
     fields.finish();
     return part;
@@ -586,6 +642,7 @@ VectorWithMemoryTracking<ETypeInfo2Entry> decodeETypeInfo2(std::string_view der)
     VectorWithMemoryTracking<ETypeInfo2Entry> result;
     while (!list.empty())
     {
+        checkListSize(result.size(), "ETYPE-INFO2");
         FieldReader fields = openSequence(list, "ETYPE-INFO2-ENTRY");
         ETypeInfo2Entry entry;
         entry.encryption_type = fields.required(0, "ETYPE-INFO2-ENTRY.etype", &Reader::readInt32);
@@ -648,6 +705,8 @@ String encodeAuthenticator(const Authenticator & authenticator)
                 sequence.writeContext(6, [&](Writer & field) { writeEncryptionKey(field, *authenticator.subkey); });
             if (authenticator.sequence_number)
                 sequence.writeContext(7, [&](Writer & field) { field.writeUInt32(*authenticator.sequence_number); });
+            if (!authenticator.authorization_data.empty())
+                sequence.writeContext(8, [&](Writer & field) { writeAuthorizationData(field, authenticator.authorization_data); });
         });
     });
     return writer.release();
@@ -667,7 +726,8 @@ Authenticator decodeAuthenticator(std::string_view der)
     authenticator.time = fields.required(5, "Authenticator.ctime", &Reader::readGeneralizedTime);
     authenticator.subkey = fields.optional(6, "Authenticator.subkey", readEncryptionKey);
     authenticator.sequence_number = fields.optional(7, "Authenticator.seq-number", &Reader::readUInt32AllowingNegative);
-    fields.optional(8, "Authenticator.authorization-data", [](Reader & field) { return validateTypedValueList(field, "AuthorizationData"); });
+    if (auto authorization_data = fields.optional(8, "Authenticator.authorization-data", readAuthorizationData))
+        authenticator.authorization_data = std::move(*authorization_data);
     fields.finish();
     return authenticator;
 }

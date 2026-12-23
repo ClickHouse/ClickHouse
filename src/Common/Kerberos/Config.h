@@ -61,6 +61,8 @@ public:
     static constexpr size_t max_total_size = 4 << 20;
     static constexpr size_t max_nesting = 16;
     static constexpr size_t max_line_length = 2046;
+    /// Entries of all `includedir` directories of one load, also those whose names are skipped.
+    static constexpr size_t max_directory_entries = 4096;
 
     /// Reads the files of the environment variable `KRB5_CONFIG` (a colon separated list), or `/etc/krb5.conf:/usr/local/etc/krb5.conf`.
     /// Files that do not exist are skipped. If none exists, the configuration is empty.

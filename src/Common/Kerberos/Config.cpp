@@ -3,6 +3,8 @@
 #include <Common/Kerberos/Types.h>
 
 #include <Common/Exception.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <base/clickhouseGetEnv.h>
 #include <base/errnoToString.h>
 
@@ -335,6 +337,8 @@ struct LoadContext
 {
     size_t files = 0;
     size_t bytes = 0;
+    /// Entries of `includedir` directories, also those whose names are skipped.
+    size_t directory_entries = 0;
 };
 
 ReadResult readFile(const String & path, LoadContext & context, String & content)
@@ -347,6 +351,7 @@ ReadResult readFile(const String & path, LoadContext & context, String & content
             path);
 
     /// Non-blocking open, so that a FIFO cannot block us: only regular files and character devices are read.
+    /// Character devices are for `KRB5_CONFIG=/dev/null`; a device that never ends stops at `max_file_size`.
     int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK);
     if (fd < 0)
     {
@@ -458,49 +463,57 @@ private:
         VectorWithMemoryTracking<ConfigNode *> stack;
     };
 
+    /// What `addSection` and `addRelation` look up among the children of a node, so that each is a hash lookup.
+    struct ChildIndex
+    {
+        UnorderedMapWithMemoryTracking<String, ConfigNode *> sections;
+        /// Names of relations that were marked final.
+        UnorderedSetWithMemoryTracking<String> final_relations;
+    };
+
     ConfigNode & root;
     LoadContext & context;
+    UnorderedMapWithMemoryTracking<const ConfigNode *, ChildIndex> indexes;
 
     [[noreturn]] static void fail(const String & source, size_t line_number, std::string_view message)
     {
         throw Exception(ErrorCodes::KERBEROS_ERROR, "Invalid Kerberos configuration, {}:{}: {}", source, line_number, message);
     }
 
-    static ConfigNode * findSection(ConfigNode & parent, std::string_view name)
-    {
-        for (auto & child : parent.children)
-        {
-            if (!child->is_relation && child->name == name)
-                return child.get();
-        }
-        return nullptr;
-    }
-
     /// Sections with the same name are merged.
-    static ConfigNode * addSection(ConfigNode & parent, std::string_view name)
+    ConfigNode * addSection(ConfigNode & parent, std::string_view name)
     {
-        if (ConfigNode * existing = findSection(parent, name))
-            return existing;
+        ChildIndex & index = indexes[&parent];
+        String key(name);
+        if (auto it = index.sections.find(key); it != index.sections.end())
+            return it->second;
         auto node = std::make_unique<ConfigNode>();
         node->name = name;
+        ConfigNode * section = node.get();
         parent.children.push_back(std::move(node));
-        return parent.children.back().get();
+        /// If this throws, the whole load fails, so the index cannot be used out of date.
+        index.sections.emplace(std::move(key), section);
+        return section;
     }
 
-    /// Returns null if a node with this name was marked final, then the relation is dropped.
-    static ConfigNode * addRelation(ConfigNode & parent, std::string_view name, std::string_view value)
+    /// Drops the relation and returns false if a section or a relation with this name was marked final.
+    bool addRelation(ConfigNode & parent, std::string_view name, std::string_view value, bool is_final)
     {
-        for (auto & child : parent.children)
-        {
-            if (child->name == name && child->is_final)
-                return nullptr;
-        }
+        ChildIndex & index = indexes[&parent];
+        String key(name);
+        if (index.final_relations.contains(key))
+            return false;
+        if (auto section = index.sections.find(key); section != index.sections.end() && section->second->is_final)
+            return false;
+        if (is_final)
+            index.final_relations.insert(key);
         auto node = std::make_unique<ConfigNode>();
         node->name = name;
         node->value = value;
         node->is_relation = true;
+        node->is_final = is_final;
         parent.children.push_back(std::move(node));
-        return parent.children.back().get();
+        return true;
     }
 
     static bool isDirective(std::string_view line, std::string_view directive)
@@ -520,6 +533,7 @@ private:
         parseText(content, path, depth + 1);
     }
 
+    /// As in MIT, a fragment that cannot be read or parsed is an error of the whole configuration.
     void includeDirectory(const String & directory, const String & source, size_t line_number, size_t depth)
     {
         std::error_code error;
@@ -528,23 +542,31 @@ private:
             fail(source, line_number, fmt::format("cannot read the directory `{}`: {}", directory, error.message()));
 
         VectorWithMemoryTracking<String> names;
-        for (const auto & entry : iterator)
+        for (; iterator != std::filesystem::directory_iterator(); iterator.increment(error))
         {
-            String name = entry.path().filename().string();
+            if (error)
+                break;
+            if (++context.directory_entries > Config::max_directory_entries)
+                fail(source, line_number, fmt::format("the `includedir` directories have more than {} entries", Config::max_directory_entries));
+            String name = iterator->path().filename().string();
             if (!isValidIncludeName(name))
                 continue;
             if (names.size() >= Config::max_total_files)
                 fail(source, line_number, fmt::format("the directory `{}` has too many files", directory));
             names.push_back(std::move(name));
         }
-        /// The iterator does not report an error after the last entry, an error stops the loop above silently.
+        if (error)
+            fail(source, line_number, fmt::format("cannot read the directory `{}`: {}", directory, error.message()));
         std::sort(names.begin(), names.end());
 
         for (const auto & name : names)
         {
             String path = directory + "/" + name;
-            /// Subdirectories, pipes and the like are skipped, like MIT does for directories.
-            if (!std::filesystem::is_regular_file(path, error))
+            /// Subdirectories are skipped. Everything else is read, so that an unreadable fragment is an error.
+            auto status = std::filesystem::status(path, error);
+            if (error)
+                fail(source, line_number, fmt::format("cannot stat the included file `{}`: {}", path, error.message()));
+            if (std::filesystem::is_directory(status))
                 continue;
             includeFile(path, source, line_number, depth);
         }
@@ -720,11 +742,7 @@ private:
         }
 
         if (!state.discard)
-        {
-            ConfigNode * node = addRelation(*state.stack.back(), tag, value);
-            if (is_final && node)
-                node->is_final = true;
-        }
+            addRelation(*state.stack.back(), tag, value, is_final);
     }
 };
 

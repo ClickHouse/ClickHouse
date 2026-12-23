@@ -133,6 +133,50 @@ struct PreauthenticationData
 
 using PreauthenticationDataList = VectorWithMemoryTracking<PreauthenticationData>;
 
+/// Decoders refuse lists with more elements than this: principal name components, `PA-DATA`, `ETYPE-INFO2`,
+/// `LastReq`, host addresses and authorization data. Real messages have a few elements.
+constexpr size_t MAX_DECODED_LIST_SIZE = 256;
+
+/// Authorization data types (RFC 4120, section 7.5.4).
+namespace AuthorizationDataType
+{
+    constexpr Int32 IF_RELEVANT = 1;
+    constexpr Int32 KDC_ISSUED = 4;
+    constexpr Int32 AND_OR = 5;
+    constexpr Int32 MANDATORY_FOR_KDC = 8;
+}
+
+/// One element of `AuthorizationData`: `ad-type` and the undecoded `ad-data`.
+struct AuthorizationDataEntry
+{
+    Int32 type = 0;
+    String data;
+};
+
+using AuthorizationData = VectorWithMemoryTracking<AuthorizationDataEntry>;
+
+/// Throws `KERBEROS_ERROR` unless every top-level element may be ignored by a server that understands none of them.
+/// By RFC 4120, section 5.2.6, only the contents of `AD-IF-RELEVANT` may be ignored; any other type is critical.
+/// `what` names the message for the error, for example `ticket` or `authenticator`.
+void checkAuthorizationDataIsIgnorable(const AuthorizationData & authorization_data, std::string_view what);
+
+/// `HostAddress ::= SEQUENCE { addr-type [0] Int32, address [1] OCTET STRING }`.
+struct HostAddress
+{
+    Int32 type = 0;
+    String address;
+};
+
+using HostAddresses = VectorWithMemoryTracking<HostAddress>;
+
+/// `TransitedEncoding ::= SEQUENCE { tr-type [0] Int32, contents [1] OCTET STRING }`.
+/// Empty `contents` means the ticket was issued by the realm of the client without intermediate realms.
+struct TransitedEncoding
+{
+    Int32 type = 0;
+    String contents;
+};
+
 /// `Ticket` (`APPLICATION 1`). The realm of the service is `server.realm`.
 struct Ticket
 {
@@ -144,7 +188,7 @@ Ticket decodeTicket(std::string_view der);
 String encodeTicket(const Ticket & ticket);
 
 /// `EncTicketPart` (`APPLICATION 3`), decrypted from `Ticket::encrypted_part`.
-/// Transited, client addresses and authorization data are checked to be well formed, then ignored.
+/// Transited, client addresses and authorization data are decoded but not interpreted: the acceptor decides.
 struct EncTicketPart
 {
     UInt32 flags = 0;
@@ -154,6 +198,11 @@ struct EncTicketPart
     std::optional<Int64> start_time;
     Int64 end_time = 0;
     std::optional<Int64> renew_till;
+    TransitedEncoding transited;
+    /// Empty if `caddr` is absent or an empty list.
+    HostAddresses addresses;
+    /// Empty if absent. Check with `checkAuthorizationDataIsIgnorable`.
+    AuthorizationData authorization_data;
 };
 
 EncTicketPart decodeEncTicketPart(std::string_view der);
@@ -204,7 +253,7 @@ struct KDCReply
 KDCReply decodeKDCReply(std::string_view der, Int32 expected_message_type);
 
 /// `EncASRepPart` or `EncTGSRepPart`: both tags are accepted for both replies, because some KDCs use 26 in AS replies.
-/// Last request, key expiration, client addresses and encrypted pre-authentication data are checked, then ignored.
+/// Last request, key expiration and encrypted pre-authentication data are checked, then ignored.
 struct EncKDCReplyPart
 {
     EncryptionKey key;
@@ -216,6 +265,8 @@ struct EncKDCReplyPart
     Int64 end_time = 0;
     std::optional<Int64> renew_till;
     PrincipalName server;
+    /// `caddr`, empty if absent.
+    HostAddresses addresses;
 };
 
 EncKDCReplyPart decodeEncKDCReplyPart(std::string_view der);
@@ -267,7 +318,7 @@ struct APRequest
 String encodeAPRequest(UInt32 options, std::string_view ticket_der, const EncryptedData & authenticator);
 APRequest decodeAPRequest(std::string_view der);
 
-/// `Authenticator` (`APPLICATION 2`). Authorization data is skipped on decode and never written.
+/// `Authenticator` (`APPLICATION 2`).
 struct Authenticator
 {
     PrincipalName client;
@@ -276,6 +327,8 @@ struct Authenticator
     Int64 time = 0;
     std::optional<EncryptionKey> subkey;
     std::optional<UInt32> sequence_number;
+    /// Written only if not empty. Check with `checkAuthorizationDataIsIgnorable`.
+    AuthorizationData authorization_data;
 };
 
 String encodeAuthenticator(const Authenticator & authenticator);

@@ -2,6 +2,7 @@
 
 #include <Common/ErrnoException.h>
 #include <Common/Exception.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 
 #include <IO/ReadBufferFromFile.h>
 
@@ -11,6 +12,7 @@
 #include <algorithm>
 #include <climits>
 
+#include <fcntl.h>
 #include <openssl/crypto.h>
 #include <sys/stat.h>
 
@@ -20,6 +22,7 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
+    extern const int CANNOT_FCNTL;
     extern const int CANNOT_FSTAT;
     extern const int INCORRECT_DATA;
     extern const int TOO_LARGE_SIZE_COMPRESSED;
@@ -36,6 +39,9 @@ namespace
 
 /// Keytabs are small, the limit only protects against a wrong file.
 constexpr size_t MAX_KEYTAB_SIZE = 16 * 1024 * 1024;
+
+/// Real principals have a few components; the bound keeps a small file from expanding into many strings.
+constexpr UInt16 MAX_PRINCIPAL_COMPONENTS = 256;
 
 /// Bounds checked reader of big-endian integers and byte strings.
 class Reader
@@ -87,15 +93,46 @@ private:
     size_t position = 0;
 };
 
+/// Waits for a shared lock, as MIT does: its keytab writers change the file in place under an exclusive lock.
+void lockForReading(int fd, const String & path)
+{
+    struct flock lock{};
+    lock.l_type = F_RDLCK;
+    lock.l_whence = SEEK_SET;
+#if defined(F_OFD_SETLKW)
+    /// Linux: a lock of the open file description, which another thread closing the same file cannot release.
+    constexpr int lock_command = F_OFD_SETLKW;
+#else
+    constexpr int lock_command = F_SETLKW;
+#endif
+    while (::fcntl(fd, lock_command, &lock) != 0)
+    {
+        if (errno != EINTR)
+            ErrnoException::throwFromPath(ErrorCodes::CANNOT_FCNTL, path, "Cannot lock keytab file {}", path);
+    }
+}
+
 String readFileWithLimit(const String & path)
 {
-    ReadBufferFromFile in(path);
+    /// The C library would stop at a NUL byte and open another file.
+    if (path.find('\0') != String::npos)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Keytab file name contains a NUL byte");
+
+    /// Without `O_NONBLOCK` the open of a FIFO would wait for a writer; the file type is checked right after.
+    /// Symbolic links are followed, as in MIT: keytabs are often mounted as links, for example Kubernetes secrets.
+    /// There is no owner or mode check, as in MIT: the keytab is configured by the administrator.
+    ReadBufferFromFile in(path, 4096, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
 
     struct stat file_stat;
     if (::fstat(in.getFD(), &file_stat) != 0)
         ErrnoException::throwFromPath(ErrorCodes::CANNOT_FSTAT, path, "Cannot stat keytab file {}", path);
     if (!S_ISREG(file_stat.st_mode))
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Keytab {} is not a regular file", path);
+    lockForReading(in.getFD(), path);
+
+    /// The size is taken after the lock, because a writer can change the file before it.
+    if (::fstat(in.getFD(), &file_stat) != 0)
+        ErrnoException::throwFromPath(ErrorCodes::CANNOT_FSTAT, path, "Cannot stat keytab file {}", path);
     if (static_cast<UInt64>(file_stat.st_size) > MAX_KEYTAB_SIZE)
         throw Exception(ErrorCodes::TOO_LARGE_SIZE_COMPRESSED, "Keytab file {} is larger than {} bytes", path, MAX_KEYTAB_SIZE);
 
@@ -123,6 +160,9 @@ KeytabEntry parseEntry(std::string_view record)
     UInt16 component_count = reader.readUInt16();
     if (component_count == 0)
         throw Exception(ErrorCodes::INCORRECT_DATA, "Malformed keytab: principal without components");
+    if (component_count > MAX_PRINCIPAL_COMPONENTS)
+        throw Exception(ErrorCodes::INCORRECT_DATA, "Malformed keytab: {} principal components, at most {} are supported",
+            component_count, MAX_PRINCIPAL_COMPONENTS);
 
     /// Every component needs at least 3 bytes (length and one byte), so the count cannot exceed the record.
     if (static_cast<size_t>(component_count) * 3 > reader.remaining())
@@ -167,9 +207,76 @@ bool isNameOfFileType(std::string_view type)
     return type == "FILE" || type == "WRFILE";
 }
 
-bool matchesKeyVersion(const KeytabEntry & entry, UInt32 kvno)
+/// How well an entry matches a requested key version, best first, as in `krb5_ktfile_get_entry` of MIT.
+enum class KeyVersionMatch
 {
-    return kvno == 0 || entry.kvno == 0 || entry.kvno == kvno;
+    /// The versions are equal, or any version was requested.
+    Exact,
+    /// The entry has the low 8 bits of the requested version: keytabs of old MIT versions stored only them.
+    Truncated,
+    /// The entry has the version 0, which matches every request.
+    Wildcard,
+    None,
+};
+
+KeyVersionMatch matchKeyVersion(const KeytabEntry & entry, UInt32 kvno)
+{
+    if (kvno == 0 || entry.kvno == kvno)
+        return KeyVersionMatch::Exact;
+    if (entry.kvno != 0 && entry.kvno < 256 && entry.kvno == (kvno & 0xff))
+        return KeyVersionMatch::Truncated;
+    if (entry.kvno == 0)
+        return KeyVersionMatch::Wildcard;
+    return KeyVersionMatch::None;
+}
+
+/// The entries of the best kind of match that exists, or with `all_kinds` the entries of every kind, better kinds first.
+/// Within a kind the highest key version comes first.
+template <typename Accept>
+VectorWithMemoryTracking<const KeytabEntry *> findMatches(
+    const VectorWithMemoryTracking<KeytabEntry> & entries, Int32 enctype, UInt32 kvno, bool all_kinds, Accept && accept)
+{
+    VectorWithMemoryTracking<const KeytabEntry *> exact;
+    VectorWithMemoryTracking<const KeytabEntry *> truncated;
+    VectorWithMemoryTracking<const KeytabEntry *> wildcard;
+    for (const auto & entry : entries)
+    {
+        if (!isSupportedEncryptionType(entry.key.type) || (enctype != 0 && entry.key.type != enctype) || !accept(entry))
+            continue;
+        switch (matchKeyVersion(entry, kvno))
+        {
+            case KeyVersionMatch::Exact: exact.push_back(&entry); break;
+            case KeyVersionMatch::Truncated: truncated.push_back(&entry); break;
+            case KeyVersionMatch::Wildcard: wildcard.push_back(&entry); break;
+            case KeyVersionMatch::None: break;
+        }
+    }
+
+    auto by_version = [](const KeytabEntry * left, const KeytabEntry * right) { return left->kvno > right->kvno; };
+    std::stable_sort(exact.begin(), exact.end(), by_version);
+    std::stable_sort(truncated.begin(), truncated.end(), by_version);
+    std::stable_sort(wildcard.begin(), wildcard.end(), by_version);
+    if (!all_kinds)
+        return !exact.empty() ? std::move(exact) : (!truncated.empty() ? std::move(truncated) : std::move(wildcard));
+    exact.insert(exact.end(), truncated.begin(), truncated.end());
+    exact.insert(exact.end(), wildcard.begin(), wildcard.end());
+    return exact;
+}
+
+/// A byte string that is equal for two principals exactly when they compare equal: the name type is not part of it.
+String principalKey(const PrincipalName & principal)
+{
+    String key;
+    auto append = [&key](std::string_view part)
+    {
+        key += std::to_string(part.size());
+        key += ':';
+        key += part;
+    };
+    append(principal.realm);
+    for (const auto & component : principal.components)
+        append(component);
+    return key;
 }
 
 }
@@ -257,9 +364,10 @@ Keytab Keytab::parse(std::string_view bytes)
 VectorWithMemoryTracking<PrincipalName> Keytab::getPrincipals() const
 {
     VectorWithMemoryTracking<PrincipalName> result;
+    UnorderedSetWithMemoryTracking<String> seen;
     for (const auto & entry : entries)
     {
-        if (std::find(result.begin(), result.end(), entry.principal) == result.end())
+        if (seen.insert(principalKey(entry.principal)).second)
             result.push_back(entry.principal);
     }
     return result;
@@ -267,49 +375,22 @@ VectorWithMemoryTracking<PrincipalName> Keytab::getPrincipals() const
 
 VectorWithMemoryTracking<const KeytabEntry *> Keytab::findKeys(const PrincipalName & principal, Int32 enctype, UInt32 kvno) const
 {
-    VectorWithMemoryTracking<const KeytabEntry *> exact;
-    VectorWithMemoryTracking<const KeytabEntry *> truncated;
-    for (const auto & entry : entries)
-    {
-        if (!(entry.principal == principal) || !isSupportedEncryptionType(entry.key.type))
-            continue;
-        if (enctype != 0 && entry.key.type != enctype)
-            continue;
-        if (matchesKeyVersion(entry, kvno))
-            exact.push_back(&entry);
-        else if (entry.kvno < 256 && entry.kvno == (kvno & 0xff))
-            truncated.push_back(&entry);
-    }
-
-    auto result = exact.empty() ? std::move(truncated) : std::move(exact);
-    std::stable_sort(result.begin(), result.end(), [](const KeytabEntry * left, const KeytabEntry * right)
-    {
-        return left->kvno > right->kvno;
-    });
-    return result;
+    return findMatches(entries, enctype, kvno, /*all_kinds=*/ false, [&](const KeytabEntry & entry) { return entry.principal == principal; });
 }
 
 VectorWithMemoryTracking<const KeytabEntry *> Keytab::findAllKeys(Int32 enctype, UInt32 kvno) const
 {
-    VectorWithMemoryTracking<const KeytabEntry *> result;
-    for (const auto & entry : entries)
-    {
-        if (isSupportedEncryptionType(entry.key.type) && (enctype == 0 || entry.key.type == enctype) && matchesKeyVersion(entry, kvno))
-            result.push_back(&entry);
-    }
-    std::stable_sort(result.begin(), result.end(), [](const KeytabEntry * left, const KeytabEntry * right)
-    {
-        return left->kvno > right->kvno;
-    });
-    return result;
+    /// The entries of different principals are not comparable, so every kind of match is returned.
+    return findMatches(entries, enctype, kvno, /*all_kinds=*/ true, [](const KeytabEntry &) { return true; });
 }
 
 VectorWithMemoryTracking<Int32> Keytab::getEncryptionTypes(const PrincipalName & principal) const
 {
     VectorWithMemoryTracking<Int32> result;
+    UnorderedSetWithMemoryTracking<Int32> seen;
     for (const auto & entry : entries)
     {
-        if (entry.principal == principal && std::find(result.begin(), result.end(), entry.key.type) == result.end())
+        if (entry.principal == principal && seen.insert(entry.key.type).second)
             result.push_back(entry.key.type);
     }
     return result;

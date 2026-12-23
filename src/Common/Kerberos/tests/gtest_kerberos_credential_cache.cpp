@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <memory>
 
 #include <sys/stat.h>
 #include <unistd.h>
@@ -205,6 +206,7 @@ void expectEqual(const Credential & left, const Credential & right)
     EXPECT_EQ(left.renew_till, right.renew_till);
     EXPECT_EQ(left.ticket_flags, right.ticket_flags);
     EXPECT_EQ(left.ticket, right.ticket);
+    EXPECT_EQ(left.is_user_to_user, right.is_user_to_user);
 }
 
 void expectEqual(const CredentialCacheContents & left, const CredentialCacheContents & right)
@@ -231,11 +233,23 @@ Credential makeCredential(const String & client, const String & server, Int64 en
     return credential;
 }
 
+/// A new directory with an unpredictable name.
 std::filesystem::path makeTestDirectory()
 {
-    auto directory = std::filesystem::temp_directory_path() / ("kerberos_ccache_test_" + std::to_string(::getpid()));
-    std::filesystem::create_directories(directory);
-    return directory;
+    String pattern = (std::filesystem::temp_directory_path() / "kerberos_ccache_test_XXXXXX").string();
+    if (::mkdtemp(pattern.data()) == nullptr)
+        throw std::runtime_error("mkdtemp failed");
+    return pattern;
+}
+
+void writeFile(const std::filesystem::path & path, std::string_view data, mode_t mode)
+{
+    {
+        std::ofstream out(path, std::ios::binary);
+        out.write(data.data(), static_cast<std::streamsize>(data.size()));
+    }
+    /// Independent of the umask.
+    std::filesystem::permissions(path, static_cast<std::filesystem::perms>(mode));
 }
 
 }
@@ -376,9 +390,12 @@ TEST(KerberosCredentialCache, EveryTruncationIsSafe)
         auto full = parseCredentialCache(data);
         for (size_t size = 0; size < data.size(); ++size)
         {
+            /// An allocation of the exact size, so that a read past the end is seen by AddressSanitizer.
+            std::unique_ptr<char[]> prefix(new char[size]);
+            std::copy_n(data.data(), size, prefix.get());
             try
             {
-                auto contents = parseCredentialCache(std::string_view(data).substr(0, size));
+                auto contents = parseCredentialCache(std::string_view(prefix.get(), size));
                 /// A cut between credentials is a valid shorter cache.
                 ASSERT_LE(contents.credentials.size(), full.credentials.size()) << size;
                 for (size_t i = 0; i < contents.credentials.size(); ++i)
@@ -484,18 +501,11 @@ TEST(KerberosCredentialCache, FileStoreAndLoad)
     EXPECT_EQ(files, 1u);
 
     /// A file of MIT is read as well.
-    {
-        String data = fromHex(MIT_CACHE_V3_HEX);
-        std::ofstream out(directory / "mit", std::ios::binary);
-        out.write(data.data(), static_cast<std::streamsize>(data.size()));
-    }
+    writeFile(directory / "mit", fromHex(MIT_CACHE_V3_HEX), 0600);
     EXPECT_EQ(loadCredentialCache((directory / "mit").string())->credentials.size(), 5u);
 
     /// A malformed file is an exception, not an empty cache.
-    {
-        std::ofstream out(directory / "bad", std::ios::binary);
-        out << "not a cache";
-    }
+    writeFile(directory / "bad", "not a cache", 0600);
     EXPECT_THROW(loadCredentialCache((directory / "bad").string()), Exception);
     EXPECT_THROW(loadCredentialCache(directory.string()), Exception);
 
@@ -519,4 +529,95 @@ TEST(KerberosCredentialCache, OtherTypesLiveInMemory)
         expectEqual(*loaded, contents);
         EXPECT_FALSE(loadCredentialCache(name + "other").has_value());
     }
+}
+
+TEST(KerberosCredentialCache, UserToUserCredentials)
+{
+    CredentialCacheContents contents;
+    contents.default_principal = PrincipalName::parse("u@R");
+    Credential user_to_user = makeCredential("u@R", "HTTP/host@R", 9000);
+    user_to_user.is_user_to_user = true;
+    contents.credentials.push_back(user_to_user);
+    contents.credentials.push_back(makeCredential("u@R", "HTTP/host@R", 5000));
+
+    /// The flag survives a round trip, and the lookup never returns such a credential even if it lasts longer.
+    auto parsed = parseCredentialCache(serializeCredentialCache(contents));
+    expectEqual(parsed, contents);
+    EXPECT_TRUE(parsed.credentials[0].is_user_to_user);
+    const Credential * found = parsed.findCredential(PrincipalName::parse("HTTP/host@R"));
+    ASSERT_NE(found, nullptr);
+    EXPECT_EQ(found->end_time, 5000);
+
+    parsed.credentials.pop_back();
+    EXPECT_EQ(parsed.findCredential(PrincipalName::parse("HTTP/host@R")), nullptr);
+}
+
+TEST(KerberosCredentialCache, ComponentCountLimit)
+{
+    CredentialCacheContents contents;
+    contents.default_principal = PrincipalName::parse("u@R");
+    contents.default_principal.components.assign(256, "c");
+    EXPECT_EQ(parseCredentialCache(serializeCredentialCache(contents)).default_principal.components.size(), 256u);
+
+    /// The writer refuses more, and so does the reader when the count is patched.
+    contents.default_principal.components.push_back("c");
+    EXPECT_THROW(serializeCredentialCache(contents), Exception);
+    contents.default_principal.components.assign(1, "c");
+    String bytes = serializeCredentialCache(contents);
+    /// Header, then the name type, then the count of components.
+    ASSERT_EQ(bytes.substr(8, 4), String("\x00\x00\x00\x01", 4));
+    bytes[10] = '\x01';
+    bytes[11] = '\x01';
+    bytes += String(257 * 5, 'x');
+    EXPECT_THROW(parseCredentialCache(bytes), Exception);
+}
+
+TEST(KerberosCredentialCache, FileChecks)
+{
+    namespace fs = std::filesystem;
+    fs::path directory = makeTestDirectory();
+    String path = (directory / "cc").string();
+    String data = fromHex(MIT_CACHE_V4_HEX);
+
+    /// Readable by the group or by others is accepted, as in MIT; writable is refused.
+    for (mode_t mode : {0600, 0400, 0640, 0644})
+    {
+        writeFile(path, data, mode);
+        EXPECT_TRUE(loadCredentialCache(path).has_value()) << mode;
+    }
+    for (mode_t mode : {0620, 0602, 0660, 0666})
+    {
+        writeFile(path, data, mode);
+        EXPECT_THROW(loadCredentialCache(path), Exception) << mode;
+    }
+
+    /// A FIFO without a writer is refused at once, the open does not wait for a writer.
+    String fifo = (directory / "fifo").string();
+    ASSERT_EQ(::mkfifo(fifo.c_str(), 0600), 0);
+    EXPECT_THROW(loadCredentialCache("FILE:" + fifo), Exception);
+
+    /// A symbolic link is followed, the checks apply to its target.
+    writeFile(path, data, 0600);
+    fs::create_symlink(path, directory / "link");
+    EXPECT_TRUE(loadCredentialCache((directory / "link").string()).has_value());
+
+    /// A NUL byte would cut the name: the existing cache must stay untouched.
+    auto contents = parseCredentialCache(data);
+    EXPECT_THROW(loadCredentialCache(path + String(1, '\0') + "x"), Exception);
+    EXPECT_THROW(storeCredentialCache(path + String(1, '\0') + "x", contents), Exception);
+    EXPECT_TRUE(loadCredentialCache(path).has_value());
+
+    /// A cache larger than the reader accepts is not written, and the old one stays.
+    CredentialCacheContents huge = contents;
+    huge.credentials[0].ticket = String(16 * 1024 * 1024, 'x');
+    EXPECT_THROW(storeCredentialCache(path, huge), Exception);
+    EXPECT_EQ(loadCredentialCache(path)->credentials.size(), contents.credentials.size());
+
+    /// A failed store removes nothing but its own temporary file.
+    size_t files = 0;
+    for ([[maybe_unused]] const auto & item : fs::directory_iterator(directory))
+        ++files;
+    EXPECT_EQ(files, 3u);
+
+    fs::remove_all(directory);
 }
