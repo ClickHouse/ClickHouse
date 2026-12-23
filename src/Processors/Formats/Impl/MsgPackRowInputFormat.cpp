@@ -3,7 +3,6 @@
 #include <Common/assert_cast.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/checkStackSize.h>
-#include <Common/quoteString.h>
 #include <Core/Defines.h>
 #include <Core/UUID.h>
 #include <IO/ReadBufferFromMemory.h>
@@ -1073,11 +1072,7 @@ void registerMsgPackSchemaReader(FormatFactory & factory)
     factory.registerAdditionalInfoForSchemaCacheGetter("MsgPack", [](const FormatSettings & settings)
     {
             String result = getAdditionalFormatInfoForAllRowBasedFormats(settings);
-            /// The names are quoted: `schema_inference_hints` in the common part is free text too, and two free texts
-            /// without quotes could give equal keys for different settings.
-            return result + fmt::format(
-                ", number_of_columns={}, column_names_for_schema_inference={}",
-                settings.msgpack.number_of_columns, quoteString(settings.column_names_for_schema_inference));
+            return result + fmt::format(", number_of_columns={}", settings.msgpack.number_of_columns);
     });
     /// A row is as many values as there are columns.
     factory.registerNumRowsDependOnColumnNamesChecker("MsgPack", [](const FormatSettings &) { return true; });
