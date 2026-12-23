@@ -348,7 +348,7 @@ static std::shared_ptr<IJoin> tryCreateJoin(
     if (algorithm == JoinAlgorithm::PARTIAL_MERGE ||
         algorithm == JoinAlgorithm::PREFER_PARTIAL_MERGE)
     {
-        if (MergeJoin::isSupported(table_join))
+        if (MergeJoin::isSupported(*table_join->getJoinSpec()))
             return std::make_shared<MergeJoin>(table_join, right_table_expression_header);
     }
 
@@ -379,9 +379,9 @@ static std::shared_ptr<IJoin> tryCreateJoin(
     /// hash-sharded set of independent per-shard merge joins (see `optimizeJoinByShards`).
     if (algorithm == JoinAlgorithm::FULL_SORTING_MERGE || algorithm == JoinAlgorithm::PARALLEL_FULL_SORTING_MERGE)
     {
-        if (FullSortingMergeJoin::isSupported(table_join))
+        if (!table_join->isSpecialStorage() && FullSortingMergeJoin::isSupported(*table_join->getJoinSpec()))
             return std::make_shared<FullSortingMergeJoin>(
-                table_join, right_table_expression_header, /*null_direction_=*/1,
+                table_join, /*null_direction_=*/1,
                 /*is_parallel_=*/algorithm == JoinAlgorithm::PARALLEL_FULL_SORTING_MERGE);
     }
 
@@ -432,7 +432,7 @@ static std::shared_ptr<IJoin> tryCreateJoin(
                 params.join_any_take_last_row);
         }
 
-        if (MergeJoin::isSupported(table_join))
+        if (MergeJoin::isSupported(*table_join->getJoinSpec()))
             return std::make_shared<JoinSwitcher>(
                 table_join, right_table_expression_header, params.join_any_take_last_row, stats_collecting_params);
         return HashJoin::create(

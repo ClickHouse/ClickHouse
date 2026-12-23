@@ -137,9 +137,7 @@ Columns materializeColumns(const Block & block, const VectorWithMemoryTracking<s
 /// Like materializeColumns, but keeps LowCardinality columns as-is (only removes Const/Sparse). Used
 /// for the probe side of single-LowCardinality-column joins, whose key getter consumes the dictionary.
 Columns materializeColumnsKeepLowCardinality(const Block & block, const VectorWithMemoryTracking<size_t> & positions);
-ColumnRawPtrs materializeColumnsInplace(Block & block, const Names & names);
 ColumnRawPtrs getRawPointers(const Columns & columns);
-void restoreLowCardinalityInplace(Block & block, const Names & lowcard_keys);
 
 ColumnRawPtrs extractKeysForJoin(const Block & block_keys, const VectorWithMemoryTracking<size_t> & key_positions);
 
@@ -149,16 +147,8 @@ Block materializeColumnsFromRightBlock(Block block, const Block & sample_block);
 /// `block_positions[i]` is the position in `block` of column `i` of `sample_block`.
 Block materializeColumnsFromRightBlock(Block block, const Block & sample_block, const VectorWithMemoryTracking<size_t> & block_positions);
 
-/// Throw an exception if join condition column cannot be used in boolean context
-void checkTypesOfMasks(const Block & block_left, const String & condition_name_left,
-                       const Block & block_right, const String & condition_name_right);
-
 /// The type that the algorithms compare a key by: two keys match when they differ only in `Nullable` and `LowCardinality`.
 DataTypePtr getComparisonTypeOfKey(const DataTypePtr & type);
-
-/// Throw an exception if blocks have different types of key columns. Compare up to Nullability.
-void checkTypesOfKeys(const Block & block_left, const Names & key_names_left,
-                      const Block & block_right, const Names & key_names_right);
 
 void createMissedColumns(Block & block);
 /// `sources[i]` is the column of the left or of the right totals that column `i` of `out_block` holds.
@@ -191,20 +181,15 @@ bool typesEqualUpToNullability(DataTypePtr left_type, DataTypePtr right_type);
 bool isExactJoinKeyEquality(const DataTypePtr & left_type, const DataTypePtr & right_type);
 
 /// Return mask array of type ColumnUInt8 for specified column. Source should have type UInt8 or Nullable(UInt8).
-JoinMask getColumnAsMask(const Block & block, const String & column_name);
 /// Without a position, every row passes.
 JoinMask getColumnAsMask(const Block & block, std::optional<size_t> position);
 
-/// Split key and other columns by keys name list
-void splitAdditionalColumns(const Names & key_names, const Block & sample_block, Block & block_keys, Block & block_others);
-/// The same by the positions of the keys in `sample_block`. Each `*_positions` gets the position in `sample_block`
+/// Split the columns of `sample_block` into the keys and the others. Each `*_positions` gets the position in `sample_block`
 /// of each column of its block.
 void splitAdditionalColumns(
     const VectorWithMemoryTracking<size_t> & key_positions, const Block & sample_block,
     Block & block_keys, VectorWithMemoryTracking<size_t> & block_keys_positions,
     Block & block_others, VectorWithMemoryTracking<size_t> & block_others_positions);
-
-void changeLowCardinalityInplace(ColumnWithTypeAndName & column);
 
 template <Fn<size_t(size_t)> Sharder>
 IColumn::Selector hashToSelector(PaddedSpan<const UInt32> hashes, Sharder sharder)

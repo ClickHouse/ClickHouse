@@ -16,6 +16,7 @@ namespace DB
 {
 
 class TableJoin;
+struct JoinSpec;
 class MergeJoinCursor;
 struct MergeJoinEqualRange;
 class RowBitmaps;
@@ -130,7 +131,7 @@ public:
     /// away instead of waiting for the size limits to trip.
     void spillRightBlocksToDisk();
 
-    static bool isSupported(const std::shared_ptr<TableJoin> & table_join);
+    static bool isSupported(const JoinSpec & join_spec);
     static bool isSupported(JoinKind kind, JoinStrictness strictness);
 
 private:
@@ -163,24 +164,26 @@ private:
     SizeLimits size_limits;
     SortDescription left_sort_description;
     SortDescription right_sort_description;
-    SortDescription left_merge_description;
-    SortDescription right_merge_description;
+    /// The columns of the right input, and then the condition key if the join has one.
     Block right_sample_block;
-    Block right_table_keys;
     /// Columns from right side of join, both key and additional
     Block right_columns_to_add;
+    VectorWithMemoryTracking<size_t> right_columns_to_add_positions;
     SortedBlocksWriter::Blocks right_blocks;
 
-    Names key_names_right;
-    Names key_names_left;
+    VectorWithMemoryTracking<size_t> left_key_positions;
+    VectorWithMemoryTracking<size_t> right_key_positions;
 
     /// Additional conditions for rows to join from JOIN ON section.
     /// Only rows where conditions are met can be joined.
-    String mask_column_name_left;
-    String mask_column_name_right;
+    std::optional<size_t> left_condition;
+    std::optional<size_t> right_condition;
 
-    Blocks min_max_right_blocks;
-    std::shared_ptr<SortedBlocksBuffer> left_blocks_buffer;
+    /// The left columns that the result does not have, and the condition key.
+    std::set<size_t> left_positions_to_remove;
+
+    /// The keys of the first and of the last row of each right block.
+    VectorWithMemoryTracking<Columns> min_max_right_blocks;
     std::shared_ptr<RowBitmaps> used_rows_bitmap;
     /// INNER ANY must emit one row per KEY, not one row per matching left row - the semantics
     /// `HashJoin` implements with a claim-once flag per hash-table entry. Here the claim target
@@ -214,11 +217,6 @@ private:
     const bool is_left;
     const bool is_right;
     const bool is_full;
-    /// Mirror of `HashJoin::canRemoveColumnsFromLeftBlock`: the join emits only the output left
-    /// columns, matching the hash join's layout (and the plan's join output header) exactly -
-    /// required for the `SpillingHashJoin` fallback, whose header the plan computes from the
-    /// hash join. See `removeNonOutputLeftColumns`.
-    const bool prune_left_columns;
     bool keep_left_block_order = false;
     const size_t max_joined_block_rows;
     /// Byte cap of one output chunk, honored by the order-preserving probe (the classic probe
@@ -237,14 +235,9 @@ private:
     std::atomic<UInt64> total_left_rows{0};
     std::atomic<UInt64> matched_left_rows{0};
 
-    Names lowcard_right_keys;
-
     LoggerPtr log;
 
     void changeLeftColumns(Block & block, MutableColumns && columns) const;
-    void checkTypesOfKeys(const Block & block) const;
-    std::set<size_t> getNonOutputLeftPositions(const Block & block) const;
-    void removeNonOutputLeftColumns(Block & block) const;
     void addRightColumns(Block & block, MutableColumns && columns);
 
     template <bool is_all>
@@ -295,8 +288,8 @@ private:
 
     void initRightTableWriter();
 
-    bool needConditionJoinColumn() const;
-    void addConditionJoinColumn(Block & block, JoinTableSide block_side) const;
+    bool hasConditionKey() const;
+    void addConditionKey(Block & block, JoinTableSide side) const;
 };
 
 }

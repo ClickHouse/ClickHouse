@@ -2,10 +2,7 @@
 
 #include <Interpreters/IJoin.h>
 #include <Interpreters/JoinSpec.h>
-#include <Interpreters/JoinUtils.h>
 #include <Interpreters/TableJoin.h>
-#include <DataTypes/DataTypeNullable.h>
-#include <DataTypes/DataTypeLowCardinality.h>
 #include <Common/logger_useful.h>
 #include <Poco/Logger.h>
 
@@ -16,21 +13,19 @@ namespace ErrorCodes
 {
     extern const int LOGICAL_ERROR;
     extern const int NOT_IMPLEMENTED;
-    extern const int TYPE_MISMATCH;
 }
 
 /// Dummy class, actual joining is done by MergeTransform
 class FullSortingMergeJoin : public IJoin
 {
 public:
-    explicit FullSortingMergeJoin(std::shared_ptr<TableJoin> table_join_, SharedHeader & right_sample_block_,
-                                  int null_direction_ = 1, bool is_parallel_ = false)
+    explicit FullSortingMergeJoin(std::shared_ptr<TableJoin> table_join_, int null_direction_ = 1, bool is_parallel_ = false)
         : table_join(table_join_)
-        , right_sample_block(right_sample_block_)
         , null_direction(null_direction_)
         , is_parallel(is_parallel_)
     {
-        checkTypesOfKeys();
+        if (!isSupported(getJoinSpec()))
+            throw DB::Exception(ErrorCodes::NOT_IMPLEMENTED, "FullSortingMergeJoin doesn't support specified query");
         LOG_TRACE(getLogger("FullSortingMergeJoin"), "Will use full sorting merge join");
     }
 
@@ -53,9 +48,9 @@ public:
 
     [[nodiscard]] std::shared_ptr<IJoin> clone(const std::shared_ptr<TableJoin> & table_join_,
         SharedHeader,
-        SharedHeader right_sample_block_) const override
+        SharedHeader) const override
     {
-        return std::make_shared<FullSortingMergeJoin>(table_join_, right_sample_block_, null_direction, is_parallel);
+        return std::make_shared<FullSortingMergeJoin>(table_join_, null_direction, is_parallel);
     }
 
     [[nodiscard]] int getNullDirection() const { return null_direction; }
@@ -80,65 +75,15 @@ public:
         return isInner(kind) || isLeft(kind) || isRight(kind) || isFull(kind);
     }
 
-    static bool isSupported(const std::shared_ptr<TableJoin> & table_join)
+    /// The actual joining is done by `MergeJoinAlgorithm`. It never evaluates a condition, so accepting one here
+    /// would silently drop it.
+    static bool isSupported(const JoinSpec & join_spec)
     {
-        if (!table_join->oneDisjunct())
-            return false;
-
-        /// The actual joining is done by MergeJoinAlgorithm, which only implements
-        /// Any/All/Asof strictness and Inner/Left/Right/Full kind (Asof restricted to Left/Inner).
-        /// Decline anything else here so chooseJoinAlgorithm falls back to another algorithm
-        /// instead of building a pipeline that raises a query exception later.
-        if (!isMergeAlgorithmStrictnessAndKindSupported(table_join->kind(), table_join->strictness()))
-            return false;
-
-        /// `MergeJoinAlgorithm` never evaluates a mixed (cross-side non-equi) `ON` condition, so
-        /// accepting one here would silently drop it.
-        if (table_join->getMixedJoinExpression())
-            return false;
-
-        bool support_storage = !table_join->isSpecialStorage();
-
-        const auto & on_expr = table_join->getOnlyClause();
-        bool support_conditions = on_expr.analyzer_left_filter_condition_column_name.empty()
-            && on_expr.analyzer_right_filter_condition_column_name.empty();
-
-        return support_conditions && support_storage;
+        return !join_spec.mixed && join_spec.clauses.size() == 1
+            && !join_spec.clauses.front().left_condition && !join_spec.clauses.front().right_condition
+            && isMergeAlgorithmStrictnessAndKindSupported(join_spec.kind, join_spec.strictness);
     }
 
-private:
-    void checkTypesOfKeys() const
-    {
-        if (!isSupported(table_join))
-            throw DB::Exception(ErrorCodes::NOT_IMPLEMENTED, "FullSortingMergeJoin doesn't support specified query");
-
-        const auto & join_spec = table_join->getJoinSpec();
-        if (!join_spec)
-            throw DB::Exception(ErrorCodes::LOGICAL_ERROR, "FullSortingMergeJoin has no join specification");
-
-        const auto & onexpr = table_join->getOnlyClause();
-        for (size_t i = 0; i < onexpr.key_names_left.size(); ++i)
-        {
-            DataTypePtr left_type = join_spec->left_header->getByName(onexpr.key_names_left[i]).type;
-            DataTypePtr right_type = right_sample_block->getByName(onexpr.key_names_right[i]).type;
-
-            /// `FullMergeJoinCursor` strips `LowCardinality` and moves a `Nullable` into a separate null map, so keys differing
-            /// only in those wrappers compare correctly; any other difference should have been converted by an earlier pipeline
-            /// step.
-            bool type_equals = JoinCommon::getComparisonTypeOfKey(left_type)->equals(*JoinCommon::getComparisonTypeOfKey(right_type));
-
-            if (!type_equals)
-            {
-                throw DB::Exception(
-                    ErrorCodes::TYPE_MISMATCH,
-                    "Type mismatch of columns to JOIN by: {} :: {} at left, {} :: {} at right",
-                    onexpr.key_names_left[i], left_type->getName(),
-                    onexpr.key_names_right[i], right_type->getName());
-            }
-        }
-    }
-
-public:
     [[nodiscard]] size_t getTotalRowCount() const override
     {
         throw Exception(ErrorCodes::LOGICAL_ERROR, "FullSortingMergeJoin::getTotalRowCount should not be called");
@@ -166,7 +111,6 @@ public:
 
 private:
     std::shared_ptr<TableJoin> table_join;
-    SharedHeader right_sample_block;
     int null_direction;
     bool is_parallel;
 };

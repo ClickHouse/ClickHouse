@@ -40,9 +40,7 @@ namespace DB
 
 namespace ErrorCodes
 {
-    extern const int INVALID_JOIN_ON_EXPRESSION;
     extern const int LOGICAL_ERROR;
-    extern const int TYPE_MISMATCH;
 }
 
 namespace
@@ -218,22 +216,6 @@ Block materializeColumnsFromRightBlock(Block block, const Block & sample_block, 
         materializeColumnFromRightBlock(block.getByPosition(block_positions[i]), sample_block.getByPosition(i));
 
     return block;
-}
-
-void changeLowCardinalityInplace(ColumnWithTypeAndName & column)
-{
-    if (column.type->lowCardinality())
-    {
-        column.type = recursiveRemoveLowCardinality(column.type);
-        column.column = column.column->convertToFullColumnIfLowCardinality();
-    }
-    else
-    {
-        column.type = make_intrusive<DataTypeLowCardinality>(column.type);
-        MutableColumnPtr lc = column.type->createColumn();
-        typeid_cast<ColumnLowCardinality &>(*lc).insertRangeFromFullColumn(*column.column, 0, column.column->size());
-        column.column = std::move(lc);
-    }
 }
 
 /// Mirrors `validateNestedTypesForAccurateCastOrNull` in CastOverloadResolver.cpp: `accurateCastOrNull`
@@ -530,21 +512,6 @@ static ColumnPtr materializeColumn(const ColumnPtr & column)
     return recursiveRemoveLowCardinality(removeSpecialRepresentations(column->convertToFullColumnIfConst()));
 }
 
-ColumnRawPtrs materializeColumnsInplace(Block & block, const Names & names)
-{
-    ColumnRawPtrs ptrs;
-    ptrs.reserve(names.size());
-
-    for (const auto & column_name : names)
-    {
-        auto & column = block.getByName(column_name).column;
-        column = materializeColumn(column);
-        ptrs.push_back(column.get());
-    }
-
-    return ptrs;
-}
-
 Columns materializeColumns(const Block & block, const VectorWithMemoryTracking<size_t> & positions)
 {
     Columns materialized;
@@ -592,24 +559,6 @@ ColumnRawPtrs getRawPointers(const Columns & columns)
     return ptrs;
 }
 
-void restoreLowCardinalityInplace(Block & block, const Names & lowcard_keys)
-{
-    for (const auto & column_name : lowcard_keys)
-    {
-        if (!block.has(column_name))
-            continue;
-        if (auto & col = block.getByName(column_name); !col.type->lowCardinality())
-            JoinCommon::changeLowCardinalityInplace(col);
-    }
-
-    for (size_t i = 0; i < block.columns(); ++i)
-    {
-        auto & col = block.getByPosition(i);
-        if (col.type->lowCardinality() && col.column && !col.column->lowCardinality())
-            col.column = changeLowCardinality(col.column, col.type->createColumn());
-    }
-}
-
 ColumnRawPtrs extractKeysForJoin(const Block & block_keys, const VectorWithMemoryTracking<size_t> & key_positions)
 {
     size_t keys_size = key_positions.size();
@@ -633,46 +582,6 @@ ColumnRawPtrs extractKeysForJoin(const Block & block_keys, const VectorWithMemor
 DataTypePtr getComparisonTypeOfKey(const DataTypePtr & type)
 {
     return removeNullable(recursiveRemoveLowCardinality(type));
-}
-
-void checkTypesOfKeys(const Block & block_left, const Names & key_names_left,
-                      const Block & block_right, const Names & key_names_right)
-{
-    size_t keys_size = key_names_left.size();
-
-    for (size_t i = 0; i < keys_size; ++i)
-    {
-        DataTypePtr left_type = getComparisonTypeOfKey(block_left.getByName(key_names_left[i]).type);
-        DataTypePtr right_type = getComparisonTypeOfKey(block_right.getByName(key_names_right[i]).type);
-
-        if (!left_type->equals(*right_type))
-        {
-            throw DB::Exception(
-                ErrorCodes::TYPE_MISMATCH,
-                "Type mismatch of columns to JOIN by: {} :: {} at left, {} :: {} at right",
-                key_names_left[i], left_type->getName(),
-                key_names_right[i], right_type->getName());
-        }
-    }
-}
-
-void checkTypesOfMasks(const Block & block_left, const String & condition_name_left,
-                       const Block & block_right, const String & condition_name_right)
-{
-    auto check_cond_column_type = [](const Block & block, const String & col_name)
-    {
-        if (col_name.empty())
-            return;
-
-        DataTypePtr dtype = block.getByName(col_name).type;
-
-        if (!dtype->canBeUsedInBooleanContext())
-            throw Exception(ErrorCodes::INVALID_JOIN_ON_EXPRESSION,
-                            "Expected logical expression in JOIN ON section, got unexpected column '{}' of type '{}'",
-                            col_name, dtype->getName());
-    };
-    check_cond_column_type(block_left, condition_name_left);
-    check_cond_column_type(block_right, condition_name_right);
 }
 
 void createMissedColumns(Block & block)
@@ -771,13 +680,6 @@ static ColumnPtr castToBoolColumn(ColumnPtr column)
     return column;
 }
 
-JoinMask getColumnAsMask(const Block & block, const String & column_name)
-{
-    if (column_name.empty())
-        return JoinMask(true, block.rows());
-    return getColumnAsMask(block, block.getPositionByName(column_name));
-}
-
 JoinMask getColumnAsMask(const Block & block, std::optional<size_t> position)
 {
     if (!position)
@@ -844,22 +746,6 @@ void splitAdditionalColumns(
             continue;
         block_others.insert(materialized.getByPosition(position));
         block_others_positions.push_back(position);
-    }
-}
-
-void splitAdditionalColumns(const Names & key_names, const Block & sample_block, Block & block_keys, Block & block_others)
-{
-    block_others = materializeBlock(sample_block);
-
-    for (const String & column_name : key_names)
-    {
-        /// Extract right keys with correct keys order. There could be the same key names.
-        if (!block_keys.has(column_name))
-        {
-            auto & col = block_others.getByName(column_name);
-            block_keys.insert(col);
-            block_others.erase(column_name);
-        }
     }
 }
 

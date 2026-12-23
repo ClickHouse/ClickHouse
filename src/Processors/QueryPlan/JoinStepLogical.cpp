@@ -1798,17 +1798,16 @@ static bool tryAddDisjunctiveConditions(
 }
 
 static void addSortingForMergeJoin(
-    const FullSortingMergeJoin * join_ptr,
+    const JoinSpec & join_spec,
     QueryPlan::Node *& left_node,
     QueryPlan::Node *& right_node,
     QueryPlan::Nodes & nodes,
     const SortingStep::Settings & sort_settings,
     const JoinSettings & join_settings,
-    const TableJoin & table_join,
     size_t max_step_description_length)
 {
-    auto join_kind = table_join.kind();
-    auto join_strictness = table_join.strictness();
+    auto join_kind = join_spec.kind;
+    auto join_strictness = join_spec.strictness;
     auto add_sorting = [&] (QueryPlan::Node *& node, const Names & key_names, JoinTableSide join_table_side)
     {
         SortDescription sort_description;
@@ -1833,7 +1832,9 @@ static void addSortingForMergeJoin(
         return static_cast<CreateSetAndFilterOnTheFlyStep *>(node->step.get());
     };
 
-    const auto & join_clause = join_ptr->getTableJoin().getOnlyClause();
+    const auto & clause = join_spec.getOnlyClause();
+    const auto left_keys = join_spec.getKeyNames(clause, JoinTableSide::Left);
+    const auto right_keys = join_spec.getKeyNames(clause, JoinTableSide::Right);
 
     bool join_type_allows_filtering = (join_strictness == JoinStrictness::All || join_strictness == JoinStrictness::Any)
                                     && (isInner(join_kind) || isLeft(join_kind) || isRight(join_kind));
@@ -1853,12 +1854,12 @@ static void addSortingForMergeJoin(
     /// Sorting on a stream with const keys can start returning rows immediately and pipeline may stuck.
     /// Note: it's also doesn't work with the read-in-order optimization.
     /// No checks here because read in order is not applied if we have `CreateSetAndFilterOnTheFlyStep` in the pipeline between the reading and sorting steps.
-    bool has_non_const_keys = has_non_const(*left_node->step->getOutputHeader(), join_clause.key_names_left)
-        && has_non_const(*right_node->step->getOutputHeader() , join_clause.key_names_right);
+    bool has_non_const_keys = has_non_const(*left_node->step->getOutputHeader(), left_keys)
+        && has_non_const(*right_node->step->getOutputHeader() , right_keys);
     if (join_settings.max_rows_in_set_to_optimize_join > 0 && join_type_allows_filtering && has_non_const_keys)
     {
-        auto * left_set = add_create_set(left_node, join_clause.key_names_left, JoinTableSide::Left);
-        auto * right_set = add_create_set(right_node, join_clause.key_names_right, JoinTableSide::Right);
+        auto * left_set = add_create_set(left_node, left_keys, JoinTableSide::Left);
+        auto * right_set = add_create_set(right_node, right_keys, JoinTableSide::Right);
 
         if (isInnerOrLeft(join_kind))
             right_set->setFiltering(left_set->getSet());
@@ -1867,8 +1868,8 @@ static void addSortingForMergeJoin(
             left_set->setFiltering(right_set->getSet());
     }
 
-    add_sorting(left_node, join_clause.key_names_left, JoinTableSide::Left);
-    add_sorting(right_node, join_clause.key_names_right, JoinTableSide::Right);
+    add_sorting(left_node, left_keys, JoinTableSide::Left);
+    add_sorting(right_node, right_keys, JoinTableSide::Right);
 }
 
 /// `actions` in a form that the rule of names binds to `header`. Input `i` of `actions` reads the column
@@ -2059,9 +2060,9 @@ static void constructPhysicalStep(
 
     makeExpressionNodeOnTopOf(*join_right_node, std::move(right_pre_join_actions), nodes, makeDescription("Right Pre Join Actions"));
 
-    if (const auto * fsmjoin = dynamic_cast<const FullSortingMergeJoin *>(join_ptr.get()))
-        addSortingForMergeJoin(fsmjoin, join_left_node, join_right_node, nodes,
-            sorting_settings, join_settings, fsmjoin->getTableJoin(), optimization_settings.max_step_description_length);
+    if (dynamic_cast<const FullSortingMergeJoin *>(join_ptr.get()))
+        addSortingForMergeJoin(*join_spec, join_left_node, join_right_node, nodes,
+            sorting_settings, join_settings, optimization_settings.max_step_description_length);
 
     /// The join returns each column that the post-join actions read once, in the order of `outputs`.
     InputPositions post_join_positions;
