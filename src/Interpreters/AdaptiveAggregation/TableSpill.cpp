@@ -64,7 +64,7 @@ public:
         , table(table_)
         , layout(producer.session->layout)
         , first_bucket(producer.index * ADAPTIVE_AGGREGATION_NUM_BUCKETS / producer.session->producers)
-        , format(aggregator.adaptive_packed_key_bytes, aggregator.ranksByCountState())
+        , format(aggregator.adaptive_packed_key_bytes, aggregator.has_nullable_keys, aggregator.ranksByCountState())
         , streams(producer.session->spill_streams, table.memoryUsage(), aggregator.params.min_free_disk_space)
         , large_threshold(std::max(table.memoryUsage() / ADAPTIVE_AGGREGATION_NUM_BUCKETS, adaptive_large_states_min_bytes))
         , states_out([this]() -> WriteBuffer & { return startStreamedGroup(*current_group); })
@@ -327,10 +327,9 @@ void Aggregator::spillAdaptiveTable(
     chassert(table.hasData());
     chassert(!aggregator_tracker || CurrentThread::getMemoryTracker()->getParent() == table.memory_tracker.get());
 
-    /// The top-K pruning bounds the groups on disk by the count bins alone: the merge would have to read the groups to
-    /// rank them.
+    /// Record the ranks before spilling so the merge can prune groups without reading them back.
     if (params.adaptiveTopKPrunes() && !adaptive.count_bins.isAllocated())
-        adaptive.count_bins.allocate();
+        adaptive.count_bins.allocate(/*extremum=*/bucket_top_k_rank == BucketTopKRank::Extremum);
     accountAdaptiveTable(table, adaptive, /*ranks_groups=*/params.adaptiveTopKPrunes(), /*max_count_per_bucket=*/nullptr);
 
     WrittenGroups written;

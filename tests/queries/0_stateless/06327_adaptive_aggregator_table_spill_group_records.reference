@@ -16,8 +16,11 @@ String, legacy table, no aggregates	1
 UInt32 and String, states	1
 UInt32 and String, count	1
 UInt32 and String, no aggregates	1
+Nullable(UInt16) and Nullable(String), states	1
+Nullable(UInt16) and Nullable(String), count	1
+Nullable(UInt16) and Nullable(String), no aggregates	1
 two String, states	1
 two String, count	1
 two String, no aggregates	1
 UInt64, any	1
-cells	22	every one wrote its tables	1	before they froze	1
+cells	25	every one wrote its tables	1	before they froze	1

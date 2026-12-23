@@ -15,6 +15,7 @@ class AdaptiveTopKThreshold;
 /// each producer reports the rank in every table it spills and in the table it keeps in memory.
 /// After the finish barrier the ranks give the following bounds.
 /// - The sum of the counts is the exact `count`.
+/// - The largest rank is exact for `max` and `min`, whose ranks increase towards the better value.
 /// - A `uniqExact` union has at least as many elements as the largest set and at most their sum.
 ///
 /// The threshold can use a bound before any unit merges (see `offerBeforeMerge`). The unit holding
@@ -28,26 +29,31 @@ public:
     {
         /// Whether some table holds the NULL key. Its rank there can be 0.
         bool held = false;
-        UInt64 sum = 0;
+        UInt64 upper_bound = 0;
         UInt64 max = 0;
 
-        void add(const TableRanks & other)
+        void add(const TableRanks & other, bool extremum)
         {
             held |= other.held;
-            sum += other.sum;
             max = std::max(max, other.max);
+            upper_bound = extremum ? max : upper_bound + other.upper_bound;
         }
-        void add(UInt64 rank) { add(TableRanks{.held = true, .sum = rank, .max = rank}); }
+
+        void add(UInt64 rank, bool extremum)
+        {
+            add(TableRanks{.held = true, .upper_bound = rank, .max = rank}, extremum);
+        }
     };
 
     /// Adds the ranks of the NULL key in the tables of a producer. The caller holds the session's
     /// `producer_buffers_mutex`.
-    void addProducerRanks(const TableRanks & producer_ranks) { ranks.add(producer_ranks); }
+    void addProducerRanks(const TableRanks & producer_ranks, bool extremum) { ranks.add(producer_ranks, extremum); }
 
-    /// The exact count for `count` and an upper bound for `uniqExact`. Zero if no table held the key.
-    [[nodiscard]] UInt64 rankSum() const { return ranks.sum; }
+    /// The exact rank for `count`, `max` and `min`, and an upper bound for `uniqExact`.
+    /// Returns zero if no table held the key.
+    [[nodiscard]] UInt64 upperBound() const { return ranks.upper_bound; }
 
-    /// Offers the exact count in either order. For distinct counts only a descending top-K can use
+    /// Offers the exact rank in either order. For distinct counts only a descending top-K can use
     /// the largest individual set as a floor. The caller has finished every producer.
     void offerBeforeMerge(AdaptiveTopKThreshold & threshold, bool ascending_, bool exact_ranks);
 

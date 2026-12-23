@@ -1,12 +1,12 @@
 #include <algorithm>
 #include <optional>
 
-#include <Columns/ColumnsNumber.h>
 #include <Common/MemoryTrackerSwitcher.h>
 #include <Common/ProfileEvents.h>
 #include <Common/SipHash.h>
 #include <Common/logger_useful.h>
 #include <Interpreters/AdaptiveAggregation/AdaptiveAggregationImpl.h>
+#include <Interpreters/AdaptiveAggregation/Combining/AdaptiveRowSelection.h>
 #include <Interpreters/AdaptiveAggregation/TableCells.h>
 #include <Interpreters/Aggregator.h>
 #include <Interpreters/HashTablesStatistics.h>
@@ -81,6 +81,23 @@ bool Aggregator::adaptiveStagingRepeats(const AdaptiveAggregationProducer & adap
         > state_bytes * frozen.staged_records * state_cost_multiplier;
 }
 
+void Aggregator::addExtremumRanksToBins(const Columns & columns, AdaptiveAggregationProducer & adaptive) const
+{
+    const auto & misses = adaptive.misses;
+    const size_t total = misses.size();
+    const UInt64 * hashes = misses.getHashes().data();
+    const IColumn & column = *columns[aggregates_positions[params.bucket_top_k_rank_index][0]];
+    /// A record that keeps a row per ordering group holds the best row of the rank aggregate in its slot.
+    size_t slot = 0;
+    if (adaptive_row_selection)
+        slot = adaptive_row_selection->aggregate_slots[params.bucket_top_k_rank_index].value_or(0);
+    auto & images = adaptive.extremum_images;
+    images.resize(total);
+    fillOrderedImages(bucket_top_k_extremum_type, column, misses.slotRows(slot), total, images.data());
+    for (size_t i = 0; i < total; ++i)
+        adaptive.count_bins.addExtreme(hashes[i], extremumRankKey(images[i]));
+}
+
 void Aggregator::accountStagedBatch(
     const Columns & columns, AdaptiveAggregationProducer & adaptive, const AdaptiveStagedBytes & staged) const
 {
@@ -99,7 +116,9 @@ void Aggregator::accountStagedBatch(
     /// and that of a row selection that counts rows once a record stands for several rows. Every record of
     /// any other batch stands for one row. A record that replaced an earlier one also carries the rows of
     /// that record, which left the bins with it (see `AdaptiveMissCombiner`).
-    if (adaptive.count_bins.isAllocated())
+    if (adaptive.count_bins.isExtremum())
+        addExtremumRanksToBins(columns, adaptive);
+    else if (adaptive.count_bins.holdsRowCounts())
     {
         const bool has_multiplicities = misses.hasMultiplicities();
         const auto & multiplicities = misses.getMultiplicities();
@@ -211,7 +230,7 @@ AdaptiveAggregationSessionPtr Aggregator::createAdaptiveSession(size_t producers
         AdaptivePartitionLayout::forProducers(producers, params.max_bytes_before_external_group_by),
         tmp_data,
         params.max_bytes_before_external_group_by,
-        params.adaptiveTopKPrunes() ? std::make_unique<AdaptiveTopKPruning>() : nullptr,
+        params.adaptiveTopKPrunes() ? std::make_unique<AdaptiveTopKPruning>(bucket_top_k_rank == BucketTopKRank::Extremum) : nullptr,
         starts_thawed);
 }
 
@@ -219,7 +238,7 @@ bool Aggregator::adaptiveProducersStartThawed(size_t producers) const
 {
     /// Once a prior run found the staged streams repeat-dominated (see `adaptiveStagingVerdict`), freezing
     /// cannot pay for this query. The verdict lives in the hash-table statistics. A run that may not thaw
-    /// does not ask: the verdict is the thaw's. A run with the top-K pruning asks for the verdict of its own
+    /// does not ask: the verdict is the thaw's. A run with top-K pruning by count asks for the verdict of its own
     /// runs, because it keeps its statistics apart from those of the query without its `LIMIT` (see
     /// `setAggregationHashTableCacheKeys`). A run with a lone producer and a run with several ask for the
     /// verdict of their own kind, because the two thaw by different bounds (see `AggregationEntry`).
@@ -345,7 +364,7 @@ void Aggregator::freezeAdaptive(AggregatedDataVariants & result, AdaptiveAggrega
             layout.maxChunkBytes());
     }
     if (params.adaptiveTopKPrunes() && !adaptive.count_bins.isAllocated())
-        adaptive.count_bins.allocate();
+        adaptive.count_bins.allocate(/*extremum=*/bucket_top_k_rank == BucketTopKRank::Extremum);
     const size_t keys = result.sizeWithoutOverflowRow();
     adaptive.freeze(result.usedArenaBytes(), result.memoryUsage());
     ProfileEvents::increment(ProfileEvents::AdaptiveAggregationLocalFreezes);
@@ -427,11 +446,12 @@ void Aggregator::accountAdaptiveTable(
     {
         if (auto key = findAdaptiveNullKey(table))
         {
-            ColumnUInt64::MutablePtr scratch;
-            if (bucket_top_k_rank == BucketTopKRank::FinalizedResult)
-                scratch = ColumnUInt64::create();
+            const bool extremum = bucket_top_k_rank == BucketTopKRank::Extremum;
+            MutableColumnPtr scratch;
+            if (bucket_top_k_rank == BucketTopKRank::FinalizedResult || extremum)
+                scratch = createBucketTopKRankScratch();
             const UInt64 rank = bucketTopKRank(key->state, scratch.get(), table.aggregates_pool);
-            adaptive.null_key_ranks.add(rank);
+            adaptive.null_key_ranks.add(rank, extremum);
             if (table_threshold)
                 table_threshold->offer({&rank, 1});
         }
@@ -473,7 +493,7 @@ void Aggregator::finishAdaptiveProducer(AggregatedDataVariants & local_variants,
     /// has no bins, because that table is small: it hands the table over, and the adaptive merge counts the
     /// groups.
     if (ranks_groups && adaptive.isBaseline() && !adaptive.count_bins.isAllocated())
-        adaptive.count_bins.allocate();
+        adaptive.count_bins.allocate(/*extremum=*/bucket_top_k_rank == BucketTopKRank::Extremum);
     const bool has_bins = adaptive.count_bins.isAllocated();
 
     /// A producer without bins measures the largest count of each bucket of its table, by which the pruning merges the
@@ -508,6 +528,7 @@ void Aggregator::finishAdaptiveProducer(AggregatedDataVariants & local_variants,
     /// The producer stages nothing more, so it frees the arrays of its misses here, in its own thread. The transform
     /// that owns the producer lives until the pipeline is destroyed, which one thread does for every transform.
     adaptive.misses = {};
+    adaptive.extremum_images = {};
 
     std::lock_guard lock(shared.producer_buffers_mutex);
     shared.estimated_merge_work
@@ -518,7 +539,7 @@ void Aggregator::finishAdaptiveProducer(AggregatedDataVariants & local_variants,
     shared.records += adaptive.total_staged_records + adaptive.spilled_groups;
     shared.record_bytes += adaptive.total_staged_record_bytes + adaptive.spilled_group_bytes;
     shared.top_k_floor = std::max(shared.top_k_floor, adaptive.top_k_floor);
-    shared.top_k_null_key.addProducerRanks(adaptive.null_key_ranks);
+    shared.top_k_null_key.addProducerRanks(adaptive.null_key_ranks, bucket_top_k_rank == BucketTopKRank::Extremum);
     if (froze)
     {
         ++shared.frozen_producers;
@@ -556,7 +577,7 @@ void Aggregator::prepareAdaptiveMerge(AdaptiveAggregationSession & shared, bool 
         if (collects_statistics || (!needs_bucket_merge && !prune_tables))
             pruning.reset();
         else
-            pruning->orderBuckets(shared.producers, shared.top_k_null_key.rankSum());
+            pruning->orderBuckets(shared.producers, shared.top_k_null_key.upperBound());
     }
 
     shared.merge_by_buckets = needs_bucket_merge || pruning;

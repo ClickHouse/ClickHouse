@@ -18,6 +18,7 @@ SET max_threads = 4, max_block_size = 1000, collect_hash_table_stats_during_aggr
 SET group_by_two_level_threshold = 1000000, group_by_two_level_threshold_bytes = 1000000000;
 SET max_bytes_before_external_group_by = 1, min_bytes_before_external_group_by = 0, max_bytes_ratio_before_external_group_by = 0;
 SET query_plan_enable_optimizations = 1, query_plan_aggregation_bucket_top_k = 1;
+SET enable_fixed_and_packed_string_keys_in_aggregation = 1;
 
 -- The profile events of the queries are checked below.
 SET enable_parallel_replicas = 0;
@@ -34,8 +35,13 @@ SETTINGS log_comment = '06329 {{ name }}';
 
 {{ cell('count first, NULL group in the top', 'SELECT nullIf(k, 199) AS s, sum(n), min(toString(n)), count() AS c FROM t GROUP BY s ORDER BY c DESC LIMIT 10') }}
 {{ cell('count first, String key', 'SELECT toString(k) AS s, sum(n), min(toString(n)), count() AS c FROM t GROUP BY s ORDER BY c DESC LIMIT 10') }}
+{{ cell('count first, nullable packed keys', "SELECT nullIf(toUInt16(k % 100), 99) AS a, nullIf(toString(intDiv(k, 100)), '1') AS b, sum(n), count() AS c FROM t GROUP BY a, b ORDER BY c DESC LIMIT 10") }}
 {{ cell('lone count, NULL group below the top', 'SELECT nullIf(k, 5) AS s, count() AS c FROM t GROUP BY s ORDER BY c DESC LIMIT 10') }}
 {{ cell('uniqExact, NULL group in the top', 'SELECT nullIf(k, 199) AS s, uniqExact(n) AS u FROM t GROUP BY s ORDER BY u DESC LIMIT 10') }}
+
+-- The best partial value gives the exact rank of the `NULL` group across all spills.
+{{ cell('max, NULL group in the top', 'SELECT nullIf(k, 199) AS s, max(if(k = 199, toInt64(n), -toInt64(n))) AS m FROM t GROUP BY s ORDER BY m DESC LIMIT 10') }}
+{{ cell('min, NULL group below the top', 'SELECT nullIf(k, 199) AS s, min(-toInt64(n)) AS m FROM t GROUP BY s ORDER BY m LIMIT 10') }}
 
 -- The smallest groups have 1, 3, 5, ... rows, and the NULL group has the most.
 {{ cell('ascending count, NULL group below the top', 'SELECT nullIf(k, 199) AS s, count() AS c FROM t WHERE k < 200 GROUP BY s ORDER BY c LIMIT 10') }}

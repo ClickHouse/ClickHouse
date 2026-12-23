@@ -185,15 +185,25 @@ public:
 
         /// Bucket-local Top-K of the final conversion, set by the `aggregation_bucket_top_k`
         /// plan optimization (never by users) when the plan proves this aggregation feeds
-        /// `ORDER BY` with `LIMIT n` by a count: the output of the aggregate
-        /// `bucket_top_k_rank_index`, a lone `count`, `uniqExact` or `uniqExactIf`. Each two-level bucket
-        /// materializes only its n best cells by that count. Exact, because a group outside its
-        /// own bucket's best n has at least n groups ahead of it globally. Zero disables. Kept
+        /// `ORDER BY` with `LIMIT n` by the output of the aggregate `bucket_top_k_rank_index`: a lone `count`,
+        /// `uniqExact` or `uniqExactIf`, or a `max` descending or `min` ascending (see `bucket_top_k_extremum`). Each
+        /// two-level bucket it selects materializes only its n best cells by that rank. Exact, because a group outside
+        /// its own bucket's best n has at least n groups ahead of it globally. Zero disables. Kept
         /// out of the constructor and off the wire deliberately: it is a property of the plan
         /// shape, and a deserialized plan re-runs without the optimization, which is the safe direction.
         size_t bucket_top_k = 0;
         bool bucket_top_k_ascending = false;
         size_t bucket_top_k_rank_index = 0;
+        /// The rank of `bucket_top_k` is a `max` descending or a `min` ascending, read as an order-preserving `UInt64` key of
+        /// its value, inverted for `min` so that the top-K is descending either way (`bucket_top_k_ascending` is false).
+        /// Without the threshold of the adaptive merge, only the buckets where `valueSelectionPays` are selected.
+        enum class BucketTopKExtremum : UInt8
+        {
+            None,
+            Max,
+            Min,
+        };
+        BucketTopKExtremum bucket_top_k_extremum = BucketTopKExtremum::None;
 
         /// Like `bucket_top_k`, for a rank it cannot read as a count: each bucket keeps its n best groups by the rank's
         /// finalized result, compared like the sort without a collation. The adaptive aggregation does not prune by it.
@@ -207,10 +217,16 @@ public:
         /// this many candidate rows per bucket the saved materialization no longer pays for the selection scan.
         static constexpr size_t max_bucket_top_k = 65536;
 
-        /// `result_bucket_top_k` selects in every bucket up to this n, and above it only in a bucket with at least
-        /// `result_bucket_top_k_min_groups_per_row` groups per selected row. A smaller bucket converts as usual.
+        /// A selection by a value finalized per group (`result_bucket_top_k`, a `max` or `min` rank) selects in every
+        /// bucket up to this n, and above it only in a bucket with at least `result_bucket_top_k_min_groups_per_row`
+        /// groups per selected row. A smaller bucket converts as usual.
         static constexpr size_t result_bucket_top_k_any_bucket_limit = 50;
         static constexpr size_t result_bucket_top_k_min_groups_per_row = 64;
+        [[nodiscard]] static bool valueSelectionPays(size_t groups, size_t n)
+        {
+            return groups > n
+                && (n <= result_bucket_top_k_any_bucket_limit || groups >= result_bucket_top_k_min_groups_per_row * n);
+        }
 
         /// Whether the adaptive aggregation prunes its merge by the top-K of `bucket_top_k` (see
         /// `AdaptiveTopKPruning`): the count bins bound the ranks from above, which serves a descending
@@ -299,11 +315,17 @@ public:
         /// that is why it also matters for merge-only aggregators (`convertBlockToTwoLevel`).
         bool enable_packed_string_keys = true;
 
-        /// Use the `KeysAndPackedStringHashTable`-based hash tables for fixed-width keys and one non-nullable
-        /// `String` key (`keys32_packed_string`, `keys64_packed_string`, `keys128_packed_string`); if false, fall
-        /// back to `prealloc_serialized`. As for `enable_packed_string_keys`, the methods hash keys differently,
-        /// so all participants of a distributed query must agree on this value.
+        /// Use the `KeysAndPackedStringHashTable`-based hash tables for fixed-width keys and one `String` key
+        /// (`keys32_packed_string`, `keys64_packed_string`, `keys128_packed_string`); if false, fall back to
+        /// a serialized method (see `AggregatedDataVariants::serializedMethodOfKeysAndPackedString`). As for
+        /// `enable_packed_string_keys`, the methods hash keys differently, so all participants of a
+        /// distributed query must agree on this value.
         bool enable_fixed_and_packed_string_keys = true;
+
+        /// Whether these methods take nullable keys; nullable keys that they do not take fall back as above.
+        /// False only for a deserialized step whose plan lacks
+        /// `enable_nullable_fixed_and_packed_string_keys_in_aggregation`.
+        bool enable_nullable_fixed_and_packed_string_keys = true;
 
         /// Set for aggregation in order (`AggregatingInOrderTransform`). In that mode a fresh
         /// aggregation-method state is constructed for every contiguous run of equal order-key
@@ -646,7 +668,7 @@ public:
         AggregateFunctionInstruction * aggregate_instructions) const;
 
     /// Used for aggregate projection.
-    bool mergeOnBlock(Columns columns, size_t rows, bool is_overflows,
+    bool mergeOnBlock(const Columns & columns, size_t rows, bool is_overflows,
         AggregatedDataVariants & result,
         bool & no_more_keys,
         std::atomic<bool> & is_cancelled) const;
@@ -822,6 +844,10 @@ private:
     const ColumnNumbersList aggregates_positions;
     /// Types of key columns from the input header.
     const DataTypes key_types;
+    /// Whether a key column is nullable, also as `LowCardinality(Nullable)`. The methods of fixed-width keys
+    /// and one `String` key serve nullable and other keys alike, so their serialized replacement and the
+    /// width of their staged keys depend on it.
+    const bool has_nullable_keys;
     /// Types of aggregate function states (DataTypeAggregateFunction), one per aggregate.
     const DataTypes aggregate_state_types;
     Params params;
@@ -939,10 +965,24 @@ private:
         InlineCount,
         CountState,
         FinalizedResult,
+        /// The key of a `max` or `min` (see `Params::bucket_top_k_extremum`), finalized like `FinalizedResult`.
+        Extremum,
     };
 
     /// Set when `Params::bucket_top_k` is.
     BucketTopKRank bucket_top_k_rank = BucketTopKRank::InlineCount;
+
+    TypeIndex bucket_top_k_extremum_type = TypeIndex::Nothing;
+    bool bucket_top_k_extremum_inverted = false;
+
+    /// The `Extremum` key of a value with the ordered image `image` (see `fillOrderedImages`): larger for a better group.
+    ALWAYS_INLINE UInt64 extremumRankKey(Int64 image) const
+    {
+        const UInt64 key = static_cast<UInt64>(image) ^ (1ULL << 63);
+        return bucket_top_k_extremum_inverted ? ~key : key;
+    }
+
+    MutableColumnPtr createBucketTopKRankScratch() const;
 
     /// A top-K by `count` among other aggregates can count first and build the remaining states
     /// only for the best groups (see `AdaptiveMergeUnit::selectBestGroups`).
@@ -1423,6 +1463,8 @@ private:
     /// and its footprint and sampled hashes to the thaw evidence (see `adaptiveStagingRepeats`).
     void accountStagedBatch(const Columns & columns, AdaptiveAggregationProducer & adaptive, const AdaptiveStagedBytes & staged) const;
 
+    void addExtremumRanksToBins(const Columns & columns, AdaptiveAggregationProducer & adaptive) const;
+
     /// The bytes of keys and states per group of the adaptive merge of `session`: a staged record counts as a
     /// group, with its bytes and the states of a row, and a source cell with its table's arena.
     size_t adaptiveMergeBytesPerGroup(const AdaptiveAggregationSession & session) const;
@@ -1543,10 +1585,9 @@ private:
         bool ranks_groups,
         std::array<UInt64, ADAPTIVE_AGGREGATION_NUM_BUCKETS> * max_count_per_bucket) const;
 
-    /// Estimates the work of the selected aggregate states and, when requested, adds rank counts to the
-    /// producer's top-K bins, or, with `max_count_per_bucket`, raises its largest rank count of each bucket, or,
-    /// with `table_threshold`, offers it the rank count of every group. The statistics visit the same cells before
-    /// the producer hands its table to the merge or writes it to disk.
+    /// Estimates the work of merging the selected states before a table goes to disk or to the merge.
+    /// When requested, updates the producer's bins or per-bucket maxima and offers the ranks of all groups
+    /// to `table_threshold`. A bin sums counts and keeps the best rank for `min` and `max`.
     size_t collectAdaptiveTableStatistics(
         AggregatedDataVariants & variants,
         AdaptiveTopKCountBins * bins,
@@ -1981,8 +2022,8 @@ private:
         std::optional<UInt64> top_k_threshold = std::nullopt) const;
 
     /// The bucket-local Top-K conversion (see `Params::bucket_top_k`): materializes only the
-    /// bucket's n best cells by their rank count and destroys the rest, so the sorter
-    /// upstream receives at most 256 * n candidate rows instead of every group. It also drops the cells
+    /// bucket's n best cells by their rank and destroys the rest, so the sorter
+    /// upstream receives at most n candidate rows of the bucket instead of every group. It also drops the cells
     /// ranked worse than `top_k_threshold` (see `convertOneBucketToChunk`).
     template <typename Method>
     requires MapAggregationMethod<Method>
@@ -2009,7 +2050,7 @@ private:
         std::optional<UInt64> top_k_threshold) const;
 
     /// The bucket-local Top-K conversion for a count rank, read as the inline count or as the count state, or for a
-    /// rank finalized from a `uniqExact` or `uniqExactIf` state (see `bucket_top_k_rank`). The two count readings
+    /// rank finalized from a `uniqExact`, `uniqExactIf`, `max` or `min` state (see `bucket_top_k_rank`). The two count readings
     /// differ only in branches outside the scan loops, so they share an instantiation: a third one per method would
     /// grow the binary for no faster scan.
     template <bool finalized_rank, typename Method>
@@ -2033,20 +2074,20 @@ private:
         Int32 bucket,
         bool keep_table_buffer) const;
 
-    /// The rank count of the group with state `place` when `Params::bucket_top_k` ranks by `uniqExact` or
-    /// `uniqExactIf`: the aggregate's result, finalized into `scratch`, a `ColumnUInt64` emptied first.
+    /// The rank of the group with state `place` when `Params::bucket_top_k` ranks by `uniqExact`, `uniqExactIf` or an
+    /// `Extremum`: the aggregate's result, finalized into `scratch` (see `createBucketTopKRankScratch`) emptied first.
     /// `insertResultInto` leaves the state valid for the merge and the conversion that follow.
     UInt64 finalizeBucketTopKRank(AggregateDataPtr place, IColumn & scratch, Arena * arena) const;
 
     /// The rank of the group with the aggregate states at `mapped` when `Params::bucket_top_k` is set: its
     /// count, kept in the cell for a lone `count`, or the distinct count of its `uniqExact` or `uniqExactIf`
-    /// rank, finalized into `scratch`.
+    /// rank or the rank key of its `max` or `min`, finalized into `scratch`.
     UInt64 bucketTopKRank(AggregateDataPtr & mapped, IColumn * scratch, Arena * arena) const;
 
     /// The ranks of the groups in a chunk of the final conversion when `Params::bucket_top_k` is set: the
-    /// result column of the aggregate `Params::bucket_top_k_rank_index`, which is `UInt64` for every rank the
-    /// plan optimization admits.
-    [[nodiscard]] std::span<const UInt64> bucketTopKRanks(const Chunk & chunk) const;
+    /// result column of the aggregate `Params::bucket_top_k_rank_index`, which is `UInt64` for a count rank. An
+    /// `Extremum` rank is mapped to its keys in `keys`, which the span then refers to.
+    [[nodiscard]] std::span<const UInt64> bucketTopKRanks(const Chunk & chunk, PaddedPODArray<UInt64> & keys) const;
 
     /// `merged_group_count`, when non-null, receives the number of groups merged for the bucket:
     /// every group of the bucket (see `convertOneBucketToChunk`), or, with the top-K threshold
@@ -2329,6 +2370,7 @@ inline ALWAYS_INLINE UInt64 Aggregator::bucketTopKRank(AggregateDataPtr & mapped
         case BucketTopKRank::CountState:
             return getCountState(mapped + offsets_of_aggregate_states[params.bucket_top_k_rank_index]);
         case BucketTopKRank::FinalizedResult:
+        case BucketTopKRank::Extremum:
             return finalizeBucketTopKRank(mapped, *scratch, arena);
     }
 }

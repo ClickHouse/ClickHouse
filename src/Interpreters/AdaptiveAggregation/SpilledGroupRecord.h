@@ -89,10 +89,10 @@ struct SpilledGroupRecord
 {
     using CellKey = typename AdaptiveBucketTable<Method>::key_type;
     using RecordKey = AdaptiveRecordKey<Method>;
-    using KeyRecord = decltype(stagedKeyRecordFormat<Method, /*with_count=*/false>(0));
+    using KeyRecord = decltype(stagedKeyRecordFormat<Method, /*with_count=*/false>(0, false));
 
-    SpilledGroupRecord(size_t packed_key_bytes, bool with_rank)
-        : key_record(stagedKeyRecordFormat<Method, /*with_count=*/false>(packed_key_bytes))
+    SpilledGroupRecord(size_t packed_key_bytes, bool has_nullable_keys, bool with_rank)
+        : key_record(stagedKeyRecordFormat<Method, /*with_count=*/false>(packed_key_bytes, has_nullable_keys))
         , states_field{with_rank}
     {
     }

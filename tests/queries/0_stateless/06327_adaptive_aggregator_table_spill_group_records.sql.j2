@@ -19,6 +19,7 @@ SET max_bytes_before_external_group_by = 1, min_bytes_before_external_group_by =
 
 -- The profile events of the queries are checked below.
 SET enable_parallel_replicas = 0;
+SET enable_fixed_and_packed_string_keys_in_aggregation = 1;
 
 {% set string = "concat(toString(number % 5000), repeat('x', number % 40))" -%}
 {% set keys = [
@@ -28,6 +29,7 @@ SET enable_parallel_replicas = 0;
     ('String', string, 1),
     ('String, legacy table', string, 0),
     ('UInt32 and String', 'toUInt32(number % 100), ' ~ string, 1),
+    ('Nullable(UInt16) and Nullable(String)', "if(number % 2, NULL, toUInt16(0)), multiIf(number % 5 = 0, NULL, number % 5 = 1, '', toString(intDiv(number % 5000, 2)))", 1),
     ('two String', 'toString(number % 7), ' ~ string, 1),
 ] -%}
 {% set aggregates = [

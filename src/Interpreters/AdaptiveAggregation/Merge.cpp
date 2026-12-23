@@ -762,7 +762,8 @@ size_t NO_INLINE Aggregator::drainAdaptivePartition(
 
     StagedRecordWalk walk;
     visitStagedRecordFormat<Method, /*multiplicity_from_layout=*/true>(
-        adaptive_argument_layout.get(), is_simple_count, adaptive_packed_key_bytes, [&]<typename Record>(const Record & format) ALWAYS_INLINE
+        adaptive_argument_layout.get(), is_simple_count, adaptive_packed_key_bytes, has_nullable_keys,
+        [&]<typename Record>(const Record & format) ALWAYS_INLINE
     {
         if constexpr (Record::with_count)
         {
@@ -902,7 +903,7 @@ size_t NO_INLINE Aggregator::drainSpilledGroups(
     SpilledGroupStream * streamed) const
 {
     using Key = AdaptiveRecordKey<Method>;
-    const SpilledGroupRecord<Method> format(adaptive_packed_key_bytes, ranksByCountState());
+    const SpilledGroupRecord<Method> format(adaptive_packed_key_bytes, has_nullable_keys, ranksByCountState());
     return walkStagedRecords<Key>(
         format,
         table,
@@ -1071,7 +1072,8 @@ size_t Aggregator::AdaptiveMergeUnit<Method>::countGroups(
     const auto count_staged = [&]<bool copy_keys>(const AdaptiveRecordRanges & ranges)
     {
         visitStagedArgumentRecordFormat<Method, StagedMultiplicity::from_layout>(
-            *aggregator.adaptive_argument_layout, aggregator.adaptive_packed_key_bytes, [&](const auto & format)
+            *aggregator.adaptive_argument_layout, aggregator.adaptive_packed_key_bytes, aggregator.has_nullable_keys,
+            [&](const auto & format)
             {
                 pruned_records += countPartitionGroups<Method, copy_keys>(counting_table, arena, ranges, filter, format, top_k);
             });
@@ -1084,7 +1086,8 @@ size_t Aggregator::AdaptiveMergeUnit<Method>::countGroups(
         return pruned_records;
 
     constexpr bool copy_keys = adaptive_key_stages_bytes<Key>;
-    const SpilledGroupRecord<Method> group_format(aggregator.adaptive_packed_key_bytes, aggregator.ranksByCountState());
+    const SpilledGroupRecord<Method> group_format(
+        aggregator.adaptive_packed_key_bytes, aggregator.has_nullable_keys, aggregator.ranksByCountState());
     forEachSpilledBlock([&](BlockKind kind, const AdaptiveRecordRanges & ranges, SpilledGroupStream *)
     {
         switch (kind)
@@ -1113,7 +1116,7 @@ auto Aggregator::AdaptiveMergeUnit<Method>::selectBestGroups(
         return countGroups(counts, arena, filter, selection.keeps_null_key);
     });
     auto & [counting_table, top_k] = counts;
-    const auto null_key_count = selection.keeps_null_key ? std::optional{session.top_k_null_key.rankSum()} : std::nullopt;
+    const auto null_key_count = selection.keeps_null_key ? std::optional{session.top_k_null_key.upperBound()} : std::nullopt;
     const size_t limit = aggregator.params.bucket_top_k;
     const auto & threshold = *session.top_k_threshold;
     bool keeps_null_key = false;
@@ -1404,9 +1407,10 @@ size_t Aggregator::collectAdaptiveTableStatistics(
         /// A `uniqExact` or `uniqExactIf` rank adds the distinct count of the cell: the distinct count of a merged group
         /// is at most the sum of those of the cells and records merged into it, so the bins bound it as they bound a row
         /// count.
-        ColumnUInt64::MutablePtr scratch;
-        if (ranks_groups && bucket_top_k_rank == BucketTopKRank::FinalizedResult)
-            scratch = ColumnUInt64::create();
+        MutableColumnPtr scratch;
+        if (ranks_groups && (bucket_top_k_rank == BucketTopKRank::FinalizedResult || bucket_top_k_rank == BucketTopKRank::Extremum))
+            scratch = createBucketTopKRankScratch();
+        const bool extremum_bins = bins && bins->isExtremum();
 
         /// The states lie in the arenas in the order in which the groups were created, which is unrelated to
         /// the order of the cells, so reading them misses the cache for almost every group of a large table.
@@ -1440,7 +1444,9 @@ size_t Aggregator::collectAdaptiveTableStatistics(
                 for (size_t i = 0; i < batch_size; ++i)
                 {
                     ranks[i] = bucketTopKRank(batch[i].mapped, scratch.get(), arena);
-                    if (bins)
+                    if (extremum_bins)
+                        bins->addExtreme(batch[i].hash, ranks[i]);
+                    else if (bins)
                         bins->add(batch[i].hash, ranks[i]);
                     if (max_count_per_bucket)
                     {
@@ -1507,19 +1513,26 @@ void NO_INLINE Aggregator::addMergeCountedTablesToBounds(
 {
     if constexpr (MapAggregationMethod<Method>)
     {
-        ColumnUInt64::MutablePtr scratch;
+        MutableColumnPtr scratch;
+        const bool extremum = pruning.isExtremum();
         for (const auto & source : sources)
         {
             if (!pruning.isMergeCounted(*source))
                 continue;
-            if (!scratch && bucket_top_k_rank == BucketTopKRank::FinalizedResult)
-                scratch = ColumnUInt64::create();
+            if (!scratch && (bucket_top_k_rank == BucketTopKRank::FinalizedResult || extremum))
+                scratch = createBucketTopKRankScratch();
             forEachCellOfBucket<Method>(
                 *source,
                 layout,
                 bucket,
                 [&](const auto &, AggregateDataPtr & mapped, size_t hash)
-                { AdaptiveTopKPruning::addToBounds(bounds, hash, bucketTopKRank(mapped, scratch.get(), arena)); });
+                {
+                    const UInt64 rank = bucketTopKRank(mapped, scratch.get(), arena);
+                    if (extremum)
+                        AdaptiveTopKPruning::raiseBound(bounds, hash, rank);
+                    else
+                        AdaptiveTopKPruning::addToBounds(bounds, hash, rank);
+                });
         }
     }
 }
@@ -1619,7 +1632,8 @@ Aggregator::AggregatedChunks Aggregator::convertAdaptiveUnit(
     if (threshold)
     {
         const auto & chunk = chunks.front().chunk;
-        auto ranks = bucketTopKRanks(chunk);
+        PaddedPODArray<UInt64> rank_keys;
+        auto ranks = bucketTopKRanks(chunk, rank_keys);
         if (may_output_null_key && !ranks.empty() && chunk.getColumns()[0]->isNullAt(0)
             && session.top_k_null_key.replaceOffer(*threshold, ranks.front()))
             ranks = ranks.subspan(1);

@@ -240,10 +240,9 @@ struct AdaptiveAggregationSession
     /// prunes by the top-K (see `merge_by_buckets`).
     const bool starts_thawed;
 
-    /// Set when the aggregation feeds `ORDER BY count() DESC LIMIT n`, or the same by `uniqExact` or `uniqExactIf` (see
-    /// `AdaptiveTopKPruning`). The producers hand their count bins, or their tables if they have none, over to it,
-    /// and after the finish barrier `Aggregator::prepareAdaptiveMerge` keeps it only for a merge that can
-    /// prune. It is kept only together with `top_k_threshold`, whose value it prunes by.
+    /// Set for a descending top-K by `count`, `uniqExact`, `uniqExactIf` or `max`, or an ascending one by
+    /// `min`. Producers hand over their bins or, if they have none, their tables. After all producers finish,
+    /// `Aggregator::prepareAdaptiveMerge` keeps it only if the merge can prune by `top_k_threshold`.
     std::unique_ptr<AdaptiveTopKPruning> top_k_pruning;
 
     /// The threshold of a top-K that the merge threads share (see `AdaptiveTopKThreshold`). It has no role
@@ -577,6 +576,7 @@ struct AdaptiveAggregationProducer
     /// freeze allocates them, or the first write of a table to disk, or the finish of a producer that started
     /// thawed.
     AdaptiveTopKCountBins count_bins;
+    PaddedPODArray<Int64> extremum_images;
 };
 
 }

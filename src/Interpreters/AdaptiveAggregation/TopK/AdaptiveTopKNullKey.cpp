@@ -11,7 +11,7 @@ void AdaptiveTopKNullKey::offerBeforeMerge(AdaptiveTopKThreshold & threshold, bo
     if (!ranks.held)
         return;
     if (exact_ranks)
-        offered = ranks.sum;
+        offered = upperBound();
     else if (!ascending)
         offered = ranks.max;
     if (offered)
@@ -23,7 +23,7 @@ bool AdaptiveTopKNullKey::canReachTop(const AdaptiveTopKThreshold & threshold, b
     if (!ranks.held)
         return false;
     if (pruned)
-        return ranks.sum >= threshold.current();
+        return upperBound() >= threshold.current();
     if (ascending && offered)
         return *offered <= threshold.current();
     return !threshold.settled();
