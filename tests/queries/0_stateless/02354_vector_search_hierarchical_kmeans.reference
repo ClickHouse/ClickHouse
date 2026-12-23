@@ -20,6 +20,7 @@
 -- cosine_distance = 1 keeps opposite directions apart for vectors with a small norm
 [[0,-1],[0,1]]
 [[-1,0],[0,-1],[0,1],[1,0]]
+[[-1,0],[1,0]]
 -- cosine_distance = 1 keeps centroids unit length when the norm is below 1 / FLT_MAX
 [[1,0]]
 [[0,1]]

@@ -50,6 +50,10 @@ SELECT arraySort(hierarchicalKMeans(2, 16, 20, 100, 0, 1)(v)) FROM (
 SELECT arraySort(hierarchicalKMeans(4, 2, 20, 100, 0, 1)(v)) FROM (
     SELECT arrayJoin([[0, 1e-8], [0, -1e-8], [1e-8, 0], [-1e-8, 0]])::Array(Float32) AS v FROM numbers(3));
 
+-- Squaring the distance between the two directions underflows in Float32 during k-means++ seeding.
+SELECT arraySort(hierarchicalKMeans(2, 16, 20, 100, 0, 1)(v)) FROM (
+    SELECT arrayJoin([[-1e-23, 0], [1e-23, 0], [-1e-23, 0], [1e-23, 0]])::Array(Float32) AS v);
+
 SELECT '-- cosine_distance = 1 keeps centroids unit length when the norm is below 1 / FLT_MAX';
 SELECT hierarchicalKMeans(1, 16, 20, 100, 0, 1)([1e-40, 0]::Array(Float32));
 SELECT hierarchicalKMeans(1, 16, 20, 100, 0, 1)([0, 1e-44]::Array(Float64));
