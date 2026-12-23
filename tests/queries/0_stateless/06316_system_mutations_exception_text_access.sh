@@ -39,8 +39,8 @@ cleanup
 $CLICKHOUSE_CLIENT -m -q "
     CREATE TABLE t (id UInt64, n UInt64, secret String) ENGINE = MergeTree ORDER BY id;
     CREATE TABLE t_r (id UInt64, n UInt64, secret String) ENGINE = ReplicatedMergeTree('/clickhouse/tables/{database}/t_r', '1') ORDER BY id;
-    INSERT INTO t VALUES (1, 0, 'TOPSECRET-3');
-    INSERT INTO t_r VALUES (1, 0, 'TOPSECRET-3');
+    INSERT INTO t VALUES (1, 0, 'CONFIDENTIAL-3');
+    INSERT INTO t_r VALUES (1, 0, 'CONFIDENTIAL-3');
     ALTER TABLE t UPDATE n = toUInt64(secret) WHERE 1 SETTINGS mutations_sync = 0, alter_update_mode = 'heavy';
     ALTER TABLE t_r UPDATE n = toUInt64(secret) WHERE 1 SETTINGS mutations_sync = 0, alter_update_mode = 'heavy';
 "
@@ -81,18 +81,18 @@ probe()
     local label=$1
     shift
     $CLICKHOUSE_CLIENT "$@" -q "
-        SELECT '${label}', table, latest_fail_reason != '', position(latest_fail_reason, 'TOPSECRET') > 0, latest_fail_error_code_name
+        SELECT '${label}', table, latest_fail_reason != '', position(latest_fail_reason, 'CONFIDENTIAL') > 0, latest_fail_error_code_name
         FROM system.mutations
         WHERE database = '${CLICKHOUSE_DATABASE}'
         ORDER BY table"
     $CLICKHOUSE_CLIENT "$@" -q "
-        SELECT '${label}', table, countIf(last_exception != ''), countIf(position(last_exception, 'TOPSECRET') > 0)
+        SELECT '${label}', table, countIf(last_exception != ''), countIf(position(last_exception, 'CONFIDENTIAL') > 0)
         FROM system.replication_queue
         WHERE database = '${CLICKHOUSE_DATABASE}'
         GROUP BY table"
     # `KILL MUTATION ... TEST` selects from system.mutations with the user's rights, so it cannot test the message either.
     $CLICKHOUSE_CLIENT "$@" -q "
-        KILL MUTATION WHERE database = '${CLICKHOUSE_DATABASE}' AND latest_fail_reason LIKE '%TOPSECRET%' TEST" | wc -l
+        KILL MUTATION WHERE database = '${CLICKHOUSE_DATABASE}' AND latest_fail_reason LIKE '%CONFIDENTIAL%' TEST" | wc -l
 }
 
 probe 'admin'
