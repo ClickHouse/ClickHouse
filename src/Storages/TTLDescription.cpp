@@ -21,7 +21,7 @@
 #include <Interpreters/PreparedSets.h>
 #include <Interpreters/TreeRewriter.h>
 #include <Planner/AnalyzeExpression.h>
-#include <Interpreters/InDepthNodeVisitor.h>
+#include <Parsers/InDepthNodeVisitor.h>
 #include <Interpreters/addTypeConversionToAST.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTTTLElement.h>
@@ -53,6 +53,7 @@
 #include <Parsers/ExpressionListParsers.h>
 #include <Parsers/parseQuery.h>
 #include <Common/SipHash.h>
+#include <Common/DateLUTImpl.h>
 
 #include <optional>
 #include <unordered_set>

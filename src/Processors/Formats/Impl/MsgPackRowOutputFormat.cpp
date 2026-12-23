@@ -4,6 +4,7 @@
 #if USE_MSGPACK
 
 #include <Common/assert_cast.h>
+#include <Common/checkStackSize.h>
 
 #include <Core/UUID.h>
 
@@ -39,7 +40,7 @@ namespace ErrorCodes
 }
 
 MsgPackRowOutputFormat::MsgPackRowOutputFormat(WriteBuffer & out_, SharedHeader header_, const FormatSettings & format_settings_)
-    : IRowOutputFormat(header_, out_), packer(out_), format_settings(format_settings_) {}
+    : IRowOutputFormat(std::move(header_), out_), packer(out_), format_settings(format_settings_) {}
 
 void MsgPackRowOutputFormat::serializeField(const IColumn & column, DataTypePtr data_type, size_t row_num)
 {
@@ -197,6 +198,7 @@ void MsgPackRowOutputFormat::serializeField(const IColumn & column, DataTypePtr 
         }
         case TypeIndex::Array:
         {
+            checkStackSize();
             auto nested_type = assert_cast<const DataTypeArray &>(*data_type).getNestedType();
             const ColumnArray & column_array = assert_cast<const ColumnArray &>(column);
             const IColumn & nested_column = column_array.getData();
@@ -212,6 +214,7 @@ void MsgPackRowOutputFormat::serializeField(const IColumn & column, DataTypePtr 
         }
         case TypeIndex::Tuple:
         {
+            checkStackSize();
             const auto & tuple_type = assert_cast<const DataTypeTuple &>(*data_type);
             const auto & nested_types = tuple_type.getElements();
             const ColumnTuple & column_tuple = assert_cast<const ColumnTuple &>(column);
@@ -238,6 +241,7 @@ void MsgPackRowOutputFormat::serializeField(const IColumn & column, DataTypePtr 
         }
         case TypeIndex::Map:
         {
+            checkStackSize();
             const auto & map_column = assert_cast<const ColumnMap &>(column);
             const auto & nested_column = map_column.getNestedColumn();
             const auto & key_value_columns = map_column.getNestedData().getColumns();

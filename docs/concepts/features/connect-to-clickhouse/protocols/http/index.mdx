@@ -773,8 +773,18 @@ The possible header fields are:
 | `total_rows_to_read` | Total number of rows to be read.|
 | `written_rows`       | Number of rows written.         |
 | `written_bytes`      | Volume of data written in bytes.|
+| `async_accepted_rows`  | Number of rows accepted by an [asynchronous insert](/reference/settings/session-settings/async-insert#async_insert). `X-ClickHouse-Summary` only. |
+| `async_accepted_bytes` | Volume of data accepted by an [asynchronous insert](/reference/settings/session-settings/async-insert#async_insert) in bytes. `X-ClickHouse-Summary` only. |
 | `elapsed_ns`         | Query runtime in nanoseconds.|
 | `memory_usage`       | Memory in bytes used by the query. (**Available from v25.11**) |
+
+`async_accepted_bytes` is reported as soon as the asynchronous insert has been buffered, whether or not the
+client waits for the flush. `async_accepted_rows` is only known once the payload has been parsed while
+flushing the buffer, so it is reported only with `wait_for_async_insert=1`:
+
+```text
+X-ClickHouse-Summary: {"read_rows":"3","read_bytes":"27","written_rows":"3","written_bytes":"27","async_accepted_rows":"3","async_accepted_bytes":"48","total_rows_to_read":"0","result_rows":"3","result_bytes":"27","elapsed_ns":"4505959","memory_usage":"1111711"}
+```
 
 Running requests don't stop automatically if the HTTP connection is lost. Parsing and data formatting are performed on the server-side, and using the network might be ineffective.
 
@@ -1087,6 +1097,8 @@ Configuration options for `http_handlers` work as follows.
 - `headers`
 - `url`
 - `full_url`
+- `host`
+- `host_regexp`
 - `handler`
 
 Each of these are discussed below:
@@ -1100,7 +1112,36 @@ Each of these are discussed below:
   It is an optional configuration. If it isn't defined in the configuration file, it doesn't match the URL portion of the HTTP request.
 
 - `full_url` same as `url`, but, includes complete URL, i.e. `schema://host:port/path?query_string`.
-  Note, ClickHouse doesn't support "virtual hosts", so the `host` is an IP address (and not the value of `Host` header).
+  Note, the `host` here is the IP address of the server that the request arrived at (and not the value of the `Host` header).
+  To match the host name of the request, use `host`.
+
+- `host` is responsible for matching the host name that the HTTP request is addressed to, that is, the value of the `Host` header.
+  It allows serving different handlers for different host names on the same port ("virtual hosts").
+  The value is a host name or a comma-separated list of host names, for example `example.com, www.example.com`.
+  The port, the letter case, and the trailing dot of a fully qualified domain name are ignored, so the request with
+  `Host: Example.COM:8443` matches `example.com`. A host name in the configuration must not contain a port or a wildcard.
+  An IPv6 address is written in square brackets, as in the `Host` header, for example `[::1]`.
+  An internationalized domain name is written in the ASCII (Punycode) form, as clients send it.
+  A request without the `Host` header doesn't match.
+  It is an optional configuration. If it isn't defined in the configuration file, it doesn't match the host name of the HTTP request.
+
+  For example, the following rule responds only to requests addressed to `status.example.com`:
+
+  ```xml
+  <rule>
+      <host>status.example.com</host>
+      <url>/</url>
+      <handler>
+          <type>static</type>
+          <response_content>OK</response_content>
+      </handler>
+  </rule>
+  ```
+
+- `host_regexp` same as `host`, but the host name of the request (without the port and the trailing dot) is matched as a whole against
+  an [RE2](https://github.com/google/re2) regular expression, case-insensitively. For example, `.*\.example\.com` matches every subdomain of `example.com`.
+  A request without a host name doesn't match, even if the regular expression accepts an empty string.
+  Named capturing groups of `host_regexp` aren't passed to the query of a `predefined_query_handler`; use `headers` with the `Host` header for that.
 
 - `empty_query_string` - ensures that there is no query string (`?query_string`) in the request
 

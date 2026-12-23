@@ -641,7 +641,7 @@ bool CacheMetadata::Iterator::next(OnFileSegmentFunc func)
         impl = std::make_shared<IteratorImpl>(metadata_buckets, user_id);
 
     if (auto * iterator = std::get_if<CacheMetadata::IteratorImplPtr>(&impl.value()); iterator)
-        return (*iterator)->next(func);
+        return (*iterator)->next(std::move(func));
 
     throw Exception(ErrorCodes::LOGICAL_ERROR, "Expected IteratorImplPtr");
 }
@@ -652,7 +652,7 @@ bool CacheMetadata::Iterator::nextBatch(OnFileSegmentFunc func)
         impl = std::make_shared<BatchedIteratorImpl>(metadata_buckets, user_id);
 
     if (auto * iterator = std::get_if<CacheMetadata::BatchedIteratorImplPtr>(&impl.value()); iterator)
-        return (*iterator)->next(func);
+        return (*iterator)->next(std::move(func));
 
     throw Exception(ErrorCodes::LOGICAL_ERROR, "Expected BatchedIteratorImplPtr");
 }
@@ -1295,8 +1295,7 @@ void CacheMetadata::downloadImpl(FileSegment & file_segment, std::optional<Memor
         }
         catch (ErrnoException & e)
         {
-            int code = e.getErrno();
-            if (code == /* No space left on device */28 || code == /* Quota exceeded */122)
+            if (isNoSpaceLeftOnDevice(e.getErrno()))
             {
                 LOG_INFO(log, "Insert into cache is skipped due to insufficient disk space. ({})", e.displayText());
                 break;
@@ -1508,6 +1507,10 @@ KeyMetadata::iterator LockedKey::removeFileSegmentIfExists(size_t offset, bool c
     if (!can_be_broken && !it->second->releasable())
         return {};
 
+    /// An evicting or removed file segment is left to its evictor.
+    if (it->second->isEvictingOrRemoved(*this))
+        return {};
+
     auto file_segment = it->second->file_segment;
     return removeFileSegmentImpl(it, file_segment->lock(), can_be_broken, invalidate_queue_entry);
 }
@@ -1521,6 +1524,9 @@ KeyMetadata::iterator LockedKey::removeFileSegment(size_t offset, bool can_be_br
     /// A segment still in use (e.g. being downloaded or read) must not be detached out from
     /// under its holder; only releasable segments can be dropped unless removal is forced.
     if (!can_be_broken && !it->second->releasable())
+        return {};
+
+    if (it->second->isEvictingOrRemoved(*this))
         return {};
 
     auto file_segment = it->second->file_segment;

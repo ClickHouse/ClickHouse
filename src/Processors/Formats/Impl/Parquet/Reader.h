@@ -2,6 +2,7 @@
 
 #include <Columns/IColumn.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/DequeWithMemoryTracking.h>
 #include <Core/BlockMissingValues.h>
@@ -11,6 +12,7 @@
 #include <Processors/Formats/Impl/Parquet/Prefetcher.h>
 #include <Processors/Formats/Impl/Parquet/ReadCommon.h>
 #include <Processors/Formats/Impl/Parquet/ThriftUtil.h>
+#include <Processors/QueryPlan/AdaptivePrewhereStepOrder.h>
 #include <Storages/MergeTree/KeyCondition.h>
 #include <Common/StringValueFilter.h>
 
@@ -59,8 +61,8 @@ namespace DB::Parquet
 ///  * ReadManager drives the Reader. Responsible for scheduling work to threads, thread safety,
 ///    limiting memory usage, and delivering output.
 
-/// Column chunks of one file, parsed by any of the readers that read parts of this file within one
-/// query (see `ParquetBucketSplitter::splitForParallelReading`). Each column is parsed only once and
+/// Column chunks of one file, parsed by any of the readers that read parts of this file at the same time
+/// (see `ParquetBucketSplitter::splitForParallelReading` and `SharedFileFooter`). Each column is parsed only once and
 /// kept in memory once, regardless of the number of readers, even without `ParquetMetadataCache`.
 struct SharedFileColumnChunks
 {
@@ -74,8 +76,25 @@ struct SharedFileColumnChunks
     /// taken before `mutex`.
     std::mutex bloom_filter_bounds_mutex;
     std::shared_ptr<const VectorWithMemoryTracking<size_t>> bloom_filter_bounds TSA_GUARDED_BY(bloom_filter_bounds_mutex);
+
+    /// The row group index of the file (see `Reader::getFirstRows`, `Reader::getRowGroupStarts`), built once by the first
+    /// reader that needs each part. Protected by `row_group_index_mutex`, never held together with `mutex`.
+    std::mutex row_group_index_mutex;
+    std::shared_ptr<const VectorWithMemoryTracking<size_t>> first_rows TSA_GUARDED_BY(row_group_index_mutex);
+    std::shared_ptr<const VectorWithMemoryTracking<std::pair<UInt64, size_t>>> row_group_starts TSA_GUARDED_BY(row_group_index_mutex);
 };
 using SharedFileColumnChunksPtr = std::shared_ptr<SharedFileColumnChunks>;
+
+/// The footer of one version of a file with its column chunks and row group index, shared by the readers of the
+/// file that run on the server at the same time (see `ParquetMetadataCache::getOrSetSharedFooter`).
+struct SharedFileFooter
+{
+    explicit SharedFileFooter(std::shared_ptr<const FileFooter> footer_);
+
+    const std::shared_ptr<const FileFooter> footer;
+    const SharedFileColumnChunksPtr column_chunks;
+};
+using SharedFileFooterPtr = std::shared_ptr<const SharedFileFooter>;
 
 struct RowGroupByteRange
 {
@@ -186,15 +205,12 @@ struct Reader
         /// on the same geometry, or a regular WHERE condition plus a spatial one on the same bbox
         /// column) each contribute their own KeyCondition here; a page must pass all of them.
         VectorWithMemoryTracking<ColumnIndexCondition> column_index_conditions;
+        /// For the planned order of the PREWHERE steps. A row subgroup uses `FileSteps::first_step_to_calculate` of its `file_steps`
+        /// instead.
         size_t first_step_to_calculate = 0;
         /// The column is after `sample_block`, so it is read only for the row-level filter and PREWHERE,
         /// and removed after them.
         bool only_for_prewhere = false;
-        /// Only the last prewhere step reads this column; read dictionary-encoded pages as a
-        /// `ColumnReplicated` of dictionary values, so that functions applied to it run once per value.
-        bool decode_dictionary_as_replicated = false;
-        /// A function of the last step may throw on a dictionary value, so the values that no read row references are dropped first.
-        bool last_step_can_throw = false;
 
         /// A filter extracted from a substring search condition on this column in PREWHERE.
         /// String values that do not match it are decoded as empty strings (they are guaranteed
@@ -461,6 +477,8 @@ struct Reader
         ColumnPtr column;
     };
 
+    struct FileSteps;
+
     struct RowSubgroup
     {
         /// Subgroup corresponds to range of rows [start_row_idx, start_row_idx + filter.rows_total)
@@ -486,6 +504,17 @@ struct Reader
 
         std::atomic<ReadStage> stage {ReadStage::NotStarted};
         std::atomic<size_t> stage_tasks_remaining {0};
+
+        /// The time spent decoding the columns that the measured PREWHERE step now running is the first to read. Becomes the step's
+        /// `read_ns`.
+        std::atomic<UInt64> step_decode_ns {0};
+        /// Whether the runtime filters of every step of the current segment run so far were ready, see `applyPrewhereAndMeasure`. If
+        /// not, the segment's call isn't added for this row subgroup.
+        bool segment_filters_ready = true;
+        /// The current segment's call so far: what entered the segment, and the time of its steps run so far.
+        PrewhereOrderMeasurement segment_call;
+        /// The steps the row subgroup runs, chosen before its first step's columns are read, see `chooseFileSteps`.
+        const FileSteps * file_steps = nullptr;
 
         /// A delivered subgroup stays in `RowGroup::subgroups` until the end of the read: free its storage, `clear` keeps it.
         void freeStorage()
@@ -574,13 +603,32 @@ struct Reader
 
     struct Step
     {
-        ExpressionActions actions;
+        ExpressionActionsPtr actions;
         std::optional<String> filter_column_name {};
         VectorWithMemoryTracking<size_t> input_idxs {}; // indices in extended_sample_block, or past its end for prewhere_intermediates
         VectorWithMemoryTracking<std::pair<String, size_t>> idxs_in_output_block {};
         /// A step of PREWHERE, as opposed to the row-level filter and the TopN filter.
         /// Not run in a row group with `filter_passes_all_rows`.
         bool is_query_filter = false;
+        /// Set if the step is in a segment; points into `FileSteps::plan`.
+        const AdaptivePrewhereStepOrder::MeasuredStep * measured = nullptr;
+    };
+
+    /// The file's steps with the PREWHERE steps in one order, made from an `AdaptivePrewhereStepOrder::Plan` and bound to this file's
+    /// columns, and what depends on the order.
+    struct FileSteps
+    {
+        /// The shared plan given to `addSteps`; null if there is none, and the reader splits the PREWHERE itself. The PREWHERE steps
+        /// come from the plan if `addSteps` returned true; otherwise the PREWHERE runs as one step.
+        AdaptivePrewhereStepOrder::PlanPtr plan;
+        VectorWithMemoryTracking<Step> steps;
+        /// By primitive column: the step that reads it first, 0 for the main step, `SIZE_MAX` if it is never decoded.
+        VectorWithMemoryTracking<size_t> first_step_to_calculate;
+        /// The column whose dictionary-encoded pages are read as a `ColumnReplicated` of dictionary values, so that functions applied to
+        /// it run once per value: one that only the last prewhere step reads. Null if there is none.
+        const PrimitiveColumnInfo * decode_dictionary_as_replicated = nullptr;
+        /// A function of the last step may throw on a dictionary value, so the values that no read row references are dropped first.
+        bool last_step_can_throw = false;
     };
 
     ReadOptions options;
@@ -627,7 +675,15 @@ struct Reader
     /// (Why not just add them to sample_block? To avoid unnecessarily applying filter to them.)
     Block extended_sample_block;
     DataTypes extended_sample_block_data_types; // = extended_sample_block.getDataTypes()
-    VectorWithMemoryTracking<Step> steps;
+    /// The steps in the planned order of the PREWHERE steps.
+    FileSteps planned_file_steps;
+    std::mutex reordered_file_steps_mutex;
+    /// The steps for each other order a row subgroup ran, keyed by its plan and made on first use. `nullopt` if `addSteps` failed for
+    /// the plan: its row subgroups run `planned_file_steps`.
+    UnorderedMapWithMemoryTracking<const AdaptivePrewhereStepOrder::Plan *, std::optional<FileSteps>> reordered_file_steps
+        TSA_GUARDED_BY(reordered_file_steps_mutex);
+    /// `FormatFilterInfo::getPrewhereStepOrder`. Null if every row subgroup runs `planned_file_steps`.
+    std::shared_ptr<AdaptivePrewhereStepOrder> prewhere_step_order;
     /// Columns that a PREWHERE step computes only for a later step. Row subgroups keep them in the `output`
     /// slots after the columns of `extended_sample_block`, in this order.
     VectorWithMemoryTracking<NameAndTypePair> prewhere_intermediates;
@@ -731,6 +787,28 @@ struct Reader
     std::optional<UnorderedSetWithMemoryTracking<UInt64>> selectRowGroups(const RowGroupSelection & row_group_selection);
     static std::optional<UnorderedSetWithMemoryTracking<UInt64>> selectRowGroups(
         const FileFooter & footer, const RowGroupSelection & row_group_selection, const FileColumnChunks * first_column);
+    /// The offset of the first page (dictionary or data) of the first column chunk of each row group, by row group
+    /// index. Parses `first_column` if it is null.
+    static VectorWithMemoryTracking<UInt64> getRowGroupStartOffsets(const FileFooter & footer, const FileColumnChunks * first_column);
+    /// The row groups that start in `range`, the ones a reader of a byte range reads.
+    static UnorderedSetWithMemoryTracking<UInt64> selectRowGroupsStartingInRange(
+        const VectorWithMemoryTracking<UInt64> & row_group_start_offsets, const RowGroupByteRange & range);
+
+    /// The number of rows before each row group, and the number of rows of the file at the end.
+    static std::shared_ptr<const VectorWithMemoryTracking<size_t>> buildFirstRows(const FileFooter & footer);
+    /// The start offsets of `getRowGroupStartOffsets` with their row group indices, sorted.
+    static std::shared_ptr<const VectorWithMemoryTracking<std::pair<UInt64, size_t>>> buildRowGroupStarts(
+        const FileFooter & footer, const FileColumnChunks & first_column);
+    /// `selectRowGroupsStartingInRange` over the sorted starts of `buildRowGroupStarts`.
+    static UnorderedSetWithMemoryTracking<UInt64> selectByteRange(
+        const VectorWithMemoryTracking<std::pair<UInt64, size_t>> & row_group_starts, const RowGroupByteRange & range);
+    /// The parts of the row group index of `shared`, built from `footer` if absent.
+    static std::shared_ptr<const VectorWithMemoryTracking<size_t>> getFirstRows(const FileFooter & footer, SharedFileColumnChunks & shared);
+    static std::shared_ptr<const VectorWithMemoryTracking<std::pair<UInt64, size_t>>> getRowGroupStarts(
+        const FileFooter & footer, SharedFileColumnChunks & shared);
+    /// The row group index of `shared_column_chunks`; nullptr without them.
+    const VectorWithMemoryTracking<size_t> * getFirstRows();
+    const VectorWithMemoryTracking<std::pair<UInt64, size_t>> * getRowGroupStarts();
 
     struct KeyConditionColumnRanges
     {
@@ -756,6 +834,19 @@ struct Reader
     /// The offset and column indexes read from the file and validated so far, see `max_read_offset_indexes_bytes`.
     VectorWithMemoryTracking<KeptOffsetIndexes::Entry> takeReadOffsetIndexes();
     void preparePrewhere();
+    /// Fills `file_steps` with the file's steps. If `file_steps.plan` is set, the PREWHERE steps are taken from it. Returns false if the
+    /// PREWHERE isn't split into steps: there is none, or it runs as one step, as when the split's steps can't run on this file's
+    /// columns.
+    bool addSteps(FileSteps & file_steps);
+    /// Sets `file_steps.decode_dictionary_as_replicated`, `file_steps.last_step_can_throw`.
+    void chooseColumnDecodedAsReplicated(FileSteps & file_steps);
+    /// Whether the column's values come straight from the file: no default for a missing column, and no conversion that can throw. A
+    /// PREWHERE condition on such a column can run on any rows.
+    bool outputColumnIsReadAsStored(size_t output_column_idx) const;
+    /// The inputs of `dag` for which `outputColumnIsReadAsStored` holds.
+    NameSet getColumnsReadAsStored(const ActionsDAG & dag) const;
+    /// Sets `file_steps` of a row subgroup, in the order `prewhere_step_order` chooses now.
+    void chooseFileSteps(RowSubgroup & row_subgroup, const RowGroup & row_group);
 
     /// The condition of PREWHERE. Not set unless the statistics of a row group can prove that
     /// PREWHERE passes all its rows (see `prepareFilterPassCondition`).
@@ -886,7 +977,7 @@ struct Reader
     size_t approxBytesRead(const RowGroup & row_group, size_t num_rows) const;
     /// The same, but only for the columns that the filter steps up to `last_step` (counted from 1) read: what a row
     /// subgroup in which these steps dropped every row has read.
-    size_t approxBytesReadByFilterSteps(const RowGroup & row_group, size_t num_rows, size_t last_step) const;
+    size_t approxBytesReadByFilterSteps(const RowGroup & row_group, const RowSubgroup & row_subgroup, size_t last_step) const;
 
     /// Serves every column of `sample_block` read from the file from the columns cache in every row group; false if a chunk is missing.
     bool serveFromColumnsCacheOnly();
@@ -899,6 +990,8 @@ struct Reader
     void withdrawColumnsCacheWrites();
 
     void applyPrewhere(RowSubgroup & row_subgroup, const RowGroup & row_group, size_t step_idx);
+    /// `applyPrewhere`, and adds what a measured step cost and rejected to the store of `prewhere_step_order`.
+    void applyPrewhereAndMeasure(RowSubgroup & row_subgroup, const RowGroup & row_group, size_t step_idx);
 
 private:
     struct BloomFilterLookup : public KeyCondition::BloomFilter
