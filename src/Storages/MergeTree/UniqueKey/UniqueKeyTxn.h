@@ -32,7 +32,7 @@ class PartitionWriteGuard;
 ///   0. prepare: work that needs no guard, before it is taken.
 /// Then inside the partition's critical section, so `stage` sees every committed write:
 ///   1. refuse the write while a part's creation csn is not stamped yet (`UniqueKeyTxnManager::throwIfUnresolvedPart`);
-///   2. stage: write the bitmaps. Durable, not visible;
+///   2. stage: write the bitmaps. Not visible;
 ///   3. publish: register the part on the transaction. Active, not visible; `addNewPart` refuses a
 ///      committing transaction, so this precedes the commit;
 ///   4. commit. A lost Keeper reply is waited out here, so the next writer never stages beside a part that

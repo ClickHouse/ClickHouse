@@ -5702,8 +5702,11 @@ bool MutateTask::prepare()
 
         /// No longer shared with the source, so zero-copy replication must not keep their blobs for it.
         if (ctx->metadata_snapshot->hasUniqueKey())
-            for (const auto & file : DeleteBitmapFileOps::removeClonedBitmaps(*part))
+        {
+            const bool sync = settings_ptr->needSyncPart(ctx->source_part->rows_count, ctx->source_part->getBytesOnDisk());
+            for (const auto & file : DeleteBitmapFileOps::removeClonedBitmaps(*part, sync))
                 ctx->hardlinked_files.hardlinks_from_source_part.erase(file.fileName());
+        }
 
         ProfileEvents::increment(ProfileEvents::MutationUntouchedParts);
         setResultPart(std::move(part));
