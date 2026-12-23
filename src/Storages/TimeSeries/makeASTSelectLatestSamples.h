@@ -2,7 +2,7 @@
 
 #include <Core/Names.h>
 #include <Core/Types.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <Parsers/IAST_fwd.h>
 #include <base/Decimal.h>
 

@@ -51,6 +51,9 @@ public:
     /// Unknown for a prepared pipe: its rows are not materialized until it is read.
     std::optional<UInt64> totalRows(ContextPtr) const override;
 
+    /// The physical columns its data does not hold: the data may be narrower than the description.
+    NameSet getUnreadableColumns(const ContextPtr & query_context) const override;
+
     /// Returns the prepared pipe if it was not read.
     std::optional<Pipe> extractPreparedPipe();
 
@@ -64,6 +67,7 @@ private:
     bool has_prepared_pipe = false;
     bool prepared_pipe_was_read = false;
     bool prepared_pipe_read_allowed = true;
+    NameSet unreadable_columns;
 };
 
 }

@@ -579,6 +579,8 @@ convertFieldToORCLiteral(const ORC::Type & orc_type, const Field & field, DataTy
             case ORC::BOOLEAN: {
                 /// May throw exception
                 auto val = field.safeGet<UInt64>();
+                if (val > 1)
+                    return std::nullopt;
                 return ORC::Literal(val != 0);
             }
             case ORC::BYTE:
@@ -586,11 +588,10 @@ convertFieldToORCLiteral(const ORC::Type & orc_type, const Field & field, DataTy
             case ORC::INT:
             case ORC::LONG: {
                 /// May throw exception.
-                ///
-                /// In particular, it'll throw if we request the column as unsigned, like this:
-                ///   SELECT * FROM file('t.orc', ORC, 'x UInt8') WHERE x > 10
-                /// We have to reject this, otherwise it would miss values > 127 (because
-                /// they're treated as negative by ORC).
+                /// `safeGet<Int64>` would turn a `UInt64` above `INT64_MAX` into a negative value.
+                if (field.getType() == Field::Types::UInt64
+                    && field.safeGet<UInt64>() > static_cast<UInt64>(std::numeric_limits<Int64>::max()))
+                    return std::nullopt;
                 auto val = field.safeGet<Int64>();
                 return ORC::Literal(val);
             }
@@ -1106,6 +1107,7 @@ struct ORCRowGroupFilterColumn
 {
     size_t key_column;
     UInt64 orc_column_id;
+    ORC::TypeKind kind;
     /// What the reader returns for NULL when it is not NULL (`input_format_null_as_default`).
     std::optional<Field> null_value;
     VectorWithMemoryTracking<UInt64> ancestors;
@@ -1137,14 +1139,64 @@ static VectorWithMemoryTracking<UInt64> getORCAncestorColumnIds(const ORC::Type 
     return ancestors;
 }
 
-static Range getRangeFromORCStatistics(const ORC::Proto::ColumnStatistics & stats, const ORCRowGroupFilterColumn & column)
+static std::optional<std::pair<Field, Field>> getORCStatisticsBounds(
+    const ORC::Proto::ColumnStatistics & stats, ORC::TypeKind kind, bool timestamps_comparable)
+{
+    switch (kind)
+    {
+        case ORC::TypeKind::BYTE:
+        case ORC::TypeKind::SHORT:
+        case ORC::TypeKind::INT:
+        case ORC::TypeKind::LONG:
+        {
+            const auto & ints = stats.int_statistics;
+            if (!ints || !ints->minimum || !ints->maximum || *ints->minimum > *ints->maximum)
+                return {};
+            return std::pair{Field(*ints->minimum), Field(*ints->maximum)};
+        }
+        case ORC::TypeKind::DATE:
+        {
+            /// A day outside the range of `Date32` is not read as it is (`date_time_overflow_behavior`).
+            const auto & dates = stats.date_statistics;
+            if (!dates || !dates->minimum || !dates->maximum || *dates->minimum > *dates->maximum
+                || *dates->minimum < DATE_LUT_MIN_EXTEND_DAY_NUM || *dates->maximum > DATE_LUT_MAX_EXTEND_DAY_NUM)
+                return {};
+            return std::pair{Field(static_cast<Int64>(*dates->minimum)), Field(static_cast<Int64>(*dates->maximum))};
+        }
+        case ORC::TypeKind::TIMESTAMP:
+        {
+            /// ORC stores the UTC milliseconds and the sub-millisecond nanoseconds plus one.
+            const auto & ts = stats.timestamp_statistics;
+            auto valid_nanos = [](const std::optional<UInt64> & nanos) { return !nanos || (*nanos >= 1 && *nanos <= 1'000'000); };
+            if (!timestamps_comparable || !ts || !ts->minimum_utc || !ts->maximum_utc || !valid_nanos(ts->minimum_nanos)
+                || !valid_nanos(ts->maximum_nanos))
+                return {};
+            /// Writers disagree on timestamps before the epoch, and `DateTime64(9)` cannot hold nanoseconds out of Int64.
+            constexpr Int64 max_millis = std::numeric_limits<Int64>::max() / 1'000'000 - 1;
+            if (*ts->minimum_utc < 0 || *ts->minimum_utc > *ts->maximum_utc || *ts->maximum_utc > max_millis)
+                return {};
+            const Int64 min_nanos = *ts->minimum_utc * 1'000'000 + (ts->minimum_nanos ? static_cast<Int64>(*ts->minimum_nanos) - 1 : 0);
+            const Int64 max_nanos = *ts->maximum_utc * 1'000'000 + (ts->maximum_nanos ? static_cast<Int64>(*ts->maximum_nanos) - 1 : 999'999);
+            if (min_nanos > max_nanos)
+                return {};
+            return std::pair{Field(DecimalField<DateTime64>(DateTime64(min_nanos), 9)), Field(DecimalField<DateTime64>(DateTime64(max_nanos), 9))};
+        }
+        default:
+            return {};
+    }
+}
+
+static Range getRangeFromORCStatistics(
+    const ORC::Proto::ColumnStatistics & stats, const ORCRowGroupFilterColumn & column, bool timestamps_comparable)
 {
     /// Some writers omit `has_null`; without bounds (no non-NULL values) nothing is known either.
     /// A NULL read as NULL has no position in a Range that every chain and set respects (`ifNull`, `transform_null_in`).
-    if (!stats.has_null || (*stats.has_null && !column.null_value) || !stats.int_statistics || !stats.int_statistics->minimum
-        || !stats.int_statistics->maximum || *stats.int_statistics->minimum > *stats.int_statistics->maximum)
+    if (!stats.has_null || (*stats.has_null && !column.null_value))
         return Range::createWholeUniverse();
-    Range range(Field(*stats.int_statistics->minimum), true, Field(*stats.int_statistics->maximum), true);
+    auto bounds = getORCStatisticsBounds(stats, column.kind, timestamps_comparable);
+    if (!bounds)
+        return Range::createWholeUniverse();
+    Range range(std::move(bounds->first), true, std::move(bounds->second), true);
     if (*stats.has_null)
     {
         if (accurateLess(*column.null_value, range.left))
@@ -1192,7 +1244,9 @@ static ORC::RowGroupFilter buildORCRowGroupFilter(
             continue;
 
         const auto kind = orc_type->getKind();
-        if (kind != ORC::TypeKind::BYTE && kind != ORC::TypeKind::SHORT && kind != ORC::TypeKind::INT && kind != ORC::TypeKind::LONG)
+        const bool is_integer = kind == ORC::TypeKind::BYTE || kind == ORC::TypeKind::SHORT || kind == ORC::TypeKind::INT
+            || kind == ORC::TypeKind::LONG;
+        if (!is_integer && kind != ORC::TypeKind::DATE && kind != ORC::TypeKind::TIMESTAMP)
             continue;
 
         if (!isSameTypeAsInORCFile(column_types->result_type, *orc_type, format_settings))
@@ -1200,18 +1254,20 @@ static ORC::RowGroupFilter buildORCRowGroupFilter(
 
         std::optional<Field> null_value;
         const auto & declared_type = column_types->declared_type;
-        if (format_settings.null_as_default && !isNullableOrLowCardinalityNullable(declared_type))
+        /// A DATE or TIMESTAMP NULL may be read as a column `DEFAULT`, unknown here, so its row group is not bounded.
+        if (is_integer && format_settings.null_as_default && !isNullableOrLowCardinalityNullable(declared_type))
         {
             auto default_column = declared_type->createColumn();
             default_column->insertDefault();
             null_value = (*default_column)[0];
         }
-        columns.push_back({key_column, orc_type->getColumnId(), std::move(null_value), getORCAncestorColumnIds(schema, *orc_type)});
+        columns.push_back({key_column, orc_type->getColumnId(), kind, std::move(null_value), getORCAncestorColumnIds(schema, *orc_type)});
     }
     if (columns.empty())
         return {};
 
-    return [key_condition, key_types, columns](const std::function<const ORC::Proto::ColumnStatistics *(UInt64)> & get_statistics)
+    return [key_condition, key_types, columns](
+               const std::function<const ORC::Proto::ColumnStatistics *(UInt64)> & get_statistics, bool timestamps_comparable)
     {
         Hyperrectangle hyperrectangle(key_types.size(), Range::createWholeUniverse());
         for (const auto & column : columns)
@@ -1227,7 +1283,7 @@ static ORC::RowGroupFilter buildORCRowGroupFilter(
                     return ancestor && ancestor->has_null == false;
                 }))
                 continue;
-            hyperrectangle[column.key_column] = getRangeFromORCStatistics(*stats, column);
+            hyperrectangle[column.key_column] = getRangeFromORCStatistics(*stats, column, timestamps_comparable);
         }
         return key_condition->checkInHyperrectangle(hyperrectangle, key_types).can_be_true;
     };
@@ -3314,7 +3370,10 @@ ColumnWithTypeAndName ORCColumnToCHColumn::readColumnFromORCColumn(
             {
                 /// A value-checking cast (e.g. Int8 -> Enum8) must not inspect the placeholder values ORC leaves at
                 /// null-payload positions: those rows become the Variant NULL discriminator below and are never read.
-                const RequestedTypeCastSettings cast_settings{.null_as_default = null_as_default, .case_insensitive = case_insensitive_matching};
+                const RequestedTypeCastSettings cast_settings{
+                    .null_as_default = null_as_default,
+                    .case_insensitive = case_insensitive_matching,
+                    .check_conversion_from_numbers_to_enum = format_settings.check_conversion_from_numbers_to_enum};
                 if (branch_null_maps[i])
                     castColumnToRequestedType(branch_non_nullable, branch_hints[i], *branch_null_maps[i], cast_settings);
                 else
@@ -3581,7 +3640,9 @@ ColumnWithTypeAndName ORCColumnToCHColumn::readColumnFromORCColumn(
                 /// Cast key column to target type, because it can happen
                 /// that parsed type cannot be ClickHouse Map key type.
                 const RequestedTypeCastSettings cast_settings{
-                    .null_as_default = null_as_default && key_type_requested, .case_insensitive = case_insensitive_matching};
+                    .null_as_default = null_as_default && key_type_requested,
+                    .case_insensitive = case_insensitive_matching,
+                    .check_conversion_from_numbers_to_enum = format_settings.check_conversion_from_numbers_to_enum};
                 castColumnToRequestedType(key_column, key_type_hint, cast_settings);
             }
 
@@ -4017,7 +4078,10 @@ void ORCColumnToCHColumn::orcColumnsToCHChunk(
                 column_mapper ? header_column.name : String{});
         }
 
-        const RequestedTypeCastSettings cast_settings{.null_as_default = null_as_default, .case_insensitive = case_insensitive_matching};
+        const RequestedTypeCastSettings cast_settings{
+            .null_as_default = null_as_default,
+            .case_insensitive = case_insensitive_matching,
+            .check_conversion_from_numbers_to_enum = format_settings.check_conversion_from_numbers_to_enum};
         castColumnToRequestedType(column, header_column.type, cast_settings, column_i, block_missing_values);
         columns_list.push_back(std::move(column.column));
     }

@@ -29,13 +29,18 @@ void resolveSchemaAndFormat(
     std::string & format,
     ObjectStoragePtr object_storage,
     const StorageObjectStorageConfigurationPtr & configuration,
-    std::optional<FormatSettings> format_settings,
+    const std::optional<FormatSettings> & format_settings,
     std::string & sample_path,
     const ContextPtr & context);
 
 void validateSupportedColumns(
     ColumnsDescription & columns,
     const StorageObjectStorageConfiguration & configuration);
+
+/// The raw path as the hive partitioning sample path when no listing is needed for it: every glob is in the file
+/// name and the reader's regexp cannot match '/' there, so every object the reader matches has the directory of the
+/// path, the only part hive partitioning reads. Throws if the reader would refuse the glob. Otherwise std::nullopt.
+std::optional<String> tryGetHivePartitioningSamplePathOfFileNameGlobs(const StorageObjectStorageConfiguration & configuration);
 
 /// Throws `ACCESS_DENIED` if the client of `object_storage` uses the server's own Azure identity or S3 credentials and
 /// the session of `context` may not. For entrypoints that do not refresh the client for the session, e.g. `ALTER` of a data lake.
