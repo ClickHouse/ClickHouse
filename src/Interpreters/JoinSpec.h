@@ -3,6 +3,8 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <Core/Block_fwd.h>
 #include <Core/Joins.h>
+#include <Core/Names.h>
+#include <Core/Types.h>
 #include <Interpreters/BoundJoinPredicate.h>
 
 #include <memory>
@@ -10,6 +12,8 @@
 
 namespace DB
 {
+
+struct ExplainFormatSettings;
 
 /// One disjunct of `ON`. A key and a condition are positions in the header of their side.
 struct JoinClauseSpec
@@ -49,6 +53,17 @@ struct JoinSpec
     VectorWithMemoryTracking<JoinColumnSource> outputs;
 
     void validate() const;
+
+    [[nodiscard]] const Block & getHeader(JoinTableSide side) const { return side == JoinTableSide::Left ? *left_header : *right_header; }
+    [[nodiscard]] bool hasOneClause() const { return clauses.size() == 1; }
+    /// The clause of a join that has exactly one.
+    [[nodiscard]] const JoinClauseSpec & getOnlyClause() const;
+    /// The names that the header of `side` gives to the keys of `clause`.
+    [[nodiscard]] Names getKeyNames(const JoinClauseSpec & clause, JoinTableSide side) const;
+
+    /// The clauses for `EXPLAIN` and for the log.
+    [[nodiscard]] String formatClauses() const;
+    [[nodiscard]] String formatClausesPretty(const ExplainFormatSettings & settings) const;
 };
 
 using JoinSpecPtr = std::shared_ptr<const JoinSpec>;

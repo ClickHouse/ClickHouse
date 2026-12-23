@@ -18,7 +18,7 @@
 
 #include <Functions/IFunction.h>
 #include <Interpreters/FullSortingMergeJoin.h>
-#include <Interpreters/TableJoin.h>
+#include <Interpreters/JoinSpec.h>
 
 
 namespace DB
@@ -67,14 +67,14 @@ static SortingProperty applyOrderToJoin(const JoinStep & join_step, const Sortin
     if (merge_join->isParallel())
         return {};
 
-    const auto & table_join = merge_join->getTableJoin();
-    const auto kind = table_join.kind();
+    const auto & join_spec = merge_join->getJoinSpec();
+    const auto kind = join_spec.kind;
     if (!isInner(kind) && !isLeft(kind) && !isRight(kind))
         return {};
 
     const size_t ordered_child = isRight(kind) ? 1 : 0;
-    const auto & clause = table_join.getOnlyClause();
-    const Names & key_names = isRight(kind) ? clause.key_names_right : clause.key_names_left;
+    const auto & clause = join_spec.getOnlyClause();
+    const auto key_names = join_spec.getKeyNames(clause, isRight(kind) ? JoinTableSide::Right : JoinTableSide::Left);
 
     const auto & ordered_input_header = *join_step.getInputHeaders()[ordered_child];
     auto sort_description
@@ -90,10 +90,11 @@ static SortingProperty applyOrderToJoin(const JoinStep & join_step, const Sortin
     /// above the join and only the other one is kept, as in `a JOIN b ON a.id = b.id JOIN c ON b.id = c.id`.
     /// It does not hold for the last key of an ASOF join, which is not compared for equality.
     NameToNameMap ordered_key_to_equal_key;
-    if (isInner(kind) && table_join.strictness() != JoinStrictness::Asof)
+    if (isInner(kind) && join_spec.strictness != JoinStrictness::Asof)
     {
-        for (size_t i = 0; i < clause.key_names_left.size(); ++i)
-            ordered_key_to_equal_key.emplace(clause.key_names_left[i], clause.key_names_right[i]);
+        for (const auto & key : clause.keys)
+            ordered_key_to_equal_key.emplace(
+                join_spec.left_header->getByPosition(key.left).name, join_spec.right_header->getByPosition(key.right).name);
     }
 
     size_t num_columns_in_output = 0;

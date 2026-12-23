@@ -2,13 +2,14 @@
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnTuple.h>
 #include <Interpreters/RowDataStore.h>
+#include <Core/Block.h>
 #include <Columns/ColumnReplicated.h>
 #include <Columns/IColumn.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/IDataType.h>
 #include <Interpreters/HashJoin/gatherJoinOutputColumns.h>
-#include <Interpreters/TableJoin.h>
+#include <Interpreters/JoinSpec.h>
 #include <base/types.h>
 #include <base/PackedStringRef.h>
 #include <base/unaligned.h>
@@ -324,22 +325,21 @@ size_t rowStoreBatchSize(size_t row_length)
 }
 
 VectorWithMemoryTracking<size_t> computeRowStoreCandidateColumns(
-    const TableJoin & table_join, const Block & right_sample_block, UInt64 right_rows, UInt64 min_string_column_bytes)
+    const JoinSpec & spec, const VectorWithMemoryTracking<Float64> & right_column_avg_bytes, UInt64 right_rows, UInt64 min_string_column_bytes)
 {
     /// ANY joins materialize eagerly and don't run the batched fill the row store accelerates.
-    if (table_join.kind() == JoinKind::Cross || table_join.strictness() == JoinStrictness::Any
-        || table_join.getClauses().empty() || table_join.getMixedJoinExpression())
+    if (spec.kind == JoinKind::Cross || spec.strictness == JoinStrictness::Any || spec.clauses.empty() || spec.mixed)
         return {};
 
     VectorWithMemoryTracking<size_t> columns;
-    for (size_t position = 0; position < right_sample_block.columns(); ++position)
+    for (size_t position = 0; position < spec.right_header->columns(); ++position)
     {
-        const auto & column = right_sample_block.getByPosition(position);
+        const auto & column = spec.right_header->getByPosition(position);
         const auto nested = removeNullable(column.type)->createColumn();
         if (typeid_cast<const ColumnString *>(nested.get()))
         {
             /// The average comes from the statistics and includes the 8-byte offset. 0 means the average is unknown.
-            const Float64 avg_value_bytes = table_join.getRightColumnAvgBytes(column.name);
+            const Float64 avg_value_bytes = right_column_avg_bytes.empty() ? 0 : right_column_avg_bytes.at(position);
             if (min_string_column_bytes != 0 && avg_value_bytes > 0
                 && avg_value_bytes <= UnhashedPackedStringRef::MAX_SMALL_LEN + sizeof(ColumnString::Offset)
                 && static_cast<Float64>(right_rows) * avg_value_bytes >= static_cast<Float64>(min_string_column_bytes))

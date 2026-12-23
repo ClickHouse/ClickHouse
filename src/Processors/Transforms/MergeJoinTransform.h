@@ -21,7 +21,7 @@
 #include <Processors/Merges/Algorithms/IMergingAlgorithm.h>
 #include <Processors/Merges/IMergingTransform.h>
 #include <Processors/QueryPlan/Profiling/Metrics/StepAnalyzeInfo.h>
-#include <Interpreters/TableJoin.h>
+#include <Interpreters/JoinSpec.h>
 
 namespace Poco { class Logger; }
 
@@ -252,7 +252,7 @@ class MergeJoinAlgorithm final : public IMergingAlgorithm
 public:
     MergeJoinAlgorithm(JoinKind kind_,
                        JoinStrictness strictness_,
-                       const TableJoin::JoinOnClause & on_clause_,
+                       const JoinClauseSpec & clause_,
                        SharedHeaders & input_headers,
                        size_t max_block_size_,
                        JoinAnalyzeMode analyze_mode_ = JoinAnalyzeMode::None);
@@ -341,7 +341,7 @@ public:
     MergeJoinTransform(
         JoinKind kind_,
         JoinStrictness strictness_,
-        const TableJoin::JoinOnClause & on_clause_,
+        const JoinClauseSpec & clause_,
         SharedHeaders & input_headers,
         SharedHeader output_header,
         size_t max_block_size,

@@ -19,7 +19,7 @@ using JoinPtr = std::shared_ptr<IJoin>;
 struct JoinAnalysisInputs
 {
     /// `BlockNestedLoopJoinStep` is a step of its own rather than an `IJoin`, so it states its kind
-    /// here; `JoinStep` and `FilledJoinStep` carry the join and read the kind from its `TableJoin`.
+    /// here; `JoinStep` and `FilledJoinStep` carry the join and read the kind from its `JoinSpec`.
     bool is_block_nested_loop = false;
 
     JoinPtr join;

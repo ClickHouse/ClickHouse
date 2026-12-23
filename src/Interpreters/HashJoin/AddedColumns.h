@@ -7,7 +7,8 @@
 #include <Interpreters/HashJoin/HashJoin.h>
 #include <Interpreters/HashJoin/gatherJoinOutputColumns.h>
 #include <Interpreters/RowDataStore.h>
-#include <Interpreters/TableJoin.h>
+#include <Interpreters/JoinParameters.h>
+#include <Interpreters/JoinUtils.h>
 
 #include <span>
 
@@ -162,7 +163,7 @@ public:
         , mixed_condition(mixed_condition_)
         , rows_to_add(left_block_.rows())
         , enable_prefetch(join.enableSoftwarePrefetch())
-        , amac_mode(join.getTableJoin().hashJoinAmacMode())
+        , amac_mode(join.getParameters().settings.enable_amac_in_hash_join)
         , allow_reordering(!join.preservesLeftBlockOrder())
         , is_join_get(is_join_get_)
     {

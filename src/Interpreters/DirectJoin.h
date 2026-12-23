@@ -4,7 +4,7 @@
 #include <Core/Block.h>
 
 #include <Interpreters/IJoin.h>
-#include <Interpreters/TableJoin.h>
+#include <Interpreters/JoinParameters.h>
 
 #include <atomic>
 
@@ -22,7 +22,7 @@ class DirectKeyValueJoin : public IJoin
 {
 public:
     DirectKeyValueJoin(
-        std::shared_ptr<TableJoin> table_join_,
+        JoinParametersPtr parameters_,
         const Block & right_sample_block_,
         std::shared_ptr<const IKeyValueEntity> storage_,
         const Block & right_sample_block_with_storage_column_names_);
@@ -30,7 +30,7 @@ public:
     std::string getName() const override { return "DirectKeyValueJoin"; }
 
     std::string getAlgorithm() const override { return toString(JoinAlgorithm::DIRECT); }
-    const TableJoin & getTableJoin() const override { return *table_join; }
+    const JoinParameters & getParameters() const override { return *parameters; }
     VectorWithMemoryTracking<JoinColumnSource> getResultSources() const override { return getConcatenatedResultSources(); }
 
     /// Each left row's key is looked up once and the row is emitted in input order.
@@ -51,7 +51,7 @@ public:
     ChunksStreamPtr getNonJoinedChunks(UInt64) const override { return nullptr; }
 
 private:
-    std::shared_ptr<TableJoin> table_join;
+    JoinParametersPtr parameters;
     std::shared_ptr<const IKeyValueEntity> storage;
     Block right_sample_block;
     Block right_sample_block_with_storage_column_names;

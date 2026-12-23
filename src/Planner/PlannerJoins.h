@@ -7,7 +7,7 @@
 #include <Interpreters/HashTablesStatistics.h>
 #include <Interpreters/IJoin.h>
 #include <Interpreters/JoinOperator.h>
-#include <Interpreters/TableJoin.h>
+#include <Interpreters/JoinParameters.h>
 #include <Processors/QueryPlan/JoinStepLogical.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 
@@ -34,8 +34,6 @@ struct JoinAlgorithmParams
     UInt64 max_size_to_preallocate_for_joins;
     UInt64 max_threads;
 
-    UInt64 max_bytes_before_external_join = 0;
-
     bool enable_hash_join_row_store = true;
     /// Both inputs are stored sorted by one of the equality keys.
     bool inputs_sorted_by_join_key = false;
@@ -47,6 +45,11 @@ struct JoinAlgorithmParams
     std::chrono::milliseconds lock_acquire_timeout{};
 
     std::optional<UInt64> rhs_size_estimation;
+    /// The average size of a value of each column of the right header, 0 if unknown. Empty when nobody needs the sizes.
+    VectorWithMemoryTracking<Float64> right_column_avg_bytes;
+    /// The average size of the only key of the hash table, with the 8-byte offset of a `ColumnString`.
+    /// 0 is unknown, also for a join with `OR`, with several keys, or on a key that an expression computes.
+    Float64 right_hash_key_avg_bytes = 0;
     /// The previous complete probe of this join, read once from the statistics of the join output.
     std::optional<HashJoinMatchEntry> previous_run;
     /// See `IJoin::getProbeStreamsCutoff`.
@@ -62,8 +65,6 @@ struct JoinAlgorithmParams
     /// This host added a runtime filter that passes mostly the left rows which match. See `tryAddJoinRuntimeFilter`.
     bool runtime_filter_keeps_matching_rows = false;
 
-    explicit JoinAlgorithmParams(const Context & context);
-
     JoinAlgorithmParams(
         const JoinSettings & join_settings,
         UInt64 max_threads_,
@@ -74,26 +75,15 @@ struct JoinAlgorithmParams
         std::chrono::milliseconds lock_acquire_timeout_);
 };
 
-/// The checks that `chooseJoinAlgorithm` does before the choice, with its `right_storage_columns`.
-/// They reject a mixed condition without a hash algorithm, and a right column that a table of the `Join` engine
-/// does not have.
-void checkJoinBeforeAlgorithmChoice(
-    const TableJoin & table_join, const Block & right_header, const VectorWithMemoryTracking<String> & right_storage_columns);
+/// The checks that `chooseJoinAlgorithm` does before the choice. They reject a mixed condition without a hash algorithm,
+/// and a right column that a table of the `Join` engine does not have. `parameters` do not need a specification yet.
+void checkJoinBeforeAlgorithmChoice(const JoinParameters & parameters, bool has_mixed_condition, const Block & right_header);
 
-/** Choose JOIN algorithm for table join, right table expression, right table expression header and planner context.
-  * Table join structure can be modified during JOIN algorithm choosing for special JOIN algorithms.
-  * For example JOIN with Dictionary engine, or JOIN with JOIN engine.
+/** Chooses the join algorithm and completes `parameters` for it.
   * The join has keys, or its right side is a table of the `Join` engine. The caller constructs `ConstantJoin` and
   * `PasteJoin` itself: they are the only implementations of their joins.
-  * For a join with a prepared storage, `right_storage_columns` has the column of the storage for each column of
-  * the right header. It is empty for a column that the query computes.
   */
-std::shared_ptr<IJoin> chooseJoinAlgorithm(
-    std::shared_ptr<TableJoin> & table_join,
-    const VectorWithMemoryTracking<String> & right_storage_columns,
-    SharedHeader left_table_expression_header,
-    SharedHeader right_table_expression_header,
-    const JoinAlgorithmParams & params);
+std::shared_ptr<IJoin> chooseJoinAlgorithm(JoinParameters parameters, const JoinAlgorithmParams & params);
 
 using TableExpressionSet = std::unordered_set<const IQueryTreeNode *>;
 TableExpressionSet extractTableExpressionsSet(const TableExpressionNodePtr & node);

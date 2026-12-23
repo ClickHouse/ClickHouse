@@ -6,9 +6,8 @@
 #include <DataTypes/DataTypesNumber.h>
 #include <Interpreters/ConstantJoin.h>
 #include <Interpreters/HashJoin/HashJoin.h>
-#include <Interpreters/JoinSpec.h>
+#include <Interpreters/JoinParameters.h>
 #include <Interpreters/MergeJoin.h>
-#include <Interpreters/TableJoin.h>
 #include <Processors/Executors/PullingPipelineExecutor.h>
 #include <Processors/QueryPlan/BuildQueryPipelineSettings.h>
 #include <Processors/QueryPlan/JoinStep.h>
@@ -61,23 +60,16 @@ JoinSpecPtr makeJoinSpec(JoinKind kind, bool with_key)
     return spec;
 }
 
-/// `INNER ALL JOIN ON lk = rk`, the shape `convertLogicalJoinToPhysical` produces.
-std::shared_ptr<TableJoin> makeTableJoin()
+JoinParametersPtr makeParameters(JoinKind kind, bool with_key)
 {
-    Settings settings;
-    auto table_join = std::make_shared<TableJoin>(settings, JoinAnalyzeMode::None, nullptr, nullptr);
-    table_join->setJoinOperator(JoinOperator(JoinKind::Inner, JoinStrictness::All));
-    table_join->getClauses().emplace_back().addKey("lk", "rk", /*null_safe_comparison=*/false);
-    table_join->setInputColumns(left_header->getNamesAndTypesList(), right_header->getNamesAndTypesList());
-    table_join->setUsedColumns({"lk", "rk"});
-    table_join->setJoinSpec(makeJoinSpec(JoinKind::Inner, /*with_key=*/ true));
-    return table_join;
+    auto parameters = std::make_shared<JoinParameters>();
+    parameters->spec = makeJoinSpec(kind, with_key);
+    parameters->settings = JoinSettings(Settings{}, JoinAnalyzeMode::None);
+    return parameters;
 }
 
-/// The step and the algorithm share the specification.
 std::unique_ptr<JoinStep> makeJoinStep(JoinPtr join)
 {
-    auto join_spec = join->getTableJoin().getJoinSpec();
     return std::make_unique<JoinStep>(
         left_header,
         right_header,
@@ -85,13 +77,13 @@ std::unique_ptr<JoinStep> makeJoinStep(JoinPtr join)
         /*max_block_size_=*/DEFAULT_BLOCK_SIZE,
         /*min_block_size_rows_=*/0,
         /*min_block_size_bytes_=*/0,
-        /*max_streams_=*/1,
-        std::move(join_spec));
+        /*max_streams_=*/1);
 }
 
 std::unique_ptr<JoinStep> makeJoinStep()
 {
-    return makeJoinStep(HashJoin::create(makeTableJoin(), right_header, HashJoinBuildLayout::oneBucket(1)));
+    return makeJoinStep(HashJoin::create(
+        makeParameters(JoinKind::Inner, /*with_key=*/ true), right_header, HashJoinBuildLayout::oneBucket(1)));
 }
 
 void expectCloneNotImplemented(const JoinStep & step)
@@ -175,15 +167,9 @@ TEST(JoinStepClone, ClonedConstantJoinKeepsPredicateValue)
     /// `FULL JOIN ... ON 0` and `FULL JOIN ... ON 1` differ only in the folded value of the predicate.
     for (bool predicate_value : {false, true})
     {
-        Settings settings;
-        auto table_join = std::make_shared<TableJoin>(settings, JoinAnalyzeMode::None, nullptr, nullptr);
-        table_join->setJoinOperator(JoinOperator(JoinKind::Full, JoinStrictness::All));
-        table_join->setInputColumns(left_header->getNamesAndTypesList(), right_header->getNamesAndTypesList());
-        table_join->setUsedColumns({"lk", "rk"});
-        table_join->setJoinSpec(makeJoinSpec(JoinKind::Full, /*with_key=*/ false));
-
         auto step = makeJoinStep(
-            std::make_shared<ConstantJoin>(table_join, right_header, predicate_value, /*any_take_last_row_=*/ false));
+            std::make_shared<ConstantJoin>(
+                makeParameters(JoinKind::Full, /*with_key=*/ false), right_header, predicate_value, /*any_take_last_row_=*/ false));
         auto cloned = step->clone();
         const auto & cloned_join = typeid_cast<const ConstantJoin &>(*typeid_cast<JoinStep &>(*cloned).getJoin());
         EXPECT_EQ(cloned_join.getPredicateValue(), predicate_value);
@@ -194,7 +180,7 @@ TEST(JoinStepClone, UnsupportedAlgorithmIsNotCloned)
 {
     /// `MergeJoin` does not implement `IJoin::clone`; the caller has to see `NOT_IMPLEMENTED` and take
     /// its non-clonable fallback rather than run two plans on one join.
-    expectCloneNotImplemented(*makeJoinStep(std::make_shared<MergeJoin>(makeTableJoin(), right_header)));
+    expectCloneNotImplemented(*makeJoinStep(std::make_shared<MergeJoin>(makeParameters(JoinKind::Inner, /*with_key=*/ true), right_header)));
 }
 
 TEST(JoinStepClone, JoinWithRuntimeFiltersIsNotCloned)

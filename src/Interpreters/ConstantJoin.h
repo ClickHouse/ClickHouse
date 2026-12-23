@@ -15,7 +15,7 @@
 namespace DB
 {
 
-class TableJoin;
+struct JoinParameters;
 
 /** Implements joins with constant predicates, including `CROSS JOIN` and comma joins.
   * It stores right-side blocks without hash keys and emits cartesian or default rows according to the join kind,
@@ -26,12 +26,12 @@ class ConstantJoin final : public IJoin
 {
 public:
     /// `predicate_value_` is the value of the constant `JOIN ON`. A cartesian join matches every pair, so it takes `true`.
-    ConstantJoin(std::shared_ptr<TableJoin> table_join_, SharedHeader right_sample_block_, bool predicate_value_, bool any_take_last_row_);
+    ConstantJoin(JoinParametersPtr parameters_, SharedHeader right_sample_block_, bool predicate_value_, bool any_take_last_row_);
 
     std::string getName() const override { return "ConstantJoin"; }
 
     std::string getAlgorithm() const override { return "CONSTANT"; }
-    const TableJoin & getTableJoin() const override { return *table_join; }
+    const JoinParameters & getParameters() const override { return *parameters; }
     VectorWithMemoryTracking<JoinColumnSource> getResultSources() const override { return getConcatenatedResultSources(); }
     bool anyTakeLastRow() const override { return any_take_last_row; }
     bool getPredicateValue() const { return constant_predicate_value; }
@@ -45,11 +45,11 @@ public:
     }
 
     std::shared_ptr<IJoin> clone(
-        const std::shared_ptr<TableJoin> & table_join_,
+        JoinParametersPtr parameters_,
         SharedHeader,
         SharedHeader right_sample_block_) const override
     {
-        return std::make_shared<ConstantJoin>(table_join_, right_sample_block_, constant_predicate_value, any_take_last_row);
+        return std::make_shared<ConstantJoin>(parameters_, right_sample_block_, constant_predicate_value, any_take_last_row);
     }
 
     bool addChunk(Chunk chunk, JoinBuildContext context) override;
@@ -123,7 +123,7 @@ private:
     /// Method is used to snapshot data for EXPLAIN ANALYZE
     void updatePeakAllocatedSizeIfNeeded();
 
-    std::shared_ptr<TableJoin> table_join;
+    JoinParametersPtr parameters;
 
     /// Header of the right columns appended to every output row and the sample that stored right blocks normalize to.
     Block right_sample_block;

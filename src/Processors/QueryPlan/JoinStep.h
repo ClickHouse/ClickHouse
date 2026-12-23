@@ -46,7 +46,6 @@ public:
         size_t min_block_size_rows_,
         size_t min_block_size_bytes_,
         size_t max_streams_,
-        JoinSpecPtr join_spec_,
         bool use_join_disjunctions_push_down_ = false);
 
     [[nodiscard]] String getName() const override { return "Join"; }
@@ -67,9 +66,7 @@ public:
     [[nodiscard]] QueryPlanStepPtr clone() const override;
 
     [[nodiscard]] const JoinPtr & getJoin() const { return join; }
-    [[nodiscard]] const JoinSpecPtr & getJoinSpec() const { return join_spec; }
-    /// `join_spec_` describes `join_`, as in the constructor.
-    void setJoin(JoinPtr join_, JoinSpecPtr join_spec_);
+    void setJoin(JoinPtr join_);
     void setLogicalJoinInfo(LogicalJoinInfo && logical_join_info);
     [[nodiscard]] bool allowPushDownToRight() const;
 
@@ -136,8 +133,6 @@ private:
     String join_readable_relation_name;
 
     JoinPtr join;
-    /// The positions that the join reads in the input headers, and the columns that the step returns.
-    JoinSpecPtr join_spec;
     JoinEstimation estimation;
     UInt64 cluster_id = 0;
     size_t max_block_size;
@@ -188,7 +183,7 @@ public:
 class FilledJoinStep : public ITransformingStep
 {
 public:
-    FilledJoinStep(const SharedHeader & input_header_, JoinPtr join_, size_t max_block_size_, JoinSpecPtr join_spec_);
+    FilledJoinStep(const SharedHeader & input_header_, JoinPtr join_, size_t max_block_size_);
 
     [[nodiscard]] String getName() const override { return "FilledJoin"; }
     void transformPipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &) override;
@@ -197,7 +192,6 @@ public:
     void describeActions(FormatSettings & settings) const override;
 
     [[nodiscard]] const JoinPtr & getJoin() const { return join; }
-    [[nodiscard]] const JoinSpecPtr & getJoinSpec() const { return join_spec; }
 
     [[nodiscard]] bool isDisjunctionsOptimizationApplied() const { return disjunctions_optimization_applied; }
     void setDisjunctionsOptimizationApplied(bool v) { disjunctions_optimization_applied = v; }
@@ -212,9 +206,8 @@ private:
     void updateOutputHeader() override;
     void checkOutputHeader() const;
 
+    /// The step returns the columns of the `outputs` of the join in the order of the algorithm, and it can return more columns.
     JoinPtr join;
-    /// The step returns the columns of `outputs` in the order of the algorithm, and it can return more columns.
-    JoinSpecPtr join_spec;
     size_t max_block_size;
     bool disjunctions_optimization_applied = false;
     bool has_private_labels = false;

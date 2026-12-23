@@ -8,7 +8,7 @@
 #include <Core/Block_fwd.h>
 #include <Interpreters/HashTablesStatistics.h>
 #include <Interpreters/IJoin.h>
-#include <Interpreters/TableJoin.h>
+#include <Interpreters/JoinParameters.h>
 #include <Interpreters/TemporaryDataOnDisk.h>
 #include <Processors/SpillableAdapter.h>
 #include <Common/SharedMutex.h>
@@ -49,7 +49,7 @@ class SpillingHashJoin final : public IJoin
 {
 public:
     SpillingHashJoin(
-        std::shared_ptr<TableJoin> table_join_,
+        JoinParametersPtr parameters_,
         SharedHeader left_sample_block_,
         SharedHeader right_sample_block_,
         TemporaryDataOnDiskScopePtr tmp_data_,
@@ -63,7 +63,7 @@ public:
 
     std::string getName() const override;
     std::string getAlgorithm() const override;
-    const TableJoin & getTableJoin() const override { return *table_join; }
+    const JoinParameters & getParameters() const override { return *parameters; }
     VectorWithMemoryTracking<JoinColumnSource> getResultSources() const override;
     bool anyTakeLastRow() const override { return any_take_last_row; }
 
@@ -79,7 +79,7 @@ public:
     /// not made for a join which can change its algorithm (see `JoinStep::clone`).
     bool isCloneForShardSupported() const override;
     std::shared_ptr<IJoin> cloneForShard(
-        const std::shared_ptr<TableJoin> & table_join_,
+        JoinParametersPtr parameters_,
         SharedHeader left_sample_block_,
         SharedHeader right_sample_block_,
         size_t num_streams,
@@ -179,7 +179,7 @@ private:
     void throwIfSwitchFailed() const;
 
     LoggerPtr log;
-    std::shared_ptr<TableJoin> table_join;
+    JoinParametersPtr parameters;
     SharedHeader left_sample_block;
     Block right_sample_block;
     TemporaryDataOnDiskScopePtr tmp_data;

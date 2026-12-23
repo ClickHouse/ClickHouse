@@ -4,7 +4,7 @@
 #include <Interpreters/FullSortingMergeJoin.h>
 #include <Interpreters/IJoin.h>
 #include <Interpreters/JoinOperator.h>
-#include <Interpreters/TableJoin.h>
+#include <Interpreters/JoinSpec.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/JoinStep.h>
 #include <Processors/QueryPlan/JoinStepLogical.h>
@@ -43,8 +43,8 @@ std::optional<JoinSemantics> getJoinSemanticsFromStep(IQueryPlanStep * step)
     {
         if (auto join_ptr = physical->getJoin())
         {
-            const auto & table_join = join_ptr->getTableJoin();
-            return JoinSemantics{table_join.kind(), table_join.strictness()};
+            const auto & join_spec = join_ptr->getJoinSpec();
+            return JoinSemantics{join_spec.kind, join_spec.strictness};
         }
         return {};
     }

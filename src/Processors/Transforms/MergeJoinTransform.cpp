@@ -23,7 +23,7 @@
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <IO/WriteHelpers.h>
 #include <Interpreters/FullSortingMergeJoin.h>
-#include <Interpreters/TableJoin.h>
+#include <Interpreters/JoinParameters.h>
 #include <Processors/Chunk.h>
 #include <Processors/Port.h>
 #include <Processors/Transforms/MergeJoinTransform.h>
@@ -40,12 +40,12 @@ namespace ErrorCodes
 namespace
 {
 
-FullMergeJoinCursor createCursor(const Block & block, const Names & columns, JoinStrictness strictness)
+FullMergeJoinCursor createCursor(const JoinClauseSpec & clause, JoinTableSide side, JoinStrictness strictness)
 {
     VectorWithMemoryTracking<size_t> indices;
-    indices.reserve(columns.size());
-    for (const auto & name : columns)
-        indices.emplace_back(block.getPositionByName(name));
+    indices.reserve(clause.keys.size());
+    for (const auto & key : clause.keys)
+        indices.emplace_back(side == JoinTableSide::Left ? key.left : key.right);
     return FullMergeJoinCursor(std::move(indices), strictness == JoinStrictness::Asof);
 }
 
@@ -559,7 +559,7 @@ bool FullMergeJoinCursor::fullyCompleted() const
 MergeJoinAlgorithm::MergeJoinAlgorithm(
     JoinKind kind_,
     JoinStrictness strictness_,
-    const TableJoin::JoinOnClause & on_clause_,
+    const JoinClauseSpec & clause_,
     SharedHeaders & input_headers_,
     size_t max_block_size_,
     JoinAnalyzeMode analyze_mode_)
@@ -586,8 +586,8 @@ MergeJoinAlgorithm::MergeJoinAlgorithm(
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "MergeJoinAlgorithm is not implemented for kind {}", kind);
 
     cursors = std::array<FullMergeJoinCursor, 2>{
-        createCursor(*input_headers[0], on_clause_.key_names_left, strictness),
-        createCursor(*input_headers[1], on_clause_.key_names_right, strictness),
+        createCursor(clause_, JoinTableSide::Left, strictness),
+        createCursor(clause_, JoinTableSide::Right, strictness),
     };
 }
 /// NOLINTEND(clang-analyzer-cplusplus.NewDeleteLeaks)
@@ -597,16 +597,16 @@ MergeJoinAlgorithm::MergeJoinAlgorithm(
     SharedHeaders & input_headers_,
     size_t max_block_size_)
     : MergeJoinAlgorithm(
-        join_ptr->getTableJoin().kind(),
-        join_ptr->getTableJoin().strictness(),
-        join_ptr->getTableJoin().getOnlyClause(),
+        join_ptr->getJoinSpec().kind,
+        join_ptr->getJoinSpec().strictness,
+        join_ptr->getJoinSpec().getOnlyClause(),
         input_headers_,
         max_block_size_,
-        join_ptr->getTableJoin().analyzeMode())
+        join_ptr->getParameters().settings.join_analyze_mode)
 {
     /// This algorithm matches rows on the equality keys (plus the `ASOF` inequality) only, so a
     /// mixed `ON` condition reaching here would be dropped instead of applied.
-    if (join_ptr->getTableJoin().getMixedJoinExpression())
+    if (join_ptr->getJoinSpec().mixed)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "MergeJoinAlgorithm cannot evaluate a mixed JOIN ON condition");
 
     const auto * smj_ptr = typeid_cast<const FullSortingMergeJoin *>(join_ptr.get());
@@ -614,7 +614,7 @@ MergeJoinAlgorithm::MergeJoinAlgorithm(
         null_direction_hint = smj_ptr->getNullDirection();
 
     if (strictness == JoinStrictness::Asof)
-        setAsofInequality(join_ptr->getTableJoin().getAsofInequality());
+        setAsofInequality(join_ptr->getJoinSpec().asof);
 }
 
 void MergeJoinAlgorithm::setAsofInequality(ASOFJoinInequality asof_inequality_)
@@ -1483,7 +1483,7 @@ MergeJoinTransform::MergeJoinTransform(
 MergeJoinTransform::MergeJoinTransform(
         JoinKind kind_,
         JoinStrictness strictness_,
-        const TableJoin::JoinOnClause & on_clause_,
+        const JoinClauseSpec & clause_,
         SharedHeaders & input_headers,
         SharedHeader output_header,
         size_t max_block_size,
@@ -1495,7 +1495,7 @@ MergeJoinTransform::MergeJoinTransform(
         limit_hint_,
         /* always_read_till_end_= */ false,
         /* empty_chunk_on_finish_= */ true,
-        kind_, strictness_, on_clause_, input_headers, max_block_size)
+        kind_, strictness_, clause_, input_headers, max_block_size)
 {
 }
 
@@ -1682,13 +1682,15 @@ MultiwayMergeJoinAlgorithm::MultiwayMergeJoinAlgorithm(
         if (key_names[i].size() != key_names[0].size())
             throw Exception(ErrorCodes::LOGICAL_ERROR, "MultiwayMergeJoinAlgorithm got keys of different sizes");
 
-        cursors.push_back(createCursor(*input_headers[i], key_names[i], JoinStrictness::All));
+        VectorWithMemoryTracking<size_t> key_positions;
         for (const auto & name : key_names[i])
         {
-            auto type = recursiveRemoveLowCardinality(input_headers[i]->getByName(name).type);
+            key_positions.push_back(input_headers[i]->getPositionByName(name));
+            auto type = recursiveRemoveLowCardinality(input_headers[i]->getByPosition(key_positions.back()).type);
             if (type->isNullable() || WhichDataType(type).isFloat() || !type->isValueUnambiguouslyRepresentedInContiguousMemoryRegion())
                 fast_path_key_types = false;
         }
+        cursors.emplace_back(std::move(key_positions), /*is_asof_=*/false);
     }
 
     for (const auto & [input, position] : output_columns)

@@ -23,7 +23,8 @@
 #include <Interpreters/ActionsDAG.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/IJoin.h>
-#include <Interpreters/TableJoin.h>
+#include <Interpreters/JoinSpec.h>
+#include <Interpreters/JoinParameters.h>
 #include <Interpreters/WindowDescription.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
 #include <Processors/QueryPlan/CreatingSetsStep.h>
@@ -467,58 +468,59 @@ void hashGroupingSets(const GroupingSetsParamsList & grouping_sets, const Block 
     }
 }
 
-void hashJoin(const IJoin & join, const Block * left_header, const Block * right_header, SipHash & hash)
+void hashJoin(const IJoin & join, SipHash & hash)
 {
-    const auto & table_join = join.getTableJoin();
+    const auto & join_spec = join.getJoinSpec();
     hashString(join.getName(), hash);
-    hash.update(table_join.kind());
-    hash.update(table_join.strictness());
-    if (table_join.strictness() == JoinStrictness::Asof)
-        hash.update(table_join.getAsofInequality());
+    hash.update(join_spec.kind);
+    hash.update(join_spec.strictness);
+    if (join_spec.strictness == JoinStrictness::Asof)
+        hash.update(join_spec.asof);
 
-    hash.update(table_join.getClauses().size());
-    for (const auto & clause : table_join.getClauses())
+    auto hash_condition = [&](const std::optional<size_t> & position)
     {
-        hashColumns(clause.key_names_left, left_header, hash);
-        hashColumns(clause.key_names_right, right_header, hash);
-        VectorWithMemoryTracking<size_t> null_safe(clause.nullsafe_compare_key_indexes.begin(), clause.nullsafe_compare_key_indexes.end());
-        std::ranges::sort(null_safe);
-        for (size_t index : null_safe)
-            hash.update(index);
+        hash.update(position.has_value());
+        if (position)
+            hash.update(*position);
+    };
+
+    hash.update(join_spec.clauses.size());
+    for (const auto & clause : join_spec.clauses)
+    {
+        hash.update(clause.keys.size());
+        for (const auto & key : clause.keys)
+        {
+            hash.update(key.left);
+            hash.update(key.right);
+            hash.update(key.null_safe);
+        }
 
         /// The columns holding the conditions of the clause that read one side only.
-        const auto [left_condition, right_condition] = clause.condColumnNames();
-        hash.update(!left_condition.empty());
-        if (!left_condition.empty())
-            hashColumn(left_condition, left_header, hash);
-        hash.update(!right_condition.empty());
-        if (!right_condition.empty())
-            hashColumn(right_condition, right_header, hash);
+        hash_condition(clause.left_condition);
+        hash_condition(clause.right_condition);
     }
 
-    /// Columns added from the right side: by position, or by name for a table the join reads itself.
-    const auto & right_output_columns = table_join.getOutputColumns(JoinTableSide::Right);
-    hash.update(right_output_columns.size());
-    for (const auto & column : right_output_columns)
-        hashColumn(column.name, right_header, hash);
+    hash.update(join_spec.outputs.size());
+    for (const auto & output : join_spec.outputs)
+    {
+        hash.update(output.inputIndex());
+        hash.update(output.position);
+    }
 
     /// A condition over both sides, evaluated by the join.
-    if (const auto & mixed_expression = table_join.getMixedJoinExpression())
+    hash.update(join_spec.mixed.has_value());
+    if (join_spec.mixed)
     {
-        hash.update(1);
-        Block both_sides;
-        for (const auto * side : {left_header, right_header})
+        for (const auto & input : join_spec.mixed->inputs)
         {
-            if (side)
-            {
-                for (const auto & column : *side)
-                    both_sides.insert(column);
-            }
+            hash.update(input.inputIndex());
+            hash.update(input.position);
         }
-        hashActionsDAG(mixed_expression->getActionsDAG(), &both_sides, hash);
+        Block inputs;
+        for (const auto & column : join_spec.mixed->actions->getRequiredColumnsWithTypes())
+            inputs.insert({nullptr, column.type, column.name});
+        hashActionsDAG(join_spec.mixed->actions->getActionsDAG(), &inputs, hash);
     }
-    else
-        hash.update(0);
 }
 
 /// Hashes what a source reads: its table, columns, `FINAL` and filters.
@@ -770,21 +772,23 @@ void hashStep(const IntersectOrExceptStep & intersect_or_except, SipHash & hash)
 
 void hashStep(const JoinStep & join, SipHash & hash)
 {
-    const auto & input_headers = join.getInputHeaders();
-    const Block * right_header = input_headers.size() > 1 ? input_headers[1].get() : nullptr;
-    hashJoin(checkedRef(join.getJoin(), "join"), firstInputHeader(join), right_header, hash);
+    hashJoin(checkedRef(join.getJoin(), "join"), hash);
 }
 
 void hashStep(const FilledJoinStep & filled_join, SipHash & hash)
 {
     const auto & join = checkedRef(filled_join.getJoin(), "join");
-    hashJoin(join, firstInputHeader(filled_join), nullptr, hash);
+    hashJoin(join, hash);
 
     /// The `Join` table on the right side.
-    const auto storage_join = join.getTableJoin().getStorageJoin();
+    const auto storage_join = join.getParameters().storage_join;
     hash.update(storage_join != nullptr);
     if (storage_join)
         hashStorageID(storage_join->getStorageID(), hash);
+
+    /// No other step has the columns that the join reads from the table.
+    for (const auto & name : join.getParameters().right_storage_columns)
+        hashString(name, hash);
 }
 
 void hashStep(const ReadFromStorageStep & read_from_storage, SipHash & hash)

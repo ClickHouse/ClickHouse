@@ -6,7 +6,7 @@
 #include <Interpreters/HashJoin/HashJoin.h>
 #include <Interpreters/HashJoin/JoinBloomFilterBuild.h>
 #include <Interpreters/HashJoin/MatchedRowsStats.h>
-#include <Interpreters/TableJoin.h>
+#include <Interpreters/JoinParameters.h>
 #include <Interpreters/TemporaryDataOnDisk.h>
 #include <Common/CurrentThread.h>
 #include <Common/FailPoint.h>
@@ -341,7 +341,7 @@ void flushBlocksToBuckets(Blocks & blocks, const GraceHashJoin::Buckets & bucket
 GraceHashJoin::GraceHashJoin(
     size_t initial_num_buckets_,
     size_t max_num_buckets_,
-    std::shared_ptr<TableJoin> table_join_,
+    JoinParametersPtr parameters_,
     SharedHeader left_sample_block_,
     SharedHeader right_sample_block_,
     TemporaryDataOnDiskScopePtr tmp_data_,
@@ -349,7 +349,7 @@ GraceHashJoin::GraceHashJoin(
     size_t external_join_threshold_,
     size_t max_threads_)
     : log{getLogger("GraceHashJoin")}
-    , table_join{std::move(table_join_)}
+    , parameters{std::move(parameters_)}
     , left_sample_block{std::move(left_sample_block_)}
     , right_sample_block{std::move(right_sample_block_)}
     , any_take_last_row{any_take_last_row_}
@@ -363,18 +363,15 @@ GraceHashJoin::GraceHashJoin(
             .bytes_uncompressed = ProfileEvents::ExternalJoinUncompressedBytes,
             .num_files = ProfileEvents::ExternalJoinWritePart,
             .spilled_to_disk_operator = "join",
-        }, table_join->temporaryFilesBufferSize(), table_join->temporaryFilesCodec()))
+        }, parameters->settings.temporary_files_buffer_size, parameters->settings.temporary_files_codec))
     , hash_join(makeInMemoryJoin("grace0"))
     , hash_join_sample_block(hash_join->savedBlockSample())
     , hash_join_sample_positions(hash_join->savedColumnsPositions())
 {
-    if (!GraceHashJoin::isSupported(table_join))
+    if (!GraceHashJoin::isSupported(*parameters->spec))
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "GraceHashJoin is not supported for this join type");
 
-    const auto & join_spec = table_join->getJoinSpec();
-    if (!join_spec || join_spec->clauses.size() != 1)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "GraceHashJoin needs a join specification with one clause");
-
+    const auto & join_spec = parameters->spec;
     if (left_sample_block->columns() != join_spec->left_header->columns())
         throw Exception(ErrorCodes::LOGICAL_ERROR,
             "The left header [{}] of GraceHashJoin does not have the columns of the join specification [{}]",
@@ -397,7 +394,7 @@ GraceHashJoin::GraceHashJoin(
         });
 
     /// In legacy mode the size limits still drive spilling, so there is nothing to require here.
-    if (external_join_threshold == 0 && !table_join->legacyJoinSizeLimitsTriggerSpilling())
+    if (external_join_threshold == 0 && !parameters->settings.legacy_join_size_limits_trigger_spilling)
         throw Exception(
             ErrorCodes::BAD_ARGUMENTS,
             "join_algorithm = 'grace_hash' is external from the first block and needs a spill threshold, but neither "
@@ -428,11 +425,9 @@ void GraceHashJoin::initBuckets()
     current_bucket->startJoining();
 }
 
-bool GraceHashJoin::isSupported(const std::shared_ptr<TableJoin> & table_join)
+bool GraceHashJoin::isSupported(const JoinSpec & spec)
 {
-    bool is_asof = (table_join->strictness() == JoinStrictness::Asof);
-    auto kind = table_join->kind();
-    return !is_asof && (isInner(kind) || isLeft(kind) || isRight(kind) || isFull(kind)) && table_join->oneDisjunct();
+    return spec.strictness != JoinStrictness::Asof && (isInnerOrLeft(spec.kind) || isRightOrFull(spec.kind)) && spec.hasOneClause();
 }
 
 GraceHashJoin::~GraceHashJoin() = default;
@@ -453,7 +448,7 @@ bool GraceHashJoin::addChunk(Chunk chunk, JoinBuildContext context)
     addBlockToJoinImpl(prepareRightBlock(materialized), context);
 
     /// In legacy mode these limits make us spill instead (see `hasMemoryOverflow`), so don't fail on them.
-    if (!context.joinChecksLimits() || table_join->legacyJoinSizeLimitsTriggerSpilling())
+    if (!context.joinChecksLimits() || parameters->settings.legacy_join_size_limits_trigger_spilling)
         return true;
 
     /// Spilling does not earn a query the right to go over the limits.
@@ -473,7 +468,7 @@ bool GraceHashJoin::checkSizeLimits() const
     /// buckets built so far plus the one in memory now. Rows a bucket drops (NULL keys) or collapses
     /// behind one key are not counted, and the map overhead is. A bucket still on disk has no hash table
     /// yet, so a spilled join reaches the cap only once that bucket is loaded in `getDelayedChunks`.
-    return table_join->sizeLimits().check(
+    return parameters->getSizeLimits().check(
         accounted_right_rows + getTotalRowCount(),
         accounted_right_bytes + getTotalByteCount(),
         "JOIN",
@@ -491,13 +486,13 @@ bool GraceHashJoin::hasMemoryOverflow(size_t total_rows, size_t total_bytes) con
 
     /// Legacy mode: the size limits spill as well. Standalone `grace_hash` is built with no threshold
     /// then, `SpillingHashJoin` still passes one, so whichever comes first wins for the adaptive path.
-    if (!has_overflow && table_join->legacyJoinSizeLimitsTriggerSpilling())
-        has_overflow = !table_join->sizeLimits().softCheck(total_rows, total_bytes);
+    if (!has_overflow && parameters->settings.legacy_join_size_limits_trigger_spilling)
+        has_overflow = !parameters->getSizeLimits().softCheck(total_rows, total_bytes);
 
     if (has_overflow)
         LOG_TRACE(log, "Memory overflow at {} in {} rows (spill threshold {}, max_bytes_in_join {}, max_rows_in_join {})",
             ReadableSize(total_bytes), total_rows, ReadableSize(external_join_threshold),
-            ReadableSize(table_join->sizeLimits().max_bytes), table_join->sizeLimits().max_rows);
+            ReadableSize(parameters->getSizeLimits().max_bytes), parameters->getSizeLimits().max_rows);
 
     return has_overflow;
 }
@@ -692,7 +687,7 @@ StepAnalysisReport GraceHashJoin::getAnalysisReport() const
 
 bool GraceHashJoin::alwaysReturnsEmptySet() const
 {
-    if (!isEmptyForEmptyRightSide(table_join->kind(), table_join->strictness()))
+    if (!isEmptyForEmptyRightSide(parameters->spec->kind, parameters->spec->strictness))
         return false;
 
     bool file_buckets_are_empty = [this]()
@@ -986,9 +981,9 @@ bool GraceHashJoin::startNextBucket(size_t num_streams)
         /// `max_threads` of them: that is how many an in-memory join made later for this bucket has.
         const size_t load_streams = std::min({num_streams, max_threads, right_parts.size()});
         /// Not with join size limits, which would count every bucket's empty two-level table.
-        bool parallel = load_streams > 1 && !table_join->legacyJoinSizeLimitsTriggerSpilling() && table_join->sizeLimits().max_bytes == 0
-            && table_join->hashJoinLayout() == HashJoinLayout::PARALLEL
-            && table_join->preferParallelHashLayout(HashJoinLayout::PARALLEL, {}, 0);
+        bool parallel = load_streams > 1 && !parameters->settings.legacy_join_size_limits_trigger_spilling && parameters->getSizeLimits().max_bytes == 0
+            && parameters->settings.hash_join_layout == HashJoinLayout::PARALLEL
+            && parameters->canUseParallelLayout();
         hash_join = makeInMemoryJoin(fmt::format("grace{}", bucket_idx), prev_keys_num, parallel ? load_streams : 0);
         hash_join_has_rows_without_keys = false;
         /// The bucket splits at half of the threshold: an empty two-level table that took more than half of that would split it on every block.
@@ -1061,7 +1056,7 @@ ChunksStreamPtr GraceHashJoin::getDelayedChunks()
     /// The same hard cap as during the build phase, now that this bucket's hash table is complete.
     /// `join_overflow_mode = 'break'` keeps this bucket, the way `HashJoin` keeps the block that crossed
     /// the cap, and stops before the next one.
-    if (!table_join->legacyJoinSizeLimitsTriggerSpilling() && !checkSizeLimits())
+    if (!parameters->settings.legacy_join_size_limits_trigger_spilling && !checkSizeLimits())
         stop_after_current_bucket = true;
 
     LOG_TRACE(log, "Loaded bucket {} with {}(/{}) rows, {}",
@@ -1075,7 +1070,7 @@ GraceHashJoin::InMemoryJoinPtr GraceHashJoin::makeInMemoryJoin(const String & bu
     /// One bucket unless several streams load the bucket together: an empty two-level table counts against
     /// `max_bytes_before_external_join`. A one-bucket join still gets `max_threads` build streams, one per caller.
     auto join = std::make_unique<HashJoin>(
-        table_join, right_sample_block, any_take_last_row, reserve_num, bucket_id,
+        parameters, right_sample_block, any_take_last_row, reserve_num, bucket_id,
         parallel_streams > 0 ? HashJoinBuildLayout::twoLevel(parallel_streams) : HashJoinBuildLayout::oneBucket(max_threads));
     /// A bucket that outgrows memory is rebucketed, which reads its right blocks back out - and that
     /// can happen at any point, so these blocks are never dropped.
@@ -1348,7 +1343,7 @@ void GraceHashJoin::onBuildPhaseFinish()
 
 void GraceHashJoin::takeOverJoinBloomFilters()
 {
-    prepareJoinBloomFilter(leaveBloomFiltersToJoin(*table_join, *right_sample_block, /*decides_from_probed_rows=*/false));
+    prepareJoinBloomFilter(leaveBloomFiltersToJoin(*parameters, /*decides_from_probed_rows=*/false));
 }
 
 void GraceHashJoin::prepareJoinBloomFilter(VectorWithMemoryTracking<JoinBloomFilterCandidate> candidates)
@@ -1360,7 +1355,7 @@ void GraceHashJoin::prepareJoinBloomFilter(VectorWithMemoryTracking<JoinBloomFil
         return;
     /// A standalone `grace_hash` join in legacy mode has no threshold. Its cap is `max_bytes_in_join`, and zero does not
     /// mean unlimited here: the filter starts at the stream filter's size.
-    const size_t max_filter_bytes = external_join_threshold ? external_join_threshold / 2 : table_join->sizeLimits().max_bytes;
+    const size_t max_filter_bytes = external_join_threshold ? external_join_threshold / 2 : parameters->getSizeLimits().max_bytes;
     join_bloom_filter
         = std::make_unique<GraceJoinBloomFilter>(query_context->getRuntimeFilterLookup(), std::move(candidates), max_filter_bytes);
 }

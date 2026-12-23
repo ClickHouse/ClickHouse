@@ -6,7 +6,7 @@
 #include <Processors/QueryPlan/JoinStep.h>
 #include <Processors/QueryPlan/QueryPlanFormat.h>
 #include <Interpreters/IJoin.h>
-#include <Interpreters/TableJoin.h>
+#include <Interpreters/JoinSpec.h>
 #include <Core/Joins.h>
 #include <Common/typeid_cast.h>
 #include <algorithm>
@@ -282,9 +282,9 @@ AnalyzedStepData analyzeJoinStep(const StepStatsContext & context, StepAnalysisR
     if (!join_inputs.join)
         return buildAnalyzedStepData(context, std::move(report));
 
-    const auto & table_join = join_inputs.join->getTableJoin();
+    const auto & join_spec = join_inputs.join->getJoinSpec();
 
-    const auto matched_output_rows = enrichJoinSides(report, context.io.output_rows, table_join.kind(), table_join.strictness());
+    const auto matched_output_rows = enrichJoinSides(report, context.io.output_rows, join_spec.kind, join_spec.strictness);
 
     appendSortShare(report, context, MetricGroupKey::Build, JoinStep::JoinStage::Build);
     appendSortShare(report, context, MetricGroupKey::Probe, JoinStep::JoinStage::Probe);
