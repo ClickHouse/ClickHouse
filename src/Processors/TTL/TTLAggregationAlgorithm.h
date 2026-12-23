@@ -58,6 +58,8 @@ private:
     Names sorting_key_required_columns;
     /// `sorting_key_required_columns` and the columns of the same `Nested` that share array sizes with them.
     Names columns_to_replace;
+    /// An explicit `SET` assigns a column of `columns_to_replace`.
+    bool set_changes_sorting_key = false;
     /// The full sorting key. The header may lack some of its columns: a mutation calculates only the primary key.
     SortDescription sort_description;
     /// The sorting key of the last emitted row and its `columns_to_replace`, to check the order across blocks.

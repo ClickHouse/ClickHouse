@@ -66,13 +66,32 @@ DELETE FROM t_projection WHERE (k = 1 AND id = 1) OR (k = 2 AND id = 2);
 
 ALTER TABLE t_projection UPDATE ts = ts + 1 WHERE 1;
 SELECT k, v FROM t_projection ORDER BY k, v;
+SELECT min(ts), max(ts) FROM t_projection;
 CHECK TABLE t_projection SETTINGS check_query_single_value_result = 1;
+SELECT count() FROM system.projection_parts WHERE database = currentDatabase() AND table = 't_projection' AND active;
 
 ALTER TABLE t_projection UPDATE ts = '2020-01-01 00:00:00' WHERE 1;
 SELECT k, v FROM t_projection ORDER BY k, v;
 CHECK TABLE t_projection SETTINGS check_query_single_value_result = 1;
+SELECT count() FROM system.projection_parts WHERE database = currentDatabase() AND table = 't_projection' AND active;
+
+SELECT '-- SET of a sorting key column';
+
+DROP TABLE IF EXISTS t_set_key;
+CREATE TABLE t_set_key (k UInt64, id UInt64, ts DateTime, v UInt64)
+ENGINE = MergeTree ORDER BY (k, id)
+TTL ts GROUP BY k SET id = max(v), v = sum(v);
+SYSTEM STOP TTL MERGES t_set_key;
+
+INSERT INTO t_set_key VALUES (1, 1, '2020-01-01 00:00:00', 100), (1, 2, '2099-01-01 00:00:00', 5), (2, 1, '2020-01-01 00:00:00', 1), (2, 2, '2020-01-01 00:00:00', 100), (2, 3, '2020-01-01 00:00:00', 2), (2, 4, '2099-01-01 00:00:00', 3);
+DELETE FROM t_set_key WHERE (k = 1 AND id = 1) OR (k = 2 AND id = 2);
+SELECT k, id, v FROM t_set_key ORDER BY k, id;
+
+ALTER TABLE t_set_key UPDATE ts = ts + 1 WHERE 1;
+SELECT k, id, v FROM t_set_key ORDER BY k, id, v;
 
 DROP TABLE t_update;
 DROP TABLE t_materialize;
 DROP TABLE t_patch;
 DROP TABLE t_projection;
+DROP TABLE t_set_key;

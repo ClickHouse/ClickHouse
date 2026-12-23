@@ -163,6 +163,9 @@ TTLAggregationAlgorithm::TTLAggregationAlgorithm(
                     columns_to_replace.push_back(name);
         }
 
+        set_changes_sorting_key = std::ranges::any_of(description_.set_parts, [&](const TTLAggregateDescription & set_part)
+            { return std::ranges::contains(columns_to_replace, set_part.column_name); });
+
         for (size_t i = 0; i < sorting_key.column_names.size(); ++i)
         {
             bool reverse = !sorting_key.reverse_flags.empty() && sorting_key.reverse_flags[i];
@@ -524,27 +527,46 @@ void TTLAggregationAlgorithm::restoreSortOrder(Block & block)
     /// the values calculated before it.
     Columns sort_key = calculateSortingKey(block);
 
+    /// A `SET` of a sorting key column can give a row removed by a lightweight delete a key greater than a later live row.
+    /// Such a row is never the reference, so its values never reach a live row.
+    const IColumn * row_exists = nullptr;
+    if (set_changes_sorting_key && block.has(RowExistsColumn::name))
+        row_exists = block.getByName(RowExistsColumn::name).column.get();
+    auto is_deleted = [&](size_t row) { return row_exists && !row_exists->getBool(row); };
+
     /// The row whose sorting key the previous row effectively has. A row with replaced columns never becomes
     /// the reference, because its key is equal to the key of the current reference row.
     const Columns * prev_sort_key = last_row_sort_key.empty() ? nullptr : &last_row_sort_key;
     const Columns * prev_required_columns = last_row_required_columns.empty() ? nullptr : &last_row_required_columns;
     size_t prev_row = 0;
+
+    /// Without a previous row, the deleted rows before the first live row take the key of that row.
+    if (!prev_sort_key && row_exists)
+    {
+        for (size_t i = 0; i < num_rows; ++i)
+        {
+            if (!is_deleted(i))
+            {
+                prev_sort_key = &sort_key;
+                prev_required_columns = &required_columns;
+                prev_row = i;
+                break;
+            }
+        }
+    }
+
     /// Copies of `columns_to_replace`, with the replaced values. Created on the first violation.
     MutableColumns fixed_columns;
 
     for (size_t i = 0; i < num_rows; ++i)
     {
-        bool violated = false;
-        for (size_t j = 0; prev_sort_key && j < sort_key.size(); ++j)
-        {
-            int res = sort_description[j].direction
+        int res = 0;
+        for (size_t j = 0; prev_sort_key && res == 0 && j < sort_key.size(); ++j)
+            res = sort_description[j].direction
                 * (*prev_sort_key)[j]->compareAt(prev_row, i, *sort_key[j], sort_description[j].nulls_direction);
-            if (res != 0)
-            {
-                violated = res > 0;
-                break;
-            }
-        }
+
+        const bool deleted = is_deleted(i);
+        const bool violated = res > 0 || (res < 0 && deleted);
 
         if (violated && fixed_columns.empty())
         {
@@ -565,9 +587,12 @@ void TTLAggregationAlgorithm::restoreSortOrder(Block & block)
             for (size_t j = 0; j < fixed_columns.size(); ++j)
                 fixed_columns[j]->insertFrom(*required_columns[j], i);
 
-            prev_sort_key = &sort_key;
-            prev_required_columns = &required_columns;
-            prev_row = i;
+            if (!deleted || !prev_sort_key)
+            {
+                prev_sort_key = &sort_key;
+                prev_required_columns = &required_columns;
+                prev_row = i;
+            }
         }
     }
 
@@ -600,13 +625,17 @@ void TTLAggregationAlgorithm::restoreSortOrder(Block & block)
         column.column = sort_key[j];
     }
 
-    last_row_sort_key.clear();
-    for (const auto & column : sort_key)
-        last_row_sort_key.push_back(column->cut(num_rows - 1, 1));
+    /// A block whose rows all took the carried reference keeps it.
+    if (prev_sort_key == &sort_key)
+    {
+        last_row_sort_key.clear();
+        for (const auto & column : sort_key)
+            last_row_sort_key.push_back(column->cut(prev_row, 1));
 
-    last_row_required_columns.clear();
-    for (const auto & column : required_columns)
-        last_row_required_columns.push_back(column->cut(num_rows - 1, 1));
+        last_row_required_columns.clear();
+        for (const auto & column : required_columns)
+            last_row_required_columns.push_back(column->cut(prev_row, 1));
+    }
 }
 
 void TTLAggregationAlgorithm::finalize(const MutableDataPartPtr & data_part) const
