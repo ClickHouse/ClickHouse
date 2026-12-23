@@ -2568,7 +2568,8 @@ static bool readsNode(const ActionsDAG::Node * action, const ActionsDAG::Node * 
 
 /// Merges `actions`, the actions of the right side that follow the join, into the pre-join actions of the right
 /// input. The right input then returns `actions` first, and after them its columns that `actions` do not read.
-/// A reader of a column that `actions` read gets the action with the name of the column, as a reader by name does.
+/// A reader of a column that `actions` read gets the action that has the name of the column and reads it:
+/// the planner gives a converted column the name of its source.
 static void mergeActionsAfterJoinIntoRightInput(
     ActionsDAG & right_dag, const ActionsDAG::NodeRawConstPtrs & actions, PreJoinColumns & pre_join_columns)
 {
@@ -2577,29 +2578,41 @@ static void mergeActionsAfterJoinIntoRightInput(
     for (const auto & [origin, source] : pre_join_columns)
         if (source.side == JoinTableSide::Right)
             old_origins.at(source.position) = origin;
+
+    /// An input of the merged actions reads the pre-join column of its origin.
+    /// An input whose origin the right input does not return stays an input.
+    ActionsDAG::NodeMapping copy_map;
+    auto merged_actions = ActionsDAG::cloneSubDAG(actions, copy_map, /*remove_aliases=*/ false);
+    const auto origins = getOriginsOfInputs(merged_actions, copy_map);
+    ActionsDAG::NodeMapping substitutions;
+    VectorWithMemoryTracking<bool> is_read(old_outputs.size(), false);
+    for (size_t input = 0; input < origins.size(); ++input)
+    {
+        auto source = pre_join_columns.find(origins[input]);
+        if (source == pre_join_columns.end() || source->second.side != JoinTableSide::Right)
+            continue;
+        substitutions.emplace(merged_actions.getInputs()[input], old_outputs[source->second.position]);
+        is_read[source->second.position] = true;
+    }
     std::erase_if(pre_join_columns, [](const auto & column) { return column.second.side == JoinTableSide::Right; });
 
-    right_dag.mergeInplace(ActionsDAG::cloneSubDAG(actions, /*remove_aliases=*/ false));
-    const auto & outputs = right_dag.getOutputs();
-
+    auto outputs = merged_actions.getOutputs();
     for (size_t position = 0; position < actions.size(); ++position)
         pre_join_columns.emplace(actions[position], JoinColumnSource{JoinTableSide::Right, position});
-
-    UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, size_t> kept_outputs;
-    for (size_t position = actions.size(); position < outputs.size(); ++position)
-        kept_outputs.emplace(outputs[position], position);
 
     for (size_t old_position = 0; old_position < old_outputs.size(); ++old_position)
     {
         const auto * origin = old_origins[old_position];
-        if (!origin || pre_join_columns.contains(origin))
-            continue;
-
-        if (auto it = kept_outputs.find(old_outputs[old_position]); it != kept_outputs.end())
+        if (!is_read[old_position])
         {
-            pre_join_columns.emplace(origin, JoinColumnSource{JoinTableSide::Right, it->second});
+            if (origin)
+                pre_join_columns.emplace(origin, JoinColumnSource{JoinTableSide::Right, outputs.size()});
+            outputs.push_back(old_outputs[old_position]);
             continue;
         }
+
+        if (!origin || pre_join_columns.contains(origin))
+            continue;
 
         for (size_t position = 0; position < actions.size(); ++position)
         {
@@ -2610,17 +2623,19 @@ static void mergeActionsAfterJoinIntoRightInput(
             }
         }
     }
+
+    right_dag.splice(std::move(merged_actions), substitutions, std::move(outputs));
 }
 
 /// The right header of a join with a table of the `Join` engine: the labels of the query with the types that the
 /// table returns. `storage_columns` has the column of the table for each column of `right_header`.
-/// A key in `promoted_keys` is `Nullable` when its left key is: an unmatched left row then has `NULL` in it and not
-/// the default value of the table, which `firstNonDefault` would prefer over the `NULL` of the left key.
+/// A key that `is_promoted_key` marks is `Nullable` when its left key is: an unmatched left row then has `NULL` in it
+/// and not the default value of the table, which `firstNonDefault` would prefer over the `NULL` of the left key.
 static SharedHeader getRightHeaderOfStorageJoin(
     const Block & right_header,
     const VectorWithMemoryTracking<String> & storage_columns,
     const Block & storage_header,
-    const NameSet & promoted_keys,
+    const VectorWithMemoryTracking<bool> & is_promoted_key,
     JoinKind kind,
     const VectorWithMemoryTracking<JoinClauseSpec> & clauses,
     const Block & left_header)
@@ -2636,7 +2651,7 @@ static SharedHeader getRightHeaderOfStorageJoin(
         column.type = storage_column->type;
         column.column = nullptr;
 
-        if (!promoted_keys.contains(column.name) || !isLeftOrFull(kind) || clauses.size() != 1
+        if (!is_promoted_key[position] || !isLeftOrFull(kind) || clauses.size() != 1
             || isNullableOrLowCardinalityNullable(column.type) || !JoinCommon::canBecomeNullable(column.type))
             continue;
 
@@ -3335,9 +3350,9 @@ static QueryPlanNode buildPhysicalJoinImpl(
     /// common-type promotion). For a LEFT/FULL join these must be emitted as Nullable so an
     /// unmatched-left row fills NULL; the raw right key of a `JOIN ... ON` is not corrected here
     /// and must keep its storage type.
-    NameSet using_promoted_right_keys;
-    for (const auto * action : right_type_corrections)
-        using_promoted_right_keys.insert(get_right_label(action->result_name));
+    VectorWithMemoryTracking<bool> using_promoted_right_keys(right_sample_block->columns(), false);
+    for (const auto & source : correction_sources)
+        using_promoted_right_keys[source.position] = true;
 
     JoinSpecPtr join_spec;
     {
