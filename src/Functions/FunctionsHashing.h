@@ -736,7 +736,7 @@ struct JavaHashImpl
 
     static ReturnType combineHashes(Int32, Int32)
     {
-        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Java hash is not combineable for multiple arguments");
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Java hash is not combinable for multiple arguments");
     }
 
     static constexpr bool use_int_hash_for_pods = false;
@@ -772,7 +772,7 @@ struct JavaHashUTF16LEImpl
 
     static Int32 combineHashes(Int32, Int32)
     {
-        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Java hash is not combineable for multiple arguments");
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Java hash is not combinable for multiple arguments");
     }
 
     static constexpr bool use_int_hash_for_pods = false;
@@ -794,7 +794,7 @@ struct HiveHashImpl
 
     static Int32 combineHashes(Int32, Int32)
     {
-        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Hive hash is not combineable for multiple arguments");
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Hive hash is not combinable for multiple arguments");
     }
 
     static constexpr bool use_int_hash_for_pods = false;
