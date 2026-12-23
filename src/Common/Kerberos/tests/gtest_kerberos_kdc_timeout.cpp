@@ -12,14 +12,21 @@
 #include <Common/Stopwatch.h>
 #include <base/scope_guard.h>
 
+#include <Poco/Net/ServerSocket.h>
+#include <Poco/Net/StreamSocket.h>
+
 #include <gtest/gtest.h>
 
 #include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <future>
+#include <thread>
 
 #include <stdlib.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <sys/socket.h>
 
 /// The timeouts of the KDC exchange (`request_timeout_seconds`, `KDCTransportSettings::request_timeout`).
 
@@ -30,6 +37,7 @@ using namespace DB::Kerberos::FakeKDC;
 namespace DB::ErrorCodes
 {
     extern const int NETWORK_ERROR;
+    extern const int SOCKET_TIMEOUT;
 }
 
 namespace
@@ -56,6 +64,95 @@ struct SilentKDC
     }};
 };
 
+/// A peer on a loopback port that runs `serve` for one connection; `serve` returns when `stop` is set or the client goes away.
+struct ScriptedPeer
+{
+    using Serve = std::function<void(Poco::Net::StreamSocket &, const std::atomic<bool> & stop)>;
+
+    explicit ScriptedPeer(Serve serve_) : serve(std::move(serve_))
+    {
+        thread = std::thread([this]
+        {
+            try
+            {
+                Poco::Net::StreamSocket connection = socket.acceptConnection();
+                serve(connection, stop);
+            }
+            catch (...) // NOLINT(bugprone-empty-catch)
+            {
+                /// The client goes away at the deadline.
+            }
+        });
+    }
+
+    ~ScriptedPeer()
+    {
+        stop = true;
+        thread.join();
+    }
+
+    Poco::Net::ServerSocket socket{Poco::Net::SocketAddress("127.0.0.1", 0)};
+    Serve serve;
+    std::atomic<bool> stop{false};
+    std::thread thread;
+};
+
+/// Throws unless `exchangeWithKDC` with `peer` ends with a timeout within 500 ms; the exchange timeout is 100 ms.
+void expectTimeoutWithin500Milliseconds(const ScriptedPeer & peer, std::string_view request)
+{
+    KDCTransportSettings settings;
+    settings.exchange_timeout = Poco::Timespan(0, 100000);
+    Stopwatch watch;
+    try
+    {
+        exchangeWithKDC(peer.socket.address(), request, settings);
+        ADD_FAILURE() << "No exception";
+    }
+    catch (const Exception & e)
+    {
+        EXPECT_EQ(e.code(), ErrorCodes::SOCKET_TIMEOUT) << e.message();
+    }
+    EXPECT_LT(watch.elapsedMilliseconds(), 500);
+}
+
+}
+
+TEST(KerberosKDCTimeout, PeerThatReadsSlowlyDoesNotExtendTheDeadline)
+{
+    ScriptedPeer peer([](Poco::Net::StreamSocket & connection, const std::atomic<bool> & stop)
+    {
+        char buffer[1024];
+        while (!stop && connection.receiveBytes(buffer, sizeof(buffer)) > 0)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    });
+    /// A small window and segment size keep the send buffer of the client small, so that every write makes some progress.
+    peer.socket.setReceiveBufferSize(4096);
+    peer.socket.setOption(IPPROTO_TCP, TCP_MAXSEG, 1500);
+    expectTimeoutWithin500Milliseconds(peer, String(2 << 20, 'x'));
+}
+
+TEST(KerberosKDCTimeout, PeerThatSendsOneByteAtATimeDoesNotExtendTheDeadline)
+{
+    ScriptedPeer peer([](Poco::Net::StreamSocket & connection, const std::atomic<bool> & stop)
+    {
+        char request[5];
+        connection.receiveBytes(request, sizeof(request));
+        const char reply_length[4] = {0, 0, 4, 0};
+        connection.sendBytes(reply_length, sizeof(reply_length));
+        while (!stop && connection.sendBytes("x", 1, MSG_NOSIGNAL) == 1)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    });
+    expectTimeoutWithin500Milliseconds(peer, "x");
+}
+
+TEST(KerberosKDCTimeout, PeerThatStaysSilentEndsAtTheDeadline)
+{
+    ScriptedPeer peer([](Poco::Net::StreamSocket &, const std::atomic<bool> & stop)
+    {
+        while (!stop)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    });
+    expectTimeoutWithin500Milliseconds(peer, "x");
 }
 
 TEST(KerberosKDCTimeout, RequestTimeoutBoundsTheExchangeWithASilentKDC)

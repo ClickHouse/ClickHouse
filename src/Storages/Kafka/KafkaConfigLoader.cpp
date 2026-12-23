@@ -1542,7 +1542,8 @@ Kafka::SASLConfig makeSASLConfig(
         return Kafka::SASLGSSAPIConfig{
             .service_name = properties.getString("sasl.kerberos.service.name", "kafka"),
             .principal = principal,
-            .cache_name = std::move(cache_name)};
+            .cache_name = std::move(cache_name),
+            .keytab = properties.getString("sasl.kerberos.keytab")};
     }
 
     if (boost::iequals(mechanism, "OAUTHBEARER"))

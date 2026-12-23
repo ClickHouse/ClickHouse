@@ -812,6 +812,8 @@ RPCClient::ConnectionPtr RPCClient::connect()
 {
     String last_error;
     bool refreshed_ticket = false;
+    /// The tickets that servers refused in this connection, also at another address (`Kerberos::getServiceTicketForRetry`).
+    VectorWithMemoryTracking<String> refused_tickets;
     for (size_t attempt = 0; attempt < connect_attempts; ++attempt)
     {
         if (attempt > 0)
@@ -829,8 +831,6 @@ RPCClient::ConnectionPtr RPCClient::connect()
             continue;
         }
 
-        /// The tickets that servers refused in this connection, also at another address (`Kerberos::getServiceTicketForRetry`).
-        VectorWithMemoryTracking<String> refused_tickets;
         for (const auto & address : addresses)
         {
             for (size_t authentication_attempt = 0;; ++authentication_attempt)
@@ -851,11 +851,8 @@ RPCClient::ConnectionPtr RPCClient::connect()
                         LOG_DEBUG(log, "Authentication to HDFS {} failed, retrying: {}", getAddress(), e.message());
                         /// The first refused ticket is replaced at once, for example, one of an old key of the server.
                         const bool is_first_refusal = !rejected_ticket.empty() && refused_tickets.empty();
-                        /// A failure before a server saw a ticket presents the cached tickets again.
                         if (!rejected_ticket.empty())
                             refused_tickets.push_back(std::move(rejected_ticket));
-                        else
-                            refused_tickets.clear();
                         if (credentials.refresh_kerberos_ticket && !refreshed_ticket)
                         {
                             refreshed_ticket = true;

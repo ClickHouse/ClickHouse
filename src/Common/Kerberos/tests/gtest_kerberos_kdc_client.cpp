@@ -12,6 +12,7 @@
 #include <Common/Kerberos/tests/KerberosTestConfig.h>
 #include <Common/NetException.h>
 #include <Common/Stopwatch.h>
+#include <base/scope_guard.h>
 
 #include <Poco/Net/ServerSocket.h>
 #include <Poco/Net/SocketAddress.h>
@@ -1662,4 +1663,31 @@ TEST_F(KerberosKDCCacheTest, TicketOfATypeThatIsNotPermittedDoesNotStopTheStoreO
     EXPECT_EQ(realm.requests.size(), 1);
     EXPECT_EQ(getServiceTicketUsingCache(KDCClient(sha1_config), cache_name, service).session_key.value, replacement.session_key.value);
     EXPECT_EQ(realm.requests.size(), 1);
+}
+
+TEST_F(KerberosKDCClientTest, TicketGrantingTicketOfATypeThatIsNotPermittedIsNotUsed)
+{
+    /// The KDC encrypts the ticket granting ticket with `aes128-cts-hmac-sha1-96` and gives it a session key of `aes256-cts-hmac-sha1-96`.
+    realm.addServiceKey(PrincipalName::ticketGrantingService("TEST.LOCAL", "TEST.LOCAL"), generateRandomKey(AES128));
+    realm.addServiceKey(service, generateRandomKey(AES256));
+    const String cache_name = "MEMORY:gtest_kerberos_tgt_of_a_type_that_is_not_permitted";
+    CredentialCacheContents contents;
+    contents.default_principal = alice;
+    contents.credentials.push_back(makeClient().getInitialCredential(keytab, alice));
+    ASSERT_EQ(contents.credentials.front().session_key.type, AES256);
+    storeCredentialCache(cache_name, contents);
+    SCOPE_EXIT({
+        contents.credentials.clear();
+        storeCredentialCache(cache_name, contents);
+    });
+    realm.requests.clear();
+
+    const auto aes256_config = makeKerberosConfig(makeConfig({{"TEST.LOCAL", {server->getPort()}}},
+        "<permitted_encryption_types>aes256-cts-hmac-sha1-96</permitted_encryption_types>"));
+    String message = expectKerberosError([&] { getServiceTicketUsingCache(KDCClient(aes256_config), cache_name, service); });
+    EXPECT_NE(message.find("cannot be used"), String::npos) << message;
+    EXPECT_TRUE(realm.requests.empty());
+
+    message = expectKerberosError([&] { KDCClient(aes256_config).getInitialCredential(keytab, alice); });
+    EXPECT_NE(message.find("`permitted_encryption_types` does not permit"), String::npos) << message;
 }

@@ -354,8 +354,12 @@ String GSSKerberosAcceptor::stepImpl(std::string_view input_token)
     PrincipalName key_principal = ticket_server;
     if (acceptor_principal)
     {
+        const auto & components = acceptor_principal->components;
         const bool realm_matches = acceptor_principal->realm.empty() || acceptor_principal->realm == ticket_server.realm;
-        if (!realm_matches || acceptor_principal->components != ticket_server.components)
+        /// An empty host matches any host: `service/` is the service name `service` of `GSSAcceptorContext`.
+        const bool any_host_matches = components.size() == 2 && components[1].empty() && ticket_server.components.size() == 2
+            && components[0] == ticket_server.components[0];
+        if (!realm_matches || (components != ticket_server.components && !any_host_matches))
             throw Exception(
                 ErrorCodes::KERBEROS_ERROR,
                 "{}: the ticket is for {}, the acceptor is {}",

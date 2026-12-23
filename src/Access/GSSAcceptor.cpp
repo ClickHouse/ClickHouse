@@ -54,46 +54,32 @@ namespace
 /// - a GSS-API host based service name `HTTP@host.example.com`, which is the principal `HTTP/host.example.com` of any realm;
 /// - a service name `HTTP`, which accepts `HTTP/<any host>` of any realm, as MIT krb5 does for a host based name without a host.
 /// A name with `/` is a Kerberos principal, else a name with `@` is a host based service name.
-struct AcceptorName
+std::optional<Kerberos::PrincipalName> parseAcceptorName(const String & text)
 {
-    std::optional<Kerberos::PrincipalName> principal;
-    String service;
-};
-
-AcceptorName parseAcceptorName(const String & text)
-{
-    AcceptorName result;
     if (text.empty())
-        return result;
+        return {};
 
     if (text.find('/') != String::npos)
     {
         /// `HTTP/host@` would be a principal of the empty realm, which would match every realm like a name without `@`.
         if (text.ends_with('@'))
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Invalid Kerberos principal '{}': the realm after `@` is empty", text);
-        result.principal = Kerberos::PrincipalName::parse(text);
-        return result;
+        return Kerberos::PrincipalName::parse(text);
     }
 
     const size_t at = text.find('@');
-    if (at == String::npos)
-    {
-        result.service = text;
-        return result;
-    }
-
     const String service = text.substr(0, at);
-    String host = text.substr(at + 1);
+    /// Without `@`, the empty host, which `GSSKerberosAcceptor` matches with every host.
+    String host = at == String::npos ? String() : text.substr(at + 1);
     toLowerASCII(host);
-    if (service.empty() || host.empty())
+    if (at != String::npos && (service.empty() || host.empty()))
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Invalid Kerberos principal '{}': expected `service@host` or `service/host@REALM`", text);
 
     Kerberos::PrincipalName principal;
     principal.type = Kerberos::NameType::SRV_HST;
     principal.components.push_back(service);
     principal.components.push_back(std::move(host));
-    result.principal = std::move(principal);
-    return result;
+    return principal;
 }
 
 }
@@ -105,7 +91,6 @@ void GSSAcceptorContext::reset()
     user_name.clear();
     realm.clear();
     acceptor.reset();
-    required_service.clear();
 
     const auto config = Kerberos::Config::getCurrent();
 
@@ -118,7 +103,7 @@ void GSSAcceptorContext::reset()
     if (!params.principal.empty() && !params.realm.empty())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Realm and principal name cannot be specified simultaneously");
 
-    AcceptorName acceptor_name = parseAcceptorName(params.principal);
+    auto acceptor_principal = parseAcceptorName(params.principal);
 
     /// Validated by `Config::fromConfiguration` to fit in 32 bits.
     const Int64 clock_skew = config->getClockSkew();
@@ -128,11 +113,10 @@ void GSSAcceptorContext::reset()
     auto keytab = std::make_shared<const Kerberos::Keytab>(Kerberos::Keytab::loadFromFile(keytab_name));
     acceptor = std::make_unique<Kerberos::NegotiateAcceptor>(
         std::move(keytab),
-        std::move(acceptor_name.principal),
+        std::move(acceptor_principal),
         static_cast<UInt32>(clock_skew),
         std::move(replay_cache),
         config->getPermittedEncryptionTypes());
-    required_service = std::move(acceptor_name.service);
 }
 
 String GSSAcceptorContext::processToken(const String & input_token, LoggerPtr log)
@@ -156,12 +140,6 @@ String GSSAcceptorContext::processToken(const String & input_token, LoggerPtr lo
             if (mechanism != Kerberos::ASN1::ObjectIdentifier::KERBEROS_5 && mechanism != Kerberos::ASN1::ObjectIdentifier::KERBEROS_5_MICROSOFT)
                 throw Exception(ErrorCodes::KERBEROS_ERROR,
                                 "Kerberos authentication succeeded, but: the authentication mechanism is not what was expected");
-
-            const Kerberos::PrincipalName & server = acceptor->getServerPrincipal();
-            if (!required_service.empty() && (server.components.size() != 2 || server.components.front() != required_service))
-                throw Exception(ErrorCodes::KERBEROS_ERROR,
-                                "Kerberos authentication succeeded, but: the ticket is for {}, the acceptor accepts only the service {}",
-                                server.toString(), required_service);
 
             const Kerberos::PrincipalName & client = acceptor->getClientPrincipal();
             /// The anonymous principal of RFC 8062.

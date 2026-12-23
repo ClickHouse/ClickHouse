@@ -1,13 +1,21 @@
+#include <Access/GSSAcceptor.h>
 #include <Common/Exception.h>
 #include <Common/Kerberos/GSSKerberosContext.h>
 #include <Common/Kerberos/GSSReplayCache.h>
+#include <Common/Kerberos/KDCClient.h>
 #include <Common/Kerberos/Keytab.h>
 #include <Common/Kerberos/Types.h>
+#include <Common/Kerberos/tests/KerberosFakeKDC.h>
 #include <Common/Kerberos/tests/KerberosTemporaryReplayCache.h>
+#include <Common/Kerberos/tests/KerberosTestConfig.h>
+#include <Common/Logger.h>
+#include <base/scope_guard.h>
 
 #include <gtest/gtest.h>
 
 #include <atomic>
+#include <filesystem>
+#include <fstream>
 #include <limits>
 #include <thread>
 #include <vector>
@@ -194,4 +202,54 @@ TEST(KerberosReplayCache, LargeClockSkewAccepted)
 {
     auto keytab = std::make_shared<const Keytab>(Keytab::parse(String("\x05\x02", 2)));
     GSSKerberosAcceptor(keytab, {}, 3600, TemporaryReplayCache::fresh());
+}
+
+TEST(KerberosReplayCache, TicketOfAnotherServiceOfTheKeytabIsNotRecorded)
+{
+    /// With `principal` `HTTP`, a ticket for another service of the keytab is refused before its authenticator is recorded.
+    const PrincipalName alice = PrincipalName::parse("alice@TEST.REALM");
+    PrincipalName http = PrincipalName::parse("HTTP/host.test@TEST.REALM");
+    PrincipalName other = PrincipalName::parse("svc/host.test@TEST.REALM");
+    http.type = NameType::SRV_HST;
+    other.type = NameType::SRV_HST;
+    const EncryptionKey alice_key = generateRandomKey(FakeKDC::AES256);
+    const EncryptionKey http_key = generateRandomKey(FakeKDC::AES256);
+    const EncryptionKey other_key = generateRandomKey(FakeKDC::AES256);
+
+    FakeKDC::FakeRealm realm{"TEST.REALM"};
+    FakeKDC::FakeKDCServer server{[&](std::string_view request) { return realm.handle(request); }};
+    const ScopedCurrentKerberosConfig kerberos_config{FakeKDC::makeConfig({{"TEST.REALM", {server.getPort()}}})};
+    realm.addClientKey(alice, alice_key);
+    realm.addServiceKey(http, http_key);
+    realm.addServiceKey(other, other_key);
+
+    String directory = (std::filesystem::temp_directory_path() / "kerberos_replay_cache_service_XXXXXX").string();
+    ASSERT_NE(::mkdtemp(directory.data()), nullptr);
+    SCOPE_EXIT({
+        std::error_code error;
+        std::filesystem::remove_all(directory, error);
+    });
+    const String keytab_bytes = FakeKDC::makeKeytab({{http, {http_key, 1}}, {other, {other_key, 1}}});
+    const String keytab_path = directory + "/services.keytab";
+    std::ofstream(keytab_path, std::ios::binary) << keytab_bytes;
+
+    const KDCClient kdc_client(Config::getCurrent());
+    const Credential ticket_granting_ticket
+        = kdc_client.getInitialCredential(Keytab::parse(FakeKDC::makeKeytab({{alice, {alice_key, 1}}})), alice);
+    /// The replay cache of the process refuses authenticators made before it existed.
+    GSSReplayCache::getProcessWide();
+    const String other_token = GSSKerberosInitiator(kdc_client.getServiceTicket(ticket_granting_ticket, other).ticket, GSSFlag::MUTUAL).step("");
+
+    const auto log = getLogger("KerberosReplayCache");
+    GSSAcceptorContext context({.principal = "HTTP", .realm = "", .keytab = keytab_path});
+    context.processToken(other_token, log);
+    EXPECT_TRUE(context.isFailed());
+    /// The refusal did not record the authenticator: an acceptor of the other service still accepts it once.
+    auto keytab = std::make_shared<const Keytab>(Keytab::parse(keytab_bytes));
+    GSSKerberosAcceptor(keytab, other, SKEW, GSSReplayCache::getProcessWide()).step(other_token);
+    EXPECT_ERROR(GSSKerberosAcceptor(keytab, other, SKEW, GSSReplayCache::getProcessWide()).step(other_token), "Request is a replay");
+
+    context.processToken(GSSKerberosInitiator(kdc_client.getServiceTicket(ticket_granting_ticket, http).ticket, GSSFlag::MUTUAL).step(""), log);
+    EXPECT_FALSE(context.isFailed());
+    EXPECT_EQ(context.getUserName(), "alice");
 }

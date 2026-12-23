@@ -65,8 +65,6 @@ private:
 
 #if USE_SSL
     std::unique_ptr<Kerberos::NegotiateAcceptor> acceptor;
-    /// For a `principal` that names only the service: the first component that the service principal must have.
-    String required_service;
 #endif
 };
 

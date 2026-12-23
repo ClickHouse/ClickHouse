@@ -14,10 +14,12 @@
 #endif
 
 #if USE_SSL
+#include <Access/KerberosInit.h>
 #include <Common/Kerberos/Config.h>
 #include <Common/Kerberos/CredentialCache.h>
 #include <Common/Kerberos/GSSKerberosContext.h>
 #include <Common/Kerberos/KDCClient.h>
+#include <Common/Kerberos/KDCTransport.h>
 #endif
 
 #include <algorithm>
@@ -362,6 +364,19 @@ GSSAPITicket getServiceTicketFromCache(const SASLGSSAPIConfig & config, const St
     /// `cache_name` is made by the code, never taken from the configuration.
     const String cache = Kerberos::resolveCredentialCacheName(
         config.cache_name, "`sasl_kerberos_keytab` and `sasl_kerberos_principal`", Kerberos::KeytabLoginCache::ALLOW);
+    /// Logs in again if the ticket granting ticket is due for renewal; an unreachable KDC leaves the cached tickets in use.
+    if (!config.keytab.empty())
+    {
+        try
+        {
+            kerberosInit(config.keytab, config.principal, cache);
+        }
+        catch (const DB::Exception & e)
+        {
+            if (!Kerberos::isKDCUnreachableError(e))
+                throw;
+        }
+    }
     /// The realm of the host comes from `kerberos_settings.domain_realm`.
     const Kerberos::PrincipalName service = Kerberos::makeHostBasedServicePrincipal(*kerberos_config, config.service_name, broker_host);
     std::optional<Kerberos::PrincipalName> client;

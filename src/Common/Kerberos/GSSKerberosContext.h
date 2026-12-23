@@ -99,7 +99,7 @@ public:
     static constexpr UInt32 DEFAULT_CLOCK_SKEW = 300;
 
     /// Without `acceptor_principal_`, a ticket for any principal with a key in the keytab is accepted, as in MIT krb5.
-    /// An acceptor principal without realm matches every realm.
+    /// An acceptor principal without realm matches every realm, and `service/` (an empty host) matches every host.
     GSSKerberosAcceptor(
         std::shared_ptr<const Keytab> keytab_,
         std::optional<PrincipalName> acceptor_principal_,

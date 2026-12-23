@@ -114,6 +114,8 @@ struct SASLGSSAPIConfig
     String principal;
     /// The credential cache of the keytab login, required: there is no default cache.
     String cache_name = {};
+    /// The keytab of `principal`: each handshake logs in again if the ticket granting ticket is due for renewal.
+    String keytab = {};
 };
 
 using SASLConfig = std::variant<SASLPlainConfig, SASLSCRAMConfig, SASLOAuthBearerConfig, SASLGSSAPIConfig>;

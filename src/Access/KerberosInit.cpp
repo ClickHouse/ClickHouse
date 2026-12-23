@@ -97,7 +97,8 @@ void kerberosInitImpl(
     }
 
     const Kerberos::Credential * cached_ticket_granting_ticket = contents
-        ? Kerberos::findUsableTicketGrantingTicket(*contents, {}, now, config->getClockSkew(), Kerberos::getUsableSessionKeyTypes(*config))
+        ? Kerberos::findUsableTicketGrantingTicket(
+            *contents, {}, now, config->getClockSkew(), Kerberos::getUsableSessionKeyTypes(*config), config->getPermittedEncryptionTypes())
         : nullptr;
     if (!force && cached_ticket_granting_ticket && hasFreshTicket(*cached_ticket_granting_ticket, *config, now))
         return;

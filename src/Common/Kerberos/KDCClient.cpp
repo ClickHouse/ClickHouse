@@ -95,6 +95,8 @@ struct ExpectedReply
     Int64 till = 0;
     std::optional<Int64> renew_till;
     const VectorWithMemoryTracking<Int32> * encryption_types = nullptr;
+    /// `permitted_encryption_types`, for the encryption type of the ticket.
+    const VectorWithMemoryTracking<Int32> * permitted = nullptr;
 };
 
 /// Decrypts the encrypted part of a reply and checks everything that does not depend on the kind of request.
@@ -104,6 +106,9 @@ EncKDCReplyPart decryptAndVerifyReply(
     if (reply.encrypted_part.encryption_type != key.type)
         throwInvalidReply(expected.realm, fmt::format("the reply is encrypted with {} instead of {}",
             encryptionTypeName(reply.encrypted_part.encryption_type), encryptionTypeName(key.type)));
+    if (!isPermittedEncryptionType(reply.ticket.encrypted_part.encryption_type, *expected.permitted))
+        throwInvalidReply(expected.realm, fmt::format("the ticket for {} is encrypted with {}, which `permitted_encryption_types` does not permit",
+            reply.ticket.server.toString(), encryptionTypeName(reply.ticket.encrypted_part.encryption_type)));
 
     String plaintext;
     try
@@ -216,7 +221,8 @@ Credential exchangeTGS(
     if (ticket.ticket.empty())
         throw Exception(ErrorCodes::KERBEROS_ERROR, "The credential for {} has no ticket", ticket.server.toString());
 
-    auto encryption_types = filterPermitted(config.getDefaultTGSEncryptionTypes(), config.getPermittedEncryptionTypes());
+    const auto permitted = config.getPermittedEncryptionTypes();
+    auto encryption_types = filterPermitted(config.getDefaultTGSEncryptionTypes(), permitted);
     Time now = currentTime();
 
     KDCRequest request;
@@ -263,6 +269,7 @@ Credential exchangeTGS(
     expected.client = &ticket.client;
     expected.till = parameters.till;
     expected.encryption_types = &encryption_types;
+    expected.permitted = &permitted;
     if (ticket.renew_till)
         expected.renew_till = ticket.renew_till;
     EncKDCReplyPart part = decryptAndVerifyReply(
@@ -450,6 +457,7 @@ Credential KDCClient::getInitialCredential(const Keytab & keytab, const Principa
         expected.till = request.body.till;
         expected.renew_till = request.body.renew_till;
         expected.encryption_types = &encryption_types;
+        expected.permitted = &permitted;
         EncKDCReplyPart part = decryptAndVerifyReply(reply, key->key, KeyUsage::AS_REP_ENCRYPTED_PART, expected, config->getClockSkew());
         if (!(part.server == server))
             throwInvalidReply(realm, fmt::format("the ticket is for {} instead of {}", part.server.toString(), server.toString()));
@@ -573,7 +581,7 @@ PrincipalName makeHostBasedServicePrincipal(const Config & config, std::string_v
 /// The invariants of the ticket selection of `getServiceTicketUsingCache`, `getServiceTicketForRetry` and
 /// `findUsableTicketGrantingTicket`:
 /// 1. Every selection is `selectUsable`: of the usable tickets (`isCredentialUsable`) it takes the one issued last, on a tie the later entry.
-/// 2. A service ticket must also pass `findRefusal` (permitted encryption type, no authorization data).
+/// 2. A ticket must also pass `findRefusal` (permitted ticket encryption type, no authorization data in a service ticket).
 /// 3. Only tickets of the client principal of the request, which is the default principal of the cache, are selected or stored.
 /// 4. The candidates are only the tickets of the cache as read for the request.
 /// 5. A usable service ticket is returned without asking the KDC and without a write.
@@ -645,7 +653,7 @@ struct Usability
     Int64 clock_skew = 0;
     /// `getUsableSessionKeyTypes`.
     VectorWithMemoryTracking<Int32> session_key_types;
-    /// `permitted_encryption_types`, for the encryption type of a service ticket.
+    /// `permitted_encryption_types`, for the encryption type of a ticket.
     VectorWithMemoryTracking<Int32> permitted;
 
     explicit Usability(const Config & config)
@@ -656,17 +664,17 @@ struct Usability
     {
     }
 
-    Usability(Int64 now_, Int64 clock_skew_, VectorWithMemoryTracking<Int32> session_key_types_)
-        : now(now_), clock_skew(clock_skew_), session_key_types(std::move(session_key_types_))
+    Usability(Int64 now_, Int64 clock_skew_, VectorWithMemoryTracking<Int32> session_key_types_, VectorWithMemoryTracking<Int32> permitted_)
+        : now(now_), clock_skew(clock_skew_), session_key_types(std::move(session_key_types_)), permitted(std::move(permitted_))
     {
     }
 };
 
-/// Why a usable service ticket cannot be selected, null if it can: authorization data (`KRB5_TC_MATCH_AUTHDATA` of MIT krb5)
-/// or a ticket encryption type that the initiator refuses. A malformed ticket is an error.
-const char * findServiceTicketRefusal(const Credential & credential, const Usability & usability)
+/// Why a usable ticket cannot be selected, null if it can: a ticket encryption type that `permitted_encryption_types` does
+/// not permit, or authorization data of a service ticket (`KRB5_TC_MATCH_AUTHDATA` of MIT krb5). A malformed ticket is an error.
+const char * findTicketRefusal(const Credential & credential, const Usability & usability, bool is_service_ticket)
 {
-    if (credential.has_authorization_data)
+    if (is_service_ticket && credential.has_authorization_data)
         return "it has authorization data, which is never requested";
     if (!isPermittedEncryptionType(decodeTicket(credential.ticket).encrypted_part.encryption_type, usability.permitted))
         return "it is encrypted with a type that `permitted_encryption_types` does not permit";
@@ -678,7 +686,7 @@ const char * findRefusal(const Credential & credential, const Usability & usabil
 {
     if (const char * reason = findUnusableReason(credential, usability.now, usability.clock_skew, usability.session_key_types))
         return reason;
-    return is_service_ticket ? findServiceTicketRefusal(credential, usability) : nullptr;
+    return findTicketRefusal(credential, usability, is_service_ticket);
 }
 
 /// The one selection of a ticket, see the invariants above: of the tickets that `matches` accepts and `findRefusal` does not refuse,
@@ -699,7 +707,7 @@ const Credential * selectUsable(const CredentialCacheContents & contents, Matche
         [&](const Credential * left, const Credential * right) { return issued(left) > issued(right); });
     for (const Credential * candidate : candidates)
     {
-        if (!is_service_ticket || !findServiceTicketRefusal(*candidate, usability))
+        if (!findTicketRefusal(*candidate, usability, is_service_ticket))
             return candidate;
     }
     return nullptr;
@@ -840,9 +848,9 @@ ServiceTicket getServiceTicketFromKDC(
 
 const Credential * findUsableTicketGrantingTicket(
     const CredentialCacheContents & contents, std::string_view realm, Int64 now, Int64 clock_skew,
-    const VectorWithMemoryTracking<Int32> & session_key_types)
+    const VectorWithMemoryTracking<Int32> & session_key_types, const VectorWithMemoryTracking<Int32> & permitted)
 {
-    return selectTicketGrantingTicket(contents, realm, Usability(now, clock_skew, session_key_types));
+    return selectTicketGrantingTicket(contents, realm, Usability(now, clock_skew, session_key_types, permitted));
 }
 
 void storeServiceTicket(const Config & config, const String & cache_name, const PrincipalName & service, const ServiceTicket & tickets)

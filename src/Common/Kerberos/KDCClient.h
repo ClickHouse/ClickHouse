@@ -115,9 +115,9 @@ bool isCredentialUsable(
     const VectorWithMemoryTracking<Int32> & session_key_types = supportedEncryptionTypes());
 
 /// The usable ticket granting ticket of the default principal with the latest end time: `krbtgt/HOME@HOME` if `realm`
-/// is empty, else `krbtgt/realm@HOME`. Null if there is none.
+/// is empty, else `krbtgt/realm@HOME`, encrypted with a type of `permitted`. Null if there is none.
 const Credential * findUsableTicketGrantingTicket(
     const CredentialCacheContents & contents, std::string_view realm, Int64 now, Int64 clock_skew,
-    const VectorWithMemoryTracking<Int32> & session_key_types);
+    const VectorWithMemoryTracking<Int32> & session_key_types, const VectorWithMemoryTracking<Int32> & permitted);
 
 }

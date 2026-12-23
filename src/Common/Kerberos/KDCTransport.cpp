@@ -44,15 +44,24 @@ Poco::Timespan remainingTime(UInt64 deadline_ns, const Poco::Net::SocketAddress 
     return Poco::Timespan(static_cast<Poco::Timespan::TimeDiff>(std::max<UInt64>(remaining_us, 1000)));
 }
 
+/// The socket is nonblocking: every wait is a poll with the time left until the deadline.
+void waitFor(Poco::Net::StreamSocket & socket, int mode, UInt64 deadline_ns, const Poco::Net::SocketAddress & address)
+{
+    if (!socket.poll(remainingTime(deadline_ns, address), mode))
+        throw NetException(ErrorCodes::SOCKET_TIMEOUT, "Timeout exceeded while talking to the KDC {}", address.toString());
+}
+
 void sendAll(Poco::Net::StreamSocket & socket, std::string_view data, UInt64 deadline_ns, const Poco::Net::SocketAddress & address)
 {
     size_t sent = 0;
     while (sent < data.size())
     {
-        socket.setSendTimeout(remainingTime(deadline_ns, address));
+        waitFor(socket, Poco::Net::Socket::SELECT_WRITE, deadline_ns, address);
         size_t chunk = std::min<size_t>(data.size() - sent, 1 << 20);
         int result = socket.sendBytes(data.data() + sent, static_cast<int>(chunk), KDC_SEND_FLAGS);
-        if (result <= 0)
+        if (result < 0)
+            continue;
+        if (result == 0)
             throw NetException(ErrorCodes::NETWORK_ERROR, "Cannot send the request to the KDC {}", address.toString());
         sent += static_cast<size_t>(result);
     }
@@ -63,10 +72,12 @@ void receiveAll(Poco::Net::StreamSocket & socket, char * buffer, size_t size, UI
     size_t received = 0;
     while (received < size)
     {
-        socket.setReceiveTimeout(remainingTime(deadline_ns, address));
+        waitFor(socket, Poco::Net::Socket::SELECT_READ, deadline_ns, address);
         size_t chunk = std::min<size_t>(size - received, 1 << 20);
         int result = socket.receiveBytes(buffer + received, static_cast<int>(chunk));
-        if (result <= 0)
+        if (result < 0)
+            continue;
+        if (result == 0)
             throw NetException(ErrorCodes::NETWORK_ERROR, "The KDC {} closed the connection before the end of the reply", address.toString());
         received += static_cast<size_t>(result);
     }
@@ -99,6 +110,7 @@ String exchangeWithKDC(
             connect_timeout = std::min(connect_timeout, remainingTime(operation_deadline_ns, address));
         socket.connect(address, connect_timeout);
         socket.setNoDelay(true);
+        socket.setBlocking(false);
         UInt64 deadline_ns = std::min(deadlineAfter(settings.exchange_timeout), operation_deadline_ns);
 
         String framed;

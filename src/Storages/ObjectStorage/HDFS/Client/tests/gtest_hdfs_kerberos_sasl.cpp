@@ -456,6 +456,8 @@ public:
         };
         FailureAfterAcceptance failure_after_acceptance = FailureAfterAcceptance::None;
         std::optional<String> refuse_with = {};
+        /// The second connection gets an error instead of the negotiation, before any ticket.
+        bool fail_second_negotiation = false;
     };
 
     FakeNamenode(const TestKDC & kdc_, Options options_)
@@ -645,6 +647,11 @@ private:
 
         if (receiveSasl(connection).state != 1)
             throw std::runtime_error("expected NEGOTIATE");
+        if (1 == connection_number && options.fail_second_negotiation)
+        {
+            sendFatalError(connection, SASL_CALL_ID, "org.apache.hadoop.ipc.RetriableException", "Server busy");
+            throw std::runtime_error("failed the negotiation");
+        }
         sendSasl(connection, 1, {}, true, options);
 
         Sasl initiate = receiveSasl(connection);
@@ -783,6 +790,20 @@ TEST(HDFSKerberosSASL, RPCRetriesDoNotReuseARefusedTicket)
     namenode.join();
     EXPECT_EQ(namenode.error, "");
     EXPECT_EQ(namenode.refused, 2);
+}
+
+TEST(HDFSKerberosSASL, RPCRetriesDoNotReuseARefusedTicketAfterAFailedNegotiation)
+{
+    /// The ticket of the old key is refused, the next connection fails before the negotiation, the third gets a new ticket.
+    TestKDC old_kdc;
+    TestKDC kdc;
+    KerberosEnvironment environment({kdc.issue(3600), old_kdc.issue(2 * 3600)});
+    FakeNamenode namenode(kdc, {.protocol = "nn", .server_id = "localhost", .layers = 0x01, .connections = 4, .fail_second_negotiation = true});
+    auto rpc = makeRPCClient(namenode.getPort(), environment.getCacheName(), "nn/localhost@TEST.REALM");
+    EXPECT_EQ(rpc.call("getServerDefaults", "ping", /* idempotent= */ false), "pong");
+    namenode.join();
+    EXPECT_EQ(namenode.error, "");
+    EXPECT_EQ(namenode.refused, 1);
 }
 
 TEST(HDFSKerberosSASL, RPCFailureAfterAcceptanceKeepsTheTicket)

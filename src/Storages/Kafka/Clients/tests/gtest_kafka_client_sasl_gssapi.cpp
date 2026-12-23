@@ -2,6 +2,7 @@
 
 #if USE_SSL
 
+#include <Access/KerberosInit.h>
 #include <Storages/Kafka/Clients/Error.h>
 #include <Storages/Kafka/Clients/SASLAuthentication.h>
 
@@ -13,12 +14,16 @@
 #include <Common/Kerberos/GSSKerberosContext.h>
 #include <Common/Kerberos/Keytab.h>
 #include <Common/Kerberos/Messages.h>
+#include <Common/Kerberos/tests/KerberosFakeKDC.h>
 #include <Common/Kerberos/tests/KerberosTemporaryReplayCache.h>
 #include <Common/Kerberos/tests/KerberosTestConfig.h>
+#include <base/scope_guard.h>
 #include <base/unaligned.h>
 
 #include <gtest/gtest.h>
 
+#include <filesystem>
+#include <fstream>
 #include <memory>
 #include <optional>
 
@@ -330,6 +335,52 @@ TEST_F(KafkaClientSASLGSSAPI, TicketFromCredentialCache)
 
     contents.credentials.clear();
     storeCredentialCache("MEMORY:gtest_kafka_client_sasl_gssapi", contents);
+}
+
+TEST(KafkaClientSASLGSSAPILogin, HandshakeLogsInAgainAfterTheTicketGrantingTicketExpired)
+{
+    /// The login of the creation of the client has expired: the next handshake logs in with the keytab again.
+    const PrincipalName alice = PrincipalName::parse("kafka-relogin@TEST.REALM");
+    PrincipalName broker = PrincipalName::parse("kafka/broker.test@TEST.REALM");
+    broker.type = NameType::SRV_HST;
+    const EncryptionKey alice_key = generateRandomKey(TYPE);
+    const EncryptionKey broker_key = generateRandomKey(TYPE);
+    FakeKDC::FakeRealm realm{"TEST.REALM"};
+    FakeKDC::FakeKDCServer server{[&](std::string_view request) { return realm.handle(request); }};
+    const ScopedCurrentKerberosConfig kerberos_config{FakeKDC::makeConfig({{"TEST.REALM", {server.getPort()}}})};
+    realm.addClientKey(alice, alice_key);
+    realm.addServiceKey(broker, broker_key);
+
+    String directory = (std::filesystem::temp_directory_path() / "kafka_sasl_gssapi_login_XXXXXX").string();
+    ASSERT_NE(::mkdtemp(directory.data()), nullptr);
+    const String keytab_path = directory + "/alice.keytab";
+    const String principal = resolveKeytabLoginPrincipal(alice.toString());
+    const String cache_name = getKeytabLoginCacheName(principal);
+    SCOPE_EXIT({
+        std::error_code error;
+        std::filesystem::remove_all(directory, error);
+        CredentialCacheContents empty;
+        empty.default_principal = alice;
+        storeCredentialCache(cache_name, empty);
+    });
+    std::ofstream(keytab_path, std::ios::binary) << FakeKDC::makeKeytab({{alice, {alice_key, 1}}});
+
+    kerberosInit(keytab_path, principal, cache_name);
+    updateCredentialCache(cache_name, [](std::optional<CredentialCacheContents> & contents)
+    {
+        for (auto & credential : contents->credentials)
+            credential.end_time = currentTime().seconds - 1;
+        return true;
+    });
+
+    auto mechanism = DB::Kafka::createSASLMechanism(
+        SASLConfig{SASLGSSAPIConfig{.service_name = "kafka", .principal = principal, .cache_name = cache_name, .keytab = keytab_path}},
+        "broker.test");
+    auto broker_keytab = std::make_shared<const Keytab>(Keytab::parse(FakeKDC::makeKeytab({{broker, {broker_key, 1}}})));
+    GSSKerberosAcceptor acceptor(broker_keytab, broker, GSSKerberosAcceptor::DEFAULT_CLOCK_SKEW, TemporaryReplayCache::fresh());
+    const String reply = acceptor.step(mechanism->firstMessage());
+    EXPECT_EQ(acceptor.getClientPrincipal(), alice);
+    EXPECT_TRUE(mechanism->nextMessage(reply).has_value());
 }
 
 #endif
