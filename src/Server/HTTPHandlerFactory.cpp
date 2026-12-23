@@ -204,8 +204,7 @@ static auto createWebUIHandlerFactory(IServer & server, const Poco::Util::Abstra
     return std::make_shared<HandlingRuleHTTPHandlerFactory<UIRequestHandler>>(std::move(creator));
 }
 
-/// Only a rule that the path alone selects is suggested: a request to its URL with some method reaches it,
-/// so the hint shows nothing that requesting the path would not.
+/// Only rules that the path alone selects are suggested, so a hint shows nothing that requesting the path would not.
 static void addRuleURLToPathHints(
     HTTPRequestHandlerFactoryMain & factory, const Poco::Util::AbstractConfiguration & config, const String & rule_prefix)
 {

@@ -20,9 +20,8 @@ public:
     /// Paths that can change while the server runs. Set once, before the listener serves requests.
     void setDynamicPathsGetter(DynamicPathsGetter getter) { dynamic_paths_getter = std::move(getter); }
 
-    /// Hints for a request that no handler took: for its path (`request_uri` without the query string and the fragment),
-    /// or for `name` as it is when `name` is not empty. A registered path equal to the requested path, or with `?`, `#`
-    /// or whitespace (no request path contains them), is never suggested.
+    /// Hints for a request no handler took: for the path of `request_uri` (no query string or fragment), or for `name` if set.
+    /// Never suggests the requested path itself or a path with `?`, `#` or whitespace, which no request path contains.
     [[nodiscard]] VectorWithMemoryTracking<String> getHintsForPath(const String & request_uri, const String & name = {}) const;
 
 private:

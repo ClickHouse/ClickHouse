@@ -661,7 +661,6 @@ void HTTPHandler::processQuery(
                                        || settings[Setting::http_allow_table_as_file]
                                        || settings[Setting::http_allow_filters_as_path];
 
-    /// The closest HTTP handler to the whole request path, else to the path after the url_prefix, else to one of its components.
     auto handler_hint = [&](const String & component) -> String
     {
         if (!path_hints)
