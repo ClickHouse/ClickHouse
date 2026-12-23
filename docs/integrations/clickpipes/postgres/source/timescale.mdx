@@ -48,15 +48,14 @@ For other managed services, please raise a support ticket with your provider to 
 it isn't already.
 
 <Info>
-Postgres pipes in CDC mode need `wal_level` to be `logical`. On Tiger Cloud, this may already be set, but we can't
-guarantee it for every service. To check yours, run:
+Postgres pipes in CDC mode need `wal_level` to be `logical`. This may already be set on Tiger Cloud. To check, run:
 
 ```sql
 SHOW wal_level;
 ```
 
-If the result isn't `logical`, contact Tiger Data support. Without logical replication, you can only perform a one-time
-load of your data (`Initial Load Only`) with the Postgres ClickPipe.
+If the result isn't `logical`, contact Tiger Data support, or perform a one-time load of your data (`Initial Load Only`)
+instead.
 </Info>
 
 ## Configuration {#configuration}
@@ -113,20 +112,20 @@ After these steps, you should be able to proceed with [creating a ClickPipe](/in
 ## Compressed hypertables {#compressed-hypertables}
 
 <Warning>
-In CDC mode, TimescaleDB compression can cause rows to be marked as deleted in ClickHouse while they still exist in Postgres.
+In CDC mode, TimescaleDB compression can cause existing rows to be marked as deleted in ClickHouse, and genuine deletes to
+be missed.
 </Warning>
 
-When TimescaleDB recompresses a partially compressed chunk, it moves rows from the chunk table into compressed storage.
-Logical replication reports these moves as `DELETE` events on the chunk table. TimescaleDB 2.16 and later can mark these
-events in the WAL (`timescaledb.enable_compression_wal_markers`), but ClickPipes doesn't currently use the markers, so it
-replicates the events as regular deletes. Decompression moves rows back to the chunk table, which is replicated as extra
-inserts.
+This happens because of how TimescaleDB reports changes to compressed chunks:
 
-If you replicate hypertables that have compression enabled, use one of these workarounds:
+- When it recompresses a partially compressed chunk, it reports the rows it moves as `DELETE` events.
+- When a `DELETE` statement removes a whole compressed batch, it doesn't report `DELETE` events for those rows.
 
-- **Pause the compression policy.** Use this option if deletes in Postgres must reach ClickHouse. The hypertable uses more
-  disk space in Postgres while the policy is paused. Avoid compressing chunks manually during this time, as it can
-  have the same effect.
+If your hypertables have compression enabled, use one of these workarounds:
+
+- **Pause the compression policy and decompress existing chunks.** Use this option if deletes must reach ClickHouse.
+  Decompressed chunks use more disk space in Postgres, and their rows are replicated again as inserts. Don't compress
+  chunks manually while the policy is paused.
 
     ```sql
     -- Find the job ID of the compression policy
@@ -135,22 +134,21 @@ If you replicate hypertables that have compression enabled, use one of these wor
     WHERE proc_name = 'policy_compression';
 
     SELECT alter_job(<job_id>, scheduled => false);
+
+    SELECT decompress_chunk(c) FROM show_chunks('table_to_replicate') c;
     ```
 
-- **Exclude `DELETE` from the publication.** Use this option if you don't need to replicate deletes. It applies to every
-  table in the publication, so genuine deletes are ignored as well. The change applies to all subsequent events, and you
-  don't need to restart the pipe.
-
-    Only do this if you [created the publication yourself](/integrations/clickpipes/postgres/faq#how-should-i-scope-my-publications-when-setting-up-replication),
-    as in the steps above, and selected it when creating the pipe. If ClickPipes manages the publication, a resync
-    recreates it without this setting, and deletes are replicated again.
+- **Exclude `DELETE` from the publication.** Use this option if you don't need deletes in ClickHouse. It applies to all
+  subsequent events for every table in the publication, and you don't need to restart the pipe. Only do this for a
+  publication you [created yourself](/integrations/clickpipes/postgres/faq#how-should-i-scope-my-publications-when-setting-up-replication),
+  because a resync recreates ClickPipes-managed publications without this setting.
 
     ```sql
     ALTER PUBLICATION clickpipes SET (publish = 'insert, update');
     ```
 
-Neither option restores rows that are already marked as deleted in ClickHouse. To restore them, apply a workaround first
-and then [resync the pipe](/integrations/clickpipes/postgres/resync).
+To correct rows that already differ in ClickHouse, apply a workaround and then
+[resync the pipe](/integrations/clickpipes/postgres/resync).
 
 ## Configure network access {#configure-network-access}
 
