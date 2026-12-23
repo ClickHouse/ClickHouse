@@ -85,6 +85,8 @@
 #include <IO/HTTPHeaderEntries.h>
 #include <IO/parseURI.h>
 
+#include <boost/algorithm/string/predicate.hpp>
+
 #include <algorithm>
 #include <mutex>
 #include <optional>
