@@ -376,9 +376,10 @@ bool isSingleElementSetForProbe(const ActionsDAG::Node & set_node, const Actions
         return false;
 
     const auto & future_set = column_set->getData();
+    const auto * set_from_tuple = typeid_cast<const FutureSetFromTuple *>(future_set.get());
     SetPtr set;
     bool shipped_as_values = false;
-    if (const auto * set_from_tuple = typeid_cast<const FutureSetFromTuple *>(future_set.get()))
+    if (set_from_tuple)
     {
         set = set_from_tuple->get();
     }
@@ -402,7 +403,12 @@ bool isSingleElementSetForProbe(const ActionsDAG::Node & set_node, const Actions
     /// With `transform_null_in = 0`, `Set::execute` casts the probe to a `Bool` key, which turns every non-zero byte into `true`.
     if (isBool(set_type) && !set->transformNullIn())
         return false;
-    return isSameType(*probe_type, *set_type);
+    if (!isSameType(*probe_type, *set_type))
+        return false;
+
+    /// `Set::execute` replaces negative zeros, so a float zero matches both signs, which a function of the probe can tell apart.
+    const auto elements = set_from_tuple ? set_from_tuple->getKeyColumns() : set->getSetElements();
+    return elements.size() == 1 && elements.front()->size() == 1 && !anyFieldSatisfies((*elements.front())[0], isFloatZeroField);
 }
 
 void addFixedColumn(const ActionsDAG::Node * fixed_column, FixedColumns & fixed_columns)

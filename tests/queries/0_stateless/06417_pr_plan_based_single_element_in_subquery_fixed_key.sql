@@ -12,6 +12,8 @@ DROP TABLE IF EXISTS f_bool;
 DROP TABLE IF EXISTS t_rawbool;
 DROP TABLE IF EXISTS t_null;
 DROP TABLE IF EXISTS f_null;
+DROP TABLE IF EXISTS t_zero;
+DROP TABLE IF EXISTS t_tuple_zero;
 
 CREATE TABLE t_filter (key UInt64) ENGINE = Memory AS SELECT 3 UNION ALL SELECT 23;
 
@@ -44,6 +46,12 @@ CREATE TABLE t_null (key Nullable(UInt64), val String) ENGINE = MergeTree ORDER 
 INSERT INTO t_null SELECT NULL, toString(number) FROM numbers(20000);
 INSERT INTO t_null SELECT number, 'x' FROM numbers(100);
 CREATE TABLE f_null (k Nullable(UInt64)) ENGINE = Memory AS SELECT NULL UNION ALL SELECT 23;
+
+-- Both signs of zero, which `1 / f` tells apart.
+CREATE TABLE t_zero (f Float64) ENGINE = MergeTree ORDER BY (1 / f);
+INSERT INTO t_zero VALUES (0.), (-0.);
+CREATE TABLE t_tuple_zero (t Tuple(Float64)) ENGINE = MergeTree ORDER BY (1 / t.1);
+INSERT INTO t_tuple_zero VALUES (tuple(0.)), (tuple(-0.));
 
 SET enable_parallel_replicas = 1, parallel_replicas_plan_based = 1, max_parallel_replicas = 3,
     cluster_for_parallel_replicas = 'test_cluster_one_shard_three_replicas_localhost',
@@ -111,6 +119,15 @@ SELECT trim(explain) FROM (
 ) WHERE explain ILIKE '%ReadType%';
 SELECT reinterpret(b, 'UInt8') FROM t_rawbool WHERE b IN (true) ORDER BY b LIMIT 1 SETTINGS enable_parallel_replicas = 0;
 
+-- A float zero does not fix the key: `IN` matches both signs of zero, also inside `Nullable` and `Tuple`.
+SELECT 1 / f FROM t_zero WHERE f IN (SELECT 0.) ORDER BY 1 / f DESC LIMIT 1;
+SELECT 1 / f FROM t_zero WHERE f IN (SELECT toNullable(-0.)) ORDER BY 1 / f DESC LIMIT 1;
+SELECT 1 / t.1 FROM t_tuple_zero WHERE t IN (SELECT tuple(0.)) ORDER BY 1 / t.1 DESC LIMIT 1;
+SELECT trim(explain) FROM (
+    EXPLAIN actions = 1 SELECT 1 / f FROM t_zero WHERE f IN (SELECT 0.) ORDER BY 1 / f DESC LIMIT 1
+) WHERE explain ILIKE '%ReadType%';
+SELECT 1 / f FROM t_zero WHERE f IN (0.) ORDER BY 1 / f DESC LIMIT 1 SETTINGS enable_parallel_replicas = 0;
+
 -- A `NULL` element fixes the key, as on the replicas.
 SET transform_null_in = 1;
 SELECT key, val FROM t_null WHERE key IN (SELECT k FROM f_null WHERE k IS NULL) ORDER BY key DESC FORMAT Null;
@@ -128,3 +145,5 @@ DROP TABLE f_bool;
 DROP TABLE t_rawbool;
 DROP TABLE t_null;
 DROP TABLE f_null;
+DROP TABLE t_zero;
+DROP TABLE t_tuple_zero;
