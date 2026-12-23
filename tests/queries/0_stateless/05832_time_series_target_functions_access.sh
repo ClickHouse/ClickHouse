@@ -81,4 +81,4 @@ echo "describe alias: $(run "DESCRIBE TABLE ${db}.mf_alias")"
 ${CLICKHOUSE_CLIENT} -q "GRANT SHOW COLUMNS ON ${db}.mf_private TO ${user}"
 echo "describe with the grant on the table the alias points to: $(run "DESCRIBE TABLE timeSeriesMetricFamilies(${db}.ts_alias)")"
 
-${CLICKHOUSE_CLIENT} -q "DROP USER ${user}"
+${CLICKHOUSE_CLIENT} -q "DROP TABLE ${db}.ts_alias, ${db}.mf_alias, ${db}.mf_private, ${db}.ts, ${db}.mt; DROP USER ${user}"

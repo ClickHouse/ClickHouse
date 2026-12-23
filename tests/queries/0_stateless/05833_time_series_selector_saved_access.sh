@@ -72,4 +72,4 @@ echo "select without SELECT on the table the alias points to: $(run "SELECT coun
 ${CLICKHOUSE_CLIENT} -q "GRANT SELECT ON ${db}.tags_private TO ${user}"
 echo "select: $(run "SELECT count() FROM ${selector}")"
 
-${CLICKHOUSE_CLIENT} -q "DROP USER ${user}"
+${CLICKHOUSE_CLIENT} -q "DROP TABLE ${db}.saved, ${db}.ts_alias, ${db}.tags_alias, ${db}.tags_private, ${db}.ts; DROP USER ${user}"

@@ -66,4 +66,4 @@ echo "literal true: $(run --additional_table_filters "{'${db}.ts': '1'}" -q "SEL
 echo "another table: $(run --additional_table_filters "{'${db}.other': '0'}" -q "SELECT count() FROM timeSeriesTags(${db}.ts)")"
 echo "describe: $(run --additional_table_filters "{'${db}.ts': '0'}" -q "DESCRIBE TABLE timeSeriesTags(${db}.ts) FORMAT Null")"
 
-${CLICKHOUSE_CLIENT} -q "DROP USER ${user}"
+${CLICKHOUSE_CLIENT} -q "DROP TABLE ${db}.ts_external, ${db}.mf, ${db}.ts; DROP USER ${user}"

@@ -56,4 +56,4 @@ echo '--- with grants'
 ${CLICKHOUSE_CLIENT} --query "GRANT READ ON REMOTE TO ${user}"
 all
 
-${CLICKHOUSE_CLIENT} --query "DROP USER ${user}"
+${CLICKHOUSE_CLIENT} --query "DROP TABLE stored, ts_dist, ts_local, mt; DROP USER ${user}"
