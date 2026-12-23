@@ -619,6 +619,11 @@ bool ConstantExpressionTemplate::tryParseExpression(
     TokenIterator lexed = token_iterator;
     auto check_token = [&](const String & token)
     {
+        /// The second dash starts a line comment together with the first one,
+        /// not a negative literal after a subtraction. Let the SQL parser retry.
+        if (token == "-" && istr.available() >= 2 && istr.position()[0] == '-' && istr.position()[1] == '-')
+            return false;
+
         if (match_fresh_deduction)
         {
             while (lexed.isValid() && lexed->begin < istr.position())
