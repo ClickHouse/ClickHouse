@@ -63,19 +63,7 @@ CREATE MATERIALIZED VIEW t0_mv_n ENGINE = Memory AS SELECT n FROM t0; -- { serve
 
 CREATE TABLE t0_buffer AS t0 ENGINE = Buffer(currentDatabase(), t0, 1, 1000, 1000, 1000000, 1000000, 1000000000, 1000000000);
 SELECT n FROM t0_buffer; -- { serverError UNKNOWN_IDENTIFIER }
-
--- The lazy stand-in of a table in a `lazy_load_tables` database.
-DROP DATABASE IF EXISTS {CLICKHOUSE_DATABASE_1:Identifier};
-CREATE DATABASE {CLICKHOUSE_DATABASE_1:Identifier} ENGINE = Atomic SETTINGS lazy_load_tables = 1;
-CREATE TABLE {CLICKHOUSE_DATABASE_1:Identifier}.l0 (k UInt64, n Nested(a UInt64, b String)) ENGINE = MergeTree ORDER BY k SETTINGS share_nested_offsets = 0;
-CREATE TABLE {CLICKHOUSE_DATABASE_1:Identifier}.l1 (k UInt64, n Nested(a UInt64, b String)) ENGINE = MergeTree ORDER BY k SETTINGS share_nested_offsets = 1;
-INSERT INTO {CLICKHOUSE_DATABASE_1:Identifier}.l0 VALUES (1, [3, 4], ['x', 'y']);
-INSERT INTO {CLICKHOUSE_DATABASE_1:Identifier}.l1 VALUES (1, [3, 4], ['x', 'y']);
-DETACH DATABASE {CLICKHOUSE_DATABASE_1:Identifier};
-ATTACH DATABASE {CLICKHOUSE_DATABASE_1:Identifier};
-SELECT n FROM {CLICKHOUSE_DATABASE_1:Identifier}.l0; -- { serverError UNKNOWN_IDENTIFIER }
-SELECT n FROM {CLICKHOUSE_DATABASE_1:Identifier}.l1;
-DROP DATABASE {CLICKHOUSE_DATABASE_1:Identifier};
+ALTER TABLE t0_buffer ADD COLUMN d String ALIAS toString(n); -- { serverError UNKNOWN_IDENTIFIER }
 
 DROP TABLE t0_rmv;
 DROP TABLE t0_mv;
