@@ -5,10 +5,9 @@
 #include <vector>
 
 
-/** The kernels of `crc32` and `crc32c`, for the tests. The public functions choose a kernel by the size and the CPU,
-  * so a machine never reaches some of them: the table code in the builds with the CRC instructions or the folding,
-  * the narrower folding on a CPU with the wider one.
-  */
+/// The kernels of `crc32` and `crc32c`, for the tests. The public functions choose a kernel by the size and the CPU,
+/// so a machine never reaches some of them: the table code in the builds with the CRC instructions or the folding,
+/// the narrower folding on a CPU with the wider one.
 namespace DB::Deflate::Testing
 {
 

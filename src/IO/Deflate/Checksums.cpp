@@ -117,11 +117,10 @@ constexpr UInt32 checkValue()
 static_assert(checkValue<CRC32IEEE>() == 0xCBF43926);
 static_assert(checkValue<CRC32C>() == 0xE3069283);
 
-/** For long inputs, four independent registers take the four words of each 16 bytes, the technique of Google's
-  * `crc32c`: one chain of slicing-by-8 waits for its lookups, while four chains keep the loads busy.
-  * The table `k` gives the contribution of the byte `k` of 16, followed by the other 15 - k bytes. The first four
-  * move a register by 16 bytes, and all eight, with the slicing tables, join the four registers in one step.
-  */
+/// For long inputs, four independent registers take the four words of each 16 bytes, the technique of Google's
+/// `crc32c`: one chain of slicing-by-8 waits for its lookups, while four chains keep the loads busy.
+/// The table `k` gives the contribution of the byte `k` of 16, followed by the other 15 - k bytes. The first four
+/// move a register by 16 bytes, and all eight, with the slicing tables, join the four registers in one step.
 template <UInt32 POLYNOMIAL>
 constexpr auto CRC32_STRIDE_TABLES = []
 {
@@ -174,10 +173,9 @@ ALWAYS_INLINE UInt32 crc32Step1(UInt32 crc, const UInt8 * p)
     return (crc >> 8) ^ tables[0][(crc ^ static_cast<UInt32>(unalignedLoad<UInt8>(p))) & 0xFF];
 }
 
-/** The size is less than 16: a step of slicing-by-8, and the rest byte by byte. Steps of 4 and 2 bytes would make
-  * the chain of dependent calls shorter, but with their branches the independent calls on a few bytes become slower
-  * than with this loop.
-  */
+/// The size is less than 16: a step of slicing-by-8, and the rest byte by byte. Steps of 4 and 2 bytes would make
+/// the chain of dependent calls shorter, but with their branches the independent calls on a few bytes become slower
+/// than with this loop.
 template <typename C>
 ALWAYS_INLINE UInt32 crc32Slicing(UInt32 crc, const UInt8 * p, size_t size)
 {
@@ -230,9 +228,8 @@ ALWAYS_INLINE UInt32 crc32StridesImpl(UInt32 crc, const UInt8 * p, size_t size)
             swath(p);
     }
 
-    /** The remaining whole words go to the registers in turn, which are renamed after each, so that `s0` is always
-      * the earliest of them: the chains stay independent, and the one that the previous checksum is in is the last.
-      */
+    /// The remaining whole words go to the registers in turn, which are renamed after each, so that `s0` is always
+    /// the earliest of them: the chains stay independent, and the one that the previous checksum is in is the last.
     for (; size >= 4; p += 4, size -= 4)
     {
         const UInt32 next = unalignedLoadLittleEndian<UInt32>(p) ^ stride(s0, 0);
@@ -254,9 +251,8 @@ ALWAYS_INLINE UInt32 crc32StridesImpl(UInt32 crc, const UInt8 * p, size_t size)
     return crc;
 }
 
-/** The code for the sizes from `MIN_SIZE_FOR_STRIDES` is not inlined, so that the code for short inputs stays small.
-  * The sizes below `MIN_SIZE_FOR_STRIDE_LOOPS` have a function without the loops, which saves fewer registers.
-  */
+/// The code for the sizes from `MIN_SIZE_FOR_STRIDES` is not inlined, so that the code for short inputs stays small.
+/// The sizes below `MIN_SIZE_FOR_STRIDE_LOOPS` have a function without the loops, which saves fewer registers.
 template <typename C>
 NO_INLINE UInt32 crc32Strides(UInt32 crc, const UInt8 * p, size_t size)
 {
@@ -1520,11 +1516,10 @@ ALWAYS_INLINE UInt32 crc32WithoutFolding(UInt32 crc, const UInt8 * p, size_t siz
 template <typename C>
 constexpr size_t MIN_SIZE_FOR_FOLDING = std::is_same_v<C, CRC32C> ? 192 : 16;
 
-/** Whether the CPU has the wider folding. As `has_eor3` on AArch64, it is checked once, at the start of the program,
-  * so that the code for short inputs, which is inlined, does not keep its arguments over a call: a checksum that is
-  * calculated before that (in the initialization of another translation unit) is calculated with the narrower folding
-  * or the tables.
-  */
+/// Whether the CPU has the wider folding. As `has_eor3` on AArch64, it is checked once, at the start of the program,
+/// so that the code for short inputs, which is inlined, does not keep its arguments over a call: a checksum that is
+/// calculated before that (in the initialization of another translation unit) is calculated with the narrower folding
+/// or the tables.
 const bool has_folding_512 = CPUFeatures::instance().vpclmulqdq && CPUFeatures::instance().avx512;
 const bool has_folding_256 = CPUFeatures::instance().vpclmulqdq && CPUFeatures::instance().avx2;
 
