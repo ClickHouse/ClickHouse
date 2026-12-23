@@ -1,6 +1,5 @@
 #pragma once
 
-#include <Common/SecretString.h>
 #include <Databases/DatabasesCommon.h>
 #include <Interpreters/Cluster.h>
 #include <Parsers/ASTCreateQuery.h>
@@ -41,7 +40,7 @@ public:
         const String & database_name_,
         const String & remote_database_,
         const String & username_,
-        std::string_view password_,
+        const String & password_,
         ClusterPtr cluster_,
         ClusterPtr remote_only_cluster_,
         bool secure_,
@@ -138,9 +137,6 @@ protected:
     };
     virtual ProxyClusters getProxyClusters() const { return {cluster, remote_only_cluster}; }
 
-    /// The `Cluster` engine has no user of its own, so it keeps the real user.
-    virtual bool hasOwnCredentials() const { return true; }
-
     /// Build a `Distributed` storage that forwards to `remote_database.table_name` on the remote
     /// server, inferring the column structure from it. Returns `nullptr` if the table genuinely
     /// does not exist. When `throw_on_error` is set, a transport/authentication failure is
@@ -149,7 +145,7 @@ protected:
     StoragePtr fetchTable(const String & table_name, ContextPtr local_context, bool throw_on_error = false) const;
     StoragePtr fetchTable(const String & table_name, ContextPtr local_context, bool throw_on_error, const ProxyClusters & clusters) const;
 
-    const SecretString database_engine_define;
+    const ASTPtr database_engine_define;
     const String remote_database;
     LoggerPtr log;
 
@@ -160,7 +156,7 @@ private:
     /// definition switches to the positional form (see `getCreateTableQueryImpl`), which has to
     /// carry them explicitly.
     const String username;
-    const SecretString password;
+    const String password;
     /// The fixed clusters of the `Remote` engine, unused by the `Cluster` engine, whose clusters are
     /// dynamic; every metadata operation takes its snapshot through `getProxyClusters` instead.
     const ClusterPtr cluster;
@@ -195,10 +191,7 @@ private:
     /// `ignore_visibility` (meaningful only together with `only_table`) answers from the local shard
     /// regardless of whether the caller is allowed to see the table; see
     /// `isTableExistIgnoringVisibility`.
-    /// `wait_for_local_tables = false` lists a local shard with its `getAllTableNames`, which does not
-    /// wait for the tables to load.
-    Strings fetchTablesList(
-        ContextPtr local_context, const String * only_table = nullptr, bool ignore_visibility = false, bool wait_for_local_tables = true) const;
+    Strings fetchTablesList(ContextPtr local_context, const String * only_table = nullptr, bool ignore_visibility = false) const;
 
     /// Whether `remote_database.table_name` exists at all, ignoring whether the caller is allowed to
     /// see it. Used by an outer `Remote` database whose local shard is this database: `isTableExist`

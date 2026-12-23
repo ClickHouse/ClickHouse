@@ -1,6 +1,4 @@
 #pragma once
-
-#include <Core/SerializationVersions.h>
 #include <Processors/QueryPlan/IQueryPlanStep.h>
 #include <QueryPipeline/QueryPlanResourceHolder.h>
 #include <Interpreters/Context_fwd.h>
@@ -14,26 +12,8 @@ struct DeserializedSetsRegistry;
 
 /// Serialization context passed to `IQueryPlanStep::serialize`.
 /// Settings are handled separately via `serializeSettings` method.
-struct QueryPlanStepSerialization
+struct IQueryPlanStep::Serialization
 {
-    QueryPlanStepSerialization(
-        WriteBuffer & out_,
-        SerializedSetsRegistry & registry_,
-        QueryPlanSerializationVersion version_ = {},
-        UInt64 step_version_ = 0,
-        bool for_cache_key_ = false,
-        const Block * input_header_ = nullptr)
-        : out(out_)
-        , registry(registry_)
-        , for_cache_key(for_cache_key_)
-        , version(version_)
-        , actions_dag_version(version_.actionsDAGVersion())
-        , data_type_encoding_version(version_.dataTypeEncodingVersion())
-        , step_version(step_version_)
-        , input_header(input_header_)
-    {
-    }
-
     WriteBuffer & out;
     SerializedSetsRegistry & registry;
 
@@ -44,23 +24,20 @@ struct QueryPlanStepSerialization
     // id value in `ActionsDAG::serialize`, and the same rendezvous key in `BuildRuntimeFilterStep`.
     // MUST be kept in sync with `for_cache_key` on `SerializedSetsRegistry` (the registry one drives
     // `ActionsDAG::serialize`, this one drives the step's own `serialize`): set both or neither.
-    const bool for_cache_key;
+    bool for_cache_key = false;
 
     /// Query-plan serialization version the stream is being written with (DBMS_QUERY_PLAN_SERIALIZATION_VERSION).
-    const QueryPlanSerializationVersion version;
-    /// The versions of the components, chosen from `version`.
-    const ActionsDAGSerializationVersion actions_dag_version;
-    const DataTypeBinaryEncodingVersion data_type_encoding_version;
+    UInt64 version = 0;
 
     /// This step's own serialization version, chosen by the registry for the stable global `version`
     /// and written next to the step. A step bumps it on any change to its bytes and branches its
     /// `serialize` on it. Zero for a step that has never changed its format.
-    UInt64 step_version;
+    UInt64 step_version = 0;
 
     /// The step's input header, set only when serializing for a cache key (see
     /// `calculateHashTableCacheKeys`). It is what gives a column name in a payload an identity beyond
     /// its text - see `writeCacheKeyColumnName`.
-    const Block * const input_header;
+    const Block * input_header = nullptr;
 
     /// Write a column name carried by a step's payload (a GROUP BY key, an aggregate argument, a sort
     /// column, ...). In cache-key mode the index of the analyzer-generated table qualifier is erased,
@@ -99,66 +76,33 @@ private:
 };
 
 /// Deserialization context passed to `IQueryPlanStep::deserialize`.
-struct QueryPlanStepDeserialization
+struct IQueryPlanStep::Deserialization
 {
-    QueryPlanStepDeserialization(
-        ReadBuffer & in_,
-        DeserializedSetsRegistry & registry_,
-        const ContextPtr & context_,
-        const SharedHeaders & input_headers_,
-        const SharedHeader & output_header_,
-        const QueryPlanSerializationSettings & settings_,
-        QueryPlanSerializationVersion version_ = {},
-        UInt64 step_version_ = 0,
-        size_t max_type_complexity_ = 0,
-        bool skipping_ = false)
-        : in(in_)
-        , registry(registry_)
-        , context(context_)
-        , input_headers(input_headers_)
-        , output_header(output_header_)
-        , settings(settings_)
-        , max_type_complexity(max_type_complexity_)
-        , version(version_)
-        , actions_dag_version(version_.actionsDAGVersion())
-        , step_version(step_version_)
-        , skipping(skipping_)
-    {
-    }
-
-    /// The input headers are stored by reference, so temporary headers would dangle right after the initialization.
-    QueryPlanStepDeserialization(
-        ReadBuffer &, DeserializedSetsRegistry &, const ContextPtr &, SharedHeaders &&, const SharedHeader &,
-        const QueryPlanSerializationSettings &, QueryPlanSerializationVersion = {}, UInt64 = 0, size_t = 0, bool = false) = delete;
-
     ReadBuffer & in;
     DeserializedSetsRegistry & registry;
-    VectorWithMemoryTracking<StoragePtr> storage_holders;    /// Storages that are referenced by the step and need to be kept alive
+    std::vector<StoragePtr> storage_holders;    /// Storages that are referenced by the step and need to be kept alive
 
-    /// A copy: a caller can pass a `ContextMutablePtr`, which converts to a temporary `ContextPtr`.
-    const ContextPtr context;
+    const ContextPtr & context;
 
     DeserializedInputHeaders input_headers;
-    const SharedHeader output_header;
+    const SharedHeader & output_header;
     const QueryPlanSerializationSettings & settings;
 
     /// Binary type-decoding complexity limit resolved once at the deserialization entry point (0 == unlimited).
     /// A client QueryPlan packet (TCPHandler::receiveQueryPlan) passes the effective
     /// input_format_binary_max_type_complexity; trusted server-to-server plans pass 0.
-    const size_t max_type_complexity;
+    size_t max_type_complexity = 0;
 
     /// Query-plan serialization version the stream was written with (DBMS_QUERY_PLAN_SERIALIZATION_VERSION).
-    const QueryPlanSerializationVersion version;
-    /// The version of `ActionsDAG`, chosen from `version`.
-    const ActionsDAGSerializationVersion actions_dag_version;
+    UInt64 version = 0;
 
     /// This step's own serialization version, read from the stream and already checked against the
     /// versions this binary can read for the step. The step branches its `deserialize` on it.
-    const UInt64 step_version;
+    UInt64 step_version = 0;
     /// The plan is being drained (e.g. TCPHandler::skipData) and will be discarded, not executed.
     /// Steps that are expensive or need execution-only context (index analysis, parallel-replicas
     /// callbacks) may read their bytes but build a lightweight placeholder instead of a real step.
-    const bool skipping;
+    bool skipping = false;
 };
 
 }

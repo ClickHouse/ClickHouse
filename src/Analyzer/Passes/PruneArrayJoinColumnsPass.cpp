@@ -49,7 +49,7 @@ struct ExpressionUsage
     /// Filled after pruning: old 1-based tupleElement index -> new 1-based index.
     std::unordered_map<UInt64, UInt64> index_remap;
 
-    [[nodiscard]] bool hasNested() const { return !nested_subcolumn_names.empty(); }
+    bool hasNested() const { return !nested_subcolumn_names.empty(); }
 
     /// `type` resolves the name to a substream path, as `getSubcolumn` does. The first tuple element of the path is the used subcolumn.
     void markUsedBySubcolumn(const IDataType & type, const String & subcolumn_name)
@@ -67,7 +67,7 @@ struct ExpressionUsage
         fully_used = true;
     }
 
-    [[nodiscard]] bool isUsed() const { return fully_used || !used_subcolumns.empty(); }
+    bool isUsed() const { return fully_used || !used_subcolumns.empty(); }
 };
 
 struct ArrayJoinUsage
@@ -325,7 +325,7 @@ void pruneNestedFunctionArguments(
     for (size_t idx : indices_to_keep)
         pruned_names_array.push_back(subcolumn_names[idx]);
 
-    auto pruned_names_type = make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>());
+    auto pruned_names_type = std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>());
     pruned_args.push_back(std::make_shared<ConstantNode>(std::move(pruned_names_array), std::move(pruned_names_type)));
 
     for (size_t idx : indices_to_keep)

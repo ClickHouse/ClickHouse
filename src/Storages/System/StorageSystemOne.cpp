@@ -1,7 +1,4 @@
 #include <Storages/System/StorageSystemOne.h>
-#include <Processors/QueryPlan/QueryPlanStepRegistry.h>
-#include <Processors/QueryPlan/Serialization.h>
-#include <Core/ProtocolDefines.h>
 #include <Storages/System/SystemTableSourceRegistry.h>
 
 #include <Columns/ColumnConst.h>
@@ -11,7 +8,6 @@
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Processors/QueryPlan/QueryPlan.h>
-#include <Processors/QueryPlan/ReadFromPreparedSource.h>
 #include <Processors/Sources/SourceFromSingleChunk.h>
 #include <QueryPipeline/Pipe.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
@@ -20,13 +16,14 @@
 namespace DB
 {
 
+
 StorageSystemOne::StorageSystemOne(const StorageID & table_id_)
     : StorageWithCommonVirtualColumns(table_id_)
 {
     StorageInMemoryMetadata storage_metadata;
     /// This column doesn't have a comment, because otherwise it will be added to all tables created via:
     /// CREATE TABLE test (dummy UInt8) ENGINE = Distributed(`default`, `system.one`)
-    storage_metadata.setColumns(ColumnsDescription({{"dummy", make_intrusive<DataTypeUInt8>()}}));
+    storage_metadata.setColumns(ColumnsDescription({{"dummy", std::make_shared<DataTypeUInt8>()}}));
     storage_metadata.setVirtuals(createVirtuals());
     setInMemoryMetadata(storage_metadata);
 }
@@ -34,8 +31,8 @@ StorageSystemOne::StorageSystemOne(const StorageID & table_id_)
 VirtualColumnsDescription StorageSystemOne::createVirtuals()
 {
     VirtualColumnsDescription desc;
-    desc.addEphemeral("_table", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
-    desc.addEphemeral("_database", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_table", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_database", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
     return desc;
 }
 
@@ -65,25 +62,6 @@ ReadFromSystemOneStep::ReadFromSystemOneStep(
 }
 
 
-ReadFromSystemOneStep::ReadFromSystemOneStep(SharedHeader header_)
-    : ISourceStep(std::move(header_))
-{
-}
-
-
-void ReadFromSystemOneStep::serialize(Serialization &) const
-{
-    /// The step has no state of its own beyond its header.
-}
-
-
-QueryPlanStepPtr ReadFromSystemOneStep::deserialize(Deserialization & ctx)
-{
-    checkSystemOneHeader(*ctx.output_header, "ReadFromSystemOne");
-    return std::make_unique<ReadFromSystemOneStep>(ctx.output_header);
-}
-
-
 void ReadFromSystemOneStep::initializePipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &)
 {
     auto column = DataTypeUInt8().createColumnConst(1, 0u)->convertToFullColumnIfConst();
@@ -99,14 +77,3 @@ void ReadFromSystemOneStep::initializePipeline(QueryPipelineBuilder & pipeline, 
 
 /// Register the source file of this system table for `system.documentation`.
 namespace DB { REGISTER_SYSTEM_TABLE_SOURCE(StorageSystemOne) }
-
-namespace DB
-{
-
-void registerReadFromSystemOneStep(QueryPlanStepRegistry & registry);
-void registerReadFromSystemOneStep(QueryPlanStepRegistry & registry)
-{
-    registry.registerStep("ReadFromSystemOne", &ReadFromSystemOneStep::deserialize);
-}
-
-}

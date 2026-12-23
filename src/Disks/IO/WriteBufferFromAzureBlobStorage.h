@@ -39,8 +39,7 @@ public:
         std::shared_ptr<const AzureBlobStorage::RequestSettings> settings_,
         const String & container_for_logging_ = {},
         BlobStorageLogWriterPtr blob_log_ = {},
-        ThreadPoolCallbackRunnerUnsafe<void> schedule_ = {},
-        Azure::Storage::Metadata metadata_ = {});
+        ThreadPoolCallbackRunnerUnsafe<void> schedule_ = {});
 
     ~WriteBufferFromAzureBlobStorage() override;
 
@@ -106,8 +105,6 @@ private:
 
     String container_for_logging;
     BlobStorageLogWriterPtr blob_log;
-
-    const Azure::Storage::Metadata metadata;
 };
 
 }

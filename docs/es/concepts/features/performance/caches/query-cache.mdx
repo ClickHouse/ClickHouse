@@ -10,7 +10,7 @@ La caché de consultas permite calcular las consultas `SELECT` una sola vez y se
 Según el tipo de consultas, esto puede reducir drásticamente la latencia y el consumo de recursos del servidor de ClickHouse.
 
 <div id="background-design-and-limitations">
-  ## Antecedentes, diseño y limitaciones {#background-design-and-limitations}
+  ## Antecedentes, diseño y limitaciones
 </div>
 
 Las cachés de consultas, por lo general, pueden considerarse transaccionalmente coherentes o incoherentes.
@@ -32,10 +32,6 @@ Tradicionalmente, el almacenamiento en caché transaccionalmente incoherente lo 
 configuración suelen duplicarse. Con la caché de consultas de ClickHouse, la lógica de almacenamiento en caché pasa al lado del servidor. Esto reduce el esfuerzo de mantenimiento
 y evita redundancias.
 
-La caché de consultas de ClickHouse es transaccionalmente incoherente. Un resultado de consulta almacenado en caché no se invalida cuando cambian los datos de las tablas
-subyacentes, ni tampoco cuando cambian los derechos de acceso: un usuario puede recibir un resultado de la caché de consultas incluso después de
-haber perdido el acceso a una tabla o a una columna de la consulta (consulte [Cambios en los derechos de acceso](#changes-of-access-rights)).
-
 ## Ajustes de configuración y uso {#configuration-settings-and-usage}
 
 <Note>
@@ -48,7 +44,7 @@ haber perdido el acceso a una tabla o a una columna de la consulta (consulte [Ca
   caché del sistema de archivos en disco, por lo que los resultados almacenados en caché por un proceso de clickhouse-local pueden servirse a procesos posteriores que usen el mismo directorio de la caché del sistema de archivos.
 </Note>
 
-El parámetro de configuración [use&#95;query&#95;cache](/es/reference/settings/session-settings/use-query#use_query_cache) puede utilizarse para controlar si una consulta específica o todas las consultas de la
+El ajuste [use&#95;query&#95;cache](/es/reference/settings/session-settings/use-query#use_query_cache) puede utilizarse para controlar si una consulta específica o todas las consultas de la
 sesión actual deben usar la caché de consultas. Por ejemplo, la primera ejecución de la consulta
 
 ```sql
@@ -85,7 +81,7 @@ use_query_cache = true`), pero debe tenerse en cuenta que, en ese caso, todas la
 La caché de consultas puede vaciarse mediante la sentencia `SYSTEM CLEAR QUERY CACHE`. El contenido de la caché de consultas se muestra en la tabla del sistema
 [system.query&#95;cache](/es/reference/system-tables/query_cache). El número de aciertos y fallos de la caché de consultas desde el inicio de la base de datos se muestra como eventos
 &quot;QueryCacheHits&quot; y &quot;QueryCacheMisses&quot; en la tabla del sistema [system.events](/es/reference/system-tables/events). Ambos contadores solo se actualizan para
-consultas `SELECT` que se ejecutan con el parámetro de configuración `use_query_cache = true`; las demás consultas no afectan a &quot;QueryCacheMisses&quot;. Ambos describen la caché
+consultas `SELECT` que se ejecutan con el ajuste `use_query_cache = true`; las demás consultas no afectan a &quot;QueryCacheMisses&quot;. Ambos describen la caché
 de consultas en su conjunto: con la caché de consultas en disco habilitada (véase más abajo), una consulta que produce un fallo en memoria y luego se sirve desde el disco cuenta como
 un &quot;QueryCacheHits&quot;, y una consulta que produce un fallo en ambos backends cuenta como un &quot;QueryCacheMisses&quot;. El campo `query_cache_usage`
 en la tabla del sistema [system.query&#95;log](/es/reference/system-tables/query_log) muestra, para cada consulta ejecutada, si el resultado de la consulta se escribió en
@@ -94,7 +90,7 @@ o se leyó de la caché de consultas. Las métricas `QueryCacheEntries` y `Query
 tienen en cuenta las entradas de la [caché de consultas en disco](#query-cache-on-disk), que actualmente no dispone de métricas de ocupación.
 
 La caché de consultas existe una vez por cada proceso del servidor ClickHouse. Sin embargo, de forma predeterminada, los resultados almacenados en caché no se comparten entre usuarios. Esto puede
-cambiarse (véase [Entradas compartidas](#shared-entries)), pero no se recomienda hacerlo por motivos de seguridad.
+cambiarse (véase más abajo), pero no se recomienda hacerlo por motivos de seguridad.
 
 Los resultados de las consultas se identifican en la caché de consultas mediante el [Abstract Syntax Tree (AST)](https://en.wikipedia.org/wiki/Abstract_syntax_tree) de
 su consulta. Esto significa que el almacenamiento en caché no distingue entre mayúsculas y minúsculas; por ejemplo, `SELECT 1` y `select 1` se tratan como la misma consulta. Para
@@ -248,109 +244,12 @@ Para forzar de todos modos el almacenamiento en caché de los resultados de cons
 
 Los resultados de las consultas que involucran tablas del sistema (p. ej., [system.processes](/es/reference/system-tables/processes)&#96; o
 [information&#95;schema.tables](/es/reference/system-tables/information_schema)) no se almacenan en caché de forma predeterminada. Para forzar igualmente el almacenamiento en caché de los resultados de consultas con
-tablas del sistema, utilice el parámetro de configuración [query&#95;cache&#95;system&#95;table&#95;handling](/es/reference/settings/session-settings/query-cache#query_cache_system_table_handling).
+tablas del sistema, utilice la opción [query&#95;cache&#95;system&#95;table&#95;handling](/es/reference/settings/session-settings/query-cache#query_cache_system_table_handling).
 
-## Control de acceso {#access-control}
-
-Las entradas de la caché de consultas no se comparten entre usuarios por motivos de seguridad. Por ejemplo, el usuario A no debe poder eludir una
-política de filas en una tabla ejecutando la misma consulta que otro usuario B para quien no existe esa política. Sin embargo, si es necesario, las entradas de caché pueden
-marcarse como accesibles para otros usuarios (es decir, compartidas) mediante el parámetro de configuración
+Por último, las entradas de la caché de consultas no se comparten entre usuarios por motivos de seguridad. Por ejemplo, el usuario A no debe poder eludir una
+ROW POLICY en una tabla ejecutando la misma consulta que otro usuario B para quien no existe esa política. Sin embargo, si es necesario, las entradas de caché pueden
+marcarse como accesibles para otros usuarios (es decir, compartidas) mediante la opción
 [query&#95;cache&#95;share&#95;between&#95;users](/es/reference/settings/session-settings/query-cache#query_cache_share_between_users).
-
-Una entrada no compartida pertenece al usuario que ejecutó la consulta y al conjunto de roles que estaban activos para ese usuario en ese momento (los
-roles actuales). Solo se sirve a ese mismo usuario con el mismo conjunto de roles actuales.
-
-### Cambios en los derechos de acceso {#changes-of-access-rights}
-
-Los derechos de acceso se comprueban al ejecutar una consulta. Una consulta que se sirve desde la caché de consultas no se ejecuta, por lo que los derechos de acceso
-del usuario a las tablas y columnas de la consulta no se vuelven a comprobar. Al igual que ocurre con los cambios en los datos, los cambios en los derechos de acceso no
-invalidan las entradas en la caché de consultas. En consecuencia, un usuario que ejecutó una consulta cuando tenía permiso para hacerlo sigue recibiendo su resultado
-desde la caché de consultas después de perder el acceso, hasta que la entrada caduque (consulte el parámetro de configuración
-[query&#95;cache&#95;ttl](/es/reference/settings/session-settings/query-cache#query_cache_ttl)) o se elimine de la caché de consultas. Por ejemplo:
-
-```sql
-GRANT SELECT ON db.table TO user1;
-
--- Run by user1: the query is executed and its result is stored in the query cache.
-SELECT count() FROM db.table SETTINGS use_query_cache = true;
-
-REVOKE SELECT ON db.table FROM user1;
-
--- Run by user1: the result is served from the query cache.
-SELECT count() FROM db.table SETTINGS use_query_cache = true;
-
--- Run by user1: the query is executed and fails with error ACCESS_DENIED.
-SELECT count() FROM db.table;
-```
-
-En particular, los siguientes cambios no afectan a las entradas existentes en la caché de consultas:
-
-* Se revoca al usuario, o a uno de sus roles, un privilegio sobre una base de datos, una tabla o una columna.
-* Se crea o modifica una [política de filas](/es/concepts/features/security/access-rights#row-policy-management). El resultado almacenado en caché sigue
-  conteniendo las filas que la nueva política oculta.
-* Una tabla de la consulta se elimina, se renombra o se reemplaza.
-
-Este comportamiento es intencionado y no se considera una vulnerabilidad. Una entrada que no se comparte entre usuarios contiene únicamente los datos
-que su usuario tenía permiso para leer cuando se ejecutó la consulta. Se trata del resultado que el usuario ya ha recibido y no
-incluye ningún dato escrito con posterioridad. Solo la misma consulta se sirve desde la caché de consultas: cualquier otra consulta, así como la misma consulta sin
-la caché de consultas, se comprueba con los derechos de acceso actuales.
-
-Los siguientes cambios surten efecto de inmediato, incluso en las sesiones que ya están abiertas:
-
-* Cambia el conjunto de roles actuales del usuario; p. ej., se revoca un rol al usuario o el usuario ejecuta
-  [SET ROLE](/es/reference/statements/set-role). Las entradas escritas con un conjunto distinto de roles actuales no se sirven (vuelven a servirse
-  si el usuario ejecuta más adelante la consulta con el conjunto original de roles actuales).
-* Se elimina el usuario. Las entradas están vinculadas al identificador interno del usuario, por lo que un nuevo usuario con el mismo nombre no puede leerlas.
-
-En cambio, las restricciones de autenticación (p. ej., un cambio de contraseña o de la lista de hosts permitidos) y las
-[restricciones sobre los ajustes](/es/concepts/features/configuration/settings/constraints-on-settings) (p. ej., una restricción que impide al usuario
-habilitar el parámetro de configuración `use_query_cache`) solo se aplican a las sesiones que se inician después del cambio. Una conexión ya establecida del protocolo
-nativo no se vuelve a autenticar, y una sesión que ya está abierta conserva los ajustes y las restricciones con los que se inició, por lo que
-puede seguir recibiendo resultados almacenados en caché.
-
-Si solo una subconsulta de una consulta se sirve desde la caché de consultas (consulte [Almacenamiento en caché de subconsultas](#subquery-caching)), el resto de la consulta se
-analiza y ejecuta con los derechos de acceso actuales. Dicha consulta falla si el usuario ha perdido todo acceso a una tabla de la
-subconsulta almacenada en caché, pero los privilegios column-level y las políticas de filas no se vuelven a aplicar al resultado almacenado en caché de la subconsulta.
-
-Para eliminar los resultados almacenados en caché tras cambiar los derechos de acceso, ejecute `SYSTEM CLEAR QUERY CACHE` (requiere el privilegio
-`SYSTEM DROP QUERY CACHE`). Tenga en cuenta lo siguiente:
-
-* La sentencia elimina las entradas que existen en ese momento. Una consulta que ya se estaba ejecutando cuando cambiaron los derechos de acceso
-  superó la comprobación de acceso al iniciarse, y aún puede almacenar su resultado en la caché de consultas después de la sentencia. Por lo tanto, ejecute
-  la sentencia cuando hayan finalizado las consultas del usuario iniciadas antes del cambio, o bien detenga antes esas consultas con
-  [KILL QUERY](/es/reference/statements/kill#kill-query) y el modificador `SYNC` (el resultado de una consulta cancelada no se almacena en la
-  caché de consultas).
-* La sentencia elimina las entradas de la [caché de consultas en disco](#query-cache-on-disk) solo de la caché del sistema de archivos seleccionada mediante
-  el parámetro de configuración `query_cache_on_disk_cache_name` de la sesión que ejecuta la sentencia.
-* Cada servidor tiene su propia caché de consultas. En un cluster, ejecute la sentencia en todos los servidores, p. ej., con la cláusula `ON CLUSTER`.
-
-El tiempo durante el cual un usuario puede recibir resultados almacenados en caché tras un cambio de derechos de acceso también puede limitarse de antemano mediante
-restricciones sobre los ajustes. Dicha restricción debe estar establecida antes del cambio de derechos de acceso, ya que solo se aplica a las sesiones
-que se inician después de que se haya asignado (véase más arriba).
-
-* Limite la duración de las entradas de caché. La duración predeterminada es de 60 segundos, pero un usuario puede especificar cualquier otro valor del parámetro de configuración
-  `query_cache_ttl` en una consulta, a menos que una restricción lo limite:
-
-  ```sql
-  CREATE SETTINGS PROFILE query_cache_short_ttl SETTINGS query_cache_ttl = 60 MAX 300 TO user1;
-  ```
-
-* Prohíba el uso de la caché de consultas a los usuarios cuyos derechos de acceso deban comprobarse en cada consulta:
-
-  ```sql
-  CREATE SETTINGS PROFILE no_query_cache SETTINGS use_query_cache = false CONST TO user1;
-  ```
-
-Todo lo anterior también se aplica a la [caché de consultas en disco](#query-cache-on-disk). A diferencia de las entradas de la caché de consultas en memoria, sus
-entradas no se eliminan al reiniciar el servidor.
-
-### Entradas compartidas {#shared-entries}
-
-Una entrada escrita con el parámetro de configuración `query_cache_share_between_users = true` se sirve a todos los usuarios que ejecuten la misma consulta con la caché
-de consultas habilitada. Los derechos de acceso de estos usuarios no se comprueban en absoluto: la entrada también se sirve a usuarios que nunca han tenido acceso a las
-tablas de la consulta. Active este parámetro de configuración solo para consultas cuyos resultados puedan ver todos los usuarios del servidor. Para impedir que un usuario
-comparta resultados de consultas, prohíba modificar el parámetro de configuración mediante una restricción, p. ej., `query_cache_share_between_users = false CONST` en un
-perfil de configuración. Como toda restricción, solo se aplica a las sesiones que se inicien después de su asignación.
 
 ## Caché de consultas en disco {#query-cache-on-disk}
 
@@ -426,7 +325,7 @@ y fallos de la caché de consultas en disco se muestra en los eventos &quot;Quer
 caché en memoria se consulta primero, por lo que el número de aciertos en memoria es &quot;QueryCacheHits&quot; menos &quot;QueryCacheOnDiskHits&quot;.
 
 <div id="related-content">
-  ## Contenido relacionado {#related-content}
+  ## Contenido relacionado
 </div>
 
 * Blog: [Presentamos la caché de consultas de ClickHouse](https://clickhouse.com/blog/introduction-to-the-clickhouse-query-cache-and-design)
