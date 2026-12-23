@@ -12212,7 +12212,7 @@ Allows creation of tables with the `UNIQUE KEY` clause on MergeTree-family engin
     DECLARE(Bool, enable_bytestreamsplit_codec, false, R"(
 Allows using the experimental `ByteStreamSplit` compression codec.
 )", EXPERIMENTAL, \
-        {"26.12", false, false, "New setting to enable the experimental `ByteStreamSplit` compression codec individually, without the `allow_experimental_codecs`."}) \
+        {"27.1", false, false, "New setting to enable the experimental `ByteStreamSplit` compression codec individually, without the `allow_experimental_codecs`."}) \
     DECLARE(Bool, enable_pco_codec, false, R"(
 Enables the `PCO` compression codec.
 )", BETA, \
