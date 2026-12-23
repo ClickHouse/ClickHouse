@@ -36,28 +36,18 @@ public:
         return std::make_shared<FunctionTrim>(name, trim_left, trim_right);
     }
 
-    String getName() const override { return function_name; }
-    bool isVariadic() const override { return true; }
-    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
-    bool useDefaultImplementationForConstants() const override { return true; }
-    size_t getNumberOfArguments() const override { return 0; }
+    [[nodiscard]] String getName() const override { return function_name; }
+    [[nodiscard]] bool isVariadic() const override { return true; }
+    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
+    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
+    [[nodiscard]] size_t getNumberOfArguments() const override { return 0; }
 
-    DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
+    [[nodiscard]] String getSignatureString() const override
     {
-        FunctionArgumentDescriptors mandatory_args{
-            {"input_string", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isStringOrFixedString), nullptr, "String or FixedString"}
-        };
-
-        FunctionArgumentDescriptors optional_args{
-            {"trim_character", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isString), isColumnConst, "const String"}
-        };
-
-        validateFunctionArguments(*this, arguments, mandatory_args, optional_args);
-
-        return std::make_shared<DataTypeString>();
+        return "(StringOrFixedString, [const String]) -> String";
     }
 
-    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
     {
         std::optional<TrimCharsTable> custom_trim_characters;
         if (arguments.size() == 2 && input_rows_count > 0)
@@ -147,8 +137,8 @@ private:
     /// and the size is set at the end (no per-row reallocation).
     template <bool do_trim_left, bool do_trim_right>
     void vectorSpace(
-        const ColumnString::Chars & input_data,
-        const ColumnString::Offsets & input_offsets,
+        ColumnString::CharsView input_data,
+        ColumnString::OffsetsView input_offsets,
         ColumnString::Chars & res_data,
         ColumnString::Offsets & res_offsets,
         size_t input_rows_count) const
@@ -166,7 +156,7 @@ private:
             /// i is the start of a run of untrimmed rows; j walks over them with a cheap
             /// boundary-byte check, copying their offsets verbatim (shifted by the bytes
             /// trimmed so far). The whole run is flushed in one memcpy when it ends.
-            const size_t batch_input_begin = i == 0 ? 0 : input_offsets[i - 1];
+            const size_t batch_input_begin = i == 0 ? 0 : input_offsets[static_cast<ssize_t>(i) - 1];
             size_t row_begin = batch_input_begin;
             size_t j = i;
             while (j < input_rows_count)
@@ -218,8 +208,8 @@ private:
     /// capacity is reserved once and the size is set at the end.
     template <bool do_trim_left, bool do_trim_right>
     void vectorCustom(
-        const ColumnString::Chars & input_data,
-        const ColumnString::Offsets & input_offsets,
+        ColumnString::CharsView input_data,
+        ColumnString::OffsetsView input_offsets,
         const TrimCharsTable & table,
         ColumnString::Chars & res_data,
         ColumnString::Offsets & res_offsets,
@@ -261,7 +251,7 @@ private:
 
     template <bool do_trim_left, bool do_trim_right>
     void vectorFixed(
-        const ColumnString::Chars & input_data,
+        ColumnString::CharsView input_data,
         size_t n,
         const std::optional<TrimCharsTable> & custom_trim_characters,
         ColumnString::Chars & res_data,

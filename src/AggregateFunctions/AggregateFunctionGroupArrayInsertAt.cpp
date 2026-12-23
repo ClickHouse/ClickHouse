@@ -3,6 +3,7 @@
 
 #include <IO/WriteHelpers.h>
 #include <IO/ReadHelpers.h>
+#include <DataTypes/Serializations/ISerialization.h>
 
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypesNumber.h>
@@ -13,6 +14,7 @@
 #include <Common/FieldVisitorConvertToNumber.h>
 #include <Common/assert_cast.h>
 #include <Interpreters/convertFieldToType.h>
+#include <base/wide_integer_to_string.h>
 
 #include <AggregateFunctions/IAggregateFunction.h>
 
@@ -65,10 +67,11 @@ private:
     SerializationPtr serialization;
     Field default_value;
     UInt64 length_to_resize = 0;    /// zero means - do not do resizing.
+    bool position_is_wide = false;
 
 public:
     AggregateFunctionGroupArrayInsertAtGeneric(const DataTypes & arguments, const Array & params)
-        : IAggregateFunctionDataHelper<AggregateFunctionGroupArrayInsertAtDataGeneric, AggregateFunctionGroupArrayInsertAtGeneric>(arguments, params, std::make_shared<DataTypeArray>(arguments[0]))
+        : IAggregateFunctionDataHelper<AggregateFunctionGroupArrayInsertAtDataGeneric, AggregateFunctionGroupArrayInsertAtGeneric>(arguments, params, make_intrusive<DataTypeArray>(arguments[0]))
         , type(argument_types[0])
         , serialization(type->getDefaultSerialization())
     {
@@ -90,6 +93,7 @@ public:
 
         if (!isUInt(arguments[1]))
             throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Second argument of aggregate function {} must be unsigned integer.", getName());
+        position_is_wide = !isNativeUInt(arguments[1]);
 
         if (default_value.isNull())
             default_value = type->getDefault();
@@ -113,6 +117,20 @@ public:
     {
         /// TODO Do positions need to be 1-based for this function?
         size_t position = columns[1]->getUInt(row_num);
+
+        /// `getUInt` keeps only the low 64 bits of a wider integer.
+        if (unlikely(position_is_wide))
+        {
+            const UInt512 full_position = applyVisitor(FieldVisitorConvertToNumber<UInt512>(), (*columns[1])[row_num]);
+            if (full_position > std::numeric_limits<UInt64>::max())
+            {
+                if (length_to_resize)
+                    return;
+                throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE, "Too large array size: "
+                    "position argument ({}) is greater or equals to limit ({})",
+                    full_position, AGGREGATE_FUNCTION_GROUP_ARRAY_INSERT_AT_MAX_SIZE);
+            }
+        }
 
         /// If position is larger than size to which array will be cut - simply ignore value.
         if (length_to_resize && position >= length_to_resize)
@@ -161,7 +179,7 @@ public:
             else
             {
                 writeBinary(UInt8(0), buf);
-                serialization->serializeBinary(elem, buf, {});
+                serialization->serializeBinary(elem, buf, getDefaultFormatSettings());
             }
         }
     }
@@ -174,6 +192,10 @@ public:
         if (size > AGGREGATE_FUNCTION_GROUP_ARRAY_INSERT_AT_MAX_SIZE)
             throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE,
                             "Too large array size (maximum: {})", AGGREGATE_FUNCTION_GROUP_ARRAY_INSERT_AT_MAX_SIZE);
+
+        if (length_to_resize && size > length_to_resize)
+            throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE,
+                            "Too large array size (maximum: {})", length_to_resize);
 
         Array & arr = data(place).value;
         arr.resize(size);
@@ -299,7 +321,7 @@ SELECT groupArrayInsertAt(number, 0) FROM numbers_mt(10) SETTINGS max_block_size
     FunctionDocumentation::Category category = FunctionDocumentation::Category::AggregateFunction;
     FunctionDocumentation documentation = {description, syntax, arguments, parameters, returned_value, examples, introduced_in, category};
 
-    AggregateFunctionProperties properties = {.is_order_dependent = true};
+    AggregateFunctionProperties properties = {.is_order_dependent = true, .variant_arguments_conversion = VariantArgumentsConversion::AllExceptFirst};
     factory.registerFunction("groupArrayInsertAt", {createAggregateFunctionGroupArrayInsertAt, documentation, properties});
 }
 

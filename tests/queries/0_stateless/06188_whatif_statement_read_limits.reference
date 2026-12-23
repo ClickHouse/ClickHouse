@@ -1,0 +1,65 @@
+-- three candidates share max_rows_to_read
+With idx_b (minmax, hypothetical):
+empirical_status: ok
+With idx_c (minmax, hypothetical):
+empirical_status: ok
+(combined: idx_b, idx_c):
+empirical_status: unsupported
+With p_b (normal projection, hypothetical):
+empirical_status: ok
+1
+-- the reason names the share of the candidate
+With idx_b (minmax, hypothetical):
+empirical_status: ok
+With idx_c (minmax, hypothetical):
+empirical_status: ok
+(combined: idx_b, idx_c):
+empirical_status: ok
+With p_b (normal projection, hypothetical):
+empirical_status: unsupported
+empirical_reason: The estimate would read 320 rows, over its share of 200 rows: max_rows_to_read = 600 is shared by 3 candidates (a sample keeps at least ~30 granules and one per part)
+-- one projection with max_bytes_to_read
+empirical_status: ok
+1
+-- the projections share max_bytes_to_read, and a projection after the limit reads nothing
+With p_b (normal projection, hypothetical):
+empirical_status: ok
+With p_c (normal projection, hypothetical):
+empirical_status: unsupported
+empirical_reason: The projection scan hit the read limit of the query (max_rows_to_read / max_bytes_to_read)
+With p_cb (normal projection, hypothetical):
+empirical_status: unsupported
+empirical_reason: The statement already reached the read limit of the query (max_rows_to_read / max_bytes_to_read), so the projection is not scanned
+-- one candidate plans against the whole limit
+marks: 560
+With idx_b (minmax, hypothetical):
+status: applicable
+marks: 56
+skip_ratio: 90.0%
+empirical_status: ok
+sampled_marks: 560 / 2400
+-- with read_overflow_mode = break, an index after the byte limit reads nothing
+With idx_b (minmax, hypothetical):
+empirical_status: ok
+With idx_c (minmax, hypothetical):
+empirical_status: unsupported
+empirical_reason: The scan hit `max_rows_to_read` or `max_bytes_to_read` before finishing, so the partial result is discarded
+With idx_c2 (minmax, hypothetical):
+empirical_status: unsupported
+empirical_reason: The statement already reached `max_rows_to_read` or `max_bytes_to_read`, so the index is not scanned
+-- with read_overflow_mode = break, a projection after an index that used up max_bytes_to_read reads nothing
+With idx_b (minmax, hypothetical):
+empirical_status: ok
+With p_b (normal projection, hypothetical):
+empirical_status: unsupported
+empirical_reason: The statement already reached the read limit of the query (max_rows_to_read / max_bytes_to_read), so the projection is not scanned
+-- an index after an index that used up max_bytes_to_read reads nothing
+With idx_b (minmax, hypothetical):
+empirical_status: ok
+With idx_c (minmax, hypothetical):
+empirical_status: unsupported
+empirical_reason: The statement already reached `max_rows_to_read` or `max_bytes_to_read`, so the index is not scanned
+-- the statement scans the same rows with and without the candidate after the limit
+whatif_statement_read_limits_exact	1
+whatif_statement_read_limits_indexes	1
+whatif_statement_read_limits_projections	1

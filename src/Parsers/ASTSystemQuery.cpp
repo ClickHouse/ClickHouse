@@ -10,9 +10,11 @@
 #include <Poco/String.h>
 #include <Common/quoteString.h>
 #include <Common/ZooKeeper/ZooKeeper.h>
-#include <Interpreters/InstrumentationManager.h>
+#include <Parsers/InstrumentationTypes.h>
 #include <IO/WriteBuffer.h>
 #include <IO/Operators.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
@@ -26,11 +28,11 @@ namespace ErrorCodes
 
 namespace
 {
-    std::vector<std::string> getTypeIndexToTypeName()
+    VectorWithMemoryTracking<std::string> getTypeIndexToTypeName()
     {
         constexpr std::size_t types_size = magic_enum::enum_count<ASTSystemQuery::Type>();
 
-        std::vector<std::string> type_index_to_type_name;
+        VectorWithMemoryTracking<std::string> type_index_to_type_name;
         type_index_to_type_name.resize(types_size);
 
         auto entries = magic_enum::enum_entries<ASTSystemQuery::Type>();
@@ -50,7 +52,7 @@ const char * ASTSystemQuery::typeToString(Type type)
     /** During parsing if SystemQuery is not parsed properly it is added to Expected variants as description check IParser.h.
       * Description string must be statically allocated.
       */
-    static std::vector<std::string> type_index_to_type_name = getTypeIndexToTypeName();
+    static VectorWithMemoryTracking<std::string> type_index_to_type_name = getTypeIndexToTypeName();
     const auto & type_name = type_index_to_type_name[static_cast<UInt64>(type)];
     return type_name.data();
 }
@@ -81,6 +83,16 @@ void ASTSystemQuery::setTable(const String & name)
     reset(table);
     if (!name.empty())
         set(table, make_intrusive<ASTIdentifier>(name));
+}
+
+ASTPtr ASTSystemQuery::getRewrittenASTWithoutOnCluster(const WithoutOnClusterASTRewriteParams & params) const
+{
+    auto query_ptr = removeOnCluster<ASTSystemQuery>(clone(), params.default_database);
+    if (type == Type::FLUSH_ASYNC_INSERT_QUEUE && !params.default_database.empty())
+        for (auto & entry : query_ptr->as<ASTSystemQuery &>().tables)
+            if (entry.first.empty())
+                entry.first = params.default_database;
+    return query_ptr;
 }
 
 void ASTSystemQuery::formatImpl(WriteBuffer & ostr, const FormatSettings & settings, FormatState & state, FormatStateStacked frame) const
@@ -164,7 +176,7 @@ void ASTSystemQuery::formatImpl(WriteBuffer & ostr, const FormatSettings & setti
     print_keyword("SYSTEM") << " ";
     print_keyword(typeToString(type));
 
-    std::unordered_set<Type> queries_with_on_cluster_at_end = {
+    UnorderedSetWithMemoryTracking<Type> queries_with_on_cluster_at_end = {
         Type::CLEAR_FILESYSTEM_CACHE,
         Type::CLEAR_DISTRIBUTED_CACHE,
         Type::SYNC_FILESYSTEM_CACHE,
@@ -401,6 +413,15 @@ void ASTSystemQuery::formatImpl(WriteBuffer & ostr, const FormatSettings & setti
             }
             break;
         }
+        case Type::CLEAR_VECTOR_SIMILARITY_INDEX_CACHE:
+        {
+            if (table)
+            {
+                print_keyword(" FOR TABLE ");
+                print_database_table();
+            }
+            break;
+        }
         case Type::UNFREEZE:
         {
             print_keyword(" WITH NAME ");
@@ -565,6 +586,42 @@ void ASTSystemQuery::formatImpl(WriteBuffer & ostr, const FormatSettings & setti
             break;
         }
 
+        case Type::DROP_AMBER_NODE:
+        {
+            if (if_exists)
+                print_keyword(" IF EXISTS");
+            ostr << ' ' << quoteString(amber_params->node_name);
+            break;
+        }
+
+        case Type::ALLOCATE_AMBER_VOLUME:
+        {
+            ostr << ' ';
+            print_keyword("IN CLUSTER");
+            ostr << ' ' << amber_params->cluster_id;
+            break;
+        }
+
+        case Type::CREATE_AMBER_VOLUME:
+        {
+            ostr << ' ' << amber_params->volume_id << ' ';
+            print_keyword("IN CLUSTER");
+            ostr << ' ' << amber_params->cluster_id << ' ';
+            print_keyword("SHARDS");
+            ostr << ' ' << amber_params->shard_count << ' ';
+            print_keyword("SEGMENTS");
+            ostr << ' ' << amber_params->segment_count;
+            break;
+        }
+
+        case Type::DROP_AMBER_VOLUME:
+        {
+            ostr << ' ' << amber_params->volume_id << ' ';
+            print_keyword("FROM CLUSTER");
+            ostr << ' ' << amber_params->cluster_id;
+            break;
+        }
+
 #if USE_XRAY
         case Type::INSTRUMENT_ADD:
         {
@@ -626,14 +683,15 @@ void ASTSystemQuery::formatImpl(WriteBuffer & ostr, const FormatSettings & setti
         case Type::CLEAR_CONNECTIONS_CACHE:
         case Type::CLEAR_MMAP_CACHE:
         case Type::CLEAR_QUERY_CONDITION_CACHE:
+        case Type::CLEAR_AI_CALL_RESULT_CACHE:
         case Type::CLEAR_ENCRYPTION_HEADERS_CACHE:
         case Type::CLEAR_MARK_CACHE:
         case Type::CLEAR_PRIMARY_INDEX_CACHE:
+        case Type::CLEAR_STATISTICS_CACHE:
         case Type::CLEAR_INDEX_MARK_CACHE:
         case Type::CLEAR_COLUMNS_CACHE:
         case Type::CLEAR_UNCOMPRESSED_CACHE:
         case Type::CLEAR_INDEX_UNCOMPRESSED_CACHE:
-        case Type::CLEAR_VECTOR_SIMILARITY_INDEX_CACHE:
         case Type::CLEAR_TEXT_INDEX_TOKENS_CACHE:
         case Type::CLEAR_TEXT_INDEX_HEADER_CACHE:
         case Type::CLEAR_TEXT_INDEX_POSTINGS_CACHE:
@@ -643,6 +701,7 @@ void ASTSystemQuery::formatImpl(WriteBuffer & ostr, const FormatSettings & setti
         case Type::CLEAR_ICEBERG_METADATA_CACHE:
         case Type::CLEAR_PAIMON_METADATA_CACHE:
         case Type::CLEAR_PARQUET_METADATA_CACHE:
+        case Type::CLEAR_VORTEX_METADATA_CACHE:
         case Type::CLEAR_POINT_IN_POLYGON_CACHE:
         case Type::CLEAR_AVRO_SCHEMA_CACHE:
         case Type::RESET_COVERAGE:
@@ -734,6 +793,19 @@ void ASTSystemQuery::writeJSON(WriteBuffer & out) const
         w.writeUInt("seconds", seconds);
     if (untracked_memory_size != 0)
         w.writeUInt("untracked_memory_size", untracked_memory_size);
+    if (amber_params)
+    {
+        if (!amber_params->node_name.empty())
+            w.writeString("amber_node_name", amber_params->node_name);
+        if (amber_params->cluster_id != 0)
+            w.writeUInt("amber_cluster_id", amber_params->cluster_id);
+        if (amber_params->volume_id != 0)
+            w.writeUInt("amber_volume_id", amber_params->volume_id);
+        if (amber_params->shard_count != 0)
+            w.writeUInt("amber_shard_count", amber_params->shard_count);
+        if (amber_params->segment_count != 0)
+            w.writeUInt("amber_segment_count", amber_params->segment_count);
+    }
     if (query_result_cache_tag.has_value())
         w.writeString("query_result_cache_tag", *query_result_cache_tag);
     if (!filesystem_cache_name.empty())
@@ -868,7 +940,7 @@ void ASTSystemQuery::readJSON(const Poco::JSON::Object & json)
     if (table)
         children.push_back(table);
     if_exists = r.getBool("if_exists");
-    /// `query_settings` is parser-produced as an `ASTSetQuery`; `InterpreterSystemQuery` reads it as
+    /// `query_settings` is parser-produced as an `ASTSetQuery`; `SYSTEM FLUSH DISTRIBUTED` reads it as
     /// `query.query_settings->as<ASTSetQuery>()->changes`, so reject any other node type here.
     query_settings = r.readChildOfType<ASTSetQuery>("query_settings");
     if (query_settings)
@@ -881,7 +953,7 @@ void ASTSystemQuery::readJSON(const Poco::JSON::Object & json)
     replica_zk_path = r.getString("replica_zk_path");
     /// For `SYSTEM DROP REPLICA ... FROM ZKPATH` the parser derives `zk_name` and `replica_zk_path`
     /// from `full_replica_zk_path`; they are a single invariant, not three independent inputs.
-    /// `formatImpl` prints `full_replica_zk_path`, while `InterpreterSystemQuery::dropReplica` /
+    /// `formatImpl` prints `full_replica_zk_path`, while `DropReplicaCommands::dropReplica` /
     /// `dropDatabaseReplica` operate on `replica_zk_path`/`zk_name`. Restoring them independently
     /// would let `clickhouse_json` display one ZooKeeper path and execute against another, so
     /// reject payloads where the derived fields disagree with (or appear without)
@@ -900,7 +972,7 @@ void ASTSystemQuery::readJSON(const Poco::JSON::Object & json)
     is_drop_whole_replica = r.getBool("is_drop_whole_replica");
     /// The parser sets `is_drop_whole_replica` only for `SYSTEM DROP [DATABASE] REPLICA 'r'` with no
     /// `FROM DATABASE`/`FROM TABLE`/`FROM ZKPATH` target (the replica name itself and `FROM SHARD`
-    /// are still allowed). `InterpreterSystemQuery::dropReplica`/`dropDatabaseReplica` check
+    /// are still allowed). `DropReplicaCommands::dropReplica`/`dropDatabaseReplica` check
     /// `is_drop_whole_replica` before the scoped ZooKeeper-path branch, so a `clickhouse_json`
     /// payload combining it with a target would execute the whole-replica drop while `formatImpl`
     /// prints the scoped form. Reject the parser-impossible combination.
@@ -915,6 +987,17 @@ void ASTSystemQuery::readJSON(const Poco::JSON::Object & json)
     disk = r.getString("disk");
     seconds = r.getUInt("seconds");
     untracked_memory_size = r.getUInt("untracked_memory_size");
+    if (type == Type::DROP_AMBER_NODE || type == Type::ALLOCATE_AMBER_VOLUME || type == Type::CREATE_AMBER_VOLUME
+        || type == Type::DROP_AMBER_VOLUME)
+    {
+        AmberParams params;
+        params.node_name = r.getString("amber_node_name");
+        params.cluster_id = r.getUInt("amber_cluster_id");
+        params.volume_id = r.getUInt("amber_volume_id");
+        params.shard_count = r.getUInt("amber_shard_count");
+        params.segment_count = r.getUInt("amber_segment_count");
+        amber_params = std::make_shared<const AmberParams>(std::move(params));
+    }
     if (r.has("query_result_cache_tag"))
         query_result_cache_tag = r.getString("query_result_cache_tag");
     filesystem_cache_name = r.getString("filesystem_cache_name");

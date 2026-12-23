@@ -1,7 +1,7 @@
+#include <Common/VectorWithMemoryTracking.h>
 #include <gtest/gtest.h>
 
 #include <algorithm>
-#include <numeric>
 #include <thread>
 #include <vector>
 
@@ -14,8 +14,10 @@
 #include <Disks/SingleDiskVolume.h>
 #include <Interpreters/TemporaryDataOnDisk.h>
 #include <Processors/Transforms/BlockNestedLoopJoinData.h>
+#include <Processors/Transforms/BlockNestedLoopJoinTransform.h>
 #include <Common/Exception.h>
 #include <Common/assert_cast.h>
+#include <Common/iota.h>
 
 #include <Poco/TemporaryFile.h>
 
@@ -27,7 +29,7 @@ namespace
 SharedHeader makeHeader()
 {
     Block header;
-    header.insert(ColumnWithTypeAndName(ColumnUInt64::create(), std::make_shared<DataTypeUInt64>(), "x"));
+    header.insert(ColumnWithTypeAndName(ColumnUInt64::create(), DB::make_intrusive<DataTypeUInt64>(), "x"));
     return std::make_shared<const Block>(std::move(header));
 }
 
@@ -38,7 +40,7 @@ Block makeBlock(const std::vector<UInt64> & values)
         column->insertValue(value);
 
     Block block;
-    block.insert(ColumnWithTypeAndName(std::move(column), std::make_shared<DataTypeUInt64>(), "x"));
+    block.insert(ColumnWithTypeAndName(std::move(column), DB::make_intrusive<DataTypeUInt64>(), "x"));
     return block;
 }
 
@@ -142,7 +144,7 @@ TEST(BlockNestedLoopJoinData, EmptyBlocksAreNotStored)
     data->finish();
 
     EXPECT_EQ(data->getNumBlocks(), 0);
-    EXPECT_EQ(data->getRowOffsets(), (std::vector<size_t>{0}));
+    EXPECT_EQ(data->getRowOffsets(), (VectorWithMemoryTracking<size_t>{0}));
     EXPECT_EQ(data->getTotalRows(), 0);
 }
 
@@ -164,7 +166,7 @@ TEST(BlockNestedLoopJoinData, ConstAndSparseColumnsAreMaterialized)
 
     Block const_block;
     const_block.insert(ColumnWithTypeAndName(
-        ColumnConst::create(ColumnUInt64::create(1, 7), 3), std::make_shared<DataTypeUInt64>(), "x"));
+        ColumnConst::create(ColumnUInt64::create(1, 7), 3), DB::make_intrusive<DataTypeUInt64>(), "x"));
     ASSERT_TRUE(data->addBlock(std::move(const_block), 3, 0));
 
     auto values = ColumnUInt64::create();
@@ -175,7 +177,7 @@ TEST(BlockNestedLoopJoinData, ConstAndSparseColumnsAreMaterialized)
 
     Block sparse_block;
     sparse_block.insert(ColumnWithTypeAndName(
-        ColumnSparse::create(std::move(values), std::move(offsets), 3), std::make_shared<DataTypeUInt64>(), "x"));
+        ColumnSparse::create(std::move(values), std::move(offsets), 3), DB::make_intrusive<DataTypeUInt64>(), "x"));
     ASSERT_TRUE(data->addBlock(std::move(sparse_block), 3, 0));
 
     data->finish();
@@ -192,12 +194,18 @@ TEST(BlockNestedLoopJoinData, ConstAndSparseColumnsAreMaterialized)
 
 TEST(BlockNestedLoopJoinData, FinishIsRecorded)
 {
-    auto data = makeData();
+    auto storage = makeTemporaryStorage();
+    auto data = makeData(JoinKind::Inner, JoinStrictness::All, SizeLimits{}, spillOnRequest(storage.scope));
     ASSERT_TRUE(data->addBlock(makeBlock({1}), 1, 0));
 
     EXPECT_FALSE(data->isFinished());
+    EXPECT_GT(data->getMemoryStats().spillable_memory_bytes, 0);
     data->finish();
     EXPECT_TRUE(data->isFinished());
+    EXPECT_EQ(data->getMemoryStats().spillable_memory_bytes, 0);
+    EXPECT_EQ(data->getMemoryStats().need_reserved_memory_bytes, 0);
+    EXPECT_EQ(data->spill(1), 0);
+    EXPECT_EQ(storedValues(data), (std::vector<UInt64>{1}));
 }
 
 TEST(BlockNestedLoopJoinData, SizeLimitsThrow)
@@ -352,7 +360,7 @@ TEST(BlockNestedLoopJoinData, ConcurrentClaimsGiveEveryBuildRowToOneProbeStream)
     std::sort(claimed.begin(), claimed.end());
 
     std::vector<size_t> expected(num_rows);
-    std::iota(expected.begin(), expected.end(), 0);
+    iota(expected.data(), expected.size(), size_t{0});
     /// Exactly one thread takes each row, and a taken row counts as matched from then on.
     EXPECT_EQ(claimed, expected);
     for (size_t row = 0; row < num_rows; ++row)
@@ -446,7 +454,7 @@ TEST(BlockNestedLoopJoinData, BlocksTooLargeToMaterializeAreSliced)
     /// Comfortably more than the store keeps one block under.
     const size_t num_rows = 4 * 1024 * 1024 / sizeof(UInt64);
     std::vector<UInt64> values(num_rows);
-    std::iota(values.begin(), values.end(), 0);
+    iota(values.data(), values.size(), UInt64{0});
 
     /// A store that may compress or spill keeps its blocks small, since a block is what a reader
     /// materializes at once and holds; the rows and their order are unaffected.
@@ -486,7 +494,7 @@ TEST(BlockNestedLoopJoinData, SpilledBlocksRoundTrip)
     /// live has changed.
     EXPECT_EQ(data->getTotalRows(), 6);
     EXPECT_GT(data->getTotalBytes(), 0);
-    EXPECT_EQ(data->getRowOffsets(), (std::vector<size_t>{0, 3, 4, 6}));
+    EXPECT_EQ(data->getRowOffsets(), (VectorWithMemoryTracking<size_t>{0, 3, 4, 6}));
     EXPECT_EQ(storedValues(data), (std::vector<UInt64>{1, 2, 3, 4, 5, 6}));
 }
 
@@ -515,7 +523,15 @@ TEST(BlockNestedLoopJoinData, ARewoundReaderStartsTheTemporaryFileOver)
 TEST(BlockNestedLoopJoinData, SpillingOnDemandMovesTheStoredBlocksOut)
 {
     auto storage = makeTemporaryStorage();
-    auto data = makeData(JoinKind::Inner, JoinStrictness::All, SizeLimits{}, spillOnRequest(storage.scope));
+    auto data = makeData(JoinKind::Inner, JoinStrictness::All, SizeLimits{}, spillOnRequest(storage.scope), 2);
+    auto finish_counter = std::make_shared<FinishCounter>(2);
+    BlockNestedLoopBuildTransform first(makeHeader(), data, finish_counter, 0);
+    BlockNestedLoopBuildTransform second(makeHeader(), data, finish_counter, 1);
+    ASSERT_EQ(first.getSpillables().size(), 1);
+    ASSERT_EQ(second.getSpillables().size(), 1);
+    auto * spillable = first.getSpillables().front();
+    ASSERT_EQ(spillable, second.getSpillables().front());
+    ASSERT_EQ(spillable, data->getSpillable());
 
     /// Nothing spills on its own without a threshold, ...
     ASSERT_TRUE(data->addBlock(makeBlock({1, 2}), 2, 0));
@@ -523,21 +539,24 @@ TEST(BlockNestedLoopJoinData, SpillingOnDemandMovesTheStoredBlocksOut)
     EXPECT_EQ(data->getNumSpilledBlocks(), 0);
     EXPECT_GT(data->getInMemoryBytes(), 0);
 
-    /// ... until the memory tracker asks for it.
-    EXPECT_FALSE(data->spillInMemoryBlocks(data->getInMemoryBytes() + 1, 0));
-    EXPECT_TRUE(data->spillInMemoryBlocks(data->getInMemoryBytes(), 0));
+    /// ... until the scheduler asks for it, even when less than requested can be released.
+    const size_t resident_bytes = data->getInMemoryBytes();
+    EXPECT_EQ(spillable->getMemoryStats().spillable_memory_bytes, resident_bytes);
+    EXPECT_EQ(spillable->getMemoryStats().need_reserved_memory_bytes, 2 * data->getMaxInMemoryBlockBytes());
+    EXPECT_EQ(spillable->spill(resident_bytes + 1), resident_bytes);
     EXPECT_EQ(data->getNumSpilledBlocks(), 2);
     EXPECT_EQ(data->getInMemoryBytes(), 0);
-    EXPECT_FALSE(data->spillInMemoryBlocks(0, 0));
+    EXPECT_EQ(second.getSpillables().front()->getMemoryStats().spillable_memory_bytes, 0);
+    EXPECT_EQ(second.getSpillables().front()->spill(1), 0);
 
-    /// From then on the build side streams: a block that arrives later goes straight to the file,
-    /// so the file order stays the block order.
+    /// Later blocks go to the build streams' own files; the scheduler's file stays separate.
     ASSERT_TRUE(data->addBlock(makeBlock({4, 5}), 2, 0));
-    EXPECT_EQ(data->getNumSpilledBlocks(), 3);
+    ASSERT_TRUE(data->addBlock(makeBlock({6}), 1, 1));
+    EXPECT_EQ(data->getNumSpilledBlocks(), 4);
     data->finish();
 
-    EXPECT_EQ(data->getRowOffsets(), (std::vector<size_t>{0, 2, 3, 5}));
-    EXPECT_EQ(storedValues(data), (std::vector<UInt64>{1, 2, 3, 4, 5}));
+    EXPECT_EQ(data->getRowOffsets(), (VectorWithMemoryTracking<size_t>{0, 2, 3, 5, 6}));
+    EXPECT_EQ(storedValues(data), (std::vector<UInt64>{1, 2, 3, 4, 5, 6}));
 }
 
 TEST(BlockNestedLoopJoinData, SpillingOnAThresholdTakesTheEarlierBlocksWithIt)
@@ -562,7 +581,7 @@ TEST(BlockNestedLoopJoinData, SpillingOnAThresholdTakesTheEarlierBlocksWithIt)
     EXPECT_EQ(data->getInMemoryBytes(), 0);
     EXPECT_EQ(data->getMaxInMemoryBlockBytes(), 0);
     /// Nothing is left for the memory tracker to gain.
-    EXPECT_FALSE(data->spillInMemoryBlocks(0, 0));
+    EXPECT_EQ(data->spill(0), 0);
 
     ASSERT_TRUE(data->addBlock(makeBlock({4, 5}), 2, 0));
     data->finish();
@@ -602,7 +621,7 @@ TEST(BlockNestedLoopJoinData, ConcurrentSpillingGivesEveryBuildStreamItsOwnFile)
     /// Every row comes back whichever file it went to, and the blocks are handed out in an order that
     /// reads each of the files forward - over and over, as one probe chunk after another does.
     std::vector<UInt64> expected(num_blocks);
-    std::iota(expected.begin(), expected.end(), 0);
+    iota(expected.data(), expected.size(), UInt64{0});
 
     BuildSideBlockReader reader(data);
     for (size_t pass = 0; pass < 3; ++pass)
@@ -625,7 +644,7 @@ TEST(BlockNestedLoopJoinData, MatchFlagsAreIndexedAcrossTheSpilledBoundary)
     auto data = makeData(JoinKind::Right, JoinStrictness::All, SizeLimits{}, spillOnRequest(storage.scope));
 
     ASSERT_TRUE(data->addBlock(makeBlock({10, 11, 12}), 3, 0));
-    ASSERT_TRUE(data->spillInMemoryBlocks(0, 0));
+    ASSERT_GT(data->spill(0), 0);
     /// The store now holds one spilled block and, from here on, everything else spilled too.
     ASSERT_TRUE(data->addBlock(makeBlock({13, 14}), 2, 0));
     data->finish();
@@ -659,7 +678,8 @@ TEST(BlockNestedLoopJoinData, ColumnlessBuildSidesNeverSpill)
 
     EXPECT_FALSE(data->canSpill());
     ASSERT_TRUE(data->addBlock(Block{}, 5, 0));
-    EXPECT_FALSE(data->spillInMemoryBlocks(0, 0));
+    EXPECT_EQ(data->getMemoryStats().spillable_memory_bytes, 0);
+    EXPECT_EQ(data->spill(0), 0);
     data->finish();
 
     EXPECT_EQ(data->getNumSpilledBlocks(), 0);
@@ -680,4 +700,3 @@ TEST(BlockNestedLoopJoinData, SizeLimitsCountSpilledRowsToo)
     EXPECT_EQ(data->getNumSpilledBlocks(), 1);
     EXPECT_THROW(data->addBlock(makeBlock({3}), 1, 0), Exception);
 }
-

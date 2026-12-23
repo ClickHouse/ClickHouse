@@ -9,6 +9,7 @@
 #include <Core/Settings.h>
 #include <Formats/FormatFactory.h>
 #include <IO/ConnectionTimeouts.h>
+#include <IO/Operators.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Interpreters/FunctionSecretArgumentsFinder.h>
@@ -43,11 +44,11 @@ StorageXDBC::StorageXDBC(
     const StorageID & table_id_,
     const std::string & remote_database_name_,
     const std::string & remote_table_name_,
-    ColumnsDescription columns_,
-    ConstraintsDescription constraints_,
+    const ColumnsDescription & columns_,
+    const ConstraintsDescription & constraints_,
     const String & comment,
     ContextPtr context_,
-    const BridgeHelperPtr bridge_helper_)
+    const BridgeHelperPtr & bridge_helper_)
     : IStorageURLBase(
         "",
         context_,
@@ -82,7 +83,7 @@ std::vector<std::pair<std::string, std::string>> StorageXDBC::getReadURIParams(
     return bridge_helper->getURLParams(max_block_size);
 }
 
-std::function<void(std::ostream &)> StorageXDBC::getReadPOSTDataCallback(
+std::function<void(WriteBuffer &)> StorageXDBC::getReadPOSTDataCallback(
     const Names & column_names,
     const ColumnsDescription & columns_description,
     const SelectQueryInfo & query_info,
@@ -128,12 +129,13 @@ std::function<void(std::ostream &)> StorageXDBC::getReadPOSTDataCallback(
         auto column_data = columns_description.getPhysical(name);
         cols.emplace_back(column_data.name, column_data.type);
     }
+    bridge_helper->checkColumnTypes(cols);
 
-    auto write_body_callback = [query, cols](std::ostream & os)
+    auto write_body_callback = [query, cols](WriteBuffer & out)
     {
-        os << "sample_block=" << escapeForFileName(cols.toString());
-        os << "&";
-        os << "query=" << escapeForFileName(query);
+        out << "sample_block=" << escapeForFileName(cols.toString());
+        out << "&";
+        out << "query=" << escapeForFileName(query);
     };
 
     return write_body_callback;
@@ -157,6 +159,7 @@ void StorageXDBC::read(
 
 SinkToStoragePtr StorageXDBC::write(const ASTPtr & /* query */, const StorageMetadataPtr & metadata_snapshot, ContextPtr local_context, bool /*async_insert*/)
 {
+    bridge_helper->checkColumnTypes(metadata_snapshot->getSampleBlock().getNamesAndTypesList());
     bridge_helper->startBridgeSync();
 
     auto request_uri = Poco::URI(uri);
@@ -257,7 +260,7 @@ void findXDBCSecretArguments(FunctionSecretArgumentsFinder & finder)
 SecretArgumentsSpec xdbcSecretArguments()
 {
     /// The DSN (connection string) may contain credentials.
-    return {.custom = findXDBCSecretArguments};
+    return {.custom = findXDBCSecretArguments, .destination_keys = {"datasource", "connection_settings"}};
 }
 
 namespace
@@ -269,8 +272,6 @@ namespace
         Documentation documentation = is_jdbc
             ? Documentation{
                 .description = R"DOCS_MD(
-import CloudNotSupportedBadge from '@theme/badges/CloudNotSupportedBadge';
-
 # JDBC table engine
 
 <CloudNotSupportedBadge/>
@@ -372,8 +373,6 @@ FROM system.numbers
                 .related = {"ODBC"}}
             : Documentation{
                 .description = R"DOCS_MD(
-import CloudNotSupportedBadge from '@theme/badges/CloudNotSupportedBadge';
-
 # ODBC table engine
 
 <CloudNotSupportedBadge/>
@@ -517,7 +516,7 @@ SELECT * FROM odbc_t
             String database_or_schema;
             String table;
 
-            if (auto named_collection = tryGetNamedCollectionWithOverrides(engine_args, args.getLocalContext(), true, nullptr, &args.table_id))
+            if (auto named_collection = tryGetNamedCollectionWithOverrides(engine_args, args.getLocalContext(), xdbcSecretArguments(), true, nullptr, &args.table_id))
             {
                 if (Poco::toLower(name) == "jdbc")
                 {
@@ -588,6 +587,7 @@ SELECT * FROM odbc_t
         xdbcSecretArguments(),
         {
             .source_access_type = BridgeHelperMixin::getSourceAccessObject(),
+            .named_collection_argument = true,
         },
         documentation);
     }
