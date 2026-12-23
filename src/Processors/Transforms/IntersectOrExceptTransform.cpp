@@ -1,3 +1,4 @@
+#include <Columns/replaceNegativeZeros.h>
 #include <Processors/Port.h>
 #include <Processors/Transforms/IntersectOrExceptTransform.h>
 
@@ -275,6 +276,10 @@ void IntersectOrExceptTransform::accumulate(Chunk chunk)
         column_ptrs.emplace_back(column.get());
     }
 
+    /// Hash tables compare floating point keys bitwise, but `-0.` is equal to `0.`.
+    Columns normalized_columns;
+    replaceNegativeZeros(column_ptrs, normalized_columns);
+
     if (isAllOperator())
     {
         /// For ALL variants, track right-side occurrence counts keyed on the real row value.
@@ -316,6 +321,10 @@ void IntersectOrExceptTransform::filter(Chunk & chunk)
         column = column->convertToFullColumnIfConst();
         column_ptrs.emplace_back(column.get());
     }
+
+    /// Hash tables compare floating point keys bitwise, but `-0.` is equal to `0.`.
+    Columns normalized_columns;
+    replaceNegativeZeros(column_ptrs, normalized_columns);
 
     size_t new_rows_num = 0;
     IColumn::Filter row_filter(num_rows);

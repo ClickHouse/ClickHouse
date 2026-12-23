@@ -150,6 +150,8 @@ Fields `1` and `2` have minimum revision `0`, so they are present whenever a `Bl
 [VarUInt: 0]
 ```
 
+**Byte order on big-endian platforms.** `bucket_number` and the values of `out_of_order_buckets` are little-endian, like every fixed-width integer of the format. Before version 27.1, a client or server on a big-endian platform (s390x) wrote and read them in its own byte order. No protocol revision marks the correction, because the layout and the sizes are the same: between a big-endian peer older than 27.1 and any other peer (a little-endian one, or a big-endian one of 27.1 or later), the bucket numbers arrive reversed, and the reader rejects a reversed number as out of range unless it is `0` or `-1`. Connections between little-endian peers were never affected.
+
 ### Column wire layout {#column-wire-layout}
 
 A Column appears `num_columns` times within a Block.
@@ -1138,6 +1140,8 @@ Two related types are **not** aliases. They are valid `Native` column types — 
 - `QBit(T, N[, stride])` stores a vector with its bit planes transposed for vector-search workloads; its on-wire stream layout (group-major `FixedString` bit-plane streams, `element_size * (N / stride)` of them with an explicit `stride`) and its binary type encoding (tag `0x36`, or `0x37` `QBitWithStride` when `stride != N`) are documented on the [`QBit` data type page](/reference/data-types/qbit) and in the [binary type encoding](/reference/data-types/data-types-binary-encoding) reference, so a `Native` reader does not have to recover them from the C++ source.
 </Note>
 
+**Byte order of aggregation states.** The numbers inside the state of an `AggregateFunction` are little-endian on every platform, so that a state written on one platform is read on another, from a table or from the wire. Before version 27.1, a big-endian build (s390x) wrote and read the states of many functions in its own byte order — the variance, covariance and correlation family, the exact, t-digest, timing, `BFloat16` and `DD` quantiles, `sumKahan`, `avgWeighted`, `groupBitOr`, `histogram` and others. No revision or state version marks the correction, because the layout and the sizes are the same: such a state from a big-endian build older than 27.1 is misread by any other build (a little-endian one, or a big-endian one of 27.1 or later), and the other way round. States written on little-endian platforms are the same bytes as before.
+
 ### Versioned types {#versioned-types}
 
 Versioned types carry an on-wire serialization-version prefix that declares which variant of the encoding follows. They may also use multiple streams (like the composites). On the `Native` wire the prefix and any dictionary are per block — these types maintain no cross-block state (see [the per-block prefix note](#serialization-version-concept) below); cross-block serialization state exists only in the MergeTree on-disk stream.
@@ -1551,7 +1555,7 @@ The bytes `0x99` (`DeflateQpl`) and `0x9b` (`ZSTD_QPL`) were assigned to codecs 
 
 `0x9f` (`ZXC`) is a **beta** asymmetric LZ codec: slow to compress, but very fast to decompress at a ratio between `LZ4` and `ZSTD`. A table can be created with `CODEC(ZXC)` only when the `enable_zxc_codec` setting is set, but the method byte is always accepted on decompression so that previously written data stays readable.
 
-`0xa0` (`PCO`) is a **beta** lossless codec for fixed-width numeric columns, implemented by the pcodec Rust library. A table can be created with `CODEC(PCO)` only when the `enable_pco_codec` setting is set. In builds that include the library, the method byte is always accepted on decompression so that previously written data stays readable. A server built without it (without Rust, or with `ENABLE_PCO=OFF`) does not register the codec and rejects `0xa0` frames with `UNKNOWN_CODEC`.
+`0xa0` (`PCO`) is a **beta** lossless codec for fixed-width numeric columns. Its encoder is the pcodec Rust library, and its decoder is a part of ClickHouse. A table can be created with `CODEC(PCO)` only when the `enable_pco_codec` setting is set. In builds that include the library, the method byte is always accepted on decompression so that previously written data stays readable. A server built without it (without Rust, or with `ENABLE_PCO=OFF`) does not register the codec and rejects `0xa0` frames with `UNKNOWN_CODEC`.
 
 `0xa1` (`GDeflate`) is an **experimental** Deflate variant whose chunks a GPU can expand in parallel. A table can be created with `CODEC(GDeflate)` only when the `enable_gdeflate_codec` setting is set, but the method byte is always accepted on decompression so that previously written data stays readable.
 
