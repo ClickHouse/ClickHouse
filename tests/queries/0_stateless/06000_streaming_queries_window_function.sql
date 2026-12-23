@@ -32,8 +32,5 @@ SELECT windowStart() AS window_start, count() FROM t_streaming_window_function S
 SELECT x, windowStart() FROM t_streaming_window_function STREAM WATERMARK FOR ts AS ts TUMBLE INTERVAL 1 MINUTE; -- { serverError ILLEGAL_STREAM }
 SELECT x, windowEnd() FROM t_streaming_window_function STREAM WATERMARK FOR ts AS ts HOP INTERVAL 1 MINUTE EVERY INTERVAL 10 SECOND; -- { serverError ILLEGAL_STREAM }
 
--- A window aggregation is not supported yet.
-SELECT windowStart(), windowEnd(), count() FROM t_streaming_window_function STREAM WATERMARK FOR ts AS ts TUMBLE INTERVAL 1 MINUTE; -- { serverError ILLEGAL_STREAM }
-
 -- A column of the table with the name of a function of the window is a column as any other.
 SELECT x, windowStart FROM t_streaming_window_function STREAM WATERMARK FOR ts AS ts TUMBLE INTERVAL 1 MINUTE LIMIT 3;

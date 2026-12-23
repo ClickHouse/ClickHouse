@@ -1,0 +1,42 @@
+-- float to integer
+\N	\N	\N	\N
+-- to a date and a time
+\N	\N	\N
+\N	\N
+-- to a decimal
+\N
+\N
+\N	\N
+\N	\N
+-- from a decimal and a DateTime64
+\N	\N
+-- from a date and a time
+\N	\N
+\N	\N
+-- a NULL is not converted, even zero in a time zone west of UTC
+\N	\N
+2024-01-01	2024-01-02
+-- Time64, Enum, Interval and IPv6 sources, and an Enum target
+\N
+\N	\N
+\N
+\N
+\N	\N	\N
+-- the text under a NULL is not parsed
+123	123
+\N	\N
+-- a JSON under a NULL
+{"a":"2024-01-01"}
+\N
+{"a":"2024-01-01"}
+\N
+{"a":"2024-01-01"}
+\N
+-- the rows that are not NULL
+\N	\N
+1	1.5
+\N	\N
+3	4.5
+-- a value under a NULL in a table
+444	444
+\N	\N

@@ -8,7 +8,7 @@
 #include <QueryPipeline/QueryPipelineBuilder.h>
 #include <Processors/Sources/SourceFromSingleChunk.h>
 #include <DataTypes/DataTypeString.h>
-#include <Interpreters/InDepthNodeVisitor.h>
+#include <Parsers/InDepthNodeVisitor.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
 #include <Interpreters/InterpreterSetQuery.h>
 #include <Interpreters/InterpreterInsertQuery.h>
@@ -28,7 +28,7 @@
 #include <Parsers/ASTTablesInSelectQuery.h>
 #include <Parsers/ASTWithAlias.h>
 #include <Parsers/ExpressionListParsers.h>
-#include <Parsers/FunctionParameterValuesVisitor.h>
+#include <Interpreters/FunctionParameterValuesVisitor.h>
 #include <Parsers/FunctionSecretArgumentsFinderAST.h>
 #include <Interpreters/SecretArgumentsRegistry.h>
 #include <Functions/FunctionFactory.h>
@@ -1066,6 +1066,7 @@ InterpreterExplainQuery::AnalyzedInnerQuery & InterpreterExplainQuery::getAnalyz
 
     const auto analyze_settings = checkAndGetSettings<QueryAnalyzeSettings>(ast.getSettings());
     result->query_plan_options = analyze_settings.query_plan_options;
+    result->query_plan_options.mask_secrets = !canDisplaySecrets(getContext());
     result->time = analyze_settings.query_plan_options.time;
 
     /// Turns join statistics on for this query. It must happen before any interpreter is built: every
@@ -1238,6 +1239,7 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
                 }
 
             auto settings = checkAndGetSettings<QueryPlanSettings>(ast_settings, pretty_version);
+            settings.query_plan_options.mask_secrets = !canDisplaySecrets(query_context);
 
             if (settings.query_plan_options.tree)
             {
@@ -1440,6 +1442,8 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
             // it (through QueryPlanResourceHolder).
             auto optimization_settings = QueryPlanOptimizationSettings(context);
             optimization_settings.use_skip_indexes_on_data_read_at_execution = getContext()->getSettingsRef()[Setting::use_skip_indexes_on_data_read];
+            /// `explainEstimate` reads the counters that `ReadFromMergeTree` fills when it is built into this pipeline.
+            optimization_settings.make_distributed_plan = false;
             auto builder = plan.buildQueryPipeline(optimization_settings, BuildQueryPipelineSettings(context));
 
             plan.explainEstimate(res_columns);
