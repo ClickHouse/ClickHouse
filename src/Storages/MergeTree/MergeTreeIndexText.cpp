@@ -3545,49 +3545,42 @@ bool hasPositionsWithoutPostingListCodec(const IndexDescription & index, const M
     return PostingListCodecFactory::createPostingListCodec(posting_list_codec_name, index.name)->getType() == IPostingListCodec::Type::None;
 }
 
-}
-
-void textIndexCheckPhraseSearchCodec(
-    const IndexDescription & index, const MergeTreeSettings & settings, const IndexDescription * old_index, const MergeTreeSettings & old_settings)
+TextIndexScoringKind getTextIndexScoringKind(const IndexDescription & index)
 {
-    if (index.type != TEXT_INDEX_NAME || !hasPositionsWithoutPostingListCodec(index, settings))
-        return;
-
-    /// An index inherited from the old metadata may have been created before this check, so it is accepted while it keeps its codec.
-    if (old_index && old_index->type == TEXT_INDEX_NAME && hasPositionsWithoutPostingListCodec(*old_index, old_settings))
-        return;
-
-    throw Exception(ErrorCodes::BAD_ARGUMENTS,
-        "Text index {} with argument '{}' requires a posting list codec, but its codec is 'none'. "
-        "Set the index argument '{}' or the table setting `text_index_posting_list_codec` to 'pfor' or 'bitpacking'",
-        backQuote(index.name), ARGUMENT_POSITIONS, ARGUMENT_POSTING_LIST_CODEC);
-}
-
-static TextIndexScoringKind getTextIndexScoringKind(const IndexDescription & index)
-{
-    if (index.type != TEXT_INDEX_NAME)
-        return TextIndexScoringKind::None;
-
     auto options = convertArgumentsToOptionsMap(index.arguments);
     return parseTextIndexScoringKind(extractFieldOption<String>(options, ARGUMENT_SCORING).value_or("none"));
 }
 
-void textIndexCheckScoringAllowed(const IndexDescription & index, const IndexDescription * old_index, const MergeTreeSettings & settings)
+}
+
+void textIndexCheckProperties(
+    const IndexDescription & index, const MergeTreeSettings & settings, const IndexDescription * old_index, const MergeTreeSettings & old_settings)
 {
-    if (settings[MergeTreeSetting::allow_experimental_text_index_scoring])
+    if (index.type != TEXT_INDEX_NAME)
         return;
+
+    /// Nothing is inherited from an index of another type.
+    if (old_index && old_index->type != TEXT_INDEX_NAME)
+        old_index = nullptr;
+
+    if (hasPositionsWithoutPostingListCodec(index, settings)
+        && !(old_index && hasPositionsWithoutPostingListCodec(*old_index, old_settings)))
+    {
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "Text index {} with argument '{}' requires a posting list codec, but its codec is 'none'. "
+            "Set the index argument '{}' or the table setting `text_index_posting_list_codec` to 'pfor' or 'bitpacking'",
+            backQuote(index.name), ARGUMENT_POSITIONS, ARGUMENT_POSTING_LIST_CODEC);
+    }
 
     const auto scoring = getTextIndexScoringKind(index);
-    if (scoring == TextIndexScoringKind::None)
-        return;
-
-    /// An index inherited from the old metadata stays usable after the setting is turned off.
-    if (old_index && getTextIndexScoringKind(*old_index) != TextIndexScoringKind::None)
-        return;
-
-    throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
-        "Text index scoring '{}' is experimental. Enable it with the MergeTree setting "
-        "`allow_experimental_text_index_scoring = 1`.", toString(scoring));
+    if (scoring != TextIndexScoringKind::None
+        && !settings[MergeTreeSetting::allow_experimental_text_index_scoring]
+        && !(old_index && getTextIndexScoringKind(*old_index) != TextIndexScoringKind::None))
+    {
+        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+            "Text index scoring '{}' is experimental. Enable it with the MergeTree setting "
+            "`allow_experimental_text_index_scoring = 1`.", toString(scoring));
+    }
 }
 
 }
