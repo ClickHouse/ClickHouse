@@ -45,9 +45,10 @@ SELECT count(), sum(id) FROM t_order WHERE x < 4080218931 AND y = 0
 SETTINGS merge_tree_adaptive_prewhere_step_order = 1, log_comment = '06373_pair';
 
 -- Four streams share what they measure: each reads several tasks, and its later ones see what all four have measured.
+-- Calls of one granule give no cost per row, so `y = 0` moves by the rows it rejects, however long a call took.
 SELECT 'threads';
 SELECT count(), sum(id) FROM t_order WHERE x < 4080218931 AND y = 0
-SETTINGS merge_tree_adaptive_prewhere_step_order = 1, max_threads = 4, log_comment = '06373_threads';
+SETTINGS merge_tree_adaptive_prewhere_step_order = 1, max_threads = 4, max_block_size = 8192, log_comment = '06373_threads';
 
 -- Parts that overlap by half. The read is in the order of the key, whose columns `x` and `y` the conditions read.
 CREATE TABLE t_key (id UInt64, x UInt32 CODEC(NONE), y UInt64 CODEC(NONE)) ENGINE = MergeTree ORDER BY (id, x, y)
