@@ -1,8 +1,16 @@
 #include <Common/UTF8Helpers.h>
+#include <Common/Exception.h>
 #include <Common/StringUtils.h>
 #include <Poco/UTF8Encoding.h>
 
-#include <widechar_width.h>
+#include "config.h"
+
+#if USE_ICU
+#    include <unicode/uchar.h>
+#    include <unicode/ucptrie.h>
+#    include <unicode/umutablecptrie.h>
+#endif
+
 #include <algorithm>
 #include <bit>
 #include <cstring>
@@ -12,6 +20,12 @@
 
 namespace DB
 {
+
+namespace ErrorCodes
+{
+    extern const int LOGICAL_ERROR;
+}
+
 namespace UTF8
 {
 
@@ -80,190 +94,132 @@ struct UTF8Decoder
 namespace
 {
 
-/// The terminal columns of a `widechar_wcwidth` result, as in terminals with Unicode 9 or newer widths: most emoji take two.
-size_t terminalWidth(int width)
+/// The properties of a code point that decide how a terminal draws it, packed into one byte.
+struct CodePointProperties
 {
-    switch (width)
-    {
-        case widechar_nonprint:
-        case widechar_combining:
-        case widechar_unassigned:
-        case widechar_non_character:
-            return 0;
-        case widechar_ambiguous:
-        case widechar_private_use:
-            return 1;
-        case widechar_widened_in_9:
-            return 2;
-        default:
-            return static_cast<size_t>(width);
-    }
+    static constexpr UInt8 WIDTH = 3;               /// The columns: 0, 1 or 2.
+    static constexpr UInt8 EXTENDS = 4;             /// Continues the character before it: a mark, a variation selector, a tag.
+    static constexpr UInt8 PICTOGRAPHIC = 8;        /// `Extended_Pictographic`.
+    static constexpr UInt8 EMOJI_MODIFIER = 16;     /// A skin tone.
+    static constexpr UInt8 REGIONAL_INDICATOR = 32; /// A half of a flag.
+    static constexpr UInt8 PRIVATE_USE = 64;
+
+    UInt8 bits = 0;
+
+    size_t width() const { return bits & WIDTH; }
+    bool has(UInt8 flag) const { return bits & flag; }
+};
+
+#if USE_ICU
+
+/// The width as `widechar_wcwidth` of https://github.com/ridiculousfish/widecharwidth counts it with Unicode 9 widths
+/// (most emoji take two columns), except that a regional indicator takes one, as a half of a flag.
+UInt8 computeProperties(UChar32 code_point)
+{
+    UInt8 bits = 0;
+    const auto category = u_charType(code_point);
+    const auto east_asian_width = u_getIntPropertyValue(code_point, UCHAR_EAST_ASIAN_WIDTH);
+    const auto hangul = u_getIntPropertyValue(code_point, UCHAR_HANGUL_SYLLABLE_TYPE);
+    if (category == U_PRIVATE_USE_CHAR)
+        bits = 1 | CodePointProperties::PRIVATE_USE;
+    else if (category == U_CONTROL_CHAR || category == U_FORMAT_CHAR || category == U_LINE_SEPARATOR
+        || category == U_PARAGRAPH_SEPARATOR || category == U_SURROGATE || u_hasBinaryProperty(code_point, UCHAR_NONCHARACTER_CODE_POINT))
+        bits = 0;
+    else if (category == U_NON_SPACING_MARK || category == U_ENCLOSING_MARK || category == U_COMBINING_SPACING_MARK
+        || hangul == U_HST_VOWEL_JAMO || hangul == U_HST_TRAILING_JAMO)
+        bits = CodePointProperties::EXTENDS;
+    else if (east_asian_width == U_EA_WIDE || east_asian_width == U_EA_FULLWIDTH)
+        bits = 2;
+    else if (category == U_UNASSIGNED)
+        bits = 0;
+    else if (u_hasBinaryProperty(code_point, UCHAR_EMOJI_PRESENTATION) && !u_hasBinaryProperty(code_point, UCHAR_REGIONAL_INDICATOR))
+        bits = 2;
+    else
+        bits = 1;
+
+    if (code_point >= 0xE0020 && code_point <= 0xE007F)
+        bits |= CodePointProperties::EXTENDS;
+    if (u_hasBinaryProperty(code_point, UCHAR_EXTENDED_PICTOGRAPHIC))
+        bits |= CodePointProperties::PICTOGRAPHIC;
+    if (u_hasBinaryProperty(code_point, UCHAR_EMOJI_MODIFIER))
+        bits |= CodePointProperties::EMOJI_MODIFIER;
+    if (u_hasBinaryProperty(code_point, UCHAR_REGIONAL_INDICATOR))
+        bits |= CodePointProperties::REGIONAL_INDICATOR;
+    return bits;
 }
 
-/// The width of a code point and the interval of code points around it that have the same width,
-/// so that the next code point of the same script usually needs no binary search over the tables.
-struct CodePointWidthCache
+/// `computeProperties` of every code point, which takes about 10 ms to build once and 17 KiB.
+const UCPTrie * buildPropertiesTrie()
 {
-    UInt32 lo = 1;
-    UInt32 hi = 0;
-    size_t width = 0;
-
-    size_t get(UInt32 code_point)
+    UErrorCode status = U_ZERO_ERROR;
+    UMutableCPTrie * builder = umutablecptrie_open(0, 0, &status);
+    UChar32 run_start = 0;
+    UInt8 run_bits = computeProperties(0);
+    for (UChar32 code_point = 1; code_point <= UCHAR_MAX_VALUE + 1; ++code_point)
     {
-        if (code_point < lo || code_point > hi)
-            lookUp(code_point);
-        return width;
+        const UInt8 bits = code_point <= UCHAR_MAX_VALUE ? computeProperties(code_point) : UInt8(~run_bits);
+        if (bits == run_bits)
+            continue;
+        umutablecptrie_setRange(builder, run_start, code_point - 1, run_bits, &status);
+        run_start = code_point;
+        run_bits = bits;
     }
+    const UCPTrie * trie = umutablecptrie_buildImmutable(builder, UCPTRIE_TYPE_FAST, UCPTRIE_VALUE_BITS_8, &status);
+    umutablecptrie_close(builder);
+    if (U_FAILURE(status))
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot build the table of the widths of code points: {}", u_errorName(status));
+    return trie;
+}
 
-    /// Whether the code point of the last `get` is a combining one: a mark or a variation selector.
-    [[nodiscard]] bool combining() const { return is_combining; }
+CodePointProperties getProperties(UInt32 code_point)
+{
+    static const UCPTrie * const trie = buildPropertiesTrie();
+    return {UCPTRIE_FAST_GET(trie, UCPTRIE_8, static_cast<UChar32>(code_point))};
+}
 
-private:
-    bool is_combining = false;
+#else
 
-    /// Like `widechar_in_table`, and narrows the interval to the range or the gap around `code_point`.
-    template <typename Table>
-    bool inTable(const Table & table, UInt32 code_point)
-    {
-        const auto * where = std::lower_bound(std::begin(table), std::end(table), code_point,
-            [](widechar_range range, UInt32 value) { return range.hi < value; });
-        if (where != std::end(table) && where->lo <= code_point)
-        {
-            lo = std::max(lo, where->lo);
-            hi = std::min(hi, where->hi);
-            return true;
-        }
-        if (where != std::begin(table))
-            lo = std::max(lo, std::prev(where)->hi + 1);
-        if (where != std::end(table))
-            hi = std::min(hi, where->lo - 1);
-        return false;
-    }
+/// Without ICU, every code point but a control takes one column and is a character of its own.
+CodePointProperties getProperties(UInt32 code_point)
+{
+    return {static_cast<UInt8>(code_point < 0x20 || (code_point >= 0x7F && code_point < 0xA0) ? 0 : 1)};
+}
 
-    /// The same checks in the same order as `widechar_wcwidth`: every code point of the interval
-    /// is in the same table and in none of the tables checked before it.
-    void lookUp(UInt32 code_point)
-    {
-        lo = 0;
-        hi = 0x10FFFF;
-        int res = 1;
-        if (inTable(widechar_ascii_table, code_point))
-            res = 1;
-        else if (inTable(widechar_private_table, code_point))
-            res = widechar_private_use;
-        else if (inTable(widechar_nonprint_table, code_point))
-            res = widechar_nonprint;
-        else if (inTable(widechar_nonchar_table, code_point))
-            res = widechar_non_character;
-        else if (inTable(widechar_combining_table, code_point) || inTable(widechar_combiningletters_table, code_point))
-            res = widechar_combining;
-        else if (inTable(widechar_doublewide_table, code_point))
-            res = 2;
-        else if (inTable(widechar_ambiguous_table, code_point))
-            res = widechar_ambiguous;
-        else if (inTable(widechar_unassigned_table, code_point))
-            res = widechar_unassigned;
-        else if (inTable(widechar_widened_table, code_point))
-            res = widechar_widened_in_9;
-        width = terminalWidth(res);
-        is_combining = res == widechar_combining;
-    }
-};
-
-/// The code points with the property `Extended_Pictographic`, from emoji-data.txt of Unicode 17.0.0 (as `widechar_width.h`).
-constexpr widechar_range extended_pictographic_table[] = {
-    {0x000A9, 0x000A9}, {0x000AE, 0x000AE}, {0x0203C, 0x0203C}, {0x02049, 0x02049},
-    {0x02122, 0x02122}, {0x02139, 0x02139}, {0x02194, 0x02199}, {0x021A9, 0x021AA},
-    {0x0231A, 0x0231B}, {0x02328, 0x02328}, {0x023CF, 0x023CF}, {0x023E9, 0x023F3},
-    {0x023F8, 0x023FA}, {0x024C2, 0x024C2}, {0x025AA, 0x025AB}, {0x025B6, 0x025B6},
-    {0x025C0, 0x025C0}, {0x025FB, 0x025FE}, {0x02600, 0x02604}, {0x0260E, 0x0260E},
-    {0x02611, 0x02611}, {0x02614, 0x02615}, {0x02618, 0x02618}, {0x0261D, 0x0261D},
-    {0x02620, 0x02620}, {0x02622, 0x02623}, {0x02626, 0x02626}, {0x0262A, 0x0262A},
-    {0x0262E, 0x0262F}, {0x02638, 0x0263A}, {0x02640, 0x02640}, {0x02642, 0x02642},
-    {0x02648, 0x02653}, {0x0265F, 0x02660}, {0x02663, 0x02663}, {0x02665, 0x02666},
-    {0x02668, 0x02668}, {0x0267B, 0x0267B}, {0x0267E, 0x0267F}, {0x02692, 0x02697},
-    {0x02699, 0x02699}, {0x0269B, 0x0269C}, {0x026A0, 0x026A1}, {0x026A7, 0x026A7},
-    {0x026AA, 0x026AB}, {0x026B0, 0x026B1}, {0x026BD, 0x026BE}, {0x026C4, 0x026C5},
-    {0x026C8, 0x026C8}, {0x026CE, 0x026CF}, {0x026D1, 0x026D1}, {0x026D3, 0x026D4},
-    {0x026E9, 0x026EA}, {0x026F0, 0x026F5}, {0x026F7, 0x026FA}, {0x026FD, 0x026FD},
-    {0x02702, 0x02702}, {0x02705, 0x02705}, {0x02708, 0x0270D}, {0x0270F, 0x0270F},
-    {0x02712, 0x02712}, {0x02714, 0x02714}, {0x02716, 0x02716}, {0x0271D, 0x0271D},
-    {0x02721, 0x02721}, {0x02728, 0x02728}, {0x02733, 0x02734}, {0x02744, 0x02744},
-    {0x02747, 0x02747}, {0x0274C, 0x0274C}, {0x0274E, 0x0274E}, {0x02753, 0x02755},
-    {0x02757, 0x02757}, {0x02763, 0x02764}, {0x02795, 0x02797}, {0x027A1, 0x027A1},
-    {0x027B0, 0x027B0}, {0x027BF, 0x027BF}, {0x02934, 0x02935}, {0x02B05, 0x02B07},
-    {0x02B1B, 0x02B1C}, {0x02B50, 0x02B50}, {0x02B55, 0x02B55}, {0x03030, 0x03030},
-    {0x0303D, 0x0303D}, {0x03297, 0x03297}, {0x03299, 0x03299}, {0x1F004, 0x1F004},
-    {0x1F02C, 0x1F02F}, {0x1F094, 0x1F09F}, {0x1F0AF, 0x1F0B0}, {0x1F0C0, 0x1F0C0},
-    {0x1F0CF, 0x1F0D0}, {0x1F0F6, 0x1F0FF}, {0x1F170, 0x1F171}, {0x1F17E, 0x1F17F},
-    {0x1F18E, 0x1F18E}, {0x1F191, 0x1F19A}, {0x1F1AE, 0x1F1E5}, {0x1F201, 0x1F20F},
-    {0x1F21A, 0x1F21A}, {0x1F22F, 0x1F22F}, {0x1F232, 0x1F23A}, {0x1F23C, 0x1F23F},
-    {0x1F249, 0x1F25F}, {0x1F266, 0x1F321}, {0x1F324, 0x1F393}, {0x1F396, 0x1F397},
-    {0x1F399, 0x1F39B}, {0x1F39E, 0x1F3F0}, {0x1F3F3, 0x1F3F5}, {0x1F3F7, 0x1F3FA},
-    {0x1F400, 0x1F4FD}, {0x1F4FF, 0x1F53D}, {0x1F549, 0x1F54E}, {0x1F550, 0x1F567},
-    {0x1F56F, 0x1F570}, {0x1F573, 0x1F57A}, {0x1F587, 0x1F587}, {0x1F58A, 0x1F58D},
-    {0x1F590, 0x1F590}, {0x1F595, 0x1F596}, {0x1F5A4, 0x1F5A5}, {0x1F5A8, 0x1F5A8},
-    {0x1F5B1, 0x1F5B2}, {0x1F5BC, 0x1F5BC}, {0x1F5C2, 0x1F5C4}, {0x1F5D1, 0x1F5D3},
-    {0x1F5DC, 0x1F5DE}, {0x1F5E1, 0x1F5E1}, {0x1F5E3, 0x1F5E3}, {0x1F5E8, 0x1F5E8},
-    {0x1F5EF, 0x1F5EF}, {0x1F5F3, 0x1F5F3}, {0x1F5FA, 0x1F64F}, {0x1F680, 0x1F6C5},
-    {0x1F6CB, 0x1F6D2}, {0x1F6D5, 0x1F6E5}, {0x1F6E9, 0x1F6E9}, {0x1F6EB, 0x1F6F0},
-    {0x1F6F3, 0x1F6FF}, {0x1F7DA, 0x1F7FF}, {0x1F80C, 0x1F80F}, {0x1F848, 0x1F84F},
-    {0x1F85A, 0x1F85F}, {0x1F888, 0x1F88F}, {0x1F8AE, 0x1F8AF}, {0x1F8BC, 0x1F8BF},
-    {0x1F8C2, 0x1F8CF}, {0x1F8D9, 0x1F8FF}, {0x1F90C, 0x1F93A}, {0x1F93C, 0x1F945},
-    {0x1F947, 0x1F9FF}, {0x1FA58, 0x1FA5F}, {0x1FA6E, 0x1FAFF}, {0x1FC00, 0x1FFFD},
-};
+#endif
 
 constexpr UInt32 zero_width_joiner = 0x200D;
 constexpr UInt32 variation_selector_16 = 0xFE0F;
-constexpr UInt32 first_regional_indicator = 0x1F1E6;
 
-bool isExtendedPictographic(UInt32 code_point)
+/// A code point that the variation selector 16 turns into an emoji with a pictograph: a keycap base.
+bool isKeycapBase(UInt32 code_point)
 {
-    return code_point >= 0xA9 && widechar_in_table(extended_pictographic_table, code_point);
-}
-
-bool isEmojiModifier(UInt32 code_point)
-{
-    return code_point >= 0x1F3FB && code_point <= 0x1F3FF;
-}
-
-bool isRegionalIndicator(UInt32 code_point)
-{
-    return code_point >= first_regional_indicator && code_point <= 0x1F1FF;
-}
-
-bool isTag(UInt32 code_point)
-{
-    return code_point >= 0xE0020 && code_point <= 0xE007F;
-}
-
-/// A code point that the variation selector 16 turns into an emoji: a pictograph, or a keycap base.
-bool isEmojiPresentationBase(UInt32 code_point)
-{
-    return isExtendedPictographic(code_point) || code_point == '#' || code_point == '*' || (code_point >= '0' && code_point <= '9');
+    return code_point == '#' || code_point == '*' || (code_point >= '0' && code_point <= '9');
 }
 
 /// Groups code points into characters as a terminal draws them: emoji sequences, letters with combining marks, flags.
 struct CharacterJoiner
 {
-    UInt32 first_code_point = 0;
+    CodePointProperties first;
+    bool first_is_keycap_base = false;
     size_t character_width = 0;
     bool after_joiner = false;
 
-    /// The columns that a code point of `width` adds to the current character, or `std::nullopt` if it starts a new one.
-    ALWAYS_INLINE std::optional<size_t> join(UInt32 code_point, size_t width, bool combining)
+    /// The columns that a code point adds to the current character, or `std::nullopt` if it starts a new one.
+    ALWAYS_INLINE std::optional<size_t> join(UInt32 code_point, CodePointProperties properties)
     {
         /// Only a code point of zero width, a modifier or a regional indicator, or one after a joiner continues a character.
-        if (width != 0 && !after_joiner && code_point < first_regional_indicator)
-            return start(code_point, width);
-        return joinSlow(code_point, width, combining);
+        if (properties.width() != 0 && !after_joiner
+            && !properties.has(CodePointProperties::EMOJI_MODIFIER | CodePointProperties::REGIONAL_INDICATOR))
+            return start(code_point, properties);
+        return joinSlow(code_point, properties);
     }
 
     /// Starts a new character with a code point that cannot continue the current one.
-    std::nullopt_t start(UInt32 code_point, size_t width)
+    std::nullopt_t start(UInt32 code_point, CodePointProperties properties)
     {
-        first_code_point = code_point;
-        character_width = width;
+        first = properties;
+        first_is_keycap_base = isKeycapBase(code_point);
+        character_width = properties.width();
         after_joiner = false;
         return std::nullopt;
     }
@@ -276,11 +232,11 @@ private:
         return added;
     }
 
-    std::optional<size_t> joinSlow(UInt32 code_point, size_t width, bool combining)
+    std::optional<size_t> joinSlow(UInt32 code_point, CodePointProperties properties)
     {
         const bool joined = std::exchange(after_joiner, false);
         if (character_width == 0)
-            return start(code_point, width);
+            return start(code_point, properties);
 
         if (code_point == zero_width_joiner)
         {
@@ -288,31 +244,33 @@ private:
             return 0;
         }
 
-        if (width == 0)
+        if (properties.width() == 0)
         {
             /// A control or a format character, e.g. ZERO WIDTH SPACE, is not a part of a character.
-            if (!combining && !isTag(code_point))
-                return start(code_point, 0);
+            if (!properties.has(CodePointProperties::EXTENDS))
+                return start(code_point, properties);
             /// An emoji that is narrow as text is wide as an emoji.
-            if (code_point == variation_selector_16 && character_width == 1 && isEmojiPresentationBase(first_code_point))
+            if (code_point == variation_selector_16 && character_width == 1
+                && (first.has(CodePointProperties::PICTOGRAPHIC) || first_is_keycap_base))
                 return widen(2);
             return 0;
         }
 
         /// A regional indicator has the width 1, and a pair of them is a flag.
-        if (isRegionalIndicator(code_point))
+        if (properties.has(CodePointProperties::REGIONAL_INDICATOR))
         {
-            if (character_width == 1 && isRegionalIndicator(first_code_point))
+            if (character_width == 1 && first.has(CodePointProperties::REGIONAL_INDICATOR))
                 return widen(2);
-            return start(code_point, width);
+            return start(code_point, properties);
         }
 
-        if ((isEmojiModifier(code_point) || (joined && isExtendedPictographic(code_point))) && isExtendedPictographic(first_code_point))
-            return widen(width);
-        return start(code_point, width);
+        const bool continues = properties.has(CodePointProperties::EMOJI_MODIFIER)
+            || (joined && properties.has(CodePointProperties::PICTOGRAPHIC));
+        if (continues && first.has(CodePointProperties::PICTOGRAPHIC))
+            return widen(properties.width());
+        return start(code_point, properties);
     }
 };
-
 
 enum ComputeWidthMode
 {
@@ -339,7 +297,6 @@ template <ComputeWidthMode mode>
 size_t computeWidthImpl(const UInt8 * data, size_t size, size_t prefix, size_t limit) noexcept
 {
     UTF8Decoder decoder;
-    CodePointWidthCache width_cache;
     CharacterJoiner joiner;
     size_t width = 0;
     size_t rollback = 0;
@@ -387,7 +344,7 @@ size_t computeWidthImpl(const UInt8 * data, size_t size, size_t prefix, size_t l
                 }
 
                 /// Printable ASCII never continues a character, so the last one is the current character.
-                joiner.start(data[i - 1], 1);
+                joiner.start(data[i - 1], CodePointProperties{1});
                 character_start = i - 1;
 
                 /// Now i points to position in bytes after regular ASCII sequence
@@ -423,19 +380,19 @@ size_t computeWidthImpl(const UInt8 * data, size_t size, size_t prefix, size_t l
                     std::optional<size_t> added;
                     if (decoder.codepoint == '\x1b' && matchSGRSequence(data + i, size - i, sgr_size) == SGRSequence::Complete)
                     {
-                        added = joiner.join(decoder.codepoint, 0, false);
+                        added = joiner.join(decoder.codepoint, {});
                         i += sgr_size - 1;
                     }
                     else if (decoder.codepoint == '\t')
                     {
-                        added = joiner.join(decoder.codepoint, 0, false);
+                        added = joiner.join(decoder.codepoint, {});
                         next_width += 8 - (prefix + width) % 8;
                     }
                     else
                     {
-                        const size_t code_point_width = width_cache.get(decoder.codepoint);
-                        added = joiner.join(decoder.codepoint, code_point_width, width_cache.combining());
-                        next_width += added ? *added : code_point_width;
+                        const auto properties = getProperties(decoder.codepoint);
+                        added = joiner.join(decoder.codepoint, properties);
+                        next_width += added ? *added : properties.width();
                     }
 
                     if constexpr (mode == BytesBeforeLimit)
@@ -495,9 +452,13 @@ size_t computeWidth(const UInt8 * data, size_t size, size_t prefix) noexcept
 
 size_t codePointWidth(UInt32 code_point) noexcept
 {
-    /// A text is usually in one script, so the code point is most often in the interval of the previous one.
-    static thread_local CodePointWidthCache width_cache;
-    return width_cache.get(code_point);
+    return getProperties(code_point).width();
+}
+
+bool isVisibleCodePoint(UInt32 code_point) noexcept
+{
+    const auto properties = getProperties(code_point);
+    return properties.width() != 0 && !properties.has(CodePointProperties::PRIVATE_USE);
 }
 
 size_t computeBytesBeforeWidth(const UInt8 * data, size_t size, size_t prefix, size_t limit) noexcept

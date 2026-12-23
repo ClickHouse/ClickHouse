@@ -149,6 +149,10 @@ size_t computeWidth(const UInt8 * data, size_t size, size_t prefix = 0) noexcept
 /// zero for a combining or a non-printable one, two for a wide one (CJK, most emoji).
 size_t codePointWidth(UInt32 code_point) noexcept;
 
+/// Whether a terminal draws a glyph of its own for the code point: it takes columns, and it is not a private use one,
+/// whose glyph depends on the font.
+bool isVisibleCodePoint(UInt32 code_point) noexcept;
+
 
 /** Calculate the maximum number of bytes, so that substring of this size fits in 'limit' width.
   *

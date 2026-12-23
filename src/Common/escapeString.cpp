@@ -6,8 +6,6 @@
 #include <IO/WriteBufferFromString.h>
 #include <IO/WriteHelpers.h>
 
-#include <widechar_width.h>
-
 #include <algorithm>
 
 namespace DB
@@ -61,9 +59,7 @@ String escapeNonPrintableCharacters(String value)
 
         size_t length = std::min(UTF8::seqLength(static_cast<UInt8>(value[pos])), value.size() - pos);
         const auto code_point = UTF8::convertUTF8ToCodePoint(&value[pos], length);
-        /// The other negative values are for characters that are not shown, or are shown as a part of the previous one.
-        const int width = code_point ? widechar_wcwidth(*code_point) : widechar_nonprint;
-        if ((width > 0 || width == widechar_ambiguous || width == widechar_widened_in_9) && !isBlankCharacter(*code_point))
+        if (code_point && UTF8::isVisibleCodePoint(*code_point) && !isBlankCharacter(*code_point))
         {
             pos += length;
             continue;

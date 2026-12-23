@@ -716,7 +716,6 @@ endif()
 
 target_link_libraries (clickhouse_common_io
         PRIVATE
-            widechar_width
             ${LINK_LIBRARIES_ONLY_ON_X86_64}
         PUBLIC
             common
@@ -861,6 +860,7 @@ if (TARGET ch_contrib::jieba)
 endif()
 
 if (TARGET ch_contrib::icu)
+    target_link_libraries(clickhouse_common_io PRIVATE ch_contrib::icu)
     target_link_libraries(dbms PRIVATE ch_contrib::icu)
 endif ()
 
