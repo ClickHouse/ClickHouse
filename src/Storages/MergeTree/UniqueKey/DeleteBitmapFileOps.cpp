@@ -2,9 +2,9 @@
 
 #include <Disks/IDisk.h>
 #include <Storages/MergeTree/IDataPartStorage.h>
+#include <Storages/MergeTree/IMergeTreeDataPart.h>
 
 #include <IO/ReadSettings.h>
-#include <IO/copyData.h>
 #include <IO/HashingWriteBuffer.h>
 #include <IO/WriteBufferFromFileBase.h>
 #include <IO/WriteSettings.h>
@@ -59,8 +59,7 @@ std::vector<BitmapFile> enumerateFiles(const IDataPartStorage & storage)
 namespace
 {
 
-/// Both writers land the bytes the same way; only what produces them differs. The file goes
-/// straight to its final name: it is written into a part nothing can see before `publish`, and
+/// The file goes straight to its final name: it is written into a part nothing can see before `publish`, and
 /// each name at most once, so a crash leaves a torn file only in a temporary part. The file and
 /// then the directory are fsynced: a published bitmap lost on power failure resurrects its rows.
 template <typename WriteBody>
@@ -114,23 +113,33 @@ MergeTreeDataPartChecksum stageBitmap(
     return writeBitmapFile(holder, file.fileName(), [&](WriteBuffer & buf) { bitmap.serialize(buf); });
 }
 
-MergeTreeDataPartChecksum carryBitmap(
-    const IDataPartStorage & from,
-    const BitmapFile & from_file,
-    IDataPartStorage & to,
-    const BitmapFile & to_file)
-{
-    /// Without one the name reads as a staged bitmap, whose version comes from whoever holds it.
-    chassert(to_file.isCarried());
-
-    ReadSettings read_settings;
-    auto in = from.readFile(from_file.fileName(), read_settings, /*read_hint=*/{});
-    return writeBitmapFile(to, to_file.fileName(), [&](WriteBuffer & buf) { copyData(*in, buf); });
-}
-
 DeleteBitmapPtr tryReadBitmap(const IDataPartStorage & holder, const BitmapFile & file)
 {
     return tryReadBitmapFile(holder, file.fileName());
+}
+
+std::vector<BitmapFile> removeClonedBitmaps(IMergeTreeDataPart & clone)
+{
+    auto & storage = clone.getDataPartStorage();
+    auto files = enumerateFiles(storage);
+    if (files.empty())
+        return files;
+
+    for (const auto & file : files)
+    {
+        storage.removeFile(file.fileName());
+        clone.checksums.remove(file.fileName());
+    }
+
+    {
+        auto out = storage.writeFile("checksums.txt", /*buf_size=*/4096, WriteSettings{});
+        clone.checksums.write(*out);
+        out->sync();
+        out->finalize();
+    }
+
+    clone.setBytesOnDisk(clone.checksums.getTotalSizeOnDisk());
+    return files;
 }
 
 }
