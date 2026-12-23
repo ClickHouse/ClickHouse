@@ -1,0 +1,8 @@
+<clickhouse>
+    <profiles>
+        <!-- Background merges and mutations take `workload` from this profile, unless the table sets `merge_workload` or `mutation_workload`. -->
+        <background>
+            <workload>sys_background</workload>
+        </background>
+    </profiles>
+</clickhouse>

@@ -769,8 +769,6 @@ struct ContextSharedPart : boost::noncopyable
     String system_profile_name;                                 /// Profile used by system processes
     String background_profile_name;                             /// Profile used by background operations
     String buffer_profile_name;                                 /// Profile used by Buffer engine for flushing to the underlying
-    String merge_workload TSA_GUARDED_BY(mutex);                /// Workload setting value that is used by all merges
-    String mutation_workload TSA_GUARDED_BY(mutex);             /// Workload setting value that is used by all mutations
     String license_file TSA_GUARDED_BY(mutex);                  /// BYOC license text, deliberately not exposed to SQL
     bool show_license_expiration_warnings TSA_GUARDED_BY(mutex) = true; /// Whether to show the license expiration warning in system.warnings
     bool throw_on_unknown_workload TSA_GUARDED_BY(mutex) = false;
@@ -3071,18 +3069,6 @@ void Context::releaseQuerySlot() const
         elem->releaseQuerySlot();
 }
 
-String Context::getMergeWorkload() const
-{
-    SharedLockGuard lock(shared->mutex);
-    return shared->merge_workload;
-}
-
-void Context::setMergeWorkload(const String & value)
-{
-    std::lock_guard lock(shared->mutex);
-    shared->merge_workload = value;
-}
-
 String Context::getLicenseFile() const
 {
     SharedLockGuard lock(shared->mutex);
@@ -3106,18 +3092,6 @@ void Context::setShowLicenseExpirationWarnings(bool value)
 {
     std::lock_guard lock(shared->mutex);
     shared->show_license_expiration_warnings = value;
-}
-
-String Context::getMutationWorkload() const
-{
-    SharedLockGuard lock(shared->mutex);
-    return shared->mutation_workload;
-}
-
-void Context::setMutationWorkload(const String & value)
-{
-    std::lock_guard lock(shared->mutex);
-    shared->mutation_workload = value;
 }
 
 bool Context::getThrowOnUnknownWorkload() const
@@ -4862,14 +4836,19 @@ void Context::makeQueryContext()
 void Context::makeQueryContextForMerge(const MergeTreeSettings & merge_tree_settings)
 {
     makeQueryContext(); // resets the scheduling group (see makeQueryContext); rebuilt lazily under the merge workload set below
-    (*settings)[Setting::workload] = merge_tree_settings[MergeTreeSetting::merge_workload].value.empty() ? getMergeWorkload() : merge_tree_settings[MergeTreeSetting::merge_workload];
+    /// Without the table setting, the merge keeps the `workload` of this context,
+    /// which for a background merge is the background profile's.
+    if (const String & workload = merge_tree_settings[MergeTreeSetting::merge_workload].value; !workload.empty())
+        (*settings)[Setting::workload] = workload;
 }
 
 void Context::makeQueryContextForMutate(const MergeTreeSettings & merge_tree_settings)
 {
     makeQueryContext(); // resets the scheduling group (see makeQueryContext); rebuilt lazily under the mutation workload set below
-    (*settings)[Setting::workload]
-        = merge_tree_settings[MergeTreeSetting::mutation_workload].value.empty() ? getMutationWorkload() : merge_tree_settings[MergeTreeSetting::mutation_workload];
+    /// Without the table setting, the mutation keeps the `workload` of this context,
+    /// which for a background mutation is the background profile's.
+    if (const String & workload = merge_tree_settings[MergeTreeSetting::mutation_workload].value; !workload.empty())
+        (*settings)[Setting::workload] = workload;
 
     /// A mutation runs in the background, from a context built out of the background one rather
     /// than from the query that submitted it, so the normalization in `executeQuery` never sees it

@@ -1249,7 +1249,8 @@ Possible values:
 Used to regulate how resources are utilized and shared between merges and
 other workloads. Specified value is used as `workload` setting value for
 background merges of this table. If not specified (empty string), then
-server setting `merge_workload` is used instead.
+the `workload` setting of the profile of background operations (see
+`background_profile`) is used instead.
 
 **See Also**
 - [Workload Scheduling](/concepts/features/configuration/server-config/workload-scheduling)
@@ -1258,7 +1259,8 @@ server setting `merge_workload` is used instead.
 Used to regulate how resources are utilized and shared between mutations and
 other workloads. Specified value is used as `workload` setting value for
 background mutations of this table. If not specified (empty string), then
-server setting `mutation_workload` is used instead.
+the `workload` setting of the profile of background operations (see
+`background_profile`) is used instead.
 
 **See Also**
 - [Workload Scheduling](/concepts/features/configuration/server-config/workload-scheduling)

@@ -148,7 +148,17 @@ SELECT count() FROM my_table WHERE value = 42 SETTINGS workload = 'production'
 SELECT count() FROM my_table WHERE value = 13 SETTINGS workload = 'development'
 ```
 
-It is possible to assign a `workload` setting for background activities. Merges and mutations use `merge_workload` and `mutation_workload` server settings correspondingly. These values can also be overridden for specific tables using `merge_workload` and `mutation_workload` merge tree settings.
+It is possible to assign a `workload` setting for background activities. Merges and mutations take the `workload` setting from the [profile of background operations](/concepts/features/configuration/settings/settings-profiles): the `background` profile, or the profile named by the `background_profile` server setting. Without such a profile, they use the `system_profile`, which is the `default` profile unless configured otherwise. The value can be overridden for specific tables using the `merge_workload` and `mutation_workload` merge tree settings.
+
+```xml
+<clickhouse>
+    <profiles>
+        <background>
+            <workload>merges_and_mutations</workload>
+        </background>
+    </profiles>
+</clickhouse>
+```
 
 ## CPU scheduling {#cpu_scheduling}
 
@@ -538,9 +548,7 @@ The `create_workloads_and_resources` restore setting selects how a workload or r
 - [system.workloads](/reference/system-tables/workloads)
 - [system.resources](/reference/system-tables/resources)
 - [merge_workload](/reference/settings/merge-tree-settings/merge#merge_workload) merge tree setting
-- [merge_workload](/reference/settings/server-settings/settings/merge#merge_workload) global server setting
 - [mutation_workload](/reference/settings/merge-tree-settings/other#mutation_workload) merge tree setting
-- [mutation_workload](/reference/settings/server-settings/settings/other#mutation_workload) global server setting
 - [workload_path](/reference/settings/server-settings/settings/workload#workload_path) global server setting
 - [workload_zookeeper_path](/reference/settings/server-settings/settings/workload#workload_zookeeper_path) global server setting
 - [cpu_slot_quantum_ns](/reference/settings/server-settings/settings/cpu-slot#cpu_slot_quantum_ns) global server setting

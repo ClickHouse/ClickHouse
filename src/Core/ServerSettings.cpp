@@ -1465,17 +1465,17 @@ The replica name in ZooKeeper.
     DECLARE(UInt64, stream_kafka_locks_refresh_polls, 15, "Number of polls after which a Kafka consumer with offsets in Keeper re-checks which partitions it owns", 0) \
     DECLARE(UInt64, max_entries_for_hash_table_stats, 10'000, R"(How many entries hash table statistics collected during aggregation is allowed to have)", 0) \
     DECLARE(String, merge_workload, "default", R"(
-Used to regulate how resources are utilized and shared between merges and other workloads. Specified value is used as `workload` setting value for all background merges. Can be overridden by a merge tree setting.
+The setting is deprecated and has no effect. Background merges take the `workload` setting from the profile of background operations (see `background_profile`), unless the merge tree setting `merge_workload` of the table is set.
 
 **See Also**
 - [Workload Scheduling](/concepts/features/configuration/server-config/workload-scheduling)
-)", 0) \
+)", SettingsTierType::OBSOLETE) \
     DECLARE(String, mutation_workload, "default", R"(
-Used to regulate how resources are utilized and shared between mutations and other workloads. Specified value is used as `workload` setting value for all background mutations. Can be overridden by a merge tree setting.
+The setting is deprecated and has no effect. Background mutations take the `workload` setting from the profile of background operations (see `background_profile`), unless the merge tree setting `mutation_workload` of the table is set.
 
 **See Also**
 - [Workload Scheduling](/concepts/features/configuration/server-config/workload-scheduling)
-)", 0) \
+)", SettingsTierType::OBSOLETE) \
     DECLARE(Bool, throw_on_unknown_workload, false, R"(
 Defines behaviour on access to unknown WORKLOAD with query setting 'workload'.
 
@@ -4202,8 +4202,6 @@ ChangeableSettingsMap collectChangeableServerSettings(ContextPtr context)
                 {std::to_string(unique_key_sst_reader_cache ? unique_key_sst_reader_cache->maxSizeInBytes() : 0), ChangeableWithoutRestart::Yes}},
 #endif
 
-            {"merge_workload", {context->getMergeWorkload(), ChangeableWithoutRestart::Yes}},
-            {"mutation_workload", {context->getMutationWorkload(), ChangeableWithoutRestart::Yes}},
             {"show_license_expiration_warnings", {std::to_string(context->getShowLicenseExpirationWarnings()), ChangeableWithoutRestart::Yes}},
             {"throw_on_unknown_workload", {std::to_string(context->getThrowOnUnknownWorkload()), ChangeableWithoutRestart::Yes}},
             {"workloads_respect_server_cpu_limit", {std::to_string(context->getConfigRefSlow().getBool("workloads_respect_server_cpu_limit", false)), ChangeableWithoutRestart::Yes}},

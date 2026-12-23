@@ -993,6 +993,7 @@ public:
         OBSOLETE_MONGO_TABLE_DEFINITION,
         OBSOLETE_SETTINGS,
         OBSOLETE_SETTINGS_USED,
+        OBSOLETE_WORKLOAD_SERVER_SETTINGS,
         PROCESS_USER_MATCHES_DATA_OWNER,
         RABBITMQ_UNSUPPORTED_COLUMNS,
         REPLICATED_DB_WITH_ALL_GROUPS_CLUSTER_PREFIX,
@@ -1171,14 +1172,10 @@ public:
     /// Only the query slot is released, not the memory reservation: pipeline threads still hold raw
     /// pointers to it, so it is released later by `BlockIO::onFinish` after the pipeline is finalized.
     void releaseQuerySlot() const;
-    String getMergeWorkload() const;
-    void setMergeWorkload(const String & value);
     String getLicenseFile() const;
     void setLicenseFile(const String & value);
     bool getShowLicenseExpirationWarnings() const;
     void setShowLicenseExpirationWarnings(bool value);
-    String getMutationWorkload() const;
-    void setMutationWorkload(const String & value);
     bool getThrowOnUnknownWorkload() const;
     void setThrowOnUnknownWorkload(bool value);
     UInt64 getCPUSlotQuantum() const;

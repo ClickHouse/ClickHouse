@@ -84,6 +84,6 @@ The example specifies two profiles: `default` and `web`.
 
 The `default` profile has a special purpose: it must always be present and is applied when starting the server. In other words, the `default` profile contains default settings. The name of the default profile can be changed via `default_profile` server setting.
 
-The `background` profile has a special purpose: it might be present to override settings for background operations. The parameter is optional and its name can be changed via `background_profile` server setting.
+The `background` profile has a special purpose: it might be present to override settings for background operations, such as merges and mutations, including their `workload`. The parameter is optional and its name can be changed via `background_profile` server setting. Without it, background operations use the `system_profile`.
 
 The `web` profile is a regular profile that can be set using the `SET` query or using a URL parameter in an HTTP query.

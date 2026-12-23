@@ -3202,8 +3202,14 @@ try
                 new_server_settings[ServerSetting::ai_function_max_thread_pool_free_size],
                 new_server_settings[ServerSetting::ai_function_thread_pool_queue_size]);
 
-            global_context->setMergeWorkload(new_server_settings[ServerSetting::merge_workload]);
-            global_context->setMutationWorkload(new_server_settings[ServerSetting::mutation_workload]);
+            std::optional<PreformattedMessage> obsolete_workload_settings_warning;
+            if (new_server_settings[ServerSetting::merge_workload].changed || new_server_settings[ServerSetting::mutation_workload].changed)
+                obsolete_workload_settings_warning = PreformattedMessage::create(
+                    "The server settings `merge_workload` and `mutation_workload` are obsolete and have no effect. "
+                    "Background merges and mutations take the `workload` setting from the profile of background operations "
+                    "(see `background_profile`), or from the merge tree settings `merge_workload` and `mutation_workload` of the table.");
+            global_context->addOrUpdateWarningMessage(
+                Context::WarningType::OBSOLETE_WORKLOAD_SERVER_SETTINGS, obsolete_workload_settings_warning);
             global_context->setThrowOnUnknownWorkload(new_server_settings[ServerSetting::throw_on_unknown_workload]);
             global_context->setCPUSlotPreemption(
                 new_server_settings[ServerSetting::cpu_slot_quantum_ns],

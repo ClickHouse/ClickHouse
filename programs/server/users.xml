@@ -21,6 +21,8 @@
 
         <!-- Settings for background operations (e.g. Merge, Mutate) -->
         <!-- <background> -->
+            <!-- Workload scheduling: the workload of background merges and mutations -->
+            <!-- <workload>merges_and_mutations</workload> -->
         <!-- </background> -->
 
         <!-- Profile that allows only read queries. -->
