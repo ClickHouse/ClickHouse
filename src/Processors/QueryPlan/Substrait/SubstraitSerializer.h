@@ -20,7 +20,7 @@ QueryPlanOptimizationSettings makeSubstraitCompatibleOptimizationSettings(const 
 
 struct SubstraitBlockingStep
 {
-    const QueryPlan::Node * node;
+    const QueryPlan::Node * node = nullptr;
     SubstraitBlockingReason reason;
 };
 
