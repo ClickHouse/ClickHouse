@@ -964,6 +964,14 @@ std::shared_ptr<StorageObjectStorageConfiguration> DatabaseDataLake::getConfigur
     }
 }
 
+bool DatabaseDataLake::shouldRequestStorageEndpoint(const DatabaseDataLakeSettings & settings) const
+{
+    /// With a named collection, reads and `SHOW CREATE` need only the table's endpoint from
+    /// the storage config. An explicit `storage_endpoint` overrides it.
+    return storage_credentials_collection && settings[DatabaseDataLakeSetting::vended_credentials].value
+        && settings[DatabaseDataLakeSetting::storage_endpoint].value.empty();
+}
+
 DatabaseDataLake::TableLocation DatabaseDataLake::getTableLocation(
     const DatabaseDataLakeSettings & settings, const DataLake::ICatalog & catalog, const DataLake::TableMetadata & table_metadata)
 {
@@ -1002,9 +1010,6 @@ bool DatabaseDataLake::catalogConfiguresStorageAccess(const DataLake::ICatalog &
 
 namespace
 {
-
-/// `DataLakeCatalog('url', s3_collection)`: the second argument of the engine is an identifier, the name of a named collection.
-bool isNamedCollectionArgument(const ASTPtr & arg) { return arg->as<ASTIdentifier>() != nullptr; }
 
 /// Tells a changed key of the S3 named collection from an unchanged one, without keeping the keys themselves.
 UInt64 getCredentialsFingerprint(const DataLake::S3Credentials & credentials)
@@ -1072,7 +1077,7 @@ DatabaseDataLake::TableEngineArgs DatabaseDataLake::buildTableEngineArgs(
         if (endpoint.empty() && table_metadata.hasLocation())
             endpoint = table_metadata.getLocation();
         const auto collection_credentials = DataLake::getS3CredentialsFromNamedCollection(*result.credentials_collection, endpoint);
-        DataLake::addNamedCollectionCredentialsToEngineArgs(collection_credentials, result.args);
+        collection_credentials.addCredentialsToEngineArgs(result.args);
         result.credentials_fingerprint = getCredentialsFingerprint(collection_credentials);
         result.static_credentials_applied = true;
     }
@@ -1620,11 +1625,9 @@ std::optional<StoragePtr> DatabaseDataLake::tryLoadTable(
     });
 
     const bool with_vended_credentials = settings[DatabaseDataLakeSetting::vended_credentials].value;
-    /// Do not ask Unity for temporary keys we will discard. REST can supply the S3 endpoint
-    /// in its storage config even when the keys come from a named collection.
     if (with_vended_credentials && !storage_credentials_collection)
         table_metadata.withStorageCredentials();
-    else if (with_vended_credentials && settings[DatabaseDataLakeSetting::storage_endpoint].value.empty())
+    else if (shouldRequestStorageEndpoint(settings))
         table_metadata.withStorageEndpoint();
 
     if (!catalog->tryGetTableMetadata(namespace_name, table_name, table_metadata))
@@ -2323,6 +2326,8 @@ ASTPtr DatabaseDataLake::getCreateTableQueryImpl(
     auto table_metadata = DataLake::TableMetadata().withLocation().withSchema();
     if (settings[DatabaseDataLakeSetting::force_add_bucket])
         table_metadata.withForceAddBucket();
+    if (shouldRequestStorageEndpoint(settings))
+        table_metadata.withStorageEndpoint();
 
     const auto [namespace_name, table_name] = DataLake::parseTableName(name);
 
@@ -2546,7 +2551,7 @@ void registerDatabaseDataLake(DatabaseFactory & factory)
         /// `DataLakeCatalog('url', s3_collection)`: the second argument is the name of an S3 named collection
         /// with the storage credentials, see `buildTableEngineArgs`. The tables do not keep the name in their definition.
         std::shared_ptr<const NamedCollectionDatabaseDependency> storage_credentials_collection;
-        if (engine_args.size() == 2 && isNamedCollectionArgument(engine_args[1]))
+        if (const auto * collection_id = engine_args.size() == 2 ? engine_args[1]->as<ASTIdentifier>() : nullptr)
         {
             /// The database sends the credentials of the collection to the endpoint of its settings or of its catalog,
             /// and all its users read the tables with them, so who creates it must be able to read the collection:
@@ -2555,7 +2560,7 @@ void registerDatabaseDataLake(DatabaseFactory & factory)
             /// where it was created, and the collection may be unavailable while the server starts. The tables report
             /// it when they are loaded. `ATTACH DATABASE` with the definition and `RESTORE DATABASE` are checked,
             /// because their definition is written by the user.
-            const auto & collection_name = engine_args[1]->as<ASTIdentifier &>().name();
+            const auto & collection_name = collection_id->name();
             const bool validate_collection = !is_loading_from_existing_metadata && !args.create_query.attach_short_syntax;
 
             /// Register before looking up the collection so a concurrent `DROP NAMED COLLECTION` cannot slip between
@@ -2567,7 +2572,7 @@ void registerDatabaseDataLake(DatabaseFactory & factory)
                 const auto collection = collections.get(collection_name, args.context);
                 args.context->checkAccess(AccessType::SHOW_NAMED_COLLECTIONS_SECRETS, collection->getName());
                 std::ignore = DataLake::getS3CredentialsFromNamedCollection(
-                    *collection, database_settings[DatabaseDataLakeSetting::storage_endpoint].value, args.context);
+                    *collection, database_settings[DatabaseDataLakeSetting::storage_endpoint].value);
             }
             engine_args.pop_back();
         }

@@ -180,6 +180,8 @@ private:
         DataLakeStorageSettingsPtr storage_settings,
         DataLake::DataLakeTableFormat table_format) const;
 
+    bool shouldRequestStorageEndpoint(const DatabaseDataLakeSettings & settings) const;
+
     struct TableLocation
     {
         String url;

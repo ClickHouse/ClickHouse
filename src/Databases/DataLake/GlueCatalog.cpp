@@ -595,7 +595,7 @@ GlueCatalog::ObjectStorageWithPath GlueCatalog::createObjectStorageForEarlyTable
             checkS3StorageType(storage_credentials_collection, parseStorageTypeFromLocation(s3_location));
             const auto collection = getStorageCredentialsCollection(storage_credentials_collection);
             const auto & endpoint = settings.storage_endpoint.empty() ? s3_location : settings.storage_endpoint;
-            addNamedCollectionCredentialsToEngineArgs(getS3CredentialsFromNamedCollection(*collection, endpoint), args);
+            getS3CredentialsFromNamedCollection(*collection, endpoint).addCredentialsToEngineArgs(args);
         }
         else if (table_metadata.hasStorageCredentials())
         {

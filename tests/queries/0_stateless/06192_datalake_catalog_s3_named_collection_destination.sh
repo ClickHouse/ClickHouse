@@ -92,6 +92,14 @@ def query(sql, reject=False):
         assert "Override not allowed for 'url'" in result.stderr, result.stderr
     else:
         assert result.returncode == 0, result.stderr
+        return result.stdout
+
+
+def check_definition(name, endpoint):
+    definition = query(f"SHOW CREATE TABLE {db}.`ns.{name}` FORMAT TSVRaw")
+    # The only engine argument is the resolved table URL, without the collection or credentials.
+    assert f"('{endpoint}/bucket/ns/{name}/')" in definition, definition
+    assert nc not in definition, definition
 
 
 with ThreadingHTTPServer(("127.0.0.1", 0), Catalog) as server:
@@ -126,6 +134,9 @@ with ThreadingHTTPServer(("127.0.0.1", 0), Catalog) as server:
         # The table-specific endpoint still takes precedence over the catalog default.
         query(f"ALTER NAMED COLLECTION {nc} SET url='{url}/storage' NOT OVERRIDABLE")
         query(f"DESCRIBE TABLE {db}.`ns.existing`", reject=True)
+        check_definition("new", f"{url}/storage")
+        query(f"ALTER NAMED COLLECTION {nc} SET url='{url}' NOT OVERRIDABLE")
+        check_definition("existing", url)
         query(f"EXISTS TABLE {db}.`ns.held`")
         assert len(drops) == 1 and drops[0].returncode == 0, drops
         print("Released collection while a reader holds the database")

@@ -67,6 +67,10 @@ check_denied "${NO_GRANT_USER_NAME}" "ATTACH DATABASE" "grant NAMED COLLECTION O
 echo "Only the access to the collection: CREATE DATABASE"
 check_denied "${USER_NAME}" "CREATE DATABASE" "grant SHOW NAMED COLLECTIONS SECRETS ON"
 
+# Even an explicitly overridable destination does not grant access to the collection's secrets.
+$CLIENT -q "ALTER NAMED COLLECTION ${NC_NAME} SET url = 'http://localhost:1/bucket/' OVERRIDABLE"
+DEFINITION+=", storage_endpoint = 'http://localhost:2/other/'"
+
 echo "Only the access to the collection: ATTACH DATABASE"
 check_denied "${USER_NAME}" "ATTACH DATABASE" "grant SHOW NAMED COLLECTIONS SECRETS ON"
 

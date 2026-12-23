@@ -10,6 +10,7 @@
 #include <Storages/ObjectStorage/S3/Configuration.h>
 #include <base/scope_guard.h>
 #include <Common/Exception.h>
+#include <Common/NamedCollections/NamedCollections.h>
 #include <Common/NamedCollections/NamedCollectionsFactory.h>
 #include <Common/tests/gtest_global_context.h>
 
@@ -35,24 +36,30 @@ extern const S3AuthSettingsSecretString session_token;
 
 TEST(DatabaseDataLake, NamedCollectionCredentialsDoNotSelectAnS3Signature)
 {
-    const auto check = [](std::string_view access_key_id, std::string_view session_token)
+    const auto check = [](const String & access_key_id, const String & secret_access_key, const String & session_token)
     {
-        const DataLake::S3Credentials credentials(access_key_id, "test_secret", session_token);
+        auto create = make_intrusive<ASTCreateNamedCollectionQuery>();
+        create->collection_name = "test_datalake_s3_signature";
+        create->changes.emplace_back("access_key_id", Field(access_key_id));
+        create->changes.emplace_back("secret_access_key", Field(secret_access_key));
+        if (!session_token.empty())
+            create->changes.emplace_back("session_token", Field(session_token));
+        const auto collection = NamedCollectionFromSQL::create(*create);
         ASTs args{make_intrusive<ASTLiteral>("http://localhost:9000/bucket/table/")};
-        DataLake::addNamedCollectionCredentialsToEngineArgs(credentials, args);
+        DataLake::getS3CredentialsFromNamedCollection(*collection, "http://localhost:9000").addCredentialsToEngineArgs(args);
 
         StorageS3Configuration configuration;
         StorageObjectStorageConfiguration::initialize(configuration, args, getContext().context, /*with_table_structure=*/false);
         const auto & auth = configuration.getAuthSettings();
         EXPECT_FALSE(auth[S3AuthSetting::no_sign_request].value);
         EXPECT_EQ(auth[S3AuthSetting::access_key_id].value, access_key_id);
-        EXPECT_EQ(auth[S3AuthSetting::secret_access_key].value, credentials.getSecretAccessKey());
+        EXPECT_EQ(auth[S3AuthSetting::secret_access_key].value, std::string_view(secret_access_key));
         EXPECT_EQ(auth[S3AuthSetting::session_token].value, session_token);
     };
 
-    check("NOSIGN", "");
-    check("auto", "");
-    check("key", "auto");
+    check("NOSIGN", "Parquet", "");
+    check("auto", "test_secret", "");
+    check("key", "test_secret", "auto");
 }
 #endif
 
