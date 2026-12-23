@@ -6702,7 +6702,7 @@ TEST_F(FileCacheTest, DropCacheRemovesManyFileSegmentsExceptHeld)
     ASSERT_EQ(cache.getUsedCacheSize(), 1);
     ASSERT_EQ(countFilesInKeyDirectories(), 1);
 
-    held.reset();
+    held = nullptr;
     cache.removeAllReleasable(user.user_id);
     ASSERT_EQ(cache.getUsedCacheSize(), 0);
     ASSERT_FALSE(fs::exists(getKeyDirectory(key)));

@@ -458,10 +458,8 @@ struct LockedKey : private boost::noncopyable
 
     void markAsRemoved();
 
-    /// Whether the file segment must have a file which nobody is writing or deleting.
-    [[nodiscard]] bool hasFileToCheck(const FileSegmentMetadata & file_segment_metadata) const;
-
     /// Returns the info of the file segment if it was broken and is removed.
+    /// The file segment must have downloaded data, and must not be in use or evicting.
     std::optional<FileSegmentInfo> removeFileSegmentIfBroken(const FileSegmentMetadata & file_segment_metadata);
 
     [[nodiscard]] std::string toString() const;

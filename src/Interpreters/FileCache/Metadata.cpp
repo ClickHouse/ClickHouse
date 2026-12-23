@@ -562,7 +562,7 @@ public:
         return &infos[next_info++];
     }
 
-    bool hasNextInChunk() const { return next_info < infos.size(); }
+    [[nodiscard]] bool hasNextInChunk() const { return next_info < infos.size(); }
 
 private:
     bool readNextChunk()
@@ -1671,27 +1671,8 @@ std::string LockedKey::toString() const
     return result;
 }
 
-bool LockedKey::hasFileToCheck(const FileSegmentMetadata & file_segment_metadata) const
-{
-    if (file_segment_metadata.isEvictingOrRemoved(*this) || !file_segment_metadata.releasable())
-        return false;
-
-    const auto & file_segment = *file_segment_metadata.file_segment;
-    if (file_segment.isDetached())
-    {
-        throw Exception(
-            ErrorCodes::LOGICAL_ERROR,
-            "File segment has unexpected state: DETACHED ({})", file_segment.getInfoForLog());
-    }
-
-    return file_segment.getDownloadedSize() != 0;
-}
-
 std::optional<FileSegmentInfo> LockedKey::removeFileSegmentIfBroken(const FileSegmentMetadata & file_segment_metadata)
 {
-    if (!hasFileToCheck(file_segment_metadata))
-        return {};
-
     const auto file_segment = file_segment_metadata.file_segment;
     const fs::path path = pathFromString(key_metadata->getFileSegmentPath(*file_segment));
     if (!fs::exists(path))
@@ -1738,12 +1719,28 @@ void CacheMetadata::removeBrokenFileSegments(const KeyMetadataPtr & key_metadata
         std::string path;
         size_t expected_size;
 
-        bool hasExpectedSize() const
+        [[nodiscard]] bool hasExpectedSize() const
         {
             std::error_code ec;
             const auto actual_size = fs::file_size(pathFromString(path), ec);
             return !ec && actual_size == expected_size;
         }
+    };
+
+    const auto should_skip = [](const LockedKey & locked_key, const FileSegmentMetadata & file_segment_metadata)
+    {
+        if (file_segment_metadata.isEvictingOrRemoved(locked_key) || !file_segment_metadata.releasable())
+            return true;
+
+        const auto & file_segment = *file_segment_metadata.file_segment;
+        if (file_segment.isDetached())
+        {
+            throw Exception(
+                ErrorCodes::LOGICAL_ERROR,
+                "File segment has unexpected state: DETACHED ({})", file_segment.getInfoForLog());
+        }
+
+        return file_segment.getDownloadedSize() == 0;
     };
 
     std::vector<FileToCheck> files;
@@ -1759,7 +1756,7 @@ void CacheMetadata::removeBrokenFileSegments(const KeyMetadataPtr & key_metadata
             walk.visitNextChunk(*locked_key, [&](const auto & file_segment_metadata)
             {
                 const auto & file_segment = *file_segment_metadata->file_segment;
-                if (locked_key->hasFileToCheck(*file_segment_metadata))
+                if (!should_skip(*locked_key, *file_segment_metadata))
                     files.emplace_back(file_segment.offset(), key_metadata->getFileSegmentPath(file_segment), file_segment.getDownloadedSize());
             });
         }
@@ -1776,7 +1773,7 @@ void CacheMetadata::removeBrokenFileSegments(const KeyMetadataPtr & key_metadata
         for (const auto & file : files)
         {
             const auto file_segment_metadata = locked_key->tryGetByOffset(file.offset);
-            if (!file_segment_metadata)
+            if (!file_segment_metadata || should_skip(*locked_key, *file_segment_metadata))
                 continue;
             if (auto info = locked_key->removeFileSegmentIfBroken(*file_segment_metadata))
                 broken.push_back(std::move(*info));
