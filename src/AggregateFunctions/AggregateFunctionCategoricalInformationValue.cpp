@@ -6,6 +6,7 @@
 #include <Columns/ColumnsNumber.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypesNumber.h>
+#include <IO/ArraysLittleEndian.h>
 #include <IO/WriteHelpers.h>
 #include <base/arithmeticOverflow.h>
 
@@ -130,18 +131,18 @@ public:
 
     void serialize(ConstAggregateDataPtr __restrict place, WriteBuffer & buf, std::optional<size_t> /* version */) const override
     {
-        buf.write(place, sizeOfData());
+        writeArrayLittleEndian(reinterpret_cast<const Counter *>(place), (category_count + 1) * 2, buf);
     }
 
     void deserialize(AggregateDataPtr __restrict place, ReadBuffer & buf, std::optional<size_t> /* version */, Arena *) const override
     {
-        buf.readStrict(place, sizeOfData());
+        readArrayLittleEndian(reinterpret_cast<Counter *>(place), (category_count + 1) * 2, buf);
     }
 
     static DataTypePtr createResultType()
     {
-        return std::make_shared<DataTypeArray>(
-            std::make_shared<DataTypeNumber<Float64>>());
+        return make_intrusive<DataTypeArray>(
+            make_intrusive<DataTypeNumber<Float64>>());
     }
 
     void insertResultInto(AggregateDataPtr __restrict place, IColumn & to, Arena *) const override /// NOLINT

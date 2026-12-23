@@ -28,6 +28,10 @@ struct PostingListSegment
     size_t block_count = 0;
     /// Element count of the tail block (< `IPostingListBlockCodec::BLOCK_SIZE`), 0 if the segment is block-aligned.
     size_t tail_size = 0;
+    /// Per-segment block-max UB input for BM25 scoring.
+    UInt8 min_dl_byte = 0xFF;
+    /// Max saturating `(weight - 1)` across the segment (`255` is the "max weight >= 256" sentinel).
+    UInt8 max_weight_minus_one = 0;
     /// Block codec used to compress this segment's packed blocks.
     IPostingListCodec::Type codec_type = IPostingListCodec::Type::Bitpacking;
 
@@ -45,8 +49,9 @@ using PostingListSegmentPtr = std::shared_ptr<const PostingListSegment>;
 class ReadBuffer;
 struct TokenPostingsInfo;
 
-/// Reads the `segment_idx`-th segment of the posting list of `info` from `in`, which must be at the start of the segment,
-/// and checks it against the row range of the segment in the dictionary.
-PostingListSegment readPostingListSegment(ReadBuffer & in, const TokenPostingsInfo & info, size_t segment_idx);
+/// Reads the `segment_idx`-th segment of the posting list of `info` from `in`, which must be at the start of the segment.
+/// `scoring` is the scoring kind of the weights stored in the posting list (`None` if it stores no weights). The weights are not read.
+/// Checks only the segment itself: callers compare it with the row range of the token, see `TokenPostingsInfo::checkSegmentRowRange`.
+PostingListSegment readPostingListSegment(ReadBuffer & in, const TokenPostingsInfo & info, size_t segment_idx, TextIndexScoringKind scoring);
 
 }

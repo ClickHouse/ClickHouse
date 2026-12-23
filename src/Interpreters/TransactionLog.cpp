@@ -2,7 +2,6 @@
 
 #include <algorithm>
 #include <limits>
-#include <numeric>
 
 #include <IO/ReadBufferFromString.h>
 #include <IO/ReadHelpers.h>
@@ -21,6 +20,7 @@
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/ZooKeeper/ZooKeeperRetries.h>
 #include <Common/noexcept_scope.h>
+#include <Common/iota.h>
 #include <Common/timespanFromSeconds.h>
 
 namespace DB
@@ -232,7 +232,7 @@ std::optional<CSN> TransactionLog::reloadCSNLogs(const zkutil::ZooKeeperPtr & zo
     for (size_t i = 0; i < log_resp.names.size(); ++i)
         csns[i] = Tx::deserializeCSN(log_resp.names[i]);
     std::vector<size_t> order(log_resp.names.size());
-    std::iota(order.begin(), order.end(), 0);
+    iota(order.data(), order.size(), size_t{0});
     std::sort(order.begin(), order.end(), [&](size_t a, size_t b) { return csns[a] < csns[b]; });
     Strings sorted_names;
     Strings sorted_data;

@@ -1,5 +1,5 @@
 #include <Storages/MergeTree/KeyCondition.h>
-#include <Analyzer/Utils.h>
+#include <base/scope_guard.h>
 #include <Storages/KeyDescription.h>
 #include <Storages/MergeTree/BoolMask.h>
 #include <Storages/VirtualColumnUtils.h>
@@ -88,6 +88,7 @@ namespace Setting
 {
     extern const SettingsBool allow_key_condition_coalesce_rewrite;
     extern const SettingsBool analyze_index_with_multiple_key_columns_per_condition;
+    extern const SettingsBool analyze_index_match_key_by_structure;
     extern const SettingsBool analyze_index_with_space_filling_curves;
     extern const SettingsDateTimeOverflowBehavior date_time_overflow_behavior;
     extern const SettingsTimezone session_timezone;
@@ -701,7 +702,7 @@ static NullAtomOverChain classifyNullAtomOverChain(const KeyCondition::Monotonic
     {"nullIn", "notNullIn"},
     {"notNullIn", "nullIn"},
     {"globalNullIn", "globalNotNullIn"},
-    {"globalNullNotIn", "globalNullIn"},
+    {"globalNotNullIn", "globalNullIn"},
     {"isNull", "isNotNull"},
     {"isNotNull", "isNull"},
     {"like", "notLike"},
@@ -767,7 +768,7 @@ static bool isLogicalOperator(const String & func_name)
 ///   - An "atom" (relational operator, constant, expression)
 ///   - A logical constant expression
 ///   - Any other function
-static ASTPtr cloneASTWithInversionPushDown(const ASTPtr node, const bool need_inversion = false)
+static ASTPtr cloneASTWithInversionPushDown(const ASTPtr & node, const bool need_inversion = false)
 {
     const ASTFunction * func = node->as<ASTFunction>();
 
@@ -1516,7 +1517,7 @@ static const ActionsDAG::Node & cloneDAGWithInversionPushDown(
                 /// `indexHint` returns 1 for every row, so an inverted hint is 0 for every row. Index
                 /// analysis re-reads a hint's arguments from the `FunctionIndexHint` object, not from the
                 /// cloned children, so an inverted hint node would contribute its condition un-inverted.
-                auto uint8_type = std::make_shared<DataTypeUInt8>();
+                auto uint8_type = make_intrusive<DataTypeUInt8>();
                 res = &inverted_dag.addColumn(uint8_type->createColumnConst(0, 0), uint8_type, "false");
                 handled_inversion = true;
             }
@@ -1609,11 +1610,13 @@ static const ActionsDAG::Node & cloneDAGWithInversionPushDown(
                     arg = &cloneDAGWithInversionPushDown(*arg, inverted_dag, inputs_mapping, context, false, child_boolean_context);
 
                 auto it = inverse_relations.find(name);
-                if (it != inverse_relations.end()
+                /// Only an inversion needs another function; otherwise the relation is cloned below like any other function.
+                if (need_inversion
+                    && it != inverse_relations.end()
                     && canFoldToInverseRelation(name, children)
-                    && !(need_inversion && isFloatComparison(name, children)))
+                    && !isFloatComparison(name, children))
                 {
-                    const auto & func_name = need_inversion ? it->second : it->first;
+                    const auto & func_name = it->second;
                     auto function_builder = FunctionFactory::instance().get(func_name, context);
                     res = &inverted_dag.addFunction(function_builder, children, "");
                     /// `res` is a non-inverted condition over wrapper-free arguments; rewrite it so a later pass keeps the same RPN layout.
@@ -1723,7 +1726,7 @@ Block KeyCondition::getBlockWithConstants(
 {
     Block result
     {
-            { DataTypeUInt8().createColumnConstWithDefaultValue(1), std::make_shared<DataTypeUInt8>(), "_dummy" }
+            { DataTypeUInt8().createColumnConstWithDefaultValue(1), make_intrusive<DataTypeUInt8>(), "_dummy" }
     };
 
     if (syntax_analyzer_result)
@@ -1746,6 +1749,31 @@ static NameSet getAllSubexpressionNames(const ExpressionActions & key_expr)
         names.insert(action.node->result_name);
 
     return names;
+}
+
+std::shared_ptr<KeyCondition::KeyStructure> KeyCondition::makeKeyStructure(const ExpressionActions & key_expr, const ColumnIndices & key_columns)
+{
+    auto result = std::make_shared<KeyStructure>();
+    /// A partition key of the old format has `moduloLegacy` where the predicate has `modulo`, see `MergeTreePartition::adjustPartitionKey`.
+    result->classes = std::make_unique<ActionsDAGStructuralClasses>(
+        ActionsDAGStructuralClasses::Options{.function_substitutions = {{"modulo", "moduloLegacy"}}, .compare_function_state = false, .match_inputs_by_name = true});
+
+    const auto & key_dag = key_expr.getActionsDAG();
+    result->classes->addNodes(key_dag);
+    /// The nodes of one class can have other `Nullable` and `LowCardinality` wrappers. A key subexpression is replaced by one
+    /// input of the type of its first node (see `collectKeyWrappingDags`), so it has only the nodes of that type.
+    for (const auto & node : key_dag.getNodes())
+    {
+        auto & nodes = result->key_nodes_by_class[*result->classes->tryGetClass(&node)];
+        if (nodes.empty() || isSameType(*nodes.front()->result_type, *node.result_type))
+            nodes.push_back(&node);
+    }
+
+    for (const auto * output : key_dag.getOutputs())
+        if (key_columns.contains(output->result_name))
+            result->key_column_by_class.try_emplace(*result->classes->tryGetClass(output), output->result_name);
+
+    return result;
 }
 
 /// A filter names a column by its raw name and a key node by its expression, so a column
@@ -1819,7 +1847,10 @@ void KeyCondition::getAllSpaceFillingCurves(const BuildInfo & info)
                 /// All arguments should be regular input columns.
                 if (child->type == ActionsDAG::ActionType::INPUT)
                 {
-                    curve.arguments.push_back({child->result_name, child->result_type});
+                    std::optional<size_t> structural_class;
+                    if (info.key_structure)
+                        structural_class = info.key_structure->classes->tryGetClass(child);
+                    curve.arguments.push_back({child->result_name, child->result_type, structural_class});
                 }
                 else
                 {
@@ -1862,7 +1893,8 @@ KeyCondition::KeyCondition(
     const ExpressionActionsPtr & key_expr_,
     bool single_point_,
     bool skip_analysis_,
-    bool require_ready_sets_)
+    bool require_ready_sets_,
+    bool require_ready_sets_for_not_in_)
     : num_key_columns(key_column_names_.size())
     , single_point(single_point_)
     , date_time_overflow_behavior_ignore(
@@ -1889,11 +1921,15 @@ KeyCondition::KeyCondition(
         return;
     }
 
+    const bool match_by_structure = context->getSettingsRef()[Setting::analyze_index_match_key_by_structure];
     auto info = BuildInfo {
         .key_expr = key_expr_,
         .key_subexpr_names = getAllSubexpressionNames(*key_expr_),
-        .columns_named_like_key_expressions = getColumnsNamedLikeKeyExpressions(filter_dag, *key_expr_),
-        .require_ready_sets = require_ready_sets_};
+        .key_structure = match_by_structure ? makeKeyStructure(*key_expr_, key_columns) : nullptr,
+        /// A filter column matches only a key column with its name when the nodes match by structure.
+        .columns_named_like_key_expressions = match_by_structure ? NameSet{} : getColumnsNamedLikeKeyExpressions(filter_dag, *key_expr_),
+        .require_ready_sets = require_ready_sets_,
+        .require_ready_sets_for_not_in = require_ready_sets_for_not_in_};
 
     if (context->getSettingsRef()[Setting::analyze_index_with_space_filling_curves])
         getAllSpaceFillingCurves(info);
@@ -2216,6 +2252,53 @@ static std::optional<FieldRef> applyFunction(const FunctionBasePtr & func, size_
     return FieldRef(field.columns, field.row_idx, result_idx);
 }
 
+/// Whether `CAST` from `from_type` to `to_type` may pair the elements of two named tuples, at any depth, by name in
+/// another order than by position, as a comparison pairs them: the converted constant of `Tuple(b String, a String)`
+/// is no longer the value compared with a key `Tuple(a String, b String)`. A `Dynamic` or `Variant` may hold any
+/// named tuple.
+static bool castMayReorderTupleElements(const DataTypePtr & from_type, const DataTypePtr & to_type)
+{
+    const auto from = removeLowCardinalityAndNullable(from_type);
+    const auto to = removeLowCardinalityAndNullable(to_type);
+    if (from->equals(*to))
+        return false;
+
+    if (isDynamic(from) || isVariant(from))
+        return anyInTypeTree(*to, [](const IDataType & type)
+        {
+            const auto * tuple = typeid_cast<const DataTypeTuple *>(&type);
+            return tuple && tuple->hasExplicitNames();
+        });
+
+    const auto * from_array = typeid_cast<const DataTypeArray *>(from.get());
+    const auto * to_array = typeid_cast<const DataTypeArray *>(to.get());
+    if (from_array && to_array)
+        return castMayReorderTupleElements(from_array->getNestedType(), to_array->getNestedType());
+
+    const auto * from_map = typeid_cast<const DataTypeMap *>(from.get());
+    const auto * to_map = typeid_cast<const DataTypeMap *>(to.get());
+    if (from_map && to_map)
+        return castMayReorderTupleElements(from_map->getNestedType(), to_map->getNestedType());
+
+    const auto * from_tuple = typeid_cast<const DataTypeTuple *>(from.get());
+    const auto * to_tuple = typeid_cast<const DataTypeTuple *>(to.get());
+    if (!from_tuple || !to_tuple)
+        return false;
+
+    if (from_tuple->hasExplicitNames() && to_tuple->hasExplicitNames() && from_tuple->getElementNames() != to_tuple->getElementNames())
+        return true;
+
+    const auto & from_elements = from_tuple->getElements();
+    const auto & to_elements = to_tuple->getElements();
+    if (from_elements.size() != to_elements.size())
+        return true;
+
+    for (size_t i = 0; i < from_elements.size(); ++i)
+        if (castMayReorderTupleElements(from_elements[i], to_elements[i]))
+            return true;
+    return false;
+}
+
 /// Sequentially applies functions to the column, returns `true`
 /// if all function arguments are compatible with functions
 /// signatures, and none of the functions produce `NULL` output.
@@ -2247,6 +2330,9 @@ static bool applyFunctionChainToColumn(
 
     /// And cast it to the argument type of the first function in the chain
     auto in_argument_type = removeLowCardinality(getArgumentTypeOfMonotonicFunction(*functions[0]));
+    if (castMayReorderTupleElements(result_type, in_argument_type))
+        return false;
+
     if (canBeSafelyCast(result_type, in_argument_type))
     {
         result_column = castColumnAccurate({result_column, result_type, ""}, in_argument_type);
@@ -2271,11 +2357,13 @@ static bool applyFunctionChainToColumn(
         /// plain `ColumnNullable`.
         result_column = result_column->convertToFullColumnIfConst();
         const auto & result_column_nullable = assert_cast<const ColumnNullable &>(*result_column);
-        const auto & null_map_data = result_column_nullable.getNullMapData();
-        for (char8_t i : null_map_data)
+        if (auto null_map_data = result_column_nullable.tryGetNullMapData())
         {
-            if (i != 0)
-                return false;
+            for (char8_t i : *null_map_data)
+            {
+                if (i != 0)
+                    return false;
+            }
         }
         result_column = result_column_nullable.getNestedColumnPtr();
         result_type = removeNullable(in_argument_type);
@@ -2405,11 +2493,13 @@ static bool applyFunctionChainToColumn(
         if (result_column->isNullable())
         {
             const auto & result_column_nullable = assert_cast<const ColumnNullable &>(*result_column);
-            const auto & null_map_data = result_column_nullable.getNullMapData();
-            for (char8_t i : null_map_data)
+            if (auto null_map_data = result_column_nullable.tryGetNullMapData())
             {
-                if (i != 0)
-                    return false;
+                for (char8_t i : *null_map_data)
+                {
+                    if (i != 0)
+                        return false;
+                }
             }
             result_column = result_column_nullable.getNestedColumnPtr();
             result_type = removeNullable(result_type);
@@ -2445,38 +2535,85 @@ bool KeyCondition::isFunctionReallyMonotonic(const IFunctionBase & func, const I
             type = nullable_type->getNestedType().get();
 
         /// toDateTime(date) may overflow, breaking monotonicity.
-        if (isDateOrDate32(type))
+        if (isDateOrDate32(*type))
             return false;
     }
 
     return true;
 }
 
+/// Tuple comparisons and `has` match elements by position. A cast between two named tuples
+/// matches by name, fills missing elements with defaults and ignores extra ones (see
+/// `04056_tuple_inside_nullable_casting`). It preserves positions only if the names agree
+/// in order. With an unnamed tuple on either side, the cast always matches by position.
+static bool tupleCastIsPositional(const DataTypeTuple & source, const DataTypeTuple & target)
+{
+    return source.getElements().size() == target.getElements().size()
+        && (!source.hasExplicitNames() || !target.hasExplicitNames() || source.getElementNames() == target.getElementNames());
+}
+
 /// Converts a text constant into a `DateTime` or `DateTime64` transform input with no explicit time zone.
 /// Such a type stores its construction-time zone, while comparison parses text through its serialization
-/// using the session's zone. Constants of other types retain their original columns and type information.
+/// using the session's zone. Tuple elements are converted by position, as the comparison pairs them.
+/// Other values keep their original columns: a `Dynamic` or `Variant` rebuilt from a `Field` loses its type.
 static bool tryNormalizeTextConstantForZonelessDateTimeInput(
     const DataTypePtr & transform_input_type, ColumnWithTypeAndName & constant)
 {
-    if (!isStringOrFixedString(removeLowCardinalityAndNullable(constant.type)))
-        return true;
-
     const auto input_type = removeLowCardinalityAndNullable(transform_input_type);
-    bool input_time_zone_is_implicit = false;
-    if (const auto * date_time = typeid_cast<const DataTypeDateTime *>(input_type.get()))
-        input_time_zone_is_implicit = !date_time->hasExplicitTimeZone();
-    else if (const auto * date_time64 = typeid_cast<const DataTypeDateTime64 *>(input_type.get()))
-        input_time_zone_is_implicit = !date_time64->hasExplicitTimeZone();
+    const auto constant_type = removeLowCardinalityAndNullable(constant.type);
+    if (isStringOrFixedString(constant_type))
+    {
+        bool input_time_zone_is_implicit = false;
+        if (const auto * date_time = typeid_cast<const DataTypeDateTime *>(input_type.get()))
+            input_time_zone_is_implicit = !date_time->hasExplicitTimeZone();
+        else if (const auto * date_time64 = typeid_cast<const DataTypeDateTime64 *>(input_type.get()))
+            input_time_zone_is_implicit = !date_time64->hasExplicitTimeZone();
 
-    if (!input_time_zone_is_implicit)
+        if (!input_time_zone_is_implicit)
+            return true;
+
+        Field converted = tryConvertFieldToType((*constant.column)[0], *input_type);
+        if (converted.isNull())
+            return false;
+
+        auto converted_column = input_type->createColumn();
+        converted_column->insert(converted);
+        constant.column = std::move(converted_column);
+        constant.type = input_type;
+        return true;
+    }
+
+    const auto * constant_tuple = typeid_cast<const DataTypeTuple *>(constant_type.get());
+    const auto * input_tuple = typeid_cast<const DataTypeTuple *>(input_type.get());
+    const auto * column_tuple = typeid_cast<const ColumnTuple *>(removeNullable(constant.column).get());
+    if (!constant_tuple || !input_tuple || !column_tuple || constant.column->isNullAt(0)
+        || constant_tuple->getElements().size() != input_tuple->getElements().size())
         return true;
 
-    Field converted = tryConvertFieldToType((*constant.column)[0], *input_type);
-    if (converted.isNull())
+    Columns element_columns = column_tuple->getColumnsCopy();
+    DataTypes element_types = constant_tuple->getElements();
+
+    bool changed = false;
+    for (size_t i = 0; i < element_types.size(); ++i)
+    {
+        ColumnWithTypeAndName element{element_columns[i], element_types[i], {}};
+        if (!tryNormalizeTextConstantForZonelessDateTimeInput(input_tuple->getElements()[i], element))
+            return false;
+        changed |= element.type != element_types[i];
+        element_columns[i] = std::move(element.column);
+        element_types[i] = std::move(element.type);
+    }
+
+    if (!changed)
+        return true;
+
+    if (!tupleCastIsPositional(*constant_tuple, *input_tuple))
         return false;
 
-    constant.column = input_type->createColumnConst(1, converted);
-    constant.type = input_type;
+    constant.column = ColumnTuple::create(element_columns);
+    constant.type = constant_tuple->hasExplicitNames()
+        ? make_intrusive<DataTypeTuple>(element_types, constant_tuple->getElementNames())
+        : make_intrusive<DataTypeTuple>(element_types);
     return true;
 }
 
@@ -2512,6 +2649,45 @@ static bool isFixedStringConstant(
         return true;
     }
 
+    return false;
+}
+
+/// Whether casting a key of `from_type` to `to_type` changes how it compares with a constant of `to_type`.
+/// A `Dynamic` value keeps its type, and values of different types inside a `Tuple`, `Array` or `Map` compare by
+/// the type rather than by the value, unlike the original key: `([1], 1) = CAST(([1::Int64], 1) AS Dynamic)` is true.
+/// A tuple comparison compares a `FixedString` element zero-padded with a `String` one, but the cast to `String`
+/// drops the trailing zero bytes: `(toFixedString('ab', 4), 1) = ('ab\0', 1)` is true. It compares an `Enum` element
+/// with a `String` one by the value of the element, but the cast to `String` orders the names. An `Array` or a `Map`
+/// is compared after a cast to the common type, as the key.
+static bool castChangesKeyComparison(const DataTypePtr & from_type, const DataTypePtr & to_type)
+{
+    const auto from = removeLowCardinalityAndNullable(from_type);
+    const auto to = removeLowCardinalityAndNullable(to_type);
+    if (from->equals(*to))
+        return false;
+
+    if ((isTuple(from) || isArray(from) || isMap(from)) && anyInTypeTree(*to, [](const IDataType & type) { return isDynamic(type); }))
+        return true;
+
+    const auto * from_tuple = typeid_cast<const DataTypeTuple *>(from.get());
+    const auto * to_tuple = typeid_cast<const DataTypeTuple *>(to.get());
+    if (!from_tuple || !to_tuple)
+        return false;
+
+    /// The least supertype of tuples is built position by position, as a comparison pairs them.
+    const auto & from_elements = from_tuple->getElements();
+    const auto & to_elements = to_tuple->getElements();
+    if (from_elements.size() != to_elements.size())
+        return true;
+
+    for (size_t i = 0; i < from_elements.size(); ++i)
+    {
+        const auto from_element = removeLowCardinalityAndNullable(from_elements[i]);
+        const auto to_element = removeLowCardinalityAndNullable(to_elements[i]);
+        if ((isFixedString(from_element) && !isFixedString(to_element)) || (isEnum(from_element) && !isEnum(to_element))
+            || castChangesKeyComparison(from_element, to_element))
+            return true;
+    }
     return false;
 }
 
@@ -2713,6 +2889,65 @@ static void makeStrictBoundInclusive(
     constant.type = input_type;
 }
 
+std::optional<KeyCondition::KeySubexpression>
+KeyCondition::findKeySubexpression(const RPNBuilderTreeNode & node, const BuildInfo & info, bool allow_modulo_legacy)
+{
+    /// A partition key stored with `moduloLegacy` can match a predicate written with `modulo`.
+    /// Deterministic transforms look up that spelling as well. Monotonic constant transforms
+    /// do not use this substitution; a surrounding monotonic function of `modulo` is rarely useful
+    /// for such a match. For negative values, the substitution can filter more partitions than needed.
+    if (!info.key_structure)
+    {
+        String expr_name = node.getColumnName();
+        if (info.key_subexpr_names.contains(expr_name))
+            return KeySubexpression{.name = std::move(expr_name), .nodes = {}};
+
+        if (!allow_modulo_legacy)
+            return {};
+
+        expr_name = node.getColumnNameWithModuloLegacy();
+        if (info.key_subexpr_names.contains(expr_name))
+            return KeySubexpression{.name = std::move(expr_name), .nodes = {}};
+
+        return {};
+    }
+
+    auto & key_structure = *info.key_structure;
+    auto find_key_nodes = [&](std::optional<size_t> node_class) -> std::optional<KeySubexpression>
+    {
+        if (!node_class)
+            return {};
+
+        auto it = key_structure.key_nodes_by_class.find(*node_class);
+        if (it == key_structure.key_nodes_by_class.end())
+            return {};
+
+        return KeySubexpression{.name = it->second.front()->result_name, .nodes = it->second};
+    };
+
+    const auto * dag_node = node.getDAGNode();
+    if (auto result = find_key_nodes(key_structure.classes->addSubtree(dag_node)))
+        return result;
+
+    if (!allow_modulo_legacy)
+        return {};
+
+    return find_key_nodes(key_structure.classes->tryGetSubstituteClass(dag_node));
+}
+
+String KeyCondition::findKeyColumnName(const RPNBuilderTreeNode & node, const BuildInfo & info) const
+{
+    if (!info.key_structure)
+    {
+        String name = node.getColumnName();
+        return key_columns.contains(name) ? name : String{};
+    }
+
+    auto & key_structure = *info.key_structure;
+    auto it = key_structure.key_column_by_class.find(key_structure.classes->addSubtree(node.getDAGNode()));
+    return it == key_structure.key_column_by_class.end() ? String{} : it->second;
+}
+
 std::vector<KeyCondition::TransformedConstant> KeyCondition::transformConstantByMonotonicKeyFunctions(
     const RPNBuilderTreeNode & node,
     const BuildInfo & info,
@@ -2720,12 +2955,11 @@ std::vector<KeyCondition::TransformedConstant> KeyCondition::transformConstantBy
     const ColumnWithTypeAndName & constant,
     std::function<bool(const IFunctionBase &, const IDataType &)> allow_key_function) const
 {
-    String expr_name = node.getColumnName();
-
     /// Unlike the deterministic transforms, this does not try the `moduloLegacy`
     /// replacement: the case `f(modulo(...))` for totally monotonic `f` is considered
     /// to be rare.
-    if (!info.key_subexpr_names.contains(expr_name))
+    auto key_subexpression = findKeySubexpression(node, info, /*allow_modulo_legacy=*/ false);
+    if (!key_subexpression)
         return {};
 
     /// With the multiple-key-columns analysis disabled, only the first key-wrapping chain is even
@@ -2733,7 +2967,7 @@ std::vector<KeyCondition::TransformedConstant> KeyCondition::transformConstantBy
     const bool first_match_only = !multiple_key_columns_per_condition;
 
     auto chains = collectKeyWrappingChains(
-        node.getContext(), expr_name, info, first_match_only, std::move(allow_key_function));
+        node.getContext(), *key_subexpression, info, first_match_only, std::move(allow_key_function));
 
     if (chains.empty())
         return {};
@@ -2752,7 +2986,7 @@ std::vector<KeyCondition::TransformedConstant> KeyCondition::transformConstantBy
             /// The chain casts the constant to the argument type of its first function.
             const auto transform_input_type = getArgumentTypeOfMonotonicFunction(*chain.functions_chain.front());
             if (fixedStringConstantLosesPadding(value, is_fixed_string, transform_input_type)
-                || floatValuesMissKeyValues(constant.column, constant.type, transform_input_type, std::make_shared<DataTypeFloat64>())
+                || floatValuesMissKeyValues(constant.column, constant.type, transform_input_type, make_intrusive<DataTypeFloat64>())
                 || !tryNormalizeTextConstantForZonelessDateTimeInput(transform_input_type, normalized_constant))
                 continue;
             makeStrictBoundInclusive(func_name, transform_input_type, normalized_constant);
@@ -2792,18 +3026,17 @@ static bool typeHasValueCarriers(const IDataType & type)
 }
 
 /// Returns deterministic sub-DAGs that can be extracted to compute key columns
-/// from a single key subexpression (`expr_name`), without depending on any other inputs.
-/// Assumes `expr_name` matches a key subexpression name (checked by the caller).
+/// from a single key subexpression (`key_subexpression`), without depending on any other inputs.
 /// This is used to "push" a constant/IN-set through deterministic key functions so that index
 /// analysis can be done in key space.
 /// For example, for `ORDER BY cityHash64(p)` and predicate `p = 'abc'`, we can extract a DAG
 /// `p -> cityHash64(p)` and apply it to the constant `'abc'` to get `cityHash64('abc')` for key analysis.
 /// Then all key marks can be compared against the computed and stored `cityHash64('abc')` directly.
 /// This is not limited to a linear function chain; the extracted sub-DAG can represent any
-/// deterministic expression over `expr_name` (e.g. nested functions or tuples), as long as it does
+/// deterministic expression over the key subexpression (e.g. nested functions or tuples), as long as it does
 /// not depend on other inputs. For example, for `ORDER BY left(key, length(key) - length(substringIndex(key, '-', -1)) - 1)`
 std::vector<KeyCondition::DeterministicKeyDag> KeyCondition::collectKeyWrappingDags(
-    const String & expr_name,
+    const KeySubexpression & key_subexpression,
     const BuildInfo & info,
     bool first_match_only) const
 {
@@ -2812,13 +3045,14 @@ std::vector<KeyCondition::DeterministicKeyDag> KeyCondition::collectKeyWrappingD
 
     std::vector<const ActionsDAG::Node *> expr_nodes;
     for (const auto & node : dag.getNodes())
-        if (node.result_name == expr_name)
+        if (key_subexpression.contains(node))
             expr_nodes.push_back(&node);
 
     if (expr_nodes.empty())
         return {};
 
     const ActionsDAG::Node * rename_node = expr_nodes.front();
+    const String & expr_name = rename_node->result_name;
 
     /// A comparison with a `Dynamic`, `Variant` or `JSON` value runs per stored type and converts the
     /// other operand to it, so `d = '2024-1-5'` matches a stored `Date` `2024-01-05`, and
@@ -2951,9 +3185,10 @@ static bool finalizeTransformedColumn(ColumnPtr & column, DataTypePtr & type)
     if (column->isNullable())
     {
         const auto & n = assert_cast<const ColumnNullable &>(*column);
-        for (char8_t b : n.getNullMapData())
-            if (b)
-                return false;
+        if (auto null_map = n.tryGetNullMapData())
+            for (char8_t b : *null_map)
+                if (b)
+                    return false;
         column = n.getNestedColumnPtr();
         type = removeNullable(type);
     }
@@ -3156,9 +3391,10 @@ static bool castColumnWithoutNulls(
     const auto & n = assert_cast<const ColumnNullable &>(*probe_column);
 
     /// If we have any NULLs after cast, that means cast could not be applied accurately for all values
-    for (char8_t b : n.getNullMapData())
-        if (b)
-            return false;
+    if (auto null_map = n.tryGetNullMapData())
+        for (char8_t b : *null_map)
+            if (b)
+                return false;
 
     /// Every value fits, so ask the reverse cast whether anything was lost on the way. The probe above
     /// is the forward cast, so it is read back instead of being computed again - as its nested column,
@@ -3271,7 +3507,7 @@ static bool executeDeterministicDag(
     /// however, there could be other functions that can throw on some inputs.
     try
     {
-        dag.actions->execute(block, false, true);
+        dag.actions->execute(block, false, true, nullptr, true);
     }
     catch (const Exception & e)
     {
@@ -3450,24 +3686,6 @@ static bool isDeterministicTransformInjective(const ActionsDAG & dag, const Stri
 namespace
 {
 
-/// Returns the name under which `node` appears among the key subexpressions (its own name, or
-/// its `moduloLegacy` spelling), or an empty string when it does not appear at all.
-String findKeySubexpressionName(const RPNBuilderTreeNode & node, const NameSet & key_subexpr_names)
-{
-    String expr_name = node.getColumnName();
-    if (key_subexpr_names.contains(expr_name))
-        return expr_name;
-
-    /// A partition key stored with `moduloLegacy` can match a predicate written with `modulo`.
-    /// Look up that spelling as well for deterministic transforms. Monotonic constant transforms
-    /// do not use this substitution; a surrounding monotonic function of `modulo` is rarely useful
-    /// for such a match. For negative values, the substitution can filter more partitions than needed.
-    expr_name = node.getColumnNameWithModuloLegacy();
-    if (key_subexpr_names.contains(expr_name))
-        return expr_name;
-
-    return {};
-}
 
 /// Whether `normalized`, the conversion of `constant` into `column_type`, is the value that a comparison of
 /// such a column with a `String` constant compares with. A `String` constant does not name a value in its own
@@ -3545,17 +3763,20 @@ std::vector<KeyCondition::TransformedConstant> KeyCondition::transformConstantBy
     const ColumnWithTypeAndName & constant,
     bool nested_null_is_ordinary_value) const
 {
-    const String expr_name = findKeySubexpressionName(node, info.key_subexpr_names);
-    if (expr_name.empty())
+    const auto key_subexpression = findKeySubexpression(node, info, /*allow_modulo_legacy=*/ true);
+    if (!key_subexpression)
         return {};
 
     /// With the multiple-key-columns analysis disabled, only the first key-wrapping sub-DAG is
     /// even extracted; if pushing the constant through it fails, no candidate is produced.
     const bool first_match_only = !multiple_key_columns_per_condition;
 
-    auto dags = collectKeyWrappingDags(expr_name, info, first_match_only);
+    auto dags = collectKeyWrappingDags(*key_subexpression, info, first_match_only);
     if (dags.empty())
         return {};
+
+    /// The input of every sub-DAG.
+    const String & expr_name = key_subexpression->name;
 
     std::vector<TransformedConstant> result;
     result.reserve(dags.size());
@@ -3567,11 +3788,12 @@ std::vector<KeyCondition::TransformedConstant> KeyCondition::transformConstantBy
     {
         /// The DAG casts the constant to its input type.
         if (fixedStringConstantLosesPadding(value, is_fixed_string, candidate.dag.input_type)
-            || floatValuesMissKeyValues(constant.column, constant.type, candidate.dag.input_type, std::make_shared<DataTypeFloat64>()))
+            || floatValuesMissKeyValues(constant.column, constant.type, candidate.dag.input_type, make_intrusive<DataTypeFloat64>()))
             continue;
 
         auto normalized_constant = constant;
-        if (!tryNormalizeTextConstantForZonelessDateTimeInput(candidate.dag.input_type, normalized_constant))
+        if (!tryNormalizeTextConstantForZonelessDateTimeInput(candidate.dag.input_type, normalized_constant)
+            || castMayReorderTupleElements(normalized_constant.type, candidate.dag.input_type))
             continue;
 
         /// Conversion to the transform's input type can turn a `String` constant into a NaN.
@@ -3654,11 +3876,11 @@ std::vector<KeyCondition::SetTransformSource> KeyCondition::collectSetTransformS
     /// it alone: with `ORDER BY tuple(x, y)`, `x` is a subexpression, but the key column also reads `y`.
     auto add_source = [&](const RPNBuilderTreeNode & node, size_t component, bool is_whole_tuple)
     {
-        const String expr_name = findKeySubexpressionName(node, info.key_subexpr_names);
-        if (expr_name.empty())
+        const auto key_subexpression = findKeySubexpression(node, info, /*allow_modulo_legacy=*/ true);
+        if (!key_subexpression)
             return;
 
-        auto key_dags = collectKeyWrappingDags(expr_name, info, /*first_match_only*/ false);
+        auto key_dags = collectKeyWrappingDags(*key_subexpression, info, /*first_match_only*/ false);
         if (!key_dags.empty())
             result.push_back({.component = component, .is_whole_tuple = is_whole_tuple, .key_dags = std::move(key_dags)});
     };
@@ -3807,10 +4029,10 @@ static bool fixedStringElementsMatchOneString(const ColumnPtr & set_column)
 {
     const ColumnPtr full_column = set_column->convertToFullIfWrapped()->convertToFullColumnIfLowCardinality();
     const IColumn * column = full_column.get();
-    const NullMap * null_map = nullptr;
+    std::optional<NullMapView> null_map;
     if (const auto * nullable_column = typeid_cast<const ColumnNullable *>(column))
     {
-        null_map = &nullable_column->getNullMapData();
+        null_map = nullable_column->tryGetNullMapData();
         column = &nullable_column->getNestedColumn();
     }
 
@@ -3825,6 +4047,47 @@ static bool fixedStringElementsMatchOneString(const ColumnPtr & set_column)
             return false;
 
     return true;
+}
+
+/// Whether `IN` parses a `String` part of the key: `Set::execute` casts the key into the element type of the set,
+/// and a `String` or `FixedString` cast into another type is parsed, so many spellings match one element.
+static bool keyToSetCastParsesString(DataTypePtr key, DataTypePtr element)
+{
+    key = removeLowCardinalityAndNullable(key);
+    element = removeLowCardinalityAndNullable(element);
+    if (isNothing(element) || isString(element) || element->equals(*key))
+        return false;
+    if (isStringOrFixedString(key))
+        return true;
+
+    /// A `Map` is cast as the array of key-value tuples it is stored as.
+    if (const auto * map = typeid_cast<const DataTypeMap *>(key.get()))
+        key = map->getNestedType();
+    if (const auto * map = typeid_cast<const DataTypeMap *>(element.get()))
+        element = map->getNestedType();
+
+    const auto * key_array = typeid_cast<const DataTypeArray *>(key.get());
+    const auto * element_array = typeid_cast<const DataTypeArray *>(element.get());
+    if (key_array && element_array)
+        return keyToSetCastParsesString(key_array->getNestedType(), element_array->getNestedType());
+
+    const auto * key_tuple = typeid_cast<const DataTypeTuple *>(key.get());
+    const auto * element_tuple = typeid_cast<const DataTypeTuple *>(element.get());
+    if (!key_tuple || !element_tuple)
+        return false;
+
+    /// Named tuples are cast by name, so a position pairs the elements only when the names agree.
+    const auto & key_elements = key_tuple->getElements();
+    const auto & element_elements = element_tuple->getElements();
+    if (key_elements.size() != element_elements.size()
+        || (key_tuple->hasExplicitNames() && element_tuple->hasExplicitNames()
+            && key_tuple->getElementNames() != element_tuple->getElementNames()))
+        return anyInTypeTree(*key, [](const IDataType & type) { return isStringOrFixedString(type); });
+
+    for (size_t i = 0; i < key_elements.size(); ++i)
+        if (keyToSetCastParsesString(key_elements[i], element_elements[i]))
+            return true;
+    return false;
 }
 
 bool KeyCondition::tryPrepareSetColumnsForIndex(
@@ -3907,7 +4170,8 @@ bool KeyCondition::tryPrepareSetColumnsForIndex(
         /// matches `'2023-02-01 12:00:00'` as well as `'2023-02-01 12:00:00.000'`. The index renders the
         /// element into a single spelling instead and would read every other one as certainly not in the
         /// set - a pruned row that the predicate keeps, which relaxing the atom cannot repair, because a
-        /// relaxed atom still prunes on the points it holds. The index is not used for such a set. A
+        /// relaxed atom still prunes on the points it holds. The index is not used for such a set.
+        /// A `String` inside a `Tuple`, an `Array` or a `Map` key is parsed the same way, element by element. A
         /// `String` element is cast the other way only by padding a `FixedString` key, which keeps the
         /// atom a superset. A `Dynamic`, `Variant` or `JSON` element gets no exemption either, top-level or
         /// inside a composite such as `Map(String, Dynamic)`: the key is cast into it by parsing as well -
@@ -3925,8 +4189,7 @@ bool KeyCondition::tryPrepareSetColumnsForIndex(
                 = removeLowCardinalityAndNullable(mapping.set_transform ? mapping.set_transform->input_type : key_column_type);
             const DataTypePtr element_type = removeLowCardinalityAndNullable(set_element_type);
 
-            if (isStringOrFixedString(predicate_column_type) && !isString(element_type) && !isNothing(element_type)
-                && !element_type->equals(*predicate_column_type)
+            if (keyToSetCastParsesString(predicate_column_type, element_type)
                 && !(!mapping.set_transform && isTextOfElementValues(mapping.index_mapping.functions, element_type)))
                 return false;
         }
@@ -3986,7 +4249,8 @@ bool KeyCondition::tryPrepareSetColumnsForIndex(
         /// Marks the elements that are NULL in the set itself, e.g. the NULL in `notHas([1, NULL], x)`
         /// or a NULL row of a subquery set. Stays nullptr when the set element type is not Nullable.
         /// `Nothing` is another representation of an all-NULL literal array and is handled below.
-        const NullMap * source_null_map = nullptr;
+        std::optional<NullMapView> source_null_map;
+        bool source_is_nullable = false;
         const bool source_is_nothing = WhichDataType(*set_element_type).isNothing();
 
         if (isNullableOrLowCardinalityNullable(set_element_type))
@@ -4003,7 +4267,8 @@ bool KeyCondition::tryPrepareSetColumnsForIndex(
             if (!source_nullable_column)
                 return false;
 
-            source_null_map = &source_nullable_column->getNullMapData();
+            source_null_map = source_nullable_column->tryGetNullMapData();
+            source_is_nullable = true;
             set_column = source_nullable_column->getNestedColumnPtr();
         }
 
@@ -4014,14 +4279,14 @@ bool KeyCondition::tryPrepareSetColumnsForIndex(
         if (!cast_nullable_column)
             return false;
 
-        const NullMap & cast_failure_null_map = cast_nullable_column->getNullMapData();
-        size_t set_size = cast_failure_null_map.size();
+        std::optional<NullMapView> cast_failure_null_map = cast_nullable_column->tryGetNullMapData();
+        size_t set_size = cast_nullable_column->size();
 
         /// `Set::execute` casts the key into the set's type, so an element the cast above leaves NULL matches no key
         /// only if a conversion between the two types exists: without one, every element is NULL.
         bool cast_failed = false;
         for (size_t i = 0; i < set_size && !cast_failed; ++i)
-            cast_failed = cast_failure_null_map[i] && !(source_null_map && (*source_null_map)[i]);
+            cast_failed = cast_failure_null_map && (*cast_failure_null_map)[i] && !(source_null_map && (*source_null_map)[i]);
         if (cast_failed && !source_is_nothing && !castConversionExists(set_element_type, key_column_type))
             return false;
 
@@ -4032,7 +4297,7 @@ bool KeyCondition::tryPrepareSetColumnsForIndex(
         for (size_t i = 0; i < set_size; ++i)
         {
             const bool null_in_source = source_null_map && (*source_null_map)[i];
-            if ((!key_is_nullable && null_in_source) || (cast_failure_null_map[i] && !source_is_nothing))
+            if ((!key_is_nullable && null_in_source) || (cast_failure_null_map && (*cast_failure_null_map)[i] && !source_is_nothing))
                 filter[i] = 0;
         }
 
@@ -4049,10 +4314,15 @@ bool KeyCondition::tryPrepareSetColumnsForIndex(
                 removeNullable(key_column_type), &filter))
             out_is_exact = false;
 
-        if (key_is_nullable && (source_null_map || source_is_nothing))
+        if (key_is_nullable && (source_is_nullable || source_is_nothing))
         {
-            auto null_map = ColumnUInt8::create();
-            null_map->getData().assign(cast_failure_null_map);
+            MutableColumnPtr null_map;
+            if (cast_failure_null_map)
+            {
+                auto cast_failure_null_map_copy = ColumnUInt8::create();
+                cast_failure_null_map_copy->getData().assign(cast_failure_null_map->begin(), cast_failure_null_map->end());
+                null_map = std::move(cast_failure_null_map_copy);
+            }
             auto nullable_set_column = ColumnNullable::create(cast_nullable_column->getNestedColumn().cloneResized(set_size), std::move(null_map));
             if (source_null_map)
                 nullable_set_column->applyNullMap(*source_null_map);
@@ -4134,14 +4404,14 @@ bool KeyCondition::setElementsContainNaN(const Columns & set_columns, const SetA
 ///     set index considers two NaNs equal while `has` does not);
 ///   - an `Enum` next to a native integer: `has` compares enums numerically (see
 ///     `00674_has_array_enum`) and the cast accepts the codes of declared values;
+///   - `DateTime` next to `DateTime64`, `Date` next to `Date32`: `has` compares them by value, an element the cast
+///     changes relaxes the atom, and the cast rejects only elements that no `DateTime` or `Date` value equals. Two
+///     `DateTime64` scales and `Time`/`Time64` are declined: their columns can hold values the cast rejects;
 ///   - `Nothing` on the element side: an all-NULL element never equals a non-NULL key value under
 ///     `has`, and the accurate-or-null cast likewise keeps it NULL, dropping it from the set;
-///   - `Tuple` / `Array` / `Map` pairs are compared element-wise (`Tuple`s additionally have to
-///     agree on arity and, when both are named, on the names and their order, because the cast
-///     between two named tuples matches elements by name while `has` compares them positionally)
-///     by a stricter rule: inside a
-///     container the runtime comparison is no longer accurate. `accurateEquals` takes the same-type
-///     fast path for two container `Field`s and compares their children with the plain
+///   - `Tuple` / `Array` / `Map` pairs require a stricter element-wise check (see `tupleCastIsPositional`
+///     for tuples). Inside a container the runtime comparison is no longer accurate. `accurateEquals`
+///     takes the same-type fast path for two container `Field`s and compares their children with the plain
 ///     `Field::operator==`, which requires the same carrier type (an `UInt64` child never equals an
 ///     `Int64` child even for the same value). So a nested pair is admissible only when both raw
 ///     `Field`s use the same integer carrier: two native integers of the same signedness, or an
@@ -4202,6 +4472,10 @@ static bool areTypesCompatibleForHasSetIndex(
 
         if ((isEnum(set_type) && key_is_native_integer) || (set_is_native_integer && isEnum(key_type)))
             return true;
+
+        if ((isDateTime(set_type) && isDateTime64(key_type)) || (isDateTime64(set_type) && isDateTime(key_type))
+            || (isDateOrDate32(set_type) && isDateOrDate32(key_type)))
+            return true;
     }
 
     if (const auto * set_variant_type = typeid_cast<const DataTypeVariant *>(set_type.get()))
@@ -4221,20 +4495,7 @@ static bool areTypesCompatibleForHasSetIndex(
         const auto & set_elements = set_tuple_type->getElements();
         const auto & key_elements = key_tuple_type->getElements();
 
-        /// `has` compares two `Tuple` `Field`s positionally and by arity, while the cast follows
-        /// named-tuple semantics: for two *named* tuples it matches elements by name, fills the
-        /// elements missing on the source side with defaults and ignores the extra ones (see
-        /// `04056_tuple_inside_nullable_casting`). Any layout drift therefore makes the set element
-        /// stand for a different value than the one the runtime predicate compares, so a set atom
-        /// built from it could prune rows that satisfy `notHas`. Require the same arity, and, when
-        /// both sides are named, the same names in the same order - only then is the cast
-        /// positional and equivalent to the runtime comparison. A tuple without explicit names is
-        /// always cast positionally, so pairing it with a named one is fine.
-        if (set_elements.size() != key_elements.size())
-            return false;
-
-        if (set_tuple_type->hasExplicitNames() && key_tuple_type->hasExplicitNames()
-            && set_tuple_type->getElementNames() != key_tuple_type->getElementNames())
+        if (!tupleCastIsPositional(*set_tuple_type, *key_tuple_type))
             return false;
 
         for (size_t i = 0; i < set_elements.size(); ++i)
@@ -4360,7 +4621,7 @@ std::optional<KeyCondition::RPNElement> KeyCondition::tryPrepareSetAtom(
             if (atom_set_columns.size() > 1 && tuple_size == atom_set_types.size())
             {
                 atom_set_columns = {ColumnTuple::create(atom_set_columns)};
-                atom_set_types = {std::make_shared<DataTypeTuple>(atom_set_types)};
+                atom_set_types = {make_intrusive<DataTypeTuple>(atom_set_types)};
             }
         }
     }
@@ -4515,12 +4776,13 @@ void KeyCondition::prepareSetAtomsForIn(
     if (!future_set)
         return;
 
-    /// `buildOrderedSetInplace` below executes the subquery and consumes its plan. `get()` is non-null
-    /// only for an already-built set, same check as `tryRewriteInTruthyCondition` above.
-    if (info.require_ready_sets && !future_set->get())
-        return;
+    const auto func_name = func.getFunctionName();
+    const bool is_not_in = func_name == "notIn" || func_name == "globalNotIn" || func_name == "notNullIn" || func_name == "globalNotNullIn";
 
-    auto prepared_set = future_set->buildOrderedSetInplace(right_arg.getContext());
+    /// `buildOrderedSetInplace` executes the subquery and consumes its plan.
+    auto prepared_set = info.require_ready_sets || (info.require_ready_sets_for_not_in && is_not_in)
+        ? future_set->getOrderedSetIfAlreadyBuilt(right_arg.getContext())
+        : future_set->buildOrderedSetInplace(right_arg.getContext());
     if (!prepared_set)
         return;
 
@@ -4560,12 +4822,12 @@ static DataTypePtr narrowVariantToOccupiedAlternatives(
     /// they are either dropped by the accurate-or-null conversion or match the NULL of a `Nullable`
     /// key.
     if (occupied_types.empty())
-        return std::make_shared<DataTypeNothing>();
+        return make_intrusive<DataTypeNothing>();
 
     if (occupied_types.size() == 1)
         return occupied_types.front();
 
-    return std::make_shared<DataTypeVariant>(occupied_types);
+    return make_intrusive<DataTypeVariant>(occupied_types);
 }
 
 /// With `optimize_rewrite_has_to_in = 1`, the analyzer rewrites eligible `has(const_array, x)` calls
@@ -4745,9 +5007,9 @@ public:
 
                 DataTypePtr type_with_time_zone;
                 if (typeid_cast<const DataTypeDateTime *>(type_ptr))
-                    type_with_time_zone = std::make_shared<DataTypeDateTime>(time_zone);
+                    type_with_time_zone = make_intrusive<DataTypeDateTime>(time_zone);
                 else if (const auto * dt64 = typeid_cast<const DataTypeDateTime64 *>(type_ptr))
-                    type_with_time_zone = std::make_shared<DataTypeDateTime64>(dt64->getScale(), time_zone);
+                    type_with_time_zone = make_intrusive<DataTypeDateTime64>(dt64->getScale(), time_zone);
                 else
                     return {}; /// In case we will have other types with time zone
 
@@ -4888,10 +5150,9 @@ bool KeyCondition::tryMatchKeyColumnThroughMonotonicChainImpl(
       */
     const auto & sample_block = info.key_expr->getSampleBlock();
 
-    /// Key columns should use canonical names for the index analysis.
-    String name = node.getColumnName();
+    String name = findKeyColumnName(node, info);
 
-    auto it = key_columns.find(name);
+    auto it = name.empty() ? key_columns.end() : key_columns.find(name);
     if (key_columns.end() != it)
     {
         out_key_column_num = it->second;
@@ -4909,13 +5170,22 @@ bool KeyCondition::tryMatchKeyColumnThroughMonotonicChainImpl(
       * We currently don't support such columns being wrapped in monotonic function chain,
       * e.g. WHERE x+1 = 101.
       */
-    if (out_functions_chain.empty())
+    if (out_functions_chain.empty() && !key_space_filling_curves.empty())
     {
+        /// The arguments of a curve are inputs of the key expression, not key columns, so `name` does not identify them.
+        auto is_curve_argument = [&](const SpaceFillingCurveArgument & argument)
+        {
+            if (!info.key_structure)
+                return argument.name == node.getColumnName();
+            return argument.structural_class
+                && *argument.structural_class == info.key_structure->classes->addSubtree(node.getDAGNode());
+        };
+
         for (const auto & curve : key_space_filling_curves)
         {
             for (size_t i = 0, size = curve.arguments.size(); i < size; ++i)
             {
-                if (curve.arguments[i].name == name)
+                if (is_curve_argument(curve.arguments[i]))
                 {
                     out_key_column_num = curve.key_column_pos;
                     out_argument_num_of_space_filling_curve = i;
@@ -4940,7 +5210,7 @@ bool KeyCondition::tryMatchKeyColumnThroughMonotonicChainImpl(
 
         /// The key column under such a cast is matched as the key column itself: the monotonicity of the cast
         /// is not known for every type, e.g. for `FixedString`, `UUID` or `Nullable(String)`.
-        if (isCastDroppingLowCardinality(function_node) && key_columns.contains(function_node.getArgumentAt(0).getColumnName()))
+        if (isCastDroppingLowCardinality(function_node) && !findKeyColumnName(function_node.getArgumentAt(0), info).empty())
             return tryMatchKeyColumnThroughMonotonicChainImpl(
                 function_node.getArgumentAt(0),
                 info,
@@ -5030,7 +5300,7 @@ bool KeyCondition::tryMatchKeyColumnThroughMonotonicChainImpl(
   */
 std::vector<KeyCondition::KeyWrappingChain> KeyCondition::collectKeyWrappingChains(
     ContextPtr context,
-    const String & expr_name,
+    const KeySubexpression & key_subexpression,
     const BuildInfo & info,
     bool first_match_only,
     std::function<bool(const IFunctionBase &, const IDataType &)> allow_key_function) const
@@ -5051,7 +5321,7 @@ std::vector<KeyCondition::KeyWrappingChain> KeyCondition::collectKeyWrappingChai
 
             while (is_valid_chain)
             {
-                if (cur_node->result_name == expr_name)
+                if (key_subexpression.contains(*cur_node))
                     break;
 
                 chain.push(cur_node);
@@ -5086,7 +5356,7 @@ std::vector<KeyCondition::KeyWrappingChain> KeyCondition::collectKeyWrappingChai
                     is_valid_chain = false;
             }
 
-            if (is_valid_chain && cur_node->result_name == expr_name)
+            if (is_valid_chain && key_subexpression.contains(*cur_node))
             {
                 KeyWrappingChain candidate;
                 candidate.key_column_num = it->second;
@@ -5201,13 +5471,13 @@ std::vector<KeyCondition::KeyWrappingChain> KeyCondition::collectKeyWrappingChai
 std::optional<KeyCondition::DeterministicKeyDag> KeyCondition::tryGetDeterministicKeyTransform(
     const RPNBuilderTreeNode & node, const BuildInfo & info) const
 {
-    const String expr_name = findKeySubexpressionName(node, info.key_subexpr_names);
-    if (expr_name.empty())
+    const auto key_subexpression = findKeySubexpression(node, info, /*allow_modulo_legacy=*/ true);
+    if (!key_subexpression)
         return std::nullopt;
 
     /// The set-tuple mapping needs exactly one key column per tuple component, so only
     /// the first match is collected.
-    auto dags = collectKeyWrappingDags(expr_name, info, /*first_match_only*/ true);
+    auto dags = collectKeyWrappingDags(*key_subexpression, info, /*first_match_only*/ true);
     if (dags.empty())
         return std::nullopt;
     return std::move(dags.front());
@@ -5337,12 +5607,12 @@ static bool tryRewriteFloatLiteralForIntKeyComparison(
         if (is_unsigned)
         {
             const_value = static_cast<UInt64>(value);
-            const_type = std::make_shared<DataTypeUInt64>();
+            const_type = make_intrusive<DataTypeUInt64>();
         }
         else
         {
             const_value = static_cast<Int64>(value);
-            const_type = std::make_shared<DataTypeInt64>();
+            const_type = make_intrusive<DataTypeInt64>();
         }
     };
 
@@ -5558,12 +5828,113 @@ bool hasNaNInside(const Field & field)
     return anyFieldBelowTuplesSatisfies(field, isNaNField);
 }
 
+/// `ifNull(x, ...)` or `coalesce(x, ...)` that returns `x` as is: `x` cannot be NULL and has the result type.
+bool isRedundantIfNullOrCoalesce(const ActionsDAG::Node & node)
+{
+    if (node.type != ActionsDAG::ActionType::FUNCTION || node.children.empty())
+        return false;
+
+    const auto & name = node.function_base->getName();
+    if (name != "ifNull" && name != "coalesce")
+        return false;
+
+    const auto & first_argument = *node.children.front();
+    return !canContainNull(*first_argument.result_type) && node.result_type->equals(*first_argument.result_type);
+}
+
+bool hasRedundantIfNullOrCoalesceBelow(const ActionsDAG::Node & node)
+{
+    std::unordered_set<const ActionsDAG::Node *> visited;
+    std::vector<const ActionsDAG::Node *> stack(node.children.begin(), node.children.end());
+    while (!stack.empty())
+    {
+        const auto * current = stack.back();
+        stack.pop_back();
+        if (!visited.insert(current).second)
+            continue;
+
+        if (isRedundantIfNullOrCoalesce(*current))
+            return true;
+
+        stack.insert(stack.end(), current->children.begin(), current->children.end());
+    }
+    return false;
+}
+
+using CopiedNodes = std::unordered_map<const ActionsDAG::Node *, const ActionsDAG::Node *>;
+
+/// Copies `node` to `dag`, replacing every function below it that `isRedundantIfNullOrCoalesce` accepts with its first argument.
+const ActionsDAG::Node & copyWithoutRedundantIfNullOrCoalesce(
+    const ActionsDAG::Node & node, ActionsDAG & dag, CopiedNodes & copies, bool keep_node = false)
+{
+    if (!keep_node)
+    {
+        if (auto it = copies.find(&node); it != copies.end())
+            return *it->second;
+
+        if (isRedundantIfNullOrCoalesce(node))
+        {
+            const auto & copy = copyWithoutRedundantIfNullOrCoalesce(*node.children.front(), dag, copies);
+            copies.emplace(&node, &copy);
+            return copy;
+        }
+    }
+
+    ActionsDAG::NodeRawConstPtrs children;
+    children.reserve(node.children.size());
+    for (const auto * child : node.children)
+        children.push_back(&copyWithoutRedundantIfNullOrCoalesce(*child, dag, copies));
+
+    const ActionsDAG::Node * copy = nullptr;
+    switch (node.type)
+    {
+        case ActionsDAG::ActionType::INPUT:
+            copy = &dag.addInput({node.column, node.result_type, node.result_name});
+            break;
+        case ActionsDAG::ActionType::COLUMN:
+            copy = &dag.addColumn(node.column, node.result_type, node.result_name);
+            break;
+        case ActionsDAG::ActionType::ALIAS:
+            copy = &dag.addAlias(*children.front(), node.result_name);
+            break;
+        case ActionsDAG::ActionType::ARRAY_JOIN:
+            copy = &dag.addArrayJoin(*children.front(), {});
+            break;
+        case ActionsDAG::ActionType::FUNCTION:
+            copy = &dag.addFunction(node.function_base, std::move(children), {});
+            break;
+        case ActionsDAG::ActionType::PLACEHOLDER:
+            copy = &dag.addPlaceholder(node.result_name, node.result_type);
+            break;
+    }
+
+    copies.emplace(&node, copy);
+    return *copy;
+}
+
 }
 
 bool KeyCondition::extractAtomFromTree(const RPNBuilderTreeNode & node, const BuildInfo & info, RPNElement & out)
 {
+    /// The structural classes of the nodes of the leaf are not kept, because the leaf can be in a temporary DAG (see below).
+    SCOPE_EXIT({
+        if (info.key_structure)
+            info.key_structure->classes->clearTemporaryNodes();
+    });
+
     AtomGroup group;
     extractAtomsFromTree(node, info, group);
+
+    /// A leaf that does not match the key as it is can match it without `ifNull` and `coalesce` that return their first
+    /// argument as is, e.g. `sipHash64(ifNull(p, 0)) = c` and the key `sipHash64(p)`.
+    if (group.atoms.empty() && node.getContext()->getSettingsRef()[Setting::allow_key_condition_coalesce_rewrite]
+        && hasRedundantIfNullOrCoalesceBelow(*node.getDAGNode()))
+    {
+        ActionsDAG dag;
+        CopiedNodes copies;
+        const auto & leaf = copyWithoutRedundantIfNullOrCoalesce(*node.getDAGNode(), dag, copies, /* keep_node */ true);
+        extractAtomsFromTree(RPNBuilderTreeNode(&leaf, node.getContext()), info, group);
+    }
 
     if (group.atoms.empty())
         return false;
@@ -5605,7 +5976,7 @@ void KeyCondition::extractAtomsFromTree(const RPNBuilderTreeNode & node, const B
     chassert(group.atoms.empty());
 
     const auto * node_dag = node.getDAGNode();
-    if (node_dag && node_dag->result_type->equals(DataTypeNullable(std::make_shared<DataTypeNothing>())))
+    if (node_dag && node_dag->result_type->equals(DataTypeNullable(make_intrusive<DataTypeNothing>())))
     {
         /// If the inferred result type is Nullable(Nothing) at the query analysis stage,
         /// we don't analyze this node further as its condition will always be false.
@@ -5627,8 +5998,8 @@ void KeyCondition::extractAtomsFromTree(const RPNBuilderTreeNode & node, const B
     {
         extractAtomsFromFunction(node, info, group);
 
-        if ((group.atoms.empty() || multiple_key_columns_per_condition) && info.key_subexpr_names.contains(node.getColumnName())
-            && isBooleanFunction(node.toFunctionNode().getFunctionName(), /*with_index_functions=*/ true))
+        if ((group.atoms.empty() || multiple_key_columns_per_condition) && findKeySubexpression(node, info, /*allow_modulo_legacy=*/ false)
+            && node.toFunctionNode().getFunctionBase()->isBooleanValued())
             extractBareColumnAtoms(node, info, group);
     }
     else
@@ -5733,7 +6104,7 @@ void KeyCondition::extractAtomsFromFunction(const RPNBuilderTreeNode & node, con
         const auto * arg_dag_node = func.getArgumentAt(0).getDAGNode();
         if (arg_dag_node && isString(removeNullable(removeLowCardinality(arg_dag_node->result_type))))
         {
-            const auto string_type = std::make_shared<DataTypeString>();
+            const auto string_type = make_intrusive<DataTypeString>();
             const ColumnWithTypeAndName empty_string{string_type->createColumnConst(1, Field(String())), string_type, {}};
             extractComparisonAtomsForKeyArgument(
                 func.getArgumentAt(0),
@@ -5876,8 +6247,8 @@ void KeyCondition::extractPointInPolygonAtom(const RPNBuilderFunctionTreeNode & 
         auto first_argument = point_argument.toFunctionNode();
         for (size_t i = 0; i < 2; ++i)
         {
-            auto name = first_argument.getArgumentAt(i).getColumnName();
-            auto it = key_columns.find(name);
+            auto name = findKeyColumnName(first_argument.getArgumentAt(i), info);
+            auto it = name.empty() ? key_columns.end() : key_columns.find(name);
             if (it == key_columns.end())
             {
                 element.key_columns.clear();
@@ -5893,8 +6264,8 @@ void KeyCondition::extractPointInPolygonAtom(const RPNBuilderFunctionTreeNode & 
         /// e.g. a `Point` column. Tuple values are ordered lexicographically, so the range
         /// of such key column constrains the coordinates of the point - see the evaluation
         /// in `checkInHyperrectangle`.
-        auto name = point_argument.getColumnName();
-        auto it = key_columns.find(name);
+        auto name = findKeyColumnName(point_argument, info);
+        auto it = name.empty() ? key_columns.end() : key_columns.find(name);
         if (it == key_columns.end())
             return;
 
@@ -5947,6 +6318,130 @@ void KeyCondition::extractPointInPolygonAtom(const RPNBuilderFunctionTreeNode & 
     group.atoms.emplace_back(std::move(element));
 }
 
+/// Return the prefix if the equality means exactly `startsWith(s, prefix)`.
+static std::optional<ColumnWithTypeAndName> getBytePrefixForEquality(
+    const RPNBuilderFunctionTreeNode & func, const RPNBuilderTreeNode & rhs)
+{
+    const auto name = func.getFunctionName();
+    const auto num_args = func.getArgumentsSize();
+    auto prefix = rhs;
+    std::optional<RPNBuilderTreeNode> start;
+    std::optional<RPNBuilderTreeNode> slice_length;
+
+    if (name == "left" && num_args == 2)
+    {
+        /// `left(s, n) = 'ab'`
+        slice_length = func.getArgumentAt(1);
+    }
+    else if (name == "substring" && num_args == 3)
+    {
+        /// `substring(s, start, n) = 'ab'`
+        start = func.getArgumentAt(1);
+        slice_length = func.getArgumentAt(2);
+    }
+    else if (name == "position" && num_args == 2)
+    {
+        /// `position(s, 'ab') = start`
+        prefix = func.getArgumentAt(1);
+        start = rhs;
+    }
+    else
+        return {};
+
+    const auto * input = func.getArgumentAt(0).getDAGNode()->getWithoutAlias();
+    if (input->type != ActionsDAG::ActionType::INPUT || !isString(removeLowCardinalityAndNullable(input->result_type)))
+        return {};
+
+    Field value;
+    DataTypePtr type;
+
+    /// Both `substring` and `position` count bytes from one.
+    if (start && (!start->tryGetConstant(value, type) || !isNativeInteger(type) || !accurateEquals(value, 1)))
+        return {};
+
+    /// `FixedString` equality can match a shorter string through zero padding.
+    if (!prefix.tryGetConstant(value, type) || !isString(type))
+        return {};
+
+    const auto prefix_bytes = value.safeGet<String>().size();
+    if (prefix_bytes == 0)
+        return {};
+
+    /// The slice must be exactly as long as the prefix. For example, `left('abc', 3) = 'ab'` is false.
+    if (slice_length && (!slice_length->tryGetConstant(value, type) || !isNativeInteger(type) || !accurateEquals(value, prefix_bytes)))
+        return {};
+
+    return prefix.getConstantColumn();
+}
+
+/// A float and a `Decimal`, `DateTime64` or `Time64` value are compared as `Float64` (see `FunctionsComparison.h`), also as
+/// elements of tuples, which the comparison pairs by position. Returns the type that `constant_type` takes when each such value
+/// compared with a float key value is converted to `Float64`, which a key transform cannot round to the key type, and the
+/// existing analysis of a `Float64` constant applies. Returns `nullptr` if a float element compared with a `Decimal` key element
+/// does not name a single key value (the scalar case is checked by the key transforms). `constant_column` holds the single row.
+/// Records the pairs and the non-positional tuple casts: they can occur in different elements.
+static DataTypePtr getFloatComparisonTypeOfConstant(
+    const DataTypePtr & key_type,
+    const DataTypePtr & constant_type,
+    const ColumnPtr & constant_column,
+    bool is_tuple_element,
+    bool & has_float_decimal_pair,
+    bool & has_non_positional_cast)
+{
+    const auto key = removeLowCardinalityAndNullable(key_type);
+    const auto value_type = removeLowCardinalityAndNullable(constant_type);
+    if (isFloat(key) && isColumnedAsDecimal(value_type))
+    {
+        has_float_decimal_pair = true;
+        const DataTypePtr comparison_type = make_intrusive<DataTypeFloat64>();
+        return constant_type->isNullable() ? makeNullable(comparison_type) : comparison_type;
+    }
+
+    if (isColumnedAsDecimal(key) && isFloat(value_type))
+    {
+        if (!is_tuple_element)
+            return constant_type;
+        has_float_decimal_pair = true;
+        if (floatValuesMissKeyValues(constant_column, constant_type, key, make_intrusive<DataTypeFloat64>()))
+            return nullptr;
+        return constant_type;
+    }
+
+    const auto * key_tuple = typeid_cast<const DataTypeTuple *>(key.get());
+    const auto * value_tuple = typeid_cast<const DataTypeTuple *>(value_type.get());
+    if (!key_tuple || !value_tuple)
+        return constant_type;
+
+    const auto * column_tuple = typeid_cast<const ColumnTuple *>(removeNullable(constant_column).get());
+    if (!column_tuple)
+        return nullptr;
+
+    if (!tupleCastIsPositional(*value_tuple, *key_tuple))
+        has_non_positional_cast = true;
+
+    DataTypes element_types = value_tuple->getElements();
+    bool changed = false;
+    const size_t size = std::min(key_tuple->getElements().size(), element_types.size());
+    for (size_t i = 0; i < size; ++i)
+    {
+        auto element_type = getFloatComparisonTypeOfConstant(
+            key_tuple->getElement(i), element_types[i], column_tuple->getColumnPtr(i),
+            /*is_tuple_element*/ true, has_float_decimal_pair, has_non_positional_cast);
+        if (!element_type)
+            return nullptr;
+        changed |= element_type != element_types[i];
+        element_types[i] = std::move(element_type);
+    }
+
+    if (!changed)
+        return constant_type;
+
+    const DataTypePtr comparison_type = value_tuple->hasExplicitNames()
+        ? make_intrusive<DataTypeTuple>(element_types, value_tuple->getElementNames())
+        : make_intrusive<DataTypeTuple>(element_types);
+    return constant_type->isNullable() ? makeNullable(comparison_type) : comparison_type;
+}
+
 void KeyCondition::extractBinaryComparisonAtoms(
     const RPNBuilderFunctionTreeNode & func,
     const BuildInfo & info,
@@ -5992,6 +6487,11 @@ void KeyCondition::extractBinaryComparisonAtoms(
             extractIsNullAtomForNotDistinctFrom(func.getArgumentAt(1 - const_arg_pos), info, group);
             return;
         }
+
+        /// The native `Variant` comparison (`use_variant_default_implementation_for_comparisons = 0`)
+        /// compares NULL as a value, and its result cannot be NULL.
+        if (!canContainNull(*func.getDAGNode()->result_type))
+            return;
 
         group.atoms.emplace_back(RPNElement::ALWAYS_FALSE);
         return;
@@ -6053,7 +6553,32 @@ void KeyCondition::extractBinaryComparisonAtoms(
         normalized_func_name = reversed;
     }
 
+    /// Normalize the constant to the values the comparison uses before key transforms can round it to the key type.
+    /// A `ColumnConst` wrapper can have zero rows in the filter DAG.
+    const ColumnPtr constant_row = constant.column->cloneResized(1);
+    bool has_float_decimal_pair = false;
+    bool has_non_positional_cast = false;
+    const auto comparison_type = getFloatComparisonTypeOfConstant(
+        key_arg.getDAGNode()->result_type, constant.type, constant_row->convertToFullColumnIfConst(),
+        /*is_tuple_element*/ false, has_float_decimal_pair, has_non_positional_cast);
+    if (!comparison_type || (has_float_decimal_pair && has_non_positional_cast))
+        return;
+
+    if (comparison_type != constant.type)
+    {
+        constant.column = castColumn({constant_row, constant.type, constant.name}, comparison_type);
+        constant.type = comparison_type;
+    }
+
     extractComparisonAtomsForKeyArgument(key_arg, info, normalized_func_name, constant, allow_relaxed_pruning, group);
+
+    /// Prefer a key on the full expression. Otherwise use the `startsWith` range for pruning only.
+    if (group.atoms.empty() && normalized_func_name == "equals" && key_arg.isFunction())
+    {
+        const auto inner = key_arg.toFunctionNode();
+        if (auto prefix = getBytePrefixForEquality(inner, func.getArgumentAt(const_arg_pos)))
+            extractComparisonAtomsForKeyArgument(inner.getArgumentAt(0), info, "startsWith", *prefix, /*allow_relaxed_pruning*/ false, group);
+    }
 }
 
 /// `key <=> NULL` is "key IS NULL", so it is analyzed with the `isNull` atom. That atom
@@ -6522,10 +7047,13 @@ std::optional<KeyCondition::RPNElement> KeyCondition::tryBuildComparisonAtom(
             if (float_literal_was_rewritten
                 && (float_rewrite_element.function == RPNElement::ALWAYS_TRUE || float_rewrite_element.function == RPNElement::ALWAYS_FALSE))
             {
-                /// A transformed constant already has the type of its key column, so only an untransformed
-                /// constant, which describes the predicate exactly, can fold here. A relaxed fold to
-                /// `ALWAYS_TRUE` would claim that every row matches.
-                chassert(!is_relaxed);
+                /// Only a constant that describes the predicate exactly can fold here. A transformed constant
+                /// usually has the type of its key column, but not always: with the key
+                /// `if(isNotNull(1), b, toStringCutToZero(1))` for `b UInt64`, the analyzer folds the key to `b`,
+                /// while the same expression applied to `b = 1e20` gives a `Float64`. A relaxed candidate
+                /// only implies the predicate, so a fold of it to a constant is not sound: decline it.
+                if (is_relaxed)
+                    return std::nullopt;
 
                 /// The comparison folded to a constant. Return it directly so `atom_map` does not
                 /// overwrite its `ALWAYS_TRUE` or `ALWAYS_FALSE` function.
@@ -6556,8 +7084,14 @@ std::optional<KeyCondition::RPNElement> KeyCondition::tryBuildComparisonAtom(
                 }
                 if (!key_expr_type_not_null->equals(*common_type))
                 {
+                    /// The single point case below accepts any cast, assuming that it keeps the comparison, which
+                    /// does not hold for some casts of a `Tuple`, `Array` or `Map` key. Decline: another candidate may
+                    /// convert the constant to the key type instead.
+                    if (castChangesKeyComparison(key_expr_type_not_null, common_type))
+                        return std::nullopt;
+
                     auto common_type_maybe_nullable = (key_expr_type_is_nullable && !common_type->isNullable())
-                        ? DataTypePtr(std::make_shared<DataTypeNullable>(common_type))
+                        ? DataTypePtr(make_intrusive<DataTypeNullable>(removeSimpleAggregateFunction(common_type, chain_result_type)))
                         : common_type;
 
                     /// Declared against the type this cast is actually given, not the stripped
@@ -6667,7 +7201,7 @@ void KeyCondition::extractBareColumnAtoms(const RPNBuilderTreeNode & node, const
 
     /// `notEquals` is in `no_relaxed_atom_functions`, so the relaxed monotonic constant
     /// transform must stay disabled, same as for the explicit predicate.
-    const auto zero_type = std::make_shared<DataTypeUInt8>();
+    const auto zero_type = make_intrusive<DataTypeUInt8>();
     const ColumnWithTypeAndName zero{zero_type->createColumnConst(1, Field(UInt64(0))), zero_type, {}};
     extractComparisonAtomsForKeyArgument(
         node,
