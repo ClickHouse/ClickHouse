@@ -34,3 +34,20 @@ SELECT
 SELECT
     length(splitByChar(',', repeat(repeat('a', 1000) || ',', 2000))),
     length(arrayMap(x -> splitByChar(',', x), [repeat(repeat('a', 1000) || ',', 2000)])[1]);
+
+-- With `.*q|a` every search reads the rest of the value to rule out `.*q` before it returns a one-byte match. Each
+-- token is charged for those bytes too, capped at 1024 units: 100 matches followed by 200000 bytes are 102400 units,
+-- while their own bytes are only 100 units (and 12500 for the last token of `splitByRegexp`).
+SELECT length(extractAll(repeat('a', 100) || repeat('d', 200000), '.*q|(a)'))
+SETTINGS max_execution_time = 0.00001, timeout_overflow_mode = 'break'; -- { serverError TIMEOUT_EXCEEDED }
+
+SELECT length(splitByRegexp('.*q|a', repeat('a', 100) || repeat('d', 200000)))
+SETTINGS max_execution_time = 0.00001, timeout_overflow_mode = 'break'; -- { serverError TIMEOUT_EXCEEDED }
+
+SELECT length(arrayMap(x -> extractAll(x, '.*q|(a)'), [repeat('a', 100) || repeat('d', 200000)])[1])
+SETTINGS max_execution_time = 0.00001, timeout_overflow_mode = 'break'; -- { serverError TIMEOUT_EXCEEDED }
+
+SELECT
+    length(extractAll(repeat('a', 100) || repeat('d', 200000), '.*q|(a)')),
+    length(splitByRegexp('.*q|a', repeat('a', 100) || repeat('d', 200000))),
+    length(arrayMap(x -> extractAll(x, '.*q|(a)'), [repeat('a', 100) || repeat('d', 200000)])[1]);

@@ -125,6 +125,19 @@ public:
         const std::function<void()> check_cancellation = makeCancellationCheck(name);
         CancellationBudget budget(check_cancellation);
 
+        /// One unit per token plus its bytes. A regexp search can also read past the token it returns, up to the
+        /// end of the value (e.g. `.*q|a` reads the whole rest of the value to rule out `.*q`), so generators that
+        /// search with a regexp report those bytes too. They are capped per token, so that a long value with many
+        /// short tokens runs the check at most once per 64 tokens instead of on every token.
+        constexpr size_t max_read_ahead_units = CancellationBudget::units_per_check / 64;
+        auto charge_token = [&](size_t token_size)
+        {
+            size_t units = 1 + token_size / CancellationBudget::bytes_per_unit;
+            if constexpr (requires { generator.bytesAfterLastSearch(); })
+                units += std::min(generator.bytesAfterLastSearch() / CancellationBudget::bytes_per_unit, max_read_ahead_units);
+            budget.chargeUnits(units);
+        };
+
         const auto & array_argument = arguments[generator.strings_argument_position];
 
         const ColumnString * col_str = checkAndGetColumn<ColumnString>(array_argument.column.get());
@@ -174,7 +187,7 @@ public:
                     current_dst_strings_offset += token_size;
                     res_strings_offsets.push_back(current_dst_strings_offset);
                     ++j;
-                    budget.charge(token_size);
+                    charge_token(token_size);
                 }
 
                 current_dst_offset += j;
@@ -194,7 +207,7 @@ public:
             while (generator.get(token_begin, token_end))
             {
                 res_strings.insertData(token_begin, token_end - token_begin);
-                budget.charge(token_end - token_begin);
+                charge_token(token_end - token_begin);
             }
             res_offsets.push_back(res_strings.size());
 
