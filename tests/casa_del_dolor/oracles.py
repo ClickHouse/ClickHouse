@@ -311,7 +311,7 @@ class ElOraculoDeTablas:
         "msg NOT ILIKE '%/digest%already exists and contains unexpected value%' "
         "AND NOT (msg ILIKE '%Replica /%/replicas/% already exists.%' AND ("
         "(msg ILIKE '%(comment: refresh of %' AND message ILIKE '%(in query: (create target table))%') "
-        "OR (msg ILIKE '%Refresh failed%' AND msg ILIKE '%(REFRESH_FAILED)%'))) "
+        "OR (msg ILIKE '%Refresh failed%' AND position(msg, '(REFRESH_FAILED)') > 0))) "
         "AND NOT (msg ILIKE '%already exists%: While creating database %' OR msg ILIKE '%already exists: While creating table %')"
     )
 
@@ -328,7 +328,7 @@ class ElOraculoDeTablas:
         "LOGICAL_ERROR(s) in text_log",
         "CORRUPTED_DATA(s) in text_log",
         "CHECKSUM_DOESNT_MATCH error(s) in text_log",
-        "DATA_AFTER_MERGE_DIFF_FROM_EXPECTED error(s) in text_log",
+        "merge(s) or mutation(s) not byte-identical to another replica in text_log",
         "stuck replication queue task(s) (>5 retries)",
     ]
 
@@ -347,9 +347,9 @@ class ElOraculoDeTablas:
         f"SELECT message FROM (SELECT splitByString(' in scope ', splitByString('(query: ', splitByString('(in query: ', message)[1])[1])[1] AS msg, message, event_time FROM system.text_log WHERE event_time >= now() - toIntervalSecond(60) AND level <= 'Information') WHERE position(msg, concat('REPLICA', '_ALREADY', '_EXISTS')) > 0 AND {EXPECTED_REPLICA_ALREADY_EXISTS} ORDER BY event_time DESC LIMIT 3;",
         f"SELECT database, table, last_exception FROM system.replication_queue WHERE {UNEXPECTED_QUEUE_ERROR} LIMIT 3;",
         "SELECT message FROM system.text_log WHERE event_time >= now() - toIntervalSecond(60) AND level <= 'Information' AND position(splitByString(' in scope ', splitByString('(query: ', splitByString('(in query: ', message)[1])[1])[1], concat('LOGICAL', '_ERROR')) > 0 ORDER BY event_time DESC LIMIT 3;",
-        "SELECT message FROM system.text_log WHERE event_time >= now() - toIntervalSecond(60) AND level <= 'Information' AND multiSearchAny(splitByString(' in scope ', splitByString('(query: ', splitByString('(in query: ', message)[1])[1])[1], [concat('CORRUPTED', '_DATA'), concat('TOO', '_LARGE', '_SIZE', '_COMPRESSED')]) ORDER BY event_time DESC LIMIT 3;",
+        "SELECT message FROM system.text_log WHERE event_time >= now() - toIntervalSecond(60) AND level <= 'Information' AND multiSearchAny(splitByString(' in scope ', splitByString('(query: ', splitByString('(in query: ', message)[1])[1])[1], [concat('CORRUPTED', '_DATA'), concat('Most likely', ' corrupted data')]) ORDER BY event_time DESC LIMIT 3;",
         "SELECT message FROM system.text_log WHERE event_time >= now() - toIntervalSecond(60) AND level <= 'Information' AND position(splitByString(' in scope ', splitByString('(query: ', splitByString('(in query: ', message)[1])[1])[1], concat('CHECKSUM', '_DOESNT', '_MATCH')) > 0 ORDER BY event_time DESC LIMIT 3;",
-        "SELECT message FROM system.text_log WHERE event_time >= now() - toIntervalSecond(60) AND level <= 'Information' AND position(splitByString(' in scope ', splitByString('(query: ', splitByString('(in query: ', message)[1])[1])[1], concat('DATA', '_AFTER', '_MERGE', '_DIFF', '_FROM', '_EXPECTED')) > 0 ORDER BY event_time DESC LIMIT 3;",
+        "SELECT message FROM system.text_log WHERE event_time >= now() - toIntervalSecond(60) AND level <= 'Information' AND multiSearchAny(splitByString(' in scope ', splitByString('(query: ', splitByString('(in query: ', message)[1])[1])[1], [concat('Data after merge', ' is not byte-identical'), concat('Data after mutation', ' is not byte-identical')]) ORDER BY event_time DESC LIMIT 3;",
         f"SELECT database, table, type, last_exception, num_tries FROM system.replication_queue WHERE {UNEXPECTED_QUEUE_ERROR} AND num_tries > 5 ORDER BY num_tries DESC LIMIT 3;",
     ]
 
@@ -369,16 +369,22 @@ class ElOraculoDeTablas:
                      UNION ALL
                     (SELECT ifNull(sum(lost_part_count), 0), 2 y FROM system.replicas)
                      UNION ALL
-                    -- Single scan of text_log for all pattern-based checks (3, 8, 10, 11, 12)
+                    -- Single scan of text_log for all pattern-based checks (3, 8, 10, 11, 12, 13)
                     (SELECT t.1 x, t.2 y FROM (
                      SELECT arrayJoin(arrayZip(
                        -- The code names only: words such as "logical error" also appear in ProfileEvent descriptions and other messages
                        [countIf(position(msg, concat('POTENTIALLY','_BROKEN','_DATA','_PART')) > 0),
                         countIf(position(msg, concat('REPLICA','_ALREADY','_EXISTS')) > 0 AND {self.EXPECTED_REPLICA_ALREADY_EXISTS}),
                         countIf(position(msg, concat('LOGICAL','_ERROR')) > 0),
-                        countIf(multiSearchAny(msg, [concat('CORRUPTED','_DATA'), concat('TOO','_LARGE','_SIZE','_COMPRESSED')])),
+                        -- A corrupted compressed block header is reported as `TOO_LARGE_SIZE_COMPRESSED`, but so is a block too large to write,
+                        -- which is not corruption, so match the text of the former
+                        countIf(multiSearchAny(msg, [concat('CORRUPTED','_DATA'), concat('Most likely',' corrupted data')])),
                         countIf(position(msg, concat('CHECKSUM','_DOESNT','_MATCH')) > 0),
-                        countIf(position(msg, concat('DATA','_AFTER','_MERGE','_DIFF','_FROM','_EXPECTED')) > 0)],
+                        -- A merge or mutation result that differs from another replica. Its code is `CHECKSUM_DOESNT_MATCH`, or, when Keeper has the full
+                        -- checksums of an old server, `BAD_SIZE_OF_FILE_IN_DATA_PART`, `NO_FILE_IN_DATA_PART` or `UNEXPECTED_FILE_IN_DATA_PART`.
+                        -- The descriptions of the ProfileEvents have the same words, but with "data" in lowercase
+                        countIf(multiSearchAny(msg, [concat('Data after merge',' is not byte-identical'),
+                                                     concat('Data after mutation',' is not byte-identical')]))],
                        [toUInt64(3), toUInt64(8), toUInt64(10), toUInt64(11), toUInt64(12), toUInt64(13)]
                      )) AS t
                      -- Match the server's own words: it echoes the statement at Debug/Trace and quotes it after `(in query:`
