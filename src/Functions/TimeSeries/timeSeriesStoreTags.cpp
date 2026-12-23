@@ -1,5 +1,6 @@
 #include <Functions/FunctionFactory.h>
 
+#include <Columns/IColumn.h>
 #include <Functions/TimeSeries/TimeSeriesTagsFunctionHelpers.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ContextTimeSeriesTagsCollector.h>
@@ -118,8 +119,9 @@ public:
     {
         if (!tags_collector)
             throw Exception(ErrorCodes::THERE_IS_NO_QUERY, "Function {} can be executed only in a query", name);
-        auto tags_vector = TimeSeriesTagsFunctionHelpers::extractTagNamesAndValuesFromArguments(name, arguments, 1);
-        tags_collector->storeTags(arguments[0].column, tags_vector);
+        TimeSeriesTagsFunctionHelpers::TagNamesAndValuesRefs tags{name, arguments, 1};
+        chassert(tags.size() == arguments[0].column->size());
+        tags_collector->storeTags(arguments[0].column, tags);
         return arguments[0].column;
     }
 
