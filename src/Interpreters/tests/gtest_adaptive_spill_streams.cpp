@@ -5,16 +5,51 @@
 #include <Disks/SingleDiskVolume.h>
 #include <Disks/tests/gtest_disk.h>
 #include <Interpreters/AdaptiveAggregation/AdaptiveSpillStreams.h>
+#include <Interpreters/AdaptiveAggregation/SpilledGroupRecord.h>
+#include <Interpreters/AggregatedDataVariants.h>
 #include <Interpreters/TemporaryDataOnDisk.h>
 
 #include <exception>
 #include <random>
+#include <string>
 
 using namespace DB;
 
 namespace DB::ErrorCodes
 {
 extern const int TOO_MANY_ROWS_OR_BYTES;
+}
+
+TEST(AdaptiveSpillStreams, RejectsTruncatedGroupRecords)
+{
+    using Method = decltype(AggregatedDataVariants::key64_two_level)::element_type;
+    const SpilledGroupRecord<Method> format(sizeof(UInt64), false, false);
+    const std::string key(sizeof(UInt64), '\0');
+    const std::string group = key + '\0';
+    EXPECT_EQ(format.checkedEnd(group), group.data() + group.size());
+    EXPECT_THROW((void)format.checkedEnd("x"), DB::Exception);
+    EXPECT_THROW((void)format.checkedEnd(key + "\xff"), DB::Exception);
+
+    /// The state claims 128 MiB but has only four bytes. The NULL group omits the key.
+    constexpr size_t lead = (128U << 20) << 1;
+    std::string states(stagedUIntBytes(lead) + 4, '\0');
+    writeStagedUInt(states.data(), lead);
+    EXPECT_THROW((void)format.checkedEnd(key + states), DB::Exception);
+    EXPECT_THROW((void)format.checkedEnd(states, /*null_group=*/true), DB::Exception);
+    EXPECT_THROW((void)format.checkedEnd(group + group, /*null_group=*/false, /*streamed=*/true), DB::Exception);
+
+    /// The rank must end inside its own field even when more bytes follow in the block.
+    const SpilledGroupRecord<Method> ranked(sizeof(UInt64), false, /*with_rank=*/true);
+    EXPECT_THROW((void)ranked.checkedEnd(key + "\x02\x80" + group), DB::Exception);
+
+    using StringMethod = decltype(AggregatedDataVariants::key_packed_string_two_level)::element_type;
+    const SpilledGroupRecord<StringMethod> string_format(0, false, false);
+    const std::string hash(sizeof(SpilledGroupRecord<StringMethod>::KeyRecord::StoredHash), '\0');
+    EXPECT_THROW((void)string_format.checkedEnd(hash + "\x02x"), DB::Exception);
+
+    using PackedMethod = decltype(AggregatedDataVariants::keys32_packed_string_two_level)::element_type;
+    const SpilledGroupRecord<PackedMethod> packed_format(sizeof(UInt16), false, false);
+    EXPECT_THROW((void)packed_format.checkedEnd("\x01"), DB::Exception);
 }
 
 /// The limit on temporary data breaks the stream in the middle of the first append. The next append to the same

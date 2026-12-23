@@ -6,6 +6,7 @@
 
 #include <base/defines.h>
 #include <base/types.h>
+#include <Common/Exception.h>
 #include <Common/PartitionedRecordBuffer.h>
 #include <IO/VarInt.h>
 #include <Interpreters/AdaptiveAggregation/StagedRecords.h>
@@ -15,6 +16,11 @@
 
 namespace DB
 {
+
+namespace ErrorCodes
+{
+    extern const int CORRUPTED_DATA;
+}
 
 /// The states of a group as its record holds them.
 struct SpilledGroupStates
@@ -51,14 +57,22 @@ struct SpilledGroupStatesField
             memcpy(to, states.bytes.data(), states.bytes.size());
     }
 
-    [[nodiscard]] SpilledGroupStates read(const char * from) const
+    [[nodiscard]] SpilledGroupStates read(const char * from, const char * block_end = nullptr) const
     {
-        const size_t stored_lead = readStagedUInt(from);
+        const size_t stored_lead = readStagedUInt(from, block_end);
+        checkStagedBytes(from, block_end, stored_lead >> 1);
         const char * const end = from + (stored_lead >> 1);
         SpilledGroupStates states;
         states.large = (stored_lead & 1) != 0;
         if (with_rank)
+        {
+            const char * const start = from;
             from = readVarUInt(states.rank, from, end - from);
+
+            /// `readVarUInt` stops at the tenth byte. Only the high bit of the rank fits there.
+            if (block_end && from - start == VAR_UINT_MAX_SIZE && from[-1] != 1)
+                throw Exception(ErrorCodes::CORRUPTED_DATA, "Invalid rank in a spilled aggregation group");
+        }
         states.bytes = {from, end};
         return states;
     }
@@ -154,9 +168,29 @@ struct SpilledGroupRecord
         return record;
     }
 
+    /// Checks the first record in `remaining` and returns the start of the next one. A NULL group
+    /// omits the key. A streamed group keeps its states outside the block. Both occupy a block of their own.
+    [[nodiscard]] const char * checkedEnd(std::string_view remaining, bool null_group = false, bool streamed = false) const
+    {
+        chassert(!remaining.empty());
+        const char * record = remaining.data();
+        const char * end = record + remaining.size();
+        const auto group = null_group ? states_field.read(record, end) : states(record, end);
+        const char * next = group.bytes.data() + group.bytes.size();
+        if (streamed && !group.bytes.empty())
+            throw Exception(ErrorCodes::CORRUPTED_DATA, "Unexpected inline states in a streamed aggregation group");
+        if ((streamed || null_group) && next != end)
+            throw Exception(ErrorCodes::CORRUPTED_DATA, "Unexpected data in a single spilled aggregation group");
+        return next;
+    }
+
     std::pair<const char *, size_t> key(const char * record) const { return key_record.key(record); }
 
-    [[nodiscard]] SpilledGroupStates states(const char * record) const { return states_field.read(record + key_record.bytes(record)); }
+    [[nodiscard]] SpilledGroupStates states(const char * record, const char * block_end = nullptr) const
+    {
+        const auto [pos, size] = key_record.key(record, block_end);
+        return states_field.read(pos + size, block_end);
+    }
 
     /// A count-first pass reads the number of rows in the group without deserializing its states.
     [[nodiscard]] UInt64 multiplicity(const char * record) const

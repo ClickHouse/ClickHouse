@@ -19,6 +19,7 @@ namespace DB
 
 namespace ErrorCodes
 {
+    extern const int CORRUPTED_DATA;
     extern const int LOGICAL_ERROR;
 }
 
@@ -203,6 +204,7 @@ bool AdaptiveSpillStreams::PartitionStream::readBack(
         return true;
 
     auto in = stream->read();
+    const size_t stream_bytes = stream->getStat().uncompressed_size;
     if (read_ahead && large_state_bytes > DBMS_DEFAULT_BUFFER_SIZE)
         in = std::make_unique<PartitionReadAhead>(std::move(in), *read_ahead);
 
@@ -210,24 +212,33 @@ bool AdaptiveSpillStreams::PartitionStream::readBack(
     PaddedPODArray<char> records;
     while (!in->eof())
     {
-        UInt8 kind = 0;
-        readBinaryLittleEndian(kind, *in);
+        UInt8 tag = 0;
+        readBinaryLittleEndian(tag, *in);
+        const auto kind = static_cast<BlockKind>(tag & ~streamed_flag);
+        const bool is_streamed = (tag & streamed_flag) != 0;
+        if (kind > BlockKind::NullGroup || (is_streamed && (kind == BlockKind::StagedRecords || group >= streamed_sizes.size())))
+            throw Exception(ErrorCodes::CORRUPTED_DATA, "Invalid adaptive aggregation spill block tag {}", static_cast<unsigned>(tag));
+
         UInt64 bytes = 0;
         readBinaryLittleEndian(bytes, *in);
+        if (!bytes || in->count() > stream_bytes || bytes > stream_bytes - in->count())
+            throw Exception(ErrorCodes::CORRUPTED_DATA, "Invalid adaptive aggregation spill block size {}", bytes);
         records.resize(bytes);
         in->readStrict(records.data(), bytes);
-        if (kind & streamed_flag)
+        if (is_streamed)
         {
-            const size_t size = streamed_sizes.at(group++);
+            const size_t size = streamed_sizes[group++];
             LimitReadBuffer states(*in, {.read_no_less = size, .read_no_more = size});
             SpilledGroupStream streamed{states, size};
-            if (!callback(static_cast<BlockKind>(kind & ~streamed_flag), records, &streamed))
+            if (!callback(kind, records, &streamed))
                 return false;
             states.ignoreAll();
         }
-        else if (!callback(static_cast<BlockKind>(kind), records, nullptr))
+        else if (!callback(kind, records, nullptr))
             return false;
     }
+    if (in->count() != stream_bytes || group != streamed_sizes.size())
+        throw Exception(ErrorCodes::CORRUPTED_DATA, "Incomplete adaptive aggregation spill stream");
     return true;
 }
 

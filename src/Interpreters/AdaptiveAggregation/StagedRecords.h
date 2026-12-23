@@ -18,6 +18,7 @@
 #include <Columns/ColumnString.h>
 #include <Columns/IColumn.h>
 #include <Common/Arena.h>
+#include <Common/Exception.h>
 #include <Common/HashTable/Hash.h>
 #include <Common/HashTable/HashTableKeyHolder.h>
 #include <Common/HashTable/KeysAndPackedString.h>
@@ -35,6 +36,11 @@
 
 namespace DB
 {
+
+namespace ErrorCodes
+{
+    extern const int CORRUPTED_DATA;
+}
 
 /// The divergence byte of a record, which tells whose slot fields the record carries (see
 /// `AdaptiveArgumentLayout::divergence_offset`): bit `k` stands for `AdaptiveArgumentLayout::sharing_slots[k]`.
@@ -284,17 +290,24 @@ inline char * ALWAYS_INLINE writeStagedUInt(char * to, size_t value)
     return to + 1 + sizeof(UInt32);
 }
 
-/// Reads the staged `UInt` at `from` and moves `from` past it.
-inline size_t ALWAYS_INLINE readStagedUInt(const char *& from)
+/// The spill reader supplies the end of the block. In-memory records and validated blocks need no checks.
+inline void ALWAYS_INLINE checkStagedBytes(const char * pos, const char * end, size_t bytes)
 {
-    const auto first = static_cast<UInt8>(*from);
+    if (end && bytes > static_cast<size_t>(end - pos)) [[unlikely]]
+        throw Exception(ErrorCodes::CORRUPTED_DATA, "Truncated record in an adaptive aggregation spill block");
+}
+
+/// Reads the staged `UInt` at `from` and moves `from` past it.
+inline size_t ALWAYS_INLINE readStagedUInt(const char *& from, const char * end = nullptr)
+{
+    checkStagedBytes(from, end, 1);
+    const auto first = static_cast<UInt8>(*from++);
     if (first < staged_uint_escape) [[likely]]
-    {
-        ++from;
         return first;
-    }
-    const size_t value = unalignedLoad<UInt32>(from + 1);
-    from += 1 + sizeof(UInt32);
+
+    checkStagedBytes(from, end, sizeof(UInt32));
+    const size_t value = unalignedLoad<UInt32>(from);
+    from += sizeof(UInt32);
     return value;
 }
 
@@ -577,13 +590,16 @@ struct StagedByteKeyRecord
         return writeStagedUInt(pos, key_size);
     }
 
-    static std::pair<const char *, size_t> key(const char * record)
+    static std::pair<const char *, size_t> key(const char * record, const char * end = nullptr)
     {
+        checkStagedBytes(record, end, count_offset);
         const char * pos = record + count_offset;
+
         /// The count precedes the size of the key.
         if constexpr (with_count)
-            readStagedUInt(pos);
-        const size_t size = readStagedUInt(pos);
+            readStagedUInt(pos, end);
+        const size_t size = readStagedUInt(pos, end);
+        checkStagedBytes(pos, end, size);
         return {pos, size};
     }
 
@@ -695,30 +711,34 @@ struct StagedKeysAndPackedStringKey
         copyPaddedKeyBytes(str.data(), str.size(), to + fixed_key.bytes);
     }
 
-    Fields ALWAYS_INLINE read(const char * record) const
+    Fields ALWAYS_INLINE read(const char * record, const char * end = nullptr) const
     {
         Fields fields;
+        checkStagedBytes(record, end, offset);
         const char * pos = record + offset;
-        const size_t lead_value = readStagedUInt(pos);
+        const size_t lead_value = readStagedUInt(pos, end);
         if constexpr (with_count)
             fields.count = static_cast<UInt32>(lead_value >> 1);
         else
             fields.string_size = lead_value;
         if (leadHasString(lead_value))
         {
+            checkStagedBytes(pos, end, sizeof(UInt32));
             fields.hash = unalignedLoad<UInt32>(pos);
             pos += sizeof(UInt32);
             if constexpr (with_count)
-                fields.string_size = readStagedUInt(pos);
+                fields.string_size = readStagedUInt(pos, end);
         }
         fields.key = pos;
         return fields;
     }
 
-    std::pair<const char *, size_t> key(const char * record) const
+    std::pair<const char *, size_t> key(const char * record, const char * end = nullptr) const
     {
-        const Fields fields = read(record);
-        return {fields.key, fixed_key.bytes + fields.string_size};
+        const Fields fields = read(record, end);
+        const size_t size = fixed_key.bytes + fields.string_size;
+        checkStagedBytes(fields.key, end, size);
+        return {fields.key, size};
     }
 
     UInt64 routingHash(const char * record) const
@@ -814,7 +834,7 @@ struct StagedKeysAndPackedStringRecord
 
     void writeKey(char * to, Keys keys, std::string_view str) const { key_layout.writeKey(to, keys, str); }
 
-    std::pair<const char *, size_t> key(const char * record) const { return key_layout.key(record); }
+    std::pair<const char *, size_t> key(const char * record, const char * end = nullptr) const { return key_layout.key(record, end); }
 
     size_t bytes(const char * record) const
     {
@@ -1305,7 +1325,11 @@ struct StagedFixedKeyRecord
         return record + key_offset;
     }
 
-    std::pair<const char *, size_t> key(const char * record) const { return {record + key_offset, fixed_key.bytes}; }
+    std::pair<const char *, size_t> key(const char * record, const char * end = nullptr) const
+    {
+        checkStagedBytes(record, end, stride);
+        return {record + key_offset, fixed_key.bytes};
+    }
 
     size_t bytes(const char *) const { return stride; }
 

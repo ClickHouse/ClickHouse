@@ -41,9 +41,9 @@ namespace DB
 
 namespace ErrorCodes
 {
+    extern const int CORRUPTED_DATA;
     extern const int UNKNOWN_AGGREGATED_DATA_VARIANT;
     extern const int FAULT_INJECTED;
-    extern const int LOGICAL_ERROR;
 }
 
 namespace FailPoints
@@ -183,6 +183,17 @@ namespace
         Format format, Table & table, const DB::AdaptiveRecordRanges & ranges, const Filter & filter, bool prefetch, Apply && apply)
     {
         StagedRecordWalk walk;
+
+        /// The first cursor to reach a spilled group checks it before hashing its key. The prefetch
+        /// cursor always runs ahead of the walk, so the walk can reuse the checked record.
+        const auto next_record = [&](const char * pos, const char * end) ALWAYS_INLINE
+        {
+            if constexpr (requires { format.checkedEnd({pos, end}); })
+                return format.checkedEnd({pos, end});
+            else
+                return pos + format.bytes(pos);
+        };
+
         const auto walk_ranges = [&]<bool with_prefetch>() ALWAYS_INLINE
         {
             /// A range is cold until its records are read, and the hardware prefetchers start a new stream
@@ -215,10 +226,11 @@ namespace
                     ++ahead_range;
                     request_range(ahead_range);
                 }
+                const char * next = next_record(ahead, ahead_end);
                 const UInt64 hash = format.hash(table, ahead);
                 if (filter.takes(hash))
                     prefetchStagedKey<Key>(table, format, ahead, hash);
-                ahead += format.bytes(ahead);
+                ahead = next;
             };
             if constexpr (with_prefetch)
                 for (size_t i = 0; i < DB::adaptive_drain_prefetch_look_ahead; ++i)
@@ -234,6 +246,7 @@ namespace
                 {
                     if constexpr (with_prefetch)
                         prefetch_next();
+                    const char * next = with_prefetch ? record + format.bytes(record) : next_record(record, end);
                     const UInt64 hash = format.hash(table, record);
                     if (filter.takes(hash))
                     {
@@ -244,7 +257,7 @@ namespace
                     {
                         ++walk.skipped;
                     }
-                    record += format.bytes(record);
+                    record = next;
                 }
             }
         };
@@ -658,12 +671,17 @@ private:
     template <typename F>
     void NO_INLINE forEachSpilledBlock(F && f, ThreadPool * read_ahead = nullptr) const
     {
+        const auto group_format = aggregator.spilledGroupRecordFormat<Method>();
         const auto read_block = [&](BlockKind kind, PaddedSpan<const char> block, SpilledGroupStream * streamed)
         {
             if (is_cancelled.load(std::memory_order_seq_cst))
                 return false;
+            if (kind == BlockKind::NullGroup && !keeps_null_key_slot<Method>)
+                throw Exception(ErrorCodes::CORRUPTED_DATA, "Unexpected NULL group in an adaptive aggregation spill block");
             task.ranges.clear();
             task.ranges.emplace_back(block.data(), block.size());
+            if (kind == BlockKind::NullGroup || streamed)
+                static_cast<void>(group_format.checkedEnd(task.ranges.front(), kind == BlockKind::NullGroup, streamed != nullptr));
             f(kind, task.ranges, streamed);
             return true;
         };
@@ -962,7 +980,6 @@ size_t NO_INLINE Aggregator::AdaptiveMergeUnit<Method>::drainSpilledBlocks(
                         if constexpr (MapAggregationMethod<Method>)
                         {
                             const char * record = ranges.front().data();
-                            chassert(SpilledGroupStatesField::bytes(record) == ranges.front().size());
                             const auto states = SpilledGroupStatesField{aggregator.ranksByCountState()}.read(record);
                             aggregator.takeSpilledStates(table.getNullKeyData(), inserted, states, streamed, arena, task);
                         }
@@ -970,8 +987,6 @@ size_t NO_INLINE Aggregator::AdaptiveMergeUnit<Method>::drainSpilledBlocks(
                     else
                         ++skipped;
                 }
-                else
-                    throw Exception(ErrorCodes::LOGICAL_ERROR, "A spill stream has the NULL group of a table whose method keeps no slot for it");
                 break;
         }
         if (!task.large_states.empty()
