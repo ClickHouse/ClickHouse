@@ -45,4 +45,4 @@ echo "--- writer"
 readonly_client --user "${writer}" -q "SELECT value FROM prometheusQuery(${CLICKHOUSE_DATABASE}.ts, 'up', 110)" 2>&1 \
     | grep -o -m1 'ACCESS_DENIED'
 
-$CLICKHOUSE_CLIENT -q "DROP USER ${reader}, ${writer}"
+$CLICKHOUSE_CLIENT -q "DROP TABLE ts; DROP USER ${reader}, ${writer}"
