@@ -1,13 +1,16 @@
 -- ALTER UPDATE of the TTL input
 1	200
+1	400
 2	100
-1	200
-2	100
+2	400
+1	600
+2	500
 -- MATERIALIZE TTL
-1	200
-2	100
+1	600
+2	500
 -- a deleted row that is not expired, between two expired rows of one group
 3	40
 -- a lightweight delete stored in a patch part
-1	200
-2	100
+1
+1	600
+2	500
