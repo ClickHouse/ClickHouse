@@ -39,6 +39,7 @@
 #include <Parsers/ParserCreateQuery.h>
 #include <Parsers/parseQuery.h>
 #include <Storages/IStorage.h>
+#include <Storages/StorageAlias.h>
 #include <Storages/StorageFactory.h>
 #include <Storages/StorageMaterializedView.h>
 #include <Storages/StorageTimeSeries.h>
@@ -201,6 +202,10 @@ namespace
 
     void checkSimpleAggregateFunctionsAsInBackup(const IStorage & storage, const ASTCreateQuery & create_from_backup, const ContextPtr & context)
     {
+        /// No data is restored into an `Alias`, and its target is a table with grants of its own.
+        if (typeid_cast<const StorageAlias *>(&storage))
+            return;
+
         /// The data of a TimeSeries table is restored into its inner tables, and that of a materialized view into its inner table.
         if (const auto * time_series = typeid_cast<const StorageTimeSeries *>(&storage))
         {

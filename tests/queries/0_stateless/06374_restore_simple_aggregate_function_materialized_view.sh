@@ -4,6 +4,7 @@
 
 # RESTORE with allow_different_table_def compares the SimpleAggregateFunction functions of the backup with those of the
 # inner table of a materialized view, into which its data is restored.
+# An Alias, which receives no data, is not compared.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -70,3 +71,13 @@ INSERT INTO \`$rmv_inner_sum\` VALUES (1, 25);
 OPTIMIZE TABLE \`$rmv_inner_sum\` FINAL;
 SELECT 'refreshable inner sum', * FROM \`$rmv_inner_sum\`;
 "
+
+# No data is restored into an Alias, so the functions of its target are not compared: the restore fails on the data.
+${CLICKHOUSE_CLIENT} -m --query "
+CREATE TABLE alias_target_max (k UInt8, s SimpleAggregateFunction(max, UInt64)) ENGINE = AggregatingMergeTree ORDER BY k;
+CREATE TABLE alias_to_max ENGINE = Alias(alias_target_max);
+"
+out=$(${CLICKHOUSE_CLIENT} --query "RESTORE TABLE src_mv AS alias_to_max FROM Disk('backups', '${CLICKHOUSE_TEST_UNIQUE_NAME}') SETTINGS allow_different_table_def = 1 FORMAT Null" 2>&1)
+echo "$out" | grep -o -m1 "must be empty"
+echo "SimpleAggregateFunction in the message: $(echo "$out" | grep -c -F "SimpleAggregateFunction")"
+${CLICKHOUSE_CLIENT} --query "SELECT 'alias target', count() FROM alias_target_max"

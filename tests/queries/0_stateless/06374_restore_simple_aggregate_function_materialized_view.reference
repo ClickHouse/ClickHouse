@@ -6,3 +6,6 @@ CANNOT_RESTORE_TABLE
 inner table in the message: 0
 refreshable inner max	0
 refreshable inner sum	1	55
+must be empty
+SimpleAggregateFunction in the message: 0
+alias target	0
