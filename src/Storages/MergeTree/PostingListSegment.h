@@ -54,4 +54,7 @@ struct TokenPostingsInfo;
 /// Checks only the segment itself: callers compare it with the row range of the token, see `TokenPostingsInfo::checkSegmentRowRange`.
 PostingListSegment readPostingListSegment(ReadBuffer & in, const TokenPostingsInfo & info, size_t segment_idx, TextIndexScoringKind scoring);
 
+/// Steps over the Index Section of a segment with `cardinality` row ids: the number of blocks, then the last row id and the offset of each block.
+void skipPostingsBlockIndex(ReadBuffer & in, UInt64 cardinality);
+
 }

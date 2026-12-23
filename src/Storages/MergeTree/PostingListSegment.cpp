@@ -1,6 +1,5 @@
 #include <Storages/MergeTree/PostingListSegment.h>
 #include <Storages/MergeTree/MergeTreeIndexText.h>
-#include <Storages/MergeTree/MergeTreeIndexTextPostingListCodec.h>
 #include <Storages/MergeTree/PostingListBlockCodec.h>
 #include <Common/Exception.h>
 #include <IO/ReadHelpers.h>
@@ -31,6 +30,85 @@ UInt32 requireUInt32(UInt64 value, std::string_view field_name)
     return static_cast<UInt32>(value);
 }
 
+/// Reads the number of blocks at the start of the Index Section and checks it against `cardinality`.
+UInt64 readBlockIndexSize(ReadBuffer & in, UInt64 cardinality)
+{
+    const UInt64 expected_num_blocks = (cardinality + IPostingListBlockCodec::BLOCK_SIZE - 1) / IPostingListBlockCodec::BLOCK_SIZE;
+    UInt64 num_blocks = 0;
+    readVarUInt(num_blocks, in);
+
+    if (num_blocks == 0 || num_blocks != expected_num_blocks)
+    {
+        throw Exception(ErrorCodes::CORRUPTED_DATA,
+            "Corrupted posting list segment: the Index Section has {} blocks while {} row ids take {} blocks",
+            num_blocks, cardinality, expected_num_blocks);
+    }
+
+    return num_blocks;
+}
+
+/// Reads the Index Section after the payload of `segment`: the last row id and the payload offset of every packed block.
+/// Checks that there is one entry per block, that both arrays are strictly increasing, that the first block
+/// does not end before the segment starts and that the offsets are inside the payload.
+void readBlockIndex(ReadBuffer & in, PostingListSegment & segment)
+{
+    auto & block_last_row_ids = segment.block_last_row_ids;
+    auto & block_offsets = segment.block_offsets;
+    const size_t payload_bytes = segment.payload_buffer.size();
+    const UInt64 num_blocks = readBlockIndexSize(in, segment.doc_count);
+
+    segment.block_count = num_blocks;
+    block_last_row_ids.resize(num_blocks);
+    for (size_t i = 0; i < num_blocks; ++i)
+    {
+        UInt64 last_row_id = 0;
+        readVarUInt(last_row_id, in);
+        block_last_row_ids[i] = requireUInt32(last_row_id, "block_last_row_id");
+
+        if (i > 0 && block_last_row_ids[i] <= block_last_row_ids[i - 1])
+        {
+            throw Exception(ErrorCodes::CORRUPTED_DATA,
+                "Corrupted posting list segment: last row ids of blocks are not strictly increasing at block {}: previous = {}, current = {}",
+                i, block_last_row_ids[i - 1], block_last_row_ids[i]);
+        }
+    }
+
+    if (block_last_row_ids.front() < segment.first_row_id)
+    {
+        throw Exception(ErrorCodes::CORRUPTED_DATA,
+            "Corrupted posting list segment: the first block ends at row id {} before the segment starts at row id {}",
+            block_last_row_ids.front(), segment.first_row_id);
+    }
+
+    block_offsets.resize(num_blocks);
+    for (size_t i = 0; i < num_blocks; ++i)
+    {
+        readVarUInt(block_offsets[i], in);
+
+        if (block_offsets[i] >= payload_bytes)
+        {
+            throw Exception(ErrorCodes::CORRUPTED_DATA,
+                "Corrupted posting list segment: offset {} of block {} is outside the payload of {} bytes",
+                block_offsets[i], i, payload_bytes);
+        }
+
+        if (i > 0 && block_offsets[i] <= block_offsets[i - 1])
+        {
+            throw Exception(ErrorCodes::CORRUPTED_DATA,
+                "Corrupted posting list segment: offsets of blocks are not strictly increasing at block {}: previous = {}, current = {}",
+                i, block_offsets[i - 1], block_offsets[i]);
+        }
+    }
+}
+
+}
+
+void skipPostingsBlockIndex(ReadBuffer & in, UInt64 cardinality)
+{
+    const UInt64 num_blocks = readBlockIndexSize(in, cardinality);
+
+    for (UInt64 i = 0; i < 2 * num_blocks; ++i)
+        ignoreVarUInt(in);
 }
 
 PostingListSegment readPostingListSegment(ReadBuffer & in, const TokenPostingsInfo & info, size_t segment_idx, TextIndexScoringKind scoring)
@@ -107,13 +185,11 @@ PostingListSegment readPostingListSegment(ReadBuffer & in, const TokenPostingsIn
 
     /// Index Section follows immediately after the payload in the .pst stream.
     /// No additional seek needed — just continue reading.
-    SegmentedPostingListCodec::readBlockIndex(
-        in, segment.doc_count, segment.first_row_id, payload_bytes, segment.block_last_row_ids, segment.block_offsets);
-
+    ///
     /// `advance` and the skip heuristics look up blocks by `block_last_row_ids`, and `decodeBlock` uses them as
-    /// delta bases of the next blocks. Together with the checks of `readBlockIndex` and `checkSegmentRowRange`,
-    /// this keeps every block boundary inside the segment range.
-    segment.block_count = segment.block_last_row_ids.size();
+    /// delta bases of the next blocks. The checks of `readBlockIndex` and `checkSegmentRowRange` keep every
+    /// block boundary inside the segment range.
+    readBlockIndex(in, segment);
     segment.tail_size = segment.doc_count % IPostingListBlockCodec::BLOCK_SIZE;
     return segment;
 }

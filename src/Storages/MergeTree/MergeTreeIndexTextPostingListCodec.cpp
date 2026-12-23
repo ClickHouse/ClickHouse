@@ -335,83 +335,6 @@ SegmentedPostingListCodec::SegmentData SegmentedPostingListCodec::readSegmentDat
     return segment_data;
 }
 
-/// Reads the number of blocks at the start of the Index Section and checks it against `cardinality`.
-static UInt64 readBlockIndexSize(ReadBuffer & in, UInt64 cardinality)
-{
-    const UInt64 expected_num_blocks = (cardinality + IPostingListBlockCodec::BLOCK_SIZE - 1) / IPostingListBlockCodec::BLOCK_SIZE;
-    UInt64 num_blocks = 0;
-    readVarUInt(num_blocks, in);
-
-    if (num_blocks == 0 || num_blocks != expected_num_blocks)
-    {
-        throw Exception(ErrorCodes::CORRUPTED_DATA,
-            "Corrupted posting list segment: the Index Section has {} blocks while {} row ids take {} blocks",
-            num_blocks, cardinality, expected_num_blocks);
-    }
-
-    return num_blocks;
-}
-
-/// Steps over the Index Section: the number of blocks, then the last row id and the offset of each block.
-static void skipBlockIndex(ReadBuffer & in, UInt64 cardinality)
-{
-    const UInt64 num_blocks = readBlockIndexSize(in, cardinality);
-
-    for (UInt64 i = 0; i < 2 * num_blocks; ++i)
-        ignoreVarUInt(in);
-}
-
-void SegmentedPostingListCodec::readBlockIndex(
-    ReadBuffer & in,
-    UInt64 cardinality,
-    UInt32 first_row_id,
-    UInt64 payload_bytes,
-    PaddedPODArray<UInt32> & block_last_row_ids,
-    PaddedPODArray<UInt64> & block_offsets)
-{
-    const UInt64 num_blocks = readBlockIndexSize(in, cardinality);
-
-    block_last_row_ids.resize(num_blocks);
-    for (size_t i = 0; i < num_blocks; ++i)
-    {
-        block_last_row_ids[i] = Header::readUInt32(in, "block last row id");
-
-        if (i > 0 && block_last_row_ids[i] <= block_last_row_ids[i - 1])
-        {
-            throw Exception(ErrorCodes::CORRUPTED_DATA,
-                "Corrupted posting list segment: last row ids of blocks are not strictly increasing at block {}: previous = {}, current = {}",
-                i, block_last_row_ids[i - 1], block_last_row_ids[i]);
-        }
-    }
-
-    if (block_last_row_ids.front() < first_row_id)
-    {
-        throw Exception(ErrorCodes::CORRUPTED_DATA,
-            "Corrupted posting list segment: the first block ends at row id {} before the segment starts at row id {}",
-            block_last_row_ids.front(), first_row_id);
-    }
-
-    block_offsets.resize(num_blocks);
-    for (size_t i = 0; i < num_blocks; ++i)
-    {
-        readVarUInt(block_offsets[i], in);
-
-        if (block_offsets[i] >= payload_bytes)
-        {
-            throw Exception(ErrorCodes::CORRUPTED_DATA,
-                "Corrupted posting list segment: offset {} of block {} is outside the payload of {} bytes",
-                block_offsets[i], i, payload_bytes);
-        }
-
-        if (i > 0 && block_offsets[i] <= block_offsets[i - 1])
-        {
-            throw Exception(ErrorCodes::CORRUPTED_DATA,
-                "Corrupted posting list segment: offsets of blocks are not strictly increasing at block {}: previous = {}, current = {}",
-                i, block_offsets[i - 1], block_offsets[i]);
-        }
-    }
-}
-
 void SegmentedPostingListCodec::decodeSelectedBlocks(const PostingListSegment & segment, PostingsBlockFilter & filter, PostingList & postings)
 {
     const auto block_codec = createPostingListBlockCodec(segment.codec_type);
@@ -465,7 +388,7 @@ void SegmentedPostingListCodec::decodeAllBlocks(const PostingListSegment & segme
 std::span<const std::byte> SegmentedPostingListCodec::readWeightsData(ReadBuffer & in, const Header & header, PaddedPODArray<char> & buffer)
 {
     chassert(weights_codec);
-    skipBlockIndex(in, header.cardinality);
+    skipPostingsBlockIndex(in, header.cardinality);
 
     /// The weights end with the arrays of the per-block `min_dl_byte` and `max_weight_minus_one`.
     const UInt64 num_blocks = (header.cardinality + BLOCK_SIZE - 1) / BLOCK_SIZE;
