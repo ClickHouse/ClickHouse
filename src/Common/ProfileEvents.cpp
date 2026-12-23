@@ -1355,6 +1355,10 @@ The server successfully detected this situation and will download merged part fr
     M(KafkaMessagesPolled, "Number of Kafka messages polled from the brokers to ClickHouse", ValueType::Number) \
     M(KafkaMessagesRead, "Number of Kafka messages already processed by ClickHouse", ValueType::Number) \
     M(KafkaMessagesFailed, "Number of Kafka messages ClickHouse failed to parse", ValueType::Number) \
+    M(KafkaBrokerDuplicateBatches, "Number of batches that producers sent again to the Kafka endpoint, and that were not stored again", ValueType::Number) \
+    M(KafkaBrokerFollowerResets, "Number of times when the Kafka endpoint had to establish its position in the table again", ValueType::Number) \
+    M(KafkaBrokerRemovedRanges, "Number of times when consumers of the Kafka endpoint skipped records, because they were removed while older ones still exist", ValueType::Number) \
+    M(KafkaBrokerExpiredProducers, "Number of states of idle Kafka producers that were removed from Keeper", ValueType::Number) \
     M(KafkaRowsRead, "Number of rows parsed from Kafka messages", ValueType::Number) \
     M(KafkaRowsRejected, "Number of parsed rows which were later rejected (due to rebalances / errors or similar reasons). Those rows will be consumed again after the rebalance.", ValueType::Number) \
     M(KafkaDirectReads, "Number of direct selects from Kafka tables since server start", ValueType::Number) \

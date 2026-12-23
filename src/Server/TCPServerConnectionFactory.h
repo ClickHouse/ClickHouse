@@ -26,6 +26,10 @@ public:
 
     virtual ~TCPServerConnectionFactory() = default;
 
+    /// The server does not accept connections anymore, the existing ones may still be running. The factory must finish its own
+    /// background work here, because the tables can be shut down before the factory is destroyed.
+    virtual void onServerStop() {}
+
     Poco::Net::TCPServerConnection * createConnection(const Poco::Net::StreamSocket & socket, TCPServer & tcp_server)
     {
         /// Refuse connections as soon as server is crashed.

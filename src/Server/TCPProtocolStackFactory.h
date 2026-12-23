@@ -80,6 +80,12 @@ public:
         }
     }
 
+    void onServerStop() override
+    {
+        for (auto & factory : stack)
+            factory->onServerStop();
+    }
+
     void append(TCPServerConnectionFactory::Ptr factory)
     {
         stack.push_back(std::move(factory));

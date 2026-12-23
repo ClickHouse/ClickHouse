@@ -23,6 +23,7 @@ enum class APIKey : Int16 // NOLINT(performance-enum-size)
     SyncGroup = 14,
     SASLHandshake = 17,
     APIVersions = 18,
+    InitProducerId = 22,
     SASLAuthenticate = 36,
 };
 
@@ -48,6 +49,7 @@ constexpr const char * apiKeyName(APIKey key)
         case APIKey::SyncGroup: return "SyncGroup";
         case APIKey::SASLHandshake: return "SASLHandshake";
         case APIKey::APIVersions: return "APIVersions";
+        case APIKey::InitProducerId: return "InitProducerId";
         case APIKey::SASLAuthenticate: return "SASLAuthenticate";
     }
     return "UNKNOWN";

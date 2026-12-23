@@ -53,11 +53,16 @@ inline constexpr Int16 INVALID_REPLICATION_FACTOR = 38;
 inline constexpr Int16 INVALID_REPLICA_ASSIGNMENT = 39;
 inline constexpr Int16 INVALID_CONFIG = 40;
 inline constexpr Int16 NOT_CONTROLLER = 41;
+inline constexpr Int16 OUT_OF_ORDER_SEQUENCE_NUMBER = 45;
+inline constexpr Int16 DUPLICATE_SEQUENCE_NUMBER = 46;
+inline constexpr Int16 INVALID_PRODUCER_EPOCH = 47;
+inline constexpr Int16 UNKNOWN_PRODUCER_ID = 59;
 /// The log directory of the partition has failed on its leader: another replica becomes the leader.
 inline constexpr Int16 KAFKA_STORAGE_ERROR = 56;
 inline constexpr Int16 SASL_AUTHENTICATION_FAILED = 58;
 inline constexpr Int16 GROUP_ID_NOT_FOUND = 69;
 inline constexpr Int16 FENCED_LEADER_EPOCH = 74;
+inline constexpr Int16 INVALID_RECORD = 87;
 inline constexpr Int16 UNKNOWN_LEADER_EPOCH = 75;
 inline constexpr Int16 UNSUPPORTED_COMPRESSION_TYPE = 76;
 /// A replica that is asked for an offset that it does not have yet (KIP-392).

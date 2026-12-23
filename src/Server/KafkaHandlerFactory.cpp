@@ -1,6 +1,7 @@
 #include <Server/KafkaHandlerFactory.h>
 
 #if !defined(OS_WINDOWS)
+#include <Access/Common/AccessFlags.h>
 #include <IO/ReadBufferFromPocoSocket.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteBufferFromPocoSocket.h>
@@ -8,12 +9,17 @@
 #include <Interpreters/Session.h>
 #include <Server/IServer.h>
 #include <Server/KafkaBroker.h>
+#include <Server/KafkaMemory.h>
 #include <Server/TCPServer.h>
 #include <Poco/Net/TCPServerConnection.h>
 #include <Poco/StringTokenizer.h>
 #include <Poco/Util/LayeredConfiguration.h>
 #include <Common/Exception.h>
+#include <Common/Stopwatch.h>
+#include <Common/parseAddress.h>
 #include <Common/logger_useful.h>
+
+#include <algorithm>
 
 namespace DB
 {
@@ -25,14 +31,34 @@ namespace ErrorCodes
 
 namespace
 {
+/// Requests and responses of all connections, each. Smaller requests are not counted.
+constexpr size_t max_memory_bytes = 512 << 20;
+constexpr size_t small_frame_bytes = 64 << 10;
+constexpr std::chrono::milliseconds max_wait_for_memory{10000};
+constexpr std::chrono::seconds max_wait_for_client{30};
+/// The default of Kafka. Clients connect again when they need to.
+constexpr double max_idle_seconds = 600;
+
 class KafkaHandler final : public Poco::Net::TCPServerConnection
 {
 public:
-    KafkaHandler(const Poco::Net::StreamSocket & socket_, TCPServer & tcp_, IServer & server_, const KafkaEndpoint & endpoint_)
+    KafkaHandler(
+        const Poco::Net::StreamSocket & socket_,
+        TCPServer & tcp_,
+        IServer & server_,
+        const KafkaEndpoint & endpoint_,
+        KafkaLog & log_,
+        KafkaWriter & writer_,
+        KafkaMemory & requests_,
+        KafkaMemory & responses_)
         : TCPServerConnection(socket_)
         , tcp(tcp_)
         , server(server_)
         , endpoint(endpoint_)
+        , log(log_)
+        , writer(writer_)
+        , requests(requests_)
+        , responses(responses_)
     {
     }
 
@@ -43,18 +69,25 @@ public:
             Session session(server.context(), ClientInfo::Interface::TCP);
             session.authenticate(endpoint.user, "", socket().peerAddress());
             auto context = session.makeSessionContext();
-            context->setSetting("enable_streaming_queries", Field(UInt64{1}));
-            context->setSetting("enable_parallel_replicas", Field(UInt64{0}));
-            context->setSetting("use_query_cache", Field(UInt64{0}));
             const auto address = socket().address();
-            KafkaBroker broker{session, endpoint, address.host().toString(), address.port()};
-            broker.validateTable();
+            KafkaBroker broker{session, endpoint, address.host().toString(), address.port(), log, writer, responses};
+            context->checkAccess(AccessType::SELECT, endpoint.table);
+            validateKafkaTable(context, endpoint);
+            log.start();
+            /// Who stops in the middle of a request or a response must not keep its memory.
+            socket().setReceiveTimeout(Poco::Timespan(max_wait_for_client.count(), 0));
+            socket().setSendTimeout(Poco::Timespan(max_wait_for_client.count(), 0));
             ReadBufferFromPocoSocket in(socket());
             AutoCanceledWriteBuffer<WriteBufferFromPocoSocket> out(socket());
+            Stopwatch idle;
             while (tcp.isOpen())
             {
                 if (!in.available() && !in.poll(1'000'000))
+                {
+                    if (idle.elapsedSeconds() > max_idle_seconds)
+                        break;
                     continue;
+                }
                 if (in.eof())
                     break;
 
@@ -62,17 +95,23 @@ public:
                 readBinaryBigEndian(size, in);
                 if (size < 8 || size > (8 << 20))
                     throw Exception(ErrorCodes::INCORRECT_DATA, "Invalid Kafka frame size {}", size);
-                String frame(size, '\0');
-                in.readStrict(frame.data(), frame.size());
-                Int32 wait_ms = 0;
-                auto response = broker.handle(frame, wait_ms);
-                if (response.empty())
-                    continue;
-
-                if (wait_ms > 0 && !in.available())
-                    in.poll(wait_ms * 1000);
-                out.write(response.data(), response.size());
-                out.next();
+                String response;
+                {
+                    /// The announced size, before any of it has arrived.
+                    std::optional<KafkaMemory::Lease> lease;
+                    if (static_cast<size_t>(size) > small_frame_bytes)
+                        lease.emplace(requests.reserve(size, max_wait_for_memory));
+                    String frame(size, '\0');
+                    in.readStrict(frame.data(), frame.size());
+                    response = broker.handle(frame);
+                }
+                if (!response.empty())
+                {
+                    out.write(response.data(), response.size());
+                    out.next();
+                }
+                broker.response_memory.reset();
+                idle.restart();
             }
             out.finalize();
         }
@@ -86,25 +125,49 @@ private:
     TCPServer & tcp;
     IServer & server;
     const KafkaEndpoint & endpoint;
+    KafkaLog & log;
+    KafkaWriter & writer;
+    KafkaMemory & requests;
+    KafkaMemory & responses;
 };
 
 class KafkaHandlerFactory final : public TCPServerConnectionFactory
 {
 public:
-    KafkaHandlerFactory(IServer & server_, KafkaEndpoint endpoint_)
+    KafkaHandlerFactory(IServer & server_, KafkaEndpoint endpoint_, size_t max_connections_)
         : server(server_)
+        , max_connections(max_connections_)
         , endpoint(std::move(endpoint_))
+        , log(server.context(), endpoint)
+        , writer(server.context(), log, endpoint)
     {
     }
 
     Poco::Net::TCPServerConnection * createConnectionImpl(const Poco::Net::StreamSocket & socket, TCPServer & tcp) override
     {
-        return new KafkaHandler(socket, tcp, server, endpoint);
+        /// Consumers stay connected, and the threads are shared with the other interfaces.
+        if (tcp.currentThreads() > max_connections)
+        {
+            LOG_WARNING(getLogger("KafkaHandler"), "Refusing connection from {}: there are already {}", socket.peerAddress().toString(), max_connections);
+            return nullptr;
+        }
+        return new KafkaHandler(socket, tcp, server, endpoint, log, writer, requests, responses);
+    }
+
+    void onServerStop() override
+    {
+        writer.stop();
+        log.stop();
     }
 
 private:
     IServer & server;
+    const size_t max_connections;
     KafkaEndpoint endpoint;
+    KafkaLog log;
+    KafkaWriter writer;
+    KafkaMemory requests{max_memory_bytes};
+    KafkaMemory responses{max_memory_bytes};
 };
 }
 
@@ -117,7 +180,34 @@ TCPServerConnectionFactory::Ptr createKafkaHandlerFactory(IServer & server, cons
     if (!user || user->empty() || topics.count() == 0 || partitions < 1 || partitions > 1024)
         throw Exception(ErrorCodes::INVALID_CONFIG_PARAMETER, "Kafka requires default_session_user, topics and 1 to 1024 partitions");
     StorageID table(config.getString(path + ".database"), config.getString(path + ".table"));
-    return new KafkaHandlerFactory(server, {*user, std::move(table), {topics.begin(), topics.end()}, partitions});
+
+    /// For example `1@first.example.com:9092,2@second.example.com:9092`.
+    const Int32 broker_id = config.getInt(path + ".broker_id", 1);
+    VectorWithMemoryTracking<KafkaBrokerAddress> brokers;
+    const Poco::StringTokenizer addresses(
+        config.getString(path + ".brokers", ""), ",", Poco::StringTokenizer::TOK_TRIM | Poco::StringTokenizer::TOK_IGNORE_EMPTY);
+    for (const auto & address : addresses)
+    {
+        const auto at = address.find('@');
+        if (at == String::npos)
+            throw Exception(ErrorCodes::INVALID_CONFIG_PARAMETER, "Kafka broker '{}' must have the form id@host:port", address);
+        const auto [host, port] = parseAddress(address.substr(at + 1), 0);
+        brokers.push_back({parse<Int32>(address.substr(0, at)), host, port});
+        for (size_t i = 0; i + 1 < brokers.size(); ++i)
+            if (brokers[i].id == brokers.back().id)
+                throw Exception(ErrorCodes::INVALID_CONFIG_PARAMETER, "Kafka broker id {} is used twice", brokers.back().id);
+    }
+    /// A producer that was idle for longer starts over with a new id, and can repeat its last batches then.
+    const std::chrono::seconds producer_expiration(config.getUInt(path + ".producer_expiration_seconds", 7 * 24 * 3600));
+    const auto max_connections = config.getUInt(path + ".max_connections", 1024);
+    if (!max_connections)
+        throw Exception(ErrorCodes::INVALID_CONFIG_PARAMETER, "Kafka max_connections must not be 0");
+    if (!brokers.empty() && !std::ranges::contains(brokers, broker_id, &KafkaBrokerAddress::id))
+        throw Exception(ErrorCodes::INVALID_CONFIG_PARAMETER, "Kafka broker_id {} is not among the brokers", broker_id);
+    return new KafkaHandlerFactory(
+        server,
+        {*user, std::move(table), {topics.begin(), topics.end()}, partitions, broker_id, std::move(brokers), producer_expiration},
+        max_connections);
 }
 }
 #endif
