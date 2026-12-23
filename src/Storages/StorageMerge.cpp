@@ -1499,7 +1499,12 @@ StorageMerge::StorageListWithLocks ReadFromMerge::getSelectedTables(
                     {
 
                         if  (!granted_select_on_all_tables)
-                            access->checkAccess(AccessType::SELECT, iterator->databaseName(), iterator->name(), column_names);
+                            access->checkAccess(
+                                AccessType::SELECT,
+                                iterator->databaseName(),
+                                iterator->name(),
+                                storage->getInMemoryMetadataPtr()->getColumns().getColumnNamesForSelectAccessCheck(
+                                    column_names, query_context, StorageID(iterator->databaseName(), iterator->name())));
 
                         auto table_lock = storage->lockForShare(query_context->getCurrentQueryId(), settings[Setting::lock_acquire_timeout]);
                         res.emplace_back(iterator->databaseName(), storage, std::move(table_lock), iterator->name());
@@ -1878,9 +1883,14 @@ bool StorageMerge::supportsTrivialCountOptimization(const StorageSnapshotPtr &, 
         if (!has_select_access)
         {
             const auto metadata = table->getInMemoryMetadataPtr();
-            for (const auto & column : metadata->getColumns())
+            const auto & columns = metadata->getColumns();
+            for (const auto & column : columns)
             {
-                if (access->isGranted(AccessType::SELECT, id.database_name, id.table_name, column.name))
+                if (access->isGranted(
+                        AccessType::SELECT,
+                        id.database_name,
+                        id.table_name,
+                        columns.getColumnNamesForSelectAccessCheck({column.name}, ctx, id).front()))
                 {
                     has_select_access = true;
                     break;

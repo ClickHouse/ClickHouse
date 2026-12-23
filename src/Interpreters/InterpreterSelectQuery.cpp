@@ -434,9 +434,14 @@ void checkAccessRightsForSelect(
         /// because `required_columns` will contain the name of a column of minimum size (see TreeRewriterResult::collectUsedColumns())
         /// which is probably not the same column as the column the current user has access to.
         auto access = context->getAccess();
-        for (const auto & column : table_metadata->getColumns())
+        const auto & columns = table_metadata->getColumns();
+        for (const auto & column : columns)
         {
-            if (access->isGranted(AccessType::SELECT, table_id.database_name, table_id.table_name, column.name))
+            if (access->isGranted(
+                    AccessType::SELECT,
+                    table_id.database_name,
+                    table_id.table_name,
+                    columns.getColumnNamesForSelectAccessCheck({column.name}, context, table_id).front()))
                 return;
         }
         throw Exception(
@@ -447,7 +452,14 @@ void checkAccessRightsForSelect(
     }
 
     /// General check.
-    context->checkAccess(AccessType::SELECT, table_id, syntax_analyzer_result.requiredSourceColumnsForAccessCheck());
+    if (table_metadata)
+        context->checkAccess(
+            AccessType::SELECT,
+            table_id,
+            table_metadata->getColumns().getColumnNamesForSelectAccessCheck(
+                syntax_analyzer_result.requiredSourceColumnsForAccessCheck(), context, table_id));
+    else
+        context->checkAccess(AccessType::SELECT, table_id, syntax_analyzer_result.requiredSourceColumnsForAccessCheck());
 }
 
 /// Settings-provided filters are user-controlled expressions over table columns and need the same check as the query.
