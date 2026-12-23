@@ -26,6 +26,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <limits>
 #include <mutex>
 
 namespace DB
@@ -353,25 +354,35 @@ void loadGranule(
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Text index {} produced a granule of unexpected type", index.index.name);
 }
 
-/// Whether the count of a part of several tokens or of a phrase decodes compressed postings of more than one block,
-/// the work that slices share. The postings of one block are small: the analysis folds them for the whole part
-/// for a search of tokens, and a phrase matches few rows with them. Uncompressed postings are only copied. Otherwise
-/// slices would add the cost of a wider pipeline and of the blocks they share.
-bool countDecodesPostings(const MergeTreeIndexGranuleText & granule, const TextSearchQuery & query)
+/// Whether the slices of a single part share enough work to pay for the wider pipeline.
+bool isWorthSplitting(const MergeTreeIndexGranuleText & granule, const TextSearchQuery & query)
 {
     const auto & analyzer = granule.getAnalyzer();
     if (analyzer.getQueryBuilder(query).is_failed)
         return false;
 
+    const bool is_phrase = query.getSearchMode() == TextSearchMode::Phrase;
     const auto & token_infos = analyzer.getAllTokenInfos();
-    const auto & tokens = query.getSearchMode() == TextSearchMode::Phrase ? query.getPhraseTokens() : query.getTokens();
+    UInt64 min_cardinality = std::numeric_limits<UInt64>::max();
 
-    return std::ranges::any_of(tokens, [&](const auto & token)
+    for (const auto & token : is_phrase ? query.getPhraseTokens() : query.getTokens())
     {
         auto it = token_infos.find(token);
-        return it != token_infos.end() && it->second->offsets.size() > 1
-            && (it->second->header & PostingsSerialization::Flags::IsCompressed);
-    });
+        if (it == token_infos.end())
+            continue;
+
+        /// The slices share the decoding of the compressed postings of several blocks. The analysis folds the postings
+        /// of one block for the whole part for a search of tokens, and uncompressed postings are only copied.
+        const auto & token_info = *it->second;
+        if (token_info.offsets.size() > 1 && (token_info.header & PostingsSerialization::Flags::IsCompressed))
+            return true;
+
+        min_cardinality = std::min<UInt64>(min_cardinality, token_info.cardinality);
+    }
+
+    /// A phrase also decodes and matches the positions of its candidates, which are at most the rows of its rarest token.
+    /// A single batch of candidates is matched faster than the slices are set up.
+    return is_phrase && min_cardinality > TextIndexPhraseChunkMatcher::CHUNK;
 }
 
 /// Counts matching rows of one part in the row range `slice` from the text-index posting metadata, without reading rows.
@@ -672,12 +683,14 @@ void ReadFromTextIndexCount::initializePipeline(QueryPipelineBuilder & pipeline,
     /// Every count handles a slice of the rows of a part: the cursors and the posting blocks are read for the slice only,
     /// a phrase is matched in whole chunks of the slice, and a count known for the whole part is reported by the slice
     /// at its beginning. So the parts are split into slices claimed by all streams, and a large part is counted in parallel.
-    /// The dictionary gives the count of one token and of a phrase of one token for the whole part, so for them each part
+    /// The dictionary gives the count of one token and of a phrase of one term for the whole part, so for them each part
     /// is one slice: a pipeline wider than the parts would only add its fixed cost, which is most of such a count.
+    /// A phrase that repeats one token, e.g. 'go go', is matched by positions like any other phrase.
     const auto & query = *resolved->query;
-    const bool is_phrase = query.getSearchMode() == TextSearchMode::Phrase;
-    const auto & query_tokens = is_phrase ? query.getPhraseTokens() : query.getTokens();
-    const bool split_parts = !std::ranges::all_of(query_tokens, [&](const auto & token) { return token == query_tokens.front(); });
+    const auto & tokens = query.getTokens();
+    const bool split_parts = query.getSearchMode() == TextSearchMode::Phrase
+        ? query.getPhraseTokens().size() > 1
+        : !std::ranges::all_of(tokens, [&](const auto & token) { return token == tokens.front(); });
 
     const size_t max_streams = std::max<size_t>(1, num_streams);
     auto divide_round_up = [](size_t value, size_t divisor) { return (value + divisor - 1) / divisor; };
@@ -703,15 +716,15 @@ void ReadFromTextIndexCount::initializePipeline(QueryPipelineBuilder & pipeline,
 
         bool split_part = split_parts;
 
-        /// The slices of a single part widen the pipeline from one stream, which runs in the calling thread. That pays
-        /// only if the count decodes large postings, which the dictionary of the part tells, so the granule is read here,
-        /// and the slices reuse it. The streams read the dictionaries of several parts.
+        /// The slices of a single part widen the pipeline from one stream, which runs in the calling thread. The dictionary
+        /// of the part tells whether that pays, so the granule is read here, and the slices reuse it.
+        /// The streams read the dictionaries of several parts.
         if (split_part && parts_with_rows == 1 && max_streams > 1)
         {
             PartIndexReadState read_state(part.data_part, *resolved, reader_settings);
             auto & shared_granule = state->granules[part_idx];
             loadGranule(shared_granule, read_state, *resolved, reader_settings);
-            split_part = countDecodesPostings(*shared_granule.granule, query);
+            split_part = isWorthSplitting(*shared_granule.granule, query);
         }
 
         /// A part gets a multiple of its share of the streams in slices of about equal size, so the streams finish together.

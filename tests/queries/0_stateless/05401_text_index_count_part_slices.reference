@@ -74,7 +74,17 @@ TextIndexCount × 4 0 → 1
 TextIndexCount 0 → 1
 two tokens	200000
 one token	600000
+frequent and rare token	200
 rare tokens	600
 rare tokens reversed	0
 normal read	200000
 normal read rare tokens	600
+phrase, one block
+(ReadFromTextIndexCount)
+TextIndexCount × 4 0 → 1
+(ReadFromTextIndexCount)
+TextIndexCount × 4 0 → 1
+two tokens	100000
+repeated token	100000
+normal read two tokens	100000
+normal read repeated token	100000

@@ -1,10 +1,10 @@
 -- Tags: no-parallel-replicas
 -- `ReadFromTextIndexCount` counts the parts in slices of rows claimed by all streams, so a large part is not counted by
 -- a single stream. A part gets a multiple of its share of the streams in slices of whole windows of the cursors
--- (65536 rows). The counts of one token and of a phrase of one token are given by the dictionary of each part, so their
--- parts are not split. A single part is split by a count of several tokens or of a phrase only if the count decodes
--- compressed postings of more than one block, which its dictionary, read at plan time, tells. The counts and the read rows
--- must match the normal read path.
+-- (65536 rows). The counts of one token and of a phrase of one term are given by the dictionary of each part, so their
+-- parts are not split. A single part is split only if its dictionary, read at plan time, tells that the count has enough
+-- work to share: it decodes compressed postings of more than one block, or the positions of more than one batch of
+-- candidates (16384 rows) of a phrase. The counts and the read rows must match the normal read path.
 
 SET enable_analyzer = 1;
 SET use_skip_indexes = 1;
@@ -24,6 +24,7 @@ SET force_primary_key_reverse_order = 0;
 DROP TABLE IF EXISTS tab;
 DROP TABLE IF EXISTS tab_none;
 DROP TABLE IF EXISTS tab_phrase;
+DROP TABLE IF EXISTS tab_phrase_one_block;
 
 CREATE TABLE tab
 (
@@ -202,16 +203,44 @@ WHERE explain LIKE '%TextIndexCount%';
 -- The phrase decodes the postings of many blocks of `alpha` and `beta`, so the single part is split.
 SELECT trimLeft(explain) FROM (EXPLAIN PIPELINE SELECT count() FROM tab_phrase WHERE hasPhrase(text, 'alpha beta') SETTINGS max_threads = 4)
 WHERE explain LIKE '%TextIndexCount%';
--- The postings of `gamma` and `delta` have one block each, so the single part is not split.
+-- The postings of `gamma` and `delta` have one block and only 600 rows, so the single part is not split.
 SELECT trimLeft(explain) FROM (EXPLAIN PIPELINE SELECT count() FROM tab_phrase WHERE hasPhrase(text, 'gamma delta') SETTINGS max_threads = 4)
 WHERE explain LIKE '%TextIndexCount%';
 SELECT 'two tokens', count() FROM tab_phrase WHERE hasPhrase(text, 'alpha beta') SETTINGS max_threads = 4, query_plan_optimize_count_from_text_index = 1;
 SELECT 'one token', count() FROM tab_phrase WHERE hasPhrase(text, 'alpha') SETTINGS max_threads = 4, query_plan_optimize_count_from_text_index = 1;
+SELECT 'frequent and rare token', count() FROM tab_phrase WHERE hasPhrase(text, 'beta gamma') SETTINGS max_threads = 4, query_plan_optimize_count_from_text_index = 1;
 SELECT 'rare tokens', count() FROM tab_phrase WHERE hasPhrase(text, 'gamma delta') SETTINGS max_threads = 4, query_plan_optimize_count_from_text_index = 1;
 SELECT 'rare tokens reversed', count() FROM tab_phrase WHERE hasPhrase(text, 'delta gamma') SETTINGS max_threads = 4, query_plan_optimize_count_from_text_index = 1;
 SELECT 'normal read', count() FROM tab_phrase WHERE hasPhrase(text, 'alpha beta') SETTINGS query_plan_optimize_count_from_text_index = 0;
 SELECT 'normal read rare tokens', count() FROM tab_phrase WHERE hasPhrase(text, 'gamma delta') SETTINGS query_plan_optimize_count_from_text_index = 0;
 
+-- Every token has one block of postings, but the phrases have many candidates, so the single part is split.
+-- A phrase that repeats one token is matched by positions too.
+CREATE TABLE tab_phrase_one_block
+(
+    id UInt64,
+    text String,
+    INDEX idx text TYPE text(tokenizer = splitByNonAlpha, support_phrase_search = 1, posting_list_codec = 'pfor') GRANULARITY 1
+)
+ENGINE = MergeTree ORDER BY id
+SETTINGS allow_experimental_text_index_phrase_search = 1, index_granularity = 8192, index_granularity_bytes = '10Mi';
+
+INSERT INTO tab_phrase_one_block SELECT number, multiIf(number % 4 = 0, 'go go go', number % 4 = 1, 'go stop go', number % 4 = 2, 'stop go go', 'go stop')
+FROM numbers(200000);
+
+OPTIMIZE TABLE tab_phrase_one_block FINAL;
+
+SELECT 'phrase, one block';
+SELECT trimLeft(explain) FROM (EXPLAIN PIPELINE SELECT count() FROM tab_phrase_one_block WHERE hasPhrase(text, 'go stop') SETTINGS max_threads = 4)
+WHERE explain LIKE '%TextIndexCount%';
+SELECT trimLeft(explain) FROM (EXPLAIN PIPELINE SELECT count() FROM tab_phrase_one_block WHERE hasPhrase(text, 'go go') SETTINGS max_threads = 4)
+WHERE explain LIKE '%TextIndexCount%';
+SELECT 'two tokens', count() FROM tab_phrase_one_block WHERE hasPhrase(text, 'go stop') SETTINGS max_threads = 4, query_plan_optimize_count_from_text_index = 1;
+SELECT 'repeated token', count() FROM tab_phrase_one_block WHERE hasPhrase(text, 'go go') SETTINGS max_threads = 4, query_plan_optimize_count_from_text_index = 1;
+SELECT 'normal read two tokens', count() FROM tab_phrase_one_block WHERE hasPhrase(text, 'go stop') SETTINGS query_plan_optimize_count_from_text_index = 0;
+SELECT 'normal read repeated token', count() FROM tab_phrase_one_block WHERE hasPhrase(text, 'go go') SETTINGS query_plan_optimize_count_from_text_index = 0;
+
 DROP TABLE tab;
 DROP TABLE tab_none;
 DROP TABLE tab_phrase;
+DROP TABLE tab_phrase_one_block;
