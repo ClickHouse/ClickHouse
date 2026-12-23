@@ -34,7 +34,6 @@ private:
     PaneStates pane_states;
     MapWithMemoryTracking<Int64, Chunks> closed_panes;
     std::optional<Int64> next_window_end;
-    std::optional<Int64> last_watermark;
 };
 
 }
