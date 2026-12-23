@@ -49,14 +49,15 @@ WHERE o.k < concat('0', toString(6 - getSetting('automatic_parallel_replicas_mod
 SETTINGS log_comment = 'setting_2';
 
 -- `generateRandomStructure` is not deterministic even within a query, so every analysis folds it to a value of its
--- own. Whichever key the filter selects, exactly one row has it.
+-- own. Whichever key the filter selects, exactly one row has it. The keys of the two analyses can coincide, so the
+-- filter also compares `j` with a whole structure: no row has it, and two structures almost never coincide.
 SELECT count() FROM (SELECT substring(s, 1, 2) AS p, count() AS c FROM t_autopr_filter_inner GROUP BY p) AS a
 JOIN t_autopr_filter_outer AS o ON a.p = substring(o.j, 1, 2)
-WHERE o.k = concat('0', toString(10000 + cityHash64(generateRandomStructure()) % 90000))
+WHERE o.k = concat('0', toString(10000 + cityHash64(generateRandomStructure()) % 90000)) AND o.j != generateRandomStructure()
 SETTINGS log_comment = 'random_1';
 SELECT count() FROM (SELECT substring(s, 1, 2) AS p, count() AS c FROM t_autopr_filter_inner GROUP BY p) AS a
 JOIN t_autopr_filter_outer AS o ON a.p = substring(o.j, 1, 2)
-WHERE o.k = concat('0', toString(10000 + cityHash64(generateRandomStructure()) % 90000))
+WHERE o.k = concat('0', toString(10000 + cityHash64(generateRandomStructure()) % 90000)) AND o.j != generateRandomStructure()
 SETTINGS log_comment = 'random_2';
 
 SET enable_parallel_replicas = 0, automatic_parallel_replicas_mode = 0;
