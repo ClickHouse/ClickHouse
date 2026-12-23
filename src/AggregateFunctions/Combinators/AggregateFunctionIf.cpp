@@ -4,6 +4,7 @@
 
 #include <Common/VectorWithMemoryTracking.h>
 #include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeTuple.h>
 
 #include <absl/container/inlined_vector.h>
@@ -47,7 +48,7 @@ public:
           * argument being blamed is a perfectly good argument of `sum`. Name what the argument is for and
           * what it has to be.
           */
-        if (!isUInt8(arguments.back()) && !arguments.back()->onlyNull())
+        if (!isUInt8(removeNullable(arguments.back())) && !arguments.back()->onlyNull())
             throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
                             "Illegal type {} of the last argument of an aggregate function with the {} "
                             "suffix: the last argument is the condition and must be UInt8. If the condition "
@@ -721,6 +722,8 @@ AggregateFunctionPtr AggregateFunctionIf::getOwnNullAdapter(
         return_type_is_nullable = false;
 
     bool need_to_serialize_flag = return_type_is_nullable || properties.returns_default_when_only_null;
+    if (typeid_cast<const DataTypeCustomSimpleAggregateFunction *>(getResultType()->getCustomName()))
+        return_type_is_nullable = false;
 
     if (arguments.size() <= 2 && arguments.front()->isNullable())
     {
