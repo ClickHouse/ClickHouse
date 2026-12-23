@@ -471,25 +471,18 @@ size_t HashJoinTable::grownBucketCells(size_t keys) const
 size_t HashJoinTable::bucketCellsBeforeGrowingTo(size_t cells) const
 {
     const size_t buckets = roundBuckets();
-    if (!buckets)
-        return 0;
-    const size_t current = std::max<size_t>(bufferSizeInCells() / buckets, 2);
-    auto cells_before = [&](auto grower)
+    /// The buckets of a two-level map have their own sizes, so any of them can grow from half of `cells`.
+    if (buckets != 1)
+        return buckets ? cells / 2 : 0;
+    HashJoin::JoinHashTableGrowerSingleLevel grower;
+    grower.setBufSize(std::max<size_t>(bufferSizeInCells(), 2));
+    size_t before = 0;
+    while (grower.bufSize() < cells)
     {
-        grower.setBufSize(current);
-        size_t before = 0;
-        while (grower.bufSize() < cells)
-        {
-            before = grower.bufSize();
-            grower.increaseSize();
-        }
-        return before;
-    };
-    if (buckets == 1)
-        return cells_before(HashJoin::JoinHashTableGrowerSingleLevel{});
-    HashJoin::JoinTwoLevelHashTableGrower grower;
-    grower.setRobinHoodMode(RobinHoodMode::Never, nullptr);
-    return cells_before(grower);
+        before = grower.bufSize();
+        grower.increaseSize();
+    }
+    return before;
 }
 
 template <HashJoin::Type TYPE, typename Maps>

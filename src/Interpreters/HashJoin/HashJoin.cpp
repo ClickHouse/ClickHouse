@@ -3922,9 +3922,8 @@ bool HashJoin::openRound(BuildRound & round, bool checked, bool refusal_frees_me
 
     RoundPlan plan = withOldBuffers(planRound(keys), round.max_workers);
     /// A round whose plan could take the join to `max_bytes_in_join` leaves the tables to grow as the keys come, from the sizes
-    /// that the earlier rounds gave them, and takes no sparser plan. If it checks the spill budget, it first tries to acquire
-    /// the tables that they grow to, then its plan, then smaller tables, each with the old buffer of the last growth, and the
-    /// tables grow no further than the size that it acquired.
+    /// that the earlier rounds gave them, and takes no sparser plan. A checked one acquires the tables that they grow to, or
+    /// smaller ones, and the tables grow no further.
     const size_t max_bytes_in_join = table_join->sizeLimits().max_bytes;
     const bool may_reach_max_bytes = max_bytes_in_join && state.checks_join_size_limits.load(std::memory_order_relaxed)
         && JoinSpillBudget::add(getTotalByteCount(), plan.bytes()) >= max_bytes_in_join;
@@ -3980,9 +3979,9 @@ bool HashJoin::openRound(BuildRound & round, bool checked, bool refusal_frees_me
             acquired = acquire(plan);
         if (!acquired)
         {
-            /// A bucket that grows as the keys come takes the Robin Hood mode only by itself.
+            /// On memory pressure only a sized round puts its buckets in the Robin Hood mode.
             const auto smaller = planWithSmallerBuckets(keys, plan);
-            if (smaller && !(may_reach_max_bytes && smaller->robin_hood))
+            if (smaller && !(may_reach_max_bytes && smaller->robin_hood && table.robinHoodOnMemoryPressure()))
             {
                 plan = withOldBuffers(*smaller, round.max_workers, /*grows_with_keys=*/may_reach_max_bytes);
                 acquired = acquire(plan);
