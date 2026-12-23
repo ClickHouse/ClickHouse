@@ -175,6 +175,17 @@ std::string EvictionCandidates::FailedCandidates::getFirstErrorMessage() const
     return "";
 }
 
+EvictionCandidate::EvictionCandidate(const FileSegmentMetadataPtr & metadata_)
+    : metadata(metadata_)
+    , disk_accounted_size(metadata->file_segment->getDiskAccountedSize())
+{
+}
+
+const FileSegment & EvictionCandidate::fileSegment() const
+{
+    return *metadata->file_segment;
+}
+
 EvictionCandidates::EvictionCandidates(IFileCachePriority::OnEvictCallback on_evict_callback_)
     : log(getLogger("EvictionCandidates"))
     , on_evict_callback(std::move(on_evict_callback_))
@@ -209,7 +220,7 @@ EvictionCandidates::~EvictionCandidates()
         // Reset the evicting state
         // (as the corresponding file segments were not yet removed).
         for (const auto & candidate : key_candidates.candidates)
-            candidate->resetEvictingFlag();
+            candidate.metadata->resetEvictingFlag();
     }
 }
 
@@ -231,11 +242,11 @@ void EvictionCandidates::add(const FileSegmentMetadataPtr & candidate, LockedKey
     {
         /// `removeQueueEntries` takes one write lock per guard and iterates all candidates of
         /// each key under it, so all candidates of one key must share that guard.
-        chassert(&it->second.candidates.front()->getQueueIterator()->getPriorityGuard() == guard,
+        chassert(&it->second.candidates.front().metadata->getQueueIterator()->getPriorityGuard() == guard,
                  "Candidate's guard differs from previously registered guard for the same key");
     }
 
-    it->second.candidates.push_back(candidate);
+    it->second.candidates.emplace_back(candidate);
     candidate->setEvictingFlag(locked_key);
     ++candidates_size;
     candidates_bytes += candidate->size();
@@ -266,8 +277,8 @@ void EvictionCandidates::removeQueueEntries()
             auto locked_key = key_candidates.key_metadata->lock();
             for (auto & candidate : key_candidates.candidates)
             {
-                chassert(candidate->releasable());
-                auto queue_iterator = candidate->getQueueIterator();
+                chassert(candidate.metadata->releasable());
+                auto queue_iterator = candidate.metadata->getQueueIterator();
 
                 /// `lock` must protect this iterator's queue: `queue_iterator->remove` below
                 /// mutates that queue and must not run under a different mutex.
@@ -275,12 +286,12 @@ void EvictionCandidates::removeQueueEntries()
 
                 /// Save the inner queue type before invalidation so we can
                 /// restore entries to their original queue if dynamic resize fails.
-                original_queue_types[candidate.get()] = queue_iterator->getNestedOrThis()->getType();
+                original_queue_types[candidate.metadata.get()] = queue_iterator->getNestedOrThis()->getType();
 
                 /// The entry is removed under the same write lock right after, so use
                 /// `invalidateBeforeRemove` to skip registering it for background cleanup.
                 queue_iterator->invalidateBeforeRemove(lock);
-                candidate->file_segment->markDelayedRemovalAndResetQueueIterator();
+                candidate.metadata->file_segment->markDelayedRemovalAndResetQueueIterator();
 
                 /// We need to set removed flag in file segment metadata,
                 /// because in dynamic cache resize we first remove queue entries,
@@ -289,7 +300,7 @@ void EvictionCandidates::removeQueueEntries()
                 /// In ordinary eviction we use `evicting` flag for this purpose,
                 /// but here we cannot, because `evicting` is a property of a queue entry,
                 /// but at this point for dynamic cache resize we have already deleted all queue entries.
-                candidate->setRemovedFlag(*locked_key);
+                candidate.metadata->setRemovedFlag(*locked_key);
 
                 queue_iterator->remove(lock);
             }
@@ -303,7 +314,7 @@ void EvictionCandidates::restoreKeyCandidates(
     const CachePriorityGuard::WriteLock & lock,
     const CacheStateGuard::Lock & state_lock,
     const KeyMetadataPtr & key_metadata,
-    const std::vector<FileSegmentMetadataPtr> & key_candidates)
+    const std::vector<EvictionCandidate> & key_candidates)
 {
     auto locked_key = key_metadata->tryLock();
     if (!locked_key)
@@ -319,10 +330,10 @@ void EvictionCandidates::restoreKeyCandidates(
     {
         try
         {
-            const auto & file_segment = candidate->file_segment;
+            const auto & file_segment = candidate.metadata->file_segment;
             /// `FileSegmentMetadata::size` is the reserved size, which for a partially
             /// downloaded segment is larger than the downloaded size logged below.
-            const auto restored_size = candidate->size();
+            const auto restored_size = candidate.metadata->size();
 
             LOG_DEBUG(
                 log, "Adding back file segment {}:{}, restored size: {}, downloaded size: {}",
@@ -332,18 +343,18 @@ void EvictionCandidates::restoreKeyCandidates(
                 key_metadata,
                 file_segment->offset(),
                 restored_size,
-                getOriginalQueueType(candidate.get()),
+                getOriginalQueueType(candidate.metadata.get()),
                 lock,
                 &state_lock);
 
-            candidate->setRemovedFlag(*locked_key, /* value */false);
+            candidate.metadata->setRemovedFlag(*locked_key, /* value */false);
             file_segment->restoreQueueIteratorAfterDelayedRemoval(restored_iterator);
         }
         catch (...)
         {
             tryLogCurrentException(
                 log, fmt::format("Failed to restore queue entry for {}:{}",
-                                 key_metadata->key, candidate->file_segment->offset()));
+                                 key_metadata->key, candidate.fileSegment().offset()));
             chassert(false);
         }
     }
@@ -373,23 +384,6 @@ void EvictionCandidates::restoreFailedQueueEntries(
         restoreKeyCandidates(priority, lock, state_lock, key_candidates.key_metadata, key_candidates.candidates);
     }
 }
-
-/// A candidate which passed `checkCandidateCanBeEvicted`.
-struct EvictionCandidates::CheckedCandidate
-{
-    explicit CheckedCandidate(const FileSegmentMetadataPtr & candidate_)
-        : candidate(candidate_)
-        , disk_accounted_size(candidate->file_segment->getDiskAccountedSize())
-    {
-    }
-
-    const FileSegment & fileSegment() const { return *candidate->file_segment; }
-
-    FileSegmentMetadataPtr candidate;
-    /// Taken before the detach, after which `FileSegment::getDiskAccountedSize` returns
-    /// the reserved size, not the aligned one which `FilesystemCacheSize` counts.
-    size_t disk_accounted_size;
-};
 
 void EvictionCandidates::evict()
 {
@@ -421,8 +415,8 @@ void EvictionCandidates::evict()
 
             /// Delete the files without the key lock:
             /// an evicting or removed file segment is hidden from everyone else.
-            for (const auto & checked_candidate : chunk)
-                key_metadata->removeFileOfFileSegment(checked_candidate.fileSegment(), /* can_be_broken */false);
+            for (const auto & candidate : chunk)
+                key_metadata->removeFileOfFileSegment(candidate.fileSegment(), /* can_be_broken */false);
 
             fiu_do_on(FailPoints::file_cache_pause_eviction_after_removing_files, {
                 FailPointInjection::pauseFailPoint(FailPoints::file_cache_pause_eviction_after_removing_files);
@@ -444,8 +438,8 @@ void EvictionCandidates::evict()
 
                 FailPointInjection::pauseFailPoint(FailPoints::file_cache_pause_eviction_with_locked_key);
 
-                for (const auto & checked_candidate : chunk)
-                    eraseCandidateFromKeyMetadata(checked_candidate.fileSegment(), locked_key);
+                for (const auto & candidate : chunk)
+                    eraseCandidateFromKeyMetadata(candidate.fileSegment(), locked_key);
             }
 
             /// Call the callbacks, again without the key lock.
@@ -472,15 +466,15 @@ void EvictionCandidates::takeCandidatesChunk(
     {
         try
         {
-            checkCandidateCanBeEvicted(*candidate);
-            chunk.emplace_back(candidate);
+            assertCandidateCanBeEvicted(*candidate.metadata);
+            chunk.push_back(candidate);
         }
         catch (...)
         {
             const auto error_message = getCurrentExceptionMessage(true);
 
             /// Sum up reserved size, which is the queue entry size.
-            failed_candidates.total_cache_size += candidate->size();
+            failed_candidates.total_cache_size += candidate.metadata->size();
             failed_candidates.total_cache_elements += 1;
             failed_key_candidates.candidates.push_back(candidate);
             failed_key_candidates.error_messages.push_back(error_message);
@@ -488,15 +482,15 @@ void EvictionCandidates::takeCandidatesChunk(
             ProfileEvents::increment(ProfileEvents::FilesystemCacheFailedEvictionCandidates);
 
             LOG_ERROR(log, "Failed to evict file segment ({}): {}",
-                      candidate->file_segment->getInfoForLog(), error_message);
+                      candidate.fileSegment().getInfoForLog(), error_message);
         }
     }
 
     /// Shrink the list only now: the destructor resets the evicting flag of whatever is still in it.
-    candidates_of_key.resize(candidates_of_key.size() - chunk_size);
+    candidates_of_key.erase(candidates_of_key.end() - chunk_size, candidates_of_key.end());
 }
 
-void EvictionCandidates::checkCandidateCanBeEvicted(const FileSegmentMetadata & candidate) const
+void EvictionCandidates::assertCandidateCanBeEvicted(const FileSegmentMetadata & candidate) const
 {
     if (!candidate.releasable())
     {
@@ -574,11 +568,11 @@ void EvictionCandidates::callOnEvictCallbacks(const CandidatesChunk & chunk, con
     if (!on_evict_callback)
         return;
 
-    for (const auto & checked_candidate : chunk)
+    for (const auto & candidate : chunk)
     {
         try
         {
-            on_evict_callback(checked_candidate.fileSegment(), checked_candidate.disk_accounted_size, user_id);
+            on_evict_callback(candidate.fileSegment(), candidate.disk_accounted_size, user_id);
         }
         catch (...)
         {

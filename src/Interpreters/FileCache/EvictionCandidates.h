@@ -112,6 +112,19 @@ private:
     AbslFlatHashSet<CacheUsagePtr> kept_alive_cache_usage;
 };
 
+/// A file segment chosen for eviction. Its queue entry is evicting or removed, which hides it from everyone else.
+struct EvictionCandidate
+{
+    explicit EvictionCandidate(const FileSegmentMetadataPtr & metadata_);
+
+    const FileSegment & fileSegment() const;
+
+    FileSegmentMetadataPtr metadata;
+    /// Taken while the file segment is attached: after the detach `FileSegment::getDiskAccountedSize`
+    /// returns the reserved size, not the aligned one which `FilesystemCacheSize` counts.
+    size_t disk_accounted_size;
+};
+
 class EvictionCandidates : private boost::noncopyable
 {
 public:
@@ -178,7 +191,7 @@ public:
         KeyMetadataPtr key_metadata;
         /// Guard of the queue holding these entries; all candidates of one key share it.
         CachePriorityGuard * guard;
-        std::vector<FileSegmentMetadataPtr> candidates;
+        std::vector<EvictionCandidate> candidates;
         std::vector<std::string> error_messages;
     };
     struct FailedCandidates
@@ -211,11 +224,10 @@ private:
         const CachePriorityGuard::WriteLock & lock,
         const CacheStateGuard::Lock & state_lock,
         const KeyMetadataPtr & key_metadata,
-        const std::vector<FileSegmentMetadataPtr> & key_candidates);
+        const std::vector<EvictionCandidate> & key_candidates);
 
     /// `evict` handles the candidates of a key in chunks: one key lock hold per chunk.
-    struct CheckedCandidate;
-    using CandidatesChunk = VectorWithMemoryTracking<CheckedCandidate>;
+    using CandidatesChunk = VectorWithMemoryTracking<EvictionCandidate>;
     static constexpr size_t max_candidates_chunk_size = 100;
 
     /// Moves up to `max_candidates_chunk_size` candidates out of `key_candidates`:
@@ -224,7 +236,7 @@ private:
         KeyCandidates & key_candidates,
         CandidatesChunk & chunk,
         KeyCandidates & failed_key_candidates);
-    void checkCandidateCanBeEvicted(const FileSegmentMetadata & candidate) const;
+    void assertCandidateCanBeEvicted(const FileSegmentMetadata & candidate) const;
 
     void eraseCandidateFromKeyMetadata(const FileSegment & file_segment, LockedKey & locked_key);
 
