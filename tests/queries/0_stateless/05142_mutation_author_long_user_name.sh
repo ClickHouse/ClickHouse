@@ -23,6 +23,7 @@ INSERT INTO t_mutation_author_long_user_name VALUES (1, 'a');
 
 CREATE USER \`$LONG_USER\` IDENTIFIED WITH no_password;
 GRANT ALTER UPDATE ON *.* TO \`$LONG_USER\`;
+GRANT SELECT ON ${CLICKHOUSE_DATABASE}.* TO \`$LONG_USER\`;
 "
 
 # The name is longer than the supported 256 bytes, so the mutation is refused.

@@ -23,8 +23,10 @@ CREATE TABLE test_mutations_author_regular (id UInt64, value String) ENGINE = Me
 CREATE TABLE test_mutations_author_replicated (id UInt64, value String) ENGINE = ReplicatedMergeTree ('/clickhouse/{database}/test_mutations_author_replicated', '1') ORDER BY id SETTINGS persist_mutation_author = 1;
 CREATE USER \`$USER\` IDENTIFIED WITH no_password;
 GRANT ALTER UPDATE ON *.* TO \`$USER\`;
+GRANT SELECT ON ${CLICKHOUSE_DATABASE}.* TO \`$USER\`;
 CREATE USER $SPECIAL IDENTIFIED WITH no_password;
 GRANT ALTER UPDATE ON *.* TO $SPECIAL;
+GRANT SELECT ON ${CLICKHOUSE_DATABASE}.* TO $SPECIAL;
 
 INSERT INTO test_mutations_author_regular VALUES (1, 'a'), (2, 'b'), (3, 'c');
 INSERT INTO test_mutations_author_replicated VALUES (4, 'e'), (5, 'f'), (6, 'g');
