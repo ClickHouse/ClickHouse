@@ -35,9 +35,7 @@ inline constexpr size_t ADAPTIVE_AGGREGATION_NUM_BUCKETS = 256;
 /// few groups with growing states, such as `uniqExact` per region, keep learning. Each table freezes
 /// on its own bounds alone: a bound on the memory of the whole aggregation would let the growth of
 /// some tables freeze the others. A table that reaches no bound is small and keeps learning, like a
-/// small baseline table. Over the external-aggregation threshold a learning table that holds enough
-/// memory, or a frozen one whose states keep growing, is written to disk, and its thread learns its
-/// keys again from empty.
+/// small baseline table.
 ///
 /// One guard hands the work back to the baseline path when freezing cannot pay: when a thread's
 /// staged stream proves to repeat the same keys over and over, the thread thaws its table. A key's
@@ -46,17 +44,26 @@ inline constexpr size_t ADAPTIVE_AGGREGATION_NUM_BUCKETS = 256;
 /// per distinct key exceed a bound, which stands repetitive streams down early in proportion to how
 /// heavy their keys and arguments are. Unless the aggregation has a single input stream, it fires
 /// only while the staged records are a fair share of the thread's rows: a table that absorbs nearly
-/// every row in place loses little to a sliver of repeated misses.
+/// every row in place loses little to a sliver of repeated misses. Once at least half of the frozen
+/// threads of a run thaw, the hash-table statistics keep that verdict, and the threads of the later
+/// runs of the query start thawed.
+///
+/// Over the external-aggregation threshold a thread writes its staged records to disk, and its local
+/// table as well once that frees enough memory: a frozen table takes no new keys, so only the growth
+/// of its states counts. A table goes to disk group by group. Each group becomes a record of its key
+/// and its serialized aggregate states, and joins the staged records of the partition that its key's
+/// hash falls in. The thread then goes on with an empty table: a thawed thread aggregates into it as
+/// before, and any other learns its keys again.
 ///
 /// Merge phase: at the end of input every thread hands its partitions to the session and indexes the cells of its
 /// local table by the same partitions. The merge task owning bucket b then merges the bucket's partitions a few at a
-/// time: it drains every thread's records of those partitions and the locals' cells in them into one table sized for
-/// them, converts that table into a chunk and frees the partitions' memory, so the table stays in the cache and the
-/// staged memory shrinks as the merge proceeds. When the aggregation feeds a top-K by `count`, `uniqExact` or
-/// `uniqExactIf`, the merge tasks share the threshold that the converted units set (see `AdaptiveTopKThreshold`), and
-/// every conversion drops the groups ranked worse. For a descending order the merge also skips the partitions, records
-/// and cells whose groups provably cannot reach the top (see `AdaptiveTopKPruning`); for an ascending one it skips the
-/// units left once the top is settled.
+/// time: it drains every thread's records of those partitions, from disk and from memory, and the locals' cells in them
+/// into one table sized for them, converts that table into a chunk and frees the partitions' memory, so the table stays
+/// in the cache and the staged memory shrinks as the merge proceeds. When the aggregation feeds a top-K by `count`,
+/// `uniqExact` or `uniqExactIf`, the merge tasks share the threshold that the converted units set (see
+/// `AdaptiveTopKThreshold`), and every conversion drops the groups ranked worse. For a descending order the merge also
+/// skips the partitions, records and cells whose groups provably cannot reach the top (see `AdaptiveTopKPruning`); for
+/// an ascending one it skips the units left once the top is settled.
 ///
 /// The net effect: frequent keys stay in small cache-resident tables, and a rare key is stored
 /// and emplaced exactly once, by one thread, instead of once per thread that saw it.
@@ -97,8 +104,11 @@ class AdaptivePartitionLayout;
 /// The threshold of a top-K by `count`, `uniqExact` or `uniqExactIf` that the merge threads share.
 class AdaptiveTopKThreshold;
 
-/// The staged records of one partition as contiguous byte ranges of whole records: a producer's chunk, or a block
-/// read back from a spill stream.
+/// The states of a group that went to disk with its table, as the merge reads them from the group's record.
+struct SpilledGroupStates;
+
+/// The records of one partition as contiguous byte ranges of whole records: a producer's chunk of staged records, or
+/// a block read back from a spill stream.
 using AdaptiveRecordRanges = std::vector<std::string_view>;
 
 }

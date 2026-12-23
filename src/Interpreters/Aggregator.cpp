@@ -3261,15 +3261,15 @@ bool Aggregator::executeOnBlock(Columns columns,
     /// Only an adaptive producer reads the table's tracker on its own. The other decisions read the aggregator's
     /// tracker, which adds up the table's, so without an adaptive producer the scope stays closed and spares every block
     /// two tracker switches, which a stream of small blocks feels. A thread reports its allocations to its tracker in
-    /// batches, and the switch holds the unreported ones back until the scope ends. A scope in which the table may
-    /// freeze reports them to the table's tracker first: the write of a learning table reads the table's tracked
-    /// memory, and the freeze takes it as the base of its growth (see `adaptiveTableWorthSpilling` and
+    /// batches, and the switch holds the unreported ones back until the scope ends. The scope before the decisions on
+    /// the table reports them to the table's tracker first: the write of a learning or thawed table reads the table's
+    /// tracked memory, and the freeze takes it as the base of its growth (see `adaptiveTableWorthSpilling` and
     /// `freezeAdaptive`).
-    const auto aggregator_scope = [&](std::optional<MemoryTrackerSwitcher> & scope, bool table_may_freeze)
+    const auto aggregator_scope = [&](std::optional<MemoryTrackerSwitcher> & scope, bool reports_table_memory)
     {
         if (aggregator_tracker && adaptive)
         {
-            if (table_may_freeze)
+            if (reports_table_memory)
                 CurrentThread::flushUntrackedMemory();
             scope.emplace(aggregator_tracker);
         }
@@ -3304,7 +3304,7 @@ bool Aggregator::executeOnBlock(Columns columns,
     /// time.
     SCOPE_EXIT({
         std::optional<MemoryTrackerSwitcher> scope;
-        aggregator_scope(scope, /*table_may_freeze=*/false);
+        aggregator_scope(scope, /*reports_table_memory=*/false);
         Columns().swap(materialized_columns);
         NestedColumnsHolder().swap(nested_columns_holder);
         AggregateFunctionInstructions().swap(aggregate_functions_instructions);
@@ -3318,7 +3318,7 @@ bool Aggregator::executeOnBlock(Columns columns,
         }
     });
     std::optional<MemoryTrackerSwitcher> block_columns_scope;
-    aggregator_scope(block_columns_scope, /*table_may_freeze=*/false);
+    aggregator_scope(block_columns_scope, /*reports_table_memory=*/false);
 
     /// The rows that refer to the same rows of the nested columns of replicated keys have equal keys, and it is
     /// known before the keys are materialized, hashed and compared. Without aggregate functions only the first
@@ -3444,7 +3444,7 @@ bool Aggregator::executeOnBlock(Columns columns,
         /// The frozen adaptive path updates hits in the local table and stages misses as delayed records
         /// in the producer's partition buffers for the merge.
         std::optional<MemoryTrackerSwitcher> scope;
-        aggregator_scope(scope, /*table_may_freeze=*/false);
+        aggregator_scope(scope, /*reports_table_memory=*/false);
         if (key_groups)
         {
             /// A lone `count` (see above): the key columns hold a row per group of rows.
@@ -3476,7 +3476,7 @@ bool Aggregator::executeOnBlock(Columns columns,
         if (split < row_end)
         {
             std::optional<MemoryTrackerSwitcher> scope;
-            aggregator_scope(scope, /*table_may_freeze=*/true);
+            aggregator_scope(scope, /*reports_table_memory=*/true);
             freezeAdaptive(result, *adaptive);
             executeFrozen(
                 columns,
@@ -3522,22 +3522,8 @@ bool Aggregator::executeOnBlock(Columns columns,
     if (adaptive)
     {
         std::optional<MemoryTrackerSwitcher> scope;
-        aggregator_scope(scope, /*table_may_freeze=*/adaptive->isLearning());
+        aggregator_scope(scope, /*reports_table_memory=*/!adaptive->isFrozen());
         stays_adaptive = advanceAdaptiveProducer(result, *adaptive, row_end - row_begin, over_external_threshold);
-    }
-    if (stays_adaptive)
-    {
-        /// Checking the constraints.
-        if (!checkLimits(result_size, no_more_keys))
-            return false;
-
-        /// Unlike the baseline's table below, the table does not convert to two-level: a learning table stays within
-        /// its freeze bounds, and its producer indexes its cells for the merges when it finishes. Over the
-        /// external-aggregation threshold the table is written to disk once the write frees enough memory, whether it
-        /// is learning or frozen, and its producer learns again.
-        if (over_external_threshold && adaptiveTableWorthSpilling(result, *adaptive))
-            spillAdaptiveTable(result, *adaptive, getTemporaryFileReserveSize(result.memoryUsage(), params.min_free_disk_space));
-        return true;
     }
 
     /// Here all the results in the sum are taken into account, from different threads.
@@ -3545,8 +3531,12 @@ bool Aggregator::executeOnBlock(Columns columns,
         ? aggregator_tracker->get()
         : current_memory_usage - memory_usage_before_aggregation;
 
-    bool worth_convert_to_two_level = worthConvertToTwoLevel(
-        params.group_by_two_level_threshold, result_size, params.group_by_two_level_threshold_bytes, result_size_bytes);
+    /// The table of a producer that stays on the adaptive path does not convert: a learning table stays within its
+    /// freeze bounds, a frozen one takes no new keys, and the producer indexes the cells of its table for the merges
+    /// when it finishes.
+    bool worth_convert_to_two_level = !stays_adaptive
+        && worthConvertToTwoLevel(
+            params.group_by_two_level_threshold, result_size, params.group_by_two_level_threshold_bytes, result_size_bytes);
 
     /** Converting to a two-level data structure.
       * It allows you to make, in the subsequent, an effective merge - either economical from memory or parallel.
@@ -3557,6 +3547,16 @@ bool Aggregator::executeOnBlock(Columns columns,
     /// Checking the constraints.
     if (!checkLimits(result_size, no_more_keys))
         return false;
+
+    /// Over the external-aggregation threshold the table of an adaptive producer is written to disk once the write
+    /// frees enough memory, whatever the phase of the producer. It goes to the partitions of the staged records, so the
+    /// merge stays the adaptive one.
+    if (adaptive)
+    {
+        if (over_external_threshold && adaptiveTableWorthSpilling(result, *adaptive))
+            spillAdaptiveTable(result, *adaptive, aggregator_tracker);
+        return true;
+    }
 
     bool reached_spill_floor = reachedSpillFloor(params.min_bytes_before_external_group_by, result);
 

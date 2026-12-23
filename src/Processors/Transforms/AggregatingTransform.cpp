@@ -1763,12 +1763,12 @@ AggregatingTransform::AggregatingTransform(
     , updater(std::move(updater_))
     , output_streams(output_streams_)
 {
-    /// `AggregatingStep` leaves its engagement verdict in the flag. Without a producer nothing is ever
-    /// staged, so the merge-time drains find empty backlogs and do nothing.
-    if (many_data->adaptive_session && params->aggregator.getParams().enable_adaptive_aggregator)
+    /// `AggregatingStep` creates a session only for a pipeline whose streams all aggregate adaptively.
+    if (many_data->adaptive_session)
     {
+        chassert(params->aggregator.getParams().enable_adaptive_aggregator);
         adaptive_context = std::make_unique<AdaptiveAggregationProducer>(
-            many_data->adaptive_session, params->aggregator.getParams().max_rows_to_group_by);
+            many_data->adaptive_session, variant_index, params->aggregator.getParams().max_rows_to_group_by);
         if (!many_data->adaptive_spillable)
             many_data->adaptive_spillable = std::make_shared<AdaptiveSessionSpillable>(params, many_data->adaptive_session);
         adaptive_spillable = many_data->adaptive_spillable;
@@ -2032,18 +2032,20 @@ void AggregatingTransform::applySharedKeptKeysCutoff(bool may_freeze)
 
 ProcessorMemoryStats AggregatingTransform::getMemoryStats() const
 {
-    /// Reclaimable only while the table is still being filled and can be written out as two-level. The staged records
-    /// of an adaptive producer are reclaimable as well, and need no reservation for their write.
+    /// Reclaimable only while the table is still being filled and can be written out: as two-level, or by an adaptive
+    /// producer, next to its staged records, as it is. That write converts nothing, so it needs no reservation.
     if (is_consume_finished || !params->params.tmp_data_scope)
         return {};
     ProcessorMemoryStats res;
-    if (variants.hasData() && params->aggregator.canSpill(variants))
+    if (adaptive_context)
+    {
+        res.spillable_memory_bytes = adaptive_context->stagedBytes() + (variants.hasData() ? variants.memoryUsage() : 0);
+    }
+    else if (variants.hasData() && params->aggregator.canSpill(variants))
     {
         res.spillable_memory_bytes = variants.memoryUsage();
         res.need_reserved_memory_bytes = variants.isTwoLevel() ? /* negligible */ 0 : res.spillable_memory_bytes;
     }
-    if (adaptive_context)
-        res.spillable_memory_bytes += static_cast<Int64>(adaptive_context->stagedBytes());
     return res;
 }
 
@@ -2058,7 +2060,7 @@ size_t AggregatingTransform::spill(size_t at_least_bytes)
         applySharedKeptKeysCutoff(/*may_freeze=*/false);
 
     if (adaptive_context)
-        return params->aggregator.spillAdaptiveProducer(variants, *adaptive_context, no_more_keys, at_least_bytes);
+        return params->aggregator.spillAdaptiveProducer(variants, *adaptive_context, at_least_bytes);
     return params->aggregator.spill(variants, no_more_keys);
 }
 

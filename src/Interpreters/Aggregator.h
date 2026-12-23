@@ -475,47 +475,40 @@ public:
         AdaptiveAggregationProducer * adaptive,
         const std::atomic<bool> * is_cancelled = nullptr) const;
 
-    /// Creates the shared state of an adaptive aggregation over `producers` streams: their partition layout, the scope
-    /// of the spill streams when the aggregation may spill, and the count bins of the top-K pruning when the
-    /// aggregation feeds a descending top-K.
+    /// Creates the shared state of an adaptive aggregation over `producers` streams: their partition layout, the scopes
+    /// of the spill streams when the aggregation may spill, the count bins of the top-K pruning when the aggregation
+    /// feeds a descending top-K, and whether the producers start thawed (see `adaptiveProducersStartThawed`).
     AdaptiveAggregationSessionPtr createAdaptiveSession(size_t producers) const;
 
-    /// Ends a producer's production when its input ends, whatever its phase. Hands its partitions to the
-    /// session with its count bins when the aggregation prunes by the top-K; the bins take the rows of
-    /// `local_variants`, the producer's own table, as well. A producer that never froze has no bins and hands
-    /// `local_variants` over for the merge to count instead. Adds the rank of the NULL key of its table to
-    /// the session for a top-K (see `AdaptiveTopKNullKey`). Counts the producer toward the verdict of the
-    /// run, and indexes the cells of a single-level table by the partitions of the layout for the merges.
-    /// Every producer with the adaptive context calls it before the finish barrier, so the session holds
-    /// every producer's contribution by the time the last finisher assembles the merge.
+    /// Ends a producer's production when its input ends, whatever its phase. Once the aggregation has written
+    /// to disk, writes `local_variants`, the producer's own table, to disk as well if that is worth a write
+    /// (see `spillAdaptiveTable`). Hands its partitions to the session with its count bins when the
+    /// aggregation prunes by the top-K; the bins take the rows of the table as well. A producer without bins,
+    /// such as one that still learns in its first table, hands the table over for the merge to count instead.
+    /// Adds the ranks of the NULL key of its tables to the session for a top-K (see `AdaptiveTopKNullKey`).
+    /// Counts the producer toward the verdict of the run, and indexes the cells of a single-level table by
+    /// the partitions of the layout for the merges. Every producer with the adaptive context calls it before
+    /// the finish barrier, so the session holds every producer's contribution by the time the last finisher
+    /// assembles the merge.
     void finishAdaptiveProducer(AggregatedDataVariants & local_variants, AdaptiveAggregationProducer & adaptive) const;
 
     /// Serves a spill request of the memory scheduler for an adaptive producer: writes its staged records to the
-    /// session's spill streams and, if that releases less than `at_least_bytes`, its table to disk. A table on the
-    /// adaptive path is written as over the external-aggregation threshold, and its producer learns again; a table on
-    /// the baseline path is spilled as with the feature off. The staged records go first: the merge reads them back
-    /// unit by unit, while a written table takes the whole merge external. Unlike the writes over the threshold, these
-    /// skip the floor of `adaptive_spill_min_bytes`: the scheduler asks for memory now, in amounts of at least
-    /// `min_bytes_to_spill`, while the floor keeps a query that stays over the threshold from writing on every block.
-    /// Returns the released bytes.
-    size_t spillAdaptiveProducer(
-        AggregatedDataVariants & result, AdaptiveAggregationProducer & adaptive, bool no_more_keys, size_t at_least_bytes) const;
+    /// session's spill streams and, if that releases less than `at_least_bytes`, its table as well (see
+    /// `spillAdaptiveTable`). Unlike the writes over the external-aggregation threshold, these skip the floor of
+    /// `adaptive_spill_min_bytes`: the scheduler asks for memory now, in amounts of at least `min_bytes_to_spill`,
+    /// while the floor keeps a query that stays over the threshold from writing on every block. Returns the
+    /// released bytes.
+    size_t spillAdaptiveProducer(AggregatedDataVariants & result, AdaptiveAggregationProducer & adaptive, size_t at_least_bytes) const;
 
     /// Serves a spill request of the memory scheduler for the staged records that finished producers handed over to the
     /// session (see `AdaptiveAggregationSession::producer_buffers`): writes them all to the session's spill streams and
     /// frees them, while their spills have not ended at the finish barrier. Returns the released bytes.
     size_t spillHandedOverStagedRecords(AdaptiveAggregationSession & shared) const;
 
-    /// Decides once, after the finish barrier and before the merge starts, how the merge uses the top-K it
-    /// feeds. The merge prunes by the count bins where `mergePrunesByTopK` says it can: bucket 0 then takes
-    /// the bound of the NULL key into its own (see `AdaptiveTopKNullKey`), and the buckets are ordered for it
-    /// by their bounds. Otherwise the pruning is dropped, and the tables take the bucket merge only if some
-    /// producer froze (see `AdaptiveAggregationSession::mergesByBuckets`). The threshold that the merge
-    /// threads share (see `AdaptiveTopKThreshold`) is created for every bucket merge but an external one,
-    /// which outputs partial states, and takes a rank of the NULL key before the merge. It settles an
-    /// ascending top-K unless the merge collects the statistics, which need every group.
-    void prepareAdaptiveTopK(
-        AdaptiveAggregationSession & shared, size_t producers, bool external_merge, bool collects_statistics) const;
+    /// The last producer calls this once after the finish barrier. It stops spills of the handed-over
+    /// buffers, chooses the merge strategy and prepares the shared top-K threshold for a bucket merge.
+    /// Runtime dataflow statistics require every group, so they disable pruning and early termination.
+    void prepareAdaptiveMerge(AdaptiveAggregationSession & shared, bool collects_statistics) const;
 
     /// The work above which the states of one group of a merge take the pool together (see `mergeSourceStates`), read
     /// at each group. While the merge has claims of partitions or of buckets left to take, the other workers are busy,
@@ -964,6 +957,10 @@ private:
     /// Set when `Params::bucket_top_k` is.
     BucketTopKRank bucket_top_k_rank = BucketTopKRank::InlineCount;
 
+    /// A top-K by `count` among other aggregates can count first and build the remaining states
+    /// only for the best groups (see `AdaptiveMergeUnit::selectBestGroups`).
+    bool ranksByCountState() const { return params.bucket_top_k && bucket_top_k_rank == BucketTopKRank::CountState; }
+
     /// The smallest rank that a group can have by the aggregate of `Params::bucket_top_k`, where an ascending
     /// top-K settles (see `AdaptiveTopKThreshold`). Set when `Params::bucket_top_k` is.
     UInt64 bucket_top_k_min_rank = 0;
@@ -1226,13 +1223,14 @@ private:
     /// Whether a producer over the external-aggregation threshold holds enough staged records to write them to disk.
     bool adaptiveStagingWorthSpilling(const AdaptiveAggregationProducer & adaptive) const;
 
-    /// Whether writing a learning or frozen table to disk over the external-aggregation threshold frees enough memory:
-    /// a learning table holds the floor of `adaptive_spill_min_bytes` in its tracked memory, a frozen one's states grew
-    /// past the floor since the freeze, in its tracked memory or in its arenas. For a learning table the caller reports
-    /// the thread's unreported allocations to the table's tracker first (see `executeOnBlock`).
+    /// Whether writing a producer's table to disk over the external-aggregation threshold frees enough
+    /// memory: a learning or thawed table grew by the floor of `adaptive_spill_min_bytes` in its tracked
+    /// memory since the last write emptied it, a frozen one's states grew past the floor since the freeze, in
+    /// its tracked memory or in its arenas. For a learning or thawed table the caller reports the thread's
+    /// unreported allocations to the table's tracker first (see `executeOnBlock`).
     bool adaptiveTableWorthSpilling(const AggregatedDataVariants & result, const AdaptiveAggregationProducer & adaptive) const;
 
-    /// The freeze transition: creates the producer's partitions and count bins at its first freeze, flips its phase,
+    /// The freeze transition: creates the producer's partitions and count bins if it has none, flips its phase,
     /// and records the event. Owned here so the mid-block crossing and the between-blocks check perform the identical
     /// transition. The frozen phase takes the table's arena bytes and tracked memory as the bases of its spill guard
     /// (see `adaptiveTableWorthSpilling`), so the caller reports the thread's unreported allocations to the table's
