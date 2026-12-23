@@ -212,7 +212,7 @@ QueryPipeline InterpreterShowCreateQuery::executeImpl()
     auto & create = create_query->as<ASTCreateQuery &>();
     create.resetColumnUUIDs();
     if (create.as_table_function)
-        resetColumnUUIDsInTableFunctionStructure(create.as_table_function, getContext());
+        resetColumnUUIDsInTableFunctionStructure(create.as_table_function, getContext(), nullptr, create.columns_list);
 
     MutableColumnPtr column = ColumnString::create();
     column->insert(format(

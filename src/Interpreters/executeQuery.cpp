@@ -2791,6 +2791,8 @@ static BlockIO executeQueryImpl(
         context->getClientInfo().is_internal = true;
     if (flags.parse_server_owned_query_without_limits)
         context->setParseServerOwnedQueryWithoutLimits(true);
+    if (flags.initiator_enable_uuids_for_columns)
+        context->setInitiatorEnableColumnUUIDs(*flags.initiator_enable_uuids_for_columns);
     /// A context that already carries the flag re-executes the same server-owned text: `executeQueryInBackground`
     /// hands a copy of the invoking query context to the background pool and re-parses the stored text there
     /// (with `QueryFlags{ .background = true }` only), so the parse mode has to be taken from the context as well.

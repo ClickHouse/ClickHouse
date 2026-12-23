@@ -433,8 +433,98 @@ bool tryGetStringArgumentValue(ASTPtr & argument, const ContextPtr & context, St
     return true;
 }
 
+bool columnsMatchForColumnUUIDReset(const ColumnsDescription & candidate, const ColumnsDescription & expected)
+{
+    const auto candidate_columns = candidate.getAll();
+    const auto expected_columns = expected.getAll();
+    if (candidate_columns.size() != expected_columns.size())
+        return false;
+
+    auto candidate_it = candidate_columns.begin();
+    auto expected_it = expected_columns.begin();
+    for (; candidate_it != candidate_columns.end(); ++candidate_it, ++expected_it)
+    {
+        if (candidate_it->name != expected_it->name || !candidate_it->type->equals(*expected_it->type))
+            return false;
+
+        const UUID candidate_uuid = candidate.getUUID(candidate_it->name);
+        const UUID expected_uuid = expected.getUUID(expected_it->name);
+        if (candidate_uuid != UUIDHelpers::Nil && expected_uuid != UUIDHelpers::Nil && candidate_uuid != expected_uuid)
+            return false;
+    }
+    return true;
+}
+
+/// Parses declarations for classifying a stored table-function argument as a schema independently of
+/// the current query's type-validation settings. Type construction uses the stored-definition rules.
+bool tryParseColumnsForColumnUUIDReset(const String & structure, ColumnsDescription & columns, const ContextPtr & context)
+{
+    ParserColumnDeclarationList parser(true, true);
+    const Settings & settings = context->getSettingsRef();
+    const char * start = structure.data();
+    const char * end = start + structure.size();
+    ASTPtr columns_list_raw;
+    try
+    {
+        String error;
+        columns_list_raw = tryParseQuery(
+            parser,
+            start,
+            end,
+            error,
+            false,
+            "columns declaration list",
+            false,
+            settings[Setting::max_query_size],
+            settings[Setting::max_parser_depth],
+            settings[Setting::max_parser_backtracks],
+            true);
+    }
+    catch (...) // Ok: a data argument that cannot be parsed as declarations is not a structure.
+    {
+        return false;
+    }
+    if (!columns_list_raw || !columns_list_raw->as<const ASTExpressionList>())
+        return false;
+
+    try
+    {
+        auto columns_list = make_intrusive<ASTColumns>();
+        columns_list->set(columns_list->columns, columns_list_raw);
+        columns = InterpreterCreateQuery::getColumnsDescription(
+            *columns_list, createContextForStoredDefinition(context), LoadingStrictnessLevel::SECONDARY_CREATE);
+    }
+    catch (...) // Ok: a data argument whose declarations do not resolve to columns is not a structure.
+    {
+        return false;
+    }
+    return true;
+}
+
+bool tryGetColumnsForColumnUUIDReset(
+    const ASTColumns & columns_list, const ContextPtr & context, ColumnsDescription & columns)
+{
+    if (!columns_list.columns)
+        return false;
+
+    try
+    {
+        auto columns_copy = boost::static_pointer_cast<ASTColumns>(columns_list.clone());
+        columns = InterpreterCreateQuery::getColumnsDescription(
+            *columns_copy, createContextForStoredDefinition(context), LoadingStrictnessLevel::SECONDARY_CREATE);
+    }
+    catch (...) // Ok: a definition whose stored columns cannot be resolved is left untouched.
+    {
+        return false;
+    }
+    return true;
+}
+
 bool tryResetColumnUUIDsInStructureArgument(
-    ASTPtr & argument, const ContextPtr & context, bool require_valid_column_declaration_list = false)
+    ASTPtr & argument,
+    const ContextPtr & context,
+    bool require_valid_column_declaration_list = false,
+    const ColumnsDescription * expected_columns = nullptr)
 {
     String structure;
     if (!tryGetStringArgumentValue(argument, context, structure))
@@ -443,15 +533,18 @@ bool tryResetColumnUUIDsInStructureArgument(
     if (!containsCaseInsensitive(structure, "COLUMN_UUID"))
         return false;
 
-    /// Some table functions try to interpret a data argument as a column declaration list. Only
-    /// strip identities if that interpretation actually succeeds as a schema, not merely parses
-    /// syntactically as declarations.
+    /// Table functions such as `values` may interpret a data argument as a column declaration list
+    /// under the creation query's settings. Compare it with the columns the table actually has instead
+    /// of re-validating it with the settings of the current query.
     if (require_valid_column_declaration_list)
     {
+        if (!expected_columns)
+            return false;
+
         ColumnsDescription parsed_columns;
-        String error;
-        if (!tryParseColumnsListFromString(
-                structure, parsed_columns, context, error, /*validate_column_uuid_clauses=*/ false))
+        if (!tryParseColumnsForColumnUUIDReset(structure, parsed_columns, context))
+            return false;
+        if (!columnsMatchForColumnUUIDReset(parsed_columns, *expected_columns))
             return false;
     }
 
@@ -490,7 +583,11 @@ bool isObjectStorageTableFunction(std::string_view name)
 
 }
 
-void resetColumnUUIDsInTableFunctionStructure(IAST * ast_function, const ContextPtr & context)
+void resetColumnUUIDsInTableFunctionStructure(
+    IAST * ast_function,
+    const ContextPtr & context,
+    const ColumnsDescription * table_columns,
+    const ASTColumns * table_columns_ast)
 {
     if (!context || !ast_function)
         return;
@@ -633,8 +730,22 @@ void resetColumnUUIDsInTableFunctionStructure(IAST * ast_function, const Context
     if (name == "values")
     {
         if (args.size() > 1 && args[0]->as<ASTLiteral>())
-            tryResetColumnUUIDsInStructureArgument(
-                args[0], context, /*require_valid_column_declaration_list=*/ true);
+        {
+            std::optional<ColumnsDescription> parsed_table_columns;
+            const ColumnsDescription * expected_columns = table_columns;
+            if (!expected_columns && table_columns_ast)
+            {
+                ColumnsDescription columns;
+                if (tryGetColumnsForColumnUUIDReset(*table_columns_ast, context, columns))
+                    parsed_table_columns.emplace(std::move(columns));
+            }
+            if (!expected_columns && parsed_table_columns)
+                expected_columns = &*parsed_table_columns;
+
+            if (expected_columns)
+                tryResetColumnUUIDsInStructureArgument(
+                    args[0], context, /*require_valid_column_declaration_list=*/ true, expected_columns);
+        }
         return;
     }
 

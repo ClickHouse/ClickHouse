@@ -426,6 +426,11 @@ ParseFromDiskResult parseFromDisk(ASTs args, bool with_structure, ContextPtr con
         structure_value.has_value())
     {
         result.structure = structure_value.value();
+        if (!key_value_args.contains("structure"))
+        {
+            if (auto it = engine_args_to_idx.find("structure"); it != engine_args_to_idx.end())
+                result.structure_argument_index = it->second;
+        }
     }
 
     if (auto compression_method_value = getFromPositionOrKeyValue<String>("compression_method", args, engine_args_to_idx, key_value_args);

@@ -11,6 +11,7 @@ namespace DB
 
 class Context;
 class IAST;
+class ASTColumns;
 struct Settings;
 
 struct DataTypeValidationSettings
@@ -54,7 +55,14 @@ void validateColumnUUIDClausesInStructure(const std::string & structure, const C
 
 /// Removes `COLUMN_UUID` clauses from the structure argument of a table-function definition, evaluating
 /// a constant-expression structure first. Other arguments, such as the data of `format`, are not modified.
-void resetColumnUUIDsInTableFunctionStructure(IAST * ast_function, const ContextPtr & context);
+/// `table_columns` or `table_columns_ast` describe the columns the table actually has; table functions
+/// that classify their first argument by validating its types use them so a later setting change cannot
+/// make row data look like a structure.
+void resetColumnUUIDsInTableFunctionStructure(
+    IAST * ast_function,
+    const ContextPtr & context,
+    const ColumnsDescription * table_columns = nullptr,
+    const ASTColumns * table_columns_ast = nullptr);
 
 bool tryParseColumnsListFromString(
     const std::string & structure, ColumnsDescription & columns, const ContextPtr & context, String & error,

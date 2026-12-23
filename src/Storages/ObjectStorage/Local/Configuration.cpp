@@ -46,6 +46,7 @@ void LocalStorageParsedArguments::fromDisk(DiskPtr disk, ASTs & args, ContextPtr
         compression_method = *parsing_result.compression_method;
     if (parsing_result.structure.has_value())
         structure = *parsing_result.structure;
+    structure_argument_index = parsing_result.structure_argument_index;
     path_suffix = parsing_result.path_suffix;
 }
 

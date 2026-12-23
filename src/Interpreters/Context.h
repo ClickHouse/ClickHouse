@@ -698,6 +698,10 @@ protected:
     /// Unlike query_kind == SECONDARY_QUERY (which comes from the client and can be spoofed),
     /// this flag can only be set server-side and is safe to use for security-sensitive checks.
     bool is_ddl_or_on_cluster_internal = false;
+    /// Set for a query that creates a table as part of a distributed DDL replay: whether the
+    /// submitting host had `enable_uuids_for_columns` enabled. Nested creation inherits it so
+    /// every host follows the initiator's decision instead of its local server setting.
+    std::optional<bool> initiator_enable_uuids_for_columns;
     /// Set for a query replayed without its user (`ON CLUSTER`, a `Replicated` database): its rights to use and to see named
     /// collections, see `ContextAccessParams::replay_named_collection_rights`.
     std::shared_ptr<const AccessRightsElements> replay_named_collection_rights;
@@ -2269,6 +2273,11 @@ public:
 
     bool isDDLOrOnClusterInternal() const { return is_ddl_or_on_cluster_internal; }
     void setDDLOrOnClusterInternal(bool value) { is_ddl_or_on_cluster_internal = value; }
+
+    /// For a distributed DDL replay, whether the initiator had `enable_uuids_for_columns` enabled.
+    /// Nested interpreters inherit this decision through copies of the query context.
+    std::optional<bool> getInitiatorEnableColumnUUIDs() const { return initiator_enable_uuids_for_columns; }
+    void setInitiatorEnableColumnUUIDs(std::optional<bool> value) { initiator_enable_uuids_for_columns = value; }
 
     /// A host that replays a query without its user (`ON CLUSTER`, a `Replicated` database) has full access, except for the
     /// rights to use and to see named collections: it has only `rights`, derived from the query (see `getNamedCollectionRightsOfQuery`).

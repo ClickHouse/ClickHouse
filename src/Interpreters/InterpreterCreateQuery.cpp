@@ -315,6 +315,8 @@ bool InterpreterCreateQuery::isColumnUUIDsEnabled() const
 {
     if (initiator_enable_uuids_for_columns.has_value())
         return *initiator_enable_uuids_for_columns;
+    if (auto initiator_value = getContext()->getInitiatorEnableColumnUUIDs())
+        return *initiator_value;
     return getContext()->getServerSettings()[ServerSetting::enable_uuids_for_columns];
 }
 
@@ -2026,6 +2028,27 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
         }
     }
 
+    /// The outer columns of a new TimeSeries table are regenerated from its resolved types. On a
+    /// replay the ordinary fresh-create pass below does not run, so give every column that has no
+    /// identity one derived from the shared table UUID and its name. This makes the generated
+    /// columns (`help`, `histograms`, ...) agree across the hosts of an `ON CLUSTER` view.
+    if (create.is_time_series_table
+        && !create.isTemporary()
+        && !reset_column_uuids
+        && create.uuid != UUIDHelpers::Nil
+        && (mode == LoadingStrictnessLevel::CREATE || mode == LoadingStrictnessLevel::SECONDARY_CREATE)
+        && !is_restore_from_backup
+        && isColumnUUIDsEnabled())
+    {
+        Names columns_without_uuid;
+        for (const auto & column : properties.columns)
+            if (properties.columns.getUUID(column.name) == UUIDHelpers::Nil)
+                columns_without_uuid.push_back(column.name);
+
+        for (const auto & name : columns_without_uuid)
+            properties.columns.setUUID(name, UUIDHelpers::makeUUIDv4FromHash(toString(create.uuid) + "." + name));
+    }
+
     /// The columns of `CREATE ... AS SELECT` are inferred from the query and the ones of `CREATE ... AS table`
     /// are copied, so the UUIDs must be minted on the final list, not on the declarations written in the query.
     /// Done before `formatColumns` below, which writes them back into the AST: the metadata and the DDL query
@@ -3358,7 +3381,7 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
     /// Set and retrieve list of columns, indices and constraints. Set table engine if needed. Rewrite query in canonical way.
     TableProperties properties = getTablePropertiesAndNormalizeCreateQuery(create, mode, generate_column_uuids, reset_column_uuids);
     if (reset_column_uuids && create.as_table_function)
-        resetColumnUUIDsInTableFunctionStructure(create.as_table_function, getContext());
+        resetColumnUUIDsInTableFunctionStructure(create.as_table_function, getContext(), &properties.columns);
     rewriteTableFunctionToTableEngine(create, properties, mode);
 
     /// After normalization the list contains the physical columns (`Nested` declarations are flattened and their
