@@ -1,0 +1,19 @@
+-- Tags: zookeeper, no-shared-merge-tree
+-- no-shared-merge-tree: no replication log in ZooKeeper
+
+DROP TABLE IF EXISTS t SYNC;
+CREATE TABLE t (k UInt64) ENGINE = ReplicatedMergeTree('/clickhouse/tables/{database}/t', 'r1') ORDER BY k;
+SYSTEM SYNC REPLICA t;
+SYSTEM FLUSH LOGS zookeeper_log, query_log;
+
+SELECT countIf(op_num = 'Get'), countIf(op_num = 'List') > 0
+FROM system.zookeeper_log
+WHERE event_date >= yesterday() AND type = 'Request'
+    AND path = (SELECT zookeeper_path FROM system.replicas WHERE database = currentDatabase() AND table = 't') || '/log'
+    AND query_id = (
+        SELECT query_id FROM system.query_log
+        WHERE event_date >= yesterday() AND current_database = currentDatabase() AND type = 'QueryFinish'
+            AND query LIKE 'SYSTEM SYNC REPLICA t%'
+        ORDER BY event_time_microseconds DESC LIMIT 1);
+
+DROP TABLE t SYNC;

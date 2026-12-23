@@ -1031,7 +1031,12 @@ void DiskObjectStorage::applyNewSettings(const Poco::Util::AbstractConfiguration
     {
         const auto object_storage = object_storages->takePointingTo(location);
         object_storage->applyNewSettings(
-            config, info.config_prefix, context, IObjectStorage::ApplyNewSettingsOptions{.allow_client_change = true, .force_client_rebuild = true});
+            config, info.config_prefix, context,
+            IObjectStorage::ApplyNewSettingsOptions{
+                .allow_client_change = true,
+                .force_client_rebuild = true,
+                .server_disk_reload = true,
+            });
 
 #if USE_AZURE_BLOB_STORAGE
         /// A disk from the server configuration is exempt from `check_name_resolution` (see `ObjectStorageFactory`),
