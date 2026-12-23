@@ -576,6 +576,8 @@ STD_EXCEPTION_MESSAGE = re.compile(
     r"^std::exception\. Code: \d+, type: (.+?), e\.what\(\) = (.*?)"
     r"(?:, Stack trace(?: \(when copying this message, always include the lines below\))?:\\n\\n(.*))?$"
 )
+# ` (version <version>[ (official build)])` after `e.what()` of a message without the stack of the throw.
+VERSION_SUFFIX = re.compile(r" \(version [^()]*(?:\([^()]*\))?\)$")
 # `#N 0x<address> [in <function>] [<location>]`, location = a path with `:line[:column]` or `(<binary>+0x...)`.
 SANITIZER_FRAME = re.compile(r"^\s*#\d+\s+0x[0-9a-fA-F]+\s(.*)$")
 FRAME_BINARY = re.compile(r"\s*\([^()\s]+\+0x[0-9a-fA-F]+\)(?:\s+\(BuildId: [0-9a-fA-F]+\))?$")
@@ -584,6 +586,8 @@ FRAME_PATH = re.compile(r"(?:^|\s)([^\s()<>]*[/.][^\s()<>]*?\.\w+(?::\d+){0,2})$
 SERVER_FRAME = re.compile(r"^\d+\. (?:(\S+?):(\d+)(?::\d+)?: )?(.+?) @ 0x[0-9a-fA-F]+$")
 # `N.M. inlined from <path>:<line>[:<column>]: <function>`, printed before the frame `N.` it is inlined into.
 SERVER_INLINE_FRAME = re.compile(r"^\d+\.\d+\. (?:inlined from )?(?:(\S+?):(\d+)(?::\d+)?: )?(.+)$")
+# Any frame line of the server report, also `N. ?` of a frame without a symbol and an address.
+SERVER_FRAME_LINE = re.compile(r"^\d+\.(?:\d+\.)? ")
 REPOSITORY_PATH_PREFIX = re.compile(r"^(?:\.clickhouse-source/|/(?:[^/]+/)*?(?=(?:src|programs|base|contrib|utils)/))")
 CLICKHOUSE_PATH_PREFIXES = ("src/", "programs/", "base/base/")
 # Files of the exception, the allocator and `assert_cast`: the same for every report, never the place of the error.
@@ -623,7 +627,11 @@ def function_name(function: str) -> str:
     function = function.replace(", DB::", "").replace(ANONYMOUS_NAMESPACE, ANONYMOUS_NAMESPACE_KEPT)
     while (stripped := TEMPLATE_ARGUMENTS.sub("", function)) != function:
         function = stripped
-    if not function.startswith("DB::") and " DB::" in function:
+    head = function.split("(", 1)[0]
+    last = head.rfind(" DB::")
+    if last != -1 and not head[:last].endswith("operator"):
+        function = function[last + 1 :]
+    elif not function.startswith("DB::") and " DB::" in function:
         function = function[function.find(" DB::") + 1 :]
     name = function.split("(", 1)[0].strip()
     if function[len(name) :].startswith("()") and name.endswith("operator"):
@@ -728,7 +736,7 @@ def describe_failure(target: str, report: str):
             kind = "crash"
         from_std_exception = kind == "std::logic_error"
         if from_std_exception and (match := STD_EXCEPTION_MESSAGE.match(message)):
-            kind, message = match.group(1), match.group(2)
+            kind, message = match.group(1), VERSION_SUFFIX.sub("", match.group(2))
             if match.group(3) is not None:
                 exception_frames = [f for f in (parse_frame(piece) for piece in match.group(3).split("\\n")) if f]
                 if any(is_clickhouse_frame(function, path) for function, path in exception_frames):
@@ -789,10 +797,10 @@ def server_crash_report(out_txt: str):
     index = anchor + 2
     while index < len(lines) and lines[index] != SERVER_REPORT_SEPARATOR:
         index += 1
-    while index < len(lines) and not lines[index].startswith("Stack trace: 0x"):
+    while index < len(lines) and not lines[index].startswith("Stack trace: "):
         index += 1
     index += 1
-    while index < len(lines) and (SERVER_FRAME.match(lines[index]) or SERVER_INLINE_FRAME.match(lines[index])):
+    while index < len(lines) and SERVER_FRAME_LINE.match(lines[index]):
         report.append(lines[index])
         index += 1
     return "\n".join(report)
