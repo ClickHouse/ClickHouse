@@ -415,18 +415,16 @@ BuildResult HashJoinTable::insertWithGetter(
         /// The slots of a block are inserted one after another, so they can share `args`.
         args.growth_stop = nullptr;
         if (round_sized)
-        {
             slots.applyRoundBucketSize(map, slot);
-            const auto & stop = slots.growthStop(slot);
-            /// Another insert of this round filled a bucket of the slot above its limit: each key more takes a free cell that a
-            /// key search needs.
-            if (stop.growth_refused)
-                return false;
-            if (stop.growth_disabled && !rowsFitInRound(map, slot, bucket_rows, selector.size()))
-                args.growth_stop = &stop;
-        }
         else
             slots.reserveOnFirstInsert(map, slot);
+        const auto & stop = slots.growthStop(slot);
+        /// Another insert of this round filled a bucket of the slot above its limit: each key more takes a free cell that a key
+        /// search needs.
+        if (stop.growth_refused)
+            return false;
+        if ((stop.growth_disabled || stop.max_cells) && !rowsFitInRound(map, slot, bucket_rows, selector.size()))
+            args.growth_stop = &stop;
 
         auto insert_part = [&](size_t begin, size_t end)
         {

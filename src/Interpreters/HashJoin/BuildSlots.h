@@ -59,7 +59,10 @@ public:
             if (reserved[slot])
                 return;
             for (size_t bucket = slot; bucket < Map::NUM_BUCKETS; bucket += slots.size())
+            {
                 map.impls[bucket].reserve(min_keys_per_bucket);
+                map.impls[bucket].getGrower().growth_stop = &slots[slot].growth_stop;
+            }
             reserved[slot] = 1;
         }
     }
@@ -79,11 +82,12 @@ public:
         }
     }
 
-    /// The buckets of the next round grow as the keys come. Call while no insert runs.
-    void allowGrowth()
+    /// The buckets of the next round grow as the keys come, up to `max_cells` cells if it is set, see `JoinGrowthStop`. Call
+    /// while no insert runs.
+    void allowGrowth(size_t max_cells, size_t max_fill_percent)
     {
         for (auto & slot : slots)
-            slot.growth_stop = {};
+            slot.growth_stop = {.max_cells = max_cells, .max_fill_percent = max_fill_percent};
     }
 
     /// Use under the lock of `slot`.
@@ -169,7 +173,7 @@ private:
     struct alignas(CH_CACHE_LINE_SIZE) Slot
     {
         std::mutex mutex;
-        /// The growers of the buckets of the slot point to it once a round sized them.
+        /// The growers of the buckets of the slot point to it once a round sized them or an insert reserved them.
         JoinGrowthStop growth_stop;
         /// Set by `setRoundBucketSize`, and cleared under `mutex` once `applyRoundBucketSize` sized the buckets of the slot.
         bool needs_round_size = false;

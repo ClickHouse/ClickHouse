@@ -3565,12 +3565,16 @@ std::optional<HashJoin::RoundPlan> HashJoin::planWithLargerBuckets(size_t keys, 
     return planRound(keys, /*bucket_cells_limit=*/0, /*min_bucket_cells=*/cells);
 }
 
-HashJoin::RoundPlan HashJoin::withOldBuffers(RoundPlan plan, size_t workers) const
+HashJoin::RoundPlan HashJoin::withOldBuffers(RoundPlan plan, size_t workers, bool grows_with_keys) const
 {
     const HashJoinTable & table = *data->tables.front();
     const size_t buckets = table.roundBuckets();
-    /// A round resizes a bucket that holds keys while the worker that does it holds the old buffer too.
-    if (buckets && table.keys() && JoinSpillBudget::mul(plan.bucket_cells, buckets) > table.bufferSizeInCells())
+    /// A round resizes a bucket that holds keys while the worker that does it holds the old buffer too. A bucket that grows as
+    /// the keys come holds keys in each of its old buffers, and the last one can be larger than its buffer now.
+    if (buckets && grows_with_keys)
+        plan.transient_bytes = JoinSpillBudget::mul(
+            workers, JoinSpillBudget::mul(table.bucketCellsBeforeGrowingTo(plan.bucket_cells), table.cellSize()));
+    else if (buckets && table.keys() && JoinSpillBudget::mul(plan.bucket_cells, buckets) > table.bufferSizeInCells())
         plan.transient_bytes = JoinSpillBudget::mul(workers, table.bufferBytes() / buckets);
     return plan;
 }
@@ -3918,10 +3922,19 @@ bool HashJoin::openRound(BuildRound & round, bool checked, bool refusal_frees_me
 
     RoundPlan plan = withOldBuffers(planRound(keys), round.max_workers);
     /// A round whose plan could take the join to `max_bytes_in_join` leaves the tables to grow as the keys come, from the sizes
-    /// that the earlier rounds gave them, and takes no sparser plan.
+    /// that the earlier rounds gave them, and takes no sparser plan. If it checks the spill budget, it first tries to acquire
+    /// the tables that they grow to, then its plan, then smaller tables, each with the old buffer of the last growth, and the
+    /// tables grow no further than the size that it acquired.
     const size_t max_bytes_in_join = table_join->sizeLimits().max_bytes;
     const bool may_reach_max_bytes = max_bytes_in_join && state.checks_join_size_limits.load(std::memory_order_relaxed)
         && JoinSpillBudget::add(getTotalByteCount(), plan.bytes()) >= max_bytes_in_join;
+    std::optional<RoundPlan> grown;
+    if (checked && may_reach_max_bytes && buckets)
+    {
+        plan = withOldBuffers(planRound(keys), round.max_workers, /*grows_with_keys=*/true);
+        if (const size_t grown_cells = planGrownBucketCells(table, keys); grown_cells > plan.bucket_cells)
+            grown = withOldBuffers(planRound(keys, /*bucket_cells_limit=*/0, grown_cells), round.max_workers, /*grows_with_keys=*/true);
+    }
     /// The last round takes the sparser tables if they fit. A join that cannot spill takes them as a join with a budget does.
     /// Without a budget, a one-bucket map takes them in every round. A one-bucket map of `keepPlannedTableSize` never takes them.
     const bool last = &round == state.last_round.get();
@@ -3958,13 +3971,20 @@ bool HashJoin::openRound(BuildRound & round, bool checked, bool refusal_frees_me
         bool acquired = sparser && acquire(*sparser, sparser->bytes());
         if (acquired)
             plan = *sparser;
+        else if (grown && acquire(*grown))
+        {
+            plan = *grown;
+            acquired = true;
+        }
         else
             acquired = acquire(plan);
         if (!acquired)
         {
-            if (const auto smaller = planWithSmallerBuckets(keys, plan))
+            /// A bucket that grows as the keys come takes the Robin Hood mode only by itself.
+            const auto smaller = planWithSmallerBuckets(keys, plan);
+            if (smaller && !(may_reach_max_bytes && smaller->robin_hood))
             {
-                plan = withOldBuffers(*smaller, round.max_workers);
+                plan = withOldBuffers(*smaller, round.max_workers, /*grows_with_keys=*/may_reach_max_bytes);
                 acquired = acquire(plan);
             }
         }
@@ -4055,8 +4075,9 @@ bool HashJoin::openRound(BuildRound & round, bool checked, bool refusal_frees_me
     const bool grows_with_keys = may_reach_max_bytes || !table_join->oneDisjunct();
     if (grows_with_keys)
     {
+        /// Only a join with one disjunct can spill, so a round that checks the spill budget has one table.
         for (auto & clause_table : data->tables)
-            clause_table->leaveRoundUnsized();
+            clause_table->leaveRoundUnsized(checked ? plan.bucket_cells : 0);
     }
     else if (plan.bucket_cells)
     {

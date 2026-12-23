@@ -12,6 +12,10 @@ far limits, repeated keys, four streams	50000
 throw, four streams	120320
 fixed map, no spill threshold	655360
 fixed map, one stream	589824
+bytes, tables grow only to what the limits have room for	150000	11249925000
+bytes, tables grow only to what the spill threshold has room for	150000	11249925000
 05899_break_bytes_one_stream	1
 05899_break_bytes_spill_threshold_one_stream	1
 05899_break_rows_four_streams	1
+05899_grown_tables_memory_limit	1	1
+05899_grown_tables_threshold	1	1

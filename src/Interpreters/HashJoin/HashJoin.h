@@ -110,12 +110,15 @@ struct HashJoinBuildLayout
 };
 
 /// Whether the buckets of a build slot may grow, and whether an insert found one at its fill limit. Shared by the buckets of the
-/// slot. A round sets `growth_disabled` and clears `growth_refused` while no insert runs. The inserts read both and write
-/// `growth_refused` under the slot lock, see `BuildSlots`.
+/// slot. A round sets `growth_disabled`, `max_cells` and `max_fill_percent` and clears `growth_refused` while no insert runs.
+/// The inserts read them and write `growth_refused` under the slot lock, see `BuildSlots`.
 struct JoinGrowthStop
 {
     bool growth_disabled = false;
     bool growth_refused = false;
+    /// If set, the buckets grow at most to this many cells, and there they fill up to `max_fill_percent` of their cells.
+    size_t max_cells = 0;
+    size_t max_fill_percent = 0;
 };
 
 /// While `growth_stop` refuses the growth, an insert that fills a bucket above its limit keeps the key and leaves the bucket
@@ -127,12 +130,34 @@ public:
     JoinGrowthStop * growth_stop = nullptr;
 
     /// Called by the hash table instead of a resize, see `HashTable::emplaceNonZeroImpl`.
-    [[nodiscard]] bool refuseGrowthIfDisabled() const
+    [[nodiscard]] bool refuseGrowthIfDisabled()
     {
-        if (!growth_stop || !growth_stop->growth_disabled)
+        if (!growth_stop)
             return false;
+        if (!growth_stop->growth_disabled)
+        {
+            const size_t cells = Base::bufSize();
+            if (!growth_stop->max_cells || cells < growth_stop->max_cells)
+                return false;
+            /// The key that overflowed the old limit fits under the new one, so the insert goes on.
+            const size_t max_fill = cells / 100 * growth_stop->max_fill_percent + cells % 100 * growth_stop->max_fill_percent / 100;
+            if (Base::overflow(max_fill))
+            {
+                Base::setMaxFill(max_fill);
+                return true;
+            }
+        }
         growth_stop->growth_refused = true;
         return true;
+    }
+
+    /// A step that would pass `growth_stop->max_cells` stops at it, see `HashTable::resize`.
+    void increaseSize()
+    {
+        const size_t cells = Base::bufSize();
+        Base::increaseSize();
+        if (growth_stop && growth_stop->max_cells && cells < growth_stop->max_cells && Base::bufSize() > growth_stop->max_cells)
+            Base::setBufSize(growth_stop->max_cells);
     }
 };
 
@@ -1194,8 +1219,9 @@ private:
     /// The plan with the bucket size that a bucket with the share of the keys grows to, see `HashJoinTable::grownBucketCells`,
     /// if that size is larger and, for a two-level map, the tables of `plan` fit in the L2 cache.
     std::optional<RoundPlan> planWithLargerBuckets(size_t keys, const RoundPlan & plan) const;
-    /// Adds to `plan` the old buffers that `workers` inserts hold at once while they resize a bucket that holds keys.
-    RoundPlan withOldBuffers(RoundPlan plan, size_t workers) const;
+    /// Adds to `plan` the old buffers that `workers` inserts hold at once while they resize a bucket that holds keys. If
+    /// `grows_with_keys`, the buckets grow to the size of `plan` as the keys come, see `HashJoinTable::leaveRoundUnsized`.
+    RoundPlan withOldBuffers(RoundPlan plan, size_t workers, bool grows_with_keys = false) const;
     /// The used flags of a join with a flag per cell, for a table of `cells` cells. Zero for any other join.
     size_t cellFlagsBytes(size_t cells) const;
     /// Acquires from the spill budget the used flags of the table as it is, unchecked unless `checked` and the budget is limited.

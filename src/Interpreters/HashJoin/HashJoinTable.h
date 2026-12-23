@@ -311,10 +311,12 @@ public:
         round_refuses_growth = !may_grow;
     }
 
-    /// The inserts of the next round do not size the buckets: they grow as the keys come.
-    void leaveRoundUnsized()
+    /// The inserts of the next round do not size the buckets: they grow as the keys come. If `max_cells` is set, a bucket
+    /// grows at most to it, and an insert that fills it there above the limit of `roundMaxFillPercent` is refused as in a round
+    /// that refuses the growth.
+    void leaveRoundUnsized(size_t max_cells = 0)
     {
-        slots.allowGrowth();
+        slots.allowGrowth(max_cells, max_cells ? roundMaxFillPercent(max_cells, /*robin_hood=*/false) : 0);
         round_sized = false;
         round_refuses_growth = false;
     }
@@ -346,6 +348,10 @@ public:
     /// The cells that a bucket grows to while `keys` keys come, from the reserve at its first insert, see
     /// `BuildSlots::reserveOnFirstInsert`. 0 if it ends in the Robin Hood mode.
     size_t grownBucketCells(size_t keys) const;
+
+    /// The cells of a bucket before its last growth on the way to `cells`, as it grows from its average size now and stops at
+    /// `cells`, see `JoinHashTableGrower::increaseSize`. 0 if it has `cells` already.
+    size_t bucketCellsBeforeGrowingTo(size_t cells) const;
 
     /// Adds to `sketch` the keys of the rows that `insert` takes, skipping those with a `NULL` key or filtered out by the
     /// `ON` mask. The sketch belongs to the caller's build stream.

@@ -73,10 +73,30 @@ SET join_overflow_mode = 'break';
 SELECT 'fixed map, no spill threshold', count() FROM (SELECT toUInt8(number) AS k FROM numbers(100)) AS l ALL INNER JOIN (SELECT toUInt8(number % 10) AS k FROM numbers(1000000)) AS r USING (k) SETTINGS max_threads = 1, max_bytes_before_external_join = 0;
 SELECT 'fixed map, one stream', count() FROM (SELECT toUInt8(number) AS k FROM numbers(100)) AS l ALL INNER JOIN (SELECT toUInt8(number % 10) AS k FROM numbers(1000000)) AS r USING (k) SETTINGS max_threads = 1;
 
+-- A round that could reach `max_bytes_in_join` lets the tables grow as the keys come, but only to a size that the spill
+-- threshold and the memory limit have room for. Grown for 150000 keys, the table would take 1048576 cells: the join would
+-- go past 12 MB and the query past its memory limit. So it stays smaller, and the join stays in memory below its threshold.
+SELECT 'bytes, tables grow only to what the limits have room for', count(), sum(r.v)
+FROM (SELECT number AS k FROM numbers(150000)) AS l INNER ALL JOIN (SELECT number AS k, number AS v FROM numbers(150000)) AS r USING (k)
+SETTINGS hash_join_layout = 'serial', max_threads = 1, max_block_size = 65409, max_rows_in_join = 0, max_bytes_in_join = 7000000,
+    max_bytes_before_external_join = 12000000, grace_hash_join_initial_buckets = 1, max_memory_usage = 20000000,
+    log_comment = '05899_grown_tables_memory_limit';
+SELECT 'bytes, tables grow only to what the spill threshold has room for', count(), sum(r.v)
+FROM (SELECT number AS k FROM numbers(150000)) AS l INNER ALL JOIN (SELECT number AS k, number AS v FROM numbers(150000)) AS r USING (k)
+SETTINGS hash_join_layout = 'serial', max_threads = 1, max_block_size = 65409, max_rows_in_join = 0, max_bytes_in_join = 7000000,
+    max_bytes_before_external_join = 12000000, grace_hash_join_initial_buckets = 1, max_memory_usage = 0,
+    log_comment = '05899_grown_tables_threshold';
+
 -- A join that stops at a `break` limit counts `OverflowBreak`. A four-stream bytes query also counts the one of its `WITH`
 -- clause, so the one-stream queries that those repeat are checked instead.
 SYSTEM FLUSH LOGS query_log;
 SELECT log_comment, ProfileEvents['OverflowBreak'] = 1
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND startsWith(log_comment, '05899_break_')
+ORDER BY log_comment;
+
+-- What the join holds if it switches, and the peak of the query, stay below the threshold.
+SELECT log_comment, ProfileEvents['JoinSpillingHashJoinBytesAtSwitch'] < 12000000, memory_usage < 12000000
+FROM system.query_log
+WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND startsWith(log_comment, '05899_grown_')
 ORDER BY log_comment;
