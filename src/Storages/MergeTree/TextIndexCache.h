@@ -134,7 +134,7 @@ public:
     {}
 
     template <typename... Args>
-    static UInt128 hash(Args... args)
+    static UInt128 hash(const Args &... args)
     {
         SipHash hasher;
         (hasher.update(args),...);
@@ -159,12 +159,10 @@ enum class TextIndexPostingsCacheKind : UInt8
     Roaring = 0,
     Segment = 1,
     Phrase = 2, /// phrase-search result of an aligned chunk of rows, a sorted array of row ids
-    FlatList = 3, /// a whole posting list without a block index, a sorted array of row ids
 };
 
 /// A single cell of TextIndexPostingsCache. It holds one of:
 ///   - PostingListPtr:        a decoded Roaring bitmap of one posting-list block;
-///   - PaddedPODArrayPtr:     a sorted array of row ids of a posting list without a block index;
 ///   - PostingListSegmentPtr: a decoded segment (payload + per-block index) of a compressed posting list (lazy cursor);
 ///   - PODArrayPtr:           a sorted array of row ids of a phrase-search result.
 /// Every payload is held by shared_ptr, so a consumer keeps its data alive by copying the inner pointer
@@ -173,11 +171,6 @@ struct TextIndexPostingsCacheCell
 {
     explicit TextIndexPostingsCacheCell(PostingListPtr postings)
         : value(std::move(postings))
-    {
-    }
-
-    explicit TextIndexPostingsCacheCell(PaddedPODArrayPtr array)
-        : value(std::move(array))
     {
     }
 
@@ -191,7 +184,7 @@ struct TextIndexPostingsCacheCell
     {
     }
 
-    std::variant<PostingListPtr, PaddedPODArrayPtr, PostingListSegmentPtr, PODArrayPtr> value;
+    std::variant<PostingListPtr, PostingListSegmentPtr, PODArrayPtr> value;
 };
 
 /// Estimate of the memory usage (bytes) of a posting cache cell
@@ -208,7 +201,7 @@ struct TextIndexPostingsWeightFunction
 
             if constexpr (std::is_same_v<T, PostingListPtr>)
                 return payload->getSizeInBytes();
-            else if constexpr (std::is_same_v<T, PaddedPODArrayPtr> || std::is_same_v<T, PODArrayPtr>)
+            else if constexpr (std::is_same_v<T, PODArrayPtr>)
                 return sizeof(*payload) + payload->allocated_bytes();
             else if constexpr (std::is_same_v<T, PostingListSegmentPtr>)
                 return payload->bytesAllocated();
