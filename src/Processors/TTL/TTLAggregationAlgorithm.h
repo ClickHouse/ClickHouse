@@ -32,8 +32,8 @@ private:
     // Calculate aggregates of aggregate_columns into aggregation_result
     void calculateAggregates(const MutableColumns & aggregate_columns, size_t start_pos, size_t length);
 
-    /// Finalize aggregation_result into result_columns
-    void finalizeAggregates(MutableColumns & result_columns);
+    /// Finalize aggregation_result into result_columns. Returns whether it emitted rows.
+    bool finalizeAggregates(MutableColumns & result_columns);
 
     /// An aggregated row is emitted at the position of its group in the sorted stream, but `SET` may assign
     /// arbitrary values to the columns the sorting key is calculated from, so the row may be less than the
@@ -41,7 +41,7 @@ private:
     /// the values of the previous row, so its sorting key becomes equal to the sorting key of the previous row
     /// and the output stays sorted. The sorting key columns of the header (they are used for the primary index)
     /// are recalculated from the data, because after `SET` they may hold the values calculated before it.
-    void restoreSortOrder(Block & block);
+    void restoreSortOrder(Block & block, bool has_aggregated_rows);
 
     /// Calculates the sorting key columns from the columns of the block.
     Columns calculateSortingKey(const Block & block) const;

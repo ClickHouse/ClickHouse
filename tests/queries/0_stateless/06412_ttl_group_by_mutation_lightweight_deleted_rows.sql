@@ -106,9 +106,23 @@ SELECT id, _row_exists FROM t_mask ORDER BY id;
 ALTER TABLE t_mask UPDATE ts = '2020-01-01 00:00:00' WHERE 1;
 SELECT k, v FROM t_mask ORDER BY k, v;
 
+SELECT '-- deleted rows in a mutation that expires no row';
+
+DROP TABLE IF EXISTS t_deleted_key;
+CREATE TABLE t_deleted_key (k UInt64, id UInt64, ts DateTime, v UInt64)
+ENGINE = MergeTree ORDER BY (k, id)
+TTL ts GROUP BY k SET id = max(v), v = sum(v);
+SYSTEM STOP TTL MERGES t_deleted_key;
+
+INSERT INTO t_deleted_key VALUES (1, 1, '2099-01-01 00:00:00', 100), (1, 2, '2099-01-01 00:00:00', 5);
+DELETE FROM t_deleted_key WHERE id = 1;
+ALTER TABLE t_deleted_key UPDATE ts = ts + 1 WHERE 1;
+SELECT k, id, v, _row_exists FROM t_deleted_key ORDER BY k, id, v SETTINGS apply_deleted_mask = 0;
+
 DROP TABLE t_update;
 DROP TABLE t_materialize;
 DROP TABLE t_patch;
 DROP TABLE t_projection;
 DROP TABLE t_set_key;
 DROP TABLE t_mask;
+DROP TABLE t_deleted_key;

@@ -31,12 +31,10 @@ namespace Setting
     extern const SettingsBool compile_aggregate_expressions;
     extern const SettingsBool empty_result_for_aggregation_by_empty_set;
     extern const SettingsBool enable_software_prefetch_in_aggregation;
-    extern const SettingsOverflowModeGroupBy group_by_overflow_mode;
     extern const SettingsNonZeroUInt64 max_block_size;
     extern const SettingsUInt64 max_bytes_before_external_group_by;
     extern const SettingsDouble max_bytes_ratio_before_external_group_by;
     extern const SettingsUInt64 min_bytes_before_external_group_by;
-    extern const SettingsUInt64 max_rows_to_group_by;
     extern const SettingsMaxThreads max_threads;
     extern const SettingsUInt64 min_count_to_compile_aggregate_expression;
     extern const SettingsUInt64 min_free_disk_space_for_temporary_data;
@@ -189,12 +187,13 @@ TTLAggregationAlgorithm::TTLAggregationAlgorithm(
     columns_for_aggregator.resize(description.aggregate_descriptions.size());
     const Settings & settings = storage_.getContext()->getSettingsRef();
 
+    /// One aggregation holds one group, so at most a live and a deleted key: the `GROUP BY` row limit does not apply.
     Aggregator::Params params(
         keys,
         aggregates,
         /*overflow_row_=*/false,
-        settings[Setting::max_rows_to_group_by],
-        settings[Setting::group_by_overflow_mode],
+        /*max_rows_to_group_by_=*/0,
+        OverflowMode::THROW,
         /*group_by_two_level_threshold*/ 0,
         /*group_by_two_level_threshold_bytes*/ 0,
         Aggregator::Params::getMaxBytesBeforeExternalGroupBy(
@@ -265,13 +264,14 @@ void TTLAggregationAlgorithm::execute(Block & block)
 {
 
     bool some_rows_were_aggregated = false;
+    bool has_aggregated_rows = false;
     MutableColumns result_columns = header.cloneEmptyColumns();
 
     if (block.empty()) /// Empty block -- no more data, but we may still have some accumulated rows
     {
         if (!aggregation_result.empty()) /// Still have some aggregated data, let's update TTL
         {
-            finalizeAggregates(result_columns);
+            has_aggregated_rows = finalizeAggregates(result_columns);
             some_rows_were_aggregated = true;
         }
         else /// No block, all aggregated, just finish
@@ -338,7 +338,8 @@ void TTLAggregationAlgorithm::execute(Block & block)
                     some_rows_were_aggregated = true;
                     calculateAggregates(aggregate_columns, current_key_start, rows_with_current_key);
                 }
-                finalizeAggregates(result_columns);
+                if (finalizeAggregates(result_columns))
+                    has_aggregated_rows = true;
 
                 current_key_start = rows_aggregated;
                 rows_with_current_key = 0;
@@ -366,7 +367,7 @@ void TTLAggregationAlgorithm::execute(Block & block)
     }
 
     block = header.cloneWithColumns(std::move(result_columns));
-    restoreSortOrder(block);
+    restoreSortOrder(block, has_aggregated_rows);
 
     /// If some rows were aggregated we have to recalculate ttl info's
     if (some_rows_were_aggregated)
@@ -425,9 +426,10 @@ void TTLAggregationAlgorithm::calculateAggregates(const MutableColumns & aggrega
 
 }
 
-void TTLAggregationAlgorithm::finalizeAggregates(MutableColumns & result_columns)
+bool TTLAggregationAlgorithm::finalizeAggregates(MutableColumns & result_columns)
 {
-    if (!aggregation_result.empty())
+    const bool has_rows = !aggregation_result.empty();
+    if (has_rows)
     {
         auto aggregated_res = aggregator->convertToChunks(aggregation_result, true);
         auto res_header = aggregator->getParams().getHeader(aggregator_header, true);
@@ -509,6 +511,7 @@ void TTLAggregationAlgorithm::finalizeAggregates(MutableColumns & result_columns
     }
 
     aggregation_result.invalidate();
+    return has_rows;
 }
 
 Columns TTLAggregationAlgorithm::calculateSortingKey(const Block & block) const
@@ -525,7 +528,7 @@ Columns TTLAggregationAlgorithm::calculateSortingKey(const Block & block) const
     return sort_key;
 }
 
-void TTLAggregationAlgorithm::restoreSortOrder(Block & block)
+void TTLAggregationAlgorithm::restoreSortOrder(Block & block, bool has_aggregated_rows)
 {
     size_t num_rows = block.rows();
     if (num_rows == 0 || !sorting_key_expression)
@@ -540,10 +543,11 @@ void TTLAggregationAlgorithm::restoreSortOrder(Block & block)
     /// the values calculated before it.
     Columns sort_key = calculateSortingKey(block);
 
-    /// A `SET` of a sorting key column can give a row removed by a lightweight delete a key greater than a later live row.
-    /// Such a row is the reference only when no block was emitted before and its own block has no live row.
+    /// A `SET` of a sorting key column can give an aggregated row removed by a lightweight delete a key greater than a later
+    /// live row. A block without aggregated rows holds the sorted input, so it is restored as if it had no mask. Otherwise a
+    /// deleted row is the reference only when no block was emitted before and its own block has no live row.
     const IColumn * row_exists = nullptr;
-    if (set_changes_sorting_key && block.has(RowExistsColumn::name))
+    if (set_changes_sorting_key && has_aggregated_rows && block.has(RowExistsColumn::name))
         row_exists = block.getByName(RowExistsColumn::name).column.get();
     auto is_deleted = [&](size_t row) { return row_exists && !row_exists->getBool(row); };
 
