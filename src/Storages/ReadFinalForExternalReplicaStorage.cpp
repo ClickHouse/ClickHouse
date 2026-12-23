@@ -55,7 +55,8 @@ void checkNestedStorageColumn(const StorageMetadataPtr & metadata, const Storage
             backQuote(expected.name), storage->getStorageID().getNameForLogs(),
             backQuote(column->getNameInStorage()), backQuote(expected.getNameInStorage()));
 
-    if (!column->type->equals(*expected.type))
+    /// `equals` ignores the time zone of `DateTime` and `DateTime64`, the name does not.
+    if (column->type->getName() != expected.type->getName())
         throw Exception(ErrorCodes::TYPE_MISMATCH,
             "Column {} of table {}, which is read as the nested table of a MaterializedPostgreSQL table, has type {}, but it must be {}",
             backQuote(expected.name), storage->getStorageID().getNameForLogs(), column->type->getName(), expected.type->getName());

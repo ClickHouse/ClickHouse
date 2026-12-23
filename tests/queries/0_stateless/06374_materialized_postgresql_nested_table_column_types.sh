@@ -16,6 +16,8 @@ UUID_C=$($CLICKHOUSE_CLIENT -q "SELECT generateUUIDv4()")
 UUID_D=$($CLICKHOUSE_CLIENT -q "SELECT generateUUIDv4()")
 UUID_E=$($CLICKHOUSE_CLIENT -q "SELECT generateUUIDv4()")
 UUID_F=$($CLICKHOUSE_CLIENT -q "SELECT generateUUIDv4()")
+UUID_G=$($CLICKHOUSE_CLIENT -q "SELECT generateUUIDv4()")
+UUID_H=$($CLICKHOUSE_CLIENT -q "SELECT generateUUIDv4()")
 ENGINE="ENGINE = MaterializedPostgreSQL('127.0.0.1:1', 'x', 'y', 'u', 'p') ORDER BY key"
 
 $CLICKHOUSE_CLIENT -nm -q "
@@ -56,6 +58,20 @@ INSERT INTO $DB.\`${UUID_F}_nested\` VALUES (1, tuple(1), 1, 1), (2, tuple(2), 1
 ATTACH TABLE $DB.f UUID '$UUID_F' (key Int32, t Tuple(a Int64)) $ENGINE;
 SELECT t.a FROM $DB.f; -- { serverError NO_SUCH_COLUMN_IN_TABLE }
 SELECT t FROM $DB.f ORDER BY key;
+
+CREATE TABLE $DB.\`${UUID_G}_nested\` (key Int32, value DateTime('UTC'), same DateTime('Asia/Tokyo'), _sign Int8, _version UInt64) ENGINE = ReplacingMergeTree(_version) ORDER BY key;
+INSERT INTO $DB.\`${UUID_G}_nested\` SELECT 1, toDateTime(1704067200, 'UTC'), toDateTime(1704067200, 'UTC'), 1, 1;
+ATTACH TABLE $DB.g UUID '$UUID_G' (key Int32, value DateTime('Asia/Tokyo'), same DateTime('Asia/Tokyo')) $ENGINE;
+SELECT count() FROM $DB.g WHERE toHour(value) = 9; -- { serverError TYPE_MISMATCH }
+SELECT toHour(value) FROM $DB.g; -- { serverError TYPE_MISMATCH }
+SELECT toHour(same) FROM $DB.g;
+
+CREATE TABLE $DB.\`${UUID_H}_nested\` (key Int32, value DateTime64(3, 'UTC'), same DateTime64(3, 'Asia/Tokyo'), _sign Int8, _version UInt64) ENGINE = ReplacingMergeTree(_version) ORDER BY key;
+INSERT INTO $DB.\`${UUID_H}_nested\` SELECT 1, toDateTime64(1704067200, 3, 'UTC'), toDateTime64(1704067200, 3, 'UTC'), 1, 1;
+ATTACH TABLE $DB.h UUID '$UUID_H' (key Int32, value DateTime64(3, 'Asia/Tokyo'), same DateTime64(3, 'Asia/Tokyo')) $ENGINE;
+SELECT count() FROM $DB.h WHERE toHour(value) = 9; -- { serverError TYPE_MISMATCH }
+SELECT toHour(value) FROM $DB.h; -- { serverError TYPE_MISMATCH }
+SELECT toHour(same) FROM $DB.h;
 
 CREATE TABLE $DB.\`${UUID_D}_nested\` (key Int32, value Int64, _sign Int8, _version UInt64) ENGINE = ReplacingMergeTree(_version) ORDER BY key;
 INSERT INTO $DB.\`${UUID_D}_nested\` VALUES (1, 10, 1, 1), (2, -20, 1, 2);
