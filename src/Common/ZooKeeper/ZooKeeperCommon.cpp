@@ -571,18 +571,20 @@ size_t ZooKeeperSetResponse::sizeImpl() const
 void ZooKeeperIncrementRequest::writeImpl(WriteBuffer & out) const
 {
     Coordination::write(path, out);
+    Coordination::write(delta, out);
     Coordination::write(placeholder, out);
     Coordination::write(acls, out);
 }
 
 size_t ZooKeeperIncrementRequest::sizeImpl() const
 {
-    return Coordination::size(path) + Coordination::size(placeholder) + Coordination::size(acls);
+    return Coordination::size(path) + Coordination::size(delta) + Coordination::size(placeholder) + Coordination::size(acls);
 }
 
 void ZooKeeperIncrementRequest::readImpl(ReadBuffer & in)
 {
     Coordination::read(path, in);
+    Coordination::read(delta, in);
     Coordination::read(placeholder, in);
     Coordination::read(acls, in);
 }
@@ -591,8 +593,10 @@ std::string ZooKeeperIncrementRequest::toStringImpl(bool /*short_format*/) const
 {
     return fmt::format(
         "path = {}\n"
+        "delta = {}\n"
         "placeholder = {}",
         path,
+        delta,
         placeholder);
 }
 

@@ -290,6 +290,16 @@ bool IncrementCommand::parse(IParser::Pos & pos, boost::intrusive_ptr<ASTKeeperQ
         return false;
     node->args.push_back(std::move(path));
 
+    ASTPtr delta;
+    if (ParserUnsignedInteger{}.parse(pos, delta, expected))
+    {
+        node->args.push_back(delta->as<ASTLiteral &>().value);
+        /// The whitespace is a token of this parser, and the parser of a number leaves it.
+        ParserToken{TokenType::Whitespace}.ignore(pos);
+    }
+    else
+        node->args.push_back(UInt64(1));
+
     String placeholder;
     if (!parseKeeperArg(pos, expected, placeholder))
         return true;
@@ -310,10 +320,11 @@ bool IncrementCommand::parse(IParser::Pos & pos, boost::intrusive_ptr<ASTKeeperQ
 void IncrementCommand::execute(const ASTKeeperQuery * query, KeeperClientBase * client) const
 {
     const auto path = client->getAbsolutePath(query->args[0].safeGet<String>());
+    const auto delta = static_cast<Int64>(query->args[1].safeGet<UInt64>());
 
-    if (query->args.size() == 1)
+    if (query->args.size() == 2)
     {
-        client->cout << client->zookeeper->increment(path) << "\n";
+        client->cout << client->zookeeper->increment(path, delta) << "\n";
         return;
     }
 
@@ -323,12 +334,12 @@ void IncrementCommand::execute(const ASTKeeperQuery * query, KeeperClientBase * 
             Coordination::Error::ZUNIMPLEMENTED, "Keeper does not support the Increment request: the feature flag `increment` is not enabled");
 
     /// The node is created by the same transaction, and Keeper puts the new value into its path and into its value.
-    const auto & placeholder = query->args[1].safeGet<String>();
-    const auto path_to_create = client->getAbsolutePath(query->args[2].safeGet<String>());
-    const auto value = query->args.size() > 3 ? query->args[3].safeGet<String>() : String{};
+    const auto & placeholder = query->args[2].safeGet<String>();
+    const auto path_to_create = client->getAbsolutePath(query->args[3].safeGet<String>());
+    const auto value = query->args.size() > 4 ? query->args[4].safeGet<String>() : String{};
 
     Coordination::Requests requests;
-    requests.push_back(zkutil::makeIncrementRequest(path, placeholder));
+    requests.push_back(zkutil::makeIncrementRequest(path, placeholder, delta));
     requests.push_back(zkutil::makeCreateRequest(path_to_create, value, zkutil::CreateMode::Persistent));
 
     const auto responses = client->zookeeper->multi(requests);

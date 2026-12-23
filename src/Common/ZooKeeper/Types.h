@@ -29,7 +29,7 @@ Coordination::RequestPtr makeCreateRequest(const std::string & path, const std::
 Coordination::RequestPtr makeRemoveRequest(const std::string & path, int version, bool try_remove = false);
 Coordination::RequestPtr makeSetRequest(const std::string & path, const std::string & data, int version);
 /// See `Coordination::IncrementRequest`.
-Coordination::RequestPtr makeIncrementRequest(const std::string & path, const std::string & placeholder = {});
+Coordination::RequestPtr makeIncrementRequest(const std::string & path, const std::string & placeholder = {}, Int64 delta = 1);
 Coordination::RequestPtr makeCheckRequest(const std::string & path, int version, bool not_exists = false, std::optional<Coordination::Stat> stat_to_check = std::nullopt);
 Coordination::RequestPtr makeGetRequest(const std::string & path, Coordination::WatchCallbackPtrOrEventPtr watch = {});
 Coordination::RequestPtr makeListRequest(const std::string & path, Coordination::ListRequestType list_request_type = Coordination::ListRequestType::ALL, Coordination::WatchCallbackPtrOrEventPtr watch = {});

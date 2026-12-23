@@ -1146,6 +1146,9 @@ static Coordination::Error preprocess(
     if (!zk_request.placeholder.empty() && zk_request.placeholder.size() < Coordination::IncrementRequest::MIN_PLACEHOLDER_SIZE)
         return Coordination::Error::ZBADARGUMENTS;
 
+    if (zk_request.delta < 1)
+        return Coordination::Error::ZBADARGUMENTS;
+
     if (Coordination::matchPath(zk_request.path, keeper_system_path) != Coordination::PathMatchResult::NOT_MATCH)
     {
         LOG_ERROR(getLogger("KeeperStorage"), "Trying to increment an internal Keeper path ({}) which is not allowed", zk_request.path);
@@ -1172,15 +1175,15 @@ static Coordination::Error preprocess(
     }
 
     /// The node is changed in the same way as by a `Set` request, or it is created in the same way as by a `Create` request,
-    /// with all the checks of these requests.
-    Int64 new_value = 0;
+    /// with all the checks of these requests. A new node gets the value as if it was -1 before.
+    Int64 new_value = zk_request.delta - 1;
     Coordination::Error error = Coordination::Error::ZOK;
     if (node_exists)
     {
-        if (!old_value || *old_value == std::numeric_limits<Int64>::max())
+        if (!old_value || *old_value > std::numeric_limits<Int64>::max() - zk_request.delta)
             return Coordination::Error::ZBADARGUMENTS;
 
-        new_value = *old_value + 1;
+        new_value = *old_value + zk_request.delta;
 
         Coordination::ZooKeeperSetRequest set_request;
         set_request.path = zk_request.path;

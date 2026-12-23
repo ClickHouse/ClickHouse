@@ -117,9 +117,9 @@ class IncrementCommand : public IKeeperClientCommand
 
     [[nodiscard]] String getHelpMessage() const override
     {
-        return "{} <path> [<placeholder> <path to create> [value]] -- Increments the number in the node by one and prints the new value. "
-               "Creates the node with the value 0 if it does not exist. With a placeholder, creates another node in the same transaction, "
-               "with the new value instead of the placeholder in its path and value";
+        return "{} <path> [delta] [<placeholder> <path to create> [value]] -- Increments the number in the node by delta (default: 1) "
+               "and prints the new value. Creates the node with the value delta - 1 if it does not exist. "
+               "With a placeholder, creates another node in the same transaction, with the new value instead of the placeholder in its path and value";
     }
 };
 

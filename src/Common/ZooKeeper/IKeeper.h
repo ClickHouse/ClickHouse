@@ -567,8 +567,11 @@ struct SetResponse : virtual Response
     [[nodiscard]] size_t bytesSize() const override { return sizeof(stat); }
 };
 
-/// Increments the value of a node by one and returns the new value. The value is a decimal number in the data of the node.
-/// If the node does not exist, it is created as a persistent node with the value 0.
+/// Increments the value of a node by `delta` (by one by default) and returns the new value.
+/// The value is a decimal number in the data of the node.
+/// If the node does not exist, it is created as a persistent node, as if its value was -1 before:
+/// with the value 0 for the default `delta`, and with `delta - 1` in general.
+/// So the request allocates `delta` consecutive numbers, the new value is the last of them, and the first number of a new node is 0.
 ///
 /// The new value can be used by the requests that follow in the same multi request: if `placeholder` is not empty,
 /// every occurrence of it in the paths and in the data of the following requests is replaced with the new value,
@@ -584,6 +587,8 @@ struct IncrementRequest : virtual Request
     static constexpr size_t MIN_PLACEHOLDER_SIZE = 20;
 
     String path;
+    /// At least 1.
+    int64_t delta = 1;
     String placeholder;
     /// The ACLs of the node if it is created.
     ACLs acls;
@@ -591,7 +596,10 @@ struct IncrementRequest : virtual Request
     void addRootPath(const String & root_path) override;
     [[nodiscard]] String getPath() const override { return path; }
 
-    [[nodiscard]] size_t bytesSize() const override { return path.size() + placeholder.size() + acls.size() * sizeof(ACL); }
+    [[nodiscard]] size_t bytesSize() const override
+    {
+        return path.size() + sizeof(delta) + placeholder.size() + acls.size() * sizeof(ACL);
+    }
 };
 
 struct IncrementResponse : virtual Response

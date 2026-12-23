@@ -556,15 +556,27 @@ Coordination::Error ZooKeeper::tryCreate(const std::string & path, const std::st
     return tryCreate(path, data, mode, path_created);
 }
 
-Int64 ZooKeeper::increment(const std::string & path)
+Int64 ZooKeeper::increment(const std::string & path, Int64 delta)
+{
+    Int64 value = 0;
+    const auto code = tryIncrement(path, delta, value);
+    if (code != Coordination::Error::ZOK)
+        throw KeeperException::fromPath(code, path);
+    return value;
+}
+
+Coordination::Error ZooKeeper::tryIncrement(const std::string & path, Int64 delta, Int64 & value)
 {
     if (!isFeatureEnabled(DB::KeeperFeatureFlag::INCREMENT))
         throw KeeperException::fromMessage(
             Coordination::Error::ZUNIMPLEMENTED, "Keeper does not support the Increment request: the feature flag `increment` is not enabled");
 
-    const Coordination::Requests requests{makeIncrementRequest(path)};
-    const auto responses = multi(requests);
-    return dynamic_cast<const Coordination::IncrementResponse &>(*responses[0]).value;
+    const Coordination::Requests requests{makeIncrementRequest(path, {}, delta)};
+    Coordination::Responses responses;
+    const auto code = tryMultiNoThrow(requests, responses);
+    if (code == Coordination::Error::ZOK)
+        value = dynamic_cast<const Coordination::IncrementResponse &>(*responses[0]).value;
+    return code;
 }
 
 void ZooKeeper::createIfNotExists(const std::string & path, const std::string & data)
@@ -2185,7 +2197,7 @@ Coordination::RequestPtr makeSetRequest(const std::string & path, const std::str
     return request;
 }
 
-Coordination::RequestPtr makeIncrementRequest(const std::string & path, const std::string & placeholder)
+Coordination::RequestPtr makeIncrementRequest(const std::string & path, const std::string & placeholder, Int64 delta)
 {
     if (!placeholder.empty() && placeholder.size() < Coordination::IncrementRequest::MIN_PLACEHOLDER_SIZE)
         throw Coordination::Exception(
@@ -2193,8 +2205,12 @@ Coordination::RequestPtr makeIncrementRequest(const std::string & path, const st
             "The placeholder of an Increment request must be at least {} bytes long, got '{}'",
             Coordination::IncrementRequest::MIN_PLACEHOLDER_SIZE, placeholder);
 
+    if (delta < 1)
+        throw Coordination::Exception(Coordination::Error::ZBADARGUMENTS, "The delta of an Increment request must be at least 1, got {}", delta);
+
     auto request = std::make_shared<Coordination::ZooKeeperIncrementRequest>();
     request->path = path;
+    request->delta = delta;
     request->placeholder = placeholder;
     return request;
 }

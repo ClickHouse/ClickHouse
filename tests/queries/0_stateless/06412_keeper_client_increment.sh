@@ -47,6 +47,15 @@ echo "A placeholder that is shorter than the longest value is refused"
 $CLICKHOUSE_KEEPER_CLIENT -q "increment '$path/counter' '{short}' '$path/node-{short}'" 2>&1 | grep -o -m1 "must be at least 20 bytes long"
 $CLICKHOUSE_KEEPER_CLIENT -q "get '$path/counter'"
 
+echo "The delta: several numbers are allocated, the new value is the last of them, and the first number of a new node is 0"
+$CLICKHOUSE_KEEPER_CLIENT -q "increment '$path/by_five' 5"
+$CLICKHOUSE_KEEPER_CLIENT -q "increment '$path/by_five' 5"
+$CLICKHOUSE_KEEPER_CLIENT -q "increment '$path/by_five'"
+$CLICKHOUSE_KEEPER_CLIENT -q "increment '$path/by_five' 10 '$placeholder' '$path/last-$placeholder'"
+$CLICKHOUSE_KEEPER_CLIENT -q "exists '$path/last-20'"
+$CLICKHOUSE_KEEPER_CLIENT -q "increment '$path/by_five' 0" 2>&1 | grep -o -m1 "must be at least 1"
+$CLICKHOUSE_KEEPER_CLIENT -q "get '$path/by_five'"
+
 echo "The nodes"
 $CLICKHOUSE_KEEPER_CLIENT -q "ls '$path'" | tr ' ' '\n' | sort
 

@@ -24,8 +24,18 @@ created before
 A placeholder that is shorter than the longest value is refused
 must be at least 20 bytes long
 4
+The delta: several numbers are allocated, the new value is the last of them, and the first number of a new node is 0
+4
+9
+10
+20
+1
+must be at least 1
+20
 The nodes
+by_five
 counter
+last-20
 node-3
 node-4
 node-5

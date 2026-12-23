@@ -101,12 +101,22 @@ public:
         return dynamic_cast<const ZooKeeperGetResponse &>(*response).stat.version;
     }
 
-    static std::shared_ptr<ZooKeeperIncrementRequest> makeIncrement(const String & path, const String & placeholder = {})
+    static std::shared_ptr<ZooKeeperIncrementRequest> makeIncrement(const String & path, const String & placeholder = {}, int64_t delta = 1)
     {
         auto request = std::make_shared<ZooKeeperIncrementRequest>();
         request->path = path;
         request->placeholder = placeholder;
+        request->delta = delta;
         return request;
+    }
+
+    /// The error of the request and the new value.
+    std::pair<Error, int64_t> incrementBy(const String & path, int64_t delta)
+    {
+        const auto response = execute(makeIncrement(path, {}, delta));
+        if (response->error != Error::ZOK)
+            return {response->error, 0};
+        return {Error::ZOK, dynamic_cast<const ZooKeeperIncrementResponse &>(*response).value};
     }
 
     /// The error of the request and the new value.
@@ -209,6 +219,65 @@ TEST_P(CoordinationTest, TestIncrementRequest)
     ASSERT_EQ(storage.increment("/big"), std::pair(Error::ZOK, int64_t{9223372036854775806}));
     ASSERT_EQ(storage.increment("/big"), std::pair(Error::ZOK, std::numeric_limits<int64_t>::max()));
     ASSERT_EQ(storage.get("/big"), "9223372036854775807");
+}
+
+/// The request allocates `delta` consecutive numbers: the new value is the last of them, and the first number of a new node is 0.
+TEST_P(CoordinationTest, TestIncrementRequestDelta)
+{
+    IncrementTestStorage storage(this->keeper_context);
+    const String placeholder = getPlaceholder();
+    storage.create("/nodes");
+
+    ASSERT_EQ(storage.incrementBy("/counter", 5), std::pair(Error::ZOK, int64_t{4}));
+    ASSERT_EQ(storage.get("/counter"), "4");
+    ASSERT_EQ(storage.incrementBy("/counter", 10), std::pair(Error::ZOK, int64_t{14}));
+    ASSERT_EQ(storage.increment("/counter"), std::pair(Error::ZOK, int64_t{15}));
+    ASSERT_EQ(storage.get("/counter"), "15");
+    ASSERT_EQ(storage.getVersion("/counter"), 2);
+
+    storage.create("/negative", "-10");
+    ASSERT_EQ(storage.incrementBy("/negative", 4), std::pair(Error::ZOK, int64_t{-6}));
+
+    /// The delta is at least 1.
+    for (const int64_t bad_delta : {int64_t{0}, int64_t{-1}, std::numeric_limits<int64_t>::min()})
+    {
+        ASSERT_EQ(storage.incrementBy("/counter", bad_delta).first, Error::ZBADARGUMENTS) << "Delta " << bad_delta;
+        ASSERT_EQ(storage.incrementBy("/new_counter", bad_delta).first, Error::ZBADARGUMENTS) << "Delta " << bad_delta;
+        ASSERT_THROW(zkutil::makeIncrementRequest("/counter", {}, bad_delta), Coordination::Exception);
+    }
+    ASSERT_EQ(storage.get("/counter"), "15");
+    ASSERT_EQ(storage.get("/new_counter"), std::nullopt);
+
+    /// The new value does not exceed the maximum, and the node is not changed if it would.
+    storage.create("/big", "9223372036854775800");
+    ASSERT_EQ(storage.incrementBy("/big", 8).first, Error::ZBADARGUMENTS);
+    ASSERT_EQ(storage.incrementBy("/big", std::numeric_limits<int64_t>::max()).first, Error::ZBADARGUMENTS);
+    ASSERT_EQ(storage.get("/big"), "9223372036854775800");
+    ASSERT_EQ(storage.incrementBy("/big", 7), std::pair(Error::ZOK, std::numeric_limits<int64_t>::max()));
+    ASSERT_EQ(storage.incrementBy("/big", 1).first, Error::ZBADARGUMENTS);
+    ASSERT_EQ(storage.get("/big"), "9223372036854775807");
+
+    /// A new node can take the whole range at once.
+    ASSERT_EQ(
+        storage.incrementBy("/whole_range", std::numeric_limits<int64_t>::max()),
+        std::pair(Error::ZOK, std::numeric_limits<int64_t>::max() - 1));
+    ASSERT_EQ(storage.incrementBy("/whole_range", 2).first, Error::ZBADARGUMENTS);
+    ASSERT_EQ(storage.incrementBy("/whole_range", 1), std::pair(Error::ZOK, std::numeric_limits<int64_t>::max()));
+
+    /// The requests that follow in a multi request get the new value.
+    {
+        std::vector<ResponsePtr> responses;
+        const auto errors = storage.multi(
+            {
+                zkutil::makeIncrementRequest("/counter", placeholder, 100),
+                zkutil::makeCreateRequest("/nodes/last-" + placeholder, placeholder, zkutil::CreateMode::Persistent),
+            },
+            &responses);
+
+        ASSERT_EQ(errors, (std::vector<Error>{Error::ZOK, Error::ZOK}));
+        ASSERT_EQ(getIncrementedValue(responses[0]), 115);
+        ASSERT_EQ(storage.get("/nodes/last-115"), "115");
+    }
 }
 
 TEST_P(CoordinationTest, TestIncrementRequestErrors)
