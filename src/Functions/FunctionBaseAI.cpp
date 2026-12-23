@@ -374,9 +374,16 @@ AIRequestPolicy FunctionBaseAI::makeRequestPolicy(const ContextPtr & context)
 {
     const auto & settings = context->getSettingsRef();
 
+    const UInt64 request_timeout_sec = settings[Setting::ai_function_request_timeout_sec].value;
+    const UInt64 request_timeout_sec_limit
+        = static_cast<UInt64>(std::numeric_limits<Poco::Timespan::TimeDiff>::max() / Poco::Timespan::SECONDS);
+    if (request_timeout_sec > request_timeout_sec_limit)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "Setting 'ai_function_request_timeout_sec' is {}, the maximum is {}", request_timeout_sec, request_timeout_sec_limit);
+
     AIRequestPolicy policy;
     policy.timeouts = ConnectionTimeouts::getHTTPTimeouts(settings, context->getServerSettings());
-    policy.timeouts.receive_timeout = timespanFromSeconds(settings[Setting::ai_function_request_timeout_sec].value);
+    policy.timeouts.receive_timeout = timespanFromSeconds(request_timeout_sec);
     policy.max_retries = settings[Setting::ai_function_max_retries].value;
     policy.retry_initial_delay_ms = settings[Setting::ai_function_retry_initial_delay_ms].value;
     policy.throw_on_error = settings[Setting::ai_function_throw_on_error].value;
