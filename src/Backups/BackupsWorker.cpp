@@ -49,7 +49,7 @@
 #include <Core/ServerSettings.h>
 #include <base/insertAtEnd.h>
 
-#include <boost/range/adaptor/map.hpp>
+#include <ranges>
 
 
 #include <Parsers/ASTAlterQuery.h>
@@ -1082,6 +1082,9 @@ void BackupsWorker::writeBackupEntries(
         if (failed)
             break;
 
+        /// Writing keeps state for each file, for example the data files the coordination has started writing.
+        BackupUtils::checkMemoryLimitPeriodically(i);
+
         size_t index = !writing_order.empty() ? writing_order[i] : i;
 
         auto & entry = backup_entries[index];
@@ -1976,7 +1979,7 @@ std::vector<BackupOperationInfo> BackupsWorker::getAllInfos() const
 {
     std::vector<BackupOperationInfo> res_infos;
     std::lock_guard lock{infos_mutex};
-    for (const auto & extended_info : infos | boost::adaptors::map_values)
+    for (const auto & extended_info : infos | std::views::values)
     {
         const auto & info = extended_info.info;
         if (!info.internal)

@@ -70,7 +70,7 @@ bool ParserTableExpression::parseImpl(Pos & pos, ASTPtr & node, Expected & expec
                 ParserAlias alias_parser(allow_alias_without_as_keyword);
                 ASTPtr alias_node;
                 if (alias_parser.parse(pos, alias_node, expected))
-                    res->subquery->setAlias(getIdentifierName(alias_node));
+                    setParsedAlias(res->subquery->as<ASTSubquery &>(), alias_node);
             }
             else
             {
@@ -473,6 +473,8 @@ It is applicable when selecting data from tables using the following table engin
 - `AggregatingMergeTree`
 - `CollapsingMergeTree`
 - `VersionedCollapsingMergeTree`
+
+Since version 27.1, `FINAL` written on a view applies to the tables that the view's query reads, as the [final](/reference/settings/session-settings/other#final) setting does. Earlier versions ignored it, unless the view was a plain `SELECT` from one `Distributed` table.
 
 `SELECT` queries with `FINAL` are executed in parallel. The [max_final_threads](/reference/settings/session-settings/max#max_final_threads) setting limits the number of threads used.
 
@@ -1645,6 +1647,14 @@ Approximated query processing can be useful in the following cases:
 <Note>
 You can only use sampling with the tables in the [MergeTree](/reference/engines/table-engines/mergetree-family/mergetree) family, and only if the sampling expression was specified during table creation (see [MergeTree engine](/reference/engines/table-engines/mergetree-family/mergetree#table_engine-mergetree-creating-a-table)).
 </Note>
+
+Since version 27.1, `SAMPLE` written on a view applies to the table that each `SELECT` of the view reads. That table must support sampling, as above. A view does not support sampling if:
+
+- a `SELECT` of the view has a `JOIN`, a subquery in `FROM`, its own `SAMPLE`, or no table;
+- the view uses `INTERSECT` or `EXCEPT`;
+- the view is `SQL SECURITY NONE`, or `SQL SECURITY DEFINER` and read by a user other than its definer.
+
+Earlier versions ignored `SAMPLE` on a view, unless the view was a plain `SELECT` from one `Distributed` table.
 
 The features of data sampling are listed below:
 

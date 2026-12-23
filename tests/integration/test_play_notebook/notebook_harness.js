@@ -194,8 +194,6 @@ function makeElement(tag) {
         clearError() {},
         clearSelection() {},
         flushFragment() {},
-        async renderChart() {},
-        redrawChart() {},
         renderGraph() {},
         renderTotals() {},
         applyColumnColors() {},
@@ -1195,7 +1193,7 @@ async function main() {
                 posted.push(query);
                 await gate;
                 return { format: '', reply: '', response_ok: true, is_error: false,
-                         is_table: false, is_raw: true, is_chart: false, is_image: false,
+                         is_table: false, is_raw: true, is_image: false,
                          is_base64: false, is_truncated: false, framing_kind: '' };
             };
 
