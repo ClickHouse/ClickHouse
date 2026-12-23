@@ -5,6 +5,7 @@ from confluent_kafka import (
     OFFSET_BEGINNING,
     Consumer,
     KafkaError,
+    KafkaException,
     Producer,
     TopicPartition,
 )
@@ -130,10 +131,13 @@ def test_ingest_through_replication_gap():
             assert b.query("""
                 SELECT value FROM kafka_log WHERE topic = 'payments' ORDER BY _block_number
             """) == "base\nlater\n"
-            assert client.get_watermark_offsets(partition, timeout=10) == (
-                base,
-                base + 1,
-            )
+            # `earlier` is confirmed, so a smaller end would be wrong.
+            with pytest.raises(KafkaException):
+                client.get_watermark_offsets(partition, timeout=10)
+            assert replay(client, "payments", 0, base, 1) == [
+                (base, None, b"base", None)
+            ]
+            assert client.consume(1, timeout=1) == []
         finally:
             b.query("SYSTEM START FETCHES kafka_log")
         b.query("SYSTEM SYNC REPLICA kafka_log LIGHTWEIGHT")
@@ -142,6 +146,7 @@ def test_ingest_through_replication_gap():
             (earlier, None, b"earlier", None),
             (later, None, b"later", None),
         ]
+        assert client.get_watermark_offsets(partition, timeout=10) == (base, later + 1)
 
 
 def test_empty_partition_cursor():

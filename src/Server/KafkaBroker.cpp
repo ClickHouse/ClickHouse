@@ -384,6 +384,9 @@ String handleListOffsets(KafkaBroker & broker, Reader & r, const RequestHeader &
             {
                 try
                 {
+                    /// A client that reads up to the end must not miss a record that another server has confirmed.
+                    if (part.timestamp == list_offsets_latest)
+                        broker.log.waitForConfirmed(broker.session, {topic.name, part.partition_index}, start);
                     const auto [earliest, latest] = broker.log.bounds(broker.session, {topic.name, part.partition_index}, start);
                     partition_response.offset = part.timestamp == list_offsets_latest ? latest : earliest;
                 }

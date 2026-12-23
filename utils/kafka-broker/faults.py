@@ -207,7 +207,8 @@ def keeper_down(make, slow):
         for replica in c.replicas:
             client = Client(replica.host)
             assert client.read(first, 1), f"Old records cannot be read on {replica.name}"
-            error, end = client.offsets()
+            assert client.offsets()[0], "Nobody can know the end without Keeper"
+            error, end, _, _ = client.fetch(first)
             assert error == 0 and client.read(end - 1, 1), "New records cannot be read"
         for keeper in c.keepers[:2]:
             keeper.start()

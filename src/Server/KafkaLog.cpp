@@ -41,6 +41,7 @@ namespace
 /// Also the interval to notice a dropped table and a stopped server.
 constexpr int follow_interval_ms = 200;
 constexpr auto max_wait_for_state = std::chrono::seconds(5);
+constexpr auto check_confirmed_interval = std::chrono::milliseconds(500);
 /// Per bucket. History reads look each time.
 constexpr auto start_check_interval = std::chrono::seconds(1);
 constexpr auto max_wait_for_history_read = std::chrono::seconds(20);
@@ -346,6 +347,7 @@ void KafkaLog::append(const String & bucket, Int64 done, KeyedBatches batches)
 {
     std::lock_guard lock(mutex);
     buckets.at(bucket).done = done;
+    state_changed.notify_all();
     seen_blocks[bucket] = std::max(nextBlock(bucket) - 1, done);
     for (auto & [key, batch] : batches)
     {
@@ -542,6 +544,36 @@ Int64 KafkaLog::highestBlock(const String & bucket, Clock::time_point since)
         highest_blocks_time = now;
     }
     return result;
+}
+
+void KafkaLog::waitForConfirmed(Session & session, const KafkaKey & key, Clock::time_point since)
+{
+    const auto expected = checkReadable(session);
+    const auto bucket = bucketOf(key);
+    const Int64 target = highestBlock(bucket, since);
+    const auto deadline = since + max_wait_for_state;
+    while (true)
+    {
+        Int64 done = -1;
+        {
+            std::unique_lock lock(mutex);
+            const auto is_done = [&]
+            {
+                const auto it = buckets.find(bucket);
+                done = it == buckets.end() ? -1 : it->second.done;
+                return done >= target;
+            };
+            state_changed.wait_for(lock, check_confirmed_interval, [&] { return stopped || generation != expected || is_done(); });
+            checkGeneration(expected);
+            if (is_done())
+                return;
+            if (stopped || Clock::now() >= deadline)
+                throw Exception(ErrorCodes::TABLE_IS_BEING_RESTARTED, "The replica has not fetched all confirmed records of {} yet", bucket);
+        }
+        /// The highest block can belong to an insert that has failed since then.
+        if (KafkaPromoters(global_context, endpoint).isEmptyBetween(bucket, done, target + 1))
+            return;
+    }
 }
 
 KafkaLog::Bounds KafkaLog::bounds(Session & session, const KafkaKey & key, Clock::time_point since)

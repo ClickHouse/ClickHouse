@@ -1071,3 +1071,23 @@ def topics_can_be_repeated_in_a_request(c):
     found = client.request(1, 6, fetch)
     assert struct.unpack_from(">ii", found)[1] == len(wanted) and all(f"{topic}{p}".encode() in found for topic, p in wanted)
     assert struct.unpack_from(">i", client.request(2, 1, offsets))[0] == len(wanted)
+
+
+@test()
+def latest_offset_covers_confirmed_records(c):
+    """A client that reads up to the end must not miss a record that another server has confirmed."""
+    a, b = Client(c.a.host), Client(c.b.host)
+    first = a.produce({0: encode_batch([b"x"])}, acks=1)[0][1]
+    eventually(lambda: b.offsets() == (0, first + 1), "the first record")
+    for i in range(20):
+        error, base = a.produce({0: encode_batch([b"x"])}, acks=1)[0]
+        assert error == 0
+        error, end = b.offsets()
+        assert (error, end) == (0, base + 1), (i, error, end, base)
+    c.b.query("SYSTEM STOP FETCHES kafka_log")
+    error, base = a.produce({0: encode_batch([b"y"])}, acks=1)[0]
+    assert error == 0
+    error, end = b.offsets()
+    assert error != 0, f"The end is {end}, but {base} is confirmed"
+    c.b.query("SYSTEM START FETCHES kafka_log")
+    eventually(lambda: b.offsets() == (0, base + 1), "the end")

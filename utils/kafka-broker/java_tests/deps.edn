@@ -1,0 +1,11 @@
+{:paths []
+ :deps {org.apache.kafka/kafka-clients {:mvn/version "4.4.0"}
+        org.apache.kafka/kafka-clients$test {:mvn/version "4.4.0"}
+        org.apache.kafka/kafka-test-common-runtime {:mvn/version "4.4.0"}
+        org.apache.kafka/kafka-test-common-internal-api {:mvn/version "4.4.0"}
+        org.apache.kafka/kafka-server-common {:mvn/version "4.4.0"}
+        org.apache.kafka/kafka-server-common$test {:mvn/version "4.4.0"}
+        org.apache.kafka/kafka_2.13 {:mvn/version "4.4.0"}
+        org.apache.kafka/kafka-group-coordinator {:mvn/version "4.4.0"}
+        org.junit.platform/junit-platform-console {:mvn/version "1.14.4"}
+        org.mockito/mockito-core {:mvn/version "5.14.2"}}}

@@ -76,6 +76,8 @@ public:
 
     /// Exact bounds. Reads the history of the partition on the first call.
     Bounds bounds(Session & session, const KafkaKey & key, Clock::time_point since);
+    /// After this the end of the bounds covers everything that any server has confirmed before `since`. Throws if this replica is too far behind.
+    void waitForConfirmed(Session & session, const KafkaKey & key, Clock::time_point since);
     /// Whole record batches from the one that contains `offset`. The first one may exceed the budget if `allow_oversized`.
     /// The end of the bounds is an upper estimate until the first record appears.
     Slice read(Session & session, const KafkaKey & key, Int64 offset, size_t budget, bool allow_oversized, Clock::time_point since);
