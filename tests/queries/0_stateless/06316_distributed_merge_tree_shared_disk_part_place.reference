@@ -1,6 +1,6 @@
 The replicas that do not have the parts read them from the shared disk
 r1	4
-The queries are processed by all replicas
+The queries of every replica see the parts
 r1	4000	7998000	1000
 r2	4000	7998000	1000
 r3	4000	7998000	1000

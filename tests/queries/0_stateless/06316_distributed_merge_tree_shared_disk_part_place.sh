@@ -4,10 +4,10 @@
 # no-replicated-database: the test creates replicas of a table in one server.
 # no-object-storage: the test defines a local disk for its tables.
 
-# A query that is processed by many replicas divides the parts on a shared disk between all working replicas.
-# The replica that has received the query tells the other replicas where such a part is on the disk
-# (in the `distributed_merge_tree_parts_to_read` setting), and a replica reads a part only from the directory
-# of the table of one of its replicas: nothing else on the disk can be read as a part of the table.
+# A part on a shared disk whose replica does not work is processed by any working replica: the replica that has received
+# the query tells the other replicas where such a part is on the disk (in the `distributed_merge_tree_parts_to_read` setting),
+# and a replica reads a part only from the directory of the table of one of its replicas:
+# nothing else on the disk can be read as a part of the table.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -49,7 +49,7 @@ $CLICKHOUSE_CLIENT -q "
     SELECT 'The replicas that do not have the parts read them from the shared disk';
     SELECT table, count() FROM system.parts WHERE database = currentDatabase() AND table IN ('r1', 'r2', 'r3') AND active GROUP BY table ORDER BY table;
 
-    SELECT 'The queries are processed by all replicas';
+    SELECT 'The queries of every replica see the parts';
     SELECT 'r1', count(), sum(k), uniqExact(v) FROM r1;
     SELECT 'r2', count(), sum(k), uniqExact(v) FROM r2;
     SELECT 'r3', count(), sum(k), uniqExact(v) FROM r3;

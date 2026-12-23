@@ -1013,7 +1013,10 @@ std::optional<StorageDistributedMergeTree::PartsToRead> StorageDistributedMergeT
 
         if (entry.isProduced() && !is_result_unreachable)
         {
-            if (!entry.shared_disks.empty())
+            /// A part on a shared disk is processed by a replica that has it while such a replica works: it has the part opened.
+            /// The part is read from the disk by other replicas when no replica that has it works, and when this replica
+            /// reads all parts by itself (to open a part takes several requests to the disk).
+            if (!entry.shared_disks.empty() && !(divide_local_parts && isAnyReplicaReachable(*replicas_snapshot, entry.replicas)))
                 res.shared.push_back(SharedDiskPartToRead{
                     .name = name, .info = info, .disks = entry.shared_disks, .replicas = get_other_replicas(entry.replicas), .rows = entry.rows});
             else
@@ -1035,7 +1038,7 @@ std::optional<StorageDistributedMergeTree::PartsToRead> StorageDistributedMergeT
             const auto source_info = MergeTreePartInfo::fromPartName(source_part_name, format_version);
             if (auto source_part = try_get_local_part(source_info, source_part_name))
                 res.local.push_back(std::move(source_part));
-            else if (has_shared_disks)
+            else if (has_shared_disks && !(divide_local_parts && isAnyReplicaReachable(*replicas_snapshot, entry.getReplicasOfSourcePart(source_part_name))))
                 res.shared.push_back(SharedDiskPartToRead{
                     .name = source_part_name,
                     .info = source_info,
