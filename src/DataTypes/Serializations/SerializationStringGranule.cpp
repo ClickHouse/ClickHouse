@@ -1325,7 +1325,7 @@ struct ReadState final : ISerialization::DeserializeBinaryBulkState
             if (header.selection == Selection::Positions)
             {
                 data.resize_fill(start + count, 0);
-                auto pos = std::lower_bound(selected.begin(), selected.end(), offset);
+                const auto * pos = std::lower_bound(selected.begin(), selected.end(), offset);
                 for (; pos != selected.end() && *pos < offset + count; ++pos)
                     data[start + (*pos - offset)] = non_empty_length();
             }

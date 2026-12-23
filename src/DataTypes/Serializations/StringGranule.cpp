@@ -90,7 +90,7 @@ size_t Statistics::headerBytes() const
 
 std::optional<UInt32> Dictionary::find(std::string_view value, size_t hash) const
 {
-    if (auto it = positions.find(value, hash))
+    if (const auto * it = positions.find(value, hash))
         return it->getMapped();
     return {};
 }
