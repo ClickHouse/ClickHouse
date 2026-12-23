@@ -645,35 +645,21 @@ String getInnerObjectName(const String & kind, const StorageID & table_id)
 
 void dropInnerObject(const StorageID & inner_id, ContextPtr context, bool sync)
 {
-    if (!DatabaseCatalog::instance().tryGetTable(inner_id, context))
-        return;
-
-    auto drop_query = make_intrusive<ASTDropQuery>();
-    drop_query->setDatabase(inner_id.getDatabaseName());
-    drop_query->setTable(inner_id.getTableName());
-    drop_query->kind = ASTDropQuery::Kind::Drop;
-    drop_query->if_exists = true;
-    drop_query->sync = sync;
-
     /// The centroids table is dropped together with the table even if the user has no grants on it, as the inner table of a
-    /// materialized view.
-    auto drop_context = Context::createCopy(context->getGlobalContext());
-    drop_context->setSettings(context->getSettingsRef());
-    /// A synchronous drop waits until the table is no longer used: the query must stay cancellable meanwhile.
-    drop_context->setProcessListElement(context->getProcessListElementSafe());
-    drop_context->setSetting("database_atomic_wait_for_drop_and_detach_synchronously", false);
+    /// materialized view (executeDropQuery skips the access check).
+    auto drop_context = Context::createCopy(context);
     /// The size guard was enforced on the table, which is already dropped: the centroids table is part of it.
     drop_context->setSetting("max_table_size_to_drop", Field(UInt64{0}));
     drop_context->setSetting("max_partition_size_to_drop", Field(UInt64{0}));
-
     /// The table depends on the centroids table (see getLoadingDependenciesFromCreateQuery); the dependency only protects it from
     /// being dropped on its own and must not stop dropping it with the table.
     drop_context->setSetting("check_table_dependencies", false);
     drop_context->setSetting("check_referential_table_dependencies", false);
-    drop_context->setDDLOrOnClusterInternal(true);
 
-    ASTPtr ast = drop_query;
-    InterpreterDropQuery(ast, drop_context).execute();
+    /// The DDL guard of the centroids table is taken, so that a concurrent DDL query on that name (e.g. a RENAME to it) is not
+    /// interleaved with the drop; its wait is bounded by lock_acquire_timeout.
+    InterpreterDropQuery::executeDropQuery(ASTDropQuery::Kind::Drop, drop_context, inner_id, sync,
+        /*ignore_sync_setting=*/ true, /*need_ddl_guard=*/ true);
 }
 
 void executeInternalQuery(const String & query, ContextPtr context)
