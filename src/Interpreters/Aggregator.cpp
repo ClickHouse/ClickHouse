@@ -906,7 +906,6 @@ Aggregator::Aggregator(const Block & header_, const Params & params_)
         }
         else if (params.bucket_top_k_positive_sum != Params::BucketTopKPositiveSum::None)
         {
-            /// The value is the first argument of a `sum` or a `sumIf`, the condition the last one of a `countIf` or a `sumIf`.
             bucket_top_k_rank = BucketTopKRank::PositiveSum;
             bucket_top_k_positive_sum = params.bucket_top_k_positive_sum;
             bucket_top_k_extremum_type = rank_function.getResultType()->getTypeId();

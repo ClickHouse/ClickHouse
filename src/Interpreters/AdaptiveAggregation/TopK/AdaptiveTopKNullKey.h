@@ -44,8 +44,7 @@ public:
     /// Makes the ranks combine by their largest value, as those of a `max` or `min` do. Called before any producer finishes.
     void setRanksCombineByMax() { ranks_combine_by_max = true; }
 
-    /// Makes the ranks keys of a `sum` or a `sumIf`, whose partial sums bound the final one only from above: by the sum
-    /// of their magnitudes (see `adaptiveSumBoundToKey`). Called before any producer finishes.
+    /// Makes the ranks keys of a `sum` or a `sumIf`, whose partial sums bound only from above. Called before any producer finishes.
     void setRanksBoundOnly(bool signed_keys_)
     {
         ranks_bound_only = true;
@@ -91,7 +90,6 @@ private:
     bool ranks_combine_by_max = false;
     bool ranks_bound_only = false;
     bool signed_keys = false;
-    /// The sum of the ranks, or of their magnitudes when the ranks bound only, saturating then.
     UInt64 rank_sum = 0;
     UInt64 rank_max = 0;
     /// The rank that `offerBeforeMerge` offered.

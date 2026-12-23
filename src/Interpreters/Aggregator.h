@@ -204,8 +204,7 @@ public:
             Min,
         };
         BucketTopKExtremum bucket_top_k_extremum = BucketTopKExtremum::None;
-        /// The rank of `bucket_top_k` is a `sum`, `countIf` or `sumIf` descending, read like an extremum rank as the key of
-        /// its result. The adaptive aggregation bounds it by the magnitudes of the values of the rows of each bin.
+        /// The rank of `bucket_top_k` is a `sum`, `countIf` or `sumIf` descending, read like an extremum rank as the key of its result.
         enum class BucketTopKPositiveSum : UInt8
         {
             None,
@@ -1501,7 +1500,6 @@ private:
 
     void addExtremumRanksToBins(const Columns & columns, AdaptiveAggregationProducer & adaptive) const;
 
-    /// Adds the magnitudes of the values that the batch's records add to a `PositiveSum` rank to the producer's bins.
     void addPositiveSumsToBins(const Columns & columns, AdaptiveAggregationProducer & adaptive) const;
 
     /// The bytes of keys and states per group of the adaptive merge of `session`: a staged record counts as a

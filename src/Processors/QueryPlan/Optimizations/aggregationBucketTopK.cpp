@@ -57,8 +57,7 @@ bool isNarrowIntegerType(const DataTypePtr & type)
 }
 
 /// The positive-sum rank of `function` (see `Aggregator::Params::bucket_top_k_positive_sum`): a `sum` of an integer of up
-/// to 32 bits, a `countIf` of a `UInt8` condition, or a `sumIf` of both, with no argument that can hold NULL. A row of
-/// such an integer adds at most 2^32 to the sum, which keeps the bins of the rows below their counters' limit.
+/// to 32 bits, a `countIf` of a `UInt8` condition, or a `sumIf` of both, with no argument that can hold NULL.
 Aggregator::Params::BucketTopKPositiveSum positiveSumRankOf(const IAggregateFunction & function)
 {
     using PositiveSum = Aggregator::Params::BucketTopKPositiveSum;
@@ -233,8 +232,7 @@ size_t tryPushBucketTopKIntoAggregation(QueryPlan::Node * parent_node, QueryPlan
                 }
             }
 
-            /// A `sum`, `countIf` or `sumIf` descending is ranked by the order-preserving key of its value too (see
-            /// `Aggregator::Params::bucket_top_k_positive_sum`).
+            /// A `sum`, `countIf` or `sumIf` descending is ranked by the order-preserving key of its value too.
             if (!ascending && aggregate.parameters.empty() && !description.front().collator && !settings.make_distributed_plan)
             {
                 if (const auto positive_sum = positiveSumRankOf(function); positive_sum != Aggregator::Params::BucketTopKPositiveSum::None)

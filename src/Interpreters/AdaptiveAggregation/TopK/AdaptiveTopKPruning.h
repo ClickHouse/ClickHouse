@@ -39,9 +39,8 @@ constexpr size_t adaptive_extreme_bin_shift = 3;
 constexpr size_t adaptive_extreme_bins = adaptive_count_bins >> adaptive_extreme_bin_shift;
 constexpr size_t adaptive_extreme_bins_per_bucket = adaptive_count_bins_per_bucket >> adaptive_extreme_bin_shift;
 
-/// The magnitude of the value of `key`, the order-preserving key of the result of a `sum` (see
-/// `Aggregator::extremumRankKey`): the key of a `UInt64` sum is its value, that of an `Int64` sum its value with the
-/// sign bit flipped.
+/// The magnitude of the value of `key`, the order-preserving key of a `sum` (see `Aggregator::extremumRankKey`): the
+/// key of a `UInt64` sum is its value, that of an `Int64` sum its value with the sign bit flipped.
 inline UInt64 adaptiveSumMagnitudeOfKey(UInt64 key, bool signed_keys)
 {
     if (!signed_keys)
@@ -50,8 +49,7 @@ inline UInt64 adaptiveSumMagnitudeOfKey(UInt64 key, bool signed_keys)
     return value < 0 ? static_cast<UInt64>(-(value + 1)) + 1 : static_cast<UInt64>(value);
 }
 
-/// The largest key of a `sum` whose value has a magnitude of at most `bound`. A bound of 2^63 or more allows a signed
-/// sum to wrap, so it gives the largest key.
+/// The largest key of a `sum` whose value has a magnitude of at most `bound`.
 inline UInt64 adaptiveSumBoundToKey(UInt64 bound, bool signed_keys)
 {
     if (!signed_keys)
@@ -70,14 +68,12 @@ public:
 
     [[nodiscard]] bool isExtremum() const { return extremes != nullptr; }
 
-    /// Whether the bins hold the sum of the magnitudes of the values of their rows and groups (see
-    /// `Aggregator::Params::bucket_top_k_positive_sum`).
+    /// Whether the bins hold the sum of the magnitudes of the values of their rows and groups.
     [[nodiscard]] bool isPositiveSum() const { return sums != nullptr; }
 
     void allocatePositiveSums() { sums = std::make_unique<UInt32[]>(adaptive_count_bins); }
 
-    /// Adds `amount`, the magnitude of the value of a row or of the sum of a group, to the bin of `hash`, saturating: a
-    /// saturated bin bounds nothing.
+    /// Adds `amount`, the magnitude of the value of a row or of the sum of a group, to the bin of `hash`, saturating.
     ALWAYS_INLINE void addSum(UInt64 hash, UInt64 amount)
     {
         const UInt64 clamped = std::min<UInt64>(amount, std::numeric_limits<UInt32>::max());
@@ -89,11 +85,7 @@ public:
     }
 
     /// Counts the records whose values `addSum` took, and gives the bins up once they show that they cannot prune: after
-    /// four records per bin on average, when the largest bin is below eight times the mean bin. The top of a sum is no
-    /// larger than the largest bin, so with bins that close to their mean the threshold stays below most bounds, as with
-    /// keys of similar weight, while keys of very different weight, whose top groups the pruning can separate, leave bins
-    /// far above the mean. For example, `GROUP BY number % 1000000` with a uniform value gives up, and `GROUP BY UserID`
-    /// over `hits` keeps its bins.
+    /// four records per bin on average, when the largest bin is below eight times the mean bin.
     void countPositiveSumRecords(size_t records)
     {
         sums_records += records;
@@ -172,7 +164,6 @@ private:
     std::unique_ptr<UInt16[]> bins;
     std::unique_ptr<UInt64[]> extremes;
     std::unique_ptr<UInt32[]> sums;
-    /// What `countPositiveSumRecords` weighs: the records and the clamped amounts taken, and the largest bin.
     size_t sums_records = 0;
     UInt64 sums_total = 0;
     UInt32 sums_max_bin = 0;
@@ -199,9 +190,8 @@ private:
 /// is the largest value of its rows and of the states merged into it.
 ///
 /// A positive-sum rank (`Aggregator::Params::bucket_top_k_positive_sum`) bounds a bin by the saturating sum of the
-/// magnitudes of the values of its rows and groups. The final sum of a group is the wrapping sum of those values, so its
-/// magnitude is at most that sum unless the sum reaches the wrap, and then the bound is the largest key. Such bounds add
-/// like row counts, in the units of the values, and become rank keys where they meet the threshold (see `boundToKey`).
+/// magnitudes of the values of its rows and groups, at least the magnitude of a group's final sum unless that sum can
+/// wrap, when the bound is the largest key. Such bounds add like row counts and become rank keys (see `boundToKey`).
 class AdaptiveTopKPruning
 {
 public:
@@ -214,10 +204,8 @@ public:
 
     [[nodiscard]] bool isPositiveSum() const { return positive_sum; }
 
-    /// The magnitude of the value of the rank key `key` of a positive-sum rank, in the units of its bounds.
     [[nodiscard]] UInt64 magnitudeOfKey(UInt64 key) const { return adaptiveSumMagnitudeOfKey(key, signed_keys); }
 
-    /// The rank key that a bound of a positive-sum rank allows at most, the bound itself for the other ranks.
     [[nodiscard]] UInt64 boundToKey(UInt64 bound) const { return positive_sum ? adaptiveSumBoundToKey(bound, signed_keys) : bound; }
 
     /// Maps the bounds of a bucket's bins to rank keys, before `selectUnit` compares them with the threshold.
@@ -321,7 +309,7 @@ public:
     /// merge starts.
     [[nodiscard]] bool countsEveryProducer(size_t producers) const { return producer_bins.size() + merge_counted_tables.size() == producers; }
 
-    /// Whether a producer gave its positive-sum bins up, which saturates all of them: then no bin or bucket is bounded.
+    /// Whether some producer gave its positive-sum bins up, which leaves no bin or bucket bounded.
     [[nodiscard]] bool positiveSumsGivenUp() const { return positive_sums_given_up; }
 
     /// Raises the bound of `bucket` to `bound`, a rank that a group of the bucket outside the bins does not

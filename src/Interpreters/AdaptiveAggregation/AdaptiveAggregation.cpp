@@ -113,7 +113,6 @@ void Aggregator::addPositiveSumsToBins(const Columns & columns, AdaptiveAggregat
     const auto & misses = adaptive.misses;
     const size_t total = misses.size();
     const UInt64 * hashes = misses.getHashes().data();
-    /// The aggregation has no row selection (see the constructor), so a record is one row, whose amount is below 2^32.
     chassert(!misses.hasMultiplicities());
     const UInt32 * rows = misses.slotRows(0);
     const auto & positions = aggregates_positions[params.bucket_top_k_rank_index];
@@ -132,8 +131,6 @@ void Aggregator::addPositiveSumsToBins(const Columns & columns, AdaptiveAggregat
         fillOrderedImages(bucket_top_k_positive_sum_condition_type, *columns[positions.back()], rows, total, conditions.data());
     }
 
-    /// A row that adds nothing leaves its bin alone: the bins take a megabyte that the rows reach in random order, and
-    /// values that are mostly 0, like a flag or the condition of a rare event, then cost little.
     const auto add = [&](size_t i, Int64 value)
     {
         if (value)
@@ -577,8 +574,7 @@ void Aggregator::prepareAdaptiveTopK(
     if (!params.bucket_top_k || external_merge || !shared.mergesByBuckets())
         return;
 
-    /// A positive-sum rank without the pruning is selected by its result (see `convertOneBucketToChunks`): its threshold
-    /// would skip nothing, as a descending one never settles.
+    /// Without the pruning, a positive-sum rank is selected by its result (see `convertOneBucketToChunks`).
     if (bucket_top_k_rank == BucketTopKRank::PositiveSum && !pruning)
         return;
 
