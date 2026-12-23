@@ -898,8 +898,7 @@ void ThreadStatus::logToQueryThreadLog(QueryThreadLog & thread_log, const String
 
             if (query_context_ptr->getSettingsRef()[Setting::log_profile_events] != 0)
             {
-                /// NOTE: Here we are in the same thread, so we can make memcpy()
-                element.profile_counters = performance_counters.getPartiallyAtomicSnapshot();
+                element.profile_counters.emplace(performance_counters.getPartiallyAtomicSnapshot());
             }
         }
     });

@@ -4,7 +4,7 @@
 #include <Processors/Formats/Impl/BinaryRowInputFormat.h>
 #include <Formats/FormatFactory.h>
 #include <Formats/registerWithNamesAndTypes.h>
-#include <DataTypes/DataTypeFactory.h>
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypesBinaryEncoding.h>
 #include <Core/Defines.h>
 #include <Core/Field.h>
@@ -22,9 +22,9 @@ namespace ErrorCodes
 static constexpr auto TOO_MANY_COLUMNS_MESSAGE = "Suspiciously many columns in RowBinary header: {}";
 
 template <bool with_defaults>
-BinaryRowInputFormat<with_defaults>::BinaryRowInputFormat(ReadBuffer & in_, SharedHeader header, IRowInputFormat::Params params_, bool with_names_, bool with_types_, const FormatSettings & format_settings_)
+BinaryRowInputFormat<with_defaults>::BinaryRowInputFormat(ReadBuffer & in_, SharedHeader header, const IRowInputFormat::Params & params_, bool with_names_, bool with_types_, const FormatSettings & format_settings_)
     : RowInputFormatWithNamesAndTypes<BinaryFormatReader<with_defaults>>(
-        header,
+        std::move(header),
         in_,
         params_,
         true,
@@ -110,7 +110,7 @@ VectorWithMemoryTracking<String> BinaryFormatReader<with_defaults>::readTypes()
         type_names.reserve(read_columns);
         for (size_t i = 0; i < read_columns; ++i)
         {
-            read_data_types.push_back(decodeDataType(*in, format_settings.binary.max_binary_type_complexity));
+            read_data_types.push_back(decodeStoredDataType(*in, format_settings.binary.max_binary_type_complexity));
             type_names.push_back(read_data_types.back()->getName());
         }
     }
@@ -118,7 +118,7 @@ VectorWithMemoryTracking<String> BinaryFormatReader<with_defaults>::readTypes()
     {
         type_names = readHeaderRow();
         for (const auto & type_name : type_names)
-            read_data_types.push_back(DataTypeFactory::instance().get(type_name));
+            read_data_types.push_back(getStoredDataType(type_name));
     }
 
     return type_names;

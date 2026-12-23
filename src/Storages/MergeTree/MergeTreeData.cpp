@@ -173,6 +173,7 @@
 #include <Storages/MergeTree/UniqueKey/UniqueKeyTxn.h>
 #include <Storages/MergeTree/UniqueKey/DeleteBitmapStore.h>
 #include <Storages/MergeTree/UniqueKey/DeleteBitmapCache.h>
+#include <Storages/MergeTree/UniqueKey/DeleteBitmapSnapshot.h>
 #include <Storages/MergeTree/checkDataPart.h>
 #include <Storages/MergeTree/PartitionPruner.h>
 #include <Storages/MutationCommands.h>
@@ -3683,7 +3684,9 @@ MergeTreeData::LoadPartResult MergeTreeData::loadDataPart(
         {
             ErrnoException::throwWithErrno(ErrorCodes::CANNOT_READ_FROM_FILE_DESCRIPTOR, EIO, "Injected I/O error while loading part {}", part_name);
         });
-        res.part->loadColumnsChecksumsIndexes(require_part_metadata, !part_disk_ptr->isReadOnly());
+        /// A UNIQUE KEY part is checked on a read-only disk too: loaded without a delete bitmap that its `checksums.txt`
+        /// lists, it would return the rows that bitmap deleted.
+        res.part->loadColumnsChecksumsIndexes(require_part_metadata, !part_disk_ptr->isReadOnly() || hasUniqueKey());
     }
     catch (...)
     {
@@ -3803,7 +3806,7 @@ MergeTreeData::LoadPartResult MergeTreeData::loadDataPartWithRetries(
     size_t max_backoff_ms,
     size_t max_tries)
 {
-    auto handle_exception = [&, this](std::exception_ptr exception_ptr, size_t try_no)
+    auto handle_exception = [&, this](const std::exception_ptr & exception_ptr, size_t try_no)
     {
         if (try_no + 1 == max_tries)
             throw;
@@ -3941,6 +3944,21 @@ bool MergeTreeData::isDiskEligibleForOrphanedPartsSearch(DiskPtr disk) const
 
     LOG_TRACE(log, "is disk {} eligible for search: {} (mode {})", disk->getName(), is_disk_eligible, mode);
     return is_disk_eligible;
+}
+
+/// Whether the transaction that created a part which failed to load is rolled back. False if that cannot be told.
+static bool isCreationRolledBack(IMergeTreeDataPart & part, LoggerPtr log)
+{
+    try
+    {
+        part.version->loadAndUpdateMetadata();
+        return part.version->getInfo().creation_csn == Tx::RolledBackCSN;
+    }
+    catch (...)
+    {
+        tryLogCurrentException(log, fmt::format("while reading the transaction of broken part {}", part.name));
+        return false;
+    }
 }
 
 void MergeTreeData::loadDataParts(bool skip_sanity_checks, std::optional<std::unordered_set<std::string>> expected_parts)
@@ -4106,6 +4124,18 @@ void MergeTreeData::loadDataParts(bool skip_sanity_checks, std::optional<std::un
         {
             if (res.is_broken)
             {
+                /// A UNIQUE KEY write is a transaction, and by default its part is not fsynced: a power loss leaves the part
+                /// of every write in flight broken. Such a part is an uncommitted write to remove, as one that loads is;
+                /// detached, each would count toward `max_suspicious_broken_parts`, and the table would not start.
+                const bool part_storage_is_writable = !is_static_storage && !is_table_readonly && !res.part->isStoredOnReadonlyDisk();
+                if (hasUniqueKey() && part_storage_is_writable && isCreationRolledBack(*res.part, log.load()))
+                {
+                    LOG_WARNING(log, "Removing broken part {}, which a transaction that did not commit created",
+                        res.part->getDataPartStorage().getFullPath());
+                    res.part->remove();
+                    continue;
+                }
+
                 broken_parts_to_detach.push_back(res.part);
                 bool unexpected = expected_parts != std::nullopt && !expected_parts->contains(res.part->name);
                 if (unexpected)
@@ -6546,7 +6576,7 @@ void MergeTreeData::dropUniqueKeyBitmaps(const DataPartsVector & parts)
 
 void MergeTreeData::dropUniqueKeyBitmaps(const DataPartsVector & parts, const DataPartsAnyLock & lock)
 {
-    if (!unique_key_txn_manager)
+    if (parts.empty() || !unique_key_txn_manager)
         return;
 
     uniqueKeyTxnManager().deleteBitmapStore().dropParts(parts, lock);
@@ -6743,6 +6773,7 @@ void MergeTreeData::dropAllData()
 
         LOG_TRACE(log, "dropAllData: removing all data parts from memory.");
         data_parts_indexes.clear();
+        dropUniqueKeyBitmaps(all_parts, lock);
 
         /// Invalidate every deferred columns-cache write and reclaim part
         /// generation tombstones left by the per-part cleanup above. This is
@@ -6771,6 +6802,7 @@ void MergeTreeData::dropAllData()
                 removed_parts.push_back(part);
             }
         }
+        dropUniqueKeyBitmaps(all_parts, lock);
         writePartRemovalLog(removed_parts);
 
         throw;
@@ -6970,7 +7002,7 @@ String backQuotedList(const std::vector<String> & identifiers)
 }
 
 /// Special check for alters of VersionedCollapsingMergeTree version column
-void checkVersionColumnTypesConversion(const IDataType * old_type, const IDataType * new_type, const String column_name)
+void checkVersionColumnTypesConversion(const IDataType * old_type, const IDataType * new_type, const String & column_name)
 {
     /// Check new type can be used as version
     if (!new_type->canBeUsedAsVersion())
@@ -7434,6 +7466,34 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
     if (local_context->getClientInfo().is_shared_catalog_internal && !SharedDatabaseCatalog::isInitialQuery(local_context))
         is_initial_alter = false;
 #endif
+
+    /// All stored arrays of a `Nested` structure share one stream of sizes. Converting a stored column into one of them
+    /// writes its sizes into that stream, and the stored arrays of the other members would be read with them.
+    if (share_nested_offsets && is_initial_alter)
+    {
+        const auto new_physical_columns = new_metadata.columns.getAllPhysical();
+        for (const auto & command : commands)
+        {
+            if (command.ignore || command.type != AlterCommand::MODIFY_COLUMN || !command.data_type)
+                continue;
+
+            const String nested_name = Nested::extractTableName(command.column_name);
+            const auto old_column = old_columns.tryGetPhysical(command.column_name);
+            const auto new_column = new_metadata.columns.tryGetPhysical(command.column_name);
+            if (nested_name == command.column_name || !old_column || !new_column || isArray(old_column->type) || !isArray(new_column->type))
+                continue;
+
+            for (const auto & other : new_physical_columns)
+            {
+                if (other.name != command.column_name && isArray(other.type) && Nested::extractTableName(other.name) == nested_name)
+                    throw Exception(ErrorCodes::ALTER_OF_COLUMN_IS_FORBIDDEN,
+                        "Cannot modify column {} from {} to {}: it would become an array of the Nested structure {}, "
+                        "whose arrays share their sizes, and its values may have other sizes than {}",
+                        backQuoteIfNeed(command.column_name), old_column->type->getName(), new_column->type->getName(),
+                        backQuoteIfNeed(nested_name), backQuoteIfNeed(other.name));
+            }
+        }
+    }
 
     /// `CLEAR COLUMN` of `_block_number` / `_block_offset` changes the values by which patch parts find their rows.
     /// The mutation applies the patches that precede it, but a patch written for a part whose values of these columns
@@ -12675,7 +12735,7 @@ MergeTreeData::MutableDataPartPtr MergeTreeData::loadPartRestoredFromBackup(cons
     };
 
     /// Broken parts can appear in a backup sometimes.
-    auto mark_broken = [&](const std::exception_ptr error)
+    auto mark_broken = [&](const std::exception_ptr & error)
     {
         tryLogException(error, log,
                         fmt::format("Part {} will be restored as detached because it's broken. You need to resolve this manually", part_name));
@@ -16544,7 +16604,7 @@ PartitionCommandsResultInfo MergeTreeData::unfreezePartitionsByMatcher(MatcherFn
 
     auto disks = getStoragePolicy()->getDisks();
 
-    return Unfreezer(local_context).unfreezePartitionsFromTableDirectory(matcher, backup_name, disks, backup_path);
+    return Unfreezer(local_context).unfreezePartitionsFromTableDirectory(std::move(matcher), backup_name, disks, backup_path);
 }
 
 bool MergeTreeData::canReplacePartition(const DataPartPtr & src_part) const
@@ -16672,9 +16732,7 @@ try
         }
 
         if (profile_counters)
-        {
-            element.profile_counters = *profile_counters;
-        }
+            element.profile_counters.emplace(*profile_counters);
 
         element.mutation_ids = mutation_ids;
 

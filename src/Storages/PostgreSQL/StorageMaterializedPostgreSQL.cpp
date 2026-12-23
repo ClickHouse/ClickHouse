@@ -430,7 +430,7 @@ std::optional<UInt64> StorageMaterializedPostgreSQL::totalBytes(ContextPtr query
 void StorageMaterializedPostgreSQL::read(
         QueryPlan & query_plan,
         const Names & column_names,
-        const StorageSnapshotPtr & /*storage_snapshot*/,
+        const StorageSnapshotPtr & storage_snapshot,
         SelectQueryInfo & query_info,
         ContextPtr context_,
         QueryProcessingStage::Enum processed_stage,
@@ -439,7 +439,7 @@ void StorageMaterializedPostgreSQL::read(
 {
     auto nested_table = getNested();
 
-    readFinalFromNestedStorage(query_plan, nested_table, column_names,
+    readFinalFromNestedStorage(query_plan, nested_table, column_names, storage_snapshot,
             query_info, context_, processed_stage, max_block_size, num_streams);
 
     auto lock = lockForShare(context_->getCurrentQueryId(), context_->getSettingsRef()[Setting::lock_acquire_timeout]);
@@ -501,7 +501,7 @@ void StorageMaterializedPostgreSQL::restoreDataFromBackup(
 
 
 boost::intrusive_ptr<ASTColumnDeclaration> StorageMaterializedPostgreSQL::getMaterializedColumnsDeclaration(
-        String name, String type, UInt64 default_value)
+        String name, const String & type, UInt64 default_value)
 {
     auto column_declaration = make_intrusive<ASTColumnDeclaration>();
 
