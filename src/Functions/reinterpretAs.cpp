@@ -15,6 +15,7 @@
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeFixedString.h>
+#include <DataTypes/DataTypeIPv4andIPv6.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeUUID.h>
 
@@ -160,9 +161,9 @@ public:
                 ColumnFixedString * dst_concrete = assert_cast<ColumnFixedString *>(dst.get());
 
                 if (src.isFixedAndContiguous() && src.sizeOfValueIfFixed() == dst_concrete->getN())
-                    executeContiguousToFixedString(src, *dst_concrete, dst_concrete->getN(), input_rows_count);
+                    executeContiguousToFixedString(src, *dst_concrete, dst_concrete->getN(), input_rows_count, reverse_bytes<FromType>);
                 else
-                    executeToFixedString(src, *dst_concrete, dst_concrete->getN(), input_rows_count);
+                    executeToFixedString(src, *dst_concrete, dst_concrete->getN(), input_rows_count, reverse_bytes<FromType>);
 
                 result = std::move(dst);
 
@@ -204,7 +205,7 @@ public:
                 MutableColumnPtr dst = result_type->createColumn();
 
                 ColumnString * dst_concrete = assert_cast<ColumnString *>(dst.get());
-                executeToString(src, *dst_concrete, input_rows_count);
+                executeToString(src, *dst_concrete, input_rows_count, reverse_bytes<FromType>);
 
                 result = std::move(dst);
 
@@ -273,8 +274,7 @@ public:
                         else
                         {
                             size_t offset_to = sizeof(ToFieldType) > copy_size ? sizeof(ToFieldType) - copy_size : 0;
-                            size_t index = data_from.size() - copy_size;
-                            reverseMemcpy(reinterpret_cast<char*>(&vec_res[i]) + offset_to, &data_from[index - offset], copy_size);
+                            reverseMemcpy(reinterpret_cast<char*>(&vec_res[i]) + offset_to, &data_from[offset], copy_size);
                         }
                         offset += step;
                     }
@@ -401,7 +401,14 @@ private:
             type.isDecimal();
     }
 
-    static void NO_INLINE executeToFixedString(const IColumn & src, ColumnFixedString & dst, size_t n, size_t input_rows_count)
+    /// The result of the reinterpretation is the same on every platform: the bytes of a number are taken in the
+    /// little-endian order, so on a big-endian platform they are reversed, value by value. A `FixedString` and an
+    /// `IPv6` are sequences of bytes, in the same order in memory on every platform, and are never reversed.
+    template <typename FromType>
+    static constexpr bool reverse_bytes = std::endian::native == std::endian::big
+        && !std::is_same_v<FromType, DataTypeFixedString> && !std::is_same_v<FromType, DataTypeIPv6>;
+
+    static void NO_INLINE executeToFixedString(const IColumn & src, ColumnFixedString & dst, size_t n, size_t input_rows_count, bool reverse)
     {
         ColumnFixedString::Chars & data_to = dst.getChars();
         data_to.resize_fill(n * input_rows_count);
@@ -410,28 +417,34 @@ private:
         for (size_t i = 0; i < input_rows_count; ++i)
         {
             std::string_view data = src.getDataAt(i);
+            const size_t size = std::min(n, data.size());
 
-            if constexpr (std::endian::native == std::endian::little)
-                memcpy(&data_to[offset], data.data(), std::min(n, data.size()));
+            if (reverse)
+                /// The first bytes in the little-endian order are the last ones in memory.
+                reverseMemcpy(&data_to[offset], data.data() + data.size() - size, size);
             else
-                reverseMemcpy(&data_to[offset], data.data(), std::min(n, data.size()));
+                memcpy(&data_to[offset], data.data(), size);
 
             offset += n;
         }
     }
 
-    static void NO_INLINE executeContiguousToFixedString(const IColumn & src, ColumnFixedString & dst, size_t n, size_t input_rows_count)
+    static void NO_INLINE executeContiguousToFixedString(const IColumn & src, ColumnFixedString & dst, size_t n, size_t input_rows_count, bool reverse)
     {
         ColumnFixedString::Chars & data_to = dst.getChars();
         data_to.resize(n * input_rows_count);
+        const char * data_from = src.getRawData().data();
 
-        if constexpr (std::endian::native == std::endian::little)
-            memcpy(data_to.data(), src.getRawData().data(), data_to.size());
+        if (reverse)
+        {
+            for (size_t i = 0; i < input_rows_count; ++i)
+                reverseMemcpy(&data_to[i * n], data_from + i * n, n);
+        }
         else
-            reverseMemcpy(data_to.data(), src.getRawData().data(), data_to.size());
+            memcpy(data_to.data(), data_from, data_to.size());
     }
 
-    static void NO_INLINE executeToString(const IColumn & src, ColumnString & dst, size_t input_rows_count)
+    static void NO_INLINE executeToString(const IColumn & src, ColumnString & dst, size_t input_rows_count, bool reverse)
     {
         ColumnString::Chars & data_to = dst.getChars();
         ColumnString::Offsets & offsets_to = dst.getOffsets();
@@ -442,20 +455,24 @@ private:
         {
             std::string_view data = src.getDataAt(i);
 
-            /// Cut trailing zero bytes.
-#if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
-            while (!data.empty() && data.back() == 0)
-                data.remove_suffix(1);
-#else
-            while (!data.empty() && data.front() == 0)
-                data.remove_prefix(1);
-#endif
+            /// Cut trailing zero bytes: the last ones in the little-endian order.
+            if (reverse)
+            {
+                while (!data.empty() && data.front() == 0)
+                    data.remove_prefix(1);
+            }
+            else
+            {
+                while (!data.empty() && data.back() == 0)
+                    data.remove_suffix(1);
+            }
+
             data_to.resize(offset + data.size());
-#if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
-            memcpy(&data_to[offset], data.data(), data.size());
-#else
-            reverseMemcpy(&data_to[offset], data.data(), data.size());
-#endif
+            if (reverse)
+                reverseMemcpy(&data_to[offset], data.data(), data.size());
+            else
+                memcpy(&data_to[offset], data.data(), data.size());
+
             offset += data.size();
             offsets_to[i] = offset;
         }

@@ -27,6 +27,7 @@
 #include <Common/ElapsedTimeProfileEventIncrement.h>
 
 #include <Common/OpenTelemetryTraceContext.h>
+#include <Common/DateLUTImpl.h>
 #include <Storages/MergeTree/MergeTreeReadTask.h>
 #include <Storages/MergeTree/MergeTreeSplitPrewhereIntoReadSteps.h>
 
@@ -172,14 +173,54 @@ void MergeTreeIndexBuildContext::addAnalyzedReadRanges(size_t part_index, const 
     part_ranges = std::move(merged);
 }
 
+void MergeTreeIndexBuildContext::setPartsEvaluatedPerTask(const RangesInDataParts & parts)
+{
+    for (const auto & part : parts)
+    {
+        auto it = parts_evaluated_per_task.find(part.part_index_in_query);
+        if (it != parts_evaluated_per_task.end())
+            std::call_once(it->second->decided, [&] { it->second->per_task = true; });
+    }
+}
+
 MergeTreeIndexReadResultPtr MergeTreeIndexBuildContext::getPreparedIndexReadResult(const MergeTreeReadTask & task) const
 {
     const size_t part_index = task.getInfo().part_index_in_query;
     const auto & skip_input = read_ranges.at(part_index);
+    auto & remaining_marks = part_remaining_marks.at(part_index).value;
+    /// When the last task of the part is done with the marks it reads, the result of the part, if any, is released.
+    const size_t task_marks = task.getNumMarksToRead();
+    const auto release_task_marks = [&]
+    {
+        if (remaining_marks.fetch_sub(task_marks, std::memory_order_acq_rel) == task_marks)
+            index_reader_pool->clear(part_index);
+    };
+
+    bool evaluate_for_task = evaluate_skip_indexes_per_task;
+    if (evaluate_for_task && min_marks_to_evaluate_skip_indexes_per_task)
+    {
+        auto & part = *parts_evaluated_per_task.at(part_index);
+        std::call_once(part.decided, [&] { part.per_task = task_marks >= min_marks_to_evaluate_skip_indexes_per_task; });
+        evaluate_for_task = part.per_task;
+    }
+
+    if (evaluate_for_task)
+    {
+        const auto & alter_conversions = task.getInfo().alter_conversions;
+        auto result = index_reader_pool->buildSkipIndexReadResult(
+            task.getInfo().data_part_info,
+            SkipIndexReadInput{task.getMarkRanges(), skip_input.read_hints, skip_input.part_starting_offset_in_query},
+            task.getMainReader().getStorageSnapshot()->metadata,
+            alter_conversions->getColumnsInvalidatingIndexes(),
+            alter_conversions->getValueUpdatedColumns(),
+            task.getSkipIndexReaders());
+        release_task_marks();
+        return result;
+    }
+
     auto it = projection_read_ranges.find(part_index);
     static RangesInDataParts empty_parts_ranges;
     const auto & projection_parts_ranges = it != projection_read_ranges.end() ? it->second : empty_parts_ranges;
-    auto & remaining_marks = part_remaining_marks.at(part_index).value;
 
     auto storage_snapshot = task.getMainReader().getStorageSnapshot();
     const auto all_updated_columns = task.getInfo().alter_conversions->getColumnsInvalidatingIndexes();
@@ -190,11 +231,7 @@ MergeTreeIndexReadResultPtr MergeTreeIndexBuildContext::getPreparedIndexReadResu
     /// Atomically subtract the number of marks this task will read from the total remaining marks. If the
     /// remaining marks after subtraction reach zero, this is the last task for the part, and we can trigger
     /// cleanup of any per-part cached resources (e.g., skip index read result or projection index bitmaps).
-    size_t task_marks = task.getNumMarksToRead();
-    bool part_last_task = remaining_marks.fetch_sub(task_marks, std::memory_order_acq_rel) == task_marks;
-
-    if (part_last_task)
-        index_reader_pool->clear(part_index);
+    release_task_marks();
 
     return index_read_result;
 }

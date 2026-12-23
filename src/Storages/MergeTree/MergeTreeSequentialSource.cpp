@@ -22,6 +22,7 @@
 #include <Storages/MergeTree/PatchParts/RangesInPatchParts.h>
 #include <Processors/Merges/Algorithms/MergeTreeReadInfo.h>
 #include <Storages/MergeTree/MergedPartOffsets.h>
+#include <Storages/MergeTree/UniqueKey/DeleteBitmap.h>
 #include <Storages/MergeTree/checkDataPart.h>
 #include <Common/FailPoint.h>
 #include <Common/ThrottlerArray.h>
@@ -174,7 +175,7 @@ MergeTreeSequentialSource::MergeTreeSequentialSource(
 
         patch_ranges = ranges_in_patch_parts.getRanges(data_part, read_task_info->patch_parts, mark_ranges);
         patch_join_cache = std::make_shared<PatchJoinCache>(storage.getContext()->getSettingsRef()[Setting::apply_patch_parts_join_cache_buckets]);
-        patch_join_cache->init(ranges_in_patch_parts);
+        patch_join_cache->init(ranges_in_patch_parts.getRanges());
     }
 
     const auto & context = storage.getContext();

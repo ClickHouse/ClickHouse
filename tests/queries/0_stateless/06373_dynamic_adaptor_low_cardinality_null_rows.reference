@@ -1,0 +1,12 @@
+0	LowCardinality(String)	2	X0	x0q	1
+1	None	\N	\N	\N	\N
+2	LowCardinality(String)	2	X2	x2q	0
+2	2
+2
+1
+Nullable dictionary
+1	X
+\N	\N
+FixedString
+\N	\N
+2	XY
