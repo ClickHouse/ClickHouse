@@ -52,7 +52,9 @@ ORDER BY a;
 SELECT '-- rand() in the join expression: filter step kept (1) and join (semi)';
 -- `flag` is a pre-join constant and the filter is the bare column, so a plan-time TRUE would let the
 -- optimizer drop the filter step. The guard answers UNKNOWN instead, so the step must still be there.
-SELECT countIf(explain LIKE '%Filter (WHERE)%'), countIf(explain LIKE '%Strictness: semi%')
+-- Asserted as presence, not as a count: with plan-based parallel replicas the EXPLAIN output carries the
+-- plan fragment of `ReadFromParallelReplicas` next to the local plan, and the step then appears twice.
+SELECT countIf(explain LIKE '%Filter (WHERE)%') > 0, countIf(explain LIKE '%Strictness: semi%') > 0
 FROM (
     EXPLAIN SELECT a, b, c
     FROM t_left_06413 ANY LEFT JOIN (SELECT a, c, 1 AS flag FROM t_right_06413) AS rr
@@ -63,7 +65,7 @@ FROM (
 SELECT '-- control, now() instead of rand(): filter step dropped (0) and join (semi)';
 -- `now()` is deterministic within one query, the guard does not fire, the decision is TRUE and the filter
 -- step is gone. Same rows as above, and `toUnixTimestamp(now()) % 100` is at most 99 as well.
-SELECT countIf(explain LIKE '%Filter (WHERE)%'), countIf(explain LIKE '%Strictness: semi%')
+SELECT countIf(explain LIKE '%Filter (WHERE)%') > 0, countIf(explain LIKE '%Strictness: semi%') > 0
 FROM (
     EXPLAIN SELECT a, b, c
     FROM t_left_06413 ANY LEFT JOIN (SELECT a, c, 1 AS flag FROM t_right_06413) AS rr
@@ -92,7 +94,7 @@ SELECT '-- assumeNotNull over a pre-join constant: join stays any (1) and not an
 -- Dropping the `assumeNotNull` conjunct leaves `c < 1000`, which is an input and therefore UNKNOWN, so the
 -- whole decision is UNKNOWN. Folding the dropped conjunct instead would give FALSE (3 > 5) and rewrite the
 -- join to ANTI, which would hand back the not matched rows of the left table.
-SELECT countIf(explain LIKE '%Strictness: any%'), countIf(explain LIKE '%Strictness: anti%')
+SELECT countIf(explain LIKE '%Strictness: any%') > 0, countIf(explain LIKE '%Strictness: anti%') > 0
 FROM (
     EXPLAIN SELECT count()
     FROM t_matched_06413
