@@ -115,6 +115,7 @@ void HDFSStorageParsedArguments::fromAST(ASTs & args, ContextPtr context, bool w
         if (args.size() > 2)
         {
             structure = checkAndGetLiteralArgument<String>(args[2], "structure");
+            structure_argument_position = 2;
         }
         if (args.size() > 3)
         {

@@ -150,6 +150,12 @@ void DDLLoadingDependencyVisitor::visit(const ASTStorage & storage, Data & data)
         extractTableNameFromArgument(*storage.engine, data, 3);
     else if (storage.engine->name == "Dictionary")
         extractTableNameFromArgument(*storage.engine, data, 0);
+    else if (storage.engine->name == "Remote" || storage.engine->name == "RemoteSecure")
+    {
+        /// The sharding key, built when the table is loaded, has no fixed position among the arguments.
+        if (storage.engine->arguments)
+            TableLoadingDependenciesVisitor{data}.visit(storage.engine->arguments);
+    }
 #if USE_LIBPQXX
     else if (storage.engine->name == "MaterializedPostgreSQL")
     {
