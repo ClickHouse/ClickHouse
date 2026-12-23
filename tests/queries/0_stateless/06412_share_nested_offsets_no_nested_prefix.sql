@@ -37,9 +37,16 @@ EXISTS TABLE t0_create;
 CREATE TEMPORARY TABLE t0_tmp (k UInt64, n Nested(a UInt64, b String), c String DEFAULT toString(n))
     ENGINE = MergeTree ORDER BY k SETTINGS share_nested_offsets = 0; -- { serverError UNKNOWN_IDENTIFIER }
 
--- A table function is not executed by CREATE.
+-- A table function is not executed by CREATE or ALTER, also behind another table.
 DROP TABLE IF EXISTS t0_lazy;
+DROP TABLE IF EXISTS t0_lazy_buffer;
+DROP TABLE IF EXISTS t0_lazy_mv;
 CREATE TABLE t0_lazy (x UInt64 DEFAULT 1) AS file(currentDatabase() || '_06412_missing.csv', 'CSV');
+CREATE TABLE t0_lazy_buffer (x UInt64 DEFAULT 1) ENGINE = Buffer(currentDatabase(), t0_lazy, 1, 1000, 1000, 1000000, 1000000, 1000000000, 1000000000);
+ALTER TABLE t0_lazy_buffer ADD COLUMN y UInt64 DEFAULT 1;
+CREATE MATERIALIZED VIEW t0_lazy_mv TO t0_lazy (x UInt64 DEFAULT 1) AS SELECT k AS x FROM t0;
+DROP TABLE t0_lazy_mv;
+DROP TABLE t0_lazy_buffer;
 DROP TABLE t0_lazy;
 
 -- A scalar `n` next to `n.a` is a column of its own.
