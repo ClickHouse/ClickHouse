@@ -5,7 +5,7 @@
 #include <Functions/UserDefined/FunctionProperties.h>
 #include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
 #include <Functions/UserDefined/UserDefinedSQLFunctionVisitor.h>
-#include <Interpreters/InDepthNodeVisitor.h>
+#include <Parsers/InDepthNodeVisitor.h>
 #include <Interpreters/misc.h>
 #include <WindowFunctions/WindowFunctionFactory.h>
 #include <Storages/ConstraintsDescription.h>
