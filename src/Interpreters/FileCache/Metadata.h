@@ -467,7 +467,7 @@ private:
         bool can_be_broken = false,
         bool invalidate_queue_entry = true);
 
-    void detachFileSegment(FileSegment & file_segment, const FileSegmentGuard::Lock &);
+    void detachFileSegment(FileSegment & file_segment, const FileSegmentGuard::Lock &) const;
 
     const std::shared_ptr<KeyMetadata> key_metadata;
     KeyGuard::Lock lock; /// `lock` must be destructed before `key_metadata`.

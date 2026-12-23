@@ -408,8 +408,7 @@ void EvictionCandidates::evict()
         while (!key_candidates.candidates.empty())
         {
             /// Check the next candidates: those which fail go to `failed_key_candidates`.
-            CandidatesChunk chunk;
-            takeCandidatesChunk(key_candidates, chunk, failed_key_candidates);
+            const auto chunk = takeCandidatesChunk(key_candidates, failed_key_candidates);
             if (chunk.empty())
                 continue;
 
@@ -451,15 +450,14 @@ void EvictionCandidates::evict()
     }
 }
 
-void EvictionCandidates::takeCandidatesChunk(
+EvictionCandidates::CandidatesChunk EvictionCandidates::takeCandidatesChunk(
     KeyCandidates & key_candidates,
-    CandidatesChunk & chunk,
     KeyCandidates & failed_key_candidates)
 {
-    chassert(chunk.empty());
-
     auto & candidates_of_key = key_candidates.candidates;
     const size_t chunk_size = std::min(candidates_of_key.size(), max_candidates_chunk_size);
+
+    CandidatesChunk chunk;
     chunk.reserve(chunk_size);
 
     for (const auto & candidate : candidates_of_key | std::views::reverse | std::views::take(chunk_size))
@@ -488,6 +486,8 @@ void EvictionCandidates::takeCandidatesChunk(
 
     /// Shrink the list only now: the destructor resets the evicting flag of whatever is still in it.
     candidates_of_key.erase(candidates_of_key.end() - chunk_size, candidates_of_key.end());
+
+    return chunk;
 }
 
 void EvictionCandidates::assertCandidateCanBeEvicted(const FileSegmentMetadata & candidate) const

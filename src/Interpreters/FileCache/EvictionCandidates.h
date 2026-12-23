@@ -117,7 +117,7 @@ struct EvictionCandidate
 {
     explicit EvictionCandidate(const FileSegmentMetadataPtr & metadata_);
 
-    const FileSegment & fileSegment() const;
+    [[nodiscard]] const FileSegment & fileSegment() const;
 
     FileSegmentMetadataPtr metadata;
     /// Taken while the file segment is attached: after the detach `FileSegment::getDiskAccountedSize`
@@ -231,10 +231,9 @@ private:
     static constexpr size_t max_candidates_chunk_size = 100;
 
     /// Moves up to `max_candidates_chunk_size` candidates out of `key_candidates`:
-    /// to `chunk`, or to `failed_key_candidates` if the check fails.
-    void takeCandidatesChunk(
+    /// to the returned chunk, or to `failed_key_candidates` if the check fails.
+    CandidatesChunk takeCandidatesChunk(
         KeyCandidates & key_candidates,
-        CandidatesChunk & chunk,
         KeyCandidates & failed_key_candidates);
     void assertCandidateCanBeEvicted(const FileSegmentMetadata & candidate) const;
 

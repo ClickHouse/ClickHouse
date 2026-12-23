@@ -1630,7 +1630,7 @@ KeyMetadata::iterator LockedKey::removeFileSegmentImpl(
     return key_metadata->erase(it);
 }
 
-void LockedKey::detachFileSegment(FileSegment & file_segment, const FileSegmentGuard::Lock & segment_lock)
+void LockedKey::detachFileSegment(FileSegment & file_segment, const FileSegmentGuard::Lock & segment_lock) const
 {
     try
     {
