@@ -173,6 +173,10 @@ public:
     void expand(FilterView mask, bool inverted) override;
     ColumnPtr permute(PermutationView perm, size_t limit) const override;
 
+    /// Reorders the stored values by runs of equal indexes, preserving the logical rows.
+    /// Returns null if the indexes are already in order or a position occurs in several runs.
+    [[nodiscard]] ColumnPtr tryOrderValuesByRuns() const;
+
     ColumnPtr index(const IColumn & res_indexes, size_t limit) const override;
 
 #if !defined(DEBUG_OR_SANITIZER_BUILD)

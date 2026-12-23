@@ -10,6 +10,7 @@
 
 #include <Columns/ColumnFixedSizeHelper.h>
 #include <Columns/ColumnReplicated.h>
+#include <Columns/ColumnString.h>
 #include <Columns/copyPaddedRange.h>
 #include <Core/SortDescription.h>
 #include <Core/SortCursor.h>
@@ -364,6 +365,26 @@ MergeSorter::MergeSorter(
 
 MergeSorter::~MergeSorter() = default;
 
+namespace
+{
+
+/// A partial sort permutes only the indexes. Reorder the strings once so the merge cursor and
+/// the writer can both read them sequentially.
+ColumnPtr tryOrderReplicatedStrings(const ColumnReplicated & key)
+{
+    const auto & values = key.getNestedColumn();
+
+    /// Preserve shared dictionaries. Only gather short strings when each stored value supplies
+    /// at least two logical rows on average, so the copy covers at most half as many strings.
+    if (key.use_count() != 1 || values->use_count() != 1 || !typeid_cast<const ColumnString *>(values.get())
+        || values->size() > key.size() / 2 || key.insertsKeepOneCopyOfNestedRows())
+        return {};
+
+    return key.tryOrderValuesByRuns();
+}
+
+}
+
 bool MergeSorter::prepareSortKeys(const Block & header, const SortDescription & description)
 {
     /// Compiled comparisons require full keys. Virtual comparisons can follow indexes
@@ -380,17 +401,26 @@ bool MergeSorter::prepareSortKeys(const Block & header, const SortDescription & 
         if (!replicated)
             continue;
 
-        if (!description.compiled_sort_description && static_cast<size_t>(replicated) == chunks.size())
+        const bool keep_replicated = !description.compiled_sort_description && static_cast<size_t>(replicated) == chunks.size();
+        if (keep_replicated)
         {
             has_replicated_keys = true;
-            continue;
+            if (limit || mode != Mode::PreserveRows || description.size() != 1 || chunks.size() == 1)
+                continue;
         }
 
         for (auto & chunk : chunks)
         {
+            const auto & source = chunk.getColumns()[position];
+            auto prepared = keep_replicated
+                ? tryOrderReplicatedStrings(assert_cast<const ColumnReplicated &>(*source))
+                : source->convertToFullColumnIfReplicated();
+            if (!prepared || prepared == source)
+                continue;
+
             const size_t rows = chunk.getNumRows();
             auto columns = chunk.detachColumns();
-            columns[position] = columns[position]->convertToFullColumnIfReplicated();
+            columns[position] = std::move(prepared);
             chunk.setColumns(std::move(columns), rows);
         }
     }

@@ -623,6 +623,38 @@ ColumnPtr ColumnReplicated::permute(PermutationView perm, size_t limit) const
     return create(nested_column, std::move(permuted_indexes));
 }
 
+ColumnPtr ColumnReplicated::tryOrderValuesByRuns() const
+{
+    return indexes.visitIndexes([&](const auto & data) -> ColumnPtr
+    {
+        if (std::is_sorted(data.begin(), data.end()))
+            return {};
+
+        /// Indexes `[1, 1, 0, 0]` over `[Rome, Paris]` become `[0, 0, 1, 1]` over `[Paris, Rome]`.
+        Permutation positions;
+        Offsets offsets;
+        PaddedPODArray<UInt8> seen(nested_column->size(), 0);
+        for (size_t row = 0; row < data.size(); ++row)
+        {
+            const auto position = data[row];
+            if (row && position == data[row - 1])
+                continue;
+
+            /// Equal values can interleave positions. Avoid copying a stored value twice.
+            if (seen[position])
+                return {};
+            seen[position] = 1;
+            positions.push_back(position);
+            if (row)
+                offsets.push_back(row);
+        }
+        offsets.push_back(data.size());
+
+        /// A filter can leave some stored values unused, so the permutation can be shorter.
+        return create(nested_column->permute(positions, positions.size()), ColumnIndex::createFromOffsets(offsets));
+    });
+}
+
 ColumnPtr ColumnReplicated::index(const IColumn & res_indexes, size_t limit) const
 {
     auto indexed_indexes = ColumnIndex(indexes.getIndexes()->index(res_indexes, limit));
