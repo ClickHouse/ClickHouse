@@ -8,6 +8,7 @@
 #include <Interpreters/castColumn.h>
 #include <Interpreters/getColumnFromBlock.h>
 #include <Common/ProfileEvents.h>
+#include <Common/iota.h>
 #include <Common/logger_useful.h>
 #include <Common/typeid_cast.h>
 #include <Columns/ColumnConst.h>
@@ -18,7 +19,6 @@
 
 #include <algorithm>
 #include <map>
-#include <numeric>
 #include <unordered_set>
 
 namespace ProfileEvents
@@ -1140,7 +1140,7 @@ static void updateSubcolumnFromPatchedColumn(
         updated_values = castColumn({updated_values, subcolumn.type, ""}, result_subcolumn->type);
 
     IColumn::Offsets source_rows(updated_rows.size());
-    std::iota(source_rows.begin(), source_rows.end(), 0);
+    iota(source_rows.data(), source_rows.size(), UInt64(0));
 
     IColumn::Patch patch
     {
