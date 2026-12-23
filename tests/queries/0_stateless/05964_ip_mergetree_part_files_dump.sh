@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
-# Tags: no-darwin
+# Tags: no-darwin, no-shared-merge-tree
 # - no-darwin - the macOS filesystem (APFS) is case-insensitive, so `MergeTree` hashes the file names of the streams of
 #   a `Wide` part, and `ip4.bin` and `ip6.bin` do not exist there.
+# - no-shared-merge-tree - the test dumps the files of `MergeTree` parts, `SharedMergeTree` lays out the granules of a
+#   `Compact` part differently.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
