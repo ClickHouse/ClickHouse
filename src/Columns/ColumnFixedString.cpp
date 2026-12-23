@@ -53,6 +53,11 @@ size_t fixedStringBytes(size_t n, size_t num_elements)
 }
 
 
+void ColumnFixedString::resize(size_t size)
+{
+    chars.resize(fixedStringBytes(n, size));
+}
+
 MutableColumnPtr ColumnFixedString::cloneResized(size_t size) const
 {
     MutableColumnPtr new_col_holder = ColumnFixedString::create(n);
@@ -649,6 +654,7 @@ ColumnPtr ColumnFixedString::compress(bool force_compression) const
         {
             size_t chars_size = my_n * column_size;
             auto res = ColumnFixedString::create(my_n);
+            res->getChars().reserve(chars_size + ColumnCompressed::decompress_padding_bytes);
             res->getChars().resize(chars_size);
             ColumnCompressed::decompressBuffer(
                 my_compressed->data(), res->getChars().data(), my_compressed->size(), chars_size);
