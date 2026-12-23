@@ -2117,6 +2117,11 @@ AlterResult applyAlterActions(TableSchema & schema, const VectorWithMemoryTracki
     String convert_charset;
     for (const auto & action : actions)
     {
+        /// Only a collation of MariaDB without a character set, as `uca1400_ai_ci`, is specified:
+        /// it is applied to the current character set of the table, which does not change.
+        if (action.charset.empty())
+            continue;
+
         if (action.kind == AlterAction::Kind::SetDefaultCharset)
         {
             default_charset = action.charset;

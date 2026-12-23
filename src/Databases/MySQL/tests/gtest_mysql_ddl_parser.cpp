@@ -428,6 +428,17 @@ TEST(MySQLDDLParser, CreateTable)
         EXPECT_EQ(describe(schema), "id int NOT NULL, a varchar(10) CHARSET utf8mb4");
         EXPECT_EQ(schema.default_charset, "utf8mb4");
     }
+    /// Such a collation of the table does not change its character set.
+    {
+        auto schema = create("CREATE TABLE t (id INT PRIMARY KEY) DEFAULT CHARSET=latin1", "utf8mb4");
+        alter(schema, "ALTER TABLE t DEFAULT COLLATE uca1400_ai_ci");
+        EXPECT_EQ(schema.default_charset, "latin1");
+        alter(schema, "ALTER TABLE t ADD COLUMN s VARCHAR(10)");
+        EXPECT_EQ(describe(schema), "id int NOT NULL, s varchar(10) CHARSET latin1");
+        alter(schema, "ALTER TABLE t COLLATE = uca1400_as_cs, ADD COLUMN u VARCHAR(10)");
+        EXPECT_EQ(describe(schema), "id int NOT NULL, s varchar(10) CHARSET latin1, u varchar(10) CHARSET latin1");
+        EXPECT_EQ(schema.default_charset, "latin1");
+    }
     EXPECT_EQ(getCharsetOfCollation("uca1400_ai_ci"), "");
     EXPECT_EQ(getCharsetOfCollation("utf8mb4_uca1400_ai_ci"), "utf8mb4");
     {
