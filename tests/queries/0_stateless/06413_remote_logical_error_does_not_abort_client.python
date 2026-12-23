@@ -1,0 +1,28 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+
+# A fake server answers the query with an Exception packet whose code is LOGICAL_ERROR (49).
+# It is an error of the server, so clickhouse-client must report it, even in debug and sanitizer builds.
+
+import os
+import struct
+import sys
+
+CURDIR = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, os.path.join(CURDIR, "helpers"))
+
+from fake_native_server import runClientAgainstFakeServer, writeStringBinary, writeVarUInt
+
+reply = bytearray()
+writeVarUInt(2, reply)  # Exception
+reply.extend(struct.pack("<i", 49))  # LOGICAL_ERROR
+writeStringBinary("DB::Exception", reply)
+writeStringBinary("A logical error of the fake server", reply)
+writeStringBinary("", reply)  # stack trace
+reply.append(0)  # has_nested
+
+output = runClientAgainstFakeServer(bytes(reply))
+assert "Code: 49." in output, output
+assert "(LOGICAL_ERROR)" in output, output
+assert "A logical error of the fake server" in output, output
+print("remote LOGICAL_ERROR: reported")
