@@ -133,6 +133,7 @@ namespace ObjectStorageQueueSetting
     extern const ObjectStorageQueueSettingsUInt64 polling_min_timeout_ms;
     extern const ObjectStorageQueueSettingsUInt64 polling_max_timeout_ms;
     extern const ObjectStorageQueueSettingsUInt64 polling_backoff_ms;
+    extern const ObjectStorageQueueSettingsUInt64 idle_unregister_threshold_ms;
     extern const ObjectStorageQueueSettingsUInt64 processing_threads_num;
     extern const ObjectStorageQueueSettingsBool parallel_inserts;
     extern const ObjectStorageQueueSettingsUInt64 buckets;
@@ -1115,7 +1116,13 @@ void StorageObjectStorageQueue::threadFunc(StreamingTask & task, size_t streamin
         LOG_TRACE(log, "Reschedule processing thread in {} ms", reschedule_interval_ms);
         task.holder->scheduleAfter(reschedule_interval_ms);
 
-        if (idle_unregister_threshold_ms > 0 && reschedule_interval_ms > idle_unregister_threshold_ms)
+        UInt64 unregister_threshold_ms;
+        {
+            std::lock_guard lock(mutex);
+            unregister_threshold_ms = idle_unregister_threshold_ms;
+        }
+
+        if (unregister_threshold_ms > 0 && reschedule_interval_ms > unregister_threshold_ms)
         {
             try
             {
@@ -2342,6 +2349,7 @@ ObjectStorageQueueSettings StorageObjectStorageQueue::getSettings(const ObjectSt
         settings[ObjectStorageQueueSetting::polling_min_timeout_ms] = polling_min_timeout_ms;
         settings[ObjectStorageQueueSetting::polling_max_timeout_ms] = polling_max_timeout_ms;
         settings[ObjectStorageQueueSetting::polling_backoff_ms] = polling_backoff_ms;
+        settings[ObjectStorageQueueSetting::idle_unregister_threshold_ms] = idle_unregister_threshold_ms;
         settings[ObjectStorageQueueSetting::max_processed_files_before_commit] = commit_settings.max_processed_files_before_commit;
         settings[ObjectStorageQueueSetting::max_processed_rows_before_commit] = commit_settings.max_processed_rows_before_commit;
         settings[ObjectStorageQueueSetting::max_processed_bytes_before_commit] = commit_settings.max_processed_bytes_before_commit;
