@@ -42,6 +42,7 @@ ARGUMENTS
 echo "-- other positions"
 $CLICKHOUSE_FORMAT --oneline --multiquery <<'QUERIES' | grep .
 SELECT * FROM azureBlobStorage('https://account.blob.core.windows.net/container/blob', 'sp=r&sig=plain_key', 'CSV');
+SELECT * FROM azureBlobStorage('https://account.blob.core.windows.net/container/blob', concat('sp=r&sig=', 'plain_key'), 'CSV');
 BACKUP TABLE t TO AzureBlobStorage('https://account.blob.core.windows.net', concat('cont', 'ainer'), concat('bl', 'ob'), 'account', 'plain_key');
 BACKUP TABLE t TO AzureBlobStorage('https://account.blob.core.windows.net', container = 'container', blob_path = 'blob', 'account', 'plain_key');
 BACKUP TABLE t TO AzureBlobStorage('https://account.blob.core.windows.net', 'container', 'blob', 'account', 'plain_key\n');

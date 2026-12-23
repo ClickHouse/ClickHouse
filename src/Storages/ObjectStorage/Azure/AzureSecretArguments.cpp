@@ -132,15 +132,10 @@ void maskAzurePositionalArguments(FunctionSecretArgumentsFinder & finder, const 
 
     maskAzureConnectionArgument(finder, positional[0], *arguments.at(positional[0]));
 
-    if (positional.size() == 2)
-    {
-        finder.markSecretArgument(positional[1]);
-        return;
-    }
-
-    /// No container name has a '=': it is a shared access signature followed by an extra argument.
+    /// Anything but a container name, which has no '=', can be a shared access signature followed by an extra argument.
     String container;
-    if (positional.size() > 1 && finder.tryGetStringFromArgument(positional[1], &container) && container.contains('='))
+    if (positional.size() == 2
+        || (positional.size() > 2 && (!finder.tryGetStringFromArgument(positional[1], &container) || container.contains('='))))
         finder.markSecretArgument(positional[1]);
 
     static constexpr size_t ACCOUNT_NAME_SLOT = 3;

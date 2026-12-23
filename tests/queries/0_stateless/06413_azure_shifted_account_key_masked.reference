@@ -85,6 +85,7 @@
 'blob', 'CSV', 'ZSTD', 'wildcard', false, 'auto');
 -- other positions
 SELECT * FROM azureBlobStorage('https://account.blob.core.windows.net/container/blob', '[HIDDEN]', 'CSV');
+SELECT * FROM azureBlobStorage('https://account.blob.core.windows.net/container/blob', '[HIDDEN]', 'CSV');
 BACKUP TABLE t TO AzureBlobStorage('https://account.blob.core.windows.net', '[HIDDEN]', '[HIDDEN]', 'account', '[HIDDEN]');
-BACKUP TABLE t TO AzureBlobStorage('https://account.blob.core.windows.net', equals(container, 'container'), equals(blob_path, 'blob'), 'account', '[HIDDEN]');
+BACKUP TABLE t TO AzureBlobStorage('https://account.blob.core.windows.net', '[HIDDEN]', equals(blob_path, 'blob'), 'account', '[HIDDEN]');
 BACKUP TABLE t TO AzureBlobStorage('https://account.blob.core.windows.net', 'container', 'blob', 'account', '[HIDDEN]');
