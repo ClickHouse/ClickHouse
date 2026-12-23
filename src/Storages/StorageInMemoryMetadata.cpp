@@ -1330,7 +1330,9 @@ void StorageInMemoryMetadata::setPreviousSortingKeysFromAST(const ASTPtr & previ
             /// The key is detected by its own expressions, not by the number of its columns: an engine column that is
             /// also written explicitly (`VersionedCollapsingMergeTree(s, v) ORDER BY v`) is not added to the key twice,
             /// so such a valid key has as many columns as the engine adds.
-            if (extractKeyExpressionList(order_by_ast)->children.empty())
+            /// Such a key never has a primary key of its own, so a key with one (`PRIMARY KEY v ORDER BY tuple()`, where
+            /// the engine adds `v` to the sorting key) is a valid key, not a retired one.
+            if (previous_key_ast->children.size() == 1 && extractKeyExpressionList(order_by_ast)->children.empty())
             {
                 auto empty_sorting_key = KeyDescription::buildEmptyKey();
                 empty_sorting_key.additional_columns = sorting_key.additional_columns;
