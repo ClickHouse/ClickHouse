@@ -821,6 +821,9 @@ bool SchemaConverter::processSubtreePrimitive(TraversalNode & node)
             output_nullable_requested = true;
             primitive_type_hint = assert_cast<const DataTypeNullable &>(*primitive_type_hint).getNestedType();
         }
+        /// `Dynamic` and `Variant` hold NULL themselves: read an optional field as Nullable, the cast to the hint keeps the NULLs.
+        else if (canContainNull(*primitive_type_hint) && !levels.back().is_array)
+            output_nullable = true;
     }
     /// Force map key to be non-nullable because clickhouse Map doesn't support nullable map key.
     else if (!options.schema_inference_force_not_nullable && node.schema_context != SchemaContext::MapKey)
