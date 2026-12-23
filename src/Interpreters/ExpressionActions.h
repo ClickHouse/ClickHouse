@@ -226,6 +226,11 @@ public:
     static NameAndTypePair getCheapestColumnToRead(
         const NamesAndTypesList & columns, const std::unordered_map<std::string, ColumnSize> & column_sizes, bool skip_subcolumns = true);
 
+    /// Nodes executed lazily (inside a short-circuit argument) that cannot be executed on all rows, see `canBeExecutedOnMoreRows`.
+    /// A DAG output is always executed on all rows, so such a node must not become one.
+    static UnorderedSetWithMemoryTracking<const Node *> findLazyExecutedNodesThatCannotBeExecutedOnMoreRows(
+        const ActionsDAG & actions_dag, const ExpressionActionsSettings & settings);
+
     /// Copy the instance, preserving its concrete kind: a plain instance is cloned into a plain one even if
     /// its settings enable `enable_adaptive_short_circuit_lazy_execution` (a plain instance may be built
     /// deliberately, e.g. for a table key, and its copies can be shared between threads), and an adaptive one
@@ -581,7 +586,7 @@ struct ExpressionActionsChain : WithContext
 
     Steps steps;
 
-    void addStep(NameSet non_constant_inputs = {});
+    void addStep(const NameSet & non_constant_inputs = {});
 
     void finalize();
 

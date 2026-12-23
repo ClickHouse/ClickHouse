@@ -11,6 +11,8 @@
 #include <Interpreters/JoinSwitcher.h>
 #include <Common/JSONBuilder.h>
 #include <Interpreters/ActionsDAG.h>
+#include <Columns/IColumn.h>
+#include <DataTypes/IDataType.h>
 
 #include <span>
 #include <unordered_set>
@@ -42,34 +44,6 @@ static ITransformingStep::Traits getTraits(const ActionsDAG & actions)
     };
 }
 
-static bool containsCompiledFunction(const ActionsDAG::Node * node)
-{
-    if (node->type == ActionsDAG::ActionType::FUNCTION && node->is_function_compiled)
-        return true;
-
-    const auto & children = node->children;
-    if (children.empty())
-        return false;
-
-    bool result = false;
-    for (const auto & child : children)
-        result |= containsCompiledFunction(child);
-    return result;
-}
-
-static NameSet getColumnsContainCompiledFunction(const ActionsDAG & actions_dag)
-{
-    NameSet result;
-    for (const auto * node : actions_dag.getOutputs())
-    {
-        if (containsCompiledFunction(node))
-        {
-            result.insert(node->result_name);
-        }
-    }
-    return result;
-}
-
 ExpressionStep::ExpressionStep(SharedHeader input_header_, ActionsDAG actions_dag_)
     : ITransformingStep(
         input_header_,
@@ -77,6 +51,38 @@ ExpressionStep::ExpressionStep(SharedHeader input_header_, ActionsDAG actions_da
         getTraits(actions_dag_))
     , actions_dag(std::move(actions_dag_))
 {
+}
+
+/// `blocksHaveEqualStructure` ignores the values of constants, so a header with constants is the same only as itself.
+static bool isSameHeader(const Block & lhs, const Block & rhs)
+{
+    if (&lhs == &rhs)
+        return true;
+    return blocksHaveEqualStructure(lhs, rhs)
+        && std::ranges::none_of(lhs, [](const auto & column) { return column.column && isColumnConst(*column.column); });
+}
+
+/// A header computed earlier can be stale: `IN` with a constant left side becomes a constant once its set is built
+/// (also inside a lambda), a non-deterministic constant can differ, and the JIT replaces nodes.
+static bool headerCanChange(const ActionsDAG & actions_dag)
+{
+    for (const auto & node : actions_dag.getNodes())
+    {
+        WhichDataType which(node.result_type);
+        if (which.isSet() || which.isFunction() || !node.isDeterministic()
+            || (node.type == ActionsDAG::ActionType::FUNCTION && node.is_function_compiled))
+            return true;
+    }
+    return false;
+}
+
+ExpressionStep::ExpressionStep(SharedHeader input_header_, ActionsDAG actions_dag_, SharedHeader output_header_)
+    : ITransformingStep(input_header_, std::move(output_header_), getTraits(actions_dag_))
+    , actions_dag(std::move(actions_dag_))
+{
+    if (headerCanChange(actions_dag))
+        ExpressionStep::updateOutputHeader();
+    chassert(blocksHaveEqualStructure(*output_header, ExpressionTransform::transformHeader(*input_headers.front(), actions_dag)));
 }
 
 void ExpressionStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings & settings)
@@ -95,7 +101,14 @@ void ExpressionStep::transformPipeline(QueryPipelineBuilder & pipeline, const Bu
     /// instead of in every ExpressionTransform instance: the computation is linear in the size
     /// of the DAG, and there is one transform per stream. Every per-stream instance is a clone of
     /// the same instance, so the transformed header is shared by all of them.
-    auto transformed_header = std::make_shared<const Block>(ExpressionTransform::transformHeader(pipeline.getHeader(), expression->getActionsDAG()));
+    SharedHeader transformed_header;
+    if (isSameHeader(pipeline.getHeader(), *input_headers.front()) && !headerCanChange(expression->getActionsDAG()))
+    {
+        transformed_header = output_header;
+        chassert(blocksHaveEqualStructure(*output_header, ExpressionTransform::transformHeader(pipeline.getHeader(), expression->getActionsDAG())));
+    }
+    else
+        transformed_header = std::make_shared<const Block>(ExpressionTransform::transformHeader(pipeline.getHeader(), expression->getActionsDAG()));
     pipeline.addSimpleTransform([&](const SharedHeader & header)
     {
         auto stream_expression = expression;

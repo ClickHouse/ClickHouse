@@ -391,6 +391,27 @@ static void fillUnusedRowsWithValidValues(IColumn & column, const IDataType & ty
     }
 }
 
+/// Whether filtering the captured columns of a lazy argument copies non-numeric data (strings, arrays, `FixedString`, ...),
+/// for which a negative size hint reserves all of it, however few rows are selected.
+static bool capturesNonNumericData(const ColumnFunction & column_function)
+{
+    return std::ranges::any_of(column_function.getCapturedColumns(), [](const ColumnWithTypeAndName & captured)
+    {
+        const IColumn & column = *captured.column;
+        if (const auto * nested = typeid_cast<const ColumnFunction *>(&column))
+            return capturesNonNumericData(*nested);
+        /// Filtering these copies no data: a constant keeps its value, the others filter only their indexes.
+        if (isColumnConst(column) || column.lowCardinality() || column.isReplicated())
+            return false;
+        return !removeNullable(captured.type)->isValueRepresentedByNumber();
+    });
+}
+
+static ssize_t filterSizeHint(const ColumnFunction & column_function, PaddedSpan<const UInt8> mask)
+{
+    return capturesNonNumericData(column_function) ? static_cast<ssize_t>(countBytesInFilter(mask)) : -1;
+}
+
 void maskedExecute(ColumnWithTypeAndName & column, PaddedSpan<const UInt8> mask, const MaskInfo & mask_info, FunctionExecutionProfile * profile)
 {
     const auto * column_function = checkAndGetShortCircuitArgument(column.column);
@@ -424,7 +445,7 @@ void maskedExecute(ColumnWithTypeAndName & column, PaddedSpan<const UInt8> mask,
         if (profile)
         {
             Stopwatch watch;
-            auto filtered = column_function->filter(mask, -1);
+            auto filtered = column_function->filter(mask, filterSizeHint(*column_function, mask));
             auto filter_after_execution = typeid_cast<const ColumnFunction *>(filtered.get())->reduce(/* dry_run = */ false, profile);
             auto mut_column = IColumn::mutate(std::move(filter_after_execution.column));
             mut_column->expand(mask, false);
@@ -436,7 +457,7 @@ void maskedExecute(ColumnWithTypeAndName & column, PaddedSpan<const UInt8> mask,
         }
         else
         {
-            auto filtered = column_function->filter(mask, -1);
+            auto filtered = column_function->filter(mask, filterSizeHint(*column_function, mask));
             auto filter_after_execution = typeid_cast<const ColumnFunction *>(filtered.get())->reduce(/* dry_run = */ false, profile);
             auto mut_column = IColumn::mutate(std::move(filter_after_execution.column));
             mut_column->expand(mask, false);
@@ -481,7 +502,7 @@ static MaskInfo maskedExecuteAndUpdateMaskImpl(
         /// Filtering is the only extra work of the lazy execution here: the mask is updated
         /// from the argument's result in either case, so it is not counted as an overhead.
         Stopwatch watch;
-        auto filtered = column_function->filter(mask, -1);
+        auto filtered = column_function->filter(mask, filterSizeHint(*column_function, mask));
         auto result = assert_cast<const ColumnFunction &>(*filtered).reduce(/* dry_run = */ false, profile);
         auto total_elapsed = watch.elapsed();
         profile->lazy_executed_additional_elapsed = total_elapsed - profile->execution_elapsed;
@@ -489,7 +510,7 @@ static MaskInfo maskedExecuteAndUpdateMaskImpl(
         return extractMaskImpl<inverted, true>(mask, result.column, null_value, std::nullopt, nulls);
     }
 
-    auto filtered = column_function->filter(mask, -1);
+    auto filtered = column_function->filter(mask, filterSizeHint(*column_function, mask));
     auto result = assert_cast<const ColumnFunction &>(*filtered).reduce();
     return extractMaskImpl<inverted, true>(mask, result.column, null_value, std::nullopt, nulls);
 }

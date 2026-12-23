@@ -971,19 +971,8 @@ void ColumnSparse::getExtremes(Field & min, Field & max, size_t start, size_t en
 
     if (getNumberOfDefaultRows() == 0)
     {
-        size_t min_idx = 1;
-        size_t max_idx = 1;
-
-        for (size_t i = 2; i < values->size(); ++i)
-        {
-            if (values->compareAt(i, min_idx, *values, 1) < 0)
-                min_idx = i;
-            else if (values->compareAt(i, max_idx, *values, 1) > 0)
-                max_idx = i;
-        }
-
-        values->get(min_idx, min);
-        values->get(max_idx, max);
+        /// `values[0]` is the default value, which is not a row here.
+        values->getExtremes(min, max, 1, values->size());
         return;
     }
 
@@ -1115,13 +1104,13 @@ void ColumnSparse::takeExactDynamicStructureFrom(const IColumn & source)
     values->takeExactDynamicStructureFrom(getSourceSparseColumn(source, *this, "dynamic structure").getValuesColumn());
 }
 
-void ColumnSparse::takeOrCalculateStatisticsFrom(const VectorWithMemoryTracking<ColumnPtr> & source_columns)
+void ColumnSparse::takeOrCalculateStatisticsFrom(const VectorWithMemoryTracking<ColumnPtr> & source_columns, const CalculateStatisticsSettings & settings)
 {
     VectorWithMemoryTracking<ColumnPtr> values_source_columns;
     values_source_columns.reserve(source_columns.size());
     for (const auto & source_column : source_columns)
         values_source_columns.push_back(getSourceSparseColumn(*source_column, *this, "statistics").getValuesPtr());
-    values->takeOrCalculateStatisticsFrom(values_source_columns);
+    values->takeOrCalculateStatisticsFrom(values_source_columns, settings);
 }
 
 ColumnPtr recursiveRemoveSparse(const ColumnPtr & column)

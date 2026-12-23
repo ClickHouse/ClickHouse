@@ -736,25 +736,31 @@ std::optional<ColumnWithTypeAndName> NestedColumnExtractHelper::extractColumn(co
         return *column;
     }
 
-    const auto nested_names = Nested::splitName(column_name);
-    const auto * root = block.findByName(nested_names.first, case_insentive);
-    if (!root)
-        return {};
+    /// The shortest prefix that names a column of the block with this subcolumn is the root.
+    for (const auto & [root_name, subcolumn_name] : Nested::getAllColumnAndSubcolumnPairs(column_name))
+        if (const auto * root = block.findByName(String(root_name), case_insentive))
+            if (auto column = extractSubcolumn(*root, String(subcolumn_name), column_name, name_in_block))
+                return column;
+    return {};
+}
 
-    const auto & subcolumns = subcolumnsOf(*root);
+std::optional<ColumnWithTypeAndName> NestedColumnExtractHelper::extractSubcolumn(
+    const ColumnWithTypeAndName & root, const String & subcolumn_name, const String & column_name, String * name_in_block)
+{
+    const auto & subcolumns = subcolumnsOf(root);
     if (!subcolumns.complete)
-        return resolveSubcolumn(*root, nested_names.second, column_name, name_in_block);
+        return resolveSubcolumn(root, subcolumn_name, column_name, name_in_block);
 
     /// A spelling that is itself a subcolumn name resolves to it, as it does in
     /// `IDataType::getSubcolumnData`; only one that names none is matched case-insensitively.
-    auto it = subcolumns.path_by_name.find(nested_names.second);
+    auto it = subcolumns.path_by_name.find(subcolumn_name);
     if (it == subcolumns.path_by_name.end() && case_insentive)
     {
-        const auto folded = subcolumns.names_by_lowercase.find(boost::to_lower_copy(nested_names.second));
+        const auto folded = subcolumns.names_by_lowercase.find(boost::to_lower_copy(subcolumn_name));
         if (folded != subcolumns.names_by_lowercase.end())
         {
             if (folded->second.size() > 1)
-                DataTypeTuple::throwAmbiguousCaseInsensitiveName(nested_names.second, folded->second[0], folded->second[1]);
+                DataTypeTuple::throwAmbiguousCaseInsensitiveName(subcolumn_name, folded->second[0], folded->second[1]);
             it = subcolumns.path_by_name.find(folded->second.front());
         }
     }
@@ -763,7 +769,7 @@ std::optional<ColumnWithTypeAndName> NestedColumnExtractHelper::extractColumn(co
 
     const auto subcolumn_data = ISerialization::createFromPath(it->second, it->second.size());
     if (name_in_block)
-        *name_in_block = Nested::concatenateName(root->name, it->first);
+        *name_in_block = Nested::concatenateName(root.name, it->first);
     return ColumnWithTypeAndName{subcolumn_data.column, subcolumn_data.type, column_name};
 }
 
