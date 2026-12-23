@@ -789,12 +789,6 @@ MsgPackSchemaReader::MsgPackSchemaReader(ReadBuffer & in_, const FormatSettings 
     /// is decided before (after a nil in an array, in the pairs of a map after the first). The extensions are checked
     /// everywhere in the value too, as reading checks them.
     , scanner(format_settings_.max_parser_depth, /*check_extensions_=*/ true)
-    , int64_type(make_intrusive<DataTypeInt64>())
-    , float32_type(make_intrusive<DataTypeFloat32>())
-    , float64_type(make_intrusive<DataTypeFloat64>())
-    , uint8_type(make_intrusive<DataTypeUInt8>())
-    , string_type(make_intrusive<DataTypeString>())
-    , uuid_type(make_intrusive<DataTypeUUID>())
 {
     if (!number_of_columns)
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
@@ -840,26 +834,29 @@ DataTypePtr MsgPackSchemaReader::getDataType(const char *& pos, const char * end
     MsgPack::ValueHeader header;
     readCheckedHeader(pos, end, header);
 
+    /// Every value gets its own type object, not one shared by all values: the references to one object are then bounded
+    /// by the copies of one array type into a `Tuple`, which `chargeTupleElements` limits. A shared object would collect
+    /// a reference from every value of every row and wrap the 32-bit reference counter of `IDataType`.
     switch (header.kind)
     {
         case MsgPack::ValueKind::UnsignedInteger: [[fallthrough]];
         case MsgPack::ValueKind::SignedInteger:
-            return int64_type;
+            return make_intrusive<DataTypeInt64>();
         case MsgPack::ValueKind::Float32:
-            return float32_type;
+            return make_intrusive<DataTypeFloat32>();
         case MsgPack::ValueKind::Float64:
-            return float64_type;
+            return make_intrusive<DataTypeFloat64>();
         case MsgPack::ValueKind::Boolean:
-            return uint8_type;
+            return make_intrusive<DataTypeUInt8>();
         case MsgPack::ValueKind::Binary: [[fallthrough]];
         case MsgPack::ValueKind::String:
-            return string_type;
+            return make_intrusive<DataTypeString>();
         case MsgPack::ValueKind::Nil:
             return nullptr;
         case MsgPack::ValueKind::Extension:
             /// The scanner already checked it, as reading does.
             MsgPack::checkExtension(header);
-            return uuid_type;
+            return make_intrusive<DataTypeUUID>();
         case MsgPack::ValueKind::Array:
         {
             if (!header.length)

@@ -79,8 +79,8 @@ private:
     /// The most elements of all `Tuple` types inferred from one row (an array of elements of different types becomes a
     /// `Tuple` with one element per array element). Inferred elements are `Nullable` by default: the name of a `Tuple` of
     /// 8192 elements of `Nullable(Int64)` (17 bytes with the separator) has about 140 KB, below the default
-    /// `max_query_size` of 256 KiB, so the inferred structure can still be written in a query. It also bounds the
-    /// references to one type object by the types of a row, far below the 32-bit reference counter of `IDataType`.
+    /// `max_query_size` of 256 KiB, so such an inferred structure of scalars can still be written in a query. It also
+    /// bounds the references to one type object, because the first type of an array is copied once per element before.
     static constexpr UInt64 MAX_TUPLE_ELEMENTS_IN_ROW = 8192;
 
     PeekableReadBuffer buf;
@@ -88,15 +88,6 @@ private:
     MsgPack::ValueScanner scanner;
     MsgPack::ValueScanner skipper;
     UInt64 tuple_elements_in_row = 0;
-
-    /// One object of each scalar type, so that the elements of an array do not allocate a type each. They belong to the
-    /// reader, not to the process: the references to them are bounded by the types of the rows of this reader.
-    const DataTypePtr int64_type;
-    const DataTypePtr float32_type;
-    const DataTypePtr float64_type;
-    const DataTypePtr uint8_type;
-    const DataTypePtr string_type;
-    const DataTypePtr uuid_type;
 };
 
 }
