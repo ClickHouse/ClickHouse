@@ -1051,3 +1051,23 @@ def requests_without_acknowledgement_are_stored(c):
     client.socket.sendall(b"".join(client.frame(0, 3, client.produce_body({0: encode_batch([b"%d" % i])}, acks=0)) for i in range(20)))
     client.close()
     assert [v for _, v in Client(c.b.host).read(last[0][0] + 1, 20)] == [b"%d" % i for i in range(20)]
+
+
+@test(partitions=3)
+def topics_can_be_repeated_in_a_request(c):
+    """The Java consumer groups only neighbors by topic, so it can ask for orders, payments, orders, payments..."""
+    client = Client(c.a.host)
+    wanted = [(topic, p) for p in range(3) for topic in ("orders", "payments")]
+    logs = {}
+    for topic, p in wanted:
+        error, base = client.produce({p: encode_batch([f"{topic}{p}".encode()])}, topic)[p]
+        assert error == 0
+        logs[topic, p] = base
+        assert client.read(base, 1, p, topic=topic) == [(base, f"{topic}{p}".encode())]
+    fetch = struct.pack(">iiiibi", -1, 1000, 1, 1 << 20, 0, len(wanted)) + b"".join(
+        struct.pack(">h", len(topic)) + topic.encode() + struct.pack(">iiqqi", 1, p, logs[topic, p], -1, 1 << 20) for topic, p in wanted)
+    offsets = struct.pack(">ii", -1, len(wanted)) + b"".join(
+        struct.pack(">h", len(topic)) + topic.encode() + struct.pack(">iiq", 1, p, -1) for topic, p in wanted)
+    found = client.request(1, 6, fetch)
+    assert struct.unpack_from(">ii", found)[1] == len(wanted) and all(f"{topic}{p}".encode() in found for topic, p in wanted)
+    assert struct.unpack_from(">i", client.request(2, 1, offsets))[0] == len(wanted)

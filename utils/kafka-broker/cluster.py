@@ -31,13 +31,13 @@ SETTINGS = (
 
 
 class Process:
-    def __init__(self, name, host, binary, mode, config, scratch, port, cpus=None):
+    def __init__(self, name, host, binary, mode, config, scratch, port, cpus=None, enter=lambda name: []):
         self.name, self.host, self.port, self.cpus = name, host, port, cpus
         self.root = scratch / name
         self.root.mkdir()
         self.config = self.root / "config.xml"
         self.config.write_text(config.replace("@ROOT@", str(self.root)))
-        self.command = [str(binary), mode, "--config-file", str(self.config)]
+        self.command = [*enter(name), str(binary), mode, "--config-file", str(self.config)]
         self.log = self.root / "server.log"
         self.process = None
 
@@ -152,7 +152,10 @@ class Cluster:
     """`load_cpus` keeps the load generator away from the servers in timed runs."""
 
     def __init__(self, binary, subnet=0, replicas=2, partitions=1, buckets=0, endpoint="", keepers=3, session_timeout_ms=10000,
-                 timed=False, table_settings="", server_config="", profile="", connect_to=None, delay_keeper=False):
+                 timed=False, table_settings="", server_config="", profile="", connect_to=None, delay_keeper=False,
+                 network=None, enter=lambda name: []):
+        """`network` is the first three numbers of the addresses. `enter` returns the command that runs a process in its network namespace."""
+        network = network or f"127.0.{subnet}"
         self.binary, self.subnet, self.partitions, self.buckets = Path(binary).resolve(), subnet, partitions, buckets
         self.table_settings = table_settings
         runs = ROOT / "tmp/kafka-broker"
@@ -163,14 +166,14 @@ class Cluster:
         half = CPUS // 4
         self.server_cpus = set(range(half)) | set(range(2 * half, 3 * half)) if timed else None
         self.load_cpus = ",".join(str(x) for x in range(CPUS) if x not in self.server_cpus) if timed else None
-        quorum = "".join(f"<server><id>{i}</id><hostname>127.0.{subnet}.{10 + i}</hostname><port>{RAFT}</port></server>" for i in range(1, keepers + 1))
-        nodes = "".join(f"<node><host>127.0.{subnet}.{10 + i}</host><port>{KEEPER}</port></node>" for i in range(1, keepers + 1))
+        quorum = "".join(f"<server><id>{i}</id><hostname>{network}.{10 + i}</hostname><port>{RAFT}</port></server>" for i in range(1, keepers + 1))
+        nodes = "".join(f"<node><host>{network}.{10 + i}</host><port>{KEEPER}</port></node>" for i in range(1, keepers + 1))
         # Latency depends a lot on whether a replica is connected to the leader. In timed runs Keeper 1 always leads, and
         # `connect_to` has the number of the Keeper for each replica.
         if timed:
             connect_to = connect_to or [2] * replicas
         self.connect_to = connect_to
-        self.delay = Delay(f"127.0.{subnet}.{10 + connect_to[0]}") if delay_keeper else None
+        self.delay = Delay(f"{network}.{10 + connect_to[0]}") if delay_keeper else None
 
         def keeper_nodes(replica):
             if not connect_to:
@@ -182,29 +185,29 @@ class Cluster:
                 first_port = KEEPER
             order = [first] + [i for i in range(1, keepers + 1) if i != first]
             return "<zookeeper_load_balancing>in_order</zookeeper_load_balancing>" + "".join(
-                f"<node><host>127.0.{subnet}.{10 + i}</host><port>{first_port if i == first else KEEPER}</port></node>" for i in order)
+                f"<node><host>{network}.{10 + i}</host><port>{first_port if i == first else KEEPER}</port></node>" for i in order)
 
-        brokers = ",".join(f"{i}@127.0.{subnet}.{i}:{KAFKA}" for i in range(1, replicas + 1))
+        brokers = ",".join(f"{i}@{network}.{i}:{KAFKA}" for i in range(1, replicas + 1))
         self.keepers = [
-            Process(f"keeper{i}", f"127.0.{subnet}.{10 + i}", self.binary, "keeper", f"""<clickhouse>
+            Process(f"keeper{i}", f"{network}.{10 + i}", self.binary, "keeper", f"""<clickhouse>
     <logger><level>warning</level><console>1</console></logger>
-    <listen_host>127.0.{subnet}.{10 + i}</listen_host><interserver_listen_host>127.0.{subnet}.{10 + i}</interserver_listen_host>
+    <listen_host>{network}.{10 + i}</listen_host><interserver_listen_host>{network}.{10 + i}</interserver_listen_host>
     <keeper_server>
         <tcp_port>{KEEPER}</tcp_port><server_id>{i}</server_id>
         <log_storage_path>@ROOT@/log</log_storage_path><snapshot_storage_path>@ROOT@/snapshots</snapshot_storage_path>
         <coordination_settings><force_sync>1</force_sync></coordination_settings>
         <raft_configuration>{quorum}</raft_configuration>
     </keeper_server>
-</clickhouse>""", self.scratch, KEEPER, self.server_cpus)
+</clickhouse>""", self.scratch, KEEPER, self.server_cpus, enter)
             for i in range(1, keepers + 1)]
         self.replicas = [
-            Replica(f"replica{i}", f"127.0.{subnet}.{i}", self.binary, "server", f"""<clickhouse>
+            Replica(f"replica{i}", f"{network}.{i}", self.binary, "server", f"""<clickhouse>
     <logger><level>{os.environ.get("KAFKA_CHECK_LOG_LEVEL", "information")}</level><console>1</console></logger>
     <path>@ROOT@/data/</path><tmp_path>@ROOT@/tmp/</tmp_path><user_files_path>@ROOT@/files/</user_files_path>
     <format_schema_path>@ROOT@/schemas/</format_schema_path>
-    <listen_host>127.0.{subnet}.{i}</listen_host>
+    <listen_host>{network}.{i}</listen_host>
     <tcp_port>{TCP}</tcp_port><http_port>{HTTP}</http_port>
-    <interserver_http_port>{INTERSERVER}</interserver_http_port><interserver_http_host>127.0.{subnet}.{i}</interserver_http_host>
+    <interserver_http_port>{INTERSERVER}</interserver_http_port><interserver_http_host>{network}.{i}</interserver_http_host>
     <max_connections>20000</max_connections><keep_alive_timeout>1</keep_alive_timeout>
     <zookeeper>{keeper_nodes(i)}<session_timeout_ms>{session_timeout_ms}</session_timeout_ms></zookeeper>
     <macros><replica>r{i}</replica></macros>
@@ -212,14 +215,14 @@ class Cluster:
     <user_directories><users_xml><path>@ROOT@/config.xml</path></users_xml><local_directory><path>@ROOT@/access/</path></local_directory></user_directories>
     <query_log><database>system</database><table>query_log</table></query_log>
     <profiles><default>{profile}</default></profiles><quotas><default/></quotas>
-    <users><default><password/><networks><ip>127.0.0.0/8</ip></networks><profile>default</profile><quota>default</quota>
+    <users><default><password/><networks><ip>127.0.0.0/8</ip><ip>10.0.0.0/8</ip></networks><profile>default</profile><quota>default</quota>
         <access_management>1</access_management></default></users>
     <protocols><kafka>
         <type>kafka</type><port>{KAFKA}</port><default_session_user>default</default_session_user>
         <database>default</database><table>kafka_log</table><topics>orders,payments</topics><partitions>{partitions}</partitions>
         <broker_id>{i}</broker_id><brokers>{brokers}</brokers>{endpoint}
     </kafka></protocols>{server_config}
-</clickhouse>""", self.scratch, TCP, self.server_cpus)
+</clickhouse>""", self.scratch, TCP, self.server_cpus, enter)
             for i in range(1, replicas + 1)]
         self.a, self.b = self.replicas[0], self.replicas[1 % replicas]
         self.oracle = self.scratch / "acknowledged"

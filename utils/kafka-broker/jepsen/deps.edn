@@ -1,0 +1,4 @@
+{:paths ["src"]
+ :deps {org.clojure/clojure {:mvn/version "1.12.4"}
+        jepsen/jepsen {:mvn/version "0.3.11"}
+        org.apache.kafka/kafka-clients {:mvn/version "4.1.0"}}}

@@ -89,13 +89,14 @@ bool validPartition(const KafkaBroker & broker, Int32 partition)
     return partition >= 0 && partition < broker.endpoint.partitions;
 }
 
-/// A client can ask for everything that `Metadata` shows in one request, but not for more.
+/// A client can ask for everything that `Metadata` shows in one request, but not for more. A topic can be there several times: the Java
+/// consumer keeps its partitions in turns, and begins a new entry whenever the topic changes.
 template <typename Topics, typename CountFn>
 size_t checkFanout(const KafkaBroker & broker, const Topics & topics, CountFn && count_fn)
 {
     const size_t max_partitions = broker.endpoint.topics.size() * broker.endpoint.partitions;
-    if (topics.size() > broker.endpoint.topics.size())
-        throwProtocol(fmt::format("Too many topics: {} (max {})", topics.size(), broker.endpoint.topics.size()));
+    if (topics.size() > max_partitions)
+        throwProtocol(fmt::format("Too many topics: {} (max {})", topics.size(), max_partitions));
     size_t total = 0;
     for (const auto & t : topics)
     {
