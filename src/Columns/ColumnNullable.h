@@ -32,6 +32,8 @@ using NullMapView = ColumnUInt8::ContainerView;
 /// The null map is optional: a column that is known to have no NULLs may hold no null map at all,
 /// which saves memory and lets the algorithms skip the null handling.
 ///
+/// `Nothing` has no values, so every row of `Nullable(Nothing)` is NULL: its null map is created filled with ones.
+///
 /// The column is immutable like any other column: the const methods never create the null map.
 /// The readers check for its presence with `hasNullMap`, `tryGetNullMapData`, `tryGetNullMapColumn`,
 /// or `tryGetNullMapColumnPtr`, and take a faster code path if it is absent. The readers that need

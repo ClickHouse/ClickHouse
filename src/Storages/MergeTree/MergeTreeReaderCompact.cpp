@@ -35,7 +35,7 @@ namespace ErrorCodes
 
 MergeTreeReaderCompact::MergeTreeReaderCompact(
     MergeTreeDataPartInfoForReaderPtr data_part_info_for_read_,
-    NamesAndTypesList columns_,
+    const NamesAndTypesList & columns_,
     const VirtualFields & virtual_fields_,
     const StorageSnapshotPtr & storage_snapshot_,
     const MergeTreeSettingsPtr & storage_settings_,
@@ -43,9 +43,9 @@ MergeTreeReaderCompact::MergeTreeReaderCompact(
     ColumnsCache * columns_cache_,
     MarkCache * mark_cache_,
     DeserializationPrefixesCache * deserialization_prefixes_cache_,
-    MarkRanges mark_ranges_,
-    MergeTreeReaderSettings settings_,
-    ValueSizeMap avg_value_size_hints_,
+    const MarkRanges & mark_ranges_,
+    const MergeTreeReaderSettings & settings_,
+    const ValueSizeMap & avg_value_size_hints_,
     const ReadBufferFromFileBase::ProfileCallback & profile_callback_,
     clockid_t clock_type_)
     : IMergeTreeReader(
@@ -158,7 +158,12 @@ NameAndTypePair MergeTreeReaderCompact::getColumnConvertedToSubcolumnOfNested(co
     /// If it is a part of Nested, we need to get the column from
     /// storage metadata which is converted to Nested type with subcolumns.
     /// It is required for proper counting of shared streams.
-    auto [name_in_storage, subcolumn_name] = Nested::splitName(column.name);
+    /// The column has its name in the part, which a pending rename changed in the table.
+    String name = column.name;
+    if (alter_conversions && alter_conversions->columnHasNewName(name))
+        name = alter_conversions->getColumnNewName(name);
+
+    auto [name_in_storage, subcolumn_name] = Nested::splitName(name);
 
     if (subcolumn_name.empty())
         return column;

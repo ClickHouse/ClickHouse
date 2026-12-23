@@ -52,7 +52,7 @@ void throwIfQueryIsKilled(size_t hashed_rows, size_t total_rows)
 }
 
 HashOutputFormat::HashOutputFormat(WriteBuffer & out_, SharedHeader header_)
-    : IOutputFormat(header_, out_)
+    : IOutputFormat(std::move(header_), out_)
 {
 }
 
