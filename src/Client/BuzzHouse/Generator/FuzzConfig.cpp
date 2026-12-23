@@ -1600,7 +1600,10 @@ void FuzzConfig::validateClickHouseHealth()
                 /// The code names only: words such as "logical error" also appear in ProfileEvent descriptions and other messages
                 "[countIf(position(msg, concat('POTENTIALLY','_BROKEN','_DATA','_PART')) > 0),"
                 " countIf(position(msg, concat('REPLICA','_ALREADY','_EXISTS')) > 0 AND {}),"
-                " countIf(position(msg, concat('LOGICAL','_ERROR')) > 0),"
+                /// Also the server's own words for a bug under another code: `INSECURE_PATH` in a part fetch between our replicas
+                /// and `UNEXPECTED_ZOOKEEPER_ERROR` in an insert commit
+                " countIf(multiSearchAny(msg, [concat('LOGICAL','_ERROR'), concat('malicious replica',' or logical error'),"
+                " concat('Unexpected logical error',' while adding block')])),"
                 /// A corrupted compressed block header is reported as `TOO_LARGE_SIZE_COMPRESSED`, but so is a block too large to write,
                 /// which is not corruption, so match the text of the former
                 " countIf(multiSearchAny(msg, [concat('CORRUPTED','_DATA'), concat('Most likely',' corrupted data')])),"
@@ -1672,7 +1675,7 @@ void FuzzConfig::validateClickHouseHealth()
             R"(SELECT "message" FROM (SELECT splitByString(' in scope ', splitByString('(query: ', splitByString('(in query: ', message)[1])[1])[1] AS msg, message, event_time FROM "system"."text_log" WHERE event_time >= now() - toIntervalSecond(60) AND level <= 'Information') WHERE position(msg, concat('REPLICA', '_ALREADY', '_EXISTS')) > 0 AND )"
                 + expected_replica_already_exists + " ORDER BY event_time DESC LIMIT 3",
             R"(SELECT "database", "table", "last_exception" FROM "system"."replication_queue" WHERE )" + unexpected_queue_error + " LIMIT 3",
-            R"(SELECT "message" FROM "system"."text_log" WHERE event_time >= now() - toIntervalSecond(60) AND level <= 'Information' AND position(splitByString(' in scope ', splitByString('(query: ', splitByString('(in query: ', message)[1])[1])[1], concat('LOGICAL', '_ERROR')) > 0 ORDER BY event_time DESC LIMIT 3)",
+            R"(SELECT "message" FROM "system"."text_log" WHERE event_time >= now() - toIntervalSecond(60) AND level <= 'Information' AND multiSearchAny(splitByString(' in scope ', splitByString('(query: ', splitByString('(in query: ', message)[1])[1])[1], [concat('LOGICAL', '_ERROR'), concat('malicious replica', ' or logical error'), concat('Unexpected logical error', ' while adding block')]) ORDER BY event_time DESC LIMIT 3)",
             R"(SELECT "message" FROM "system"."text_log" WHERE event_time >= now() - toIntervalSecond(60) AND level <= 'Information' AND multiSearchAny(splitByString(' in scope ', splitByString('(query: ', splitByString('(in query: ', message)[1])[1])[1], [concat('CORRUPTED', '_DATA'), concat('Most likely', ' corrupted data')]) ORDER BY event_time DESC LIMIT 3)",
             R"(SELECT "message" FROM "system"."text_log" WHERE event_time >= now() - toIntervalSecond(60) AND level <= 'Information' AND position(splitByString(' in scope ', splitByString('(query: ', splitByString('(in query: ', message)[1])[1])[1], concat('CHECKSUM', '_DOESNT', '_MATCH')) > 0 ORDER BY event_time DESC LIMIT 3)",
             R"(SELECT "message" FROM "system"."text_log" WHERE event_time >= now() - toIntervalSecond(60) AND level <= 'Information' AND multiSearchAny(splitByString(' in scope ', splitByString('(query: ', splitByString('(in query: ', message)[1])[1])[1], [concat('Data after merge', ' is not byte-identical'), concat('Data after mutation', ' is not byte-identical')]) ORDER BY event_time DESC LIMIT 3)",
