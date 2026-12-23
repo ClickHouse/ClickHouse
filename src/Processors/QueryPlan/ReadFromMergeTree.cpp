@@ -6682,6 +6682,8 @@ void ReadFromMergeTree::configureStringGranuleReads(bool use_sampling, const Run
 
     /// A later `WHERE` can reject more rows than the cached `PREWHERE` predicate. When both
     /// exist, only the latter can decide which granules to skip during the early read.
+    /// Without `PREWHERE`, only `FilterTransform` records rejected marks in the query condition
+    /// cache. If the reader drops a whole block, the filter never sees its marks.
     StringRangeFilters range_filters;
     if (query_info.prewhere_info)
     {
@@ -6706,7 +6708,7 @@ void ReadFromMergeTree::configureStringGranuleReads(bool use_sampling, const Run
             }
         }
     }
-    else if (query_info.filter_actions_dag)
+    else if (query_info.filter_actions_dag && !reader_settings.use_query_condition_cache)
     {
         const auto & filter_dag = *query_info.filter_actions_dag;
         range_filters = extractStringRangeFilters(filter_dag, filter_dag.getOutputs().front()->result_name, context);
