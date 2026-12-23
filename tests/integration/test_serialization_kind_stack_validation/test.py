@@ -4,6 +4,8 @@
 # The test edits files of parts and backups on disk, so it is an integration test.
 # Each edit keeps the length of `serialization.json`: then `checksums.txt` of the part and the
 # `.backup` metadata stay valid, because the server checks only the sizes of these files.
+# `RESTORE` is the exception: it compares the hashes of the files with `checksums.txt`, so the test
+# restores with `check_parts = 0` to reach the check of the kind stack.
 # Thus the test does not depend on the names of the column files.
 
 import base64
@@ -243,7 +245,7 @@ def test_backup_with_bad_kind_stack(started_cluster, name, edit, error):
 
     node.query("DROP DATABASE IF EXISTS db_kind_restored SYNC")
     message = node.query_and_get_error(
-        f"RESTORE DATABASE db_kind_src AS db_kind_restored FROM Disk('backups', '{backup}')"
+        f"RESTORE DATABASE db_kind_src AS db_kind_restored FROM Disk('backups', '{backup}') SETTINGS check_parts = 0"
     )
     assert "BACKUP_DAMAGED" in message and error in message, message
     node.query("DROP DATABASE IF EXISTS db_kind_restored SYNC")
@@ -269,7 +271,7 @@ def test_backup_with_valid_edit(started_cluster, name, edit):
 
     node.query("DROP DATABASE IF EXISTS db_kind_restored SYNC")
     node.query(
-        f"RESTORE DATABASE db_kind_src AS db_kind_restored FROM Disk('backups', '{backup}')"
+        f"RESTORE DATABASE db_kind_src AS db_kind_restored FROM Disk('backups', '{backup}') SETTINGS check_parts = 0"
     )
     assert select_totals("db_kind_restored.tab") == totals(0)
     node.query("DROP DATABASE db_kind_restored SYNC")

@@ -12869,8 +12869,13 @@ void MergeTreeData::restorePartFromBackup(
         else if (!packed_out->isIndexValid())
             directory.packed_index_invalid = true;
         else
-            for (const auto & [member_name, checksum] : packed_out->getMembers().files)
+        {
+            auto members = packed_out->getMembers();
+            directory.hashed.files.merge(members.files);
+            /// `merge` leaves the names that are already present; the member's checksum replaces them.
+            for (const auto & [member_name, checksum] : members.files)
                 directory.hashed.addFile(member_name, checksum);
+        }
     }
 
     if (auto part = loadPartRestoredFromBackup(

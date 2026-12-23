@@ -32,3 +32,10 @@ $CLICKHOUSE_CLIENT -m -q "
 
 $CLICKHOUSE_CLIENT -q "RESTORE TABLE t AS damaged FROM S3(s3_conn, '${backup}') SETTINGS check_parts_by_reading_back = 1" 2>&1 \
     | grep -o -e 'Checksum mismatch for file data.bin' -e 'BACKUP_DAMAGED' | sort -u
+
+$CLICKHOUSE_CLIENT -m -q "
+    DROP TABLE IF EXISTS damaged;
+    DROP TABLE untouched_read_back;
+    DROP TABLE untouched;
+    DROP TABLE t;
+"
