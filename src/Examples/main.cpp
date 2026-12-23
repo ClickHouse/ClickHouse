@@ -20,7 +20,7 @@ using MainFunc = int (*)(int, char **);
 
 std::pair<std::string_view, MainFunc> examples[] =
 {
-#if USE_KRB5
+#if USE_SSL
     {"kerberos_init", mainEntryExampleKerberosInit},
 #endif
     {"quantile-t-digest", mainEntryExampleQuantileTDigest},

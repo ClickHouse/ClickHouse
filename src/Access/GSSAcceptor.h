@@ -5,37 +5,38 @@
 #include <Access/Credentials.h>
 #include <Common/Logger.h>
 #include <base/types.h>
+
 #include <memory>
 
-#if USE_KRB5
-#   include <gssapi/gssapi.h>
-#   include <gssapi/gssapi_ext.h>
-#   include <gssapi/gssapi_krb5.h>
+#if USE_SSL
 #   define MAYBE_NORETURN
 #else
 #   define MAYBE_NORETURN [[noreturn]]
 #endif
 
-namespace Poco { class Logger; }
-
 namespace DB
 {
 
-#if USE_KRB5
-/// Copy a GSS buffer into a String verbatim, preserving any trailing NUL bytes.
-/// Exposed for unit testing; see the definition for the rationale.
-String bufferToString(const gss_buffer_desc & buf);
+#if USE_SSL
+namespace Kerberos
+{
+class NegotiateAcceptor;
+}
 #endif
 
+/// The credentials of HTTP `Negotiate` authentication: SPNEGO or plain Kerberos 5 tokens checked against a keytab.
 class GSSAcceptorContext
     : public Credentials
 {
 public:
+    /// The `kerberos` section of the server configuration.
     struct Params
     {
-        String mechanism = "1.2.840.113554.1.2.2"; // OID: krb5
+        /// The service principal that clients must use, see `GSSAcceptor.cpp`. Empty: any principal of the keytab.
         String principal;
+        /// If not empty, only clients of this realm are accepted.
         String realm;
+        /// Empty: `KRB5_KTNAME`, `default_keytab_name` of `krb5.conf`, `/etc/krb5.keytab`.
         String keytab;
     };
 
@@ -49,21 +50,23 @@ public:
 
     [[nodiscard]] const String & getRealm() const;
     [[nodiscard]] bool isFailed() const;
+
+    /// Processes one token of the client and returns the reply token, which may be empty.
+    /// Never throws for a bad token: the context is then marked failed and the error is logged.
     MAYBE_NORETURN String processToken(const String & input_token, LoggerPtr log);
 
 private:
     void reset();
-    void resetHandles() noexcept;
-    void initHandles();
 
     const Params params;
 
     bool is_failed = false;
     String realm;
 
-#if USE_KRB5
-    gss_ctx_id_t context_handle = GSS_C_NO_CONTEXT;
-    gss_cred_id_t acceptor_credentials_handle = GSS_C_NO_CREDENTIAL;
+#if USE_SSL
+    std::unique_ptr<Kerberos::NegotiateAcceptor> acceptor;
+    /// For a `principal` that names only the service: the first component that the service principal must have.
+    String required_service;
 #endif
 };
 

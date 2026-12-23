@@ -355,6 +355,17 @@ String GSSKerberosAcceptor::stepImpl(std::string_view input_token)
     SCOPE_EXIT(wipe(ticket.key.value));
     checkKeyOf(ticket.key, fmt::format("session key of the ticket for {}", ticket_server.toString()));
 
+    /// We never know the address of the peer, so address-bound tickets are refused rather than accepted unchecked.
+    if (!ticket.addresses.empty())
+        throw Exception(ErrorCodes::KERBEROS_ERROR, "The ticket of {} is bound to client addresses, which is not supported", ticket.client.toString());
+    /// We do not evaluate cross-realm paths: a path is accepted only if the KDC checked it. A direct trust has an empty path.
+    if (!ticket.transited.contents.empty() && !(ticket.flags & TicketFlag::TRANSITED_POLICY_CHECKED))
+        throw Exception(
+            ErrorCodes::KERBEROS_ERROR,
+            "The ticket of {} has transited realms that the KDC did not check (`TRANSITED-POLICY-CHECKED` is not set)",
+            ticket.client.toString());
+    checkAuthorizationDataIsIgnorable(ticket.authorization_data, "ticket");
+
     if (request.authenticator.encryption_type != ticket.key.type)
         throw Exception(
             ErrorCodes::KERBEROS_ERROR,
@@ -368,6 +379,7 @@ String GSSKerberosAcceptor::stepImpl(std::string_view input_token)
         if (authenticator.subkey)
             wipe(authenticator.subkey->value);
     });
+    checkAuthorizationDataIsIgnorable(authenticator.authorization_data, "authenticator");
 
     if (!(authenticator.client == ticket.client))
         throw Exception(

@@ -154,6 +154,9 @@ clickhouse_add_no_lto_sources(clickhouse_common_io
     Common/ProfileEvents.cpp Common/CurrentMetrics.cpp Common/ErrorCodes.cpp Common/FailPoint.cpp)
 add_headers_and_sources(clickhouse_common_io Common/RegexpJIT)
 add_headers_and_sources(clickhouse_common_io Common/Crypto)
+if (ENABLE_SSL)
+    add_headers_and_sources(clickhouse_common_io Common/Kerberos)
+endif ()
 add_headers_and_sources(clickhouse_common_io Common/JSONParsers)
 add_headers_and_sources(clickhouse_common_io Common/HashTable)
 add_headers_and_sources(clickhouse_common_io Common/Geometry)
@@ -1078,8 +1081,10 @@ if (ENABLE_TESTS)
     # attach all dbms gtest sources
     grep_gtest_sources("${ClickHouse_SOURCE_DIR}/src" dbms_gtest_sources)
     list(FILTER dbms_gtest_sources EXCLUDE REGEX "(^|/)gtest_wyrd[^/]*\\.cpp$")
-    # TEMPORARY (own-kerberos development): the Kerberos code is not in a library yet, see Common/Kerberos/dev_harness.cmake
-    list(FILTER dbms_gtest_sources EXCLUDE REGEX "(^|/)gtest_kerberos[^/]*\\.cpp$")
+    if (NOT ENABLE_SSL)
+        # The Kerberos code is built only with OpenSSL.
+        list(FILTER dbms_gtest_sources EXCLUDE REGEX "(^|/)gtest_kerberos[^/]*\\.cpp$")
+    endif ()
     clickhouse_add_executable(unit_tests_dbms ${dbms_gtest_sources})
     add_dependencies (unit_tests_dbms clickhouse-microbenchmarks-objects)
 
@@ -1172,9 +1177,6 @@ if (ENABLE_TESTS)
 endif ()
 
 if (ENABLE_TESTS)
-    # TEMPORARY (own-kerberos development)
-    include("${ClickHouse_SOURCE_DIR}/src/Common/Kerberos/dev_harness.cmake")
-
     get_property(wyrd_tests_sources GLOBAL PROPERTY CLICKHOUSE_WYRD_TESTS_SOURCES)
     clickhouse_add_executable(unit_tests_wyrd ${wyrd_tests_sources})
 

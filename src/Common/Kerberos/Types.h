@@ -76,6 +76,8 @@ namespace TicketFlag
     constexpr UInt32 RENEWABLE = 0x00800000;
     constexpr UInt32 INITIAL = 0x00400000;
     constexpr UInt32 PRE_AUTHENT = 0x00200000;
+    /// The KDC checked the `transited` field of the ticket against its policy.
+    constexpr UInt32 TRANSITED_POLICY_CHECKED = 0x00080000;
 }
 
 /// A ticket together with what its owner needs to use it.
