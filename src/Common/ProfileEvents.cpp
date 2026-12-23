@@ -136,6 +136,9 @@
     M(ParquetMetadataCacheOffsetIndexHits, "Number of Parquet column chunks whose offset index was taken from the parquet metadata cache instead of being read from the file.", ValueType::Number) \
     M(ParquetMetadataCacheColumnIndexHits, "Number of Parquet column chunks whose column index was taken from the parquet metadata cache instead of being read from the file.", ValueType::Number) \
     M(ParquetMetadataCacheWeightLost, "Approximate number of bytes evicted from the parquet metadata cache.", ValueType::Number) \
+    M(VortexMetadataCacheHits, "Number of times the footer of a Vortex file has been found in the cache.", ValueType::Number) \
+    M(VortexMetadataCacheMisses, "Number of times the footer of a Vortex file has not been found in the cache and had to be read from the file.", ValueType::Number) \
+    M(VortexMetadataCacheWeightLost, "Approximate number of bytes evicted from the cache of Vortex file footers.", ValueType::Number) \
     M(IcebergIteratorInitializationMicroseconds, "Total time spent on synchronous initialization of iceberg data iterators.", ValueType::Microseconds) \
     M(IcebergMetadataUpdateMicroseconds, "Total time spent updating iceberg storage metadata from state (buildStorageMetadataFromState).", ValueType::Microseconds) \
     M(IcebergMetadataReturnedObjectInfos, "Total number of returned object infos from iceberg iterator.", ValueType::Number) \
@@ -666,6 +669,8 @@
     M(FilteringMarksWithSecondaryKeysMicroseconds, "Time spent filtering parts by skip indexes.", ValueType::Microseconds) \
     M(GranulesDroppedByPartitionKey, "Number of marks (index granules) excluded from reading a MergeTree table by the partition key and its min-max index during index analysis.", ValueType::Number) \
     M(GranulesDroppedByPrimaryKey, "Number of marks (index granules) excluded from reading a MergeTree table by the primary key during index analysis.", ValueType::Number) \
+    M(SkipIndexesOnDataReadEvaluatedMarks, "Number of marks that indexes were evaluated over at data read time (`use_skip_indexes_on_data_read`). A mark is counted each time it is evaluated, by every thread and replica that evaluates it.", ValueType::Number) \
+    M(SkipIndexesOnDataReadEvaluatedMarksPerTask, "Number of marks of `SkipIndexesOnDataReadEvaluatedMarks` that a read task evaluated over its own ranges (`parallel_replicas_evaluate_skip_indexes_per_task`); the others were evaluated for a whole part.", ValueType::Number) \
     M(GranulesDroppedBySkipIndexes, "Number of marks (index granules) excluded from reading a MergeTree table by data skipping indexes during index analysis. Indexes applied at read time (`use_skip_indexes_on_data_read`) are not counted.", ValueType::Number) \
     M(DistributedIndexAnalysisMicroseconds, "Total time spent during distributed index analysis", ValueType::Microseconds) \
     M(DistributedIndexAnalysisScheduledReplicas, "Number of replicas (local replica will be accounted once) to which distributed index analysis has been scheduled", ValueType::Number) \
@@ -1398,6 +1403,8 @@ The server successfully detected this situation and will download merged part fr
     M(KeeperNodesStorageReadLockWaitMicroseconds, "Time Keeper's read requests spent waiting for the lock of the committed nodes (`storage_mutex`, shared), which a commit holds or waits for. Available since version 27.1.", ValueType::Microseconds) \
     M(KeeperPreprocessPrefetchLookups, "Number of committed Keeper nodes that request preprocessing looked up ahead, in one go per write request. Available since version 27.1.", ValueType::Number) \
     M(KeeperPreprocessPrefetchAbsent, "Number of paths that request preprocessing looked up ahead and did not find among the committed Keeper nodes. Available since version 27.1.", ValueType::Number) \
+    M(KeeperNodesIndexLookupLockWaitMicroseconds, "Time Keeper's request preprocessing spent waiting for the index lock of the committed nodes (shared), which a mutation of the committed nodes holds or waits for. Available since version 27.1.", ValueType::Microseconds) \
+    M(KeeperNodesIndexWriteLockWaitMicroseconds, "Time mutations of Keeper's committed nodes (commits, snapshot load, the release of a snapshot's read view) spent waiting for the index lock of the committed nodes (exclusive). Available since version 27.1.", ValueType::Microseconds) \
     M(KeeperChangelogLockWaitMicroseconds, "Time spent waiting for acquiring Keeper changelog lock", ValueType::Microseconds) \
     M(KeeperServerWriteLockWaitMicroseconds, "Time spent waiting for acquiring Keeper server write lock", ValueType::Microseconds) \
     M(KeeperProcessAndResponsesLockWaitMicroseconds, "Time spent waiting for acquiring Keeper process and responses lock", ValueType::Microseconds) \
@@ -1590,6 +1597,7 @@ The server successfully detected this situation and will download merged part fr
     M(DistrCacheReceivedOkPackets, "Distributed Cache client event. Total number of received Ok packets received from distributed cache", ValueType::Number) \
     M(DistrCacheReceivedErrorPackets, "Distributed Cache client event. Total number of received Error packets received from distributed cache", ValueType::Number) \
     M(DistrCacheReceivedCredentialsRefreshPackets, "Distributed Cache client event. Total number of received RefreshCredentials packets received from distributed cache", ValueType::Number) \
+    M(DistrCacheReceivedDropCacheProgressPackets, "Distributed Cache client event. Total number of received DropCacheProgress packets received from distributed cache", ValueType::Number) \
     M(DistrCacheReceivedStopPackets, "Distributed Cache client event. Total number of received Stop packets received from distributed cache", ValueType::Number) \
     M(DistrCacheReceivedSlowDownPackets, "Distributed Cache client event. Total number of SlowDown packets received from distributed cache servers: either a new connection was rejected because this client has too many open connections relative to its weight, or too many of this client's requests are stuck on that server", ValueType::Number) \
     M(DistrCacheSlowedDownServerSkipped, "Distributed Cache client event. Number of times a distributed cache server was passed over because it asked this client to slow down", ValueType::Number) \
@@ -1735,6 +1743,10 @@ The server successfully detected this situation and will download merged part fr
     M(DistributedPlanWorkerPartsReceived, "Number of data parts the coordinator assigned to a worker of a distributed query plan, summed over the bucketed reads a query runs on that worker. A part assigned to several buckets counts once per read.", ValueType::Number) \
     M(DistributedPlanWorkerPartsScanned, "Number of the assigned data parts the worker keeps to read.", ValueType::Number) \
     M(DistributedPlanWorkerPartsPruned, "Number of the assigned data parts the worker's own index analysis pruned, so the worker does not read them. The coordinator selects parts without that analysis, so it can assign a part no row of the query can match. `DistributedPlanWorkerPartsReceived` is the sum of this and `DistributedPlanWorkerPartsScanned`.", ValueType::Number) \
+    M(DistributedPlanReadStepSerializeMicroseconds, "Time the coordinator of a distributed query plan spent serializing its worker read steps (`ReadFromMergeTreeAtWorker`).", ValueType::Microseconds) \
+    M(DistributedPlanReadStepFileMappingsMicroseconds, "Part of `DistributedPlanReadStepSerializeMicroseconds` spent looking up the remote paths and sizes of the files of every selected part.", ValueType::Microseconds) \
+    M(DistributedPlanWorkerReadStepDeserializeMicroseconds, "Time a worker of a distributed query plan spent deserializing its read steps (`ReadFromMergeTreeAtWorker`), with the metadata of every part of the read, also those its bucket does not read.", ValueType::Microseconds) \
+    M(DistributedPlanWorkerDiskStateDeserializeMicroseconds, "Part of `DistributedPlanWorkerReadStepDeserializeMicroseconds` spent rebuilding the disk from the file mappings of the parts.", ValueType::Microseconds) \
     M(StreamingExchangeSendBytes, "Bytes written to the sockets of the streaming exchanges of a distributed query plan. `NetworkSendBytes` does not count them.", ValueType::Bytes) \
     M(StreamingExchangeReceiveBytes, "Bytes read from the sockets of the streaming exchanges of a distributed query plan. `NetworkReceiveBytes` does not count them.", ValueType::Bytes) \
     M(StreamingExchangeSendCalls, "Calls that wrote bytes to the sockets of streaming exchanges. One call can write many small packets.", ValueType::Number) \
@@ -2046,6 +2058,7 @@ The server successfully detected this situation and will download merged part fr
     M(ParquetPrefetcherReadEntireFile, "The total number of read with ReadMode::EntireFileIsInMemory by DB::Parquet::Prefetcher", ValueType::Number) \
     M(ParquetRowsFilterExpression, "The total number of rows that were passed through filter", ValueType::Number) \
     M(ParquetColumnsFilterExpression, "The total number of columns that were passed through filter", ValueType::Number) \
+    M(ParquetPrewhereConditionsReordered, "Number of Parquet row subgroups that ran their PREWHERE conditions in an order other than the planned one, see setting `parquet_adaptive_prewhere_step_order`", ValueType::Number) \
     M(VortexFilterPushdownConjunctsPushed, "Number of top-level WHERE conjuncts translated and pushed into a Vortex scan", ValueType::Number) \
     M(VortexFilterPushdownConjunctsDropped, "Number of top-level WHERE conjuncts that could not be translated for a Vortex scan and are only applied by ClickHouse afterwards", ValueType::Number) \
     M(VortexPrewhereConjunctsPushed, "Number of conjuncts of PREWHERE and row policies that a Vortex scan applies exactly, so that ClickHouse does not evaluate them", ValueType::Number) \
