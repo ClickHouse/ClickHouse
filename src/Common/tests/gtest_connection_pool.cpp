@@ -2742,7 +2742,8 @@ TEST_F(ConnectionPoolTest, ProxyTunnelDialsTheCallerResolvedAddress)
 }
 #endif
 
-#if USE_SSL
+/// Not built under ASan, TSan or MSan: their runtimes replace `operator new`, so the query tracker has nothing to report.
+#if USE_SSL && !defined(ADDRESS_SANITIZER) && !defined(THREAD_SANITIZER) && !defined(MEMORY_SANITIZER)
 namespace
 {
 
