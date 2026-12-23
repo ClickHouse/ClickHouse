@@ -1,0 +1,17 @@
+applied
+match	1000	264000
+match	1000	264000
+extract equals	1000	264000
+extract equals	1000	264000
+length extractAll and LIKE	1000	264000
+length extractAll and LIKE	1000	264000
+not applied
+extract equals empty	99000	25344000
+extract equals empty	99000	25344000
+notEmpty extractAllGroupsHorizontal	100000	25608000
+notEmpty extractAllGroupsHorizontal	100000	25608000
+06413_regexp_applied_extract_equals	1
+06413_regexp_applied_length_extract_all_and_like	1
+06413_regexp_applied_match	1
+06413_regexp_not_applied_extract_equals_empty	0
+06413_regexp_not_applied_not_empty_extract_all_groups_horizontal	0

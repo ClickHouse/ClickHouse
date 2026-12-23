@@ -1408,10 +1408,16 @@ during deserialization and reads non-matching values as empty strings. This make
 is selective, because the data of non-matching values is not copied into the column. The result of the query does not change,
 because the rows with non-matching values are guaranteed to be filtered out by `PREWHERE`, and such conditions never match an empty string.
 
+Since version 27.1, regular expressions are supported too: `match` with a constant pattern, and a condition that rejects the result of
+`extract`, `extractAll`, `extractGroups` or `extractAllGroupsVertical` on a string without a match, such as
+`notEmpty(extractAll(s, 'needle([0-9]+)'))` or `extract(s, 'needle([0-9]+)') = '42'`. The reader checks the substring that every match
+of the pattern contains. A pattern without such a substring, such as one with a case-insensitive flag or a top-level alternation, is not used.
+
 The filter is disabled adaptively at runtime if it turns out to be non-selective, or if the non-matching values
 are too short for skipping their data to pay off.
 
-Also allows the `WHERE` to `PREWHERE` optimization to move substring search conditions (`LIKE`, `position`, `startsWith`, `endsWith`)
+Also allows the `WHERE` to `PREWHERE` optimization to move substring search conditions (`LIKE`, `position`, `startsWith`, `endsWith`,
+and since version 27.1 the regular expression conditions above)
 even when they use all queried columns (normally that is pointless, but with this setting the scan itself becomes cheaper).
 Equality with a constant string is not moved for this reason: it is still applied during the scan when it is already in `PREWHERE`.
 

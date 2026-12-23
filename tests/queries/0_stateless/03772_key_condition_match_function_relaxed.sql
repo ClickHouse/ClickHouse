@@ -2,6 +2,7 @@
 -- no-replicated-database: EXPLAIN output differs for replicated database.
 -- no-parallel-replicas: EXPLAIN output differs for parallel replicas.
 SET explain_query_plan_default = 'legacy';
+SET apply_string_filters_during_scan = 0; -- EXPLAIN output depends on it: it moves the match conditions to PREWHERE
 
 -- A not relaxed key condition enables the exact count optimization, which requires projections.
 SET optimize_use_projections = 1;

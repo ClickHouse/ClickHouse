@@ -1,6 +1,7 @@
 #include <Interpreters/extractStringValueFilters.h>
 
 #include <Columns/ColumnConst.h>
+#include <Common/OptimizedRegularExpression.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Core/Field.h>
 #include <DataTypes/DataTypeLowCardinality.h>
@@ -25,7 +26,7 @@ using Condition = StringValueFilter::Condition;
 /// this column: the nodes of the extracted predicates that reference it directly.
 /// Any other reader of the column would observe the empty string substituted by the scan before the
 /// filter has rejected the row, so the optimization must be disabled for such a column.
-/// `conjuncts` are the extracted conjuncts the conditions come from.
+/// `conjuncts` are the extracted conjuncts the conditions come from, and the nodes between such a conjunct and its reader.
 struct ColumnCandidate
 {
     std::vector<Condition> conditions;
@@ -246,9 +247,150 @@ std::optional<bool> evaluatePositionComparisonAtZero(const String & function_nam
 namespace
 {
 
+/// A function of a string column and a constant regular expression with a fixed result for a value without a match:
+/// `match` returns 0, `extract` returns '', `extractAll`, `extractGroups` and `extractAllGroupsVertical` return [].
+/// Every match contains `required_substring`, so it returns that result both for a value without it and for ''.
+struct RegexpReader
+{
+    enum class Kind : UInt8
+    {
+        Match,
+        Extract,
+        ExtractArray,
+    };
+
+    const ActionsDAG::Node * node;
+    const ActionsDAG::Node * input;
+    Kind kind;
+    String required_substring;
+};
+
+std::optional<RegexpReader> tryGetRegexpReader(const ActionsDAG::Node * node)
+{
+    node = skipAliases(node);
+    if (node->type != ActionsDAG::ActionType::FUNCTION || node->children.size() != 2)
+        return {};
+
+    const String & name = node->function_base->getName();
+    RegexpReader::Kind kind = RegexpReader::Kind::Match;
+    if (name == "extract")
+        kind = RegexpReader::Kind::Extract;
+    else if (name == "extractAll" || name == "extractGroups" || name == "extractAllGroupsVertical")
+        kind = RegexpReader::Kind::ExtractArray;
+    else if (name != "match")
+        return {};
+
+    const auto * input = skipAliases(node->children[0]);
+    auto pattern = tryGetConstString(node->children[1]);
+    if (!tryGetStringInputName(input) || !pattern)
+        return {};
+
+    auto required_substring = OptimizedRegularExpression::analyze(*pattern).required_substring;
+    if (required_substring.empty())
+        return {};
+
+    return RegexpReader{node, input, kind, std::move(required_substring)};
+}
+
+/// The reader of a comparison `argument <op> other` (`other <op> argument` if `!argument_is_left`) that is false
+/// for the no-match result: `length(R)` compared so that 0 is rejected, `extract(...) = 'non-empty'` or `extract(...) != ''`.
+std::optional<RegexpReader> tryGetRegexpReaderOfComparison(
+    const String & name,
+    const ActionsDAG::Node * argument,
+    const ActionsDAG::Node * other,
+    bool argument_is_left,
+    const ActionsDAG::Node *& length_node)
+{
+    argument = skipAliases(argument);
+    other = skipAliases(other);
+    if (!other->column || !isColumnConst(*other->column))
+        return {};
+
+    if (argument->type == ActionsDAG::ActionType::FUNCTION && argument->function_base->getName() == "length"
+        && argument->children.size() == 1)
+    {
+        auto reader = tryGetRegexpReader(argument->children[0]);
+        if (!reader || reader->kind == RegexpReader::Kind::Match)
+            return {};
+
+        auto result_at_zero = evaluatePositionComparisonAtZero(name, (*other->column)[0], argument_is_left);
+        if (!result_at_zero || *result_at_zero)
+            return {};
+
+        length_node = argument;
+        return reader;
+    }
+
+    if (name != "equals" && name != "notEquals")
+        return {};
+
+    auto reader = tryGetRegexpReader(argument);
+    auto constant = tryGetConstString(other);
+    if (!reader || reader->kind != RegexpReader::Kind::Extract || !constant || constant->empty() != (name == "notEquals"))
+        return {};
+
+    return reader;
+}
+
+/// Extracts the required substring of a regular expression from a conjunct that is false for the no-match result of its
+/// reader: `match`, `notEmpty(R)`, `has(R, constant)` for an array, or a comparison above.
+/// Returns the column node if the conjunct is recognized.
+const ActionsDAG::Node * tryExtractRegexpCondition(const ActionsDAG::Node * atom, ConditionsByColumn & res)
+{
+    const String & name = atom->function_base->getName();
+    std::optional<RegexpReader> reader;
+    const ActionsDAG::Node * length_node = nullptr;
+
+    if (name == "match")
+    {
+        reader = tryGetRegexpReader(atom);
+    }
+    else if (name == "notEmpty" && atom->children.size() == 1)
+    {
+        reader = tryGetRegexpReader(atom->children[0]);
+        if (reader && reader->kind == RegexpReader::Kind::Match)
+            reader.reset();
+    }
+    else if (name == "has" && atom->children.size() == 2)
+    {
+        reader = tryGetRegexpReader(atom->children[0]);
+        const auto * constant = skipAliases(atom->children[1]);
+        if (reader && (reader->kind != RegexpReader::Kind::ExtractArray || !constant->column || !isColumnConst(*constant->column)))
+            reader.reset();
+    }
+    else if (
+        (name == "equals" || name == "notEquals" || name == "greater" || name == "less" || name == "greaterOrEquals"
+         || name == "lessOrEquals")
+        && atom->children.size() == 2)
+    {
+        for (size_t reader_pos : {0, 1})
+        {
+            reader = tryGetRegexpReaderOfComparison(
+                name, atom->children[reader_pos], atom->children[1 - reader_pos], reader_pos == 0, length_node);
+            if (reader)
+                break;
+        }
+    }
+
+    if (!reader)
+        return nullptr;
+
+    auto & candidate = res[reader->input->result_name];
+    candidate.conditions.push_back({Condition::Type::Substring, std::move(reader->required_substring)});
+    candidate.allowed_readers.insert(reader->node);
+    candidate.conjuncts.insert(atom);
+    if (length_node)
+        candidate.conjuncts.insert(length_node);
+
+    return reader->input;
+}
+
 void tryExtractConditionsFromAtom(const ActionsDAG::Node * atom, ConditionsByColumn & res)
 {
     if (atom->type != ActionsDAG::ActionType::FUNCTION)
+        return;
+
+    if (tryExtractRegexpCondition(atom, res))
         return;
 
     const String & name = atom->function_base->getName();
@@ -416,6 +558,16 @@ bool filterRejectsEmptyString(const ActionsDAG & filter_dag, const String & colu
 bool likePatternHasStringValueFilterConditions(const String & pattern)
 {
     return !parseLikePattern(pattern).empty();
+}
+
+const ActionsDAG::Node * tryGetRegexpStringValueFilterInput(const ActionsDAG::Node * node)
+{
+    node = skipAliases(node);
+    if (node->type != ActionsDAG::ActionType::FUNCTION)
+        return nullptr;
+
+    ConditionsByColumn conditions_by_column;
+    return tryExtractRegexpCondition(node, conditions_by_column);
 }
 
 StringValueFiltersPtr extractStringValueFilters(

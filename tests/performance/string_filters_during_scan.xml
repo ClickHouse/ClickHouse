@@ -15,6 +15,8 @@
     <query>SELECT count(), max(length(s)) FROM t_string_filter_perf PREWHERE position(s, 'needle') > 0 SETTINGS apply_string_filters_during_scan = 1</query>
     <query>SELECT sum(cityHash64(s)) FROM t_string_filter_perf PREWHERE endsWith(s, 'needle') SETTINGS apply_string_filters_during_scan = 1</query>
     <query>SELECT sum(cityHash64(s)) FROM t_string_filter_perf PREWHERE startsWith(s, 'payload 1234') SETTINGS apply_string_filters_during_scan = 1</query>
+    <query>SELECT count(), max(length(s)) FROM t_string_filter_perf PREWHERE match(s, 'needle[0-9]*') SETTINGS apply_string_filters_during_scan = 1</query>
+    <query>SELECT count(), max(length(s)) FROM t_string_filter_perf PREWHERE notEmpty(extractAll(s, 'needle([0-9]*)')) SETTINGS apply_string_filters_during_scan = 1</query>
 
     <!-- Parquet dictionary columns with short RLE runs, the shape of TPC-DS `customer_demographics`. -->
     <create_query>

@@ -1,0 +1,73 @@
+applied
+match	1000	264000
+match	1000	264000
+extract equals	1000	264000
+extract equals	1000	264000
+equals extract	1000	264000
+equals extract	1000	264000
+notEmpty extract	1000	264000
+notEmpty extract	1000	264000
+extract not equals empty	1000	264000
+extract not equals empty	1000	264000
+notEmpty extractGroups	1000	264000
+notEmpty extractGroups	1000	264000
+notEmpty extractAll	1000	264000
+notEmpty extractAll	1000	264000
+length extractAll	1000	264000
+length extractAll	1000	264000
+length extract	1000	264000
+length extract	1000	264000
+has extractAll	1000	264000
+has extractAll	1000	264000
+notEmpty extractAllGroupsVertical	1000	264000
+notEmpty extractAllGroupsVertical	1000	264000
+extractAll and LIKE	1000	264000
+extractAll and LIKE	1000	264000
+length extractAll and LIKE	1000	264000
+length extractAll and LIKE	1000	264000
+match Nullable	857	226248
+match Nullable	857	226248
+not applied
+extract equals empty	99000	25344000
+extract equals empty	99000	25344000
+notEmpty extractAllGroupsHorizontal	100000	25608000
+notEmpty extractAllGroupsHorizontal	100000	25608000
+match case-insensitive	1000	264000
+match case-insensitive	1000	264000
+match alternation	100000	25608000
+match alternation	100000	25608000
+match empty string	100000	25608000
+match empty string	100000	25608000
+length extract at zero	100000	25608000
+length extract at zero	100000	25608000
+guards
+throwIf on a shared reader	1000	264000
+another reader	1000	264000
+another reader	1000	264000
+moved from WHERE
+WHERE match	1000
+WHERE notEmpty extractAll	1000
+06412_regexp_applied_equals_extract	1
+06412_regexp_applied_extract_all_and_like	1
+06412_regexp_applied_extract_equals	1
+06412_regexp_applied_extract_not_equals_empty	1
+06412_regexp_applied_has_extract_all	1
+06412_regexp_applied_length_extract	1
+06412_regexp_applied_length_extract_all	1
+06412_regexp_applied_length_extract_all_and_like	1
+06412_regexp_applied_match	1
+06412_regexp_applied_match_nullable	1
+06412_regexp_applied_not_empty_extract	1
+06412_regexp_applied_not_empty_extract_all	1
+06412_regexp_applied_not_empty_extract_all_groups_vertical	1
+06412_regexp_applied_not_empty_extract_groups	1
+06412_regexp_guard_another_reader	0
+06412_regexp_guard_throw_if_on_shared_reader	0
+06412_regexp_not_applied_extract_equals_empty	0
+06412_regexp_not_applied_length_extract_at_zero	0
+06412_regexp_not_applied_match_alternation	0
+06412_regexp_not_applied_match_case_insensitive	0
+06412_regexp_not_applied_match_empty_string	0
+06412_regexp_not_applied_not_empty_extract_all_groups_horizontal	0
+06412_regexp_where_match	1
+06412_regexp_where_not_empty_extract_all	1
