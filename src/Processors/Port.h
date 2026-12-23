@@ -1,6 +1,5 @@
 #pragma once
 
-#include <Processors/IProcessor_fwd.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <atomic>
 #include <cstdint>
@@ -423,7 +422,7 @@ public:
 
     void ALWAYS_INLINE pushException(std::exception_ptr exception)
     {
-        pushData({.chunk = {}, .exception = std::move(exception)});
+        pushData({.chunk = {}, .exception = exception});
     }
 
     void ALWAYS_INLINE pushData(Data data_)
@@ -495,6 +494,10 @@ public:
         return *input_port;
     }
 };
+
+
+using InputPorts = std::list<InputPort>;
+using OutputPorts = std::list<OutputPort>;
 
 
 void connect(OutputPort & output, InputPort & input, bool reconnect = false);

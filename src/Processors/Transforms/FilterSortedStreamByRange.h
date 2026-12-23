@@ -18,7 +18,7 @@ public:
     FilterSortedStreamByRange(
         SharedHeader header_,
         ExpressionActionsPtr expression_,
-        const String & filter_column_name_,
+        String filter_column_name_,
         bool remove_filter_column_,
         bool on_totals_ = false);
 

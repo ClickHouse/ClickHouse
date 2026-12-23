@@ -25,14 +25,6 @@ using namespace DB;
 namespace
 {
 
-/// The checksum of the header, as `DistributedSink` writes it: two little-endian numbers.
-void writeHeaderChecksum(std::string_view header, WriteBuffer & out)
-{
-    const auto checksum = CityHash_v1_0_2::CityHash128(header.data(), header.size());
-    writeBinaryLittleEndian(checksum.low64, out);
-    writeBinaryLittleEndian(checksum.high64, out);
-}
-
 /// A queue file in the current layout, carrying an embedded `ClientInfo` with the given version.
 void writeCurrentLayout(WriteBuffer & out, const String & query, UInt64 version_major, UInt64 version_minor, UInt64 version_patch)
 {
@@ -56,7 +48,7 @@ void writeCurrentLayout(WriteBuffer & out, const String & query, UInt64 version_
     const std::string_view header = header_buf.stringView();
     writeVarUInt(DBMS_DISTRIBUTED_SIGNATURE_HEADER, out);
     writeStringBinary(header, out);
-    writeHeaderChecksum(header, out);
+    writePODBinary(CityHash_v1_0_2::CityHash128(header.data(), header.size()), out);
 }
 
 /// Serializes a queue file with `write_layout`, then reads it back through `DistributedAsyncInsertHeader::read`.
@@ -96,9 +88,9 @@ TEST(DistributedAsyncInsertHeader, FillsZeroVersionForCurrentLayout)
 }
 
 /// The embedded `ClientInfo` layout of the queue-file header is frozen: fields added after the freeze
-/// (`client_agent`, `is_internal`, `current_roles`, `http_handler_name`, `http_request_url`, `http_host`,
-/// `tls_sni`) must not be serialized with `with_trailing_fields = false`, or an older binary draining the file
-/// would misinterpret the fields that follow the embedded `ClientInfo` - starting with `rows` and `bytes`.
+/// (`client_agent`, `is_internal`, `current_roles`, `http_handler_name`, `http_request_url`) must not be
+/// serialized with `with_trailing_fields = false`, or an older binary draining the file would misinterpret
+/// the fields that follow the embedded `ClientInfo` - starting with `rows` and `bytes`.
 TEST(DistributedAsyncInsertHeader, HTTPHandlerFieldsDoNotShiftEmbeddedLayout)
 {
     const auto header = roundTrip("http_handler_frozen_layout", [](WriteBuffer & out)
@@ -110,8 +102,6 @@ TEST(DistributedAsyncInsertHeader, HTTPHandlerFieldsDoNotShiftEmbeddedLayout)
         client_info.initial_address = Poco::Net::SocketAddress("127.0.0.1:9000");
         client_info.http_handler_name = "some_handler";
         client_info.http_request_url = "/some/url";
-        client_info.http_host = "some.host:8443";
-        client_info.tls_sni = "some.host";
 
         WriteBufferFromOwnString header_buf;
         writeVarUInt(DBMS_TCP_PROTOCOL_VERSION, header_buf);
@@ -127,21 +117,19 @@ TEST(DistributedAsyncInsertHeader, HTTPHandlerFieldsDoNotShiftEmbeddedLayout)
         const std::string_view header_data = header_buf.stringView();
         writeVarUInt(DBMS_DISTRIBUTED_SIGNATURE_HEADER, out);
         writeStringBinary(header_data, out);
-        writeHeaderChecksum(header_data, out);
+        writePODBinary(CityHash_v1_0_2::CityHash128(header_data.data(), header_data.size()), out);
     });
 
     /// `rows` and `bytes` immediately follow the embedded `ClientInfo`; they parse correctly only if the
-    /// fields added after the freeze were suppressed from it.
+    /// handler fields were suppressed from it.
     EXPECT_EQ(header.rows, 123u);
     EXPECT_EQ(header.bytes, 456u);
     EXPECT_TRUE(header.client_info.http_handler_name.empty());
     EXPECT_TRUE(header.client_info.http_request_url.empty());
-    EXPECT_TRUE(header.client_info.http_host.empty());
-    EXPECT_TRUE(header.client_info.tls_sni.empty());
 }
 
-/// The handler name, the request URL, the `Host` header and the TLS SNI still propagate through the queue
-/// file - as trailing header fields, which older binaries safely ignore.
+/// The handler name and request URL still propagate through the queue file - as trailing header fields,
+/// which older binaries safely ignore.
 TEST(DistributedAsyncInsertHeader, HTTPHandlerFieldsPropagateAsTrailingFields)
 {
     const auto header = roundTrip("http_handler_trailing", [](WriteBuffer & out)
@@ -153,7 +141,7 @@ TEST(DistributedAsyncInsertHeader, HTTPHandlerFieldsPropagateAsTrailingFields)
         client_info.initial_address = Poco::Net::SocketAddress("127.0.0.1:9000");
 
         Block block;
-        block.insert({DataTypeUInt64().createColumn(), DB::make_intrusive<DataTypeUInt64>(), "x"});
+        block.insert({DataTypeUInt64().createColumn(), std::make_shared<DataTypeUInt64>(), "x"});
 
         WriteBufferFromOwnString header_buf;
         writeVarUInt(DBMS_TCP_PROTOCOL_VERSION, header_buf);
@@ -176,20 +164,16 @@ TEST(DistributedAsyncInsertHeader, HTTPHandlerFieldsPropagateAsTrailingFields)
         writeBinary(false, header_buf); /// is_internal
         writeStringBinary("some_handler", header_buf);
         writeStringBinary("/some/url", header_buf);
-        writeStringBinary("some.host:8443", header_buf);
-        writeStringBinary("some.host", header_buf);
         header_buf.finalize();
 
         const std::string_view header_data = header_buf.stringView();
         writeVarUInt(DBMS_DISTRIBUTED_SIGNATURE_HEADER, out);
         writeStringBinary(header_data, out);
-        writeHeaderChecksum(header_data, out);
+        writePODBinary(CityHash_v1_0_2::CityHash128(header_data.data(), header_data.size()), out);
     });
 
     EXPECT_EQ(header.client_info.http_handler_name, "some_handler");
     EXPECT_EQ(header.client_info.http_request_url, "/some/url");
-    EXPECT_EQ(header.client_info.http_host, "some.host:8443");
-    EXPECT_EQ(header.client_info.tls_sni, "some.host");
 }
 
 /// A non-zero version identifies the real initiator and must be preserved as is.

@@ -1,4 +1,5 @@
 #include <memory>
+#include <numeric>
 #include <Common/ProfileEvents.h>
 #include <Common/CurrentThread.h>
 #include <optional>
@@ -13,7 +14,6 @@
 #include <Common/ThreadPool.h>
 #include <Core/Settings.h>
 #include <Common/setThreadName.h>
-#include <Common/iota.h>
 #include <Formats/FormatFactory.h>
 #include <Formats/FormatFilterInfo.h>
 #include <Formats/FormatParserSharedResources.h>
@@ -24,7 +24,6 @@
 #include <Core/ProtocolDefines.h>
 #include <Processors/Formats/AggregateFunctionStatesFromValuesInputFormat.h>
 #include <Processors/Formats/Impl/Parquet/SchemaConverter.h>
-#include <Processors/TopKThresholdTracker.h>
 #include <Storages/MergeTree/ColumnsCache.h>
 #include <Storages/MergeTree/KeyCondition.h>
 
@@ -34,8 +33,6 @@ namespace ProfileEvents
     extern const Event ParquetFilesSkippedByCachedStatistics;
     extern const Event ParquetMetadataCacheHits;
     extern const Event ParquetPrunedRowGroups;
-    extern const Event ParquetReadRowGroups;
-    extern const Event ParquetRuntimeFilterPrunedRowGroups;
 }
 
 namespace DB
@@ -75,13 +72,9 @@ static std::optional<AccessTypeObjects::Source> getColumnsCacheSource(ObjectStor
 {
     switch (storage_type)
     {
-        /// The `GCS` engine and the `gcs` table function are granted through the `S3` source as well.
-        case ObjectStorageType::S3:
-        case ObjectStorageType::GCS:
-            return AccessTypeObjects::Source::S3;
+        case ObjectStorageType::S3: return AccessTypeObjects::Source::S3;
         case ObjectStorageType::Azure: return AccessTypeObjects::Source::AZURE;
         case ObjectStorageType::HDFS: return AccessTypeObjects::Source::HDFS;
-        case ObjectStorageType::SFTP: return AccessTypeObjects::Source::SFTP;
         case ObjectStorageType::Web: return AccessTypeObjects::Source::URL;
         case ObjectStorageType::Local: return AccessTypeObjects::Source::FILE;
         case ObjectStorageType::None:
@@ -146,7 +139,6 @@ static std::shared_ptr<const Parquet::ColumnsCacheOptions> getColumnsCacheOption
     /// The format settings that change the values decoded from the file without changing their
     /// types. The types are part of the identity of every column, see `Reader::initColumnsCache`.
     hash.update(format_settings.null_as_default);
-    hash.update(format_settings.check_conversion_from_numbers_to_enum);
     hash.update(format_settings.parquet.allow_geoparquet_parser);
     hash.update(format_settings.parquet.enable_json_parsing);
     hash.update(format_settings.parquet.local_time_as_utc);
@@ -169,7 +161,7 @@ ParquetV3BlockInputFormat::ParquetV3BlockInputFormat(
     ParquetMetadataCachePtr metadata_cache_,
     const std::optional<RelativePathWithMetadata> & object_with_metadata_,
     bool is_remote_fs_)
-    : IInputFormat(std::move(header_), &buf)
+    : IInputFormat(header_, &buf)
     , format_settings(format_settings_)
     , read_options(convertReadOptions(format_settings))
     , parser_shared_resources(parser_shared_resources_)
@@ -178,10 +170,7 @@ ParquetV3BlockInputFormat::ParquetV3BlockInputFormat(
     , object_with_metadata(object_with_metadata_)
 {
     read_options.min_bytes_for_seek = min_bytes_for_seek;
-    /// Saturate: `min_bytes_for_seek` comes from an unrestricted setting.
-    read_options.bytes_per_read_task = min_bytes_for_seek > std::numeric_limits<size_t>::max() / 4
-        ? std::numeric_limits<size_t>::max()
-        : min_bytes_for_seek * 4;
+    read_options.bytes_per_read_task = min_bytes_for_seek * 4;
     read_options.is_remote_fs = is_remote_fs_;
 
     if (!format_filter_info)
@@ -190,16 +179,8 @@ ParquetV3BlockInputFormat::ParquetV3BlockInputFormat(
 
 void ParquetV3BlockInputFormat::prefetch()
 {
-    /// Without random access, reading the footer reads the whole file, while the previous file may still be in memory.
-    if (!Parquet::Prefetcher::supportsRandomAccess(*in, read_options))
-        return;
     if (need_only_count)
-    {
-        /// Holds the footer while the previous bucket of the file is still read.
-        if (buckets_to_read && usesSharedFooter())
-            acquireSharedFileFooter();
         return;
-    }
     readFileFooterIfNeeded();
 }
 
@@ -250,42 +231,15 @@ void ParquetV3BlockInputFormat::readFileFooterIfNeeded()
         footer_cache_key = getMetadataCacheKey();
         if (footer_cache_key)
         {
-            if (usesSharedFooter())
-            {
-                std::tie(footer_cache_cell, footer_cache_hit, shared_file_footer)
-                    = metadata_cache->getOrSetSharedFooter(*footer_cache_key, load_footer);
-            }
-            else
-            {
-                std::tie(footer_cache_cell, footer_cache_hit) = metadata_cache->getOrSetMetadata(*footer_cache_key, load_footer);
-            }
-            if (shared_file_footer)
-            {
-                chassert(shared_file_footer->footer == footer_cache_cell->footer);
-                shared_column_chunks = shared_file_footer->column_chunks;
-            }
+            std::tie(footer_cache_cell, footer_cache_hit) = metadata_cache->getOrSetMetadata(*footer_cache_key, load_footer);
             /// The cell may have been evicted and replaced since the split, then share nothing.
             if (has_bucket_footer && footer_cache_cell->footer != buckets_to_read->file_footer)
                 shared_column_chunks = nullptr;
-            /// Offset indexes lie outside the footer: use and keep them only under a key that identifies the file content.
-            const bool key_identifies_content = object_with_metadata->metadata->getContentCacheToken().has_value();
-            new_reader->reader.setFileFooter(
-                footer_cache_cell->footer,
-                footer_cache_cell->column_chunks,
-                shared_column_chunks,
-                key_identifies_content ? footer_cache_cell->kept_offset_indexes : nullptr);
+            new_reader->reader.setFileFooter(footer_cache_cell->footer, footer_cache_cell->column_chunks, shared_column_chunks);
             if (footer_cache_hit && object_with_metadata->metadata->isEtagUsableAsCacheKey())
             {
                 metadata_cache_cell = footer_cache_cell;
                 metadata_cache_key = *footer_cache_key;
-            }
-            /// Only a hit may add to the cell.
-            if (footer_cache_hit && key_identifies_content)
-            {
-                new_reader->reader.max_read_offset_indexes_bytes = footer_cache_cell->kept_offset_indexes->remainingBytes();
-                new_reader->reader.max_read_column_indexes_bytes = footer_cache_cell->kept_offset_indexes->remainingColumnIndexBytes();
-                if (new_reader->reader.max_read_offset_indexes_bytes || new_reader->reader.max_read_column_indexes_bytes)
-                    offset_indexes_cache_cell = footer_cache_cell;
             }
         }
         else if (has_bucket_footer)
@@ -355,21 +309,6 @@ std::optional<ParquetMetadataCacheKey> ParquetV3BlockInputFormat::getMetadataCac
     if (metadata_cache && object_with_metadata.has_value())
         return makeMetadataCacheKey(*object_with_metadata);
     return std::nullopt;
-}
-
-bool ParquetV3BlockInputFormat::usesSharedFooter() const
-{
-    return metadata_cache && object_with_metadata && object_with_metadata->metadata
-        && object_with_metadata->metadata->getContentCacheToken() && !(buckets_to_read && buckets_to_read->file_footer);
-}
-
-void ParquetV3BlockInputFormat::acquireSharedFileFooter()
-{
-    if (shared_file_footer)
-        return;
-    Parquet::Prefetcher temp_prefetcher;
-    temp_prefetcher.init(in, read_options, parser_shared_resources);
-    shared_file_footer = std::get<2>(metadata_cache->getOrSetSharedFooter(*getMetadataCacheKey(), [&] { return readFileFooter(temp_prefetcher); }));
 }
 
 std::shared_ptr<const Parquet::FileFooter> ParquetV3BlockInputFormat::readFileFooter(Parquet::Prefetcher & prefetcher) const
@@ -494,25 +433,6 @@ void ParquetCachedStatisticsFilter::countSkippedFile(size_t num_pruned_row_group
     }
 }
 
-/// The rows that the reader reads: those of the row groups left after pruning by statistics, or with lazy materialization,
-/// the requested rows in them. Row groups and pages that are skipped only while reading (by Bloom filters, dictionaries,
-/// the page index or TopN) are included, so this is an upper bound.
-static size_t approxRowsToRead(const Parquet::Reader & reader)
-{
-    const bool lazy_materialization = reader.format_filter_info && reader.format_filter_info->rows_to_read;
-    size_t rows = 0;
-    for (const auto & row_group : reader.row_groups)
-    {
-        if (!row_group.need_to_process)
-            continue;
-        if (lazy_materialization)
-            rows += row_group.requested_rows_slice.second - row_group.requested_rows_slice.first;
-        else
-            rows += size_t(row_group.meta->num_rows);
-    }
-    return rows;
-}
-
 Chunk ParquetV3BlockInputFormat::read()
 {
     if (need_only_count)
@@ -521,45 +441,13 @@ Chunk ParquetV3BlockInputFormat::read()
             return {};
 
         /// Don't init Reader and ReadManager if we only need file metadata.
-        std::shared_ptr<const Parquet::FileFooter> footer;
-        if (usesSharedFooter())
-        {
-            acquireSharedFileFooter();
-            footer = shared_file_footer->footer;
-        }
-        else
-        {
-            Parquet::Prefetcher temp_prefetcher;
-            temp_prefetcher.init(in, read_options, parser_shared_resources);
-            footer = getFileFooter(temp_prefetcher);
-        }
+        Parquet::Prefetcher temp_prefetcher;
+        temp_prefetcher.init(in, read_options, parser_shared_resources);
+        auto footer = getFileFooter(temp_prefetcher);
 
         size_t num_rows = size_t(footer->metadata.num_rows);
         size_t first_row = 0;
-        const auto row_group_selection = rowGroupSelection();
-        if (shared_file_footer && !std::holds_alternative<std::monostate>(row_group_selection))
-        {
-            auto & shared = *shared_file_footer->column_chunks;
-            const auto * range = std::get_if<Parquet::RowGroupByteRange>(&row_group_selection);
-            const auto selected_row_groups = range
-                ? Parquet::Reader::selectByteRange(*Parquet::Reader::getRowGroupStarts(*footer, shared), *range)
-                : std::get<UnorderedSetWithMemoryTracking<UInt64>>(row_group_selection);
-            const auto first_rows = Parquet::Reader::getFirstRows(*footer, shared);
-            const size_t num_row_groups = footer->metadata.row_groups.size();
-            num_rows = 0;
-            std::optional<size_t> first_selected_row;
-            for (UInt64 row_group_idx : selected_row_groups)
-            {
-                if (row_group_idx >= num_row_groups)
-                    continue;
-                const size_t row_group_first_row = (*first_rows)[row_group_idx];
-                num_rows += (*first_rows)[row_group_idx + 1] - row_group_first_row;
-                if (!first_selected_row || row_group_first_row < *first_selected_row)
-                    first_selected_row = row_group_first_row;
-            }
-            first_row = first_selected_row.value_or(0);
-        }
-        else if (const auto selected_row_groups = Parquet::Reader::selectRowGroups(*footer, row_group_selection, nullptr))
+        if (const auto selected_row_groups = Parquet::Reader::selectRowGroups(*footer, rowGroupSelection(), nullptr))
         {
             num_rows = 0;
             std::optional<size_t> first_selected_row;
@@ -583,14 +471,10 @@ Chunk ParquetV3BlockInputFormat::read()
             chunk.getChunkInfos().add(std::make_shared<ChunkInfoRowNumbers>(first_row));
 
         reported_count = true;
-        approx_total_rows_to_read = num_rows;
         return chunk;
     }
 
     initializeIfNeeded();
-    /// Not with min / max from statistics, which reads no rows.
-    if (!approx_total_rows_to_read && !min_max_from_statistics && !reader->reader.min_max_chunk.has_value())
-        approx_total_rows_to_read = approxRowsToRead(reader->reader);
     if (reader->reader.min_max_chunk.has_value())
     {
         Chunk chunk = std::move(*reader->reader.min_max_chunk);
@@ -600,32 +484,28 @@ Chunk ParquetV3BlockInputFormat::read()
         return chunk;
     }
     auto res = reader->read();
-    if (!res.chunk && offset_indexes_cache_cell)
-    {
-        metadata_cache->keepOffsetIndexes(*footer_cache_key, offset_indexes_cache_cell, reader->reader.takeReadOffsetIndexes());
-        offset_indexes_cache_cell.reset();
-    }
     previous_block_missing_values = res.block_missing_values;
     previous_approx_bytes_read_for_chunk = res.virtual_bytes_read;
-    previous_approx_rows_read_for_chunk = res.virtual_rows_read;
-    if (!res.chunk)
-        approx_rows_and_bytes_read_after_last_chunk = {res.virtual_rows_read, res.virtual_bytes_read};
     return std::move(res.chunk);
 }
 
-static std::pair<VectorWithMemoryTracking<size_t>, size_t> getMatchedRowGroups(const Parquet::Reader & reader, bool top_k_skip_may_match)
+std::optional<std::pair<VectorWithMemoryTracking<size_t>, size_t>> ParquetV3BlockInputFormat::getMatchedBuckets() const
 {
+    if (!reader || min_max_from_statistics)
+        return std::nullopt;
+    /// A row group skipped by a statistics-only threshold was never checked against the filter, so it may match.
+    const bool top_k_statistics_only = format_filter_info->top_k_filter && !format_filter_info->top_k_filter->filter_rows;
     VectorWithMemoryTracking<size_t> matched;
-    for (const auto & row_group : reader.row_groups)
+    for (const auto & row_group : reader->reader.row_groups)
     {
         if (!row_group.need_to_process)
             continue;
 
-        /// Unless `top_k_skip_may_match`, a row group skipped by a threshold that also filters rows holds no row of the
-        /// result: its whole range of the sort column sorts strictly beyond the threshold, which only tightens. It may have been
+        /// A row group skipped by a threshold that also filters rows holds no row of the result: its whole
+        /// range of the sort column sorts strictly beyond the threshold, which only tightens. It may have been
         /// skipped only when delivered, after its rows were read and counted in `rows_pass` (see
         /// `ReadManager::read`), and then it never updates `top_k_best_value`, so it must not count as matched.
-        if (!top_k_skip_may_match && row_group.skipped_by_top_k.load())
+        if (!top_k_statistics_only && row_group.skipped_by_top_k.load())
             continue;
 
         bool produced_rows = false;
@@ -638,21 +518,10 @@ static std::pair<VectorWithMemoryTracking<size_t>, size_t> getMatchedRowGroups(c
             }
         }
 
-        if (produced_rows || (top_k_skip_may_match && row_group.skipped_by_top_k.load()))
+        if (produced_rows || (top_k_statistics_only && row_group.skipped_by_top_k.load()))
             matched.push_back(row_group.row_group_idx);
     }
-    return std::make_pair(std::move(matched), reader.file_metadata().row_groups.size());
-}
-
-std::optional<std::pair<VectorWithMemoryTracking<size_t>, size_t>> ParquetV3BlockInputFormat::getMatchedBuckets() const
-{
-    if (!reader || min_max_from_statistics)
-        return std::nullopt;
-    /// A row group skipped by the threshold may match: a statistics-only threshold never checked it against the
-    /// filter, and the strict threshold of a single sort column skips row groups that may hold rows equal to it.
-    const auto & top_k = format_filter_info->top_k_filter;
-    const bool top_k_skip_may_match = top_k && (!top_k->filter_rows || top_k->single_sort_column);
-    return getMatchedRowGroups(reader->reader, top_k_skip_may_match);
+    return std::make_pair(std::move(matched), reader->reader.file_metadata().row_groups.size());
 }
 
 VectorWithMemoryTracking<std::pair<size_t, Field>> ParquetV3BlockInputFormat::getTopKBestValuesOfBuckets() const
@@ -661,18 +530,8 @@ VectorWithMemoryTracking<std::pair<size_t, Field>> ParquetV3BlockInputFormat::ge
     if (!reader)
         return res;
     for (const auto & row_group : reader->reader.row_groups)
-    {
-        if (!row_group.need_to_process)
-            continue;
-        if (row_group.skipped_by_top_k.load() && row_group.top_k_sort_column_range)
-        {
-            const Range & range = *row_group.top_k_sort_column_range;
-            const bool ascending = format_filter_info->top_k_filter->threshold_tracker->getDirection() == 1;
-            res.emplace_back(row_group.row_group_idx, ascending ? range.left : range.right);
-        }
-        else if (row_group.top_k_best_value)
+        if (row_group.need_to_process && row_group.top_k_best_value)
             res.emplace_back(row_group.row_group_idx, (*row_group.top_k_best_value)[0]);
-    }
     return res;
 }
 
@@ -689,7 +548,7 @@ bool ParquetV3BlockInputFormat::isJoinRuntimeFilterApplied() const
         && (reader->reader.row_groups_pruned_by_join_runtime_filter > 0 || reader->reader.pages_pruned_by_join_runtime_filter > 0);
 }
 
-static Parquet::RowGroupSelection rowGroupSelectionOf(const ParquetFileBucketInfo * buckets_to_read)
+Parquet::RowGroupSelection ParquetV3BlockInputFormat::rowGroupSelection() const
 {
     if (!buckets_to_read)
         return std::monostate{};
@@ -700,11 +559,6 @@ static Parquet::RowGroupSelection rowGroupSelectionOf(const ParquetFileBucketInf
         return Parquet::RowGroupByteRange{buckets_to_read->byte_range->first, buckets_to_read->byte_range->second};
     }
     return UnorderedSetWithMemoryTracking<UInt64>(buckets_to_read->row_group_ids.begin(), buckets_to_read->row_group_ids.end());
-}
-
-Parquet::RowGroupSelection ParquetV3BlockInputFormat::rowGroupSelection() const
-{
-    return rowGroupSelectionOf(buckets_to_read.get());
 }
 
 void ParquetV3BlockInputFormat::setBucketsToRead(const FileBucketInfoPtr & buckets_to_read_)
@@ -749,138 +603,12 @@ void ParquetV3BlockInputFormat::resetParser()
         footer_cache_key.reset();
         footer_cache_cell.reset();
         footer_cache_hit = false;
-        shared_file_footer.reset();
         min_max_from_statistics = false;
         metadata_cache_cell.reset();
         metadata_cache_key.reset();
-        offset_indexes_cache_cell.reset();
     }
     previous_block_missing_values.clear();
-    previous_approx_rows_read_for_chunk = 0;
-    approx_rows_and_bytes_read_after_last_chunk = {};
-    approx_total_rows_to_read.reset();
     IInputFormat::resetParser();
-}
-
-ParquetFullyCachedInputFormat::ParquetFullyCachedInputFormat(SharedHeader header_)
-    : IInputFormat(std::move(header_), nullptr)
-{
-}
-
-std::shared_ptr<ParquetFullyCachedInputFormat> ParquetFullyCachedInputFormat::tryCreate(
-    SharedHeader header,
-    const FormatSettings & format_settings,
-    FormatFilterInfoPtr format_filter_info,
-    const std::optional<RelativePathWithMetadata> & object_with_metadata,
-    const FileBucketInfoPtr & buckets_to_read,
-    const NameSet & map_columns_read_by_keys,
-    const NameSet & map_columns_read_by_values,
-    const ContextPtr & context)
-{
-    if (!context->getSettingsRef()[Setting::use_parquet_metadata_cache] || !object_with_metadata)
-        return nullptr;
-    auto metadata_cache = context->tryGetParquetMetadataCache();
-    if (!metadata_cache)
-        return nullptr;
-    if (AggregateFunctionStatesFromValuesInputFormat::getHeaderToParse(*header, format_settings.aggregate_function_input_format))
-        return nullptr;
-
-    if (!format_filter_info)
-        format_filter_info = std::make_shared<FormatFilterInfo>();
-    const auto * parquet_buckets = static_cast<const ParquetFileBucketInfo *>(buckets_to_read.get());
-    if (format_filter_info->need_row_numbers || format_filter_info->rows_to_read || format_filter_info->min_max_from_statistics
-        || (parquet_buckets && parquet_buckets->is_split_for_parallel_reading))
-        return nullptr;
-
-    const auto cache_key = makeMetadataCacheKey(*object_with_metadata);
-    if (!cache_key)
-        return nullptr;
-    auto cell = metadata_cache->get(*cache_key);
-    if (!cell)
-        return nullptr;
-    const auto columns_cache_options = getColumnsCacheOptions(context, format_settings, object_with_metadata);
-    if (!columns_cache_options || !columns_cache_options->enable_reads)
-        return nullptr;
-
-    Parquet::ReadOptions read_options = convertReadOptions(format_settings);
-    read_options.map_columns_read_by_keys = map_columns_read_by_keys;
-    read_options.map_columns_read_by_values = map_columns_read_by_values;
-    auto reads_only = std::make_shared<Parquet::ColumnsCacheOptions>(*columns_cache_options);
-    reads_only->enable_writes = false;
-    read_options.columns_cache = std::move(reads_only);
-
-    auto format = std::make_shared<ParquetFullyCachedInputFormat>(std::move(header));
-    const Block & sample = format->getPort().getHeader();
-    Parquet::Reader & reader = format->reader;
-    try
-    {
-        format_filter_info->initKeyConditionOnce(sample);
-        if (object_with_metadata->metadata->getContentCacheToken())
-        {
-            format->shared_file_footer = metadata_cache->shareFileFooter(*cache_key, cell);
-            reader.setFileFooter(cell->footer, cell->column_chunks, format->shared_file_footer->column_chunks);
-        }
-        else
-            reader.setFileFooter(cell->footer, cell->column_chunks);
-        reader.init(read_options, sample, format_filter_info);
-        reader.prefilterAndInitRowGroups(rowGroupSelectionOf(parquet_buckets), /*only_by_statistics=*/ true);
-        /// The column index is in the file, which is not opened here. A row group that it can leave only a part of
-        /// is left to the ordinary reader: it reads the index (or takes it from the metadata cache), and serves the
-        /// remaining rows from the columns cache. E.g. a lookup of one value in a sorted column filtered a million
-        /// rows of every row group that has the value instead of one page of it.
-        if (reader.columnIndexCanPruneRows())
-            return nullptr;
-        if (!reader.serveFromColumnsCacheOnly())
-            return nullptr;
-    }
-    catch (Exception & e)
-    {
-        e.addMessage("(in file/uri {})", object_with_metadata->getPath());
-        throw;
-    }
-
-    metadata_cache->addColumnChunks(*cache_key, cell, reader.getColumnChunks());
-    ProfileEvents::increment(ProfileEvents::ParquetMetadataCacheHits);
-    ProfileEvents::increment(ProfileEvents::ParquetReadRowGroups, reader.row_groups.size());
-    ProfileEvents::increment(ProfileEvents::ParquetPrunedRowGroups, reader.file_metadata().row_groups.size() - reader.row_groups.size());
-    ProfileEvents::increment(ProfileEvents::ParquetRuntimeFilterPrunedRowGroups, reader.row_groups_pruned_by_join_runtime_filter);
-    return format;
-}
-
-Chunk ParquetFullyCachedInputFormat::read()
-{
-    for (; next_row_group < reader.row_groups.size(); ++next_row_group, next_row_subgroup = 0)
-    {
-        auto & row_group = reader.row_groups[next_row_group];
-        if (next_row_subgroup == 0)
-            reader.intersectColumnIndexResultsAndInitSubgroups(row_group);
-        while (next_row_subgroup < row_group.subgroups.size())
-        {
-            auto & row_subgroup = row_group.subgroups[next_row_subgroup++];
-            if (row_subgroup.filter.rows_pass == 0)
-            {
-                row_subgroup.freeStorage();
-                continue;
-            }
-            approx_bytes_read_for_chunk = reader.approxBytesRead(row_group, row_subgroup.filter.rows_total);
-            Chunk chunk = reader.formChunk(row_group, row_subgroup);
-            row_subgroup.freeStorage();
-            return chunk;
-        }
-        /// The subgroups stay for `getMatchedBuckets`.
-        row_group.cached_columns.clear();
-    }
-    return {};
-}
-
-std::optional<size_t> ParquetFullyCachedInputFormat::getApproxTotalRowsToRead() const
-{
-    return approxRowsToRead(reader);
-}
-
-std::optional<std::pair<VectorWithMemoryTracking<size_t>, size_t>> ParquetFullyCachedInputFormat::getMatchedBuckets() const
-{
-    return getMatchedRowGroups(reader, /*top_k_skip_may_match=*/ false);
 }
 
 NativeParquetSchemaReader::NativeParquetSchemaReader(ReadBuffer & in_, const FormatSettings & format_settings_)
@@ -903,7 +631,6 @@ NamesAndTypesList NativeParquetSchemaReader::readSchema()
 {
     initializeIfNeeded();
     Parquet::SchemaConverter schemer(*file_footer, read_options, /*sample_block*/ nullptr);
-    schemer.column_mapper = column_mapper.get();
     return schemer.inferSchema();
 }
 
@@ -985,16 +712,6 @@ ParquetFileBucketInfo::ParquetFileBucketInfo(const RowGroupIndices & row_group_i
 ParquetFileBucketInfo::ParquetFileBucketInfo(UInt64 offset, UInt64 length)
     : byte_range(std::make_pair(offset, length))
 {
-}
-
-std::optional<size_t> ParquetFileBucketInfo::getNumRows() const
-{
-    if (!file_footer)
-        return std::nullopt;
-    size_t rows = 0;
-    for (size_t row_group : row_group_ids)
-        rows += size_t(file_footer->metadata.row_groups.at(row_group).num_rows);
-    return rows;
 }
 
 std::shared_ptr<FileBucketInfo> ParquetFileBucketInfo::filterByMatchingRowGroups(const RowGroupIndices & matching_row_groups) const
@@ -1164,7 +881,7 @@ VectorWithMemoryTracking<FileBucketInfoPtr> ParquetBucketSplitter::splitForParal
     for (size_t b = 0; b < num_buckets; ++b)
         bucket_sizes[b] = std::max(bucket_rows[b] / total_rows, total_bytes > 0 ? bucket_bytes[b] / total_bytes : 0.0);
     VectorWithMemoryTracking<size_t> order(num_buckets);
-    iota(order.data(), order.size(), size_t{0});
+    std::iota(order.begin(), order.end(), 0);
     std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) { return bucket_sizes[a] > bucket_sizes[b]; });
 
     VectorWithMemoryTracking<FileBucketInfoPtr> result;
@@ -1334,7 +1051,6 @@ When writing Parquet file, data types that don't have a matching Parquet type ar
 | [Date](/reference/data-types/date) (16 bits) | `DATE` (32 bits) |
 | [DateTime](/reference/data-types/datetime) (32 bits, seconds) | `TIMESTAMP` (64 bits, milliseconds) |
 | [Int128/UInt128/Int256/UInt256](/reference/data-types/int-uint) | `FIXED_LEN_BYTE_ARRAY` (16/32 bytes, little-endian) |
-| [Int512/UInt512](/reference/data-types/int-uint) | `FIXED_LEN_BYTE_ARRAY` (64 bytes, little-endian) |
 | [Point](/reference/data-types/geo#point) | `BYTE_ARRAY` (WKB) + GeoParquet metadata, or `GEOMETRY` with `output_format_parquet_geometry_logical_type` |
 | [MultiPoint](/reference/data-types/geo#multipoint) | `BYTE_ARRAY` (WKB) + GeoParquet metadata, or `GEOMETRY` with `output_format_parquet_geometry_logical_type` |
 | [LineString](/reference/data-types/geo#linestring) | `BYTE_ARRAY` (WKB) + GeoParquet metadata, or `GEOMETRY` with `output_format_parquet_geometry_logical_type` |
@@ -1358,9 +1074,7 @@ Set `output_format_parquet_wide_integer_as_decimal = 1` to use the standard Parq
 | `Int128` | `DECIMAL(39, 0)` | `FIXED_LEN_BYTE_ARRAY(17)` | The 16-byte two's-complement value in big-endian order, sign-extended to 17 bytes |
 | `Int256` | `DECIMAL(77, 0)` | `FIXED_LEN_BYTE_ARRAY(33)` | The 32-byte two's-complement value in big-endian order, sign-extended to 33 bytes |
 
-The decimal representation provides numeric ordering for standard Parquet column-chunk statistics and page indexes, which lets ClickHouse use row-group and page min/max pruning. ClickHouse reads both encodings. For decimal precision 39, schema inference returns `Decimal(39, 0)`, backed by `Decimal256`; specify an explicit `Int128` or `UInt128` structure to recover a wide-integer type. For decimal precision 77 or 78, schema inference returns `Decimal(77, 0)` or `Decimal(78, 0)`, backed by `Decimal512`; specify an explicit `Int256` or `UInt256` structure to recover a wide-integer type. With an explicit wide-integer structure, ClickHouse accepts standard decimal values stored as either `BYTE_ARRAY` or `FIXED_LEN_BYTE_ARRAY` of any valid width, and range-checks every value after removing sign extension.
-
-`Int512` and `UInt512` are always written as unannotated `FIXED_LEN_BYTE_ARRAY(64)` values in little-endian order, whatever the setting is: their values need 154 or 155 decimal digits, more than a ClickHouse `Decimal` holds. Reading them back requires an explicit `Int512` or `UInt512` structure.
+The decimal representation provides numeric ordering for standard Parquet column-chunk statistics and page indexes, which lets ClickHouse use row-group and page min/max pruning. ClickHouse reads both encodings. For decimal precision 39, schema inference returns `Decimal(39, 0)`, backed by `Decimal256`; specify an explicit `Int128` or `UInt128` structure to recover a wide-integer type. Decimal precision 77 or 78 exceeds the range of ClickHouse `Decimal256`, so reading those files requires an explicit compatible `Int256` or `UInt256` structure. With an explicit wide-integer structure, ClickHouse accepts standard decimal values stored as either `BYTE_ARRAY` or `FIXED_LEN_BYTE_ARRAY` of any valid width, and range-checks every value after removing sign extension.
 
 Some Parquet clients support decimal precision only up to 38, while Arrow's high-level decimal types support precision only up to 76. Such clients can reject the precision-77/78 representation even though its schema and 33-byte physical width conform to Parquet. Keep the setting disabled when files must be read by older ClickHouse versions or clients with smaller decimal limits.
 
@@ -1467,8 +1181,8 @@ To exchange data with Hadoop, you can use the [`HDFS table engine`](/reference/e
 | `input_format_parquet_case_insensitive_column_matching`                        | Ignore case when matching Parquet columns with CH columns.                                                                                                                                                                          | `0`         |
 | `input_format_parquet_preserve_order`                                          | Avoid reordering rows when reading from Parquet files. Usually makes it much slower.                                                                                                                                              | `0`         |
 | `input_format_parquet_filter_push_down`                                        | When reading Parquet files, skip whole row groups based on the WHERE/PREWHERE expressions and min/max statistics in the Parquet metadata.                                                                                          | `1`         |
-| `input_format_parquet_bloom_filter_push_down`                                  | When reading Parquet files, skip whole row groups based on the WHERE expressions and bloom filter in the Parquet metadata.                                                                                                          | `1`         |
-| `input_format_parquet_dictionary_filter_push_down`                             | When reading Parquet files (with reader v3), skip whole row groups based on the WHERE/PREWHERE expressions and the dictionary page contents, for equality and `IN` conditions, when all data pages of a column chunk are dictionary-encoded. The value is the maximum dictionary page size (in bytes) for which this optimization is applied; set to `0` to disable. Since version 26.10, when bloom filters are also used, they are checked first. The dictionary filter then runs only on the row groups that they did not rule out. | `1048576`   |
+| `input_format_parquet_bloom_filter_push_down`                                  | When reading Parquet files, skip whole row groups based on the WHERE expressions and bloom filter in the Parquet metadata.                                                                                                          | `0`         |
+| `input_format_parquet_dictionary_filter_push_down`                             | When reading Parquet files (with reader v3), skip whole row groups based on the WHERE/PREWHERE expressions and the dictionary page contents, for equality and `IN` conditions, when all data pages of a column chunk are dictionary-encoded. The value is the maximum dictionary page size (in bytes) for which this optimization is applied; set to `0` to disable. Takes precedence over the bloom filter when both are available. | `1048576`   |
 | `input_format_parquet_allow_missing_columns`                                   | Allow missing columns while reading Parquet input formats                                                                                                                                                                          | `1`         |
 | `input_format_parquet_local_file_min_bytes_for_seek`                           | Min bytes required for local read (file) to do seek, instead of read with ignore in Parquet input format                                                                                                                          | `8192`      |
 | `input_format_parquet_enable_row_group_prefetch`                               | Enable row group prefetching during parquet parsing. Currently, only single-threaded parsing can prefetch.                                                                                                                          | `1`         |
@@ -1518,8 +1232,7 @@ void registerParquetSchemaReader(FormatFactory & factory)
                 "schema_inference_make_columns_nullable={};schema_inference_make_json_columns_nullable={};"
                 "schema_inference_allow_nullable_tuple_type={};"
                 "enable_json_parsing={};max_parser_depth={};"
-                "local_time_as_utc={};allow_geoparquet_parser={};skip_columns_with_unsupported_types={};"
-                "detect_variant_by_structure={}",
+                "local_time_as_utc={};allow_geoparquet_parser={};skip_columns_with_unsupported_types={}",
                 settings.schema_inference_make_columns_nullable,
                 settings.schema_inference_make_json_columns_nullable,
                 settings.schema_inference_allow_nullable_tuple_type,
@@ -1527,8 +1240,7 @@ void registerParquetSchemaReader(FormatFactory & factory)
                 settings.max_parser_depth,
                 settings.parquet.local_time_as_utc,
                 settings.parquet.allow_geoparquet_parser,
-                settings.parquet.skip_columns_with_unsupported_types_in_schema_inference,
-                settings.parquet.detect_variant_by_structure);
+                settings.parquet.skip_columns_with_unsupported_types_in_schema_inference);
         });
 }
 

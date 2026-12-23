@@ -142,13 +142,9 @@ void LoadJob::canceled(const std::exception_ptr & ptr)
 
 void LoadJob::finish()
 {
-    {
-        /// Called with allocations denied, but destroying captured state may allocate.
-        ALLOW_ALLOCATIONS_IN_SCOPE;
-        // To ensure functions are destructed before `AsyncLoader::wait()` returns
-        func = {};
-        dependency_failure = {};
-    }
+    // To ensure functions are destructed before `AsyncLoader::wait()` returns
+    func = {};
+    dependency_failure = {};
 
     finish_time = std::chrono::system_clock::now();
     if (waiters > 0)
@@ -209,7 +205,7 @@ void LoadTask::remove()
     }
 }
 
-AsyncLoader::AsyncLoader(const std::vector<PoolInitializer> & pool_initializers, bool log_failures_, bool log_progress_, bool log_events_)
+AsyncLoader::AsyncLoader(std::vector<PoolInitializer> pool_initializers, bool log_failures_, bool log_progress_, bool log_events_)
     : log_failures(log_failures_)
     , log_progress(log_progress_)
     , log_events(log_events_)
@@ -631,7 +627,7 @@ String AsyncLoader::checkCycle(const LoadJobPtr & job, LoadJobSet & left, LoadJo
     return {};
 }
 
-void AsyncLoader::finish(const LoadJobPtr & job, LoadStatus status, const std::exception_ptr & reason, std::unique_lock<std::mutex> & lock)
+void AsyncLoader::finish(const LoadJobPtr & job, LoadStatus status, std::exception_ptr reason, std::unique_lock<std::mutex> & lock)
 {
     chassert(scheduled_jobs.contains(job)); // Job was pending
 

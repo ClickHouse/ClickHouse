@@ -13,10 +13,7 @@ namespace DB
 {
 ODBCDriver2BlockOutputFormat::ODBCDriver2BlockOutputFormat(
     WriteBuffer & out_, SharedHeader header_, const FormatSettings & format_settings_)
-    : IOutputFormat(header_, out_)
-    , format_settings(format_settings_)
-    , serializations(header_->getSerializations())
-    , types(header_->getDataTypes())
+    : IOutputFormat(header_, out_), format_settings(format_settings_), serializations(header_->getSerializations())
 {
 }
 
@@ -26,20 +23,21 @@ static void writeODBCString(WriteBuffer & out, std::string_view str)
     out.write(str.data(), str.size());
 }
 
-template <bool with_number_columns>
-void ODBCDriver2BlockOutputFormat::writeRow(size_t row_idx, WriteBufferFromOwnString & text_out)
+void ODBCDriver2BlockOutputFormat::writeRow(const Columns & columns, size_t row_idx, WriteBufferFromOwnString & text_out)
 {
-    for (const TextOutputColumn & column : chunk_columns)
+    size_t num_columns = columns.size();
+    for (size_t column_idx = 0; column_idx < num_columns; ++column_idx)
     {
-        if ((!with_number_columns || column.number_type == TypeIndex::Nothing) && column.column->isNullAt(row_idx))
+        const auto & column = columns[column_idx];
+
+        if (column->isNullAt(row_idx))
         {
             writeBinaryLittleEndian(Int32(-1), out);
         }
         else
         {
             text_out.restart();
-            if (!with_number_columns || !writeNumberText(column, row_idx, text_out, format_settings))
-                column.serialization->serializeText(*column.column, row_idx, text_out, format_settings);
+            serializations[column_idx]->serializeText(*column, row_idx, text_out, format_settings);
             writeODBCString(out, text_out.stringView());
         }
     }
@@ -52,25 +50,9 @@ void ODBCDriver2BlockOutputFormat::write(Chunk chunk, PortKind)
     WriteBufferFromOwnString text_out;
     const auto & columns = chunk.getColumns();
 
-    chunk_columns.resize(columns.size());
-    bool with_number_columns = false;
-    for (size_t i = 0; i < columns.size(); ++i)
-    {
-        chunk_columns[i] = getTextOutputColumn(*columns[i], *serializations[i], *types[i]);
-        with_number_columns |= chunk_columns[i].number_type != TypeIndex::Nothing;
-    }
-
     const size_t rows = chunk.getNumRows();
-    if (with_number_columns)
-    {
-        for (size_t i = 0; i < rows; ++i)
-            writeRow<true>(i, text_out);
-    }
-    else
-    {
-        for (size_t i = 0; i < rows; ++i)
-            writeRow<false>(i, text_out);
-    }
+    for (size_t i = 0; i < rows; ++i)
+        writeRow(columns, i, text_out);
     text_out.finalize();
 }
 

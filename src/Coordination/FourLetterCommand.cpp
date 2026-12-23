@@ -1,4 +1,3 @@
-#include <base/getOSUserName.h>
 #include <Coordination/FourLetterCommand.h>
 
 #include <Coordination/CoordinationSettings.h>
@@ -83,19 +82,10 @@ String IFourLetterCommand::toName(int32_t code)
 
 int32_t IFourLetterCommand::toCode(std::string_view name)
 {
-    chassert(name.size() == sizeof(int32_t));
     int32_t res = 0;
     std::memcpy(&res, name.data(), sizeof(int32_t));
     /// keep consistent with Coordination::read method by changing big endian to little endian.
     return std::byteswap(res);
-}
-
-std::optional<int32_t> IFourLetterCommand::tryToCode(std::string_view name)
-{
-    name = trimWhitespace(name);
-    if (name.size() != sizeof(int32_t))
-        return std::nullopt;
-    return toCode(name);
 }
 
 IFourLetterCommand::~IFourLetterCommand() = default;
@@ -280,8 +270,8 @@ void FourLetterCommandFactory::initializeAllowList(KeeperDispatcher & keeper_dis
             return;
         }
 
-        if (auto code = IFourLetterCommand::tryToCode(token); code && commands.contains(*code))
-            allow_list.push_back(*code);
+        if (auto code = IFourLetterCommand::toCode(token); commands.contains(code))
+            allow_list.push_back(code);
         else
             LOG_WARNING(log, "Find invalid keeper 4lw command {} when initializing, ignore it.", token);
     }
@@ -566,7 +556,12 @@ String EnviCommand::run()
     buf << "os.version=" << Environment::osVersion() << '\n';
     buf << "cpu.count=" << Environment::processorCount() << '\n';
 
-    String os_user = getOSUserName();
+    String os_user;
+    os_user.resize(256, '\0');
+    if (0 == getlogin_r(os_user.data(), static_cast<int>(os_user.size() - 1)))
+        os_user.resize(strlen(os_user.c_str()));
+    else
+        os_user.clear();    /// Don't mind if we cannot determine user login.
 
     buf << "user.name=" << os_user << '\n';
 
@@ -606,7 +601,7 @@ String LogInfoCommand::run()
     KeeperLogInfo log_info = keeper_dispatcher.getKeeperLogInfo();
     StringBuffer ret;
 
-    auto append = [&ret] (const String & key, uint64_t value) -> void
+    auto append = [&ret] (String key, uint64_t value) -> void
     {
         writeText(key, ret);
         writeText('\t', ret);
@@ -614,7 +609,7 @@ String LogInfoCommand::run()
         writeText('\n', ret);
     };
     append("first_log_idx", log_info.first_log_idx);
-    append("first_log_term", log_info.first_log_term);
+    append("first_log_term", log_info.first_log_idx);
     append("last_log_idx", log_info.last_log_idx);
     append("last_log_term", log_info.last_log_term);
     append("last_committed_log_idx", log_info.last_committed_log_idx);
@@ -790,7 +785,9 @@ String ReconfigureCommand::runWithArgument(const std::string & argument)
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Reconfiguration is not enabled on this keeper server");
 
     auto result = keeper_dispatcher.reconfigureClusterFromReconfigureCommand(json);
-    return Poco::JSON::Stringifier::stringify(result, 4);
+    std::ostringstream oss; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
+    Poco::JSON::Stringifier::stringify(result, oss, 4);
+    return oss.str();
 }
 
 }

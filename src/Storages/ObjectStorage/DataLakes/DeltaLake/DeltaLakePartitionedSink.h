@@ -5,7 +5,7 @@
 #include <Columns/IColumn.h>
 #include <Common/HashTable/HashMap.h>
 #include <Common/Arena.h>
-#include <Common/AbslFlatHashMap.h>
+#include <absl/container/flat_hash_map.h>
 #include <Processors/Sinks/SinkToStorage.h>
 #include <Storages/ObjectStorage/IObjectIterator.h>
 #include <Storages/ObjectStorage/StorageObjectStorageSink.h>
@@ -32,7 +32,6 @@ public:
     DeltaLakePartitionedSink(
         DeltaLake::WriteTransactionPtr delta_transaction_,
         const Names & partition_columns_,
-        const NameSet & utc_adjusted_timestamp_columns_,
         ObjectStoragePtr object_storage_,
         ContextPtr context_,
         SharedHeader sample_block_,
@@ -53,7 +52,7 @@ public:
 
     /// A single partition column's logical value for one partition.
     /// `is_null` covers the Delta null-equivalent forms (SQL NULL and empty string);
-    /// `value` is the serialized value and is meaningless when `is_null`.
+    /// `value` is the `toString`-serialized value and is meaningless when `is_null`.
     struct PartitionValue
     {
         String name;
@@ -102,12 +101,12 @@ private:
     const String write_format;
     const String write_compression_method;
 
-    AbslFlatHashMap<std::string_view, PartitionInfoPtr> partitions_data;
+    absl::flat_hash_map<std::string_view, PartitionInfoPtr> partitions_data;
     size_t total_data_files_count = 0;
     IColumn::Selector chunk_row_index_to_partition_index;
     Arena partition_keys_arena;
 
-    /// Per-partition-column expressions that serialize each value to text,
+    /// Per-partition-column expressions that serialize each value with `toString`,
     /// preserving nulls (result columns are `Nullable(String)`). Built once, in order.
     std::vector<IPartitionStrategy::PartitionExpressionActionsAndColumnName> partition_value_actions;
 

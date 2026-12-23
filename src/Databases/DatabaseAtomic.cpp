@@ -1,4 +1,3 @@
-#include <base/pathToString.h>
 #include <filesystem>
 #include <thread>
 #include <Core/Settings.h>
@@ -24,6 +23,9 @@
 #include <Common/CurrentThread.h>
 #include <Common/FailPoint.h>
 #include <Interpreters/ProcessList.h>
+
+
+namespace fs = std::filesystem;
 
 namespace DB
 {
@@ -71,7 +73,7 @@ public:
 };
 
 DatabaseAtomic::DatabaseAtomic(
-    const String & name_,
+    String name_,
     String metadata_path_,
     UUID uuid,
     const String & logger_name,
@@ -80,10 +82,10 @@ DatabaseAtomic::DatabaseAtomic(
     : DatabaseOrdinary(
         name_,
         metadata_path_,
-        pathToGenericString(DatabaseCatalog::getStoreDirPath() / ""),
+        DatabaseCatalog::getStoreDirPath() / "",
         logger_name,
         context_,
-        std::move(database_metadata_disk_settings_))
+        database_metadata_disk_settings_)
     , path_to_table_symlinks(DatabaseCatalog::getDataDirPath(name_) / "")
     , path_to_metadata_symlink(DatabaseCatalog::getMetadataDirPath(name_))
     , db_uuid(uuid)
@@ -92,8 +94,8 @@ DatabaseAtomic::DatabaseAtomic(
 }
 
 DatabaseAtomic::DatabaseAtomic(
-    const String & name_, String metadata_path_, UUID uuid, ContextPtr context_, DatabaseMetadataDiskSettings database_metadata_disk_settings_)
-    : DatabaseAtomic(name_, std::move(metadata_path_), uuid, "DatabaseAtomic (" + name_ + ")", context_, std::move(database_metadata_disk_settings_))
+    String name_, String metadata_path_, UUID uuid, ContextPtr context_, DatabaseMetadataDiskSettings database_metadata_disk_settings_)
+    : DatabaseAtomic(name_, std::move(metadata_path_), uuid, "DatabaseAtomic (" + name_ + ")", context_, database_metadata_disk_settings_)
 {
 }
 
@@ -108,9 +110,9 @@ void DatabaseAtomic::createDirectoriesUnlocked()
     auto db_disk = getDisk();
 
     DatabaseOnDisk::createDirectoriesUnlocked();
-    db_disk->createDirectories(pathToGenericString(DatabaseCatalog::getMetadataDirPath()));
+    db_disk->createDirectories(DatabaseCatalog::getMetadataDirPath());
     if (db_disk->isSymlinkSupported())
-        db_disk->createDirectories(pathToGenericString(path_to_table_symlinks));
+        db_disk->createDirectories(path_to_table_symlinks);
     tryCreateMetadataSymlink();
 }
 
@@ -145,8 +147,8 @@ void DatabaseAtomic::drop(ContextPtr)
     {
         if (db_disk->isSymlinkSupported() && !db_disk->isReadOnly())
         {
-            db_disk->removeFileIfExists(pathToGenericString(path_to_metadata_symlink));
-            db_disk->removeRecursive(pathToGenericString(path_to_table_symlinks));
+            db_disk->removeFileIfExists(path_to_metadata_symlink);
+            db_disk->removeRecursive(path_to_table_symlinks);
         }
     }
     catch (...)
@@ -222,7 +224,7 @@ void DatabaseAtomic::dropTableImpl(ContextPtr local_context, const String & tabl
         table = getTableUnlocked(table_name);
         table_metadata_path_drop = DatabaseCatalog::instance().getPathForDroppedMetadata(table->getStorageID());
 
-        db_disk->createDirectories(pathToGenericString(pathFromString(table_metadata_path_drop).parent_path()));
+        db_disk->createDirectories(fs::path(table_metadata_path_drop).parent_path());
 
         auto txn = local_context->getZooKeeperMetadataTransaction();
         if (txn && !local_context->isInternalSubquery())
@@ -253,7 +255,7 @@ void DatabaseAtomic::renameTable(ContextPtr local_context, const String & table_
     TSA_NO_THREAD_SAFETY_ANALYSIS   /// TSA does not support conditional locking
 {
     auto component_guard = Coordination::setCurrentComponent("DatabaseAtomic::renameTable");
-    if (!typeidEquals(typeid(*this), typeid(to_database)))
+    if (typeid(*this) != typeid(to_database))
     {
         if (typeid_cast<DatabaseOrdinary *>(&to_database))
         {
@@ -307,20 +309,13 @@ void DatabaseAtomic::renameTable(ContextPtr local_context, const String & table_
         return table_data_path_saved;
     };
 
-    /// The symlink is created after the database mutexes are released (see `create_symlink`), as in `commitCreateTable`.
     auto attach = [](DatabaseAtomic & db, const String & table_name_, const String & table_data_path_, const StoragePtr & table_) TSA_REQUIRES(db.mutex)
     {
         db.tables.emplace(table_name_, table_);
         if (table_data_path_.empty())
             return;
         db.table_name_to_path.emplace(table_name_, table_data_path_);
-    };
-
-    /// Asking a lazily loaded table for its data paths loads it, and loading a table can resolve other tables of
-    /// the same database (e.g. a subquery in a `TTL` expression), which needs the database mutex again.
-    auto create_symlink = [](DatabaseAtomic & db, const String & table_data_path_, const StoragePtr & table_)
-    {
-        if (!table_data_path_.empty() && table_->storesDataOnDisk())
+        if (table_->storesDataOnDisk())
             db.tryCreateSymlink(table_);
     };
 
@@ -420,15 +415,6 @@ void DatabaseAtomic::renameTable(ContextPtr local_context, const String & table_
     attach(other_db, to_table_name, table_data_path, table);
     if (exchange)
         attach(*this, table_name, other_table_data_path, other_table);
-
-    if (db_lock)
-        db_lock.unlock();
-    if (other_db_lock)
-        other_db_lock.unlock();
-
-    create_symlink(other_db, table_data_path, table);
-    if (exchange)
-        create_symlink(*this, other_table_data_path, other_table);
 }
 
 void DatabaseAtomic::commitCreateTable(const ASTCreateQuery & query, const StoragePtr & table,
@@ -586,7 +572,7 @@ void DatabaseAtomic::beforeLoadingMetadata(ContextMutablePtr /*context*/, Loadin
 {
     auto db_disk = getDisk();
 
-    if (mode != LoadingStrictnessLevel::FORCE_RESTORE)
+    if (mode < LoadingStrictnessLevel::FORCE_RESTORE)
         return;
 
     if (!db_disk->isSymlinkSupported())
@@ -594,22 +580,22 @@ void DatabaseAtomic::beforeLoadingMetadata(ContextMutablePtr /*context*/, Loadin
 
     // When `db_disk` is a `DiskLocal` object, `existsDirectory` will return false if the input path is a symlink.
     // So we use `existsFileOrDirectory` here to check if the symlink exists.
-    if (!db_disk->existsFileOrDirectory(pathToGenericString(path_to_table_symlinks)))
+    if (!db_disk->existsFileOrDirectory(path_to_table_symlinks))
         return;
 
     /// Recreate symlinks to table data dirs in case of force restore, because some of them may be broken
-    for (const auto it = db_disk->iterateDirectory(pathToGenericString(path_to_table_symlinks)); it->isValid(); it->next())
+    for (const auto it = db_disk->iterateDirectory(path_to_table_symlinks); it->isValid(); it->next())
     {
-        auto table_path = pathFromString(it->path());
+        auto table_path = fs::path(it->path());
         if (table_path.filename().empty())
             table_path = table_path.parent_path();
-        if (!db_disk->isSymlink(pathToGenericString(table_path)))
+        if (!db_disk->isSymlink(table_path))
         {
             throw Exception(
-                ErrorCodes::ABORTED, "'{}' is not a symlink. Atomic database should contains only symlinks.", pathToGenericString(table_path));
+                ErrorCodes::ABORTED, "'{}' is not a symlink. Atomic database should contains only symlinks.", std::string(table_path));
         }
 
-        db_disk->removeFileIfExists(pathToGenericString(table_path));
+        db_disk->removeFileIfExists(table_path);
     }
 }
 
@@ -624,7 +610,7 @@ LoadTaskPtr DatabaseAtomic::startupDatabaseAsync(AsyncLoader & async_loader, Loa
         fmt::format("startup Atomic database {}", getDatabaseName()),
         [this, mode, db_disk](AsyncLoader &, const LoadJobPtr &)
         {
-            if (mode != LoadingStrictnessLevel::FORCE_RESTORE)
+            if (mode < LoadingStrictnessLevel::FORCE_RESTORE)
                 return;
             NameToPathMap table_names;
             {
@@ -632,7 +618,7 @@ LoadTaskPtr DatabaseAtomic::startupDatabaseAsync(AsyncLoader & async_loader, Loa
                 table_names = table_name_to_path;
             }
             if (db_disk->isSymlinkSupported())
-                db_disk->createDirectories(pathToGenericString(path_to_table_symlinks));
+                db_disk->createDirectories(path_to_table_symlinks);
             for (const auto & table : table_names)
             {
                 /// All tables in database should be loaded at this point
@@ -682,7 +668,7 @@ void DatabaseAtomic::tryCreateSymlink(const StoragePtr & table, bool if_data_pat
     if (table->getDataPaths().empty())
         return;
 
-    const auto table_data_path = pathFromString(table->getDataPaths().front()).lexically_normal();
+    const auto table_data_path = fs::path(table->getDataPaths().front()).lexically_normal();
 
     try
     {
@@ -691,7 +677,7 @@ void DatabaseAtomic::tryCreateSymlink(const StoragePtr & table, bool if_data_pat
         if (!table->storesDataOnDisk())
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Table {} doesn't have data path to create symlink", table_name);
 
-        String link = pathToGenericString(path_to_table_symlinks / escapeForFileName(table_name));
+        String link = path_to_table_symlinks / escapeForFileName(table_name);
 
         LOG_DEBUG(
             log,
@@ -701,13 +687,13 @@ void DatabaseAtomic::tryCreateSymlink(const StoragePtr & table, bool if_data_pat
             link);
 
         /// If it already points where needed.
-        if (db_disk->equivalentNoThrow(pathToGenericString(table_data_path), link))
+        if (db_disk->equivalentNoThrow(table_data_path, link))
             return;
 
         if (if_data_path_exist && !db_disk->existsFileOrDirectory(data_path))
             return;
 
-        db_disk->createDirectorySymlink(pathToGenericString(table_data_path), link);
+        db_disk->createDirectorySymlink(table_data_path, link);
     }
     catch (...)
     {
@@ -724,7 +710,7 @@ void DatabaseAtomic::tryRemoveSymlink(const String & table_name)
 
     try
     {
-        String path = pathToGenericString(path_to_table_symlinks / escapeForFileName(table_name));
+        String path = path_to_table_symlinks / escapeForFileName(table_name);
         db_disk->removeFileIfExists(path);
     }
     catch (...)
@@ -742,9 +728,9 @@ void DatabaseAtomic::tryCreateMetadataSymlink()
     /// Symlinks in data/db_name/ directory and metadata/db_name/ are not used by ClickHouse,
     /// it's needed only for convenient introspection.
     chassert(path_to_metadata_symlink != metadata_path);
-    if (db_disk->existsFileOrDirectory(pathToGenericString(path_to_metadata_symlink)))
+    if (db_disk->existsFileOrDirectory(path_to_metadata_symlink))
     {
-        if (!db_disk->isSymlink(pathToGenericString(path_to_metadata_symlink)))
+        if (!db_disk->isSymlink(path_to_metadata_symlink))
             throw Exception(ErrorCodes::FILE_ALREADY_EXISTS, "Directory {} already exists", path_to_metadata_symlink);
     }
     else
@@ -752,8 +738,8 @@ void DatabaseAtomic::tryCreateMetadataSymlink()
         try
         {
             /// fs::exists could return false for broken symlink
-            if (db_disk->isSymlinkNoThrow(pathToGenericString(path_to_metadata_symlink)))
-                db_disk->removeFileIfExists(pathToGenericString(path_to_metadata_symlink));
+            if (db_disk->isSymlinkNoThrow(path_to_metadata_symlink))
+                db_disk->removeFileIfExists(path_to_metadata_symlink);
 
             LOG_DEBUG(
                 log,
@@ -761,7 +747,7 @@ void DatabaseAtomic::tryCreateMetadataSymlink()
                 path_to_metadata_symlink,
                 metadata_path);
 
-            db_disk->createDirectorySymlink(metadata_path, pathToGenericString(path_to_metadata_symlink));
+            db_disk->createDirectorySymlink(metadata_path, path_to_metadata_symlink);
         }
         catch (...)
         {
@@ -822,7 +808,7 @@ void DatabaseAtomic::renameDatabase(ContextPtr query_context, const String & new
     {
         auto db_disk = getDisk();
         if (db_disk->isSymlinkSupported())
-            db_disk->removeFileIfExists(pathToGenericString(path_to_metadata_symlink));
+            db_disk->removeFileIfExists(path_to_metadata_symlink);
     }
     catch (...)
     {
@@ -832,7 +818,7 @@ void DatabaseAtomic::renameDatabase(ContextPtr query_context, const String & new
     auto old_metadata_file_path = DatabaseCatalog::getMetadataFilePath(database_name);
     auto new_metadata_file_path = DatabaseCatalog::getMetadataFilePath(new_name);
     auto default_db_disk = getContext()->getDatabaseDisk();
-    default_db_disk->moveFile(pathToGenericString(old_metadata_file_path), pathToGenericString(new_metadata_file_path));
+    default_db_disk->moveFile(old_metadata_file_path, new_metadata_file_path);
 
     String old_path_to_table_symlinks;
 
@@ -846,7 +832,7 @@ void DatabaseAtomic::renameDatabase(ContextPtr query_context, const String & new
         }
         catch (...)
         {
-            default_db_disk->moveFile(pathToGenericString(new_metadata_file_path), pathToGenericString(old_metadata_file_path));
+            default_db_disk->moveFile(new_metadata_file_path, old_metadata_file_path);
             tryCreateMetadataSymlink();
             throw;
         }
@@ -867,14 +853,14 @@ void DatabaseAtomic::renameDatabase(ContextPtr query_context, const String & new
         }
 
         path_to_metadata_symlink = DatabaseCatalog::getMetadataDirPath(new_name);
-        old_path_to_table_symlinks = pathToGenericString(path_to_table_symlinks);
+        old_path_to_table_symlinks = path_to_table_symlinks;
         path_to_table_symlinks = DatabaseCatalog::getDataDirPath(new_name) / "";
     }
 
     auto db_disk = getDisk();
     if (db_disk->isSymlinkSupported())
     {
-        db_disk->moveDirectory(old_path_to_table_symlinks, pathToGenericString(path_to_table_symlinks));
+        db_disk->moveDirectory(old_path_to_table_symlinks, path_to_table_symlinks);
         tryCreateMetadataSymlink();
     }
 }

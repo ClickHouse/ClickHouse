@@ -1,12 +1,8 @@
 #pragma once
 
-#include "config.h"
-
 #include <array>
-#include <optional>
 #include <string_view>
 
-#include <Common/CacheBase.h>
 #include <Common/UniqueLock.h>
 
 #include <atomic>
@@ -43,6 +39,7 @@
 #include <Storages/Statistics/Statistics.h>
 #include <base/defines.h>
 #include <base/types.h>
+#include <Poco/LRUCache.h>
 
 
 namespace zkutil
@@ -119,11 +116,6 @@ struct StatisticsCacheCell;
 class DeleteBitmapCache;
 using DeleteBitmapCachePtr = std::shared_ptr<DeleteBitmapCache>;
 
-#if USE_ROCKSDB
-class SSTFileReader;
-using SSTFileReaderPtr = std::shared_ptr<const SSTFileReader>;
-#endif
-
 class VersionMetadata;
 class WriteBuffer;
 class ReadBuffer;
@@ -171,8 +163,7 @@ public:
         const MutableDataPartStoragePtr & data_part_storage_,
         Type part_type_,
         const IMergeTreeDataPart * parent_part_,
-        PartDirIntent intent,
-        bool persist_version_metadata = true);
+        PartDirIntent intent);
 
     virtual bool isStoredOnReadonlyDisk() const = 0;
     virtual bool isStoredOnRemoteDisk() const = 0;
@@ -186,11 +177,6 @@ public:
     ColumnSize getSubcolumnSize(const String & /*subcolumn_name*/) const;
     /// The same for several subcolumns at once, listed by one reader; the results go to the cache as well.
     std::vector<ColumnSize> getSubcolumnSizes(const NamesAndTypesList & subcolumns) const;
-    /// The sizes of the subcolumns, and, if `with_columns`, of the columns among `column_names` that the part has. The uncached
-    /// subcolumn sizes are calculated with one reader per column, or nullopt is returned if `only_from_memory` and that reads files.
-    /// A name that `table_columns` declares as a column is not taken for a subcolumn of another column, see `tryGetColumnForTable`.
-    std::optional<std::vector<std::pair<String, ColumnSize>>> getColumnAndSubcolumnSizes(
-        const Names & column_names, const ColumnsDescription & table_columns, bool with_columns, bool only_from_memory) const;
 
     virtual std::optional<time_t> getColumnModificationTime(const String & column_name) const = 0;
 
@@ -210,11 +196,6 @@ public:
 
     /// Return information about column size on disk for all columns in part
     ColumnSize getTotalColumnsSize() const;
-
-    /// The size of the streams a read of all columns touches, so a second representation of the same data, such as
-    /// the copy of the shared data of Object, is not counted; the constant granularity of merges and mutations is
-    /// sized by it.
-    ColumnSize getTotalColumnsReadSize() const { return calculateTotalColumnsReadSize(); }
 
     /// Return information about secondary indexes size on disk for all indexes in part
     IndexSize getTotalSecondaryIndicesSize() const;
@@ -252,11 +233,6 @@ public:
     void writeMetadataVersion(ContextPtr local_context, int32_t metadata_version, bool sync);
 
     const NamesAndTypesList & getColumns() const { return shared_part_columns->columns; }
-
-    /// The hash (see `ReplicatedMergeTreePartHeader`) of the `columns.txt` of the part as stored, set only when the
-    /// part was loaded from a `columns.txt` with a type that `getStoredDataType` reads under another name, so that
-    /// `getColumns` no longer gives the text of the file.
-    const std::optional<std::array<char, 16>> & getLegacyColumnsHash() const { return legacy_columns_hash; }
     const ColumnsDescription & getColumnsDescription() const { return *shared_part_columns->columns_description; }
     const ColumnsDescription & getColumnsDescriptionWithCollectedNested() const { return *shared_part_columns->columns_description_with_collected_nested; }
     const ColumnsSubstreams & getColumnsSubstreams() const { return *columns_substreams; }
@@ -264,12 +240,6 @@ public:
 
     NameAndTypePair getColumn(const String & name) const;
     std::optional<NameAndTypePair> tryGetColumn(const String & column_name) const;
-
-    /// Like `tryGetColumn`, but for a name that `table_columns` declares as a column in its own right:
-    /// such a name is answered only by a column that the part stores under that name, never by a
-    /// same-named subcolumn of another column. A column `a.size0` next to an `Array` column `a` that a
-    /// part does not hold is read from its default there rather than from the sizes of `a`.
-    std::optional<NameAndTypePair> tryGetColumnForTable(const String & column_name, const ColumnsDescription & table_columns) const;
 
     /// Get sample column from part. For ordinary columns it just creates column using it's type.
     /// For columns with dynamic structure it reads sample column with 0 rows from the part.
@@ -407,10 +377,6 @@ public:
     bool is_temp = false;
     std::atomic<bool> is_removed = false;
 
-    /// The commit records the removal of the parts this one replaces, so it syncs this part first, under the parts lock.
-    /// The merge or mutation that sets it syncs the files it writes itself, so that the commit finds them clean.
-    bool sync_before_commit = false;
-
     /// This type and the field remove_tmp_policy is used as a hint
     /// to help avoid communication with keeper when temporary part is deleting.
     /// The common procedure is to ask the keeper with unlock request to release a references to the blobs.
@@ -542,11 +508,6 @@ public:
     /// that is producing the part: nothing on disk records it, so it stays `false` for a loaded part.
     bool default_codec_is_explicit_recompression = false;
 
-    /// Shared data serialization version of the `JSON` columns written into this part, chosen by
-    /// `MergeTreeData::chooseObjectSharedDataSerializationVersion` by the code that creates the part.
-    /// In-memory state of the write: each written column stores its version in its serialization prefix.
-    std::optional<MergeTreeObjectSharedDataSerializationVersion> object_shared_data_serialization_version;
-
     /// Set by `loadChecksums` when `checksums.txt` was missing on disk and had to be regenerated
     /// during the current load. The regenerated file is compressed with the *current* built-in
     /// default codec (`CompressionCodecFactory::getDefaultCodec`), not the codec the part was written
@@ -583,8 +544,7 @@ public:
     /// The path that identifies the part in the caches shared between tables.
     String getPathForCacheKey() const;
 
-    /// Not `server_owned` for a synthetic part whose index columns are the query's (`EXPLAIN WHATIF`).
-    void setIndex(Columns index_columns, bool server_owned);
+    void setIndex(Columns index_columns);
     void unloadIndex();
     bool isIndexLoaded() const;
     /// Whether `getIndex` returns the index without reading it from disk: it is loaded, or in the primary index cache.
@@ -617,25 +577,16 @@ public:
 
     auto getFilesChecksums() const { return checksums.files; }
 
-    /// Moves a part to detached/ directory and adds prefix to its name.
-    /// With `ignore_error`, a failure to move the part is logged instead of being thrown (a replicated table can fetch
-    /// the part again), and if the directory of the part does not exist (the disk was lost, or the directory
-    /// was removed manually), there is nothing to move, so moving is not attempted.
+    /// Moves a part to detached/ directory and adds prefix to its name
     void renameToDetached(const String & prefix, bool ignore_error = false);
 
     /// Makes checks and move part to new directory
     /// Changes only relative_dir_name, you need to update other metadata (name, is_temp) explicitly
     virtual void renameTo(const String & new_relative_path, bool remove_new_dir_if_exists);
 
-    /// Makes clone of a part in detached/ directory via hard links.
-    /// Returns nullptr if nothing was cloned: the directory of the part does not exist,
-    /// or the same broken part was already cloned to detached/.
+    /// Makes clone of a part in detached/ directory via hard links
     virtual DataPartStoragePtr makeCloneInDetached(const String & prefix, const StorageMetadataPtr & metadata_snapshot,
                                                    const DiskTransactionPtr & disk_transaction) const;
-
-    /// Throws `DIRECTORY_ALREADY_EXISTS` if `renameToDetached`, or `makeCloneInDetached` without a prefix, could
-    /// not pick a free directory name in `detached/` right now. Lets a caller fail before an irreversible step.
-    void checkCanPickNameInDetached(const String & prefix) const { (void)getRelativePathForDetachedPart(prefix, /* broken */ false); }
 
     /// Makes full clone of part in specified subdirectory (relative to storage data directory, e.g. "detached") on another disk
     MutableDataPartStoragePtr makeCloneOnDisk(
@@ -738,12 +689,6 @@ public:
     /// non-UK table). Treat as an opaque "is there an on-disk dense index
     /// for this part?" probe; the backend code owns the format.
     std::optional<String> getDenseIndexBackingPath() const;
-
-#if USE_ROCKSDB
-    /// `UNIQUE KEY` SST reader: shared through the reader cache, or a reader of its own when the cache is
-    /// disabled or the part is not cacheable.
-    SSTFileReaderPtr getOrOpenSSTReader() const;
-#endif
 
     /// UNIQUE KEY — cache-key identity for this part. Prefers the part's
     /// UUID when set (stable across ATTACH / rename); falls back to
@@ -941,8 +886,7 @@ private:
     /// Sometimes we need to calculate the size of all files required to read a specific subcolumn.
     /// We do it on the first request and save it in the subcolumns_sizes_cache.
     /// The number of subcolumns can be infinite due to dynamic subcolumns in JSON, so we use LRU cache here.
-    mutable CacheBase<String, ColumnSize> subcolumns_sizes_cache{std::make_unique<LRUCachePolicy<String, ColumnSize>>(
-        CurrentMetrics::end(), CurrentMetrics::end(), /*max_size_in_bytes*/ 1024, /*max_count*/ 0, /*on_remove_entry_function*/ nullptr)};
+    mutable Poco::LRUCache<String, ColumnSize> subcolumns_sizes_cache = Poco::LRUCache<String, ColumnSize>(1024);
 
     /// PackedFilesReader for statistics archive.
     /// Lazily loaded on first access to loadStatistics when packed format is used.
@@ -972,11 +916,6 @@ protected:
 
     /// Calculate the sizes of all files required to read the specified subcolumns, one size per subcolumn.
     virtual std::vector<ColumnSize> calculateSubcolumnSizes(const NamesAndTypesList & subcolumns) const { return std::vector<ColumnSize>(subcolumns.size()); }
-    virtual bool canCalculateSubcolumnSizeFromMemory(const NameAndTypePair & /*subcolumn*/) const { return true; }
-
-    /// Calculate the size of the streams a read of all columns touches; the size on disk where columns are not stored
-    /// in streams of their own.
-    virtual ColumnSize calculateTotalColumnsReadSize() const { return getTotalColumnsSize(); }
 
     std::optional<String> getRelativePathForDetachedPart(const String & prefix, bool broken) const;
 
@@ -1015,9 +954,6 @@ private:
     /// to) the per-table cache in `MergeTreeData`, see `SharedPartColumns.h`. The holder makes the
     /// reference accounting impossible to bypass (see `SharedPartColumnsHolder`).
     SharedPartColumnsHolder shared_part_columns;
-
-    /// See `getLegacyColumnsHash`.
-    std::optional<std::array<char, 16>> legacy_columns_hash;
 
     /// List of substreams in order of serialization/deserialization for each column.
     /// Shared across parts of the table with the same substreams. Never null.
@@ -1096,9 +1032,9 @@ private:
     std::optional<Estimates> getEstimatesImpl(const NameSet & required_columns, bool only_from_memory) const;
 
     /// Reads one statistics file of the part. `packed_reader` is nullptr if the part stores every
-    /// statistics file separately instead of in the packed archive. A cell for the cache is `server_owned`.
+    /// statistics file separately instead of in the packed archive.
     std::shared_ptr<StatisticsCacheCell> loadStatisticsFile(
-        const PackedFilesReader * packed_reader, const String & filename, const ColumnDescription & column_desc, bool server_owned) const;
+        const PackedFilesReader * packed_reader, const String & filename, const ColumnDescription & column_desc) const;
     PackedFilesReader * getStatisticsPackedReader() const;
 
     void writeColumns(const NamesAndTypesList & columns_, const WriteSettings & settings);

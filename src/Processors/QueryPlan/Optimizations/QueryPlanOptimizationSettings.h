@@ -70,7 +70,7 @@ struct QueryPlanOptimizationSettings
     QueryPlanOptimizationSettings(
         const Settings & from,
         UInt64 max_entries_for_hash_table_stats_,
-        const String & initial_query_id_,
+        String initial_query_id_,
         ExpressionActionsSettings actions_settings_,
         PreparedSetsCachePtr prepared_sets_cache_);
 
@@ -107,14 +107,13 @@ struct QueryPlanOptimizationSettings
     bool propagate_predicate_across_join;
     bool fuse_filter_into_array_join;
     bool lower_array_join_function;
+    bool legacy_array_join_function_nondeterministic_evaluation;
     bool enable_lazy_columns_replication;
     bool short_circuit_function_evaluation_disabled;
     bool push_down_volume_reducing_functions;
-    bool push_down_expressions_below_window;
     bool convert_outer_join_to_inner_join;
     bool convert_outer_join_to_inner_join_transitively;
     bool short_circuit_constant_false_join;
-    bool remove_unused_joins;
     bool execute_functions_after_sorting;
     bool reuse_storage_ordering_for_window_functions;
     bool lift_up_union;
@@ -139,7 +138,6 @@ struct QueryPlanOptimizationSettings
     bool top_k_through_array_join;
     bool min_max_from_files;
     bool remove_unused_columns;
-    bool remove_unused_subcolumns;
     bool enable_group_by_top_k_optimization;
     bool enable_group_by_top_k_dynamic_filtering;
     bool aggregation_having_prefilter;
@@ -183,8 +181,6 @@ struct QueryPlanOptimizationSettings
     bool limit_by_in_order;
     bool optimize_sorting_by_input_stream_properties;
     bool aggregation_in_order;
-    /// `allow_experimental_gpu_aggregation`: an aggregation over a `MergeTree` table is read and computed on the device.
-    bool gpu_aggregation = false;
     bool optimize_projection;
     bool use_query_condition_cache;
     bool use_query_condition_cache_for_top_k;
@@ -195,27 +191,20 @@ struct QueryPlanOptimizationSettings
     bool optimize_aggregation_in_order_limit;
     bool correlated_subqueries_use_in_memory_buffer;
     bool push_limit_by_into_sort;
-    bool push_down_limit_below_limit_by;
 
     /// --- Third-pass optimizations (Processors/QueryPlan/QueryPlan.cpp)
     bool build_sets = true; /// this one doesn't have a corresponding setting
     bool materialize_ctes = true; /// this one doesn't have a corresponding setting
     bool query_plan_join_shard_by_pk_ranges;
-    bool query_plan_join_multiway_merge;
     bool join_seal_gated_reading;
-    bool query_plan_join_shard_by_partitions;
 
     bool enable_cascades_optimizer = false;
     bool cascades_aggregation_pushdown = true;
-    bool cascades_distinct_aggregation_split = true;
 
     bool make_distributed_plan = false;
     /// The query's record of resolved server-local objects (dictionaries, `Join` tables, ...): a live pointer to the
     /// query context's, read by the fallback decision. Null outside a query.
     std::shared_ptr<const DistributedPlanLocalObject> distributed_plan_local_object;
-    /// The query a distributed plan runs as a part of. Not always the query of the current thread:
-    /// e.g. the background work of `BACKUP ... ASYNC` runs on the thread group of the request.
-    ContextWeakPtr distributed_plan_query_context;
     bool serialize_query_plan = false;
     bool distributed_plan_execute_locally = false;  /// Run all distributed plan tasks locally (debugging)
     bool distributed_plan_single_stage = false;  /// For debugging purposes: force distributed plan to be single-stage
@@ -265,7 +254,6 @@ struct QueryPlanOptimizationSettings
     bool optimize_lazy_materialization_for_object_storage = false;
     bool optimize_lazy_materialization_for_file = false;
     bool lazy_materialization_for_join = false;
-    bool lazy_materialization_with_ties = false;
     size_t max_limit_for_lazy_materialization = 0;
 
     /// If lazy FINAL optimization for ReplacingMergeTree is enabled

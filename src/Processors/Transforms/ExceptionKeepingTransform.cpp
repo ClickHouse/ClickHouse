@@ -15,7 +15,7 @@ namespace ErrorCodes
 }
 
 ExceptionKeepingTransform::ExceptionKeepingTransform(SharedHeader in_header, SharedHeader out_header, bool ignore_on_start_and_finish_)
-    : IProcessor({std::move(in_header)}, {std::move(out_header)})
+    : IProcessor({in_header}, {out_header})
     , input(inputs.front()), output(outputs.front())
     , ignore_on_start_and_finish(ignore_on_start_and_finish_)
 {
@@ -97,7 +97,7 @@ IProcessor::Status ExceptionKeepingTransform::prepare()
 
 static std::exception_ptr runStep(std::function<void()> step, ThreadGroupPtr & thread_group)
 {
-    ThreadGroupSwitcher switcher(thread_group, ThreadName::UNKNOWN, /*allow_existing_group*/ true);
+    ThreadGroupSwitcher switcher(thread_group, ThreadName::RUNTIME_DATA, /*allow_existing_group*/ true);
 
     std::exception_ptr res;
 

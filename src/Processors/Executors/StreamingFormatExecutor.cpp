@@ -9,10 +9,7 @@ namespace DB
 
 namespace ErrorCodes
 {
-    extern const int CANNOT_ALLOCATE_MEMORY;
     extern const int LOGICAL_ERROR;
-    extern const int MEMORY_LIMIT_EXCEEDED;
-    extern const int STD_EXCEPTION;
     extern const int UNKNOWN_EXCEPTION;
     extern const int QUERY_WAS_CANCELLED;
 }
@@ -20,16 +17,6 @@ namespace ErrorCodes
 namespace FailPoints
 {
     extern const char async_insert_flush_pause_in_executor[];
-}
-
-bool isMemoryAllocationError(const Exception & e)
-{
-    const int code = e.code();
-    if (code == ErrorCodes::MEMORY_LIMIT_EXCEEDED || code == ErrorCodes::CANNOT_ALLOCATE_MEMORY)
-        return true;
-
-    /// `execute` wraps a `std::exception` with its type name in front of the message.
-    return code == ErrorCodes::STD_EXCEPTION && e.message().starts_with("std::bad_alloc");
 }
 
 StreamingFormatExecutor::StreamingFormatExecutor(

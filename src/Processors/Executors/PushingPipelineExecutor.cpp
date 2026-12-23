@@ -18,7 +18,7 @@ class PushingSource : public ISource
 {
 public:
     explicit PushingSource(SharedHeader header, std::atomic_bool & input_wait_flag_)
-        : ISource(std::move(header))
+        : ISource(header)
         , input_wait_flag(input_wait_flag_)
     {}
 
@@ -137,9 +137,10 @@ void PushingPipelineExecutor::cancel()
 {
     /// Cancel execution if it wasn't finished.
     if (executor && !finished)
+    {
+        finished = true;
         executor->cancel(IProcessor::CancelReason::CancelledByUser);
-
-    finish();
+    }
 }
 
 }

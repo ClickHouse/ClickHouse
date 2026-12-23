@@ -66,7 +66,7 @@ SELECT 'equal to the plain type',
 
 SELECT '-- a sub-subcolumn named like another path: the streams of the paths stored separately collide, as for ordinary typed paths';
 CREATE TABLE keys_collision (x UInt64, json JSON(SHARED a Tuple(b UInt64), SHARED a.b UInt64)) ENGINE = MergeTree ORDER BY x
-SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, max_shared_typed_paths_to_store_separately_in_compact_parts = 0; -- { serverError BAD_ARGUMENTS }
+SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0; -- { serverError BAD_ARGUMENTS }
 
 SELECT '-- keys of the readers: a path named like the whole-column range key';
 DROP TABLE IF EXISTS keys_wide;

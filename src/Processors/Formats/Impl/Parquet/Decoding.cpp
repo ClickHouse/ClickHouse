@@ -5,7 +5,6 @@
 #include <utility>
 
 #include <base/arithmeticOverflow.h>
-#include <base/sanitizer_defs.h>
 #include <bit>
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnsCommon.h>
@@ -30,57 +29,6 @@ namespace DB::ErrorCodes
 namespace DB::Parquet
 {
 
-/// A copy that touches only the bytes it is given, for a source or a destination without padding. Short
-/// strings are copied in place: for them the call of `memcpy` costs more than the copy.
-static inline void copyStringBytes(char * to, const char * from, size_t size)
-{
-    if (size <= 16)
-        memcpySmall(to, from, size);
-    else
-        memcpy(to, from, size);
-}
-
-/// Appends `n` copies of a string. The first copy comes from the source. The next ones are made from what is
-/// already written, twice as much each time, until that is a block of `max_block_bytes`; the rest of the run
-/// is copies of this block. So a long run of a short string takes few copies, and what is copied stays in the
-/// CPU cache: a copy of a larger and larger part of the output would read it from memory again.
-static void appendRepeatedString(ColumnString & col, std::string_view s, size_t n)
-{
-    auto & chars = col.getChars();
-    auto & col_offsets = col.getOffsets();
-
-    const size_t pos = chars.size();
-    const size_t old_rows = col_offsets.size();
-    const size_t total_bytes = s.size() * n;
-    chars.resize(pos + total_bytes);
-    col_offsets.resize(old_rows + n);
-    for (size_t i = 0; i < n; ++i)
-        col_offsets[old_rows + i] = pos + s.size() * (i + 1);
-
-    if (!total_bytes)
-        return;
-
-    static constexpr size_t max_block_bytes = 4096;
-
-    char * out = reinterpret_cast<char *>(chars.data()) + pos;
-    copyStringBytes(out, s.data(), s.size());
-    size_t filled = s.size();
-    while (filled < total_bytes && filled < max_block_bytes)
-    {
-        const size_t length = std::min(filled, total_bytes - filled);
-        copyStringBytes(out + filled, out, length);
-        filled += length;
-    }
-
-    const size_t block_bytes = filled;
-    while (filled < total_bytes)
-    {
-        const size_t length = std::min(block_bytes, total_bytes - filled);
-        copyStringBytes(out + filled, out, length);
-        filled += length;
-    }
-}
-
 template <typename Get>
 static void appendStrings(ColumnString & col, size_t n, size_t total_bytes, const char * source_end, Get && get)
 {
@@ -98,7 +46,7 @@ static void appendStrings(ColumnString & col, size_t n, size_t total_bytes, cons
         if (likely(size_t(source_end - s.data()) >= s.size() + 15))
             memcpySmallAllowReadWriteOverflow15(out + pos, s.data(), s.size());
         else
-            copyStringBytes(out + pos, s.data(), s.size());
+            memcpy(out + pos, s.data(), s.size());
         pos += s.size();
         col_offsets[old_rows + i] = pos;
     }
@@ -459,7 +407,7 @@ struct BitPackedRLEDecoder : public PageDecoder
         {
             const size_t byte_width = (bit_width + 7) / 8;
             chassert(byte_width <= sizeof(T));
-            const T value_mask = T((UInt64{1} << bit_width) - 1);
+            const T value_mask = T((1ul << bit_width) - 1);
 
             run_length = len >> 1;
             requireRemainingBytes(byte_width);
@@ -504,7 +452,7 @@ struct BitPackedRLEDecoder : public PageDecoder
         [[maybe_unused]] size_t zeros_acc = 0;
         [[maybe_unused]] size_t filter_pos = 0;
 
-        const T value_mask = T((UInt64{1} << bit_width) - 1);
+        const T value_mask = T((1ul << bit_width) - 1);
 
         /// (Some stats from hits.parquet, in case it helps with optimization:
         ///  bit-packed runs: 64879089, total 2548822304 values (~39 values/run),
@@ -949,7 +897,9 @@ struct PlainStringDecoder : public PageDecoder
                 return;
             }
             offsets.reserve(num_values);
-            const char * values_start = data;
+            /// We have extra 4 bytes *before* each string, but StringConverter expects
+            /// separator_bytes *after* each string (for a historical reason).
+            const char * chars_start = data + 4;
             size_t offset = 0;
             for (size_t i = 0; i < num_values; ++i)
             {
@@ -963,19 +913,13 @@ struct PlainStringDecoder : public PageDecoder
                 data += len;
             }
 
-            /// We have extra 4 bytes *before* each string, but StringConverter expects
-            /// separator_bytes *after* each string (for a historical reason).
-            /// So the chars start after the first length and end with the last string, without a separator after it.
-            std::span<const char> chars;
-            if (num_values)
-                chars = std::span(values_start + 4, offset - 4);
-            converter->convertColumn(chars, offsets.data(), /*separator_bytes*/ 4, num_values, col);
+            converter->convertColumn(std::span(chars_start, offset), offsets.data(), /*separator_bytes*/ 4, num_values, col);
         }
     }
 };
 
 template <typename T>
-constexpr auto identity = [](T x) { return x; };
+static T identity(T x) { return x; }
 
 struct DeltaBinaryPackedDecoder : public PageDecoder
 {
@@ -1209,7 +1153,6 @@ struct DeltaBinaryPackedDecoder : public PageDecoder
     }
 
     template <typename T, typename F>
-    NO_SANITIZE_UNSIGNED_OVERFLOW
     void decodeImpl(size_t num_values, char * out_bytes, F func)
     {
         if (total_values_remaining < num_values)
@@ -1418,21 +1361,18 @@ struct DeltaByteArrayDecoder : public PageDecoder
         , fixed_size_converter(fixed_size_converter_)
         , value_filter(value_filter_)
     {
-        /// Not a loop over `{&prefixes, &suffixes}`: with `-fstrict-vtable-pointers`, clang deletes the second iteration
-        /// of such a loop, see https://github.com/llvm/llvm-project/issues/247718
-        decodeLengths(prefixes, max_values);
-        decodeLengths(suffixes, max_values);
+        for (auto * lengths : {&prefixes, &suffixes})
+        {
+            DeltaBinaryPackedDecoder decoder(std::span(data, end - data), nullptr, max_values);
+            lengths->resize(decoder.total_values_remaining);
+            decoder.decodeImpl<UInt64>(
+                decoder.total_values_remaining, reinterpret_cast<char *>(lengths->data()),
+                identity<UInt64>);
+            data = decoder.data;
+        }
 
         if (prefixes.size() != suffixes.size())
             throw Exception(ErrorCodes::INCORRECT_DATA, "Value count mismatch in DELTA_BYTE_ARRAY headers");
-    }
-
-    void decodeLengths(PaddedPODArray<UInt64> & lengths, size_t max_values)
-    {
-        DeltaBinaryPackedDecoder decoder(std::span(data, end - data), nullptr, max_values);
-        lengths.resize(decoder.total_values_remaining);
-        decoder.decodeImpl<UInt64>(decoder.total_values_remaining, reinterpret_cast<char *>(lengths.data()), identity<UInt64>);
-        data = decoder.data;
     }
 
     void skip(size_t num_values) override
@@ -1750,11 +1690,6 @@ bool PageDecoderInfo::decodeField(std::span<const char> data, bool is_max, const
     return true;
 }
 
-bool PageDecoderInfo::statsInverted(std::span<const char> min, std::span<const char> max) const
-{
-    return allow_stats && fixed_size_converter && fixed_size_converter->statsInverted(min, max);
-}
-
 std::unique_ptr<PageDecoder> PageDecoderInfo::makeDecoder(
     parq::Encoding::type encoding, std::span<const char> data, size_t num_values, const StringValueFilter * string_value_filter) const
 {
@@ -1870,10 +1805,12 @@ void Dictionary::reset()
     mode = Mode::Uninitialized;
     data = {};
     col.reset();
-    /// Free the buffers without allocating: `shrink_to_fit` allocates, and this runs on cleanup paths.
-    offsets = {};
-    decompressed_buf = {};
-    string_value_filter_mask = {};
+    offsets.clear();
+    offsets.shrink_to_fit();
+    decompressed_buf.clear();
+    decompressed_buf.shrink_to_fit();
+    string_value_filter_mask.clear();
+    string_value_filter_mask.shrink_to_fit();
     string_value_filter = nullptr;
     string_value_filter_rows_checked = 0;
     string_value_filter_rows_replaced = 0;
@@ -1890,8 +1827,8 @@ double Dictionary::getAverageValueSize() const
     switch (mode)
     {
         case Mode::FixedSize: return static_cast<double>(value_size);
-        case Mode::StringPlain: return std::max(0., double(data.size()) / static_cast<double>(std::max(offsets.size(), 1uz)) - 4);
-        case Mode::Column: return double(col->byteSize()) / static_cast<double>(std::max(col->size(), 1uz));
+        case Mode::StringPlain: return std::max(0., double(data.size()) / static_cast<double>(std::max(offsets.size(), 1ul)) - 4);
+        case Mode::Column: return double(col->byteSize()) / static_cast<double>(std::max(col->size(), 1ul));
         case Mode::Uninitialized: break;
     }
     chassert(false);
@@ -2124,7 +2061,7 @@ static void indexImpl(const UInt32 * indexes, size_t size, std::span<const char>
 
 void Dictionary::index(const ColumnUInt32 & indexes_col, IColumn & out, bool use_string_value_filter)
 {
-    PaddedSpan<const UInt32> indexes = indexes_col.getData();
+    const PaddedPODArray<UInt32> & indexes = indexes_col.getData();
     if (mode == Mode::Column)
     {
         ColumnPtr temp = col->index(indexes_col, /*limit*/ 0);
@@ -2256,7 +2193,9 @@ void Dictionary::appendRepeated(size_t idx, size_t n, IColumn & out)
                 }
                 accountStringValueFilterRows(n, 0, 0);
             }
-            appendRepeatedString(c, std::string_view(data.data() + start, len), n);
+            c.reserve(c.size() + n);
+            for (size_t i = 0; i < n; ++i)
+                c.insertData(data.data() + start, len);
             break;
         }
         case Mode::Column:
@@ -2382,7 +2321,7 @@ void IntConverter::convertColumn(std::span<const char> data, size_t num_values, 
     }
 }
 
-UInt64 IntConverter::loadValue(std::span<const char> data) const
+std::optional<Field> IntConverter::convertField(std::span<const char> data, bool /*is_max*/) const
 {
     if (data.size() != input_size)
         throw Exception(ErrorCodes::CANNOT_PARSE_NUMBER, "Unexpected value size in int statistics: {} != {}", data.size(), input_size);
@@ -2399,21 +2338,7 @@ UInt64 IntConverter::loadValue(std::span<const char> data) const
 
     /// Sign-extend.
     if (input_signed && input_size < 8 && (val >> (input_size * 8 - 1)) != 0)
-        val |= common::negateIgnoreOverflow(UInt64{1} << (input_size * 8));
-
-    return val;
-}
-
-bool IntConverter::statsInverted(std::span<const char> min, std::span<const char> max) const
-{
-    UInt64 min_val = loadValue(min);
-    UInt64 max_val = loadValue(max);
-    return input_signed ? Int64(min_val) > Int64(max_val) : min_val > max_val;
-}
-
-std::optional<Field> IntConverter::convertField(std::span<const char> data, bool /*is_max*/) const
-{
-    UInt64 val = loadValue(data);
+        val |= 0 - (1ul << (input_size * 8));
 
     /// A day outside the requested date type's window is saturated or rejected by the read: the former bounds
     /// nothing, the latter makes the chunk unreadable. Before the sign check, as a negative day is outside `Date` too.
@@ -2565,25 +2490,22 @@ void TrivialStringConverter::convertColumn(std::span<const char> chars, const UI
 {
     auto & col_str = assert_cast<ColumnString &>(col);
     col_str.reserve(col_str.size() + num_values);
-    chassert(chars.size() + separator_bytes >= offsets[static_cast<ssize_t>(num_values) - 1]);
+    chassert(chars.size() >= offsets[num_values - 1]);
     if (separator_bytes == 0)
     {
         /// Can memcpy all strings in bulk.
-        col_str.getChars().insert(chars.data() + offsets[-1], chars.data() + offsets[static_cast<ssize_t>(num_values) - 1]);
+        col_str.getChars().insert(chars.data() + offsets[-1], chars.data() + offsets[num_values - 1]);
 
         auto & out_offsets = col_str.getOffsets();
-        /// Rebase the offsets without wrap-around: `offsets[-1]` may exceed `out_offsets.back()`
-        /// when a page is split across output columns.
-        UInt64 out_base = out_offsets.back();
-        UInt64 in_base = offsets[-1];
+        UInt64 diff = out_offsets.back() - offsets[-1]; // (wrapping overflow is ok)
         size_t prev_count = out_offsets.size();
         out_offsets.resize(prev_count + num_values);
         for (size_t i = 0; i < num_values; ++i)
-            out_offsets[prev_count + i] = out_base + (offsets[i] - in_base);
+            out_offsets[prev_count + i] = offsets[i] + diff; // (wrapping overflow is ok)
     }
     else
     {
-        col_str.getChars().reserve(col_str.getChars().size() + (offsets[static_cast<ssize_t>(num_values) - 1] - offsets[-1]) - separator_bytes * num_values);
+        col_str.getChars().reserve(col_str.getChars().size() + (offsets[num_values - 1] - offsets[-1]) - separator_bytes * num_values);
         for (size_t i = 0; i < num_values; ++i)
             col_str.insertData(chars.data() + offsets[ssize_t(i) - 1], offsets[i] - offsets[ssize_t(i) - 1] - separator_bytes);
     }
@@ -2608,26 +2530,13 @@ T byteswap(T x)
         {
             std::swap(x.items[0], x.items[1]);
         }
-        else if constexpr (sizeof(T) == 32)
+        else
         {
+            static_assert(sizeof(T) == 32);
             x.items[2] = std::byteswap(x.items[2]);
             x.items[3] = std::byteswap(x.items[3]);
             std::swap(x.items[0], x.items[3]);
             std::swap(x.items[1], x.items[2]);
-        }
-        else
-        {
-            static_assert(sizeof(T) == 64);
-            x.items[2] = std::byteswap(x.items[2]);
-            x.items[3] = std::byteswap(x.items[3]);
-            x.items[4] = std::byteswap(x.items[4]);
-            x.items[5] = std::byteswap(x.items[5]);
-            x.items[6] = std::byteswap(x.items[6]);
-            x.items[7] = std::byteswap(x.items[7]);
-            std::swap(x.items[0], x.items[7]);
-            std::swap(x.items[1], x.items[6]);
-            std::swap(x.items[2], x.items[5]);
-            std::swap(x.items[3], x.items[4]);
         }
     }
     return x;
@@ -2650,57 +2559,14 @@ BigEndianHelper<T>::BigEndianHelper(size_t input_size)
 template <typename T>
 void BigEndianHelper<T>::fixupValue(T & x) const
 {
-    if constexpr (std::endian::native == std::endian::little)
-    {
-        x &= value_mask; // mask off the garbage bytes that we've read out of bounds
+    x &= value_mask; // mask off the garbage bytes that we've read out of bounds
 
-        /// Convert to little-endian.
-        x = byteswap(x);
-    }
+    /// Convert to little-endian.
+    x = byteswap(x);
 
     /// Sign-extend.
     if (x & sign_mask)
         x |= sign_extension_mask;
-}
-
-/// Arithmetic shift right by `bytes` bytes, `bytes < sizeof(T)`. Faster than the shift of `wide::integer`.
-template <typename T>
-T shiftRightBytes(T x, size_t bytes)
-{
-    if constexpr (sizeof(T) <= 8)
-    {
-        return x >> (8 * bytes);
-    }
-    else if constexpr (sizeof(T) == 16)
-    {
-        __int128 y = 0;
-        memcpy(&y, &x, sizeof(T));
-        y >>= 8 * bytes;
-        memcpy(&x, &y, sizeof(T));
-        return x;
-    }
-    else
-    {
-        /// On 64-bit limbs, from the least significant one. The extra limb holds the sign.
-        constexpr size_t num_limbs = sizeof(T) / 8;
-        auto limb = [](size_t i) { return std::endian::native == std::endian::little ? i : num_limbs - 1 - i; };
-
-        UInt64 from[num_limbs + 1];
-        for (size_t i = 0; i < num_limbs; ++i)
-            from[i] = x.items[limb(i)];
-        from[num_limbs] = static_cast<UInt64>(static_cast<Int64>(from[num_limbs - 1]) >> 63);
-
-        size_t limb_shift = bytes / 8;
-        size_t bit_shift = bytes % 8 * 8;
-        for (size_t i = 0; i < num_limbs; ++i)
-        {
-            size_t low = std::min(i + limb_shift, num_limbs);
-            size_t high = std::min(low + 1, num_limbs);
-            unsigned __int128 pair = (static_cast<unsigned __int128>(from[high]) << 64) | from[low];
-            x.items[limb(i)] = static_cast<UInt64>(pair >> bit_shift);
-        }
-        return x;
-    }
 }
 
 template <typename T>
@@ -2708,13 +2574,10 @@ T BigEndianHelper<T>::convertPaddedValue(const char * data) const
 {
     /// We take advantage of input padding and do fixed-size memcpy of size sizeof(T) instead
     /// of variable-size memcpy of size input_size. Variable-size memcpy is slow.
-    /// The extra bytes are read after the value, from the right padding: the left padding is only for the element -1.
     T x{};
-    memcpy(&x, data, sizeof(T));
-    if constexpr (std::endian::native == std::endian::little)
-        x = byteswap(x);
-    /// The value is in the high bytes now: shift out the extra bytes, which also sign-extends it.
-    return shiftRightBytes(x, value_offset);
+    memcpy(&x, data - value_offset, sizeof(T));
+    fixupValue(x);
+    return x;
 }
 
 template <typename T>
@@ -2731,7 +2594,6 @@ template struct BigEndianHelper<Int32>;
 template struct BigEndianHelper<Int64>;
 template struct BigEndianHelper<Int128>;
 template struct BigEndianHelper<Int256>;
-template struct BigEndianHelper<Int512>;
 
 template <typename T>
 void BigEndianDecimalFixedSizeConverter<T>::convertColumn(std::span<const char> data, size_t num_values, IColumn & col) const
@@ -2749,21 +2611,9 @@ void BigEndianDecimalFixedSizeConverter<T>::convertColumn(std::span<const char> 
             return;
         }
     }
-    /// `convertPaddedValue` reads `sizeof(T)` bytes, which is past the value. The input is not always followed
-    /// by padding: a page may be served from a cell of the page cache and end where the cell ends.
-    /// So the last values, whose read would cross the end of the input, are converted without it.
-    size_t num_padded = 0;
-    if (input_size && data.size() >= sizeof(T))
-        num_padded = std::min(num_values, (data.size() - sizeof(T)) / input_size + 1);
-
-    for (size_t i = 0; i < num_padded; ++i)
+    for (size_t i = 0; i < num_values; ++i)
     {
         to[i] = helper.convertPaddedValue(from_bytes);
-        from_bytes += input_size;
-    }
-    for (size_t i = num_padded; i < num_values; ++i)
-    {
-        to[i] = helper.convertUnpaddedValue(std::span(from_bytes, input_size));
         from_bytes += input_size;
     }
 }
@@ -2782,7 +2632,6 @@ template struct BigEndianDecimalFixedSizeConverter<Int32>;
 template struct BigEndianDecimalFixedSizeConverter<Int64>;
 template struct BigEndianDecimalFixedSizeConverter<Int128>;
 template struct BigEndianDecimalFixedSizeConverter<Int256>;
-template struct BigEndianDecimalFixedSizeConverter<Int512>;
 
 template <typename T>
 static T convertBigEndianDecimalWideInteger(std::span<const char> data)
@@ -2790,7 +2639,7 @@ static T convertBigEndianDecimalWideInteger(std::span<const char> data)
     if (data.empty())
         throw Exception(ErrorCodes::CANNOT_PARSE_NUMBER, "Unexpected empty wide-integer Decimal value");
 
-    using Unsigned = make_unsigned_t<T>;
+    using Unsigned = std::conditional_t<sizeof(T) == sizeof(UInt128), UInt128, UInt256>;
     constexpr bool is_signed = std::numeric_limits<T>::is_signed;
     const bool negative = static_cast<uint8_t>(data.front()) >= 0x80;
 
@@ -2875,8 +2724,6 @@ template struct BigEndianDecimalWideIntegerConverter<Int128>;
 template struct BigEndianDecimalWideIntegerConverter<UInt128>;
 template struct BigEndianDecimalWideIntegerConverter<Int256>;
 template struct BigEndianDecimalWideIntegerConverter<UInt256>;
-template struct BigEndianDecimalWideIntegerConverter<Int512>;
-template struct BigEndianDecimalWideIntegerConverter<UInt512>;
 
 template <typename T>
 void BigEndianDecimalWideIntegerStringConverter<T>::convertColumn(
@@ -2908,8 +2755,6 @@ template struct BigEndianDecimalWideIntegerStringConverter<Int128>;
 template struct BigEndianDecimalWideIntegerStringConverter<UInt128>;
 template struct BigEndianDecimalWideIntegerStringConverter<Int256>;
 template struct BigEndianDecimalWideIntegerStringConverter<UInt256>;
-template struct BigEndianDecimalWideIntegerStringConverter<Int512>;
-template struct BigEndianDecimalWideIntegerStringConverter<UInt512>;
 
 template <typename T>
 void BigEndianDecimalStringConverter<T>::convertColumn(std::span<const char> chars, const UInt64 * offsets, size_t separator_bytes, size_t num_values, IColumn & col) const
@@ -2918,7 +2763,6 @@ void BigEndianDecimalStringConverter<T>::convertColumn(std::span<const char> cha
     chassert(to_bytes.size() == num_values * sizeof(T));
     T * to = reinterpret_cast<T *>(to_bytes.data());
 
-    const char * chars_end = chars.data() + chars.size();
     for (size_t i = 0; i < num_values; ++i)
     {
         const char * data = chars.data() + offsets[ssize_t(i) - 1];
@@ -2926,20 +2770,7 @@ void BigEndianDecimalStringConverter<T>::convertColumn(std::span<const char> cha
         if (size > sizeof(T))
             throw Exception(ErrorCodes::CANNOT_PARSE_NUMBER, "Unexpectedly wide Decimal value: {} > {} bytes", size, sizeof(T));
 
-        /// An empty value is zero. `convertPaddedValue` would return the bytes after it instead.
-        if (size == 0)
-        {
-            to[i] = 0;
-            continue;
-        }
-
-        /// `convertPaddedValue` reads `sizeof(T)` bytes, and `chars` is not always followed by padding,
-        /// see `BigEndianDecimalFixedSizeConverter::convertColumn`.
-        BigEndianHelper<T> helper(size);
-        if (data <= chars_end && static_cast<size_t>(chars_end - data) >= sizeof(T))
-            to[i] = helper.convertPaddedValue(data);
-        else
-            to[i] = helper.convertUnpaddedValue(std::span(data, size));
+        to[i] = BigEndianHelper<T>(size).convertPaddedValue(data);
     }
 }
 
@@ -2957,7 +2788,6 @@ template struct BigEndianDecimalStringConverter<Int32>;
 template struct BigEndianDecimalStringConverter<Int64>;
 template struct BigEndianDecimalStringConverter<Int128>;
 template struct BigEndianDecimalStringConverter<Int256>;
-template struct BigEndianDecimalStringConverter<Int512>;
 
 Int96Converter::Int96Converter()
 {
@@ -3023,7 +2853,7 @@ void GeoConverter::convertColumn(std::span<const char> chars, const UInt64 * off
     if (num_values == 0)
         return;
     col.reserve(col.size() + num_values);
-    chassert(chars.size() + separator_bytes >= offsets[static_cast<ssize_t>(num_values) - 1]);
+    chassert(chars.size() >= offsets[num_values - 1]);
     for (ssize_t i = 0; i < ssize_t(num_values); ++i)
     {
         char * ptr = const_cast<char*>(chars.data() + offsets[i - 1]);
