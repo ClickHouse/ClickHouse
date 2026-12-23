@@ -69,6 +69,14 @@
         FORMAT Null
     </query>
 
+    <!-- Keys in shuffled order: the container changes on almost every row. -->
+    <query>
+        WITH (SELECT bm FROM bitmap_contains_32) AS bm
+        SELECT countIf(bitmapContains(bm, toUInt64(number * 2654435761 % 1000000)))
+        FROM numbers(50000000)
+        FORMAT Null
+    </query>
+
     <!-- Random bitmaps: the container changes on almost every row for random keys. -->
     <query>
         WITH (SELECT bm FROM bitmap_contains_32_sparse WHERE name = 'tiny') AS bm

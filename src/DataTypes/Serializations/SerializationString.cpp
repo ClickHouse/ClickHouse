@@ -102,9 +102,11 @@ void SerializationString::deserializeBinary(Field & field, ReadBuffer & istr, co
 }
 
 
-void SerializationString::serializeBinary(const IColumn & column, size_t row_num, WriteBuffer & ostr, const FormatSettings & settings) const
+namespace
 {
-    const std::string_view & s = assert_cast<const ColumnString &>(column).getDataAt(row_num);
+
+ALWAYS_INLINE void serializeStringBinary(std::string_view s, WriteBuffer & ostr, const FormatSettings & settings)
+{
     if (settings.binary.max_binary_string_size && s.size() > settings.binary.max_binary_string_size)
         throw Exception(
             ErrorCodes::TOO_LARGE_STRING_SIZE,
@@ -115,6 +117,25 @@ void SerializationString::serializeBinary(const IColumn & column, size_t row_num
 
     writeVarUInt(s.size(), ostr);
     writeString(s, ostr);
+}
+
+}
+
+void SerializationString::serializeBinary(const IColumn & column, size_t row_num, WriteBuffer & ostr, const FormatSettings & settings) const
+{
+    serializeStringBinary(assert_cast<const ColumnString &>(column).getDataAt(row_num), ostr, settings);
+}
+
+void SerializationString::serializeBinaryRange(const IColumn & column, size_t begin, size_t end, WriteBuffer & ostr, const FormatSettings & settings) const
+{
+    const auto & column_string = assert_cast<const ColumnString &>(column);
+    for (size_t row = begin; row < end; ++row)
+        serializeStringBinary(column_string.getDataAt(row), ostr, settings);
+}
+
+bool SerializationString::hasFastSerializeBinaryRange() const
+{
+    return true;
 }
 
 
@@ -758,7 +779,9 @@ bool SerializationString::tryDeserializeTextEscaped(IColumn & column, ReadBuffer
 
 void SerializationString::serializeTextQuoted(const IColumn & column, size_t row_num, WriteBuffer & ostr, const FormatSettings & settings) const
 {
-    if (settings.values.escape_quote_with_quote)
+    if (settings.values.mysql_string_literals)
+        writeQuotedStringMySQL(assert_cast<const ColumnString &>(column).getDataAt(row_num), ostr);
+    else if (settings.values.escape_quote_with_quote)
         writeQuotedStringPostgreSQL(assert_cast<const ColumnString &>(column).getDataAt(row_num), ostr);
     else
         writeQuotedString(assert_cast<const ColumnString &>(column).getDataAt(row_num), ostr);
@@ -1184,7 +1207,8 @@ void readStringBytes(ColumnString & column, ReadBuffer & in, size_t first_row, c
         const size_t end = column.getOffsets().back();
         data.resize(end);
         if (end > initial_size)
-            in.readBigStrict(reinterpret_cast<char *>(data.data() + initial_size), end - initial_size);
+            in.readBigStrict(
+                reinterpret_cast<char *>(data.data() + initial_size), end - initial_size, data.capacity() - data.size() + ColumnString::Chars::pad_right);
     }
 }
 
