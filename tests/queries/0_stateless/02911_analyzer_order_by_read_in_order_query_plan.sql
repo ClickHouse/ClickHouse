@@ -147,6 +147,8 @@ select * from (select * from tab union all select * from tab5) order by (a + b) 
 select trimLeft(explain) from (explain plan actions = 1 select * from (select * from tab union all select * from tab5) order by (a + b) * c, sin(a / b) settings enable_parallel_replicas = 0) where explain like '%sort description%' or explain like '%ReadType%';
 
 -- Union with limit
+-- the sort above the union, not the top-N pushed into the branches
+SET query_plan_top_k_through_union = 0;
 select * from (select * from tab union all select * from tab5) order by (a + b) * c, sin(a / b) limit 3;
 select trimLeft(explain) from (explain plan actions = 1 select * from (select * from tab union all select * from tab5) order by (a + b) * c, sin(a / b) limit 3 settings enable_parallel_replicas = 0) where explain ilike '%sort description%' or explain like '%ReadType%' or explain like '%Limit%';
 
