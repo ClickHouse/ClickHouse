@@ -1,3 +1,5 @@
 pipeline_filter	1	1
+hash_join_plan_if_occurrences	1
+hash_join_residual_filter	1
 hash_join_residual	1	1
 parquet_prewhere	1	1

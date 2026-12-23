@@ -14,14 +14,15 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # for every block. `AdaptiveShortCircuitEagerExecutions` counts the actions which the static short-circuit
 # schedule would have executed lazily and the heuristic decided to execute eagerly instead, so it can only
 # be non-zero if the profile of the earlier blocks was preserved. Parallel replicas are disabled: they split
-# the rows between the replicas, so every adaptive instance would see only a few rounds of rows. The index
+# the rows between the replicas, so every adaptive instance would see only a few rounds of rows. The join algorithm is
+# pinned to the hash join, whose residual is checked below. The index
 # granularity is pinned: a tiny randomized granularity (e.g. 111 rows) splits the tables into thousands of
 # granules, which makes every insert and scan take tens of seconds in sanitizer builds. The sizes of the
 # `Parquet` row groups and of the blocks read from them are pinned for a similar reason: the randomized
 # 1000-row row groups and blocks make the fixed cost of a function call dominate the per-row measurements,
 # so on a loaded machine the heuristic can keep every action lazy in all the attempts.
 
-SETTINGS="SETTINGS short_circuit_function_evaluation = 'force_enable', enable_adaptive_short_circuit_lazy_execution = 1, max_block_size = 8192, max_threads = 1, enable_parallel_replicas = 0, input_format_parquet_max_block_size = 8192"
+SETTINGS="SETTINGS short_circuit_function_evaluation = 'force_enable', enable_adaptive_short_circuit_lazy_execution = 1, max_block_size = 8192, max_threads = 1, enable_parallel_replicas = 0, input_format_parquet_max_block_size = 8192, join_algorithm = 'hash'"
 
 function check_profile_is_preserved()
 {
@@ -30,7 +31,7 @@ function check_profile_is_preserved()
 
     # The result must not depend on the adaptive decisions.
     local static_result
-    static_result=$(${CLICKHOUSE_CLIENT} --query "$query SETTINGS short_circuit_function_evaluation = 'force_enable', enable_adaptive_short_circuit_lazy_execution = 0, max_block_size = 8192, max_threads = 1, enable_parallel_replicas = 0, input_format_parquet_max_block_size = 8192")
+    static_result=$(${CLICKHOUSE_CLIENT} --query "$query SETTINGS short_circuit_function_evaluation = 'force_enable', enable_adaptive_short_circuit_lazy_execution = 0, max_block_size = 8192, max_threads = 1, enable_parallel_replicas = 0, input_format_parquet_max_block_size = 8192, join_algorithm = 'hash'")
 
     # The decision is based on wall-clock measurements, so on a heavily loaded machine (e.g. in the flaky
     # check, or a sanitizer job close to its timeout) an unlucky run can keep every action lazy. Retry: if the
@@ -70,9 +71,19 @@ ${CLICKHOUSE_CLIENT} --query "
     INSERT INTO probe_left SELECT number % 500, number % 2, number % 3 != 0 FROM numbers(500000);
     INSERT INTO probe_right SELECT number, number % 7 != 0 FROM numbers(500);"
 
-check_profile_is_preserved "hash_join_residual" "
-    SELECT count() FROM probe_left AS l INNER JOIN probe_right AS r
+# A `LEFT JOIN` keeps the condition in the join: an `INNER JOIN` condition would be extracted into a filter
+# after the join, which is a pipeline filter like the one above and would not exercise the pooled residual.
+HASH_JOIN_QUERY="
+    SELECT count(), sum(r.c0) FROM probe_left AS l LEFT JOIN probe_right AS r
     ON l.k = r.k AND if(l.b0, and(l.b1, r.c0), 0)"
+
+# The adaptive expression must be the residual filter of the hash join and nowhere else in the plan.
+${CLICKHOUSE_CLIENT} --query "EXPLAIN actions = 1 $HASH_JOIN_QUERY $SETTINGS" \
+    | grep -c 'if(' | sed 's/^/hash_join_plan_if_occurrences\t/'
+${CLICKHOUSE_CLIENT} --query "EXPLAIN actions = 1 $HASH_JOIN_QUERY $SETTINGS" \
+    | grep -c 'Residual filter: if(' | sed 's/^/hash_join_residual_filter\t/'
+
+check_profile_is_preserved "hash_join_residual" "$HASH_JOIN_QUERY"
 
 # The `PREWHERE` expression of the native `Parquet` reader is executed once per row subgroup.
 ${CLICKHOUSE_CLIENT} --query "
