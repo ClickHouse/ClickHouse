@@ -686,7 +686,8 @@ BlockIO InterpreterDropQuery::executeToTableFailedToLoad(
             /// A table that keeps its metadata is loaded again at the next start, so it keeps its dependencies.
             /// A failed DETACH PERMANENTLY never leaves the `.detached` flag, so it always keeps them.
             if (query.kind == ASTDropQuery::Kind::Detach || hasTableFailedToLoad(*database, table_id.table_name))
-                DatabaseCatalog::instance().addDependencies(table_id, removed_ref_deps, removed_loading_deps, removed_view_deps);
+                DatabaseCatalog::instance().addDependencies(
+                    StorageID{table_id.getQualifiedName()}, removed_ref_deps, removed_loading_deps, removed_view_deps);
             else
                 NamedCollectionFactory::instance().removeDependencies(table_id);
         }
