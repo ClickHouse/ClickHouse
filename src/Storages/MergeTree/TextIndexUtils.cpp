@@ -163,6 +163,12 @@ BuildTextIndexTransform::BuildTextIndexTransform(
 void BuildTextIndexTransform::transform(Chunk & chunk)
 {
     auto block = getInputPort().getHeader().cloneWithColumns(chunk.getColumns());
+
+    /// Materialize just the inputs to the text index. The merge still owns the indexed strings.
+    for (const auto & index : indexes)
+        for (const auto & name : index->index.column_names)
+            if (auto * column = block.findByName(name))
+                column->column = column->column->convertToFullColumnIfReplicated();
     aggregate(block);
 }
 

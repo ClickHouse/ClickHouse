@@ -15,6 +15,7 @@
 #include <Core/ServerSettings.h>
 #include <DataTypes/NestedUtils.h>
 #include <DataTypes/Serializations/SerializationInfo.h>
+#include <DataTypes/Serializations/SerializationString.h>
 #include <Disks/SingleDiskVolume.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ExpressionActions.h>
@@ -2625,13 +2626,16 @@ MergeTask::VerticalMergeStage::createPipelineForReadingOneColumn(const String & 
             && global_ctx->rows_written * SOURCE_ROWS_PER_BUILT_ROW <= global_ctx->merge_list_element_ptr->total_rows_count);
 
     const bool allow_remote_fs_prefetch = canPrefetchInMergeOrMutation(*global_ctx->data, global_ctx->future_part->parts, Names{column_name}, global_ctx->context);
+    const auto serialization = global_ctx->new_data_part->getSerialization(column_name);
+    const auto * strings = typeid_cast<const SerializationString *>(serialization.get());
+    const bool keep_indexes = strings && strings->usesAdaptiveSerialization();
 
     for (size_t part_num = 0; part_num < global_ctx->future_part->parts.size(); ++part_num)
     {
         auto plan_for_part = std::make_unique<QueryPlan>();
 
         createReadFromPartStep(
-            MergeTreeSequentialSourceType::Merge,
+            keep_indexes ? MergeTreeSequentialSourceType::MergeWithReplicatedStrings : MergeTreeSequentialSourceType::Merge,
             *plan_for_part,
             *global_ctx->data,
             global_ctx->storage_snapshot,
@@ -4109,6 +4113,12 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::createMergedStream() const
 
     const bool allow_remote_fs_prefetch = canPrefetchInMergeOrMutation(*global_ctx->data, global_ctx->future_part->parts, merging_column_names, global_ctx->context);
 
+    /// The ordinary merge moves rows. Sorting columns are expanded by the sorting algorithm.
+    /// Other merging modes, deduplication and TTL can inspect or replace individual values.
+    const bool keep_indexes = global_ctx->merging_params.mode == MergeTreeData::MergingParams::Ordinary
+        && !global_ctx->deduplicate && !ctx->need_remove_expired_values && global_ctx->merging_columns_expired_by_ttl.empty()
+        && global_ctx->new_data_part->getType() == MergeTreeDataPartType::Wide;
+
     /// Read from all parts
     QueryPlanPtrs plans;
     size_t part_starting_offset = 0;
@@ -4129,7 +4139,7 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::createMergedStream() const
         }
 
         createReadFromPartStep(
-            MergeTreeSequentialSourceType::Merge,
+            keep_indexes ? MergeTreeSequentialSourceType::MergeWithReplicatedStrings : MergeTreeSequentialSourceType::Merge,
             *plan_for_part,
             *global_ctx->data,
             global_ctx->storage_snapshot,

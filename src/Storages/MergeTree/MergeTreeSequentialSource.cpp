@@ -14,6 +14,7 @@
 #include <Processors/Sources/NullSource.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/FilterStep.h>
+#include <Columns/shrinkColumnToFit.h>
 #include <Common/logger_useful.h>
 #include <Core/Settings.h>
 #include <Storages/MergeTree/MergeTreeReadersChain.h>
@@ -198,6 +199,7 @@ MergeTreeSequentialSource::MergeTreeSequentialSource(
             addThrottler(read_settings.local_throttler, context->getMutationsThrottler());
             break;
         case Merge:
+        case MergeWithReplicatedStrings:
             addThrottler(read_settings.remote_throttler, context->getMergesThrottler());
             addThrottler(read_settings.local_throttler, context->getMergesThrottler());
             break;
@@ -221,6 +223,8 @@ MergeTreeSequentialSource::MergeTreeSequentialSource(
         .storage_snapshot = storage_snapshot,
     };
 
+    extras.reader_settings.allow_replicated_strings = type == MergeWithReplicatedStrings
+        && read_task_info->mutation_steps.empty() && read_task_info->patch_parts.empty();
     readers = MergeTreeReadTask::createReaders(read_task_info, extras, mark_ranges, patch_ranges, read_request_map, patch_read_request_maps);
 
     if (!readers.prewhere.empty())
@@ -368,11 +372,7 @@ try
             result_column = std::move(mutable_column);
         }
 
-        /// `shrinkToFit` reallocates the column's data. Go through `IColumn::mutate` so a shared
-        /// column is cloned first: mutating a column still referenced elsewhere is a use-after-free hazard.
-        auto mutable_column = IColumn::mutate(std::move(result_column));
-        mutable_column->shrinkToFit();
-        result_column = std::move(mutable_column);
+        shrinkColumnToFit(result_column);
     }
 
     if (!parent_rows_filter.empty())
