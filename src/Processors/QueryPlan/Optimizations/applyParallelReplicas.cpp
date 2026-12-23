@@ -705,6 +705,18 @@ public:
             return;
         }
 
+        /// A top-N of a union branch, which the same top-N above the union restores, goes to the fragment with the read,
+        /// so that the union ships as one fragment instead of one per branch, see `tryTopKThroughUnion`.
+        if (isTopNOfUnionBranch(parent_node))
+        {
+            auto * limit_node = stack[stack.size() - 3].node;
+            std::swap(current_node->step, parent_node->step);
+            parent_node->step->updateInputHeader(current_node->step->getOutputHeader());
+            std::swap(parent_node->step, limit_node->step);
+            limit_node->step->updateInputHeader(parent_node->step->getOutputHeader());
+            return;
+        }
+
         /// Ship the sort with the fragment and merge the already sorted streams on the initiator
         const auto * sorting_step = typeid_cast<const SortingStep *>(parent_step);
         if (sorting_step && sortingCanBeShipped(*sorting_step) && subtreeIsShippable(parent_node))
@@ -782,6 +794,28 @@ private:
             if (auto * node = stack[index - i].node; typeid_cast<const LimitStep *>(node->step.get()))
                 return node;
         return nullptr;
+    }
+
+    /// Whether `sorting_node`, the parent of the split, and the `Limit` above it are a top-N of a union branch which the same
+    /// sort with a limit not larger restores above the union: then each replica may return its own top-N of the branch.
+    [[nodiscard]] bool isTopNOfUnionBranch(const QueryPlan::Node * sorting_node) const
+    {
+        if (stack.size() < 5)
+            return false;
+
+        const auto * branch_sorting = typeid_cast<const SortingStep *>(sorting_node->step.get());
+        const auto * branch_limit = typeid_cast<const LimitStep *>(stack[stack.size() - 3].node->step.get());
+        const auto * outer_sorting = typeid_cast<const SortingStep *>(stack[stack.size() - 5].node->step.get());
+        if (!branch_sorting || !branch_limit || !outer_sorting || !typeid_cast<const UnionStep *>(stack[stack.size() - 4].node->step.get()))
+            return false;
+
+        if (!sortingCanBeShipped(*branch_sorting) || branch_limit->withTies() || branch_limit->getOffset() != 0
+            || branch_sorting->getLimit() != branch_limit->getLimit())
+            return false;
+
+        return outer_sorting->getType() == SortingStep::Type::Full && outer_sorting->getLimit() != 0
+            && outer_sorting->getLimit() <= branch_limit->getLimit()
+            && outer_sorting->getSortDescription() == branch_sorting->getSortDescription();
     }
 
     /// True if any ancestor LIMIT must read till the end (`exact_rows_before_limit`).
