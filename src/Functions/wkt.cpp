@@ -1,5 +1,6 @@
 #include <DataTypes/DataTypeString.h>
 #include <Functions/FunctionFactory.h>
+#include <Functions/FunctionGeometryDomainChecked.h>
 #include <Functions/geometryConverters.h>
 #include <Functions/geometryFormatting.h>
 #include <Columns/ColumnString.h>
@@ -13,7 +14,7 @@ namespace DB
 namespace
 {
 
-class FunctionWKT final : public IFunction
+class FunctionWKT final : public FunctionGeometryDomainChecked
 {
 public:
     static inline const char * name = "wkt";
@@ -40,15 +41,8 @@ public:
         return "(Any) -> String";
     }
 
-    /// Route the column path through the `DataTypes` override below: the base implementation answers
-    /// from the signature above and would skip the geometry-domain check.
-    [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
-    {
-        DataTypes argument_types(arguments.size());
-        for (size_t i = 0; i < arguments.size(); ++i)
-            argument_types[i] = arguments[i].type;
-        return getReturnTypeImpl(argument_types);
-    }
+    /// The `ColumnsWithTypeAndName` overload lives in the base: it forwards to the check below.
+    using FunctionGeometryDomainChecked::getReturnTypeImpl;
 
     [[nodiscard]] DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
     {

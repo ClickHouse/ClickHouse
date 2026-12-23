@@ -1,4 +1,5 @@
 #include <Functions/FunctionFactory.h>
+#include <Functions/FunctionGeometryDomainChecked.h>
 #include <Functions/geometryConverters.h>
 
 #include <Common/Geometry/Relate.h>
@@ -26,7 +27,7 @@ namespace
 {
 
 template <typename CoordinateSystem>
-class FunctionPolygonsEquals final : public IFunction
+class FunctionPolygonsEquals final : public FunctionGeometryDomainChecked
 {
 public:
     static const char * name;
@@ -58,15 +59,8 @@ public:
         return "(Any, Any) -> UInt8";
     }
 
-    /// Route the column path through the `DataTypes` override below: the base implementation answers
-    /// from the signature above and would skip the geometry-domain check.
-    [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
-    {
-        DataTypes argument_types(arguments.size());
-        for (size_t i = 0; i < arguments.size(); ++i)
-            argument_types[i] = arguments[i].type;
-        return getReturnTypeImpl(argument_types);
-    }
+    /// The `ColumnsWithTypeAndName` overload lives in the base: it forwards to the check below.
+    using FunctionGeometryDomainChecked::getReturnTypeImpl;
 
     [[nodiscard]] DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
     {
