@@ -1,4 +1,5 @@
 #include <Core/ProtocolDefines.h>
+#include <Processors/Transforms/ForgetAggregationOfFinalRowsTransform.h>
 #include <Interpreters/Context.h>
 #include <Processors/Merges/FinishAggregatingInOrderTransform.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
@@ -133,6 +134,17 @@ void MergingAggregatedStep::applyOrder(SortDescription input_sort_description)
 }
 
 void MergingAggregatedStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings & settings)
+{
+    transformPipelineImpl(pipeline, settings);
+
+    if (final)
+        pipeline.addSimpleTransform([](const SharedHeader & header)
+        {
+            return std::make_shared<ForgetAggregationOfFinalRowsTransform>(header);
+        });
+}
+
+void MergingAggregatedStep::transformPipelineImpl(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings & settings)
 {
     /// Update values from settings if plan was deserialized.
     /// An optimizer rewrite can build this step from the params of a deserialized `AggregatingStep`,

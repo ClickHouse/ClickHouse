@@ -56,6 +56,8 @@ public:
     [[nodiscard]] QueryPlanStepPtr cloneWithoutMemoryEfficientAggregation() const;
 
 private:
+    void transformPipelineImpl(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings & settings);
+
     [[nodiscard]] std::unique_ptr<MergingAggregatedStep> cloneImpl(bool memory_efficient_aggregation_) const;
 
     void updateOutputHeader() override;

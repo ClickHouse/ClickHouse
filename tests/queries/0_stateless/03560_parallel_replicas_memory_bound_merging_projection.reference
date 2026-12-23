@@ -16,18 +16,19 @@ ExpressionTransform
             (Expression)
             ExpressionTransform × 4
               (MergingAggregated)
-              Resize 4 → 4
-                MergingAggregatedBucketTransform × 4
-                  Resize 1 → 4
-                    GroupingAggregatedTransform 3 → 1
-                      (Union)
-                        (Aggregating)
-                        AggregatingTransform
-                          (Expression)
-                          ExpressionTransform
-                            (ReadFromMergeTree)
-                            MergeTreeSelect(pool: ReadPoolParallelReplicas, algorithm: Thread) 0 → 1
-                        (ReadFromParallelReplicas)
+              ForgetAggregationOfFinalRowsTransform × 4
+                Resize 4 → 4
+                  MergingAggregatedBucketTransform × 4
+                    Resize 1 → 4
+                      GroupingAggregatedTransform 3 → 1
+                        (Union)
+                          (Aggregating)
+                          AggregatingTransform
+                            (Expression)
+                            ExpressionTransform
+                              (ReadFromMergeTree)
+                              MergeTreeSelect(pool: ReadPoolParallelReplicas, algorithm: Thread) 0 → 1
+                          (ReadFromParallelReplicas)
 select sum(b) from pr_t group by a order by a limit 5 offset 500;
 500000
 501000
