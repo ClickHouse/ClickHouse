@@ -1,4 +1,5 @@
 #include <Core/QueryPlanProtocolDefines.h>
+#include <Interpreters/WorkloadMemorySpilling.h>
 #include <Core/Settings.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
@@ -143,9 +144,12 @@ SortingStep::Settings::Settings(const DB::Settings & settings)
     max_bytes_before_remerge = settings[Setting::max_bytes_before_remerge_sort];
     remerge_lowered_memory_bytes_ratio = settings[Setting::remerge_sort_lowered_memory_bytes_ratio];
 
-    max_bytes_ratio_before_external_sort = settings[Setting::max_bytes_ratio_before_external_sort];
-    max_bytes_in_block_before_external_sort = settings[Setting::max_bytes_before_external_sort];
-    max_bytes_in_query_before_external_sort = getMaxBytesInQueryBeforeExternalSort(settings[Setting::max_bytes_ratio_before_external_sort]);
+    if (!isSpillingDrivenByWorkload(settings))
+    {
+        max_bytes_ratio_before_external_sort = settings[Setting::max_bytes_ratio_before_external_sort];
+        max_bytes_in_block_before_external_sort = settings[Setting::max_bytes_before_external_sort];
+        max_bytes_in_query_before_external_sort = getMaxBytesInQueryBeforeExternalSort(settings[Setting::max_bytes_ratio_before_external_sort]);
+    }
     min_bytes_in_block_before_external_sort = settings[Setting::min_bytes_before_external_sort];
 
     max_external_merge_fan_in = settings[Setting::max_external_merge_fan_in];

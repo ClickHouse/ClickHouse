@@ -1,4 +1,5 @@
 #include <Planner/PlannerJoins.h>
+#include <Interpreters/WorkloadMemorySpilling.h>
 
 #include <Columns/ColumnString.h>
 
@@ -476,9 +477,12 @@ JoinAlgorithmParams::JoinAlgorithmParams(const Context & context)
     max_size_to_preallocate_for_joins = settings[Setting::max_size_to_preallocate_for_joins];
     max_threads = settings[Setting::max_threads];
 
-    max_bytes_before_external_join = JoinSettings::getMaxBytesBeforeExternalJoin(
-        settings[Setting::max_bytes_before_external_join],
-        settings[Setting::max_bytes_ratio_before_external_join]);
+    /// With spilling driven by the workload the join stays spillable, but has no static trigger
+    max_bytes_before_external_join = isSpillingDrivenByWorkload(settings)
+        ? std::numeric_limits<UInt64>::max()
+        : JoinSettings::getMaxBytesBeforeExternalJoin(
+            settings[Setting::max_bytes_before_external_join],
+            settings[Setting::max_bytes_ratio_before_external_join]);
 
     initial_query_id = context.getInitialQueryId();
     lock_acquire_timeout = std::chrono::milliseconds(settings[Setting::lock_acquire_timeout].totalMilliseconds());

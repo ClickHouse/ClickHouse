@@ -235,10 +235,9 @@ ProcessList::EntryPtr ProcessList::insert(
             // The same for a resource being recreated: run without a reservation
             if (ResourceLink link = query_context->getWorkloadClassifier()->get(memory_reservation_resource_name); link.unit == CostUnit::MemoryByte)
             {
-                /// With spilling disabled no operator reaches the minimum, so the query reports nothing reclaimable and is never asked to spill
-                const ResourceCost min_bytes_to_spill = settings[Setting::enable_workload_memory_spilling]
-                    ? static_cast<ResourceCost>(settings[Setting::min_bytes_to_spill])
-                    : std::numeric_limits<ResourceCost>::max();
+                const std::optional<ResourceCost> min_bytes_to_spill = settings[Setting::enable_workload_memory_spilling]
+                    ? std::optional<ResourceCost>(settings[Setting::min_bytes_to_spill])
+                    : std::nullopt;
                 memory_reservation = std::make_unique<MemoryReservation>(
                     link, client_info.current_query_id, settings[Setting::reserve_memory], min_bytes_to_spill, admission_deadline);
             }

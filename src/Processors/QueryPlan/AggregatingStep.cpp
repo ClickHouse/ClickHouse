@@ -710,7 +710,9 @@ void AggregatingStep::transformPipelineImpl(QueryPipelineBuilder & pipeline, con
     /// Forget about current totals and extremes. They will be calculated again after aggregation if needed.
     pipeline.dropTotalsAndExtremes();
 
-    bool allow_to_use_two_level_group_by = pipeline.getNumStreams() > 1 || params.max_bytes_before_external_group_by != 0;
+    /// Spilling needs the two-level form
+    bool allow_to_use_two_level_group_by = pipeline.getNumStreams() > 1 || params.max_bytes_before_external_group_by != 0
+        || settings.isSchedulerSpillingEnabled();
 
     /// optimize_aggregation_in_order
     if (!sort_description_for_merging.empty())

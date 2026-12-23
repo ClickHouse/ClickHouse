@@ -1,4 +1,5 @@
 #include <Common/AsyncTaskExecutor.h>
+#include <Interpreters/WorkloadMemorySpilling.h>
 #include <base/arithmeticOverflow.h>
 #include <algorithm>
 #include <ranges>
@@ -2879,7 +2880,7 @@ static Aggregator::Params getAggregatorParams(
         settings[Setting::group_by_overflow_mode],
         group_by_two_level_threshold,
         group_by_two_level_threshold_bytes,
-        Aggregator::Params::getMaxBytesBeforeExternalGroupBy(
+        isSpillingDrivenByWorkload(settings) ? 0 : Aggregator::Params::getMaxBytesBeforeExternalGroupBy(
             settings[Setting::max_bytes_before_external_group_by], settings[Setting::max_bytes_ratio_before_external_group_by]),
         settings[Setting::min_bytes_before_external_group_by],
         settings[Setting::empty_result_for_aggregation_by_empty_set]

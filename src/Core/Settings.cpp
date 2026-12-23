@@ -5281,11 +5281,12 @@ This setting takes effect only if MEMORY RESERVATION resource is created.
 )", BETA, \
         {"26.10", 0, 64_MiB, "New setting for dynamic spilling via workloads."}) \
     DECLARE(Bool, enable_workload_memory_spilling, true, R"(
-Used in workload scheduling. Allows the scheduler to ask the query to spill reclaimable memory to disk when its workload or a parent workload is above its soft memory limit.
-When disabled, the scheduler never asks the query to spill. Memory reservation, eviction at the hard `max_memory` limit, and spill thresholds such as `max_bytes_before_external_group_by` are not affected.
+Used in workload scheduling. Chooses how a query that runs under a workload memory reservation spills to disk.
+When enabled, the workload scheduler decides: it asks the query to spill reclaimable memory when its workload or a parent workload is above its soft memory limit, and the static thresholds `max_bytes_before_external_*` and `max_bytes_ratio_before_external_*` of `GROUP BY`, `ORDER BY`, `JOIN`, `DISTINCT`, `LIMIT BY` and `IN` sets do not apply, even if set explicitly. Then a query whose workloads have no soft limit spills nothing before the hard `max_memory` limit.
+When disabled, the static thresholds apply and the scheduler never asks the query to spill. Memory reservation and eviction at the hard `max_memory` limit are not affected.
 This setting takes effect only if MEMORY RESERVATION resource is created.
 )", BETA, \
-        {"27.1", true, true, "New setting to disable workload spilling for a query."}) \
+        {"27.1", true, true, "New setting that chooses between spilling driven by workloads and the static spill thresholds `max_bytes_before_external_*`."}) \
     DECLARE(UInt64, max_network_bandwidth, 0, R"(
 Limits the speed of the data exchange over the network in bytes per second. This setting applies to every query.
 

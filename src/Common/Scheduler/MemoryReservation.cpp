@@ -47,11 +47,12 @@ namespace
     constexpr ResourceCost RECLAIMABLE_REPORT_RATIO = 8;
 }
 
-MemoryReservation::MemoryReservation(ResourceLink link, const String & id_, ResourceCost reserved_size_, ResourceCost min_bytes_to_spill_,
+MemoryReservation::MemoryReservation(ResourceLink link, const String & id_, ResourceCost reserved_size_, std::optional<ResourceCost> min_bytes_to_spill_,
                                      std::chrono::steady_clock::time_point admission_deadline_)
     : ResourceAllocation(*link.allocation_queue, id_)
     , reserved_size(reserved_size_)
-    , min_bytes_to_spill(min_bytes_to_spill_)
+    , spilling_enabled(min_bytes_to_spill_.has_value())
+    , min_bytes_to_spill(min_bytes_to_spill_.value_or(0))
     , approved_increment(CurrentMetrics::MemoryReservationApproved, 0)
     , demand_increment(CurrentMetrics::MemoryReservationDemand, 0)
     , reclaimable_increment(CurrentMetrics::MemoryReservationReclaimable, 0)
@@ -284,6 +285,9 @@ void MemoryReservation::notifySpillRequested()
 
 ResourceCost MemoryReservation::updateReclaimable(const ISpillable * spillable, bool report)
 {
+    if (!spilling_enabled)
+        return 0;
+
     ResourceCost total_bytes = 0;
     {
         std::lock_guard report_lock(spillable->report_mutex);
@@ -352,7 +356,7 @@ ResourceCost MemoryReservation::takeSpillRequest(
     if (entry.scheduled_owner != scheduled_owner)
         return 0;
     entry.scheduled_owner = nullptr;
-    if (spillable_bytes <= 0 || spillable_bytes < min_bytes_to_spill)
+    if (!spilling_enabled || spillable_bytes <= 0 || spillable_bytes < min_bytes_to_spill)
         return 0;
 
     if (kill_reason || fail_reason || removed || enqueued_spill <= 0)

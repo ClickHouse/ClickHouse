@@ -1,4 +1,5 @@
 #include <Processors/QueryPlan/DistinctStep.h>
+#include <Interpreters/WorkloadMemorySpilling.h>
 #include <Core/QueryPlanProtocolDefines.h>
 #include <Core/Settings.h>
 #include <Core/SettingsQuirks.h>
@@ -83,8 +84,11 @@ DistinctStep::Settings::Settings(const DB::Settings & settings_)
     max_block_size = settings_[Setting::max_block_size];
     prefer_external_sort_block_bytes = settings_[Setting::prefer_external_sort_block_bytes];
 
-    max_bytes_before_external_distinct = settings_[Setting::max_bytes_before_external_distinct];
-    max_bytes_ratio_before_external_distinct = settings_[Setting::max_bytes_ratio_before_external_distinct];
+    if (!isSpillingDrivenByWorkload(settings_))
+    {
+        max_bytes_before_external_distinct = settings_[Setting::max_bytes_before_external_distinct];
+        max_bytes_ratio_before_external_distinct = settings_[Setting::max_bytes_ratio_before_external_distinct];
+    }
 
     max_external_merge_fan_in = settings_[Setting::max_external_merge_fan_in];
     min_free_disk_space = settings_[Setting::min_free_disk_space_for_temporary_data];
