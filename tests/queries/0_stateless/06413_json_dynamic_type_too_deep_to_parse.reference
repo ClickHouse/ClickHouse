@@ -19,4 +19,4 @@ Dynamic, CAST from String	TOO_DEEP_AST	1
 JSONExtract deep, shallow	1	0
 rows stored	0
 -- stored rows with such a type are read and merged
-2	321
+2	1

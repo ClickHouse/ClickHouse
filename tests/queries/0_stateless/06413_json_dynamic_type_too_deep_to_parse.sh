@@ -8,10 +8,6 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
-# The depth limit is 150 in debug and sanitizer builds and 300 in release builds, so these depths cross
-# the limit of both build kinds. No depth is printed.
-DEPTHS="$(seq 70 80) $(seq 145 155)"
-
 function literal()
 {
     local open close
@@ -35,8 +31,6 @@ function report_seen()
     fi
 }
 
-echo "-- the boundary of CAST to Dynamic is the boundary of the type parser"
-
 # ok, refused (the parser's depth errors) or the unexpected error.
 function outcome()
 {
@@ -50,6 +44,20 @@ function outcome()
         echo "$res"
     fi
 }
+
+# The depth limit is 150 in debug and sanitizer builds, where the parser refuses an Array nested 75 times,
+# and 300 in release builds, so the depths cross the limit of this build. Debug and sanitizer builds use
+# only the lower depths: under TSan, recursions over a value nested about 150 times exceed the allowed stack.
+# No depth is printed.
+if [ "$(outcome "SELECT defaultValueOfTypeName(concat(repeat('Array(', 80), 'UInt8', repeat(')', 80))) FORMAT Null")" = refused ]; then
+    DEPTHS=$(seq 70 80)
+    DEEP_DEPTH=80
+else
+    DEPTHS="$(seq 70 80) $(seq 145 155)"
+    DEEP_DEPTH=160
+fi
+
+echo "-- the boundary of CAST to Dynamic is the boundary of the type parser"
 
 accepted=0
 refused=0
@@ -118,11 +126,11 @@ for t in t_json:j t_dyn:d; do
 done
 
 echo "-- a value deeper than the limit is refused on every path where its type is inferred or cast"
-DEEP=$(literal 160)
+DEEP=$(literal "$DEEP_DEPTH")
 $CLICKHOUSE_CLIENT -q "
-    CREATE TABLE t_json_160 (j JSON) ENGINE = Memory;
-    CREATE TABLE t_json_shared_160 (j JSON(max_dynamic_paths = 0)) ENGINE = Memory;
-    CREATE TABLE t_dyn_160 (d Dynamic) ENGINE = Memory;
+    CREATE TABLE t_json_deep (j JSON) ENGINE = Memory;
+    CREATE TABLE t_json_shared_deep (j JSON(max_dynamic_paths = 0)) ENGINE = Memory;
+    CREATE TABLE t_dyn_deep (d Dynamic) ENGINE = Memory;
 "
 
 function refused_with()
@@ -137,33 +145,33 @@ function refused_with()
     fi
 }
 
-refused_with "JSON, INSERT SELECT" <<< "INSERT INTO t_json_160 SELECT '{\"a\":$DEEP}' SETTINGS input_format_json_max_depth = 1000"
-refused_with "JSON, JSONEachRow" <<< "INSERT INTO t_json_160 SETTINGS input_format_json_max_depth = 1000 FORMAT JSONEachRow {\"j\":{\"a\":$DEEP}}"
-refused_with "JSON shared data, INSERT SELECT" <<< "INSERT INTO t_json_shared_160 SELECT '{\"a\":$DEEP}' SETTINGS input_format_json_max_depth = 1000"
-refused_with "Dynamic, VALUES" <<< "INSERT INTO t_dyn_160 SETTINGS input_format_json_max_depth = 1000 VALUES ($DEEP)"
-refused_with "Dynamic, JSONEachRow" <<< "INSERT INTO t_dyn_160 SETTINGS input_format_json_max_depth = 1000 FORMAT JSONEachRow {\"d\":$DEEP}"
-refused_with "Dynamic, CAST" <<< "INSERT INTO t_dyn_160 SELECT CAST($DEEP AS Dynamic)"
-refused_with "Dynamic, CAST from String" <<< "INSERT INTO t_dyn_160 SELECT CAST('$DEEP' AS Dynamic) SETTINGS cast_string_to_dynamic_use_inference = 1, input_format_json_max_depth = 1000"
+refused_with "JSON, INSERT SELECT" <<< "INSERT INTO t_json_deep SELECT '{\"a\":$DEEP}' SETTINGS input_format_json_max_depth = 1000"
+refused_with "JSON, JSONEachRow" <<< "INSERT INTO t_json_deep SETTINGS input_format_json_max_depth = 1000 FORMAT JSONEachRow {\"j\":{\"a\":$DEEP}}"
+refused_with "JSON shared data, INSERT SELECT" <<< "INSERT INTO t_json_shared_deep SELECT '{\"a\":$DEEP}' SETTINGS input_format_json_max_depth = 1000"
+refused_with "Dynamic, VALUES" <<< "INSERT INTO t_dyn_deep SETTINGS input_format_json_max_depth = 1000 VALUES ($DEEP)"
+refused_with "Dynamic, JSONEachRow" <<< "INSERT INTO t_dyn_deep SETTINGS input_format_json_max_depth = 1000 FORMAT JSONEachRow {\"d\":$DEEP}"
+refused_with "Dynamic, CAST" <<< "INSERT INTO t_dyn_deep SELECT CAST($DEEP AS Dynamic)"
+refused_with "Dynamic, CAST from String" <<< "INSERT INTO t_dyn_deep SELECT CAST('$DEEP' AS Dynamic) SETTINGS cast_string_to_dynamic_use_inference = 1, input_format_json_max_depth = 1000"
 $CLICKHOUSE_CLIENT -q "SELECT 'JSONExtract deep, shallow', JSONExtract('{\"a\":$DEEP}', 'a', 'Dynamic') IS NULL, JSONExtract('{\"a\":[[1]]}', 'a', 'Dynamic') IS NULL SETTINGS input_format_json_max_depth = 1000"
-$CLICKHOUSE_CLIENT -q "SELECT 'rows stored', (SELECT count() FROM t_json_160) + (SELECT count() FROM t_json_shared_160) + (SELECT count() FROM t_dyn_160)"
+$CLICKHOUSE_CLIENT -q "SELECT 'rows stored', (SELECT count() FROM t_json_deep) + (SELECT count() FROM t_json_shared_deep) + (SELECT count() FROM t_dyn_deep)"
 
 echo "-- stored rows with such a type are read and merged"
 # Serialization v3 writes the variant types of a part in binary; v2 writes their names, which cannot be read back.
 $CLICKHOUSE_CLIENT -q "
     CREATE TABLE t_stored (d Dynamic) ENGINE = MergeTree ORDER BY tuple()
         SETTINGS replace_long_file_name_to_hash = 1, max_file_name_length = 127, dynamic_serialization_version = 'v3';
-    -- RowBinary with binary-encoded types: the value Array(...160...(UInt8)) [[...7...]] is stored without type inference.
-    INSERT INTO t_stored SELECT d FROM format(RowBinary, 'd Dynamic', unhex(concat(repeat('1E', 160), '01', repeat('01', 160), '07')));
-    INSERT INTO t_stored SELECT d FROM format(RowBinary, 'd Dynamic', unhex(concat(repeat('1E', 160), '01', repeat('01', 160), '07')));
+    -- RowBinary with binary-encoded types: the value [[...7...]] of an Array(...(UInt8)) nested $DEEP_DEPTH times is stored without type inference.
+    INSERT INTO t_stored SELECT d FROM format(RowBinary, 'd Dynamic', unhex(concat(repeat('1E', $DEEP_DEPTH), '01', repeat('01', $DEEP_DEPTH), '07')));
+    INSERT INTO t_stored SELECT d FROM format(RowBinary, 'd Dynamic', unhex(concat(repeat('1E', $DEEP_DEPTH), '01', repeat('01', $DEEP_DEPTH), '07')));
     OPTIMIZE TABLE t_stored FINAL;
-    SELECT count(), length(toString(any(d))) FROM t_stored;
+    SELECT count(), length(toString(any(d))) = 2 * $DEEP_DEPTH + 1 FROM t_stored;
 "
 
 $CLICKHOUSE_CLIENT -q "
     DROP TABLE t_json;
     DROP TABLE t_dyn;
-    DROP TABLE t_json_160;
-    DROP TABLE t_json_shared_160;
-    DROP TABLE t_dyn_160;
+    DROP TABLE t_json_deep;
+    DROP TABLE t_json_shared_deep;
+    DROP TABLE t_dyn_deep;
     DROP TABLE t_stored;
 "
