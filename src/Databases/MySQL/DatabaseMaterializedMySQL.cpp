@@ -37,6 +37,7 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int ABORTED;
+    extern const int ACCESS_DENIED;
     extern const int BAD_ARGUMENTS;
     extern const int CANNOT_BACKUP_TABLE;
     extern const int CANNOT_GET_CREATE_TABLE_QUERY;
@@ -473,7 +474,19 @@ bool DatabaseMaterializedMySQL::replicationMessagesAreVisible(const ContextAcces
     /// The policies for the whole database are found for any name of a table (the empty name is not a table).
     auto has_row_policy = [&](const String & table)
     {
-        const auto filter = access.getRowPolicyFilter(database, table, RowPolicyFilterType::SELECT_FILTER);
+        RowPolicyFilterPtr filter;
+        try
+        {
+            filter = access.getRowPolicyFilter(database, table, RowPolicyFilterType::SELECT_FILTER);
+        }
+        catch (const Exception & e)
+        {
+            /// The table has row policies, but none of them are for the user, and `throw_on_unmatched_row_policies`
+            /// is enabled: the user is not allowed to read any row of the table.
+            if (e.code() == ErrorCodes::ACCESS_DENIED)
+                return true;
+            throw;
+        }
         return filter && !filter->isAlwaysTrue();
     };
 

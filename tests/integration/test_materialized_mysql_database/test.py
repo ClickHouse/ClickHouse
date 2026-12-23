@@ -354,6 +354,9 @@ def check_restricted_diagnostics(db):
     node.query(f"GRANT SHOW TABLES ON {db}.* TO mm_metadata_reader")
     node.query(f"GRANT SELECT ON {db}.* TO mm_policy_reader")
     node.query(f"CREATE ROW POLICY OR REPLACE mm_policy ON {db}.t USING id = 3 TO mm_policy_reader")
+    # The user who can read everything: with `throw_on_unmatched_row_policies` (enabled in the tests)
+    # a user who has no policy for the table is not allowed to read it.
+    node.query(f"CREATE ROW POLICY OR REPLACE mm_policy_all ON {db}.t USING 1 TO default")
 
     tables_query = (
         f"SELECT table, message IN ('', '{HIDDEN_MESSAGE}'), message LIKE '%as a statement%' "
@@ -383,6 +386,7 @@ def check_restricted_diagnostics(db):
             assert "`other`" in error and "`t`" in error and "not allowed to see" not in error
     finally:
         node.query(f"DROP ROW POLICY IF EXISTS mm_policy ON {db}.t")
+        node.query(f"DROP ROW POLICY IF EXISTS mm_policy_all ON {db}.t")
         for user in users:
             node.query(f"DROP USER IF EXISTS {user}")
 
