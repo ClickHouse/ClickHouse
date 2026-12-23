@@ -3373,7 +3373,8 @@ ColumnWithTypeAndName ORCColumnToCHColumn::readColumnFromORCColumn(
                 const RequestedTypeCastSettings cast_settings{
                     .null_as_default = null_as_default,
                     .case_insensitive = case_insensitive_matching,
-                    .check_conversion_from_numbers_to_enum = format_settings.check_conversion_from_numbers_to_enum};
+                    .check_conversion_from_numbers_to_enum = format_settings.check_conversion_from_numbers_to_enum,
+                    .format_settings = &format_settings};
                 if (branch_null_maps[i])
                     castColumnToRequestedType(branch_non_nullable, branch_hints[i], *branch_null_maps[i], cast_settings);
                 else
@@ -3642,7 +3643,8 @@ ColumnWithTypeAndName ORCColumnToCHColumn::readColumnFromORCColumn(
                 const RequestedTypeCastSettings cast_settings{
                     .null_as_default = null_as_default && key_type_requested,
                     .case_insensitive = case_insensitive_matching,
-                    .check_conversion_from_numbers_to_enum = format_settings.check_conversion_from_numbers_to_enum};
+                    .check_conversion_from_numbers_to_enum = format_settings.check_conversion_from_numbers_to_enum,
+                    .format_settings = &format_settings};
                 castColumnToRequestedType(key_column, key_type_hint, cast_settings);
             }
 
@@ -4081,7 +4083,8 @@ void ORCColumnToCHColumn::orcColumnsToCHChunk(
         const RequestedTypeCastSettings cast_settings{
             .null_as_default = null_as_default,
             .case_insensitive = case_insensitive_matching,
-            .check_conversion_from_numbers_to_enum = format_settings.check_conversion_from_numbers_to_enum};
+            .check_conversion_from_numbers_to_enum = format_settings.check_conversion_from_numbers_to_enum,
+            .format_settings = &format_settings};
         castColumnToRequestedType(column, header_column.type, cast_settings, column_i, block_missing_values);
         columns_list.push_back(std::move(column.column));
     }

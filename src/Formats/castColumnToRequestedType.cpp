@@ -244,7 +244,9 @@ void castImpl(
     }
     else
     {
-        InternalCastSettings internal_settings{.check_conversion_from_numbers_to_enum = settings.check_conversion_from_numbers_to_enum};
+        InternalCastSettings internal_settings{
+            .check_conversion_from_numbers_to_enum = settings.check_conversion_from_numbers_to_enum,
+            .format_settings = settings.format_settings};
         if (settings.tuple_elements_by_name)
             internal_settings.tuple_elements_matching
                 = settings.case_insensitive ? TupleElementsMatching::ByNameCaseInsensitive : TupleElementsMatching::ByName;
