@@ -1,11 +1,11 @@
 #include <DataTypes/DataTypeString.h>
 #include <Functions/FunctionFactory.h>
+#include <Functions/FunctionGeometryDomainChecked.h>
 #include <Functions/geometryConverters.h>
 #include <Functions/geometryFormatting.h>
 #include <Columns/ColumnString.h>
+#include <IO/WriteBufferFromVector.h>
 
-#include <locale>
-#include <string>
 #include <memory>
 
 namespace DB
@@ -14,7 +14,7 @@ namespace DB
 namespace
 {
 
-class FunctionWKT final : public IFunction
+class FunctionWKT final : public FunctionGeometryDomainChecked
 {
 public:
     static inline const char * name = "wkt";
@@ -41,9 +41,19 @@ public:
         return "(Any) -> String";
     }
 
+    /// The `ColumnsWithTypeAndName` overload lives in the base: it forwards to the check below.
+    using FunctionGeometryDomainChecked::getReturnTypeImpl;
+
+    [[nodiscard]] DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
+    {
+        /// A non-geometry argument is refused during analysis, not only once a row reaches `executeImpl`.
+        checkGeometryArgumentIsGeometry(arguments[0]);
+        return make_intrusive<DataTypeString>();
+    }
+
     [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
     {
-        return std::make_shared<DataTypeString>();
+        return make_intrusive<DataTypeString>();
     }
 
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
@@ -51,26 +61,20 @@ public:
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & /*result_type*/, size_t input_rows_count) const override
     {
         auto res_column = ColumnString::create();
-        const std::locale locale(std::locale::classic(), new ShortestFloatNumPut);
+        auto & chars = res_column->getChars();
+        auto & offsets = res_column->getOffsets();
+        offsets.resize(input_rows_count);
 
-        callOnGeometryDataType<CartesianPoint>(arguments[0].type, [&] (const auto & type)
+        const GeometryKind kind = getGeometryKind(arguments[0].type);
+        ColumnGeometries geometries(arguments[0].column, kind, RingCorrection::None, input_rows_count);
+
+        WriteBufferFromVector<ColumnString::Chars> out(chars);
+        for (size_t i = 0; i < input_rows_count; ++i)
         {
-            using TypeConverter = std::decay_t<decltype(type)>;
-            using Converter = typename TypeConverter::Type;
-
-            auto figures = Converter::convert(arguments[0].column->convertToFullColumnIfConst());
-
-            for (size_t i = 0; i < input_rows_count; ++i)
-            {
-                std::stringstream str; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-                str.exceptions(std::ios::failbit);
-                str.imbue(locale);
-                str << boost::geometry::wkt(figures[i]);
-                std::string serialized = str.str();
-                res_column->insertData(serialized.data(), serialized.size());
-            }
+            writeWKT(out, geometries.get(i), kind);
+            offsets[i] = out.count();
         }
-        );
+        out.finalize();
 
         return res_column;
     }

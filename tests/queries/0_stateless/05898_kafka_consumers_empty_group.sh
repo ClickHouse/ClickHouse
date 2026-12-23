@@ -7,7 +7,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
-# A consumer with an empty `kafka_group_name` made every read of `system.kafka_consumers` fail with `Local: Unknown group`.
+# A consumer with an empty `kafka_group_name` cannot subscribe, and it made every read of `system.kafka_consumers` fail.
 
 name="${CLICKHOUSE_TEST_UNIQUE_NAME}"
 topic=$(echo "${name}" | tr '_' '-')
@@ -44,7 +44,7 @@ $CLICKHOUSE_CLIENT --allow_kafka_offsets_storage_in_keeper 1 -q "
 
 # Wait until the Kafka consumer failed to subscribe and the Kafka2 consumer was used once.
 query="
-    SELECT table, if(table LIKE '%kafka2', toUnixTimestamp64Micro(last_used) > 0, arrayExists(x -> x LIKE '%Unknown group%', exceptions.text)) AS ready
+    SELECT table, if(table LIKE '%kafka2', toUnixTimestamp64Micro(last_used) > 0, arrayExists(x -> x LIKE '%the name of the consumer group is empty%', exceptions.text)) AS ready
     FROM system.kafka_consumers WHERE database = currentDatabase() ORDER BY table"
 for _ in {1..600}; do
     [ "$($CLICKHOUSE_CLIENT -q "SELECT countIf(ready) FROM (${query})" 2>/dev/null)" = 2 ] && break

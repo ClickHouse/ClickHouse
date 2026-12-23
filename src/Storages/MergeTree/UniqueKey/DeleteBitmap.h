@@ -3,6 +3,7 @@
 #include <base/types.h>
 #include <Common/TransactionID.h>
 #include <Columns/IColumn.h>
+#include <Storages/MergeTree/UniqueKey/DeleteBitmap_fwd.h>
 
 #include <map>
 #include <memory>
@@ -25,10 +26,6 @@ class WriteBuffer;
 
 using BitmapVersion = CSN;
 
-class DeleteBitmap;
-using DeleteBitmapPtr = std::shared_ptr<DeleteBitmap>;
-using ConstDeleteBitmapPtr = std::shared_ptr<const DeleteBitmap>;
-
 struct DeleteRowsWithPart
 {
     String part_name;
@@ -49,8 +46,9 @@ constexpr CSN UNBOUNDED_CSN = Tx::MaxCommittedCSN;
   * auto-upgrades to `roaring::Roaring64Map` on the first value above. The
   * choice is internal — the public API is uniformly `UInt64`.
   *
-  * Persistence: one file per bitmap version, named for the part it kills and
-  * kept in the part that wrote it (see the naming block below). Format (all little-endian on the wire):
+  * Persistence: one file per bitmap version, or, for a merge, one file holding the union of its sources' versions,
+  * named for the part it kills and kept in the part that wrote it (see the naming block below). Format (all
+  * little-endian on the wire):
   *   magic(4) "RBM1" | version(4) | body_size(4) | body[body_size] | crc32(4)
   * `version` (`VERSION_R32` / `VERSION_R64`) selects which roaring layout
   * the body uses. CRC covers the LE-encoded magic + version + body_size +
@@ -79,10 +77,6 @@ public:
     /// True if `row` is set.
     [[nodiscard]] bool contains(UInt64 row) const;
 
-    /// Build a per-row keep mask (1=keep, 0=deleted) for rows [`begin`, `begin` + `n`) into `out_keep`;
-    /// returns the number kept. Caller sizes `out_keep` to `n`.
-    size_t buildKeepFilterRange(UInt64 begin, size_t n, UInt8 * out_keep) const;
-
     /// Zero `filter[row - begin]` for every set row in [`begin`, `begin` + `n`); returns how many rows that is.
     size_t clearInFilter(UInt64 begin, size_t n, UInt8 * filter) const;
 
@@ -100,12 +94,13 @@ public:
     /// True if no bits are set.
     [[nodiscard]] bool empty() const;
 
-    /// |bitmap ∩ [begin, end)|, computed as `rank(end-1) - rank(begin-1)`.
-    /// O(log N) per `rank` on bitset containers, O(log K) on array containers.
+    /// |bitmap ∩ [begin, end)|. In 32-bit mode reads only the containers the range covers, not the ones before it.
     [[nodiscard]] size_t rangeCardinality(UInt64 begin, UInt64 end) const;
 
     /// All set row indices in ascending order. O(cardinality).
     [[nodiscard]] std::vector<UInt64> toVector() const;
+    /// Call `visit` on every set row in ascending order, without materializing them.
+    void forEach(const std::function<void(UInt64)> & visit) const;
     [[nodiscard]] IColumn::Permutation toPermutation() const;
 
     /// Portable-serialized size + a small entry overhead. Stable proxy for
@@ -124,8 +119,8 @@ public:
     ///   carried  `<writer>/delete_bitmap_{csn}_for_{target_part_name}.rbm`
     ///
     /// A writer cannot name its own csn -- that arrives after the commit point -- so a staged
-    /// bitmap takes its writer's `creation_csn`. A carried one was copied in from another part by
-    /// a merge, so its version has to survive the copy, and the name is where it is kept.
+    /// bitmap takes its writer's `creation_csn`. A carried one is written by a merge and has every
+    /// version its sources held, up to the csn in its name.
     /// The csn leads the target because a part name ends in a number: with a trailing csn,
     /// `delete_bitmap_for_all_1_5_1_19.rbm` reads as either target `all_1_5_1` at 19 or target
     /// `all_1_5_1_19`.
@@ -167,6 +162,22 @@ private:
 
     [[nodiscard]] bool is64Bit() const;
     void upgradeTo64();
+};
+
+/// Counts a `DeleteBitmap`'s set rows before a given row below `rows_count`, from per-container counts taken once.
+/// Borrows the bitmap.
+class DeleteBitmapPrefixCounts
+{
+public:
+    DeleteBitmapPrefixCounts(const DeleteBitmap & bitmap_, UInt64 rows_count);
+
+    /// |bitmap ∩ [0, `row`)|, for `row` < `rows_count`.
+    [[nodiscard]] UInt64 countBefore(UInt64 row) const;
+
+private:
+    const DeleteBitmap & bitmap;
+    /// Set rows before each container, so a lookup reads only the container holding `row`; empty for an empty bitmap.
+    std::vector<UInt64> before_container;
 };
 
 /// Result of a tolerant, non-throwing `.rbm` parse for inspection tooling

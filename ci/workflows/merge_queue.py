@@ -16,15 +16,22 @@ workflow = Workflow.Config(
     engine=Workflow.Engine.GH_ACTIONS,
     jobs=[
         JobConfigs.style_check,
+        # The whole Fast test set on the merge group state. The targeted stateless check
+        # below runs only the tests selected for the change, and a change at the top of a
+        # function that thousands of tests execute has no coverage region narrow enough to
+        # select from (`max_precise_region_owners`), so a test the PR breaks without touching
+        # it reaches `master`: e.g. `05628_aggregate_function_explicit_state_version_0` after
+        # https://github.com/ClickHouse/ClickHouse/pull/125411. Fast test builds its own
+        # binary, so it runs beside `Build (amd_release)` and is not on the critical path.
+        # The full `amd_release` stateless suite runs in `MasterTests` instead.
         JobConfigs.fast_test,
-        *[job for job in JobConfigs.build_jobs if job.name == "Build (amd_binary)"],
-        # Rerun the PR's targeted selection (its changed tests and the tests
-        # covering its changed lines) against the merge group state, so a PR that
-        # was tested against an older `master` is re-validated on the state it
-        # will actually merge into - catching a PR that breaks a test it touches
-        # or covers once combined with the `master` commits ahead of it in the
-        # queue. The queue is meant to fail fast: both jobs stop at 3 failed
-        # tests, and at 30 minutes from their start without failing.
+        # Only the binary is needed here, so drop the package artifacts the release build
+        # also provides (the merge queue has no config for them).
+        *[
+            job.set_provides(ArtifactNames.CH_AMD_RELEASE, reset=True)
+            for job in JobConfigs.release_build_jobs
+            if job.name == "Build (amd_release)"
+        ],
         *JobConfigs.stateless_tests_targeted_mq_jobs,
         *JobConfigs.integration_test_targeted_mq_jobs,
         # Reruns the documentation examples against the merge group state, so a
@@ -48,7 +55,7 @@ workflow = Workflow.Config(
         *[
             a
             for a in ArtifactConfigs.clickhouse_binaries
-            if a.name == ArtifactNames.CH_AMD_BINARY
+            if a.name == ArtifactNames.CH_AMD_RELEASE
         ],
     ],
     dockers=DOCKERS,
@@ -57,8 +64,15 @@ workflow = Workflow.Config(
     enable_report=True,
     enable_cidb=True,
     enable_merge_ready_status=True,
+    # GitHub removes a failing pull request from the queue only when its group is the
+    # first one. Until then every group built on top of it is lost. A failed job
+    # that passed in the group below shows that the pull request of the group is the
+    # one to remove, so it is removed at once. See `ci/praktika/merge_queue.py`.
+    enable_merge_queue_culprit_removal=True,
     enable_commit_status_on_failure=True,
     enable_job_filtering_by_changes=True,
+    # The Config Workflow stores the PR diff once for the jobs that select tests by it.
+    ext={"enable_change_diff": True},
     workflow_filter_hooks=[should_skip_merge_queue_job],
     pre_hooks=[
         "python3 ./ci/jobs/scripts/workflow_hooks/store_data.py",

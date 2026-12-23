@@ -1,68 +1,277 @@
 #include <Storages/System/StorageSystemGrants.h>
+#include <Storages/System/IStorageSystemOneBlock.h>
 #include <Storages/System/SystemTableSourceRegistry.h>
 #include <Storages/System/StorageSystemPrivileges.h>
+#include <Storages/VirtualColumnUtils.h>
 #include <DataTypes/DataTypeEnum.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
+#include <DataTypes/DataTypeUUID.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Columns/ColumnString.h>
+#include <Columns/ColumnConst.h>
+#include <Columns/ColumnSet.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnsNumber.h>
 #include <Access/AccessControl.h>
 #include <Access/Common/AccessRightsElement.h>
 #include <Access/Role.h>
 #include <Access/User.h>
+#include <Functions/IFunction.h>
+#include <Interpreters/ActionsDAG.h>
 #include <Interpreters/Context.h>
-#include <boost/range/algorithm_ext/push_back.hpp>
+#include <Interpreters/ExpressionActions.h>
+#include <Interpreters/PreparedSets.h>
+#include <Interpreters/Set.h>
+#include <Processors/ISource.h>
+#include <Processors/QueryPlan/Optimizations/actionsDAGUtils.h>
+#include <Processors/QueryPlan/QueryPlan.h>
+#include <Processors/QueryPlan/SourceStepWithFilter.h>
+#include <QueryPipeline/Pipe.h>
+#include <QueryPipeline/QueryPipelineBuilder.h>
 #include <IO/WriteBufferFromString.h>
+#include <algorithm>
 
 namespace DB
 {
+namespace
+{
+
+bool isGranteeName(const ActionsDAG::Node * node)
+{
+    return node->type == ActionsDAG::ActionType::INPUT
+        && node->result_type->isNullable() && isString(removeNullable(node->result_type))
+        && (node->result_name == "user_name" || node->result_name == "role_name");
+}
+
+bool isStringConstant(const ActionsDAG::Node * node)
+{
+    return node->type == ActionsDAG::ActionType::COLUMN && node->column && isString(removeNullable(node->result_type));
+}
+
+/// Evaluating arbitrary expressions on entities with no grants could throw even though they produce no rows.
+bool canFilterGrantees(const ActionsDAG::Node * predicate, size_t num_grantees)
+{
+    const auto * node = skipAliases(predicate);
+    if (node->type != ActionsDAG::ActionType::FUNCTION)
+        return false;
+
+    const auto & name = node->function_base->getName();
+    if (name == "and" || name == "or")
+        return std::ranges::all_of(node->children, [num_grantees](const auto * child) { return canFilterGrantees(child, num_grantees); });
+
+    if (node->children.size() != 2)
+        return false;
+
+    const auto * lhs = skipAliases(node->children[0]);
+    const auto * rhs = skipAliases(node->children[1]);
+    if (name == "equals")
+        return (isGranteeName(lhs) && isStringConstant(rhs)) || (isGranteeName(rhs) && isStringConstant(lhs));
+    if (name == "in")
+    {
+        if (!isGranteeName(lhs) || rhs->type != ActionsDAG::ActionType::COLUMN || !rhs->column)
+            return false;
+
+        const auto * column_set = checkAndGetColumn<ColumnSet>(&rhs->column->getDataColumn());
+        if (!column_set)
+            return false;
+
+        /// A concurrent insert into a `Set` table can change the final predicate after this
+        /// prefilter has discarded an entity.
+        const auto future_set = column_set->getData();
+        if (!future_set || future_set->isMutableDuringQuery())
+            return false;
+
+        /// For a broad `IN`, building and probing the name columns can cost more than expanding
+        /// the grants, especially for users with only inherited privileges. Leave it to the final filter.
+        const auto set = future_set->get();
+        if (!set || set->getTotalRowCount() > num_grantees / 2)
+            return false;
+
+        /// Probing a non-string key can throw for a name that never reaches the final filter.
+        const auto & key_types = set->getDataTypes();
+        return key_types.size() == 1 && isString(removeNullable(key_types.front()));
+    }
+    return false;
+}
+
+std::vector<UUID> getGranteeIDs(const AccessControl & access_control, const ActionsDAG * predicate, const ContextPtr & context)
+{
+    ActionsDAG::NodeRawConstPtrs atoms;
+    if (predicate)
+        atoms = ActionsDAG::extractConjunctionAtoms(skipAliases(predicate->getOutputs().at(0)));
+
+    /// A single top-level equality bounds the candidates. The final filter checks all other conditions.
+    for (const auto * atom : atoms)
+    {
+        const auto * node = skipAliases(atom);
+        if (node->type != ActionsDAG::ActionType::FUNCTION || node->function_base->getName() != "equals" || node->children.size() != 2)
+            continue;
+
+        const auto * column = skipAliases(node->children[0]);
+        const auto * value = skipAliases(node->children[1]);
+        if (!isGranteeName(column))
+            std::swap(column, value);
+        if (!isGranteeName(column) || !isStringConstant(value))
+            continue;
+        if (value->column->isNullAt(0))
+            return {};
+
+        const auto type = column->result_name == "user_name" ? AccessEntityType::USER : AccessEntityType::ROLE;
+        const String name(value->column->getDataAt(0));
+
+        /// As in `system.users`, look up the name in every storage to include shadowed entries.
+        /// Resolve each UUID through `AccessControl` just as the full scan does.
+        std::vector<UUID> matches;
+        for (const auto & storage : access_control.getStorages())
+            if (auto id = storage->find(type, name))
+                matches.push_back(*id);
+        return matches;
+    }
+
+    std::vector<UUID> ids = access_control.findAll<User>();
+    ids.append_range(access_control.findAll<Role>());
+
+    /// Keep each `OR` intact. An unsupported branch may match any grantee.
+    std::erase_if(atoms, [&](const auto * atom) { return !canFilterGrantees(atom, ids.size()); });
+    if (auto filter = ActionsDAG::buildFilterActionsDAG(atoms))
+    {
+        auto name_type = make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>());
+        Block grantees{{{}, name_type, "user_name"}, {{}, name_type, "role_name"}};
+        auto names = grantees.cloneEmptyColumns();
+        auto entity_ids = ColumnUUID::create();
+        for (const auto & id : ids)
+        {
+            const auto grantee = access_control.tryReadNameWithType(id);
+            if (!grantee)
+                continue;
+
+            const auto & [name, type] = *grantee;
+            names[0]->insert(type == AccessEntityType::USER ? Field{name} : Field{});
+            names[1]->insert(type == AccessEntityType::ROLE ? Field{name} : Field{});
+            entity_ids->insertValue(id);
+        }
+        grantees.setColumns(std::move(names));
+        grantees.insert({std::move(entity_ids), make_intrusive<DataTypeUUID>(), "_entity_id"});
+        auto actions = std::make_shared<ExpressionActions>(std::move(*filter), ExpressionActionsSettings(context));
+        VirtualColumnUtils::filterBlockWithExpression(actions, grantees);
+        const auto & matched = assert_cast<const ColumnUUID &>(*grantees.getByName("_entity_id").column).getData();
+        ids.assign(matched.begin(), matched.end());
+    }
+    return ids;
+}
+
+/// Let `CreatingSetsStep` build subquery sets before the first read. Preparing them during
+/// planning would execute subqueries even when a `LIMIT 0` above a sort or aggregation discards the read.
+class GrantsSource final : public ISource
+{
+public:
+    GrantsSource(SharedHeader header_, ContextPtr context_, std::shared_ptr<const ActionsDAG> predicate_)
+        : ISource(std::move(header_)), context(std::move(context_)), predicate(std::move(predicate_))
+    {
+    }
+
+    String getName() const override { return "Grants"; }
+
+private:
+    Chunk generate() override;
+
+    ContextPtr context;
+    std::shared_ptr<const ActionsDAG> predicate;
+    bool done = false;
+};
+
+class ReadFromSystemGrants final : public SourceStepWithFilter
+{
+public:
+    using SourceStepWithFilter::SourceStepWithFilter;
+
+    [[nodiscard]] String getName() const override { return "ReadFromSystemGrants"; }
+
+    void initializePipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &) override
+    {
+        /// Check access even if the pipeline never requests a chunk.
+        if (!context->getAccessControl().doesSelectFromSystemDatabaseRequireGrant())
+            context->checkAccess(AccessType::SHOW_USERS | AccessType::SHOW_ROLES);
+
+        auto source = std::make_shared<GrantsSource>(getOutputHeader(), context, filter_actions_dag);
+        processors.emplace_back(source);
+        pipeline.init(Pipe(std::move(source)));
+    }
+};
+
+}
+
+StorageSystemGrants::StorageSystemGrants(const StorageID & table_id_, ColumnsDescription columns_description)
+    : StorageWithCommonVirtualColumns(table_id_)
+{
+    StorageInMemoryMetadata storage_metadata;
+    storage_metadata.setColumns(std::move(columns_description));
+    storage_metadata.setVirtuals(IStorageSystemOneBlock::createVirtuals());
+    setInMemoryMetadata(storage_metadata);
+}
 
 ColumnsDescription StorageSystemGrants::getColumnsDescription()
 {
     return ColumnsDescription
     {
-        {"user_name", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>()), "User name."},
-        {"role_name", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>()), "Role assigned to user account."},
-        {"access_type", std::make_shared<DataTypeEnum16>(StorageSystemPrivileges::getAccessTypeEnumValues()), "Access parameters for ClickHouse user account."},
-        {"access_object", std::make_shared<DataTypeString>(), "Parameter for access_type. Contains: "
+        {"user_name", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>()), "User name."},
+        {"role_name", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>()), "Role assigned to user account."},
+        {"access_type", make_intrusive<DataTypeEnum16>(StorageSystemPrivileges::getAccessTypeEnumValues()), "Access parameters for ClickHouse user account."},
+        {"access_object", make_intrusive<DataTypeString>(), "Parameter for access_type. Contains: "
             "1 - Name of the source type for READ/WRITE grants. "
             "2 - Name of the table engine for TABLE ENGINE grants. "
             "3 - Name of the user for grants like `SET DEFINER`."
         },
-        {"database", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>()), "Name of a database."},
-        {"table", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>()), "Name of a table."},
-        {"column", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>()), "Name of a column to which access is granted."},
-        {"is_partial_revoke", std::make_shared<DataTypeUInt8>(),
+        {"database", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>()), "Name of a database."},
+        {"table", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>()), "Name of a table."},
+        {"column", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>()), "Name of a column to which access is granted."},
+        {"is_partial_revoke", make_intrusive<DataTypeUInt8>(),
             "Logical value. It shows whether some privileges have been revoked. Possible values: "
             "0 — The row describes a grant, "
             "1 — The row describes a partial revoke."
         },
-        {"grant_option", std::make_shared<DataTypeUInt8>(), "Permission is granted WITH GRANT OPTION."},
-        {"is_wildcard", std::make_shared<DataTypeUInt8>(),
+        {"grant_option", make_intrusive<DataTypeUInt8>(), "Permission is granted WITH GRANT OPTION."},
+        {"is_wildcard", make_intrusive<DataTypeUInt8>(),
             "Logical value. It shows whether the grant is a wildcard prefix grant. Possible values: "
             "0 — The row does not describe a wildcard prefix grant, "
             "1 — The row describes a wildcard prefix grant (e.g. db*.* or foo.bar*)."
         },
-        {"is_obsolete", std::make_shared<DataTypeUInt8>(),
+        {"is_obsolete", make_intrusive<DataTypeUInt8>(),
             "Whether the granted privilege is obsolete. Such grants have no effect anymore and can be revoked."
         },
     };
 }
 
 
-void StorageSystemGrants::fillData(MutableColumns & res_columns, ContextPtr context, const ActionsDAG::Node *, std::vector<UInt8>) const
+void StorageSystemGrants::readImpl(
+    QueryPlan & query_plan,
+    const Names & column_names,
+    const StorageSnapshotPtr & storage_snapshot,
+    SelectQueryInfo & query_info,
+    ContextPtr context,
+    QueryProcessingStage::Enum /*processed_stage*/,
+    size_t /*max_block_size*/,
+    size_t /*num_streams*/)
 {
-    /// If "select_from_system_db_requires_grant" is enabled the access rights were already checked in InterpreterSelectQuery.
-    const auto & access_control = context->getAccessControl();
-    if (!access_control.doesSelectFromSystemDatabaseRequireGrant())
-        context->checkAccess(AccessType::SHOW_USERS | AccessType::SHOW_ROLES);
+    storage_snapshot->check(column_names);
+    auto header = storage_snapshot->metadata->getSampleBlockWithVirtuals(VirtualsKind::All, VirtualsMaterializationPlace::Reader);
+    query_plan.addStep(std::make_unique<ReadFromSystemGrants>(
+        std::make_shared<const Block>(std::move(header)), column_names, query_info, storage_snapshot, context));
+}
 
+
+Chunk GrantsSource::generate()
+{
+    if (done)
+        return {};
+    done = true;
+
+    MutableColumns res_columns = getPort().getHeader().cloneEmptyColumns();
+    const auto & access_control = context->getAccessControl();
     bool is_enabled_read_write_grants = access_control.isEnabledReadWriteGrants();
 
-    std::vector<UUID> ids = access_control.findAll<User>();
-    boost::range::push_back(ids, access_control.findAll<Role>());
+    const auto ids = getGranteeIDs(access_control, predicate.get(), context);
 
     size_t column_index = 0;
     auto & column_user_name = assert_cast<ColumnString &>(assert_cast<ColumnNullable &>(*res_columns[column_index]).getNestedColumn());
@@ -208,6 +417,11 @@ void StorageSystemGrants::fillData(MutableColumns & res_columns, ContextPtr cont
         auto elements = access->getElements();
         add_rows(grantee_name, grantee_type, elements);
     }
+
+    const size_t num_rows = res_columns.front()->size();
+    if (!num_rows)
+        return {};
+    return Chunk(std::move(res_columns), num_rows);
 }
 
 }

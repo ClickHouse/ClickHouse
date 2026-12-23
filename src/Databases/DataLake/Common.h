@@ -2,18 +2,21 @@
 
 #include <Core/NamesAndTypes.h>
 #include <Core/Types.h>
+#include <Parsers/IAST_fwd.h>
 #include <Poco/Dynamic/Var.h>
 
 #include <optional>
+#include <string_view>
 
 namespace DataLake
 {
 
 String trim(const String & str);
 
-std::vector<String> splitTypeArguments(const String & type_str);
+/// Returned views point into `type_str`.
+std::vector<std::string_view> splitTypeArguments(std::string_view type_str);
 
-DB::DataTypePtr getType(const String & type_name, bool nullable, const String & prefix = "");
+DB::DataTypePtr getType(std::string_view type_name, bool nullable, const String & prefix = "");
 
 /// Converts Iceberg types to Glue/Hive strings; ClickHouse reads exact types from `metadata.json`.
 String icebergTypeToGlueType(const Poco::Dynamic::Var & type);
@@ -25,5 +28,10 @@ String icebergTypeToGlueType(const Poco::Dynamic::Var & type);
 std::pair<std::string, std::string> parseTableName(const std::string & name);
 
 std::optional<std::pair<std::string, std::string>> tryParseTableName(const std::string & name);
+
+/// Rewrites the S3 table arguments `url, user, password[, session_token]` of a database with `DB::addS3CredentialArguments`,
+/// which writes the form that reads them as credentials,
+/// and keeps the named arguments after them.
+void rewriteS3CredentialArguments(DB::ASTs & engine_args);
 
 }

@@ -246,14 +246,25 @@ bool blocksHaveEqualStructure(const Block & lhs, const Block & rhs);
 
 /// Throw exception when blocks are different.
 void assertBlocksHaveEqualStructure(const Block & lhs, const Block & rhs, std::string_view context_description);
+/// Throws an exception with `error_code` instead of `LOGICAL_ERROR`, e.g. for a header from an untrusted source.
+void assertBlocksHaveEqualStructure(const Block & lhs, const Block & rhs, std::string_view context_description, int error_code);
 
 void assertBlocksHaveEqualStructureAllowReplicated(const Block & lhs, const Block & rhs, std::string_view context_description);
+
+/// Compare the number, the names and the types of the columns, and the columns themselves with `IColumn::structureEquals`,
+/// so, unlike for `blocksHaveEqualStructure`, a column in a special representation (e.g. sparse) differs from an
+/// ordinary column of the same type. It is the check for a block from an untrusted source (e.g. another server)
+/// before its columns are appended to the columns of another block or cast to their classes.
+/// Both blocks must have the columns.
+bool blocksHaveIdenticalStructure(const Block & lhs, const Block & rhs);
 
 /// Actual header is compatible to desired if block have equal structure except constants.
 /// It is allowed when column from actual header is constant, but in desired is not.
 /// If both columns are constant, it is checked that they have the same value.
 bool isCompatibleHeader(const Block & actual, const Block & desired);
 void assertCompatibleHeader(const Block & actual, const Block & desired, std::string_view context_description);
+/// Throws an exception with `error_code` instead of `LOGICAL_ERROR`, e.g. for a header from an untrusted source.
+void assertCompatibleHeader(const Block & actual, const Block & desired, std::string_view context_description, int error_code);
 
 /// Calculate difference in structure of blocks and write description into output strings. NOTE It doesn't compare values of constant columns.
 void getBlocksDifference(const Block & lhs, const Block & rhs, std::string & out_lhs_diff, std::string & out_rhs_diff);

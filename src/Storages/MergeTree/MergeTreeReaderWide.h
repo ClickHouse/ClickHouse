@@ -3,11 +3,13 @@
 #include <cstdint>
 #include <functional>
 #include <optional>
+#include <span>
 
 #include <Core/NamesAndTypes.h>
 #include <Storages/MergeTree/ColumnsCache.h>
 #include <Storages/MergeTree/IMergeTreeReader.h>
 #include <Storages/MergeTree/StreamWithSizeHint.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 
 
 namespace DB
@@ -22,7 +24,7 @@ class MergeTreeReaderWide : public IMergeTreeReader
 public:
     MergeTreeReaderWide(
         MergeTreeDataPartInfoForReaderPtr data_part_info_for_read_,
-        NamesAndTypesList columns_,
+        const NamesAndTypesList & columns_,
         const VirtualFields & virtual_fields_,
         const StorageSnapshotPtr & storage_snapshot_,
         const MergeTreeSettingsPtr & storage_settings_,
@@ -30,9 +32,9 @@ public:
         ColumnsCache * columns_cache_,
         MarkCache * mark_cache_,
         DeserializationPrefixesCache * deserialization_prefixes_cache_,
-        MarkRanges mark_ranges_,
-        MergeTreeReaderSettings settings_,
-        ValueSizeMap avg_value_size_hints_ = {},
+        const MarkRanges & mark_ranges_,
+        const MergeTreeReaderSettings & settings_,
+        const ValueSizeMap & avg_value_size_hints_ = {},
         const ReadBufferFromFileBase::ProfileCallback & profile_callback_ = {},
         clockid_t clock_type_ = CLOCK_MONOTONIC_COARSE);
 
@@ -91,14 +93,35 @@ private:
         void forEach(const std::function<void(const String & stream_name, MergeTreeReaderStream & stream)> & callback) const;
 
         bool isPrefetched(const String & stream_name) const;
-        void markPrefetched(const String & stream_name);
+        /// Whether the prefetch seeked the stream to the mark of the read. Columns can share a stream (a column and its
+        /// subcolumn), and one that continues reading prefetches the stream where it stands.
+        bool isPositionedByPrefetch(const String & stream_name) const;
+        void markPrefetched(const String & stream_name, bool positioned);
         void unmarkPrefetched(const String & stream_name);
         void clearPrefetched();
+
+        /// Read by stream since the last `registerReadRanges`, see `CompressedReadBufferBase::setRangesReadSink`. Like the
+        /// streams, only the map is guarded: the ranges of a stream are appended to by its buffer, on the task that owns
+        /// the stream, and registered once the tasks are joined. A released stream leaves its ranges to be registered.
+        using RangesRead = ReadRangesRegistry::FileRanges;
+        /// Gives the streams, and those created later, a sink for the ranges they read from the files of the part whose
+        /// path has the hash `part_hash`.
+        void attachRangesSinks(UInt64 part_hash);
+        /// The ranges of all the streams, those with nothing read too. Valid only while no task runs, like `getAll`.
+        std::span<RangesRead * const> getRangesRead() const;
 
     private:
         mutable std::mutex mutex;
         std::map<String, std::unique_ptr<MergeTreeReaderStream>> streams;
-        std::unordered_set<String> prefetched;
+        UnorderedMapWithMemoryTracking<String, bool> prefetched TSA_GUARDED_BY(mutex);
+        UnorderedMapWithMemoryTracking<String, RangesRead> ranges_read TSA_GUARDED_BY(mutex);
+        /// The elements of `ranges_read`, whose addresses don't change, in a vector to be registered as is.
+        VectorWithMemoryTracking<RangesRead *> ranges_read_list TSA_GUARDED_BY(mutex);
+        /// The hash of the path of the part, once the sinks are attached.
+        std::optional<UInt64> ranges_part_hash TSA_GUARDED_BY(mutex);
+
+        /// The sink of the stream `stream_name`, made with the key of its file if there is none yet.
+        CompressedBlockRanges * getRangesSink(const String & stream_name) TSA_REQUIRES(mutex);
     };
 
     FileStreams streams;
@@ -146,18 +169,6 @@ private:
     /// The slot of the average value size hint of `resolved`, or nullptr when the part has no file for it.
     /// Called on the reading thread only, see the body.
     double * avgValueSizeHintSlot(const ResolvedSubstream & resolved);
-
-    /// Read by stream since the last `registerReadRanges`, see `CompressedReadBufferBase::setRangesReadSink`. The buffer
-    /// of each stream appends to the ranges of its own stream; the map is guarded.
-    struct StreamRangesRead
-    {
-        CompressedBlockRanges ranges;
-        /// Of `read_ranges_registry`, looked up at the first flush.
-        ReadRangesRegistry::ReadRanges * read_ranges = nullptr;
-    };
-    std::mutex ranges_read_mutex;
-    std::unordered_map<String, StreamRangesRead> ranges_read;
-    CompressedBlockRanges & getRangesRead(const String & stream_name);
 
     /// Which columns a read of the part touches, and whether their streams continue from where the
     /// previous read left them or seek to the mark. Returns nothing for a column that is not read.
