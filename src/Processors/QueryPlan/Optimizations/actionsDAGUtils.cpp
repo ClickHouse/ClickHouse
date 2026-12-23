@@ -976,7 +976,7 @@ void removeInjectiveFunctionsFromResultsRecursively(const ActionsDAG::Node * nod
             break;
         case ActionsDAG::ActionType::ARRAY_JOIN:
             /// The result of an ARRAY JOIN is not a per-row function of its child, so it cannot be
-            /// reduced any further (see `buildArrayJoinDAG` for how such nodes enter key expressions).
+            /// reduced any further (see `ArrayJoinStep::toActionsDAG` for how such nodes enter key expressions).
             irreducible.insert(node);
             break;
         case ActionsDAG::ActionType::COLUMN:

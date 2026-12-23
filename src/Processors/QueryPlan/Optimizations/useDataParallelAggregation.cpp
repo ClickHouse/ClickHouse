@@ -67,7 +67,7 @@ void buildKeyDAG(const QueryPlan::Node & node, std::optional<ActionsDAG> & dag)
     else if (const auto * filter = typeid_cast<const FilterStep *>(step))
         appendExpression(dag, filter->getExpression());
     else if (const auto * array_join = typeid_cast<const ArrayJoinStep *>(step))
-        appendExpression(dag, DB::QueryPlanOptimizations::buildArrayJoinDAG(*array_join));
+        appendExpression(dag, array_join->toActionsDAG());
 }
 
 }
@@ -102,7 +102,7 @@ bool isPartitionKeyFunctionOfKeys(
 
     auto irreducible_nodes = removeInjectiveFunctionsFromResultsRecursively(key_dag);
 
-    /// An `ARRAY_JOIN` node (see `buildArrayJoinDAG`) is an exploded array element, and the partition
+    /// An `ARRAY_JOIN` node (see `ArrayJoinStep::toActionsDAG`) is an exploded array element, and the partition
     /// key must not be matched through it: equal exploded values may come from unrelated source rows
     /// lying in different partitions. E.g. with `PARTITION BY length(arr)` and the key being the element
     /// of `ARRAY JOIN arr`, the arrays `[1]` and `[1, 2]` lie in different partitions but both produce
@@ -133,20 +133,6 @@ bool isPartitionKeyFunctionOfKeys(const KeyDescription & partition_key, const Ac
     /// defines the partition key; checking the source column `date` separately would be too strict.
     return isPartitionKeyFunctionOfKeys(
         partition_actions, partition_actions.findInOutputs(partition_key.column_names), key_actions, key_names);
-}
-
-ActionsDAG buildArrayJoinDAG(const ArrayJoinStep & array_join)
-{
-    const auto & columns = array_join.getColumns();
-    const NameSet joined(columns.begin(), columns.end());
-
-    ActionsDAG dag(array_join.getInputHeaders().front()->getColumnsWithTypeAndName());
-    /// the step does not return every column that it reads
-    std::erase_if(dag.getOutputs(), [&](const auto * output) { return !array_join.getOutputHeader()->has(output->result_name); });
-    for (auto & output : dag.getOutputs())
-        if (joined.contains(output->result_name))
-            output = &dag.addArrayJoin(*output, output->result_name);
-    return dag;
 }
 
 void optimizeAggregationPerPartition(QueryPlan::Node & node, QueryPlan::Nodes &, const QueryPlanOptimizationSettings & /*optimization_settings*/)

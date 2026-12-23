@@ -103,10 +103,9 @@ void optimizePrimaryKeyConditionAndLimit(const Stack & stack, const QueryPlanOpt
         }
         else if (auto * array_join_step = typeid_cast<ArrayJoinStep *>(iter->node->step.get()))
         {
-            auto dag = array_join_step->toActionsDAG();
-            if (!dag)
+            if (!array_join_step->hasExactActionsDAG())
                 break;
-            expression_dags.push_back(&array_join_dags.emplace_back(std::move(*dag)));
+            expression_dags.push_back(&array_join_dags.emplace_back(array_join_step->toActionsDAG()));
 
             /// The fused element filter is just a filter right above the join.
             if (const auto & element_filter = array_join_step->getElementFilter())

@@ -215,10 +215,10 @@ bool canEnterStep(const QueryPlan::Node & node)
     /// An `ARRAY JOIN` repeats every row once per element of its arrays, as a join repeats the rows that match several
     /// times: the row index of a lazily read table is repeated with the rest, which the lazy read sorts out as it does for
     /// a join. Its elements are computed below the `LIMIT`, which counted them, see `canBeRecomputed`. The step is
-    /// represented by `ArrayJoinStep::toActionsDAG`, which an unaligned `ARRAY JOIN` has not, and which leaves out a
+    /// represented by `ArrayJoinStep::toActionsDAG`, which is not exact for an unaligned `ARRAY JOIN`, and leaves out a
     /// filter of the elements.
     if (const auto * array_join_step = typeid_cast<const ArrayJoinStep *>(step))
-        return node.children.size() == 1 && !array_join_step->hasElementFilter() && array_join_step->toActionsDAG().has_value();
+        return node.children.size() == 1 && !array_join_step->hasElementFilter() && array_join_step->hasExactActionsDAG();
 
     /// An `arrayJoin` function in an expression repeats the rows as well, but is left out for now: the analyzer plans
     /// `ARRAY JOIN` as the step above.
@@ -432,9 +432,9 @@ std::optional<Built> tryBuildFromStep(QueryPlan::Node & node, VectorWithMemoryTr
 
     if (auto * array_join_step = typeid_cast<ArrayJoinStep *>(step))
     {
-        auto step_dag = array_join_step->toActionsDAG();
-        if (!step_dag)
+        if (!array_join_step->hasExactActionsDAG())
             return {};
+        const auto step_dag = array_join_step->toActionsDAG();
 
         auto built = std::move(children.front());
 
@@ -448,7 +448,7 @@ std::optional<Built> tryBuildFromStep(QueryPlan::Node & node, VectorWithMemoryTr
         built.last_node_below_top_join = lastNodeBefore(dag);
 
         ActionsDAG::NodeMapping clone_mapping;
-        if (!mergeAndTrack(built, *step_dag, clone_mapping))
+        if (!mergeAndTrack(built, step_dag, clone_mapping))
             return {};
 
         return finish(built, built.dag.getOutputs());

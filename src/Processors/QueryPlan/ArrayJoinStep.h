@@ -41,8 +41,10 @@ public:
     [[nodiscard]] bool isLeft() const { return array_join.is_left; }
     [[nodiscard]] bool isUnaligned() const { return is_unaligned; }
 
-    /// the step as arrayJoin(col), or arrayJoin(emptyArrayToSingle(col)) for LEFT, empty if it has no such form
-    [[nodiscard]] std::optional<ActionsDAG> toActionsDAG() const;
+    /// the step as arrayJoin(col), or arrayJoin(emptyArrayToSingle(col)) for LEFT over an array
+    [[nodiscard]] ActionsDAG toActionsDAG() const;
+    /// false when toActionsDAG gives other rows than the step: unaligned, or LEFT over a map
+    [[nodiscard]] bool hasExactActionsDAG() const;
 
     [[nodiscard]] bool canFuseElementFilter() const { return !element_filter && only_sizes_columns.empty(); }
 

@@ -67,11 +67,15 @@ void ArrayJoinStep::updateOutputHeader()
     output_header = std::make_shared<const Block>(ArrayJoinTransform::transformHeader(*input_headers.front(), array_join.columns, only_sizes_columns));
 }
 
-std::optional<ActionsDAG> ArrayJoinStep::toActionsDAG() const
+bool ArrayJoinStep::hasExactActionsDAG() const
 {
-    if (is_unaligned)
-        return {};
+    const auto & header = *input_headers.front();
+    const auto left_is_exact = [&](const String & name) { return only_sizes_columns.contains(name) || isArray(header.getByName(name).type); };
+    return !is_unaligned && (!array_join.is_left || std::ranges::all_of(array_join.columns, left_is_exact));
+}
 
+ActionsDAG ArrayJoinStep::toActionsDAG() const
+{
     ActionsDAG dag(getInputHeaders().front()->getNamesAndTypesList());
     for (const auto & name : array_join.columns)
     {
@@ -81,12 +85,8 @@ std::optional<ActionsDAG> ArrayJoinStep::toActionsDAG() const
             std::erase(dag.getOutputs(), array);
             continue;
         }
-        if (array_join.is_left)
-        {
-            if (!isArray(array->result_type))
-                return {};
+        if (array_join.is_left && isArray(array->result_type))
             array = &dag.addFunction(std::make_shared<FunctionToOverloadResolverAdaptor>(FunctionEmptyArrayToSingle::createImpl()), {array}, {});
-        }
         /// the alias keeps the column name, the index still sees arrayJoin(col)
         dag.addOrReplaceInOutputs(dag.addAlias(dag.addArrayJoin(*array, {}), name));
     }
