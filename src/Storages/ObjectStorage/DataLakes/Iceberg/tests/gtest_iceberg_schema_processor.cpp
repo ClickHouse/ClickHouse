@@ -497,15 +497,22 @@ TEST(IcebergSchemaProcessor, LongAndIntToBigintAcrossSchemaIds)
     EXPECT_EQ(outputs[1]->result_type->getName(), "Nullable(Int64)");
 }
 
-/// The geography algorithm defaults to `spherical` with any CRS and is case-insensitive, so spelling it out or changing its case is not a type change.
-TEST(IcebergSchemaProcessor, GeographyAlgorithmSpellingsAcrossSchemaIds)
+/// The geography algorithm defaults to `spherical` with any CRS and is case-insensitive,
+/// so spelling it out or changing its case is not a type change: the columns pass through without a cast.
+TEST(IcebergSchemaProcessor, GeographyAlgorithmCaseAndDefaultAcrossSchemaIds)
 {
     auto old_schema = parseSchema(R"json({"schema-id":0,"fields":[{"id":1,"name":"c0","required":false,"type":"geography(EPSG:4326)"},{"id":2,"name":"c1","required":false,"type":"geography(OGC:CRS84,Karney)"}]})json");
     auto new_schema = parseSchema(R"json({"schema-id":1,"fields":[{"id":1,"name":"c0","required":false,"type":"geography(EPSG:4326,spherical)"},{"id":2,"name":"c1","required":false,"type":"geography(OGC:CRS84,karney)"}]})json");
     IcebergSchemaProcessor processor(/*allow_geo_parser_=*/true);
     processor.addIcebergTableSchema(old_schema);
     processor.addIcebergTableSchema(new_schema);
-    EXPECT_NO_THROW(processor.getSchemaTransformationDagByIds(0, 1));
+
+    auto dag = processor.getSchemaTransformationDagByIds(0, 1);
+    ASSERT_TRUE(dag);
+    const auto & outputs = dag->getOutputs();
+    ASSERT_EQ(outputs.size(), 2u);
+    EXPECT_EQ(outputs[0]->type, DB::ActionsDAG::ActionType::INPUT);
+    EXPECT_EQ(outputs[1]->type, DB::ActionsDAG::ActionType::INPUT);
 }
 
 /// A primitive type change that is not a valid Iceberg promotion, such as narrowing `long` to `int`,

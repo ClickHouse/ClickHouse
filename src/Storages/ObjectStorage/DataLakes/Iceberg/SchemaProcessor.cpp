@@ -252,7 +252,8 @@ String canonicalizeTypeSpacing(const String & s)
 /// canonicalizeTypeSpacing, then resolve the names catalogs report instead of the spec ones: AWS Glue
 /// reports `binary` as the Redshift `varbyte` / `varbyte(N)` (a maximum length, no ClickHouse
 /// counterpart), and Hive 3 reports `timestamptz` as `timestamp with local time zone`.
-/// Also resolve `bigint` to `long`, and the geo types that spell out the default CRS (and algorithm) to the short name.
+/// Also resolve `bigint` to `long`, write the geography algorithm in lower case and drop it when it is the default `spherical`,
+/// and resolve the geo types that spell out the default CRS to the short name.
 String canonicalizeTypeName(const String & s)
 {
     String result = canonicalizeTypeSpacing(s);
@@ -262,7 +263,6 @@ String canonicalizeTypeName(const String & s)
         return f_timestamptz;
     if (result == f_bigint)
         return f_long;
-    /// The geography algorithm is case-insensitive and defaults to `spherical` whatever the CRS.
     if (size_t comma = result.find(','); result.starts_with("geography(") && result.ends_with(')') && comma != String::npos)
     {
         const String algorithm = Poco::toLower(result.substr(comma + 1, result.size() - comma - 2));
