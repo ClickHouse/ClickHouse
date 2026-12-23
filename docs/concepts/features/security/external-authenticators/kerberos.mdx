@@ -131,27 +131,7 @@ Example:
 </clickhouse>
 ```
 
-### Migration from `krb5.conf` {#migration-from-krb5-conf}
-
-Earlier versions read `krb5.conf` and the Kerberos environment variables. Move the settings to `kerberos_settings`:
-
-| Before | Now |
-|---|---|
-| `krb5.conf` `[libdefaults] default_realm` | `kerberos_settings.default_realm` |
-| `[realms] R kdc` | `kerberos_settings.realms.realm` with `name` and `kdc` |
-| `[domain_realm]` | `kerberos_settings.domain_realm.mapping` |
-| `clockskew`, `request_timeout`, `ticket_lifetime`, `renew_lifetime` | `clock_skew_seconds`, `request_timeout_seconds`, `ticket_lifetime_seconds`, `renew_lifetime_seconds` (in seconds) |
-| `permitted_enctypes`, `default_tkt_enctypes`, `default_tgs_enctypes` | `permitted_encryption_types`, `default_ticket_encryption_types`, `default_tgs_encryption_types` |
-| `disable_encrypted_timestamp` | the same name, global or per realm |
-| `[libdefaults] R { ... }` | the settings of the realm in `kerberos_settings.realms.realm` |
-| `KRB5_CONFIG`, `include`, `includedir` | no longer supported |
-| `KRB5_KTNAME`, `default_keytab_name`, `/etc/krb5.keytab` | `kerberos.keytab` (required) |
-| `KRB5CCNAME`, `default_ccache_name`, `/tmp/krb5cc_<uid>` | HDFS: `hadoop_security_kerberos_ticket_cache_path`, or `hadoop_kerberos_keytab` and `hadoop_kerberos_principal`; Kafka: `sasl_kerberos_keytab` and `sasl_kerberos_principal` (required) |
-| `KRB5RCACHENAME`, `KRB5RCACHETYPE`, `KRB5RCACHEDIR`, `default_rcache_name`, the replay cache file in `/var/tmp` | no longer supported: the replay cache is in the memory of the server, no file is used |
-| `[plugins] clpreauth` | `disable_encrypted_timestamp` |
-| `noaddresses`, `dns_*`, `rdns`, `forwardable`, `[capaths]`, `[appdefaults]` and other relations | no longer read: the strict behaviour is always used (no addresses, no DNS lookup, no forwardable tickets) |
-
-Tickets obtained with `kinit` of the operating system are not used by Kafka anymore, and by HDFS only through `hadoop_security_kerberos_ticket_cache_path`.
+Earlier versions read `krb5.conf` and the `KRB5*` environment variables. They are not read anymore: put the realms and KDCs here, and give every keytab and credential cache by its path in the configuration (`kerberos.keytab`, `sasl_kerberos_keytab`, `hadoop_kerberos_keytab`, `hadoop_security_kerberos_ticket_cache_path`).
 
 ## Limitations of the built-in Kerberos implementation {#kerberos-implementation-limitations}
 
