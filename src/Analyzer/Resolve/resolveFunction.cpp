@@ -3017,8 +3017,11 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                     if (!left_type->onlyNull() && !isTuple(removeNullable(left_type)))
                     {
                         const auto & right_type = non_const_set_candidate->getResultType();
-                        const bool is_number_comparison = isNumber(removeNullable(removeLowCardinality(left_type)))
-                            && isNumber(removeNullable(removeLowCardinality(right_type)));
+                        /// An interval also compares numerically with a number. Casting the
+                        /// number to the interval first would truncate a fractional value.
+                        const auto lhs = removeNullable(removeLowCardinality(left_type));
+                        const auto rhs = removeNullable(removeLowCardinality(right_type));
+                        const bool is_number_comparison = (isNumber(lhs) || isInterval(lhs)) && isNumber(rhs);
                         if (!is_number_comparison && !tryGetLeastSupertype(DataTypes{left_type, right_type}))
                         {
                             DataTypePtr cast_elements_to = left_type;
