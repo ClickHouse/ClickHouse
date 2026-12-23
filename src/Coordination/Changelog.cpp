@@ -4636,33 +4636,41 @@ void Changelog::removeExistingLogs(ChangelogIter begin, ChangelogIter end)
         }
 
         LOG_WARNING(log, "Removing changelog {}", changelog_description->path);
-        const std::filesystem::path & path = changelog_description->path;
-        const auto new_path = timestamp_folder / path.filename();
+        /// A copy, not a reference: moving between disks updates the path in the description.
+        const std::filesystem::path source_path = changelog_description->path;
+
+        /// The same changelog can be detached more than once in the same second (e.g. after quick restarts),
+        /// so pick a name that is not taken yet in the timestamp folder.
+        auto new_path = timestamp_folder / source_path.filename();
+        for (size_t attempt = 1; disk->existsFile(new_path.generic_string()); ++attempt)
+            new_path = fs::path(timestamp_folder) / fmt::format("{}.{}", source_path.filename().string(), attempt);
 
         auto changelog_disk = changelog_description->disk;
-        const std::string source_path = path.generic_string();
-        if (changelog_disk == disk)
+
+        bool move_between_disks = changelog_disk != disk;
+        if (!move_between_disks)
         {
             try
             {
-                disk->moveFile(source_path, new_path.generic_string());
+                disk->moveFile(source_path.generic_string(), new_path.generic_string());
             }
             catch (const DB::Exception & e)
             {
                 if (e.code() != DB::ErrorCodes::NOT_IMPLEMENTED)
                     throw;
-                moveChangelogBetweenDisks(changelog_disk, changelog_description, disk, new_path, keeper_context);
+                move_between_disks = true;
             }
         }
-        else
+
+        if (move_between_disks)
             moveChangelogBetweenDisks(changelog_disk, changelog_description, disk, new_path, keeper_context);
 
         /// Keep the changelog registered if it was not detached, otherwise a stale file could be replayed after restart.
-        if (changelog_disk->existsFile(source_path))
+        if (changelog_disk->existsFile(source_path.generic_string()))
             throw Exception(
                 ErrorCodes::CANNOT_OPEN_FILE,
                 "Failed to detach changelog {} from disk {} to {}",
-                source_path,
+                source_path.generic_string(),
                 changelog_disk->getName(),
                 new_path.generic_string());
 
