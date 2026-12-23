@@ -60,7 +60,7 @@ public:
     static String getLockQueryId(const Context & context);
 
     HashJoinPtr getJoinLocked(std::shared_ptr<TableJoin> analyzed_join, ContextPtr context, const Names & required_columns_names) const;
-    HashJoinPtr getJoinLocked(std::shared_ptr<TableJoin> analyzed_join, String query_id, std::chrono::milliseconds acquire_timeout, const Names & required_columns_names) const;
+    HashJoinPtr getJoinLocked(std::shared_ptr<TableJoin> analyzed_join, const String & query_id, std::chrono::milliseconds acquire_timeout, const Names & required_columns_names) const;
 
     /// Get result type for function "joinGet(OrNull)"
     /// Takes `rwlock` for read: `join` can be replaced concurrently.

@@ -58,7 +58,7 @@
 #include <algorithm>
 #include <chrono>
 
-#include <boost/range/adaptor/map.hpp>
+#include <ranges>
 
 
 #define DBMS_STORAGE_LOG_DATA_FILE_EXTENSION ".bin"
@@ -154,7 +154,7 @@ private:
 
     struct Stream
     {
-        Stream(const DiskPtr & disk, const String & data_path, size_t offset, size_t file_size, bool limited_by_file_size, ReadSettings read_settings_)
+        Stream(const DiskPtr & disk, const String & data_path, size_t offset, size_t file_size, bool limited_by_file_size, const ReadSettings & read_settings_)
         {
             plain = disk->readFile(data_path, read_settings_.adjustBufferSize(file_size));
 
@@ -532,7 +532,7 @@ void LogSink::consume(Chunk & chunk)
     auto block = getHeader().cloneWithColumns(chunk.getColumns());
     metadata_snapshot->check(block, true);
 
-    for (auto & stream : streams | boost::adaptors::map_values)
+    for (auto & stream : streams | std::views::values)
         stream.written = false;
 
     for (size_t i = 0; i < block.columns(); ++i)
@@ -549,7 +549,7 @@ void LogSink::onFinish()
     if (done)
         return;
 
-    for (auto & stream : streams | boost::adaptors::map_values)
+    for (auto & stream : streams | std::views::values)
         stream.written = false;
 
     ISerialization::SerializeBinaryBulkSettings settings;
@@ -565,7 +565,7 @@ void LogSink::onFinish()
     }
 
     /// Finish write.
-    for (auto & stream : streams | boost::adaptors::map_values)
+    for (auto & stream : streams | std::views::values)
         stream.finalize();
     streams.clear();
 

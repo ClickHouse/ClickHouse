@@ -176,4 +176,9 @@ private:
     void publishBackup(const String & backup_file_path, ContextPtr context) override;
 };
 
+/// The `StorageSet` behind a chain of `StorageAlias` wrappers, shared because the caller holds only the wrapper, or nullptr.
+/// With a `context`, each alias needs `SHOW_TABLES` on its target before it is resolved, and if the chain ends in a set,
+/// what `checkNoRowPolicy` requires of the target, which the caller still checks.
+std::shared_ptr<StorageSet> getSetStorageFromTable(const StoragePtr & storage, const ContextPtr & context = nullptr);
+
 }

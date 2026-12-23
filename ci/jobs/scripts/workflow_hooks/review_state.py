@@ -22,7 +22,7 @@ from ci.praktika.info import Info
 
 PENDING_MARKER = "<!-- review-pending -->"
 PENDING_NOTE = (
-    "> ⚠️ A newer change was pushed. The review below is for the previous change; "
+    "> [!NOTE]\n> A newer change was pushed. The review below is for the previous change; "
     f"a new review is pending.\n{PENDING_MARKER}"
 )
 

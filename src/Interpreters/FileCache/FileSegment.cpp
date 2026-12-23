@@ -3,6 +3,7 @@
 #include <base/pathToString.h>
 
 #include <algorithm>
+#include <cerrno>
 #include <filesystem>
 #include <fcntl.h>
 #include <IO/ChainedBuffers.h>
@@ -70,6 +71,16 @@ namespace FailPoints
 String toString(FileSegmentKind kind)
 {
     return String(magic_enum::enum_name(kind));
+}
+
+bool isNoSpaceLeftOnDevice(int err)
+{
+#if defined(EDQUOT)
+    /// A disk quota. The `errno` of the Windows CRT has no notion of one.
+    if (err == EDQUOT)
+        return true;
+#endif
+    return err == ENOSPC;
 }
 
 namespace
@@ -140,7 +151,7 @@ FileSegment::FileSegment(
     , is_temporary(settings.temporary)
     , size_in_filename(size_in_filename_)
     , download_state(download_state_)
-    , key_metadata(key_metadata_)
+    , key_metadata(std::move(key_metadata_))
     , queue_iterator(queue_iterator_)
     , cache(cache_)
 #ifdef DEBUG_OR_SANITIZER_BUILD
@@ -641,8 +652,7 @@ void FileSegment::write(char * from, size_t size, size_t offset_in_file, bool ke
     }
     catch (ErrnoException & e)
     {
-        const int code = e.getErrno();
-        const bool is_no_space_left_error = code == /* No space left on device */28 || code == /* Quota exceeded */122;
+        const bool is_no_space_left_error = isNoSpaceLeftOnDevice(e.getErrno());
 
         auto lk = lock();
 
