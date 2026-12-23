@@ -11890,7 +11890,7 @@ ASTPtr QueryFuzzer::makeParameterizedIdentifier(const ASTIdentifier & ident)
     {
         if (part.empty())
             return rollback();
-        auto param = makeQueryParameter("Identifier", part);
+        auto param = makeQueryParameter("Identifier", escapeQueryParameterString(part));
         if (!param)
             return rollback();
         name_params.emplace_back(std::move(param));
