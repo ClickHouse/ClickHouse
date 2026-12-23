@@ -903,7 +903,7 @@ size_t NO_INLINE Aggregator::drainSpilledGroups(
     SpilledGroupStream * streamed) const
 {
     using Key = AdaptiveRecordKey<Method>;
-    const SpilledGroupRecord<Method> format(adaptive_packed_key_bytes, has_nullable_keys, ranksByCountState());
+    const auto format = spilledGroupRecordFormat<Method>();
     return walkStagedRecords<Key>(
         format,
         table,
@@ -1086,8 +1086,7 @@ size_t Aggregator::AdaptiveMergeUnit<Method>::countGroups(
         return pruned_records;
 
     constexpr bool copy_keys = adaptive_key_stages_bytes<Key>;
-    const SpilledGroupRecord<Method> group_format(
-        aggregator.adaptive_packed_key_bytes, aggregator.has_nullable_keys, aggregator.ranksByCountState());
+    const auto group_format = aggregator.spilledGroupRecordFormat<Method>();
     forEachSpilledBlock([&](BlockKind kind, const AdaptiveRecordRanges & ranges, SpilledGroupStream *)
     {
         switch (kind)
@@ -1372,13 +1371,13 @@ void Aggregator::executeStagedSlotArguments(
 size_t Aggregator::collectAdaptiveTableStatistics(
     AggregatedDataVariants & variants,
     AdaptiveTopKCountBins * bins,
-    std::array<UInt64, ADAPTIVE_AGGREGATION_NUM_BUCKETS> * max_count_per_bucket,
+    std::array<UInt64, ADAPTIVE_AGGREGATION_NUM_BUCKETS> * max_rank_per_bucket,
     AdaptiveTopKThreshold * table_threshold) const
 {
     size_t work = 0;
 #define M(NAME) \
     else if (variants.type == AggregatedDataVariants::Type::NAME) \
-        work = collectAdaptiveTableStatistics(*variants.NAME, variants.aggregates_pool, bins, max_count_per_bucket, table_threshold);
+        work = collectAdaptiveTableStatistics(*variants.NAME, variants.aggregates_pool, bins, max_rank_per_bucket, table_threshold);
 
     if (variants.empty()) {} // NOLINT
     APPLY_FOR_VARIANTS_CONVERTIBLE_TO_TWO_LEVEL(M)
@@ -1396,19 +1395,19 @@ size_t Aggregator::collectAdaptiveTableStatistics(
     Method & method,
     Arena * arena,
     AdaptiveTopKCountBins * bins,
-    std::array<UInt64, ADAPTIVE_AGGREGATION_NUM_BUCKETS> * max_count_per_bucket,
+    std::array<UInt64, ADAPTIVE_AGGREGATION_NUM_BUCKETS> * max_rank_per_bucket,
     AdaptiveTopKThreshold * table_threshold) const
 {
     size_t work = 0;
     if constexpr (MapAggregationMethod<Method>)
     {
-        const bool ranks_groups = bins || max_count_per_bucket || table_threshold;
+        const bool ranks_groups = bins || max_rank_per_bucket || table_threshold;
 
         /// A `uniqExact` or `uniqExactIf` rank adds the distinct count of the cell: the distinct count of a merged group
         /// is at most the sum of those of the cells and records merged into it, so the bins bound it as they bound a row
         /// count.
         MutableColumnPtr scratch;
-        if (ranks_groups && (bucket_top_k_rank == BucketTopKRank::FinalizedResult || bucket_top_k_rank == BucketTopKRank::Extremum))
+        if (ranks_groups && bucketTopKRankNeedsFinalization())
             scratch = createBucketTopKRankScratch();
         const bool extremum_bins = bins && bins->isExtremum();
 
@@ -1448,9 +1447,9 @@ size_t Aggregator::collectAdaptiveTableStatistics(
                         bins->addExtreme(batch[i].hash, ranks[i]);
                     else if (bins)
                         bins->add(batch[i].hash, ranks[i]);
-                    if (max_count_per_bucket)
+                    if (max_rank_per_bucket)
                     {
-                        UInt64 & maximum = (*max_count_per_bucket)[adaptiveCountBin(batch[i].hash) / adaptive_count_bins_per_bucket];
+                        UInt64 & maximum = (*max_rank_per_bucket)[adaptiveCountBin(batch[i].hash) / adaptive_count_bins_per_bucket];
                         maximum = std::max(maximum, ranks[i]);
                     }
                 }
@@ -1466,7 +1465,7 @@ size_t Aggregator::collectAdaptiveTableStatistics(
             batch_size = 0;
         };
 
-        const bool reads_hashes = bins || max_count_per_bucket;
+        const bool reads_hashes = bins || max_rank_per_bucket;
         const auto add = [&](auto & table)
         {
             forEachMappedCellWithHashOnDemand(
@@ -1519,7 +1518,7 @@ void NO_INLINE Aggregator::addMergeCountedTablesToBounds(
         {
             if (!pruning.isMergeCounted(*source))
                 continue;
-            if (!scratch && (bucket_top_k_rank == BucketTopKRank::FinalizedResult || extremum))
+            if (!scratch && bucketTopKRankNeedsFinalization())
                 scratch = createBucketTopKRankScratch();
             forEachCellOfBucket<Method>(
                 *source,

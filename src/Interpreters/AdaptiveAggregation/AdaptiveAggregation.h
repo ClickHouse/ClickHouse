@@ -55,14 +55,15 @@ inline constexpr size_t ADAPTIVE_AGGREGATION_NUM_BUCKETS = 256;
 /// hash falls in. The thread then goes on with an empty table: a thawed thread aggregates into it as
 /// before, and any other learns its keys again.
 ///
-/// Merge phase: at the end of input every thread hands its partitions to the session and indexes the cells of its
-/// local table by the same partitions. The merge task owning bucket b then merges the bucket's partitions a few at a
-/// time. It merges each thread's records from disk and memory with the local tables' cells in those
-/// partitions, converts the result into a chunk and frees the partitions' memory. For a top-K by `count`,
-/// `uniqExact`, `uniqExactIf`, `max` or `min`, the tasks share a threshold (see `AdaptiveTopKThreshold`).
-/// Each conversion drops groups ranked worse than the threshold. The merge skips partitions, records
-/// and cells whose groups cannot reach the top (see `AdaptiveTopKPruning`). For ascending counts it skips
-/// the remaining units once the top is settled.
+/// At the end of input each thread hands its partitions to the session and indexes its local table's cells
+/// by partition. Each merge task takes a few partitions of its bucket at a time to keep the merge table in
+/// cache. It merges the records from disk and memory with the local cells in those partitions, converts the
+/// table into chunks and frees the staged records as it goes.
+///
+/// For a top-K by `count`, `uniqExact`, `uniqExactIf`, `max` or `min`, the tasks share a threshold (see
+/// `AdaptiveTopKThreshold`). Each conversion drops groups ranked worse than the threshold. The merge skips
+/// partitions, records and cells whose groups cannot reach the top (see `AdaptiveTopKPruning`). For
+/// ascending counts it skips the remaining units once the top is settled.
 ///
 /// The net effect: frequent keys stay in small cache-resident tables, and a rare key is stored
 /// and emplaced exactly once, by one thread, instead of once per thread that saw it.
@@ -92,8 +93,7 @@ struct AdaptiveLocalProbes;
 /// An adaptive merge task: the bucket it merged last and the working memory it keeps across its buckets.
 struct AdaptiveMergeTask;
 
-/// The bin-bound pruning of an aggregation ranked by `count`, `uniqExact`, `uniqExactIf` or `max` descending or `min` ascending, and a
-/// producer's count bins for it.
+/// Pruning by upper bounds on group ranks and the bins each producer fills for it.
 class AdaptiveTopKPruning;
 class AdaptiveTopKCountBins;
 
@@ -102,6 +102,10 @@ class AdaptivePartitionLayout;
 
 /// The threshold of a top-K by `count`, `uniqExact`, `uniqExactIf`, `max` or `min` that the merge threads share.
 class AdaptiveTopKThreshold;
+
+/// The record layout of a group spilled from a table of `Method`.
+template <typename Method>
+struct SpilledGroupRecord;
 
 /// The states of a group that went to disk with its table, as the merge reads them from the group's record.
 struct SpilledGroupStates;

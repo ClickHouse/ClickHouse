@@ -11,7 +11,7 @@ namespace DB
 class AdaptiveTopKThreshold;
 
 /// A table with a separate slot for the NULL key (see `keeps_null_key_slot`) stores every NULL row
-/// there. The key has no hash, so no count bin bounds its rank (see `AdaptiveTopKPruning`). Instead,
+/// there. The key has no hash, so no bin bounds its rank (see `AdaptiveTopKPruning`). Instead,
 /// each producer reports the rank in every table it spills and in the table it keeps in memory.
 /// After the finish barrier the ranks give the following bounds.
 /// - The sum of the counts is the exact `count`.

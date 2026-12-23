@@ -4017,7 +4017,7 @@ Aggregator::AggregatedChunk Aggregator::convertOneBucketToChunkTopK(
     bool keep_table_buffer,
     std::optional<UInt64> top_k_threshold) const
 {
-    if (bucket_top_k_rank == BucketTopKRank::FinalizedResult || bucket_top_k_rank == BucketTopKRank::Extremum)
+    if (bucketTopKRankNeedsFinalization())
         return convertOneBucketToChunkTopKImpl</*finalized_rank=*/true>(
             method, arena, pools_for_output, bucket, untruncated_keys, keep_table_buffer, top_k_threshold);
     return convertOneBucketToChunkTopKImpl</*finalized_rank=*/false>(

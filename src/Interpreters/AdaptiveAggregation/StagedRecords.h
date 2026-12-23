@@ -1616,7 +1616,8 @@ ALWAYS_INLINE auto stagedKeyRecordFormat(size_t packed_key_bytes, bool has_nulla
 {
     using Key = AdaptiveRecordKey<Method>;
     if constexpr (is_keys_and_packed_string<Key>)
-        return StagedKeysAndPackedStringRecord<AdaptiveBucketTable<Method>, with_count>(stagedFixedKeyBytes<Method>(packed_key_bytes, has_nullable_keys));
+        return StagedKeysAndPackedStringRecord<AdaptiveBucketTable<Method>, with_count>(
+            stagedFixedKeyBytes<Method>(packed_key_bytes, has_nullable_keys));
     else if constexpr (adaptive_key_stages_bytes<Key>)
         return StagedByteKeyRecord<Key, AdaptiveStagedHash<Method>, with_count>{};
     else

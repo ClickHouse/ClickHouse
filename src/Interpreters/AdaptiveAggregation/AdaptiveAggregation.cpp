@@ -236,12 +236,11 @@ AdaptiveAggregationSessionPtr Aggregator::createAdaptiveSession(size_t producers
 
 bool Aggregator::adaptiveProducersStartThawed(size_t producers) const
 {
-    /// Once a prior run found the staged streams repeat-dominated (see `adaptiveStagingVerdict`), freezing
-    /// cannot pay for this query. The verdict lives in the hash-table statistics. A run that may not thaw
-    /// does not ask: the verdict is the thaw's. A run with top-K pruning by count asks for the verdict of its own
-    /// runs, because it keeps its statistics apart from those of the query without its `LIMIT` (see
-    /// `setAggregationHashTableCacheKeys`). A run with a lone producer and a run with several ask for the
-    /// verdict of their own kind, because the two thaw by different bounds (see `AggregationEntry`).
+    /// A query that allows thawing can skip freezing if repeated keys dominated its staged records in a
+    /// prior run (see `adaptiveStagingVerdict`). The hash-table statistics keep separate verdicts for one
+    /// producer and for several because their thaw thresholds differ (see `AggregationEntry`). Queries
+    /// that prune by count also keep their statistics apart from runs without the `LIMIT` (see
+    /// `setAggregationHashTableCacheKeys`).
     const auto & stats_params = params.stats_collecting_params;
     if (!stats_params.isCollectionAndUseEnabled() || !params.adaptiveMayThaw())
         return false;
@@ -363,8 +362,7 @@ void Aggregator::freezeAdaptive(AggregatedDataVariants & result, AdaptiveAggrega
             layout.firstChunkBytes(),
             layout.maxChunkBytes());
     }
-    if (params.adaptiveTopKPrunes() && !adaptive.count_bins.isAllocated())
-        adaptive.count_bins.allocate(/*extremum=*/bucket_top_k_rank == BucketTopKRank::Extremum);
+    adaptive.ensureTopKBins();
     const size_t keys = result.sizeWithoutOverflowRow();
     adaptive.freeze(result.usedArenaBytes(), result.memoryUsage());
     ProfileEvents::increment(ProfileEvents::AdaptiveAggregationLocalFreezes);
@@ -423,7 +421,7 @@ void Aggregator::accountAdaptiveTable(
     AggregatedDataVariants & table,
     AdaptiveAggregationProducer & adaptive,
     bool ranks_groups,
-    std::array<UInt64, ADAPTIVE_AGGREGATION_NUM_BUCKETS> * max_count_per_bucket) const
+    std::array<UInt64, ADAPTIVE_AGGREGATION_NUM_BUCKETS> * max_rank_per_bucket) const
 {
     /// For a descending top-K, each table's K-th largest rank is a lower bound on the final K-th rank.
     /// For example, if the tenth largest `count` is 500 here, at least ten groups have 500 rows or more
@@ -437,7 +435,7 @@ void Aggregator::accountAdaptiveTable(
         adaptive.estimated_merge_work += collectAdaptiveTableStatistics(
             table,
             adaptive.count_bins.isAllocated() ? &adaptive.count_bins : nullptr,
-            max_count_per_bucket,
+            max_rank_per_bucket,
             table_threshold ? &*table_threshold : nullptr);
 
     /// The NULL key is a group outside the cells, which the statistics do not rank. Every top-K needs its rank
@@ -446,12 +444,11 @@ void Aggregator::accountAdaptiveTable(
     {
         if (auto key = findAdaptiveNullKey(table))
         {
-            const bool extremum = bucket_top_k_rank == BucketTopKRank::Extremum;
             MutableColumnPtr scratch;
-            if (bucket_top_k_rank == BucketTopKRank::FinalizedResult || extremum)
+            if (bucketTopKRankNeedsFinalization())
                 scratch = createBucketTopKRankScratch();
             const UInt64 rank = bucketTopKRank(key->state, scratch.get(), table.aggregates_pool);
-            adaptive.null_key_ranks.add(rank, extremum);
+            adaptive.null_key_ranks.add(rank, bucket_top_k_rank == BucketTopKRank::Extremum);
             if (table_threshold)
                 table_threshold->offer({&rank, 1});
         }
@@ -487,23 +484,19 @@ void Aggregator::finishAdaptiveProducer(AggregatedDataVariants & local_variants,
     const bool ranks_groups = params.adaptiveTopKPrunes()
         && (!shared.starts_thawed || shared.spill_streams.hasSpilled() || adaptiveTopKPrunesHeavyStates());
 
-    /// The bins of a producer take the rows of its own table as well, whatever its phase now. A producer that
-    /// started thawed and wrote no table to disk gets its bins here: nothing bounds the size of its table,
-    /// and the bins spare the merge a second walk over it. A producer that still learns in its first table
-    /// has no bins, because that table is small: it hands the table over, and the adaptive merge counts the
-    /// groups.
-    if (ranks_groups && adaptive.isBaseline() && !adaptive.count_bins.isAllocated())
-        adaptive.count_bins.allocate(/*extremum=*/bucket_top_k_rank == BucketTopKRank::Extremum);
+    /// A producer that started thawed can have a large table, so it fills its bins here to spare the merge
+    /// a second scan. A producer still learning in its first table can leave that small table to the merge.
+    if (ranks_groups && adaptive.isBaseline())
+        adaptive.ensureTopKBins();
     const bool has_bins = adaptive.count_bins.isAllocated();
 
-    /// A producer without bins measures the largest count of each bucket of its table, by which the pruning merges the
-    /// buckets with the largest bounds first. Only the pruning of an aggregation of such producers alone lacks the bins
-    /// that order the buckets otherwise, so the producer measures them only where that pruning can run (see
-    /// `adaptiveTopKPrunesHeavyStates`).
-    std::array<UInt64, ADAPTIVE_AGGREGATION_NUM_BUCKETS> max_count_per_bucket_storage{};
-    auto * const max_count_per_bucket = !has_bins && adaptiveTopKPrunesHeavyStates() ? &max_count_per_bucket_storage : nullptr;
+    /// Only heavy states can justify pruning when no producer froze or spilled a table. For those states
+    /// a producer without bins reports the largest rank in each bucket, so even a merge with no bins can
+    /// start with the buckets most likely to raise the threshold.
+    std::array<UInt64, ADAPTIVE_AGGREGATION_NUM_BUCKETS> max_rank_per_bucket_storage{};
+    auto * const max_rank_per_bucket = !has_bins && adaptiveTopKPrunesHeavyStates() ? &max_rank_per_bucket_storage : nullptr;
 
-    accountAdaptiveTable(local_variants, adaptive, ranks_groups, max_count_per_bucket);
+    accountAdaptiveTable(local_variants, adaptive, ranks_groups, max_rank_per_bucket);
 
     std::optional<AdaptiveTopKPruning::ProducerBins> bins;
     if (has_bins)
@@ -551,7 +544,7 @@ void Aggregator::finishAdaptiveProducer(AggregatedDataVariants & local_variants,
     if (bins)
         shared.top_k_pruning->addProducerBins(std::move(*bins));
     else if (params.adaptiveTopKPrunes())
-        shared.top_k_pruning->addMergeCountedTable(local_variants, max_count_per_bucket);
+        shared.top_k_pruning->addMergeCountedTable(local_variants, max_rank_per_bucket);
 }
 
 void Aggregator::prepareAdaptiveMerge(AdaptiveAggregationSession & shared, bool collects_statistics) const
@@ -582,7 +575,7 @@ void Aggregator::prepareAdaptiveMerge(AdaptiveAggregationSession & shared, bool 
 
     shared.merge_by_buckets = needs_bucket_merge || pruning;
 
-    /// Every bucket merge feeding a top-K shares a threshold, even without pruning by count bins.
+    /// Every bucket merge feeding a top-K shares a threshold, even without pruning by bins.
     if (!shared.merge_by_buckets || !params.bucket_top_k)
         return;
 

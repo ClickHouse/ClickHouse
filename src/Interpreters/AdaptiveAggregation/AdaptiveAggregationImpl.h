@@ -572,9 +572,14 @@ struct AdaptiveAggregationProducer
         return tails ? &assert_cast<AdaptivePartitionTails<RecordKey> &>(*tails) : nullptr;
     }
 
-    /// The producer's count bins when the aggregation prunes by the top-K, handed over at the finish. The first
-    /// freeze allocates them, or the first write of a table to disk, or the finish of a producer that started
-    /// thawed.
+    /// The first freeze or table spill allocates the bins. A producer that starts thawed may need them
+    /// only at finish. The bins cover all of the producer's tables, so a spill never resets them.
+    void ensureTopKBins()
+    {
+        if (session->top_k_pruning && !count_bins.isAllocated())
+            count_bins.allocate(session->top_k_pruning->isExtremum());
+    }
+
     AdaptiveTopKCountBins count_bins;
     PaddedPODArray<Int64> extremum_images;
 };

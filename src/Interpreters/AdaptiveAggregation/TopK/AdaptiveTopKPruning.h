@@ -39,9 +39,10 @@ constexpr size_t adaptive_extreme_bin_shift = 3;
 constexpr size_t adaptive_extreme_bins = adaptive_count_bins >> adaptive_extreme_bin_shift;
 constexpr size_t adaptive_extreme_bins_per_bucket = adaptive_count_bins_per_bucket >> adaptive_extreme_bin_shift;
 
-/// A producer allocates its bins on its first freeze or table spill, or at finish if it started thawed.
-/// Each bin holds a saturating row count or the best rank for `min` or `max`. The latter use fewer bins
-/// because each rank needs 64 bits (see `adaptive_extreme_bin_shift`).
+/// A producer's bins for top-K pruning. Narrow row counters keep the bins in cache. A saturated counter
+/// leaves its bin unbounded so the merge cannot discard a group by undercounting it. For `min` and `max`,
+/// each bin holds the best rank seen so far. These ranks need 64 bits, so the producer uses fewer bins
+/// (see `adaptive_extreme_bin_shift`).
 class AdaptiveTopKCountBins
 {
 public:
@@ -52,7 +53,7 @@ public:
     [[nodiscard]] bool holdsRowCounts() const { return bins != nullptr; }
 
     /// Allocates the zeroed bins.
-    void allocate(bool extremum = false)
+    void allocate(bool extremum)
     {
         if (extremum)
             extremes = std::make_unique<UInt64[]>(adaptive_extreme_bins);
@@ -126,7 +127,7 @@ private:
 class AdaptiveTopKPruning
 {
 public:
-    explicit AdaptiveTopKPruning(bool extremum_ = false) : extremum(extremum_) {}
+    explicit AdaptiveTopKPruning(bool extremum_) : extremum(extremum_) {}
 
     [[nodiscard]] bool isExtremum() const { return extremum; }
 
@@ -156,18 +157,19 @@ public:
     /// the session's lock, so the scans of the finishing producers run in parallel.
     static ProducerBins finalizeProducerCounts(AdaptiveTopKCountBins && counts);
 
-    /// Hands a producer's finished bins over, under the session's `producer_buffers_mutex`, and adds its
-    /// largest bin of each bucket to the bucket's bound.
+    /// Takes a producer's bins under the session's `producer_buffers_mutex`. Each bucket's bound combines
+    /// the largest bins of its producers by summing counts or taking the best rank for `min` and `max`.
     void addProducerBins(ProducerBins && bins)
     {
         for (size_t bucket = 0; bucket < ADAPTIVE_AGGREGATION_NUM_BUCKETS; ++bucket)
         {
             if (extremum)
             {
-                count_bound_per_bucket[bucket] = std::max(count_bound_per_bucket[bucket], bins.max_extreme_per_bucket[bucket]);
+                rank_bound_per_bucket[bucket] = std::max(rank_bound_per_bucket[bucket], bins.max_extreme_per_bucket[bucket]);
                 continue;
             }
-            count_bound_per_bucket[bucket] += bins.max_bin_per_bucket[bucket];
+            rank_bound_per_bucket[bucket] += bins.max_bin_per_bucket[bucket];
+
             /// A saturated bin holds an unknown number of rows.
             if (bins.max_bin_per_bucket[bucket] == std::numeric_limits<UInt16>::max())
                 bucket_is_unbounded[bucket] = true;
@@ -176,19 +178,19 @@ public:
     }
 
     /// Hands over the table of a producer without bins, under the session's `producer_buffers_mutex`. The
-    /// merge includes its groups in the bounds. `max_count_per_bucket`, unless null, holds the largest
+    /// merge includes its groups in the bounds. `max_rank_per_bucket`, unless null, holds the largest
     /// rank of any group in each bucket of the table. The producer measures this rank where the
     /// pruning can run without a freeze (see `Aggregator::adaptiveTopKPrunesHeavyStates`). A table without
     /// it takes no part in the order of the buckets.
     void addMergeCountedTable(
-        const AggregatedDataVariants & table, const std::array<UInt64, ADAPTIVE_AGGREGATION_NUM_BUCKETS> * max_count_per_bucket)
+        const AggregatedDataVariants & table, const std::array<UInt64, ADAPTIVE_AGGREGATION_NUM_BUCKETS> * max_rank_per_bucket)
     {
         merge_counted_tables.push_back(&table);
-        if (max_count_per_bucket)
+        if (max_rank_per_bucket)
             for (size_t bucket = 0; bucket < ADAPTIVE_AGGREGATION_NUM_BUCKETS; ++bucket)
-                count_bound_per_bucket[bucket] = extremum
-                    ? std::max(count_bound_per_bucket[bucket], (*max_count_per_bucket)[bucket])
-                    : count_bound_per_bucket[bucket] + (*max_count_per_bucket)[bucket];
+                rank_bound_per_bucket[bucket] = extremum
+                    ? std::max(rank_bound_per_bucket[bucket], (*max_rank_per_bucket)[bucket])
+                    : rank_bound_per_bucket[bucket] + (*max_rank_per_bucket)[bucket];
         else
             bucket_is_unbounded.fill(true);
     }
@@ -200,7 +202,7 @@ public:
     }
 
     /// Orders the buckets by their bounds after all producers have handed over their bins or tables.
-    /// The NULL group belongs to bucket 0 but has no count bin, so its bound also contributes there.
+    /// The NULL group belongs to bucket 0 but has no bin, so its bound also contributes there.
     /// A table without per-bucket maxima cannot help the ordering, so the threshold may rise later.
     void orderBuckets(size_t producers, UInt64 null_key_bound);
 
@@ -212,7 +214,7 @@ public:
     /// The merge skips a bucket whose bound falls below the threshold without reading its bins.
     [[nodiscard]] UInt64 bucketBound(size_t bucket) const
     {
-        return bucket_is_unbounded[bucket] ? std::numeric_limits<UInt64>::max() : count_bound_per_bucket[bucket];
+        return bucket_is_unbounded[bucket] ? std::numeric_limits<UInt64>::max() : rank_bound_per_bucket[bucket];
     }
 
     /// Sums the producers' counts or takes their best extremum ranks. Saturated counters have no bound.
@@ -256,7 +258,7 @@ private:
     /// Combines each producer's largest bin or group rank per bucket. `orderBuckets` includes
     /// the separate NULL group in bucket 0. The result bounds the ranks in every bucket except those
     /// marked in `bucket_is_unbounded` (see `bucketBound`).
-    std::array<UInt64, ADAPTIVE_AGGREGATION_NUM_BUCKETS> count_bound_per_bucket{};
+    std::array<UInt64, ADAPTIVE_AGGREGATION_NUM_BUCKETS> rank_bound_per_bucket{};
     std::array<bool, ADAPTIVE_AGGREGATION_NUM_BUCKETS> bucket_is_unbounded{};
     std::array<UInt8, ADAPTIVE_AGGREGATION_NUM_BUCKETS> bucket_order{};
 };

@@ -30,9 +30,9 @@ AdaptiveTopKPruning::ProducerBins AdaptiveTopKPruning::finalizeProducerCounts(Ad
 void AdaptiveTopKPruning::orderBuckets(size_t producers, UInt64 null_key_bound)
 {
     chassert(producer_bins.size() + merge_counted_tables.size() == producers);
-    count_bound_per_bucket[0] = std::max(count_bound_per_bucket[0], null_key_bound);
+    rank_bound_per_bucket[0] = std::max(rank_bound_per_bucket[0], null_key_bound);
     iota(bucket_order.data(), bucket_order.size(), UInt8{0});
-    std::ranges::stable_sort(bucket_order, [&](UInt8 lhs, UInt8 rhs) { return count_bound_per_bucket[lhs] > count_bound_per_bucket[rhs]; });
+    std::ranges::stable_sort(bucket_order, [&](UInt8 lhs, UInt8 rhs) { return rank_bound_per_bucket[lhs] > rank_bound_per_bucket[rhs]; });
 }
 
 AdaptiveTopKPruning::BucketBounds AdaptiveTopKPruning::boundsForBucket(size_t bucket) const

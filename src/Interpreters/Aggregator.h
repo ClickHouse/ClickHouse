@@ -228,10 +228,10 @@ public:
                 && (n <= result_bucket_top_k_any_bucket_limit || groups >= result_bucket_top_k_min_groups_per_row * n);
         }
 
-        /// Whether the adaptive aggregation prunes its merge by the top-K of `bucket_top_k` (see
-        /// `AdaptiveTopKPruning`): the count bins bound the ranks from above, which serves a descending
-        /// order only. It prunes under a throw-mode group limit too: the merge checks the limit against the
-        /// groups it builds (see `checkMergedGroupLimit`).
+        /// The bins bound ranks from above, so the merge can prune only when larger ranks win (see
+        /// `AdaptiveTopKPruning`). This includes ascending `min`, whose rank is inverted. A throw-mode
+        /// group limit still allows pruning because the merge checks the groups it builds (see
+        /// `checkMergedGroupLimit`).
         [[nodiscard]] bool adaptiveTopKPrunes() const { return bucket_top_k && !bucket_top_k_ascending; }
 
         /// Whether a frozen producer of the adaptive aggregation may thaw: not with
@@ -497,16 +497,15 @@ public:
         AdaptiveAggregationProducer * adaptive,
         const std::atomic<bool> * is_cancelled = nullptr) const;
 
-    /// Creates the shared state of an adaptive aggregation over `producers` streams: their partition layout, the scopes
-    /// of the spill streams when the aggregation may spill, the count bins of the top-K pruning when the aggregation
-    /// feeds a descending top-K, and whether the producers start thawed (see `adaptiveProducersStartThawed`).
+    /// Chooses the partition layout and whether the `producers` streams start thawed (see
+    /// `adaptiveProducersStartThawed`). Sets up the shared spill streams and top-K pruning when needed.
     AdaptiveAggregationSessionPtr createAdaptiveSession(size_t producers) const;
 
     /// Ends a producer's production when its input ends, whatever its phase. Once the aggregation has written
     /// to disk, writes `local_variants`, the producer's own table, to disk as well if that is worth a write
-    /// (see `spillAdaptiveTable`). Hands its partitions to the session with its count bins when the
-    /// aggregation prunes by the top-K; the bins take the rows of the table as well. A producer without bins,
-    /// such as one that still learns in its first table, hands the table over for the merge to count instead.
+    /// (see `spillAdaptiveTable`). Hands its partitions and any pruning bins to the session. The bins include
+    /// the groups of the last table. A producer without bins, such as one still learning in its first table,
+    /// leaves the merge to include its groups in the bounds.
     /// Adds the ranks of the NULL key of its tables to the session for a top-K (see `AdaptiveTopKNullKey`).
     /// Counts the producer toward the verdict of the run, and indexes the cells of a single-level table by
     /// the partitions of the layout for the merges. Every producer with the adaptive context calls it before
@@ -980,6 +979,11 @@ private:
     {
         const UInt64 key = static_cast<UInt64>(image) ^ (1ULL << 63);
         return bucket_top_k_extremum_inverted ? ~key : key;
+    }
+
+    bool bucketTopKRankNeedsFinalization() const
+    {
+        return bucket_top_k_rank == BucketTopKRank::FinalizedResult || bucket_top_k_rank == BucketTopKRank::Extremum;
     }
 
     MutableColumnPtr createBucketTopKRankScratch() const;
@@ -1573,17 +1577,15 @@ private:
     /// unit.
     AggregatedDataVariantsPtr createAdaptiveMergeDestination() const;
 
-    /// Accounts in `adaptive` for `table`, its table, before the table leaves it for the merge or for the disk:
-    /// adds the work of merging the states of the table and, for a top-K, the rank of its NULL key. With
-    /// `ranks_groups`, which a descending top-K with the pruning needs, every group is ranked as well. The ranks
-    /// raise the floor of the top-K (see `AdaptiveAggregationSession::top_k_floor`) and go to the count bins of the
-    /// producer. A producer without bins takes the largest rank of each bucket into `max_count_per_bucket` instead,
-    /// which is null otherwise.
+    /// Before a spill or handover, records the estimated merge work of `table` and, for a top-K, the rank
+    /// of its NULL key in `adaptive`. With `ranks_groups`, the group ranks set a lower bound on the K-th
+    /// rank (see `AdaptiveAggregationSession::top_k_floor`) and update any pruning bins. A producer without
+    /// bins can supply `max_rank_per_bucket` to collect the largest rank in each bucket.
     void accountAdaptiveTable(
         AggregatedDataVariants & table,
         AdaptiveAggregationProducer & adaptive,
         bool ranks_groups,
-        std::array<UInt64, ADAPTIVE_AGGREGATION_NUM_BUCKETS> * max_count_per_bucket) const;
+        std::array<UInt64, ADAPTIVE_AGGREGATION_NUM_BUCKETS> * max_rank_per_bucket) const;
 
     /// Estimates the work of merging the selected states before a table goes to disk or to the merge.
     /// When requested, updates the producer's bins or per-bucket maxima and offers the ranks of all groups
@@ -1591,14 +1593,14 @@ private:
     size_t collectAdaptiveTableStatistics(
         AggregatedDataVariants & variants,
         AdaptiveTopKCountBins * bins,
-        std::array<UInt64, ADAPTIVE_AGGREGATION_NUM_BUCKETS> * max_count_per_bucket,
+        std::array<UInt64, ADAPTIVE_AGGREGATION_NUM_BUCKETS> * max_rank_per_bucket,
         AdaptiveTopKThreshold * table_threshold) const;
     template <typename Method>
     size_t collectAdaptiveTableStatistics(
         Method & method,
         Arena * arena,
         AdaptiveTopKCountBins * bins,
-        std::array<UInt64, ADAPTIVE_AGGREGATION_NUM_BUCKETS> * max_count_per_bucket,
+        std::array<UInt64, ADAPTIVE_AGGREGATION_NUM_BUCKETS> * max_rank_per_bucket,
         AdaptiveTopKThreshold * table_threshold) const;
 
     /// Adds the groups that the tables of the producers without count bins hold in bucket `bucket` (see
@@ -1642,6 +1644,12 @@ private:
         size_t groups = 0;
         size_t bytes = 0;
     };
+
+    template <typename Method>
+    SpilledGroupRecord<Method> spilledGroupRecordFormat() const
+    {
+        return {adaptive_packed_key_bytes, has_nullable_keys, ranksByCountState()};
+    }
 
     /// Writes the groups of `table`, the table of `adaptive`, to the spill streams of its session (see
     /// `TableGroupsWriter`).
