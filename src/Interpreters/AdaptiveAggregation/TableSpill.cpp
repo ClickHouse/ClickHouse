@@ -213,19 +213,17 @@ private:
     WriteBuffer & startStreamedGroup(const Group & group)
     {
         const SpilledGroupStates states{.rank = group.rank, .bytes = {}};
-        const size_t partition = group.is_null ? 0 : layout.partitionOf(group.hash);
         PartitionedRecordBuffer header(1, 1);
-        const char * record;
         if (group.is_null)
         {
-            char * dest = header.append(0, format.states_field.bytesFor(states));
-            format.states_field.write(dest, states);
-            record = dest;
+            const size_t bytes = format.states_field.bytesFor(states);
+            char * record = header.append(0, bytes);
+            format.states_field.write(record, states);
+            return streams.startStreamedGroup(/*partition=*/0, BlockKind::NullGroup, {record, bytes});
         }
-        else
-            record = format.append(header, 0, group.key, group.hash, states);
-        const size_t bytes = group.is_null ? format.states_field.bytesFor(states) : format.bytes(record);
-        return streams.startStreamedGroup(partition, group.is_null ? BlockKind::NullGroup : BlockKind::Groups, {record, bytes});
+
+        const char * record = format.append(header, 0, group.key, group.hash, states);
+        return streams.startStreamedGroup(layout.partitionOf(group.hash), BlockKind::Groups, {record, format.bytes(record)});
     }
 
     SpilledGroupStates statesView(const Group & group, size_t begin) const

@@ -135,7 +135,7 @@ namespace
 
     struct AliveBinRecords
     {
-        const bool * alive_bins;
+        const DB::AdaptiveTopKPruning::AliveBins & alive_bins;
 
         [[nodiscard]] bool ALWAYS_INLINE takes(UInt64 hash) const { return alive_bins[DB::bucketCountBin(hash)]; }
     };
@@ -459,7 +459,7 @@ public:
     /// and competes by its own rank, even when none of the hashed keys can reach the top.
     struct Selection
     {
-        const bool * alive_bins;
+        const AdaptiveTopKPruning::AliveBins * alive_bins;
         bool keeps_null_key;
 
         /// Chooses the filter once so the walk can omit the bin lookup when it takes every key.
@@ -467,7 +467,7 @@ public:
         size_t withFilter(F && f) const
         {
             if (alive_bins)
-                return f(AliveBinRecords{alive_bins});
+                return f(AliveBinRecords{*alive_bins});
             return f(AllStagedRecords{});
         }
     };
@@ -477,16 +477,19 @@ public:
     [[nodiscard]] std::optional<Selection> select(
         bool skips_bucket, const AdaptiveTopKPruning::BucketBounds & bounds, AdaptiveTopKPruning::AliveBins & alive) const
     {
-        const auto * threshold = session.top_k_threshold.get();
-        const auto * pruning = session.top_k_pruning.get();
-        const bool skip = skips_bucket || (threshold && threshold->settled());
-        const bool keep_null = keeps_null_key_slot<Method> && first_partition == 0
-            && (!threshold || session.top_k_null_key.canReachTop(*threshold, pruning != nullptr));
+        const bool owns_null_key = keeps_null_key_slot<Method> && first_partition == 0;
+        if (!session.top_k_threshold)
+            return Selection{nullptr, owns_null_key};
+
+        const auto & threshold = *session.top_k_threshold;
+        const bool pruning = session.top_k_pruning != nullptr;
+        const bool skip = skips_bucket || threshold.settled();
+        const bool keep_null = owns_null_key && session.top_k_null_key.canReachTop(threshold, pruning);
 
         using Bins = AdaptiveTopKPruning::BinSelection;
         Bins bins = skip ? Bins::Skip : Bins::KeepAll;
         if (pruning && !skip)
-            bins = AdaptiveTopKPruning::selectBins(bounds, session.layout, first_partition, end_partition, threshold->current(), alive);
+            bins = AdaptiveTopKPruning::selectBins(bounds, session.layout, first_partition, end_partition, threshold.current(), alive);
 
         if (bins == Bins::Skip)
         {
@@ -494,7 +497,7 @@ public:
                 return std::nullopt;
             alive.fill(false);
         }
-        return Selection{bins == Bins::KeepAll ? nullptr : alive.data(), keep_null};
+        return Selection{bins == Bins::KeepAll ? nullptr : &alive, keep_null};
     }
 
     /// A count-first merge reuses its counting table across units. A descending top-K tracks
@@ -958,7 +961,9 @@ size_t NO_INLINE Aggregator::AdaptiveMergeUnit<Method>::drainSpilledBlocks(
                         const bool inserted = !std::exchange(table.hasNullKeyData(), true);
                         if constexpr (MapAggregationMethod<Method>)
                         {
-                            const auto states = SpilledGroupStatesField{aggregator.ranksByCountState()}.read(ranges.front().data());
+                            const char * record = ranges.front().data();
+                            chassert(SpilledGroupStatesField::bytes(record) == ranges.front().size());
+                            const auto states = SpilledGroupStatesField{aggregator.ranksByCountState()}.read(record);
                             aggregator.takeSpilledStates(table.getNullKeyData(), inserted, states, streamed, arena, task);
                         }
                     }
