@@ -7,11 +7,6 @@
 namespace DB
 {
 
-namespace ErrorCodes
-{
-    extern const int TOO_MANY_ROWS;
-}
-
 namespace
 {
 
