@@ -89,6 +89,11 @@ run "ALTER ON CLUSTER DROP PARTITION" "ALTER TABLE $db.dst ON CLUSTER test_shard
 run "ON CLUSTER lightweight DELETE" "DELETE FROM $db.dst ON CLUSTER test_shard_localhost WHERE demangle(s) != ''"
 run "ON CLUSTER lightweight DELETE through a SQL UDF" "DELETE FROM $db.dst ON CLUSTER test_shard_localhost WHERE ${db}_demangle(s) != ''"
 run "ON CLUSTER lightweight UPDATE" "UPDATE $db.lw ON CLUSTER test_shard_localhost SET s = demangle(s) WHERE 1"
+# A function passed by name to a higher-order function or composed with `|` is called by the hosts too.
+run "ALTER ON CLUSTER UPDATE with a function passed by name" "ALTER TABLE $db.lw ON CLUSTER test_shard_localhost UPDATE s = arrayStringConcat(arrayMap(demangle, [s])) WHERE 1"
+run "ALTER ON CLUSTER ADD COLUMN with a composed function" "ALTER TABLE $db.dst ON CLUSTER test_shard_localhost ADD COLUMN z1 String DEFAULT arrayStringConcat(arrayMap(demangle | lower, [s]))"
+run "ON CLUSTER with a SQL UDF passed by name" "CREATE TABLE $db.t ON CLUSTER test_shard_localhost (s String) ENGINE = MergeTree ORDER BY arrayStringConcat(arrayMap(${db}_demangle, [s]))"
+run "Unprivileged function passed by name" "ALTER TABLE $db.dst ADD COLUMN z2 String DEFAULT arrayStringConcat(arrayMap(lower, [s]))"
 # `GROUP BY` keys and `SET` assignments of a TTL are not in `children` of the AST.
 run "ON CLUSTER TTL GROUP BY SET" "CREATE TABLE $db.t_ttl ON CLUSTER test_shard_localhost (s String, d DateTime, x String) ENGINE = MergeTree ORDER BY s TTL d GROUP BY s SET x = any(demangle(x))"
 run "ALTER ON CLUSTER MODIFY TTL GROUP BY SET" "ALTER TABLE $db.dst ON CLUSTER test_shard_localhost MODIFY TTL d GROUP BY s SET d = max(d + length(demangle(s)))"

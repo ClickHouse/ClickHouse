@@ -1,5 +1,6 @@
 #include <Interpreters/checkQueryFunctionsAccess.h>
 
+#include <Analyzer/Resolve/FunctionCompositionRewrite.h>
 #include <Columns/ColumnConst.h>
 #include <DataTypes/DataTypeNothing.h>
 #include <DataTypes/FieldToDataType.h>
@@ -15,6 +16,7 @@
 #include <Parsers/ASTDeleteQuery.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTFunction.h>
+#include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTIndexDeclaration.h>
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTProjectionDeclaration.h>
@@ -89,6 +91,18 @@ void checkSQLFunctionBody(const String & name, const ContextPtr & context)
     functions_checked.insert(name);
 }
 
+/// Check the function that a single-part identifier names, if any, as a call of it.
+void checkFunctionReference(const IAST & argument, const ContextPtr & context)
+{
+    const auto * identifier = argument.as<ASTIdentifier>();
+    if (!identifier || identifier->compound())
+        return;
+
+    if (auto resolver = FunctionFactory::instance().tryGet(identifier->name(), context))
+        resolver->checkAccessOnBuild();
+    checkSQLFunctionBody(identifier->name(), context);
+}
+
 void checkExpression(const IAST * ast, const ContextPtr & context)
 {
     if (!ast)
@@ -104,14 +118,26 @@ void checkExpression(const IAST * ast, const ContextPtr & context)
         checkSQLFunctionBody(apply->func_name, context);
     }
 
-    if (function_name)
+    FunctionOverloadResolverPtr resolver = function_name ? FunctionFactory::instance().tryGet(*function_name, context) : nullptr;
+    if (resolver)
     {
-        if (auto resolver = FunctionFactory::instance().tryGet(*function_name, context))
+        resolver->checkAccessOnBuild();
+        if (const auto * function = ast->as<ASTFunction>(); function && function->arguments)
+            resolver->checkArgumentsAccessOnBuild(getArgumentsForAccessCheck(*function->arguments));
+    }
+
+    /// Check a function passed by name: the analyzer makes a call of it from the first argument of a higher-order function,
+    /// as in `arrayMap(demangle, arr)`, and from each operand of `f | g`.
+    if (const auto * function = ast->as<ASTFunction>(); function && function->arguments)
+    {
+        const auto & arguments = function->arguments->children;
+        if (isFunctionComposition(*function))
         {
-            resolver->checkAccessOnBuild();
-            if (const auto * function = ast->as<ASTFunction>(); function && function->arguments)
-                resolver->checkArgumentsAccessOnBuild(getArgumentsForAccessCheck(*function->arguments));
+            for (const auto & argument : arguments)
+                checkFunctionReference(*argument, context);
         }
+        else if (arguments.size() >= 2 && resolver && resolver->isHigherOrderFunction())
+            checkFunctionReference(*arguments[0], context);
     }
 
     for (const auto & child : ast->children)
