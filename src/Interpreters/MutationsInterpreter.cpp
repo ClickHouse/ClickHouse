@@ -1945,7 +1945,11 @@ void MutationsInterpreter::prepare(bool dry_run)
 
             for (const auto & projection : projections_desc)
             {
-                if (!source.hasProjection(projection.name))
+                /// A projection that is present in the part's checksums but was not loaded (its
+                /// definition was absent from the metadata when the part was loaded, e.g. the
+                /// partition was reattached after the projection was dropped and re-added) is
+                /// still stored in the part and would otherwise be hardlinked with stale values.
+                if (!source.hasProjection(projection.name) && !source.hasUnloadedProjection(projection.name))
                     continue;
 
                 const auto & projection_cols = projection.required_columns;
@@ -2302,7 +2306,7 @@ void MutationsInterpreter::prepare(bool dry_run)
 
                 for (const auto & projection : projections_desc)
                 {
-                    if (!source.hasProjection(projection.name))
+                    if (!source.hasProjection(projection.name) && !source.hasUnloadedProjection(projection.name))
                         continue;
                     if (reads_ttl_target(projection.required_columns))
                         feed_non_target_inputs(projection.required_columns, ColumnDependency::PROJECTION);
