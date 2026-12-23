@@ -1,0 +1,58 @@
+#!/usr/bin/expect -f
+
+# The case-insensitive dictionary of completions was ordered without regard to case only, so `zzword` and `ZZWORD`
+# were equal in it. Words that are added later, such as the columns of a created table, are merged into the
+# dictionary, and the second `zzword` came after `ZZWORD`: it was not adjacent to the first one, was not removed as
+# a duplicate, and Tab listed `zzword  ZZWORD  zzword`.
+
+set basedir [file dirname $argv0]
+set basename [file tail $argv0]
+if {[info exists env(CLICKHOUSE_TMP)]} {
+    set CLICKHOUSE_TMP $env(CLICKHOUSE_TMP)
+} else {
+    set CLICKHOUSE_TMP "."
+}
+exp_internal -f $CLICKHOUSE_TMP/$basename.debuglog 0
+set history_file $CLICKHOUSE_TMP/$basename.history
+
+log_user 0
+set timeout 60
+match_max -d 100000
+expect_after {
+    # Do not ignore eof from expect
+    -i $any_spawn_id eof { exp_continue }
+    # A default timeout action is to do nothing, change it to fail
+    -i $any_spawn_id timeout { exit 1 }
+}
+
+# The names from the `CREATE` queries of the session are completed without loading the suggestions.
+exec bash -c "rm -f $history_file"
+spawn bash -c "stty rows 24 columns 120 ; source $basedir/../shell_config.sh ; TERM=xterm \$CLICKHOUSE_LOCAL --disable_suggestion --highlight 0 --progress-table off --progress no --history_file=$history_file"
+expect ":) "
+
+send -- "CREATE TABLE t1 (zzword Int8, ZZWORD Int8) ENGINE = Memory;\r"
+expect "Ok."
+expect ":) "
+
+send -- "CREATE TABLE t2 (zzword Int8) ENGINE = Memory;\r"
+expect "Ok."
+expect ":) "
+
+# The line has no upper case letters: otherwise the completion is case-sensitive.
+send -- "select zzword"
+expect "select zzword"
+send -- "\t"
+expect ":) "
+
+# Strip terminal formatting and check the entire list, including duplicate counts.
+set output [regsub -all {\e\[[0-9;?]*[a-zA-Z]} $expect_out(buffer) ""]
+set words [regexp -all -inline {\w+} $output]
+if {$words ne {ZZWORD zzword}} {
+    puts stderr "Unexpected completion list: $output"
+    exit 1
+}
+
+send -- "\003\004"
+expect eof
+
+exec bash -c "rm -f $history_file"
