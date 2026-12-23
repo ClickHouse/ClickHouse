@@ -2,8 +2,9 @@
 
 #if USE_PARQUET
 
-#include <Common/MemoryTrackerBlockerInThread.h>
+#include <Common/ServerOwnedMemory.h>
 #include <IO/UncompressedCache.h>
+#include <Processors/Formats/Impl/Parquet/Reader.h>
 #include <Processors/Formats/Impl/Parquet/ThriftUtil.h>
 
 namespace CurrentMetrics
@@ -14,6 +15,8 @@ extern const Metric ParquetMetadataCacheFiles;
 
 namespace ProfileEvents
 {
+extern const Event ParquetMetadataCacheHits;
+extern const Event ParquetMetadataCacheMisses;
 extern const Event ParquetMetadataCacheWeightLost;
 }
 
@@ -36,32 +39,41 @@ size_t ParquetMetadataCacheKeyHash::operator()(const ParquetMetadataCacheKey & k
 ParquetMetadataCacheCell::ParquetMetadataCacheCell(
     std::shared_ptr<const Parquet::FileFooter> footer_,
     VectorWithMemoryTracking<Parquet::FileColumnChunksPtr> column_chunks_,
-    std::shared_ptr<ParquetKeptStatistics> kept_statistics_)
+    std::shared_ptr<ParquetKeptStatistics> kept_statistics_,
+    Parquet::KeptOffsetIndexesPtr kept_offset_indexes_,
+    std::optional<UInt64> footer_memory_bytes_)
     : footer(std::move(footer_))
     , column_chunks(std::move(column_chunks_))
+    , footer_memory_bytes(footer_memory_bytes_ ? *footer_memory_bytes_ : footerMemorySize(*footer))
     , memory_bytes(calculateMemorySize() + SIZE_IN_MEMORY_OVERHEAD)
     /// Kept statistics may add a quarter of the footer's size to the cell, and at least 4 KiB for a small footer, so the
     /// cache limits still bound the cell. The columns kept first use up this budget for the lifetime of the cell.
     , kept_statistics(
           kept_statistics_ ? std::move(kept_statistics_)
-                           : std::allocate_shared<ParquetKeptStatistics>(
-                                 ServerOwnedCacheEntryAllocator<ParquetKeptStatistics>(),
-                                 std::max<size_t>(memory_bytes / 4, MIN_KEPT_STATISTICS_BYTES)))
+                           : makeServerOwned<ParquetKeptStatistics>(std::max<size_t>(memory_bytes / 4, MIN_KEPT_STATISTICS_BYTES)))
+    , kept_offset_indexes(
+          kept_offset_indexes_ ? std::move(kept_offset_indexes_)
+                               : makeServerOwned<Parquet::KeptOffsetIndexes>(std::max<size_t>(memory_bytes, MIN_KEPT_OFFSET_INDEXES_BYTES)))
 {
 }
 size_t ParquetMetadataCacheCell::calculateMemorySize() const
 {
-    const parquet::format::FileMetaData & metadata = footer->metadata;
-    size_t total_size = sizeof(*footer);
-    total_size += footer->serialized.capacity();
-    total_size += footer->column_chunk_offsets.capacity() * sizeof(VectorWithMemoryTracking<UInt32>);
-    for (const auto & offsets : footer->column_chunk_offsets)
-        total_size += offsets.capacity() * sizeof(offsets[0]);
-
+    size_t total_size = footer_memory_bytes;
     total_size += column_chunks.capacity() * sizeof(column_chunks[0]);
     for (const auto & column : column_chunks)
         if (column)
             total_size += sizeof(*column) + column->memory_bytes;
+    return total_size;
+}
+
+UInt64 ParquetMetadataCacheCell::footerMemorySize(const Parquet::FileFooter & footer)
+{
+    const parquet::format::FileMetaData & metadata = footer.metadata;
+    size_t total_size = sizeof(footer);
+    total_size += footer.serialized.capacity();
+    total_size += footer.column_chunk_offsets.capacity() * sizeof(VectorWithMemoryTracking<UInt32>);
+    for (const auto & offsets : footer.column_chunk_offsets)
+        total_size += offsets.capacity() * sizeof(offsets[0]);
 
     // SchemaElements parquet::format::SchemaElement
     total_size += metadata.schema.capacity() * sizeof(parquet::format::SchemaElement);
@@ -99,19 +111,15 @@ size_t ParquetMetadataCacheCell::calculateMemorySize() const
 namespace
 {
 
-void deleteKeptRanges(const ParquetKeptStatistics::Ranges * ranges)
+/// A copy owned by the cache, or nullptr if `index` is null or already kept.
+template <typename Index>
+std::shared_ptr<const Index> copyIndexToKeep(const std::shared_ptr<const Index> & index, bool kept)
 {
-    MemoryTrackerBlockerInThread not_charged_to_query_or_user;
-    delete ranges;
+    if (!index || kept)
+        return nullptr;
+    return makeServerOwned<Index>(*index);
 }
 
-}
-
-/// Kept statistics are released like they are allocated, see `ParquetMetadataCache::keepStatistics`.
-ParquetKeptStatistics::~ParquetKeptStatistics()
-{
-    MemoryTrackerBlockerInThread not_charged_to_query_or_user;
-    UnorderedMapWithMemoryTracking<String, RangesPtr>().swap(ranges_by_column);
 }
 
 std::optional<ParquetKeptStatistics::Column>
@@ -123,7 +131,7 @@ ParquetKeptStatistics::prepare(const String & column_key, const Ranges & ranges,
         if (ranges_by_column.contains(column_key) || total_bytes + bytes > max_bytes)
             return std::nullopt;
     }
-    return Column{column_key, RangesPtr(new Ranges(ranges), deleteKeptRanges, ServerOwnedCacheEntryAllocator<Ranges>()), bytes};
+    return Column{column_key, makeServerOwned<Ranges>(ranges), bytes};
 }
 
 bool ParquetKeptStatistics::add(Column column)
@@ -157,7 +165,7 @@ size_t ParquetKeptStatistics::remainingBytes() const
 
 size_t ParquetMetadataCacheWeightFunction::operator()(const ParquetMetadataCacheCell & cell) const
 {
-    return cell.memory_bytes + cell.kept_statistics->bytes();
+    return cell.memory_bytes + cell.kept_statistics->bytes() + cell.kept_offset_indexes->bytes();
 }
 
 ParquetMetadataCache::ParquetMetadataCache(
@@ -194,7 +202,11 @@ void ParquetMetadataCache::addColumnChunks(
     }
     if (!added)
         return;
-    Base::replaceIfMatches(key, cell, std::make_shared<ParquetMetadataCacheCell>(cell->footer, std::move(merged), cell->kept_statistics));
+    Base::replaceIfMatches(
+        key,
+        cell,
+        std::make_shared<ParquetMetadataCacheCell>(
+            cell->footer, std::move(merged), cell->kept_statistics, cell->kept_offset_indexes, cell->footer_memory_bytes));
 }
 
 void ParquetMetadataCache::keepStatistics(
@@ -205,7 +217,7 @@ void ParquetMetadataCache::keepStatistics(
     size_t ranges_bytes)
 {
     /// The kept ranges belong to the shared cache, not to the query that reads the file.
-    MemoryTrackerBlockerInThread not_charged_to_query_or_user;
+    ServerOwnedMemoryScope not_charged_to_query_or_user;
     auto column = cell->kept_statistics->prepare(column_key, ranges, ranges_bytes);
     if (!column)
         return;
@@ -213,6 +225,101 @@ void ParquetMetadataCache::keepStatistics(
         key,
         [&](const MappedPtr & resident)
         { return resident->kept_statistics == cell->kept_statistics && cell->kept_statistics->add(std::move(*column)); });
+}
+
+void ParquetMetadataCache::keepOffsetIndexes(
+    const ParquetMetadataCacheKey & key, const MappedPtr & cell, const VectorWithMemoryTracking<Parquet::KeptOffsetIndexes::Entry> & entries)
+{
+    /// The kept offset indexes belong to the shared cache, not to the query that reads the file.
+    ServerOwnedMemoryScope not_charged_to_query_or_user;
+    VectorWithMemoryTracking<Parquet::KeptOffsetIndexes::Entry> copies;
+    const auto & kept = *cell->kept_offset_indexes;
+    for (const auto & entry : entries)
+    {
+        auto offset_index = copyIndexToKeep(entry.offset_index, kept.get(entry.row_group_idx, entry.column_idx) != nullptr);
+        auto column_index = copyIndexToKeep(entry.column_index, kept.getColumnIndex(entry.row_group_idx, entry.column_idx) != nullptr);
+        if (offset_index || column_index)
+            copies.push_back(
+                {.row_group_idx = entry.row_group_idx,
+                 .column_idx = entry.column_idx,
+                 .offset_index = std::move(offset_index),
+                 .column_index = std::move(column_index)});
+    }
+    if (copies.empty())
+        return;
+    Base::updateIfMatches(
+        key,
+        [&](const MappedPtr & resident)
+        { return resident->kept_offset_indexes == cell->kept_offset_indexes && cell->kept_offset_indexes->add(copies); });
+}
+
+void ParquetMetadataCache::countHitOrMiss(const ParquetMetadataCacheKey & key, bool footer_read)
+{
+    if (footer_read)
+    {
+        LOG_TRACE(log, "cache miss {} | {}", key.file_path, key.etag);
+        ProfileEvents::increment(ProfileEvents::ParquetMetadataCacheMisses);
+    }
+    else
+    {
+        LOG_TRACE(log, "cache hit {} | {}", key.file_path, key.etag);
+        ProfileEvents::increment(ProfileEvents::ParquetMetadataCacheHits);
+    }
+}
+
+Parquet::SharedFileFooterPtr ParquetMetadataCache::findSharedFooter(const ParquetMetadataCacheKey & key, UInt64 & footer_memory_bytes)
+{
+    std::lock_guard lock(shared_footers_mutex);
+    auto it = shared_footers.find(key);
+    if (it == shared_footers.end())
+        return nullptr;
+    auto shared = it->second.shared.lock();
+    if (shared)
+        footer_memory_bytes = it->second.footer_memory_bytes;
+    return shared;
+}
+
+Parquet::SharedFileFooterPtr ParquetMetadataCache::registerSharedFooter(
+    const ParquetMetadataCacheKey & key, std::shared_ptr<const Parquet::FileFooter> footer, UInt64 footer_memory_bytes)
+{
+    auto new_shared = std::make_shared<const Parquet::SharedFileFooter>(std::move(footer));
+    /// The map outlives the queries.
+    ServerOwnedMemoryScope not_charged_to_query_or_user;
+    std::lock_guard lock(shared_footers_mutex);
+    auto it = shared_footers.find(key);
+    if (it != shared_footers.end())
+    {
+        if (auto shared = it->second.shared.lock(); shared && shared->footer == new_shared->footer)
+            return shared;
+        it->second = SharedFooterEntry{.shared = new_shared, .footer_memory_bytes = footer_memory_bytes};
+        return new_shared;
+    }
+    if (shared_footers.size() >= std::max<size_t>(64, 2 * shared_footers_after_cleanup))
+    {
+        std::erase_if(shared_footers, [](const auto & entry) { return entry.second.shared.expired(); });
+        shared_footers_after_cleanup = shared_footers.size();
+    }
+    shared_footers.emplace(key, SharedFooterEntry{.shared = new_shared, .footer_memory_bytes = footer_memory_bytes});
+    return new_shared;
+}
+
+Parquet::SharedFileFooterPtr ParquetMetadataCache::shareFileFooter(const ParquetMetadataCacheKey & key, const MappedPtr & cell)
+{
+    {
+        std::lock_guard lock(shared_footers_mutex);
+        auto it = shared_footers.find(key);
+        if (it != shared_footers.end())
+            if (auto shared = it->second.shared.lock(); shared && shared->footer == cell->footer)
+                return shared;
+    }
+    return registerSharedFooter(key, cell->footer, cell->footer_memory_bytes);
+}
+
+ParquetMetadataCache::MappedPtr
+ParquetMetadataCache::makeCellOfSharedFooter(const Parquet::SharedFileFooterPtr & shared, UInt64 footer_memory_bytes)
+{
+    return std::make_shared<ParquetMetadataCacheCell>(
+        shared->footer, VectorWithMemoryTracking<Parquet::FileColumnChunksPtr>{}, nullptr, nullptr, footer_memory_bytes);
 }
 
 void ParquetMetadataCache::onEntryRemoval(const size_t weight_loss, const MappedPtr &)

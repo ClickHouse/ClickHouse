@@ -10,9 +10,11 @@
 #include <Storages/MergeTree/DeserializationPrefixesCache.h>
 #include <Storages/MergeTree/IMergeTreeReader.h>
 #include <Storages/MergeTree/MergeTreeDataPartWide.h>
+#include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Storages/MergeTree/checkDataPart.h>
 #include <Common/escapeForFileName.h>
 #include <Common/FailPoint.h>
+#include <Common/ElapsedTimeProfileEventIncrement.h>
 #include <Common/ProfileEvents.h>
 #include <Core/UUID.h>
 #include <IO/SharedThreadPools.h>
@@ -24,6 +26,7 @@ namespace ProfileEvents
 {
     extern const Event ColumnsCacheHits;
     extern const Event ColumnsCacheMisses;
+    extern const Event RuntimeDataflowStatisticsInputNanoseconds;
 }
 
 namespace DB
@@ -34,17 +37,14 @@ namespace FailPoints
     extern const char columns_cache_reader_pause_before_later_range[];
 }
 
+namespace MergeTreeSetting
+{
+    extern const MergeTreeSettingsNonZeroUInt64 object_shared_data_max_paths_in_statistics;
+}
+
 namespace
 {
     constexpr auto DATA_FILE_EXTENSION = ".bin";
-
-    /// The streams of these columns are known only after reading the serialization prefixes:
-    /// the structure of dynamic types and the number of buckets of non-basic `Map`s are stored there.
-    bool streamsDependOnPrefixes(const NameAndTypePair & column, const SerializationInfoByName & infos)
-    {
-        return column.getTypeInStorage()->hasDynamicStructure()
-            || infos.getSettings().map_serialization_version != MergeTreeMapSerializationVersion::BASIC;
-    }
 }
 
 namespace ErrorCodes
@@ -54,7 +54,7 @@ namespace ErrorCodes
 
 MergeTreeReaderWide::MergeTreeReaderWide(
     MergeTreeDataPartInfoForReaderPtr data_part_info_,
-    NamesAndTypesList columns_,
+    const NamesAndTypesList & columns_,
     const VirtualFields & virtual_fields_,
     const StorageSnapshotPtr & storage_snapshot_,
     const MergeTreeSettingsPtr & storage_settings_,
@@ -62,9 +62,9 @@ MergeTreeReaderWide::MergeTreeReaderWide(
     ColumnsCache * columns_cache_,
     MarkCache * mark_cache_,
     DeserializationPrefixesCache * deserialization_prefixes_cache_,
-    MarkRanges mark_ranges_,
-    MergeTreeReaderSettings settings_,
-    ValueSizeMap avg_value_size_hints_,
+    const MarkRanges & mark_ranges_,
+    const MergeTreeReaderSettings & settings_,
+    const ValueSizeMap & avg_value_size_hints_,
     const ReadBufferFromFileBase::ProfileCallback & profile_callback_,
     clockid_t clock_type_)
     : IMergeTreeReader(
@@ -205,7 +205,7 @@ void MergeTreeReaderWide::prefetchForColumns(
 
         try
         {
-            auto & cache = caches[columns_to_read[pos].getNameInStorage()];
+            auto & cache = caches[getNameOfSubstreamsCache(columns_to_read[pos])];
             prefetchForColumn(
                 priority, columns_to_read[pos], serializations[pos], from_mark, *continue_reading, cache);
         }
@@ -341,8 +341,9 @@ size_t MergeTreeReaderWide::readSegmentFromDisk(
 
         try
         {
-            auto & cache = caches[column_to_read.getNameInStorage()];
-            auto & deserialize_states_cache = deserialize_states_caches[column_to_read.getNameInStorage()];
+            const auto substreams_cache_name = getNameOfSubstreamsCache(column_to_read);
+            auto & cache = caches[substreams_cache_name];
+            auto & deserialize_states_cache = deserialize_states_caches[substreams_cache_name];
 
             readData(
                 column_to_read,
@@ -1006,6 +1007,12 @@ const MergeTreeReaderWide::ResolvedSubstreams * MergeTreeReaderWide::findResolve
     return it == resolved_substreams_by_column.end() ? nullptr : &it->second;
 }
 
+MergeTreeReaderWide::ResolvedSubstreams * MergeTreeReaderWide::findResolvedSubstreams(const String & column_name)
+{
+    const auto it = resolved_substreams_by_column.find(column_name);
+    return it == resolved_substreams_by_column.end() ? nullptr : &it->second;
+}
+
 const MergeTreeReaderWide::ResolvedSubstream & MergeTreeReaderWide::resolveSubstream(
     const ResolvedSubstreams * substreams,
     const NameAndTypePair & name_and_type,
@@ -1022,9 +1029,24 @@ const MergeTreeReaderWide::ResolvedSubstream & MergeTreeReaderWide::resolveSubst
 
     /// The hint slot stays empty: taking it inserts into `avg_value_size_hints`, and the prefix callbacks
     /// resolve on the prefixes thread pool. The hint callbacks take it themselves, see `avgValueSizeHintSlot`.
-    computed.stream_name = IMergeTreeDataPart::getStreamNameForColumn(name_and_type, substream_path, DATA_FILE_EXTENSION, data_part_info_for_read->getChecksums(), storage_settings);
+    computed.stream_name = getStreamName(name_and_type, substream_path);
     computed.cache_key = std::move(cache_key);
     return computed;
+}
+
+const MergeTreeReaderWide::ResolvedSubstream & MergeTreeReaderWide::resolveAndAddSubstream(
+    ResolvedSubstreams & substreams,
+    const NameAndTypePair & name_and_type,
+    const ISerialization::SubstreamPath & substream_path)
+{
+    ResolvedSubstream computed;
+    const auto & resolved = resolveSubstream(&substreams, name_and_type, substream_path, computed);
+    if (&resolved != &computed)
+        return resolved;
+
+    computed.avg_value_size_hint = avgValueSizeHintSlot(computed);
+    auto cache_key = computed.cache_key;
+    return substreams.emplace(std::move(cache_key), std::move(computed)).first->second;
 }
 
 double * MergeTreeReaderWide::avgValueSizeHintSlot(const ResolvedSubstream & resolved)
@@ -1061,7 +1083,7 @@ void MergeTreeReaderWide::addStreams(
             return;
         }
 
-        auto stream_name = IMergeTreeDataPart::getStreamNameForColumn(name_and_type, substream_path, ".bin", data_part_info_for_read->getChecksums(), storage_settings);
+        auto stream_name = getStreamName(name_and_type, substream_path);
 
         /// Resolved for the callbacks of `readData` whether the part has the file or not: a missing file is an answer too.
         /// A stream shared by several substreams of the column is enumerated more than once and resolved the same.
@@ -1088,8 +1110,7 @@ void MergeTreeReaderWide::addStreams(
     {
         enumerate_settings.check_stream_exists_callback = [&](const ISerialization::SubstreamPath & substream_path)
         {
-            return IMergeTreeDataPart::getStreamNameForColumn(
-                name_and_type, substream_path, ".bin", data_part_info_for_read->getChecksums(), storage_settings).has_value();
+            return getStreamName(name_and_type, substream_path).has_value();
         };
     }
     serialization->enumerateStreams(enumerate_settings, callback, ISerialization::SubstreamData(serialization));
@@ -1108,6 +1129,25 @@ void MergeTreeReaderWide::addStreams(
     /// derived substreams its type has besides (the element null maps of a `Variant`).
     if (!has_any_stream && (!has_derived_stream || !has_all_streams))
         kind.absent_from_part = true;
+}
+
+std::optional<String> MergeTreeReaderWide::getStreamName(
+    const NameAndTypePair & name_and_type, const ISerialization::SubstreamPath & substream_path) const
+{
+    if (!columns_read_in_place_of_dropped.empty() && columns_read_in_place_of_dropped.contains(name_and_type.name))
+    {
+        /// The only streams shared by several columns are the array sizes of a `Nested` column, named after it.
+        /// They stay while it has a column in the part.
+        if (!ISerialization::isPossibleOffsetsOfNested(substream_path))
+            return {};
+
+        auto nested_in_part = part_columns.tryGetPhysical(Nested::extractTableName(name_and_type.getNameInStorage()));
+        if (!nested_in_part || !isNested(nested_in_part->type))
+            return {};
+    }
+
+    return IMergeTreeDataPart::getStreamNameForColumn(
+        name_and_type, substream_path, DATA_FILE_EXTENSION, data_part_info_for_read->getChecksums(), storage_settings);
 }
 
 bool MergeTreeReaderWide::isReadWithTypeInPart(const NameAndTypePair & name_and_type) const
@@ -1129,8 +1169,12 @@ MergeTreeReaderStream & MergeTreeReaderWide::FileStreams::getOrCreate(const Stri
     auto stream = factory();
 
     std::lock_guard lock(mutex);
+    /// Before the stream, so that a stream is never left without its sink.
+    CompressedBlockRanges * sink = ranges_part_hash ? getRangesSink(stream_name) : nullptr;
     auto [it, inserted] = streams.try_emplace(stream_name, std::move(stream));
     chassert(inserted);
+    if (sink)
+        it->second->setRangesReadSink(sink);
     return *it->second;
 }
 
@@ -1165,16 +1209,75 @@ std::vector<MergeTreeReaderStream *> MergeTreeReaderWide::FileStreams::getAll() 
     return result;
 }
 
+void MergeTreeReaderWide::FileStreams::forEach(const std::function<void(const String & stream_name, MergeTreeReaderStream & stream)> & callback) const
+{
+    std::lock_guard lock(mutex);
+    for (const auto & [stream_name, stream] : streams)
+        callback(stream_name, *stream);
+}
+
+void MergeTreeReaderWide::FileStreams::attachRangesSinks(UInt64 part_hash)
+{
+    std::lock_guard lock(mutex);
+    ranges_part_hash = part_hash;
+    for (const auto & [stream_name, stream] : streams)
+        stream->setRangesReadSink(getRangesSink(stream_name));
+}
+
+CompressedBlockRanges * MergeTreeReaderWide::FileStreams::getRangesSink(const String & stream_name)
+{
+    /// Room for the new sink first: a sink in the map but not in the list would never be registered.
+    if (ranges_read_list.size() == ranges_read_list.capacity())
+        ranges_read_list.reserve(std::max<size_t>(16, 2 * ranges_read_list.size()));
+    auto [it, inserted] = ranges_read.try_emplace(stream_name);
+    if (inserted)
+    {
+        it->second.file = ReadRangesRegistry::getFileKey(*ranges_part_hash, stream_name);
+        ranges_read_list.push_back(&it->second);
+    }
+    return &it->second.ranges;
+}
+
+std::span<MergeTreeReaderWide::FileStreams::RangesRead * const> MergeTreeReaderWide::FileStreams::getRangesRead() const
+{
+    std::lock_guard lock(mutex);
+    return ranges_read_list;
+}
+
+void MergeTreeReaderWide::setReadRangesRegistry(ReadRangesRegistryPtr registry)
+{
+    IMergeTreeReader::setReadRangesRegistry(std::move(registry));
+    if (read_ranges_registry)
+        streams.attachRangesSinks(getReadRangesPartHash());
+}
+
+void MergeTreeReaderWide::registerReadRanges()
+{
+    if (!read_ranges_registry)
+        return;
+
+    ProfileEventTimeIncrement<Time::Nanoseconds> watch(ProfileEvents::RuntimeDataflowStatisticsInputNanoseconds);
+    /// Out of the mutex of the streams, and at once for all of them. No task runs now, so the ranges do not change.
+    read_ranges_registry->registerRanges(streams.getRangesRead());
+}
+
 bool MergeTreeReaderWide::FileStreams::isPrefetched(const String & stream_name) const
 {
     std::lock_guard lock(mutex);
     return prefetched.contains(stream_name);
 }
 
-void MergeTreeReaderWide::FileStreams::markPrefetched(const String & stream_name)
+bool MergeTreeReaderWide::FileStreams::isPositionedByPrefetch(const String & stream_name) const
 {
     std::lock_guard lock(mutex);
-    prefetched.insert(stream_name);
+    const auto it = prefetched.find(stream_name);
+    return it != prefetched.end() && it->second;
+}
+
+void MergeTreeReaderWide::FileStreams::markPrefetched(const String & stream_name, bool positioned)
+{
+    std::lock_guard lock(mutex);
+    prefetched.emplace(stream_name, positioned);
 }
 
 void MergeTreeReaderWide::FileStreams::unmarkPrefetched(const String & stream_name)
@@ -1301,7 +1404,11 @@ void MergeTreeReaderWide::deserializePrefix(
         const auto * resolved_substreams = findResolvedSubstreams(name);
 
         ISerialization::DeserializeBinaryBulkSettings deserialize_settings;
-        deserialize_settings.read_statistics = true;
+        /// Only merges and mutations use the internal statistics.
+        deserialize_settings.read_statistics = settings.is_merge_or_mutation
+            ? ISerialization::DeserializeBinaryBulkSettings::StatisticsMode::READ
+            : ISerialization::DeserializeBinaryBulkSettings::StatisticsMode::SKIP;
+        deserialize_settings.object_shared_data_max_paths_in_statistics = (*storage_settings)[MergeTreeSetting::object_shared_data_max_paths_in_statistics];
         deserialize_settings.prefixes_prefetch_callback = prefixes_prefetch_callback;
         deserialize_settings.data_part_type = MergeTreeDataPartType::Wide;
         deserialize_settings.prefixes_deserialization_thread_pool = settings.use_prefixes_deserialization_thread_pool ? &getMergeTreePrefixesDeserializationThreadPool().get() : nullptr;
@@ -1340,13 +1447,13 @@ void MergeTreeReaderWide::deserializePrefix(
             if (ISerialization::isEphemeralSubcolumn(substream_path, substream_path.size()))
                 return;
 
-            auto stream_name = IMergeTreeDataPart::getStreamNameForColumn(name_and_type, substream_path, ".bin", data_part_info_for_read->getChecksums(), storage_settings);
+            auto stream_name = getStreamName(name_and_type, substream_path);
             if (stream_name)
                 getOrAddStream(substream_path, *stream_name);
         };
         deserialize_settings.release_stream_callback = [&](const ISerialization::SubstreamPath & substream_path)
         {
-            auto stream_name = IMergeTreeDataPart::getStreamNameForColumn(name_and_type, substream_path, ".bin", data_part_info_for_read->getChecksums(), storage_settings);
+            auto stream_name = getStreamName(name_and_type, substream_path);
             if (stream_name)
                 streams.release(*stream_name);
         };
@@ -1354,9 +1461,7 @@ void MergeTreeReaderWide::deserializePrefix(
         {
             deserialize_settings.check_stream_exists_callback = [&](const ISerialization::SubstreamPath & substream_path) -> bool
             {
-                auto stream_name = IMergeTreeDataPart::getStreamNameForColumn(
-                    name_and_type, substream_path, ".bin",
-                    data_part_info_for_read->getChecksums(), storage_settings);
+                auto stream_name = getStreamName(name_and_type, substream_path);
                 return stream_name.has_value();
             };
         }
@@ -1384,9 +1489,7 @@ void MergeTreeReaderWide::deserializePrefix(
                     ? max_transitions
                     : max_transitions - 1;
 
-                auto stream_name = IMergeTreeDataPart::getStreamNameForColumn(
-                    name_and_type, substream_path, ".bin",
-                    data_part_info_for_read->getChecksums(), storage_settings);
+                auto stream_name = getStreamName(name_and_type, substream_path);
                 if (!stream_name)
                     return false;
 
@@ -1415,8 +1518,9 @@ void MergeTreeReaderWide::deserializePrefixForAllColumnsImpl(size_t num_columns,
 
             try
             {
-                auto & cache = caches[columns_to_read[pos].getNameInStorage()];
-                auto & deserialize_states_cache = deserialize_states_caches[columns_to_read[pos].getNameInStorage()];
+                const auto substreams_cache_name = getNameOfSubstreamsCache(columns_to_read[pos]);
+                auto & cache = caches[substreams_cache_name];
+                auto & deserialize_states_cache = deserialize_states_caches[substreams_cache_name];
                 deserializePrefix(
                     serializations[pos],
                     columns_to_read[pos],
@@ -1456,7 +1560,7 @@ void MergeTreeReaderWide::deserializePrefixForAllColumnsWithPrefetch(size_t num_
         /// Resolved here, on the serial thread: the callback below runs on sibling prefix tasks, and
         /// a non-const lookup in `caches` can insert, so several of them looking the same key up at
         /// once would modify the map while the others read it.
-        auto * column_cache = &caches[name_and_type.getNameInStorage()];
+        auto * column_cache = &caches[getNameOfSubstreamsCache(name_and_type)];
         const auto * resolved_substreams = findResolvedSubstreams(name_and_type.name);
         return [&, column_cache, resolved_substreams](const ISerialization::SubstreamPath & substream_path)
         {
@@ -1469,7 +1573,7 @@ void MergeTreeReaderWide::deserializePrefixForAllColumnsWithPrefetch(size_t num_
             if (ReadBuffer * buf = getStream(/* seek_to_start = */true, substream_path, name_and_type, 0, /* seek_to_mark = */false, *column_cache, resolved))
             {
                 buf->prefetch(priority);
-                streams.markPrefetched(*stream_name);
+                streams.markPrefetched(*stream_name, /*positioned=*/ true);
             }
         };
     };
@@ -1521,7 +1625,7 @@ void MergeTreeReaderWide::prefetchForColumn(
             if (ReadBuffer * buf = getStream(false, substream_path, name_and_type, from_mark, seek_to_mark, cache, resolved))
             {
                 buf->prefetch(priority);
-                streams.markPrefetched(*stream_name);
+                streams.markPrefetched(*stream_name, /*positioned=*/ seek_to_mark);
             }
         }
     };
@@ -1559,11 +1663,13 @@ void MergeTreeReaderWide::readData(
     deserializePrefix(serialization, name_and_type, from_mark, deserialize_binary_bulk_state_map, cache, deserialize_states_cache, {});
 
     /// The substreams of the column resolved in `addStreams`; a path not found there (a dynamic subcolumn) is
-    /// resolved on the spot into `computed`, see `resolveSubstream`.
-    const auto * resolved_substreams = findResolvedSubstreams(name_and_type.name);
+    /// resolved once and added, see `resolveAndAddSubstream`.
+    auto * resolved_substreams = findResolvedSubstreams(name_and_type.name);
     const auto resolve = [&](const ISerialization::SubstreamPath & substream_path, ResolvedSubstream & computed) -> const ResolvedSubstream &
     {
-        return resolveSubstream(resolved_substreams, name_and_type, substream_path, computed);
+        if (resolved_substreams)
+            return resolveAndAddSubstream(*resolved_substreams, name_and_type, substream_path);
+        return resolveSubstream(nullptr, name_and_type, substream_path, computed);
     };
 
     deserialize_settings.getter = [&](const ISerialization::SubstreamPath & substream_path)
@@ -1571,8 +1677,8 @@ void MergeTreeReaderWide::readData(
         ResolvedSubstream computed;
         const auto & resolved = resolve(substream_path, computed);
         const auto & stream_name = resolved.stream_name;
-        bool was_prefetched = stream_name && streams.isPrefetched(*stream_name);
-        bool seek_to_mark = !was_prefetched && !continue_reading && !read_without_marks;
+        bool positioned_by_prefetch = stream_name && streams.isPositionedByPrefetch(*stream_name);
+        bool seek_to_mark = !positioned_by_prefetch && !continue_reading && !read_without_marks;
 
         return getStream(/* seek_to_start = */false, substream_path, name_and_type, from_mark, seek_to_mark, cache, resolved);
     };
@@ -1607,7 +1713,13 @@ void MergeTreeReaderWide::readData(
             return;
 
         if (auto * stream = streams.find(*stream_name))
+        {
+            /// Must go before the seek: a remote buffer clamps a seek past its read bound.
+            /// A stream that is not open yet gets the bound when it is read (getStream).
+            if (stream->isInitialized())
+                stream->adjustRightMark(last_mark_to_read);
             stream->seekToMark(from_mark);
+        }
     };
 
     deserialize_settings.get_avg_value_size_hint_callback
@@ -1634,6 +1746,12 @@ void MergeTreeReaderWide::readData(
         column, max_rows_to_read, deserialize_settings, deserialize_state, &cache);
 }
 
+bool MergeTreeReaderWide::streamsDependOnPrefixes(const NameAndTypePair & column, const SerializationInfoByName & infos)
+{
+    return column.getTypeInStorage()->hasDynamicStructure()
+        || infos.getSettings().map_serialization_version != MergeTreeMapSerializationVersion::BASIC;
+}
+
 std::unordered_map<String, std::vector<StreamWithSizeHint>> MergeTreeReaderWide::getAllColumnsSubstreams()
 {
     /// Prefixes of other columns are not needed to list the streams and can be large, e.g. `LowCardinality` dictionaries.
@@ -1656,7 +1774,7 @@ std::unordered_map<String, std::vector<StreamWithSizeHint>> MergeTreeReaderWide:
             if (ISerialization::isEphemeralSubcolumn(substream_path, substream_path.size()))
                 return;
 
-            auto stream_name = IMergeTreeDataPart::getStreamNameForColumn(name_and_type, substream_path, ".bin", data_part_info_for_read->getChecksums(), storage_settings);
+            auto stream_name = getStreamName(name_and_type, substream_path);
             if (!stream_name)
                 return;
 

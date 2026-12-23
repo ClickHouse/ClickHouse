@@ -21,8 +21,8 @@ class FunctionNumericIndexedVectorHelper
 {
 public:
     [[nodiscard]] ColumnPtr executeHelper(
-        const DataTypePtr index_type,
-        const DataTypePtr value_type,
+        const DataTypePtr & index_type,
+        const DataTypePtr & value_type,
         const Array & parameters,
         const ColumnsWithTypeAndName & arguments,
         const DataTypePtr & result_type,
@@ -32,8 +32,8 @@ public:
     }
 
     [[nodiscard]] ColumnPtr executeResolveIndexType(
-        const DataTypePtr index_type,
-        const DataTypePtr value_type,
+        const DataTypePtr & index_type,
+        const DataTypePtr & value_type,
         const Array & parameters,
         const ColumnsWithTypeAndName & arguments,
         const DataTypePtr & result_type,
@@ -51,7 +51,7 @@ public:
 
     template <typename IndexType>
     [[nodiscard]] ColumnPtr executeResolveValueType(
-        const DataTypePtr value_type,
+        const DataTypePtr & value_type,
         const Array & parameters,
         const ColumnsWithTypeAndName & arguments,
         const DataTypePtr & result_type,

@@ -94,6 +94,10 @@ public:
         bool /*add_structure_and_format*/) {}
 
 protected:
+    /// Without a cluster secret the workers record the rows their input formats skip (`input_format_record_errors_file_path`)
+    /// as the cluster's configured user, so the user who asks for it must be allowed to write on this node.
+    static void checkWriteAccessIfErrorsAreRecorded(const ContextPtr & context);
+
     virtual void updateBeforeRead(const ContextPtr &) {}
 
     virtual void updateConfigurationIfNeeded(ContextPtr /* context */) {}
