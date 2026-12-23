@@ -343,6 +343,9 @@ NamesAndTypesList IRowWithNamesSchemaReader::readSchema()
         if (format_settings.skip_duplicated_fields && static_names.contains(getColumnMatchingKeyForSchemaInference(name, format_settings)))
             continue;
 
+        if (shouldSkipColumn(name))
+            continue;
+
         auto & type = names_to_types[name];
         /// Don't check/change types from hints.
         if (!hints.contains(name))

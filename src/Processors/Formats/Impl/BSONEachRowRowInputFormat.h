@@ -114,6 +114,8 @@ public:
     BSONEachRowSchemaReader(ReadBuffer & in_, const FormatSettings & settings_);
 
 private:
+    NameSet skipped_fields;
+    bool shouldSkipColumn(const String & name) const override { return skipped_fields.contains(name); }
     NamesAndTypesList readRowAndGetNamesAndDataTypes(bool & eof) override;
     void transformTypesIfNeeded(DataTypePtr & type, DataTypePtr & new_type) override;
 

@@ -1227,7 +1227,9 @@ NamesAndTypesList BSONEachRowSchemaReader::getDataTypesFromBSONDocument(bool all
         }
         bool skip = false;
         auto type = getDataTypeFromBSONField(bson_type, allow_to_skip_unsupported_types, skip, depth);
-        if (!skip)
+        if (skip)
+            skipped_fields.insert(name);
+        else
             names_and_types.emplace_back(name, type);
     }
 
