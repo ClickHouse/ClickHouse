@@ -57,7 +57,7 @@ public:
 
     [[nodiscard]] const ComparisonGraph<ASTPtr> & getGraph() const;
 
-    [[nodiscard]] ConstraintsExpressions getExpressions(ContextPtr context, const NamesAndTypesList & source_columns_) const;
+    [[nodiscard]] ConstraintsExpressions getExpressions(const ContextPtr & context, const NamesAndTypesList & source_columns_) const;
 
     /// Reject `CHECK` constraint declarations whose expression contains a subquery (a direct subquery on the
     /// set side of an `IN`-family operator is allowed, it becomes a lazily built set).  Such a constraint can

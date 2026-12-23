@@ -187,12 +187,12 @@ static FunctionNodePtr wrapExpressionNodeInFunctionWithSecondConstantStringArgum
 
 static FunctionNodePtr wrapExpressionNodeInSubcolumn(QueryTreeNodePtr expression, std::string subcolumn_name, const ContextPtr & context)
 {
-    return wrapExpressionNodeInFunctionWithSecondConstantStringArgument(expression, "getSubcolumn", subcolumn_name, context);
+    return wrapExpressionNodeInFunctionWithSecondConstantStringArgument(expression, "getSubcolumn", std::move(subcolumn_name), context);
 }
 
 static FunctionNodePtr wrapExpressionNodeInTupleElement(QueryTreeNodePtr expression, std::string subcolumn_name, const ContextPtr & context)
 {
-    return wrapExpressionNodeInFunctionWithSecondConstantStringArgument(expression, "tupleElement", subcolumn_name, context);
+    return wrapExpressionNodeInFunctionWithSecondConstantStringArgument(expression, "tupleElement", std::move(subcolumn_name), context);
 }
 
 QueryTreeNodePtr IdentifierResolver::tryResolveIdentifierAsNestedPrefix(
@@ -440,8 +440,9 @@ std::shared_ptr<TableNode> IdentifierResolver::tryResolveTableIdentifier(
         if (database)
             storage = database->tryGetTable(storage_id.table_name, context);
         /// Adopt the replacement's identity so TableNode stays resolvable by UUID.
+        /// Copy only uuid since table_name might be meanwhile replaced in very rare scenario by renameInMemory
         if (storage)
-            storage_id = storage->getStorageID();
+            storage_id.uuid = storage->getStorageID().uuid;
     }
     if (!storage)
         return {};
@@ -646,7 +647,7 @@ std::pair<String, String> IdentifierResolver::tryGetTableNameHint(const Identifi
 QueryTreeNodePtr IdentifierResolver::tryResolveIdentifierFromCompoundExpression(const Identifier & expression_identifier,
     size_t identifier_bind_size,
     const QueryTreeNodePtr & compound_expression,
-    String compound_expression_source,
+    const String & compound_expression_source,
     IdentifierResolveScope & scope,
     bool can_be_not_found)
 {

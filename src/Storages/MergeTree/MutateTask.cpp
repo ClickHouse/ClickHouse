@@ -21,6 +21,7 @@
 #include <Core/Defines.h>
 #include <Core/Settings.h>
 #include <Core/UUID.h>
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeVariant.h>
@@ -727,7 +728,7 @@ static NameSet collectIndicesRebuiltByMutation(
                 old_type = part_column->type;
             else if (const auto * missing = serialization_infos.getMissingColumnInfo(markerName(command.column_name));
                      missing && !missing->type_name.empty())
-                old_type = DataTypeFactory::instance().get(missing->type_name);
+                old_type = getStoredDataType(missing->type_name);
 
             if (old_type && command.data_type && !old_type->equals(*command.data_type))
                 type_changed_columns.insert(command.column_name);
@@ -1576,7 +1577,7 @@ getColumnsForNewDataPart(
     MergeTreeData::DataPartPtr source_part,
     const Block & updated_header,
     NamesAndTypesList storage_columns,
-    NamesAndTypesList persistent_virtuals,
+    const NamesAndTypesList & persistent_virtuals,
     const SerializationInfoByName & serialization_infos,
     const MutationCommands & commands_for_interpreter,
     const MutationCommands & commands_for_removes,
@@ -2021,6 +2022,35 @@ static ExecuteTTLType shouldExecuteTTL(const StorageMetadataPtr & metadata_snaps
             return ExecuteTTLType::NORMAL;
     }
     return has_ttl_expression ? ExecuteTTLType::RECALCULATE : ExecuteTTLType::NONE;
+}
+
+/// The source bound of a rule reading a changed column is stale, and `TTLTransform` would act on it without evaluating
+/// the rows. `GROUP BY` bounds are kept: unless the rule finished, `TTLAggregationAlgorithm::finalize` stores the inherited bound back.
+static void dropTTLInfosOfChangedInputs(
+    MergeTreeDataPartTTLInfos & ttl_infos, const StorageInMemoryMetadata & metadata, const NameSet & changed_columns)
+{
+    const auto & columns = metadata.getColumns();
+    auto reads_changed_column = [&](const NamesAndTypesList & required_columns)
+    {
+        for (const auto & required : required_columns)
+        {
+            auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, required.name);
+            if (changed_columns.contains(column ? column->getNameInStorage() : required.name))
+                return true;
+        }
+        return false;
+    };
+
+    if (metadata.hasRowsTTL() && reads_changed_column(metadata.getRowsTTL().expression_columns))
+        ttl_infos.table_ttl = {};
+
+    for (const auto & ttl : metadata.getRowsWhereTTLs())
+        if (reads_changed_column(ttl.expression_columns) || reads_changed_column(ttl.where_expression_columns))
+            ttl_infos.rows_where_ttl.erase(ttl.result_column);
+
+    for (const auto & [name, ttl] : metadata.getColumnTTLs())
+        if (reads_changed_column(ttl.expression_columns))
+            ttl_infos.columns_ttl.erase(name);
 }
 
 static ColumnsStatistics getStatisticsToRecalculate(const StorageMetadataPtr & metadata_snapshot, const NameSet & materialized_stats)
@@ -3211,6 +3241,8 @@ struct MutationContext
     NameToNameVector files_to_rename;
 
     bool need_sync{};
+    /// The commit stores the removal of the source part durably, so the result must be durable too.
+    bool commit_records_removal = false;
     bool changes_storage_type{};
     ExecuteTTLType execute_ttl_type{ExecuteTTLType::NONE};
     bool recalculate_ttl_only = false;
@@ -3462,9 +3494,9 @@ bool PartMergerWriter::mutateOriginalPartAndPrepareProjections()
             /// projection (plus `_row_exists` when present). This avoids retaining
             /// unrelated wide source columns in the pre-calculate squash buffer.
             Block slim_block;
+            const auto & storage_columns = ctx->metadata_snapshot->getColumns();
             for (const auto & name : pre_calculate_required_columns)
-                if (cur_block.has(name))
-                    slim_block.insert(cur_block.getByName(name));
+                ProjectionDescription::insertRequiredColumn(slim_block, cur_block, name, storage_columns);
             if (cur_block.has(RowExistsColumn::name))
                 slim_block.insert(cur_block.getByName(RowExistsColumn::name));
 
@@ -5034,6 +5066,7 @@ bool MutateTask::execute()
 
 void MutateTask::setResultPart(MergeTreeData::MutableDataPartPtr part)
 {
+    part->sync_before_commit = ctx->commit_records_removal;
     result_part = std::move(part);
     FailPointInjection::pauseFailPoint(FailPoints::merge_mutate_task_pause_after_part_handoff);
 }
@@ -5479,6 +5512,8 @@ bool MutateTask::prepare()
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Trying to mutate {} parts, not one. "
             "This is a bug.", ctx->future_part->parts.size());
 
+    ctx->commit_records_removal = ctx->txn || ctx->data->transactions_enabled.load(std::memory_order_relaxed);
+
     ctx->num_mutations = std::make_unique<CurrentMetrics::Increment>(CurrentMetrics::PartMutation);
 
     /// A mutation never adds rows, so an empty source part yields an empty one with no marks to
@@ -5661,8 +5696,11 @@ bool MutateTask::prepare()
 
         /// No longer shared with the source, so zero-copy replication must not keep their blobs for it.
         if (ctx->metadata_snapshot->hasUniqueKey())
-            for (const auto & file : DeleteBitmapFileOps::removeClonedBitmaps(*part))
+        {
+            const bool sync = settings_ptr->needSyncPart(ctx->source_part->rows_count, ctx->source_part->getBytesOnDisk());
+            for (const auto & file : DeleteBitmapFileOps::removeClonedBitmaps(*part, sync))
                 ctx->hardlinked_files.hardlinks_from_source_part.erase(file.fileName());
+        }
 
         ProfileEvents::increment(ProfileEvents::MutationUntouchedParts);
         setResultPart(std::move(part));
@@ -5914,11 +5952,16 @@ bool MutateTask::prepare()
     ctx->mrk_extension = ctx->source_part->index_granularity_info.mark_type.getFileExtension();
 
     const auto data_settings = ctx->data->getSettings();
-    ctx->need_sync = data_settings->needSyncPart(ctx->source_part->rows_count, ctx->source_part->getBytesOnDisk());
+    ctx->need_sync = ctx->commit_records_removal
+        || data_settings->needSyncPart(ctx->source_part->rows_count, ctx->source_part->getBytesOnDisk());
     ctx->execute_ttl_type = ExecuteTTLType::NONE;
 
     if (ctx->mutating_pipeline_builder.initialized())
         ctx->execute_ttl_type = MutationHelpers::shouldExecuteTTL(ctx->metadata_snapshot, ctx->interpreter->getColumnDependencies());
+
+    if (ctx->execute_ttl_type == ExecuteTTLType::NORMAL)
+        MutationHelpers::dropTTLInfosOfChangedInputs(
+            ctx->new_data_part->ttl_infos, *ctx->metadata_snapshot, ctx->interpreter->getColumnsChangedByCommands());
 
     /// As a merge does, drop the stored TTL applied times without the setting, but only if `ttl.txt` is written again.
     /// A hardlinked `ttl.txt` keeps them, so the part in memory must keep them too.
