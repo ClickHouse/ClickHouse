@@ -7,12 +7,12 @@ y
 2500-01-01                                        2500-01-02
 -- the same as an image: the descriptions of the points
 <svg xmlns="http://www.w3.org/2000/svg" width="300" height="150" viewBox="0 0 300 150" role="img">
-<style>text{font:12px system-ui,-apple-system,"Segoe UI",sans-serif;font-variant-numeric:tabular-nums}.title{font-size:14px;font-weight:600}.grid,.axis{fill:none;shape-rendering:crispEdges}.line{fill:none;stroke-width:2;stroke-linejoin:round;stroke-linecap:round}.dot{stroke-width:2}.hit{fill:transparent}.bar:hover,.dot:hover{opacity:.75}.bg{fill:#ffffff}text{fill:#666666}.title,.value{fill:#191919}.grid{stroke:#e7e7e7}.axis{stroke:#c2c2c2}.dot{stroke:#ffffff}.s0{fill:#257de0}.l0{stroke:#257de0}@media (prefers-color-scheme:dark){.bg{fill:#191919}text{fill:#9c9c9c}.title,.value{fill:#efefef}.grid{stroke:#303030}.axis{stroke:#474747}.dot{stroke:#191919}.s0{fill:#338ced}.l0{stroke:#338ced}}</style>
+<style>text{font:12px system-ui,-apple-system,"Segoe UI",sans-serif;font-variant-numeric:tabular-nums}.title{font-size:14px;font-weight:600}.grid,.axis{fill:none;shape-rendering:crispEdges}.line{fill:none;stroke-width:2}.dot{stroke-width:2}.hit{fill:transparent}.bar:hover,.dot:hover{opacity:.75}.bg{fill:#ffffff}text{fill:#666666}.title,.value{fill:#191919}.grid{stroke:#e7e7e7}.axis{stroke:#c2c2c2}.dot{stroke:#ffffff}.s0{fill:#ff00c8}.l0{stroke:#ff00c8}@media (prefers-color-scheme:dark){.bg{fill:#191919}text{fill:#9c9c9c}.title,.value{fill:#efefef}.grid{stroke:#303030}.axis{stroke:#474747}.dot{stroke:#191919}.s0{fill:#faff69}.l0{stroke:#faff69}}</style>
 <rect class="bg" width="100%" height="100%"/>
 <path class="grid" d="M25 100H288M25 40H288"/>
 <path class="axis" d="M25 100H288M25 100v4M156.5 100v4M288 100v4"/>
-<circle class="dot s0" cx="25" cy="100" r="5"><title>2500-01-01 00:00:00: 0</title></circle>
-<circle class="dot s0" cx="288" cy="40" r="5"><title>2500-01-02 00:00:00: 1</title></circle>
+<circle class="dot s0 m0" cx="25" cy="100" r="5"><title>2500-01-01 00:00:00: 0</title></circle>
+<circle class="dot s0 m0" cx="288" cy="40" r="5"><title>2500-01-02 00:00:00: 1</title></circle>
 <text x="12" y="23.6">y</text>
 <text x="19" y="103.6" text-anchor="end">0</text>
 <text x="19" y="43.6" text-anchor="end">1</text>
@@ -31,13 +31,13 @@ y
    1800-05-08                1800-05-22
 -- three points over two centuries as an image
 <svg xmlns="http://www.w3.org/2000/svg" width="300" height="150" viewBox="0 0 300 150" role="img">
-<style>text{font:12px system-ui,-apple-system,"Segoe UI",sans-serif;font-variant-numeric:tabular-nums}.title{font-size:14px;font-weight:600}.grid,.axis{fill:none;shape-rendering:crispEdges}.line{fill:none;stroke-width:2;stroke-linejoin:round;stroke-linecap:round}.dot{stroke-width:2}.hit{fill:transparent}.bar:hover,.dot:hover{opacity:.75}.bg{fill:#ffffff}text{fill:#666666}.title,.value{fill:#191919}.grid{stroke:#e7e7e7}.axis{stroke:#c2c2c2}.dot{stroke:#ffffff}.s0{fill:#257de0}.l0{stroke:#257de0}@media (prefers-color-scheme:dark){.bg{fill:#191919}text{fill:#9c9c9c}.title,.value{fill:#efefef}.grid{stroke:#303030}.axis{stroke:#474747}.dot{stroke:#191919}.s0{fill:#338ced}.l0{stroke:#338ced}}</style>
+<style>text{font:12px system-ui,-apple-system,"Segoe UI",sans-serif;font-variant-numeric:tabular-nums}.title{font-size:14px;font-weight:600}.grid,.axis{fill:none;shape-rendering:crispEdges}.line{fill:none;stroke-width:2}.dot{stroke-width:2}.hit{fill:transparent}.bar:hover,.dot:hover{opacity:.75}.bg{fill:#ffffff}text{fill:#666666}.title,.value{fill:#191919}.grid{stroke:#e7e7e7}.axis{stroke:#c2c2c2}.dot{stroke:#ffffff}.s0{fill:#ff00c8}.l0{stroke:#ff00c8}@media (prefers-color-scheme:dark){.bg{fill:#191919}text{fill:#9c9c9c}.title,.value{fill:#efefef}.grid{stroke:#303030}.axis{stroke:#474747}.dot{stroke:#191919}.s0{fill:#faff69}.l0{stroke:#faff69}}</style>
 <rect class="bg" width="100%" height="100%"/>
 <path class="grid" d="M25 116H288M25 40H288"/>
 <path class="axis" d="M25 116H288M144.66 116v4M264.73 116v4"/>
-<circle class="dot s0" cx="25" cy="116" r="5"><title>1800-05-06: 0</title></circle>
-<circle class="dot s0" cx="156.5" cy="78" r="5"><title>1909-11-11: 1</title></circle>
-<circle class="dot s0" cx="288" cy="40" r="5"><title>2019-05-18: 2</title></circle>
+<circle class="dot s0 m0" cx="25" cy="116" r="5"><title>1800-05-06: 0</title></circle>
+<circle class="dot s0 m0" cx="156.5" cy="78" r="5"><title>1909-11-11: 1</title></circle>
+<circle class="dot s0 m0" cx="288" cy="40" r="5"><title>2019-05-18: 2</title></circle>
 <text x="12" y="23.6">y</text>
 <text x="19" y="119.6" text-anchor="end">0</text>
 <text x="19" y="43.6" text-anchor="end">2</text>

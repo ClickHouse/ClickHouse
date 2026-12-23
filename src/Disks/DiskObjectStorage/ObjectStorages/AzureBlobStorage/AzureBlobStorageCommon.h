@@ -142,6 +142,9 @@ public:
 
     [[nodiscard]] bool IsClientForDisk() const;
     [[nodiscard]] BlobClient GetBlobClient(const String & blob_name) const;
+    /// A client for the version `version_id` of the blob, or for its current version if `version_id` is empty.
+    /// It is for reading only: a `Delete` through it would remove that version permanently.
+    [[nodiscard]] BlobClient GetBlobClient(const String & blob_name, const String & version_id) const;
     [[nodiscard]] BlockBlobClient GetBlockBlobClient(const String & blob_name) const;
     [[nodiscard]] BlobContainerPropertiesRespones GetProperties() const;
     [[nodiscard]] ListBlobsPagedResponse ListBlobs(const ListBlobsOptions & options) const;
@@ -253,7 +256,7 @@ String getETag(const Azure::ETag & etag, const String & blob_path);
 Endpoint processEndpoint(const Poco::Util::AbstractConfiguration & config, const String & config_prefix);
 
 std::unique_ptr<RequestSettings> getRequestSettings(const Settings & query_settings);
-std::unique_ptr<RequestSettings> getRequestSettingsForBackup(ContextPtr context, String endpoint, bool use_native_copy);
+std::unique_ptr<RequestSettings> getRequestSettingsForBackup(ContextPtr context, const String & endpoint, bool use_native_copy);
 std::unique_ptr<RequestSettings> getRequestSettings(const Poco::Util::AbstractConfiguration & config, const String & config_prefix, const Settings & settings_ref);
 
 }

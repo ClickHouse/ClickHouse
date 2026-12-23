@@ -7,7 +7,7 @@ import shutil
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
 
-from ci.defs.defs import ArtifactNames, BuildTypes, ToolSet
+from ci.defs.defs import ArtifactConfigs, ArtifactNames, BuildTypes, ToolSet
 from ci.jobs.scripts import clang_tidy_changed_files
 from ci.jobs.scripts.clickhouse_version import CHVersion
 from ci.jobs.scripts import qemu_smoke
@@ -46,7 +46,7 @@ BUILD_TYPE_TO_CMAKE = {
     BuildTypes.ARM_TIDY: f"     cmake --debug-trycompile -DCMAKE_VERBOSE_MAKEFILE=1 -LA -DCMAKE_BUILD_TYPE=Debug -DENABLE_THINLTO=0 -DSANITIZE=          -DENABLE_CHECK_HEAVY_BUILDS=1 -DBUILD_STRIPPED_BINARY=1 -DENABLE_CLICKHOUSE_SELF_EXTRACTING=1 -DCMAKE_C_COMPILER={ToolSet.COMPILER_C} -DCMAKE_CXX_COMPILER={ToolSet.COMPILER_CPP} -DCOMPILER_CACHE={ToolSet.COMPILER_CACHE_LEGACY} -DCMAKE_TOOLCHAIN_FILE={repo_path_normalized}/cmake/linux/toolchain-aarch64.cmake -DENABLE_BUILD_PROFILING=0 -DENABLE_TESTS=1 -DENABLE_LEXER_TEST=1 -DENABLE_UTILS=1 -DCMAKE_FIND_PACKAGE_NO_PACKAGE_REGISTRY=ON -DENABLE_CLANG_TIDY=1 -DENABLE_EXAMPLES=1 -DENABLE_BUZZHOUSE=1",
     BuildTypes.AMD_DARWIN: f"   cmake --debug-trycompile -DCMAKE_VERBOSE_MAKEFILE=1 -LA -DCMAKE_BUILD_TYPE=None  -DENABLE_THINLTO=0 -DSANITIZE=          -DENABLE_CHECK_HEAVY_BUILDS=1 -DBUILD_STRIPPED_BINARY=1 -DENABLE_CLICKHOUSE_SELF_EXTRACTING=1 -DCMAKE_C_COMPILER={ToolSet.COMPILER_C} -DCMAKE_CXX_COMPILER={ToolSet.COMPILER_CPP} -DCOMPILER_CACHE={ToolSet.COMPILER_CACHE_LEGACY} -DCMAKE_TOOLCHAIN_FILE={repo_path_normalized}/cmake/darwin/toolchain-x86_64.cmake -DENABLE_BUILD_PROFILING=0 -DENABLE_TESTS=0 -DENABLE_LEXER_TEST=0 -DENABLE_UTILS=0 -DCMAKE_FIND_PACKAGE_NO_PACKAGE_REGISTRY=ON -DCMAKE_AR:FILEPATH=/cctools/bin/x86_64-apple-darwin-ar -DCMAKE_INSTALL_NAME_TOOL=/cctools/bin/x86_64-apple-darwin-install_name_tool -DCMAKE_RANLIB:FILEPATH=/cctools/bin/x86_64-apple-darwin-ranlib -DLINKER_NAME=/cctools/bin/x86_64-apple-darwin-ld",
     BuildTypes.ARM_DARWIN: f"   cmake --debug-trycompile -DCMAKE_VERBOSE_MAKEFILE=1 -LA -DCMAKE_BUILD_TYPE=None  -DENABLE_THINLTO=0 -DSANITIZE=          -DENABLE_CHECK_HEAVY_BUILDS=1 -DBUILD_STRIPPED_BINARY=1 -DENABLE_CLICKHOUSE_SELF_EXTRACTING=1 -DCMAKE_C_COMPILER={ToolSet.COMPILER_C} -DCMAKE_CXX_COMPILER={ToolSet.COMPILER_CPP} -DCOMPILER_CACHE={ToolSet.COMPILER_CACHE_LEGACY} -DCMAKE_TOOLCHAIN_FILE={repo_path_normalized}/cmake/darwin/toolchain-aarch64.cmake -DENABLE_BUILD_PROFILING=0 -DENABLE_TESTS=1 -DENABLE_LEXER_TEST=0 -DENABLE_UTILS=0 -DCMAKE_FIND_PACKAGE_NO_PACKAGE_REGISTRY=ON -DCMAKE_AR:FILEPATH=/cctools/bin/aarch64-apple-darwin-ar -DCMAKE_INSTALL_NAME_TOOL=/cctools/bin/aarch64-apple-darwin-install_name_tool -DCMAKE_RANLIB:FILEPATH=/cctools/bin/aarch64-apple-darwin-ranlib -DLINKER_NAME=/cctools/bin/aarch64-apple-darwin-ld",
-    BuildTypes.AMD_WINDOWS: f"  cmake --debug-trycompile -DCMAKE_VERBOSE_MAKEFILE=1 -LA -DCMAKE_BUILD_TYPE=None  -DENABLE_THINLTO=0 -DSANITIZE=          -DENABLE_CHECK_HEAVY_BUILDS=1 -DBUILD_STRIPPED_BINARY=1 -DENABLE_CLICKHOUSE_SELF_EXTRACTING=1 -DCMAKE_C_COMPILER={ToolSet.COMPILER_C} -DCMAKE_CXX_COMPILER={ToolSet.COMPILER_CPP} -DCOMPILER_CACHE={ToolSet.COMPILER_CACHE_LEGACY} -DCMAKE_TOOLCHAIN_FILE={repo_path_normalized}/cmake/windows/toolchain-x86_64.cmake -DENABLE_BUILD_PROFILING=0 -DENABLE_LIBRARIES=OFF -DENABLE_TESTS=0 -DENABLE_LEXER_TEST=0 -DENABLE_UTILS=0 -DENABLE_CLICKHOUSE_ALL=0 -DCMAKE_FIND_PACKAGE_NO_PACKAGE_REGISTRY=ON",
+    BuildTypes.AMD_WINDOWS: f"  cmake --debug-trycompile -DCMAKE_VERBOSE_MAKEFILE=1 -LA -DCMAKE_BUILD_TYPE=None  -DENABLE_THINLTO=0 -DSANITIZE=          -DENABLE_CHECK_HEAVY_BUILDS=1 -DBUILD_STRIPPED_BINARY=1 -DENABLE_CLICKHOUSE_SELF_EXTRACTING=1 -DCMAKE_C_COMPILER={ToolSet.COMPILER_C} -DCMAKE_CXX_COMPILER={ToolSet.COMPILER_CPP} -DCOMPILER_CACHE={ToolSet.COMPILER_CACHE_LEGACY} -DCMAKE_TOOLCHAIN_FILE={repo_path_normalized}/cmake/windows/toolchain-x86_64.cmake -DENABLE_BUILD_PROFILING=0 -DENABLE_LIBRARIES=OFF -DENABLE_PARQUET=ON -DENABLE_AVRO=ON -DENABLE_BROTLI=ON -DENABLE_BZIP2=ON -DENABLE_TESTS=0 -DENABLE_LEXER_TEST=0 -DENABLE_UTILS=0 -DENABLE_CLICKHOUSE_ALL=0 -DCMAKE_FIND_PACKAGE_NO_PACKAGE_REGISTRY=ON",
     BuildTypes.ARM_V80COMPAT: f"cmake --debug-trycompile -DCMAKE_VERBOSE_MAKEFILE=1 -LA -DCMAKE_BUILD_TYPE=None  -DENABLE_THINLTO=0 -DSANITIZE=          -DENABLE_CHECK_HEAVY_BUILDS=1 -DBUILD_STRIPPED_BINARY=1 -DENABLE_CLICKHOUSE_SELF_EXTRACTING=1 -DCMAKE_C_COMPILER={ToolSet.COMPILER_C} -DCMAKE_CXX_COMPILER={ToolSet.COMPILER_CPP} -DCOMPILER_CACHE={ToolSet.COMPILER_CACHE}        -DCMAKE_TOOLCHAIN_FILE={repo_path_normalized}/cmake/linux/toolchain-aarch64.cmake -DNO_ARMV81_OR_HIGHER=1 -DENABLE_BUILD_PROFILING=0 -DENABLE_TESTS=0 -DENABLE_LEXER_TEST=0 -DENABLE_UTILS=0 -DCMAKE_FIND_PACKAGE_NO_PACKAGE_REGISTRY=ON",
     BuildTypes.AMD_FREEBSD: f"  cmake --debug-trycompile -DCMAKE_VERBOSE_MAKEFILE=1 -LA -DCMAKE_BUILD_TYPE=None  -DENABLE_THINLTO=0 -DSANITIZE=          -DENABLE_CHECK_HEAVY_BUILDS=1 -DBUILD_STRIPPED_BINARY=1 -DENABLE_CLICKHOUSE_SELF_EXTRACTING=1 -DCMAKE_C_COMPILER={ToolSet.COMPILER_C} -DCMAKE_CXX_COMPILER={ToolSet.COMPILER_CPP} -DCOMPILER_CACHE={ToolSet.COMPILER_CACHE_LEGACY} -DCMAKE_TOOLCHAIN_FILE={repo_path_normalized}/cmake/freebsd/toolchain-x86_64.cmake -DENABLE_BUILD_PROFILING=0 -DENABLE_TESTS=0 -DENABLE_LEXER_TEST=0 -DENABLE_UTILS=0 -DCMAKE_FIND_PACKAGE_NO_PACKAGE_REGISTRY=ON",
     BuildTypes.AMD_ILLUMOS: f"  cmake --debug-trycompile -DCMAKE_VERBOSE_MAKEFILE=1 -LA -DCMAKE_BUILD_TYPE=None  -DENABLE_THINLTO=0 -DSANITIZE=          -DENABLE_CHECK_HEAVY_BUILDS=1 -DBUILD_STRIPPED_BINARY=1 -DSPLIT_DEBUG_SYMBOLS=ON -DENABLE_CLICKHOUSE_SELF_EXTRACTING=1 -DCMAKE_C_COMPILER={ToolSet.COMPILER_C} -DCMAKE_CXX_COMPILER={ToolSet.COMPILER_CPP} -DCOMPILER_CACHE={ToolSet.COMPILER_CACHE_LEGACY} -DCMAKE_TOOLCHAIN_FILE={repo_path_normalized}/cmake/sunos/toolchain-x86_64.cmake -DENABLE_BUILD_PROFILING=0 -DENABLE_TESTS=0 -DENABLE_LEXER_TEST=0 -DENABLE_UTILS=0 -DCMAKE_FIND_PACKAGE_NO_PACKAGE_REGISTRY=ON",
@@ -60,7 +60,7 @@ BUILD_TYPE_TO_CMAKE = {
     # here. `emcc` is a Python driver that sccache cannot wrap, so CMake gets no compiler launcher;
     # the build runs emcc's clang through sccache with `EM_COMPILER_WRAPPER` instead (see `main`).
     BuildTypes.WASM64: f"       emcmake cmake --debug-trycompile -DCMAKE_VERBOSE_MAKEFILE=1 -LA -DCMAKE_BUILD_TYPE=None  -DENABLE_THINLTO=0 -DSANITIZE=          -DCOMPILER_CACHE=disabled -DENABLE_BUILD_PROFILING=0 -DENABLE_TESTS=0 -DENABLE_LEXER_TEST=0 -DENABLE_UTILS=0 -DCMAKE_FIND_PACKAGE_NO_PACKAGE_REGISTRY=ON",
-    BuildTypes.ARM_FUZZERS: f"  cmake --debug-trycompile -DCMAKE_VERBOSE_MAKEFILE=1 -LA -DCMAKE_BUILD_TYPE=None  -DENABLE_THINLTO=0 -DSANITIZE=address,undefined -DENABLE_CHECK_HEAVY_BUILDS=1 -DBUILD_STRIPPED_BINARY=1 -DENABLE_CLICKHOUSE_SELF_EXTRACTING=1 -DCMAKE_C_COMPILER={ToolSet.COMPILER_C} -DCMAKE_CXX_COMPILER={ToolSet.COMPILER_CPP} -DCOMPILER_CACHE={ToolSet.COMPILER_CACHE}        -DCMAKE_TOOLCHAIN_FILE={repo_path_normalized}/cmake/linux/toolchain-aarch64.cmake -DENABLE_BUILD_PROFILING=0 -DENABLE_TESTS=0 -DENABLE_UTILS=0 -DCMAKE_FIND_PACKAGE_NO_PACKAGE_REGISTRY=ON -DENABLE_FUZZING=1 -DENABLE_PROTOBUF=1 -DENABLE_BUZZHOUSE=0 -DPARALLEL_LINK_JOBS=2",  # TODO: fix build with -DSANITIZE_COVERAGE=1
+    BuildTypes.ARM_FUZZERS: f"  cmake --debug-trycompile -DCMAKE_VERBOSE_MAKEFILE=1 -LA -DCMAKE_BUILD_TYPE=None  -DENABLE_THINLTO=0 -DSANITIZE=address,undefined -DENABLE_CHECK_HEAVY_BUILDS=1 -DBUILD_STRIPPED_BINARY=1 -DENABLE_CLICKHOUSE_SELF_EXTRACTING=1 -DCMAKE_C_COMPILER={ToolSet.COMPILER_C} -DCMAKE_CXX_COMPILER={ToolSet.COMPILER_CPP} -DCOMPILER_CACHE={ToolSet.COMPILER_CACHE}        -DCMAKE_TOOLCHAIN_FILE={repo_path_normalized}/cmake/linux/toolchain-aarch64.cmake -DENABLE_BUILD_PROFILING=0 -DENABLE_TESTS=0 -DENABLE_UTILS=0 -DCMAKE_FIND_PACKAGE_NO_PACKAGE_REGISTRY=ON -DENABLE_FUZZING=1 -DENABLE_PROTOBUF=1 -DENABLE_BUZZHOUSE=0 -DPARALLEL_LINK_JOBS=2 -DFUZZERS_SINGLE_BINARY=1",  # TODO: fix build with -DSANITIZE_COVERAGE=1
 }
 
 # The performance reference builds (MasterCI only) build master exactly like a
@@ -104,6 +104,17 @@ BUILD_TYPE_TO_DEB_PACKAGE_TYPE = {
     BuildTypes.AMD_RELEASE: "release",
     BuildTypes.ARM_RELEASE: "release",
 }
+
+PACKAGE_ARTIFACTS = {
+    a.name for a in ArtifactConfigs.clickhouse_debians + ArtifactConfigs.clickhouse_rpms + ArtifactConfigs.clickhouse_tgzs
+}
+
+
+def provides_packages(job_config):
+    # A run without a job config (e.g. a manual one) builds the packages.
+    provides = (job_config or {}).get("provides")
+    return not isinstance(provides, list) or bool(PACKAGE_ARTIFACTS.intersection(provides))
+
 
 # Outputs that nothing reads after a CI build: the artifacts of these builds are
 # `programs/self-extracting/clickhouse`, the packages and `unit_tests_dbms` (see `ci/defs/`),
@@ -379,7 +390,7 @@ def setup_build_caches_env(info):
 THINLTO_CACHE_S3_PATH = f"{Settings.S3_ARTIFACT_BUCKET}/ccache/thinlto_cache"
 THINLTO_CACHE_DIR = f"{temp_dir}/thinlto_cache"
 THINLTO_CACHE_MARKER = f"{temp_dir}/thinlto_cache.restored"
-# How many commits of the build's master history a restore tries before the newest archive.
+# How many commits of the build's history a restore tries before the newest archive.
 THINLTO_CACHE_ANCESTORS = 10
 
 
@@ -404,14 +415,7 @@ def uses_thinlto_cache(info, cmake_cmd, release_type, official, is_private):
     is_profile_diff_baseline = official and not is_private and release_type == BuildTypes.ARM_RELEASE
     if is_profile_diff_baseline:
         return False
-    if info.pr_number > 0:
-        branch = info.base_branch
-    elif info.is_merge_queue_event:
-        # The merge queue builds `gh-readonly-queue/<base branch>/pr-<number>-<sha>`, which becomes the next master commit.
-        branch = info.git_branch.removeprefix("gh-readonly-queue/").split("/pr-")[0]
-    else:
-        branch = info.git_branch
-    return branch == Settings.MAIN_BRANCH
+    return info.target_branch == Settings.MAIN_BRANCH
 
 
 def records_access_time(directory):
@@ -429,7 +433,7 @@ def records_access_time(directory):
 
 
 def download_thinlto_cache(info, release_type, official):
-    """Downloads the archive of the nearest cache of this build's master history. Returns its path, or None."""
+    """Downloads the archive of the cache of this build's commit or its nearest ancestor. Returns its path, or None."""
     cache_name = thinlto_cache_name(release_type, official)
     os.makedirs(THINLTO_CACHE_DIR, exist_ok=True)
     publishes = info.pr_number == 0
@@ -444,8 +448,11 @@ def download_thinlto_cache(info, release_type, official):
         return None
     archive = f"{temp_dir}/thinlto_cache_{release_type}.tar.zst"
     # lld keys a module's entry on the modules it imports, so the archive of the
-    # nearest commit of this build's master history misses the fewest entries.
-    commits = (info.get_kv_data("master_track_commits_sha") or [])[:THINLTO_CACHE_ANCESTORS]
+    # nearest commit of this build's history misses the fewest entries.
+    history_key = "thinlto_cache_commits_sha" if info.is_merge_queue_event else "master_track_commits_sha"
+    history = (info.get_kv_data(history_key) or [])[:THINLTO_CACHE_ANCESTORS]
+    # A master commit's merge queue build has published the cache of the same tree.
+    commits = ([info.sha] if publishes else []) + history
     for name in [f"{cache_name}/{sha}" for sha in commits] + [cache_name]:
         if S3.copy_file_from_s3(
             s3_path=f"{THINLTO_CACHE_S3_PATH}/{name}.tar.zst",
@@ -914,6 +921,21 @@ def main():
                 )
             wine_prefix = f"{Utils.cwd()}/ci/tmp/wineprefix"
             wine_env = "WINEDEBUG=-all WINEPREFIX=" + wine_prefix
+            formats_dir = f"{Utils.cwd()}/ci/tmp/windows-formats"
+            # The rows that the checks of the file formats write and read back, their structure, and a checksum of them.
+            # The files are read with the structure given, because a format may return a wider type than was written:
+            # `Date32` for `Date`, for example.
+            format_rows = (
+                "SELECT number AS n, toString(number) AS s, [number, number + 1] AS a,"
+                " toDate('2020-01-01') + number % 1000 AS d, if(number % 3 = 0, NULL, number % 7) AS x FROM numbers(100000)"
+            )
+            format_structure = "n UInt64, s String, a Array(UInt64), d Date, x Nullable(UInt64)"
+            format_checksum = "count(), sum(cityHash64(n, s, a, d, ifNull(x, 100)))"
+            # `alltypes_plain` of the test data: the same eight rows in Parquet and in Avro, written by other implementations.
+            alltypes_structure = (
+                "id Int32, bool_col Bool, tinyint_col Int32, smallint_col Int32, int_col Int32,"
+                " bigint_col Int64, date_string_col String, string_col String"
+            )
             backup_dir = f"{Utils.cwd()}/ci/tmp/windows-backup-non-ascii"
             template_dir = f"{Utils.cwd()}/ci/tmp/windows-template"
             disks_dir = f"{Utils.cwd()}/ci/tmp/windows-disks"
@@ -923,6 +945,7 @@ def main():
             plain_rewritable_dir = f"{Utils.cwd()}/ci/tmp/windows-plain-rewritable"
             cache_dir = f"{Utils.cwd()}/ci/tmp/windows-cache"
             self_extracting_dir = f"{Utils.cwd()}/ci/tmp/windows-self-extracting"
+            server_dir = f"{Utils.cwd()}/ci/tmp/windows-server"
             # A check of the output takes it with `out="$(...)" && test "$out" = ...` rather than
             # `test "$(...)" = ...`: the status of a command substitution inside an argument is
             # discarded, so a process that prints the expected result and then fails would pass.
@@ -1089,6 +1112,56 @@ def main():
                     f" INSERT INTO t SELECT number FROM numbers(1000);"
                     f" SELECT count() FROM t\")\" && test \"$out\" = 2000",
                 ),
+                # The file formats that come from third-party code: the definitions of Parquet and Arrow
+                # (Thrift and FlatBuffers) and the library of Avro. ORC needs none, and is here because
+                # nothing else reads or writes it. Every format writes the rows to a file and reads them
+                # back; the comparison of the checksums prints 1.
+                (
+                    "Parquet, ORC, Arrow, ArrowStream and Avro: write and read back",
+                    f"rm -rf {formats_dir} && mkdir -p {formats_dir}"
+                    f" && for format in Parquet ORC Arrow ArrowStream Avro; do"
+                    f" out=\"$({wine_env} wine {build_dir}/programs/clickhouse.exe local --query \""
+                    f"INSERT INTO FUNCTION file('Z:{formats_dir}/data.$format', $format) {format_rows};"
+                    f" SELECT (SELECT {format_checksum} FROM file('Z:{formats_dir}/data.$format', $format, '{format_structure}'))"
+                    f" = (SELECT {format_checksum} FROM ({format_rows}))\")\""
+                    f" && echo \"$format: $out\" && test \"$out\" = 1 || exit 1; done",
+                ),
+                # The same with every compression method of Parquet and every codec of Avro: Snappy, Brotli,
+                # bzip2 and the others are separate libraries, and `ENABLE_LIBRARIES` is off in this build.
+                (
+                    "Parquet and Avro: every compression method",
+                    f"mkdir -p {formats_dir}"
+                    f" && for case in"
+                    f" Parquet:output_format_parquet_compression_method:none"
+                    f" Parquet:output_format_parquet_compression_method:snappy"
+                    f" Parquet:output_format_parquet_compression_method:lz4"
+                    f" Parquet:output_format_parquet_compression_method:brotli"
+                    f" Parquet:output_format_parquet_compression_method:zstd"
+                    f" Parquet:output_format_parquet_compression_method:gzip"
+                    f" Avro:output_format_avro_codec:null"
+                    f" Avro:output_format_avro_codec:deflate"
+                    f" Avro:output_format_avro_codec:snappy"
+                    f" Avro:output_format_avro_codec:zstd"
+                    f" Avro:output_format_avro_codec:bzip2"
+                    f" Avro:output_format_avro_codec:xz;"
+                    f" do IFS=: read -r format setting method <<< \"$case\";"
+                    f" out=\"$({wine_env} wine {build_dir}/programs/clickhouse.exe local --query \""
+                    f"INSERT INTO FUNCTION file('Z:{formats_dir}/$method.$format', $format) {format_rows}"
+                    f" SETTINGS $setting = '$method';"
+                    f" SELECT (SELECT {format_checksum} FROM file('Z:{formats_dir}/$method.$format', $format, '{format_structure}'))"
+                    f" = (SELECT {format_checksum} FROM ({format_rows}))\")\""
+                    f" && echo \"$format, $method: $out\" && test \"$out\" = 1 || exit 1; done",
+                ),
+                # Files that other implementations wrote, from the data of the functional tests.
+                (
+                    "Parquet and Avro: files written by other implementations",
+                    f"for file in data_parquet/alltypes_plain.parquet data_avro/alltypes_plain.avro"
+                    f" data_avro/alltypes_plain.bzip2.avro data_avro/alltypes_plain.xz.avro; do"
+                    f" out=\"$({wine_env} wine {build_dir}/programs/clickhouse.exe local --query \""
+                    f"SELECT (count(), sum(cityHash64(*))) = (8, 13076586113287089442)"
+                    f" FROM file('Z:{Utils.cwd()}/tests/queries/0_stateless/$file', auto, '{alltypes_structure}')\")\""
+                    f" && echo \"$file: $out\" && test \"$out\" = 1 || exit 1; done",
+                ),
                 # `FREEZE` makes the source files read-only before hard-linking them. On
                 # Windows that attribute forbids deletion and is shared by the hard links, so
                 # it would leave both the snapshot and the part undeletable. Nothing but
@@ -1103,6 +1176,19 @@ def main():
                     f" ALTER TABLE t UNFREEZE WITH NAME 's' FORMAT Null;"
                     f" DROP TABLE t SYNC\""
                     f" && test -z \"$(find {freeze_dir}/store {freeze_dir}/shadow -type f ! -name increment.txt)\"",
+                ),
+                # The server, which is the only program of the binary that listens: its startup,
+                # the accept loops of its protocols and its shutdown are on no path that
+                # `clickhouse-local` takes. The script starts it without a configuration file,
+                # queries it over HTTP from the host and over the native protocol with
+                # `clickhouse.exe client`, stops it with `SYSTEM SHUTDOWN`, which must make it exit
+                # with 0, and starts it again on the data that it has left, with a configuration
+                # file, a log file and a pid file given by their Windows paths.
+                (
+                    "clickhouse.exe server",
+                    f"{wine_env} ./utils/windows-selftest/server.sh"
+                    f" {server_dir} \"$({wine_env} winepath -w {server_dir})\""
+                    f" wine {build_dir}/programs/clickhouse.exe",
                 ),
             ]
             # Run all of them even after one fails: while the port is being brought up every
@@ -1216,6 +1302,7 @@ def main():
         and JobStages.PACKAGE in stages
         and build_type in BUILD_TYPE_TO_DEB_PACKAGE_TYPE
         and not info.is_local_run
+        and provides_packages(info.job_config)
     ):
         if "amd" in build_type:
             deb_arch = "amd64"

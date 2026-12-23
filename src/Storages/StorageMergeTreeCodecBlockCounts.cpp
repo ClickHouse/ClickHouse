@@ -11,7 +11,7 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/ExpressionActions.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <Processors/ISource.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/SourceStepWithFilter.h>
@@ -309,7 +309,12 @@ StorageMergeTreeCodecBlockCounts::StorageMergeTreeCodecBlockCounts(
 void StorageMergeTreeCodecBlockCounts::checkSourceTableAccess(const StoragePtr & source_table, const ContextPtr & context)
 {
     const auto source_metadata = source_table->getInMemoryMetadataPtr(context, false);
-    context->checkAccess(AccessType::SELECT, source_table->getStorageID(), source_metadata->getColumns().getNamesOfPhysical());
+    const auto & columns = source_metadata->getColumns();
+    const auto source_table_id = source_table->getStorageID();
+    context->checkAccess(
+        AccessType::SELECT,
+        source_table_id,
+        columns.getColumnNamesForSelectAccessCheck(columns.getNamesOfPhysical(), context, source_table_id));
 }
 
 std::shared_ptr<MergeTreeData> StorageMergeTreeCodecBlockCounts::resolveSourceTable(const StorageID & source_table_id, const ContextPtr & context)
