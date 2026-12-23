@@ -1,16 +1,17 @@
 #pragma once
 
-#include <Common/CacheBase.h>
 #include <Common/CurrentMetrics.h>
 #include <Common/HashTable/Hash.h>
 #include <Common/PODArray.h>
 #include <Common/PaddedSpan.h>
 #include <Common/ProfileEvents.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <base/types.h>
 
 #include <chrono>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <span>
 #include <unordered_map>
 #include <utility>
@@ -32,8 +33,8 @@ class Block;
 /// is uniformly random in the range `[0.8 * expiration_seconds, expiration_seconds]`, so the rows written together aren't all
 /// written again at the same moment. So every row is written again at least once per expiration period, and any difference
 /// between the cache and the table disappears within that period.
-/// When the cache is full, the entries used only once are evicted first, then the least recently used ones (the `SLRU` policy).
-/// The size of the cache is estimated from the number of entries.
+/// Each shard uses `SLRU` to evict entries used only once before those used repeatedly.
+/// The total size is estimated from the number of entries. A busy shard can evict rows while another shard still has space.
 ///
 /// The cache is local to the server and doesn't notice direct changes to the target table.
 /// `SYSTEM DROP TIME SERIES CACHES` clears it without waiting for the expiration.
@@ -62,6 +63,7 @@ public:
         ProfileEvents::Event hits_event_,
         ProfileEvents::Event misses_event_,
         Clock clock_ = {});
+    ~TimeSeriesDeduplicationCache();
 
     /// Returns `block` without the rows already written by earlier inserts (found in the cache) and without the rows pending
     /// in the same insert (found in `pending_rows`). A row is identified by the column `key_column_index` and counts as the same
@@ -86,17 +88,9 @@ private:
         TimePoint expiration_time{};
     };
 
-    struct WrittenRowWeight
-    {
-        size_t operator()(const WrittenRow &) const { return APPROXIMATE_ENTRY_SIZE; }
-    };
-
-    using Cache = CacheBase<KeyHash, WrittenRow, UInt128TrivialHash, WrittenRowWeight>;
-
-    /// The approximate heap footprint of one entry: the node of the hash map with the key and the cell of the cache policy,
-    /// the node of the recency list with the key, and the shared value with its control block.
-    static constexpr size_t APPROXIMATE_ENTRY_SIZE
-        = (sizeof(KeyHash) + 6 * sizeof(void *)) + (sizeof(KeyHash) + 2 * sizeof(void *)) + (sizeof(WrittenRow) + 3 * sizeof(void *));
+    /// Keep the same conservative budget for the hash table node, bucket and allocator overhead
+    /// as before sharding. It also determines how many pending rows an insert may keep.
+    static constexpr size_t APPROXIMATE_ENTRY_SIZE = 144;
 
     /// A row of a block passing the filter, with the hash of its key and the hash of all its values.
     struct HashedRow
@@ -107,8 +101,8 @@ private:
     };
     using HashedRows = std::vector<HashedRow>;
 
-    /// The entries of the cache for the keys of `HashedRows`, in the same order. An entry is null if the key isn't in the cache.
-    using WrittenRows = std::vector<Cache::MappedPtr>;
+    /// The entries of the cache for the keys of `HashedRows`, in the same order. An entry is empty if the key isn't in the cache.
+    using WrittenRows = VectorWithMemoryTracking<std::optional<WrittenRow>>;
 
     /// Implements `filterOutWrittenRows` for rows identified by the columns `key_column_indices` together.
     Block filterOutWrittenRowsImpl(
@@ -150,7 +144,18 @@ private:
 
     TimePoint currentTime() const;
 
-    Cache cache;
+    struct Shard;
+    static constexpr size_t MAX_SHARDS = 16;
+
+    /// Use the high half for sharding. `UInt128TrivialHash` uses the low half inside each shard.
+    size_t shardIndex(KeyHash key_hash) const
+    {
+        return static_cast<size_t>(key_hash >> 64) & (shards.size() - 1);
+    }
+
+    WrittenRows getWrittenRows(const HashedRows & hashed_rows);
+
+    VectorWithMemoryTracking<std::unique_ptr<Shard>> shards;
     const UInt64 expiration_seconds;
     const size_t max_pending_rows;
     const ProfileEvents::Event hits_event;
