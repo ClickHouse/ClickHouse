@@ -449,7 +449,7 @@ static void logException(ContextPtr context, QueryLogElement & elem, bool log_er
 }
 
 static void
-addPrivilegesInfoToQueryLogElement(QueryLogElement & element, const ContextPtr context_ptr)
+addPrivilegesInfoToQueryLogElement(QueryLogElement & element, const ContextPtr & context_ptr)
 {
     const auto & privileges_info = context_ptr->getQueryPrivilegesInfo();
     {
@@ -470,7 +470,7 @@ static ProfileEvents::Event queryKindTimeEvent(const ASTPtr & query_ast)
 }
 
 static void
-addStatusInfoToQueryLogElement(QueryLogElement & element, const QueryStatusInfo & info, const ASTPtr query_ast, const ContextPtr context_ptr, std::chrono::system_clock::time_point time)
+addStatusInfoToQueryLogElement(QueryLogElement & element, const QueryStatusInfo & info, const ASTPtr & query_ast, const ContextPtr & context_ptr, std::chrono::system_clock::time_point time)
 {
     UInt64 elapsed_microseconds = info.elapsed_microseconds;
     element.event_time = timeInSeconds(time);
@@ -491,7 +491,7 @@ addStatusInfoToQueryLogElement(QueryLogElement & element, const QueryStatusInfo 
     element.thread_ids = info.thread_ids;
     element.peak_threads_usage = info.peak_threads_usage;
     if (info.profile_counters)
-        element.profile_counters = *info.profile_counters;
+        element.profile_counters.emplace(*info.profile_counters);
 
     /// We need to refresh the access info since dependent views might have added extra information, either during
     /// creation of the view (PushingToViews chain) or while executing its internal SELECT
@@ -766,7 +766,7 @@ QueryLogElement logQueryStart(
     return elem;
 }
 
-static void logQueryMetricLogFinish(ContextPtr context, bool internal, String query_id, std::chrono::system_clock::time_point finish_time, QueryStatusInfoPtr info)
+static void logQueryMetricLogFinish(ContextPtr context, bool internal, const String & query_id, std::chrono::system_clock::time_point finish_time, QueryStatusInfoPtr info)
 {
     if (auto query_metric_log = context->getQueryMetricLog(); query_metric_log && !internal)
     {

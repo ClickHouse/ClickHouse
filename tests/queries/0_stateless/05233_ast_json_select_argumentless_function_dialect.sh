@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# Tags: no-replicated-database
-# Tag no-replicated-database: a DDL entry is executed with the `dialect` of the session, so `clickhouse_json` fails to parse the SQL text, https://github.com/ClickHouse/ClickHouse/issues/123323
 # `EXPLAIN AST optimize = 1` analyzes every `SELECT` of the explained query, and the analysis dereferences
 # `ASTFunction::arguments` with no arity check in front of it. Without the boundary screen the server
 # does not fail these payloads, it dies on them (`Assertion 'px != 0' failed`), so the closing liveness

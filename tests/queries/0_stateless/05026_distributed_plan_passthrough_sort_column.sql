@@ -39,6 +39,9 @@ SET make_distributed_plan = 1, enable_parallel_replicas = 0, distributed_plan_ex
     distributed_plan_optimize_exchanges = 1, max_threads = 4, max_rows_to_group_by = 0,
     optimize_read_in_order = 0, optimize_sorting_by_input_stream_properties = 1;
 
+-- The sort columns are not read above the inner window, so they pass through only if they are not removed as unused.
+SET query_plan_remove_unused_columns = 0;
+
 -- The outer window argument is a non-trivial expression on purpose: a plain aggregate is pushed below
 -- the gather and does not build the failing shape.
 SELECT 'query runs', count() FROM
