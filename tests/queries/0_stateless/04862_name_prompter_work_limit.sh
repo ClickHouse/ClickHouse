@@ -15,9 +15,7 @@ NAME_LEN=300
 UNDER_COLUMNS=555
 OVER_COLUMNS=556
 
-# Both analyzers render the suggestion with a different capitalisation, and this test greps for it, so
-# every asserting query below pins the analyzer explicitly.
-CLIENT="$CLICKHOUSE_CLIENT --enable_analyzer=1 --max_query_size 200000000"
+CLIENT="$CLICKHOUSE_CLIENT --max_query_size 200000000"
 
 pad() { printf 'z%.0s' $(seq 1 "$1"); }
 PAD=$(pad $NAME_LEN)
@@ -54,8 +52,8 @@ echo "$OVER_ERROR" | grep -c -e UNKNOWN_IDENTIFIER
 # the opposite shape to the two lines above: a total far beyond what any machine can finish within the
 # deadline, out of computations each small enough not to overshoot it for long. 600 names against 14
 # candidates of 600 characters is 3,024,000,000 cells in computations of 5,040,000. Only the error code
-# is asserted, never a duration. The old analyzer is pinned here because it is the one that computes a
-# hint per unresolved name.
+# is asserted, never a duration. A `CHECK` constraint is used because its expression is validated by
+# the rewriter that computes a hint per unresolved name, before the table would be created.
 CANCEL_LEN=600
 CANCEL_PAD=$(pad $CANCEL_LEN)
 COLS=""
@@ -63,15 +61,14 @@ for c in $(seq 0 13); do
     base=$(printf 'c%05d_' "$c")
     COLS="${COLS}${COLS:+, }${base}${CANCEL_PAD:0:$((CANCEL_LEN - ${#base}))} UInt64"
 done
-echo "CREATE TABLE t_04862_cancel (${COLS}) ENGINE = Memory;" | $CLICKHOUSE_CLIENT --max_query_size 200000000
 
-SEL=""
+ARGS=""
 for i in $(seq 0 599); do
     n=$(printf 'u%05d_' "$i")
-    SEL="${SEL}${SEL:+, }${n}${CANCEL_PAD:0:$((CANCEL_LEN - ${#n}))}"
+    ARGS="${ARGS}${ARGS:+, }${n}${CANCEL_PAD:0:$((CANCEL_LEN - ${#n}))}"
 done
-echo "SELECT ${SEL} FROM t_04862_cancel" \
-    | $CLICKHOUSE_CLIENT --enable_analyzer=0 --max_query_size 200000000 --max_execution_time=1 2>&1 \
+echo "CREATE TABLE t_04862_cancel (${COLS}, CONSTRAINT c CHECK greatest(${ARGS}) > 0) ENGINE = Memory" \
+    | $CLIENT --max_execution_time=1 2>&1 \
     | tr '\n' ' ' | grep -c -e TIMEOUT_EXCEEDED || true
 
 $CLICKHOUSE_CLIENT -q "DROP TABLE IF EXISTS t_04862_under"
