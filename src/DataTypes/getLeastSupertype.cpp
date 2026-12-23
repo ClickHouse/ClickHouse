@@ -1073,7 +1073,7 @@ bool hasArrayOfEmptyArrays(const DataTypes & types)
 }
 
 /// Whether arrays of `element_types` can be cast to an array of `result_element_type`: `CAST` changes the depth only of an
-/// empty `Array(Nothing)`. `if` casts the values of `Map`s as arrays too.
+/// empty `Array(Nothing)`. `if` casts the keys and values of `Map`s as arrays too.
 bool haveArrayDepthOf(const DataTypes & element_types, const IDataType & result_element_type)
 {
     auto get_depth = [](const IDataType & type) -> size_t
@@ -1089,9 +1089,9 @@ bool haveArrayDepthOf(const DataTypes & element_types, const IDataType & result_
     });
 }
 
-/// Arrays get the common type of their elements, Maps with a lossless common key type that of their values, if it has the
-/// array depth of each of them. Returns nullptr unless every argument is an Array, or every argument is a Map (bare Nothing
-/// skipped).
+/// Arrays get the common type of their elements, Maps with a lossless common key type that of their values, if each common
+/// type has the array depth of each of its sources. Returns nullptr unless every argument is an Array, or every argument is
+/// a Map (bare Nothing skipped).
 template <typename GetElementSupertype>
 DataTypePtr getLeastSuperTypeForArraysOrMaps(const DataTypes & types, GetElementSupertype && get_element_supertype)
 {
@@ -1134,7 +1134,7 @@ DataTypePtr getLeastSuperTypeForArraysOrMaps(const DataTypes & types, GetElement
     if (hasArrayOfEmptyArrays(key_types))
         return nullptr;
     auto key_type = getLeastSupertype<LeastSupertypeOnError::Null>(key_types);
-    if (!key_type)
+    if (!key_type || !haveArrayDepthOf(key_types, *key_type))
         return nullptr;
     auto value_type = get_element_supertype(element_types);
     if (!value_type || !haveArrayDepthOf(element_types, *value_type))

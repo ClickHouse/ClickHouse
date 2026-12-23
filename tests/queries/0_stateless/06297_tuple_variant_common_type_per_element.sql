@@ -208,6 +208,12 @@ SELECT toTypeName(if(number = 0, map('k', [1]), map('k', [[2]]))), if(number = 0
 SELECT toTypeName(if(number = 0, tuple(map('k', 1)), tuple(map('k', [2])))), if(number = 0, tuple(map('k', 1)), tuple(map('k', [2]))) FROM numbers(2);
 SELECT toTypeName(multiIf(number = 0, map('k', 1), map('k', [2]))), multiIf(number = 0, map('k', 1), map('k', [2])) FROM numbers(2);
 SELECT toTypeName(CASE WHEN number = 0 THEN map('k', 1) ELSE map('k', [2]) END), CASE WHEN number = 0 THEN map('k', 1) ELSE map('k', [2]) END FROM numbers(2);
+-- The same for keys: an empty array key and a deeper array key.
+SELECT toTypeName(if(number = 0, map([], 1), map([[1]], 'a'))), if(number = 0, map([], 1), map([[1]], 'a')) FROM numbers(2);
+SELECT toTypeName(multiIf(number = 0, map([], 1), map([[1]], 'a'))), multiIf(number = 0, map([], 1), map([[1]], 'a')) FROM numbers(2);
+SELECT toTypeName(if(number = 0, tuple(map([], 1)), tuple(map([[1]], 'a')))), if(number = 0, tuple(map([], 1)), tuple(map([[1]], 'a'))) FROM numbers(2);
+SELECT toTypeName(ifNull(if(number = 0, NULL, tuple(map([], 1))), tuple(map([[1]], 'a')))), ifNull(if(number = 0, NULL, tuple(map([], 1))), tuple(map([[1]], 'a'))) FROM numbers(2);
+SELECT toTypeName(if(number = 0, map([], 1), map([1], 'a'))), if(number = 0, map([], 1), map([1], 'a')) FROM numbers(2);
 SELECT toTypeName(multiIf(number = 0, [number], number = 1, ['a'], [toDate('2020-01-01')])), multiIf(number = 0, [number], number = 1, ['a'], [toDate('2020-01-01')]) FROM numbers(3);
 SELECT toTypeName(CASE number WHEN 0 THEN [1] ELSE ['a'] END), CASE number WHEN 0 THEN [1] ELSE ['a'] END FROM numbers(2);
 SELECT toTypeName(array([number], [toString(number)])), array([number], [toString(number)]) FROM numbers(2);

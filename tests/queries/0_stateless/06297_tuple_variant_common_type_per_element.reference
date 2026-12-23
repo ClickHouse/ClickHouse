@@ -161,6 +161,16 @@ Variant(Map(String, Array(UInt8)), Map(String, UInt8))	{'k':1}
 Variant(Map(String, Array(UInt8)), Map(String, UInt8))	{'k':[2]}
 Variant(Map(String, Array(UInt8)), Map(String, UInt8))	{'k':1}
 Variant(Map(String, Array(UInt8)), Map(String, UInt8))	{'k':[2]}
+Variant(Map(Array(Array(UInt8)), String), Map(Array(Nothing), UInt8))	{[]:1}
+Variant(Map(Array(Array(UInt8)), String), Map(Array(Nothing), UInt8))	{[[1]]:'a'}
+Variant(Map(Array(Array(UInt8)), String), Map(Array(Nothing), UInt8))	{[]:1}
+Variant(Map(Array(Array(UInt8)), String), Map(Array(Nothing), UInt8))	{[[1]]:'a'}
+Tuple(Variant(Map(Array(Array(UInt8)), String), Map(Array(Nothing), UInt8)))	({[]:1})
+Tuple(Variant(Map(Array(Array(UInt8)), String), Map(Array(Nothing), UInt8)))	({[[1]]:'a'})
+Tuple(Variant(Map(Array(Array(UInt8)), String), Map(Array(Nothing), UInt8)))	({[[1]]:'a'})
+Tuple(Variant(Map(Array(Array(UInt8)), String), Map(Array(Nothing), UInt8)))	({[]:1})
+Map(Array(UInt8), Variant(String, UInt8))	{[]:1}
+Map(Array(UInt8), Variant(String, UInt8))	{[1]:'a'}
 Array(Variant(Date, String, UInt64))	[0]
 Array(Variant(Date, String, UInt64))	['a']
 Array(Variant(Date, String, UInt64))	['2020-01-01']
