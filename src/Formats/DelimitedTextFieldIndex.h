@@ -41,6 +41,30 @@ public:
       */
     size_t buildCSV(const char * begin, const char * end, size_t fields_per_row, size_t max_rows, char delimiter);
 
+    /// The result of `skipRowsTSV` and `skipRowsCSV`.
+    struct SkippedRows
+    {
+        size_t rows = 0;
+        /// The position after the last skipped row, or the start of the text if no row is skipped.
+        const char * end = nullptr;
+    };
+
+    /** Skips the first rows of the text in [begin, end), up to `max_rows` of them, and returns their number
+      * and the position after them. The text must begin at the start of a row. No index of the fields is made:
+      * only the ends of the rows are counted, which is several times less work for the same pass over the text.
+      *
+      * A row is skipped only if every reader of the format finds its end in the same place: at a line feed
+      * (also of `\r\n`) that is followed, in [begin, end), by a character other than `\r`. `\n\r` is the end of a row
+      * too, and a carriage return alone can be one or not, so such rows are left to the reader of the format.
+      * For CSV, a row is skipped only if nothing in the text up to its end is an anomaly for `buildCSV`,
+      * such as a quote in the middle of an unquoted field: what that means is also up to the reader.
+      *
+      * So the rows are skipped up to the first one that is not like that, or that is not entirely in the scanned
+      * blocks. The caller skips that row in its usual way and can call this again from the start of the next row.
+      */
+    static SkippedRows skipRowsTSV(const char * begin, const char * end, size_t max_rows, bool escaped);
+    static SkippedRows skipRowsCSV(const char * begin, const char * end, size_t max_rows, char delimiter);
+
     [[nodiscard]] size_t getRows() const { return rows; }
 
     /// The number of fields of a row in the index.

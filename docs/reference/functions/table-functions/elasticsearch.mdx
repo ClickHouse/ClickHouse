@@ -83,7 +83,7 @@ When a query reads only virtual columns, the document `_source` is not requested
 Count the documents of an index:
 
 ```sql
-SELECT count()
+SELECT count(_id)
 FROM elasticsearch('https://localhost:9200', 'logs', 'elastic', 'changeme');
 ```
 
@@ -127,13 +127,34 @@ SELECT * FROM elasticsearch(my_elasticsearch, index = 'logs');
 ## Limitations {#limitations}
 
 - The function is read-only; `INSERT` is not supported.
-- Predicates are not pushed down. A `WHERE` condition is applied in ClickHouse after the documents have been downloaded; use the `query` argument to filter on the Elasticsearch side.
-- The `query` is sent with the `size` of a page. A query whose result depends on `size`, such as a `knn` query without `k`, returns a set of documents that depends on `page_size`. Specify such parameters explicitly.
-- Each page is a separate search request, and Elasticsearch evaluates date math such as `now-1h` in the `query` anew for each request. The point in time freezes the documents but not the clock, so a time-dependent `query` can silently skip documents near the moving boundary. Use absolute dates in the `query`.
-- Each read opens a point in time, pages through the results with `search_after`, and closes the point in time at the end. On Elasticsearch 8.0 and later the pages are sorted by `_doc` with `_shard_doc` as the tiebreaker; on Elasticsearch 7 they are sorted by `_shard_doc` only. A page request that fails on any shard, or that times out in Elasticsearch, raises an error instead of returning partial results.
+- Only the `query` argument is sent to Elasticsearch. Aggregations, sorting, `size`, highlighting and other parts of a search body are not available; use SQL instead.
+- Documents are returned in the order in which Elasticsearch stores them, not by relevance, and there is no `_score`. For example, `query('{"match": ...}')` with `LIMIT 10` returns some 10 matching documents, not the 10 best ones.
+- The `JSON` column holds the `_source` of each document. Values that exist only in the index are not available: multi-fields such as `title.keyword`, `copy_to` fields, runtime fields and stored fields.
+- `WHERE` is applied in ClickHouse to the downloaded documents and compares the stored values. To filter on the Elasticsearch side, and for full-text search, use `query`.
+- `count()` reads every document; `count(_id)` reads only the document ids.
+- `LIMIT 10` still downloads a whole page of `page_size` documents.
+- A `knn` query returns up to `k` nearest neighbors from each shard, so an index with several shards returns more than `k` documents. Without `k`, Elasticsearch uses `page_size` as `k`.
+- Use absolute dates in `query`. Relative dates such as `now-1h` are evaluated again for each page, so documents near the boundary can be skipped.
+- Requires Elasticsearch 7.12 or later. OpenSearch is not supported.
 - Each read starts with a `GET /` request to get the Elasticsearch version, which requires the corresponding cluster privilege. If Elasticsearch rejects this request with HTTP status 403, the pages are sorted by `_shard_doc` only. The result is the same, but on Elasticsearch 8.2 and later without the fix of [elasticsearch#155559](https://github.com/elastic/elasticsearch/issues/155559) each page can scan the whole index, so reading a large index becomes very slow. Grant the privilege for `GET /` to the user or to the API key to avoid it.
-- Elasticsearch 7.12 or later is required: the function relies on the point in time API and on the `_shard_doc` sort field, so older versions and OpenSearch reject the first request.
-- `page_size` cannot exceed the `index.max_result_window` index setting of Elasticsearch (`10000` by default).
+
+### Fields with one value or an array {#fields-with-one-value-or-an-array}
+
+Elasticsearch has no array type: `"tags": "a"` and `"tags": ["a", "b"]` are the same field. In ClickHouse, these values have different types, `String` and `Array(Nullable(String))`, and `document.tags = 'a'` fails with an error. Check both types:
+
+```sql
+SELECT count()
+FROM elasticsearch('https://localhost:9200', 'logs')
+WHERE document.tags.:String = 'a' OR has(document.tags.:`Array(Nullable(String))`, 'a');
+```
+
+To see the types of a field, run `SELECT DISTINCT dynamicType(document.tags) FROM ...`.
+
+Objects work the same way. If `user` is an array of objects in some documents, `document.user.first` is `NULL` there, and only `document.user[].first` returns the values. A query that reads only one form returns fewer rows without an error. Check both forms:
+
+```sql
+WHERE document.user.first = 'John' OR has(document.user[].first, 'John')
+```
 
 ## Related {#related}
 
