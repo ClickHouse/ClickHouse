@@ -1,0 +1,137 @@
+-- rewritten to OR
+SELECT count() AS `count()`\nFROM default.t_not_like_some AS __table1\nWHERE or(notLike(__table1.s, \'%a%\'), notLike(__table1.s, \'%z%\'))\nSETTINGS optimize_rewrite_array_exists_like_to_or = 1
+SELECT count() AS `count()`\nFROM default.t_not_like_some AS __table1\nWHERE or(notILike(__table1.s, \'%a%\'), notILike(__table1.s, \'%z%\'))\nSETTINGS optimize_rewrite_array_exists_like_to_or = 1
+SELECT count() AS `count()`\nFROM default.t_not_like_some AS __table1\nWHERE notLike(__table1.s, \'%a%\')\nSETTINGS optimize_rewrite_array_exists_like_to_or = 1
+-- not rewritten: a Nullable haystack, a NULL pattern, a trailing escape, ALL
+SELECT count() AS `count()`\nFROM default.t_not_like_some AS __table1\nWHERE arrayExists(lambda(tuple(_a), notLike(__table1.ns, _a)), _CAST([\'%a%\', \'%z%\'], \'Array(String)\'))\nSETTINGS optimize_rewrite_array_exists_like_to_or = 1
+SELECT count() AS `count()`\nFROM default.t_not_like_some AS __table1\nWHERE arrayExists(lambda(tuple(_a), notLike(__table1.s, _a)), _CAST([\'%a%\', NULL], \'Array(Nullable(String))\'))\nSETTINGS optimize_rewrite_array_exists_like_to_or = 1
+SELECT count() AS `count()`\nFROM default.t_not_like_some AS __table1\nWHERE arrayExists(lambda(tuple(_a), notLike(__table1.s, _a)), _CAST([\'%a%\', \'a\\\\\'], \'Array(String)\'))\nSETTINGS optimize_rewrite_array_exists_like_to_or = 1
+SELECT count() AS `count()`\nFROM default.t_not_like_some AS __table1\nWHERE arrayAll(lambda(tuple(_a), notLike(__table1.s, _a)), _CAST([\'%a%\', \'%z%\'], \'Array(String)\'))\nSETTINGS optimize_rewrite_array_exists_like_to_or = 1
+-- SOME is OR: 1 where one pattern does not match, 0 only for az
+abc	1
+ABC	1
+az	0
+z	1
+	1
+a%	1
+abc	1
+ABC	1
+az	0
+z	1
+	1
+a%	1
+-- case-insensitive
+abc	0
+ABC	0
+az	1
+z	1
+	1
+a%	1
+abc	0
+ABC	0
+az	1
+z	1
+	1
+a%	1
+-- single pattern
+abc	0
+ABC	1
+az	0
+z	1
+	1
+a%	0
+abc	0
+ABC	1
+az	0
+z	1
+	1
+a%	0
+-- escaped wildcard, prefix and suffix
+abc	1
+ABC	1
+az	1
+z	1
+	1
+a%	0
+abc	1
+ABC	1
+az	1
+z	1
+	1
+a%	0
+-- differs from NOT (LIKE SOME)
+abc	1	0
+ABC	1	1
+az	0	0
+z	1	0
+	1	1
+a%	1	0
+abc	1	0
+ABC	1	1
+az	0	0
+z	1	0
+	1	1
+a%	1	0
+-- LowCardinality
+abc	1
+ABC	1
+az	0
+z	1
+	1
+a%	1
+abc	1
+ABC	1
+az	0
+z	1
+	1
+a%	1
+-- Nullable
+abc	1
+ABC	1
+\N	0
+z	1
+	1
+a%	1
+abc	1
+ABC	1
+\N	0
+z	1
+	1
+a%	1
+-- NULL pattern
+abc	0
+ABC	1
+az	0
+z	1
+	1
+a%	0
+abc	0
+ABC	1
+az	0
+z	1
+	1
+a%	0
+-- ALL
+abc	0
+ABC	1
+az	0
+z	0
+	1
+a%	0
+abc	0
+ABC	1
+az	0
+z	0
+	1
+a%	0
+-- WHERE
+5
+5
+-- grouping key with group_by_use_nulls
+0	1
+1	5
+\N	6
+0	1
+1	5
+\N	6
+-- a malformed pattern throws in both cases

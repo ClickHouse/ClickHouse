@@ -106,7 +106,7 @@ public:
             return;
 
         const auto & like_function_name = like_function_node->getFunctionName();
-        if (like_function_name != "like" && like_function_name != "ilike")
+        if (like_function_name != "like" && like_function_name != "ilike" && like_function_name != "notLike" && like_function_name != "notILike")
             return;
 
         const auto & like_arguments_nodes = like_function_node->getArguments().getNodes();
@@ -173,15 +173,12 @@ public:
             replacement_node = std::move(or_node);
         }
 
-        /// The rest of the query was built around the result type of `arrayExists`, so skip the rewrite if it would change
-        /// (for example, a `Nullable` haystack makes `like` return `Nullable(UInt8)`).
-        /// With `group_by_use_nulls`, the projection holds a copy of a grouping key converted to `Nullable`
-        /// (`FunctionNode::convertToNullable`) next to the key itself, and the planner matches the two by name.
-        /// So compare the type before that conversion, which is the same in every copy, and convert the replacement
-        /// the same way: then either every copy is rewritten to the same expression, or none is.
+        /// Skip the rewrite if it changes the result type, e.g. `like` returns `Nullable(UInt8)` for a `Nullable` haystack.
+        /// Use the type before `convertToNullable`, so that all copies of the expression get the same decision.
         if (!replacement_node->getResultType()->equals(*array_exists_function_node->getFunctionOrThrow()->getResultType()))
             return;
 
+        /// With `group_by_use_nulls`, the projection has a `Nullable` copy of the grouping key. Keep it `Nullable`.
         if (array_exists_function_node->isConvertedToNullable())
             replacement_node->convertToNullable();
 
