@@ -83,6 +83,7 @@ EXTERN_TYPES_EXCLUDES=(
     ProfileEvents::Event
     ProfileEvents::Count
     ProfileEvents::Counters
+    ProfileEvents::NonZeroCounters
     ProfileEvents::end
     ProfileEvents::increment
     ProfileEvents::incrementNoTrace

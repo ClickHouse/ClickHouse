@@ -3787,7 +3787,9 @@ MergeTreeData::LoadPartResult MergeTreeData::loadDataPart(
         {
             ErrnoException::throwWithErrno(ErrorCodes::CANNOT_READ_FROM_FILE_DESCRIPTOR, EIO, "Injected I/O error while loading part {}", part_name);
         });
-        res.part->loadColumnsChecksumsIndexes(require_part_metadata, !part_disk_ptr->isReadOnly());
+        /// A UNIQUE KEY part is checked on a read-only disk too: loaded without a delete bitmap that its `checksums.txt`
+        /// lists, it would return the rows that bitmap deleted.
+        res.part->loadColumnsChecksumsIndexes(require_part_metadata, !part_disk_ptr->isReadOnly() || hasUniqueKey());
 
         /// Every file was opened through the storage bound to the directory by `setSharedStorageIncarnation` above,
         /// and the storages of the projections were bound to the directories found under its name. Checking the
@@ -4076,6 +4078,21 @@ bool MergeTreeData::isDiskEligibleForOrphanedPartsSearch(DiskPtr disk) const
     return is_disk_eligible;
 }
 
+/// Whether the transaction that created a part which failed to load is rolled back. False if that cannot be told.
+static bool isCreationRolledBack(IMergeTreeDataPart & part, LoggerPtr log)
+{
+    try
+    {
+        part.version->loadAndUpdateMetadata();
+        return part.version->getInfo().creation_csn == Tx::RolledBackCSN;
+    }
+    catch (...)
+    {
+        tryLogCurrentException(log, fmt::format("while reading the transaction of broken part {}", part.name));
+        return false;
+    }
+}
+
 void MergeTreeData::loadDataParts(bool skip_sanity_checks, std::optional<std::unordered_set<std::string>> expected_parts)
 {
     auto component_guard = Coordination::setCurrentComponent("MergeTreeData::loadDataParts");
@@ -4255,6 +4272,18 @@ void MergeTreeData::loadDataParts(bool skip_sanity_checks, std::optional<std::un
         {
             if (res.is_broken)
             {
+                /// A UNIQUE KEY write is a transaction, and by default its part is not fsynced: a power loss leaves the part
+                /// of every write in flight broken. Such a part is an uncommitted write to remove, as one that loads is;
+                /// detached, each would count toward `max_suspicious_broken_parts`, and the table would not start.
+                const bool part_storage_is_writable = !is_static_storage && !is_table_readonly && !res.part->isStoredOnReadonlyDisk();
+                if (hasUniqueKey() && part_storage_is_writable && isCreationRolledBack(*res.part, log.load()))
+                {
+                    LOG_WARNING(log, "Removing broken part {}, which a transaction that did not commit created",
+                        res.part->getDataPartStorage().getFullPath());
+                    res.part->remove();
+                    continue;
+                }
+
                 broken_parts_to_detach.push_back(res.part);
                 bool unexpected = expected_parts != std::nullopt && !expected_parts->contains(res.part->name);
                 if (unexpected)
@@ -18267,9 +18296,7 @@ try
         }
 
         if (profile_counters)
-        {
-            element.profile_counters = *profile_counters;
-        }
+            element.profile_counters.emplace(*profile_counters);
 
         element.mutation_ids = mutation_ids;
 
