@@ -1,7 +1,7 @@
 #pragma once
 #include <Storages/MergeTree/MergeTreeIndexText.h>
+#include <Common/GallopingSearch.h>
 #include <Common/PODArray.h>
-#include <algorithm>
 #include <optional>
 #include <span>
 
@@ -47,13 +47,14 @@ public:
         if (next_row + MAX_ROWS_TO_SEARCH < rows->size() && (*rows)[next_row + MAX_ROWS_TO_SEARCH] <= last_row_id)
             return row_ids;
 
-        auto it = row_ids.begin();
+        const UInt32 * it = row_ids.data();
+        const UInt32 * end = it + row_ids.size();
         size_t num_found = 0;
 
         for (; next_row < rows->size() && (*rows)[next_row] <= last_row_id; ++next_row)
         {
             const UInt32 row = (*rows)[next_row];
-            it = std::lower_bound(it, row_ids.end(), row);
+            it = gallopingLowerBound(it, end, row);
 
             /// The found row ids are written before `it` or in its place, so the search does not see them.
             if (*it == row)
