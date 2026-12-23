@@ -208,6 +208,7 @@ class Cluster:
     <max_connections>20000</max_connections><keep_alive_timeout>1</keep_alive_timeout>
     <zookeeper>{keeper_nodes(i)}<session_timeout_ms>{session_timeout_ms}</session_timeout_ms></zookeeper>
     <macros><replica>r{i}</replica></macros>
+    <enforce_keeper_component_tracking>1</enforce_keeper_component_tracking>
     <user_directories><users_xml><path>@ROOT@/config.xml</path></users_xml><local_directory><path>@ROOT@/access/</path></local_directory></user_directories>
     <query_log><database>system</database><table>query_log</table></query_log>
     <profiles><default>{profile}</default></profiles><quotas><default/></quotas>

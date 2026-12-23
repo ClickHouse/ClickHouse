@@ -28,6 +28,7 @@
 #include <Common/QueryScope.h>
 #include <Common/SetWithMemoryTracking.h>
 #include <Common/ZooKeeper/ZooKeeper.h>
+#include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/assert_cast.h>
 #include <Common/escapeForFileName.h>
 
@@ -91,6 +92,7 @@ void KafkaWriter::stop()
 
 void KafkaWriter::removeExpiredProducers() const
 {
+    auto component_guard = Coordination::setCurrentComponent("KafkaWriter::removeExpiredProducers");
     const auto keeper = getKafkaKeeper(global_context, endpoint);
     const auto directory = zkutil::joinZooKeeperPath(keeper.table_path, "kafka_producers");
     Strings names;
@@ -373,6 +375,7 @@ void KafkaWriter::insert(const QueueKey & queue_key, ProducerCache & cache, std:
 bool KafkaWriter::tryInsert(
     const QueueKey & queue_key, ProducerCache & producer_cache, std::span<Submission> submissions, bool & can_be_stored) const
 {
+    auto component_guard = Coordination::setCurrentComponent("KafkaWriter::tryInsert");
     const auto & [bucket, quorum] = queue_key;
     const auto keeper = getKafkaKeeper(submissions.front().query_context, endpoint);
     const auto directory = zkutil::joinZooKeeperPath(keeper.table_path, "kafka_producers");

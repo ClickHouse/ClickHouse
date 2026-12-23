@@ -23,6 +23,7 @@
 #include <Common/DateLUTImpl.h>
 #include <Common/quoteString.h>
 #include <Common/QueryScope.h>
+#include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/assert_cast.h>
 
 #include <algorithm>
@@ -151,6 +152,7 @@ void addBlockRange(BlockRanges & ranges, Int64 first, Int64 last)
 
 MapWithMemoryTracking<String, Int64> getKafkaBeginnings(const ContextPtr & context, const KafkaEndpoint & endpoint)
 {
+    auto component_guard = Coordination::setCurrentComponent("getKafkaBeginnings");
     const auto keeper = getKafkaKeeper(context, endpoint);
     Coordination::Stat stat;
     const auto partition_ids = keeper.client->getChildren(zkutil::joinZooKeeperPath(keeper.table_path, "block_numbers"), &stat);
