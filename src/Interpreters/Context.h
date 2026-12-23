@@ -121,6 +121,8 @@ using StatelessWorkersProviderPtr = std::shared_ptr<IStatelessWorkersProvider>;
 class StatelessWorkersProviderRegistry;
 class Compiler;
 class MarkCache;
+class TimeSeriesTagsDeduplicationCache;
+using TimeSeriesTagsDeduplicationCachePtr = std::shared_ptr<TimeSeriesTagsDeduplicationCache>;
 class UniqueKeyIndexCache;
 class DeleteBitmapCache;
 class UniqueKeySSTReaderCache;
@@ -1888,6 +1890,8 @@ public:
     std::shared_ptr<MarkCache> getMarkCache() const;
     void clearMarkCache() const;
     ThreadPool & getLoadMarksThreadpool() const;
+
+    TimeSeriesTagsDeduplicationCachePtr getOrCreateTimeSeriesTagsDeduplicationCache() const;
 
     /// UNIQUE KEY index cache: ClickHouse-side `CacheBase` adapter
     /// over the RocksDB block cache used by SST-backed UNIQUE KEY indexes.

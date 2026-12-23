@@ -107,6 +107,8 @@ public:
         bool cleanup,
         ContextPtr local_context) override;
 
+    void shutdown(bool is_drop) override;
+
     void drop() override;
     void dropInnerTableIfAny(bool sync, ContextPtr local_context) override;
 

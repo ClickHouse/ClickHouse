@@ -4,6 +4,7 @@
 #include <Core/SettingFieldASTFunction.h>
 #include <Core/SettingFieldDataType.h>
 #include <Core/SettingsFields.h>
+#include <base/unit.h>
 
 
 namespace DB
@@ -11,6 +12,14 @@ namespace DB
 class ASTStorage;
 class SettingsChanges;
 struct TimeSeriesSettingsImpl;
+
+static constexpr size_t DEFAULT_TAGS_DEDUPLICATION_CACHE_MAX_SIZE_BYTES = 5_GiB;
+static constexpr double DEFAULT_TAGS_DEDUPLICATION_CACHE_MEMORY_RATIO = 0.1;
+
+/// Computes the default size in bytes of the tags deduplication cache for a given server working memory budget:
+/// lowers `DEFAULT_TAGS_DEDUPLICATION_CACHE_MAX_SIZE_BYTES` to `DEFAULT_TAGS_DEDUPLICATION_CACHE_MEMORY_RATIO`
+/// of `working_memory_bytes` when `working_memory_bytes` is known.
+size_t getDefaultTagsDeduplicationCacheSizeBytes(size_t working_memory_bytes);
 
 /// List of available types supported in TimeSeriesSettings object
 #define TIMESERIES_SETTINGS_SUPPORTED_TYPES(CLASS_NAME, M) \

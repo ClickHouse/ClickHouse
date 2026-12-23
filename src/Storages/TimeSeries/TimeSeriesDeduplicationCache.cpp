@@ -3,10 +3,13 @@
 #include <Columns/ColumnsCommon.h>
 #include <Columns/IColumn.h>
 #include <Common/PODArray.h>
+#include <Common/ServerOwnedMemory.h>
 #include <Common/SipHash.h>
 #include <Common/thread_local_rng.h>
 #include <Core/Block.h>
+#include <base/scope_guard.h>
 
+#include <atomic>
 #include <random>
 
 
@@ -18,6 +21,12 @@ namespace
     /// An entry lives at least this part of the expiration period: the rest is cut off by a random amount,
     /// so the rows written together don't expire together.
     constexpr Float64 MIN_LIFETIME_RATIO = 0.8;
+
+    UInt64 allocateScopeId()
+    {
+        static std::atomic<UInt64> next_scope_id{1};
+        return next_scope_id.fetch_add(1, std::memory_order_relaxed);
+    }
 
     /// Returns `block` without the rows filtered out, `num_passed_rows` is the number of rows passing the filter.
     Block applyFilter(const Block & block, PaddedSpan<const UInt8> filter, size_t num_passed_rows)
@@ -43,13 +52,43 @@ TimeSeriesDeduplicationCache::TimeSeriesDeduplicationCache(
     ProfileEvents::Event hits_event_,
     ProfileEvents::Event misses_event_,
     Clock clock_)
-    : cache(bytes_metric, entries_metric, max_size_bytes_)
+    : private_cache(std::in_place, bytes_metric, entries_metric, max_size_bytes_)
+    , scope_id(0)
     , expiration_seconds(expiration_seconds_)
-    , max_pending_rows(max_size_bytes_ / APPROXIMATE_ENTRY_SIZE)
+    , max_pending_rows(max_size_bytes_ / TimeSeriesDeduplicationWrittenRowWeight<KeyHash>::APPROXIMATE_ENTRY_SIZE)
     , hits_event(hits_event_)
     , misses_event(misses_event_)
     , clock(std::move(clock_))
 {
+    private_cache->markServerOwned();
+}
+
+TimeSeriesDeduplicationCache::TimeSeriesDeduplicationCache(
+    TimeSeriesTagsDeduplicationCachePtr shared_cache_,
+    UInt64 expiration_seconds_,
+    ProfileEvents::Event hits_event_,
+    ProfileEvents::Event misses_event_,
+    Clock clock_)
+    : shared_cache(std::move(shared_cache_))
+    , scope_id(allocateScopeId())
+    , expiration_seconds(expiration_seconds_)
+    , max_pending_rows(shared_cache->maxSizeInBytes() / TimeSeriesTagsDeduplicationCache::APPROXIMATE_ENTRY_SIZE)
+    , hits_event(hits_event_)
+    , misses_event(misses_event_)
+    , clock(std::move(clock_))
+{
+}
+
+TimeSeriesDeduplicationCache::~TimeSeriesDeduplicationCache()
+{
+    invalidate();
+}
+
+void TimeSeriesDeduplicationCache::invalidate()
+{
+    invalidated.store(true, std::memory_order_seq_cst);
+    if (shared_cache && has_written.exchange(false, std::memory_order_seq_cst))
+        shared_cache->removeScope(scope_id);
 }
 
 TimeSeriesDeduplicationCache::TimePoint TimeSeriesDeduplicationCache::currentTime() const
@@ -94,11 +133,23 @@ size_t TimeSeriesDeduplicationCache::excludeWrittenRowsFromFilter(
 {
     auto hashed_rows = hashRows(block, key_column_indices, filter);
 
-    std::vector<KeyHash> key_hashes;
-    key_hashes.reserve(hashed_rows.size());
-    for (const auto & hashed_row : hashed_rows)
-        key_hashes.push_back(hashed_row.key_hash);
-    auto written_rows = cache.getMany(key_hashes);
+    WrittenRows written_rows;
+    if (shared_cache)
+    {
+        std::vector<TimeSeriesTagsCacheKey> keys;
+        keys.reserve(hashed_rows.size());
+        for (const auto & hashed_row : hashed_rows)
+            keys.push_back(TimeSeriesTagsCacheKey{.scope_id = scope_id, .key_hash = hashed_row.key_hash});
+        written_rows = shared_cache->getMany(keys);
+    }
+    else
+    {
+        std::vector<KeyHash> key_hashes;
+        key_hashes.reserve(hashed_rows.size());
+        for (const auto & hashed_row : hashed_rows)
+            key_hashes.push_back(hashed_row.key_hash);
+        written_rows = private_cache->getMany(key_hashes);
+    }
 
     size_t num_hits = excludeDuplicateRowsFromFilter(hashed_rows, written_rows, filter, pending_rows);
     trimPendingRows(hashed_rows, written_rows, pending_rows, filter);
@@ -192,7 +243,12 @@ void TimeSeriesDeduplicationCache::trimPendingRows(
             continue;
 
         if (pending_rows.erase(hashed_row.key_hash) && written_rows[i - 1])
-            cache.remove(hashed_row.key_hash);
+        {
+            if (shared_cache)
+                shared_cache->remove(TimeSeriesTagsCacheKey{.scope_id = scope_id, .key_hash = hashed_row.key_hash});
+            else
+                private_cache->remove(hashed_row.key_hash);
+        }
     }
 }
 
@@ -215,9 +271,44 @@ bool TimeSeriesDeduplicationCache::isExpired(const WrittenRow & written_row, Tim
 void TimeSeriesDeduplicationCache::markRowsAsWritten(PendingRows && pending_rows_)
 {
     PendingRows pending_rows = std::move(pending_rows_);
+    if (pending_rows.empty())
+        return;
+
+    if (shared_cache)
+    {
+        if (invalidated.load(std::memory_order_seq_cst))
+            return;
+
+        std::vector<TimeSeriesTagsCacheKey> keys;
+        std::vector<WrittenRowPtr> written_rows;
+        keys.reserve(pending_rows.size());
+        written_rows.reserve(pending_rows.size());
+
+        auto now = currentTime();
+        std::uniform_real_distribution<Float64> lifetime_ratio_distribution(MIN_LIFETIME_RATIO, 1);
+        for (const auto & [key_hash, row_hash] : pending_rows)
+        {
+            Float64 lifetime_ratio = lifetime_ratio_distribution(thread_local_rng);
+            keys.push_back(TimeSeriesTagsCacheKey{.scope_id = scope_id, .key_hash = key_hash});
+            written_rows.push_back(makeServerOwned<WrittenRow>(
+                WrittenRow{.row_hash = row_hash, .expiration_time = getExpirationTime(now, lifetime_ratio)}));
+        }
+
+        if (invalidated.load(std::memory_order_seq_cst))
+            return;
+
+        has_written.store(true, std::memory_order_seq_cst);
+        SCOPE_EXIT({
+            if (invalidated.load(std::memory_order_seq_cst))
+                shared_cache->removeScope(scope_id);
+        });
+
+        shared_cache->setMany(keys, written_rows);
+        return;
+    }
 
     std::vector<KeyHash> key_hashes;
-    std::vector<Cache::MappedPtr> written_rows;
+    std::vector<WrittenRowPtr> written_rows;
     key_hashes.reserve(pending_rows.size());
     written_rows.reserve(pending_rows.size());
 
@@ -229,11 +320,11 @@ void TimeSeriesDeduplicationCache::markRowsAsWritten(PendingRows && pending_rows
     {
         Float64 lifetime_ratio = lifetime_ratio_distribution(thread_local_rng);
         key_hashes.push_back(key_hash);
-        written_rows.push_back(std::make_shared<WrittenRow>(
+        written_rows.push_back(makeServerOwned<WrittenRow>(
             WrittenRow{.row_hash = row_hash, .expiration_time = getExpirationTime(now, lifetime_ratio)}));
     }
 
-    cache.setMany(key_hashes, written_rows);
+    private_cache->setMany(key_hashes, written_rows);
 }
 
 }
