@@ -63,7 +63,11 @@ default=>
 And that's it! You now have a PostgreSQL client connected to ClickHouse, and all commands and queries are executed on ClickHouse.
 
 <Note>
-The PostgreSQL protocol currently only supports plain-text passwords.
+Users log in with SCRAM-SHA-256: `scram_sha256_password` users and, since version 27.1, also `plaintext_password` users.
+So the client must support SCRAM-SHA-256, as libpq 10 and later does.
+
+- A user whose authentication method has a one-time password cannot log in over this protocol.
+- Some clients, such as the PostgreSQL JDBC driver, refuse SCRAM-SHA-256 with an empty password. A `plaintext_password` user with an empty password, such as `default` in the shipped `users.xml`, then needs a password or `no_password`.
 </Note>
 
 ## String constants and quoted identifiers {#string-constants}
@@ -143,5 +147,8 @@ Example configuration for user `user_with_sha256` with the password `abacaba`:
     <password_scram_sha256_hex>04e7a70338d7af7bb6142fe7e19fef46d9b605f3e78b932a60e8200ef9154976</password_scram_sha256_hex>
 </user_with_sha256>
 ```
+
+A user defined in `users.xml` this way has no salt of its own, so the PostgreSQL protocol shows that this user name exists.
+To hide it, create the user with SQL, for example `CREATE USER user_with_sha256 IDENTIFIED WITH scram_sha256_password BY 'abacaba'`.
 
 View the [PostgreSQL docs](https://jdbc.postgresql.org/documentation/head/ssl-client.html) for more details on their SSL settings.

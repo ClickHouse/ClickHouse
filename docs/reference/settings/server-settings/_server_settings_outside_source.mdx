@@ -1818,6 +1818,26 @@ Port for communicating with clients over PostgreSQL protocol.
 <postgresql_port>9005</postgresql_port>
 ```
 
+## postgresql_mock_salt_secret {#postgresql_mock_salt_secret}
+The secret from which the PostgreSQL protocol derives the SCRAM-SHA-256 salt it shows for a user name that has no salt of its own.
+These are unknown names and users with another authentication method.
+So such a name cannot be told from a `scram_sha256_password` user.
+
+Since version 27.1.
+
+- When it is not set, a random value is generated at the first start. It is kept in the file `postgresql_mock_salt_secret` in the data directory (the `path` setting). Keep this file: a new value changes the salt of every such name.
+- Servers that share users, for example in a `replicated` user directory, must use the same value.
+- The value must be at least 32 characters long.
+- A new value takes effect after the server restarts.
+
+**Example**
+
+Read the value from an environment variable, set to the same random value on every server, for example the output of `openssl rand -hex 32`:
+
+```xml
+<postgresql_mock_salt_secret from_env="CLICKHOUSE_POSTGRESQL_MOCK_SALT_SECRET"/>
+```
+
 ## url_scheme_mappers {#url_scheme_mappers}
 Configuration for translating shortened or symbolic URL prefixes into full URLs.
 
