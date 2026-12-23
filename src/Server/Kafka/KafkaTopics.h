@@ -5,7 +5,7 @@
 #include <Core/NamesAndTypes.h>
 #include <DataTypes/IDataType.h>
 #include <Interpreters/Context_fwd.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <Storages/IStorage_fwd.h>
 
 #include <functional>
