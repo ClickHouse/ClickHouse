@@ -142,6 +142,15 @@ bool ValueScanner::scanWithDepthLimit(const char * data, size_t size, size_t & o
         {
             /// At most 2 * (2^32 - 1), no overflow.
             items = header.kind == ValueKind::Map ? header.length * 2 : header.length;
+
+            /// The items of a non-empty array or map at the limit are deeper than the limit: refused now, before the
+            /// next buffer is waited for.
+            if (items != 0 && missing_items.size() + 1 >= max_depth)
+                throw Exception(
+                    ErrorCodes::TOO_DEEP_RECURSION,
+                    "Too deep recursion while inferring the MsgPack schema: the nesting depth exceeds the limit ({}). "
+                    "It can be raised with the setting 'max_parser_depth', but a very deep schema is rarely intentional",
+                    max_depth);
         }
         offset += value_size;
 

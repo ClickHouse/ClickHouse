@@ -33,6 +33,7 @@ c1	Array(Array(Array(Array(Array(Array(Array(Array(Array(Array(Array(Array(Array
 (TOO_DEEP_RECURSION)
 (ONLY_NULLS_WHILE_READING_SCHEMA)
 (TOO_DEEP_RECURSION)
+(TOO_DEEP_RECURSION)
 -- the type of an array is folded element by element
 c1	Array(Nullable(Int64))					
 c1	Nullable(Tuple(Nullable(Int64), Nullable(String), Nullable(Int64)))					

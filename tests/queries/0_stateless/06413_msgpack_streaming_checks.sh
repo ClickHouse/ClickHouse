@@ -61,6 +61,11 @@ for data in "${A19}01" "91${A19}01" "92c0${A19}01" "81c0${A19}01" '81c001' "8101
     grep -o -E '\([A-Z_]+\)' "$DATA.err" | grep -v -F 'CANNOT_EXTRACT_TABLE_STRUCTURE' | head -n1
 done
 
+# A non-empty array at the limit, with its first element in the next read buffer.
+(printf '\x91%.0s' {1..19}; printf '\xdd\xff\xff\xff\xff\x01') > "$DATA"
+$CLICKHOUSE_LOCAL -q "DESC file('$DATA', MsgPack) SETTINGS input_format_msgpack_number_of_columns = 1, max_parser_depth = 20, storage_file_read_method = 'pread', max_read_buffer_size = 24 FORMAT TSV" 2>"$DATA.err"
+grep -o -E '\([A-Z_]+\)' "$DATA.err" | grep -v -F 'CANNOT_EXTRACT_TABLE_STRUCTURE' | head -n1
+
 echo '-- the type of an array is folded element by element'
 for data in '93010101' '9301a17801' '930101a178' '9301c001' '93c0c0c0' "dd000f4240$(printf '01%.0s' {1..20})"; do
     infer "$data"
