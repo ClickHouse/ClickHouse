@@ -691,8 +691,8 @@ ConditionsOfReads collectConditionsOfReads(QueryPlan::Node & root, bool with_run
                 return;
             auto & conditions = conditions_of_reads[read];
 
-            /// Only the steps index analysis took the conditions from: the walk goes up from the read and stops at the
-            /// first step that is not a filter or an expression, such as a join or an aggregation.
+            /// Only the steps index analysis took the conditions from: the walk goes up from the read through filters,
+            /// expressions and `ARRAY JOIN`, and stops at any other step, such as a join or an aggregation.
             const auto collected = collectFiltersAndLimitOfSource(stack);
             ActionsDAG::NodeRawConstPtrs filter_nodes;
             for (const auto & filter : collected.filters)
