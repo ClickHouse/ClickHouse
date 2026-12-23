@@ -34,7 +34,7 @@ namespace
             offsets.push_back(keys->size());
         }
 
-        TimeSeriesIDCache::Input input() const { return {*names, offsets, *keys, *values}; }
+        [[nodiscard]] TimeSeriesIDCache::Input input() const { return {*names, offsets, *keys, *values}; }
     };
 
     auto getMany(TimeSeriesIDCache & cache, const TimeSeriesIDCache::Input & input, size_t num_rows)

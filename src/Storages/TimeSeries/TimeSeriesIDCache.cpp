@@ -109,7 +109,7 @@ namespace
         size_t offset;
         size_t size;
 
-        std::string_view view(std::string_view bytes) const { return bytes.substr(offset, size); }
+        [[nodiscard]] std::string_view view(std::string_view bytes) const { return bytes.substr(offset, size); }
     };
 
     /// Share one scratch buffer across all rows, including hits. A lookup only copies the raw key into
@@ -180,7 +180,7 @@ TimeSeriesIDCache::LookupMode TimeSeriesIDCache::getLookupMode(const Input & inp
     if (!cache.count())
         return LookupMode::Bypass;
 
-    std::array<size_t, sample_size> sample;
+    std::array<size_t, sample_size> sample{};
     for (size_t i = 0; i < sample_size; ++i)
         sample[i] = i * num_rows / sample_size + intHash64(i) % (num_rows / sample_size);
 

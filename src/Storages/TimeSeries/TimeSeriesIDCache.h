@@ -23,6 +23,14 @@ public:
 
     struct Input
     {
+        Input(const IColumn & metric_names_, IColumn::OffsetsView tags_offsets_, const IColumn & tag_keys_, const IColumn & tag_values_)
+            : metric_names(metric_names_)
+            , tags_offsets(tags_offsets_)
+            , tag_keys(tag_keys_)
+            , tag_values(tag_values_)
+        {
+        }
+
         const IColumn & metric_names;
         IColumn::OffsetsView tags_offsets;
         const IColumn & tag_keys;

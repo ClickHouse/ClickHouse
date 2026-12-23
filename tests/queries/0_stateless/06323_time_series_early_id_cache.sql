@@ -1,3 +1,6 @@
+-- Tags: no-parallel
+-- Tag no-parallel: the test runs `SYSTEM DROP TIME SERIES CACHES`.
+
 SET enable_time_series_table = 1;
 SET session_timezone = 'UTC';
 -- Read the local tags table and query log on the same server that inserted the rows.
