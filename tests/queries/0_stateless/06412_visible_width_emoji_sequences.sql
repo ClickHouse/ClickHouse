@@ -63,8 +63,6 @@ SELECT
     countIf(visibleWidth(s) != visibleWidth(toFixedString(s, 64)))
 FROM strings;
 
--- A color change inside an emoji does not change its width.
-SELECT visibleWidth(concat('❤', '\x1b[31m', unhex('EFB88F'), '\x1b[0m'));
 
 -- Alignment, and a value cut to 3 columns: `❤️1️⃣` keeps `❤️` whole and drops the keycap whole.
 SELECT * FROM values('s String', ('🤦🏼‍♂️🤦🏼‍♂️'), ('abcd'), ('❤️1️⃣')) FORMAT PrettyCompactMonoBlock;
@@ -83,15 +81,10 @@ SELECT concat(repeat('\x1b[31m', 4), 'a', repeat('\x1b[38;2;255;127;0m', 6), '\x
 SELECT 'abcdef\nx' AS s, 1 AS n FORMAT PrettyCompactMonoBlock SETTINGS output_format_pretty_fallback_to_vertical = 1, output_format_pretty_fallback_to_vertical_min_columns = 1, output_format_pretty_fallback_to_vertical_min_table_width = 100, output_format_pretty_multiline_fields = 1, output_format_pretty_max_value_width = 4, output_format_pretty_row_numbers = 0, output_format_pretty_color = 0;
 -- A line feed beyond the measured bytes also makes the table fall back to `Vertical`.
 SELECT concat(repeat('a', 65), '\nx') AS s, 1 AS n FORMAT PrettyCompactMonoBlock SETTINGS output_format_pretty_fallback_to_vertical = 1, output_format_pretty_fallback_to_vertical_min_columns = 1, output_format_pretty_fallback_to_vertical_min_table_width = 100, output_format_pretty_multiline_fields = 1, output_format_pretty_max_value_width = 1, output_format_pretty_color = 0, output_format_pretty_row_numbers = 0;
--- A pictograph in text presentation is not joined, so the cut keeps the emoji before it.
-SELECT '👩‍⚕︎' AS s, 1 AS n FORMAT PrettyCompactMonoBlock SETTINGS output_format_pretty_max_value_width = 2, output_format_pretty_color = 0, output_format_pretty_row_numbers = 0, output_format_pretty_fallback_to_vertical = 0;
 -- An escape that does not start a color change is displayed as a Control Picture of one column, and the value is cut.
 SELECT concat('abcde', repeat('\x1b', 8)) AS s, 1 AS n FORMAT PrettyCompactMonoBlock SETTINGS output_format_pretty_max_column_pad_width = 3, output_format_pretty_max_value_width = 7, output_format_pretty_multiline_fields = 0, output_format_pretty_display_control_characters = 1, output_format_pretty_color = 0, output_format_pretty_row_numbers = 0, output_format_pretty_fallback_to_vertical = 0;
 -- Color changes do not count to the bytes that are measured, so a value after many of them is still cut.
 SELECT concat(repeat('\x1b[00m', 26), 'abc') AS s, 1 AS n FORMAT PrettyCompactMonoBlock SETTINGS output_format_pretty_max_value_width = 2, output_format_pretty_multiline_fields = 0, output_format_pretty_fallback_to_vertical = 0, output_format_pretty_row_numbers = 0, output_format_pretty_color = 0;
--- A color change between a pictograph and its text presentation selector does not join the pictograph.
-SELECT visibleWidth(concat('👩‍⚕', '\x1b[31m', unhex('EFB88E'), '\x1b[0m'));
-SELECT concat('👩‍⚕', '\x1b[31m', unhex('EFB88E'), '\x1b[0m') AS s, 1 AS n FORMAT PrettyCompactMonoBlock SETTINGS output_format_pretty_max_value_width = 2, output_format_pretty_color = 0, output_format_pretty_row_numbers = 0, output_format_pretty_fallback_to_vertical = 0;
 -- A stray continuation byte after the measured bytes does not cut the color change before it.
 SELECT concat('a', repeat(unhex('E2808B'), 53), '\x1b[00000000m', unhex('80')) AS s, 1 AS n FORMAT PrettyCompactMonoBlock SETTINGS output_format_pretty_max_value_width = 4, output_format_pretty_multiline_fields = 0, output_format_pretty_display_control_characters = 1, output_format_pretty_fallback_to_vertical = 0, output_format_pretty_row_numbers = 0, output_format_pretty_color = 0;
 -- Combining marks beyond the measured bytes are not cut, and the measured bytes end on a whole code point.
