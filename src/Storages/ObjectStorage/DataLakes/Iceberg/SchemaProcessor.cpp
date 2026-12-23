@@ -253,7 +253,8 @@ String canonicalizeTypeSpacing(const String & s)
 /// reports `binary` as the Redshift `varbyte` / `varbyte(N)` (a maximum length, no ClickHouse
 /// counterpart), and Hive 3 reports `timestamptz` as `timestamp with local time zone`.
 /// Also resolve `bigint` to `long`, write the geography algorithm in lower case and drop it when it is the default `spherical`,
-/// and resolve the geo types that spell out the default CRS to the short name.
+/// resolve the geo types that spell out the default CRS to the short name, and write the length of `fixed[N]`
+/// as a plain integer (`fixed[04]` is `fixed[4]`).
 String canonicalizeTypeName(const String & s)
 {
     String result = canonicalizeTypeSpacing(s);
@@ -263,6 +264,14 @@ String canonicalizeTypeName(const String & s)
         return f_timestamptz;
     if (result == f_bigint)
         return f_long;
+    if (result.starts_with("fixed[") && result.ends_with(']'))
+    {
+        /// Malformed lengths stay as written and are rejected by `getSimpleType`.
+        ReadBufferFromString buf(std::string_view(result.begin() + 6, result.end() - 1));
+        size_t n = 0;
+        if (tryReadIntText(n, buf) && buf.eof())
+            return fmt::format("fixed[{}]", n);
+    }
     if (size_t comma = result.find(','); result.starts_with("geography(") && result.ends_with(')') && comma != String::npos)
     {
         const String algorithm = Poco::toLower(result.substr(comma + 1, result.size() - comma - 2));
