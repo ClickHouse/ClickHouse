@@ -8,6 +8,7 @@
 
 
 #include <Interpreters/ActionsDAG.h>
+#include <Interpreters/ActionsDAGStructuralClasses.h>
 #include <Interpreters/TreeRewriter.h>
 #include <Interpreters/Set.h>
 
@@ -81,7 +82,8 @@ public:
         const ExpressionActionsPtr & key_expr,
         bool single_point_ = false,
         bool skip_analysis_ = false, /// Toggled by `use_primary_key`, `use_partition_key` setting. Useful for testing.
-        bool require_ready_sets_ = false); /// Analyse only already-built `IN` sets; never execute a subquery.
+        bool require_ready_sets_ = false, /// Analyse only already-built `IN` sets; never execute a subquery.
+        bool require_ready_sets_for_not_in_ = false); /// The same, for `NOT IN` atoms only.
 
     /// Same as above, but takes the key's KeyDescription. The condition honors the key's per-column
     /// sort directions (reverse flags; an empty vector means all-ascending, e.g. a partition key).
@@ -98,10 +100,14 @@ public:
 
     struct BloomFilterData
     {
-        using HashesForColumns = std::vector<VectorWithMemoryTracking<uint64_t>>;
+        using Hashes = std::shared_ptr<const VectorWithMemoryTracking<uint64_t>>;
+        using HashesForColumns = std::vector<Hashes>;
         HashesForColumns hashes_per_column;
         /// Subset of RPNElement::key_columns.
         std::vector<std::size_t> key_columns;
+
+        /// Sorts and deduplicates `hashes` (an `IN` set can repeat a hash), as `BloomFilter::findAnyHash` receives them.
+        static Hashes makeHashes(VectorWithMemoryTracking<uint64_t> hashes);
     };
 
     struct BloomFilter
@@ -109,7 +115,7 @@ public:
         virtual ~BloomFilter() = default;
 
         /// `hashes` are the hashes of the query constants of one atom for one column. They are sorted
-        /// and deduplicated (see `prepareBloomFilterData`), which lets an implementation with a sorted
+        /// and deduplicated (see `BloomFilterData::makeHashes`), which lets an implementation with a sorted
         /// value set intersect the two sequences in one pass instead of searching for each hash
         /// separately. Returns true if any of them may be present.
         virtual bool findAnyHash(const VectorWithMemoryTracking<uint64_t> & hashes) = 0;
@@ -150,7 +156,8 @@ public:
     [[nodiscard]] BoolMask checkInHyperrectangle(
         const std::vector<int> & key_col_to_sparse_pos,
         const Hyperrectangle & sparse_hyperrectangle,
-        const DataTypes & sparse_data_types) const;
+        const DataTypes & sparse_data_types,
+        const DataTypes & key_types) const;
 
     /// Whether the condition and its negation are (independently) feasible in the key range.
     /// left_key and right_key must contain all fields in the sort_descr in the appropriate order.
@@ -177,6 +184,7 @@ public:
     ///      Information about the entire prefix covered by `equal_boundaries_mask` must be specified.
     /// `sparse_left_keys` and `sparse_right_keys` contain only 3 fields each, corresponding to columns (1, 3, 4).
     /// `sparse_data_types` contain only 3 data types each, corresponding to columns (1, 3, 4).
+    /// `key_types` are the types of all key columns, indexed by key column position.
     /// key_bounds - optional per-column bounds the key values are known to lie within (e.g. the part's
     /// partition minmax), indexed by full key column position. A key without a bound defaults to (-inf, +inf).
     /// `sparse_key_indices` may also contain indices >= `equal_boundaries_mask.size()` (e.g. key columns not
@@ -188,6 +196,7 @@ public:
         const FieldRef * sparse_left_keys,
         const FieldRef * sparse_right_keys,
         const DataTypes & sparse_data_types,
+        const DataTypes & key_types,
         const std::vector<UInt8> & equal_boundaries_mask,
         BoolMask initial_mask,
         const Hyperrectangle * key_bounds = nullptr) const;
@@ -376,6 +385,9 @@ public:
         /// Whether to relax the key condition (e.g., for LIKE queries without a perfect prefix).
         bool relaxed = false;
 
+        /// Whether the atom is under an odd number of FUNCTION_NOT. Assigned when the condition is built.
+        bool under_not = false;
+
         /// For FUNCTION_IN_RANGE and FUNCTION_NOT_IN_RANGE.
         Range range = Range::createWholeUniverse();
 
@@ -524,13 +536,18 @@ public:
     /// without `can_be_false`, i.e. `relaxed`. Making one true directly needs `FUNCTION_UNKNOWN` instead.
     void relaxAtomsOverNaNHidingColumns(const DataTypes & key_types);
 
+    /// Whether an atom can claim a key value that carries a nested `NULL` or `NaN` as matching, see
+    /// `mayReadNullKeyValue`. Such a value can sit anywhere inside a range, so the analysis never answers
+    /// `can_be_false = false` for it, whatever the range is, and no range of marks can be exact.
+    [[nodiscard]] bool mayClaimNestedNullOrNaN(const DataTypes & key_types) const;
+
     [[nodiscard]] bool isSinglePoint() const { return single_point; }
 
     /// Does the filter condition have any ORs?
     [[nodiscard]] bool hasOnlyConjunctions() const;
 
     void prepareBloomFilterData(std::function<std::optional<uint64_t>(size_t column_idx, const Field &)> hash_one,
-                                std::function<std::optional<VectorWithMemoryTracking<uint64_t>>(size_t column_idx, const ColumnPtr &)> hash_many);
+                                std::function<BloomFilterData::Hashes(size_t column_idx, const ColumnPtr &)> hash_many);
 
     /// Split the KeyCondition into single-column conditions AND-ed together, plus a remaining
     /// multi-column KeyCondition.
@@ -563,7 +580,7 @@ private:
     [[nodiscard]] bool mayReadNullKeyValue(
         const std::vector<int> & key_col_to_sparse_pos,
         const Hyperrectangle & sparse_hyperrectangle,
-        const DataTypes & sparse_key_types) const;
+        const DataTypes & key_types) const;
 
     /// The atoms extracted from one predicate leaf, which become one element of the RPN: none makes
     /// `FUNCTION_UNKNOWN`, one is the element itself, and several make a `FUNCTION_ATOM_GROUP` (see
@@ -573,6 +590,32 @@ private:
         RPN atoms;
     };
 
+    /// The classes of the nodes of the key and of the filter when they match by structure (`analyze_index_match_key_by_structure`).
+    struct KeyStructure
+    {
+        /// The key nodes are added when the condition is built, the filter nodes when they are looked up.
+        std::unique_ptr<ActionsDAGStructuralClasses> classes;
+        /// The key nodes of each class.
+        std::unordered_map<size_t, std::vector<const ActionsDAG::Node *>> key_nodes_by_class;
+        /// The key column of each class of a key output.
+        std::unordered_map<size_t, String> key_column_by_class;
+    };
+
+    /// A subexpression of the key that a node of the filter computes.
+    struct KeySubexpression
+    {
+        /// The name of one of the key nodes.
+        String name;
+        /// The key nodes with the same structure as the filter node. Empty if the nodes match by name: then all the key nodes
+        /// named `name`.
+        std::vector<const ActionsDAG::Node *> nodes;
+
+        [[nodiscard]] bool contains(const ActionsDAG::Node & key_node) const
+        {
+            return nodes.empty() ? key_node.result_name == name : std::ranges::find(nodes, &key_node) != nodes.end();
+        }
+    };
+
     /// Information used when building a KeyCondition out of ActionsDAG.
     struct BuildInfo
     {
@@ -580,12 +623,16 @@ private:
         const ExpressionActionsPtr key_expr;
         /// All intermediate columns are used to calculate key_expr.
         const NameSet key_subexpr_names;
+        /// Set if the filter matches the key by structure, not by names.
+        const std::shared_ptr<KeyStructure> key_structure;
         /// Filter columns named like a node the key computes (not like a column it reads).
         /// An atom reading one of them is not analyzed against this key.
         const NameSet columns_named_like_key_expressions;
         /// If true, an `IN` atom whose set is not built yet is declined instead of building it.
         /// Analysis passes that are not allowed to execute a user subquery set this.
         const bool require_ready_sets = false;
+        /// The same, for `NOT IN` atoms only.
+        const bool require_ready_sets_for_not_in = false;
     };
 
     /** Atom extraction maps predicates onto key columns in two opposite directions,
@@ -748,14 +795,25 @@ private:
         DataTypePtr & out_key_column_type,
         std::vector<RPNBuilderFunctionTreeNode> & out_functions_chain);
 
+    /// The classes of the key nodes for the matching by structure.
+    static std::shared_ptr<KeyStructure> makeKeyStructure(const ExpressionActions & key_expr, const ColumnIndices & key_columns);
+
+    /// The key subexpression that `node` computes, or nothing. With `allow_modulo_legacy`, a `modulo` in `node` also matches
+    /// a `moduloLegacy` of a partition key.
+    [[nodiscard]] static std::optional<KeySubexpression>
+    findKeySubexpression(const RPNBuilderTreeNode & node, const BuildInfo & info, bool allow_modulo_legacy);
+
+    /// The name of the key column that `node` computes, or an empty string.
+    [[nodiscard]] String findKeyColumnName(const RPNBuilderTreeNode & node, const BuildInfo & info) const;
+
     /// The returned vector contains, for every key column, the chains of
     /// `allow_key_function`-approved functions through which that key column computes
-    /// from the key subexpression `expr_name`. Each chain records whether it preserves
+    /// from the key subexpression `key_subexpression`. Each chain records whether it preserves
     /// or reverses comparison order (see `KeyWrappingChain::chain_is_positive`).
     /// When `first_match_only` is set, the search stops at the first collected chain.
     std::vector<KeyWrappingChain> collectKeyWrappingChains(
         ContextPtr context,
-        const String & expr_name,
+        const KeySubexpression & key_subexpression,
         const BuildInfo & info,
         bool first_match_only,
         std::function<bool(const IFunctionBase &, const IDataType &)> allow_key_function) const;
@@ -805,10 +863,10 @@ private:
     };
 
     /// The returned vector contains a deterministic sub-DAG for every key column that
-    /// can be computed from `expr_name`. When `first_match_only` is set, the search
+    /// can be computed from `key_subexpression`. When `first_match_only` is set, the search
     /// stops at the first collected sub-DAG.
     [[nodiscard]] std::vector<DeterministicKeyDag> collectKeyWrappingDags(
-        const String & expr_name,
+        const KeySubexpression & key_subexpression,
         const BuildInfo & info,
         bool first_match_only) const;
 
@@ -909,8 +967,8 @@ private:
         const Columns & set_columns,
         const DataTypes & set_types,
         SetAtomCandidate candidate,
-        bool allow_relaxed_pruning,
-        const DataTypePtr & has_element_type);
+        const DataTypePtr & has_element_type,
+        const Set * source_set);
 
     /// Maps the predicate expression whose values are tested for set membership (the left-hand side
     /// of `IN`, or the element argument of `has`) onto key columns. Each matched tuple component has
@@ -933,7 +991,8 @@ private:
         SetIndexAnalysisResult analysis,
         bool allow_relaxed_pruning,
         AtomGroup & group,
-        const DataTypePtr & has_element_type = nullptr) const;
+        const DataTypePtr & has_element_type = nullptr,
+        const Set * source_set = nullptr) const;
 
     /// Checks that the index can not be used.
     ///
@@ -1001,6 +1060,8 @@ private:
     {
         String name;
         DataTypePtr type;
+        /// The class of the input node of the key expression, if the key matches by structure.
+        std::optional<size_t> structural_class;
     };
 
     struct SpaceFillingCurveDescription

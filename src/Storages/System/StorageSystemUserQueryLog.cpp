@@ -60,7 +60,7 @@ namespace
 /// (this is what makes the pushdown useful: `event_date` and the times prune partitions and ranges
 /// of the backing table) and the scalar identity columns. Comparing any of them with a constant
 /// cannot fail per row.
-const std::unordered_set<std::string_view> pushable_columns
+[[clang::no_destroy]] const std::unordered_set<std::string_view> pushable_columns
 {
     "type",
     "event_date",
@@ -79,7 +79,7 @@ const std::unordered_set<std::string_view> pushable_columns
 
 /// The functions that may appear in a pushed-down predicate: logical connectives and comparisons.
 /// They never throw depending on the value of an argument row.
-const std::unordered_set<std::string_view> pushable_functions
+[[clang::no_destroy]] const std::unordered_set<std::string_view> pushable_functions
 {
     "and",
     "or",
@@ -99,7 +99,7 @@ const std::unordered_set<std::string_view> pushable_functions
 /// The pattern argument of the LIKE family is compiled once only when it is constant. A pattern
 /// coming from a cell would be compiled per row, and a malformed pattern (e.g. a trailing escape)
 /// throws, which would make it an error-based oracle on other users' rows.
-const std::unordered_set<std::string_view> functions_with_constant_second_argument
+[[clang::no_destroy]] const std::unordered_set<std::string_view> functions_with_constant_second_argument
 {
     "like",
     "notLike",
@@ -272,6 +272,12 @@ void ReadFromUserQueryLog::initializePipeline(QueryPipelineBuilder & pipeline, c
     settings_changes.removeSetting("additional_result_filter");
     inner_context->applySettingsChanges(settings_changes);
 
+    /// This context has full access, but a query sent to another server runs there as the user,
+    /// who may have no access to `system.query_log`. So, as for the body of a `SQL SECURITY NONE` view,
+    /// only plan-based parallel replicas are allowed: the plan is built here, and the replicas execute it as is.
+    inner_context->setSQLSecurityOverriddenBody(true);
+    inner_context->restrictParallelReplicasInSQLSecurityOverriddenBody();
+
     String select_columns;
     for (const auto & name : requiredSourceColumns())
     {
@@ -411,8 +417,8 @@ void StorageSystemUserQueryLog::read(
     std::optional<StorageID> log_table_id;
     if (query_log)
         log_table_id = query_log->getTableID();
-    else if (context->getConfigRef().has("query_log"))
-        log_table_id = StorageID("system", context->getConfigRef().getString("query_log.table", "query_log"));
+    else if (context->getConfigRefSlow().has("query_log"))
+        log_table_id = StorageID("system", context->getConfigRefSlow().getString("query_log.table", "query_log"));
 
     StoragePtr source_table = log_table_id ? DatabaseCatalog::instance().tryGetTable(*log_table_id, context) : nullptr;
     if (!source_table)

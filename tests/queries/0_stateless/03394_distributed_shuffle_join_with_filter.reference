@@ -4,7 +4,7 @@ Expression ((Project names + Projection))
     GatherExchange
       Aggregating (partial)
         ScatterExchange (any)
-          Expression ((Before GROUP BY + ))
+          Expression ((Before GROUP BY + WHERE))
             GatherExchange
               JoinLogical
                 ScatterExchange (by hash([__table1.src_ip]))
@@ -21,7 +21,7 @@ Expression ((Project names + Projection))
   MergingAggregated (merge)
     GatherExchange
       Aggregating (partial)
-        Expression ((Before GROUP BY + ))
+        Expression ((Before GROUP BY + WHERE))
           JoinLogical
             ShuffleExchange (by hash([__table1.src_ip]))
               Expression ((Apply runtime join filter + (WHERE + Change column names to column identifiers)))
