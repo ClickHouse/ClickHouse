@@ -3943,3 +3943,39 @@ TEST(PostingListCursorTest, RankCursorRejectsEmptyPostingList)
         EXPECT_EQ(e.code(), ErrorCodes::CORRUPTED_DATA) << e.message();
     }
 }
+
+/// A packed block whose decoded row ids do not strictly increase is rejected on decode, although it ends at the row id
+/// of its Index Section entry. The encoder stores whatever deltas it gets, so it produces such blocks from unordered input.
+/// The row ids are not consecutive, so the dense shortcuts do not skip decoding.
+TEST(PostingListCursorTest, UnorderedBlockRejected)
+{
+    const auto sorted = generateRange(1000, 300, 3);
+
+    auto beyond_block = sorted;
+    beyond_block[10] = sorted.back() + 10;
+
+    auto swapped = sorted;
+    std::swap(swapped[10], swapped[11]);
+
+    auto duplicate_inside_block = sorted;
+    duplicate_inside_block[50] = duplicate_inside_block[49];
+
+    auto duplicate_across_blocks = sorted;
+    duplicate_across_blocks[128] = duplicate_across_blocks[127];
+
+    for (auto codec_type : {IPostingListCodec::Type::Bitpacking, IPostingListCodec::Type::PFor})
+    {
+        {
+            auto data = makeMultiBlockData({sorted}, codec_type);
+            EXPECT_EQ(linearOrToDocIds(makeMultiBlockCursor(data), 1000, 1000), sorted);
+        }
+
+        for (const auto & unordered : {beyond_block, swapped, duplicate_inside_block, duplicate_across_blocks})
+        {
+            auto data = makeMultiBlockData({unordered}, codec_type);
+            std::vector<UInt8> buf(1000, 0);
+            EXPECT_THROW(makeMultiBlockCursor(data)->linearOr(buf.data(), 1000, buf.size()), Exception);
+            EXPECT_THROW(advanceAndDrainCursor(makeMultiBlockCursor(data), 1000), Exception);
+        }
+    }
+}
