@@ -10,7 +10,7 @@ This is for the case when you have a Linux machine and want to use it to build C
 binaries that run on Windows. There is no native Windows build - the Windows binaries are
 always cross-compiled, as they are for macOS and FreeBSD.
 
-:::note
+<Note>
 The Windows port is **not finished**. CI links `clickhouse.exe` on every pull request to
 `master` (not on backport pull requests to release branches) and then executes it under Wine
 (see [CI](#ci)) - `clickhouse-local` over a trivial query, and the server with a client of it.
@@ -18,7 +18,7 @@ On Windows itself, the binary has
 only been tried by hand (see [Try it on Windows](#try-it-on-windows)), and no test suite
 runs against it. [Remaining work](#remaining-work) is an inventory of what is left, by
 subsystem.
-:::
+</Note>
 
 The cross-build for Windows is based on the [Build instructions](/resources/develop-contribute/build/build),
 follow them first.
