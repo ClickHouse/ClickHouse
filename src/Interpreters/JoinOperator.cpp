@@ -3,7 +3,7 @@
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <vector>
 #include <Interpreters/JoinOperator.h>
-#include <Core/QueryPlanProtocolDefines.h>
+#include <Core/ProtocolDefines.h>
 
 #include <Columns/IColumn.h>
 #include <Common/MemoryTrackerUtils.h>
@@ -77,7 +77,6 @@ namespace Setting
     extern const SettingsBool use_join_disjunctions_push_down;
     extern const SettingsBool enable_lazy_columns_replication;
     extern const SettingsBool enable_software_prefetch_in_join;
-    extern const SettingsHashJoinAmacMode enable_amac_in_hash_join;
     extern const SettingsBool legacy_join_size_limits_trigger_spilling;
     extern const SettingsBool use_hash_table_stats_for_join_reordering;
     extern const SettingsUInt64 max_bytes_before_external_join;
@@ -88,7 +87,6 @@ namespace Setting
     extern const SettingsBool enable_robin_hood_hash_for_joins;
     extern const SettingsBool enable_robin_hood_hash_under_memory_pressure;
     extern const SettingsBool join_runtime_filter_from_fixed_hash_table;
-    extern const SettingsJoinRuntimeBloomFilterBuiltByJoin join_runtime_bloom_filter_built_by_join;
     extern const SettingsBool enable_packed_string_keys_in_hash_join;
     extern const SettingsUInt64 min_rows_for_packed_string_keys_in_hash_join;
     extern const SettingsBool enable_hash_join_row_store;
@@ -143,7 +141,6 @@ namespace QueryPlanSerializationSetting
     extern const QueryPlanSerializationSettingsBool use_join_disjunctions_push_down;
     extern const QueryPlanSerializationSettingsBool enable_lazy_columns_replication;
     extern const QueryPlanSerializationSettingsBool enable_software_prefetch_in_join;
-    extern const QueryPlanSerializationSettingsHashJoinAmacMode enable_amac_in_hash_join;
     extern const QueryPlanSerializationSettingsBool legacy_join_size_limits_trigger_spilling;
     extern const QueryPlanSerializationSettingsBool use_hash_table_stats_for_join_reordering;
 
@@ -218,7 +215,6 @@ JoinSettings::JoinSettings(const Settings & query_settings, JoinAnalyzeMode join
     use_join_disjunctions_push_down = query_settings[Setting::use_join_disjunctions_push_down];
     enable_lazy_columns_replication = query_settings[Setting::enable_lazy_columns_replication];
     enable_software_prefetch_in_join = query_settings[Setting::enable_software_prefetch_in_join];
-    enable_amac_in_hash_join = query_settings[Setting::enable_amac_in_hash_join];
     legacy_join_size_limits_trigger_spilling = query_settings[Setting::legacy_join_size_limits_trigger_spilling];
 
     use_hash_table_stats_for_join_reordering = query_settings[Setting::use_hash_table_stats_for_join_reordering];
@@ -228,7 +224,6 @@ JoinSettings::JoinSettings(const Settings & query_settings, JoinAnalyzeMode join
     enable_robin_hood_hash_for_joins = query_settings[Setting::enable_robin_hood_hash_for_joins];
     enable_robin_hood_hash_under_memory_pressure = query_settings[Setting::enable_robin_hood_hash_under_memory_pressure];
     join_runtime_filter_from_fixed_hash_table = query_settings[Setting::join_runtime_filter_from_fixed_hash_table];
-    join_runtime_bloom_filter_built_by_join = query_settings[Setting::join_runtime_bloom_filter_built_by_join];
     enable_packed_string_keys_in_hash_join = query_settings[Setting::enable_packed_string_keys_in_hash_join];
     min_rows_for_packed_string_keys_in_hash_join = query_settings[Setting::min_rows_for_packed_string_keys_in_hash_join];
     enable_hash_join_row_store = query_settings[Setting::enable_hash_join_row_store];
@@ -236,7 +231,7 @@ JoinSettings::JoinSettings(const Settings & query_settings, JoinAnalyzeMode join
     min_string_column_bytes_for_hash_join_row_store = query_settings[Setting::min_string_column_bytes_for_hash_join_row_store];
 }
 
-JoinSettings::JoinSettings(const QueryPlanSerializationSettings & settings, UInt64 version)
+JoinSettings::JoinSettings(const QueryPlanSerializationSettings & settings, UInt64 /*version*/)
 {
     join_algorithms = settings[QueryPlanSerializationSetting::join_algorithm];
     allow_block_nested_loop_join = settings[QueryPlanSerializationSetting::allow_block_nested_loop_join];
@@ -288,9 +283,6 @@ JoinSettings::JoinSettings(const QueryPlanSerializationSettings & settings, UInt
     use_join_disjunctions_push_down = settings[QueryPlanSerializationSetting::use_join_disjunctions_push_down];
     enable_lazy_columns_replication = settings[QueryPlanSerializationSetting::enable_lazy_columns_replication];
     enable_software_prefetch_in_join = settings[QueryPlanSerializationSetting::enable_software_prefetch_in_join];
-    enable_amac_in_hash_join = version >= DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_HASH_JOIN_AMAC
-        ? settings[QueryPlanSerializationSetting::enable_amac_in_hash_join]
-        : HashJoinAmacMode::OFF;
     legacy_join_size_limits_trigger_spilling = settings[QueryPlanSerializationSetting::legacy_join_size_limits_trigger_spilling];
     use_hash_table_stats_for_join_reordering = settings[QueryPlanSerializationSetting::use_hash_table_stats_for_join_reordering];
 
@@ -360,8 +352,6 @@ void JoinSettings::updatePlanSettings(QueryPlanSerializationSettings & settings,
     settings[QueryPlanSerializationSetting::use_join_disjunctions_push_down] = use_join_disjunctions_push_down;
     settings[QueryPlanSerializationSetting::enable_lazy_columns_replication] = enable_lazy_columns_replication;
     settings[QueryPlanSerializationSetting::enable_software_prefetch_in_join] = enable_software_prefetch_in_join;
-    if (version >= DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_HASH_JOIN_AMAC && enable_amac_in_hash_join != HashJoinAmacMode::AUTO)
-        settings[QueryPlanSerializationSetting::enable_amac_in_hash_join] = enable_amac_in_hash_join;
     settings[QueryPlanSerializationSetting::legacy_join_size_limits_trigger_spilling] = legacy_join_size_limits_trigger_spilling;
     settings[QueryPlanSerializationSetting::use_hash_table_stats_for_join_reordering] = use_hash_table_stats_for_join_reordering;
 

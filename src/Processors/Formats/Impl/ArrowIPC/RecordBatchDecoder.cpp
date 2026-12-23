@@ -19,7 +19,6 @@
 #include <Columns/ColumnNothing.h>
 #include <Columns/ColumnsNumber.h>
 #include <DataTypes/DataTypeVariant.h>
-#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeDateTime64.h>
 #include <DataTypes/DataTypeIPv4andIPv6.h>
 #include <DataTypes/DataTypesNumber.h>
@@ -41,6 +40,7 @@
 #include <base/scope_guard.h>
 #include <base/unaligned.h>
 #include <boost/algorithm/string/case_conv.hpp>
+#include <boost/algorithm/string/predicate.hpp>
 
 #include <algorithm>
 #include <limits>
@@ -189,13 +189,12 @@ DataTypePtr stripHint(const DataTypePtr & type)
 {
     if (!type)
         return nullptr;
-    return removeSimpleAggregateFunction(removeLowCardinalityAndNullable(type));
+    return removeLowCardinalityAndNullable(type);
 }
 
 DataTypePtr arrayElementHint(const DataTypePtr & hint)
 {
-    const DataTypePtr stripped = stripHint(hint);
-    if (const auto * array = typeid_cast<const DataTypeArray *>(stripped.get()))
+    if (const auto * array = typeid_cast<const DataTypeArray *>(stripHint(hint).get()))
         return array->getNestedType();
     return nullptr;
 }
@@ -203,9 +202,7 @@ DataTypePtr arrayElementHint(const DataTypePtr & hint)
 DataTypes tupleElementHints(const DataTypePtr & hint, const Strings & field_names, bool by_position, bool case_insensitive)
 {
     DataTypes hints(field_names.size());
-    /// Keep the stripped type alive: `stripHint` may return a new type that `hint` does not own.
-    const DataTypePtr stripped = stripHint(hint);
-    const auto * tuple = typeid_cast<const DataTypeTuple *>(stripped.get());
+    const auto * tuple = typeid_cast<const DataTypeTuple *>(stripHint(hint).get());
     if (!tuple)
         return hints;
     const auto & elements = tuple->getElements();
@@ -224,8 +221,7 @@ DataTypes tupleElementHints(const DataTypePtr & hint, const Strings & field_name
 
 DataTypePtr mapEntriesHint(const DataTypePtr & hint)
 {
-    const DataTypePtr stripped = stripHint(hint);
-    if (const auto * map = typeid_cast<const DataTypeMap *>(stripped.get()))
+    if (const auto * map = typeid_cast<const DataTypeMap *>(stripHint(hint).get()))
         return make_intrusive<DataTypeTuple>(DataTypes{map->getKeyType(), map->getValueType()});
     return nullptr;
 }
@@ -439,27 +435,6 @@ MutableColumnPtr reinterpretFixedStringLeaf(const ColumnFixedString & fixed, con
     return out;
 }
 
-namespace
-{
-
-/// A tag of an older version can spell the type as `getStoredDataType` reads it, also outside the `Nullable` of
-/// the column: `SimpleAggregateFunction(f, T)` of a `Nullable(SimpleAggregateFunction(f, T))` column names `T`.
-bool opaqueTagNamesType(std::string_view tag, const IDataType & type)
-{
-    if (tag == type.getName())
-        return true;
-    if (!tag.contains("SimpleAggregateFunction"))
-        return false;
-    const auto names_type = [&](const String & spelling)
-    {
-        const DataTypePtr stored = tryGetStoredDataType(spelling);
-        return stored && removeLowCardinalityAndNullable(stored)->getName() == type.getName();
-    };
-    return names_type(String(tag)) || names_type(fmt::format("Nullable({})", tag));
-}
-
-}
-
 /// Only the binary encoding needs this. The text one lands in a `Utf8` field, and the `String` -> type cast
 /// the caller applies afterwards parses it, that cast being the text route.
 MutableColumnPtr deserializeOpaqueBinaryLeaf(
@@ -469,7 +444,7 @@ MutableColumnPtr deserializeOpaqueBinaryLeaf(
     const ArrowField & field,
     const FormatSettings & format_settings)
 {
-    if (!to_no_null || !opaqueTagNamesType(opaqueFieldTypeName(field), *to_no_null))
+    if (!to_no_null || opaqueFieldTypeName(field) != to_no_null->getName())
         return nullptr;
 
     const auto serialization = to_no_null->getDefaultSerialization();
@@ -3117,43 +3092,8 @@ UnorderedMapWithMemoryTracking<String, DataTypePtr> RecordBatchDecoder::bindRequ
         return types;
 
     /// The paths `resolveTargetHint` looks up, as `collectDictionaryUses` builds them.
-    struct FieldSet
-    {
-        UnorderedSetWithMemoryTracking<String> fields;
-        UnorderedMapWithMemoryTracking<String, VectorWithMemoryTracking<String>> fields_by_lowercase_name;
-        bool indexed = false;
-
-        /// The field `prefix` + `name` if there is one, else the only one below `prefix` that differs from it only by case.
-        std::optional<String> find(const String & prefix, std::string_view name)
-        {
-            String exact = prefix + String(name);
-            if (fields.contains(exact))
-                return exact;
-            if (!indexed)
-            {
-                fields_by_lowercase_name.reserve(fields.size());
-                for (const String & field : fields)
-                    fields_by_lowercase_name[boost::to_lower_copy(field)].push_back(field);
-                indexed = true;
-            }
-            auto it = fields_by_lowercase_name.find(boost::to_lower_copy(exact));
-            if (it == fields_by_lowercase_name.end())
-                return {};
-            std::optional<String> match;
-            for (const String & field : it->second)
-            {
-                if (!field.starts_with(prefix))
-                    continue;
-                if (match)
-                    return {};
-                match = field;
-            }
-            return match;
-        }
-    };
-
-    FieldSet top_level_fields;
-    FieldSet nested_fields;
+    UnorderedSetWithMemoryTracking<String> top_level_fields;
+    UnorderedSetWithMemoryTracking<String> nested_fields;
     auto collect = [&](this auto && self, const ArrowType & type, const String & path) -> void
     {
         switch (type.kind)
@@ -3171,7 +3111,7 @@ UnorderedMapWithMemoryTracking<String, DataTypePtr> RecordBatchDecoder::bindRequ
                 {
                     String child_path = structFieldPath(path, type, i);
                     self(type.children[i].type, child_path);
-                    nested_fields.fields.insert(std::move(child_path));
+                    nested_fields.insert(std::move(child_path));
                 }
                 break;
             case TypeKind::RunEndEncoded:
@@ -3183,19 +3123,37 @@ UnorderedMapWithMemoryTracking<String, DataTypePtr> RecordBatchDecoder::bindRequ
     };
     for (const ArrowField & field : schema.fields)
     {
-        top_level_fields.fields.insert(field.name);
+        top_level_fields.insert(field.name);
         collect(field.type, field.name);
     }
+
+    /// The field `prefix` + `name` if there is one, else the only one below `prefix` that differs from it only by case.
+    auto find = [](const UnorderedSetWithMemoryTracking<String> & fields, const String & prefix, std::string_view name) -> std::optional<String>
+    {
+        String exact = prefix + String(name);
+        if (fields.contains(exact))
+            return exact;
+        std::optional<String> match;
+        for (const String & field : fields)
+        {
+            if (field.size() != exact.size() || !field.starts_with(prefix) || !boost::iequals(std::string_view(field).substr(prefix.size()), name))
+                continue;
+            if (match)
+                return {};
+            match = field;
+        }
+        return match;
+    };
 
     /// As `ArrowIPCBlockInputFormat::buildChunk` finds a column: the whole name as a top-level field, else its first component
     /// as a top-level field and the rest as a field below it.
     UnorderedMapWithMemoryTracking<String, DataTypePtr> folded;
     for (const auto & column : header)
     {
-        auto path = top_level_fields.find("", column.name);
+        auto path = find(top_level_fields, "", column.name);
         if (const auto [table, rest] = Nested::splitName(std::string_view(column.name)); !path && !rest.empty())
-            if (const auto root = top_level_fields.find("", table))
-                path = nested_fields.find(*root + ".", rest);
+            if (const auto root = find(top_level_fields, "", table))
+                path = find(nested_fields, *root + ".", rest);
         if (path && !types.contains(*path))
             if (auto [it, inserted] = folded.try_emplace(*path, column.type); !inserted)
                 it->second = nullptr;

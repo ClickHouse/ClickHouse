@@ -36,7 +36,6 @@
 #include <array>
 #include <optional>
 
-#include <base/simd.h>
 
 namespace DB
 {

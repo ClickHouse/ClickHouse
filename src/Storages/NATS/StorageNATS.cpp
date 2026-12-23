@@ -35,7 +35,6 @@
 #include <Storages/NamedCollectionsHelpers.h>
 #include <Storages/StorageFactory.h>
 #include <Storages/StorageMaterializedView.h>
-#include <Storages/StreamingSQLSecurity.h>
 #include <boost/algorithm/string/split.hpp>
 #include <boost/algorithm/string/trim.hpp>
 #include <Poco/Util/AbstractConfiguration.h>
@@ -43,7 +42,6 @@
 #include <Common/FailPoint.h>
 #include <Common/HiddenSecret.h>
 #include <Common/Macros.h>
-#include <Common/NamedCollections/NamedCollectionsFactory.h>
 #include <Common/RemoteHostFilter.h>
 #include <Common/StringUtils.h>
 #include <Common/ThreadPool.h>
@@ -59,6 +57,7 @@ extern const SettingsMilliseconds rabbitmq_max_wait_ms;
 extern const SettingsMilliseconds stream_flush_interval_ms;
 extern const SettingsBool stream_like_engine_allow_direct_select;
 extern const SettingsString stream_like_engine_insert_queue;
+extern const SettingsUInt64 output_format_avro_rows_in_file;
 }
 
 namespace NATSSetting
@@ -187,7 +186,6 @@ StorageNATS::StorageNATS(
     std::unique_ptr<NATSSettings> nats_settings_,
     LoadingStrictnessLevel mode,
     bool authentication_determined_by_table_,
-    bool destination_from_server_config_,
     bool fresh_definition_)
     : IStreamingStorage(table_id_)
     , WithContext(context_->getGlobalContext())
@@ -229,22 +227,14 @@ StorageNATS::StorageNATS(
     const bool has_table_authentication = authentication_determined_by_table_ || !nats_username.empty() || !nats_password.empty()
         || !nats_token.empty() || !nats_credential_file.empty() || !nats_credentials.empty();
 
-    const bool use_global_credentials = !has_table_authentication && destination_from_server_config_;
-    auto global_credential = [&](const char * key) { return getContext()->getConfigRefSlow().getString(key, ""); };
-    const String global_username = use_global_credentials ? global_credential("nats.user") : "";
-    const String global_password = use_global_credentials ? global_credential("nats.password") : "";
-    const String global_token = use_global_credentials ? global_credential("nats.token") : "";
-    const String global_credential_file = use_global_credentials ? global_credential("nats.credential_file") : "";
-
-    if (!has_table_authentication && !destination_from_server_config_
-        && std::ranges::any_of(
-            std::array{"nats.user", "nats.password", "nats.token", "nats.credential_file"},
-            [&](const char * key) { return !global_credential(key).empty(); }))
-        LOG_WARNING(
-            log,
-            "The credentials of the `<nats>` section of the server configuration are not used by this table: they are used only by "
-            "a table that takes `nats_url` or `nats_server_list` from a named collection defined in the server configuration file. "
-            "Set the credentials of the table, or take its NATS server from such a named collection");
+    const String global_username = has_table_authentication ? "" : getContext()->getConfigRef().getString("nats.user", "");
+    const String global_password = has_table_authentication ? "" : getContext()->getConfigRef().getString("nats.password", "");
+    const String global_token = has_table_authentication ? "" : getContext()->getConfigRef().getString("nats.token", "");
+    /// A path in the server configuration file is an operator-selected source, like the other
+    /// global fallbacks, so it keeps the established behavior of authenticating tables which
+    /// define no authentication of their own.
+    const String global_credential_file
+        = has_table_authentication ? "" : getContext()->getConfigRef().getString("nats.credential_file", "");
 
     configuration
         = {.url = getContext()->getMacros()->expand((*nats_settings)[NATSSetting::nats_url]),
@@ -751,11 +741,15 @@ StorageNATS::write(const ASTPtr &, const StorageMetadataPtr & metadata_snapshot,
     if (!isSubjectInSubscriptions(subject))
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Selected subject is not among engine subjects");
 
+    size_t max_rows = max_rows_per_message;
+    /// Need for backward compatibility.
+    if (format_name == "Avro" && local_context->getSettingsRef()[Setting::output_format_avro_rows_in_file].changed)
+        max_rows = local_context->getSettingsRef()[Setting::output_format_avro_rows_in_file].value;
     return std::make_shared<MessageQueueSink>(
         std::make_shared<const Block>(metadata_snapshot->getSampleBlock()),
         std::make_shared<const Block>(metadata_snapshot->getSampleBlockNonMaterialized()),
         getFormatName(),
-        max_rows_per_message,
+        max_rows,
         createProducer(std::move(subject)),
         getName(),
         modified_context);
@@ -1077,11 +1071,6 @@ bool StorageNATS::streamToViews(UInt64 cycle_epoch)
 
     auto block_size = getMaxBlockSize();
 
-    /// Parse the messages with the rights of the table's `SQL SECURITY`; the insert into the views keeps using `new_context`.
-    auto parsing_context = makeParsingContext(new_context, *metadata_snapshot);
-    /// Pin the format settings to the engine context, so the definer's profile cannot change how the data is parsed.
-    const auto parsing_format_settings = makeParsingFormatSettings(new_context, *metadata_snapshot);
-
     // Create a stream for each consumer and join them in a union stream
     std::vector<std::shared_ptr<NATSSource>> sources;
     Pipes pipes;
@@ -1093,12 +1082,11 @@ bool StorageNATS::streamToViews(UInt64 cycle_epoch)
         auto source = std::make_shared<NATSSource>(
             *this,
             storage_snapshot,
-            parsing_context,
+            new_context,
             column_names,
             block_size,
             (*nats_settings)[NATSSetting::nats_handle_error_mode],
             cycle_epoch);
-        source->setParsingFormatSettings(parsing_format_settings);
         sources.emplace_back(source);
         pipes.emplace_back(source);
 
@@ -1313,7 +1301,9 @@ bool resolveCredentialSource(
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Credentials from different authentication methods cannot be combined");
 
     /// Credentials read from a named collection in the server configuration are secrets selected
-    /// by the operator. They must not be sent to an endpoint selected by the query.
+    /// by the operator. They must not be sent to an endpoint selected by the query. The global
+    /// `nats.user`, `nats.password`, and `nats.token` fallbacks intentionally retain their
+    /// established behavior: they authenticate tables whose destination is defined in SQL.
     /// Loading an existing table definition is exempt so an upgrade does not make previously valid
     /// metadata unloadable.
     if (!loading_from_existing_metadata && trusted_credentials_from_collection && destination_assigned_by_query)
@@ -1474,17 +1464,6 @@ void registerStorageNATS(StorageFactory & factory)
         if (!(*nats_settings)[NATSSetting::nats_subjects].changed)
             throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH, "You must specify `nats_subjects` setting");
 
-        /// The `<nats>` credentials go only to a server that a named collection of the server configuration names,
-        /// compared by value so that no spelling of an override changes the server unseen.
-        bool destination_from_server_config = false;
-        if (named_collection && collection_defined_in_config)
-        {
-            const auto stored = NamedCollectionFactory::instance().tryGet(named_collection->getName(), args.getLocalContext());
-            destination_from_server_config = stored && stored->getSourceId() == NamedCollection::SourceId::CONFIG
-                && stored->getOrDefault<String>("nats_url", "") == (*nats_settings)[NATSSetting::nats_url].value
-                && stored->getOrDefault<String>("nats_server_list", "") == (*nats_settings)[NATSSetting::nats_server_list].value;
-        }
-
         /// Credential validation makes decisions from the effective settings, so it must see the
         /// same macro-expanded values that `StorageNATS` passes to the client. In particular, an
         /// empty macro must not turn a non-empty query credential into an empty replacement after
@@ -1542,31 +1521,7 @@ void registerStorageNATS(StorageFactory & factory)
                 std::numeric_limits<int>::max(),
                 reconnect_wait);
 
-        String definer_key_from_named_collection;
-        if (named_collection)
-        {
-            /// The credentials select the NATS account, and subjects are separate per account.
-            /// `nats_credential_file` is accepted only from a named collection in the server configuration, which SQL cannot alter.
-            definer_key_from_named_collection = StreamingSQLSecurity::findKeyFromNamedCollection(
-                *named_collection,
-                *args.storage_def,
-                {"nats_url",
-                 "nats_server_list",
-                 "nats_subjects",
-                 "nats_stream",
-                 "nats_format",
-                 "nats_username",
-                 "nats_password",
-                 "nats_token",
-                 "nats_credentials"});
-            if (definer_key_from_named_collection.empty())
-                definer_key_from_named_collection = StreamingSQLSecurity::findSchemaKeyFromNamedCollection(
-                    *named_collection, *args.storage_def, "nats_schema");
-            StreamingSQLSecurity::checkDefinerNotFromNamedCollection(
-                args.query, args.mode, named_collection->getName(), definer_key_from_named_collection);
-        }
-
-        auto storage = std::make_shared<StorageNATS>(
+        return std::make_shared<StorageNATS>(
             args.table_id,
             args.getContext(),
             args.columns,
@@ -1574,11 +1529,7 @@ void registerStorageNATS(StorageFactory & factory)
             std::move(nats_settings),
             args.mode,
             authentication_determined_by_table,
-            destination_from_server_config,
             isFreshDefinition(args.mode));
-        if (named_collection)
-            storage->setDefinerKeyFromNamedCollection(named_collection->getName(), definer_key_from_named_collection);
-        return storage;
     };
 
     factory.registerStorage(
@@ -1587,7 +1538,6 @@ void registerStorageNATS(StorageFactory & factory)
         natsSecretArguments(),
         StorageFactory::StorageFeatures{
             .supports_settings = true,
-            .parses_background_data_as_definer = true,
             .source_access_type = AccessTypeObjects::Source::NATS,
             .named_collection_argument = true,
             .has_builtin_setting_fn = NATSSettings::hasBuiltin,
@@ -1725,13 +1675,6 @@ More specifically you can add your password for the NATS engine:
     <token>clickhouse</token>
 </nats>
 ```
-
-Since version 27.1, the `user`, `password`, `token` and `credential_file` of `<nats>` are used only by a table that:
-
-- takes its NATS server from a named collection defined in the server configuration file, and does not change its `nats_url` or `nats_server_list`;
-- sets no credentials of its own.
-
-A table that names its own NATS server sets its own credentials: `nats_username` and `nats_password`, `nats_token`, or `nats_credentials`.
 
 ## Description {#description}
 
@@ -1907,7 +1850,7 @@ CREATE TABLE nats_jet_stream (
 
 JetStream tables give at-least-once delivery: a message is acknowledged only after it has been inserted into the dependent materialized views, so a message whose insert fails or is interrupted stays unacknowledged and is redelivered. Core NATS (without JetStream) has no acknowledgement or replay, so it is at-most-once and an interrupted message is lost.
 
-)DOCS_MD" + StreamingSQLSecurity::documentation("NATS(...)") + R"DOCS_MD(## Data durability {#data-durability}
+## Data durability {#data-durability}
 
 This section applies to JetStream only. Core NATS has no acknowledgements and is at-most-once, as described above, so it has no window in which an acknowledged message can be lost.
 

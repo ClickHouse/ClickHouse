@@ -641,7 +641,7 @@ bool CacheMetadata::Iterator::next(OnFileSegmentFunc func)
         impl = std::make_shared<IteratorImpl>(metadata_buckets, user_id);
 
     if (auto * iterator = std::get_if<CacheMetadata::IteratorImplPtr>(&impl.value()); iterator)
-        return (*iterator)->next(std::move(func));
+        return (*iterator)->next(func);
 
     throw Exception(ErrorCodes::LOGICAL_ERROR, "Expected IteratorImplPtr");
 }
@@ -652,7 +652,7 @@ bool CacheMetadata::Iterator::nextBatch(OnFileSegmentFunc func)
         impl = std::make_shared<BatchedIteratorImpl>(metadata_buckets, user_id);
 
     if (auto * iterator = std::get_if<CacheMetadata::BatchedIteratorImplPtr>(&impl.value()); iterator)
-        return (*iterator)->next(std::move(func));
+        return (*iterator)->next(func);
 
     throw Exception(ErrorCodes::LOGICAL_ERROR, "Expected BatchedIteratorImplPtr");
 }
@@ -1295,7 +1295,8 @@ void CacheMetadata::downloadImpl(FileSegment & file_segment, std::optional<Memor
         }
         catch (ErrnoException & e)
         {
-            if (isNoSpaceLeftOnDevice(e.getErrno()))
+            int code = e.getErrno();
+            if (code == /* No space left on device */28 || code == /* Quota exceeded */122)
             {
                 LOG_INFO(log, "Insert into cache is skipped due to insufficient disk space. ({})", e.displayText());
                 break;

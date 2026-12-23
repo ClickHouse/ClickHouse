@@ -14,7 +14,6 @@
 #include <DataTypes/FieldToDataType.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeNullable.h>
-#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <Functions/IFunction.h>
 #include <Interpreters/Context.h>
@@ -274,7 +273,7 @@ ASTPtr evaluateConstantExpressionForDatabaseName(const ASTPtr & node, const Cont
         {
             /// Table was created on older version of ClickHouse and CREATE contains not folded expression.
             /// Current database is not set yet during server startup, so we cannot evaluate it correctly.
-            literal.value = context->getConfigRefSlow().getString("default_database", "default");
+            literal.value = context->getConfigRef().getString("default_database", "default");
         }
         else
             literal.value = current_database;
@@ -557,7 +556,7 @@ namespace
         if (!to_type_no_lc->canBeInsideNullable())
             return {};
 
-        auto res = castColumnAccurateOrNull({col, from_type, std::string()}, makeNullable(removeSimpleAggregateFunction(to_type_no_lc, from_type)));
+        auto res = castColumnAccurateOrNull({col, from_type, std::string()}, makeNullable(to_type_no_lc));
         if (res->onlyNull())
             return nullptr;
 

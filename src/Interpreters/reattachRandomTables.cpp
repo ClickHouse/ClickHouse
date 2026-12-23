@@ -18,10 +18,8 @@
 #include <Interpreters/ActionLocksManager.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
-#include <Interpreters/InterpreterCreateQuery.h>
 #include <Interpreters/InterpreterDropQuery.h>
 #include <Interpreters/ProcessList.h>
-#include <Interpreters/TemporaryReplaceTableName.h>
 #include <Interpreters/executeQuery.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTDropQuery.h>
@@ -29,7 +27,6 @@
 #include <Storages/StorageAlias.h>
 #include <Storages/StorageMaterializedView.h>
 #include <Storages/StorageProxy.h>
-#include <Storages/tryGetOwnerTable.h>
 
 #include <random>
 #include <unordered_set>
@@ -156,7 +153,7 @@ bool canBeReattached(const StoragePtr & table, const std::unordered_set<const IS
 /// `NAMED COLLECTION` on the collection of the engine, the grants on the targets of a materialized view,
 /// the access to the tables read by its query, and the access of a table function. Instead of mirroring all of these
 /// checks, require full access: `ALL ON *.*` in the grants of the user (independently of the settings of the query,
-/// e.g. `allow_introspection_functions` does not matter). Only `ACCESS MANAGEMENT` and `IMPERSONATE` are not required: `ATTACH` does not check them.
+/// e.g. `allow_introspection_functions` does not matter). Only `ACCESS MANAGEMENT` is not required: `ATTACH` does not check it.
 /// `SHOW NAMED COLLECTIONS SECRETS` is required: `ATTACH` checks it for an engine definition which overrides
 /// the parameters of a named collection.
 /// The grants for `DROP` and `CREATE` on the table are also checked with the settings of the query,
@@ -168,7 +165,7 @@ bool isGrantedToReattach(const DatabasePtr & database, const String & table_name
     const auto access = query_context->getAccess();
 
     const auto access_rights = access->getAccessRights();
-    const AccessFlags full_access = AccessFlags::allFlags() - AccessType::ACCESS_MANAGEMENT - AccessType::IMPERSONATE;
+    const AccessFlags full_access = AccessFlags::allFlags() - AccessType::ACCESS_MANAGEMENT;
     if (!access_rights || !access_rights->isGranted(full_access))
         return false;
 
@@ -237,7 +234,7 @@ ContextMutablePtr createInternalContext(const ContextPtr & context, const Contex
     /// `detachLocked` does not wait: the caller waits for the detached table itself, after releasing the DDL guard.
     /// But `ATTACH` must wait: if the wait after `DETACH` was cancelled, the old instance can still be in use,
     /// and `ATTACH` without waiting would fail with `TABLE_ALREADY_EXISTS`, leaving the table detached.
-    /// The internal queries have no process list entry, so killing the outer query does not cancel this wait.
+    /// The internal `ATTACH` has its own process list entry, so killing the outer query does not cancel this wait.
     settings[Setting::database_atomic_wait_for_drop_and_detach_synchronously] = wait_for_detached_table;
     /// The deadline of the outer query must not cancel the internal queries: otherwise, when the outer query times out
     /// while waiting for the detached table, the `ATTACH` that brings the table back would time out as well,
@@ -250,7 +247,7 @@ ContextMutablePtr createInternalContext(const ContextPtr & context, const Contex
     return internal_context;
 }
 
-void attachInternal(const DatabasePtr & database, const String & table_name, const ContextPtr & context, const ContextPtr & query_context)
+void attachInternal(const String & quoted_name, const ContextPtr & context, const ContextPtr & query_context)
 {
     auto internal_context = createInternalContext(context, query_context, /* wait_for_detached_table= */ true);
 
@@ -258,15 +255,7 @@ void attachInternal(const DatabasePtr & database, const String & table_name, con
     /// its memory tracker, profile events and threads stay as without reattaching.
     ThreadGroupSwitcher thread_group_switcher(ThreadGroup::createForQuery(internal_context), ThreadName::REATTACH_TABLES, /* allow_existing_group= */ true);
 
-    /// Like `detachLocked`, not through `executeQuery`: the internal query is neither logged nor checked as a query text.
-    auto attach = make_intrusive<ASTCreateQuery>();
-    attach->attach = true;
-    attach->setDatabase(database->getDatabaseName());
-    attach->setTable(table_name);
-
-    InterpreterCreateQuery interpreter(attach, internal_context);
-    interpreter.setInternal(true);
-    auto io = interpreter.execute();
+    auto io = executeQuery("ATTACH TABLE " + quoted_name, internal_context, QueryFlags{.internal = true}).second;
     executeTrivialBlockIO(io, internal_context);
 }
 
@@ -336,9 +325,6 @@ void reattachTables(const DatabasePtr & database, const std::vector<String> & ta
         /// The action locks added to the table after the check above, e.g. by a concurrent `SYSTEM STOP MERGES`
         /// which found the table before it was detached. They are carried over to the reattached table.
         VectorWithMemoryTracking<StorageActionBlockType> late_action_types;
-        /// The same for an inner table: the locks taken through its materialized view are kept under the view.
-        std::weak_ptr<IStorage> late_owner;
-        VectorWithMemoryTracking<StorageActionBlockType> late_owner_action_types;
 
         FailPointInjection::pauseFailPoint(FailPoints::reattach_tables_pause_before_detach);
 
@@ -348,15 +334,11 @@ void reattachTables(const DatabasePtr & database, const std::vector<String> & ta
         /// and must be attached back: `ATTACH` waits until the old instance is released by whoever still holds it.
         try
         {
-            /// Renaming an `Ordinary` view does not rename its detached inner table, so the view is looked up before the `DETACH`.
-            late_owner = tryGetOwnerStorage(database, table_name, context);
             const UUID uuid = detachLocked(database, table_name, context, query_context);
             ddl_guard.reset();
 
             /// The detached table cannot be found by name anymore, so only a query which already holds it can add a lock.
             late_action_types = action_locks_manager->getActionTypes(table);
-            if (auto owner = late_owner.lock())
-                late_owner_action_types = action_locks_manager->getActionTypes(owner);
             /// Otherwise the wait below would never finish.
             table.reset();
 
@@ -394,7 +376,7 @@ void reattachTables(const DatabasePtr & database, const std::vector<String> & ta
         /// A failed `ATTACH` after a successful `DETACH` is what we are looking for, so let it fail the query.
         try
         {
-            attachInternal(database, table_name, context, query_context);
+            attachInternal(quoted_name, context, query_context);
         }
         catch (Exception & e)
         {
@@ -409,14 +391,6 @@ void reattachTables(const DatabasePtr & database, const std::vector<String> & ta
                 for (const auto action_type : late_action_types)
                     action_locks_manager->add(reattached_table, action_type);
             }
-        }
-
-        /// A lock taken through the view applies to its current inner table, i.e. the reattached one.
-        if (auto owner = late_owner.lock(); owner && !late_owner_action_types.empty()
-            && DatabaseCatalog::instance().tryGetTable(owner->getStorageID(), context) == owner)
-        {
-            for (const auto action_type : late_owner_action_types)
-                action_locks_manager->add(owner, action_type);
         }
 
         LOG_TEST(log, "Reattached table {}", quoted_name);
@@ -454,14 +428,8 @@ void reattachRandomTablesInCurrentDatabase(const ContextPtr & context)
     std::bernoulli_distribution distribution(std::min(probability, 1.0));
     std::vector<String> table_names;
     for (auto it = database->getTablesIterator(global_context, {}, /* skip_not_loaded= */ true); it->isValid(); it->next())
-    {
-        /// The temporary table of a running `CREATE ... AS SELECT` or `CREATE OR REPLACE`: the query renames it
-        /// to the final name later and holds no lock on it in between, so it looks idle.
-        if (TemporaryReplaceTableName::fromString(it->name()))
-            continue;
         if (distribution(thread_local_rng))
             table_names.push_back(it->name());
-    }
 
     if (table_names.empty())
         return;

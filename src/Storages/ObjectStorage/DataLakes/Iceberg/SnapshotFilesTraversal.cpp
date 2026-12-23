@@ -14,7 +14,6 @@
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergPath.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/StatelessMetadataFileGetter.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/Utils.h>
-#include <base/pathToString.h>
 
 namespace DB::Iceberg
 {
@@ -103,7 +102,7 @@ void collectMetadataRootFiles(
     out.insert(metadata_path);
 
     /// version-hint.text is not a metadata path: it is a fixed object under the storage root.
-    out.insert(pathToGenericString(std::filesystem::path(resolver.getTableRoot()) / "metadata" / "version-hint.text"));
+    out.insert(std::filesystem::path(resolver.getTableRoot()) / "metadata" / "version-hint.text");
 
     if (metadata->has(f_metadata_log))
     {

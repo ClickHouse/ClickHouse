@@ -2,7 +2,6 @@
 #include <Processors/Sources/ArrowFlightSource.h>
 
 #if USE_ARROWFLIGHT
-#include <Common/LockMemoryExceptionInThread.h>
 #include <Processors/Formats/Impl/ArrowIPC/ArrowIPCBlockInputFormat.h>
 #include <Processors/Executors/PullingPipelineExecutor.h>
 #include <QueryPipeline/Pipe.h>
@@ -28,7 +27,6 @@ namespace Setting
 {
     extern const SettingsArrowFlightDescriptorType arrow_flight_request_descriptor_type;
     extern const SettingsUInt64 arrow_flight_request_timeout_sec;
-    extern const SettingsBool check_conversion_from_numbers_to_enum;
 }
 
 namespace
@@ -65,14 +63,13 @@ Block buildOutputHeader(const Block & sample_block_, const Block & virtual_heade
 
 /// The columns of the sample block that are not in the data are filled with defaults, and NULLs of non-nullable
 /// columns become defaults. The `geo` metadata of a schema is not interpreted, so binary columns keep their bytes.
-FormatSettings readSettings(const ContextPtr & context)
+FormatSettings readSettings()
 {
     FormatSettings settings;
     settings.arrow.allow_missing_columns = true;
     settings.parquet.allow_geoparquet_parser = false;
     settings.null_as_default = true;
     settings.date_time_overflow_behavior = FormatSettings::DateTimeOverflowBehavior::Throw;
-    settings.check_conversion_from_numbers_to_enum = !context || context->getSettingsRef()[Setting::check_conversion_from_numbers_to_enum];
     return settings;
 }
 
@@ -151,7 +148,7 @@ void ArrowFlightSource::startReading(NextMessage next_message_)
     auto new_stream = std::make_unique<Stream>();
     new_stream->buffer = std::make_unique<ArrowIPC::IPCMessagesReadBuffer>(std::move(next_message_));
     auto input = std::make_shared<ArrowIPCBlockInputFormat>(
-        *new_stream->buffer, std::make_shared<const Block>(sample_block), /* stream_ */ true, DEFAULT_BLOCK_SIZE, readSettings(context));
+        *new_stream->buffer, std::make_shared<const Block>(sample_block), /* stream_ */ true, DEFAULT_BLOCK_SIZE, readSettings());
     new_stream->pipeline = QueryPipeline(Pipe(std::move(input)));
     new_stream->executor = std::make_unique<PullingPipelineExecutor>(new_stream->pipeline);
     stream = std::move(new_stream);
@@ -161,32 +158,28 @@ void ArrowFlightSource::initializeEndpoints(const String & dataset_name_)
 {
     auto stub = connection->getStub(request_timeout_sec);
 
-    arrow::flight::protocol::FlightInfo flight_info;
+    arrow::flight::protocol::FlightDescriptor descriptor;
+    if (context && context->getSettingsRef()[Setting::arrow_flight_request_descriptor_type] == ArrowFlightDescriptorType::Command)
     {
-        /// gRPC is not exception-safe: an allocation inside a call must not throw `MEMORY_LIMIT_EXCEEDED`.
-        LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Global);
-        arrow::flight::protocol::FlightDescriptor descriptor;
-        if (context && context->getSettingsRef()[Setting::arrow_flight_request_descriptor_type] == ArrowFlightDescriptorType::Command)
-        {
-            descriptor.set_type(arrow::flight::protocol::FlightDescriptor::CMD);
-            descriptor.set_cmd("SELECT * FROM " + dataset_name_);
-        }
-        else
-        {
-            descriptor.set_type(arrow::flight::protocol::FlightDescriptor::PATH);
-            descriptor.add_path(dataset_name_);
-        }
+        descriptor.set_type(arrow::flight::protocol::FlightDescriptor::CMD);
+        descriptor.set_cmd("SELECT * FROM " + dataset_name_);
+    }
+    else
+    {
+        descriptor.set_type(arrow::flight::protocol::FlightDescriptor::PATH);
+        descriptor.add_path(dataset_name_);
+    }
 
-        grpc::ClientContext call;
-        connection->prepareCall(call, request_timeout_sec);
-        auto status = stub->GetFlightInfo(&call, descriptor, &flight_info);
-        if (!status.ok())
-        {
-            throw Exception(
-                ErrorCodes::ARROWFLIGHT_FETCH_SCHEMA_ERROR,
-                "Failed to get FlightInfo from Arrow Flight server: {}",
-                ArrowFlightConnection::formatError(status, call));
-        }
+    grpc::ClientContext call;
+    connection->prepareCall(call, request_timeout_sec);
+    arrow::flight::protocol::FlightInfo flight_info;
+    auto status = stub->GetFlightInfo(&call, descriptor, &flight_info);
+    if (!status.ok())
+    {
+        throw Exception(
+            ErrorCodes::ARROWFLIGHT_FETCH_SCHEMA_ERROR,
+            "Failed to get FlightInfo from Arrow Flight server: {}",
+            ArrowFlightConnection::formatError(status, call));
     }
 
     if (flight_info.endpoint().empty())
@@ -199,7 +192,6 @@ void ArrowFlightSource::initializeEndpoints(const String & dataset_name_)
 
 bool ArrowFlightSource::nextEndpoint()
 {
-    LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Global);
     /// A loop, not recursion: the server decides how many endpoints there are, and each of them may be empty.
     /// Everything that belongs to a finished call is destroyed before the next one is opened.
     while (current_endpoint < tickets.size())
@@ -256,7 +248,6 @@ bool ArrowFlightSource::nextEndpoint()
         auto * call_ptr = new_call_context.get();
         startReading([reader_ptr, call_ptr, first, this](ArrowIPC::IPCMessage & message) mutable
         {
-            LockMemoryExceptionInThread lock_memory_exception(VariableContext::Global);
             if (first)
             {
                 message.header = std::move(*first->mutable_data_header());

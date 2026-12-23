@@ -343,7 +343,7 @@ static FillColumnDescription::StepFunction getStepFunction(
                         else \
                         { \
                             const Int64 multiplier = DecimalUtils::scaleMultiplier<Int64>(field_decimal.getScale()); \
-                            const auto whole = divTicksRoundingDown(value, multiplier); \
+                            const auto whole = std::div(value, multiplier); \
                             const Int64 whole_res = Add##NAME##sImpl::execute(DateTime64(whole.quot), delta, time_zone, utc_time_zone, 0).value; \
                             res = static_cast<Int128>(whole_res) * multiplier + whole.rem; \
                         } \
@@ -1102,10 +1102,10 @@ bool FillingTransform::generateSuffixIfNeeded(const Columns & input_columns, Mut
 
 bool FillingTransform::generateSuffixIfNeeded(
     const MutableColumns & result_columns,
-    const MutableColumnRawPtrs & res_fill_columns,
-    const MutableColumnRawPtrs & res_interpolate_columns,
-    const MutableColumnRawPtrs & res_sort_prefix_columns,
-    const MutableColumnRawPtrs & res_other_columns)
+    MutableColumnRawPtrs res_fill_columns,
+    MutableColumnRawPtrs res_interpolate_columns,
+    MutableColumnRawPtrs res_sort_prefix_columns,
+    MutableColumnRawPtrs res_other_columns)
 {
     logDebug("generateSuffixIfNeeded filling_row", filling_row);
     logDebug("generateSuffixIfNeeded next_row", next_row);

@@ -960,12 +960,11 @@ AvroDeserializer::DeserializeFn AvroDeserializer::createDeserializeFn(const avro
                 const auto & values_type = map_type.getValueType();
                 auto keys_source_type = root_node->leafAt(0);
                 auto values_source_type = root_node->leafAt(1);
-                auto keys_serialization = keys_type->getDefaultSerialization();
-                auto keys_deserializer = [keys_serialization, this](IColumn & column, avro::Decoder & decoder)
+                auto keys_deserializer = [keys_type, this](IColumn & column, avro::Decoder & decoder)
                 {
                     String key = decoder.decodeString();
                     ReadBufferFromString buf(key);
-                    keys_serialization->deserializeWholeText(column, buf, settings);
+                    keys_type->getDefaultSerialization()->deserializeWholeText(column, buf, settings);
                     return true;
                 };
 
@@ -1285,7 +1284,7 @@ AvroDeserializer::Action AvroDeserializer::createAction(const Block & header, co
     }
 }
 
-AvroDeserializer::AvroDeserializer(DataTypePtr data_type, const std::string & column_name, const avro::ValidSchema & schema, bool allow_missing_fields, bool null_as_default_, const FormatSettings & settings_)
+AvroDeserializer::AvroDeserializer(DataTypePtr data_type, const std::string & column_name, avro::ValidSchema schema, bool allow_missing_fields, bool null_as_default_, const FormatSettings & settings_)
     : null_as_default(null_as_default_), settings(settings_)
 {
     const auto & schema_root = schema.root();
@@ -1312,7 +1311,7 @@ AvroDeserializer::AvroDeserializer(DataTypePtr data_type, const std::string & co
 
 AvroDeserializer::AvroDeserializer(
     const Block & header,
-    const avro::ValidSchema & schema,
+    avro::ValidSchema schema,
     bool allow_missing_fields,
     bool null_as_default_,
     const FormatSettings & settings_,
@@ -1377,7 +1376,7 @@ void AvroDeserializer::deserializeRow(MutableColumns & columns, avro::Decoder & 
 }
 
 AvroRowInputFormat::AvroRowInputFormat(SharedHeader header_, ReadBuffer & in_, Params params_, const FormatSettings & format_settings_)
-    : IRowInputFormat(std::move(header_), in_, std::move(params_)), format_settings(format_settings_)
+    : IRowInputFormat(header_, in_, params_), format_settings(format_settings_)
 {
 }
 
@@ -1645,7 +1644,7 @@ static uint32_t readConfluentSchemaId(ReadBuffer & in)
 
 AvroConfluentRowInputFormat::AvroConfluentRowInputFormat(
     SharedHeader header_, ReadBuffer & in_, Params params_, const FormatSettings & format_settings_)
-    : IRowInputFormat(std::move(header_), in_, std::move(params_))
+    : IRowInputFormat(header_, in_, params_)
     , schema_registry(getConfluentSchemaRegistry(format_settings_))
     , format_settings(format_settings_)
 
@@ -1780,14 +1779,14 @@ DataTypePtr AvroSchemaReader::avroNodeToDataTypeImpl(const avro::NodePtr & node,
         }
         case avro::Type::AVRO_ENUM:
         {
-            if (node->names() <= 128)
+            if (node->names() < 128)
             {
                 EnumValues<Int8>::Values values;
                 for (int i = 0; i != static_cast<int>(node->names()); ++i)
                     values.emplace_back(node->nameAt(i), i);
                 return make_intrusive<DataTypeEnum8>(std::move(values));
             }
-            if (node->names() <= 32768)
+            if (node->names() < 32768)
             {
                 EnumValues<Int16>::Values values;
                 for (int i = 0; i != static_cast<int>(node->names()); ++i)

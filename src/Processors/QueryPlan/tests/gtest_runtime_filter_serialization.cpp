@@ -1,13 +1,11 @@
 #include <list>
 
-#include <Columns/ColumnNullable.h>
 #include <Columns/ColumnSet.h>
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnsNumber.h>
-#include <Core/QueryPlanProtocolDefines.h>
+#include <Core/DistributedPlanFormats.h>
+#include <Core/ProtocolDefines.h>
 #include <DataTypes/DataTypeEnum.h>
-#include <DataTypes/DataTypeLowCardinality.h>
-#include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <IO/ReadBufferFromString.h>
@@ -91,7 +89,7 @@ ColumnPtr makeColumn(UInt64 from, UInt64 to)
 String serializeToString(AdaptiveSetRuntimeFilter & filter)
 {
     WriteBufferFromOwnString out;
-    filter.serialize(out);
+    filter.serialize(out, DBMS_DISTRIBUTED_PLAN_FORMATS.native_revision);
     return out.str();
 }
 
@@ -99,7 +97,7 @@ std::unique_ptr<AdaptiveSetRuntimeFilter> deserializeFromString(const String & d
 {
     ReadBufferFromString in(data);
     return std::make_unique<AdaptiveSetRuntimeFilter>(
-        AdaptiveSetRuntimeFilter::deserialize(in, make_intrusive<DataTypeUInt64>(), makeGeometry(bloom_bytes)));
+        AdaptiveSetRuntimeFilter::deserialize(in, make_intrusive<DataTypeUInt64>(), makeGeometry(bloom_bytes), DBMS_DISTRIBUTED_PLAN_FORMATS.native_revision));
 }
 
 std::vector<bool> maskToVector(const ColumnPtr & mask, size_t rows)
@@ -314,7 +312,7 @@ TEST(RuntimeFilterSerialization, LongTypeNameFitsTheExactStateBound)
     EXPECT_FALSE(isBloomState(state));
 
     ReadBufferFromString in(state);
-    EXPECT_NO_THROW(AdaptiveSetRuntimeFilter::deserialize(in, enum_type, makeGeometry(bytes_limit)));
+    EXPECT_NO_THROW(AdaptiveSetRuntimeFilter::deserialize(in, enum_type, makeGeometry(bytes_limit), DBMS_DISTRIBUTED_PLAN_FORMATS.native_revision));
 }
 
 TEST(RuntimeFilterSerialization, OversizedExactStateRejected)
@@ -337,7 +335,7 @@ TEST(RuntimeFilterSerialization, OversizedExactStateRejected)
     /// A receiver whose plan carries the relaxed budget accepts the state.
     {
         ReadBufferFromString in(state);
-        EXPECT_NO_THROW(AdaptiveSetRuntimeFilter::deserialize(in, stringType(), relaxed_geometry));
+        EXPECT_NO_THROW(AdaptiveSetRuntimeFilter::deserialize(in, stringType(), relaxed_geometry, DBMS_DISTRIBUTED_PLAN_FORMATS.native_revision));
     }
 
     /// A receiver with the standard budget rejects it, rows notwithstanding.
@@ -345,7 +343,7 @@ TEST(RuntimeFilterSerialization, OversizedExactStateRejected)
         ReadBufferFromString in(state);
         try
         {
-            AdaptiveSetRuntimeFilter::deserialize(in, stringType(), makeGeometry());
+            AdaptiveSetRuntimeFilter::deserialize(in, stringType(), makeGeometry(), DBMS_DISTRIBUTED_PLAN_FORMATS.native_revision);
             FAIL() << "expected an exception";
         }
         catch (const Exception & e)
@@ -368,7 +366,7 @@ TEST(RuntimeFilterSerialization, TransportedPartialOfUInt16KeysSwitchesToBloomFi
 
     const String state = serializeToString(filter);
     ReadBufferFromString in(state);
-    auto received = AdaptiveSetRuntimeFilter::deserialize(in, type, makeGeometry());
+    auto received = AdaptiveSetRuntimeFilter::deserialize(in, type, makeGeometry(), DBMS_DISTRIBUTED_PLAN_FORMATS.native_revision);
     finishInsert(received);
     auto probe = ColumnUInt16::create();
     probe->insertValue(1);
@@ -434,9 +432,9 @@ TEST(RuntimeFilterSerialization, ShortStringKeysStayExactUpToTheRaisedRowBound)
     EXPECT_FALSE(isBloomState(state2));
 
     ReadBufferFromString in1(state1);
-    auto merged = AdaptiveSetRuntimeFilter::deserialize(in1, stringType(), geometry);
+    auto merged = AdaptiveSetRuntimeFilter::deserialize(in1, stringType(), geometry, DBMS_DISTRIBUTED_PLAN_FORMATS.native_revision);
     ReadBufferFromString in2(state2);
-    merged.mergeFrom(AdaptiveSetRuntimeFilter::deserialize(in2, stringType(), geometry));
+    merged.mergeFrom(AdaptiveSetRuntimeFilter::deserialize(in2, stringType(), geometry, DBMS_DISTRIBUTED_PLAN_FORMATS.native_revision));
 
     /// The complete 20000-key union still fits both caps, so it forwards exact as well.
     EXPECT_FALSE(isBloomState(serializeToString(merged)));
@@ -492,119 +490,13 @@ TEST(RuntimeFilterSerialization, DegradedBloomIsSizedByGeometryNotTheExactByteBo
     /// `deserialize` accepts a bloom state only if the width it declares is exactly
     /// `geometry.bloom_filter_bytes`, so a successful round trip pins the allocation.
     ReadBufferFromString in(state);
-    EXPECT_NO_THROW(AdaptiveSetRuntimeFilter::deserialize(in, type, geometry));
+    EXPECT_NO_THROW(AdaptiveSetRuntimeFilter::deserialize(in, type, geometry, DBMS_DISTRIBUTED_PLAN_FORMATS.native_revision));
 
     /// Had the bloom been sized from the exact byte bound, this is the geometry that would take it.
     auto sized_from_exact_bound = geometry;
     sized_from_exact_bound.bloom_filter_bytes = geometry.exact_bytes_limit;
     ReadBufferFromString sized_from_exact_bound_in(state);
-    EXPECT_THROW(AdaptiveSetRuntimeFilter::deserialize(sized_from_exact_bound_in, type, sized_from_exact_bound), Exception);
-}
-
-namespace
-{
-
-/// Rows of (value, is NULL). Value 0 is the default of the nested type, any other value is a key.
-ColumnPtr makeNullableColumn(const DataTypePtr & nested_type, const std::vector<std::pair<UInt64, bool>> & rows)
-{
-    auto nested = nested_type->createColumn();
-    auto null_map = ColumnUInt8::create();
-    for (const auto & [value, is_null] : rows)
-    {
-        if (value == 0)
-            nested->insertDefault();
-        else if (isString(nested_type))
-            nested->insert(Field(std::to_string(value)));
-        else
-            nested->insert(Field(value));
-        null_map->insertValue(is_null);
-    }
-    return ColumnNullable::create(std::move(nested), std::move(null_map));
-}
-
-/// Rows of a `LowCardinality(Nullable(...))` column, `std::nullopt` is a NULL.
-ColumnPtr makeLowCardinalityNullableColumn(const DataTypePtr & type, const std::vector<std::optional<String>> & rows)
-{
-    auto column = type->createColumn();
-    for (const auto & value : rows)
-        column->insert(value ? Field(*value) : Field());
-    return column;
-}
-
-}
-
-TEST(RuntimeFilterSerialization, TransportedPartialsOfNullableKeysSkipNulls)
-{
-    for (const auto & nested_type : DataTypes{make_intrusive<DataTypeUInt64>(), stringType()})
-    {
-        const auto type = makeNullable(nested_type);
-        const auto make_partial = [&](UInt64 from, UInt64 to)
-        {
-            /// The NULL rows hold the default nested value, which is not a key.
-            std::vector<std::pair<UInt64, bool>> rows{{0, true}, {0, true}};
-            for (UInt64 value = from; value < to; ++value)
-                rows.emplace_back(value, false);
-            AdaptiveSetRuntimeFilter filter(type, makeGeometry(), /*distinct_keys_hint_=*/std::nullopt, /*distinct_keys_hint_matches_filter_key_=*/false);
-            filter.boundExactSetByKeyBytes();
-            filter.insert(makeNullableColumn(nested_type, rows));
-            return serializeToString(filter);
-        };
-        const String bloom_state = make_partial(1, 1001);
-        const String exact_state = make_partial(5001, 5011);
-        ASSERT_TRUE(isBloomState(bloom_state)) << type->getName();
-        ASSERT_FALSE(isBloomState(exact_state)) << type->getName();
-
-        for (const auto & [first, second] : {std::pair{bloom_state, exact_state}, std::pair{exact_state, bloom_state}})
-        {
-            ReadBufferFromString first_in(first);
-            auto merged = AdaptiveSetRuntimeFilter::deserialize(first_in, type, makeGeometry());
-            ReadBufferFromString second_in(second);
-            merged.mergeFrom(AdaptiveSetRuntimeFilter::deserialize(second_in, type, makeGeometry()));
-            finishInsert(merged);
-
-            /// A key of each partial, a NULL whose nested value is a key, and the default nested value.
-            const auto probe_column = makeNullableColumn(nested_type, {{10, false}, {5005, false}, {10, true}, {0, false}});
-            std::optional<size_t> rows_passed;
-            const auto mask = merged.find({probe_column, type, "probe"}, rows_passed);
-            EXPECT_EQ(maskToVector(mask, 4), (std::vector<bool>{true, true, false, false})) << type->getName();
-            EXPECT_EQ(rows_passed.value_or(0), 2u) << type->getName();
-        }
-    }
-}
-
-TEST(RuntimeFilterSerialization, TransportedPartialsOfLowCardinalityNullableKeysSkipNulls)
-{
-    const auto type = make_intrusive<DataTypeLowCardinality>(makeNullable(stringType()));
-    const auto make_partial = [&](UInt64 from, UInt64 to)
-    {
-        std::vector<std::optional<String>> rows{std::nullopt, std::nullopt};
-        for (UInt64 value = from; value < to; ++value)
-            rows.emplace_back(std::to_string(value));
-        AdaptiveSetRuntimeFilter filter(type, makeGeometry(), /*distinct_keys_hint_=*/std::nullopt, /*distinct_keys_hint_matches_filter_key_=*/false);
-        filter.boundExactSetByKeyBytes();
-        filter.insert(makeLowCardinalityNullableColumn(type, rows));
-        return serializeToString(filter);
-    };
-    const String bloom_state = make_partial(1, 1001);
-    const String exact_state = make_partial(5001, 5011);
-    ASSERT_TRUE(isBloomState(bloom_state));
-    ASSERT_FALSE(isBloomState(exact_state));
-
-    for (const auto & [first, second] : {std::pair{bloom_state, exact_state}, std::pair{exact_state, bloom_state}})
-    {
-        ReadBufferFromString first_in(first);
-        auto merged = AdaptiveSetRuntimeFilter::deserialize(first_in, type, makeGeometry());
-        ReadBufferFromString second_in(second);
-        merged.mergeFrom(AdaptiveSetRuntimeFilter::deserialize(second_in, type, makeGeometry()));
-        finishInsert(merged);
-
-        /// A key of each partial, a NULL, and the default nested value.
-        const auto probe_column = makeLowCardinalityNullableColumn(type, {"10", "5005", std::nullopt, ""});
-        std::optional<size_t> rows_passed;
-        const auto mask = merged.find({probe_column, type, "probe"}, rows_passed);
-        EXPECT_EQ(maskToVector(mask, 4), (std::vector<bool>{true, true, false, false}));
-        EXPECT_EQ(rows_passed.value_or(0), 2u);
-    }
+    EXPECT_THROW(AdaptiveSetRuntimeFilter::deserialize(sized_from_exact_bound_in, type, sized_from_exact_bound, DBMS_DISTRIBUTED_PLAN_FORMATS.native_revision), Exception);
 }
 
 namespace

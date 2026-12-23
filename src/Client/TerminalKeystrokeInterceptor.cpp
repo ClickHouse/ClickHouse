@@ -4,9 +4,9 @@
 
 #include <Common/Exception.h>
 #include <Common/ErrnoException.h>
-#include <IO/Operators.h>
 
 #include <mutex>
+#include <ostream>
 #include <base/defines.h>
 
 #if defined(OS_WINDOWS)
@@ -174,7 +174,7 @@ bool readKeystroke(int fd, char & ch)
 
 #endif
 
-TerminalKeystrokeInterceptor::TerminalKeystrokeInterceptor(int fd_, WriteBuffer & error_stream_) : fd(fd_), error_stream(error_stream_)
+TerminalKeystrokeInterceptor::TerminalKeystrokeInterceptor(int fd_, std::ostream & error_stream_) : fd(fd_), error_stream(error_stream_)
 {
 }
 
@@ -186,7 +186,7 @@ TerminalKeystrokeInterceptor::~TerminalKeystrokeInterceptor()
     }
     catch (...)
     {
-        error_stream << getCurrentExceptionMessage(false) << flush;
+        error_stream << getCurrentExceptionMessage(false);
     }
 }
 
@@ -235,7 +235,7 @@ void TerminalKeystrokeInterceptor::stopIntercept()
     }
 }
 
-void TerminalKeystrokeInterceptor::run(const TerminalKeystrokeInterceptor::CallbackMap & map)
+void TerminalKeystrokeInterceptor::run(TerminalKeystrokeInterceptor::CallbackMap map)
 {
     constexpr auto intercept_interval_ms = std::chrono::milliseconds(200);
     std::unique_lock lock(stop_requested_mutex);

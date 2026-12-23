@@ -74,6 +74,7 @@
 
 #include <algorithm>
 #include <boost/algorithm/string/case_conv.hpp>
+#include <boost/algorithm/string/predicate.hpp>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeString.h>
@@ -462,15 +463,6 @@ public:
         }
     }
 
-    /// The exact number of addresses when the pattern fitted into the first batch, if the filter has pruned them.
-    std::optional<size_t> exactSize()
-    {
-        std::lock_guard lock(mutex);
-        if (filter_deferred)
-            return std::nullopt;
-        return exact_size;
-    }
-
     /// The exact number of addresses when the pattern fitted into the first batch, an upper bound
     /// otherwise. It is only used to detect an empty glob.
     size_t size()
@@ -689,11 +681,6 @@ size_t StorageURLSource::DisclosedGlobIterator::sizeForStreams(size_t requested)
     return pimpl->sizeForStreams(requested);
 }
 
-std::optional<size_t> StorageURLSource::DisclosedGlobIterator::exactSize()
-{
-    return pimpl->exactSize();
-}
-
 StorageURLSource::StorageURLSource(
     const ReadFromFormatInfo & info,
     std::shared_ptr<IteratorWrapper> uri_iterator_,
@@ -714,8 +701,7 @@ StorageURLSource::StorageURLSource(
     bool need_only_count_,
     bool count_in_one_chunk_,
     StorageID storage_id_,
-    ReadWriteBufferFromHTTP::RedirectCallback redirect_callback_,
-    RowsToReadTotalPtr rows_to_read_total_)
+    ReadWriteBufferFromHTTP::RedirectCallback redirect_callback_)
     : ISource(std::make_shared<const Block>(info.source_header), false)
     , WithContext(context_)
     , name(std::move(name_))
@@ -738,11 +724,7 @@ StorageURLSource::StorageURLSource(
     , hive_partition_columns_to_read_from_file_path(info.hive_partition_columns_to_read_from_file_path)
     , hive_partition_columns_read_by_defaults(info.hive_partition_columns_read_by_defaults)
     , allow_query_condition_cache((http_method.empty() || http_method == Poco::Net::HTTPRequest::HTTP_GET) && !callback && params.empty())
-    , rows_to_read_counter(*this, std::move(rows_to_read_total_))
 {
-    if (getContext()->getSettingsRef()[Setting::use_cache_for_count_from_files] && canUseNumRowsFromSchemaCache(format_settings, getContext()))
-        num_rows_cache_header_hash = getColumnNamesHashForNumRowsCache(format, format_settings, block_for_format, getContext());
-
     /// Lazy initialization. We should not perform requests in constructor, because we need to do it in query pipeline.
     initialize = [=, this]()
     {
@@ -772,7 +754,6 @@ StorageURLSource::StorageURLSource(
             do
             {
                 current_uri_options = (*uri_iterator)();
-                rows_to_read_counter.nextFile(!current_uri_options.empty());
                 if (current_uri_options.empty())
                     return false;
 
@@ -893,8 +874,6 @@ StorageURLSource::StorageURLSource(
 
         if (num_rows_from_cache)
         {
-            rows_to_read_counter.countFile(*num_rows_from_cache);
-
             /// We should not return single chunk with all number of rows,
             /// because there is a chance that this chunk will be materialized later
             /// (it can cause memory problems even with default values in columns or when virtual columns are requested).
@@ -1035,9 +1014,6 @@ Chunk StorageURLSource::generate()
             }
 
             pulled = reader->pull(chunk);
-            /// The format knows the rows of the file once it has read the file's metadata, so after the first pull.
-            if (input_format)
-                rows_to_read_counter.countFile(input_format->getApproxTotalRowsToRead());
 
             /// `pull` may complete after the source was cancelled. Do not return this chunk:
             /// `ISource::prepare` pushes the result before it notices cancellation.
@@ -1122,14 +1098,10 @@ Chunk StorageURLSource::generate()
             UInt64 num_rows = chunk.getNumRows();
             total_rows_in_file += num_rows;
             size_t chunk_size = 0;
-            size_t rows_read = 0;
             if (input_format)
-            {
                 chunk_size = input_format->getApproxBytesReadForChunk();
-                rows_read = input_format->getApproxRowsReadForChunk();
-            }
 
-            progress(rows_read ? rows_read : num_rows, chunk_size ? chunk_size : chunk.bytes());
+            progress(num_rows, chunk_size ? chunk_size : chunk.bytes());
 
             /// The order is important, hive partition columns must be added before virtual columns
             /// because they are part of the schema
@@ -1169,15 +1141,6 @@ Chunk StorageURLSource::generate()
                 format_settings);
 
             return chunk;
-        }
-
-        /// The rows that the format read after its last chunk, but returned in no chunk, e.g. the last row groups of
-        /// a Parquet file, if `PREWHERE` filtered out all their rows.
-        if (input_format)
-        {
-            auto [rows_read, bytes_read] = input_format->getApproxRowsAndBytesReadAfterLastChunk();
-            if (rows_read || bytes_read)
-                progress(rows_read, bytes_read);
         }
 
         /// `pull` returns `false` both at the real end of the file and when the read was cancelled -
@@ -1419,7 +1382,6 @@ std::pair<Poco::URI, std::unique_ptr<ReadWriteBufferFromHTTP>> StorageURLSource:
                            .withSettings(read_settings)
                            .withTimeouts(timeouts)
                            .withHostFilter(&context_->getRemoteHostFilter())
-                           .withHeaderFilter(&context_->getHTTPHeaderFilter())
                            .withBufSize(settings[Setting::max_read_buffer_size])
                            .withRedirects(settings[Setting::max_http_get_redirects])
                            .withRedirectCallback(redirect_callback)
@@ -1513,7 +1475,7 @@ void StorageURLSource::addNumRowsToCache(const String & uri, size_t num_rows)
         return;
 
     auto cache_key = getKeyForSchemaCache(uri, format, format_settings, getContext());
-    StorageURL::getSchemaCache(getContext()).addNumRows(cache_key, num_rows, num_rows_cache_header_hash);
+    StorageURL::getSchemaCache(getContext()).addNumRows(cache_key, num_rows);
 }
 
 std::optional<size_t> StorageURLSource::tryGetNumRowsFromCache(const String & uri, std::optional<time_t> last_mod_time)
@@ -1536,7 +1498,7 @@ std::optional<size_t> StorageURLSource::tryGetNumRowsFromCache(const String & ur
         return last_mod_time;
     };
 
-    return StorageURL::getSchemaCache(getContext()).tryGetNumRows(cache_key, get_last_mod_time, num_rows_cache_header_hash);
+    return StorageURL::getSchemaCache(getContext()).tryGetNumRows(cache_key, get_last_mod_time);
 }
 
 StorageURLSink::StorageURLSink(
@@ -2166,24 +2128,8 @@ public:
     void updatePrewhereInfo(const PrewhereInfoPtr & prewhere_info_value) override;
     bool canUpdatePrewhereInfoMultipleTimes() const override { return false; }
 
-    bool canRemoveUnusedColumns() const override
-    {
-        return canRemoveUnusedPrewhereInputsFromFormatInfo(info, query_info.row_level_filter);
-    }
-
-    RemoveUnusedColumnsResult removeUnusedColumns(
-        const VectorWithMemoryTracking<size_t> & unneeded_output_positions, const VectorWithMemoryTracking<PrunedInput> & /*inputs*/) override
-    {
-        auto dropped_output_positions = removeUnusedPrewhereInputsFromFormatInfo(info, query_info.row_level_filter, unneeded_output_positions);
-        if (!dropped_output_positions)
-            return {};
-
-        query_info.prewhere_info = info.prewhere_info;
-        output_header = std::make_shared<const Block>(info.source_header);
-        return {true, std::move(*dropped_output_positions)};
-    }
-
-    /// The format reader can apply `FormatFilterInfo::top_k_filter` only to a column it reads from the file.
+    /// TopN dynamic filtering: only the Parquet reader consumes `FormatFilterInfo::top_k_filter`,
+    /// and only for a sort column it physically reads from the file.
     bool supportsTopKDynamicFilter(const ColumnWithTypeAndName & sort_column) const override;
     void setTopKFilter(std::shared_ptr<const FormatTopKFilterInfo> info_) override { top_k_filter = std::move(info_); }
 
@@ -2232,8 +2178,6 @@ private:
     std::shared_ptr<StorageURLSource::IteratorWrapper> iterator_wrapper;
     bool is_url_with_globs = false;
     bool is_empty_glob = false;
-    /// The number of URLs to read, if it is known before reading, for `RowsToReadTotal`.
-    std::optional<size_t> num_uris;
     std::shared_ptr<const FormatTopKFilterInfo> top_k_filter;
 
     void createIterator(const ActionsDAG::Node * predicate);
@@ -2241,8 +2185,7 @@ private:
 
 bool ReadFromURL::supportsTopKDynamicFilter(const ColumnWithTypeAndName & sort_column) const
 {
-    if (!formatSupportsTopKDynamicFilter(
-            storage->format_name, sort_column.type, storage->format_settings ? *storage->format_settings : getFormatSettings(getContext())))
+    if (!boost::iequals(storage->format_name, "Parquet"))
         return false;
 
     /// With a structure of only Hive partition columns the format reads them from the file, while the
@@ -2367,7 +2310,6 @@ void ReadFromURL::createIterator(const ActionsDAG::Node * predicate)
             done = true;
             return *uri_options;
         });
-        num_uris = 1;
 
         return;
     }
@@ -2424,7 +2366,6 @@ void ReadFromURL::createIterator(const ActionsDAG::Node * predicate)
             });
 
         num_streams = std::min(num_streams, glob_iterator->sizeForStreams(num_streams));
-        num_uris = glob_iterator->exactSize();
     }
 }
 
@@ -2450,11 +2391,6 @@ void ReadFromURL::initializePipeline(QueryPipelineBuilder & pipeline, const Buil
 
     const bool count_in_one_chunk = need_only_count && readsOnlyRowCount(query_info, info);
 
-    /// Only if the number of URLs is known before reading, see `RowsToReadTotal`.
-    RowsToReadTotalPtr rows_to_read_total;
-    if (num_uris && *num_uris)
-        rows_to_read_total = std::make_shared<RowsToReadTotal>(*num_uris, getQueryInfo().trivial_limit);
-
     for (size_t i = 0; i < num_streams; ++i)
     {
         auto source = std::make_shared<StorageURLSource>(
@@ -2477,8 +2413,7 @@ void ReadFromURL::initializePipeline(QueryPipelineBuilder & pipeline, const Buil
             need_only_count,
             count_in_one_chunk,
             storage->getStorageID(),
-            storage->check_redirect_access ? makeRedirectAccessCheck(context) : nullptr,
-            rows_to_read_total);
+            storage->check_redirect_access ? makeRedirectAccessCheck(context) : nullptr);
 
         pipes.emplace_back(std::move(source));
     }
@@ -2489,10 +2424,7 @@ void ReadFromURL::initializePipeline(QueryPipelineBuilder & pipeline, const Buil
     auto pipe = Pipe::unitePipes(std::move(pipes));
     const bool parallelize_output = settings[Setting::parallelize_output_from_storages];
     /// `max_num_streams` is a read-parallelism request, not a thread budget.
-    size_t resize_to = std::min(max_num_streams, build_settings.max_threads);
-    /// A read that only counts rows passes on chunks without values (see `readsOnlyRowCount`): more streams would only start threads.
-    if (count_in_one_chunk)
-        resize_to = std::min(resize_to, pipe.numOutputPorts());
+    const size_t resize_to = std::min(max_num_streams, build_settings.max_threads);
     if (parallelize_output && storage->parallelizeOutputAfterReading(context))
         resizeOutputAfterReading(pipe, resize_to, /* keep_streams = */ need_only_count, build_settings.min_outstreams_per_resize_after_split);
 
@@ -2611,7 +2543,7 @@ SinkToStoragePtr IStorageURLBase::write(const ASTPtr & query, const StorageMetad
 
 SchemaCache & IStorageURLBase::getSchemaCache(const ContextPtr & context)
 {
-    static SchemaCache schema_cache(context->getConfigRefSlow().getUInt("schema_inference_cache_max_elements_for_url", DEFAULT_SCHEMA_CACHE_ELEMENTS));
+    static SchemaCache schema_cache(context->getConfigRef().getUInt("schema_inference_cache_max_elements_for_url", DEFAULT_SCHEMA_CACHE_ELEMENTS));
     return schema_cache;
 }
 
@@ -2631,7 +2563,6 @@ std::optional<time_t> IStorageURLBase::tryGetLastModificationTime(
                    .withSettings(context->getReadSettings())
                    .withTimeouts(getHTTPTimeouts(context))
                    .withHostFilter(&context->getRemoteHostFilter())
-                   .withHeaderFilter(&context->getHTTPHeaderFilter())
                    .withBufSize(settings[Setting::max_read_buffer_size])
                    .withRedirects(settings[Setting::max_http_get_redirects])
                    .withRedirectCallback(check_redirect_access ? makeRedirectAccessCheck(context) : nullptr)
@@ -3094,9 +3025,6 @@ URLSchemeTarget classifyURLScheme(const String & url)
     if (scheme == "hdfs")
         return URLSchemeTarget::HDFS;
 
-    if (scheme == "sftp")
-        return URLSchemeTarget::SFTP;
-
     /// http, https, ftp, ... are read by StorageURL itself.
     return URLSchemeTarget::URL;
 }
@@ -3110,7 +3038,6 @@ const char * storageEngineNameForURLScheme(URLSchemeTarget target)
         case URLSchemeTarget::S3:    return "S3";
         case URLSchemeTarget::Azure: return "AzureBlobStorage";
         case URLSchemeTarget::HDFS:  return "HDFS";
-        case URLSchemeTarget::SFTP:  return "SFTP";
     }
 }
 
@@ -3123,7 +3050,6 @@ const char * tableFunctionNameForURLScheme(URLSchemeTarget target)
         case URLSchemeTarget::S3:    return "s3";
         case URLSchemeTarget::Azure: return "azureBlobStorage";
         case URLSchemeTarget::HDFS:  return "hdfs";
-        case URLSchemeTarget::SFTP:  return "sftp";
     }
 }
 
@@ -3591,7 +3517,7 @@ static StoragePtr tryDispatchURLEngineByScheme(const StorageFactory::Arguments &
     }
     else
     {
-        /// `S3`, `HDFS` and `SFTP` engines take (url, [format, compression]) — same shape as `URL`.
+        /// `S3` and `HDFS` engines take (url, [format, compression]) — same shape as `URL`.
         delegate_args.push_back(make_intrusive<ASTLiteral>(configuration.url));
         if (!format.empty())
             delegate_args.push_back(make_intrusive<ASTLiteral>(format));
@@ -3650,7 +3576,7 @@ static StoragePtr tryDispatchURLEngineByScheme(const StorageFactory::Arguments &
     if (resolved_format.empty() || resolved_format == "auto")
     {
         /// The classified schemes map to exactly two delegate storage types: `file://` -> `StorageFile`,
-        /// and `s3`/`gs`/`gcs`/`oss` (S3), `az`/`azure`/`abfss`/`abfs` (Azure), `hdfs` and `sftp` ->
+        /// and `s3`/`gs`/`gcs`/`oss` (S3), `az`/`azure`/`abfss`/`abfs` (Azure) and `hdfs` ->
         /// `StorageObjectStorage`. Throw if a future scheme is added to `classifyURLScheme` without
         /// teaching this format resolution about its delegate type, instead of silently persisting a
         /// `format = auto` that would force re-inference (and external I/O) on every `ATTACH`/restart.
@@ -3889,7 +3815,7 @@ The `URL` engine is also a unified wrapper that dispatches to the right backend 
 
 Syntax: `URL(URL [,Format] [,CompressionMethod])`
 
-- The `URL` parameter must conform to the structure of a Uniform Resource Locator. For an `http`/`https` URL (the default backend), it must point to a server that uses HTTP or HTTPS, and getting a response from the server does not require any additional headers. A URL with a recognized non-HTTP scheme (`file://`, `s3://`, `az://`, `hdfs://`, `sftp://`, …) is instead delegated to the matching engine — see [Dispatching by URL scheme](#scheme-dispatch) below.
+- The `URL` parameter must conform to the structure of a Uniform Resource Locator. For an `http`/`https` URL (the default backend), it must point to a server that uses HTTP or HTTPS, and getting a response from the server does not require any additional headers. A URL with a recognized non-HTTP scheme (`file://`, `s3://`, `az://`, `hdfs://`, …) is instead delegated to the matching engine — see [Dispatching by URL scheme](#scheme-dispatch) below.
 
 - The `Format` must be one that ClickHouse can use in `SELECT` queries and, if necessary, in `INSERTs`. For the full list of supported formats, see [Formats](/reference/formats/index#formats-overview).
 
@@ -3917,7 +3843,7 @@ For example, for engine expression `URL('http://localhost/test.gzip')`, `gzip` c
 
 ## Dispatching by URL scheme {#scheme-dispatch}
 
-The `URL` engine is a unified wrapper on top of the other file- and object-storage engines: it dispatches to the right backend based on the URL scheme. `http`/`https` (and any unrecognized scheme) are served by the `URL` engine itself; `file://` is served by the [File](/reference/engines/table-engines/special/file) engine; `s3://`, `gs://`, `gcs://`, `oss://` by the [S3](/reference/engines/table-engines/integrations/s3) engine; `az://`, `azure://`, `abfss://`, `abfs://` by the [AzureBlobStorage](/reference/engines/table-engines/integrations/azureBlobStorage) engine; `hdfs://` by the [HDFS](/reference/engines/table-engines/integrations/hdfs) engine; and `sftp://` by the [SFTP](/reference/engines/table-engines/integrations/sftp) engine.
+The `URL` engine is a unified wrapper on top of the other file- and object-storage engines: it dispatches to the right backend based on the URL scheme. `http`/`https` (and any unrecognized scheme) are served by the `URL` engine itself; `file://` is served by the [File](/reference/engines/table-engines/special/file) engine; `s3://`, `gs://`, `gcs://`, `oss://` by the [S3](/reference/engines/table-engines/integrations/s3) engine; `az://`, `azure://`, `abfss://`, `abfs://` by the [AzureBlobStorage](/reference/engines/table-engines/integrations/azureBlobStorage) engine; and `hdfs://` by the [HDFS](/reference/engines/table-engines/integrations/hdfs) engine.
 
 Only the S3 schemes that the S3 URI mapper resolves to a concrete endpoint without extra configuration (`s3`, plus `gs`/`gcs`/`oss`) are dispatched. Other S3-compatible vendor schemes (`cos`, `obs`, `eos`, …) are region-specific and have no default endpoint mapping, so passing such a URL to the `URL` engine is treated as an unrecognized scheme and reported as an error; use the [S3](/reference/engines/table-engines/integrations/s3) engine directly (with `url_scheme_mappers` configured) for those backends.
 

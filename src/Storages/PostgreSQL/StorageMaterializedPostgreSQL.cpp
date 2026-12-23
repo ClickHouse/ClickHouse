@@ -327,12 +327,6 @@ bool StorageMaterializedPostgreSQL::needRewriteQueryWithFinal(const Names & colu
 }
 
 
-NameSet StorageMaterializedPostgreSQL::getUnreadableColumns(const ContextPtr & /*query_context*/) const
-{
-    return {"_sign", "_version"};
-}
-
-
 bool StorageMaterializedPostgreSQL::supportsPrewhere() const
 {
     /// `read` hands the `SelectQueryInfo` over to the nested table untouched, so whatever the nested table
@@ -501,7 +495,7 @@ void StorageMaterializedPostgreSQL::restoreDataFromBackup(
 
 
 boost::intrusive_ptr<ASTColumnDeclaration> StorageMaterializedPostgreSQL::getMaterializedColumnsDeclaration(
-        String name, const String & type, UInt64 default_value)
+        String name, String type, UInt64 default_value)
 {
     auto column_declaration = make_intrusive<ASTColumnDeclaration>();
 

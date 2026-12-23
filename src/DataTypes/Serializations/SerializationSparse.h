@@ -94,7 +94,6 @@ public:
     void deserializeTextJSON(IColumn & column, ReadBuffer & istr, const FormatSettings &) const override;
 
     void serializeTextXML(const IColumn & column, size_t row_num, WriteBuffer & ostr, const FormatSettings & settings) const override;
-    void serializeTextMarkdown(const IColumn & column, size_t row_num, WriteBuffer & ostr, const FormatSettings & settings) const override;
 
     void serializeTextRaw(const IColumn & column, size_t row_num, WriteBuffer & ostr, const FormatSettings & settings) const override;
     void deserializeTextRaw(IColumn & column, ReadBuffer & istr, const FormatSettings & settings) const override;
@@ -144,16 +143,13 @@ private:
 class SerializationSparseNullMap final : public SerializationNumber<UInt8>
 {
 private:
-    /// Every row is NULL, also a stored one, as in `Nullable(Nothing)`.
-    const bool only_null;
-
-    explicit SerializationSparseNullMap(bool only_null_) : only_null(only_null_) {}
+    SerializationSparseNullMap() = default;
 
 public:
     using Base = SerializationNumber<UInt8>;
 
-    static UInt128 getHash(bool only_null_);
-    static SerializationPtr create(bool only_null_);
+    static UInt128 getHash();
+    static SerializationPtr create();
     size_t allocatedBytes() const override;
 
     void serializeBinaryBulkStatePrefix(

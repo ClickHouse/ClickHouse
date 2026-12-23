@@ -8,7 +8,7 @@
 #include <Formats/FormatSettings.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <base/defines.h>
-#include <Common/AbslFlatHashMap.h>
+#include <absl/container/flat_hash_map.h>
 #include <Poco/String.h>
 #include <Common/Exception.h>
 #include <Common/SipHash.h>
@@ -101,7 +101,7 @@ public:
     [[nodiscard]] bool stringCompare(std::string_view left, std::string_view right) const override { return left == right; }
 
 private:
-    AbslFlatHashMap<std::string_view, size_t> map;
+    absl::flat_hash_map<std::string_view, size_t> map;
     size_t expected_size{0};
 };
 
@@ -148,7 +148,7 @@ public:
     [[nodiscard]] bool stringCompare(std::string_view left, std::string_view right) const override { return CaseInsensitiveEquality::equal(left, right); }
 
 protected:
-    AbslFlatHashMap<std::string_view, size_t, CaseInsensitiveHash, CaseInsensitiveEquality> map;
+    absl::flat_hash_map<std::string_view, size_t, CaseInsensitiveHash, CaseInsensitiveEquality> map;
     UnorderedSetWithMemoryTracking<std::string_view, CaseInsensitiveHash, CaseInsensitiveEquality> ambiguous_keys;
     size_t expected_size{0};
 };

@@ -216,7 +216,7 @@ namespace
     {
     public:
         explicit SourceFromNativeStream(SharedHeader header, TemporaryBlockStreamReaderHolder tmp_stream_)
-            : ISource(std::move(header))
+            : ISource(header)
             , tmp_stream(std::move(tmp_stream_))
         {}
 

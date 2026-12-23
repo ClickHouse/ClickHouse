@@ -3,7 +3,6 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <Formats/FormatSettings.h>
 #include <Common/UTF8Helpers.h>
-#include <Common/SensitiveDataMasker.h>
 #include <Common/ThreadStatus.h>
 #include <IO/Operators.h>
 #include <IO/WriteBufferFromString.h>
@@ -54,7 +53,7 @@ void IQueryPlanStep::updateInputHeader(SharedHeader input_header, size_t idx)
             "Cannot update input header {} for step {} because it has only {} headers",
             idx, getName(), input_headers.size());
 
-    input_headers[idx] = std::move(input_header);
+    input_headers[idx] = input_header;
     updateOutputHeader();
 }
 
@@ -332,9 +331,6 @@ std::string_view IQueryPlanStep::getStepDescription() const
 
 void IQueryPlanStep::setStepDescription(std::string description, size_t limit)
 {
-    /// Masked before it is cut, as `EXPLAIN` masks its output: a cut URL is not recognized.
-    if (description.size() > limit)
-        maskExplainText(description);
     if (description.size() > limit)
     {
         description.resize(limit);

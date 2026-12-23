@@ -10,17 +10,14 @@ namespace DB
 CompressionCodecPtr getCompressionCodecALP(UInt8 float_width);
 }
 
-namespace
-{
 struct AuxiliaryRandomData
 {
     UInt8 float_width;
     size_t decompressed_size;
 };
-}
 
 using namespace DB;
-static ContextMutablePtr context;
+ContextMutablePtr context;
 
 extern "C" int LLVMFuzzerInitialize(int *, char ***);
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size);
@@ -55,9 +52,6 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size)
         auto codec = DB::getCompressionCodecALP(p->float_width);
 
         size_t output_buffer_size = p->decompressed_size % 65536;
-        /// `ICompressionCodec::decompress` rejects a zero decompressed size before it reaches the codec.
-        if (output_buffer_size == 0)
-            return 0;
         size -= sizeof(AuxiliaryRandomData);
         data += sizeof(AuxiliaryRandomData) / sizeof(uint8_t);
 

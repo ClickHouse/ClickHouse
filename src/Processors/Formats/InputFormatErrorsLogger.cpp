@@ -131,7 +131,7 @@ void InputFormatErrorsLogger::writeErrors()
 
 void InputFormatErrorsLogger::logError(ErrorEntry entry)
 {
-    logErrorImpl(std::move(entry));
+    logErrorImpl(entry);
 }
 
 ParallelInputFormatErrorsLogger::~ParallelInputFormatErrorsLogger() = default;

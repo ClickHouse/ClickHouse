@@ -20,7 +20,6 @@ class Context;
 class StorageS3Configuration;
 class StorageAzureConfiguration;
 class StorageHDFSConfiguration;
-class StorageSFTPConfiguration;
 class StorageLocalConfiguration;
 struct S3StorageSettings;
 struct AzureStorageSettings;
@@ -123,10 +122,6 @@ using TableFunctionAzureBlob = TableFunctionObjectStorage<AzureDefinition, Stora
 
 #if USE_HDFS
 using TableFunctionHDFS = TableFunctionObjectStorage<HDFSDefinition, StorageHDFSConfiguration>;
-#endif
-
-#if USE_SSH
-using TableFunctionSFTP = TableFunctionObjectStorage<SFTPDefinition, StorageSFTPConfiguration>;
 #endif
 
 

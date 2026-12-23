@@ -74,11 +74,6 @@ namespace ErrorCodes
     extern const int SUPPORT_IS_DISABLED;
 }
 
-namespace Setting
-{
-    extern const SettingsBool cast_keep_nullable;
-}
-
 namespace MergeTreeSetting
 {
 
@@ -89,28 +84,6 @@ extern const MergeTreeSettingsBool add_minmax_index_for_temporal_columns;
 extern const MergeTreeSettingsBool add_minmax_index_for_block_number_column;
 extern const MergeTreeSettingsBool add_minmax_index_for_block_offset_column;
 
-}
-
-bool ProjectionDescription::providesColumn(const String & column_name, const ColumnsDescription & table_columns) const
-{
-    bool stored = false;
-    if (table_columns.hasPhysical(column_name))
-    {
-        stored = sample_block.findByName(column_name) != nullptr;
-    }
-    else if (auto column_in_table = table_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, column_name);
-             column_in_table && column_in_table->isSubcolumn())
-    {
-        /// A subcolumn of a table column is provided only by the same column of the projection, which stores
-        /// the column itself in place of its subcolumns (see `fillProjectionDescriptionByQuery`).
-        const auto * column_in_projection = sample_block.findByName(column_in_table->getNameInStorage());
-        stored = column_in_projection && column_in_projection->type->tryGetSubcolumnType(column_in_table->getSubcolumnName());
-    }
-    else
-    {
-        stored = sample_block.findColumnOrSubcolumnByName(column_name).has_value();
-    }
-    return stored || metadata->virtuals.has(column_name);
 }
 
 bool ProjectionDescription::isPrimaryKeyColumnPossiblyWrappedInFunctions(const ASTPtr & node) const
@@ -305,10 +278,10 @@ Block makeEmptyBlock(const NamesAndTypes & columns)
 }
 
 /// A projection part stores a persistent virtual column only when its query selects it, so only ephemeral ones are always available.
-VirtualColumnsDescription createProjectionVirtuals(const VirtualColumnsDescription & table_virtuals)
+VirtualColumnsDescription createProjectionVirtuals(const KeyDescription * partition_key)
 {
     VirtualColumnsDescription virtuals;
-    for (const auto & virtual_column : table_virtuals)
+    for (const auto & virtual_column : MergeTreeData::createVirtuals(partition_key))
         if (virtual_column.isEphemeral())
             virtuals.add(virtual_column);
 
@@ -491,11 +464,6 @@ void ProjectionDescription::fillProjectionDescriptionByQuery(
 
     /// a stored projection was checked when it was defined; only a fresh definition is checked with the settings of the query
     ContextPtr key_context = check_settings_of_query ? query_context : createContextForStoredDefinition(query_context);
-    /// the projection is analyzed with the server's `cast_keep_nullable`, and the writer derives its key with it
-    auto projection_key_context = Context::createCopy(key_context);
-    projection_key_context->setSetting(
-        "cast_keep_nullable", query_context->getGlobalContext()->getSettingsRef()[Setting::cast_keep_nullable].value);
-    key_context = projection_key_context;
 
     /// make it a real `ORDER BY`; `tuple` because a matcher is valid only as a function argument
     auto & select_query = result.query_ast->as<ASTSelectQuery &>();
@@ -641,9 +609,7 @@ void ProjectionDescription::fillProjectionDescriptionByQuery(
             throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Projections cannot contain constant columns: {}", column_with_type_name.name);
 
         /// Subcolumns can be used in projection only when the original column is used.
-        /// A table column named like a subcolumn of another column (e.g. `a.size0` next to an `Array` column `a`)
-        /// shadows that subcolumn, so it is stored in the projection as a column of its own.
-        if (!columns.has(column_with_type_name.name) && columns.hasSubcolumn(GetColumnsOptions::All, column_with_type_name.name))
+        if (columns.hasSubcolumn(GetColumnsOptions::All, column_with_type_name.name))
         {
             auto subcolumn = columns.getColumnOrSubcolumn(GetColumnsOptions::All, column_with_type_name.name);
             if (!result.sample_block.has(subcolumn.getNameInStorage()))
@@ -663,9 +629,7 @@ void ProjectionDescription::fillProjectionDescriptionByQuery(
     }
 
     metadata.setColumns(std::move(metadata_columns));
-    /// `partition_key` is the parent's, and a read through this projection materializes the parent's
-    /// partition values, so the produced key is derived from the parent's columns.
-    metadata.setVirtuals(createProjectionVirtuals(MergeTreeData::createVirtuals(partition_key, columns, query_context)));
+    metadata.setVirtuals(createProjectionVirtuals(partition_key));
 
     /// Initialize implicit-minmax skip indices from the effective projection-level MergeTree settings
     /// (defaults from the projection index plus any user-supplied WITH SETTINGS overrides).
@@ -759,25 +723,12 @@ ProjectionDescription ProjectionDescription::getMinMaxCountProjection(
     result.type = ProjectionDescription::Type::Aggregate;
     StorageInMemoryMetadata metadata;
     metadata.setColumns(ColumnsDescription(result.sample_block.getNamesAndTypesList()));
-    metadata.setVirtuals(createProjectionVirtuals(MergeTreeData::createVirtuals(partition_key)));
+    metadata.setVirtuals(createProjectionVirtuals(partition_key));
     metadata.partition_key = KeyDescription::buildEmptyKey();
     metadata.sorting_key = KeyDescription::buildEmptyKey();
     metadata.primary_key = KeyDescription::buildEmptyKey();
     result.metadata = std::make_shared<StorageInMemoryMetadata>(metadata);
     return result;
-}
-
-void ProjectionDescription::insertRequiredColumn(Block & to, const Block & block, const String & name, const ColumnsDescription & columns)
-{
-    auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, name);
-    const auto * parent = column && column->isSubcolumn() ? block.findByName(column->getNameInStorage()) : nullptr;
-    if (parent)
-        to.insert(ColumnWithTypeAndName(
-            parent->type->getSubcolumn(column->getSubcolumnName(), parent->column),
-            parent->type->getSubcolumnType(column->getSubcolumnName()),
-            name));
-    else if (const auto * exact = block.findByName(name))
-        to.insert(*exact);
 }
 
 StoragePtr ProjectionDescription::createQuerySource(const StorageInMemoryMetadata & table_metadata) const
@@ -879,12 +830,7 @@ Block ProjectionDescription::calculateByQuery(
         {
             String source_column_name
                 = with_parent_part_offset && column.name == "_parent_part_offset" ? String("_part_offset") : column.name;
-            /// A subcolumn (required by the key of the projection) is taken from the column that the table gives
-            /// the name, as the columns of the projection resolve it: `a.x.y` is the element `y` of a `Tuple`
-            /// column `a.x`, not the path `x.y` of a `JSON` column `a`.
-            auto source_column = source_block.has(source_column_name)
-                ? source_block.getByName(source_column_name)
-                : metadata->getColumns().getSubcolumnFromBlock(source_block, source_column_name);
+            auto source_column = source_block.getColumnOrSubcolumnByName(source_column_name);
             source_column.name = column.name;
             projection_block.insert(std::move(source_column));
         }

@@ -40,7 +40,7 @@ struct FormatStringImpl
     /// Precondition: data.size() == offsets.size() == fixed_string_N.size() == constant_strings.size().
     template <bool has_column_string, bool has_column_fixed_string>
     static void format(
-        const String & pattern,
+        String pattern,
         const VectorWithMemoryTracking<std::optional<ColumnString::CharsView>> & data,
         const VectorWithMemoryTracking<std::optional<ColumnString::OffsetsView>> & offsets,
         [[maybe_unused]] /* Because sometimes !has_column_fixed_string */ const VectorWithMemoryTracking<size_t> & fixed_string_N,

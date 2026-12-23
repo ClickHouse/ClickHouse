@@ -16,7 +16,6 @@
 #include <Storages/ObjectStorage/HDFS/Configuration.h>
 #include <Storages/ObjectStorage/Azure/Configuration.h>
 #include <Storages/ObjectStorage/GCS/Configuration.h>
-#include <Storages/ObjectStorage/SFTP/Configuration.h>
 
 namespace DB
 {
@@ -41,7 +40,7 @@ ColumnsDescription StorageSystemSchemaInferenceCache::getColumnsDescription()
 {
     return ColumnsDescription
     {
-        {"storage", make_intrusive<DataTypeString>(), "Storage name: File, URL, S3, HDFS, Azure, GCS or SFTP."},
+        {"storage", make_intrusive<DataTypeString>(), "Storage name: File, URL, S3 or HDFS."},
         {"source", make_intrusive<DataTypeString>(), "File source."},
         {"format", make_intrusive<DataTypeString>(), "Format name."},
         {"additional_format_info", make_intrusive<DataTypeString>(),
@@ -98,9 +97,6 @@ void StorageSystemSchemaInferenceCache::fillData(MutableColumns & res_columns, C
 #endif
 #if USE_AWS_S3 && USE_GOOGLE_CLOUD
     fillDataImpl(res_columns, StorageObjectStorage::getSchemaCache(context, StorageGCSConfiguration::type_name), "GCS");
-#endif
-#if USE_SSH
-    fillDataImpl(res_columns, StorageObjectStorage::getSchemaCache(context, StorageSFTPConfiguration::type_name), "SFTP");
 #endif
 }
 

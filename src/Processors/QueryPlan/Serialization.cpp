@@ -10,7 +10,7 @@
 
 #include <Core/Defines.h>
 #include <Core/Settings.h>
-#include <Core/QueryPlanProtocolDefines.h>
+#include <Core/ProtocolDefines.h>
 #include <DataTypes/DataTypesBinaryEncoding.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/SetSerialization.h>

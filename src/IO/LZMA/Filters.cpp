@@ -1,7 +1,6 @@
 #include <IO/LZMA/Filters.h>
 
 #include <base/defines.h>
-#include <base/simd.h>
 #include <base/unaligned.h>
 
 #include <algorithm>
@@ -10,7 +9,7 @@
 
 #if defined(__SSE2__)
 #    include <emmintrin.h>
-#elif CH_SIMD_ARM
+#elif defined(__aarch64__) && defined(__ARM_NEON)
 #    include <arm_neon.h>
 #endif
 
@@ -35,7 +34,7 @@ ALWAYS_INLINE inline const UInt8 * findCallOrJump(const UInt8 * pos, const UInt8
             return pos + std::countr_zero(found);
         pos += 16;
     }
-#elif CH_SIMD_ARM
+#elif defined(__aarch64__) && defined(__ARM_NEON)
     const uint8x16_t mask = vdupq_n_u8(0xFE);
     const uint8x16_t opcode = vdupq_n_u8(0xE8);
     while (pos + 16 <= end)

@@ -38,7 +38,7 @@ static std::unique_ptr<MergeTreeReaderStream> makeIndexReaderStream(
     const MarkRanges & all_mark_ranges,
     MarkCache * mark_cache,
     UncompressedCache * uncompressed_cache,
-    const MergeTreeReaderSettings & settings,
+    MergeTreeReaderSettings settings,
     bool interruptible_marks_read)
 {
     auto file_size = getIndexStreamFileSize(*data_part_info, stream_name, extension);
@@ -53,7 +53,7 @@ static std::unique_ptr<MergeTreeReaderStream> makeIndexReaderStream(
             marks_count,
             /// The reader's own ranges repeat the single mark once per selected data range.
             MarkRanges{{0, marks_count}},
-            settings,
+            std::move(settings),
             uncompressed_cache,
             file_size,
             /*marks_loader=*/ nullptr,
@@ -89,7 +89,7 @@ static std::unique_ptr<MergeTreeReaderStream> makeIndexReaderStream(
         extension,
         marks_count,
         all_mark_ranges,
-        settings,
+        std::move(settings),
         uncompressed_cache,
         file_size,
         std::move(marks_loader),
@@ -120,7 +120,6 @@ MergeTreeIndexReader::MergeTreeIndexReader(
     , vector_similarity_index_cache(vector_similarity_index_cache_)
     , settings(std::move(settings_))
     , interruptible_marks_read(interruptible_marks_read_)
-    , is_vector_similarity_index(index->isVectorSimilarityIndex())
 {
 }
 
@@ -171,7 +170,7 @@ void MergeTreeIndexReader::read(
     const MarkRanges * readable_ranges,
     const IndexReadTask * index_read_task)
 {
-    auto load_func = [this, mark, condition, readable_ranges, index_read_task](auto & res) ALWAYS_INLINE
+    auto load_func = [this, mark, condition, readable_ranges, index_read_task](auto & res)
     {
         initStreamIfNeeded();
 
@@ -211,9 +210,10 @@ void MergeTreeIndexReader::read(
     /// Also note that the cache key must use `getPathForCacheKey` (not `getFullPath`) to match the key used during eviction in
     /// `IMergeTreeDataPart::removeFromVectorIndexCache` and `MergeTreeData::clearVectorSimilarityIndexCache`.
     /// The cache key needs the part itself; without one the granule is loaded directly.
-    if (is_vector_similarity_index)
+    auto concrete_part = data_part_info->getDataPart();
+
+    if (index->isVectorSimilarityIndex())
     {
-        auto concrete_part = data_part_info->getDataPart();
         if (concrete_part && concrete_part->getState() == MergeTreeDataPartState::Active)
         {
             VectorSimilarityIndexCacheKey key{concrete_part->getPathForCacheKey(), index->getFileName(), mark};

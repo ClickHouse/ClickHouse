@@ -33,14 +33,6 @@ enum class TupleElementsMatching : uint8_t
     ByNameCaseInsensitive,
 };
 
-/// Internal, for the input format readers: a cast without a context takes these from the format settings.
-struct InternalCastSettings
-{
-    TupleElementsMatching tuple_elements_matching = TupleElementsMatching::Default;
-    /// Off by default: a cast without a context does not check that a number is an `Enum` element, as before.
-    bool check_conversion_from_numbers_to_enum = false;
-};
-
 struct CastDiagnostic
 {
     std::string column_from;
@@ -54,7 +46,7 @@ FunctionBasePtr createInternalCast(
     CastType cast_type,
     std::optional<CastDiagnostic> diagnostic,
     ContextPtr context,
-    const InternalCastSettings & internal_settings = {},
+    TupleElementsMatching tuple_elements_matching = TupleElementsMatching::Default,
     bool nulls_from_source_only = false);
 
 /// Whether CastType::accurateOrNull accepts this target. Failure is reported by wrapping the target in

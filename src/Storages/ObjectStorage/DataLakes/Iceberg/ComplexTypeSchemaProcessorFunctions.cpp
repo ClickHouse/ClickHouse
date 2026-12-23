@@ -67,7 +67,7 @@ public:
 };
 
 IIcebergSchemaTransform::IIcebergSchemaTransform(std::vector<IcebergChangeSchemaOperation::Edge> path_)
-    : path(std::move(path_))
+    : path(path_)
 {
 }
 

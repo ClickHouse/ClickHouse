@@ -42,8 +42,6 @@
 #include <Formats/EscapingRuleUtils.h>
 #include <Formats/checkEnumValue.h>
 
-#include <optional>
-
 namespace DB
 {
 
@@ -57,7 +55,7 @@ namespace ErrorCodes
 }
 
 MsgPackRowInputFormat::MsgPackRowInputFormat(SharedHeader header_, ReadBuffer & in_, Params params_, const FormatSettings & settings)
-    : MsgPackRowInputFormat(std::move(header_), std::make_unique<PeekableReadBuffer>(in_), std::move(params_), settings) {}
+    : MsgPackRowInputFormat(header_, std::make_unique<PeekableReadBuffer>(in_), params_, settings) {}
 
 MsgPackRowInputFormat::MsgPackRowInputFormat(SharedHeader header_, std::unique_ptr<PeekableReadBuffer> buf_, Params params_, const FormatSettings & settings)
     : IRowInputFormat(header_, *buf_, std::move(params_)), buf(std::move(buf_)), visitor(settings.null_as_default, settings.check_conversion_from_numbers_to_enum), parser(visitor), data_types(header_->getDataTypes())  {}
@@ -555,7 +553,7 @@ bool MsgPackRowInputFormat::readObject(Parser & msgpack_parser)
     if (buf->eof())
         return false;
 
-    std::optional<PeekableReadBufferCheckpoint> checkpoint;
+    PeekableReadBufferCheckpoint checkpoint{*buf};
     size_t offset = 0;
     /// execute() returns parse_return, not bool: both error statuses are negative and so are
     /// indistinguishable from success under a boolean test.
@@ -566,8 +564,6 @@ bool MsgPackRowInputFormat::readObject(Parser & msgpack_parser)
             break;
         if (status != msgpack::PARSE_CONTINUE)
             throw Exception(ErrorCodes::INCORRECT_DATA, "Error occurred while parsing msgpack data.");
-        if (!checkpoint)
-            checkpoint.emplace(*buf);
         buf->position() = buf->buffer().end();
         if (buf->eof())
             throw Exception(ErrorCodes::INCORRECT_DATA, "Unexpected end of file while parsing msgpack object.");
@@ -909,8 +905,6 @@ void registerMsgPackSchemaReader(FormatFactory & factory)
             String result = getAdditionalFormatInfoForAllRowBasedFormats(settings);
             return result + fmt::format(", number_of_columns={}", settings.msgpack.number_of_columns);
     });
-    /// A row is as many values as there are columns.
-    factory.registerNumRowsDependOnColumnNamesChecker("MsgPack", [](const FormatSettings &) { return true; });
 }
 
 }

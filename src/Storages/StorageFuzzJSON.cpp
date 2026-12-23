@@ -10,7 +10,6 @@
 #include <pcg_random.hpp>
 #include <unordered_set>
 #include <Columns/ColumnString.h>
-#include <Formats/FormatSettings.h>
 #include <IO/Operators.h>
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Parsers/ASTLiteral.h>
@@ -414,17 +413,9 @@ void fuzzJSONObject(
     if (should_fuzz)
         fuzzSingleJSONNode(*next_node, config, rnd, depth, node_count);
 
-    /// Constructing `FormatSettings` is not cheap, and this function is called for every JSON node.
-    static const FormatSettings format_settings = []
-    {
-        FormatSettings settings;
-        settings.json.escape_forward_slashes = false;
-        return settings;
-    }();
-
     if (next_node->key)
     {
-        writeJSONString(*next_node->key, out, format_settings);
+        writeDoubleQuoted(*next_node->key, out);
         out << fuzzJSONStructure(config, rnd, ":");
     }
 
@@ -434,18 +425,10 @@ void fuzzJSONObject(
     {
         if (val.fixed->getType() == Field::Types::Which::String)
         {
-            WriteBufferFromOwnString escaped;
-            writeJSONString(val.fixed->safeGet<String>(), escaped, format_settings);
-            const String & quoted = escaped.str();
-
             out << fuzzJSONStructure(config, rnd, "\"");
-            out.write(quoted.data() + 1, quoted.size() - 2);
+            writeText(val.fixed->safeGet<String>(), out);
             out << fuzzJSONStructure(config, rnd, "\"");
         }
-        else if (val.fixed->isNull())
-            writeCString("null", out);
-        else if (val.fixed->getType() == Field::Types::Which::Float64)
-            writeFloatText(val.fixed->safeGet<Float64>(), out);
         else
             writeFieldText(*val.fixed, out);
     }
@@ -622,7 +605,7 @@ static constexpr std::array<std::string_view, 14> optional_configuration_keys
        "min_key_length",
        "max_key_length"};
 
-void StorageFuzzJSON::processNamedCollectionResult(Configuration & configuration, const NamedCollection & collection, bool is_replayed_definition)
+void StorageFuzzJSON::processNamedCollectionResult(Configuration & configuration, const NamedCollection & collection)
 {
     validateNamedCollection(
         collection,
@@ -699,18 +682,6 @@ void StorageFuzzJSON::processNamedCollectionResult(Configuration & configuration
         if (min_key_length == 0)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "The value of the 'min_key_length' argument must be at least 1.");
 
-        if (min_key_length > StorageFuzzJSON::Configuration::output_length_limit)
-        {
-            if (!is_replayed_definition)
-                throw Exception(
-                    ErrorCodes::BAD_ARGUMENTS,
-                    "The value of the 'min_key_length' argument must be less or equal than {}, got {}.",
-                    StorageFuzzJSON::Configuration::output_length_limit,
-                    min_key_length);
-            /// A stored definition must still load.
-            min_key_length = StorageFuzzJSON::Configuration::output_length_limit;
-        }
-
         if (collection.has("max_key_length") && collection.get<UInt64>("max_key_length") < min_key_length)
             throw Exception(
                 ErrorCodes::BAD_ARGUMENTS,
@@ -722,8 +693,7 @@ void StorageFuzzJSON::processNamedCollectionResult(Configuration & configuration
     }
 }
 
-StorageFuzzJSON::Configuration StorageFuzzJSON::getConfiguration(
-    ASTs & engine_args, ContextPtr local_context, const StorageID * table_id, bool is_replayed_definition)
+StorageFuzzJSON::Configuration StorageFuzzJSON::getConfiguration(ASTs & engine_args, ContextPtr local_context, const StorageID * table_id)
 {
     StorageFuzzJSON::Configuration configuration{};
 
@@ -733,7 +703,7 @@ StorageFuzzJSON::Configuration StorageFuzzJSON::getConfiguration(
         for (auto args_it = std::next(engine_args.begin()); args_it != engine_args.end(); ++args_it)
             getKeyValueFromAST(*args_it, local_context);
 
-        StorageFuzzJSON::processNamedCollectionResult(configuration, *named_collection, is_replayed_definition);
+        StorageFuzzJSON::processNamedCollectionResult(configuration, *named_collection);
     }
     else
     {
@@ -774,8 +744,7 @@ void registerStorageFuzzJSON(StorageFactory & factory)
             if (engine_args.empty())
                 throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH, "Storage FuzzJSON must have arguments.");
 
-            StorageFuzzJSON::Configuration configuration = StorageFuzzJSON::getConfiguration(
-                engine_args, args.getLocalContext(), &args.table_id, isReplayedTableDefinition(args.mode, args.query, args.getLocalContext()));
+            StorageFuzzJSON::Configuration configuration = StorageFuzzJSON::getConfiguration(engine_args, args.getLocalContext(), &args.table_id);
 
             for (const auto& col : args.columns)
                 if (col.type->getTypeId() != TypeIndex::String)

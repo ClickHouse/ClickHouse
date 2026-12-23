@@ -10,7 +10,6 @@
 #include <vector>
 #include <consistent_hashing.h>
 
-#include <Core/ParallelReplicasProtocolDefines.h>
 #include <IO/Progress.h>
 #include <Storages/MergeTree/MarkRange.h>
 #include <Storages/MergeTree/MergeTreePartInfo.h>

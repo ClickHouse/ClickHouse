@@ -107,7 +107,6 @@
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/ExternalDictionariesLoader.h>
 #include <Interpreters/ProcessList.h>
-#include <Interpreters/QueryMetricLog.h>
 #include <Interpreters/executeQuery.h>
 #include <Interpreters/loadMetadata.h>
 #include <Interpreters/registerInterpreters.h>
@@ -131,7 +130,6 @@
 #include <Functions/registerFunctions.h>
 #include <Parsers/registerParsers.h>
 #include <TableFunctions/registerTableFunctions.h>
-#include <Formats/FormatSchemaInfo.h>
 #include <Formats/registerFormats.h>
 #include <Storages/registerStorages.h>
 #include <Databases/registerDatabases.h>
@@ -278,9 +276,9 @@ namespace ServerSetting
     extern const ServerSettingsUInt64 database_catalog_drop_table_concurrency;
     extern const ServerSettingsUInt64 database_catalog_shutdown_table_concurrency;
     extern const ServerSettingsString default_database;
+    extern const ServerSettingsString default_session_user;
     extern const ServerSettingsString insert_deduplication_version;
     extern const ServerSettingsBool disable_internal_dns_cache;
-    extern const ServerSettingsString public_macros;
     extern const ServerSettingsBool s3queue_disable_streaming;
     extern const ServerSettingsUInt64 stream_kafka_locks_refresh_polls;
     extern const ServerSettingsBool enable_read_through_distributed_cache;
@@ -353,8 +351,6 @@ namespace ServerSetting
     extern const ServerSettingsUInt64 parquet_metadata_cache_size;
     extern const ServerSettingsUInt64 parquet_metadata_cache_max_entries;
     extern const ServerSettingsDouble parquet_metadata_cache_size_ratio;
-    extern const ServerSettingsUInt64 vortex_metadata_cache_size;
-    extern const ServerSettingsUInt64 vortex_metadata_cache_max_entries;
     extern const ServerSettingsUInt64 io_thread_pool_queue_size;
     extern const ServerSettingsBool jemalloc_enable_global_profiler;
     extern const ServerSettingsBool jemalloc_collect_global_profile_samples_in_trace_log;
@@ -434,7 +430,6 @@ namespace ServerSetting
     extern const ServerSettingsUInt64 min_allocation_size_to_log_stack_trace;
     extern const ServerSettingsUInt64 min_allocation_size_to_throw_on_memory_limit;
     extern const ServerSettingsUInt64 mmap_cache_size;
-    extern const ServerSettingsUInt64 format_schema_cache_max_entries;
     extern const ServerSettingsString mutation_workload;
     extern const ServerSettingsString query_condition_cache_policy;
     extern const ServerSettingsUInt64 query_condition_cache_size;
@@ -621,6 +616,8 @@ namespace ProfileEvents
     extern const Event InterfacePostgreSQLReceiveBytes;
 }
 
+namespace fs = std::filesystem;
+
 int mainEntryClickHouseServer(int argc, char ** argv);
 int mainEntryClickHouseServer(int argc, char ** argv)
 {
@@ -639,12 +636,8 @@ int mainEntryClickHouseServer(int argc, char ** argv)
 
             /// Other values disable watchdog explicitly.
         }
-#if !defined(OS_WINDOWS)
-        /// The watchdog is a process that forks the server and waits for it. Windows has no `fork`, so there it is
-        /// not set up by default, and asking for it explicitly is an error (see `BaseDaemon::setupWatchdog`).
         else if (!isatty(STDIN_FILENO) && !isatty(STDOUT_FILENO) && !isatty(STDERR_FILENO))
             app.shouldSetupWatchdog(argv[0]);
-#endif
     }
 
     try
@@ -693,8 +686,8 @@ std::string getCanonicalPath(std::string && path, const std::string & base = {})
     Poco::trimInPlace(path);
     if (path.empty())
         throw Exception(ErrorCodes::INVALID_CONFIG_PARAMETER, "path configuration parameter is empty");
-    if (!base.empty() && pathFromString(path).is_relative())
-        path = pathToGenericString(fs::weakly_canonical(pathFromString(base) / pathFromString(path)));
+    if (!base.empty() && fs::path(path).is_relative())
+        path = pathToGenericString(fs::weakly_canonical(fs::path(base) / path));
     if (path.back() != '/')
         path += '/';
     return std::move(path);
@@ -781,8 +774,9 @@ Strings getInterserverListenHosts(const Poco::Util::AbstractConfiguration & conf
     return getListenHosts(config);
 }
 
-/// The running listeners that authenticate users.
+/// The running listeners that authenticate users, each with the user that a connection without a user name gets.
 std::vector<UsersWithoutPasswordWarning::Listener> getUserListeners(
+    const String & global_default_session_user,
     std::initializer_list<const std::vector<ProtocolServerAdapter> *> server_lists)
 {
     std::vector<UsersWithoutPasswordWarning::Listener> listeners;
@@ -797,7 +791,11 @@ std::vector<UsersWithoutPasswordWarning::Listener> getUserListeners(
                 || server.getProtocolType() == ServerType::Type::INTERSERVER_HTTPS)
                 continue;
 
-            listeners.push_back({.host = server.getListenHost()});
+            /// An endpoint of the `protocols` section can override the setting. The override is the one the handlers were
+            /// created with: the current configuration may differ for a server that a reload has not re-created.
+            listeners.push_back(
+                {.host = server.getListenHost(),
+                 .default_session_user = server.getDefaultSessionUser().value_or(global_default_session_user)});
         }
     }
     return listeners;
@@ -933,7 +931,7 @@ void Server::beforeStartingThreads()
     /// right after this, starts them again.
     Jemalloc::setBackgroundThreads(false);
 #endif
-    const std::string startup_directory = pathToString(fs::current_path());
+    const std::string startup_directory = fs::current_path().string();
     isolateFilesystem(
         mode,
         [&](bool with_supervisor)
@@ -1269,7 +1267,8 @@ try
         /// through Server::main is logged by a fully running logger (a stopped channel falls back to
         /// synchronous delivery, but anything already queued waits until the threads run again).
         /// The remap exception is stashed rather than rethrown directly, so the restart happens outside the
-        /// signal-blocking scope: the mask is restored first, and the logging threads inherit this thread's mask.
+        /// signal-blocking scope: the mask is restored first, and the logging threads get the same mask as
+        /// during a normal startup.
         std::exception_ptr remap_exception;
         size_t remapped_size = 0;
 #if USE_JEMALLOC
@@ -1278,7 +1277,8 @@ try
         {
             /// `BaseDaemon::initializeTerminationAndSignalProcessing` has already installed the signal handlers
             /// and started the signal listener thread. Block the asynchronously delivered handled signals in this
-            /// thread first. Once the listener is stopped below, they stay pending for the process: nothing is lost.
+            /// thread first, so that no new record can be queued into the signal pipe from here on. Nothing is
+            /// lost: the signal stays pending for the process and is delivered once the mask is restored below.
             BlockSignalsScope block_signals(asynchronousHandledSignals());
 
 #if USE_JEMALLOC
@@ -1335,8 +1335,8 @@ try
         startAsyncLoggingThreads();
 
         /// Restarted after the logging threads, so that if this throws, the exception is still logged normally.
-        /// A pending process-directed signal waits for the restarted listener thread to take it, and a `SIGTSTP`
-        /// delivered when the mask was restored above only queues a record for it, so nothing is lost.
+        /// A pending signal delivered when the mask was restored above only writes a record into the signal
+        /// pipe; the record waits there until the restarted listener thread picks it up, so it is not lost.
         startSignalListener();
 
         if (remap_exception)
@@ -1807,10 +1807,10 @@ try
                 LOG_INFO(log, "Closed Keeper TCP connections.");
         }
 
-        /// The handlers can read the RAFT state and the context, so wait for them before the dispatcher stops RAFT.
-        server_pool.wait();
-
         global_context->shutdownKeeperDispatcherAfterConnectionsFinish(keeper_tcp_connections == 0);
+
+        /// Wait server pool to avoid use-after-free of destroyed context in the handlers
+        server_pool.wait();
 
         /** Explicitly destroy Context. It is more convenient than in destructor of Server, because logger is still available.
           * At this moment, no one could own shared part of Context.
@@ -1918,7 +1918,7 @@ try
         server_settings[ServerSetting::ai_function_thread_pool_queue_size]);
 
     std::string path_str = getCanonicalPath(String(server_settings[ServerSetting::path]), original_working_directory);
-    fs::path path = pathFromString(path_str);
+    fs::path path = path_str;
 
     /// Check that the process user id matches the owner of the data.
     assertProcessUserMatchesDataOwner(
@@ -2242,11 +2242,8 @@ try
     DateLUT::serverTimezoneInstance();
     LOG_TRACE(log, "Initialized DateLUT with time zone '{}'.", getDateLUTTimeZone(DateLUT::serverTimezoneInstance()));
 
-    {
-        auto macros = std::make_unique<Macros>(config(), "macros", log);
-        macros->setPublicMacros(server_settings[ServerSetting::public_macros]);
-        global_context->setMacros(std::move(macros));
-    }
+    if (config().has("macros"))
+        global_context->setMacros(std::make_unique<Macros>(config(), "macros", log));
 
     /** Directory with 'flags': files indicating temporary settings for the server set by system administrator.
       * Flags may be cleared automatically after being applied by the server.
@@ -2265,7 +2262,7 @@ try
         std::string user_files_path = user_files_path_setting.changed
             ? getCanonicalPath(String(user_files_path_setting.value), path_str) : pathToGenericString(path / "user_files/");
         global_context->setUserFilesPath(user_files_path);
-        fs::create_directories(pathFromString(user_files_path));
+        fs::create_directories(user_files_path);
     }
 
     {
@@ -2280,7 +2277,7 @@ try
         std::string dynamic_udf_path = dynamic_udf_path_setting.changed
             ? getCanonicalPath(String(dynamic_udf_path_setting.value), path_str) : pathToGenericString(path / "dynamic_user_defined_executable_functions/");
         global_context->setDynamicUserDefinedExecutableFunctionsPath(dynamic_udf_path);
-        fs::create_directories(pathFromString(dynamic_udf_path));
+        fs::create_directories(dynamic_udf_path);
     }
 
     /// top_level_domains_lists
@@ -2288,7 +2285,7 @@ try
         const auto & top_level_domains_path_setting = server_settings[ServerSetting::top_level_domains_path];
         std::string top_level_domains_path = top_level_domains_path_setting.changed
             ? getCanonicalPath(String(top_level_domains_path_setting.value), path_str) : pathToGenericString(path / "top_level_domains/");
-        TLDListsHolder::getInstance().parseConfig(pathToGenericString(pathFromString(top_level_domains_path) / ""), config());
+        TLDListsHolder::getInstance().parseConfig(pathToGenericString(fs::path(top_level_domains_path) / ""), config());
     }
 
     {
@@ -2403,7 +2400,6 @@ try
             }
             if (exchange_servers.empty())
                 throw Exception(ErrorCodes::NETWORK_ERROR, "Failed to start ExchangeServer on port {}", streaming_exchange_port);
-            global_context->setStreamingExchangeListenerPort(static_cast<UInt16>(streaming_exchange_port));
         }
     }
 
@@ -2641,15 +2637,6 @@ try
     }
     global_context->setParquetMetadataCache(parquet_metadata_cache_policy, parquet_metadata_cache_size, parquet_metadata_cache_max_entries, parquet_metadata_cache_size_ratio);
 #endif
-#if USE_VORTEX
-    size_t vortex_metadata_cache_size = server_settings[ServerSetting::vortex_metadata_cache_size];
-    if (vortex_metadata_cache_size > max_cache_size)
-    {
-        vortex_metadata_cache_size = max_cache_size;
-        LOG_INFO(log, "Lowered Vortex metadata cache size to {} because the system has limited RAM", formatReadableSizeWithBinarySuffix(vortex_metadata_cache_size));
-    }
-    global_context->setVortexMetadataCache(vortex_metadata_cache_size, server_settings[ServerSetting::vortex_metadata_cache_max_entries]);
-#endif
 
     Names allowed_disks_table_engines;
     splitInto<','>(allowed_disks_table_engines, server_settings[ServerSetting::allowed_disks_for_table_engines].value);
@@ -2804,7 +2791,9 @@ try
     {
         try
         {
-            warning.setListeners(getUserListeners({&servers, &servers_to_start_before_tables, &introspection_servers}));
+            warning.setListeners(getUserListeners(
+                global_context->getServerSettings()[ServerSetting::default_session_user],
+                {&servers, &servers_to_start_before_tables, &introspection_servers}));
         }
         catch (...)
         {
@@ -2878,16 +2867,7 @@ try
                     reload_server_settings[ServerSetting::streaming_exchange_rcvbuf]);
             }
 
-            /// Parsed BEFORE config().replace below, for the same reason as above.
-            auto new_connection_config = Context::parseServerConnectionConfig(*reload_config);
-            const UInt64 new_query_metric_log_collect_interval = QueryMetricLog::parseCollectIntervalMilliseconds(*reload_config);
-
             config().replace("default", loaded_config, PRIO_DEFAULT, true);
-
-            /// Right after the replacement, so that they never disagree with the live config if a later step throws.
-            global_context->setServerConnectionConfig(std::move(new_connection_config));
-            if (auto query_metric_log = global_context->getQueryMetricLog())
-                query_metric_log->setCollectIntervalMilliseconds(new_query_metric_log_collect_interval);
 
             ServerSettings new_server_settings;
             new_server_settings.loadSettingsFromConfig(config());
@@ -2938,7 +2918,7 @@ try
                     formatReadableSizeWithBinarySuffix(current_physical_server_memory),
                     max_server_memory_usage_to_ram_ratio);
             }
-            else if (max_server_memory_usage_to_ram_ratio > 0 && max_server_memory_usage > default_max_server_memory_usage)
+            else if (max_server_memory_usage > default_max_server_memory_usage)
             {
                 max_server_memory_usage = default_max_server_memory_usage;
                 LOG_INFO(log, "Lowered setting 'max_server_memory_usage' to {}"
@@ -3015,11 +2995,7 @@ try
             /// File-only, so `remote_servers` ignores the command line: `Cluster` takes the server's own `tcp_port` from this configuration
             /// to find its local replicas, and with `-- --tcp_port` the replicas on the file's port would become remote.
             global_context->setClustersConfig(loaded_config, has_zookeeper);
-            {
-                auto macros = std::make_unique<Macros>(config(), "macros", log);
-                macros->setPublicMacros(new_server_settings[ServerSetting::public_macros]);
-                global_context->setMacros(std::move(macros));
-            }
+            global_context->setMacros(std::make_unique<Macros>(config(), "macros", log));
             global_context->setExternalAuthenticatorsConfig(config());
 
             global_context->setDashboardsConfig(config());
@@ -3327,9 +3303,6 @@ try
 #if USE_PARQUET
                 global_context->updateParquetMetadataCacheConfiguration(config(), max_cache_size_in_bytes);
 #endif
-#if USE_VORTEX
-                global_context->updateVortexMetadataCacheConfiguration(config(), max_cache_size_in_bytes);
-#endif
             }
 
 #if USE_SSL
@@ -3446,7 +3419,7 @@ try
 
         auto config_getter = [this] () -> const Poco::Util::AbstractConfiguration &
         {
-            return global_context->getConfigRefSlow();
+            return global_context->getConfigRef();
         };
 
         /// `updateServers` does not recreate Keeper listeners, so a config reload must not stop them.
@@ -3780,14 +3753,13 @@ try
     /// Set path for format schema files
     const auto & format_schema_path_setting = server_settings[ServerSetting::format_schema_path];
     fs::path format_schema_path(format_schema_path_setting.changed
-        ? pathFromString(getCanonicalPath(String(format_schema_path_setting.value), path_str)) : path / "format_schemas/");
+        ? fs::path(getCanonicalPath(String(format_schema_path_setting.value), path_str)) : path / "format_schemas/");
     global_context->setFormatSchemaPath(pathToGenericString(format_schema_path));
     fs::create_directories(format_schema_path);
-    FormatSchemaInfo::setCacheMaxEntries(server_settings[ServerSetting::format_schema_cache_max_entries]);
 
     /// Set the path for google proto files
     if (server_settings[ServerSetting::google_protos_path].changed)
-        global_context->setGoogleProtosPath(pathToGenericString(fs::weakly_canonical(pathFromString(server_settings[ServerSetting::google_protos_path].value))));
+        global_context->setGoogleProtosPath(pathToGenericString(fs::weakly_canonical(server_settings[ServerSetting::google_protos_path].value)));
 
     /// Set path for filesystem caches
     {
@@ -4409,7 +4381,7 @@ try
         for (const auto & graphite_key : DB::getMultipleKeysFromConfig(config(), "", "graphite"))
         {
             metrics_transmitters.emplace_back(std::make_unique<MetricsTransmitter>(
-                global_context->getConfigRefSlow(), graphite_key, *async_metrics));
+                global_context->getConfigRef(), graphite_key, *async_metrics));
         }
 
         waitForTerminationRequest();
@@ -4638,6 +4610,7 @@ std::unique_ptr<TCPProtocolStackFactory> Server::buildProtocolStackFromConfig(
     AsynchronousMetrics & async_metrics,
     bool & is_secure,
     ServerType::Type & protocol_type,
+    std::optional<String> & default_session_user,
     bool & authenticates_users)
 {
     /// The default session user for the endpoint: the `default_session_user` key looked up
@@ -4647,7 +4620,7 @@ std::unique_ptr<TCPProtocolStackFactory> Server::buildProtocolStackFromConfig(
     /// It is resolved for the whole `impl` chain up front, because a module can be both typed
     /// (so its handler factory is created while walking the chain) and inherit the setting from
     /// a module it references, which the walk reaches only later.
-    const std::optional<String> default_session_user = getEffectiveDefaultSessionUser(config, "protocols." + protocol);
+    default_session_user = getEffectiveDefaultSessionUser(config, "protocols." + protocol);
     authenticates_users = false;
 
     auto create_factory = [&](const std::string & type, const std::string & conf_name) -> TCPServerConnectionFactory::Ptr
@@ -4861,9 +4834,11 @@ void Server::createServers(
         {
             bool is_secure = false;
             auto protocol_type = ServerType::Type::END;
+            std::optional<String> default_session_user;
             bool authenticates_users = true;
             auto stack = buildProtocolStackFromConfig(
-                config, server_settings, protocol, http_params, async_metrics, is_secure, protocol_type, authenticates_users);
+                config, server_settings, protocol, http_params, async_metrics, is_secure, protocol_type, default_session_user,
+                authenticates_users);
 
             if (stack->empty())
                 throw Exception(ErrorCodes::INVALID_CONFIG_PARAMETER, "Protocol '{}' stack empty", protocol);
@@ -4886,6 +4861,7 @@ void Server::createServers(
                         socket,
                         makeServerParams(server_settings),
                         is_introspection ? TCPServerConnectionFilter::Ptr() : connection_filter));
+                adapter.setDefaultSessionUser(default_session_user);
                 adapter.setAuthenticatesUsers(authenticates_users);
                 return adapter;
             });

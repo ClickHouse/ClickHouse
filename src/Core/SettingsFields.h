@@ -574,13 +574,13 @@ struct SettingFieldMultiEnum final
     ValueType value;
     bool changed = false;
 
-    explicit SettingFieldMultiEnum(ValueType v = ValueType{}) : value{std::move(v)} {}
+    explicit SettingFieldMultiEnum(ValueType v = ValueType{}) : value{v} {}
     explicit SettingFieldMultiEnum(EnumType e) : value{e} {}
     explicit SettingFieldMultiEnum(const Field & f) : value(parseValueFromString(f.safeGet<String>())) {}
     SettingFieldMultiEnum(const SettingFieldMultiEnum &) = default;
     SettingFieldMultiEnum & operator=(const SettingFieldMultiEnum &) = default;
 
-    SettingFieldMultiEnum & operator= (ValueType x) { changed = true; value = std::move(x); return *this; }
+    SettingFieldMultiEnum & operator= (ValueType x) { changed = true; value = x; return *this; }
     SettingFieldMultiEnum & operator= (const Field & x) { parseFromString(x.safeGet<String>()); return *this; }
 
     [[nodiscard]] bool isChanged() const { return changed; }
@@ -645,26 +645,22 @@ private:
 };
 
 /// Setting field for specifying user-defined timezone. It is basically a string, but it needs validation.
-/// The value is the canonical name of the time zone, see `DateLUTImpl::normalizeTimeZoneName`: a name
-/// from `system.time_zones` or `Fixed/UTC±HH:MM:SS`. An alias - an abbreviation like `PST` or an offset
-/// like `+03:00` - is replaced by the name it stands for when it is assigned. The text of the setting
-/// travels further than the session: to the client with every query, to the other servers of a
-/// distributed query, into the commands of a mutation. This way a peer of a version that does not
-/// know the aliases gets a name that it knows.
 struct SettingFieldTimezone final
 {
     String value;
     bool changed = false;
 
-    explicit SettingFieldTimezone(std::string_view str = {}) : value(validatedTimezone(str)) {}
-    explicit SettingFieldTimezone(const String & str) : value(validatedTimezone(str)) {}
-    explicit SettingFieldTimezone(const char * str) : value(validatedTimezone(str)) {}
-    explicit SettingFieldTimezone(const Field & f) : value(validatedTimezone(f.safeGet<String>())) {}
+    explicit SettingFieldTimezone(std::string_view str = {}) { validateTimezone(std::string(str)); value = str; }
+    explicit SettingFieldTimezone(const String & str) { validateTimezone(str); value = str; }
+    explicit SettingFieldTimezone(String && str) { validateTimezone(str); value = std::move(str); }
+    explicit SettingFieldTimezone(const char * str) { validateTimezone(str); value = str; }
+    explicit SettingFieldTimezone(const Field & f) { const String & str = f.safeGet<String>(); validateTimezone(str); value = str; }
     SettingFieldTimezone(const SettingFieldTimezone &) = default;
     SettingFieldTimezone & operator=(const SettingFieldTimezone &) = default;
 
-    SettingFieldTimezone & operator =(std::string_view str) { value = validatedTimezone(str); changed = true; return *this; }
+    SettingFieldTimezone & operator =(std::string_view str) { validateTimezone(std::string(str)); value = str; changed = true; return *this; }
     SettingFieldTimezone & operator =(const String & str) { *this = std::string_view{str}; return *this; }
+    SettingFieldTimezone & operator =(String && str) { validateTimezone(str); value = std::move(str); changed = true; return *this; }
     SettingFieldTimezone & operator =(const char * str) { *this = std::string_view{str}; return *this; }
     SettingFieldTimezone & operator =(const Field & f) { *this = f.safeGet<String>(); return *this; }
 
@@ -681,9 +677,7 @@ struct SettingFieldTimezone final
     void readBinary(ReadBuffer & in);
 
 private:
-    /// The canonical name of the time zone, or an exception if there is no such time zone.
-    /// An empty name stays empty: it stands for the time zone of the server.
-    static String validatedTimezone(std::string_view tz_str);
+    void validateTimezone(const std::string & tz_str);
 };
 
 /// Can keep a value of any type. Used for user-defined settings.

@@ -283,7 +283,7 @@ struct PositionImpl
     /// Search for substring in string.
     static void constantConstantScalar(
         std::string data,
-        const std::string & needle,
+        std::string needle,
         UInt64 start_pos,
         UInt64 & res)
     {

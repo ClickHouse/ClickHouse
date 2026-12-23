@@ -9,10 +9,7 @@
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/UnionNode.h>
 
-#include <Parsers/ASTFunction.h>
-
 #include <Common/Exception.h>
-#include <Common/checkStackSize.h>
 #include <Common/quoteString.h>
 
 #include <base/defines.h>
@@ -105,8 +102,6 @@ struct PlaceholderCollector
 
     void collect(const QueryTreeNodePtr & node, NameSet & bound_names)
     {
-        checkStackSize();
-
         if (!node)
             return;
 
@@ -416,8 +411,6 @@ bool subqueryReferencesIdentifier(const QueryTreeNodePtr & node, const String & 
 /// by it, so it is safe to use as the argument name of a synthesized lambda.
 void collectUsedNames(const QueryTreeNodePtr & node, NameSet & used_names)
 {
-    checkStackSize();
-
     if (!node)
         return;
 
@@ -439,8 +432,6 @@ void collectUsedNames(const QueryTreeNodePtr & node, NameSet & used_names)
 /// becomes the corresponding `tupleElement` chain over the replacement.
 void substituteIdentifier(QueryTreeNodePtr & node, const String & name, const QueryTreeNodePtr & replacement)
 {
-    checkStackSize();
-
     if (!node)
         return;
 
@@ -566,11 +557,6 @@ bool isFunctionComposition(const IQueryTreeNode & node)
 {
     const auto * function_node = node.as<FunctionNode>();
     return function_node && function_node->isOperator() && function_node->getFunctionName() == function_composition_name;
-}
-
-bool isFunctionComposition(const ASTFunction & function)
-{
-    return function.isOperator() && function.name == function_composition_name;
 }
 
 NameSet collectFreePlaceholderNames(const QueryTreeNodePtr & node, const IsHigherOrderFunction & is_higher_order_function)

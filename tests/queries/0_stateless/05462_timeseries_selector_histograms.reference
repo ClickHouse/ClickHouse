@@ -1,12 +1,12 @@
 -- the returned columns are named by return_columns; a table of an earlier version has no histograms to return
-id	Tuple(UInt64, UUID)					
+id	Tuple(UInt64, LowCardinality(UUID))					
 samples	Array(Tuple(DateTime64(3), Float64))					
-id	Tuple(UInt64, UUID)					
+id	Tuple(UInt64, LowCardinality(UUID))					
 histograms	Array(Tuple(timestamp DateTime64(3), is_float Bool, counter_reset_hint Enum8(\'unknown\' = 0, \'reset\' = 1, \'not_reset\' = 2, \'gauge\' = 3), schema Int8, zero_threshold Float64, sum Float64, count_int Int64, zero_count_int Int64, count_float Float64, zero_count_float Float64, positive_int Array(Tuple(index Int32, count Int64)), negative_int Array(Tuple(index Int32, count Int64)), positive_float Array(Tuple(index Int32, count Float64)), negative_float Array(Tuple(index Int32, count Float64)), custom_values Array(Float64)))					
-id	Tuple(UInt64, UUID)					
+id	Tuple(UInt64, LowCardinality(UUID))					
 samples	Array(Tuple(DateTime64(3), Float64))					
 histograms	Array(Tuple(timestamp DateTime64(3), is_float Bool, counter_reset_hint Enum8(\'unknown\' = 0, \'reset\' = 1, \'not_reset\' = 2, \'gauge\' = 3), schema Int8, zero_threshold Float64, sum Float64, count_int Int64, zero_count_int Int64, count_float Float64, zero_count_float Float64, positive_int Array(Tuple(index Int32, count Int64)), negative_int Array(Tuple(index Int32, count Int64)), positive_float Array(Tuple(index Int32, count Float64)), negative_float Array(Tuple(index Int32, count Float64)), custom_values Array(Float64)))					
-id	Tuple(UInt64, UUID)					
+id	Tuple(UInt64, LowCardinality(UUID))					
 timestamp	DateTime64(3)					
 value	Float64					
 id	Tuple(UInt64, LowCardinality(UUID))					

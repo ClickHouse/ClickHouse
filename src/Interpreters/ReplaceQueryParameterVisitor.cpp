@@ -13,7 +13,6 @@
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTCreateHandlerQuery.h>
 #include <Parsers/ASTIdentifier.h>
-#include <Parsers/ASTInsertQuery.h>
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTQueryParameter.h>
 #include <Parsers/ASTQueryWithOutput.h>
@@ -70,13 +69,6 @@ void ReplaceQueryParameterVisitor::visit(ASTPtr & ast)
                  if (const auto * select_query = ast->as<ASTSelectQuery>())
                  {
                      add_clause(select_query->settings());
-                     return clauses;
-                 }
-
-                 /// `INSERT ... SETTINGS param_x = ...` binds `x` for the whole statement, also for `PARTITION BY`.
-                 if (const auto * insert_query = ast->as<ASTInsertQuery>())
-                 {
-                     add_clause(insert_query->settings_ast);
                      return clauses;
                  }
 
@@ -258,23 +250,22 @@ Field ReplaceQueryParameterVisitor::resolveParameterValueAsField(const String & 
     const SerializationPtr & serialization = data_type->getDefaultSerialization();
     try
     {
-        /// The messages of the parser, recorded in `system.errors`, may contain the value.
-        Exception::SuppressErrorCodesScope suppress_error_codes;
         if (name == "_request_body")
             serialization->deserializeWholeText(temp_column, read_buffer, format_settings);
         else
             serialization->deserializeTextEscaped(temp_column, read_buffer, format_settings);
     }
-    catch (const Exception & e)
+    catch (Exception & e)
     {
-        /// The parser's message may contain the value, which may be secret (e.g. a key of `encrypt`).
-        throw Exception(e.code(), "Cannot parse query parameter {{{}:{}}}", name, type_name);
+        e.addMessage("value {} cannot be parsed as {} for query parameter '{}'", value, type_name, name);
+        throw;
     }
 
     if (!read_buffer.eof())
         throw Exception(ErrorCodes::BAD_QUERY_PARAMETER,
-            "Cannot parse query parameter {{{}:{}}} completely: only {} of {} bytes were parsed",
-            name, type_name, read_buffer.count(), value.size());
+            "Value {} cannot be parsed as {} for query parameter '{}'"
+            " because it isn't parsed completely: only {} of {} bytes was parsed: {}",
+            value, type_name, name, read_buffer.count(), value.size(), value.substr(0, read_buffer.count()));
 
     Field literal;
 

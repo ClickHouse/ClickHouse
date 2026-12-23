@@ -606,7 +606,7 @@ String LogInfoCommand::run()
     KeeperLogInfo log_info = keeper_dispatcher.getKeeperLogInfo();
     StringBuffer ret;
 
-    auto append = [&ret] (const String & key, uint64_t value) -> void
+    auto append = [&ret] (String key, uint64_t value) -> void
     {
         writeText(key, ret);
         writeText('\t', ret);
@@ -790,7 +790,9 @@ String ReconfigureCommand::runWithArgument(const std::string & argument)
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Reconfiguration is not enabled on this keeper server");
 
     auto result = keeper_dispatcher.reconfigureClusterFromReconfigureCommand(json);
-    return Poco::JSON::Stringifier::stringify(result, 4);
+    std::ostringstream oss; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
+    Poco::JSON::Stringifier::stringify(result, oss, 4);
+    return oss.str();
 }
 
 }
