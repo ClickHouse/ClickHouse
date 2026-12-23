@@ -53,7 +53,7 @@ private:
     UInt64 armed_deadline = 0;
     friend class ::CancellationChecker_RearmsWaitOnEarlierDeadline_Test;
 
-    static void cancelTask(CancellationChecker::QueryToTrack task);
+    static void cancelTask(const CancellationChecker::QueryToTrack & task);
 
     const LoggerPtr log;
 
