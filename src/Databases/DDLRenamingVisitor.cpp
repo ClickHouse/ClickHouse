@@ -651,34 +651,77 @@ namespace
         {"mergeTreeIndex", 0, false}, {"mergeTreeProjection", 0, false}, {"mergeTreeTextIndex", 0, false},
         {"prometheusQuery", 4, true}, {"prometheusQueryRange", 6, true}, {"timeSeriesData", 2, true},
         {"timeSeriesMetricFamilies", 2, true}, {"timeSeriesMetrics", 2, true}, {"timeSeriesSamples", 2, true},
-        {"timeSeriesSelector", 6, true}, {"timeSeriesTags", 2, true}, {"timeSeriesTimeRanges", 2, true}};
+        {"timeSeriesTags", 2, true}, {"timeSeriesTimeRanges", 2, true}};
+
+    /// Whether `argument` is the database `database`, as a string or an identifier.
+    bool isDatabaseArgument(const IAST & argument, const String & database)
+    {
+        if (const auto * literal = argument.as<ASTLiteral>())
+            return literal->value.getType() == Field::Types::String && literal->value.safeGet<String>() == database;
+        const auto * identifier = dynamic_cast<const ASTIdentifier *>(&argument);
+        return identifier && !identifier->isParam() && identifier->name() == database;
+    }
+
+    /// Whether `argument` is a table of `database`: an identifier `database.t`, or a string `'database.t'` if `qualified_table_string`.
+    bool isTableOfDatabaseArgument(const IAST & argument, const String & database, bool qualified_table_string)
+    {
+        if (const auto * identifier = dynamic_cast<const ASTIdentifier *>(&argument))
+            return !identifier->isParam() && identifier->name_parts.size() == 2 && identifier->name_parts[0] == database;
+        const auto * literal = argument.as<ASTLiteral>();
+        if (!qualified_table_string || !literal || literal->value.getType() != Field::Types::String)
+            return false;
+        auto table_name = QualifiedTableName::tryParseFromString(literal->value.safeGet<String>());
+        return table_name && table_name->database == database;
+    }
+
+    /// Whether `timeSeriesSelector` reads a table of `database`. Its positional arguments are `table, selector` or
+    /// `database, table, selector`, and any argument can be given as `name = value`; with a database the table is not split at a dot.
+    bool timeSeriesSelectorNamesDatabase(const ASTs & arguments, const String & database)
+    {
+        ASTPtr database_argument;
+        ASTPtr table_argument;
+        ASTs positional;
+        for (const auto & argument : arguments)
+        {
+            const auto * equals = argument->as<ASTFunction>();
+            const auto * name = equals && equals->name == "equals" && equals->arguments && equals->arguments->children.size() == 2
+                ? equals->arguments->children[0]->as<ASTIdentifier>()
+                : nullptr;
+            if (!name)
+                positional.push_back(argument);
+            else if (name->name() == "database")
+                database_argument = equals->arguments->children[1];
+            else if (name->name() == "table")
+                table_argument = equals->arguments->children[1];
+        }
+        if (positional.size() == 3)
+            database_argument = positional[0];
+        if (positional.size() == 2 || positional.size() == 3)
+            table_argument = positional[positional.size() - 2];
+
+        if (database_argument)
+            return isDatabaseArgument(*database_argument, database);
+        return table_argument && isTableOfDatabaseArgument(*table_argument, database, /* qualified_table_string = */ true);
+    }
 
     /// Whether the table function `function` reads a table of `database` or is a parameterized view call `database.view(...)`.
     bool tableFunctionNamesDatabase(const ASTFunction & function, const String & database)
     {
         if (function.name.starts_with(database + "."))
             return true;
-        const auto * form = std::ranges::find(local_table_functions, std::string_view(function.name), &LocalTableFunction::name);
-        if (form == std::end(local_table_functions) || !function.arguments || function.arguments->children.empty())
+        if (!function.arguments || function.arguments->children.empty())
             return false;
 
         const auto & arguments = function.arguments->children;
-        const auto * identifier = dynamic_cast<const ASTIdentifier *>(arguments[0].get());
-        if (identifier && identifier->isParam())
+        if (function.name == "timeSeriesSelector")
+            return timeSeriesSelectorNamesDatabase(arguments, database);
+        const auto * form = std::ranges::find(local_table_functions, std::string_view(function.name), &LocalTableFunction::name);
+        if (form == std::end(local_table_functions))
             return false;
-        const auto * literal = arguments[0]->as<ASTLiteral>();
-        if (literal && literal->value.getType() != Field::Types::String)
-            literal = nullptr;
         if (form->database_form_size == 0 || arguments.size() == form->database_form_size)
-            return literal ? literal->value.safeGet<String>() == database : identifier && identifier->name() == database;
-        if (arguments.size() + 1 != form->database_form_size)
-            return false;
-        if (identifier)
-            return identifier->name_parts.size() == 2 && identifier->name_parts[0] == database;
-        if (!literal || !form->qualified_table_string)
-            return false;
-        auto table_name = QualifiedTableName::tryParseFromString(literal->value.safeGet<String>());
-        return table_name && table_name->database == database;
+            return isDatabaseArgument(*arguments[0], database);
+        return arguments.size() + 1 == form->database_form_size
+            && isTableOfDatabaseArgument(*arguments[0], database, form->qualified_table_string);
     }
 
     /// `function`, or a function passed to it as in `loop(mergeTreeIndex(...))`, that names `database`.

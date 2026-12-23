@@ -10,6 +10,8 @@ loop_v: NOT_IMPLEMENTED
 qualified_loop_v: NOT_IMPLEMENTED
 remote_loop_v: NOT_IMPLEMENTED
 ts_literal_v: NOT_IMPLEMENTED
+ts_selector_named_qualified_v: NOT_IMPLEMENTED
+ts_selector_named_v: NOT_IMPLEMENTED
 ts_selector_qualified_v: NOT_IMPLEMENTED
 ts_selector_v: NOT_IMPLEMENTED
 param_v: NOT_IMPLEMENTED

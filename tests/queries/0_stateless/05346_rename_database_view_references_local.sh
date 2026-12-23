@@ -43,8 +43,11 @@ ${CLICKHOUSE_LOCAL} --path "${LOCAL_DIR}" --allow_experimental_time_series_table
     CREATE VIEW ext.qualified_loop_v AS SELECT * FROM loop(f.t) LIMIT 1;
     CREATE VIEW ext.remote_loop_v (x UInt64) AS SELECT x FROM remote('127.0.0.2', (SELECT 'ext' FROM loop('f', 't') LIMIT 1), 't');
     CREATE VIEW ext.ts_literal_v AS SELECT count() AS n FROM timeSeriesSamples('f.ts');
-    CREATE VIEW ext.ts_selector_qualified_v (n UInt64) AS SELECT count() AS n FROM timeSeriesSelector(f.ts, 'm', 0, 1, 'samples');
-    CREATE VIEW ext.ts_selector_v (n UInt64) AS SELECT count() AS n FROM timeSeriesSelector('f', 'ts', 'm', 0, 1, 'samples');
+    CREATE VIEW ext.ts_selector_named_qualified_v (n UInt64) AS SELECT count() AS n FROM timeSeriesSelector(selector = 'm', table = 'f.ts');
+    CREATE VIEW ext.ts_selector_named_v (n UInt64) AS SELECT count() AS n FROM timeSeriesSelector(database = 'f', table = 'ts', selector = 'm');
+    CREATE VIEW ext.ts_selector_qualified_v (n UInt64) AS SELECT count() AS n FROM timeSeriesSelector(f.ts, 'm', min_time = 0, return_columns = 'samples');
+    CREATE VIEW ext.ts_selector_v (n UInt64) AS SELECT count() AS n FROM timeSeriesSelector('f', 'ts', 'm');
+    CREATE VIEW ext.ts_selector_other_v (n UInt64) AS SELECT count() AS n FROM timeSeriesSelector(database = 'ext', table = 'f.ts', selector = 'f');
     CREATE VIEW ext.param_v AS SELECT * FROM f.p(n = 1);
     CREATE VIEW ext.file_v AS SELECT * FROM file('f', 'CSV', 'x UInt64');
     RENAME DATABASE f TO g;
@@ -57,6 +60,10 @@ ${CLICKHOUSE_LOCAL} --path "${LOCAL_DIR}" --allow_experimental_time_series_table
     DROP VIEW ext.remote_loop_v;
     RENAME DATABASE f TO g;
     DROP VIEW ext.ts_literal_v;
+    RENAME DATABASE f TO g;
+    DROP VIEW ext.ts_selector_named_qualified_v;
+    RENAME DATABASE f TO g;
+    DROP VIEW ext.ts_selector_named_v;
     RENAME DATABASE f TO g;
     DROP VIEW ext.ts_selector_qualified_v;
     RENAME DATABASE f TO g;
