@@ -199,30 +199,24 @@ MergeTreeIndexReadResultPtr MergeTreeIndexBuildContext::getPreparedIndexReadResu
     return index_read_result;
 }
 
-/// A mark that the primary key skips against the top-K threshold has all its rows beyond the threshold, so the
-/// `__topKFilter` would have dropped all of them. With the filter as a conjunct of the PREWHERE, the mark does not
-/// match the PREWHERE either, and the query condition cache entry of the PREWHERE is salted with the top-K plan
-/// (see `MergeTreeSelectProcessor::read`), so it is only reused by the same plan over the same parts.
-static bool prewhereFiltersByTopKThreshold(const PrewhereInfoPtr & prewhere_info, const MergeTreeReaderSettings & reader_settings)
+bool MergeTreeSelectProcessor::canPrunePrewhereByTopK(
+    const PrewhereInfo & prewhere, const MergeTreeReaderSettings & settings, const String * column_name)
 {
-    if (!prewhere_info || !reader_settings.query_condition_cache_top_k_salt)
+    /// The threshold depends on the other parts too. A cached rejection is safe only when
+    /// the cache key includes the top-K plan, the part set and any later filter.
+    if (settings.use_query_condition_cache && !settings.query_condition_cache_top_k_salt)
         return false;
 
-    const ActionsDAG::Node * output = nullptr;
-    for (const auto * node : prewhere_info->prewhere_actions.getOutputs())
-    {
-        if (node->result_name == prewhere_info->prewhere_column_name)
-        {
-            output = node;
-            break;
-        }
-    }
-    if (!output || !VirtualColumnUtils::isDeterministicAllowingTopKFilter(output))
+    const auto * output = prewhere.prewhere_actions.tryFindInOutputs(prewhere.prewhere_column_name);
+    if (!output || (settings.use_query_condition_cache && !VirtualColumnUtils::isDeterministicAllowingTopKFilter(output)))
         return false;
 
-    auto is_top_k_filter = [](const ActionsDAG::Node * node)
+    auto is_top_k_filter = [column_name](const ActionsDAG::Node * node)
     {
-        return node->type == ActionsDAG::ActionType::FUNCTION && node->function_base->getName() == "__topKFilter";
+        if (node->type != ActionsDAG::ActionType::FUNCTION || node->function_base->getName() != "__topKFilter")
+            return false;
+        return !column_name || (node->children.size() == 1 && node->children.front()->type == ActionsDAG::ActionType::INPUT
+            && node->children.front()->result_name == *column_name);
     };
     if (is_top_k_filter(output))
         return true;
@@ -255,7 +249,8 @@ MergeTreeSelectProcessor::MergeTreeSelectProcessor(
           reader_settings_.force_short_circuit_execution,
           reader_settings_.read_ahead_prewhere_columns))
     , reader_settings(reader_settings_)
-    , prewhere_filters_by_top_k_threshold(prewhereFiltersByTopKThreshold(prewhere_info, reader_settings))
+    , prewhere_filters_by_top_k_threshold(
+          reader_settings.use_query_condition_cache && prewhere_info && canPrunePrewhereByTopK(*prewhere_info, reader_settings))
     , result_header(transformHeader(pool->getHeader(), row_level_filter, prewhere_info))
     , merge_tree_index_build_context(std::move(merge_tree_index_build_context_))
     , lazy_materializing_rows(std::move(lazy_materializing_rows_))

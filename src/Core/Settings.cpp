@@ -1364,6 +1364,15 @@ Equality with a constant string is not moved for this reason: it is still applie
 Supported for reading from `MergeTree` tables and from the `Parquet` format. In `Parquet`, the filter is applied to pages with
 the `PLAIN`, `DELTA_LENGTH_BYTE_ARRAY`, `DELTA_BYTE_ARRAY`, and dictionary encodings.
 
+For `MergeTree` parts written with `string_serialization_version = 'adaptive'`, the reader can skip a
+whole granule if no row can match. It checks the empty string separately and uses up to 64 bytes of the smallest
+and largest non-empty strings. A truncated upper bound includes every string with that prefix.
+
+The reader can check comparisons with constants in `PREWHERE` or, when there is no `PREWHERE`, in `WHERE`.
+It can also use the current threshold of `ORDER BY column LIMIT n` without collation, or the exact keys of
+a join that discards unmatched rows. See `enable_join_runtime_filters` and `join_runtime_filter_exact_values_limit`.
+These granule checks are disabled for `FINAL`.
+
 Possible values:
 
 - 0 — Disabled.
@@ -6392,6 +6401,11 @@ Possible values:
 )", 0) \
     DECLARE(Bool, optimize_min_max_from_files, true, R"(
 Enables or disables computing `min` and `max` of columns from the statistics stored in data files instead of reading the data, for queries whose only aggregate functions are `min` and `max` of table columns, without `GROUP BY` and without filters. It applies to the table function/engine `file` with the `Parquet` and `Vortex` formats (not to files inside archives), for integer (up to 64 bits), date, date-time and decimal columns: in `Parquet` if the column chunk statistics are present in every row group, in `Vortex` if the file statistics record the exact minimum and maximum.
+
+For top-level `String` columns in `Wide` parts of `MergeTree` written with
+`string_serialization_version = 'adaptive'`, complete granules can also supply statistics.
+Without filters or `GROUP BY`, the reader can use bounds for `min` and `max`, or byte counts
+when the only aggregates are `sum` and `avg` of string lengths such as `sum(s.size)`.
 
 Possible values:
 

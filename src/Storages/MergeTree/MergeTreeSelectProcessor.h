@@ -155,6 +155,11 @@ public:
         const FilterDAGInfoPtr & row_level_filter,
         const PrewhereInfoPtr & prewhere_info);
 
+    /// A granule beyond the threshold must fail `PREWHERE` even when the reader skips it before
+    /// evaluating the predicate. If `column_name` is given, the filter must compare that input directly.
+    static bool canPrunePrewhereByTopK(
+        const PrewhereInfo & prewhere, const MergeTreeReaderSettings & settings, const String * column_name = nullptr);
+
     Block getHeader() const { return result_header; }
 
     /// Reads a single MergeTreeReadTask in a stateless manner.

@@ -294,8 +294,9 @@ size_t tryTopKThroughJoin(QueryPlan::Node * parent_node, QueryPlan::Nodes & node
 
 /// move `ORDER BY ... LIMIT n` below an `ARRAY JOIN` whose joined columns are not sort keys, so fewer rows are expanded
 size_t tryTopKThroughArrayJoin(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes, const Optimization::ExtraSettings & settings);
-/// Let a format source answer key-less, unfiltered `min` / `max` of its columns from format statistics.
-size_t tryMinMaxFromFormatStatistics(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes, const Optimization::ExtraSettings & settings);
+
+/// Uses stored bounds for `min` and `max`, or byte counts for `sum` and `avg` of string lengths.
+size_t tryAggregateFromFormatStatistics(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes, const Optimization::ExtraSettings & settings);
 
 /// Whether the plan-based parallel replicas may make this `MergeTree` read part of a shipped fragment.
 bool mergeTreeReadCanBeShipped(const ReadFromMergeTree & read);
@@ -339,7 +340,7 @@ inline const auto & getOptimizations()
         {tryTopKThroughJoin, "topKThroughJoin", &QueryPlanOptimizationSettings::top_k_through_join},
         /// after `liftUpArrayJoin`, so the sort keys are already computed below the `ARRAY JOIN`
         {tryTopKThroughArrayJoin, "topKThroughArrayJoin", &QueryPlanOptimizationSettings::top_k_through_array_join},
-        {tryMinMaxFromFormatStatistics, "minMaxFromFormatStatistics", &QueryPlanOptimizationSettings::min_max_from_files},
+        {tryAggregateFromFormatStatistics, "aggregateFromFormatStatistics", &QueryPlanOptimizationSettings::min_max_from_files},
     });
 
     return optimizations;

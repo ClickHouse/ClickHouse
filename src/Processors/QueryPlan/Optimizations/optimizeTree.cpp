@@ -1178,6 +1178,21 @@ void optimizeTreeSecondPass(
     if (optimization_settings.use_shuffle_for_order_by_rand && !optimization_settings.make_distributed_plan)
         traverseQueryPlan(stack, root, [&](auto & frame_node) { useShuffleForOrderByRand(frame_node); });
 
+    /// Only the final expression directly above the read can prove a length has no other uses.
+    if (!optimization_settings.make_distributed_plan)
+    {
+        traverseQueryPlan(stack, root, [](QueryPlan::Node & node)
+        {
+            if (node.children.size() != 1)
+                return;
+            auto * read = typeid_cast<ReadFromMergeTree *>(node.children.front()->step.get());
+            if (!read)
+                return;
+            if (const auto * expression = typeid_cast<const ExpressionStep *>(node.step.get()))
+                read->setStringSizePredicates(expression->getExpression());
+        });
+    }
+
     /// After every pass that merges, splits or moves expression steps.
     disableCompilationOverAtMostOneRow(root);
 

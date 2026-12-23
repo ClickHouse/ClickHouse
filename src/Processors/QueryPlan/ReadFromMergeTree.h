@@ -586,6 +586,9 @@ public:
         query_info.parallel_replicas_coordinated_under_storage_name = true;
     }
 
+    void setStringAggregation(MergeTreeReaderSettings::StringAggregation mode) { reader_settings.string_aggregation = mode; }
+    void setStringSizePredicates(const ActionsDAG & actions);
+
     bool supportsDataflowStatisticsCollection() const override { return !isQueryWithFinal(); }
 
     /// Sets the read tasks for text indexes and adds their virtual columns for reading.
@@ -948,6 +951,12 @@ private:
     /// what still happens with `make_distributed_plan`, and is pinned by
     /// `05153_join_runtime_filters_index_analysis_modes`.
     VectorWithMemoryTracking<RuntimeFilterIndexAnalysisDescriptor> join_runtime_filters_for_index_analysis;
+
+    /// Only a bare `String` key can use the stored granule bounds. Copy these descriptors when
+    /// rebuilding the read step, just like the descriptors for primary and skip indexes above.
+    RuntimeFilterIndexAnalysisDescriptors join_runtime_filters_for_string_ranges;
+    void addJoinRuntimeFilterForStringRanges(const RuntimeFilterIndexAnalysisDescriptor & descriptor);
+    void configureStringGranuleReads(bool use_sampling, const RuntimeFilterLookupPtr & runtime_filter_lookup);
 
     /// Row policy / prewhere deferred to after FINAL, if needed
     FilterDAGInfoPtr deferred_row_level_filter;

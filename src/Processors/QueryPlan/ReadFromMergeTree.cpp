@@ -98,6 +98,7 @@
 #include <Storages/MergeTree/MergeTreeWhereOptimizer.h>
 #include <Storages/MergeTree/RangesInDataPart.h>
 #include <Storages/MergeTree/RequestResponse.h>
+#include <Storages/MergeTree/extractStringRangeFilters.h>
 #include <Storages/Statistics/ConditionSelectivityEstimator.h>
 #include <Storages/StorageSnapshot.h>
 #include <Storages/VirtualColumnUtils.h>
@@ -3795,6 +3796,9 @@ void ReadFromMergeTree::addJoinRuntimeFilterIndexAnalysisOnDataRead(const Runtim
         return;
     }
 
+    if (descriptor.getKeyNode().type == ActionsDAG::ActionType::INPUT && isString(descriptor.getKeyNode().result_type))
+        addJoinRuntimeFilterForStringRanges(descriptor);
+
     /// Prunable only if in the primary key or has a minmax/set/bloom_filter skip index.
     const auto & primary_key_columns = metadata.getPrimaryKey().column_names;
     const bool is_primary_key_column = descriptor.readsAnyOf(primary_key_columns);
@@ -3819,10 +3823,22 @@ void ReadFromMergeTree::addJoinRuntimeFilterIndexAnalysisOnDataRead(const Runtim
         filter_id, key_name, is_primary_key_column, has_applicable_skip_index);
 }
 
+void ReadFromMergeTree::addJoinRuntimeFilterForStringRanges(const RuntimeFilterIndexAnalysisDescriptor & descriptor)
+{
+    const bool is_registered = std::ranges::any_of(join_runtime_filters_for_string_ranges, [&](const auto & registered)
+    {
+        return registered.filter_id == descriptor.filter_id && registered.getKeyNode().result_name == descriptor.getKeyNode().result_name;
+    });
+    if (!is_registered)
+        join_runtime_filters_for_string_ranges.push_back(descriptor);
+}
+
 void ReadFromMergeTree::copyJoinRuntimeFilterIndexAnalysisDescriptors(const ReadFromMergeTree & replaced_step)
 {
     for (const auto & descr : replaced_step.join_runtime_filters_for_index_analysis)
         addJoinRuntimeFilterIndexAnalysisOnDataRead(descr);
+    for (const auto & descr : replaced_step.join_runtime_filters_for_string_ranges)
+        addJoinRuntimeFilterForStringRanges(descr);
 }
 
 void ReadFromMergeTree::buildPartitionPruningIndexes(
@@ -5240,6 +5256,13 @@ bool ReadFromMergeTree::readsInOrder() const
     return reader_settings.read_in_order;
 }
 
+void ReadFromMergeTree::setStringSizePredicates(const ActionsDAG & actions)
+{
+    auto predicates = extractStringSizePredicates(actions);
+    if (!predicates.empty())
+        reader_settings.string_size_predicates = std::make_shared<const StringSizePredicates>(std::move(predicates));
+}
+
 void ReadFromMergeTree::updatePrewhereInfo(const PrewhereInfoPtr & prewhere_info_value)
 {
     query_info.prewhere_info = prewhere_info_value;
@@ -6500,6 +6523,91 @@ bool ReadFromMergeTree::workerIndexAnalysisCanPruneReceivedMarks() const
         || (query_info.row_level_filter && has_set_from_tuple(query_info.row_level_filter->actions));
 }
 
+void ReadFromMergeTree::configureStringGranuleReads(bool use_sampling, const RuntimeFilterLookupPtr & runtime_filter_lookup)
+{
+    /// Storage can reuse the IDs on disk independently of lazy replication in joins and array functions.
+    reader_settings.allow_replicated_strings = true;
+
+    /// `FINAL` can need a rejected row to resolve versions. Vector search selects rows separately,
+    /// and policies can change the visible rows or values before the query reads them.
+    const bool can_prune = !query_info.isFinal() && !vector_search_parameters && !query_info.row_level_filter
+        && !data.hasEnabledMaskingPolicies(context);
+    const bool can_substitute = can_prune && !use_sampling && !reader_settings.read_in_order;
+    const bool all_rows = can_substitute && !query_info.prewhere_info && !query_info.filter_actions_dag
+        && !getFilterActionsDAG() && !query_info.input_order_info;
+
+    /// Bounds and byte totals describe every row of a granule. Share observed extrema only
+    /// between readers of the same column in this aggregation.
+    using Mode = MergeTreeReaderSettings::StringAggregation;
+    if (!all_rows)
+    {
+        reader_settings.string_aggregation = Mode::None;
+        reader_settings.string_size_predicates.reset();
+    }
+    const auto mode = reader_settings.string_aggregation;
+    if (mode == Mode::Min || mode == Mode::Max || mode == Mode::MinMax)
+    {
+        auto bounds = std::make_shared<StringAggregateBoundsByColumn>();
+        for (const auto & column : *getOutputHeader())
+            if (isString(column.type))
+                bounds->emplace(column.name, std::make_shared<StringAggregateBounds>(mode != Mode::Max, mode != Mode::Min));
+        reader_settings.string_aggregate_bounds = std::move(bounds);
+    }
+
+    if (!can_prune || !context->getSettingsRef()[Setting::apply_string_filters_during_scan])
+    {
+        reader_settings.string_size_predicates.reset();
+        return;
+    }
+
+    /// A later `WHERE` can reject more rows than the cached `PREWHERE` predicate. When both
+    /// exist, only the latter can decide which granules to skip during the early read.
+    StringRangeFilters range_filters;
+    if (query_info.prewhere_info)
+    {
+        const auto & prewhere = *query_info.prewhere_info;
+        if (prewhere.need_filter)
+        {
+            if (can_substitute)
+            {
+                /// Keep raw lengths for every output column. The reader chain also checks for
+                /// inputs that a later default expression may need in this part.
+                auto predicates = extractStringSizePredicates(prewhere.prewhere_actions);
+                std::erase_if(predicates, [&](const auto & entry) { return getOutputHeader()->has(entry.first); });
+                if (!predicates.empty())
+                    reader_settings.string_size_predicates = std::make_shared<const StringSizePredicates>(std::move(predicates));
+            }
+
+            range_filters = extractStringRangeFilters(prewhere.prewhere_actions, prewhere.prewhere_column_name, context);
+            if (top_k_filter_info && isString(top_k_filter_info->data_type) && !top_k_filter_info->threshold_tracker->getCollator()
+                && MergeTreeSelectProcessor::canPrunePrewhereByTopK(prewhere, reader_settings, &top_k_filter_info->column_name))
+            {
+                range_filters[top_k_filter_info->column_name].push_back(makeTopKStringRangeFilter(top_k_filter_info->threshold_tracker));
+            }
+        }
+    }
+    else if (query_info.filter_actions_dag)
+    {
+        const auto & filter_dag = *query_info.filter_actions_dag;
+        range_filters = extractStringRangeFilters(filter_dag, filter_dag.getOutputs().front()->result_name, context);
+    }
+
+    /// Exact build-side keys belong to this query. Another join must never reuse a rejection
+    /// recorded in the query condition cache.
+    if (runtime_filter_lookup && !join_runtime_filters_for_string_ranges.empty() && !reader_settings.use_query_condition_cache
+        && context->getSettingsRef()[Setting::enable_join_runtime_filters_index_analysis])
+    {
+        MapWithMemoryTracking<String, RuntimeFilterIndexAnalysisDescriptors> descriptors_by_column;
+        for (const auto & descr : join_runtime_filters_for_string_ranges)
+            descriptors_by_column[descr.getKeyNode().result_name].push_back(descr);
+        for (auto & [column_name, descriptors] : descriptors_by_column)
+            range_filters[column_name].push_back(makeJoinRuntimeStringRangeFilter(std::move(descriptors), runtime_filter_lookup, context));
+    }
+
+    if (!range_filters.empty())
+        reader_settings.string_range_filters = std::make_shared<const StringRangeFilters>(std::move(range_filters));
+}
+
 void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[maybe_unused]] const BuildQueryPipelineSettings & settings)
 {
     /// A distributed worker reads its per-read bucket task parameter: the coordinator's marks, whether it
@@ -6886,8 +6994,11 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
 
     /// The build side registers a join runtime filter in the lookup of the thread's query context, which is not always this step's context.
     RuntimeFilterLookupPtr runtime_filter_lookup;
-    if (auto query_context = CurrentThread::tryGetQueryContext(); query_context && !join_runtime_filters_for_index_analysis.empty())
+    if (auto query_context = CurrentThread::tryGetQueryContext();
+        query_context && (!join_runtime_filters_for_index_analysis.empty() || !join_runtime_filters_for_string_ranges.empty()))
         runtime_filter_lookup = query_context->getRuntimeFilterLookup();
+
+    configureStringGranuleReads(result.sampling.use_sampling, runtime_filter_lookup);
 
     /// Now check if we have to use primary-key or skip indexes for join pruning
     bool runtime_prune_primary_key = false;

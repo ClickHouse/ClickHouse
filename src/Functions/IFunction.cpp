@@ -767,6 +767,14 @@ ColumnPtr IExecutableFunction::execute(
         if (isLazyReplicationUseful(result))
             return ColumnReplicated::create(result, common_replicated_indexes);
 
+        /// When a predicate maps the two stored values to [0, 1], indexing that result
+        /// with [1, 0, 1] gives the index column itself. Keep its immutable buffer.
+        if (result->size() == 2 && typeid_cast<const ColumnUInt8 *>(common_replicated_indexes.get()))
+        {
+            const auto * mask = typeid_cast<const ColumnUInt8 *>(result.get());
+            if (mask && mask->getData()[0] == 0 && mask->getData()[1] == 1)
+                return common_replicated_indexes;
+        }
         return result->index(*common_replicated_indexes, 0);
     }
 
