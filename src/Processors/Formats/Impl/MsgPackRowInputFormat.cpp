@@ -351,7 +351,7 @@ static void insertNull(IColumn & column, DataTypePtr type, UInt8 * read, bool nu
     if (checkAndInsertLowCardinality(column, type, insert_func))
         return;
 
-    if (!type->isNullable())
+    if (!canContainNull(*type))
     {
         if (!null_as_default)
             throw Exception(
@@ -366,7 +366,7 @@ static void insertNull(IColumn & column, DataTypePtr type, UInt8 * read, bool nu
         return;
     }
 
-    assert_cast<ColumnNullable &>(column).insertDefault();
+    column.insertDefault();
 }
 
 static void insertUUID(IColumn & column, DataTypePtr type, const char * value, size_t size)

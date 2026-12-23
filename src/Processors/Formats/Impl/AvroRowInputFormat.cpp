@@ -835,13 +835,12 @@ AvroDeserializer::DeserializeFn AvroDeserializer::createDeserializeFn(const avro
             break;
         }
         case avro::AVRO_NULL:
-            if (target.isNullable())
+            if (canContainNull(*target_type))
             {
                 return [](IColumn & column, avro::Decoder & decoder)
                 {
-                    ColumnNullable & col = assert_cast<ColumnNullable &>(column);
                     decoder.decodeNull();
-                    col.insertDefault();
+                    column.insertDefault();
                     return true;
                 };
             }
@@ -1215,8 +1214,17 @@ void AvroDeserializer::Action::deserializeNested(MutableColumns & columns, avro:
         total += n;
         for (size_t i = 0; i < n; ++i)
         {
-            for (size_t j = 0; j != nested_deserializers.size(); ++j)
-                ext.read_columns[nested_column_indexes[j]] = nested_deserializers[j](*nested_columns[j], decoder);
+            size_t read_index = 0;
+            for (const auto & field_action : nested_field_actions)
+            {
+                if (const auto * deserialize = std::get_if<DeserializeFn>(&field_action))
+                {
+                    ext.read_columns[nested_column_indexes[read_index]] = (*deserialize)(*nested_columns[read_index], decoder);
+                    ++read_index;
+                }
+                else
+                    std::get<SkipFn>(field_action)(decoder);
+            }
         }
     }
 
@@ -1323,24 +1331,31 @@ AvroDeserializer::Action AvroDeserializer::createAction(
             nested_types[Nested::splitName(name).second] = assert_cast<const DataTypeArray *>(type.get())->getNestedType();
         }
 
-        /// Create nested deserializer for each nested column.
-        VectorWithMemoryTracking<DeserializeFn> nested_deserializers;
+        /// Read or skip every field in Avro schema order to keep the decoder at the next record boundary.
+        VectorWithMemoryTracking<Action::NestedFieldAction> nested_field_actions;
+        nested_field_actions.reserve(nested_avro_node->leaves());
         VectorWithMemoryTracking<size_t> nested_indexes;
+        nested_indexes.reserve(nested_types.size());
         for (int i = 0; i != static_cast<int>(nested_avro_node->leaves()); ++i)
         {
             const auto & name = nested_avro_node->nameAt(i);
-            if (!nested_types.contains(name))
-                return AvroDeserializer::Action(createSkipFn(node));
-            size_t nested_column_index = header.getPositionByName(Nested::concatenateName(current_path, name));
-            column_found[nested_column_index] = true;
+            const auto & field = nested_avro_node->leafAt(i);
+            const auto type = nested_types.find(name);
+            if (type == nested_types.end())
+            {
+                nested_field_actions.emplace_back(createSkipFn(field));
+                continue;
+            }
+
             current_column_name = Nested::concatenateName(current_path, name);
-            auto nested_deserializer = createDeserializeFn(
-                nested_avro_node->leafAt(i), nested_types[name], appendAvroUUID2Path(appendAvroUUID2Path(uuid2_path, "element"), name));
-            nested_deserializers.emplace_back(nested_deserializer);
+            const size_t nested_column_index = header.getPositionByName(current_column_name);
+            nested_field_actions.emplace_back(
+                createDeserializeFn(field, type->second, appendAvroUUID2Path(appendAvroUUID2Path(uuid2_path, "element"), name)));
             nested_indexes.push_back(nested_column_index);
+            column_found[nested_column_index] = true;
         }
 
-        return AvroDeserializer::Action(nested_indexes, nested_deserializers);
+        return AvroDeserializer::Action(std::move(nested_indexes), std::move(nested_field_actions));
     }
     else
     {
@@ -2237,7 +2252,7 @@ import DataTypeMapping from '/snippets/data-types-matching.mdx';
 | Setting                                     | Description                                                                                         | Default |
 |---------------------------------------------|-----------------------------------------------------------------------------------------------------|---------|
 | `input_format_avro_allow_missing_fields`    | Whether to use a default value instead of throwing an error when a field is not found in the schema. | `0`     |
-| `input_format_avro_null_as_default`         | Whether to use a default value instead of throwing an error when inserting a `null` value into a non-nullable column. |   `0`   |
+| `input_format_null_as_default`              | Whether to use a default value instead of throwing an error when inserting a `null` value into a column that cannot store `NULL`. |   `1`   |
 | `output_format_avro_codec`                  | Compression algorithm for Avro output files. Possible values: `null`, `deflate`, `snappy`, `zstd`, `bzip2`, `xz`.|         |
 | `output_format_avro_sync_interval`          | Sync marker frequency in Avro files (in bytes). | `16384` |
 | `output_format_avro_string_column_pattern`  | Regular expression to identify `String` columns for Avro string type mapping. By default, ClickHouse `String` columns are written as Avro `bytes` type.                                 |         |
@@ -2336,7 +2351,7 @@ Each message uses the Confluent wire format: a magic byte (`0x00`) followed by a
 | Setting                                              | Description                                                                                         | Default |
 |------------------------------------------------------|-----------------------------------------------------------------------------------------------------|---------|
 | `input_format_avro_allow_missing_fields`             | Whether to use a default value instead of throwing an error when a field is not found in the schema. | `0`     |
-| `input_format_avro_null_as_default`                  | Whether to use a default value instead of throwing an error when inserting a `null` value into a non-nullable column. |   `0`   |
+| `input_format_null_as_default`                       | Whether to use a default value instead of throwing an error when inserting a `null` value into a column that cannot store `NULL`. |   `1`   |
 | `format_avro_schema_registry_url`                    | The Confluent Schema Registry URL. For basic authentication, URL-encoded credentials can be included directly in the URL path. |         |
 | `format_avro_schema_registry_connection_timeout`     | Connection timeout in seconds for the Schema Registry HTTP client (used for both schema fetch and registration). Must be greater than 0; a value of 600 (10 minutes) or more is reduced to 599. | `1`     |
 | `format_avro_schema_registry_send_timeout`           | Send timeout in seconds for the Schema Registry HTTP client. Must be greater than 0; a value of 600 (10 minutes) or more is reduced to 599. | `1`     |

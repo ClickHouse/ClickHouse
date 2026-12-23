@@ -198,6 +198,10 @@ private:
     PartEntryPtr getOrCreateEntry(const MergeTreePartInfo & part) const;
     PartEntryPtr findEntry(const MergeTreePartInfo & part) const;
 
+    /// Throws ABORTED if `entry` is no longer the one indexed for `part`. The removals a reader can overtake (a drop,
+    /// a force-detach) erase it under the exclusive parts lock that takes the part out of the set.
+    void throwIfRemovedDuringRead(const MergeTreePartInfo & part, const PartEntry & entry) const;
+
     /// The part in {Active, Outdated}, or null. The returned pointer IS the pin on its directory.
     DataPartPtr findPart(const MergeTreePartInfo & info) const;
 
@@ -254,7 +258,7 @@ private:
     std::vector<Version> pinVersions(PartEntry & entry, CSN newest) const;
 
     /// Read one version's bytes, from whichever of the two names its writer filed it under.
-    DeleteBitmapPtr readVersion(const IMergeTreeDataPart & part, const Version & version) const;
+    DeleteBitmapPtr readVersion(const IMergeTreeDataPart & part, const PartEntry & entry, const Version & version) const;
 
     LoggerPtr log;
     /// Co-owned with `Context`, so it cannot dangle; null when bitmap caching is off.
