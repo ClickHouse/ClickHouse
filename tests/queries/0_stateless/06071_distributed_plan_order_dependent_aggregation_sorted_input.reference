@@ -1,0 +1,22 @@
+-- keeps the order
+1	999
+0	0	999	999
+1	1	997	996
+2	2	998	996
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+-- the aggregation is not split, the sort stays distributed
+0	1
+0	1
+-- still split
+1
+1
+1
