@@ -78,6 +78,10 @@ namespace DB
 ///   {"id": "a", "op": "aggregate", "input": "r", "keys": ["city", "day"], "grouping_sets": [["city", "day"], ["day"], []],
 ///    "aggregates": ["sum(total) AS total", "grouping(city, day) AS level"]}
 ///
+/// A row of a subtotal or of a grouping set does not group by some of the keys. Such a key has the default value of
+/// its type in that row, or `NULL` when the node has `"use_nulls": true`. The setting `group_by_use_nulls` has no
+/// effect on a document.
+///
 /// A `union` node returns the rows of all its inputs. The inputs have the same number of columns, a column of the
 /// result is the columns of the inputs in the same position, and it has the name that the first input gives it.
 ///
@@ -226,6 +230,8 @@ struct PlanDocument
         String grouping;
         /// `aggregate`: the sets of keys of `GROUPING SETS`. Each element is the text of one of `keys`.
         VectorWithMemoryTracking<Names> grouping_sets;
+        /// `aggregate` with `grouping` or `grouping_sets`: a key that a row does not group by is `NULL` in that row.
+        bool use_nulls = false;
         /// `distinct`: the rows leave the node in the order of its input.
         bool keeps_order = false;
         /// `window`: the rows of the input come in the order of the node, so the node does not sort them.

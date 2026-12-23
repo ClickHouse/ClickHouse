@@ -1109,10 +1109,11 @@ private:
             const auto & partial_node = document.nodes[input_owner_index];
             if (checkedExpressions(partial_node.keys, partial_node, "a key") != keys
                 || checkedExpressionsWithAliases(partial_node.aggregates, partial_node, "an aggregate") != aggregates
-                || partial_node.grouping != node.grouping || partial_node.grouping_sets != node.grouping_sets)
+                || partial_node.grouping != node.grouping || partial_node.grouping_sets != node.grouping_sets
+                || partial_node.use_nulls != node.use_nulls)
                 throw Exception(ErrorCodes::BAD_ARGUMENTS,
                     "Plan document: the final aggregate node '{}' and its partial aggregate node '{}' must have the same keys, "
-                    "the same aggregates and the same fields `grouping` and `grouping_sets`", node.id, partial_node.id);
+                    "the same aggregates and the same fields `grouping`, `grouping_sets` and `use_nulls`", node.id, partial_node.id);
         }
 
         auto input = importNode(document.nodes[input_owner_index].inputs.front());
@@ -1127,7 +1128,11 @@ private:
         if (!node.grouping.empty())
             select += node.grouping == "rollup" ? " WITH ROLLUP" : " WITH CUBE";
 
-        auto plan = planSelect(index, select, makeInputs(std::move(input)), Context::createCopy(context), input_owner_index);
+        /// The node says if a key that a row of a subtotal does not group by is `NULL`, so the session does not.
+        auto node_context = Context::createCopy(context);
+        node_context->setSetting("group_by_use_nulls", node.use_nulls);
+
+        auto plan = planSelect(index, select, makeInputs(std::move(input)), node_context, input_owner_index);
         if (node.phase == PlanDocument::Phase::Final)
             nameKeysOfExchangesAbovePartial(index, planNamesOfAggregationKeys(node, keys, plan));
         return plan;

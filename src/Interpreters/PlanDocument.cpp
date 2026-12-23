@@ -269,6 +269,7 @@ PlanDocument::Node parseNode(FieldReader & reader, const String & what, NodeRefe
             node.phase = parsePhase(reader, what);
             node.grouping = reader.getStringOr("grouping", "");
             node.grouping_sets = reader.getListsOfStringsOrEmpty("grouping_sets");
+            node.use_nulls = reader.getBoolOr("use_nulls", false);
             break;
         case NodeKind::Sort:
             node.sort_by = reader.getStrings("by");
@@ -390,6 +391,10 @@ void checkNodeFields(const PlanDocument::Node & node)
             "Plan document: the aggregate node '{}' has the field 'grouping', so it must have keys", node.id);
     if (!node.grouping_sets.empty())
         checkGroupingSets(node);
+    if (node.use_nulls && node.grouping.empty() && node.grouping_sets.empty())
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "Plan document: the aggregate node '{}' has the field 'use_nulls', so it must have the field 'grouping' or "
+            "'grouping_sets'", node.id);
     if (node.kind == NodeKind::Limit && !node.limit && node.offset == 0)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Plan document: the limit node '{}' has no limit and no offset", node.id);
     if (node.kind == NodeKind::LimitBy && node.keys.empty())
@@ -756,6 +761,8 @@ void writeNode(const PlanDocument & document, const PlanDocument::Node & node, W
                 writer.field("grouping", node.grouping);
             if (!node.grouping_sets.empty())
                 writer.field("grouping_sets", node.grouping_sets);
+            if (node.use_nulls)
+                writer.flag("use_nulls");
             break;
         case NodeKind::Sort:
             writer.field("by", node.sort_by);

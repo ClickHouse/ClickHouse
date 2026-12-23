@@ -902,10 +902,10 @@ private:
             return exportFilling(*filling, std::move(inputs.at(0)));
         if (const auto * distinct = typeid_cast<const DistinctStep *>(&step))
             return exportDistinct(*distinct, std::move(inputs.at(0)));
-        if (typeid_cast<const RollupStep *>(&step))
-            return exportSubtotals("rollup", std::move(inputs.at(0)));
-        if (typeid_cast<const CubeStep *>(&step))
-            return exportSubtotals("cube", std::move(inputs.at(0)));
+        if (const auto * rollup = typeid_cast<const RollupStep *>(&step))
+            return exportSubtotals("rollup", rollup->isGroupByUseNulls(), std::move(inputs.at(0)));
+        if (const auto * cube = typeid_cast<const CubeStep *>(&step))
+            return exportSubtotals("cube", cube->isGroupByUseNulls(), std::move(inputs.at(0)));
         if (const auto * union_step = typeid_cast<const UnionStep *>(&step))
             return exportUnion(*union_step, std::move(inputs));
         if (const auto * intersect_or_except = typeid_cast<const IntersectOrExceptStep *>(&step))
@@ -983,7 +983,7 @@ private:
     /// The step merges the aggregation states of its input, adds the rows of the subtotals and gives the values of the
     /// aggregate functions. With the aggregation that makes the states it is one `aggregate` node. With exchanges
     /// between the two steps, the aggregation is the partial node and this step is the final node.
-    Relation exportSubtotals(const char * grouping, Relation input)
+    Relation exportSubtotals(const char * grouping, bool use_nulls, Relation input)
     {
         const size_t partial_position = positionBelowExchanges(input.node);
         if (!isPartial(document.nodes[partial_position], NodeKind::Aggregate) || !document.nodes[partial_position].grouping.empty()
@@ -993,6 +993,7 @@ private:
                 "the states, with only exchanges between them");
 
         document.nodes[partial_position].grouping = grouping;
+        document.nodes[partial_position].use_nulls = use_nulls;
         if (partial_position == input.node)
         {
             document.nodes[partial_position].phase = PlanDocument::Phase::Single;
@@ -1006,6 +1007,7 @@ private:
         node.aggregates = std::move(aggregates);
         node.phase = PlanDocument::Phase::Final;
         node.grouping = grouping;
+        node.use_nulls = use_nulls;
         return Relation{.node = document.nodes.size() - 1, .columns = input.columns};
     }
 
@@ -1766,6 +1768,8 @@ private:
             for (const auto & key : set.used_keys)
                 keys_of_set.push_back(identifierText(names.get(key)));
         }
+        /// Without grouping sets the step makes no row that does not group by one of its keys.
+        node.use_nulls = aggregating.isGroupingSets() && aggregating.isGroupByUseNulls();
         return Relation{.node = document.nodes.size() - 1, .columns = std::move(result_columns)};
     }
 
@@ -1805,11 +1809,13 @@ private:
         auto keys = partial.keys;
         auto aggregates = partial.aggregates;
         auto grouping_sets = partial.grouping_sets;
+        const bool use_nulls = partial.use_nulls;
 
         auto & node = addNode(NodeKind::Aggregate, "aggregate", {input.node});
         node.keys = std::move(keys);
         node.aggregates = std::move(aggregates);
         node.grouping_sets = std::move(grouping_sets);
+        node.use_nulls = use_nulls;
         node.phase = PlanDocument::Phase::Final;
         return Relation{.node = document.nodes.size() - 1, .columns = input.columns};
     }
