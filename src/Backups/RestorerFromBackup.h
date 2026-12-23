@@ -6,6 +6,7 @@
 #include <Parsers/ASTBackupQuery.h>
 #include <Storages/IStorage_fwd.h>
 #include <Common/ThreadPool_fwd.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/ZooKeeper/ZooKeeperRetries.h>
 
 #include <filesystem>
@@ -65,6 +66,9 @@ public:
     /// Adds a data restore task which will be later returned by getDataRestoreTasks().
     /// This function can be called by implementations of IStorage::restoreFromBackup() in inherited storage classes.
     void addDataRestoreTask(DataRestoreTask && new_task);
+
+    /// Keep a storage guard alive until all restore tasks (including nested ones) have joined, even on failure.
+    void addDataRestoreGuard(std::shared_ptr<void> guard);
 
     /// Returns the list of access entities to restore.
     AccessEntitiesToRestore getAccessEntitiesToRestore(const String & data_path_in_backup) const;
@@ -155,6 +159,8 @@ private:
 
     String current_stage;
 
+    /// Destroy after any unscheduled tasks. The destructor joins outstanding work before destroying either member.
+    VectorWithMemoryTracking<std::shared_ptr<void>> data_restore_guards TSA_GUARDED_BY(mutex);
     std::vector<DataRestoreTask> data_restore_tasks TSA_GUARDED_BY(mutex);
     std::unique_ptr<AccessRestorerFromBackup> access_restorer TSA_GUARDED_BY(mutex);
 

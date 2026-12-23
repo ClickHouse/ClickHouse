@@ -12,191 +12,65 @@
 #include <Storages/TimeSeries/PrometheusQueryToSQL/getGridAggregateFunctionArguments.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/fixedAtModifier.h>
 #include <Storages/TimeSeries/timeSeriesTypesToAST.h>
+#include <unordered_map>
 
 
 namespace DB::PrometheusQueryToSQL
 {
 
-namespace
+const FunctionOverRangeInfo * getFunctionOverRangeInfo(std::string_view function_name)
 {
-    struct ImplInfo
-    {
-        std::string_view ch_function_name;
-        bool drop_metric_name = true;
-
-        /// The aggregate function returns a sample's value (can be Float32), a sample's timestamp (a DateTime type) or a count (UInt64)
-        /// instead of Float64, so the result must be cast.
-        bool needs_cast_to_float64 = false;
+    static const std::unordered_map<std::string_view, FunctionOverRangeInfo> impl_map = {
+        {"rate",
+         {.ch_function_name = "timeSeriesRateToGrid", .rollup = RollupPolicy::Counter}},
+        {"increase",
+         {.ch_function_name = "timeSeriesIncreaseToGrid", .rollup = RollupPolicy::Counter}},
+        {"irate",
+         {.ch_function_name = "timeSeriesInstantRateToGrid", .rollup = RollupPolicy::Counter}},
+        {"delta",
+         {.ch_function_name = "timeSeriesDeltaToGrid"}},
+        {"idelta",
+         {.ch_function_name = "timeSeriesInstantDeltaToGrid"}},
+        {"first_over_time",
+         {.ch_function_name = "timeSeriesFirstToGrid", .rollup = RollupPolicy::PerStep, .drop_metric_name = false, .needs_cast_to_float64 = true}},
+        {"ts_of_first_over_time",
+         {.ch_function_name = "timeSeriesTimestampOfFirstToGrid", .rollup = RollupPolicy::PerStep, .needs_cast_to_float64 = true}},
+        {"last_over_time",
+         {.ch_function_name = "timeSeriesLastToGrid", .rollup = RollupPolicy::PerStep, .drop_metric_name = false, .needs_cast_to_float64 = true}},
+        {"ts_of_last_over_time",
+         {.ch_function_name = "timeSeriesTimestampOfLastToGrid", .rollup = RollupPolicy::PerStep, .needs_cast_to_float64 = true}},
+        {"max_over_time",
+         {.ch_function_name = "timeSeriesMaxToGrid", .rollup = RollupPolicy::PerStep, .needs_cast_to_float64 = true}},
+        {"ts_of_max_over_time",
+         {.ch_function_name = "timeSeriesTimestampOfMaxToGrid", .rollup = RollupPolicy::PerStep, .needs_cast_to_float64 = true}},
+        {"min_over_time",
+         {.ch_function_name = "timeSeriesMinToGrid", .rollup = RollupPolicy::PerStep, .needs_cast_to_float64 = true}},
+        {"ts_of_min_over_time",
+         {.ch_function_name = "timeSeriesTimestampOfMinToGrid", .rollup = RollupPolicy::PerStep, .needs_cast_to_float64 = true}},
+        {"present_over_time",
+         {.ch_function_name = "timeSeriesPresentToGrid", .rollup = RollupPolicy::PerStep, .needs_cast_to_float64 = true}},
+        {"deriv",
+         {.ch_function_name = "timeSeriesDerivToGrid"}},
+        {"changes",
+         {.ch_function_name = "timeSeriesChangesToGrid", .needs_cast_to_float64 = true}},
+        {"resets",
+         {.ch_function_name = "timeSeriesResetsToGrid", .needs_cast_to_float64 = true}},
+        {"sum_over_time",
+         {.ch_function_name = "timeSeriesSumToGrid", .rollup = RollupPolicy::PerStep}},
+        {"avg_over_time",
+         {.ch_function_name = "timeSeriesAvgToGrid", .rollup = RollupPolicy::PerStep}},
+        {"count_over_time",
+         {.ch_function_name = "timeSeriesCountToGrid", .rollup = RollupPolicy::PerStep, .needs_cast_to_float64 = true}},
+        {"mad_over_time",
+         {.ch_function_name = "timeSeriesMadToGrid", .rollup = RollupPolicy::PerStep}},
+        {"stddev_over_time",
+         {.ch_function_name = "timeSeriesStddevToGrid", .rollup = RollupPolicy::NonOverlappingWindows}},
+        {"stdvar_over_time",
+         {.ch_function_name = "timeSeriesStdvarToGrid", .rollup = RollupPolicy::NonOverlappingWindows}},
     };
 
-    /// Returns information about how the specified prometheus function is implemented.
-    /// Returns nullptr if not found.
-    const ImplInfo * getImplInfo(std::string_view function_name)
-    {
-        static const std::unordered_map<std::string_view, ImplInfo> impl_map = {
-            {"rate",
-             {
-                 "timeSeriesRateToGrid",
-                 /* drop_metric_name = */ true,
-             }},
-
-            {"increase",
-             {
-                 "timeSeriesIncreaseToGrid",
-                 /* drop_metric_name = */ true,
-             }},
-
-            {"irate",
-             {
-                 "timeSeriesInstantRateToGrid",
-                 /* drop_metric_name = */ true,
-             }},
-
-            {"delta",
-             {
-                 "timeSeriesDeltaToGrid",
-                 /* drop_metric_name = */ true,
-             }},
-
-            {"idelta",
-             {
-                 "timeSeriesInstantDeltaToGrid",
-                 /* drop_metric_name = */ true,
-             }},
-
-            {"first_over_time",
-             {
-                 "timeSeriesFirstToGrid",
-                 /* drop_metric_name = */ false,
-                 /* needs_cast_to_float64 = */ true,
-             }},
-
-            {"ts_of_first_over_time",
-             {
-                 "timeSeriesTimestampOfFirstToGrid",
-                 /* drop_metric_name = */ true,
-                 /* needs_cast_to_float64 = */ true,
-             }},
-
-            {"last_over_time",
-             {
-                 "timeSeriesLastToGrid",
-                 /* drop_metric_name = */ false,
-                 /* needs_cast_to_float64 = */ true,
-             }},
-
-            {"ts_of_last_over_time",
-             {
-                 "timeSeriesTimestampOfLastToGrid",
-                 /* drop_metric_name = */ true,
-                 /* needs_cast_to_float64 = */ true,
-             }},
-
-            {"max_over_time",
-             {
-                 "timeSeriesMaxToGrid",
-                 /* drop_metric_name = */ true,
-                 /* needs_cast_to_float64 = */ true,
-             }},
-
-            {"ts_of_max_over_time",
-             {
-                 "timeSeriesTimestampOfMaxToGrid",
-                 /* drop_metric_name = */ true,
-                 /* needs_cast_to_float64 = */ true,
-             }},
-
-            {"min_over_time",
-             {
-                 "timeSeriesMinToGrid",
-                 /* drop_metric_name = */ true,
-                 /* needs_cast_to_float64 = */ true,
-             }},
-
-            {"ts_of_min_over_time",
-             {
-                 "timeSeriesTimestampOfMinToGrid",
-                 /* drop_metric_name = */ true,
-                 /* needs_cast_to_float64 = */ true,
-             }},
-
-            {"present_over_time",
-             {
-                 "timeSeriesPresentToGrid",
-                 /* drop_metric_name = */ true,
-                 /* needs_cast_to_float64 = */ true,
-             }},
-
-            {"deriv",
-             {
-                 "timeSeriesDerivToGrid",
-                 /* drop_metric_name = */ true,
-             }},
-
-            {"changes",
-             {
-                 "timeSeriesChangesToGrid",
-                 /* drop_metric_name = */ true,
-                 /* needs_cast_to_float64 = */ true,
-             }},
-
-            {"resets",
-             {
-                 "timeSeriesResetsToGrid",
-                 /* drop_metric_name = */ true,
-                 /* needs_cast_to_float64 = */ true,
-             }},
-
-            {"sum_over_time",
-             {
-                 "timeSeriesSumToGrid",
-                 /* drop_metric_name = */ true,
-             }},
-
-            {"avg_over_time",
-             {
-                 "timeSeriesAvgToGrid",
-                 /* drop_metric_name = */ true,
-             }},
-
-            {"count_over_time",
-             {
-                 "timeSeriesCountToGrid",
-                 /* drop_metric_name = */ true,
-                 /* needs_cast_to_float64 = */ true,
-             }},
-
-            {"mad_over_time",
-             {
-                 "timeSeriesMadToGrid",
-                 /* drop_metric_name = */ true,
-             }},
-
-            {"stddev_over_time",
-             {
-                 "timeSeriesStddevToGrid",
-                 /* drop_metric_name = */ true,
-             }},
-
-            {"stdvar_over_time",
-             {
-                 "timeSeriesStdvarToGrid",
-                 /* drop_metric_name = */ true,
-             }},
-        };
-
-        auto it = impl_map.find(function_name);
-        if (it == impl_map.end())
-            return nullptr;
-
-        return &it->second;
-    }
-}
-
-
-bool isFunctionOverRange(std::string_view function_name)
-{
-    return getImplInfo(function_name) != nullptr;
+    auto it = impl_map.find(function_name);
+    return it == impl_map.end() ? nullptr : &it->second;
 }
 
 
@@ -217,7 +91,7 @@ SQLQueryPiece applyFunctionOverRange(
     ConverterContext & context,
     std::optional<bool> drop_metric_name)
 {
-    const auto * impl_info = getImplInfo(function_name);
+    const auto * impl_info = getFunctionOverRangeInfo(function_name);
     chassert(impl_info);
 
     auto node_range = context.node_range_getter.getEvaluationRange(node);

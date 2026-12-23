@@ -402,6 +402,8 @@ namespace DB
     PAUSEABLE_ONCE(backup_pause_on_start) \
     PAUSEABLE_ONCE(restore_pause_on_start) \
     PAUSEABLE_ONCE(restore_pause_before_data_restore_tasks) \
+    PAUSEABLE_ONCE(time_series_pause_before_truncating_targets) \
+    PAUSEABLE(time_series_rollup_pause_before_publish) \
     ONCE(backup_metadata_finder_fail_to_track_task) \
     PAUSEABLE_ONCE(backups_pause_before_publishing_progress) \
     REGULAR(backups_hold_registration_until_ddl_worker_stops) \

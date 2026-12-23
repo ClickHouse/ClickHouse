@@ -232,6 +232,9 @@ struct SelectQueryInfo
     /// Whether the table expression has the STREAM modifier.
     [[nodiscard]] bool isStream() const;
 
+    /// Whether a read limit can end the scan successfully after only part of the input.
+    [[nodiscard]] bool mayStopReadingEarly() const;
+
     /// The `SAMPLE` and `SAMPLE ... OFFSET` ratios of the table expression.
     [[nodiscard]] std::optional<TableExpressionModifiers::Rational> getSampleSizeRatio() const;
     [[nodiscard]] std::optional<TableExpressionModifiers::Rational> getSampleOffsetRatio() const;

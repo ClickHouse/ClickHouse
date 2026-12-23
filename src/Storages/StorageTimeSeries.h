@@ -12,6 +12,7 @@
 namespace DB
 {
 class TimeSeriesDeduplicationCache;
+class TimeSeriesRollupCache;
 using TimeSeriesDeduplicationCachePtr = std::shared_ptr<TimeSeriesDeduplicationCache>;
 struct TimeSeriesSettings;
 using TimeSeriesSettingsPtr = std::shared_ptr<const TimeSeriesSettings>;
@@ -75,8 +76,11 @@ public:
     TimeSeriesDeduplicationCachePtr getTagsDeduplicationCache() const;
     TimeSeriesDeduplicationCachePtr getMetricFamiliesDeduplicationCache() const;
 
-    /// Clears the caches used by inserts, so that the next insert writes all its rows to the target tables.
-    /// It's called by `TRUNCATE TABLE` and by `SYSTEM DROP TIME SERIES CACHES`.
+    std::shared_ptr<TimeSeriesRollupCache> getRollupCache() const { return rollup_cache; }
+    bool canUseRollupCache(const ContextPtr & local_context) const;
+
+    /// Clears the caches used by inserts and the PromQL rollup cache.
+    /// Called by `SYSTEM CLEAR TIME SERIES CACHES`. Truncation also blocks publication until all targets are cleared.
     void clearCaches();
 
     void readImpl(
@@ -108,6 +112,7 @@ public:
         ContextPtr local_context) override;
 
     void drop() override;
+    void shutdown(bool is_drop) override;
     void dropInnerTableIfAny(bool sync, ContextPtr local_context) override;
 
     /// Forward the size guard onto every inner target table that `dropInnerTableIfAny`
@@ -168,6 +173,8 @@ private:
 
     std::vector<Target> targets;
     bool has_inner_tables = false;
+
+    std::shared_ptr<TimeSeriesRollupCache> rollup_cache;
 
     mutable std::mutex caches_mutex;
     TimeSeriesDeduplicationCachePtr tags_deduplication_cache TSA_GUARDED_BY(caches_mutex);

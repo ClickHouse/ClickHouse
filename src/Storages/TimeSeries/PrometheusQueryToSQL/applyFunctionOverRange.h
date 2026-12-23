@@ -3,14 +3,37 @@
 #include <Storages/TimeSeries/PrometheusQueryToSQL/SQLQueryPiece.h>
 
 #include <optional>
+#include <string_view>
 
 
 namespace DB::PrometheusQueryToSQL
 {
 
-/// Returns whether the specified string is the name of a prometheus function taking a range vector.
-/// Examples: rate(), idelta(), last_over_time().
-bool isFunctionOverRange(std::string_view function_name);
+/// Only opt in functions whose results are independent of the requested range boundaries.
+enum class RollupPolicy
+{
+    Disabled,
+    PerStep,
+    Counter,
+    NonOverlappingWindows,
+};
+
+struct FunctionOverRangeInfo
+{
+    std::string_view ch_function_name;
+    RollupPolicy rollup = RollupPolicy::Disabled;
+    bool drop_metric_name = true;
+    /// Convert non-`Float64` samples, timestamps and counts to the PromQL value type.
+    bool needs_cast_to_float64 = false;
+};
+
+/// Lookup shared by SQL translation and rollup selection. Returns nullptr for unknown functions.
+const FunctionOverRangeInfo * getFunctionOverRangeInfo(std::string_view function_name);
+
+inline bool isFunctionOverRange(std::string_view function_name)
+{
+    return getFunctionOverRangeInfo(function_name) != nullptr;
+}
 
 /// Applies a prometheus function taking a range vector.
 SQLQueryPiece applyFunctionOverRange(

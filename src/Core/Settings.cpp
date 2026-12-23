@@ -12951,6 +12951,18 @@ Sets the evaluation time to be used with promql dialect, as a Unix timestamp in 
 Maximum resolution of a range query in the Prometheus HTTP API (`/api/v1/query_range`). As in Prometheus, the query is rejected if `(end - start) / step` is greater than this value. 0 means no limit. The [prometheusQueryRange](/reference/functions/table-functions/prometheusQueryRange) table function is not limited.
 )", PRIVATE_PREVIEW, \
         {"26.11", 0, 11000, "New setting to limit the resolution of a range query in the Prometheus HTTP API, as in Prometheus."}) \
+    DECLARE(Bool, use_time_series_rollup_cache, false, R"(
+Cache historical results of supported PromQL range queries over local `TimeSeries` tables. Supported rollup subexpressions are cached independently. For example, the two rates in `rate(a[5m]) / rate(b[5m])` can reuse results from separate queries. For short live ranges, counter subexpressions stay in the parent query when the uncached tail and its lookback cover at least half the input interval. Queries on the same time grid reuse blocks of up to 128 evaluation points and compute missing intervals. When expanding both ends of a historical range, a single scan covers the entire grid if more than half the points are missing. The `TimeSeries` table settings `rollup_cache_size_bytes` and `rollup_cache_expiration_seconds` control the cache capacity and block lifetime. Setting either to 0 disables caching for that table. Backfills through the `TimeSeries` table invalidate blocks whose input windows overlap the write. Blocks older than the last 64 backfills expire conservatively. After changing inner tables directly, use `SYSTEM CLEAR TIME SERIES CACHES` to prevent stale results.
+)", PRIVATE_PREVIEW, \
+        {"27.1", false, false, "New setting to reuse overlapping PromQL range results."}) \
+    DECLARE(UInt64, time_series_rollup_cache_read_ahead_steps, 7, R"(
+Maximum number of extra stable steps to compute when a historical single-metric `rate`, `increase` or `irate` query extends a cached grid by one step. Read-ahead stays within the same storage buckets and cache block, one lookback window and one eighth of the query span. It never includes the recent interval excluded by `time_series_rollup_cache_timestamp_offset`. Zero disables read-ahead.
+)", PRIVATE_PREVIEW, \
+        {"27.1", 0, 7, "Amortize storage scans for advancing historical PromQL counter queries."}) \
+    DECLARE(UInt64, time_series_rollup_cache_timestamp_offset, 300, R"(
+Only cache PromQL evaluation points older than this many seconds plus one evaluation step.
+)", PRIVATE_PREVIEW, \
+        {"27.1", 300, 300, "New setting to exclude recent PromQL results from caching."}) \
     DECLARE(Bool, promql_push_down_label_matchers, true, R"(
 Copies the label matchers of one side of a PromQL binary operator to the selectors of the other side for the labels the operator matches series by, so `b / on(job) a{job="x"}` reads only the series of `b` with `job="x"`.
 A matcher is not copied where the series it filters out could make Prometheus report duplicate series: into the "one" side of the operator unless it is an aggregation by the matched labels, into an operator between two vectors other than `and` and `unless`, and through a function over a range or an operator with a scalar unless its input is one metric selected by name.

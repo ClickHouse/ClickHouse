@@ -224,7 +224,7 @@ namespace
         + ", `max_time` SimpleAggregateFunction(max, DateTime64(3))" + DEFAULT_TIMESTAMP_CODEC + DEFAULT_SAMPLES_CODECS + DEFAULT_HISTOGRAMS_CODECS;
     const String DEFAULT_SAMPLES_ENGINE = "AggregatingMergeTree PARTITION BY toYYYYMM(toDateTime64(bucket, 0, 'UTC') - 1) ORDER BY (id, bucket) "
         "SETTINGS index_granularity = 256, index_granularity_bytes = 262144";
-    const String DEFAULT_RECENT_SAMPLES_ENGINE = "AggregatingMergeTree PARTITION BY toStartOfInterval(toDateTime(bucket, 'UTC') - 1, toIntervalHour(5)) ORDER BY (id, bucket) "
+    const String DEFAULT_RECENT_SAMPLES_ENGINE = "AggregatingMergeTree PARTITION BY toStartOfInterval(toDateTime(bucket, 'UTC') - 1, toIntervalHour(5)) ORDER BY (bucket, id) "
         "TTL toDateTime(bucket) + toIntervalSecond(345600) SETTINGS index_granularity = 256, index_granularity_bytes = 131072, ttl_only_drop_parts = 1";
 
     const String DEFAULT_TAGS_INDEX = ", INDEX tags_idx tags TYPE text(tokenizer = 'keyValuePairs') GRANULARITY 100000000";
@@ -980,7 +980,7 @@ TEST_F(NormalizeTimeSeriesDefinitionTest, RecentSamplesEngineSettings)
     /// A declared partition key is kept.
     definition = normalizeNewTable("CREATE TABLE db.ts ENGINE = TimeSeries RECENT SAMPLES ENGINE = AggregatingMergeTree PARTITION BY toYYYYMM(bucket)");
     EXPECT_EQ(extractInnerEngine(definition, "RECENT SAMPLES"),
-        "AggregatingMergeTree PARTITION BY toYYYYMM(bucket) ORDER BY (id, bucket) TTL toDateTime(bucket) + toIntervalSecond(345600) "
+        "AggregatingMergeTree PARTITION BY toYYYYMM(bucket) ORDER BY (bucket, id) TTL toDateTime(bucket) + toIntervalSecond(345600) "
         "SETTINGS index_granularity = 256, index_granularity_bytes = 131072, ttl_only_drop_parts = 1");
 
     /// In the earlier versions `bucket` is the start of the bucket: the partition key takes it as is, and the TTL adds the step of the buckets.
@@ -1025,6 +1025,26 @@ TEST_F(NormalizeTimeSeriesDefinitionTest, RecentSamplesEngineSettings)
             "RECENT SAMPLES ENGINE = ReplicatedMergeTree('/clickhouse/tables/{shard}/ts_recent_samples', '{replica}') "
             "PARTITION BY toYYYYMM(timestamp) ORDER BY (id, timestamp) TTL toDateTime(timestamp) + toIntervalSecond(100)"));
     EXPECT_EQ(extractInnerEngine(custom_partition_copy, "RECENT SAMPLES"), bucketed_replicated_engine);
+}
+
+
+TEST_F(NormalizeTimeSeriesDefinitionTest, RecentSamplesSortingKeyByVersion)
+{
+    const auto old_version = versionSetting(TimeSeriesVersion::MIN_WITH_BUCKET_FIRST_RECENT_SAMPLES - 1);
+    const auto old = normalizeNewTable("CREATE TABLE db.src ENGINE = TimeSeries SETTINGS " + old_version);
+    EXPECT_TRUE(extractInnerEngine(old, "RECENT SAMPLES").contains("ORDER BY (id, bucket)")) << old;
+
+    const auto upgraded = normalizeNewTableAs("CREATE TABLE db.copy AS db.src ENGINE = TimeSeries", old);
+    EXPECT_EQ(extractInnerEngine(upgraded, "RECENT SAMPLES"), DEFAULT_RECENT_SAMPLES_ENGINE);
+    EXPECT_EQ(extractInnerEngine(upgraded, "SAMPLES"), DEFAULT_SAMPLES_ENGINE);
+
+    const auto pinned = normalizeNewTableAs("CREATE TABLE db.copy AS db.src ENGINE = TimeSeries SETTINGS " + old_version,
+        normalizeNewTable("CREATE TABLE db.src ENGINE = TimeSeries"));
+    EXPECT_TRUE(extractInnerEngine(pinned, "RECENT SAMPLES").contains("ORDER BY (id, bucket)")) << pinned;
+
+    const auto custom = normalizeNewTable("CREATE TABLE db.src ENGINE = TimeSeries RECENT SAMPLES ENGINE = AggregatingMergeTree ORDER BY (id, bucket)");
+    const auto copy = normalizeNewTableAs("CREATE TABLE db.copy AS db.src ENGINE = TimeSeries", custom);
+    EXPECT_TRUE(extractInnerEngine(copy, "RECENT SAMPLES").contains("ORDER BY (id, bucket)")) << copy;
 }
 
 

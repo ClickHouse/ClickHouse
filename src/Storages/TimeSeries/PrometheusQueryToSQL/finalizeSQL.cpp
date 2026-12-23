@@ -326,7 +326,7 @@ namespace
 
 
     /// Finalizes a SQL query returning a range vector as two columns "tags", "samples".
-    ASTPtr finalizeRangeVectorAsSQL(SQLQueryPiece && result, ConverterContext & context)
+    ASTPtr finalizeRangeVectorAsSQL(SQLQueryPiece && result, ConverterContext & context, bool sort_range_result)
     {
         chassert(result.type == ResultType::RANGE_VECTOR);
 
@@ -545,8 +545,11 @@ namespace
         builder.having = std::move(having);
 
         /// Data from range queries comes sorted alphabetically by tags.
-        builder.order_by.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Tags));
-        builder.order_direction = 1;
+        if (sort_range_result)
+        {
+            builder.order_by.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Tags));
+            builder.order_direction = 1;
+        }
 
         builder.with = std::move(context.subqueries);
         if (result.select_query)
@@ -561,7 +564,7 @@ namespace
 }
 
 
-ASTPtr finalizeSQL(SQLQueryPiece && result, ConverterContext & context)
+ASTPtr finalizeSQL(SQLQueryPiece && result, ConverterContext & context, bool sort_range_result)
 {
     ASTPtr res;
 
@@ -577,7 +580,7 @@ ASTPtr finalizeSQL(SQLQueryPiece && result, ConverterContext & context)
             res = finalizeInstantVectorAsSQL(std::move(result), context);
             break;
         case ResultType::RANGE_VECTOR:
-            res = finalizeRangeVectorAsSQL(std::move(result), context);
+            res = finalizeRangeVectorAsSQL(std::move(result), context, sort_range_result);
             break;
     }
 

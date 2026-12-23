@@ -1,10 +1,13 @@
 #include <base/pathToString.h>
 #include <Storages/StorageTimeSeries.h>
 
+#include <Access/ContextAccess.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeString.h>
 #include <Core/Settings.h>
 #include <Core/UUID.h>
+#include <Common/FailPoint.h>
+#include <Common/ServerOwnedMemory.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/InterpreterCreateQuery.h>
@@ -27,6 +30,7 @@
 #include <Storages/StorageFactory.h>
 #include <Storages/StorageProxy.h>
 #include <Storages/TimeSeries/TimeSeriesDeduplicationCache.h>
+#include <Storages/TimeSeries/TimeSeriesRollupCache.h>
 #include <DataTypes/TimeSeries/TimeSeriesHistogramsColumns.h>
 #include <Storages/TimeSeries/TimeSeriesSink.h>
 #include <Parsers/Prometheus/CreateQueryTimeSeriesSettings.h>
@@ -38,6 +42,7 @@
 #include <Storages/TimeSeries/createTimeSeriesInnerTable.h>
 #include <Storages/TimeSeries/makeASTSelectFromTimeSeries.h>
 #include <Storages/TimeSeries/normalizeTimeSeriesDefinition.h>
+#include <Storages/getEffectiveRowPolicyFilter.h>
 #include <base/insertAtEnd.h>
 #include <mutex>
 #include <boost/algorithm/string.hpp>
@@ -63,6 +68,11 @@ namespace ProfileEvents
 
 namespace DB
 {
+namespace FailPoints
+{
+    extern const char time_series_pause_before_truncating_targets[];
+}
+
 namespace Setting
 {
     extern const SettingsBool enable_time_series_table;
@@ -72,6 +82,8 @@ namespace TimeSeriesSetting
 {
     extern const TimeSeriesSettingsUInt64 metric_families_deduplication_cache_expiration_seconds;
     extern const TimeSeriesSettingsUInt64 metric_families_deduplication_cache_size_bytes;
+    extern const TimeSeriesSettingsUInt64 rollup_cache_expiration_seconds;
+    extern const TimeSeriesSettingsUInt64 rollup_cache_size_bytes;
     extern const TimeSeriesSettingsUInt64 tags_deduplication_cache_expiration_seconds;
     extern const TimeSeriesSettingsUInt64 tags_deduplication_cache_size_bytes;
     extern const TimeSeriesSettingsUInt64 version;
@@ -110,6 +122,8 @@ namespace
             && (setting_name != "native_histogram_bucket_limit")
             && (setting_name != "metric_families_deduplication_cache_size_bytes")
             && (setting_name != "metric_families_deduplication_cache_expiration_seconds")
+            && (setting_name != "rollup_cache_size_bytes")
+            && (setting_name != "rollup_cache_expiration_seconds")
             && (setting_name != "tags_deduplication_cache_size_bytes")
             && (setting_name != "tags_deduplication_cache_expiration_seconds"))
             throw Exception(ErrorCodes::NOT_IMPLEMENTED,
@@ -277,6 +291,7 @@ StorageTimeSeries::StorageTimeSeries(
     }
 
     has_inner_tables = std::ranges::any_of(targets, &Target::is_inner_table);
+    rollup_cache = makeServerOwned<TimeSeriesRollupCache>(*settings);
     storage_settings.set(std::move(settings));
     createOrDropTagsDeduplicationCache();
     createOrDropMetricFamiliesDeduplicationCache();
@@ -505,13 +520,52 @@ TimeSeriesDeduplicationCachePtr StorageTimeSeries::getMetricFamiliesDeduplicatio
     return metric_families_deduplication_cache;
 }
 
+bool StorageTimeSeries::canUseRollupCache(const ContextPtr & local_context) const
+{
+    /// A full hit skips the reads that normally check grants and apply row policies.
+    if (getEffectiveRowPolicyFilter(*this, local_context))
+        return false;
+
+    const auto access = local_context->getAccess();
+    for (const auto & target : targets)
+    {
+        if (target.kind == ViewTarget::MetricFamilies)
+            continue;
+
+        const auto table = getTargetTable(target.kind, local_context);
+        const auto engine = table->getName();
+        if (engine != "AggregatingMergeTree" && engine != "ReplacingMergeTree")
+            return false;
+
+        const auto id = table->getStorageID();
+        if (!access->isGranted(AccessType::SELECT, id.getDatabaseName(), id.getTableName())
+            || getEffectiveRowPolicyFilter(*table, id, local_context))
+            return false;
+
+        /// Expiring the recent copy leaves the main samples intact.
+        if (target.kind != ViewTarget::RecentSamples)
+        {
+            const auto metadata = table->getInMemoryMetadataPtr(local_context, false);
+            if (metadata->hasAnyTTL())
+                return false;
+        }
+    }
+    return true;
+}
+
 void StorageTimeSeries::clearCaches()
 {
     checkTimeSeriesVersionIsSupported(*this);
+    rollup_cache->invalidate();
     createOrDropTagsDeduplicationCache();
     createOrDropMetricFamiliesDeduplicationCache();
 }
 
+
+void StorageTimeSeries::shutdown(bool)
+{
+    rollup_cache->shutdown();
+}
 
 void StorageTimeSeries::drop()
 {
@@ -582,8 +636,11 @@ void StorageTimeSeries::truncate(const ASTPtr &, const StorageMetadataPtr &, Con
         }
     }
 
-    /// The caches are cleared before the truncation: if it fails in the middle, the next insert writes its rows again instead of skipping them.
-    clearCaches();
+    /// Readers can still see old data until the last target is truncated. Do not let them populate the new generation.
+    TimeSeriesRollupCache::MutationGuard mutation(rollup_cache);
+    createOrDropTagsDeduplicationCache();
+    createOrDropMetricFamiliesDeduplicationCache();
+    FailPointInjection::pauseFailPoint(FailPoints::time_series_pause_before_truncating_targets);
 
     for (auto target_kind : getTargetKinds())
     {
@@ -784,9 +841,14 @@ void StorageTimeSeries::alter(const AlterCommands & params, ContextPtr local_con
             || setting_changed(TimeSeriesSetting::tags_deduplication_cache_expiration_seconds);
         bool metric_families_cache_changed = setting_changed(TimeSeriesSetting::metric_families_deduplication_cache_size_bytes)
             || setting_changed(TimeSeriesSetting::metric_families_deduplication_cache_expiration_seconds);
+        bool rollup_cache_changed = setting_changed(TimeSeriesSetting::rollup_cache_size_bytes)
+            || setting_changed(TimeSeriesSetting::rollup_cache_expiration_seconds);
 
         storage_settings.set(std::move(new_settings));
 
+        /// Keep the same cache so in-flight inserts and restores still invalidate it.
+        if (rollup_cache_changed)
+            rollup_cache->reset(*storage_settings.get());
         if (tags_cache_changed)
             createOrDropTagsDeduplicationCache();
         if (metric_families_cache_changed)
@@ -875,6 +937,9 @@ void StorageTimeSeries::restoreDataFromBackup(RestorerFromBackup & restorer, con
 
     if (!hasInnerTables())
         return;
+
+    /// The targets can attach parts in tasks scheduled after this function returns, bypassing `TimeSeriesSink`.
+    restorer.addDataRestoreGuard(std::make_shared<TimeSeriesRollupCache::MutationGuard>(rollup_cache));
 
     for (auto target_kind : getTargetKinds())
     {
@@ -997,6 +1062,8 @@ void registerStorageTimeSeries(StorageFactory & factory)
     const String plain_default_id_version = std::to_string(TimeSeriesVersion::MIN_WITH_PLAIN_DEFAULT_ID);
     const String last_low_cardinality_default_id_version = std::to_string(TimeSeriesVersion::MIN_WITH_PLAIN_DEFAULT_ID - 1);
     const String downsampling_version = std::to_string(TimeSeriesVersion::MIN_WITH_SAMPLES_DOWNSAMPLING);
+    const String rollup_cache_settings_version = std::to_string(TimeSeriesVersion::MIN_WITH_ROLLUP_CACHE_SETTINGS);
+    const String bucket_first_recent_version = std::to_string(TimeSeriesVersion::MIN_WITH_BUCKET_FIRST_RECENT_SAMPLES);
 
     /// The documentation of the histogram columns is rendered from their registry, so that the names, the types, the codecs and
     /// the descriptions are written once; the fragments are spliced into the markdown below at the places where they are shown.
@@ -1278,6 +1345,12 @@ setting it to zero disables the table). It contains a copy of the samples newer 
 and it must have the same columns as the [samples](#samples-table) table. Its buckets are shorter: their length is defined by
 the [recent_samples_bucket_step_seconds](#settings) setting (15 minutes by default).
 
+Starting with [version](#schema-versioning) )DOCS_MD" + bucket_first_recent_version + R"DOCS_MD(, the default sorting key of the recent samples table is `(bucket, id)`.
+This groups the series for each time bucket together so short range queries can skip older buckets.
+For queries that usually select a few series over many buckets, you can specify
+`RECENT SAMPLES ENGINE = AggregatingMergeTree ORDER BY (id, bucket)` when creating the table.
+Existing tables keep their sorting key.
+
 Every inserted sample is written both to the samples table and to the recent samples table.
 Queries whose time range fits in the TTL window read from the recent samples table instead of the main samples table
 because it's much smaller (this can be disabled with the query-level setting `time_series_prefer_recent_samples_table`).
@@ -1413,7 +1486,7 @@ RECENT SAMPLES INNER COLUMNS
     CODEC `samples.value` (ALP, ZSTD(4)),
 )DOCS_MD" + histograms_codecs + R"DOCS_MD(
 )
-RECENT SAMPLES INNER ENGINE = AggregatingMergeTree PARTITION BY toStartOfInterval(toDateTime(bucket, 'UTC') - 1, toIntervalHour(5)) ORDER BY (id, bucket) TTL toDateTime(bucket) + toIntervalSecond(345600) SETTINGS index_granularity = 256, index_granularity_bytes = 131072, ttl_only_drop_parts = 1
+RECENT SAMPLES INNER ENGINE = AggregatingMergeTree PARTITION BY toStartOfInterval(toDateTime(bucket, 'UTC') - 1, toIntervalHour(5)) ORDER BY (bucket, id) TTL toDateTime(bucket) + toIntervalSecond(345600) SETTINGS index_granularity = 256, index_granularity_bytes = 131072, ttl_only_drop_parts = 1
 TAGS INNER COLUMNS
 (
     `id` Tuple(UInt64, UUID) DEFAULT tuple(sipHash64(metric_name), reinterpretAsUUID(sipHash128(tags))),
@@ -1478,7 +1551,7 @@ CREATE TABLE default.`.inner_id.recentsamples.xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxx
 )
 ENGINE = AggregatingMergeTree
 PARTITION BY toStartOfInterval(toDateTime(bucket, 'UTC') - 1, toIntervalHour(5))
-ORDER BY (id, bucket)
+ORDER BY (bucket, id)
 TTL toDateTime(bucket) + toIntervalSecond(345600)
 SETTINGS index_granularity = 256, index_granularity_bytes = 131072, ttl_only_drop_parts = 1
 ```
@@ -1685,6 +1758,7 @@ The following settings can be changed after `CREATE`:
 
 - `metric_families_deduplication_cache_size_bytes`, `metric_families_deduplication_cache_expiration_seconds`
 - `tags_deduplication_cache_size_bytes`, `tags_deduplication_cache_expiration_seconds`
+- `rollup_cache_size_bytes`, `rollup_cache_expiration_seconds` (tables of [version](#schema-versioning) )DOCS_MD" + rollup_cache_settings_version + R"DOCS_MD( or later)
 - `native_histogram_bucket_limit` (tables of [version](#schema-versioning) )DOCS_MD" + histograms_version + R"DOCS_MD( or later)
 
 ```sql
@@ -1694,6 +1768,7 @@ ALTER TABLE my_table RESET SETTING metric_families_deduplication_cache_expiratio
 
 Changing a setting of a deduplication cache replaces the cache with an empty one, so the next insert writes all its rows again.
 Setting the size or the expiration to 0 disables the cache.
+Changing `rollup_cache_size_bytes` or `rollup_cache_expiration_seconds` clears the PromQL rollup cache for this table. Setting either to 0 disables it.
 Changing `native_histogram_bucket_limit` applies to the inserts started after the change; the histograms already stored are not
 checked again.
 
@@ -1723,6 +1798,8 @@ Here is a list of settings which can be specified while defining a `TimeSeries` 
 | `metric_families_deduplication_cache_expiration_seconds` | UInt64 | 3600 | Time after which an entry of the deduplication cache of the [metric families](#metric-families-table) table expires, counted from the moment the metric family was written. The actual lifetime of an entry is uniformly random in the range `[0.8 * expiration_seconds, expiration_seconds]`, so the metric families written together aren't all written again at the same moment. So every metric family is written again at least once per this period, which limits any difference between the cache and the table. The cache is local to the server and cleared by `TRUNCATE TABLE` executed on it or by `SYSTEM DROP TIME SERIES CACHES`. Set to 0 to disable the cache |
 | `tags_deduplication_cache_size_bytes` | UInt64 | 104857600 | Maximum size in bytes of the deduplication cache of the [tags](#tags-table) table. The cache remembers the time series written recently, so their tags aren't written again with every insert. When the cache is full, the entries used only once are evicted first, then the least recently used ones (SLRU). The cache is used only when the [tags](#tags-table) table doesn't store `min_time` and `max_time` (tables of [version](#schema-versioning) 7 or earlier store them unless `store_min_time_and_max_time` is disabled), because otherwise every insert changes these columns: the default value is ignored then, and an explicit non-zero value is rejected. Set to 0 to disable the cache, see also `tags_deduplication_cache_expiration_seconds` |
 | `tags_deduplication_cache_expiration_seconds` | UInt64 | 108000 | Time after which an entry of the deduplication cache of the [tags](#tags-table) table expires, counted from the moment the time series was written. The actual lifetime of an entry is uniformly random in the range `[0.8 * expiration_seconds, expiration_seconds]`, so the time series written together aren't all written again at the same moment. So every time series is written again at least once per this period, which limits any difference between the cache and the table. The cache is local to the server and cleared by `TRUNCATE TABLE` executed on it or by `SYSTEM DROP TIME SERIES CACHES`. Used only when the [tags](#tags-table) table doesn't store `min_time` and `max_time`, see `tags_deduplication_cache_size_bytes`. Set to 0 to disable the cache |
+| `rollup_cache_size_bytes` | UInt64 | 268435456 | Maximum size in bytes of the PromQL rollup cache for this table. Queries can reuse historical results when `use_time_series_rollup_cache` is enabled. A single block can occupy up to a quarter of the cache. Set to 0 to disable caching for this table. Available from [version](#schema-versioning) )DOCS_MD" + rollup_cache_settings_version + R"DOCS_MD(. |
+| `rollup_cache_expiration_seconds` | UInt64 | 3600 | Maximum age in seconds of a PromQL rollup cache block, measured from its first evaluation. Reading a block or adding new points to it does not extend its lifetime. Set to 0 to disable caching for this table. Available from [version](#schema-versioning) )DOCS_MD" + rollup_cache_settings_version + R"DOCS_MD(. |
 | `tags_bucket_step_seconds` | UInt64 | 86400 | The length in seconds of the time buckets of the [tags](#tags-table) table: the table contains a row of a time series for each bucket with samples of the series, and the `bucket` column contains the end of the bucket, i.e. the timestamp rounded up to a multiple of this setting. An inner table is ordered by `bucket` and partitioned by it (see `tags_partition_by`), and the time series are filtered by time with this column. The default is 1 day; the effective value is pinned into the table definition at CREATE time. Requires `version` to be at least )DOCS_MD" + bucketed_tags_version + R"DOCS_MD( |
 | `tags_partition_by` | Expression | `toYYYYMM(toDateTime64(bucket, 0, 'UTC') - 1)` | Partition key of the inner [tags](#tags-table) table, for example `toStartOfWeek(toDateTime(bucket, 'UTC'))`. When set explicitly, it overrides the partition key from the engine declaration; if neither is set, one partition per month is used, the same as the default partition key of the [samples](#samples-table) table. A partition of the tags table must not be dropped while the samples table still has samples of its time range, otherwise those samples become invisible to queries. Requires `version` to be at least )DOCS_MD" + bucketed_tags_version + R"DOCS_MD( |
 | `samples_index_granularity` | UInt64 | 256 | Sets `index_granularity` of the inner [samples](#samples-table) table. When set explicitly, it overrides `index_granularity` from the engine declaration. Ignored for a non-MergeTree engine. The default is 32768 for tables of [version](#schema-versioning) 10 or earlier, which store one sample per row |
@@ -1792,6 +1869,7 @@ the `promql` dialect, and the Prometheus HTTP query API):
 | )DOCS_MD" + end_inclusive_buckets_version + R"DOCS_MD( | The time buckets of the [samples](#samples-table), [recent samples](#recent-samples-table) and [tags](#tags-table) tables are left-open and right-closed: a bucket contains the timestamps in `(bucket - step, bucket]`, and the column `bucket` is the end of the bucket, i.e. the timestamp rounded up to a multiple of the length of the buckets. PromQL reads samples in ranges `(t - window, t]`, so such a range with `t` and `window` aligned to the buckets covers whole buckets. The TTL of an inner recent samples table counts from the end of the bucket, and the default partition keys of the inner tables take the time one second before it: `toYYYYMM(toDateTime64(bucket, 0, 'UTC') - 1)` for the samples and tags tables, `toStartOfInterval(toDateTime(bucket, 'UTC') - 1, toIntervalHour(5))` for the recent samples table |
 | )DOCS_MD" + plain_default_id_version + R"DOCS_MD( | The default type of the `id` column is `Tuple(UInt64, UUID)`, generated by `tuple(sipHash64(metric_name), reinterpretAsUUID(sipHash128(tags)))`. Tables of earlier versions use `Tuple(UInt64, LowCardinality(UUID))` by default. A table of any version can declare another type (see [The `id` column](#id-column)) |
 | )DOCS_MD" + downsampling_version + R"DOCS_MD( | The [`samples_downsampling_periods`](#settings) setting was introduced: levels of the form `offset:interval` become `TTL ... GROUP BY` rules of the inner [samples](#samples-table) table that keep the last float sample and the last histogram sample of each interval. Tables of earlier versions must not have the setting |
+| )DOCS_MD" + bucket_first_recent_version + R"DOCS_MD( | The default sorting key of the inner [recent samples](#recent-samples-table) table changed from `(id, bucket)` to `(bucket, id)`. The main [samples](#samples-table) table keeps `(id, bucket)`. The settings [`rollup_cache_size_bytes`](#settings) and [`rollup_cache_expiration_seconds`](#settings) control the PromQL rollup cache. |
 
 # Functions {#functions}
 

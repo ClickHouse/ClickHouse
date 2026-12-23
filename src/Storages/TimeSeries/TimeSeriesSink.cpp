@@ -34,6 +34,7 @@
 #include <DataTypes/TimeSeries/TimeSeriesHistogramsColumns.h>
 #include <DataTypes/TimeSeries/TimeSeriesHistogramsColumnsView.h>
 #include <Storages/TimeSeries/TimeSeriesSettings.h>
+#include <Storages/TimeSeries/TimeSeriesRollupCache.h>
 #include <Storages/TimeSeries/detectTimeSeriesHistogramResets.h>
 #include <Storages/TimeSeries/getTimeSeriesBucket.h>
 #include <Storages/TimeSeries/normalizeTimeSeriesDefinition.h>
@@ -46,6 +47,7 @@
 
 #include <algorithm>
 #include <array>
+#include <limits>
 #include <optional>
 #include <ranges>
 #include <span>
@@ -1198,6 +1200,7 @@ TimeSeriesSink::TimeSeriesSink(
     , time_series_settings(time_series_storage_.getStorageSettings())
     , log(getLogger("TimeSeriesSink"))
     , async_insert(async_insert_)
+    , rollup_invalidation{time_series_storage_.getRollupCache(), std::nullopt}
 {
     /// Determine which target tables need pipelines based on the columns mentioned in the INSERT query.
     /// If insert_columns is empty (e.g. INSERT INTO mytable VALUES ...), all columns are being inserted.
@@ -1659,6 +1662,7 @@ void TimeSeriesSink::consumeTagsAndSamples(const Block & block)
             filter, *id_column, id_type, ts_timestamps, timestamp_type, ts_values, value_type, ts_offsets, total_samples,
             histograms, histograms_array_type, samples_bucket_step, recent_samples_bucket_step, end_inclusive_buckets);
 
+        rollup_invalidation.observe(samples_blocks.samples_block);
         samples_pipeline->push(std::move(samples_blocks.samples_block));
         if (samples_blocks.recent_samples_block)
             recent_samples_pipeline->push(std::move(*samples_blocks.recent_samples_block));
@@ -1731,6 +1735,35 @@ void TimeSeriesSink::consumeMetricFamilies(const Block & block)
 }
 
 
+void TimeSeriesSink::RollupInvalidation::observe(const Block & samples_block)
+{
+    if (!cache->isActive())
+    {
+        /// A first lookup might race the insert. Invalidate it at finish without scanning this block.
+        min_timestamp = std::numeric_limits<Int64>::min();
+        max_timestamp = std::numeric_limits<Int64>::max();
+        return;
+    }
+    const auto & last_times = *samples_block.getByName(TimeSeriesColumnNames::MaxTime).column;
+    const auto & times = *samples_block.getByName(TimeSeriesColumnNames::MinTime).column;
+    for (size_t row = 0; row < times.size(); ++row)
+    {
+        const auto timestamp = times.getInt(row);
+        if (!min_timestamp || timestamp < *min_timestamp)
+            min_timestamp = timestamp;
+        max_timestamp = std::max(max_timestamp, last_times.getInt(row));
+    }
+}
+
+void TimeSeriesSink::RollupInvalidation::finish() noexcept
+{
+    if (min_timestamp)
+    {
+        cache->invalidateIfNeeded(*min_timestamp, max_timestamp);
+        min_timestamp.reset();
+    }
+}
+
 void TimeSeriesSink::onFinish()
 {
     if (tags_pipeline)
@@ -1746,6 +1779,7 @@ void TimeSeriesSink::onFinish()
         samples_pipeline->executor->finish();
     if (recent_samples_pipeline)
         recent_samples_pipeline->executor->finish();
+    rollup_invalidation.finish();
     if (metric_families_pipeline)
     {
         metric_families_pipeline->executor->finish();

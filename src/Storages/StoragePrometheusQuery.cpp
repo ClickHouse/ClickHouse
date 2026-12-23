@@ -1,12 +1,16 @@
 #include <Storages/StoragePrometheusQuery.h>
 
 #include <Access/Common/AccessFlags.h>
+#include <Common/ProfileEvents.h>
 #include <Common/logger_useful.h>
 #include <Columns/IColumn.h>
 #include <Core/Settings.h>
+#include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypesDecimal.h>
+#include <DataTypes/DataTypesNumber.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
 #include <Interpreters/Context.h>
@@ -15,14 +19,29 @@
 #include <Interpreters/convertColumnToType.h>
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Parsers/ASTIdentifier.h>
-#include <Storages/TimeSeries/parseTimeSeriesTypes.h>
+#include <Processors/QueryPlan/QueryPlan.h>
+#include <Processors/QueryPlan/TimeSeriesRollupSteps.h>
 #include <Storages/SelectQueryInfo.h>
 #include <Storages/StorageTimeSeries.h>
+#include <Storages/StorageSnapshot.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/Converter.h>
+#include <Storages/TimeSeries/PrometheusQueryToSQL/NodeEvaluationRangeGetter.h>
+#include <Storages/TimeSeries/PrometheusQueryToSQL/RollupSubqueries.h>
+#include <Storages/TimeSeries/PrometheusQueryToSQL/buildMissingRangesQuery.h>
+#include <Storages/TimeSeries/PrometheusQueryToSQL/buildRollupScalarActions.h>
+#include <Storages/TimeSeries/PrometheusQueryToSQL/tryExtractRollup.h>
 #include <Storages/TimeSeries/TimeSeriesColumnNames.h>
+#include <Storages/TimeSeries/TimeSeriesRollupCacheLookup.h>
 #include <Storages/TimeSeries/checkTimeSeriesVersion.h>
 #include <Storages/TimeSeries/getPromQLResultTimestampType.h>
+#include <Storages/TimeSeries/parseTimeSeriesTypes.h>
 #include <Storages/TimeSeries/splitTimeSeriesType.h>
+
+
+namespace ProfileEvents
+{
+    extern const Event TimeSeriesRollupCacheScalarQueries;
+}
 
 
 namespace DB
@@ -182,7 +201,19 @@ StoragePrometheusQuery::StoragePrometheusQuery(
 {
     StorageInMemoryMetadata storage_metadata;
     storage_metadata.setColumns(columns_);
-    storage_metadata.setVirtuals(createVirtuals());
+    auto virtuals = createVirtuals();
+    const auto & evaluation = config.evaluation_settings;
+    const auto * root = config.promql_query->getRoot();
+    if (evaluation.time_series_version >= TimeSeriesVersion::MIN_WITH_BUCKETED_TAGS
+        && evaluation.mode == PrometheusQueryEvaluationMode::QUERY_RANGE && evaluation.step && root
+        && PrometheusQueryToSQL::tryMatchRollup(*root, *evaluation.step))
+    {
+        virtuals.addEphemeral(
+            TimeSeriesColumnNames::RollupGrid,
+            make_intrusive<DataTypeArray>(make_intrusive<DataTypeNullable>(make_intrusive<DataTypeFloat64>())),
+            "Rollup values at evaluation steps, with NULL for missing points", VirtualsMaterializationPlace::Reader);
+    }
+    storage_metadata.setVirtuals(std::move(virtuals));
     setInMemoryMetadata(storage_metadata);
 }
 
@@ -210,7 +241,7 @@ void StoragePrometheusQuery::applySettingsForPrometheusQuery(Context & context)
 void StoragePrometheusQuery::readImpl(
     QueryPlan & query_plan,
     const Names & column_names,
-    const StorageSnapshotPtr & /* storage_snapshot */,
+    const StorageSnapshotPtr & storage_snapshot,
     SelectQueryInfo & query_info,
     ContextPtr context,
     QueryProcessingStage::Enum /* processed_stage */,
@@ -223,19 +254,85 @@ void StoragePrometheusQuery::readImpl(
     LOG_DEBUG(log, "Building SQL to evaluate promql: {}", *config.promql_query);
     auto evaluation_settings = config.evaluation_settings;
     evaluation_settings.push_down_label_matchers = context->getSettingsRef()[Setting::promql_push_down_label_matchers];
-    PrometheusQueryToSQL::Converter converter{config.promql_query, evaluation_settings};
-    ASTPtr select_query = converter.getSQL();
-
-    LOG_DEBUG(log, "Will execute query:\n{}", select_query->formatForLogging());
-    auto options = SelectQueryOptions(QueryProcessingStage::Complete, 0, false, query_info.settings_limit_offset_done);
-
-    /// Isolate the settings required by generated PromQL from the outer query.
     auto query_context = Context::createCopy(context);
     applySettingsForPrometheusQuery(*query_context);
 
-    InterpreterSelectQueryAnalyzer interpreter(select_query, query_context, options, column_names);
-    interpreter.addStorageLimits(*query_info.storage_limits);
-    query_plan = std::move(interpreter).extractQueryPlan();
+    auto build_read_plan = [&](const ASTPtr & select_query, const Names & columns)
+    {
+        LOG_DEBUG(log, "Will execute query:\n{}", select_query->formatForLogging());
+        auto options = SelectQueryOptions(QueryProcessingStage::Complete, 0, false, query_info.settings_limit_offset_done);
+        InterpreterSelectQueryAnalyzer interpreter(select_query, query_context, options, columns);
+        interpreter.addStorageLimits(*query_info.storage_limits);
+        query_plan = std::move(interpreter).extractQueryPlan();
+    };
+
+    const auto storage_settings = time_series_storage->getStorageSettings();
+    const auto cutoff = TimeSeriesRollupCache::getCutoff(*storage_settings, context, evaluation_settings.time_scale);
+    const bool needs_grid = std::ranges::contains(column_names, TimeSeriesColumnNames::RollupGrid);
+    const bool mixed_grid = needs_grid && std::ranges::any_of(column_names, [](const String & name)
+    {
+        return name != TimeSeriesColumnNames::RollupGrid && name != TimeSeriesColumnNames::Tags;
+    });
+    auto try_build_rollup_plan = [&]
+    {
+        if (!cutoff || mixed_grid || query_info.mayStopReadingEarly())
+            return false;
+        const auto expression = PrometheusQueryToSQL::tryExtractRollup(*config.promql_query, evaluation_settings);
+        if (!expression || !time_series_storage->canUseRollupCache(query_context))
+            return false;
+
+        const auto range = PrometheusQueryToSQL::NodeEvaluationRangeGetter::calculateQueryRange(*config.promql_query, evaluation_settings);
+        const auto grid = expression->rollup.getGrid(range, *cutoff, /*is_subquery=*/ false);
+        if (!grid)
+            return false;
+
+        const auto tree = expression->getQueryTree(config.promql_query);
+        const TimeSeriesRollupCache::Query query{
+            .tree = *tree,
+            .evaluation = evaluation_settings,
+            .window = expression->rollup.selector->range.value,
+            .grid = *grid,
+            .drop_metric_name = expression->shouldDropMetricName(),
+            .allow_read_ahead = expression->rollup.canReadAhead(),
+        };
+        auto plan = time_series_storage->getRollupCache()->lookup(query, *storage_settings, query_context);
+        if (!plan)
+            return false;
+
+        const bool full_hit = plan->isFullHit();
+        if (!full_hit)
+        {
+            /// Allow short tails to use parallel reads below the usual 4 MiB threshold.
+            if (plan->isTailRefresh() && !query_context->getSettingsRef().isChanged("merge_tree_min_bytes_for_concurrent_read"))
+                query_context->setSetting("merge_tree_min_bytes_for_concurrent_read", UInt64{1024 * 1024});
+            build_read_plan(
+                PrometheusQueryToSQL::buildMissingRangesQuery(tree, std::move(evaluation_settings), plan->missing, query.drop_metric_name),
+                {TimeSeriesColumnNames::Tags, TimeSeriesColumnNames::Samples});
+        }
+
+        auto result_header = std::make_shared<const Block>(storage_snapshot->getSampleBlockForColumns(column_names));
+        auto read = std::make_shared<TimeSeriesRollupRead>(std::move(plan->lookup));
+        if (!expression->operations.empty())
+        {
+            read->scalar_actions = PrometheusQueryToSQL::buildRollupScalarActions(expression->operations, query_context);
+            ProfileEvents::increment(ProfileEvents::TimeSeriesRollupCacheScalarQueries);
+        }
+
+        if (full_hit)
+            query_plan.addStep(std::make_unique<ReadFromTimeSeriesRollupCacheStep>(std::move(result_header), std::move(read)));
+        else
+            query_plan.addStep(std::make_unique<MergeTimeSeriesRollupsStep>(
+                query_plan.getCurrentHeader(), std::move(result_header), std::move(read), SortingStep::Settings(query_context->getSettingsRef())));
+        return true;
+    };
+    if (try_build_rollup_plan())
+        return;
+
+    /// A bypassed lookup or a mixed projection still needs the regular query and its access checks.
+    auto select_query = PrometheusQueryToSQL::Converter{config.promql_query, evaluation_settings}.getSQL({.rollup_subquery_cutoff = cutoff});
+    if (needs_grid)
+        select_query = PrometheusQueryToSQL::projectRollupGrid(std::move(select_query), column_names, evaluation_settings);
+    build_read_plan(select_query, column_names);
 }
 
 }

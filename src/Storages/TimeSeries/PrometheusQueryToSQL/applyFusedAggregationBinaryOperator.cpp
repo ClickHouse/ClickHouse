@@ -35,8 +35,7 @@ namespace
             return nullptr;
 
         /// `by (__name__)` keeps the metric name; the operator then drops it and must detect duplicate series.
-        const auto & labels = aggregation->labels;
-        if (aggregation->by && (std::find(labels.begin(), labels.end(), kMetricName) != labels.end()))
+        if (groupsByMetricName(*aggregation))
             return nullptr;
 
         return aggregation;
@@ -62,11 +61,7 @@ namespace
 
 bool canFuseAggregationBinaryOperator(const PrometheusQueryTree::BinaryOperator * operator_node, const ConverterContext & context)
 {
-    if (!isMathBinaryOperator(operator_node->operator_name))
-        return false;
-
-    if (operator_node->bool_modifier || operator_node->on || operator_node->ignoring
-        || operator_node->group_left || operator_node->group_right)
+    if (!isMathBinaryOperator(operator_node->operator_name) || operator_node->hasModifiers())
         return false;
 
     const auto * left_aggregation = tryGetFusableAggregation(operator_node->getLeftArgument());

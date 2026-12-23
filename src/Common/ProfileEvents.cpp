@@ -127,6 +127,26 @@
     M(PaimonMetadataFilesCacheWeightLost, "Approximate number of bytes evicted from the paimon metadata cache.", ValueType::Number) \
     M(TimeSeriesMetricFamiliesDeduplicationCacheHits, "Number of rows not written to the metric families tables of TimeSeries tables because the deduplication cache already had them or the same insert had already written them.", ValueType::Number) \
     M(TimeSeriesMetricFamiliesDeduplicationCacheMisses, "Number of rows written to the metric families tables of TimeSeries tables after they were not found in the deduplication cache.", ValueType::Number) \
+    M(TimeSeriesRollupCacheFullHits, "Number of PromQL rollup lookups served entirely from the cache, including subexpressions.", ValueType::Number) \
+    M(TimeSeriesRollupCachePartialHits, "Number of PromQL rollup lookups reusing part of the requested grid, including subexpressions.", ValueType::Number) \
+    M(TimeSeriesRollupCacheMisses, "Number of PromQL rollup cache lookups that reused no grid points.", ValueType::Number) \
+    M(TimeSeriesRollupCacheWrites, "Number of completed historical results stored in the PromQL rollup cache.", ValueType::Number) \
+    M(TimeSeriesRollupCacheShortRangeBypasses, "Number of PromQL counter subexpressions kept in the parent plan because the volatile tail needs at least half of the input time range.", ValueType::Number) \
+    M(TimeSeriesRollupCachePrefetchedSteps, "Additional stable grid timestamps planned for PromQL counter read-ahead, counted once per rollup.", ValueType::Number) \
+    M(TimeSeriesRollupCacheCoalescedScans, "Number of wide PromQL range expansions evaluated in one scan instead of multiple gaps.", ValueType::Number) \
+    M(TimeSeriesRollupCacheScalarQueries, "Number of PromQL queries applying scalar arithmetic after rollup cache lookup.", ValueType::Number) \
+    M(TimeSeriesRollupCacheDirectHits, "Number of exact single-segment PromQL cache hits reusing the cached label column.", ValueType::Number) \
+    M(TimeSeriesRollupCacheAlignedHits, "Number of multi-block PromQL cache hits with identical label columns.", ValueType::Number) \
+    M(TimeSeriesRollupCacheReadBlocks, "Number of PromQL rollup blocks serving at least one requested grid position.", ValueType::Number) \
+    M(TimeSeriesRollupCacheWrittenBlocks, "Number of PromQL rollup blocks published.", ValueType::Number) \
+    M(TimeSeriesRollupCacheWrittenPoints, "Number of samples stored in newly published PromQL rollup blocks, including copied samples.", ValueType::Number) \
+    M(TimeSeriesRollupCacheDensePoints, "Number of published PromQL rollup values stored with implicit consecutive grid positions.", ValueType::Number) \
+    M(TimeSeriesRollupCacheSparsePoints, "Number of published PromQL rollup values stored with explicit one-byte grid positions.", ValueType::Number) \
+    M(TimeSeriesRollupCacheGridPoints, "Number of cached PromQL points restored directly into a parent value grid without building intermediate timestamp-value arrays.", ValueType::Number) \
+    M(TimeSeriesRollupCacheReadPoints, "Number of samples reused from cached PromQL results.", ValueType::Number) \
+    M(TimeSeriesRollupCacheInvalidations, "Number of invalidations of cached PromQL results.", ValueType::Number) \
+    M(TimeSeriesRollupCacheWriteOverflows, "Number of PromQL rollup cache writes skipped because the block exceeds the size limit.", ValueType::Number) \
+    M(TimeSeriesRollupCacheRejectedWrites, "Number of PromQL rollup results invalidated or expired before publication.", ValueType::Number) \
     M(TimeSeriesTagsDeduplicationCacheHits, "Number of rows not written to the tags tables of TimeSeries tables because the deduplication cache already had them or the same insert had already written them.", ValueType::Number) \
     M(TimeSeriesTagsDeduplicationCacheMisses, "Number of rows written to the tags tables of TimeSeries tables after they were not found in the deduplication cache.", ValueType::Number) \
     M(PrometheusRemoteWriteDroppedExemplars, "Number of exemplars received through the Prometheus remote-write protocol and dropped because the TimeSeries table does not store exemplars. They are counted only when the write is stored, for an async insert when its flush succeeds.", ValueType::Number) \

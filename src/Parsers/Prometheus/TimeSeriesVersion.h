@@ -74,6 +74,9 @@ namespace DB
 ///       `Tuple(UInt64, LowCardinality(UUID))` by default. A table of any version can declare another type of the `id` column
 ///       in the inner columns of the "tags" table.
 ///  16 - The setting `samples_downsampling_periods`, which adds `TTL ... GROUP BY` rules to the inner "samples" table.
+///  17 - The generated sorting key of the "recent samples" table is `(bucket, id)` so short time ranges
+///       can exclude older buckets at the primary index. The "samples" table keeps `(id, bucket)`.
+///       The settings `rollup_cache_size_bytes` and `rollup_cache_expiration_seconds` control the PromQL rollup cache.
 namespace TimeSeriesVersion
 {
     /// The minimum version which can be read with SELECT and whose creation can be replayed on another node.
@@ -153,11 +156,17 @@ namespace TimeSeriesVersion
     /// The first version with the `samples_downsampling_periods` setting.
     constexpr UInt64 MIN_WITH_SAMPLES_DOWNSAMPLING = 16;
 
+    /// The first version ordering the recent samples table by time bucket first.
+    constexpr UInt64 MIN_WITH_BUCKET_FIRST_RECENT_SAMPLES = 17;
+
+    /// The first version that can store PromQL rollup cache settings in the table definition.
+    constexpr UInt64 MIN_WITH_ROLLUP_CACHE_SETTINGS = 17;
+
     /// The latest version, new tables get it unless the CREATE query specifies another supported version.
     /// Bump it each time the schema of the target tables or the semantics of the stored data changes;
     /// every version in [MIN_SUPPORTED, LATEST] must stay supported, so either make the schema generation
     /// version-aware or bump MIN_SUPPORTED too.
-    constexpr UInt64 LATEST = 16;
+    constexpr UInt64 LATEST = 17;
 
     static_assert(MIN_WITH_ID_TYPE_SETTING <= LATEST);
     static_assert(MIN_WITH_SAMPLES_OUTER_COLUMN <= LATEST);
@@ -176,6 +185,9 @@ namespace TimeSeriesVersion
     static_assert(MIN_WITH_PLAIN_DEFAULT_ID <= LATEST);
     static_assert((MIN_WITH_NATIVE_HISTOGRAMS <= MIN_WITH_SAMPLES_DOWNSAMPLING) && (MIN_WITH_SAMPLES_DOWNSAMPLING <= LATEST));
     static_assert(MIN_WITH_END_INCLUSIVE_BUCKETS <= MIN_WITH_SAMPLES_DOWNSAMPLING);
+
+    static_assert(MIN_WITH_BUCKETED_SAMPLES <= MIN_WITH_BUCKET_FIRST_RECENT_SAMPLES && MIN_WITH_BUCKET_FIRST_RECENT_SAMPLES <= LATEST);
+    static_assert(MIN_WITH_BUCKETED_TAGS <= MIN_WITH_ROLLUP_CACHE_SETTINGS && MIN_WITH_ROLLUP_CACHE_SETTINGS <= LATEST);
 
     static_assert(MIN_SUPPORTED <= LATEST);
     static_assert((MIN_SUPPORTED <= MIN_SUPPORTED_BY_PROMQL) && (MIN_SUPPORTED_BY_PROMQL <= LATEST));

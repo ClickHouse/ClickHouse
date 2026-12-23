@@ -2,6 +2,7 @@
 
 #include <Common/checkStackSize.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/ConverterContext.h>
+#include <Storages/TimeSeries/PrometheusQueryToSQL/RollupSubqueries.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/SQLQueryPiece.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyAggregationOperator.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyBinaryOperator.h>
@@ -12,6 +13,7 @@
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyOffset.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applySubquery.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyUnaryOperator.h>
+#include <Storages/TimeSeries/PrometheusQueryToSQL/dropMetricName.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/finalizeSQL.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/fromLiteral.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/fromSelector.h>
@@ -19,6 +21,7 @@
 #include <Storages/TimeSeries/PrometheusQueryToSQL/getResultType.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/repeatExpressionResult.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/pushDownLabelMatchers.h>
+#include <Storages/TimeSeries/PrometheusQueryToSQL/tryExtractRollup.h>
 
 
 namespace DB::PrometheusQueryToSQL
@@ -33,6 +36,12 @@ namespace
         /// The checks in the parser don't make a tree safe to convert:
         /// a chain of unary operators takes more stack per operator here than in the parser.
         checkStackSize();
+
+        if (context.rollup_subqueries)
+        {
+            if (auto rollup = context.rollup_subqueries->tryRead(node, context))
+                return std::move(*rollup);
+        }
 
         switch (node->node_type)
         {
@@ -173,13 +182,28 @@ ColumnsDescription Converter::getResultColumns() const
 }
 
 
-ASTPtr Converter::getSQL() const
+ASTPtr Converter::getSQL(ConversionOptions options) const
 {
     auto promql_tree_to_convert = settings.push_down_label_matchers ? pushDownLabelMatchers(promql_tree) : promql_tree;
     ConverterContext context{promql_tree_to_convert, settings, getResultColumns()};
+    /// The storage has already considered a cacheable root. On a bypass, evaluate that rollup directly.
+    if (options.rollup_subquery_cutoff && settings.mode == PrometheusQueryEvaluationMode::QUERY_RANGE
+        && !tryExtractRollup(*promql_tree_to_convert, settings))
+        context.rollup_subqueries.emplace(*options.rollup_subquery_cutoff);
     auto query_piece = visitNode(promql_tree_to_convert->getRoot(), context);
+    if (options.drop_metric_name)
+        query_piece = dropMetricName(std::move(query_piece), context);
     query_piece.type = result_type;
-    return finalizeSQL(std::move(query_piece), context);
+    return finalizeSQL(std::move(query_piece), context, options.sort_range_result);
+}
+
+
+ASTPtr Converter::getSQLWithRollupCache(const String & query, Int128 cutoff) const
+{
+    if (!tryExtractRollup(*promql_tree, settings))
+        return getSQL({.rollup_subquery_cutoff = cutoff});
+
+    return buildRollupQuery(query, *promql_tree, settings);
 }
 
 }

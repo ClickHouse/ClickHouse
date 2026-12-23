@@ -9,6 +9,7 @@
 #include <Storages/TimeSeries/PrometheusQueryToSQL/toVectorGrid.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/transformGroupASTForAggregationOperator.h>
 #include <Storages/TimeSeries/timeSeriesTypesToAST.h>
+#include <algorithm>
 #include <unordered_map>
 
 
@@ -20,6 +21,7 @@ namespace
     struct ImplInfo
     {
         OneArgumentAggregationTransform transform_ast;
+        bool supports_rollup = false;
     };
 
     const ImplInfo * getImplInfo(std::string_view operator_name)
@@ -27,31 +29,35 @@ namespace
         static const std::unordered_map<std::string_view, ImplInfo> impl_map = {
             {"sum",
              {
-                 [](ASTPtr && v) -> ASTPtr
-                 { return makeASTFunction("sumForEach", std::move(v)); },
-             }},
+                .transform_ast = [](ASTPtr && v) -> ASTPtr
+                { return makeASTFunction("sumForEach", std::move(v)); },
+                .supports_rollup = true,
+            }},
 
             {"min",
              {
-                [](ASTPtr && v) -> ASTPtr
+                .transform_ast = [](ASTPtr && v) -> ASTPtr
                 { return makeASTFunction("minForEach", std::move(v)); },
+                .supports_rollup = true,
             }},
 
             {"max",
              {
-                [](ASTPtr && v) -> ASTPtr
+                .transform_ast = [](ASTPtr && v) -> ASTPtr
                 { return makeASTFunction("maxForEach", std::move(v)); },
+                .supports_rollup = true,
             }},
 
             {"avg",
              {
-                [](ASTPtr && v) -> ASTPtr
+                .transform_ast = [](ASTPtr && v) -> ASTPtr
                 { return makeASTFunction("timeSeriesAvgForEach", std::move(v)); },
+                .supports_rollup = true,
             }},
 
             {"count",
              {
-                [](ASTPtr && v) -> ASTPtr
+                .transform_ast = [](ASTPtr && v) -> ASTPtr
                 {
                     /// countForEach is special: it returns UInt64 and not Nullable: if all the inputs at any specific position are NULLs,
                     /// countForEach produces 0 at this position instead of NULL. So we need to convert it to NULL with arrayMap.
@@ -68,6 +74,7 @@ namespace
                             makeASTFunction("countForEach", std::move(v))),
                         make_intrusive<ASTLiteral>("Array(Nullable(Float64))"));
                 },
+                .supports_rollup = true,
             }},
 
             {"stddev",
@@ -114,6 +121,19 @@ namespace
 bool isOneArgumentAggregationOperator(std::string_view operator_name)
 {
     return getImplInfo(operator_name) != nullptr;
+}
+
+
+bool canRollupAggregation(const PrometheusQueryTree::AggregationOperator & aggregation)
+{
+    const auto * info = getImplInfo(aggregation.operator_name);
+    return info && info->supports_rollup && aggregation.getArguments().size() == 1;
+}
+
+
+bool groupsByMetricName(const PrometheusQueryTree::AggregationOperator & aggregation)
+{
+    return aggregation.by && std::ranges::contains(aggregation.labels, kMetricName);
 }
 
 

@@ -17,6 +17,9 @@ public:
     NodeEvaluationRangeGetter(std::shared_ptr<const PrometheusQueryTree> promql_tree_,
                               const PrometheusQueryEvaluationSettings & settings_);
 
+    /// Validate a query and calculate its grid without walking the tree or allocating per-node ranges.
+    static NodeEvaluationRange calculateQueryRange(const PrometheusQueryTree & tree, const PrometheusQueryEvaluationSettings & settings);
+
     /// Returns the evaluation range for a specific node of a PrometheusQueryTree. For example, in the range query
     /// `max_over_time(abs(x @ 100)[300s:100s])` from 1000 to 2000 with step 100, it's 1000 to 2000 with step 100 for
     /// `max_over_time`, only 800 for the step-invariant `abs(x @ 100)`, the first step of the subquery (see `tryGetRepeatRange`),

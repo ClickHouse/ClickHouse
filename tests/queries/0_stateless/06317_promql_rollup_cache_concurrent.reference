@@ -1,0 +1,11 @@
+[5,6]
+[5,6]
+0
+0
+[42]
+[42]
+race_rollup_during	0	0	0
+race_rollup_hit	0	1	0
+race_rollup_late	0	0	1
+race_rollup_restore	0	0	0
+race_rollup_retry	1	0	0

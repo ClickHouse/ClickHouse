@@ -11,6 +11,7 @@
 #include <Storages/TimeSeries/TimeSeriesDeduplicationCache.h>
 #include <base/Decimal.h>
 
+#include <limits>
 #include <optional>
 
 
@@ -20,6 +21,7 @@ class StorageTimeSeries;
 class ExpressionActions;
 class IColumn;
 class PushingPipelineExecutor;
+class TimeSeriesRollupCache;
 struct TimeSeriesSettings;
 using TimeSeriesSettingsPtr = std::shared_ptr<const TimeSeriesSettings>;
 
@@ -136,6 +138,18 @@ private:
     DataTypePtr histograms_array_type;
     UInt64 native_histogram_bucket_limit = 0;
 
+    struct RollupInvalidation
+    {
+        std::shared_ptr<TimeSeriesRollupCache> cache;
+        std::optional<Int64> min_timestamp;
+        Int64 max_timestamp = std::numeric_limits<Int64>::min();
+
+        void observe(const Block & samples_block);
+        void finish() noexcept;
+        ~RollupInvalidation() { finish(); }
+    };
+
+    RollupInvalidation rollup_invalidation;
     std::unique_ptr<TargetPipeline> tags_pipeline;
     std::unique_ptr<TargetPipeline> time_ranges_pipeline;
     std::unique_ptr<TargetPipeline> samples_pipeline;

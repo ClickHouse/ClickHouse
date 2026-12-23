@@ -1,6 +1,7 @@
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyMathBinaryOperator.h>
 
 #include <Common/Exception.h>
+#include <Common/checkStackSize.h>
 #include <Functions/DivisionUtils.h>
 #include <Parsers/ASTFunction.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applySimpleBinaryOperator.h>
@@ -91,6 +92,34 @@ namespace
 
         return &it->second;
     }
+}
+
+std::optional<Float64> tryGetConstantScalar(const PrometheusQueryTree::Node & node)
+{
+    checkStackSize();
+    if (node.node_type == NodeType::Scalar)
+        return static_cast<const PrometheusQueryTree::Scalar &>(node).scalar;
+    if (node.node_type == NodeType::UnaryOperator)
+    {
+        const auto & op = static_cast<const PrometheusQueryTree::UnaryOperator &>(node);
+        auto value = tryGetConstantScalar(*op.getArgument());
+        if (value && op.operator_name == "-")
+            return -*value;
+        if (op.operator_name == "+")
+            return value;
+    }
+    if (node.node_type == NodeType::BinaryOperator)
+    {
+        const auto & op = static_cast<const PrometheusQueryTree::BinaryOperator &>(node);
+        const auto * info = getImplInfo(op.operator_name);
+        if (!info || op.hasModifiers())
+            return {};
+        auto left = tryGetConstantScalar(*op.getLeftArgument());
+        auto right = tryGetConstantScalar(*op.getRightArgument());
+        if (left && right)
+            return info->apply_to_scalars(*left, *right);
+    }
+    return {};
 }
 
 bool isMathBinaryOperator(std::string_view operator_name)

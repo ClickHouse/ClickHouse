@@ -561,7 +561,10 @@ public:
     {
         SettingsChanges changes;
         if (hasParamValue("nocache", true))
+        {
             changes.push_back({"use_query_cache", false});
+            changes.push_back({"use_time_series_rollup_cache", false});
+        }
         if (hasParamValue("partial_response", false))
             changes.push_back({"skip_unavailable_shards", false});
         return changes;
