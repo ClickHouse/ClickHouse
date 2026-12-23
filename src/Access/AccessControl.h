@@ -242,7 +242,7 @@ public:
     /// when the list is empty, so the function-resolution path pays nothing in the default case.
     static bool hasFunctionsRequiringGrant() noexcept;
     /// Pass the name the function is registered under: the configured list is resolved with
-    /// `IFactoryWithAliases::resolveNameOrAlias`, and so must be the name of the call.
+    /// `FunctionFactory::resolveNameOrAlias`, and so must be the name of the call.
     static bool functionRequiresGrant(const String & function_name);
     /// Rewrites the names in `FUNCTION ON <name>` elements to the name the function is registered
     /// under, so that `GRANT FUNCTION ON HEX` or `GRANT FUNCTION ON isASCII` matches the check for

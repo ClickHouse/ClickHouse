@@ -3702,52 +3702,55 @@ static bool findIdentifier(const ASTFunction * function)
     return false;
 }
 
+static StoragePtr instantiateParameterizedView(
+    const StoragePtr & view, const StorageID & view_id, const NameToNameMap & param_values, const ContextPtr & context)
+{
+    auto query_context = context->getQueryContext();
+    auto metadata = view->getInMemoryMetadataPtr(query_context, false);
+    const auto & view_select = metadata->getSelectQuery();
+    auto query = view_select.inner_query->clone();
+    StorageView::replaceQueryParametersIfParameterizedView(query, param_values);
+
+    ASTCreateQuery create;
+    create.set(create.select, query);
+    create.set(create.function_dependencies, view_select.function_dependencies);
+
+    auto sql_security = make_intrusive<ASTSQLSecurity>();
+    sql_security->type = metadata->sql_security_type;
+    if (metadata->definer)
+        sql_security->definer = make_intrusive<ASTUserNameWithHost>(*metadata->definer);
+    create.set(create.sql_security, sql_security);
+
+    /// Analyze the sample block with the same privileges as the stored view body.
+    auto view_context = metadata->getSQLSecurityOverriddenContext(context);
+    view_select.checkFunctionDependencies(view_context);
+    view_context->setAllowCompoundTableIdentifierQualification(false);
+    query_context->addSQLSecurityOverriddenBody(view->getStorageID(), view_context, query);
+    auto sample_block = InterpreterSelectQueryAnalyzer::getSampleBlock(query, view_context);
+    auto res = std::make_shared<StorageView>(
+        view_id, create, ColumnsDescription(sample_block->getNamesAndTypesList()), /* comment */ "", /* is_parameterized_view */ true);
+    res->startup();
+    return res;
+}
+
 StoragePtr Context::executeTableFunction(const ASTPtr & table_expression, const ASTSelectQuery * select_query_hint)
 {
     ASTFunction * function = assert_cast<ASTFunction *>(table_expression.get());
     /// Same split as the analyzer: a stored `` `db.view`(...) `` has no compound-name flag.
     auto [database_name, table_name] = extractDatabaseAndTableNameForParameterizedView(function->name, function->isCompoundName(), shared_from_this());
 
-    StoragePtr table;
     if (!table_name.empty())
-        table = DatabaseCatalog::instance().tryGetTable({database_name, table_name}, getQueryContext());
-    /// A registered table function takes precedence over a view of the same name, as in `QueryAnalyzer::resolveTableFunction`.
-    if (table && !TableFunctionFactory::instance().isTableFunctionName(function->name))
     {
-        if (table.get()->isView() && table->as<StorageView>() && table->as<StorageView>()->isParameterizedView())
+        const StorageID view_id{database_name, table_name};
+        auto table = DatabaseCatalog::instance().tryGetTable(view_id, getQueryContext());
+        const auto * view = table ? table->as<StorageView>() : nullptr;
+        /// A registered table function takes precedence over a view of the same name, as in `QueryAnalyzer::resolveTableFunction`.
+        if (view && view->isParameterizedView() && !TableFunctionFactory::instance().isTableFunctionName(function->name))
         {
             /// Substituting the parameters and analyzing the body report parts of the definition in their errors.
             getAccess()->checkAnyAccessToTable(database_name, table_name);
-            auto view_metadata = table->getInMemoryMetadataPtr(getQueryContext(), false);
-            auto query = view_metadata->getSelectQuery().inner_query->clone();
-            NameToNameMap parameterized_view_values = analyzeFunctionParamValues(table_expression, getQueryContext());
-            StorageView::replaceQueryParametersIfParameterizedView(query, parameterized_view_values);
-
-            ASTCreateQuery create;
-            create.set(create.select, query);
-
-            /// The sample block must be analyzed under the view's SQL security context, not the
-            /// invoker's (mirrors buildParameterizedViewStorage).
-            auto sql_security = make_intrusive<ASTSQLSecurity>();
-            sql_security->type = view_metadata->sql_security_type;
-            if (view_metadata->definer)
-                sql_security->definer = make_intrusive<ASTUserNameWithHost>(*view_metadata->definer);
-            create.set(create.sql_security, sql_security);
-
-            create.set(create.function_dependencies, view_metadata->getSelectQuery().function_dependencies);
-            auto view_context = view_metadata->getSQLSecurityOverriddenContext(shared_from_this());
-            view_metadata->getSelectQuery().checkFunctionDependencies(view_context);
-            /// The view body is stored SQL: read table names in it as written.
-            view_context->setAllowCompoundTableIdentifierQualification(false);
-            if (hasQueryContext())
-                getQueryContext()->addSQLSecurityOverriddenBody(table->getStorageID(), view_context, query);
-            auto sample_block = InterpreterSelectQueryAnalyzer::getSampleBlock(query, view_context);
-            auto res = std::make_shared<StorageView>(StorageID(database_name, table_name),
-                                                     create,
-                                                     ColumnsDescription(sample_block->getNamesAndTypesList()),
-                                                     /* comment */ "",
-                                                     /* is_parameterized_view */ true);
-            res->startup();
+            auto param_values = analyzeFunctionParamValues(table_expression, getQueryContext());
+            auto res = instantiateParameterizedView(table, view_id, param_values, shared_from_this());
             function->setPreferSubqueryToFunctionFormatting(true);
             return res;
         }
@@ -4010,43 +4013,14 @@ StoragePtr Context::buildParameterizedViewStorage(const String & database_name, 
     if (table_name.empty())
         return nullptr;
 
-    StoragePtr original_view = DatabaseCatalog::instance().tryGetTable({database_name, table_name}, getQueryContext());
-    if (!original_view || !original_view->isView())
-        return nullptr;
-    auto * storage_view = original_view->as<StorageView>();
-    if (!storage_view || !storage_view->isParameterizedView())
+    const StorageID view_id{database_name, table_name};
+    auto table = DatabaseCatalog::instance().tryGetTable(view_id, getQueryContext());
+    const auto * view = table ? table->as<StorageView>() : nullptr;
+    if (!view || !view->isParameterizedView())
         return nullptr;
 
     getAccess()->checkAnyAccessToTable(database_name, table_name);
-
-    auto original_view_metadata = original_view->getInMemoryMetadataPtr(getQueryContext(), false);
-    auto query = original_view_metadata->getSelectQuery().inner_query->clone();
-    StorageView::replaceQueryParametersIfParameterizedView(query, param_values);
-
-    ASTCreateQuery create;
-    create.set(create.select, query);
-
-    auto sql_security = make_intrusive<ASTSQLSecurity>();
-    sql_security->type = original_view_metadata->sql_security_type;
-    if (original_view_metadata->definer)
-        sql_security->definer = make_intrusive<ASTUserNameWithHost>(*original_view_metadata->definer);
-    create.set(create.sql_security, sql_security);
-
-    create.set(create.function_dependencies, original_view_metadata->getSelectQuery().function_dependencies);
-    auto view_context = original_view_metadata->getSQLSecurityOverriddenContext(shared_from_this());
-    original_view_metadata->getSelectQuery().checkFunctionDependencies(view_context);
-    /// The view body is stored SQL: read table names in it as written.
-    view_context->setAllowCompoundTableIdentifierQualification(false);
-    if (hasQueryContext())
-        getQueryContext()->addSQLSecurityOverriddenBody(original_view->getStorageID(), view_context, query);
-    auto sample_block = InterpreterSelectQueryAnalyzer::getSampleBlock(query, view_context);
-    auto res = std::make_shared<StorageView>(StorageID(database_name, table_name),
-                                                create,
-                                                ColumnsDescription(sample_block->getNamesAndTypesList()),
-            /* comment */ "",
-            /* is_parameterized_view */ true);
-    res->startup();
-    return res;
+    return instantiateParameterizedView(table, view_id, param_values, shared_from_this());
 }
 
 

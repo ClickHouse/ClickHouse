@@ -1,4 +1,13 @@
 <clickhouse>
+    <profiles>
+        <!-- The system profile determines whether a SQL SECURITY NONE view can be pushed down. -->
+        <view_body>
+            <sql_security_view_isolation>transparent</sql_security_view_isolation>
+        </view_body>
+        <default>
+            <sql_security_view_isolation>opaque</sql_security_view_isolation>
+        </default>
+    </profiles>
     <users>
         <default>
             <password></password>

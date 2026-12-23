@@ -7,6 +7,7 @@
 #include <optional>
 #include <string_view>
 #include <utility>
+#include <Interpreters/Context_fwd.h>
 #include <Interpreters/JoinOperator.h>
 #include <Processors/QueryPlan/IQueryPlanStep.h>
 
@@ -68,7 +69,8 @@ public:
         const UnorderedMapWithMemoryTracking<String, const ActionsDAG::Node *> & changed_types,
         bool use_nulls_,
         JoinSettings join_settings_,
-        SortingStep::Settings sorting_settings_);
+        SortingStep::Settings sorting_settings_,
+        const ContextPtr & context);
 
     JoinStepLogical(
         const SharedHeader & left_header_,

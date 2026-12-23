@@ -9,10 +9,7 @@
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/getLeastSupertype.h>
 #include <Functions/FunctionFactory.h>
-#include <Functions/IFunctionAdaptors.h>
-#include <Functions/tuple.h>
 #include <Interpreters/ActionsDAG.h>
-#include <Interpreters/checkFunctionAccess.h>
 #include <Interpreters/HashTablesStatistics.h>
 #include <Interpreters/JoinUtils.h>
 #include <Interpreters/SplitBlockBloomFilter.h>
@@ -654,9 +651,7 @@ bool tryAddJoinRuntimeFilter(QueryPlan::Node & node, QueryPlan::Nodes & nodes, c
         auto id = make_id(0);
         const String filter_name = id.name;
         auto tuple_type = make_intrusive<DataTypeTuple>(common_types);
-        FunctionOverloadResolverPtr tuple_func = std::make_shared<FunctionToOverloadResolverAdaptor>(std::make_shared<FunctionTuple>());
-
-        requireFunctionGrantIfListed(*tuple_func, context, FunctionTuple::name);
+        const auto tuple_func = createJoinKeyTupleResolver(context);
 
         /// Build side: compute tuple(key1, key2, ...) and build a single runtime filter on the tuple column.
         /// The tuple column is a temporary column that must be stripped before the join step sees the right-side header.

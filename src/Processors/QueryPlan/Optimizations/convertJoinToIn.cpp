@@ -7,10 +7,7 @@
 #include <Core/UUID.h>
 #include <DataTypes/DataTypeSet.h>
 #include <Functions/FunctionFactory.h>
-#include <Functions/IFunctionAdaptors.h>
-#include <Functions/tuple.h>
 #include <Interpreters/ActionsDAG.h>
-#include <Interpreters/checkFunctionAccess.h>
 #include <Interpreters/JoinExpressionActions.h>
 #include <Interpreters/JoinUtils.h>
 #include <Interpreters/MaterializedCTE.h>
@@ -91,12 +88,9 @@ static InConversion buildInConversion(
     in_source->addStep(std::move(rhs_expression));
 
     /// left parameter of IN function
-    FunctionOverloadResolverPtr func_tuple_builder =
-        std::make_unique<FunctionToOverloadResolverAdaptor>(std::make_shared<FunctionTuple>());
-    requireFunctionGrantIfListed(*func_tuple_builder, context, FunctionTuple::name);
     const ActionsDAG::Node * in_lhs_arg = left_columns.size() == 1 ?
         left_columns.front() :
-        &lhs_dag.addFunction(func_tuple_builder, std::move(left_columns), {});
+        &lhs_dag.addFunction(createJoinKeyTupleResolver(context), std::move(left_columns), {});
 
     auto get_random_hash = []()
     {

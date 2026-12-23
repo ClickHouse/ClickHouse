@@ -75,7 +75,7 @@ void FunctionFactory::registerFunction(
 
 const SecretArgumentsSpec * FunctionFactory::tryGetSecretArgumentsSpec(const std::string & name) const
 {
-    auto it = secret_arguments.find(getCanonicalNameIfAny(getAliasToOrName(name)));
+    auto it = secret_arguments.find(resolveNameOrAlias(name));
     return it == secret_arguments.end() ? nullptr : &it->second;
 }
 

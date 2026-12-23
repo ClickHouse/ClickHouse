@@ -36,8 +36,8 @@ public:
     [[nodiscard]] String toString() const;
 
     /// Returns the grants and partial revokes needed to recreate the access rights.
-    /// Use `ALL` to represent a global grant containing the specified flags and output the
-    /// remaining differences, including grant options.
+    /// A nonempty mask preserves `ALL` when it granted `FUNCTION` or the root contains
+    /// the specified flags. Output the remaining differences, including grant options.
     [[nodiscard]] AccessRightsElements getElements(const AccessFlags & implicit_from_all = {}) const;
 
     /// Returns the subset of access rights that can be granted to others

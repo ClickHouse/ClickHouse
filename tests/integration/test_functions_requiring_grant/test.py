@@ -108,6 +108,20 @@ def test_window_function_rejected_in_config(name):
         )
 
 
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "GRANT FUNCTION ON hex('.*') TO A",
+        "REVOKE EXECUTE FUNCTION ON hex('') FROM A",
+        "GRANT READ, FUNCTION ON S3('path') TO A",
+        "CHECK GRANT FUNCTION ON hex('.*')",
+    ],
+)
+def test_reject_function_grant_filter(statement):
+    instance.query("CREATE USER A")
+    assert "SYNTAX_ERROR" in instance.http_query_and_get_error(statement, method="POST")
+
+
 def test_grant_function_on_star():
     instance.query("CREATE USER A")
     instance.query("GRANT FUNCTION ON * TO A")
@@ -146,6 +160,40 @@ def test_stored_all_and_explicit_function_grants():
     instance.restart_clickhouse()
     for user, grants in before.items():
         assert instance.query(f"SHOW GRANTS FOR {user}") == grants
+
+
+def test_disable_function_grants_after_global_revoke():
+    instance.query("CREATE USER A")
+    instance.query("GRANT ALL ON *.* TO A WITH GRANT OPTION")
+    instance.query("REVOKE SELECT ON *.* FROM A")
+    instance.query("GRANT SELECT ON db.allowed TO A")
+    instance.query("REVOKE GRANT OPTION FOR INSERT ON *.* FROM A")
+    before = instance.query("SHOW GRANTS FOR A")
+
+    override = "/etc/clickhouse-server/config.d/zz_disable_function_grants.xml"
+    instance.replace_config(
+        override,
+        "<clickhouse><access_control_improvements>"
+        '<functions_requiring_grant remove="1"/>'
+        "</access_control_improvements></clickhouse>",
+    )
+    try:
+        instance.restart_clickhouse()
+        assert "SUPPORT_IS_DISABLED" in instance.query_and_get_error(
+            "GRANT FUNCTION ON hex TO A"
+        )
+        grants = instance.query("SHOW GRANTS FOR A")
+        assert grants == before
+        assert "GRANT ALL ON *.* TO A WITH GRANT OPTION" in grants
+        assert "REVOKE GRANT OPTION FOR INSERT ON *.* FROM A" in grants
+        assert "FUNCTION ON" not in grants
+        assert instance.query("CHECK GRANT SELECT ON db.allowed", user="A") == "1\n"
+        assert instance.query("CHECK GRANT SELECT ON db.other", user="A") == "0\n"
+    finally:
+        instance.remove_file_from_container(override)
+        instance.restart_clickhouse()
+
+    assert instance.query("SELECT hex('a')", user="A") == "61\n"
 
 
 def test_grant_for_another_function_is_not_enough():
@@ -323,11 +371,69 @@ def test_plan_optimization_uses_view_definer():
     try:
         instance.query("GRANT SELECT ON v_top_k TO B")
         query = "SELECT arr FROM v_top_k"
-        assert "FUNCTION ON getSubcolumn" in instance.query_and_get_error(query, user="B")
+        assert "FUNCTION ON getSubcolumn" in instance.query_and_get_error(
+            query, user="B"
+        )
         instance.query("GRANT FUNCTION ON getSubcolumn TO A")
         assert instance.query(query, user="B") == "42\n"
     finally:
         instance.query("DROP VIEW v_top_k")
+
+
+@pytest.mark.parametrize(
+    "function,key_type,join",
+    [
+        # A filter copied across a JOIN skips NULL keys before the throwing cast.
+        (
+            "isNotNull",
+            "Nullable(UInt64)",
+            "INNER JOIN t AS r ON l.k = r.k WHERE CAST(l.k, 'UInt64') > 5",
+        ),
+        # Under join_use_nulls the JOIN adds toNullable. Pushing down the filter
+        # moves the cast past toDate and restores it below ifNull.
+        (
+            "toNullable",
+            "UInt64",
+            "LEFT JOIN t AS r ON l.k = r.k "
+            "WHERE ifNull(toDate(r.d), toDate('2000-01-01')) = toDate('2026-01-04')",
+        ),
+    ],
+)
+def test_join_functions_use_view_context(function, key_type, join):
+    instance.query(
+        f"CREATE TABLE t (k {key_type}, d DateTime('UTC')) ENGINE = MergeTree ORDER BY tuple()"
+    )
+    instance.query(
+        "INSERT INTO t VALUES (1, '2026-01-01 12:00:00'), (6, '2026-01-04 12:00:00')"
+    )
+    instance.query("CREATE USER A, B")
+    instance.query("GRANT SELECT ON t TO A, B")
+    # The second query also builds isNotNull inside ifNull.
+    if function == "toNullable":
+        instance.query("GRANT FUNCTION ON isNotNull TO A, B")
+    instance.query(f"GRANT FUNCTION ON {function} TO A")
+    instance.query(
+        "CREATE VIEW v_join DEFINER = A SQL SECURITY DEFINER AS "
+        f"SELECT l.k AS id FROM t AS l {join} "
+        "SETTINGS join_use_nulls = 1, query_plan_filter_push_down = 1, "
+        "query_plan_convert_outer_join_to_inner_join = 1, query_plan_join_swap_table = 'false', "
+        "enable_join_runtime_filters = 0, optimize_move_to_prewhere = 0"
+    )
+    try:
+        instance.query("GRANT SELECT ON v_join TO B")
+        query = "SELECT id FROM v_join"
+        assert instance.query(query, user="B") == "6\n"
+
+        instance.query(f"GRANT FUNCTION ON {function} TO B")
+        instance.query(f"REVOKE FUNCTION ON {function} FROM A")
+        assert f"FUNCTION ON {function}" in instance.query_and_get_error(
+            query, user="B"
+        )
+
+        instance.query("ALTER TABLE v_join MODIFY SQL SECURITY INVOKER")
+        assert instance.query(query, user="B") == "6\n"
+    finally:
+        instance.query("DROP VIEW v_join")
 
 
 def test_system_functions_readable_without_grant():
@@ -523,6 +629,48 @@ def test_stored_view_keeps_sql_udf_dependencies():
     finally:
         instance.query("DROP VIEW IF EXISTS nested_grant_view")
         instance.query("DROP VIEW IF EXISTS grant_view")
+
+
+@pytest.mark.parametrize("pushdown", [0, 1])
+def test_distributed_view_checks_udf_in_view_context(pushdown):
+    instance.query("CREATE USER A")
+    instance.query("CREATE FUNCTION listed_udf AS x -> x + 1")
+    instance.query("CREATE TABLE t (x UInt64) ENGINE = Memory")
+    instance.query("INSERT INTO t VALUES (41)")
+    try:
+        instance.query(
+            "CREATE TABLE grant_dist AS t "
+            "ENGINE = Distributed(grant_local, currentDatabase(), t)"
+        )
+        for security in ("NONE", "INVOKER"):
+            instance.query(
+                f"CREATE VIEW grant_{security} SQL SECURITY {security} "
+                "AS SELECT listed_udf(x) AS result FROM grant_dist"
+            )
+        instance.query("GRANT SELECT ON default.* TO A")
+        settings = {
+            "optimize_trivial_view_pushdown_to_distributed": pushdown,
+            "analyzer_inline_views": 0,
+            "enable_parallel_replicas": 0,
+            "prefer_localhost_replica": 0,
+            "explain_query_plan_default": "legacy",
+        }
+        # A transparent `NONE` view can be pushed down. Both paths use the view's
+        # own privileges even though the reader has no grant for `listed_udf`.
+        query = "SELECT result FROM grant_NONE"
+        plan = instance.query(f"EXPLAIN {query}", user="A", settings=settings)
+        assert ("Convert VIEW subquery result" not in plan) == bool(pushdown), plan
+        assert instance.query(query, user="A", settings=settings) == "42\n"
+
+        query = "SELECT result FROM grant_INVOKER"
+        error = instance.query_and_get_error(query, user="A", settings=settings)
+        assert "FUNCTION ON listed_udf" in error
+        instance.query("GRANT FUNCTION ON listed_udf TO A")
+        assert instance.query(query, user="A", settings=settings) == "42\n"
+    finally:
+        instance.query("DROP VIEW IF EXISTS grant_NONE")
+        instance.query("DROP VIEW IF EXISTS grant_INVOKER")
+        instance.query("DROP TABLE IF EXISTS grant_dist")
 
 
 def test_parameterized_view_keeps_sql_udf_dependencies():

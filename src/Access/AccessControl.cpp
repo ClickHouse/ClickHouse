@@ -1341,8 +1341,6 @@ void AccessControl::setFunctionsRequiringGrant(const Strings & function_names)
         const auto & function_factory = FunctionFactory::instance();
         const auto & aggregate_function_factory = AggregateFunctionFactory::instance();
 
-        /// Resolve before the lookup: `hasNameOrAlias` matches only the registered spelling, so
-        /// `HEX` itself is not found, while `hex` is.
         String registered_name = function_factory.resolveNameOrAlias(name);
         if (registered_name == "arrayJoin")
         {
@@ -1393,8 +1391,7 @@ void AccessControl::canonicalizeFunctionNames(AccessRightsElements & elements)
     {
         /// A wildcard (`FUNCTION ON he*`) is a prefix of registered names, not a name: resolving `LCASE*` to `lower*`
         /// would grant other functions.
-        if (element.isGlobalWithParameter() && !element.anyParameter() && !element.wildcard
-            && element.access_flags.getParameterType() == AccessFlags::FUNCTION)
+        if (!element.anyParameter() && !element.wildcard && element.access_flags.getParameterType() == AccessFlags::FUNCTION)
         {
             element.parameter = FunctionFactory::instance().resolveNameOrAlias(element.parameter);
         }

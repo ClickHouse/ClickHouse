@@ -505,7 +505,8 @@ QueryPlan addMissingCorrelatedGroupsToAggregateInput(
     QueryPlan aggregate_input_plan,
     const String & marker_name)
 {
-    const auto & settings = context.planner_context->getQueryContext()->getSettingsRef();
+    const auto & query_context = context.planner_context->getQueryContext();
+    const auto & settings = query_context->getSettingsRef();
     const auto & correlated_columns = context.correlated_subquery.correlated_column_identifiers;
 
     auto get_inner_column_name = [&](const String & column_name) -> String
@@ -585,8 +586,9 @@ QueryPlan addMissingCorrelatedGroupsToAggregateInput(
         output_columns,
         UnorderedMapWithMemoryTracking<String, const ActionsDAG::Node *>{},
         /*use_nulls_=*/false,
-        JoinSettings(settings, context.planner_context->getQueryContext()->getJoinAnalyzeMode()),
-        std::move(sorting_settings));
+        JoinSettings(settings, query_context->getJoinAnalyzeMode()),
+        std::move(sorting_settings),
+        query_context);
     domain_join->setStepDescription("JOIN to restore the empty groups of the correlated aggregate");
     makeInternalDecorrelationJoinUnbounded(*domain_join);
     /// An internal join, so the user's `join_algorithm` list must not decide whether it can run (like in buildLogicalJoin).
@@ -761,11 +763,11 @@ QueryPlan decorrelateQueryPlan(
     if (!context.correlated_plan_steps[node])
     {
         /// The rest of the query plan doesn't use any correlated columns.
-        const auto & settings = context.planner_context->getQueryContext()->getSettingsRef();
+        const auto & query_context = context.planner_context->getQueryContext();
+        const auto & settings = query_context->getSettingsRef();
 
         if (settings[Setting::correlated_subqueries_substitute_equivalent_expressions])
         {
-            const auto & query_context = context.planner_context->getQueryContext();
             const auto & decorrelated_plan_header = node->step->getOutputHeader();
             ActionsDAG dag(decorrelated_plan_header->getNamesAndTypesList());
             auto & outputs = dag.getOutputs();
@@ -974,8 +976,9 @@ QueryPlan decorrelateQueryPlan(
             output_columns,
             UnorderedMapWithMemoryTracking<String, const ActionsDAG::Node *>{},
             settings[Setting::join_use_nulls],
-            JoinSettings(settings, context.planner_context->getQueryContext()->getJoinAnalyzeMode()),
-            SortingStep::Settings(settings));
+            JoinSettings(settings, query_context->getJoinAnalyzeMode()),
+            SortingStep::Settings(settings),
+            query_context);
         decorrelated_join->setStepDescription("JOIN to evaluate correlated expression");
         makeInternalDecorrelationJoinUnbounded(*decorrelated_join);
 
@@ -1740,7 +1743,8 @@ QueryPlan buildLogicalJoinForLateral(
     output_columns.insert_range(rhs_plan_header->getNames());
     output_columns.insert_range(lhs_plan_header->getNames());
 
-    const auto & settings = planner_context->getQueryContext()->getSettingsRef();
+    const auto & query_context = planner_context->getQueryContext();
+    const auto & settings = query_context->getSettingsRef();
 
     /// A buffered referenced input (SaveSubqueryResultToBuffer / ReadFromCommonBuffer) requires the
     /// reader to run after the writer finished, which is only guaranteed when the input stream stays
@@ -1788,8 +1792,9 @@ QueryPlan buildLogicalJoinForLateral(
         output_columns,
         UnorderedMapWithMemoryTracking<String, const ActionsDAG::Node *>{},
         use_nulls,
-        JoinSettings(settings, planner_context->getQueryContext()->getJoinAnalyzeMode()),
-        SortingStep::Settings(settings));
+        JoinSettings(settings, query_context->getJoinAnalyzeMode()),
+        SortingStep::Settings(settings),
+        query_context);
     result_join->setStepDescription("LATERAL JOIN");
 
     /// This is a user join, so its size limits still apply. As for any hash join, they limit the physical
@@ -1871,7 +1876,8 @@ QueryPlan buildLogicalJoin(
     output_columns.insert_range(rhs_plan_header->getNames());
     output_columns.insert(correlated_subquery.action_node_name);
 
-    const auto & settings = planner_context->getQueryContext()->getSettingsRef();
+    const auto & query_context = planner_context->getQueryContext();
+    const auto & settings = query_context->getSettingsRef();
 
     /// A buffered referenced input (SaveSubqueryResultToBuffer / ReadFromCommonBuffer) requires the
     /// reader to run after the writer finished, which only JoinKind::Right guarantees, so force it when
@@ -1919,8 +1925,9 @@ QueryPlan buildLogicalJoin(
         output_columns,
         UnorderedMapWithMemoryTracking<String, const ActionsDAG::Node *>{},
         /*join_use_nulls=*/false,
-        JoinSettings(settings, planner_context->getQueryContext()->getJoinAnalyzeMode()),
-        std::move(sorting_settings));
+        JoinSettings(settings, query_context->getJoinAnalyzeMode()),
+        std::move(sorting_settings),
+        query_context);
     result_join->setStepDescription("JOIN to generate result stream");
     makeInternalDecorrelationJoinUnbounded(*result_join);
 

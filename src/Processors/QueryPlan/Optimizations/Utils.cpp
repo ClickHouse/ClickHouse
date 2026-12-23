@@ -10,7 +10,10 @@
 #include <Functions/FunctionHelpers.h>
 #include <Functions/FunctionsMiscellaneous.h>
 #include <Functions/IFunction.h>
+#include <Functions/IFunctionAdaptors.h>
+#include <Functions/tuple.h>
 #include <Interpreters/JoinUtils.h>
+#include <Interpreters/checkFunctionAccess.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
 #include <Processors/QueryPlan/BroadcastReceiveStep.h>
 #include <Processors/QueryPlan/DistinctStep.h>
@@ -87,6 +90,13 @@ bool makeFilterNodeOnTopOf(
 
 namespace QueryPlanOptimizations
 {
+
+FunctionOverloadResolverPtr createJoinKeyTupleResolver(const ContextPtr & context)
+{
+    auto resolver = std::make_shared<FunctionToOverloadResolverAdaptor>(std::make_shared<FunctionTuple>());
+    requireFunctionGrantIfListed(*resolver, context, FunctionTuple::name);
+    return resolver;
+}
 
 FilterResult getFilterResult(const ColumnWithTypeAndName & column)
 {

@@ -716,7 +716,8 @@ std::unique_ptr<JoinStepLogical> buildJoinStepLogical(
         changed_types,
         settings[Setting::join_use_nulls],
         JoinSettings(settings, query_context->getJoinAnalyzeMode()),
-        SortingStep::Settings(settings));
+        SortingStep::Settings(settings),
+        query_context);
 
     bool display_internal_aliases = settings[Setting::query_plan_display_internal_aliases];
     auto left_table_label = getQueryDisplayLabel(join_node.getLeftTableExpressionNode(), display_internal_aliases);

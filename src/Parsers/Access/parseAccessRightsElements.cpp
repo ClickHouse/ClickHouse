@@ -10,6 +10,7 @@
 #include <Parsers/parseDatabaseAndTableName.h>
 #include <Parsers/parseIdentifierOrStringLiteral.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <algorithm>
 
 
 namespace DB
@@ -209,6 +210,11 @@ static bool parseAccessRightsElementsImpl(IParser::Pos & pos, Expected & expecte
 
                 if (ParserToken{TokenType::Asterisk}.ignore(pos, expected))
                     wildcard = true;
+
+                /// `FUNCTION` checks only the name. Reject a filter here, before an empty pattern becomes indistinguishable from no filter.
+                if (pos->type == TokenType::OpeningRoundBracket
+                    && std::ranges::contains(access_and_columns, AccessFlags{AccessType::FUNCTION}, &ParsedAccessType::access_flags))
+                    return false;
 
                 /// GRANT READ ON S3('s3://foo/*')
                 if (!parseParameterRegExp(pos, expected, filter))

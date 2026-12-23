@@ -123,9 +123,10 @@ static void addToNullableIfNeeded(
     bool use_nulls,
     const NameSet & required_output_columns,
     ActionsDAG::NodeRawConstPtrs & actions_after_join,
-    const UnorderedMapWithMemoryTracking<String, const ActionsDAG::Node *> & changed_types)
+    const UnorderedMapWithMemoryTracking<String, const ActionsDAG::Node *> & changed_types,
+    const ContextPtr & context)
 {
-    auto to_nullable = FunctionFactory::instance().get("toNullable", nullptr);
+    FunctionOverloadResolverPtr to_nullable;
 
     auto actions_dag = expression_actions.getActionsDAG();
     auto & outputs = actions_dag->getOutputs();
@@ -150,6 +151,8 @@ static void addToNullableIfNeeded(
         bool convert_to_nullable = (to_null_left && input_action.fromLeft()) || (to_null_right && input_action.fromRight());
         if (convert_to_nullable && removeLowCardinality(node->result_type)->canBeInsideNullable())
         {
+            if (!to_nullable)
+                to_nullable = FunctionFactory::instance().get("toNullable", context);
             node = &actions_dag->addFunction(to_nullable, {node}, {});
         }
 
@@ -179,7 +182,8 @@ JoinStepLogical::JoinStepLogical(
     const UnorderedMapWithMemoryTracking<String, const ActionsDAG::Node *> & changed_types,
     bool use_nulls_,
     JoinSettings join_settings_,
-    SortingStep::Settings sorting_settings_)
+    SortingStep::Settings sorting_settings_,
+    const ContextPtr & context)
     : expression_actions(std::move(join_expression_actions_))
     , join_operator(std::move(join_operator_))
     , join_settings(std::move(join_settings_))
@@ -190,7 +194,8 @@ JoinStepLogical::JoinStepLogical(
         /// FIXME: do not reorder join with `using` clause
         optimized = true;
     }
-    addToNullableIfNeeded(expression_actions, join_operator.kind, use_nulls_, required_output_columns_, actions_after_join, changed_types);
+    addToNullableIfNeeded(
+        expression_actions, join_operator.kind, use_nulls_, required_output_columns_, actions_after_join, changed_types, context);
     updateInputHeaders({std::move(left_header_), std::move(right_header_)});
 }
 

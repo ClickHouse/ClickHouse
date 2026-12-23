@@ -70,6 +70,9 @@ bool isPassthroughActions(const ActionsDAG & actions_dag);
 namespace QueryPlanOptimizations
 {
 
+/// Join keys use unnamed tuple elements regardless of `enable_named_columns_in_function_tuple`.
+[[nodiscard]] FunctionOverloadResolverPtr createJoinKeyTupleResolver(const ContextPtr & context);
+
 enum class FilterResult
 {
     UNKNOWN,

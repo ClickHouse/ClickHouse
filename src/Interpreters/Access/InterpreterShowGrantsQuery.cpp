@@ -39,13 +39,10 @@ namespace
     {
         boost::intrusive_ptr<ASTGrantQuery> current_query = nullptr;
 
+        /// Preserve `ALL` with its revokes for both storage and replay of `SHOW GRANTS`.
         /// When explicit `FUNCTION` grants are disabled, a global `FUNCTION` can only come from `ALL`.
-        /// Keep `ALL` and its partial revokes so the generated statements can be replayed.
-        AccessFlags implicit_from_all;
-        if (!AccessControl::hasFunctionsRequiringGrant())
-            implicit_from_all = AccessFlags::allFunctionFlags();
-        else if (attach_mode)
-            implicit_from_all = AccessFlags::allFlags();
+        const auto implicit_from_all
+            = AccessControl::hasFunctionsRequiringGrant() ? AccessFlags::allFlags() : AccessFlags::allFunctionFlags();
 
         auto elements = with_implicit ? ContextAccess::addImplicitAccessRights(access, *access_control).getElements(implicit_from_all)
                                       : access.getElements(implicit_from_all);

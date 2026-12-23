@@ -1,4 +1,15 @@
 <clickhouse>
+    <system_profile>view_body</system_profile>
+    <remote_servers>
+        <grant_local>
+            <shard>
+                <replica>
+                    <host>127.0.0.1</host>
+                    <port>9000</port>
+                </replica>
+            </shard>
+        </grant_local>
+    </remote_servers>
     <access_control_improvements>
         <functions_requiring_grant>
             <!-- Upper case on purpose: a case-insensitive function listed in another case must still be protected. -->
@@ -18,6 +29,9 @@
             <function>has</function>
             <!-- The Top-K optimization reads `size0` to skip empty arrays before `ARRAY JOIN`. -->
             <function>getSubcolumn</function>
+            <!-- Added when planning a JOIN and pushing its filters down. -->
+            <function>isNotNull</function>
+            <function>toNullable</function>
         </functions_requiring_grant>
     </access_control_improvements>
 </clickhouse>

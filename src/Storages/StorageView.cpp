@@ -800,12 +800,16 @@ StoragePtr StorageView::getUnderlyingMergeTreeStorageForParallelReplicas(const C
 
     /// A sealed view is read through an opaque step, which parallel replicas cannot look into.
     auto metadata_snapshot = getInMemoryMetadataPtr(context, false);
-    if (isSealed(*metadata_snapshot, context))
+    const auto security = metadata_snapshot->sql_security_type;
+    const ContextPtr view_context = (security == SQLSecurityType::DEFINER || security == SQLSecurityType::NONE)
+        ? metadata_snapshot->getSQLSecurityOverriddenContext(context)
+        : context;
+    if (isSealed(*metadata_snapshot, context, view_context))
         return nullptr;
-    if (metadata_snapshot->getSelectQuery().function_dependencies)
-        metadata_snapshot->getSelectQuery().checkFunctionDependencies(metadata_snapshot->getSQLSecurityOverriddenContext(context));
 
-    auto inner_query_ast = metadata_snapshot->getSelectQuery().inner_query;
+    const auto & view_select = metadata_snapshot->getSelectQuery();
+    view_select.checkFunctionDependencies(view_context);
+    const auto & inner_query_ast = view_select.inner_query;
 
     QueryTreeNodePtr inner_query_tree;
     try
@@ -1029,8 +1033,6 @@ StoragePtr StorageView::tryGetUnderlyingDistributed(const StorageSnapshotPtr & s
     {
         return nullptr;
     }
-    /// The pushed-down read uses the underlying storage directly.
-    snapshot->metadata->getSelectQuery().checkFunctionDependencies(context);
     return underlying;
 }
 

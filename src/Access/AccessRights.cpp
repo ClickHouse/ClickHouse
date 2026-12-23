@@ -376,6 +376,10 @@ public:
     std::shared_ptr<Container> children;
 
     bool wildcard_grant = false;
+    /// Only meaningful at the root. A global revoke can leave the same flags as an
+    /// explicit list. Keep the origin of `FUNCTION` so storing that list does not turn
+    /// an implicit grant into an explicit one, or an explicit one into `ALL`.
+    bool function_granted_by_all = false;
 
     Node() = default;
     Node(const Node & src) { *this = src; }
@@ -394,6 +398,7 @@ public:
         level = src.level;
         flags = src.flags;
         wildcard_grant = src.wildcard_grant;
+        function_granted_by_all = src.function_granted_by_all;
         min_flags_with_children = src.min_flags_with_children;
         max_flags_with_children = src.max_flags_with_children;
         if (src.children)
@@ -410,6 +415,7 @@ public:
         res.level = level;
         res.flags = flags;
         res.wildcard_grant = wildcard_grant;
+        res.function_granted_by_all = function_granted_by_all;
         res.min_flags_with_children = min_flags_with_children;
         res.max_flags_with_children = max_flags_with_children;
         res.children = children;
@@ -462,6 +468,9 @@ public:
         if constexpr (wildcard)
             wildcard_grant = true;
 
+        if (level == GLOBAL_LEVEL)
+            function_granted_by_all = !flags_.contains(AccessType::FUNCTION)
+                && (function_granted_by_all || flags == AccessFlags::allFlags());
         removeGrantsRec(flags_);
         optimizeTree();
     }
@@ -698,6 +707,7 @@ public:
         makeUnionRec(result, rhs);
         children = std::move(result.children);
         flags |= other.flags;
+        function_granted_by_all |= other.function_granted_by_all;
         optimizeTree();
     }
 
@@ -708,6 +718,8 @@ public:
         makeIntersectionRec(result, rhs);
         children = std::move(result.children);
         flags &= other.flags;
+        /// A restricted `GRANT CURRENT GRANTS` transfers only the intersection.
+        function_granted_by_all = false;
         optimizeTree();
     }
 
@@ -716,6 +728,7 @@ public:
         Node rhs = other;
         makeDifferenceRec(*this, rhs);
         flags -= other.flags;
+        function_granted_by_all = false;
         optimizeTree();
     }
 
@@ -1653,10 +1666,15 @@ AccessRightsElements AccessRights::getElements(const AccessFlags & implicit_from
 
     AccessFlags parent_flags;
     AccessFlags parent_flags_go;
-    if (implicit_from_all && root->flags.contains(implicit_from_all))
+    auto from_all = [&](const Node & node)
+    {
+        return node.flags.contains(implicit_from_all)
+            || (node.function_granted_by_all && node.flags.contains(AccessType::FUNCTION));
+    };
+    if (implicit_from_all && from_all(*root))
     {
         parent_flags = AccessFlags::allFlags();
-        if (root_with_grant_option && root_with_grant_option->flags.contains(implicit_from_all))
+        if (root_with_grant_option && from_all(*root_with_grant_option))
             parent_flags_go = parent_flags;
     }
 
