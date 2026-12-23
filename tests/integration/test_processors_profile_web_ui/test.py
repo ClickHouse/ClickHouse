@@ -29,7 +29,12 @@ DOCKER_COMPOSE_PATH = get_docker_compose_path()
 
 cluster = ClickHouseCluster(__file__)
 # The common instance config removes `system.processors_profile_log`, which the page reads.
-node = cluster.add_instance("node", main_configs=["configs/processors_profile_log.xml"])
+node = cluster.add_instance(
+    "node",
+    main_configs=["configs/processors_profile_log.xml"],
+    # The tasks of a distributed plan log their own rows with the `log_comment` of the query.
+    use_make_distributed_plan=False,
+)
 
 
 @pytest.fixture(scope="module")

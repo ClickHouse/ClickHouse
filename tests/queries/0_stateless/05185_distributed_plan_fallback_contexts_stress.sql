@@ -16,6 +16,8 @@
 -- (`system.text_log`), so a changed plan shape shows up as a changed reason, not only as a changed count.
 
 SET make_distributed_plan = 1;
+-- The distributed plan CI jobs turn off the local fallback, which this test needs.
+SET distributed_plan_fallback_to_local_execution = 1;
 SET max_rows_to_group_by = 100000000;
 SET prefer_localhost_replica = 1;
 SET enable_parallel_replicas = 0;

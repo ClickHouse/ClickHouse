@@ -14,6 +14,9 @@ node = cluster.add_instance(
         "configs/users.xml",
     ],
     with_ci_logs_export=False,
+    # The tasks run under the empty user, so the overcommit ratio of the user does not protect them:
+    # https://github.com/ClickHouse/ClickHouse/issues/141894
+    use_make_distributed_plan=False,
 )
 
 

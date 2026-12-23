@@ -22,6 +22,8 @@ node = cluster.add_instance(
 node_compat = cluster.add_instance(
     "node_compat",
     user_configs=["configs/compatibility.xml"],
+    # The tasks of a distributed plan apply the patches, so the initial query has no `Patches*` profile events.
+    use_make_distributed_plan=False,
 )
 
 # Nodes with the latest version pinned to the releases on both sides of the
@@ -31,11 +33,15 @@ node_compat = cluster.add_instance(
 node_compat_26_7 = cluster.add_instance(
     "node_compat_26_7",
     user_configs=["configs/compatibility_26_7.xml"],
+    # The tasks of a distributed plan apply the patches, so the initial query has no `Patches*` profile events.
+    use_make_distributed_plan=False,
 )
 
 node_compat_26_8 = cluster.add_instance(
     "node_compat_26_8",
     user_configs=["configs/compatibility_26_8.xml"],
+    # The tasks of a distributed plan apply the patches, so the initial query has no `Patches*` profile events.
+    use_make_distributed_plan=False,
 )
 
 
