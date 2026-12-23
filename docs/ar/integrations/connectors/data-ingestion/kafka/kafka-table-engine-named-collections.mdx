@@ -89,12 +89,12 @@ doc_type: 'guide'
 </named_collections>
 ```
 
-### ملاحظات التهيئة {#configuration-notes}
+### ملاحظات الإعدادات {#configuration-notes}
 
-1. عدِّل عناوين Kafka والإعدادات ذات الصلة بما يتوافق مع إعداد عنقود Kafka لديك.
+1. عدِّل عناوين Kafka والإعدادات ذات الصلة بما يتوافق مع إعداد عنقود Kafka لديك.
 2. يحتوي القسم السابق لـ `<kafka>` على معلمات محرك Kafka في ClickHouse. للحصول على قائمة كاملة بالمعلمات، راجع [معلمات محرك Kafka ](/ar/reference/engines/table-engines/integrations/kafka).
-3. يحتوي القسم داخل `<kafka>` على خيارات تهيئة Kafka الموسَّعة. ولمزيد من الخيارات، راجع [تهيئة librdkafka](https://github.com/confluentinc/librdkafka/blob/master/CONFIGURATION.md).
-4. يستخدم هذا المثال بروتوكول الأمان `SASL_SSL` وآلية `PLAIN`. عدِّل هذه الإعدادات وفقًا لتهيئة عنقود Kafka لديك.
+3. يحتوي القسم داخل `<kafka>` على خيارات إعدادات Kafka الموسَّعة. ولمزيد من الخيارات، راجع [إعدادات عميل Kafka](/ar/reference/engines/table-engines/integrations/kafka#configuration).
+4. يستخدم هذا المثال بروتوكول الأمان `SASL_SSL` وآلية `PLAIN`. عدِّل هذه الإعدادات وفقًا لإعدادات عنقود Kafka لديك.
 
 ## إنشاء الجداول وقواعد البيانات {#creating-tables-and-databases}
 
