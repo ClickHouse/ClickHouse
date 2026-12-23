@@ -5,11 +5,11 @@
 namespace DB
 {
 
-/** Rewrite possible 'arrayExists() with its lambda function has ILIKE and the literals are constant to
-    Ilike '%a%' or Ilike '%b%' to improve performance.
+/** Rewrite `arrayExists` over a constant array of patterns, with a lambda that is a single `LIKE`, `ILIKE`,
+  * `NOT LIKE` or `NOT ILIKE`, to an `OR` chain with constant patterns, which are faster to match.
   *
-  * Example: SELECT arrayExists(_a -> ('x' ILIKE _a), ['%A%', '%b%']);
-  * Result: SELECT 'x' ILIKE '%a%' OR 'abc' ILIKE '%b%';
+  * Example: SELECT arrayExists(_a -> (s ILIKE _a), ['%a%', '%b%']);
+  * Result: SELECT s ILIKE '%a%' OR s ILIKE '%b%';
   *
   */
 class RewriteArrayExistsLikeToOrPass final : public IQueryTreePass
@@ -17,7 +17,7 @@ class RewriteArrayExistsLikeToOrPass final : public IQueryTreePass
 public:
     String getName() override { return "RewriteArrayExistsLikeToOr"; }
 
-    String getDescription() override { return "Rewrite arrayExists(lambda with ILIKE, constant) functions to multiple ILIKE OR'ed together "; }
+    String getDescription() override { return "Rewrite arrayExists(lambda with [NOT] [I]LIKE, constant array) to an OR chain of [NOT] [I]LIKE with constant patterns"; }
 
     void run(QueryTreeNodePtr & query_tree_node, ContextPtr context) override;
 };
