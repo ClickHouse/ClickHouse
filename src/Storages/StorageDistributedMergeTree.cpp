@@ -485,6 +485,20 @@ bool StorageDistributedMergeTree::areReplicasKnownToExist(const Strings & replic
     return std::ranges::all_of(replica_names, [&](const String & name) { return replicas_snapshot->replicas.contains(name); });
 }
 
+bool StorageDistributedMergeTree::isAnyReplicaReachable(const Replicas & replicas_snapshot, const Strings & replica_names) const
+{
+    const NameSet recently_unreachable = recently_unreachable_replicas->get();
+    return std::ranges::any_of(replica_names, [&](const String & name)
+    {
+        return name != replica_name && replicas_snapshot.tryGetActive(name) && !recently_unreachable.contains(name);
+    });
+}
+
+bool StorageDistributedMergeTree::canFetchFromAnyOf(const Strings & replica_names) const
+{
+    return isAnyReplicaReachable(*getReplicas(), replica_names);
+}
+
 UInt64 StorageDistributedMergeTree::getMinPeriodOfSyncTaskMs() const
 {
     const UInt64 per_replica_ms = (*getSettings())[MergeTreeSetting::distributed_sync_period_per_replica_ms];
@@ -927,6 +941,7 @@ std::optional<StorageDistributedMergeTree::PartsToRead> StorageDistributedMergeT
 
     const auto entries = getEntriesOfRemoteParts(zookeeper, remote_common);
     const bool has_shared_disks = !getSharedDisks().empty();
+    const auto replicas_snapshot = getReplicas();
 
     auto get_other_replicas = [&](Strings replicas_with_part)
     {
@@ -990,7 +1005,13 @@ std::optional<StorageDistributedMergeTree::PartsToRead> StorageDistributedMergeT
             }
         }
 
-        if (entry.isProduced())
+        /// The result of a merge is on one replica until the other replicas that store it have fetched it, and its source parts
+        /// are kept meanwhile. If that replica has stopped, the rows are read from the source parts, as when the merge
+        /// is not finished. It is not so for a mutation: its source part has the rows as they were before.
+        const bool is_result_unreachable = entry.isProduced() && entry.shared_disks.empty() && entry.type == PartEntry::Type::Merge
+            && !isAnyReplicaReachable(*replicas_snapshot, entry.replicas);
+
+        if (entry.isProduced() && !is_result_unreachable)
         {
             if (!entry.shared_disks.empty())
                 res.shared.push_back(SharedDiskPartToRead{

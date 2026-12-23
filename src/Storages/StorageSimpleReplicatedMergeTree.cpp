@@ -3518,7 +3518,7 @@ std::optional<StorageSimpleReplicatedMergeTree::PartTask> StorageSimpleReplicate
             /// but only while there is a replica that has the part: otherwise the part can be only produced again.
             /// A part that is produced by one replica is fetched by the other replicas.
             bool must_fetch = (missing_part.must_fetch && entry.isProduced() && !other_replicas.empty())
-                || (isPartProducedByOneReplica() && entry.isProduced() && !other_replicas.empty())
+                || (isPartProducedByOneReplica() && entry.isProduced() && !other_replicas.empty() && canFetchFromAnyOf(other_replicas))
                 || (entry.type == PartEntry::Type::Merge && (*settings)[MergeTreeSetting::always_fetch_merged_part])
                 || (entry.type == PartEntry::Type::Mutate && (*settings)[MergeTreeSetting::always_fetch_mutated_part]);
 
