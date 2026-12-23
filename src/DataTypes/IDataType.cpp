@@ -357,7 +357,11 @@ SerializationPtr IDataType::wrapSerializationBasedOnKindStack(SerializationPtr s
 
 SerializationPtr IDataType::getSerialization(const SerializationInfo & info) const
 {
-    return wrapSerializationBasedOnKindStack(getSerialization(info.getSettings()), info.getKindStack(), info.getSettings());
+    /// A wrapper can change the number of stored values. For example, a sparse column stores only
+    /// the non-default rows, so the inner string stream no longer follows the granule boundaries.
+    const auto & settings = info.getSettings();
+    auto values = info.hasCustomSerialization() ? getSerialization(settings.withoutAdaptiveStrings()) : getSerialization(settings);
+    return wrapSerializationBasedOnKindStack(std::move(values), info.getKindStack(), settings);
 }
 
 SerializationPtr IDataType::getSerialization(const SerializationInfoSettings & settings) const
@@ -366,6 +370,11 @@ SerializationPtr IDataType::getSerialization(const SerializationInfoSettings & s
 
     if (custom_serialization)
         return custom_serialization;
+
+    /// A `Dynamic` column can discover new types during a write. Such streams cannot depend
+    /// on the writer having saved a mark for every dictionary payload at the start of a granule.
+    if (settings.string_serialization_version == MergeTreeStringSerializationVersion::ADAPTIVE && !settings.canUseAdaptiveStrings(*this))
+        return doGetSerialization(settings.withoutAdaptiveStrings());
 
     return doGetSerialization(settings);
 }

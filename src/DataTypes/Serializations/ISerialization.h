@@ -60,6 +60,10 @@ struct NameAndTypePair;
 struct MergeTreeSettings;
 
 class StringValueFilter;
+namespace StringGranules
+{
+    struct ReadOptions;
+}
 
 /** Returns the separator byte that the HiveText output format uses at the given nesting level,
   * following Apache Hive's LazySimpleSerDe separator list: index 0 is the fields delimiter,
@@ -360,6 +364,10 @@ public:
         /// False if the granule being written continues in the next call. Used only in MergeTree.
         bool granule_is_complete = true;
 
+        /// Refresh only the stream whose previous group was flushed. Its siblings may have
+        /// already written the current granule and must keep their original marks.
+        StreamCallback refresh_mark;
+
         /// Serialization version of the typed shared data of Object. 0 is reserved, so the field is not value-initialized.
         MergeTreeObjectTypedSharedDataSerializationVersion object_typed_shared_data_serialization_version
             = MergeTreeObjectTypedSharedDataSerializationVersion::V1;
@@ -454,6 +462,9 @@ public:
         /// which is guaranteed to filter out the rows with non-matching values, so the replacement
         /// cannot change the query result. Used only by `SerializationString`.
         std::shared_ptr<const StringValueFilter> string_value_filter;
+
+        /// A `Wide` part can return indexed strings and seek past unneeded granules.
+        const StringGranules::ReadOptions * string_granules = nullptr;
     };
 
     /// Call before serializeBinaryBulkWithMultipleStreams chain to write something before first mark.

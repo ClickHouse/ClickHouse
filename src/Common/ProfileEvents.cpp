@@ -639,6 +639,12 @@
     M(StringValueFilterValuesChecked, "Number of string values checked during a scan against a filter extracted from a substring search condition in PREWHERE.", ValueType::Number) \
     M(StringValueFilterValuesReplaced, "Number of non-matching string values replaced with empty strings during a scan by a filter extracted from a substring search condition in PREWHERE.", ValueType::Number) \
     M(StringValueFilterBytesSkipped, "Number of bytes of non-matching string values that were not copied into a column during a scan due to a filter extracted from a substring search condition in PREWHERE.", ValueType::Bytes) \
+    M(StringGranulesReusedInMerge, "Number of unchanged string granules whose direct encoding was reused during a merge.", ValueType::Number) \
+    M(StringGranulesReadForSizePredicate, "Number of string granules decoded into a two-value representation for a length comparison.", ValueType::Number) \
+    M(StringGranulesReadFromBounds, "Number of complete string granules whose bounds answered `min` or `max` without reading the payload.", ValueType::Number) \
+    M(StringDictionariesRead, "Number of shared or local dictionaries decoded from `String` columns, including length-only reads.", ValueType::Number) \
+    M(StringRangeFilterGranulesChecked, "Number of `String` granules checked against query predicates, a top-K threshold or exact join keys.", ValueType::Number) \
+    M(StringRangeFilterGranulesSkipped, "Number of `String` granules skipped because their bounds and empty counts exclude every row.", ValueType::Number) \
     M(LoadedDataParts, "Number of data parts loaded by MergeTree tables during initialization.", ValueType::Number) \
     M(LoadedDataPartsMicroseconds, "Microseconds spent by MergeTree tables for loading data parts during initialization.", ValueType::Microseconds) \
     M(FilteringMarksWithPrimaryKeyProcessedMarks, "Total marks processed during PK analysis.", ValueType::Number) \

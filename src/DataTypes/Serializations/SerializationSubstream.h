@@ -178,6 +178,7 @@ struct SerializationSubstream
         ProductQuantizationCodebook,
 
         Regular,
+        StringLayout,
     };
 
     /// Types of substreams that can have arbitrary name.

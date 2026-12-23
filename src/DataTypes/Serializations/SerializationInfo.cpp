@@ -6,6 +6,7 @@
 
 #include <Columns/ColumnSparse.h>
 #include <Columns/IColumn.h>
+#include <Common/checkStackSize.h>
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/IDataType.h>
@@ -71,6 +72,19 @@ void writeJSONKeyValue(std::string_view key, bool value, WriteBuffer & out)
 {
     writeJSONKey(key, out);
     writeString(value ? "true" : "false", out);
+}
+
+bool hasAdaptiveStrings(const IDataType & type, const SerializationInfoSettings & settings)
+{
+    checkStackSize();
+    if (type.getCustomSerialization() || !settings.canUseAdaptiveStrings(type))
+        return false;
+    if (isString(type))
+        return true;
+    for (size_t i = 0; i < type.getNumberOfChildren(); ++i)
+        if (hasAdaptiveStrings(*type.getChild(i), settings))
+            return true;
+    return false;
 }
 
 }
@@ -405,6 +419,11 @@ SerializationInfoByName::SerializationInfoByName(const SerializationInfo::Settin
 SerializationInfoByName::SerializationInfoByName(const NamesAndTypesList & columns, const SerializationInfo::Settings & settings_)
     : SerializationInfoByName(settings_)
 {
+    /// Keep parts with no eligible string readable by versions that support separate sizes.
+    if (settings.string_serialization_version == MergeTreeStringSerializationVersion::ADAPTIVE
+        && std::ranges::none_of(columns, [this](const auto & column) { return hasAdaptiveStrings(*column.type, settings); }))
+        settings = settings.withoutAdaptiveStrings();
+
     if (settings.isAlwaysDefault())
         return;
 
@@ -621,7 +640,10 @@ SerializationInfoByName SerializationInfoByName::readJSONFromString(const NamesA
     /// (`RESTORE`, in particular) can tell "too new to read" apart from "damaged".
     MergeTreeSerializationInfoVersion version = MergeTreeSerializationInfoVersion::BASIC;
     {
-        auto version_value = static_cast<std::underlying_type_t<MergeTreeSerializationInfoVersion>>(object->getValue<size_t>(KEY_VERSION));
+        const auto stored_version = object->getValue<size_t>(KEY_VERSION);
+        if (!std::in_range<std::underlying_type_t<MergeTreeSerializationInfoVersion>>(stored_version))
+            throw Exception(ErrorCodes::UNKNOWN_FORMAT_VERSION, "Unknown version of serialization infos ({})", stored_version);
+        auto version_value = static_cast<std::underlying_type_t<MergeTreeSerializationInfoVersion>>(stored_version);
         auto maybe_enum = magic_enum::enum_cast<MergeTreeSerializationInfoVersion>(version_value);
         if (!maybe_enum)
             throw Exception(ErrorCodes::UNKNOWN_FORMAT_VERSION, "Unknown version of serialization infos ({})", version_value);
@@ -675,7 +697,10 @@ SerializationInfoByName SerializationInfoByName::readJSONFromString(const NamesA
 
         for (const auto & [type_name, value] : *type_versions_obj)
         {
-            auto version_value = static_cast<std::underlying_type_t<MergeTreeStringSerializationVersion>>(value.convert<size_t>());
+            const auto stored_version = value.convert<size_t>();
+            if (!std::in_range<uint8_t>(stored_version))
+                throw Exception(ErrorCodes::UNKNOWN_FORMAT_VERSION, "Invalid version {} for type '{}'", stored_version, type_name);
+            auto version_value = static_cast<uint8_t>(stored_version);
             if (type_name == KEY_STRING_SERIALIZATION_VERSION)
             {
                 auto maybe_enum = magic_enum::enum_cast<MergeTreeStringSerializationVersion>(version_value);

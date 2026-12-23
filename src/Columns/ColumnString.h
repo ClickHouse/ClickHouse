@@ -20,6 +20,10 @@ namespace DB
 {
 
 class Arena;
+namespace StringGranules
+{
+struct DirectEncoding;
+}
 
 /// Column for String values.
 class ColumnString final : public COWHelper<IColumnHelper<ColumnString>, ColumnString>
@@ -39,6 +43,11 @@ private:
 
     /// Bytes of strings, placed contiguously. Note that strings are not zero-terminated and could contain zero bytes in the middle.
     Chars chars;
+
+    /// Only a merge reading one whole granule attaches its encoding. An append preserves the
+    /// original prefix, but the writer requires an exact row count. Drop the hint on any edit
+    /// of existing rows, including handing out mutable access to their offsets or bytes.
+    std::shared_ptr<const StringGranules::DirectEncoding> direct_encoding;
 
     size_t ALWAYS_INLINE offsetAt(ssize_t i) const { return offsets[i - 1]; }
 
@@ -196,6 +205,7 @@ public:
         if (n > size())
             throwCannotPopBack(n, getName(), size());
 
+        direct_encoding.reset();
         size_t nested_n = offsets.back() - offsetAt(offsets.size() - n);
         chars.resize(chars.size() - nested_n);
         offsets.resize_assume_reserved(offsets.size() - n);
@@ -324,11 +334,22 @@ public:
         return typeidEquals(typeid(rhs), typeid(ColumnString));
     }
 
-    Chars & getChars() { return chars; }
+    Chars & getChars()
+    {
+        direct_encoding.reset();
+        return chars;
+    }
     CharsView getChars() const { return chars; }
 
-    Offsets & getOffsets() { return offsets; }
+    Offsets & getOffsets()
+    {
+        direct_encoding.reset();
+        return offsets;
+    }
     OffsetsView getOffsets() const { return offsets; }
+
+    void setDirectEncoding(std::shared_ptr<const StringGranules::DirectEncoding> encoding) { direct_encoding = std::move(encoding); }
+    const auto & getDirectEncoding() const { return direct_encoding; }
 
     // Throws an exception if offsets/chars are messed up
     void validate() const;

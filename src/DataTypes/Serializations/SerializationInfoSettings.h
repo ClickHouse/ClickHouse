@@ -46,6 +46,12 @@ struct SerializationInfoSettings
 
     [[nodiscard]] bool canUseSparseSerialization(const IDataType & type) const;
 
+    /// Containers with fixed streams forward each granule to the corresponding string writer.
+    /// Nested values are still read into ordinary `ColumnString` children.
+    [[nodiscard]] bool canUseAdaptiveStrings(const IDataType & type) const;
+
+    [[nodiscard]] SerializationInfoSettings withoutAdaptiveStrings() const;
+
     void updateHash(SipHash & hash) const;
 
     /// Build a settings object that enables the broadest set of serialization capabilities. This is intended for

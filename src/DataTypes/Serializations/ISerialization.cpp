@@ -374,6 +374,8 @@ String getNameForSubstreamPath(
         }
         else if (it->type == Substream::StringSizes || it->type == Substream::InlinedStringSizes)
             stream_name += ".size";
+        else if (it->type == Substream::StringLayout)
+            stream_name += ".layout";
         else if (it->type == Substream::DictionaryKeys)
             stream_name += ".dict";
         else if (it->type == Substream::DictionaryKeysPrefix)
@@ -691,6 +693,7 @@ bool ISerialization::isSpecialCompressionAllowed(const SubstreamPath & path)
         if (elem.type == Substream::NullMap
             || elem.type == Substream::ArraySizes
             || elem.type == Substream::StringSizes
+            || elem.type == Substream::StringLayout
             || elem.type == Substream::DictionaryIndexes
             || elem.type == Substream::DictionaryKeysPrefix
             || elem.type == Substream::VariantDiscriminatorsPrefix

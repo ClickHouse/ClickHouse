@@ -72,6 +72,21 @@ bool SerializationInfoSettings::canUseSparseSerialization(const IDataType & type
     return type.supportsSparseSerialization();
 }
 
+bool SerializationInfoSettings::canUseAdaptiveStrings(const IDataType & type) const
+{
+    WhichDataType which(type);
+    return which.isString() || which.isTuple()
+        || (propagate_types_serialization_versions_to_nested_types && (which.isNullable() || which.isArray() || which.isMap()));
+}
+
+SerializationInfoSettings SerializationInfoSettings::withoutAdaptiveStrings() const
+{
+    auto res = *this;
+    if (res.string_serialization_version == MergeTreeStringSerializationVersion::ADAPTIVE)
+        res.string_serialization_version = MergeTreeStringSerializationVersion::WITH_SIZE_STREAM;
+    return res;
+}
+
 void SerializationInfoSettings::updateHash(SipHash & hash) const
 {
     hash.update(ratio_of_defaults_for_sparse);

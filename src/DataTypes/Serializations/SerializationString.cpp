@@ -3,6 +3,7 @@
 #include <Common/SipHash.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/Serializations/SerializationString.h>
+#include <DataTypes/Serializations/SerializationStringGranule.h>
 
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnsNumber.h>
@@ -30,9 +31,6 @@ namespace ErrorCodes
     extern const int INCORRECT_DATA;
     extern const int TOO_LARGE_STRING_SIZE;
 }
-
-/// Guards a size stream against requesting an unbounded String data allocation.
-static constexpr UInt64 MAX_TOTAL_STRING_SIZE = 1ULL << 48;
 
 void SerializationString::checkStringSize(UInt64 size, const FormatSettings & settings)
 {
@@ -538,6 +536,13 @@ void SerializationString::enumerateStreams(
         case MergeTreeStringSerializationVersion::WITH_SIZE_STREAM:
             enumerateStreamsWithSize(settings, callback, data);
             break;
+        case MergeTreeStringSerializationVersion::ADAPTIVE:
+            settings.path.push_back(Substream::StringLayout);
+            settings.path.back().data = data;
+            callback(settings.path);
+            settings.path.pop_back();
+            enumerateStreamsWithSize(settings, callback, data);
+            break;
     }
 }
 
@@ -556,6 +561,9 @@ void SerializationString::serializeBinaryBulkWithMultipleStreams(
         case MergeTreeStringSerializationVersion::WITH_SIZE_STREAM:
             serializeBinaryBulkWithSizeStream(column, offset, limit, settings, state);
             break;
+        case MergeTreeStringSerializationVersion::ADAPTIVE:
+            StringGranules::write(column, offset, limit, settings, state);
+            break;
     }
 }
 
@@ -573,6 +581,9 @@ void SerializationString::deserializeBinaryBulkWithMultipleStreams(
             break;
         case MergeTreeStringSerializationVersion::WITH_SIZE_STREAM:
             deserializeBinaryBulkWithSizeStream(column, limit, settings, cache);
+            break;
+        case MergeTreeStringSerializationVersion::ADAPTIVE:
+            StringGranules::read(column, limit, settings, state, cache, false);
             break;
     }
 }
@@ -966,7 +977,9 @@ void serializeStringOffsets(ColumnString::OffsetsView offsets, WriteBuffer & ost
     }
 }
 
-void appendStringSizesToColumnStringOffsets(ColumnString & column_string, const UInt64 * sizes, size_t start, size_t rows)
+}
+
+void appendStringSizesToColumnStringOffsets(ColumnString & column_string, std::span<const UInt64> sizes)
 {
     auto & offsets = column_string.getOffsets();
 
@@ -977,12 +990,11 @@ void appendStringSizesToColumnStringOffsets(ColumnString & column_string, const 
 
     /// Resize once and write through a pointer: `push_back` checks the capacity on every row.
     const size_t old_size = offsets.size();
-    offsets.resize(old_size + rows);
+    offsets.resize(old_size + sizes.size());
     IColumn::Offset * out = offsets.data() + old_size;
-    const UInt64 * in = sizes + start;
-    for (size_t i = 0; i < rows; ++i)
+    for (size_t i = 0; i < sizes.size(); ++i)
     {
-        offset += in[i];
+        offset += sizes[i];
         out[i] = static_cast<IColumn::Offset>(offset);
     }
 
@@ -992,8 +1004,6 @@ void appendStringSizesToColumnStringOffsets(ColumnString & column_string, const 
             "Total size of String column is too large: the sizes stream declares more than {} bytes, "
             "most likely the data is corrupted",
             MAX_TOTAL_STRING_SIZE);
-}
-
 }
 
 void SerializationString::enumerateStreamsWithSize(
@@ -1075,7 +1085,11 @@ void SerializationString::serializeBinaryBulkWithSizeStream(
 void SerializationString::deserializeBinaryBulkStatePrefix(
     DeserializeBinaryBulkSettings & settings, DeserializeBinaryBulkStatePtr & state, SubstreamsDeserializeStatesCache * cache) const
 {
-    /// Only SINGLE_STREAM serialization keeps a deserialize state; WITH_SIZE_STREAM is stateless.
+    if (usesAdaptiveSerialization())
+    {
+        StringGranules::readPrefix(settings, state, cache, false);
+        return;
+    }
     if (version != MergeTreeStringSerializationVersion::SINGLE_STREAM)
         return;
 
@@ -1155,8 +1169,23 @@ size_t SerializationString::deserializeStringOffsetsAndGetDataSize(
 
     const auto & sizes_data = assert_cast<const ColumnUInt64 &>(*size_column).getData();
     const size_t prev_size = sizes_data.size() - num_read_rows;
-    appendStringSizesToColumnStringOffsets(column, sizes_data.data(), prev_size, num_read_rows);
+    appendStringSizesToColumnStringOffsets(column, {sizes_data.data() + prev_size, num_read_rows});
     return offsets.back() - prev_last_offset;
+}
+
+void readStringBytes(ColumnString & column, ReadBuffer & in, size_t first_row, const StringValueFilter * filter)
+{
+    auto & data = column.getChars();
+    if (filter && filter->isEnabled())
+        deserializeBinaryFilteredWithKnownSizes(data, column.getOffsets(), in, first_row, *filter);
+    else
+    {
+        const size_t initial_size = data.size();
+        const size_t end = column.getOffsets().back();
+        data.resize(end);
+        if (end > initial_size)
+            in.readBigStrict(reinterpret_cast<char *>(data.data() + initial_size), end - initial_size);
+    }
 }
 
 void SerializationString::deserializeBinaryBulkWithSizeStream(
@@ -1193,20 +1222,7 @@ void SerializationString::deserializeBinaryBulkWithSizeStream(
     if (bytes_to_read > MAX_TOTAL_STRING_SIZE)
         throw Exception(ErrorCodes::INCORRECT_DATA, "Total size of String column is too large ({}): most likely the data is corrupted", bytes_to_read);
 
-    auto & data = string_column.getChars();
-    const size_t initial_size = data.size();
-
-    if (settings.string_value_filter && settings.string_value_filter->isEnabled())
-    {
-        /// Check every value against the filter and read non-matching values as empty strings,
-        /// rewriting the just-appended offsets accordingly. See the comment for `StringValueFilter`.
-        deserializeBinaryFilteredWithKnownSizes(data, string_column.getOffsets(), *stream, prev_num_rows, *settings.string_value_filter);
-    }
-    else
-    {
-        data.resize(initial_size + bytes_to_read);
-        stream->readBigStrict(reinterpret_cast<char*>(&data[initial_size]), bytes_to_read);
-    }
+    readStringBytes(string_column, *stream, prev_num_rows, settings.string_value_filter.get());
 
     /// Nothing is shared across reads, so the rows read equal the growth of the offsets column.
     addColumnWithNumReadRowsToSubstreamsCache(cache, settings.path, column.getPtr(), string_column.size() - prev_num_rows);
