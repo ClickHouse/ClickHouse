@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# Tags: shard
 # A queued file of a Distributed table whose Dynamic value has a type name the data type parser refuses
 # with TOO_DEEP_AST is a broken file: it goes to `broken/` and the files after it are still delivered.
 
@@ -16,21 +17,26 @@ fi
 
 function flush_code()
 {
-    local code
-    code=$($CLICKHOUSE_CLIENT -q "SYSTEM FLUSH DISTRIBUTED $1" 2>&1 | sed -n 's/^Code: \([0-9]*\)\..*/\1/p' | head -n 1)
+    local out code origin
+    out=$($CLICKHOUSE_CLIENT -q "SYSTEM FLUSH DISTRIBUTED $1" 2>&1)
+    code=$(echo "$out" | sed -n 's/^Code: \([0-9]*\)\..*/\1/p' | head -n 1)
     if [ -z "$code" ]; then
         echo "$1 ok"
-    else
-        $CLICKHOUSE_CLIENT -q "SELECT '$1', errorCodeToName($code)"
+        return
     fi
+    origin=local
+    if echo "$out" | grep -q 'Received from 127.0.0.2'; then
+        origin=remote
+    fi
+    $CLICKHOUSE_CLIENT -q "SELECT '$1', errorCodeToName($code), '$origin'"
 }
 
 function run_case()
 {
-    local dist=$1 dst=$2 settings=$3
+    local dist=$1 dst=$2 settings=$3 cluster=$4
     $CLICKHOUSE_CLIENT -q "
         CREATE TABLE $dst (d Dynamic) ENGINE = Memory;
-        CREATE TABLE $dist (d Dynamic) ENGINE = Distributed(test_shard_localhost, currentDatabase(), $dst) SETTINGS $settings;
+        CREATE TABLE $dist (d Dynamic) ENGINE = Distributed($cluster, currentDatabase(), $dst, 1) SETTINGS $settings;
         SYSTEM STOP DISTRIBUTED SENDS $dist;
         -- RowBinary with binary-encoded types: the value Array(...N...(UInt8)) [[...7...]] is stored without type inference.
         INSERT INTO $dist SELECT d FROM format(RowBinary, 'd Dynamic', unhex(concat(repeat('1E', $N), '01', repeat('01', $N), '07')))
@@ -41,10 +47,13 @@ function run_case()
     flush_code "$dist"
     $CLICKHOUSE_CLIENT -q "
         SELECT d FROM $dst;
-        SELECT data_files, broken_data_files FROM system.distribution_queue WHERE database = currentDatabase() AND table = '$dist';
+        SELECT sum(data_files), sum(broken_data_files) FROM system.distribution_queue WHERE database = currentDatabase() AND table = '$dist';
     "
 }
 
-run_case dist dst "background_insert_batch = 0"
+run_case dist dst "background_insert_batch = 0" test_shard_localhost
 # The same through the batch sender.
-run_case dist_batch dst_batch "background_insert_batch = 1, background_insert_split_batch_on_failure = 1"
+run_case dist_batch dst_batch "background_insert_batch = 1, background_insert_split_batch_on_failure = 1" test_shard_localhost
+# 127.0.0.2 is not a local address, so the file is sent compressed as it was written and the receiver raises TOO_DEEP_AST.
+run_case dist_remote dst_remote "background_insert_batch = 0" test_cluster_two_shards
+run_case dist_remote_batch dst_remote_batch "background_insert_batch = 1, background_insert_split_batch_on_failure = 1" test_cluster_two_shards
