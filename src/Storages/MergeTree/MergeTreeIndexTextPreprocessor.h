@@ -42,9 +42,8 @@ private:
     /// True only when the preprocessor is exactly lower/upper applied directly to the index column
     /// (no nested transformations, and not the UTF-8 variants).
     bool is_ascii_lower_or_upper = false;
-    /// True when the preprocessor is one of lower, upper, lowerUTF8, upperUTF8 or caseFoldUTF8 applied directly to
-    /// the index column: it maps an ASCII letter, and each code point that re2 folds to one, to a case variant of
-    /// the same letter.
+    /// lower, upper, lowerUTF8, upperUTF8 or caseFoldUTF8 directly on the index column: each maps an ASCII letter,
+    /// and each code point that re2 folds to one, to a case variant of the same letter.
     bool is_case_mapping = false;
     /// The name of the column on which the index is defined.
     String index_column_name;

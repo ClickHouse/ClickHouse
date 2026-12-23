@@ -175,7 +175,6 @@ MergeTreeIndexTextPreprocessor::MergeTreeIndexTextPreprocessor(ASTPtr expression
         /// ILIKE on the column. Nested expressions and lowerUTF8/upperUTF8 do not: ICU full case mapping turns
         /// non-ASCII characters into ASCII letters (`ß` into `SS`), inventing tokens that contain a needle
         /// which ILIKE never finds in the row, so the index would report rows the predicate rejects.
-        /// That is harmless where the index only gives a hint, which accepts every case mapping.
         const auto * func = expression_ast->as<ASTFunction>();
         if (func && func->arguments && func->arguments->children.size() == 1)
         {

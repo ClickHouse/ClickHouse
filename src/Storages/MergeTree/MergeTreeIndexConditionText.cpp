@@ -1187,7 +1187,6 @@ std::vector<OptimizedRegularExpression> MergeTreeIndexConditionText::regexpToDic
 
     const RegexpAnalysisResult result = OptimizedRegularExpression::analyze(regexp, /*ignore_case_insensitive_flags=*/ true);
 
-    /// A plain literal is left out: as `LIKE '%literal%'` it can be answered exactly instead of as a hint.
     if (result.is_trivial)
         return {};
 
@@ -2122,7 +2121,6 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
 
         if (tokens_for_queries.empty())
         {
-            /// No complete token is required: search the dictionary for the tokens that contain a part of every match.
             if (tokenizer->getType() != ITokenizer::Type::SplitByNonAlpha || !candidate_for_exact_mode
                 || !settings[Setting::use_text_index_like_evaluation_by_dictionary_scan])
                 return false;
