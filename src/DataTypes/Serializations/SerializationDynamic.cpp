@@ -27,6 +27,28 @@
 namespace DB
 {
 
+namespace
+{
+
+/// If the next value in `istr` has a simple type, which is encoded by one byte, skips this byte and returns
+/// the cached type and serialization. Otherwise returns `nullptr` and leaves `istr` as is.
+const SimpleDataTypesCache::Element * tryReadSimpleType(ReadBuffer & istr)
+{
+    char type_index = 0;
+    if (!istr.peek(type_index))
+        return nullptr;
+
+    const auto & cache = getSimpleDataTypesCache();
+    const auto binary_type_index = static_cast<BinaryTypeIndex>(static_cast<UInt8>(type_index));
+    if (!cache.hasElement(binary_type_index))
+        return nullptr;
+
+    istr.ignore();
+    return &cache.getElement(binary_type_index);
+}
+
+}
+
 namespace ErrorCodes
 {
     extern const int INCORRECT_DATA;
@@ -462,8 +484,11 @@ ISerialization::DeserializeBinaryBulkStatePtr SerializationDynamic::deserializeD
             variants.push_back(ColumnDynamic::getSharedVariantDataType());
             auto variant_type = make_intrusive<DataTypeVariant>(variants);
 
-            /// Read statistics.
-            if (settings.read_statistics)
+            /// In Wide parts the statistics are the last data in the structure stream, so skipped ones can be left unread.
+            /// In other layouts they are followed by other data and must be consumed.
+            using StatisticsMode = DeserializeBinaryBulkSettings::StatisticsMode;
+            if (settings.read_statistics == StatisticsMode::READ
+                || (settings.read_statistics == StatisticsMode::SKIP && settings.data_part_type != MergeTreeDataPartType::Wide))
             {
                 bool has_statistics = true;
                 /// In V3 version we have additional flag that indicates if we have statistics or not.
@@ -487,7 +512,8 @@ ISerialization::DeserializeBinaryBulkStatePtr SerializationDynamic::deserializeD
                         readVarUInt(statistics.shared_variants_statistics[variant_name], *structure_stream);
                     }
 
-                    structure_state->statistics = std::make_shared<const ColumnDynamic::Statistics>(std::move(statistics));
+                    if (settings.read_statistics == StatisticsMode::READ)
+                        structure_state->statistics = std::make_shared<const ColumnDynamic::Statistics>(std::move(statistics));
                 }
             }
 
@@ -740,6 +766,17 @@ void SerializationDynamic::deserializeBinary(Field & field, ReadBuffer & istr, c
     /// the input bounds the depth of the recursion.
     checkStackSize();
 
+    /// The type of a value of a simple type is encoded by one byte. Take its serialization from the cache instead of
+    /// decoding the type and looking up the serialization by the name of the type, which is slow for many small values.
+    if (const auto * element = tryReadSimpleType(istr))
+    {
+        if (isNothing(element->type))
+            field = Null();
+        else
+            element->serialization->deserializeBinary(field, istr, settings);
+        return;
+    }
+
     auto field_type = decodeDataType(istr, settings.binary.max_binary_type_complexity);
     if (isNothing(field_type))
     {
@@ -888,14 +925,27 @@ void SerializationDynamic::deserializeBinary(ColumnDynamic & dynamic_column, Rea
     /// See the comment in the Field overload: this is the same recursion on the column-building path.
     checkStackSize();
 
-    auto variant_type = decodeDataType(istr, settings.binary.max_binary_type_complexity);
+    DataTypePtr variant_type;
+    String variant_type_name;
+    /// See the comment in the Field overload.
+    if (const auto * element = tryReadSimpleType(istr))
+    {
+        variant_type = element->type;
+        variant_type_name = element->name;
+    }
+    else
+    {
+        variant_type = decodeDataType(istr, settings.binary.max_binary_type_complexity);
+        if (!isNothing(variant_type))
+            variant_type_name = variant_type->getName();
+    }
+
     if (isNothing(variant_type))
     {
         dynamic_column.insertDefault();
         return;
     }
 
-    auto variant_type_name = variant_type->getName();
     const auto & variant_serialization = dynamic_column.getVariantSerialization(variant_type, variant_type_name);
     const auto & variant_info = dynamic_column.getVariantInfo();
     auto it = variant_info.variant_name_to_discriminator.find(variant_type_name);
@@ -1392,6 +1442,21 @@ void SerializationDynamic::serializeTextXML(const IColumn & column, size_t row_n
     auto serialize_null = [](WriteBuffer & buf)
     {
         SerializationNullable::serializeNullXML(buf);
+    };
+
+    serializeTextImpl(column, row_num, ostr, nested_serialize, serialize_null);
+}
+
+void SerializationDynamic::serializeTextMarkdown(const IColumn & column, size_t row_num, WriteBuffer & ostr, const FormatSettings & settings) const
+{
+    auto nested_serialize = [&settings](const ISerialization & serialization, const IColumn & col, size_t row, WriteBuffer & buf)
+    {
+        serialization.serializeTextMarkdown(col, row, buf, settings);
+    };
+
+    auto serialize_null = [&settings](WriteBuffer & buf)
+    {
+        SerializationNullable::serializeNullEscaped(buf, settings);
     };
 
     serializeTextImpl(column, row_num, ostr, nested_serialize, serialize_null);

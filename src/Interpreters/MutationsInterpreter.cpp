@@ -1,6 +1,7 @@
 #include <set>
 
 #include <Core/Settings.h>
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeString.h>
@@ -155,13 +156,11 @@ void checkNoRowPolicyForSetOperands(
                         "Table {} on the right side of IN does not exist on the initiator. The other hosts do not run the query as "
                         "the initiating user. So the initiator must check whether the table is a Set table with a row policy. Run the "
                         "query on a host that has this table. Alternatively, let every host check the table as the initiating user. "
-                        "For that, enable the server setting distributed_ddl_use_initial_user_and_roles on every host, and set "
-                        "distributed_ddl_entry_format_version to at least {}",
-                        table_identifier->formatForErrorMessage(),
-                        DDLLogEntry::INITIATOR_USER_VERSION);
+                        "For that, enable the server setting distributed_ddl_use_initial_user_and_roles on every host",
+                        table_identifier->formatForErrorMessage());
 
                 auto * table_node = resolved.resolved_identifier ? resolved.resolved_identifier->as<TableNode>() : nullptr;
-                if (auto * storage_set = table_node ? castStorage<StorageSet>(table_node->getStorage(), DeferredTable::Load).get() : nullptr)
+                if (auto storage_set = table_node ? getSetStorageFromTable(table_node->getStorage(), context) : nullptr)
                     storage_set->checkNoRowPolicy(context);
             }
         }
@@ -1038,7 +1037,7 @@ static void validateUpdateColumns(
 /// because their sizes couldn't change, since sizes of all nested subcolumns must be consistent.
 static std::optional<std::vector<ASTPtr>> getExpressionsOfUpdatedNestedSubcolumns(
     const String & column_name,
-    NameSet affected_materialized,
+    const NameSet & affected_materialized,
     const NamesAndTypesList & all_columns,
     const std::unordered_map<String, ASTPtr> & column_to_update_expression)
 {
@@ -1064,6 +1063,36 @@ static std::optional<std::vector<ASTPtr>> getExpressionsOfUpdatedNestedSubcolumn
     }
 
     return res;
+}
+
+Names MutationsInterpreter::getStoredNestedMembers(const String & table, const NameSet & excluded) const
+{
+    const auto * data = source.getMergeTreeData();
+    const auto & part = source.getMergeTreeDataPart();
+    if (!data || !part)
+        return {};
+
+    const bool share_nested_offsets = (*data->getSettings())[MergeTreeSetting::share_nested_offsets];
+    const auto & alter_conversions = source.getAlterConversions();
+
+    Names members;
+    for (const auto & column : metadata_snapshot->getColumns().getAllPhysical())
+    {
+        auto [column_table, member] = Nested::splitName(column.name);
+        if (member.empty() || column_table != table || excluded.contains(column.name) || !isArray(column.type))
+            continue;
+
+        String name_in_part = column.name;
+        if (alter_conversions && alter_conversions->isColumnRenamed(name_in_part))
+            name_in_part = alter_conversions->getColumnOldName(name_in_part);
+
+        auto column_in_part = part->getColumnsDescription().tryGetPhysical(name_in_part);
+        if (column_in_part && isArray(column_in_part->type)
+            && !(alter_conversions && alter_conversions->isColumnDropped(name_in_part, share_nested_offsets)))
+            members.push_back(column.name);
+    }
+
+    return members;
 }
 
 void MutationsInterpreter::prepare(bool dry_run)
@@ -1355,14 +1384,13 @@ void MutationsInterpreter::prepare(bool dry_run)
     all_affected_materialized.insert(patch_affected_materialized.begin(), patch_affected_materialized.end());
     all_affected_materialized.insert(clear_affected_materialized.begin(), clear_affected_materialized.end());
 
+    columns_changed_by_commands = updated_columns;
+    columns_changed_by_commands.insert(patch_updated_columns.begin(), patch_updated_columns.end());
+    columns_changed_by_commands.insert(clear_column_names.begin(), clear_column_names.end());
+    columns_changed_by_commands.insert(all_affected_materialized.begin(), all_affected_materialized.end());
+
     if (settings.recalculate_dependencies_of_updated_columns)
-    {
-        NameSet columns_for_dependencies = updated_columns;
-        columns_for_dependencies.insert(patch_updated_columns.begin(), patch_updated_columns.end());
-        columns_for_dependencies.insert(clear_column_names.begin(), clear_column_names.end());
-        columns_for_dependencies.insert(all_affected_materialized.begin(), all_affected_materialized.end());
-        dependencies = getAllColumnDependencies(metadata_snapshot, columns_for_dependencies, has_dependency);
-    }
+        dependencies = getAllColumnDependencies(metadata_snapshot, columns_changed_by_commands, has_dependency);
 
     bool need_rebuild_indexes = false;
     bool need_rebuild_indexes_for_update_delete = false;
@@ -1883,7 +1911,7 @@ void MutationsInterpreter::prepare(bool dry_run)
                         alter_conversions && alter_conversions->isColumnRenamed(marker_name))
                         marker_name = alter_conversions->getColumnOldName(marker_name);
                     if (const auto * missing = infos.getMissingColumnInfo(marker_name); missing && !missing->type_name.empty())
-                        old_type = DataTypeFactory::instance().get(missing->type_name);
+                        old_type = getStoredDataType(missing->type_name);
                 }
 
                 if (old_type && command.data_type && !old_type->equals(*command.data_type))
@@ -1968,13 +1996,29 @@ void MutationsInterpreter::prepare(bool dry_run)
             /// We add the projection's required columns as dependencies so that they are available
             /// in the mutation pipeline for projection rebuild. The cleared column itself is tracked
             /// separately so the readonly stage can replace it with the type default value.
+            const auto & clear_columns = metadata_snapshot->getColumns();
+            /// A projection can require a subcolumn (`j.a`); clearing its storage column (`j`) must still
+            /// rebuild it, so compare against each required column's name in storage, not only the exact name.
+            auto clear_name_in_storage = [&](const String & name) -> String
+            {
+                auto name_and_type = clear_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, name);
+                return name_and_type ? name_and_type->getNameInStorage() : name;
+            };
             for (const auto & projection : metadata_snapshot->getProjections())
             {
                 const auto & projection_cols = projection.required_columns;
-                if (std::find(projection_cols.begin(), projection_cols.end(), command.column_name) != projection_cols.end())
+                bool depends_on_cleared = std::any_of(
+                    projection_cols.begin(),
+                    projection_cols.end(),
+                    [&](const String & col)
+                    { return col == command.column_name || clear_name_in_storage(col) == command.column_name; });
+                if (depends_on_cleared)
                 {
+                    /// A subcolumn of the cleared column is taken from its cleared value, not read from the part.
                     for (const auto & col : projection_cols)
-                        dependencies.emplace(col, ColumnDependency::PROJECTION);
+                        dependencies.emplace(
+                            clear_name_in_storage(col) == command.column_name ? command.column_name : col,
+                            ColumnDependency::PROJECTION);
                     cleared_columns_with_dependencies.insert(command.column_name);
                     materialized_projections.insert(projection.name);
                 }
@@ -2048,6 +2092,63 @@ void MutationsInterpreter::prepare(bool dry_run)
         }
     }
 
+    NameSet columns_written_before_readonly_stage;
+
+    /// A Nested member the part does not store reads as defaults sized by the offsets of another member of its table.
+    auto find_nested_sizes_source = [&](const String & name) -> std::optional<String>
+    {
+        const auto * data = source.getMergeTreeData();
+        const auto & part = source.getMergeTreeDataPart();
+        if (!data || !part || !(*data->getSettings())[MergeTreeSetting::share_nested_offsets])
+            return {};
+
+        const auto table = Nested::extractTableName(name);
+        if (table == name)
+            return {};
+
+        /// Only Array columns share the offsets of their nested table: a `Map` there is either rejected by
+        /// `checkColumnFilenamesForCollision` or bucketed, with streams of its own.
+        auto shares_offsets_of_table = [&](const String & column)
+        {
+            if (Nested::extractTableName(column) != table)
+                return false;
+            auto column_in_metadata = metadata_snapshot->getColumns().tryGetPhysical(column);
+            return !column_in_metadata || isArray(column_in_metadata->type);
+        };
+
+        /// `TTLTransform` runs after every stage. It may resize a member through a GROUP BY TTL or a column TTL of a member
+        /// with a default expression (without one the member keeps its sizes); it does not recompute members.
+        if (std::ranges::any_of(dependencies, is_ttl_target))
+        {
+            if (metadata_snapshot->hasAnyGroupByTTL())
+                return {};
+
+            for (const auto & [column, _] : metadata_snapshot->getColumnTTLs())
+            {
+                auto column_default = metadata_snapshot->getColumns().getDefault(column);
+                if (shares_offsets_of_table(column) && column_default && column_default->expression)
+                    return {};
+            }
+        }
+
+        /// A member recomputed after the readonly stage rewrites the sizes of the whole group.
+        if (std::ranges::any_of(clear_affected_materialized, shares_offsets_of_table))
+            return {};
+
+        auto stored_members = getStoredNestedMembers(table, clear_column_names);
+        if (!stored_members.empty())
+            return stored_members.front();
+
+        for (const auto & column : metadata_snapshot->getColumns().getAllPhysical())
+        {
+            if (columns_written_before_readonly_stage.contains(column.name) && !clear_column_names.contains(column.name)
+                && shares_offsets_of_table(column.name))
+                return column.name;
+        }
+
+        return {};
+    };
+
     /// We care about affected indices and projections because we also need to rewrite them
     /// when one of index columns updated or filtered with delete.
     /// The same about columns, that are needed for calculation of TTL expressions.
@@ -2072,6 +2173,15 @@ void MutationsInterpreter::prepare(bool dry_run)
 
         if (!unchanged_columns.empty())
         {
+            /// A whole-part rewrite also writes the members the source part does not store.
+            if (settings.return_all_columns || std::ranges::any_of(stages, &Stage::affects_all_columns))
+                for (const auto & column : metadata_snapshot->getColumns().getAllPhysical())
+                    columns_written_before_readonly_stage.insert(column.name);
+
+            for (const auto & stage : stages)
+                for (const auto & [column_name, _] : stage.column_to_updated)
+                    columns_written_before_readonly_stage.insert(column_name);
+
             /// Special step to recalculate affected indices, projections and TTL expressions.
             stages.emplace_back(context);
             stages.back().is_readonly = true;
@@ -2079,14 +2189,19 @@ void MutationsInterpreter::prepare(bool dry_run)
             {
                 if (cleared_columns_with_dependencies.contains(column))
                 {
-                    /// For columns being cleared, provide the current column DEFAULT
-                    /// expression (or the type default when no expression exists)
-                    /// instead of the original value from the source part.
+                    /// The cleared value is what a read returns after the mutation (DEFAULT, Nested-sized defaults, or the type default).
                     auto col_decl = metadata_snapshot->getColumns().getPhysical(column);
                     auto column_default = metadata_snapshot->getColumns().getDefault(column);
-                    ASTPtr cleared_value = column_default && column_default->expression
-                        ? column_default->expression->clone()
-                        : make_intrusive<ASTLiteral>(col_decl.type->getDefault());
+                    ASTPtr cleared_value = make_intrusive<ASTLiteral>(col_decl.type->getDefault());
+                    if (column_default && column_default->expression)
+                        cleared_value = column_default->expression->clone();
+                    else if (auto sizes_source = isArray(col_decl.type) ? find_nested_sizes_source(column) : std::nullopt)
+                    {
+                        /// Not `<member>.size0`: that name can resolve to another column, a `Tuple` element or a `JSON` path.
+                        cleared_value = makeASTFunction("arrayResize",
+                            makeASTFunction("_CAST", std::move(cleared_value), make_intrusive<ASTLiteral>(col_decl.type->getName())),
+                            makeASTFunction("length", make_intrusive<ASTIdentifier>(*sizes_source)));
+                    }
                     stages.back().column_to_updated.emplace(
                         column,
                         makeASTFunction("_CAST",
@@ -2155,14 +2270,20 @@ void MutationsInterpreter::prepare(bool dry_run)
             continue;
         }
 
+        /// A required column can be a subcolumn (`j.a`); updating/clearing its storage column (`j`) must
+        /// rebuild the projection, so match on the column's name in storage as well as its exact name.
         const auto & projection_cols = projection.required_columns;
         bool changed = std::any_of(
             projection_cols.begin(),
             projection_cols.end(),
             [&](const auto & col)
             {
-                return updated_columns.contains(col) || changed_columns.contains(col)
-                    || patch_updated_columns.contains(col) || all_affected_materialized.contains(col);
+                auto name_and_type = columns_desc.tryGetColumnOrSubcolumn(GetColumnsOptions::All, col);
+                const String storage_col = name_and_type ? name_and_type->getNameInStorage() : col;
+                return updated_columns.contains(col) || updated_columns.contains(storage_col)
+                    || changed_columns.contains(col) || changed_columns.contains(storage_col)
+                    || patch_updated_columns.contains(col) || patch_updated_columns.contains(storage_col)
+                    || all_affected_materialized.contains(col) || all_affected_materialized.contains(storage_col);
             });
 
         if (changed)
@@ -2455,7 +2576,7 @@ void MutationsInterpreter::prepareMutationStages(std::vector<Stage> & prepared_s
         /// Remember the boundary between filters and other expressions in all_asts.
         const size_t num_filters = stage.filters.size();
 
-        stage.new_actions_chain = std::make_unique<ActionsChain>();
+        stage.new_actions_chain = std::make_unique<ActionsChain>(ExpressionActionsSettings(context));
         auto & actions_chain = *stage.new_actions_chain;
 
         /// 4. Build filter step (combine all filter expressions with AND).

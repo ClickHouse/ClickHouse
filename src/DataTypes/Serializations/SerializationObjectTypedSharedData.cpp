@@ -633,7 +633,7 @@ GranuleEntry readGranuleEntry(ReadBuffer & stream, size_t num_paths)
 ISerialization::DeserializeBinaryBulkSettings getPathDataDeserializeSettings(ReadBuffer * data_stream)
 {
     ISerialization::DeserializeBinaryBulkSettings path_settings;
-    path_settings.read_statistics = false;
+    path_settings.read_statistics = ISerialization::DeserializeBinaryBulkSettings::StatisticsMode::NONE;
     path_settings.position_independent_encoding = true;
     path_settings.use_specialized_prefixes_and_suffixes_substreams = true;
     path_settings.data_part_type = MergeTreeDataPartType::Compact;
