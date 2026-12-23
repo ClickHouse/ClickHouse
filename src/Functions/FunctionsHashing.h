@@ -1305,30 +1305,35 @@ private:
         else if (const auto * col_const = checkAndGetColumn<ColumnConst>(column);
             col_const && hasValuesOfSize(col_const->getDataColumn(), value_size))
         {
+            /// The value is read from the column, not from a `Field`: `Float32` does not survive a `Field`, which has only `Float64`.
+            const char * value = col_const->getDataColumn().getRawData().data();
+            const size_t size = vec_to.size();
+
             if constexpr (Keyed)
             {
                 if (!key_cols.is_const)
                 {
-                    ColumnPtr full_column = col_const->convertToFullColumn();
-                    return executeFixedSizeType<ValueHash, first>(key_cols, full_column.get(), vec_to);
+                    for (size_t i = 0; i < size; ++i)
+                    {
+                        if (i != 0)
+                            key = Impl::getKey(key_cols, i);
+                        const ToType hash = ValueHash::apply(key, value);
+                        if constexpr (first)
+                            vec_to[i] = hash;
+                        else
+                            vec_to[i] = combineHashes(key, vec_to[i], hash);
+                    }
+                    return;
                 }
             }
 
-            /// The value is read from the column, not from a `Field`: `Float32` does not survive a `Field`, which has only `Float64`.
-            const char * value = col_const->getDataColumn().getRawData().data();
             const ToType hash = ValueHash::apply(key, value);
-            const size_t size = vec_to.size();
             if constexpr (first)
                 vec_to.assign(size, hash);
             else if (!combineManyWith(vec_to, hash))
             {
                 for (size_t i = 0; i < size; ++i)
-                {
-                    if constexpr (Keyed)
-                        if (!key_cols.is_const && i != 0)
-                            key = Impl::getKey(key_cols, i);
                     vec_to[i] = combineHashes(key, vec_to[i], hash);
-                }
             }
         }
         else
