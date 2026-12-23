@@ -17,7 +17,6 @@
 #include <cstdlib>
 #include <bit>
 #include <utility>
-#include <boost/algorithm/string/replace.hpp>
 
 #include <base/simd.h>
 
@@ -2686,19 +2685,37 @@ void readTSVFieldCRLF(String & s, ReadBuffer & buf)
     readEscapedStringIntoImpl<String, false, true>(s, buf);
 }
 
+namespace
+{
+
+/// Whether `pos` starts `%2E` or `%25`, the two sequences that unescapeDotInJSONKey decodes.
+bool isEscapeInJSONKey(const char * pos, const char * end)
+{
+    return end - pos >= 3 && pos[0] == '%' && pos[1] == '2' && (pos[2] == 'E' || pos[2] == '5');
+}
+
+}
+
 void escapeDotInJSONKey(String & out, std::string_view key)
 {
-    size_t pos = 0;
+    /// `.` -> `%2E`, and `%` -> `%25` where it starts `%2E` or `%25`, so the result has no dots and decodes back
+    /// to the same key. A key without `.`, `%2E` and `%25` is its own escaped form.
+    const char * pos = key.data();
+    const char * const end = key.data() + key.size();
     while (true)
     {
-        size_t dot = key.find('.', pos);
-        if (dot == std::string_view::npos)
+        const char * special = find_first_symbols<'.', '%'>(pos, end);
+        out.append(pos, special);
+        if (special == end)
             break;
-        out.append(key.substr(pos, dot - pos));
-        out.append("%2E");
-        pos = dot + 1;
+        if (*special == '.')
+            out.append("%2E");
+        else if (isEscapeInJSONKey(special, end))
+            out.append("%25");
+        else
+            out.push_back('%');
+        pos = special + 1;
     }
-    out.append(key.substr(pos));
 }
 
 String escapeDotInJSONKey(const String & key)
@@ -2710,7 +2727,20 @@ String escapeDotInJSONKey(const String & key)
 
 String unescapeDotInJSONKey(const String & key)
 {
-    return boost::replace_all_copy(key, "%2E", ".");
+    /// `%2E` -> `.` and `%25` -> `%`; any other `%` is kept as is.
+    String result;
+    result.reserve(key.size());
+    for (size_t i = 0; i < key.size(); ++i)
+    {
+        if (isEscapeInJSONKey(key.data() + i, key.data() + key.size()))
+        {
+            result += key[i + 2] == 'E' ? '.' : '%';
+            i += 2;
+        }
+        else
+            result += key[i];
+    }
+    return result;
 }
 
 namespace
