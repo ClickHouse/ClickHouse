@@ -14,6 +14,7 @@
 #include <Core/Block.h>
 #include <Core/Settings.h>
 #include <Core/TypeId.h>
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNothing.h>
 #include <DataTypes/DataTypeNullable.h>
@@ -1010,7 +1011,7 @@ DataTypePtr IFunctionOverloadResolver::getReturnType(const ColumnsWithTypeAndNam
 
         if (canBeExecutedOnLowCardinalityDictionary() && has_low_cardinality && num_full_low_cardinality_columns <= 1
             && num_full_ordinary_columns == 0 && type_without_low_cardinality->canBeInsideLowCardinality())
-            return make_intrusive<DataTypeLowCardinality>(type_without_low_cardinality);
+            return make_intrusive<DataTypeLowCardinality>(removeSimpleAggregateFunction(type_without_low_cardinality));
         return type_without_low_cardinality;
     }
 
