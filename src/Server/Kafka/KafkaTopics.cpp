@@ -1279,8 +1279,12 @@ void createTopic(
     /// The time when a record was written, for the retention of the records without a timestamp.
     const String append_time_column = ttl.empty() ? "" : "append_time DateTime64(3) MATERIALIZED now64(3), ";
 
+    /// A row inserted with SQL without the column `timestamp` has no timestamp, as a record without one (-1 in Kafka):
+    /// it is read back as -1 rather than as `1970-01-01`, and its retention is counted from `append_time`,
+    /// rather than being expired as soon as it is written.
     String query = fmt::format(
-        "CREATE TABLE {} (partition UInt32, key Nullable(String), value Nullable(String), timestamp DateTime64(3), headers Map(String, String), "
+        "CREATE TABLE {} (partition UInt32, key Nullable(String), value Nullable(String), "
+        "timestamp DateTime64(3) DEFAULT fromUnixTimestamp64Milli(toInt64(-1), 'UTC'), headers Map(String, String), "
         "{}CONSTRAINT partition_count CHECK partition < {}) "
         "ENGINE = {} PARTITION BY partition ORDER BY tuple(){} "
         "SETTINGS enable_block_number_column = 1, enable_block_offset_column = 1, "

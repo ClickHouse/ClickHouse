@@ -3,7 +3,9 @@
 # The Kafka-compatible interface (`kafka_port`):
 # - a table where the columns `key`, `timestamp` or `headers` have other types than those of a record is not a topic;
 # - the config `retention.ms` of a created topic keeps its milliseconds (the expiry time is rounded up to a second),
-#   and a retention that would overflow (`Long.MAX_VALUE`) never expires the records, so the table has no `TTL`.
+#   and a retention that would overflow (`Long.MAX_VALUE`) never expires the records, so the table has no `TTL`;
+# - a row inserted with SQL without the column `timestamp` into a created topic has no timestamp (-1),
+#   so it is not expired by the retention right away.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -41,8 +43,15 @@ with Client(host, port) as client:
 
     print("retention:", client.create_topic(f"{database}.retention", configs={"retention.ms": str(2**63 - 1)})[0])
     print("retention of 1 ms:", client.create_topic(f"{database}.retention_1", configs={"retention.ms": "1"})[0])
+    print("retention of 1 hour:", client.create_topic(f"{database}.retention_hour", configs={"retention.ms": "3600000"})[0])
 PYEOF
 
 $CLICKHOUSE_CLIENT -q "
-    SELECT name, extract(create_table_query, 'TTL .* SETTINGS') FROM system.tables WHERE database = currentDatabase() AND name LIKE 'retention%' ORDER BY name;
+    INSERT INTO retention_hour (value) VALUES ('x');
+    OPTIMIZE TABLE retention_hour FINAL;
+    SELECT value, toUnixTimestamp64Milli(timestamp) FROM retention_hour;
+"
+
+$CLICKHOUSE_CLIENT -q "
+    SELECT name, extract(create_table_query, 'TTL .* SETTINGS') FROM system.tables WHERE database = currentDatabase() AND name IN ('retention', 'retention_1') ORDER BY name;
 "
