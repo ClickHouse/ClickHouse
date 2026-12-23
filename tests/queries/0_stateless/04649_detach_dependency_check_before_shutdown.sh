@@ -71,7 +71,7 @@ SELECT count()
 FROM system.text_log
 WHERE event_date >= yesterday() AND event_time >= now() - 600
   AND level = 'Warning'
-  AND message LIKE 'Removing ${DB}.dict %still depend on it%'
+  AND message LIKE 'Remov% ${DB}.dict %still depend on it%'
 "
 
 # A query on a whole database does not check the dependents from the same database, and reports those

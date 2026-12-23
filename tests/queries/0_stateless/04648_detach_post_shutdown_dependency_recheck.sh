@@ -25,11 +25,13 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$CUR_DIR"/../shell_config.sh
 
 FP=detach_permanently_pause_before_remove_dependencies
+FP_FAIL=drop_table_fail_before_metadata_drop
 DB=${CLICKHOUSE_DATABASE}
 
 # Always release the failpoint, otherwise a failed assertion would leave a server thread parked.
 cleanup() {
     $CLICKHOUSE_CLIENT --query "SYSTEM DISABLE FAILPOINT $FP" 2>/dev/null
+    $CLICKHOUSE_CLIENT --query "SYSTEM DISABLE FAILPOINT $FP_FAIL" 2>/dev/null
 }
 trap cleanup EXIT
 
@@ -113,6 +115,18 @@ race_removal mt \
 $CLICKHOUSE_CLIENT --query "SELECT count() FROM system.tables WHERE database = currentDatabase() AND name = 'mt'"
 echo "warned=$(warned_for ${DB}.mt)"
 
+echo "-- the drop fails after the race: the table is not removed, so nothing is reported"
+$CLICKHOUSE_CLIENT --query "CREATE TABLE mt_fail (id UInt64, val String) ENGINE = MergeTree ORDER BY id"
+$CLICKHOUSE_CLIENT --query "SYSTEM ENABLE FAILPOINT $FP_FAIL"
+race_removal mt_fail \
+    "DROP TABLE mt_fail" \
+    "CREATE DICTIONARY dep_mt_fail (id UInt64, val String) PRIMARY KEY id SOURCE(CLICKHOUSE(TABLE 'mt_fail' DB '${DB}')) LAYOUT(FLAT()) LIFETIME(MIN 0 MAX 0)"
+$CLICKHOUSE_CLIENT --query "SYSTEM DISABLE FAILPOINT $FP_FAIL"
+$CLICKHOUSE_CLIENT --query "SELECT count() FROM system.tables WHERE database = currentDatabase() AND name = 'mt_fail'"
+echo "warned=$(warned_for ${DB}.mt_fail)"
+$CLICKHOUSE_CLIENT --query "DROP DICTIONARY dep_mt_fail"
+$CLICKHOUSE_CLIENT --query "DROP TABLE mt_fail"
+
 echo "-- the surviving edge is real: a new object under the same name is protected again"
 $CLICKHOUSE_CLIENT --query "CREATE TABLE mt (id UInt64, val String) ENGINE = MergeTree ORDER BY id"
 $CLICKHOUSE_CLIENT --query "DROP TABLE mt" 2>&1 | grep -o "HAVE_DEPENDENT_OBJECTS" | head -1
@@ -140,8 +154,7 @@ $CLICKHOUSE_CLIENT --query "SELECT count() FROM system.tables WHERE database = c
 echo "warned=$(warned_for ${DB}.rmt)"
 
 # check_referential_table_dependencies defaults to 0, so every scenario above consults the *loading*
-# dependency graph. getBlockingDependentsUnlocked has a second branch for the referential graph; turning
-# the setting on for the removal exercises it.
+# dependency graph. Turning the setting on for the removal exercises the referential graph.
 echo "-- referential dependency check (check_referential_table_dependencies = 1)"
 $CLICKHOUSE_CLIENT --query "CREATE TABLE mt_ref (id UInt64, val String) ENGINE = MergeTree ORDER BY id"
 race_removal mt_ref \

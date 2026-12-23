@@ -182,7 +182,45 @@ static void checkTableIsEmpty(const StoragePtr & table, const String & table_nam
             backQuoteIfNeed(table_name), table->getName());
 }
 
-BlockIO InterpreterDropQuery::executeToTableImpl(const ContextPtr & context_, ASTDropQuery & query, DatabasePtr & db, UUID & uuid_to_wait)
+/// The dependents are checked before the table is shut down. A dependent registered after that check cannot stop the removal
+/// any more: the table would stay attached, but shut down. So the removal is finished, and such dependents are reported here.
+///
+/// `tables_left_to_drop` is set for a query on a whole database. It does not check the dependents from the same database,
+/// because it drops them as well, except for those created after the list of tables was taken.
+static void reportRemainingDependents(
+    const StorageID & removed_table,
+    bool check_ref_deps,
+    bool check_loading_deps,
+    const IDatabase & database,
+    const std::unordered_set<String> * tables_left_to_drop,
+    const ContextPtr & context)
+{
+    std::vector<StorageID> dependents;
+    if (check_ref_deps)
+        dependents = DatabaseCatalog::instance().getReferentialDependents(removed_table);
+    else if (check_loading_deps)
+        dependents = DatabaseCatalog::instance().getLoadingDependents(removed_table);
+
+    if (tables_left_to_drop)
+    {
+        std::erase_if(dependents, [&](const StorageID & dependent)
+        {
+            /// A detached table keeps its dependencies registered, but `DROP DATABASE` removes its metadata with the database.
+            return dependent.database_name == removed_table.database_name
+                && (tables_left_to_drop->contains(dependent.getFullTableName()) || !database.isTableExist(dependent.table_name, context));
+        });
+    }
+
+    if (!dependents.empty())
+        LOG_WARNING(getLogger("InterpreterDropQuery"),
+            "Removed {} while some tables still depend on it: {}. "
+            "These dependents were registered concurrently, after the dependency check, and are left referencing a removed object.",
+            removed_table, fmt::join(dependents, ", "));
+}
+
+BlockIO InterpreterDropQuery::executeToTableImpl(
+    const ContextPtr & context_, ASTDropQuery & query, DatabasePtr & db, UUID & uuid_to_wait,
+    const std::unordered_set<String> * tables_left_to_drop)
 {
     if (query.kind == ASTDropQuery::Kind::Detach && query.isTemporary())
         throw Exception(ErrorCodes::SYNTAX_ERROR, "DETACH of TEMPORARY tables are not supported");
@@ -371,15 +409,13 @@ BlockIO InterpreterDropQuery::executeToTableImpl(const ContextPtr & context_, AS
             {
                 FailPointInjection::pauseFailPoint(FailPoints::detach_permanently_pause_before_remove_dependencies);
 
-                /// The check above (before `flushAndShutdown`) already rejected pre-existing dependents.
-                /// A dependent found now was registered concurrently, and the table is already shut down:
-                /// throwing here would leave it attached but unusable, so warn and finish the detach.
+                /// The dependents are not checked again: the table is already shut down, see `reportRemainingDependents`.
                 DatabaseCatalog::instance().removeDependencies(
-                    table_id, check_ref_deps, check_loading_deps, is_drop_or_detach_database, /*is_mv=*/ false,
-                    DatabaseCatalog::DependentsPolicy::Warn);
+                    table_id, /*check_referential_dependencies=*/ false, /*check_loading_dependencies=*/ false);
                 NamedCollectionFactory::instance().removeDependencies(table_id);
                 /// Drop table from memory, don't touch data, metadata file renamed and will be skipped during server restart
                 database->detachTablePermanently(context_, table_id.table_name);
+                reportRemainingDependents(table_id, check_ref_deps, check_loading_deps, *database, tables_left_to_drop, context_);
             }
             else
             {
@@ -458,13 +494,9 @@ BlockIO InterpreterDropQuery::executeToTableImpl(const ContextPtr & context_, AS
 
             FailPointInjection::pauseFailPoint(FailPoints::detach_permanently_pause_before_remove_dependencies);
 
-            /// Same reasoning as in the DETACH PERMANENTLY branch above: the table is already shut down,
-            /// so a concurrently registered dependent must not turn into a throw here.
-            /// The dependents from the same database that a query on the whole database leaves behind
-            /// are reported by `reportDependentsNotDroppedWithDatabase`.
+            /// The dependents are not checked again: the table is already shut down, see `reportRemainingDependents`.
             auto [removed_ref_deps, removed_loading_deps, removed_view_deps] = DatabaseCatalog::instance().removeDependencies(
-                table_id, check_ref_deps, check_loading_deps, is_drop_or_detach_database, /*is_mv=*/ false,
-                DatabaseCatalog::DependentsPolicy::Warn);
+                table_id, /*check_referential_dependencies=*/ false, /*check_loading_dependencies=*/ false);
 
             /// What has to be done as soon as the table is gone, also when `dropTable` reports an error after that.
             auto on_table_gone = [&]
@@ -477,6 +509,8 @@ BlockIO InterpreterDropQuery::executeToTableImpl(const ContextPtr & context_, AS
                 /// to avoid reading old data if new table with the same name is created
                 if (database->getUUID() == UUIDHelpers::Nil)
                     context_->clearMMappedFileCache();
+
+                reportRemainingDependents(table_id, check_ref_deps, check_loading_deps, *database, tables_left_to_drop, context_);
             };
 
             try
@@ -611,39 +645,6 @@ static bool matchesLikePattern(const String & haystack,
 
     /// Returns true if the entire string matches
     return RE2::PartialMatch(haystack, re);
-}
-
-/// A query that drops the tables of a database does not check the dependents of a table that are in the same
-/// database, because it drops them as well, and before the table. This does not cover a table that was created
-/// in the database after the list of its tables was taken: the query does not drop it, so it is left referencing
-/// a removed table, like a dependent registered concurrently with `DROP TABLE` (see `executeToTableImpl`).
-/// The table is removed by now, so all that is left is to report such dependents.
-static void reportDependentsNotDroppedWithDatabase(
-    const StorageID & dropped_table, const IDatabase & database, const std::unordered_set<String> & tables_left_to_drop, const ContextPtr & context)
-{
-    const auto & settings = context->getSettingsRef();
-    std::vector<StorageID> dependents;
-    if (settings[Setting::check_referential_table_dependencies])
-        dependents = DatabaseCatalog::instance().getReferentialDependents(dropped_table);
-    else if (settings[Setting::check_table_dependencies])
-        dependents = DatabaseCatalog::instance().getLoadingDependents(dropped_table);
-
-    /// Dependents from other databases are checked for every table by `executeToTableImpl`.
-    /// A detached table keeps its dependencies registered, but it is not a table of the database:
-    /// `DROP DATABASE` removes its metadata together with the database.
-    std::erase_if(dependents, [&](const StorageID & dependent)
-    {
-        return dependent.database_name != dropped_table.database_name
-            || tables_left_to_drop.contains(dependent.getFullTableName())
-            || !database.isTableExist(dependent.table_name, context);
-    });
-
-    if (!dependents.empty())
-        LOG_WARNING(getLogger("InterpreterDropQuery"),
-            "Removed {} with the tables of its database while some tables of that database still depend on it: {}. "
-            "These dependents were registered concurrently, after the list of tables to remove was taken, "
-            "so they are not removed and are left referencing a removed object.",
-            dropped_table, fmt::join(dependents, ", "));
 }
 
 BlockIO InterpreterDropQuery::executeToDatabaseImpl(const ASTDropQuery & query, DatabasePtr & database, std::vector<UUID> & uuids_to_wait)
@@ -923,12 +924,9 @@ BlockIO InterpreterDropQuery::executeToDatabaseImpl(const ASTDropQuery & query, 
                 UUID table_to_wait = UUIDHelpers::Nil;
                 /// Note: if this throws exception, the remaining tables won't be dropped and will stay in a
                 /// limbo state where flushAndPrepareForShutdown() was called but no shutdown() followed. Not ideal.
-                executeToTableImpl(table_context, query_for_table, db, table_to_wait);
+                executeToTableImpl(table_context, query_for_table, db, table_to_wait, &tables_left_to_drop);
                 uuids_to_wait.push_back(table_to_wait);
-
                 tables_left_to_drop.erase(table.first.getFullTableName());
-                if (original_kind == ASTDropQuery::Kind::Drop)
-                    reportDependentsNotDroppedWithDatabase(table.first, *database, tables_left_to_drop, table_context);
             }
         }
     }

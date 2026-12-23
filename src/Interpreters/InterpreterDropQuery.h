@@ -5,6 +5,8 @@
 #include <Parsers/ASTDropQuery.h>
 #include <Parsers/IAST_fwd.h>
 
+#include <unordered_set>
+
 
 namespace DB
 {
@@ -59,7 +61,10 @@ private:
     BlockIO executeToDatabaseImpl(const ASTDropQuery & query, DatabasePtr & database, std::vector<UUID> & uuids_to_wait);
 
     BlockIO executeToTable(ASTDropQuery & query);
-    BlockIO executeToTableImpl(const ContextPtr& context_, ASTDropQuery & query, DatabasePtr & db, UUID & uuid_to_wait);
+    /// `tables_left_to_drop`: for a query on a whole database, the tables it has not dropped yet, including this one.
+    BlockIO executeToTableImpl(
+        const ContextPtr & context_, ASTDropQuery & query, DatabasePtr & db, UUID & uuid_to_wait,
+        const std::unordered_set<String> * tables_left_to_drop = nullptr);
 
     static void waitForTableToBeActuallyDroppedOrDetached(const ASTDropQuery & query, const DatabasePtr & db, const UUID & uuid_to_wait, ContextPtr context_);
 

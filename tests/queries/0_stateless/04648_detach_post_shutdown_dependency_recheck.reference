@@ -13,6 +13,10 @@ warned=1
 mt removal=ok
 0
 warned=1
+-- the drop fails after the race: the table is not removed, so nothing is reported
+mt_fail removal=FAILED Code: 710
+1
+warned=0
 -- the surviving edge is real: a new object under the same name is protected again
 HAVE_DEPENDENT_OBJECTS
 -- and dropping the dependent clears it
