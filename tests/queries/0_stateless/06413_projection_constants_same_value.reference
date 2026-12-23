@@ -4,3 +4,7 @@ Dynamic, other type, no projection
 Float, same value	1
 Float, other sign of zero	1
 Float, other sign of zero, no projection
+JSON, same value	1000
+JSON, other value, no projection
+shared Dynamic, same value	1000
+shared Dynamic, other sign of zero, no projection

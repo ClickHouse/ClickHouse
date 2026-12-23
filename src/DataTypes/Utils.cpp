@@ -21,6 +21,7 @@
 #include <Columns/ColumnVariant.h>
 #include <Columns/ColumnVector.h>
 #include <Core/AccurateComparison.h>
+#include <Common/Arena.h>
 #include <Functions/castTypeToEither.h>
 #include <base/TypeList.h>
 
@@ -477,6 +478,20 @@ std::optional<bool> isSameFloat(const IColumn & lhs, const IDataType & lhs_type,
     return result;
 }
 
+
+/// Whether two rows have the same binary form, which `GROUP BY` uses for its keys. For `Dynamic` and `JSON` it does not depend
+/// on how the column stores the value: it has the type and the binary value of each value of `Dynamic`, and the paths of `JSON`
+/// in sorted order without NULLs. It has the bits of the floating point values, so `0.` and `-0.` differ.
+bool haveSameBinaryForm(const IColumn & lhs, size_t n, const IColumn & rhs, size_t m)
+{
+    Arena arena;
+    const char * lhs_begin = nullptr;
+    const auto lhs_value = lhs.serializeValueIntoArena(n, arena, lhs_begin, nullptr);
+    const char * rhs_begin = nullptr;
+    const auto rhs_value = rhs.serializeValueIntoArena(m, arena, rhs_begin, nullptr);
+    return lhs_value == rhs_value;
+}
+
 }
 
 std::optional<bool> tryIsSameValue(const IColumn & lhs, const IDataType & lhs_type, size_t n, const IColumn & rhs, const IDataType & rhs_type, size_t m)
@@ -614,9 +629,9 @@ std::optional<bool> tryIsSameValue(const IColumn & lhs, const IDataType & lhs_ty
         if (lhs_discriminator == ColumnVariant::NULL_DISCRIMINATOR || rhs_discriminator == ColumnVariant::NULL_DISCRIMINATOR)
             return lhs_discriminator == rhs_discriminator;
 
-        /// A value in the shared variant is serialized with its type. It is not decoded here.
+        /// A value in the shared variant is stored in the binary form, with its type.
         if (lhs_discriminator == lhs_dynamic.getSharedVariantDiscriminator() || rhs_discriminator == rhs_dynamic.getSharedVariantDiscriminator())
-            return std::nullopt;
+            return haveSameBinaryForm(lhs, n, rhs, m);
 
         const auto & lhs_value_type = *assert_cast<const DataTypeVariant &>(*lhs_dynamic.getVariantInfo().variant_type).getVariant(lhs_discriminator);
         const auto & rhs_value_type = *assert_cast<const DataTypeVariant &>(*rhs_dynamic.getVariantInfo().variant_type).getVariant(rhs_discriminator);
@@ -627,6 +642,11 @@ std::optional<bool> tryIsSameValue(const IColumn & lhs, const IDataType & lhs_ty
             lhs_variant.getVariantByGlobalDiscriminator(lhs_discriminator), lhs_value_type, lhs_variant.offsetAt(n),
             rhs_variant.getVariantByGlobalDiscriminator(rhs_discriminator), rhs_value_type, rhs_variant.offsetAt(m));
     }
+
+    /// `compareAt` finds `0.` and `-0.` equal in a `JSON`, and the paths of a `JSON` can be stored in other ways. An aggregate
+    /// function state cannot be compared, but the same state has the same binary form.
+    if ((lhs_which.isObject() || lhs_which.isAggregateFunction()) && isSameType(lhs_type, rhs_type))
+        return haveSameBinaryForm(lhs, n, rhs, m);
 
     /// The types that have no floating point values, and in which `compareAt` finds only the same values equal.
     const bool is_scalar_without_floats = lhs_which.isStringOrFixedString() || lhs_which.isDateOrDate32OrTimeOrTime64OrDateTimeOrDateTime64()

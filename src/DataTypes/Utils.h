@@ -53,7 +53,10 @@ bool conversionPreservesOrder(const IDataType & from, const IDataType & to);
   *   types of the values: `CAST(toDateTime(0), 'Dynamic')` and `CAST(toUInt32(0), 'Dynamic')` are other values.
   * - The other types without floating point values (strings, dates, decimals, enums, ...) need equal types (`IDataType::equals`)
   *   and are compared with `compareAt`.
-  * In all other cases, e.g. for `JSON` or an aggregate function state, the result is false.
+  * - `JSON`, an aggregate function state, and a value in the shared variant of `Dynamic` need the same type (`isSameType`) and
+  *   are compared by the binary form of `IColumn::serializeValueIntoArena`, which `GROUP BY` uses for its keys. It does not
+  *   depend on how the column stores the value, and it has the bits of the floating point values.
+  * In all other cases, e.g. for `QBit`, the result is false.
   *
   * The type is not a part of the value: e.g. `DateTime` with other time zones or `Bool` and `UInt8` can have the same value,
   * and the caller checks the types if a function depends on them.
@@ -63,8 +66,8 @@ bool conversionPreservesOrder(const IDataType & from, const IDataType & to);
   */
 bool isSameValue(const IColumn & lhs, const IDataType & lhs_type, size_t n, const IColumn & rhs, const IDataType & rhs_type, size_t m);
 
-/** Like `isSameValue`, but empty if it is not known whether the values are the same, e.g. for `JSON`, an aggregate function state,
-  * or a value in the shared variant of `Dynamic`. False only if the values are known to be other values, e.g. `0.` and `-0.`,
+/** Like `isSameValue`, but empty if it is not known whether the values are the same, e.g. for `QBit`.
+  * False only if the values are known to be other values, e.g. `0.` and `-0.`,
   * or the values of other types in `Dynamic`. The result does not depend on how the columns store the values, e.g. on the other
   * variants of `Dynamic`. A caller for which a false result is an error, e.g. the analyzer when it finds the `GROUP BY` keys,
   * can decide by `compareAt` when the result is empty.

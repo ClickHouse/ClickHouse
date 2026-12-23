@@ -40,3 +40,35 @@ SELECT count() FROM (SELECT cityHash64(x, toFloat64(-0.0)) AS h, count() FROM t_
 
 DROP TABLE t_dynamic;
 DROP TABLE t_float;
+
+-- `JSON` and the shared variant of `Dynamic` are compared by the binary form of the value: the same constants match,
+-- and `0.` and `-0.` do not.
+DROP TABLE IF EXISTS t_json;
+DROP TABLE IF EXISTS t_shared;
+
+CREATE TABLE t_json
+(
+    x UInt64,
+    PROJECTION p (SELECT cityHash64(x % 10, '{"a":1}'::JSON) AS h, count() GROUP BY h)
+)
+ENGINE = MergeTree ORDER BY x;
+INSERT INTO t_json SELECT number FROM numbers(1000);
+
+SELECT 'JSON, same value', sum(c) FROM (SELECT cityHash64(x % 10, '{"a":1}'::JSON) AS h, count() AS c FROM t_json GROUP BY h) SETTINGS force_optimize_projection = 1;
+SELECT 'JSON, other value, no projection';
+SELECT count() FROM (SELECT cityHash64(x % 10, '{"a":2}'::JSON) AS h, count() FROM t_json GROUP BY h) SETTINGS force_optimize_projection = 1; -- { serverError PROJECTION_NOT_USED }
+
+CREATE TABLE t_shared
+(
+    x UInt64,
+    PROJECTION p (SELECT cityHash64(x % 10, CAST(0., 'Dynamic(max_types=0)')) AS h, count() GROUP BY h)
+)
+ENGINE = MergeTree ORDER BY x;
+INSERT INTO t_shared SELECT number FROM numbers(1000);
+
+SELECT 'shared Dynamic, same value', sum(c) FROM (SELECT cityHash64(x % 10, CAST(0., 'Dynamic(max_types=0)')) AS h, count() AS c FROM t_shared GROUP BY h) SETTINGS force_optimize_projection = 1;
+SELECT 'shared Dynamic, other sign of zero, no projection';
+SELECT count() FROM (SELECT cityHash64(x % 10, CAST(-0., 'Dynamic(max_types=0)')) AS h, count() FROM t_shared GROUP BY h) SETTINGS force_optimize_projection = 1; -- { serverError PROJECTION_NOT_USED }
+
+DROP TABLE t_json;
+DROP TABLE t_shared;

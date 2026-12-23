@@ -28,12 +28,17 @@ static bool containsAggregateStateColumn(const IColumn & column)
 }
 
 /// Not `Field` equality: it is true for `0.` and `-0.`, and for the values of other types in `Dynamic`, so one constant
-/// would replace the values of the other branches. `isSameValue` is false for aggregate states, so their constness is not
-/// saved: the aggregate function names can differ between `UNION` branches with the same state representation
-/// (e.g. `quantileState` and `quantilesState(0.9)`).
+/// would replace the values of the other branches. The types must also be the same: the constant of the result is the constant
+/// of one branch, and `ActionsDAG::makeConvertingActions` checks it against the constant of each branch as `Field`, which is
+/// other for `toUInt8(1)` and `toInt32(1)`. Aggregate states are never kept constant, as before: the `Field` comparison of the
+/// check throws when the aggregate function names differ, and they can differ between `UNION` branches with the same state
+/// representation (e.g. `quantileState` and `quantilesState(0.9)`).
 static bool sameConstants(const ColumnWithTypeAndName & a, const ColumnWithTypeAndName & b)
 {
-    return isSameValue(*a.column, *a.type, 0, *b.column, *b.type, 0);
+    if (containsAggregateStateColumn(assert_cast<const ColumnConst &>(*a.column).getDataColumn()))
+        return false;
+
+    return isSameType(*a.type, *b.type) && isSameValue(*a.column, *a.type, 0, *b.column, *b.type, 0);
 }
 
 ColumnsWithTypeAndName reconcileConstness(
