@@ -2290,6 +2290,54 @@ def test_values_layout_is_independent_of_validation_settings(started_cluster):
         node_1.query(f"DROP DATABASE IF EXISTS {db}")
 
 
+def test_values_schema_with_converted_outer_type_renders_without_uuid(started_cluster):
+    """
+    The outer column declaration is authoritative for a table created `AS values(...)`. A schema
+    argument whose source type differs from the converted outer type must still have its
+    `COLUMN_UUID` clause removed from stored metadata, so rendered definitions recreate with UUIDs
+    disabled without reclassifying row data.
+    """
+    config = "/etc/clickhouse-server/config.d/enable_uuids_for_columns_is_true.xml"
+    db = "uuid_values_outer_type_review"
+    node_1.query(f"DROP DATABASE IF EXISTS {db} SYNC")
+    node_1.query(f"CREATE DATABASE {db} ENGINE = Atomic")
+    disabled = False
+    try:
+        node_1.query(
+            f"CREATE TABLE {db}.t (x UInt64) AS values("
+            "'x UInt8 COLUMN_UUID ''11111111-1111-4111-8111-111111111111''', 1)"
+        )
+        outer_uuid = column_uuid(node_1, "t", "x", database=db)
+        assert outer_uuid != "00000000-0000-0000-0000-000000000000"
+        assert node_1.query(f"SELECT toTypeName(x), x FROM {db}.t").strip() == "UInt64\t1"
+
+        rendered = node_1.query(f"SHOW CREATE TABLE {db}.t FORMAT TSVRaw")
+        assert "COLUMN_UUID" not in rendered
+        assert (
+            node_1.query(
+                "SELECT position(create_table_query, 'COLUMN_UUID') = 0 FROM system.tables "
+                f"WHERE database = '{db}' AND name = 't'"
+            ).strip()
+            == "1"
+        )
+
+        node_1.exec_in_container(["bash", "-c", f"sed -i 's|true|false|' {config}"])
+        node_1.restart_clickhouse()
+        disabled = True
+
+        node_1.query(rendered.replace(f"{db}.t", f"{db}.copy"))
+        assert (
+            node_1.query(f"SELECT toTypeName(x), x FROM {db}.copy").strip()
+            == "UInt64\t1"
+        )
+    finally:
+        if disabled:
+            node_1.exec_in_container(["bash", "-c", f"sed -i 's|false|true|' {config}"])
+            node_1.restart_clickhouse()
+            assert column_uuid(node_1, "t", "x", database=db) == outer_uuid
+        node_1.query(f"DROP DATABASE IF EXISTS {db} SYNC")
+
+
 def test_url_headers_without_structure_renders(started_cluster):
     """
     `headers(...)` in a `url` definition is an optional argument, not a structure; rendering the
