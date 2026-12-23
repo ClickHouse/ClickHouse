@@ -137,7 +137,8 @@
         "group": "Warehouse",
         "pages": [
           "products/cloud/api-reference/warehouse/warehouse-get-list",
-          "products/cloud/api-reference/warehouse/warehouse-get"
+          "products/cloud/api-reference/warehouse/warehouse-get",
+          "products/cloud/api-reference/warehouse/warehouse-update"
         ]
       },
       {

@@ -47,13 +47,13 @@ struct AggregateFunctionRetentionData
     void serialize(WriteBuffer & buf) const
     {
         UInt32 event_value = static_cast<UInt32>(events.to_ulong());
-        writeBinary(event_value, buf);
+        writeBinaryLittleEndian(event_value, buf);
     }
 
     void deserialize(ReadBuffer & buf)
     {
         UInt32 event_value = 0;
-        readBinary(event_value, buf);
+        readBinaryLittleEndian(event_value, buf);
         events = event_value;
     }
 };
@@ -93,6 +93,11 @@ public:
     }
 
     bool allocatesMemoryInArena() const override { return false; }
+
+    AggregateFunctionRowSelection getRowSelection() const override
+    {
+        return {.kind = AggregateFunctionRowSelection::Kind::DistinctRows};
+    }
 
     void add(AggregateDataPtr __restrict place, const IColumn ** columns, const size_t row_num, Arena *) const override
     {

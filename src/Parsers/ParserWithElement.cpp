@@ -635,7 +635,7 @@ SELECT sum(number) FROM (SELECT number FROM test_table LIMIT 100);
 
 By default a recursive `CTE` is evaluated naively: every step re-derives rows from the whole working table and the result is the concatenation of all steps, so a recursive query over cyclic data does not terminate on its own and has to be guarded explicitly (see [Cycle detection](#cycle-detection)).
 
-Since version 27.1, the optional `USING KEY (<key columns>)` modifier switches the `CTE` to keyed (semi-naive) evaluation. It is experimental and requires the setting `enable_keyed_recursive_cte` to be enabled:
+Since version 26.12, the optional `USING KEY (<key columns>)` modifier switches the `CTE` to keyed (semi-naive) evaluation. It is experimental and requires the setting `enable_keyed_recursive_cte` to be enabled:
 
 - The recursion accumulates one row per key. A produced row whose key is already accumulated replaces the accumulated row. If several rows with the same key are produced within one step, the last produced one is kept; which row is the last one is only well-defined when the recursive member orders its result with `ORDER BY`, otherwise rows from different recursive members or from parallel streams may be produced in any order.
 - Only rows that actually changed the accumulated state form the working table of the next step, so a row that is re-derived unchanged is not propagated. This is what makes the recursion terminate on cyclic data without a cycle guard.
