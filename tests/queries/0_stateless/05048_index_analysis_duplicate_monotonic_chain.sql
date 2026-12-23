@@ -206,13 +206,15 @@ INSERT INTO t_dup_chain_json VALUES ('p1', 1), ('p2', 2);
 -- and pairs them with a one-byte value. Each atom matches exactly one partition, so adopting the other
 -- atom's transformed range drops a partition that holds a matching row. Partition pruning is pinned
 -- because the rows below are correct when every partition is scanned, which would leave the arm blind.
+-- Parallel replicas are off because a replica re-parses each constant from the query text, and that
+-- text does not escape the control characters in the second constant's key.
 SELECT arraySort(groupArray(v)) FROM
 (
     SELECT v FROM t_dup_chain_json
     WHERE concat('{"a":"\\u0010\\u0001\\u0000\\u0000\\u0000\\u0000\\u0000\\u0000\\u0000x"}'::JSON, k) = concat('{"a":"\\u0010\\u0001\\u0000\\u0000\\u0000\\u0000\\u0000\\u0000\\u0000x"}'::JSON, 'p1')
        OR concat('{"a\\u0010\\u000A\\u0000\\u0000\\u0000\\u0000\\u0000\\u0000\\u0000":"x"}'::JSON, k) = concat('{"a\\u0010\\u000A\\u0000\\u0000\\u0000\\u0000\\u0000\\u0000\\u0000":"x"}'::JSON, 'p2')
 )
-SETTINGS use_partition_pruning = 1;
+SETTINGS use_partition_pruning = 1, enable_parallel_replicas = 0, automatic_parallel_replicas_mode = 0;
 
 -- The same application-count oracle for an object-bearing constant: two atoms carrying one identical
 -- constant must apply the chain twice what a single atom does, because such a constant identifies no
