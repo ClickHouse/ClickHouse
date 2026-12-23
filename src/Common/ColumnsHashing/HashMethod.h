@@ -294,7 +294,6 @@ struct PackedStringHash
 {
     ALWAYS_INLINE UInt32 operator()(const char * data, size_t size) const
     {
-#if defined(CRC_INT)
         /// Tiny keys (1..7 bytes) go through a single CRC instruction on the masked
         /// word, exactly like `StringHashTableHash` for `StringKey8`. This avoids the
         /// multiply-heavy `hashLessThan8` path inside `StringViewHash` for short strings,
@@ -302,13 +301,11 @@ struct PackedStringHash
         /// (`group_by_sundy_li`, `if_transform_strings_to_enum`). Keys of 8 bytes or more
         /// already use the cheap CRC loop in `StringViewHash` and are left unchanged, so
         /// medium/large keys (e.g. URLs) keep the same hash and bucketing as before.
-        if (size < 8)
+        if (CRC32C_HASH && size < 8)
             return hashTinyKey(data, size);
-#endif
         return static_cast<UInt32>(StringViewHash()(std::string_view(data, size)));
     }
 
-#if defined(CRC_INT)
     /// Hash a 1..7 byte key with a single CRC instruction.
     /// Reading 8 bytes from the key start is safe: `ColumnString::Chars` is a `PaddedPODArray`
     /// with at least 15 bytes of right padding, so the load never crosses the allocation end.
@@ -322,7 +319,7 @@ struct PackedStringHash
         memcpy(&word, data, sizeof(word));
         /// `memcpy` places the key in the low bytes of `word` on little-endian and in the high
         /// bytes on big-endian, so the trailing-byte mask has to follow the same direction.
-        /// `CRC_INT` is also defined on big-endian s390x, so masking the wrong end there would
+        /// `CRC32C_HASH` is also true on big-endian s390x, so masking the wrong end there would
         /// fold neighbouring padding bytes into the hash and split a single tiny key into
         /// several groups (the hash is stored in `PackedStringRef::low` and gates `operator==`).
         if constexpr (std::endian::native == std::endian::little)
@@ -330,10 +327,9 @@ struct PackedStringHash
         else
             word &= (~UInt64(0) << shift);
         size_t res = static_cast<size_t>(-1);
-        res = CRC_INT(static_cast<UInt32>(res), word);
+        res = crc32cStep(static_cast<UInt32>(res), word);
         return static_cast<UInt32>(res);
     }
-#endif
 };
 
 /// For the case when there is one packed string key.

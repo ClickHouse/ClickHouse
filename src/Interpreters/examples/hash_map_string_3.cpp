@@ -356,8 +356,6 @@ struct SMetroHash64
 };
 
 
-#ifdef __SSE4_2__
-
 /*struct CRC32Hash
 {
     size_t operator() (std::string_view x) const
@@ -416,8 +414,8 @@ struct CRC32ILPHash
         {
             uint64_t word0 = reinterpret_cast<const uint64_t *>(pos)[0];
             uint64_t word1 = reinterpret_cast<const uint64_t *>(pos)[1];
-            res0 = _mm_crc32_u64(res0, word0);
-            res1 = _mm_crc32_u64(res1, word1);
+            res0 = crc32cStep(static_cast<UInt32>(res0), word0);
+            res1 = crc32cStep(static_cast<UInt32>(res1), word1);
 
             pos += 16;
         } while (pos < end_16);
@@ -428,14 +426,13 @@ struct CRC32ILPHash
     /*    return HashLen16(Rotate(word0 - word1, 43) + Rotate(res0, 30) + res1,
             word0 + Rotate(word1 ^ k3, 20) - res0 + size);*/
 
-        res0 = _mm_crc32_u64(res0, word0);
-        res1 = _mm_crc32_u64(res1, word1);
+        res0 = crc32cStep(static_cast<UInt32>(res0), word0);
+        res1 = crc32cStep(static_cast<UInt32>(res1), word1);
 
         return hashLen16(res0, res1);
     }
 };
 
-#endif
 
 
 using Value = uint64_t;
@@ -516,9 +513,9 @@ int mainEntryExampleHashMapString3(int argc, char ** argv)
 
 #ifdef __SSE4_2__
     if (!m || m == 5) bench<std::string_view, CrapWow>        (data, "StringView_CrapWow");
+#endif
     if (!m || m == 6) bench<std::string_view, CRC32Hash>      (data, "StringView_CRC32Hash");
     if (!m || m == 7) bench<std::string_view, CRC32ILPHash>   (data, "StringView_CRC32ILPHash");
-#endif
 
     if (!m || m == 8) bench<std::string_view, VerySimpleHash> (data, "StringView_VerySimpleHash");
     if (!m || m == 9) bench<std::string_view, FarmHash64>     (data, "StringView_FarmHash64");

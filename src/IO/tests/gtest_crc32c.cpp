@@ -11,14 +11,6 @@
 #include <string_view>
 #include <vector>
 
-#if defined(__SSE4_2__)
-#    include <nmmintrin.h>
-#endif
-
-#if defined(__aarch64__) && defined(__ARM_FEATURE_CRC32)
-#    include <arm_acle.h>
-#endif
-
 
 namespace
 {
@@ -173,47 +165,36 @@ TEST(CRC32C, Continuation)
     }
 }
 
-/// The steps of `base/crc32c.h` over a value are the same as the CRC32C instructions, where they exist.
-TEST(CRC32C, Steps)
+/// The register after the bytes of `value` from the least significant one, bit by bit.
+template <typename T>
+UInt32 bitwiseStep(UInt32 reg, T value)
+{
+    for (size_t i = 0; i < sizeof(T); ++i)
+    {
+        reg ^= static_cast<UInt8>(static_cast<UInt64>(value) >> (8 * i));
+        for (size_t bit = 0; bit < 8; ++bit)
+            reg = (reg >> 1) ^ ((reg & 1) ? 0x82F63B78 : 0);
+    }
+    return reg;
+}
+
+/// `crc32cStep` (the instructions where they exist, the tables otherwise) against the bitwise definition.
+TEST(CRC32C, Step)
 {
     std::mt19937_64 rng(5);
     for (size_t i = 0; i < 100000; ++i)
     {
         const UInt32 crc = static_cast<UInt32>(rng());
         const UInt64 value = rng();
-        std::array<UInt8, 8> bytes{};
-        for (size_t b = 0; b < 8; ++b)
-            bytes[b] = static_cast<UInt8>(value >> (8 * b));
-
-        ASSERT_EQ(crc32cU64(crc, value), referenceRegister(crc, bytes.data(), 8));
-        ASSERT_EQ(crc32cU32(crc, static_cast<UInt32>(value)), referenceRegister(crc, bytes.data(), 4));
-        ASSERT_EQ(crc32cU16(crc, static_cast<UInt16>(value)), referenceRegister(crc, bytes.data(), 2));
-        ASSERT_EQ(crc32cU8(crc, static_cast<UInt8>(value)), referenceRegister(crc, bytes.data(), 1));
-
-#if defined(__SSE4_2__)
-        ASSERT_EQ(crc32cU64(crc, value), static_cast<UInt32>(_mm_crc32_u64(crc, value)));
-        ASSERT_EQ(crc32cU32(crc, static_cast<UInt32>(value)), _mm_crc32_u32(crc, static_cast<UInt32>(value)));
-        ASSERT_EQ(crc32cU16(crc, static_cast<UInt16>(value)), _mm_crc32_u16(crc, static_cast<UInt16>(value)));
-        ASSERT_EQ(crc32cU8(crc, static_cast<UInt8>(value)), _mm_crc32_u8(crc, static_cast<UInt8>(value)));
-#elif defined(__aarch64__) && defined(__ARM_FEATURE_CRC32)
-        ASSERT_EQ(crc32cU64(crc, value), __crc32cd(crc, value));
-        ASSERT_EQ(crc32cU32(crc, static_cast<UInt32>(value)), __crc32cw(crc, static_cast<UInt32>(value)));
-        ASSERT_EQ(crc32cU16(crc, static_cast<UInt16>(value)), __crc32ch(crc, static_cast<UInt16>(value)));
-        ASSERT_EQ(crc32cU8(crc, static_cast<UInt8>(value)), __crc32cb(crc, static_cast<UInt8>(value)));
-#endif
-
-        /// The steps of the ppc64le build and of `FunctionsStringHash` on s390x: the register is inverted around
-        /// the step, and the bytes are taken from the most significant one.
-        ASSERT_EQ(crc32cPPC64LE(crc, value), ~referenceRegister(~crc, bytes.data(), 8));
-        std::array<UInt8, 8> big_endian_bytes{};
-        for (size_t b = 0; b < 8; ++b)
-            big_endian_bytes[b] = bytes[7 - b];
-        ASSERT_EQ(crc32cS390X(crc, value), referenceRegister(crc, big_endian_bytes.data(), 8));
-        ASSERT_EQ(crc32cS390X(crc, static_cast<UInt32>(value)), referenceRegister(crc, big_endian_bytes.data() + 4, 4));
+        ASSERT_EQ(crc32cStep(crc, value), bitwiseStep(crc, value));
+        ASSERT_EQ(crc32cStep(crc, static_cast<UInt32>(value)), bitwiseStep(crc, static_cast<UInt32>(value)));
+        ASSERT_EQ(crc32cStep(crc, static_cast<UInt16>(value)), bitwiseStep(crc, static_cast<UInt16>(value)));
+        ASSERT_EQ(crc32cStep(crc, static_cast<UInt8>(value)), bitwiseStep(crc, static_cast<UInt8>(value)));
     }
 
-    /// The values of the removed libraries `crc32-vpmsum` and `crc32-s390x`, calculated with their own tables.
-    EXPECT_EQ(crc32cU64(~0u, 0x0123456789ABCDEFull), 0x9A4F27DCu);
-    EXPECT_EQ(crc32cPPC64LE(~0u, 0x0123456789ABCDEFull), 0x16679556u);
-    EXPECT_EQ(crc32cS390X(~0u, 0x0123456789ABCDEFull), 0xD08DF0DFu);
+    /// The same value at compile time, with the tables.
+    constexpr UInt64 value = 0x0123456789ABCDEFull;
+    static_assert(crc32cStep(~0u, value) == 0x9A4F27DCu);
+    volatile UInt64 runtime_value = value;
+    EXPECT_EQ(crc32cStep(~0u, static_cast<UInt64>(runtime_value)), 0x9A4F27DCu);
 }

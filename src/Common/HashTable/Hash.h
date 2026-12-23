@@ -44,52 +44,27 @@ inline UInt64 NO_SANITIZE_UNSIGNED_OVERFLOW intHash64(UInt64 x)
   *  due to high speed (latency 3 + 1 clock cycle, throughput 1 clock cycle).
   * Works only with SSE 4.2 support.
   */
-#ifdef __SSE4_2__
-#include <nmmintrin.h>
-#endif
-
-#if defined(__aarch64__) && defined(__ARM_FEATURE_CRC32)
-#include <arm_acle.h>
-#endif
-
-#if ((defined(__PPC64__) || defined(__powerpc64__)) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__) \
-    || (defined(__s390x__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__)
 #include <base/crc32c.h>
-#endif
 
 /// NOTE: Intel intrinsic can be confusing.
 /// - https://code.google.com/archive/p/sse-intrinsics/wikis/PmovIntrinsicBug.wiki
 /// - https://stackoverflow.com/questions/15752770/mm-crc32-u64-poorly-defined
 inline UInt64 intHashCRC32(UInt64 x)
 {
-#ifdef __SSE4_2__
-    return _mm_crc32_u64(~0ULL, x);
-#elif defined(__aarch64__) && defined(__ARM_FEATURE_CRC32)
-    return __crc32cd(~0U, x);
-#elif (defined(__PPC64__) || defined(__powerpc64__)) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
-    return crc32cPPC64LE(~0U, x);
-#elif defined(__s390x__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
-    return crc32cU64(~0U, x);
-#else
-    /// On other platforms we do not have CRC32. NOTE This can be confusing.
-    /// NOTE: consider using intHash32()
-    return intHash64(x);
-#endif
+    if constexpr (CRC32C_HASH)
+        return crc32cStep(~0ULL, x);
+    else
+        /// On other platforms we do not use CRC32. NOTE This can be confusing.
+        /// NOTE: consider using intHash32()
+        return intHash64(x);
 }
 inline UInt64 intHashCRC32(UInt64 x, UInt64 updated_value)
 {
-#ifdef __SSE4_2__
-    return _mm_crc32_u64(updated_value, x);
-#elif defined(__aarch64__) && defined(__ARM_FEATURE_CRC32)
-    return __crc32cd(static_cast<UInt32>(updated_value), x);
-#elif (defined(__PPC64__) || defined(__powerpc64__)) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
-    return crc32cPPC64LE(static_cast<UInt32>(updated_value), x);
-#elif defined(__s390x__) && __BYTE_ORDER__==__ORDER_BIG_ENDIAN__
-    return crc32cU64(static_cast<UInt32>(updated_value), x);
-#else
-    /// On other platforms we do not have CRC32. NOTE This can be confusing.
-    return intHash64(x) ^ updated_value;
-#endif
+    if constexpr (CRC32C_HASH)
+        return crc32cStep(updated_value, x);
+    else
+        /// On other platforms we do not use CRC32. NOTE This can be confusing.
+        return intHash64(x) ^ updated_value;
 }
 
 template <typename T>
@@ -377,50 +352,22 @@ struct UUIDHash
     }
 };
 
-#ifdef __SSE4_2__
-
 struct UInt128HashCRC32
 {
     size_t operator()(UInt128 x) const
     {
-        UInt64 crc = ~0ULL;
-        crc = _mm_crc32_u64(crc, x.items[0]);
-        crc = _mm_crc32_u64(crc, x.items[1]);
-        return crc;
+        if constexpr (CRC32C_HASH)
+        {
+            UInt64 crc = ~0ULL;
+            crc = crc32cStep(crc, x.items[UInt128::_impl::little(0)]);
+            crc = crc32cStep(crc, x.items[UInt128::_impl::little(1)]);
+            return crc;
+        }
+        else
+            /// On other platforms we do not use CRC32. NOTE This can be confusing.
+            return UInt128Hash()(x);
     }
 };
-
-#elif defined(__aarch64__) && defined(__ARM_FEATURE_CRC32)
-
-struct UInt128HashCRC32
-{
-    size_t operator()(UInt128 x) const
-    {
-        UInt64 crc = ~0ULL;
-        crc = __crc32cd(static_cast<UInt32>(crc), x.items[0]);
-        crc = __crc32cd(static_cast<UInt32>(crc), x.items[1]);
-        return crc;
-    }
-};
-
-#elif defined(__s390x__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
-
-struct UInt128HashCRC32
-{
-    size_t operator()(UInt128 x) const
-    {
-        UInt64 crc = ~0ULL;
-        crc = crc32cU64(static_cast<UInt32>(crc), x.items[UInt128::_impl::little(0)]);
-        crc = crc32cU64(static_cast<UInt32>(crc), x.items[UInt128::_impl::little(1)]);
-        return crc;
-    }
-};
-#else
-
-/// On other platforms we do not use CRC32. NOTE This can be confusing.
-struct UInt128HashCRC32 : public UInt128Hash {};
-
-#endif
 
 struct UInt128TrivialHash
 {
@@ -451,55 +398,24 @@ struct UInt512Hash
     }
 };
 
-#ifdef __SSE4_2__
-
 struct UInt256HashCRC32
 {
     size_t operator()(UInt256 x) const
     {
-        UInt64 crc = ~0ULL;
-        crc = _mm_crc32_u64(crc, x.items[0]);
-        crc = _mm_crc32_u64(crc, x.items[1]);
-        crc = _mm_crc32_u64(crc, x.items[2]);
-        crc = _mm_crc32_u64(crc, x.items[3]);
-        return crc;
+        if constexpr (CRC32C_HASH)
+        {
+            UInt64 crc = ~0ULL;
+            crc = crc32cStep(crc, x.items[UInt256::_impl::little(0)]);
+            crc = crc32cStep(crc, x.items[UInt256::_impl::little(1)]);
+            crc = crc32cStep(crc, x.items[UInt256::_impl::little(2)]);
+            crc = crc32cStep(crc, x.items[UInt256::_impl::little(3)]);
+            return crc;
+        }
+        else
+            /// We do not need to use CRC32 on other platforms. NOTE This can be confusing.
+            return UInt256Hash()(x);
     }
 };
-
-#elif defined(__aarch64__) && defined(__ARM_FEATURE_CRC32)
-
-struct UInt256HashCRC32
-{
-    size_t operator()(UInt256 x) const
-    {
-        UInt64 crc = ~0ULL;
-        crc = __crc32cd(static_cast<UInt32>(crc), x.items[0]);
-        crc = __crc32cd(static_cast<UInt32>(crc), x.items[1]);
-        crc = __crc32cd(static_cast<UInt32>(crc), x.items[2]);
-        crc = __crc32cd(static_cast<UInt32>(crc), x.items[3]);
-        return crc;
-    }
-};
-
-#elif defined(__s390x__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
-struct UInt256HashCRC32
-{
-    size_t operator()(UInt256 x) const
-    {
-        UInt64 crc = ~0ULL;
-        crc = crc32cU64(static_cast<UInt32>(crc), x.items[UInt256::_impl::little(0)]);
-        crc = crc32cU64(static_cast<UInt32>(crc), x.items[UInt256::_impl::little(1)]);
-        crc = crc32cU64(static_cast<UInt32>(crc), x.items[UInt256::_impl::little(2)]);
-        crc = crc32cU64(static_cast<UInt32>(crc), x.items[UInt256::_impl::little(3)]);
-        return crc;
-    }
-};
-#else
-
-/// We do not need to use CRC32 on other platforms. NOTE This can be confusing.
-struct UInt256HashCRC32 : public UInt256Hash {};
-
-#endif
 
 template <>
 struct DefaultHash<UInt128> : public UInt128Hash {};

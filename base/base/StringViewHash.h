@@ -3,8 +3,10 @@
 #include <cassert>
 
 #include <string>
+#include <type_traits>
 #include <vector>
 
+#include <base/crc32c.h>
 #include <base/defines.h>
 #include <base/simd.h>
 #include <base/types.h>
@@ -19,21 +21,6 @@
 #if defined(__SSE4_2__)
     #include <smmintrin.h>
     #include <nmmintrin.h>
-    #define CRC_INT _mm_crc32_u64
-#endif
-
-#if defined(__aarch64__) && defined(__ARM_FEATURE_CRC32)
-    #include <arm_acle.h>
-    #define CRC_INT __crc32cd
-#endif
-
-#if defined(__s390x__)
-    #include <base/crc32c.h>
-    #define CRC_INT crc32cU64
-#endif
-
-#if !defined(CRC_INT)
-#include <stdexcept> // for std::logic_error
 #endif
 
 using StringViews = std::vector<std::string_view>;
@@ -235,8 +222,6 @@ struct StringViewHash64
     }
 };
 
-#if defined(CRC_INT)
-
 /// Parts are taken from CityHash.
 
 inline UInt64 hashLen16(UInt64 u, UInt64 v)
@@ -314,13 +299,13 @@ struct CRC32Hash
         do
         {
             UInt64 word = unalignedLoadLittleEndian<UInt64>(pos);
-            res = static_cast<unsigned>(CRC_INT(static_cast<UInt32>(res), word));
+            res = crc32cStep(static_cast<UInt32>(res), word);
 
             pos += 8;
         } while (pos + 8 < end);
 
         UInt64 word = unalignedLoadLittleEndian<UInt64>(end - 8);    /// I'm not sure if this is normal.
-        res = static_cast<unsigned>(CRC_INT(static_cast<UInt32>(res), word));
+        res = crc32cStep(static_cast<UInt32>(res), word);
 
         // abseil-cpp and std require hash functions to return 64-bit values,
         // though we intentionally use crc32 for the sake of speed.
@@ -330,21 +315,8 @@ struct CRC32Hash
     }
 };
 
-struct StringViewHash : CRC32Hash {};
-
-#else
-
-struct CRC32Hash
-{
-    unsigned operator() (std::string_view /* x */) const
-    {
-       throw std::logic_error{"Not implemented CRC32Hash without SSE"};
-    }
-};
-
-struct StringViewHash : StringViewHash64 {};
-
-#endif
+/// Where `crc32cStep` is not the hash of the hash tables, the strings are hashed with CityHash.
+struct StringViewHash : std::conditional_t<CRC32C_HASH, CRC32Hash, StringViewHash64> {};
 
 namespace ZeroTraits
 {

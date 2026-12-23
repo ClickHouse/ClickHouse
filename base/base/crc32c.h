@@ -3,23 +3,29 @@
 #include <base/types.h>
 
 #include <array>
-#include <bit>
 #include <concepts>
 
+#if defined(__SSE4_2__)
+#    include <nmmintrin.h>
+#endif
 
-/** The steps of CRC32C (Castagnoli) over a value without the CRC32C instructions, for the platforms that have none
-  * (ppc64le, s390x, and others). The step is the same as the instructions of SSE 4.2 (`_mm_crc32_u64`) and ARMv8
-  * (`__crc32cd`): the register is not inverted before or after, and the bytes of the value are taken from the least
-  * significant one. The checksum of a buffer is `crc32c` in `IO/Deflate/Checksums.h`.
-  */
+#if defined(__ARM_FEATURE_CRC32)
+#    include <arm_acle.h>
+#endif
+
+
+/// The step of CRC32C (Castagnoli) over a value of 1, 2, 4 or 8 bytes: `crc32cStep`. It is the instruction `crc32` of
+/// SSE 4.2 and `crc32c*` of ARMv8: the register is the low 32 bits of `crc` (as in `_mm_crc32_u64`, so that a register
+/// kept in 64 bits needs no truncation), it is not inverted before or after, and the bytes of the value are taken
+/// from the least significant one, on every platform and in either byte order. The checksum of a buffer is
+/// `Deflate::crc32c` in `IO/Deflate/Checksums.h`.
 
 /// The bit-reflected generator polynomial of CRC32C without its x^32 term.
 inline constexpr UInt32 CRC32C_POLYNOMIAL = 0x82F63B78;
 
-/** The tables of "slicing-by-8" for a bit-reflected CRC with a 32-bit polynomial: TABLES[k][b] is the register after
-  * the byte b followed by k zero bytes, starting from the zero register. With them, eight bytes are consumed
-  * with eight independent table lookups instead of a chain of eight dependent ones.
-  */
+/// The tables of "slicing-by-8" for a bit-reflected CRC with a 32-bit polynomial: TABLES[k][b] is the register after
+/// the byte b followed by k zero bytes, starting from the zero register. With them, eight bytes are consumed with
+/// eight independent table lookups instead of a chain of eight dependent ones.
 template <UInt32 POLYNOMIAL>
 inline constexpr auto CRC32_SLICING_TABLES = []
 {
@@ -37,86 +43,74 @@ inline constexpr auto CRC32_SLICING_TABLES = []
     return tables;
 }();
 
-constexpr UInt32 crc32cU8(UInt32 crc, UInt8 value)
-{
-    const auto & tables = CRC32_SLICING_TABLES<CRC32C_POLYNOMIAL>;
-    return (crc >> 8) ^ tables[0][(crc ^ value) & 0xFF];
-}
-
-constexpr UInt32 crc32cU16(UInt32 crc, UInt16 value)
-{
-    const auto & tables = CRC32_SLICING_TABLES<CRC32C_POLYNOMIAL>;
-    const UInt32 word = crc ^ value;
-    return (crc >> 16) ^ tables[1][word & 0xFF] ^ tables[0][(word >> 8) & 0xFF];
-}
-
-constexpr UInt32 crc32cU32(UInt32 crc, UInt32 value)
-{
-    const auto & tables = CRC32_SLICING_TABLES<CRC32C_POLYNOMIAL>;
-    const UInt32 word = crc ^ value;
-    return tables[3][word & 0xFF] ^ tables[2][(word >> 8) & 0xFF] ^ tables[1][(word >> 16) & 0xFF] ^ tables[0][word >> 24];
-}
-
-constexpr UInt32 crc32cU64(UInt32 crc, UInt64 value)
-{
-    const auto & tables = CRC32_SLICING_TABLES<CRC32C_POLYNOMIAL>;
-    const UInt64 word = value ^ crc;
-    return tables[7][word & 0xFF] ^ tables[6][(word >> 8) & 0xFF] ^ tables[5][(word >> 16) & 0xFF] ^ tables[4][(word >> 24) & 0xFF]
-        ^ tables[3][(word >> 32) & 0xFF] ^ tables[2][(word >> 40) & 0xFF] ^ tables[1][(word >> 48) & 0xFF] ^ tables[0][word >> 56];
-}
-
-/// The step for a value of 1, 2, 4 or 8 bytes.
 template <std::unsigned_integral T>
 requires(sizeof(T) == 1 || sizeof(T) == 2 || sizeof(T) == 4 || sizeof(T) == 8)
-constexpr UInt32 crc32cStep(UInt32 crc, T value)
+constexpr UInt32 crc32cStep(UInt64 crc, T value)
 {
-    if constexpr (sizeof(T) == 1)
-        return crc32cU8(crc, value);
-    else if constexpr (sizeof(T) == 2)
-        return crc32cU16(crc, value);
-    else if constexpr (sizeof(T) == 4)
-        return crc32cU32(crc, value);
-    else
-        return crc32cU64(crc, value);
+    if !consteval
+    {
+#if defined(__SSE4_2__)
+        /// x86-64 with SSE 4.2: Clang does not turn the table code below into the `crc32` instruction.
+        if constexpr (sizeof(T) == 1)
+            return _mm_crc32_u8(static_cast<UInt32>(crc), value);
+        else if constexpr (sizeof(T) == 2)
+            return _mm_crc32_u16(static_cast<UInt32>(crc), value);
+        else if constexpr (sizeof(T) == 4)
+            return _mm_crc32_u32(static_cast<UInt32>(crc), value);
+        else
+            return static_cast<UInt32>(_mm_crc32_u64(crc, value));
+#elif defined(__ARM_FEATURE_CRC32)
+        /// ARMv8 with the CRC extension (every AArch64 build): the same, for the `crc32c*` instructions.
+        if constexpr (sizeof(T) == 1)
+            return __crc32cb(static_cast<UInt32>(crc), value);
+        else if constexpr (sizeof(T) == 2)
+            return __crc32ch(static_cast<UInt32>(crc), value);
+        else if constexpr (sizeof(T) == 4)
+            return __crc32cw(static_cast<UInt32>(crc), value);
+        else
+            return __crc32cd(static_cast<UInt32>(crc), value);
+#endif
+    }
+
+    /// The tables, for constant evaluation and the platforms without the instructions. The value is used as a number,
+    /// so the byte order of the platform does not matter.
+    const auto & tables = CRC32_SLICING_TABLES<CRC32C_POLYNOMIAL>;
+    const UInt32 reg = static_cast<UInt32>(crc);
+    const UInt64 word = value ^ reg;
+    UInt32 res = 0;
+    if constexpr (sizeof(T) < 4)
+        res = reg >> (8 * sizeof(T));
+    for (size_t i = 0; i < sizeof(T); ++i)
+        res ^= tables[sizeof(T) - 1 - i][(word >> (8 * i)) & 0xFF];
+    return res;
 }
 
-/** The steps of the ppc64le and s390x builds, which used the libraries `crc32-vpmsum` and `crc32-s390x`. Some of them
-  * differ from the instructions of x86-64 and AArch64, and they are kept as they were, because they are visible
-  * (`ngramSimHash`, `wordShingleMinHash` and the other functions of `FunctionsStringHash`, the hash tables, and the
-  * tokens of the `sparseGrams` text indexes, which are stored). They are defined on every platform, to be tested everywhere.
-  */
-
-/// ppc64le: the register is inverted before and after the step, everywhere.
-template <std::unsigned_integral T>
-constexpr UInt32 crc32cPPC64LE(UInt32 crc, T value)
-{
-    return ~crc32cStep(~crc, value);
-}
-
-/// s390x, `FunctionsStringHash` only: the bytes of the value in memory, that is, from the most significant one.
-/// The other users on s390x swapped the bytes first, which gives the plain step.
-template <std::unsigned_integral T>
-constexpr UInt32 crc32cS390X(UInt32 crc, T value)
-{
-    return crc32cStep(crc, std::byteswap(value));
-}
+/// Whether the hash tables and the hash functions built on them (`intHashCRC32`, `StringViewHash`) use `crc32cStep`:
+/// where the CPU has the instructions, and on ppc64le and s390x, where it was always calculated in software. The other
+/// platforms (x86-64 without SSE 4.2, RISC-V, LoongArch) keep the hash functions they had (`intHash64`, CityHash).
+#if defined(__SSE4_2__) || defined(__ARM_FEATURE_CRC32) || (defined(__powerpc64__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__) \
+    || defined(__s390x__)
+inline constexpr bool CRC32C_HASH = true;
+#else
+inline constexpr bool CRC32C_HASH = false;
+#endif
 
 /// The checksum of "123456789" is the customary check value of the algorithm.
 static_assert([]
 {
     UInt32 crc = 0xFFFFFFFF;
     for (const char c : {'1', '2', '3', '4', '5', '6', '7', '8', '9'})
-        crc = crc32cU8(crc, static_cast<UInt8>(c));
+        crc = crc32cStep(crc, static_cast<UInt8>(c));
     return ~crc;
 }() == 0xE3069283);
 
 /// The wider steps are the same as the steps over their bytes from the least significant one.
-static_assert(crc32cU64(0x12345678, 0x0807060504030201ULL) == []
+static_assert(crc32cStep(0x12345678, UInt64{0x0807060504030201ULL}) == []
 {
     UInt32 crc = 0x12345678;
     for (UInt8 byte = 1; byte <= 8; ++byte)
-        crc = crc32cU8(crc, byte);
+        crc = crc32cStep(crc, byte);
     return crc;
 }());
-static_assert(crc32cU32(0x9ABCDEF0, 0x04030201) == crc32cU8(crc32cU8(crc32cU8(crc32cU8(0x9ABCDEF0, 1), 2), 3), 4));
-static_assert(crc32cU16(0x0F1E2D3C, 0x0201) == crc32cU8(crc32cU8(0x0F1E2D3C, 1), 2));
+static_assert(crc32cStep(0x9ABCDEF0, UInt32{0x04030201}) == crc32cStep(crc32cStep(0x9ABCDEF0, UInt16{0x0201}), UInt16{0x0403}));
+static_assert(crc32cStep(0x0F1E2D3C, UInt16{0x0201}) == crc32cStep(crc32cStep(0x0F1E2D3C, UInt8{1}), UInt8{2}));
