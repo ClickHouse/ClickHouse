@@ -38,6 +38,7 @@ namespace ErrorCodes
 namespace Setting
 {
     extern const SettingsBool allow_experimental_query_plan_document;
+    extern const SettingsUInt64 interactive_delay;
     extern const SettingsBool use_concurrency_control;
 }
 
@@ -164,7 +165,10 @@ QueryPipeline buildPipeline(PlanDocumentQueryPlan & document_plan, const Context
     auto pipeline_builder = plan.buildQueryPipeline(document_plan.optimization_settings, BuildQueryPipelineSettings(context));
 
     auto pipeline = QueryPipelineBuilder::getPipeline(std::move(*pipeline_builder));
+    /// The rows that the plan reads use the quota of the query. A quota can have counters for each query pattern,
+    /// and the plan of a scalar is a part of the query, so its rows go to the counters of the pattern of the query.
     pipeline.setQuota(context->getQuota());
+    pipeline.setNormalizedQueryHash(context->getNormalizedQueryHash());
     return pipeline;
 }
 
@@ -177,6 +181,12 @@ Block pullScalar(QueryPipeline & pipeline, const String & scalar_id, const Conte
     pipeline.setProcessListElement(context->getProcessListElement());
 
     PullingAsyncPipelineExecutor executor(pipeline);
+    /// Without this a cancel from the client would wait until the plan of the scalar ends: the query sends no rows
+    /// yet, so nothing else reads the packets of the client.
+    if (auto is_cancelled = context->getQueryContext()->getInteractiveCancelCallback())
+        executor.setCancelCallback(
+            std::move(is_cancelled), std::max(UInt64(100), context->getSettingsRef()[Setting::interactive_delay] / 1000));
+
     const auto & header = executor.getHeader();
     if (header.columns() != 1)
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
