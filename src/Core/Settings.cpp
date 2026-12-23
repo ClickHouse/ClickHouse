@@ -9888,8 +9888,9 @@ To restrict which rows a user can read, use [row policies](/concepts/features/se
 An additional filter expression to apply to the result of `SELECT` query.
 This setting is not applied to any subquery.
 In a view with `SQL SECURITY DEFINER` or `NONE`, the value set by the user who runs the query is not applied.
-This includes the query that such a materialized view runs on an `INSERT` into its source.
 A `DEFINER` view uses the value from the settings of its definer.
+The query that any materialized view runs on an `INSERT` into its source does not use the value of the `INSERT` or of the session.
+A filter in the `SETTINGS` of the view's own query still applies.
 
 **Example**
 
