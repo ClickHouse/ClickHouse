@@ -318,7 +318,6 @@ namespace FailPoints
     extern const char trigger_sanitizer_error[];
     extern const char segfault_read_access[];
     extern const char segfault_write_access[];
-    extern const char ast_fuzzer_pause_before_dropping_copies[];
 }
 
 [[maybe_unused]] static TSA_NO_THREAD_SAFETY_ANALYSIS void triggerSanitizerError()
@@ -4662,8 +4661,6 @@ static void executeASTFuzzerQueries(const ASTPtr & ast, const ContextMutablePtr 
             if (fuzz_session_context)
                 fuzz_session_context->setCurrentTransaction(NO_TRANSACTION_PTR);
 
-            if (!created_copies->empty())
-                FailPointInjection::pauseFailPoint(FailPoints::ast_fuzzer_pause_before_dropping_copies);
             for (const auto & copy : *created_copies)
                 dropFuzzedCopy(copy, context);
         };
