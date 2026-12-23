@@ -79,7 +79,6 @@ TTLDescription addImplicitlyAggregatedColumns(TTLDescription description, const 
 {
     for (const auto & column : header)
     {
-        /// `_row_exists` is an aggregation key instead, see the constructor.
         if (column.name == RowExistsColumn::name || isCoveredByGroupByOrSet(description, column.name))
             continue;
 
@@ -175,8 +174,7 @@ TTLAggregationAlgorithm::TTLAggregationAlgorithm(
 
     current_key_value.resize(description.group_by_keys.size());
 
-    /// A mutation reads the rows removed by a lightweight delete, so the deleted and the live rows of a key are aggregated
-    /// apart. A group still ends where `description.group_by_keys` change.
+    /// A mutation reads the rows removed by a lightweight delete: they get their own key, so a group has at most two keys.
     Names keys = description.group_by_keys;
     if (header.has(RowExistsColumn::name))
         keys.push_back(RowExistsColumn::name);
@@ -187,7 +185,6 @@ TTLAggregationAlgorithm::TTLAggregationAlgorithm(
     columns_for_aggregator.resize(description.aggregate_descriptions.size());
     const Settings & settings = storage_.getContext()->getSettingsRef();
 
-    /// One aggregation holds one group, so at most a live and a deleted key: the `GROUP BY` row limit does not apply.
     Aggregator::Params params(
         keys,
         aggregates,
@@ -486,8 +483,7 @@ bool TTLAggregationAlgorithm::finalizeAggregates(MutableColumns & result_columns
             aggregated_blocks.push_back(std::move(aggregated_rows));
         }
 
-        /// One call aggregates one group, so it has at most a live and a deleted row. The live row is emitted first,
-        /// so `restoreSortOrder` never gives it the sorting key of the deleted one.
+        /// The live row of the group is emitted first, so `restoreSortOrder` never gives it the sorting key of the deleted one.
         for (const bool deleted : {false, true})
         {
             for (const auto & aggregated_rows : aggregated_blocks)
@@ -543,9 +539,8 @@ void TTLAggregationAlgorithm::restoreSortOrder(Block & block, bool has_aggregate
     /// the values calculated before it.
     Columns sort_key = calculateSortingKey(block);
 
-    /// A `SET` of a sorting key column can give an aggregated row removed by a lightweight delete a key greater than a later
-    /// live row. A block without aggregated rows holds the sorted input, so it is restored as if it had no mask. Otherwise a
-    /// deleted row is the reference only when no block was emitted before and its own block has no live row.
+    /// With a `SET` of a sorting key column, a deleted row in a block with aggregated rows takes the reference's key. It is
+    /// the reference only when no block was emitted before and its own block has no live row.
     const IColumn * row_exists = nullptr;
     if (set_changes_sorting_key && has_aggregated_rows && block.has(RowExistsColumn::name))
         row_exists = block.getByName(RowExistsColumn::name).column.get();
@@ -557,7 +552,6 @@ void TTLAggregationAlgorithm::restoreSortOrder(Block & block, bool has_aggregate
     const Columns * prev_required_columns = last_row_required_columns.empty() ? nullptr : &last_row_required_columns;
     size_t prev_row = 0;
 
-    /// Without a previous row, the deleted rows before the first live row take the key of that row.
     if (!prev_sort_key && row_exists)
     {
         for (size_t i = 0; i < num_rows; ++i)
@@ -642,7 +636,6 @@ void TTLAggregationAlgorithm::restoreSortOrder(Block & block, bool has_aggregate
         column.column = sort_key[j];
     }
 
-    /// A block whose rows all took the carried reference keeps it.
     if (prev_sort_key == &sort_key)
     {
         last_row_sort_key.clear();
