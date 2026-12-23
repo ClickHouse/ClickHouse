@@ -4087,6 +4087,7 @@ std::shared_ptr<const PrimaryKeyWithMaterializedExpressions> substituteMateriali
     });
 
     /// Only an expression of exactly the column type computes the stored values.
+    /// `equals` ignores custom names: `UInt8` equals `Bool`, but a `Bool` column stores 1 for any non-zero value.
     const auto all_columns = VirtualColumnUtils::getColumnsWithVirtualsForAnalysis(columns, VirtualColumnsDescription{});
     std::erase_if(positions, [&](size_t i)
     {
@@ -4094,7 +4095,8 @@ std::shared_ptr<const PrimaryKeyWithMaterializedExpressions> substituteMateriali
         auto expression = make_intrusive<ASTExpressionList>();
         expression->children.push_back(columns.get(name).default_desc.expression->clone());
         auto analyzed = analyzeExpressionToActionsAndSampleBlock(expression, all_columns, defaults_context);
-        return !analyzed.sample_block.getByPosition(0).type->equals(*primary_key.data_types[i]);
+        const auto & type = analyzed.sample_block.getByPosition(0).type;
+        return !type->equals(*primary_key.data_types[i]) || type->getName() != primary_key.data_types[i]->getName();
     });
 
     if (positions.empty())

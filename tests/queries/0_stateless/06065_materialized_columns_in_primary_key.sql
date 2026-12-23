@@ -24,6 +24,12 @@ CREATE TABLE t_mat_pk_narrow (name String, name_len UInt8 MATERIALIZED length(na
 INSERT INTO t_mat_pk_narrow (name) VALUES ('John');
 SELECT extract(explain, 'Condition: .*') FROM (EXPLAIN indexes = 1 SELECT name FROM t_mat_pk_narrow WHERE length(name) < 5) WHERE explain LIKE '%Condition:%';
 
+-- The same for a `Bool` column computed from a `UInt8`: the stored value of 2 is 1.
+DROP TABLE IF EXISTS t_mat_pk_bool;
+CREATE TABLE t_mat_pk_bool (a UInt8, x Bool MATERIALIZED a, k UInt64) ENGINE = MergeTree ORDER BY (x, k) SETTINGS index_granularity = 1;
+INSERT INTO t_mat_pk_bool (a, k) VALUES (2, 1), (0, 2);
+SELECT k FROM t_mat_pk_bool WHERE a = 2;
+
 -- A non-deterministic expression (dictGet) is not replaced, and the read does not touch the dictionary.
 DROP TABLE IF EXISTS t_mat_pk_dict_get;
 DROP DICTIONARY IF EXISTS t_mat_pk_dict;
@@ -192,6 +198,7 @@ LIMIT 1;
 
 DROP TABLE t_mat_pk;
 DROP TABLE t_mat_pk_narrow;
+DROP TABLE t_mat_pk_bool;
 DROP TABLE t_mat_pk_date;
 DROP TABLE t_mat_pk_sum;
 DROP TABLE t_mat_pk_ttl_group_by;
