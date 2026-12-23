@@ -259,14 +259,18 @@ bool ConstantNode::requiresCastCall(const DataTypePtr & field_type, const DataTy
 
 DataTypePtr ConstantNode::getTypeOfFormattedLiteral(const Field & value)
 {
+    /// Elements without a common type (a mixed-type array, with `use_variant_as_common_type`) get a `Variant`
+    /// instead of an exception; otherwise the type is the same as without it.
+    using Visitor = FieldToDataType<LeastSupertypeOnError::Variant>;
+
     if (value.getType() == Field::Types::Int64)
     {
         const Int64 signed_value = value.safeGet<Int64>();
         if (signed_value >= 0)
-            return applyVisitor(FieldToDataType(), Field(static_cast<UInt64>(signed_value)));
+            return applyVisitor(Visitor(), Field(static_cast<UInt64>(signed_value)));
     }
 
-    return applyVisitor(FieldToDataType(), value);
+    return applyVisitor(Visitor(), value);
 }
 
 bool ConstantNode::receivedFromInitiatorServer() const
@@ -430,6 +434,11 @@ boost::intrusive_ptr<ASTLiteral> ConstantNode::getCachedAST(const F &ast_generat
     return make_intrusive<ASTLiteral>(*cached_ast);
 }
 
+bool ConstantNode::valueRequiresCastCall() const
+{
+    return requiresCastCall(getTypeOfFormattedLiteral(getValue()), getResultType());
+}
+
 ASTPtr ConstantNode::toASTImpl(const ConvertToASTOptions & options) const
 {
     /// A deferred value has plain elements only, which the column would give back as the same `Field`.
@@ -483,21 +492,7 @@ ASTPtr ConstantNode::toASTImpl(const ConvertToASTOptions & options) const
     // Constant folding may lead to type transformation and literal on shard
     // may have a different type.
 
-    auto requires_cast = [this]()
-    {
-        try
-        {
-            return requiresCastCall(getTypeOfFormattedLiteral(getValue()), getResultType());
-        }
-        catch (...)
-        {
-            /// FieldToDataType may throw for complex cases like mixed-type arrays.
-            /// If we can't determine the natural type, a cast is needed.
-            return true;
-        }
-    };
-
-    if (source_expression != nullptr || requires_cast())
+    if (source_expression != nullptr || valueRequiresCastCall())
     {
         /// For some types we cannot just get a field from a column, because it can loose type information during serialization/deserialization of the literal.
         /// For example, DateTime64 will return Field with Decimal64 and we won't be able to parse it to DateTine64 back in some cases.
