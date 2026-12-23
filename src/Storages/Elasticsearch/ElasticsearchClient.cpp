@@ -9,6 +9,7 @@
 #include <Poco/JSON/Object.h>
 #include <Poco/JSON/Parser.h>
 #include <Poco/Net/HTTPRequest.h>
+#include <Poco/Net/HTTPResponse.h>
 #include <Poco/URI.h>
 #include <Common/Exception.h>
 #include <Common/HTTPHeaderFilter.h>
@@ -19,6 +20,10 @@
 #include <Storages/Elasticsearch/ElasticsearchJSON.h>
 #include <base/types.h>
 #include <fmt/format.h>
+#include <fmt/ranges.h>
+
+#include <array>
+#include <charconv>
 
 namespace ProfileEvents
 {
@@ -43,13 +48,14 @@ namespace ErrorCodes
 namespace
 {
 
+constexpr std::array<std::string_view, 1> shard_doc_sort_keys = {"_shard_doc"};
+constexpr std::array<std::string_view, 2> doc_and_shard_doc_sort_keys = {"_doc", "_shard_doc"};
+
 String responseExcerpt(const Poco::JSON::Object::Ptr & response)
 {
     static constexpr size_t max_excerpt_size = 1024;
 
-    std::ostringstream stream; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-    response->stringify(stream);
-    String excerpt = stream.str();
+    String excerpt = response->stringify();
     if (excerpt.size() > max_excerpt_size)
     {
         excerpt.resize(max_excerpt_size);
@@ -156,6 +162,9 @@ std::unique_ptr<ElasticsearchSearchResponse> ElasticsearchClient::searchIndex(co
 {
     static constexpr std::string_view search_path = "/_search?allow_partial_search_results=false";
 
+    if (sort_keys.empty())
+        sort_keys = chooseSortKeys();
+
     if (pit_id.empty())
         setPointInTime();
 
@@ -170,13 +179,16 @@ std::unique_ptr<ElasticsearchSearchResponse> ElasticsearchClient::searchIndex(co
     request_body.set("pit", point_in_time);
 
     Poco::JSON::Array sort;
-    Poco::JSON::Object shard_doc;
-    shard_doc.set("_shard_doc", "asc");
-    sort.add(shard_doc);
+    for (const auto key : sort_keys)
+    {
+        Poco::JSON::Object sort_key;
+        sort_key.set(std::string(key), "asc");
+        sort.add(sort_key);
+    }
     request_body.set("sort", sort);
 
-    if (last_document_order_no)
-        request_body.set("search_after", last_document_order_no);
+    if (last_sort_values)
+        request_body.set("search_after", last_sort_values);
 
     request_body.set("track_total_hits", false);
 
@@ -192,9 +204,7 @@ std::unique_ptr<ElasticsearchSearchResponse> ElasticsearchClient::searchIndex(co
             break;
     }
 
-    std::ostringstream body; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-    request_body.stringify(body);
-    String body_str = std::move(body).str();
+    String body_str = request_body.stringify();
     body_str.pop_back();
     body_str += fmt::format(R"(,"query":{}}})", query);
     auto buf = transport->sendRequest(Poco::Net::HTTPRequest::HTTP_POST, search_path, std::move(body_str));
@@ -219,19 +229,23 @@ void ElasticsearchClient::finishPage(const ElasticsearchSearchResponse & respons
         throw Exception(ErrorCodes::INCORRECT_DATA, "Cannot parse 'sort' of the last Elasticsearch hit: {}", e.displayText());
     }
 
-    if (!sort_values || sort_values->size() != 1 || sort_values->isNull(0) || !sort_values->get(0).isInteger())
+    bool valid_sort = sort_values && sort_values->size() == sort_keys.size();
+    for (unsigned i = 0; valid_sort && i < sort_keys.size(); ++i)
+        valid_sort = !sort_values->isNull(i) && sort_values->get(i).isInteger();
+
+    if (!valid_sort)
         throw Exception(ErrorCodes::INCORRECT_DATA, "Elasticsearch response has no valid 'sort' in the last hit: {}", response.lastSort());
 
-    last_document_order_no = sort_values;
+    last_sort_values = sort_values;
 }
 
 void ElasticsearchClient::setPointInTime()
 {
     String encoded_index;
-    Poco::URI::encode(index, "/", encoded_index);
+    Poco::URI::encode(index, "/?#", encoded_index);
     const String request_path = fmt::format("/{}/_pit?keep_alive={}&allow_no_indices=false", encoded_index, pit_keep_alive);
 
-    auto response_json = readJSONObject(*transport->sendRequest(Poco::Net::HTTPRequest::HTTP_POST, request_path, ""));
+    auto response_json = readElasticsearchJSONObject(*transport->sendRequest(Poco::Net::HTTPRequest::HTTP_POST, request_path, ""));
 
     validateElasticsearchShards(response_json->getObject("_shards"));
 
@@ -246,8 +260,7 @@ void ElasticsearchClient::deletePointInTime()
     Poco::JSON::Object request_body;
     request_body.set("id", pit_id);
 
-    std::ostringstream body; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-    request_body.stringify(body);
+    String body = request_body.stringify();
     static constexpr size_t close_timeout_sec = 1;
 
     auto close_read_settings = transport->getReadSettings();
@@ -255,10 +268,44 @@ void ElasticsearchClient::deletePointInTime()
     auto close_timeouts = transport->getConnectionTimeouts();
     close_timeouts.withConnectionTimeout(close_timeout_sec).withSendTimeout(close_timeout_sec).withReceiveTimeout(close_timeout_sec);
 
-    auto response = readJSONObject(*transport->sendRequest(
-        Poco::Net::HTTPRequest::HTTP_DELETE, "/_pit", std::move(body).str(), close_read_settings, close_timeouts));
+    auto response = readElasticsearchJSONObject(*transport->sendRequest(
+        Poco::Net::HTTPRequest::HTTP_DELETE, "/_pit", std::move(body), close_read_settings, close_timeouts));
 
     if (!response->optValue<bool>("succeeded", false))
         throw Exception(ErrorCodes::RECEIVED_ERROR_FROM_REMOTE_IO_SERVER, "Elasticsearch did not close the point in time");
 }
+
+std::span<const std::string_view> ElasticsearchClient::chooseSortKeys() const
+{
+    Poco::JSON::Object::Ptr response;
+    try
+    {
+        response = readElasticsearchJSONObject(*transport->sendRequest(Poco::Net::HTTPRequest::HTTP_GET, "/", ""));
+    }
+    catch (const HTTPException & e)
+    {
+        if (e.getHTTPStatus() != Poco::Net::HTTPResponse::HTTP_FORBIDDEN)
+            throw;
+
+        LOG_INFO(log, "Cannot get the Elasticsearch version: the server returned HTTP status {}. Sorting by `_shard_doc` only", static_cast<int>(e.getHTTPStatus()));
+        return shard_doc_sort_keys;
+    }
+
+    const auto version = response->getObject("version");
+    const String number = version ? version->optValue<String>("number", "") : "";
+
+    UInt64 major = 0;
+    const char * end = number.data() + number.size();
+    const auto [ptr, ec] = std::from_chars(number.data(), end, major);
+    if (ec != std::errc() || ptr == end || *ptr != '.')
+        throw Exception(ErrorCodes::INCORRECT_DATA, "Elasticsearch response has no valid version number: {}", responseExcerpt(response));
+
+    std::span<const std::string_view> keys = shard_doc_sort_keys;
+    if (major >= 8)
+        keys = doc_and_shard_doc_sort_keys;
+
+    LOG_DEBUG(log, "Elasticsearch version {}, sorting by {}", number, fmt::join(keys, ", "));
+    return keys;
+}
+
 }

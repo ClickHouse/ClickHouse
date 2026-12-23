@@ -62,6 +62,12 @@ public:
     /// themselves but still propagate them (`CAST`, `toNullable`, ...) override this.
     [[nodiscard]] virtual bool isNullPropagating(const DataTypePtr & result_type) const;
 
+    /// True when the result on not null values does not depend on whether the argument types are `Nullable`.
+    [[nodiscard]] virtual bool isResultIndependentOfNullability(const DataTypes & /*arguments*/, const DataTypePtr & /*result_type*/) const
+    {
+        return useDefaultImplementationForNulls();
+    }
+
     /// Cancel current execution if possible
     /// Method `execute` called from another thread should stop after this method is called and throw an exception.
     virtual void cancelExecution() const {}
@@ -154,6 +160,9 @@ protected:
     [[nodiscard]] virtual bool canBeExecutedOnDefaultArguments() const { return true; }
     /// The same for these arguments, for a function that throws on the default value of only some argument types.
     [[nodiscard]] virtual bool canBeExecutedOnDefaultArguments(const ColumnsWithTypeAndName & /*arguments*/) const { return canBeExecutedOnDefaultArguments(); }
+
+    /// True if the result does not depend on the values of the non-constant arguments, e.g. `length` of a `FixedString(N)`.
+    [[nodiscard]] virtual bool isResultIndependentOfArgumentValues(const ColumnsWithTypeAndName & /*arguments*/) const { return false; }
 
     /** True if function might throw an exception during execution.
       */
@@ -289,6 +298,11 @@ public:
       * UDFs with spatial semantics can also override this to enable Parquet row group / page pruning.
       */
     virtual bool isSpatialPredicate() const { return false; }
+
+    /** Returns true if every value of the result is 0, 1 or NULL, so comparing it with 0 or 1 yields the value
+      * itself or its negation. A `UInt8` result type does not imply this (e.g. `countDigits`).
+      */
+    virtual bool isBooleanValued() const { return false; }
 
     /** Should we evaluate this function while constant folding, if arguments are constants?
       * Usually this is true. Notable counterexample is function 'sleep'.
@@ -433,6 +447,16 @@ public:
     /// and toTypeName are counter examples. Default is conservative
     virtual bool isNameInsensitive() const { return false; }
 
+    /** Whether this function, called on `other_arguments` with the result type `other_result_type`, returns the same values as
+      * on `arguments`, the arguments it was built for, when the arguments have the same values. A value does not depend on
+      * `Nullable` and `LowCardinality`: `1` as `UInt8` and as `Nullable(UInt8)` is one value. The non-constant arguments have
+      * the same values; the constant arguments have their columns in both lists, and the function compares them. Index analysis
+      * uses it to match a key expression with a predicate that has another type, see `ActionsDAGStructuralClasses`.
+      * The default is true only for the same types and the same constants.
+      */
+    [[nodiscard]] virtual bool hasSameResultFor(
+        const ColumnsWithTypeAndName & arguments, const ColumnsWithTypeAndName & other_arguments, const DataTypePtr & other_result_type) const;
+
     /// The property of monotonicity for a certain range.
     struct Monotonicity
     {
@@ -441,8 +465,8 @@ public:
         bool is_always_monotonic = false; /// Is true if function is monotonic on the whole input range I
         bool is_strict = false;      /// true if the function is strictly decreasing or increasing.
         /// Is true if the function is monotonic over the whole subset of the input range on which it
-        /// is defined, while the rest of the range either throws an exception or wraps around (so it
-        /// is weaker than is_always_monotonic, which requires the whole range to be mapped).
+        /// is defined and throws an exception for the rest (weaker than is_always_monotonic). A function
+        /// that wraps around instead does not qualify, because a key expression stores its wrapped results.
         /// It is enough to push a comparison constant through a sorting or partition key expression:
         /// a constant outside of that subset is rejected by the guards in `applyFunctionChainToColumn`.
         /// It is not enough to map a key range through the function, which needs `is_monotonic`.
@@ -463,6 +487,10 @@ public:
     /// nullptr when the function is constructed outside the factory
     const FunctionCreator * getFactoryHandle() const { return factory_handle; }
     void setFactoryHandle(const FunctionCreator * h) const { factory_handle = h; }
+
+    /// A new resolver that builds this function with the same settings for other argument types,
+    /// or nullptr if the function does not support it.
+    virtual FunctionOverloadResolverPtr recreateOverloadResolver() const { return nullptr; }
 
 private:
     mutable const FunctionCreator * factory_handle = nullptr;
@@ -489,6 +517,10 @@ public:
     /// Do not check privileges in the creator of a function: `FunctionFactory::get` creates functions
     /// also only to read their properties (for example, `isDeterministic`), and this must not throw.
     virtual void checkAccessOnBuild() const {}
+
+    /// Checks the privileges that depend on the arguments, for example on the name of a dictionary. `build` calls it before it
+    /// validates the arguments and before it chooses an adaptor for `Dynamic`, which resolves the function only at execution.
+    virtual void checkArgumentsAccessOnBuild(const ColumnsWithTypeAndName & /*arguments*/) const {}
 
     void getLambdaArgumentTypes(DataTypes & arguments) const;
 
@@ -523,6 +555,9 @@ public:
 
     /// See IFunctionBase::isSpatialPredicate.
     virtual bool isSpatialPredicate() const { return false; }
+
+    /// See IFunctionBase::isBooleanValued.
+    virtual bool isBooleanValued() const { return false; }
 
     /// See `IFunctionBase::isExpensive`.
     virtual bool isExpensive() const { return false; }
@@ -687,6 +722,9 @@ public:
     /// See the comment for the same method in `IFunctionOverloadResolver`.
     virtual void checkAccessOnBuild() const {}
 
+    /// See the comment for the same method in `IFunctionOverloadResolver`.
+    virtual void checkArgumentsAccessOnBuild(const ColumnsWithTypeAndName & /*arguments*/) const {}
+
     /// See the comment for the same method in `IFunctionBase`: the adaptor that wraps this interface
     /// into one forwards to this.
     virtual void updateHash(SipHash &) const {}
@@ -717,6 +755,17 @@ public:
       * override this when the function handles NULLs itself but still propagates them.
       */
     [[nodiscard]] virtual bool isNullPropagating(const DataTypePtr & result_type) const;
+
+    /// True when the result on not null values does not depend on whether the argument types are `Nullable`.
+    [[nodiscard]] virtual bool isResultIndependentOfNullability(const DataTypes & /*arguments*/, const DataTypePtr & /*result_type*/) const
+    {
+        return useDefaultImplementationForNulls();
+    }
+
+    /// A new resolver that builds this function with the same settings for other argument types, or nullptr if it does not
+    /// support it. For a function that its own resolver creates for the argument types; a function that the factory creates
+    /// for any argument types is reused as is.
+    [[nodiscard]] virtual FunctionOverloadResolverPtr recreateOverloadResolver() const { return nullptr; }
 
     /** Default implementation in presence of arguments with type Nothing is the following:
       *  If some of arguments have type Nothing then default implementation is to return constant column with type Nothing
@@ -780,6 +829,7 @@ public:
 
     [[nodiscard]] virtual bool canBeExecutedOnDefaultArguments() const { return true; }
     [[nodiscard]] virtual bool canBeExecutedOnDefaultArguments(const ColumnsWithTypeAndName & /*arguments*/) const { return canBeExecutedOnDefaultArguments(); }
+    [[nodiscard]] virtual bool isResultIndependentOfArgumentValues(const ColumnsWithTypeAndName & /*arguments*/) const { return false; }
 
     /// Properties from IFunctionBase (see IFunction.h)
     [[nodiscard]] virtual bool isSuitableForConstantFolding() const { return true; }
@@ -800,6 +850,8 @@ public:
     /// See `IFunctionBase::isExpensive`.
     [[nodiscard]] virtual bool isExpensive() const { return false; }
     [[nodiscard]] virtual bool isSpatialPredicate() const { return false; }
+    /// See IFunctionBase::isBooleanValued.
+    [[nodiscard]] virtual bool isBooleanValued() const { return false; }
 
     using ShortCircuitSettings = IFunctionBase::ShortCircuitSettings;
     virtual bool isShortCircuit(ShortCircuitSettings & /*settings*/, size_t /*number_of_arguments*/) const { return false; }
@@ -847,6 +899,24 @@ public:
 
     /// See `IFunctionBase::isNameInsensitive`
     [[nodiscard]] virtual bool isNameInsensitive() const { return false; }
+
+    /** See `IFunctionBase::hasSameResultFor`. The default is also true if the types differ only in `Nullable` and
+      * `LowCardinality`, and the function has the default implementation for them (`isResultIndependentOfNullability`,
+      * `useDefaultImplementationForLowCardinalityColumns`).
+      */
+    [[nodiscard]] virtual bool hasSameResultFor(
+        const ColumnsWithTypeAndName & arguments,
+        const DataTypePtr & result_type,
+        const ColumnsWithTypeAndName & other_arguments,
+        const DataTypePtr & other_result_type) const;
+
+    /// Whether the differences in `Nullable` and `LowCardinality` between the types of two calls do not change the values, see
+    /// `hasSameResultFor`. The types must be equal without `Nullable` and `LowCardinality`, or differ in a way the caller checks.
+    [[nodiscard]] bool areWrappersTransparent(
+        const ColumnsWithTypeAndName & arguments,
+        const DataTypePtr & result_type,
+        const ColumnsWithTypeAndName & other_arguments,
+        const DataTypePtr & other_result_type) const;
 
     [[nodiscard]] virtual bool hasInformationAboutMonotonicity() const { return false; }
     [[nodiscard]] virtual bool hasInformationAboutPreimage() const { return false; }

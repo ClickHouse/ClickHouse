@@ -95,13 +95,13 @@ public:
 #else
     void doInsertRangeFrom(const IColumn & src, size_t start, size_t length) override;
 #endif
-    ColumnPtr filter(const Filter & filt, ssize_t result_size_hint) const override;
-    void filter(const Filter & filt) override;
-    void expand(const Filter & mask, bool inverted) override;
-    ColumnPtr permute(const Permutation & perm, size_t limit) const override;
+    ColumnPtr filter(FilterView filt, ssize_t result_size_hint) const override;
+    void filter(FilterView filt) override;
+    void expand(FilterView mask, bool inverted) override;
+    ColumnPtr permute(PermutationView perm, size_t limit) const override;
     ColumnPtr index(const IColumn & indexes, size_t limit) const override;
-    ColumnPtr replicate(const Offsets & offsets) const override;
-    VectorWithMemoryTracking<MutableColumnPtr> scatter(size_t num_columns, const Selector & selector) const override;
+    ColumnPtr replicate(OffsetsView offsets) const override;
+    VectorWithMemoryTracking<MutableColumnPtr> scatter(size_t num_columns, SelectorView selector) const override;
 #if !defined(DEBUG_OR_SANITIZER_BUILD)
     int compareAt(size_t n, size_t m, const IColumn & rhs, int nan_direction_hint) const override;
 #else
@@ -160,11 +160,15 @@ public:
     void takeOrCalculateStatisticsFrom(const VectorWithMemoryTracking<ColumnPtr> & source_columns) override;
 
     /// Empty tuple needs a public method to manage its size.
-    void addSize(size_t delta) { column_length += delta; }
+    void addSize(size_t delta) { checkSizeCanGrow(delta); column_length += delta; }
 
     bool canBeInsideNullable() const override { return true; }
 
 private:
+    /// A tuple without elements keeps its row count only in `column_length`, with no element memory to bound it,
+    /// so the count itself must be checked for overflow.
+    void checkSizeCanGrow(size_t delta) const;
+
     int compareAtImpl(size_t n, size_t m, const IColumn & rhs, int nan_direction_hint, const Collator * collator=nullptr) const;
 
     void getPermutationImpl(IColumn::PermutationSortDirection direction, IColumn::PermutationSortStability stability, size_t limit, int nan_direction_hint, Permutation & res, const Collator * collator) const;

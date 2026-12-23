@@ -315,7 +315,7 @@ ElasticsearchFieldCatalog parseElasticsearchFieldCatalog(const Poco::JSON::Objec
 ElasticsearchFieldCatalog fetchElasticsearchFieldCatalog(const ElasticsearchTransport & transport, const String & index)
 {
     String encoded_index;
-    Poco::URI::encode(index, "/", encoded_index);
+    Poco::URI::encode(index, "/?#", encoded_index);
     String path_for_mapping = fmt::format("/{}/_mapping", encoded_index);
     String path_for_mapping_with_fields = fmt::format("/{}/_mapping/field/*?include_defaults=true", encoded_index);
 

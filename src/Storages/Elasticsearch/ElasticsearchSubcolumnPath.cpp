@@ -2,14 +2,33 @@
 #include <DataTypes/DataTypeObject.h>
 #include <IO/ReadBufferFromMemory.h>
 #include <IO/ReadHelpers.h>
+#include <Common/StringUtils.h>
 #include <Common/assert_cast.h>
 #include <boost/algorithm/string/replace.hpp>
+
+#include <algorithm>
+#include <ranges>
 
 namespace DB
 {
 
 namespace
 {
+
+bool isPlainKeyCharacter(char c)
+{
+    return isWordCharASCII(c) || c == '-' || c == '@' || c == '%';
+}
+
+bool isPlainKey(std::string_view key)
+{
+    return !key.empty() && std::ranges::all_of(key, isPlainKeyCharacter);
+}
+
+bool hasOnlyPlainKeys(std::string_view path)
+{
+    return std::ranges::all_of(std::views::split(path, '.'), [](auto && key) { return isPlainKey(std::string_view(key.begin(), key.end())); });
+}
 
 std::optional<String> findEnclosingTypedPath(const DataTypeObject & type, const String & path)
 {
@@ -69,6 +88,9 @@ std::optional<String> tryGetElasticsearchSourcePath(const NameAndTypePair & colu
     if (escape_dots_in_keys && parsed->path.contains("%2E"))
         return std::nullopt;
 
+    if (!hasOnlyPlainKeys(parsed->path))
+        return std::nullopt;
+
     const auto & type = assert_cast<const DataTypeObject &>(*column.getTypeInStorage());
     if (type.getTypedPaths().contains(parsed->path))
         return std::move(parsed->path);
@@ -79,7 +101,7 @@ std::optional<String> tryGetElasticsearchSourcePath(const NameAndTypePair & colu
     return std::move(parsed->path);
 }
 
-std::optional<String> tryGetElasticsearchFilterPath(const NameAndTypePair & column, bool escape_dots_in_keys)
+std::optional<ElasticsearchSubcolumnPath> tryGetElasticsearchFilterPath(const NameAndTypePair & column, bool escape_dots_in_keys)
 {
     auto parsed = tryParseElasticsearchSubcolumnPath(column);
     if (!parsed || parsed->kind == ElasticsearchSubcolumnPath::Kind::SubObject)
@@ -92,7 +114,7 @@ std::optional<String> tryGetElasticsearchFilterPath(const NameAndTypePair & colu
     if (escape_dots_in_keys)
         boost::replace_all(parsed->path, "%2E", ".");
 
-    return std::move(parsed->path);
+    return parsed;
 }
 
 }

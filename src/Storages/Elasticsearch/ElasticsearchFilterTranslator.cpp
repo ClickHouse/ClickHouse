@@ -19,7 +19,9 @@
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
+#include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/IDataType.h>
+#include <DataTypes/Utils.h>
 #include <DataTypes/TimezoneMixin.h>
 #include <Functions/IFunction.h>
 #include <Interpreters/ActionsDAG.h>
@@ -29,7 +31,9 @@
 #include <Storages/Elasticsearch/ElasticsearchFilterTranslator.h>
 #include <Storages/Elasticsearch/ElasticsearchSubcolumnPath.h>
 #include <Storages/MergeTree/KeyCondition.h>
+#include <Common/DateLUT.h>
 #include <Common/DateLUTImpl.h>
+#include <Common/StringUtils.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/assert_cast.h>
 #include <Common/intExp10.h>
@@ -193,6 +197,8 @@ struct FieldRef
     String source_path;
     DataTypePtr type;
     bool missing_is_default;
+    bool read_without_conversion;
+    bool read_from_dynamic;
 };
 
 using Predicate = std::variant<ComparisonAtom, InSetAtom, IsNotNullAtom>;
@@ -231,7 +237,7 @@ std::optional<FieldRef> resolveField(const ActionsDAG::Node * node, const NamesA
         if (!isString(removeLowCardinalityAndNullable(node->result_type)))
             return std::nullopt;
 
-        return FieldRef{.source_path = input->result_name, .type = std::make_shared<DataTypeString>(), .missing_is_default = false };
+        return FieldRef{.source_path = input->result_name, .type = make_intrusive<DataTypeString>(), .missing_is_default = false, .read_without_conversion = true, .read_from_dynamic = false};
     }
 
     if (isDynamic(removeNullable(node->result_type)))
@@ -246,10 +252,21 @@ std::optional<FieldRef> resolveField(const ActionsDAG::Node * node, const NamesA
     if (!source_path)
         return std::nullopt;
 
+    auto can_be_null = [](const DataTypePtr & type) { return isDynamic(type) || isNullableOrLowCardinalityNullable(type); };
+    bool missing_field_gives_null = can_be_null(input->result_type) && can_be_null(node->result_type);
+
+    auto type = removeLowCardinalityAndNullable(node->result_type);
+    bool read_without_conversion = source_path->kind == ElasticsearchSubcolumnPath::Kind::TypedSubcolumn
+        && removeLowCardinalityAndNullable(input->result_type)->equals(*type);
+    bool read_from_dynamic = source_path->kind == ElasticsearchSubcolumnPath::Kind::TypedSubcolumn
+        || isDynamic(input->result_type);
+
     return FieldRef{
-        .source_path = std::move(*source_path),
-        .type = removeLowCardinalityAndNullable(node->result_type),
-        .missing_is_default = !isNullableOrLowCardinalityNullable(node->result_type)};
+        .source_path = std::move(source_path->path),
+        .type = std::move(type),
+        .missing_is_default = !missing_field_gives_null,
+        .read_without_conversion = read_without_conversion,
+        .read_from_dynamic = read_from_dynamic};
 }
 
 std::optional<CanonicalAtom> parseAtom(const ActionsDAG::Node * node, const NamesAndTypesList & requested_columns, const ContextPtr & context)
@@ -270,14 +287,14 @@ std::optional<CanonicalAtom> parseAtom(const ActionsDAG::Node * node, const Name
         DataTypePtr type;
         if (right_node && right_node->type == ActionsDAG::ActionType::COLUMN && right_node->column)
         {
-            constant = right_node->column;
+            constant = right_node->column->getDataColumnPtr();
             type = right_node->result_type;
             field_node = left_node;
         }
         else if (left_node && left_node->type == ActionsDAG::ActionType::COLUMN && left_node->column)
         {
             op = mirrorComparisonOperator(*op);
-            constant = left_node->column;
+            constant = left_node->column->getDataColumnPtr();
             type = left_node->result_type;
             field_node = right_node;
         }
@@ -302,7 +319,7 @@ std::optional<CanonicalAtom> parseAtom(const ActionsDAG::Node * node, const Name
 
         field_node = argument;
 
-        auto string_type = std::make_shared<DataTypeString>();
+        auto string_type = make_intrusive<DataTypeString>();
         ColumnWithTypeAndName constant_empty_string(string_type->createColumnConst(1, Field(String())), string_type, "");
         predicate = ComparisonAtom{.op = CompareOp::Equal, .constant = constant_empty_string};
     }
@@ -379,6 +396,22 @@ constexpr std::array<std::pair<std::string_view, ValueKind>, 7> es_type_lookup_t
     std::make_pair("date", ValueKind::Date),
 };
 
+DataTypePtr elasticsearchIntegerType(std::string_view es_type)
+{
+    if (es_type == "byte")
+        return make_intrusive<DataTypeInt8>();
+    if (es_type == "short")
+        return make_intrusive<DataTypeInt16>();
+    if (es_type == "integer")
+        return make_intrusive<DataTypeInt32>();
+    return make_intrusive<DataTypeInt64>();
+}
+
+bool isUTC(const DateLUTImpl & time_zone)
+{
+    return time_zone.getTimeZone() == "UTC" || time_zone.getTimeZone() == "Etc/UTC";
+}
+
 std::optional<ValueKind> getCompatibleValueKind(const DataTypePtr & ch_type, const String & es_type, const Predicate & predicate)
 {
     ValueKind ch_value_kind = ValueKind::Integer;
@@ -389,16 +422,15 @@ std::optional<ValueKind> getCompatibleValueKind(const DataTypePtr & ch_type, con
         case TypeIndex::Int16:
         case TypeIndex::Int32:
         case TypeIndex::Int64:
-        case TypeIndex::UInt8:
-        case TypeIndex::UInt16:
-        case TypeIndex::UInt32:
         {
-            if (isBool(ch_type))
-            {
-                ch_value_kind = ValueKind::Bool;
-                break;
-            }
             ch_value_kind = ValueKind::Integer;
+            break;
+        }
+        case TypeIndex::UInt8:
+        {
+            if (!isBool(ch_type))
+                return std::nullopt;
+            ch_value_kind = ValueKind::Bool;
             break;
         }
         case TypeIndex::String:
@@ -415,7 +447,7 @@ std::optional<ValueKind> getCompatibleValueKind(const DataTypePtr & ch_type, con
         case TypeIndex::DateTime:
         {
             const auto & date_time_type = assert_cast<const DataTypeDateTime &>(*ch_type);
-            if (date_time_type.getTimeZone().getTimeZone() != "UTC")
+            if (!isUTC(date_time_type.getTimeZone()))
                 return std::nullopt;
             ch_value_kind = ValueKind::Date;
             break;
@@ -423,7 +455,7 @@ std::optional<ValueKind> getCompatibleValueKind(const DataTypePtr & ch_type, con
         case TypeIndex::DateTime64:
         {
             const auto & date_time_type64 = assert_cast<const DataTypeDateTime64 &>(*ch_type);
-            if (date_time_type64.getTimeZone().getTimeZone() != "UTC" || date_time_type64.getScale() > 3)
+            if (!isUTC(date_time_type64.getTimeZone()) || date_time_type64.getScale() > 3)
                 return std::nullopt;
             ch_value_kind = ValueKind::Date;
             break;
@@ -435,6 +467,9 @@ std::optional<ValueKind> getCompatibleValueKind(const DataTypePtr & ch_type, con
     auto it = std::ranges::find_if(es_type_lookup_table, [&](const auto & entry) { return entry.first == es_type; });
 
     if (it == es_type_lookup_table.end() || it->second != ch_value_kind)
+        return std::nullopt;
+
+    if (ch_value_kind == ValueKind::Integer && !canBeSafelyCast(elasticsearchIntegerType(es_type), ch_type))
         return std::nullopt;
 
     const auto * comparison = std::get_if<ComparisonAtom>(&predicate);
@@ -451,6 +486,19 @@ Poco::JSON::Object::Ptr wrapWithIgnored(const Poco::JSON::Object::Ptr & query, c
     should->add(query);
     should->add(makeObject("term", makeObject("_ignored", query_path)));
     return makeShouldQuery(should);
+}
+
+/// ClickHouse converts a non-string JSON value to `String` by its own rules (`5.0` -> `'5'`),
+/// but `keyword` keeps the original JSON text (`"5.0"`). Such text starts with one of these characters.
+bool anyValueCanBeConvertedFromNonString(const IColumn & values)
+{
+    for (size_t i = 0; i < values.size(); ++i)
+    {
+        std::string_view value = values.getDataAt(i);
+        if (!value.empty() && (isNumericASCII(value.front()) || std::string_view("-+.[{(").contains(value.front())))
+            return true;
+    }
+    return false;
 }
 
 const ColumnWithTypeAndName * tryGetPredicateValues(const Predicate & predicate, UInt64 max_terms)
@@ -724,24 +772,26 @@ TranslatedConjunct translateAtom(const ActionsDAG::Node * node, const Elasticsea
         return {.status = TranslatedConjunct::Status::NotAvailable};
 
     const auto & es_field_info = it->second;
-    Poco::JSON::Object::Ptr query;
     const Predicate & predicate = canonical_atom->predicate;
+
+    auto kind = getCompatibleValueKind(field_ref.type, es_field_info.es_type, predicate);
+    if (!kind || (*kind == ValueKind::Date && !es_field_info.standard_date_format))
+        return {.status = TranslatedConjunct::Status::NotAvailable};
+
+    if (*kind == ValueKind::Date && field_ref.read_from_dynamic
+        && (!isUTC(DateLUT::instance()) || (!isDateTime64(field_ref.type) && !isDate32(field_ref.type))))
+        return {.status = TranslatedConjunct::Status::NotAvailable};
+
+    Poco::JSON::Object::Ptr query;
     if (std::holds_alternative<IsNotNullAtom>(predicate))
     {
-        if (field_ref.missing_is_default || es_field_info.ignore_above.has_value())
+        if (field_ref.missing_is_default || !field_ref.read_without_conversion || es_field_info.ignore_above.has_value())
             return {.status = TranslatedConjunct::Status::NotAvailable};
 
         query = makeObject("exists", makeObject("field", es_field_info.query_path));
     }
     else
     {
-        auto kind = getCompatibleValueKind(field_ref.type, es_field_info.es_type, canonical_atom->predicate);
-
-        if (!kind)
-            return {.status = TranslatedConjunct::Status::NotAvailable};
-        else if (*kind == ValueKind::Date && !es_field_info.standard_date_format)
-            return {.status = TranslatedConjunct::Status::NotAvailable};
-
         const auto * values = tryGetPredicateValues(predicate, max_terms);
         if (!values)
             return {.status = TranslatedConjunct::Status::NotAvailable};
@@ -752,6 +802,9 @@ TranslatedConjunct translateAtom(const ActionsDAG::Node * node, const Elasticsea
             return {.status = TranslatedConjunct::Status::NotAvailable};
 
         if (field_ref.missing_is_default && wouldLoseDocumentsWithMissingField(*converted_values, field_ref.type, predicate))
+            return {.status = TranslatedConjunct::Status::NotAvailable};
+
+        if (*kind == ValueKind::String && !field_ref.read_without_conversion && anyValueCanBeConvertedFromNonString(*converted_values))
             return {.status = TranslatedConjunct::Status::NotAvailable};
 
         auto encoded_values = encodeToElasticsearchValues(*converted_values, field_ref.type, *kind, es_field_info);

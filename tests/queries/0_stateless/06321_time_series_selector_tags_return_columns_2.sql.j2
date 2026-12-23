@@ -1,0 +1,90 @@
+-- Tags: no-fasttest
+-- Tag no-fasttest: PromQL needs ANTLR4, which is disabled in the fast-test build.
+
+-- `timeSeriesSelector` with `return_columns = 'tags'` on a table with a time ranges table, on a table storing native histograms
+-- and on a table of version 14 with bucketed tags; and the wrong arguments of the function.
+
+SET allow_experimental_time_series_table = 1;
+SET session_timezone = 'UTC';
+
+-- The tags of 'tags' must equal timeSeriesIdToTags(id) of the same time series read with samples.
+-- The query prints the number of time series returned by 'tags' and by the samples, how many of them are returned by both
+-- but have different tags, and how many are returned by the samples but not by 'tags'.
+{% macro compare_tags(table, selector, min_time, max_time, samples_columns = 'samples') -%}
+SELECT '{{ table }} {{ selector }} [{{ min_time }}, {{ max_time }}]' AS test, countIf(notEmpty(s_tags)) AS num_tags, countIf(notEmpty(p_tags)) AS num_samples,
+    countIf(notEmpty(s_tags) AND notEmpty(p_tags) AND s_tags != p_tags) AS different, countIf(empty(s_tags) AND notEmpty(p_tags)) AS missing_in_tags
+FROM (SELECT id, tags AS s_tags FROM timeSeriesSelector({{ table }}, '{{ selector }}', min_time = {{ min_time }}, max_time = {{ max_time }}, return_columns = 'tags')) AS s
+FULL JOIN (SELECT id, timeSeriesIdToTags(id) AS p_tags FROM timeSeriesSelector({{ table }}, '{{ selector }}', min_time = {{ min_time }}, max_time = {{ max_time }}, return_columns = '{{ samples_columns }}', store_tags_in_context = true) GROUP BY id) AS p USING (id);
+{%- endmacro %}
+
+-- A time series hidden by the time ranges table: it is written directly into the inner tables with a time range far from its samples.
+-- The tables are qualified because an asynchronous insert through a table function resolves an unqualified name in the default database.
+SELECT '-- time ranges table';
+CREATE TABLE ts_ranges ENGINE = TimeSeries SETTINGS version = 12 TAGS INNER COLUMNS (id UInt64);
+INSERT INTO ts_ranges (metric_name, tags, samples) VALUES ('m', map('host', 'h2'), [(toDateTime64(2000, 3), 3.)]);
+INSERT INTO FUNCTION timeSeriesTags({CLICKHOUSE_DATABASE:Identifier}.ts_ranges) (id, metric_name, tags) VALUES (1, 'm', map('__name__', 'm', 'host', 'h1'));
+INSERT INTO FUNCTION timeSeriesSamples({CLICKHOUSE_DATABASE:Identifier}.ts_ranges) (id, samples, bucket, min_time, max_time) VALUES
+    (1, [(toDateTime64(1000, 3), 1.), (toDateTime64(1060, 3), 2.)], toDateTime64(0, 3), toDateTime64(1000, 3), toDateTime64(1060, 3));
+INSERT INTO FUNCTION timeSeriesTimeRanges({CLICKHOUSE_DATABASE:Identifier}.ts_ranges) (id, min_time, max_time) VALUES (1, toDateTime64(3000, 3), toDateTime64(3000, 3));
+SELECT tags FROM timeSeriesSelector(ts_ranges, 'm', min_time = 0, max_time = 2500, return_columns = 'tags') ORDER BY tags;
+SELECT tags FROM timeSeriesSelector(ts_ranges, 'm', min_time = 2900, max_time = 3100, return_columns = 'tags') ORDER BY tags;
+SELECT tags FROM timeSeriesSelector(ts_ranges, '{host="h1"}', min_time = 0, max_time = 2500, return_columns = 'tags') ORDER BY tags;
+
+-- A table storing native histograms: 'samples' returns the float samples (the default of `store_tags_in_context` is false),
+-- and 'tags' returns the time series with samples of either kind, as the stored time ranges cover both kinds.
+SELECT '-- a table storing native histograms';
+CREATE TABLE ts_hist ENGINE = TimeSeries SETTINGS version = 12, samples_bucket_step_seconds = 60, recent_samples_ttl_seconds = 0;
+INSERT INTO ts_hist (metric_name, tags, samples) VALUES ('h', map('kind', 'float'), [(toDateTime64(100, 3), 1.)]);
+INSERT INTO ts_hist (metric_name, tags, histograms)
+SELECT 'h', map('kind', 'histogram'), CAST([(toDateTime64(110, 3), 5, 2.5, [(0, 5)])], 'Array(Tuple(timestamp DateTime64(3), count_int Int64, sum Float64, positive_int Array(Tuple(Int32, Int64))))');
+INSERT INTO ts_hist (metric_name, tags, samples, histograms)
+SELECT 'h', map('kind', 'mixed'), [(toDateTime64(100, 3), 7.)], CAST([(toDateTime64(110, 3), 5, 2.5, [(0, 5)])], 'Array(Tuple(timestamp DateTime64(3), count_int Int64, sum Float64, positive_int Array(Tuple(Int32, Int64))))');
+DESCRIBE timeSeriesSelector(ts_hist, 'h', min_time = 0, max_time = 1000, return_columns = 'tags');
+DESCRIBE timeSeriesSelector(ts_hist, 'h', min_time = 0, max_time = 1000, return_columns = 'samples', store_tags_in_context = false);
+SELECT tags FROM timeSeriesSelector(ts_hist, 'h', min_time = 0, max_time = 1000, return_columns = 'tags') ORDER BY tags;
+SELECT tags FROM timeSeriesSelector(ts_hist, 'h', min_time = 105, max_time = 120, return_columns = 'tags') ORDER BY tags;
+{{ compare_tags('ts_hist', 'h', 0, 1000, 'samples_and_histograms') }}
+SELECT (SELECT arraySort(groupArray((id, samples))) FROM timeSeriesSelector(ts_hist, 'h', min_time = 0, max_time = 1000, return_columns = 'samples'))
+     = (SELECT arraySort(groupArray((id, samples))) FROM timeSeriesSelector(ts_hist, 'h', min_time = 0, max_time = 1000, return_columns = 'samples', store_tags_in_context = true)),
+       (SELECT count() FROM timeSeriesSelector(ts_hist, 'h', min_time = 0, max_time = 1000, return_columns = 'samples', store_tags_in_context = false)),
+       (SELECT count() FROM timeSeriesSelector(ts_hist, 'h', min_time = 105, max_time = 120, return_columns = 'samples', store_tags_in_context = false));
+
+SELECT '-- wrong arguments';
+-- A wrong value of `return_columns` or `store_tags_in_context`.
+SELECT * FROM timeSeriesSelector(ts_hist, 'up', return_columns = 'series'); -- { serverError BAD_ARGUMENTS }
+SELECT * FROM timeSeriesSelector(ts_hist, 'up', return_columns = 'samples', store_tags_in_context = 'false'); -- { serverError BAD_ARGUMENTS }
+-- An argument given both positionally and by name, an unknown argument, an argument given twice.
+SELECT * FROM timeSeriesSelector(ts_hist, 'up', selector = 'down'); -- { serverError BAD_ARGUMENTS }
+SELECT * FROM timeSeriesSelector(ts_hist, 'up', foo = 1); -- { serverError BAD_ARGUMENTS }
+SELECT * FROM timeSeriesSelector(ts_hist, 'up', min_time = 0, min_time = 1); -- { serverError BAD_ARGUMENTS }
+-- `min_time` greater than `max_time`.
+SELECT * FROM timeSeriesSelector(ts_hist, 'up', min_time = 10, max_time = 5); -- { serverError BAD_ARGUMENTS }
+-- A positional argument after a named one.
+SELECT * FROM timeSeriesSelector(ts_hist, min_time = 0, 'up'); -- { serverError BAD_ARGUMENTS }
+-- The database given both by name and in the table.
+SELECT * FROM timeSeriesSelector({CLICKHOUSE_DATABASE:Identifier}.ts_hist, 'up', database = currentDatabase()); -- { serverError BAD_ARGUMENTS }
+-- Too few or too many positional arguments, no table, no selector.
+SELECT * FROM timeSeriesSelector(ts_hist); -- { serverError NUMBER_OF_ARGUMENTS_DOESNT_MATCH }
+SELECT * FROM timeSeriesSelector(ts_hist, selector = 'up'); -- { serverError NUMBER_OF_ARGUMENTS_DOESNT_MATCH }
+SELECT * FROM timeSeriesSelector(ts_hist, 'up', 0, 5000); -- { serverError NUMBER_OF_ARGUMENTS_DOESNT_MATCH }
+SELECT * FROM timeSeriesSelector(selector = 'up'); -- { serverError NUMBER_OF_ARGUMENTS_DOESNT_MATCH }
+SELECT * FROM timeSeriesSelector(table = 'ts_hist'); -- { serverError NUMBER_OF_ARGUMENTS_DOESNT_MATCH }
+
+-- A table of version 14: its tags table stores a row of a time series per time bucket with samples of it,
+-- but 'tags' still returns one row per time series.
+SELECT '-- a table of version 14 with bucketed tags';
+CREATE TABLE ts_bucketed ENGINE = TimeSeries SETTINGS version = 14, recent_samples_ttl_seconds = 0;
+INSERT INTO ts_bucketed (metric_name, tags, samples) VALUES ('m', map('host', 'h1'), [(toDateTime64(100, 3), 1.), (toDateTime64(90000, 3), 2.), (toDateTime64(200000, 3), 3.)]);
+-- Parallel replicas are disabled for the query with `timeSeriesTags`: the initiator sends its argument to the replicas
+-- unqualified, so they look the table up in the `default` database, see https://github.com/ClickHouse/ClickHouse/issues/118130.
+SELECT count() FROM timeSeriesTags(ts_bucketed) SETTINGS enable_parallel_replicas = 0;
+SELECT tags FROM timeSeriesSelector(ts_bucketed, 'm', return_columns = 'tags');
+-- The time range selects the time buckets of the tags table: a time series is returned if it has samples in one of them.
+SELECT count() FROM timeSeriesSelector(ts_bucketed, 'm', min_time = 80000, max_time = 100000, return_columns = 'tags');
+SELECT count() FROM timeSeriesSelector(ts_bucketed, 'm', min_time = 300000, max_time = 310000, return_columns = 'tags');
+SELECT timeSeriesIdToTags(id) = tags FROM timeSeriesSelector(ts_bucketed, 'm', store_tags_in_context = true);
+{{ compare_tags('ts_bucketed', 'm', 0, 300000) }}
+
+DROP TABLE ts_ranges;
+DROP TABLE ts_hist;
+DROP TABLE ts_bucketed;

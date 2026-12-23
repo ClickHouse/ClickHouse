@@ -23,6 +23,6 @@ std::optional<ElasticsearchSubcolumnPath> tryParseElasticsearchSubcolumnPath(con
 
 std::optional<String> tryGetElasticsearchSourcePath(const NameAndTypePair & column, bool escape_dots_in_keys);
 
-std::optional<String> tryGetElasticsearchFilterPath(const NameAndTypePair & column, bool escape_dots_in_keys);
+std::optional<ElasticsearchSubcolumnPath> tryGetElasticsearchFilterPath(const NameAndTypePair & column, bool escape_dots_in_keys);
 
 }

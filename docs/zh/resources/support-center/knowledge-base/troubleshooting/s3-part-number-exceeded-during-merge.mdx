@@ -1,0 +1,126 @@
+---
+title: '解决合并或 OPTIMIZE FINAL 期间出现的 "Part number exceeded 10000 while writing to S3" 错误'
+sidebarTitle: '合并期间 S3 分片编号超出上限'
+slug: /resources/support-center/knowledge-base/troubleshooting/s3-part-number-exceeded-during-merge
+description: '说明在 S3 磁盘上执行合并或 OPTIMIZE FINAL 时为何会因 INVALID_CONFIG_PARAMETER "Part number exceeded" 而失败、单个文件的大小上限是多少，以及如何将文件大小控制在上限以内。'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Errors and Exceptions', 'Troubleshooting', 'Managing Data']
+keywords: ['Part number exceeded', 'INVALID_CONFIG_PARAMETER', 'S3 multipart upload', 's3_max_part_number', 'max_bytes_to_merge_at_max_space_in_pool', 'OPTIMIZE FINAL']
+---
+
+该错误表示数据分区片段中的某个文件过大，在当前配置的分段上传设置下无法上传到 S3。错误消息中的 &quot;part&quot; 指的是 S3 分段上传中的分片，而非 ClickHouse 的数据分区片段。解决方法有两种：一是控制数据分区片段的大小 (不要对非常大的分区执行 `OPTIMIZE ... FINAL`，并将 `max_bytes_to_merge_at_max_space_in_pool` 保持为默认值) ；二是修改磁盘的上传设置，允许上传分片变得更大。
+
+## 错误 {#the-error}
+
+错误消息格式如下 (错误代码 318，`INVALID_CONFIG_PARAMETER`) 。其中的占位符分别表示目前已写入的字节数和实际生效的设置：
+
+```text
+Part number exceeded 10000 while writing <bytes> bytes to S3. Check min_upload_part_size = <...>, max_upload_part_size = <...>, upload_part_size_multiply_factor = <...>, upload_part_size_multiply_parts_count_threshold = <...>, max_single_part_upload_size = <...>
+```
+
+当后台合并或 `OPTIMIZE` 将其结果写入以 S3 为存储后端的磁盘时，就会出现此错误。失败的后台合并会被重试，但仍会再次失败，因此本应合并的 parts 会一直处于未合并状态。[如何查找失败的合并与变更](/zh/resources/support-center/knowledge-base/troubleshooting/find-failed-merges-and-mutations) 介绍了应在何处查找此类失败。
+
+## 原因 {#why-it-happens}
+
+在 S3 磁盘上，数据分区片段中的每个文件都作为单独的对象存储。在 `Wide` 格式的 part 中，每一列都有各自的数据文件，因此最大的对象就是最大几列的数据文件。大于 `max_single_part_upload_size` 的文件会以分段上传方式发送，而一次分段上传最多只能包含 `max_part_number` 个分片。默认值 10000 正是 AWS S3 本身的限制。
+
+上传分片的大小按以下规则确定：
+
+* 第一个分片的大小为 `max_single_part_upload_size` (默认 32 MiB) 。
+* 后续分片从 `min_upload_part_size` (默认 16 MiB) 开始。每上传 `upload_part_size_multiply_parts_count_threshold` 个分片 (默认 500 个) ，分片大小就乘以 `upload_part_size_multiply_factor` (默认 2) ，上限为 `max_upload_part_size` (默认 5 GiB) 。
+* 如果设置了 `strict_upload_part_size`，则每个分片都严格为该大小，不会增长。
+
+可容纳的最大文件即为这些分片大小的总和。您可以根据自己的设置计算该值。以下为默认值：
+
+```sql
+WITH
+    10000 AS max_part_number,
+    16777216 AS min_upload_part_size,
+    5368709120 AS max_upload_part_size,
+    2 AS upload_part_size_multiply_factor,
+    500 AS upload_part_size_multiply_parts_count_threshold,
+    33554432 AS max_single_part_upload_size
+SELECT formatReadableSize(sum(
+    if(part_number = 1,
+        greatest(min_upload_part_size, least(max_single_part_upload_size, max_upload_part_size)),
+        least(
+            min_upload_part_size * toUInt64(pow(upload_part_size_multiply_factor, intDiv(part_number - 1, upload_part_size_multiply_parts_count_threshold))),
+            max_upload_part_size)))) AS max_object_size
+FROM
+(
+    SELECT number + 1 AS part_number
+    FROM numbers(max_part_number)
+);
+```
+
+```text
+   ┌─max_object_size─┐
+1. │ 30.75 TiB       │
+   └─────────────────┘
+```
+
+在默认值下，该上限远高于任何合理大小的数据分区片段。只有当上传分片不再增大时，才可能触及这一上限。若设置 `upload_part_size_multiply_factor = 1`，同一查询返回 156.27 GiB；而若启用 `strict_upload_part_size`，上限为 `max_part_number` 乘以该分片大小，对于 16 MiB 即为 156.25 GiB。
+
+因此，只有同时满足以下两个条件才会出现该错误：上传设置使上传分片保持较小，且数据分区片段中存在非常大的列文件。后台合并会通过 [`max_bytes_to_merge_at_max_space_in_pool`](/zh/reference/settings/merge-tree-settings/max-bytes#max_bytes_to_merge_at_max_space_in_pool) (默认 150 GiB) 限制参与合并的 parts 的总大小，这大致就是后台合并所能生成的最大 part。非常大的文件通常是由于调高了该设置，或执行了 `OPTIMIZE ... FINAL`——后者会忽略该设置，将整个分区合并为一个 part。
+
+## 找出较大的 parts 和列 {#find-the-large-parts-and-columns}
+
+将错误消息中显示的设置值与该表最大的列文件大小进行比较。以下查询会列出这些列文件，请将 `db` 和 `events` 替换为您的数据库名和表名：
+
+```sql
+SELECT
+    partition,
+    name AS part,
+    column,
+    formatReadableSize(column_data_compressed_bytes) AS column_size
+FROM system.parts_columns
+WHERE database = 'db' AND table = 'events' AND active
+ORDER BY column_data_compressed_bytes DESC
+LIMIT 10;
+```
+
+如果合并结果中某一列的列文件将超出上限，合并就会失败；换言之，大致是当该列在各源 parts 中的大小之和超过上限时，合并会失败。
+
+## 控制数据分区片段的大小 {#keep-the-data-parts-smaller}
+
+* 不要对这种规模的分区执行 `OPTIMIZE TABLE ... FINAL`。请参阅[避免使用 `OPTIMIZE FINAL`](/zh/concepts/best-practices/avoid-optimize-final)。
+
+* 如果曾为该表调高 `max_bytes_to_merge_at_max_space_in_pool`，请将其恢复为默认值，或进一步调低，使失败的合并不再被选中：
+
+  ```sql
+  ALTER TABLE db.events RESET SETTING max_bytes_to_merge_at_max_space_in_pool;
+
+  ALTER TABLE db.events MODIFY SETTING max_bytes_to_merge_at_max_space_in_pool = 53687091200;
+  ```
+
+* 如果确实需要每个分区只保留一个 part，请选择合适的分区键，使各分区的大小低于该上限。
+
+## 或者允许更大的对象 {#or-allow-larger-objects}
+
+在自管理服务器上，修改上传设置。对于由合并写入的数据，这些设置取自 S3 磁盘的配置，其中每个设置都带有 `s3_` 前缀：
+
+```xml
+<clickhouse>
+    <storage_configuration>
+        <disks>
+            <s3_disk>
+                <type>s3</type>
+                <endpoint>https://example-bucket.s3.amazonaws.com/data/</endpoint>
+                <!-- credentials and the other parameters of your disk -->
+                <s3_upload_part_size_multiply_factor>2</s3_upload_part_size_multiply_factor>
+                <s3_upload_part_size_multiply_parts_count_threshold>500</s3_upload_part_size_multiply_parts_count_threshold>
+                <s3_max_upload_part_size>5368709120</s3_max_upload_part_size>
+            </s3_disk>
+        </disks>
+    </storage_configuration>
+</clickhouse>
+```
+
+以上所示均为默认值。请在您的磁盘配置中查找这些设置的其他取值以及 `s3_strict_upload_part_size`。如果存储要求各分片大小一致，且您使用了 `s3_strict_upload_part_size`，请调大该值，直到 `s3_max_part_number` 与它的乘积大于您最大的列文件。上传分片越大，每个正在写入的文件所需的内存就越多，请参见 [`s3_max_inflight_parts_for_one_file`](/zh/reference/settings/session-settings/s3-max#s3_max_inflight_parts_for_one_file)。
+
+向 S3 写入单个超大文件的查询 (例如 `INSERT INTO FUNCTION s3(...)`) 也可能引发相同的错误。此时适用查询级设置：请按照 [`s3_max_part_number`](/zh/reference/settings/session-settings/s3-max#s3_max_part_number) 中的说明，增大 [`s3_max_upload_part_size`](/zh/reference/settings/session-settings/s3-max#s3_max_upload_part_size) 或 [`s3_upload_part_size_multiply_factor`](/zh/reference/settings/session-settings/s3-upload#s3_upload_part_size_multiply_factor)。
+
+## ClickHouse Cloud {#clickhouse-cloud}
+
+在 ClickHouse Cloud 中，服务器配置由平台代为管理，且[系统设置](/zh/products/cloud/guides/cloud-compatibility#system-settings)不可修改，因此请按上文所述控制数据分区片段的大小。如果后台合并因该错误反复失败，请联系 ClickHouse 支持团队。

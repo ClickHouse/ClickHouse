@@ -1,7 +1,6 @@
 #include <algorithm>
 #include <memory>
 #include <optional>
-#include <sstream>
 #include <Columns/ColumnObject.h>
 #include <Columns/IColumn.h>
 #include <Columns/IColumn_fwd.h>
@@ -326,9 +325,7 @@ void ReadFromElasticsearch::applyFilters(ActionDAGNodes added_filter_nodes)
     if (!filter)
         return;
 
-    std::ostringstream out; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-    filter->stringify(out);
-    pushed_filter = std::move(out).str();
+    pushed_filter = filter->stringify();
 }
 
 StorageElasticsearch::StorageElasticsearch(
@@ -392,8 +389,8 @@ VirtualColumnsDescription StorageElasticsearch::createVirtuals()
 {
     VirtualColumnsDescription virtual_columns;
 
-    virtual_columns.addEphemeral("_id", std::make_shared<DataTypeString>(), "", VirtualsMaterializationPlace::Reader);
-    virtual_columns.addEphemeral("_index", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Reader);
+    virtual_columns.addEphemeral("_id", make_intrusive<DataTypeString>(), "", VirtualsMaterializationPlace::Reader);
+    virtual_columns.addEphemeral("_index", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Reader);
 
     return virtual_columns;
 }
@@ -402,7 +399,7 @@ ColumnsDescription StorageElasticsearch::getDefaultColumns()
 {
     NamesAndTypesList names_and_types;
 
-    names_and_types.emplace_back("document", std::make_shared<DataTypeObject>(DataTypeObject::SchemaFormat::JSON));
+    names_and_types.emplace_back("document", make_intrusive<DataTypeObject>(DataTypeObject::SchemaFormat::JSON));
     return ColumnsDescription(std::move(names_and_types));
 }
 
@@ -430,9 +427,9 @@ void registerStorageElasticsearch(StorageFactory & factory)
         "Elasticsearch",
         [](const StorageFactory::Arguments & args)
         {
-            if (!isLoadingFromExistingMetadata(args.mode) && !args.getLocalContext()->getSettingsRef()[Setting::enable_elasticsearch])
+            if (isFreshDefinition(args.mode) && !args.getLocalContext()->getSettingsRef()[Setting::enable_elasticsearch])
                 throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
-                    "The Elasticsearch table engine is experimental. Set `enable_elasticsearch` setting to enable it");
+                    "The Elasticsearch table engine is disabled. Set `enable_elasticsearch` setting to enable it");
 
             StorageElasticsearch::checkColumns(args.columns);
 
@@ -448,17 +445,18 @@ void registerStorageElasticsearch(StorageFactory & factory)
             .supports_settings = true,
             .supports_schema_inference = true,
             .source_access_type = AccessTypeObjects::Source::ELASTICSEARCH,
+            .named_collection_argument = true,
             .has_builtin_setting_fn = ElasticsearchSettings::hasBuiltin,
         },
         Documentation{
             .description = R"DOCS_MD(
-<ExperimentalBadge/>
+<BetaBadge/>
 
 The `Elasticsearch` engine allows reading documents from an index in [Elasticsearch](https://www.elastic.co/elasticsearch). Each document is returned as one row: its `_source` is exposed as a single column of the [JSON](/reference/data-types/newjson) type, and the document id and index name are available as virtual columns.
 
-The engine is read-only. Documents are fetched with the `_search` API in pages, using a [point in time](https://www.elastic.co/docs/reference/elasticsearch/rest-apis/paginate-search-results#search-after) so that a query sees a consistent snapshot of the index even while it is being modified.
+The engine is read-only. Documents are fetched with the `_search` API in pages, using a [point in time](https://www.elastic.co/docs/reference/elasticsearch/rest-apis/paginate-search-results#search-after) so that a query sees a consistent snapshot of the index even while it is being modified. If a shard fails, the query fails instead of returning partial results.
 
-Elasticsearch 7.12 or later is required: the engine relies on the point in time API and on the `_shard_doc` sort field. OpenSearch is not supported, because it has no `_shard_doc` field. An older server rejects the first request with an error.
+Elasticsearch 7.12 or later is required: the engine relies on the point in time API and on the `_shard_doc` sort field. OpenSearch is not supported, because it has no `_shard_doc` field. An older server rejects the first request with an error. Each read gets the Elasticsearch version with a `GET /` request, which requires the corresponding cluster privilege: without it, reading a large index from Elasticsearch 8.2 or later can be very slow. See the [limitations of the `elasticsearch` table function](/reference/functions/table-functions/elasticsearch#limitations).
 
 ## Creating a table {#creating-a-table}
 
@@ -472,7 +470,7 @@ ENGINE = Elasticsearch('url', 'index'[, 'user', 'password'][, query('...')][, ke
 ```
 
 <Note>
-The Elasticsearch integration is experimental. Enable it with the [`enable_elasticsearch`](/reference/settings/session-settings/enable#enable_elasticsearch) setting:
+The Elasticsearch integration is in  Beta. Enable it with the [`enable_elasticsearch`](/reference/settings/session-settings/enable#enable_elasticsearch) setting:
 
 ```sql
 SET enable_elasticsearch = 1;
@@ -495,7 +493,7 @@ The parameters can also be passed as a [named collection](/concepts/features/con
 | Setting      | Default | Description |
 |--------------|---------|-------------|
 | `keep_alive` | `60`    | How long, in seconds, Elasticsearch keeps the point in time open between two consecutive page requests. |
-| `page_size`  | `10000` | The number of documents requested from Elasticsearch per request. Each page becomes one block, so this setting also sets the block size of the read; [`max_block_size`](/reference/settings/session-settings/max#max_block_size) has no effect. Values above the `index.max_result_window` index setting of Elasticsearch (`10000` by default) are rejected by Elasticsearch. |
+| `page_size`  | `10000` | The number of documents requested from Elasticsearch per request. Each page becomes one block, so this setting also sets the block size of the read; [`max_block_size`](/reference/settings/session-settings/max#max_block_size) has no effect. Values above the `index.max_result_window` index setting of Elasticsearch (`10000` by default) are rejected by Elasticsearch. Memory use grows with `page_size` and the document size. |
 
 The settings cannot be changed with `ALTER TABLE ... MODIFY SETTING`. To change them, recreate the table.
 

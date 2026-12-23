@@ -14,6 +14,9 @@
 #include <Poco/Net/HTTPBasicCredentials.h>
 #include <Common/logger_useful.h>
 
+#include <span>
+#include <string_view>
+
 namespace DB
 {
 
@@ -87,6 +90,8 @@ private:
 
     void deletePointInTime();
 
+    std::span<const std::string_view> chooseSortKeys() const;
+
     std::shared_ptr<const ElasticsearchTransport> transport;
     String index;
     String query;
@@ -95,7 +100,8 @@ private:
     size_t page_size;
     String pit_id;
     String pit_keep_alive;
-    Poco::JSON::Array::Ptr last_document_order_no;
+    Poco::JSON::Array::Ptr last_sort_values;
+    std::span<const std::string_view> sort_keys;
     FormatSettings format_settings;
     LoggerPtr log;
 };
