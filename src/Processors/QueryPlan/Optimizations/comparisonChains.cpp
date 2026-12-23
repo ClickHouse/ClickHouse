@@ -3,17 +3,14 @@
 #include <Columns/ColumnConst.h>
 #include <Common/Concepts.h>
 #include <Common/FieldAccurateComparison.h>
+#include <Common/MapWithMemoryTracking.h>
 #include <Common/NaNUtils.h>
-#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
-#include <Common/typeid_cast.h>
-#include <Functions/IFunctionAdaptors.h>
+#include <Functions/FunctionFactory.h>
 #include <Functions/indexHint.h>
 #include <Functions/logical.h>
 
 #include <algorithm>
-#include <array>
-#include <span>
 
 namespace DB::QueryPlanOptimizations
 {
@@ -22,48 +19,6 @@ namespace
 {
 
 using Node = ActionsDAG::Node;
-
-/// a chain has the smallest relation of its comparisons
-enum class Relation : uint8_t
-{
-    Less,
-    LessOrEquals,
-    Equals,
-};
-
-using enum Relation;
-
-struct Operator
-{
-    std::string_view name;
-    Relation relation;
-    /// less takes the lower side first, greater takes the upper side first
-    bool lower_first;
-};
-
-const Operator * tryGetOperator(const Node & node)
-{
-    static constexpr std::array<Operator, 5> operators{{
-        {"less", Less, true},
-        {"greater", Less, false},
-        {"lessOrEquals", LessOrEquals, true},
-        {"greaterOrEquals", LessOrEquals, false},
-        {"equals", Equals, true},
-    }};
-
-    if (node.type != ActionsDAG::ActionType::FUNCTION || node.children.size() != 2
-        || !typeid_cast<const FunctionToFunctionBaseAdaptor *>(node.function_base.get()))
-        return nullptr;
-
-    const auto it = std::ranges::find(operators, node.function_base->getName(), &Operator::name);
-    /// only comparisons of one order domain make a chain
-    return it != operators.end() && node.function_base->getComparisonOrderDomain().isValid() ? &*it : nullptr;
-}
-
-bool isConstant(const Node & node)
-{
-    return node.type == ActionsDAG::ActionType::COLUMN && node.column && isColumnConst(*node.column);
-}
 
 /// constants of one kind have an order, like all numbers or decimals of one scale
 using OrderKind = std::pair<Field::Types::Which, UInt32>;
@@ -85,226 +40,186 @@ std::optional<OrderKind> tryGetOrderKind(const Field & value)
         value);
 }
 
+/// inputs by name, the index analysis matches columns the same way
+using BoundKey = std::tuple<std::string_view, OrderKind, bool>;
+
 struct Bound
 {
     const Node * expression;
     const Node * constant;
-    Relation relation;
-    /// the comparison of the filter whose function compares the sides
-    const Node * atom;
-    OrderKind kind;
     Field value;
+    OrderKind kind;
     bool is_upper;
+    bool is_strict;
     bool is_written;
+
+    [[nodiscard]] BoundKey key() const { return {expression->result_name, kind, !is_upper}; }
 };
 
-/// a bound of one expression passes to the other one
-struct Link
-{
-    const Node * to;
-    Relation relation;
-    const Node * atom;
-};
-
-/// with one value, strict is tighter than an equality, an equality than non-strict
-int strength(Relation relation)
-{
-    return relation == Less ? 0 : relation == Equals ? 1 : 2;
-}
-
+/// for bounds of one key
 bool isTighter(const Bound & lhs, const Bound & rhs)
 {
     const auto & [smaller, greater] = lhs.is_upper ? std::tie(lhs, rhs) : std::tie(rhs, lhs);
     if (accurateLess(smaller.value, greater.value))
         return true;
-    return !accurateLess(greater.value, smaller.value) && strength(lhs.relation) < strength(rhs.relation);
+    return !accurateLess(greater.value, smaller.value) && lhs.is_strict && !rhs.is_strict;
 }
 
-class ComparisonChains
+/// x <= c and x >= c are x = c
+bool areEquality(const Bound & upper, const Bound & lower)
 {
-public:
-    explicit ComparisonChains(const ActionsDAG::NodeRawConstPtrs & atoms)
+    return upper.is_upper && !lower.is_upper && !upper.is_strict && !lower.is_strict && !lower.is_written
+        && upper.kind == lower.kind && upper.expression->result_name == lower.expression->result_name
+        && accurateEquals(upper.value, lower.value);
+}
+
+/// a bound of one input passes to the other one
+struct Link
+{
+    const Node * to;
+    bool is_strict;
+};
+
+struct ComparisonChains
+{
+    /// by the name of the input and the direction of the bound
+    MapWithMemoryTracking<std::pair<std::string_view, bool>, VectorWithMemoryTracking<Link>> links;
+    VectorWithMemoryTracking<Bound> written;
+
+    void add(const Node & atom, bool is_hinted)
     {
-        for (const auto * atom : atoms)
-        {
-            const auto * hint = atom->type == ActionsDAG::ActionType::FUNCTION ? FunctionIndexHint::tryGet(atom->function_base) : nullptr;
-            if (!hint)
-                add(*atom, /* is_bound_only */ false);
-            else if (hint->isImplied())
-                /// the filter implies the conditions of the hint
-                for (const auto * condition : atom->children)
-                    for (const auto * hinted : ActionsDAG::extractConjunctionAtoms(condition))
-                        add(*hinted, /* is_bound_only */ true);
-        }
-    }
-
-    VectorWithMemoryTracking<Bound> derive()
-    {
-        VectorWithMemoryTracking<Bound> result;
-        /// most filters have no chain
-        if (links[true].empty())
-            return result;
-
-        for (const bool is_upper : {true, false})
-        {
-            auto & bounds = written[is_upper];
-            std::ranges::sort(bounds, [](const Bound & lhs, const Bound & rhs)
-            {
-                return lhs.kind != rhs.kind ? lhs.kind < rhs.kind : isTighter(lhs, rhs);
-            });
-
-            for (auto begin = bounds.begin(); begin != bounds.end();)
-            {
-                const auto end = std::find_if(begin, bounds.end(), [&](const Bound & bound) { return bound.kind != begin->kind; });
-                deriveFromOneKind({begin, end}, result);
-                begin = end;
-            }
-        }
-        return result;
-    }
-
-private:
-    /// inputs by name, the index analysis matches columns the same way
-    UnorderedMapWithMemoryTracking<std::string_view, const Node *> inputs;
-    /// in the order of the filter
-    VectorWithMemoryTracking<const Node *> expressions;
-    /// by the direction of the bound: lower, upper
-    std::array<UnorderedMapWithMemoryTracking<const Node *, VectorWithMemoryTracking<Link>>, 2> links;
-    std::array<VectorWithMemoryTracking<Bound>, 2> written;
-
-    const Node * tryGetInput(const Node & node)
-    {
-        if (node.type != ActionsDAG::ActionType::INPUT)
-            return nullptr;
-
-        const auto [it, is_new] = inputs.try_emplace(node.result_name, &node);
-        if (is_new)
-            expressions.push_back(&node);
-        return it->second;
-    }
-
-    void add(const Node & atom, bool is_bound_only)
-    {
-        const auto * op = tryGetOperator(atom);
-        if (!op)
+        /// only comparisons of one order domain make a chain
+        if (atom.type != ActionsDAG::ActionType::FUNCTION || atom.children.size() != 2
+            || !atom.function_base->getComparisonOrderDomain().isValid())
             return;
 
-        const auto & lower = *atom.children[!op->lower_first]->getWithoutAlias();
-        const auto & upper = *atom.children[op->lower_first]->getWithoutAlias();
-        const auto * lower_input = tryGetInput(lower);
-        const auto * upper_input = tryGetInput(upper);
-
-        if (lower_input && upper_input && !is_bound_only)
-            addLinks(lower_input, upper_input, op->relation, atom);
-        else if (lower_input && isConstant(upper))
-            addBound(lower_input, upper, op->relation, atom, /* is_upper */ true);
-        else if (upper_input && isConstant(lower))
-            addBound(upper_input, lower, op->relation, atom, /* is_upper */ false);
-    }
-
-    void addLinks(const Node * lower, const Node * upper, Relation relation, const Node & atom)
-    {
-        links[true][upper].emplace_back(lower, relation, &atom);
-        links[false][lower].emplace_back(upper, relation, &atom);
+        const auto name = atom.function_base->getName();
+        const auto * left = atom.children[0]->getWithoutAlias();
+        const auto * right = atom.children[1]->getWithoutAlias();
         /// an equality bounds from both sides
-        if (relation == Equals)
-        {
-            links[true][lower].emplace_back(upper, relation, &atom);
-            links[false][upper].emplace_back(lower, relation, &atom);
-        }
+        if (name == "less" || name == "lessOrEquals" || name == "equals")
+            add(left, right, name == "less", is_hinted);
+        if (name == "greater" || name == "greaterOrEquals" || name == "equals")
+            add(right, left, name == "greater", is_hinted);
     }
 
-    void addBound(const Node * expression, const Node & constant, Relation relation, const Node & atom, bool is_upper)
+    void add(const Node * lower, const Node * upper, bool is_strict, bool is_hinted)
     {
-        auto value = (*constant.column)[0];
-        const auto kind = tryGetOrderKind(value);
-        if (!kind)
+        const auto is_input = [](const Node * node) { return node->type == ActionsDAG::ActionType::INPUT; };
+
+        if (is_input(lower) && is_input(upper) && !is_hinted)
+        {
+            links[{upper->result_name, true}].emplace_back(lower, is_strict);
+            links[{lower->result_name, false}].emplace_back(upper, is_strict);
+        }
+        else if (is_input(lower))
+            addBound(lower, upper, is_strict, /* is_upper */ true);
+        else if (is_input(upper))
+            addBound(upper, lower, is_strict, /* is_upper */ false);
+    }
+
+    void addBound(const Node * expression, const Node * constant, bool is_strict, bool is_upper)
+    {
+        if (constant->type != ActionsDAG::ActionType::COLUMN || !constant->column || !isColumnConst(*constant->column))
             return;
 
-        written[is_upper].emplace_back(expression, &constant, relation, &atom, *kind, value, is_upper, /* is_written */ true);
-        if (relation == Equals)
-            written[!is_upper].emplace_back(expression, &constant, relation, &atom, *kind, value, !is_upper, /* is_written */ true);
+        auto value = (*constant->column)[0];
+        if (const auto kind = tryGetOrderKind(value))
+            written.emplace_back(expression, constant, std::move(value), *kind, is_upper, is_strict, /* is_written */ true);
     }
 
-    void deriveFromOneKind(std::span<const Bound> bounds, VectorWithMemoryTracking<Bound> & result) const
+    MapWithMemoryTracking<BoundKey, Bound> deriveTightest()
     {
-        const bool is_upper = bounds.front().is_upper;
-        UnorderedMapWithMemoryTracking<const Node *, Bound> tightest;
-        VectorWithMemoryTracking<const Node *> changed;
-        const auto take = [&](const Bound & bound)
+        MapWithMemoryTracking<BoundKey, Bound> tightest;
+        /// most filters have no chain
+        if (links.empty())
+            return tightest;
+
+        std::ranges::sort(written, [](const Bound & lhs, const Bound & rhs)
         {
-            const auto [it, is_first] = tightest.try_emplace(bound.expression, bound);
-            if (!is_first)
-            {
-                if (!isTighter(bound, it->second))
-                    return;
-                it->second = bound;
-            }
-            changed.push_back(bound.expression);
-        };
+            const auto order = std::tie(lhs.kind, lhs.is_upper) <=> std::tie(rhs.kind, rhs.is_upper);
+            return order != 0 ? order < 0 : isTighter(lhs, rhs);
+        });
 
         /// written bounds first, an equal derived one must not replace them
-        for (const auto & bound : bounds)
-            tightest.try_emplace(bound.expression, bound);
+        for (const auto & bound : written)
+            tightest.try_emplace(bound.key(), bound);
 
-        for (const auto & bound : bounds)
+        VectorWithMemoryTracking<const Bound *> changed;
+        for (const auto & bound : written)
         {
-            changed.push_back(bound.expression);
+            changed.push_back(&tightest.at(bound.key()));
             while (!changed.empty())
             {
-                const auto * from = changed.back();
+                /// a copy: a cycle can replace the bound
+                const auto from = *changed.back();
                 changed.pop_back();
 
-                const auto it = links[is_upper].find(from);
-                if (it == links[is_upper].end())
+                const auto it = links.find({from.expression->result_name, from.is_upper});
+                if (it == links.end())
                     continue;
 
-                /// a copy: take can rehash
-                const auto bound_of_from = tightest.at(from);
                 for (const auto & link : it->second)
                 {
-                    auto passed = bound_of_from;
+                    auto passed = from;
                     passed.expression = link.to;
+                    passed.is_strict |= link.is_strict;
                     passed.is_written = false;
-                    if (link.relation < passed.relation)
-                    {
-                        passed.relation = link.relation;
-                        passed.atom = link.atom;
-                    }
-                    take(passed);
+
+                    const auto [entry, is_first] = tightest.try_emplace(passed.key(), passed);
+                    if (!is_first && !isTighter(passed, entry->second))
+                        continue;
+
+                    entry->second = std::move(passed);
+                    changed.push_back(&entry->second);
                 }
             }
         }
-
-        for (const auto * expression : expressions)
-        {
-            const auto it = tightest.find(expression);
-            /// an equality is among the upper bounds already
-            if (it != tightest.end() && !it->second.is_written && (is_upper || it->second.relation != Equals))
-                result.push_back(it->second);
-        }
+        return tightest;
     }
 };
 
-const Node & addComparison(ActionsDAG & dag, const Bound & bound)
-{
-    /// the function of the query keeps its settings
-    const auto & function = typeid_cast<const FunctionToFunctionBaseAdaptor &>(*bound.atom->function_base).getFunction();
-    const bool expression_first = tryGetOperator(*bound.atom)->lower_first == bound.is_upper;
-    return dag.addFunction(
-        std::make_shared<FunctionToOverloadResolverAdaptor>(function),
-        expression_first ? ActionsDAG::NodeRawConstPtrs{bound.expression, bound.constant}
-                         : ActionsDAG::NodeRawConstPtrs{bound.constant, bound.expression},
-        {});
 }
 
-}
-
-const ActionsDAG::Node & addBoundsOfComparisonChains(ActionsDAG & dag, const ActionsDAG::Node & filter)
+const ActionsDAG::Node & addBoundsOfComparisonChains(ActionsDAG & dag, const ActionsDAG::Node & filter, const ContextPtr & context)
 {
+    ComparisonChains chains;
+    for (const auto * atom : ActionsDAG::extractConjunctionAtoms(&filter))
+    {
+        const auto * hint = atom->type == ActionsDAG::ActionType::FUNCTION ? FunctionIndexHint::tryGet(atom->function_base) : nullptr;
+        if (!hint)
+            chains.add(*atom, /* is_hinted */ false);
+        else if (hint->isImplied())
+            /// the filter implies the conditions of the hint
+            for (const auto * condition : atom->children)
+                for (const auto * hinted : ActionsDAG::extractConjunctionAtoms(condition))
+                    chains.add(*hinted, /* is_hinted */ true);
+    }
+
     ActionsDAG::NodeRawConstPtrs conjuncts{&filter};
-    for (const auto & bound : ComparisonChains(ActionsDAG::extractConjunctionAtoms(&filter)).derive())
-        conjuncts.push_back(&addComparison(dag, bound));
+    const auto add = [&](const Bound & bound, const String & function)
+    {
+        conjuncts.push_back(&dag.addFunction(FunctionFactory::instance().get(function, context), {bound.expression, bound.constant}, {}));
+    };
+
+    const auto tightest = chains.deriveTightest();
+    for (auto it = tightest.begin(); it != tightest.end(); ++it)
+    {
+        const auto & bound = it->second;
+        if (bound.is_written)
+            continue;
+
+        /// the lower bound of an input follows its upper bound
+        if (const auto next = std::next(it); next != tightest.end() && areEquality(bound, next->second))
+        {
+            add(bound, "equals");
+            ++it;
+        }
+        else if (bound.is_upper)
+            add(bound, bound.is_strict ? "less" : "lessOrEquals");
+        else
+            add(bound, bound.is_strict ? "greater" : "greaterOrEquals");
+    }
 
     if (conjuncts.size() == 1)
         return filter;

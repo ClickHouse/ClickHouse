@@ -3998,7 +3998,7 @@ ReadFromMergeTree::IndexAnalysisFilter ReadFromMergeTree::prepareIndexAnalysisFi
     const auto & settings = query_context->getSettingsRef();
     if (dag->predicate && settings[Setting::query_plan_enable_optimizations] && settings[Setting::optimize_and_compare_chain])
     {
-        dag->predicate = &QueryPlanOptimizations::addBoundsOfComparisonChains(*dag->dag, *dag->predicate);
+        dag->predicate = &QueryPlanOptimizations::addBoundsOfComparisonChains(*dag->dag, *dag->predicate, query_context);
         dag->dag->getOutputs() = {dag->predicate};
     }
 
