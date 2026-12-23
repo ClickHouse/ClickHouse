@@ -1,5 +1,6 @@
 """
-Removing the pull request that broke its merge group from the merge queue.
+A merge queue job post-hook: when the job fails its merge group, tell GitHub the
+group is not mergeable and remove the pull request that broke it from the queue.
 
 The merge queue builds a stack: the group of the first entry is the base branch plus
 its pull request, the group of every next entry is the group below plus one more pull
@@ -15,12 +16,17 @@ pull request again.
 A group knows more than the queue does. If a job fails in a group and the same job
 passed in the group below (the base of the group), the failure came with the pull
 request of this group, or it is a flaky failure of this group: either way the queue
-would remove this pull request once it reaches the head. This module removes it at
-once, so the groups above are rebuilt without it.
+would remove this pull request once it reaches the head. This hook removes it at once,
+so the groups above are rebuilt without it.
 
 Nothing is removed when the group below failed the same job (the culprit is below, and
 its own run removes it), when the group below has not said yet (see `wait_s`), or when
 the queue has already rebuilt the entry and this run is not its current one.
+
+Because it runs per job, right after the job fails, it acts earlier than the final
+`Finish Workflow` job would. That final job is also the only one that sets the required
+`Mergeable Check` commit status, so this hook sets it to a failure too - GitHub then
+knows the group is not mergeable without waiting for the final job.
 """
 
 import json
@@ -28,8 +34,13 @@ import time
 import traceback
 from typing import Dict, List, Optional
 
-from ._environment import _Environment
-from .gh import GH
+from ci.praktika._environment import _Environment
+from ci.praktika.gh import GH
+from ci.praktika.gh_auth import GHAuth
+from ci.praktika.info import Info
+from ci.praktika.mangle import _get_workflows
+from ci.praktika.result import Result
+from ci.praktika.settings import Settings
 
 
 class MergeQueue:
@@ -59,9 +70,9 @@ class MergeQueue:
     POLL_INTERVAL_S = 60
     # How many times to ask GitHub to remove the pull request, see `remove_culprit`.
     DEQUEUE_ATTEMPTS = 3
-    # How long the final job of a failed group waits for the group below to finish the
-    # jobs that failed here. The groups of a rebuilt stack start together, so this is
-    # about the duration of the longest job.
+    # How long a failed job waits for the group below to finish the same job. The groups
+    # of a rebuilt stack start together, and a job usually fails sooner than it passes,
+    # so this is about the duration of the longest job.
     BASE_WAIT_S = 20 * 60
 
     _ENTRY_QUERY = """
@@ -87,6 +98,38 @@ mutation($id: ID!) {
   }
 }
 """
+
+    @staticmethod
+    def fails_merge_group(job_config, job_result) -> bool:
+        """Whether a job's failure fails its merge group: it is a real job that is not
+        allowed to fail, and it completed with a failure (not dropped)."""
+        return (
+            job_config is not None
+            and not job_config.allow_failure
+            and job_result.is_completed()
+            and not job_result.is_ok()
+            and not job_result.is_dropped()
+        )
+
+    @classmethod
+    def mark_not_mergeable(cls, workflow_name: str, failed_job_name: str) -> None:
+        """Set the required `Mergeable Check` commit status of the merge group to a
+        failure, so GitHub knows the group is not mergeable without waiting for the
+        final job (the only other place that sets it). Best effort: an error is reported
+        in the workflow report and changes nothing else."""
+        name = (
+            Settings.READY_FOR_MERGE_CUSTOM_STATUS_NAME
+            or f"Ready For Merge [{workflow_name}]"
+        )
+        if not GH.post_commit_status(
+            name=name,
+            status=Result.Status.FAIL,
+            description=f"Failed: {failed_job_name}",
+            url="",
+        ):
+            error = f"Failed to set the [{name}] commit status for the merge group"
+            print(f"ERROR: {error}")
+            _Environment.get().add_workflow_error(error)
 
     @classmethod
     def base_verdict(cls, base_run: Optional[Dict], job_name: str) -> str:
@@ -318,3 +361,41 @@ mutation($id: ID!) {
         )
         if not GH.post_pr_comment(comment_body=body, pr=pr_number, repo=repo):
             print(f"ERROR: failed to comment on PR #{pr_number}")
+
+
+def main():
+    env = _Environment.get()
+    if not Info().is_merge_queue_event:
+        print("Not a merge queue event - nothing to do")
+        return
+
+    job_name = env.JOB_NAME
+    workflow = _get_workflows(name=env.WORKFLOW_NAME)[0]
+    job_config = next(iter(workflow.find_jobs(job_name)), None)
+    result = Result.from_fs(job_name)
+    if not MergeQueue.fails_merge_group(job_config, result):
+        print(f"Job [{job_name}] did not fail the merge group - nothing to do")
+        return
+
+    if not GHAuth.auth(workflow, no_strict=True):
+        error = "Failed to authenticate to GitHub to look at the merge queue"
+        print(f"ERROR: {error}")
+        env.add_workflow_error(error)
+        return
+
+    # Tell GitHub the group is not mergeable now, with the required status that only the
+    # final job sets otherwise, so the queue does not wait for it.
+    MergeQueue.mark_not_mergeable(workflow.name, job_name)
+
+    # Remove the pull request from the queue if this failure came with it (see the
+    # module docstring). Best effort: an error falls back to the queue's own removal.
+    MergeQueue.try_remove_culprit(
+        workflow.name,
+        [job_name],
+        report_url=Info().get_job_report_url(latest=False),
+        wait_s=MergeQueue.BASE_WAIT_S,
+    )
+
+
+if __name__ == "__main__":
+    main()

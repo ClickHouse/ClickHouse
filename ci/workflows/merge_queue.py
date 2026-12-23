@@ -10,11 +10,29 @@ from ci.defs.defs import (
 from ci.defs.job_configs import JobConfigs
 from ci.jobs.scripts.workflow_hooks.filter_job import should_skip_merge_queue_job
 
+# GitHub removes a failing pull request from the queue only when its group is the first
+# one. Until then every group built on top of it is lost. This hook runs after every
+# job: when the job breaks the merge group it tells GitHub the group is not mergeable
+# and, when the same job passed in the group below, removes the pull request of the
+# group at once. See `ci/jobs/scripts/job_hooks/remove_merge_queue_culprit.py`.
+REMOVE_MERGE_QUEUE_CULPRIT_HOOK = (
+    "python3 ./ci/jobs/scripts/job_hooks/remove_merge_queue_culprit.py"
+)
+
+
+def _with_culprit_removal(jobs):
+    """Append the culprit-removal post-hook to every job, keeping its own post-hooks."""
+    return [
+        job.set_post_hooks(job.post_hooks + [REMOVE_MERGE_QUEUE_CULPRIT_HOOK])
+        for job in jobs
+    ]
+
+
 workflow = Workflow.Config(
     name="MergeQueueCI",
     event=Workflow.Event.MERGE_QUEUE,
     engine=Workflow.Engine.GH_ACTIONS,
-    jobs=[
+    jobs=_with_culprit_removal([
         JobConfigs.style_check,
         # The whole Fast test set on the merge group state. The targeted stateless check
         # below runs only the tests selected for the change, and a change at the top of a
@@ -50,7 +68,7 @@ workflow = Workflow.Config(
         # `MERGE_QUEUE_SPECIAL_BUILD_TYPES`. They need nothing but the source,
         # so they start right away.
         *JobConfigs.special_build_mq_jobs,
-    ],
+    ]),
     artifacts=[
         *[
             a
@@ -64,11 +82,6 @@ workflow = Workflow.Config(
     enable_report=True,
     enable_cidb=True,
     enable_merge_ready_status=True,
-    # GitHub removes a failing pull request from the queue only when its group is the
-    # first one. Until then every group built on top of it is lost. A failed job
-    # that passed in the group below shows that the pull request of the group is the
-    # one to remove, so it is removed at once. See `ci/praktika/merge_queue.py`.
-    enable_merge_queue_culprit_removal=True,
     enable_commit_status_on_failure=True,
     enable_job_filtering_by_changes=True,
     # The Config Workflow stores the PR diff once for the jobs that select tests by it.
