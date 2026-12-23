@@ -133,6 +133,13 @@ struct TopKFilterInfo
     /// Set once `__topKFilter` drops the rows equal to the threshold. Only for `ORDER BY` of a single `String` column:
     /// for `GROUP BY key LIMIT n`, the later rows of the group on the boundary still count in its aggregates.
     std::shared_ptr<std::atomic<bool>> rows_equal_to_threshold_dropped = nullptr;
+
+    /// The same filter as planned: the state shared at run time is left out.
+    bool operator==(const TopKFilterInfo & other) const
+    {
+        return column_name == other.column_name && num_sort_columns == other.num_sort_columns && limit_n == other.limit_n
+            && direction == other.direction && where_clause == other.where_clause;
+    }
 };
 
 /// Whether the skip index `index` can select the top-K granules for `top_k_filter_info`.

@@ -3524,23 +3524,10 @@ const char * ReadFromMergeTree::differenceInAnalysisInputs(const ReadFromMergeTr
         return "read order";
 
     /// Without a filter, a top-K read selects only the granules its `LIMIT` can take rows from.
-    const auto same_top_k = [](const TopKFilterInfo & lhs, const TopKFilterInfo & rhs)
-    {
-        return lhs.column_name == rhs.column_name && lhs.num_sort_columns == rhs.num_sort_columns && lhs.limit_n == rhs.limit_n
-            && lhs.direction == rhs.direction && lhs.where_clause == rhs.where_clause;
-    };
-    if (top_k_filter_info.has_value() != other.top_k_filter_info.has_value()
-        || (top_k_filter_info && !same_top_k(*top_k_filter_info, *other.top_k_filter_info)))
+    if (top_k_filter_info != other.top_k_filter_info)
         return "top-K";
 
-    const auto same_vector_search = [](const VectorSearchParameters & lhs, const VectorSearchParameters & rhs)
-    {
-        return lhs.column == rhs.column && lhs.distance_function == rhs.distance_function && lhs.limit == rhs.limit
-            && lhs.reference_vector == rhs.reference_vector && lhs.additional_filters_present == rhs.additional_filters_present
-            && lhs.return_distances == rhs.return_distances;
-    };
-    if (vector_search_parameters.has_value() != other.vector_search_parameters.has_value()
-        || (vector_search_parameters && !same_vector_search(*vector_search_parameters, *other.vector_search_parameters)))
+    if (vector_search_parameters != other.vector_search_parameters)
         return "vector search";
 
     /// `LIMIT 0` skips the analysis of ranges.
