@@ -1321,6 +1321,13 @@ void checkNoRowPolicyForTableInExpression(const String & database, const String 
             backQuoteIfNeed(database), backQuoteIfNeed(table));
 }
 
+void checkNoRowPolicyForAnyTable(const ContextPtr & context)
+{
+    if (context->hasRestrictingRowPolicyFilter(RowPolicyFilterType::SELECT_FILTER))
+        throw Exception(ErrorCodes::ACCESS_DENIED,
+            "Cannot read a table whose name is not a string literal in the default expression of a column, because a row policy is applied to the user");
+}
+
 void checkAccessForTableInExpression(const String & database, const String & table, const ASTs * join_get_arguments, const ContextPtr & context)
 {
     /// A name that has no database is resolved where the expression is computed, so it needs the right for every database.
@@ -1486,12 +1493,11 @@ void checkAccessForNameInExpression(
         name_field = identifier->name();
     else
     {
-        /// The server can compute another name later, for example with `currentDatabase`, so the right for every database
-        /// is needed. The name of a table that does not depend on the columns is computed here to check that table as well.
+        /// The server can compute any name later, for example with `currentDatabase`, so the rights for every object are needed.
         context->checkAccess(access_type);
-        if (access_type != AccessType::SELECT || hasIdentifiers(arguments[position]))
-            return;
-        name_field = evaluateConstantExpression(arguments[position], context).first;
+        if (access_type == AccessType::SELECT)
+            checkNoRowPolicyForAnyTable(context);
+        return;
     }
 
     /// A value of another type or an empty string names no object.
@@ -1574,7 +1580,7 @@ void checkAccessForMacro(const IFunctionOverloadResolver & resolver, const ASTs 
 }
 
 /// Whether a function is a lambda function called by its alias, as `f` in `arrayMap((x -> x + 1) AS f, a), f(b)`.
-/// A function created later does not replace it.
+/// The alias hides any other function of this name.
 bool isAliasOfLambda(const DefaultExpressionScope & scope, const String & name)
 {
     const auto * node = findAlias(scope, name);
@@ -1587,6 +1593,9 @@ void checkAccessForExpression(const ASTPtr & ast, const DefaultExpressionScope &
 /// `arrayMap(f, a)` and `f | g` call a function by its name, without an `ASTFunction` for the call.
 void checkAccessForFunctionPassedByName(const String & name, const DefaultExpressionScope & scope, const ContextPtr & context)
 {
+    if (isAliasOfLambda(scope, name))
+        return;
+
     /// A name that is not a function can be a value, as `n` in `arrayPartialSort(n, a)`, or a placeholder, as `_1`.
     const bool is_placeholder = name.starts_with('_') && std::all_of(name.begin() + 1, name.end(), isNumericASCII);
     if (!FunctionFactory::instance().has(name) && !UserDefinedSQLFunctionFactory::instance().has(name)
@@ -1639,7 +1648,7 @@ void checkAccessForExpression(const ASTPtr & ast, const DefaultExpressionScope &
     {
         std::ranges::for_each(function->arguments->children, check_argument_that_is_function);
     }
-    else if (function)
+    else if (function && !isAliasOfLambda(scope, function->name))
     {
         const auto & function_factory = FunctionFactory::instance();
         if (function_factory.has(function->name))
@@ -1678,8 +1687,7 @@ void checkAccessForExpression(const ASTPtr & ast, const DefaultExpressionScope &
         else if (!AggregateFunctionFactory::instance().isAggregateFunctionName(function->name)
             && !WindowFunctionFactory::instance().isWindowFunctionName(function->name)
             && !UserDefinedExecutableFunctionFactory::has(function->name, context)
-            && !UserDefinedSQLFunctionFactory::instance().has(function->name)
-            && !isAliasOfLambda(scope, function->name))
+            && !UserDefinedSQLFunctionFactory::instance().has(function->name))
         {
             checkAccessForUnknownFunction(function->name, context);
         }

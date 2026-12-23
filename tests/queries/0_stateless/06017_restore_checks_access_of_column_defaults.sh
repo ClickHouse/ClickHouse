@@ -30,6 +30,7 @@ INSERT INTO $db.t_dict_existing VALUES (1, 'a');
 CREATE TABLE $db.t_join (id UInt64, v String DEFAULT joinGet('$db.j', 'value', id)) ENGINE = MergeTree ORDER BY id;
 CREATE TABLE $db.t_time_series ENGINE = TimeSeries TAGS INNER COLUMNS (id UInt64 DEFAULT sipHash64(joinGet('$db.j', 'value', toUInt64(1))));
 CREATE TABLE $db.t_join_folded (id UInt64, v String DEFAULT joinGet(concat('$db', '.j'), 'value', id)) ENGINE = MergeTree ORDER BY id;
+CREATE TABLE $db.t_join_alias (id UInt64, v String DEFAULT joinGet(arrayElement(['$db.j'] AS names, length(names)), 'value', id)) ENGINE = MergeTree ORDER BY id;
 CREATE TABLE $db.t_has_column (id UInt64, v UInt8 DEFAULT hasColumnInTable(currentDatabase(), 'src', 'value')) ENGINE = MergeTree ORDER BY id;
 CREATE TABLE $db.t_unqualified (id UInt64, v String DEFAULT joinGet('j', 'value', id)) ENGINE = MergeTree ORDER BY id;
 CREATE TABLE $db.ids (id UInt64) ENGINE = Set;
@@ -44,6 +45,8 @@ CREATE TABLE $db.t_ai (x String, y String DEFAULT aiGenerate(x)) ENGINE = MergeT
 CREATE TABLE $db.t_plain (id UInt64, v String DEFAULT concat('id ', toString(id)), d Int64 MATERIALIZED runningDifference(id)) ENGINE = MergeTree ORDER BY id;
 CREATE TABLE $db.t_compose (a Array(UInt64), v Array(UInt64) DEFAULT arrayMap(plus(_, 1) | multiply(_, 2), a)) ENGINE = MergeTree ORDER BY a;
 CREATE TABLE $db.t_lambda (x UInt64, y UInt64 DEFAULT arraySum(arrayMap((a -> a + 1) AS f, [x])) + f(x)) ENGINE = MergeTree ORDER BY x;
+CREATE TABLE $db.t_lambda_builtin (x UInt64, y UInt64 DEFAULT arraySum(arrayMap((a -> a + 1) AS getMacro, [x])) + getMacro(x) + arraySum(arrayMap(getMacro, [x]))) ENGINE = MergeTree ORDER BY x;
+CREATE TABLE $db.t_lambda_hidden (x UInt64, y String DEFAULT toString(arrayMap(b -> arrayMap((a -> a + 1) AS getMacro, [b]), [x])) || getMacro('test')) ENGINE = MergeTree ORDER BY x;
 CREATE TABLE $db.t_centroids (vec Array(Float64), c UInt32 DEFAULT assignCentroid(vec, CAST([[0., 0.], [1., 2.]], 'Array(Array(Float64))'))) ENGINE = MergeTree ORDER BY vec;
 CREATE TABLE $db.t_centroids_alias (vec Array(Float64), centers Array(Array(Float64)) ALIAS [[0., 0.], [1., 2.]], c UInt32 DEFAULT assignCentroid(vec, centers)) ENGINE = MergeTree ORDER BY vec;
 CREATE TABLE $db.t_lambda_nested (x UInt64, y Array(UInt64) DEFAULT arrayMap(x -> arraySum(arrayMap((a -> a + 1) AS f, [x])) + f(x), [x])) ENGINE = MergeTree ORDER BY x;
@@ -53,7 +56,7 @@ CREATE TABLE $db.t_macro_udf (x UInt64, y Array(String) DEFAULT arrayMap($udf, [
 CREATE TABLE $db.t_macro_compose (x UInt64, y Array(String) DEFAULT if(length(arrayMap(getMacro -> 1, [1])) = 1, arrayMap((a -> 'test') | getMacro, [x]), [])) ENGINE = MergeTree ORDER BY x;
 CREATE TABLE $db.t_macro (x UInt64, y String DEFAULT getMacro('test')) ENGINE = MergeTree ORDER BY x;
 CREATE TABLE $db.t_macro_public (x UInt64, y String DEFAULT getMacro('replica')) ENGINE = MergeTree ORDER BY x;
-BACKUP TABLE $db.t_centroids_alias, TABLE $db.t_lambda_nested, TABLE $db.t_by_name, TABLE $db.t_macro_udf, TABLE $db.t_macro_compose, TABLE $db.t_lambda, TABLE $db.t_centroids, TABLE $db.t_macro, TABLE $db.t_macro_public, TABLE $db.t_dict, TABLE $db.t_dict_identifier, TABLE $db.t_dict_existing, TABLE $db.t_time_series, TABLE $db.t_compose, TABLE $db.t_join, TABLE $db.t_unqualified, TABLE $db.t_in, TABLE $db.t_in_mt, TABLE $db.t_in_column, TABLE $db.t_bayes, TABLE $db.t_ai, TABLE $db.t_join_folded, TABLE $db.t_has_column, TABLE $db.t_plain TO $backup FORMAT Null;
+BACKUP TABLE $db.t_join_alias, TABLE $db.t_lambda_builtin, TABLE $db.t_lambda_hidden, TABLE $db.t_centroids_alias, TABLE $db.t_lambda_nested, TABLE $db.t_by_name, TABLE $db.t_macro_udf, TABLE $db.t_macro_compose, TABLE $db.t_lambda, TABLE $db.t_centroids, TABLE $db.t_macro, TABLE $db.t_macro_public, TABLE $db.t_dict, TABLE $db.t_dict_identifier, TABLE $db.t_dict_existing, TABLE $db.t_time_series, TABLE $db.t_compose, TABLE $db.t_join, TABLE $db.t_unqualified, TABLE $db.t_in, TABLE $db.t_in_mt, TABLE $db.t_in_column, TABLE $db.t_bayes, TABLE $db.t_ai, TABLE $db.t_join_folded, TABLE $db.t_has_column, TABLE $db.t_plain TO $backup FORMAT Null;
 CREATE USER $user;
 GRANT CREATE TABLE, SHOW TABLES, SHOW COLUMNS, INSERT ON $db.* TO $user;
 GRANT TABLE ENGINE ON * TO $user;
@@ -98,6 +101,9 @@ restore t_compose compose_1
 # A lambda function called by its alias is not a function that can be created later.
 restore t_lambda lambda_1
 restore t_lambda_nested lambda_nested_1
+# The alias hides a function of the same name, but only inside of the lambda function where it is written.
+restore t_lambda_builtin lambda_builtin_1
+restore t_lambda_hidden lambda_hidden_1
 # The second argument of `assignCentroid` names a dictionary only if it is not an array of centroids.
 restore t_centroids centroids_1
 restore t_centroids_alias centroids_alias_1
@@ -145,12 +151,14 @@ restore t_macro macro_2
 restore t_macro_udf macro_udf_2
 restore t_macro_compose macro_compose_2
 restore t_join_folded join_folded_2
+restore t_join_alias join_alias_2
 # A table is read in full when a default is computed, so a row policy would not be applied.
 ${CLICKHOUSE_CLIENT} -q "CREATE ROW POLICY $policy ON $db.j USING id = 0 TO $user"
 restore t_join join_4
 restore t_unqualified unqualified_3
-# A name that is not a literal is computed if it does not depend on the columns.
+# A name that is not a literal can be the name of any table.
 restore t_join_folded join_folded_3
+restore t_join_alias join_alias_3
 ${CLICKHOUSE_CLIENT} -q "DROP ROW POLICY $policy ON $db.j"
 ${CLICKHOUSE_CLIENT} <<EOL
 INSERT INTO $db.dict_3 (id) VALUES (1);
