@@ -954,11 +954,25 @@ private:
 
         [[nodiscard]] CodePoint sample(UInt64 random, double end_multiplier) const
         {
-            UInt64 range = total + static_cast<UInt64>(static_cast<double>(count_end) * end_multiplier);
-            if (range == 0)
-                return END;
+            /// A histogram without `END` keeps a zero weight, also for an infinite multiplier (`0 * inf` is NaN).
+            const double end_weight = count_end ? static_cast<double>(count_end) * end_multiplier : 0.0;
 
-            random %= range;
+            UInt64 range = 0;
+            if (end_weight < 0x1p64 && !common::addOverflow(total, static_cast<UInt64>(end_weight), range))
+            {
+                if (range == 0)
+                    return END;
+                random %= range;
+            }
+            else
+            {
+                /// The weight of `END` grows exponentially past the desired size and does not fit in `UInt64`:
+                /// draw the point in `double`, which keeps the relative weights of the buckets and of `END`.
+                const double point = static_cast<double>(random) * 0x1p-64 * (static_cast<double>(total) + end_weight);
+                if (!(point < static_cast<double>(total)))
+                    return END;
+                random = static_cast<UInt64>(point);
+            }
 
             UInt64 sum = 0;
             for (const auto & elem : buckets)
@@ -1171,18 +1185,18 @@ public:
             }
         }
 
+        /// The additions below are on unvalidated user input (`frequency_add` is unbounded), so do them
+        /// with checked arithmetic and fail closed: a silent `UInt64` wrap would corrupt the histogram
+        /// counters and could degenerate the model into sampling only `END` instead of lowering skew.
+        auto throw_overflow = [&]
+        {
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "The frequency-add parameter value {} is too large: it overflows the frequency counters of the trained Markov model",
+                params.frequency_add);
+        };
+
         if (params.frequency_add)
         {
-            /// The additions below are on unvalidated user input (`frequency_add` is unbounded), so do them
-            /// with checked arithmetic and fail closed: a silent `UInt64` wrap would corrupt the histogram
-            /// counters and could degenerate the model into sampling only `END` instead of lowering skew.
-            auto throw_overflow = [&]
-            {
-                throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                    "The frequency-add parameter value {} is too large: it overflows the frequency counters of the trained Markov model",
-                    params.frequency_add);
-            };
-
             /// `frequency_add` is `size_t`, which is a type distinct from `UInt64` on some platforms
             /// (e.g. Darwin), and the checked arithmetic functions require identical operand types.
             const UInt64 frequency_add = params.frequency_add;
@@ -1218,8 +1232,13 @@ public:
                 UInt64 new_total = 0;
                 for (auto & bucket : histogram.buckets)
                 {
-                    bucket.second = static_cast<UInt64>(static_cast<double>(bucket.second) * (1.0 - params.frequency_desaturate) + average * params.frequency_desaturate);
-                    new_total += bucket.second;
+                    const double desaturated = static_cast<double>(bucket.second) * (1.0 - params.frequency_desaturate) + average * params.frequency_desaturate;
+                    /// Only a huge `frequency_add` brings the counters close enough to 2^64 for the rounding to overflow.
+                    if (!(desaturated < 0x1p64))
+                        throw_overflow();
+                    bucket.second = static_cast<UInt64>(desaturated);
+                    if (common::addOverflow(new_total, bucket.second, new_total))
+                        throw_overflow();
                 }
 
                 histogram.total = new_total;
@@ -1244,7 +1263,7 @@ public:
             while (true)
             {
                 it = table.find(hashContext(code_points.data() + code_points.size() - context_size, code_points.data() + code_points.size()));
-                if (it && it->getMapped().total + it->getMapped().count_end != 0)
+                if (it && (it->getMapped().total != 0 || it->getMapped().count_end != 0))
                     break;
 
                 if (context_size == 0)
