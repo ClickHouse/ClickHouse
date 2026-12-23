@@ -11,7 +11,7 @@ CREATE TABLE t_text (ts DateTime) ENGINE = MergeTree ORDER BY concatWithSeparato
 CREATE TABLE t_text (ts DateTime) ENGINE = MergeTree ORDER BY concatWithSeparatorIgnoreNulls('-', ts, 'x'); -- { serverError BAD_ARGUMENTS }
 CREATE TABLE t_text (ts DateTime) ENGINE = MergeTree ORDER BY format('{}{}', ts, 'x'); -- { serverError BAD_ARGUMENTS }
 CREATE TABLE t_text (ts DateTime, INDEX idx concat(ts, 'x') TYPE bloom_filter) ENGINE = MergeTree ORDER BY tuple(); -- { serverError BAD_ARGUMENTS }
-CREATE TABLE t_text (a Array(DateTime)) ENGINE = MergeTree ORDER BY concat(a, 'x'); -- { serverError BAD_ARGUMENTS }
+CREATE TABLE t_text (a Array(DateTime)) ENGINE = MergeTree ORDER BY concat('x', a); -- { serverError BAD_ARGUMENTS }
 CREATE TABLE t_text (ts Nullable(DateTime64(3))) ENGINE = MergeTree ORDER BY concat(ts, 'x') SETTINGS allow_nullable_key = 1; -- { serverError BAD_ARGUMENTS }
 
 -- A point in time in UTC, strings and numbers are written in the same way everywhere.
@@ -21,6 +21,11 @@ DROP TABLE t_text;
 
 -- Arrays are concatenated as arrays, and a single argument is converted by `toString`.
 CREATE TABLE t_text (a Array(DateTime), b Array(DateTime)) ENGINE = MergeTree ORDER BY concat(a, b);
+DROP TABLE t_text;
+-- A value that follows an array or a tuple is added to it as an element, without being written as text.
+CREATE TABLE t_text (a Array(DateTime), ts DateTime) ENGINE = MergeTree ORDER BY concat(a, ts);
+DROP TABLE t_text;
+CREATE TABLE t_text (t Tuple(DateTime), ts DateTime) ENGINE = MergeTree ORDER BY concat(t, ts, 'x');
 DROP TABLE t_text;
 CREATE TABLE t_text (ts DateTime) ENGINE = MergeTree ORDER BY concat(ts); -- { serverError BAD_ARGUMENTS }
 

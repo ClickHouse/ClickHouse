@@ -8,7 +8,7 @@ DROP TABLE IF EXISTS t_nested_dynamic;
 CREATE TABLE t_nested_dynamic (a Array(Dynamic)) ENGINE = MergeTree ORDER BY toString(a); -- { serverError BAD_ARGUMENTS }
 CREATE TABLE t_nested_dynamic (a Array(Dynamic)) ENGINE = MergeTree ORDER BY CAST(a AS String); -- { serverError BAD_ARGUMENTS }
 CREATE TABLE t_nested_dynamic (a Tuple(x Dynamic, y UInt8)) ENGINE = MergeTree ORDER BY toString(a); -- { serverError BAD_ARGUMENTS }
-CREATE TABLE t_nested_dynamic (a Array(Dynamic)) ENGINE = MergeTree ORDER BY concat(a, 'x'); -- { serverError BAD_ARGUMENTS }
+CREATE TABLE t_nested_dynamic (a Array(Dynamic)) ENGINE = MergeTree ORDER BY concat('x', a); -- { serverError BAD_ARGUMENTS }
 CREATE TABLE t_nested_dynamic (j JSON) ENGINE = MergeTree ORDER BY toString(j); -- { serverError BAD_ARGUMENTS }
 CREATE TABLE t_nested_dynamic (d Dynamic) ENGINE = MergeTree ORDER BY toString(d); -- { serverError BAD_ARGUMENTS }
 
