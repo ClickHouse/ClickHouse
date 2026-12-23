@@ -11,6 +11,7 @@
 #include <Core/ProtocolDefines.h>
 #include <Core/Field.h>
 #include <Core/Block.h>
+#include <Core/UUID.h>
 #include <Columns/IColumn.h>
 #include <Columns/ColumnsNumber.h>
 #include <Common/Exception.h>
@@ -21,6 +22,7 @@ namespace DB::ErrorCodes
 }
 
 using namespace DB;
+using namespace std::literals;
 
 namespace
 {
@@ -99,6 +101,26 @@ DistributedQueryTaskStatus deserialize(const String & bytes)
     out.read(rb, DBMS_MIN_PROTOCOL_VERSION_WITH_SERVER_QUERY_TIME_IN_PROGRESS);
     EXPECT_TRUE(rb.eof()) << "reader left bytes unread";
     return out;
+}
+
+String serialize(const DistributedQueryTaskStatuses & reply)
+{
+    WriteBufferFromOwnString wb;
+    reply.write(wb);
+    wb.finalize();
+    return wb.str();
+}
+
+/// The reply is written as `bytes`, and reading `bytes` loses no field.
+void expectGoldenBytes(const DistributedQueryTaskStatuses & reply, std::string_view bytes)
+{
+    EXPECT_EQ(serialize(reply), bytes);
+
+    ReadBufferFromString rb(bytes);
+    DistributedQueryTaskStatuses out;
+    out.read(rb);
+    EXPECT_TRUE(rb.eof()) << "reader left bytes unread";
+    EXPECT_EQ(serialize(out), bytes);
 }
 
 /// One-row block of UInt64 columns, used to hand-craft meta blocks of other schemas.
@@ -347,4 +369,101 @@ TEST(TaskStatusSerialization, TrailingBytesInsidePayloadAreSkipped)
     ASSERT_TRUE(out.logs.has_value());
     EXPECT_EQ(out.logs->begin_offset, 1u);
     EXPECT_EQ(out.logs->rows.rows(), 1u);
+}
+
+/// The bytes of a reply are fixed: a coordinator of another release reads them. Do not update them for a change of the
+/// format, write the new layout only for a coordinator that reads it.
+TEST(TaskStatusSerialization, GoldenBytesOfStatusesReply)
+{
+    DistributedQueryTaskStatuses reply;
+    auto & running = reply.entries.emplace_back(DistributedQueryTaskStatusEntry{.task_id = "t1", .status = {}}).status;
+    running.status = "Running";
+    running.progress.read_rows = 1;
+    running.progress.read_bytes = 2;
+    running.progress.total_rows_to_read = 3;
+    running.progress.total_bytes_to_read = 99;
+    running.progress.written_rows = 4;
+    running.progress.written_bytes = 5;
+    running.progress.elapsed_ns = 300;
+    auto & failed = reply.entries.emplace_back(DistributedQueryTaskStatusEntry{.task_id = "t2", .status = {}}).status;
+    failed.status = "Failed";
+    failed.error_message = "boom";
+    failed.error_code = 395;
+
+    expectGoldenBytes(reply,
+        "\x02" "Ok"
+        "\x02"                      /// number of tasks
+        "\x02" "t1"
+        "\x07" "Running"
+        "\x00"                      /// error message
+        "\x01\x02\x03"              /// progress: read rows, read bytes, total rows; the total bytes are not written
+        "\x04\x05\xAC\x02"          /// progress: written rows, written bytes, elapsed nanoseconds
+        "\x00\x00\x00\x00"          /// error code
+        "\x00"                      /// end of the payloads
+        "\x02" "t2"
+        "\x06" "Failed"
+        "\x04" "boom"
+        "\x00\x00\x00\x00\x00\x00"  /// progress
+        "\x8B\x01\x00\x00"          /// error code
+        "\x00"sv);                  /// end of the payloads
+
+    DistributedQueryTaskStatuses lost;
+    lost.query_known = false;
+    expectGoldenBytes(lost,
+        "\x0A" "Query lost"
+        "\x00"sv);                  /// number of tasks
+}
+
+/// As above, for the logs and the query condition cache entries that follow the fixed part of a status.
+TEST(TaskStatusSerialization, GoldenBytesOfStatusPayloads)
+{
+    UUID table_id;
+    UUIDHelpers::getHighBytes(table_id) = 0x0001020304050607ull;
+    UUIDHelpers::getLowBytes(table_id) = 0x08090A0B0C0D0E0Full;
+
+    DistributedQueryTaskStatuses reply;
+    auto & finished = reply.entries.emplace_back(DistributedQueryTaskStatusEntry{.task_id = "t1", .status = {}}).status;
+    finished.status = "Finished";
+    finished.logs = TaskLogsPayload{.begin_offset = 7, .dropped_total = 2, .rows = makeLogRows(1)};
+    finished.query_condition_cache_entries = std::make_shared<QueryConditionCacheDelta::Entries>(QueryConditionCacheDelta::Entries{{
+        .table_id = table_id,
+        .part_name = "all_1_1_0",
+        .condition_hash = 300,
+        .condition = "equals(v, 42)",
+        .unmatched_marks = MarkRanges{{0, 3}, {7, 9}},
+        .marks_count = 10,
+        .has_final_mark = true}});
+
+    expectGoldenBytes(reply,
+        "\x02" "Ok"
+        "\x01"                      /// number of tasks
+        "\x02" "t1"
+        "\x08" "Finished"
+        "\x00"                      /// error message
+        "\x00\x00\x00\x00\x00\x00"  /// progress
+        "\x00\x00\x00\x00"          /// error code
+
+        "\x01" "\x8B\x02"          /// logs: tag, length
+        "\x02" "\x01"              /// counters: columns, rows
+        "\x0C" "begin_offset" "\x06" "UInt64" "\x07\x00\x00\x00\x00\x00\x00\x00"
+        "\x0D" "dropped_total" "\x06" "UInt64" "\x02\x00\x00\x00\x00\x00\x00\x00"
+        "\x08" "\x01"              /// lines: columns, rows
+        "\x0A" "event_time" "\x08" "DateTime" "\xE8\x03\x00\x00"
+        "\x17" "event_time_microseconds" "\x06" "UInt32" "\xD0\x07\x00\x00"
+        "\x09" "host_name" "\x06" "String" "\x0B" "worker-host"
+        "\x08" "query_id" "\x06" "String" "\x0C" "q::stage_0_0"
+        "\x09" "thread_id" "\x06" "UInt64" "\x2A\x00\x00\x00\x00\x00\x00\x00"
+        "\x08" "priority" "\x04" "Int8" "\x03"
+        "\x06" "source" "\x06" "String" "\x08" "Executor"
+        "\x04" "text" "\x06" "String" "\x0D" "some log line"
+
+        "\x02" "\x32"              /// query condition cache: tag, length
+        "\x01"                      /// number of entries
+        "\x07\x06\x05\x04\x03\x02\x01\x00\x0F\x0E\x0D\x0C\x0B\x0A\x09\x08"
+        "\x09" "all_1_1_0"
+        "\xAC\x02"                  /// condition hash
+        "\x0D" "equals(v, 42)"
+        "\x0A" "\x01"              /// number of marks, has the final mark
+        "\x02" "\x00\x03" "\x07\x09" /// mark ranges
+        "\x00"sv);                  /// end of the payloads
 }
