@@ -17,9 +17,14 @@ fi
 
 function flush_code()
 {
-    local out code origin
-    out=$($CLICKHOUSE_CLIENT -q "SYSTEM FLUSH DISTRIBUTED $1" 2>&1)
-    code=$(echo "$out" | sed -n 's/^Code: \([0-9]*\)\..*/\1/p' | head -n 1)
+    local out code origin _
+    # A shard that refuses the first file of a batch closes the connection, so writing the rest of the batch
+    # can fail with NETWORK_ERROR (210). The batch stays queued and the next flush sends it again.
+    for _ in {1..10}; do
+        out=$($CLICKHOUSE_CLIENT -q "SYSTEM FLUSH DISTRIBUTED $1" 2>&1)
+        code=$(echo "$out" | sed -n 's/^Code: \([0-9]*\)\..*/\1/p' | head -n 1)
+        [ "$code" = 210 ] || break
+    done
     if [ -z "$code" ]; then
         echo "$1 ok"
         return
@@ -39,9 +44,11 @@ function run_case()
         CREATE TABLE $dist (d Dynamic) ENGINE = Distributed($cluster, currentDatabase(), $dst, 1) SETTINGS $settings;
         SYSTEM STOP DISTRIBUTED SENDS $dist;
         -- RowBinary with binary-encoded types: the value Array(...N...(UInt8)) [[...7...]] is stored without type inference.
+        -- Both inserts have the same form, so the batch sender puts the two files into one batch.
         INSERT INTO $dist SELECT d FROM format(RowBinary, 'd Dynamic', unhex(concat(repeat('1E', $N), '01', repeat('01', $N), '07')))
             SETTINGS distributed_foreground_insert = 0, prefer_localhost_replica = 0;
-        INSERT INTO $dist SETTINGS distributed_foreground_insert = 0, prefer_localhost_replica = 0 VALUES (42);
+        INSERT INTO $dist SELECT d FROM format(RowBinary, 'd Dynamic', unhex('012A'))
+            SETTINGS distributed_foreground_insert = 0, prefer_localhost_replica = 0;
     "
     flush_code "$dist"
     flush_code "$dist"
