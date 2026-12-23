@@ -359,18 +359,26 @@ bool tryResetColumnUUIDsInStructureString(const String & structure, String & res
     String error;
     const char * start = structure.data();
     const char * end = start + structure.size();
-    ASTPtr declarations_ast = tryParseQuery(
-        parser,
-        start,
-        end,
-        error,
-        /*hilite=*/false,
-        "column declaration list",
-        /*allow_multi_statements=*/false,
-        /*max_query_size=*/0,
-        DBMS_DEFAULT_MAX_PARSER_DEPTH,
-        DBMS_DEFAULT_MAX_PARSER_BACKTRACKS,
-        /*skip_insignificant=*/true);
+    ASTPtr declarations_ast;
+    try
+    {
+        declarations_ast = tryParseQuery(
+            parser,
+            start,
+            end,
+            error,
+            /*hilite=*/false,
+            "column declaration list",
+            /*allow_multi_statements=*/false,
+            /*max_query_size=*/0,
+            DBMS_DEFAULT_MAX_PARSER_DEPTH,
+            DBMS_DEFAULT_MAX_PARSER_BACKTRACKS,
+            /*skip_insignificant=*/true);
+    }
+    catch (const Exception &)
+    {
+        return false;
+    }
     if (!declarations_ast)
         return false;
 
@@ -710,18 +718,27 @@ bool tryParseColumnsListFromString(
 
     const char * start = structure.data();
     const char * end = structure.data() + structure.size();
-    ASTPtr columns_list_raw = tryParseQuery(
-        parser,
-        start,
-        end,
-        error,
-        false,
-        "columns declaration list",
-        false,
-        settings[Setting::max_query_size],
-        settings[Setting::max_parser_depth],
-        settings[Setting::max_parser_backtracks],
-        true);
+    ASTPtr columns_list_raw;
+    try
+    {
+        columns_list_raw = tryParseQuery(
+            parser,
+            start,
+            end,
+            error,
+            false,
+            "columns declaration list",
+            false,
+            settings[Setting::max_query_size],
+            settings[Setting::max_parser_depth],
+            settings[Setting::max_parser_backtracks],
+            true);
+    }
+    catch (const Exception &)
+    {
+        error = getCurrentExceptionMessage(false);
+        return false;
+    }
     if (!columns_list_raw)
         return false;
 
