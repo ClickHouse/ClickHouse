@@ -9,3 +9,5 @@
 0
 -- an unaligned join pads the shorter array, so a filter on the default value must read all rows
 2501
+-- the padding of a LEFT join is not taken for a key that is the same function
+1

@@ -222,7 +222,7 @@ static std::optional<StreamDisjointnessProperty> applyStreamDisjointness(
         /// `ArrayJoinStep::toActionsDAG` records exploded columns as `ARRAY_JOIN` nodes so the key check can reject
         /// dependencies through them, rather than matching an element to its source array of the same name.
         /// Other key columns remain traceable to the partitioning expression.
-        property->column_actions.mergeInplace(array_join->toActionsDAG());
+        property->column_actions.mergeInplace(array_join->toActionsDAG(/*with_left_padding=*/false));
         return property;
     }
 

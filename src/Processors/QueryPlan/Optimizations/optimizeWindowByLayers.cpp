@@ -36,7 +36,7 @@ ReadFromMergeTree * findReading(QueryPlan::Node & node, std::optional<ActionsDAG
     else if (const auto * filter_step = typeid_cast<const FilterStep *>(step))
         expression = &filter_step->getExpression();
     else if (const auto * array_join_step = typeid_cast<const ArrayJoinStep *>(step))
-        expression = &array_join_dag.emplace(array_join_step->toActionsDAG());
+        expression = &array_join_dag.emplace(array_join_step->toActionsDAG(/*with_left_padding=*/false));
     else
         return nullptr;
 

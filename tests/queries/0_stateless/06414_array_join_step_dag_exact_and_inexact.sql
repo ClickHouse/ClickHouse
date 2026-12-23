@@ -25,3 +25,10 @@ SELECT '-- an unaligned join pads the shorter array, so a filter on the default 
 SELECT count() FROM t_aj_dag ARRAY JOIN arr AS x, brr AS y WHERE x = 0 SETTINGS enable_unaligned_array_join = 1;
 
 DROP TABLE t_aj_dag;
+
+SELECT '-- the padding of a LEFT join is not taken for a key that is the same function';
+DROP TABLE IF EXISTS t_aj_dag_pad;
+CREATE TABLE t_aj_dag_pad (a Array(UInt32)) ENGINE = MergeTree ORDER BY tuple() PARTITION BY length(emptyArrayToSingle(a));
+INSERT INTO t_aj_dag_pad SELECT range(1 + number % 8) FROM numbers(4096);
+SELECT countIf(explain LIKE '%Skip stream merging: 1%') FROM (EXPLAIN actions = 1 SELECT DISTINCT x, emptyArrayToSingle(a) FROM t_aj_dag_pad LEFT ARRAY JOIN a AS x SETTINGS force_distinct_partitions_independently = 1);
+DROP TABLE t_aj_dag_pad;

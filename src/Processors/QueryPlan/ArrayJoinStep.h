@@ -41,9 +41,9 @@ public:
     [[nodiscard]] bool isLeft() const { return array_join.is_left; }
     [[nodiscard]] bool isUnaligned() const { return is_unaligned; }
 
-    /// the step as arrayJoin(col), or arrayJoin(emptyArrayToSingle(col)) for LEFT over an array
-    [[nodiscard]] ActionsDAG toActionsDAG() const;
-    /// false when toActionsDAG gives other rows than the step: unaligned, or LEFT over a map
+    /// the step as arrayJoin(col); the padding is emptyArrayToSingle for LEFT over an array
+    [[nodiscard]] ActionsDAG toActionsDAG(bool with_left_padding) const;
+    /// false when the padded DAG gives other rows than the step: unaligned, or LEFT over a map
     [[nodiscard]] bool hasExactActionsDAG() const;
 
     [[nodiscard]] bool canFuseElementFilter() const { return !element_filter && only_sizes_columns.empty(); }

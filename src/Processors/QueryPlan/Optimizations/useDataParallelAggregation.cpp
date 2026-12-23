@@ -67,7 +67,7 @@ void buildKeyDAG(const QueryPlan::Node & node, std::optional<ActionsDAG> & dag)
     else if (const auto * filter = typeid_cast<const FilterStep *>(step))
         appendExpression(dag, filter->getExpression());
     else if (const auto * array_join = typeid_cast<const ArrayJoinStep *>(step))
-        appendExpression(dag, array_join->toActionsDAG());
+        appendExpression(dag, array_join->toActionsDAG(/*with_left_padding=*/false));
 }
 
 }

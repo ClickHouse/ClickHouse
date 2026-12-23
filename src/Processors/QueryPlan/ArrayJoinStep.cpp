@@ -74,7 +74,7 @@ bool ArrayJoinStep::hasExactActionsDAG() const
     return !is_unaligned && (!array_join.is_left || std::ranges::all_of(array_join.columns, left_is_exact));
 }
 
-ActionsDAG ArrayJoinStep::toActionsDAG() const
+ActionsDAG ArrayJoinStep::toActionsDAG(bool with_left_padding) const
 {
     ActionsDAG dag(getInputHeaders().front()->getNamesAndTypesList());
     for (const auto & name : array_join.columns)
@@ -85,7 +85,7 @@ ActionsDAG ArrayJoinStep::toActionsDAG() const
             std::erase(dag.getOutputs(), array);
             continue;
         }
-        if (array_join.is_left && isArray(array->result_type))
+        if (with_left_padding && array_join.is_left && isArray(array->result_type))
             array = &dag.addFunction(std::make_shared<FunctionToOverloadResolverAdaptor>(FunctionEmptyArrayToSingle::createImpl()), {array}, {});
         /// the alias keeps the column name, the index still sees arrayJoin(col)
         dag.addOrReplaceInOutputs(dag.addAlias(dag.addArrayJoin(*array, {}), name));

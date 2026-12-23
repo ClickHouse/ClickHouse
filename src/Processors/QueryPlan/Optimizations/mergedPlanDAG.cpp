@@ -434,7 +434,7 @@ std::optional<Built> tryBuildFromStep(QueryPlan::Node & node, VectorWithMemoryTr
     {
         if (!array_join_step->hasExactActionsDAG())
             return {};
-        const auto step_dag = array_join_step->toActionsDAG();
+        const auto step_dag = array_join_step->toActionsDAG(/*with_left_padding=*/true);
 
         auto built = std::move(children.front());
 
