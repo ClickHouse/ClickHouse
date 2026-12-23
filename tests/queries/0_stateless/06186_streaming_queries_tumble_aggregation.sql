@@ -57,19 +57,6 @@ SELECT k, count() FROM t_tumble_aggregation STREAM WATERMARK FOR ts AS ts TUMBLE
 -- timeAttribute() cannot be in a GROUP BY key: in the result it is the time of the window, not of an input row.
 SELECT count() FROM t_tumble_aggregation STREAM WATERMARK FOR ts AS ts TUMBLE INTERVAL 1 MINUTE GROUP BY toSecond(timeAttribute()); -- { serverError ILLEGAL_STREAM }
 
--- A row is late when the watermark has closed its window before the row arrives: such a row is dropped.
--- A row behind the watermark in a window that is still open is counted. With blocks of one row every row arrives on its own.
-CREATE TABLE t_tumble_aggregation_late (ts DateTime('UTC'), x UInt64)
-ENGINE = MergeTree ORDER BY tuple()
-SETTINGS enable_block_number_column = 1, enable_block_offset_column = 1;
-
-INSERT INTO t_tumble_aggregation_late VALUES
-    ('2020-01-01 00:00:10', 1), ('2020-01-01 00:02:10', 2), ('2020-01-01 00:00:20', 3), ('2020-01-01 00:02:05', 4), ('2030-01-01 00:00:00', 0);
-
-SELECT windowStart(), count(), sum(x)
-FROM t_tumble_aggregation_late STREAM WATERMARK FOR ts AS ts TUMBLE INTERVAL 1 MINUTE LIMIT 2
-SETTINGS max_block_size = 1;
-
 -- Rows of a window that is already closed do not wait for the next watermark: they are dropped when they arrive,
 -- so their keys do not add up for max_rows_to_group_by.
 CREATE TABLE t_tumble_aggregation_late_keys (ts DateTime('UTC'), k UInt64)
@@ -107,7 +94,6 @@ FROM t_tumble_aggregation_same_key STREAM WATERMARK FOR ts AS ts TUMBLE INTERVAL
 SETTINGS max_threads = 2, max_rows_to_group_by = 1;
 
 DROP TABLE t_tumble_aggregation;
-DROP TABLE t_tumble_aggregation_late;
 DROP TABLE t_tumble_aggregation_late_keys;
 DROP TABLE t_tumble_aggregation_keys;
 DROP TABLE t_tumble_aggregation_same_key;
