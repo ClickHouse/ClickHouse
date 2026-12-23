@@ -1,7 +1,7 @@
 #include <Columns/ColumnConst.h>
 #include <Functions/IFunction.h>
 #include <Interpreters/IJoin.h>
-#include <Interpreters/TableJoin.h>
+#include <Interpreters/JoinSpec.h>
 #include <Processors/QueryPlan/BuildRuntimeFilterStep.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/FilterStep.h>
@@ -78,7 +78,7 @@ void tryMarkJoin(QueryPlan::Node & node)
         return;
 
     /// A set-operation join starts the build only after its probe side has a row, so this would deadlock.
-    if (join_step->getJoin()->getTableJoin().setOperation() != JoinSetOperation::None)
+    if (join_step->getJoin()->getJoinSpec().set_operation != JoinSetOperation::None)
         return;
 
     auto * reading = findProbeSideReading(node.children[0]);

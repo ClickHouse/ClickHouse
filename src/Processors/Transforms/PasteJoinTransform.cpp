@@ -11,7 +11,8 @@
 #include <Columns/ColumnsNumber.h>
 #include <Columns/IColumn.h>
 #include <IO/WriteHelpers.h>
-#include <Interpreters/TableJoin.h>
+#include <Interpreters/IJoin.h>
+#include <Interpreters/JoinSpec.h>
 #include <Parsers/ASTTablesInSelectQuery.h>
 #include <Processors/Port.h>
 #include <Processors/Transforms/PasteJoinTransform.h>
@@ -37,11 +38,11 @@ PasteJoinAlgorithm::PasteJoinAlgorithm(
     if (input_headers.size() != 2)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "PasteJoinAlgorithm requires exactly two inputs");
 
-    auto strictness = table_join->getTableJoin().strictness();
+    auto strictness = table_join->getJoinSpec().strictness;
     if (strictness != JoinStrictness::Any && strictness != JoinStrictness::All)
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "PasteJoinAlgorithm is not implemented for strictness {}", strictness);
 
-    auto kind = table_join->getTableJoin().kind();
+    auto kind = table_join->getJoinSpec().kind;
     if (!isPaste(kind))
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "PasteJoinAlgorithm is not implemented for kind {}", kind);
 }

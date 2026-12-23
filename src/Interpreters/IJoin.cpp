@@ -37,11 +37,11 @@ JoinResultPtr IJoinResult::createFromChunk(Chunk chunk)
     return std::make_unique<JoinResultFromChunk>(std::move(chunk));
 }
 
-static const JoinSpec & getJoinSpecOf(const IJoin & join)
+const JoinSpec & IJoin::getJoinSpec() const
 {
-    const auto & spec = join.getTableJoin().getJoinSpec();
+    const auto & spec = getTableJoin().getJoinSpec();
     if (!spec)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "{} has no join specification", join.getName());
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "{} has no join specification", getName());
     return *spec;
 }
 
@@ -66,7 +66,7 @@ Block IJoin::getTotalsBlock() const
     const auto & chunk = getTotals();
     if (!chunk)
         return {};
-    return getJoinSpecOf(*this).right_header->cloneWithColumns(chunk->getColumns());
+    return getJoinSpec().right_header->cloneWithColumns(chunk->getColumns());
 }
 
 static Block makeBlock(const Block & header, Chunk chunk)
@@ -81,17 +81,17 @@ static Block makeBlock(const Block & header, Chunk chunk)
 
 Block IJoin::makeLeftBlock(Chunk chunk) const
 {
-    return makeBlock(*getJoinSpecOf(*this).left_header, std::move(chunk));
+    return makeBlock(*getJoinSpec().left_header, std::move(chunk));
 }
 
 Block IJoin::makeRightBlock(Chunk chunk) const
 {
-    return makeBlock(*getJoinSpecOf(*this).right_header, std::move(chunk));
+    return makeBlock(*getJoinSpec().right_header, std::move(chunk));
 }
 
 VectorWithMemoryTracking<JoinColumnSource> IJoin::getConcatenatedResultSources() const
 {
-    const auto & spec = getJoinSpecOf(*this);
+    const auto & spec = getJoinSpec();
     const size_t left_columns = spec.left_header->columns();
     const size_t right_columns = spec.right_header->columns();
 
@@ -106,13 +106,12 @@ VectorWithMemoryTracking<JoinColumnSource> IJoin::getConcatenatedResultSources()
 
 Block IJoin::getResultHeader() const
 {
-    const auto & spec = getJoinSpecOf(*this);
+    const auto & spec = getJoinSpec();
 
     ColumnsWithTypeAndName columns;
     for (const auto & source : getResultSources())
     {
-        const auto & header = source.side == JoinTableSide::Left ? *spec.left_header : *spec.right_header;
-        const auto & column = header.getByPosition(source.position);
+        const auto & column = spec.getHeader(source.side).getByPosition(source.position);
         /// A join returns full columns, and a header of the specification can have a constant or no column.
         columns.emplace_back(column.type->createColumn(), column.type, column.name);
     }

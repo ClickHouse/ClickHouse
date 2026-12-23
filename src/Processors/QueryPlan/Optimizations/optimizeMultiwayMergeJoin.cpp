@@ -7,7 +7,7 @@
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <Interpreters/FullSortingMergeJoin.h>
-#include <Interpreters/TableJoin.h>
+#include <Interpreters/JoinSpec.h>
 #include <Processors/QueryPlan/CreateSetAndFilterOnTheFlyStep.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/JoinStep.h>
@@ -36,14 +36,13 @@ const FullSortingMergeJoin * getMemberJoin(const QueryPlan::Node & node)
     if (!merge_join || merge_join->isParallel())
         return nullptr;
 
-    const auto & table_join = join->getTableJoin();
-    if (table_join.kind() != JoinKind::Inner || table_join.strictness() != JoinStrictness::All
-        || !table_join.oneDisjunct() || table_join.getMixedJoinExpression())
+    const auto & join_spec = join->getJoinSpec();
+    if (join_spec.kind != JoinKind::Inner || join_spec.strictness != JoinStrictness::All
+        || join_spec.clauses.size() != 1 || join_spec.mixed)
         return nullptr;
 
-    const auto & clause = table_join.getOnlyClause();
-    if (!clause.analyzer_left_filter_condition_column_name.empty() || !clause.analyzer_right_filter_condition_column_name.empty()
-        || clause.key_names_left.empty() || clause.key_names_left.size() != clause.key_names_right.size())
+    const auto & clause = join_spec.clauses.front();
+    if (clause.left_condition || clause.right_condition)
         return nullptr;
 
     if (!join_step->primary_key_sharding.empty() || join->getTotals())
@@ -51,7 +50,7 @@ const FullSortingMergeJoin * getMemberJoin(const QueryPlan::Node & node)
 
     for (size_t side = 0; side < 2; ++side)
     {
-        const auto & keys = side == 0 ? clause.key_names_left : clause.key_names_right;
+        const auto keys = join_spec.getKeyNames(clause, side == 0 ? JoinTableSide::Left : JoinTableSide::Right);
         const auto & sort_node = *node.children[side];
         const auto * sorting = typeid_cast<const SortingStep *>(sort_node.step.get());
         if (!sorting || !sorting->isSortingForMergeJoin() || sorting->hasPartitions() || sorting->getScatterPartitions() != 0)
@@ -116,10 +115,13 @@ Group collectGroup(QueryPlan::Node & root, int null_direction)
 
     auto push_join = [&](QueryPlan::Node & node)
     {
-        const auto & clause = typeid_cast<const JoinStep &>(*node.step).getJoin()->getTableJoin().getOnlyClause();
-        group.equalities.emplace_back(clause.key_names_left, clause.key_names_right);
-        stack.push({node.children[1], clause.key_names_right});
-        stack.push({node.children[0], clause.key_names_left});
+        const auto & join_spec = typeid_cast<const JoinStep &>(*node.step).getJoin()->getJoinSpec();
+        const auto & clause = join_spec.getOnlyClause();
+        auto left_keys = join_spec.getKeyNames(clause, JoinTableSide::Left);
+        auto right_keys = join_spec.getKeyNames(clause, JoinTableSide::Right);
+        group.equalities.emplace_back(left_keys, right_keys);
+        stack.push({node.children[1], std::move(right_keys)});
+        stack.push({node.children[0], std::move(left_keys)});
     };
 
     push_join(root);

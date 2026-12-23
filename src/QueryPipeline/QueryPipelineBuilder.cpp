@@ -10,6 +10,7 @@
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/IJoin.h>
 #include <Interpreters/MaterializedCTE.h>
+#include <Interpreters/JoinSpec.h>
 #include <Interpreters/TableJoin.h>
 #include <Processors/ConcatProcessor.h>
 #include <Processors/DelayedPortsProcessor.h>
@@ -456,7 +457,7 @@ std::unique_ptr<QueryPipelineBuilder> QueryPipelineBuilder::joinPipelinesYShaped
     /// Gated reads are not supported by this join pipeline shape; fall back to ungated reading.
     terminatePendingSealInputs(*left, collected_processors);
     terminatePendingSealInputs(*right, collected_processors);
-    if ((left->getNumStreams() != 1 || right->getNumStreams() != 1) && join->getTableJoin().kind() == JoinKind::Paste)
+    if ((left->getNumStreams() != 1 || right->getNumStreams() != 1) && join->getJoinSpec().kind == JoinKind::Paste)
     {
         left->pipe.resize(1);
         right->pipe.resize(1);
@@ -464,9 +465,10 @@ std::unique_ptr<QueryPipelineBuilder> QueryPipelineBuilder::joinPipelinesYShaped
     else if (left->getNumStreams() != 1 || right->getNumStreams() != 1)
     {
         /// `MergeJoinTransform` below takes exactly one input per side.
-        const auto & on_clause = join->getTableJoin().getOnlyClause();
-        mergeToSingleSortedStream(*left, on_clause.key_names_left, max_block_size, collected_processors);
-        mergeToSingleSortedStream(*right, on_clause.key_names_right, max_block_size, collected_processors);
+        const auto & join_spec = join->getJoinSpec();
+        const auto & clause = join_spec.getOnlyClause();
+        mergeToSingleSortedStream(*left, join_spec.getKeyNames(clause, JoinTableSide::Left), max_block_size, collected_processors);
+        mergeToSingleSortedStream(*right, join_spec.getKeyNames(clause, JoinTableSide::Right), max_block_size, collected_processors);
     }
 
     if (left->hasTotals() || right->hasTotals())
@@ -474,7 +476,7 @@ std::unique_ptr<QueryPipelineBuilder> QueryPipelineBuilder::joinPipelinesYShaped
 
     SharedHeaders inputs = {left->getSharedHeader(), right->getSharedHeader()};
 
-    if (join->getTableJoin().kind() == JoinKind::Paste)
+    if (join->getJoinSpec().kind == JoinKind::Paste)
     {
         auto joining = std::make_shared<PasteJoinTransform>(join, inputs, out_header, max_block_size);
         auto result = mergePipelines(std::move(left), std::move(right), std::move(joining), collected_processors);

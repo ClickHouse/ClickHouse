@@ -14,7 +14,8 @@
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/PreparedSets.h>
 #include <Interpreters/Set.h>
-#include <Interpreters/TableJoin.h>
+#include <Interpreters/IJoin.h>
+#include <Interpreters/JoinSpec.h>
 #include <Parsers/ASTWindowDefinition.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
 #include <Processors/QueryPlan/PartsSplitter.h>
@@ -248,9 +249,9 @@ QueryPlan::Node * findReadingStep(QueryPlan::Node & node, FindReadingStepContext
 
         if (join_ptr)
         {
-            const auto & table_join = join_ptr->getTableJoin();
-            auto kind = table_join.kind();
-            auto strictness = table_join.strictness();
+            const auto & join_spec = join_ptr->getJoinSpec();
+            auto kind = join_spec.kind;
+            auto strictness = join_spec.strictness;
             /// Grace hash join scatters rows into buckets by hash, destroying the input order, so
             /// it never preserves the left stream's order. `MergeJoin` and `SpillingHashJoin`
             /// preserve it only on request: `canPreserveLeftBlockOrder` reports whether the later
@@ -1549,9 +1550,9 @@ InputOrderInfoPtr buildInputOrderInfo(
                 find_reading_ctx.traversed_joins,
                 [](const IJoin * join)
                 {
-                    const auto & table_join = join->getTableJoin();
-                    const auto strictness = table_join.strictness();
-                    return table_join.kind() != JoinKind::Left
+                    const auto & join_spec = join->getJoinSpec();
+                    const auto strictness = join_spec.strictness;
+                    return join_spec.kind != JoinKind::Left
                         || (strictness != JoinStrictness::All && strictness != JoinStrictness::Any);
                 });
             if (join_requires_virtual_rows && optimization_settings.read_in_order_through_join != 2

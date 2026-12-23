@@ -11,7 +11,8 @@
 #include <Interpreters/Context.h>
 #include <Analyzer/Utils.h>
 #include <Interpreters/PreparedSets.h>
-#include <Interpreters/TableJoin.h>
+#include <Interpreters/IJoin.h>
+#include <Interpreters/JoinSpec.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
 #include <Processors/QueryPlan/BuildRuntimeFilterStep.h>
 #include <Processors/QueryPlan/CreatingSetsStep.h>
@@ -424,7 +425,7 @@ void collectLazyReads(const QueryPlan::Node & branch_root, CoordinatedReads & re
 size_t canonicalChild(const QueryPlan::Node & node, size_t index)
 {
     if (const auto * join_step = typeid_cast<const JoinStep *>(node.step.get());
-        join_step && node.children.size() == 2 && isRight(join_step->getJoin()->getTableJoin().kind()))
+        join_step && node.children.size() == 2 && isRight(join_step->getJoin()->getJoinSpec().kind))
     {
         /// Only ever the two children of this join: the caller walks indices of one plan and declines
         /// before that when the two plans' child counts differ, so a node with two children is asked

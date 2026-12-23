@@ -22,6 +22,7 @@ namespace ErrorCodes
 }
 
 class TableJoin;
+struct JoinSpec;
 class IChunksStream;
 using ChunksStreamPtr = std::shared_ptr<IChunksStream>;
 
@@ -151,6 +152,9 @@ public:
     [[nodiscard]] virtual std::string getAlgorithm() const = 0;
 
     [[nodiscard]] virtual const TableJoin & getTableJoin() const = 0;
+
+    /// The columns that the join reads and returns, by position in the headers of its inputs.
+    [[nodiscard]] const JoinSpec & getJoinSpec() const;
 
     /// The `join_any_take_last_row` setting: for `ANY` joins it selects the last matching right-side
     /// row instead of the first one. It is not part of `TableJoin`, it is baked into the concrete

@@ -1,6 +1,7 @@
 #include <AggregateFunctions/AggregateFunctionFactory.h>
+#include <DataTypes/DataTypeNullable.h>
 #include <Interpreters/FullSortingMergeJoin.h>
-#include <Interpreters/TableJoin.h>
+#include <Interpreters/JoinSpec.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/FillingStep.h>
@@ -264,7 +265,7 @@ private:
                     return false;
 
                 /// PASTE JOIN aligns rows from both sides by position, so sorting of its inputs is not redundant
-                if (join_step->getJoin()->getTableJoin().kind() == JoinKind::Paste)
+                if (join_step->getJoin()->getJoinSpec().kind == JoinKind::Paste)
                     return false;
             }
 

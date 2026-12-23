@@ -27,18 +27,19 @@ static size_t tryConvertOuterJoinToInnerJoinLegacy(QueryPlan::Node * parent_node
         return 0;
 
     const auto & table_join = join->getJoin()->getTableJoin();
+    const auto & join_spec = join->getJoin()->getJoinSpec();
 
     /// Any JOIN issue https://github.com/ClickHouse/ClickHouse/issues/66447
     /// Anti JOIN issue https://github.com/ClickHouse/ClickHouse/issues/67156
-    if (table_join.strictness() != JoinStrictness::All)
+    if (join_spec.strictness != JoinStrictness::All)
         return 0;
 
     /// TODO: Support join_use_nulls
     if (table_join.joinUseNulls())
         return 0;
 
-    bool check_left_stream = table_join.kind() == JoinKind::Right || table_join.kind() == JoinKind::Full;
-    bool check_right_stream = table_join.kind() == JoinKind::Left || table_join.kind() == JoinKind::Full;
+    bool check_left_stream = join_spec.kind == JoinKind::Right || join_spec.kind == JoinKind::Full;
+    bool check_right_stream = join_spec.kind == JoinKind::Left || join_spec.kind == JoinKind::Full;
 
     if (!check_left_stream && !check_right_stream)
         return 0;
@@ -63,7 +64,7 @@ static size_t tryConvertOuterJoinToInnerJoinLegacy(QueryPlan::Node * parent_node
     auto updated_table_join = std::make_shared<TableJoin>(table_join);
     updated_table_join->setKind(JoinKind::Inner);
 
-    auto updated_join_spec = std::make_shared<JoinSpec>(*join->getJoinSpec());
+    auto updated_join_spec = std::make_shared<JoinSpec>(join_spec);
     updated_join_spec->kind = JoinKind::Inner;
     updated_table_join->setJoinSpec(updated_join_spec);
 

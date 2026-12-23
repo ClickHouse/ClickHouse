@@ -4,6 +4,7 @@
 
 #include <Interpreters/ExpressionAnalyzer.h>
 #include <Interpreters/ExpressionActions.h>
+#include <Interpreters/JoinSpec.h>
 #include <Interpreters/TableJoin.h>
 #include <Interpreters/JoinUtils.h>
 #include <Processors/Port.h>
@@ -34,7 +35,7 @@ namespace ErrorCodes
 
 bool JoiningTransform::readsProbeRowFirst(const IJoin & join)
 {
-    return join.getTableJoin().setOperation() != JoinSetOperation::None && !isRight(join.getTableJoin().kind());
+    return join.getJoinSpec().set_operation != JoinSetOperation::None && !isRight(join.getJoinSpec().kind);
 }
 
 JoiningTransform::JoiningTransform(
@@ -56,8 +57,8 @@ JoiningTransform::JoiningTransform(
     , max_block_size(max_block_size_)
     , match_counter(std::move(match_counter_))
 {
-    if (const auto & actions = join->getTableJoin().getMixedJoinExpression())
-        set_spillables.add(actions->getActionsDAG());
+    if (const auto & mixed = join->getJoinSpec().mixed)
+        set_spillables.add(mixed->actions->getActionsDAG());
 
     if (on_totals)
         totals_sources = join->getResultSources();
@@ -654,8 +655,8 @@ DelayedJoinedBlocksTransform::DelayedJoinedBlocksTransform(size_t num_streams, J
     : IProcessor(InputPorts{}, OutputPorts(num_streams, Block()))
     , join(std::move(join_))
 {
-    if (const auto & actions = join->getTableJoin().getMixedJoinExpression())
-        set_spillables.add(actions->getActionsDAG());
+    if (const auto & mixed = join->getJoinSpec().mixed)
+        set_spillables.add(mixed->actions->getActionsDAG());
 }
 
 void DelayedJoinedBlocksTransform::work()

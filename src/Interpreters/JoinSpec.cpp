@@ -5,6 +5,10 @@
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/IDataType.h>
 #include <Interpreters/JoinUtils.h>
+#include <Processors/QueryPlan/IQueryPlanStep.h>
+#include <Processors/QueryPlan/QueryPlanFormat.h>
+
+#include <fmt/ranges.h>
 
 namespace DB
 {
@@ -99,14 +103,71 @@ void JoinSpec::validate() const
     for (size_t i = 0; i < outputs.size(); ++i)
     {
         const auto & source = outputs[i];
-        const Block & header = source.side == JoinTableSide::Left ? *left_header : *right_header;
-        const auto & column = getColumn(header, source.position, source.side, "output");
+        const auto & column = getColumn(getHeader(source.side), source.position, source.side, "output");
         const auto & result = result_header->getByPosition(i);
         if (column.name != result.name || !column.type->equals(*result.type))
             throw Exception(ErrorCodes::LOGICAL_ERROR,
                 "The join output {} of type {} at position {} reads column {} of type {} of the {} input",
                 result.name, result.type->getName(), i, column.name, column.type->getName(), toString(source.side));
     }
+}
+
+const JoinClauseSpec & JoinSpec::getOnlyClause() const
+{
+    if (clauses.size() != 1)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Expected a join with one clause, got {}: {}", clauses.size(), formatClauses());
+    return clauses.front();
+}
+
+Names JoinSpec::getKeyNames(const JoinClauseSpec & clause, JoinTableSide side) const
+{
+    const auto & header = getHeader(side);
+    Names names;
+    names.reserve(clause.keys.size());
+    for (const auto & key : clause.keys)
+        names.push_back(header.getByPosition(side == JoinTableSide::Left ? key.left : key.right).name);
+    return names;
+}
+
+String JoinSpec::formatClauses() const
+{
+    Strings formatted;
+    for (const auto & clause : clauses)
+    {
+        String text = fmt::format("({}) = ({})",
+            fmt::join(getKeyNames(clause, JoinTableSide::Left), ", "), fmt::join(getKeyNames(clause, JoinTableSide::Right), ", "));
+        if (clause.left_condition)
+            text += " AND " + left_header->getByPosition(*clause.left_condition).name;
+        if (clause.right_condition)
+            text += " AND " + right_header->getByPosition(*clause.right_condition).name;
+        formatted.push_back("[" + text + "]");
+    }
+    return fmt::format("{}", fmt::join(formatted, "; "));
+}
+
+String JoinSpec::formatClausesPretty(const ExplainFormatSettings & settings) const
+{
+    auto format_column = [&](JoinTableSide side, size_t position)
+    {
+        return QueryPlanFormat::formatColumnPretty(getHeader(side).getByPosition(position).name, settings.pretty_names);
+    };
+
+    Strings formatted;
+    for (const auto & clause : clauses)
+    {
+        Strings parts;
+        for (const auto & key : clause.keys)
+            parts.push_back(fmt::format("{} {} {}",
+                format_column(JoinTableSide::Left, key.left), key.null_safe ? "<=>" : "=", format_column(JoinTableSide::Right, key.right)));
+        if (clause.left_condition)
+            parts.push_back(format_column(JoinTableSide::Left, *clause.left_condition));
+        if (clause.right_condition)
+            parts.push_back(format_column(JoinTableSide::Right, *clause.right_condition));
+
+        const bool needs_parens = clauses.size() > 1 && parts.size() > 1;
+        formatted.push_back(fmt::format("{}{}{}", needs_parens ? "(" : "", fmt::join(parts, " AND "), needs_parens ? ")" : ""));
+    }
+    return fmt::format("{}", fmt::join(formatted, " OR "));
 }
 
 }

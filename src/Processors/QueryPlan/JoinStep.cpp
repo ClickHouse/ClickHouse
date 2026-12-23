@@ -57,7 +57,7 @@ std::string getExecutedJoinAlgorithm(const IJoin & join, bool use_sharding)
 VectorWithMemoryTracking<std::pair<String, String>> describeJoinActions(const JoinPtr & join, const ExplainFormatSettings & settings)
 {
     VectorWithMemoryTracking<std::pair<String, String>> description;
-    const auto & table_join = join->getTableJoin();
+    const auto & join_spec = join->getJoinSpec();
 
     auto to_lower = [](String & s)
     {
@@ -65,8 +65,8 @@ VectorWithMemoryTracking<std::pair<String, String>> describeJoinActions(const Jo
             [](unsigned char c) { return std::tolower(c); });
     };
 
-    String kind = toString(table_join.kind());
-    String strictness = toString(table_join.strictness());
+    String kind = toString(join_spec.kind);
+    String strictness = toString(join_spec.strictness);
 
     if (settings.pretty)
     {
@@ -79,22 +79,22 @@ VectorWithMemoryTracking<std::pair<String, String>> describeJoinActions(const Jo
     description.emplace_back("Algorithm", join->getName());
 
     /// A cartesian join has no `ON`, so only a folded `ON` has a value to show.
-    if (const auto * constant_join = typeid_cast<const ConstantJoin *>(join.get()); constant_join && !isCrossOrComma(table_join.kind()))
+    if (const auto * constant_join = typeid_cast<const ConstantJoin *>(join.get()); constant_join && !isCrossOrComma(join_spec.kind))
         description.emplace_back("Constant expression value", constant_join->getPredicateValue() ? "true" : "false");
 
-    if (table_join.strictness() == JoinStrictness::Asof)
-        description.emplace_back("ASOF inequality", toString(table_join.getAsofInequality()));
+    if (join_spec.strictness == JoinStrictness::Asof)
+        description.emplace_back("ASOF inequality", toString(join_spec.asof));
 
-    if (!table_join.getClauses().empty())
+    if (!join_spec.clauses.empty())
     {
         if (settings.pretty)
-            description.emplace_back("Join conditions", TableJoin::formatClausesPretty(table_join.getClauses(), settings));
+            description.emplace_back("Join conditions", join_spec.formatClausesPretty(settings));
         else
-            description.emplace_back("Clauses", TableJoin::formatClauses(table_join.getClauses(), true /*short_format*/));
+            description.emplace_back("Clauses", join_spec.formatClauses());
     }
 
-    if (const auto & mixed_expression = table_join.getMixedJoinExpression())
-        description.emplace_back("Residual filter", mixed_expression->getSampleBlock().dumpNames());
+    if (join_spec.mixed)
+        description.emplace_back("Residual filter", join_spec.mixed->actions->getSampleBlock().dumpNames());
 
     return description;
 }
@@ -392,8 +392,8 @@ StepAnalyzer JoinStep::makeAnalyzer() const
 
     analyzer.join_cardinality = [join_ptr = join](const StepAnalysisReport & report, UInt64 output_rows)
     {
-        const auto & table_join = join_ptr->getTableJoin();
-        return joinMatchedOutputRows(report, output_rows, table_join.kind(), table_join.strictness());
+        const auto & spec = join_ptr->getJoinSpec();
+        return joinMatchedOutputRows(report, output_rows, spec.kind, spec.strictness);
     };
 
     /// A join counts nothing unless the query runs with the analyze mode on, so with it off there

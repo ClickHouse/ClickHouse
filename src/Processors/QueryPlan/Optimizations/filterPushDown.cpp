@@ -56,7 +56,7 @@
 #include <Interpreters/ActionsDAGTraversal.h>
 #include <Interpreters/ArrayJoinAction.h>
 #include <Interpreters/JoinUtils.h>
-#include <Interpreters/TableJoin.h>
+#include <Interpreters/JoinSpec.h>
 #include <fmt/format.h>
 #include <algorithm>
 #include <array>
@@ -814,23 +814,23 @@ static size_t tryPushDownOverJoinStep(QueryPlan::Node * parent_node, QueryPlan::
       */
 
     const auto & join_header = child->getOutputHeader();
-    const TableJoin * table_join_ptr = nullptr;
+    const JoinSpec * join_spec = nullptr;
     if (join)
-        table_join_ptr = &join->getJoin()->getTableJoin();
+        join_spec = &join->getJoin()->getJoinSpec();
     else if (filled_join)
-        table_join_ptr = &filled_join->getJoin()->getTableJoin();
+        join_spec = &filled_join->getJoin()->getJoinSpec();
 
     const auto & left_stream_input_header = child->getInputHeaders().front();
     const auto & right_stream_input_header = child->getInputHeaders().back();
 
-    if (table_join_ptr && table_join_ptr->kind() == JoinKind::Full)
+    if (join_spec && join_spec->kind == JoinKind::Full)
         return 0;
     if (logical_join && logical_join->getJoinOperator().kind == JoinKind::Full)
         return 0;
 
     /// PASTE JOIN aligns rows from both sides by position, and pushing filters
     /// to either side may change relative alignment
-    if ((table_join_ptr && table_join_ptr->kind() == JoinKind::Paste)
+    if ((join_spec && join_spec->kind == JoinKind::Paste)
         || (logical_join && logical_join->getJoinOperator().kind == JoinKind::Paste))
         return 0;
 
@@ -840,24 +840,19 @@ static size_t tryPushDownOverJoinStep(QueryPlan::Node * parent_node, QueryPlan::
     /// a null key of a plain equality matches nothing, same for a key equivalent to it
     NameSet null_rejecting_equivalent_columns;
 
-    bool has_single_clause = table_join_ptr && table_join_ptr->getClauses().size() == 1;
+    bool has_single_clause = join_spec && join_spec->clauses.size() == 1;
     if (has_single_clause && !filled_join)
     {
-        const auto & join_clause = table_join_ptr->getClauses()[0];
-        size_t key_names_size = join_clause.key_names_left.size();
-
-        for (size_t i = 0; i < key_names_size; ++i)
+        for (const auto & key : join_spec->clauses.front().keys)
         {
-            const auto & left_table_key_name = join_clause.key_names_left[i];
-            const auto & right_table_key_name = join_clause.key_names_right[i];
-            const auto & left_table_column = left_stream_input_header->getByName(left_table_key_name);
-            const auto & right_table_column = right_stream_input_header->getByName(right_table_key_name);
+            const auto & left_table_column = left_stream_input_header->getByPosition(key.left);
+            const auto & right_table_column = right_stream_input_header->getByPosition(key.right);
 
             if (!areTypesIdentical(*left_table_column.type, *right_table_column.type))
                 continue;
 
-            equivalent_left_stream_column_to_right_stream_column[left_table_key_name] = right_table_column;
-            equivalent_right_stream_column_to_left_stream_column[right_table_key_name] = left_table_column;
+            equivalent_left_stream_column_to_right_stream_column[left_table_column.name] = right_table_column;
+            equivalent_right_stream_column_to_left_stream_column[right_table_column.name] = left_table_column;
         }
     }
     else if (logical_join)
@@ -939,9 +934,9 @@ static size_t tryPushDownOverJoinStep(QueryPlan::Node * parent_node, QueryPlan::
     bool left_stream_filter_push_down_input_columns_available = true;
     bool right_stream_filter_push_down_input_columns_available = true;
 
-    if (table_join_ptr && table_join_ptr->kind() == JoinKind::Left)
+    if (join_spec && join_spec->kind == JoinKind::Left)
         right_stream_filter_push_down_input_columns_available = false;
-    else if (table_join_ptr && table_join_ptr->kind() == JoinKind::Right)
+    else if (join_spec && join_spec->kind == JoinKind::Right)
         left_stream_filter_push_down_input_columns_available = false;
 
     if (logical_join && logical_join->getJoinOperator().kind == JoinKind::Left)
@@ -953,7 +948,7 @@ static size_t tryPushDownOverJoinStep(QueryPlan::Node * parent_node, QueryPlan::
       * 1. Right side is already filled. Example: JOIN with Dictionary.
       * 2. ASOF Right join is not supported.
       */
-    bool allow_push_down_to_right = join && join->allowPushDownToRight() && table_join_ptr && table_join_ptr->strictness() != JoinStrictness::Asof;
+    bool allow_push_down_to_right = join && join->allowPushDownToRight() && join_spec && join_spec->strictness != JoinStrictness::Asof;
     if (logical_join)
     {
         bool has_logical_lookup = typeid_cast<JoinStepLogicalLookup *>(child_node->children.back()->step.get());
@@ -1215,8 +1210,8 @@ static size_t tryPushDownOverJoinStep(QueryPlan::Node * parent_node, QueryPlan::
         && !isSensitiveToEvaluationCount(filter->getExpression())
         && filterResultForNotMatchedRows(filter->getExpression(), filter->getFilterColumnName(), Block{}) == FilterResult::FALSE;
 
-    const JoinKind join_kind = logical_join ? logical_join->getJoinOperator().kind : table_join_ptr->kind();
-    const JoinStrictness join_strictness = logical_join ? logical_join->getJoinOperator().strictness : table_join_ptr->strictness();
+    const JoinKind join_kind = logical_join ? logical_join->getJoinOperator().kind : join_spec->kind;
+    const JoinStrictness join_strictness = logical_join ? logical_join->getJoinOperator().strictness : join_spec->strictness;
     const bool left_stream_only_matched = join_kind == JoinKind::Right && join_strictness != JoinStrictness::Semi;
     const bool right_stream_only_matched = join_kind == JoinKind::Left && join_strictness != JoinStrictness::Semi;
 
