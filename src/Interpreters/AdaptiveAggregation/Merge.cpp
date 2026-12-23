@@ -1256,34 +1256,66 @@ size_t Aggregator::collectAdaptiveTableStatistics(
             batched_ranks = 0;
         };
 
+        const auto add_rank = [&](UInt64 count, const auto & hash_of)
+        {
+            if (bins)
+            {
+                if (extremum_bins)
+                    bins->addExtreme(hash_of(), count);
+                else
+                    bins->add(hash_of(), count);
+            }
+            if (max_count_per_bucket)
+            {
+                UInt64 & maximum = (*max_count_per_bucket)[adaptiveCountBin(hash_of()) / adaptive_count_bins_per_bucket];
+                maximum = std::max(maximum, count);
+            }
+            if (table_threshold)
+            {
+                rank_batch[batched_ranks++] = count;
+                if (batched_ranks == rank_batch.size())
+                    offer_ranks();
+            }
+        };
+
+        /// A finalized rank reads its state, which sits in arena memory in creation order, unrelated to the cell order:
+        /// the states are prefetched as the scan reaches their cells and finalized a batch at a time.
+        static constexpr size_t finalize_batch_size = 128;
+        const size_t rank_offset = offsets_of_aggregate_states[params.bucket_top_k_rank_index];
+        const size_t rank_state_bytes = scratch ? aggregate_functions[params.bucket_top_k_rank_index]->sizeOfData() : 0;
+        const bool needs_hash = bins || max_count_per_bucket;
+        PaddedPODArray<AggregateDataPtr> batch_places;
+        PaddedPODArray<UInt64> batch_hashes;
+        PaddedPODArray<UInt64> batch_keys;
+        const auto finalize_batch = [&]
+        {
+            if (batch_places.empty())
+                return;
+            const auto ranks = finalizeBucketTopKRanks(batch_places, *scratch, batch_keys, arena);
+            for (size_t i = 0; i < ranks.size(); ++i)
+                add_rank(ranks[i], [&] { return batch_hashes[i]; });
+            batch_places.clear();
+            batch_hashes.clear();
+        };
+
         const auto add = [&](auto & table)
         {
             forEachMappedCellWithHashOnDemand(
                 table,
                 [&](AggregateDataPtr & mapped, const auto & hash_of)
                 {
-                    if (bins || max_count_per_bucket || table_threshold)
+                    if (scratch)
                     {
-                        const UInt64 count = bucketTopKRank(mapped, scratch.get(), arena);
-                        if (bins)
-                        {
-                            if (extremum_bins)
-                                bins->addExtreme(hash_of(), count);
-                            else
-                                bins->add(hash_of(), count);
-                        }
-                        if (max_count_per_bucket)
-                        {
-                            UInt64 & maximum = (*max_count_per_bucket)[adaptiveCountBin(hash_of()) / adaptive_count_bins_per_bucket];
-                            maximum = std::max(maximum, count);
-                        }
-                        if (table_threshold)
-                        {
-                            rank_batch[batched_ranks++] = count;
-                            if (batched_ranks == rank_batch.size())
-                                offer_ranks();
-                        }
+                        for (size_t line = 0; line < rank_state_bytes; line += CH_CACHE_LINE_SIZE)
+                            __builtin_prefetch(mapped + rank_offset + line);
+                        batch_places.push_back(mapped);
+                        if (needs_hash)
+                            batch_hashes.push_back(hash_of());
+                        if (batch_places.size() == finalize_batch_size)
+                            finalize_batch();
                     }
+                    else if (bins || max_count_per_bucket || table_threshold)
+                        add_rank(bucketTopKRank(mapped, nullptr, arena), hash_of);
                     for (size_t i : adaptive_parallel_merge_indices)
                         work += aggregate_functions[i]->getEstimatedMergeWork(mapped + offsets_of_aggregate_states[i]);
                 });
@@ -1297,6 +1329,7 @@ size_t Aggregator::collectAdaptiveTableStatistics(
         {
             add(method.data);
         }
+        finalize_batch();
         if (batched_ranks)
             offer_ranks();
 
@@ -1737,7 +1770,8 @@ Aggregator::AggregatedChunks Aggregator::mergeAndConvertAdaptiveBucketImpl(
         {
             const auto & chunk = unit_chunks.front();
             PaddedPODArray<UInt64> rank_keys;
-            std::span<const UInt64> ranks = bucketTopKRanks(chunk.chunk, rank_keys);
+            std::span<const UInt64> ranks
+                = bucketTopKRanks(*chunk.chunk.getColumns()[params.keys_size + params.bucket_top_k_rank_index], rank_keys);
             /// The conversion outputs a kept NULL key first (see `convertOneBucketToChunkTopKImpl`). When the
             /// threshold took a rank of it before the merge, its exact rank replaces that one instead of
             /// being offered again, because an offer counts a group once.

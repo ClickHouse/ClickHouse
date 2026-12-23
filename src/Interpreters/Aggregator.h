@@ -2101,15 +2101,20 @@ private:
     /// `insertResultInto` leaves the state valid for the merge and the conversion that follow.
     UInt64 finalizeBucketTopKRank(AggregateDataPtr place, IColumn & scratch, Arena * arena) const;
 
+    /// The ranks of the groups with states `places`, as `finalizeBucketTopKRank` reads them, mapped like `bucketTopKRanks`:
+    /// the results are finalized into `scratch`, emptied first, whose row `i` is the result of `places[i]`.
+    [[nodiscard]] std::span<const UInt64> finalizeBucketTopKRanks(
+        const PaddedPODArray<AggregateDataPtr> & places, IColumn & scratch, PaddedPODArray<UInt64> & keys, Arena * arena) const;
+
     /// The rank of the group with the aggregate states at `mapped` when `Params::bucket_top_k` is set: its
     /// count, kept in the cell for a lone `count`, or the distinct count of its `uniqExact` or `uniqExactIf`
     /// rank or the rank key of its `max` or `min`, finalized into `scratch`.
     UInt64 bucketTopKRank(AggregateDataPtr & mapped, IColumn * scratch, Arena * arena) const;
 
-    /// The ranks of the groups in a chunk of the final conversion when `Params::bucket_top_k` is set: the
-    /// result column of the aggregate `Params::bucket_top_k_rank_index`, which is `UInt64` for a count rank. An
-    /// `Extremum` rank is mapped to its keys in `keys`, which the span then refers to.
-    [[nodiscard]] std::span<const UInt64> bucketTopKRanks(const Chunk & chunk, PaddedPODArray<UInt64> & keys) const;
+    /// The ranks in `column`, a result column of the aggregate `Params::bucket_top_k_rank_index` when `Params::bucket_top_k`
+    /// is set, which is `UInt64` for a count rank. An `Extremum` rank is mapped to its keys in `keys`, which the span then
+    /// refers to.
+    [[nodiscard]] std::span<const UInt64> bucketTopKRanks(const IColumn & column, PaddedPODArray<UInt64> & keys) const;
 
     /// `merged_group_count`, when non-null, receives the number of groups merged for the bucket:
     /// every group of the bucket (see `convertOneBucketToChunk`), or, with the top-K threshold
