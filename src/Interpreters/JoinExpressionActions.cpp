@@ -1,5 +1,6 @@
 #include <Interpreters/JoinExpressionActions.h>
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <ranges>
 #include <stack>
@@ -182,6 +183,13 @@ JoinExpressionActions::JoinExpressionActions(
         throw Exception(error_code, "Got {} input sides for {} input nodes in dag: {}",
                         input_sides.size(), input_nodes.size(), actions_dag_.dumpDAG());
 
+    /// Each header column is read by exactly one input.
+    std::array<std::unordered_map<std::string_view, size_t>, 2> unread_columns;
+    for (const auto & column : left_header)
+        ++unread_columns[0][column.name];
+    for (const auto & column : right_header)
+        ++unread_columns[1][column.name];
+
     for (size_t i = 0; i < input_nodes.size(); ++i)
     {
         if (input_nodes[i]->type != ActionsDAG::ActionType::INPUT)
@@ -189,9 +197,12 @@ JoinExpressionActions::JoinExpressionActions(
                             i, actions_dag_.dumpDAG());
         const bool is_left = input_sides[i] == JoinTableSide::Left;
         const auto & column_name = input_nodes[i]->result_name;
-        if (!(is_left ? left_header : right_header).has(column_name))
-            throw Exception(error_code, "Input node {} of the {} side is not in its header: [{}] [{}]",
+        auto & side_columns = unread_columns[is_left ? 0 : 1];
+        auto it = side_columns.find(column_name);
+        if (it == side_columns.end() || it->second == 0)
+            throw Exception(error_code, "Input node {} of the {} side has no unread column of that name in its header: [{}] [{}]",
                             column_name, toString(input_sides[i]), left_header.dumpNames(), right_header.dumpNames());
+        --it->second;
         expression_sources[input_nodes[i]].set(is_left ? 0 : 1);
     }
 

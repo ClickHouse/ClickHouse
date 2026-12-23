@@ -29,6 +29,8 @@ Join missing DAG input INCORRECT_DATA
 Join extra column INCORRECT_DATA
 Join extra column version 2 INCORRECT_DATA
 Join input not in headers INCORRECT_DATA
+Join duplicate input INCORRECT_DATA
+Join duplicate input version 2 INCORRECT_DATA
 Join no output columns INCORRECT_DATA
 Set from a subquery executed 0
 GatherSend over a set from a subquery INCORRECT_DATA

@@ -170,6 +170,7 @@ def join(nodes, inputs, outputs, sides=None):
 
 # The inputs of the `ActionsDAG` of a `Join` step must be the columns of its two inputs, and it must have outputs.
 AB = [inp("a", U8), inp("b", U8)]
+AAB = [inp("a", U8), inp("a", U8), inp("b", U8)]
 for label, nodes, outputs, left, right, sides in (
         ("well-formed", AB, [0, 1], [("a", U8)], [("b", U8)], None),
         ("well-formed version 2", AB, [0, 1], [("a", U8)], [("b", U8)], [b"\x00", b"\x01"]),
@@ -177,6 +178,8 @@ for label, nodes, outputs, left, right, sides in (
         ("extra column", AB, [0, 1], [("a", U8)], [("b", U8), ("c", U8)], None),
         ("extra column version 2", AB, [0, 1], [("a", U8), ("x", U8)], [("b", U8)], [b"\x00", b"\x01"]),
         ("input not in headers", AB, [0, 1], [("a", U8)], [("c", U8)], None),
+        ("duplicate input", AAB, [0, 2], [("a", U8), ("c", U8)], [("b", U8)], None),
+        ("duplicate input version 2", AAB, [0, 2], [("a", U8), ("c", U8)], [("b", U8)], [b"\x00", b"\x00", b"\x01"]),
         ("no output columns", AB, [], [("a", U8)], [("b", U8)], None)):
     run(f"Join {label}", "Join", join(nodes, list(range(len(nodes))), outputs, sides),
         [("a", U8), ("b", U8)] if outputs else [], [("ReadNothing", b"", left), ("ReadNothing", b"", right)],
