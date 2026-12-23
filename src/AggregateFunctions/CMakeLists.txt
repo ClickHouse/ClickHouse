@@ -7,6 +7,7 @@ extract_into_parent_list(clickhouse_aggregate_functions_sources dbms_sources
     AggregateFunctionFactory.cpp # AggregateFunctionFactory::instance() Used many times
     Combinators/AggregateFunctionCombinatorFactory.cpp # AggregateFunctionCombinatorFactory::instance() Used by AggregateFunctionFactory.cpp
     AggregateFunctionCount.cpp # Used in optimizeUseAggregateProjection.cpp
+    Combinators/AggregateFunctionTuple.cpp # The typeinfo of AggregateFunctionTuple is used by Analyzer/Resolve/resolveFunction.cpp
     IAggregateFunction.cpp # For AggregateFunctionCount.cpp, WindowTransform.cpp, FunctionsConversion.cpp...
     parseAggregateFunctionParameters.cpp # getAggregateFunctionNameAndParametersArray, getAggregateFunctionParametersArray (Graphite.cpp, ExpressionAnalyzer.cpp)
 )
