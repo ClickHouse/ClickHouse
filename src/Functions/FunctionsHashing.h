@@ -1363,7 +1363,8 @@ private:
 
     /// The bytes of a number of a type that has no branch of its own in `executeAny`: `DateTime64`, `Time`, `Time64`,
     /// intervals, `BFloat16`, the decimals and the big integers. The hash is the one of `executeGeneric`, which hashes
-    /// a `LowCardinality` column of numbers. Returns whether the column is one of numbers.
+    /// a `LowCardinality` column of numbers. Without `in_register`: with it, `xxHash32` is slower on 8 bytes.
+    /// Returns whether the column is one of numbers.
     template <bool first>
     bool executeNumberBytes(
         const KeyColumnsType & key_cols, const IDataType & type, const IColumn * column, typename ColumnVector<ToType>::Container & vec_to) const
@@ -1379,13 +1380,13 @@ private:
         switch (values.sizeOfValueIfFixed())
         {
             case 2:
-                executeFixedSizeType<ValueBytesHash<2, reverse_bytes, true>, first>(key_cols, column, vec_to);
+                executeFixedSizeType<ValueBytesHash<2, reverse_bytes, false>, first>(key_cols, column, vec_to);
                 return true;
             case 4:
-                executeFixedSizeType<ValueBytesHash<4, reverse_bytes, true>, first>(key_cols, column, vec_to);
+                executeFixedSizeType<ValueBytesHash<4, reverse_bytes, false>, first>(key_cols, column, vec_to);
                 return true;
             case 8:
-                executeFixedSizeType<ValueBytesHash<8, reverse_bytes, true>, first>(key_cols, column, vec_to);
+                executeFixedSizeType<ValueBytesHash<8, reverse_bytes, false>, first>(key_cols, column, vec_to);
                 return true;
             case 16:
                 executeFixedSizeType<ValueBytesHash<16, reverse_bytes, false>, first>(key_cols, column, vec_to);
