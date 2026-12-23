@@ -51,7 +51,8 @@ INSERT INTO strings VALUES
     (43, '26FD 1F3FD', '⛽🏽'),
     (44, '1F44D 301 1F3FD', '👍́🏽'),
     (45, '1F469 200D 2695 FE0E', '👩‍⚕︎'),
-    (46, '00A9 200D 231A FE0E', '©‍⌚︎');
+    (46, '00A9 200D 231A FE0E', '©‍⌚︎'),
+    (47, '270C FE0F 1F3FD', '✌️🏽');
 
 SELECT n, name, lengthUTF8(s) = length(splitByChar(' ', name)) AS code_points, visibleWidth(s) FROM strings ORDER BY n;
 

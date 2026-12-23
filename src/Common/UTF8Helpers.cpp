@@ -311,9 +311,12 @@ private:
             /// A text presentation selector ends an emoji sequence (UTS #51).
             if (code_point == variation_selector_15)
                 after_pictograph = false;
-            /// An emoji that is narrow as text is wide as an emoji.
+            /// An emoji that is narrow as text is wide as an emoji, and an emoji modifier after it still applies (UTS #51).
             if (code_point == variation_selector_16 && after_base)
+            {
+                after_modifier_base = modifies;
                 return widen(2);
+            }
             return 0;
         }
 
