@@ -15,4 +15,12 @@ CREATE HYPOTHETICAL PROJECTION p_b ON t_scope (SELECT a, b, v ORDER BY b);
 SELECT trim(explain) FROM (EXPLAIN WHATIF SELECT * FROM (SELECT a, b, v FROM t_scope WHERE a = 42 AND b = 42 SETTINGS max_rows_to_read = 500))
 WHERE match(trim(explain), '^(status|empirical_status|empirical_reason):');
 
+-- the subquery may read any number of rows, the query around it 500: the scan obeys both, as the read does
+SELECT trim(explain) FROM (EXPLAIN WHATIF SELECT * FROM (SELECT a, b, v FROM t_scope WHERE a = 42 AND b = 42 SETTINGS max_rows_to_read = 0) SETTINGS max_rows_to_read = 500)
+WHERE match(trim(explain), '^(status|empirical_status|empirical_reason):');
+
+-- a byte limit of a scope between them counts too
+SELECT trim(explain) FROM (EXPLAIN WHATIF SELECT * FROM (SELECT * FROM (SELECT a, b, v FROM t_scope WHERE a = 42 AND b = 42 SETTINGS max_bytes_to_read = 0) SETTINGS max_bytes_to_read = 1, read_overflow_mode = 'break'))
+WHERE match(trim(explain), '^(empirical_status|empirical_reason):');
+
 DROP TABLE t_scope;

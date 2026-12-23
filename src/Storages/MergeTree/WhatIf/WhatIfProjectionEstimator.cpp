@@ -19,7 +19,6 @@
 #include <Processors/IProcessor.h>
 #include <Processors/QueryPlan/Optimizations/projectionsCommon.h>
 #include <QueryPipeline/QueryPipeline.h>
-#include <QueryPipeline/SizeLimits.h>
 #include <Storages/MergeTree/AlterConversions.h>
 #include <Storages/MergeTree/WhatIf/HypotheticalProjection.h>
 #include <Storages/MergeTree/KeyCondition.h>
@@ -62,13 +61,10 @@ namespace FailPoints
 
 namespace Setting
 {
-    extern const SettingsUInt64 max_rows_to_read;
-    extern const SettingsUInt64 max_bytes_to_read;
     extern const SettingsUInt64 max_rows_to_group_by;
     extern const SettingsNonZeroUInt64 max_block_size;
     extern const SettingsUInt64 min_insert_block_size_rows;
     extern const SettingsUInt64 min_insert_block_size_bytes;
-    extern const SettingsOverflowMode read_overflow_mode;
     extern const SettingsBool optimize_use_projections;
     extern const SettingsBool force_optimize_projection;
     extern const SettingsBool prefer_optimize_projection;
@@ -313,7 +309,7 @@ Pipe makePartPipe(
             )
         : std::make_shared<AlterConversions>();
 
-    Pipe pipe = createMergeTreeSequentialSource(
+    return createMergeTreeSequentialSource(
         MergeTreeSequentialSourceType::Merge,
         data,
         read_step->getStorageSnapshot(),
@@ -326,22 +322,6 @@ Pipe makePartPipe(
         false,
         false,
         /*allow_remote_fs_prefetch=*/ true);
-
-    /// keep speed limits, the caller checks sizes
-    if (auto query_limits = read_step->getQueryInfo().storage_limits)
-    {
-        auto speed_limits = std::make_shared<StorageLimitsList>(*query_limits);
-        for (auto & entry : *speed_limits)
-        {
-            entry.local_limits.size_limits = {};
-            entry.leaf_limits = {};
-            entry.local_limits.speed_limits.max_execution_time = {};
-        }
-        for (const auto & processor : pipe.getProcessors())
-            processor->setStorageLimits(speed_limits);
-    }
-
-    return pipe;
 }
 
 /// the bytes of a calculated block with its states in memory of the aggregation, and with its states in memory of their own
@@ -394,12 +374,10 @@ String buildProjectionPart(
     const MarkRanges & ranges,
     bool sampled,
     ReadFromMergeTree * read_step,
-    const SizeLimits & read_limits,
+    WhatIfScanBudget & budget,
     bool need_row_bytes,
     bool merged_part,
     bool constant_granularity,
-    UInt64 & total_rows_read,
-    UInt64 & total_bytes_read,
     const ContextPtr & context)
 {
     const auto & proj_key = projection.metadata->getSortingKey();
@@ -410,13 +388,7 @@ String buildProjectionPart(
     if (has_delete_mask && std::ranges::find(columns_to_read, RowExistsColumn::name) == columns_to_read.end())
         columns_to_read.push_back(RowExistsColumn::name);
 
-    Pipe pipe = makePartPipe(part, ranges, columns_to_read, read_step, context);
-    QueryPipeline pipeline(std::move(pipe));
-    pipeline.setProcessListElement(context->getProcessListElement());
-    pipeline.setProgressCallback(context->getProgressCallback());
-    pipeline.setQuota(context->getQuota());
-    /// count against the query's quota
-    pipeline.setNormalizedQueryHash(context->getNormalizedQueryHash());
+    QueryPipeline pipeline = budget.makeScanPipeline(makePartPipe(part, ranges, columns_to_read, read_step, context), *read_step);
     PullingPipelineExecutor executor(pipeline);
 
     /// an aggregate projection part has one row for each group of the part, so the groups of all batches merge first
@@ -522,12 +494,11 @@ String buildProjectionPart(
         if (!block.rows())
             continue;
 
-        total_rows_read += block.rows();
-        total_bytes_read += block.bytes();
+        budget.rows_read += block.rows();
+        budget.bytes_read += block.bytes();
         read_bytes += block.bytes();
         /// past a limit the estimate is unsupported instead of failing the query, reaching it is fine as for the query
-        if ((read_limits.max_rows && total_rows_read > read_limits.max_rows)
-            || (read_limits.max_bytes && total_bytes_read > read_limits.max_bytes))
+        if (budget.pastLimit())
             return "The projection scan hit the read limit of the query (max_rows_to_read / max_bytes_to_read)";
 
         /// key expression and sort need full columns
@@ -894,17 +865,15 @@ bool planScan(
     const RangesInDataParts & baseline_parts,
     bool filters_on_offsets,
     UInt64 projection_scan_budget_rows,
-    const WhatIfScanBudget & budget,
-    const Settings & query_settings)
+    const WhatIfScanBudget & budget)
 {
-    const UInt64 read_limit = query_settings[Setting::max_rows_to_read];
     UInt64 rows_to_scan = 0;
     for (const auto & part_with_ranges : baseline_parts)
     {
         rows_to_scan += part_with_ranges.data_part->rows_count;
         plan.marks_to_scan += part_with_ranges.data_part->index_granularity->getMarksCountWithoutFinal();
     }
-    plan.sample_step = samplingStep(rows_to_scan, plan.marks_to_scan, projection_scan_budget_rows, budget.rowsShare(read_limit));
+    plan.sample_step = samplingStep(rows_to_scan, plan.marks_to_scan, projection_scan_budget_rows, budget.rowsShare());
 
     /// a sample's row offsets are not the part's, so an offset filter can't be applied to it
     if (plan.sample_step > 1 && filters_on_offsets)
@@ -923,9 +892,9 @@ bool planScan(
         plan.ranges.push_back(marksToScan(part_with_ranges.data_part, plan.sample_step));
         rows_planned += part_with_ranges.data_part->index_granularity->getRowsCountInRanges(plan.ranges.back());
     }
-    if (const UInt64 share = budget.rowsShare(read_limit); share != 0 && rows_planned > share)
+    if (const UInt64 share = budget.rowsShare(); share != 0 && rows_planned > share)
     {
-        result.empirical_unsupported_reason = budget.overShareReason(rows_planned, read_limit, "granules");
+        result.empirical_unsupported_reason = budget.overShareReason(rows_planned, "granules");
         return false;
     }
     return true;
@@ -974,21 +943,19 @@ bool buildScenarios(
     const auto & data = read_step->getMergeTreeData();
     const auto mt_settings_ptr = data.getSettings(&projection.settings_changes);
     const auto & mt_settings = *mt_settings_ptr;
-    const auto & query_settings = context->getSettingsRef();
     auto log = getLogger("WhatIfProjectionEstimator");
 
-    /// check read limits by hand
-    const SizeLimits read_limits(
-        query_settings[Setting::max_rows_to_read], query_settings[Setting::max_bytes_to_read], query_settings[Setting::read_overflow_mode]);
-    UInt64 & total_rows_read = budget.rows_read;
-    UInt64 & total_bytes_read = budget.bytes_read;
-
-    if (budget.reachedLimit(read_limits.max_rows, read_limits.max_bytes))
+    /// the scan is not the normal read pipeline, so the budget checks the read limits of the query
+    if (budget.reachedLimit())
     {
         result.empirical_unsupported_reason = "The statement already reached the read limit of the query "
             "(max_rows_to_read / max_bytes_to_read), so the projection is not scanned";
         return false;
     }
+    UInt64 marks_planned = 0;
+    for (const auto & ranges : plan.ranges)
+        marks_planned += ranges.getNumberOfMarks();
+    budget.admitScan(marks_planned, *read_step);
 
     for (auto & scenario : out.scenarios)
         scenario = std::make_shared<HypotheticalProjection>(projection.clone());
@@ -1008,8 +975,8 @@ bool buildScenarios(
         const MarkRanges & ranges = plan.ranges[part_idx];
         ProjectionPartData part_data;
         if (auto reason = buildProjectionPart(
-                part_data, projection, part, ranges, plan.sample_step > 1, read_step, read_limits, adaptive, merged_part,
-                constant_granularity, total_rows_read, total_bytes_read, context);
+                part_data, projection, part, ranges, plan.sample_step > 1, read_step, budget, adaptive, merged_part,
+                constant_granularity, context);
             !reason.empty())
         {
             result.empirical_unsupported_reason = std::move(reason);
@@ -1255,10 +1222,10 @@ bool tryEstimateProjection(
     WhatIfScanBudget & budget,
     const WeighHypotheticalProjection & weigh)
 {
-    /// the scan obeys the read limits of the scope that reads the table
+    /// the scan takes the settings of the scope that reads the table, and the budget its limits and accounting
     const auto context = read_step->getContext();
     ScanPlan plan;
-    if (!planScan(result, plan, baseline_parts, filters_on_offsets, projection_scan_budget_rows, budget, context->getSettingsRef()))
+    if (!planScan(result, plan, baseline_parts, filters_on_offsets, projection_scan_budget_rows, budget))
         return false;
     /// the groups of a sample do not scale to the groups of the part
     if (projection.type == ProjectionDescription::Type::Aggregate && plan.sample_step > 1)

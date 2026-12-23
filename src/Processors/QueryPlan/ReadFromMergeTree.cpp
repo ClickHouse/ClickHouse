@@ -663,9 +663,15 @@ std::shared_ptr<QueryIdHolder> ReadFromMergeTree::AnalysisResult::checkLimits(
         }
     }
 
+    return admitToConcurrentQueries(context_, data_, data_settings_, selected_marks);
+}
+
+std::shared_ptr<QueryIdHolder> ReadFromMergeTree::admitToConcurrentQueries(
+    const Context & context_, const MergeTreeData & data_, const MergeTreeSettings & data_settings_, UInt64 marks)
+{
     if (data_settings_[MergeTreeSetting::max_concurrent_queries] > 0
         && data_settings_[MergeTreeSetting::min_marks_to_honor_max_concurrent_queries] > 0
-        && selected_marks >= data_settings_[MergeTreeSetting::min_marks_to_honor_max_concurrent_queries])
+        && marks >= data_settings_[MergeTreeSetting::min_marks_to_honor_max_concurrent_queries])
     {
         auto query_id = context_.getCurrentQueryId();
         if (!query_id.empty())

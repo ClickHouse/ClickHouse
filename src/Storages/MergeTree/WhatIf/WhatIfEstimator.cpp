@@ -501,8 +501,9 @@ WhatIfResult estimateHypotheticalObjects(
     if (!analysis_ptr)
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "EXPLAIN WHATIF: query analysis result is not available");
     const auto & analysis = *analysis_ptr;
-    /// the holder keeps the statement admitted to `max_concurrent_queries` of the table until it returns
-    const auto query_id_holder = analysis.checkLimits(*read_step->getContext(), data, *read_step->getDataSettings());
+    /// the scans of the estimates are the reads of the statement, so the statement accounts them
+    WhatIfScanBudget scan_budget(*read_step, plan_context);
+    scan_budget.query_id_holder = analysis.checkLimits(*read_step->getContext(), data, *read_step->getDataSettings());
 
     const RangesInDataParts & baseline_parts = analysis.parts_with_ranges;
 
@@ -548,7 +549,6 @@ WhatIfResult estimateHypotheticalObjects(
     const auto & store = context->getHypotheticalObjectStore();
     auto hypo_indexes = store.getForTable(data.getStorageID());
     const auto hypo_projections = store.getProjectionsForTable(data.getStorageID());
-    WhatIfScanBudget scan_budget;
     /// the read limits of a query count all its reads, also the ones that build the sets of `IN` subqueries
     auto count_reads_since = [&](const ProgressValues & before)
     {
