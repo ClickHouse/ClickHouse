@@ -3,6 +3,7 @@
 #include <Common/Exception.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/checkStackSize.h>
 #include <Common/isValidUTF8.h>
 #include <Formats/FormatSettings.h>
 #include <IO/ReadHelpers.h>
@@ -244,6 +245,9 @@ private:
 
     size_t compile(const String & name, UnorderedSetWithMemoryTracking<String> & open)
     {
+        /// A schema is input data, and a message type can be inside of another one any number of times.
+        checkStackSize();
+
         if (const auto position = positions.find(name); position != positions.end())
             return position->second;
 
@@ -438,6 +442,8 @@ private:
 
     void decodeMessage(const ROS2Message & message, CDRReader & reader, WriteBuffer & out) const
     {
+        checkStackSize();
+
         if (message.empty())
         {
             /// ROS 2 gives one byte to a message type without fields.
@@ -565,6 +571,8 @@ private:
 
     void skipMessage(const ROS2Message & message, CDRReader & reader) const
     {
+        checkStackSize();
+
         if (message.empty())
             reader.skip(1);
         for (const auto & field : message)

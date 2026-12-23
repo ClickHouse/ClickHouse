@@ -20,6 +20,9 @@ because the tests do not have that library.
   schema without messages. The statistics count only the schemas and channels
   that have messages, as the writer of rosbag2 does, so the summary section has
   more of them than the statistics say.
+- `unused_schema.mcap` — `unused_channel.mcap` without the schema of the
+  channel that has no messages in the summary section. The data section still
+  has it.
 - `ros2.mcap` — ROS 2 messages written by the reference encoder
   (`mcap-ros2-support`). The type of the channel `/sample` has every kind of
   field: nested messages, strings, arrays of a fixed and of a variable size, a

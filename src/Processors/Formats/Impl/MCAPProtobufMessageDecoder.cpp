@@ -6,6 +6,7 @@
 
 #include <Common/Base64.h>
 #include <Common/Exception.h>
+#include <Common/checkStackSize.h>
 #include <IO/WriteHelpers.h>
 
 #include <google/protobuf/descriptor.h>
@@ -65,6 +66,8 @@ private:
 
     void writeMessage(const ProtobufMessage & value, WriteBuffer & out) const
     {
+        checkStackSize();
+
         const auto * descriptor = value.GetDescriptor();
         const auto * reflection = value.GetReflection();
 

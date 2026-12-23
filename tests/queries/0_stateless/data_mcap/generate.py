@@ -85,6 +85,20 @@ struct.pack_into("<HI", data, record + 17, 2, 3)
 struct.pack_into("<I", data, len(data) - 12, zlib.crc32(data[summary_start : len(data) - 12]))
 (out / "unused_channel.mcap").write_bytes(data)
 
+# The same file without the schema of the channel that has no messages in the summary section, and without the Summary Offset records.
+data = (out / "unused_channel.mcap").read_bytes()
+summary_start = struct.unpack_from("<Q", data, len(data) - 28)[0]
+records = []
+record = summary_start
+while record < len(data) - 37:
+    opcode, size = struct.unpack_from("<BQ", data, record)
+    is_unused_schema = opcode == 0x03 and struct.unpack_from("<H", data, record + 9)[0] == 3
+    if not is_unused_schema and opcode != 0x0E:
+        records.append(data[record : record + 9 + size])
+    record += 9 + size
+footer = struct.pack("<BQQQI", 0x02, 20, summary_start, 0, 0)
+(out / "unused_schema.mcap").write_bytes(data[:summary_start] + b"".join(records) + footer + data[-8:])
+
 # One byte of a message is changed, so the checksum of its chunk does not match.
 data = (out / "uncompressed.mcap").read_bytes()
 assert data.count(b"step 2\"") == 1

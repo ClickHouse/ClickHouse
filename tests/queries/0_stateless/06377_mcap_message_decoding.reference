@@ -57,3 +57,5 @@ schema_name:      std_msgs/msg/String
 Damaged CDR message: a value of 8 bytes is needed at 12, but the message has 17 bytes: While decoding a message of the topic '/damaged' with the schema 'test_msgs/msg/Plain'
 INCORRECT_DATA
 /damaged	17
+=== message types of a schema that are nested too deep ===
+TOO_DEEP_RECURSION

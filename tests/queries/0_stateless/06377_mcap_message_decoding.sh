@@ -50,3 +50,14 @@ $CLICKHOUSE_LOCAL -q "SELECT message FROM file('$DATA_DIR/damaged_message.mcap',
     | grep -o -m1 "Damaged CDR message: a value of 8 bytes is needed at 12, but the message has 17 bytes: While decoding a message of the topic '/damaged' with the schema 'test_msgs/msg/Plain'"
 $CLICKHOUSE_LOCAL -q "SELECT message FROM file('$DATA_DIR/damaged_message.mcap', MCAP) FORMAT Null" 2>&1 | grep -o -m1 'INCORRECT_DATA'
 $CLICKHOUSE_LOCAL -q "SELECT topic, length(data) FROM file('$DATA_DIR/damaged_message.mcap', MCAP) FORMAT TSV"
+
+echo "=== message types of a schema that are nested too deep ==="
+# The file has one schema with 30000 message types, each inside of the previous one, and one message.
+$CLICKHOUSE_LOCAL -q "
+    SELECT message FROM format(MCAP, 'message String', concat(
+        unhex('894d434150300d0a0108000000000000000000000000000000033d2f300000000000010004000000702f4d3007000000726f73326d7367242f3000'),
+        'p/M1 x\n',
+        arrayStringConcat(arrayMap(i -> concat(repeat('=', 80), '\nMSG: p/M', toString(i), '\np/M', toString(i + 1), ' x\n'), range(1, 30000))),
+        repeat('=', 80), '\nMSG: p/M30000\nuint8 x\n',
+        unhex('04150000000000000001000100020000002f780300000063647200000000051b000000000000000100000000000000000000000000000000000000000000010000010f0400000000000000000000000214000000000000000000000000000000000000000000000000000000894d434150300d0a')))
+    FORMAT Null" 2>&1 | grep -o -m1 'TOO_DEEP_RECURSION'

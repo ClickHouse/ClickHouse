@@ -159,8 +159,10 @@ void MCAPFileReader::skipRanges(
 {
     for (const auto & schema : summary.schemas)
         addSchema(schema);
+    /// The summary section can lack the schema of a channel that has no messages. Such a channel is not needed.
     for (const auto & channel : summary.channels)
-        addChannel(channel);
+        if (findIndex(schema_index_by_id, channel.schema_id) != unknown_id)
+            addChannel(channel);
 
     seekable_in = &seekable_in_;
     skipped_ranges = std::move(ranges);
