@@ -114,6 +114,7 @@ constexpr UInt32 checkValue()
 static_assert(checkValue<CRC32IEEE>() == 0xCBF43926);
 static_assert(checkValue<CRC32C>() == 0xE3069283);
 
+/// Single bytes are loaded with `memcpy` everywhere: `UInt8` is `char8_t`, which may not alias the objects of the caller.
 template <typename C>
 [[maybe_unused]] UInt32 crc32Portable(UInt32 crc, const UInt8 * p, size_t size)
 {
@@ -131,7 +132,7 @@ template <typename C>
             ^ tables[0][word >> 56];
     }
     for (; size; ++p, --size)
-        crc = (crc >> 8) ^ tables[0][(crc ^ static_cast<UInt32>(*p)) & 0xFF];
+        crc = (crc >> 8) ^ tables[0][(crc ^ static_cast<UInt32>(unalignedLoad<UInt8>(p))) & 0xFF];
     return crc;
 }
 
@@ -195,7 +196,7 @@ ALWAYS_INLINE UInt32 crc32Tail(UInt32 crc, const UInt8 * p, size_t size)
         p += 2;
     }
     if (size & 1)
-        crc = crcInstruction<C>(crc, static_cast<UInt8>(*p));
+        crc = crcInstruction<C>(crc, unalignedLoad<UInt8>(p));
     return crc;
 }
 
@@ -1352,7 +1353,7 @@ ALWAYS_INLINE UInt32 crc32cSerial(UInt32 crc, const UInt8 * p, size_t size)
         p += 2;
     }
     if (size & 1)
-        res = _mm_crc32_u8(res, *p);
+        res = _mm_crc32_u8(res, unalignedLoad<UInt8>(p));
     return res;
 }
 
@@ -1369,10 +1370,11 @@ ALWAYS_INLINE UInt32 crc32WithoutFolding(UInt32 crc, const UInt8 * p, size_t siz
     return crc32Portable<C>(crc, p, size);
 }
 
-/// The size from which the folding is faster. A chain of the CRC32 instructions takes 8 bytes in 3 cycles, which is
-/// faster than the folding with its reduction for short inputs. This size is found by measurement on Sapphire Rapids.
+/// The size from which the folding is faster. A chain of the CRC32 instructions takes 8 bytes in 3 cycles, and the
+/// instructions of independent calls overlap, which is faster than the folding with its reduction for short inputs.
+/// This size is found by measurement on Sapphire Rapids, for both dependent and independent calls.
 template <typename C>
-constexpr size_t MIN_SIZE_FOR_FOLDING = std::is_same_v<C, CRC32C> ? 128 : 16;
+constexpr size_t MIN_SIZE_FOR_FOLDING = std::is_same_v<C, CRC32C> ? 192 : 16;
 
 /// Takes and returns the checksum, not the register.
 template <typename C>
