@@ -22,6 +22,54 @@ namespace ErrorCodes
 
 using namespace Parquet;
 
+namespace
+{
+
+ColumnPtr concatenateColumns(VectorWithMemoryTracking<ColumnPtr> pieces)
+{
+    if (pieces.size() == 1)
+        return std::move(pieces[0]);
+
+    auto concatenated = IColumn::mutate(std::move(pieces[0]));
+    pieces.erase(pieces.begin());
+    concatenated->prepareForSquashing(pieces, /* factor */ 1);
+    for (auto & piece : pieces)
+    {
+        concatenated->insertRangeFrom(*piece, 0, piece->size());
+        piece.reset();
+    }
+    return concatenated;
+}
+
+Chunk concatenateChunks(Chunks chunks)
+{
+    if (chunks.empty())
+        return {};
+    if (chunks.size() == 1)
+        return std::move(chunks[0]);
+
+    size_t num_rows = 0;
+    VectorWithMemoryTracking<VectorWithMemoryTracking<ColumnPtr>> pieces(chunks[0].getNumColumns());
+    for (auto & chunk : chunks)
+    {
+        num_rows += chunk.getNumRows();
+        auto columns = chunk.detachColumns();
+        for (size_t i = 0; i < pieces.size(); ++i)
+            pieces[i].push_back(std::move(columns[i]));
+    }
+
+    Columns concatenated;
+    concatenated.reserve(pieces.size());
+    for (auto & column_pieces : pieces)
+        concatenated.push_back(concatenateColumns(std::move(column_pieces)));
+
+    Chunk result(std::move(concatenated), num_rows);
+    result.setChunkInfos(chunks[0].getChunkInfos());
+    return result;
+}
+
+}
+
 ParquetBlockOutputFormat::ParquetBlockOutputFormat(
     WriteBuffer & out_,
     SharedHeader header_,
@@ -157,9 +205,7 @@ void ParquetBlockOutputFormat::consume(Chunk chunk)
         size_t num_row_groups = std::max(static_cast<size_t>(1), staging_rows / target_rows);
         size_t row_group_size = (staging_rows - 1) / num_row_groups + 1; // round up
 
-        Chunk concatenated = std::move(staging_chunks[0]);
-        for (size_t i = 1; i < staging_chunks.size(); ++i)
-            concatenated.append(staging_chunks[i]);
+        Chunk concatenated = concatenateChunks(std::move(staging_chunks));
         staging_chunks.clear();
 
         for (size_t offset = 0; offset < staging_rows; offset += row_group_size)
@@ -317,20 +363,7 @@ void ParquetBlockOutputFormat::writeRowGroup(Chunks chunks)
     }
     else
     {
-        Chunk concatenated;
-        for (auto & chunk : chunks)
-        {
-            if (concatenated.empty())
-            {
-                concatenated.swap(chunk);
-            }
-            else
-            {
-                concatenated.append(chunk);
-                chunk.clear(); // free chunk's buffers so memory is released earlier
-            }
-        }
-        writeRowGroupInOneThread(std::move(concatenated));
+        writeRowGroupInOneThread(concatenateChunks(std::move(chunks)));
     }
 }
 
@@ -474,13 +507,7 @@ void ParquetBlockOutputFormat::runTask(Task task, std::unique_lock<std::mutex> &
     {
         lock.unlock();
 
-        IColumn::MutablePtr concatenated = IColumn::mutate(std::move(task.column_pieces[0]));
-        for (size_t i = 1; i < task.column_pieces.size(); ++i)
-        {
-            auto & c = task.column_pieces[i];
-            concatenated->insertRangeFrom(*c, 0, c->size());
-            c.reset();
-        }
+        ColumnPtr concatenated = concatenateColumns(std::move(task.column_pieces));
         task.column_pieces.clear();
 
         VectorWithMemoryTracking<ColumnChunkWriteState> subcolumns;
