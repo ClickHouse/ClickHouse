@@ -3,7 +3,7 @@
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <vector>
 #include <Interpreters/JoinOperator.h>
-#include <Core/ProtocolDefines.h>
+#include <Core/QueryPlanProtocolDefines.h>
 
 #include <Columns/IColumn.h>
 #include <Common/MemoryTrackerUtils.h>
