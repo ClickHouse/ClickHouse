@@ -2,8 +2,9 @@
 #include <Storages/MergeTree/MergeTreeIndexText.h>
 #include <Storages/MergeTree/MergeTreeIndexConditionText.h>
 #include <Storages/MergeTree/PostingListSegment.h>
-#include <absl/container/flat_hash_map.h>
-#include <absl/container/node_hash_map.h>
+#include <Common/AbslFlatHashMap.h>
+#include <Common/AbslFlatHashSet.h>
+#include <Common/AbslNodeHashMap.h>
 #include <mutex>
 
 namespace DB
@@ -29,9 +30,9 @@ public:
     {
     public:
         explicit ReadableRows(std::vector<RowsRange> ranges_);
-        std::optional<RowsRange> clipRowsRange(const RowsRange & rows_range) const;
+        [[nodiscard]] std::optional<RowsRange> clipRowsRange(const RowsRange & rows_range) const;
         PostingList clipPostings(const PostingList & postings);
-        size_t getSizeInBytes() const;
+        [[nodiscard]] size_t getSizeInBytes() const;
 
     private:
         std::vector<RowsRange> ranges;
@@ -82,15 +83,15 @@ public:
 
     explicit TextIndexAnalyzer(const MergeTreeIndexConditionText & condition_text);
 
-    bool alwaysFalse() const { return always_false; }
-    const TokenToPostingsInfosMap & getAllTokenInfos() const { return all_token_infos; }
-    const absl::flat_hash_set<String> & getMissingTokens() const { return missing_tokens; }
-    const QueryBuilder & getQueryBuilder(const TextSearchQuery & query) const;
+    [[nodiscard]] bool alwaysFalse() const { return always_false; }
+    [[nodiscard]] const TokenToPostingsInfosMap & getAllTokenInfos() const { return all_token_infos; }
+    [[nodiscard]] const AbslFlatHashSet<String> & getMissingTokens() const { return missing_tokens; }
+    [[nodiscard]] const QueryBuilder & getQueryBuilder(const TextSearchQuery & query) const;
 
     /// True if at least one active query still depends on this token.
-    bool isTokenNeeded(std::string_view token) const;
+    [[nodiscard]] bool isTokenNeeded(std::string_view token) const;
     /// True if this token's posting list has already been added (embdded or read from disk).
-    bool hasReadPostings(std::string_view token) const;
+    [[nodiscard]] bool hasReadPostings(std::string_view token) const;
 
     void addMissingToken(std::string_view token);
     void addTokenInfo(std::string_view token, TokenPostingsInfoPtr token_info);
@@ -102,9 +103,9 @@ public:
     /// Returns true if any pattern matched.
     bool addTokenToPatterns(std::string_view token);
     /// One key range per pattern, or nothing when some pattern can match tokens anywhere in the dictionary.
-    std::optional<std::vector<TokenKeyRange>> getPatternTokenKeyRanges() const;
-    bool canFilterTokensByLiterals() const;
-    bool canIntersectDictionary() const { return !pattern_cursors.empty(); }
+    [[nodiscard]] std::optional<std::vector<TokenKeyRange>> getPatternTokenKeyRanges() const;
+    [[nodiscard]] bool canFilterTokensByLiterals() const;
+    [[nodiscard]] bool canIntersectDictionary() const { return !pattern_cursors.empty(); }
     /// Like `TextIndexDictionaryDFA::Cursor::next`, but for the union of all pattern DFAs: `token` matches if any
     /// DFA accepts it, and `lower_bound` is the smallest lower bound of all DFAs.
     TextIndexDictionaryDFA::Cursor::Result nextPatternToken(std::string_view token, String & lower_bound);
@@ -112,13 +113,15 @@ public:
     void matchTokensByLiterals(const ColumnString & tokens, PaddedPODArray<UInt8> & candidate_marks, std::vector<size_t> & matched_indices);
     /// Marks all pattern queries as bypassed (e.g. dictionary scan budget exhausted).
     void bypassPatternQueries();
+    /// The number of queries with patterns, which `bypassPatternQueries` leaves to be evaluated on the rows.
+    [[nodiscard]] size_t getNumPatternQueries() const;
 
     /// Discards `Hint`-mode queries whose estimated cardinality (read postings + `cardinality`
     /// estimates for unread multi-block tokens) exceeds `selectivity_threshold * total_rows`.
     void analyzeCardinalitiesAndBypassHints(double selectivity_threshold, size_t total_rows);
 
 private:
-    using QueryHashes = absl::flat_hash_set<UInt128>;
+    using QueryHashes = AbslFlatHashSet<UInt128>;
 
     /// Applies `operation` to every active query that references `token`,
     /// then cleans up `queries_by_token` for any query that just failed.
@@ -135,17 +138,17 @@ private:
     void markAllQueriesFailed();
 
     /// Estimates the cardinality of a query from already-read postings and `cardinality` hints for unread tokens.
-    double estimateQueryCardinality(const QueryBuilder & query_builder, size_t total_rows) const;
+    [[nodiscard]] double estimateQueryCardinality(const QueryBuilder & query_builder, size_t total_rows) const;
 
     /* Fields built in the constructor from MergeTreeIndexConditionText. */
 
     TextSearchMode global_search_mode;
     /// One builder per parsed query, keyed by the query's stable hash. Node map because `QueryBuilder` is not movable.
-    absl::node_hash_map<UInt128, QueryBuilder> query_builders;
+    AbslNodeHashMap<UInt128, QueryBuilder> query_builders;
     /// Active queries that still depend on a given token.
-    absl::flat_hash_map<String, QueryHashes> queries_by_token;
+    AbslFlatHashMap<String, QueryHashes> queries_by_token;
     /// Pattern queries grouped by their compiled regex; static for the analyzer's lifetime.
-    absl::flat_hash_map<const OptimizedRegularExpression *, QueryHashes> queries_by_pattern;
+    AbslFlatHashMap<const OptimizedRegularExpression *, QueryHashes> queries_by_pattern;
     std::vector<TextIndexDictionaryDFA::Cursor> pattern_cursors;
 
     /* Fields updated dynamically during text index analysis. */
@@ -154,9 +157,9 @@ private:
     /// Dictionary entries observed during the scan, keyed by token.
     TokenToPostingsInfosMap all_token_infos;
     /// Tokens looked up and not present in the dictionary.
-    absl::flat_hash_set<String> missing_tokens;
+    AbslFlatHashSet<String> missing_tokens;
     /// Tokens whose posting list has been added (embedded or read from disk).
-    absl::flat_hash_set<String> tokens_with_postings;
+    AbslFlatHashSet<String> tokens_with_postings;
     /// Row ranges still readable after the analysis of the primary key and prior skip indexes.
     std::optional<ReadableRows> readable_rows;
 };

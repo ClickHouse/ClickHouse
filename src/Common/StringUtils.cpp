@@ -2,6 +2,7 @@
 
 #include <Common/TargetSpecific.h>
 #include <base/defines.h>
+#include <base/simd.h>
 
 #include <cstring>
 
@@ -16,7 +17,7 @@ constexpr size_t ALIGN_THRESHOLD = 64 * 1024;
 /// since clang 23: it promotes the accumulator to 32-bit lanes (llvm/llvm-project#222142), so x86-64-v4 gets four
 /// `vpmovzxbd` plus `vpord` per 64 bytes instead of one `vporq`, and aarch64 a `tbl` shuffle per load. The compiler
 /// splits the 64-byte vectors to the register width of the target: two `ymm` at x86-64-v3, four `q` registers on NEON.
-using Bytes = UInt8 __attribute__((vector_size(64)));
+using Bytes = UInt8x64;
 
 ALWAYS_INLINE UInt8 orBytes(const UInt8 * data, size_t size)
 {
@@ -31,10 +32,10 @@ ALWAYS_INLINE UInt8 orBytes(const UInt8 * data, size_t size)
         Bytes v1;
         Bytes v2;
         Bytes v3;
-        memcpy(&v0, data + i, sizeof(Bytes));
-        memcpy(&v1, data + i + sizeof(Bytes), sizeof(Bytes));
-        memcpy(&v2, data + i + 2 * sizeof(Bytes), sizeof(Bytes));
-        memcpy(&v3, data + i + 3 * sizeof(Bytes), sizeof(Bytes));
+        SIMD::load(v0, data + i);
+        SIMD::load(v1, data + i + sizeof(Bytes));
+        SIMD::load(v2, data + i + 2 * sizeof(Bytes));
+        SIMD::load(v3, data + i + 3 * sizeof(Bytes));
         acc0 |= v0;
         acc1 |= v1;
         acc2 |= v2;
@@ -46,7 +47,7 @@ ALWAYS_INLINE UInt8 orBytes(const UInt8 * data, size_t size)
     for (; i + sizeof(Bytes) <= size; i += sizeof(Bytes))
     {
         Bytes v;
-        memcpy(&v, data + i, sizeof(Bytes));
+        SIMD::load(v, data + i);
         acc0 |= v;
     }
 
@@ -84,37 +85,28 @@ MULTITARGET_FUNCTION_X86_V4(
         return !(mask & 0x80);
     }))
 
-using NonASCIIBytes = Int8 __attribute__((ext_vector_type(64)));
-using NonASCIIMask = bool __attribute__((ext_vector_type(64)));
-
-/// `bytes >> 7` is nonzero exactly where the sign bit is set: a comparison would depend on
-/// `-faltivec-src-compat` on PowerPC. A bit mask of a bool vector follows the target endianness.
 MULTITARGET_FUNCTION_X86_V4(
     MULTITARGET_FUNCTION_HEADER(static size_t NO_INLINE),
     findFirstNonASCIIImpl,
     MULTITARGET_FUNCTION_BODY((const UInt8 * data, size_t size) /// NOLINT
     {
-        NonASCIIBytes bytes;
+        Int8x64 bytes;
         size_t i = 0;
 
         /// As in `isAllASCIIImpl`, the first block is checked unaligned so that the bulk loop starts on a 64-byte boundary.
         if (size >= ALIGN_THRESHOLD)
         {
-            memcpy(&bytes, data, sizeof(bytes));
+            SIMD::load(bytes, data);
             if (__builtin_reduce_or(bytes) >= 0)
                 i = 64 - (reinterpret_cast<uintptr_t>(data) & 63);
         }
 
         for (; i + sizeof(bytes) <= size; i += sizeof(bytes))
         {
-            memcpy(&bytes, data + i, sizeof(bytes));
+            SIMD::load(bytes, data + i);
             /// The sign bit of the OR tests a block without its bit mask, which takes several instructions on AArch64.
             if (__builtin_reduce_or(bytes) < 0)
-            {
-                if constexpr (std::endian::native == std::endian::little)
-                    return i + static_cast<size_t>(std::countr_zero(__builtin_bit_cast(UInt64, __builtin_convertvector(bytes >> 7, NonASCIIMask))));
-                break;
-            }
+                return i + static_cast<size_t>(std::countr_zero(SIMD::bitMask<64>(SIMD::highBit(bytes))));
         }
 
         for (; i < size; ++i)
