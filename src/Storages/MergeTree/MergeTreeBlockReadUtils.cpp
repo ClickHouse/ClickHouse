@@ -17,7 +17,6 @@
 #include <Storages/MergeTree/MergeTreeVirtualColumns.h>
 #include <Storages/MergeTree/MergeTreeSelectProcessor.h>
 #include <Storages/MergeTree/MergeTreeIndexConditionText.h>
-#include <Columns/ColumnConst.h>
 #include <Columns/ColumnString.h>
 #include <IO/WriteBufferFromString.h>
 #include <IO/Operators.h>
@@ -364,8 +363,9 @@ void MergeTreeBlockSizePredictor::initialize(const Block & sample_block, const C
         if (!from_update && !names_set.contains(column_name))
             continue;
 
-        /// At least PREWHERE filter column might be const.
-        if (typeid_cast<const ColumnConst *>(column_data.get()))
+        /// Only the header identifies constants that span the whole read, such as a `PREWHERE` filter.
+        /// A physical `String` can be constant in the first granule and hold distinct values in the next.
+        if (column_with_type_and_name.column->isConst())
             continue;
 
         auto column_from_part = data_part->tryGetColumnForTable(column_name, metadata_snapshot->getColumns());
@@ -474,10 +474,10 @@ void MergeTreeBlockSizePredictor::update(const Block & sample_block, const Colum
     for (auto & info : dynamic_columns_infos)
     {
         auto position = sample_block.findPositionByName(info.name);
-        if (!position)
+        if (!position || columns[*position]->isConst())
         {
-            /// The column is read only by `PREWHERE` steps, its actual size in the block is unknown.
-            /// Keep the current estimation of bytes per row and account the estimated size of the column.
+            /// Keep the previous estimate when `PREWHERE` removed the column or the block stores
+            /// just one value. In both cases we lack a representative measurement per row.
             info.size_bytes = static_cast<size_t>(info.bytes_per_row * static_cast<double>(num_rows));
             block_size_bytes += info.size_bytes;
             bytes_per_row_current += info.bytes_per_row;
