@@ -121,7 +121,7 @@ RESTORE TABLE t AS t_existing FROM Memory('b_t') SETTINGS allow_different_table_
 SELECT 'own table, existing', * FROM t_existing ORDER BY s;
 
 -- The data of a TimeSeries table is restored into its inner tables.
-SET allow_experimental_time_series_table = 1;
+SET enable_time_series_table = 1;
 CREATE TABLE ts_src ENGINE = TimeSeries SETTINGS samples_bucket_step_seconds = 600, recent_samples_ttl_seconds = 0
 SAMPLES INNER COLUMNS (extra SimpleAggregateFunction(sum, UInt64) DEFAULT 10);
 INSERT INTO ts_src (metric_name, tags, samples) VALUES ('m', map('env', 'prod'), [(toDateTime64(100, 3), 1.)]);
@@ -130,13 +130,15 @@ BACKUP TABLE ts_src TO Memory('b_ts') FORMAT Null;
 CREATE TABLE ts_max ENGINE = TimeSeries SETTINGS samples_bucket_step_seconds = 600, recent_samples_ttl_seconds = 0
 SAMPLES INNER COLUMNS (extra SimpleAggregateFunction(max, UInt64) DEFAULT 10);
 RESTORE TABLE ts_src AS ts_max FROM Memory('b_ts') SETTINGS allow_different_table_def = 1 FORMAT Null; -- { serverError CANNOT_RESTORE_TABLE }
-SELECT 'time series, another function', count() FROM timeSeriesSamples(ts_max);
+-- Parallel replicas are disabled for the queries with `timeSeriesSamples`: the initiator sends its argument to the replicas
+-- unqualified, so they look the table up in the `default` database, see https://github.com/ClickHouse/ClickHouse/issues/118130.
+SELECT 'time series, another function', count() FROM timeSeriesSamples(ts_max) SETTINGS enable_parallel_replicas = 0;
 
 CREATE TABLE ts_sum ENGINE = TimeSeries SETTINGS samples_bucket_step_seconds = 600, recent_samples_ttl_seconds = 0
 SAMPLES INNER COLUMNS (extra SimpleAggregateFunction(sum, UInt64) DEFAULT 10);
 RESTORE TABLE ts_src AS ts_sum FROM Memory('b_ts') SETTINGS allow_different_table_def = 1 FORMAT Null;
 INSERT INTO ts_sum (metric_name, tags, samples) VALUES ('m', map('env', 'prod'), [(toDateTime64(101, 3), 2.)]);
-SELECT 'time series, same function', extra FROM timeSeriesSamples(ts_sum) FINAL;
+SELECT 'time series, same function', extra FROM timeSeriesSamples(ts_sum) FINAL SETTINGS enable_parallel_replicas = 0;
 
 DROP TABLE src;
 DROP TABLE dst_max;

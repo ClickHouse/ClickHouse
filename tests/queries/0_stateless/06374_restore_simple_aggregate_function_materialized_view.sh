@@ -45,7 +45,9 @@ BACKUP TABLE src_mv TO Disk('backups', '${CLICKHOUSE_TEST_UNIQUE_NAME}') FORMAT 
 "
 
 # The view says sum, its inner table aggregates by max: refused, nothing is restored.
-${CLICKHOUSE_CLIENT} --query "RESTORE TABLE src_mv AS dst_inner_max FROM Disk('backups', '${CLICKHOUSE_TEST_UNIQUE_NAME}') SETTINGS allow_different_table_def = 1 FORMAT Null" 2>&1 | grep -o -m1 "CANNOT_RESTORE_TABLE"
+out=$(${CLICKHOUSE_CLIENT} --query "RESTORE TABLE src_mv AS dst_inner_max FROM Disk('backups', '${CLICKHOUSE_TEST_UNIQUE_NAME}') SETTINGS allow_different_table_def = 1 FORMAT Null" 2>&1)
+echo "$out" | grep -o -m1 "CANNOT_RESTORE_TABLE"
+echo "inner table in the message: $(echo "$out" | grep -c -F -e "$inner_max" -e "SimpleAggregateFunction(max, UInt64)")"
 ${CLICKHOUSE_CLIENT} --query "SELECT 'inner max', count() FROM \`$inner_max\`"
 
 # The view says max, its inner table aggregates by sum: restored.
@@ -57,7 +59,9 @@ SELECT 'inner sum', * FROM \`$inner_sum\`;
 "
 
 # The same for refreshable views with APPEND, whose inner table keeps the restored data.
-${CLICKHOUSE_CLIENT} --query "RESTORE TABLE src_mv AS dst_rmv_inner_max FROM Disk('backups', '${CLICKHOUSE_TEST_UNIQUE_NAME}') SETTINGS allow_different_table_def = 1 FORMAT Null" 2>&1 | grep -o -m1 "CANNOT_RESTORE_TABLE"
+out=$(${CLICKHOUSE_CLIENT} --query "RESTORE TABLE src_mv AS dst_rmv_inner_max FROM Disk('backups', '${CLICKHOUSE_TEST_UNIQUE_NAME}') SETTINGS allow_different_table_def = 1 FORMAT Null" 2>&1)
+echo "$out" | grep -o -m1 "CANNOT_RESTORE_TABLE"
+echo "inner table in the message: $(echo "$out" | grep -c -F -e "$rmv_inner_max" -e "SimpleAggregateFunction(max, UInt64)")"
 ${CLICKHOUSE_CLIENT} --query "SELECT 'refreshable inner max', count() FROM \`$rmv_inner_max\`"
 
 ${CLICKHOUSE_CLIENT} -m --query "

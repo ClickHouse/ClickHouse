@@ -191,12 +191,11 @@ namespace
             if (!haveSameSimpleAggregateFunctions(type_in_backup, column->type))
                 throw Exception(
                     ErrorCodes::CANNOT_RESTORE_TABLE,
-                    "The table has a different definition: column {} is {} in {} and {} in its definition in the backup. "
-                    "The values in the backup are aggregated by the SimpleAggregateFunction functions of the backup, so these "
-                    "functions and their parameters must be the same also with allow_different_table_def. "
+                    "The table has a different definition: column {} does not have the SimpleAggregateFunction functions and "
+                    "parameters of {}, its type in the definition in the backup. The values in the backup are aggregated by these "
+                    "functions, so they must be the same also with allow_different_table_def. "
                     "Restore the table under another name and copy the data with INSERT INTO ... SELECT instead",
-                    backQuote(column_in_backup.name), column->type->getName(), storage_with_data.getStorageID().getNameForLogs(),
-                    type_in_backup->getName());
+                    backQuote(column_in_backup.name), type_in_backup->getName());
         }
     }
 
