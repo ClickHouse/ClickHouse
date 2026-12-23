@@ -13,7 +13,6 @@
 #include <Processors/IProcessor.h>
 #include <Processors/Port.h>
 #include <Processors/Sources/NullSource.h>
-#include <Processors/Sources/SourceFromSingleChunk.h>
 #include <Processors/Streaming/Markers.h>
 
 #include <Core/Block.h>
@@ -37,24 +36,6 @@ namespace ErrorCodes
 }
 
 #if defined(OS_LINUX) || defined(OS_DARWIN)
-
-namespace
-{
-
-bool isIdleSource(const StreamSettings & stream_settings, const ClassifiedPartitions & partitions)
-{
-    return stream_settings.watermark != nullptr && partitions.pending_partitions.empty() && partitions.caught_up_partitions.empty();
-}
-
-ReadRoundPipeline makeEmptyReadRoundPipeline(const SharedHeader & header, const StreamSettings & stream_settings, const ClassifiedPartitions & partitions)
-{
-    if (isIdleSource(stream_settings, partitions))
-        return ReadRoundPipeline{.pipe = Pipe(std::make_shared<SourceFromSingleChunk>(header, IdleMarker::create(*header))), .resources = {}};
-    else
-        return ReadRoundPipeline{.pipe = Pipe(std::make_shared<NullSource>(header)), .resources = {}};
-}
-
-}
 
 MergeTreeBoundedStream::MergeTreeBoundedStream(
     SharedHeader header_,
@@ -179,7 +160,7 @@ void MergeTreeBoundedStream::work()
 
     round = read_manager.buildReadRound(read_state, partitions, safe_block_numbers);
     if (!round->pipeline.has_value())
-        round->pipeline = makeEmptyReadRoundPipeline(header, stream_settings, partitions);
+        round->pipeline = ReadRoundPipeline{.pipe = Pipe(std::make_shared<NullSource>(header)), .resources = {}};
 }
 
 std::tuple<int, uint32_t, Int64> MergeTreeBoundedStream::scheduleForEvent()

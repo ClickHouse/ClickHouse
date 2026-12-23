@@ -5847,6 +5847,11 @@ void StorageMergeTree::truncate(const ASTPtr &, const StorageMetadataPtr &, Cont
     const UInt64 admission_epoch = currentLeadershipEpoch();
     assertNotReadonly();
 
+    /// A transaction removes the parts with no covering part to carry their delete bitmaps, so UNIQUE KEY refuses
+    /// TRUNCATE there.
+    if (hasUniqueKey())
+        throwIfInsideTransaction(query_context->getCurrentTransaction(), "TRUNCATE");
+
     {
         /// Asks to complete merges and does not allow them to start.
         /// This protects against "revival" of data for a removed partition after completion of merge.

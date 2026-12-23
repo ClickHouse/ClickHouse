@@ -3936,7 +3936,7 @@ MergeTreeData::LoadPartResult MergeTreeData::loadDataPartWithRetries(
     size_t max_tries,
     const std::optional<String> * expected_shared_storage_incarnation)
 {
-    auto handle_exception = [&, this](std::exception_ptr exception_ptr, size_t try_no)
+    auto handle_exception = [&, this](const std::exception_ptr & exception_ptr, size_t try_no)
     {
         if (try_no + 1 == max_tries)
             throw;
@@ -7685,7 +7685,7 @@ String backQuotedList(const std::vector<String> & identifiers)
 }
 
 /// Special check for alters of VersionedCollapsingMergeTree version column
-void checkVersionColumnTypesConversion(const IDataType * old_type, const IDataType * new_type, const String column_name)
+void checkVersionColumnTypesConversion(const IDataType * old_type, const IDataType * new_type, const String & column_name)
 {
     /// Check new type can be used as version
     if (!new_type->canBeUsedAsVersion())
@@ -11317,13 +11317,23 @@ MergeTreeData::getColumnDefaultnessStatsUnavailableReason(ContextPtr query_conte
 bool MergeTreeData::hasEnabledMaskingPolicies(const ContextPtr & query_context) const
 {
 #if CLICKHOUSE_CLOUD
-    auto storage_id = getStorageID();
+    return hasEnabledMaskingPolicies(getStorageID(), query_context);
+#else
+    /// Masking policies only exist in the Cloud build.
+    (void)query_context;
+    return false;
+#endif
+}
+
+bool MergeTreeData::hasEnabledMaskingPolicies(const StorageID & storage_id, const ContextPtr & query_context)
+{
+#if CLICKHOUSE_CLOUD
     if (!storage_id.hasDatabase())
         return false;
     auto masking_policies = query_context->getAccess()->getEnabledMaskingPolicies();
     return masking_policies && masking_policies->hasPolicies(storage_id.getDatabaseName(), storage_id.getTableName());
 #else
-    /// Masking policies only exist in the Cloud build.
+    (void)storage_id;
     (void)query_context;
     return false;
 #endif
@@ -13649,7 +13659,7 @@ MergeTreeData::MutableDataPartPtr MergeTreeData::loadPartRestoredFromBackup(
     };
 
     /// Broken parts can appear in a backup sometimes.
-    auto mark_broken = [&](const std::exception_ptr error)
+    auto mark_broken = [&](const std::exception_ptr & error)
     {
         tryLogException(error, log,
                         fmt::format("Part {} will be restored as detached because it's broken. You need to resolve this manually", part_name));
@@ -18125,7 +18135,7 @@ PartitionCommandsResultInfo MergeTreeData::unfreezePartitionsByMatcher(MatcherFn
     auto disks = getStoragePolicy()->getDisks();
 
     return Unfreezer(local_context).unfreezePartitionsFromTableDirectory(
-        matcher,
+        std::move(matcher),
         backup_name,
         disks,
         backup_path,
