@@ -126,9 +126,6 @@ void ReplicatedMergeTreeLogEntryData::writeText(WriteBuffer & out) const
             if (cleanup)
                 out << "\ncleanup: " << cleanup;
 
-            if (bypass_min_unreserved_space)
-                out << "\nbypass_min_unreserved_space: " << bypass_min_unreserved_space;
-
             if (!patch_parts.empty())
             {
                 out << "\napply_patches: " << patch_parts.size();
@@ -318,10 +315,6 @@ void ReplicatedMergeTreeLogEntryData::readText(ReadBuffer & in, MergeTreeDataFor
                 {
                     in >> cleanup;
                 }
-                else if (checkString("bypass_min_unreserved_space: ", in))
-                {
-                    in >> bypass_min_unreserved_space;
-                }
                 else if (checkString("apply_patches:", in))
                 {
                     size_t num_patches = 0;
@@ -418,10 +411,6 @@ void ReplicatedMergeTreeLogEntryData::readText(ReadBuffer & in, MergeTreeDataFor
         type = CLONE_PART_FROM_SHARD;
         in >> new_part_name;
         in >> "\nsource_shard: " >> source_shard;
-    }
-    else
-    {
-        throw Exception(ErrorCodes::UNKNOWN_FORMAT_VERSION, "Unknown ReplicatedMergeTreeLogEntry type: '{}'", type_str);
     }
 
     if (!trailing_newline_found)

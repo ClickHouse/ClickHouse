@@ -1,5 +1,0 @@
-<clickhouse>
-    <access_control_improvements>
-        <throw_on_ambiguous_user_or_role_names remove="1"/>
-    </access_control_improvements>
-</clickhouse>
