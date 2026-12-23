@@ -1,0 +1,6 @@
+hash	1	2	y	5	v
+hash	2	1	x	5	
+direct	1	2	y	5	v
+direct	2	1	x	5	
+ALTER TABLE t (ADD LOOKUP INDEX idx id TYPE table_set)
+CREATE TABLE t (`id` UInt64, LOOKUP INDEX idx id TYPE table_set) ENGINE = MergeTree ORDER BY id

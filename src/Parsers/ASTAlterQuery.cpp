@@ -514,6 +514,13 @@ void ASTAlterCommand::readJSON(const Poco::JSON::Object & json)
                 index_declaration && index_declaration->part_of_create_index_query)
                 throw Exception(ErrorCodes::BAD_ARGUMENTS,
                     "`ADD INDEX`/`ADD LOOKUP INDEX` cannot set 'part_of_create_index_query' during AST JSON deserialization");
+            /// `formatImpl` prints `ADD LOOKUP INDEX` from the command type, and the declaration prints `GRANULARITY`
+            /// unless `is_lookup_index` is set, while the parser forbids `GRANULARITY` for a lookup index. A mismatch
+            /// would format into SQL that does not parse, breaking `ON CLUSTER` and `Replicated` database replay.
+            if (const auto * index_declaration = index_decl->as<ASTIndexDeclaration>();
+                index_declaration && index_declaration->is_lookup_index != (type == ASTAlterCommand::ADD_LOOKUP_INDEX))
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                    "'is_lookup_index' must be set exactly for `ADD LOOKUP INDEX` during AST JSON deserialization");
             break;
         case ASTAlterCommand::DROP_INDEX:
         case ASTAlterCommand::MATERIALIZE_INDEX:

@@ -107,9 +107,17 @@ void ASTColumns::readJSON(const Poco::JSON::Object & json)
     /// index name, so a lookup index carrying it would be persisted as an unparsable `LOOKUP INDEX (id) TYPE ...`.
     if (lookup_indices)
         for (const auto & element : lookup_indices->children)
-            if (element->as<ASTIndexDeclaration &>().part_of_create_index_query)
+        {
+            const auto & index_declaration = element->as<ASTIndexDeclaration &>();
+            if (index_declaration.part_of_create_index_query)
                 throw Exception(ErrorCodes::BAD_ARGUMENTS,
                     "A lookup index cannot set 'part_of_create_index_query' during AST JSON deserialization");
+            /// The slot decides how the declaration is formatted (`LOOKUP INDEX`), and the flag decides whether
+            /// `GRANULARITY` is printed, which is forbidden for a lookup index: they must agree.
+            if (!index_declaration.is_lookup_index)
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                    "A lookup index must set 'is_lookup_index' during AST JSON deserialization");
+        }
 
     /// A column-level PRIMARY KEY is a parser-intermediate bit in a CREATE column list:
     /// `ParserTablePropertiesDeclarationList` transfers it into `primary_key_from_columns` (which
@@ -132,9 +140,17 @@ void ASTColumns::readJSON(const Poco::JSON::Object & json)
     /// so `CREATE TABLE` would store a definition that does not parse.
     if (indices)
         for (const auto & element : indices->children)
-            if (element->as<ASTIndexDeclaration &>().part_of_create_index_query)
+        {
+            const auto & index_declaration = element->as<ASTIndexDeclaration &>();
+            if (index_declaration.part_of_create_index_query)
                 throw Exception(ErrorCodes::BAD_ARGUMENTS,
                     "'part_of_create_index_query' is not allowed for an index in `Columns` during AST JSON deserialization");
+            /// A lookup index belongs to `lookup_indices`: in `indices` it would be formatted as a skip index without
+            /// `GRANULARITY`, and be treated as a lookup index after the round-trip.
+            if (index_declaration.is_lookup_index)
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                    "'is_lookup_index' is not allowed for a skip index in `Columns` during AST JSON deserialization");
+        }
 
     readDeclarationList.operator()<ASTConstraintDeclaration>("constraints", constraints);
     readDeclarationList.operator()<ASTProjectionDeclaration>("projections", projections);

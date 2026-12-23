@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The `is_lookup_index` flag of an index declaration can come from the `clickhouse_json` dialect. It must not
 # exempt an ordinary data skipping index from the granularity check: a `minmax` index with zero granularity
-# would fail on the first insert.
+# would fail on the first insert. A skip index in the `indices` slot with the flag is rejected during AST JSON deserialization.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -11,5 +11,5 @@ QUERY='{"type":"CreateQuery","database":"","table":"t_lookup_json_flag","table_a
 
 # Over HTTP: the client may rewrite a `CREATE TABLE` (e.g. add randomized `MergeTree` settings) and send it as SQL,
 # which loses the flag.
-${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}&enable_json_ast_dialect=1&dialect=clickhouse_json" --data-binary "$QUERY" | grep -o -m1 'INCORRECT_QUERY'
+${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}&enable_json_ast_dialect=1&dialect=clickhouse_json" --data-binary "$QUERY" | grep -o -m1 'BAD_ARGUMENTS'
 $CLICKHOUSE_CLIENT --query "EXISTS TABLE t_lookup_json_flag"
