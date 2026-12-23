@@ -1,4 +1,6 @@
+#include <Functions/IFunction.h>
 #include <Interpreters/ActionsDAG.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/FillingStep.h>
@@ -98,9 +100,36 @@ size_t tryExecuteFunctionsAfterSorting(QueryPlan::Node * parent_node, QueryPlan:
     }
 
     /// A function that depends on the other rows, such as `rowNumberInAllBlocks`, must see them in the order before the sort.
-    for (const auto & node : expression.getNodes())
-        if (hasRowDependentFunctions(node))
-            functions_to_keep_below.insert(&node);
+    /// A short-circuit function above it, such as `if`, stays below too: it may calculate it only on some of the rows.
+    {
+        UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, ActionsDAG::NodeRawConstPtrs> parents;
+        ActionsDAG::NodeRawConstPtrs stack;
+        for (const auto & node : expression.getNodes())
+        {
+            for (const auto * child : node.children)
+                parents[child].push_back(&node);
+            if (hasRowDependentFunctions(node))
+                stack.push_back(&node);
+        }
+
+        UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> visited;
+        while (!stack.empty())
+        {
+            const auto * node = stack.back();
+            stack.pop_back();
+            if (!visited.insert(node).second)
+                continue;
+
+            IFunctionBase::ShortCircuitSettings short_circuit_settings;
+            if (hasRowDependentFunctions(*node)
+                || (node->type == ActionsDAG::ActionType::FUNCTION
+                    && node->function_base->isShortCircuit(short_circuit_settings, node->children.size())))
+                functions_to_keep_below.insert(node);
+
+            if (auto it = parents.find(node); it != parents.end())
+                stack.insert(stack.end(), it->second.begin(), it->second.end());
+        }
+    }
 
     auto [needed_for_sorting, unneeded_for_sorting, _]
         = expression.splitActionsBySortingDescription(sort_columns, std::move(functions_to_keep_below));

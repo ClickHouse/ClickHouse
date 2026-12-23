@@ -12,6 +12,9 @@ SELECT number, r FROM (SELECT number, rowNumberInAllBlocks() AS r FROM numbers(3
 SELECT g, r, count() OVER (PARTITION BY g) AS c FROM (SELECT g, rowNumberInAllBlocks() AS r FROM (SELECT arrayJoin([2, 1, 2]) AS g)) ORDER BY r;
 -- In a lambda.
 SELECT number, a FROM (SELECT number, arrayMap(x -> runningDifference(x), range(number)) AS a FROM numbers(4)) ORDER BY number DESC;
+-- In a branch of `if`, calculated only on the rows of that branch.
+SELECT number, if(number % 2 = 0, runningDifference(number), 0) AS d FROM numbers(6) ORDER BY number DESC SETTINGS short_circuit_function_evaluation = 'force_enable';
+SELECT number, if(number = 1, runningDifference(intDiv(1, number)), 0) AS d FROM numbers(2) ORDER BY number DESC;
 
 -- https://github.com/ClickHouse/ClickHouse/issues/145735: the same result with any number of threads.
 -- Blocks are numbered in the order they come, so only the number of the row in its block is shown.
