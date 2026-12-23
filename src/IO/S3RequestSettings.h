@@ -74,6 +74,7 @@ struct S3RequestSettings
     /// i.e. the S3 client has to be rebuilt to pick up the change.
     [[nodiscard]] bool hasChangesAffectingClient(const S3RequestSettings & settings) const;
     void validateUploadSettings();
+    void validateUploadPartSizes() const;
 
     HTTPRequestThrottler request_throttler;
     std::shared_ptr<ProxyConfigurationResolver> proxy_resolver;

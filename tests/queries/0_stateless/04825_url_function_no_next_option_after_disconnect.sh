@@ -130,8 +130,9 @@ done
 # The client disconnects without canceling the query first. The server notices, tears the pipeline
 # down, and the cancellation - a hard one which does not kill the query - reaches the source, which
 # leaves a trace in the log.
-kill -9 $CLIENT_PID
-wait $CLIENT_PID 2>/dev/null
+# One command under `2>/dev/null`: bash reports a killed job on its own stderr when it reads the next
+# line of the script, unless `wait` has collected the job already.
+{ kill -9 $CLIENT_PID; wait $CLIENT_PID; } 2>/dev/null
 
 DELIVERED=0
 for _ in {1..120}; do

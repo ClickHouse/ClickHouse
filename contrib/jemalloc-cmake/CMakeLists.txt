@@ -156,6 +156,9 @@ endif ()
 
 add_library(_jemalloc ${SRCS})
 
+# `MALLOC_CONF`: the options of the allocator, documented as the way to turn on the heap profiler at startup.
+clickhouse_allow_getenv("${LIBRARY_DIR}/src/conf.c")
+
 # First include jemalloc-cmake files, to override anything that jemalloc has.
 # (for example if you were trying to build jemalloc inside contrib/jemalloc you
 # will have some files that may be out of date)
@@ -228,6 +231,13 @@ target_compile_definitions(_jemalloc PRIVATE -DJEMALLOC_NO_PRIVATE_NAMESPACE)
 # Do not rename je_malloc to malloc (and friends)
 target_compile_definitions(_jemalloc INTERFACE -DJEMALLOC_NO_RENAME)
 
+if (OS_FREEBSD)
+    # libthr calls these two functions around `fork` (see `JEMALLOC_MUTEX_INIT_CB`), so that the child does not
+    # inherit a mutex locked by a thread that exists only in the parent. Nothing else refers to them, and that is
+    # not enough for the linker to pull `jemalloc_fork.c` from the static library: libthr would call those of libc.
+    target_link_options(_jemalloc INTERFACE "LINKER:--undefined=_malloc_prefork" "LINKER:--undefined=_malloc_postfork")
+endif ()
+
 # Because our coverage callbacks call malloc, and recursive call of malloc could not work.
 target_compile_options(_jemalloc PRIVATE ${WITHOUT_COVERAGE_FLAGS_LIST})
 
@@ -259,5 +269,19 @@ target_link_libraries (_jemalloc PRIVATE unwind)
 
 # for RTLD_NEXT
 target_compile_options(_jemalloc PRIVATE -D_GNU_SOURCE)
+
+# `ThreadFuzzer` (see src/Common/ThreadFuzzer.cpp) replaces `pthread_mutex_lock` and `pthread_mutex_unlock` with
+# wrappers that inject sleeps and migrations to another CPU around every mutex operation. It is meant to shake the
+# synchronization of our code, not of the allocator, and with the mutexes of jemalloc it makes a feedback loop: after
+# a migration, the next allocation that takes the slow path moves the thread cache to the arena of the new CPU
+# (`tcache_arena_reassociate`), which locks and unlocks a mutex for every bin, and every one of these operations is
+# an injection point again. With a migration probability of 1, as in the flaky check, the server spends most of its
+# time there. So jemalloc calls the functions of musl directly: the same ones that the wrappers call.
+# (With glibc these symbols are versioned, and the wrappers stay in effect.)
+if (USE_MUSL)
+    target_compile_definitions(_jemalloc PRIVATE
+        pthread_mutex_lock=__pthread_mutex_lock
+        pthread_mutex_unlock=__pthread_mutex_unlock)
+endif ()
 
 add_library(ch_contrib::jemalloc ALIAS _jemalloc)

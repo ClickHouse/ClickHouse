@@ -7,3 +7,4 @@ missing column detached	1
 duplicate key rows	0
 duplicate key detached	1
 readonly load fails 1
+repeated key merge fails 1

@@ -43,9 +43,17 @@ UInt64 CompressedSizeCalculator::getCompressedBytes() const
     if (!offset())
         return compressed_total;
 
+    /// Writes only append, so the open block is the same while `count` is. Readers never run concurrently
+    /// with a write, so concurrent readers store the same size.
+    if (open_block_count.load() == count())
+        return compressed_total + open_block_size.load();
+
     /// Not `scratch`: this is const and may run concurrently on one shared instance.
     PODArray<char> open_block_scratch;
-    return compressed_total + getOnDiskBlockSize(*codec, working_buffer.begin(), offset(), open_block_scratch);
+    const UInt64 size = getOnDiskBlockSize(*codec, working_buffer.begin(), offset(), open_block_scratch);
+    open_block_size.store(size);
+    open_block_count.store(count());
+    return compressed_total + size;
 }
 
 void CompressedSizeCalculator::nextImpl()

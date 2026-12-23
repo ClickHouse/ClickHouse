@@ -54,7 +54,7 @@ std::shared_ptr<DB::StorageMergeTree> createStorage(DB::ContextMutablePtr contex
     StorageInMemoryMetadata metadata;
 
     ColumnsDescription columns;
-    columns.add(ColumnDescription("a", std::make_shared<DataTypeUInt64>()));
+    columns.add(ColumnDescription("a", DB::make_intrusive<DataTypeUInt64>()));
     metadata.setColumns(columns);
 
     auto order_by_ast = makeASTFunction("tuple");

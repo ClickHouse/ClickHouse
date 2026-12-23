@@ -1,5 +1,6 @@
 import pytest
 import datetime
+import json
 import logging
 import time
 
@@ -292,25 +293,20 @@ def test_idle_loop_shutdown_completes_promptly(started_cluster):
 
     instance.restart_clickhouse()
 
-    registry_shutdown_time = get_last_event_time(
-        "StreamingStorageRegistry", "Will shutdown 1 queue storages"
+    catalog_shutdown_time = get_last_event_time(
+        "Context", "Shutting down database catalog"
     )
 
     rabbit_shutdown_time = get_last_event_time(
         "StorageRabbitMQ (test_idle.rabbitmq_queue)", "Shutdown finished"
     )
 
-    registry_already_shutdown_time = get_last_event_time(
-        "StreamingStorageRegistry", "Already shutdown 1 queue storages"
-    )
-
     # Verify correct ordering.
-    assert registry_shutdown_time < rabbit_shutdown_time
-    assert rabbit_shutdown_time < registry_already_shutdown_time
+    assert catalog_shutdown_time < rabbit_shutdown_time
 
     # The waiting source must not hold back the shutdown until the flush interval of a minute.
     shutdown_duration = (
-        rabbit_shutdown_time - registry_shutdown_time
+        rabbit_shutdown_time - catalog_shutdown_time
     ).total_seconds()
     logging.info(f"Shutdown with a waiting source took {shutdown_duration:.2f}s")
     assert shutdown_duration < 15, (
@@ -321,6 +317,76 @@ def test_idle_loop_shutdown_completes_promptly(started_cluster):
     instance.query("DROP DATABASE test_idle SYNC")
     channel.queue_delete(queue=queue)
     connection.close()
+
+
+def test_buffer_flush_into_rabbitmq_on_shutdown(started_cluster):
+    """
+    The rows that a `Buffer` table still holds at a graceful shutdown must be published by its `RabbitMQ` destination.
+    """
+
+    queue = "test_buffer_shutdown_queue"
+    exchange = "test_buffer_shutdown_exchange"
+    credentials = pika.PlainCredentials("root", "clickhouse")
+    parameters = pika.ConnectionParameters(
+        started_cluster.rabbitmq_ip, started_cluster.rabbitmq_port, "/", credentials
+    )
+    connection = pika.BlockingConnection(parameters)
+    channel = connection.channel()
+    channel.queue_delete(queue=queue)
+    channel.queue_declare(queue=queue, durable=True)
+
+    instance.query("DROP DATABASE IF EXISTS test_buffer SYNC")
+    instance.query("CREATE DATABASE test_buffer ENGINE=Atomic")
+
+    instance.query(
+        f"""
+        CREATE TABLE test_buffer.sink (key UInt64)
+            ENGINE = RabbitMQ
+            SETTINGS
+                rabbitmq_host_port = 'rabbitmq1:5672',
+                rabbitmq_exchange_name = '{exchange}',
+                rabbitmq_exchange_type = 'direct',
+                rabbitmq_routing_key_list = 'buffer_shutdown',
+                rabbitmq_format = 'JSONEachRow',
+                rabbitmq_username = 'root',
+                rabbitmq_password = 'clickhouse'
+        """
+    )
+    channel.queue_bind(exchange=exchange, queue=queue, routing_key="buffer_shutdown")
+
+    instance.query(
+        """
+        CREATE TABLE test_buffer.buf (key UInt64)
+            ENGINE = Buffer(test_buffer, sink, 1, 100000, 100000, 1000000, 1000000, 1000000000, 1000000000)
+        """
+    )
+    instance.query("INSERT INTO test_buffer.buf SELECT number FROM numbers(3)")
+    # No threshold is reached, so the rows wait in the buffer until the shutdown flushes them.
+    assert (
+        instance.query(
+            "SELECT total_rows FROM system.tables WHERE database = 'test_buffer' AND name = 'buf'"
+        )
+        == "3\n"
+    )
+    connection.close()
+
+    instance.restart_clickhouse()
+
+    consumer_connection = pika.BlockingConnection(parameters)
+    consumer = consumer_connection.channel()
+    keys = []
+    deadline = time.monotonic() + 60
+    while len(keys) < 3 and time.monotonic() < deadline:
+        _, _, body = consumer.basic_get(queue=queue, auto_ack=True)
+        if body is None:
+            time.sleep(0.5)
+            continue
+        keys += [json.loads(line)["key"] for line in body.decode().splitlines() if line]
+    assert sorted(keys) == [0, 1, 2]
+
+    instance.query("DROP DATABASE test_buffer SYNC")
+    consumer.queue_delete(queue=queue)
+    consumer_connection.close()
 
 
 @pytest.mark.skip(

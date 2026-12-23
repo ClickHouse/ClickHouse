@@ -2,6 +2,7 @@
 
 #include <Poco/String.h>
 
+#include <Common/checkStackSize.h>
 #include <Common/logger_useful.h>
 #include <Common/SipHash.h>
 #include <Parsers/ASTIdentifier.h>
@@ -315,12 +316,7 @@ void ASTInsertQuery::formatImpl(WriteBuffer & ostr, const FormatSettings & setti
     if (select)
     {
         ostr << delim;
-        /// Disable FROM-first syntax to avoid parsing ambiguity with INSERT ... FROM INFILE.
-        /// Only affects the immediate SELECT, not nested subqueries.
-        bool was_disable_from_first_syntax = frame.disable_from_first_syntax;
-        frame.disable_from_first_syntax = true;
         select->format(ostr, settings, state, frame);
-        frame.disable_from_first_syntax = was_disable_from_first_syntax;
 
         /// For INSERT ... SELECT ... FROM input('...') FORMAT Values,
         /// the FORMAT clause must be preserved in the formatted output.
@@ -361,6 +357,8 @@ namespace
 
 void tryFindInputTableFunction(const ASTPtr & ast, ASTPtr & input_function)
 {
+    checkStackSize();
+
     const auto * function = ast->as<ASTFunction>();
     if (!function)
         return;
@@ -402,6 +400,8 @@ void tryFindInputTableFunction(const ASTPtr & ast, ASTPtr & input_function)
 
 void ASTInsertQuery::tryFindInputFunction(const ASTPtr & ast, ASTPtr & input_function)
 {
+    checkStackSize();
+
     if (!ast)
         return;
     for (const auto & child : ast->children)
