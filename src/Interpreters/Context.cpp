@@ -2098,17 +2098,6 @@ std::unordered_map<Context::WarningType, PreformattedMessage> Context::getWarnin
     return common_warnings;
 }
 
-/// TODO: remove, use `getTempDataOnDisk`
-VolumePtr Context::getGlobalTemporaryVolume() const
-{
-    SharedLockGuard lock(shared->mutex);
-    /// Calling this method we just bypass the `temp_data_on_disk` and write to the file on the volume directly.
-    /// Volume is the same for `root_temp_data_on_disk` (always set) and `temp_data_on_disk` (if it's set).
-    if (shared->temporary_volume_legacy)
-        return shared->temporary_volume_legacy;
-    return nullptr;
-}
-
 TemporaryDataOnDiskScopePtr Context::getTempDataOnDisk() const
 {
     if (temp_data_on_disk)

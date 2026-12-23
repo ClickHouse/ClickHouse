@@ -348,7 +348,7 @@ static std::optional<UInt64> getBuildSideDistinctKeys(const JoinStepLogical & jo
 }
 
 /// Number of key columns of the join hash table, whose distinct count `getBuildSideDistinctKeys` returns.
-/// Mirrors `addJoinPredicatesToTableJoin`: every `Equals` and `NullSafeEquals` pair between the two sides is a hash table key,
+/// Mirrors `addJoinPredicatesToClause`: every `Equals` and `NullSafeEquals` pair between the two sides is a hash table key,
 /// while runtime filters are built only from the `Equals` pairs (see `JoinStepLogical::preCalculateKeys`).
 static size_t countHashTableKeys(const JoinStepLogical & join_step)
 {
@@ -624,7 +624,7 @@ bool tryAddJoinRuntimeFilter(QueryPlan::Node & node, QueryPlan::Nodes & nodes, c
                 ///
                 /// The types compared here are always the ORIGINAL key types: the subtype fallback rewrites the
                 /// keys to `accurateCastOrNull` in `JoinStepLogical::predicateOperandsToCommonType`, which runs
-                /// from `addJoinPredicatesToTableJoin` while the logical step is converted to a physical one —
+                /// from `addJoinPredicatesToClause` while the logical step is converted to a physical one —
                 /// that is, after every query plan optimization pass, including this one. So the rewrite can
                 /// never hide the mismatch from this check, and a fallback JOIN never keeps a runtime filter
                 /// (`04669_join_key_no_supertype` asserts this for `LEFT ANTI`, where it would change results).

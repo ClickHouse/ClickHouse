@@ -13,7 +13,7 @@ namespace DB
 {
 
 struct ColumnWithTypeAndName;
-class TableJoin;
+struct JoinParameters;
 class IColumn;
 struct JoinSettings;
 
@@ -155,7 +155,7 @@ void createMissedColumns(Block & block);
 void joinTotals(
     Block left_totals,
     Block right_totals,
-    const TableJoin & table_join,
+    const JoinParameters & parameters,
     const VectorWithMemoryTracking<JoinColumnSource> & sources,
     Block & out_block);
 
@@ -219,7 +219,6 @@ constexpr bool canSplitLeftInput(JoinKind kind, JoinStrictness strictness)
     return isInner(kind) && strictness != JoinStrictness::Any;
 }
 
-bool hasNonJoinedBlocks(const TableJoin & table_join);
 
 /// Insert default values for rows marked in filter; the defaults of `default_type` if it is set.
 ColumnPtr filterWithBlanks(

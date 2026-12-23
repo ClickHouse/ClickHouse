@@ -21,7 +21,7 @@
 #include <DataTypes/transformTypesRecursively.h>
 
 #include <Interpreters/ActionsDAG.h>
-#include <Interpreters/TableJoin.h>
+#include <Interpreters/JoinParameters.h>
 
 #include <IO/WriteHelpers.h>
 
@@ -598,7 +598,7 @@ void createMissedColumns(Block & block)
 void joinTotals(
     Block left_totals,
     Block right_totals,
-    const TableJoin & table_join,
+    const JoinParameters & parameters,
     const VectorWithMemoryTracking<JoinColumnSource> & sources,
     Block & out_block)
 {
@@ -606,10 +606,10 @@ void joinTotals(
         throw Exception(ErrorCodes::LOGICAL_ERROR,
             "The totals of a join have {} sources for the columns [{}]", sources.size(), out_block.dumpNames());
 
-    if (table_join.forceNullableLeft())
+    if (parameters.forceNullableLeft())
         JoinCommon::convertColumnsToNullable(left_totals);
 
-    if (table_join.forceNullableRight())
+    if (parameters.forceNullableRight())
         JoinCommon::convertColumnsToNullable(right_totals);
 
     for (size_t i = 0; i < out_block.columns(); ++i)
@@ -804,11 +804,6 @@ Blocks scatterBlockByHash(const VectorWithMemoryTracking<size_t> & key_positions
     if (likely(isPowerOf2(num_shards)))
         return scatterBlockByHashPow2(key_positions, block, num_shards);
     return scatterBlockByHashGeneric(key_positions, block, num_shards);
-}
-
-bool hasNonJoinedBlocks(const TableJoin & table_join)
-{
-    return hasNonJoinedBlocks(table_join.kind(), table_join.strictness());
 }
 
 ColumnPtr filterWithBlanks(ColumnPtr src_column, IColumn::FilterView filter, bool inverse_filter, const DataTypePtr & default_type)

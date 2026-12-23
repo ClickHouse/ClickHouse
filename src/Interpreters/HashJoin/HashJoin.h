@@ -36,7 +36,7 @@
 namespace DB
 {
 
-class TableJoin;
+struct JoinParameters;
 class ExpressionActions;
 using Sizes = std::vector<size_t>;
 
@@ -214,36 +214,33 @@ struct BuildResult
 class HashJoin : public IJoin
 {
 public:
-    /// `storage_clauses_` is the clause of a join that builds or reads a table of the `Join` engine.
-    /// A join of two streams takes its clauses from the specification of `table_join_`.
+    /// `right_sample_block` has the columns of the right header of the specification. A table of the `Join` engine
+    /// keeps its own types in it where the specification has the types of the result.
     HashJoin(
-        std::shared_ptr<TableJoin> table_join_,
+        JoinParametersPtr parameters_,
         SharedHeader right_sample_block,
         bool any_take_last_row_,
         size_t reserve_num_,
         const String & instance_id_,
         HashJoinBuildLayout build_layout_,
-        const HashJoinStatsCollectingParams & stats_collecting_params_ = {},
-        HashJoinClauses storage_clauses_ = {});
+        const HashJoinStatsCollectingParams & stats_collecting_params_ = {});
 
     /// A join without a reserve or an instance id.
     static std::shared_ptr<HashJoin> create(
-        std::shared_ptr<TableJoin> table_join_,
+        JoinParametersPtr parameters_,
         SharedHeader right_sample_block,
         HashJoinBuildLayout build_layout_,
         bool any_take_last_row_ = false,
-        const HashJoinStatsCollectingParams & stats_collecting_params_ = {},
-        HashJoinClauses storage_clauses_ = {})
+        const HashJoinStatsCollectingParams & stats_collecting_params_ = {})
     {
         return std::make_shared<HashJoin>(
-            std::move(table_join_),
+            std::move(parameters_),
             std::move(right_sample_block),
             any_take_last_row_,
             /*reserve_num_=*/0,
             /*instance_id_=*/"",
             build_layout_,
-            stats_collecting_params_,
-            std::move(storage_clauses_));
+            stats_collecting_params_);
     }
 
     ~HashJoin() override;
@@ -252,7 +249,7 @@ public:
 
     std::string getAlgorithm() const override { return toString(JoinAlgorithm::HASH); }
 
-    const TableJoin & getTableJoin() const override { return *table_join; }
+    const JoinParameters & getParameters() const override { return *parameters; }
 
     VectorWithMemoryTracking<JoinColumnSource> getResultSources() const override;
 
@@ -266,23 +263,23 @@ public:
     void keepLeftPipelineInOrder() override { allow_reordering = false; }
     void allowLeftRowsReordering() override { allow_reordering = true; }
 
-    std::shared_ptr<IJoin> clone(const std::shared_ptr<TableJoin> & table_join_,
+    std::shared_ptr<IJoin> clone(JoinParametersPtr parameters_,
         SharedHeader,
         SharedHeader right_sample_block_) const override
     {
-        return cloneWith(table_join_, right_sample_block_, build_layout);
+        return cloneWith(parameters_, right_sample_block_, build_layout);
     }
 
     /// The join of a shard has the layout of this join, for the streams of the shard: built in parallel
     /// only if this join is and the shard has several streams.
     std::shared_ptr<IJoin> cloneForShard(
-        const std::shared_ptr<TableJoin> & table_join_,
+        JoinParametersPtr parameters_,
         SharedHeader,
         SharedHeader right_sample_block_,
         size_t num_streams,
         size_t /*total_streams*/) const override
     {
-        return cloneWith(table_join_, right_sample_block_, layoutForShard(num_streams));
+        return cloneWith(parameters_, right_sample_block_, layoutForShard(num_streams));
     }
 
     [[nodiscard]] HashJoinBuildLayout layoutForShard(size_t num_streams) const
@@ -803,8 +800,7 @@ public:
 
     void setEnableLazyColumnsIndexing(bool value) override { enable_lazy_columns_indexing = value; }
 
-    static bool isUsedByAnotherAlgorithm(const TableJoin & table_join);
-    static bool canRemoveColumnsFromLeftBlock(const TableJoin & table_join);
+    static bool canRemoveColumnsFromLeftBlock(const JoinParameters & parameters);
 
 private:
     friend class NotJoinedHash;
@@ -814,24 +810,22 @@ private:
     friend class HashJoinMethods;
 
     std::shared_ptr<IJoin> cloneWith(
-        const std::shared_ptr<TableJoin> & table_join_,
+        JoinParametersPtr parameters_,
         SharedHeader right_sample_block_,
         HashJoinBuildLayout build_layout_) const
     {
         auto cloned = std::make_shared<HashJoin>(
-            table_join_,
+            parameters_,
             right_sample_block_,
             any_take_last_row,
             reserve_num,
             instance_id,
-            build_layout_,
-            HashJoinStatsCollectingParams{},
-            clauses);
+            build_layout_);
         cloned->allow_reordering = allow_reordering;
         return cloned;
     }
 
-    std::shared_ptr<TableJoin> table_join;
+    JoinParametersPtr parameters;
     JoinKind kind;
     JoinStrictness strictness;
 
@@ -1014,7 +1008,7 @@ private:
     void shrinkBuildStreamBlocks(BuildStreamData & build_stream);
 
     void validateAdditionalFilterExpression(std::shared_ptr<ExpressionActions> additional_filter_expression);
-    bool needUsedFlagsForPerRightTableRow(std::shared_ptr<TableJoin> table_join_) const;
+    bool needUsedFlagsForPerRightTableRow() const;
 
     bool isRightTableRerangeEnabled() const;
     bool rightTableCanBeReranged() const;

@@ -24,7 +24,7 @@
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/IJoin.h>
 #include <Interpreters/JoinSpec.h>
-#include <Interpreters/TableJoin.h>
+#include <Interpreters/JoinParameters.h>
 #include <Interpreters/WindowDescription.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
 #include <Processors/QueryPlan/CreatingSetsStep.h>
@@ -781,10 +781,14 @@ void hashStep(const FilledJoinStep & filled_join, SipHash & hash)
     hashJoin(join, hash);
 
     /// The `Join` table on the right side.
-    const auto storage_join = join.getTableJoin().getStorageJoin();
+    const auto storage_join = join.getParameters().storage_join;
     hash.update(storage_join != nullptr);
     if (storage_join)
         hashStorageID(storage_join->getStorageID(), hash);
+
+    /// No other step has the columns that the join reads from the table.
+    for (const auto & name : join.getParameters().right_storage_columns)
+        hashString(name, hash);
 }
 
 void hashStep(const ReadFromStorageStep & read_from_storage, SipHash & hash)

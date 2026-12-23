@@ -22,8 +22,7 @@
 #include <Interpreters/ActionsDAG.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/HashJoin/HashJoin.h>
-#include <Interpreters/JoinSpec.h>
-#include <Interpreters/TableJoin.h>
+#include <Interpreters/JoinParameters.h>
 
 #include <DataTypes/DataTypesNumber.h>
 
@@ -192,14 +191,6 @@ void addHashJoin(
     const auto header = plan.getCurrentHeader();
     const auto build_header = build.getCurrentHeader();
 
-    auto table_join = std::make_shared<TableJoin>(context->getSettingsRef(), JoinAnalyzeMode::None, nullptr, nullptr);
-    table_join->setJoinOperator(JoinOperator(JoinKind::Inner, JoinStrictness::All));
-    table_join->getClauses().emplace_back().addKey(key_name, build_key_name, /*null_safe_comparison=*/ false);
-    table_join->setInputColumns(header->getNamesAndTypesList(), build_header->getNamesAndTypesList());
-    Names used_columns = header->getNames();
-    used_columns.append_range(build_header->getNames());
-    table_join->setUsedColumns(used_columns);
-
     /// The join returns all the columns of the left input and then all the columns of the right input.
     auto join_spec = std::make_shared<JoinSpec>();
     join_spec->left_header = header;
@@ -220,11 +211,13 @@ void addHashJoin(
     }
     join_spec->result_header = std::make_shared<const Block>(Block(std::move(result_columns)));
     join_spec->validate();
-    table_join->setJoinSpec(join_spec);
 
-    auto join = HashJoin::create(table_join, build_header, HashJoinBuildLayout::twoLevel(max_streams));
-    auto step = std::make_unique<JoinStep>(
-        header, build_header, std::move(join), max_block_size, 0, 0, max_streams, std::move(join_spec));
+    auto parameters = std::make_shared<JoinParameters>();
+    parameters->spec = std::move(join_spec);
+    parameters->settings = JoinSettings(context->getSettingsRef(), JoinAnalyzeMode::None);
+
+    auto join = HashJoin::create(parameters, build_header, HashJoinBuildLayout::twoLevel(max_streams));
+    auto step = std::make_unique<JoinStep>(header, build_header, std::move(join), max_block_size, 0, 0, max_streams);
 
     QueryPlanPtrs sides;
     sides.push_back(std::make_unique<QueryPlan>(std::move(plan)));

@@ -15,7 +15,7 @@
 namespace DB
 {
 
-class TableJoin;
+struct JoinParameters;
 struct JoinSpec;
 class MergeJoinCursor;
 struct MergeJoinEqualRange;
@@ -32,9 +32,9 @@ class MergeJoin : public IJoin
 public:
     static constexpr Int32 nulls_direction = -1;
 
-    /// `size_limits_override` replaces the `max_rows_in_join` / `max_bytes_in_join` limits of the
-    /// TableJoin.
-    MergeJoin(std::shared_ptr<TableJoin> table_join_, SharedHeader right_sample_block, std::optional<SizeLimits> size_limits_override = {});
+    /// `size_limits_override` replaces the `max_rows_in_join` / `max_bytes_in_join` limits of
+    /// `parameters_`.
+    MergeJoin(JoinParametersPtr parameters_, SharedHeader right_sample_block, std::optional<SizeLimits> size_limits_override = {});
 
     /// State of the order-preserving probe of one left block (`keep_left_block_order` mode).
     /// Filled by `matchInOrder`, drained by `emitInOrder`, and carried across continuation
@@ -108,7 +108,7 @@ public:
     bool preservesLeftBlockOrder() const override { return keep_left_block_order; }
     bool canPreserveLeftBlockOrder() const override;
     void keepLeftPipelineInOrder() override;
-    const TableJoin & getTableJoin() const override { return *table_join; }
+    const JoinParameters & getParameters() const override { return *parameters; }
     VectorWithMemoryTracking<JoinColumnSource> getResultSources() const override;
     bool addChunk(Chunk chunk, JoinBuildContext context) override;
     JoinResultPtr joinChunk(Chunk chunk) override;
@@ -160,7 +160,7 @@ private:
     using Cache = CacheBase<size_t, Block, std::hash<size_t>, BlockByteWeight>;
 
     mutable SharedMutex rwlock;
-    std::shared_ptr<TableJoin> table_join;
+    JoinParametersPtr parameters;
     SizeLimits size_limits;
     SortDescription left_sort_description;
     SortDescription right_sort_description;

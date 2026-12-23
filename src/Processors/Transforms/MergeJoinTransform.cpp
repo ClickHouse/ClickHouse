@@ -23,7 +23,7 @@
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <IO/WriteHelpers.h>
 #include <Interpreters/FullSortingMergeJoin.h>
-#include <Interpreters/TableJoin.h>
+#include <Interpreters/JoinParameters.h>
 #include <Processors/Chunk.h>
 #include <Processors/Port.h>
 #include <Processors/Transforms/MergeJoinTransform.h>
@@ -602,7 +602,7 @@ MergeJoinAlgorithm::MergeJoinAlgorithm(
         join_ptr->getJoinSpec().getOnlyClause(),
         input_headers_,
         max_block_size_,
-        join_ptr->getTableJoin().analyzeMode())
+        join_ptr->getParameters().settings.join_analyze_mode)
 {
     /// This algorithm matches rows on the equality keys (plus the `ASOF` inequality) only, so a
     /// mixed `ON` condition reaching here would be dropped instead of applied.

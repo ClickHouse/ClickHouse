@@ -1,4 +1,5 @@
 #include <Interpreters/HashJoin/HashJoinResult.h>
+#include <Interpreters/JoinUtils.h>
 #include <Interpreters/castColumn.h>
 #include <Columns/ColumnReplicated.h>
 #include <Columns/ColumnString.h>
@@ -102,7 +103,7 @@ static void appendRightColumns(
     const HashJoinResult::Properties & properties)
 {
     size_t existing_columns = block.columns();
-    const auto & table_join = properties.table_join;
+    const auto & parameters = properties.parameters;
 
     /// Avoid lazy replication that grow the output size on not useful columns (e.g. small types)
     /// because it can be much slower than eager replication.
@@ -116,7 +117,7 @@ static void appendRightColumns(
     }
 
     std::set<size_t> block_columns_to_erase;
-    if (HashJoin::canRemoveColumnsFromLeftBlock(table_join))
+    if (HashJoin::canRemoveColumnsFromLeftBlock(parameters))
     {
         const auto & is_result_column = properties.is_left_column_of_result;
         for (size_t i = 0; i < existing_columns; ++i)
@@ -136,7 +137,7 @@ static void appendRightColumns(
     /// For `LEFT ANTI`, the upstream filter
     /// in `HashJoinResult::next` has already kept only unmatched rows, so right-side key
     /// columns must hold defaults rather than left key values (issue #99959).
-    bool is_left_anti_join = table_join.kind() == JoinKind::Left && table_join.strictness() == JoinStrictness::Anti;
+    bool is_left_anti_join = parameters.spec->kind == JoinKind::Left && parameters.spec->strictness == JoinStrictness::Anti;
     /// `JoinFeatures::need_filter` is always true for `is_anti_join && left`, so `block.rows()`
     /// here is the number of unmatched rows. No `filter_ptr` handling is needed.
     chassert(!is_left_anti_join || properties.need_filter);
@@ -549,7 +550,7 @@ HashJoinResult::JoinResultBlock HashJoinResult::next()
     auto current_scattered_block = std::move(*scattered_block);
     scattered_block = current_scattered_block.cut(num_lhs_rows);
 
-    bool add_missing = isLeftOrFull(properties.table_join.kind()) && properties.table_join.strictness() != JoinStrictness::Semi;
+    bool add_missing = isLeftOrFull(properties.parameters.spec->kind) && properties.parameters.spec->strictness != JoinStrictness::Semi;
     size_t num_skipped_not_matched_rows_in_row_ref_list = 0;
 
     IColumn::Offsets partial_offsets;

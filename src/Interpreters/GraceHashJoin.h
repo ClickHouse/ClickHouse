@@ -18,7 +18,7 @@
 
 namespace DB
 {
-class TableJoin;
+struct JoinParameters;
 class HashJoin;
 class GraceJoinBloomFilter;
 struct JoinBloomFilterCandidate;
@@ -86,7 +86,7 @@ public:
     GraceHashJoin(
         size_t initial_num_buckets_,
         size_t max_num_buckets_,
-        std::shared_ptr<TableJoin> table_join_,
+        JoinParametersPtr parameters_,
         SharedHeader left_sample_block_, SharedHeader right_sample_block_,
         TemporaryDataOnDiskScopePtr tmp_data_,
         bool any_take_last_row_,
@@ -98,7 +98,7 @@ public:
     std::string getName() const override { return "GraceHashJoin"; }
 
     std::string getAlgorithm() const override { return toString(JoinAlgorithm::GRACE_HASH); }
-    const TableJoin & getTableJoin() const override { return *table_join; }
+    const JoinParameters & getParameters() const override { return *parameters; }
     VectorWithMemoryTracking<JoinColumnSource> getResultSources() const override;
     bool anyTakeLastRow() const override { return any_take_last_row; }
 
@@ -132,7 +132,7 @@ public:
     /// Call before the first right block, including blocks replayed during a spill.
     void prepareJoinBloomFilter(VectorWithMemoryTracking<JoinBloomFilterCandidate> candidates);
 
-    static bool isSupported(const std::shared_ptr<TableJoin> & table_join);
+    static bool isSupported(const JoinSpec & spec);
 
     ISpillable * getSpillable() override { return &spillable; }
     ProcessorMemoryStats getMemoryStats() const;
@@ -166,7 +166,7 @@ private:
     void repartitionCurrentBucket(size_t prev_keys_num, Block leftover, JoinBuildContext context);
     bool canForceRepartition() const;
 
-    /// Check that join satisfies limits on rows/bytes in table_join.
+    /// Check that join satisfies limits on rows/bytes in parameters.
     bool hasMemoryOverflow(size_t total_rows, size_t total_bytes) const;
 
     /// Add bucket_count new buckets
@@ -199,7 +199,7 @@ private:
     bool hasRightRowsWithoutKeys(const Block & block) const;
 
     LoggerPtr log;
-    std::shared_ptr<TableJoin> table_join;
+    JoinParametersPtr parameters;
     SharedHeader left_sample_block;
     SharedHeader right_sample_block;
     bool any_take_last_row;

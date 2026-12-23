@@ -14,23 +14,10 @@
 namespace DB
 {
 
-class TableJoin;
+struct JoinParameters;
+using JoinParametersPtr = std::shared_ptr<const JoinParameters>;
 class HashJoin;
 using HashJoinPtr = std::shared_ptr<HashJoin>;
-
-/// What a `Join` table needs to build its hash table. It has no names or columns of a query.
-struct JoinBuildSpec
-{
-    /// The columns of the table, with the types that the hash table stores.
-    SharedHeader storage_header;
-    /// The key columns as positions in `storage_header`, in the order of the engine arguments.
-    VectorWithMemoryTracking<size_t> storage_keys;
-    JoinKind kind;                    /// LEFT | INNER ...
-    JoinStrictness strictness;        /// ANY | ALL
-    bool use_nulls;
-    bool overwrite;
-    SizeLimits limits;
-};
 
 /** Allows you save the state for later use on the right side of the JOIN.
   * When inserted into a table, the data will be inserted into the state,
@@ -67,13 +54,11 @@ public:
 
     /// Return instance of HashJoin holding lock that protects from insertions to StorageJoin.
     /// HashJoin relies on structure of hash table that's why we need to return it with locked mutex.
-    /// `query_columns` has a pair for each column of the right header of the query, in the order of that header:
-    /// the name of the column in the table and the name of the column in the query.
+    /// `query_parameters` describe the join of the query, with the columns of this table in `right_storage_columns`.
     HashJoinPtr getJoinLocked(
-        std::shared_ptr<TableJoin> analyzed_join,
+        const JoinParameters & query_parameters,
         const String & query_id,
-        std::chrono::milliseconds acquire_timeout,
-        const NamesWithAliases & query_columns) const;
+        std::chrono::milliseconds acquire_timeout) const;
 
     /// Get result type for function "joinGet(OrNull)"
     DataTypePtr joinGetCheckAndGetReturnType(const DataTypes & data_types, const String & column_name, bool or_null, ContextPtr context) const;
@@ -111,20 +96,22 @@ public:
     std::optional<UInt64> totalRows(ContextPtr query_context) const override;
     std::optional<UInt64> totalBytes(ContextPtr query_context) const override;
 
-    bool useNulls() const { return build_spec.use_nulls; }
+    bool useNulls() const;
 
     /// The columns of the table with the types that a join with the table returns.
-    const Block & getStorageHeader() const { return *build_spec.storage_header; }
+    const Block & getStorageHeader() const;
 
     Names getKeyNames() const;
 
     bool supportsTrivialCountOptimization(const StorageSnapshotPtr &, ContextPtr) const override { return true; }
 
 private:
-    const JoinBuildSpec build_spec;
+    /// The build of the hash table. The right header has the columns of the table, with the types that the hash table
+    /// stores. The only clause has the keys of the engine in their order. The left header has one column for each
+    /// distinct key, in the order of their first use: these are the arguments of `joinGet`. The join returns nothing.
+    const JoinParametersPtr build_parameters;
+    const bool overwrite;
 
-    /// The description of the build for `HashJoin`. It has the keys of the table and no left side.
-    std::shared_ptr<TableJoin> table_join;
     HashJoinPtr join;
 
     /// Protect state for concurrent use in insertFromBlock and joinBlock.

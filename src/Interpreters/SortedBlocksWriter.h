@@ -13,7 +13,6 @@
 namespace DB
 {
 
-class TableJoin;
 class MergeJoinCursor;
 struct MergeJoinEqualRange;
 

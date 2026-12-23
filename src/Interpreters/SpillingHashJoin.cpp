@@ -6,7 +6,7 @@
 #include <Interpreters/JoinSpec.h>
 #include <Interpreters/MergeJoin.h>
 #include <Interpreters/QueryExecutionCounters.h>
-#include <Interpreters/TableJoin.h>
+#include <Interpreters/JoinParameters.h>
 #include <Processors/QueryPlan/Optimizations/keyTypeBreaksHashSharding.h>
 #include <base/scope_guard.h>
 #include <Common/FailPoint.h>
@@ -55,7 +55,7 @@ constexpr size_t min_shard_threshold_for_stream = 1_MiB;
 }
 
 SpillingHashJoin::SpillingHashJoin(
-    std::shared_ptr<TableJoin> table_join_,
+    JoinParametersPtr parameters_,
     SharedHeader left_sample_block_,
     SharedHeader right_sample_block_,
     TemporaryDataOnDiskScopePtr tmp_data_,
@@ -65,16 +65,16 @@ SpillingHashJoin::SpillingHashJoin(
     const HashJoinStatsCollectingParams & stats_collecting_params_,
     bool any_take_last_row_)
     : log(getLogger("SpillingHashJoin"))
-    , table_join(std::move(table_join_))
+    , parameters(std::move(parameters_))
     , left_sample_block(std::move(left_sample_block_))
     , right_sample_block(right_sample_block_->cloneEmpty())
     , tmp_data(std::move(tmp_data_))
     , initial_num_buckets(initial_num_buckets_)
     , max_num_buckets(max_num_buckets_)
     , any_take_last_row(any_take_last_row_)
-    , max_bytes_before_external_join(table_join->maxBytesBeforeExternalJoin())
+    , max_bytes_before_external_join(parameters->max_bytes_before_external_join)
 {
-    hash_join = HashJoin::create(table_join, right_sample_block_, build_layout_, any_take_last_row, stats_collecting_params_);
+    hash_join = HashJoin::create(parameters, right_sample_block_, build_layout_, any_take_last_row, stats_collecting_params_);
     /// Until the build phase ends this join may have to hand its right blocks to `GraceHashJoin`.
     hash_join->keepRightBlocksForAnotherAlgorithm();
     hash_join->setSpillThreshold(max_bytes_before_external_join);
@@ -134,7 +134,7 @@ bool SpillingHashJoin::isCloneForShardSupported() const
 }
 
 std::shared_ptr<IJoin> SpillingHashJoin::cloneForShard(
-    const std::shared_ptr<TableJoin> & table_join_,
+    JoinParametersPtr parameters_,
     SharedHeader left_sample_block_,
     SharedHeader right_sample_block_,
     size_t num_streams,
@@ -143,7 +143,7 @@ std::shared_ptr<IJoin> SpillingHashJoin::cloneForShard(
     /// The statistics of the sizes of the hash table are about the whole right side: a shard neither
     /// uses nor updates them.
     auto shard_join = std::make_shared<SpillingHashJoin>(
-        table_join_,
+        parameters_,
         std::move(left_sample_block_),
         std::move(right_sample_block_),
         tmp_data,
@@ -407,7 +407,7 @@ void SpillingHashJoin::switchToExternalJoin(JoinBuildContext context, bool spill
         if (keep_left_block_order)
         {
             merge_join = std::make_shared<MergeJoin>(
-                table_join,
+                parameters,
                 std::make_shared<const Block>(right_sample_block),
                 SizeLimits(/*max_rows_=*/0, max_bytes_before_external_join, OverflowMode::THROW));
             /// The header of the plan has the columns that the hash join returns.
@@ -421,7 +421,7 @@ void SpillingHashJoin::switchToExternalJoin(JoinBuildContext context, bool spill
         grace_join = std::make_shared<GraceHashJoin>(
             num_buckets,
             max_num_buckets,
-            table_join,
+            parameters,
             left_sample_block,
             std::make_shared<const Block>(right_sample_block),
             tmp_data,
@@ -546,7 +546,7 @@ bool SpillingHashJoin::canPreserveLeftBlockOrder() const
     /// cannot take the order-preserving fallback (see `keyTypeBreaksHashSharding`).
     auto keys_preserve_hash_equality = [this]
     {
-        const auto & join_spec = table_join->getJoinSpec();
+        const auto & join_spec = parameters->spec;
         if (!join_spec || join_spec->clauses.size() != 1)
             throw Exception(ErrorCodes::LOGICAL_ERROR, "SpillingHashJoin needs a join specification with one clause");
 
@@ -560,8 +560,8 @@ bool SpillingHashJoin::canPreserveLeftBlockOrder() const
     /// The spill fallback must be able to run as an order-preserving MergeJoin. `any_take_last_row`
     /// has no MergeJoin counterpart: it picks the first match in the right sort order instead.
     bool merge_join_fallback_is_possible = MergeJoin::isSupported(getJoinSpec())
-        && (table_join->strictness() == JoinStrictness::Any || table_join->strictness() == JoinStrictness::All)
-        && isInnerOrLeft(table_join->kind()) && !(any_take_last_row && table_join->strictness() == JoinStrictness::Any)
+        && (parameters->spec->strictness == JoinStrictness::Any || parameters->spec->strictness == JoinStrictness::All)
+        && isInnerOrLeft(parameters->spec->kind) && !(any_take_last_row && parameters->spec->strictness == JoinStrictness::Any)
         && keys_preserve_hash_equality();
 
     return in_memory_join_preserves_order && merge_join_fallback_is_possible;
@@ -601,7 +601,7 @@ void SpillingHashJoin::takeOverJoinBloomFilters()
 {
     if (keep_left_block_order)
     {
-        if (!table_join->getSharedRuntimeFilterDescriptors().empty())
+        if (!parameters->runtime_filters.empty())
             LOG_TRACE(log, "The join does not take over runtime filters: it may spill to a MergeJoin, which builds no join Bloom filter");
         return;
     }

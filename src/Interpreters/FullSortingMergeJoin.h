@@ -2,7 +2,7 @@
 
 #include <Interpreters/IJoin.h>
 #include <Interpreters/JoinSpec.h>
-#include <Interpreters/TableJoin.h>
+#include <Interpreters/JoinParameters.h>
 #include <Common/logger_useful.h>
 #include <Poco/Logger.h>
 
@@ -19,8 +19,8 @@ namespace ErrorCodes
 class FullSortingMergeJoin : public IJoin
 {
 public:
-    explicit FullSortingMergeJoin(std::shared_ptr<TableJoin> table_join_, int null_direction_ = 1, bool is_parallel_ = false)
-        : table_join(table_join_)
+    explicit FullSortingMergeJoin(JoinParametersPtr parameters_, int null_direction_ = 1, bool is_parallel_ = false)
+        : parameters(parameters_)
         , null_direction(null_direction_)
         , is_parallel(is_parallel_)
     {
@@ -33,7 +33,7 @@ public:
 
     [[nodiscard]] std::string getAlgorithm() const override { return toString(JoinAlgorithm::FULL_SORTING_MERGE); }
 
-    [[nodiscard]] const TableJoin & getTableJoin() const override { return *table_join; }
+    [[nodiscard]] const JoinParameters & getParameters() const override { return *parameters; }
 
     /// The merging transform returns the columns of the left input and then the columns of the right input.
     [[nodiscard]] VectorWithMemoryTracking<JoinColumnSource> getResultSources() const override
@@ -46,11 +46,11 @@ public:
         return !getTotals();
     }
 
-    [[nodiscard]] std::shared_ptr<IJoin> clone(const std::shared_ptr<TableJoin> & table_join_,
+    [[nodiscard]] std::shared_ptr<IJoin> clone(JoinParametersPtr parameters_,
         SharedHeader,
         SharedHeader) const override
     {
-        return std::make_shared<FullSortingMergeJoin>(table_join_, null_direction, is_parallel);
+        return std::make_shared<FullSortingMergeJoin>(parameters_, null_direction, is_parallel);
     }
 
     [[nodiscard]] int getNullDirection() const { return null_direction; }
@@ -110,7 +110,7 @@ public:
     [[nodiscard]] JoinPipelineType pipelineType() const override { return JoinPipelineType::YShaped; }
 
 private:
-    std::shared_ptr<TableJoin> table_join;
+    JoinParametersPtr parameters;
     int null_direction;
     bool is_parallel;
 };

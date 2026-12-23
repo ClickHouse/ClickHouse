@@ -14,7 +14,7 @@
 #include <Interpreters/IJoin.h>
 #include <Interpreters/JoinSpec.h>
 #include <Interpreters/JoinUtils.h>
-#include <Interpreters/TableJoin.h>
+#include <Interpreters/JoinParameters.h>
 #include <Interpreters/TemporaryDataOnDisk.h>
 #include <Interpreters/sortBlock.h>
 #include <Processors/Executors/PullingPipelineExecutor.h>
@@ -604,9 +604,9 @@ void joinInequalsLeft(const Block & left_block, MutableColumns & left_columns,
 }
 
 
-MergeJoin::MergeJoin(std::shared_ptr<TableJoin> table_join_, SharedHeader right_sample_block_, std::optional<SizeLimits> size_limits_override)
-    : table_join(table_join_)
-    , size_limits(size_limits_override ? *size_limits_override : table_join->sizeLimits())
+MergeJoin::MergeJoin(JoinParametersPtr parameters_, SharedHeader right_sample_block_, std::optional<SizeLimits> size_limits_override)
+    : parameters(parameters_)
+    , size_limits(size_limits_override ? *size_limits_override : parameters->getSizeLimits())
     , right_sample_block(*right_sample_block_)
     , is_any_join(getJoinSpec().strictness == JoinStrictness::Any)
     , is_all_join(getJoinSpec().strictness == JoinStrictness::All)
@@ -615,10 +615,10 @@ MergeJoin::MergeJoin(std::shared_ptr<TableJoin> table_join_, SharedHeader right_
     , is_left(isLeft(getJoinSpec().kind))
     , is_right(isRight(getJoinSpec().kind))
     , is_full(isFull(getJoinSpec().kind))
-    , max_joined_block_rows(table_join->maxJoinedBlockRows())
-    , max_joined_block_bytes(table_join->maxJoinedBlockBytes())
-    , max_rows_in_right_block(table_join->maxRowsInRightBlock())
-    , max_files_to_merge(table_join->maxFilesToMerge())
+    , max_joined_block_rows(parameters->settings.max_joined_block_size_rows)
+    , max_joined_block_bytes(parameters->settings.max_joined_block_size_bytes)
+    , max_rows_in_right_block(parameters->settings.partial_merge_join_rows_in_right_blocks)
+    , max_files_to_merge(parameters->settings.join_on_disk_max_files_to_merge)
     , log(getLogger("MergeJoin"))
 {
     const auto & join_spec = getJoinSpec();
@@ -643,7 +643,7 @@ MergeJoin::MergeJoin(std::shared_ptr<TableJoin> table_join_, SharedHeader right_
 
     if (!size_limits.hasLimits())
     {
-        size_limits.max_bytes = table_join->defaultMaxBytes();
+        size_limits.max_bytes = parameters->settings.default_max_bytes_in_join;
         if (!size_limits.max_bytes)
             throw Exception(ErrorCodes::PARAMETER_OUT_OF_BOUND,
                             "No limit for MergeJoin (max_rows_in_join or max_bytes_in_join settings must be set)");
@@ -701,7 +701,7 @@ MergeJoin::MergeJoin(std::shared_ptr<TableJoin> table_join_, SharedHeader right_
     JoinCommon::createMissedColumns(right_columns_to_add);
 
     /// `HashJoin` removes the same columns: a join that switches between the two has one layout of the result.
-    const bool removes_left_columns = HashJoin::canRemoveColumnsFromLeftBlock(*table_join);
+    const bool removes_left_columns = HashJoin::canRemoveColumnsFromLeftBlock(*parameters);
     for (size_t position = 0; position < left_sample_block.columns(); ++position)
     {
         const bool is_condition_key = position >= join_spec.left_header->columns();
@@ -712,7 +712,7 @@ MergeJoin::MergeJoin(std::shared_ptr<TableJoin> table_join_, SharedHeader right_
 
     LOG_DEBUG(log, "Joining keys: {}", join_spec.formatClauses());
 
-    if (table_join->maxBytesInLeftBuffer() > 0)
+    if (parameters->settings.partial_merge_join_left_table_buffer_bytes > 0)
     {
         /// Disabled due to https://github.com/ClickHouse/ClickHouse/issues/31009
         LOG_WARNING(log, "`partial_merge_join_left_table_buffer_bytes` is disabled in current version of ClickHouse");
@@ -738,7 +738,7 @@ void MergeJoin::runPostBuildPhase()
 {
     mergeRightBlocks();
 
-    if (is_right || is_full || (is_all_join && table_join->collectExactMatches()))
+    if (is_right || is_full || (is_all_join && parameters->collectExactMatches()))
         used_rows_bitmap = std::make_shared<RowBitmaps>(getRightBlocksCount());
 
     /// INNER ANY: the claim-once flags over the final sorted right blocks (see the member doc).
@@ -766,7 +766,7 @@ void MergeJoin::mergeInMemoryRightBlocks()
     if (right_blocks.empty())
         return;
 
-    ScopedSortTimer merge_timer(table_join->collectAnalyzeStats(), build_sort_time_ns);
+    ScopedSortTimer merge_timer(parameters->collectAnalyzeStats(), build_sort_time_ns);
 
     Pipe source(std::make_shared<BlocksListSource>(std::move(right_blocks.blocks)));
     right_blocks.clear();
@@ -821,7 +821,7 @@ void MergeJoin::mergeFlushedRightBlocks()
     };
 
     {
-        ScopedSortTimer merge_timer(table_join->collectAnalyzeStats(), build_sort_time_ns);
+        ScopedSortTimer merge_timer(parameters->collectAnalyzeStats(), build_sort_time_ns);
 
         flushed_right_blocks = disk_writer->finishMerge(callback);
         disk_writer.reset();
@@ -832,7 +832,7 @@ void MergeJoin::mergeFlushedRightBlocks()
     if (flushed_right_blocks.empty())
         return;
 
-    if (table_join->collectAnalyzeStats())
+    if (parameters->collectAnalyzeStats())
         for (const auto & file : flushed_right_blocks)
             right_spilled_compressed_bytes += file.getHolder()->getStat().compressed_size;
 
@@ -890,7 +890,7 @@ bool MergeJoin::addChunk(Chunk chunk, JoinBuildContext /* context */)
         addConditionKey(block, JoinTableSide::Right);
 
     {
-        ScopedSortTimer sort_timer(table_join->collectAnalyzeStats(), build_sort_time_ns);
+        ScopedSortTimer sort_timer(parameters->collectAnalyzeStats(), build_sort_time_ns);
         sortBlock(block, right_sort_description);
     }
 
@@ -972,7 +972,7 @@ void MergeJoin::joinBlock(Block & block, std::optional<MergeJoin::NotProcessed> 
 
         /// A block that is being continued (its result exceeded `max_joined_block_size_rows`) was sorted by the call
         /// that started it, and the continuation refers to its rows by their positions.
-        ScopedSortTimer sort_timer(table_join->collectAnalyzeStats(), probe_sort_time_ns);
+        ScopedSortTimer sort_timer(parameters->collectAnalyzeStats(), probe_sort_time_ns);
         sortBlock(block, left_sort_description);
     }
 
@@ -1039,7 +1039,7 @@ std::shared_ptr<MergeJoin::OrderedProbeState> MergeJoin::matchInOrder(const Bloc
     IColumn::Permutation sort_permutation;
     Block sorted_block;
     {
-        ScopedSortTimer sort_timer(table_join->collectAnalyzeStats(), probe_sort_time_ns);
+        ScopedSortTimer sort_timer(parameters->collectAnalyzeStats(), probe_sort_time_ns);
 
         sorted_block = block;
         if (!isAlreadySorted(block, left_sort_description))
@@ -1733,7 +1733,7 @@ std::shared_ptr<Block> MergeJoin::loadRightBlock(size_t pos) const
 
 void MergeJoin::initRightTableWriter()
 {
-    disk_writer = std::make_unique<SortedBlocksWriter>(size_limits, table_join->getTempDataOnDisk(),
+    disk_writer = std::make_unique<SortedBlocksWriter>(size_limits, parameters->getTempDataOnDisk(),
                     right_sample_block, right_sort_description, max_rows_in_right_block, max_files_to_merge);
     /// `spillRightBlocksToDisk` switches to the writer before the first block arrives.
     if (!right_blocks.empty())

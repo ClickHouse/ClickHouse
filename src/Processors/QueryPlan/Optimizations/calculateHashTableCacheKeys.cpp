@@ -14,9 +14,10 @@
 #include <IO/WriteHelpers.h>
 #include <Parsers/IAST.h>
 #include <Interpreters/ExpressionActions.h>
+#include <Interpreters/IJoin.h>
 #include <Interpreters/SetSerialization.h>
 #include <Interpreters/JoinSpec.h>
-#include <Interpreters/TableJoin.h>
+#include <Interpreters/JoinParameters.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
@@ -472,11 +473,10 @@ void calculateHashTableCacheKeys(
             /// `HashTablesStatistics` only feeds the hash join family, so the key is not worth computing elsewhere.
             const auto & join_expression = join_step->getJoinOperator().expression;
             bool single_disjunct = join_expression.size() > 1 || (join_expression.size() == 1 && !join_expression.front().isFunction(JoinConditionOperator::Or));
-            const bool calculate = allowHashJoinCacheKeys(
-                join_step->getJoinSettings().join_algorithms,
-                join_step->getJoinOperator().kind,
-                typeid_cast<JoinStepLogicalLookup *>(node.children.back()->step.get()),
-                single_disjunct);
+            const auto kind = join_step->getJoinOperator().kind;
+            const bool calculate = join_step->getJoinSettings().isAlgorithmEnabled(JoinAlgorithm::HASH)
+                && (isInnerOrLeft(kind) || isRightOrFull(kind)) && single_disjunct
+                && !typeid_cast<JoinStepLogicalLookup *>(node.children.back()->step.get());
 
             chassert(node.children.size() == 2);
 
@@ -533,7 +533,7 @@ void calculateHashTableCacheKeys(
         /// that otherwise identical subtrees with different kinds (`INNER` vs `LEFT`) do not collide.
         if (const auto * join_step = typeid_cast<const JoinStep *>(node.step.get()); join_step && node.children.size() == 2)
         {
-            const auto & table_join = join_step->getJoin()->getTableJoin();
+            const auto & parameters = join_step->getJoin()->getParameters();
             const auto & join_spec = join_step->getJoin()->getJoinSpec();
             auto kind = join_spec.kind;
             /// Remember the original orientation: the RIGHT->LEFT remap below swaps the children, and the
@@ -594,7 +594,7 @@ void calculateHashTableCacheKeys(
             /// inequalities must not share collected statistics.
             if (join_spec.strictness == JoinStrictness::Asof)
                 frame.hash.update(static_cast<uint8_t>(join_spec.asof));
-            frame.hash.update(table_join.joinUseNulls());
+            frame.hash.update(parameters.join_use_nulls);
             /// The residual on-clause predicate is a DAG whose node names come from
             /// `calculateActionNodeName` and are therefore branch-local; hash what it computes instead.
             /// It reads from both sides, so give it the header it actually sees - the left columns

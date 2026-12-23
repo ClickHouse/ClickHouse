@@ -6,7 +6,7 @@
 #include <Interpreters/IJoin.h>
 #include <Interpreters/JoinSpec.h>
 #include <Interpreters/QueryExecutionCounters.h>
-#include <Interpreters/TableJoin.h>
+#include <Interpreters/JoinParameters.h>
 #include <Interpreters/ConstantJoin.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/FullSortingMergeJoin.h>
@@ -143,10 +143,8 @@ JoinStep::JoinStep(
     size_t min_block_size_rows_,
     size_t min_block_size_bytes_,
     size_t max_streams_,
-    JoinSpecPtr join_spec_,
     bool use_join_disjunctions_push_down_)
     : join(std::move(join_))
-    , join_spec(std::move(join_spec_))
     , max_block_size(max_block_size_)
     , min_block_size_rows(min_block_size_rows_)
     , min_block_size_bytes(min_block_size_bytes_)
@@ -251,9 +249,9 @@ QueryPipelineBuilderPtr JoinStep::updatePipeline(QueryPipelineBuilders pipelines
 
     if (join->supportParallelJoin() && (min_block_size_rows > 0 || min_block_size_bytes > 0))
     {
-        const auto & table_join = join->getTableJoin();
-        const size_t max_rows = table_join.maxJoinedBlockRows();
-        const size_t max_bytes = table_join.maxJoinedBlockBytes();
+        const auto & parameters = join->getParameters();
+        const size_t max_rows = parameters.settings.max_joined_block_size_rows;
+        const size_t max_bytes = parameters.settings.max_joined_block_size_bytes;
         joined_pipeline->addSimpleTransform(
             [&](const SharedHeader & header)
             {
@@ -399,7 +397,7 @@ StepAnalyzer JoinStep::makeAnalyzer() const
     /// A join counts nothing unless the query runs with the analyze mode on, so with it off there
     /// is no report to build -- zeros here would be indistinguishable from measured ones. The
     /// estimation and input columns that `finish` adds do not depend on the mode.
-    if (!join->getTableJoin().collectAnalyzeStats())
+    if (!join->getParameters().collectAnalyzeStats())
         return analyzer;
 
     /// The `IJoin` is shared with the processors that run it, so holding it keeps the report
@@ -585,7 +583,7 @@ void JoinStep::describeActions(JSONBuilder::JSONMap & map) const
     }
 }
 
-void JoinStep::setJoin(JoinPtr join_, JoinSpecPtr join_spec_)
+void JoinStep::setJoin(JoinPtr join_)
 {
     if (left_pipeline_order == LeftPipelineOrder::KeepOrder)
     {
@@ -600,7 +598,6 @@ void JoinStep::setJoin(JoinPtr join_, JoinSpecPtr join_spec_)
 
     join_algorithm_header.reset();
     join = std::move(join_);
-    join_spec = std::move(join_spec_);
     updateOutputHeader();
 }
 
@@ -623,7 +620,7 @@ QueryPlanStepPtr JoinStep::clone() const
     /// Widening `isCloneSupported` for those algorithms is out of scope on purpose: the same flag
     /// also gates `convertOuterJoinToInnerJoin`, so flipping it would silently enable the outer-to-inner
     /// conversion for algorithms that were never validated for it. Those algorithms are also the
-    /// stateful, spilling ones, for which a "fresh instance from the same `TableJoin`" clone is not
+    /// stateful, spilling ones, for which a "fresh instance from the same `JoinParameters`" clone is not
     /// obviously equivalent (`GraceHashJoin` owns temporary buckets, `SpillingHashJoin` owns spilled
     /// files, `JoinSwitcher` owns whichever algorithm it already switched to).
     if (!join->isCloneSupported())
@@ -642,7 +639,7 @@ QueryPlanStepPtr JoinStep::clone() const
     auto cloned = std::make_unique<JoinStep>(*this);
 
     cloned->join = join->clone(
-        std::make_shared<TableJoin>(join->getTableJoin()),
+        std::make_shared<const JoinParameters>(join->getParameters()),
         input_headers[0],
         input_headers[1]);
     if (left_pipeline_order == LeftPipelineOrder::KeepOrder)
@@ -663,12 +660,10 @@ void JoinStep::setLogicalJoinInfo(LogicalJoinInfo && logical_join_info)
 
 void JoinStep::updateOutputHeader()
 {
-    if (!join_spec)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "JoinStep has no join specification");
-
     /// The positions of the specification are positions in the input headers of the step.
-    checkHeaderLayout(*input_headers[0], *join_spec->left_header, "the left input of JoinStep");
-    checkHeaderLayout(*input_headers[1], *join_spec->right_header, "the right input of JoinStep");
+    const auto & join_spec = join->getJoinSpec();
+    checkHeaderLayout(*input_headers[0], *join_spec.left_header, "the left input of JoinStep");
+    checkHeaderLayout(*input_headers[1], *join_spec.right_header, "the right input of JoinStep");
 
     if (join_algorithm_header && !join_algorithm_header->empty())
         return;
@@ -682,13 +677,13 @@ void JoinStep::updateOutputHeader()
         output_header = join_algorithm_header;
 
 #if defined(DEBUG_OR_SANITIZER_BUILD)
-    checkHeaderLayout(*output_header, *join_spec->result_header, "JoinStep");
+    checkHeaderLayout(*output_header, *join_spec.result_header, "JoinStep");
 #endif
 }
 
 VectorWithMemoryTracking<size_t> JoinStep::getOutputPermutation() const
 {
-    return getPermutationForOutputs(join->getResultSources(), *join_spec);
+    return getPermutationForOutputs(join->getResultSources(), join->getJoinSpec());
 }
 
 static ITransformingStep::Traits getStorageJoinTraits()
@@ -706,13 +701,12 @@ static ITransformingStep::Traits getStorageJoinTraits()
     };
 }
 
-FilledJoinStep::FilledJoinStep(const SharedHeader & input_header_, JoinPtr join_, size_t max_block_size_, JoinSpecPtr join_spec_)
+FilledJoinStep::FilledJoinStep(const SharedHeader & input_header_, JoinPtr join_, size_t max_block_size_)
     : ITransformingStep(
         input_header_,
         std::make_shared<const Block>(join_->getResultHeader()),
         getStorageJoinTraits())
     , join(std::move(join_))
-    , join_spec(std::move(join_spec_))
     , max_block_size(max_block_size_)
 {
     if (!join->isFilled())
@@ -722,14 +716,12 @@ FilledJoinStep::FilledJoinStep(const SharedHeader & input_header_, JoinPtr join_
 
 void FilledJoinStep::checkOutputHeader() const
 {
-    if (!join_spec)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "FilledJoinStep has no join specification");
-
-    checkHeaderLayout(*input_headers.front(), *join_spec->left_header, "the input of FilledJoinStep");
+    const auto & join_spec = join->getJoinSpec();
+    checkHeaderLayout(*input_headers.front(), *join_spec.left_header, "the input of FilledJoinStep");
 
 #if defined(DEBUG_OR_SANITIZER_BUILD)
     /// Each column of `outputs` is in the result once, with the type of the specification.
-    for (const auto & expected : *join_spec->result_header)
+    for (const auto & expected : *join_spec.result_header)
     {
         const ColumnWithTypeAndName * found = nullptr;
         for (const auto & column : *output_header)
@@ -790,7 +782,7 @@ StepAnalyzer FilledJoinStep::makeAnalyzer() const
         return analyzeJoinStep(context, std::move(report), inputs);
     };
 
-    if (!join->getTableJoin().collectAnalyzeStats())
+    if (!join->getParameters().collectAnalyzeStats())
         return analyzer;
 
     analyzer.reporter = [join_ptr = join](StepProcessors) { return join_ptr->getAnalysisReport(); };

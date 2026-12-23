@@ -32,7 +32,7 @@ namespace DB
 /// The order of fields matches the order of source columns.
 class RowDataStore;
 class Block;
-class TableJoin;
+struct JoinSpec;
 using RowDataStorePtr = std::shared_ptr<RowDataStore>;
 
 class RowDataStore
@@ -112,9 +112,9 @@ private:
     void gatherRows(const Columns & columns, size_t start, size_t length);
 };
 
-/// The positions in `right_sample_block` of the columns that qualify for the row store, in ascending order.
+/// The positions in the right header of the columns that qualify for the row store, in ascending order.
 VectorWithMemoryTracking<size_t> computeRowStoreCandidateColumns(
-    const TableJoin & table_join, const Block & right_sample_block, UInt64 right_rows, UInt64 min_string_column_bytes);
+    const JoinSpec & spec, const VectorWithMemoryTracking<Float64> & right_column_avg_bytes, UInt64 right_rows, UInt64 min_string_column_bytes);
 
 /// Derives optimal batch size for reading and writing into the row store based on L2 cache size.
 size_t rowStoreBatchSize(size_t row_length);

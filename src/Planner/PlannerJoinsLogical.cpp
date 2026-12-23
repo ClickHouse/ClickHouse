@@ -604,8 +604,8 @@ static void buildDisjunctiveJoinConditionsGeneral(
         join_expression, builder_context, /* inner_join_keeps_or_as_single_clause= */ true, or_kept_as_single_clause_in_inner_join);
     /// Within one of several clauses such an `OR` is evaluated during matching, which only `hash` and `grace_hash` support.
     if (join_conditions.size() > 1 && or_kept_as_single_clause_in_inner_join
-        && !TableJoin::isEnabledAlgorithm(join_algorithms, JoinAlgorithm::HASH)
-        && !TableJoin::isEnabledAlgorithm(join_algorithms, JoinAlgorithm::GRACE_HASH))
+        && !isJoinAlgorithmEnabled(join_algorithms, JoinAlgorithm::HASH)
+        && !isJoinAlgorithmEnabled(join_algorithms, JoinAlgorithm::GRACE_HASH))
         join_conditions = buildJoinConditionsGeneral(
             join_expression, builder_context, /* inner_join_keeps_or_as_single_clause= */ false, or_kept_as_single_clause_in_inner_join);
     addConditionsToJoinOperator(builder_context, std::move(join_conditions));
@@ -682,8 +682,8 @@ std::unique_ptr<JoinStepLogical> buildJoinStepLogical(
                 "JOIN {} join expression expected function",
                 join_node.formatASTForErrorMessage());
 
-        bool use_general_join_planning = (TableJoin::isEnabledAlgorithm(join_algorithms, JoinAlgorithm::HASH)
-            || TableJoin::isEnabledAlgorithm(join_algorithms, JoinAlgorithm::AUTO)) && query_settings[Setting::allow_general_join_planning];
+        bool use_general_join_planning = (isJoinAlgorithmEnabled(join_algorithms, JoinAlgorithm::HASH)
+            || isJoinAlgorithmEnabled(join_algorithms, JoinAlgorithm::AUTO)) && query_settings[Setting::allow_general_join_planning];
 
         if (use_general_join_planning)
             buildDisjunctiveJoinConditionsGeneral(join_expression_node, build_context, join_algorithms);

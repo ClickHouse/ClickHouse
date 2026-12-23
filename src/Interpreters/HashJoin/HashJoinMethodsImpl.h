@@ -115,7 +115,7 @@ std::unique_ptr<HashJoinResult> HashJoinMethods<KIND, STRICTNESS, MapsTemplate>:
         matched_right_rows,
         std::move(block),
         HashJoinResult::Properties{
-            *join.table_join,
+            *join.parameters,
             join.required_right_keys,
             join.required_right_keys_sources,
             join.requiredAsofKey(),

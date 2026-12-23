@@ -13,7 +13,7 @@
 #include <Common/logger_useful.h>
 #include <Core/Joins.h>
 #include <Interpreters/JoinUtils.h>
-#include <Interpreters/TableJoin.h>
+#include <Interpreters/JoinParameters.h>
 #include <base/defines.h>
 
 namespace DB
@@ -41,21 +41,21 @@ Columns materializeSelectedRowColumns(Columns columns)
 }
 
 ConstantJoin::ConstantJoin(
-    std::shared_ptr<TableJoin> table_join_, SharedHeader right_sample_block_, bool predicate_value_, bool any_take_last_row_)
-    : table_join(std::move(table_join_))
-    , tmp_data(table_join->getTempDataOnDisk())
+    JoinParametersPtr parameters_, SharedHeader right_sample_block_, bool predicate_value_, bool any_take_last_row_)
+    : parameters(std::move(parameters_))
+    , tmp_data(parameters->getTempDataOnDisk())
     , constant_predicate_value(predicate_value_)
-    , plan(makeOutputPlan(table_join->kind(), table_join->strictness(), constant_predicate_value, any_take_last_row_))
+    , plan(makeOutputPlan(parameters->spec->kind, parameters->spec->strictness, constant_predicate_value, any_take_last_row_))
     , any_take_last_row(any_take_last_row_)
-    , max_joined_block_rows(table_join->maxJoinedBlockRows())
-    , max_joined_block_bytes(table_join->maxJoinedBlockBytes())
+    , max_joined_block_rows(parameters->settings.max_joined_block_size_rows)
+    , max_joined_block_bytes(parameters->settings.max_joined_block_size_bytes)
     , log(getLogger("ConstantJoin"))
 {
-    if (!table_join->getClauses().empty() || isPaste(table_join->kind()))
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "ConstantJoin expects CROSS, comma or JOIN ON constant, got {}", table_join->kind());
+    if (!parameters->spec->clauses.empty() || isPaste(parameters->spec->kind))
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "ConstantJoin expects CROSS, comma or JOIN ON constant, got {}", parameters->spec->kind);
 
-    if (isCrossOrComma(table_join->kind()) && !constant_predicate_value)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "ConstantJoin cannot execute {} JOIN with a false predicate", table_join->kind());
+    if (isCrossOrComma(parameters->spec->kind) && !constant_predicate_value)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "ConstantJoin cannot execute {} JOIN with a false predicate", parameters->spec->kind);
 
     Block right_header = *right_sample_block_;
     JoinCommon::createMissedColumns(right_header);
@@ -177,7 +177,7 @@ ConstantJoin::OutputPlan ConstantJoin::makeOutputPlan(JoinKind kind, JoinStrictn
 
 void ConstantJoin::updatePeakAllocatedSizeIfNeeded()
 {
-    if (!table_join->collectAnalyzeStats())
+    if (!parameters->collectAnalyzeStats())
         return;
 
     size_t selected_right_row_size = selected_right_row ? selected_right_row->allocatedBytes() : 0;
@@ -251,7 +251,7 @@ bool ConstantJoin::addChunk(Chunk chunk, JoinBuildContext context)
     if (!context.joinChecksLimits())
         return true;
 
-    return table_join->sizeLimits().check(getTotalRowCount(), getTotalByteCount(), "JOIN", ErrorCodes::SET_SIZE_LIMIT_EXCEEDED);
+    return parameters->getSizeLimits().check(getTotalRowCount(), getTotalByteCount(), "JOIN", ErrorCodes::SET_SIZE_LIMIT_EXCEEDED);
 }
 
 /// Streams the block to disk when the in-memory size limits would be exceeded, and keeps streaming from then on.
@@ -262,8 +262,8 @@ bool ConstantJoin::trySpillRightBlock(const Block & block_to_save)
     if (block_to_save.columns() == 0 || !tmp_data)
         return false;
 
-    size_t max_bytes_in_join = table_join->sizeLimits().max_bytes;
-    size_t max_rows_in_join = table_join->sizeLimits().max_rows;
+    size_t max_bytes_in_join = parameters->getSizeLimits().max_bytes;
+    size_t max_rows_in_join = parameters->getSizeLimits().max_rows;
     bool limits_reached = (max_bytes_in_join && getTotalByteCount() + block_to_save.allocatedBytes() >= max_bytes_in_join)
         || (max_rows_in_join && getTotalRowCount() + block_to_save.rows() >= max_rows_in_join);
 
@@ -281,8 +281,8 @@ void ConstantJoin::storeRightBlock(Block block_to_save, size_t rows)
 {
     assertBlocksHaveEqualStructureAllowReplicated(right_sample_block, block_to_save, "joined block");
 
-    size_t min_bytes_to_compress = table_join->crossJoinMinBytesToCompress();
-    size_t min_rows_to_compress = table_join->crossJoinMinRowsToCompress();
+    size_t min_bytes_to_compress = parameters->settings.cross_join_min_bytes_to_compress;
+    size_t min_rows_to_compress = parameters->settings.cross_join_min_rows_to_compress;
 
     if ((min_bytes_to_compress && getTotalByteCount() >= min_bytes_to_compress)
         || (min_rows_to_compress && getTotalRowCount() >= min_rows_to_compress))
@@ -354,7 +354,7 @@ void ConstantJoin::shrinkStoredBlocksToFit(size_t & total_bytes_in_join)
     Int64 current_memory_usage = JoinCommon::getCurrentQueryMemoryUsage();
     Int64 query_memory_usage_delta = current_memory_usage - memory_usage_before_adding_blocks;
 
-    auto max_total_bytes_in_join = table_join->sizeLimits().max_bytes;
+    auto max_total_bytes_in_join = parameters->getSizeLimits().max_bytes;
 
     shrink_blocks = max_total_bytes_in_join && total_bytes_in_join > max_total_bytes_in_join / 2;
     if (!shrink_blocks)

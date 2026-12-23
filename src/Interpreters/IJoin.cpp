@@ -1,7 +1,7 @@
 #include <Interpreters/IJoin.h>
 
 #include <Interpreters/JoinSpec.h>
-#include <Interpreters/TableJoin.h>
+#include <Interpreters/JoinParameters.h>
 
 namespace DB
 {
@@ -39,10 +39,7 @@ JoinResultPtr IJoinResult::createFromChunk(Chunk chunk)
 
 const JoinSpec & IJoin::getJoinSpec() const
 {
-    const auto & spec = getTableJoin().getJoinSpec();
-    if (!spec)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "{} has no join specification", getName());
-    return *spec;
+    return *getParameters().spec;
 }
 
 bool IJoin::addChunk(Chunk, JoinBuildContext)

@@ -5,7 +5,7 @@
 #include <Interpreters/ExpressionAnalyzer.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/JoinSpec.h>
-#include <Interpreters/TableJoin.h>
+#include <Interpreters/JoinParameters.h>
 #include <Interpreters/JoinUtils.h>
 #include <Processors/Port.h>
 #include <Processors/ISpillable.h>
@@ -306,7 +306,7 @@ void JoiningTransform::transform(Chunk & chunk)
             return;
 
         Block res = outputs.front().getHeader().cloneEmpty();
-        JoinCommon::joinTotals(left_totals, right_totals, join->getTableJoin(), totals_sources, res);
+        JoinCommon::joinTotals(left_totals, right_totals, join->getParameters(), totals_sources, res);
 
         if (res.rows())
         {

@@ -13,7 +13,7 @@
 #include <DataTypes/NestedUtils.h>
 #include <Interpreters/joinDispatch.h>
 #include <Interpreters/MutationsInterpreter.h>
-#include <Interpreters/TableJoin.h>
+#include <Interpreters/JoinParameters.h>
 #include <Interpreters/castColumn.h>
 #include <Common/ServerOwnedMemory.h>
 #include <Common/MemoryTrackerUtils.h>
@@ -74,14 +74,13 @@ bool storesNullableColumns(bool use_nulls, JoinKind kind)
     return use_nulls && isLeftOrFull(kind);
 }
 
-JoinBuildSpec makeJoinBuildSpec(
+JoinParametersPtr makeBuildParameters(
     const StorageMetadataHandle & metadata,
     const Names & key_names,
     bool use_nulls,
     SizeLimits limits,
     JoinKind kind,
-    JoinStrictness strictness,
-    bool overwrite)
+    JoinStrictness strictness)
 {
     for (const auto & key : key_names)
         if (!metadata->getColumns().hasPhysical(key))
@@ -92,20 +91,44 @@ JoinBuildSpec makeJoinBuildSpec(
         for (auto & column : header)
             JoinCommon::convertColumnToNullable(column);
 
-    VectorWithMemoryTracking<size_t> storage_keys;
-    storage_keys.reserve(key_names.size());
+    Block distinct_keys;
+    JoinClauseSpec clause;
     for (const auto & key : key_names)
-        storage_keys.push_back(header.getPositionByName(key));
+    {
+        if (!distinct_keys.has(key))
+            distinct_keys.insert(header.getByName(key));
+        clause.keys.push_back({.left = distinct_keys.getPositionByName(key), .right = header.getPositionByName(key)});
+    }
 
-    return JoinBuildSpec{
-        .storage_header = std::make_shared<const Block>(std::move(header)),
-        .storage_keys = std::move(storage_keys),
-        .kind = kind,
-        .strictness = strictness,
-        .use_nulls = use_nulls,
-        .overwrite = overwrite,
-        .limits = limits,
-    };
+    auto spec = std::make_shared<JoinSpec>();
+    spec->left_header = std::make_shared<const Block>(std::move(distinct_keys));
+    spec->right_header = std::make_shared<const Block>(std::move(header));
+    spec->result_header = std::make_shared<const Block>();
+    spec->kind = kind;
+    spec->strictness = strictness;
+    spec->clauses.push_back(std::move(clause));
+
+    auto parameters = std::make_shared<JoinParameters>();
+    parameters->spec = std::move(spec);
+    parameters->join_use_nulls = use_nulls;
+    /// The settings of a query do not change the build of the table.
+    parameters->settings.join_algorithms = {JoinAlgorithm::HASH};
+    parameters->settings.max_rows_in_join = limits.max_rows;
+    parameters->settings.max_bytes_in_join = limits.max_bytes;
+    parameters->settings.join_overflow_mode = limits.overflow_mode;
+    return parameters;
+}
+
+/// Whether a join of the query can read a hash table that was built for a join of the engine.
+bool canReadHashTableOf(const JoinSpec & engine, const JoinSpec & query)
+{
+    if (engine.kind == query.kind && engine.strictness == query.strictness)
+        return true;
+
+    /// Compatibility: old ANY INNER == new SEMI LEFT
+    const auto is_left_semi = [](const JoinSpec & spec) { return isLeft(spec.kind) && spec.strictness == JoinStrictness::Semi; };
+    const auto is_old_any_inner = [](const JoinSpec & spec) { return isInner(spec.kind) && spec.strictness == JoinStrictness::RightAny; };
+    return (is_left_semi(engine) && is_old_any_inner(query)) || (is_old_any_inner(engine) && is_left_semi(query));
 }
 
 }
@@ -125,54 +148,35 @@ StorageJoin::StorageJoin(
     bool overwrite_,
     bool persistent_)
     : StorageSetOrJoinBase{disk_, relative_path_, table_id_, columns_, constraints_, comment, persistent_}
-    , build_spec(makeJoinBuildSpec(
-          getInMemoryMetadataPtr(CurrentThread::tryGetQueryContext(), false),
-          key_names_,
-          use_nulls_,
-          limits_,
-          kind_,
-          strictness_,
-          overwrite_))
-    , table_join(std::make_shared<TableJoin>(
-          build_spec.limits, build_spec.use_nulls, build_spec.kind, build_spec.strictness, getKeyNames()))
+    , build_parameters(makeBuildParameters(
+          getInMemoryMetadataPtr(CurrentThread::tryGetQueryContext(), false), key_names_, use_nulls_, limits_, kind_, strictness_))
+    , overwrite(overwrite_)
     , join(createEmptyJoin())
 {
     restore();
     optimizeUnlocked();
 }
 
+bool StorageJoin::useNulls() const
+{
+    return build_parameters->join_use_nulls;
+}
+
+const Block & StorageJoin::getStorageHeader() const
+{
+    return *build_parameters->spec->right_header;
+}
+
 Names StorageJoin::getKeyNames() const
 {
-    Names key_names;
-    key_names.reserve(build_spec.storage_keys.size());
-    for (size_t position : build_spec.storage_keys)
-        key_names.push_back(build_spec.storage_header->getByPosition(position).name);
-    return key_names;
+    const auto & spec = *build_parameters->spec;
+    return spec.getKeyNames(spec.getOnlyClause(), JoinTableSide::Right);
 }
 
 HashJoinPtr StorageJoin::createEmptyJoin() const
 {
-    /// `joinGet` probes this join with one argument for each distinct key, in the order of their first use.
-    /// A key that the engine lists twice reads its argument twice.
-    HashJoinClause clause;
-    clause.right_keys = build_spec.storage_keys;
-    VectorWithMemoryTracking<size_t> distinct_keys;
-    for (size_t key : build_spec.storage_keys)
-    {
-        const auto it = std::ranges::find(distinct_keys, key);
-        clause.left_keys.push_back(it - distinct_keys.begin());
-        if (it == distinct_keys.end())
-            distinct_keys.push_back(key);
-    }
-
     /// Filled from one thread, then shared unchanged. A `SELECT` from the table can read only the serial map layout.
-    return HashJoin::create(
-        table_join,
-        build_spec.storage_header,
-        HashJoinBuildLayout::oneBucket(1),
-        build_spec.overwrite,
-        /*stats_collecting_params_=*/{},
-        HashJoinClauses{std::move(clause)});
+    return HashJoin::create(build_parameters, build_parameters->spec->right_header, HashJoinBuildLayout::oneBucket(1), overwrite);
 }
 
 RWLockImpl::LockHolder StorageJoin::tryLockTimedWithContext(const RWLock & lock, RWLockImpl::Type type, ContextPtr context) const
@@ -340,52 +344,46 @@ void StorageJoin::mutate(const MutationCommands & commands, ContextPtr context)
 }
 
 HashJoinPtr StorageJoin::getJoinLocked(
-    std::shared_ptr<TableJoin> analyzed_join,
+    const JoinParameters & query_parameters,
     const String & query_id,
-    std::chrono::milliseconds acquire_timeout,
-    const NamesWithAliases & query_columns) const
+    std::chrono::milliseconds acquire_timeout) const
 {
     const Names key_names = getKeyNames();
-    const bool use_nulls = build_spec.use_nulls;
+    const auto & query_spec = *query_parameters.spec;
 
-    if (!analyzed_join->sameStrictnessAndKind(build_spec.strictness, build_spec.kind))
+    if (!canReadHashTableOf(*build_parameters->spec, query_spec))
         throw Exception(ErrorCodes::INCOMPATIBLE_TYPE_OF_JOIN, "Table '{}' has incompatible type of JOIN", getStorageID().getNameForLogs());
 
-    if ((analyzed_join->forceNullableRight() && !use_nulls) ||
-        (!analyzed_join->forceNullableRight() && isLeftOrFull(analyzed_join->kind()) && use_nulls))
+    if (isLeftOrFull(query_spec.kind) && query_parameters.join_use_nulls != useNulls())
         throw Exception(
             ErrorCodes::INCOMPATIBLE_TYPE_OF_JOIN,
             "Table {} needs the same join_use_nulls setting as present in LEFT or FULL JOIN",
             getStorageID().getNameForLogs());
 
-    const auto & join_spec = analyzed_join->getJoinSpec();
-    if (!join_spec)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "A join with a table of the Join engine has no join specification");
-
-    if (join_spec->clauses.size() != 1)
+    if (!query_spec.hasOneClause())
         throw Exception(ErrorCodes::INCOMPATIBLE_TYPE_OF_JOIN, "JOIN keys should match to the Join engine keys [{}]",
                         fmt::join(key_names, ", "));
 
-    const auto & clause_spec = join_spec->clauses.front();
+    const auto & query_clause = query_spec.clauses.front();
 
     /// The prebuilt join is reused as is (see reuseJoinedData below), so it cannot serve an
     /// expression the query derived: the names are unqualified, the saved block has a different
     /// layout and the maps variant may differ.
-    if (analyzed_join->getMixedJoinExpression())
+    if (query_spec.mixed)
         throw Exception(ErrorCodes::INCOMPATIBLE_TYPE_OF_JOIN,
             "ON section of JOIN with a condition involving columns from both tables is not implemented for the Join table engine");
 
-    if (key_names.size() != clause_spec.keys.size())
+    if (key_names.size() != query_clause.keys.size())
         throw Exception(ErrorCodes::INCOMPATIBLE_TYPE_OF_JOIN,
             "Number of keys in JOIN ON section ({}) doesn't match number of keys in Join engine ({})",
-            clause_spec.keys.size(), key_names.size());
+            query_clause.keys.size(), key_names.size());
 
     /// The table is built already, so a condition on its columns cannot filter the rows of the build.
-    if (clause_spec.right_condition)
+    if (query_clause.right_condition)
         throw Exception(ErrorCodes::INCOMPATIBLE_TYPE_OF_JOIN,
             "ON section of JOIN with a condition on the columns of the Join table engine is not implemented");
 
-    /* Resort left keys according to right keys order in StorageJoin
+    /* Order the equalities of the query as the keys of StorageJoin
      * We can't change the order of keys in StorageJoin
      * because the hash table was already built with tuples serialized in the order of key_names.
      * If we try to use the same hash table with different order of keys,
@@ -396,51 +394,45 @@ HashJoinPtr StorageJoin::getJoinLocked(
      * CREATE TABLE t_right (a UInt32, b UInt32) ENGINE = Join(ALL, INNER, a, b);
      * SELECT * FROM t_left JOIN t_right ON t_left.y = t_right.b AND t_left.x = t_right.a;
      * ```
-     * In that case right keys should still be (a, b), need to change the order of the left keys to (x, y).
+     * In that case right keys should still be (a, b), so the equalities become (x = a, y = b).
      */
-    HashJoinClause clause;
-    clause.left_condition = clause_spec.left_condition;
-    const auto & key_names_left = analyzed_join->getOnlyClause().key_names_left;
-    Names left_key_names_resorted;
-    VectorWithMemoryTracking<bool> is_used_equality(clause_spec.keys.size(), false);
+    JoinClauseSpec clause = query_clause;
+    clause.keys.clear();
+    const auto & storage_columns = query_parameters.right_storage_columns;
+    VectorWithMemoryTracking<bool> is_used_equality(query_clause.keys.size(), false);
     for (const auto & key_name : key_names)
     {
         /// The first equality of the clause that uses the key of the table and that no earlier key took.
         /// So each equality on a key that the engine lists twice is checked.
         size_t equality = 0;
-        while (equality < clause_spec.keys.size()
-            && (is_used_equality[equality] || query_columns.at(clause_spec.keys[equality].right).first != key_name))
+        while (equality < query_clause.keys.size()
+            && (is_used_equality[equality] || storage_columns.at(query_clause.keys[equality].right) != key_name))
             ++equality;
-        if (equality == clause_spec.keys.size())
+        if (equality == query_clause.keys.size())
             throw Exception(ErrorCodes::INCOMPATIBLE_TYPE_OF_JOIN,
                 "Key '{}' not found in JOIN ON section. Join engine key{} '{}' have to be used",
                 key_name, key_names.size() > 1 ? "s" : "", fmt::join(key_names, ", "));
         is_used_equality[equality] = true;
-        clause.left_keys.push_back(clause_spec.keys[equality].left);
-        clause.right_keys.push_back(clause_spec.keys[equality].right);
-        left_key_names_resorted.push_back(key_names_left[equality]);
+        clause.keys.push_back(query_clause.keys[equality]);
     }
-    analyzed_join->setRightKeys(key_names);
-    analyzed_join->setLeftKeys(left_key_names_resorted);
 
-    /// One column of the table for each column of the right header of the query, under its name in the query.
-    /// So the positions of the join specification are positions in this header, and the result has the names of the query.
+    auto spec = std::make_shared<JoinSpec>(query_spec);
+    spec->clauses.front() = std::move(clause);
+
+    /// The columns of the table that the right header of the query has, under their names in the query.
     ColumnsWithTypeAndName right_columns;
-    /// The position in the header of the table of each column of `right_columns`.
     VectorWithMemoryTracking<size_t> build_positions;
-    for (const auto & [storage_name, query_name] : query_columns)
+    for (size_t position = 0; position < storage_columns.size(); ++position)
     {
-        build_positions.push_back(build_spec.storage_header->getPositionByName(storage_name));
-        auto & column = right_columns.emplace_back(build_spec.storage_header->getByPosition(build_positions.back()));
-        column.name = query_name;
+        build_positions.push_back(getStorageHeader().getPositionByName(storage_columns[position]));
+        auto & column = right_columns.emplace_back(getStorageHeader().getByPosition(build_positions.back()));
+        column.name = query_spec.right_header->getByPosition(position).name;
     }
+
+    auto parameters = std::make_shared<JoinParameters>(query_parameters);
+    parameters->spec = std::move(spec);
     HashJoinPtr join_clone = HashJoin::create(
-        analyzed_join,
-        std::make_shared<const Block>(std::move(right_columns)),
-        HashJoinBuildLayout::oneBucket(1),
-        /*any_take_last_row_=*/false,
-        /*stats_collecting_params_=*/{},
-        HashJoinClauses{std::move(clause)});
+        std::move(parameters), std::make_shared<const Block>(std::move(right_columns)), HashJoinBuildLayout::oneBucket(1));
 
     RWLockImpl::LockHolder holder = tryLockTimed(rwlock, RWLockImpl::Read, query_id, Poco::Timespan(acquire_timeout.count() * 1000));
     join_clone->setLock(holder);
@@ -528,11 +520,11 @@ void StorageJoin::convertRightBlock(Block & block) const
 {
     /// The join reads a block by the positions of the header of the table.
     Block ordered_block;
-    for (const auto & column : *build_spec.storage_header)
+    for (const auto & column : getStorageHeader())
         ordered_block.insert(block.getByName(column.name));
     block = std::move(ordered_block);
 
-    if (!storesNullableColumns(build_spec.use_nulls, build_spec.kind))
+    if (!storesNullableColumns(useNulls(), build_parameters->spec->kind))
         return;
 
     for (auto & col : block)
@@ -879,8 +871,7 @@ public:
         , max_block_size(max_block_size_)
         , sample_block(std::move(sample_block_))
     {
-        const auto & table_join = join->getTableJoin();
-        if (!table_join.oneDisjunct())
+        if (!join->getJoinSpec().hasOneClause())
             throw DB::Exception(ErrorCodes::NOT_IMPLEMENTED, "StorageJoin does not support OR for keys in JOIN ON section");
 
         column_indices.resize(sample_block->columns());

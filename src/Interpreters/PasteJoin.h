@@ -1,7 +1,7 @@
 #pragma once
 
 #include <Interpreters/IJoin.h>
-#include <Interpreters/TableJoin.h>
+#include <Interpreters/JoinParameters.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <Common/logger_useful.h>
 #include <Poco/Logger.h>
@@ -19,13 +19,13 @@ namespace ErrorCodes
 class PasteJoin : public IJoin
 {
 public:
-    explicit PasteJoin(std::shared_ptr<TableJoin> table_join_)
-        : table_join(table_join_)
+    explicit PasteJoin(JoinParametersPtr parameters_)
+        : parameters(parameters_)
     {
-        if (!isPaste(table_join->kind()))
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "PasteJoin expects PASTE JOIN, got {}", toString(table_join->kind()));
+        if (!isPaste(parameters->spec->kind))
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "PasteJoin expects PASTE JOIN, got {}", toString(parameters->spec->kind));
 
-        if (!isSupported(table_join))
+        if (!isSupported(*parameters))
             throw DB::Exception(ErrorCodes::NOT_IMPLEMENTED, "PasteJoin doesn't support specified query");
 
         LOG_TRACE(getLogger("PasteJoin"), "Will use paste join");
@@ -34,7 +34,7 @@ public:
     [[nodiscard]] std::string getName() const override { return "PasteJoin"; }
 
     [[nodiscard]] std::string getAlgorithm() const override { return "PASTE"; }
-    [[nodiscard]] const TableJoin & getTableJoin() const override { return *table_join; }
+    [[nodiscard]] const JoinParameters & getParameters() const override { return *parameters; }
     [[nodiscard]] VectorWithMemoryTracking<JoinColumnSource> getResultSources() const override
     {
         return getConcatenatedResultSources();
@@ -43,13 +43,13 @@ public:
     /// The left and right blocks are concatenated side by side by row position.
     [[nodiscard]] bool preservesLeftBlockOrder() const override { return true; }
 
-    static bool isSupported(const std::shared_ptr<TableJoin> & table_join)
+    static bool isSupported(const JoinParameters & parameters)
     {
-        bool support_storage = !table_join->isSpecialStorage();
+        bool support_storage = !parameters.hasPreparedStorage();
 
-        bool check_strictness = table_join->strictness() == JoinStrictness::All;
+        bool check_strictness = parameters.spec->strictness == JoinStrictness::All;
 
-        bool if_has_keys = table_join->getClauses().empty();
+        bool if_has_keys = parameters.spec->clauses.empty();
 
         return support_storage && check_strictness && if_has_keys;
     }
@@ -77,7 +77,7 @@ public:
     [[nodiscard]] JoinPipelineType pipelineType() const override { return JoinPipelineType::YShaped; }
 
 private:
-    std::shared_ptr<TableJoin> table_join;
+    JoinParametersPtr parameters;
 };
 
 }

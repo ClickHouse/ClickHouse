@@ -80,93 +80,100 @@ String toString(const JoinActionRef & node);
 
 struct QueryPlanSerializationSettings;
 
+/// Whether a value of the `join_algorithm` setting enables `algorithm`.
+bool isJoinAlgorithmEnabled(const std::vector<JoinAlgorithm> & join_algorithms, JoinAlgorithm algorithm);
+
 /// Subset of query settings that are relevant to join and used to configure join algorithms.
 struct JoinSettings
 {
     std::vector<JoinAlgorithm> join_algorithms;
 
     /// The block nested loop join is not one of `join_algorithms`: it executes what no algorithm can.
-    bool allow_block_nested_loop_join;
+    bool allow_block_nested_loop_join = false;
 
-    UInt64 max_block_size;
+    UInt64 max_block_size = 0;
 
-    UInt64 max_rows_in_join;
-    UInt64 max_bytes_in_join;
-    UInt64 default_max_bytes_in_join;
+    UInt64 max_rows_in_join = 0;
+    UInt64 max_bytes_in_join = 0;
+    UInt64 default_max_bytes_in_join = 0;
 
-    UInt64 max_joined_block_size_rows;
-    UInt64 max_joined_block_size_bytes;
-    UInt64 min_joined_block_size_rows;
-    UInt64 min_joined_block_size_bytes;
-    bool joined_block_split_single_row;
-    bool parallel_non_joined_rows_processing;
+    UInt64 max_joined_block_size_rows = 0;
+    UInt64 max_joined_block_size_bytes = 0;
+    UInt64 min_joined_block_size_rows = 0;
+    UInt64 min_joined_block_size_bytes = 0;
+    bool joined_block_split_single_row = false;
+    bool parallel_non_joined_rows_processing = false;
 
-    OverflowMode join_overflow_mode;
-    bool join_any_take_last_row;
+    OverflowMode join_overflow_mode = OverflowMode::THROW;
+    bool join_any_take_last_row = false;
 
     /* CROSS JOIN settings */
-    UInt64 cross_join_min_rows_to_compress;
-    UInt64 cross_join_min_bytes_to_compress;
+    UInt64 cross_join_min_rows_to_compress = 0;
+    UInt64 cross_join_min_bytes_to_compress = 0;
 
     /* Partial merge join settings */
-    UInt64 partial_merge_join_left_table_buffer_bytes;
-    UInt64 partial_merge_join_rows_in_right_blocks;
-    UInt64 join_on_disk_max_files_to_merge;
+    UInt64 partial_merge_join_left_table_buffer_bytes = 0;
+    UInt64 partial_merge_join_rows_in_right_blocks = 0;
+    UInt64 join_on_disk_max_files_to_merge = 0;
 
     /* Grace hash join settings */
-    UInt64 grace_hash_join_initial_buckets;
-    UInt64 grace_hash_join_max_buckets;
+    UInt64 grace_hash_join_initial_buckets = 0;
+    UInt64 grace_hash_join_max_buckets = 0;
 
     /* Spilling hash join settings */
     UInt64 max_bytes_before_external_join = 0;
     double max_bytes_ratio_before_external_join = 0;
 
     /* Full sorting merge join settings */
-    UInt64 max_rows_in_set_to_optimize_join;
+    UInt64 max_rows_in_set_to_optimize_join = 0;
     String temporary_files_codec;
-    UInt64 temporary_files_buffer_size;
+    UInt64 temporary_files_buffer_size = 0;
 
     /* Hash/Parallel hash join settings */
-    bool collect_hash_table_stats_during_joins;
-    UInt64 max_size_to_preallocate_for_joins;
-    UInt64 parallel_hash_join_threshold;
-    HashJoinLayout hash_join_layout;
-    UInt64 join_output_by_rowlist_perkey_rows_threshold;
-    bool allow_experimental_join_right_table_sorting;
-    UInt64 join_to_sort_minimum_perkey_rows;
-    UInt64 join_to_sort_maximum_table_rows;
-    bool allow_dynamic_type_in_join_keys;
+    bool collect_hash_table_stats_during_joins = false;
+    UInt64 max_size_to_preallocate_for_joins = 0;
+    UInt64 parallel_hash_join_threshold = 0;
+    HashJoinLayout hash_join_layout = HashJoinLayout::AUTO;
+    UInt64 join_output_by_rowlist_perkey_rows_threshold = 0;
+    bool allow_experimental_join_right_table_sorting = false;
+    UInt64 join_to_sort_minimum_perkey_rows = 0;
+    UInt64 join_to_sort_maximum_table_rows = 0;
+    bool allow_dynamic_type_in_join_keys = false;
 
-    bool use_join_disjunctions_push_down;
-    bool enable_lazy_columns_replication;
-    bool enable_software_prefetch_in_join;
-    HashJoinAmacMode enable_amac_in_hash_join;
-    bool legacy_join_size_limits_trigger_spilling;
-    bool use_hash_table_stats_for_join_reordering;
-    bool enable_hash_join_row_store;
-    Float64 min_rows_ratio_for_hash_join_row_store;
-    UInt64 min_string_column_bytes_for_hash_join_row_store;
+    bool use_join_disjunctions_push_down = false;
+    bool enable_lazy_columns_replication = false;
+    bool enable_software_prefetch_in_join = false;
+    HashJoinAmacMode enable_amac_in_hash_join = HashJoinAmacMode::AUTO;
+    bool legacy_join_size_limits_trigger_spilling = false;
+    bool use_hash_table_stats_for_join_reordering = false;
+    bool enable_hash_join_row_store = false;
+    Float64 min_rows_ratio_for_hash_join_row_store = 0;
+    UInt64 min_string_column_bytes_for_hash_join_row_store = 0;
 
-    bool enable_join_fixed_hash_table_conversion;
-    bool enable_join_key_only_hash_tables;
-    bool enable_robin_hood_hash_for_joins;
-    bool enable_robin_hood_hash_under_memory_pressure;
-    bool join_runtime_filter_from_fixed_hash_table;
+    bool enable_join_fixed_hash_table_conversion = false;
+    bool enable_join_key_only_hash_tables = false;
+    bool enable_robin_hood_hash_for_joins = false;
+    bool enable_robin_hood_hash_under_memory_pressure = false;
+    bool join_runtime_filter_from_fixed_hash_table = false;
     /// Deserialized join steps keep Bloom filter construction in the build streams.
     JoinRuntimeBloomFilterBuiltByJoin join_runtime_bloom_filter_built_by_join = JoinRuntimeBloomFilterBuiltByJoin::OFF;
     /// A deserialized plan without these names compares `String` keys exactly.
-    bool enable_packed_string_keys_in_hash_join;
-    UInt64 min_rows_for_packed_string_keys_in_hash_join;
+    bool enable_packed_string_keys_in_hash_join = false;
+    UInt64 min_rows_for_packed_string_keys_in_hash_join = 0;
 
     /// Which statistics the join must collect for EXPLAIN ANALYZE
     JoinAnalyzeMode join_analyze_mode = JoinAnalyzeMode::None;
 
+    /// Every limit and every optional behavior is off, and no algorithm is enabled.
+    JoinSettings() = default;
     explicit JoinSettings(const Settings & query_settings, JoinAnalyzeMode join_analyze_mode_ = JoinAnalyzeMode::None);
     JoinSettings(const QueryPlanSerializationSettings & settings, UInt64 version);
 
     /// Whether `join_algorithms` is the built-in default of `join_algorithm`, whose algorithm the join order optimizer may
     /// choose per join. Any other list is a priority list the user chose, used as it is.
     [[nodiscard]] bool hasDefaultJoinAlgorithms() const;
+
+    [[nodiscard]] bool isAlgorithmEnabled(JoinAlgorithm algorithm) const;
 
     void updatePlanSettings(QueryPlanSerializationSettings & settings, UInt64 version) const;
 

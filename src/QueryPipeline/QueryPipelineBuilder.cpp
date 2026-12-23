@@ -11,7 +11,7 @@
 #include <Interpreters/IJoin.h>
 #include <Interpreters/MaterializedCTE.h>
 #include <Interpreters/JoinSpec.h>
-#include <Interpreters/TableJoin.h>
+#include <Interpreters/JoinParameters.h>
 #include <Processors/ConcatProcessor.h>
 #include <Processors/DelayedPortsProcessor.h>
 #include <Processors/Formats/IOutputFormat.h>
@@ -545,7 +545,7 @@ std::unique_ptr<QueryPipelineBuilder> QueryPipelineBuilder::joinPipelinesYShaped
 
     for (size_t i = 0; i < num_streams; ++i)
     {
-        auto joining = std::make_shared<MergeJoinTransform>(join->clone(std::make_shared<TableJoin>(join->getTableJoin()), left->getSharedHeader(), right->getSharedHeader()), inputs, out_header, max_block_size);
+        auto joining = std::make_shared<MergeJoinTransform>(join->clone(std::make_shared<JoinParameters>(join->getParameters()), left->getSharedHeader(), right->getSharedHeader()), inputs, out_header, max_block_size);
         connect(*left->pipe.output_ports[i], joining->getInputs().front());
         connect(*right->pipe.output_ports[i], joining->getInputs().back());
         left->pipe.output_ports[i] = &joining->getOutputPort();
@@ -1180,9 +1180,9 @@ std::unique_ptr<QueryPipelineBuilder> QueryPipelineBuilder::joinPipelinesByShard
 
         /// Each shard's hash table holds only the rows of its shard, it must not be published as the
         /// runtime filter of the whole right side: the probe side of the other shards would lose rows.
-        auto shard_table_join = std::make_shared<TableJoin>(join->getTableJoin());
-        shard_table_join->clearSharedRuntimeFilterDescriptors();
-        auto shard_join = join->cloneForShard(shard_table_join, left_header, right_header, shard_num_streams, num_streams);
+        auto shard_parameters = std::make_shared<JoinParameters>(join->getParameters());
+        shard_parameters->runtime_filters.clear();
+        auto shard_join = join->cloneForShard(shard_parameters, left_header, right_header, shard_num_streams, num_streams);
 
         OutputPortRawPtrs ports(
             right->pipe.output_ports.begin() + first_port, right->pipe.output_ports.begin() + first_port + shard_num_streams);

@@ -4,9 +4,8 @@
 #include <Core/Block.h>
 #include <Core/Settings.h>
 #include <DataTypes/DataTypesNumber.h>
-#include <Interpreters/JoinSpec.h>
+#include <Interpreters/JoinParameters.h>
 #include <Interpreters/MergeJoin.h>
-#include <Interpreters/TableJoin.h>
 #include <Processors/Executors/PullingPipelineExecutor.h>
 #include <Processors/Sources/NullSource.h>
 #include <Processors/Sources/SourceFromChunks.h>
@@ -45,14 +44,6 @@ std::vector<std::pair<UInt64, UInt64>> runFullJoinWithStarvedTotals(
     auto left_header = keyHeader("lk");
     auto right_header = keyHeader("rk");
 
-    Settings settings;
-    auto table_join = std::make_shared<TableJoin>(settings, JoinAnalyzeMode::None, nullptr, nullptr);
-    table_join->setJoinOperator(JoinOperator(JoinKind::Full, JoinStrictness::All));
-    table_join->getClauses().emplace_back().addKey("lk", "rk", /*null_safe_comparison=*/false);
-    table_join->setInputColumns(left_header->getNamesAndTypesList(), right_header->getNamesAndTypesList());
-    /// `rk` is a required right key, so the join emits it and the result can be compared per row.
-    table_join->setUsedColumns({"lk", "rk"});
-
     auto join_spec = std::make_shared<JoinSpec>();
     join_spec->left_header = left_header;
     join_spec->right_header = right_header;
@@ -60,11 +51,15 @@ std::vector<std::pair<UInt64, UInt64>> runFullJoinWithStarvedTotals(
     join_spec->kind = JoinKind::Full;
     join_spec->strictness = JoinStrictness::All;
     join_spec->clauses.emplace_back().keys.push_back({.left = 0, .right = 0, .null_safe = false});
+    /// The join returns `rk`, so the result can be compared per row.
     join_spec->outputs = {{JoinTableSide::Left, 0}, {JoinTableSide::Right, 0}};
     join_spec->validate();
-    table_join->setJoinSpec(std::move(join_spec));
 
-    auto join = std::make_shared<MergeJoin>(table_join, right_header);
+    auto parameters = std::make_shared<JoinParameters>();
+    parameters->spec = std::move(join_spec);
+    parameters->settings = JoinSettings(Settings{}, JoinAnalyzeMode::None);
+
+    auto join = std::make_shared<MergeJoin>(parameters, right_header);
 
     auto shared_output_header = std::make_shared<const Block>(join->getResultHeader());
 

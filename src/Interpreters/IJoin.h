@@ -21,7 +21,8 @@ namespace ErrorCodes
     extern const int UNSUPPORTED_METHOD;
 }
 
-class TableJoin;
+struct JoinParameters;
+using JoinParametersPtr = std::shared_ptr<const JoinParameters>;
 struct JoinSpec;
 class IChunksStream;
 using ChunksStreamPtr = std::shared_ptr<IChunksStream>;
@@ -151,13 +152,13 @@ public:
 
     [[nodiscard]] virtual std::string getAlgorithm() const = 0;
 
-    [[nodiscard]] virtual const TableJoin & getTableJoin() const = 0;
+    [[nodiscard]] virtual const JoinParameters & getParameters() const = 0;
 
     /// The columns that the join reads and returns, by position in the headers of its inputs.
     [[nodiscard]] const JoinSpec & getJoinSpec() const;
 
     /// The `join_any_take_last_row` setting: for `ANY` joins it selects the last matching right-side
-    /// row instead of the first one. It is not part of `TableJoin`, it is baked into the concrete
+    /// row instead of the first one. It is not part of `JoinParameters`, it is baked into the concrete
     /// algorithm, so algorithms that honor it expose it here. Algorithms for which the setting is
     /// meaningless keep the default.
     [[nodiscard]] virtual bool anyTakeLastRow() const { return false; }
@@ -168,12 +169,12 @@ public:
         return false;
     }
 
-    /// Clone underlying JOIN algorithm using table join, left sample block, right sample block
-    [[nodiscard]] virtual std::shared_ptr<IJoin> clone(const std::shared_ptr<TableJoin> & table_join_,
+    /// A new empty join with the same algorithm
+    [[nodiscard]] virtual std::shared_ptr<IJoin> clone(JoinParametersPtr parameters_,
         SharedHeader left_sample_block_,
         SharedHeader right_sample_block_) const
     {
-        (void)table_join_;
+        (void)parameters_;
         (void)left_sample_block_;
         (void)right_sample_block_;
         throw Exception(ErrorCodes::UNSUPPORTED_METHOD, "Clone method is not supported for {}", getName());
@@ -189,13 +190,13 @@ public:
     /// streams of this join build and probe. The joins of the shards run at the same time, so what this
     /// join may use as a whole, such as memory, is divided between them in proportion to their streams.
     [[nodiscard]] virtual std::shared_ptr<IJoin> cloneForShard(
-        const std::shared_ptr<TableJoin> & table_join_,
+        JoinParametersPtr parameters_,
         SharedHeader left_sample_block_,
         SharedHeader right_sample_block_,
         size_t /*num_streams*/,
         size_t /*total_streams*/) const
     {
-        return clone(table_join_, std::move(left_sample_block_), std::move(right_sample_block_));
+        return clone(parameters_, std::move(left_sample_block_), std::move(right_sample_block_));
     }
 
     /// Adds a chunk of the right input. It has the columns of the right header of the join specification.

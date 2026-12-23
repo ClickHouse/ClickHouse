@@ -55,6 +55,7 @@ struct JoinSpec
     void validate() const;
 
     [[nodiscard]] const Block & getHeader(JoinTableSide side) const { return side == JoinTableSide::Left ? *left_header : *right_header; }
+    [[nodiscard]] bool hasOneClause() const { return clauses.size() == 1; }
     /// The clause of a join that has exactly one.
     [[nodiscard]] const JoinClauseSpec & getOnlyClause() const;
     /// The names that the header of `side` gives to the keys of `clause`.

@@ -13,6 +13,7 @@
 
 #include <DataTypes/DataTypesNumber.h>
 
+#include <IO/WriteHelpers.h>
 #include <Interpreters/JoinSpec.h>
 
 #include <Processors/Executors/Runtime/V1/PipelineExecutor.h>

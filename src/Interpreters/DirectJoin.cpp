@@ -62,17 +62,17 @@ static MutableColumns convertBlockStructure(
 }
 
 DirectKeyValueJoin::DirectKeyValueJoin(
-    std::shared_ptr<TableJoin> table_join_,
+    JoinParametersPtr parameters_,
     const Block & right_sample_block_,
     std::shared_ptr<const IKeyValueEntity> storage_,
     const Block & right_sample_block_with_storage_column_names_)
-    : table_join(table_join_)
+    : parameters(parameters_)
     , storage(storage_)
     , right_sample_block(right_sample_block_)
     , right_sample_block_with_storage_column_names(right_sample_block_with_storage_column_names_)
     , log(getLogger("DirectKeyValueJoin"))
 {
-    const auto & join_spec = table_join->getJoinSpec();
+    const auto & join_spec = parameters->spec;
     if (!join_spec)
         throw DB::Exception(ErrorCodes::LOGICAL_ERROR, "DirectKeyValueJoin has no join specification");
 
@@ -90,23 +90,23 @@ DirectKeyValueJoin::DirectKeyValueJoin(
             "Type mismatch of columns to JOIN by: {} :: {} at left, {} :: {} at right",
             left_key.name, left_type->getName(), right_key.name, right_type->getName());
 
-    bool allowed_inner = isInner(table_join->kind()) && (table_join->strictness() == JoinStrictness::All ||
-                                                         table_join->strictness() == JoinStrictness::Any ||
-                                                         table_join->strictness() != JoinStrictness::RightAny);
+    bool allowed_inner = isInner(parameters->spec->kind) && (parameters->spec->strictness == JoinStrictness::All ||
+                                                         parameters->spec->strictness == JoinStrictness::Any ||
+                                                         parameters->spec->strictness != JoinStrictness::RightAny);
 
-    bool allowed_left = isLeft(table_join->kind()) && (table_join->strictness() == JoinStrictness::Any ||
-                                                       table_join->strictness() == JoinStrictness::All ||
-                                                       table_join->strictness() == JoinStrictness::Semi ||
-                                                       table_join->strictness() == JoinStrictness::Anti);
+    bool allowed_left = isLeft(parameters->spec->kind) && (parameters->spec->strictness == JoinStrictness::Any ||
+                                                       parameters->spec->strictness == JoinStrictness::All ||
+                                                       parameters->spec->strictness == JoinStrictness::Semi ||
+                                                       parameters->spec->strictness == JoinStrictness::Anti);
     if (!allowed_inner && !allowed_left)
     {
         throw DB::Exception(ErrorCodes::NOT_IMPLEMENTED, "Strictness {} and kind {} is not supported by direct JOIN",
-            table_join->strictness(), table_join->kind());
+            parameters->spec->strictness, parameters->spec->kind);
     }
 
     /// This join looks rows up by the equality key only, so a mixed `ON` condition reaching here
     /// would be dropped instead of applied.
-    if (table_join->getMixedJoinExpression())
+    if (parameters->spec->mixed)
         throw DB::Exception(ErrorCodes::LOGICAL_ERROR, "Direct JOIN cannot evaluate a mixed JOIN ON condition");
 
     /// The storage can reject the type of the key. A lookup of no keys finds this before the query has rows.
@@ -147,15 +147,15 @@ JoinResultPtr DirectKeyValueJoin::joinChunk(Chunk chunk)
 
     const Names attribute_names = right_sample_block_with_storage_column_names.getNames();
 
-    bool is_all_join = table_join->strictness() == JoinStrictness::All;
-    bool is_semi_join = table_join->strictness() == JoinStrictness::Semi;
-    bool is_anti_join = table_join->strictness() == JoinStrictness::Anti;
+    bool is_all_join = parameters->spec->strictness == JoinStrictness::All;
+    bool is_semi_join = parameters->spec->strictness == JoinStrictness::Semi;
+    bool is_anti_join = parameters->spec->strictness == JoinStrictness::Anti;
 
     NullMap null_map;
     IColumn::Offsets offsets;
     Chunk joined_chunk = storage->getByKeys({key_col}, attribute_names, null_map, offsets);
 
-    if (table_join->collectAnalyzeStats())
+    if (parameters->collectAnalyzeStats())
     {
         /// One lookup per probed left row; a missed key contributes exactly one zero to `null_map`, so
         /// the number of matched left rows is `total - zeros`. Holds for both one-to-one stores (one
@@ -206,7 +206,7 @@ JoinResultPtr DirectKeyValueJoin::joinChunk(Chunk chunk)
 
     size_t non_null_rows = countBytesInFilter(null_map);
     bool has_null_matches = non_null_rows < null_map.size();
-    bool need_filtering = (isInner(table_join->kind()) || (isLeft(table_join->kind()) && (is_semi_join || is_anti_join)));
+    bool need_filtering = (isInner(parameters->spec->kind) || (isLeft(parameters->spec->kind) && (is_semi_join || is_anti_join)));
     /// Filter non joined rows
     if (has_null_matches && need_filtering)
     {
