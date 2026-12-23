@@ -190,15 +190,6 @@ namespace ErrorCodes
 
 namespace
 {
-    /// Concurrent inserts commit independently, so in an ordered queue without buckets one of them could move the processed
-    /// pointer past a file that another one reads again after a rewrite. Such a queue runs its threads in one insert.
-    bool runsParallelInserts(bool parallel_inserts, const ObjectStorageQueueMetadata & metadata)
-    {
-        const auto & table_metadata = metadata.getTableMetadata();
-        return parallel_inserts
-            && (table_metadata.getMode() != ObjectStorageQueueMode::ORDERED || metadata.useBucketsForProcessing());
-    }
-
     /// What `after_processing = 'move'` needs of its destination: an S3 one or an Azure one, each given in full, or a prefix.
     /// Checked when the settings are set, and again by every batch before it claims a file, because the action is shared
     /// through the Keeper metadata by every table of the Keeper path, while the destination belongs to each table.
@@ -2312,7 +2303,9 @@ void StorageObjectStorageQueue::alter(
         {
             if (!processing_threads_num_changed)
                 new_processing_threads_num = metadata->getTableMetadata().processing_threads_num;
-            new_streaming_tasks = createStreamingTasks(runsParallelInserts(new_parallel_inserts, *metadata) ? new_processing_threads_num : 1);
+            /// As in the constructor: one task per processing thread even in an ordered queue without buckets, where the extra
+            /// tasks stay idle, so that a later migration to buckets resumes with the configured concurrency.
+            new_streaming_tasks = createStreamingTasks(new_parallel_inserts ? new_processing_threads_num : 1);
         }
 
         /// The companion settings of `after_processing` are published all at once, under one lock, and the action itself
