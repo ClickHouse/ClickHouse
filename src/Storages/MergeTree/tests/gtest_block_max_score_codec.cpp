@@ -11,12 +11,12 @@
 #include <Storages/MergeTree/BitpackingBlockCodec.h>
 #include <Storages/MergeTree/PostingListSegment.h>
 #include <Storages/MergeTree/BM25Kernel.h>
+#include <Common/AbslFlatHashMap.h>
 #include <Common/PODArray.h>
 #include <IO/WriteBufferFromString.h>
 #include <Disks/DiskLocal.h>
 #include <Disks/SingleDiskVolume.h>
 
-#include <absl/container/flat_hash_map.h>
 #include <roaring/roaring.hh>
 
 #include <algorithm>
@@ -37,7 +37,7 @@ constexpr size_t BLOCK_SIZE = IPostingListBlockCodec::BLOCK_SIZE;
 /// Both referenced containers must outlive the bundle.
 struct TermFrequencies
 {
-    const absl::flat_hash_map<UInt32, UInt32> & tf_overflow;
+    const AbslFlatHashMap<UInt32, UInt32> & tf_overflow;
     const PaddedPODArray<UInt8> & doc_lengths;
 
     /// Exact term frequency of the token in `row_id` (>= 1 for rows in the posting list).
@@ -208,7 +208,7 @@ TEST(BlockMaxScoreCodecTest, RoundTripPerBlockAndPerSegmentUb)
     ///     max_tf_minus_one saturates to 255.
     /// Rows with `tf > 1` live in the overflow map (absent rows have tf == 1); the dense array holds
     /// the `SmallFloat` doc-length byte per row id — the shape the build and merge paths produce.
-    absl::flat_hash_map<UInt32, UInt32> tf_overflow;
+    AbslFlatHashMap<UInt32, UInt32> tf_overflow;
     PaddedPODArray<UInt8> doc_length_bytes(count, 100);
     TermFrequencies src{tf_overflow, doc_length_bytes};
 
@@ -345,7 +345,7 @@ TEST(BlockMaxScoreCodecTest, SeekBlockShallowPositioning)
     for (uint32_t i = 0; i < count; ++i)
         docs.push_back(i);
 
-    absl::flat_hash_map<UInt32, UInt32> tf_overflow;
+    AbslFlatHashMap<UInt32, UInt32> tf_overflow;
     PaddedPODArray<UInt8> doc_length_bytes(count, 50);
     TermFrequencies src{tf_overflow, doc_length_bytes};
 
@@ -451,7 +451,7 @@ TEST(BlockMaxScoreCodecTest, NoSourceEncodeHasNoUbAndRoundTrips)
     /// A WITH-TF encode of the same docs must be strictly larger (it carries the UB bytes + TF headers),
     /// confirming the no-TF path omitted them.
     /// The row ids are strided (`i * 2`), so the dl array must span up to the largest row id.
-    absl::flat_hash_map<UInt32, UInt32> no_tf_overflow;
+    AbslFlatHashMap<UInt32, UInt32> no_tf_overflow;
     PaddedPODArray<UInt8> doc_length_bytes(docs.back() + 1, 7);
     TermFrequencies src{no_tf_overflow, doc_length_bytes};
     TokenPostingsInfo info_tf;

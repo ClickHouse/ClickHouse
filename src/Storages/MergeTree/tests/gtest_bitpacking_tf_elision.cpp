@@ -9,12 +9,12 @@
 #include <Storages/MergeTree/DataPartStorageOnDiskFull.h>
 #include <Storages/MergeTree/MergeTreeIndexTextPostingListCodec.h>
 #include <Storages/MergeTree/BitpackingBlockCodec.h>
+#include <Common/AbslFlatHashMap.h>
 #include <Common/PODArray.h>
 #include <IO/WriteBufferFromString.h>
 #include <Disks/DiskLocal.h>
 #include <Disks/SingleDiskVolume.h>
 
-#include <absl/container/flat_hash_map.h>
 #include <roaring/roaring.hh>
 
 #include <filesystem>
@@ -34,7 +34,7 @@ constexpr size_t BLOCK_SIZE = IPostingListBlockCodec::BLOCK_SIZE;
 /// Both referenced containers must outlive the bundle.
 struct TermFrequencies
 {
-    const absl::flat_hash_map<UInt32, UInt32> & tf_overflow;
+    const AbslFlatHashMap<UInt32, UInt32> & tf_overflow;
     const PaddedPODArray<UInt8> & doc_lengths;
 
     /// Exact term frequency of the token in `row_id` (>= 1 for rows in the posting list).
@@ -200,7 +200,7 @@ TEST(BitpackingTfElisionTest, AllOnesBlockEmitsExactlyOneTfByte)
     std::string enc_no_tf = encodeWith(docs, info_no_tf, nullptr);
 
     /// All-ones TF source: an empty overflow map means tf == 1 for every row, dl == constant.
-    absl::flat_hash_map<UInt32, UInt32> no_tf_overflow;
+    AbslFlatHashMap<UInt32, UInt32> no_tf_overflow;
     PaddedPODArray<UInt8> doc_length_bytes(count, 7);
     TermFrequencies src_all_ones{no_tf_overflow, doc_length_bytes};
     TokenPostingsInfo info_all_ones;
@@ -258,13 +258,13 @@ TEST(BitpackingTfElisionTest, NonElidedBlockHasPayloadAndExactTfs)
     PaddedPODArray<UInt8> doc_length_bytes(count, 7);
 
     /// All-ones baseline (empty overflow map, single block -> single elided TF header byte).
-    absl::flat_hash_map<UInt32, UInt32> no_tf_overflow;
+    AbslFlatHashMap<UInt32, UInt32> no_tf_overflow;
     TermFrequencies src_all_ones{no_tf_overflow, doc_length_bytes};
     TokenPostingsInfo info_all_ones;
     std::string enc_all_ones = encodeWith(docs, info_all_ones, &src_all_ones);
 
     /// Varying TF source: row 50 has tf == 5, all others tf == 1.
-    absl::flat_hash_map<UInt32, UInt32> tf_overflow{{50, 5}};
+    AbslFlatHashMap<UInt32, UInt32> tf_overflow{{50, 5}};
     TermFrequencies src_varying{tf_overflow, doc_length_bytes};
     TokenPostingsInfo info_varying;
     std::string enc_varying = encodeWith(docs, info_varying, &src_varying);

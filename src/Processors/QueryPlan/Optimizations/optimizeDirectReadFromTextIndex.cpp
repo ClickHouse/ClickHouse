@@ -1,4 +1,6 @@
 #include <Access/ContextAccess.h>
+#include <Common/AbslFlatHashMap.h>
+#include <Common/AbslFlatHashSet.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
@@ -57,7 +59,6 @@
 #include <Core/Settings.h>
 #include <Storages/MergeTree/StreamFromMergeTree.h>
 #include <base/defines.h>
-#include <absl/container/flat_hash_set.h>
 
 namespace DB::ErrorCodes
 {
@@ -76,7 +77,7 @@ namespace DB::QueryPlanOptimizations
 namespace
 {
 
-using NodesReplacementMap = absl::flat_hash_map<const ActionsDAG::Node *, const ActionsDAG::Node *>;
+using NodesReplacementMap = AbslFlatHashMap<const ActionsDAG::Node *, const ActionsDAG::Node *>;
 
 struct TextIndexReadInfo
 {
@@ -88,37 +89,33 @@ struct TextIndexReadInfo
     bool is_fully_materialized = false;
 };
 
-using TextIndexReadInfos = absl::flat_hash_map<String, TextIndexReadInfo>;
+using TextIndexReadInfos = AbslFlatHashMap<String, TextIndexReadInfo>;
 
-/// A function above a replaced node is rebuilt under a name derived from its new arguments, or with `keep_names`
-/// under the name of the original node.
-const ActionsDAG::Node * replaceNodes(ActionsDAG & dag, const ActionsDAG::Node * node, const NodesReplacementMap & replacements, bool keep_names = false)
+/// A rebuilt node keeps its name, because the steps above look it up by name.
+const ActionsDAG::Node * replaceNodes(ActionsDAG & dag, const ActionsDAG::Node * node, NodesReplacementMap & replacements)
 {
     if (auto it = replacements.find(node); it != replacements.end())
-    {
         return it->second;
-    }
-    else if (node->type == ActionsDAG::ActionType::ALIAS)
-    {
-        const auto * old_child = node->children[0];
-        const auto * new_child = replaceNodes(dag, old_child, replacements, keep_names);
 
-        if (old_child != new_child)
-            return &dag.addAlias(*new_child, node->result_name);
+    const ActionsDAG::Node * result = node;
+    if (node->type == ActionsDAG::ActionType::ALIAS)
+    {
+        const auto * new_child = replaceNodes(dag, node->children[0], replacements);
+        if (new_child != node->children[0])
+            result = &dag.addAlias(*new_child, node->result_name);
     }
     else if (node->type == ActionsDAG::ActionType::FUNCTION)
     {
-        auto old_children = node->children;
         ActionsDAG::NodeRawConstPtrs new_children;
+        for (const auto * child : node->children)
+            new_children.push_back(replaceNodes(dag, child, replacements));
 
-        for (const auto & child : old_children)
-            new_children.push_back(replaceNodes(dag, child, replacements, keep_names));
-
-        if (new_children != old_children)
-            return &dag.addFunction(node->function_base, new_children, keep_names ? node->result_name : "");
+        if (new_children != node->children)
+            result = &dag.addFunction(node->function_base, std::move(new_children), node->result_name);
     }
 
-    return node;
+    replacements.emplace(node, result);
+    return result;
 }
 
 /// Returns the inputs that the outputs depend on. Expects the unused actions to be removed.
@@ -585,7 +582,7 @@ public:
         /// The nodes of the filter condition where a predicate adds its score, for collecting scoring predicates: those
         /// reached from the filter node through `and`, `or` and aliases, possibly under a cast (see `BM25ScoreAssembler`).
         /// A predicate elsewhere (under `NOT`, wrapped into another function, or only for the SELECT list) adds nothing.
-        absl::flat_hash_set<const ActionsDAG::Node *> scoring_positions;
+        AbslFlatHashSet<const ActionsDAG::Node *> scoring_positions;
         if (scoring_predicates && filter_node)
         {
             VectorWithMemoryTracking<const ActionsDAG::Node *> to_visit{filter_node};
@@ -1232,7 +1229,7 @@ BM25Params parseBM25Call(const ActionsDAG::Node & call)
     return parseBM25FunctionArguments(arguments);
 }
 
-using BM25Dependencies = absl::flat_hash_map<const ActionsDAG::Node *, bool>;
+using BM25Dependencies = AbslFlatHashMap<const ActionsDAG::Node *, bool>;
 
 /// Whether `node` depends on a `bm25()` call. `cache` keeps the answers for the visited nodes.
 bool dependsOnBM25(const ActionsDAG::Node * node, BM25Dependencies & cache)
@@ -1256,7 +1253,7 @@ void replaceBM25Calls(ActionsDAG & dag, const ActionsDAG::Node & score, const St
 
     auto & outputs = dag.getOutputs();
     for (auto & output : outputs)
-        output = replaceNodes(dag, output, replacements, /*keep_names=*/ true);
+        output = replaceNodes(dag, output, replacements);
 
     if (is_used_above)
         outputs.push_back(score.result_name == score_column_name ? &score : &dag.addAlias(score, score_column_name));

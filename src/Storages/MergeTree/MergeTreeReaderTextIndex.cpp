@@ -59,7 +59,7 @@ static bool isScoreColumn(const NameAndTypePair & column)
 MergeTreeReaderTextIndex::MergeTreeReaderTextIndex(
     const IMergeTreeReader * main_reader_,
     IndexReadTask index_read_task_,
-    NamesAndTypesList columns_,
+    const NamesAndTypesList & columns_,
     MergeTreeIndexGranulePtr index_granule_)
     : IMergeTreeReader(
         main_reader_->data_part_info_for_read,
@@ -621,7 +621,7 @@ void MergeTreeReaderTextIndex::initializeScoreLeaves()
             scoring_stats.num_docs);
     }
 
-    absl::flat_hash_map<std::string_view, const BM25ScoringToken *> scoring_tokens;
+    AbslFlatHashMap<std::string_view, const BM25ScoringToken *> scoring_tokens;
     for (const auto & scoring_token : index_read_task.bm25_score_state->tokens)
         scoring_tokens.emplace(scoring_token.token, &scoring_token);
 

@@ -1,6 +1,6 @@
 #pragma once
 
-#include <absl/container/flat_hash_map.h>
+#include <Common/AbslFlatHashMap.h>
 #include <base/defines.h>
 #include <base/types.h>
 #include <Storages/MergeTree/PostingListBlockCodec.h>
@@ -160,8 +160,8 @@ protected:
     /// Virtual so that `PostingListScoringCursor` also prepares the weights of the segment.
     virtual void prepareSegment(size_t segment_idx);
 
-    /// Reads and parses one compressed segment from `stream` into an immutable `PostingListSegment`.
-    /// Invoked on a cache miss (or directly when no posting cache is available).
+    /// Reads and parses one compressed segment from `stream` into an immutable `PostingListSegment`, checking only the segment
+    /// itself: `prepareSegment` compares it with the row range of the token. Invoked on a cache miss (or when there is no cache).
     PostingListSegment buildPostingSegment(size_t segment_idx);
 
     /// Advance to the first doc_id >= target within the current segment.
@@ -238,7 +238,7 @@ protected:
 };
 
 using PostingListCursorPtr = std::shared_ptr<PostingListCursor>;
-using PostingListCursorMap = absl::flat_hash_map<std::string_view, PostingListCursorPtr>;
+using PostingListCursorMap = AbslFlatHashMap<std::string_view, PostingListCursorPtr>;
 
 /// Posting-list doc IDs are 32-bit, so `row_offset > UInt32::max` cannot legitimately occur.
 /// Throw a `LOGICAL_ERROR` rather than wrap the offset and corrupt the output column.

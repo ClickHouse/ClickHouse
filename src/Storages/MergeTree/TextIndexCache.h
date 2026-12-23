@@ -4,7 +4,8 @@
 #include <Storages/MergeTree/MergeTreeIndexText.h>
 #include <Storages/MergeTree/PostingListSegment.h>
 
-#include <absl/container/flat_hash_map.h>
+#include <Common/AbslFlatHashMap.h>
+#include <Common/AbslFlatHashSet.h>
 
 #include <utility>
 #include <variant>
@@ -133,7 +134,7 @@ public:
     {}
 
     template <typename... Args>
-    static UInt128 hash(Args... args)
+    static UInt128 hash(const Args &... args)
     {
         SipHash hasher;
         (hasher.update(args),...);
@@ -279,7 +280,7 @@ class TokensCardinalitiesCache
 public:
     explicit TokensCardinalitiesCache(std::vector<String> all_search_tokens_);
 
-    void update(const TokenToPostingsInfosMap & token_infos, const absl::flat_hash_set<String> & missing_tokens, size_t total_rows);
+    void update(const TokenToPostingsInfosMap & token_infos, const AbslFlatHashSet<String> & missing_tokens, size_t total_rows);
     void sortTokens(std::vector<String> & tokens) const;
 
 private:
