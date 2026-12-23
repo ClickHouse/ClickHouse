@@ -116,7 +116,7 @@ struct CodePointWidthCache
     }
 
     /// Whether the code point of the last `get` is a combining one: a mark or a variation selector.
-    bool combining() const { return is_combining; }
+    [[nodiscard]] bool combining() const { return is_combining; }
 
 private:
     bool is_combining = false;
