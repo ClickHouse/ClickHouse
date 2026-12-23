@@ -11536,6 +11536,10 @@ void StorageReplicatedMergeTree::dropAllPartsInPartitions(
         {
             auto drop_range_info = MergeTreePartInfo::fromPartName(entry->new_part_name, format_version);
             clearBlocksInPartition(zookeeper, drop_range_info.getPartitionId(), drop_range_info.min_block, drop_range_info.max_block);
+            /// The cleanup also costs several Keeper round trips per partition. Stopping here keeps all the data:
+            /// only the deduplication blocks of the already cleaned partitions are lost, as on a Keeper error in this loop.
+            if (process_list_element)
+                process_list_element->checkTimeLimit(OverflowMode::THROW);
         }
 
         if (auto txn = query_context->getZooKeeperMetadataTransaction())
