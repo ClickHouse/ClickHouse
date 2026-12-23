@@ -2017,6 +2017,8 @@ void InterpreterCreateQuery::validateTableStructure(const ASTCreateQuery & creat
     if (isFreshDefinition(mode) && !create.isView())
     {
         DataTypeValidationSettings validation_settings(settings);
+        /// A replay can arrive as a plain `CREATE` (see `isReplayedTableDefinition`) and may come from an older version.
+        validation_settings.validate_type_name_depth = !isReplayedTableDefinition(mode, create, getContext());
         /// `ATTACH` and a DDL worker pin version 0 on unversioned state type names.
         if (create.attach || getContext()->isDDLOrOnClusterInternal())
             validation_settings.allow_suspicious_aggregate_function_version_0 = true;
@@ -2030,6 +2032,7 @@ void InterpreterCreateQuery::validateTableStructure(const ASTCreateQuery & creat
         DataTypeValidationSettings version_0_settings;
         version_0_settings.allow_suspicious_aggregate_function_version_0 = validation_settings.allow_suspicious_aggregate_function_version_0;
         version_0_settings.validate_nested_types = validation_settings.validate_nested_types;
+        version_0_settings.validate_type_name_depth = validation_settings.validate_type_name_depth;
         for (const auto & name_and_type_pair : properties.columns.getAliases())
             validateDataType(name_and_type_pair.type, version_0_settings);
         for (const auto & name_and_type_pair : properties.columns.getEphemeral())
@@ -3520,8 +3523,14 @@ void checkForUnsupportedColumns(
 
     if (!isReplayedTableDefinition(mode, create, context))
     {
+        DataTypeValidationSettings type_name_depth_settings;
+        type_name_depth_settings.validate_type_name_depth = true;
         for (const auto & column : metadata_snapshot->getColumns().getAll())
         {
+            /// Also the columns the storage inferred, which `validateTableStructure` did not see. Not those of a data lake
+            /// table: they describe an existing table, which the `drop` of a refused storage in `validateStorage` can delete.
+            if (!create.isView() && !storage.isDataLake())
+                validateDataType(column.type, type_name_depth_settings);
             if (hasQuantizedCodec(*column.type) && !storage.supportsQuantizedCodec())
                 throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Engine {} doesn't support the Quantized codec of column {}",
                     storage.getName(), backQuote(column.name));

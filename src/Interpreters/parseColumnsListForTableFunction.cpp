@@ -2,6 +2,7 @@
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeAggregateFunction.h>
 #include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
+#include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypeFixedString.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
@@ -109,6 +110,18 @@ ContextPtr getStructureContext(const ContextPtr & context)
 
 void validateDataType(const DataTypePtr & type_to_check, const DataTypeValidationSettings & settings)
 {
+    if (settings.validate_type_name_depth)
+    {
+        const auto type_name = type_to_check->getName();
+        if (DataTypeFactory::isTypeNameTooDeep(type_name))
+            throw Exception(
+                ErrorCodes::ILLEGAL_COLUMN,
+                "Cannot create column with type '{}' because it is nested too deep: the data type parser would not read its "
+                "name back (maximum depth {})",
+                type_name,
+                DataTypeFactory::data_type_max_parse_depth);
+    }
+
     auto validate_callback = [&](const IDataType & data_type)
     {
         if (!settings.allow_suspicious_low_cardinality_types)

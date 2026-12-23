@@ -35,6 +35,8 @@ namespace ErrorCodes
     extern const int UNKNOWN_TYPE;
     extern const int UNEXPECTED_AST_STRUCTURE;
     extern const int DATA_TYPE_CANNOT_HAVE_ARGUMENTS;
+    extern const int TOO_DEEP_AST;
+    extern const int TOO_DEEP_RECURSION;
 }
 
 template <typename FieldType>
@@ -137,6 +139,25 @@ DataTypePtr DataTypeFactory::getImpl(const String & full_name) const
     }
 
     return getImpl<nullptr_on_error>(ast);
+}
+
+bool DataTypeFactory::isTypeNameTooDeep(const String & type_name)
+{
+    ParserDataType parser;
+    String error;
+    const char * pos = type_name.data();
+    try
+    {
+        tryParseQuery(parser, pos, type_name.data() + type_name.size(), error, false, "data type", false,
+            0, data_type_max_parse_depth, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS, true);
+    }
+    catch (const Exception & e)
+    {
+        if (e.code() == ErrorCodes::TOO_DEEP_AST || e.code() == ErrorCodes::TOO_DEEP_RECURSION)
+            return true;
+        throw;
+    }
+    return false;
 }
 
 DataTypePtr DataTypeFactory::get(const ASTPtr & ast) const
