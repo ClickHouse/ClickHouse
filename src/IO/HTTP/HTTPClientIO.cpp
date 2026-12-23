@@ -62,6 +62,8 @@ void feedHTTPResponseParser(Poco::Net::HTTPClientSession & session)
         const Poco::Net::HTTPHeaderLimits limits = session.responseParser().limits();
         /// The socket is at an unknown offset.
         session.reset();
+        /// The fields parsed so far are the caller's, also when the body is still being sent.
+        session.responseParser().reset();
         throw Exception(
             ErrorCodes::LIMIT_EXCEEDED,
             "The header of the HTTP response exceeds a limit: {}. The limits are {} fields, {} bytes for a field name and {} bytes "
@@ -654,7 +656,8 @@ static std::unique_ptr<HTTPResponseReadBuffer> receiveHTTPResponseImpl(
     }
     copyHTTPResponseHeader(session.responseParser().response(), response);
 
-    return makeHTTPResponseReadBuffer(std::move(session_holder), session, response, buf_size);
+    /// A copy, not a move: if this throws, the session must outlive the parser reset above.
+    return makeHTTPResponseReadBuffer(session_holder, session, response, buf_size);
 }
 
 std::unique_ptr<HTTPResponseReadBuffer>

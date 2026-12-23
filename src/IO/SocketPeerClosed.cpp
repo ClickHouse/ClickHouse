@@ -55,7 +55,7 @@ SSLSocketStateResult getSSLSocketStateImpl(ssl_st * ssl)
     /// The error queue must be empty before the call for `SSL_get_error` to be meaningful.
     ERR_clear_error();
     char c = 0;
-    int res;
+    int res = 0;
     {
         /// The TLS state that `SSL_peek` reads into belongs to the socket, as in `SecureSocketImpl`.
         ServerOwnedMemoryScope server_owned;

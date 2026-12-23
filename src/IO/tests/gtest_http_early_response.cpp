@@ -432,6 +432,8 @@ TYPED_TEST(HTTPEarlyResponseTest, FieldLimitHoldsBeforeTheHeaderEnds)
         EXPECT_EQ(e.code(), DB::ErrorCodes::LIMIT_EXCEEDED);
         EXPECT_TRUE(e.message().contains("Too many header fields")) << e.message();
     }
+    /// The fields parsed before the limit are freed by the request, not later with the session.
+    EXPECT_TRUE(this->session->responseParser().response().empty());
 }
 
 /// The server answers and resets the connection after the socket was found writable, while the

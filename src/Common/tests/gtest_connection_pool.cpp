@@ -97,6 +97,7 @@ struct RequestOptions
     size_t slowdown_receive = 0;
     int overwrite_keep_alive_timeout = 0;
     int overwrite_keep_alive_max_requests = 10;
+    String reason;
 };
 
 class MockRequestHandler : public DB::HTTPRequestHandler
@@ -118,6 +119,8 @@ public:
             response.setKeepAliveTimeout(params.overwrite_keep_alive_timeout, params.overwrite_keep_alive_max_requests);
 
         response.setStatus(Poco::Net::HTTPResponse::HTTP_OK);
+        if (!params.reason.empty())
+            response.setReason(params.reason);
         auto size = request.getContentLength();
         if (size > 0)
             response.setContentLength(size); // ContentLength is required for keep alive
@@ -2896,8 +2899,12 @@ TEST_F(ConnectionPoolTest, MemoryOfDiscardedTLSConnections)
 }
 
 /// Every request over a reused connection allocates into it: a response header, a read buffer for the new object.
+/// The reason phrase is too long for the inline buffer of a string.
 TEST_F(ConnectionPoolTest, MemoryOfReusedTLSConnection)
 {
+    RequestOptions long_reason;
+    long_reason.reason = String(200, 'x');
+    options->set(std::move(long_reason));
     TLSTestServer server(std::make_shared<HTTPRequestHandlerFactory>(options));
     Int64 created = 0;
     Int64 reused = 0;

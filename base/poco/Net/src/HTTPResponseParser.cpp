@@ -44,9 +44,10 @@ HTTPResponseParser::HTTPResponseParser(const HTTPHeaderLimits & limits)
 
 void HTTPResponseParser::reset()
 {
+    /// `startResponse` keeps the memory of the response and the strings for the next response of the same request.
+    _response.emplace();
     startResponse();
     _interimResponses = 0;
-    /// `startResponse` keeps the memory of the strings for the next response of the same request.
     std::string().swap(_version);
     std::string().swap(_status);
     std::string().swap(_reason);
@@ -57,9 +58,9 @@ void HTTPResponseParser::reset()
 
 void HTTPResponseParser::startResponse()
 {
-    _response.clear();
-    _response.setVersion(HTTPMessage::HTTP_1_0);
-    _response.setStatusAndReason(HTTPResponse::HTTP_OK);
+    _response->clear();
+    _response->setVersion(HTTPMessage::HTTP_1_0);
+    _response->setStatusAndReason(HTTPResponse::HTTP_OK);
     _state = State::Start;
     _statusLineComplete = false;
     _fields = 0;
@@ -302,9 +303,9 @@ void HTTPResponseParser::finishStatusLine()
 {
     try
     {
-        _response.setVersion(_version);
-        _response.setStatus(_status);
-        _response.setReason(_reason);
+        _response->setVersion(_version);
+        _response->setStatus(_status);
+        _response->setReason(_reason);
     }
     catch (const SyntaxException & e)
     {
@@ -318,7 +319,7 @@ void HTTPResponseParser::finishStatusLine()
 void HTTPResponseParser::finishField()
 {
     Poco::trimRightInPlace(_value);
-    _response.add(_name, MessageHeader::decodeWord(_value));
+    _response->add(_name, MessageHeader::decodeWord(_value));
     ++_fields;
 }
 
@@ -326,9 +327,9 @@ void HTTPResponseParser::finishField()
 void HTTPResponseParser::finishHeader()
 {
     /// The bytes after a `101` are not HTTP, and no protocol upgrade is ever requested.
-    if (_response.getStatus() == HTTPResponse::HTTP_SWITCHING_PROTOCOLS)
+    if (_response->getStatus() == HTTPResponse::HTTP_SWITCHING_PROTOCOLS)
         throw MalformedMessageException("Unexpected HTTP response 101 Switching Protocols to a request that does not ask for a protocol upgrade");
-    if (!_response.isInterim())
+    if (!_response->isInterim())
     {
         _state = State::Done;
         return;
