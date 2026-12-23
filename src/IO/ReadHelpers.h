@@ -1339,6 +1339,7 @@ inline ReturnType readDateTimeTextImpl(DateTime64 & datetime64, UInt32 scale, Re
     time_t whole = 0;
     bool is_negative_timestamp = (!buf.eof() && *buf.position() == '-');
     bool is_empty = buf.eof();
+    const size_t start_count = buf.count();
 
     if (!is_empty)
     {
@@ -1367,7 +1368,17 @@ inline ReturnType readDateTimeTextImpl(DateTime64 & datetime64, UInt32 scale, Re
 
     if (!buf.eof() && *buf.position() == '.')
     {
+        const bool has_whole_digits = buf.count() - start_count > (is_negative_timestamp ? 1 : 0);
         ++buf.position();
+
+        /// A dot without digits on either side, e.g. `-.`, is not a timestamp.
+        if (!has_whole_digits && (buf.eof() || !isNumericASCII(*buf.position())))
+        {
+            if constexpr (throw_exception)
+                throw Exception(ErrorCodes::CANNOT_PARSE_DATETIME, "Cannot parse DateTime64");
+            else
+                return ReturnType(false);
+        }
 
         /// Read digits, up to 'scale' positions.
         for (size_t i = 0; i < scale; ++i)
