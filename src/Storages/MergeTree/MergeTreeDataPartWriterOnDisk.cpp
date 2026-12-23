@@ -18,6 +18,7 @@
 #include <Common/JemallocMergeTreeArena.h>
 #include <Common/ServerOwnedMemory.h>
 #include <Common/StringUtils.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/escapeForFileName.h>
 #include <Common/logger_useful.h>
 #include <Common/quoteString.h>
@@ -736,7 +737,7 @@ void MergeTreeDataPartWriterOnDisk::assertEqualSharedNestedSizes(const Block & b
     sizes_path.push_back(ISerialization::Substream::ArraySizes);
     const ISerialization::StreamFileNameSettings stream_settings(*storage_settings);
 
-    std::unordered_map<String, const ColumnWithTypeAndName *> first_column_by_stream;
+    UnorderedMapWithMemoryTracking<String, const ColumnWithTypeAndName *> first_column_by_stream;
     for (const auto & name_and_type : columns_list)
     {
         const auto * column = block.findByName(name_and_type.name);
