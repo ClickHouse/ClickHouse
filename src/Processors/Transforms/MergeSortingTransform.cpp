@@ -1,3 +1,4 @@
+#include <Interpreters/TemporaryDataOnDisk.h>
 #include <Processors/Transforms/MergeSortingTransform.h>
 
 #include <algorithm>
@@ -177,10 +178,13 @@ ProcessorMemoryStats MergeSortingTransform::getMemoryStats() const
 
     ProcessorMemoryStats res;
     res.spillable_memory_bytes = sum_bytes_in_blocks;
-    /// One merged block is alive while it is being written. It has no more rows than are held, which also keeps the
-    /// estimate from overflowing for a huge `max_block_size`.
+    /// One merged block is alive while it is being written through the buffers of the temporary file. The block has no
+    /// more rows than are held, which also keeps the estimate from overflowing for a huge `max_block_size`. Measured:
+    /// writing a sorted run holds one buffer of `buffer_size` more than `getTemporaryFileWriteBuffersSize` counts.
+    const size_t buffer_size = tmp_data->getSettings().buffer_size;
+    res.need_reserved_memory_bytes = getTemporaryFileWriteBuffersSize(buffer_size) + buffer_size;
     if (sum_rows_in_blocks)
-        res.need_reserved_memory_bytes = sum_bytes_in_blocks / sum_rows_in_blocks * std::min<size_t>(max_merged_block_size, sum_rows_in_blocks);
+        res.need_reserved_memory_bytes += sum_bytes_in_blocks / sum_rows_in_blocks * std::min<size_t>(max_merged_block_size, sum_rows_in_blocks);
     return res;
 }
 
