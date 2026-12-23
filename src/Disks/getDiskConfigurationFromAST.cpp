@@ -619,6 +619,7 @@ AzureBlobStorage::ConnectionParams getAzureDiskConnectionParams(const Poco::Util
         .endpoint = AzureBlobStorage::processEndpoint(config, ""),
         .auth_method = AzureBlobStorage::getAuthMethod(config, ""),
         .client_options = {},
+        .blob_metadata = {},
         .forbid_implicit_credentials = true,
         .anonymous_fallback_for_server_credentials = anonymous_fallback,
         .follows_session_restriction = false,

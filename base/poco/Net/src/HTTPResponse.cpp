@@ -225,20 +225,6 @@ void HTTPResponse::getHeaders(std::map<std::string, std::string> & headers) cons
 }
 
 
-void HTTPResponse::write(std::ostream& ostr) const
-{
-	beginWrite(ostr);
-	ostr << "\r\n";
-}
-
-
-void HTTPResponse::beginWrite(std::ostream& ostr) const
-{
-	ostr << getVersion() << " " << static_cast<int>(_status) << " " << _reason << "\r\n";
-	HTTPMessage::write(ostr);
-}
-
-
 void HTTPResponse::read(std::istream& istr)
 {
 	static const int eof = std::char_traits<char>::eof();

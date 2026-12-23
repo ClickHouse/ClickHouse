@@ -363,6 +363,7 @@ void AccessControl::setupFromMainConfig(const Poco::Util::AbstractConfiguration 
     setPasswordComplexityRulesFromConfig(config_);
 
     setBcryptWorkfactor(config_.getInt("bcrypt_workfactor", 12));
+    setMaxBcryptWorkfactor(config_.getInt("max_bcrypt_workfactor", 16));
 
     /// Optional improvements in access control system.
     setEnabledUsersWithoutRowPoliciesCanReadRows(config_.getBool("access_control_improvements.users_without_row_policies_can_read_rows", true));
@@ -376,12 +377,14 @@ void AccessControl::setupFromMainConfig(const Poco::Util::AbstractConfiguration 
     setSelectFromInformationSchemaRequiresGrant(config_.getBool("access_control_improvements.select_from_information_schema_requires_grant", true));
     setSettingsConstraintsReplacePrevious(config_.getBool("access_control_improvements.settings_constraints_replace_previous", true));
     setImpersonateUserAllowed(config_.getBool("access_control_improvements.allow_impersonate_user", config_.getBool("allow_impersonate_user", true)));
+    setReadonlyRestrictsSetRole(config_.getBool("access_control_improvements.readonly_restricts_set_role", true));
+    setThrowOnAmbiguousUserOrRoleNames(config_.getBool("access_control_improvements.throw_on_ambiguous_user_or_role_names", true));
 
     /// The default values of the following improvements are false because we need to be compatible with earlier access configurations
     setTableEnginesRequireGrant(config_.getBool("access_control_improvements.table_engines_require_grant", false));
+    setInheritTableSecretsRequiresGrant(config_.getBool("access_control_improvements.inherit_table_secrets_requires_grant", false));
     setEnableReadWriteGrants(config_.getBool("access_control_improvements.enable_read_write_grants", false));
     setThrowOnUnmatchedRowPolicies(config_.getBool("access_control_improvements.throw_on_unmatched_row_policies", false));
-    setReadonlyRestrictsSetRole(config_.getBool("access_control_improvements.readonly_restricts_set_role", false));
 
     /// Set `true` by default because the feature is backward incompatible only when older version replicas are in the same cluster.
     setEnableUserNameAccessType(config_.getBool("access_control_improvements.enable_user_name_access_type", true));
@@ -988,17 +991,33 @@ AuthResult AccessControl::authenticate(const Credentials & credentials, const Po
 
         int error_code = ErrorCodes::AUTHENTICATION_FAILED;
 
-        WriteBufferFromOwnString message;
-        message << credentials.getUserName() << ": Authentication failed: password is incorrect, or there is no user with such name";
+        if ((credentials.getUserName().empty() || credentials.getUserName() == "default")
+            && credentials.allowInteractiveBasicAuthenticationInTheBrowser())
+            error_code = ErrorCodes::REQUIRED_PASSWORD;
 
-        /// Better exception message for usability.
-        /// It is typical when users install ClickHouse, type some password and instantly forget it.
-        if (credentials.getUserName().empty() || credentials.getUserName() == "default")
-        {
-            if (credentials.allowInteractiveBasicAuthenticationInTheBrowser())
-                error_code = ErrorCodes::REQUIRED_PASSWORD;
+        /// Preserve the second factor authentication error code.
+        if (getCurrentExceptionCode() == ErrorCodes::REQUIRED_SECOND_FACTOR)
+            error_code = ErrorCodes::REQUIRED_SECOND_FACTOR;
 
-            message << R"(
+        /// We use the same message for all authentication failures because we don't want to give away any unnecessary information for security reasons.
+        /// Only the log ((*), above) will show the exact reason. Note that (*) logs at information level instead of the default error level as
+        /// authentication failures are not an unusual event.
+        throw Exception(PreformattedMessage{getAuthenticationFailedMessage(credentials.getUserName()),
+            "{}: Authentication failed: password is incorrect, or there is no user with such name",
+            std::vector<std::string>{credentials.getUserName()}}, error_code);
+    }
+}
+
+String AccessControl::getAuthenticationFailedMessage(const String & user_name)
+{
+    WriteBufferFromOwnString message;
+    message << user_name << ": Authentication failed: password is incorrect, or there is no user with such name";
+
+    /// Better exception message for usability.
+    /// It is typical when users install ClickHouse, type some password and instantly forget it.
+    if (user_name.empty() || user_name == "default")
+    {
+        message << R"(
 
 If you use ClickHouse Cloud, the password can be reset at https://clickhouse.cloud/
 on the settings page for the corresponding service.
@@ -1009,19 +1028,9 @@ and deleting this file will reset the password.
 See also /etc/clickhouse-server/users.xml on the server where ClickHouse is installed.
 
 )";
-        }
-
-        /// Preserve the second factor authentication error code.
-        if (getCurrentExceptionCode() == ErrorCodes::REQUIRED_SECOND_FACTOR)
-            error_code = ErrorCodes::REQUIRED_SECOND_FACTOR;
-
-        /// We use the same message for all authentication failures because we don't want to give away any unnecessary information for security reasons.
-        /// Only the log ((*), above) will show the exact reason. Note that (*) logs at information level instead of the default error level as
-        /// authentication failures are not an unusual event.
-        throw Exception(PreformattedMessage{message.str(),
-            "{}: Authentication failed: password is incorrect, or there is no user with such name",
-            std::vector<std::string>{credentials.getUserName()}}, error_code);
     }
+
+    return message.str();
 }
 
 AccessControl::StoragePtr AccessControl::getStorageForRestore()
@@ -1178,6 +1187,30 @@ void AccessControl::setBcryptWorkfactor(int workfactor_)
 int AccessControl::getBcryptWorkfactor() const
 {
     return bcrypt_workfactor;
+}
+
+void AccessControl::setMaxBcryptWorkfactor(int max_workfactor_)
+{
+    if (max_workfactor_ < 4 || max_workfactor_ > 31)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Invalid value of `max_bcrypt_workfactor` {}, it must be from 4 to 31", max_workfactor_);
+    max_bcrypt_workfactor = max_workfactor_;
+}
+
+int AccessControl::getMaxBcryptWorkfactor() const
+{
+    return max_bcrypt_workfactor;
+}
+
+void AccessControl::checkBcryptWorkfactor(int workfactor_) const
+{
+    const int max_workfactor = max_bcrypt_workfactor;
+    if (workfactor_ > max_workfactor)
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS,
+            "The bcrypt work factor {} is greater than the maximum {}. Checking a password costs 2^workfactor iterations; "
+            "the maximum is set by the server setting `max_bcrypt_workfactor`",
+            workfactor_,
+            max_workfactor);
 }
 
 void AccessControl::setEnableUserNameAccessType(bool enable_user_name_access_type_)
