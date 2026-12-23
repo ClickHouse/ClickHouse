@@ -118,7 +118,8 @@ done
 # A Parquet file without field ids is matched through the name mapping, so with a mapping that names fields differently from
 # the schema only the data files of other formats are refused.
 # The metadata cannot tell a rename that was committed together with a snapshot, so the legacy `schema` is used only for Parquet
-# and ORC files, which are matched by field ids when they have them. An Avro file is matched by names even when it has field ids.
+# and ORC files, which are matched by field ids when they have them. The nested fields of an Avro file are matched by names even
+# when it has field ids.
 # The partition values and the statistics of a manifest are kept by field ids, so the data files that are read with the legacy
 # `schema` are skipped by them only if a name mapping tells that the fields have the names of the schema in the files.
 
