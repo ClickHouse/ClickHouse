@@ -4004,6 +4004,20 @@ private:
         bool is_full_wide_part = is_per_file_compatible_part_storage && isWidePart(ctx->source_part);
         const auto & indices = ctx->metadata_snapshot->getSecondaryIndices();
 
+        bool affects_all_columns = ctx->changes_storage_type;
+
+        for (auto & command_for_interpreter : ctx->for_interpreter)
+        {
+            if (command_for_interpreter.affectsAllColumns())
+            {
+                affects_all_columns = true;
+                break;
+            }
+        }
+
+        /// Reuse source part granularity if mutation does not change number of rows
+        const bool reuse_source_granularity = !affects_all_columns && ctx->execute_ttl_type != ExecuteTTLType::NORMAL;
+
         /// Source skp_idx.packed bundles several indices into one file: hardlinking it would
         /// inherit data for every contained index, including ones we're about to drop or that
         /// were rebuilt elsewhere. Force every surviving in-archive index to be recomputed so
@@ -4040,9 +4054,9 @@ private:
 
             /// For packed part we need to recalculate all indices because they are stored inside packed parts format
             /// For compact parts we need to recalculate indices because rewrite of compact part may produce a little bit different data part
-            /// with different number of marks.
+            /// with different number of marks. The same is true for wide parts if the granularity of the source part is not reused.
             bool need_recalculate = ctx->materialized_indices.contains(idx.name)
-                || (!is_full_wide_part && ctx->source_part->hasSecondaryIndex(idx.name, ctx->metadata_snapshot))
+                || ((!is_full_wide_part || !reuse_source_granularity) && ctx->source_part->hasSecondaryIndex(idx.name, ctx->metadata_snapshot))
                 || ctx->source_part->isSkipIndexInPackedArchive(*index_ptr)
                 || index_checksums_missing
                 || index_refused;
@@ -4223,20 +4237,8 @@ private:
             builder->addTransform(std::make_shared<MaterializingTransform>(builder->getSharedHeader()));
         }
 
-        bool affects_all_columns = ctx->changes_storage_type;
-
-        for (auto & command_for_interpreter : ctx->for_interpreter)
-        {
-            if (command_for_interpreter.affectsAllColumns())
-            {
-                affects_all_columns = true;
-                break;
-            }
-        }
-
         MergeTreeIndexGranularityPtr index_granularity_ptr;
-        /// Reuse source part granularity if mutation does not change number of rows
-        if (!affects_all_columns && ctx->execute_ttl_type == ExecuteTTLType::NONE)
+        if (reuse_source_granularity)
         {
             index_granularity_ptr = ctx->source_part->index_granularity;
         }
