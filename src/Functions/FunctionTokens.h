@@ -79,6 +79,14 @@ public:
 
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
+    [[nodiscard]] std::optional<bool> canThrowIfKnown(const DataTypesWithConstInfo & arguments) const override
+    {
+        if constexpr (requires(const DataTypesWithConstInfo & a) { Generator::canThrowIfKnown(a); })
+            return Generator::canThrowIfKnown(arguments);
+        else
+            return {};
+    }
+
     [[nodiscard]] bool isVariadic() const override { return Generator::isVariadic(); }
 
     [[nodiscard]] size_t getNumberOfArguments() const override { return Generator::getNumberOfArguments(); }
@@ -101,7 +109,7 @@ public:
     {
         Generator::checkArguments(*this, arguments);
 
-        return std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>());
+        return make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>());
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override

@@ -30,6 +30,7 @@
 #include <Storages/MergeTree/MergeTreeSplitPrewhereIntoReadSteps.h>
 #include <Storages/MergeTree/MergeTreeWhereOptimizer.h>
 #include <Storages/Statistics/ConditionSelectivityEstimator.h>
+#include <Storages/VirtualColumnUtils.h>
 #include <Common/typeid_cast.h>
 #include <base/defines.h>
 
@@ -96,23 +97,18 @@ Int64 findMinPosition(const NameSet & condition_table_columns, const NameToIndex
     return min_position;
 }
 
+/// A condition reads only the columns the step returns, so only the queried columns are resolved.
 NameSet getTableColumns(const StorageSnapshotPtr & storage_snapshot, const Names & queried_columns)
 {
     GetColumnsOptions options(GetColumnsOptions::All);
     options.withVirtuals(VirtualsKind::All, VirtualsMaterializationPlace::Reader);
     options.withSubcolumns();
 
-    auto columns_list = storage_snapshot->getColumns(options);
     NameSet table_columns;
-
-    for (const auto & column : columns_list)
-        table_columns.insert(column.name);
-
-    const auto & storage_columns = storage_snapshot->metadata->getColumns();
-    /// Add also requested subcolumns to known table columns.
+    table_columns.reserve(queried_columns.size());
     for (const auto & column : queried_columns)
     {
-        if (storage_columns.hasSubcolumn(options.kind, column))
+        if (storage_snapshot->tryGetColumn(options, column))
             table_columns.insert(column);
     }
 
@@ -281,18 +277,6 @@ MergeTreeWhereOptimizer::FilterActionsOptimizeResult MergeTreeWhereOptimizer::op
         for (const auto & n : condition.nodes)
         {
             const ActionsDAG::Node * condition_node = n.getDAGNode();
-
-            /// FINAL merges by physical name, so unwrap an analyzer alias to its input column
-            /// before moving it to PREWHERE (otherwise the alias reaches the merge as a measure).
-            if (is_final)
-            {
-                const ActionsDAG::Node * unwrapped = condition_node;
-                while (unwrapped->type == ActionsDAG::ActionType::ALIAS)
-                    unwrapped = unwrapped->children.front();
-                if (unwrapped->type == ActionsDAG::ActionType::INPUT)
-                    condition_node = unwrapped;
-            }
-
             if (prewhere_conditions.insert(condition_node).second)
                 prewhere_conditions_list.push_back(condition_node);
         }
@@ -1290,7 +1274,8 @@ bool MergeTreeWhereOptimizer::isDeterministicExpressionOverSortingKey(const RPNB
                 continue;
             }
 
-            if (sorting_key_names.contains(argument_column_name))
+            if (sorting_key_names.contains(argument_column_name)
+                && VirtualColumnUtils::isDeterministicInScopeOfQuery(argument.getDAGNode()))
                 continue;
 
             if (!isDeterministicExpressionOverSortingKey(argument, context))
