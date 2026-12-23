@@ -48,6 +48,9 @@ DROP TABLE IF EXISTS t0_src;
 DROP TABLE IF EXISTS t0_mv;
 DROP TABLE IF EXISTS t0_rmv;
 DROP TABLE IF EXISTS t0_buffer;
+DROP TABLE IF EXISTS t0_alias_buffer;
+DROP TABLE IF EXISTS t1_alias_buffer;
+DROP TABLE IF EXISTS t0_alias_mv;
 
 CREATE TABLE t0_alias ENGINE = Alias('t0');
 SELECT n FROM t0_alias; -- { serverError UNKNOWN_IDENTIFIER }
@@ -66,10 +69,21 @@ CREATE TABLE t0_buffer AS t0 ENGINE = Buffer(currentDatabase(), t0, 1, 1000, 100
 SELECT n FROM t0_buffer; -- { serverError UNKNOWN_IDENTIFIER }
 ALTER TABLE t0_buffer ADD COLUMN d String ALIAS toString(n); -- { serverError UNKNOWN_IDENTIFIER }
 
+CREATE TABLE t0_alias_buffer AS t0 ENGINE = Buffer(currentDatabase(), t0_alias, 1, 1000, 1000, 1000000, 1000000, 1000000000, 1000000000);
+SELECT n FROM t0_alias_buffer; -- { serverError UNKNOWN_IDENTIFIER }
+ALTER TABLE t0_alias_buffer ADD COLUMN d String ALIAS toString(n); -- { serverError UNKNOWN_IDENTIFIER }
+CREATE TABLE t1_alias_buffer AS t1 ENGINE = Buffer(currentDatabase(), t1_alias, 1, 1000, 1000, 1000000, 1000000, 1000000000, 1000000000);
+SELECT n FROM t1_alias_buffer;
+CREATE MATERIALIZED VIEW t0_alias_mv TO t0_alias AS SELECT k, `n.a`, `n.b` FROM t0_src;
+SELECT n FROM t0_alias_mv; -- { serverError UNKNOWN_IDENTIFIER }
+
 DROP TABLE t0_rmv;
 DROP TABLE t0_mv;
+DROP TABLE t0_alias_mv;
 DROP TABLE t0_src;
 DROP TABLE t0_buffer;
+DROP TABLE t0_alias_buffer;
+DROP TABLE t1_alias_buffer;
 DROP TABLE t0_alias;
 DROP TABLE t1_alias;
 DROP TABLE t0;

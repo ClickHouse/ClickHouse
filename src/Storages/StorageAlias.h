@@ -186,6 +186,7 @@ public:
     bool needRewriteQueryWithFinal(const Names & column_names) const override { return getTargetTable()->needRewriteQueryWithFinal(column_names); }
     NameSet getUnreadableColumns(const ContextPtr & query_context) const override { return getTargetTable()->getUnreadableColumns(query_context); }
     bool supportsSubcolumns() const override { return getTargetTable()->supportsSubcolumns(); }
+    bool sharesNestedOffsets() const override { return getTargetTable()->sharesNestedOffsets(); }
     bool supportsColumnsWithDynamicStructure() const override { return getTargetTable()->supportsColumnsWithDynamicStructure(); }
     bool supportsQuantizedCodec() const override { return getTargetTable()->supportsQuantizedCodec(); }
     bool supportsSubcolumnCodecs() const override { return getTargetTable()->supportsSubcolumnCodecs(); }
