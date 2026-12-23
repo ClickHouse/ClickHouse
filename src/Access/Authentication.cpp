@@ -194,7 +194,7 @@ namespace
         size_t separator_pos = password_with_otp.size() - num_digits - 1;
         if (password_with_otp[separator_pos] != '+')
             return whole_credential_is_otp();
-        if (!std::ranges::all_of(password_with_otp.substr(separator_pos + 1), [](char c) { return std::isdigit(c); }))
+        if (!std::ranges::all_of(password_with_otp.substr(separator_pos + 1), isNumericASCII))
             return whole_credential_is_otp();
         return {password_with_otp.substr(0, separator_pos), password_with_otp.substr(separator_pos + 1)};
     }

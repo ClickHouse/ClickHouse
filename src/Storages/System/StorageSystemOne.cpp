@@ -106,13 +106,7 @@ namespace DB
 void registerReadFromSystemOneStep(QueryPlanStepRegistry & registry);
 void registerReadFromSystemOneStep(QueryPlanStepRegistry & registry)
 {
-    /// Declared with the version that introduced the step rather than the default "since version 0":
-    /// an older peer does not know the name, so the registry must not write it into a stream below
-    /// that version.
-    registry.registerStep(
-        "ReadFromSystemOne",
-        &ReadFromSystemOneStep::deserialize,
-        {{0, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_SYSTEM_SOURCE_STEPS}});
+    registry.registerStep("ReadFromSystemOne", &ReadFromSystemOneStep::deserialize);
 }
 
 }

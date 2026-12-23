@@ -854,7 +854,15 @@ def test_stopped_replica_is_not_a_worker(started_cluster):
     settings = f"{DISTRIBUTED_SETTINGS}, distributed_plan_worker_cluster = 'replicated_database'"
     expected = INITIATOR.query(f"{query} SETTINGS make_distributed_plan = 0")
     try:
-        assert INITIATOR.query(f"{query} SETTINGS {settings}") == expected
+        query_id = f"cluster_in_query_log_{uuid.uuid4().hex}"
+        assert INITIATOR.query(f"{query} SETTINGS {settings}", query_id=query_id) == expected
+        INITIATOR.query("SYSTEM FLUSH LOGS query_log")
+        assert (
+            INITIATOR.query(
+                f"SELECT stateless_worker_cluster FROM system.query_log WHERE query_id = '{query_id}' AND type = 'QueryFinish'"
+            ).strip()
+            == "replicated_database"
+        )
 
         # The shutdown of `node3` waits for the idle keep-alive connections from the other nodes
         # (up to `keep_alive_timeout`), so close them first.
