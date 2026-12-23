@@ -7,9 +7,10 @@
 #include <DataTypes/Serializations/ISerialization.h>
 #include <Compression/ICompressionCodec.h>
 
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/quoteString.h>
 
-#include <absl/container/flat_hash_set.h>
+#include <Common/AbslFlatHashSet.h>
 
 namespace DB
 {
@@ -182,8 +183,18 @@ ColumnsDescription StorageSnapshot::getDescriptionForColumns(const Names & colum
 {
     ColumnsDescription res;
     const auto & columns = metadata->getColumns();
+
+    /// In the table's order: a default that names a Nested prefix is resolved in it.
+    UnorderedSetWithMemoryTracking<String> requested(column_names.begin(), column_names.end());
+    for (const auto & column : columns)
+        if (requested.contains(column.name))
+            res.add(column, "", false, false);
+
     for (const auto & name : column_names)
     {
+        if (res.has(name))
+            continue;
+
         auto column = columns.tryGetColumnOrSubcolumnDescription(GetColumnsOptions::All, name);
         if (column)
         {
@@ -217,7 +228,7 @@ void StorageSnapshot::check(const Names & column_names, bool list_columns_in_err
     if (column_names.empty())
         throw Exception(ErrorCodes::EMPTY_LIST_OF_COLUMNS_QUERIED, "Empty list of columns queried{}", list_of_columns());
 
-    absl::flat_hash_set<std::string_view> unique_names;
+    AbslFlatHashSet<std::string_view> unique_names;
     unique_names.reserve(column_names.size());
 
     for (const auto & name : column_names)
