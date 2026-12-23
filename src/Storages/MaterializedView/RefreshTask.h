@@ -5,6 +5,7 @@
 #include <Storages/MaterializedView/RefreshSettings.h>
 #include <Parsers/ASTRefreshStrategy.h>
 #include <Common/ZooKeeper/IKeeper.h>
+#include <Common/SettingsChanges.h>
 #include <Common/StopToken.h>
 #include <Core/BackgroundSchedulePoolTaskHolder.h>
 #include <Core/UUID.h>
@@ -43,6 +44,7 @@ enum class RefreshState
     MissingDependencies,
     Running,
     RunningOnAnotherReplica,
+    RefreshNotAllowed,
 };
 
 class RefreshTask : public std::enable_shared_from_this<RefreshTask>
@@ -146,13 +148,14 @@ public:
     };
 
     /// Never call it manually, public for shared_ptr construction only
-    RefreshTask(StorageMaterializedView * view_, ContextPtr context, const ASTRefreshStrategy & strategy, std::vector<StorageID> initial_dependencies_, bool attach, bool coordinated, bool empty, bool start_paused_, bool is_restore_from_backup);
+    RefreshTask(StorageMaterializedView * view_, ContextPtr context, const ASTRefreshStrategy & strategy, SettingsChanges settings_overrides_, std::vector<StorageID> initial_dependencies_, bool attach, bool coordinated, bool empty, bool start_paused_, bool is_restore_from_backup);
 
     /// If !attach, creates coordination znodes if needed.
     static OwnedRefreshTask create(
         StorageMaterializedView * view,
         ContextMutablePtr context,
         const DB::ASTRefreshStrategy & strategy,
+        SettingsChanges settings_overrides,
         bool attach,
         bool coordinated,
         bool empty,
@@ -171,10 +174,13 @@ public:
     /// Call when dropping the table, after shutdown(). Removes coordination znodes if needed.
     void drop(ContextPtr context, bool is_shared_db);
     /// Call when renaming the materialized view.
-    void rename(StorageID new_id, StorageID new_inner_table_id);
+    void rename(const StorageID & new_id, StorageID new_inner_table_id);
     /// Call when changing refresh params (ALTER MODIFY REFRESH).
     void checkAlterIsPossible(const DB::ASTRefreshStrategy & new_strategy);
     void alterRefreshParams(const DB::ASTRefreshStrategy & new_strategy);
+    /// Replaces the runtime-only overrides of the refresh settings. With `apply = false` only stores them,
+    /// so that the next `alterRefreshParams` applies them.
+    void setSettingsOverrides(SettingsChanges overrides, bool apply);
 
     Info getInfo() const;
     String getCoordinationPath() const { return coordination.path; }
@@ -402,7 +408,10 @@ private:
     mutable std::mutex mutex;
 
     RefreshSchedule refresh_schedule;
+    /// The settings of the refresh strategy, then the runtime-only overrides on top of them.
     RefreshSettings refresh_settings;
+    SettingsChanges definition_settings;
+    SettingsChanges settings_overrides;
     std::vector<StorageID> initial_dependencies;
     const RefreshMode refresh_mode;
     bool isIncremental() const { return refresh_mode == RefreshMode::AppendIncremental; }
@@ -459,7 +468,7 @@ private:
 
     /// Perform an actual refresh: create new table, run INSERT SELECT, exchange tables, drop old table.
     /// Mutex must be unlocked.
-    std::optional<UUID> executeRefreshUnlocked(int32_t root_znode_version, std::vector<StorageID> deps, const String & log_comment, String & out_error_message, CursorTreeNodePtr & out_cursor);
+    std::optional<UUID> executeRefreshUnlocked(int32_t root_znode_version, const std::vector<StorageID> & deps, const String & log_comment, String & out_error_message, CursorTreeNodePtr & out_cursor);
 
     DependencyRefreshInfo getInfoForDependentViewsLocked(const std::unique_lock<std::mutex> &) const;
 

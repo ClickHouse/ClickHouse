@@ -8,6 +8,7 @@
 #include <Core/ProtocolDefines.h>
 
 #include <Common/SipHash.h>
+#include <Common/checkStackSize.h>
 #include <Common/AlignedBuffer.h>
 
 #include <Formats/FormatSettings.h>
@@ -17,7 +18,7 @@
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/TypeTree.h>
 #include <Common/FieldVisitorToCastedLiteral.h>
-#include <Parsers/parseFieldFromCastedLiteral.h>
+#include <DataTypes/parseFieldFromCastedLiteral.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/WriteBufferFromString.h>
 #include <IO/Operators.h>
@@ -327,7 +328,7 @@ static DataTypePtr create(const ASTPtr & arguments)
     AggregateFunctionProperties properties;
     AggregateFunctionPtr function = AggregateFunctionFactory::instance().get(function_name, action, argument_types, params_row, properties);
 
-    return std::make_shared<DataTypeAggregateFunction>(function, argument_types, params_row, version);
+    return make_intrusive<DataTypeAggregateFunction>(function, argument_types, params_row, version);
 }
 
 /// `choose_version` returns the version to pin on a versioned aggregate function type, or nothing
@@ -353,7 +354,7 @@ static void setVersionToAggregateFunctionsImpl(
         if (aggregate_function_type->hasExplicitVersion() && aggregate_function_type->getVersion() == new_version)
             return column_type;
 
-        auto new_type = std::make_shared<DataTypeAggregateFunction>(
+        auto new_type = make_intrusive<DataTypeAggregateFunction>(
             function, aggregate_function_type->getArgumentsDataTypes(), aggregate_function_type->getParameters(), new_version);
 
         /// A custom name is part of the observable type and must survive the replacement. The only
@@ -548,18 +549,6 @@ bool hasAggregateFunctionType(const DataTypePtr & type)
 namespace
 {
 
-/// The state versions of all `AggregateFunction` types in `type` (including nested ones), in a fixed traversal order.
-std::vector<size_t> getAggregateStateVersions(const IDataType & type)
-{
-    std::vector<size_t> versions;
-    forEachInTypeTree(type, [&](const IDataType & child)
-    {
-        if (const auto * aggregate_type = typeid_cast<const DataTypeAggregateFunction *>(&child))
-            versions.push_back(aggregate_type->getVersion());
-    });
-    return versions;
-}
-
 struct AggregateStateNode
 {
     const DataTypeAggregateFunction * type;
@@ -591,7 +580,24 @@ void collectAggregateStates(const IDataType & type, bool in_arguments, std::vect
 
 bool haveSameAggregateStateVersions(const IDataType & lhs, const IDataType & rhs)
 {
-    return getAggregateStateVersions(lhs) == getAggregateStateVersions(rhs);
+    checkStackSize();
+
+    const auto * lhs_aggregate = typeid_cast<const DataTypeAggregateFunction *>(&lhs);
+    const auto * rhs_aggregate = typeid_cast<const DataTypeAggregateFunction *>(&rhs);
+    if (!lhs_aggregate != !rhs_aggregate)
+        return false;
+    if (lhs_aggregate && lhs_aggregate->getVersion() != rhs_aggregate->getVersion())
+        return false;
+
+    const size_t num_children = lhs.getNumberOfChildren();
+    if (num_children != rhs.getNumberOfChildren())
+        return false;
+    for (size_t i = 0; i < num_children; ++i)
+    {
+        if (!haveSameAggregateStateVersions(*lhs.getChild(i), *rhs.getChild(i)))
+            return false;
+    }
+    return true;
 }
 
 bool needsAggregateStateRelabel(const IDataType & from, const IDataType & to)

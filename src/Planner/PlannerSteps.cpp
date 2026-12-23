@@ -79,7 +79,7 @@
 #include <Interpreters/ClusterProxy/executeQuery.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/HashTablesStatistics.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <Interpreters/getEffectiveMaxThreads.h>
 
 #include <DataTypes/DataTypesNumber.h>
@@ -136,7 +136,6 @@ namespace Setting
     extern const SettingsOverflowMode transfer_overflow_mode;
     extern const SettingsBool enable_packed_string_keys_in_aggregation;
     extern const SettingsBool enable_fixed_and_packed_string_keys_in_aggregation;
-    extern const SettingsBool serialize_string_in_memory_with_zero_byte;
     extern const SettingsBool make_distributed_plan;
     extern const SettingsUInt64 query_plan_max_limit_for_top_k_optimization;
 }
@@ -321,6 +320,8 @@ FiltersForTableExpressionMap collectFiltersForAnalysis(const QueryTreeNodePtr & 
     optimization_settings.materialize_ctes = false; // no need to materialize CTEs to collect filters
     /// This plan collects pushed-down filters and is never executed
     optimization_settings.make_distributed_plan = false;
+    /// Choosing a physical join reads the right table's storage, which the dummy tables above replaced.
+    optimization_settings.keep_logical_steps = true;
     result_query_plan.optimize(optimization_settings);
 
     FiltersForTableExpressionMap res;
@@ -1082,20 +1083,14 @@ void addMergingAggregatedStep(QueryPlan & query_plan,
         max_threads,
         settings[Setting::max_block_size],
         settings[Setting::min_hit_rate_to_use_consecutive_keys_optimization],
-        settings[Setting::serialize_string_in_memory_with_zero_byte],
         settings[Setting::enable_packed_string_keys_in_aggregation],
         settings[Setting::enable_fixed_and_packed_string_keys_in_aggregation]);
 
-    bool is_remote_storage = false;
-    bool parallel_replicas_from_merge_tree = false;
+    bool produces_mergeable_state = false;
 
     const auto & table_expression_node_to_data = planner_context->getTableExpressionNodeToData();
     if (table_expression_node_to_data.size() == 1)
-    {
-        auto it = table_expression_node_to_data.begin();
-        is_remote_storage = it->second.isRemote();
-        parallel_replicas_from_merge_tree = it->second.isMergeTree() && query_context->canUseParallelReplicasOnInitiator();
-    }
+        produces_mergeable_state = table_expression_node_to_data.begin()->second.producesMergeableState();
 
     auto merging_aggregated = std::make_unique<MergingAggregatedStep>(
         query_plan.getCurrentHeader(),
@@ -1103,7 +1098,7 @@ void addMergingAggregatedStep(QueryPlan & query_plan,
         aggregation_analysis_result.grouping_sets_parameters_list,
         query_analysis_result.aggregate_final,
         /// Grouping sets don't work with distributed_aggregation_memory_efficient enabled (#43989)
-        settings[Setting::distributed_aggregation_memory_efficient] && (is_remote_storage || parallel_replicas_from_merge_tree)
+        settings[Setting::distributed_aggregation_memory_efficient] && produces_mergeable_state
             && !query_analysis_result.aggregation_with_rollup_or_cube_or_grouping_sets,
         settings[Setting::aggregation_memory_efficient_merge_threads],
         query_analysis_result.aggregation_should_produce_results_in_order_of_bucket_number,
@@ -1498,7 +1493,7 @@ void addWithFillStepIfNeeded(QueryPlan & query_plan,
                     replaceColumns(interpolate_expression_node, interpolate_node, {{interpolate_node_typed.getExpressionName(), target_column_node}});
                 }
 
-                ColumnNodePtrWithHashSet empty_correlated_columns_set;
+                ColumnNodePtrWithLocalHashSet empty_correlated_columns_set;
                 PlannerActionsVisitor planner_actions_visitor(planner_context, empty_correlated_columns_set);
                 auto [expression_to_interpolate_expression_nodes, expression_to_interpolate_correlated_subtrees] = planner_actions_visitor.visit(interpolate_actions_dag,
                     interpolate_node_typed.getExpression());
@@ -1859,6 +1854,25 @@ void addWindowSteps(QueryPlan & query_plan,
 
     size_t window_descriptions_size = window_descriptions.size();
 
+    const size_t effective_max_threads = getEffectiveMaxThreads(*query_context);
+
+    /// With several threads the streams are partitioned for window `i - 1`, so another partitioning needs a new sort.
+    auto reuses_previous_sorting = [&](size_t i)
+    {
+        const auto & current = window_descriptions[i];
+        const auto & previous = window_descriptions[i - 1];
+        return sortDescriptionIsPrefix(current.full_sort_description, previous.full_sort_description)
+            && (effective_max_threads == 1 || current.partition_by.size() == previous.partition_by.size());
+    };
+
+    /// Reusing a sorting with another partitioning needs one stream, but the pipeline can get more
+    /// threads than planned here, so then the window sortings merge their streams instead of scattering.
+    bool merge_window_streams = false;
+    for (size_t i = 1; i < window_descriptions_size; ++i)
+        if (!window_descriptions[i].full_sort_description.empty() && reuses_previous_sorting(i)
+            && window_descriptions[i].partition_by.size() != window_descriptions[i - 1].partition_by.size())
+            merge_window_streams = true;
+
     for (size_t i = 0; i < window_descriptions_size; ++i)
     {
         const auto & window_description = window_descriptions[i];
@@ -1873,11 +1887,7 @@ void addWindowSteps(QueryPlan & query_plan,
 
         bool need_sort = !window_description.full_sort_description.empty();
         if (need_sort && i != 0)
-        {
-            const size_t effective_max_threads = getEffectiveMaxThreads(*query_context);
-            need_sort = !sortDescriptionIsPrefix(window_description.full_sort_description, window_descriptions[i - 1].full_sort_description)
-                || (effective_max_threads != 1 && window_description.partition_by.size() != window_descriptions[i - 1].partition_by.size());
-        }
+            need_sort = !reuses_previous_sorting(i);
         SortingStep::Settings sort_settings(query_context->getSettingsRef());
 
         /// Window functions require fully sorted input. Applying sort_overflow_mode = 'break'
@@ -1890,7 +1900,7 @@ void addWindowSteps(QueryPlan & query_plan,
             /// but `WindowTransform` finds partition boundaries with `compareAt`. For key types where
             /// the two disagree the scatter would split one logical partition across threads, so such
             /// windows sort in a single merged stream instead.
-            SortDescription scatter_partition_by = window_description.partition_by;
+            SortDescription scatter_partition_by = merge_window_streams ? SortDescription{} : window_description.partition_by;
             const auto & sort_input_header = query_plan.getCurrentHeader();
             for (const auto & partition_column : window_description.partition_by)
             {
@@ -2276,7 +2286,7 @@ void addRowCountMarkerStepIfNeeded(QueryPlan & query_plan, const PlannerContextP
     }
 
     ActionsDAG marker_dag(header->getNamesAndTypesList());
-    auto marker_type = std::make_shared<DataTypeUInt8>();
+    auto marker_type = make_intrusive<DataTypeUInt8>();
     marker_dag.getOutputs()
         = {&marker_dag.materializeNode(marker_dag.addColumn(marker_type->createColumnConst(0, 0u), marker_type, "__row_count_marker"))};
 

@@ -75,7 +75,7 @@ struct CrossTabCountsState
 
     void serialize(WriteBuffer & buf) const
     {
-        writeBinary(count, buf);
+        writeBinaryLittleEndian(count, buf);
         count_a.write(buf);
         count_b.write(buf);
         count_ab.write(buf);
@@ -83,7 +83,7 @@ struct CrossTabCountsState
 
     void deserialize(ReadBuffer & buf)
     {
-        readBinary(count, buf);
+        readBinaryLittleEndian(count, buf);
         count_a.read(buf);
         count_b.read(buf);
         count_ab.read(buf);
@@ -495,7 +495,7 @@ public:
 
     [[nodiscard]] bool allocatesMemoryInArena() const override { return false; }
 
-    static DataTypePtr createResultType() { return std::make_shared<DataTypeNumber<Float64>>(); }
+    static DataTypePtr createResultType() { return make_intrusive<DataTypeNumber<Float64>>(); }
 
     void add(AggregateDataPtr __restrict place, const IColumn ** columns, size_t row_num, Arena *) const override
     {

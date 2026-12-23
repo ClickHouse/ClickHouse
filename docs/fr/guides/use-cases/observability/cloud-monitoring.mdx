@@ -59,15 +59,17 @@ Consultez la documentation [query insights](/fr/products/cloud/features/sql-cons
   ## Point de terminaison de métriques compatible avec Prometheus {#prometheus}
 </div>
 
-ClickHouse Cloud fournit un point de terminaison Prometheus. Cela vous permet de conserver vos workflows actuels, de tirer parti de l’expertise existante de votre équipe et d’intégrer les métriques ClickHouse à des plateformes de monitoring d’entreprise, notamment Grafana, Datadog et d’autres outils compatibles Prometheus.
+ClickHouse Cloud fournit un point de terminaison Prometheus. Cela vous permet de conserver vos workflows actuels, de tirer parti de l’expertise existante de votre équipe et d’intégrer les métriques ClickHouse à des plateformes de supervision d’entreprise, notamment Grafana, Datadog et d’autres outils compatibles Prometheus.
 
-Le point de terminaison au niveau de l’organisation fédère les métriques de tous les services, tandis que les points de terminaison par service offrent un monitoring plus granulaire. Les principales fonctionnalités incluent :
+Le point de terminaison au niveau de l’organisation fédère les métriques de tous les services, tandis que les points de terminaison par service offrent une supervision plus granulaire. Les principales fonctionnalités incluent :
 
-* Option de métriques filtrées : le paramètre facultatif filtered&#95;metrics=true réduit le payload de plus de 1 000 métriques disponibles à 125 métriques « critiques », afin d’optimiser les coûts et de faciliter le monitoring ciblé
-* Distribution de métriques mises en cache : utilise des vues matérialisées actualisées chaque minute afin de minimiser la charge des requêtes sur les systèmes de production
+* Option de métriques filtrées : le paramètre facultatif filtered&#95;metrics=true réduit le payload de plus de 1 000 métriques disponibles à 125 métriques « critiques », afin d’optimiser les coûts et de faciliter la supervision ciblée
+* Distribution de métriques mises en cache : utilise des vues matérialisées actualisées chaque minute afin de minimiser la charge des requêtes sur les systèmes de production
+
+Le point de terminaison au niveau de l’organisation est déconseillé au profit de la [découverte automatique des services](/fr/products/cloud/features/monitoring/prometheus#automatic-service-discovery). Il est déjà désactivé pour les nouvelles organisations et le sera le 2027-01-01 pour les organisations existantes. Consultez la [documentation Prometheus pour le Cloud](/fr/products/cloud/features/monitoring/prometheus) pour en savoir plus sur la migration.
 
 <Note>
-  Cette approche respecte le comportement d’idling des services, ce qui permet d’optimiser les coûts lorsque les services ne traitent pas activement de requêtes. Ce point de terminaison d’API s’appuie sur les identifiants de ClickHouse Cloud API. Pour obtenir les détails complets de configuration du point de terminaison, consultez la [documentation Prometheus pour le Cloud](/fr/products/cloud/features/monitoring/prometheus).
+  Cette approche respecte le comportement de mise en veille des services, ce qui permet d’optimiser les coûts lorsque les services ne traitent pas activement de requêtes. Ce point de terminaison d’API s’appuie sur les identifiants de ClickHouse Cloud API. Pour obtenir les détails complets de configuration du point de terminaison, consultez la [documentation Prometheus pour le Cloud](/fr/products/cloud/features/monitoring/prometheus).
 </Note>
 
 <ObservabilityIntegrations />

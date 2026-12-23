@@ -105,8 +105,7 @@ public:
 
     void copy(const DDSketchDenseLogarithmic & other)
     {
-        Float64 rel_acc = (other.mapping->getGamma() - 1) / (other.mapping->getGamma() + 1);
-        mapping = std::make_unique<DDSketchLogarithmicMapping>(rel_acc);
+        mapping = std::make_unique<DDSketchLogarithmicMapping>(*other.mapping);
         store = std::make_unique<DDSketchDenseStore>();
         negative_store = std::make_unique<DDSketchDenseStore>();
         store->copy(other.store.get());
@@ -117,19 +116,9 @@ public:
 
     void merge(const DDSketchDenseLogarithmic & other)
     {
-        if (*mapping != *other.mapping)
-        {
-            // modify the one with higher precision to match the one with lower precision
-            if (mapping->getGamma() > other.mapping->getGamma())
-            {
-                DDSketchDenseLogarithmic new_sketch = other.changeMapping(mapping->getGamma());
-                this->merge(new_sketch);
-                return;
-            }
-
-            DDSketchDenseLogarithmic new_sketch = changeMapping(other.mapping->getGamma());
-            copy(new_sketch);
-        }
+        /// An empty sketch holds no values, so its mapping must not affect the result. Check it before comparing the
+        /// mappings, otherwise an empty sketch of a lower accuracy coarsens a non-empty one, and an empty accumulator
+        /// coarsens the sketch merged into it, only to be replaced by the remapped copy
 
         // If the other sketch is empty, do nothing
         if (other.count == 0)
@@ -137,11 +126,25 @@ public:
             return;
         }
 
-        // If this sketch is empty, copy the other sketch
+        // If this sketch is empty, copy the other sketch together with its mapping
         if (count == 0)
         {
             copy(other);
             return;
+        }
+
+        if (*mapping != *other.mapping)
+        {
+            // modify the one with higher precision to match the one with lower precision
+            if (mapping->getGamma() > other.mapping->getGamma())
+            {
+                DDSketchDenseLogarithmic new_sketch = other.changeMapping(*mapping);
+                this->merge(new_sketch);
+                return;
+            }
+
+            DDSketchDenseLogarithmic new_sketch = changeMapping(*other.mapping);
+            copy(new_sketch);
         }
 
         count += other.count;
@@ -168,7 +171,7 @@ public:
 
         // Write the zero count
         writeBinary(enc.FlagZeroCountVarFloat.byte, buf);
-        writeBinary(zero_count, buf);
+        writeBinaryLittleEndian(zero_count, buf);
     }
 
     void deserialize(ReadBuffer & buf)
@@ -206,7 +209,7 @@ public:
         {
             throw Exception(ErrorCodes::INCORRECT_DATA, "Invalid flag for zero count");
         }
-        readBinary(zero_count, buf);
+        readBinaryLittleEndian(zero_count, buf);
         if (!std::isfinite(zero_count) || zero_count < 0)
             throw Exception(ErrorCodes::INCORRECT_DATA, "Invalid zero_count in DDSketch: {}", zero_count);
 
@@ -227,9 +230,9 @@ private:
 
 
     /// Only remaps onto a coarser mapping (`merge` remaps the finer sketch), so an old bin overlaps at most two new bins
-    [[nodiscard]] DDSketchDenseLogarithmic changeMapping(Float64 new_gamma) const
+    [[nodiscard]] DDSketchDenseLogarithmic changeMapping(const DDSketchLogarithmicMapping & target_mapping) const
     {
-        auto new_mapping = std::make_unique<DDSketchLogarithmicMapping>((new_gamma - 1) / (new_gamma + 1));
+        auto new_mapping = std::make_unique<DDSketchLogarithmicMapping>(target_mapping);
 
         auto new_positive_store = std::make_unique<DDSketchDenseStore>();
         auto new_negative_store = std::make_unique<DDSketchDenseStore>();
