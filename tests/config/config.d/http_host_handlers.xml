@@ -1,0 +1,79 @@
+<clickhouse>
+    <!-- Handlers limited to particular host names (the `Host` header of a request), for the test
+         `http_handlers_host`. The rules of one URL differ in the host name.
+         The rules are checked from top to bottom, so the last one of a URL answers a request
+         that matched none of the host names.
+
+         The elements are named `rule_host_...` instead of `rule` so that they do not collide with
+         the `rule` elements of the other configuration files. The factory accepts any element name
+         that starts with `rule`. -->
+    <http_handlers>
+        <rule_host_single>
+            <host>single.host-rule.test</host>
+            <url>/http_handlers_host</url>
+            <handler>
+                <type>static</type>
+                <response_content>single</response_content>
+            </handler>
+        </rule_host_single>
+
+        <!-- A list: spaces around the names, the letter case and the trailing dot do not matter.
+             An IPv6 address is written in square brackets, as in the `Host` header. -->
+        <rule_host_list>
+            <host>first.host-rule.test, Second.Host-Rule.Test. ,[::1234]</host>
+            <url>/http_handlers_host</url>
+            <handler>
+                <type>static</type>
+                <response_content>list</response_content>
+            </handler>
+        </rule_host_list>
+
+        <!-- Every subdomain of `wildcard.host-rule.test`, but not the domain itself. -->
+        <rule_host_regexp>
+            <host_regexp>([a-z0-9-]+\.)+Wildcard\.host-rule\.test</host_regexp>
+            <url>/http_handlers_host</url>
+            <handler>
+                <type>static</type>
+                <response_content>regexp</response_content>
+            </handler>
+        </rule_host_regexp>
+
+        <!-- The host name is one condition among the others of the rule. -->
+        <rule_host_and_method>
+            <host>post.host-rule.test</host>
+            <methods>POST</methods>
+            <url>/http_handlers_host</url>
+            <handler>
+                <type>static</type>
+                <response_content>post</response_content>
+            </handler>
+        </rule_host_and_method>
+
+        <rule_host_any>
+            <url>/http_handlers_host</url>
+            <handler>
+                <type>static</type>
+                <response_content>any host</response_content>
+            </handler>
+        </rule_host_any>
+
+        <!-- A request without a host name is not addressed to any host: it does not match a regular
+             expression that accepts an empty string. These two rules serve another URL. -->
+        <rule_host_regexp_every_name>
+            <host_regexp>.*</host_regexp>
+            <url>/http_handlers_host_name</url>
+            <handler>
+                <type>static</type>
+                <response_content>some host name</response_content>
+            </handler>
+        </rule_host_regexp_every_name>
+
+        <rule_host_no_name>
+            <url>/http_handlers_host_name</url>
+            <handler>
+                <type>static</type>
+                <response_content>no host name</response_content>
+            </handler>
+        </rule_host_no_name>
+    </http_handlers>
+</clickhouse>
