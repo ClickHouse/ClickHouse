@@ -14,6 +14,7 @@
 #include <Interpreters/Context.h>
 #include <Common/FailPoint.h>
 #include <Common/FullyQualifiedObjectPath.h>
+#include <Common/HTTPHeaderFilter.h>
 #include <Common/SipHash.h>
 #include <Common/escapeForFileName.h>
 #include <Common/isValidUTF8.h>
@@ -222,6 +223,14 @@ public:
 
     [[nodiscard]] ::ExclusiveEngineBuilder * createBuilderWithFingerprint(DB::UInt128 & credentials_fingerprint) const override
     {
+        /// The object store of the kernel does not send its requests through `PocoHTTPClient::MakeRequest`, which checks
+        /// the headers of the client against the current `http_forbid_headers`.
+        /// One read of the live client, so the fingerprint matches the credentials the engine is built with.
+        const auto client = object_storage->getS3StorageClient();
+        const auto & client_configuration = client->getClientConfiguration();
+        if (client_configuration.http_header_filter)
+            client_configuration.http_header_filter->checkHeaders(client_configuration.headers_to_check);
+
         BuilderGuard guard(KernelUtils::unwrapResult(
             ::get_engine_builder(
                 KernelUtils::toDeltaString(table_location),
@@ -233,8 +242,6 @@ public:
             setBuilderOption(guard, name, value);
         };
 
-        /// One read of the live client, so the fingerprint matches the credentials the engine is built with.
-        const auto client = object_storage->getS3StorageClient();
         const auto & credentials = client->getCredentials();
         credentials_fingerprint = fingerprintOf(credentials);
         auto access_key_id = credentials.GetAWSAccessKeyId();

@@ -547,16 +547,7 @@ NameAndTypePair chooseSmallestColumnToReadFromStorage(
         throw Exception(ErrorCodes::UNSUPPORTED_METHOD,
             "Cannot read from table expression with no columns");
 
-    /// Skip the columns the storage cannot read with this query, unless none is left: then `read` reports why.
-    if (const auto unreadable = storage->getUnreadableColumns(query_context); !unreadable.empty())
-    {
-        NamesAndTypesList readable;
-        for (const auto & column : column_names_and_types)
-            if (!unreadable.contains(column.getNameInStorage()))
-                readable.push_back(column);
-        if (!readable.empty())
-            column_names_and_types = std::move(readable);
-    }
+    column_names_and_types = storage->removeUnreadableColumns(std::move(column_names_and_types), query_context);
 
     return ExpressionActions::getCheapestColumnToRead(
         column_names_and_types, storage->getColumnSizes(), /*skip_subcolumns=*/ !filtered_by_allowed_columns);
