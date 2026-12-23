@@ -90,6 +90,7 @@ namespace MergeTreeSetting
     extern const MergeTreeSettingsString disk;
     extern const MergeTreeSettingsString marks_compression_codec;
     extern const MergeTreeSettingsString primary_key_compression_codec;
+    extern const MergeTreeSettingsBool share_nested_offsets;
     extern const MergeTreeSettingsString storage_policy;
     extern const MergeTreeSettingsBool table_readonly;
 }
@@ -1379,6 +1380,9 @@ static StoragePtr create(const StorageFactory::Arguments & args)
     if (is_fresh_definition && args.mode != LoadingStrictnessLevel::RESTORE && !is_ddl_replay && !is_stored_definition && !args.columns.empty()
         && !local_settings[Setting::allow_suspicious_ttl_expressions])
         MergeTreeData::checkTTLExpressionNamesForCollision(metadata, nullptr);
+    if (is_fresh_definition && args.mode != LoadingStrictnessLevel::RESTORE && !is_ddl_replay && !is_stored_definition && !args.columns.empty()
+        && (*storage_settings)[MergeTreeSetting::share_nested_offsets])
+        MergeTreeData::checkTTLGroupBySetOfNestedArrays(metadata, nullptr);
 
     DataTypes data_types = metadata.partition_key.data_types;
     if (is_fresh_definition && !(*storage_settings)[MergeTreeSetting::allow_floating_point_partition_key])

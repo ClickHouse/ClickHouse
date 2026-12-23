@@ -1346,6 +1346,10 @@ public:
     /// it does not have already is refused.
     static void checkTTLExpressionNamesForCollision(const StorageInMemoryMetadata & new_metadata, const StorageInMemoryMetadata * old_metadata);
 
+    /// Throws if a `TTL ... GROUP BY ... SET` assigns some but not all arrays of a `Nested` structure, whose arrays share their
+    /// sizes. With `old_metadata`, only a violation that it does not have already is refused.
+    static void checkTTLGroupBySetOfNestedArrays(const StorageInMemoryMetadata & new_metadata, const StorageInMemoryMetadata * old_metadata);
+
     /// Throws if a lossy codec applies to the dictionary stream of a `LowCardinality` column.
     /// Only for a definition written now: an existing table with such a column must still load and replicate.
     static void checkLossyCodecOnLowCardinality(const ColumnsDescription & columns);

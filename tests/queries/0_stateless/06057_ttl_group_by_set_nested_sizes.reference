@@ -13,5 +13,5 @@ key	1	[1]	[12]	6
 all set	1	[10,20]	[12,23]	2
 not shared	1	[2,3]	[12]	2
 absent	1	[10,20,21]	2	[0,0,0]
-const array	1	[1]	[12]	2
+const array	1	[1]	[7]	2
 const scalar	1	2	7

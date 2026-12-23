@@ -2624,6 +2624,59 @@ void MergeTreeData::checkTTLExpressionNamesForCollision(const StorageInMemoryMet
     }
 }
 
+void MergeTreeData::checkTTLGroupBySetOfNestedArrays(const StorageInMemoryMetadata & new_metadata, const StorageInMemoryMetadata * old_metadata)
+{
+    /// ((TTL, Nested structure), (an assigned array, an array that is not assigned)).
+    using Violations = std::vector<std::pair<std::pair<String, String>, std::pair<String, String>>>;
+    auto get_violations = [](const StorageInMemoryMetadata & metadata)
+    {
+        Violations violations;
+        const auto & table_ttl = metadata.table_ttl;
+        if (table_ttl.group_by_ttl.empty())
+            return violations;
+
+        /// A member that a `GROUP BY ... SET` does not assign gets the value of a row of the group, not the computed one.
+        std::map<String, Names> arrays_by_nested;
+        for (const auto & column : metadata.columns.getAllPhysical())
+            if (const String nested_name = Nested::extractTableName(column.name); nested_name != column.name && isArray(column.type))
+                arrays_by_nested[nested_name].push_back(column.name);
+
+        const String definition = table_ttl.definition_ast->formatForErrorMessage();
+        for (const auto & ttl : table_ttl.group_by_ttl)
+        {
+            for (const auto & [nested_name, arrays] : arrays_by_nested)
+            {
+                const String * assigned = nullptr;
+                const String * not_assigned = nullptr;
+                for (const auto & name : arrays)
+                {
+                    const String *& found = std::ranges::contains(ttl.set_parts, name, &TTLAggregateDescription::column_name) ? assigned : not_assigned;
+                    if (!found)
+                        found = &name;
+                }
+                if (assigned && not_assigned)
+                    violations.push_back({{definition, nested_name}, {*assigned, *not_assigned}});
+            }
+        }
+        return violations;
+    };
+
+    const Violations old_violations = old_metadata ? get_violations(*old_metadata) : Violations{};
+    for (const auto & [violation, arrays] : get_violations(new_metadata))
+    {
+        if (std::ranges::contains(old_violations, violation, &Violations::value_type::first))
+            continue;
+
+        const auto & [definition, nested_name] = violation;
+        throw Exception(ErrorCodes::BAD_TTL_EXPRESSION,
+            "The table TTL {} assigns {} in GROUP BY ... SET but not {}: the arrays of the Nested structure {} share their sizes "
+            "(setting 'share_nested_offsets'), so an aggregated row could get arrays of different sizes. "
+            "Assign every array of {} in SET, or none of them",
+            definition, backQuoteIfNeed(arrays.first), backQuoteIfNeed(arrays.second), backQuoteIfNeed(nested_name),
+            backQuoteIfNeed(nested_name));
+    }
+}
+
 namespace
 {
 
@@ -8890,6 +8943,8 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
         checkKeyExpressionNamesForCollision(new_metadata, &old_metadata);
     if (!is_secondary_replay && !settings[Setting::allow_suspicious_ttl_expressions])
         checkTTLExpressionNamesForCollision(new_metadata, &old_metadata);
+    if (!is_secondary_replay && share_nested_offsets)
+        checkTTLGroupBySetOfNestedArrays(new_metadata, &old_metadata);
 
     /// The TTL is analyzed while the table is loaded, when the table itself cannot be read yet.
     const bool modifies_ttl = std::ranges::any_of(commands, [](const AlterCommand & command) { return command.type == AlterCommand::MODIFY_TTL; });
