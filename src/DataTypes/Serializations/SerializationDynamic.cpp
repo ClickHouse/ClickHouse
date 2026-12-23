@@ -771,6 +771,9 @@ void SerializationDynamic::deserializeBinary(Field & field, ReadBuffer & istr, c
             field = Null();
         else
             element->serialization->deserializeBinary(field, istr, settings);
+        /// A `UUID2` value in the layout of `UUID`, as below.
+        if (isUUID2(element->type))
+            convertUUID2LeavesToUUIDLayoutInPlace(field, *element->type);
         return;
     }
 
