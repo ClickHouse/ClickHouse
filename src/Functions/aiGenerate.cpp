@@ -63,6 +63,9 @@ public:
     }
 
 private:
+    /// Each request asks for a new sample.
+    [[nodiscard]] bool cachesWithoutTemperature() const override { return false; }
+
     [[nodiscard]] AIParamSpecs functionParams() const override
     {
         return {

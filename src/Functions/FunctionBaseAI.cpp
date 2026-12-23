@@ -796,8 +796,9 @@ ColumnPtr FunctionBaseAI::executeImpl(const ColumnsWithTypeAndName & arguments, 
     const String & initial_query_id = getContext()->getClientInfo().initial_query_id;
 
     /// A non-zero `temperature` asks the model for a new sample with every request, so such requests are neither
-    /// answered from the cache nor stored in it.
-    auto result_cache = temperature.value_or(0) > 0 ? nullptr : getResultCache(getContext());
+    /// answered from the cache nor stored in it. Without `temperature` the provider's default applies.
+    const bool use_result_cache = temperature ? *temperature <= 0 : cachesWithoutTemperature();
+    auto result_cache = use_result_cache ? getResultCache(getContext()) : nullptr;
 
     /// The other arguments are constant, so the requests of this call differ only in the user message.
     SipHash request_prefix;

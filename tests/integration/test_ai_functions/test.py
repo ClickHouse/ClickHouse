@@ -861,8 +861,9 @@ def test_temperature_sent_only_when_set(started_cluster, credentials):
     """Some models reject `temperature`, so it is sent only when set in the parameter map."""
     instance.query(f"SELECT aiGenerate('hello', map('credentials', '{credentials}'))")
     assert "temperature" not in json.loads(last_request()["body"])
-    instance.query(f"SELECT aiGenerate('hello', map('credentials', '{credentials}', 'temperature', '0.5'))")
-    assert json.loads(last_request()["body"])["temperature"] == pytest.approx(0.5)
+    for value in (0, 0.5):
+        instance.query(f"SELECT aiGenerate('hello', map('credentials', '{credentials}', 'temperature', '{value}'))")
+        assert json.loads(last_request()["body"])["temperature"] == pytest.approx(value)
 
 
 def test_generate_without_api_key(started_cluster):
@@ -3595,15 +3596,20 @@ def test_result_cache_constant_operand(started_cluster):
 
 def test_result_cache_skips_non_zero_temperature(started_cluster):
     """A non-zero `temperature` asks the model for a new sample with every request, so such requests bypass
-    the cache. Requests without `temperature` or with `temperature` 0 are cached."""
+    the cache. Without `temperature`, `aiGenerate` and `aiTranslate` bypass the cache, and the other functions use it."""
     model = unique_model()
-    for params, api_calls, cache_hits in (
-        (f"'credentials', 'ai_mock', 'model', '{model}', 'temperature', '0.7'", 3, 0),
-        (f"'credentials', 'ai_mock', 'model', '{model}'", 1, 2),
-        (f"'credentials', 'ai_mock', 'model', '{model}', 'temperature', '0'", 1, 2),
+    generate = "aiGenerate(materialize('same'), map({}))"
+    translate = "aiTranslate(materialize('same'), 'French', map({}))"
+    classify = "aiClassify(materialize('same'), ['a', 'b'], map({}))"
+    for call, params, api_calls, cache_hits in (
+        (generate, f"'credentials', 'ai_mock', 'model', '{model}', 'temperature', '0.7'", 3, 0),
+        (generate, f"'credentials', 'ai_mock', 'model', '{model}'", 3, 0),
+        (generate, f"'credentials', 'ai_mock', 'model', '{model}', 'temperature', '0'", 1, 2),
+        (translate, f"'credentials', 'ai_mock', 'model', '{model}'", 3, 0),
+        (classify, f"'credentials', 'ai_mock', 'model', '{model}'", 1, 2),
     ):
         qid = unique_query_id("result_cache_temperature")
-        instance.query(f"SELECT aiGenerate(materialize('same'), map({params})) FROM numbers(3)", settings=CACHE_ON, query_id=qid)
+        instance.query(f"SELECT {call.format(params)} FROM numbers(3)", settings=CACHE_ON, query_id=qid)
         events = get_profile_events(qid)
         assert int(events["api_calls"]) == api_calls
         assert int(events["cache_hits"]) == cache_hits
@@ -3664,8 +3670,8 @@ _RESULT_CACHE_KEY_CASES = {
         "aiGenerate('x', {chat_200_tokens})",
     ),
     "temperature": (
-        "aiGenerate('x', {chat})",
-        "aiGenerate('x', map('credentials', 'ai_mock', 'model', '{m}'))",
+        "aiClassify('x', ['a', 'b'], {chat})",
+        "aiClassify('x', ['a', 'b'], map('credentials', 'ai_mock', 'model', '{m}'))",
     ),
     "dimensions": (
         "aiEmbed('x', '{m}', map('credentials', 'ai_embed', 'dimensions', '4'))",

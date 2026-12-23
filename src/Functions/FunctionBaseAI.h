@@ -210,6 +210,9 @@ protected:
     /// of `commonParams`. Each entry carries its own default (or is required). Default: none.
     [[nodiscard]] virtual AIParamSpecs functionParams() const { return {}; }
 
+    /// Whether a request without `temperature` is answered from the cache and stored in it.
+    [[nodiscard]] virtual bool cachesWithoutTemperature() const { return true; }
+
     /// Performs additional validation of the input arguments.
     virtual void checkSanityBeforeExecuteImpl(const ColumnsWithTypeAndName & /*arguments*/, const DataTypePtr & /*result_type*/, size_t /*input_rows_count*/) const {}
 

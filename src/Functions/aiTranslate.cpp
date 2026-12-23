@@ -60,6 +60,9 @@ public:
 private:
     static constexpr size_t target_language_arg_index = 1;
 
+    /// Each request asks for a new sample.
+    [[nodiscard]] bool cachesWithoutTemperature() const override { return false; }
+
     [[nodiscard]] AIParamSpecs functionParams() const override
     {
         return {
