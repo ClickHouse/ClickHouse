@@ -667,7 +667,7 @@
     M(FilteringMarksWithPrimaryKeyProcessedMarks, "Total marks processed during PK analysis.", ValueType::Number) \
     M(FilteringMarksWithPrimaryKeyMicroseconds, "Time spent filtering parts by PK.", ValueType::Microseconds) \
     M(FilteringMarksWithSecondaryKeysMicroseconds, "Time spent filtering parts by skip indexes.", ValueType::Microseconds) \
-    M(IndexMonotonicFunctionChainApplications, "Number of times a chain of monotonic functions was applied to a key range during index analysis.", ValueType::Number) \
+    M(IndexMonotonicFunctionChainApplications, "Number of times a chain of monotonic functions was applied to a key range during the partition, primary key and skip index analysis of MergeTree parts.", ValueType::Number) \
     M(GranulesDroppedByPartitionKey, "Number of marks (index granules) excluded from reading a MergeTree table by the partition key and its min-max index during index analysis.", ValueType::Number) \
     M(GranulesDroppedByPrimaryKey, "Number of marks (index granules) excluded from reading a MergeTree table by the primary key during index analysis.", ValueType::Number) \
     M(SkipIndexesOnDataReadEvaluatedMarks, "Number of marks that indexes were evaluated over at data read time (`use_skip_indexes_on_data_read`). A mark is counted each time it is evaluated, by every thread and replica that evaluates it.", ValueType::Number) \

@@ -2894,6 +2894,7 @@ MarkRanges MergeTreeDataSelectExecutor::markRangesFromPKRange(
     LoggerPtr log,
     bool stop_at_first_match)
 {
+    KeyCondition::ChainApplicationsScope chain_applications_scope;
     MarkRanges res;
 
     size_t marks_count = part.getIndexGranularity().getMarksCount();
@@ -3615,6 +3616,8 @@ std::pair<MarkRanges, RangesInDataPartReadHints> MergeTreeDataSelectExecutor::fi
     LoggerPtr log,
     std::unique_ptr<MergeTreeIndexReader> * kept_reader)
 {
+    KeyCondition::ChainApplicationsScope chain_applications_scope;
+
     /// A reader kept between calls is only created for an index whose file the part has.
     if (!(kept_reader && *kept_reader) && !index_helper->getDeserializedFormat(*part_info, index_helper->getFileName()))
     {
@@ -3970,6 +3973,7 @@ RangesInDataParts MergeTreeDataSelectExecutor::selectPartsToRead(
     PartFilterCounters & counters,
     QueryStatusPtr query_status)
 {
+    KeyCondition::ChainApplicationsScope chain_applications_scope;
     RangesInDataParts res_parts;
 
     for (const auto & prev_part : parts)

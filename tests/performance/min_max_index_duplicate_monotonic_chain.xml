@@ -3,10 +3,15 @@
          function chains transform every granule identically. `z = number + 65536` keeps every
          granule endpoint above the `UInt16` maximum, so the cast is out of domain and cannot be
          skipped as representation preserving; `index_granularity = 64` makes the granule loop, not
-         the scan, the dominant cost. -->
+         the scan, the dominant cost. The query condition cache is off, because a hit would skip the
+         granules an earlier run of the same query excluded. -->
 
     <create_query>
         CREATE TABLE idx_dup_chain (z UInt64, w UInt16 ALIAS z, INDEX i_w (z) TYPE minmax GRANULARITY 1)
+        ENGINE = MergeTree ORDER BY tuple() SETTINGS index_granularity = 64
+    </create_query>
+    <create_query>
+        CREATE TABLE idx_dup_chain_ts (ts DateTime, INDEX i_ts (ts) TYPE minmax GRANULARITY 1)
         ENGINE = MergeTree ORDER BY tuple() SETTINGS index_granularity = 64
     </create_query>
 
@@ -15,12 +20,17 @@
         SETTINGS max_insert_threads = 1, max_block_size = 65536
     </fill_query>
     <fill_query>OPTIMIZE TABLE idx_dup_chain FINAL</fill_query>
+    <fill_query>
+        INSERT INTO idx_dup_chain_ts SELECT toDateTime(1700000000 + number * 7) FROM numbers(3200000)
+        SETTINGS max_insert_threads = 1, max_block_size = 65536
+    </fill_query>
+    <fill_query>OPTIMIZE TABLE idx_dup_chain_ts FINAL</fill_query>
 
     <!-- Two atoms sharing one chain. -->
-    <query>SELECT count() FROM idx_dup_chain WHERE w >= 20000 AND w &lt;= 20100 SETTINGS max_threads = 1</query>
+    <query>SELECT count() FROM idx_dup_chain WHERE w >= 20000 AND w &lt;= 20100 SETTINGS max_threads = 1, use_query_condition_cache = 0</query>
 
     <!-- One atom: negative control. -->
-    <query>SELECT count() FROM idx_dup_chain WHERE w >= 20000 SETTINGS max_threads = 1</query>
+    <query>SELECT count() FROM idx_dup_chain WHERE w >= 20000 SETTINGS max_threads = 1, use_query_condition_cache = 0</query>
 
     <!-- Five atoms whose chains all differ, so nothing may be shared: a negative control against
          paying per granule for entries that can never be reused. -->
@@ -28,8 +38,22 @@
         SELECT count() FROM idx_dup_chain
         WHERE CAST(z, 'UInt16') >= 20000 AND CAST(z, 'UInt8') >= 100 AND CAST(z, 'Int16') >= 1000
             AND CAST(z, 'UInt32') >= 70000 AND CAST(z, 'Int32') >= 70000
-        SETTINGS max_threads = 1
+        SETTINGS max_threads = 1, use_query_condition_cache = 0
+    </query>
+
+    <!-- A date-time chain costs far more per application than an integer cast. -->
+    <query>
+        SELECT count() FROM idx_dup_chain_ts
+        WHERE toStartOfHour(ts, 'UTC') >= toDateTime(1710000000) AND toStartOfHour(ts, 'UTC') &lt;= toDateTime(1710100000)
+        SETTINGS max_threads = 1, use_query_condition_cache = 0
+    </query>
+
+    <!-- One atom: negative control. -->
+    <query>
+        SELECT count() FROM idx_dup_chain_ts WHERE toStartOfHour(ts, 'UTC') >= toDateTime(1710000000)
+        SETTINGS max_threads = 1, use_query_condition_cache = 0
     </query>
 
     <drop_query>DROP TABLE IF EXISTS idx_dup_chain</drop_query>
+    <drop_query>DROP TABLE IF EXISTS idx_dup_chain_ts</drop_query>
 </test>

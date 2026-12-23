@@ -287,6 +287,18 @@ public:
     /// including `MergeTreeSetIndex`.
     static size_t getNumUnevaluableChainApplications();
 
+    /// Adds the chain applications made on this thread during its lifetime to `IndexMonotonicFunctionChainApplications`.
+    /// Applications outside every such scope are not reported.
+    class ChainApplicationsScope
+    {
+    public:
+        ChainApplicationsScope();
+        ~ChainApplicationsScope();
+
+    private:
+        size_t applications_before;
+    };
+
     [[nodiscard]] bool matchesExactContinuousRange() const;
 
     /// Extract plain ranges of the condition.
@@ -448,6 +460,9 @@ public:
 
         /// The only writer of the chain and of its identity, so the two can never disagree.
         void setMonotonicFunctionsChain(MonotonicFunctionsChain chain);
+
+        /// Another atom over the same key column has the same identity, so a transformed range can be reused for it.
+        bool monotonic_functions_chain_shared = false;
 
         /// The number of the first function of `monotonic_functions_chain`, or of the chains of `set_index` in mapping
         /// order. Assigned when the condition is built, it names the cached results of the functions (see `applyFunction`).

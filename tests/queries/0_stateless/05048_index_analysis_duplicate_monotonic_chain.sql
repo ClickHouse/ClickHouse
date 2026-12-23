@@ -35,7 +35,7 @@ SETTINGS enable_parallel_replicas = 0, automatic_parallel_replicas_mode = 0;
 -- has silently stopped: correct results and no other signal anywhere. The query condition cache is
 -- off for both, because a hit skips the granules an identical earlier query already excluded and the
 -- two counts would then be measured over different granule sets.
--- Statistics part pruning is off too: it increments the same event earlier, so a positive count would not be exclusive to this analysis.
+-- Statistics part pruning is off too, so that it cannot exclude a part from one query of the pair only.
 -- Parallel replicas are off as well: a distributed analysis reports its applications on the replica that ran it, and the coordinator does not collect all of them.
 SELECT count() FROM t_dup_chain_mm
 WHERE toStartOfHour(ts, 'UTC') >= toDateTime(1700010000) AND toStartOfHour(ts, 'UTC') <= toDateTime(1700020000)
@@ -100,7 +100,7 @@ WHERE toStartOfDay(ts, 'UTC') >= toDateTime(1700006400) AND toStartOfDay(ts, 'As
 -- The same application-count oracle for primary key analysis, which reads the key through a separate
 -- sparse representation. That representation is selected per query rather than left to the runner's
 -- randomization of `use_lightweight_primary_key_index_analysis`.
--- Statistics part pruning is off here for the same reason: it increments the same event earlier.
+-- Statistics part pruning is off here for the same reason.
 -- The first line keeps the key ascending, whose order sets how many ranges each query checks, and
 -- loads statistics without deferring, which would analyse a filter of two conditions twice.
 -- Parallel replicas are off as well: a distributed analysis reports its applications on the replica that ran it, and the coordinator does not collect all of them.

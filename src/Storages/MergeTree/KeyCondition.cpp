@@ -1943,6 +1943,16 @@ KeyCondition::KeyCondition(
                 next_function_number += mapping.functions.size();
     }
 
+    using ChainKey = std::pair<size_t, UInt128>;
+    std::vector<std::pair<ChainKey, RPNElement *>> chains;
+    for (auto & element : expandAtomGroups(rpn))
+        if (element.monotonic_functions_chain_identity && element.key_columns.size() == 1)
+            chains.emplace_back(ChainKey{element.key_columns[0], *element.monotonic_functions_chain_identity}, &element);
+    std::ranges::sort(chains, {}, [](const auto & chain) { return chain.first; });
+    for (size_t i = 0; i < chains.size(); ++i)
+        chains[i].second->monotonic_functions_chain_shared = (i > 0 && chains[i - 1].first == chains[i].first)
+            || (i + 1 < chains.size() && chains[i + 1].first == chains[i].first);
+
     forEachAtomWithPolarity(rpn, [](RPNElement & element, bool positive) { element.under_not = !positive; });
 }
 
@@ -8379,12 +8389,24 @@ namespace
 {
 
 thread_local size_t num_unevaluable_chain_applications = 0;
+thread_local size_t num_chain_applications = 0;
 
 }
 
 size_t KeyCondition::getNumUnevaluableChainApplications()
 {
     return num_unevaluable_chain_applications;
+}
+
+KeyCondition::ChainApplicationsScope::ChainApplicationsScope()
+    : applications_before(num_chain_applications)
+{
+}
+
+KeyCondition::ChainApplicationsScope::~ChainApplicationsScope()
+{
+    if (const size_t applications = num_chain_applications - applications_before)
+        ProfileEvents::increment(ProfileEvents::IndexMonotonicFunctionChainApplications, applications);
 }
 
 std::optional<Range> KeyCondition::applyMonotonicFunctionsChainToRange(
@@ -8398,7 +8420,7 @@ std::optional<Range> KeyCondition::applyMonotonicFunctionsChainToRange(
     if (functions.empty())
         return key_range;
 
-    ProfileEvents::increment(ProfileEvents::IndexMonotonicFunctionChainApplications);
+    ++num_chain_applications;
 
     /// A bound where `isNull()` holds stands in for NULL or for an infinity, and is left untransformed below,
     /// so no transformed value would remain to compare against an atom in the function's result domain.
@@ -8944,43 +8966,36 @@ static void tupleRangeToBoundingBox(const Range & tuple_range, Float64 & x_min, 
 namespace
 {
 
-/// Ranges transformed by a monotonic function chain, reused within one hyperrectangle check. There the memo key
-/// fixes the range and the type, and `first_function_number` only names cached results, so the key and the chain
-/// identity determine the result; `MemoKeyOfElement` must yield the key `apply` is passed.
-template <typename MemoKeyOfElement>
+/// Ranges transformed by a monotonic function chain, reused within one hyperrectangle check. There the key column
+/// fixes the range and the type, and `first_function_number` only names cached results, so the key column and the
+/// chain identity determine the result.
 class TransformedRangeMemo
 {
 public:
-    TransformedRangeMemo(const KeyCondition::RPN & rpn_, MemoKeyOfElement memo_key_of_element_)
-        : rpn(rpn_), memo_key_of_element(std::move(memo_key_of_element_))
-    {
-    }
-
+    template <typename KeyRange>
     std::optional<Range> apply(
-        size_t memo_key,
-        Range key_range,
+        KeyRange && key_range,
         const KeyCondition::RPNElement & element,
         const DataTypePtr & type,
         bool single_point)
     {
         auto transform = [&] {
             return KeyCondition::applyMonotonicFunctionsChainToRange(
-                std::move(key_range), element.monotonic_functions_chain, element.first_function_number, type, single_point);
+                std::forward<KeyRange>(key_range), element.monotonic_functions_chain, element.first_function_number, type, single_point);
         };
 
         const auto & identity = element.monotonic_functions_chain_identity;
-        if (!identity)
+        if (!element.monotonic_functions_chain_shared || !identity)
             return transform();
 
-        const Key key{memo_key, *identity};
+        const Key key{element.getKeyColumn(), *identity};
         for (const auto & entry : entries)
             if (entry.key == key)
                 return entry.result;
 
         /// A non-monotonic outcome is stored too: another atom with this identity would get it as well.
         std::optional<Range> result = transform();
-        if (isRepeated(key))
-            entries.push_back({key, result});
+        entries.push_back({key, result});
         return result;
     }
 
@@ -8993,48 +9008,8 @@ private:
         std::optional<Range> result;
     };
 
-    /// `getKeyColumn` requires exactly one key column, which is also what reaches `apply`.
-    static bool isMemoizable(const KeyCondition::RPNElement & element)
-    {
-        return element.monotonic_functions_chain_identity && element.key_columns.size() == 1;
-    }
-
-    /// Only a key that occurs at least twice in the condition is worth an entry.
-    bool isRepeated(const Key & key)
-    {
-        if (!can_repeat.has_value())
-        {
-            size_t memoizable = 0;
-            for (const auto & element : expandAtomGroups(rpn))
-                if (isMemoizable(element) && ++memoizable == 2)
-                    break;
-            can_repeat = memoizable == 2;
-        }
-        if (!*can_repeat)
-            return false;
-
-        if (!sorted_keys.has_value())
-        {
-            sorted_keys.emplace();
-            for (const auto & element : expandAtomGroups(rpn))
-                if (isMemoizable(element))
-                    sorted_keys->emplace_back(memo_key_of_element(element), *element.monotonic_functions_chain_identity);
-            std::sort(sorted_keys->begin(), sorted_keys->end());
-        }
-
-        auto [first, last] = std::equal_range(sorted_keys->begin(), sorted_keys->end(), key);
-        return last - first > 1;
-    }
-
-    const KeyCondition::RPN & rpn;
-    MemoKeyOfElement memo_key_of_element;
     absl::InlinedVector<Entry, 4> entries;
-    std::optional<bool> can_repeat;
-    std::optional<absl::InlinedVector<Key, 8>> sorted_keys;
 };
-
-template <typename MemoKeyOfElement>
-TransformedRangeMemo(const KeyCondition::RPN &, MemoKeyOfElement) -> TransformedRangeMemo<MemoKeyOfElement>;
 
 /// Whether a value of a `Tuple` key type may carry a `NULL` or a `NaN` below its top level. Such a value
 /// compares as `NULL` or false at row level, while key order gives it a definite position, and nothing in
@@ -9241,8 +9216,7 @@ BoolMask KeyCondition::checkInHyperrectangle(
     const UpdatePartialDisjunctionResultFn & update_partial_disjunction_result_fn) const
 {
     absl::InlinedVector<BoolMask, 16> rpn_stack;
-    TransformedRangeMemo transformed_range_memo(
-        rpn, [](const RPNElement & element) { return element.getKeyColumn(); });
+    TransformedRangeMemo transformed_range_memo;
 
     auto curve_type = [&](size_t key_column_pos)
     {
@@ -9303,7 +9277,7 @@ BoolMask KeyCondition::checkInHyperrectangle(
             if (!element.monotonic_functions_chain.empty())
             {
                 std::optional<Range> new_range = transformed_range_memo.apply(
-                    key_column, *key_range_ptr, element, data_types[key_column], single_point);
+                    *key_range_ptr, element, data_types[key_column], single_point);
 
                 if (!new_range)
                 {
@@ -9745,14 +9719,8 @@ BoolMask KeyCondition::checkInHyperrectangle(
         return {is_key_col_present, sparse_pos};
     };
 
-    /// Keyed on the sparse position, which is what selects the range and the type here.
-    TransformedRangeMemo transformed_range_memo(
-        rpn,
-        [&](const RPNElement & element) -> size_t
-        {
-            auto [is_key_col_present, sparse_pos] = get_sparse_info(element.getKeyColumn());
-            return is_key_col_present ? sparse_pos : std::numeric_limits<size_t>::max();
-        });
+    /// The key column selects the sparse position, and that selects the range and the type.
+    TransformedRangeMemo transformed_range_memo;
 
     auto curve_type = [&](size_t key_column_pos)
     {
@@ -9800,7 +9768,7 @@ BoolMask KeyCondition::checkInHyperrectangle(
                 /// The column may be wrapped in a chain of possibly monotonic functions; for an empty chain
                 /// the helper returns the range unchanged.
                 std::optional<Range> new_range = transformed_range_memo.apply(
-                    sparse_pos, std::move(sparse_key_range), element, sparse_data_types[sparse_pos], single_point);
+                    std::move(sparse_key_range), element, sparse_data_types[sparse_pos], single_point);
 
                 if (!new_range)
                 {
