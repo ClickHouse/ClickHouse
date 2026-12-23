@@ -1,5 +1,6 @@
 #include <Processors/QueryPlan/ArrayJoinStep.h>
 #include <Core/ProtocolDefines.h>
+#include <Core/QueryPlanProtocolDefines.h>
 #include <Formats/FormatSettings.h>
 #include <Interpreters/SetSerialization.h>
 #include <DataTypes/DataTypeArray.h>
