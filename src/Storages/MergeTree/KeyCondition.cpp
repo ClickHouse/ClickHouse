@@ -700,7 +700,7 @@ static NullAtomOverChain classifyNullAtomOverChain(const KeyCondition::Monotonic
     {"nullIn", "notNullIn"},
     {"notNullIn", "nullIn"},
     {"globalNullIn", "globalNotNullIn"},
-    {"globalNullNotIn", "globalNullIn"},
+    {"globalNotNullIn", "globalNullIn"},
     {"isNull", "isNotNull"},
     {"isNotNull", "isNull"},
     {"like", "notLike"},
@@ -766,7 +766,7 @@ static bool isLogicalOperator(const String & func_name)
 ///   - An "atom" (relational operator, constant, expression)
 ///   - A logical constant expression
 ///   - Any other function
-static ASTPtr cloneASTWithInversionPushDown(const ASTPtr node, const bool need_inversion = false)
+static ASTPtr cloneASTWithInversionPushDown(const ASTPtr & node, const bool need_inversion = false)
 {
     const ASTFunction * func = node->as<ASTFunction>();
 
@@ -1863,7 +1863,8 @@ KeyCondition::KeyCondition(
     const ExpressionActionsPtr & key_expr_,
     bool single_point_,
     bool skip_analysis_,
-    bool require_ready_sets_)
+    bool require_ready_sets_,
+    bool require_ready_sets_for_not_in_)
     : num_key_columns(key_column_names_.size())
     , single_point(single_point_)
     , date_time_overflow_behavior_ignore(
@@ -1894,7 +1895,8 @@ KeyCondition::KeyCondition(
         .key_expr = key_expr_,
         .key_subexpr_names = getAllSubexpressionNames(*key_expr_),
         .columns_named_like_key_expressions = getColumnsNamedLikeKeyExpressions(filter_dag, *key_expr_),
-        .require_ready_sets = require_ready_sets_};
+        .require_ready_sets = require_ready_sets_,
+        .require_ready_sets_for_not_in = require_ready_sets_for_not_in_};
 
     if (context->getSettingsRef()[Setting::analyze_index_with_space_filling_curves])
         getAllSpaceFillingCurves(info);
@@ -4698,12 +4700,13 @@ void KeyCondition::prepareSetAtomsForIn(
     if (!future_set)
         return;
 
-    /// `buildOrderedSetInplace` below executes the subquery and consumes its plan. `get()` is non-null
-    /// only for an already-built set, same check as `tryRewriteInTruthyCondition` above.
-    if (info.require_ready_sets && !future_set->get())
-        return;
+    const auto func_name = func.getFunctionName();
+    const bool is_not_in = func_name == "notIn" || func_name == "globalNotIn" || func_name == "notNullIn" || func_name == "globalNotNullIn";
 
-    auto prepared_set = future_set->buildOrderedSetInplace(right_arg.getContext());
+    /// `buildOrderedSetInplace` executes the subquery and consumes its plan.
+    auto prepared_set = info.require_ready_sets || (info.require_ready_sets_for_not_in && is_not_in)
+        ? future_set->getOrderedSetIfAlreadyBuilt(right_arg.getContext())
+        : future_set->buildOrderedSetInplace(right_arg.getContext());
     if (!prepared_set)
         return;
 
@@ -6395,6 +6398,11 @@ void KeyCondition::extractBinaryComparisonAtoms(
             return;
         }
 
+        /// The native `Variant` comparison (`use_variant_default_implementation_for_comparisons = 0`)
+        /// compares NULL as a value, and its result cannot be NULL.
+        if (!canContainNull(*func.getDAGNode()->result_type))
+            return;
+
         group.atoms.emplace_back(RPNElement::ALWAYS_FALSE);
         return;
     }
@@ -6993,7 +7001,7 @@ std::optional<KeyCondition::RPNElement> KeyCondition::tryBuildComparisonAtom(
                         return std::nullopt;
 
                     auto common_type_maybe_nullable = (key_expr_type_is_nullable && !common_type->isNullable())
-                        ? DataTypePtr(make_intrusive<DataTypeNullable>(common_type))
+                        ? DataTypePtr(make_intrusive<DataTypeNullable>(removeSimpleAggregateFunction(common_type, chain_result_type)))
                         : common_type;
 
                     /// Declared against the type this cast is actually given, not the stripped

@@ -24,6 +24,7 @@
 #include <Core/ProtocolDefines.h>
 #include <Processors/Formats/AggregateFunctionStatesFromValuesInputFormat.h>
 #include <Processors/Formats/Impl/Parquet/SchemaConverter.h>
+#include <Processors/TopKThresholdTracker.h>
 #include <Storages/MergeTree/ColumnsCache.h>
 #include <Storages/MergeTree/KeyCondition.h>
 
@@ -80,6 +81,7 @@ static std::optional<AccessTypeObjects::Source> getColumnsCacheSource(ObjectStor
             return AccessTypeObjects::Source::S3;
         case ObjectStorageType::Azure: return AccessTypeObjects::Source::AZURE;
         case ObjectStorageType::HDFS: return AccessTypeObjects::Source::HDFS;
+        case ObjectStorageType::SFTP: return AccessTypeObjects::Source::SFTP;
         case ObjectStorageType::Web: return AccessTypeObjects::Source::URL;
         case ObjectStorageType::Local: return AccessTypeObjects::Source::FILE;
         case ObjectStorageType::None:
@@ -167,7 +169,7 @@ ParquetV3BlockInputFormat::ParquetV3BlockInputFormat(
     ParquetMetadataCachePtr metadata_cache_,
     const std::optional<RelativePathWithMetadata> & object_with_metadata_,
     bool is_remote_fs_)
-    : IInputFormat(header_, &buf)
+    : IInputFormat(std::move(header_), &buf)
     , format_settings(format_settings_)
     , read_options(convertReadOptions(format_settings))
     , parser_shared_resources(parser_shared_resources_)
@@ -189,8 +191,15 @@ ParquetV3BlockInputFormat::ParquetV3BlockInputFormat(
 void ParquetV3BlockInputFormat::prefetch()
 {
     /// Without random access, reading the footer reads the whole file, while the previous file may still be in memory.
-    if (need_only_count || !Parquet::Prefetcher::supportsRandomAccess(*in, read_options))
+    if (!Parquet::Prefetcher::supportsRandomAccess(*in, read_options))
         return;
+    if (need_only_count)
+    {
+        /// Holds the footer while the previous bucket of the file is still read.
+        if (buckets_to_read && usesSharedFooter())
+            acquireSharedFileFooter();
+        return;
+    }
     readFileFooterIfNeeded();
 }
 
@@ -241,7 +250,20 @@ void ParquetV3BlockInputFormat::readFileFooterIfNeeded()
         footer_cache_key = getMetadataCacheKey();
         if (footer_cache_key)
         {
-            std::tie(footer_cache_cell, footer_cache_hit) = metadata_cache->getOrSetMetadata(*footer_cache_key, load_footer);
+            if (usesSharedFooter())
+            {
+                std::tie(footer_cache_cell, footer_cache_hit, shared_file_footer)
+                    = metadata_cache->getOrSetSharedFooter(*footer_cache_key, load_footer);
+            }
+            else
+            {
+                std::tie(footer_cache_cell, footer_cache_hit) = metadata_cache->getOrSetMetadata(*footer_cache_key, load_footer);
+            }
+            if (shared_file_footer)
+            {
+                chassert(shared_file_footer->footer == footer_cache_cell->footer);
+                shared_column_chunks = shared_file_footer->column_chunks;
+            }
             /// The cell may have been evicted and replaced since the split, then share nothing.
             if (has_bucket_footer && footer_cache_cell->footer != buckets_to_read->file_footer)
                 shared_column_chunks = nullptr;
@@ -333,6 +355,21 @@ std::optional<ParquetMetadataCacheKey> ParquetV3BlockInputFormat::getMetadataCac
     if (metadata_cache && object_with_metadata.has_value())
         return makeMetadataCacheKey(*object_with_metadata);
     return std::nullopt;
+}
+
+bool ParquetV3BlockInputFormat::usesSharedFooter() const
+{
+    return metadata_cache && object_with_metadata && object_with_metadata->metadata
+        && object_with_metadata->metadata->getContentCacheToken() && !(buckets_to_read && buckets_to_read->file_footer);
+}
+
+void ParquetV3BlockInputFormat::acquireSharedFileFooter()
+{
+    if (shared_file_footer)
+        return;
+    Parquet::Prefetcher temp_prefetcher;
+    temp_prefetcher.init(in, read_options, parser_shared_resources);
+    shared_file_footer = std::get<2>(metadata_cache->getOrSetSharedFooter(*getMetadataCacheKey(), [&] { return readFileFooter(temp_prefetcher); }));
 }
 
 std::shared_ptr<const Parquet::FileFooter> ParquetV3BlockInputFormat::readFileFooter(Parquet::Prefetcher & prefetcher) const
@@ -465,13 +502,45 @@ Chunk ParquetV3BlockInputFormat::read()
             return {};
 
         /// Don't init Reader and ReadManager if we only need file metadata.
-        Parquet::Prefetcher temp_prefetcher;
-        temp_prefetcher.init(in, read_options, parser_shared_resources);
-        auto footer = getFileFooter(temp_prefetcher);
+        std::shared_ptr<const Parquet::FileFooter> footer;
+        if (usesSharedFooter())
+        {
+            acquireSharedFileFooter();
+            footer = shared_file_footer->footer;
+        }
+        else
+        {
+            Parquet::Prefetcher temp_prefetcher;
+            temp_prefetcher.init(in, read_options, parser_shared_resources);
+            footer = getFileFooter(temp_prefetcher);
+        }
 
         size_t num_rows = size_t(footer->metadata.num_rows);
         size_t first_row = 0;
-        if (const auto selected_row_groups = Parquet::Reader::selectRowGroups(*footer, rowGroupSelection(), nullptr))
+        const auto row_group_selection = rowGroupSelection();
+        if (shared_file_footer && !std::holds_alternative<std::monostate>(row_group_selection))
+        {
+            auto & shared = *shared_file_footer->column_chunks;
+            const auto * range = std::get_if<Parquet::RowGroupByteRange>(&row_group_selection);
+            const auto selected_row_groups = range
+                ? Parquet::Reader::selectByteRange(*Parquet::Reader::getRowGroupStarts(*footer, shared), *range)
+                : std::get<UnorderedSetWithMemoryTracking<UInt64>>(row_group_selection);
+            const auto first_rows = Parquet::Reader::getFirstRows(*footer, shared);
+            const size_t num_row_groups = footer->metadata.row_groups.size();
+            num_rows = 0;
+            std::optional<size_t> first_selected_row;
+            for (UInt64 row_group_idx : selected_row_groups)
+            {
+                if (row_group_idx >= num_row_groups)
+                    continue;
+                const size_t row_group_first_row = (*first_rows)[row_group_idx];
+                num_rows += (*first_rows)[row_group_idx + 1] - row_group_first_row;
+                if (!first_selected_row || row_group_first_row < *first_selected_row)
+                    first_selected_row = row_group_first_row;
+            }
+            first_row = first_selected_row.value_or(0);
+        }
+        else if (const auto selected_row_groups = Parquet::Reader::selectRowGroups(*footer, row_group_selection, nullptr))
         {
             num_rows = 0;
             std::optional<size_t> first_selected_row;
@@ -521,7 +590,7 @@ Chunk ParquetV3BlockInputFormat::read()
     return std::move(res.chunk);
 }
 
-static std::pair<VectorWithMemoryTracking<size_t>, size_t> getMatchedRowGroups(const Parquet::Reader & reader, bool top_k_statistics_only)
+static std::pair<VectorWithMemoryTracking<size_t>, size_t> getMatchedRowGroups(const Parquet::Reader & reader, bool top_k_skip_may_match)
 {
     VectorWithMemoryTracking<size_t> matched;
     for (const auto & row_group : reader.row_groups)
@@ -529,11 +598,11 @@ static std::pair<VectorWithMemoryTracking<size_t>, size_t> getMatchedRowGroups(c
         if (!row_group.need_to_process)
             continue;
 
-        /// A row group skipped by a threshold that also filters rows holds no row of the result: its whole
-        /// range of the sort column sorts strictly beyond the threshold, which only tightens. It may have been
+        /// Unless `top_k_skip_may_match`, a row group skipped by a threshold that also filters rows holds no row of the
+        /// result: its whole range of the sort column sorts strictly beyond the threshold, which only tightens. It may have been
         /// skipped only when delivered, after its rows were read and counted in `rows_pass` (see
         /// `ReadManager::read`), and then it never updates `top_k_best_value`, so it must not count as matched.
-        if (!top_k_statistics_only && row_group.skipped_by_top_k.load())
+        if (!top_k_skip_may_match && row_group.skipped_by_top_k.load())
             continue;
 
         bool produced_rows = false;
@@ -546,7 +615,7 @@ static std::pair<VectorWithMemoryTracking<size_t>, size_t> getMatchedRowGroups(c
             }
         }
 
-        if (produced_rows || (top_k_statistics_only && row_group.skipped_by_top_k.load()))
+        if (produced_rows || (top_k_skip_may_match && row_group.skipped_by_top_k.load()))
             matched.push_back(row_group.row_group_idx);
     }
     return std::make_pair(std::move(matched), reader.file_metadata().row_groups.size());
@@ -556,9 +625,11 @@ std::optional<std::pair<VectorWithMemoryTracking<size_t>, size_t>> ParquetV3Bloc
 {
     if (!reader || min_max_from_statistics)
         return std::nullopt;
-    /// A row group skipped by a statistics-only threshold was never checked against the filter, so it may match.
-    const bool top_k_statistics_only = format_filter_info->top_k_filter && !format_filter_info->top_k_filter->filter_rows;
-    return getMatchedRowGroups(reader->reader, top_k_statistics_only);
+    /// A row group skipped by the threshold may match: a statistics-only threshold never checked it against the
+    /// filter, and the strict threshold of a single sort column skips row groups that may hold rows equal to it.
+    const auto & top_k = format_filter_info->top_k_filter;
+    const bool top_k_skip_may_match = top_k && (!top_k->filter_rows || top_k->single_sort_column);
+    return getMatchedRowGroups(reader->reader, top_k_skip_may_match);
 }
 
 VectorWithMemoryTracking<std::pair<size_t, Field>> ParquetV3BlockInputFormat::getTopKBestValuesOfBuckets() const
@@ -567,8 +638,18 @@ VectorWithMemoryTracking<std::pair<size_t, Field>> ParquetV3BlockInputFormat::ge
     if (!reader)
         return res;
     for (const auto & row_group : reader->reader.row_groups)
-        if (row_group.need_to_process && row_group.top_k_best_value)
+    {
+        if (!row_group.need_to_process)
+            continue;
+        if (row_group.skipped_by_top_k.load() && row_group.top_k_sort_column_range)
+        {
+            const Range & range = *row_group.top_k_sort_column_range;
+            const bool ascending = format_filter_info->top_k_filter->threshold_tracker->getDirection() == 1;
+            res.emplace_back(row_group.row_group_idx, ascending ? range.left : range.right);
+        }
+        else if (row_group.top_k_best_value)
             res.emplace_back(row_group.row_group_idx, (*row_group.top_k_best_value)[0]);
+    }
     return res;
 }
 
@@ -645,6 +726,7 @@ void ParquetV3BlockInputFormat::resetParser()
         footer_cache_key.reset();
         footer_cache_cell.reset();
         footer_cache_hit = false;
+        shared_file_footer.reset();
         min_max_from_statistics = false;
         metadata_cache_cell.reset();
         metadata_cache_key.reset();
@@ -709,7 +791,13 @@ std::shared_ptr<ParquetFullyCachedInputFormat> ParquetFullyCachedInputFormat::tr
     try
     {
         format_filter_info->initKeyConditionOnce(sample);
-        reader.setFileFooter(cell->footer, cell->column_chunks);
+        if (object_with_metadata->metadata->getContentCacheToken())
+        {
+            format->shared_file_footer = metadata_cache->shareFileFooter(*cache_key, cell);
+            reader.setFileFooter(cell->footer, cell->column_chunks, format->shared_file_footer->column_chunks);
+        }
+        else
+            reader.setFileFooter(cell->footer, cell->column_chunks);
         reader.init(read_options, sample, format_filter_info);
         reader.prefilterAndInitRowGroups(rowGroupSelectionOf(parquet_buckets), /*only_by_statistics=*/ true);
         /// The column index is in the file, which is not opened here. A row group that it can leave only a part of
@@ -763,7 +851,7 @@ Chunk ParquetFullyCachedInputFormat::read()
 
 std::optional<std::pair<VectorWithMemoryTracking<size_t>, size_t>> ParquetFullyCachedInputFormat::getMatchedBuckets() const
 {
-    return getMatchedRowGroups(reader, /*top_k_statistics_only=*/ false);
+    return getMatchedRowGroups(reader, /*top_k_skip_may_match=*/ false);
 }
 
 NativeParquetSchemaReader::NativeParquetSchemaReader(ReadBuffer & in_, const FormatSettings & format_settings_)

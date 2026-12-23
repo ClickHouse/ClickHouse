@@ -2,7 +2,7 @@
 
 #include <Interpreters/Cluster.h>
 #include <Interpreters/Context_fwd.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <Parsers/IAST_fwd.h>
 #include <Common/LoggingFormatStringHelpers.h>
 #include <Common/SettingsChanges.h>
