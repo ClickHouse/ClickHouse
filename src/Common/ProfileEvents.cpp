@@ -1987,6 +1987,8 @@ The server successfully detected this situation and will download merged part fr
     M(MemoryReservationReclaimableBytes, "Memory that became reclaimable (spillable) by the query", ValueType::Bytes) \
     M(MemoryReservationSpilledBytes, "Total number of spilled to disk memory", ValueType::Bytes) \
     M(MemoryReservationSpillingMicroseconds, "Amount of time spilling takes", ValueType::Microseconds) \
+    M(MemoryReservationSpillHeadroomBytes, "Memory that the operators said they need for the spills that the workload scheduler asked for, summed over the spills", ValueType::Bytes) \
+    M(MemoryReservationSpillPeakGrowthBytes, "Peak growth of the memory of the thread doing a spill that the workload scheduler asked for, summed over the spills", ValueType::Bytes) \
     \
     M(CoordinatedMergesMergeCoordinatorUpdateCount, "Total number of merge coordinator updates", ValueType::Number) \
     M(CoordinatedMergesMergeCoordinatorUpdateMicroseconds, "Total time spend on updating merge coordinator state", ValueType::Microseconds) \

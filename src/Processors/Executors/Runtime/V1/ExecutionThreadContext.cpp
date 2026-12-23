@@ -13,6 +13,8 @@
 #include <base/defines.h>
 #include <base/scope_guard.h>
 #include <Common/Logger.h>
+#include <Common/CurrentThread.h>
+#include <Common/MemoryTracker.h>
 #include <Common/ProfileEvents.h>
 #include <Common/ThreadStatus.h>
 #include <Common/Stopwatch.h>
@@ -24,6 +26,8 @@ namespace ProfileEvents
 {
     extern const Event MemoryReservationSpilledBytes;
     extern const Event MemoryReservationSpillingMicroseconds;
+    extern const Event MemoryReservationSpillHeadroomBytes;
+    extern const Event MemoryReservationSpillPeakGrowthBytes;
 }
 
 namespace DB
@@ -97,6 +101,49 @@ static bool checkCanAddAdditionalInfoToException(const DB::Exception & exception
            && exception.code() != ErrorCodes::QUERY_WAS_CANCELLED_BY_CLIENT;
 }
 
+namespace
+{
+
+/// The memory that a spill needs on top of what it releases: the peak growth of the memory of this thread over the
+/// spill. The thread's own tracker sees every allocation of the spill, also when an operator switches the parent
+/// tracker, and none of the other threads of the query.
+class SpillPeakMeasurement
+{
+public:
+    SpillPeakMeasurement()
+        : tracker(CurrentThread::getMemoryTracker())
+    {
+        if (!tracker)
+            return;
+        CurrentThread::flushUntrackedMemory();
+        start_amount = tracker->get();
+        lifetime_peak = tracker->startPeakMeasurement();
+    }
+
+    ~SpillPeakMeasurement()
+    {
+        if (tracker)
+            tracker->finishPeakMeasurement(lifetime_peak);
+    }
+
+    Int64 finish()
+    {
+        if (!tracker)
+            return 0;
+        CurrentThread::flushUntrackedMemory();
+        const Int64 growth = tracker->finishPeakMeasurement(lifetime_peak) - start_amount;
+        tracker = nullptr;
+        return std::max<Int64>(growth, 0);
+    }
+
+private:
+    MemoryTracker * tracker = nullptr;
+    Int64 start_amount = 0;
+    Int64 lifetime_peak = 0;
+};
+
+}
+
 static void executeJob(IProcessor & processor, ReadProgressCallback * read_progress_callback,
     QueryStatus * process_list_element, ISpillable * spill_target)
 {
@@ -125,8 +172,15 @@ static void executeJob(IProcessor & processor, ReadProgressCallback * read_progr
                         formatReadableSizeWithBinarySuffix(memory_tracker->get()),
                         formatReadableSizeWithBinarySuffix(spill_request));
 
+                    const Int64 headroom = spillable->getMemoryStats().need_reserved_memory_bytes;
                     Stopwatch watch;
-                    const size_t spilled = spillable->spill(spill_bytes);
+                    size_t spilled = 0;
+                    Int64 peak_growth = 0;
+                    {
+                        SpillPeakMeasurement measurement;
+                        spilled = spillable->spill(spill_bytes);
+                        peak_growth = measurement.finish();
+                    }
                     reservation->syncWithMemoryTracker(memory_tracker);
                     const auto new_spillable_memory_bytes = reservation->finishSpill(spillable, std::exchange(spill_request, 0));
 
@@ -135,8 +189,12 @@ static void executeJob(IProcessor & processor, ReadProgressCallback * read_progr
                         formatReadableSizeWithBinarySuffix(new_spillable_memory_bytes),
                         formatReadableSizeWithBinarySuffix(memory_tracker->get()),
                         watch.elapsedMilliseconds());
+                    LOG_TRACE(logger, "Spill headroom of {}: reported {}, peak growth {}, spilled {}",
+                        processor.getName(), headroom, peak_growth, spilled);
                     ProfileEvents::increment(ProfileEvents::MemoryReservationSpilledBytes, spilled);
                     ProfileEvents::increment(ProfileEvents::MemoryReservationSpillingMicroseconds, watch.elapsedMicroseconds());
+                    ProfileEvents::increment(ProfileEvents::MemoryReservationSpillHeadroomBytes, headroom);
+                    ProfileEvents::increment(ProfileEvents::MemoryReservationSpillPeakGrowthBytes, peak_growth);
                 }
             }
         }
