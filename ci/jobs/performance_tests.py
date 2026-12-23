@@ -265,6 +265,9 @@ CONFIRM_END_RESERVE_SEC = 600
 # The tests and the log export of a `master_head` run that is not nightly end this long before `job_end`,
 # so that the report fits into the job timeout.
 TESTS_END_RESERVE_SEC = 600
+# The dashboard confirmation's reruns end this long before its timeout: compare.sh then stops a cut rerun
+# (`timeout -k 10`) and the servers and computes the statistics of the placements it measured.
+DASHBOARD_CONFIRM_END_RESERVE_SEC = 30
 # Longest pause between the attempts of an upload in `DASHBOARD_INPUT_TABLES` that CIDB failed.
 CIDB_UPLOAD_RETRY_INTERVAL_SEC = 60
 # Pause between the log export flushes of a nightly run.
@@ -2637,7 +2640,7 @@ def confirm_dashboard_regressions(regressions, pr_number, workdir, end=None):
     if not selected:
         return rows
     timeout = 1500 if end is None else min(1500, end - time.monotonic())
-    if timeout <= 0:
+    if timeout <= DASHBOARD_CONFIRM_END_RESERVE_SEC:
         for row in selected.values():
             row["confirmation"] = "Not rerun: no time left before the job timeout; remains blocking"
         return rows
@@ -2661,6 +2664,8 @@ def confirm_dashboard_regressions(regressions, pr_number, workdir, end=None):
         stage="confirm_dashboard",
         PR_TO_TEST=str(pr_number),
         CHPC_CONFIRM_QUERIES=str(query_file),
+        # compare.sh counts `CHPC_CONFIRM_DEADLINE_SEC` from its own start, like `SECONDS`.
+        CHPC_CONFIRM_DEADLINE_SEC=str(int(timeout - DASHBOARD_CONFIRM_END_RESERVE_SEC)),
     )
     # The reruns also make the runs for the code placement check (`scripts/perf/code_placement.py`).
     # Not when many queries are flagged: that is a change of the code, and the runs take time.
@@ -2800,14 +2805,31 @@ def read_query_runs(query_runs_path, test_names):
     return series
 
 
-def find_run_trends(series):
+def read_read_only_queries(read_only_path, test_names):
+    """The `(test, query_index)` pairs of `test_names` that perf.py marks read-only (`test, query_index` rows of
+    `read_only_path`); empty if the file does not exist. Raises on a row of `test_names` that does not parse.
+    """
+    read_only = set()
+    if os.path.exists(read_only_path):
+        with open(read_only_path, encoding="utf-8", newline="") as f:
+            for fields in csv.reader(f, delimiter="\t", quoting=csv.QUOTE_NONE):
+                if not fields or fields[0] not in test_names:
+                    continue
+                if len(fields) != 2 or not _TSV_UINT_RE.fullmatch(fields[1]):
+                    raise ValueError(f"unexpected row in [{read_only_path}]: {fields!r}")
+                read_only.add((fields[0], int(fields[1])))
+    return read_only
+
+
+def find_run_trends(series, read_only):
     """The queries of `series` (see `read_query_runs`) that get slower run over run on the tested server.
 
-    Returns a dict per flagged query in (test, query_index) order.
+    Queries of `read_only` (see `read_read_only_queries`) are skipped: their runs cannot change what the next run
+    reads. Returns a dict per flagged query in (test, query_index) order.
     """
     trends = []
     for (test, query_index), (reference, tested) in sorted(series.items()):
-        if len(tested) < RUN_TREND_MIN_RUNS:
+        if (test, query_index) in read_only or len(tested) < RUN_TREND_MIN_RUNS:
             continue
         runs, times = zip(*sorted(tested))
         if times[0] <= 0 or len(set(times)) == 1 or len(set(runs)) == 1:
@@ -2899,7 +2921,8 @@ def changed_tests_gate(info, test_files, workdir, same_build):
         trends, unstable = [], []
         if names:
             query_runs = read_query_runs(f"{workdir}/analyze/query-runs.tsv", names)
-            trends = find_run_trends(query_runs)
+            read_only = read_read_only_queries(f"{workdir}/analyze/read-only-queries.tsv", names)
+            trends = find_run_trends(query_runs, read_only)
             # A PR that changes only tests, compared with a build made like its own, runs the same code on both servers.
             tests_only = same_build and all(f.removeprefix("./").startswith("tests/") for f in changed_files)
             unstable = find_unstable_queries(
@@ -3615,6 +3638,7 @@ def main():
     # A pull request runs every query of the tests it adds or changes.
     all_query_tests = set(test_discovery.changed_tests(info.get_changed_files() or [], "./tests/performance/")) if info.pr_number > 0 else set()
     selection_result = None
+    do_not_cache = False
 
     # Selected up front (after the release_base vintage checkout above): Configure needs the list for the S3 decision.
     test_files = test_discovery.list_test_files("./tests/performance/")
@@ -3666,21 +3690,19 @@ def main():
         reason = full_suite_reason(info, test_options[0])
         if reason:
             selection = {"mode": "full", "reason": reason, "selected": test_files}
+            test_files = test_files[batch_num::total_batches]
         else:
             # The selection ran host-side in the `perf_select_tests_hook` pre-hook,
             # where the privileged CIDB connection is reachable; read its result
             # here instead of resolving the secret in the container.
             try:
-                test_files, selection_diagnostics = load_perf_prehook_selection()
+                placement, selection_diagnostics = load_perf_prehook_selection()
+                test_files = placement[batch_num]
                 all_query_tests = set(test_files)
             except (CIDBTimeoutError, GitHubUnavailableError) as error:
                 message = f"Performance tests were not run: test selection unavailable: {error}"
                 info.add_workflow_warning(message)
-                skipped = Result(
-                    name="Performance test selection",
-                    status=Result.Status.SKIPPED,
-                    info=message,
-                )
+                skipped = Result.create_from(status=Result.Status.SKIPPED, info=message)
                 skipped.set_comment("Test selection unavailable, rerun to test")
                 skipped.complete_job(do_not_cache=True)
                 return
@@ -3691,15 +3713,15 @@ def main():
                 selection_path.write_text(
                     json.dumps(getattr(error, "selection_diagnostics", {}), indent=2) + "\n"
                 )
-                Result(
-                    name="Performance test selection",
+                Result.create_from(
                     status=Result.Status.ERROR,
                     info=f"{error}\n{traceback.format_exc()}",
                     files=[str(selection_path)],
                 ).complete_job()
                 return
             selection = {"mode": "selected", **selection_diagnostics}
-        test_files = test_files[batch_num::total_batches]
+            # The selected tests and their shard placement come from CIDB, which the job digest does not cover.
+            do_not_cache = True
         selection.update(
             shard=batch_num + 1,
             shards=total_batches,
@@ -3716,7 +3738,7 @@ def main():
         )
         if not test_files:
             selection_result.info = "No selected tests assigned to this shard"
-            selection_result.complete_job()
+            Result.create_from(results=[selection_result]).complete_job(do_not_cache=do_not_cache)
             return
     else:
         test_files = test_files[batch_num::total_batches]
@@ -3823,6 +3845,7 @@ def main():
             # settings; both sides must share an identical config anyway, and their values are
             # irrelevant to query performance.
             f"sed -i '/<log_readahead_commit_window_bytes>/d' {perf_right_config}/config.d/keeper_port.xml",
+            f"sed -i '/<changelog_prefill_next_file>/d' {perf_right_config}/config.d/keeper_port.xml",
             f"chmod +x {ch_path}/clickhouse",
             # The reference build (left) is downloaded as a bare `clickhouse`
             # binary, but the patched build (right) was only symlinked under its
@@ -4537,7 +4560,7 @@ def main():
             link=dashboard_link,
             hint="Combined performance dashboard for this run (all shards, amd + arm)",
         )
-    result.complete_job()
+    result.complete_job(do_not_cache=do_not_cache)
 
 
 if __name__ == "__main__":
