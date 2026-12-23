@@ -35,11 +35,12 @@ def started_cluster():
                 CREATE TABLE kafka_log
                 (
                     topic String, partition_id Int32, batch_id UUID, ordinal UInt32,
-                    timestamp_ms Int64, key Nullable(String), value Nullable(String),
+                    timestamp_ms Int64, inserted_at DateTime64(3, 'UTC'), key Nullable(String), value Nullable(String),
                     headers Array(Tuple(String, Nullable(String)))
                 )
                 ENGINE = ReplicatedMergeTree('/kafka_log', 'r{index}')
-                ORDER BY (topic, partition_id, batch_id, ordinal)
+                PARTITION BY toDate(inserted_at)
+                ORDER BY (topic, partition_id, inserted_at, batch_id, ordinal)
                 SETTINGS enable_block_number_column = 1, enable_block_offset_column = 1
             """)
         yield

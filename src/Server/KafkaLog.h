@@ -12,10 +12,12 @@
 
 namespace DB
 {
-struct MergeTreeBoundsSubscription;
+class KafkaBlocks;
 class Session;
 
 /// The ordered view of the table on this replica, shared by all connections of a listener.
+///
+/// All blocks here are positions in a bucket, see `KafkaPartitionId`.
 ///
 /// It rests on one number per bucket, the safe block: each block up to it is stored on this replica or can never appear.
 /// It comes from the same promotion of cursors as `STREAM` queries. A single follower reads each newly safe block once
@@ -88,6 +90,8 @@ private:
 
     struct Bucket
     {
+        /// There was never anything before.
+        Int64 beginning = 0;
         /// Earlier blocks were removed, or never existed.
         Int64 first = 0;
         /// The part that has it.
@@ -126,7 +130,7 @@ private:
     void run();
     void follow();
     /// Returns the last block that does not go through the buffer.
-    Int64 addBucket(const String & name, const BlockRanges & gaps, Int64 safe_block);
+    Int64 addBucket(const String & name, Int64 beginning, const BlockRanges & gaps, Int64 safe_block);
     /// Where the next record of an empty bucket goes at the earliest. Requires the mutex.
     Int64 nextBlock(const String & bucket) const;
     void append(const String & bucket, Int64 done, KeyedBatches batches);
@@ -138,7 +142,7 @@ private:
     /// Throws if the state was reset since `checkReadable`. Call it after each lock, before using the state.
     void checkGeneration(UInt64 expected) const;
     /// `block` is not here. If it was removed for good, remembers that in the gaps. Returns false if it can appear again.
-    bool closeHole(MergeTreeBoundsSubscription & updates, const String & bucket, Int64 block, Int64 last);
+    bool closeHole(KafkaBlocks & updates, const String & bucket, Int64 block, Int64 last);
     /// The same for a reader. Throws if the block can appear again.
     void resolveHole(UInt64 expected, const String & bucket, Int64 block);
     /// Notices that the oldest records were removed.
@@ -154,7 +158,9 @@ private:
     /// Of any replica, -1 if there are none. The answer is not older than `since`.
     Int64 highestBlock(const String & bucket, Clock::time_point since);
     /// Batches in offset order within a partition.
-    KeyedBatches readBatches(ContextMutablePtr query_context, const String & condition, size_t limit) const;
+    /// Reads the pinned blocks from `first_block` on.
+    KeyedBatches readBatches(
+        ContextMutablePtr query_context, const KafkaPin & pin, Int64 first_block, const String & condition, size_t limit) const;
 
     const ContextPtr global_context;
     const KafkaEndpoint & endpoint;
@@ -169,7 +175,7 @@ private:
     /// The highest blocks seen in this table. Kept by `reset`, because block numbers continue after a `TRUNCATE`.
     MapWithMemoryTracking<String, Int64> seen_blocks;
     /// Empty while there is no state.
-    std::shared_ptr<MergeTreeBoundsSubscription> subscription;
+    std::shared_ptr<KafkaBlocks> subscription;
     MapWithMemoryTracking<String, Int64> highest_blocks;
     Clock::time_point highest_blocks_time;
     MapWithMemoryTracking<String, Bucket> buckets;

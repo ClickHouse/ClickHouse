@@ -7,10 +7,10 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/Session.h>
+#include <Server/KafkaBlocks.h>
 #include <Server/KafkaLog.h>
 #include <Storages/Kafka/Clients/Protocol/Records.h>
 #include <Storages/MergeTree/MergeTreeData.h>
-#include <Storages/MergeTree/Streaming/Subscription/MergeTreeBoundsSubscription.h>
 #include <Storages/StorageProxy.h>
 #include <base/arithmeticOverflow.h>
 #include <Common/ProfileEvents.h>
@@ -47,7 +47,10 @@ constexpr auto max_wait_for_history_read = std::chrono::seconds(20);
 
 String positionExpression()
 {
-    return fmt::format("accurateCast(toInt128(_block_number) * {} + ordinal, 'Int64')", kafka_offsets_per_block);
+    return fmt::format(
+        "accurateCast((toInt128(toUInt16(toDate(inserted_at))) * {} + _block_number) * {} + ordinal, 'Int64')",
+        kafka_blocks_per_day,
+        kafka_offsets_per_block);
 }
 
 String keyCondition(const KafkaKey & key)
@@ -197,8 +200,7 @@ void KafkaLog::follow()
 
     validateKafkaTable(global_context, endpoint);
     UUID uuid;
-    auto updates = std::make_shared<MergeTreeBoundsSubscription>(
-        /*query_subscriptions_count_=*/1, /*current_subscription_index_=*/0, /*pins_schema_=*/false);
+    auto updates = std::make_shared<KafkaBlocks>();
     {
         /// Do not keep the storage: it would block `DROP TABLE ... SYNC`.
         auto storage = resolve();
@@ -218,7 +220,7 @@ void KafkaLog::follow()
             }
             table_uuid = uuid;
         }
-        tree->subscription_manager.registerSubscription(updates);
+        tree->subscription_manager.registerSubscription(updates->subscription);
         tree->triggerStreamingSubscriptionEnrichment();
     }
 
@@ -230,9 +232,9 @@ void KafkaLog::follow()
     bool has_more = false;
     while (true)
     {
-        pollfd event{updates->fd(), POLLIN, 0};
+        pollfd event{updates->subscription->fd(), POLLIN, 0};
         poll(&event, 1, has_more ? 0 : follow_interval_ms);
-        updates->drain();
+        updates->subscription->drain();
         {
             std::lock_guard lock(mutex);
             if (stopped)
@@ -241,29 +243,29 @@ void KafkaLog::follow()
         if (resolve()->getStorageID().uuid != uuid)
             return;
 
-        const auto snapshot = updates->snapshot();
-        if (!snapshot.was_updated)
+        const auto safe_blocks = updates->refresh(global_context, endpoint);
+        if (!safe_blocks)
             continue;
         std::erase_if(done, [&](const auto & item)
         {
-            if (snapshot.safe_block_numbers.contains(item.first))
+            if (safe_blocks->contains(item.first))
                 return false;
             removeBucket(item.first);
             return true;
         });
 
         has_more = false;
-        for (const auto & [name, safe] : snapshot.safe_block_numbers)
+        for (const auto & [name, safe] : *safe_blocks)
         {
             auto [position, is_new] = done.try_emplace(name, safe);
             if (is_new)
-                position->second = addBucket(name, updates->permanentGaps(name), safe);
+                position->second = addBucket(name, updates->beginning(name), updates->gaps(name), safe);
             if (position->second >= safe)
                 continue;
 
-            const auto gaps = updates->permanentGaps(name);
+            const auto gaps = updates->gaps(name);
             auto query_context = makeKafkaReadContext(global_context);
-            const auto pin = pinCompleteBlocks(query_context, endpoint, name, gaps, position->second + 1, safe, max_read_bytes);
+            const auto pin = pinCompleteBlocks(query_context, endpoint, name, gaps, position->second + 1, safe, max_read_bytes, /*one_day=*/true);
             if (pin.last <= position->second)
             {
                 /// The other buckets go on. If the hole does not close, try again after the interval.
@@ -279,7 +281,7 @@ void KafkaLog::follow()
             append(
                 name,
                 pin.last,
-                readBatches(query_context, fmt::format("_block_number > {} AND _block_number <= {}", position->second, pin.last), 0));
+                readBatches(query_context, pin, position->second + 1, "1", 0));
             position->second = pin.last;
             has_more |= pin.last < safe;
         }
@@ -303,7 +305,7 @@ Int64 KafkaLog::nextBlock(const String & bucket) const
     return it == seen_blocks.end() ? 0 : it->second + 1;
 }
 
-Int64 KafkaLog::addBucket(const String & name, const BlockRanges & gaps, Int64 safe_block)
+Int64 KafkaLog::addBucket(const String & name, Int64 beginning, const BlockRanges & gaps, Int64 safe_block)
 {
     std::lock_guard lock(mutex);
     if (subscription)
@@ -313,11 +315,11 @@ Int64 KafkaLog::addBucket(const String & name, const BlockRanges & gaps, Int64 s
         /// Or its only part was broken and has been fetched again, then the previous records are still there.
         if (next > 0 && (!gaps.contains(0) || gaps.at(0) < next - 1))
             throw Exception(ErrorCodes::TABLE_IS_BEING_RESTARTED, "Records of {} were missing on this replica for some time", name);
-        buckets[name] = {.first = next, .first_part = {}, .start_checked = {}, .start = next - 1, .done = next - 1};
+        buckets[name] = {.beginning = beginning, .first = next, .first_part = {}, .start_checked = {}, .start = next - 1, .done = next - 1};
         return next - 1;
     }
 
-    buckets[name] = {.first = gaps.contains(0) ? gaps.at(0) + 1 : 0, .first_part = {}, .start_checked = {}, .start = safe_block, .done = safe_block};
+    buckets[name] = {.beginning = beginning, .first = gaps.contains(0) ? gaps.at(0) + 1 : 0, .first_part = {}, .start_checked = {}, .start = safe_block, .done = safe_block};
     seen_blocks[name] = std::max(nextBlock(name) - 1, safe_block);
     for (auto & [_, partition] : partitions)
         if (partition.bucket == name)
@@ -412,17 +414,17 @@ void KafkaLog::checkGeneration(UInt64 expected) const
         throw Exception(ErrorCodes::TABLE_IS_BEING_RESTARTED, "The replica is establishing its position in {} again", endpoint.table.getNameForLogs());
 }
 
-bool KafkaLog::closeHole(MergeTreeBoundsSubscription & updates, const String & bucket, Int64 block, Int64 last)
+bool KafkaLog::closeHole(KafkaBlocks & updates, const String & bucket, Int64 block, Int64 last)
 {
     const auto end = getEndOfRemovedBlocks(global_context, endpoint, bucket, block, last);
-    return end && updates.addPermanentGap(bucket, block, *end);
+    return end && updates.addGap(bucket, block, *end);
 }
 
 void KafkaLog::resolveHole(UInt64 expected, const String & bucket, Int64 block)
 {
     /// The usual case: the oldest records were removed, and consumers learn about it.
     advanceStart(expected, bucket);
-    std::shared_ptr<MergeTreeBoundsSubscription> updates;
+    std::shared_ptr<KafkaBlocks> updates;
     Int64 last;
     {
         std::lock_guard lock(mutex);
@@ -458,7 +460,7 @@ void KafkaLog::advanceStart(UInt64 expected, const String & bucket)
         Int64 last;
         String part;
         BlockRanges gaps;
-        std::shared_ptr<MergeTreeBoundsSubscription> updates;
+        std::shared_ptr<KafkaBlocks> updates;
         {
             std::lock_guard lock(mutex);
             checkGeneration(expected);
@@ -492,9 +494,9 @@ void KafkaLog::advanceStart(UInt64 expected, const String & bucket)
 
 BlockRanges KafkaLog::gapsOf(const String & bucket) const
 {
-    auto result = subscription->permanentGaps(bucket);
+    auto result = subscription->gaps(bucket);
     if (auto it = buckets.find(bucket); it != buckets.end() && it->second.first > 0)
-        result[0] = std::max(result[0], it->second.first - 1);
+        addBlockRange(result, 0, it->second.first - 1);
     return result;
 }
 
@@ -530,7 +532,7 @@ Int64 KafkaLog::highestBlock(const String & bucket, Clock::time_point since)
         }
     }
     const auto now = Clock::now();
-    auto blocks = getHighestKafkaBlocks(global_context, endpoint);
+    auto blocks = KafkaPromoters(global_context, endpoint).highestBlocks();
     const auto it = blocks.find(bucket);
     const Int64 result = it == blocks.end() ? -1 : it->second;
     std::lock_guard lock(mutex);
@@ -598,18 +600,19 @@ KafkaLog::Bounds KafkaLog::bounds(Session & session, const KafkaKey & key, Clock
         acquireHistoryRead();
         SCOPE_EXIT({ history_reads.release(); });
         auto query_context = makeKafkaReadContext(global_context);
-        const auto pin = pinCompleteBlocks(query_context, endpoint, bucket, gaps, 0, start, std::numeric_limits<size_t>::max());
+        const auto pin = pinCompleteBlocks(query_context, endpoint, bucket, gaps, 0, start, std::numeric_limits<size_t>::max(), /*one_day=*/false);
         if (pin.last < start)
             hole = pin.last + 1;
         else
             result = executeKafkaQuery(
                 query_context,
                 fmt::format(
-                    "SELECT min({0}), max({0}) + 1 FROM {1} WHERE {2} AND _block_number <= {3} HAVING count() > 0 FORMAT RowBinary",
+                    "SELECT min({0}), max({0}) + 1 FROM {1} WHERE {2} AND (toDate(inserted_at) < toDate({3}) OR _block_number <= {4}) HAVING count() > 0 FORMAT RowBinary",
                     positionExpression(),
                     endpoint.table.getFullTableName(),
                     keyCondition(key),
-                    start));
+                    start / kafka_blocks_per_day,
+                    start % kafka_blocks_per_day));
     }
     if (hole)
     {
@@ -642,7 +645,7 @@ KafkaLog::Bounds KafkaLog::bounds(Session & session, const KafkaKey & key, Clock
 bool KafkaLog::isRemoved(const Partition & partition, const Bucket & position, Int64 offset)
 {
     const Int64 first = position.first * kafka_offsets_per_block;
-    if (offset >= first)
+    if (offset >= first || position.first <= position.beginning)
         return false;
     if (offset < partition.history_end)
         return true;
@@ -757,23 +760,18 @@ KafkaLog::Slice KafkaLog::read(Session & session, const KafkaKey & key, Int64 of
             for (Int64 begin = offset / kafka_offsets_per_block; found.empty() && begin <= last_block; window = next_window)
             {
                 auto query_context = makeKafkaReadContext(global_context);
-                const auto pin = pinCompleteBlocks(query_context, endpoint, bucket, gaps, begin, last_block, window);
+                const auto pin = pinCompleteBlocks(query_context, endpoint, bucket, gaps, begin, last_block, window, /*one_day=*/true);
                 if (pin.last < begin)
                 {
                     hole = begin;
                     break;
                 }
                 const auto rows = std::min(max_history_rows, static_cast<size_t>(static_cast<double>(budget) / std::max(1.0, pin.bytes_per_row)) + 1);
-                found = readBatches(
-                    query_context,
-                    fmt::format(
-                        "{} AND _block_number >= {} AND _block_number <= {} AND (_block_number > {} OR ordinal >= {})",
-                        keyCondition(key),
-                        begin,
-                        pin.last,
-                        offset / kafka_offsets_per_block,
-                        offset % kafka_offsets_per_block),
-                    rows);
+                auto condition = keyCondition(key);
+                if (pin.day == block / kafka_blocks_per_day)
+                    condition += fmt::format(
+                        " AND (_block_number > {} OR ordinal >= {})", block % kafka_blocks_per_day, offset % kafka_offsets_per_block);
+                found = readBatches(query_context, pin, begin, condition, rows);
                 size_t found_rows = 0;
                 for (const auto & [_, batch] : found)
                     found_rows += batch.last - batch.base + 1;
@@ -832,16 +830,22 @@ KafkaLog::Slice KafkaLog::read(Session & session, const KafkaKey & key, Int64 of
     return slice;
 }
 
-KafkaLog::KeyedBatches KafkaLog::readBatches(ContextMutablePtr query_context, const String & condition, size_t limit) const
+KafkaLog::KeyedBatches KafkaLog::readBatches(
+    ContextMutablePtr query_context, const KafkaPin & pin, Int64 first_block, const String & condition, size_t limit) const
 {
+    if (!pin.day)
+        return {};
+    const Int64 day_begin = *pin.day * kafka_blocks_per_day;
     const auto rows = executeKafkaQuery(
         query_context,
         fmt::format(
-            "SELECT topic, partition_id, {} AS pos, timestamp_ms, key, value, headers FROM {} WHERE {}"
+            "SELECT topic, partition_id, _block_number, ordinal, timestamp_ms, key, value, headers FROM {}"
+            " WHERE {} AND _block_number >= {} AND _block_number <= {}"
             " ORDER BY topic, partition_id, _block_number, ordinal{} FORMAT RowBinary SETTINGS max_threads = 1",
-            positionExpression(),
             endpoint.table.getFullTableName(),
             condition,
+            std::max(first_block - day_begin, Int64{0}),
+            pin.last - day_begin,
             limit ? fmt::format(" LIMIT {}", limit) : ""));
 
     KeyedBatches result;
@@ -868,11 +872,14 @@ KafkaLog::KeyedBatches KafkaLog::readBatches(ContextMutablePtr query_context, co
     while (!in.eof())
     {
         const size_t row_begin = in.count();
-        Int64 offset;
+        UInt64 block;
+        UInt32 ordinal;
         Int64 timestamp;
         readStringBinary(row_key.first, in);
         readBinaryLittleEndian(row_key.second, in);
-        readBinaryLittleEndian(offset, in);
+        readBinaryLittleEndian(block, in);
+        readBinaryLittleEndian(ordinal, in);
+        const Int64 offset = (day_begin + static_cast<Int64>(block)) * kafka_offsets_per_block + ordinal;
         readBinaryLittleEndian(timestamp, in);
         if (row_key != key || batch.records.empty() || offset != batch.base_offset + static_cast<Int64>(batch.records.size())
             || batch_bytes >= max_batch_bytes)

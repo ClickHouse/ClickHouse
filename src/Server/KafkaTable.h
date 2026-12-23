@@ -8,6 +8,7 @@
 #include <Core/UUID.h>
 #include <Interpreters/Context_fwd.h>
 #include <Parsers/StorageID.h>
+#include <Storages/MergeTree/Streaming/Cursors/CursorPromoter.h>
 
 #include <chrono>
 #include <optional>
@@ -36,6 +37,24 @@ struct KafkaEndpoint
     VectorWithMemoryTracking<KafkaBrokerAddress> brokers;
     /// Of the state of an idle producer in Keeper.
     std::chrono::milliseconds producer_expiration;
+};
+
+/// The table is partitioned by day, and by a hash of topic and partition if that is needed. The partitions of all days with the same
+/// hash are a bucket. Block numbers start again in every partition, so the position of a block in its bucket begins with the day.
+///
+/// An insert only commits if the day in Keeper has not changed, and the day never goes back. So the first part of a later day proves
+/// that nothing can be added to an earlier one, and positions grow in the order of commits.
+inline constexpr Int64 kafka_blocks_per_day = 1 << 27;
+
+struct KafkaPartitionId
+{
+    String bucket;
+    /// Since 1970-01-01.
+    Int64 day;
+
+    static KafkaPartitionId parse(const String & partition_id);
+    String toString() const;
+    Int64 position(Int64 block) const { return day * kafka_blocks_per_day + block; }
 };
 
 /// One insert allocates one block per physical partition. The low bits hold the ordinal of a record among the records
@@ -67,8 +86,20 @@ KafkaKeeper getKafkaKeeper(const ContextPtr & context, const KafkaEndpoint & end
 /// False without a table or without a Keeper session.
 bool isKafkaTableWritable(const ContextPtr & context, const KafkaEndpoint & endpoint);
 
-/// For all buckets. Asks Keeper.
-MapWithMemoryTracking<String, Int64> getHighestKafkaBlocks(const ContextPtr & context, const KafkaEndpoint & endpoint);
+/// Knows which blocks can still appear. Asks Keeper when it is created. All blocks are positions in a bucket.
+class KafkaPromoters
+{
+public:
+    KafkaPromoters(const ContextPtr & context, const KafkaEndpoint & endpoint);
+
+    /// Whether nothing can appear between these two blocks. If they are of different days, the second one must have been seen.
+    bool isEmptyBetween(const String & bucket, Int64 from, Int64 to) const;
+    /// Of any replica, for all buckets.
+    MapWithMemoryTracking<String, Int64> highestBlocks() const;
+
+private:
+    MapWithMemoryTracking<String, MapWithMemoryTracking<Int64, MergeTreeCursorPromoter>> buckets;
+};
 
 /// `block` is not here. Returns the last block of the hole if nothing can appear in it anymore, because its parts were removed.
 std::optional<Int64> getEndOfRemovedBlocks(const ContextPtr & context, const KafkaEndpoint & endpoint, const String & bucket, Int64 block, Int64 last);
@@ -79,21 +110,28 @@ ContextMutablePtr makeKafkaReadContext(const ContextPtr & global_context);
 /// Runs a query and returns its output.
 String executeKafkaQuery(ContextMutablePtr query_context, const String & sql);
 
-/// First to last block.
+/// Where the first day of each bucket begins, no matter whether its records were removed since. Nothing was ever before that.
+/// It is 0 if Keeper does not have all days anymore (`FORGET PARTITION`).
+MapWithMemoryTracking<String, Int64> getKafkaBeginnings(const ContextPtr & context, const KafkaEndpoint & endpoint);
+
+/// First to last block. They neither overlap nor touch.
 using BlockRanges = std::map<Int64, Int64>;
+void addBlockRange(BlockRanges & ranges, Int64 first, Int64 last);
 
 struct KafkaPin
 {
     /// Blocks up to this one are complete in the pinned parts. Less than the first requested block if that one is missing.
     Int64 last;
+    /// Of the first pinned part. Nothing if there are no parts, only gaps.
+    std::optional<Int64> day;
     double bytes_per_row = 0;
 };
 
 /// Takes a snapshot of the parts of a bucket and makes the queries of this context read exactly these parts.
 /// Every block of the resulting range is in the parts, or is in `gaps`, the blocks that can never appear.
-/// The range starts at `first` and ends at `last` or earlier, to stay near `max_bytes`.
+/// The range starts at `first` and ends at `last` or earlier, to stay near `max_bytes`. With `one_day` all parts are of the same day.
 KafkaPin pinCompleteBlocks(
-    const ContextMutablePtr & query_context, const KafkaEndpoint & endpoint, const String & bucket, const BlockRanges & gaps, Int64 first, Int64 last, size_t max_bytes);
+    const ContextMutablePtr & query_context, const KafkaEndpoint & endpoint, const String & bucket, const BlockRanges & gaps, Int64 first, Int64 last, size_t max_bytes, bool one_day);
 
 struct KafkaLogStart
 {

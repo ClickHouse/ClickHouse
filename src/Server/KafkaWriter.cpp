@@ -1,5 +1,6 @@
 #if !defined(OS_WINDOWS)
 #include <Columns/ColumnArray.h>
+#include <Columns/ColumnDecimal.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnTuple.h>
 #include <Columns/ColumnsNumber.h>
@@ -8,6 +9,7 @@
 #include <Core/Field.h>
 #include <Core/UUID.h>
 #include <Functions/UUIDv7Utils.h>
+#include <IO/ReadHelpers.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/Session.h>
 #include <Interpreters/executeQuery.h>
@@ -20,7 +22,6 @@
 #include <Storages/Kafka/Clients/Protocol/BrokerError.h>
 #include <Storages/MergeTree/InsertCommitParticipant.h>
 #include <Storages/MergeTree/MergeTreePartInfo.h>
-#include <base/arithmeticOverflow.h>
 #include <Common/CurrentMetrics.h>
 #include <Common/Exception.h>
 #include <Common/ProfileEvents.h>
@@ -111,6 +112,52 @@ void KafkaWriter::removeExpiredProducers() const
     }
 }
 
+namespace
+{
+constexpr Int64 ms_per_day = 86400 * 1000;
+
+String dayPath(const KafkaKeeper & keeper)
+{
+    return zkutil::joinZooKeeperPath(keeper.table_path, "kafka_day");
+}
+}
+
+KafkaWriter::Day KafkaWriter::getDay(const KafkaKeeper & keeper, Int64 unix_ms) const
+{
+    const Int64 today = unix_ms / ms_per_day;
+    const auto path = dayPath(keeper);
+    std::lock_guard lock(day_mutex);
+    while (true)
+    {
+        if (cached_day.table != keeper.table_uuid || cached_day.version < 0)
+        {
+            String data;
+            Coordination::Stat stat;
+            if (!keeper.client->tryGet(path, data, &stat))
+            {
+                keeper.client->createIfNotExists(path, toString(today));
+                continue;
+            }
+            cached_day = {.table = keeper.table_uuid, .number = parse<Int64>(data), .version = stat.version};
+        }
+        if (cached_day.number >= today)
+            return cached_day;
+
+        /// From now on nobody can commit to the previous days.
+        Coordination::Stat stat;
+        const auto code = keeper.client->trySet(path, toString(today), cached_day.version, &stat);
+        if (code == Coordination::Error::ZOK)
+        {
+            cached_day.number = today;
+            cached_day.version = stat.version;
+            return cached_day;
+        }
+        if (code != Coordination::Error::ZBADVERSION && code != Coordination::Error::ZNONODE)
+            throw Coordination::Exception::fromPath(code, path);
+        cached_day = {};
+    }
+}
+
 KafkaWriter::~KafkaWriter()
 {
     stop();
@@ -122,8 +169,10 @@ KafkaWriter::~KafkaWriter()
 class KafkaWriter::Commit : public IInsertCommitParticipant
 {
 public:
-    Commit(String directory_, ProducerStates states_, size_t rows_)
-        : directory(std::move(directory_))
+    Commit(String day_path_, const Day & day_, String directory_, ProducerStates states_, size_t rows_)
+        : day_path(std::move(day_path_))
+        , day(day_)
+        , directory(std::move(directory_))
         , states(std::move(states_))
         , expected_rows(rows_)
     {
@@ -138,8 +187,10 @@ public:
     {
         if (rows != expected_rows)
             throw Exception(ErrorCodes::INCORRECT_DATA, "A Kafka insert of {} records was changed to a part of {}", expected_rows, rows);
-        if (common::mulOverflow(block_number, kafka_offsets_per_block, block_offset))
+        if (block_number >= kafka_blocks_per_day)
             throw Exception(ErrorCodes::INCORRECT_DATA, "Block number {} is too large for a Kafka offset", block_number);
+        block_offset = (day.number * kafka_blocks_per_day + block_number) * kafka_offsets_per_block;
+        ops.push_back(zkutil::makeCheckRequest(day_path, day.version));
         for (const auto & [producer, state] : states)
         {
             const auto path = zkutil::joinZooKeeperPath(directory, nodeName(producer));
@@ -153,6 +204,8 @@ public:
 
     void onConflict() override { is_conflict = true; }
 
+    const String day_path;
+    const Day day;
     const String directory;
     ProducerStates states;
     const size_t expected_rows;
@@ -371,8 +424,10 @@ bool KafkaWriter::tryInsert(
             auto & state = cache[producer];
             for (size_t i = 0; i < state.batches.size(); ++i)
             {
-                const Int64 block = state.batches[i].offset / kafka_offsets_per_block;
-                const auto part_name = MergeTreePartInfo(bucket, block, block, 0).getPartNameV1();
+                const Int64 position = state.batches[i].offset / kafka_offsets_per_block;
+                const Int64 block = position % kafka_blocks_per_day;
+                const auto partition_id = KafkaPartitionId{bucket, position / kafka_blocks_per_day}.toString();
+                const auto part_name = MergeTreePartInfo(partition_id, block, block, 0).getPartNameV1();
                 if (pending_set.contains(part_name))
                     undecided.insert(producer);
                 else if (failed_set.contains(part_name))
@@ -470,13 +525,16 @@ bool KafkaWriter::tryInsert(
 
         /// Version 7: the time prefix lets the sorting key keep neighboring blocks together, so a replay can skip granules.
         auto id = UUIDHelpers::generateV4();
-        const auto unix_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+        const Int64 now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+        const auto day = getDay(keeper, now_ms);
+        /// The clock of this server can be behind the one that has started the day.
+        const Int64 unix_ms = std::max(now_ms, day.number * ms_per_day);
         UUIDv7Utils::setTimestampAndVersion(id, unix_ms);
 
         auto scope = QueryScope::create(query_context);
         auto io = executeQuery(
                       fmt::format(
-                          "INSERT INTO {} (topic, partition_id, batch_id, ordinal, timestamp_ms, key, value, headers) FORMAT Native",
+                          "INSERT INTO {} (topic, partition_id, batch_id, ordinal, timestamp_ms, inserted_at, key, value, headers) FORMAT Native",
                           endpoint.table.getFullTableName()),
                       query_context)
                       .second;
@@ -492,7 +550,7 @@ bool KafkaWriter::tryInsert(
             else
                 column.insertDefault();
         };
-        auto & headers = assert_cast<ColumnArray &>(*columns[7]);
+        auto & headers = assert_cast<ColumnArray &>(*columns[8]);
         auto & header_columns = assert_cast<ColumnTuple &>(headers.getData());
         for (size_t i = 0; i < submissions.size(); ++i)
         {
@@ -508,8 +566,9 @@ bool KafkaWriter::tryInsert(
                 assert_cast<ColumnUUID &>(*columns[2]).insertValue(id);
                 assert_cast<ColumnUInt32 &>(*columns[3]).insertValue(ordinal++);
                 assert_cast<ColumnInt64 &>(*columns[4]).insertValue(batch.first_timestamp + record.timestamp_delta);
-                insert_nullable(*columns[5], record.key);
-                insert_nullable(*columns[6], record.value);
+                assert_cast<ColumnDecimal<DateTime64> &>(*columns[5]).insertValue(unix_ms);
+                insert_nullable(*columns[6], record.key);
+                insert_nullable(*columns[7], record.value);
                 for (const auto & item : record.headers)
                 {
                     header_columns.getColumn(0).insertData(item.key.data(), item.key.size());
@@ -520,7 +579,7 @@ bool KafkaWriter::tryInsert(
             }
         }
 
-        auto commit = std::make_shared<Commit>(directory, std::move(changed), rows);
+        auto commit = std::make_shared<Commit>(dayPath(keeper), day, directory, std::move(changed), rows);
         Chunk chunk(std::move(columns), rows);
         chunk.getChunkInfos().add(std::make_shared<InsertCommitParticipantInfo>(keeper.table_uuid, commit));
         try
@@ -535,6 +594,8 @@ bool KafkaWriter::tryInsert(
             if (commit->is_conflict)
             {
                 cache.clear();
+                std::lock_guard lock(day_mutex);
+                cached_day = {};
                 return false;
             }
             can_be_stored = commit->block_offset >= 0;

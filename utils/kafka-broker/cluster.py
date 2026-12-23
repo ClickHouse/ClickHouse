@@ -15,10 +15,12 @@ ROOT = Path(__file__).resolve().parents[2]
 HTTP, TCP, INTERSERVER, KEEPER, RAFT, KAFKA, DELAY = 18123, 19000, 19009, 19181, 19234, 19092, 19182
 CPUS = os.cpu_count()
 
-COLUMNS = """topic String, partition_id Int32, batch_id UUID, ordinal UInt32, timestamp_ms Int64,
-    key Nullable(String), value Nullable(String), headers Array(Tuple(String, Nullable(String))),
-    inserted_at DateTime64(3, 'UTC') ALIAS UUIDv7ToDateTime(batch_id, 'UTC')"""
-ORDER = "(topic, partition_id, UUIDv7ToDateTime(batch_id), batch_id, ordinal)"
+COLUMNS = """topic String, partition_id Int32, batch_id UUID, ordinal UInt32, timestamp_ms Int64, inserted_at DateTime64(3, 'UTC'),
+    key Nullable(String), value Nullable(String), headers Array(Tuple(String, Nullable(String)))"""
+ORDER = "(topic, partition_id, inserted_at, batch_id, ordinal)"
+# The offset of a record, and the position of its block.
+BLOCK = f"(toInt64(toUInt16(toDate(inserted_at))) * {1 << 27} + _block_number)"
+OFFSET = f"({BLOCK} * {1 << 20} + ordinal)"
 SETTINGS = (
     "enable_block_number_column = 1, enable_block_offset_column = 1, add_minmax_index_for_block_number_column = 1, "
     "part_minmax_index_columns = 'with_block_number_offset', "
@@ -129,6 +131,7 @@ class Delay:
         with self.lock:
             for target, data in self.held:
                 target.sendall(data)
+            self.held = None
 
 
 class Replica(Process):
@@ -251,7 +254,9 @@ class Cluster:
             shutil.rmtree(self.scratch, ignore_errors=True)
 
     def create(self, name="kafka_log", replicas=None):
-        partition = f"PARTITION BY cityHash64(topic, partition_id) % {self.buckets}" if self.buckets else ""
+        partition = "PARTITION BY toDate(inserted_at)"
+        if self.buckets:
+            partition = f"PARTITION BY (toDate(inserted_at), cityHash64(topic, partition_id) % {self.buckets})"
         for replica in replicas or self.replicas:
             deadline = time.monotonic() + 30
             while True:  # Keeper may still be electing a leader.
@@ -263,6 +268,13 @@ class Cluster:
                     if "KEEPER" not in str(error) or time.monotonic() > deadline:
                         raise
                     time.sleep(0.1)
+
+    def start_day(self, days, name="kafka_log"):
+        """Like a replica whose clock is ahead by this many days. Returns the day."""
+        day = int(self.b.query(f"SELECT value FROM system.zookeeper WHERE path = '/{name}' AND name = 'kafka_day'")) + days
+        subprocess.run([self.binary, "keeper-client", "-h", self.keepers[0].host, "-p", str(KEEPER), "-q", f"set '/{name}/kafka_day' '{day}'"],
+                       check=True, capture_output=True)
+        return day
 
     def sync(self):
         for replica in self.replicas:

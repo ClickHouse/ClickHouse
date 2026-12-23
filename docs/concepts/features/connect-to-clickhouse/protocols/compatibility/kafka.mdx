@@ -23,14 +23,17 @@ CREATE TABLE kafka_log
     batch_id UUID,
     ordinal UInt32,
     timestamp_ms Int64,
+    inserted_at DateTime64(3, 'UTC'),
     key Nullable(String),
     value Nullable(String),
-    headers Array(Tuple(String, Nullable(String))),
-    inserted_at DateTime64(3, 'UTC') ALIAS UUIDv7ToDateTime(batch_id, 'UTC')
+    headers Array(Tuple(String, Nullable(String)))
 )
 ENGINE = ReplicatedMergeTree('/clickhouse/tables/kafka_log', '{replica}')
-ORDER BY (topic, partition_id, UUIDv7ToDateTime(batch_id), batch_id, ordinal)
+PARTITION BY toDate(inserted_at)
+ORDER BY (topic, partition_id, inserted_at, batch_id, ordinal)
+TTL toDateTime(inserted_at) + INTERVAL 7 DAY
 SETTINGS
+    ttl_only_drop_parts = 1,
     enable_block_number_column = 1,
     enable_block_offset_column = 1,
     add_minmax_index_for_block_number_column = 1,
@@ -40,11 +43,13 @@ SETTINGS
 Every record has two timestamps:
 
 - `timestamp_ms` is the timestamp of the message in milliseconds. The producer sets it, and consumers get it back.
-- `inserted_at` is the time when the server started to insert the record, by the clock of that server. It is a part of `batch_id`, so it needs no space. Consumers do not get it.
+- `inserted_at` is the time when the server started to insert the record. Consumers do not get it.
 
-A `PARTITION BY` expression can only use `topic` and `partition_id`, for example `cityHash64(topic, partition_id) % 8`.
-Records in different partitions of the table are written and followed independently of each other, but every insert creates a part in each partition that it writes to, and all replicas have to fetch it.
-Start without `PARTITION BY`, and add it only if one partition cannot keep up.
+The table has one partition per day, in UTC. Queries with a condition on `inserted_at` only read the days that they need, and old days are removed as a whole.
+The replicas agree on the current day in ClickHouse Keeper, and it never goes back. If the clock of a server is behind, `inserted_at` is the beginning of the current day. If a clock is ahead, the next day begins early for all servers, so keep the clocks synchronized.
+
+The partition key can also have integer expressions of `topic` and `partition_id` after the day, for example `PARTITION BY (toDate(inserted_at), cityHash64(topic, partition_id) % 4)`.
+The parts of such a table are written and followed independently of each other, but every insert creates a part in each partition that it writes to, and all replicas have to fetch it. Start without it, and add it only if one partition per day cannot keep up.
 
 Create a user for the clients. It must not have a password, because the interface cannot ask for one. Without a password, anyone who reaches the HTTP or native port of the server can also use this account, so restrict the addresses that it can connect from:
 
@@ -130,20 +135,23 @@ Clients use the other replicas in the meantime. Parts with confirmed records are
 
 ### Remove old records {#retention}
 
-Use a table `TTL` that removes whole parts, or `ALTER TABLE ... DROP PART`:
+The `TTL` of the table removes a day when all of its records have expired. To change how long records are kept:
 
 ```sql
-ALTER TABLE kafka_log MODIFY SETTING ttl_only_drop_parts = 1;
-ALTER TABLE kafka_log MODIFY TTL toDateTime(UUIDv7ToDateTime(batch_id)) + INTERVAL 7 DAY;
+ALTER TABLE kafka_log MODIFY TTL toDateTime(inserted_at) + INTERVAL 30 DAY;
 ```
 
-This uses the time of the insert. Do not use `timestamp_ms` here: it comes from the producer, and a wrong clock would remove new records or keep old ones forever.
+Do not use `timestamp_ms` here: it comes from the producer, and a wrong clock would remove new records or keep old ones forever.
 
-A part is removed when all its records have expired. Merges put old and new records into one part, so records can stay for much longer than the `TTL` says. Limit the size of merged parts with `max_bytes_to_merge_at_max_space_in_pool`, so that a part covers a short time compared to the `TTL`.
+You can also remove the oldest days yourself:
+
+```sql
+ALTER TABLE kafka_log DROP PARTITION '2026-01-31';
+```
 
 A consumer that asks for a removed record gets `OFFSET_OUT_OF_RANGE`. If newer records are removed while older ones still exist, consumers of the older ones skip them, and `KafkaBrokerRemovedRanges` counts that.
 
-Do not use `DROP PARTITION` or `TRUNCATE` for retention. They remove all records of the partition, also the newest ones.
+Do not drop the current day or use `TRUNCATE` for retention. They also remove the newest records.
 
 ### Monitor the interface {#monitor}
 
@@ -163,8 +171,10 @@ Do not use `DROP PARTITION` or `TRUNCATE` for retention. They remove all records
 - Compressed batches, transactions and topic administration are not supported. Set `compression.type=none` for producers.
 - A batch can have at most 1 MiB and a request 8 MiB.
 - Offsets cannot be looked up by timestamp.
-- Insert into the table only through the interface. Rows from an SQL `INSERT` are only consumed completely if `ordinal` counts from 0 without gaps for each topic and partition in each block.
-- After a `TRUNCATE` or `DROP PARTITION`, do not restart all servers before there are new records. Otherwise a consumer with an old position gets `OFFSET_OUT_OF_RANGE`, and with `auto.offset.reset=latest` it can miss the records that arrive before it has asked for the new position.
+- Do not use `ALTER TABLE ... FORGET PARTITION`. After it, consumers that wait at the start of an empty partition can get `OFFSET_OUT_OF_RANGE`.
+- Insert into the table only through the interface. An SQL `INSERT` can add records to a previous day, and consumers that are already past it miss them. Rows from an SQL `INSERT` are only consumed completely if `ordinal` counts from 0 without gaps for each topic and partition in each block.
+- A server only remembers in memory that a consumer has read everything. If all records before the position of a consumer are removed while it is disconnected, or the servers restart after that, the consumer can get `OFFSET_OUT_OF_RANGE` although it has not missed anything. This can happen in a partition without new records for longer than the `TTL`. Prefer `auto.offset.reset=earliest`.
+- After a `TRUNCATE`, do not restart all servers before there are new records. Otherwise a consumer with an old position gets `OFFSET_OUT_OF_RANGE`, and with `auto.offset.reset=latest` it can miss the records that arrive before it has asked for the new position.
 - Row policies on the table are not supported.
 - Do not use mutations, lightweight deletes or a row-level `TTL` on the table. They change or remove records that consumers may already have.
 - A replica that cannot write because it has no connection to Keeper sends clients to the next one. One with a full disk or too many parts does not, its clients get retriable errors.

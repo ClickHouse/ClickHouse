@@ -6,6 +6,7 @@ import glob
 import os
 import time
 
+from cluster import BLOCK, OFFSET
 from wire import OUT_OF_RANGE, STORAGE_ERROR, Client, encode_batch
 
 TESTS = []
@@ -106,7 +107,7 @@ def part_lost_everywhere_is_reported(c):
         replica.query("SYSTEM STOP MERGES kafka_log")
     batches = [put(a, values(f"batch{i}-", 2)) for i in range(3)]
     c.sync()
-    lost = batches[1][0][0] >> 20
+    lost = batches[1][0][0] >> 20 & (1 << 27) - 1
     for replica in c.replicas:
         part = replica.query(f"SELECT name FROM system.parts WHERE table = 'kafka_log' AND active AND min_block_number = {lost}")
         path = replica.query(f"SELECT path FROM system.parts WHERE table = 'kafka_log' AND name = '{part}'")
@@ -208,7 +209,7 @@ def malformed_requests_do_not_hurt(c):
 
 
 def insert_sql(value, count=1):
-    return f"INSERT INTO kafka_log SELECT 'orders', 0, generateUUIDv7(), number, 0, NULL, '{value}', [] FROM numbers({count})"
+    return f"INSERT INTO kafka_log SELECT 'orders', 0, generateUUIDv7(), number, 0, now64(3), NULL, '{value}', [] FROM numbers({count})"
 
 
 @test(keepers=1)
@@ -229,7 +230,7 @@ def insert_that_keeper_never_saw_is_not_consumed(c):
     c.a.query("SYSTEM DISABLE FAILPOINT replicated_merge_tree_commit_zk_fail_when_recovering_from_hw_fault")
     assert "UNKNOWN_STATUS_OF_INSERT" in answer, answer
     assert c.a.query("SELECT count() FROM kafka_log WHERE value = 'phantom'") == "1", "The failure was not reproduced"
-    eventually(lambda: c.b.query("INSERT INTO kafka_log SELECT 'orders', 0, generateUUIDv7(), 0, 0, NULL, 'after', []") == "", "writes on B")
+    eventually(lambda: c.b.query("INSERT INTO kafka_log SELECT 'orders', 0, generateUUIDv7(), 0, 0, now64(3), NULL, 'after', []") == "", "writes on B")
     at, seen, deadline = log[0][0], [], time.monotonic() + 6
     while time.monotonic() < deadline:
         error, _, _, records = a.fetch(at)
@@ -539,7 +540,7 @@ def oldest_part_can_be_dropped(c):
     part = c.a.query("SELECT name FROM system.parts WHERE active AND table = 'kafka_log' ORDER BY min_block_number LIMIT 1")
     c.a.query(f"ALTER TABLE kafka_log DROP PART '{part}'")
     c.sync()
-    first = int(c.a.query(f"SELECT min(_block_number) * {1 << 20} FROM kafka_log"))
+    first = int(c.a.query(f"SELECT min({BLOCK}) * {1 << 20} FROM kafka_log"))
     assert first > logs[0][0][0], "Nothing was dropped"
     for client in (a, b):
         eventually(lambda: client.offsets(timestamp=-2) == (0, first), "the new earliest offset")
@@ -754,7 +755,7 @@ def new_replica_completes_a_pending_quorum(c):
     for r in c.replicas[1:]:
         r.query("DROP TABLE kafka_log SYNC")
     c.create(replicas=[c.b])
-    base = int(c.a.query(f"SELECT min(_block_number) * {1 << 20} FROM kafka_log"))
+    base = int(c.a.query(f"SELECT min({BLOCK}) * {1 << 20} FROM kafka_log"))
     for r in (c.a, c.b):
         assert Client(r.host).read(base, 1, timeout=60) == [(base, b"x0")]
 
@@ -843,3 +844,148 @@ def newest_part_can_be_dropped(c):
     assert b.fetch(log[1][-1][0] + 1)[0] == 0
     new = put(a, values("new", 1))
     assert b.read(log[1][-1][0] + 1, 1) == new
+
+
+# --- one partition per day ---
+
+@test()
+def offsets_continue_on_the_next_day(c):
+    """Block numbers start again, offsets do not. A replica whose clock is behind writes to the new day too."""
+    a, b = Client(c.a.host), Client(c.b.host)
+    log = put(a, values("today", 3)) + put(b, values("today-b", 2))
+    assert b.read(log[0][0], 5) == log
+    today = log[0][0] >> 47
+    assert c.start_day(1) == today + 1
+    log += put(a, values("tomorrow", 2)) + put(b, values("tomorrow-b", 2)) + put(a, values("last", 1))
+    assert log == sorted(log) and [x[0] >> 47 for x in log] == [today] * 5 + [today + 1] * 5
+    for client in (a, b):
+        assert client.read(log[0][0], 10) == log
+        assert client.read(log[4][0] + 1, 5) == log[5:]
+        assert eventually(lambda: client.offsets(timestamp=-2) == (0, log[0][0]), "the earliest offset")
+        assert client.offsets() == (0, log[-1][0] + 1)
+    c.sync()
+    for r in c.replicas:
+        assert r.query(f"SELECT groupArray(o) = {[x[0] for x in log]} FROM (SELECT {OFFSET} AS o FROM kafka_log ORDER BY o)") == "1"
+        assert r.query("SELECT countDistinct(_partition_id) FROM kafka_log WHERE toDate(inserted_at) >= today()") == "2"
+        r.restart()
+    for r in c.replicas:  # Now from the table.
+        assert Client(r.host).read(log[0][0], 10, timeout=60) == log
+
+
+@test(connect_to=[2, 1], delay_keeper=True, session_timeout_ms=30000)
+def late_commit_does_not_go_to_the_previous_day(c):
+    """An insert is on its way to Keeper when the next day begins. Consumers have already gone on, so it must not appear behind them."""
+    a, b = Client(c.a.host), Client(c.b.host)
+    first = put(b, values("first", 1))
+    put(a, values("warm", 1))
+    c.delay.hold()
+    import threading
+    late = []
+    thread = threading.Thread(target=lambda: late.append(put(Client(c.a.host), values("late", 1))))
+    thread.start()
+    time.sleep(1)
+    c.start_day(1)
+    # A new block can only be seen once it is certain what becomes of the earlier ones.
+    new = put(b, values("new", 1))
+    c.delay.deliver()
+    thread.join(60)
+    assert late, "The late insert has failed"
+    assert late[0][0][0] >> 47 == new[0][0] >> 47 == (first[0][0] >> 47) + 1, (first, late, new)
+    expected = sorted(late[0] + new)
+    for r in c.replicas:
+        assert [x for x in Client(r.host).read(first[0][0], 4) if x[0] >> 47 > first[0][0] >> 47] == expected
+
+
+@test(buckets=4, partitions=8)
+def old_day_can_be_dropped(c):
+    """The way to remove old records. Only consumers that still need them notice."""
+    a = Client(c.a.host)
+    logs = {p: put(a, values(f"old{p}-", 2), p) for p in range(8)}
+    clients = [Client(r.host) for r in c.replicas]
+    for client in clients:
+        for p in range(8):
+            assert client.read(logs[p][0][0], 2, p) == logs[p]
+            assert client.fetch(logs[p][1][0] + 1, p)[0] == 0  # Consumers poll at the end, and the replica remembers it.
+    c.start_day(1)
+    new = {p: put(a, values(f"new{p}-", 2), p) for p in range(4)}
+    for client in clients:
+        for p in range(4):
+            assert client.read(logs[p][1][0] + 1, 2, p) == new[p]
+    for partition in c.a.query(f"SELECT DISTINCT _partition_id FROM kafka_log WHERE toDate(inserted_at) = toDate({logs[0][0][0] >> 47})").split():
+        c.a.query(f"ALTER TABLE kafka_log DROP PARTITION ID '{partition}'", alter_sync=2)
+    for client in clients:
+        for p in range(4):
+            earliest = eventually(lambda: (lambda r: r[0] == 0 and r[1] > logs[p][1][0] and r[1])(client.offsets(p, timestamp=-2)), "the new earliest offset")
+            assert earliest <= new[p][0][0] and client.read(earliest, 2, p) == new[p]
+            assert client.fetch(logs[p][0][0], p)[0] == OUT_OF_RANGE
+        for p in range(8):
+            error = client.fetch(logs[p][1][0] + 1, p)[0]
+            assert error == 0, f"This consumer has read everything: partition {p}, error {error}"
+    last = {p: put(a, values("last", 1), p) for p in range(8)}
+    for client in clients:
+        for p in range(8):
+            assert client.read(logs[p][1][0] + 1, 3 if p < 4 else 1, p) == (new[p] if p < 4 else []) + last[p]
+
+
+@test()
+def lagging_replica_does_not_skip_the_end_of_a_day(c):
+    """It gets the first part of the new day before the last one of the previous day."""
+    a, b = Client(c.a.host), Client(c.b.host)
+    for r in c.replicas:
+        r.query("SYSTEM STOP MERGES kafka_log")
+    log = put(a, values("first", 1))
+    assert b.read(log[0][0], 1) == log
+    c.b.query("SYSTEM STOP FETCHES kafka_log")
+    log += put(a, values("end", 2))
+    c.start_day(1)
+    new = put(b, values("new", 1))  # The part is on this replica at once.
+    for _ in range(10):
+        error, _, _, found = b.fetch(log[1][0], wait_ms=100)
+        assert error == 0 and not found, (error, found)
+    c.b.query("SYSTEM START FETCHES kafka_log")
+    assert b.read(log[0][0], 4) == a.read(log[0][0], 4) == log + new
+
+
+@test()
+def repeated_batch_is_recognized_on_the_next_day(c):
+    a, b = Client(c.a.host), Client(c.b.host)
+    p = Idempotent(a)
+    first = p.send(a, 0, values("x", 2))
+    assert first[0] == 0
+    c.start_day(1)
+    assert p.send(b, 0, values("x", 2)) == first
+    second = p.send(b, 2, values("y", 1))
+    assert second[0] == 0 and second[1] >> 47 == (first[1] >> 47) + 1
+    assert c.b.query("SELECT count() FROM kafka_log") in ("1", "3")
+
+
+@test(partitions=2)
+def start_of_an_empty_partition_stays_valid(c):
+    """Offset 0 was never removed, so a consumer that waits there must not be sent elsewhere, or it could miss the first records."""
+    clients = [Client(r.host) for r in c.replicas]
+    for client in clients:
+        for p in range(2):
+            assert client.offsets(p) == client.offsets(p, timestamp=-2) == (0, 0)
+    log = put(clients[0], values("first", 2))
+    c.sync()
+    for restarted in (False, True):
+        for r in c.replicas:
+            if restarted:
+                r.restart()
+            client = Client(r.host)
+            eventually(lambda: client.offsets()[0] == 0, "the replica")
+            assert client.fetch(0, 1)[0] == 0
+            assert client.read(0, 2) == log
+    # Now there is something that such a consumer misses.
+    c.start_day(1)
+    put(Client(c.a.host), values("second", 1))
+    c.a.query(f"ALTER TABLE kafka_log DROP PARTITION ID '{c.a.query('SELECT min(_partition_id) FROM kafka_log')}'", alter_sync=2)
+    for forget in (False, True):
+        if forget:
+            c.a.query("ALTER TABLE kafka_log FORGET PARTITION ID '" + c.a.query(
+                "SELECT min(name) FROM system.zookeeper WHERE path = '/kafka_log/block_numbers'") + "'")
+        for r in c.replicas:
+            r.restart()
+            client = Client(r.host)
+            eventually(lambda: client.offsets()[0] == 0, "the replica")
+            assert client.fetch(0)[0] == OUT_OF_RANGE
