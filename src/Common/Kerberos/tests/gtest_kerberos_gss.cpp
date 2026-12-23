@@ -393,13 +393,81 @@ TEST_F(KerberosGSS, SequenceStateWrapsAround)
     replay.accept(137);
     EXPECT_ANY_THROW(replay.accept(136));
     EXPECT_ANY_THROW(replay.accept(137));
-    /// Numbers wrap around: 9 is far in the future of 200, as for MIT.
-    replay.accept(9);
+    /// 9 is before the initial number 10, not far in the future of 200 (MIT takes it as the future).
+    EXPECT_ANY_THROW(replay.accept(9));
+    replay.accept(201);
 
     GSSSequenceState none(10, false, false);
     none.accept(10);
     none.accept(10);
     none.accept(3);
+}
+
+TEST_F(KerberosGSS, SequenceStateWindowRelativeToBase)
+{
+    /// A number just below the initial one does not move the window: before, `next` wrapped to zero and every
+    /// number seen before was accepted again.
+    {
+        GSSSequenceState state(1000, true, false);
+        state.accept(1000);
+        state.accept(1001);
+        state.accept(1002);
+        EXPECT_KERBEROS_ERROR(state.accept(999), "before the initial sequence number");
+        EXPECT_KERBEROS_ERROR(state.accept(1000), "is a replay");
+        EXPECT_KERBEROS_ERROR(state.accept(1001), "is a replay");
+        EXPECT_KERBEROS_ERROR(state.accept(1002), "is a replay");
+        state.accept(1003);
+    }
+
+    /// The same at the start of the session and across the wrap of the 64 bit numbers.
+    {
+        GSSSequenceState state(0, true, false);
+        EXPECT_KERBEROS_ERROR(state.accept(0xFFFFFFFFFFFFFFFFULL), "before the initial sequence number");
+        state.accept(0);
+        EXPECT_KERBEROS_ERROR(state.accept(0), "is a replay");
+    }
+    {
+        GSSSequenceState state(0xFFFFFFFFFFFFFFFFULL, true, false);
+        state.accept(0xFFFFFFFFFFFFFFFFULL);
+        state.accept(0);
+        state.accept(1);
+        EXPECT_KERBEROS_ERROR(state.accept(0xFFFFFFFFFFFFFFFEULL), "before the initial sequence number");
+        EXPECT_KERBEROS_ERROR(state.accept(0xFFFFFFFFFFFFFFFFULL), "is a replay");
+        EXPECT_KERBEROS_ERROR(state.accept(0), "is a replay");
+    }
+
+    /// Far above: up to half the range ahead is the future, with only replay detection.
+    {
+        GSSSequenceState state(5, true, false);
+        state.accept(5);
+        const UInt64 far = 5 + (UInt64(1) << 62);
+        state.accept(far);
+        EXPECT_KERBEROS_ERROR(state.accept(far), "is a replay");
+        EXPECT_KERBEROS_ERROR(state.accept(5), "too old");
+        state.accept(far - 3);
+        EXPECT_KERBEROS_ERROR(state.accept(far - 3), "is a replay");
+        /// More than half the range ahead of the expected number counts as before the initial one.
+        EXPECT_KERBEROS_ERROR(state.accept(far + 1 + (UInt64(1) << 63)), "before the initial sequence number");
+        state.accept(far + 1);
+    }
+
+    /// Old numbers outside the window of 64.
+    {
+        GSSSequenceState state(0, true, false);
+        for (UInt64 i = 0; i < 100; ++i)
+            state.accept(i);
+        EXPECT_KERBEROS_ERROR(state.accept(35), "too old");
+        EXPECT_KERBEROS_ERROR(state.accept(36), "is a replay");
+        EXPECT_KERBEROS_ERROR(state.accept(99), "is a replay");
+    }
+
+    /// With sequence detection a number below the initial one is refused too.
+    {
+        GSSSequenceState state(1000, false, true);
+        state.accept(1000);
+        EXPECT_KERBEROS_ERROR(state.accept(999), "before the initial sequence number");
+        state.accept(1001);
+    }
 }
 
 TEST_F(KerberosGSS, AuthenticatorReplayRefused)

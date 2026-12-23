@@ -8,6 +8,7 @@
 #include <openssl/crypto.h>
 
 #include <algorithm>
+#include <limits>
 
 namespace DB
 {
@@ -35,6 +36,9 @@ constexpr UInt8 FILLER = 0xFF;
 
 /// The width of the window of late tokens accepted with replay detection only.
 constexpr UInt64 REPLAY_WINDOW = 64;
+
+/// Numbers further than this from the expected one are taken as before the initial number.
+constexpr UInt64 HALF_SEQUENCE_RANGE = UInt64(1) << 63;
 
 UInt8 byteAt(std::string_view data, size_t offset)
 {
@@ -95,6 +99,14 @@ void GSSSequenceState::accept(UInt64 sequence_number)
     if (relative >= next)
     {
         const UInt64 gap = relative - next;
+        /// A distance of half the range or more is a number before `base`, not one far in the future. MIT takes it as the
+        /// future, and its `next` can then wrap to zero, which makes every number seen before look new again.
+        if (gap >= HALF_SEQUENCE_RANGE)
+            throw Exception(
+                ErrorCodes::KERBEROS_ERROR,
+                "GSS-API token has sequence number {}, which is before the initial sequence number {} of the context",
+                sequence_number,
+                base);
         if (gap > 0 && check_sequence)
             throw Exception(
                 ErrorCodes::KERBEROS_ERROR,
@@ -103,7 +115,10 @@ void GSSSequenceState::accept(UInt64 sequence_number)
                 common::addIgnoreOverflow(base, next));
         received = gap >= REPLAY_WINDOW - 1 ? 0 : received << (gap + 1);
         received |= 1;
-        next = common::addIgnoreOverflow(relative, UInt64(1));
+        /// After 2^64 tokens `next` would wrap to zero, and every number seen before would look new again.
+        if (relative == std::numeric_limits<UInt64>::max())
+            throw Exception(ErrorCodes::KERBEROS_ERROR, "GSS-API context has used up its sequence numbers");
+        next = relative + 1;
         return;
     }
 
@@ -113,7 +128,7 @@ void GSSSequenceState::accept(UInt64 sequence_number)
             ErrorCodes::KERBEROS_ERROR,
             "GSS-API token has sequence number {}, expected {}: the token is out of order or a replay",
             sequence_number,
-            base + next);
+            common::addIgnoreOverflow(base, next));
     if (age > REPLAY_WINDOW)
         throw Exception(
             ErrorCodes::KERBEROS_ERROR,

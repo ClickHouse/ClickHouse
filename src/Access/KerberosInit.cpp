@@ -116,17 +116,22 @@ void kerberosInitImpl(const String & keytab_file, const String & principal_name,
         LOG_TRACE(log, "Got initial credentials");
     }
 
+    /// The cache is read again under its lock, so that tickets stored by others since it was read above are kept.
     /// The other tickets of the same principal stay: service tickets remain valid after the renewal of the TGT.
-    /// A cache of another principal is replaced, as `kinit` does.
-    if (!contents)
-    {
-        contents.emplace();
-        contents->default_principal = principal;
-    }
-    contents->removeExpired(now);
-    contents->addOrReplace(std::move(*ticket_granting_ticket));
-
-    Kerberos::storeCredentialCache(cache, *contents);
+    /// A cache of another principal is replaced, as `kinit` does. A newer TGT stored meanwhile by another process wins.
+    Kerberos::updateCredentialCache(
+        cache,
+        [&](std::optional<Kerberos::CredentialCacheContents> & current)
+        {
+            if (!current || !(current->default_principal == principal))
+            {
+                current.emplace();
+                current->default_principal = principal;
+            }
+            current->removeExpired(now);
+            current->addOrReplaceIfNotOlder(*ticket_granting_ticket);
+            return true;
+        });
     LOG_TRACE(log, "Stored credentials");
 
     LOG_TRACE(log, "Authenticated to Kerberos v5");
@@ -136,7 +141,8 @@ void kerberosInitImpl(const String & keytab_file, const String & principal_name,
 
 void kerberosInit(const String & keytab_file, const String & principal, const String & cache_name, bool force)
 {
-    /// One writer at a time, so that concurrent calls do not lose each other's tickets in the same cache.
+    /// One call at a time, so that concurrent calls do not ask the KDC for the same ticket. Lost updates of the cache
+    /// are prevented by `updateCredentialCache`.
     static std::mutex kinit_mutex;
     std::lock_guard lock(kinit_mutex);
     kerberosInitImpl(keytab_file, principal, cache_name, force);

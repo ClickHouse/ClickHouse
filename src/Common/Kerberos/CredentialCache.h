@@ -2,6 +2,7 @@
 
 #include <Common/Kerberos/Types.h>
 
+#include <functional>
 #include <optional>
 #include <string_view>
 
@@ -27,6 +28,11 @@ struct CredentialCacheContents
     /// Replaces the credential with the same client and server, or appends a new one.
     void addOrReplace(Credential credential);
 
+    /// The same, but a credential with the same client and server that was issued later (by its start time, else its
+    /// authentication time) is kept. Returns whether `credential` was stored. Writers that obtained a ticket from the KDC
+    /// use it, so that a newer ticket stored by another writer meanwhile is not replaced by an older one.
+    bool addOrReplaceIfNotOlder(Credential credential);
+
     /// Removes the credentials whose end time is not after `now` (seconds since the epoch).
     void removeExpired(Int64 now);
 };
@@ -44,12 +50,26 @@ String resolveCredentialCacheName(std::string_view explicit_name, std::string_vi
 
 /// Reads a cache. `FILE:` names are read from the file under a shared lock; `nullopt` if the file does not exist.
 /// The file must be a regular file owned by the effective user or root and not writable by the group or by others.
+/// A file that was replaced or removed while waiting for the lock is opened again.
 /// All other types (`KCM:`, `KEYRING:`, `DIR:`, `MEMORY:`, `API:`) are not talked to: they live in a process-wide
 /// map keyed by the full name, and `nullopt` means nothing was stored under the name.
 std::optional<CredentialCacheContents> loadCredentialCache(const String & name);
 
-/// Writes a cache. A `FILE:` cache is written to a temporary file with the mode `0600` that replaces the target by `rename`,
-/// then the directory is synced. Throws if the cache would be larger than the reader accepts (16 MiB).
+/// Gets the current contents (`nullopt` if there is no cache) and changes them. Returns whether to write them; if it
+/// returns true the contents must be set. It must not access credential caches itself and must not do network calls,
+/// because it runs under the lock. If it throws, nothing is written.
+using CredentialCacheUpdate = std::function<bool(std::optional<CredentialCacheContents> & contents)>;
+
+/// The read, modify and write of a cache as one step, so that concurrent writers do not lose each other's updates.
+/// Every writer uses it. A `FILE:` cache is locked exclusively with `fcntl` (an OFD lock on Linux, as MIT does, so
+/// that it excludes `kinit` and other MIT processes too), read again under the lock and replaced by a temporary file
+/// with the mode `0600` in the same directory that is synced and renamed over it; then the directory is synced.
+/// A missing file is created as a locked empty placeholder first. If the write fails, the old cache stays.
+/// Throws if the cache would be larger than the reader accepts (16 MiB). Other types are updated under the mutex
+/// of the process-wide map.
+void updateCredentialCache(const String & name, const CredentialCacheUpdate & update);
+
+/// Replaces the whole cache with `contents`, through `updateCredentialCache`.
 void storeCredentialCache(const String & name, const CredentialCacheContents & contents);
 
 }

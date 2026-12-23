@@ -162,6 +162,23 @@ String encodeEncKDCReplyPart(const EncKDCReplyPart & part, UInt32 application_nu
                 sequence.writeContext(8, [&](Writer & field) { field.writeGeneralizedTime(*part.renew_till); });
             sequence.writeContext(9, [&](Writer & field) { field.writeGeneralString(part.server.realm); });
             sequence.writeContext(10, [&](Writer & field) { writePrincipalName(field, part.server); });
+            if (!part.addresses.empty())
+            {
+                sequence.writeContext(11, [&](Writer & field)
+                {
+                    field.writeSequence([&](Writer & list)
+                    {
+                        for (const auto & address : part.addresses)
+                        {
+                            list.writeSequence([&](Writer & item)
+                            {
+                                item.writeContext(0, [&](Writer & value) { value.writeInteger(address.type); });
+                                item.writeContext(1, [&](Writer & value) { value.writeOctetString(address.address); });
+                            });
+                        }
+                    });
+                });
+            }
         });
     });
     return writer.release();
@@ -935,6 +952,10 @@ TEST_F(KerberosKDCClientTest, BadTimes)
     realm.tamper = [](ReplyParts & parts) { parts.part.flags |= TicketFlag::INVALID; };
     message = expectKerberosError([&] { makeClient().getInitialCredential(keytab, alice); });
     EXPECT_NE(message.find("invalid"), String::npos) << message;
+
+    realm.tamper = [](ReplyParts & parts) { parts.part.addresses.push_back(HostAddress{2, String("\x7f\x00\x00\x01", 4)}); };
+    message = expectKerberosError([&] { makeClient().getInitialCredential(keytab, alice); });
+    EXPECT_NE(message.find("bound to client addresses"), String::npos) << message;
 }
 
 TEST_F(KerberosKDCClientTest, GarbageReplies)

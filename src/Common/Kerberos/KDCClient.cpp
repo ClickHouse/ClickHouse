@@ -130,6 +130,9 @@ EncKDCReplyPart decryptAndVerifyReply(
 
     if (part.flags & TicketFlag::INVALID)
         throwInvalidReply(expected.realm, "the ticket is marked invalid (postdated tickets are not supported)");
+    /// Requests carry no addresses, so a ticket bound to addresses was not asked for, and acceptors refuse it.
+    if (!part.addresses.empty())
+        throwInvalidReply(expected.realm, "the ticket is bound to client addresses, which were not requested");
 
     Int64 now = currentTime().seconds;
     Int64 start_time = part.start_time.value_or(part.auth_time);
@@ -544,10 +547,21 @@ Credential getServiceTicketUsingCache(
     }
 
     ServiceTicket result = kdc_client.getServiceTicket(*start, service);
-    for (auto & credential : result.cross_realm_tickets)
-        contents->addOrReplace(std::move(credential));
-    contents->addOrReplace(result.ticket);
-    storeCredentialCache(cache_name, *contents);
+
+    /// The cache is read again under its lock, so that a ticket granting ticket stored meanwhile (by `kerberosInit`)
+    /// is not overwritten by the contents read above.
+    updateCredentialCache(
+        cache_name,
+        [&](std::optional<CredentialCacheContents> & current)
+        {
+            /// A cache that was removed or initialized for another principal meanwhile does not get our tickets.
+            if (!current || !(current->default_principal == principal))
+                return false;
+            for (const auto & credential : result.cross_realm_tickets)
+                current->addOrReplaceIfNotOlder(credential);
+            current->addOrReplaceIfNotOlder(result.ticket);
+            return true;
+        });
     return std::move(result.ticket);
 }
 

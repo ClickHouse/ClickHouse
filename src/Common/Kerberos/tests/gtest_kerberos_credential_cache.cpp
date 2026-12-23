@@ -8,10 +8,19 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <future>
+#include <latch>
 #include <memory>
+#include <thread>
+#include <vector>
 
 #include <sys/stat.h>
 #include <unistd.h>
+
+namespace DB::ErrorCodes
+{
+    extern const int BAD_ARGUMENTS;
+}
 
 using namespace DB;
 using namespace DB::Kerberos;
@@ -618,6 +627,266 @@ TEST(KerberosCredentialCache, FileChecks)
     for ([[maybe_unused]] const auto & item : fs::directory_iterator(directory))
         ++files;
     EXPECT_EQ(files, 3u);
+
+    fs::remove_all(directory);
+}
+
+namespace
+{
+
+size_t countFiles(const std::filesystem::path & directory)
+{
+    size_t files = 0;
+    for ([[maybe_unused]] const auto & item : std::filesystem::directory_iterator(directory))
+        ++files;
+    return files;
+}
+
+/// Each thread adds its own credentials through `updateCredentialCache`; a lost update would drop some of them.
+void checkConcurrentUpdates(const String & name)
+{
+    constexpr size_t threads_count = 8;
+    constexpr size_t updates_per_thread = 10;
+
+    std::latch start(threads_count);
+    std::vector<std::thread> threads;
+    std::vector<std::exception_ptr> errors(threads_count);
+    for (size_t thread_index = 0; thread_index < threads_count; ++thread_index)
+    {
+        threads.emplace_back(
+            [&start, &errors, name, thread_index]
+            {
+                try
+                {
+                    start.arrive_and_wait();
+                    for (size_t i = 0; i < updates_per_thread; ++i)
+                    {
+                        String server = "svc/t" + std::to_string(thread_index) + "-" + std::to_string(i) + "@R";
+                        updateCredentialCache(
+                            name,
+                            [&](std::optional<CredentialCacheContents> & contents)
+                            {
+                                if (!contents)
+                                {
+                                    contents.emplace();
+                                    contents->default_principal = PrincipalName::parse("u@R");
+                                }
+                                contents->addOrReplace(makeCredential("u@R", server, 5000));
+                                return true;
+                            });
+                    }
+                }
+                catch (...)
+                {
+                    errors[thread_index] = std::current_exception();
+                }
+            });
+    }
+    for (auto & thread : threads)
+        thread.join();
+    for (const auto & error : errors)
+    {
+        if (error)
+            std::rethrow_exception(error);
+    }
+
+    auto loaded = loadCredentialCache(name);
+    ASSERT_TRUE(loaded.has_value());
+    EXPECT_EQ(loaded->credentials.size(), threads_count * updates_per_thread);
+    for (size_t thread_index = 0; thread_index < threads_count; ++thread_index)
+    {
+        for (size_t i = 0; i < updates_per_thread; ++i)
+        {
+            String server = "svc/t" + std::to_string(thread_index) + "-" + std::to_string(i) + "@R";
+            EXPECT_NE(loaded->findCredential(PrincipalName::parse(server)), nullptr) << server;
+        }
+    }
+}
+
+/// While one update is inside its callback, a second one waits and then sees the first one's change.
+void checkUpdatesAreSerialized(const String & name)
+{
+    std::promise<void> first_entered;
+    std::promise<void> release_first;
+    std::shared_future<void> release = release_first.get_future().share();
+
+    std::thread first(
+        [&]
+        {
+            updateCredentialCache(
+                name,
+                [&](std::optional<CredentialCacheContents> & contents)
+                {
+                    contents.emplace();
+                    contents->default_principal = PrincipalName::parse("u@R");
+                    contents->addOrReplace(makeCredential("u@R", "krbtgt/R@R", 5000));
+                    first_entered.set_value();
+                    release.wait();
+                    return true;
+                });
+        });
+    first_entered.get_future().wait();
+
+    bool second_saw_first = false;
+    std::thread second(
+        [&]
+        {
+            updateCredentialCache(
+                name,
+                [&](std::optional<CredentialCacheContents> & contents)
+                {
+                    second_saw_first = contents && contents->findTicketGrantingTicket() != nullptr;
+                    if (!contents)
+                        return false;
+                    contents->addOrReplace(makeCredential("u@R", "HTTP/host@R", 5000));
+                    return true;
+                });
+        });
+    release_first.set_value();
+    first.join();
+    second.join();
+
+    EXPECT_TRUE(second_saw_first);
+    auto loaded = loadCredentialCache(name);
+    ASSERT_TRUE(loaded.has_value());
+    EXPECT_EQ(loaded->credentials.size(), 2u);
+}
+
+}
+
+TEST(KerberosCredentialCache, ConcurrentUpdatesFile)
+{
+    std::filesystem::path directory = makeTestDirectory();
+    checkConcurrentUpdates("FILE:" + (directory / "cc").string());
+    checkUpdatesAreSerialized((directory / "serialized").string());
+    /// No temporary files or placeholders are left.
+    EXPECT_EQ(countFiles(directory), 2u);
+    std::filesystem::remove_all(directory);
+}
+
+TEST(KerberosCredentialCache, ConcurrentUpdatesMemory)
+{
+    checkConcurrentUpdates("MEMORY:concurrent_updates_test");
+    checkUpdatesAreSerialized("MEMORY:serialized_updates_test");
+}
+
+/// A handshake that read the cache before `kerberosInit` renewed the TGT stores its service ticket without losing the TGT.
+TEST(KerberosCredentialCache, StaleWriterKeepsNewerTicket)
+{
+    std::filesystem::path directory = makeTestDirectory();
+    for (String name : {"FILE:" + (directory / "cc").string(), String("MEMORY:stale_writer_test")})
+    {
+        CredentialCacheContents initial;
+        initial.default_principal = PrincipalName::parse("u@R");
+        Credential old_ticket_granting_ticket = makeCredential("u@R", "krbtgt/R@R", 5000);
+        initial.addOrReplace(old_ticket_granting_ticket);
+        storeCredentialCache(name, initial);
+
+        /// The handshake reads the cache, then `kerberosInit` stores a renewed TGT.
+        auto snapshot = loadCredentialCache(name);
+        ASSERT_TRUE(snapshot.has_value());
+        Credential renewed = makeCredential("u@R", "krbtgt/R@R", 9000);
+        renewed.start_time = 2000;
+        updateCredentialCache(
+            name,
+            [&](std::optional<CredentialCacheContents> & contents)
+            {
+                return contents->addOrReplaceIfNotOlder(renewed);
+            });
+
+        /// The handshake stores its service ticket, and a stale writer the TGT it had read.
+        updateCredentialCache(
+            name,
+            [&](std::optional<CredentialCacheContents> & contents)
+            {
+                contents->addOrReplaceIfNotOlder(makeCredential("u@R", "HTTP/host@R", 5000));
+                EXPECT_FALSE(contents->addOrReplaceIfNotOlder(old_ticket_granting_ticket));
+                return true;
+            });
+
+        auto loaded = loadCredentialCache(name);
+        ASSERT_TRUE(loaded.has_value()) << name;
+        ASSERT_EQ(loaded->credentials.size(), 2u) << name;
+        const Credential * ticket_granting_ticket = loaded->findTicketGrantingTicket();
+        ASSERT_NE(ticket_granting_ticket, nullptr) << name;
+        EXPECT_EQ(ticket_granting_ticket->end_time, 9000) << name;
+        EXPECT_NE(loaded->findCredential(PrincipalName::parse("HTTP/host@R")), nullptr) << name;
+    }
+    std::filesystem::remove_all(directory);
+}
+
+TEST(KerberosCredentialCache, FailedUpdateLeavesOldCache)
+{
+    namespace fs = std::filesystem;
+    fs::path directory = makeTestDirectory();
+    String path = (directory / "cc").string();
+    auto contents = parseCredentialCache(fromHex(MIT_CACHE_V4_HEX));
+    storeCredentialCache(path, contents);
+
+    /// The callback throws.
+    EXPECT_THROW(
+        updateCredentialCache(
+            path,
+            [](std::optional<CredentialCacheContents> & current) -> bool
+            {
+                current->credentials.clear();
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "test");
+            }),
+        Exception);
+    expectEqual(*loadCredentialCache(path), contents);
+
+    /// The write fails: too large.
+    EXPECT_THROW(
+        updateCredentialCache(
+            path,
+            [](std::optional<CredentialCacheContents> & current)
+            {
+                current->credentials[0].ticket = String(16 * 1024 * 1024, 'x');
+                return true;
+            }),
+        Exception);
+    expectEqual(*loadCredentialCache(path), contents);
+
+    /// Nothing to write keeps the file.
+    updateCredentialCache(path, [](std::optional<CredentialCacheContents> &) { return false; });
+    expectEqual(*loadCredentialCache(path), contents);
+
+    /// The temporary file cannot be created in a read only directory (root could still create it).
+    if (::geteuid() != 0)
+    {
+        fs::permissions(directory, fs::perms::owner_read | fs::perms::owner_exec);
+        EXPECT_THROW(storeCredentialCache(path, CredentialCacheContents{}), Exception);
+        fs::permissions(directory, fs::perms::owner_all);
+        expectEqual(*loadCredentialCache(path), contents);
+    }
+    EXPECT_EQ(countFiles(directory), 1u);
+
+    /// A failed first write leaves no file, and neither does an update that writes nothing.
+    String missing = (directory / "missing").string();
+    EXPECT_THROW(
+        updateCredentialCache(
+            missing,
+            [](std::optional<CredentialCacheContents> & current) -> bool
+            {
+                EXPECT_FALSE(current.has_value());
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "test");
+            }),
+        Exception);
+    updateCredentialCache(missing, [](std::optional<CredentialCacheContents> &) { return false; });
+    EXPECT_FALSE(loadCredentialCache(missing).has_value());
+    EXPECT_EQ(countFiles(directory), 1u);
+
+    /// An empty file left by a writer that died is a missing cache for the next writer.
+    writeFile(missing, "", 0600);
+    updateCredentialCache(
+        missing,
+        [&](std::optional<CredentialCacheContents> & current)
+        {
+            EXPECT_FALSE(current.has_value());
+            current = contents;
+            return true;
+        });
+    expectEqual(*loadCredentialCache(missing), contents);
 
     fs::remove_all(directory);
 }

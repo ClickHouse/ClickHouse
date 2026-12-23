@@ -5,7 +5,6 @@
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/getRandomASCIIString.h>
 
-#include <IO/ReadBufferFromFile.h>
 #include <IO/WriteBufferFromFile.h>
 
 #include <base/clickhouseGetEnv.h>
@@ -32,9 +31,12 @@ namespace ErrorCodes
     extern const int CANNOT_FCNTL;
     extern const int CANNOT_FSTAT;
     extern const int CANNOT_FSYNC;
+    extern const int CANNOT_LINK;
     extern const int CANNOT_OPEN_FILE;
+    extern const int CANNOT_READ_FROM_FILE_DESCRIPTOR;
     extern const int CANNOT_WRITE_TO_FILE_DESCRIPTOR;
     extern const int INCORRECT_DATA;
+    extern const int LOGICAL_ERROR;
     extern const int TOO_LARGE_SIZE_COMPRESSED;
     extern const int UNKNOWN_FORMAT_VERSION;
 }
@@ -353,30 +355,45 @@ void syncParentDirectory(const String & path)
             ErrorCodes::CANNOT_FSYNC, directory, "Cannot sync the directory {} of the credential cache {}", directory, path);
 }
 
-std::optional<CredentialCacheContents> loadFromFile(const String & path)
+/// Closes the descriptor, which releases its lock.
+class FileDescriptor
 {
-    checkFileName(path);
+public:
+    explicit FileDescriptor(int fd_) : fd(fd_) {}
 
-    /// Without `O_NONBLOCK` the open of a FIFO would wait for a writer; the file type is checked right after.
-    /// Symbolic links are followed as in MIT: the owner and mode checks below apply to the file that was opened.
-    std::optional<ReadBufferFromFile> in;
-    try
+    FileDescriptor(const FileDescriptor &) = delete;
+    FileDescriptor & operator=(const FileDescriptor &) = delete;
+
+    ~FileDescriptor()
     {
-        in.emplace(path, 4096, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
-    }
-    catch (const ErrnoException & e)
-    {
-        if (e.getErrno() == ENOENT)
-            return std::nullopt;
-        throw;
+        if (fd >= 0)
+        {
+            [[maybe_unused]] int closed = ::close(fd);
+        }
     }
 
-    int fd = in->getFD();
+    int get() const { return fd; }
+
+    int release()
+    {
+        int result = fd;
+        fd = -1;
+        return result;
+    }
+
+private:
+    int fd;
+};
+
+/// How many times a file replaced while waiting for its lock is opened again before giving up.
+constexpr size_t MAX_OPEN_ATTEMPTS = 100;
+
+/// Anybody can create files in `/tmp`, so a cache of another user would give them control over our identity.
+void checkOpenedFile(int fd, const String & path)
+{
     struct stat file_stat;
     if (::fstat(fd, &file_stat) != 0)
         ErrnoException::throwFromPath(ErrorCodes::CANNOT_FSTAT, path, "Cannot stat the credential cache file {}", path);
-
-    /// Anybody can create files in `/tmp`, so a cache of another user would give them control over our identity.
     if (!S_ISREG(file_stat.st_mode))
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Credential cache {} is not a regular file", path);
     if (file_stat.st_uid != ::geteuid() && file_stat.st_uid != 0)
@@ -388,30 +405,89 @@ std::optional<CredentialCacheContents> loadFromFile(const String & path)
             "Credential cache {} is writable by the group or by others (mode {:o}), refusing to use it",
             path,
             static_cast<UInt32>(file_stat.st_mode & 07777));
+}
 
-    lockFile(fd, F_RDLCK, path);
+/// Whether the locked file is still the one at the path: a writer may have renamed a new file over it, or removed it,
+/// while we waited for the lock.
+bool isStillAtPath(int fd, const String & path)
+{
+    struct stat opened;
+    if (::fstat(fd, &opened) != 0)
+        ErrnoException::throwFromPath(ErrorCodes::CANNOT_FSTAT, path, "Cannot stat the credential cache file {}", path);
+    struct stat current;
+    if (::stat(path.c_str(), &current) != 0)
+    {
+        if (errno == ENOENT)
+            return false;
+        ErrnoException::throwFromPath(ErrorCodes::CANNOT_FSTAT, path, "Cannot stat the credential cache file {}", path);
+    }
+    return opened.st_dev == current.st_dev && opened.st_ino == current.st_ino;
+}
 
-    /// The size is taken after the lock, because a writer can change the file before it.
+/// Reads the whole locked file. The size is taken after the lock, because a writer can change the file before it.
+std::optional<CredentialCacheContents> readLockedFile(int fd, const String & path, bool empty_is_missing)
+{
+    struct stat file_stat;
     if (::fstat(fd, &file_stat) != 0)
         ErrnoException::throwFromPath(ErrorCodes::CANNOT_FSTAT, path, "Cannot stat the credential cache file {}", path);
     if (static_cast<UInt64>(file_stat.st_size) > MAX_CACHE_SIZE)
         throw Exception(ErrorCodes::TOO_LARGE_SIZE_COMPRESSED, "Credential cache {} is larger than {} bytes", path, MAX_CACHE_SIZE);
+    if (file_stat.st_size == 0 && empty_is_missing)
+        return std::nullopt;
 
     String content;
     content.resize(static_cast<size_t>(file_stat.st_size));
+    SCOPE_EXIT(OPENSSL_cleanse(content.data(), content.size()));
+    size_t done = 0;
+    while (done < content.size())
+    {
+        ssize_t res = ::pread(fd, content.data() + done, content.size() - done, static_cast<off_t>(done));
+        if (res < 0 && errno == EINTR)
+            continue;
+        if (res < 0)
+            ErrnoException::throwFromPath(
+                ErrorCodes::CANNOT_READ_FROM_FILE_DESCRIPTOR, path, "Cannot read the credential cache file {}", path);
+        if (res == 0)
+            throw Exception(ErrorCodes::CANNOT_READ_FROM_FILE_DESCRIPTOR, "Credential cache file {} became shorter while locked", path);
+        done += static_cast<size_t>(res);
+    }
+
     try
     {
-        in->readStrict(content.data(), content.size());
-        auto result = parseCredentialCache(content);
-        OPENSSL_cleanse(content.data(), content.size());
-        return result;
+        return parseCredentialCache(content);
     }
     catch (Exception & e)
     {
-        OPENSSL_cleanse(content.data(), content.size());
         e.addMessage("while reading the credential cache {}", path);
         throw;
     }
+}
+
+std::optional<CredentialCacheContents> loadFromFile(const String & path)
+{
+    checkFileName(path);
+
+    /// The shared lock is still needed although our writers replace the file by `rename`: `kinit` of MIT appends
+    /// to the file in place under an exclusive lock.
+    for (size_t attempt = 0; attempt < MAX_OPEN_ATTEMPTS; ++attempt)
+    {
+        /// Without `O_NONBLOCK` the open of a FIFO would wait for a writer; the file type is checked right after.
+        /// Symbolic links are followed as in MIT: the owner and mode checks apply to the file that was opened.
+        FileDescriptor file(::open(path.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC));
+        if (file.get() < 0)
+        {
+            if (errno == ENOENT)
+                return std::nullopt;
+            ErrnoException::throwFromPath(ErrorCodes::CANNOT_OPEN_FILE, path, "Cannot open the credential cache file {}", path);
+        }
+        checkOpenedFile(file.get(), path);
+        lockFile(file.get(), F_RDLCK, path);
+        if (!isStillAtPath(file.get(), path))
+            continue;
+        return readLockedFile(file.get(), path, /*empty_is_missing=*/ false);
+    }
+    throw Exception(
+        ErrorCodes::CANNOT_OPEN_FILE, "Credential cache file {} was replaced {} times while waiting for its lock", path, MAX_OPEN_ATTEMPTS);
 }
 
 void storeToFile(const String & path, const CredentialCacheContents & contents)
@@ -458,6 +534,111 @@ void storeToFile(const String & path, const CredentialCacheContents & contents)
     syncParentDirectory(path);
 }
 
+/// The writers of this process wait here first. With OFD locks they would exclude each other anyway, but a POSIX lock
+/// (other systems) is owned by the process and does not exclude its own threads.
+std::mutex & fileUpdateMutex()
+{
+    static std::mutex mutex;
+    return mutex;
+}
+
+/// Creates an empty file at the path that is locked before anybody can open it: it is locked under a temporary name
+/// and then linked to the path. Returns -1 if the path exists by then.
+int createLockedPlaceholder(const String & path)
+{
+    String temporary_path = path + ".lock." + getRandomASCIIString(16);
+    int fd = ::open(temporary_path.c_str(), O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+    if (fd < 0)
+        ErrnoException::throwFromPath(
+            ErrorCodes::CANNOT_OPEN_FILE, temporary_path, "Cannot create the credential cache file {}", temporary_path);
+    FileDescriptor file(fd);
+    SCOPE_EXIT({ [[maybe_unused]] int removed = ::unlink(temporary_path.c_str()); });
+
+    lockFile(file.get(), F_WRLCK, temporary_path);
+    if (::link(temporary_path.c_str(), path.c_str()) != 0)
+    {
+        if (errno == EEXIST)
+            return -1;
+        ErrnoException::throwFromPath(ErrorCodes::CANNOT_LINK, path, "Cannot create the credential cache file {}", path);
+    }
+    /// The descriptor and its lock now belong to the caller.
+    return file.release();
+}
+
+/// Removes the placeholder this process created if it is still at the path. Errors are ignored: this runs while
+/// another exception propagates, and an empty file left behind is read as a missing cache by the next writer.
+void removePlaceholder(int fd, const String & path) noexcept
+{
+    struct stat opened;
+    struct stat current;
+    if (::fstat(fd, &opened) == 0 && ::stat(path.c_str(), &current) == 0 && opened.st_dev == current.st_dev
+        && opened.st_ino == current.st_ino)
+    {
+        [[maybe_unused]] int removed = ::unlink(path.c_str());
+    }
+}
+
+void updateFile(const String & path, const CredentialCacheUpdate & update)
+{
+    checkFileName(path);
+    std::lock_guard process_lock(fileUpdateMutex());
+
+    for (size_t attempt = 0; attempt < MAX_OPEN_ATTEMPTS; ++attempt)
+    {
+        /// `fcntl` locks need a descriptor open for writing to be exclusive.
+        int fd = ::open(path.c_str(), O_RDWR | O_NONBLOCK | O_CLOEXEC);
+        bool created = false;
+        if (fd < 0)
+        {
+            if (errno != ENOENT)
+                ErrnoException::throwFromPath(
+                    ErrorCodes::CANNOT_OPEN_FILE, path, "Cannot open the credential cache file {} for writing", path);
+            fd = createLockedPlaceholder(path);
+            if (fd < 0)
+                continue;
+            created = true;
+        }
+        FileDescriptor file(fd);
+
+        if (!created)
+        {
+            checkOpenedFile(file.get(), path);
+            lockFile(file.get(), F_WRLCK, path);
+            if (!isStillAtPath(file.get(), path))
+                continue;
+        }
+
+        try
+        {
+            /// An empty file is a placeholder of a writer that died before it wrote the cache.
+            std::optional<CredentialCacheContents> contents;
+            if (!created)
+                contents = readLockedFile(file.get(), path, /*empty_is_missing=*/ true);
+
+            if (update(contents))
+            {
+                if (!contents)
+                    throw Exception(ErrorCodes::LOGICAL_ERROR, "Update of the credential cache {} left no contents to write", path);
+                /// The rename keeps the lock on the old file, which waiting writers then see replaced.
+                storeToFile(path, *contents);
+            }
+            else if (created)
+            {
+                removePlaceholder(file.get(), path);
+            }
+        }
+        catch (...)
+        {
+            if (created)
+                removePlaceholder(file.get(), path);
+            throw;
+        }
+        return;
+    }
+    throw Exception(
+        ErrorCodes::CANNOT_OPEN_FILE, "Credential cache file {} was replaced {} times while waiting for its lock", path, MAX_OPEN_ATTEMPTS);
+}
+
 }
 
 const Credential * CredentialCacheContents::findCredential(const PrincipalName & server, const PrincipalName * client) const
@@ -491,6 +672,23 @@ void CredentialCacheContents::addOrReplace(Credential credential)
         }
     }
     credentials.push_back(std::move(credential));
+}
+
+bool CredentialCacheContents::addOrReplaceIfNotOlder(Credential credential)
+{
+    auto issued = [](const Credential & c) { return c.start_time ? c.start_time : c.auth_time; };
+    for (auto & existing : credentials)
+    {
+        if (existing.client == credential.client && existing.server == credential.server)
+        {
+            if (issued(credential) < issued(existing))
+                return false;
+            existing = std::move(credential);
+            return true;
+        }
+    }
+    credentials.push_back(std::move(credential));
+    return true;
 }
 
 void CredentialCacheContents::removeExpired(Int64 now)
@@ -603,20 +801,36 @@ std::optional<CredentialCacheContents> loadCredentialCache(const String & name)
     return it->second;
 }
 
-void storeCredentialCache(const String & name, const CredentialCacheContents & contents)
+void updateCredentialCache(const String & name, const CredentialCacheUpdate & update)
 {
     SplitName split = splitName(name);
     if (split.is_file)
     {
-        storeToFile(String(split.residual), contents);
+        updateFile(String(split.residual), update);
         return;
     }
 
     auto & store = inMemoryStore();
-    /// The copy is made before the lock, so that the stored value is replaced by a move that cannot fail halfway.
-    CredentialCacheContents copy = contents;
     std::lock_guard lock(store.mutex);
-    store.caches.insert_or_assign(name, std::move(copy));
+    std::optional<CredentialCacheContents> contents;
+    if (auto it = store.caches.find(name); it != store.caches.end())
+        contents = it->second;
+    if (!update(contents))
+        return;
+    if (!contents)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Update of the credential cache {} left no contents to write", name);
+    store.caches.insert_or_assign(name, std::move(*contents));
+}
+
+void storeCredentialCache(const String & name, const CredentialCacheContents & contents)
+{
+    updateCredentialCache(
+        name,
+        [&](std::optional<CredentialCacheContents> & current)
+        {
+            current = contents;
+            return true;
+        });
 }
 
 }
