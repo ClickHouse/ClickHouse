@@ -35,8 +35,7 @@ namespace
             return nullptr;
 
         /// `by (__name__)` keeps the metric name; the operator then drops it and must detect duplicate series.
-        const auto & labels = aggregation->labels;
-        if (aggregation->by && (std::find(labels.begin(), labels.end(), kMetricName) != labels.end()))
+        if (aggregationOperatorKeepsMetricName(aggregation))
             return nullptr;
 
         return aggregation;

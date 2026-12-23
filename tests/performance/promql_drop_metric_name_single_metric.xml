@@ -26,6 +26,7 @@
     <!-- one metric name -->
     <query>SELECT * FROM prometheusQuery('promql_drop_metric_name_ts', 'sum(rate(drop_metric[5m]))', 1000585) FORMAT Null</query>
     <query>SELECT * FROM prometheusQuery('promql_drop_metric_name_ts', 'sum by (job) (rate(drop_metric[5m]))', 1000585) FORMAT Null</query>
+    <query>SELECT * FROM prometheusQuery('promql_drop_metric_name_ts', 'sum without (instance) (rate(drop_metric[5m]))', 1000585) FORMAT Null</query>
     <query>SELECT * FROM prometheusQueryRange('promql_drop_metric_name_ts', 'sum(rate(drop_metric[1m]))', 1000060, 1000585, 15) FORMAT Null</query>
     <query>SELECT * FROM prometheusQuery('promql_drop_metric_name_ts', 'sum(abs(drop_metric))', 1000585) FORMAT Null</query>
 
