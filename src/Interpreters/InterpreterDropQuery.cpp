@@ -490,8 +490,15 @@ BlockIO InterpreterDropQuery::executeToTableImpl(const ContextPtr & context_, AS
                 ddl_guard.reset();
 
             context_->onQueryExecutionStarted();
+
+            /// A `TimeSeries` table remembers the rows it has written to its target tables, and skips them in the next inserts.
+            /// The rows of this table are going away, so the `TimeSeries` tables writing to it must forget them. The caches are
+            /// cleared before the truncation, so that a truncation failed in the middle leaves no removed rows in them, and
+            /// again after it, because an insert running at the same time could cache a row which was removed after that.
+            StorageTimeSeries::clearCachesOfTablesWritingTo(table_id, context_);
             /// Drop table data, don't touch metadata
             table->truncate(current_query_ptr, metadata_snapshot, context_, table_excl_lock);
+            StorageTimeSeries::clearCachesOfTablesWritingTo(table_id, context_);
         }
         else if (query.kind == ASTDropQuery::Kind::Drop)
         {
