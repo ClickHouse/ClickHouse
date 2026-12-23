@@ -78,7 +78,12 @@ void PollingQueue::ensureInitialized()
         epoll->add(notification_signal->fd(), &*notification_signal);
         epoll->add(timer_signal->getDescriptor(), &*timer_signal);
 
-        initialized.store(true, std::memory_order_release);
+        /// `notify` sets its bit and then checks `initialized`, we set `initialized` and then check the bits.
+        /// Sequential consistency makes at least one side see the other, so a notification sent concurrently with
+        /// initialization either writes to `notification_signal` itself or is re-signalled here.
+        initialized.store(true, std::memory_order_seq_cst);
+        if (pending_notifications.load(std::memory_order_seq_cst))
+            notification_signal->notify();
     }
 }
 
@@ -161,9 +166,12 @@ PollingQueue::TaskData PollingQueue::getTask(std::unique_lock<std::mutex> & lock
 
         if (!initialized.load(std::memory_order_relaxed))
         {
-            /// If uninitialized and timeout is non-blocking (0), return immediately without syscalls
+            /// Without descriptors nothing can be ready except notifications: return them without syscalls.
             if (timeout == 0)
-                return {};
+            {
+                auto notifications = pending_notifications.fetch_and(finish_mask, std::memory_order_acq_rel);
+                return {.notifications = notifications};
+            }
 
             /// If blocking wait (-1), initialize descriptors now so epoll can wait
             ensureInitialized();
@@ -236,8 +244,9 @@ void PollingQueue::finish()
 
 void PollingQueue::notify(Notification notification)
 {
-    pending_notifications.fetch_or(static_cast<uint8_t>(notification), std::memory_order_release);
-    if (initialized.load(std::memory_order_acquire) && notification_signal)
+    /// Pairs with `ensureInitialized`: if descriptors are not created yet, the waiter sees the bit when it creates them.
+    pending_notifications.fetch_or(static_cast<uint8_t>(notification), std::memory_order_seq_cst);
+    if (initialized.load(std::memory_order_seq_cst))
         notification_signal->notify();
 }
 
