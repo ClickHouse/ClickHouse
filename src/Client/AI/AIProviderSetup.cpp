@@ -11,6 +11,7 @@
 #include <Common/XDGBaseDirectories.h>
 #include <Common/getRandomASCIIString.h>
 #include <IO/Ask.h>
+#include <IO/HTTP/HTTPClientIO.h>
 #include <IO/ReadBuffer.h>
 #include <IO/ReadBufferFromFile.h>
 #include <IO/ReadHelpers.h>
@@ -36,7 +37,6 @@
 #include <algorithm>
 #include <charconv>
 #include <cstdlib>
-#include <istream>
 
 #include <fcntl.h>
 #include <spawn.h>
@@ -117,19 +117,22 @@ std::optional<AIProviderSetup::ModelList> listModelsOfServer(const String & base
         session.setTimeout(Poco::Timespan(timeout_microseconds));
 
         Poco::Net::HTTPRequest request(Poco::Net::HTTPRequest::HTTP_GET, uri.getPath() + "/models", Poco::Net::HTTPRequest::HTTP_1_1);
-        session.sendRequest(request);
+        sendHTTPRequest(session, request)->finalize();
 
         Poco::Net::HTTPResponse response;
-        std::istream & body = session.receiveResponse(response);
+        auto body = receiveHTTPResponse(session, response);
         if (response.getStatus() != Poco::Net::HTTPResponse::HTTP_OK)
             return {};
 
         String text;
         char buffer[4096];
-        while (body.good() && text.size() <= MAX_MODEL_LIST_BYTES)
+        while (text.size() <= MAX_MODEL_LIST_BYTES)
         {
-            body.read(buffer, sizeof(buffer));
-            text.append(buffer, body.gcount());
+            const size_t size = body->readBig(buffer, sizeof(buffer));
+            text.append(buffer, size);
+            /// A short read is the end of the body.
+            if (size < sizeof(buffer))
+                break;
         }
 
         if (text.size() > MAX_MODEL_LIST_BYTES)
