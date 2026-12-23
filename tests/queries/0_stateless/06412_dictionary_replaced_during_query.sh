@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Tags: no-ordinary-database
+# Tag no-ordinary-database: EXCHANGE DICTIONARIES needs an Atomic database
 
 # A dictionary function fixes its result type at analysis, but resolves the dictionary again for every block.
 # A dictionary replaced during the query by one with other types must fail the query with TYPE_MISMATCH,
@@ -55,23 +57,31 @@ function wait_read_rows()
     done
 }
 
-# run_case NAME CREATE_DDL QUERY CHANGE_DDL: runs QUERY, runs CHANGE_DDL once QUERY reads blocks,
+# run_case NAME CREATE_DDL QUERY CHANGE: runs QUERY on dictionary d, changes d once QUERY reads blocks,
 # prints whether QUERY returned rows and the error of QUERY.
+# A CHANGE that is a dictionary DDL creates d2 before QUERY starts, and the change is EXCHANGE of d and d2.
+# EXCHANGE keeps both dictionaries loaded. CREATE OR REPLACE drops the old one, so a block that has just
+# resolved the name to it can fail with BAD_ARGUMENTS (dictionary not found) instead.
 function run_case()
 {
     local name=$1 create=$2 query=$3 change=$4
     local query_id="${DB}_${name}" out="${CLICKHOUSE_TMP}/${name}.out"
 
+    local reload=0
+    [[ "$change" == *"SYSTEM RELOAD DICTIONARY"* ]] && reload=1
+
     $CLICKHOUSE_CLIENT -q "$create"
+    local from="${DB}.d (" to="${DB}.d2 ("
+    [ "$reload" -eq 1 ] || $CLICKHOUSE_CLIENT -q "${change/"$from"/$to}"
     $CLICKHOUSE_CLIENT --query_id "$query_id" -q "$query $SETTINGS" > "$out" 2>&1 &
     local pid=$!
     # With 10-row blocks, 50 rows read means the earlier blocks already went through the dictionary function.
     wait_read_rows "$query_id" "$pid" 50
-    $CLICKHOUSE_CLIENT -q "$change"
 
-    local reload=0
-    if [[ "$change" == *"SYSTEM RELOAD DICTIONARY"* ]]; then
-        reload=1
+    if [ "$reload" -eq 0 ]; then
+        $CLICKHOUSE_CLIENT -q "EXCHANGE DICTIONARIES ${DB}.d AND ${DB}.d2"
+    else
+        $CLICKHOUSE_CLIENT -q "$change"
         # Several more blocks from the reloaded dictionary, then stop the query.
         local rows
         rows=$(read_rows "$query_id")
@@ -102,6 +112,7 @@ run_case F "$FLAT_U" "SELECT 'row', dictGet('${DB}.d', 'v', toNullable(number % 
 
 $CLICKHOUSE_CLIENT -q "
     DROP DICTIONARY ${DB}.d;
+    DROP DICTIONARY ${DB}.d2;
     DROP TABLE ${DB}.t_u;
     DROP TABLE ${DB}.t_s;
     DROP TABLE ${DB}.t_sk;
