@@ -559,7 +559,7 @@ String buildProjectionPart(
         else
         {
             /// a mutation calculates the projection in batches of the parent rows and merges the parts of more batches, see `PartMergerWriter`
-            const auto & background = read_step->getMergeTreeData().getContext()->getBackgroundContext()->getSettingsRef();
+            const auto & background = mutation_context->getSettingsRef();
             const size_t mutation_rows = background[Setting::min_insert_block_size_rows];
             const size_t mutation_bytes = background[Setting::min_insert_block_size_bytes];
             out.merge_history_unknown |= (mutation_rows == 0 && mutation_bytes == 0) || (mutation_rows != 0 && out.read_rows > mutation_rows)

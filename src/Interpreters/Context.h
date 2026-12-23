@@ -681,7 +681,6 @@ protected:
     ContextWeakMutablePtr query_context;
     ContextWeakMutablePtr session_context;      /// Session context or nullptr. Could be equal to this.
     ContextWeakMutablePtr global_context;       /// Global context. Could be equal to this.
-    ContextWeakMutablePtr background_context;   /// Context of background operations or a copy of global context. Could be equal to this.
 
     /// XXX: move this stuff to shared part instead.
     ContextMutablePtr buffer_context;  /// Buffer context. Could be equal to this.
@@ -752,7 +751,6 @@ protected:
 
     /// Defined out of line: a definition in the header gives every shared object its own copy.
     static ContextPtr global_context_instance;
-    static ContextPtr background_context_instance;   /// Global holder to maintain ownership of background_context
 
     /// Temporary data for query execution accounting.
     TemporaryDataOnDiskScopePtr temp_data_on_disk;
@@ -1733,7 +1731,7 @@ public:
         return ptr && ptr.get() == this;
     }
 
-    bool hasBackgroundContext() const { return !background_context.expired(); }
+    bool hasBackgroundContext() const;
     bool isBackgroundContext() const
     {
         return is_background_operation;
@@ -2564,6 +2562,9 @@ private:
     bool canUseParallelReplicasOnInitiatorImpl(bool ignore_transaction) const;
 
     std::shared_ptr<const SettingsConstraintsAndProfileIDs> getSettingsConstraintsAndCurrentProfilesWithLock() const;
+
+    /// Builds a new context of background operations from the background profile, `profile_name` is set to the name of that profile.
+    ContextMutablePtr buildBackgroundContext(String & profile_name) const;
 
     void setCurrentProfileWithLock(const String & profile_name, bool check_constraints, const std::lock_guard<ContextSharedMutex> & lock);
 

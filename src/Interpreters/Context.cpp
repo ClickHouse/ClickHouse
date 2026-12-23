@@ -334,7 +334,6 @@ namespace DB
 {
 
 ContextPtr ContextData::global_context_instance;
-ContextPtr ContextData::background_context_instance;
 namespace Setting
 {
     extern const SettingsMap additional_table_filters;
@@ -767,7 +766,7 @@ struct ContextSharedPart : boost::noncopyable
     /// No lock required for default_profile_name, system_profile_name, buffer_profile_name modified only during initialization
     String default_profile_name;                                /// Default profile name used for default values.
     String system_profile_name;                                 /// Profile used by system processes
-    String background_profile_name;                             /// Profile used by background operations
+    std::optional<String> background_profile_name;              /// Profile named by the `background_profile` server setting, if it is set
     String buffer_profile_name;                                 /// Profile used by Buffer engine for flushing to the underlying
     String merge_workload TSA_GUARDED_BY(mutex);                /// Workload setting value that is used by all merges
     String mutation_workload TSA_GUARDED_BY(mutex);             /// Workload setting value that is used by all mutations
@@ -782,6 +781,13 @@ struct ContextSharedPart : boost::noncopyable
     String concurrent_threads_scheduler TSA_GUARDED_BY(mutex);
     bool concurrent_threads_lazy_allocation TSA_GUARDED_BY(mutex) = true;
     std::unique_ptr<AccessControl> access_control TSA_GUARDED_BY(mutex);
+    /// The context that background operations copy. A change of settings profiles replaces it, it is never modified.
+    mutable std::mutex background_context_mutex;
+    ContextMutablePtr background_context TSA_GUARDED_BY(background_context_mutex);
+    bool background_context_rebuild_pending TSA_GUARDED_BY(background_context_mutex) = false;
+    /// A copy of the global context made at startup, each background context is built from it.
+    ContextPtr background_context_base;
+    scope_guard background_profile_subscription;
     mutable OnceFlag resource_manager_initialized;
     mutable ResourceManagerPtr resource_manager;
     mutable UncompressedCachePtr uncompressed_cache TSA_GUARDED_BY(mutex);            /// The cache of decompressed blocks.
@@ -1432,6 +1438,7 @@ struct ContextSharedPart : boost::noncopyable
         }
 
         LOG_TRACE(log, "Shutting down AccessControl");
+        background_profile_subscription.reset();
         access_control->shutdown();
 
         {
@@ -4798,12 +4805,18 @@ ContextMutablePtr Context::getGlobalContext() const
     return ptr;
 }
 
+bool Context::hasBackgroundContext() const
+{
+    std::lock_guard lock(shared->background_context_mutex);
+    return shared->background_context != nullptr;
+}
+
 ContextMutablePtr Context::getBackgroundContext() const
 {
-    auto ptr = background_context.lock();
-    if (!ptr)
+    std::lock_guard lock(shared->background_context_mutex);
+    if (!shared->background_context)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "There is no background context or background context has not been initialized");
-    return ptr;
+    return shared->background_context;
 }
 
 ContextMutablePtr Context::getBufferContext() const
@@ -4896,29 +4909,86 @@ void Context::makeGlobalContext()
     global_context = shared_from_this();
 }
 
-void Context::makeBackgroundContext(const Poco::Util::AbstractConfiguration & config)
+ContextMutablePtr Context::buildBackgroundContext(String & profile_name) const
 {
-    chassert(!background_context_instance);
-    static constexpr std::string background_profile_name_setting = "background_profile";
     static constexpr std::string background_profile_default_name = "background";
 
-    if (config.has(background_profile_name_setting))
+    if (shared->background_profile_name)
         /// 1. if background profile name setting is set explicitly - it'll be used, and will throw on lacking profile configuration
-        shared->background_profile_name = config.getString(background_profile_name_setting);
+        profile_name = *shared->background_profile_name;
     else if (getAccessControl().find<SettingsProfile>(background_profile_default_name).has_value())
         /// 2. or if background profile is configured under its default name - it'll be used
-        shared->background_profile_name = background_profile_default_name;
+        profile_name = background_profile_default_name;
     else
         /// 3. otherwise the system profile will be used for background operations
-        shared->background_profile_name = shared->system_profile_name;
+        profile_name = shared->system_profile_name;
 
-    ContextMutablePtr background_context_ptr = Context::createCopy(shared_from_this());
-    background_context_ptr->setCurrentProfile(shared->background_profile_name);
+    ContextMutablePtr background_context_ptr = Context::createCopy(shared->background_context_base);
+    background_context_ptr->setCurrentProfile(profile_name);
     background_context_ptr->is_background_operation = true;
     background_context_ptr->resetSettingsToDefaultValue(distributed_cache_force_setting_names);
+    return background_context_ptr;
+}
 
-    background_context_instance = background_context_ptr;
-    background_context = background_context_ptr;
+void Context::makeBackgroundContext(const Poco::Util::AbstractConfiguration & config)
+{
+    chassert(!shared->background_context_base);
+    static constexpr std::string background_profile_name_setting = "background_profile";
+
+    if (config.has(background_profile_name_setting))
+        shared->background_profile_name = config.getString(background_profile_name_setting);
+
+    /// Fields that the server sets on the global context later (e.g. the current database) stay out of background operations.
+    shared->background_context_base = Context::createCopy(shared_from_this());
+
+    String profile_name;
+    ContextMutablePtr background_context_ptr = buildBackgroundContext(profile_name);
+    {
+        std::lock_guard lock(shared->background_context_mutex);
+        shared->background_context = std::move(background_context_ptr);
+    }
+
+    /// Subscribed after the cache of settings profiles (`setDefaultProfileName`), so the cache is up to date when the handler reads it.
+    /// The handler gets every notification, also one without changes of profiles, and then only retries a rebuild that failed.
+    shared->background_profile_subscription = getAccessControl().subscribeForChanges<SettingsProfile>(
+        [weak_global_context = weak_from_this()](const std::vector<AccessChangesNotifier::Change> & changes)
+        {
+            auto global_context = weak_global_context.lock();
+            if (!global_context)
+                return;
+            auto * shared_part = global_context->shared;
+            if (changes.empty())
+            {
+                std::lock_guard lock(shared_part->background_context_mutex);
+                if (!shared_part->background_context_rebuild_pending)
+                    return;
+            }
+
+            try
+            {
+                String new_profile_name;
+                ContextMutablePtr new_background_context = global_context->buildBackgroundContext(new_profile_name);
+                {
+                    std::lock_guard lock(shared_part->background_context_mutex);
+                    shared_part->background_context = std::move(new_background_context);
+                    shared_part->background_context_rebuild_pending = false;
+                }
+                LOG_DEBUG(
+                    shared_part->log,
+                    "Background operations use the settings of profile {} after a change of settings profiles",
+                    backQuote(new_profile_name));
+            }
+            catch (...)
+            {
+                {
+                    std::lock_guard lock(shared_part->background_context_mutex);
+                    shared_part->background_context_rebuild_pending = true;
+                }
+                tryLogCurrentException(
+                    shared_part->log,
+                    "Cannot apply the changes of the background profile, background operations keep their previous settings");
+            }
+        });
 }
 
 const EmbeddedDictionaries & Context::getEmbeddedDictionaries() const
