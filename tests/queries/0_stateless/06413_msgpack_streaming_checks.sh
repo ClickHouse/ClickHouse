@@ -54,6 +54,13 @@ done
 # An unsupported extension is refused by its header, before its endless payload.
 (printf '\x91\xc9\xff\xff\xff\xff\x05'; tr '\0' 'a' < /dev/zero) | $CLICKHOUSE_LOCAL --input-format MsgPack --input_format_msgpack_number_of_columns 1 -q "DESC table" 2>&1 | grep -o -E '\([A-Z_]+\)' | grep -v -F 'CANNOT_EXTRACT_TABLE_STRUCTURE' | head -n1
 
+echo '-- every value deeper than max_parser_depth is refused in schema inference, also where its type is not used'
+A19="$(printf '91%.0s' {1..19})"
+for data in "${A19}01" "91${A19}01" "92c0${A19}01" "81c0${A19}01" '81c001' "8101${A19}c0"; do
+    $CLICKHOUSE_LOCAL -q "DESC format(MsgPack, unhex('$data')) SETTINGS input_format_msgpack_number_of_columns = 1, max_parser_depth = 20 FORMAT TSV" 2>"$DATA.err"
+    grep -o -E '\([A-Z_]+\)' "$DATA.err" | grep -v -F 'CANNOT_EXTRACT_TABLE_STRUCTURE' | head -n1
+done
+
 echo '-- the type of an array is folded element by element'
 for data in '93010101' '9301a17801' '930101a178' '9301c001' '93c0c0c0' "dd000f4240$(printf '01%.0s' {1..20})"; do
     infer "$data"

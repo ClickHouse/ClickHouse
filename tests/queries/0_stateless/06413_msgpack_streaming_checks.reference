@@ -26,6 +26,13 @@ ab	abc	129440743495415807670381713415221633377	61616161-6161-6161-6161-616161616
 (BAD_ARGUMENTS)
 c1	Array(Nullable(UUID))					
 (BAD_ARGUMENTS)
+-- every value deeper than max_parser_depth is refused in schema inference, also where its type is not used
+c1	Array(Array(Array(Array(Array(Array(Array(Array(Array(Array(Array(Array(Array(Array(Array(Array(Array(Array(Array(Nullable(Int64))))))))))))))))))))					
+(TOO_DEEP_RECURSION)
+(TOO_DEEP_RECURSION)
+(TOO_DEEP_RECURSION)
+(ONLY_NULLS_WHILE_READING_SCHEMA)
+(TOO_DEEP_RECURSION)
 -- the type of an array is folded element by element
 c1	Array(Nullable(Int64))					
 c1	Nullable(Tuple(Nullable(Int64), Nullable(String), Nullable(Int64)))					

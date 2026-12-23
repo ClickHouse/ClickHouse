@@ -944,9 +944,13 @@ DataTypePtr MsgPackSchemaReader::getDataType(const char *& pos, const char * end
             if (!header.length)
                 return nullptr;
 
-            /// The type comes from the first pair.
+            /// The type comes from the first pair. Without a key type the map has no type, so the value is only skipped.
             auto key_type = getDataType(pos, end, depth + 1);
-            auto value_type = getDataType(pos, end, depth + 1);
+            DataTypePtr value_type;
+            if (key_type)
+                value_type = getDataType(pos, end, depth + 1);
+            else
+                skipCheckedValue(pos, end, skipper);
             for (size_t i = 1; i != header.length; ++i)
             {
                 skipCheckedValue(pos, end, skipper);

@@ -118,6 +118,15 @@ bool ValueScanner::scanWithDepthLimit(const char * data, size_t size, size_t & o
         if (!parseHeader(begin, end, header))
             return false;
 
+        /// The same limit as `max_parser_depth` in schema inference: every value deeper than the limit is refused, by
+        /// its header, before its payload or its items are waited for.
+        if (missing_items.size() >= max_depth)
+            throw Exception(
+                ErrorCodes::TOO_DEEP_RECURSION,
+                "Too deep recursion while inferring the MsgPack schema: the nesting depth exceeds the limit ({}). "
+                "It can be raised with the setting 'max_parser_depth', but a very deep schema is rarely intentional",
+                max_depth);
+
         size_t value_size = header.size;
         UInt64 items = 0;
         if (hasPayload(header.kind))
@@ -131,14 +140,6 @@ bool ValueScanner::scanWithDepthLimit(const char * data, size_t size, size_t & o
         }
         else if (header.kind == ValueKind::Array || header.kind == ValueKind::Map)
         {
-            /// The same limit as `max_parser_depth` for the nesting of arrays and maps in schema inference.
-            if (missing_items.size() >= max_depth)
-                throw Exception(
-                    ErrorCodes::TOO_DEEP_RECURSION,
-                    "Too deep recursion while inferring the MsgPack schema: the nesting depth exceeds the limit ({}). "
-                    "It can be raised with the setting 'max_parser_depth', but a very deep schema is rarely intentional",
-                    max_depth);
-
             /// At most 2 * (2^32 - 1), no overflow.
             items = header.kind == ValueKind::Map ? header.length * 2 : header.length;
         }
