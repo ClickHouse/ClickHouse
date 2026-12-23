@@ -151,8 +151,7 @@ inline std::pair<Int32, Int32> getDateTime64DayNumRange(Int64 scale_multiplier, 
 [[noreturn]] void throwDateTimeIsNotSupported(const char * name);
 [[noreturn]] void throwTimeIsNotSupported(const char * name);
 
-/// A transform that has no value for a `Date`/`Date32` (or `DateTime`) argument declares
-/// `supports_date = false` (or `supports_datetime = false`).
+/// A transform with no value for a `Date`/`Date32` (or `DateTime`) argument sets `supports_date` (or `supports_datetime`) to false.
 template <typename Transform>
 constexpr bool transformSupportsDate()
 {
@@ -171,7 +170,6 @@ constexpr bool transformSupportsDateTime()
         return true;
 }
 
-/// The signature type class of the date or time argument of a function with this transform.
 template <typename Transform>
 constexpr std::string_view firstArgumentTypeClass()
 {
