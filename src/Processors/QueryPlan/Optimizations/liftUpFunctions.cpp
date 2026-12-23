@@ -3,6 +3,7 @@
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/FillingStep.h>
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
+#include <Processors/QueryPlan/Optimizations/optimizePrewhere.h>
 #include <Processors/QueryPlan/SortingStep.h>
 #include <Common/Exception.h>
 #include <DataTypes/IDataType.h>
@@ -87,16 +88,22 @@ size_t tryExecuteFunctionsAfterSorting(QueryPlan::Node * parent_node, QueryPlan:
     /// the sort here prevents the two optimizations from moving the same nodes in opposite
     /// directions forever. The rest of the DAG is still lifted, preserving the previous behavior
     /// for unsupported overloads and mixed expressions.
-    UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> volume_reducing_functions;
+    UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> functions_to_keep_below;
     if (settings.push_down_volume_reducing_functions)
     {
         ActionsDAG::NodeRawConstPtrs sort_column_nodes;
         for (const auto & sort_column : sort_columns)
             sort_column_nodes.push_back(expression.tryFindInOutputs(sort_column));
-        volume_reducing_functions = collectVolumeReducingFunctionsToKeepBelow(expression, sort_column_nodes, /*is_filter=*/ false);
+        functions_to_keep_below = collectVolumeReducingFunctionsToKeepBelow(expression, sort_column_nodes, /*is_filter=*/ false);
     }
+
+    /// A function that depends on the other rows, such as `rowNumberInAllBlocks`, must see them in the order before the sort.
+    for (const auto & node : expression.getNodes())
+        if (hasRowDependentFunctions(node))
+            functions_to_keep_below.insert(&node);
+
     auto [needed_for_sorting, unneeded_for_sorting, _]
-        = expression.splitActionsBySortingDescription(sort_columns, std::move(volume_reducing_functions));
+        = expression.splitActionsBySortingDescription(sort_columns, std::move(functions_to_keep_below));
 
     // No calculations can be postponed.
     if (unneeded_for_sorting.trivial())

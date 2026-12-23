@@ -273,12 +273,22 @@ static bool isRowDependentFunction(const IFunctionBase & function)
     return false;
 }
 
+static bool isRowDependentNode(const ActionsDAG::Node & node)
+{
+    return !allNodeFunctions(node, [](const IFunctionBase & function) { return !isRowDependentFunction(function); });
+}
+
+bool hasRowDependentFunctions(const ActionsDAG::Node & node)
+{
+    /// The body of a lambda runs in the function that takes it as an argument.
+    return isRowDependentNode(node)
+        || std::ranges::any_of(node.children, [](const ActionsDAG::Node * child)
+            { return WhichDataType(child->result_type).isFunction() && isRowDependentNode(*child); });
+}
+
 bool hasRowDependentFunctions(const ActionsDAG & dag)
 {
-    return std::ranges::any_of(dag.getNodes(), [](const ActionsDAG::Node & node)
-    {
-        return !allNodeFunctions(node, [](const IFunctionBase & function) { return !isRowDependentFunction(function); });
-    });
+    return std::ranges::any_of(dag.getNodes(), isRowDependentNode);
 }
 
 /// The reader fills the default of a column that is missing in a part, or NULL in it, after PREWHERE, on the rows that passed it.
