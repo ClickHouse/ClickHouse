@@ -10,7 +10,7 @@
 #include <Common/ZooKeeper/KeeperException.h>
 #include <Core/BackgroundSchedulePool.h>
 #include <Interpreters/Context.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <Parsers/ASTQueryParameter.h>
 #include <Parsers/ASTCreateRewriteRuleQuery.h>
 #include <Parsers/ASTAlterRewriteRuleQuery.h>

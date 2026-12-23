@@ -793,7 +793,7 @@ bool RewriteRulesStorage::waitUpdate()
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Periodic updates are not supported");
     }
 
-    const auto & config = Context::getGlobalContextInstance()->getConfigRef();
+    const auto & config = Context::getGlobalContextInstance()->getConfigRefSlow();
     const size_t timeout = config.getUInt(rewrite_rules_storage_config_path + ".update_timeout_ms", 5000);
 
     return impl_storage->waitUpdate(timeout);
@@ -801,7 +801,7 @@ bool RewriteRulesStorage::waitUpdate()
 
 std::unique_ptr<RewriteRulesStorage> RewriteRulesStorage::create(const ContextPtr & context_)
 {
-    const auto & config = context_->getConfigRef();
+    const auto & config = context_->getConfigRefSlow();
     const auto storage_type = config.getString(rewrite_rules_storage_config_path + ".type", "local");
 
     if (storage_type == "local")

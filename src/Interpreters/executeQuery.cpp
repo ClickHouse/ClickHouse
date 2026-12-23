@@ -3388,7 +3388,11 @@ static BlockIO executeQueryImpl(
             /// messages of the rewritten query (an error in its analysis or execution) can quote them, so hide them
             /// too. The background run of a rewritten query parsed the rewritten text and attached them above.
             if (!flags.rewritten_query_origin && out_ast->hasSecretParts())
-                CurrentThread::attachQuerySecrets(collectHiddenValues(out_ast->formatWithSecretsOneLine(), formatHidingSecretsOnly(*out_ast)));
+            {
+                HiddenSecretsCollector hidden_secrets;
+                formatHidingSecretsOnly(*out_ast, hidden_secrets);
+                CurrentThread::attachQuerySecrets(std::move(hidden_secrets).extractValues());
+            }
 
             context->setRewrittenByQueryRules(true);
             /// The query is only described (its result header is read, and the pipeline is never run), so the rewrite
