@@ -36,7 +36,7 @@ HASHED_SK="CREATE OR REPLACE DICTIONARY ${DB}.d (k String, v UInt64) PRIMARY KEY
 NB_S="CREATE OR REPLACE DICTIONARY ${DB}.d (ngram String, class_id String, count UInt64) PRIMARY KEY ngram SOURCE(CLICKHOUSE(TABLE 't_nb_s' DB '${DB}')) LAYOUT(COMPLEX_KEY_HASHED()) LIFETIME(0)"
 NB_U="CREATE OR REPLACE DICTIONARY ${DB}.d (ngram String, class_id UInt32 DEFAULT 0, count UInt64 DEFAULT 0) PRIMARY KEY ngram SOURCE(CLICKHOUSE(TABLE 't_nb_u' DB '${DB}')) LAYOUT(NAIVE_BAYES(class_attribute 'class_id' n 1 mode 'token' alpha 1.0)) LIFETIME(0)"
 
-SETTINGS="SETTINGS max_block_size = 10, max_threads = 1, max_execution_time = 20 FORMAT Null"
+SETTINGS="SETTINGS max_block_size = 10, max_threads = 1, max_execution_time = 20 FORMAT TSV"
 
 function read_rows()
 {
@@ -55,7 +55,8 @@ function wait_read_rows()
     done
 }
 
-# run_case NAME CREATE_DDL QUERY CHANGE_DDL: runs QUERY, runs CHANGE_DDL once QUERY reads blocks, prints the error of QUERY.
+# run_case NAME CREATE_DDL QUERY CHANGE_DDL: runs QUERY, runs CHANGE_DDL once QUERY reads blocks,
+# prints whether QUERY returned rows and the error of QUERY.
 function run_case()
 {
     local name=$1 create=$2 query=$3 change=$4
@@ -64,28 +65,38 @@ function run_case()
     $CLICKHOUSE_CLIENT -q "$create"
     $CLICKHOUSE_CLIENT --query_id "$query_id" -q "$query $SETTINGS" > "$out" 2>&1 &
     local pid=$!
-    wait_read_rows "$query_id" "$pid" 1
+    # With 10-row blocks, 50 rows read means the earlier blocks already went through the dictionary function.
+    wait_read_rows "$query_id" "$pid" 50
     $CLICKHOUSE_CLIENT -q "$change"
 
-    if [ "$change" == "SYSTEM RELOAD DICTIONARY ${DB}.d" ]; then
-        # Three more blocks from the reloaded dictionary, then stop the query.
+    local reload=0
+    if [[ "$change" == *"SYSTEM RELOAD DICTIONARY"* ]]; then
+        reload=1
+        # Several more blocks from the reloaded dictionary, then stop the query.
         local rows
         rows=$(read_rows "$query_id")
-        wait_read_rows "$query_id" "$pid" $(( ${rows:-0} + 30 ))
+        wait_read_rows "$query_id" "$pid" $(( ${rows:-0} + 60 ))
         $CLICKHOUSE_CLIENT -q "KILL QUERY WHERE query_id = '$query_id' SYNC FORMAT Null"
     fi
     wait "$pid"
 
-    local error
+    local error served
     error=$(grep -m1 'Code: ' "$out" | grep -oE '\([A-Z_]+\)' | tail -1 | tr -d '()')
-    echo "$name: ${error:-no error}"
+    served=$(grep -c '^row' "$out")
+    if [ "$reload" -eq 1 ]; then
+        local new
+        new=$(awk -F'\t' '$1 == "row" && $2 >= 100' "$out" | head -1)
+        echo "$name: $([ "$served" -gt 0 ] && echo served || echo 'not served'), $([ -n "$new" ] && echo 'new values served' || echo 'new values not served'), ${error:-no error}"
+    else
+        echo "$name: $([ "$served" -gt 0 ] && echo served || echo 'not served'), ${error:-no error}"
+    fi
 }
 
-run_case A "$FLAT_U" "SELECT dictGet('${DB}.d', 'v', toNullable(number % 16 + sleepEachRow(0.01))) FROM system.numbers" "$FLAT_S"
-run_case B "$FLAT_TUPLE" "SELECT e.a FROM (SELECT dictGet('${DB}.d', 'j', toNullable(number % 256 + sleepEachRow(0.01))) AS e FROM system.numbers)" "$FLAT_NUM"
-run_case C "$FLAT_U" "SELECT dictGetOrNull('${DB}.d', 'v', number % 16 + sleepEachRow(0.01)) FROM system.numbers" "$FLAT_S"
-run_case D "$HASHED_U" "SELECT dictGetKeys('${DB}.d', 'v', number % 16 + sleepEachRow(0.01)) FROM system.numbers" "$HASHED_SK"
-run_case E "$NB_S" "SELECT dictGet('${DB}.d', 'class_id', concat('good ', toString(number % 3 + sleepEachRow(0.01)))) FROM system.numbers" "$NB_U"
-run_case F "$FLAT_U" "SELECT dictGet('${DB}.d', 'v', toNullable(number % 16 + sleepEachRow(0.01))) FROM system.numbers" "SYSTEM RELOAD DICTIONARY ${DB}.d"
+run_case A "$FLAT_U" "SELECT 'row', dictGet('${DB}.d', 'v', toNullable(number % 16 + sleepEachRow(0.01))) FROM system.numbers" "$FLAT_S"
+run_case B "$FLAT_TUPLE" "SELECT 'row', e.a FROM (SELECT dictGet('${DB}.d', 'j', toNullable(number % 256 + sleepEachRow(0.01))) AS e FROM system.numbers)" "$FLAT_NUM"
+run_case C "$FLAT_U" "SELECT 'row', dictGetOrNull('${DB}.d', 'v', number % 16 + sleepEachRow(0.01)) FROM system.numbers" "$FLAT_S"
+run_case D "$HASHED_U" "SELECT 'row', dictGetKeys('${DB}.d', 'v', number % 16 + sleepEachRow(0.01)) FROM system.numbers" "$HASHED_SK"
+run_case E "$NB_S" "SELECT 'row', dictGet('${DB}.d', 'class_id', concat('good ', toString(number % 3 + sleepEachRow(0.01)))) FROM system.numbers" "$NB_U"
+run_case F "$FLAT_U" "SELECT 'row', dictGet('${DB}.d', 'v', toNullable(number % 16 + sleepEachRow(0.01))) FROM system.numbers" "TRUNCATE TABLE ${DB}.t_u; INSERT INTO ${DB}.t_u SELECT number, number + 100 FROM numbers(16); SYSTEM RELOAD DICTIONARY ${DB}.d"
 
 $CLICKHOUSE_CLIENT -q "DROP DICTIONARY ${DB}.d"
