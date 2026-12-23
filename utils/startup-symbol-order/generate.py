@@ -60,6 +60,9 @@ TRAINING_QUERIES = [
     "SELECT s FROM train WHERE s != '' ORDER BY t LIMIT 10",
     "SELECT toStartOfMinute(t) AS m, count() FROM train WHERE k = 62 AND d >= '2024-03-01' AND d <= '2024-03-31' "
     "GROUP BY m ORDER BY m LIMIT 10",
+    "SELECT dateTrunc('hour', t) AS h, sum(u) FROM train WHERE k BETWEEN 20 AND 33 AND i = 0 GROUP BY h ORDER BY h LIMIT 25",
+    "SELECT i, k, count() FROM train WHERE k = 30 AND d BETWEEN '2024-01-03' AND '2024-01-21' AND i != 0 "
+    "GROUP BY i, k ORDER BY count() DESC LIMIT 20",
 ]
 
 
@@ -82,6 +85,7 @@ TRAINING_FORMAT_SELECT = (
 TRAINING_FORMAT_QUERIES = TRAINING_QUERIES + [
     "SELECT k32, count() AS c FROM train WHERE k32 > 0 GROUP BY k32 ORDER BY c DESC LIMIT 10",
     "SELECT sum(u64), avg(k32) FROM train WHERE u64 = 4242",
+    "SELECT k32, count() FROM train WHERE k32 = 30 AND d BETWEEN '2024-01-03' AND '2024-01-21' AND i = 0 GROUP BY k32",
 ]
 
 
