@@ -1,0 +1,372 @@
+#include <base/clickhouseGetEnv.h>
+#include <Common/Kerberos/Keytab.h>
+
+#include <Common/Exception.h>
+
+#include <gtest/gtest.h>
+
+#include <climits>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+
+using namespace DB;
+using namespace DB::Kerberos;
+
+namespace
+{
+
+/// Produced by `ktutil`: alice kvno 1 aes128; HTTP/host.example.com kvno 2 aes256, kvno 3 aes256, kvno 3 rc4; bob kvno 7 aes128.
+constexpr std::string_view MIT_KEYTAB_HEX =
+    "0502000000370001000b4558414d504c452e434f4d0005616c696365000000016b2b104e0100110010111111111111111111"
+    "1111111111111100000001000000580002000b4558414d504c452e434f4d0004485454500010686f73742e6578616d706c65"
+    "2e636f6d000000016b2b104e0200120020222222222222222222222222222222222222222222222222222222222222222200"
+    "000002000000580002000b4558414d504c452e434f4d0004485454500010686f73742e6578616d706c652e636f6d00000001"
+    "6b2b104e03001200203333333333333333333333333333333333333333333333333333333333333333000000030000004800"
+    "02000b4558414d504c452e434f4d0004485454500010686f73742e6578616d706c652e636f6d000000016b2b104e03001700"
+    "104444444444444444444444444444444400000003000000350001000b4558414d504c452e434f4d0003626f62000000016b"
+    "2b104e07001100105555555555555555555555555555555500000007";
+
+
+String fromHex(std::string_view hex)
+{
+    auto digit = [](char c) { return c <= '9' ? c - '0' : c - 'a' + 10; };
+    String result;
+    for (size_t i = 0; i + 1 < hex.size(); i += 2)
+        result.push_back(static_cast<char>(digit(hex[i]) * 16 + digit(hex[i + 1])));
+    return result;
+}
+
+void put16(String & out, UInt16 value)
+{
+    out.push_back(static_cast<char>(value >> 8));
+    out.push_back(static_cast<char>(value));
+}
+
+void put32(String & out, UInt32 value)
+{
+    put16(out, static_cast<UInt16>(value >> 16));
+    put16(out, static_cast<UInt16>(value));
+}
+
+void putName(String & out, const String & value)
+{
+    put16(out, static_cast<UInt16>(value.size()));
+    out += value;
+}
+
+/// One entry without the record length.
+String makeEntry(
+    const String & realm, const std::vector<String> & components, UInt32 kvno8, Int16 enctype, const String & key,
+    std::optional<UInt32> kvno32 = {})
+{
+    String entry;
+    put16(entry, static_cast<UInt16>(components.size()));
+    putName(entry, realm);
+    for (const auto & component : components)
+        putName(entry, component);
+    put32(entry, 1);
+    put32(entry, 1700000000);
+    entry.push_back(static_cast<char>(kvno8));
+    put16(entry, static_cast<UInt16>(enctype));
+    putName(entry, key);
+    if (kvno32)
+        put32(entry, *kvno32);
+    return entry;
+}
+
+String record(const String & entry)
+{
+    String out;
+    put32(out, static_cast<UInt32>(entry.size()));
+    return out + entry;
+}
+
+String keytabOf(const std::vector<String> & records)
+{
+    String out = "\x05\x02";
+    for (const auto & item : records)
+        out += item;
+    return out;
+}
+
+PrincipalName http()
+{
+    return PrincipalName::parse("HTTP/host.example.com@EXAMPLE.COM");
+}
+
+struct EnvironmentGuard
+{
+    EnvironmentGuard(const char * name_, const char * value) : name(name_)
+    {
+        if (const char * old = clickhouseGetEnv(name_))
+            saved = old;
+        /// `unsetenv` is not available in this build; an empty value means the same for the code under test.
+        ::setenv(name_, value ? value : "", 1); // NOLINT(concurrency-mt-unsafe)
+    }
+
+    ~EnvironmentGuard()
+    {
+        ::setenv(name, saved ? saved->c_str() : "", 1); // NOLINT(concurrency-mt-unsafe)
+    }
+
+    const char * name;
+    std::optional<String> saved;
+};
+
+}
+
+TEST(KerberosKeytab, ParseMitFile)
+{
+    Keytab keytab = Keytab::parse(fromHex(MIT_KEYTAB_HEX));
+    const auto & entries = keytab.getEntries();
+    ASSERT_EQ(entries.size(), 5u);
+
+    EXPECT_EQ(entries[0].principal.toString(), "alice@EXAMPLE.COM");
+    EXPECT_EQ(entries[0].principal.type, NameType::PRINCIPAL);
+    EXPECT_EQ(entries[0].kvno, 1u);
+    EXPECT_EQ(entries[0].timestamp, 0x6b2b104eu);
+    EXPECT_EQ(entries[0].key.type, 17);
+    EXPECT_EQ(entries[0].key.value, String(16, '\x11'));
+
+    EXPECT_EQ(entries[1].principal.toString(), "HTTP/host.example.com@EXAMPLE.COM");
+    EXPECT_EQ(entries[1].kvno, 2u);
+    EXPECT_EQ(entries[1].key.type, 18);
+    EXPECT_EQ(entries[1].key.value, String(32, '\x22'));
+    EXPECT_EQ(entries[3].key.type, 23);
+    EXPECT_EQ(entries[4].principal.toString(), "bob@EXAMPLE.COM");
+
+    EXPECT_EQ(keytab.getPrincipals().size(), 3u);
+    EXPECT_TRUE(keytab.hasAnySupportedKey());
+}
+
+TEST(KerberosKeytab, LookupSkipsUnsupportedAndOrdersByVersion)
+{
+    Keytab keytab = Keytab::parse(fromHex(MIT_KEYTAB_HEX));
+
+    auto keys = keytab.findKeys(http());
+    ASSERT_EQ(keys.size(), 2u);
+    EXPECT_EQ(keys[0]->kvno, 3u);
+    EXPECT_EQ(keys[1]->kvno, 2u);
+    for (const auto * key : keys)
+        EXPECT_EQ(key->key.type, 18);
+
+    EXPECT_EQ(keytab.findKeys(http(), 18, 2).size(), 1u);
+    EXPECT_EQ(keytab.findKeys(http(), 18, 2)[0]->kvno, 2u);
+    EXPECT_TRUE(keytab.findKeys(http(), 17).empty());
+    EXPECT_TRUE(keytab.findKeys(http(), 23).empty());
+    EXPECT_TRUE(keytab.findKeys(http(), 0, 4).empty());
+
+    auto types = keytab.getEncryptionTypes(http());
+    ASSERT_EQ(types.size(), 2u);
+    EXPECT_EQ(types[0], 18);
+    EXPECT_EQ(types[1], 23);
+
+    EXPECT_TRUE(keytab.hasSupportedKey(http()));
+    EXPECT_FALSE(keytab.hasSupportedKey(PrincipalName::parse("HTTP/other.example.com@EXAMPLE.COM")));
+    EXPECT_FALSE(keytab.hasSupportedKey(PrincipalName::parse("HTTP/host.example.com@OTHER.COM")));
+
+    EXPECT_EQ(keytab.findAllKeys().size(), 4u);
+    EXPECT_EQ(keytab.findAllKeys(17).size(), 2u);
+    EXPECT_EQ(keytab.findAllKeys()[0]->kvno, 7u);
+}
+
+TEST(KerberosKeytab, NameTypeIsIgnored)
+{
+    Keytab keytab = Keytab::parse(fromHex(MIT_KEYTAB_HEX));
+    PrincipalName principal = http();
+    principal.type = NameType::SRV_HST;
+    EXPECT_EQ(keytab.findKeys(principal).size(), 2u);
+}
+
+TEST(KerberosKeytab, OnlyUnsupportedKeys)
+{
+    String data = keytabOf({record(makeEntry("EXAMPLE.COM", {"rc4"}, 1, 23, String(16, 'k')))});
+    Keytab keytab = Keytab::parse(data);
+    ASSERT_EQ(keytab.getEntries().size(), 1u);
+    EXPECT_FALSE(keytab.hasAnySupportedKey());
+    EXPECT_FALSE(keytab.hasSupportedKey(PrincipalName::parse("rc4@EXAMPLE.COM")));
+    EXPECT_EQ(keytab.getEncryptionTypes(PrincipalName::parse("rc4@EXAMPLE.COM")).at(0), 23);
+}
+
+TEST(KerberosKeytab, HolesAndEmptyKeytab)
+{
+    EXPECT_TRUE(Keytab::parse(String("\x05\x02", 2)).getEntries().empty());
+
+    String hole;
+    put32(hole, static_cast<UInt32>(-10));
+    hole += String(10, '\0');
+    String data = keytabOf({hole, record(makeEntry("EXAMPLE.COM", {"a"}, 5, 18, String(32, 'x'))), hole});
+    Keytab keytab = Keytab::parse(data);
+    ASSERT_EQ(keytab.getEntries().size(), 1u);
+    EXPECT_EQ(keytab.getEntries()[0].kvno, 5u);
+}
+
+TEST(KerberosKeytab, EntryShorterThanItsRecord)
+{
+    /// An entry that replaced a larger hole is followed by zero fill; the zero 32-bit key version changes nothing.
+    String entry = makeEntry("EXAMPLE.COM", {"a"}, 5, 18, String(32, 'x')) + String(9, '\0');
+    Keytab keytab = Keytab::parse(keytabOf({record(entry), record(makeEntry("EXAMPLE.COM", {"b"}, 6, 18, String(32, 'y')))}));
+    ASSERT_EQ(keytab.getEntries().size(), 2u);
+    EXPECT_EQ(keytab.getEntries()[0].kvno, 5u);
+    EXPECT_EQ(keytab.getEntries()[1].kvno, 6u);
+}
+
+TEST(KerberosKeytab, FullKeyVersionOverrides)
+{
+    Keytab keytab = Keytab::parse(keytabOf({record(makeEntry("EXAMPLE.COM", {"a"}, 44, 18, String(32, 'x'), 300))}));
+    EXPECT_EQ(keytab.getEntries().at(0).kvno, 300u);
+
+    /// A request for the version 300 finds it, a request for 44 does not, as the version is 300.
+    PrincipalName principal = PrincipalName::parse("a@EXAMPLE.COM");
+    EXPECT_EQ(keytab.findKeys(principal, 0, 300).size(), 1u);
+    EXPECT_TRUE(keytab.findKeys(principal, 0, 44).empty());
+
+    /// The truncated 8-bit version of a long key version is accepted when no exact match exists.
+    Keytab truncated = Keytab::parse(keytabOf({record(makeEntry("EXAMPLE.COM", {"a"}, 44, 18, String(32, 'x')))}));
+    EXPECT_EQ(truncated.findKeys(principal, 0, 300).size(), 1u);
+}
+
+TEST(KerberosKeytab, ZeroLengthEndsTheList)
+{
+    String data = keytabOf({record(makeEntry("EXAMPLE.COM", {"a"}, 1, 18, String(32, 'x')))});
+    put32(data, 0);
+    data += "garbage after the end";
+    EXPECT_EQ(Keytab::parse(data).getEntries().size(), 1u);
+}
+
+TEST(KerberosKeytab, WrongVersions)
+{
+    EXPECT_THROW(Keytab::parse(""), Exception);
+    EXPECT_THROW(Keytab::parse("\x05"), Exception);
+    EXPECT_THROW(Keytab::parse(String("\x04\x02", 2)), Exception);
+    EXPECT_THROW(Keytab::parse(String("\x05\x03", 2)), Exception);
+    EXPECT_THROW(Keytab::parse(String("\x05\x00", 2)), Exception);
+    try
+    {
+        Keytab::parse(String("\x05\x01", 2));
+        FAIL();
+    }
+    catch (const Exception & e)
+    {
+        EXPECT_NE(String(e.what()).find("0x0501"), String::npos);
+    }
+}
+
+TEST(KerberosKeytab, MalformedRecords)
+{
+    String valid = makeEntry("EXAMPLE.COM", {"a"}, 1, 18, String(32, 'x'));
+
+    /// Length beyond the file.
+    String too_long;
+    put32(too_long, 1000);
+    EXPECT_THROW(Keytab::parse(keytabOf({too_long + valid})), Exception);
+    String huge;
+    put32(huge, INT_MAX);
+    EXPECT_THROW(Keytab::parse(keytabOf({huge + valid})), Exception);
+
+    /// Negative lengths beyond the file and the minimal one.
+    String negative;
+    put32(negative, static_cast<UInt32>(-1000));
+    EXPECT_THROW(Keytab::parse(keytabOf({negative + valid})), Exception);
+    String minimal;
+    put32(minimal, static_cast<UInt32>(INT_MIN));
+    EXPECT_THROW(Keytab::parse(keytabOf({minimal + valid})), Exception);
+
+    /// A partial length at the end.
+    EXPECT_THROW(Keytab::parse(keytabOf({record(valid), String("\x00\x00", 2)})), Exception);
+
+    /// The record is shorter than its content: the content must not be read from the next record.
+    String cut = record(valid);
+    cut[3] = static_cast<char>(valid.size() - 5);
+    EXPECT_THROW(Keytab::parse(keytabOf({cut, record(valid)})), Exception);
+
+    /// A component count that does not fit the record.
+    String many;
+    put16(many, 65535);
+    many += valid.substr(2);
+    EXPECT_THROW(Keytab::parse(keytabOf({record(many)})), Exception);
+    String no_components = valid;
+    no_components[0] = 0;
+    no_components[1] = 0;
+    EXPECT_THROW(Keytab::parse(keytabOf({record(no_components)})), Exception);
+
+    /// A key longer than the record, and an empty key.
+    String long_key = makeEntry("EXAMPLE.COM", {"a"}, 1, 18, String(32, 'x'));
+    long_key[long_key.size() - 33] = 0x7f;
+    EXPECT_THROW(Keytab::parse(keytabOf({record(long_key)})), Exception);
+    EXPECT_THROW(Keytab::parse(keytabOf({record(makeEntry("EXAMPLE.COM", {"a"}, 1, 18, ""))})), Exception);
+    EXPECT_THROW(Keytab::parse(keytabOf({record(makeEntry("", {"a"}, 1, 18, "k"))})), Exception);
+}
+
+TEST(KerberosKeytab, EveryTruncationIsSafe)
+{
+    String data = fromHex(MIT_KEYTAB_HEX);
+    size_t full = Keytab::parse(data).getEntries().size();
+    for (size_t size = 0; size < data.size(); ++size)
+    {
+        try
+        {
+            Keytab keytab = Keytab::parse(std::string_view(data).substr(0, size));
+            /// A cut on a record boundary is a valid shorter keytab.
+            EXPECT_LT(keytab.getEntries().size(), full) << size;
+        }
+        catch (const Exception &)
+        {
+        }
+    }
+}
+
+TEST(KerberosKeytab, SizeLimit)
+{
+    String data = "\x05\x02";
+    data.resize(16 * 1024 * 1024 + 1, '\0');
+    EXPECT_THROW(Keytab::parse(data), Exception);
+}
+
+TEST(KerberosKeytab, LoadFromFile)
+{
+    namespace fs = std::filesystem;
+    fs::path directory = fs::temp_directory_path() / ("kerberos_keytab_test_" + std::to_string(::getpid()));
+    fs::create_directories(directory);
+    String path = (directory / "test.keytab").string();
+    {
+        String data = fromHex(MIT_KEYTAB_HEX);
+        std::ofstream out(path, std::ios::binary);
+        out.write(data.data(), static_cast<std::streamsize>(data.size()));
+    }
+
+    EXPECT_EQ(Keytab::loadFromFile(path).getEntries().size(), 5u);
+    EXPECT_EQ(Keytab::loadFromFile("FILE:" + path).getEntries().size(), 5u);
+    EXPECT_EQ(Keytab::loadFromFile("WRFILE:" + path).getEntries().size(), 5u);
+
+    EXPECT_THROW(Keytab::loadFromFile("MEMORY:test"), Exception);
+    EXPECT_THROW(Keytab::loadFromFile("SRVTAB:" + path), Exception);
+    EXPECT_THROW(Keytab::loadFromFile("FILE:"), Exception);
+    EXPECT_THROW(Keytab::loadFromFile((directory / "missing").string()), Exception);
+    EXPECT_THROW(Keytab::loadFromFile(directory.string()), Exception);
+    try
+    {
+        Keytab::loadFromFile("MEMORY:test");
+        FAIL();
+    }
+    catch (const Exception & e)
+    {
+        EXPECT_NE(String(e.what()).find("MEMORY"), String::npos);
+    }
+
+    fs::remove_all(directory);
+}
+
+TEST(KerberosKeytab, DefaultName)
+{
+    {
+        EnvironmentGuard guard("KRB5_KTNAME", "FILE:/from/env");
+        EXPECT_EQ(resolveDefaultKeytabName("FILE:/configured"), "FILE:/from/env");
+    }
+    EnvironmentGuard guard("KRB5_KTNAME", nullptr);
+    EXPECT_EQ(resolveDefaultKeytabName("FILE:/configured"), "FILE:/configured");
+    EXPECT_EQ(resolveDefaultKeytabName(""), "FILE:/etc/krb5.keytab");
+    ::setenv("KRB5_KTNAME", "", 1); // NOLINT(concurrency-mt-unsafe)
+    EXPECT_EQ(resolveDefaultKeytabName(""), "FILE:/etc/krb5.keytab");
+}

@@ -1,0 +1,112 @@
+#pragma once
+
+#include <base/types.h>
+#include <Common/VectorWithMemoryTracking.h>
+
+#include <functional>
+#include <string_view>
+
+/// Our own implementation of the part of Kerberos 5 that ClickHouse uses (RFC 4120, RFC 4121).
+namespace DB::Kerberos
+{
+
+/// The encryption types we support (RFC 3962 and RFC 8009). Everything else is refused.
+enum class EncryptionType : Int32
+{
+    AES128_CTS_HMAC_SHA1_96 = 17,
+    AES256_CTS_HMAC_SHA1_96 = 18,
+    AES128_CTS_HMAC_SHA256_128 = 19,
+    AES256_CTS_HMAC_SHA384_192 = 20,
+};
+
+bool isSupportedEncryptionType(Int32 type);
+
+/// The name used in `krb5.conf`, also for the types we refuse; `etype N` for unknown ones.
+String encryptionTypeName(Int32 type);
+
+/// Parses a name or an alias from `krb5.conf` (`aes256-cts`, `aes256-cts-hmac-sha1-96`, `rc4-hmac`, ...). Returns 0 if unknown.
+Int32 encryptionTypeFromName(std::string_view name);
+
+/// Principal name types (RFC 4120, section 6.2).
+namespace NameType
+{
+    constexpr Int32 UNKNOWN = 0;
+    constexpr Int32 PRINCIPAL = 1;
+    constexpr Int32 SRV_INST = 2;
+    constexpr Int32 SRV_HST = 3;
+}
+
+struct PrincipalName
+{
+    Int32 type = NameType::PRINCIPAL;
+    VectorWithMemoryTracking<String> components;
+    String realm;
+
+    /// Parses `name/instance@REALM` with the backslash escapes of `krb5_parse_name`. Without `@` the realm is `default_realm`.
+    static PrincipalName parse(std::string_view text, std::string_view default_realm = {});
+
+    /// The reverse of `parse`.
+    String toString() const;
+    String toStringWithoutRealm() const;
+
+    /// Name types are not compared (RFC 4120, section 6.2).
+    bool operator==(const PrincipalName & other) const { return realm == other.realm && components == other.components; }
+
+    /// True for `krbtgt/X@Y`.
+    bool isTicketGrantingService() const;
+
+    /// `krbtgt/target_realm@issuing_realm`
+    static PrincipalName ticketGrantingService(std::string_view target_realm, std::string_view issuing_realm);
+};
+
+struct EncryptionKey
+{
+    Int32 type = 0;
+    String value;
+};
+
+/// Ticket flags (RFC 4120, section 5.3) as the 32-bit value stored in credential caches.
+namespace TicketFlag
+{
+    constexpr UInt32 FORWARDABLE = 0x40000000;
+    constexpr UInt32 FORWARDED = 0x20000000;
+    constexpr UInt32 PROXIABLE = 0x10000000;
+    constexpr UInt32 PROXY = 0x08000000;
+    constexpr UInt32 INVALID = 0x01000000;
+    constexpr UInt32 RENEWABLE = 0x00800000;
+    constexpr UInt32 INITIAL = 0x00400000;
+    constexpr UInt32 PRE_AUTHENT = 0x00200000;
+}
+
+/// A ticket together with what its owner needs to use it.
+struct Credential
+{
+    PrincipalName client;
+    PrincipalName server;
+    EncryptionKey session_key;
+
+    /// Seconds since the epoch, 0 if absent.
+    Int64 auth_time = 0;
+    Int64 start_time = 0;
+    Int64 end_time = 0;
+    Int64 renew_till = 0;
+
+    UInt32 ticket_flags = 0;
+
+    /// DER encoding of the `Ticket`.
+    String ticket;
+};
+
+struct Time
+{
+    Int64 seconds = 0;
+    Int32 microseconds = 0;
+};
+
+/// The time all Kerberos code uses for clock skew and lifetime checks.
+Time currentTime();
+
+/// For tests: replaces the time source. An empty function restores the system clock.
+void setTimeSourceForTests(std::function<Time()> source);
+
+}
