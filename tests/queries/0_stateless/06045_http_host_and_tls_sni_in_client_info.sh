@@ -22,10 +22,11 @@ NORMALIZED="
 # What a query sees about itself.
 OWN_VALUES="SELECT ${NORMALIZED} FROM system.processes WHERE query_id = queryID()"
 
-# What a shard sees about the query that it got from the initiator.
+# What a shard sees about the query that it got from the initiator. The `DESC` that `remote` sends first can still
+# be listed there, so the query on the shard reads its own entry.
 function values_on_shard()
 {
-    echo "SELECT ${NORMALIZED} FROM $1('127.0.0.2', system.processes) WHERE initial_query_id = initialQueryID() AND NOT is_initial_query"
+    echo "SELECT ${NORMALIZED} FROM $1('127.0.0.2', system.processes) WHERE initial_query_id = initialQueryID() AND NOT is_initial_query AND query_id = queryID()"
 }
 
 function url_path()

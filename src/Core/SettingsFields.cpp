@@ -47,7 +47,7 @@ namespace
 
         /// The type and its serialization do not depend on the value, and every query parses the settings
         /// it was sent, so building them per call showed up in profiles.
-        static const DataTypeMap type_map(std::make_shared<DataTypeString>(), std::make_shared<DataTypeString>());
+        static const DataTypeMap type_map(make_intrusive<DataTypeString>(), make_intrusive<DataTypeString>());
         static const auto serialization = type_map.getDefaultSerialization();
 
         auto column = type_map.createColumn();
@@ -552,17 +552,20 @@ void SettingFieldTimezone::readBinary(ReadBuffer & in)
 {
     String str;
     readStringBinaryGrowing(str, in);
-    *this = std::move(str);
+    *this = str;
 }
 
-void SettingFieldTimezone::validateTimezone(const std::string & tz_str)
+String SettingFieldTimezone::validatedTimezone(std::string_view tz_str)
 {
     if (tz_str.empty())
-        return;
+        return {};
 
+    /// The name can be an alias - an abbreviation or an offset - and `cctz` knows only canonical names.
+    String canonical_name = DateLUTImpl::normalizeTimeZoneName(tz_str);
     cctz::time_zone validated_tz;
-    if (!DateLUTImpl::isSupportedTimeZoneName(tz_str) || !cctz::load_time_zone(tz_str, &validated_tz))
+    if (canonical_name.empty() || !cctz::load_time_zone(canonical_name, &validated_tz))
         throw DB::Exception(DB::ErrorCodes::BAD_ARGUMENTS, "Invalid time zone: {}", tz_str);
+    return canonical_name;
 }
 
 String SettingFieldCustom::toString(bool show_secrets) const

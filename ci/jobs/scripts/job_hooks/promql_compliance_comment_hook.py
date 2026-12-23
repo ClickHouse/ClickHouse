@@ -35,8 +35,8 @@ def _no_s3_baseline_block() -> str:
         "None of the checked `master` commits had "
         "`REFs/master/<sha>/promql_compliance/promql_compliance_result.json`. "
         "The Prometheus compliance row uses zero as the baseline so you still see current "
-        "scores and deltas. Extended support shows no baseline until a master run uploads "
-        "schema version 2. After a green `master` integration run uploads that "
+        "scores and deltas. Extended support and native histograms show no baseline until a "
+        "master run uploads them. After a green `master` integration run uploads that "
         "object, PRs will compare against the published master snapshot instead.\n"
     )
 

@@ -235,13 +235,13 @@ struct IndexesSerializationType
     [[nodiscard]] DataTypePtr getDataType() const
     {
         if (type == TUInt8)
-            return std::make_shared<DataTypeUInt8>();
+            return make_intrusive<DataTypeUInt8>();
         if (type == TUInt16)
-            return std::make_shared<DataTypeUInt16>();
+            return make_intrusive<DataTypeUInt16>();
         if (type == TUInt32)
-            return std::make_shared<DataTypeUInt32>();
+            return make_intrusive<DataTypeUInt32>();
         if (type == TUInt64)
-            return std::make_shared<DataTypeUInt64>();
+            return make_intrusive<DataTypeUInt64>();
 
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Can't create DataType from IndexesSerializationType.");
     }
@@ -923,6 +923,11 @@ bool SerializationLowCardinality::tryDeserializeTextRaw(IColumn & column, ReadBu
 void SerializationLowCardinality::serializeTextRaw(const IColumn & column, size_t row_num, WriteBuffer & ostr, const FormatSettings & settings) const
 {
     serializeImpl(column, row_num, &ISerialization::serializeTextRaw, ostr, settings);
+}
+
+void SerializationLowCardinality::serializeTextMarkdown(const IColumn & column, size_t row_num, WriteBuffer & ostr, const FormatSettings & settings) const
+{
+    serializeImpl(column, row_num, &ISerialization::serializeTextMarkdown, ostr, settings);
 }
 
 template <typename... Params, typename... Args>

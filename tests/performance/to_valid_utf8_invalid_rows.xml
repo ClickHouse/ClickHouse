@@ -1,0 +1,65 @@
+<test>
+    <settings>
+        <max_threads>1</max_threads>
+    </settings>
+
+    <!-- 15-20% invalid rows with few non-ASCII bytes per row: the rows after such a block are converted one by one. -->
+    <query>
+        SELECT sum(length(toValidUTF8(concat(toString(number), if(cityHash64(number) % 20 &lt; 3, '\xFF', ''))))) AS s
+        FROM numbers(10000000)
+        FORMAT Null
+    </query>
+    <query>
+        SELECT sum(length(toValidUTF8(concat(toString(number), if(cityHash64(number) % 5 = 0, '\xFF', ''))))) AS s
+        FROM numbers(10000000)
+        FORMAT Null
+    </query>
+    <query>
+        SELECT sum(length(toValidUTF8(concat(concat(repeat('ab', 16), toString(number)), if(cityHash64(number) % 5 = 0, '\xFF', ''))))) AS s
+        FROM numbers(5000000)
+        FORMAT Null
+    </query>
+    <query>
+        SELECT sum(length(toValidUTF8(concat(concat('привет', toString(number)), if(cityHash64(number) % 5 = 0, '\xFF', ''))))) AS s
+        FROM numbers(5000000)
+        FORMAT Null
+    </query>
+    <query>
+        SELECT sum(length(toValidUTF8(concat(concat('中文字符', toString(number)), if(cityHash64(number) % 5 = 0, '\xFF', ''))))) AS s
+        FROM numbers(5000000)
+        FORMAT Null
+    </query>
+
+    <!-- Rows that stay in blocks: fewer invalid rows after a block with many, and rows with many non-ASCII bytes, alone, grouped or mixed with short rows. -->
+    <query>
+        SELECT sum(length(toValidUTF8(concat(toString(number),
+            if(if(number % 16640 &lt; 256, cityHash64(number) % 5 = 0, number % 16 = 0), '\xFF', ''))))) AS s
+        FROM numbers(10000000)
+        SETTINGS max_block_size = 16640
+        FORMAT Null
+    </query>
+    <query>
+        SELECT sum(length(toValidUTF8(concat(
+            if(number % 16640 &lt; 256, toString(number), concat(repeat('中文字符', 6), toString(number))),
+            if(cityHash64(number) % 5 = 0, '\xFF', ''))))) AS s
+        FROM numbers(3000000)
+        FORMAT Null
+    </query>
+    <query>
+        SELECT sum(length(toValidUTF8(concat(concat(repeat('привет', 9), toString(number)), if(cityHash64(number) % 5 = 0, '\xFF', ''))))) AS s
+        FROM numbers(3000000)
+        FORMAT Null
+    </query>
+    <query>
+        SELECT sum(length(toValidUTF8(concat(concat(repeat('中文字符', 6), toString(number)), if(cityHash64(number) % 5 = 0, '\xFF', ''))))) AS s
+        FROM numbers(3000000)
+        FORMAT Null
+    </query>
+    <query>
+        SELECT sum(length(toValidUTF8(concat(
+            if(cityHash64(number, 1) % 5 = 0, concat(repeat('привет', 5), toString(number)), toString(number)),
+            if(cityHash64(number) % 5 = 0, '\xFF', ''))))) AS s
+        FROM numbers(10000000)
+        FORMAT Null
+    </query>
+</test>

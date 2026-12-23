@@ -300,6 +300,11 @@ SYSTEM DROP DATABASE REPLICA 'replica_name' [FROM SHARD 'shard_name'] FROM ZKPAT
 
 清除查询条件缓存。
 
+## SYSTEM CLEAR|DROP AI CALL RESULT CACHE {#drop-ai-call-result-cache}
+
+清空 [AI 调用结果缓存](/zh/reference/functions/regular-functions/ai-functions#ai-call-result-cache)，即用于存储 AI 服务提供商响应的缓存。
+其大小通过服务器设置 `ai_call_result_cache_size` 进行配置。
+
 ## SYSTEM CLEAR|DROP ENCRYPTION HEADERS CACHE {#drop-encryption-headers-cache}
 
 清除加密头缓存。该缓存保存从加密文件开头读取的加密头，以避免重复读取；其大小由服务器设置 `encryption_header_cache_size` 配置。
@@ -1056,10 +1061,9 @@ SYSTEM RESTART REPLICA [ON CLUSTER cluster_name] [db.]replicated_merge_tree_fami
 * [页](#drop-page-cache)
 * [列](#drop-columns-cache)
 * [查询条件](#drop-query-condition-cache)
-* [加密头](#drop-encryption-headers-cache)
 * `UNIQUE KEY` 删除 bitmap 缓存
 
-[查询缓存](#drop-query-cache)和[文件系统缓存](#drop-filesystem-cache)则会保留。
+[查询缓存](#drop-query-cache)、[文件系统缓存](#drop-filesystem-cache)和[加密头缓存](#drop-encryption-headers-cache)则会保留。
 
 ### SYSTEM RESTORE DATABASE REPLICA {#restore-database-replica}
 
