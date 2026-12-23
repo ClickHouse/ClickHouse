@@ -159,7 +159,7 @@ class PrintTSVStep : public IQueryPlanStep
 public:
     explicit PrintTSVStep(SharedHeader input_header_)
     {
-        updateInputHeaders({input_header_});
+        updateInputHeaders({std::move(input_header_)});
     }
 
     [[nodiscard]] String getName() const override { return "PrintTSV"; }

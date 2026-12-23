@@ -229,9 +229,10 @@ SetPtr StorageSet::getSet() const
 namespace
 {
 
-void checkSetOperandAccess(const StorageID & storage_id, const Names & column_names, const ContextPtr & context)
+void checkSetOperandAccess(const StorageID & storage_id, const ColumnsDescription & columns, const ContextPtr & context)
 {
-    context->checkAccess(AccessType::SELECT, storage_id, column_names);
+    context->checkAccess(
+        AccessType::SELECT, storage_id, columns.getColumnNamesForSelectAccessCheck(columns.getNamesOfPhysical(), context, storage_id));
 
     auto row_policy_filter
         = context->getRowPolicyFilter(storage_id.getDatabaseName(), storage_id.getTableName(), RowPolicyFilterType::SELECT_FILTER);
@@ -249,7 +250,7 @@ void checkSetOperandAccess(const StorageID & storage_id, const Names & column_na
 void StorageSet::checkNoRowPolicy(const ContextPtr & context) const
 {
     auto metadata_snapshot = getInMemoryMetadataPtr(context, false);
-    checkSetOperandAccess(getStorageID(), metadata_snapshot->getColumns().getNamesOfPhysical(), context);
+    checkSetOperandAccess(getStorageID(), metadata_snapshot->getColumns(), context);
 }
 
 
@@ -266,9 +267,8 @@ std::shared_ptr<StorageSet> getSetStorageFromTable(const StoragePtr & storage, c
             if (context && !alias_ids.empty())
             {
                 const auto metadata = storage_set->getInMemoryMetadataPtr(context, false);
-                const Names column_names = metadata->getColumns().getNamesOfPhysical();
                 for (const auto & alias_id : alias_ids)
-                    checkSetOperandAccess(alias_id, column_names, context);
+                    checkSetOperandAccess(alias_id, metadata->getColumns(), context);
             }
             return storage_set;
         }

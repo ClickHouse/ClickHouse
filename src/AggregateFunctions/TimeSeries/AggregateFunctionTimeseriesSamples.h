@@ -1,5 +1,7 @@
 #pragma once
 
+#include <optional>
+
 #include <algorithm>
 #include <bit>
 #include <memory>
@@ -316,6 +318,14 @@ public:
     {
         sort();
         return std::span<const ChunkPtr>(sorted_chunks.chunks.data(), sorted_chunks.chunks.size());
+    }
+
+    /// A sorted state has no duplicate timestamps, even across chunk boundaries.
+    [[nodiscard]] std::optional<size_t> sizeIfSorted() const
+    {
+        if (!isSorted())
+            return std::nullopt;
+        return sorted_chunks.num_samples + growing_chunk.samples.size();
     }
 
     /// Sorts the samples and returns all of them as one bucket.
