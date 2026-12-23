@@ -21,6 +21,7 @@
 #include <Parsers/ASTTablesInSelectQuery.h>
 
 #include <Storages/AlterCommands.h>
+#include <Storages/StorageAlias.h>
 #include <Storages/StorageView.h>
 #include <Storages/StorageDistributed.h>
 #include <Storages/StorageFactory.h>
@@ -937,12 +938,10 @@ StoragePtr StorageView::getUnderlyingMergeTreeStorageForParallelReplicas(const C
 bool StorageView::readRequiresFullQuery() const
 {
     std::vector<std::pair<ASTPtr, String>> nodes;
-    std::unordered_set<StorageID, StorageID::DatabaseAndTableNameHash, StorageID::DatabaseAndTableNameEqual> visited_views;
+    std::unordered_set<StorageID, StorageID::DatabaseAndTableNameHash, StorageID::DatabaseAndTableNameEqual> visited;
     const auto query_context = CurrentThread::tryGetQueryContext();
     auto add_view_query = [&](const StorageView & view)
     {
-        if (!visited_views.insert(view.getStorageID()).second)
-            return;
         const auto metadata = view.getInMemoryMetadataPtr(query_context, false);
         const auto & inner_query = metadata->getSelectQuery().inner_query;
         if (!inner_query)
@@ -954,6 +953,7 @@ bool StorageView::readRequiresFullQuery() const
             database = query_context->getCurrentDatabase();
         nodes.emplace_back(inner_query, std::move(database));
     };
+    visited.insert(getStorageID());
     add_view_query(*this);
 
     const auto context = Context::getGlobalContextInstance();
@@ -968,13 +968,24 @@ bool StorageView::readRequiresFullQuery() const
             if (storage_id.database_name.empty())
                 storage_id.database_name = database;
 
-            /// A view is expanded here rather than asked, so that each view is traversed once.
-            if (const auto storage = DatabaseCatalog::instance().tryGetTable(storage_id, context); storage)
+            /// A view is expanded and an `Alias` is followed to its target here rather than asked, so that each table
+            /// is traversed once, also when an `Alias` leads back to a view that is already being traversed.
+            auto storage = DatabaseCatalog::instance().tryGetTable(storage_id, context);
+            while (storage && visited.insert(storage->getStorageID()).second)
             {
                 if (const auto view = castStorage<StorageView>(storage, DeferredTable::Load))
+                {
                     add_view_query(*view);
-                else if (storage->readRequiresFullQuery())
+                    break;
+                }
+                if (const auto alias = castStorage<StorageAlias>(storage, DeferredTable::Load))
+                {
+                    storage = alias->tryGetTargetTable();
+                    continue;
+                }
+                if (storage->readRequiresFullQuery())
                     return true;
+                break;
             }
         }
         else
