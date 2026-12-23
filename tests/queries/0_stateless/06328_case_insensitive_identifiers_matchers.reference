@@ -9,6 +9,9 @@
 1	1
 0	2
 1	1
+-- HAVING
+1	1
+1	1
 -- ORDER BY
 -11
 -2
@@ -29,6 +32,13 @@
 10	20
 0	10	0	20
 0	10	0	20
+-- the same, for a list of qualified names in COLUMNS and for STRICT
+20
+20
+0	0	20
+0	0	20
+10	20
+10	20
 -- elements of a Tuple
 1
 1
@@ -51,3 +61,6 @@ Id	V
 0	10
 -- names of one table that differ only in case are ambiguous
 1	2
+-- a constant GROUP BY key is not Nullable in the argument of an aggregate function in APPLY
+0	0
+UInt8	UInt8

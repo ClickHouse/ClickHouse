@@ -33,6 +33,10 @@ SELECT '-- GROUP BY';
 SELECT * REPLACE (intDiv(Id, 10) AS Id), count() FROM g GROUP BY Id ORDER BY ALL;
 SELECT * REPLACE (intDiv(id, 10) AS id), count() FROM g_lower GROUP BY id ORDER BY ALL;
 
+SELECT '-- HAVING';
+SELECT * REPLACE (intDiv(Id, 10) AS Id), count() FROM g GROUP BY Id HAVING Id = 1;
+SELECT * REPLACE (intDiv(id, 10) AS id), count() FROM g_lower GROUP BY id HAVING id = 1;
+
 SELECT '-- ORDER BY';
 SELECT * REPLACE (-Id AS Id) FROM g ORDER BY Id;
 SELECT * REPLACE (-id AS id) FROM g_lower ORDER BY id;
@@ -56,6 +60,14 @@ SELECT * EXCEPT (id) FROM m CROSS JOIN l2;
 SELECT * EXCEPT (id) FROM m_lower CROSS JOIN l2;
 SELECT * REPLACE (0 AS id) FROM m CROSS JOIN l2;
 SELECT * REPLACE (0 AS id) FROM m_lower CROSS JOIN l2;
+
+SELECT '-- the same, for a list of qualified names in COLUMNS and for STRICT';
+SELECT COLUMNS(m.id, l2.id, z) EXCEPT (id) FROM m CROSS JOIN l2;
+SELECT COLUMNS(m_lower.id, l2.id, z) EXCEPT (id) FROM m_lower CROSS JOIN l2;
+SELECT COLUMNS(m.id, l2.id, z) REPLACE (0 AS id) FROM m CROSS JOIN l2;
+SELECT COLUMNS(m_lower.id, l2.id, z) REPLACE (0 AS id) FROM m_lower CROSS JOIN l2;
+SELECT * EXCEPT STRICT (id) FROM m CROSS JOIN l2;
+SELECT * EXCEPT STRICT (id) FROM m_lower CROSS JOIN l2;
 
 CREATE TABLE tup (t Tuple(X UInt8, Y UInt8)) ENGINE = Memory;
 CREATE TABLE tup_lower (t Tuple(x UInt8, y UInt8)) ENGINE = Memory;
@@ -108,3 +120,7 @@ SELECT * EXCEPT (id) FROM both; -- { serverError AMBIGUOUS_IDENTIFIER }
 SELECT * REPLACE (0 AS id) FROM both; -- { serverError AMBIGUOUS_IDENTIFIER }
 SELECT * EXCEPT (arr) FROM aj_both ARRAY JOIN Arr AS q; -- { serverError AMBIGUOUS_IDENTIFIER }
 SELECT * EXCEPT (w) FROM both;
+
+SELECT '-- a constant GROUP BY key is not Nullable in the argument of an aggregate function in APPLY';
+WITH (1, 2) AS k SELECT k.* APPLY anyLast FROM numbers(0) GROUP BY GROUPING SETS ((number, k.1), ()) SETTINGS group_by_use_nulls = 1;
+WITH (1, 2) AS k SELECT k.* APPLY (x -> toTypeName(anyLast(x))) FROM numbers(0) GROUP BY GROUPING SETS ((number, k.1), ()) SETTINGS group_by_use_nulls = 1;
