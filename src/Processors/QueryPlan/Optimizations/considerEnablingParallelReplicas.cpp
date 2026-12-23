@@ -691,10 +691,15 @@ ConditionsOfReads collectConditionsOfReads(QueryPlan::Node & root, bool with_run
                 return;
             auto & conditions = conditions_of_reads[read];
 
+            /// Only the steps index analysis took the conditions from: the walk goes up from the read and stops at the
+            /// first step that is not a filter or an expression, such as a join or an aggregation.
             const auto collected = collectFiltersAndLimitOfSource(stack);
             ActionsDAG::NodeRawConstPtrs filter_nodes;
             for (const auto & filter : collected.filters)
                 filter_nodes.push_back(&filter.dag.findInOutputs(filter.column_name));
+            /// One filter over the columns of the table, as the read builds it for index analysis (see
+            /// `SourceStepWithFilter::applyFilters`), split into conjuncts below: the plans can name the columns
+            /// differently, and split the same conditions differently between the row policy, `PREWHERE` and the filters.
             const auto filter
                 = ActionsDAG::buildFilterActionsDAG(filter_nodes, read->getQueryInfo().buildNodeNameToInputNodeColumn());
             if (!filter)
@@ -884,8 +889,9 @@ bool transplantAnalysisToAllReads(
     /// (`generateRandomStructure`, a SQL function replaced in between), and they were matched only on the subtree the
     /// replicas execute. So the candidate has to apply every condition the single-node plan filters the read by: the
     /// rows that pass those are within the ranges. What the candidate applies beyond them, such as a join runtime
-    /// filter only its join order has, only takes rows out. The conditions are compared as the plans have them now,
-    /// not as they were analyzed: direct read from a text index has rewritten them in both since.
+    /// filter only its join order has, only takes rows out, so the ranges are still enough. Whether the two plans
+    /// compute the same is not decided here but by matching them. The conditions are compared as the plans have them
+    /// now, not as they were analyzed: direct read from a text index has rewritten them in both since.
     const auto single_node_conditions = collectConditionsOfReads(single_node_root, /*with_runtime_filters=*/false);
     const auto replicas_conditions = collectConditionsOfReads(replicas_root, /*with_runtime_filters=*/true);
     for (const auto & [replicas_read, single_node_read] : paired_by_replicas_read)
