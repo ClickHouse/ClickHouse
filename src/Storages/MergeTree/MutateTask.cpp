@@ -953,6 +953,104 @@ static void splitAndModifyMutationCommands(
         return std::nullopt;
     };
 
+    /// MATERIALIZE COLUMN also keeps what an earlier command of this mutation wrote into an ordinary column:
+    /// a MATERIALIZE COLUMN of it, or an UPDATE of it with no later command that may change what its DEFAULT reads.
+    UnorderedMapWithMemoryTracking<String, NameSet> updated_ordinary_columns; /// -> columns its DEFAULT reads
+    NameSet materialized_ordinary_columns;
+    NameSet stored_by_command; /// columns the part does not store that an earlier UPDATE or MATERIALIZE COLUMN wrote
+    const bool has_materialize_column = std::ranges::any_of(
+        commands, [](const auto & command) { return command.type == MutationCommand::Type::MATERIALIZE_COLUMN; });
+    auto is_ordinary = [&](const String & name) { return table_columns.tryGetColumn(GetColumnsOptions::Ordinary, name).has_value(); };
+    MaterializedColumnDependencies materialized_dependencies(table_columns, context);
+    auto part_stores = [&](const String & name)
+    {
+        if (!table_columns.tryGetColumn(GetColumnsOptions::AllPhysical, name))
+            return false;
+        if (stored_by_command.contains(name))
+            return true;
+        const auto name_in_part = nameInPart(name);
+        if (part->getSerializationInfos().isMissingColumn(name_in_part))
+            return true;
+        if (auto column = part->getColumnsDescription().tryGetPhysical(name_in_part); column && part->hasColumnFiles(*column))
+            return true;
+        return std::ranges::any_of(commands, [&](const auto & command)
+        {
+            return command.type == MutationCommand::Type::READ_COLUMN && command.read_for_patch && command.column_name == name;
+        });
+    };
+    auto note_command = [&](const MutationCommand & command)
+    {
+        if (!has_materialize_column)
+            return;
+
+        switch (command.type)
+        {
+            case MutationCommand::Type::UPDATE:
+            {
+                NameSet assigned;
+                if (auto alter = command.ast(); alter && alter->update_assignments)
+                    for (const auto & child : alter->update_assignments->children)
+                        assigned.insert(child->as<ASTAssignment &>().column_name);
+
+                /// It also changes the MATERIALIZED columns it recomputes.
+                NameSet changed = assigned;
+                for (const auto & column : table_columns.getMaterialized())
+                    if (!materialized_dependencies.findColumnsToRecalculate(column.name, assigned).empty())
+                        changed.insert(column.name);
+
+                std::erase_if(updated_ordinary_columns, [&](const auto & entry)
+                {
+                    return std::ranges::any_of(entry.second, [&](const auto & input) { return changed.contains(input); });
+                });
+                /// From here on the part stores the assigned columns.
+                stored_by_command.insert(assigned.begin(), assigned.end());
+                for (const auto & name : assigned)
+                    if (is_ordinary(name))
+                        updated_ordinary_columns[name] = MutationsInterpreter::getColumnsReadByDefault(table_columns, {name}, part_stores, context);
+                break;
+            }
+            case MutationCommand::Type::MATERIALIZE_COLUMN:
+            {
+                const auto & name = command.column_name;
+                if (is_ordinary(name))
+                    materialized_ordinary_columns.insert(name);
+
+                if (!part_stores(name))
+                {
+                    /// From here on the part stores the column, with the value it reads as now.
+                    stored_by_command.insert(name);
+                    for (auto & [column, inputs] : updated_ordinary_columns)
+                        if (inputs.contains(name))
+                            inputs = MutationsInterpreter::getColumnsReadByDefault(table_columns, {column}, part_stores, context);
+                }
+                else if (!is_ordinary(name))
+                {
+                    /// A stored MATERIALIZED column is recomputed.
+                    std::erase_if(updated_ordinary_columns, [&](const auto & entry) { return entry.second.contains(name); });
+                }
+                break;
+            }
+            case MutationCommand::Type::DELETE:
+            case MutationCommand::Type::MATERIALIZE_INDEX:
+            case MutationCommand::Type::MATERIALIZE_PROJECTION:
+            case MutationCommand::Type::MATERIALIZE_STATISTICS:
+            case MutationCommand::Type::DROP_INDEX:
+            case MutationCommand::Type::DROP_PROJECTION:
+            case MutationCommand::Type::DROP_STATISTICS:
+            case MutationCommand::Type::APPLY_DELETED_MASK:
+            case MutationCommand::Type::REWRITE_PARTS:
+                break;
+            default:
+                updated_ordinary_columns.clear();
+                materialized_ordinary_columns.clear();
+                stored_by_command.clear();
+        }
+    };
+    auto written_by_previous_command = [&](const String & name)
+    {
+        return materialized_ordinary_columns.contains(name) || updated_ordinary_columns.contains(name);
+    };
+
     NameSet columns_read_for_patch;
     for (const auto & command : commands)
         if (command.type == MutationCommand::READ_COLUMN && command.read_for_patch)
@@ -997,11 +1095,13 @@ static void splitAndModifyMutationCommands(
                 }
                 /// For ordinary column with default or materialized expression, MATERIALIZE COLUMN should not override past values
                 /// So we only mutate column if `command.column_name` is a default/materialized column or if neither the part nor a patch part stores it
+                /// and no earlier command of this mutation wrote it
                 else
                 {
                     auto column_ordinary = table_columns.getOrdinary().tryGetByName(command.column_name);
                     if (!column_ordinary
-                        || ((!part->tryGetColumnForTable(command.column_name, table_columns) || !part->hasColumnFiles(*column_ordinary))
+                        || (!written_by_previous_command(command.column_name)
+                            && (!part->tryGetColumnForTable(command.column_name, table_columns) || !part->hasColumnFiles(*column_ordinary))
                             && !columns_read_for_patch.contains(command.column_name)))
                     {
                         for_interpreter.push_back(command);
@@ -1138,6 +1238,8 @@ static void splitAndModifyMutationCommands(
                     for_file_renames.push_back(command);
                 }
             }
+
+            note_command(command);
         }
 
         num_for_file_renames_from_commands = for_file_renames.size();
@@ -1336,11 +1438,13 @@ static void splitAndModifyMutationCommands(
                 }
                 /// For ordinary column with default or materialized expression, MATERIALIZE COLUMN should not override past values
                 /// So we only mutate column if `command.column_name` is a default/materialized column or if neither the part nor a patch part stores it
+                /// and no earlier command of this mutation wrote it
                 else
                 {
                     auto column_ordinary = table_columns.getOrdinary().tryGetByName(command.column_name);
                     if (!column_ordinary
-                        || ((!part->tryGetColumnForTable(command.column_name, table_columns) || !part->hasColumnFiles(*column_ordinary))
+                        || (!written_by_previous_command(command.column_name)
+                            && (!part->tryGetColumnForTable(command.column_name, table_columns) || !part->hasColumnFiles(*column_ordinary))
                             && !columns_read_for_patch.contains(command.column_name)))
                     {
                         for_interpreter.push_back(command);
@@ -1441,6 +1545,8 @@ static void splitAndModifyMutationCommands(
                     for_file_renames.push_back(command);
                 }
             }
+
+            note_command(command);
         }
 
         /// The column list belongs to the part, so a column recorded in it must carry a type that

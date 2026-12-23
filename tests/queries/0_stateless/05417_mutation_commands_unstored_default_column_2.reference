@@ -1,0 +1,45 @@
+rewrite_parts	0	0
+rewrite_parts	1	111
+rewrite_parts	2	222
+apply_deleted_mask	0	0
+apply_deleted_mask	2	20
+Compact
+nested_input_compact	0	0	[]	0
+nested_input_compact	1	3	[0,1,2]	302
+nested_input_compact	2	2	[0,1]	201
+Wide
+nested_input_wide	0	0	[]	0
+nested_input_wide	1	3	[0,1,2]	302
+nested_input_wide	2	2	[0,1]	201
+delete	0	0	0
+delete	1	1	10
+delete	3	100	1000
+combined	0	0	0
+combined	1	1	-1
+combined	2	2	-1
+combined	3	100	1000
+materialize_twice	0	0	0
+materialize_twice	1	1	10
+materialize_twice	2	2	20
+materialize_twice	3	100	30
+stored_input	0	0	1	10
+stored_input	1	1	2	-1
+stored_input	2	2	3	30
+stored_input	3	100	4	40
+dotted	0	0	10	100
+dotted	1	1	11	-1
+dotted	2	100	12	120
+lambda_argument	0	0	10
+lambda_argument	1	1	-1
+lambda_argument	2	100	12
+alias_in_lambda	0	0	1
+alias_in_lambda	1	100	102
+alias_outside_lambda	0	100	4
+alias_outside_lambda	1	100	-1
+alias_outside_lambda	2	100	16
+alias_self	0	0	0	1
+alias_self	1	100	1	1002
+alias_self	2	2	100	121
+alias_prefix	0	0	1
+alias_prefix	1	100	102
+alias_prefix	2	2	5
