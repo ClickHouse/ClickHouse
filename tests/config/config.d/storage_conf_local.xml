@@ -67,6 +67,15 @@
                     <max_size>104857600</max_size>
                 </filesystem_cache>
             </local_disk_cached_write_through>
+            <!-- Keep replica fetches independent of tests that drop the other caches. -->
+            <local_disk_cached_fetch>
+                <type>local</type>
+                <path>local_disk_cached_fetch/</path>
+                <filesystem_cache>
+                    <path>local_disk_cached_fetch_cache/</path>
+                    <max_size>104857600</max_size>
+                </filesystem_cache>
+            </local_disk_cached_fetch>
             <!-- multi layer cache -->
             <local_cache_multi>
                 <type>cache</type>
@@ -97,20 +106,6 @@
                     </main>
                 </volumes>
             </local_cache_3>
-            <local_disk_cached>
-                <volumes>
-                    <main>
-                        <disk>local_disk_cached</disk>
-                    </main>
-                </volumes>
-            </local_disk_cached>
-            <local_disk_cached_write_through>
-                <volumes>
-                    <main>
-                        <disk>local_disk_cached_write_through</disk>
-                    </main>
-                </volumes>
-            </local_disk_cached_write_through>
         </policies>
     </storage_configuration>
 </clickhouse>

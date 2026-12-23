@@ -9,15 +9,15 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 set -e -o pipefail
 
 CACHE_NAME='local_disk_cached'
-READ_CACHED="enable_filesystem_cache = 1, read_from_filesystem_cache_if_exists_otherwise_bypass_cache = 0, use_statistics_for_min_max_aggregation = 0, use_statistics_for_sum_avg_aggregation = 0, use_columns_cache = 0, use_uncompressed_cache = 0"
-READ_UNCACHED="enable_filesystem_cache = 0, use_statistics_for_min_max_aggregation = 0, use_statistics_for_sum_avg_aggregation = 0, use_columns_cache = 0, use_uncompressed_cache = 0"
+READ_SETTINGS="use_statistics_for_min_max_aggregation = 0, use_statistics_for_sum_avg_aggregation = 0, use_columns_cache = 0, use_uncompressed_cache = 0"
+READ_CACHED="$READ_SETTINGS, enable_filesystem_cache = 1, read_from_filesystem_cache_if_exists_otherwise_bypass_cache = 0"
+READ_UNCACHED="$READ_SETTINGS, enable_filesystem_cache = 0"
 
 # Regression coverage for checksum-mismatch errors (`CachedOnDiskReadBufferFromFile`)
 # seen when a local disk uses the filesystem cache under concurrent, overlapping
 # range reads of a big part: subset (granule-seek) reads populate segments
-# partially, readers are dropped mid-segment (handing downloads to other readers
-# or to background download), merges run in parallel, and every byte served must
-# still match the source part files, which `CHECK TABLE` verifies end to end.
+# partially, readers are dropped mid-segment, and merges run in parallel.
+# Compare cached results with uncached reads and verify the source part separately.
 
 ${CLICKHOUSE_CLIENT} --query "DROP TABLE IF EXISTS t_seek SYNC"
 drop_filesystem_cache $CACHE_NAME
@@ -25,7 +25,7 @@ drop_filesystem_cache $CACHE_NAME
 ${CLICKHOUSE_CLIENT} --query "
     CREATE TABLE t_seek (x UInt64, a Array(UInt64) CODEC(NONE), b Array(UInt64) CODEC(NONE))
     ENGINE = MergeTree ORDER BY x
-    SETTINGS storage_policy = 'local_disk_cached'"
+    SETTINGS disk = '$CACHE_NAME', min_bytes_for_full_part_storage = 0, min_rows_for_full_part_storage = 0, check_part_use_direct_io = 1"
 ${CLICKHOUSE_CLIENT} --query "SYSTEM STOP MERGES t_seek"
 # Each array spans several 1 MiB cache segments.
 ${CLICKHOUSE_CLIENT} --query "INSERT INTO t_seek
@@ -53,6 +53,17 @@ echo 'Full read after partial population'
 ${CLICKHOUSE_CLIENT} --query "$(agg_query)"
 
 echo 'Cancelled queries in the middle of segment downloads'
+drop_filesystem_cache "$CACHE_NAME"
+# Interrupt a cold read after the first block, independently of the speed of the machine.
+qid="partial_local_${CLICKHOUSE_DATABASE}"
+${CLICKHOUSE_CLIENT} --query_id="$qid" --query "SELECT a FROM t_seek FORMAT Null SETTINGS $READ_CACHED,
+    max_threads = 1, max_block_size = 128, max_result_rows = 1, result_overflow_mode = 'throw'; -- { serverError TOO_MANY_ROWS_OR_BYTES }"
+${CLICKHOUSE_CLIENT} --query "SYSTEM FLUSH LOGS query_log"
+${CLICKHOUSE_CLIENT} --query "
+    SELECT ProfileEvents['CachedReadBufferCacheWriteBytes'] > 0
+    FROM system.query_log
+    WHERE current_database = currentDatabase() AND query_id = '$qid' AND type = 'ExceptionWhileProcessing'
+    ORDER BY event_time_microseconds DESC LIMIT 1"
 for _ in 1 2 3 4; do
     ${CLICKHOUSE_CLIENT} --query "$(agg_query), max_execution_time = 0.01" > /dev/null 2>&1 &
 done
@@ -87,7 +98,17 @@ done
 ${CLICKHOUSE_CLIENT} --query "$(agg_query)"
 
 echo 'Part data passes checksum verification after cached reads'
-${CLICKHOUSE_CLIENT} --query "CHECK TABLE t_seek SETTINGS $READ_CACHED" | cut -f2
+${CLICKHOUSE_CLIENT} --query_id="check_local_${CLICKHOUSE_DATABASE}" --query "CHECK TABLE t_seek SETTINGS $READ_CACHED, check_query_single_value_result = 1"
+${CLICKHOUSE_CLIENT} --query "SYSTEM FLUSH LOGS query_log"
+${CLICKHOUSE_CLIENT} --query "
+    SELECT ProfileEvents['CachedReadBufferReadFromCacheHits'] = 0
+       AND ProfileEvents['CachedReadBufferReadFromCacheMisses'] = 0
+       AND (splitByChar(' ', getOSKernelVersion())[1] NOT IN ('Linux', 'FreeBSD')
+            OR (ProfileEvents['CreatedReadBufferDirectIO'] + ProfileEvents['CreatedReadBufferDirectIOFailed'] > 0
+                AND ProfileEvents['CreatedReadBufferOrdinary'] = ProfileEvents['CreatedReadBufferDirectIOFailed']))
+    FROM system.query_log
+    WHERE current_database = currentDatabase() AND query_id = 'check_local_${CLICKHOUSE_DATABASE}' AND type = 'QueryFinish'
+    ORDER BY event_time_microseconds DESC LIMIT 1"
 
 echo 'Compact part multi-column seek reads and ReplacingMergeTree merge'
 ${CLICKHOUSE_CLIENT} --query "DROP TABLE IF EXISTS t_compact_seek SYNC"
@@ -105,7 +126,7 @@ ${CLICKHOUSE_CLIENT} --query "
     )
     ENGINE = ReplacingMergeTree(version, is_deleted)
     ORDER BY id
-    SETTINGS storage_policy = 'local_disk_cached', min_bytes_for_wide_part = 100000000"
+    SETTINGS disk = '$CACHE_NAME', min_bytes_for_wide_part = 100000000"
 ${CLICKHOUSE_CLIENT} --query "SYSTEM STOP MERGES t_compact_seek"
 ${CLICKHOUSE_CLIENT} --query "
     INSERT INTO t_compact_seek

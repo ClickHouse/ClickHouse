@@ -44,7 +44,6 @@
 #include <Interpreters/FileCache/FileCacheSettings.h>
 #include <Core/ServerSettings.h>
 #include <Common/CurrentThread.h>
-#include <Common/ThreadStatus.h>
 
 #include <fmt/format.h>
 
@@ -78,6 +77,7 @@ namespace FileCacheSetting
 {
     extern const FileCacheSettingsString path;
     extern const FileCacheSettingsBool cache_on_write_operations;
+    extern const FileCacheSettingsBool load_metadata_asynchronously;
 }
 
 namespace ServerSetting
@@ -98,7 +98,7 @@ FileCacheKey makeLocalFileCacheKey(const PlatformFileVersion & file_version)
 /// Frozen clones created by `ALTER TABLE ... FREEZE` live under a `shadow` directory component.
 bool isFrozenClonePath(const String & path)
 {
-    return std::ranges::any_of(fs::path(path), [](const auto & component) { return component == "shadow"; });
+    return std::ranges::any_of(pathFromString(path), [](const auto & component) { return component == "shadow"; });
 }
 
 
@@ -508,37 +508,48 @@ bool DiskLocal::renameExchangeIfSupported(const std::string & old_path, const st
     return DB::renameExchangeIfSupported(pathToGenericString(absolutePath(old_path)), pathToGenericString(absolutePath(new_path)));
 }
 
-void DiskLocal::invalidateCacheEntry(const String & path) const
+void DiskLocal::invalidateCacheEntry(const String & path, bool unlinking) const
 {
     if (!filesystem_cache || !filesystem_cache->isInitialized())
         return;
     const auto full_path = absolutePath(path);
     PlatformFileVersion file_version;
-    if (platformFileVersion(pathToString(full_path), file_version) != 0 || !file_version.is_regular_file)
+    if (platformFileVersion(pathToString(full_path), file_version) != 0)
+    {
+        if (errno == ENOENT)
+            return;
+        ErrnoException::throwFromPath(ErrorCodes::CANNOT_STAT, path, "Cannot stat {}", full_path);
+    }
+    if (!file_version.is_regular_file)
         return;
 
     /// A frozen clone is a hard link to the live part: removing it (`UNFREEZE`) keeps the content and identity of the live
     /// file, so its entry must survive. Any other removal evicts even if `st_nlink > 1`: another link (e.g. a backup copy
     /// deleted outside the server) may outlive this one without this disk observing its unlink.
-    if (isFrozenClonePath(path))
+    if (unlinking && isFrozenClonePath(path))
     {
         std::error_code error;
         if (fs::hard_link_count(full_path, error) > 1 && !error)
             return;
     }
 
+    /// Readers may still hold segments of an immutable part or the unchanged prefix of an append-only file.
     filesystem_cache->removeKeyIfExists(makeLocalFileCacheKey(file_version), FileCache::getCommonOrigin().user_id);
 }
 
-void DiskLocal::invalidateCacheTree(const String & path) const
+void DiskLocal::invalidateCacheTree(const String & path, bool unlinking) const
 {
     if (!filesystem_cache || !filesystem_cache->isInitialized())
         return;
 
-    invalidateCacheEntry(path);
-    std::error_code ec;
-    for (const auto & entry : fs::recursive_directory_iterator(fs::path(disk_path) / path, ec))
-        invalidateCacheEntry(entry.path().lexically_relative(disk_path));
+    const auto root = absolutePath(path);
+    if (!fs::is_directory(fs::symlink_status(root)))
+        return invalidateCacheEntry(path, unlinking);
+
+    const auto base = pathFromString(disk_path);
+    for (const auto & entry : fs::recursive_directory_iterator(root))
+        if (entry.is_regular_file())
+            invalidateCacheEntry(pathToGenericString(entry.path().lexically_relative(base)), unlinking);
 }
 
 void DiskLocal::prepareRead(
@@ -574,12 +585,9 @@ void DiskLocal::prepareRead(
             [file_path = full_path_string, read_hint, file_version_info](const StoredObject & object, const ReadSettings & read_settings, bool, bool)
             {
                 /// Same buffer sizing as `createReadBufferFromFileBase` for the `pread` method without `O_DIRECT`.
-                const size_t hint = read_hint.value_or(0);
-                size_t buffer_size = read_settings.local_fs_settings.buffer_size;
-                if (hint > 0 && hint < buffer_size)
-                    buffer_size = hint;
-                if (object.bytes_size < buffer_size)
-                    buffer_size = object.bytes_size;
+                size_t buffer_size = std::min<size_t>(read_settings.local_fs_settings.buffer_size, object.bytes_size);
+                if (read_hint && *read_hint)
+                    buffer_size = std::min(buffer_size, *read_hint);
 
                 auto buffer = std::make_unique<DropReadPagesReadBuffer>(
                     file_path,
@@ -605,7 +613,7 @@ void DiskLocal::prepareRead(
         pipeline.needFilesystemCache(
             filesystem_cache,
             makeLocalFileCacheKey(file_version_info),
-            filesystem_cache->getCommonOriginWithSegmentKeyType(full_path_string),
+            filesystem_cache->getCommonOriginWithSegmentKeyType(full_path),
             cached_settings.filesystem_cache_settings,
             Context::getGlobalContextInstance()->getFilesystemCacheLog());
         return;
@@ -695,9 +703,9 @@ DiskLocal::writeFile(const String & path, size_t buf_size, WriteMode mode, const
         filesystem_cache,
         full_path_string,
         makeLocalFileCacheKey(file_version),
-        CurrentThread::isInitialized() && CurrentThread::get().tryGetQueryContext() ? std::string(CurrentThread::getQueryId()) : "",
+        CurrentThread::tryGetQueryContext() ? String(CurrentThread::getQueryId()) : "",
         settings,
-        filesystem_cache->getCommonOriginWithSegmentKeyType(full_path_string),
+        filesystem_cache->getCommonOriginWithSegmentKeyType(full_path),
         Context::getGlobalContextInstance()->getFilesystemCacheLog(),
         /* is_distributed_cache */ false);
 }
@@ -718,7 +726,7 @@ void DiskLocal::writeFileUsingBlobWritingFunction(const String & path, WriteMode
 void DiskLocal::removeFile(const String & path)
 {
     /// Before the unlink: afterwards the inode number can be reused by another file.
-    invalidateCacheEntry(path);
+    invalidateCacheEntry(path, /* unlinking */ true);
     auto fs_path = absolutePath(path);
     if (0 != platformUnlink(pathToString(fs_path)))
         ErrnoException::throwFromPath(ErrorCodes::CANNOT_UNLINK, pathToGenericString(fs_path), "Cannot unlink file {}", fs_path);
@@ -726,7 +734,7 @@ void DiskLocal::removeFile(const String & path)
 
 void DiskLocal::removeFileIfExists(const String & path)
 {
-    invalidateCacheEntry(path);
+    invalidateCacheEntry(path, /* unlinking */ true);
     auto fs_path = absolutePath(path);
     const auto path_string = pathToString(fs_path);
     if (0 != platformUnlink(path_string))
@@ -756,7 +764,7 @@ void DiskLocal::removeDirectoryIfExists(const String & path)
 
 void DiskLocal::removeRecursive(const String & path)
 {
-    invalidateCacheTree(path);
+    invalidateCacheTree(path, /* unlinking */ true);
     (void)fs::remove_all(absolutePath(path));
 }
 
@@ -869,11 +877,11 @@ void DiskLocal::copyDirectoryContent(
         auto & dst_disk = static_cast<DiskLocal &>(*to_disk);
         if (dst_disk.filesystem_cache && dst_disk.filesystem_cache->isInitialized())
         {
-            const fs::path src_root = fs::path(disk_path) / from_dir;
-            std::error_code ec;
-            for (const auto & entry : fs::recursive_directory_iterator(src_root, ec))
+            const auto src_root = absolutePath(from_dir);
+            const auto dst_root = pathFromString(to_dir);
+            for (const auto & entry : fs::recursive_directory_iterator(src_root))
                 if (entry.is_regular_file())
-                    dst_disk.invalidateCacheEntry(fs::path(to_dir) / entry.path().lexically_relative(src_root));
+                    dst_disk.invalidateCacheEntry(pathToGenericString(dst_root / entry.path().lexically_relative(src_root)));
         }
         fs::copy(absolutePath(from_dir), pathFromString(to_disk->getPath()) / pathFromString(to_dir), fs::copy_options::recursive | fs::copy_options::overwrite_existing); /// Use more optimal way.
     }
@@ -886,11 +894,6 @@ const String & DiskLocal::getCacheName() const
     if (!filesystem_cache)
         return IDisk::getCacheName();
     return filesystem_cache->getName();
-}
-
-NameSet DiskLocal::getCacheLayersNames() const
-{
-    return {};
 }
 
 SyncGuardPtr DiskLocal::getDirectorySyncGuard(const String & path) const
@@ -934,6 +937,7 @@ DiskLocal::DiskLocal(
     filesystem_cache = std::move(filesystem_cache_);
     if (filesystem_cache)
     {
+        data_source_description.is_cached = true;
         cache_on_write_operations = FileCacheFactory::instance().getByName(filesystem_cache->getName())->getSettings()[FileCacheSetting::cache_on_write_operations];
     }
     auto local_disk_check_period_ms = config.getUInt("local_disk_check_period_ms", 0);
@@ -1101,6 +1105,9 @@ void registerDiskLocal(DiskFactory & factory, bool global_skip_access_check)
             FileCacheSettings file_cache_settings;
             file_cache_settings[FileCacheSetting::cache_on_write_operations] = true;
             file_cache_settings.loadFromConfig(config, filesystem_cache_prefix, cache_path_prefix, /* default_cache_path */ "");
+            /// A write during startup could miss an inode whose cached segments have yet to be loaded.
+            if (file_cache_settings[FileCacheSetting::load_metadata_asynchronously])
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Local disk {} requires load_metadata_asynchronously = 0", name);
 
             const String cache_path = file_cache_settings[FileCacheSetting::path].value;
             if (pathStartsWith(cache_path, path) || pathStartsWith(path, cache_path))

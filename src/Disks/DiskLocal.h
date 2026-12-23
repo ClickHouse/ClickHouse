@@ -142,11 +142,11 @@ public:
 
     bool supportsCache() const override { return filesystem_cache != nullptr; }
 
-    void removeFromCacheIfExists(const String & path) const override { invalidateCacheEntry(path); }
+    void removeFromCacheIfExists(const String & path) const override { invalidateCacheTree(path, false); }
 
     const String & getCacheName() const override;
 
-    NameSet getCacheLayersNames() const override;
+    NameSet getCacheLayersNames() const override { return {}; }
 
     SyncGuardPtr getDirectorySyncGuard(const String & path) const override;
 
@@ -170,9 +170,9 @@ protected:
 private:
     bool tryReserve(UInt64 bytes, const std::optional<ReservationConstraints> & constraints, UInt64 & unreserved_space);
 
-    /// The cache is keyed by the inode, so every in-place mutation or removal of a file evicts its entry.
-    void invalidateCacheEntry(const String & path) const;
-    void invalidateCacheTree(const String & path) const;
+    /// Invalidate before changing a file or unlinking its inode.
+    void invalidateCacheEntry(const String & path, bool unlinking = false) const;
+    void invalidateCacheTree(const String & path, bool unlinking) const;
 
     /// Setup disk for healthy check.
     /// Throw exception if it's not possible to setup necessary files and directories.

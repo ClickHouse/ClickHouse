@@ -7,8 +7,8 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$CUR_DIR"/cache.lib
 
 CACHE_NAME='local_disk_cached'
-READ_CACHED="enable_filesystem_cache = 1, read_from_filesystem_cache_if_exists_otherwise_bypass_cache = 0, use_statistics_for_min_max_aggregation = 0, use_statistics_for_sum_avg_aggregation = 0, use_columns_cache = 0, use_uncompressed_cache = 0"
-READ_UNCACHED="enable_filesystem_cache = 0, use_statistics_for_min_max_aggregation = 0, use_statistics_for_sum_avg_aggregation = 0, use_columns_cache = 0, use_uncompressed_cache = 0"
+READ_SETTINGS="use_statistics_for_min_max_aggregation = 0, use_statistics_for_sum_avg_aggregation = 0, use_columns_cache = 0, use_uncompressed_cache = 0"
+READ_CACHED="$READ_SETTINGS, enable_filesystem_cache = 1, read_from_filesystem_cache_if_exists_otherwise_bypass_cache = 0"
 
 ${CLICKHOUSE_CLIENT} --query "DROP TABLE IF EXISTS t_cached_a SYNC"
 ${CLICKHOUSE_CLIENT} --query "DROP TABLE IF EXISTS t_cached_b SYNC"
@@ -19,10 +19,10 @@ drop_filesystem_cache $CACHE_NAME
 echo 'Read-through populates the cache'
 ${CLICKHOUSE_CLIENT} --query "
     CREATE TABLE t_cached_a (x UInt64, v UInt64) ENGINE = MergeTree ORDER BY x
-    SETTINGS storage_policy = 'local_disk_cached'"
+    SETTINGS disk = '$CACHE_NAME'"
 ${CLICKHOUSE_CLIENT} --query "SYSTEM STOP MERGES t_cached_a"
 ${CLICKHOUSE_CLIENT} --query "INSERT INTO t_cached_a SELECT number, number FROM numbers(10000)"
-${CLICKHOUSE_CLIENT} --query "SELECT count(), sum(v) FROM t_cached_a SETTINGS $READ_UNCACHED"
+${CLICKHOUSE_CLIENT} --query "SELECT count(), sum(v) FROM t_cached_a SETTINGS $READ_SETTINGS, enable_filesystem_cache = 0"
 ${CLICKHOUSE_CLIENT} --query "SELECT count(), sum(v) FROM t_cached_a SETTINGS $READ_CACHED"
 ${CLICKHOUSE_CLIENT} --query "SELECT count() > 0 FROM system.filesystem_cache WHERE cache_name = '$CACHE_NAME'"
 ${CLICKHOUSE_CLIENT} --query "SELECT count(), sum(v) FROM t_cached_a SETTINGS $READ_CACHED"
@@ -30,7 +30,7 @@ ${CLICKHOUSE_CLIENT} --query "SELECT count(), sum(v) FROM t_cached_a SETTINGS $R
 echo 'Replacement of files at the same paths is not served stale from the cache'
 ${CLICKHOUSE_CLIENT} --query "
     CREATE TABLE t_cached_b (x UInt64, v UInt64) ENGINE = MergeTree ORDER BY x
-    SETTINGS storage_policy = 'local_disk_cached'"
+    SETTINGS disk = '$CACHE_NAME'"
 ${CLICKHOUSE_CLIENT} --query "SYSTEM STOP MERGES t_cached_b"
 ${CLICKHOUSE_CLIENT} --query "INSERT INTO t_cached_b SELECT number, number + 100000 FROM numbers(10000)"
 
@@ -80,13 +80,13 @@ ${CLICKHOUSE_CLIENT} --query "SELECT count(), sum(v) FROM t_cached_a SETTINGS $R
 echo 'Delete and recreate with the same row count'
 ${CLICKHOUSE_CLIENT} --query "
     CREATE TABLE t_cached_c (x UInt64, v UInt64) ENGINE = MergeTree ORDER BY x
-    SETTINGS storage_policy = 'local_disk_cached'"
+    SETTINGS disk = '$CACHE_NAME'"
 ${CLICKHOUSE_CLIENT} --query "INSERT INTO t_cached_c SELECT number, number FROM numbers(1000)"
 ${CLICKHOUSE_CLIENT} --query "SELECT count(), sum(v) FROM t_cached_c SETTINGS $READ_CACHED"
 ${CLICKHOUSE_CLIENT} --query "DROP TABLE t_cached_c SYNC"
 ${CLICKHOUSE_CLIENT} --query "
     CREATE TABLE t_cached_c (x UInt64, v UInt64) ENGINE = MergeTree ORDER BY x
-    SETTINGS storage_policy = 'local_disk_cached'"
+    SETTINGS disk = '$CACHE_NAME'"
 ${CLICKHOUSE_CLIENT} --query "INSERT INTO t_cached_c SELECT number, number + 5000 FROM numbers(1000)"
 ${CLICKHOUSE_CLIENT} --query "SELECT count(), sum(v) FROM t_cached_c SETTINGS $READ_CACHED"
 
@@ -95,45 +95,41 @@ ${CLICKHOUSE_CLIENT} --query "DROP TABLE t_cached_b SYNC"
 ${CLICKHOUSE_CLIENT} --query "DROP TABLE t_cached_c SYNC"
 drop_filesystem_cache $CACHE_NAME
 
+# A cache-only read must hit without fetching any bytes from the source.
+check_write_through()
+{
+    local qid="${1}_${CLICKHOUSE_DATABASE}"
+    ${CLICKHOUSE_CLIENT} --query_id="$qid" --query "
+        SELECT count(), sum(x), sum(length(s)) FROM $2
+        SETTINGS $READ_SETTINGS, enable_filesystem_cache = 1, read_from_filesystem_cache_if_exists_otherwise_bypass_cache = 1"
+    ${CLICKHOUSE_CLIENT} --query "SYSTEM FLUSH LOGS query_log"
+    ${CLICKHOUSE_CLIENT} --query "
+        SELECT ProfileEvents['CachedReadBufferReadFromCacheHits'] > 0,
+               ProfileEvents['CachedReadBufferReadFromCacheMisses'] = 0
+        FROM system.query_log
+        WHERE current_database = currentDatabase() AND query_id = '$qid' AND type = 'QueryFinish'
+        ORDER BY event_time_microseconds DESC LIMIT 1"
+}
+
 echo 'Write-through populates the cache on INSERT and merge without cold reads'
 WT_CACHE='local_disk_cached_write_through'
 drop_filesystem_cache $WT_CACHE
 ${CLICKHOUSE_CLIENT} --query "DROP TABLE IF EXISTS t_wt SYNC"
 ${CLICKHOUSE_CLIENT} --query "
     CREATE TABLE t_wt (x UInt64, s String) ENGINE = MergeTree ORDER BY x
-    SETTINGS storage_policy = 'local_disk_cached_write_through', min_bytes_for_wide_part = 0"
+    SETTINGS disk = '$WT_CACHE', min_bytes_for_wide_part = 0"
 ${CLICKHOUSE_CLIENT} --query "SYSTEM STOP MERGES t_wt"
 ${CLICKHOUSE_CLIENT} --query "INSERT INTO t_wt SELECT number, repeat('v', (number % 40) + 10) FROM numbers(5000)"
 ${CLICKHOUSE_CLIENT} --query "SELECT count() > 0 FROM system.filesystem_cache WHERE cache_name = '$WT_CACHE'"
-# Read with read_from_filesystem_cache_if_exists_otherwise_bypass_cache: every byte is served from the write-through cache.
-${CLICKHOUSE_CLIENT} --query_id="wt_read_1_${CLICKHOUSE_DATABASE}" --query "
-    SELECT count(), sum(x), sum(length(s)) FROM t_wt
-    SETTINGS $READ_CACHED, read_from_filesystem_cache_if_exists_otherwise_bypass_cache = 1"
-${CLICKHOUSE_CLIENT} --query "SYSTEM FLUSH LOGS query_log"
-${CLICKHOUSE_CLIENT} --query "
-    SELECT ProfileEvents['CachedReadBufferReadFromCacheHits'] > 0,
-           ProfileEvents['CachedReadBufferReadFromCacheMisses'] = 0
-    FROM system.query_log
-    WHERE current_database = currentDatabase() AND query_id = 'wt_read_1_${CLICKHOUSE_DATABASE}' AND type = 'QueryFinish'
-    ORDER BY event_time_microseconds DESC LIMIT 1"
+check_write_through wt_read_1 t_wt
 
 # A second insert and a merge also populate the new merged part in the cache and evict the old source parts.
 ${CLICKHOUSE_CLIENT} --query "INSERT INTO t_wt SELECT number + 5000, repeat('w', (number % 40) + 10) FROM numbers(5000)"
 ${CLICKHOUSE_CLIENT} --query "SYSTEM START MERGES t_wt"
 ${CLICKHOUSE_CLIENT} --query "OPTIMIZE TABLE t_wt FINAL"
-${CLICKHOUSE_CLIENT} --query_id="wt_read_2_${CLICKHOUSE_DATABASE}" --query "
-    SELECT count(), sum(x), sum(length(s)) FROM t_wt
-    SETTINGS $READ_CACHED, read_from_filesystem_cache_if_exists_otherwise_bypass_cache = 1"
-${CLICKHOUSE_CLIENT} --query "SYSTEM FLUSH LOGS query_log"
-${CLICKHOUSE_CLIENT} --query "
-    SELECT ProfileEvents['CachedReadBufferReadFromCacheHits'] > 0,
-           ProfileEvents['CachedReadBufferReadFromCacheMisses'] = 0
-    FROM system.query_log
-    WHERE current_database = currentDatabase() AND query_id = 'wt_read_2_${CLICKHOUSE_DATABASE}' AND type = 'QueryFinish'
-    ORDER BY event_time_microseconds DESC LIMIT 1"
+check_write_through wt_read_2 t_wt
 
 ${CLICKHOUSE_CLIENT} --query "DROP TABLE t_wt SYNC"
-drop_filesystem_cache $WT_CACHE
 
 echo 'FREEZE and UNFREEZE keep the live part entries in the cache'
 # `ALTER TABLE ... FREEZE` hard-links the part into `shadow/`, so the frozen clone shares the
@@ -143,7 +139,7 @@ drop_filesystem_cache $WT_CACHE
 ${CLICKHOUSE_CLIENT} --query "DROP TABLE IF EXISTS t_freeze SYNC"
 ${CLICKHOUSE_CLIENT} --query "
     CREATE TABLE t_freeze (x UInt64, s String) ENGINE = MergeTree ORDER BY x
-    SETTINGS storage_policy = 'local_disk_cached_write_through', min_bytes_for_wide_part = 0"
+    SETTINGS disk = '$WT_CACHE', min_bytes_for_wide_part = 0"
 ${CLICKHOUSE_CLIENT} --query "SYSTEM STOP MERGES t_freeze"
 ${CLICKHOUSE_CLIENT} --query "INSERT INTO t_freeze SELECT number, repeat('f', 40) FROM numbers(20000)"
 ${CLICKHOUSE_CLIENT} --query "SELECT count() > 0 FROM system.filesystem_cache WHERE cache_name = '$WT_CACHE'"
@@ -152,21 +148,10 @@ ${CLICKHOUSE_CLIENT} --query "SELECT current_size > 0 FROM system.filesystem_cac
 ${CLICKHOUSE_CLIENT} --query "ALTER TABLE t_freeze FREEZE WITH NAME 'test_05453'"
 ${CLICKHOUSE_CLIENT} --query "ALTER TABLE t_freeze UNFREEZE WITH NAME 'test_05453'"
 # Every byte is still served from the cache: the unlink of the `shadow/` links must not have evicted it.
-${CLICKHOUSE_CLIENT} --query_id="freeze_read_${CLICKHOUSE_DATABASE}" --query "
-    SELECT count(), sum(x), sum(length(s)) FROM t_freeze
-    SETTINGS $READ_CACHED, read_from_filesystem_cache_if_exists_otherwise_bypass_cache = 1"
-${CLICKHOUSE_CLIENT} --query "SYSTEM FLUSH LOGS query_log"
-${CLICKHOUSE_CLIENT} --query "
-    SELECT ProfileEvents['CachedReadBufferReadFromCacheHits'] > 0,
-           ProfileEvents['CachedReadBufferReadFromCacheMisses'] = 0
-    FROM system.query_log
-    WHERE current_database = currentDatabase() AND query_id = 'freeze_read_${CLICKHOUSE_DATABASE}' AND type = 'QueryFinish'
-    ORDER BY event_time_microseconds DESC LIMIT 1"
+check_write_through freeze_read t_freeze
 # Dropping the table does evict it: the last link to the inode is gone.
 ${CLICKHOUSE_CLIENT} --query "DROP TABLE t_freeze SYNC"
 ${CLICKHOUSE_CLIENT} --query "SELECT current_size = 0 FROM system.filesystem_cache_settings WHERE cache_name = '$WT_CACHE'"
-
-drop_filesystem_cache $WT_CACHE
 
 echo 'Removing a part while an external backup copy of it exists evicts the cache'
 # Altinity `clickhouse-backup` hard-links the frozen part into its own backup directory and,
@@ -178,7 +163,7 @@ drop_filesystem_cache $WT_CACHE
 ${CLICKHOUSE_CLIENT} --query "DROP TABLE IF EXISTS t_backup SYNC"
 ${CLICKHOUSE_CLIENT} --query "
     CREATE TABLE t_backup (x UInt64, s String) ENGINE = MergeTree ORDER BY x
-    SETTINGS storage_policy = 'local_disk_cached_write_through', min_bytes_for_wide_part = 0"
+    SETTINGS disk = '$WT_CACHE', min_bytes_for_wide_part = 0"
 ${CLICKHOUSE_CLIENT} --query "SYSTEM STOP MERGES t_backup"
 ${CLICKHOUSE_CLIENT} --query "INSERT INTO t_backup SELECT number, repeat('b', 40) FROM numbers(20000)"
 ${CLICKHOUSE_CLIENT} --query "SELECT count() > 0 FROM system.filesystem_cache WHERE cache_name = '$WT_CACHE'"

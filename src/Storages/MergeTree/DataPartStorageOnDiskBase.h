@@ -42,7 +42,6 @@ public:
     std::string getDiskType() const override;
     bool isStoredOnRemoteDisk() const override;
     std::optional<String> getCacheName() const override;
-    void removeFromCacheIfExists(const std::string & file_name) const override;
     bool supportZeroCopyReplication() const override;
     bool supportParallelWrite() const override;
     bool isBroken() const override;

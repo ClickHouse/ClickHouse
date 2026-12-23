@@ -321,6 +321,7 @@ public:
     bool supportsCache() const override { return delegate->supportsCache(); }
     NameSet getCacheLayersNames() const override { return delegate->getCacheLayersNames(); }
     const String & getCacheName() const override { return delegate->getCacheName(); }
+    void removeFromCacheIfExists(const String & path) const override { delegate->removeFromCacheIfExists(wrappedPath(path)); }
 
     bool isRemote() const override { return delegate->isRemote(); }
     bool isBroken() const override { return delegate->isBroken(); }

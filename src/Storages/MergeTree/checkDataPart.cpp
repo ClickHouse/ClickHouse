@@ -686,7 +686,8 @@ IMergeTreeDataPart::Checksums checkDataPart(
         const auto & data_part_storage = data_part->getDataPartStorage();
         auto cache_name = data_part_storage.getCacheName();
 
-        if (!cache_name)
+        /// Local checks already bypass the cache. Retrying with buffered I/O could mask a direct I/O failure.
+        if (!cache_name || data_part_storage.getDiskType() == "local")
             throw;
 
         LOG_DEBUG(
@@ -697,18 +698,11 @@ IMergeTreeDataPart::Checksums checkDataPart(
         for (auto it = data_part_storage.iterate(); it->isValid(); it->next())
         {
             auto file_name = it->name();
-            if (data_part_storage.existsDirectory(file_name))
-                continue;
-
-            if (data_part_storage.isStoredOnRemoteDisk())
+            if (!data_part_storage.existsDirectory(file_name))
             {
                 auto remote_paths = data_part_storage.getRemotePaths(file_name);
                 for (const auto & remote_path : remote_paths)
                     cache.removePathIfExists(remote_path, FileCache::getCommonOrigin().user_id);
-            }
-            else
-            {
-                data_part_storage.removeFromCacheIfExists(file_name);
             }
         }
 
@@ -750,6 +744,9 @@ IMergeTreeDataPart::Checksums checkDataPart(
     try
     {
         ReadSettings read_settings;
+        /// Verify the original local files even if a healthy copy is in the filesystem cache.
+        if (data_part->getDataPartStorage().getDiskType() == "local")
+            read_settings.disableCaches();
         if (allow_direct_io && isCheckedWithDirectIO(*data_part))
         {
             read_settings.local_fs_settings.direct_io_threshold = 1;

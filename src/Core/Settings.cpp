@@ -9589,14 +9589,14 @@ How long the initiator of a `*Cluster` table function or of parallel replicas ov
 )", 0, \
         {"26.10", 0, 0, "New setting"}) \
     DECLARE(Bool, enable_filesystem_cache, true, R"(
-Use cache for remote filesystem. This setting does not turn on/off cache for disks (must be done via disk config), but allows to bypass cache for some queries if intended
+Use the filesystem cache for reads when configured, including on local disks. Set to `0` to bypass the cache for a query.
 )", 0) \
     DECLARE(String, filesystem_cache_name, "", R"(
 Filesystem cache name to use for stateless table engines or data lakes
 )", 0, \
         {"24.10", "", "", "Filesystem cache name to use for stateless table engines or data lakes"}) \
     DECLARE(Bool, enable_filesystem_cache_on_write_operations, true, R"(
-Enables or disables `write-through` cache. If set to `false`, the `write-through` cache is disabled for write operations. If set to `true`, `write-through` cache is enabled as long as `cache_on_write_operations` is turned on in the server config's cache disk configuration section.
+Populate the filesystem cache on writes when `cache_on_write_operations` is enabled for the disk. This disk option defaults to `true` for a `local` disk with a nested `filesystem_cache` and `false` for a `cache` disk.
 See ["Using local cache"](/concepts/features/configuration/server-config/storing-data#using-local-cache) for more details.
 
 Cloud default value: `1`.
