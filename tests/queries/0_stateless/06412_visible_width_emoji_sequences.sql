@@ -39,7 +39,11 @@ INSERT INTO strings VALUES
     (31, '1F1FA 1F1F8 1F1F7 1F1FA 1F1F8', '🇺🇸🇷🇺🇸'),
     (32, '1F469 200D 200D 1F4BB', '👩‍‍💻'),
     (33, '1F600 93E 200D 1F600', '😀ा‍😀'),
-    (34, '1F1E6 308 1F1E6', '🇦̈🇦');
+    (34, '1F1E6 308 1F1E6', '🇦̈🇦'),
+    (35, '31 301 FE0F', '1́️'),
+    (36, '2665 308 FE0F', '♥̈️'),
+    (37, '1F600 BBE 200D 1F600', '😀ா‍😀'),
+    (38, '1F600 1161 200D 1F600', '😀ᅡ‍😀');
 
 SELECT n, name, lengthUTF8(s) = length(splitByChar(' ', name)) AS code_points, visibleWidth(s) FROM strings ORDER BY n;
 
@@ -65,6 +69,8 @@ SELECT repeat('👍🏽', 5) AS s, 1 AS x FORMAT PrettyCompactMonoBlock SETTINGS
 SELECT repeat('a', 200) AS s, 1 AS x FORMAT PrettyCompactMonoBlock SETTINGS output_format_pretty_max_column_pad_width = 3, output_format_pretty_max_value_width = 20, output_format_pretty_multiline_fields = 0;
 -- The same in a later line of a value with many lines: the lines are measured separately.
 SELECT concat('abcd\n', repeat('👨‍👩‍👧‍👦', 8)) AS s, 1 AS x FORMAT PrettyCompactMonoBlock SETTINGS output_format_pretty_max_value_width = 10;
+-- A later line is measured too when an earlier one is short in columns but long in bytes.
+SELECT concat(repeat('👨‍👩‍👧‍👦', 2), '\nabcdefghij') AS s, 1 AS x FORMAT PrettyCompactMonoBlock SETTINGS output_format_pretty_max_value_width = 10;
 
 -- A long column name is cut in the middle between two characters.
 SELECT 1 AS `👍🏽👍🏽👍🏽👍🏽👍🏽👍🏽👍🏽👍🏽👍🏽👍🏽👍🏽👍🏽👍🏽👍🏽👍🏽👍🏽👍🏽👍🏽👍🏽👍🏽` FORMAT PrettyCompactMonoBlock;

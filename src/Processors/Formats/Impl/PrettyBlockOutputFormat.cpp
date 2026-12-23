@@ -249,36 +249,19 @@ void PrettyBlockOutputFormat::calculateWidths(
                 serialization->serializeText(*column, j, out_serialize, format_settings);
             }
 
-            /// Avoid calculating width of too long strings by limiting their size in bytes.
-            /// Note that it is just an estimation. 4 is the maximum size of Unicode code point in bytes in UTF-8.
-            /// But it's possible that the string is long in bytes but very short in visible size.
-            /// (e.g. non-printable characters, diacritics, combining characters)
+            /// Avoid calculating the width of too long strings by limiting their size in bytes: a value is measured one column
+            /// beyond the limit, and a column takes at most 16 bytes (`👩🏻‍❤️‍💋‍👩🏼` takes 31 bytes for 2 columns). A string of
+            /// many combining or non-printable characters can still be measured narrower. A single-line value is cut by the
+            /// width measured here, so it is measured beyond `max_value_width` too.
             if (effective_value_width_limit)
             {
-                /// Clamp before multiplying: the limit comes from settings and can be large enough
-                /// for `* 4` to wrap.
-                size_t max_byte_size = std::min<UInt64>(effective_value_width_limit, std::numeric_limits<size_t>::max() / 4) * 4;
+                const size_t probe_width = split_by_lines
+                    ? effective_value_width_limit
+                    : std::max<size_t>(value_width_limit, effective_value_width_limit);
+                /// Clamp before multiplying: the limit comes from settings and can be large enough to wrap.
+                const size_t max_byte_size = (std::min<size_t>(probe_width, std::numeric_limits<size_t>::max() / 16 - 1) + 1) * 16;
                 if (serialized_value.size() > max_byte_size)
-                {
-                    /// An emoji sequence takes more than 4 bytes per column: measure the line that the cut falls into, as
-                    /// each line is measured on its own, one column beyond the limit. A single-line value is cut by the width
-                    /// measured here, so it is measured beyond `max_value_width` too.
-                    const char * begin = serialized_value.data();
-                    const char * end = begin + serialized_value.size();
-                    const char * line_begin = begin;
-                    if (split_by_lines)
-                        if (const char * last_nl = find_last_symbols_or_null<'\n'>(begin, begin + max_byte_size))
-                            line_begin = last_nl + 1;
-                    const size_t probe_width = split_by_lines
-                        ? effective_value_width_limit
-                        : std::max<size_t>(value_width_limit, effective_value_width_limit);
-                    size_t keep = UTF8::computeBytesToWidth(
-                        reinterpret_cast<const UInt8 *>(line_begin), end - line_begin, prefix,
-                        probe_width + (probe_width < std::numeric_limits<size_t>::max()));
-                    if (split_by_lines)
-                        keep = find_first_symbols<'\n'>(line_begin, line_begin + keep) - line_begin;
-                    serialized_value.resize(std::max(max_byte_size, line_begin - begin + keep));
-                }
+                    serialized_value.resize(max_byte_size);
             }
 
             /// The widths have to be calculated on the same text that `writeValueWithPadding` prints,

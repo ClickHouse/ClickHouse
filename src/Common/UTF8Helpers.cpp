@@ -105,7 +105,7 @@ struct CodePointProperties
     static constexpr UInt8 EMOJI_MODIFIER = 16;     /// A skin tone.
     static constexpr UInt8 REGIONAL_INDICATOR = 32; /// A half of a flag.
     static constexpr UInt8 PRIVATE_USE = 64;
-    static constexpr UInt8 SPACING_MARK = 128;      /// Extends a character, but not a pictograph that a joiner joins.
+    static constexpr UInt8 GRAPHEME_EXTEND = 128;   /// `Grapheme_Cluster_Break=Extend`: keeps a pictograph that a joiner joins.
 
     UInt8 bits = 0;
 
@@ -130,7 +130,7 @@ UInt8 computeProperties(UChar32 code_point)
         bits = 0;
     else if (category == U_NON_SPACING_MARK || category == U_ENCLOSING_MARK || category == U_COMBINING_SPACING_MARK
         || hangul == U_HST_VOWEL_JAMO || hangul == U_HST_TRAILING_JAMO)
-        bits = CodePointProperties::EXTENDS | (category == U_COMBINING_SPACING_MARK ? CodePointProperties::SPACING_MARK : 0);
+        bits = CodePointProperties::EXTENDS;
     else if (east_asian_width == U_EA_WIDE || east_asian_width == U_EA_FULLWIDTH)
         bits = 2;
     else if (category == U_UNASSIGNED)
@@ -142,6 +142,8 @@ UInt8 computeProperties(UChar32 code_point)
 
     if (code_point >= 0xE0020 && code_point <= 0xE007F)
         bits |= CodePointProperties::EXTENDS;
+    if (u_getIntPropertyValue(code_point, UCHAR_GRAPHEME_CLUSTER_BREAK) == U_GCB_EXTEND)
+        bits |= CodePointProperties::GRAPHEME_EXTEND;
     if (u_hasBinaryProperty(code_point, UCHAR_EXTENDED_PICTOGRAPHIC))
         bits |= CodePointProperties::PICTOGRAPHIC;
     if (u_hasBinaryProperty(code_point, UCHAR_EMOJI_MODIFIER))
@@ -217,6 +219,8 @@ struct CharacterJoiner
     bool after_joiner = false;
     /// The character is one regional indicator, which pairs with a regional indicator right after it.
     bool lone_regional_indicator = false;
+    /// The character is one code point, which a variation selector right after it can turn into an emoji.
+    bool single_code_point = false;
 
     /// The columns that a code point adds to the current character, or `std::nullopt` if it starts a new one.
     ALWAYS_INLINE std::optional<size_t> join(UInt32 code_point, CodePointProperties properties)
@@ -237,6 +241,7 @@ struct CharacterJoiner
         after_pictograph = properties.has(CodePointProperties::PICTOGRAPHIC);
         after_joiner = false;
         lone_regional_indicator = properties.has(CodePointProperties::REGIONAL_INDICATOR);
+        single_code_point = true;
         return std::nullopt;
     }
 
@@ -252,6 +257,7 @@ private:
     {
         const bool joined = std::exchange(after_joiner, false);
         const bool pairs = std::exchange(lone_regional_indicator, false);
+        const bool after_base = std::exchange(single_code_point, false);
         if (character_width == 0)
             return start(code_point, properties);
 
@@ -266,10 +272,10 @@ private:
             /// A control or a format character, e.g. ZERO WIDTH SPACE, is not a part of a character.
             if (!properties.has(CodePointProperties::EXTENDS))
                 return start(code_point, properties);
-            if (properties.has(CodePointProperties::SPACING_MARK))
+            if (!properties.has(CodePointProperties::GRAPHEME_EXTEND))
                 after_pictograph = false;
             /// An emoji that is narrow as text is wide as an emoji.
-            if (code_point == variation_selector_16 && character_width == 1
+            if (code_point == variation_selector_16 && after_base && character_width == 1
                 && (first.has(CodePointProperties::PICTOGRAPHIC) || first_is_keycap_base))
                 return widen(2);
             return 0;
