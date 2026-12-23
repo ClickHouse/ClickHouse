@@ -97,6 +97,7 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <Formats/SchemaInferenceUtils.h>
 #include <base/defines.h>
+#include <base/sort.h>
 
 #include <Core/FormatFactorySettings.h>
 #include <Core/Settings.h>
@@ -4950,7 +4951,8 @@ void StorageFile::restoreDataImpl(const BackupPtr & backup, const String & data_
 
     /// The table's own file first, then `data.1`, `data.2`, ... in the order they were created.
     auto names = backup->listFiles(data_path_in_backup, /* recursive= */ false);
-    std::ranges::sort(names, {}, [&](const String & name) { return std::tuple{name != table_file_name, name.size(), name}; });
+    auto order = [&](const String & name) { return std::tuple<bool, size_t, const String &>{name != table_file_name, name.size(), name}; };
+    ::sort(names.begin(), names.end(), [&](const String & lhs, const String & rhs) { return order(lhs) < order(rhs); });
 
     for (const auto & name : names)
     {
