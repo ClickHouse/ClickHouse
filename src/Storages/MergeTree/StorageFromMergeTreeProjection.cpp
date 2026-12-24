@@ -26,7 +26,7 @@ namespace ErrorCodes
 
 StorageFromMergeTreeProjection::StorageFromMergeTreeProjection(
     StorageID storage_id_, StoragePtr parent_storage_, StorageMetadataPtr parent_metadata_, ProjectionDescriptionRawPtr projection_)
-    : IStorage(storage_id_)
+    : IStorage(std::move(storage_id_))
     , parent_storage(std::move(parent_storage_))
     /// NOLINT(storage-cast): the table function resolves the source table before building this.
     , merge_tree(dynamic_cast<const MergeTreeData &>(*parent_storage))
@@ -77,8 +77,15 @@ void StorageFromMergeTreeProjection::read(
         try
         {
             /// resolve against the projection's own columns; anything it can't provide throws below
-            filter_info = buildFilterInfo(
-                row_policy_filter->expression->clone(), query_info.table_expression, query_info.planner_context);
+            /// a row policy is a stored definition: read table names in it as written
+            auto filter_query_tree = buildFilterQueryTree(
+                row_policy_filter->expression->clone(),
+                query_info.table_expression,
+                query_info.planner_context->getQueryContext(),
+                query_info.planner_context->isViewSourceInSubqueries(),
+                /*check_access_rights=*/ false,
+                /*allow_compound_table_identifier_qualification=*/ false);
+            filter_info = buildFilterInfo(std::move(filter_query_tree), query_info.table_expression, query_info.planner_context);
         }
         catch (const Exception & e)
         {

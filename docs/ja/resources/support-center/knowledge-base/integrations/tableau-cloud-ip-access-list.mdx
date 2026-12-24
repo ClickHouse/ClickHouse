@@ -1,0 +1,33 @@
+---
+title: 'Tableau Cloud から ClickHouse Cloud に接続できない場合: Tableau Cloud の IP アドレスを IP Access List に追加する'
+sidebarTitle: 'Tableau Cloud と IP Access List'
+slug: /resources/support-center/knowledge-base/integrations/tableau-cloud-ip-access-list
+description: 'Tableau Cloud にパブリッシュされたデータソースは、お使いのコンピューターではなく Tableau Cloud のサーバーから接続します。これらのサーバーの IP アドレスを ClickHouse Cloud サービスの IP Access List に追加してください。'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Managing Cloud', 'Security and Authentication', 'Troubleshooting']
+keywords: ['Tableau Cloud', 'Tableau Online', 'IP access list', 'published data source', 'MySQL interface', 'ClickHouse Cloud']
+---
+
+Tableau Desktop では正常に動作するデータソースでも、Tableau Cloud にパブリッシュすると接続に失敗することがあります。これは、Tableau Cloud が Tableau 側の IP アドレスから ClickHouse Cloud へ独自に接続するためです。サービスの IP Access List にオフィスや VPN のアドレスしか登録されていない場合、これらの接続は拒否されます。Tableau Cloud サイトの IP アドレスをリストに追加してください。
+
+## パブリッシュされたデータソースが失敗する理由 {#why-the-published-data-source-fails}
+
+[Tableau Online ガイド](/ja/integrations/connectors/data-visualization/tableau/tableau-online-and-clickhouse)では、お使いのコンピューター上の Tableau Desktop で ClickHouse Cloud への接続を設定し、パスワードを埋め込んだ状態でデータソースをパブリッシュします。以降のクエリは Tableau Cloud が実行します。
+
+ClickHouse Cloud サービスの [IP Access List](/ja/products/cloud/guides/security/connectivity/setting-ip-filters) は、送信元アドレスに基づいて接続をフィルタします。お使いのコンピューターのアドレスはリストに登録されているため、Tableau Desktop は接続できます。一方、Tableau Cloud のアドレスは登録されていないため、パブリッシュされたデータソースのテストは失敗します。
+
+アクセスリストで任意の場所からの接続を許可しているサービスは、この影響を受けません。
+
+## Tableau Cloud の IP アドレスを追加する {#add-the-tableau-cloud-ip-addresses}
+
+1. Tableau Cloud サイトをホストしているポッドを確認します。`prod-useast-a` のようなポッド名は、Tableau Cloud にサインインした後にブラウザーに表示される URL に含まれています。
+2. Tableau のヘルプページ [Authorize Access to Data Published to Tableau Cloud](https://help.tableau.com/current/pro/desktop/en-us/publish_tableau_online_ip_authorization.htm) を開き、該当するポッドの IP アドレス範囲を控えておきます。
+3. ClickHouse Cloud コンソールでサービスを選択し、**設定** を開きます。**セキュリティ** セクションにある IP Access List に、すべてのアドレスまたは範囲を `Tableau Cloud` などの説明を付けて追加します。このリストには、個別の IPv4 アドレスと CIDR 表記のどちらも指定できます。**保存** をクリックして変更を適用します。
+4. Tableau Cloud で、パブリッシュされたデータソースの接続を再度テストします。
+
+## 留意事項 {#things-to-know}
+
+* [warehouse](/ja/products/cloud/features/infrastructure/warehouses#network-access-control) では、サービスごとに個別の IP Access List が設定されています。データソースが使用するホスト名に対応するサービスのリストを変更してください。
+* Tableau は IP アドレス範囲を随時追加しており、追加分は有効になる前に同じヘルプページで告知されます。後で再び接続に失敗するようになった場合は、Tableau のページに記載されている範囲とご自身のリストを照合してください。
+* Tableau Cloud は MySQL インターフェイスを介して接続します。`mysql4` プレフィックスが付いていないユーザー名など、接続失敗のその他の原因については、[ClickHouse Cloud の MySQL インターフェイスにおける「Lost connection to MySQL server」のトラブルシューティング](/ja/resources/support-center/knowledge-base/troubleshooting/mysql-interface-lost-connection-in-cloud)を参照してください。

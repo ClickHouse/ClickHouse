@@ -37,6 +37,8 @@ public:
     static QueryPlanStepRegistry & instance();
 
     static void registerPlanSteps();
+    /// Registers the steps of the server in `registry`. A test uses it to see only the steps of the server.
+    static void registerPlanSteps(QueryPlanStepRegistry & registry);
 
     /// Registers a step whose bytes have never changed: it stays at version 0.
     void registerStep(const std::string & name, StepCreateFunction && create_function);
@@ -49,11 +51,14 @@ public:
 
     /// The version to write for a stream serialized at `plan_version`: the newest one the peer's
     /// release knows.
-    UInt64 versionToWrite(const std::string & name, UInt64 plan_version) const;
+    [[nodiscard]] UInt64 versionToWrite(const std::string & name, UInt64 plan_version) const;
 
     /// Throws unless `version` is one this binary can read. Called before `createStep`, so an unknown
     /// version is refused up front and never misparsed.
     void checkVersionReadable(const std::string & name, UInt64 version) const;
+
+    /// The names of the registered steps, sorted.
+    [[nodiscard]] VectorWithMemoryTracking<std::string> getStepNames() const;
 
 private:
     struct Entry
@@ -62,7 +67,7 @@ private:
         StepVersions versions;
     };
 
-    const Entry & getEntry(const std::string & name) const;
+    [[nodiscard]] const Entry & getEntry(const std::string & name) const;
 
     UnorderedMapWithMemoryTracking<std::string, Entry> steps;
 
