@@ -1,0 +1,13 @@
+wide unshared -> shared	0
+still detached	1
+compact shared -> unshared	0
+unshared -> unshared	0	[1,2]	['p','q']
+unshared -> unshared	1	[3]	['r']
+restore unshared -> shared	0
+restore into a new table	0	[1,2]	['p','q']
+restore into a new table	1	[3]	['r']
+map unshared -> shared	0
+1
+projection unshared -> shared	0
+restore replica	0	[1,2]	['p','q']
+restore replica	1	[3]	['r']

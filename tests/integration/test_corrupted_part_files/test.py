@@ -1244,3 +1244,110 @@ def test_empty_columns_substreams_txt_replicated(started_cluster):
     assert node1.query(f"SELECT count(), sum(val) FROM {table}") == "500\t125250\n"
 
     node1.query(f"DROP TABLE {table} SYNC")
+
+
+NESTED_COLUMNS = "id UInt64, `n.a` Array(UInt64), `n.c` Array(String)"
+NESTED_DIGEST = "SELECT count(), sum(arraySum(n.a)), sum(length(n.c)) FROM {}"
+COMPACT_PART_SETTINGS = """min_rows_for_wide_part = 1000000000, min_bytes_for_wide_part = '10G',
+                 min_bytes_for_full_part_storage = 0, min_rows_for_full_part_storage = 0,
+                 write_marks_for_substreams_in_compact_parts = 0"""
+
+
+def create_nested_table(table, share_nested_offsets, part_settings):
+    node1.query(f"DROP TABLE IF EXISTS {table} SYNC")
+    node1.query(
+        f"""
+        CREATE TABLE {table} ({NESTED_COLUMNS}) ENGINE = MergeTree ORDER BY id
+        SETTINGS share_nested_offsets = {share_nested_offsets}, {part_settings}
+        """
+    )
+    node1.query(f"SYSTEM STOP MERGES {table}")
+    node1.query(
+        f"INSERT INTO {table} SELECT number, range(number % 3), arrayMap(x -> toString(x), range(number % 3)) FROM numbers(1000)",
+        settings=ONE_PART_PER_INSERT,
+    )
+    assert node1.query(NESTED_DIGEST.format(table)) == "1000\t333\t999\n"
+
+
+def detach_single_part(table):
+    name = node1.query(f"SELECT name FROM system.parts WHERE database = 'default' AND table = '{table}' AND active").strip()
+    node1.query(f"ALTER TABLE {table} DETACH PART '{name}'")
+    path = node1.query(f"SELECT path FROM system.detached_parts WHERE database = 'default' AND table = '{table}' AND name = '{name}'").strip()
+    assert path.startswith("/"), f"Path is relative: {path}"
+    return name, path.rstrip("/") + "/"
+
+
+def remove_columns_substreams(path):
+    bash(node1, f"rm -f {shlex.quote(path + 'columns_substreams.txt')}")
+    assert not file_exists(node1, path + "columns_substreams.txt")
+
+
+def copy_detached_part(source_path, table, name):
+    detached = node1.query(f"SELECT data_paths[1] FROM system.tables WHERE database = 'default' AND name = '{table}'").strip() + "detached/"
+    bash(node1, f"cp -a {shlex.quote(source_path.rstrip('/'))} {shlex.quote(detached + name)}")
+
+
+def test_attach_part_without_columns_substreams_share_nested_offsets(started_cluster):
+    # ATTACH PART checks that a part has the share_nested_offsets layout of the table. A part
+    # without a usable columns_substreams.txt (written before 25.8, or the file was discarded or
+    # lost) is judged by its stream files if it is Wide, and taken as sharing the sizes if it is
+    # Compact.
+    shared = "t_attach_no_substreams_shared"
+    unshared = "t_attach_no_substreams_unshared"
+
+    # Wide, shared sizes, no file: attaches back; a copy into a table with own sizes is refused.
+    create_nested_table(shared, 1, WIDE_PART_SETTINGS)
+    name, path = detach_single_part(shared)
+    remove_columns_substreams(path)
+    node1.query(f"ALTER TABLE {shared} ATTACH PART '{name}'")
+    assert node1.query(NESTED_DIGEST.format(shared)) == "1000\t333\t999\n"
+
+    create_nested_table(unshared, 0, WIDE_PART_SETTINGS)
+    node1.query(f"TRUNCATE TABLE {unshared}")
+    name, path = detach_single_part(shared)
+    remove_columns_substreams(path)
+    copy_detached_part(path, unshared, "all_100_100_0")
+    error = node1.query_and_get_error(f"ALTER TABLE {unshared} ATTACH PART 'all_100_100_0'")
+    assert "BAD_ARGUMENTS" in error and "was written with share_nested_offsets = true" in error, error
+    assert node1.query(f"SELECT name FROM system.detached_parts WHERE database = 'default' AND table = '{unshared}'") == "all_100_100_0\n"
+    node1.query(f"DROP TABLE {shared} SYNC")
+    node1.query(f"DROP TABLE {unshared} SYNC")
+
+    # Wide, own sizes, the file discarded as corrupted and then absent: attaches back.
+    create_nested_table(unshared, 0, WIDE_PART_SETTINGS)
+    name, path = detach_single_part(unshared)
+    bash(node1, f"sed -i '0,/^\\t/s/^\\t.*/\\tnot_a_valid_prefix/' {shlex.quote(path + 'columns_substreams.txt')}")
+    node1.query(f"ALTER TABLE {unshared} ATTACH PART '{name}'")
+    assert node1.query(NESTED_DIGEST.format(unshared)) == "1000\t333\t999\n"
+    # The record was discarded, so the stream files decided.
+    assert node1.contains_in_log(f"{unshared} .*Ignoring corrupted columns_substreams.txt")
+    name, path = detach_single_part(unshared)
+    remove_columns_substreams(path)
+    node1.query(f"ALTER TABLE {unshared} ATTACH PART '{name}'")
+    assert node1.query(NESTED_DIGEST.format(unshared)) == "1000\t333\t999\n"
+    node1.query(f"DROP TABLE {unshared} SYNC")
+
+    # Compact, shared sizes, no file or an empty one: attaches back; a copy into a table with own
+    # sizes is refused.
+    create_nested_table(shared, 1, COMPACT_PART_SETTINGS)
+    assert node1.query(f"SELECT part_type FROM system.parts WHERE database = 'default' AND table = '{shared}' AND active") == "Compact\n"
+    name, path = detach_single_part(shared)
+    assert file_nonempty(node1, path + "columns_substreams.txt")
+    truncate_file(node1, path + "columns_substreams.txt")
+    node1.query(f"ALTER TABLE {shared} ATTACH PART '{name}'")
+    assert node1.query(NESTED_DIGEST.format(shared)) == "1000\t333\t999\n"
+    name, path = detach_single_part(shared)
+    remove_columns_substreams(path)
+    node1.query(f"ALTER TABLE {shared} ATTACH PART '{name}'")
+    assert node1.query(NESTED_DIGEST.format(shared)) == "1000\t333\t999\n"
+
+    create_nested_table(unshared, 0, COMPACT_PART_SETTINGS)
+    node1.query(f"TRUNCATE TABLE {unshared}")
+    name, path = detach_single_part(shared)
+    remove_columns_substreams(path)
+    copy_detached_part(path, unshared, "all_100_100_0")
+    error = node1.query_and_get_error(f"ALTER TABLE {unshared} ATTACH PART 'all_100_100_0'")
+    assert "BAD_ARGUMENTS" in error and "was written with share_nested_offsets = true" in error, error
+    assert node1.query(f"SELECT name FROM system.detached_parts WHERE database = 'default' AND table = '{unshared}'") == "all_100_100_0\n"
+    node1.query(f"DROP TABLE {shared} SYNC")
+    node1.query(f"DROP TABLE {unshared} SYNC")
