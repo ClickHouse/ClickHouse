@@ -101,6 +101,7 @@ class Handler(BaseHTTPRequestHandler):
                 refresh_requests=0,
                 parts=[],
                 data_uploads=[],
+                data_file_reads=[],
                 storage_after_expiry=[],
             )
             with self.server.gcs_lock:
@@ -133,9 +134,17 @@ class Handler(BaseHTTPRequestHandler):
     def read_body(self):
         return self.rfile.read(int(self.headers.get("Content-Length", "0")))
 
+    def is_gcs_listing(self):
+        state = self.server.gcs_credentials
+        if not state or state["expire_on"] != "page_cache" or self.command != "GET":
+            return False
+        url = urlsplit(self.path)
+        bucket, prefix = state["storage_prefix"].lstrip("/").split("/", 1)
+        return url.path.rstrip("/") == f"/{bucket}" and parse_qs(url.query).get("prefix") == [f"{prefix}data/"]
+
     def is_gcs_storage_request(self):
         state = self.server.gcs_credentials
-        return state is not None and self.path.startswith(state["storage_prefix"])
+        return state is not None and (self.path.startswith(state["storage_prefix"]) or self.is_gcs_listing())
 
     def forward_storage(self):
         if not self.is_gcs_storage_request():
@@ -143,15 +152,22 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         body = self.read_body()
+        url = urlsplit(self.path)
         scheme, _, token = self.headers.get("Authorization", "").partition(" ")
         if token == BIGLAKE_TOKEN:
             with self.server.gcs_lock:
                 self.server.gcs_credentials["service_account_storage_requests"] += 1
-        if scheme != "Bearer" or token not in (GCS_TOKEN_A, GCS_TOKEN_B):
+        if not scheme and self.command == "GET" and url.path.endswith(".parquet"):
+            self.reply(
+                403,
+                b"<Error><Code>AccessDenied</Code><Message>Anonymous object read denied</Message></Error>",
+                "application/xml",
+            )
+            return
+        if not self.is_gcs_listing() and (scheme != "Bearer" or token not in (GCS_TOKEN_A, GCS_TOKEN_B)):
             self.reply(403, b"")
             return
 
-        url = urlsplit(self.path)
         query = parse_qs(url.query)
         multipart_data = url.path.endswith(".parquet") and "uploadId" in query
         is_part = multipart_data and self.command == "PUT" and "partNumber" in query
@@ -179,6 +195,8 @@ class Handler(BaseHTTPRequestHandler):
                 return
 
         with self.server.gcs_lock:
+            if state["expire_on"] == "page_cache" and self.command in ("HEAD", "GET") and url.path.endswith(".parquet"):
+                state["data_file_reads"].append({"method": self.command, "path": url.path})
             if state["expire_on"].startswith("read") and self.command == "GET" and url.path.endswith(".parquet"):
                 self.server.gcs_token_expired.set()
             if (

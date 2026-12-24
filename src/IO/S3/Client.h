@@ -193,6 +193,7 @@ public:
     const Aws::String & getRegion() const { return explicit_region; }
 
     Aws::Auth::AWSCredentials getCredentials() const;
+    bool hasVendedBearerToken() const { return client_settings.vended_bearer_token != nullptr; }
 
     /// We want to manually handle permanent moves (status code 301) because:
     /// - redirect location is written in XML format inside the response body something that doesn't exist for HEAD

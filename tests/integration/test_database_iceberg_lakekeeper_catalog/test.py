@@ -104,8 +104,8 @@ def started_cluster():
         cluster = ClickHouseCluster(__file__)
         cluster.add_instance(
             "node1",
-            main_configs=[],
-            user_configs=[],
+            main_configs=["configs/page_cache.xml"],
+            user_configs=["configs/profile.xml"],
             stay_alive=True,
             with_iceberg_catalog=True,
             extra_parameters={
@@ -894,6 +894,77 @@ def vended_gcs_table(
         yield node, table_name, table, control_url
     finally:
         node.query(f"DROP DATABASE {database}")
+
+
+def test_vended_gcs_page_cache_no_extra_head(started_cluster, commit_response_proxy):
+    with vended_gcs_table(started_cluster, commit_response_proxy, "page_cache") as (
+        node, table_name, table, control_url
+    ):
+        # Separate appends produce two data files whose sizes are known from the manifests.
+        for i in (1, 2):
+            table.append(pa.table({"id": [i], "data": [f"row{i}"]}, schema=table.schema().as_arrow()))
+
+        settings = {
+            "s3_ignore_file_doesnt_exist": 0,
+            "table_engine_read_through_distributed_cache": 0,
+            "enable_filesystem_cache": 0,
+            "use_columns_cache": 0,
+            "use_parquet_metadata_cache": 0,
+        }
+        # Establish the baseline, then check both the first and repeated read with the page cache enabled.
+        offset = 0
+        for use_page_cache in (0, 1, 1):
+            result = node.query(
+                f"SELECT data FROM {table_name} ORDER BY data",
+                settings={**settings, "use_page_cache_for_object_storage": use_page_cache},
+            )
+            assert result == "row1\nrow2\n"
+            response = requests.get(f"{control_url}/gcs-credentials", timeout=5)
+            response.raise_for_status()
+            reads = response.json()["data_file_reads"]
+            current = reads[offset:]
+            offset = len(reads)
+            # Each file's authenticated `GET` authorizes the read. Range requests may vary in number.
+            assert {r["method"] for r in current} == {"GET"}, (use_page_cache, current)
+            assert len({r["path"] for r in current}) == 2, (use_page_cache, current)
+
+
+def test_vended_gcs_page_cache_isolation(started_cluster, commit_response_proxy):
+    with vended_gcs_table(started_cluster, commit_response_proxy, "page_cache") as (
+        node, table_name, table, _
+    ):
+        table.append(pa.table({"id": [42], "data": ["example"]}, schema=table.schema().as_arrow()))
+        settings = {
+            "use_page_cache_for_object_storage": 1,
+            "page_cache_block_size": 65536,
+            "s3_validate_etag_on_read": 1,
+            "s3_list_object_parallelism": 1,
+            "enable_filesystem_cache": 0,
+            "use_columns_cache": 0,
+            "use_parquet_metadata_cache": 0,
+        }
+        # Request `_etag` so both readers use the storage ETag as the content version.
+        query = f"SELECT id, _etag FROM {table_name}"
+        result = node.query(query, settings=settings)
+        row_id, etag = result.rstrip("\n").split("\t")
+        assert row_id == "42" and etag, result
+        query_id = uuid.uuid4().hex
+        assert node.query(query, settings=settings, query_id=query_id) == result
+        node.query("SYSTEM FLUSH LOGS query_log")
+        hits = node.query(
+            "SELECT ProfileEvents['PageCacheHits'] FROM system.query_log "
+            f"WHERE query_id = '{query_id}' AND type = 'QueryFinish'"
+        )
+        assert int(hits) > 0
+
+        # A listing supplies size and ETag, but does not grant permission to read the object.
+        proxy_url, _ = commit_response_proxy
+        location = urlsplit(table.metadata.location)
+        glob = f"{proxy_url.removesuffix('/catalog')}/{location.netloc}{location.path.rstrip('/')}/data/*.parquet"
+        answer, error = node.query_and_get_answer_with_error(
+            f"SELECT id FROM s3('{glob}', NOSIGN, 'Parquet', 'id Int64')", settings=settings
+        )
+        assert answer == "" and "Anonymous object read denied" in error, (answer, error)
 
 
 @pytest.mark.parametrize(
