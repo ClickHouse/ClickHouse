@@ -1,13 +1,10 @@
 ---
 title: 'Notifications'
-slug: /cloud/notifications
 description: 'Notifications for your ClickHouse Cloud service'
 keywords: ['cloud', 'notifications', 'alerts', 'service notifications', 'billing notifications']
 sidebarTitle: 'Notifications'
 doc_type: 'guide'
 ---
-
-import { Image } from "/snippets/components/Image.jsx";
 
 ClickHouse Cloud sends notifications about critical events related to your service or organization. There are a few concepts to keep in mind to understand how notifications are sent and configured:
 
@@ -19,9 +16,25 @@ ClickHouse Cloud sends notifications about critical events related to your servi
 
 Notifications can be received via various channels. ClickHouse Cloud supports receiving notifications through email, ClickHouse Cloud UI, and Slack. You can click on the bell icon in the top left menu to view current notifications, which opens a flyout. Clicking the button **View All** at the bottom of the flyout will take you to a page that shows an activity log of all notifications.
 
-<Image img="/images/cloud/manage/notifications-1.webp" size="md" alt="ClickHouse Cloud notifications flyout" border/>
+<div className="ch-image-md">
 
-<Image img="/images/cloud/manage/notifications-2.webp" size="md" alt="ClickHouse Cloud notifications activity log" border/>
+<Frame>
+
+![ClickHouse Cloud notifications flyout](/images/cloud/manage/notifications-1.webp)
+
+</Frame>
+
+</div>
+
+<div className="ch-image-md">
+
+<Frame>
+
+![ClickHouse Cloud notifications activity log](/images/cloud/manage/notifications-2.webp)
+
+</Frame>
+
+</div>
 
 ## Customizing notifications {#customizing-notifications}
 
@@ -31,9 +44,25 @@ You can customize notifications delivered via the Cloud UI, and these customizat
 
 To configure delivery for a specific notification, click on the pencil icon to modify the notification delivery channels.
 
-<Image img="/images/cloud/manage/notifications-3.webp" size="md" alt="ClickHouse Cloud notifications settings screen" border/>
+<div className="ch-image-md">
 
-<Image img="/images/cloud/manage/notifications-4.webp" size="md" alt="ClickHouse Cloud notification delivery settings" border/>
+<Frame>
+
+![ClickHouse Cloud notifications settings screen](/images/cloud/manage/notifications-3.webp)
+
+</Frame>
+
+</div>
+
+<div className="ch-image-md">
+
+<Frame>
+
+![ClickHouse Cloud notification delivery settings](/images/cloud/manage/notifications-4.webp)
+
+</Frame>
+
+</div>
 
 <Note>
 Certain **required** notifications such as **Payment failed** aren't configurable.

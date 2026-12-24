@@ -75,10 +75,12 @@
             "es/integrations/connectors/data-visualization/tableau/tableau-analysis-tips"
           ]
         },
+        "es/integrations/connectors/data-visualization/thoughtspot-and-clickhouse",
         {
           "expanded": false,
           "group": "Community integrations",
           "pages": [
+            "es/integrations/connectors/data-visualization/community-integrations/arcodash-and-clickhouse",
             "es/integrations/connectors/data-visualization/community-integrations/astrato-and-clickhouse",
             "es/integrations/connectors/data-visualization/community-integrations/chartbrew-and-clickhouse",
             "es/integrations/connectors/data-visualization/community-integrations/databrain-and-clickhouse",
@@ -89,6 +91,7 @@
             "es/integrations/connectors/data-visualization/community-integrations/explo-and-clickhouse",
             "es/integrations/connectors/data-visualization/community-integrations/fabi-and-clickhouse",
             "es/integrations/connectors/data-visualization/community-integrations/hashboard-and-clickhouse",
+            "es/integrations/connectors/data-visualization/community-integrations/hypequery-and-clickhouse",
             "es/integrations/connectors/data-visualization/community-integrations/luzmo-and-clickhouse",
             "es/integrations/connectors/data-visualization/community-integrations/mitzu-and-clickhouse",
             "es/integrations/connectors/data-visualization/community-integrations/rocketbi-and-clickhouse",
@@ -103,7 +106,14 @@
       "group": "Data ingestion",
       "pages": [
         "es/integrations/connectors/data-ingestion/etl-tools/airbyte-and-clickhouse",
-        "es/integrations/connectors/data-ingestion/etl-tools/airflow-and-clickhouse",
+        {
+          "expanded": false,
+          "group": "Apache Airflow",
+          "pages": [
+            "es/integrations/connectors/data-ingestion/etl-tools/airflow-and-clickhouse",
+            "es/integrations/connectors/data-ingestion/etl-tools/airflow-migrating-from-airflow-clickhouse-plugin"
+          ]
+        },
         "es/integrations/connectors/data-ingestion/etl-tools/apify-and-clickhouse",
         {
           "expanded": false,
@@ -150,7 +160,9 @@
         {
           "$ref": "data-ingestion/etl-tools/dbt/navigation.json"
         },
-        "es/integrations/connectors/data-ingestion/etl-tools/dlt-and-clickhouse",
+        {
+          "$ref": "data-ingestion/etl-tools/dlt/navigation.json"
+        },
         {
           "group": "Fivetran",
           "pages": [
@@ -170,11 +182,22 @@
           ]
         },
         {
+          "group": "Striim",
+          "pages": [
+            "es/integrations/connectors/data-ingestion/etl-tools/striim/index",
+            "es/integrations/connectors/data-ingestion/etl-tools/striim/get-started",
+            "es/integrations/connectors/data-ingestion/etl-tools/striim/sample-pipeline"
+          ]
+        },
+        "es/integrations/connectors/data-ingestion/etl-tools/workos",
+        {
           "expanded": false,
           "group": "Community integrations",
           "pages": [
             "es/integrations/connectors/data-ingestion/community-integrations/artie-and-clickhouse",
             "es/integrations/connectors/data-ingestion/community-integrations/erathos",
+            "es/integrations/connectors/data-ingestion/community-integrations/olake-and-clickhouse",
+            "es/integrations/connectors/data-ingestion/community-integrations/sqlflow",
             {
               "group": "Estuary",
               "pages": [
@@ -210,6 +233,7 @@
         "es/integrations/connectors/sql-clients/dbeaver",
         "es/integrations/connectors/sql-clients/dbvisualizer",
         "es/integrations/connectors/sql-clients/jupysql",
+        "es/integrations/connectors/sql-clients/libredb-studio",
         "es/integrations/connectors/sql-clients/probedeck",
         "es/integrations/connectors/sql-clients/qstudio",
         "es/integrations/connectors/sql-clients/tablum",
@@ -224,10 +248,10 @@
         "es/integrations/connectors/tools/misc-index",
         "es/integrations/connectors/tools/gui",
         "es/integrations/connectors/tools/proxy",
-        "es/integrations/connectors/tools/third-party-libraries"
+        "es/integrations/connectors/tools/third-party-libraries",
+        "es/integrations/connectors/tools/nightingale/index"
       ]
     }
   ],
-  "icon": "/images/icons/icon-connectors.svg",
   "item": "Connectors"
 }

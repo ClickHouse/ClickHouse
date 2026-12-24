@@ -97,7 +97,7 @@ TokenizerFactory::TokenizerFactory()
 
 void TokenizerFactory::registerTokenizer(const String & name, ITokenizer::Type type, Creator creator)
 {
-    if (!tokenizers.emplace(name, Entry{type, creator}).second)
+    if (!tokenizers.emplace(name, Entry{type, std::move(creator)}).second)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "TokenizerFactory: tokenizer '{}' is already registered", name);
 }
 
@@ -267,6 +267,14 @@ static void registerTokenizers(TokenizerFactory & factory)
 
     factory.registerTokenizer(ArrayTokenizer::getName(), ITokenizer::Type::Array, array_creator);
     factory.registerTokenizer("keyword", ITokenizer::Type::Array, array_creator); /// compat with Elasticsearch, OpenSearch, Lucene, Solr
+
+    auto key_value_pairs_creator = [](const FieldVector & args) -> std::unique_ptr<ITokenizer>
+    {
+        assertParamsCount(args.size(), 0, KeyValuePairsTokenizer::getExternalName());
+        return std::make_unique<KeyValuePairsTokenizer>();
+    };
+
+    factory.registerTokenizer(KeyValuePairsTokenizer::getName(), ITokenizer::Type::KeyValuePairs, key_value_pairs_creator);
 
     auto sparse_grams_creator = [](const FieldVector & args) -> std::unique_ptr<ITokenizer>
     {

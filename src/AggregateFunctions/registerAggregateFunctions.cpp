@@ -56,6 +56,7 @@ void registerAggregateFunctionsStatisticsThirdMoment(AggregateFunctionFactory &)
 void registerAggregateFunctionsStatisticsFourthMoment(AggregateFunctionFactory &);
 void registerAggregateFunctionsStatisticsCovar(AggregateFunctionFactory &);
 void registerAggregateFunctionsStatisticsCorr(AggregateFunctionFactory &);
+void registerAggregateFunctionsRegr(AggregateFunctionFactory &);
 void registerAggregateFunctionsVarianceMatrix(AggregateFunctionFactory &);
 void registerAggregateFunctionSum(AggregateFunctionFactory &);
 void registerAggregateFunctionSumCount(AggregateFunctionFactory &);
@@ -94,6 +95,7 @@ void registerAggregateFunctionExponentialMovingAverage(AggregateFunctionFactory 
 void registerAggregateFunctionSparkbar(AggregateFunctionFactory &);
 void registerAggregateFunctionIntervalLengthSum(AggregateFunctionFactory &);
 void registerAggregateFunctionAnalysisOfVariance(AggregateFunctionFactory &);
+void registerAggregateFunctionMerge(AggregateFunctionFactory &);
 void registerAggregateFunctionFlameGraph(AggregateFunctionFactory &);
 void registerAggregateFunctionKolmogorovSmirnovTest(AggregateFunctionFactory & factory);
 void registerAggregateFunctionLargestTriangleThreeBuckets(AggregateFunctionFactory & factory);
@@ -101,10 +103,10 @@ void registerAggregateFunctionDistinctDynamicTypes(AggregateFunctionFactory & fa
 void registerAggregateFunctionDistinctJSONPathsAndTypes(AggregateFunctionFactory & factory);
 void registerAggregateFunctionMergedJSONPatch(AggregateFunctionFactory & factory);
 
-void registerAggregateFunctionLast2Samples(AggregateFunctionFactory & factory);
 void registerAggregateFunctionTimeseries(AggregateFunctionFactory & factory);
-void registerAggregateFunctionTimeseriesGroupArray(AggregateFunctionFactory & factory);
-void registerAggregateFunctionTimeSeriesTopKMasks(AggregateFunctionFactory & factory);
+void registerAggregateFunctionGroupPolygonUnion(AggregateFunctionFactory & factory);
+void registerAggregateFunctionGroupPolygonIntersection(AggregateFunctionFactory & factory);
+void registerAggregateFunctionGroupConvexHull(AggregateFunctionFactory & factory);
 
 class AggregateFunctionCombinatorFactory;
 void registerAggregateFunctionCombinatorIf(AggregateFunctionCombinatorFactory &);
@@ -121,7 +123,6 @@ void registerAggregateFunctionCombinatorMap(AggregateFunctionCombinatorFactory &
 void registerAggregateFunctionCombinatorTuple(AggregateFunctionCombinatorFactory & factory);
 void registerAggregateFunctionCombinatorsArgMinArgMax(AggregateFunctionCombinatorFactory & factory);
 
-void registerWindowFunctions(AggregateFunctionFactory & factory);
 
 void registerAggregateFunctions()
 {
@@ -175,6 +176,7 @@ void registerAggregateFunctions()
         registerAggregateFunctionsStatisticsFourthMoment(factory);
         registerAggregateFunctionsStatisticsCovar(factory);
         registerAggregateFunctionsStatisticsCorr(factory);
+        registerAggregateFunctionsRegr(factory);
         registerAggregateFunctionsVarianceMatrix(factory);
         registerAggregateFunctionSum(factory);
         registerAggregateFunctionSumCount(factory);
@@ -213,18 +215,17 @@ void registerAggregateFunctions()
         registerAggregateFunctionExponentialMovingAverage(factory);
         registerAggregateFunctionSparkbar(factory);
         registerAggregateFunctionAnalysisOfVariance(factory);
+        registerAggregateFunctionMerge(factory);
         registerAggregateFunctionFlameGraph(factory);
         registerAggregateFunctionKolmogorovSmirnovTest(factory);
         registerAggregateFunctionLargestTriangleThreeBuckets(factory);
         registerAggregateFunctionDistinctDynamicTypes(factory);
         registerAggregateFunctionDistinctJSONPathsAndTypes(factory);
         registerAggregateFunctionMergedJSONPatch(factory);
-        registerAggregateFunctionLast2Samples(factory);
         registerAggregateFunctionTimeseries(factory);
-        registerAggregateFunctionTimeseriesGroupArray(factory);
-        registerAggregateFunctionTimeSeriesTopKMasks(factory);
-
-        registerWindowFunctions(factory);
+        registerAggregateFunctionGroupPolygonUnion(factory);
+        registerAggregateFunctionGroupPolygonIntersection(factory);
+        registerAggregateFunctionGroupConvexHull(factory);
     }
 
     {
