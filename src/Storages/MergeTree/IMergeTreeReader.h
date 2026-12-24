@@ -273,8 +273,9 @@ protected:
     /// drops their column. Its files are still in the part, and they must not be read for them.
     NameSet columns_read_in_place_of_dropped;
 
-    /// The names of the columns of `columns_to_read` that are missing from the part and whose `Nested` has no column
-    /// that gives the shared array sizes (`getNestedSizesSources`). They take no sizes from the part or the block.
+    /// The names of the columns of `columns_to_read` that take no shared array sizes, because no column of the part gives
+    /// the sizes of their `Nested` (`getNestedSizesSources`): columns missing from the part, and a sizes subcolumn read as
+    /// the shared sizes of its `Nested`.
     NameSet columns_without_sizes_source;
 
     /// The columns of the part that give the array sizes of the `Nested` named @nested_name.

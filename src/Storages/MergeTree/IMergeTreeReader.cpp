@@ -161,6 +161,7 @@ IMergeTreeReader::IMergeTreeReader(
 
     const bool share_nested_offsets_setting = (*storage_settings)[MergeTreeSetting::share_nested_offsets];
     std::unordered_map<String, bool> nested_has_sizes_source;
+    std::optional<NameSet> nested_names_in_part;
     for (const auto & column : getColumns())
     {
         auto column_and_serialization_in_part = getColumnAndSerializationInPart(column);
@@ -179,7 +180,22 @@ IMergeTreeReader::IMergeTreeReader(
             {
                 auto [it, inserted] = nested_has_sizes_source.try_emplace(nested_name);
                 if (inserted)
-                    it->second = !getNestedSizesSourcesInPart(nested_name).empty();
+                {
+                    if (!nested_names_in_part)
+                    {
+                        nested_names_in_part.emplace();
+                        const bool use_renames = alter_conversions && !data_part_info_for_read->isProjectionPart();
+                        for (const auto & column_in_part : data_part_info_for_read->getColumns())
+                        {
+                            nested_names_in_part->insert(Nested::extractTableName(column_in_part.name));
+                            if (use_renames && alter_conversions->columnHasNewName(column_in_part.name))
+                                nested_names_in_part->insert(Nested::extractTableName(alter_conversions->getColumnNewName(column_in_part.name)));
+                        }
+                    }
+
+                    /// Only a column of the part gives sizes, under its name in the part or the name a pending rename gives it.
+                    it->second = nested_names_in_part->contains(nested_name) && !getNestedSizesSourcesInPart(nested_name).empty();
+                }
                 if (!it->second)
                     columns_without_sizes_source.insert(column_to_read.name);
             }

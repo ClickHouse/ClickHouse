@@ -137,3 +137,30 @@ SELECT 'cleared, pending', k, a FROM t_sizes_cleared ORDER BY k;
 DROP TABLE t_sizes_cleared;
 
 {% endfor %}
+
+-- Without shared sizes a column read in place of a dropped one reads none of its streams.
+{% for part_type, part_settings in [('Wide', 'min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0'), ('Compact', 'min_bytes_for_wide_part = 1000000000, min_rows_for_wide_part = 1000000000')] %}
+
+SELECT '{{ part_type }} parts, share_nested_offsets = 0';
+
+DROP TABLE IF EXISTS t_sizes_unshared;
+CREATE TABLE t_sizes_unshared (id UInt64, a Array(UInt32), `n.d` Array(String))
+ENGINE = MergeTree ORDER BY id SETTINGS {{ part_settings }}, share_nested_offsets = 0;
+
+INSERT INTO t_sizes_unshared VALUES (1, [1, 2], ['x', 'y']), (2, [], []);
+
+SYSTEM STOP MERGES t_sizes_unshared;
+ALTER TABLE t_sizes_unshared DROP COLUMN a, DROP COLUMN `n.d` SETTINGS mutations_sync = 0, alter_sync = 0;
+ALTER TABLE t_sizes_unshared ADD COLUMN a Array(UInt32), ADD COLUMN `n.d` Array(String);
+
+SELECT 'unshared, pending', id, a, length(a), a.size0, `n.d`, length(`n.d`) FROM t_sizes_unshared ORDER BY id SETTINGS optimize_functions_to_subcolumns = 0;
+SELECT 'unshared, length to subcolumn', id, length(a), length(`n.d`) FROM t_sizes_unshared ORDER BY id SETTINGS optimize_functions_to_subcolumns = 1;
+
+SYSTEM START MERGES t_sizes_unshared;
+ALTER TABLE t_sizes_unshared DELETE WHERE 0 SETTINGS mutations_sync = 2;
+
+SELECT 'unshared, after it materialized', id, a, length(a), a.size0, `n.d`, length(`n.d`) FROM t_sizes_unshared ORDER BY id SETTINGS optimize_functions_to_subcolumns = 0;
+
+DROP TABLE t_sizes_unshared;
+
+{% endfor %}

@@ -96,3 +96,17 @@ other element type, length to subcolumn	3	0
 other element type, length to subcolumn	4	1
 cleared, pending	1	[]
 cleared, pending	2	[]
+Wide parts, share_nested_offsets = 0
+unshared, pending	1	[]	0	0	[]	0
+unshared, pending	2	[]	0	0	[]	0
+unshared, length to subcolumn	1	0	0
+unshared, length to subcolumn	2	0	0
+unshared, after it materialized	1	[]	0	0	[]	0
+unshared, after it materialized	2	[]	0	0	[]	0
+Compact parts, share_nested_offsets = 0
+unshared, pending	1	[]	0	0	[]	0
+unshared, pending	2	[]	0	0	[]	0
+unshared, length to subcolumn	1	0	0
+unshared, length to subcolumn	2	0	0
+unshared, after it materialized	1	[]	0	0	[]	0
+unshared, after it materialized	2	[]	0	0	[]	0
