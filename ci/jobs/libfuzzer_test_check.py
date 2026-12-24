@@ -18,6 +18,7 @@ import json
 import logging
 import os
 import re
+import shlex
 import subprocess
 import zipfile
 from pathlib import Path
@@ -41,8 +42,8 @@ NO_CHANGES_MSG = "Nothing to run"
 # so the inputs one reader accepts do not crowd out the others in a shared corpus.
 FORMAT_FUZZER_FORMATS = ("Parquet", "ORC", "Avro", "Arrow", "Vortex")
 # `codec_by_method_fuzzer` instances fixed to one codec by `CODEC_METHOD`, its method byte in
-# `CompressionInfo.h`, for the codecs that have no fuzzer of their own.
-CODEC_FUZZER_METHODS = {"zxc": 0x9F, "pco": 0xA0, "gdeflate": 0xA1, "quantized": 0x9E}
+# `CompressionInfo.h`. A name must not match a dedicated `<name>_decompress_fuzzer`, which it would replace.
+CODEC_FUZZER_METHODS = {"zxc": 0x9F, "pco_codec": 0xA0, "gdeflate": 0xA1, "quantized": 0x9E}
 RUNNER_OUTPUT = "/test_output"
 DICTIONARY_RESULT_NAME = "fuzzer dictionary"
 # The tail of the update_dict.sh output kept in the report, enough for the list
@@ -108,7 +109,8 @@ def get_run_command(
         '-e S3_URL="https://s3.amazonaws.com"',
     ]
 
-    envs += [f"-e {e}" for e in additional_envs]
+    # `FUZZER_TARGETS` is made of downloaded file names, and the command is run by a shell.
+    envs += [f"-e {shlex.quote(e)}" for e in additional_envs]
 
     env_str = " ".join(envs)
     uid = os.getuid()
