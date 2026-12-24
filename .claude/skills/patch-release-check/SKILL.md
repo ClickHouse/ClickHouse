@@ -202,7 +202,7 @@ CANDS=$(git rev-list --first-parent "$TAG..FETCH_HEAD" | sed '$d' | head -8)
 # (Re-reading the combined /status rollup is insufficient — it is blind to check-runs
 # and to status history, so it both over- and under-reports.) Chosen SHA -> stdout.
 CANDIDATE=$(SHAS="$CANDS" BR="$BR" PYTHONPATH=. python3 - <<'PY'
-import os, sys, json, subprocess
+import os, sys, json, subprocess, contextlib
 REPO = "ClickHouse/ClickHouse"
 def gh(args):
     env = dict(os.environ); env.pop("GH_CONFIG_DIR", None)   # avoid a poisoned config dir
@@ -232,7 +232,11 @@ BR = os.environ["BR"]
 for sha in os.environ["SHAS"].split():
     done = wf_completed(sha)
     fails = failed_statuses(sha) if done else None
-    ready = _release_build_artifacts_ready(BR, sha) if done and not fails else None
+    ready = None
+    if done and not fails:
+        # The helper prints diagnostics to stdout; keep stdout for the chosen SHA only.
+        with contextlib.redirect_stdout(sys.stderr):
+            ready = _release_build_artifacts_ready(BR, sha)
     print(f"  {sha[:12]} completed={done} "
           f"failed_statuses={fails if fails is not None else 'n/a (CI not completed)'} "
           f"artifacts_ready={ready if ready is not None else 'n/a (CI not green)'}",
