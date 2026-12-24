@@ -1,0 +1,37 @@
+<test>
+    <settings>
+        <enable_adaptive_aggregator>1</enable_adaptive_aggregator>
+    </settings>
+
+    <!-- Interleave groups so several threads can see the same three values per group. -->
+    <create_query>CREATE TABLE uniq_exact_small_groups (g UInt64, v UInt64, s String) ENGINE = MergeTree ORDER BY tuple()</create_query>
+    <fill_query>
+        INSERT INTO uniq_exact_small_groups
+        SELECT number % 100000 AS g, cityHash64(g, intDiv(number, 100000) % 3) AS v, toString(v)
+        FROM numbers(3000000)
+    </fill_query>
+
+    <query>SELECT g, uniqExact(v) FROM uniq_exact_small_groups GROUP BY g FORMAT Null</query>
+    <query>SELECT g, uniqExact(s) FROM uniq_exact_small_groups GROUP BY g FORMAT Null</query>
+
+    <!-- Random hits in full sets make early exits from a linear search unpredictable. -->
+    <query>
+        SELECT number % 256 AS g, uniqExact(intHash64(number) % 8 + 1)
+        FROM numbers(4194304) GROUP BY g
+        SETTINGS max_threads = 1, optimize_uniq_exact_radix_partitioning = 0 FORMAT Null
+    </query>
+    <query>
+        SELECT number % 256 AS g, uniqExact(toString(intHash64(number) % 4 + 1))
+        FROM numbers(4194304) GROUP BY g
+        SETTINGS max_threads = 1, optimize_injective_functions_inside_uniq = 0 FORMAT Null
+    </query>
+
+    <!-- Stop as soon as the fifth string forces each set to grow. -->
+    <query>
+        SELECT number % 131072 AS g, uniqExact(toString(intDiv(number, 131072)))
+        FROM numbers(655360) GROUP BY g
+        SETTINGS max_threads = 1, optimize_injective_functions_inside_uniq = 0 FORMAT Null
+    </query>
+
+    <drop_query>DROP TABLE IF EXISTS uniq_exact_small_groups</drop_query>
+</test>
