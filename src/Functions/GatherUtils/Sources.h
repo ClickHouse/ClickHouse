@@ -601,10 +601,7 @@ public:
         return UTF8::countCodePoints(&elements[prev_offset], StringSource::getElementSize());
     }
 
-    /// These run once per row. A request shorter than a word (8 code points) cannot use the ASCII skips of
-    /// skipCodePointsForward/Backward, so it is walked here, inline. Longer requests call the full walks out of
-    /// line: inlined, they make these functions too large to be inlined into the row loops, and then every row,
-    /// short or long, pays for a call.
+    /// Short requests are walked inline; longer ones call out of line, so these stay small enough to inline into the row loops.
     [[nodiscard]] ALWAYS_INLINE Slice getSliceFromLeft(size_t offset) const
     {
         if (offset >= ascii_word_size)
