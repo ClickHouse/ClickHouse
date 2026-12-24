@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 
 # A block of rows is written to all partitions of a kdb+ table or to none: a value that cannot be written is found
-# before the files of any partition are changed. What a block that failed has created is removed,
-# with the list of symbols, if it was created for the rows of the block.
+# before the files of any partition are changed. What a block that failed has created is removed, but not the list
+# of symbols of the database: it stays with the new symbols, also if it was created for the rows of the block,
+# because another program can refer to its symbols as soon as they are in the file
+# (see `06225_kdb_new_list_of_symbols_stays_after_write_error`).
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -38,7 +40,8 @@ $CLICKHOUSE_CLIENT --enable_kdb 1 -q "
     CREATE TABLE new_table (date Date32, s LowCardinality(String), x Int64) ENGINE = KDB('$DIR/new', 't') PARTITION BY date;
     INSERT INTO new_table VALUES ('2024-01-01', 'good', 1), ('2024-01-02', 'bad\0symbol', 2); -- { serverError BAD_ARGUMENTS }
 "
-echo "what is left: $(files "$DIR/new" | wc -l | tr -d ' ') files"
+# Only the list of symbols, with the symbol of the row that could be written.
+echo "what is left: $(files "$DIR/new" | tr '\n' ' ' | sed 's/ $//'), symbols: $(symbols "$DIR/new/sym")"
 
 $CLICKHOUSE_CLIENT --enable_kdb 1 -q "
     SELECT '--- The first INSERT into a new table: the second column cannot be written';
@@ -48,9 +51,10 @@ $CLICKHOUSE_CLIENT --enable_kdb 1 -q "
         SELECT toDate32('2024-01-01') + number AS date, toLowCardinality('a') AS s, ['x', 'y']::Array(FixedString(1)) AS bad
         FROM numbers(2); -- { serverError NOT_IMPLEMENTED }
 "
-echo "what is left: $(files "$DIR/first" | wc -l | tr -d ' ') and $(files "$DIR/first_partitioned" | wc -l | tr -d ' ') files"
-# The directories that the queries created are removed as well.
-echo "directories: $(find "$DIR" -mindepth 1 | wc -l | tr -d ' ')"
+# The directories of the tables and of the partitions that the queries created are removed as well:
+# a list of symbols is in the directory of its database.
+echo "what is left: $(files "$DIR/first" | tr '\n' ' ' | sed 's/ $//') and $(files "$DIR/first_partitioned" | tr '\n' ' ' | sed 's/ $//')"
+echo "of all three queries: $(files "$DIR" | tr '\n' ' ' | sed 's/ $//')"
 
 $CLICKHOUSE_CLIENT --enable_kdb 1 -q "
     SELECT '--- A table with rows: a partition that exists, a new partition, and a partition whose rows cannot be written';

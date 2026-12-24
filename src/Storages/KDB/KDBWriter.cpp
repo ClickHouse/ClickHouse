@@ -682,9 +682,15 @@ void SymbolsFileWriter::keepChanges()
 void SymbolsFileWriter::undoChanges()
 {
     bool remove_file = created_file;
-    /// A list of the database that was there only grows.
-    std::optional<UInt64> size_to_cut_to = shared ? std::nullopt : size_before_changes;
+    std::optional<UInt64> size_to_cut_to = size_before_changes;
     keepChanges();
+
+    /// A list of the database only grows, and it stays if this writer has created it as well. Its names are in the file
+    /// since `enumerate`, and the file is not locked after that, so another program (kdb+, another server) can have
+    /// written rows that refer to them. The size of the file does not tell that: such rows do not need new names.
+    if (shared)
+        return;
+
     if (!remove_file && !size_to_cut_to)
         return;
 
@@ -700,8 +706,8 @@ void SymbolsFileWriter::undoChanges()
 
     lockFile(fd, path);
 
-    /// The other queries of this server do not write at this time, but kdb+ or another server could have appended names
-    /// after the names of this writer. Then their rows refer to the file as it is, and it stays.
+    /// It is a file of the symbols of a column, and only one program writes to a table at a time. If the file has more
+    /// than this writer has put there nevertheless, the rows of somebody else refer to the file as it is, and it stays.
     if (getSizeOfRegularFile(fd, path) != size_after_changes)
         return;
 
