@@ -45,6 +45,17 @@ namespace
     constexpr uint64_t MAX_THREAD_LOCAL_BLOCK_SIZE = 1ULL << 30;
     constexpr uint64_t MAX_THREAD_LOCAL_ALIGNMENT = 1ULL << 20;
 
+    /// Add a signed relocation addend to an address with the modular arithmetic of the ELF specification.
+    /// A negative addend is common (e.g. `end - 1`), and the plain sum of `uint64_t` and a converted negative
+    /// `int64_t` wraps around, which the `unsigned-integer-overflow` sanitizer reports as a fatal error.
+    uint64_t addAddend(uint64_t address, int64_t addend)
+    {
+        uint64_t result;
+        /// The builtin computes the exact sum and stores it modulo 2^64; wrapping is the intended result here.
+        (void)__builtin_add_overflow(address, addend, &result);
+        return result;
+    }
+
     /// The arguments of the process, which glibc passes to the initializers of shared objects as
     /// `(argc, argv, envp)`. A statically linked binary has no portable way to reach the `argv` of `main`,
     /// so they are read from `/proc/self/cmdline` once.
@@ -1190,13 +1201,13 @@ bool LoadedLibrary::applyOneRelocation(
 
     if (type == RelocationType::Relative)
     {
-        *target = load_bias + relocation.addend;
+        *target = addAddend(load_bias, relocation.addend);
     }
     else if (type == RelocationType::IndirectRelative)
     {
         if (!allow_indirect)
             return false;
-        uint64_t resolver_address = load_bias + relocation.addend;
+        uint64_t resolver_address = addAddend(load_bias, relocation.addend);
         checkExecutable(resolver_address, "the resolver of an indirect function");
         if (before_indirect_function_resolver)
             before_indirect_function_resolver(this);
@@ -1214,7 +1225,7 @@ bool LoadedLibrary::applyOneRelocation(
             if (before_indirect_function_resolver)
                 before_indirect_function_resolver(resolved.library);
         }
-        *target = reinterpret_cast<uint64_t>(resolved.finalAddress()) + relocation.addend;
+        *target = addAddend(reinterpret_cast<uint64_t>(resolved.finalAddress()), relocation.addend);
     }
     else if (type == RelocationType::Copy)
     {
@@ -1254,7 +1265,8 @@ bool LoadedLibrary::applyOneRelocation(
     {
         /// The module whose per-thread block the offset points into, and the offset itself.
         const LoadedLibrary * module = this;
-        uint64_t offset = relocation.addend;
+        /// A negative offset becomes a huge one, which the check against the size of the block below rejects.
+        uint64_t offset = static_cast<uint64_t>(relocation.addend);
         if (relocation.symbolIndex() != 0)
         {
             ResolvedSymbol resolved = resolveForRelocation(relocation.symbolIndex(), resolver);
@@ -1267,7 +1279,7 @@ bool LoadedLibrary::applyOneRelocation(
                         "A thread-local symbol of {} bytes at offset {} referenced from '{}' does not fit into "
                         "the thread-local block of {} bytes of '{}'",
                         resolved.symbol->size, resolved.symbol->value, file_path, module->tls_memory_size, module->file_path);
-                offset += resolved.symbol->value;
+                offset = addAddend(resolved.symbol->value, relocation.addend);
             }
         }
 

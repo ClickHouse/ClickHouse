@@ -1483,4 +1483,46 @@ TEST(DynamicLoader, InterposedInitializer)
     loader.close(library);
 }
 
+
+/// A relocation addend can be negative (a pointer formed as `end - 1`). The address it produces is the modular
+/// sum of the symbol address and the addend, which must not be reported as an unsigned overflow.
+TEST(DynamicLoader, NegativeRelocationAddend)
+{
+    std::string compiler = findCompiler();
+    if (compiler.empty())
+        GTEST_SKIP() << "no C compiler available";
+
+    TemporaryDirectory temporary_directory("gtest_dynamic_loader_negative_addend");
+    const fs::path & directory = temporary_directory.path();
+
+    const std::string source = R"(
+        extern char host_end[];
+        char * last = host_end - 1;
+        static char local_bytes[4];
+        char * local_before = local_bytes - 1;
+        char * get_last(void) { return last; }
+        char * get_local_before(void) { return local_before; }
+        char * get_local_bytes(void) { return local_bytes; }
+    )";
+    if (!compileSharedObject(compiler, directory, "negative_addend", source))
+        GTEST_SKIP() << "cannot compile a freestanding shared object on this platform";
+
+    static char bytes[2];
+    DynamicLoader loader;
+    loader.provideSymbol("host_end", static_cast<void *>(bytes + 2));
+    LoadedLibrary * library = loader.open((directory / "negative_addend.so").string());
+
+    auto get_last = loader.getSymbol<char * (*)()>(library, "get_last");
+    auto get_local_before = loader.getSymbol<char * (*)()>(library, "get_local_before");
+    auto get_local_bytes = loader.getSymbol<char * (*)()>(library, "get_local_bytes");
+    ASSERT_NE(get_last, nullptr);
+    ASSERT_NE(get_local_before, nullptr);
+    ASSERT_NE(get_local_bytes, nullptr);
+
+    EXPECT_EQ(get_last(), bytes + 1);
+    EXPECT_EQ(reinterpret_cast<uintptr_t>(get_local_before()) + 1, reinterpret_cast<uintptr_t>(get_local_bytes()));
+
+    loader.close(library);
+}
+
 #endif
