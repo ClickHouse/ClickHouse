@@ -606,34 +606,20 @@ static bool addFilters(
 
     auto table_expressions = extractTableExpressions(query_node->getJoinTreeNodeTyped());
 
-    /// If the inner subquery joins multiple tables, we cannot use the
-    /// single-table column-rewriting path below. Push the predicate as a
-    /// HAVING on the subquery directly — the predicate's identifiers already
-    /// reference the subquery's projection names (see `tryBuildAdditionalFilterAST`
-    /// above), and the downstream analyzer turns HAVING without GROUP BY into
-    /// WHERE and pushes it through the JOIN onto the eligible side. This is
-    /// the JOIN-aware version of the rewrite that `PredicateRewriteVisitor`
-    /// would otherwise perform on a single table. Closes #105855.
+    bool optimize_final = settings[Setting::enable_optimize_predicate_expression_to_final_subquery];
+    bool optimize_with = settings[Setting::allow_push_predicate_when_subquery_contains_with];
+    ASTs predicates{predicate};
+
+    /// The subquery joins several tables: there is no single table to rewrite the identifiers of the predicate
+    /// against, but they do not need it - they are the projection names of the subquery (see
+    /// `tryBuildAdditionalFilterAST`), which its `HAVING` resolves. `rewriteSubquery` applies the same guards as
+    /// for one table and puts the predicate into `HAVING`; the receiving side moves the conjuncts that do not
+    /// depend on aggregation to `WHERE` and pushes them down through the join.
     if (table_expressions.size() != 1)
     {
-        auto & select_query = getSelectQuery(query_ast);
-
-        /// Same set of guardrails as `PredicateRewriteVisitor::rewriteSubquery`
-        /// for the single-table case: bail when pushing the predicate would
-        /// change the semantics of the subquery.
-        bool optimize_final = settings[Setting::enable_optimize_predicate_expression_to_final_subquery];
-        bool optimize_with = settings[Setting::allow_push_predicate_when_subquery_contains_with];
-        if ((!optimize_final && select_query.final())
-            || (select_query.with() && !optimize_with)
-            || select_query.withFill()
-            || select_query.limitBy() || select_query.limitLength() || select_query.limitByLength() || select_query.limitByOffset()
-            || (select_query.orderBy() && select_query.limitOffset()))
-            return false;
-
-        ASTPtr existing_having = select_query.having();
-        select_query.setExpression(ASTSelectQuery::Expression::HAVING,
-            existing_having ? makeASTOperator("and", predicate, existing_having) : predicate);
-        return true;
+        TableWithColumnNamesAndTypes no_table(DatabaseAndTableWithAlias{}, NamesAndTypesList{});
+        PredicateRewriteVisitor::Data data(rewrite_context, predicates, no_table, optimize_final, optimize_with);
+        return data.rewriteSubquery(getSelectQuery(query_ast), {});
     }
 
     /// Extract the storage snapshot, identifier (when available) and alias from the table expression.
@@ -686,10 +672,6 @@ static bool addFilters(
         table_snapshot->getColumns(GetColumnsOptions::Kind::Ordinary));
     table_with_columns.table.alias = table_alias;
 
-    bool optimize_final = settings[Setting::enable_optimize_predicate_expression_to_final_subquery];
-    bool optimize_with = settings[Setting::allow_push_predicate_when_subquery_contains_with];
-
-    ASTs predicates{predicate};
     PredicateRewriteVisitor::Data data(rewrite_context, predicates, table_with_columns, optimize_final, optimize_with);
 
     return data.rewriteSubquery(getSelectQuery(query_ast), table_with_columns.columns.getNames());

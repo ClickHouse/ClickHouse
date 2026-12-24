@@ -1,3 +1,5 @@
+-- Tags: no-random-merge-tree-settings, no-parallel-replicas
+
 -- Regression test for https://github.com/ClickHouse/ClickHouse/issues/105855
 --
 -- Before the fix, the analyzer did not push an outer `WHERE` through a
@@ -10,9 +12,6 @@
 -- subquery sent to shards as a `HAVING`, which the downstream analyzer
 -- promotes to `WHERE` and pushes through the JOIN onto the eligible side.
 
--- Tags: no-random-merge-tree-settings, no-parallel-replicas
-
-SET enable_analyzer = 1;
 SET allow_push_predicate_ast_for_distributed_subqueries = 1;
 SET prefer_localhost_replica = 0;
 SET enable_parallel_replicas = 0;
@@ -81,6 +80,34 @@ WHERE type = 'QueryStart'
   AND has(databases, currentDatabase())
   AND query ILIKE concat('%', currentDatabase(), '%t_left_join_pushdown_left%')
   AND event_time >= now() - INTERVAL 5 MINUTE;
+
+-- The pushed predicate must not change the result.
+SELECT 'results';
+-- A window function in the subquery: the predicate is not pushed, `count() OVER ()` still sees every row.
+SELECT max(c), count()
+FROM (
+    SELECT col2, count() OVER () AS c
+    FROM remote('127.0.0.{1,2}', currentDatabase(), t_left_join_pushdown_left) AS l
+    LEFT JOIN t_left_join_pushdown_right AS r USING (col2)
+)
+WHERE col2 = 5;
+-- A condition on a column of the right side of a `LEFT JOIN` that the unmatched rows fill with the default.
+SELECT count()
+FROM (
+    SELECT l.col2 AS x, r.col2 AS y
+    FROM remote('127.0.0.{1,2}', currentDatabase(), t_left_join_pushdown_left) AS l
+    LEFT JOIN (SELECT * FROM t_left_join_pushdown_right WHERE col2 < 50) AS r ON l.col2 = r.col2
+)
+WHERE y = 0;
+-- Aggregation in the subquery: the predicate stays in `HAVING`.
+SELECT count(), sum(cnt)
+FROM (
+    SELECT col2, lookup, count() AS cnt
+    FROM remote('127.0.0.{1,2}', currentDatabase(), t_left_join_pushdown_left) AS l
+    LEFT JOIN (SELECT * FROM t_left_join_pushdown_right WHERE col2 < 50) AS r USING (col2)
+    GROUP BY col2, lookup
+)
+WHERE lookup = '';
 
 DROP TABLE t_left_join_pushdown_left;
 DROP TABLE t_left_join_pushdown_right;
