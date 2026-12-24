@@ -1,0 +1,22 @@
+-- row policies like
+show_like_rp_a ON default.show_like_rp_t
+show_like_rp_b ON default.show_like_rp_t
+-- policies alias ilike
+show_like_rp_a ON default.show_like_rp_t
+-- row policies not like matches nothing
+-- quoted policy name NOT
+`NOT` ON default.show_like_rp_t
+-- quoted policy name NOT with pattern
+`NOT` ON default.show_like_rp_t
+-- ON table exact short name
+show_like_rp_a
+-- ON table negated exact short name
+NOT
+show_like_rp_b
+-- masking policies like
+-- empty pattern matches nothing
+-- empty pattern is kept by the formatter
+SHOW USERS LIKE \'\'
+SHOW ROLES NOT ILIKE \'\'
+SHOW ROW POLICIES `NOT` LIKE \'x\'
+-- quota consumption does not support a pattern

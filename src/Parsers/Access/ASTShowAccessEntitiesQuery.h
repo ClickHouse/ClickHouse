@@ -27,6 +27,8 @@ public:
     String short_name;
     std::optional<std::pair<String, String>> database_and_table_name;
 
+    /// `[NOT] [I]LIKE 'pattern'` suffix. `has_like` is tracked separately because an empty pattern is valid.
+    bool has_like = false;
     String like;
     bool not_like = false;
     bool case_insensitive_like = false;

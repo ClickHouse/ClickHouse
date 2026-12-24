@@ -653,7 +653,7 @@ To view user accounts parameters, see the system table [`system.users`](/referen
 ### Syntax {#syntax-13}
 
 ```sql title="Syntax"
-SHOW USERS
+SHOW USERS [[NOT] [I]LIKE 'pattern']
 ```
 
 ## SHOW ROLES {#show-roles}
@@ -665,7 +665,7 @@ see system tables [`system.roles`](/reference/system-tables/roles) and [`system.
 ### Syntax {#syntax-14}
 
 ```sql title="Syntax"
-SHOW [CURRENT|ENABLED] ROLES
+SHOW [CURRENT|ENABLED] ROLES [[NOT] [I]LIKE 'pattern']
 ```
 ## SHOW PROFILES {#show-profiles}
 
@@ -675,7 +675,7 @@ To view user accounts parameters, see system table [`settings_profiles`](/refere
 ### Syntax {#syntax-15}
 
 ```sql title="Syntax"
-SHOW [SETTINGS] PROFILES
+SHOW [SETTINGS] PROFILES [[NOT] [I]LIKE 'pattern']
 ```
 
 ## SHOW POLICIES {#show-policies}
@@ -686,7 +686,7 @@ To view user accounts parameters, see system table [`system.row_policies`](/refe
 ### Syntax {#syntax-16}
 
 ```sql title="Syntax"
-SHOW [ROW] POLICIES [name | ON [db.]table]
+SHOW [ROW] POLICIES [name | ON [db.]table] [[NOT] [I]LIKE 'pattern']
 ```
 
 ## SHOW QUOTAS {#show-quotas}
@@ -697,7 +697,15 @@ To view quotas parameters, see the system table [`system.quotas`](/reference/sys
 ### Syntax {#syntax-17}
 
 ```sql title="Syntax"
-SHOW QUOTAS
+SHOW QUOTAS [[NOT] [I]LIKE 'pattern']
+```
+
+The optional `[NOT] LIKE` and `[NOT] ILIKE` clauses of `SHOW USERS`, `SHOW ROLES`, `SHOW PROFILES`, `SHOW POLICIES` and `SHOW QUOTAS`
+filter the returned names by a pattern, in the same way as for [`SHOW TABLES`](#show-tables). `ILIKE` matches case-insensitively.
+For `SHOW POLICIES ON db.table` the pattern is matched against the short policy name, which is the name that is returned.
+
+```sql title="Query"
+SHOW USERS LIKE 'admin%'
 ```
 
 ## SHOW QUOTA {#show-quota}

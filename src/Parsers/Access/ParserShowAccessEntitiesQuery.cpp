@@ -42,6 +42,39 @@ namespace
             return !wildcard;
         });
     }
+
+    struct LikeClause
+    {
+        bool has_like = false;
+        String pattern;
+        bool not_like = false;
+        bool case_insensitive = false;
+    };
+
+    /// Parses `[NOT] [I]LIKE 'pattern'`. Leaves `pos` unchanged on failure.
+    bool parseLikeClause(IParserBase::Pos & pos, Expected & expected, LikeClause & clause)
+    {
+        return IParserBase::wrapParseImpl(pos, [&]
+        {
+            LikeClause res;
+            if (ParserKeyword{Keyword::NOT}.ignore(pos, expected))
+                res.not_like = true;
+
+            if (ParserKeyword{Keyword::ILIKE}.ignore(pos, expected))
+                res.case_insensitive = true;
+            else if (!ParserKeyword{Keyword::LIKE}.ignore(pos, expected))
+                return false;
+
+            ASTPtr like_ast;
+            if (!ParserStringLiteral{}.parse(pos, like_ast, expected))
+                return false;
+
+            res.has_like = true;
+            res.pattern = like_ast->as<ASTLiteral &>().value.safeGet<String>();
+            clause = std::move(res);
+            return true;
+        });
+    }
 }
 
 
@@ -80,6 +113,7 @@ bool ParserShowAccessEntitiesQuery::parseImpl(Pos & pos, ASTPtr & node, Expected
 
     String short_name;
     std::optional<std::pair<String, String>> database_and_table_name;
+    LikeClause like_clause;
     if (type == AccessEntityType::ROW_POLICY || type == AccessEntityType::MASKING_POLICY)
     {
         String database;
@@ -93,6 +127,13 @@ bool ParserShowAccessEntitiesQuery::parseImpl(Pos & pos, ASTPtr & node, Expected
             else
                 database_and_table_name.emplace(database, table_name);
         }
+        else if (parseLikeClause(pos, expected, like_clause))
+        {
+            /// The pattern suffix must be recognized before the optional policy name,
+            /// otherwise `LIKE`, `ILIKE` or `NOT` would be consumed as a policy name.
+            /// A policy with such a name can still be referred to by a quoted identifier.
+            all = true;
+        }
         else if (!atQueryOutputTail(pos, expected) && parseIdentifierOrStringLiteral(pos, expected, short_name))
         {
         }
@@ -100,25 +141,9 @@ bool ParserShowAccessEntitiesQuery::parseImpl(Pos & pos, ASTPtr & node, Expected
             all = true;
     }
 
-    String like;
-    bool not_like = false;
-    bool case_insensitive_like = false;
-
-    if (ParserKeyword{Keyword::NOT}.ignore(pos, expected))
-        not_like = true;
-
-    if (bool insensitive = ParserKeyword{Keyword::ILIKE}.ignore(pos, expected); insensitive || ParserKeyword{Keyword::LIKE}.ignore(pos, expected))
-    {
-        if (insensitive)
-            case_insensitive_like = true;
-
-        ASTPtr like_ast;
-        if (!ParserStringLiteral{}.parse(pos, like_ast, expected))
-            return false;
-        like = like_ast->as<ASTLiteral &>().value.safeGet<String>();
-    }
-    else if (not_like)
-        return false;
+    /// `SHOW [CURRENT] QUOTA` reads quota consumption rather than a list of entity names, so it does not support the pattern suffix.
+    if (!like_clause.has_like && !current_quota)
+        parseLikeClause(pos, expected, like_clause);
 
     auto query = make_intrusive<ASTShowAccessEntitiesQuery>();
     node = query;
@@ -130,9 +155,10 @@ bool ParserShowAccessEntitiesQuery::parseImpl(Pos & pos, ASTPtr & node, Expected
     query->enabled_roles = enabled_roles;
     query->short_name = std::move(short_name);
     query->database_and_table_name = std::move(database_and_table_name);
-    query->like = std::move(like);
-    query->not_like = not_like;
-    query->case_insensitive_like = case_insensitive_like;
+    query->has_like = like_clause.has_like;
+    query->like = std::move(like_clause.pattern);
+    query->not_like = like_clause.not_like;
+    query->case_insensitive_like = like_clause.case_insensitive;
 
     return true;
 }

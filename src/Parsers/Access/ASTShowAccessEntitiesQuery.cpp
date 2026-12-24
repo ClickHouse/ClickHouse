@@ -1,6 +1,7 @@
 #include <Parsers/Access/ASTShowAccessEntitiesQuery.h>
 #include <Parsers/Access/parseAccessEntityName.h>
 #include <Common/quoteString.h>
+#include <Common/StringUtils.h>
 #include <IO/Operators.h>
 #include <fmt/format.h>
 
@@ -30,7 +31,13 @@ void ASTShowAccessEntitiesQuery::formatQueryImpl(WriteBuffer & ostr, const Forma
     ostr << "SHOW " << getKeyword();
 
     if (!short_name.empty())
-        ostr << " " << backQuoteAccessEntityNameIfNeed(short_name);
+    {
+        /// A bare `NOT`, `LIKE` or `ILIKE` here would be parsed back as the start of the pattern suffix.
+        if (equalsCaseInsensitive(short_name, "NOT") || equalsCaseInsensitive(short_name, "LIKE") || equalsCaseInsensitive(short_name, "ILIKE"))
+            ostr << " " << backQuote(short_name);
+        else
+            ostr << " " << backQuoteAccessEntityNameIfNeed(short_name);
+    }
 
     if (database_and_table_name)
     {
@@ -41,7 +48,7 @@ void ASTShowAccessEntitiesQuery::formatQueryImpl(WriteBuffer & ostr, const Forma
         ostr << (table_name.empty() ? "*" : backQuoteIfNeed(table_name));
     }
 
-    if (!like.empty())
+    if (has_like)
     {
         ostr << (not_like ? " NOT" : "");
         ostr << (case_insensitive_like ? " ILIKE " : " LIKE ");
