@@ -1,0 +1,17 @@
+-- verify two unmerged rows exist per series in samples table
+finite_and_stale	2
+snan_first	2
+stale_first	2
+stale_only	2
+-- rate over unmerged parts preserves 0x7FF0000000000001 as NaN in both part orders
+finite_and_stale	1	0	0.25
+snan_first	1	1	0
+stale_first	1	1	0
+-- increase over unmerged parts
+finite_and_stale	1	0	5
+snan_first	1	1	0
+stale_first	1	1	0
+-- delta over unmerged parts
+finite_and_stale	1	0	8
+snan_first	1	1	0
+stale_first	1	1	0
