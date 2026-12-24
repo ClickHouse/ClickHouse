@@ -3547,6 +3547,14 @@ When creating a materialized view with `TO [db].[table]`, you can also use `POPU
 
 A materialized view is implemented as follows: when inserting data to the table specified in `SELECT`, part of the inserted data is converted by this `SELECT` query, and the result is inserted in the view.
 
+The `SETTINGS` clause of the view's query applies both to its `SELECT` and to the insert of the result into the target table (see [`materialized_views_apply_settings_to_insert`](/reference/settings/session-settings/materialized-views#materialized_views_apply_settings_to_insert)). For example, this view waits for a quorum of 2 replicas, whatever the settings of the `INSERT` into `src` are:
+
+```sql
+CREATE MATERIALIZED VIEW mv TO target AS SELECT x FROM src SETTINGS insert_quorum = 2;
+```
+
+The clause doesn't affect the source table or other views. With `materialized_views_ignore_errors = 1` in the clause, an error in this view doesn't fail the `INSERT`, while errors in other views still do.
+
 <Note>
 Materialized views in ClickHouse use **column names** instead of column order during insertion into destination table. If some column names are not present in the `SELECT` query result, ClickHouse uses a default value, even if the column is not [Nullable](/reference/data-types/nullable). A safe practice would be to add aliases for every column when using Materialized views.
 
@@ -3556,7 +3564,7 @@ Materialized views in ClickHouse do not have deterministic behaviour in case of 
 
 By default, if pushing to one of the views throws, the `INSERT` query fails. Whether the block has already reached the source table by that point is not guaranteed — it depends on insert pipeline timing, not on the view error. Retry the failed `INSERT` with insert deduplication (`insert_deduplicate`, `deduplicate_blocks_in_dependent_materialized_views`) to get exactly-once delivery to the source table and all dependent views.
 
-Setting `materialized_views_ignore_errors=true` on the `INSERT` query only changes error reporting: each view error is logged as a warning and the `INSERT` query succeeds. Delivery to the failing view's destination is partial — blocks processed before the exception are kept, and the failing block plus any subsequent blocks are dropped from that view. Views downstream of that destination see only the blocks that did arrive, so their delivery is partial too. Sibling views (and their downstream chains) that did not throw are written to in full, and the source table is written to as usual. Because the `INSERT` reports success, the client gets no failure signal and no automatic retry is triggered; use this setting only when source-table writes must not be blocked by view-side problems (for example, `system.*_log` tables).
+Setting `materialized_views_ignore_errors=true` on the `INSERT` query, or in the `SETTINGS` clause of one view, only changes error reporting: each view error is logged as a warning and the `INSERT` query succeeds. Delivery to the failing view's destination is partial — blocks processed before the exception are kept, and the failing block plus any subsequent blocks are dropped from that view. Views downstream of that destination see only the blocks that did arrive, so their delivery is partial too. Sibling views (and their downstream chains) that did not throw are written to in full, and the source table is written to as usual. Because the `INSERT` reports success, the client gets no failure signal and no automatic retry is triggered; use this setting only when source-table writes must not be blocked by view-side problems (for example, `system.*_log` tables).
 
 `materialized_views_ignore_errors` is `true` by default for `system.*_log` tables.
 </Note>

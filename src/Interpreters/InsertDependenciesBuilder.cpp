@@ -51,6 +51,8 @@
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTInsertQuery.h>
 #include <Parsers/ASTConstraintDeclaration.h>
+#include <Parsers/ASTSelectQuery.h>
+#include <Parsers/ASTSetQuery.h>
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Formats/FormatFactory.h>
@@ -82,6 +84,7 @@
 #include <base/scope_guard.h>
 #include <base/defines.h>
 
+#include <array>
 #include <atomic>
 #include <exception>
 #include <memory>
@@ -129,8 +132,11 @@ namespace Setting
     extern const SettingsBool log_profile_events;
     extern const SettingsBool calculate_text_stack_trace;
     extern const SettingsBool use_async_executor_for_materialized_views;
+    extern const SettingsBool materialized_views_apply_settings_to_insert;
     extern const SettingsBool materialized_views_ignore_errors;
     extern const SettingsBool materialized_views_squash_parallel_inserts;
+    extern const SettingsUInt64Auto insert_quorum;
+    extern const SettingsBool insert_quorum_parallel;
     extern const SettingsBool parallel_view_processing;
 }
 
@@ -253,7 +259,9 @@ private:
     MapIdViewExceptions view_errors;
 
 public:
+    /// The first error that fails the `INSERT`, and the first one that a view ignores.
     SetOnce<std::exception_ptr> global_exception;
+    SetOnce<std::exception_ptr> ignored_exception;
 
     void init(const StorageIDMaybeEmpty & view_id)
     {
@@ -270,15 +278,17 @@ public:
         return view_errors.at(view_id);
     }
 
-    [[nodiscard]] std::exception_ptr getFinalError(const StorageIDMaybeEmpty & view_id, bool ignore_global) const
+    [[nodiscard]] std::exception_ptr getFinalError(const StorageIDMaybeEmpty & view_id, bool is_finished) const
     {
         const auto & errors = getErrors(view_id);
         if (auto e = errors.current_exception.get())
             return e;
         if (auto e = errors.external_exception.get())
             return e;
-        if (!ignore_global)
-            return global_exception.get();
+        if (auto e = global_exception.get())
+            return e;
+        if (!is_finished)
+            return ignored_exception.get();
         return nullptr;
     }
 };
@@ -405,11 +415,17 @@ public:
 
             auto exception_with_storage = addStorageToException(original_exception, status.view_id);
 
-            views_error_registry->global_exception.set(exception_with_storage);
-            if (!view_errors.current_exception.set(exception_with_storage))
+            /// A view that fails the `INSERT` can also be reached through a view that ignores errors, which must not hide its error then.
+            const bool view_ignores_errors = insert_dependencies->ignoresErrors(status.view_id);
+            const bool ignore_error = view_ignores_errors && !views_error_registry->global_exception.isSet();
+
+            auto & first_exception = ignore_error ? views_error_registry->ignored_exception : views_error_registry->global_exception;
+            first_exception.set(exception_with_storage);
+            const bool is_first_error = view_errors.current_exception.set(exception_with_storage);
+            if (!is_first_error && (ignore_error || !view_ignores_errors))
                 continue;
 
-            if (!insert_dependencies->materialized_views_ignore_errors)
+            if (!ignore_error)
             {
                 output.pushException(exception_with_storage);
                 return Status::PortFull;
@@ -443,21 +459,7 @@ public:
             if (!errors.needLogQueryView())
                 continue;
 
-            if (insert_dependencies->materialized_views_ignore_errors)
-            {
-                if (status.is_finished)
-                {
-                    insert_dependencies->logQueryView(status.view_id, views_error_registry->getFinalError(status.view_id, /*ignore_global*/ true));
-                }
-                else
-                {
-                    insert_dependencies->logQueryView(status.view_id, views_error_registry->getFinalError(status.view_id, /*ignore_global*/ false));
-                }
-            }
-            else
-            {
-                insert_dependencies->logQueryView(status.view_id, views_error_registry->getFinalError(status.view_id, /*ignore_global*/ false));
-            }
+            insert_dependencies->logQueryView(status.view_id, views_error_registry->getFinalError(status.view_id, status.is_finished));
         }
         statuses.clear();
     }
@@ -566,6 +568,7 @@ public:
         StorageID view_id_, StoragePtr view_storage_, StorageMetadataPtr view_metadata_,
         StorageID inner_id_, StoragePtr inner_storage_, StorageMetadataPtr inner_metadata_,
         ContextPtr context_,
+        ContextPtr squashing_context_,
         ContextMutablePtr query_context_,
         bool async_insert_,
         bool deduplicate_blocks_in_view_)
@@ -581,6 +584,7 @@ public:
         , inner_metadata(inner_metadata_)
         , inner_storage(inner_storage_)
         , context(context_)
+        , squashing_context(squashing_context_)
         , query_context(query_context_)
         , async_insert(async_insert_)
         , deduplicate_blocks_in_view(deduplicate_blocks_in_view_)
@@ -628,6 +632,7 @@ private:
     StorageMetadataPtr inner_metadata;
     StoragePtr inner_storage;
     ContextPtr context;
+    ContextPtr squashing_context;
     ContextMutablePtr query_context;
     bool written_columns_recorded = false; // The columns are the same for every block, so they are recorded once.
     bool async_insert = false;
@@ -762,7 +767,7 @@ private:
 
         recordWrittenColumns(written_columns);
 
-        const auto & settings = context->getSettingsRef();
+        const auto & settings = squashing_context->getSettingsRef();
         bool squash_with_strict_limits = settings[Setting::use_strict_insert_block_limits] && !async_insert;
         /// Squashing is needed here because the materialized view query can generate a lot of blocks
         /// even when only one block is inserted into the parent table (e.g. if the query is a GROUP BY
@@ -1239,9 +1244,19 @@ InsertDependenciesBuilder::InsertDependenciesBuilder(
         && ((deduplicate_blocks_in_dependent_materialized_views && any_dependent_target_dedup_hazard)
             || any_dependent_target_forwards_to_separate_context);
 
+    /// A view can ask for a non-parallel quorum in its own `SETTINGS`. It permits a single in-flight part per table,
+    /// see `sequential_quorum_insert` in `InterpreterInsertQuery`, which checks only the settings of the `INSERT`.
+    const bool any_view_sequential_quorum = std::ranges::any_of(insert_contexts, [] (const auto & entry)
+    {
+        const auto & view_settings = entry.second->getSettingsRef();
+        return !view_settings[Setting::insert_quorum_parallel]
+            && (view_settings[Setting::insert_quorum].is_auto || view_settings[Setting::insert_quorum].valueOr(0) >= 2);
+    });
+
     if (all_sinks_support_parallel_insert
         && (settings[Setting::parallel_view_processing] || !isViewsInvolved())
-        && !mv_dedup_single_stream)
+        && !mv_dedup_single_stream
+        && !any_view_sequential_quorum)
         sink_stream_size = max_insert_threads;
 }
 
@@ -1338,7 +1353,7 @@ ProcessorPtr InsertDependenciesBuilder::createCommitSink(SharedHeader header) co
     sessions.reserve(write_sessions.size());
     for (const auto & view_id : views_order | std::views::reverse)
         if (auto it = write_sessions.find(view_id); it != write_sessions.end())
-            sessions.emplace_back(view_id, it->second, materialized_views_ignore_errors && view_id != root_view);
+            sessions.emplace_back(view_id, it->second, view_id != root_view && ignoresErrors(view_id));
 
     chassert(sessions.size() == write_sessions.size());
     return std::make_shared<InsertCommitSink>(std::move(header), std::move(sessions));
@@ -1561,9 +1576,91 @@ Chain InsertDependenciesBuilder::createChainWithDependencies(InputPort * returni
 }
 
 
+bool InsertDependenciesBuilder::ignoresErrors(const StorageIDMaybeEmpty & view_id) const
+{
+    auto it = view_write_options.find(view_id);
+    return it == view_write_options.end() ? materialized_views_ignore_errors : it->second.ignore_errors;
+}
+
+
+bool InsertDependenciesBuilder::deduplicatesView(const StorageIDMaybeEmpty & view_id) const
+{
+    auto it = view_write_options.find(view_id);
+    return deduplicate_blocks_in_dependent_materialized_views && (it == view_write_options.end() || it->second.deduplicate);
+}
+
+
+/// Applies the `SETTINGS` of the view's query to the write into its target. The `SELECT` applies them by itself, in its own context.
+void InsertDependenciesBuilder::applyViewSettingsToInsert(
+    const StorageIDMaybeEmpty & view_id,
+    const ContextPtr & select_context, const ContextMutablePtr & insert_context, ViewWriteOptions & options) const
+{
+    const auto * select = select_queries.at(view_id)->as<ASTSelectQuery>();
+    const auto settings_ast = select ? select->settings() : nullptr;
+    if (!settings_ast)
+        return;
+
+    /// Clamped to the constraints of the user the view runs as, not rejected: the user of the `INSERT` did not write the view.
+    const auto & set_query = settings_ast->as<const ASTSetQuery &>();
+    insert_context->applyNestedQuerySettingsClamped(set_query.changes, set_query.default_settings);
+    if (insert_context->isSQLSecurityOverriddenBody())
+        insert_context->restrictParallelReplicasInSQLSecurityOverriddenBody();
+
+    options.has_own_settings = true;
+
+    const auto & select_settings = select_context->getSettingsRef();
+    const auto & insert_settings = insert_context->getSettingsRef();
+
+    /// Only 1 in a view has an effect, not 0: the flush of the system logs sets 1 and relies on it, see `SystemLog`.
+    if (insert_settings[Setting::materialized_views_ignore_errors])
+        options.ignore_errors = true;
+
+    /// A view can turn deduplication off, but not on: the blocks get their deduplication ids from the `INSERT`.
+    auto deduplicates = [&] (const Settings & settings)
+    {
+        return isDeduplicationEnabledForInsert(async_insert, settings)
+            && settings[Setting::deduplicate_blocks_in_dependent_materialized_views];
+    };
+    if (deduplicates(select_settings) && !deduplicates(insert_settings))
+        options.deduplicate = false;
+
+    /// `Alias` and `Distributed` targets run an `INSERT` of their own, which reads the settings below again. So they are the same
+    /// as in the original `INSERT`: a token fixed in the view, for example, would make different inserts look like duplicates.
+    static constexpr std::array deduplication_settings = {
+        "deduplicate_insert", "insert_deduplicate", "async_insert_deduplicate",
+        "deduplicate_blocks_in_dependent_materialized_views", "insert_deduplication_token"};
+
+    for (const auto * name : deduplication_settings)
+        if (auto value = select_settings.get(name); value != insert_settings.get(name))
+            insert_context->setSetting(name, value);
+}
+
+
 std::pair<ContextPtr, ContextPtr> InsertDependenciesBuilder::createSelectInsertContext(const DependencyPath & path)
 {
     const auto & current = path.current();
+
+    /// Taken from the view above, or from the `INSERT`, and stored before anything below can fail.
+    const auto source = view_write_options.find(path.parent(2));
+    const bool source_is_view = source != view_write_options.end();
+    ViewWriteOptions options;
+    options.ignore_errors = source_is_view ? source->second.ignore_errors : materialized_views_ignore_errors;
+    options.deduplicate = !source_is_view || source->second.deduplicate;
+
+    /// A view can be reached through several views. Its errors are ignored only if they are on every path. A block that is
+    /// not deduplicated stays so, see `DeduplicationInfo::setViewID`, so one path with deduplication is enough to keep it on.
+    auto [stored, is_first_path] = view_write_options.try_emplace(current, options);
+    const ViewWriteOptions other_paths = stored->second;
+    auto store_options = [&]
+    {
+        if (!is_first_path)
+        {
+            options.ignore_errors = options.ignore_errors && other_paths.ignore_errors;
+            options.deduplicate = options.deduplicate || other_paths.deduplicate;
+        }
+        stored->second = options;
+    };
+    store_options();
 
     const auto & metadata = metadata_snapshots.at(current);
     auto parent_select_context = select_contexts.at(path.parent(2));
@@ -1577,6 +1674,11 @@ std::pair<ContextPtr, ContextPtr> InsertDependenciesBuilder::createSelectInsertC
     select_context->setSetting("parallelize_output_from_storages", Field{false});
 
     auto insert_context = Context::createCopy(select_context);
+    if (init_context->getSettingsRef()[Setting::materialized_views_apply_settings_to_insert])
+        applyViewSettingsToInsert(current, select_context, insert_context, options);
+    store_options();
+    if (!options.deduplicate)
+        overrideDeduplicationSetting(false, insert_context);
     insert_context->setQueryAccessInfo(parent_select_context->getQueryAccessInfoPtr());
     if (!deduplicate_blocks_in_dependent_materialized_views)
         insert_context->setSetting("insert_deduplicate", Field{false});
@@ -1883,15 +1985,12 @@ void InsertDependenciesBuilder::collectAllDependencies()
         }
         catch (...)
         {
-            if (!materialized_views_ignore_errors)
-                throw;
-
             if (id == init_table_id)
                 throw;
 
             auto view_id = isView(id) ? id : path.parent(1);
 
-            if (view_id == init_table_id)
+            if (view_id == init_table_id || !ignoresErrors(view_id))
                 throw;
 
             auto exception = addStorageToException(std::current_exception(), view_id);
@@ -1964,6 +2063,9 @@ Chain InsertDependenciesBuilder::createSelect(StorageIDMaybeEmpty view_id) const
     /// The query log row for the writes of the view: the user's row, or the child row of a `SQL SECURITY DEFINER` or
     /// `NONE` view, whose insert context is a query context of its own.
     ContextMutablePtr query_context = insert_context->hasQueryContext() ? insert_context->getQueryContext() : nullptr;
+    /// The block sizes of the write come from the view, if it has settings.
+    const auto options = view_write_options.find(view_id);
+    auto squashing_context = options != view_write_options.end() && options->second.has_own_settings ? insert_context : select_context;
 
     if (select_context->getSettingsRef()[Setting::use_async_executor_for_materialized_views])
     {
@@ -1974,9 +2076,10 @@ Chain InsertDependenciesBuilder::createSelect(StorageIDMaybeEmpty view_id) const
             view_id, storages.at(view_id), metadata_snapshots.at(view_id),
             inner_table_id, inner_storage, metadata_snapshots.at(inner_table_id),
             select_context,
+            squashing_context,
             query_context,
             async_insert,
-            deduplicate_blocks_in_dependent_materialized_views);
+            deduplicatesView(view_id));
 
         executing_inner_query->setRuntimeData(thread_groups.at(view_id));
 
@@ -1991,9 +2094,10 @@ Chain InsertDependenciesBuilder::createSelect(StorageIDMaybeEmpty view_id) const
             view_id, storages.at(view_id), metadata_snapshots.at(view_id),
             inner_table_id, inner_storage, metadata_snapshots.at(inner_table_id),
             select_context,
+            squashing_context,
             query_context,
             async_insert,
-            deduplicate_blocks_in_dependent_materialized_views);
+            deduplicatesView(view_id));
 
         executing_inner_query->setRuntimeData(thread_groups.at(view_id));
 

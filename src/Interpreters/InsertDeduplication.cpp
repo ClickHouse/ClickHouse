@@ -913,7 +913,7 @@ void DeduplicationInfo::setViewID(const StorageID & id)
 
     chassert(level == Level::VIEW);
 
-    if (!insert_dependencies || !insert_dependencies->deduplicate_blocks_in_dependent_materialized_views)
+    if (!insert_dependencies || !insert_dependencies->deduplicatesView(id))
     {
         disabled = true;
         original_block.reset(); // do not hold original block if deduplication is disabled, to save memory

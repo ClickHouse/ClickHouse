@@ -257,7 +257,20 @@ protected:
 private:
     bool isView(StorageIDMaybeEmpty id) const;
 
+    /// What a view decides for its own write, see `materialized_views_apply_settings_to_insert`.
+    /// Both values also hold for the views that read from its target.
+    struct ViewWriteOptions
+    {
+        bool ignore_errors = false;
+        bool deduplicate = true;
+        /// The view has a `SETTINGS` clause, and it applies to the write.
+        bool has_own_settings = false;
+    };
+
     std::pair<ContextPtr, ContextPtr> createSelectInsertContext(const DependencyPath & path);
+    void applyViewSettingsToInsert(
+        const StorageIDMaybeEmpty & view_id,
+        const ContextPtr & select_context, const ContextMutablePtr & insert_context, ViewWriteOptions & options) const;
     bool observePath(const DependencyPath & path);
     String debugTree() const;
     String debugPath(const DependencyPath & path) const;
@@ -307,6 +320,12 @@ private:
     MapIdBlock input_headers;
     MapIdBlock output_headers;
     MapIdThreadGroup thread_groups;
+    std::unordered_map<
+        StorageIDMaybeEmpty,
+        ViewWriteOptions,
+        StorageID::DatabaseAndTableNameHash,
+        StorageID::DatabaseAndTableNameEqual>
+        view_write_options;
 
     using SquashingProcessorsMap = std::unordered_map<
         StorageIDMaybeEmpty,
@@ -321,6 +340,11 @@ private:
     LoggerPtr logger;
 
 public:
+    /// Whether the error of a view is only logged, and the `INSERT` goes on.
+    bool ignoresErrors(const StorageIDMaybeEmpty & view_id) const;
+    /// Whether the blocks written by a view are deduplicated.
+    bool deduplicatesView(const StorageIDMaybeEmpty & view_id) const;
+
     // expose settings value into public
     bool deduplicate_blocks = false;
     bool deduplicate_blocks_in_dependent_materialized_views = false;

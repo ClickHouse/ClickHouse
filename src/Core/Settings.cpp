@@ -6646,6 +6646,18 @@ If enabled, exceptions thrown while pushing data to a dependent materialized vie
 
 This setting controls only error reporting. It does not roll back a write to the source table, and it does not guarantee whether the original block has already been committed to the source table when an error occurs in a dependent view's pipeline. When disabled (default), the `INSERT` fails on a view error — retry it with insert deduplication (`insert_deduplicate`, `deduplicate_blocks_in_dependent_materialized_views`) for exactly-once delivery to the source table and all dependent views. When enabled, the `INSERT` reports success despite partial delivery to failing views and their downstream chains; use this only when source-table writes must not be blocked by view-side problems (for example, `system.*_log` tables). See the `CREATE VIEW` docs for full semantics.
 )", 0) \
+    DECLARE(Bool, materialized_views_apply_settings_to_insert, true, R"(
+Apply the `SETTINGS` clause of a materialized view's query to the write into its target table as well, not only to its `SELECT`. For example, `insert_quorum` or `max_partitions_per_insert_block` can then be set for one view.
+
+The settings affect only the write of that view: not the source table, other views, or the views that read from its target table. There are two exceptions, which also cover the views that read from its target table:
+- `materialized_views_ignore_errors = 1` ignores the errors of the view. A view cannot turn it off for an `INSERT` that ignores errors.
+- `deduplicate_blocks_in_dependent_materialized_views = 0` or `deduplicate_insert = 'disable'` turns off deduplication. A view cannot turn it on for an `INSERT` without deduplication.
+
+`async_insert` and `insert_deduplication_token` are always taken from the `INSERT` query.
+
+If disabled, the write uses only the settings of the `INSERT` query. Refreshable materialized views and `POPULATE` always apply the clause to the write.
+)", 0, \
+        {"27.1", false, true, "The `SETTINGS` clause of a materialized view's query also applies to the write into its target table"}) \
     DECLARE(Bool, ignore_materialized_views_with_dropped_target_table, false, R"(
 Ignore MVs with dropped target table during pushing to views
 )", 0, \
