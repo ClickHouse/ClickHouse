@@ -1719,6 +1719,29 @@ SharedHeader InterpreterCreateQuery::getMaterializedViewSampleBlock(const ASTCre
         SelectQueryOptions{}.analyze().createView().checkSubqueryTableAccess());
 }
 
+void InterpreterCreateQuery::checkAccessForTablesOfMaterializedView(const ASTCreateQuery & create) const
+{
+    try
+    {
+        (void)getMaterializedViewSampleBlock(create);
+    }
+    catch (Exception & e)
+    {
+        if (e.code() == ErrorCodes::ACCESS_DENIED)
+            throw;
+
+        /// The query cannot be analyzed, for example a table or a named collection is missing. Then the rights are checked
+        /// for every table that it names. A table function checks its rights when the view runs.
+        const auto dependencies = getDependenciesFromCreateQuery(
+            getContext()->getGlobalContext(), {create.getDatabase(), create.getTable()}, query_ptr, getContext()->getCurrentDatabase(),
+            /*can_throw=*/ false, /*validate_current_database=*/ false);
+        for (const auto & table : dependencies.dependencies)
+            getContext()->checkAccess(AccessType::SELECT, table.database, table.table);
+        if (dependencies.mv_from_dependency)
+            getContext()->checkAccess(AccessType::SELECT, *dependencies.mv_from_dependency);
+    }
+}
+
 void InterpreterCreateQuery::validateMaterializedViewColumnsAndEngine(const ASTCreateQuery & create, const TableProperties & properties)
 {
     /// This is not strict validation, just catches common errors that would make the view not work.
@@ -1772,6 +1795,10 @@ void InterpreterCreateQuery::validateMaterializedViewColumnsAndEngine(const ASTC
             check_columns = false;
         }
     }
+
+    /// The analysis above checks the rights for the tables that the query reads; inferring the columns analyzed the query too.
+    if (!check_columns && !properties.columns_inferred_from_select_query)
+        checkAccessForTablesOfMaterializedView(create);
 
     if (check_columns)
     {
@@ -2704,24 +2731,7 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
     else if (create.select && create.is_materialized_view && is_restore_from_backup && !is_secondary_query)
     {
         /// A restore does not validate the view, but checks the rights for the tables that its query reads, as `CREATE` does.
-        try
-        {
-            (void)getMaterializedViewSampleBlock(create);
-        }
-        catch (Exception & e)
-        {
-            if (e.code() == ErrorCodes::ACCESS_DENIED)
-                throw;
-
-            /// The query cannot be analyzed, for example a table or a named collection is missing. Then the rights are checked
-            /// for every table that it names. A table function checks its rights when the view runs.
-            const auto dependencies = getDependenciesFromCreateQuery(
-                getContext()->getGlobalContext(), {create.getDatabase(), create.getTable()}, query_ptr, getContext()->getCurrentDatabase());
-            for (const auto & table : dependencies.dependencies)
-                getContext()->checkAccess(AccessType::SELECT, table.database, table.table);
-            if (dependencies.mv_from_dependency)
-                getContext()->checkAccess(AccessType::SELECT, *dependencies.mv_from_dependency);
-        }
+        checkAccessForTablesOfMaterializedView(create);
     }
 
     bool is_storage_replicated = false;
@@ -4433,10 +4443,10 @@ BlockIO InterpreterCreateQuery::execute()
         if (is_create_database)
         {
             /// Authorize here: this is the last point that still runs as the real user, and worker legs
-            /// run with no user by default.
+            /// run with no user by default. The hosts get the authorized chain in the query and read only it.
             if (create.storage && create.storage->engine
                 && create.storage->engine->name == "Backup" && create.storage->engine->arguments)
-                DatabaseBackup::parseAndAuthorizeLocator(create.storage->engine->arguments->children, getContext());
+                DatabaseBackup::pinBackupChain(*create.storage, DatabaseBackup::parseAndAuthorizeLocator(*create.storage, getContext()));
 
             return executeQueryOnCluster(create);
         }
@@ -4546,7 +4556,14 @@ AccessRightsElements InterpreterCreateQuery::getRequiredAccess() const
         {
             const auto & target_id = target.table_id;
             if (target_id)
+            {
+                /// A target can be written with a `UUID` clause, and a table with a UUID is looked up by the UUID alone.
+                /// The UUID of a temporary table is not a secret (it is in the name of the table), and every privilege
+                /// on the database of temporary tables is granted to everyone, so a temporary table of another session
+                /// must not become a target: the view would read from it and write to it.
+                DatabaseCatalog::assertNotTemporaryDatabase(target_id.database_name);
                 required_access.emplace_back(AccessType::SELECT | AccessType::INSERT, target_id.database_name, target_id.table_name);
+            }
         }
     }
 
