@@ -116,6 +116,8 @@ namespace DataLake
 static constexpr auto CONFIG_ENDPOINT = "config";
 static constexpr auto NAMESPACES_ENDPOINT = "namespaces";
 static constexpr char NAMESPACE_SEPARATOR = '\x1F';
+/// With these reserved, `Poco::URI::encode` escapes every byte outside the RFC 3986 unreserved set.
+static constexpr std::string_view PATH_SEGMENT_RESERVED = "#&+/:;=?@";
 /// A token without a known expiration is reported to consumers as expiring this soon,
 /// so that they ask for a fresh one on the next request.
 static constexpr auto UNKNOWN_EXPIRATION_TOKEN_LIFETIME = std::chrono::minutes(1);
@@ -146,8 +148,16 @@ String encodeNamespaceForURI(const String & namespace_name)
         if (ch == '.')
             encoded += "%1F";
         else
-            Poco::URI::encode(String(1, ch), "#&+/:;=?@", encoded);
+            Poco::URI::encode(std::string_view(&ch, 1), PATH_SEGMENT_RESERVED, encoded);
     }
+    return encoded;
+}
+
+/// The spelling of a table name of the catalog in `getTables`: `foo/bar` is listed as `foo%2Fbar`.
+static String encodeListedTableName(const String & table_name)
+{
+    String encoded;
+    Poco::URI::encode(table_name, "/?#", encoded);
     return encoded;
 }
 
@@ -167,9 +177,7 @@ std::optional<String> tryDecodeTableName(const String & table_name)
     if (decoded.empty() || decoded == "." || decoded == "..")
         return std::nullopt;
 
-    String encoded;
-    Poco::URI::encode(decoded, "/?#", encoded);
-    if (encoded != table_name)
+    if (encodeListedTableName(decoded) != table_name)
         return std::nullopt;
 
     return decoded;
@@ -191,7 +199,7 @@ String encodeTableNameForURI(const String & table_name)
 {
     /// Every byte outside the RFC 3986 unreserved set is encoded, so that `;` does not start a path parameter.
     String encoded;
-    Poco::URI::encode(decodeTableName(table_name), "#&+/:;=?@", encoded);
+    Poco::URI::encode(decodeTableName(table_name), PATH_SEGMENT_RESERVED, encoded);
     return encoded;
 }
 
@@ -1865,14 +1873,8 @@ DB::Names RestCatalog::parseTables(DB::ReadBuffer & buf, const std::string & bas
         for (size_t i = 0; i < identifiers_object->size(); ++i)
         {
             const auto current_table_json = identifiers_object->get(static_cast<int>(i)).extract<Poco::JSON::Object::Ptr>();
-            /// If table has encoded sequence (like 'foo%2Fbar')
-            /// catalog returns decoded character instead of sequence ('foo/bar')
-            /// Here name encoded back to 'foo%2Fbar' format
             const auto table_name_raw = current_table_json->get("name").extract<String>();
-            std::string table_name;
-            Poco::URI::encode(table_name_raw, "/?#", table_name);
-
-            tables.push_back(base_namespace + "." + table_name);
+            tables.push_back(base_namespace + "." + encodeListedTableName(table_name_raw));
             if (limit && tables.size() >= limit)
                 break;
         }
