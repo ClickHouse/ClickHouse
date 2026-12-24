@@ -63,6 +63,7 @@ ${CLICKHOUSE_CLIENT} -m -q "
 ATTACH DATABASE ${DB2};
 SELECT dictGet('${DB2}.d', 'value', toUInt64(1));
 DROP DATABASE ${DB2};
+DROP TABLE src;
 DROP NAMED COLLECTION ${NC};
 SELECT count() FROM system.named_collections WHERE name = '${NC}';
 "

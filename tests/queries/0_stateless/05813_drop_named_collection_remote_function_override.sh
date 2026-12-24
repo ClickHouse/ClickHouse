@@ -38,6 +38,7 @@ DROP TABLE t_nested_tf;
 echo "--- ENGINE = Remote(nc, rand()) loaded lazily ---"
 ${CLICKHOUSE_CLIENT} -m -q "
 CREATE DATABASE ${DB} ENGINE = Atomic SETTINGS lazy_load_tables = 1;
+SET allow_nondeterministic_engine_arguments = 1;
 CREATE TABLE ${DB}.t (dummy UInt8) ENGINE = Remote(${NC}, rand());
 DETACH DATABASE ${DB};
 ATTACH DATABASE ${DB};

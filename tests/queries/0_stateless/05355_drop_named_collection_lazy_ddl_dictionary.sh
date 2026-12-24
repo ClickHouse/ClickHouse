@@ -42,6 +42,7 @@ ${CLICKHOUSE_CLIENT} -m -q "
 SELECT status FROM system.dictionaries WHERE database = currentDatabase() AND name = 'd';
 SELECT dictGet('${CLICKHOUSE_DATABASE}.d', 'value', toUInt64(1));
 DROP DICTIONARY d;
+DROP TABLE src;
 DROP NAMED COLLECTION ${NC};
 SELECT count() FROM system.named_collections WHERE name = '${NC}';
 "
