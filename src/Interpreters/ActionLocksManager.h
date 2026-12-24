@@ -48,7 +48,7 @@ private:
         std::weak_ptr<IStorage> storage;
         Locks locks;
 
-        bool belongsTo(const StoragePtr & table) const
+        [[nodiscard]] bool belongsTo(const StoragePtr & table) const
         {
             return !storage.owner_before(table) && !table.owner_before(storage);
         }
