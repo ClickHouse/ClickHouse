@@ -1335,6 +1335,12 @@ public:
     /// Throws if a column TTL is set on a column that a key reads, directly or through a subcolumn.
     static void checkColumnTTLsForKeyColumns(const StorageInMemoryMetadata & new_metadata, const StorageInMemoryMetadata & old_metadata);
 
+    /// Throws if a `Nested` structure has arrays that merges of this mode can give different sizes, because a `SimpleAggregateFunction`
+    /// array is aggregated on its own. The arrays share one stream of sizes (setting `share_nested_offsets`).
+    /// With `old_columns`, a structure is allowed if each of its arrays was already in such a structure with the same type.
+    static void checkSimpleAggregateFunctionArraysInNested(
+        MergingParams::Mode mode, const ColumnsDescription & columns, const ColumnsDescription * old_columns);
+
     /// Throws if an element of the sorting, primary or sampling key, of a skip index or of the sorting key of a projection that
     /// stores the column is not the column itself but has the name of a stored column: writes and key analysis address columns
     /// by name, so one would be used for the other.

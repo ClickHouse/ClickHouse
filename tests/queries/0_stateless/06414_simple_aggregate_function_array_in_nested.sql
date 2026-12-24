@@ -1,6 +1,7 @@
 -- Tags: zookeeper
 -- The stored arrays of a `Nested` structure share one stream of sizes, so a `SimpleAggregateFunction` array, which merges
--- of Aggregating, Summing and Coalescing tables aggregate on its own, cannot be in a structure with other arrays.
+-- of Aggregating, Summing and Coalescing tables aggregate on its own, cannot be in a structure with other arrays, unless
+-- all of them have the same function out of `any`, `anyLast` and `groupArrayArray`.
 
 DROP TABLE IF EXISTS t_aggregating;
 DROP TABLE IF EXISTS t_summing;
@@ -8,6 +9,9 @@ DROP TABLE IF EXISTS t_summing_map;
 DROP TABLE IF EXISTS t_coalescing;
 DROP TABLE IF EXISTS t_materialized;
 DROP TABLE IF EXISTS t_key_member;
+DROP TABLE IF EXISTS t_other_function;
+DROP TABLE IF EXISTS t_other_limit;
+DROP TABLE IF EXISTS t_null_elements;
 
 CREATE TABLE t_aggregating (k UInt32, `n.a` SimpleAggregateFunction(groupArrayArray, Array(UInt64)), `n.b` SimpleAggregateFunction(any, Array(UInt64)))
 ENGINE = AggregatingMergeTree ORDER BY k SETTINGS share_nested_offsets = 1; -- { serverError BAD_ARGUMENTS }
@@ -21,6 +25,62 @@ CREATE TABLE t_materialized (k UInt32, `n.a` SimpleAggregateFunction(groupArrayA
 ENGINE = AggregatingMergeTree ORDER BY k SETTINGS share_nested_offsets = 1; -- { serverError BAD_ARGUMENTS }
 CREATE TABLE t_key_member (k UInt32, `n.k` Array(UInt64), `n.a` SimpleAggregateFunction(groupArrayArray, Array(UInt64)))
 ENGINE = AggregatingMergeTree ORDER BY (k, `n.k`) SETTINGS share_nested_offsets = 1; -- { serverError BAD_ARGUMENTS }
+-- The same function, but `max` takes the arrays from different rows, and `groupArrayArray` has different limits or skips NULLs.
+CREATE TABLE t_other_function (k UInt32, `n.a` SimpleAggregateFunction(max, Array(UInt64)), `n.b` SimpleAggregateFunction(max, Array(UInt64)))
+ENGINE = AggregatingMergeTree ORDER BY k SETTINGS share_nested_offsets = 1; -- { serverError BAD_ARGUMENTS }
+CREATE TABLE t_other_limit (k UInt32, `n.a` SimpleAggregateFunction(groupArrayArray(2), Array(UInt64)), `n.b` SimpleAggregateFunction(groupArrayArray(3), Array(UInt64)))
+ENGINE = AggregatingMergeTree ORDER BY k SETTINGS share_nested_offsets = 1; -- { serverError BAD_ARGUMENTS }
+CREATE TABLE t_null_elements (k UInt32, `n.a` SimpleAggregateFunction(groupArrayArray, Array(UInt64)), `n.b` SimpleAggregateFunction(groupArrayArray, Array(Dynamic)))
+ENGINE = AggregatingMergeTree ORDER BY k SETTINGS share_nested_offsets = 1; -- { serverError BAD_ARGUMENTS }
+
+-- Allowed: all arrays of a structure have the same function, which gives them the same sizes.
+DROP TABLE IF EXISTS t_same_aggregating;
+CREATE TABLE t_same_aggregating
+(
+    k UInt32,
+    `first.a` SimpleAggregateFunction(any, Array(UInt64)), `first.b` SimpleAggregateFunction(any, Array(String)),
+    `last.a` SimpleAggregateFunction(anyLast, Array(UInt64)), `last.b` SimpleAggregateFunction(anyLast, Array(Dynamic)),
+    `all.a` SimpleAggregateFunction(groupArrayArray, Array(UInt64)), `all.b` SimpleAggregateFunction(groupArrayArray, Array(String))
+)
+ENGINE = AggregatingMergeTree ORDER BY k SETTINGS share_nested_offsets = 1, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+INSERT INTO t_same_aggregating VALUES (1, [1, 2], ['a', 'b'], [1, 2], ['a', 'b'], [1, 2], ['a', 'b']), (2, [5], ['e'], [5], ['e'], [5], ['e']);
+INSERT INTO t_same_aggregating VALUES (1, [3], ['c'], [3], [NULL], [3], ['c']);
+OPTIMIZE TABLE t_same_aggregating FINAL;
+SELECT 'same function, aggregating', k, `first.a`, `first.b`, `last.a`, `last.b`, arraySort(arrayZip(`all.a`, `all.b`)) FROM t_same_aggregating ORDER BY k;
+ALTER TABLE t_same_aggregating ADD COLUMN `last.c` SimpleAggregateFunction(any, Array(UInt64)); -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE t_same_aggregating ADD COLUMN `last.c` SimpleAggregateFunction(anyLast, Array(UInt64));
+SELECT 'same function after alter', k, `last.a`, `last.c` FROM t_same_aggregating ORDER BY k;
+DROP TABLE t_same_aggregating;
+
+DROP TABLE IF EXISTS t_same_summing;
+CREATE TABLE t_same_summing
+(
+    k UInt32,
+    `first.a` SimpleAggregateFunction(any, Array(UInt64)), `first.b` SimpleAggregateFunction(any, Array(String)),
+    `last.a` SimpleAggregateFunction(anyLast, Array(UInt64)), `last.b` SimpleAggregateFunction(anyLast, Array(Dynamic)),
+    `all.a` SimpleAggregateFunction(groupArrayArray, Array(UInt64)), `all.b` SimpleAggregateFunction(groupArrayArray, Array(String))
+)
+ENGINE = SummingMergeTree ORDER BY k SETTINGS share_nested_offsets = 1, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+INSERT INTO t_same_summing VALUES (1, [1, 2], ['a', 'b'], [1, 2], ['a', 'b'], [1, 2], ['a', 'b']), (2, [5], ['e'], [5], ['e'], [5], ['e']);
+INSERT INTO t_same_summing VALUES (1, [3], ['c'], [3], [NULL], [3], ['c']);
+OPTIMIZE TABLE t_same_summing FINAL;
+SELECT 'same function, summing', k, `first.a`, `first.b`, `last.a`, `last.b`, arraySort(arrayZip(`all.a`, `all.b`)) FROM t_same_summing ORDER BY k;
+DROP TABLE t_same_summing;
+
+DROP TABLE IF EXISTS t_same_coalescing;
+CREATE TABLE t_same_coalescing
+(
+    k UInt32,
+    `first.a` SimpleAggregateFunction(any, Array(UInt64)), `first.b` SimpleAggregateFunction(any, Array(String)),
+    `last.a` SimpleAggregateFunction(anyLast, Array(UInt64)), `last.b` SimpleAggregateFunction(anyLast, Array(Dynamic)),
+    `all.a` SimpleAggregateFunction(groupArrayArray, Array(UInt64)), `all.b` SimpleAggregateFunction(groupArrayArray, Array(String))
+)
+ENGINE = CoalescingMergeTree ORDER BY k SETTINGS share_nested_offsets = 1, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+INSERT INTO t_same_coalescing VALUES (1, [1, 2], ['a', 'b'], [1, 2], ['a', 'b'], [1, 2], ['a', 'b']), (2, [5], ['e'], [5], ['e'], [5], ['e']);
+INSERT INTO t_same_coalescing VALUES (1, [3], ['c'], [3], [NULL], [3], ['c']);
+OPTIMIZE TABLE t_same_coalescing FINAL;
+SELECT 'same function, coalescing', k, `first.a`, `first.b`, `last.a`, `last.b`, arraySort(arrayZip(`all.a`, `all.b`)) FROM t_same_coalescing ORDER BY k;
+DROP TABLE t_same_coalescing;
 
 -- Allowed: each array has its own sizes, no other stored array in the structure, or no `SimpleAggregateFunction` array.
 DROP TABLE IF EXISTS t_own_sizes;
