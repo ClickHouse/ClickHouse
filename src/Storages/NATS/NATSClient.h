@@ -72,6 +72,9 @@ void validateTLSSettings(const TLSSettings & tls);
 /// token, a trailing `>` one or more tokens. For a subject without wildcards, whether `pattern` matches it.
 bool subjectCovers(std::string_view pattern, std::string_view subject);
 
+/// Whether some subject is matched by both patterns, with the wildcards of NATS in both.
+bool subjectsOverlap(std::string_view lhs, std::string_view rhs);
+
 struct ConnectionSettings
 {
     std::vector<ServerAddress> servers;

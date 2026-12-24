@@ -15,6 +15,7 @@
 #include <IO/ReadBufferFromString.h>
 #include <Interpreters/Cache/QueryResultCache.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/StreamingCursor.h>
 #include <Storages/ObjectStorage/StorageObjectStorage.h>
 
 #include <Core/Streaming/CursorTree.h>
@@ -1729,10 +1730,12 @@ std::optional<UUID> RefreshTask::executeRefreshUnlocked(int32_t root_znode_versi
                 stream_cursor = object_storage->loadRefreshCursor(refresh_context);
             }
 
-            query_snapshot_store = std::make_shared<LocalQuerySnapshotStore>();
-            query_snapshot_coordinator = std::make_shared<LocalQuerySnapshotCoordinator>(query_snapshot_store);
-            query_snapshot_participant = std::make_shared<LocalQuerySnapshotParticipant>(query_snapshot_coordinator);
-            query_snapshot_coordinator->setParticipant(query_snapshot_participant);
+            /// Start from the cursor of the previous refresh: a part of the source that is not read this time (e.g. a table
+            /// of a `Merge` table that does not match its regexp for a while) keeps its position instead of being read
+            /// again from the beginning. A part that is read replaces its previous cursor, see `StreamingCursor::merge`.
+            auto cursor = std::make_shared<StreamingCursor>();
+            cursor->tree = stream_cursor ? buildCursorTree(cursorTreeToMap(stream_cursor)) : std::make_shared<CursorTreeNode>();
+            refresh_context->setStreamingCursor(std::move(cursor));
         }
 
         syncDependenciesForRefresh(deps, refresh_context);
@@ -1925,8 +1928,9 @@ std::optional<UUID> RefreshTask::executeRefreshUnlocked(int32_t root_znode_versi
         view->dropTempTable(table_to_drop.value(), refresh_context, out_error_message);
 
     /// Persist the cursor the streaming source advanced to.
-    if (query_snapshot_store && !cursor_persisted_by_target)
-        out_cursor = getStreamCursor(*query_snapshot_store->getLastCommittedSnapshot());
+    if (!cursor_persisted_by_target)
+        if (auto cursor = refresh_context->getStreamingCursor())
+            out_cursor = cursor->tree;
 
     return new_table_id.uuid;
 }

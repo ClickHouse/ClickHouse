@@ -7,6 +7,7 @@
 
 #include <functional>
 #include <memory>
+#include <mutex>
 
 namespace DB
 {
@@ -89,5 +90,22 @@ private:
 };
 
 using NATSConnectionPtr = std::shared_ptr<NATSConnection>;
+
+/// The connection of a streaming read (`NATSStreamSource`). The table services it in the background with `keepAlive`
+/// while the read does not use it (e.g. the downstream is slow, so the read is not asked for the next block for a while):
+/// the client answers `PING` of the server only inside its calls, and the server closes a connection after unanswered `PING`s.
+class NATSStreamConnection : public NATSConnection
+{
+public:
+    using NATSConnection::NATSConnection;
+
+    /// Held while the read uses the connection.
+    std::mutex use_mutex;
+
+    /// Does not wait: a connection that is in use, not connected yet, or failed already is skipped.
+    void keepAlive();
+};
+
+using NATSStreamConnectionPtr = std::shared_ptr<NATSStreamConnection>;
 
 }
