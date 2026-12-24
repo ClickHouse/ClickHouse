@@ -4257,7 +4257,17 @@ bool KeyCondition::tryPrepareSetColumnsForIndex(
 
         if (canBeSafelyCast(set_element_type, key_column_type))
         {
-            transformed_set_columns[set_element_index] = castColumn({set_column, set_element_type, {}}, key_column_type);
+            ColumnPtr cast_column = castColumn({set_column, set_element_type, {}}, key_column_type);
+
+            /// `Bool` hides behind `UInt8` in `canBeSafelyCast` (the two even compare `equals`), but the
+            /// cast into it folds every nonzero byte into `true`: the element `2` lands on the key point
+            /// `true` while the predicate tells them apart. Relax the atom then, so `notIn` does not
+            /// exclude that point.
+            if (typeContainsBool(key_column_type)
+                && !castKeptEveryValue(set_column, set_element_type, cast_column, key_column_type))
+                out_is_exact = false;
+
+            transformed_set_columns[set_element_index] = std::move(cast_column);
             continue;
         }
 
