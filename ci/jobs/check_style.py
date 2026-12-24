@@ -1550,7 +1550,7 @@ def check_broken_links_in_diff():
     info = Info()
     if info.pr_number <= 0:
         return ""
-    return check_pr_links(info.repo_name, info.pr_number)
+    return check_pr_links()
 
 
 def parse_args():

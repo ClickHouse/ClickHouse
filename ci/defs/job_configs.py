@@ -451,6 +451,9 @@ class JobConfigs:
         runs_on=RunnerLabels.ARM_TINY,
         command="python3 ./ci/jobs/check_style.py",
         run_in_docker="clickhouse/style-test",
+        # Fetch the PR change diff on the host (which has AWS access) so the broken-links
+        # sub-check can read it from a file - the container needs no GitHub token.
+        pre_hooks=["python3 ./ci/jobs/scripts/job_hooks/pr_change_diff_hook.py"],
     )
     code_review = Job.Config(
         name=JobNames.CODE_REVIEW,

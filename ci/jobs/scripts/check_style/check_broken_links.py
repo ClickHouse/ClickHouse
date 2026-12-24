@@ -15,7 +15,6 @@ unchecked in the log, unless they return 404 or 410.
 """
 
 import ipaddress
-import json
 import re
 import socket
 import sys
@@ -188,13 +187,6 @@ def added_lines_from_unified_diff(text):
             yield path, line[1:]
 
 
-def added_lines_from_patch(path, patch):
-    """Yield (path, line) for every added line of a per-file patch from the GitHub API."""
-    for line in split_lines(patch):
-        if line.startswith("+"):
-            yield path, line[1:]
-
-
 def collect_urls(added_lines):
     """{url: first location `path: line`} of the URLs to check among `added_lines`."""
     ignored = load_ignore_list()
@@ -319,28 +311,22 @@ def report(broken):
     )
 
 
-def check_pr(repo_name, pr_number):
-    """Check the links added by the PR. Returns "" on success or an error message."""
+def check_pr():
+    """Check the links added by the PR. Returns "" on success or an error message.
 
-    from ci.praktika.gh import GH
+    Reads the diff from the file the `pr_change_diff_hook` host pre-hook wrote, so this
+    check needs no `gh`/token (nor AWS access) inside the container that runs fork PR
+    code. See `JobConfigs.style_check`."""
 
-    out = GH.get_output_with_retries(
-        f"gh api repos/{repo_name}/pulls/{pr_number}/files --paginate "
-        "--jq '.[] | {filename, patch} | @json'",
-        verbose=True,
-        strict=True,
-    )
-    added_lines = []
-    for line in split_lines(out):
-        if not line.strip():
-            continue
-        entry = json.loads(line)
-        if entry.get("patch") is None:
-            # GitHub omits the patch of binary files and of very large diffs.
-            print(f"No patch for {entry['filename']}, its links are not checked")
-            continue
-        added_lines.extend(added_lines_from_patch(entry["filename"], entry["patch"]))
-    urls = collect_urls(added_lines)
+    diff_file = Path("./ci/tmp/pr_change.diff")
+    if not diff_file.exists():
+        # The host pre-hook did not run (e.g. a local run); the stdin entry point covers that.
+        print(f"No PR diff at {diff_file}; skipping the added-links check")
+        return ""
+    diff = diff_file.read_text(encoding="utf8")
+    if not diff.strip():
+        return ""
+    urls = collect_urls(added_lines_from_unified_diff(diff))
     print(f"Checking {len(urls)} added links")
     return report(check_urls(urls))
 
