@@ -4,6 +4,7 @@
 -- On a hit of the Planner-level (subquery) query result cache no plan is built for the subquery,
 -- so the `databases`, `tables` and `columns` fields of `system.query_log` used to lose the tables
 -- read by the subquery. The access info is now reconstructed from the analyzed query tree.
+-- The client keeps the comment preceding a query in its text, so the queries are matched with a leading `%`.
 
 SET enable_analyzer = 1;
 
@@ -36,7 +37,8 @@ SELECT ProfileEvents['QueryCacheHits'] AS hits,
 FROM system.query_log
 WHERE type = 'QueryFinish'
   AND current_database = currentDatabase()
-  AND query LIKE 'SELECT sum(x) FROM (SELECT x FROM t_subquery_access%'
+  AND query LIKE '%SELECT sum(x) FROM (SELECT x FROM t_subquery_access%'
+  AND query NOT LIKE '%system.query_log%'
   AND event_date >= yesterday()
   AND event_time >= now() - INTERVAL 600 SECOND
 ORDER BY event_time_microseconds;
@@ -53,7 +55,26 @@ SELECT ProfileEvents['QueryCacheHits'] AS hits,
 FROM system.query_log
 WHERE type = 'QueryFinish'
   AND current_database = currentDatabase()
-  AND query LIKE 'SELECT count() FROM (SELECT x FROM t_subquery_access JOIN%'
+  AND query LIKE '%SELECT count() FROM (SELECT x FROM t_subquery_access JOIN%'
+  AND query NOT LIKE '%system.query_log%'
+  AND event_date >= yesterday()
+  AND event_time >= now() - INTERVAL 600 SECOND
+ORDER BY event_time_microseconds;
+
+-- The same for a cached `UNION` subquery
+SELECT sum(x) FROM (SELECT x FROM t_subquery_access UNION ALL SELECT y FROM t_subquery_access_joined SETTINGS use_query_cache = true);
+SELECT sum(x) FROM (SELECT x FROM t_subquery_access UNION ALL SELECT y FROM t_subquery_access_joined SETTINGS use_query_cache = true);
+
+SYSTEM FLUSH LOGS query_log;
+
+SELECT ProfileEvents['QueryCacheHits'] AS hits,
+       has(columns, currentDatabase() || '.t_subquery_access.x') AS column_ok,
+       has(columns, currentDatabase() || '.t_subquery_access_joined.y') AS joined_column_ok
+FROM system.query_log
+WHERE type = 'QueryFinish'
+  AND current_database = currentDatabase()
+  AND query LIKE '%SELECT sum(x) FROM (SELECT x FROM t_subquery_access UNION ALL%'
+  AND query NOT LIKE '%system.query_log%'
   AND event_date >= yesterday()
   AND event_time >= now() - INTERVAL 600 SECOND
 ORDER BY event_time_microseconds;
