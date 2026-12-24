@@ -2,13 +2,17 @@
 #include <Common/Exception.h>
 #include <Common/FailPoint.h>
 #include <Common/ProfiledLocks.h>
+#include <Common/Stopwatch.h>
 #include <IO/CompressionMethod.h>
 #include <Disks/DiskLocal.h>
+#include <base/scope_guard.h>
 #include <Common/logger_useful.h>
 
 namespace ProfileEvents
 {
     extern const Event KeeperChangelogLockWaitMicroseconds;
+    extern const Event KeeperLogStoreAppend;
+    extern const Event KeeperLogStoreAppendMicroseconds;
     extern const Event KeeperLogsReadAheadPlanEpochMismatches;
 }
 
@@ -38,10 +42,10 @@ uint64_t KeeperLogStore::start_index() const
     return changelog.getStartIndex();
 }
 
-void KeeperLogStore::init(uint64_t last_commited_log_index, uint64_t logs_to_keep)
+void KeeperLogStore::init(uint64_t last_commited_log_index, uint64_t logs_to_keep, bool load_last_commited_entry)
 {
     ProfiledExclusiveLock lock(changelog_lock, ProfileEvents::KeeperChangelogLockWaitMicroseconds);
-    changelog.readChangelogAndInitWriter(last_commited_log_index, logs_to_keep);
+    changelog.readChangelogAndInitWriter(last_commited_log_index, logs_to_keep, load_last_commited_entry);
 }
 
 uint64_t KeeperLogStore::next_slot() const
@@ -59,6 +63,12 @@ nuraft::ptr<nuraft::log_entry> KeeperLogStore::last_entry() const
 
 uint64_t KeeperLogStore::append(nuraft::ptr<nuraft::log_entry> & entry)
 {
+    Stopwatch watch;
+    SCOPE_EXIT({
+        ProfileEvents::increment(ProfileEvents::KeeperLogStoreAppend);
+        ProfileEvents::increment(ProfileEvents::KeeperLogStoreAppendMicroseconds, watch.elapsedMicroseconds());
+    });
+
     ProfiledExclusiveLock lock(changelog_lock, ProfileEvents::KeeperChangelogLockWaitMicroseconds);
     uint64_t idx = changelog.getNextEntryIndex();
     changelog.appendEntry(idx, entry);
@@ -185,6 +195,23 @@ bool KeeperLogStore::compact(uint64_t last_log_index)
     return true;
 }
 
+bool KeeperLogStore::discard_all(uint64_t last_log_index)
+{
+    {
+        ProfiledExclusiveLock lock(changelog_lock, ProfileEvents::KeeperChangelogLockWaitMicroseconds);
+        changelog.discardAllEntries(last_log_index);
+    }
+
+    if (discard_all_callback)
+        discard_all_callback(last_log_index);
+    return true;
+}
+
+void KeeperLogStore::setDiscardAllCallback(std::function<void(uint64_t)> callback)
+{
+    discard_all_callback = std::move(callback);
+}
+
 bool KeeperLogStore::flush()
 {
     ProfiledExclusiveLock lock(changelog_lock, ProfileEvents::KeeperChangelogLockWaitMicroseconds);
@@ -215,17 +242,19 @@ nuraft::ptr<nuraft::log_entry> KeeperLogStore::getLatestConfigChange() const
     return changelog.getLatestConfigChange();
 }
 
-void KeeperLogStore::shutdownChangelog()
-{
-    ProfiledExclusiveLock lock(changelog_lock, ProfileEvents::KeeperChangelogLockWaitMicroseconds);
-    changelog.shutdown();
-}
-
 bool KeeperLogStore::flushChangelogAndShutdown()
 {
+    {
+        ProfiledExclusiveLock lock(changelog_lock, ProfileEvents::KeeperChangelogLockWaitMicroseconds);
+        if (changelog.isInitialized())
+            changelog.flush();
+        changelog.shutdownWriteThreads();
+    }
+
+    /// The append completion thread calls into NuRaft, which reads this log store, so it is joined without `changelog_lock`.
+    TSA_SUPPRESS_WARNING_FOR_WRITE(changelog).shutdownAppendCompletionThread();
+
     ProfiledExclusiveLock lock(changelog_lock, ProfileEvents::KeeperChangelogLockWaitMicroseconds);
-    if (changelog.isInitialized())
-        changelog.flush();
     changelog.shutdown();
     return true;
 }
@@ -234,6 +263,13 @@ uint64_t KeeperLogStore::last_durable_index()
 {
     ProfiledSharedLock lock(changelog_lock, ProfileEvents::KeeperChangelogLockWaitMicroseconds);
     return changelog.lastDurableIndex();
+}
+
+void KeeperLogStore::waitAllLogsDurable()
+{
+    /// Uses only the durability state of `Changelog`, which has its own mutex. Without `changelog_lock`,
+    /// other threads can append and request the flush during the wait.
+    TSA_SUPPRESS_WARNING_FOR_WRITE(changelog).waitAllLogsDurable();
 }
 
 void KeeperLogStore::setRaftServer(const nuraft::ptr<nuraft::raft_server> & raft_server)
