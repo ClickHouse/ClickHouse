@@ -1,0 +1,10 @@
+length limit below the longest literal
+length limit equal to the longest literal
+long	short
+total length limit below the sum
+total length limit equal to the sum
+long	short
+limits do not apply without Vectorscan
+long	short
+limits do not apply to regular expressions evaluated by RE2
+digits

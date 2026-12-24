@@ -1,6 +1,8 @@
 # pylint: disable=unused-argument
 # pylint: disable=redefined-outer-name
 
+import uuid
+
 import pytest
 
 from helpers.cluster import ClickHouseCluster
@@ -121,8 +123,9 @@ def test_recreated_on_rotation(start_cluster):
     # a user and is never replaced, see `test_preexisting_user_table_is_preserved` and
     # `test_preexisting_proxy_table_is_preserved`.
     node3.query("DROP TABLE system.all_query_log SYNC")
+    # A full `ATTACH` keeps the table function; a new `CREATE` stores a `Merge` table instead.
     node3.query(
-        "CREATE TABLE system.all_query_log (dummy UInt8) AS merge('system', '^one$') "
+        f"ATTACH TABLE system.all_query_log UUID '{uuid.uuid4()}' (dummy UInt8) AS merge('system', '^one$') "
         "COMMENT 'Obsolete.\\n\\nIt is safe to drop this table at any time: it will be recreated automatically.'"
     )
     node3.query("SYSTEM FLUSH LOGS query_log")
@@ -222,8 +225,9 @@ def test_preexisting_proxy_table_is_preserved(start_cluster):
     # only the tables carrying the ownership marker in the comment are replaced.
     node3.query("SYSTEM FLUSH LOGS query_log")
     node3.query("DROP TABLE IF EXISTS system.all_query_log SYNC")
+    # A full `ATTACH` keeps the table function; a new `CREATE` stores a `Merge` table instead.
     node3.query(
-        "CREATE TABLE system.all_query_log (dummy UInt8) AS merge('system', '^one$') COMMENT 'my proxy'"
+        f"ATTACH TABLE system.all_query_log UUID '{uuid.uuid4()}' (dummy UInt8) AS merge('system', '^one$') COMMENT 'my proxy'"
     )
 
     # Trigger a rotation, so that the union table is checked in the most aggressive way.
@@ -291,9 +295,10 @@ def test_stable_with_non_default_create_settings(start_cluster):
     node5.query("SYSTEM FLUSH LOGS query_log")
 
     # Neither the log table nor its union table is rotated and recreated on every check.
+    # Only the rotated versions (`query_log_0`, ...) are counted.
     assert (
         node5.query(
-            "SELECT count() FROM system.tables WHERE database = 'system' AND name LIKE 'query\\_log\\_%'"
+            "SELECT count() FROM system.tables WHERE database = 'system' AND match(name, '^query_log_[0-9]+$')"
         ).strip()
         == "0"
     )
@@ -312,6 +317,8 @@ def test_stable_with_non_default_create_settings(start_cluster):
 
 
 def test_replaced_during_upgrade(start_cluster):
+    node4.query("SELECT 'test_upgrade_marker'")
+    node4.query("SYSTEM FLUSH LOGS query_log")
     node4.query("SYSTEM FLUSH LOGS trace_log")
     old_create_query = node4.query("SHOW CREATE TABLE system.all_trace_log FORMAT TSVRaw")
 
@@ -322,6 +329,35 @@ def test_replaced_during_upgrade(start_cluster):
 
     assert node4.query("SHOW CREATE TABLE system.all_trace_log FORMAT TSVRaw") != old_create_query
     assert not node4.contains_in_log("UUID collision", from_host=True)
+
+    # The log tables written by the previous version are rotated, and every union table reads them.
+    # `transaction_id` has fewer elements in the rotated `query_log`, the missing one is read as 0.
+    node4.query("SYSTEM FLUSH LOGS")
+    old_query_log = node4.query(
+        "SELECT table FROM system.columns WHERE database = 'system' AND table LIKE 'query\\_log\\_%' "
+        "AND name = 'transaction_id' AND type = 'Tuple(UInt64, UInt64, UUID)'"
+    ).strip()
+    assert old_query_log != ""
+
+    union_tables = node4.query(
+        "SELECT name FROM system.tables WHERE database = 'system' AND name LIKE 'all\\_%' ORDER BY name"
+    ).split()
+    assert "all_query_log" in union_tables
+    for name in union_tables:
+        node4.query(f"SELECT * FROM system.{name} FORMAT Null")
+
+    marker_filter = "query LIKE '%test\\_upgrade\\_marker%' AND type = 'QueryFinish'"
+    old_transaction_id = node4.query(
+        f"SELECT transaction_id FROM system.{old_query_log} WHERE {marker_filter}"
+    ).strip()
+    assert old_transaction_id != ""
+    assert (
+        node4.query(
+            "SELECT (transaction_id.1, transaction_id.2, transaction_id.3), transaction_id.4 "
+            f"FROM system.all_query_log WHERE _table = '{old_query_log}' AND {marker_filter}"
+        )
+        == f"{old_transaction_id}\t0\n"
+    )
 
 
 def test_cluster(start_cluster):
