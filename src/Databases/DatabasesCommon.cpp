@@ -362,8 +362,7 @@ void rewriteStoredDataTypes(ASTCreateQuery & create)
             ASTPtr stored = getStoredDataTypeAST(declaration->type);
             if (stored == declaration->type)
                 continue;
-            std::replace(declaration->children.begin(), declaration->children.end(), declaration->type, stored);
-            declaration->type = std::move(stored);
+            declaration->replace(declaration->type, std::move(stored));
         }
     }
 

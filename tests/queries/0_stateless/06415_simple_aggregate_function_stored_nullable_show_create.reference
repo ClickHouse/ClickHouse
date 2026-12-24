@@ -2,6 +2,7 @@
 1
 1
 0
+3
 0
 d	k	UInt64
 d	v	SimpleAggregateFunction(min, Nullable(UInt64))

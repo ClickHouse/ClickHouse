@@ -47,7 +47,9 @@ old_spellings='Nullable(SimpleAggregateFunction\|LowCardinality(SimpleAggregateF
 for f in t target d; do grep -c "$old_spellings" "$dir/metadata/a/$f.sql"; done
 
 $CLICKHOUSE_LOCAL --path "$dir" --format TSVRaw -q "SHOW CREATE TABLE a.t" | grep -c "$old_spellings"
-$CLICKHOUSE_LOCAL --path "$dir" --format TSVRaw -q "SELECT create_table_query FROM system.tables WHERE database = 'a'" | grep -c "$old_spellings"
+tables=$($CLICKHOUSE_LOCAL --path "$dir" --format TSVRaw -q "SELECT create_table_query FROM system.tables WHERE database = 'a' AND name IN ('t', 'target', 'd')")
+echo "$tables" | grep -c 'SimpleAggregateFunction'
+echo "$tables" | grep -c "$old_spellings"
 
 # The printed definitions create the same types.
 create_t=$($CLICKHOUSE_LOCAL --path "$dir" --format TSVRaw -q "SHOW CREATE TABLE a.t" | sed '1s/^CREATE TABLE a\.t$/CREATE TABLE a.t_copy/')

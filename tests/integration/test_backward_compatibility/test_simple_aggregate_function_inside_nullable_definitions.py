@@ -97,4 +97,7 @@ def test_stored_nullable_simple_aggregate_function_in_definitions(start_cluster)
         assert describe(table.format("ts_shown")) == describe(table.format("ts"))
     # `id`, a key column of the inner tables, is read as a `SimpleAggregateFunction`, which a new key accepts only with this setting.
     create_from_show_create("TABLE", "ts_id", {"allow_suspicious_primary_key": 1})
-    assert describe("ts_id_shown") == describe("ts_id")
+    for table in ["{}", "timeSeriesData({})", "timeSeriesTags({})"]:
+        assert describe(table.format("ts_id_shown")) == describe(table.format("ts_id"))
+    id_rows = [line for line in describe("timeSeriesTags(ts_id_shown)").splitlines() if line.startswith("id\t")]
+    assert [row.split("\t")[1] for row in id_rows] == ["SimpleAggregateFunction(any, LowCardinality(String))"]
