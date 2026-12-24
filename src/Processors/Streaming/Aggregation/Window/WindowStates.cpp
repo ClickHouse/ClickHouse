@@ -45,7 +45,7 @@ std::optional<Int64> tryGetOldestClosedWindowStart(const PaneGrid & grid, Int64 
 
 Chunks mergePanesBefore(const StreamingAggregationParams & params, const ClosedPanes & closed_panes, Int64 window_end)
 {
-    StatesTable window_table(params, nullptr);
+    StatesTable window_table(params, std::make_shared<KeysCounter>(params.max_rows_to_group_by));
 
     for (auto pane = closed_panes.begin(); pane != closed_panes.lower_bound(window_end); ++pane)
         for (const auto & chunk : pane->second)

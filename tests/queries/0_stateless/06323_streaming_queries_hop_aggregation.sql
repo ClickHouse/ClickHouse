@@ -36,5 +36,20 @@ SELECT windowStart(), count()
 FROM t_hop_aggregation_late STREAM WATERMARK FOR ts AS ts HOP INTERVAL 10 SECOND EVERY INTERVAL 5 SECOND LIMIT 2
 SETTINGS max_block_size = 1, max_threads = 1;
 
+-- max_rows_to_group_by limits the keys of one window. With blocks of one row no second has more than one key,
+-- and the window of ten seconds has ten.
+CREATE TABLE t_hop_aggregation_keys (ts DateTime('UTC'), k UInt64)
+ENGINE = MergeTree ORDER BY tuple()
+SETTINGS enable_block_number_column = 1, enable_block_offset_column = 1;
+
+INSERT INTO t_hop_aggregation_keys SELECT toDateTime('2020-01-01 00:00:00', 'UTC') + number, number FROM numbers(10);
+INSERT INTO t_hop_aggregation_keys VALUES ('2020-01-01 00:00:30', 30);
+
+SELECT windowStart(), k, count()
+FROM t_hop_aggregation_keys STREAM WATERMARK FOR ts AS ts HOP INTERVAL 10 SECOND EVERY INTERVAL 1 SECOND
+GROUP BY k HAVING windowStart() = '2020-01-01 00:00:00' LIMIT 10
+SETTINGS max_rows_to_group_by = 2, max_block_size = 1, max_threads = 1; -- { serverError TOO_MANY_ROWS }
+
 DROP TABLE t_hop_aggregation;
 DROP TABLE t_hop_aggregation_late;
+DROP TABLE t_hop_aggregation_keys;
