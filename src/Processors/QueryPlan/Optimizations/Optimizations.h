@@ -359,9 +359,18 @@ using Stack = VectorWithMemoryTracking<Frame>;
 
 /// Second pass optimizations
 void optimizePrimaryKeyConditionAndLimit(const Stack & stack, const QueryPlanOptimizationSettings & optimization_settings);
+
+/// Moves the expressions of an `Expression` step above `Window` steps that read a `String` / `FixedString` column
+/// and have a small fixed-size result below the `Window` steps (above the lowest `Sorting` step for them, like with
+/// the old query analysis), so that they buffer the result instead of the column. It is a second pass optimization,
+/// so that it sees the plan after the first pass moved and merged the expressions: the first pass optimizes a step
+/// before the steps above it, which can merge a `Filter` with an `and` condition into it after the expressions moved.
+void tryPushDownExpressionsBelowWindow(QueryPlan::Node & parent, QueryPlan::Nodes & nodes, const Optimization::ExtraSettings & settings);
 /// Register the applied `__applyFilter` conjuncts on the reading step at the top of the stack.
 void collectAppliedJoinRuntimeFilters(const Stack & stack);
 void collectDeliveredJoinRuntimeFilters(QueryPlan::Node & root, const NameSet & delivered_filter_ids);
+/// Call after the runtime filters are pushed down and before `optimizePrewhere` moves them into the reading steps.
+void markRuntimeFiltersCheckingProbedRows(QueryPlan::Node & node);
 /// `rewrite_read_filters`: whether the read's PREWHERE and the filters and expressions right above it are rewritten (the text
 /// index injection and the direct read). The steps above them are rewritten either way.
 /// With `stream_reads`, rewrites only above `StreamFromMergeTree` scans; it runs after PREWHERE optimization.
