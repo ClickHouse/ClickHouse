@@ -183,11 +183,12 @@ collectVolumeReducingFunctionsReplacingTheirArgument(const ActionsDAG & actions)
 /// pushed step into its neighbor, the argument may be a computed column or have other readers
 /// (a `Filter` condition), yet the function still has to stay below. Functions whose argument is
 /// surfaced by the DAG anyway are not collected — the wide column crosses the step regardless, so
-/// lifting them loses nothing. `low_part_root` identifies nodes that a caller already keeps below
-/// its barrier (for example, a `FilterStep` predicate) and which therefore do not make the
-/// argument flow through that barrier.
+/// lifting them loses nothing. `low_part_roots` are the nodes a caller keeps below its barrier anyway
+/// (a `FilterStep` predicate, the sort columns of a `SortingStep`), so their reads of an argument do not
+/// make it cross the barrier. `is_filter` adds the conditions under which `tryPushDownVolumeReducingFunction`
+/// moves a function below a `FilterStep`.
 UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> collectVolumeReducingFunctionsToKeepBelow(
-    const ActionsDAG & actions, const ActionsDAG::Node * low_part_root = nullptr);
+    const ActionsDAG & actions, const ActionsDAG::NodeRawConstPtrs & low_part_roots, bool is_filter);
 
 /// Convert OUTER JOIN to INNER JOIN if filter after JOIN always filters default values
 size_t tryConvertOuterJoinToInnerJoin(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes, const Optimization::ExtraSettings &);
@@ -214,6 +215,9 @@ size_t tryExecuteFunctionsAfterSorting(QueryPlan::Node * parent_node, QueryPlan:
 
 /// Remove redundant sorting
 void tryRemoveRedundantSorting(QueryPlan::Node * root);
+
+/// True if the result of the aggregation can depend on the order of its input rows.
+bool aggregationDependsOnInputOrder(const AggregatingStep & aggregating);
 
 /// Remove redundant distinct steps
 size_t tryRemoveRedundantDistinct(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes, const Optimization::ExtraSettings &);
@@ -354,19 +358,30 @@ struct Frame
 using Stack = VectorWithMemoryTracking<Frame>;
 
 /// Second pass optimizations
-void optimizePrimaryKeyConditionAndLimit(const Stack & stack);
+void optimizePrimaryKeyConditionAndLimit(const Stack & stack, const QueryPlanOptimizationSettings & optimization_settings);
+
+/// Moves the expressions of an `Expression` step above `Window` steps that read a `String` / `FixedString` column
+/// and have a small fixed-size result below the `Window` steps (above the lowest `Sorting` step for them, like with
+/// the old query analysis), so that they buffer the result instead of the column. It is a second pass optimization,
+/// so that it sees the plan after the first pass moved and merged the expressions: the first pass optimizes a step
+/// before the steps above it, which can merge a `Filter` with an `and` condition into it after the expressions moved.
+void tryPushDownExpressionsBelowWindow(QueryPlan::Node & parent, QueryPlan::Nodes & nodes, const Optimization::ExtraSettings & settings);
 /// Register the applied `__applyFilter` conjuncts on the reading step at the top of the stack.
 void collectAppliedJoinRuntimeFilters(const Stack & stack);
 void collectDeliveredJoinRuntimeFilters(QueryPlan::Node & root, const NameSet & delivered_filter_ids);
+/// Call after the runtime filters are pushed down and before `optimizePrewhere` moves them into the reading steps.
+void markRuntimeFiltersCheckingProbedRows(QueryPlan::Node & node);
 /// `rewrite_read_filters`: whether the read's PREWHERE and the filters and expressions right above it are rewritten (the text
 /// index injection and the direct read). The steps above them are rewritten either way.
+/// With `stream_reads`, rewrites only above `StreamFromMergeTree` scans; it runs after PREWHERE optimization.
 void processAndOptimizeTextIndexFunctions(
     const Stack & stack,
     QueryPlan::Nodes & nodes,
     bool direct_read_from_text_index,
     bool rewrite_read_filters,
     const FindSingleNodeRead & find_single_node_read,
-    const Optimization::ExtraSettings & settings);
+    const Optimization::ExtraSettings & settings,
+    bool stream_reads);
 void optimizeReadInOrder(QueryPlan::Node & node, QueryPlan::Nodes & nodes, const QueryPlanOptimizationSettings & optimization_settings);
 /// A full sorting without LIMIT or PARTITION BY merges all its streams in one thread, so a small read all of whose streams
 /// reach it keeps its default stream count.
@@ -415,10 +430,6 @@ void optimizeLimitForAggregationInOrder(QueryPlan::Node & root);
 void useShuffleForOrderByRand(QueryPlan::Node & node);
 void optimizeLimitByInOrder(QueryPlan::Node & node, QueryPlan::Nodes &, const QueryPlanOptimizationSettings &);
 void pushLimitByIntoSort(const Stack & stack, bool push_down_limit);
-/// Descends from `node` through order-preserving steps to the reading step below it and marks that
-/// read as preferring multiple streams, so `PrefetchingConcatProcessor` does not collapse the
-/// per-stream pipeline into a single stream and serialize per-stream work above the read.
-void preferMultipleStreamsForReadingBelow(QueryPlan::Node * node);
 void optimizeAggregationPerPartition(QueryPlan::Node & node, QueryPlan::Nodes &, const QueryPlanOptimizationSettings &);
 void optimizeLimitByPerPartition(QueryPlan::Node & node, QueryPlan::Nodes &, const QueryPlanOptimizationSettings &);
 void optimizeDistinctPerPartition(QueryPlan::Node & node, QueryPlan::Nodes &, const QueryPlanOptimizationSettings &);
@@ -505,6 +516,17 @@ void applyOrder(const QueryPlanOptimizationSettings & optimization_settings, Que
 /// A separate tree traverse that propagates the stream-disjointness property (no two output streams
 /// carry the same key value).
 void applyStreamDisjointness(const QueryPlanOptimizationSettings & optimization_settings, QueryPlan::Node & root);
+
+/// Whether the streams of the plan of `node`, in their order, are consecutive ranges of one data part: a `ReadFromMergeTree`
+/// reads one part in order, and the steps above it keep every stream.
+bool givesConsecutiveRangesOfOnePart(const QueryPlan::Node & node);
+
+/// Tells a sorting that merges streams read in order that they are consecutive ranges of one data part, if
+/// `givesConsecutiveRangesOfOnePart` holds for its input. Then the sorting concatenates them.
+/// If the input is a `UnionStep` or a `Merge` table, every branch or table that reads one data part concatenates its own streams,
+/// but only if the sorting uses buffering, has a prefetch budget, and has no limit and no `LIMIT BY` pre-filter.
+/// For a `Merge` table, the steps between it and the sorting must also compute nothing.
+void useConcatForReadInOrderOfSinglePart(QueryPlan::Node & node);
 
 /// Lets an offset based parallel replicas read use several replicas of a shard only if no consumer needs stream order.
 void allowReadingShardsFromSeveralReplicas(QueryPlan::Node & root);

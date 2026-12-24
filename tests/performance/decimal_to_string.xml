@@ -28,6 +28,17 @@
          raising them makes the job time out on the reference rather than measure anything. -->
     <query>SELECT count() FROM zeros(10000000) WHERE NOT ignore(toString(reinterpret(rand64(), 'Decimal128(20)'))) SETTINGS max_threads = 1</query>
     <query>SELECT count() FROM zeros(2000000) WHERE NOT ignore(toString(reinterpret(reinterpretAsUInt128(randomString(16)), 'Decimal128(38)'))) SETTINGS max_threads = 1</query>
+    <!-- `Decimal128` with a scale above 19 and a whole part of many digits: the two queries above have a whole part
+         of zero, or of one digit. The multiplier of such a scale takes more than 64 bits. -->
+    <query>SELECT count() FROM zeros(2000000) WHERE NOT ignore(toString(reinterpret(reinterpretAsUInt128(randomString(16)), 'Decimal128(20)'))) SETTINGS max_threads = 1</query>
+    <query>SELECT count() FROM zeros(2000000) WHERE NOT ignore(toString(reinterpret(reinterpretAsUInt128(randomString(16)), 'Decimal128(30)'))) SETTINGS max_threads = 1</query>
+    <!-- `Decimal128` with a scale of 18 and a whole part of 64 bits or more. -->
+    <query>SELECT count() FROM zeros(10000000) WHERE NOT ignore(toString(reinterpret(reinterpretAsUInt128(randomString(16)), 'Decimal128(18)'))) SETTINGS max_threads = 1</query>
+    <!-- Small values of both signs at the scale of `sum` over a `Decimal(18, 2)`, and whole numbers, which have no
+         fractional part to write. -->
+    <query>SELECT sum(cityHash64(toString(reinterpret(toInt128(number) * 1000003 - 5000000000000, 'Decimal128(2)')))) FROM numbers(10000000) SETTINGS max_threads = 1</query>
+    <query>SELECT sum(cityHash64(toString(toDecimal128(number, 18)))) FROM numbers(10000000) SETTINGS max_threads = 1</query>
+    <query>SELECT sum(cityHash64(toString(reinterpret(toInt256(number) * 1000003 - 5000000000000, 'Decimal256(2)')))) FROM numbers(10000000) SETTINGS max_threads = 1</query>
     <query>SELECT count() FROM zeros(50000) WHERE NOT ignore(toString(reinterpret(reinterpretAsUInt256(randomString(32)), 'Decimal256(40)'))) SETTINGS max_threads = 1</query>
     <query>SELECT count() FROM zeros(15000) WHERE NOT ignore(toString(reinterpret(reinterpretAsUInt256(randomString(32)), 'Decimal256(76)'))) SETTINGS max_threads = 1</query>
 
