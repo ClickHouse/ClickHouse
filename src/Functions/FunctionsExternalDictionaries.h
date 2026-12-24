@@ -68,9 +68,8 @@ inline bool isValidRangeArgumentType(const DataTypePtr & range_col_type)
           || isDecimal(range_col_type)))
         return false;
 
-    /// The range value is compared as a 64-bit quantity, so wider types (e.g. `Int128`,
-    /// `Decimal128`) are rejected with `ILLEGAL_COLUMN`.
-    return range_col_type->getSizeOfValueInMemory() <= sizeof(Int64);
+    /// A range cannot be of a type of more than 256 bits, see `DictionaryStructure::parseRangeConfiguration`.
+    return range_col_type->getSizeOfValueInMemory() <= sizeof(Int256);
 }
 
 
@@ -300,7 +299,8 @@ public:
 
             if (!isValidRangeArgumentType(range_col_type))
                 throw Exception(ErrorCodes::ILLEGAL_COLUMN,
-                    "Illegal type {} of fourth argument of function {} must be convertible to Int64.",
+                    "Illegal type {} of the range argument of function {}: it should be an Integer, Float, Decimal, Date, Date32, "
+                    "DateTime, DateTime64 or Enum of at most 256 bits.",
                     range_col_type->getName(),
                     getName());
         }
@@ -542,7 +542,8 @@ public:
 
             if (!isValidRangeArgumentType(range_col_type))
                 throw Exception(ErrorCodes::ILLEGAL_COLUMN,
-                    "Illegal type {} of fourth argument of function {} must be convertible to Int64.",
+                    "Illegal type {} of the range argument of function {}: it should be an Integer, Float, Decimal, Date, Date32, "
+                    "DateTime, DateTime64 or Enum of at most 256 bits.",
                     range_col_type->getName(),
                     getName());
 
@@ -1212,7 +1213,9 @@ private:
             2. If column is already nullable we merge column null map with null map that we get from dict has.
           */
 
-        if (arguments[2].type->onlyNull())
+        /// `dictGet` expects a nullable result for `Nullable` keys. A constant `NULL` of type
+        /// `Dynamic` or `Variant` also satisfies `onlyNull`, but does not make the result nullable.
+        if (arguments[2].type->isNullable() && arguments[2].column->onlyNull())
             return dictionary_get_func_impl.executeImpl(arguments, result_type, input_rows_count);
 
         auto dict_has_arguments = filterAttributeNameArgumentForDictHas(arguments);

@@ -342,6 +342,11 @@ FunctionBaseAI::AIParams FunctionBaseAI::resolveAIParams(
             "'allow_insecure_endpoint = 1' in the named collection to allow plaintext requests to remote hosts.",
             credentials);
 
+    /// Newer OpenAI models reject `max_tokens`. Other OpenAI-compatible servers may ignore `max_completion_tokens`.
+    /// Azure accepts `max_completion_tokens` only since `api-version` `2024-09-01-preview`, so it is not in the default.
+    const bool is_openai_host = endpoint_uri.getHost() == "api.openai.com";
+    params.collection.use_max_completion_tokens = collection->getOrDefault<bool>("use_max_completion_tokens", is_openai_host);
+
     /// A function that does not declare `model` (i.e. `aiEmbed`, which takes it as an argument) must
     /// not silently ignore a `model` defined in the named collection: reject it instead.
     const bool declares_model = std::any_of(spec.begin(), spec.end(), [](const AIParamSpec & p) { return p.name == "model"; });
@@ -416,7 +421,7 @@ void FunctionBaseAI::checkHasUser(const ContextPtr & context)
         "AI functions cannot be executed without a user, e.g. in background merges, mutations or `Buffer` flushes");
 }
 
-void FunctionBaseAI::throwIfNotAllowed(const ContextPtr & context)
+void FunctionBaseAI::throwIfNotAllowed(const ContextPtr & context, std::string_view function_name)
 {
     if (!context->getSettingsRef()[Setting::allow_ai_functions])
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "AI functions are disabled. Set `allow_ai_functions` to enable them");
@@ -425,6 +430,8 @@ void FunctionBaseAI::throwIfNotAllowed(const ContextPtr & context)
         throw Exception(ErrorCodes::NOT_IMPLEMENTED,
             "AI functions cannot be used in expressions executed in the background: mutations, keys, TTL, skip indexes "
             "and projections. Use a lightweight `UPDATE` or `INSERT ... SELECT` instead");
+
+    context->addDistributedPlanLocalObject(DistributedPlanLocalObject::Kind::AIFunction, String(function_name));
 }
 
 AIParamSpecs FunctionBaseAI::embeddingParams()
@@ -470,6 +477,7 @@ void FunctionBaseAI::AINamedCollectionConfig::updateHash(SipHash & hash) const
         hashString(hash, header.name);
         hashString(hash, header.value);
     }
+    hash.update(use_max_completion_tokens);
 }
 
 namespace
@@ -806,11 +814,7 @@ ColumnPtr FunctionBaseAI::executeImpl(const ColumnsWithTypeAndName & arguments, 
         const bool has_response_format = static_cast<bool>(response_format);
         request_prefix.update(has_response_format);
         if (has_response_format)
-        {
-            std::ostringstream format_stream; /// STYLE_CHECK_ALLOW_STD_STRING_STREAM
-            response_format->stringify(format_stream);
-            hashString(request_prefix, format_stream.str());
-        }
+            hashString(request_prefix, response_format->stringify());
     }
 
     auto result_col = removeNullable(result_type)->createColumn();
@@ -920,6 +924,7 @@ ColumnPtr FunctionBaseAI::executeImpl(const ColumnsWithTypeAndName & arguments, 
             ai_request.model = model;
             ai_request.temperature = temperature;
             ai_request.max_tokens = max_tokens;
+            ai_request.use_max_completion_tokens = params.collection.use_max_completion_tokens;
             ai_request.function_name = getName();
             ai_request.query_id = query_id;
             ai_request.initial_query_id = initial_query_id;
