@@ -24,6 +24,11 @@
         ENGINE = ReplacingMergeTree(version) PARTITION BY p ORDER BY id
     </create_query>
 
+    <create_query>
+        CREATE TABLE fact_1000p_wide (p UInt16, id UInt64, s01 String, s02 String, s03 String, s04 String, s05 String, s06 String, s07 String, s08 String, s09 String, s10 String, s11 String, s12 String, s13 String, s14 String, s15 String, s16 String, s17 String, s18 String, s19 String, s20 String, n01 UInt64, n02 UInt64, n03 UInt64, n04 UInt64, n05 UInt64, n06 UInt64, n07 UInt64, n08 UInt64, n09 UInt64, n10 UInt64, n11 UInt64, n12 UInt64, n13 UInt64, n14 UInt64, n15 UInt64, n16 UInt64, n17 UInt64, n18 UInt64, n19 UInt64, n20 UInt64)
+        ENGINE = MergeTree PARTITION BY p ORDER BY id
+    </create_query>
+
     <fill_query>SYSTEM STOP MERGES fact_1000p</fill_query>
     <fill_query>SYSTEM STOP MERGES rmt_final_j</fill_query>
     <fill_query>INSERT INTO fact_1000p SELECT number % 1000, number FROM numbers(1000000)</fill_query>
@@ -31,6 +36,9 @@
     <!-- 200 parts total: 100 partitions x 2 overlapping inserts -->
     <fill_query>INSERT INTO rmt_final_j SELECT number % 100, number, 1, if(number % 100 = 0, 'target', 'other') FROM numbers(1000000)</fill_query>
     <fill_query>INSERT INTO rmt_final_j SELECT number % 100, number, 2, if(number % 100 = 0, 'target', 'other') FROM numbers(500000)</fill_query>
+
+    <fill_query>SYSTEM STOP MERGES fact_1000p_wide</fill_query>
+    <fill_query>INSERT INTO fact_1000p_wide SELECT number % 1000, number, toString(number + 1), toString(number + 2), toString(number + 3), toString(number + 4), toString(number + 5), toString(number + 6), toString(number + 7), toString(number + 8), toString(number + 9), toString(number + 10), toString(number + 11), toString(number + 12), toString(number + 13), toString(number + 14), toString(number + 15), toString(number + 16), toString(number + 17), toString(number + 18), toString(number + 19), toString(number + 20), number + 1, number + 2, number + 3, number + 4, number + 5, number + 6, number + 7, number + 8, number + 9, number + 10, number + 11, number + 12, number + 13, number + 14, number + 15, number + 16, number + 17, number + 18, number + 19, number + 20 FROM numbers(1000000) SETTINGS max_block_size = 1048576, max_insert_block_size = 1048576, min_insert_block_size_rows = 1048576</fill_query>
 
     <!-- after pruning: merge the statistics of 950 of 1000 parts -->
     <query>EXPLAIN SELECT count() FROM fact_1000p AS f INNER JOIN dim_j AS d ON f.id = d.id WHERE f.p &lt; 950 FORMAT Null</query>
@@ -42,7 +50,11 @@
     <!-- end-to-end execution of the same shape (kept separate; not a planning guard) -->
     <query>SELECT count() FROM rmt_final_j AS f FINAL INNER JOIN dim_j AS d ON f.id = d.id WHERE f.status = 'target' SETTINGS query_plan_optimize_lazy_final = 1, max_rows_for_lazy_final = 10000000</query>
 
+    <!-- a join that reads every column of a table with 1000 parts: the join is planned with the statistics of its key only -->
+    <query>SELECT * FROM fact_1000p_wide AS f INNER JOIN dim_j AS d ON f.id = d.id FORMAT Null</query>
+
     <drop_query>DROP TABLE IF EXISTS fact_1000p</drop_query>
     <drop_query>DROP TABLE IF EXISTS dim_j</drop_query>
     <drop_query>DROP TABLE IF EXISTS rmt_final_j</drop_query>
+    <drop_query>DROP TABLE IF EXISTS fact_1000p_wide</drop_query>
 </test>
