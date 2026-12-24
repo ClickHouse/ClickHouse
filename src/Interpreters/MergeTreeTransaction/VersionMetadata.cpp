@@ -152,7 +152,7 @@ void VersionMetadata::setAndStoreRemovalCSN(CSN csn)
     updateInfoWithRefreshDataThenStoreAndSetMetadata(update_function);
 }
 
-void VersionMetadata::setAndStoreCreationCSN(CSN csn)
+void VersionMetadata::setAndStoreCreationCSN(CSN csn, bool memory_is_ahead)
 {
     LOG_DEBUG(log, "Object {}, setAndStoreCreationCSN {}", getObjectName(), csn);
 
@@ -169,7 +169,15 @@ void VersionMetadata::setAndStoreCreationCSN(CSN csn)
         info.creation_csn = csn;
         return true;
     };
-    updateInfoWithRefreshDataThenStoreAndSetMetadata(update_function);
+    updateInfoWithRefreshDataThenStoreAndSetMetadata(update_function, memory_is_ahead);
+}
+
+void VersionMetadata::setCreationCSNInMemory(CSN csn)
+{
+    std::lock_guard lock(version_info_mutex);
+    chassert(version_info.creation_csn == Tx::UnknownCSN || version_info.creation_csn == csn,
+        fmt::format("creation_csn {}, csn {}", version_info.creation_csn, csn));
+    version_info.creation_csn = csn;
 }
 
 bool VersionMetadata::isCreatedByUncommittedTransaction() const
@@ -395,17 +403,19 @@ VersionInfo VersionMetadata::getInfo() const
     return version_info;
 }
 
-bool VersionMetadata::updateInfoWithRefreshDataThenStoreAndSetMetadata(std::function<bool(VersionInfo & current_info)> update_info_func)
+bool VersionMetadata::updateInfoWithRefreshDataThenStoreAndSetMetadata(
+    std::function<bool(VersionInfo & current_info)> update_info_func, bool memory_is_ahead)
 {
     for (size_t attempt = 1; attempt <= MAX_RETRIES; ++attempt)
     {
-        VersionInfo new_info = (attempt == 1) ? getInfo() : loadMetadata();
+        const bool from_storage = attempt > 1 || memory_is_ahead;
+        VersionInfo new_info = from_storage ? loadMetadata() : getInfo();
 
         if (!update_info_func(new_info))
         {
-            /// On subsequent attempts we loaded from storage — sync in-memory state even though
+            /// We loaded from storage — sync in-memory state even though
             /// `update_info_func` had nothing to update.
-            if (attempt > 1)
+            if (from_storage)
                 setInfo(new_info);
             return false;
         }
@@ -454,6 +464,11 @@ void VersionMetadata::setInfo(const VersionInfo & new_info)
             version_info.storing_version);
         return;
     }
+
+    /// A writer that finds no `creation_csn` looks it up in the transaction log, which has it before memory does.
+    chassert(new_info.creation_csn != Tx::UnknownCSN || version_info.creation_csn == Tx::UnknownCSN,
+        fmt::format("Object {}, setInfo {} loses creation_csn {}",
+            getObjectName(), new_info.toString(/*one_line=*/true), version_info.creation_csn));
 
     version_info = new_info;
 }

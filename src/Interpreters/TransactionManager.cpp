@@ -425,7 +425,8 @@ void TransactionManager::tryFinalizeUnknownStateTransactions()
             {
                 /// Snapshot before finalizing: `finalizeCommittedTransaction` clears the
                 /// txn's contents, so a later `getAffectedSMTTables` would return nothing.
-                finalizeCommittedTransaction(txn.get(), csn, state_guard);
+                state_guard.release();
+                finalizeCommittedTransaction(txn.get(), csn);
             }
             else
             {
@@ -497,7 +498,7 @@ MergeTreeTransactionPtr TransactionManager::beginTransaction()
     return txn;
 }
 
-CSN TransactionManager::commitTransaction(const MergeTreeTransactionPtr & txn, bool throw_on_unknown_status)
+CSN TransactionManager::commitTransaction(const MergeTreeTransactionPtr & txn, bool throw_on_unknown_status, scope_guard * finalizer)
 {
     auto component_guard = Coordination::setCurrentComponent("TransactionManager::commitTransaction");
     /// Some precommit checks, may throw. Sets the transaction to COMMITTING under `commit_gate`,
@@ -596,10 +597,25 @@ CSN TransactionManager::commitTransaction(const MergeTreeTransactionPtr & txn, b
         });
     }
 
-    return finalizeCommittedTransaction(txn.get(), allocated_csn, state_guard);
+    state_guard.release();
+
+    if (finalizer && allocated_csn)
+    {
+        NOEXCEPT_SCOPE_STRICT({
+            txn->setCreationCSNInMemory(allocated_csn);
+            *finalizer = [this, txn, allocated_csn]
+            {
+                auto finalizer_component_guard = Coordination::setCurrentComponent("TransactionManager::commitTransaction");
+                finalizeCommittedTransaction(txn.get(), allocated_csn, /*memory_is_ahead=*/true);
+            };
+        });
+        return allocated_csn;
+    }
+
+    return finalizeCommittedTransaction(txn.get(), allocated_csn);
 }
 
-CSN TransactionManager::finalizeCommittedTransaction(MergeTreeTransaction * txn, CSN allocated_csn, scope_guard & state_guard) noexcept
+CSN TransactionManager::finalizeCommittedTransaction(MergeTreeTransaction * txn, CSN allocated_csn, bool memory_is_ahead) noexcept
 {
     LockMemoryExceptionInThread memory_tracker_lock(VariableContext::Global);
     auto blocker = CannotAllocateThreadFaultInjector::blockFaultInjections();
@@ -618,8 +634,7 @@ CSN TransactionManager::finalizeCommittedTransaction(MergeTreeTransaction * txn,
     }
 
     /// Write allocated CSN so we can later clean up the log in ZK.
-    txn->afterCommit(allocated_csn);
-    state_guard = {};
+    txn->afterCommit(allocated_csn, memory_is_ahead);
 
     {
         /// Finally we can remove transaction from the list and release the snapshot

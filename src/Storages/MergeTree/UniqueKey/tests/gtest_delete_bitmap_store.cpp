@@ -5,6 +5,7 @@
 #include <DataTypes/DataTypesNumber.h>
 #include <IO/SharedThreadPools.h>
 #include <Interpreters/MergeTreeTransaction/VersionMetadata.h>
+#include <Interpreters/MergeTreeTransaction/VersionMetadataOnDisk.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Storages/KeyDescription.h>
@@ -1144,4 +1145,48 @@ TEST(DeleteBitmapStoreTest, DroppingPartsTakesEveryCachedVersionOfThosePartsOnly
     EXPECT_EQ(cache->get(key(first, 12)), nullptr);
     EXPECT_EQ(cache->get(key(second, 7)), nullptr);
     EXPECT_NE(cache->get(key(survivor, 7)), nullptr);
+}
+
+namespace
+{
+struct TestVersionMetadata : VersionMetadataOnDisk
+{
+    using VersionMetadataOnDisk::VersionMetadataOnDisk;
+    using VersionMetadata::setInfo;
+    using VersionMetadataOnDisk::storeInfo;
+};
+}
+
+/// With `memory_is_ahead`, a csn that is only in memory is stored, and nothing is stored again once the file has it.
+TEST(VersionMetadataTest, CreationCSNSetInMemoryIsStoredOnce)
+{
+    TableFixture tbl;
+    const auto part = tbl.addPart("all_1_1_0", /*first_id=*/ 0, /*rows=*/ 1);
+    auto * mutable_part = const_cast<IMergeTreeDataPart *>(part.get());
+    constexpr CSN csn = Tx::NonTransactionalCSN;
+    const TransactionID tid{.start_csn = 50, .local_tid = Tx::MaxReservedLocalTID + 1, .host_id = UUIDHelpers::generateV4()};
+
+    /// The part's file has to exist, or the store of a non-transactional part is deferred. A transactional
+    /// `creation_tid` writes it; the info below is non-transactional, as the setter needs a Keeper otherwise.
+    VersionInfo info;
+    info.creation_tid = tid;
+    info.storing_version = TestVersionMetadata(mutable_part, PartDirIntent::OpenExisting).storeInfo(info).value();
+    info.creation_tid = Tx::NonTransactionalTID;
+    info.storing_version = TestVersionMetadata(mutable_part, PartDirIntent::OpenExisting).storeInfo(info).value();
+
+    /// Two writers of the file, each with its own info in memory
+    TestVersionMetadata creator(mutable_part, PartDirIntent::OpenExisting);
+    TestVersionMetadata remover(mutable_part, PartDirIntent::OpenExisting);
+
+    creator.setInfo(info);
+    creator.setCreationCSNInMemory(csn);
+    creator.setAndStoreCreationCSN(csn, /*memory_is_ahead=*/ true);
+    EXPECT_EQ(creator.loadMetadata().creation_csn, csn);
+
+    /// The remover's csn is unknown. The creator must not look it up: without a Keeper, the lookup would fail here.
+    info = creator.getInfo();
+    info.removal_tid = tid;
+    const Int32 stored_by_remover = remover.storeInfo(info).value();
+    creator.setAndStoreCreationCSN(csn, /*memory_is_ahead=*/ true);
+    EXPECT_EQ(creator.loadMetadata().storing_version, stored_by_remover);
 }

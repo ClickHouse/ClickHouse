@@ -1,4 +1,5 @@
 import concurrent.futures
+import uuid
 
 import pytest
 
@@ -1012,3 +1013,79 @@ def test_restart_forgets_deduplication_of_unfinished_insert(start_cluster):
     assert node.query("SELECT count() FROM mt_restart_dedup") == "1\n"
 
     node.query("DROP TABLE mt_restart_dedup SYNC")
+
+
+def test_unique_key_recovers_csn_that_was_not_stored(start_cluster):
+    """
+    A UNIQUE KEY write lets the next one in once its csn is in memory, before it is in the part's `txn_version.txt`. The
+    server is killed while two INSERTs of the same key are both committed and neither has stored its csn: the restart
+    takes the csns from the transaction log, so that both writes are kept, and key 1 has the value of the second.
+    """
+    before_commit = "unique_key_insert_pause_before_commit"
+    during_store = "version_metadata_store_pause_before_rename"
+    settings = {"enable_unique_key": 1, "async_insert": 0}
+    second_query_id = f"uk_csn_second_{uuid.uuid4().hex}"
+    parts = (
+        "SELECT name, creation_csn FROM system.parts"
+        " WHERE database = 'default' AND table = 'uk_csn' AND active AND creation_csn > 1 ORDER BY name"
+    )
+
+    node.query("DROP TABLE IF EXISTS uk_csn SYNC")
+    node.query(
+        # No background merges, before the restart and after it
+        "CREATE TABLE uk_csn (k UInt64, v UInt64) ENGINE = MergeTree ORDER BY k UNIQUE KEY (k)"
+        " SETTINGS merge_selector_algorithm = 'Manual'",
+        settings=settings,
+    )
+
+    pool = concurrent.futures.ThreadPoolExecutor(max_workers=2)
+    try:
+        node.query(f"SYSTEM ENABLE FAILPOINT {before_commit}")
+        first = pool.submit(
+            node.query_and_get_answer_with_error, "INSERT INTO uk_csn VALUES (1, 10), (2, 20)", settings=settings
+        )
+        node.query(f"SYSTEM WAIT FAILPOINT {before_commit} PAUSE", timeout=60)
+
+        # The second INSERT waits for the partition with its part written, so its next store is the one of its csn.
+        second = pool.submit(
+            node.query_and_get_answer_with_error,
+            "INSERT INTO uk_csn VALUES (1, 11)",
+            settings=settings,
+            query_id=second_query_id,
+        )
+        node.wait_for_log_line(f"{second_query_id}.*waiting for the partition guard")
+
+        node.query(f"SYSTEM ENABLE FAILPOINT {during_store}")
+        node.query(f"SYSTEM DISABLE FAILPOINT {before_commit}")
+        assert_eq_with_retry(node, f"SELECT count() FROM ({parts})", "2", retry_count=60, sleep_time=0.5)
+        committed = node.query(parts)
+        assert not first.done() and not second.done(), "an INSERT was answered before its csn was stored"
+
+        paths = node.query(
+            "SELECT path FROM system.parts WHERE database = 'default' AND table = 'uk_csn' AND active"
+        ).split()
+        for path in paths:
+            stored = node.exec_in_container(["cat", f"{path}txn_version.txt"])
+            assert "creation_csn: 0\n" in stored, f"the csn is already stored: {stored}"
+
+        node.restart_clickhouse(kill=True)
+    finally:
+        # Both failpoints are gone after the restart; before it, disabling them lets the INSERTs end.
+        node.query_and_get_answer_with_error(f"SYSTEM DISABLE FAILPOINT {before_commit}")
+        node.query_and_get_answer_with_error(f"SYSTEM DISABLE FAILPOINT {during_store}")
+        pool.shutdown(wait=True, cancel_futures=True)
+
+    assert node.query(parts) == committed
+    assert node.query("SELECT k, v FROM uk_csn ORDER BY k") == "1\t11\n2\t20\n"
+
+    node.query("INSERT INTO uk_csn VALUES (1, 12)", settings=settings)
+    assert node.query("SELECT k, v FROM uk_csn ORDER BY k") == "1\t12\n2\t20\n"
+
+    # An INSERT that was answered has stored its csn.
+    path, csn = node.query(
+        "SELECT path, creation_csn FROM system.parts"
+        " WHERE database = 'default' AND table = 'uk_csn' AND active ORDER BY creation_csn DESC LIMIT 1"
+    ).split()
+    assert f"creation_csn: {csn}\n" in node.exec_in_container(["cat", f"{path}txn_version.txt"])
+
+    node.query("DROP TABLE uk_csn SYNC")
