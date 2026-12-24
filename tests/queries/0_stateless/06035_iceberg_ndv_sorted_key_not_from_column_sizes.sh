@@ -5,7 +5,7 @@
 # The number of distinct values of an Iceberg column is not estimated from the `column_sizes` of its data files: the
 # order of the rows is unknown, and a general purpose codec also compresses the runs of equal values of sorted rows.
 # 100000 rows of 5000 sorted values compress with ZSTD to less than a bit per row, which estimated 2 distinct values
-# and a self-join of 5000000000 rows instead of 1000000 (with the default `estimate_distinct_values_from_metadata`).
+# and a self-join of 5000000000 rows instead of 1000000 (with `estimate_distinct_values_from_metadata` enabled).
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh

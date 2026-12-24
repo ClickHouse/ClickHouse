@@ -5,6 +5,7 @@
 -- size of the foreign key side, not ten times more.
 
 SET use_statistics = 1;
+SET estimate_distinct_values_from_metadata = 1;
 SET materialize_statistics_on_insert = 1;
 SET query_plan_optimize_join_order_limit = 10;
 SET enable_parallel_replicas = 0;
