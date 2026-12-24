@@ -12,8 +12,9 @@ INSERT INTO src_idx_case VALUES (0), (2);
 ALTER TABLE dst_idx_case REPLACE PARTITION 0 FROM src_idx_case;
 SELECT count() FROM dst_idx_case;
 
--- Type name is canonicalized to lower case in the stored definition.
-SELECT type FROM system.data_skipping_indices WHERE table = 'src_idx_case' AND database = currentDatabase();
+-- The stored definition keeps the spelling of the user: it is persisted (e.g. in Keeper for
+-- `ReplicatedMergeTree`), so only the comparison is case-insensitive.
+SELECT type, type_full FROM system.data_skipping_indices WHERE table = 'dst_idx_case' AND database = currentDatabase();
 
 DROP TABLE dst_idx_case;
 DROP TABLE src_idx_case;
@@ -93,3 +94,55 @@ SELECT count() FROM dst_json;
 
 DROP TABLE dst_json;
 DROP TABLE src_json;
+
+-- dynamicElement and variantElement select the subcolumn by the canonical name of the type.
+
+DROP TABLE IF EXISTS dst_dyn;
+DROP TABLE IF EXISTS src_dyn;
+
+CREATE TABLE dst_dyn (x Dynamic)
+    ENGINE = MergeTree ORDER BY ifNull(dynamicElement(x, 'Int32'), 0) PARTITION BY tuple();
+CREATE TABLE src_dyn (x Dynamic)
+    ENGINE = MergeTree ORDER BY ifNull(dynamicElement(x, 'INT'), 0) PARTITION BY tuple();
+
+INSERT INTO src_dyn SELECT 1::Int32;
+
+ALTER TABLE dst_dyn REPLACE PARTITION tuple() FROM src_dyn;
+SELECT count() FROM dst_dyn;
+
+DROP TABLE dst_dyn;
+DROP TABLE src_dyn;
+
+DROP TABLE IF EXISTS dst_var;
+DROP TABLE IF EXISTS src_var;
+
+CREATE TABLE dst_var (x Variant(Int32, String))
+    ENGINE = MergeTree ORDER BY ifNull(variantElement(x, 'Int32'), 0) PARTITION BY tuple();
+CREATE TABLE src_var (x Variant(Int32, String))
+    ENGINE = MergeTree ORDER BY ifNull(variantElement(x, 'INT'), 0) PARTITION BY tuple();
+
+INSERT INTO src_var SELECT 1::Int32;
+
+ALTER TABLE dst_var REPLACE PARTITION tuple() FROM src_var;
+SELECT count() FROM dst_var;
+
+DROP TABLE dst_var;
+DROP TABLE src_var;
+
+-- Projections are not canonicalized: the spelling of a projection expression is the name of a column
+-- stored in the projection part, so a part with `CAST(x, 'INT')` cannot serve `CAST(x, 'Int32')`.
+
+DROP TABLE IF EXISTS dst_proj;
+DROP TABLE IF EXISTS src_proj;
+
+CREATE TABLE dst_proj (x String, PROJECTION p (SELECT CAST(x AS Int32), count() GROUP BY CAST(x AS Int32)))
+    ENGINE = MergeTree ORDER BY x PARTITION BY tuple();
+CREATE TABLE src_proj (x String, PROJECTION p (SELECT CAST(x AS INT), count() GROUP BY CAST(x AS INT)))
+    ENGINE = MergeTree ORDER BY x PARTITION BY tuple();
+
+INSERT INTO src_proj VALUES ('1'), ('2');
+
+ALTER TABLE dst_proj REPLACE PARTITION tuple() FROM src_proj; -- { serverError BAD_ARGUMENTS }
+
+DROP TABLE dst_proj;
+DROP TABLE src_proj;

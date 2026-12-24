@@ -232,6 +232,7 @@
 #include <fmt/format.h>
 #include <Poco/JSON/JSONException.h>
 #include <Poco/Net/NetException.h>
+#include <Poco/String.h>
 
 #if USE_AZURE_BLOB_STORAGE
 #endif
@@ -15248,17 +15249,36 @@ static void canonicalizeDataTypeNameLiterals(IAST * ast)
     if (!ast)
         return;
 
+    /// The index type is case-insensitive (`IndexDescription` lowercases it), so `TYPE SET(0)` and
+    /// `TYPE set(0)` are the same index. Only this comparison copy is changed: the stored definition
+    /// keeps the spelling of the user, because it is persisted (e.g. in the `ReplicatedMergeTree`
+    /// metadata in Keeper) and compared as written by other versions.
+    if (auto * index = ast->as<ASTIndexDeclaration>())
+    {
+        if (auto type = index->getType())
+            type->name = Poco::toLower(type->name);
+    }
+
     if (auto * func = ast->as<ASTFunction>())
     {
         /// The type-name arguments of every function that resolves a string literal through
         /// DataTypeFactory - see the getReturnTypeImpl of each function. The conversion family
         /// takes (value, 'Type'[, ...]): the type is always the second argument, and
         /// accurateCastOrDefault may carry a third (default value) argument, so match on the type
-        /// slot, not the arity. defaultValueOfTypeName and getTypeSerializationStreams take only
+        /// slot, not the arity. dynamicElement and variantElement select a subcolumn by the
+        /// canonical name of the type in their second argument (variantElement may also carry a
+        /// default value as the third). defaultValueOfTypeName and getTypeSerializationStreams take only
         /// the type. JSONExtract and JSONExtractKeysAndValues (also CaseInsensitive) are variadic
         /// and take the type last.
         static const std::unordered_set<std::string> type_in_second_argument
-            = {"CAST", "_CAST", "accurateCast", "accurateCastOrNull", "accurateCastOrDefault", "reinterpret"};
+            = {"CAST",
+               "_CAST",
+               "accurateCast",
+               "accurateCastOrNull",
+               "accurateCastOrDefault",
+               "reinterpret",
+               "dynamicElement",
+               "variantElement"};
         static const std::unordered_set<std::string> type_in_only_argument
             = {"defaultValueOfTypeName", "getTypeSerializationStreams"};
         static const std::unordered_set<std::string> type_in_last_argument
@@ -15380,8 +15400,16 @@ MergeTreeData & MergeTreeData::checkStructureAndGetMergeTreeData(
         != query_to_string(src_snapshot->getPrimaryKey().expression_list_ast))
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Tables have different primary key");
 
-    const auto check_definitions = [this](const auto & my_descriptions, const auto & src_descriptions)
+    /// `canonicalize_types` must be false for projections: the spelling of a projection expression
+    /// determines the names of the columns stored in the projection part (`CAST(x, 'INT')` and
+    /// `CAST(x, 'Int32')` are different columns), and cloning a part does not rename them.
+    const auto check_definitions = [this](const auto & my_descriptions, const auto & src_descriptions, bool canonicalize_types)
     {
+        const auto to_string = [canonicalize_types](const ASTPtr & ast)
+        {
+            return canonicalize_types ? canonicalKeyString(ast) : ast->formatIgnoringRedundantParentheses();
+        };
+
         bool strict_match = (*getSettings())[MergeTreeSetting::enforce_index_structure_match_on_partition_manipulation];
         if ((my_descriptions.size() < src_descriptions.size()) ||
             (strict_match && my_descriptions.size() != src_descriptions.size()))
@@ -15389,19 +15417,19 @@ MergeTreeData & MergeTreeData::checkStructureAndGetMergeTreeData(
 
         std::unordered_set<std::string> my_query_strings;
         for (const auto & description : my_descriptions)
-            my_query_strings.insert(canonicalKeyString(description.definition_ast));
+            my_query_strings.insert(to_string(description.definition_ast));
 
         for (const auto & src_description : src_descriptions)
-            if (!my_query_strings.contains(canonicalKeyString(src_description.definition_ast)))
+            if (!my_query_strings.contains(to_string(src_description.definition_ast)))
                 return false;
 
         return true;
     };
 
-    if (!check_definitions(my_snapshot->getSecondaryIndices(), src_snapshot->getSecondaryIndices()))
+    if (!check_definitions(my_snapshot->getSecondaryIndices(), src_snapshot->getSecondaryIndices(), /* canonicalize_types */ true))
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Tables have different secondary indices");
 
-    if (!check_definitions(my_snapshot->getProjections(), src_snapshot->getProjections()))
+    if (!check_definitions(my_snapshot->getProjections(), src_snapshot->getProjections(), /* canonicalize_types */ false))
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Tables have different projections");
 
     return *src_data;
