@@ -96,6 +96,15 @@ SELECT 'not pushed: a key from a function that can throw below a join';
 SELECT intDiv(10, r.number) AS k, count() FROM numbers(1, 1) AS l INNER JOIN numbers(2) AS r ON l.number = r.number GROUP BY ROLLUP(k) HAVING k = 10 ORDER BY ALL SETTINGS enable_join_runtime_filters = 0;
 SELECT intDiv(10, r.number) AS k, count() FROM numbers(1, 1) AS l INNER JOIN numbers(2) AS r ON l.number = r.number GROUP BY CUBE(k) HAVING k = 10 ORDER BY ALL SETTINGS enable_join_runtime_filters = 0;
 
+SELECT 'not pushed: a float key';
+-- the aggregation turns -0 into 0, so the group passes the filter, but a copy rejects the row with -0
+DROP TABLE IF EXISTS t_rollup_filter_zero;
+CREATE TABLE t_rollup_filter_zero (k Nullable(Float64)) ENGINE = Memory;
+INSERT INTO t_rollup_filter_zero VALUES ('-0'), ('0');
+SELECT k, count() FROM t_rollup_filter_zero GROUP BY ROLLUP(k) HAVING 1 / k > 0 ORDER BY ALL;
+SELECT k, count() FROM t_rollup_filter_zero GROUP BY CUBE(k) HAVING 1 / k > 0 ORDER BY ALL;
+DROP TABLE t_rollup_filter_zero;
+
 SELECT 'not pushed: a condition that can throw on a constant key';
 -- below the aggregation the key is a constant, and its folding does not short-circuit
 SELECT k, count() AS c FROM (SELECT toInt64(1) AS k FROM numbers(10)) GROUP BY ROLLUP(k) HAVING k != 1 AND intDiv(10, k - 1) > 0 ORDER BY ALL;
