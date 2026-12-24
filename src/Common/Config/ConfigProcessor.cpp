@@ -680,9 +680,7 @@ void ConfigProcessor::doIncludesRecursive(
                 ///  - A value that does not begin with '<' is parsed as a YAML subtree only for
                 ///    `<include from_zk="..." yaml="true"/>`. This explicitly opts in to YAML
                 ///    parsing wherever the generic `<include>` form is used, including inside a
-                ///    leaf element; it must not be used for a literal secret or setting. In a build
-                ///    without `yaml-cpp` (`ENABLE_YAML_CPP=0`, so `USE_YAML_CPP` is 0), an opted-in
-                ///    YAML substitution reports that YAML parsing is unavailable.
+                ///    leaf element; it must not be used for a literal secret or setting.
                 ///  - Any other value that does not begin with '<' is kept as literal text using
                 ///    its exact original bytes. YAML autodetection is deliberately NOT applied
                 ///    here, even for an ordinary container element such as
@@ -707,8 +705,6 @@ void ConfigProcessor::doIncludesRecursive(
                     /// An explicitly opted-in YAML subtree is expanded the same way as a
                     /// configuration file. Parsing errors intentionally propagate: `yaml="true"`
                     /// identifies this as a structural substitution rather than a leaf value.
-                    /// `DummyYAMLParser::parseString` reports that YAML parsing is unavailable in
-                    /// builds without `yaml-cpp`, instead of silently treating the subtree as text.
                     zk_document = YAMLParser::parseString(String(znode.contents));
                 }
                 else

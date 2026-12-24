@@ -188,7 +188,7 @@ def trace_server(binary, workdir, config_source, ports):
     return order
 
 
-# The `keeper-bench` workload of the Keeper trace. It is XML, not YAML, because a build can be without `yaml-cpp`.
+# The `keeper-bench` workload of the Keeper trace.
 KEEPER_BENCH = """<clickhouse>
     <connections>
         <operation_timeout_ms>10000</operation_timeout_ms>

@@ -460,21 +460,24 @@ Corresponding XML:
 </map>
 ```
 
-It is also possible to use attributes in YAML sequence:
+It is also possible to use attributes in YAML sequence. Every item of a sequence gives its own element, so an attribute belongs to the element of its item:
 
 ```yaml
 seq:
   - "@attr1": value1
   - "@attr2": value2
-  - 123
+    key: 123
   - abc
 ```
 
 Corresponding XML:
 
 ```xml
-<seq attr1="value1" attr2="value2">123</seq>
-<seq attr1="value1" attr2="value2">abc</seq>
+<seq attr1="value1"></seq>
+<seq attr2="value2">
+    <key>123</key>
+</seq>
+<seq>abc</seq>
 ```
 
 The aforementioned syntax does not allow to express XML text nodes with XML attributes as YAML. This special case can be achieved using an
@@ -491,6 +494,14 @@ Corresponding XML:
 ```xml
 <map_key attr1="value1">value2</map_key>
 ```
+
+### Supported YAML syntax {#supported-yaml-syntax}
+
+ClickHouse reads the subset of YAML 1.2 that configuration files need: block and flow mappings and sequences, plain, single-quoted and double-quoted scalars, literal (`|`) and folded (`>`) block scalars with chomping and indentation indicators, comments, anchors and aliases, and merge keys (`<<`). Values are not typed: `null`, `~` and an empty value give an empty element, and everything else is used as text. Tags such as `!!str` are accepted. They do not change the text of a value, but a tagged `null` or `~` is the text `null` or `~` and not an empty element. A `<<` key is a merge key when it is plain and untagged, or when its tag is `!!merge` (`tag:yaml.org,2002:merge`) or the non-specific `?`, as in `!<?> "<<"`, also through `%TAG` handles and aliases. Duplicate keys give repeated elements.
+
+A file can contain only one document. Explicit keys (`?`), keys that are collections, empty keys and tabs in indentation are not supported. An implicit key, from its anchor or tag to the `:`, must be on one line and have at most 1024 characters. A plain scalar in a flow collection cannot contain `?` or be a bare `-`, a tag cannot contain `'` or `*`, and a file cannot mix `\r` line breaks with `\n` line breaks: quote such scalars and separate the tag from the node with a space.
+
+A file can have at most 128 MiB and 16 million nodes. The nesting depth must be less than 500, as with `yaml-cpp`, the aliases of a file can add at most 1 million nodes and 64 MiB of scalars, merge keys can visit at most 1 million pairs (also the pairs whose keys the mapping already has) and compare at most 64 MiB of keys (a repeated key counts again), and an alias cannot refer to a node that contains it. A YAML configuration file can convert into at most 64 MiB of XML element names, attribute names and values, and 2 million XML nodes and attribute assignments (an attribute assignment counts once, plus once for every earlier attribute assignment of the same element): a key is repeated for every item of a sequence and aliases repeat their nodes, so this is reached by much smaller files. A YAML file must be a regular file whose size can be read, not a pipe.
 
 ## Implementation details {#implementation-details}
 
