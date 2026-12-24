@@ -408,9 +408,11 @@ void StorageFileLog::loadFiles()
             {
                 /// Through a temporary name: the renames of a rotation chain are visited in any order.
                 if (disk->existsFile(getFullMetaPath(it->second.file_name)))
+                {
                     disk->replaceFile(getFullMetaPath(it->second.file_name), getFullMetaPath(file) + TMP_SUFFIX);
+                    renamed_files.push_back(file);
+                }
                 it->second.file_name = file;
-                renamed_files.push_back(file);
             }
         }
         /// New file
@@ -438,8 +440,8 @@ void StorageFileLog::loadFiles()
             if (auto it = file_infos.context_by_name.find(meta.file_name);
                 it != file_infos.context_by_name.end() && it->second.inode == inode)
                 valid_metas.emplace(inode, meta);
-            /// Delete meta file from filesystem
-            else
+            /// Delete meta file from filesystem, unless a renamed file has just moved its own meta file to this name
+            else if (std::find(renamed_files.begin(), renamed_files.end(), meta.file_name) == renamed_files.end())
                 disk->removeFileIfExists(getFullMetaPath(meta.file_name));
         }
         file_infos.meta_by_inode.swap(valid_metas);
