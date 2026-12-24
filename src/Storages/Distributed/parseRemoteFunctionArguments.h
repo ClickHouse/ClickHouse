@@ -71,4 +71,10 @@ ParsedRemoteFunctionArguments parseRemoteFunctionArguments(
     const RemoteDescriptionCaller & caller = {},
     bool limit_total_addresses = true);
 
+/// The message about the wrong number of arguments of the `Remote` (or, if `secure`, `RemoteSecure`) table engine.
+PreformattedMessage getRemoteEngineHelpMessage(bool secure);
+
+/// The `caller` argument of `parseRemoteFunctionArguments` for the `Remote` (or, if `secure`, `RemoteSecure`) table engine.
+RemoteDescriptionCaller getRemoteEngineDescriptionCaller(bool secure);
+
 }

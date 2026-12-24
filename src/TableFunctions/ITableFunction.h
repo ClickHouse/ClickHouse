@@ -18,6 +18,7 @@ namespace DB
 {
 
 class AccessFlags;
+class ASTFunction;
 class Context;
 struct StorageID;
 
@@ -76,6 +77,19 @@ public:
     /// Set when the call builds a table (`CREATE TABLE ... AS f(...)`, also loaded back): its query argument is a stored definition.
     void setCreatesTable(bool value) { creates_table = value; }
 
+    /// Replaces the constant expressions among the arguments in `ast_function` with their values. Called once for a new
+    /// `CREATE TABLE ... AS f(...)`, with the context of the user, before the grants are checked and before the definition
+    /// is stored or sent to other hosts.
+    ///
+    /// The table of such a definition is built with full access and with nobody's grants to check: by `execute` with the
+    /// global context, on the hosts of `ON CLUSTER`, on the replicas of a `Replicated` database, and each time a server
+    /// loads the table. An expression that is still in the definition is evaluated there, and it can give another value
+    /// than the one the access was checked for, e.g. a URL of another scheme, which is another table engine. So a function
+    /// whose access check depends on the value of an argument has to override this method. To replace the arguments with
+    /// their values in `parseArguments` is not enough: the access is checked on a copy of the definition, and the hosts
+    /// of `ON CLUSTER` get the definition as it was written.
+    virtual void evaluateArgumentsOfTableDefinition(ASTFunction & /* ast_function */, const ContextPtr & /* context */) const {}
+
     /** The identity of the source this call reads, if a parallel-replicas read can be coordinated over it.
       * Each replica resolves the call itself, so the call must denote the same logical source on every
       * replica, and evaluating it must have no effect beyond looking that source up. The identity names the
@@ -118,7 +132,9 @@ public:
 
     /// Like `canBeUsedToCreateTable`, for a table function that may be used to create a table only under some settings of
     /// the query. Throws if it may not. Called with the arguments parsed, see `setReplayedDefinition`.
-    virtual void checkCanBeUsedToCreateTable(const ContextPtr & /* context */) const {}
+    /// `is_restore_with_known_structure` tells that the table is restored from a backup that has its columns. Then
+    /// the function is not needed for the structure, and what it reads may be absent where the table is restored.
+    virtual void checkCanBeUsedToCreateTable(const ContextPtr & /* context */, bool /* is_restore_with_known_structure */) const {}
 
     /// Whether the storage this table function returns is chosen by the current user's grants
     /// (e.g. `viewIfPermitted`). Such a function cannot appear anywhere in a persisted table
