@@ -2672,9 +2672,10 @@ void MergeTreeData::checkTTLGroupBySetOfNestedArrays(const StorageInMemoryMetada
         throw Exception(ErrorCodes::BAD_TTL_EXPRESSION,
             "The table TTL {} assigns {} in GROUP BY ... SET but not {}: the arrays of the Nested structure {} share their sizes "
             "(setting 'share_nested_offsets'), so an aggregated row could get arrays of different sizes. "
-            "Assign every array of {} in SET, or none of them",
+            "Assign all arrays of {} in SET with the same number of elements, or none of them. "
+            "To add an array to {}, use ADD COLUMN together with a MODIFY TTL that assigns it, in the same ALTER",
             new_metadata.table_ttl.definition_ast->formatForErrorMessage(), backQuoteIfNeed(arrays.first),
-            backQuoteIfNeed(arrays.second), backQuoteIfNeed(nested_name),
+            backQuoteIfNeed(arrays.second), backQuoteIfNeed(nested_name), backQuoteIfNeed(nested_name),
             backQuoteIfNeed(nested_name));
     }
 }
