@@ -81,9 +81,16 @@ FilterWithCachedCount::FilterWithCachedCount(const ColumnPtr & column_)
                 sparse_indices_holder = std::move(sparse_desc.valid_offsets);
             else
                 sparse_indices_holder = column_;
-            sparse_column = column_;
+            deferred_column = column_;
             return;
         }
+    }
+
+    /// The verdict alone decides the block, so the dense mask is built only if a caller asks for it.
+    if (const_description.always_true || const_description.always_false)
+    {
+        deferred_column = column_;
+        return;
     }
 
     materialize(column_);
@@ -91,9 +98,8 @@ FilterWithCachedCount::FilterWithCachedCount(const ColumnPtr & column_)
 
 void FilterWithCachedCount::materialize(const ColumnPtr & filter_column) const
 {
-    ColumnPtr col = filter_column->convertToFullIfWrapped()->convertToFullColumnIfLowCardinality();
-    FilterDescription desc(*col);
-    column = desc.data_holder ? desc.data_holder : col;
+    FilterDescription desc(*filter_column);
+    column = desc.data_holder;
     data = desc.data;
 }
 
@@ -716,10 +722,18 @@ void MergeTreeRangeReader::ReadResult::optimize(const FilterWithCachedCount & cu
     if (total_rows_per_granule == 0 || !filter.present())
         return;
 
+    /// A constant verdict decides the whole block below without building the dense mask.
+    /// `zero_tails` is only used when neither the all-zeros nor the all-ones branch returns.
     NumRows zero_tails;
-    auto total_zero_rows_in_tails = filter.isSparse()
-        ? countZeroTailsFromSparse(*filter.getSparseIndices(), zero_tails, can_read_incomplete_granules_)
-        : countZeroTails(filter.getData(), zero_tails, can_read_incomplete_granules_);
+    size_t total_zero_rows_in_tails;
+    if (filter.alwaysFalse())
+        total_zero_rows_in_tails = filter.size();
+    else if (filter.alwaysTrue())
+        total_zero_rows_in_tails = 0;
+    else if (filter.isSparse())
+        total_zero_rows_in_tails = countZeroTailsFromSparse(*filter.getSparseIndices(), zero_tails, can_read_incomplete_granules_);
+    else
+        total_zero_rows_in_tails = countZeroTails(filter.getData(), zero_tails, can_read_incomplete_granules_);
 
     LOG_TEST(log, "ReadResult::optimize() before: {}", dumpInfo());
 

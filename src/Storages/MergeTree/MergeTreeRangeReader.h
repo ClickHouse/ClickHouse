@@ -150,12 +150,13 @@ class FilterWithCachedCount
 {
     ConstantFilterDescription const_description;  /// Recognizes const columns and LowCardinality columns holding a single
                                                   /// value. TODO: a full column of all 0s or all 1s is still not recognized.
-    /// The filter as a full `UInt8` column. A sparse filter builds it on first use.
+    /// The filter as a full `UInt8` column. A sparse or constant filter builds it on first use.
     mutable ColumnPtr column = nullptr;
     mutable std::optional<IColumn::FilterView> data;
     mutable size_t cached_count_bytes = -1;
 
-    ColumnPtr sparse_column;
+    /// The original filter column while `column` is not built yet.
+    ColumnPtr deferred_column;
     ColumnPtr sparse_indices_holder;
     const ColumnUInt64 * sparse_indices = nullptr;
     size_t num_rows = 0;
@@ -167,22 +168,22 @@ public:
 
     explicit FilterWithCachedCount(const ColumnPtr & column_);
 
-    bool present() const { return column || sparse_column; }
+    bool present() const { return column || deferred_column; }
 
     bool alwaysTrue() const { return const_description.always_true; }
     bool alwaysFalse() const { return const_description.always_false; }
 
     ColumnPtr getColumn() const
     {
-        if (!column && sparse_column)
-            materialize(sparse_column);
+        if (!column && deferred_column)
+            materialize(deferred_column);
         return column;
     }
 
     IColumn::FilterView getData() const
     {
-        if (!column && sparse_column)
-            materialize(sparse_column);
+        if (!column && deferred_column)
+            materialize(deferred_column);
         return *data;
     }
 
@@ -194,7 +195,16 @@ public:
     size_t countBytesInFilter() const
     {
         if (cached_count_bytes == size_t(-1))
-            cached_count_bytes = sparse_indices ? sparse_indices->size() : DB::countBytesInFilter(*data);
+        {
+            if (sparse_indices)
+                cached_count_bytes = sparse_indices->size();
+            else if (alwaysTrue())
+                cached_count_bytes = num_rows;
+            else if (alwaysFalse())
+                cached_count_bytes = 0;
+            else
+                cached_count_bytes = DB::countBytesInFilter(getData());
+        }
         return cached_count_bytes;
     }
 };
