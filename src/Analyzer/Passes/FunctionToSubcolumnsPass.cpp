@@ -1506,7 +1506,13 @@ public:
             in_prewhere_stack.push_back(false);
             in_projection_stack.push_back(false);
             in_join_tree_stack.push_back(false);
+            aggregate_function_depth_stack.push_back(0);
             query_nodes.push_back(node);
+        }
+        else if (isAggregationCall(node) && !aggregate_function_depth_stack.empty())
+        {
+            /// Count aggregate functions per query level, see `isOutputOnlyUse`.
+            ++aggregate_function_depth_stack.back();
         }
 
         if (!getSettings()[Setting::optimize_functions_to_subcolumns])
@@ -1591,7 +1597,12 @@ public:
             in_projection_stack.pop_back();
             in_join_tree_stack.pop_back();
             outer_filter_reaches_stack.pop_back();
+            aggregate_function_depth_stack.pop_back();
             query_nodes.pop_back();
+        }
+        else if (isAggregationCall(node) && !aggregate_function_depth_stack.empty())
+        {
+            --aggregate_function_depth_stack.back();
         }
 
         if (!getSettings()[Setting::optimize_functions_to_subcolumns])
@@ -1723,10 +1734,23 @@ private:
             || join_tree->as<JoinNode>() || join_tree->as<CrossJoinNode>() || join_tree->as<ArrayJoinNode>();
     }
 
+    [[nodiscard]] static bool isAggregationCall(const QueryTreeNodePtr & node)
+    {
+        const auto * function_node = node->as<FunctionNode>();
+        return function_node && function_node->isAggregationCall();
+    }
+
     /// A key path in the projection is read only for output, unless an outer filter can be pushed down to it.
+    /// A filter cannot be pushed down below an aggregate function, so a key path in its arguments is always read only for output.
     [[nodiscard]] bool isOutputOnlyUse() const
     {
-        if (in_projection_stack.empty() || !in_projection_stack.back() || outer_filter_reaches_stack.back())
+        if (in_projection_stack.empty() || !in_projection_stack.back())
+            return false;
+
+        if (aggregate_function_depth_stack.back() > 0)
+            return true;
+
+        if (outer_filter_reaches_stack.back())
             return false;
 
         /// A view body is analyzed apart from the query that reads it, so its outer filters are unknown here.
@@ -1758,6 +1782,8 @@ private:
     std::vector<bool> in_join_tree_stack;
     /// One entry per `QueryNode` depth; true means a filter of an outer query can be pushed down into this query.
     std::vector<bool> outer_filter_reaches_stack;
+    /// One entry per `QueryNode` depth; the number of aggregate functions we are inside.
+    std::vector<size_t> aggregate_function_depth_stack;
     std::vector<QueryTreeNodePtr> query_nodes;
 
     CorrelatedColumnsStack correlated_columns;
