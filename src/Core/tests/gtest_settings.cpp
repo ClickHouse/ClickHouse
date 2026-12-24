@@ -404,7 +404,7 @@ GTEST_TEST(Settings, UnknownSettingsAreLoggedInOneSummaryPerRead)
         log->setLevel(previous_level);
     });
 
-    auto read_settings = [](std::initializer_list<std::string_view> names)
+    auto read_settings = [](std::initializer_list<std::string_view> names, bool fail_at_end = false)
     {
         WriteBufferFromOwnString out;
         for (const auto & name : names)
@@ -413,14 +413,27 @@ GTEST_TEST(Settings, UnknownSettingsAreLoggedInOneSummaryPerRead)
             BaseSettingsHelpers::writeFlags({}, out);
             BaseSettingsHelpers::writeString("1", out);
         }
+        if (fail_at_end)
+        {
+            /// An unknown important setting makes `read` throw before it logs the summary.
+            BaseSettingsHelpers::writeString("unknown_important_setting", out);
+            BaseSettingsHelpers::writeFlags(BaseSettingsHelpers::Flags::IMPORTANT, out);
+            BaseSettingsHelpers::writeString("1", out);
+        }
         BaseSettingsHelpers::writeString("", out); /// end of settings
         ReadBufferFromString in(out.str());
         Settings settings;
-        settings.read(in);
+        if (fail_at_end)
+            ASSERT_THROW(settings.read(in), Exception);
+        else
+            settings.read(in);
     };
 
+    /// The names of a failed read must not show up in the summary of the next read on the same thread.
+    read_settings({"failed_1", "failed_2", "failed_3", "failed_4"}, /* fail_at_end */ true);
     read_settings({"unknown_setting_1", "max_threads", "unknown_setting_2", "unknown_setting_3", "unknown_setting_4"});
     read_settings({"unknown_setting_5"});
+    read_settings({"failed_5"}, /* fail_at_end */ true);
     read_settings({"max_threads"});
 
     ASSERT_EQ(

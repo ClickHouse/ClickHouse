@@ -161,4 +161,9 @@ void BaseSettingsHelpers::flushWarnings()
     unknown_settings.clear();
 }
 
+void BaseSettingsHelpers::discardWarnings()
+{
+    unknown_settings.clear();
+}
+
 }
