@@ -2,6 +2,9 @@
 -- A fail point armed here fires for every query on the server, so this test must run alone.
 -- Random settings limits: allow_reorder_prewhere_conditions=(1, 1)
 
+-- Disable force_primary_key_reverse_order: the test checks `Read type: InOrder`, which becomes `InReverseOrder` with a reversed sorting key
+SET force_primary_key_reverse_order = 0;
+
 -- A join runtime filter is pushed into the initiator's local plan but can never reach the replicas:
 -- `__applyFilter` is non-deterministic, so `addFilters` drops it from the query shipped to them. The
 -- initiator must still announce the same coordination mode as the replicas, otherwise the read fails
@@ -38,7 +41,6 @@ SET query_plan_join_swap_table = false;
 SET optimize_read_in_order = 0;
 SET optimize_aggregation_in_order = 1;
 -- Pin what decides whether the filter is folded into the read, so the plan below is stable.
-SET query_plan_optimize_prewhere = 1;
 SET optimize_move_to_prewhere = 1;
 
 -- Pin what decides whether the condition reaches the replicas at all: the splice writes it into the
