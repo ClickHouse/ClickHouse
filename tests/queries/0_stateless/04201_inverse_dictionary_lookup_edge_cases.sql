@@ -417,7 +417,7 @@ SELECT count() FROM data_ops WHERE id < 0 AND match(dictGetString('dict_ops', 'n
 SETTINGS optimize_inverse_dictionary_lookup = 1, optimize_redundant_comparisons = 1;
 
 
--- max_rows_in_set / max_bytes_in_set with set_overflow_mode = 'break': skip to avoid silent truncation
+-- max_rows_in_set / max_bytes_in_set: skip to avoid silent truncation with 'break' and SET_SIZE_LIMIT_EXCEEDED with 'throw'
 CREATE TABLE ref_set_limit (id UInt64, name String) ENGINE = MergeTree ORDER BY id;
 INSERT INTO ref_set_limit VALUES (1, 'hit'), (2, 'hit'), (3, 'miss');
 CREATE DICTIONARY dict_set_limit (id UInt64, name String)
@@ -433,14 +433,14 @@ SETTINGS optimize_inverse_dictionary_lookup = 1, max_rows_in_set = 1, set_overfl
 SELECT 'max_rows_in_set + break, no rewrite';
 SELECT groupArray(id) FROM data_set_limit WHERE dictGetString('dict_set_limit', 'name', id) = 'hit'
 SETTINGS optimize_inverse_dictionary_lookup = 1, max_rows_in_set = 1, set_overflow_mode = 'break';
-SELECT 'max_rows_in_set + throw, rewrite - plan';
+SELECT 'max_rows_in_set + throw, no rewrite - plan';
 EXPLAIN SYNTAX run_query_tree_passes=1
 SELECT groupArray(id) FROM data_set_limit WHERE dictGetString('dict_set_limit', 'name', id) = 'hit'
 SETTINGS optimize_inverse_dictionary_lookup = 1, max_rows_in_set = 1, set_overflow_mode = 'throw';
 
-SELECT 'max_rows_in_set + throw: execution raises SET_SIZE_LIMIT_EXCEEDED';
+SELECT 'max_rows_in_set + throw, no rewrite';
 SELECT groupArray(id) FROM data_set_limit WHERE dictGetString('dict_set_limit', 'name', id) = 'hit'
-SETTINGS optimize_inverse_dictionary_lookup = 1, max_rows_in_set = 1, set_overflow_mode = 'throw'; -- { serverError SET_SIZE_LIMIT_EXCEEDED }
+SETTINGS optimize_inverse_dictionary_lookup = 1, max_rows_in_set = 1, set_overflow_mode = 'throw';
 
 SELECT 'max_bytes_in_set + break, no rewrite';
 SELECT groupArray(id) FROM data_set_limit WHERE dictGetString('dict_set_limit', 'name', id) = 'hit'

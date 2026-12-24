@@ -681,6 +681,12 @@ public:
                     return;
                 }
 
+                /// The set of a constant array also respects `max_rows_in_set` and `max_bytes_in_set`, and with
+                /// `set_overflow_mode = 'throw'` it fails although the original `dictGet` does not build a set.
+                if ((getSettings()[Setting::max_rows_in_set] != 0 || getSettings()[Setting::max_bytes_in_set] != 0)
+                    && getSettings()[Setting::set_overflow_mode] == OverflowMode::THROW)
+                    return;
+
                 /// Multiple keys and the keys above use membership in the constant array of keys.
                 /// `transform_null_in` renames the `in` family during resolution, which every pass runs after.
                 const auto in_function_name = getInFunctionNameForPassCreatedNode(
@@ -945,9 +951,9 @@ private:
         /// We build an `IN` set from the dictionary subquery, which respects `max_rows_in_set`,
         /// `max_bytes_in_set` and `set_overflow_mode`. With `set_overflow_mode = 'break'`, the set
         /// can be truncated and not contain all required elements, so the optimization can produce
-        /// wrong results. Skip optimization for such case.
-        if ((getSettings()[Setting::max_rows_in_set] != 0 || getSettings()[Setting::max_bytes_in_set] != 0)
-            && getSettings()[Setting::set_overflow_mode] == OverflowMode::BREAK)
+        /// wrong results. With `set_overflow_mode = 'throw'`, the query fails although the original
+        /// `dictGet` does not build a set. Skip optimization for both cases.
+        if (getSettings()[Setting::max_rows_in_set] != 0 || getSettings()[Setting::max_bytes_in_set] != 0)
             return false;
 
         /// Only the `IN (SELECT ... FROM dictionary(...))` rewrite uses the `dictionary()`
