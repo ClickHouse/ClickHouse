@@ -53,20 +53,6 @@ protected:
     SerializationPtr doGetSerialization(const SerializationInfoSettings &) const override;
 };
 
-/// `Time64` holds a signed clock reading within `[-999:59:59.9..., 999:59:59.9...]`, so both ends carry the
-/// sub-second tail of the last representable second and never come close to the `Int64` tick limit.
-/// `Time64` caps the scale at 9, so this cannot overflow `Int64`.
-inline Int64 maxTicksForTime64(Int64 scale_multiplier)
-{
-    constexpr Int64 max_time_seconds = 999 * 3600 + 59 * 60 + 59;
-    return max_time_seconds * scale_multiplier + scale_multiplier - 1;
-}
-
-inline Int64 minTicksForTime64(Int64 scale_multiplier)
-{
-    return -maxTicksForTime64(scale_multiplier);
-}
-
 std::string getTimeTimezone(const IDataType & data_type);
 
 }

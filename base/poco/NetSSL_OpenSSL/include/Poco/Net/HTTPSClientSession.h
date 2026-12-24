@@ -45,8 +45,16 @@ namespace Net
     /// specify the server's host name and port number.
     ///
     /// Then create a HTTPRequest object, fill it accordingly,
-    /// and send it as with HTTPClientSession: sendRequestHeaders,
-    /// the request body, receiveResponseHeaders, the response body.
+    /// and pass it as argument to the sendRequest() method.
+    ///
+    /// sendRequest() will return an output stream that can
+    /// be used to send the request body, if there is any.
+    ///
+    /// After you are done sending the request body, create
+    /// a HTTPResponse object and pass it to receiveResponse().
+    ///
+    /// This will return an input stream that can be used to
+    /// read the response body.
     ///
     /// See RFC 2616 <http://www.faqs.org/rfcs/rfc2616.html> for more
     /// information about the HTTP protocol.
@@ -139,6 +147,7 @@ namespace Net
 
     protected:
         void connect(const SocketAddress & address);
+        std::string proxyRequestPrefix() const;
         void proxyAuthenticate(HTTPRequest & request);
         int read(char * buffer, std::streamsize length);
 

@@ -1,15 +1,8 @@
 #!/usr/bin/env bash
-# Tags: no-azure-blob-storage
-# ^ The test counts `StorageConnectionsCreated` + `StorageConnectionsReused`,
-# which on the `azure` test configuration is also bumped by background HTTP
-# activity against the Azure backend, making the totals non-deterministic.
 
 CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CURDIR"/../shell_config.sh
-
-# Disable force_primary_key_reverse_order: creates MergeTree with ORDER BY, materialized view depends on order
-CLICKHOUSE_CLIENT="${CLICKHOUSE_CLIENT} --force_primary_key_reverse_order=0"
 
 set -eu
 

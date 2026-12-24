@@ -3,15 +3,12 @@
 # Tag no-fasttest: the interserver `<secret>` requires SSL, which the fast test build does not have
 
 # After the session form of `EXECUTE AS` in an HTTP named session, the following requests of that session
-# must run as the target user: `currentUser`, row policies using it, the user the shards of a cluster with
-# an interserver secret run the query as, and the access rights of a background query.
+# must run as the target user: `currentUser`, row policies using it, and the user the shards of a cluster with
+# an interserver secret run the query as.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
-
-# shellcheck source=./04666_run_query_in_background.lib
-. "$CUR_DIR"/04666_run_query_in_background.lib
 
 gw="gw_${CLICKHOUSE_DATABASE}"
 target="t_${CLICKHOUSE_DATABASE}"
@@ -56,12 +53,10 @@ $CLICKHOUSE_CLIENT -m -q "
     CREATE ROW POLICY p_x_gw ON x USING 1 TO ${gw};
     CREATE TABLE dx AS x ENGINE = Distributed(test_cluster_interserver_secret, ${CLICKHOUSE_DATABASE}, x);
 
-    CREATE TABLE out (via String, who String, vs Array(UInt8)) ENGINE = MergeTree ORDER BY via;
 
     GRANT SELECT ON u TO ${gw}, ${target};
     GRANT SELECT ON x TO ${gw}, ${target};
     GRANT SELECT ON dx TO ${gw}, ${target};
-    GRANT INSERT ON out TO ${gw}, ${target};
 "
 
 dx_query="SELECT groupArray(v) FROM (SELECT v FROM dx ORDER BY v) SETTINGS prefer_localhost_replica = 0, serialize_query_plan = 0"
@@ -96,20 +91,5 @@ for _ in {1..10}; do
     http "SELECT 1" "${gw}" "${session}_expires" "&session_check=1" | grep -q 'SESSION_NOT_FOUND' && break
 done
 http "SELECT currentUser() = '${gw}'" "${gw}" "${session}_expires"
-
-echo "-- background queries after EXECUTE AS"
-bg_select="currentUser(), groupArray(v) FROM (SELECT v FROM x ORDER BY v)"
-${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}&user=${gw}&session_id=${session}&async_insert=0&run_query_in_background=1&query_id=bg_http_${CLICKHOUSE_DATABASE}" \
-    -d "INSERT INTO out SELECT 'http', ${bg_select}"
-$CLICKHOUSE_CLIENT --user "${gw}" --async_insert 0 -m -q "
-    EXECUTE AS ${target};
-    INSERT INTO out SETTINGS run_query_in_background = 1 SELECT 'native', ${bg_select};
-"
-wait_for "count() = 2 FROM out"
-$CLICKHOUSE_CLIENT -q "SELECT via, who = '${target}', vs FROM out ORDER BY via"
-wait_for_query_log "$(finished_in_query_log "bg_http_${CLICKHOUSE_DATABASE}")"
-$CLICKHOUSE_CLIENT -q "
-    SELECT user = '${target}', initial_user = '${target}' FROM system.query_log
-    WHERE current_database = currentDatabase() AND query_id = 'bg_http_${CLICKHOUSE_DATABASE}' AND type = 'QueryFinish'"
 
 cleanup

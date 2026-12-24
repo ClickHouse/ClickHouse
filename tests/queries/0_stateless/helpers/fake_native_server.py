@@ -32,7 +32,7 @@ def writeStringBinary(s, ba):
     ba.extend(b)
 
 
-def serverHello(proto_caps="notchunked"):
+def serverHello():
     ba = bytearray()
     writeVarUInt(0, ba)  # Hello
     writeStringBinary("fake server", ba)
@@ -43,8 +43,8 @@ def serverHello(proto_caps="notchunked"):
     writeStringBinary("UTC", ba)  # timezone (>= 54058)
     writeStringBinary("fake", ba)  # display name (>= 54372)
     writeVarUInt(0, ba)  # version patch (>= 54401)
-    writeStringBinary(proto_caps, ba)  # proto_send chunked (>= 54470)
-    writeStringBinary(proto_caps, ba)  # proto_recv chunked (>= 54470)
+    writeStringBinary("notchunked", ba)  # proto_send chunked (>= 54470)
+    writeStringBinary("notchunked", ba)  # proto_recv chunked (>= 54470)
     writeVarUInt(0, ba)  # password complexity rules (>= 54461)
     ba.extend(struct.pack("<Q", 0))  # nonce (>= 54462)
     writeStringBinary("", ba)  # end of the server settings (>= 54474)
@@ -53,14 +53,48 @@ def serverHello(proto_caps="notchunked"):
     return bytes(ba)
 
 
-def serveOneQuery(listener, reply, proto_caps="notchunked"):
-    """Answers the query of one client with `reply`, without parsing what the client sends."""
+def readVarUInt(connection):
+    x = 0
+    for shift in range(0, 63, 7):
+        byte = connection.recv(1)
+        if not byte:
+            raise EOFError
+        x |= (byte[0] & 0x7F) << shift
+        if not byte[0] & 0x80:
+            break
+    return x
+
+
+def skipStringBinary(connection):
+    size = readVarUInt(connection)
+    while size:
+        chunk = connection.recv(size)
+        if not chunk:
+            raise EOFError
+        size -= len(chunk)
+
+
+def serveOneQuery(listener, reply):
+    """Answers the query of one client with `reply`, without parsing the query that the client sends."""
     connection, _ = listener.accept()
     with connection:
         connection.settimeout(60)
         received = connection.recv(65536)  # the Hello of the client
-        connection.sendall(serverHello(proto_caps))
-        # The addendum and the Query packet follow. Once the text of the query is here, the
+        connection.sendall(serverHello())
+        try:
+            # The addendum: quota key (>= 54458), proto_send and proto_recv chunked (>= 54470),
+            # parallel replicas protocol version (>= 54471).
+            for _ in range(3):
+                skipStringBinary(connection)
+            readVarUInt(connection)
+            # A client may check the connection with a Ping before the query, and waits for the Pong.
+            packet_type = readVarUInt(connection)
+            while packet_type == 4:  # Ping
+                connection.sendall(bytes([4]))  # Pong
+                packet_type = readVarUInt(connection)
+        except EOFError:
+            return
+        # The Query packet follows. Once the text of the query is here, the
         # client is about to wait for the result.
         while QUERY.encode() not in received:
             chunk = connection.recv(65536)
@@ -78,21 +112,18 @@ def serveOneQuery(listener, reply, proto_caps="notchunked"):
             pass
 
 
-def runClientAgainstFakeServer(reply, proto_caps="notchunked"):
+def runClientAgainstFakeServer(reply):
     """The output of clickhouse-client whose server answers the query with `reply`."""
     client = shlex.split(os.environ["CLICKHOUSE_CLIENT_BINARY"])
     listener = socket.create_server(("127.0.0.1", 0))
     listener.settimeout(60)
-    thread = threading.Thread(
-        target=serveOneQuery, args=(listener, reply, proto_caps), daemon=True
-    )
+    thread = threading.Thread(target=serveOneQuery, args=(listener, reply), daemon=True)
     thread.start()
     try:
         port = listener.getsockname()[1]
         result = subprocess.run(
             client
             + ["--host", "127.0.0.1", "--port", str(port), "--compression", "0"]
-            + ["--proto_caps", proto_caps]
             + ["--query", QUERY],
             capture_output=True,
             timeout=120,

@@ -1,127 +1,133 @@
 ---
 name: create-worktree
-description: Create a ClickHouse git worktree whose submodules share storage with the main checkout, add submodules to a worktree that was created without them, or update the submodules of a worktree after a merge moved their pins. Use when the user wants a new worktree for ClickHouse development, or when the submodules of a worktree must follow new pins.
+description: Create a ClickHouse git worktree with submodules hardlinked from the main repo. Use when the user wants to create a new worktree for ClickHouse development.
 argument-hint: <branch-name>
 disable-model-invocation: false
-allowed-tools: Bash(git:*), Bash(ls:*), Bash(pwd:*), Bash(${CLAUDE_SKILL_DIR}/worktree.sh *), AskUserQuestion
+allowed-tools: Bash(git:*), Bash(cp:*), Bash(ln:*), Bash(ls:*), Bash(rm:*), Bash(mkdir:*), Bash(find:*), Bash(pwd:*), AskUserQuestion
 ---
 
 # Create ClickHouse Worktree Skill
 
-Create a git worktree for ClickHouse development. The script `worktree.sh` next to this file does the work. The submodules of the worktree share storage with the main checkout:
-
-- macOS (APFS): the submodule git data and the submodule files are clones (`cp -c`) of the main checkout. A worktree costs about 1.7 GiB (1.3 GiB of superproject files, 0.4 GiB for the submodules) instead of 11-27 GiB, and the submodule setup takes about 3 minutes.
-- Linux: the submodule object files are hardlinks, and the submodule files are checked out (about 10 GiB, because ext4 has no clones).
-
-The script never runs `git submodule update`. By default it uses the main checkout as it is, and it uses the network only for submodule commits that no local git data has. Only on request (`--fresh-master`) it fetches `master` of the superproject and updates the main checkout.
-
-## Rules
-
-- **Never run `git submodule update --init`, or any `git submodule update`, in a worktree.** In a worktree, it clones each submodule from GitHub into a private copy of the git data (15-17 GiB in total) and checks out the files again. Use `worktree.sh update-submodules` instead.
-- **Remove a worktree with `git -C <MAIN_REPO> worktree remove --force <WORKTREE_PATH>`.** It also deletes `<MAIN_REPO>/.git/worktrees/<name>`, which holds the submodule git data. If the directory is already gone, run `git -C <MAIN_REPO> worktree prune`, which deletes that data. Deleting only the worktree directory leaves the data on disk.
-- Remove a worktree when its PR is merged. Each worktree has its own submodule files.
+Create a new git worktree for ClickHouse development with submodules hardlinked from the main repo (independent copies, no network, no extra disk for git objects).
 
 ## Arguments
 
-- `$0` (required): Branch name. If the branch exists, the worktree checks it out. If it does not exist, a new branch is created.
+- `$0` (required): Branch name. If the branch already exists, the worktree will check it out. If it doesn't exist, a new branch will be created from the current HEAD of the main repo.
 
 ## Process
 
-### 1. Determine the main repo
+### 1. Determine the source repo
 
-Find the main checkout (`MAIN_REPO`), also when the current directory is a worktree:
-
-```bash
-dirname "$(git rev-parse --path-format=absolute --git-common-dir)"
-```
-
-If this fails, the current directory is not a git checkout: report an error and stop.
+- Detect the source repo (`MAIN_REPO`) by running `git rev-parse --show-toplevel` from the current working directory.
+- Verify it is a git repository. If not, report an error and stop.
 
 ### 2. Validate inputs
 
-- Make sure that `$0` (branch name) is given. If not, use `AskUserQuestion` to ask the user for a branch name.
-- Compute `SAFE_BRANCH`: the branch name with each `/` replaced by `-`. For example, branch `release/25.12` gives `SAFE_BRANCH=release-25.12`. This prevents nested directories.
-- Use `AskUserQuestion` to ask the user for the **worktree destination path**. Suggest `<MAIN_REPO>/../<MAIN_REPO_NAME>-<SAFE_BRANCH>` as the default: a sibling of the main checkout, named after the repo and the branch (for example `../ClickHouse-my-feature`). The user can enter a different path.
+- Ensure `$0` (branch name) is provided. If not, use `AskUserQuestion` to ask the user for a branch name.
+- Compute `SAFE_BRANCH` by replacing all `/` characters in the branch name with `-`. For example, branch `release/25.12` → `SAFE_BRANCH=release-25.12`. This avoids creating nested directories from slashes in branch names.
+- Use `AskUserQuestion` to ask the user for the **worktree destination path**. Suggest `<MAIN_REPO>/../<MAIN_REPO_NAME>-<SAFE_BRANCH>` as the default — this places the worktree as a sibling of the main repo directory, named after both the repo and the branch (e.g. `../ClickHouse-my-feature` or `../ClickHouse-release-25.12`). The user may enter a different path if preferred.
 
-Let `WORKTREE_PATH` be the chosen path.
+Let `WORKTREE_PATH` be the chosen path (resolved to an absolute path).
 
-### 3. Choose the start point
+### 3. Determine worktree path and branch state
 
-- The branch exists locally: no start point.
-- The branch exists only on a remote: fetch it, and use `origin/<branch-name>` as the start point.
+- Worktree path: `<WORKTREE_PATH>` (from step 2)
+- Check if the worktree directory already exists. If it does, report to the user and stop.
+- Check if the branch already exists:
   ```bash
-  git -C <MAIN_REPO> fetch --no-recurse-submodules origin <branch-name>
-  ```
-- New branch: give no start point. The script then starts the branch from the current `master` of the main checkout, as it is, without network.
-- Pass `--fresh-master` only when the user asks for the latest `master`. The script then fetches the upstream of `master`, updates the main checkout when that is safe, and starts a new branch from the fresh upstream.
-- A different base (for example `public/master` in a private checkout, or a release branch): fetch it, and give it as the start point.
-  ```bash
-  git -C <MAIN_REPO> fetch --no-recurse-submodules public master    # start point: public/master
+  git -C <MAIN_REPO> branch --list <branch-name>
+  git -C <MAIN_REPO> branch --list -r "origin/<branch-name>"
   ```
 
-### 4. Decide whether to set up submodules
+### 4. Create the worktree
 
-Submodules are needed only to build or to run tests in the worktree.
-
-- **Skip them** (`--no-submodules`) when the work is text only: docs, comments, changelog entries, `.md` files, typo fixes that need no compile.
-- **Set them up** when the work involves `ninja` or tests in this worktree.
-
-If you are not sure, use `AskUserQuestion`: "Will you build or run tests in this worktree? (No: skip the submodule setup, much faster)". Submodules can be added later with `update-submodules`.
-
-### 5. Run the script
-
-Run the script next to this file, with its output in a log file. With submodules, it takes several minutes. Run it in the background.
-
+**If branch exists locally:**
 ```bash
-${CLAUDE_SKILL_DIR}/worktree.sh create [--no-submodules] [--fresh-master] <MAIN_REPO> <WORKTREE_PATH> <branch-name> [<start-point>] \
-    > <MAIN_REPO>/tmp/create-worktree-<SAFE_BRANCH>.log 2>&1
+git -C <MAIN_REPO> worktree add <WORKTREE_PATH> <branch-name>
 ```
 
-If the script prints `FAILED`, report the error to the user. Do not work around it.
+**If branch exists on remote only:**
+```bash
+git -C <MAIN_REPO> worktree add <WORKTREE_PATH> -b <branch-name> origin/<branch-name>
+```
+
+**If branch does not exist (create new):**
+```bash
+git -C <MAIN_REPO> worktree add -b <branch-name> <WORKTREE_PATH>
+```
+
+### 5. Set up submodules via hardlinks
+
+This is the key optimization — instead of cloning each submodule from the network, hardlink the git modules directory from the main repo. This gives each worktree an independent copy of the submodule git data (safe to modify independently) without using extra disk space for the object files, and without any network access.
+
+Determine `GIT_DIR` — the `.git` directory of the main repo. For a regular repo this is `<MAIN_REPO>/.git`. For a worktree it may differ; use `git -C <MAIN_REPO> rev-parse --git-common-dir` to get the correct path.
+
+Determine `WORKTREE_ENTRY` — the name git uses for this worktree's entry in `$GIT_DIR/worktrees/`. This is `$(basename <WORKTREE_PATH>)`.
+
+```bash
+GIT_DIR=$(git -C <MAIN_REPO> rev-parse --git-common-dir)
+WORKTREE_ENTRY=$(basename <WORKTREE_PATH>)
+
+# Hardlink-copy the modules directory from the main repo
+cp -al $GIT_DIR/modules \
+       $GIT_DIR/worktrees/$WORKTREE_ENTRY/modules
+
+# Fix the worktree pointer inside each submodule's config.
+# The hardlinked configs still reference the main repo's worktree path,
+# so update them to point to the new worktree's contrib directories.
+find $GIT_DIR/worktrees/$WORKTREE_ENTRY/modules -name config -exec \
+    sed -i "s|worktree = .*/contrib/|worktree = <WORKTREE_PATH>/contrib/|" {} +
+
+# Some submodules (e.g. contrib/boost) use the worktreeConfig extension,
+# storing the actual core.worktree in config.worktree instead of config.
+# The hardlinked config.worktree files contain relative paths like
+# "../../../../contrib/boost" that resolve correctly from the main repo's
+# modules dir but incorrectly from the worktree's modules dir.
+# Fix them to use absolute paths pointing to the new worktree.
+find $GIT_DIR/worktrees/$WORKTREE_ENTRY/modules -name config.worktree -exec \
+    sed -i "s|worktree = .*/contrib/|worktree = <WORKTREE_PATH>/contrib/|" {} +
+
+# Register submodules and write .git pointer files into contrib/ directories
+# (no network — uses hardlinked objects). This does NOT populate working trees.
+git -C <WORKTREE_PATH> submodule update
+
+# Populate submodule working trees. The previous command only writes .git pointer
+# files but leaves working trees empty because the hardlinked index files are empty.
+# We must explicitly reset each submodule's index from HEAD and checkout the files.
+# Some submodules may fail if their git data is incomplete — safe to skip.
+git -C <WORKTREE_PATH> submodule foreach \
+    '(git read-tree HEAD && git checkout -- .) 2>/dev/null || echo "SKIP: $name"'
+```
+
+**Important:** `git submodule update` (without `--init`) is sufficient for the first step because the hardlinked modules directory already contains all the submodule git data. Everything is purely local — no network access occurs. However, it only creates `.git` pointer files in each `contrib/` subdirectory without populating the working trees. The subsequent `git read-tree HEAD && git checkout -- .` in each submodule is required to actually check out the files.
+
+If `git submodule update` fails with errors about uninitialized submodules, run:
+```bash
+git -C <WORKTREE_PATH> submodule init
+git -C <WORKTREE_PATH> submodule update
+```
 
 ### 6. Report results
 
 Report to the user:
-- Main repo: `<MAIN_REPO>`
+- Source repo: `<MAIN_REPO>`
 - Worktree path: `<WORKTREE_PATH>`
-- Branch: `<branch-name>` (new or existing)
-- With `--fresh-master`: what the script reported about the main checkout (updated, or why not)
-- Submodules: "set up, sharing storage with the main checkout" or "skipped (text-only task)"
+- Branch: `<branch-name>` (newly created or existing)
+- Submodules: hardlinked from main repo (independent copies, no network cloning)
 - Suggest: `cd <WORKTREE_PATH>`
-
-## Later: update or add submodules
-
-Run this when a merge or a checkout moved submodule pins in the worktree (for example a merge of master), when a worktree created with `--no-submodules` now needs a build, or when an earlier setup was interrupted:
-
-```bash
-${CLAUDE_SKILL_DIR}/worktree.sh update-submodules [--fresh-master] <WORKTREE_PATH>
-```
-
-- Add `--fresh-master` only when the user asks to update the main checkout too, for example after merging a fresh `master` into the worktree.
-
-- It keeps the existing submodule git data of the worktree (`<MAIN_REPO>/.git/worktrees/<name>/modules`), with its local branches, stashes and commits, and copies only the missing git data from the main checkout. Never delete that directory to "repair" a worktree: it can hold the only copy of local submodule work.
-- It reads the pins from the index, so it also works during a merge, after the conflicts in the submodules are resolved.
-- It does not use `-f` for submodules that are already checked out, and it never replaces ignored local files (`--no-overwrite-ignore`): when local changes or ignored local files are in the way, it fails for that submodule, and the user decides.
-- When an earlier setup was interrupted, it finishes the first checkout of each submodule that did not complete it. A marker file in the git data of the submodule shows this; the final check fails while a marker is left.
-- If a submodule directory has files that this script did not set up (a checkout that uses other git data, or files without a checkout), it stops before any change and lists those directories.
-
-## What the script does
-
-1. **Prepares the main checkout and its git data.**
-   - By default it uses the main checkout as it is: no fetch, and no change to its files. With `--fresh-master`, it fetches the upstream of `master`; a missing upstream or a failed fetch fails the run. If the main checkout is on a clean `master`, it then fast-forwards `master` to that upstream. A submodule of the main checkout moves to its new pin only when nobody works on it: it is detached at the previous pin and has no changes in tracked files. Otherwise the files stay as they are, and the script says why: other sessions can use the main checkout. The fast-forward and the submodule moves never replace an ignored local file whose path the new commit tracks (`--no-overwrite-ignore`); in that case the main checkout or the submodule stays as it is, with a note, and the worktree setup continues.
-   - It makes the main git data (`<MAIN_REPO>/.git/modules/*`) contain every submodule commit that the worktree needs and does not have yet. It uses the network only for missing commits, from the URL in the `.gitmodules` of the worktree (a branch can move a submodule to a fork). It keeps each commit fetched by SHA under `refs/pins/<sha>`, so that `git gc` does not remove it, and checks that the commit and its history arrived; a shallow source (`contrib/update-submodules.sh` uses `--depth=1`) is supported. It accepts only plain repository URLs (`https://`, `ssh://`, `git@host:path`, `file://`, an absolute path) and safe submodule names and paths, because the `.gitmodules` of a branch can come from someone else. A submodule that is new in the worktree is cloned into the main git data, so that the next worktree can share it.
-2. **Copies the missing submodule git data** from `<MAIN_REPO>/.git/modules` to `<MAIN_REPO>/.git/worktrees/<name>/modules`, only for the submodules of the worktree: clones on macOS; on Linux, hardlinks for the object files and real copies for all other files, so that a fetch in one worktree (`FETCH_HEAD`, reflogs, index) does not change the others.
-3. **Sets up the submodule files.** On macOS, it clones the files of each submodule from the main checkout, and then checks out only the files that differ from the recorded commit. On Linux, it checks out the recorded commit. The heaviest submodules start first.
-4. **Checks the result:** every submodule must be at the commit that the superproject records. It also lists the submodules that have modified files. On macOS, `contrib/liburing` and `contrib/sysroot` always show modified files, because they have file names that differ only in case.
-
-## Notes
-
-- The script ignores `submodule.recurse` from the user configuration: it handles each submodule itself.
-- The main checkout must have its submodules initialized once (`git submodule update --init` in the main checkout, not in a worktree).
-- Build directories are not shared. Set up CMake and the build in the new worktree separately.
-- `SUBMODULE_CHECKOUT_WORKERS` sets the parallel checkout workers in one submodule: by default 2 on macOS, where the clones leave little to check out, and `min(8, CPUs)` on Linux. `SUBMODULE_JOBS` (default `CPUs / SUBMODULE_CHECKOUT_WORKERS`) sets how many submodules are processed at the same time.
 
 ## Examples
 
-- `/create-worktree my-feature`: create a worktree with a new branch `my-feature`.
-- `/create-worktree fix/issue-12345`: create a worktree. The branch name can contain slashes; they become dashes in the default directory name.
+- `/create-worktree my-feature` — Create a new worktree with a new branch `my-feature`
+- `/create-worktree fix/issue-12345` — Create a new worktree, branch name can contain slashes (slashes are replaced with dashes in the default directory name)
+
+## Notes
+
+- Submodules use hardlinks (`cp -al`) — git object files are hardlinked (no extra disk space) but each worktree has its own independent directory structure and config. Modifying submodules in one worktree does not affect others.
+- The main repo must have submodules already cloned (`git submodule update --init` must have been run in the main repo at least once).
+- To remove a worktree later:
+  ```bash
+  rm -rf <WORKTREE_PATH>
+  git -C <MAIN_REPO> worktree prune
+  ```
+- Build directories are NOT shared — you'll need to set up CMake/build separately in the new worktree.

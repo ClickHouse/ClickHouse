@@ -1,7 +1,6 @@
 #pragma once
 
 #include <Core/StreamingHandleErrorMode.h>
-#include <Formats/FormatSettings.h>
 #include <Processors/ISource.h>
 #include <Storages/FileLog/FileLogConsumer.h>
 #include <Storages/FileLog/StorageFileLog.h>
@@ -12,7 +11,7 @@ namespace Poco
 }
 namespace DB
 {
-class FileLogSource final : public ISource
+class FileLogSource : public ISource
 {
 public:
     FileLogSource(
@@ -24,17 +23,11 @@ public:
         size_t poll_time_out_,
         size_t stream_number_,
         size_t max_streams_number_,
-        StreamingHandleErrorMode handle_error_mode_,
-        bool skip_broken_records_);
+        StreamingHandleErrorMode handle_error_mode_);
 
     String getName() const override { return "FileLog"; }
 
     bool noRecords() { return !consumer || consumer->noRecords(); }
-
-    /// The format settings for parsing the data consumed in the background, pinned to the engine context so the definer's
-    /// profile cannot change how the data is parsed (see `StreamingSQLSecurity::makeParsingFormatSettings`). A background
-    /// streaming source must set this; a direct `SELECT` leaves it empty, so the format uses `context`'s settings.
-    void setParsingFormatSettings(std::optional<FormatSettings> value) { parsing_format_settings = std::move(value); }
 
     void close();
 
@@ -55,10 +48,6 @@ private:
     size_t stream_number;
     size_t max_streams_number;
     StreamingHandleErrorMode handle_error_mode;
-    bool skip_broken_records;
-    /// Pinned to the engine context when parsing as the definer, so the definer's profile cannot change how the data is
-    /// parsed. Empty for a direct `SELECT` and for parsing without a definer: then the format uses `context`'s settings.
-    std::optional<FormatSettings> parsing_format_settings;
 
     std::unique_ptr<FileLogConsumer> consumer;
 
@@ -69,8 +58,6 @@ private:
     /// does not include end.
     size_t start;
     size_t end;
-
-    bool closed = false;
 };
 
 }

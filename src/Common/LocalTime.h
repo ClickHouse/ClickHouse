@@ -1,10 +1,10 @@
 #pragma once
 
-#include <algorithm>
 #include <string>
 #include <cstring>
 #include <stdexcept>
 #include <Common/DateLUT.h>
+#include <Common/DateLUTImpl.h>
 #include <Common/LocalDate.h>
 
 /**
@@ -20,9 +20,9 @@ class LocalTime
 {
 private:
     bool is_negative = false;
-    uint64_t m_hour{}; /// NOLINT             /// Hours (0-999)
-    unsigned char m_minute{};                 /// Minutes (0-59)
-    unsigned char m_second{};                 /// Seconds (0-59)
+    uint64_t m_hour; /// NOLINT             /// Hours (0-999)
+    unsigned char m_minute;                 /// Minutes (0-59)
+    unsigned char m_second;                 /// Seconds (0-59)
 
     /**
      * Initializes time from `time_t` and time zone.
@@ -30,21 +30,18 @@ private:
      * @param time Time in `time_t` format.
      * @param time_zone Time zone information.
      */
-    void init(time_t time, [[maybe_unused]] const DateLUTImpl & time_zone)
+    void init(time_t time, const DateLUTImpl & time_zone)
     {
-        /// A `Time` does not depend on the time zone.
-        constexpr Int64 max_time = 1000 * 3600 - 1;
+        if (time < 0)
+            is_negative = true;
 
-        Int64 t = time;
-        is_negative = t < 0;
+        auto time_to_split = is_negative ? time * (-1) : time;
 
-        t = std::clamp(t, -max_time, max_time);
-        if (is_negative)
-            t = -t;
+        const auto components = time_zone.toTimeComponents(static_cast<DateLUTImpl::Time>(time_to_split));
 
-        m_hour = static_cast<uint64_t>(t / 3600);
-        m_minute = static_cast<unsigned char>(t / 60 % 60);
-        m_second = static_cast<unsigned char>(t % 60);
+        m_hour = components.hour;
+        m_minute = components.minute;
+        m_second = components.second;
     }
 
     /**
@@ -135,7 +132,7 @@ private:
 
     // Helper function to compute the total seconds represented by the LocalTime.
     // For negative times, the total seconds is negative.
-    [[nodiscard]] inline int64_t totalSeconds() const
+    inline int64_t totalSeconds() const
     {
         // Compute total seconds from hours, minutes, and seconds.
         int64_t total = static_cast<int64_t>(m_hour) * 3600
@@ -202,10 +199,10 @@ public:
     LocalTime & operator= (const LocalTime &) noexcept = default;
 
     // Accessor methods
-    [[nodiscard]] bool negative() const { return is_negative; }
+    bool negative() const { return is_negative; }
     uint64_t hour() const { return m_hour; } /// NOLINT
-    [[nodiscard]] unsigned char minute() const { return m_minute; }
-    [[nodiscard]] unsigned char second() const { return m_second; }
+    unsigned char minute() const { return m_minute; }
+    unsigned char second() const { return m_second; }
 
     // Mutator methods
     void negative(bool b) { is_negative = b; }
