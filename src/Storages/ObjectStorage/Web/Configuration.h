@@ -81,7 +81,7 @@ public:
 
     /// The path of a web object is the path of its URL: its URI escaping is removed, as `getHivePartitioningPathFromURI` does for `url`
     /// without wildcards, so the directory `p=a%20b`, listed as `p=a%2520b`, reads as `a b`.
-    [[nodiscard]] String getHivePartitioningPath(const String & path) const override;
+    [[nodiscard]] String getHivePartitioningPath(const String & object_path) const override;
 
     [[nodiscard]] StorageObjectStorageQuerySettings getQuerySettings(const ContextPtr & context) const override;
 

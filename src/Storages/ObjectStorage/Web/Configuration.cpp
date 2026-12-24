@@ -134,17 +134,17 @@ StorageObjectStorageQuerySettings StorageWebConfiguration::getQuerySettings(cons
         .skip_hidden_files = false};
 }
 
-String StorageWebConfiguration::getHivePartitioningPath(const String & path) const
+String StorageWebConfiguration::getHivePartitioningPath(const String & object_path) const
 {
     String decoded;
     try
     {
-        Poco::URI::decode(path.substr(0, path.find_first_of("?#")), decoded);
+        Poco::URI::decode(object_path.substr(0, object_path.find_first_of("?#")), decoded);
     }
     catch (const Poco::SyntaxException &)
     {
         /// An invalid escape in a listed link: Hive partition values are read from the path as it is.
-        return path;
+        return object_path;
     }
     return decoded;
 }
