@@ -4303,8 +4303,7 @@ static bool isReadOnlyQuery(const ASTPtr & ast)
 struct FuzzedCopy
 {
     UUID uuid;
-    /// The database to look for a table copy by its name. Empty for a database, and for an `ATTACH TABLE ... FROM`: when it fails,
-    /// its table can still point to the source files, which the drop would remove.
+    /// The database to look for a table copy by its name. Empty for a database.
     String table_database;
 };
 
@@ -4319,10 +4318,9 @@ static String getNameOfFuzzedCopy(const UUID & uuid)
 /// Nothing else drops the databases and tables the fuzzer creates, so each one gets a UUID chosen here, to be found and dropped
 /// right after its statement. The statements of `PARALLEL WITH` and `EXECUTE AS` run as internal queries, which are not fuzzed
 /// on their own. A temporary table goes with the fuzzed query's session, and an `ATTACH` without a definition brings back an
-/// existing object with its own UUID. Returns nothing for a statement with a table `ATTACH` that has a definition and no `FROM`,
-/// which is not run: with a new UUID the replicas of a `Replicated` database fail to replay it, and without one nothing drops it.
-/// It also returns nothing for an `ATTACH TABLE ... FROM` in a database without UUIDs: its table can only be found by name, and
-/// dropping it could remove the source files.
+/// existing object with its own UUID. Returns nothing for a statement with a table `ATTACH` that has a definition, which is not run:
+/// with a new UUID the replicas of a `Replicated` database fail to replay it, and without one nothing drops it. And with `FROM`
+/// the seed has already moved the source files, so a copy that fails can still point to them, and its drop would remove them.
 static std::optional<VectorWithMemoryTracking<FuzzedCopy>> assignUUIDsToFuzzedCreates(const ASTPtr & ast, const ContextPtr & context)
 {
     VectorWithMemoryTracking<FuzzedCopy> copies;
@@ -4341,15 +4339,8 @@ static std::optional<VectorWithMemoryTracking<FuzzedCopy>> assignUUIDsToFuzzedCr
             /// For a database, a `SETTINGS` clause without `ENGINE` defines an `Atomic` one.
             const bool has_definition = create->columns_list
                 || (create->storage && (create->storage->engine || (!create->table && create->storage->settings)));
-            if (create->attach && create->table && !create->has_attach_from_path && has_definition)
+            if (create->attach && create->table && has_definition)
                 return std::nullopt;
-            if (create->attach && create->has_attach_from_path)
-            {
-                const auto database = DatabaseCatalog::instance().tryGetDatabase(
-                    create->database ? create->getDatabase() : context->getCurrentDatabase());
-                if (!database || database->getUUID() == UUIDHelpers::Nil)
-                    return std::nullopt;
-            }
             if (!create->attach || has_definition)
             {
                 /// A generated name can already belong to the seed or another table or view.
@@ -4363,8 +4354,7 @@ static std::optional<VectorWithMemoryTracking<FuzzedCopy>> assignUUIDsToFuzzedCr
                 else
                 {
                     create->setTable(getNameOfFuzzedCopy(create->uuid));
-                    if (!create->attach)
-                        table_database = create->database ? create->getDatabase() : context->getCurrentDatabase();
+                    table_database = create->database ? create->getDatabase() : context->getCurrentDatabase();
                 }
                 copies.push_back({.uuid = create->uuid, .table_database = std::move(table_database)});
             }
