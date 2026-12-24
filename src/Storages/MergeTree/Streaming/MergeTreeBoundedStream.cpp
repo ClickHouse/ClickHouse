@@ -46,11 +46,13 @@ MergeTreeBoundedStream::MergeTreeBoundedStream(
     size_t requested_num_streams_,
     UInt64 max_block_size_,
     MergeTreeBoundsSubscriptionPtr subscription_,
+    WakeupFdPtr wake_,
     QuerySnapshotParticipantPtr query_snapshot_participant_,
     String step_id_)
     : IProcessor({}, {Block(*header_)})
     , header(std::move(header_))
     , subscription(std::move(subscription_))
+    , wake(std::move(wake_))
     , stream_settings(*query_info_.table_expression_modifiers->getStreamSettings())
     , reading_context(makeReadRoundContext(storage_, query_info_, std::move(context_), std::move(user_requested_columns_), requested_num_streams_, max_block_size_, header))
     , query_snapshot_participant(std::move(query_snapshot_participant_))
@@ -117,7 +119,7 @@ IProcessor::Status MergeTreeBoundedStream::handleRunningPipeline()
 
 IProcessor::Status MergeTreeBoundedStream::prepare()
 {
-    subscription->drain();
+    wake->drain();
 
     auto & output = outputs.front();
     const bool is_round_attached = !inputs.empty();
@@ -165,7 +167,7 @@ void MergeTreeBoundedStream::work()
 
 std::tuple<int, uint32_t, Int64> MergeTreeBoundedStream::scheduleForEvent()
 {
-    return {subscription->fd(), EPOLLIN | EPOLLERR, /*check_interval_ms=*/1000};
+    return {wake->fd(), EPOLLIN | EPOLLERR, /*check_interval_ms=*/1000};
 }
 
 void MergeTreeBoundedStream::updatePipeline(PipelineUpdate & update)
@@ -208,6 +210,7 @@ ProcessorPtr makeMergeTreeBoundedStream(
     size_t requested_num_streams,
     UInt64 max_block_size,
     MergeTreeBoundsSubscriptionPtr subscription,
+    WakeupFdPtr wake,
     QuerySnapshotParticipantPtr query_snapshot_participant,
     String step_id)
 {
@@ -220,13 +223,14 @@ ProcessorPtr makeMergeTreeBoundedStream(
         requested_num_streams,
         max_block_size,
         std::move(subscription),
+        std::move(wake),
         std::move(query_snapshot_participant),
         std::move(step_id));
 }
 
 #else
 
-ProcessorPtr makeMergeTreeBoundedStream(SharedHeader, const MergeTreeData &, const SelectQueryInfo &, ContextPtr, Names, size_t, UInt64, MergeTreeBoundsSubscriptionPtr, QuerySnapshotParticipantPtr, String)
+ProcessorPtr makeMergeTreeBoundedStream(SharedHeader, const MergeTreeData &, const SelectQueryInfo &, ContextPtr, Names, size_t, UInt64, MergeTreeBoundsSubscriptionPtr, WakeupFdPtr, QuerySnapshotParticipantPtr, String)
 {
     throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Streaming queries are supported only on Linux and macOS");
 }

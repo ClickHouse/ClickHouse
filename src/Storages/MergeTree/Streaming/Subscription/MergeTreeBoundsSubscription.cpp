@@ -5,9 +5,10 @@
 namespace DB
 {
 
-MergeTreeBoundsSubscription::MergeTreeBoundsSubscription(size_t query_subscriptions_count_, size_t current_subscription_index_)
+MergeTreeBoundsSubscription::MergeTreeBoundsSubscription(size_t query_subscriptions_count_, size_t current_subscription_index_, WakeupFdPtr wake_)
     : query_subscriptions_count(query_subscriptions_count_)
     , current_subscription_index(current_subscription_index_)
+    , wake(std::move(wake_))
 {
 }
 
@@ -32,7 +33,7 @@ bool MergeTreeBoundsSubscription::update(std::map<std::string, int64_t> promited
     }
 
     if (changed)
-        wake.notify();
+        wake->notify();
 
     return changed;
 }
@@ -56,7 +57,7 @@ void MergeTreeBoundsSubscription::disable()
         is_disabled = true;
     }
 
-    wake.notify();
+    wake->notify();
 }
 
 }
