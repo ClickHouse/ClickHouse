@@ -1,21 +1,14 @@
 #include <optional>
 #include <IO/S3/getObjectInfo.h>
 #include <IO/Expect404ResponseScope.h>
+#include <Common/StringUtils.h>
 
 #if USE_AWS_S3
 
-namespace ErrorCodes
-{
-    extern const int S3_ERROR;
-}
-
-
 namespace ProfileEvents
 {
-    extern const Event S3GetObject;
     extern const Event S3GetObjectTagging;
     extern const Event S3HeadObject;
-    extern const Event DiskS3GetObject;
     extern const Event DiskS3GetObjectTagging;
     extern const Event DiskS3HeadObject;
 }
@@ -48,8 +41,8 @@ namespace
 
     Aws::S3::Model::GetObjectTaggingOutcome getObjectTagging(
         const S3::Client & client,
-        const String & bucket,
-        const String & key,
+        std::string_view bucket,
+        std::string_view key,
         const String & version_id)
     {
         ProfileEvents::increment(ProfileEvents::S3GetObjectTagging);
@@ -81,11 +74,21 @@ namespace
         const auto & result = outcome.GetResult();
         ObjectInfo object_info;
         object_info.size = static_cast<size_t>(result.GetContentLength());
+        object_info.is_size_known = result.ContentLengthHasBeenSet();
+        /// GCS decompressive transcoding, see `isDecompressiveTranscodingResponse`. `PocoHTTPClient` detects it
+        /// from the response headers and marks the response in its user-defined metadata (dropping the same key
+        /// if it comes from the server). A transcoded response never has `Content-Length`.
+        const Aws::String transcoding_key(DECOMPRESSIVE_TRANSCODING_METADATA_KEY);
+        object_info.is_server_side_decompressed = !object_info.is_size_known && result.GetMetadata().contains(transcoding_key);
         object_info.last_modification_time = result.GetLastModified().Seconds();
         object_info.etag = result.GetETag();
 
         if (with_metadata)
-            object_info.metadata = result.GetMetadata();
+        {
+            object_info.metadata = objectAttributesFromAwsMap(result.GetMetadata());
+            /// The marker is not a part of the metadata of the object.
+            object_info.metadata.erase(String(DECOMPRESSIVE_TRANSCODING_METADATA_KEY));
+        }
 
         if (with_tags && result.GetTagCount() > 0)
             object_info.tags = getObjectTags(client, bucket, key, version_id);
@@ -94,10 +97,41 @@ namespace
     }
 }
 
+bool isNotFoundError(Aws::S3::S3Errors error)
+{
+    return error == Aws::S3::S3Errors::RESOURCE_NOT_FOUND || error == Aws::S3::S3Errors::NO_SUCH_KEY
+        || error == Aws::S3::S3Errors::NO_SUCH_BUCKET;
+}
+
+bool isAuthenticationError(Aws::S3::S3Errors error)
+{
+    return error == Aws::S3::S3Errors::ACCESS_DENIED
+        || error == Aws::S3::S3Errors::INVALID_ACCESS_KEY_ID
+        || error == Aws::S3::S3Errors::INVALID_SIGNATURE;
+}
+
+static std::string_view getMessageWithoutTrailingPeriod(const Aws::S3::S3Error & error)
+{
+    std::string_view message = error.GetMessage();
+    trimRight(message, '.');
+    return message;
+}
+
+static String getAuthenticationErrorHint(const Aws::S3::S3Error & error)
+{
+    if (!isAuthenticationError(error.GetErrorType()))
+        return "";
+    /// The SDK leaves the exception name empty when it guessed the error from the status code alone (no response body).
+    if (error.GetExceptionName().empty())
+        return " S3 did not say why. The credentials or permissions may be wrong, or, for a requester-pays bucket,"
+               " the `x-amz-request-payer: requester` header may be missing.";
+    return " Please check your AWS credentials and permissions.";
+}
+
 ObjectAttributes getObjectTags(
     const S3::Client & client,
-    const String & bucket,
-    const String & key,
+    std::string_view bucket,
+    std::string_view key,
     const String & version_id)
 {
     ObjectAttributes tags;
@@ -107,21 +141,19 @@ ObjectAttributes getObjectTags(
         const auto & error = tag_outcome.GetError();
         throw S3Exception(
             error.GetErrorType(),
-            "Failed to get object tags: {}. HTTP response code: {}",
-            error.GetMessage(),
-            static_cast<size_t>(error.GetResponseCode()));
+            "Failed to get object tags of key {} in bucket {}: {}. HTTP response code: {}, error type: {}.{}",
+            key,
+            bucket,
+            getMessageWithoutTrailingPeriod(error),
+            error.GetResponseCode(),
+            error.GetErrorType(),
+            getAuthenticationErrorHint(error));
     }
 
     for (const auto & tag : tag_outcome.GetResult().GetTagSet())
-        tags[tag.GetKey()] = tag.GetValue();
+        tags[String(tag.GetKey())] = tag.GetValue();
 
     return tags;
-}
-
-bool isNotFoundError(Aws::S3::S3Errors error)
-{
-    return error == Aws::S3::S3Errors::RESOURCE_NOT_FOUND || error == Aws::S3::S3Errors::NO_SUCH_KEY
-        || error == Aws::S3::S3Errors::NO_SUCH_BUCKET;
 }
 
 ObjectInfo getObjectInfoIfExists(
@@ -143,9 +175,13 @@ ObjectInfo getObjectInfoIfExists(
 
     throw S3Exception(
         error.GetErrorType(),
-        "Failed to get object info: {}. HTTP response code: {}",
-        error.GetMessage(),
-        static_cast<size_t>(error.GetResponseCode()));
+        "Failed to get object info for key {} in bucket {}: {}. HTTP response code: {}, error type: {}.{}",
+        key,
+        bucket,
+        getMessageWithoutTrailingPeriod(error),
+        error.GetResponseCode(),
+        error.GetErrorType(),
+        getAuthenticationErrorHint(error));
 }
 
 ObjectInfo getObjectInfo(
@@ -165,9 +201,13 @@ ObjectInfo getObjectInfo(
 
     throw S3Exception(
         error.GetErrorType(),
-        "Failed to get object info: {}. HTTP response code: {}",
-        error.GetMessage(),
-        static_cast<size_t>(error.GetResponseCode()));
+        "Failed to get object info for key {} in bucket {}: {}. HTTP response code: {}, error type: {}.{}",
+        key,
+        bucket,
+        getMessageWithoutTrailingPeriod(error),
+        error.GetResponseCode(),
+        error.GetErrorType(),
+        getAuthenticationErrorHint(error));
 }
 
 size_t getObjectSize(
@@ -196,8 +236,9 @@ bool objectExists(
         return false;
 
     throw S3Exception(error.GetErrorType(),
-        "Failed to check existence of key {} in bucket {}: {}. HTTP response code: {}, error type: {}",
-        key, bucket, error.GetMessage(), static_cast<size_t>(error.GetResponseCode()), error.GetErrorType());
+        "Failed to check existence of key {} in bucket {}: {}. HTTP response code: {}, error type: {}.{}",
+        key, bucket, getMessageWithoutTrailingPeriod(error), error.GetResponseCode(),
+        error.GetErrorType(), getAuthenticationErrorHint(error));
 }
 
 void checkObjectExists(

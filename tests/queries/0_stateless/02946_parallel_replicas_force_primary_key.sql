@@ -1,3 +1,5 @@
+-- Parallel replicas partition key ranges depend on primary key direction
+SET force_primary_key_reverse_order = 0;
 DROP TABLE IF EXISTS t1 SYNC;
 DROP TABLE IF EXISTS t2 SYNC;
 DROP TABLE IF EXISTS t3 SYNC;
@@ -25,6 +27,7 @@ ORDER BY k
 SETTINGS force_primary_key = 1, enable_parallel_replicas = 0;
 
 -- parallel replicas, primary key is used
+SET automatic_parallel_replicas_mode = 0;
 SET enable_parallel_replicas=1, max_parallel_replicas=3, cluster_for_parallel_replicas='test_cluster_one_shard_three_replicas_localhost';
 SELECT
     k,

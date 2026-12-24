@@ -8,6 +8,7 @@
 #include <AggregateFunctions/IAggregateFunction.h>
 #include <Columns/ColumnsNumber.h>
 #include <Common/assert_cast.h>
+#include <base/arithmeticOverflow.h>
 
 #include <cmath>
 
@@ -57,23 +58,35 @@ bool areComparable(UInt64 a, UInt64 b)
   */
 struct AggregateFunctionVarianceData
 {
-    void update(const IColumn & column, size_t row_num)
+    void ALWAYS_INLINE update(Float64 val)
     {
-        Float64 val = column.getFloat64(row_num);
-        Float64 delta = val - mean;
-
+        const Float64 delta = val - mean;
         ++count;
         mean += delta / static_cast<Float64>(count);
         m2 += delta * (val - mean);
     }
 
+    void update(const IColumn & column, size_t row_num)
+    {
+        update(column.getFloat64(row_num));
+    }
+
     void mergeWith(const AggregateFunctionVarianceData & source)
     {
-        UInt64 total_count = count + source.count;
-        if (total_count == 0)
+        if (source.count == 0)
             return;
 
-        Float64 factor = static_cast<Float64>(count * source.count) / static_cast<Float64>(total_count);
+        /// With an empty side, `delta * delta * factor` is `x * 0`, which is NaN when `delta * delta` overflows.
+        if (count == 0)
+        {
+            *this = source;
+            return;
+        }
+
+        /// The count is a modular `UInt64` sum of the partial counts, as for `count`.
+        UInt64 total_count = common::addIgnoreOverflow(count, source.count);
+
+        Float64 factor = static_cast<Float64>(count) * static_cast<Float64>(source.count) / static_cast<Float64>(total_count);
         Float64 delta = mean - source.mean;
 
         if (areComparable(count, source.count))
@@ -88,15 +101,15 @@ struct AggregateFunctionVarianceData
     void serialize(WriteBuffer & buf) const
     {
         writeVarUInt(count, buf);
-        writeBinary(mean, buf);
-        writeBinary(m2, buf);
+        writeBinaryLittleEndian(mean, buf);
+        writeBinaryLittleEndian(m2, buf);
     }
 
     void deserialize(ReadBuffer & buf)
     {
         readVarUInt(count, buf);
-        readBinary(mean, buf);
-        readBinary(m2, buf);
+        readBinaryLittleEndian(mean, buf);
+        readBinaryLittleEndian(m2, buf);
     }
 
     UInt64 count = 0;
@@ -136,8 +149,6 @@ private:
     {
         if (count == 0)
             return std::numeric_limits<Float64>::infinity();
-        if (count == 1)
-            return 0.0;
         return m2 / static_cast<Float64>(count);
     }
 
@@ -160,7 +171,7 @@ private:
 
 public:
     explicit AggregateFunctionVariance(VarKind kind_, const DataTypePtr & arg)
-        : IAggregateFunctionDataHelper<AggregateFunctionVarianceData, AggregateFunctionVariance>({arg}, {}, std::make_shared<DataTypeFloat64>()),
+        : IAggregateFunctionDataHelper<AggregateFunctionVarianceData, AggregateFunctionVariance>({arg}, {}, make_intrusive<DataTypeFloat64>()),
         kind(kind_)
     {
     }
@@ -183,7 +194,35 @@ public:
         data(place).update(*columns[0], row_num);
     }
 
-    void merge(AggregateDataPtr __restrict place, ConstAggregateDataPtr rhs, Arena *) const override
+    void addBatchSinglePlace(size_t row_begin, size_t row_end, AggregateDataPtr __restrict place, const IColumn ** columns, Arena * arena, ssize_t if_argument_pos) const override
+    {
+        if (if_argument_pos >= 0)
+        {
+            IAggregateFunctionDataHelper::addBatchSinglePlace(row_begin, row_end, place, columns, arena, if_argument_pos);
+            return;
+        }
+
+        if (const auto * col = typeid_cast<const ColumnFloat64 *>(columns[0]))
+        {
+            const Float64 * __restrict data_ptr = col->getData().data();
+            auto & state = data(place);
+
+            /// Devirtualizing this loop allows the compiler to keep intermediate values in registers
+            /// and utilize FMA, rather than forcing a 64-bit memory store on every row.
+            /// This alters the floating-point result at the ULP level, which is mathematically
+            /// acceptable but causes a known divergence in cross-engine SQLLogic tests against SQLite.
+            for (size_t i = row_begin; i < row_end; ++i)
+                state.update(data_ptr[i]);
+        }
+        else
+        {
+            auto & state = data(place);
+            for (size_t i = row_begin; i < row_end; ++i)
+                state.update(*columns[0], i);
+        }
+    }
+
+    void mergeImpl(AggregateDataPtr __restrict place, ConstAggregateDataPtr rhs, Arena *) const override
     {
         data(place).mergeWith(data(rhs));
     }
@@ -234,14 +273,14 @@ struct BaseCovarianceData<true>
 
     void serialize(WriteBuffer & buf) const
     {
-        writeBinary(left_m2, buf);
-        writeBinary(right_m2, buf);
+        writeBinaryLittleEndian(left_m2, buf);
+        writeBinaryLittleEndian(right_m2, buf);
     }
 
     void deserialize(ReadBuffer & buf)
     {
-        readBinary(left_m2, buf);
-        readBinary(right_m2, buf);
+        readBinaryLittleEndian(left_m2, buf);
+        readBinaryLittleEndian(right_m2, buf);
     }
 
     Float64 left_m2 = 0.0;
@@ -285,11 +324,19 @@ struct CovarianceData : public BaseCovarianceData<compute_marginal_moments>
 
     void mergeWith(const CovarianceData & source)
     {
-        UInt64 total_count = count + source.count;
-        if (total_count == 0)
+        if (source.count == 0)
             return;
 
-        Float64 factor = static_cast<Float64>(count * source.count) / static_cast<Float64>(total_count);
+        /// With an empty side, `left_delta * right_delta * factor` is `x * 0`, which is NaN when `left_delta * right_delta` overflows.
+        if (count == 0)
+        {
+            *this = source;
+            return;
+        }
+
+        UInt64 total_count = common::addIgnoreOverflow(count, source.count);
+
+        Float64 factor = static_cast<Float64>(count) * static_cast<Float64>(source.count) / static_cast<Float64>(total_count);
         Float64 left_delta = left_mean - source.left_mean;
         Float64 right_delta = right_mean - source.right_mean;
 
@@ -320,18 +367,18 @@ struct CovarianceData : public BaseCovarianceData<compute_marginal_moments>
     void serialize(WriteBuffer & buf) const
     {
         writeVarUInt(count, buf);
-        writeBinary(left_mean, buf);
-        writeBinary(right_mean, buf);
-        writeBinary(co_moment, buf);
+        writeBinaryLittleEndian(left_mean, buf);
+        writeBinaryLittleEndian(right_mean, buf);
+        writeBinaryLittleEndian(co_moment, buf);
         Base::serialize(buf);
     }
 
     void deserialize(ReadBuffer & buf)
     {
         readVarUInt(count, buf);
-        readBinary(left_mean, buf);
-        readBinary(right_mean, buf);
-        readBinary(co_moment, buf);
+        readBinaryLittleEndian(left_mean, buf);
+        readBinaryLittleEndian(right_mean, buf);
+        readBinaryLittleEndian(co_moment, buf);
         Base::deserialize(buf);
     }
 
@@ -368,8 +415,6 @@ private:
     {
         if (count == 0)
             return std::numeric_limits<Float64>::infinity();
-        if (count == 1)
-            return 0.0;
         return co_moment / static_cast<Float64>(count);
     }
 
@@ -399,12 +444,12 @@ private:
 public:
     explicit AggregateFunctionCovariance(CovarKind kind_, const DataTypes & args) : IAggregateFunctionDataHelper<
         CovarianceData<compute_marginal_moments>,
-        AggregateFunctionCovariance<compute_marginal_moments>>(args, {}, std::make_shared<DataTypeFloat64>()),
+        AggregateFunctionCovariance<compute_marginal_moments>>(args, {}, make_intrusive<DataTypeFloat64>()),
         kind(kind_)
     {
     }
 
-    String getName() const override
+    [[nodiscard]] String getName() const override
     {
         switch (kind)
         {
@@ -414,14 +459,14 @@ public:
         }
     }
 
-    bool allocatesMemoryInArena() const override { return false; }
+    [[nodiscard]] bool allocatesMemoryInArena() const override { return false; }
 
     void add(AggregateDataPtr __restrict place, const IColumn ** columns, size_t row_num, Arena *) const override
     {
         this->data(place).update(*columns[0], *columns[1], row_num);
     }
 
-    void merge(AggregateDataPtr __restrict place, ConstAggregateDataPtr rhs, Arena *) const override
+    void mergeImpl(AggregateDataPtr __restrict place, ConstAggregateDataPtr rhs, Arena *) const override
     {
         this->data(place).mergeWith(this->data(rhs));
     }
@@ -476,13 +521,14 @@ AggregateFunctionPtr createAggregateFunctionStatisticsBinary(
 
 }
 
+void registerAggregateFunctionsStatisticsStable(AggregateFunctionFactory & factory);
 void registerAggregateFunctionsStatisticsStable(AggregateFunctionFactory & factory)
 {
     /// varSampStable documentation
     FunctionDocumentation::Description description_varSampStable = R"(
-Calculate the sample variance of a data set. Unlike [`varSamp`](https://clickhouse.com/docs/sql-reference/aggregate-functions/reference/varsamp), this function uses a [numerically stable](https://en.wikipedia.org/wiki/Numerical_stability) algorithm. It works slower but provides a lower computational error.
+Calculate the sample variance of a data set. Unlike [`varSamp`](/reference/functions/aggregate-functions/varSamp), this function uses a [numerically stable](https://en.wikipedia.org/wiki/Numerical_stability) algorithm. It works slower but provides a lower computational error.
 
-The sample variance is calculated using the same formula as [`varSamp`](https://clickhouse.com/docs/sql-reference/aggregate-functions/reference/varsamp):
+The sample variance is calculated using the same formula as [`varSamp`](/reference/functions/aggregate-functions/varSamp):
 
 $$
 \frac{\Sigma{(x - \bar{x})^2}}{n-1}
@@ -536,14 +582,13 @@ SELECT round(varSampStable(x),3) AS var_samp_stable FROM test_data;
             assertUnary(name, argument_types);
             return std::make_shared<AggregateFunctionVariance>(VarKind::varSampStable, argument_types[0]);
         },
-        {},
         documentation_varSampStable
     });
 
     /// varPopStable documentation
     FunctionDocumentation::Description description_varPopStable = R"(
 Returns the population variance.
-Unlike [`varPop`](https://clickhouse.com/docs/sql-reference/aggregate-functions/reference/varpop), this function uses a [numerically stable](https://en.wikipedia.org/wiki/Numerical_stability) algorithm.
+Unlike [`varPop`](/reference/functions/aggregate-functions/varPop), this function uses a [numerically stable](https://en.wikipedia.org/wiki/Numerical_stability) algorithm.
 It works slower but provides a lower computational error.
     )";
     FunctionDocumentation::Syntax syntax_varPopStable = R"(
@@ -589,12 +634,11 @@ FROM test_data;
             assertUnary(name, argument_types);
             return std::make_shared<AggregateFunctionVariance>(VarKind::varPopStable, argument_types[0]);
         },
-        {},
         documentation_varPopStable
     });
 
     FunctionDocumentation::Description description_stddevSampStable = R"(
-The result is equal to the square root of [varSamp](../../../sql-reference/aggregate-functions/reference/varSamp.md). Unlike [stddevSamp](../reference/stddevSamp.md) this function uses a numerically stable algorithm. It works slower but provides a lower computational error.
+The result is equal to the square root of [varSamp](/reference/functions/aggregate-functions/varSamp). Unlike [stddevSamp](/reference/functions/aggregate-functions/stddevSamp) this function uses a numerically stable algorithm. It works slower but provides a lower computational error.
     )";
     FunctionDocumentation::Syntax syntax_stddevSampStable = R"(
 stddevSampStable(x)
@@ -637,10 +681,10 @@ FROM test_data;
         assertNoParameters(name, parameters);
         assertUnary(name, argument_types);
         return std::make_shared<AggregateFunctionVariance>(VarKind::stddevSampStable, argument_types[0]);
-    }, {}, documentation_stddevSampStable});
+    }, documentation_stddevSampStable});
 
     FunctionDocumentation::Description description_stddevPopStable = R"(
-The result is equal to the square root of [varPop](../../../sql-reference/aggregate-functions/reference/varPop.md). Unlike [stddevPop](../reference/stddevPop.md), this function uses a numerically stable algorithm. It works slower but provides a lower computational error.
+The result is equal to the square root of [varPop](/reference/functions/aggregate-functions/varPop). Unlike [stddevPop](/reference/functions/aggregate-functions/stddevPop), this function uses a numerically stable algorithm. It works slower but provides a lower computational error.
     )";
     FunctionDocumentation::Syntax syntax_stddevPopStable = R"(
 stddevPopStable(x)
@@ -683,7 +727,7 @@ FROM test_data;
         assertNoParameters(name, parameters);
         assertUnary(name, argument_types);
         return std::make_shared<AggregateFunctionVariance>(VarKind::stddevPopStable, argument_types[0]);
-    }, {}, documentation_stddevPopStable});
+    }, documentation_stddevPopStable});
 
     FunctionDocumentation::Description covarSampStable_description = R"(
 Calculates the sample covariance:
@@ -694,7 +738,7 @@ $$
 
 <br/>
 
-It is similar to [`covarSamp`](../reference/covarsamp.md) but uses a numerically stable algorithm.
+It is similar to [`covarSamp`](/reference/functions/aggregate-functions/covarSamp) but uses a numerically stable algorithm.
 As a result, `covarSampStable` is slower than `covarSamp` but provides a lower computational error.
     )";
     FunctionDocumentation::Syntax covarSampStable_syntax = "covarSampStable(x, y)";
@@ -757,7 +801,6 @@ FROM
             assertBinary(name, argument_types);
             return std::make_shared<AggregateFunctionCovariance<false>>(CovarKind::covarSampStable, argument_types);
         },
-        {},
         covarSampStable_documentation
     });
 
@@ -770,7 +813,7 @@ $$
 
 <br/>
 
-It is similar to the [`covarPop`](../reference/covarpop.md) function, but uses a numerically stable algorithm. As a result, `covarPopStable` is slower than `covarPop` but produces a more accurate result.
+It is similar to the [`covarPop`](/reference/functions/aggregate-functions/covarPop) function, but uses a numerically stable algorithm. As a result, `covarPopStable` is slower than `covarPop` but produces a more accurate result.
     )";
     FunctionDocumentation::Syntax covarPopStable_syntax = "covarPopStable(x, y)";
     FunctionDocumentation::Arguments covarPopStable_arguments = {
@@ -808,7 +851,6 @@ FROM series
             assertBinary(name, argument_types);
             return std::make_shared<AggregateFunctionCovariance<false>>(CovarKind::covarPopStable, argument_types);
         },
-        {},
         covarPopStable_documentation
     });
 
@@ -821,7 +863,7 @@ $$
 
 <br/>
 
-Similar to the [`corr`](../reference/corr.md) function, but uses a numerically stable algorithm.
+Similar to the [`corr`](/reference/functions/aggregate-functions/corr) function, but uses a numerically stable algorithm.
 As a result, `corrStable` is slower than `corr` but produces a more accurate result.
     )";
     FunctionDocumentation::Syntax corrStable_syntax = "corrStable(x, y)";
@@ -867,7 +909,6 @@ FROM series
             assertBinary(name, argument_types);
             return std::make_shared<AggregateFunctionCovariance<true>>(CovarKind::corrStable, argument_types);
         },
-        AggregateFunctionProperties{},
         corrStable_documentation
     });
 }

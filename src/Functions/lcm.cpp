@@ -2,26 +2,10 @@
 #include <Functions/FunctionBinaryArithmetic.h>
 #include <Functions/GCDLCMImpl.h>
 
+#include <base/arithmeticOverflow.h>
+#include <base/extended_types.h>
+
 #include <boost/integer/common_factor.hpp>
-
-
-namespace abs_impl
-{
-
-template <typename T>
-constexpr T abs(T value) noexcept
-{
-    if constexpr (std::is_signed_v<T>)
-    {
-        if (value >= 0 || value == std::numeric_limits<T>::min())
-            return value;
-        return static_cast<T>(-value);
-    }
-    else
-        return value;
-}
-
-}
 
 
 namespace DB
@@ -49,11 +33,13 @@ struct LCMImpl : public GCDLCMImpl<A, B, LCMImpl<A, B>, NameLCM>
           * (example: throw an exception or overflow in implementation specific way).
           */
 
-        Unsigned val1 = abs_impl::abs<Int>(a) / boost::integer::gcd(Int(a), Int(b)); // NOLINT(clang-analyzer-core.UndefinedBinaryOperatorResult)
-        Unsigned val2 = abs_impl::abs<Int>(b);
+        using Base = GCDLCMImpl<A, B, LCMImpl<A, B>, NameLCM>;
+        const Unsigned abs_a = Base::absoluteValue(a);
+        const Unsigned val2 = Base::absoluteValue(b);
+        const Unsigned val1 = static_cast<Unsigned>(abs_a / boost::integer::gcd(abs_a, val2)); // NOLINT(clang-analyzer-core.UndefinedBinaryOperatorResult)
 
         /// Overflow in implementation specific way.
-        return ResultType(val1 * val2);
+        return ResultType(common::mulIgnoreOverflow(val1, val2));
     }
 };
 
@@ -77,8 +63,8 @@ An exception is thrown when dividing by zero or when dividing a minimal negative
     FunctionDocumentation::ReturnedValue returned_value = {"Returns the least common multiple of `x` and `y`.", {"(U)Int*"}};
     FunctionDocumentation::Examples example = {{"Usage example", "SELECT lcm(6, 8)", "24"}};
     FunctionDocumentation::IntroducedIn introduced_in = {1, 1};
-    FunctionDocumentation::Category categories = FunctionDocumentation::Category::Arithmetic;
-    FunctionDocumentation documentation = {description, syntax, arguments, {}, returned_value, example, introduced_in, categories};
+    FunctionDocumentation::Category category = FunctionDocumentation::Category::Arithmetic;
+    FunctionDocumentation documentation = {description, syntax, arguments, {}, returned_value, example, introduced_in, category};
 
     factory.registerFunction<FunctionLCM>(documentation);
 }

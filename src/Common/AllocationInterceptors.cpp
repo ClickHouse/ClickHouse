@@ -1,9 +1,7 @@
-#include <cassert>
 #include <new>
 #include "config.h"
 
 #include <Common/memory.h>
-#include <Common/AllocationInterceptors.h>
 
 #if defined(OS_DARWIN) && (USE_JEMALLOC)
 /// In case of OSX jemalloc register itself as a default zone allocator.
@@ -23,6 +21,8 @@
 extern "C"
 {
     extern void zone_register();
+    /// Wrap the default (jemalloc) malloc zone's callbacks so raw C allocations are tracked. Defined in malloc.cpp.
+    void initializeJemallocZoneMemoryTracking();
 }
 
 static struct InitializeJemallocZoneAllocatorForOSX
@@ -39,6 +39,8 @@ static struct InitializeJemallocZoneAllocatorForOSX
         {
             free(ptr);
         }
+        /// jemalloc is now the default zone; wrap its callbacks for memory tracking.
+        initializeJemallocZoneMemoryTracking();
     }
 } initializeJemallocZoneAllocatorForOSX;
 #endif
@@ -47,13 +49,24 @@ static struct InitializeJemallocZoneAllocatorForOSX
 /// @sa https://en.cppreference.com/w/cpp/memory/new/operator_new
 ///     https://en.cppreference.com/w/cpp/memory/new/operator_delete
 
+/// The array forms do the same as the scalar forms, and they call them instead of repeating their code. The calls are
+/// not inlined, so an array form is a jump to the scalar one. If the code were repeated, the functions would be
+/// identical, and the merging of identical functions in the ThinLTO backend (`ENABLE_MERGE_FUNCTIONS`) keeps the one
+/// with the smaller mangled name and makes the other one a jump to it. The smaller names are the ones of the array
+/// forms (`_Znam` < `_Znwm`, `_ZdaPvm` < `_ZdlPvm`), so every `new` and `delete` would go through a jump.
+
 /// new
 
 void * operator new(std::size_t size)
 {
     AllocationTrace trace;
     std::size_t actual_size = Memory::trackMemory(size, trace);
-    void * ptr = Memory::newImpl(size);
+    void * ptr = Memory::newNoExcept(size);
+    if (!ptr) [[unlikely]]
+    {
+        [[maybe_unused]] auto rollback_trace = CurrentMemoryTracker::free(actual_size);
+        throw std::bad_alloc{};
+    }
     trace.onAlloc(ptr, actual_size);
     return ptr;
 }
@@ -62,63 +75,62 @@ void * operator new(std::size_t size, std::align_val_t align)
 {
     AllocationTrace trace;
     std::size_t actual_size = Memory::trackMemory(size, trace, align);
-    void * ptr = Memory::newImpl(size, align);
+    void * ptr = Memory::newNoExcept(size, align);
+    if (!ptr) [[unlikely]]
+    {
+        [[maybe_unused]] auto rollback_trace = CurrentMemoryTracker::free(actual_size);
+        throw std::bad_alloc{};
+    }
     trace.onAlloc(ptr, actual_size);
     return ptr;
 }
 
 void * operator new[](std::size_t size)
 {
-    AllocationTrace trace;
-    std::size_t actual_size = Memory::trackMemory(size, trace);
-    void * ptr =  Memory::newImpl(size);
-    trace.onAlloc(ptr, actual_size);
-    return ptr;
+    [[clang::noinline]] return operator new(size);
 }
 
 void * operator new[](std::size_t size, std::align_val_t align)
 {
-    AllocationTrace trace;
-    std::size_t actual_size = Memory::trackMemory(size, trace, align);
-    void * ptr = Memory::newImpl(size, align);
-    trace.onAlloc(ptr, actual_size);
-    return ptr;
+    [[clang::noinline]] return operator new(size, align);
 }
 
 void * operator new(std::size_t size, const std::nothrow_t &) noexcept
 {
     AllocationTrace trace;
-    std::size_t actual_size = Memory::trackMemory(size, trace);
+    std::size_t actual_size = Memory::trackMemory(size, trace, std::nothrow);
     void * ptr = Memory::newNoExcept(size);
+    if (!ptr) [[unlikely]]
+    {
+        [[maybe_unused]] auto rollback_trace = CurrentMemoryTracker::free(actual_size);
+        return nullptr;
+    }
     trace.onAlloc(ptr, actual_size);
     return ptr;
 }
 
-void * operator new[](std::size_t size, const std::nothrow_t &) noexcept
+void * operator new[](std::size_t size, const std::nothrow_t & tag) noexcept
 {
-    AllocationTrace trace;
-    std::size_t actual_size = Memory::trackMemory(size, trace);
-    void * ptr = Memory::newNoExcept(size);
-    trace.onAlloc(ptr, actual_size);
-    return ptr;
+    [[clang::noinline]] return operator new(size, tag);
 }
 
 void * operator new(std::size_t size, std::align_val_t align, const std::nothrow_t &) noexcept
 {
     AllocationTrace trace;
-    std::size_t actual_size = Memory::trackMemory(size, trace, align);
+    std::size_t actual_size = Memory::trackMemory(size, trace, std::nothrow, align);
     void * ptr = Memory::newNoExcept(size, align);
+    if (!ptr) [[unlikely]]
+    {
+        [[maybe_unused]] auto rollback_trace = CurrentMemoryTracker::free(actual_size);
+        return nullptr;
+    }
     trace.onAlloc(ptr, actual_size);
     return ptr;
 }
 
-void * operator new[](std::size_t size, std::align_val_t align, const std::nothrow_t &) noexcept
+void * operator new[](std::size_t size, std::align_val_t align, const std::nothrow_t & tag) noexcept
 {
-    AllocationTrace trace;
-    std::size_t actual_size = Memory::trackMemory(size, trace, align);
-    void * ptr = Memory::newNoExcept(size, align);
-    trace.onAlloc(ptr, actual_size);
-    return ptr;
+    [[clang::noinline]] return operator new(size, align, tag);
 }
 
 /// delete
@@ -150,19 +162,22 @@ void operator delete(void * ptr, std::align_val_t align) noexcept
 
 void operator delete[](void * ptr) noexcept
 {
-    AllocationTrace trace;
-    std::size_t actual_size = Memory::untrackMemory(ptr, trace);
-    trace.onFree(ptr, actual_size);
-    Memory::deleteImpl(ptr);
+    [[clang::noinline]] operator delete(ptr);
 }
 
 void operator delete[](void * ptr, std::align_val_t align) noexcept
 {
-    AllocationTrace trace;
-    std::size_t actual_size = Memory::untrackMemory(ptr, trace, 0, align);
-    trace.onFree(ptr, actual_size);
-    Memory::deleteImpl(ptr);
+    [[clang::noinline]] operator delete(ptr, align);
 }
+
+/// The sized forms exist only where the compiler emits calls to them. clang enables sized
+/// deallocation by default when targeting Linux and macOS, but not Windows - the Microsoft
+/// runtime's ABI has no sized `operator delete`, and clang applies that to every Windows target,
+/// mingw-w64 included. Where the feature is off, the compiler always calls the unsized forms
+/// above, which do the same accounting by asking the allocator for the size instead of being
+/// told it, so nothing goes untracked; defining these anyway would just be four functions that
+/// the standard library has not declared and nothing can call.
+#if defined(__cpp_sized_deallocation)
 
 void operator delete(void * ptr, std::size_t size) noexcept
 {
@@ -182,166 +197,12 @@ void operator delete(void * ptr, std::size_t size, std::align_val_t align) noexc
 
 void operator delete[](void * ptr, std::size_t size) noexcept
 {
-    AllocationTrace trace;
-    std::size_t actual_size = Memory::untrackMemory(ptr, trace, size);
-    trace.onFree(ptr, actual_size);
-    Memory::deleteSized(ptr, size);
+    [[clang::noinline]] operator delete(ptr, size);
 }
 
 void operator delete[](void * ptr, std::size_t size, std::align_val_t align) noexcept
 {
-    AllocationTrace trace;
-    std::size_t actual_size = Memory::untrackMemory(ptr, trace, size, align);
-    trace.onFree(ptr, actual_size);
-    Memory::deleteSized(ptr, size, align);
+    [[clang::noinline]] operator delete(ptr, size, align);
 }
 
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wreserved-identifier"
-
-extern "C" void * __wrap_malloc(size_t size) // NOLINT
-{
-    AllocationTrace trace;
-    std::size_t actual_size = Memory::trackMemoryFromC(size, trace);
-    void * ptr = __real_malloc(size);
-    if (unlikely(!ptr))
-    {
-        trace = CurrentMemoryTracker::free(actual_size);
-        return nullptr;
-    }
-    trace.onAlloc(ptr, actual_size);
-    return ptr;
-}
-
-extern "C" void * __wrap_calloc(size_t number_of_members, size_t size) // NOLINT
-{
-    size_t real_size = 0;
-    if (__builtin_mul_overflow(number_of_members, size, &real_size))
-        return nullptr;
-
-    AllocationTrace trace;
-    size_t actual_size = Memory::trackMemoryFromC(real_size, trace);
-    void * res = __real_calloc(number_of_members, size);
-    if (unlikely(!res))
-    {
-        trace = CurrentMemoryTracker::free(actual_size);
-        return nullptr;
-    }
-    trace.onAlloc(res, actual_size);
-    return res;
-}
-
-extern "C" void * __wrap_realloc(void * ptr, size_t size) // NOLINT
-{
-    if (ptr)
-    {
-        AllocationTrace trace;
-        size_t actual_size = Memory::untrackMemory(ptr, trace);
-        trace.onFree(ptr, actual_size);
-    }
-    AllocationTrace trace;
-    size_t actual_size = Memory::trackMemoryFromC(size, trace);
-    void * res = __real_realloc(ptr, size);
-    if (unlikely(!res))
-    {
-        trace = CurrentMemoryTracker::free(actual_size);
-        return nullptr;
-    }
-    trace.onAlloc(res, actual_size);
-    return res;
-}
-
-extern "C" int __wrap_posix_memalign(void ** memptr, size_t alignment, size_t size) // NOLINT
-{
-    AllocationTrace trace;
-    size_t actual_size = Memory::trackMemoryFromC(size, trace, static_cast<std::align_val_t>(alignment));
-    int res = __real_posix_memalign(memptr, alignment, size);
-    if (unlikely(res != 0))
-    {
-        trace = CurrentMemoryTracker::free(actual_size);
-        return res;
-    }
-    trace.onAlloc(*memptr, actual_size);
-    return res;
-}
-
-extern "C" void * __wrap_aligned_alloc(size_t alignment, size_t size) // NOLINT
-{
-    AllocationTrace trace;
-    size_t actual_size = Memory::trackMemoryFromC(size, trace, static_cast<std::align_val_t>(alignment));
-    void * res = __real_aligned_alloc(alignment, size);
-    if (unlikely(!res))
-    {
-        trace = CurrentMemoryTracker::free(actual_size);
-        return nullptr;
-    }
-    trace.onAlloc(res, actual_size);
-    return res;
-}
-
-#if !defined(OS_FREEBSD)
-extern "C" void * __wrap_valloc(size_t size) // NOLINT
-{
-    AllocationTrace trace;
-    size_t actual_size = Memory::trackMemoryFromC(size, trace);
-    void * res = __real_valloc(size);
-    if (unlikely(!res))
-    {
-        trace = CurrentMemoryTracker::free(actual_size);
-        return nullptr;
-    }
-    trace.onAlloc(res, actual_size);
-    return res;
-}
 #endif
-
-extern "C" void * __wrap_reallocarray(void * ptr, size_t number_of_members, size_t size) // NOLINT
-{
-    size_t real_size = 0;
-    if (__builtin_mul_overflow(number_of_members, size, &real_size))
-        return nullptr;
-
-    return __wrap_realloc(ptr, real_size);
-}
-
-extern "C" void __wrap_free(void * ptr) // NOLINT
-{
-    AllocationTrace trace;
-    size_t actual_size = Memory::untrackMemory(ptr, trace);
-    trace.onFree(ptr, actual_size);
-    __real_free(ptr);
-}
-
-#if !defined(OS_DARWIN) && !defined(OS_FREEBSD)
-extern "C" void * __wrap_memalign(size_t alignment, size_t size) // NOLINT
-{
-    AllocationTrace trace;
-    size_t actual_size = Memory::trackMemoryFromC(size, trace, static_cast<std::align_val_t>(alignment));
-    void * res = __real_memalign(alignment, size);
-    if (unlikely(!res))
-    {
-        trace = CurrentMemoryTracker::free(actual_size);
-        return nullptr;
-    }
-    trace.onAlloc(res, actual_size);
-    return res;
-}
-#endif
-
-#if !defined(USE_MUSL) && defined(OS_LINUX)
-extern "C" void * __wrap_pvalloc(size_t size) // NOLINT
-{
-    AllocationTrace trace;
-    size_t actual_size = Memory::trackMemoryFromC(size, trace);
-    void * res = __real_pvalloc(size);
-    if (unlikely(!res))
-    {
-        trace = CurrentMemoryTracker::free(actual_size);
-        return nullptr;
-    }
-    trace.onAlloc(res, actual_size);
-    return res;
-}
-#endif
-
-#pragma clang diagnostic pop

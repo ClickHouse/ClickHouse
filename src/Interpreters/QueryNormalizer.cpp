@@ -10,6 +10,7 @@
 #include <Parsers/ASTQueryParameter.h>
 #include <Parsers/ASTTablesInSelectQuery.h>
 #include <Parsers/ASTInterpolateElement.h>
+#include <Parsers/ASTColumnsTransformers.h>
 #include <Common/quoteString.h>
 
 namespace DB
@@ -24,6 +25,7 @@ extern const SettingsBool prefer_column_name_to_alias;
 
 namespace ErrorCodes
 {
+    extern const int TOO_BIG_AST;
     extern const int TOO_DEEP_AST;
     extern const int CYCLIC_ALIASES;
     extern const int UNKNOWN_QUERY_PARAMETER;
@@ -78,6 +80,25 @@ private:
 };
 
 
+namespace
+{
+
+/// Returns a copy of the aliased expression that is put instead of an identifier. The size is checked before
+/// the copy, and for all the copies together: an expression that is used many times fits alone, but its copies do not.
+ASTPtr cloneAliasedExpression(const ASTPtr & alias_node, QueryNormalizer::Data & data)
+{
+    const size_t max_elements = data.settings.max_expanded_ast_elements;
+
+    /// The copy replaces one element.
+    data.expanded_elements += alias_node->checkSize(max_elements) - 1;
+    if (data.expanded_elements > max_elements)
+        throw Exception(ErrorCodes::TOO_BIG_AST, "AST is too big after the expansion of aliases. Maximum: {}", max_elements);
+
+    return alias_node->clone();
+}
+
+}
+
 void QueryNormalizer::visit(ASTIdentifier & node, ASTPtr & ast, Data & data)
 {
     /// We do handle cycles via tracking current_asts
@@ -130,9 +151,7 @@ void QueryNormalizer::visit(ASTIdentifier & node, ASTPtr & ast, Data & data)
             if (!is_cycle)
             {
                 /// In a construct like "a AS b", where a is an alias, you must set alias b to the result of substituting alias a.
-                /// Check size of the alias before cloning too large alias AST
-                alias_node->checkSize(data.settings.max_expanded_ast_elements);
-                ast = alias_node->clone();
+                ast = cloneAliasedExpression(alias_node, data);
                 ast->setAlias(node_alias);
 
                 /// If the cloned AST was finished, this one should also be considered finished
@@ -147,10 +166,8 @@ void QueryNormalizer::visit(ASTIdentifier & node, ASTPtr & ast, Data & data)
         }
         else
         {
-            /// Check size of the alias before cloning too large alias AST
-            alias_node->checkSize(data.settings.max_expanded_ast_elements);
             auto alias_name = ast->getAliasOrColumnName();
-            ast = alias_node->clone();
+            ast = cloneAliasedExpression(alias_node, data);
             ast->setAlias(alias_name);
 
             /// If the cloned AST was finished, this one should also be considered finished
@@ -186,7 +203,19 @@ void QueryNormalizer::visit(ASTTablesInSelectQueryElement & node, const ASTPtr &
 static bool needVisitChild(const ASTPtr & child)
 {
     /// exclude interpolate elements - they are not subject for normalization and will be processed in filling transform
-    return !(child->as<ASTSelectQuery>() || child->as<ASTTableExpression>() || child->as<ASTInterpolateElement>());
+    if (child->as<ASTSelectQuery>() || child->as<ASTTableExpression>() || child->as<ASTInterpolateElement>())
+        return false;
+
+    /// Column transformer children (EXCEPT, REPLACE, APPLY) contain column name references
+    /// that must not be substituted with alias expressions. For example, in
+    /// `SELECT * EXCEPT (Budget), toFloat64(Budget) AS Budget FROM t`, the `Budget` inside
+    /// EXCEPT refers to a column name to exclude, not to the alias `Budget`.
+    /// If the normalizer replaces it, the downstream ASTColumnsExceptTransformer::transform
+    /// will encounter a non-ASTIdentifier child and throw a LOGICAL_ERROR.
+    if (child->as<IASTColumnsTransformer>())
+        return false;
+
+    return true;
 }
 
 /// special visitChildren() for ASTSelectQuery

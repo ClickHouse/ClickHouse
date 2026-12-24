@@ -4,6 +4,7 @@
 #include <Core/Field.h>
 #include <Parsers/Prometheus/PrometheusQueryResultType.h>
 #include <fmt/format.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 
 namespace DB
@@ -33,10 +34,10 @@ public:
     public:
         String label_name;
         String label_value;
-        MatcherType matcher_type;
+        MatcherType matcher_type{};
     };
 
-    using MatcherList = std::vector<Matcher>;
+    using MatcherList = VectorWithMemoryTracking<Matcher>;
 
     enum class NodeType
     {
@@ -57,17 +58,21 @@ public:
     class Node
     {
     public:
-        NodeType node_type;
-        size_t start_pos = String::npos; /// Start position of the promql query's part which this node represents with its children.
-        size_t length = 0;               /// Length of the promql query's part which this node represents with its children.
-        ResultType result_type;          /// The data type this node with its children evaluates to.
-        std::vector<const Node *> children;  /// E.g. arguments for a function, matchers for selectors.
+        NodeType node_type{};
+        ResultType result_type{};          /// The data type this node with its children evaluates to.
+        VectorWithMemoryTracking<const Node *> children;  /// E.g. arguments for a function, matchers for selectors.
         const Node * parent = nullptr;
         Node() = default;
         Node(const Node &) = default;
         virtual ~Node() = default;
-        virtual Node * clone(std::vector<std::unique_ptr<Node>> & node_list_) const = 0;
-        virtual String dumpNode(const PrometheusQueryTree & tree, size_t indent) const = 0;
+        virtual Node * clone(VectorWithMemoryTracking<std::unique_ptr<Node>> & node_list_) const = 0;
+        [[nodiscard]] virtual String dumpNode(const PrometheusQueryTree & tree, size_t indent) const = 0;
+        [[nodiscard]] virtual String toString(const PrometheusQueryTree & tree) const = 0;
+        [[nodiscard]] virtual int getPrecedence() const { return 0; }
+        /// Returns the type of the node and its name, for error messages.
+        /// Examples: "Function 'round'", "Binary operator '+'".
+        /// A node without a name returns its `NodeType` as is, for example "InstantSelector".
+        [[nodiscard]] virtual String getTypeAndName() const;
     };
 
     /// A scalar literal, i.e. a floating-point or an integer number.
@@ -75,10 +80,16 @@ public:
     class Scalar : public Node
     {
     public:
-        ScalarType scalar;
+        ScalarType scalar{};
+        /// Whether the literal was written with time units (`2h30m`), which is printed back that way.
+        bool is_duration = false;
+        String duration_str;
+        std::optional<Int64> duration_ms;
         Scalar() { node_type = NodeType::Scalar; result_type = ResultType::SCALAR; }
-        Node * clone(std::vector<std::unique_ptr<Node>> & node_list_) const override;
-        String dumpNode(const PrometheusQueryTree & tree, size_t indent) const override;
+        Node * clone(VectorWithMemoryTracking<std::unique_ptr<Node>> & node_list_) const override;
+        [[nodiscard]] String dumpNode(const PrometheusQueryTree & tree, size_t indent) const override;
+        [[nodiscard]] String toString(const PrometheusQueryTree & tree) const override;
+        [[nodiscard]] int getPrecedence() const override;
     };
 
     /// A string literal.
@@ -88,8 +99,9 @@ public:
     public:
         String string;
         StringLiteral() { node_type = NodeType::StringLiteral; result_type = ResultType::STRING; }
-        Node * clone(std::vector<std::unique_ptr<Node>> & node_list_) const override;
-        String dumpNode(const PrometheusQueryTree & tree, size_t indent) const override;
+        Node * clone(VectorWithMemoryTracking<std::unique_ptr<Node>> & node_list_) const override;
+        [[nodiscard]] String dumpNode(const PrometheusQueryTree & tree, size_t indent) const override;
+        [[nodiscard]] String toString(const PrometheusQueryTree & tree) const override;
     };
 
     /// An instant selector.
@@ -99,8 +111,9 @@ public:
     public:
         MatcherList matchers;
         InstantSelector() { node_type = NodeType::InstantSelector; result_type = ResultType::INSTANT_VECTOR; }
-        Node * clone(std::vector<std::unique_ptr<Node>> & node_list_) const override;
-        String dumpNode(const PrometheusQueryTree & tree, size_t indent) const override;
+        Node * clone(VectorWithMemoryTracking<std::unique_ptr<Node>> & node_list_) const override;
+        [[nodiscard]] String dumpNode(const PrometheusQueryTree & tree, size_t indent) const override;
+        [[nodiscard]] String toString(const PrometheusQueryTree & tree) const override;
     };
 
     /// A range selector.
@@ -108,40 +121,50 @@ public:
     class RangeSelector : public Node
     {
     public:
-        DurationType range;
-        const InstantSelector * getInstantSelector() const { return &typeid_cast<const InstantSelector &>(*children.at(0)); }
+        DurationType range{};
+        [[nodiscard]] const InstantSelector * getInstantSelector() const { return &typeid_cast<const InstantSelector &>(*children.at(0)); }
         RangeSelector() { node_type = NodeType::RangeSelector; result_type = ResultType::RANGE_VECTOR; }
-        Node * clone(std::vector<std::unique_ptr<Node>> & node_list_) const override;
-        String dumpNode(const PrometheusQueryTree & tree, size_t indent) const override;
+        Node * clone(VectorWithMemoryTracking<std::unique_ptr<Node>> & node_list_) const override;
+        [[nodiscard]] String dumpNode(const PrometheusQueryTree & tree, size_t indent) const override;
+        [[nodiscard]] String toString(const PrometheusQueryTree & tree) const override;
     };
 
-    /// Represents a subquery, i.e. <expression>[<range>:<resolution>]. Here resolution can be omitted, but the colon always presents.
+    /// Represents a subquery, i.e. <expression>[<range>:<step>]. Here step can be omitted, but the colon always presents.
     /// Examples: <expression>[1h:5m]
     ///           <expression>[1h:]
     class Subquery : public Node
     {
     public:
-        DurationType range;
-        std::optional<DurationType> resolution;
-        const Node * getExpression() const { return children.at(0); }
+        DurationType range{};
+        std::optional<DurationType> step;
+        [[nodiscard]] const Node * getExpression() const { return children.at(0); }
         Subquery() { node_type = NodeType::Subquery; result_type = ResultType::RANGE_VECTOR; }
-        Node * clone(std::vector<std::unique_ptr<Node>> & node_list_) const override;
-        String dumpNode(const PrometheusQueryTree & tree, size_t indent) const override;
+        Node * clone(VectorWithMemoryTracking<std::unique_ptr<Node>> & node_list_) const override;
+        [[nodiscard]] String dumpNode(const PrometheusQueryTree & tree, size_t indent) const override;
+        [[nodiscard]] String toString(const PrometheusQueryTree & tree) const override;
+        [[nodiscard]] int getPrecedence() const override;
     };
 
     /// Represents a change of the evaluation time applied to an instant selector or a range selector or a subquery.
     /// Examples: <expression> offset 1d
     ///           <expression> @ 1609746000
-    ///           <expression> @ 1609746000 offset -1d
+    ///           <expression> @ start()
+    ///           <expression> @ end()
+    ///           <expression> @ start() offset -1d
     class Offset : public Node
     {
     public:
+        enum class AtModifier { None, Timestamp, Start, End };
+
+        AtModifier at_modifier = AtModifier::None;
         std::optional<TimestampType> at_timestamp;
         std::optional<DurationType> offset_value;
-        const Node * getExpression() const { return children.at(0); }
+        [[nodiscard]] const Node * getExpression() const { return children.at(0); }
+        [[nodiscard]] bool hasAtModifier() const { return at_modifier != AtModifier::None; }
         Offset() { node_type = NodeType::Offset; }
-        Node * clone(std::vector<std::unique_ptr<Node>> & node_list_) const override;
-        String dumpNode(const PrometheusQueryTree & tree, size_t indent) const override;
+        Node * clone(VectorWithMemoryTracking<std::unique_ptr<Node>> & node_list_) const override;
+        [[nodiscard]] String dumpNode(const PrometheusQueryTree & tree, size_t indent) const override;
+        [[nodiscard]] String toString(const PrometheusQueryTree & tree) const override;
     };
 
     /// A function with parameters in parentheses.
@@ -152,10 +175,12 @@ public:
     {
     public:
         String function_name;
-        const std::vector<const Node *> & getArguments() const { return children; }
+        [[nodiscard]] const VectorWithMemoryTracking<const Node *> & getArguments() const { return children; }
         Function() { node_type = NodeType::Function; }
-        Node * clone(std::vector<std::unique_ptr<Node>> & node_list_) const override;
-        String dumpNode(const PrometheusQueryTree & tree, size_t indent) const override;
+        Node * clone(VectorWithMemoryTracking<std::unique_ptr<Node>> & node_list_) const override;
+        [[nodiscard]] String dumpNode(const PrometheusQueryTree & tree, size_t indent) const override;
+        [[nodiscard]] String toString(const PrometheusQueryTree & tree) const override;
+        [[nodiscard]] String getTypeAndName() const override;
     };
 
     /// An unary operator: either +<argument> or -<argument>.
@@ -163,10 +188,13 @@ public:
     {
     public:
         String operator_name;
-        const Node * getArgument() const { return children.at(0); }
+        [[nodiscard]] const Node * getArgument() const { return children.at(0); }
         UnaryOperator() { node_type = NodeType::UnaryOperator; }
-        Node * clone(std::vector<std::unique_ptr<Node>> & node_list_) const override;
-        String dumpNode(const PrometheusQueryTree & tree, size_t indent) const override;
+        Node * clone(VectorWithMemoryTracking<std::unique_ptr<Node>> & node_list_) const override;
+        [[nodiscard]] String dumpNode(const PrometheusQueryTree & tree, size_t indent) const override;
+        [[nodiscard]] String toString(const PrometheusQueryTree & tree) const override;
+        [[nodiscard]] String getTypeAndName() const override;
+        [[nodiscard]] int getPrecedence() const override;
     };
 
     /// A binary operator: <left-argument> <operation-name> on(<on-labels>) group_left(<extra-labels>) <right-argument>
@@ -183,11 +211,15 @@ public:
         bool group_right = false;
         Strings extra_labels;
         bool bool_modifier = false;
-        const Node * getLeftArgument() const { return children.at(0); }
-        const Node * getRightArgument() const { return children.at(1); }
+        [[nodiscard]] const Node * getLeftArgument() const { return children.at(0); }
+        [[nodiscard]] const Node * getRightArgument() const { return children.at(1); }
         BinaryOperator() { node_type = NodeType::BinaryOperator; }
-        Node * clone(std::vector<std::unique_ptr<Node>> & node_list_) const override;
-        String dumpNode(const PrometheusQueryTree & tree, size_t indent) const override;
+        Node * clone(VectorWithMemoryTracking<std::unique_ptr<Node>> & node_list_) const override;
+        [[nodiscard]] String dumpNode(const PrometheusQueryTree & tree, size_t indent) const override;
+        [[nodiscard]] String toString(const PrometheusQueryTree & tree) const override;
+        [[nodiscard]] String getTypeAndName() const override;
+        [[nodiscard]] int getPrecedence() const override;
+        [[nodiscard]] bool isRightAssociative() const;
     };
 
     /// An aggregation operator: <operator-name> [by (<by-labels>) | without (<without-labels>)] (<arguments>)
@@ -201,10 +233,12 @@ public:
         bool by = false;
         bool without = false;
         Strings labels;
-        const std::vector<const Node *> & getArguments() const { return children; }
+        [[nodiscard]] const VectorWithMemoryTracking<const Node *> & getArguments() const { return children; }
         AggregationOperator() { node_type = NodeType::AggregationOperator; }
-        Node * clone(std::vector<std::unique_ptr<Node>> & node_list_) const override;
-        String dumpNode(const PrometheusQueryTree & tree, size_t indent) const override;
+        Node * clone(VectorWithMemoryTracking<std::unique_ptr<Node>> & node_list_) const override;
+        [[nodiscard]] String dumpNode(const PrometheusQueryTree & tree, size_t indent) const override;
+        [[nodiscard]] String toString(const PrometheusQueryTree & tree) const override;
+        [[nodiscard]] String getTypeAndName() const override;
     };
 
     PrometheusQueryTree() = default;
@@ -214,46 +248,42 @@ public:
     PrometheusQueryTree & operator=(PrometheusQueryTree && src) noexcept;
 
     /// Constructs a PrometheusQueryTree from a prepared list of nodes.
-    PrometheusQueryTree(String promql_query_, UInt32 timestamp_scale_, const Node * root_, std::vector<std::unique_ptr<Node>> node_list_);
+    PrometheusQueryTree(VectorWithMemoryTracking<std::unique_ptr<Node>> node_list_, const Node * root_, UInt32 time_scale_ = 3);
+    explicit PrometheusQueryTree(std::unique_ptr<Node> single_node_, UInt32 time_scale_ = 3);
 
     /// Parses a promql query.
-    explicit PrometheusQueryTree(std::string_view promql_query_, UInt32 timestamp_scale_ = 3) { parse(promql_query_, timestamp_scale_); }
+    explicit PrometheusQueryTree(std::string_view promql_query_, UInt32 time_scale_ = 3) { parse(promql_query_, time_scale_); }
 
     /// Parses a promql query.
     /// This function throws an exception if something is wrong with the syntax.
-    void parse(std::string_view promql_query_, UInt32 timestamp_scale_ = 3);
+    void parse(std::string_view promql_query_, UInt32 time_scale_ = 3);
 
     /// Tries to parse a promql query. Returns true if successful.
     /// If it isn't successful the function sets `error_pos` and `error_message` and returns false.
-    bool tryParse(std::string_view promql_query_, UInt32 timestamp_scale_ = 3, String * error_message_ = nullptr, size_t * error_pos_ = nullptr);
+    bool tryParse(std::string_view promql_query_, UInt32 time_scale_ = 3, String * error_message_ = nullptr, size_t * error_pos_ = nullptr);
 
-    bool empty() const { return node_list.empty(); }
-    size_t size() const { return node_list.size(); }
+    [[nodiscard]] bool empty() const { return node_list.empty(); }
+    [[nodiscard]] size_t size() const { return node_list.size(); }
 
     /// Returns the root node.
-    const Node * getRoot() const { return root; }
+    [[nodiscard]] const Node * getRoot() const { return root; }
 
     /// Returns the promql query which was parsed to build this tree.
-    const String & getQuery() const { return promql_query; }
-    const String & toString() const { return getQuery(); }
-
-    /// Returns a part of the promql query corresponding to a specific node of this tree.
-    std::string_view getQuery(const Node * node) const { return std::string_view{getQuery()}.substr(node->start_pos, node->length); }
+    [[nodiscard]] String toString() const;
 
     /// Returns the type of the query's returning value.
-    ResultType getResultType() const;
+    [[nodiscard]] ResultType getResultType() const;
 
     /// Returns the scale used for timestamps and durations.
-    UInt32 getTimestampScale() const { return timestamp_scale; }
+    [[nodiscard]] UInt32 getTimeScale() const { return time_scale; }
 
     /// Dumps the tree to string as a tree for debugging purposes.
-    String dumpTree() const;
+    [[nodiscard]] String dumpTree() const;
 
 private:
-    String promql_query;
-    UInt32 timestamp_scale = 0;
+    VectorWithMemoryTracking<std::unique_ptr<Node>> node_list;
     const Node * root = nullptr;
-    std::vector<std::unique_ptr<Node>> node_list;
+    UInt32 time_scale = 0;
 };
 
 }

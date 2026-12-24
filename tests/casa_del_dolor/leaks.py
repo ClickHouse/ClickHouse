@@ -11,9 +11,9 @@ import time
 from datetime import datetime
 from typing import Dict, List, Optional
 from dataclasses import dataclass
-from typing import Optional
-from integration.helpers.client import Client, CommandRequest
-from integration.helpers.cluster import ClickHouseCluster, ClickHouseInstance
+from tests.integration.helpers.client import Client, CommandRequest
+from tests.integration.helpers.cluster import ClickHouseCluster, ClickHouseInstance
+from oracles import NO_AST_FUZZER
 
 
 @dataclass
@@ -43,12 +43,12 @@ class ElOracloDeLeaks:
             client = Client(
                 host=next_node.ip_address, port=9000, command=cluster.client_bin_path
             )
-            metrics_str = client.query(
-                """
+            metrics_str = client.query("""
                 SELECT metric, value
                 FROM system.asynchronous_metrics
                 WHERE metric = 'MemoryResident';
-                """
+                """,
+                settings=NO_AST_FUZZER,
             )
             if not isinstance(metrics_str, str) or metrics_str == "":
                 self.logger.warning(
@@ -76,7 +76,7 @@ class ElOracloDeLeaks:
         self.snapshots.clear()
         baseline = self._get_memory_snapshot("baseline", cluster)
         if baseline is None:
-            self.logger.error(f"Could not get baseline capture")
+            self.logger.error("Could not get baseline capture")
             return
         self.snapshots.append(baseline)
         self._print_snapshot(baseline)
@@ -93,27 +93,15 @@ class ElOracloDeLeaks:
         if len(self.snapshots) == 0:
             return {}
 
-        tracking_growth = (
-            (snapshot.memory_tracking - self.snapshots[-1].memory_tracking)
-            / self.snapshots[-1].memory_tracking
-            * 100
-        )
+        prev_resident = self.snapshots[-1].memory_resident
         resident_growth = (
-            (snapshot.memory_resident - self.snapshots[-1].memory_resident)
-            / self.snapshots[-1].memory_resident
-            * 100
+            (snapshot.memory_resident - prev_resident) / prev_resident * 100
+            if prev_resident != 0
+            else 0.0
         )
         return {
-            "tracking_growth": tracking_growth,
             "resident_growth": resident_growth,
-            "tracking_mb_delta": (
-                snapshot.memory_tracking - self.snapshots[-1].memory_tracking
-            )
-            / 1024
-            / 1024,
-            "resident_mb_delta": (
-                snapshot.memory_resident - self.snapshots[-1].memory_resident
-            )
+            "resident_mb_delta": (snapshot.memory_resident - prev_resident)
             / 1024
             / 1024,
         }
@@ -129,8 +117,9 @@ class ElOracloDeLeaks:
         """
         # Check baseline
         if len(self.snapshots) == 0:
-            self.logger.error(f"No previous captures exist")
+            self.logger.error("No previous captures exist")
             return
+        leak_detected = False
         try:
             snapshot = self._get_memory_snapshot("Generator iteration", cluster)
             if snapshot is None:
@@ -141,22 +130,22 @@ class ElOracloDeLeaks:
 
             # Print progress
             self.logger.info(
-                f"MemoryTracking: {growth['tracking_growth']:+6.2f}% "
-                f"({growth['tracking_mb_delta']:+7.2f} MB), "
                 f"RSS: {growth['resident_growth']:+6.2f}% "
                 f"({growth['resident_mb_delta']:+7.2f} MB)"
             )
 
-            if growth["tracking_growth"] > leak_threshold_percent:
-                message: str = (
-                    f"⚠️ WARNING: Potential leak detected: MemoryTracking grew by {growth['tracking_growth']:.2f}%"
-                )
-                self.logger.warning(message)
-                raise ValueError(message)
+            leak_detected = growth["resident_growth"] > leak_threshold_percent
         except Exception as ex:
             self.logger.warning(
                 f"Error occurred while fetching metrics from the server: {ex}"
             )
+
+        if leak_detected:
+            message: str = (
+                f"⚠️ WARNING: Potential leak detected: MemoryResident grew by {growth['resident_growth']:.2f}%"
+            )
+            self.logger.warning(message)
+            raise ValueError(message)
 
     def _pause_or_resume_clickhouse_background_tasks(
         self, cmd: str, backupn: int, cluster: ClickHouseCluster, timeout: int = 30
@@ -171,24 +160,28 @@ class ElOracloDeLeaks:
                 host=next_node.ip_address, port=9000, command=cluster.client_bin_path
             )
             for c in ["MERGES", "MUTATIONS", "FETCHES", "MOVES", "TTL MERGES"]:
-                client.query(f"SYSTEM {cmd} {c};")
+                client.query(f"SYSTEM {cmd} {c};", settings=NO_AST_FUZZER)
             if cmd == "START":
                 active_merges = 0
                 active_mutations = 0
 
                 # Restore everything
                 client.query(
-                    f"RESTORE ALL FROM File('/var/lib/clickhouse/user_files/leaks{backupn}');"
+                    f"RESTORE ALL FROM File('/var/lib/clickhouse/user_files/leaks{backupn}');",
+                    settings=NO_AST_FUZZER,
                 )
             else:
-                start_time = time.time()
+                start_time = time.monotonic()
                 while (
                     active_merges != 0 or active_mutations != 0
-                ) and time.time() - start_time < timeout:
+                ) and time.monotonic() - start_time < timeout:
                     # Check for active merges and mutations
-                    result1 = client.query("SELECT count() FROM system.merges;")
+                    result1 = client.query(
+                        "SELECT count() FROM system.merges;", settings=NO_AST_FUZZER
+                    )
                     result2 = client.query(
-                        "SELECT count() FROM system.mutations WHERE is_done = 0;"
+                        "SELECT count() FROM system.mutations WHERE is_done = 0;",
+                        settings=NO_AST_FUZZER,
                     )
                     if (
                         not isinstance(result1, str)
@@ -197,28 +190,32 @@ class ElOracloDeLeaks:
                         or result2 == ""
                     ):
                         self.logger.warning(
-                            f"Could not fetch number of merges or mutations"
+                            "Could not fetch number of merges or mutations"
                         )
                         return False
 
                     active_merges = int(result1)
                     active_mutations = int(result2)
                 for c in ["MARK CACHE", "UNCOMPRESSED CACHE"]:
-                    client.query(f"SYSTEM DROP {c};")
+                    client.query(f"SYSTEM CLEAR {c};", settings=NO_AST_FUZZER)
 
                 # Backup then drop all databases
                 client.query(
-                    f"BACKUP ALL TO File('/var/lib/clickhouse/user_files/leaks{backupn}');"
+                    f"BACKUP ALL TO File('/var/lib/clickhouse/user_files/leaks{backupn}');",
+                    settings=NO_AST_FUZZER,
                 )
                 dbs_str = client.query(
-                    "SELECT name FROM system.databases WHERE name NOT IN ('system', 'information_schema', 'INFORMATION_SCHEMA');"
+                    "SELECT name FROM system.databases WHERE name NOT IN ('system', 'information_schema', 'INFORMATION_SCHEMA');",
+                    settings=NO_AST_FUZZER,
                 )
                 if not isinstance(dbs_str, str) or dbs_str == "":
-                    self.logger.warning(f"Could not fetch databases")
+                    self.logger.warning("Could not fetch databases")
                     return False
                 fetched_dbs: list[str] = [line for line in dbs_str.split("\n") if line]
                 for db_name in fetched_dbs:
-                    client.query(f"DROP DATABASE IF EXISTS {db_name};")
+                    client.query(
+                        f"DROP DATABASE IF EXISTS {db_name};", settings=NO_AST_FUZZER
+                    )
 
             return active_merges == 0 and active_mutations == 0
         except Exception as ex:

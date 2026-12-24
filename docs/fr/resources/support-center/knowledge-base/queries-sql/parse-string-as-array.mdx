@@ -1,0 +1,127 @@
+---
+title: 'Comment analyser une string contenant un tableau pour la convertir en colonne Array'
+sidebarTitle: 'Analyser une string comme un tableau'
+slug: /resources/support-center/knowledge-base/queries-sql/parse-string-as-array
+description: 'Comment convertir une String contenant un tableau de style JSON en Array(String) avec JSONExtract, pourquoi un simple CAST échoue dans ce cas et comment les valeurs NULL sont gérées.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Functions', 'Data Formats']
+keywords: ['Array', 'String to Array', 'JSONExtract', 'CAST', 'CANNOT_PARSE_QUOTED_STRING', 'parse array', 'Nullable']
+---
+
+Si une colonne `String` contient un tableau au format JSON, par exemple `["0x0000000a","0x0000000b"]`, convertissez-la avec [`JSONExtract`](/fr/reference/functions/regular-functions/json-functions#JSONExtract) : `JSONExtract(s, 'Array(String)')`. Un simple `CAST(s AS Array(String))` échoue sur cette entrée, car `CAST` attend des éléments de type string entre guillemets simples.
+
+## Exemple {#example}
+
+```sql
+CREATE TABLE raw_events
+(
+    id UInt32,
+    tags Nullable(String)
+)
+ENGINE = MergeTree
+ORDER BY id;
+
+INSERT INTO raw_events VALUES
+    (1, '["0x0000000a","0x0000000b","0x0000000c"]'),
+    (2, '["it\'s"]'),
+    (3, '[]'),
+    (4, NULL);
+```
+
+```sql
+SELECT
+    id,
+    JSONExtract(tags, 'Array(String)') AS tags_array,
+    toTypeName(tags_array) AS type
+FROM raw_events
+ORDER BY id;
+```
+
+```text
+   ┌─id─┬─tags_array───────────────────────────────┬─type──────────┐
+1. │  1 │ ['0x0000000a','0x0000000b','0x0000000c'] │ Array(String) │
+2. │  2 │ ['it\'s']                                │ Array(String) │
+3. │  3 │ []                                       │ Array(String) │
+4. │  4 │ []                                       │ Array(String) │
+   └────┴──────────────────────────────────────────┴───────────────┘
+```
+
+`JSONExtract` renvoie un tableau vide pour `NULL`, pour une string vide et pour une string qui n&#39;est pas un tableau JSON valide ; il est donc inutile d&#39;entourer l&#39;argument de `ifNull`. Si vous devez distinguer ces lignes des tableaux réellement vides, vérifiez la string avec `JSONType(tags) = 'Array'`.
+
+Le second argument indique le type à renvoyer ; la même fonction permet donc d&#39;analyser des tableaux d&#39;autres types :
+
+```sql
+SELECT
+    JSONExtract('[1, 2, 3]', 'Array(UInt32)') AS numbers,
+    JSONExtract('["a", null, "b"]', 'Array(Nullable(String))') AS nullable_strings,
+    JSONExtract('[1, "a", null, 2.5]', 'Array(String)') AS mixed;
+```
+
+```text
+   ┌─numbers─┬─nullable_strings─┬─mixed──────────────┐
+1. │ [1,2,3] │ ['a',NULL,'b']   │ ['1','a','','2.5'] │
+   └─────────┴──────────────────┴────────────────────┘
+```
+
+Pour conserver le tableau analysé dans la table, ajoutez une colonne calculée à partir de la string :
+
+```sql
+ALTER TABLE raw_events
+    ADD COLUMN tags_array Array(String) MATERIALIZED JSONExtract(tags, 'Array(String)');
+```
+
+## Pourquoi CAST ne fonctionne pas {#why-cast-does-not-work}
+
+[`CAST`](/fr/reference/functions/regular-functions/type-conversion-functions#CAST) de `String` vers `Array` analyse la représentation textuelle que ClickHouse utilise lui-même pour les tableaux, dans laquelle les chaînes de caractères sont délimitées par des guillemets simples : `['a','b']`. Les guillemets doubles ne sont pas acceptés :
+
+```sql
+SELECT CAST('["0x0000000a","0x0000000b"]' AS Array(String)) AS tags_array;
+```
+
+```text
+Code: 26. DB::Exception: Cannot parse quoted string: expected opening quote ''', got '"': In scope SELECT CAST('["0x0000000a","0x0000000b"]', 'Array(String)') AS tags_array. (CANNOT_PARSE_QUOTED_STRING)
+```
+
+`CAST` n&#39;accepte pas non plus `NULL` lorsque le type cible n&#39;est pas `Nullable`. Pour une valeur `NULL`, il échoue avec l&#39;erreur `Cannot convert NULL value to non-Nullable type` (`CANNOT_INSERT_NULL_IN_ORDINARY_COLUMN`).
+
+Les tableaux de nombres ne contiennent pas de guillemets : `CAST('[1, 2, 3]' AS Array(UInt32))` fonctionne donc.
+
+## Le contournement avec replaceAll et ses limites {#the-replaceall-workaround-and-its-limits}
+
+Vous pouvez rendre la string compatible avec `CAST` en remplaçant les guillemets doubles par des guillemets simples, et `NULL` par un tableau vide :
+
+```sql
+SELECT
+    id,
+    CAST(replaceAll(ifNull(tags, '[]'), '"', '\'') AS Array(String)) AS tags_array
+FROM raw_events
+WHERE id != 2
+ORDER BY id;
+```
+
+```text
+   ┌─id─┬─tags_array───────────────────────────────┐
+1. │  1 │ ['0x0000000a','0x0000000b','0x0000000c'] │
+2. │  3 │ []                                       │
+3. │  4 │ []                                       │
+   └────┴──────────────────────────────────────────┘
+```
+
+Cela ne fonctionne que si les valeurs ne contiennent elles-mêmes aucun guillemet. La ligne avec `id = 2` est exclue ci-dessus, car sa valeur contient une apostrophe qui, après le remplacement, met fin prématurément à la string :
+
+```sql
+SELECT CAST(replaceAll('["it\'s"]', '"', '\'') AS Array(String)) AS tags_array;
+```
+
+```text
+Code: 130. DB::Exception: Cannot read array from text, expected comma or end of array, found 's': In scope SELECT CAST(replaceAll('["it\'s"]', '"', '\''), 'Array(String)') AS tags_array. (CANNOT_READ_ARRAY_FROM_TEXT)
+```
+
+`JSONExtract` analyse la string en tant que JSON, caractères échappés compris : préférez-la donc à un remplacement de texte.
+
+## Pages associées {#related-pages}
+
+* [Fonctions JSON](/fr/reference/functions/regular-functions/json-functions)
+* [Type de données `Array(T)`](/fr/reference/data-types/array)
+* [Fonctions de conversion de type](/fr/reference/functions/regular-functions/type-conversion-functions)
