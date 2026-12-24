@@ -106,10 +106,6 @@ namespace
             "equals", make_intrusive<ASTIdentifier>("store_tags_in_context"), make_intrusive<ASTLiteral>(Field{true})));
         shard_builder.from_table_function = std::move(selector_function);
 
-        /// Filtered on each shard, as on the local path, see fromRangeSelector().
-        if (filter_stale_markers)
-            shard_builder.where = makeASTFunction("not", isStaleMarker(make_intrusive<ASTIdentifier>(ColumnNames::Value)));
-
         /// SELECT tags, CAST(timestamp, <type>) AS timestamp, CAST(value, <type>) AS value FROM view(<the query above>)
         /// cluster() takes its structure from the shard that answers first and converts the samples of the others to it:
         /// so every shard returns the types of the Distributed table, which a SELECT from the table converts to as well.
@@ -148,7 +144,7 @@ namespace
 
         /// Only the shard read needs the wider bounds. Restore the exact window after the cast to the `Distributed` type
         /// because a raw range selector returns every sample it receives.
-        cluster_builder.where = makeASTFunction(
+        ASTPtr cluster_where = makeASTFunction(
             "and",
             makeASTFunction(
                 "greaterOrEquals",
@@ -158,6 +154,15 @@ namespace
                 "lessOrEquals",
                 make_intrusive<ASTIdentifier>(ColumnNames::Timestamp),
                 timeSeriesTimestampToAST(max_time, context.result_timestamp_type)));
+
+        /// Stale markers are recognized after the cast too, in the declared type: one that does not survive the
+        /// conversion is ordinary data there, kept as the local path keeps it, see fromRangeSelector().
+        if (filter_stale_markers)
+            cluster_where = makeASTFunction(
+                "and", std::move(cluster_where),
+                makeASTFunction("not", isStaleMarker(make_intrusive<ASTIdentifier>(ColumnNames::Value))));
+
+        cluster_builder.where = std::move(cluster_where);
 
         /// Group numbers are node-local, so view() keeps this part on the initiator instead of the shards.
         SelectQueryBuilder builder;
