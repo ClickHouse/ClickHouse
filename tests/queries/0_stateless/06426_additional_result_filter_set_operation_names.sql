@@ -14,10 +14,12 @@ SELECT 2 AS a, 1 AS b UNION DISTINCT SELECT 1 AS b, 2 AS a SETTINGS additional_r
 SELECT 'INTERSECT';
 SELECT 1 AS a INTERSECT SELECT 1 AS x SETTINGS additional_result_filter = 'a = 1';
 SELECT 1 AS a, 2 AS b INTERSECT SELECT 1 AS b, 2 AS a SETTINGS additional_result_filter = 'a = 1';
+SELECT number AS a FROM numbers(3) INTERSECT SELECT number AS x FROM numbers(3) SETTINGS additional_result_filter = 'a = 1';
 
 SELECT 'EXCEPT';
 SELECT 1 AS a EXCEPT SELECT 2 AS x SETTINGS additional_result_filter = 'a = 1';
 SELECT 1 AS a, 2 AS b EXCEPT SELECT 1 AS b, 2 AS a SETTINGS additional_result_filter = 'a = 1';
+SELECT number AS a FROM numbers(3) EXCEPT SELECT number AS x FROM numbers(1) SETTINGS additional_result_filter = 'a = 1';
 
 SELECT 'nested';
 (SELECT 1 AS a, 2 AS b UNION ALL SELECT 1 AS b, 2 AS a) SETTINGS additional_result_filter = 'a = 1';
