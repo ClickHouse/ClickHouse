@@ -55,8 +55,7 @@ void IProcessor::setQueryPlanStep(const IQueryPlanStep * step, size_t group)
     {
         plan_step_name = step->getName();
         plan_step_description = step->getStepDescription();
-        step_uniq_id = step->getUniqID();
-        query_plan_step_id = step->getStepIndex() + 1;
+        query_plan_step_index = step->getStepIndex();
     }
 }
 
@@ -73,8 +72,7 @@ void IProcessor::inheritQueryPlanStepFromParent(const IProcessor & parent, size_
     query_plan_step_wall_clock_ptr = nullptr;
     plan_step_name = parent.plan_step_name;
     plan_step_description = parent.plan_step_description;
-    step_uniq_id = parent.step_uniq_id;
-    query_plan_step_id = parent.query_plan_step_id;
+    query_plan_step_index = parent.query_plan_step_index;
 }
 
 IProcessor::Status IProcessor::prepare()
@@ -99,7 +97,7 @@ std::tuple<int, uint32_t, Int64> IProcessor::scheduleForEvent()
 }
 #endif
 
-IProcessor::PipelineUpdate IProcessor::updatePipeline()
+void IProcessor::updatePipeline(PipelineUpdate & /*update*/)
 {
     throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Method 'updatePipeline' is not implemented for {} processor", getName());
 }
@@ -188,18 +186,19 @@ ProcessorsProfileLogInfo IProcessor::getProcessorsProfileLogInfo() const
         info.parent_ids.push_back(next.processor_index);
     }
 
-    info.plan_step = query_plan_step_id;
+    info.plan_step_index = query_plan_step_index;
     info.plan_step_name = plan_step_name;
     info.plan_step_description = plan_step_description;
     info.plan_group = query_plan_step_group;
     info.processor_uniq_id = getUniqID();
-    info.step_uniq_id = step_uniq_id;
+    if (query_plan_step_index != PlanStepIndex::NONE)
+        info.step_uniq_id = fmt::format("{}_{}", plan_step_name, query_plan_step_index);
 
     info.processor_name = getName();
 
-    info.elapsed_us = static_cast<UInt64>(elapsed_ns / 1000U);
-    info.input_wait_elapsed_us = static_cast<UInt64>(input_wait_elapsed_ns / 1000U);
-    info.output_wait_elapsed_us = static_cast<UInt64>(output_wait_elapsed_ns / 1000U);
+    info.elapsed_ns = elapsed_ns;
+    info.input_wait_elapsed_ns = input_wait_elapsed_ns;
+    info.output_wait_elapsed_ns = output_wait_elapsed_ns;
 
     auto stats = getProcessorDataStats();
     info.input_rows = stats.input_rows;
