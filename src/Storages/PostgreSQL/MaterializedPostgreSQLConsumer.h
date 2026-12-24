@@ -36,9 +36,9 @@ private:
     {
         explicit StorageData(const StorageInfo & storage_info, LoggerPtr log_);
 
-        size_t getColumnsNum() const { return table_description.sample_block.columns(); }
+        [[nodiscard]] size_t getColumnsNum() const { return table_description.sample_block.columns(); }
 
-        const Block & getSampleBlock() const { return table_description.sample_block; }
+        [[nodiscard]] const Block & getSampleBlock() const { return table_description.sample_block; }
 
         using ArrayInfo = UnorderedMapWithMemoryTracking<size_t, PostgreSQLArrayInfo>;
 
@@ -99,20 +99,27 @@ public:
             const String & start_lsn,
             size_t max_block_size_,
             bool schema_as_a_part_of_table_name_,
-            StorageInfos storages_,
+            const StorageInfos & storages_,
             const String & name_for_logger);
 
     bool consume();
 
     /// Called from reloadFromSnapshot by replication handler. This method is needed to move a table back into synchronization
     /// process if it was skipped due to schema changes.
-    void updateNested(const String & table_name, StorageInfo nested_storage_info, Int32 table_id, const String & table_start_lsn);
+    void updateNested(const String & table_name, const StorageInfo & nested_storage_info, Int32 table_id, const String & table_start_lsn);
 
-    void addNested(const String & postgres_table_name, StorageInfo nested_storage_info, const String & table_start_lsn);
+    void addNested(const String & postgres_table_name, const StorageInfo & nested_storage_info, const String & table_start_lsn);
 
     void removeNested(const String & postgres_table_name);
 
     void setSetting(const SettingChange & setting);
+
+    /// Checks the layout of the tuples of an `Insert` ('I'), `Update` ('U') or `Delete` ('D') message without applying them:
+    /// the markers of the tuples, the number of columns of every tuple, the kinds of the values and their sizes.
+    /// The message is a hex string, two characters per byte; `pos` is the position of the marker of the first tuple
+    /// (it follows the id of the relation), and `num_columns` is the number of columns of the relation.
+    /// Throws `INCORRECT_DATA` for a malformed message.
+    static void checkTuplesOfChange(char change_type, const char * message, size_t pos, size_t size, size_t num_columns);
 
 private:
     void syncTables();
@@ -146,6 +153,9 @@ private:
         bool old_value = false,
         std::optional<size_t> key_source_row_idx = {});
 
+    /// Checks the TupleData at `pos` without applying it, and returns the position after it.
+    static size_t checkTupleData(const char * message, size_t pos, size_t size, size_t expected_num_columns);
+
     template<typename T>
     static T unhexN(const char * message, size_t pos, size_t n);
     static void readString(const char * message, size_t & pos, size_t size, String & result);
@@ -178,7 +188,7 @@ private:
 
     std::string current_lsn, final_lsn;
 
-    /// current_lsn converted from String to Int64 via getLSNValue().
+    /// `_version` of the changes of the current transaction: the LSN of its commit record, from the `Begin` message.
     UInt64 lsn_value;
 
     size_t max_block_size;
