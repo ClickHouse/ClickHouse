@@ -223,10 +223,13 @@ namespace
     /// visible in the outer query, so it must not make `k IN lookup` there look like a reference to an alias, while
     /// the analyzer reads the table `lookup`. The aliases of table expressions are skipped for the same reason: they
     /// are not expressions. An `IN` in a nested `SELECT` that refers to an alias of that `SELECT` is then rejected if
-    /// a table with that name exists, which fails closed.
+    /// a table with that name exists, which fails closed. The aliases in the body of a lambda are skipped too: the analyzer
+    /// scopes them to the lambda, so `arrayMap(x -> (x AS lookup), [1])` does not make an outer `k IN lookup` an alias.
     void collectAliases(const IAST & ast, NameSet & aliases, bool is_root = true)
     {
         if (!is_root && (ast.as<ASTSelectWithUnionQuery>() || ast.as<ASTSelectQuery>() || ast.as<ASTTableExpression>()))
+            return;
+        if (const auto * function = ast.as<ASTFunction>(); function && function->name == "lambda")
             return;
         if (auto alias = ast.tryGetAlias(); !alias.empty())
             aliases.insert(alias);
