@@ -4,8 +4,11 @@
 #if USE_PROMETHEUS_PROTOBUFS
 
 #include <Columns/ColumnArray.h>
+#include <Columns/ColumnDecimal.h>
 #include <Columns/ColumnMap.h>
+#include <Columns/ColumnString.h>
 #include <Columns/ColumnTuple.h>
+#include <Columns/ColumnsNumber.h>
 #include <Common/ProfileEvents.h>
 #include <Common/StringWithMemoryTracking.h>
 #include <Common/logger_useful.h>
@@ -61,6 +64,7 @@ namespace ErrorCodes
     extern const int ASYNC_INSERT_FLUSH_TIMEOUT;
     extern const int ILLEGAL_COLUMN;
     extern const int ILLEGAL_TIME_SERIES_TAGS;
+    extern const int INCORRECT_DATA;
     extern const int LOGICAL_ERROR;
 }
 
@@ -85,40 +89,51 @@ std::string_view metricTypeToString(prometheus::MetricMetadata::MetricType metri
     return "";
 }
 
+[[noreturn]] NO_INLINE void throwMetricNameIsMissing()
+{
+    throw Exception(
+        ErrorCodes::ILLEGAL_TIME_SERIES_TAGS,
+        "Metric name is missing: a time series has no `{}` label with a non-empty value",
+        TimeSeriesTagNames::MetricName);
+}
+
 /// Builds the outer columns `metric_name`, `tags` and the samples of a TimeSeries table as a request is read: one row per
-/// time series to write (see `isTimeSeriesToWrite`), then the rows of the metadata (see `finish`).
+/// time series which has something to store (see `finishRow`), then the rows of the metadata (see `finish`).
 class TimeSeriesBlockBuilder
 {
 public:
     TimeSeriesBlockBuilder(const StorageInMemoryMetadata & metadata, const String & samples_column_name_)
         : samples_column_name(samples_column_name_)
     {
+        /// The outer columns have these types in every table, see `generateOuterColumns`.
         metric_name_type = metadata.columns.get(TimeSeriesColumnNames::MetricName).type;
-        metric_name_column = metric_name_type->createColumn();
+        if (!isString(metric_name_type))
+            throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Column `{}` must have the String type", TimeSeriesColumnNames::MetricName);
 
         tags_type = typeid_cast<boost::intrusive_ptr<const DataTypeMap>>(metadata.columns.get(TimeSeriesColumnNames::Tags).type);
-        if (!tags_type)
-            throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Column `{}` must have a Map type", TimeSeriesColumnNames::Tags);
-        tags_names = tags_type->getKeyType()->createColumn();
-        tags_values = tags_type->getValueType()->createColumn();
+        if (!tags_type || !isString(tags_type->getKeyType()) || !isString(tags_type->getValueType()))
+            throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Column `{}` must have the Map(String, String) type", TimeSeriesColumnNames::Tags);
 
         time_series_type = typeid_cast<boost::intrusive_ptr<const DataTypeArray>>(metadata.columns.get(samples_column_name).type);
         if (!time_series_type)
             throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Column `{}` must have an Array type", samples_column_name);
         auto [timestamp_type, value_type] = splitTimeSeriesType(time_series_type);
         timestamps = timestamp_type->createColumn();
+        if (auto * datetime64 = typeid_cast<ColumnDecimal<DateTime64> *>(timestamps.get()); datetime64 && datetime64->getScale() == 3)
+            millisecond_timestamps = datetime64;
         values = value_type->createColumn();
+        float64_values = typeid_cast<ColumnFloat64 *>(values.get());
     }
 
     /// The number of rows of time series.
     [[nodiscard]] size_t size() const { return tags_offsets->size(); }
 
     /// Adds a label of the time series being read.
-    void addLabel(std::string_view name, std::string_view value)
+    void ALWAYS_INLINE addLabel(std::string_view name, std::string_view value)
     {
         if (!has_metric_name && name == TimeSeriesTagNames::MetricName && !value.empty())
         {
-            metric_name_column->insertData(value.data(), value.size());
+            metric_names->insertData(value.data(), value.size());
             has_metric_name = true;
         }
         else
@@ -129,49 +144,46 @@ public:
     }
 
     /// Adds a sample of the time series being read.
-    void addSample(Int64 timestamp_ms, Float64 value)
+    void ALWAYS_INLINE addSample(Int64 timestamp_ms, Float64 value)
     {
-        insertMillisecondsAsTimeSeriesTimestamp(timestamp_ms, *timestamps);
-        values->insert(value);
+        if (millisecond_timestamps)
+            millisecond_timestamps->getData().push_back(DateTime64{timestamp_ms});
+        else
+            insertMillisecondsAsTimeSeriesTimestamp(timestamp_ms, *timestamps);
+        if (float64_values)
+            float64_values->getData().push_back(value);
+        else
+            values->insert(value);
     }
 
-    /// Ends the row of the time series being read.
-    void finishRow()
+    /// Ends the time series being read and returns whether it got a row: whether it has a sample the table stores, a float
+    /// one or a histogram (`has_histograms`). A series without one would get a row of the "tags" table only - a phantom series
+    /// discoverable through `timeSeriesTags` and the labels API with nothing to read - so its labels are removed. That is
+    /// a series sent without any sample, or with histograms only when the table stores none (see `dropPrometheusHistograms`).
+    [[nodiscard]] bool finishRow(bool has_histograms)
     {
-        if (!has_metric_name)
-            throw Exception(
-                ErrorCodes::ILLEGAL_TIME_SERIES_TAGS,
-                "Metric name is missing: a time series has no `{}` label with a non-empty value",
-                TimeSeriesTagNames::MetricName);
-        has_metric_name = false;
-        tags_offsets->insert(tags_names->size());
-        time_series_offsets->insert(timestamps->size());
-    }
-
-    /// Removes the labels of the time series being read, which gets no row. Such a series has no samples.
-    void discardRow()
-    {
-        if (has_metric_name)
-            metric_name_column->popBack(1);
-        has_metric_name = false;
-        const auto & offsets = tags_offsets->getData();
-        if (const size_t num_tags = tags_names->size() - (offsets.empty() ? 0 : offsets.back()))
+        const auto & offsets = time_series_offsets->getData();
+        if (!has_histograms && timestamps->size() == (offsets.empty() ? 0 : offsets.back()))
         {
-            tags_names->popBack(num_tags);
-            tags_values->popBack(num_tags);
+            discardRow();
+            return false;
         }
-        chassert(timestamps->size() == (time_series_offsets->empty() ? 0 : time_series_offsets->getData().back()));
+
+        if (!has_metric_name)
+            throwMetricNameIsMissing();
+        has_metric_name = false;
+        tags_offsets->getData().push_back(tags_names->size());
+        time_series_offsets->getData().push_back(timestamps->size());
+        return true;
     }
 
     /// Returns the columns with `num_metadata_rows` rows without a time series after the added ones.
     Block finish(size_t num_metadata_rows)
     {
-        metric_name_column->insertManyDefaults(num_metadata_rows);
-        for (size_t i = 0; i != num_metadata_rows; ++i)
-        {
-            tags_offsets->insert(tags_names->size());
-            time_series_offsets->insert(timestamps->size());
-        }
+        const size_t num_rows = size() + num_metadata_rows;
+        metric_names->insertManyDefaults(num_metadata_rows);
+        tags_offsets->getData().resize_fill(num_rows, tags_names->size());
+        time_series_offsets->getData().resize_fill(num_rows, timestamps->size());
 
         Columns tags_tuple_columns;
         tags_tuple_columns.push_back(std::move(tags_names));
@@ -186,26 +198,44 @@ public:
             ColumnTuple::create(std::move(time_series_tuple_columns)), std::move(time_series_offsets));
 
         Block block;
-        block.insert(ColumnWithTypeAndName{std::move(metric_name_column), metric_name_type, TimeSeriesColumnNames::MetricName});
+        block.insert(ColumnWithTypeAndName{std::move(metric_names), metric_name_type, TimeSeriesColumnNames::MetricName});
         block.insert(ColumnWithTypeAndName{std::move(tags_column), tags_type, TimeSeriesColumnNames::Tags});
         block.insert(ColumnWithTypeAndName{std::move(time_series_column), time_series_type, samples_column_name});
         return block;
     }
 
 private:
+    /// Removes the labels of the time series being read, which has no samples.
+    void discardRow()
+    {
+        if (has_metric_name)
+            metric_names->popBack(1);
+        has_metric_name = false;
+        const auto & offsets = tags_offsets->getData();
+        if (const size_t num_tags = tags_names->size() - (offsets.empty() ? 0 : offsets.back()))
+        {
+            tags_names->popBack(num_tags);
+            tags_values->popBack(num_tags);
+        }
+    }
+
     const String samples_column_name;
     DataTypePtr metric_name_type;
-    MutableColumnPtr metric_name_column;
+    ColumnString::MutablePtr metric_names = ColumnString::create();
     boost::intrusive_ptr<const DataTypeMap> tags_type;
-    MutableColumnPtr tags_names;
-    MutableColumnPtr tags_values;
+    ColumnString::MutablePtr tags_names = ColumnString::create();
+    ColumnString::MutablePtr tags_values = ColumnString::create();
     ColumnArray::ColumnOffsets::MutablePtr tags_offsets = ColumnArray::ColumnOffsets::create();
     boost::intrusive_ptr<const DataTypeArray> time_series_type;
     MutableColumnPtr timestamps;
+    /// `timestamps` if they are `DateTime64(3)`, which stores the milliseconds of a sample as they are sent.
+    ColumnDecimal<DateTime64> * millisecond_timestamps = nullptr;
     MutableColumnPtr values;
+    /// `values` if the values are `Float64`.
+    ColumnFloat64 * float64_values = nullptr;
     ColumnArray::ColumnOffsets::MutablePtr time_series_offsets = ColumnArray::ColumnOffsets::create();
 
-    /// Whether the time series being read has its metric name in `metric_name_column`.
+    /// Whether the time series being read has its metric name in `metric_names`.
     bool has_metric_name = false;
 };
 
@@ -255,15 +285,6 @@ void appendBlock(Block & block, Block block_to_append)
 {
     for (auto & column : block_to_append)
         block.insert(std::move(column));
-}
-
-/// Whether a time series of a request to write gets a row: whether it has a sample the table stores. A series without one would
-/// get a row of the "tags" table only - a phantom series discoverable through `timeSeriesTags` and the labels API with
-/// nothing to read. That is a series with histograms only when the table stores no histograms (a version before
-/// `TimeSeriesVersion::MIN_WITH_NATIVE_HISTOGRAMS`, see `dropPrometheusHistograms`), or a series sent without any sample.
-bool isTimeSeriesToWrite(size_t num_samples, size_t num_histograms, bool store_histograms)
-{
-    return num_samples || (store_histograms && num_histograms);
 }
 
 using google::protobuf::io::CodedInputStream;
@@ -481,7 +502,6 @@ struct PrometheusRemoteWriteProtocol::Request
     bool readTimeSeries(CodedInputStream & input)
     {
         ++num_time_series;
-        size_t num_samples = 0;
         series_histograms.Clear();
         const bool parsed = readElement(input, [&]
         {
@@ -493,7 +513,7 @@ struct PrometheusRemoteWriteProtocol::Request
                     std::string_view value;
                     if (!readLabel(input, label_buffer, name, value))
                         return false;
-                    tryAdd([&] { time_series.addLabel(name, value); });
+                    tryAdd([&]() ALWAYS_INLINE { time_series.addLabel(name, value); });
                 }
                 else if (tag == makeLengthDelimitedTag(prometheus::TimeSeries::kSamplesFieldNumber))
                 {
@@ -501,13 +521,12 @@ struct PrometheusRemoteWriteProtocol::Request
                     Float64 value = 0;
                     if (!readSample(input, timestamp_ms, value))
                         return false;
-                    ++num_samples;
-                    tryAdd([&] { time_series.addSample(timestamp_ms, value); });
+                    tryAdd([&]() ALWAYS_INLINE { time_series.addSample(timestamp_ms, value); });
                 }
                 else if (tag == makeLengthDelimitedTag(prometheus::TimeSeries::kExemplarsFieldNumber))
                 {
                     /// Parsed only to fail where the generated parser would, then dropped: Prometheus sends each exemplar
-                    /// in a series of its own without samples, which gets no row (see `isTimeSeriesToWrite`).
+                    /// in a series of its own without samples, which gets no row (see `finishRow`).
                     if (!parseElement(input, exemplar))
                         return false;
                     ++num_exemplars;
@@ -526,23 +545,17 @@ struct PrometheusRemoteWriteProtocol::Request
             return false;
 
         num_histograms += series_histograms.size();
-        if (isTimeSeriesToWrite(num_samples, series_histograms.size(), store_histograms))
+        tryAdd([&]
         {
-            tryAdd([&]
-            {
-                time_series.finishRow();
-                if (histograms)
-                    histograms->add(series_histograms);
-            });
-        }
-        else if (!error)
-            time_series.discardRow();
+            if (time_series.finishRow(store_histograms && !series_histograms.empty()) && histograms)
+                histograms->add(series_histograms);
+        });
         return true;
     }
 
-    /// Adds to the block unless an earlier time series failed to; keeps the error for `write`.
+    /// Adds to the block unless an earlier time series was invalid; keeps the error of an invalid one for `write`.
     template <typename Add>
-    void tryAdd(Add && add)
+    void ALWAYS_INLINE tryAdd(Add && add)
     {
         if (error)
             return;
@@ -550,8 +563,11 @@ struct PrometheusRemoteWriteProtocol::Request
         {
             add();
         }
-        catch (...)
+        catch (const Exception & e)
         {
+            /// Any other error, such as a memory limit, ends the reading at once.
+            if (e.code() != ErrorCodes::ILLEGAL_TIME_SERIES_TAGS && e.code() != ErrorCodes::INCORRECT_DATA)
+                throw;
             error = std::current_exception();
         }
     }
@@ -585,7 +601,7 @@ struct PrometheusRemoteWriteProtocol::Request
     size_t num_histograms = 0;
     size_t num_exemplars = 0;
 
-    /// The first error in the time series. `write` throws it, so that a body which fails to parse after it still gets
+    /// The error of the first invalid time series. `write` throws it, so that a body which fails to parse after it still gets
     /// `Cannot parse WriteRequest`, as when the whole request was parsed before writing.
     std::exception_ptr error;
 };
@@ -647,7 +663,11 @@ void PrometheusRemoteWriteProtocol::write()
     if (request->error)
         std::rethrow_exception(request->error);
 
-    insertBlock(request->makeBlock(), *time_series_storage, getContext(), [num_exemplars]
+    auto block = request->makeBlock();
+    /// The insert can wait for long, and it needs nothing else of the request.
+    request.reset();
+
+    insertBlock(std::move(block), *time_series_storage, getContext(), [num_exemplars]
     {
         if (num_exemplars)
             ProfileEvents::increment(ProfileEvents::PrometheusRemoteWriteDroppedExemplars, num_exemplars);
