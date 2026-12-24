@@ -2567,7 +2567,7 @@ ColumnPtr FunctionArrayElement<mode>::executeMap(
 
     bool executed = false;
     const auto & key_type = type_map.getKeyType();
-    if (isVariant(key_type) || isDecimal(key_type))
+    if (isVariant(key_type) || isColumnedAsDecimal(key_type))
     {
         /// The default Variant implementation dispatches a Variant index as its active alternative.
         /// Restore its discriminator before comparing so that e.g. Bool and Int32 stay distinct.

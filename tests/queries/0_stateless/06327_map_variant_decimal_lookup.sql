@@ -15,3 +15,7 @@ SELECT m[toInt32(number)] FROM numbers(2) ORDER BY number;
 SELECT map(toDecimal64(1, 2), 42)[toDecimal64(1, 2)];
 WITH map(toDecimal64(number, 2), 42) AS m
 SELECT m[mapKeys(m)[1]], m[toDecimal64(0, 2)] FROM numbers(2) ORDER BY number;
+
+SET enable_time_time64_type = 1;
+WITH toDateTime64('2020-01-01 00:00:00', 3, 'UTC') AS k SELECT map(k, 42)[k];
+WITH toTime64('10:00:00', 3) AS k SELECT map(k, 42)[k];
