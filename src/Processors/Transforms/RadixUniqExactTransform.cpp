@@ -1145,13 +1145,13 @@ private:
             return;
 
         /// Keys with many repeats, or without the memory for all of them, are deduplicated as without the statistics.
-        const size_t max_stream_keys = max_hint_bytes / (streams.size() * sizeof(Key));
-        if (hint->stream_keys > stream_distinct * DEDUPLICATION_BUDGET_FACTOR * 2 || hint->stream_keys > max_stream_keys)
+        if (hint->stream_keys > stream_distinct * DEDUPLICATION_BUDGET_FACTOR * 2
+            || hint->stream_keys * streams.size() * sizeof(Key) > max_hint_bytes)
             return;
 
-        /// The other keys are not deduplicated until the stream grows to twice its previous size, or out of the memory.
+        /// The other keys are not deduplicated until the stream grows to twice its previous size.
         switchToRouting(stream);
-        stream.deduplication_budget = std::max(INITIAL_DEDUPLICATION_BUDGET, std::min(hint->stream_keys * 2, max_stream_keys));
+        stream.deduplication_budget = std::max(INITIAL_DEDUPLICATION_BUDGET, hint->stream_keys * 2);
     }
 
     ALWAYS_INLINE void insert(Stream & stream, Key key)

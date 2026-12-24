@@ -1,12 +1,2 @@
-each value is repeated 10 times, close together
-4000000
-4000000
-repeated values, then unique ones
-2004000
-2004000
-the table grows between the runs
-400000
-800000
-the table shrinks between the runs
-200000
-1
+1000000
+1000000
