@@ -121,40 +121,13 @@ ExternalDictionariesLoader::DictPtr ExternalDictionariesLoader::getDictionary(co
 
 ExternalDictionariesLoader::DictPtr ExternalDictionariesLoader::loadDictionary(const std::string & resolved_dictionary_name, ContextPtr local_context) const
 {
-    /// Check if we have a cancellable query context
-    QueryStatusPtr process_list_element;
+    /// Let `KILL QUERY` and the query's time limit stop the wait for the dictionary to load.
+    std::function<void()> check_cancelled;
     if (local_context->hasQueryContext())
-        process_list_element = local_context->getProcessListElement();
+        if (auto process_list_element = local_context->getProcessListElement())
+            check_cancelled = [process_list_element] { process_list_element->checkTimeLimit(); };
 
-    std::shared_ptr<const IDictionary> dictionary;
-    if (process_list_element)
-    {
-        /// Wait with periodic cancellation checks
-        while (true)
-        {
-            auto result = tryLoad<LoadResult>(resolved_dictionary_name, /* timeout = */ std::chrono::milliseconds(1000));
-            if (result.object)
-            {
-                dictionary = std::static_pointer_cast<const IDictionary>(std::move(result.object));
-                break;
-            }
-            /// If loading has terminally failed, or gave up because reload is blocked, call load() to
-            /// throw the proper error. A blocked attempt alone leaves status as NOT_LOADED (it doesn't
-            /// count as tried, so a plain SELECT can retry once reload is unblocked), so it needs its
-            /// own check here rather than just looking at status.
-            if (result.blocked || (result.status != Status::LOADING && result.status != Status::NOT_LOADED))
-            {
-                dictionary = std::static_pointer_cast<const IDictionary>(load(resolved_dictionary_name));
-                break;
-            }
-            /// Check if the query was cancelled while we were waiting
-            process_list_element->checkTimeLimit();
-        }
-    }
-    else
-    {
-        dictionary = std::static_pointer_cast<const IDictionary>(load(resolved_dictionary_name));
-    }
+    auto dictionary = std::static_pointer_cast<const IDictionary>(load(resolved_dictionary_name, check_cancelled));
 
     if (local_context->hasQueryContext() && local_context->getSettingsRef()[Setting::log_queries])
         local_context->getQueryContext()->addQueryFactoriesInfo(Context::QueryLogFactories::Dictionary, dictionary->getQualifiedName());

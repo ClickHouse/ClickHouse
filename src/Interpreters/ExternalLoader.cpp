@@ -713,10 +713,10 @@ public:
 
     /// Tries to load a specified object during the timeout.
     template <typename ReturnType>
-    ReturnType tryLoad(const String & name, Duration timeout)
+    ReturnType tryLoad(const String & name, Duration timeout, const std::function<void()> & check_cancelled = {})
     {
         std::unique_lock lock{mutex};
-        Info * info = loadImpl(name, timeout, false, lock);
+        Info * info = loadImpl(name, timeout, false, lock, check_cancelled);
         if (!info)
             return notExists<ReturnType>(name);
         return info->getLoadResult<ReturnType>();
@@ -947,7 +947,6 @@ private:
                 result.error_count = error_count;
                 result.loading_duration = loadingDuration();
                 result.config = config;
-                result.blocked = blocked;
                 return result;
             }
             else
@@ -1046,7 +1045,7 @@ private:
 
     /// Parks this thread's CPU lease while waiting: the loading may run in the same workload and need its CPU slot.
     template <typename Pred>
-    void waitForLoading(std::unique_lock<std::mutex> & lock, Duration timeout, Pred & pred)
+    void waitForLoading(std::unique_lock<std::mutex> & lock, Duration timeout, Pred & pred, const std::function<void()> & check_cancelled = {})
     {
         if (pred() || timeout == NO_WAIT)
             return;
@@ -1056,13 +1055,30 @@ private:
         CPULeaseParkGuard park_guard;
         lock.lock();
 
-        if (timeout == WAIT)
+        if (timeout == WAIT && check_cancelled)
+        {
+            /// One wait with periodic checks rather than a series of waits with timeouts: a wait that times out returns the object as it is,
+            /// which for a dependency loaded while reloading another object is the previous version, still loaded, while the newer one
+            /// that `pred` waits for is still loading.
+            while (!event.wait_for(lock, std::chrono::seconds(1), pred))
+            {
+                lock.unlock();
+                check_cancelled();
+                lock.lock();
+            }
+        }
+        else if (timeout == WAIT)
             event.wait(lock, pred);
         else
             event.wait_for(lock, timeout, pred);
     }
 
-    Info * loadImpl(const String & name, Duration timeout, bool forced_to_reload, std::unique_lock<std::mutex> & lock)
+    Info * loadImpl(
+        const String & name,
+        Duration timeout,
+        bool forced_to_reload,
+        std::unique_lock<std::mutex> & lock,
+        const std::function<void()> & check_cancelled = {})
     {
         /// Detect circular dependencies: if this thread is already loading the requested object
         /// (e.g. a dictionary depends on a Merge table that depends back on the same dictionary),
@@ -1107,7 +1123,7 @@ private:
             return (info->state_id >= min_id);
         };
 
-        waitForLoading(lock, timeout, pred);
+        waitForLoading(lock, timeout, pred, check_cancelled);
         return info;
     }
 
@@ -1200,8 +1216,7 @@ private:
         info.loading_start_time = std::chrono::system_clock::now();
         info.loading_end_time = TimePoint{};
         /// Reset the stale flag from a previous blocked attempt: this attempt has not been
-        /// decided yet, so `blocked` (and thus `LoadResult::blocked`) must not read as true
-        /// while this fresh attempt is in progress.
+        /// decided yet, so a wait for it must not stop as if it was blocked.
         info.blocked = false;
         info.forced_to_reload = forced_to_reload;
 
@@ -1815,9 +1830,9 @@ ReturnType ExternalLoader::tryLoadAllExceptLazy(Duration timeout) const
 }
 
 template <typename ReturnType, typename>
-ReturnType ExternalLoader::load(const String & name) const
+ReturnType ExternalLoader::load(const String & name, const std::function<void()> & check_cancelled) const
 {
-    auto result = tryLoad<LoadResult>(name);
+    auto result = loading_dispatcher->tryLoad<LoadResult>(name, WAIT, check_cancelled);
     checkLoaded(result, false);
     return convertTo<ReturnType>(result);
 }
@@ -1984,8 +1999,8 @@ template ExternalLoader::LoadResults ExternalLoader::tryLoad<ExternalLoader::Loa
 template ExternalLoader::Loadables ExternalLoader::tryLoadAllExceptLazy<ExternalLoader::Loadables>(Duration) const;
 template ExternalLoader::LoadResults ExternalLoader::tryLoadAllExceptLazy<ExternalLoader::LoadResults>(Duration) const;
 
-template ExternalLoader::LoadablePtr ExternalLoader::load<ExternalLoader::LoadablePtr>(const String &) const;
-template ExternalLoader::LoadResult ExternalLoader::load<ExternalLoader::LoadResult>(const String &) const;
+template ExternalLoader::LoadablePtr ExternalLoader::load<ExternalLoader::LoadablePtr>(const String &, const std::function<void()> &) const;
+template ExternalLoader::LoadResult ExternalLoader::load<ExternalLoader::LoadResult>(const String &, const std::function<void()> &) const;
 template ExternalLoader::Loadables ExternalLoader::load<ExternalLoader::Loadables>(const FilterByNameFunction &) const;
 template ExternalLoader::LoadResults ExternalLoader::load<ExternalLoader::LoadResults>(const FilterByNameFunction &) const;
 

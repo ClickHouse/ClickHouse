@@ -80,10 +80,6 @@ public:
         Duration loading_duration{};
         std::exception_ptr exception;
         std::shared_ptr<const ObjectConfig> config;
-        /// Whether the last loading attempt gave up because reload was blocked (SYSTEM STOP RELOAD DICTIONARIES),
-        /// as opposed to still being in progress. Callers that poll for a terminal state should treat this the
-        /// same as a failure, since it will otherwise never resolve on its own while reload stays blocked.
-        bool blocked = false;
     };
 
     using LoadResults = std::vector<LoadResult>;
@@ -182,8 +178,9 @@ public:
     /// Loads a specified object.
     /// The function does nothing if it's already loaded.
     /// The function throws an exception if it's failed to load.
+    /// `check_cancelled`, if set, is called about once a second while waiting, and can throw to stop the wait.
     template <typename ReturnType = LoadablePtr, typename = std::enable_if_t<is_scalar_load_result_type<ReturnType>, void>> // NOLINT
-    ReturnType load(const String & name) const; /// NOLINT(modernize-use-nodiscard): often called only for its side effect
+    ReturnType load(const String & name, const std::function<void()> & check_cancelled = {}) const; /// NOLINT(modernize-use-nodiscard): often called only for its side effect
 
     /// Loads objects by filter.
     /// The function does nothing for already loaded objects, it just returns them.
