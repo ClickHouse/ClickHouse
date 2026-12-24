@@ -46,9 +46,11 @@ void MergeTreeDataPartTTLInfo::update(const MergeTreeDataPartTTLInfo & other_inf
     if (other_info.min && (!min || other_info.min < min))
         min = other_info.min;
 
-    has_zero_ttl = has_zero_ttl || other_info.has_zero_ttl;
-
-    if (other_info.max && ((!max && !has_zero_ttl) || other_info.max > max))
+    /// `ttl.txt` keeps only `min` and `max`, so a zero TTL is seen here only as a `max` of 0 next to a nonzero `min`.
+    /// This way a part loaded from disk merges the same as a freshly written one, whose `has_zero_ttl` is lost on load.
+    if (other_info.min && !other_info.max)
+        has_zero_ttl = true;
+    else if (other_info.max && ((!max && !has_zero_ttl) || other_info.max > max))
         max = other_info.max;
 
     if (has_zero_ttl && max < 0)
@@ -76,7 +78,7 @@ void MergeTreeDataPartTTLInfos::update(const MergeTreeDataPartTTLInfos & other_i
 
     for (const auto & [name, ttl_info] : other_infos.group_by_ttl)
     {
-        const MergeTreeDataPartTTLInfo not_finished_ttl_info{ .min = ttl_info.min, .max = ttl_info.max, .ttl_finished = false, .has_zero_ttl = ttl_info.has_zero_ttl };
+        const MergeTreeDataPartTTLInfo not_finished_ttl_info{ .min = ttl_info.min, .max = ttl_info.max, .ttl_finished = false };
         group_by_ttl[name].update(not_finished_ttl_info);
         updatePartMinMaxTTL(not_finished_ttl_info);
     }
