@@ -39,3 +39,25 @@ FROM values('arr Array(Int64), x Int64', ([], 0), ([1], 2))
 LEFT ARRAY JOIN arr AS y
 WHERE y != 0 AND intDiv(6, x) > 0
 SETTINGS query_plan_lift_up_array_join = 0, query_plan_filter_push_down = 1, short_circuit_function_evaluation = 'force_enable';
+
+-- Eager capture of items would copy 8000 * 8000 values of type `UInt64` before filtering.
+DROP TABLE IF EXISTS aj_short_circuit_06426;
+CREATE TABLE aj_short_circuit_06426 (items Array(UInt64)) ENGINE = Memory;
+INSERT INTO aj_short_circuit_06426 SELECT range(8000);
+
+SET enable_lazy_columns_replication = 1, short_circuit_function_evaluation = 'force_enable';
+SELECT sum(if(item = 1, arrayMax(items), 0))
+FROM aj_short_circuit_06426 ARRAY JOIN items AS item
+SETTINGS query_plan_lift_up_array_join = 1, max_memory_usage = '100Mi';
+
+SELECT count()
+FROM aj_short_circuit_06426 ARRAY JOIN items AS item
+WHERE NOT (arrayMax(items) > 0 AND item = 1)
+SETTINGS query_plan_fuse_filter_into_array_join = 0, query_plan_filter_push_down = 0, max_memory_usage = '100Mi';
+
+SELECT count()
+FROM aj_short_circuit_06426 ARRAY JOIN items AS item
+WHERE NOT (arrayMax(items) > 0 AND item = 1)
+SETTINGS serialize_query_plan = 1, query_plan_filter_push_down = 0, max_memory_usage = '100Mi';
+
+DROP TABLE aj_short_circuit_06426;
