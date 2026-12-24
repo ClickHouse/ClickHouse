@@ -1065,7 +1065,7 @@ Aggregator::Aggregator(const Block & header_, const Params & params_)
                 = !adaptive_key_stages_bytes<AdaptiveRecordKey<decltype(AggregatedDataVariants::NAME##_two_level)::element_type>>;
 
         if (false) {} // NOLINT
-        APPLY_FOR_VARIANTS_CONVERTIBLE_TO_TWO_LEVEL(M)
+        APPLY_FOR_ADAPTIVE_VARIANTS(M)
 #undef M
         adaptive_argument_layout = AdaptiveArgumentLayout::build(
             header_,
@@ -1347,6 +1347,17 @@ void Aggregator::executeImpl(
     #undef M
 }
 
+bool Aggregator::useConsecutiveKeysCache(const LastElementCacheStats & stats) const
+{
+    /// Inline counts update the counter in the table cell. A cached copy would miss updates.
+    if (is_simple_count)
+        return false;
+
+    const UInt64 total = stats.hits + stats.misses;
+    const double hit_rate = total ? static_cast<double>(stats.hits) / static_cast<double>(total) : 1.0;
+    return hit_rate >= static_cast<double>(params.min_hit_rate_to_use_consecutive_keys_optimization);
+}
+
 template <bool for_sub_range, typename Method>
 requires MergeBlocksOnlyAggregationMethod<Method>
 void Aggregator::executeImpl(
@@ -1380,10 +1391,6 @@ void NO_INLINE Aggregator::executeImpl(
     AggregateDataPtr overflow_row,
     AdaptiveDistinctKeyCounter * distinct_key_counter) const
 {
-    UInt64 total_records = consecutive_keys_cache_stats.hits + consecutive_keys_cache_stats.misses;
-    double cache_hit_rate = total_records ? static_cast<double>(consecutive_keys_cache_stats.hits) / static_cast<double>(total_records) : 1.0;
-    bool use_cache = !is_simple_count && cache_hit_rate >= static_cast<double>(params.min_hit_rate_to_use_consecutive_keys_optimization);
-
     using State = std::conditional_t<for_sub_range, ColumnsHashing::SubRangeState<typename Method::State>, typename Method::State>;
     using StateNoCache
         = std::conditional_t<for_sub_range, ColumnsHashing::SubRangeState<typename Method::StateNoCache>, typename Method::StateNoCache>;
@@ -1395,7 +1402,7 @@ void NO_INLINE Aggregator::executeImpl(
 
     auto run = [&]<typename CacheState, typename NoCacheState>() ALWAYS_INLINE
     {
-        if (use_cache)
+        if (useConsecutiveKeysCache(consecutive_keys_cache_stats))
         {
             CacheState state(key_columns, key_sizes, aggregation_state_cache, rows);
             executeImpl(
@@ -1485,65 +1492,38 @@ void Aggregator::executeImpl(
             state.disablePrecomputedHashes();
     }
 
-    auto execute = [&]<bool prefetch_v, bool top_k_v>(bool no_more_keys_arg, bool use_compiled_functions)
-    {
-        /// No prefetch along with the top-K filter. The filter skips rows without a lookup in the hash table,
-        /// and the look-ahead would calculate the hashes and prefetch the cells for these rows as well.
-        /// The hash table is small with the filter, unless the limit is large or only a prefix of the keys
-        /// is ranked, and in these cases the prefetch does not make the aggregation faster either.
-        executeImplBatch<prefetch_v && !top_k_v, top_k_v>(
-            method, state, key_columns, aggregates_pool, row_begin, row_end,
-            aggregate_instructions, no_more_keys_arg, all_keys_are_const,
-            use_compiled_functions, overflow_row, distinct_key_counter);
-    };
-
-    auto dispatch = [&]<bool top_k_v>()
-    {
-        if (!no_more_keys)
-        {
-            /// Prefetching doesn't make sense for small hash tables, because they fit in caches entirely.
-            /// It also doesn't make sense when building the key holder is expensive: the look-ahead
-            /// below calls `getKeyHolder` a second time for every row whose key does not store its
-            /// hash, so a method that materializes its key there (e.g. serializing all key columns)
-            /// would pay its dominant per-row cost twice - far more than the cache miss the prefetch
-            /// hides. See `has_cheap_key_holder`.
-            /// See `minBytesForPrefetch` for why a method whose cells carry no mapped value gets a
-            /// smaller threshold.
-            const size_t min_bytes = minBytesForPrefetch<typename Method::Data, State::has_mapped>(min_bytes_for_prefetch);
-            const bool prefetch = State::has_cheap_key_holder && params.enable_prefetch
-                && (bytesForPrefetch(method.data) > min_bytes);
-
 #if USE_EMBEDDED_COMPILER
-            if (compiled_aggregate_functions_holder && !hasSparseArguments(aggregate_instructions))
-            {
-                if (prefetch)
-                    execute.template operator()<true, top_k_v>(false, true);
-                else
-                    execute.template operator()<false, top_k_v>(false, true);
-            }
-            else
+    const bool use_compiled_functions = !no_more_keys && compiled_aggregate_functions_holder && !hasSparseArguments(aggregate_instructions);
+#else
+    constexpr bool use_compiled_functions = false;
 #endif
-            {
-                if (prefetch)
-                    execute.template operator()<true, top_k_v>(false, false);
-                else
-                    execute.template operator()<false, top_k_v>(false, false);
-            }
-        }
-        else
-        {
-            execute.template operator()<false, top_k_v>(true, false);
-        }
+
+    auto execute = [&]<bool prefetch_v, bool top_k_v>()
+    {
+        executeImplBatch<prefetch_v, top_k_v>(
+            method, state, key_columns, aggregates_pool, row_begin, row_end,
+            aggregate_instructions, no_more_keys, all_keys_are_const,
+            use_compiled_functions, overflow_row, distinct_key_counter);
     };
 
     if (top_k)
     {
-        dispatch.template operator()<true>();
+        /// The filter skips lookups, so prefetching would calculate hashes even for rows it skips.
+        execute.template operator()<false, true>();
         /// Publish this block's tightenings now: this may be the thread's last block.
         method.top_k_heap.exchangeSharedBoundary();
     }
     else
-        dispatch.template operator()<false>();
+    {
+        /// Prefetch only tables that outgrow the cache. The look-ahead calls `getKeyHolder` a second
+        /// time for keys without a stored hash, so it must be cheap to build the key. Only batches
+        /// that allow new keys prefetch, so the prefetched versions can omit the lookup-only loops.
+        const size_t min_bytes = minBytesForPrefetch<typename Method::Data, State::has_mapped>(min_bytes_for_prefetch);
+        if (State::has_cheap_key_holder && !no_more_keys && params.enable_prefetch && bytesForPrefetch(method.data) > min_bytes)
+            execute.template operator()<true, false>();
+        else
+            execute.template operator()<false, false>();
+    }
 }
 
 template <typename Method>
@@ -1663,16 +1643,12 @@ size_t Aggregator::executeImplUntilAdaptiveFreeze(
             return row_end;
         };
 
-        UInt64 total_records = cache_stats.hits + cache_stats.misses;
-        double cache_hit_rate = total_records ? static_cast<double>(cache_stats.hits) / static_cast<double>(total_records) : 1.0;
-        bool use_cache = !is_simple_count && cache_hit_rate >= static_cast<double>(params.min_hit_rate_to_use_consecutive_keys_optimization);
-
         /// The hashing state is constructed once and shared by all slices: for the serialized
         /// and fixed-key methods its constructor does whole-block work (batch key serialization
         /// or packing), which must not be repeated per slice.
         const auto run = [&]<typename CacheState, typename NoCacheState>() -> size_t
         {
-            if (use_cache)
+            if (useConsecutiveKeysCache(cache_stats))
             {
                 CacheState state(key_columns, key_sizes, aggregation_state_cache);
                 return run_slices(state, [&](size_t rows) { cache_stats.update(rows, state.getCacheMissesSinceLastReset()); });
@@ -1693,7 +1669,7 @@ size_t Aggregator::executeImplUntilAdaptiveFreeze(
             return dispatch(*result.NAME, result.consecutive_keys_cache_stats);
 
     if (false) {} // NOLINT
-    APPLY_FOR_VARIANTS_CONVERTIBLE_TO_TWO_LEVEL(M)
+    APPLY_FOR_ADAPTIVE_VARIANTS(M)
     #undef M
 
     throw Exception(ErrorCodes::UNKNOWN_AGGREGATED_DATA_VARIANT, "Unknown aggregated data variant.");
@@ -2098,7 +2074,7 @@ void NO_INLINE Aggregator::executeImplBatchSimpleCount(
     if (all_keys_are_const)
     {
         const UInt64 count = row_end - row_begin;
-        if (!no_more_keys)
+        if (prefetch || !no_more_keys)
         {
             auto emplace_result = state.emplaceKey(method.data, 0, *aggregates_pool);
             if (emplace_result.isInserted())
@@ -2119,7 +2095,7 @@ void NO_INLINE Aggregator::executeImplBatchSimpleCount(
                 getCountState(overflow_row) += count;
         }
     }
-    else if (no_more_keys)
+    else if (!prefetch && no_more_keys)
     {
         /// See the comment in `Set::executeImplCase`: without this the hash table fields are reloaded on every row.
         __builtin_assume_dereferenceable(&method.data, sizeof(method.data));
@@ -2197,7 +2173,7 @@ void Aggregator::executeImplBatchCountPositions(
     AggregateDataPtr overflow_row,
     size_t prefetch_look_ahead) const
 {
-    if (no_more_keys)
+    if (!prefetch && no_more_keys)
     {
         state.forEachPositionCount(row_begin, row_end, [&](size_t first_row, UInt64 count)
         {
@@ -2321,6 +2297,9 @@ void NO_INLINE Aggregator::executeImplBatch(
     AdaptiveDistinctKeyCounter * distinct_key_counter) const
 {
     using KeyHolder = decltype(state.getKeyHolder(0, std::declval<Arena &>()));
+
+    chassert(!prefetch || !no_more_keys);
+    chassert(!State::always_caches_mapped || !is_simple_count);
 
     /// Optimization for special case when there are no aggregate functions.
     if (params.aggregates_size == 0)
@@ -2448,19 +2427,22 @@ void NO_INLINE Aggregator::executeImplBatch(
         }
     }
 
-    if (is_simple_count)
+    if constexpr (!State::always_caches_mapped)
     {
-        /// Under the top-K heap the packed `LowCardinality` keys keep the count state (see the constructor).
-        if constexpr (top_k && LowCardinalityAggregationMethod<Method> && !Method::low_cardinality_optimization)
+        if (is_simple_count)
         {
-            throwLowCardinalityMethodCountsInCellsUnderTopK();
-        }
-        else
-        {
-            executeImplBatchSimpleCount<prefetch, top_k>(
-                method, state, key_columns, aggregates_pool, row_begin, row_end, no_more_keys, all_keys_are_const, overflow_row,
-                distinct_key_counter);
-            return;
+            /// Under the top-K heap the packed `LowCardinality` keys keep the count state (see the constructor).
+            if constexpr (top_k && LowCardinalityAggregationMethod<Method> && !Method::low_cardinality_optimization)
+            {
+                throwLowCardinalityMethodCountsInCellsUnderTopK();
+            }
+            else
+            {
+                executeImplBatchSimpleCount<prefetch, top_k>(
+                    method, state, key_columns, aggregates_pool, row_begin, row_end, no_more_keys, all_keys_are_const, overflow_row,
+                    distinct_key_counter);
+                return;
+            }
         }
     }
 
@@ -2506,7 +2488,7 @@ void NO_INLINE Aggregator::executeImplBatch(
     bool all_places_are_non_null = false;
 
     /// For all rows.
-    if (!no_more_keys)
+    if (prefetch || !no_more_keys)
     {
         top_k_rows.startBatch(key_columns, key_start, key_end);
 
@@ -7333,10 +7315,6 @@ void NO_INLINE Aggregator::mergeStreamsImpl(
     Arena * arena_for_keys,
     DeferredMerges * deferred) const
 {
-    UInt64 total_records = consecutive_keys_cache_stats.hits + consecutive_keys_cache_stats.misses;
-    double cache_hit_rate = total_records ? static_cast<double>(consecutive_keys_cache_stats.hits) / static_cast<double>(total_records) : 1.0;
-    bool use_cache = !is_simple_count && cache_hit_rate >= static_cast<double>(params.min_hit_rate_to_use_consecutive_keys_optimization);
-
     auto merge_count_variant = [&]<typename State>(State & state)
     {
         chassert(aggregate_columns_data.size() == 1);
@@ -7376,61 +7354,28 @@ void NO_INLINE Aggregator::mergeStreamsImpl(
     using StateNoCache
         = std::conditional_t<for_sub_range, ColumnsHashing::SubRangeState<typename Method::StateNoCache>, typename Method::StateNoCache>;
 
-    if (use_cache)
+    auto merge = [&](auto & state)
+    {
+        mergeStreamsImplCase(
+            aggregates_pool, state, data, no_more_keys, overflow_row, row_begin, row_end, aggregate_columns_data,
+            is_cancelled, arena_for_keys, deferred);
+    };
+
+    if (useConsecutiveKeysCache(consecutive_keys_cache_stats))
     {
         State state(key_columns, key_sizes, state_cache, {row_begin, row_end});
-        if (is_simple_count)
-        {
-            /// A set method has no aggregates, so it never sets `is_simple_count` and never reaches this.
-            /// Guarding the call rather than the lambda keeps the lambda from being instantiated for one -
-            /// its body reads the count out of a mapped slot that a set cell does not have.
-            if constexpr (MapAggregationMethod<Method>)
-                merge_count_variant(state);
-        }
-        else
-        {
-            mergeStreamsImplCase(
-                aggregates_pool,
-                state,
-                data,
-                no_more_keys,
-                overflow_row,
-                row_begin,
-                row_end,
-                aggregate_columns_data,
-                is_cancelled,
-                arena_for_keys,
-                deferred);
-        }
-
+        merge(state);
         consecutive_keys_cache_stats.update(row_end - row_begin, state.getCacheMissesSinceLastReset());
     }
     else
     {
         StateNoCache state(key_columns, key_sizes, state_cache, {row_begin, row_end});
-        if (is_simple_count)
+        if constexpr (MapAggregationMethod<Method>)
         {
-            /// A set method has no aggregates, so it never sets `is_simple_count` and never reaches this.
-            /// Guarding the call rather than the lambda keeps the lambda from being instantiated for one -
-            /// its body reads the count out of a mapped slot that a set cell does not have.
-            if constexpr (MapAggregationMethod<Method>)
-                merge_count_variant(state);
+            if (is_simple_count)
+                return merge_count_variant(state);
         }
-        else
-        {
-            mergeStreamsImplCase(
-                aggregates_pool,
-                state,
-                data,
-                no_more_keys,
-                overflow_row,
-                row_begin,
-                row_end,
-                aggregate_columns_data,
-                is_cancelled,
-                arena_for_keys,
-                deferred);
-        }
+        merge(state);
     }
 }
 

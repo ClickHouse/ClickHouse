@@ -406,8 +406,8 @@ std::optional<AdaptiveNullKeySlot> findAdaptiveNullKey(AggregatedDataVariants & 
 #define M(NAME) \
         case AggregatedDataVariants::Type::NAME: \
             return find(*table.NAME);
-        APPLY_FOR_VARIANTS_CONVERTIBLE_TO_TWO_LEVEL(M)
-        APPLY_FOR_VARIANTS_TWO_LEVEL(M)
+        APPLY_FOR_ADAPTIVE_VARIANTS(M)
+        APPLY_FOR_ADAPTIVE_VARIANTS_TWO_LEVEL(M)
 #undef M
         default:
             throw Exception(

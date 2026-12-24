@@ -310,6 +310,7 @@ public:
     using EmplaceResult = EmplaceResultImpl<Mapped, Value>;
     using FindResult = FindResultImpl<Mapped, need_offset>;
     static constexpr bool has_mapped = !std::is_same_v<Mapped, void>;
+    static constexpr bool always_caches_mapped = has_mapped && consecutive_keys_optimization;
     using Cache = LastElementCache<Value, nullable>;
     static constexpr bool has_range_check = false;
     static constexpr bool has_pre_computed_hashes = false;

@@ -31,6 +31,15 @@ constexpr size_t max_zero_sized_nested_states = 1048576;
 
 }
 
+std::unique_ptr<UInt8[]>
+mergeIfAndNullFlags(const UInt8 * __restrict null_map, const UInt8 * __restrict if_flags, size_t row_begin, size_t row_end)
+{
+    auto final_flags = std::make_unique_for_overwrite<UInt8[]>(row_end - row_begin);
+    for (size_t i = row_begin; i < row_end; ++i)
+        final_flags[i - row_begin] = (!null_map[i]) & !!if_flags[i];
+    return final_flags;
+}
+
 DataTypePtr IAggregateFunction::getStateType() const
 {
     return make_intrusive<DataTypeAggregateFunction>(shared_from_this(), argument_types, parameters);
@@ -207,6 +216,19 @@ void IAggregateFunction::parallelizeMergeMulti(
     }
 }
 
+void IAggregateFunction::mergeAndDestroyBatch(
+    AggregateDataPtr * dst_places,
+    AggregateDataPtr * rhs_places,
+    size_t size,
+    size_t offset,
+    ThreadPool & thread_pool,
+    std::atomic<bool> & is_cancelled,
+    Arena * arena) const
+{
+    mergeAndDestroyBatchImpl</*destroy_sources=*/true>(
+        *this, dst_places, rhs_places, size, offset, thread_pool, is_cancelled, arena);
+}
+
 void IAggregateFunction::mergeAndDestroyBatchOrDefer(
     AggregateDataPtr * dst_places,
     AggregateDataPtr * rhs_places,
@@ -285,6 +307,43 @@ void IAggregateFunction::mergeBatchOrDefer(
     }
 }
 
+void IAggregateFunction::insertResultIntoBatch(
+    size_t row_begin,
+    size_t row_end,
+    AggregateDataPtr * places,
+    size_t place_offset,
+    IColumn & to,
+    Arena * arena) const
+{
+    size_t i = row_begin;
+    try
+    {
+        for (; i < row_end; ++i)
+        {
+            AggregateDataPtr place = places[i] + place_offset;
+            insertResultInto(place, to, arena);
+
+            /// A successful `-State` insertion transfers the nested state to the result column.
+            destroyUpToState(place);
+        }
+    }
+    catch (...)
+    {
+        destroyBatch(i, row_end, places, place_offset);
+        throw;
+    }
+}
+
+void IAggregateFunction::destroyBatch(
+    size_t row_begin, size_t row_end, AggregateDataPtr * places, size_t place_offset) const noexcept
+{
+    if (hasTrivialDestructor())
+        return;
+
+    for (size_t i = row_begin; i < row_end; ++i)
+        destroy(places[i] + place_offset);
+}
+
 void IAggregateFunction::injectMergeBatchFault()
 {
     fiu_do_on(FailPoints::aggregator_merge_batch_throw,
@@ -306,6 +365,40 @@ void IAggregateFunction::insertMergeResultIntoBatch(const AggregateDataPtr * pla
 {
     for (size_t i = 0; i < size; ++i)
         insertMergeResultInto(places[i], to, arena);
+}
+
+void IAggregateFunction::createAndDeserializeBatch(
+    PaddedPODArray<AggregateDataPtr> & data,
+    AggregateDataPtr __restrict place,
+    size_t total_size_of_state,
+    size_t limit,
+    ReadBuffer & buf,
+    std::optional<size_t> version,
+    Arena * arena) const
+{
+    for (size_t i = 0; i < limit; ++i)
+    {
+        if (buf.eof())
+            break;
+
+        create(place);
+
+        try
+        {
+            deserialize(place, buf, version, arena);
+
+            /// Appending the pointer allocates, so it can throw as well, and then the state
+            /// would be neither destroyed here nor owned by the column.
+            data.push_back(place);
+        }
+        catch (...)
+        {
+            destroy(place);
+            throw;
+        }
+
+        place += total_size_of_state;
+    }
 }
 
 void IAggregateFunction::addBatchSparseSinglePlace(

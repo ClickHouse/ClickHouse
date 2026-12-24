@@ -190,13 +190,13 @@ struct RegrMoments
             addShifted(exactDelta(x_ptr[i], x0), exactDelta(y_ptr[i], y0));
     }
 
-    template <bool add_if_zero>
-    void addManyConditional(
+    void NO_INLINE addManyConditional(
         const TX * __restrict x_ptr,
         const TY * __restrict y_ptr,
         const UInt8 * __restrict condition_map,
         size_t row_begin,
-        size_t row_end)
+        size_t row_end,
+        bool add_if_zero)
     {
         if (count == 0)
         {
@@ -435,7 +435,7 @@ public:
         if (if_argument_pos >= 0)
         {
             const auto * flags = assert_cast<const ColumnUInt8 &>(*columns[if_argument_pos]).getData().data();
-            data.template addManyConditional<false>(x_ptr, y_ptr, flags, row_begin, row_end);
+            data.addManyConditional(x_ptr, y_ptr, flags, row_begin, row_end, /*add_if_zero=*/false);
         }
         else
         {
@@ -462,15 +462,13 @@ public:
             /// than fusing both flags into the accumulation loop.
             const auto * if_flags = assert_cast<const ColumnUInt8 &>(*columns[if_argument_pos]).getData().data();
             const size_t span = row_end - row_begin;
-            auto final_flags = std::make_unique_for_overwrite<UInt8[]>(span);
-            for (size_t i = row_begin; i < row_end; ++i)
-                final_flags[i - row_begin] = (!null_map[i]) & !!if_flags[i];
+            auto final_flags = mergeIfAndNullFlags(null_map, if_flags, row_begin, row_end);
 
-            data.template addManyConditional<false>(x_ptr + row_begin, y_ptr + row_begin, final_flags.get(), 0, span);
+            data.addManyConditional(x_ptr + row_begin, y_ptr + row_begin, final_flags.get(), 0, span, /*add_if_zero=*/false);
         }
         else
         {
-            data.template addManyConditional<true>(x_ptr, y_ptr, null_map, row_begin, row_end);
+            data.addManyConditional(x_ptr, y_ptr, null_map, row_begin, row_end, /*add_if_zero=*/true);
         }
     }
 

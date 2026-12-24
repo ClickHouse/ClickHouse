@@ -1035,6 +1035,8 @@ private:
       */
     void destroyAllAggregateStates(AggregatedDataVariants & result) const;
 
+    bool useConsecutiveKeysCache(const LastElementCacheStats & stats) const;
+
     /// `for_sub_range`: the rows are one run of a block aggregated run by run (`executeOnBlockSmall`), so the
     /// hashing state is a `ColumnsHashing::SubRangeState` built over those rows only. `distinct_key_counter`,
     /// which an adaptive producer under a throw-mode limit passes, takes every key that the table inserts, by
@@ -1140,7 +1142,8 @@ private:
         AggregateFunctionInstruction * aggregate_instructions,
         AdaptiveDistinctKeyCounter * distinct_key_counter) const;
 
-    /// Specialization for a particular value no_more_keys.
+    /// Prefetching requires a batch that can insert new keys. Inline counts require a state
+    /// that can update mapped values directly in the table.
     template <bool prefetch, bool top_k = false, typename Method, typename State>
     requires MapAggregationState<State>
     void executeImplBatch(
@@ -1442,6 +1445,18 @@ private:
         AggregateDataPtr * places_data,
         const EmplaceNullKey & emplace_null_key,
         const StageMisses & stage_misses) const;
+
+    /// Collects a block whose constant key missed the frozen table. After the one lookup, combining
+    /// the rows depends only on the stored key and the row selection, so all methods that read the
+    /// same key can share the loop.
+    template <typename RecordKey, typename KeepKeyBytes>
+    void collectConstantKeyMisses(
+        AdaptiveAggregationProducer & adaptive,
+        KeepKeyBytes keep_key_bytes,
+        UInt64 hash,
+        const RecordKey & key,
+        size_t row_begin,
+        size_t row_end) const;
 
     /// Appends the producer's batch of misses to its partitions in the format that `visitStagedRecordFormat`
     /// selects for `Method`, the two-level twin of the producer's table. Each record carries a key and either

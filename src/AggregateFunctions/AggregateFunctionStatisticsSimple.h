@@ -69,6 +69,46 @@ struct StatFuncTwoArg
 };
 
 
+/// The input types only affect how values enter the moments. All pairs with the same moments
+/// and result type share the calculation of the final statistic.
+template <typename ResultType, typename Data>
+ResultType NO_INLINE getStatisticsResult(const Data & data, StatisticsFunctionKind kind)
+{
+    switch (kind)
+    {
+        case StatisticsFunctionKind::varPop:
+        case StatisticsFunctionKind::covarPop:
+            return data.getPopulation();
+        case StatisticsFunctionKind::varSamp:
+        case StatisticsFunctionKind::covarSamp:
+            return data.getSample();
+        case StatisticsFunctionKind::stddevPop:
+            return std::sqrt(data.getPopulation());
+        case StatisticsFunctionKind::stddevSamp:
+            return std::sqrt(data.getSample());
+        case StatisticsFunctionKind::skewPop:
+        case StatisticsFunctionKind::skewSamp:
+        {
+            const ResultType variance = kind == StatisticsFunctionKind::skewPop ? data.getPopulation() : data.getSample();
+            if (variance > 0)
+                return static_cast<ResultType>(static_cast<Float64>(data.getMoment3()) / std::pow(static_cast<Float64>(variance), 1.5));
+            return std::numeric_limits<ResultType>::quiet_NaN();
+        }
+        case StatisticsFunctionKind::kurtPop:
+        case StatisticsFunctionKind::kurtSamp:
+        {
+            const ResultType variance = kind == StatisticsFunctionKind::kurtPop ? data.getPopulation() : data.getSample();
+            if (variance > 0)
+                return static_cast<ResultType>(static_cast<Float64>(data.getMoment4()) / std::pow(static_cast<Float64>(variance), 2.0));
+            return std::numeric_limits<ResultType>::quiet_NaN();
+        }
+        case StatisticsFunctionKind::corr:
+            return data.get();
+    }
+    UNREACHABLE();
+}
+
+
 template <typename StatFunc>
 class AggregateFunctionVarianceSimple final
     : public IAggregateFunctionDataHelper<typename StatFunc::Data, AggregateFunctionVarianceSimple<StatFunc>>
@@ -138,13 +178,13 @@ public:
             {
                 const auto * flags = assert_cast<const ColumnUInt8 &>(*columns[if_argument_pos]).getData().data();
                 if constexpr (StatFunc::num_args == 2)
-                    data.template addManyConditional<T1, T2, false>(
+                    data.addManyConditional(
                         static_cast<const ColVecT1 &>(*columns[0]).getData().data(),
                         static_cast<const ColVecT2 &>(*columns[1]).getData().data(),
-                        flags, row_begin, row_end);
+                        flags, row_begin, row_end, /*add_if_zero=*/false);
                 else
-                    data.template addManyConditional<T1, false>(
-                        static_cast<const ColVecT1 &>(*columns[0]).getData().data(), flags, row_begin, row_end);
+                    data.addManyConditional(
+                        static_cast<const ColVecT1 &>(*columns[0]).getData().data(), flags, row_begin, row_end, /*add_if_zero=*/false);
             }
             else
             {
@@ -181,29 +221,27 @@ public:
                 /// than fusing both flags into the accumulation loop.
                 const auto * if_flags = assert_cast<const ColumnUInt8 &>(*columns[if_argument_pos]).getData().data();
                 const size_t span = row_end - row_begin;
-                auto final_flags = std::make_unique_for_overwrite<UInt8[]>(span);
-                for (size_t i = row_begin; i < row_end; ++i)
-                    final_flags[i - row_begin] = (!null_map[i]) & !!if_flags[i];
+                auto final_flags = mergeIfAndNullFlags(null_map, if_flags, row_begin, row_end);
 
                 if constexpr (StatFunc::num_args == 2)
-                    data.template addManyConditional<T1, T2, false>(
+                    data.addManyConditional(
                         static_cast<const ColVecT1 &>(*columns[0]).getData().data() + row_begin,
                         static_cast<const ColVecT2 &>(*columns[1]).getData().data() + row_begin,
-                        final_flags.get(), 0, span);
+                        final_flags.get(), 0, span, /*add_if_zero=*/false);
                 else
-                    data.template addManyConditional<T1, false>(
-                        static_cast<const ColVecT1 &>(*columns[0]).getData().data() + row_begin, final_flags.get(), 0, span);
+                    data.addManyConditional(
+                        static_cast<const ColVecT1 &>(*columns[0]).getData().data() + row_begin, final_flags.get(), 0, span, /*add_if_zero=*/false);
             }
             else
             {
                 if constexpr (StatFunc::num_args == 2)
-                    data.template addManyConditional<T1, T2, true>(
+                    data.addManyConditional(
                         static_cast<const ColVecT1 &>(*columns[0]).getData().data(),
                         static_cast<const ColVecT2 &>(*columns[1]).getData().data(),
-                        null_map, row_begin, row_end);
+                        null_map, row_begin, row_end, /*add_if_zero=*/true);
                 else
-                    data.template addManyConditional<T1, true>(
-                        static_cast<const ColVecT1 &>(*columns[0]).getData().data(), null_map, row_begin, row_end);
+                    data.addManyConditional(
+                        static_cast<const ColVecT1 &>(*columns[0]).getData().data(), null_map, row_begin, row_end, /*add_if_zero=*/true);
             }
         }
     }
@@ -225,91 +263,8 @@ public:
 
     void insertResultInto(AggregateDataPtr __restrict place, IColumn & to, Arena *) const override
     {
-        const auto & data = this->data(place);
         auto & dst = static_cast<ColVecResult &>(to).getData();
-
-        switch (kind)
-        {
-            case StatisticsFunctionKind::varPop:
-            {
-                dst.push_back(data.getPopulation());
-                break;
-            }
-            case StatisticsFunctionKind::varSamp:
-            {
-                dst.push_back(data.getSample());
-                break;
-            }
-            case StatisticsFunctionKind::stddevPop:
-            {
-                dst.push_back(std::sqrt(data.getPopulation()));
-                break;
-            }
-            case StatisticsFunctionKind::stddevSamp:
-            {
-                dst.push_back(std::sqrt(data.getSample()));
-                break;
-            }
-            case StatisticsFunctionKind::skewPop:
-            {
-                ResultType var_value = data.getPopulation();
-
-                if (var_value > 0)
-                    dst.push_back(static_cast<ResultType>(static_cast<Float64>(data.getMoment3()) / std::pow(static_cast<Float64>(var_value), 1.5)));
-                else
-                    dst.push_back(std::numeric_limits<ResultType>::quiet_NaN());
-
-                break;
-            }
-            case StatisticsFunctionKind::skewSamp:
-            {
-                ResultType var_value = data.getSample();
-
-                if (var_value > 0)
-                    dst.push_back(static_cast<ResultType>(static_cast<Float64>(data.getMoment3()) / std::pow(static_cast<Float64>(var_value), 1.5)));
-                else
-                    dst.push_back(std::numeric_limits<ResultType>::quiet_NaN());
-
-                break;
-            }
-            case StatisticsFunctionKind::kurtPop:
-            {
-                ResultType var_value = data.getPopulation();
-
-                if (var_value > 0)
-                    dst.push_back(static_cast<ResultType>(static_cast<Float64>(data.getMoment4()) / std::pow(static_cast<Float64>(var_value), 2.0)));
-                else
-                    dst.push_back(std::numeric_limits<ResultType>::quiet_NaN());
-
-                break;
-            }
-            case StatisticsFunctionKind::kurtSamp:
-            {
-                ResultType var_value = data.getSample();
-
-                if (var_value > 0)
-                    dst.push_back(static_cast<ResultType>(static_cast<Float64>(data.getMoment4()) / std::pow(static_cast<Float64>(var_value), 2.0)));
-                else
-                    dst.push_back(std::numeric_limits<ResultType>::quiet_NaN());
-
-                break;
-            }
-            case StatisticsFunctionKind::covarPop:
-            {
-                dst.push_back(data.getPopulation());
-                break;
-            }
-            case StatisticsFunctionKind::covarSamp:
-            {
-                dst.push_back(data.getSample());
-                break;
-            }
-            case StatisticsFunctionKind::corr:
-            {
-                dst.push_back(data.get());
-                break;
-            }
-        }
+        dst.push_back(getStatisticsResult<ResultType>(this->data(place), kind));
     }
 
 private:

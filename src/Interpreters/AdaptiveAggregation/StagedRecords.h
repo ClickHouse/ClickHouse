@@ -28,6 +28,7 @@
 #include <Core/ColumnNumbers.h>
 #include <DataTypes/IDataType.h>
 #include <IO/ReadBufferFromMemory.h>
+#include <Interpreters/AggregatedDataVariants.h>
 #include <Interpreters/AggregationCommon.h>
 
 /// The representation of the records the adaptive aggregation stages for its merge: their formats, the layout of
@@ -1710,24 +1711,33 @@ ALWAYS_INLINE decltype(auto) visitStagedArgumentRecordFormat(
 /// argument formats of a layout without sharing slots with `NoStagedRecordSlots`, which know at compile time
 /// that no record carries slot fields: the writer tests no divergence byte, and a walk finds the end of a
 /// record without reading it. `packed_key_bytes` and `has_nullable_keys` describe the keys (see
-/// `stagedFixedKeyBytes`). The writer and every reader of the
-/// records dispatch through it, so they agree on the format. It is inlined with `f` into the caller, so the
-/// caller's loops keep their state in registers.
+/// `stagedFixedKeyBytes`). The count-first pass uses `visitStagedArgumentRecordFormat` directly because
+/// every staged row it reads has arguments. Inlining this visitor and `f` lets the caller keep its
+/// loop state in registers.
 template <typename Method, bool multiplicity_from_layout = false, typename F>
 ALWAYS_INLINE decltype(auto) visitStagedRecordFormat(
     const AdaptiveArgumentLayout * layout, bool is_simple_count, size_t packed_key_bytes, bool has_nullable_keys, F && f)
 {
-    if (is_simple_count)
-        return f(stagedKeyRecordFormat<Method, /*with_count=*/true>(packed_key_bytes, has_nullable_keys));
-    if (!layout)
+    /// A set stores only keys. A map with a key-only twin always has aggregates because
+    /// `Aggregator` selects the twin when there are none.
+    if constexpr (SetAggregationMethod<Method>)
         return f(stagedKeyRecordFormat<Method, /*with_count=*/false>(packed_key_bytes, has_nullable_keys));
-    if constexpr (multiplicity_from_layout)
-        return visitStagedArgumentRecordFormat<Method, StagedMultiplicity::from_layout>(*layout, packed_key_bytes, has_nullable_keys, f);
     else
     {
-        if (layout->multiplicity_offset)
-            return visitStagedArgumentRecordFormat<Method, StagedMultiplicity::every_record>(*layout, packed_key_bytes, has_nullable_keys, f);
-        return visitStagedArgumentRecordFormat<Method, StagedMultiplicity::none>(*layout, packed_key_bytes, has_nullable_keys, f);
+        if (is_simple_count)
+            return f(stagedKeyRecordFormat<Method, /*with_count=*/true>(packed_key_bytes, has_nullable_keys));
+        if constexpr (!AggregationMethodWithKeyOnlyTwin<Method>)
+            if (!layout)
+                return f(stagedKeyRecordFormat<Method, /*with_count=*/false>(packed_key_bytes, has_nullable_keys));
+
+        if constexpr (multiplicity_from_layout)
+            return visitStagedArgumentRecordFormat<Method, StagedMultiplicity::from_layout>(*layout, packed_key_bytes, has_nullable_keys, f);
+        else
+        {
+            if (layout->multiplicity_offset)
+                return visitStagedArgumentRecordFormat<Method, StagedMultiplicity::every_record>(*layout, packed_key_bytes, has_nullable_keys, f);
+            return visitStagedArgumentRecordFormat<Method, StagedMultiplicity::none>(*layout, packed_key_bytes, has_nullable_keys, f);
+        }
     }
 }
 

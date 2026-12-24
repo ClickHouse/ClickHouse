@@ -308,7 +308,7 @@ Aggregator::WrittenGroups Aggregator::writeTableGroups(AggregatedDataVariants & 
         written = TableGroupsWriter<decltype(AggregatedDataVariants::NAME##_two_level)::element_type>(*this, table, adaptive).write();
 
     if (false) {} // NOLINT
-    APPLY_FOR_VARIANTS_CONVERTIBLE_TO_TWO_LEVEL(M)
+    APPLY_FOR_ADAPTIVE_VARIANTS(M)
 #undef M
     else
         throw Exception(
