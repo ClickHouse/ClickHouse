@@ -833,7 +833,8 @@ private:
             kind,
             from_b,
             on,
-            where(t1, "a", va));
+            /// The columns of the side a `SEMI` join does not keep come from any of its matching rows
+            kind.starts_with("SEMI RIGHT") ? where(t2, "b", vb) : where(t1, "a", va));
         if (rg.nextSmallNumber() < 3)
         {
             /// A third read, of either table
@@ -985,10 +986,10 @@ String StatementGenerator::generateShapedQuery(RandomGenerator & rg)
     }
     if (compare)
     {
-        /// Session settings that cut the result short or reorder it, the query cache, which would answer the second run,
-        /// the strictness of joins written without one, which may be `ANY`, and the deleted rows, which merges remove
-        /// at any time
-        query += ", use_query_cache = 0, limit = 0, offset = 0, inject_random_order_for_select_without_order_by = 0, "
+        /// Session settings that cut the result short, reorder it or leave it out of the file, the query cache, which would
+        /// answer the second run, the strictness of joins written without one, which may be `ANY`, and the deleted rows,
+        /// which merges remove at any time
+        query += ", use_query_cache = 0, limit = 0, offset = 0, inject_random_order_for_select_without_order_by = 0, discard_query_data = 0, "
                  "join_default_strictness = 'ALL', apply_deleted_mask = 1, apply_patch_parts = 1, asterisk_include_virtual_columns = 0";
         for (const auto & mode :
              {"read_overflow_mode",
