@@ -22,6 +22,12 @@
 #include <Interpreters/ProcessList.h>
 #include <Interpreters/TraceCollector.h>
 #include <base/scope_guard.h>
+#include <Common/logger_useful.h>
+
+#include <Poco/AutoPtr.h>
+#include <Poco/Channel.h>
+#include <Poco/Logger.h>
+#include <Poco/Message.h>
 
 namespace DB::ErrorCodes
 {
@@ -252,6 +258,86 @@ TEST(MemoryTracker, GlobalLimitAdmissionAfterCorrectionKeepsTheCharge)
     EXPECT_LE(
         std::abs(CurrentMetrics::get(CurrentMetrics::MemoryTracking) - (amount_before + MEASUREMENT_DELTA + OVER_LIMIT)),
         GLOBAL_TOLERANCE);
+
+    std::ignore = CurrentMemoryTracker::free(OVER_LIMIT);
+
+    {
+        MemoryTrackerBlockerInThread blocker(VariableContext::Global);
+        MemoryTracker::updateAllocated(total_memory_tracker.get() - MEASUREMENT_DELTA, /*log_change=*/ false);
+        MemoryTracker::updateRSS(total_memory_tracker.getRSS() - MEASUREMENT_DELTA);
+    }
+}
+
+/// Plays one tick of the background memory worker from the logging of a new peak of the global tracker, which an
+/// allocation admitted over the limit reaches only after the over-limit decision.
+struct MemoryWorkerTickOnPeakLog : Poco::Channel
+{
+    MemoryWorkerTickOnPeakLog(Int64 allocated_, Int64 resident_)
+        : allocated(allocated_), resident(resident_)
+    {
+    }
+
+    void log(const Poco::Message & message) override
+    {
+        if (ticks || message.getText().find("memory usage") == std::string::npos)
+            return;
+        MemoryTrackerBlockerInThread blocker(VariableContext::Global);
+        MemoryTracker::updateAllocated(allocated, /*log_change=*/false);
+        MemoryTracker::updateRSS(resident);
+        ++ticks;
+    }
+
+    const Int64 allocated;
+    const Int64 resident;
+    size_t ticks = 0;
+};
+
+TEST(MemoryTracker, GlobalLimitAdmissionKeepsTheChargeThroughPeakLogging)
+{
+    constexpr Int64 GiB = 1024 * MB;
+
+    DB::CurrentThread::flushUntrackedMemory();
+    const Int64 amount_before = total_memory_tracker.get();
+    const Int64 rss_before = total_memory_tracker.getRSS();
+    const Int64 hard_limit_before = total_memory_tracker.getHardLimit();
+    SCOPE_EXIT(total_memory_tracker.setHardLimit(hard_limit_before));
+
+    /// Just below a multiple of the step of the peak logging, which the allocation crosses.
+    const Int64 shift = (std::max<Int64>(amount_before, 0) / GiB + 1) * GiB - OVER_LIMIT / 2 - amount_before;
+    {
+        MemoryTrackerBlockerInThread blocker(VariableContext::Global);
+        MemoryTracker::updateAllocated(amount_before + shift, /*log_change=*/ false);
+    }
+    SCOPE_EXIT({
+        MemoryTrackerBlockerInThread blocker(VariableContext::Global);
+        MemoryTracker::updateAllocated(total_memory_tracker.get() - shift, /*log_change=*/ false);
+    });
+    const Int64 amount_shifted = amount_before + shift;
+
+    auto logger = getLogger("MemoryTracker");
+    const int level_before = logger->getLevel();
+    Poco::AutoPtr<Poco::Channel> channel_before(logger->getChannel(), /*shared=*/ true);
+    Poco::AutoPtr<MemoryWorkerTickOnPeakLog> tick(new MemoryWorkerTickOnPeakLog(amount_shifted + MEASUREMENT_DELTA, rss_before + MEASUREMENT_DELTA));
+    logger->setChannel(tick.get());
+    logger->setLevel(Poco::Message::PRIO_DEBUG);
+    SCOPE_EXIT({
+        logger->setChannel(channel_before.get());
+        logger->setLevel(level_before);
+    });
+
+    /// Admits the allocation without a correction of its own.
+    MemoryWorkerTick resize(amount_shifted, rss_before, /*fits=*/ true);
+    DB::setMemoryReleasableCache(&resize);
+    SCOPE_EXIT(DB::setMemoryReleasableCache(nullptr));
+
+    total_memory_tracker.setHardLimit(std::max(amount_shifted, rss_before) + LIMIT);
+    total_memory_tracker.resetPeak();
+    EXPECT_NO_THROW(std::ignore = CurrentMemoryTracker::alloc(OVER_LIMIT));
+
+    EXPECT_EQ(resize.ticks, 1u);
+    EXPECT_EQ(tick->ticks, 1u);
+    EXPECT_LE(std::abs(total_memory_tracker.get() - (amount_shifted + MEASUREMENT_DELTA + OVER_LIMIT)), GLOBAL_TOLERANCE);
+    EXPECT_LE(std::abs(total_memory_tracker.getRSS() - (rss_before + MEASUREMENT_DELTA + OVER_LIMIT)), GLOBAL_TOLERANCE);
 
     std::ignore = CurrentMemoryTracker::free(OVER_LIMIT);
 

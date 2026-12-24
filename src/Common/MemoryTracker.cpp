@@ -458,18 +458,25 @@ AllocationTrace MemoryTracker::allocImpl(Int64 size, bool enforce_memory_limit, 
         memory_limit_exceeded_ignored = true;
     }
 
+    /// An allocation over the hard limit that may be refused stays registered in `refusing_amount` until it is either
+    /// rolled back on refusal, or, if admitted, until `commitAllocation` (whose peak logging and profile flush can also
+    /// outlast a tick of `MemoryWorker`) returns, so that a correction of the global tracker in between keeps its charge.
+    Int64 refusing_size = 0;
+    SCOPE_EXIT({
+        if (refusing_size)
+            refusing_amount.fetch_sub(refusing_size, std::memory_order_release);
+    });
+
     if (unlikely(
             current_hard_limit && (will_be > current_hard_limit || (level == VariableContext::Global && will_be_rss > current_hard_limit))))
     {
         const bool can_refuse = memoryTrackerCanThrow(level, false) && enforce_memory_limit;
         /// Before the profile flush and the waits below, which can outlast a tick of `MemoryWorker`.
-        Int64 refusing_size = can_refuse ? size : 0;
-        if (refusing_size)
+        if (can_refuse)
+        {
+            refusing_size = size;
             refusing_amount.fetch_add(refusing_size, std::memory_order_release);
-        SCOPE_EXIT({
-            if (refusing_size)
-                refusing_amount.fetch_sub(refusing_size, std::memory_order_release);
-        });
+        }
 
 #if USE_JEMALLOC
         /// Skip jemalloc profile flushing if allocations are denied in the current scope
