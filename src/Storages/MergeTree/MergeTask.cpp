@@ -1368,7 +1368,8 @@ bool MergeTask::ExecuteAndFinalizeHorizontalPart::prepare() const
 
             auto add_required_column = [&](const String & name)
             {
-                columns_required_during_merge.emplace(getColumnNameInStorage(name, all_storage_columns, all_virtual_columns));
+                columns_required_during_merge.emplace(getColumnNameInStorage(
+                    name, all_storage_columns, all_virtual_columns, global_ctx->metadata_snapshot->getColumns()));
             };
 
             auto add_required_columns = [&](const Names & names)

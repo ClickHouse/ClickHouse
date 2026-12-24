@@ -5875,7 +5875,8 @@ bool MutateTask::prepare()
         /// A mutation that rewrites every column stores the missing `Nested` defaults it reads, so it
         /// must reconcile them with the shared offsets, as a merge does.
         ctx->interpreter->setRewritesAllPartColumns(!ctx->recalculate_ttl_only && MutationHelpers::rewritesAllPartColumns(
-            ctx->source_part, ctx->commands_for_part, ctx->interpreter.get(), ctx->future_part->part_format.storage_type));
+            ctx->source_part, ctx->commands_for_part, ctx->metadata_snapshot->getColumns(), ctx->interpreter.get(),
+            ctx->future_part->part_format.storage_type));
         ctx->mutating_pipeline_builder = ctx->interpreter->execute();
         /// TTL inputs remain in the pipeline header, but none of them are written in recalc-only mode.
         if (!ctx->recalculate_ttl_only)
