@@ -1,0 +1,120 @@
+---
+title: 'Comment limiter la récupération d’une réplique'
+sidebarTitle: 'Limiter la récupération d’une réplique'
+slug: /resources/support-center/knowledge-base/troubleshooting/throttle-replica-recovery
+description: 'Une réplique en cours de récupération télécharge toutes les parties de données depuis les autres répliques sans aucune limite de débit. Découvrez quels paramètres permettent de limiter la vitesse réseau et le nombre de récupérations en parallèle.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Deployments and Scaling', 'Server Admin', 'Settings']
+keywords: ['récupération de réplique', 'réplication', 'récupérations', 'max_replicated_fetches_network_bandwidth', 'background_fetches_pool_size', 'ReplicatedMergeTree']
+---
+
+Une réplique nouvelle ou restaurée d’une table `ReplicatedMergeTree` dans ClickHouse autogéré ne rejoue pas les insertions et les fusions passées : elle télécharge (récupère) les parties de données existantes depuis une autre réplique. Par défaut, le débit des récupérations n’est pas limité et jusqu’à 16 d’entre elles s’exécutent en parallèle, ce qui peut saturer le réseau ou les disques des répliques concernées. Pour limiter la récupération, vous pouvez restreindre la vitesse de téléchargement sur la réplique en cours de récupération, la vitesse d’envoi sur les répliques sources ou le nombre de récupérations en parallèle.
+
+## Fonctionnement d&#39;une réplique en cours de récupération {#what-a-recovering-replica-does}
+
+Lorsqu&#39;une réplique est créée vide ou restaurée après une perte de données (voir [Récupération après défaillance](/fr/reference/engines/table-engines/mergetree-family/replication#recovery-after-failures)), elle ajoute à sa file d’attente de réplication une entrée `GET_PART` pour chaque partie de données d&#39;une réplique source. Vérifiez la file d’attente sur le serveur en cours de récupération :
+
+```sql
+SELECT
+    type,
+    count() AS entries,
+    countIf(is_currently_executing) AS executing
+FROM system.replication_queue
+GROUP BY type
+ORDER BY entries DESC;
+```
+
+Pendant la récupération, la quasi-totalité des entrées sont de type `GET_PART`. Quelques entrées `MERGE_PARTS` ou `MUTATE_PART` peuvent également apparaître.
+
+## Paramètres qui limitent les récupérations {#settings-that-throttle-the-fetches}
+
+| Paramètre                                                                                                                                                                | Où le définir                                                    | Ce qu&#39;il limite                                                                    | Valeur par défaut |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------- | -------------------------------------------------------------------------------------- | ----------------- |
+| [`max_replicated_fetches_network_bandwidth_for_server`](/fr/reference/settings/server-settings/settings/max-replicated#max_replicated_fetches_network_bandwidth_for_server) | Configuration du serveur de la réplique en cours de récupération | Débit de l&#39;ensemble des récupérations du serveur, en octets par seconde            | 0 (illimité)      |
+| [`max_replicated_sends_network_bandwidth_for_server`](/fr/reference/settings/server-settings/settings/max-replicated#max_replicated_sends_network_bandwidth_for_server)     | Configuration du serveur des répliques sources                   | Débit de l&#39;ensemble des parties de données envoyées aux autres répliques, en octets par seconde | 0 (illimité)      |
+| [`background_fetches_pool_size`](/fr/reference/settings/server-settings/settings/background#background_fetches_pool_size)                                                   | Configuration du serveur de la réplique en cours de récupération | Nombre de récupérations exécutées simultanément                                        | 16                |
+| [`max_replicated_fetches_network_bandwidth`](/fr/reference/settings/merge-tree-settings/max-replicated#max_replicated_fetches_network_bandwidth)                            | Paramètre `MergeTree` d&#39;une table                            | Débit de récupération d&#39;une table, en octets par seconde                           | 0 (illimité)      |
+| [`max_replicated_sends_network_bandwidth`](/fr/reference/settings/merge-tree-settings/max-replicated#max_replicated_sends_network_bandwidth)                                | Paramètre `MergeTree` d&#39;une table                            | Débit d&#39;envoi d&#39;une table, en octets par seconde                               | 0 (illimité)      |
+
+Les paramètres du serveur se placent au niveau racine de la configuration du serveur, par exemple dans un fichier du répertoire `config.d`. Dans cet exemple, les récupérations du serveur sont limitées à 50 Mio par seconde et à quatre simultanées :
+
+```xml
+<clickhouse>
+    <max_replicated_fetches_network_bandwidth_for_server>52428800</max_replicated_fetches_network_bandwidth_for_server>
+    <background_fetches_pool_size>4</background_fetches_pool_size>
+</clickhouse>
+```
+
+Le serveur lit les deux paramètres de débit au démarrage, et `background_fetches_pool_size` ne peut pas être réduit tant que le serveur est en cours d&#39;exécution. Appliquez ces limites avant de démarrer le serveur qui doit être rétabli, ou redémarrez-le.
+
+Les paramètres au niveau de la table peuvent être spécifiés dans la clause `SETTINGS` de `CREATE TABLE`, modifiés avec `ALTER TABLE` ou définis pour toutes les tables dans la section [`merge_tree`](/fr/reference/settings/server-settings/settings/merge#merge_tree) de la configuration du serveur :
+
+```sql
+ALTER TABLE db.events MODIFY SETTING max_replicated_fetches_network_bandwidth = 10485760;
+```
+
+```xml
+<clickhouse>
+    <merge_tree>
+        <max_replicated_fetches_network_bandwidth>10485760</max_replicated_fetches_network_bandwidth>
+    </merge_tree>
+</clickhouse>
+```
+
+Une table lit sa limite lors de son chargement ; toute modification de cette valeur ne prend donc effet qu&#39;après le prochain restart du serveur. Lorsqu&#39;une limite est définie à la fois au niveau de la table et du serveur, une récupération est ralentie par les deux. Ces limites ne sont pas respectées avec une précision parfaite.
+
+## Suspendre les récupérations sans restart {#pause-the-fetches-without-a-restart}
+
+Pour interrompre temporairement les récupérations, par exemple pendant les heures de pointe, utilisez [`SYSTEM STOP FETCHES`](/fr/reference/statements/system#stop-fetches) sur la réplique en cours de récupération, pour une seule table ou pour toutes les tables. Les entrées de la file d’attente sont conservées et seront exécutées après `SYSTEM START FETCHES` :
+
+```sql
+SYSTEM STOP FETCHES db.events;
+SYSTEM START FETCHES db.events;
+```
+
+## Surveiller la récupération {#monitor-the-recovery}
+
+Les récupérations en cours sont répertoriées dans [`system.replicated_fetches`](/fr/reference/system-tables/replicated_fetches) :
+
+```sql
+SELECT
+    database,
+    `table`,
+    result_part_name,
+    round(progress * 100, 1) AS progress_percent,
+    formatReadableSize(total_size_bytes_compressed) AS part_size,
+    source_replica_hostname,
+    round(elapsed) AS elapsed_seconds
+FROM system.replicated_fetches
+ORDER BY elapsed DESC;
+```
+
+Pour les entrées en attente à cause d’une limite, la raison est indiquée dans la colonne `postpone_reason` de [`system.replication_queue`](/fr/reference/system-tables/replication_queue), par exemple :
+
+```text
+Not executing fetch of part all_0_0_0 because 4 fetches already executing, max 4.
+Not executing fetch of part all_0_0_0 because fetches have already throttled by network settings <max_replicated_fetches_network_bandwidth> or <max_replicated_fetches_network_bandwidth_for_server>.
+```
+
+La récupération est terminée lorsque la file d’attente est vide :
+
+```sql
+SELECT
+    database,
+    `table`,
+    queue_size,
+    inserts_in_queue,
+    absolute_delay
+FROM system.replicas
+ORDER BY queue_size DESC
+LIMIT 10;
+```
+
+Le pool de récupération et les limites définies au niveau du serveur s&#39;appliquent également à la réplication courante des parties de données nouvellement insérées. Supprimez ces limites une fois que la réplique a rattrapé son retard, ou maintenez-les suffisamment élevées pour absorber le débit d&#39;insertion habituel.
+
+## Pages associées {#related-pages}
+
+* [Réplication des données](/fr/reference/engines/table-engines/mergetree-family/replication)
+* [Comment restaurer une réplique après une défaillance du stockage](/fr/resources/support-center/knowledge-base/troubleshooting/restore-replica-after-storage-failure)
+* [`system.replication_queue`](/fr/reference/system-tables/replication_queue)
