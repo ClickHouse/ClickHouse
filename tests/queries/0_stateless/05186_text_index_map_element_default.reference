@@ -108,6 +108,22 @@
 -- an ARRAY JOIN subscript yields more than the one default row
 1
 1
+-- a nullable subscript computed from the map declines the carrier
+1
+1
+1
+1
+1
+-- absent key of a value type whose default is not its zero
+1
+1
+1
+1
+1
+1
+0
+0
+0
 -- tokenbf_v1 shares the condition class
 1
 1

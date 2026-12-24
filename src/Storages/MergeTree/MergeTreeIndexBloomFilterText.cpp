@@ -1,6 +1,7 @@
 #include <Storages/MergeTree/MergeTreeIndexBloomFilterText.h>
 
 #include <Columns/ColumnArray.h>
+#include <Columns/ColumnConst.h>
 #include <Common/OptimizedRegularExpression.h>
 #include <Common/RegexpUtils.h>
 #include <Common/isValidUTF8.h>
@@ -697,7 +698,10 @@ bool mapElementDefaultBreaksIndex(const String & function_name, const ActionsDAG
     if (!prepareSetsForDefaultValueEvaluation(subdag, context))
         return true;
 
-    Block block{{required_column.type->createColumnConstWithDefaultValue(1), required_column.type, required_column.name}};
+    /// An absent key reads as the inserted default, which is not `getDefault` for every type (`Date32`, `Enum`).
+    auto default_column = required_column.type->createColumn();
+    default_column->insertDefault();
+    Block block{{ColumnConst::create(std::move(default_column), 1), required_column.type, required_column.name}};
 
     /// A function reading the map can throw on the substituted default though no stored row reaches that
     /// input, such as a division by a length only an empty map has. Analysis must raise nothing the scan would not.
@@ -805,6 +809,11 @@ bool MergeTreeConditionBloomFilterText::traverseTreeEquals(
 
             /// The substituted key replaces the needle, which an array-consuming atom would read as an `Array`.
             if (map_keys_index && value_data_type.isArray())
+                return false;
+
+            /// The check below runs the subscript on an empty map, where a nullable one can be NULL while a stored row's is a key.
+            const auto subscript = key_function_node.getArgumentAt(1);
+            if (!subscript.isConstant() && isNullableOrLowCardinalityNullable(subscript.getDAGNode()->result_type))
                 return false;
 
             /// `arrayElement` returns the map value type's default for a key the row does not have.

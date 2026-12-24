@@ -301,7 +301,36 @@ SELECT '-- an ARRAY JOIN subscript yields more than the one default row';
 SELECT count() FROM tab_values_fs WHERE m[arrayJoin([NULL, 'nokey'])] LIKE '%\0\0\0%';
 SELECT count() FROM tab_values_fs WHERE m[arrayJoin([NULL, 'nokey'])] LIKE '%\0\0\0%' SETTINGS ignore_data_skipping_indices = 'idx';
 
+-- On the substituted empty map the subscript is NULL, on the stored row it is the absent `nokey`.
+SELECT '-- a nullable subscript computed from the map declines the carrier';
+SELECT count() FROM tab_values_fs WHERE m[if(empty(m), NULL, 'nokey')] LIKE '%\0\0\0%';
+SELECT count() FROM tab_values_fs WHERE m[if(empty(m), NULL, 'nokey')] LIKE '%\0\0\0%' SETTINGS ignore_data_skipping_indices = 'idx';
+SELECT count() FROM tab_values_fs WHERE m[if(empty(m), NULL, toLowCardinality('nokey'))] LIKE '%\0\0\0%';
+SELECT count() FROM tab_values_fs WHERE m[if(empty(m), NULL, 'abc')] LIKE '%bcd%' SETTINGS force_data_skipping_indices = 'idx'; -- { serverError INDEX_NOT_USED }
+SELECT count() FROM tab_values_fs WHERE m[if(empty(m), 'zzz', 'abc')] LIKE '%bcd%' SETTINGS force_data_skipping_indices = 'idx';
+SELECT count() FROM tab_values_fs WHERE m[toNullable('abc')] LIKE '%bcd%' SETTINGS force_data_skipping_indices = 'idx';
+
 DROP TABLE tab_values_fs;
+
+DROP TABLE IF EXISTS tab_zero;
+CREATE TABLE tab_zero (d Map(String, Date32), e Map(String, Enum8('negative' = -1, 'zero' = 0, 'positive' = 1)),
+    INDEX idx_d mapKeys(d) TYPE ngrambf_v1(3, 512, 3, 0), INDEX idx_e mapKeys(e) TYPE ngrambf_v1(3, 512, 3, 0))
+ENGINE = MergeTree ORDER BY tuple() SETTINGS index_granularity = 8192, map_serialization_version = 'with_buckets';
+INSERT INTO tab_zero VALUES (map('abc', toDate32('2024-01-01')), map('abc', 'positive'));
+
+-- An absent key reads the column's zero, `1970-01-01` and `zero`, not the type defaults `1900-01-01` and `negative`.
+SELECT '-- absent key of a value type whose default is not its zero';
+SELECT count() FROM tab_zero WHERE d['nokey'] = '1970-01-01' SETTINGS optimize_functions_to_subcolumns = 0;
+SELECT count() FROM tab_zero WHERE d['nokey'] = '1970-01-01' SETTINGS optimize_functions_to_subcolumns = 1;
+SELECT count() FROM tab_zero WHERE d['nokey'] = '1970-01-01' SETTINGS ignore_data_skipping_indices = 'idx_d';
+SELECT count() FROM tab_zero WHERE e['nokey'] = 'zero' SETTINGS optimize_functions_to_subcolumns = 0;
+SELECT count() FROM tab_zero WHERE e['nokey'] = 'zero' SETTINGS optimize_functions_to_subcolumns = 1;
+SELECT count() FROM tab_zero WHERE e['nokey'] = 'zero' SETTINGS ignore_data_skipping_indices = 'idx_e';
+SELECT count() FROM tab_zero WHERE d['nokey'] = '1900-01-01' SETTINGS force_data_skipping_indices = 'idx_d', optimize_functions_to_subcolumns = 0;
+SELECT count() FROM tab_zero WHERE d['nokey'] = '1900-01-01' SETTINGS force_data_skipping_indices = 'idx_d', optimize_functions_to_subcolumns = 1;
+SELECT count() FROM tab_zero WHERE e['nokey'] = 'negative' SETTINGS force_data_skipping_indices = 'idx_e', optimize_functions_to_subcolumns = 1;
+
+DROP TABLE tab_zero;
 
 DROP TABLE IF EXISTS tab_token;
 CREATE TABLE tab_token (m Map(String, UInt32), INDEX idx mapKeys(m) TYPE tokenbf_v1(512, 3, 0))
