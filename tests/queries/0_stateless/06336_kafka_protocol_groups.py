@@ -5,12 +5,11 @@
 import os
 import struct
 import sys
-import time
 from concurrent.futures import ThreadPoolExecutor
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "helpers"))
 
-from kafka_protocol import TOPIC, Client, array, create, data, drop, encode, eventually, text
+from kafka_protocol import TOPIC, Client, array, create, data, drop, eventually, text
 
 ILLEGAL_GENERATION, UNKNOWN_MEMBER, REBALANCE, MEMBER_ID_REQUIRED = 22, 25, 27, 79
 GROUP = TOPIC
