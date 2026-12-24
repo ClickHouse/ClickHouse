@@ -1,4 +1,5 @@
 #include <Columns/IColumn.h>
+#include <Storages/System/SystemTableSourceRegistry.h>
 #include <Common/ProfileEvents.h>
 #include <Core/Settings.h>
 #include <Interpreters/Context.h>
@@ -17,13 +18,13 @@ ColumnsDescription StorageSystemEvents::getColumnsDescription()
 {
     auto description = ColumnsDescription
     {
-        {"event", std::make_shared<DataTypeString>(), "Event name."},
-        {"value", std::make_shared<DataTypeUInt64>(), "Number of events occurred."},
-        {"description", std::make_shared<DataTypeString>(), "Event description."},
+        {"event", make_intrusive<DataTypeString>(), "Event name."},
+        {"value", make_intrusive<DataTypeUInt64>(), "Number of events occurred."},
+        {"description", make_intrusive<DataTypeString>(), "Event description."},
     };
 
     description.setAliases({
-        {"name", std::make_shared<DataTypeString>(), "event"}
+        {"name", make_intrusive<DataTypeString>(), "event"}
     });
 
     return description;
@@ -45,3 +46,6 @@ void StorageSystemEvents::fillData(MutableColumns & res_columns, ContextPtr cont
 }
 
 }
+
+/// Register the source file of this system table for `system.documentation`.
+namespace DB { REGISTER_SYSTEM_TABLE_SOURCE(StorageSystemEvents) }

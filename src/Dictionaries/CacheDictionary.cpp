@@ -4,9 +4,12 @@
 #include <base/chrono_io.h>
 
 #include <Common/CurrentMetrics.h>
+#include <Common/FailPoint.h>
 #include <Common/HashTable/HashSet.h>
 #include <Common/ProfileEvents.h>
 #include <Common/ProfiledLocks.h>
+#include <Common/ServerOwnedMemory.h>
+#include <base/sleep.h>
 
 #include <Dictionaries/DictionarySource.h>
 #include <Dictionaries/DictionaryPipelineExecutor.h>
@@ -25,9 +28,7 @@ namespace ProfileEvents
     extern const Event DictCacheRequestTimeNs;
     extern const Event DictCacheRequests;
     extern const Event DictCacheLockWriteNs;
-    extern const Event DictCacheLockWriteHoldNs;
     extern const Event DictCacheLockReadNs;
-    extern const Event DictCacheLockReadHoldNs;
 }
 
 namespace CurrentMetrics
@@ -43,6 +44,11 @@ namespace ErrorCodes
     extern const int UNSUPPORTED_METHOD;
 }
 
+namespace FailPoints
+{
+    extern const char cache_dictionary_update_sleep[];
+}
+
 template <DictionaryKeyType dictionary_key_type>
 CacheDictionary<dictionary_key_type>::CacheDictionary(
     const StorageID & dict_id_,
@@ -50,6 +56,7 @@ CacheDictionary<dictionary_key_type>::CacheDictionary(
     DictionarySourcePtr source_ptr_,
     CacheDictionaryStoragePtr cache_storage_ptr_,
     CacheDictionaryUpdateQueueConfiguration update_queue_configuration_,
+    ThreadPool & update_thread_pool_,
     CacheDictionaryConfiguration configuration_)
     : IDictionary(dict_id_)
     , dict_struct(dict_struct_)
@@ -58,6 +65,7 @@ CacheDictionary<dictionary_key_type>::CacheDictionary(
     , update_queue(
         dict_id_.getNameForLogs(),
         update_queue_configuration_,
+        update_thread_pool_,
         [this](CacheDictionaryUpdateUnitPtr<dictionary_key_type> unit_to_update)
         {
             update(unit_to_update);
@@ -77,9 +85,15 @@ CacheDictionary<dictionary_key_type>::~CacheDictionary()
 }
 
 template <DictionaryKeyType dictionary_key_type>
+void CacheDictionary<dictionary_key_type>::shutdown() const
+{
+    update_queue.stopAndWait();
+}
+
+template <DictionaryKeyType dictionary_key_type>
 size_t CacheDictionary<dictionary_key_type>::getElementCount() const
 {
-    const ProfiledSharedLock read_lock{rw_lock, ProfileEvents::DictCacheLockReadNs, ProfileEvents::DictCacheLockReadHoldNs};
+    const ProfiledSharedLock read_lock{rw_lock, ProfileEvents::DictCacheLockReadNs};
     return cache_storage_ptr->getSize();
 }
 
@@ -89,21 +103,21 @@ size_t CacheDictionary<dictionary_key_type>::getBytesAllocated() const
     /// In case of existing string arena we check the size of it.
     /// But the same appears in setAttributeValue() function, which is called from update() function
     /// which in turn is called from another thread.
-    const ProfiledSharedLock read_lock{rw_lock, ProfileEvents::DictCacheLockReadNs, ProfileEvents::DictCacheLockReadHoldNs};
+    const ProfiledSharedLock read_lock{rw_lock, ProfileEvents::DictCacheLockReadNs};
     return cache_storage_ptr->getBytesAllocated();
 }
 
 template <DictionaryKeyType dictionary_key_type>
 double CacheDictionary<dictionary_key_type>::getLoadFactor() const
 {
-    const ProfiledSharedLock read_lock{rw_lock, ProfileEvents::DictCacheLockReadNs, ProfileEvents::DictCacheLockReadHoldNs};
+    const ProfiledSharedLock read_lock{rw_lock, ProfileEvents::DictCacheLockReadNs};
     return cache_storage_ptr->getLoadFactor();
 }
 
 template <DictionaryKeyType dictionary_key_type>
 std::exception_ptr CacheDictionary<dictionary_key_type>::getLastException() const
 {
-    const ProfiledSharedLock read_lock{rw_lock, ProfileEvents::DictCacheLockReadNs, ProfileEvents::DictCacheLockReadHoldNs};
+    const ProfiledSharedLock read_lock{rw_lock, ProfileEvents::DictCacheLockReadNs};
     return last_exception;
 }
 
@@ -125,7 +139,7 @@ ColumnPtr CacheDictionary<dictionary_key_type>::getColumn(
         DefaultOrFilter default_or_filter) const
 {
     bool is_short_circuit = std::holds_alternative<RefFilter>(default_or_filter);
-    assert(is_short_circuit || std::holds_alternative<RefDefault>(default_or_filter));
+    chassert(is_short_circuit || std::holds_alternative<RefDefault>(default_or_filter));
 
     if (is_short_circuit)
     {
@@ -161,7 +175,7 @@ Columns CacheDictionary<dictionary_key_type>::getColumns(
     */
 
     bool is_short_circuit = std::holds_alternative<RefFilter>(defaults_or_filter);
-    assert(is_short_circuit || std::holds_alternative<RefDefaults>(defaults_or_filter));
+    chassert(is_short_circuit || std::holds_alternative<RefDefaults>(defaults_or_filter));
 
     if (dictionary_key_type == DictionaryKeyType::Complex)
         dict_struct.validateKeyTypes(key_types);
@@ -180,7 +194,7 @@ Columns CacheDictionary<dictionary_key_type>::getColumns(
         default_mask= &std::get<RefFilter>(defaults_or_filter).get();
 
     {
-        const ProfiledSharedLock read_lock{rw_lock, ProfileEvents::DictCacheLockWriteNs, ProfileEvents::DictCacheLockWriteHoldNs};
+        const ProfiledSharedLock read_lock{rw_lock, ProfileEvents::DictCacheLockReadNs};
         result_of_fetch_from_storage = cache_storage_ptr->fetchColumnsForKeys(keys, request, default_mask);
     }
 
@@ -291,9 +305,7 @@ ColumnUInt8::Ptr CacheDictionary<dictionary_key_type>::hasKeys(const Columns & k
     FetchResult result_of_fetch_from_storage;
 
     {
-        /// Write lock on storage
-        const ProfiledExclusiveLock write_lock{rw_lock, ProfileEvents::DictCacheLockWriteNs, ProfileEvents::DictCacheLockWriteHoldNs};
-
+        const ProfiledSharedLock read_lock{rw_lock, ProfileEvents::DictCacheLockReadNs};
         result_of_fetch_from_storage = cache_storage_ptr->fetchColumnsForKeys(keys, request, /*default_mask*/ nullptr);
     }
 
@@ -375,7 +387,7 @@ ColumnPtr CacheDictionary<dictionary_key_type>::getHierarchy(
 {
     if (dictionary_key_type == DictionaryKeyType::Simple)
     {
-        size_t keys_found;
+        size_t keys_found = 0;
         auto result = getKeysHierarchyDefaultImplementation(this, key_column, key_type, keys_found);
         query_count.fetch_add(key_column->size(), std::memory_order_relaxed);
         found_count.fetch_add(keys_found, std::memory_order_relaxed);
@@ -392,7 +404,7 @@ ColumnUInt8::Ptr CacheDictionary<dictionary_key_type>::isInHierarchy(
 {
     if (dictionary_key_type == DictionaryKeyType::Simple)
     {
-        size_t keys_found;
+        size_t keys_found = 0;
         auto result = getKeysIsInHierarchyDefaultImplementation(this, key_column, in_key_column, key_type, keys_found);
         query_count.fetch_add(key_column->size(), std::memory_order_relaxed);
         found_count.fetch_add(keys_found, std::memory_order_relaxed);
@@ -403,10 +415,10 @@ ColumnUInt8::Ptr CacheDictionary<dictionary_key_type>::isInHierarchy(
 
 template <DictionaryKeyType dictionary_key_type>
 MutableColumns CacheDictionary<dictionary_key_type>::aggregateColumnsInOrderOfKeys(
-    const PaddedPODArray<KeyType> & keys,
+    PaddedSpan<const KeyType> keys,
     const DictionaryStorageFetchRequest & request,
     const MutableColumns & fetched_columns,
-    const PaddedPODArray<KeyState> & key_index_to_state,
+    PaddedSpan<const KeyState> key_index_to_state,
     IColumn::Filter * default_mask) const
 {
     MutableColumns aggregated_columns = request.makeAttributesResultColumns();
@@ -454,10 +466,10 @@ MutableColumns CacheDictionary<dictionary_key_type>::aggregateColumnsInOrderOfKe
 
 template <DictionaryKeyType dictionary_key_type>
 MutableColumns CacheDictionary<dictionary_key_type>::aggregateColumns(
-        const PaddedPODArray<KeyType> & keys,
+        PaddedSpan<const KeyType> keys,
         const DictionaryStorageFetchRequest & request,
         const MutableColumns & fetched_columns_from_storage,
-        const PaddedPODArray<KeyState> & key_index_to_fetched_columns_from_storage_result,
+        PaddedSpan<const KeyState> key_index_to_fetched_columns_from_storage_result,
         const MutableColumns & fetched_columns_during_update,
         const HashMap<KeyType, size_t> & found_keys_to_fetched_columns_during_update_index,
         IColumn::Filter * default_mask) const
@@ -549,12 +561,12 @@ Pipe CacheDictionary<dictionary_key_type>::read(const Names & column_names, size
 
     {
         /// Write lock on storage
-        const ProfiledExclusiveLock write_lock{rw_lock, ProfileEvents::DictCacheLockWriteNs, ProfileEvents::DictCacheLockWriteHoldNs};
+        const ProfiledExclusiveLock write_lock{rw_lock, ProfileEvents::DictCacheLockWriteNs};
         if constexpr (dictionary_key_type == DictionaryKeyType::Simple)
         {
             auto keys = cache_storage_ptr->getCachedSimpleKeys();
             auto keys_column = getColumnFromPODArray(std::move(keys));
-            key_columns = {ColumnWithTypeAndName(keys_column, std::make_shared<DataTypeUInt64>(), dict_struct.id->name)};
+            key_columns = {ColumnWithTypeAndName(keys_column, make_intrusive<DataTypeUInt64>(), dict_struct.id->name)};
         }
         else
         {
@@ -634,6 +646,8 @@ void CacheDictionary<dictionary_key_type>::update(CacheDictionaryUpdateUnitPtr<d
     {
         try
         {
+            fiu_do_on(FailPoints::cache_dictionary_update_sleep, { sleepForSeconds(5); });
+
             auto current_source_ptr = getSourceAndUpdateIfNeeded();
 
             Stopwatch watch;
@@ -648,6 +662,13 @@ void CacheDictionary<dictionary_key_type>::update(CacheDictionaryUpdateUnitPtr<d
 
             Columns fetched_columns_during_update = fetch_request.makeAttributesResultColumnsNonMutable();
 
+            /// `stopAndWait` finishes the queue when the dictionary is destroyed or shut down, then the update is not needed.
+            auto check_cancellation = [this]
+            {
+                if (update_queue.isFinished())
+                    throw Exception(ErrorCodes::UNSUPPORTED_METHOD, "CacheDictionaryUpdateQueue finished");
+            };
+
             io.executeWithCallbacks([&]()
             {
                 DictionaryPipelineExecutor executor(io.pipeline, configuration.use_async_executor);
@@ -656,6 +677,8 @@ void CacheDictionary<dictionary_key_type>::update(CacheDictionaryUpdateUnitPtr<d
                 Block block;
                 while (executor.pull(block))
                 {
+                    check_cancellation();
+
                     Columns key_columns;
                     key_columns.reserve(skip_keys_size_offset);
 
@@ -702,8 +725,10 @@ void CacheDictionary<dictionary_key_type>::update(CacheDictionaryUpdateUnitPtr<d
 
             {
                 /// Lock for cache modification
-                ProfiledExclusiveLock write_lock{rw_lock, ProfileEvents::DictCacheLockWriteNs, ProfileEvents::DictCacheLockWriteHoldNs};
-                cache_storage_ptr->insertColumnsForKeys(found_keys_in_source, fetched_columns_during_update);
+                ProfiledExclusiveLock write_lock{rw_lock, ProfileEvents::DictCacheLockWriteNs};
+                /// The cache storage is the dictionary's memory, not the source query's.
+                ServerOwnedMemoryScope server_owned;
+                cache_storage_ptr->insertColumnsForKeys(found_keys_in_source, fetched_columns_during_update, check_cancellation);
                 cache_storage_ptr->insertDefaultKeys(not_found_keys_in_source);
 
                 error_count = 0;
@@ -716,7 +741,7 @@ void CacheDictionary<dictionary_key_type>::update(CacheDictionaryUpdateUnitPtr<d
         catch (...)
         {
             /// Lock just for last_exception safety
-            ProfiledExclusiveLock write_lock{rw_lock, ProfileEvents::DictCacheLockWriteNs, ProfileEvents::DictCacheLockWriteHoldNs};
+            ProfiledExclusiveLock write_lock{rw_lock, ProfileEvents::DictCacheLockWriteNs};
             ++error_count;
             last_exception = std::current_exception();
             backoff_end_time = now + std::chrono::seconds(calculateDurationWithBackoff(rnd_engine, error_count));

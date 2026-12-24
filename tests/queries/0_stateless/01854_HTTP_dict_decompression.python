@@ -5,13 +5,13 @@ import gzip
 import lzma
 import os
 import socket
-import subprocess
 import sys
 import tempfile
 import threading
 import traceback
 import urllib.request
 from http.server import HTTPServer, SimpleHTTPRequestHandler
+from socketserver import TCPServer
 
 
 def is_ipv6(host):
@@ -43,10 +43,8 @@ CLICKHOUSE_PORT_HTTP = os.environ.get("CLICKHOUSE_PORT_HTTP", "8123")
 # accessible from clickhouse server.
 #####################################################################################
 
-# IP-address of this host accessible from the outside world. Get the first one
-HTTP_SERVER_HOST = (
-    subprocess.check_output(["hostname", "-i"]).decode("utf-8").strip().split()[0]
-)
+# Resolve CLICKHOUSE_HOST to a numeric IP (is_ipv6 needs one); getaddrinfo keeps IPv4 and IPv6 working.
+HTTP_SERVER_HOST = socket.getaddrinfo(os.environ.get("CLICKHOUSE_HOST", "127.0.0.1"), None)[0][4][0]
 IS_IPV6 = is_ipv6(HTTP_SERVER_HOST)
 HTTP_SERVER_PORT = get_local_port(HTTP_SERVER_HOST, IS_IPV6)
 
@@ -135,7 +133,14 @@ class HttpProcessor(SimpleHTTPRequestHandler):
         return
 
 
-class HTTPServerV6(HTTPServer):
+class HTTPServerWithoutLookup(HTTPServer):
+    # Without the reverse DNS lookup of HTTPServer.server_bind, which takes 35 s on the macOS CI runners.
+    def server_bind(self):
+        TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
+
+class HTTPServerV6(HTTPServerWithoutLookup):
     address_family = socket.AF_INET6
 
 
@@ -143,7 +148,7 @@ def start_server(requests_amount):
     if IS_IPV6:
         httpd = HTTPServerV6(HTTP_SERVER_ADDRESS, HttpProcessor)
     else:
-        httpd = HTTPServer(HTTP_SERVER_ADDRESS, HttpProcessor)
+        httpd = HTTPServerWithoutLookup(HTTP_SERVER_ADDRESS, HttpProcessor)
 
     def real_func():
         for i in range(requests_amount):

@@ -1,8 +1,10 @@
 #pragma once
 
+#include <functional>
 #include <map>
 #include <mutex>
 #include <Access/EnabledRoles.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Poco/AccessExpireCache.h>
 
 
@@ -27,28 +29,37 @@ public:
         boost::container::flat_set<UUID> current_roles_with_admin_option);
 
 private:
-    using SubscriptionsOnRoles = std::vector<std::shared_ptr<scope_guard>>;
-
-    void collectEnabledRoles(scope_guard * notifications) TSA_REQUIRES(mutex);
-    void collectEnabledRoles(EnabledRoles & enabled_roles, SubscriptionsOnRoles & subscriptions_on_roles, scope_guard * notifications) TSA_REQUIRES(mutex);
-    RolePtr getRole(const UUID & role_id, SubscriptionsOnRoles & subscriptions_on_roles) TSA_REQUIRES(mutex);
-    void roleChanged(const UUID & role_id, const RolePtr & changed_role);
-    void roleRemoved(const UUID & role_id);
+    void ensureSubscribed() TSA_REQUIRES(mutex);
+    void collectEnabledRolesIfNeeded(EnabledRoles::Notifications & notifications);
+    static void collectEnabledRoles(
+        EnabledRoles & enabled_roles,
+        const std::function<RolePtr(const UUID &)> & get_role_function,
+        UnorderedSetWithMemoryTracking<UUID> & referenced,
+        EnabledRoles::Notifications & notifications);
+    RolePtr getRole(const UUID & role_id) TSA_REQUIRES(mutex);
+    void roleChanged(const UUID & role_id, const RolePtr & changed_role) TSA_REQUIRES(mutex);
+    void roleRemoved(const UUID & role_id) TSA_REQUIRES(mutex);
 
     const AccessControl & access_control;
+    scope_guard subscription;
+    bool subscribed TSA_GUARDED_BY(mutex) = false;
 
-    Poco::AccessExpireCache<UUID, std::pair<RolePtr, std::shared_ptr<scope_guard>>> TSA_GUARDED_BY(mutex) cache;
+    /// Set while applying a batch of changes; the recalculation is coalesced to once per notification batch.
+    bool need_collect_enabled_roles TSA_GUARDED_BY(mutex) = false;
 
-    struct EnabledRolesWithSubscriptions
-    {
-        std::weak_ptr<EnabledRoles> enabled_roles;
+    Poco::AccessExpireCache<UUID, RolePtr> TSA_GUARDED_BY(mutex) cache;
 
-        /// We need to keep subscriptions for all enabled roles to be able to recalculate EnabledRolesInfo when some of the roles change.
-        /// `cache` also keeps subscriptions but that's not enough because values can be purged from the `cache` anytime.
-        SubscriptionsOnRoles subscriptions_on_roles;
-    };
+    std::map<EnabledRoles::Params, std::weak_ptr<EnabledRoles>> TSA_GUARDED_BY(mutex) enabled_roles_by_params;
 
-    std::map<EnabledRoles::Params, EnabledRolesWithSubscriptions> TSA_GUARDED_BY(mutex) enabled_roles_by_params;
+    /// Keeps the recently used `EnabledRoles` alive until they aren't used for `expiration_time_seconds`.
+    /// `enabled_roles_by_params` holds only weak pointers, and some callers take only the `EnabledRolesInfo` and drop
+    /// the `EnabledRoles` at once (e.g. `AccessControl::getAuthenticationQuota`, which runs on every login attempt,
+    /// and `Context::setUser`). Without this, each of those calls would compute the enabled roles again under `mutex`,
+    /// unless a `ContextAccess` holds the same set.
+    Poco::AccessExpireCache<EnabledRoles::Params, std::shared_ptr<EnabledRoles>> TSA_GUARDED_BY(mutex) recently_used_enabled_roles;
+
+    /// Roles that take part in some enabled set: a change to a role outside this set needs no recalculation.
+    UnorderedSetWithMemoryTracking<UUID> TSA_GUARDED_BY(mutex) referenced_roles;
 
     mutable std::mutex mutex;
 };

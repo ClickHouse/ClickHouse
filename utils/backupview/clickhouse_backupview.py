@@ -592,7 +592,7 @@ class Backup:
             if sep != -1:
                 subdirs.add(file[: sep + 1])
         for subdir in subdirs:
-            writer.make_dirs(os.path.join(out_path, subdir))
+            writer.make_dirs(os.path.join(out_path, subdir.lstrip("/")))
 
         extracted_files_info = ExtractionInfo()
         for file in files:
@@ -600,7 +600,7 @@ class Backup:
                 self.extract_file(
                     os.path.join(path, file),
                     out=writer,
-                    out_path=os.path.join(out_path, file),
+                    out_path=os.path.join(out_path, file.lstrip("/")),
                     make_dirs=False,
                 )
             )
@@ -751,8 +751,8 @@ class Backup:
             paths.append(f"/shards/{shard}/")
         if self.dir_exists(f"/replicas/{replica}/metadata/"):
             paths.append(f"/replicas/{replica}/")
-        if self.dir_exists(f"/metadata/"):
-            paths.append(f"/")
+        if self.dir_exists("/metadata/"):
+            paths.append("/")
         return paths
 
     def __split_database_table(table):
@@ -1153,7 +1153,7 @@ class FileWriter:
         return open(self.get_abs_path(path), "wb")
 
     def create_empty_file(self, path):
-        with self.open_file(path) as file:
+        with self.open_file(path):
             pass
 
     def make_dirs(self, path):

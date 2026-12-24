@@ -5,10 +5,9 @@
 #include <Common/thread_local_rng.h>
 #include <Core/Types.h>
 #include <Interpreters/OpenTelemetrySpanLog.h>
-#include <unordered_map>
-#include <string>
+#include <array>
 #include <chrono>
-#include <optional>
+#include <memory>
 
 namespace HistogramMetrics
 {
@@ -23,40 +22,50 @@ namespace HistogramMetrics
     extern Metric & KeeperReadProcessTime;
 }
 
-namespace Coordination
-{
-    struct ZooKeeperRequest;
-}
-
 namespace DB
 {
 
-struct MaybeSpan
-{
-    const std::string_view operation_name;
-    const OpenTelemetry::SpanKind kind;
-    HistogramMetrics::Metric & histogram;
-    std::optional<OpenTelemetry::Span> span;
-    UInt64 start_time_us = 0;
+#define APPLY_FOR_KEEPER_SPANS(M) \
+    M(ClientRequestsQueue,      "zookeeper.client.requests_queue",    INTERNAL, KeeperClientQueueDuration) \
+    M(ReceiveRequest,           "keeper.receive_request",             SERVER,   KeeperReceiveRequestTime) \
+    M(DispatcherRequestsQueue,  "keeper.dispatcher.requests_queue",   INTERNAL, KeeperDispatcherRequestsQueueTime) \
+    M(DispatcherResponsesQueue, "keeper.dispatcher.responses_queue",  INTERNAL, KeeperDispatcherResponsesQueueTime) \
+    M(SendResponse,             "keeper.send_response",               SERVER,   KeeperSendResponseTime) \
+    M(ReadWaitForWrite,         "keeper.read.wait_for_write",         INTERNAL, KeeperReadWaitForWriteTime) \
+    M(ReadProcess,              "keeper.read.process",                INTERNAL, KeeperReadProcessTime) \
+    M(PreCommit,                "keeper.write.pre_commit",            INTERNAL, KeeperWritePreCommitTime) \
+    M(Commit,                   "keeper.write.commit",                INTERNAL, KeeperWriteCommitTime) \
 
-    MaybeSpan(const std::string_view operation_name_, OpenTelemetry::SpanKind kind_, HistogramMetrics::Metric & histogram_)
-        : operation_name(operation_name_), kind(kind_), histogram(histogram_) {}
+namespace KeeperSpan
+{
+    enum Operation : size_t
+    {
+    #define M(NAME, ...) NAME,
+        APPLY_FOR_KEEPER_SPANS(M)
+    #undef M
+        Count
+    };
+}
+
+struct SpanDescriptor
+{
+    std::string_view operation_name;
+    OpenTelemetry::SpanKind kind;
+    HistogramMetrics::Metric & histogram;
 };
 
-struct ZooKeeperOpentelemetrySpans
+/// The spans and latency histograms of one Keeper request. `record` takes an operation whose start and finish are known
+/// at one call and keeps no state. Other operations go through `maybeInitialize` and `maybeFinalize`, and a request has
+/// at most one of them open at a time: each one finishes before the next one starts.
+class ZooKeeperOpentelemetrySpans
 {
-    // Keeper client spans
-    MaybeSpan client_requests_queue{"zookeeper.client.requests_queue", OpenTelemetry::SpanKind::INTERNAL, HistogramMetrics::KeeperClientQueueDuration};
-
-    // Keeper server spans
-    MaybeSpan receive_request{"keeper.receive_request", OpenTelemetry::SpanKind::SERVER, HistogramMetrics::KeeperReceiveRequestTime};
-    MaybeSpan dispatcher_requests_queue{"keeper.dispatcher.requests_queue", OpenTelemetry::SpanKind::INTERNAL, HistogramMetrics::KeeperDispatcherRequestsQueueTime};
-    MaybeSpan dispatcher_responses_queue{"keeper.dispatcher.responses_queue", OpenTelemetry::SpanKind::INTERNAL, HistogramMetrics::KeeperDispatcherResponsesQueueTime};
-    MaybeSpan send_response{"keeper.send_response", OpenTelemetry::SpanKind::SERVER, HistogramMetrics::KeeperSendResponseTime};
-    MaybeSpan read_wait_for_write{"keeper.read.wait_for_write", OpenTelemetry::SpanKind::INTERNAL, HistogramMetrics::KeeperReadWaitForWriteTime};
-    MaybeSpan read_process{"keeper.read.process", OpenTelemetry::SpanKind::INTERNAL, HistogramMetrics::KeeperReadProcessTime};
-    MaybeSpan pre_commit{"keeper.write.pre_commit", OpenTelemetry::SpanKind::INTERNAL, HistogramMetrics::KeeperWritePreCommitTime};
-    MaybeSpan commit{"keeper.write.commit", OpenTelemetry::SpanKind::INTERNAL, HistogramMetrics::KeeperWriteCommitTime};
+public:
+    ZooKeeperOpentelemetrySpans() = default;
+    ZooKeeperOpentelemetrySpans(const ZooKeeperOpentelemetrySpans &) : ZooKeeperOpentelemetrySpans() {}
+    // NOLINTNEXTLINE(bugprone-unhandled-self-assignment,cert-oop54-cpp)
+    ZooKeeperOpentelemetrySpans & operator=(const ZooKeeperOpentelemetrySpans &) { return *this; }
+    ZooKeeperOpentelemetrySpans(ZooKeeperOpentelemetrySpans &&) = default;
+    ZooKeeperOpentelemetrySpans & operator=(ZooKeeperOpentelemetrySpans &&) = default;
 
     static UInt64 now()
     {
@@ -64,35 +73,92 @@ struct ZooKeeperOpentelemetrySpans
             std::chrono::system_clock::now().time_since_epoch()).count();
     }
 
-    static void maybeInitialize(
-        MaybeSpan & maybe_span,
-        const std::optional<OpenTelemetry::TracingContext> & parent_context,
-        UInt64 start_time_us = now());
-
     template <typename MakeAttributes>
-    static void maybeFinalize(
-        MaybeSpan & maybe_span,
+    static void record(
+        KeeperSpan::Operation operation,
+        const OpenTelemetry::TracingContext * parent_context,
+        UInt64 start_time_us,
         MakeAttributes && make_attributes,
         OpenTelemetry::SpanStatus status = OpenTelemetry::SpanStatus::OK,
         const String & error_message = {},
         UInt64 finish_time_us = now())
     {
-        if (!maybe_span.span)
+        observe(operation, start_time_us, finish_time_us);
+
+        if (!parent_context)
+            return;
+
+        auto span = makeSpan(operation, *parent_context, start_time_us);
+        finalizeSpan(span, make_attributes(), status, error_message, finish_time_us);
+    }
+
+    /// Drops the open operation, if any, without observing it.
+    void maybeInitialize(
+        KeeperSpan::Operation operation,
+        const OpenTelemetry::TracingContext * parent_context,
+        UInt64 start_time_us = now());
+
+    template <typename MakeAttributes>
+    void maybeFinalize(
+        KeeperSpan::Operation operation,
+        MakeAttributes && make_attributes,
+        OpenTelemetry::SpanStatus status = OpenTelemetry::SpanStatus::OK,
+        const String & error_message = {},
+        UInt64 finish_time_us = now())
+    {
+        if (currentOperation() != operation) [[unlikely]]
         {
-            chassert(maybe_span.start_time_us != 0);
-            maybe_span.histogram.observe((finish_time_us - maybe_span.start_time_us) / 1000);
+            onFinalizeNotOpen(operation);
             return;
         }
 
-        maybeFinalizeImpl(maybe_span, make_attributes(), status, error_message, finish_time_us);
+        const UInt64 start_time_us = currentStartTimeUs();
+        current_operation_and_start_time = KeeperSpan::Count;
+        observe(operation, start_time_us, finish_time_us);
+
+        if (!current_span)
+            return;
+
+        finalizeSpan(current_span, make_attributes(), status, error_message, finish_time_us);
     }
 
-    static void maybeFinalizeImpl(
-        MaybeSpan & maybe_span,
+private:
+    static const SpanDescriptor & getSpanDescriptor(KeeperSpan::Operation operation);
+
+    static void observe(KeeperSpan::Operation operation, UInt64 start_time_us, UInt64 finish_time_us)
+    {
+        chassert(start_time_us != 0);
+        const auto latency_ms = static_cast<HistogramMetrics::Value>(finish_time_us - start_time_us) / 1000.0;
+        getSpanDescriptor(operation).histogram.observe(latency_ms);
+    }
+
+    static std::unique_ptr<OpenTelemetry::Span> makeSpan(
+        KeeperSpan::Operation operation,
+        const OpenTelemetry::TracingContext & parent_context,
+        UInt64 start_time_us);
+
+    /// Logs the span to the span log and resets `span`.
+    static void finalizeSpan(
+        std::unique_ptr<OpenTelemetry::Span> & span,
         std::vector<OpenTelemetry::SpanAttribute> attributes = {},
         OpenTelemetry::SpanStatus status = OpenTelemetry::SpanStatus::OK,
         const String & error_message = {},
         UInt64 finish_time_us = now());
+
+    static void onFinalizeNotOpen(KeeperSpan::Operation operation);
+
+    static_assert(KeeperSpan::Count < 256);
+
+    [[nodiscard]] KeeperSpan::Operation currentOperation() const
+    {
+        return static_cast<KeeperSpan::Operation>(current_operation_and_start_time & 0xFF);
+    }
+
+    [[nodiscard]] UInt64 currentStartTimeUs() const { return current_operation_and_start_time >> 8; }
+
+    /// The current operation (`KeeperSpan::Count` if none) in the low 8 bits, its start time in microseconds in the others.
+    UInt64 current_operation_and_start_time = KeeperSpan::Count;
+    std::unique_ptr<OpenTelemetry::Span> current_span;
 };
 
 }

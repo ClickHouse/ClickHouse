@@ -1,5 +1,6 @@
 #include <Common/DateLUT.h>
 #include <Common/SipHash.h>
+#include <Common/DateLUTImpl.h>
 #include <DataTypes/DataTypeDateTime64.h>
 #include <DataTypes/Serializations/SerializationDateTime64.h>
 #include <IO/Operators.h>
@@ -63,6 +64,15 @@ bool DataTypeDateTime64::equals(const IDataType & rhs) const
 
 SerializationPtr DataTypeDateTime64::doGetSerialization(const SerializationInfoSettings &) const
 {
+    if (!has_explicit_time_zone)
+    {
+        const auto & effective_tz = DateLUT::instance();
+        if (&effective_tz != &time_zone)
+        {
+            TimezoneMixin overridden(effective_tz.getTimeZone());
+            return SerializationDateTime64::create(scale, overridden);
+        }
+    }
     return SerializationDateTime64::create(scale, *this);
 }
 

@@ -1,0 +1,225 @@
+---
+sidebarTitle: 'Databrain'
+keywords: ['clickhouse', 'Databrain', 'connect', 'integrate', 'ui', 'analytics', 'embedded', 'dashboard', 'visualization', 'mcp', 'semantic layer']
+description: 'Connect Databrain to ClickHouse Cloud or self-managed ClickHouse to build metrics and dashboards and embed them in your own product.'
+title: 'Connecting Databrain to ClickHouse'
+doc_type: 'guide'
+---
+
+import ConnectionDetails from '/snippets/_gather_your_details_http.mdx';
+
+import { CommunityMaintainedBadge } from "/snippets/components/CommunityMaintainedBadge/CommunityMaintainedBadge.jsx";
+
+<CommunityMaintainedBadge/>
+
+[Databrain](https://www.usedatabrain.com) is an embedded analytics platform. You use it to build metrics and dashboards on your ClickHouse data, then share them with your team or embed them in your own product. Databrain connects to ClickHouse over the HTTP(S) interface and runs its queries in ClickHouse.
+
+<div className="ch-image-md">
+
+<Frame>
+
+![Databrain dashboard with KPI cards and line, pie, bar and stacked bar charts built on ClickHouse data](/images/integrations/data-visualization/databrain_01.webp)
+
+</Frame>
+
+</div>
+
+<br/>
+
+This guide shows how to connect Databrain to ClickHouse and build a first dashboard. The screenshots use the public [UK property prices dataset](/get-started/sample-datasets/uk-price-paid).
+
+## Pre-requisites {#pre-requisites}
+
+- A ClickHouse Cloud service. This is the quickest way to start: [sign up for ClickHouse Cloud](https://clickhouse.cloud/signUp?loc=docs-integrations-databrain), then follow the [Cloud quick start](/get-started/setup/cloud) to create a service.
+- A [Databrain account](https://us.usedatabrain.com/users/sign-up).
+
+[Self-managed ClickHouse](/get-started/setup/install) also works, as long as Databrain can reach its HTTP(S) port.
+
+## Steps to connect Databrain to ClickHouse {#steps-to-connect-databrain-to-clickhouse}
+
+<Steps>
+<Step title="Gather your connection details" id="1-gather-your-connection-details">
+
+<ConnectionDetails />
+
+</Step>
+<Step title="Allow Databrain IP addresses (if required)" id="2-allow-databrain-ip-addresses">
+
+If your ClickHouse service only accepts traffic from listed IP addresses, add Databrain's outbound IP address. Databrain shows it in the **Setup guide** next to the connection form, and in its [IP address documentation](https://docs.usedatabrain.com/guides/datasources/allow-access-to-our-ip).
+
+In ClickHouse Cloud:
+
+1. Open your service in the ClickHouse Cloud console.
+2. Go to **Settings** and find the IP access list in the **Security** section.
+3. Click **Add IPs** and enter Databrain's IP address.
+
+See [Setting IP filters](/products/cloud/guides/security/connectivity/setting-ip-filters) for details.
+
+</Step>
+<Step title="Configure user permissions" id="4-configure-user-permissions">
+
+Create a read-only user for Databrain. It needs `SELECT` on the data you want to chart, and on `information_schema` so that Databrain can list your tables and columns:
+
+```sql
+CREATE USER databrain_reader IDENTIFIED BY '<password>';
+
+-- Read your data
+GRANT SELECT ON <database>.* TO databrain_reader;
+
+-- Read table and column names
+GRANT SELECT ON information_schema.* TO databrain_reader;
+```
+
+In ClickHouse Cloud, you can run these statements in the SQL console.
+
+</Step>
+<Step title="Add ClickHouse as a data source in Databrain" id="3-add-clickhouse-as-a-data-source">
+
+1. In Databrain, go to **Data Studio** > **Datasources** and click **Connect data source**.
+
+<div className="ch-image-md">
+
+<Frame>
+
+![Databrain Datasources page with the Connect data source button and a connected ClickHouse datasource](/images/integrations/data-visualization/databrain_02.webp)
+
+</Frame>
+
+</div>
+
+2. On the **Add datasource** page, select **ClickHouse**.
+
+<div className="ch-image-md">
+
+<Frame>
+
+![Databrain Add datasource page with the ClickHouse connector under Warehouses](/images/integrations/data-visualization/databrain_03.webp)
+
+</Frame>
+
+</div>
+
+3. Fill in the connection details:
+   - **Datasource name**: the name you see in Databrain, for example `Production ClickHouse`
+   - **Host**: your ClickHouse URL, including `https://`, for example `https://<your-service>.<region>.aws.clickhouse.cloud`
+   - **Username**: the user you created, for example `databrain_reader`
+   - **Port**: `8443` for HTTPS, or `8123` for HTTP
+   - **Password**: the password for that user
+   - **SSH Tunnel**: leave it on `disable` for ClickHouse Cloud. Select `enable` to reach a self-managed server through a bastion host.
+
+<div className="ch-image-md">
+
+<Frame>
+
+![Databrain Connect ClickHouse form with the host, username, port, password and SSH tunnel fields](/images/integrations/data-visualization/databrain_04.webp)
+
+</Frame>
+
+</div>
+
+4. Click **Connect datasource**. Databrain saves the datasource, checks the connection, and reads your schema.
+
+</Step>
+</Steps>
+
+## Using Databrain with ClickHouse {#using-databrain-with-clickhouse}
+
+Metrics and dashboards live in a workspace. If you don't have one yet, click **Create workspace** on the **Home** page and select your ClickHouse datasource.
+
+### Explore your data {#explore-your-data}
+
+1. Open your workspace from the **Home** page and click **Explore data**.
+
+2. Select a table to see its columns and rows.
+
+<div className="ch-image-md">
+
+<Frame>
+
+![Databrain Explore data page showing the rows of a ClickHouse table](/images/integrations/data-visualization/databrain_05.webp)
+
+</Frame>
+
+</div>
+
+### Create metrics and visualizations {#create-metrics-and-visualizations}
+
+1. In your workspace, click **New metric**.
+
+2. On the **Schema** tab, find your table and add columns to **Dimensions** and **Measures**. To write the query yourself, use the **SQL** tab.
+
+3. Add filters, sorting, or joins, and pick a chart type.
+
+<div className="ch-image-md">
+
+<Frame>
+
+![Databrain metric builder with a bar chart that sums a ClickHouse column by category](/images/integrations/data-visualization/databrain_07.webp)
+
+</Frame>
+
+</div>
+
+4. Click **Save metric** and select the dashboard to add it to, or create a new one.
+
+<Tip>
+If the builder only offers count aggregations for a numeric column, such as a `UInt32` column, write the `sum` or `avg` in the **SQL** tab.
+</Tip>
+
+### Build dashboards {#build-dashboards}
+
+1. Open a dashboard from your workspace, or click **New dashboard**.
+
+2. Click **Create metric** to add more charts, and **Add filter** to add dashboard filters.
+
+3. Click **Edit layout** to move and resize the charts.
+
+4. Click **Embed and share** to share a preview link or get the code to embed the dashboard in your application.
+
+<div className="ch-image-md">
+
+<Frame>
+
+![Databrain dashboard with the Embed and share panel open, showing the embed code](/images/integrations/data-visualization/databrain_06.webp)
+
+</Frame>
+
+</div>
+
+### Advanced features {#advanced-features}
+
+These features work with your ClickHouse data. Some of them depend on your Databrain plan.
+
+- **[Embedded analytics](https://docs.usedatabrain.com/developer-docs/how-to-embed)**: Show dashboards and metrics in your application with the `<dbn-dashboard>` and `<dbn-metric>` web components. Your backend creates a guest token for each customer session.
+- **[Multi-tenancy](https://docs.usedatabrain.com/developer-docs/tenancy-model)**: Limit each guest token to one customer's data, for example by a tenant column in shared tables.
+- **[Semantic models](https://docs.usedatabrain.com/guides/datasources/semantic-models)**: Define tables, joins, and metrics once, and reuse them across the workspace.
+- **[Ask Bryn](https://docs.usedatabrain.com/guides/dashboards/bryn-on-dashboards)**: Ask the Databrain AI assistant questions about a dashboard and its data in plain language. Questions about the data use your published semantic model.
+- **[MCP server](https://docs.usedatabrain.com/developer-docs/mcp-server/overview)**: Connect Claude, ChatGPT, Cursor, and other AI apps to Databrain to ask questions about your data, and to create metrics, dashboards, and embeds. The hosted connector uses your own Databrain sign-in and role.
+- **[Custom charts](https://docs.usedatabrain.com/developer-docs/helpers/custom-charts-in-embeds)**: Build your own chart types and use them in dashboards and embeds.
+- **[Scheduled reports](https://docs.usedatabrain.com/guides/dashboards/report-scheduler)**: Email a dashboard as a PDF on a schedule.
+
+## Troubleshooting {#troubleshooting}
+
+### Connection fails {#connection-fails}
+
+If the check fails, the datasource stays on the form with the status **Needs credentials**. Fix the field that the message names and click **Connect datasource** again.
+
+1. **No answer in time**: Check that Databrain's IP address is on your IP access list, and that the host and port are correct.
+2. **Credentials rejected**: Check the username and password, and that the user can sign in from a remote host.
+3. **Connected, but the schema can't be read**: Run the `GRANT` statements from [Configure user permissions](#4-configure-user-permissions).
+4. **Wrong protocol**: Use an `https://` host with port `8443`, or an `http://` host with port `8123`.
+
+### Slow query performance {#slow-query-performance}
+
+If charts load slowly:
+
+1. **Filter on the sorting key**: Filters on the columns in the table's `ORDER BY` let ClickHouse skip data.
+2. **Pre-aggregate**: For aggregations that many charts use, create a [materialized view](/concepts/features/materialized-views/index) in ClickHouse and chart its target table.
+3. **Use appropriate data types**: For example, use `LowCardinality(String)` for columns with few distinct values.
+
+## Learn more {#learn-more}
+
+- [Databrain documentation](https://docs.usedatabrain.com/)
+- [Connect ClickHouse to Databrain](https://docs.usedatabrain.com/guides/datasources/connecting-data-sources-to-databrain/clickhouse)
+- [Databrain dashboards](https://docs.usedatabrain.com/getting-started/core-concepts/dashboards)
+- [Databrain metrics](https://docs.usedatabrain.com/getting-started/core-concepts/metrics)

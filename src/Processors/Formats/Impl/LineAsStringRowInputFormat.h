@@ -30,12 +30,12 @@ private:
     bool supportsCountRows() const override { return true; }
 };
 
-class LinaAsStringSchemaReader : public IExternalSchemaReader
+class LinaAsStringSchemaReader final : public IExternalSchemaReader
 {
 public:
     NamesAndTypesList readSchema() override
     {
-        return {{"line", std::make_shared<DataTypeString>()}};
+        return {{"line", make_intrusive<DataTypeString>()}};
     }
 };
 

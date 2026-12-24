@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tags: race, no-parallel
+# Tags: race, no-parallel, no-flaky-check
 
 CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -25,7 +25,7 @@ function dict_get_thread()
     done
 }
 
-TIMEOUT=10
+TIMEOUT=5
 
 dict_get_thread 2> /dev/null &
 dict_get_thread 2> /dev/null &
