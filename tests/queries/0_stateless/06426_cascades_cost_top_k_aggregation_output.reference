@@ -1,0 +1,34 @@
+-- the best groups only: one node
+Expression (Project names)
+  Limit (preliminary LIMIT)
+    Sorting
+      Expression ((Before ORDER BY + Projection))
+        Aggregating
+          Expression ((Before GROUP BY + Change column names to column identifiers))
+            ReadFromMergeTree (default.t_top_k_output)
+-- all groups, because the selection is off: distributed
+Expression (Project names)
+  Limit (preliminary LIMIT)
+    Limit (TopN merge Sorting for ORDER BY)
+      GatherExchange
+        Limit (local top-N)
+          Sorting
+            Expression ((Before ORDER BY + Projection))
+              MergingAggregated
+                ShuffleExchange
+                  Aggregating
+                    Expression ((Before GROUP BY + Change column names to column identifiers))
+                      ReadFromMergeTree (ParallelRead default.t_top_k_output)
+-- all groups, because the order is not by an aggregate: distributed
+Expression (Project names)
+  Limit (preliminary LIMIT)
+    Limit (TopN merge Sorting for ORDER BY)
+      GatherExchange
+        Limit (local top-N)
+          Sorting
+            Expression ((Before ORDER BY + Projection))
+              MergingAggregated
+                ShuffleExchange
+                  Aggregating
+                    Expression ((Before GROUP BY + Change column names to column identifiers))
+                      ReadFromMergeTree (ParallelRead default.t_top_k_output)

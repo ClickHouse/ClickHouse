@@ -1,0 +1,30 @@
+-- A final aggregation below `ORDER BY <aggregate> LIMIT n` writes only the best groups of each bucket of its hash
+-- table, so the cost of its output does not grow with the number of groups. The merge of partial aggregations writes
+-- all groups. With many wide keys on a few nodes, the aggregation on one node is then the cheaper plan.
+
+DROP TABLE IF EXISTS t_top_k_output;
+CREATE TABLE t_top_k_output (k String, v UInt64) ENGINE = MergeTree ORDER BY tuple() SETTINGS auto_statistics_types = '';
+INSERT INTO t_top_k_output SELECT toString(number), number FROM numbers(1000);
+
+SET explain_query_plan_default = 'legacy';
+SET make_distributed_plan = 1, enable_cascades_optimizer = 1, distributed_plan_execute_locally = 1;
+SET enable_parallel_replicas = 0, automatic_parallel_replicas_mode = 0, max_rows_to_group_by = 0;
+SET query_plan_enable_optimizations = 1, query_plan_push_down_limit = 1;
+SET distributed_plan_force_shuffle_aggregation = 0;
+SET param__internal_cascades_cluster_node_count = 3;
+-- 10 million rows, 4 million groups, keys of 500 bytes.
+SET param__internal_join_table_stat_hints = '{"t_top_k_output": {"cardinality": 10000000, "avg_row_bytes": 508, "column_bytes": {"k": 500, "v": 8}, "distinct_keys": {"k": 4000000}}}';
+
+SELECT '-- the best groups only: one node';
+EXPLAIN SELECT k, count() AS c FROM t_top_k_output GROUP BY k ORDER BY c DESC LIMIT 10
+SETTINGS query_plan_aggregation_bucket_top_k = 1;
+
+SELECT '-- all groups, because the selection is off: distributed';
+EXPLAIN SELECT k, count() AS c FROM t_top_k_output GROUP BY k ORDER BY c DESC LIMIT 10
+SETTINGS query_plan_aggregation_bucket_top_k = 0;
+
+SELECT '-- all groups, because the order is not by an aggregate: distributed';
+EXPLAIN SELECT k, count() AS c FROM t_top_k_output GROUP BY k ORDER BY length(k), k LIMIT 10
+SETTINGS query_plan_aggregation_bucket_top_k = 1;
+
+DROP TABLE t_top_k_output;

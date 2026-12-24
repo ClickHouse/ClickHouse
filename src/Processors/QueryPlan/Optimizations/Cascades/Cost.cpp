@@ -190,6 +190,20 @@ static std::pair<Float64, Float64> distinctValuesInHashSets(const CostInputs & i
     return {values, aggregating_step->getFinal() ? bytes : 0};
 }
 
+/// The groups that an aggregation writes on all `node_count` nodes. Below `ORDER BY <aggregate> LIMIT n`, a final
+/// aggregation writes only the best n groups of each hash table bucket (see `tryPushBucketTopKIntoAggregation`).
+/// In a distributed plan, only `threshold_top_k` shows it here: the tasks set the other top-K fields.
+static Float64 estimateWrittenGroups(const CostInputs & inputs, Float64 node_count)
+{
+    constexpr Float64 buckets_of_two_level_table = 256;
+    const Float64 groups = inputs.output_stats.estimated_row_count;
+    const auto * aggregating_step = typeid_cast<const AggregatingStep *>(inputs.step);
+    if (!aggregating_step || !aggregating_step->getFinal() || !aggregating_step->getParams().threshold_top_k)
+        return groups;
+    const auto limit = Float64(aggregating_step->getParams().threshold_top_k->k);
+    return std::min(groups, limit * buckets_of_two_level_table * node_count);
+}
+
 /// Hash table build + probe + output materialization, divided when each node handles 1/N.
 /// The distinct values of the `uniqExact` states are entries of hash tables as the output rows are.
 static Cost aggregationCost(const CostInputs & inputs, Float64 divide_by)
@@ -197,7 +211,7 @@ static Cost aggregationCost(const CostInputs & inputs, Float64 divide_by)
     const auto [distinct_state_values, distinct_state_bytes] = distinctValuesInHashSets(inputs);
     Cost cost;
     cost.work = (inputs.config.row_cost * inputs.output_stats.estimated_row_count
-                 + inputs.output_stats.estimated_row_count * inputs.output_stats.estimated_bytes_per_row
+                 + estimateWrittenGroups(inputs, divide_by) * inputs.output_stats.estimated_bytes_per_row
                  + inputs.config.row_cost * distinct_state_values + distinct_state_bytes
                  + inputs.config.row_cost * inputStats(inputs, 0).estimated_row_count) / divide_by;
     return cost;
