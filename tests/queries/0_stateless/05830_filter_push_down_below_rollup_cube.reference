@@ -107,6 +107,12 @@ not pushed: the filter step can throw on the new subtotals
 1	1
 1	1	10
 1	1	10
+a key from a function that cannot throw
+Condition: (plus(id, 1) in [5, 5])
+5	174
+not pushed: a key from a function that can throw below a join
+10	1
+10	1
 not pushed: a condition that can throw on a constant key
 not pushed: a filter with side effects
 Condition: true

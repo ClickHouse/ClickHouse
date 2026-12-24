@@ -87,6 +87,15 @@ SELECT number + 1 AS k, count() AS c FROM numbers(2) GROUP BY CUBE(k) HAVING int
 SELECT * FROM (SELECT number + 1 AS k, count() AS c, intDiv(10, k + c - 1) AS d FROM numbers(2) GROUP BY ROLLUP(k)) WHERE k = 1 OR k > 3 ORDER BY ALL SETTINGS query_plan_split_filter = 0;
 SELECT * FROM (SELECT number + 1 AS k, count() AS c, intDiv(10, k + c - 1) AS d FROM numbers(2) GROUP BY CUBE(k)) WHERE k = 1 OR k > 3 ORDER BY ALL SETTINGS query_plan_split_filter = 0;
 
+SELECT 'a key from a function that cannot throw';
+SELECT trimLeft(explain) FROM (EXPLAIN indexes = 1 SELECT id + 1 AS a, sum(v) FROM t_rollup_filter GROUP BY ROLLUP(a) HAVING a = 5) WHERE explain LIKE '%Condition:%';
+SELECT id + 1 AS a, sum(v) FROM t_rollup_filter GROUP BY ROLLUP(a) HAVING a = 5 ORDER BY ALL;
+
+SELECT 'not pushed: a key from a function that can throw below a join';
+-- a copy merges with intDiv and goes below the join, to the row of r with number = 0
+SELECT intDiv(10, r.number) AS k, count() FROM numbers(1, 1) AS l INNER JOIN numbers(2) AS r ON l.number = r.number GROUP BY ROLLUP(k) HAVING k = 10 ORDER BY ALL SETTINGS enable_join_runtime_filters = 0;
+SELECT intDiv(10, r.number) AS k, count() FROM numbers(1, 1) AS l INNER JOIN numbers(2) AS r ON l.number = r.number GROUP BY CUBE(k) HAVING k = 10 ORDER BY ALL SETTINGS enable_join_runtime_filters = 0;
+
 SELECT 'not pushed: a condition that can throw on a constant key';
 -- below the aggregation the key is a constant, and its folding does not short-circuit
 SELECT k, count() AS c FROM (SELECT toInt64(1) AS k FROM numbers(10)) GROUP BY ROLLUP(k) HAVING k != 1 AND intDiv(10, k - 1) > 0 ORDER BY ALL;
