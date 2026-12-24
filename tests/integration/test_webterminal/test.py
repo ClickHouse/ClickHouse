@@ -568,3 +568,297 @@ def test_tab_completion_respects_session_user():
         instance.query("DROP USER IF EXISTS completer")
         instance.query("DROP TABLE IF EXISTS default.visible_completion_target")
         instance.query("DROP TABLE IF EXISTS default.hidden_completion_target")
+
+
+def test_ctrl_z_does_not_stop_server():
+    """Ctrl-Z in the embedded client must not suspend the server process.
+
+    The embedded client runs inside the server, so the "suspend" action of the
+    line editor (`raise(SIGSTOP)`) would stop the whole server. It is disabled by
+    the key binding, but the incremental history search (Ctrl-R) used to handle
+    Ctrl-Z by itself, bypassing the binding.
+    """
+    sock = _open_ws(instance.ip_address, 8123)
+    try:
+        _ws_send_text(sock, json.dumps({"type": "auth", "user": "default", "password": ""}))
+        output = _read_pty_until(sock, timeout=20, marker=":) ")
+        assert ":) " in output, f"no prompt from the embedded client: {output!r}"
+
+        # Ctrl-Z in the main loop, then Ctrl-R (history search) followed by Ctrl-Z.
+        _ws_send_binary(sock, b"\x1a")
+        _ws_send_binary(sock, b"\x12\x1a")
+        _read_pty_until(sock, timeout=1)
+
+        response = instance.http_request("ping", method="GET", timeout=10)
+        assert response.status_code == 200
+
+        # The session is still usable: Ctrl-U clears the line, then run a query.
+        _ws_send_binary(sock, b"\x15SELECT 1234 + 1\r")
+        output = _read_pty_until(sock, timeout=10, marker="1235")
+        assert "1235" in output, f"the embedded client does not respond: {output!r}"
+    finally:
+        sock.close()
+
+
+def test_session_keeps_user_settings():
+    """The embedded client must keep the settings of the authenticated user.
+
+    It used to replace the session settings with default values, dropping
+    everything that comes from the user's profiles, roles and
+    `CREATE USER ... SETTINGS`, so a `readonly` user got write access and
+    resource limits were removed. Settings sent along with a query must also
+    be checked against the constraints.
+    """
+    instance.query(
+        "CREATE USER restricted_terminal_user IDENTIFIED WITH plaintext_password BY 'restricted_password' "
+        "SETTINGS readonly = 1, max_memory_usage = 5000000 CONST"
+    )
+
+    try:
+        sock = _open_ws(instance.ip_address, 8123)
+        try:
+            _ws_send_text(
+                sock,
+                json.dumps(
+                    {
+                        "type": "auth",
+                        "user": "restricted_terminal_user",
+                        "password": "restricted_password",
+                    }
+                ),
+            )
+
+            output = _read_pty_until(sock, timeout=20, marker=":) ")
+            assert ":) " in output, f"no prompt from the embedded client: {output!r}"
+
+            _ws_send_binary(
+                sock,
+                b"SELECT concat('settings_', getSetting('readonly')::String, '_', getSetting('max_memory_usage')::String) FORMAT TSV\r",
+            )
+            output = _read_pty_until(sock, timeout=10, marker="settings_1_5000000\r\n")
+            assert "settings_1_5000000\r\n" in output, (
+                f"the session settings of the user were not preserved: {output!r}"
+            )
+
+            # Wait for the next prompt: while a query runs, the client reads the
+            # keyboard (to toggle the progress table) and would swallow the next query.
+            if ":) " not in output.split("settings_1_5000000\r\n", 1)[1]:
+                output = _read_pty_until(sock, timeout=10, marker=":) ")
+                assert ":) " in output, f"no prompt after the first query: {output!r}"
+
+            _ws_send_binary(sock, b"SELECT 'bypassed' SETTINGS readonly = 0 FORMAT TSV\r")
+            output = _read_pty_until(sock, timeout=10, marker="READONLY")
+            assert "READONLY" in output and "bypassed\r\n" not in output, (
+                f"changing `readonly` in the query was not rejected: {output!r}"
+            )
+        finally:
+            sock.close()
+    finally:
+        instance.query("DROP USER IF EXISTS restricted_terminal_user")
+
+
+def _run_in_terminal(sock, statement, marker):
+    """Send one statement to the embedded client and wait until `marker` and the next prompt are shown."""
+    _ws_send_binary(sock, statement.encode() + b"\r")
+    output = _read_pty_until(sock, timeout=10, marker=marker)
+    assert marker in output, f"no {marker!r} in the output of {statement!r}: {output!r}"
+    # While a query runs, the client reads the keyboard and would swallow the next statement.
+    if ":) " not in output.split(marker, 1)[1]:
+        prompt = _read_pty_until(sock, timeout=10, marker=":) ")
+        assert ":) " in prompt, f"no prompt after {statement!r}: {output + prompt!r}"
+        output += prompt
+    return output
+
+
+def test_session_settings_follow_server_side_changes():
+    """The settings that the server changes in the session must be kept by the embedded client.
+
+    The client used to restore its own copy of the settings after each query, so after
+    `EXECUTE AS` the later queries ran with the target user but the caller's settings
+    (no `readonly`), and `SET profile` had no effect. The settings of a single query must
+    still not stay in the session.
+    """
+    password = "caller_password"
+    instance.query(
+        "CREATE TABLE default.execute_as_terminal_t (x UInt8) ENGINE = MergeTree ORDER BY x"
+    )
+    instance.query(
+        "CREATE USER terminal_ro_target IDENTIFIED WITH no_password SETTINGS readonly = 1, max_ast_elements = 48888"
+    )
+    instance.query(
+        "GRANT SELECT, INSERT ON default.execute_as_terminal_t TO terminal_ro_target"
+    )
+    instance.query(
+        f"CREATE USER terminal_caller IDENTIFIED WITH plaintext_password BY '{password}' SETTINGS max_ast_elements = 49999"
+    )
+    instance.query("GRANT IMPERSONATE ON terminal_ro_target TO terminal_caller")
+    instance.query(
+        "CREATE SETTINGS PROFILE terminal_profile SETTINGS max_query_size = 123457"
+    )
+
+    try:
+        sock = _open_ws(instance.ip_address, 8123)
+        try:
+            _ws_send_text(
+                sock,
+                json.dumps(
+                    {"type": "auth", "user": "terminal_caller", "password": password}
+                ),
+            )
+            output = _read_pty_until(sock, timeout=20, marker=":) ")
+            assert ":) " in output, f"no prompt from the embedded client: {output!r}"
+
+            # The settings of a single query are not kept, the ones of `SET` are.
+            _run_in_terminal(sock, "SET max_ast_depth = 900", "Ok.")
+            _run_in_terminal(
+                sock,
+                "SELECT concat('isolation_', getSetting('max_ast_depth')::String) SETTINGS max_ast_depth = 800 FORMAT TSV",
+                "isolation_800\r\n",
+            )
+            _run_in_terminal(
+                sock,
+                "SELECT concat('kept_', getSetting('max_ast_depth')::String) FORMAT TSV",
+                "kept_900\r\n",
+            )
+
+            _run_in_terminal(sock, "SET profile = 'terminal_profile'", "Ok.")
+            _run_in_terminal(
+                sock,
+                "SELECT concat('profile_', getSetting('max_query_size')::String) FORMAT TSV",
+                "profile_123457\r\n",
+            )
+
+            # The logs are sent with the level from the settings of the query.
+            _run_in_terminal(
+                sock,
+                "SELECT 'logs_marker' SETTINGS send_logs_level = 'debug' FORMAT TSV",
+                "executeQuery",
+            )
+            # Only the logs of the sources that match the regexp of the query are sent.
+            output = _run_in_terminal(
+                sock,
+                "SELECT 'regexp_marker' SETTINGS send_logs_level = 'debug', send_logs_source_regexp = '^nonexistent_source$' FORMAT TSV",
+                "regexp_marker\r\n",
+            )
+            assert "executeQuery" not in output, output
+
+            _run_in_terminal(sock, "EXECUTE AS terminal_ro_target", "Ok.")
+            _run_in_terminal(
+                sock,
+                "SELECT concat('target_', currentUser(), '_', getSetting('readonly')::String, '_', getSetting('max_ast_elements')::String) FORMAT TSV",
+                "target_terminal_ro_target_1_48888\r\n",
+            )
+            _run_in_terminal(
+                sock, "INSERT INTO default.execute_as_terminal_t VALUES (1)", "READONLY"
+            )
+        finally:
+            sock.close()
+
+        assert (
+            instance.query("SELECT count() FROM default.execute_as_terminal_t") == "0\n"
+        )
+
+        # The same statements over the native protocol.
+        assert (
+            instance.query(
+                "EXECUTE AS terminal_ro_target; SELECT currentUser(), getSetting('readonly'), getSetting('max_ast_elements')",
+                user="terminal_caller",
+                password=password,
+            )
+            == "terminal_ro_target\t1\t48888\n"
+        )
+        assert "READONLY" in instance.query_and_get_error(
+            "EXECUTE AS terminal_ro_target; INSERT INTO default.execute_as_terminal_t VALUES (1)",
+            user="terminal_caller",
+            password=password,
+        )
+        assert (
+            instance.query(
+                "SET profile = 'terminal_profile'; SELECT getSetting('max_query_size')",
+                user="terminal_caller",
+                password=password,
+            )
+            == "123457\n"
+        )
+    finally:
+        instance.query("DROP TABLE IF EXISTS default.execute_as_terminal_t")
+        instance.query("DROP USER IF EXISTS terminal_ro_target, terminal_caller")
+        instance.query("DROP SETTINGS PROFILE IF EXISTS terminal_profile")
+
+
+def test_insert_data_expressions_follow_the_session():
+    """With `async_insert = 0` the embedded client evaluates the expressions in the data of an
+    `INSERT` itself, so they must run with the user, the roles and the current database that
+    `EXECUTE AS`, `SET ROLE` and `USE` gave the session.
+    """
+    password = "values_caller_password"
+    for query in [
+        "CREATE DATABASE terminal_values_db",
+        "CREATE TABLE terminal_values_db.in_db (x UInt8) ENGINE = MergeTree ORDER BY x",
+        "INSERT INTO terminal_values_db.in_db VALUES (1), (2)",
+        "CREATE TABLE default.terminal_values_role_t (x UInt8) ENGINE = MergeTree ORDER BY x",
+        "INSERT INTO default.terminal_values_role_t VALUES (1), (2), (3)",
+        "CREATE TABLE default.terminal_values_target_t (x UInt8) ENGINE = MergeTree ORDER BY x",
+        "INSERT INTO default.terminal_values_target_t VALUES (1), (2), (3), (4)",
+        "CREATE TABLE default.terminal_values_log (tag String, who String, n UInt64) ENGINE = MergeTree ORDER BY tag",
+        "CREATE ROLE terminal_values_role",
+        "GRANT SELECT ON default.terminal_values_role_t TO terminal_values_role",
+        f"CREATE USER terminal_values_caller IDENTIFIED WITH plaintext_password BY '{password}'",
+        "GRANT terminal_values_role TO terminal_values_caller",
+        "SET DEFAULT ROLE NONE TO terminal_values_caller",
+        "GRANT INSERT ON default.terminal_values_log TO terminal_values_caller",
+        "GRANT SELECT ON terminal_values_db.in_db TO terminal_values_caller",
+        "CREATE USER terminal_values_target IDENTIFIED WITH no_password",
+        "GRANT INSERT ON default.terminal_values_log TO terminal_values_target",
+        "GRANT SELECT ON default.terminal_values_target_t TO terminal_values_target",
+        "GRANT IMPERSONATE ON terminal_values_target TO terminal_values_caller",
+    ]:
+        instance.query(query)
+
+    try:
+        sock = _open_ws(instance.ip_address, 8123)
+        try:
+            _ws_send_text(
+                sock,
+                json.dumps(
+                    {
+                        "type": "auth",
+                        "user": "terminal_values_caller",
+                        "password": password,
+                    }
+                ),
+            )
+            output = _read_pty_until(sock, timeout=20, marker=":) ")
+            assert ":) " in output, f"no prompt from the embedded client: {output!r}"
+
+            for statement in [
+                # With `async_insert`, the server evaluates the data of an `INSERT`, not the client.
+                "SET async_insert = 0",
+                "SET ROLE terminal_values_role",
+                "INSERT INTO default.terminal_values_log VALUES ('role', 'caller', (SELECT count() FROM default.terminal_values_role_t))",
+                "USE terminal_values_db",
+                "INSERT INTO default.terminal_values_log VALUES ('database', 'caller', (SELECT count() FROM in_db))",
+                "EXECUTE AS terminal_values_target",
+                "INSERT INTO default.terminal_values_log VALUES ('user', currentUser(), (SELECT count() FROM default.terminal_values_target_t))",
+            ]:
+                # The client prints "Ok." also before the exception of a refused statement.
+                output = _run_in_terminal(sock, statement, "Ok.")
+                assert "Received exception" not in output, f"{statement!r}: {output!r}"
+        finally:
+            sock.close()
+
+        assert (
+            instance.query(
+                "SELECT tag, who, n FROM default.terminal_values_log ORDER BY tag"
+            )
+            == "database\tcaller\t2\nrole\tcaller\t3\nuser\tterminal_values_target\t4\n"
+        )
+    finally:
+        instance.query(
+            "DROP TABLE IF EXISTS default.terminal_values_log, default.terminal_values_role_t, default.terminal_values_target_t"
+        )
+        instance.query("DROP DATABASE IF EXISTS terminal_values_db")
+        instance.query(
+            "DROP USER IF EXISTS terminal_values_caller, terminal_values_target"
+        )
+        instance.query("DROP ROLE IF EXISTS terminal_values_role")
