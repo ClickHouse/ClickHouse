@@ -2,6 +2,9 @@
 -- no-random-detach: DETACH/ATTACH adds too much overhead per query
 -- no-flaky-check: takes ~200s on the debug build with randomized settings, over the 180s flaky-check cap
 
+-- Random settings limits: min_bytes_for_wide_part=(10485760, None)
+-- 10485760 is this setting's default: a drawn 0 makes each single-row INSERT below write a Wide part with about twice the files, slow on object storage.
+
 DROP TABLE IF EXISTS t_leading_zeroes;
 DROP TABLE IF EXISTS t_leading_zeroes_f;
 

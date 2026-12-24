@@ -17,6 +17,8 @@
 #include <Common/Scheduler/MemoryReservation.h>
 #include <Common/ThreadStatus.h>
 
+#include <Common/InlinedVector.h>
+
 #include <algorithm>
 #include <memory>
 #include <shared_mutex>
@@ -173,7 +175,8 @@ void ExecutingGraph::SpillState::unregisterSpillables(Node & node)
         auto it = spillable_owners.find(spillable);
         if (it == spillable_owners.end())
             continue;
-        absl::erase_if(it->second, [&](const auto & n) { return n == &node; });
+        auto & owners = it->second;
+        owners.erase(std::remove(owners.begin(), owners.end(), &node), owners.end());
         if (it->second.empty())
             spillable_owners.erase(it);
     }
@@ -196,18 +199,19 @@ void ExecutingGraph::SpillState::scheduleSpills(Queue & queue)
 {
     chassert(memory_reservation);
 
+    /// Not tracked: this runs under memory pressure to free memory, so it must not fail at the memory limit.
     struct Candidate
     {
         ISpillable * spillable;
         Int64 bytes;
-        absl::InlinedVector<Node *, 2> owners;
+        InlinedVector<Node *, 2> owners; /// STYLE_CHECK_ALLOW_STD_CONTAINERS
     };
-    absl::InlinedVector<Candidate, 8> candidates;
+    InlinedVector<Candidate, 8> candidates; /// STYLE_CHECK_ALLOW_STD_CONTAINERS
     {
         std::lock_guard lock(spillables_mutex);
         for (const auto & [spillable, owners] : spillable_owners)
             if (auto bytes = memory_reservation->getSpillCandidateBytes(spillable); bytes > 0)
-                candidates.push_back({spillable, bytes, owners});
+                candidates.push_back({spillable, bytes, {owners.begin(), owners.end()}});
     }
     std::ranges::sort(candidates, std::greater{}, &Candidate::bytes);
     for (const auto & candidate : candidates)
@@ -368,6 +372,10 @@ ExecutingGraph::UpdateNodeStatus ExecutingGraph::updatePipelineImpl(
         processors->splice(processors->end(), update.to_add);
 
         const IProcessor & parent = *cur_node.processor();
+        std::shared_ptr<PendingRemovalGroup> parent_group;
+        if (auto it = removed_processors.find(*cur_node.processor_iter); it != removed_processors.end())
+            parent_group = it->second;
+
         for (auto it = first_new; it != processors->end(); ++it)
         {
             const auto & new_proc = *it;
@@ -384,7 +392,15 @@ ExecutingGraph::UpdateNodeStatus ExecutingGraph::updatePipelineImpl(
                 throw Exception(ErrorCodes::MEMORY_LIMIT_EXCEEDED, "Failpoint {} is triggered", FailPoints::executing_graph_add_node_fail);
             });
 
-            addNode(it);
+            addNode(it).expanded_from = &cur_node;
+
+            /// What a processor pending removal adds is removed with it.
+            if (parent_group)
+            {
+                parent_group->processors.push_back(new_proc);
+                parent_group->not_finished.fetch_add(1);
+                removed_processors.emplace(new_proc, parent_group);
+            }
         }
 
         /// Record removed processors in pending removal queue
@@ -402,6 +418,20 @@ ExecutingGraph::UpdateNodeStatus ExecutingGraph::updatePipelineImpl(
 
             for (const auto & removed_proc : group->processors)
                 removed_processors.emplace(removed_proc, group);
+
+            /// What the removed processors added is removed with them. A node always follows the node that added it.
+            for (const auto & node : nodes)
+            {
+                if (!node.expanded_from || removed_processors.contains(*node.processor_iter))
+                    continue;
+                auto it = removed_processors.find(*node.expanded_from->processor_iter);
+                if (it == removed_processors.end() || it->second != group)
+                    continue;
+                removed_processors.emplace(*node.processor_iter, group);
+                group->processors.push_back(*node.processor_iter);
+                if (node.last_processor_status != IProcessor::Status::Finished)
+                    group->not_finished.fetch_add(1);
+            }
         }
 
         /// Propagate cancellation to newly added processors.

@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# Tags: no-random-settings, no-random-detach
+# Tags: no-random-settings, no-parallel-replicas, no-random-detach
 # Tag no-random-settings: relies on predictable per-row execution timing of `sleepEachRow`
+# Tag no-parallel-replicas: a remote replica of the `SELECT` looks the table up only when it starts, which can be
+# after the `DETACH` has removed it, so the `SELECT` fails instead of keeping the table in use
 # Tag no-random-detach: reattaching the table before the query keeps `DETACH DATABASE` from being blocked, so there is nothing to kill
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
