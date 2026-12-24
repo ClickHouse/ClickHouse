@@ -74,6 +74,11 @@ namespace ErrorCodes
     extern const int SUPPORT_IS_DISABLED;
 }
 
+namespace Setting
+{
+    extern const SettingsBool cast_keep_nullable;
+}
+
 namespace MergeTreeSetting
 {
 
@@ -486,6 +491,11 @@ void ProjectionDescription::fillProjectionDescriptionByQuery(
 
     /// a stored projection was checked when it was defined; only a fresh definition is checked with the settings of the query
     ContextPtr key_context = check_settings_of_query ? query_context : createContextForStoredDefinition(query_context);
+    /// the projection is analyzed with the server's `cast_keep_nullable`, and the writer derives its key with it
+    auto projection_key_context = Context::createCopy(key_context);
+    projection_key_context->setSetting(
+        "cast_keep_nullable", query_context->getGlobalContext()->getSettingsRef()[Setting::cast_keep_nullable].value);
+    key_context = projection_key_context;
 
     /// make it a real `ORDER BY`; `tuple` because a matcher is valid only as a function argument
     auto & select_query = result.query_ast->as<ASTSelectQuery &>();

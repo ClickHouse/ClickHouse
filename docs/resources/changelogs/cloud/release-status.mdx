@@ -121,7 +121,7 @@ For advance testing before production upgrades, use the Fast or Regular channel 
 <Note>
 **Upcoming release freezes**
 
-ClickHouse pauses rollouts during release freezes and doesn't upgrade services, even if a service has a scheduled upgrade window. Exceptions include critical security patches and fixes for issues that could lead to data corruption or loss.
+ClickHouse suspends the rollouts of major releases and new features during freeze periods, even for services with a scheduled upgrade window. ClickHouse will continue to apply security and bug fixes during the freeze period in order to ensure service security and uptime.
 
 Scheduled freezes, with dates in UTC and inclusive:
 

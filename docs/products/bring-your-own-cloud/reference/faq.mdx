@@ -65,7 +65,7 @@ BYOC is available in the regions marked `BYOC` in our [supported regions](/produ
 <Accordion title="Will there be some resource overhead? What are the resources needed to run services other than ClickHouse instances?">
 Besides the ClickHouse instances themselves (ClickHouse servers and ClickHouse Keeper), we also run supporting services such as `clickhouse-operator`, the cluster autoscaler, Istio, and the monitoring stack.
 
-The resource consumption of these shared components is relatively stable and doesn't grow linearly with the number or size of your ClickHouse services. As a rough guideline, the dedicated system node group for these workloads totals roughly 48 vCPUs and 192 GB of memory — on AWS, for example, about six `2xlarge` instances. In addition, each warehouse runs a dedicated three-node ClickHouse Keeper ensemble, shared by all services in that warehouse. See the [cost model](/products/bring-your-own-cloud/reference/cost-model-aws) for details.
+The resource consumption of these shared components is relatively stable and doesn't grow linearly with the number or size of your ClickHouse services. As a rough guideline, on AWS and GCP the dedicated system node group for these workloads totals roughly 48 vCPUs and 192 GB of memory — on AWS, for example, about six `2xlarge` instances. In addition, each warehouse runs a dedicated three-node ClickHouse Keeper ensemble, shared by all services in that warehouse. For the default node pools on each cloud, see [billable GCP services](/products/bring-your-own-cloud/reference/billable-gcp-services#default-node-pools), [billable Azure services](/products/bring-your-own-cloud/reference/billable-azure-services#default-node-pools), and, for AWS, the [cost model](/products/bring-your-own-cloud/reference/cost-model-aws).
 </Accordion>
 
 <Accordion title="Does BYOC support autoscaling?">
@@ -195,7 +195,7 @@ The monitoring stack (Prometheus, Grafana, AlertManager) runs inside your accoun
 ### Cost {#cost}
 
 <Accordion title="What do we pay for with BYOC?">
-Two separate bills: ClickHouse Cloud charges based on the memory allocated to your services, and your cloud provider bills you directly for the underlying infrastructure at cost, with no markup. The detailed cost reference pages currently cover AWS: see the [cost model](/products/bring-your-own-cloud/reference/cost-model-aws), [billable AWS services](/products/bring-your-own-cloud/reference/billable-aws-services), and [AWS service limits](/products/bring-your-own-cloud/reference/aws-service-limits).
+Two separate bills: ClickHouse Cloud charges based on the memory allocated to your services, and your cloud provider bills you directly for the underlying infrastructure at cost, with no markup. For the resources your cloud provider bills, see [billable AWS services](/products/bring-your-own-cloud/reference/billable-aws-services), [billable GCP services](/products/bring-your-own-cloud/reference/billable-gcp-services), and [billable Azure services](/products/bring-your-own-cloud/reference/billable-azure-services). For AWS, see also the [cost model](/products/bring-your-own-cloud/reference/cost-model-aws) and [AWS service limits](/products/bring-your-own-cloud/reference/aws-service-limits).
 </Accordion>
 
 ### Availability and lifecycle {#availability-and-lifecycle}

@@ -200,6 +200,10 @@ public:
     static std::optional<ObjectMetadata> tryMakeObjectMetadataFromTableRecords(
         const StorageObjectStorageConfiguration & configuration, const ObjectInfo & object_info, const StorageID & storage_id);
 
+    static std::optional<ObjectMetadata> tryMakeObjectMetadataFromTableRecords(
+        const StorageObjectStorageConfiguration & configuration, const StorageID & storage_id,
+        std::optional<size_t> size_from_table, const String & file_format);
+
     /// Compose the Query Condition Cache key (`part_name`) for an object, or return nullopt when the
     /// object cannot be safely cached and caching must be skipped (fail-close). Exposed for testing:
     /// the safety-critical contract is that a weak etag (e.g. HDFS) never keys the cache.
