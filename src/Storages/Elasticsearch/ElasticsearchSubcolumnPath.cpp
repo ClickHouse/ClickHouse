@@ -4,7 +4,6 @@
 #include <IO/ReadHelpers.h>
 #include <Common/StringUtils.h>
 #include <Common/assert_cast.h>
-#include <boost/algorithm/string/replace.hpp>
 
 #include <algorithm>
 #include <ranges>
@@ -85,7 +84,7 @@ std::optional<String> tryGetElasticsearchSourcePath(const NameAndTypePair & colu
     if (!parsed)
         return std::nullopt;
 
-    if (escape_dots_in_keys && parsed->path.contains("%2E"))
+    if (escape_dots_in_keys && (parsed->path.contains("%2E") || parsed->path.contains("%25")))
         return std::nullopt;
 
     if (!hasOnlyPlainKeys(parsed->path))
@@ -112,7 +111,7 @@ std::optional<ElasticsearchSubcolumnPath> tryGetElasticsearchFilterPath(const Na
         return std::nullopt;
 
     if (escape_dots_in_keys)
-        boost::replace_all(parsed->path, "%2E", ".");
+        parsed->path = unescapeDotInJSONKey(parsed->path);
 
     return parsed;
 }

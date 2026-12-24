@@ -456,7 +456,7 @@ The `Elasticsearch` engine allows reading documents from an index in [Elasticsea
 
 The engine is read-only. Documents are fetched with the `_search` API in pages, using a [point in time](https://www.elastic.co/docs/reference/elasticsearch/rest-apis/paginate-search-results#search-after) so that a query sees a consistent snapshot of the index even while it is being modified. If a shard fails, the query fails instead of returning partial results.
 
-Elasticsearch 7.12 or later is required: the engine relies on the point in time API and on the `_shard_doc` sort field. OpenSearch is not supported, because it has no `_shard_doc` field. An older server rejects the first request with an error. Each read gets the Elasticsearch version with a `GET /` request, which requires the corresponding cluster privilege: without it, reading a large index from Elasticsearch 8.2 or later can be very slow. See the [limitations of the `elasticsearch` table function](/reference/functions/table-functions/elasticsearch#limitations).
+Elasticsearch 7.12 or later is required: the engine relies on the point in time API and on the `_shard_doc` sort field. OpenSearch is not supported, because it has no `_shard_doc` field. An older server rejects the first request with an error. Each read gets the Elasticsearch version with a `GET /` request, which requires the corresponding cluster privilege: without it, reading a large index from Elasticsearch 8.2 or later can be very slow. See [Limitations](#limitations).
 
 ## Creating a table {#creating-a-table}
 
@@ -481,12 +481,19 @@ The column list is optional. When omitted, the table has a single column `docume
 
 **Engine parameters**
 
-- `url` — The base URL of the Elasticsearch cluster, for example `https://localhost:9200`. It must be an `http` or `https` URL without credentials, query string or fragment.
-- `index` — The index to read. It can also be an alias, a data stream, a comma-separated list, a wildcard pattern, or a date math expression such as `<logs-{now/d}>`, as accepted by the Elasticsearch point in time API. The value is the literal name and must not be URL-encoded. A pattern that matches no index is an error.
-- `user`, `password` — Optional credentials for HTTP basic authentication.
-- `query('...')` — An optional Elasticsearch [Query DSL](https://www.elastic.co/docs/explore-analyze/query-filter/languages/querydsl) object in JSON that selects the documents to read. It must follow the positional arguments. Default: `{"match_all": {}}`.
+| Parameter      | Description |
+|----------------|-------------|
+| `url`          | The base URL of the Elasticsearch cluster, for example `https://localhost:9200`. It must be an `http` or `https` URL without credentials, query string or fragment. |
+| `index`        | The index to read. It can also be an alias, a data stream, a comma-separated list, a wildcard pattern, or a date math expression such as `<logs-{now/d}>`, as accepted by the Elasticsearch point in time API. The value is the literal name and must not be URL-encoded. A pattern that matches no index is an error. |
+| `user`         | The user name for HTTP basic authentication (optional). |
+| `password`     | The password for HTTP basic authentication (optional, requires `user`). |
+| `query('...')` | An Elasticsearch [Query DSL](https://www.elastic.co/docs/explore-analyze/query-filter/languages/querydsl) object in JSON that selects the documents to read (optional). It must follow the positional parameters. Default: `{"match_all": {}}`. |
+| `bearer_token` | A token sent as `Authorization: Bearer <token>`, for example an Elasticsearch service account token (optional, only in the `key = value` form). |
+| `api_key`      | An Elasticsearch API key, sent as `Authorization: ApiKey <api_key>` (optional, only in the `key = value` form). The value is the base64-encoded `id:api_key` string returned by the create API key API. |
 
-The parameters can also be passed as a [named collection](/concepts/features/configuration/server-config/named-collections) with `key = value` overrides. See the [`elasticsearch` table function](/reference/functions/table-functions/elasticsearch#arguments) for the full list of keys and the description of the [authentication methods](/reference/functions/table-functions/elasticsearch#authentication).
+The `url`, `index`, `user` and `password` parameters can also be given in the `key = value` form; positional parameters fill these slots in this order, and specifying a parameter both positionally and as a key (or the same key twice) is an error.
+
+The parameters can also be passed as a [named collection](/concepts/features/configuration/server-config/named-collections) with `key = value` overrides. A named collection can contain the `query` key. To override it, pass `query('...')` or `query = '...'` after the collection name.
 
 **Engine settings**
 
@@ -496,6 +503,18 @@ The parameters can also be passed as a [named collection](/concepts/features/con
 | `page_size`  | `10000` | The number of documents requested from Elasticsearch per request. Each page becomes one block, so this setting also sets the block size of the read; [`max_block_size`](/reference/settings/session-settings/max#max_block_size) has no effect. Values above the `index.max_result_window` index setting of Elasticsearch (`10000` by default) are rejected by Elasticsearch. Memory use grows with `page_size` and the document size. |
 
 The settings cannot be changed with `ALTER TABLE ... MODIFY SETTING`. To change them, recreate the table.
+
+## Authentication {#authentication}
+
+At most one authentication method can be provided:
+
+1. **Basic authentication**. Pass `user` and `password`.
+2. **Bearer token**. Pass `bearer_token`.
+3. **API key**. Pass `api_key`.
+
+Without any of them the request is sent anonymously, which only works when security is disabled in Elasticsearch.
+
+Store credentials in a [named collection](/concepts/features/configuration/server-config/named-collections) to avoid specifying them in each query. A permanent table created from a named collection (with the `Elasticsearch` table engine or `CREATE TABLE ... AS elasticsearch(...)`) is registered as a dependency of the collection, so `DROP NAMED COLLECTION` is blocked while the table exists.
 
 ## Virtual columns {#virtual-columns}
 
@@ -545,7 +564,54 @@ ENGINE = Elasticsearch('https://localhost:9200', 'logs-*',
                        api_key = '...');
 ```
 
-Use absolute dates in the `query`: date math such as `now-1h` is evaluated anew for each page, so it can skip documents. See the [limitations of the `elasticsearch` table function](/reference/functions/table-functions/elasticsearch#limitations).
+Use a named collection:
+
+```xml
+<clickhouse>
+    <named_collections>
+        <my_elasticsearch>
+            <url>https://localhost:9200</url>
+            <user>elastic</user>
+            <password>changeme</password>
+        </my_elasticsearch>
+    </named_collections>
+</clickhouse>
+```
+
+```sql
+CREATE TABLE logs ENGINE = Elasticsearch(my_elasticsearch, index = 'logs');
+```
+
+## Limitations {#limitations}
+
+- The engine is read-only; `INSERT` is not supported.
+- Only filters are sent to Elasticsearch: the `query` parameter and, with [filter pushdown](#filter-pushdown), some of the `WHERE` conditions. For full-text search, use `query`. Aggregations, sorting, `size`, highlighting and other parts of a search body are not available; use SQL instead.
+- Documents are returned in the order in which Elasticsearch stores them, not by relevance, and there is no `_score`. For example, `query('{"match": ...}')` with `LIMIT 10` returns some 10 matching documents, not the 10 best ones.
+- The `JSON` column holds the `_source` of each document. Values that exist only in the index are not available: multi-fields such as `title.keyword`, `copy_to` fields, runtime fields and stored fields.
+- `count()` reads every document; `count(_id)` reads only the document ids.
+- `LIMIT 10` still downloads a whole page of `page_size` documents.
+- A `knn` query returns up to `k` nearest neighbors from each shard, so an index with several shards returns more than `k` documents. Without `k`, Elasticsearch uses `page_size` as `k`.
+- Use absolute dates in `query`. Relative dates such as `now-1h` are evaluated again for each page, so documents near the boundary can be skipped.
+- Requires Elasticsearch 7.12 or later. OpenSearch is not supported.
+- Each read starts with a `GET /` request to get the Elasticsearch version, which requires the corresponding cluster privilege. If Elasticsearch rejects this request with HTTP status 403, the pages are sorted by `_shard_doc` only. The result is the same, but on Elasticsearch 8.2 and later without the fix of [elasticsearch#155559](https://github.com/elastic/elasticsearch/issues/155559) each page can scan the whole index, so reading a large index becomes very slow. Grant the privilege for `GET /` to the user or to the API key to avoid it.
+
+### Fields with one value or an array {#fields-with-one-value-or-an-array}
+
+Elasticsearch has no array type: `"tags": "a"` and `"tags": ["a", "b"]` are the same field. In ClickHouse, these values have different types, `String` and `Array(Nullable(String))`, and `document.tags = 'a'` fails with an error. Check both types:
+
+```sql
+SELECT count()
+FROM logs
+WHERE document.tags.:String = 'a' OR has(document.tags.:`Array(Nullable(String))`, 'a');
+```
+
+To see the types of a field, run `SELECT DISTINCT dynamicType(document.tags) FROM ...`.
+
+Objects work the same way. If `user` is an array of objects in some documents, `document.user.first` is `NULL` there, and only `document.user[].first` returns the values. A query that reads only one form returns fewer rows without an error. Check both forms:
+
+```sql
+WHERE document.user.first = 'John' OR has(document.user[].first, 'John')
+```
 
 ## Related {#related}
 
