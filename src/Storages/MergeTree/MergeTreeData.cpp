@@ -3143,14 +3143,9 @@ std::optional<UInt64> MergeTreeData::totalRowsByPartitionPredicateImpl(
     std::unordered_set<String> part_values;
     if (valid)
     {
-        /// Without the filter the count is unknown, and the query reads the parts instead.
-        bool time_limit_exceeded = false;
-        auto filter_expression = VirtualColumnUtils::buildFilterExpressionIfSetsReady(std::move(*filter_dag), local_context, time_limit_exceeded);
-        if (!filter_expression)
-            return {};
-
         virtual_columns_block = getBlockWithVirtualsForFilter(metadata_snapshot, parts);
-        VirtualColumnUtils::filterBlockWithExpression(filter_expression, virtual_columns_block);
+        VirtualColumnUtils::filterBlockWithExpression(
+            VirtualColumnUtils::buildFilterExpression(std::move(*filter_dag), local_context), virtual_columns_block);
         part_values = VirtualColumnUtils::extractSingleValueFromBlock<String>(virtual_columns_block, "_part");
         if (part_values.empty())
             return 0;
@@ -15399,17 +15394,8 @@ Block MergeTreeData::getMinMaxCountProjectionBlock(
         const auto * predicate = filter_dag->getOutputs().at(0);
 
         // Generate valid expressions for filtering
-        if (auto virtual_columns_dag = VirtualColumnUtils::splitFilterDagForAllowedInputs(
-                predicate, &virtual_columns_block, query_context, /*allow_partial_result=*/true))
-        {
-            /// Without the filter, decline the projection: the caller falls back to an ordinary read.
-            bool time_limit_exceeded = false;
-            auto filter_expression = VirtualColumnUtils::buildFilterExpressionIfSetsReady(
-                std::move(*virtual_columns_dag), query_context, time_limit_exceeded);
-            if (!filter_expression)
-                return {};
-            VirtualColumnUtils::filterBlockWithExpression(filter_expression, virtual_columns_block);
-        }
+        VirtualColumnUtils::filterBlockWithPredicate(
+            predicate, virtual_columns_block, query_context, /*allow_filtering_with_partial_predicate =*/true);
 
         rows = virtual_columns_block.rows();
 

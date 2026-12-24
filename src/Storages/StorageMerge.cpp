@@ -3024,14 +3024,9 @@ StorageMerge::StorageListWithLocks ReadFromMerge::getSelectedTables(
         };
         // Extract predicate part, that could be evaluated only with _database and _table columns
         auto table_filter_dag = VirtualColumnUtils::splitFilterDagForAllowedInputs(filter_dag->getOutputs().at(0), &sample_block, query_context);
-        bool time_limit_exceeded = false;
-        auto filter_expression = table_filter_dag
-            ? VirtualColumnUtils::buildFilterExpressionIfSetsReady(std::move(*table_filter_dag), query_context, time_limit_exceeded)
-            : nullptr;
-        if (time_limit_exceeded)
-            return {};
-        if (filter_expression)
+        if (table_filter_dag)
         {
+            auto filter_expression = VirtualColumnUtils::buildFilterExpression(std::move(*table_filter_dag), query_context);
             auto filter_column_name = filter_expression->getActionsDAG().getOutputs().at(0)->result_name;
             table_filter = [filter=std::move(filter_expression), column_name=std::move(filter_column_name), lc_string_type] (const auto& database_name, const auto& table_name)
             {

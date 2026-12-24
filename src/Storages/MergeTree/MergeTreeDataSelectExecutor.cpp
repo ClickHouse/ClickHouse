@@ -963,15 +963,8 @@ std::optional<std::unordered_set<String>> MergeTreeDataSelectExecutor::filterPar
     if (!virtual_columns_block.has("_part"))
         return {};
 
-    bool time_limit_exceeded = false;
-    auto filter_expression = VirtualColumnUtils::buildFilterExpressionIfSetsReady(
-        std::move(*dag), context, time_limit_exceeded, keep_set_elements_within_limits);
-    if (time_limit_exceeded)
-        return std::unordered_set<String>{};
-    if (!filter_expression)
-        return {};
-
-    VirtualColumnUtils::filterBlockWithExpression(filter_expression, virtual_columns_block);
+    VirtualColumnUtils::filterBlockWithExpression(
+        VirtualColumnUtils::buildFilterExpression(std::move(*dag), context, keep_set_elements_within_limits), virtual_columns_block);
     auto result = VirtualColumnUtils::extractSingleValueFromBlock<String>(virtual_columns_block, "_part");
 
     auto elapsed_us = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start_time).count();

@@ -12,6 +12,12 @@ _disk_name: 0 ok
 merge_part: 0 ok
 merge_tree_index: 0 ok
 merge_tree_text_index: 0 ok
+system_databases: 0 ok
+system_tables: 0 ok
+system_columns: 0 ok
+system_parts: 0 ok
+system_mutations: 0 ok
+1
 1
 2
 1

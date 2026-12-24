@@ -28,8 +28,8 @@ CREATE TABLE p_text (s String, INDEX idx s TYPE text(tokenizer = 'splitByNonAlph
 INSERT INTO p_text VALUES ('a b');
 "
 
-# A subquery that a time limit stops in `break` mode leaves the set unbuilt. The filters on virtual columns that
-# select the tables and the parts to read execute their sets before the read. The functional-test profile caps
+# A subquery that a time limit stops in `break` mode leaves the set unbuilt. The filters that select the tables,
+# the parts and the rows of system tables to read execute their sets before the read. The functional-test profile caps
 # `max_rows_to_read`, and a read limit, unlike a time limit, lets the set finish building.
 BREAK="SETTINGS max_execution_time = 0.5, timeout_overflow_mode = 'break', max_rows_to_read = 0 FORMAT Null"
 SET="(SELECT toString(number) FROM numbers(9007199254740992))"
@@ -70,6 +70,13 @@ check merge_part $CLICKHOUSE_CLIENT --query "SELECT a FROM merge(currentDatabase
 check merge_tree_index $CLICKHOUSE_CLIENT --query "SELECT * FROM mergeTreeIndex(currentDatabase(), p_mt) WHERE part_name IN ${SET} ${BREAK}"
 check merge_tree_text_index $CLICKHOUSE_CLIENT --query "
     SELECT * FROM mergeTreeTextIndex(currentDatabase(), p_text, idx) WHERE part_name IN ${SET} ${BREAK}"
+
+# System tables filter their rows by such sets before the read too.
+check system_databases $CLICKHOUSE_CLIENT --query "SELECT * FROM system.databases WHERE name IN ${SET} ${BREAK}"
+for table in tables columns parts mutations; do
+    check "system_${table}" $CLICKHOUSE_CLIENT --query "SELECT * FROM system.${table} WHERE database IN ${SET} ${BREAK}"
+done
+$CLICKHOUSE_CLIENT --query "SELECT uniqExact(table) FROM system.parts WHERE active AND database IN (SELECT currentDatabase()) AND table IN (SELECT 'p_mt')"
 
 # A ready set prunes the parts.
 $CLICKHOUSE_CLIENT --query "

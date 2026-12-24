@@ -181,24 +181,21 @@ void buildSetsForDAGKeepingElements(const ActionsDAG & dag, const ContextPtr & c
 ExpressionActionsPtr
 buildFilterExpression(ActionsDAG dag, ContextPtr context, const std::optional<SizeLimits> & keep_set_elements_within_limits)
 {
-    buildSetsForDAG(dag, context, keep_set_elements_within_limits);
+    if (!buildSetsForDAG(dag, context, keep_set_elements_within_limits))
+    {
+        /// In the `break` mode the time limit stops the build before the set is created, and `in` would throw on it.
+        /// The query is over then, so nothing has to be read.
+        /// `checkTimeLimit` throws in the `throw` mode and for `KILL QUERY`.
+        auto query_status = context->getProcessListElementSafe();
+        if (query_status && !query_status->checkTimeLimit())
+        {
+            auto type = make_intrusive<DataTypeUInt8>();
+            ActionsDAG always_false;
+            always_false.getOutputs().push_back(&always_false.addColumn(type->createColumnConst(1, 0u), type, "__time_limit_exceeded"));
+            dag = std::move(always_false);
+        }
+    }
     return std::make_shared<ExpressionActions>(std::move(dag), ExpressionActionsSettings(context));
-}
-
-ExpressionActionsPtr buildFilterExpressionIfSetsReady(
-    ActionsDAG dag,
-    ContextPtr context,
-    bool & time_limit_exceeded,
-    const std::optional<SizeLimits> & keep_set_elements_within_limits)
-{
-    time_limit_exceeded = false;
-    if (buildSetsForDAG(dag, context, keep_set_elements_within_limits))
-        return std::make_shared<ExpressionActions>(std::move(dag), ExpressionActionsSettings(context));
-
-    /// `checkTimeLimit` throws in the `throw` mode and for `KILL QUERY`.
-    auto query_status = context->getProcessListElementSafe();
-    time_limit_exceeded = query_status && !query_status->checkTimeLimit();
-    return nullptr;
 }
 
 void filterBlockWithExpression(const ExpressionActionsPtr & actions, Block & block)

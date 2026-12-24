@@ -49,19 +49,10 @@ void filterBlockWithPredicate(const ActionsDAG::Node * predicate, Block & block,
 
 /// Just filters block. Block should contain all the required columns.
 /// See `buildSetsForDAG` for `keep_set_elements_within_limits`.
+/// If the time limit stopped the build of a set in the `break` mode, the returned expression accepts nothing.
 ExpressionActionsPtr
 buildFilterExpression(ActionsDAG dag, ContextPtr context, const std::optional<SizeLimits> & keep_set_elements_within_limits = {});
 void filterBlockWithExpression(const ExpressionActionsPtr & actions, Block & block);
-
-/// The same as `buildFilterExpression`, for a filter that is executed right away to prune what the query reads.
-/// Returns nullptr if a set is not ready (see `buildSetsForDAG`): then nothing can be pruned by the filter.
-/// The in-place build leaves a set not ready when the time limit stops it in the `break` mode; then
-/// `time_limit_exceeded` is set, and the caller reads nothing.
-ExpressionActionsPtr buildFilterExpressionIfSetsReady(
-    ActionsDAG dag,
-    ContextPtr context,
-    bool & time_limit_exceeded,
-    const std::optional<SizeLimits> & keep_set_elements_within_limits = {});
 
 /// Builds sets used by ActionsDAG inplace.
 /// Returns false if some set could not be built and is still not ready. Executing the DAG then throws
