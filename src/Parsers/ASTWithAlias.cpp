@@ -56,6 +56,10 @@ void ASTWithAlias::formatImpl(WriteBuffer & ostr, const FormatSettings & setting
         {
             ostr.write('(');
             frame.need_parens = false;
+            /// The `(` just emitted already isolates this `expr AS alias` from an enclosing
+            /// function-argument list, so a descendant IN must not add isolating parens of its own.
+            frame.current_function = nullptr;
+            frame.list_element_index = 0;
         }
         formatImplWithoutAlias(ostr, settings, state, frame);
         if (!alias.empty())
@@ -75,6 +79,13 @@ void ASTWithAlias::updateTreeHashImpl(SipHash & hash_state, bool ignore_aliases)
         hash_state.update(alias.size());
         hash_state.update(alias);
     }
+
+    /// `prefer_alias_to_column_name` decides which name the column gets, see `appendColumnName`.
+    /// It is a part of the alias state, so the alias-insensitive hash (used to deduplicate
+    /// identical expressions and subqueries) must not depend on it either.
+    if (!ignore_aliases)
+        hash_state.update(preferAliasToColumnName());
+
     IAST::updateTreeHashImpl(hash_state, ignore_aliases);
 }
 

@@ -1,3 +1,4 @@
+#include <base/pathToString.h>
 #include <Compression/CompressedReadBufferFromFile.h>
 #include <IO/ReadBufferFromFile.h>
 #include <IO/ReadHelpers.h>
@@ -7,13 +8,17 @@
 #include <Storages/MergeTree/MergeTreeMarksLoader.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Common/CurrentMetrics.h>
-#include <Common/MemoryTrackerBlockerInThread.h>
+#include <Common/FailPoint.h>
+#include <Common/ServerOwnedMemory.h>
 #include <Common/OpenTelemetryTraceContext.h>
 #include <Common/ThreadPool.h>
 #include <Common/threadPoolCallbackRunner.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/setThreadName.h>
+#include <base/sleep.h>
 
+#include <chrono>
+#include <thread>
 #include <utility>
 
 namespace ProfileEvents
@@ -43,8 +48,19 @@ namespace ErrorCodes
     extern const int ASYNC_LOAD_CANCELED;
 }
 
-MergeTreeMarksGetter::MergeTreeMarksGetter(MarkCache::MappedPtr marks_, size_t num_columns_in_mark_)
-    : marks(std::move(marks_)), num_columns_in_mark(num_columns_in_mark_)
+namespace FailPoints
+{
+    extern const char marks_loader_hold_task_until_canceled[];
+    extern const char merge_tree_marks_load_sync_sleep[];
+}
+
+MergeTreeMarksGetter::MergeTreeMarksGetter(
+    MarkCache::MappedPtr marks_, size_t num_columns_in_mark_, MarkCache * mark_cache_, MarkCache::Key cache_key_)
+    : marks(std::move(marks_))
+    , num_columns_in_mark(num_columns_in_mark_)
+    , mark_cache(mark_cache_)
+    , cache_key(cache_key_)
+    , decoded_on_demand(marks && marks->isDecodedOnDemand())
 {
     if (!marks)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Null marks passed to MergeTreeMarksGetter");
@@ -56,6 +72,10 @@ MergeTreeMarksGetter::MergeTreeMarksGetter(MarkCache::MappedPtr marks_, size_t n
         throw Exception(ErrorCodes::LOGICAL_ERROR,
             "Number of marks {} is not divisible by number of columns in mark {}",
             marks->getNumberOfMarks(), num_columns_in_mark);
+
+    /// An update that another getter of these marks failed to make.
+    if (decoded_on_demand && marks->takeCacheUpdate())
+        updateCache();
 }
 
 MarkInCompressedFile MergeTreeMarksGetter::getMark(size_t row_index, size_t column_index) const
@@ -64,7 +84,34 @@ MarkInCompressedFile MergeTreeMarksGetter::getMark(size_t row_index, size_t colu
         throw Exception(ErrorCodes::LOGICAL_ERROR,
             "Column index {} is out of range [0, {})", column_index, num_columns_in_mark);
 
-    return marks->get(row_index * num_columns_in_mark + column_index);
+    auto mark = marks->get(row_index * num_columns_in_mark + column_index);
+
+    /// Getting the mark has decoded a block of a compressed marks file.
+    if (decoded_on_demand && marks->takeCacheUpdate()) [[unlikely]]
+        updateCache();
+
+    return mark;
+}
+
+void MergeTreeMarksGetter::updateCache() const
+{
+    if (!mark_cache)
+        return;
+
+    try
+    {
+        /// Both do nothing if the cache does not hold these marks, for example, if it has evicted them.
+        if (auto packed_marks = marks->getPacked())
+            mark_cache->replaceIfMatches(cache_key, marks, packed_marks);
+        else
+            mark_cache->updateIfMatches(cache_key, [&](const MarkCache::MappedPtr & resident) { return resident == marks; });
+    }
+    catch (...)
+    {
+        /// Let another call make the update.
+        marks->requestCacheUpdate();
+        throw;
+    }
 }
 
 MergeTreeMarksLoader::MergeTreeMarksLoader(
@@ -77,7 +124,8 @@ MergeTreeMarksLoader::MergeTreeMarksLoader(
     const ReadSettings & read_settings_,
     ThreadPool * load_marks_threadpool_,
     size_t num_columns_in_mark_,
-    bool use_streaming_compression_)
+    bool use_streaming_compression_,
+    bool decode_all_marks_)
     : data_part_reader(data_part_reader_)
     , mark_cache(mark_cache_)
     , mrk_path(mrk_path_)
@@ -87,6 +135,7 @@ MergeTreeMarksLoader::MergeTreeMarksLoader(
     , read_settings(read_settings_)
     , num_columns_in_mark(num_columns_in_mark_)
     , use_streaming_compression(use_streaming_compression_)
+    , decode_all_marks(decode_all_marks_)
     , load_marks_threadpool(load_marks_threadpool_)
 {
 }
@@ -115,7 +164,7 @@ MergeTreeMarksGetterPtr MergeTreeMarksLoader::loadMarks()
     std::lock_guard lock(load_mutex);
 
     if (marks)
-        return std::make_unique<MergeTreeMarksGetter>(marks, num_columns_in_mark);
+        return makeGetter();
 
     Stopwatch watch(CLOCK_MONOTONIC);
 
@@ -131,6 +180,14 @@ MergeTreeMarksGetterPtr MergeTreeMarksLoader::loadMarks()
 
     watch.stop();
     ProfileEvents::increment(ProfileEvents::WaitMarksLoadMicroseconds, watch.elapsedMicroseconds());
+    return makeGetter();
+}
+
+MergeTreeMarksGetterPtr MergeTreeMarksLoader::makeGetter() const
+{
+    /// The marks can be in the cache also if this loader does not save marks there: it takes them from the cache if they are there.
+    if (mark_cache && marks->isDecodedOnDemand())
+        return std::make_unique<MergeTreeMarksGetter>(marks, num_columns_in_mark, mark_cache, getCacheKey());
     return std::make_unique<MergeTreeMarksGetter>(marks, num_columns_in_mark);
 }
 
@@ -140,7 +197,7 @@ MarkCache::MappedPtr MergeTreeMarksLoader::loadMarksImpl()
     LOG_TEST(getLogger("MergeTreeMarksLoader"), "Loading marks from path {}", mrk_path);
 
     /// Memory for marks must not be accounted as memory usage for query, because they are stored in shared cache.
-    MemoryTrackerBlockerInThread temporarily_disable_memory_tracker;
+    ServerOwnedMemoryScope temporarily_disable_memory_tracker;
 
     auto data_part_storage = data_part_reader->getDataPartStorage();
 
@@ -157,7 +214,7 @@ MarkCache::MappedPtr MergeTreeMarksLoader::loadMarksImpl()
     size_t expected_uncompressed_size = mark_size * marks_count;
     size_t total_marks = marks_count * num_columns_in_mark;
 
-    auto full_mark_path = std::string(fs::path(data_part_storage->getFullPath()) / mrk_path);
+    auto full_mark_path = pathToGenericString(fs::path(data_part_storage->getFullPath()) / mrk_path);
 
     if (file_size == 0)
     {
@@ -176,12 +233,38 @@ MarkCache::MappedPtr MergeTreeMarksLoader::loadMarksImpl()
             file_size,
             expected_uncompressed_size);
 
+    /// A compressed marks file can be kept in memory as it is, with its blocks decoded on demand, see `MarksInCompressedFile`.
+    /// It stays in memory until it would take more than the bit-packed marks, which take about 3 bytes per mark
+    /// for integer columns and 5 bytes per mark for string columns. A compressed file larger than that
+    /// (for example, with the `NONE` or `LZ4` codecs) would be decoded as a whole by the first read,
+    /// so decode and bit-pack all its marks while reading it, without keeping it in memory.
+    /// The same if the caller wants all the marks to be ready.
+    static constexpr size_t max_retained_compressed_bytes_per_mark = 4;
+    bool retain_compressed_file = !decode_all_marks
+        && index_granularity_info.mark_type.compressed
+        && file_size <= total_marks * max_retained_compressed_bytes_per_mark;
+
     auto buffer = data_part_storage->readFile(mrk_path, read_settings.adjustBufferSize(file_size), file_size);
+    if (retain_compressed_file)
+    {
+        PODArray<char, 4096, JemallocCacheAllocator> content(file_size);
+        buffer->readStrict(content.data(), file_size);
+        if (!buffer->eof())
+            throw Exception(ErrorCodes::CANNOT_READ_ALL_DATA, "Too many bytes in marks file {}", full_mark_path);
+
+        auto res = MarksInCompressedFile::createFromCompressedFile(
+            std::move(content), marks_count, num_columns_in_mark, index_granularity_info.mark_type.adaptive, full_mark_path);
+        ProfileEvents::increment(ProfileEvents::LoadedMarksFiles);
+        ProfileEvents::increment(ProfileEvents::LoadedMarksCount, total_marks);
+        ProfileEvents::increment(ProfileEvents::LoadedMarksMemoryBytes, res->approximateMemoryUsage());
+        return res;
+    }
+
     std::unique_ptr<ReadBuffer> reader;
-    if (!index_granularity_info.mark_type.compressed)
-        reader = std::move(buffer);
-    else
+    if (index_granularity_info.mark_type.compressed)
         reader = std::make_unique<CompressedReadBufferFromFile>(std::move(buffer));
+    else
+        reader = std::move(buffer);
 
     /// When streaming, compress marks block-by-block via Builder to avoid
     /// materializing the full plain marks array (can be hundreds of MiB
@@ -292,15 +375,25 @@ MarkCache::MappedPtr MergeTreeMarksLoader::loadMarksImpl()
     return res;
 }
 
+/// The directory a part occupies may differ from its name (`<name>.proj`); the key names the part.
+MarkCache::Key MergeTreeMarksLoader::getCacheKey() const
+{
+    auto data_part_storage = data_part_reader->getDataPartStorage();
+    auto path = fs::path(data_part_storage->getFullRootPath()) / data_part_reader->getPartName() / mrk_path;
+    return MarkCache::hash(data_part_storage->getDiskName() + ":" + path.string());
+}
+
 MarkCache::MappedPtr MergeTreeMarksLoader::loadMarksSync()
 {
+    fiu_do_on(FailPoints::merge_tree_marks_load_sync_sleep, { sleepForMilliseconds(100); });
+
     MarkCache::MappedPtr loaded_marks;
 
     auto data_part_storage = data_part_reader->getDataPartStorage();
 
     if (mark_cache)
     {
-        auto key = MarkCache::hash(data_part_storage->getDiskName() + ":" + (fs::path(data_part_storage->getFullPath()) / mrk_path).string());
+        auto key = getCacheKey();
 
         if (save_marks_in_cache)
         {
@@ -312,6 +405,16 @@ MarkCache::MappedPtr MergeTreeMarksLoader::loadMarksSync()
             loaded_marks = mark_cache->getWithoutMetrics(key);
             if (!loaded_marks)
                 loaded_marks = loadMarksImpl();
+        }
+
+        if (decode_all_marks && loaded_marks && loaded_marks->isDecodedOnDemand())
+        {
+            /// The marks were in the cache: a query has loaded them from a compressed file and has not read all of them.
+            auto packed_marks = loaded_marks->decodeAll();
+            /// It does nothing if the cache does not hold these marks anymore, for example, if it has evicted them
+            /// or if a reader of the marks has replaced them already.
+            mark_cache->replaceIfMatches(key, loaded_marks, packed_marks);
+            loaded_marks = std::move(packed_marks);
         }
     }
     else
@@ -331,23 +434,42 @@ MarkCache::MappedPtr MergeTreeMarksLoader::loadMarksSync()
 std::future<MarkCache::MappedPtr> MergeTreeMarksLoader::loadMarksAsync()
 {
     /// Avoid queueing jobs into thread pool if marks are in cache
-    auto data_part_storage = data_part_reader->getDataPartStorage();
-    auto key = MarkCache::hash(data_part_storage->getDiskName() + ":" + (fs::path(data_part_storage->getFullPath()) / mrk_path).string());
-    if (MarkCache::MappedPtr loaded_marks = mark_cache->getForAsyncLoading(key))
+    if (mark_cache)
     {
-        ProfileEvents::increment(ProfileEvents::MarksTasksFromCache);
-        auto promise = std::promise<MarkCache::MappedPtr>();
-        promise.set_value(std::move(loaded_marks));
-        return promise.get_future();
+        if (MarkCache::MappedPtr loaded_marks = mark_cache->getForAsyncLoading(getCacheKey()))
+        {
+            ProfileEvents::increment(ProfileEvents::MarksTasksFromCache);
+            auto promise = std::promise<MarkCache::MappedPtr>();
+            promise.set_value(std::move(loaded_marks));
+            return promise.get_future();
+        }
     }
 
     return scheduleFromThreadPoolUnsafe<MarkCache::MappedPtr>(
         [this]() -> MarkCache::MappedPtr
         {
             auto component_guard = Coordination::setCurrentComponent("MergeTreeMarksLoader::loadMarksAsync");
+
+            /// Test-only: hold the task until the loader is destroyed, so a test can make the destructor win
+            /// the race against the thread pool deterministically. The wait is bounded so that a query which
+            /// does need these marks (and blocks in `loadMarks` on the future) cannot hang forever if the
+            /// fail point is left enabled by mistake.
+            fiu_do_on(FailPoints::marks_loader_hold_task_until_canceled,
+            {
+                for (size_t i = 0; i < 600 && !is_canceled; ++i)
+                    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            });
+
             if (is_canceled)
             {
                 ProfileEvents::increment(ProfileEvents::LoadingMarksTasksCanceled);
+                /// `is_canceled` is set only by the destructor, which then waits for this task and drops the
+                /// future without reading it, so nothing ever observes this exception - it only stops the task
+                /// from doing work that has become useless. Keep it out of `system.errors`, where it would look
+                /// like a failure: since `load_marks_asynchronously` is enabled by default, this happens on any
+                /// server whenever a reader is dropped before its marks are needed. `LoadingMarksTasksCanceled`
+                /// above is the counter for this event.
+                Exception::SuppressErrorCodesScope suppress_error_codes;
                 throw Exception(ErrorCodes::ASYNC_LOAD_CANCELED, "Background task for loading marks was canceled");
             }
 
@@ -360,7 +482,7 @@ std::future<MarkCache::MappedPtr> MergeTreeMarksLoader::loadMarksAsync()
 
 void addMarksToCache(const IMergeTreeDataPart & part, const PlainMarksByName & cached_marks, MarkCache * mark_cache)
 {
-    MemoryTrackerBlockerInThread temporarily_disable_memory_tracker;
+    ServerOwnedMemoryScope temporarily_disable_memory_tracker;
 
     for (const auto & [stream_name, marks] : cached_marks)
     {

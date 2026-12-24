@@ -50,10 +50,16 @@ public:
 
     bool hasStaticStructure() const override { return true; }
 
+    /// Every read runs the script again, and its output is not guaranteed to be the same.
+    bool isDeterministicInScopeOfQuery() const override { return false; }
+
 private:
     StoragePtr executeImpl(const ASTPtr & ast_function, ContextPtr context, const std::string & table_name, ColumnsDescription cached_columns, bool is_insert_query) const override;
 
     const char * getStorageEngineName() const override { return "Executable"; }
+
+    /// `executable` runs a server-side script.
+    bool requiresTableEngineGrant() const override { return true; }
 
     ColumnsDescription getActualTableStructure(ContextPtr context, bool is_insert_query) const override;
 
@@ -195,7 +201,8 @@ StoragePtr TableFunctionExecutable::executeImpl(const ASTPtr & /*ast_function*/,
         input_queries,
         getActualTableStructure(context, is_insert_query),
         ConstraintsDescription{},
-        /* comment = */ "");
+        /* comment = */ "",
+        /* query_is_table_function_argument_ = */ !creates_table);
     storage->startup();
     return storage;
 }
@@ -205,7 +212,11 @@ StoragePtr TableFunctionExecutable::executeImpl(const ASTPtr & /*ast_function*/,
 void registerTableFunctionExecutable(TableFunctionFactory & factory)
 {
     factory.registerFunction<TableFunctionExecutable>({.description = R"DOCS_MD(
-The `executable` table function creates a table based on the output of a user-defined function (UDF) that you define in a script that outputs rows to **stdout**. The executable script is stored in the `users_scripts` directory and can read data from any source. Make sure your ClickHouse server has all the required packages to run the executable script. For example, if it is a Python script, ensure that the server has the necessary Python packages installed.
+The `executable` table function creates a table based on the output of a user-defined function (UDF) that you define in a script that outputs rows to **stdout**. The executable script is stored in the `user_scripts` directory and can read data from any source. Make sure your ClickHouse server has all the required packages to run the executable script. For example, if it is a Python script, ensure that the server has the necessary Python packages installed.
+
+<Note>
+With the server setting [`filesystem_isolation`](/reference/settings/server-settings/settings/other#filesystem_isolation), which the `config.xml` installed by the packages enables, the script runs in the isolated filesystem of the server. It can be started from `user_scripts_path`, but its interpreter, the libraries it needs, and the files it reads must be made visible with `filesystem_isolation_paths`. The default Docker image, built `FROM scratch`, has no shell and no interpreter. See [Executable UDFs with filesystem isolation](/reference/functions/regular-functions/udf#filesystem-isolation).
+</Note>
 
 You can optionally include one or more input queries that stream their results to **stdin** for the script to read.
 
@@ -302,7 +313,7 @@ SELECT * FROM executable(
     (SELECT id, comment FROM hackernews WHERE id > 0 AND comment != '' LIMIT 20)
 );
 ```
-)DOCS_MD", .category = FunctionDocumentation::Category::TableFunction});
+)DOCS_MD", .category = FunctionDocumentation::Category::TableFunction}, SecretArgumentsSpec{});
 }
 
 }

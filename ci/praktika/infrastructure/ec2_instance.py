@@ -65,6 +65,10 @@ class EC2Instance:
         host_id: str = ""
         host_resource_group_name: str = ""
 
+        # IMDS options (EC2 MetadataOptions keys), applied to new instances via
+        # RunInstances and enforced on existing ones via ModifyInstanceMetadataOptions.
+        metadata_options: Dict[str, Any] = field(default_factory=dict)
+
         # Desired behavior
         start_on_deploy: bool = True
 
@@ -288,6 +292,24 @@ class EC2Instance:
                         f"EC2Instance '{self.name}': ensured {len(merged_tags)} tag(s) on {len(instance_ids)} existing instance(s)"
                     )
 
+                    # Enforce on existing instances too (RunInstances covers only
+                    # new ones). ModifyInstanceMetadataOptions only accepts
+                    # running/stopped, so skip transient states; they converge on
+                    # the next deploy.
+                    if self.metadata_options:
+                        modifiable = [
+                            iid
+                            for iid, state in zip(instance_ids, states)
+                            if state in ("running", "stopped")
+                        ]
+                        for iid in modifiable:
+                            ec2.modify_instance_metadata_options(
+                                InstanceId=iid, **self.metadata_options
+                            )
+                        print(
+                            f"EC2Instance '{self.name}': enforced metadata options on {len(modifiable)} existing instance(s)"
+                        )
+
                 missing = self.quantity - len(existing_instances)
                 if missing <= 0:
                     print(
@@ -375,6 +397,9 @@ class EC2Instance:
             if placement:
                 req["Placement"] = placement
 
+            if self.metadata_options:
+                req["MetadataOptions"] = dict(self.metadata_options)
+
             merged_tags = self._merged_tags()
             req["TagSpecifications"] = [
                 {
@@ -383,7 +408,20 @@ class EC2Instance:
                 }
             ]
 
-            resp = ec2.run_instances(**req)
+            from botocore.exceptions import ClientError
+
+            try:
+                resp = ec2.run_instances(**req)
+            except ClientError as e:
+                error_code = e.response.get("Error", {}).get("Code", "")
+                if error_code == "InsufficientHostCapacity":
+                    raise Exception(
+                        f"EC2Instance '{self.name}': insufficient Dedicated Host capacity "
+                        f"(instance_type={self.instance_type}) to launch the instance. "
+                        f"Allocate a new Dedicated Host with a matching configuration "
+                        f"(or target a host resource group that can auto-allocate hosts) and retry."
+                    ) from e
+                raise
             instances = resp.get("Instances", []) or []
 
             if not instances:
