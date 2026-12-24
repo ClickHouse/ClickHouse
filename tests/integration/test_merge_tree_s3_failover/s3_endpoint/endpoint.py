@@ -2,7 +2,7 @@ from threading import Lock
 
 from bottle import request, response, route, run
 
-# Endpoint can be configured to throw 500 error on N-th request attempt.
+# Endpoint can be configured to throw 400 error on N-th request attempt.
 # In usual situation just redirects to original Minio server.
 
 # Dict to the number of request should be failed.
@@ -17,8 +17,8 @@ def fail_request(_request_number, _method=None):
     if request_number > 0:
         cache["request_number"] = request_number
         cache["fail_method"] = _method.upper() if _method else None
-        # Optional query parameters; the defaults reproduce a single 500 ExpectedError.
-        cache["fail_status"] = int(request.query.get("status") or 500)
+        # Optional query parameters; the defaults reproduce a single 400 ExpectedError.
+        cache["fail_status"] = int(request.query.get("status") or 400)
         cache["fail_code"] = request.query.get("code") or "ExpectedError"
         cache["fail_repeat"] = int(request.query.get("repeat") or 1)
     else:
@@ -77,7 +77,7 @@ def server(_bucket, _path):
                 else:
                     cache.pop("fail_method", None)
                     cache.pop("fail_repeat", None)
-                response.status = cache.get("fail_status", 500)
+                response.status = cache.get("fail_status", 400)
                 response.content_type = "text/xml"
                 return '<?xml version="1.0" encoding="UTF-8"?><Error><Code>{}</Code><Message>Expected Error</Message><RequestId>txfbd566d03042474888193-00608d7537</RequestId></Error>'.format(
                     cache.get("fail_code", "ExpectedError")

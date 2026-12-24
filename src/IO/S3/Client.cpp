@@ -58,6 +58,7 @@
 
 #include <aws/core/http/HttpClient.h>
 #include <aws/core/http/HttpRequest.h>
+#include <aws/core/http/HttpResponse.h>
 #include <aws/core/utils/memory/stl/AWSStringStream.h>
 #include <Common/CurrentMetrics.h>
 #include <Common/ProxyConfigurationResolverProvider.h>
@@ -119,6 +120,19 @@ namespace S3
 
 static constexpr size_t MAX_CACHES_BY_ENDPOINT_AND_BUCKET = 10000;
 
+namespace
+{
+
+/// The SDK marks an error whose code it does not know as not retryable whatever the HTTP status is,
+/// and S3-compatible storages send codes of their own (e.g. `GetQosTokenException` with 503).
+bool isRetryableError(const Aws::Client::AWSError<Aws::Client::CoreErrors> & error)
+{
+    return error.ShouldRetry()
+        || (error.GetErrorType() == Aws::Client::CoreErrors::UNKNOWN && Aws::Http::IsRetryableHttpResponseCode(error.GetResponseCode()));
+}
+
+}
+
 Client::RetryStrategy::RetryStrategy(const PocoHTTPClientConfiguration::RetryStrategy & config_)
     : config(config_)
     , log(getLogger("S3ClientRetryStrategy"))
@@ -146,7 +160,7 @@ bool Client::RetryStrategy::ShouldRetry(const Aws::Client::AWSError<Aws::Client:
     if (useGCSRewrite(error))
         return false;
 
-    return error.ShouldRetry();
+    return isRetryableError(error);
 }
 
 bool Client::RetryStrategy::useGCSRewrite(const Aws::Client::AWSError<Aws::Client::CoreErrors>& error)
@@ -189,7 +203,7 @@ void Client::RetryStrategy::RequestBookkeeping(const Aws::Client::HttpResponseOu
     if (!httpResponseOutcome.IsSuccess())
     {
         const auto & error = httpResponseOutcome.GetError();
-        if (error.ShouldRetry())
+        if (isRetryableError(error))
             LOG_TRACE(
                 log,
                 "Attempt {}/{} failed with a retryable error, HTTP response code: {}, error: {}",

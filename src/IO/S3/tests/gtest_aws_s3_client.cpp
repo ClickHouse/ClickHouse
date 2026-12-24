@@ -50,6 +50,7 @@
 #include <aws/core/http/URI.h>
 #include <aws/core/internal/AWSHttpResourceClient.h>
 #include <aws/core/utils/HashingUtils.h>
+#include <aws/core/utils/memory/stl/AWSStringStream.h>
 
 #include <Common/Crypto/OpenSSLInitializer.h>
 #include <Common/ProxyConfiguration.h>
@@ -942,6 +943,181 @@ TEST(IOTestAwsS3Client, CopyObjectIsNotRetriedAfterTheAdaptiveTimeout)
     EXPECT_EQ(server.getCopyRequestCount(), 1u);
     EXPECT_EQ(server.getRequests(), (std::vector<RequestKind>{RequestKind::CopyObject}));
     EXPECT_GE(watch.elapsedMilliseconds(), static_cast<UInt64>(server_side_copy_delay.count()));
+}
+
+namespace
+{
+
+/// Answers the first `failures` requests with `status` and an error with `code`, and every later request with `200`.
+class FailingStubServer
+{
+public:
+    FailingStubServer(Poco::Net::HTTPResponse::HTTPStatus status_, String code_, size_t failures_)
+        : server_socket(std::make_unique<Poco::Net::ServerSocket>(0))
+        , factory(std::make_shared<Factory>(*this))
+        , server(std::make_unique<DB::TestHTTPServer>(factory, *server_socket, makeMockServerParams()))
+        , status(status_)
+        , code(std::move(code_))
+        , failures(failures_)
+    {
+        server->start();
+    }
+
+    ~FailingStubServer() { server->stop(); }
+
+    String getUrl() const { return "http://" + server_socket->address().toString(); }
+
+    size_t getRequestCount() const
+    {
+        std::lock_guard lock(mutex);
+        return request_count;
+    }
+
+private:
+    class Handler : public DB::HTTPRequestHandler
+    {
+    public:
+        explicit Handler(FailingStubServer & stub_) : stub(stub_) {}
+
+        void handleRequest(DB::HTTPServerRequest & request, DB::HTTPServerResponse & response, const ProfileEvents::Event &) override
+        {
+            DB::readRequestBody(request);
+
+            size_t request_number = 0;
+            {
+                std::lock_guard lock(stub.mutex);
+                request_number = stub.request_count++;
+            }
+
+            if (request_number < stub.failures)
+            {
+                response.setStatus(stub.status);
+                response.setContentType("application/xml");
+                DB::sendResponse(
+                    response,
+                    R"(<?xml version="1.0" encoding="UTF-8"?>)"
+                    "<Error><Code>" + stub.code + "</Code><Message>injected</Message></Error>");
+                return;
+            }
+
+            response.setStatus(Poco::Net::HTTPResponse::HTTP_OK);
+            DB::sendResponse(response, request.getMethod() == Poco::Net::HTTPRequest::HTTP_GET ? "content" : "");
+        }
+
+    private:
+        FailingStubServer & stub;
+    };
+
+    class Factory : public DB::HTTPRequestHandlerFactory
+    {
+    public:
+        explicit Factory(FailingStubServer & stub_) : stub(stub_) {}
+
+        std::unique_ptr<DB::HTTPRequestHandler> createRequestHandler(const DB::HTTPServerRequest &) override
+        {
+            return std::make_unique<Handler>(stub);
+        }
+
+    private:
+        FailingStubServer & stub;
+    };
+
+    std::unique_ptr<Poco::Net::ServerSocket> server_socket;
+    std::shared_ptr<Factory> factory;
+    std::unique_ptr<DB::TestHTTPServer> server;
+    const Poco::Net::HTTPResponse::HTTPStatus status;
+    const String code;
+    const size_t failures;
+
+    mutable std::mutex mutex;
+    size_t request_count = 0;
+};
+
+struct FailingRequestResult
+{
+    bool success = false;
+    Aws::Http::HttpResponseCode response_code = Aws::Http::HttpResponseCode::REQUEST_NOT_MADE;
+    size_t request_count = 0;
+};
+
+/// Sends one `GetObject` or `PutObject` request without read or write buffers, so only the retries of the SDK are counted.
+FailingRequestResult sendRequestToFailingServer(
+    bool is_write, Poco::Net::HTTPResponse::HTTPStatus status, const String & code, size_t failures)
+{
+    FailingStubServer server(status, code, failures);
+    DB::S3::URI uri(server.getUrl() + "/bucket/key");
+    auto client = makeTestClient(uri, "", {}, /*is_s3express_bucket=*/ false, [](DB::S3::PocoHTTPClientConfiguration & configuration)
+    {
+        configuration.retry_strategy.max_retries = 3;
+        configuration.retry_strategy.initial_delay_ms = 1;
+        configuration.retry_strategy.max_delay_ms = 1;
+        /// Otherwise the client cuts the retries of the SDK to one.
+        configuration.s3_slow_all_threads_after_retryable_error = false;
+    });
+
+    FailingRequestResult result;
+    auto record = [&](const auto & outcome)
+    {
+        result.success = outcome.IsSuccess();
+        if (!result.success)
+            result.response_code = outcome.GetError().GetResponseCode();
+    };
+
+    if (is_write)
+    {
+        DB::S3::PutObjectRequest request;
+        request.SetBucket(uri.bucket);
+        request.SetKey(uri.key);
+        request.SetBody(std::make_shared<Aws::StringStream>("content"));
+        record(client->PutObject(request));
+    }
+    else
+    {
+        DB::S3::GetObjectRequest request;
+        request.SetBucket(uri.bucket);
+        request.SetKey(uri.key);
+        record(client->GetObject(request));
+    }
+
+    result.request_count = server.getRequestCount();
+    return result;
+}
+
+}
+
+TEST(IOTestAwsS3Client, UnknownErrorCodeWithRetryableStatusIsRetried)
+{
+    using Poco::Net::HTTPResponse;
+
+    /// The SDK does not know these codes, and the status is retryable.
+    for (bool is_write : {false, true})
+    {
+        auto result = sendRequestToFailingServer(is_write, HTTPResponse::HTTP_SERVICE_UNAVAILABLE, "GetQosTokenException", 2);
+        EXPECT_TRUE(result.success) << "is_write = " << is_write;
+        EXPECT_EQ(result.request_count, 3u) << "is_write = " << is_write;
+    }
+
+    {
+        auto result = sendRequestToFailingServer(/*is_write=*/ true, HTTPResponse::HTTP_GATEWAY_TIMEOUT, "GatewayTimeout", 2);
+        EXPECT_TRUE(result.success);
+        EXPECT_EQ(result.request_count, 3u);
+    }
+
+    /// An unknown code with a status that is not retryable.
+    {
+        auto result = sendRequestToFailingServer(/*is_write=*/ false, HTTPResponse::HTTP_BAD_REQUEST, "GetQosTokenException", 1);
+        EXPECT_FALSE(result.success);
+        EXPECT_EQ(result.response_code, Aws::Http::HttpResponseCode::BAD_REQUEST);
+        EXPECT_EQ(result.request_count, 1u);
+    }
+
+    /// A known code that is not retryable, with a retryable status.
+    {
+        auto result = sendRequestToFailingServer(/*is_write=*/ false, HTTPResponse::HTTP_SERVICE_UNAVAILABLE, "AccessDenied", 1);
+        EXPECT_FALSE(result.success);
+        EXPECT_EQ(result.response_code, Aws::Http::HttpResponseCode::SERVICE_UNAVAILABLE);
+        EXPECT_EQ(result.request_count, 1u);
+    }
 }
 
 TEST(IOTestAwsS3Client, DetectRegionFromS3ExpressEndpoint)

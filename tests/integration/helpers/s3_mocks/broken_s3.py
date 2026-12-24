@@ -236,7 +236,7 @@ class _ServerRuntime:
                     return self.timeout
             return None
 
-    class Expected500ErrorAction:
+    class ExpectedErrorAction:
         def inject_error(self, request_handler):
             data = (
                 '<?xml version="1.0" encoding="UTF-8"?>'
@@ -246,7 +246,7 @@ class _ServerRuntime:
                 "<RequestId>txfbd566d03042474888193-00608d7537</RequestId>"
                 "</Error>"
             )
-            request_handler.write_error(500, data)
+            request_handler.write_error(400, data)
 
     class NoSuchUploadAction:
         # Answers directly instead of redirecting, so the upload is never completed upstream and
@@ -486,7 +486,7 @@ class _ServerRuntime:
                     *self.action_args
                 )
             else:
-                self.error_handler = _ServerRuntime.Expected500ErrorAction()
+                self.error_handler = _ServerRuntime.ExpectedErrorAction()
 
         @staticmethod
         def from_cgi_params(lock, params):
