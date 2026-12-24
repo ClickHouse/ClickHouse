@@ -3535,9 +3535,9 @@ const char * ReadFromMergeTree::differenceInAnalysisInputs(const ReadFromMergeTr
     if (no_rows_needed != other.no_rows_needed)
         return "LIMIT 0";
 
-    /// For `count()` the aggregate projection optimization counts the rows of the granules where the primary key alone
-    /// proves the condition, and takes these granules out of the analysis. The rest of the analysis misses their rows,
-    /// and only the plan that adds the count back may read with it.
+    /// `SELECT count() ... WHERE <condition on the primary key>` does not read the granules where the primary key shows
+    /// that every row passes the condition: it takes their row count from the index and removes them from the analysis.
+    /// Another read given this analysis would skip these granules too, but nothing would count their rows for it.
     if (other.analyzed_result_ptr && other.analyzed_result_ptr->exact_ranges_excluded)
         return "ranges counted from the primary key";
 
