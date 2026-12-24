@@ -83,9 +83,6 @@ namespace JSON
         Dynamic::Var parseImpl(const std::string & json);
         /// Parses JSON from a string.
 
-        Dynamic::Var parseImpl(std::istream & in);
-        /// Parses JSON from an input stream.
-
         void setHandlerImpl(const Handler::Ptr & pHandler);
         /// Set the Handler.
 
