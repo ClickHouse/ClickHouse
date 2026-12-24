@@ -36,7 +36,7 @@ public:
     }
 
     /// Drops the row ids of a selected block that are not in `rows`, if it is set, and returns the rest.
-    /// A block with many of `rows` is returned whole: searching for them costs more than adding the block to a bitmap.
+    /// A block with more than `MAX_ROWS_TO_SEARCH` of `rows` is returned whole.
     /// It must be called right after `needBlock` has returned true for the block. It does not check `ranges`.
     std::span<UInt32> filterRowIds(std::span<UInt32> row_ids)
     {
@@ -70,8 +70,8 @@ public:
     [[nodiscard]] size_t getNumSkippedBlocks() const { return num_skipped_blocks; }
 
 private:
-    /// Adding a block to a bitmap costs about as much as this number of searches in it.
-    static constexpr size_t MAX_ROWS_TO_SEARCH = 8;
+    /// With more rows in a block, the searches cost more than they save on the bitmap.
+    static constexpr size_t MAX_ROWS_TO_SEARCH = 4;
 
     bool intersectsRanges(UInt32 first_row_id, UInt32 last_row_id)
     {
