@@ -1,4 +1,4 @@
--- An excluded key range boundary at a key column type's maximum is shrunk to one above the domain.
+-- An excluded key range boundary at a key column type's limit is shrunk to one outside the domain.
 -- Storing it used to truncate it back into the domain, where it could equal a set element, so the
 -- primary key index selected granules that cannot hold a match.
 
@@ -17,8 +17,18 @@ CREATE TABLE t_setidx (a UInt64, b UInt8, c String) ENGINE = MergeTree ORDER BY 
 SETTINGS index_granularity = 1, index_granularity_bytes = 0, min_bytes_for_wide_part = 0;
 INSERT INTO t_setidx SELECT number % 5, 255, toString(number) FROM numbers(20);
 
--- Every value of b is 255, so no granule can match: the index must select a single granule of one
--- row. Before the fix it selected five: a debug build aborted, a release build read too many rows.
+-- Every value of b is 255, the maximum of its type, so no granule can match: the index must select
+-- a single granule of one row. Before the fix it selected five: a debug build aborted, a release
+-- build read too many rows.
 SELECT count() FROM t_setidx WHERE a = 1 AND b IN (0) SETTINGS max_rows_to_read = 1;
+
+DROP TABLE t_setidx;
+
+-- The mirror case: every value of a signed b is -128, the minimum of its type.
+CREATE TABLE t_setidx (a UInt64, b Int8, c String) ENGINE = MergeTree ORDER BY (a, b, c)
+SETTINGS index_granularity = 1, index_granularity_bytes = 0, min_bytes_for_wide_part = 0;
+INSERT INTO t_setidx SELECT number % 5, -128, toString(number) FROM numbers(20);
+
+SELECT count() FROM t_setidx WHERE a = 1 AND b IN (127) SETTINGS max_rows_to_read = 1;
 
 DROP TABLE t_setidx;
