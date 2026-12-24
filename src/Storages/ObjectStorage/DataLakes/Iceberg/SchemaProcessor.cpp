@@ -1752,6 +1752,12 @@ Poco::Dynamic::Var IcebergSchemaProcessor::getTypeWithOldPrimitives(
     checkStackSize();
 
     auto new_type = new_holder->get(key);
+    if (old_holder->isObject(key) && !new_holder->isObject(key))
+        throw Exception(
+            ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
+            "Can't cast complex type {} to the primitive type {}",
+            old_holder->getObject(key)->getValue<String>(f_type),
+            new_type.toString());
     if (!new_holder->isObject(key))
     {
         auto old_type = old_holder->get(key);
@@ -1761,13 +1767,23 @@ Poco::Dynamic::Var IcebergSchemaProcessor::getTypeWithOldPrimitives(
         return new_type;
     }
     if (!old_holder->isObject(key))
+    {
+        const auto old_type_name = old_holder->getValue<String>(key);
+        if (old_type_name != f_unknown)
+            throw Exception(
+                ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
+                "Can't cast primitive type {} to the complex type {}",
+                old_type_name,
+                new_holder->getObject(key)->getValue<String>(f_type));
         return new_type;
+    }
 
     auto old_object = old_holder->getObject(key);
     auto new_object = new_holder->getObject(key);
     const auto type_name = new_object->getValue<String>(f_type);
-    if (old_object->getValue<String>(f_type) != type_name)
-        return new_type;
+    const auto old_type_name = old_object->getValue<String>(f_type);
+    if (old_type_name != type_name)
+        throw Exception(ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION, "Can't cast type {} to type {}", old_type_name, type_name);
 
     Poco::JSON::Object::Ptr result = new Poco::JSON::Object(*new_object);
     if (type_name == f_list)
