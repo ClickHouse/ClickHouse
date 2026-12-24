@@ -14,12 +14,69 @@
 
 #include "Poco/SAX/SAXParser.h"
 #include "Poco/SAX/SAXException.h"
-#include "Poco/SAX/EntityResolverImpl.h"
 #include "Poco/SAX/InputSource.h"
+#include "Poco/XML/FileInput.h"
+#include "Poco/Exception.h"
+#include "Poco/File.h"
+#include "Poco/Path.h"
+#include "Poco/URI.h"
 
 
 namespace Poco {
 namespace XML {
+
+
+namespace
+{
+
+
+std::string checkedPath(const Poco::Path& path)
+{
+	Poco::File file(path);
+	if (!file.exists()) throw Poco::FileNotFoundException(path.toString());
+	return path.toString();
+}
+
+
+std::string resolveSystemId(const std::string& pathOrURI)
+	/// Returns the path of the file that a system identifier refers to.
+	/// The identifier is a URI with the "file" scheme or a path, which is normalized
+	/// (for example, a leading "~" is the home directory, and ".." removes
+	/// the directory before it without a look at the file system).
+{
+	try
+	{
+		Poco::URI uri(pathOrURI);
+		const std::string& scheme = uri.getScheme();
+		if (scheme == "file")
+		{
+			std::string uriPath = uri.getPath();
+			if (uriPath.substr(0, 2) == "./")
+				uriPath.erase(0, 2);
+			Poco::Path path(uriPath, Poco::Path::PATH_UNIX);
+			path.setNode(uri.getHost());
+			return checkedPath(path);
+		}
+		else if (scheme.length() <= 1) // could be Windows path
+		{
+			Poco::Path path;
+			if (path.tryParse(pathOrURI, Poco::Path::PATH_GUESS))
+				return checkedPath(path);
+		}
+		throw Poco::UnknownURISchemeException(pathOrURI);
+	}
+	catch (Poco::URISyntaxException&)
+	{
+		Poco::Path path;
+		if (path.tryParse(pathOrURI, Poco::Path::PATH_GUESS))
+			return checkedPath(path);
+		else
+			throw;
+	}
+}
+
+
+} // namespace
 
 
 SAXParser::SAXParser():
@@ -144,7 +201,7 @@ void* SAXParser::getProperty(const XMLString& propertyId) const
 
 void SAXParser::parse(InputSource* pInputSource)
 {
-	if (pInputSource->getByteStream() || pInputSource->getCharacterStream())
+	if (pInputSource->getInput())
 	{
 		setupParse();
 		_engine.parse(pInputSource);
@@ -156,22 +213,10 @@ void SAXParser::parse(InputSource* pInputSource)
 void SAXParser::parse(const XMLString& systemId)
 {
 	setupParse();
-	EntityResolverImpl entityResolver;
-	InputSource* pInputSource = entityResolver.resolveEntity(0, systemId);
-	if (pInputSource)
-	{
-		try
-		{
-			_engine.parse(pInputSource);
-		}
-		catch (...)
-		{
-			entityResolver.releaseInputSource(pInputSource);
-			throw;
-		}
-		entityResolver.releaseInputSource(pInputSource);
-	}
-	else throw XMLException("Cannot resolve system identifier", fromXMLString(systemId));
+	FileInput input(resolveSystemId(fromXMLString(systemId)));
+	InputSource inputSource(input);
+	inputSource.setSystemId(systemId);
+	_engine.parse(&inputSource);
 }
 
 

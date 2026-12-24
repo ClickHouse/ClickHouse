@@ -1,0 +1,14 @@
+system.merges
+mutation	Running	1	1	1
+merge	WaitingForPoolSlot	1	1	0	0	0
+mutation	WaitingForPoolSlot	1	0	0	0	0
+SHOW MERGES
+t_rmt_waiting	0	WaitingForPoolSlot
+t_rmt_waiting	1	Running
+t_rmt_waiting	1	WaitingForPoolSlot
+entries of the replication queue
+MERGE_PARTS	1	1
+MUTATE_PART	1	1
+after the queue is processed
+parts	1	1	1	1
+values	1	0

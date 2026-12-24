@@ -53,6 +53,9 @@ inline std::unordered_map<String, ValueMaskingFunc> settingsToHide()
         /// DLF credentials
         {"dlf_access_key_id", DB::hideSecretValue},
         {"dlf_access_key_secret", DB::hideSecretValue},
+        /// `CREATE ICEBERG WAREHOUSE` credentials
+        {"external_id", DB::hideSecretValue},
+        {"role_session_name", DB::hideSecretValue},
     };
 }
 
