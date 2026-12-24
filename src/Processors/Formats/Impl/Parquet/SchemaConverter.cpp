@@ -1521,8 +1521,13 @@ void SchemaConverter::processSubtreeTuple(TraversalNode & node)
         && (nullable_group
             || (!options.format.null_as_default && group_null_map_leaves_depth == 0 && levels.size() > 1 && !levels.back().is_array
                 && tupleSubtreeIsAllRequired(file_metadata.schema, tuple_schema_idx)));
-    group_null_map_leaves_depth += group_null_map_from_leaf ? 1 : 0;
-    SCOPE_EXIT({ group_null_map_leaves_depth -= group_null_map_from_leaf ? 1 : 0; });
+    /// With OPTIONAL or REPEATED descendants, a leaf's null map alone cannot tell whether the
+    /// struct is missing. Check the group's own definition level before decoding the leaf.
+    const bool check_tuple_level = sample_block && node.requested && group_is_optional && !group_null_map_from_leaf
+        && !options.format.null_as_default && typeid_cast<const DataTypeTuple *>(node.type_hint.get());
+    const bool need_group_leaf = group_null_map_from_leaf || check_tuple_level;
+    group_null_map_leaves_depth += need_group_leaf ? 1 : 0;
+    SCOPE_EXIT({ group_null_map_leaves_depth -= need_group_leaf ? 1 : 0; });
 
     const DataTypeTuple * tuple_type_hint = typeid_cast<const DataTypeTuple *>(node.type_hint.get());
     if (node.type_hint && !tuple_type_hint && !typeid_cast<const DataTypeObject *>(node.type_hint.get()))
@@ -1797,6 +1802,14 @@ void SchemaConverter::processSubtreeTuple(TraversalNode & node)
         no_leaf_rejects_group_nulls = primitive_columns[i].output_nullable;
     if (group_null_map_from_leaf && (primitive_start == primitive_columns.size() || no_leaf_rejects_group_nulls))
         addLevelsOnlyPrimitive(leaves_start, leaves_in_arrays.size(), levels.back().rep, node.name, /*group_nulls=*/ true);
+    if (check_tuple_level)
+    {
+        /// Any descendant records the absence of this group, even if none of the requested fields exist.
+        if (primitive_start == primitive_columns.size())
+            addLevelsOnlyPrimitive(leaves_start, leaves_in_arrays.size(), levels.back().rep, node.name);
+        if (primitive_start != primitive_columns.size())
+            primitive_columns[primitive_start].null_tuple_levels.push_back(levels.back().def - 1);
+    }
     /// A group without a decodable leaf has no null map in the file.
     if (nullable_group && primitive_start == primitive_columns.size())
         throw Exception(ErrorCodes::TYPE_MISMATCH,

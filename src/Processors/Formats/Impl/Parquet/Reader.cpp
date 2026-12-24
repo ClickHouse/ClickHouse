@@ -4440,7 +4440,7 @@ void Reader::decodePrimitiveColumn(ColumnChunk & column, const PrimitiveColumnIn
         /// Only values copied as is: converting a failing row could throw.
         const auto & converter = column_info.decoder.fixed_size_converter;
         const bool can_coalesce_runs = !mask.empty() && column_info.levels.back().rep == 0 && !column_info.group_nullable
-            && converter && converter->isTrivial() && converter->input_size <= max_coalesced_value_bytes;
+            && column_info.null_tuple_levels.empty() && converter && converter->isTrivial() && converter->input_size <= max_coalesced_value_bytes;
         IColumnFilter decoded_rows_filter;
         size_t passing_rows_decoded = 0;
 
@@ -5262,6 +5262,14 @@ void Reader::readRowsInPage(size_t end_row_idx, ColumnSubchunk & subchunk, Colum
     size_t prev_value_idx = page.value_idx;
     advanceValueIdxUntilRow(end_row_idx, page);
 
+    /// A lower level belongs to a missing ancestor or an empty array. A higher one can be
+    /// a present Tuple with only NULL fields. Check only values in the selected row range.
+    if (!page.def.empty())
+        for (UInt8 level : column_info.null_tuple_levels)
+            if (memchr(page.def.data() + prev_value_idx, level, page.value_idx - prev_value_idx))
+                throw Exception(ErrorCodes::CANNOT_INSERT_NULL_IN_ORDINARY_COLUMN,
+                    "Cannot convert NULL tuple to non-Nullable type for column {}", column_info.name);
+
     /// Produce array offsets.
     const bool single_array_level = !page.rep.empty() && column_info.levels.back().rep == 1;
     if (!page.rep.empty() && !single_array_level)
@@ -5712,7 +5720,8 @@ bool Reader::outputColumnIsReadAsStored(size_t output_column_idx) const
             || (decoder.string_converter && !decoder.string_converter->isTrivial()))
             return false;
         /// `decodePrimitiveColumn` throws on a NULL read as a non-`Nullable` type.
-        if (!column.levels.back().is_array && !column.output_nullable && !column.group_nullable && !options.format.null_as_default)
+        if (!column.null_tuple_levels.empty()
+            || (!column.levels.back().is_array && !column.output_nullable && !column.group_nullable && !options.format.null_as_default))
             return false;
     }
     return std::ranges::all_of(info.nested_columns, [&](size_t nested) { return outputColumnIsReadAsStored(nested); });
@@ -6041,6 +6050,9 @@ bool Reader::initColumnsCacheIdentities()
             hash.update(primitive.output_nullable);
             hash.update(primitive.group_nullable);
             hash.update(primitive.levels_only_arrays);
+            hash.update(primitive.null_tuple_levels.size());
+            for (UInt8 level : primitive.null_tuple_levels)
+                hash.update(level);
         }
         if (!decoded)
             continue;

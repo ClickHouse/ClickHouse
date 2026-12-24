@@ -168,6 +168,8 @@ struct Reader
         /// the null rows; the group null map is later used to wrap the assembled ColumnTuple in
         /// ColumnNullable. See OutputColumnInfo::nullable_group.
         bool group_nullable = false;
+        /// Definition levels at which a requested non-Nullable Tuple on this leaf's path is NULL.
+        VectorWithMemoryTracking<UInt8> null_tuple_levels;
         /// TODO [parquet]: Consider also adding output_low_cardinality to allow producing LowCardinality
         ///       column directly from parquet dictionary+indices. This is not straightforward
         ///       because ColumnLowCardinality requires values to be unique and the first value to
