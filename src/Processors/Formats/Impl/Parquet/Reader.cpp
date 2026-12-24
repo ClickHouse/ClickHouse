@@ -2474,16 +2474,17 @@ bool Reader::addSteps(FileSteps & file_steps)
     ///     Single-column steps could instead run in parallel, as soon as their column is decoded.
 
     /// Convert ActionsDAG to ExpressionActions.
-    std::optional<ExpressionActionsSettings> actions_settings;
+    /// Query settings, so that the steps honor e.g. short_circuit_function_evaluation.
+    ExpressionActionsSettings actions_settings;
+    if (auto context = format_filter_info->context.lock())
+        actions_settings = ExpressionActionsSettings(context);
 
     /// Slots of the intermediates the steps of the current `add_step` call pass to each other.
     UnorderedMapWithMemoryTracking<String, size_t> intermediate_slots;
 
     auto to_actions = [&] (const ActionsDAG & dag)
     {
-        if (!actions_settings.has_value())
-            actions_settings.emplace();
-        return std::make_shared<ExpressionActions>(dag.clone(), actions_settings.value());
+        return std::make_shared<ExpressionActions>(dag.clone(), actions_settings);
     };
 
     auto add_single_step = [&] (ExpressionActionsPtr actions, const String & filter_column_name, bool needs_filter, size_t step_idx)
@@ -2546,9 +2547,6 @@ bool Reader::addSteps(FileSteps & file_steps)
     auto add_step
         = [&](const ActionsDAG & dag, const String & filter_column_name, bool needs_filter, const AdaptivePrewhereStepOrder::Plan * plan)
     {
-        if (!actions_settings.has_value())
-            actions_settings.emplace();
-
         PrewhereExprInfo prewhere_expr_info;
         bool success = false;
         VectorWithMemoryTracking<NameAndTypePair> new_intermediates;
@@ -2569,7 +2567,7 @@ bool Reader::addSteps(FileSteps & file_steps)
 
                 success = tryBuildPrewhereSteps(
                     prewhere_info_patched,
-                    *actions_settings,
+                    actions_settings,
                     prewhere_expr_info,
                     /*force_short_circuit_execution*/ false);
             }

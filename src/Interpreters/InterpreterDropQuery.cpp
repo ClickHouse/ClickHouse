@@ -490,8 +490,15 @@ BlockIO InterpreterDropQuery::executeToTableImpl(const ContextPtr & context_, AS
                 ddl_guard.reset();
 
             context_->onQueryExecutionStarted();
+
+            /// A `TimeSeries` table remembers the rows it has written to its target tables, and skips them in the next inserts.
+            /// The rows of this table are going away, so the `TimeSeries` tables writing to it must forget them. The caches are
+            /// cleared before the truncation, so that a truncation failed in the middle leaves no removed rows in them, and
+            /// again after it, because an insert running at the same time could cache a row which was removed after that.
+            StorageTimeSeries::clearCachesOfTablesWritingTo(table_id, context_);
             /// Drop table data, don't touch metadata
             table->truncate(current_query_ptr, metadata_snapshot, context_, table_excl_lock);
+            StorageTimeSeries::clearCachesOfTablesWritingTo(table_id, context_);
         }
         else if (query.kind == ASTDropQuery::Kind::Drop)
         {
@@ -1246,13 +1253,15 @@ AccessRightsElements InterpreterDropQuery::getRequiredAccessForDDLOnCluster() co
     }
     else if (!drop.isTemporary())
     {
-        /// It can be view or table.
+        /// `DROP VIEW` and `DETACH VIEW` are refused by every host unless the object is a view, so `DROP VIEW` is enough,
+        /// as in `executeToTableImpl`. Without `VIEW` the object can be either a table or a view, so both are required.
+        const AccessFlags drop_storage = drop.is_view ? AccessFlags(AccessType::DROP_VIEW) : (AccessType::DROP_TABLE | AccessType::DROP_VIEW);
         if (drop.kind == ASTDropQuery::Kind::Drop)
-            required_access.emplace_back(AccessType::DROP_TABLE | AccessType::DROP_VIEW, drop.getDatabase(), drop.getTable());
+            required_access.emplace_back(drop_storage, drop.getDatabase(), drop.getTable());
         else if (drop.kind == ASTDropQuery::Kind::Truncate)
             required_access.emplace_back(AccessType::TRUNCATE, drop.getDatabase(), drop.getTable());
         else if (drop.kind == ASTDropQuery::Kind::Detach)
-            required_access.emplace_back(AccessType::DROP_TABLE | AccessType::DROP_VIEW, drop.getDatabase(), drop.getTable());
+            required_access.emplace_back(drop_storage, drop.getDatabase(), drop.getTable());
     }
 
     return required_access;
