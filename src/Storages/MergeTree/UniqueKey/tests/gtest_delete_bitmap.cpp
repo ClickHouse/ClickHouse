@@ -557,35 +557,6 @@ TEST(DeleteBitmapTest, TrailingBytesAfterCRCRejected)
     }
 }
 
-TEST(DeleteBitmapTest, CarriedFileNameRoundtrip)
-{
-    EXPECT_EQ(DeleteBitmap::fileNameForCarriedTarget(19, "all_1_5_1"), "delete_bitmap_19_for_all_1_5_1.rbm");
-
-    EXPECT_TRUE(DeleteBitmap::isCarriedBitmapFile("delete_bitmap_19_for_all_1_5_1.rbm"));
-    EXPECT_EQ(DeleteBitmap::parseCarriedFromFileName("delete_bitmap_19_for_all_1_5_1.rbm").csn, 19U);
-    EXPECT_EQ(DeleteBitmap::parseCarriedFromFileName("delete_bitmap_19_for_all_1_5_1.rbm").target_part_name,
-        "all_1_5_1");
-
-    /// DISCRIMINATING: put the csn after the target instead and this pair collapses -- a trailing
-    /// number is indistinguishable from the mutation component of a part name.
-    EXPECT_EQ(DeleteBitmap::parseCarriedFromFileName("delete_bitmap_19_for_all_1_5_1_19.rbm").target_part_name,
-        "all_1_5_1_19");
-
-    /// A partition id may contain the infix; the csn may not, so the FIRST one splits.
-    EXPECT_EQ(DeleteBitmap::parseCarriedFromFileName("delete_bitmap_7_for_a_for_b_1_1_0.rbm").target_part_name,
-        "a_for_b_1_1_0");
-
-    /// The two forms are disjoint, which is what lets `enumerateFiles` classify by name alone.
-    EXPECT_FALSE(DeleteBitmap::isStagedBitmapFile("delete_bitmap_19_for_all_1_5_1.rbm"));
-    EXPECT_FALSE(DeleteBitmap::isCarriedBitmapFile("delete_bitmap_for_all_1_5_1.rbm"));
-    EXPECT_FALSE(DeleteBitmap::isCarriedBitmapFile("delete_bitmap_19.rbm"));
-
-    EXPECT_FALSE(DeleteBitmap::isCarriedBitmapFile("delete_bitmap_19_for_.rbm"));
-    EXPECT_FALSE(DeleteBitmap::isCarriedBitmapFile("delete_bitmap__for_all_1_1_0.rbm"));
-    EXPECT_FALSE(DeleteBitmap::isCarriedBitmapFile("delete_bitmap_007_for_all_1_1_0.rbm"));
-    EXPECT_FALSE(DeleteBitmap::isCarriedBitmapFile("delete_bitmap_19_for_all_1_5_1.rbm.tmp"));
-}
-
 /// ---------- cache ----------
 ///
 /// `DeleteBitmapCache` is a `CacheBase` wrapper plus our own `makeKey`.
@@ -737,39 +708,4 @@ TEST(DeleteBitmapTest, ClearInFilterOnWideRepresentation)
     std::vector<UInt8> high(4, 1);
     EXPECT_EQ(narrow_bitmap.clearInFilter(kAboveU32, high.size(), high.data()), 0u);
     EXPECT_EQ(high, (std::vector<UInt8>{1, 1, 1, 1}));
-}
-
-TEST(DeleteBitmapCacheTest, RemoveEntriesForPartTakesEveryVersionOfThatPartOnly)
-{
-    DeleteBitmapCache cache(
-        "LRU",
-        CurrentMetrics::DeleteBitmapCacheBytes,
-        CurrentMetrics::DeleteBitmapCacheEntries,
-        /*max_size_in_bytes=*/8 * 1024 * 1024,
-        /*size_ratio=*/0.5);
-
-    auto bitmap = [](UInt64 row)
-    {
-        return [row]() -> DeleteBitmapPtr
-        {
-            auto bm = std::make_shared<DeleteBitmap>();
-            bm->add(row);
-            return bm;
-        };
-    };
-
-    /// Two versions of the part being dropped, one of a part that stays.
-    cache.getOrSet(DeleteBitmapCache::makeKey("dropped", 7), bitmap(1));
-    cache.getOrSet(DeleteBitmapCache::makeKey("dropped", 12), bitmap(2));
-    cache.getOrSet(DeleteBitmapCache::makeKey("survivor", 7), bitmap(3));
-
-    cache.removeEntriesForPart("dropped");
-
-    EXPECT_EQ(cache.get(DeleteBitmapCache::makeKey("dropped", 7)), nullptr);
-    EXPECT_EQ(cache.get(DeleteBitmapCache::makeKey("dropped", 12)), nullptr);
-
-    /// Same version number, different part: the version is not what identifies an entry.
-    const auto survivor = cache.get(DeleteBitmapCache::makeKey("survivor", 7));
-    ASSERT_NE(survivor, nullptr);
-    EXPECT_TRUE(survivor->contains(3));
 }

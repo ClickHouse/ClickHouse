@@ -26,9 +26,13 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # is the same on every machine, and parallel_view_processing because the fan-out of the dependent
 # view chains is what the scan protects. Strict insert block limits are a second, independent reason
 # to stay single-stream (see 04611_max_insert_threads_alias_dedup_fanout), so keep them off.
+# On a host with as many cores as the pinned max_threads, that pin equals the default and is dropped
+# as unchanged, so max_threads stays `auto`, which is lowered to the fair share of CPU slots: pin
+# use_concurrency_control_for_max_threads too.
 SETTINGS="--max_threads=8 --max_threads_min_free_memory_per_thread=0"
 SETTINGS="$SETTINGS --max_insert_threads_min_free_memory_per_thread=0 --max_insert_threads=4"
 SETTINGS="$SETTINGS --parallel_view_processing=1 --use_strict_insert_block_limits=0"
+SETTINGS="$SETTINGS --use_concurrency_control_for_max_threads=0"
 
 alias_sinks() { $CLICKHOUSE_CLIENT $SETTINGS -q "EXPLAIN PIPELINE $1" | grep -c "AliasSink"; }
 
