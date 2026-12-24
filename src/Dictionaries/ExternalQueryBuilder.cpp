@@ -531,7 +531,8 @@ void ExternalQueryBuilder::writeKeyValue(size_t key_index, const IColumn & colum
     const bool non_null_clickhouse_key = method == CLICKHOUSE_IN_WITH_TUPLES && !column.isNullAt(row);
 
     /// CQL has unquoted UUID constants and does not accept a string constant for `uuid` and `timeuuid` columns.
-    if (method == CASSANDRA_SEPARATE_PARTITION_KEY && isUUID(type) && !column.isNullAt(row))
+    /// Both `UUID` and `UUID2` keys are written in the canonical text form of a UUID.
+    if (method == CASSANDRA_SEPARATE_PARTITION_KEY && (isUUID(type) || isUUID2(type)) && !column.isNullAt(row))
         key_description.type_serialization->serializeText(column, row, out, format_settings);
     else if (non_null_clickhouse_key && needsNumberQuoting(type))
     {

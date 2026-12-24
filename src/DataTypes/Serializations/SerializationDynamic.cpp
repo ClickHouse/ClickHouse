@@ -20,6 +20,7 @@
 #include <IO/ReadHelpers.h>
 #include <IO/ReadBufferFromString.h>
 #include <Formats/EscapingRuleUtils.h>
+#include <Interpreters/convertFieldToType.h>
 
 #include <algorithm>
 #include <unordered_set>
@@ -774,6 +775,9 @@ void SerializationDynamic::deserializeBinary(Field & field, ReadBuffer & istr, c
             field = Null();
         else
             element->serialization->deserializeBinary(field, istr, settings);
+        /// A `UUID2` value in the layout of `UUID`, as below.
+        if (isUUID2(element->type))
+            convertUUID2LeavesToUUIDLayoutInPlace(field, *element->type);
         return;
     }
 
@@ -785,6 +789,9 @@ void SerializationDynamic::deserializeBinary(Field & field, ReadBuffer & istr, c
     }
 
     getDataTypesCache().getSerialization(field_type->getName(), field_type)->deserializeBinary(field, istr, settings);
+    /// Like `ColumnDynamic::get`, return a `Field` without a type: its `UUID2` values in the layout of `UUID`, as
+    /// `serializeBinary` above (which infers `UUID` for them) and the consumers of the values of `JSON` expect.
+    convertUUID2LeavesToUUIDLayoutInPlace(field, *field_type);
 }
 
 void SerializationDynamic::serializeBinary(const IColumn & column, size_t row_num, WriteBuffer & ostr, const FormatSettings & settings) const

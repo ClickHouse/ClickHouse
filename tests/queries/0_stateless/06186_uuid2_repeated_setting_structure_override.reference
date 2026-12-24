@@ -1,0 +1,8 @@
+repeated expression setting of TimeSeries
+CAST(tupleElement(id, 2), \'UUID2\')
+repeated id_type of TimeSeries
+ts_id_repeated	UUID2
+ts_id_single	UUID2
+repeated structure override of a named collection
+v_duplicate	UUID2
+v_single	UUID2

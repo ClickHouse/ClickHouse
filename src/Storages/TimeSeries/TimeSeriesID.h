@@ -14,7 +14,9 @@ struct TimeSeriesID
     /// Returns the default type of the `id` column for a table of the specified version:
     /// a tuple of a hash of the metric name and a hash of all the tags.
     /// The versions before MIN_WITH_PLAIN_DEFAULT_ID keep the second component dictionary-encoded (see TimeSeriesVersion.h).
-    static DataTypePtr getDefaultType(UInt64 version);
+    /// `uuid_type_version` chooses the `UUID` type of the second component: `UUID2` under version 2 (the same way
+    /// a bare `UUID` declared by the user is resolved), the historical `UUID` otherwise.
+    static DataTypePtr getDefaultType(UInt64 version, UInt64 uuid_type_version);
 
     /// Builds the default expression generating identifiers of a given `id_type`
     /// (e.g. `reinterpretAsUUID(sipHash128(tags))` for `UUID`).

@@ -1,0 +1,4 @@
+ts_explicit	CAST(tupleElement(id, 2), \'UUID2\')
+ts_setting	CAST(tupleElement(id, 2), \'UUID2\')
+'CAST(tupleElement(id, 2), \'UUID2\')'
+'CAST(tupleElement(id, 2), \'UUID2\')'

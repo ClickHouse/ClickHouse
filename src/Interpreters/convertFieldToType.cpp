@@ -1,4 +1,12 @@
 #include <Interpreters/convertFieldToType.h>
+#include <Columns/ColumnArray.h>
+#include <Columns/ColumnLowCardinality.h>
+#include <Columns/ColumnMap.h>
+#include <Columns/ColumnNullable.h>
+#include <Columns/ColumnObject.h>
+#include <Columns/ColumnTuple.h>
+#include <Columns/ColumnVariant.h>
+#include <Common/assert_cast.h>
 
 #include <IO/ReadBufferFromString.h>
 #include <IO/ReadHelpers.h>
@@ -25,8 +33,11 @@
 #include <DataTypes/DataTypeVariant.h>
 #include <DataTypes/DataTypeDynamic.h>
 #include <DataTypes/DataTypeFactory.h>
+#include <DataTypes/DataTypeObject.h>
 #include <DataTypes/DataTypeQBit.h>
+#include <DataTypes/FieldToDataType.h>
 #include <DataTypes/Serializations/SerializationNullable.h>
+#include <DataTypes/TypeTree.h>
 #include <DataTypes/Serializations/SerializationQBit.h>
 
 #include <Core/AccurateComparison.h>
@@ -43,6 +54,7 @@
 #include <Common/DateLUT.h>
 #include <base/arithmeticOverflow.h>
 
+#include <algorithm>
 #include <optional>
 
 namespace DB
@@ -52,6 +64,7 @@ namespace ErrorCodes
 {
     extern const int ARGUMENT_OUT_OF_BOUND;
     extern const int ATTEMPT_TO_READ_AFTER_EOF;
+    extern const int BAD_ARGUMENTS;
     extern const int DECIMAL_OVERFLOW;
     extern const int LOGICAL_ERROR;
     extern const int TYPE_MISMATCH;
@@ -514,6 +527,280 @@ std::optional<Int64> dateTime64TicksFromField(const Field & src, Int64 scale_mul
     }
 }
 
+/// Only `to_type` is unwrapped by `convertFieldToType`, so the source type hint can still be wrapped
+/// into `Nullable` or `LowCardinality`, which do not change the `Field` representation of the value.
+bool typeContainsUUID2(const IDataType & type)
+{
+    return anyInTypeTree(type, [](const IDataType & t) { return WhichDataType(t).isUUID2(); });
+}
+
+const IDataType * removeNullableAndLowCardinalityFromHint(const IDataType * from_type_hint)
+{
+    const IDataType * unwrapped_hint = from_type_hint;
+    while (unwrapped_hint)
+    {
+        if (const auto * nullable_hint = typeid_cast<const DataTypeNullable *>(unwrapped_hint))
+            unwrapped_hint = nullable_hint->getNestedType().get();
+        else if (const auto * low_cardinality_hint = typeid_cast<const DataTypeLowCardinality *>(unwrapped_hint))
+            unwrapped_hint = low_cardinality_hint->getDictionaryType().get();
+        else
+            break;
+    }
+    return unwrapped_hint;
+}
+
+/// The type, `UUID` or `UUID2`, of a `Field::UUID` value of the source type `hint`, or nothing if the hint does not tell.
+/// A `Variant` value loses its discriminator when it becomes a `Field`, so the layout of the value is known only if
+/// the `Variant` has a single alternative of these types; with both of them the value is ambiguous.
+/// A `Field` of a `Dynamic` value keeps its `UUID` values in the layout of `UUID` (see `ColumnDynamic::get`).
+std::optional<TypeIndex> getUUIDSourceType(const IDataType * hint)
+{
+    hint = removeNullableAndLowCardinalityFromHint(hint);
+    if (!hint)
+        return {};
+
+    const WhichDataType which(*hint);
+    if (which.isUUID() || which.isUUID2())
+        return which.idx;
+
+    if (which.isDynamic())
+        return TypeIndex::UUID;
+
+    if (const auto * variant_hint = typeid_cast<const DataTypeVariant *>(hint))
+    {
+        std::optional<TypeIndex> res;
+        for (const auto & alternative : variant_hint->getVariants())
+        {
+            auto alternative_type = getUUIDSourceType(alternative.get());
+            if (!alternative_type)
+                continue;
+            if (res && *res != *alternative_type)
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                    "Cannot convert a UUID value of type {}: it is not known whether the value is a UUID or a UUID2",
+                    hint->getName());
+            res = alternative_type;
+        }
+        return res;
+    }
+
+    return {};
+}
+
+bool fieldContainsUUID(const Field & value)
+{
+    switch (value.getType())
+    {
+        case Field::Types::UUID:
+            return true;
+        case Field::Types::Array:
+            return std::ranges::any_of(value.safeGet<Array>(), fieldContainsUUID);
+        case Field::Types::Tuple:
+            return std::ranges::any_of(value.safeGet<Tuple>(), fieldContainsUUID);
+        case Field::Types::Map:
+            return std::ranges::any_of(value.safeGet<Map>(), fieldContainsUUID);
+        case Field::Types::Object:
+            return std::ranges::any_of(value.safeGet<Object>(), [](const auto & path_value) { return fieldContainsUUID(path_value.second); });
+        default:
+            return false;
+    }
+}
+
+bool isUUIDOrUUID2(const IDataType & t)
+{
+    return WhichDataType(t).isUUID() || WhichDataType(t).isUUID2();
+}
+
+/// A `Variant` value loses its discriminator when it becomes a `Field`, so the type of an array, a tuple, a map or
+/// a `JSON` value of a `Variant` is its only alternative of this kind. Returns nullptr if there is no such alternative or several.
+const IDataType * findVariantAlternativeOfFieldKind(const Field & value, const DataTypeVariant & variant_type, size_t & num_matching)
+{
+    const auto has_kind = [&value](const IDataType & alternative)
+    {
+        const IDataType * unwrapped = removeNullableAndLowCardinalityFromHint(&alternative);
+        switch (value.getType())
+        {
+            case Field::Types::Array: return typeid_cast<const DataTypeArray *>(unwrapped) != nullptr;
+            case Field::Types::Tuple: return typeid_cast<const DataTypeTuple *>(unwrapped) != nullptr;
+            case Field::Types::Map: return typeid_cast<const DataTypeMap *>(unwrapped) != nullptr;
+            case Field::Types::Object: return typeid_cast<const DataTypeObject *>(unwrapped) != nullptr;
+            default: return false;
+        }
+    };
+
+    const IDataType * matching_alternative = nullptr;
+    num_matching = 0;
+    for (const auto & alternative : variant_type.getVariants())
+    {
+        if (has_kind(*alternative))
+        {
+            matching_alternative = alternative.get();
+            ++num_matching;
+        }
+    }
+    return num_matching == 1 ? matching_alternative : nullptr;
+}
+
+/// `FieldVisitorToString` does not know the type and formats a `Field::UUID` with the historical `UUID` layout.
+/// Bring the `UUID2` leaves of `src` (of type `src_type`) to that layout, so that the text keeps the identifier.
+Field uuid2LeavesToUUIDLayout(const Field & src, const IDataType & src_type)
+{
+    const IDataType * unwrapped_type = removeNullableAndLowCardinalityFromHint(&src_type);
+    if (src.isNull() || !unwrapped_type)
+        return src;
+
+    if (src.getType() == Field::Types::UUID)
+    {
+        if (getUUIDSourceType(unwrapped_type) == TypeIndex::UUID2)
+            return UUIDHelpers::swapHalves(src.safeGet<UUID>());
+        return src;
+    }
+
+    if (const auto * variant_type = typeid_cast<const DataTypeVariant *>(unwrapped_type))
+    {
+        size_t num_matching = 0;
+        if (const auto * alternative = findVariantAlternativeOfFieldKind(src, *variant_type, num_matching))
+            return uuid2LeavesToUUIDLayout(src, *alternative);
+
+        if (num_matching > 1 && fieldContainsUUID(src) && anyInTypeTree(*variant_type, isUUIDOrUUID2))
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "Cannot convert a value of type {}: it is not known whether the nested UUID values are UUID or UUID2. "
+                "Cast the value to a concrete type first",
+                src_type.getName());
+        return src;
+    }
+
+    if (const auto * array_type = typeid_cast<const DataTypeArray *>(unwrapped_type); array_type && src.getType() == Field::Types::Array)
+    {
+        Array res = src.safeGet<Array>();
+        for (auto & element : res)
+            element = uuid2LeavesToUUIDLayout(element, *array_type->getNestedType());
+        return res;
+    }
+
+    if (const auto * tuple_type = typeid_cast<const DataTypeTuple *>(unwrapped_type); tuple_type && src.getType() == Field::Types::Tuple)
+    {
+        Tuple res = src.safeGet<Tuple>();
+        const auto & element_types = tuple_type->getElements();
+        for (size_t i = 0; i < res.size() && i < element_types.size(); ++i)
+            res[i] = uuid2LeavesToUUIDLayout(res[i], *element_types[i]);
+        return res;
+    }
+
+    if (const auto * map_type = typeid_cast<const DataTypeMap *>(unwrapped_type); map_type && src.getType() == Field::Types::Map)
+    {
+        Map res = src.safeGet<Map>();
+        for (auto & key_value : res)
+        {
+            auto & pair = key_value.safeGet<Tuple>();
+            pair[0] = uuid2LeavesToUUIDLayout(pair[0], *map_type->getKeyType());
+            pair[1] = uuid2LeavesToUUIDLayout(pair[1], *map_type->getValueType());
+        }
+        return res;
+    }
+
+    /// The values of the dynamic paths of a `JSON` value come from `ColumnDynamic::get`, so they are already in the
+    /// layout of `UUID`, but the values of the typed paths keep the layout of their types.
+    if (const auto * object_type = typeid_cast<const DataTypeObject *>(unwrapped_type); object_type && src.getType() == Field::Types::Object)
+    {
+        Object res = src.safeGet<Object>();
+        for (const auto & [path, path_type] : object_type->getTypedPaths())
+        {
+            if (auto it = res.find(path); it != res.end())
+                it->second = uuid2LeavesToUUIDLayout(it->second, *path_type);
+        }
+        return res;
+    }
+
+    return src;
+}
+
+/// Converts the values of a `JSON` value of type `from_type` to the paths of `to_type`. A typed path keeps its value
+/// in the layout of its type, while a dynamic path keeps it in the layout of `UUID` (see `ColumnDynamic::get`).
+/// Only the paths with `UUID2` on either side are converted: the representation of other values does not depend on
+/// the type.
+Field convertObjectFieldUUIDLayouts(
+    const Object & src,
+    const DataTypeObject & from_type,
+    const DataTypeObject & to_type,
+    const FormatSettings & format_settings)
+{
+    static const DataTypePtr dynamic_type = make_intrusive<DataTypeDynamic>();
+    const auto & from_typed_paths = from_type.getTypedPaths();
+    const auto & to_typed_paths = to_type.getTypedPaths();
+
+    Object res = src;
+    for (auto & [path, value] : res)
+    {
+        auto from_it = from_typed_paths.find(path);
+        auto to_it = to_typed_paths.find(path);
+        const DataTypePtr & from_path_type = from_it != from_typed_paths.end() ? from_it->second : dynamic_type;
+        const DataTypePtr & to_path_type = to_it != to_typed_paths.end() ? to_it->second : dynamic_type;
+        if (value.isNull() || (!typeContainsUUID2(*from_path_type) && !typeContainsUUID2(*to_path_type)))
+            continue;
+
+        if (to_it == to_typed_paths.end())
+            value = uuid2LeavesToUUIDLayout(value, *from_path_type);
+        else
+            value = convertFieldToType(value, *to_path_type, from_path_type.get(), format_settings);
+    }
+    return res;
+}
+
+/// The source type of a nested element `value` (an element of an array, a tuple or a map), for the conversion of its
+/// `UUID` leaves to `type`. A `Variant` value loses its discriminator when it becomes a `Field`, so a `Variant` hint
+/// is resolved to its only alternative that can hold a value of this kind. When the hint does not tell the type
+/// (a `Variant` with several such alternatives) and the value has `UUID` leaves to convert to `UUID` or `UUID2`,
+/// the layout of these leaves is unknown, and the conversion is rejected instead of guessing. A `Field` of a `Dynamic`
+/// value has the layout of the type inferred from it (see `ColumnDynamic::get`).
+const IDataType * resolveNestedSourceTypeHint(
+    const Field & value, const IDataType & type, const IDataType * hint, DataTypePtr & inferred_type_holder)
+{
+    const IDataType * unwrapped_hint = removeNullableAndLowCardinalityFromHint(hint);
+    if (!unwrapped_hint || value.isNull())
+        return hint;
+
+    if (isDynamic(*unwrapped_hint))
+    {
+        /// `getUUIDSourceType` resolves a scalar value by itself.
+        if (value.getType() == Field::Types::UUID || !fieldContainsUUID(value))
+            return hint;
+        inferred_type_holder = applyVisitor(FieldToDataType<LeastSupertypeOnError::Dynamic>(), value);
+        return inferred_type_holder.get();
+    }
+
+    const auto * variant_hint = typeid_cast<const DataTypeVariant *>(unwrapped_hint);
+    if (!variant_hint)
+        return hint;
+
+    if (value.getType() == Field::Types::UUID)
+    {
+        /// The conversion of the element may return the value untouched when the hint equals `type`, before looking
+        /// at the hint, e.g. for an element of `Array(Variant(UUID, UUID2))`, so resolve the hint here: reject an
+        /// ambiguous `Variant` (`getUUIDSourceType` throws), and pass its only `UUID` or `UUID2` alternative instead.
+        if (!anyInTypeTree(type, isUUIDOrUUID2))
+            return hint;
+        const auto source_type = getUUIDSourceType(variant_hint);
+        if (!source_type)
+            return hint;
+        for (const auto & alternative : variant_hint->getVariants())
+            if (getUUIDSourceType(alternative.get()) == *source_type)
+                return alternative.get();
+        return hint;
+    }
+
+    size_t num_matching = 0;
+    if (const auto * alternative = findVariantAlternativeOfFieldKind(value, *variant_hint, num_matching))
+        return alternative;
+
+    if (fieldContainsUUID(value) && anyInTypeTree(type, isUUIDOrUUID2))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "Cannot convert a value of type {} to {}: it is not known whether the nested UUID values are UUID or UUID2. "
+            "Cast the value to a concrete type first",
+            hint->getName(), type.getName());
+
+    return hint;
+}
+
 /// Splits a decimal integer literal into sign and magnitude; `magnitude_overflowed` leaves only the sign meaningful.
 bool parseDecimalIntegerLiteral(std::string_view literal, bool & negative, UInt512 & magnitude, bool & magnitude_overflowed)
 {
@@ -779,33 +1066,8 @@ bool integerFitsDateOrTimeAsIs(T value, const WhichDataType & which_type)
     return !accurate::greaterOp(value, DATE_LUT_MAX_EXTEND_DAY_NUM) && !accurate::lessOp(value, DATE_LUT_MIN_EXTEND_DAY_NUM);
 }
 
-/// The type of a composite source - an `Array`, a `Tuple` or a `Map` - whose elements a materialization caller
-/// (`convert_inexact_floats`, not `strict`) converts one by one. The elements get the matching part of it as their own
-/// hint, so that a typed `Date32` / `DateTime` element takes the same branches as such a scalar constant instead of
-/// being read as a raw integer: `values('a Array(Date)', [toDate32('2200-01-01')])` follows
-/// `date_time_overflow_behavior` like `CAST`. An exact caller keeps converting the elements without a hint.
-/// The composite value is not Null here, so a `Nullable` / `LowCardinality` wrapper of the source type is unwrapped:
-/// a `toNullable(tuple(...))` constant has fully known element types too.
-template <typename CompositeType>
-const CompositeType * compositeSourceHint(const IDataType * from_type_hint, bool strict, bool convert_inexact_floats)
-{
-    if (strict || !convert_inexact_floats || !from_type_hint)
-        return nullptr;
-    const IDataType * unwrapped_hint = from_type_hint;
-    while (true)
-    {
-        if (const auto * nullable_hint = typeid_cast<const DataTypeNullable *>(unwrapped_hint))
-            unwrapped_hint = nullable_hint->getNestedType().get();
-        else if (const auto * low_cardinality_hint = typeid_cast<const DataTypeLowCardinality *>(unwrapped_hint))
-            unwrapped_hint = low_cardinality_hint->getDictionaryType().get();
-        else
-            break;
-    }
-    return typeid_cast<const CompositeType *>(unwrapped_hint);
-}
-
 /// The hint for the elements of a composite constant whose source type is known but is not the matching composite type
-/// (`compositeSourceHint` gives nothing for it): the active alternative of a `Variant` or a `Dynamic` constant, such as
+/// (`elementSourceHint` gets no source type of the element): the active alternative of a `Variant` or a `Dynamic` constant, such as
 /// `CAST([toDate32('2200-01-01')] AS Variant(Array(Date32), String))`. The type of its elements is not known, so they
 /// get the `Dynamic` hint, which makes their integers `IntegerSourceKind::Ambiguous` instead of plain numbers. Without
 /// a source type at all, or for an exact caller, the elements get no hint, as before.
@@ -815,6 +1077,25 @@ const IDataType * unknownElementSourceHint(const IDataType * from_type_hint, boo
         return nullptr;
     static const DataTypePtr unknown_element_type = DataTypeFactory::instance().get("Dynamic");
     return unknown_element_type.get();
+}
+
+/// The hint for an element of a composite source - an `Array`, a `Tuple` or a `Map` - whose own source type is
+/// `element_source_type` (the matching part of the source type of the composite, or nullptr if it is not known).
+/// A materialization caller (`convert_inexact_floats`, not `strict`) gets it, so that a typed `Date32` / `DateTime`
+/// element takes the same branches as such a scalar constant instead of being read as a raw integer:
+/// `values('a Array(Date)', [toDate32('2200-01-01')])` follows `date_time_overflow_behavior` like `CAST`. An exact
+/// caller keeps converting the elements without a hint, except for a source type that can hold `UUID` leaves: their
+/// layout (`UUID` or `UUID2`) depends on it. Without the source type of the element, see `unknownElementSourceHint`.
+const IDataType * elementSourceHint(
+    const IDataType * element_source_type, const IDataType * from_type_hint, bool strict, bool convert_inexact_floats)
+{
+    if (!element_source_type)
+        return unknownElementSourceHint(from_type_hint, strict, convert_inexact_floats);
+    if (!strict && convert_inexact_floats)
+        return element_source_type;
+    const bool may_hold_uuid = anyInTypeTree(
+        *element_source_type, [](const IDataType & t) { return isUUIDOrUUID2(t) || isVariant(t) || isDynamic(t) || isObject(t); });
+    return may_hold_uuid ? element_source_type : nullptr;
 }
 
 /// Whether a type has a `Bool` part (also nested). `Bool` is `UInt8` with a custom name and holds only 0 or 1, but its
@@ -843,7 +1124,7 @@ bool containsBool(const IDataType & type)
 /// Whether a constant of `from_type_hint` is already a value of `type`, so that it is returned as is. A materialization
 /// caller (`convert_inexact_floats`, not `strict`) stores the value, so a type with a `Bool` part is never an identity
 /// for it: the value is normalized to 0 or 1 like `CAST`. This covers a `UInt8` (also as an element of a composite,
-/// which gets its source element type as the hint, see `compositeSourceHint`) stored into a `Bool`, so that
+/// which gets its source element type as the hint, see `elementSourceHint`) stored into a `Bool`, so that
 /// `tuple(toUInt8(2))` becomes `(true)` in a `Tuple(Bool)`, and a `Bool` holding another byte, such as
 /// `reinterpret(toUInt8(2), 'Bool')`. An exact caller keeps comparing the raw value, as before.
 bool isIdentityConversion(const IDataType * from_type_hint, const IDataType & type, bool strict, bool convert_inexact_floats)
@@ -1018,7 +1299,7 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
     /// stores it, and a timestamp outside the `UInt32` storage of `DateTime` would be truncated modulo 2^32 by the
     /// insertion, so it is not representable (Null), the same as for such a scalar constant in `convertColumnToType`
     /// (`dateTimeValueFitsStorage`) - also as an element of an `Array`, a `Tuple` or a `Map`, which gets the source
-    /// element type as its hint (see `compositeSourceHint`) and so reaches the branches below.
+    /// element type as its hint (see `elementSourceHint`) and so reaches the branches below.
     const auto datetime_to_store = [&](Int64 seconds) -> Field
     {
         if (!strict && convert_inexact_floats
@@ -1539,9 +1820,17 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
             return static_cast<IPv4>(converted.safeGet<UInt32>());
         }
     }
-    else if (which_type.isUUID() && src.getType() == Field::Types::UUID)
+    else if ((which_type.isUUID() || which_type.isUUID2()) && src.getType() == Field::Types::UUID)
     {
-        /// Already in needed type.
+        /// `UUID` and `UUID2` share the `Field` representation (`Field::Types::UUID`), but they store the value in
+        /// different layouts that differ only by swapping the two 64-bit halves: `UUID` keeps the historical layout,
+        /// while `UUID2` keeps the big-endian, correctly-sorting one. When the source constant came from the other
+        /// type - which we can tell only from `from_type_hint` - swap the halves so the value matches the destination
+        /// encoding; otherwise (same type, or no hint) it is expected to be already in the needed layout.
+        /// A `Variant` source tells the type by its single `UUID` or `UUID2` alternative.
+        const auto source_type = getUUIDSourceType(from_type_hint);
+        if ((which_type.isUUID() && source_type == TypeIndex::UUID2) || (which_type.isUUID2() && source_type == TypeIndex::UUID))
+            return UUIDHelpers::swapHalves(src.safeGet<UUID>());
         return src;
     }
     else if (which_type.isIPv6())
@@ -1577,22 +1866,15 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
         }
 
         /// An Enum arrives as its underlying number, but `CAST(enum AS String)` uses the name.
-        /// Only `to_type` is unwrapped by the caller, so unwrap the hint here.
-        const IDataType * unwrapped_hint = from_type_hint;
-        while (unwrapped_hint)
-        {
-            if (const auto * nullable_hint = typeid_cast<const DataTypeNullable *>(unwrapped_hint))
-                unwrapped_hint = nullable_hint->getNestedType().get();
-            else if (const auto * low_cardinality_hint = typeid_cast<const DataTypeLowCardinality *>(unwrapped_hint))
-                unwrapped_hint = low_cardinality_hint->getDictionaryType().get();
-            else
-                break;
-        }
+        const IDataType * unwrapped_hint = removeNullableAndLowCardinalityFromHint(from_type_hint);
 
         /// Re-enter so that a `FixedString` target still zero-pads the name to its width.
         if (const auto * enum_from_type = dynamic_cast<const IDataTypeEnum *>(unwrapped_hint))
             return convertFieldToTypeImpl(
                 enum_from_type->castToName(src), type, nullptr, format_settings, strict, convert_inexact_floats);
+
+        if (from_type_hint && typeContainsUUID2(*from_type_hint))
+            return applyVisitor(FieldVisitorToString(), uuid2LeavesToUUIDLayout(src, *from_type_hint));
 
         return applyVisitor(FieldVisitorToString(), src);
     }
@@ -1603,16 +1885,34 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
             const Array & src_arr = src.safeGet<Array>();
             size_t src_arr_size = src_arr.size();
 
+            /// The source type of the elements matters for layout-changing conversions (e.g. `UUID` -> `UUID2`,
+            /// which share the `Field` representation but differ in the order of the two 64-bit halves), so thread
+            /// it into the recursion. The hint can also be a `Tuple` when a caller flattened a tuple constant into
+            /// an array (e.g. the list from `IN (...)` pushed down to external storages).
+            const IDataType * element_from_hint = nullptr;
+            const DataTypeTuple * tuple_from_hint = nullptr;
+            const IDataType * unwrapped_hint = removeNullableAndLowCardinalityFromHint(from_type_hint);
+            if (const auto * array_from_hint = typeid_cast<const DataTypeArray *>(unwrapped_hint))
+                element_from_hint = array_from_hint->getNestedType().get();
+            else if (const auto * maybe_tuple_hint = typeid_cast<const DataTypeTuple *>(unwrapped_hint);
+                     maybe_tuple_hint && maybe_tuple_hint->getElements().size() == src_arr_size)
+                tuple_from_hint = maybe_tuple_hint;
+
             const auto & element_type = *(type_array->getNestedType());
-            const auto * array_hint = compositeSourceHint<DataTypeArray>(from_type_hint, strict, convert_inexact_floats);
-            const IDataType * element_hint = array_hint
-                ? array_hint->getNestedType().get()
-                : unknownElementSourceHint(from_type_hint, strict, convert_inexact_floats);
             bool have_unconvertible_element = false;
             Array res(src_arr_size);
             for (size_t i = 0; i < src_arr_size; ++i)
             {
-                res[i] = convertFieldToType(src_arr[i], element_type, element_hint, format_settings, strict, convert_inexact_floats);
+                const IDataType * nested_hint = elementSourceHint(
+                    tuple_from_hint ? tuple_from_hint->getElements()[i].get() : element_from_hint, from_type_hint, strict, convert_inexact_floats);
+                DataTypePtr inferred_hint;
+                res[i] = convertFieldToType(
+                    src_arr[i],
+                    element_type,
+                    resolveNestedSourceTypeHint(src_arr[i], element_type, nested_hint, inferred_hint),
+                    format_settings,
+                    strict,
+                    convert_inexact_floats);
                 if (isUnconvertibleElement(src_arr[i], res[i], element_type, strict))
                 {
                     // See the comment for Tuples below.
@@ -1639,19 +1939,26 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
                     dst_tuple_size,
                     src_tuple_size);
 
-            const auto * tuple_hint = compositeSourceHint<DataTypeTuple>(from_type_hint, strict, convert_inexact_floats);
-            if (tuple_hint && tuple_hint->getElements().size() != src_tuple_size)
-                tuple_hint = nullptr;
+            /// As for arrays above, thread the per-element source types into the recursion.
+            const auto * tuple_from_hint = typeid_cast<const DataTypeTuple *>(removeNullableAndLowCardinalityFromHint(from_type_hint));
+            if (tuple_from_hint && tuple_from_hint->getElements().size() != src_tuple_size)
+                tuple_from_hint = nullptr;
 
             Tuple res(dst_tuple_size);
             bool have_unconvertible_element = false;
             for (size_t i = 0; i < dst_tuple_size; ++i)
             {
                 const auto & element_type = *(type_tuple->getElements()[i]);
-                const IDataType * element_hint = tuple_hint
-                    ? tuple_hint->getElements()[i].get()
-                    : unknownElementSourceHint(from_type_hint, strict, convert_inexact_floats);
-                res[i] = convertFieldToType(src_tuple[i], element_type, element_hint, format_settings, strict, convert_inexact_floats);
+                const IDataType * element_hint = elementSourceHint(
+                    tuple_from_hint ? tuple_from_hint->getElements()[i].get() : nullptr, from_type_hint, strict, convert_inexact_floats);
+                DataTypePtr inferred_hint;
+                res[i] = convertFieldToType(
+                    src_tuple[i],
+                    element_type,
+                    resolveNestedSourceTypeHint(src_tuple[i], element_type, element_hint, inferred_hint),
+                    format_settings,
+                    strict,
+                    convert_inexact_floats);
                 if (isUnconvertibleElement(src_tuple[i], res[i], element_type, strict))
                 {
                     /*
@@ -1859,16 +2166,20 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
             const auto & key_type = *type_map->getKeyType();
             const auto & value_type = *type_map->getValueType();
 
+            /// As for arrays above, thread the source key/value types into the recursion.
+            const IDataType * key_from_hint = nullptr;
+            const IDataType * value_from_hint = nullptr;
+            if (const auto * map_from_hint = typeid_cast<const DataTypeMap *>(removeNullableAndLowCardinalityFromHint(from_type_hint)))
+            {
+                key_from_hint = map_from_hint->getKeyType().get();
+                value_from_hint = map_from_hint->getValueType().get();
+            }
+
             const auto & map = src.safeGet<Map>();
             size_t map_size = map.size();
 
-            const auto * map_hint = compositeSourceHint<DataTypeMap>(from_type_hint, strict, convert_inexact_floats);
-            const IDataType * key_hint = map_hint
-                ? map_hint->getKeyType().get()
-                : unknownElementSourceHint(from_type_hint, strict, convert_inexact_floats);
-            const IDataType * value_hint = map_hint
-                ? map_hint->getValueType().get()
-                : unknownElementSourceHint(from_type_hint, strict, convert_inexact_floats);
+            const IDataType * key_hint = elementSourceHint(key_from_hint, from_type_hint, strict, convert_inexact_floats);
+            const IDataType * value_hint = elementSourceHint(value_from_hint, from_type_hint, strict, convert_inexact_floats);
 
             Map res(map_size);
 
@@ -1882,13 +2193,16 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
                 const auto & value = map_entry[1];
 
                 Tuple updated_entry(2);
+                DataTypePtr inferred_hint;
 
-                updated_entry[0] = convertFieldToType(key, key_type, key_hint, format_settings, strict, convert_inexact_floats);
+                updated_entry[0] = convertFieldToType(
+                    key, key_type, resolveNestedSourceTypeHint(key, key_type, key_hint, inferred_hint), format_settings, strict, convert_inexact_floats);
 
                 if (isUnconvertibleElement(key, updated_entry[0], key_type, strict))
                     have_unconvertible_element = true;
 
-                updated_entry[1] = convertFieldToType(value, value_type, value_hint, format_settings, strict, convert_inexact_floats);
+                updated_entry[1] = convertFieldToType(
+                    value, value_type, resolveNestedSourceTypeHint(value, value_type, value_hint, inferred_hint), format_settings, strict, convert_inexact_floats);
                 if (isUnconvertibleElement(value, updated_entry[1], value_type, strict))
                     have_unconvertible_element = true;
 
@@ -1914,6 +2228,42 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
     {
         if (src.isNull())
             return src;
+
+        /// `UUID` and `UUID2` share the `Field` representation (`Field::Types::UUID`), so `ColumnVariant::tryInsert`
+        /// stores such a value (possibly nested into an array, a tuple or a map) into the first alternative that accepts
+        /// it, regardless of the source type. Convert the value for exactly that alternative, so that its layout matches
+        /// the alternative. If the source type is itself another alternative of the `Variant`, the value cannot reach
+        /// it through a `Field`, so throw instead of silently changing its type.
+        if (from_type_hint && (typeContainsUUID2(type) || typeContainsUUID2(*from_type_hint)))
+        {
+            auto hint_discriminator = type_variant->tryGetVariantDiscriminator(from_type_hint->getName());
+            if (!hint_discriminator)
+            {
+                /// A non-NULL value of `Nullable(T)` or `LowCardinality(T)` is a value of `T`, which may be an alternative.
+                const IDataType * nested_hint = from_type_hint;
+                if (const auto * low_cardinality_hint = typeid_cast<const DataTypeLowCardinality *>(nested_hint))
+                    nested_hint = low_cardinality_hint->getDictionaryType().get();
+                if (const auto * nullable_hint = typeid_cast<const DataTypeNullable *>(nested_hint))
+                    nested_hint = nullable_hint->getNestedType().get();
+                if (nested_hint != from_type_hint)
+                    hint_discriminator = type_variant->tryGetVariantDiscriminator(nested_hint->getName());
+            }
+
+            const auto & variants = type_variant->getVariants();
+            for (size_t i = 0; i < variants.size(); ++i)
+            {
+                auto variant_column = variants[i]->createColumn();
+                if (!variant_column->tryInsert(src))
+                    continue;
+
+                if (hint_discriminator && *hint_discriminator != i)
+                    throw Exception(ErrorCodes::TYPE_MISMATCH,
+                        "Cannot convert a constant of type {} to {}: it would be stored as {}, because {} and {} share the value representation",
+                        from_type_hint->getName(), type.getName(), variants[i]->getName(), variants[i]->getName(), from_type_hint->getName());
+
+                return convertFieldToType(src, *variants[i], from_type_hint, format_settings, strict, convert_inexact_floats);
+            }
+        }
 
         /// If we have type hint and Variant contains such type, no need to convert field.
         if (from_type_hint && type_variant->tryGetVariantDiscriminator(from_type_hint->getName()))
@@ -1985,13 +2335,27 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
     }
     else if (isDynamic(type))
     {
-        /// We can insert any field to Dynamic column.
+        /// We can insert any field to Dynamic column. But `ColumnDynamic` infers the type of a new variant from the
+        /// `Field` itself, and a `Field::Types::UUID` is inferred as `UUID`, while `UUID2` keeps the value in another
+        /// layout. So convert a value that came from `UUID2` to the inferred type, keeping the value.
+        if (from_type_hint && !src.isNull() && typeContainsUUID2(*from_type_hint))
+        {
+            auto inferred_type = applyVisitor(FieldToDataType<LeastSupertypeOnError::Dynamic>(), src);
+            return convertFieldToType(src, *inferred_type, from_type_hint, format_settings, strict, convert_inexact_floats);
+        }
         return src;
     }
     else if (isObject(type))
     {
         if (src.getType() == Field::Types::Object)
-            return src; /// Already in needed type.
+        {
+            /// The value is already of the needed kind, but the typed paths of `JSON` keep the layout of their types.
+            const auto * from_object_type = typeid_cast<const DataTypeObject *>(removeNullableAndLowCardinalityFromHint(from_type_hint));
+            const auto * to_object_type = typeid_cast<const DataTypeObject *>(&type);
+            if (from_object_type && to_object_type && (typeContainsUUID2(*from_object_type) || typeContainsUUID2(*to_object_type)))
+                return convertObjectFieldUUIDLayouts(src.safeGet<Object>(), *from_object_type, *to_object_type, format_settings);
+            return src;
+        }
 
         /// TODO: add conversion from Map/Tuple to Object.
     }
@@ -2069,7 +2433,9 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
             return {};
         }
 
-        return convertFieldToType(parsed, type, from_type_hint, format_settings);
+        /// The parsed value is of `type_to_parse`, not of the original source: e.g. a `Dynamic` hint of a string would
+        /// make its `UUID2` leaves, already in the layout of `UUID2`, be swapped once more as if they were `UUID`.
+        return convertFieldToType(parsed, type, type_to_parse, format_settings);
     }
 
     throw Exception(ErrorCodes::TYPE_MISMATCH, "Type mismatch in IN or VALUES section. Expected: {}. Got: {}",
@@ -2221,6 +2587,161 @@ Field convertFieldToTypeOrThrow(const Field & from_value, const IDataType & to_t
             to_type.getName());
 
     return converted;
+}
+
+Field convertUUID2LeavesToUUIDLayout(const Field & value, const IDataType & type)
+{
+    if (!typeContainsUUID2(type))
+        return value;
+    return uuid2LeavesToUUIDLayout(value, type);
+}
+
+void convertUUID2LeavesToUUIDLayoutInPlace(Field & value, const IDataType & type)
+{
+    /// Only these kinds of values can have a `UUID` value (see `uuid2LeavesToUUIDLayout`).
+    switch (value.getType())
+    {
+        case Field::Types::UUID:
+        case Field::Types::Array:
+        case Field::Types::Tuple:
+        case Field::Types::Map:
+        case Field::Types::Object:
+            break;
+        default:
+            return;
+    }
+
+    if (!typeContainsUUID2(type))
+        return;
+    value = uuid2LeavesToUUIDLayout(value, type);
+}
+
+Field getColumnFieldInUUIDLayout(const IColumn & column, size_t row, const IDataType & type, bool convert_leaves_to_type)
+{
+    /// Object, Dynamic and Variant values nest into each other to a depth that comes from the data.
+    checkStackSize();
+
+    if (!typeContainsUUID2(type))
+    {
+        Field res = column[row];
+        if (convert_leaves_to_type && !res.isNull())
+            res = convertFieldToType(res, type);
+        return res;
+    }
+
+    if (const auto * low_cardinality_type = typeid_cast<const DataTypeLowCardinality *>(&type))
+    {
+        const auto & column_low_cardinality = assert_cast<const ColumnLowCardinality &>(column);
+        if (column_low_cardinality.isNullAt(row))
+            return Null();
+        return getColumnFieldInUUIDLayout(
+            *column_low_cardinality.getDictionary().getNestedColumn(),
+            column_low_cardinality.getIndexAt(row),
+            *removeNullable(low_cardinality_type->getDictionaryType()), convert_leaves_to_type);
+    }
+
+    if (const auto * nullable_type = typeid_cast<const DataTypeNullable *>(&type))
+    {
+        const auto & column_nullable = assert_cast<const ColumnNullable &>(column);
+        if (column_nullable.isNullAt(row))
+            return Null();
+        return getColumnFieldInUUIDLayout(column_nullable.getNestedColumn(), row, *nullable_type->getNestedType(), convert_leaves_to_type);
+    }
+
+    if (const auto * variant_type = typeid_cast<const DataTypeVariant *>(&type))
+    {
+        const auto & column_variant = assert_cast<const ColumnVariant &>(column);
+        const auto discriminator = column_variant.globalDiscriminatorAt(row);
+        if (discriminator == ColumnVariant::NULL_DISCRIMINATOR)
+            return Null();
+        return getColumnFieldInUUIDLayout(
+            column_variant.getVariantByGlobalDiscriminator(discriminator),
+            column_variant.offsetAt(row),
+            *variant_type->getVariant(discriminator), convert_leaves_to_type);
+    }
+
+    if (const auto * tuple_type = typeid_cast<const DataTypeTuple *>(&type))
+    {
+        const auto & column_tuple = assert_cast<const ColumnTuple &>(column);
+        const auto & element_types = tuple_type->getElements();
+        Tuple result;
+        result.reserve(element_types.size());
+        for (size_t i = 0; i < element_types.size(); ++i)
+            result.push_back(getColumnFieldInUUIDLayout(column_tuple.getColumn(i), row, *element_types[i], convert_leaves_to_type));
+        return result;
+    }
+
+    if (const auto * array_type = typeid_cast<const DataTypeArray *>(&type))
+    {
+        const auto & column_array = assert_cast<const ColumnArray &>(column);
+        const size_t begin = column_array.getOffset(row);
+        const size_t end = begin + column_array.getSize(row);
+        Array result;
+        result.reserve(end - begin);
+        for (size_t i = begin; i < end; ++i)
+            result.push_back(getColumnFieldInUUIDLayout(column_array.getData(), i, *array_type->getNestedType(), convert_leaves_to_type));
+        return result;
+    }
+
+    if (const auto * map_type = typeid_cast<const DataTypeMap *>(&type))
+    {
+        const auto & column_map = assert_cast<const ColumnMap &>(column);
+        const auto entries = getColumnFieldInUUIDLayout(column_map.getNestedColumn(), row, *map_type->getNestedType(), convert_leaves_to_type);
+        Map result;
+        for (const auto & entry : entries.safeGet<Array>())
+            result.push_back(entry);
+        return result;
+    }
+
+    if (const auto * object_type = typeid_cast<const DataTypeObject *>(&type))
+    {
+        /// Only the typed paths can have a `UUID2` value in its own layout: the `Field`s of the dynamic paths and of
+        /// the shared data are the `Field`s of `Dynamic` values, which are already in the `UUID` layout.
+        const auto & column_object = assert_cast<const ColumnObject &>(column);
+        Field result = column[row];
+        auto & object = result.safeGet<Object>();
+        /// `convertFieldToType` keeps an `Object` value as is, so the typed paths are never converted to their types
+        /// (e.g. a `Bool` path stays `UInt64`), the same as in the `Field` of the column: otherwise a value taken through
+        /// `Dynamic` would not be equal to the same value taken directly.
+        for (const auto & [path, path_type] : object_type->getTypedPaths())
+            object[path] = getColumnFieldInUUIDLayout(
+                *column_object.getTypedPaths().at(path), row, *path_type, /* convert_leaves_to_type = */ false);
+        return result;
+    }
+
+    Field res = column[row];
+    if (convert_leaves_to_type && !res.isNull())
+        res = convertFieldToType(res, type);
+    convertUUID2LeavesToUUIDLayoutInPlace(res, type);
+    return res;
+}
+
+
+DataTypePtr getTypeOfDynamicValueField(const DataTypePtr & type)
+{
+    if (!type || !typeContainsUUID2(*type))
+        return type;
+    return rewriteTypeTree(
+        type,
+        [](const DataTypePtr & t) -> DataTypePtr { return WhichDataType(*t).isUUID2() ? make_intrusive<DataTypeUUID>() : t; },
+        CustomizationPolicy::Keep);
+}
+
+bool typesHaveDifferentUUIDLayouts(const IDataType & lhs, const IDataType & rhs)
+{
+    const auto is_uuid = [](const IDataType & t) { return WhichDataType(t).isUUID(); };
+    const auto is_uuid2 = [](const IDataType & t) { return WhichDataType(t).isUUID2(); };
+    return (anyInTypeTree(lhs, is_uuid) && anyInTypeTree(rhs, is_uuid2)) || (anyInTypeTree(lhs, is_uuid2) && anyInTypeTree(rhs, is_uuid));
+}
+
+Field convertUntypedFieldToType(const Field & value, const IDataType & to_type)
+{
+    if (!fieldContainsUUID(value))
+        return convertFieldToType(value, to_type);
+
+    /// The type inferred from the `Field` has `UUID` for its `UUID` values, which is the layout they have.
+    const auto inferred_type = applyVisitor(FieldToDataType<LeastSupertypeOnError::Null>(), value);
+    return convertFieldToType(value, to_type, inferred_type.get());
 }
 
 }
