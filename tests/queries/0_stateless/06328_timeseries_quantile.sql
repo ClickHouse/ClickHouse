@@ -59,6 +59,13 @@ SELECT '-- weighted mix at the limits';
 SELECT timeSeriesQuantile(value, 0.5) FROM (SELECT arrayJoin([-1.7e308, 1.7e308]) AS value);
 SELECT timeSeriesQuantile(value, 0.75) FROM (SELECT arrayJoin([1., inf, inf]) AS value);
 
+-- Between two identical values the result is the value itself, like in Prometheus since 3.17.0.
+-- The weighted form would give 3.0000000000000004, 0.09999999999999999 and 0.
+SELECT '-- identical neighbours';
+SELECT timeSeriesQuantile(value, 0.2) FROM (SELECT arrayJoin([3., 3.]) AS value);
+SELECT timeSeriesQuantile(value, 0.3) FROM (SELECT arrayJoin([0.1, 0.1]) AS value);
+SELECT timeSeriesQuantile(value, 0.5) FROM (SELECT arrayJoin([5e-324, 5e-324]) AS value);
+
 -- The same 40 values, six of them NaN, are collected in 2, 3, 4, 5 and 7 partial states: the quantile does not depend
 -- on the grouping or on the order of the values. With 7 states, one of them holds only NaN values.
 SELECT '-- grouping';

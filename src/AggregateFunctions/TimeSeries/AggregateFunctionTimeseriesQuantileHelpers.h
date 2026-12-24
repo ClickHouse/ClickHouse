@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstddef>
 #include <functional>
@@ -52,8 +53,16 @@ std::optional<Float64> calculateTimeseriesQuantileOfSorted(const Values & values
 
     /// The weighted form of Prometheus (`lower * (1 - weight) + upper * weight`) rather than `lower + weight * (upper - lower)`,
     /// so that infinite samples give the infinity instead of `Inf - Inf = NaN`.
+    const Float64 lower_value = static_cast<Float64>(values[lower]);
+    const Float64 upper_value = static_cast<Float64>(values[upper]);
+
+    /// Identical samples give the sample itself, like in Prometheus: the weighted form would round it or underflow.
+    /// The bits are compared, so that `-0` and `0` are still mixed.
+    if (std::bit_cast<UInt64>(lower_value) == std::bit_cast<UInt64>(upper_value))
+        return lower_value;
+
     const Float64 weight = rank - static_cast<Float64>(lower);
-    return static_cast<Float64>(values[lower]) * (1.0 - weight) + static_cast<Float64>(values[upper]) * weight;
+    return lower_value * (1.0 - weight) + upper_value * weight;
 }
 
 /// Puts the values `calculateTimeseriesQuantileOfSorted` reads for the level `phi` in [0, 1] of non-empty values in their

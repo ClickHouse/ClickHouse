@@ -27,6 +27,10 @@ positive infinity	inf
 -- weighted mix at the limits
 0
 inf
+-- identical neighbours
+3
+0.1
+5e-324
 -- grouping
 1	-674702.4000000001
 -- Float32 values
