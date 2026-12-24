@@ -463,14 +463,15 @@ StoragePtr StorageMerge::tryGetNestedInsertTarget() const
 
 StoragePtr StorageMerge::tryGetFinalInsertTarget() const
 {
-    /// Walked without recursion: the chain can return to this table, then the insert itself fails, see `resolveInsertTarget`.
-    static constexpr size_t max_forwarding_depth = 16;
+    /// Walked without recursion and without a bound on the length: the chain can return to a table in it, then the insert
+    /// itself fails, see `resolveInsertTarget`.
+    std::unordered_set<StorageID, StorageID::DatabaseAndTableNameHash, StorageID::DatabaseAndTableNameEqual> visited{getStorageID()};
     StoragePtr storage = tryGetNestedInsertTarget();
-    for (size_t depth = 0; storage && depth <= max_forwarding_depth; ++depth)
+    while (storage)
     {
         if (!storage->insertsThroughNestedQuery())
             return storage;
-        if (storage->choosesNestedInsertTargetOnWrite())
+        if (storage->choosesNestedInsertTargetOnWrite() || !visited.insert(storage->getStorageID()).second)
             return nullptr;
         storage = storage->tryGetNestedInsertTarget();
     }
@@ -493,7 +494,6 @@ StorageMerge::InsertTarget StorageMerge::resolveInsertTarget(const StorageMetada
     /// checked. It is also walked before the refresh below, which could otherwise cost the user remote I/O on a table
     /// they have no access to or show them its errors.
     {
-        static constexpr size_t max_forwarding_depth = 16;
         auto same_table = [](const StorageID & lhs, const StorageID & rhs)
         {
             return lhs.database_name == rhs.database_name && lhs.table_name == rhs.table_name;
@@ -512,11 +512,6 @@ StorageMerge::InsertTarget StorageMerge::resolveInsertTarget(const StorageMetada
                 if (same_table(id, next_id))
                     throw Exception(ErrorCodes::TOO_DEEP_RECURSION,
                         "Inserts into the Merge table {} are forwarded in a cycle", getStorageID().getNameForLogs());
-
-            if (chain.size() > max_forwarding_depth)
-                throw Exception(ErrorCodes::TOO_DEEP_RECURSION,
-                    "Inserts into the Merge table {} are forwarded through more than {} tables",
-                    getStorageID().getNameForLogs(), max_forwarding_depth);
 
             if (!local_context->getAccess()->isGranted(AccessType::SHOW_TABLES, next_id.database_name, next_id.table_name))
                 local_context->checkAccess(AccessType::INSERT, next_id.database_name, next_id.table_name);
