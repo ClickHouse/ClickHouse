@@ -15,7 +15,7 @@
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionHelpers.h>
 #include <Access/Common/AccessFlags.h>
-#include <Interpreters/Context.h>
+#include <Functions/FunctionAccessCheck.h>
 
 
 namespace DB
@@ -35,14 +35,17 @@ public:
     static constexpr auto name = "addressToSymbol";
     static FunctionPtr create(ContextPtr context)
     {
-        context->checkAccess(AccessType::addressToSymbol);
-        return std::make_shared<FunctionAddressToSymbol>();
+        return std::make_shared<FunctionAddressToSymbol>(context);
     }
+
+    explicit FunctionAddressToSymbol(const ContextPtr & context) : access_check(context) {}
 
     [[nodiscard]] String getName() const override
     {
         return name;
     }
+
+    void checkAccessOnBuild() const override { access_check.check(AccessType::addressToSymbol); }
 
     [[nodiscard]] size_t getNumberOfArguments() const override
     {
@@ -73,7 +76,7 @@ public:
         if (!column_concrete)
             throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Illegal column {} of argument of function {}", column->getName(), getName());
 
-        const typename ColumnVector<UInt64>::Container & data = column_concrete->getData();
+        typename ColumnVector<UInt64>::ContainerView data = column_concrete->getData();
         auto result_column = ColumnString::create();
 
         const SymbolIndex & symbol_index = SymbolIndex::instance();
@@ -93,6 +96,9 @@ public:
 
         return result_column;
     }
+
+private:
+    FunctionAccessCheck access_check;
 };
 
 }
