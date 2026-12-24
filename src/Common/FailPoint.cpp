@@ -534,6 +534,7 @@ namespace DB
     PAUSEABLE_ONCE(smt_check_part_pause_after_check_data) \
     PAUSEABLE_ONCE(smt_check_part_pause_in_check_data) \
     REGULAR(transaction_force_unknown_state_after_commit) \
+    REGULAR(transaction_hold_snapshot) \
     REGULAR(transaction_hold_unknown_state) \
     PAUSEABLE_ONCE(unique_key_delete_pause_before_commit) \
     PAUSEABLE_ONCE(unique_key_insert_pause_before_commit) \
@@ -544,7 +545,6 @@ namespace DB
     REGULAR(tx_log_abort_cleanup_multi) \
     PAUSEABLE(transaction_after_commit_pause) \
     PAUSEABLE(transaction_pause_before_mutation_csn_store) \
-    PAUSEABLE(transaction_pause_before_snapshot_publish) \
     PAUSEABLE(transaction_rollback_pause_after_mark) \
     PAUSEABLE(version_metadata_store_pause_before_rename) \
     REGULAR(transaction_slow_resolve_removal_csn) \

@@ -6,7 +6,7 @@
 #   3. abort: refused for a key of a concurrent INSERT, and the error stays VIOLATED_CONSTRAINT
 # Red if the SELECT after the INSERT finds 0 rows.
 # The same block sent again while 3 still waits is refused too, not dropped as a duplicate, as nothing was written.
-# no-parallel: `transaction_pause_before_snapshot_publish` is server-wide.
+# no-parallel: `transaction_hold_snapshot` is server-wide.
 
 CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -14,12 +14,18 @@ CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 set -e
 
-FP="transaction_pause_before_snapshot_publish"
+FP="transaction_hold_snapshot"
 CLICKHOUSE_CLIENT="${CLICKHOUSE_CLIENT} --enable_unique_key 1 --async_insert 0 --insert_deduplicate 1"
 LOG="${CLICKHOUSE_TMP}/${CLICKHOUSE_TEST_UNIQUE_NAME}"
 
+# The next commit after the release makes the earlier ones visible too.
+make_visible() {
+    $CLICKHOUSE_CLIENT --query "SYSTEM DISABLE FAILPOINT $FP"
+    $CLICKHOUSE_CLIENT --query "INSERT INTO uk_ignore SELECT 2, 2"
+}
+
 cleanup() {
-    $CLICKHOUSE_CLIENT --query "SYSTEM DISABLE FAILPOINT $FP" 2>/dev/null || true
+    make_visible 2>/dev/null || true
     rm -f "$LOG".*
 }
 trap cleanup EXIT
@@ -47,7 +53,7 @@ $CLICKHOUSE_CLIENT --query "
 # The first commit loads the transaction log, which must not happen under the failpoint.
 $CLICKHOUSE_CLIENT --query "INSERT INTO uk_ignore SELECT 0, 0"
 
-# Commits land, but stay invisible until the failpoint is released.
+# Commits land, but stay invisible until `make_visible`.
 $CLICKHOUSE_CLIENT --query "SYSTEM ENABLE FAILPOINT $FP"
 start_until_logged ignore_winner "INSERT INTO uk_ignore SELECT 1, 1" "committed part"
 start_until_logged dedup_winner "INSERT INTO uk_dedup SETTINGS insert_deduplication_token = 't' SELECT 1, 1" "committed part"
@@ -59,7 +65,7 @@ start_until_logged abort_again "INSERT INTO uk_abort SETTINGS insert_deduplicati
 
 # Time for an INSERT that does not wait to return, and for the SELECT after it to miss the row.
 sleep 2
-$CLICKHOUSE_CLIENT --query "SYSTEM DISABLE FAILPOINT $FP"
+make_visible
 wait
 
 echo "ignore $(cat "$LOG.ignore.out")"
