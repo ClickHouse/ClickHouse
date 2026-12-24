@@ -34,6 +34,7 @@
 #include <Storages/TimeSeries/parseTimeSeriesTypes.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/Converter.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/SelectQueryBuilder.h>
+#include <Storages/TimeSeries/PrometheusQueryToSQL/StepInvariantSubtreesFinder.h>
 #include <Storages/TimeSeries/TimeSeriesColumnNames.h>
 #include <Storages/TimeSeries/TimeSeriesSettings.h>
 #include <Storages/TimeSeries/TimeSeriesTagNames.h>
@@ -207,6 +208,13 @@ bool usesWholeEvaluationRange(const PrometheusQueryTree::Node & node)
             return true;
     }
     return false;
+}
+
+/// Returns true for a step-invariant aggregation with a non-step-invariant parameter, e.g. `topk(time() / 3600,
+/// vector(1))`: the parameter is read at the first step of the converted range, which differs per chunk.
+bool hasStepInvariantAggregationWithVaryingParameter(const PrometheusQueryTree & query_tree)
+{
+    return PrometheusQueryToSQL::StepInvariantSubtreesFinder(query_tree).hasStepInvariantAggregationWithVaryingParameter();
 }
 
 /// Returns true if `max_partitions_to_read` limits a read of a target of the TimeSeries table: each chunk of a split query would
@@ -449,7 +457,8 @@ void PrometheusHTTPProtocolAPI::executePromQLQuery(
         if (split_interval > 0 && split_interval <= length && step > 0 && length / step < MAX_RANGE_QUERY_STEPS
             && !has_whole_result_settings && !has_whole_query_limits && !limitsPartitionsToRead(*time_series_storage, getContext())
             && getNextChunkStart(evaluation_settings, split_interval, evaluation_settings.start_time->value)
-            && !usesWholeEvaluationRange(*query_tree->getRoot()))
+            && !usesWholeEvaluationRange(*query_tree->getRoot())
+            && !hasStepInvariantAggregationWithVaryingParameter(*query_tree))
         {
             /// The whole request is converted first, so a check of the converter sees the whole range and not only one chunk.
             (void)PrometheusQueryToSQL::Converter{query_tree, evaluation_settings}.getSQL();

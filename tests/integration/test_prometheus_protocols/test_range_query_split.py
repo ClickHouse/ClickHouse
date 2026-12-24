@@ -126,6 +126,31 @@ def test_whole_range_query_is_not_split(query):
     assert_executed_queries(query_id, 1)
 
 
+# The parameter of a step-invariant aggregation is read at the first step of the whole query, so a chunk would read it
+# at its own first step: topk(time() / 3600, vector(1)) is empty at step 0 but non-empty at later steps.
+def test_step_invariant_aggregation_with_time_varying_parameter_is_not_split():
+    query = "topk(time() / 3600, vector(1))"
+    expected = query_range(query, 0, 7200, 3600)
+    assert '"result":[]' in expected
+
+    query_id = f"range-split-{uuid.uuid4()}"
+    params = {"promql_range_query_split_interval": INTERVAL}
+    assert query_range(query, 0, 7200, 3600, params, query_id) == expected
+    assert_executed_queries(query_id, 1)
+
+
+# A constant parameter is read at the same value at every step, so such a query is still split.
+def test_step_invariant_aggregation_with_constant_parameter_is_split():
+    query = "topk(2, vector(1))"
+    expected = query_range(query, H, H + 6 * 3600, 60)
+    assert '"result":[]' not in expected
+
+    query_id = f"range-split-{uuid.uuid4()}"
+    params = {"promql_range_query_split_interval": INTERVAL}
+    assert query_range(query, H, H + 6 * 3600, 60, params, query_id) == expected
+    assert_executed_queries(query_id, 7)
+
+
 @pytest.mark.parametrize(
     "start, end, step",
     [
