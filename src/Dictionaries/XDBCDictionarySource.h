@@ -37,6 +37,8 @@ public:
         const std::string invalidate_query;
         const std::string update_field;
         const UInt64 update_lag;
+        /// See `shouldCheckExternalDictionaryQueries`.
+        const bool check_queries_are_select;
     };
 
     XDBCDictionarySource(
@@ -44,7 +46,7 @@ public:
         const Configuration & configuration_,
         const Block & sample_block_,
         ContextPtr context_,
-        BridgeHelperPtr bridge);
+        const BridgeHelperPtr & bridge);
 
     /// copy-constructor is provided in order to support cloneability
     XDBCDictionarySource(const XDBCDictionarySource & other);

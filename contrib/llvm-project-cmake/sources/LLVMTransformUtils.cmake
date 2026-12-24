@@ -1,7 +1,6 @@
 # Source files for LLVMTransformUtils
 set(LLVMTRANSFORMUTILS_SOURCES
     ${LLVM_SOURCE_DIR}/lib/Transforms/Utils/AddDiscriminators.cpp
-    ${LLVM_SOURCE_DIR}/lib/Transforms/Utils/AMDGPUEmitPrintf.cpp
     ${LLVM_SOURCE_DIR}/lib/Transforms/Utils/ASanStackFrameLayout.cpp
     ${LLVM_SOURCE_DIR}/lib/Transforms/Utils/AssignGUID.cpp
     ${LLVM_SOURCE_DIR}/lib/Transforms/Utils/AssumeBundleBuilder.cpp
@@ -22,7 +21,6 @@ set(LLVMTRANSFORMUTILS_SOURCES
     ${LLVM_SOURCE_DIR}/lib/Transforms/Utils/CountVisits.cpp
     ${LLVM_SOURCE_DIR}/lib/Transforms/Utils/CtorUtils.cpp
     ${LLVM_SOURCE_DIR}/lib/Transforms/Utils/Debugify.cpp
-    ${LLVM_SOURCE_DIR}/lib/Transforms/Utils/DebugSSAUpdater.cpp
     ${LLVM_SOURCE_DIR}/lib/Transforms/Utils/DeclareRuntimeLibcalls.cpp
     ${LLVM_SOURCE_DIR}/lib/Transforms/Utils/DemoteRegToStack.cpp
     ${LLVM_SOURCE_DIR}/lib/Transforms/Utils/DXILUpgrade.cpp
@@ -78,15 +76,12 @@ set(LLVMTRANSFORMUTILS_SOURCES
     ${LLVM_SOURCE_DIR}/lib/Transforms/Utils/RelLookupTableConverter.cpp
     ${LLVM_SOURCE_DIR}/lib/Transforms/Utils/SampleProfileInference.cpp
     ${LLVM_SOURCE_DIR}/lib/Transforms/Utils/SampleProfileLoaderBaseUtil.cpp
-    ${LLVM_SOURCE_DIR}/lib/Transforms/Utils/SanitizerStats.cpp
     ${LLVM_SOURCE_DIR}/lib/Transforms/Utils/ScalarEvolutionExpander.cpp
     ${LLVM_SOURCE_DIR}/lib/Transforms/Utils/SCCPSolver.cpp
     ${LLVM_SOURCE_DIR}/lib/Transforms/Utils/SimplifyCFG.cpp
     ${LLVM_SOURCE_DIR}/lib/Transforms/Utils/SimplifyIndVar.cpp
     ${LLVM_SOURCE_DIR}/lib/Transforms/Utils/SimplifyLibCalls.cpp
     ${LLVM_SOURCE_DIR}/lib/Transforms/Utils/SizeOpts.cpp
-    ${LLVM_SOURCE_DIR}/lib/Transforms/Utils/SplitModule.cpp
-    ${LLVM_SOURCE_DIR}/lib/Transforms/Utils/SplitModuleByCategory.cpp
     ${LLVM_SOURCE_DIR}/lib/Transforms/Utils/SSAUpdaterBulk.cpp
     ${LLVM_SOURCE_DIR}/lib/Transforms/Utils/SSAUpdater.cpp
     ${LLVM_SOURCE_DIR}/lib/Transforms/Utils/StripConvergenceIntrinsics.cpp
@@ -95,7 +90,6 @@ set(LLVMTRANSFORMUTILS_SOURCES
     ${LLVM_SOURCE_DIR}/lib/Transforms/Utils/SymbolRewriter.cpp
     ${LLVM_SOURCE_DIR}/lib/Transforms/Utils/TriggerCrashPass.cpp
     ${LLVM_SOURCE_DIR}/lib/Transforms/Utils/UnifyLoopExits.cpp
-    ${LLVM_SOURCE_DIR}/lib/Transforms/Utils/Utils.cpp
     ${LLVM_SOURCE_DIR}/lib/Transforms/Utils/ValueMapper.cpp
     ${LLVM_SOURCE_DIR}/lib/Transforms/Utils/VNCoercion.cpp
 )

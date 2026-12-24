@@ -18,33 +18,41 @@ run_read_bitmap() {
     ( cd "$workdir" && clickhouse-disks --disk local --query "$1" 2>&1 ) | grep -v "^file:"
 }
 
-# Valid `.rbm` for {3, 7, 42, 12345, 1000000} from the real DeleteBitmap::serialize
+# Writes the `delete_bitmaps.packed` given as base64 in `$2` to the file `$1`.
+write_pack() {
+    base64 -d > "$workdir/$1" <<< "$2"
+}
+
+# One member, the valid bitmap {3, 7, 42, 12345, 1000000} from the real DeleteBitmap::serialize
 # writer (kept in lockstep with gtest DeleteBitmapInspectTest).
-base64 -d > "$workdir/delete_bitmap_5.rbm" <<'EOF'
-UkJNMQEAAAAiAAAAOjAAAAIAAAAAAAMADwAAABgAAAAgAAAAAwAHACoAOTBAQr1bQ+g=
-EOF
+write_pack valid.packed "AAEAAAAAAAAACzVfYWxsXzFfMV8wJQAAAAAAAAAyAAAAAAAAAFJCTTEBAAAAIgAAADowAAACAAAAAAADAA8AAAAYAAAAIAAAAAMABwAqADkwQEK9W0Po"
 
 echo "--- valid (header + stats) ---"
-run_read_bitmap "read-bitmap delete_bitmap_5.rbm"
+run_read_bitmap "read-bitmap valid.packed"
 
 echo "--- valid (--values dumps set bits) ---"
-run_read_bitmap "read-bitmap --values delete_bitmap_5.rbm"
+run_read_bitmap "read-bitmap --values valid.packed"
+
+echo "--- pack (every member, by name) ---"
+# A pack with two members: {3, 7} for all_1_1_0 and {5} for all_2_2_0.
+write_pack delete_bitmaps.packed "AAIAAAAAAAAACzBfYWxsXzFfMV8wQQAAAAAAAAAkAAAAAAAAAAswX2FsbF8yXzJfMGUAAAAAAAAAIgAAAAAAAABSQk0xAQAAABQAAAA6MAAAAQAAAAAAAQAQAAAAAwAHAENTi2pSQk0xAQAAABIAAAA6MAAAAQAAAAAAAAAQAAAABQDQRnOQ"
+run_read_bitmap "read-bitmap --values delete_bitmaps.packed"
 
 echo "--- bad magic ---"
-# Not the RBM1 magic. --query mode prints the error and returns 0, so assert on output.
-printf 'NOTRBM1XXXXXX' > "$workdir/bad_magic.rbm"
-run_read_bitmap "read-bitmap bad_magic.rbm" | grep -oE "magic:     BAD|not a delete-bitmap \(\.rbm\) file \(bad magic\)"
+# A member without the RBM1 magic. --query mode prints the error and returns 0, so assert on output.
+write_pack bad_magic.packed "AAEAAAAAAAAACzBfYWxsXzFfMV8wJQAAAAAAAAANAAAAAAAAAE5PVFJCTTFYWFhYWFg="
+run_read_bitmap "read-bitmap bad_magic.packed" | grep -oE "magic:     BAD|not a delete bitmap \(bad magic\)"
 
 echo "--- truncated header ---"
-# Fewer than the 16-byte minimum header.
-printf 'RBM' > "$workdir/trunc.rbm"
-run_read_bitmap "read-bitmap trunc.rbm" | grep -oE "not a delete-bitmap \(\.rbm\) file \(truncated: 3 bytes, need at least a 16-byte header\)"
+# A member shorter than the 16-byte minimum header.
+write_pack trunc.packed "AAEAAAAAAAAACzBfYWxsXzFfMV8wJQAAAAAAAAADAAAAAAAAAFJCTQ=="
+run_read_bitmap "read-bitmap trunc.packed" | grep -oE "not a delete bitmap \(truncated: 3 bytes, need at least a 16-byte header\)"
 
 echo "--- unsupported version ---"
-# Valid RBM1 magic, version 99: rejected before the body buffer is allocated.
-printf 'RBM1\x63\x00\x00\x00\x08\x00\x00\x00' > "$workdir/bad_version.rbm"
-run_read_bitmap "read-bitmap bad_version.rbm" | grep -oE "version:   99 \(UNSUPPORTED\)|unsupported delete-bitmap version 99"
+# A member with the RBM1 magic and version 99: rejected before the body buffer is allocated.
+write_pack bad_version.packed "AAEAAAAAAAAACzBfYWxsXzFfMV8wJQAAAAAAAAAMAAAAAAAAAFJCTTFjAAAACAAAAA=="
+run_read_bitmap "read-bitmap bad_version.packed" | grep -oE "version:   99 \(UNSUPPORTED\)|unsupported delete-bitmap version 99"
 
 echo "--- missing file ---"
 # Reported up front, before any read.
-run_read_bitmap "read-bitmap no_such_file.rbm" | grep -oE "does not exist"
+run_read_bitmap "read-bitmap no_such_file.packed" | grep -oE "does not exist"
