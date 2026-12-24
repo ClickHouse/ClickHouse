@@ -16,6 +16,7 @@ FP_TABLE="storage_merge_schema_inference_table_pause"
 KILL_QID="merge_structure_kill_${CLICKHOUSE_DATABASE}_$$"
 BREAK_QID="merge_structure_break_${CLICKHOUSE_DATABASE}_$$"
 TABLE_QID="merge_structure_table_${CLICKHOUSE_DATABASE}_$$"
+JSON_QID="merge_structure_json_${CLICKHOUSE_DATABASE}_$$"
 HIDDEN_DB="${CLICKHOUSE_DATABASE}_hidden"
 DEST_DB="${CLICKHOUSE_DATABASE}_dest"
 BLIND_USER="merge_structure_blind_${CLICKHOUSE_DATABASE}"
@@ -40,7 +41,7 @@ function cleanup()
     $CLICKHOUSE_CLIENT --query "
         SYSTEM DISABLE FAILPOINT ${FP};
         SYSTEM DISABLE FAILPOINT ${FP_TABLE};
-        KILL QUERY WHERE query_id IN ('${KILL_QID}', '${BREAK_QID}', '${TABLE_QID}') FORMAT Null;
+        KILL QUERY WHERE query_id IN ('${KILL_QID}', '${BREAK_QID}', '${TABLE_QID}', '${JSON_QID}') FORMAT Null;
         DROP DATABASE IF EXISTS ${HIDDEN_DB};
         DROP DATABASE IF EXISTS ${DEST_DB};
         DROP USER IF EXISTS ${BLIND_USER};
@@ -104,6 +105,60 @@ $CLICKHOUSE_CLIENT --max_rows_to_read 0 --query "
     SYSTEM FLUSH LOGS query_log;
     SELECT count() FROM system.query_log
     WHERE query_id = '${KILL_QID}' AND current_database = currentDatabase() AND exception_code = 394;
+"
+
+# ---- KILL QUERY has to land inside the walks under a JSON typed path ----
+# The names under a typed path are listed and resolved by walks of their own, apart from the column's
+# stream walk. The same type as a plain column is too cheap to reach a ${FP} poll, so every poll in
+# this arm comes from those walks.
+WIDE="Tuple("
+for i in $(seq 1 20); do WIDE="${WIDE}a${i} Array(Int32)"; [ "$i" -lt 20 ] && WIDE="${WIDE}, "; done
+WIDE="${WIDE})"
+$CLICKHOUSE_CLIENT --query "
+    DROP TABLE IF EXISTS wide0;
+    DROP TABLE IF EXISTS json0;
+    CREATE TABLE wide0 (k UInt32, c ${WIDE}) ENGINE = MergeTree ORDER BY k;
+    CREATE TABLE json0 (k UInt32, c JSON(a ${WIDE})) ENGINE = MergeTree ORDER BY k;
+    SYSTEM ENABLE FAILPOINT ${FP};
+"
+
+# With the failpoint enabled, a poll would pause this DESCRIBE until the timeout.
+wide_rc=0
+timeout 30 $CLICKHOUSE_CLIENT --query "DESCRIBE TABLE merge(currentDatabase(), '^wide0\$') FORMAT Null" > /dev/null 2>&1 || wide_rc=$?
+if [ "$wide_rc" -ne 0 ]; then
+    echo "FAIL: the plain column reached a poll (status ${wide_rc}), so this arm proves nothing"
+fi
+
+$CLICKHOUSE_CLIENT --query_id="${JSON_QID}" \
+    --query "DESCRIBE TABLE merge(currentDatabase(), '^json0\$') FORMAT Null" > /dev/null 2>&1 &
+JSON_PID=$!
+
+if ! timeout 30 $CLICKHOUSE_CLIENT --query "
+        SYSTEM WAIT FAILPOINT ${FP} PAUSE;
+        KILL QUERY WHERE query_id = '${JSON_QID}' FORMAT Null;
+        SYSTEM NOTIFY FAILPOINT ${FP};
+    " > /dev/null 2>&1; then
+    echo "FAIL: structure inference never polled under the JSON typed path"
+fi
+
+json_wait_rc=0
+timeout 3 $CLICKHOUSE_CLIENT --query "SYSTEM WAIT FAILPOINT ${FP} PAUSE" > /dev/null 2>&1 || json_wait_rc=$?
+if [ "$json_wait_rc" -eq 0 ]; then
+    echo "FAIL: the typed path walks polled again after the query was cancelled"
+elif [ "$json_wait_rc" -eq 124 ]; then
+    echo "cancelled: structure inference stopped under a JSON typed path"
+else
+    echo "FAIL: the wait failed with status ${json_wait_rc}"
+fi
+
+$CLICKHOUSE_CLIENT --query "SYSTEM DISABLE FAILPOINT ${FP}"
+timeout 30 tail --pid="${JSON_PID}" -f /dev/null
+wait "${JSON_PID}" 2>/dev/null ||:
+
+$CLICKHOUSE_CLIENT --max_rows_to_read 0 --query "
+    SYSTEM FLUSH LOGS query_log;
+    SELECT count() FROM system.query_log
+    WHERE query_id = '${JSON_QID}' AND current_database = currentDatabase() AND exception_code = 394;
 "
 
 # ---- timeout_overflow_mode = 'break' must abort too ----

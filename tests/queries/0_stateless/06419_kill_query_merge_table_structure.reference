@@ -1,6 +1,8 @@
 0
 cancelled: structure inference stopped inside one column
 1
+cancelled: structure inference stopped under a JSON typed path
+1
 break mode: structure inference stopped inside one column
 break mode client status: 159
 break mode failed inside the Merge structure inference

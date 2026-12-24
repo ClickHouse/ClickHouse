@@ -4,6 +4,7 @@
 #include <Interpreters/CancellationBudget.h>
 #include <Common/Exception.h>
 #include <Common/typeid_cast.h>
+#include <base/scope_guard.h>
 
 #include <algorithm>
 #include <optional>
@@ -31,6 +32,16 @@ using SubstreamPath = ISerialization::SubstreamPath;
 /// One unit of enumeration work constructs several serializations, so it costs far more than the
 /// cheapest loop `units_per_check` is calibrated for: this polls once per 256 units.
 constexpr size_t cancellation_units_per_substream = CancellationBudget::units_per_check / 256;
+
+/// Set while a `forEachSubcolumn` given a budget runs. The nested walks it causes on this thread, for the
+/// names a type declares but resolves from the data (the typed paths of a JSON), charge it too.
+thread_local CancellationBudget * current_budget = nullptr;
+
+void chargeCurrentBudget(size_t units)
+{
+    if (current_budget)
+        current_budget->chargeUnits(units);
+}
 
 struct Subcolumn
 {
@@ -66,13 +77,11 @@ void forEachSubcolumnCandidate(
     const SubstreamData & data,
     size_t initial_array_level,
     Visitor && visit,
-    bool enumerate_dynamic_streams,
-    CancellationBudget * budget = nullptr)
+    bool enumerate_dynamic_streams)
 {
     ISerialization::StreamCallback callback = [&](const auto & path)
     {
-        if (budget)
-            budget->chargeUnits(cancellation_units_per_substream);
+        chargeCurrentBudget(cancellation_units_per_substream);
 
         for (size_t i = 0; i < path.size(); ++i)
         {
@@ -193,7 +202,7 @@ std::unique_ptr<IDataType::SubcolumnInfo> resolveKnownDynamicSubcolumn(
 
 /// One entry per name: a declared name replaces one already found, so nothing can be emitted before
 /// the walk ends.
-std::vector<Subcolumn> collectSubcolumns(const SubstreamData & data, size_t initial_array_level, CancellationBudget * budget = nullptr)
+std::vector<Subcolumn> collectSubcolumns(const SubstreamData & data, size_t initial_array_level)
 {
     std::vector<Subcolumn> subcolumns;
     std::unordered_map<String, size_t> position_by_name;
@@ -237,7 +246,7 @@ std::vector<Subcolumn> collectSubcolumns(const SubstreamData & data, size_t init
         }
     };
 
-    forEachSubcolumnCandidate(data, initial_array_level, collect, /*enumerate_dynamic_streams=*/ false, budget);
+    forEachSubcolumnCandidate(data, initial_array_level, collect, /*enumerate_dynamic_streams=*/ false);
 
     /// The same for the type itself, which has no substream to hang the names off.
     if (data.type)
@@ -263,12 +272,16 @@ void forEachSubcolumn(const SubstreamData & data, const SubcolumnPathCallback & 
 void forEachSubcolumn(
     const SubstreamData & data, const IDataType::SubcolumnCallback & callback, size_t initial_array_level, CancellationBudget * budget)
 {
-    for (const auto & subcolumn : collectSubcolumns(data, initial_array_level, budget))
+    CancellationBudget * const previous_budget = current_budget;
+    if (budget)
+        current_budget = budget;
+    SCOPE_EXIT({ current_budget = previous_budget; });
+
+    for (const auto & subcolumn : collectSubcolumns(data, initial_array_level))
     {
         /// A type whose substream tree is one long path produces a single stream callback, and
         /// `createFromPath` reapplies every preceding creator, so one subcolumn costs its path length.
-        if (budget)
-            budget->chargeUnits(cancellation_units_per_substream * subcolumn.path.size());
+        chargeCurrentBudget(cancellation_units_per_substream * subcolumn.path.size());
 
         callback(
             subcolumn.path,
