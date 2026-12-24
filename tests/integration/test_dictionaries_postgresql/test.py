@@ -457,9 +457,10 @@ def test_postgres_dict_attribute_with_double_quote(started_cluster):
     cursor = conn.cursor()
 
     cursor.execute(
-        'CREATE TABLE IF NOT EXISTS test_quoted_attribute (key Text PRIMARY KEY, "v""al" Text);'
+        'CREATE TABLE IF NOT EXISTS test_quoted_attribute (key Text PRIMARY KEY, "v""al" Text, '
+        '"Order ID" bigint, r$code bigint);'
     )
-    cursor.execute("INSERT INTO test_quoted_attribute VALUES ('k', 'found it');")
+    cursor.execute("INSERT INTO test_quoted_attribute VALUES ('k', 'found it', 73, 42);")
 
     query = node1.query
     query(
@@ -467,7 +468,9 @@ def test_postgres_dict_attribute_with_double_quote(started_cluster):
     CREATE DICTIONARY test_dict_quoted_attribute
     (
         key String,
-        `v"al` String DEFAULT ''
+        `v"al` String DEFAULT '',
+        total Int64 EXPRESSION "Order ID" + r$code,
+        raw_code Int64 EXPRESSION '"r$code"'
     )
     PRIMARY KEY key
     LAYOUT(COMPLEX_KEY_DIRECT())
@@ -485,6 +488,11 @@ def test_postgres_dict_attribute_with_double_quote(started_cluster):
         """SELECT dictGet('test_dict_quoted_attribute', 'v"al', tuple('k'))"""
     )
     assert result == "found it\n", f"Unexpected result: {result!r}"
+
+    result = query(
+        "SELECT dictGet('test_dict_quoted_attribute', ('total', 'raw_code'), tuple('k'))"
+    )
+    assert result == "(115,42)\n"
 
     query("DROP DICTIONARY test_dict_quoted_attribute;")
     cursor.execute("DROP TABLE test_quoted_attribute;")
