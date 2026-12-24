@@ -2,3 +2,6 @@ initial load: 90
 after a refresh that loads no part: 90
 after a refresh that loads a part without a mask: 95
 direct count: 95
+trivial count before the merge: 0
+after the writer merges away the masked part: 95
+trivial count after the merge: 1
