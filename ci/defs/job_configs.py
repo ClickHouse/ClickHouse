@@ -670,7 +670,7 @@ class JobConfigs:
                 ArtifactNames.RPM_AMD_RELEASE,
                 ArtifactNames.TGZ_AMD_RELEASE,
             ],
-            runs_on=RunnerLabels.AMD_LARGE,
+            runs_on=RunnerLabels.AMD_MEDIUM_CPU,
             timeout=3 * 3600,
         ),
         Job.ParamSet(
@@ -724,7 +724,7 @@ class JobConfigs:
         Job.ParamSet(
             parameter=BuildTypes.AMD_RELEASE_PERFORMANCE_REFERENCE,
             provides=[ArtifactNames.CH_AMD_RELEASE_PERFORMANCE_REFERENCE],
-            runs_on=RunnerLabels.AMD_LARGE,
+            runs_on=RunnerLabels.AMD_MEDIUM_CPU,
             timeout=3 * 3600,
         ),
         Job.ParamSet(
@@ -834,7 +834,7 @@ class JobConfigs:
             # arch-independent, so nothing else about the job changes.
             parameter=BuildTypes.AMD_WINDOWS,
             provides=[ArtifactNames.CH_AMD_WINDOWS],
-            runs_on=RunnerLabels.AMD_LARGE,
+            runs_on=RunnerLabels.AMD_MEDIUM_CPU,
         ),
     )
     # tests/fuzz/build.sh runs as a POST_BUILD step of the `fuzzers` target and
@@ -1509,7 +1509,7 @@ class JobConfigs:
         # aarch64 MSan reports uninitialized values in fiber code that x86-64 MSan finds clean.
         Job.ParamSet(
             parameter="amd_msan",
-            runs_on=RunnerLabels.AMD_LARGE,
+            runs_on=RunnerLabels.AMD_MEDIUM_CPU,
             requires=[ArtifactNames.UNITTEST_AMD_MSAN],
         ),
         Job.ParamSet(
@@ -1526,7 +1526,7 @@ class JobConfigs:
         ),
         Job.ParamSet(
             parameter="amd_msan, function_prop_fuzzer",
-            runs_on=RunnerLabels.AMD_LARGE,
+            runs_on=RunnerLabels.AMD_MEDIUM_CPU,
             requires=[ArtifactNames.UNITTEST_AMD_MSAN],
             command=_fuzzer_command,
         ),
@@ -1550,7 +1550,7 @@ class JobConfigs:
         ),
         Job.ParamSet(
             parameter="amd_msan, wyrd",
-            runs_on=RunnerLabels.AMD_LARGE,
+            runs_on=RunnerLabels.AMD_MEDIUM_CPU,
             requires=[ArtifactNames.WYRD_UNITTEST_AMD_MSAN],
             command=_wyrd_command,
         ),
@@ -1720,14 +1720,14 @@ class JobConfigs:
                 ArtifactNames.CH_AMD_LLVM_COVERAGE_BUILD,
                 ArtifactNames.UNITTEST_LLVM_COVERAGE,
             ],
-            runs_on=RunnerLabels.AMD_LARGE,
+            runs_on=RunnerLabels.AMD_MEDIUM_CPU,
         ),
     )
 
     unittest_llvm_coverage_job = common_unit_test_job_config.parametrize(
         Job.ParamSet(
             parameter="amd_llvm_coverage",
-            runs_on=RunnerLabels.AMD_LARGE,
+            runs_on=RunnerLabels.AMD_MEDIUM_CPU,
             requires=[ArtifactNames.UNITTEST_LLVM_COVERAGE],
             provides=[ArtifactNames.LLVM_COVERAGE_FILE],
         ),
