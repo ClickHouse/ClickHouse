@@ -1,8 +1,8 @@
 --- A new table: the rows of the second partition cannot be written
-what is left: 0 files
+what is left: ./sym 13, symbols: good
 --- The first INSERT into a new table: the second column cannot be written
-what is left: 0 and 0 files
-directories: 0
+what is left: ./sym 10 and ./sym 10
+of all three queries: ./first/ ./first/sym 10 ./first_partitioned/ ./first_partitioned/sym 10 ./new/ ./new/sym 13
 --- A table with rows: a partition that exists, a new partition, and a partition whose rows cannot be written
 ./2024.01.01/
 ./2024.01.01/t/

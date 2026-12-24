@@ -51,6 +51,8 @@ do
         INSERT INTO new_table VALUES ('2024-01-01', 'a', ['p'], 1), ('2024-01-02', 'b', ['q', 'r'], 2); -- { serverError FAULT_INJECTED }
         SYSTEM DISABLE FAILPOINT kdb_fail_after_first_table_of_block;
     "
+    # The list of symbols of the database stays with the symbols of the rows: another program can refer to them
+    # as soon as they are in the file.
     echo "what is left: $(files "$DIR/new_$COMPRESSION" | tr '\n' ' ' | sed 's/ $//')"
 
     $CLICKHOUSE_CLIENT --enable_kdb 1 -q "
