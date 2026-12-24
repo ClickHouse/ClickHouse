@@ -27,6 +27,7 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/HashTable/HashMap.h>
 #include <Common/HashTable/HashTableKeyHolder.h>
+#include <Common/UTF8Helpers.h>
 #include <base/unaligned.h>
 #include <bit>
 #include <cmath>
@@ -90,9 +91,20 @@ struct StatisticsNumeric
         ? std::numeric_limits<T>::infinity() : std::numeric_limits<T>::max();
     T max = std::numeric_limits<T>::has_infinity
         ? -std::numeric_limits<T>::infinity() : std::numeric_limits<T>::lowest();
+    /// NaN is excluded from float min/max, so the bounds alone cannot tell a NaN-free column from one
+    /// whose NaNs were skipped; parquet.thrift requires this count for float types even when it is zero.
+    Int64 nan_count = 0;
 
     void add(SourceType x)
     {
+        if constexpr (is_floating_point<T>)
+        {
+            if (std::isnan(static_cast<T>(x)))
+            {
+                ++nan_count;
+                return;
+            }
+        }
         min = std::min(min, static_cast<T>(x));
         max = std::max(max, static_cast<T>(x));
     }
@@ -101,6 +113,7 @@ struct StatisticsNumeric
     {
         min = std::min(min, s.min);
         max = std::max(max, s.max);
+        nan_count += s.nan_count;
     }
 
     void clear() { *this = {}; }
@@ -108,6 +121,9 @@ struct StatisticsNumeric
     parq::Statistics get(const WriteOptions &)
     {
         parq::Statistics s;
+        /// Set before the empty check: an all-NaN column has no min/max but still has a count.
+        if constexpr (is_floating_point<T>)
+            s.__set_nan_count(nan_count);
         if (min > max) // empty
             return s;
         s.__isset.min_value = s.__isset.max_value = true;
@@ -271,14 +287,21 @@ struct StatisticsStringRef
         parq::Statistics s;
         if (min.ptr == nullptr)
             return s;
-        if (static_cast<size_t>(min.len) <= options.max_statistics_size
-            && static_cast<size_t>(max.len) <= options.max_statistics_size)
+        const size_t limit = options.max_statistics_size;
+        std::string_view min_value(reinterpret_cast<const char *>(min.ptr), static_cast<size_t>(min.len));
+        std::string_view max_value(reinterpret_cast<const char *>(max.ptr), static_cast<size_t>(max.len));
+        std::optional<std::string> max_bound;
+        if (max_value.size() > limit)
         {
-            s.__set_min_value(std::string(reinterpret_cast<const char *>(min.ptr), static_cast<size_t>(min.len)));
-            s.__set_max_value(std::string(reinterpret_cast<const char *>(max.ptr), static_cast<size_t>(max.len)));
-            s.__set_is_min_value_exact(true);
-            s.__set_is_max_value_exact(true);
+            max_bound = UTF8::truncateStringUpperBound(max_value, limit);
+            /// No shorter upper bound exists (e.g. a prefix of only 0xFF bytes).
+            if (!max_bound)
+                return s;
         }
+        s.__set_min_value(std::string(UTF8::truncateStringLowerBound(min_value, limit)));
+        s.__set_max_value(max_bound ? *max_bound : std::string(max_value));
+        s.__set_is_min_value_exact(min_value.size() <= limit);
+        s.__set_is_max_value_exact(max_value.size() <= limit);
         return s;
     }
 
@@ -2044,6 +2067,12 @@ void writeColumnImpl(
                 s.indexes.column_index.__isset.null_counts = true;
                 s.indexes.column_index.null_counts.emplace_back(page_stats.null_count);
             }
+            if (page_stats.__isset.nan_count)
+            {
+                /// Note: set for a float column and for no other, so also equal across pages.
+                s.indexes.column_index.__isset.nan_counts = true;
+                s.indexes.column_index.nan_counts.emplace_back(page_stats.nan_count);
+            }
             s.indexes.column_index.null_pages.push_back(all_null_page);
         }
 
@@ -2903,13 +2932,9 @@ void writeFileFooter(FileWriteState & file,
             geo->set("columns", columns);
             geo->set("primary_column", geo_columns_metadata[0].first);
 
-            std::ostringstream // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-                oss;
-            Poco::JSON::Stringifier::stringify(geo, oss, 4);
-
             parq::KeyValue key_value;
             key_value.__set_key("geo");
-            key_value.__set_value(oss.str());
+            key_value.__set_value(Poco::JSON::Stringifier::stringify(geo, 4));
 
             meta.key_value_metadata.push_back(std::move(key_value));
             meta.__isset.key_value_metadata = true;

@@ -8,6 +8,7 @@
 #include <Core/Block.h>
 #include <Core/Names.h>
 #include <Columns/IColumn.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Storages/MergeTree/MergeTreeDataPartChecksum.h>
 
 #include <memory>
@@ -21,6 +22,7 @@ namespace DB
 
 class IDataPartStorage;
 struct StorageInMemoryMetadata;
+enum class UniqueKeyConflictAction : uint8_t;
 
 using StorageMetadataPtr = std::shared_ptr<const StorageInMemoryMetadata>;
 
@@ -30,8 +32,8 @@ class SSTIndexWriter;
 /// Streaming writer for the per-part UNIQUE KEY dense-index SST.
 ///
 /// Output: `unique_key_index.sst`, a single-file RocksDB SST containing
-/// `(encoded_key -> row_number_be32)` entries with an embedded ~1% FPR
-/// bloom filter (`NewBloomFilterPolicy(10)`). Instead of staging a local
+/// `(encoded_key -> row_number_be32)` entries with an embedded bloom
+/// filter (~1% FPR at the expected key count). Instead of staging a local
 /// temp file, RocksDB is driven through a custom `rocksdb::Env` whose
 /// writable file forwards every byte into the part storage's
 /// `WriteBuffer` (`part_storage.writeFile`). The target file is opened
@@ -72,14 +74,28 @@ public:
         bool fsync,
         ContextPtr context);
 
-    /// INSERT-path wrapper: validates storage type, then delegates to `write`.
+    /// The encoded unique keys in ascending order, with the part offset of each.
+    struct SortedKeys
+    {
+        VectorWithMemoryTracking<String> encoded;
+        std::vector<UInt32> part_offsets;
+    };
+
+    /// INSERT path, before the part's columns are written: encodes and orders the block's unique keys. A key the
+    /// block repeats keeps one row by `action`; the other rows are removed from `block`, which is then left in part
+    /// order with `permutation` null.
+    static SortedKeys sortKeysOnInsert(
+        Block & block,
+        IColumn::Permutation *& permutation,
+        const StorageMetadataPtr & metadata_snapshot,
+        UInt64 max_encoded_size,
+        UniqueKeyConflictAction action);
+
+    /// INSERT-path wrapper: validates storage type, then writes `keys` as `write` does.
     /// The caller (`MergeTreeDataWriter`) must check `hasUniqueKey()` before calling.
     static UInt64 writeDenseIndexOnInsert(
         IDataPartStorage & storage,
-        const StorageMetadataPtr & metadata_snapshot,
-        const Block & block,
-        const IColumn::Permutation * permutation,
-        UInt64 max_encoded_size,
+        const SortedKeys & keys,
         MergeTreeDataPartChecksums & out_checksums,
         bool fsync,
         ContextPtr context);
@@ -114,8 +130,9 @@ public:
     /// Streaming shape of the same contract: `addEncoded` rows, then `finish`.
     /// Dropping the writer without `finish` (error path) cancels the
     /// (unfinalized) `WriteBuffer` and removes the file, so no partial
-    /// `.sst` is committed.
-    explicit SSTIndexWriter(IDataPartStorage & part_storage, ContextPtr context);
+    /// `.sst` is committed. `expected_keys` (0 if unknown) sizes the bloom filter up front, so the writer keeps
+    /// no hash per key; more keys than that raise its false positive rate.
+    explicit SSTIndexWriter(IDataPartStorage & part_storage, ContextPtr context, size_t expected_keys = 0);
     ~SSTIndexWriter();
 
     SSTIndexWriter(const SSTIndexWriter &) = delete;

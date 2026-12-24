@@ -243,7 +243,7 @@ In summary, while sync and normalize processes are terminated during a pause, it
 
 ### Why is the `_peerdb_raw_mirror_*` table so large, and how do I limit it? {#raw-mirror-table-retention}
 
-A CDC ClickPipe first writes change events to a raw table named `_peerdb_raw_mirror_<pipe id>` in the destination database, then normalizes them into the target tables. ClickPipes doesn't truncate this table. New raw tables are created with a default TTL. Raw tables of older pipes may have no TTL and keep every event. Check which applies with `SHOW CREATE TABLE`, and add or change the TTL with:
+A CDC ClickPipe first writes change events to a raw table named `_peerdb_raw_mirror_<pipe id>` in the destination database, then normalizes them into the target tables. ClickPipes doesn't truncate this table. New raw tables are created with a default TTL of 90 days. Raw tables of older pipes may have no TTL and keep every event. Check which applies with `SHOW CREATE TABLE`, and add or change the TTL with:
 
 ```sql
 ALTER TABLE <db>._peerdb_raw_mirror_<id>
@@ -308,6 +308,8 @@ If you're creating a publication manually instead of letting ClickPipes manage i
 
 For manually created publications, please add any tables you want to the publication before adding them to the pipe.
 </Tip>
+
+On Postgres 19 and later, a publication can leave tables out with `FOR ALL TABLES EXCEPT (TABLE ...)`. Postgres doesn't publish changes for an excluded table, so ClickPipes doesn't let you select it, and rejects a ClickPipe or a resync that includes it.
 
 <Warning>
 If you're replicating from a Postgres read replica/hot standby, you will need to create your own publication on the primary instance, which will automatically propagate to the standby. The ClickPipe won't be able to manage the publication in this case as you're unable to create publications on a standby.
@@ -391,6 +393,21 @@ The `invalid snapshot identifier` error occurs when there is a connection drop b
 It is recommended that you don't carry out any disruptive operations like upgrades or restarts on your Postgres database while Initial Load is in progress and ensure that the network connection to your database is stable.
 
 To resolve this issue, you can trigger a resync from the ClickPipes UI. This will restart the initial load process from the beginning.
+
+### My ClickPipe failed with an initial load progress timeout. What should I do? {#initial-load-progress-timeout}
+
+The initial load fails with this error if no partition completes within 72 hours.
+
+By default, the Postgres ClickPipe partitions a table by [CTID](/integrations/clickpipes/postgres/parallel-initial-load#ctid-pg-snapshot) during parallel initial load and splits the table into block ranges of equal size. If initial load progress times out, check for these causes:
+
+- The source database is slow to return rows. Verify that reads are not throttled.
+- The table has many dead rows, which makes the CTID partitions uneven.
+- The source runs Postgres 13 or older, or the table is a compressed TimescaleDB hypertable. ClickPipes can't partition these tables by CTID, so it falls back to a single partition snapshot.
+- The table uses a custom partition key that isn't indexed.
+
+To resolve the last three causes, select a custom partition key column in the table picker. The column should be an indexed integer or timestamp column.
+
+After you resolve the cause, [resync the ClickPipe](/integrations/clickpipes/postgres/resync). This will restart the initial load process from the beginning.
 
 ### What happens if I drop a publication in Postgres? {#what-happens-if-i-drop-a-publication-in-postgres}
 
