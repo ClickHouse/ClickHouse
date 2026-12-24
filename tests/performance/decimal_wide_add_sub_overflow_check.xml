@@ -1,0 +1,35 @@
+<test>
+    <settings>
+        <max_threads>1</max_threads>
+        <decimal_check_overflow>1</decimal_check_overflow>
+    </settings>
+
+    <create_query>
+        CREATE TABLE t_decimal_wide
+        (
+            d128 Decimal(30, 4), e128 Decimal(30, 4), p128 Decimal(30, 4), q128 Decimal(30, 4),
+            d256 Decimal(45, 6), e256 Decimal(45, 6)
+        ) ENGINE = Memory
+    </create_query>
+
+    <!-- d and e have values of both signs, p and q are positive. -->
+    <fill_query>
+        INSERT INTO t_decimal_wide SELECT
+            CAST(toInt64(cityHash64(number, 6) % 100000000000) - 50000000000, 'Decimal(30, 4)') / 10000,
+            CAST(toInt64(cityHash64(number, 9) % 100000000000) - 50000000000, 'Decimal(30, 4)') / 10000,
+            CAST(cityHash64(number, 16) % 100000000000, 'Decimal(30, 4)') / 10000,
+            CAST(cityHash64(number, 19) % 100000000000, 'Decimal(30, 4)') / 10000,
+            CAST(toInt64(cityHash64(number, 7) % 1000000000000000) - 500000000000000, 'Decimal(45, 6)') / 1000000,
+            CAST(toInt64(cityHash64(number, 10) % 1000000000000000) - 500000000000000, 'Decimal(45, 6)') / 1000000
+        FROM numbers(10000000)
+    </fill_query>
+
+    <query>SELECT count() FROM t_decimal_wide WHERE NOT ignore(d128 + e128)</query>
+    <query>SELECT count() FROM t_decimal_wide WHERE NOT ignore(d128 - e128)</query>
+    <query>SELECT count() FROM t_decimal_wide WHERE NOT ignore(p128 + q128)</query>
+    <query>SELECT count() FROM t_decimal_wide WHERE NOT ignore(d256 + e256)</query>
+    <query>SELECT count() FROM t_decimal_wide WHERE NOT ignore(d256 - e256)</query>
+    <query>SELECT sum(d128 - e128) FROM t_decimal_wide FORMAT Null</query>
+
+    <drop_query>DROP TABLE IF EXISTS t_decimal_wide</drop_query>
+</test>
