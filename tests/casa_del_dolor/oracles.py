@@ -277,6 +277,10 @@ class ElOraculoDeTablas:
         " AND NOT (type IN ('MUTATE_PART', 'MERGE_PARTS') AND "
         f"toUInt32OrZero(extract(last_exception, '^Code: ([0-9]+)[.]')) IN {DATA_FUNCTION_ERRORS} AND "
         "last_exception LIKE '%while executing%FUNCTION%')"
+        # A merge or mutation casts each column of a part it reads to the current type, which fails on every retry when a value in a `Variant`
+        # or `Dynamic` column has a type that cannot be cast to it, e.g. `Bool` to `JSON` (`TYPE_MISMATCH`)
+        " AND NOT (type IN ('MUTATE_PART', 'MERGE_PARTS') AND startsWith(last_exception, 'Code: 53.') AND "
+        "last_exception LIKE '%while executing \\'FUNCTION _CAST(%(while reading from part %')"
         # A replicated CLEANUP merge assigned while `allow_experimental_replacing_merge_with_cleanup` was on
         # fails on every retry once the setting is turned off, which BuzzHouse does with `ALTER ... MODIFY SETTING`
         " AND NOT (startsWith(last_exception, 'Code: 344.') AND last_exception LIKE '%merges with CLEANUP are not allowed%')"
@@ -295,6 +299,8 @@ class ElOraculoDeTablas:
     UNEXPECTED_PART_ERROR = (
         f"exception != '' AND error NOT IN (236, 710) AND error NOT IN {DATA_CONVERSION_ERRORS} "
         f"AND NOT (error IN {DATA_FUNCTION_ERRORS} AND exception LIKE '%while executing%FUNCTION%') "
+        # The same cast of a part read by a merge or mutation, see UNEXPECTED_QUEUE_ERROR
+        "AND NOT (error = 53 AND exception LIKE '%while executing \\'FUNCTION _CAST(%(while reading from part %') "
         "AND NOT (error = 241 AND exception LIKE '%fault injected%') "
         # A merge or mutation that fetches its result logs the Keeper faults injected into its part commit
         "AND NOT (error = 999 AND match(exception, 'Fault injected [(](before|after) part commit[)]')) "

@@ -1549,6 +1549,10 @@ void FuzzConfig::validateClickHouseHealth()
         + data_conversion_errors + ") "
         + R"(AND NOT ("type" IN ('MUTATE_PART', 'MERGE_PARTS') AND toUInt32OrZero(extract("last_exception", '^Code: ([0-9]+)[.]')) IN )"
         + data_function_errors + " AND \"last_exception\" LIKE '%while executing%FUNCTION%') "
+        /// A merge or mutation casts each column of a part it reads to the current type, which fails on every retry when a value in a
+        /// `Variant` or `Dynamic` column has a type that cannot be cast to it, e.g. `Bool` to `JSON` (`TYPE_MISMATCH`)
+        + R"(AND NOT ("type" IN ('MUTATE_PART', 'MERGE_PARTS') AND startsWith("last_exception", 'Code: 53.') AND )"
+          R"("last_exception" LIKE '%while executing \'FUNCTION _CAST(%(while reading from part %') )"
         /// A replicated CLEANUP merge assigned while `allow_experimental_replacing_merge_with_cleanup` was on
         /// fails on every retry once the setting is turned off, which BuzzHouse does with `ALTER ... MODIFY SETTING`
         + R"(AND NOT (startsWith("last_exception", 'Code: 344.') AND "last_exception" LIKE '%merges with CLEANUP are not allowed%'))"
@@ -1567,6 +1571,8 @@ void FuzzConfig::validateClickHouseHealth()
     /// A merge or mutation cancelled by `SYSTEM STOP MERGES`, `KILL MUTATION`, `TRUNCATE` or a partition operation is retried, not failed
     static const String unexpected_part_error = "exception != '' AND error NOT IN (236, 710) AND error NOT IN " + data_conversion_errors
         + " AND NOT (error IN " + data_function_errors + " AND exception LIKE '%while executing%FUNCTION%')"
+        /// The same cast of a part read by a merge or mutation, see `unexpected_queue_error`
+        + " AND NOT (error = 53 AND exception LIKE '%while executing \\'FUNCTION _CAST(%(while reading from part %')"
         + " AND NOT (error = 241 AND exception LIKE '%fault injected%')"
         /// A merge or mutation that fetches its result logs the Keeper faults injected into its part commit
         + " AND NOT (error = 999 AND match(exception, 'Fault injected [(](before|after) part commit[)]'))"
