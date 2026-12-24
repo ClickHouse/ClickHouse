@@ -169,16 +169,14 @@ private:
 
 using AlterConversionsPtr = std::shared_ptr<const AlterConversions>;
 
-/// A column of a part that gives the array sizes shared by the members of a `Nested`.
 struct NestedSizesSource
 {
     String name;
     String name_in_part;
 };
 
-/// The columns of `nested_name` (`Nested::extractTableName` of the name equals it) among the physical `columns` of the
-/// metadata that are arrays there, are stored in the part (`part_columns`, under the name a pending rename gives them)
-/// as arrays, and are not dropped by a pending mutation. In the order of `columns`.
+/// The members of `Nested` `nested_name` that give its array sizes in a part: arrays in `columns`, stored as arrays in
+/// `part_columns` (under the old name of a pending rename), not dropped by a pending mutation. In the order of `columns`.
 std::vector<NestedSizesSource> getNestedSizesSources(
     const String & nested_name,
     const ColumnsDescription & columns,

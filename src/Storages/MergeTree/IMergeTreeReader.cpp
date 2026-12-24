@@ -170,8 +170,7 @@ IMergeTreeReader::IMergeTreeReader(
         if (column_and_serialization_in_part.in_place_of_dropped)
             columns_read_in_place_of_dropped.insert(column_to_read.name);
 
-        /// A column missing from the part, or the sizes of a column read as the shared sizes of its `Nested`, see
-        /// `getStorageAndSubcolumnNameInPart`.
+        /// A missing column, or a sizes subcolumn read as the shared sizes of its `Nested` (`getStorageAndSubcolumnNameInPart`).
         if (share_nested_offsets_setting)
         {
             auto nested_name = Nested::extractTableName(column.getNameInStorage());
@@ -193,7 +192,6 @@ IMergeTreeReader::IMergeTreeReader(
                         }
                     }
 
-                    /// Only a column of the part gives sizes, under its name in the part or the name a pending rename gives it.
                     it->second = nested_names_in_part->contains(nested_name) && !getNestedSizesSourcesInPart(nested_name).empty();
                 }
                 if (!it->second)

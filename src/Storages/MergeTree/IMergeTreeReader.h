@@ -274,11 +274,9 @@ protected:
     NameSet columns_read_in_place_of_dropped;
 
     /// The names of the columns of `columns_to_read` that take no shared array sizes, because no column of the part gives
-    /// the sizes of their `Nested` (`getNestedSizesSources`): columns missing from the part, and a sizes subcolumn read as
-    /// the shared sizes of its `Nested`.
+    /// the sizes of their `Nested` (`getNestedSizesSources`): missing columns, and sizes subcolumns read as shared sizes.
     NameSet columns_without_sizes_source;
 
-    /// The columns of the part that give the array sizes of the `Nested` named @nested_name.
     [[nodiscard]] std::vector<NestedSizesSource> getNestedSizesSourcesInPart(const String & nested_name) const;
 
     /// Returns true if the column at position @pos in columns_to_read is a system column that was invalidated.
