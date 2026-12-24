@@ -6,7 +6,10 @@
 #include <Functions/IFunction.h>
 #include <Interpreters/MaterializedColumnDependencies.h>
 #include <Interpreters/RequiredSourceColumnsVisitor.h>
+#include <Interpreters/misc.h>
 #include <Parsers/ASTFunction.h>
+#include <Parsers/ASTIdentifier.h>
+#include <Parsers/ASTSubquery.h>
 #include <Storages/ColumnsDescription.h>
 #include <Storages/MergeTree/IMergeTreeDataPart.h>
 #include <Storages/StorageInMemoryMetadata.h>
@@ -60,10 +63,16 @@ bool isDeterminismDecidedByArguments(const String & function_name)
 /// Whether the expression contains only functions known to be deterministic. A function whose
 /// determinism depends on its arguments (`arrayReduce`), or a function that is not found by name
 /// (an executable user-defined function), is conservatively treated as non-deterministic.
+/// So is an expression that reads mutable external state: a subquery, or an `IN` operator whose
+/// right side names a table (`id IN allowed` with a `Set` table): the deterministic resolver of
+/// `in` does not mean the result stays the same after the table changes.
 bool hasOnlyDeterministicFunctions(const ASTPtr & expression, const ContextPtr & context)
 {
     if (!expression)
         return true;
+
+    if (expression->as<ASTSubquery>())
+        return false;
 
     if (const auto * function = expression->as<ASTFunction>())
     {
@@ -71,6 +80,14 @@ bool hasOnlyDeterministicFunctions(const ASTPtr & expression, const ContextPtr &
         {
             if (isDeterminismDecidedByArguments(function->name))
                 return false;
+
+            if (functionIsInOrGlobalInOperator(function->name) && function->arguments
+                && function->arguments->children.size() == 2)
+            {
+                const auto & set_argument = function->arguments->children[1];
+                if (set_argument->as<ASTIdentifier>() || set_argument->as<ASTTableIdentifier>())
+                    return false;
+            }
 
             /// Only the name: resolving it does not touch the dictionary for `dictGet` and the like.
             auto resolver = FunctionFactory::instance().tryGet(function->name, context);
