@@ -4,6 +4,7 @@ DROP TABLE IF EXISTS t_literal_nested_lc;
 CREATE TABLE t_literal_nested_lc (k Array(LowCardinality(String)), v UInt64)
 ENGINE = MergeTree ORDER BY k SETTINGS index_granularity = 64;
 INSERT INTO t_literal_nested_lc SELECT ['a'], number FROM numbers(100000);
+INSERT INTO t_literal_nested_lc SELECT ['b'], number FROM numbers(100);
 
 SET enable_parallel_replicas = 1, parallel_replicas_plan_based = 1, max_parallel_replicas = 3,
     cluster_for_parallel_replicas = 'test_cluster_one_shard_three_replicas_localhost',
@@ -16,6 +17,16 @@ SET enable_parallel_replicas = 1, parallel_replicas_plan_based = 1, max_parallel
 SELECT k, v FROM t_literal_nested_lc
 WHERE k IN (CAST(['a'], 'Array(LowCardinality(String))'))
 ORDER BY k DESC FORMAT Null;
+
+-- A singleton subquery shipped as values must give the same read direction on every replica.
+CREATE TABLE f_nested_lc (k Array(LowCardinality(String))) ENGINE = Memory AS SELECT ['a'];
+CREATE TABLE f_plain (k Array(String)) ENGINE = Memory AS SELECT ['a'];
+SELECT k, v FROM t_literal_nested_lc WHERE k IN (SELECT k FROM f_plain) ORDER BY k DESC FORMAT Null;
+SELECT k, v FROM t_literal_nested_lc WHERE k GLOBAL IN (SELECT k FROM f_plain) ORDER BY k DESC FORMAT Null;
+SELECT k, v FROM t_literal_nested_lc WHERE k IN (SELECT k FROM f_nested_lc) ORDER BY k DESC FORMAT Null;
+SELECT k, v FROM t_literal_nested_lc WHERE k GLOBAL IN (SELECT k FROM f_nested_lc) ORDER BY k DESC FORMAT Null;
+DROP TABLE f_nested_lc;
+DROP TABLE f_plain;
 
 -- The column is still fixed by the set, so a single server keeps reading in order of the key.
 DROP TABLE IF EXISTS t_literal_nested_lc_two;

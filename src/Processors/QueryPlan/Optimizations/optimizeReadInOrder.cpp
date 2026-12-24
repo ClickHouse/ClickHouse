@@ -360,7 +360,7 @@ bool equalsMatchesSeveralValues(
 
 /// Whether `set_node` is a ready set with exactly one element, like the right side of `x IN ('a')`,
 /// so that `probe IN set` fixes `probe` to a single value.
-/// Only `FutureSetFromTuple` is filled at planning time; sets from subqueries or storages are not.
+/// A subquery set shipped as values is already materialized when the initiator plans its local read.
 /// A `FutureSetFromTuple` may also be a shipped subquery set that kept the subquery's type,
 /// e.g. `d IN (SELECT 1.0)` for `d Decimal`. `Set::execute` converts the probe to the set key type,
 /// and this conversion may be non-injective, so require the key type to be the probe type
@@ -374,11 +374,21 @@ bool isSingleElementSetForProbe(const ActionsDAG::Node & set_node, const Actions
     if (!column_set)
         return false;
 
-    const auto * set_from_tuple = typeid_cast<const FutureSetFromTuple *>(column_set->getData().get());
-    if (!set_from_tuple)
-        return false;
+    const auto & future_set = column_set->getData();
+    if (!typeid_cast<const FutureSetFromTuple *>(future_set.get()))
+    {
+        /// A replica receives a materialized subquery as a tuple set. Apply the same decision
+        /// on the initiator for probes affected by stripping nested LowCardinality.
+        const auto * subquery = typeid_cast<const FutureSetFromSubquery *>(future_set.get());
+        if (!subquery || !subquery->isShippedAsValues())
+            return false;
 
-    auto set = set_from_tuple->get();
+        const auto nested = removeLowCardinalityAndNullable(probe.result_type);
+        if (nested->equals(*recursiveRemoveLowCardinality(nested)))
+            return false;
+    }
+
+    auto set = future_set->get();
     if (!set || !set->isCreated() || set->getTotalRowCount() != 1)
         return false;
 
@@ -388,8 +398,7 @@ bool isSingleElementSetForProbe(const ActionsDAG::Node & set_node, const Actions
     if (set_types.size() != 1)
         return false;
 
-    /// `Set::execute` removes `LowCardinality` from the probe at every level, and that does not change any value: only rows with
-    /// exactly the value of the set pass, so the probe is fixed. Compare the types without it.
+    /// LowCardinality at any level changes no value, and getElementsTypes has none.
     auto probe_type = removeNullable(recursiveRemoveLowCardinality(probe.result_type));
     auto set_type = removeLowCardinalityAndNullable(set_types.front());
     return probe_type->equals(*set_type);
