@@ -39,6 +39,8 @@ SELECT arrayStringConcat(arrayFilter(x -> x != '', groupArray(multiIf(
 FROM (EXPLAIN actions = 1 SELECT number, rowNumberInAllBlocks() AS r, toString(number) AS s FROM numbers(10) ORDER BY number DESC LIMIT 3);
 
 -- A top-N query over a skip index: the granules the index would skip are rows that `rowNumberInAllBlocks` must see.
+-- With parallel replicas, `rowNumberInAllBlocks` in the read numbers the rows of each replica separately.
+SET enable_parallel_replicas = 0;
 DROP TABLE IF EXISTS t_row_dependent_top_k;
 CREATE TABLE t_row_dependent_top_k (x UInt64, INDEX ix x TYPE minmax GRANULARITY 1)
 ENGINE = MergeTree ORDER BY tuple() SETTINGS index_granularity = 8, index_granularity_bytes = 10485760;
@@ -62,7 +64,7 @@ SELECT i FROM t_row_dependent_top_k_filter ORDER BY x DESC LIMIT 3;
 SELECT i FROM t_row_dependent_top_k_filter ORDER BY x DESC LIMIT 3 SETTINGS use_top_k_dynamic_filtering = 0;
 DROP ROW POLICY p_06412_top_k ON t_row_dependent_top_k_filter;
 -- Another PREWHERE still lets the index skip them.
-SELECT i FROM t_row_dependent_top_k_filter PREWHERE i % 5 = 0 ORDER BY x DESC LIMIT 3 SETTINGS enable_parallel_replicas = 0, log_comment = '06412_top_k_prewhere' FORMAT Null;
+SELECT i FROM t_row_dependent_top_k_filter PREWHERE i % 5 = 0 ORDER BY x DESC LIMIT 3 SETTINGS log_comment = '06412_top_k_prewhere' FORMAT Null;
 SYSTEM FLUSH LOGS query_log;
 SELECT read_rows < 60 FROM system.query_log
 WHERE current_database = currentDatabase() AND log_comment = '06412_top_k_prewhere' AND type = 'QueryFinish' AND event_date >= yesterday()
