@@ -100,7 +100,7 @@ ColumnPtr moveTypesWithDynamicStructureFromSharedVariant(const ColumnDynamic & c
 
     /// The limit is the number of types, so no other type leaves the shared variant.
     auto result = ColumnDynamic::create(types.size() - 1);
-    result->setVariantType(std::make_shared<DataTypeVariant>(types));
+    result->setVariantType(make_intrusive<DataTypeVariant>(types));
     result->insertRangeFrom(column, 0, column.size());
     return result;
 }
