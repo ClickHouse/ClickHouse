@@ -554,6 +554,9 @@ void StorageAlias::truncate(
 {
     auto target_storage = getTargetTable(TargetAccess{local_context, AccessType::TRUNCATE});
 
+    /// `InterpreterDropQuery` checked only the alias, which may always be dropped, so the target is checked here.
+    target_storage->checkTableCanBeDropped(local_context);
+
     /// The target is what executes the truncate, so it carries the lock its own engine needs, and the
     /// caller's holder is the alias's, not the target's. A MergeTree removes its data under its own
     /// locks; every other engine needs its readers excluded while its data goes away.

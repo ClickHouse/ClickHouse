@@ -11,6 +11,10 @@ recentsamples	1000
 samples	1000
 tags	1000
 metricfamilies	0
+recentsamples	1000
+samples	1000
+tags	1000
+metricfamilies	0
 recentsamples	0
 samples	0
 tags	0
