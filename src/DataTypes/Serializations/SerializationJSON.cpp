@@ -1,4 +1,5 @@
 #include <Common/SipHash.h>
+#include <Formats/FormatSettings.h>
 #include <DataTypes/Serializations/SerializationJSON.h>
 #include <IO/WriteHelpers.h>
 #include <IO/ReadHelpers.h>
@@ -60,7 +61,7 @@ struct PathElements
         elements.emplace_back(last_dot_pos + 1, size_t(pos - last_dot_pos - 1));
     }
 
-    size_t size() const { return elements.size(); }
+    [[nodiscard]] size_t size() const { return elements.size(); }
 
     std::vector<std::string_view> elements;
 };
@@ -80,7 +81,7 @@ struct Prefix
     }
 
     /// Check is_first flag in current object.
-    bool isFirstInCurrentObject() const
+    [[nodiscard]] bool isFirstInCurrentObject() const
     {
         if (elements.empty())
             return root_is_first_flag;
@@ -96,7 +97,7 @@ struct Prefix
             elements.back().second = false;
     }
 
-    size_t size() const { return elements.size(); }
+    [[nodiscard]] size_t size() const { return elements.size(); }
 
     /// Elements of the prefix: (path element, is_first flag in this prefix).
     /// is_first flag indicates if we already serialized some key in the object with such prefix.
@@ -332,7 +333,9 @@ void SerializationJSON<Parser>::serializeTextQuoted(const IColumn & column, size
 {
     WriteBufferFromOwnString buf;
     serializeTextImpl(column, row_num, buf, settings);
-    if (settings.values.escape_quote_with_quote)
+    if (settings.values.mysql_string_literals)
+        writeQuotedStringMySQL(buf.str(), ostr);
+    else if (settings.values.escape_quote_with_quote)
         writeQuotedStringPostgreSQL(buf.str(), ostr);
     else
         writeQuotedString(buf.str(), ostr);

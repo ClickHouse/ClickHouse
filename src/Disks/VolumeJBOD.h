@@ -28,7 +28,7 @@ class VolumeJBOD : public IVolume
 {
 public:
     VolumeJBOD(String name_, Disks disks_, UInt64 max_data_part_size_, bool are_merges_avoided_, bool perform_ttl_move_on_insert_, VolumeLoadBalancing load_balancing_, UInt64 least_used_ttl_ms_)
-        : IVolume(name_, disks_, max_data_part_size_, perform_ttl_move_on_insert_, load_balancing_)
+        : IVolume(std::move(name_), std::move(disks_), max_data_part_size_, perform_ttl_move_on_insert_, load_balancing_)
         , are_merges_avoided(are_merges_avoided_)
         , disks_with_size(disks.begin(), disks.end())
         , least_used_ttl_ms(least_used_ttl_ms_)
@@ -95,7 +95,7 @@ private:
     };
 
     mutable std::mutex mutex;
-    /// Index of last used disk, for load_balancing=round_robin
+    /// The next turn of load_balancing=round_robin: turn `t` goes to the disk `disks[t % disks.size()]`
     mutable std::atomic<size_t> last_used = 0;
     /// Disks with their unreserved space, in no particular order, for load_balancing=least_used
     mutable std::vector<DiskWithSize> disks_with_size TSA_GUARDED_BY(mutex);
