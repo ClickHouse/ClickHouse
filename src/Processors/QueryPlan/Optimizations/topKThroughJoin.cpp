@@ -59,6 +59,81 @@ std::optional<JoinSemantics> getJoinSemanticsFromStep(IQueryPlanStep * step)
     return {};
 }
 
+/// sort columns whose ties are equal values, only these can prove a prefix unique
+NameSet getExactSortColumns(const SortDescription & description, const Block & header)
+{
+    NameSet columns;
+    for (const auto & column : description)
+        if (!column.collator && !comparisonCanMergeDistinctValues(*header.getByName(column.column_name).type))
+            columns.insert(column.column_name);
+    return columns;
+}
+
+struct PreservedInput
+{
+    QueryPlan::Node * join_node;
+    size_t idx;
+    JoinSemantics semantics;
+};
+
+/// the join below node that keeps every row of one side, description is cut to the leading sort columns of that side
+std::optional<PreservedInput> findPreservedInput(QueryPlan::Node * node, SortDescription & description, size_t & depth)
+{
+    /// an `arrayJoin` above the join changes the row count of the preserved side, so its top-n is not the result's (#82279)
+    const auto * peeled = node;
+    if (!peelPassThroughExpressions(node, description))
+        return {};
+    for (; peeled != node; peeled = peeled->children.front())
+        ++depth;
+    ++depth;
+
+    auto semantics = getJoinSemanticsFromStep(node->step.get());
+    if (!semantics || node->children.size() != 2)
+        return {};
+
+    size_t idx = 0;
+    if (semantics->kind == JoinKind::Left)
+        idx = 0;
+    else if (semantics->kind == JoinKind::Right)
+        idx = 1;
+    else
+        return {};
+
+    /// `SEMI` and `ANTI` strictnesses do not preserve the "every row from the preserved
+    /// side produces at least one output row" invariant the soundness sketch relies on:
+    /// `LEFT SEMI` drops unmatched preserved-side rows, `LEFT ANTI` drops matched ones
+    /// (mirrored for `RIGHT`). Truncating the preserved input to its top-n by sort key
+    /// could discard rows that survive the join while keeping rows that get filtered out,
+    /// changing the final top-n result.
+    if (semantics->strictness == JoinStrictness::Semi || semantics->strictness == JoinStrictness::Anti)
+        return {};
+
+    /// the old any join keeps one right row per key, so it drops right rows
+    if (semantics->strictness == JoinStrictness::RightAny && idx == 1)
+        return {};
+
+    const auto & preserved_input_header = node->step->getInputHeaders().at(idx);
+    const auto & other_input_header = node->step->getInputHeaders().at(1 - idx);
+    const auto & join_output_header = node->step->getOutputHeader();
+
+    /// a column of both inputs is ambiguous, the analyzer would have renamed one
+    const auto prefix_end = std::ranges::find_if(description, [&](const auto & sort_col)
+    {
+        const auto * preserved_column = preserved_input_header->findByName(sort_col.column_name);
+        if (!preserved_column || other_input_header->has(sort_col.column_name))
+            return true;
+        /// `USING` outputs its key cast to the supertype of both sides under the input's name, and the input does not sort like
+        /// the cast: `Enum8` sorts by value code, `String` by bytes.
+        const auto * output_column = join_output_header->findByName(sort_col.column_name);
+        return !output_column || !output_column->type->equals(*preserved_column->type);
+    });
+    description.erase(prefix_end, description.end());
+    if (description.empty())
+        return {};
+
+    return PreservedInput{node, idx, *semantics};
+}
+
 /// Return `true` when the eventual physical join could have `hasDelayedBlocks()` that the
 /// second pass cannot eliminate, in which case `optimizeReadInOrder`'s second-pass traversal
 /// will not propagate read-in-order through the join (see `findReadingStep` in
@@ -190,9 +265,9 @@ bool joinDefeatsReadInOrderThroughJoin(const IQueryPlanStep & step)
 /// the preserved side based on match/non-match against the other side, so truncating
 /// to top-n by K may drop rows that actually survive the join.
 ///
-/// `LIMIT WITH TIES` and `LIMIT` steps with `alwaysReadTillEnd` set (e.g. `WITH TOTALS`,
-/// `exact_rows_before_limit`) are also skipped: both require the upstream to keep
-/// processing past the limit, which our preserved-side `Limit` would prevent.
+/// a leading part of K, or a limit with ties, needs that part to be unique at the input, also below a chain of such joins
+///
+/// a limit that reads till the end (with totals, exact_rows_before_limit) is skipped, it needs every row
 ///
 /// Pattern matched: `LimitStep -> SortingStep -> [ExpressionStep] -> JoinStep`.
 /// The optional ExpressionStep is allowed only when every sort key column passes
@@ -205,11 +280,6 @@ size_t tryTopKThroughJoin(QueryPlan::Node * parent_node, QueryPlan::Nodes & node
 {
     auto * limit_step = typeid_cast<LimitStep *>(parent_node->step.get());
     if (!limit_step)
-        return 0;
-
-    /// LIMIT WITH TIES needs to know how many rows have the threshold value, so
-    /// we cannot stop reading early.
-    if (limit_step->withTies())
         return 0;
 
     /// Skip when `always_read_till_end` is set (e.g. `WITH TOTALS`, `exact_rows_before_limit`).
@@ -234,65 +304,36 @@ size_t tryTopKThroughJoin(QueryPlan::Node * parent_node, QueryPlan::Nodes & node
     if (sort_node->children.size() != 1)
         return 0;
 
-    /// an `arrayJoin` above the join changes the row count of the preserved side, so its top-n is not the result's (#82279)
+    /// the ties must be those of the whole sort key
+    if (limit_step->withTies() && limit_step->getTiesDescription() != sort_step->getSortDescription())
+        return 0;
+
     SortDescription description = sort_step->getSortDescription();
-    QueryPlan::Node * join_node = sort_node->children.front();
-    if (!peelPassThroughExpressions(join_node, description))
-        return 0;
-
-    auto join_semantics_opt = getJoinSemanticsFromStep(join_node->step.get());
-    if (!join_semantics_opt)
-        return 0;
-    if (join_node->children.size() != 2)
-        return 0;
-
-    const JoinKind join_kind = join_semantics_opt->kind;
-    const JoinStrictness join_strictness = join_semantics_opt->strictness;
-
-    size_t preserved_idx = 0;
-    if (join_kind == JoinKind::Left)
-        preserved_idx = 0;
-    else if (join_kind == JoinKind::Right)
-        preserved_idx = 1;
-    else
-        return 0;
-
-    /// `SEMI` and `ANTI` strictnesses do not preserve the "every row from the preserved
-    /// side produces at least one output row" invariant the soundness sketch relies on:
-    /// `LEFT SEMI` drops unmatched preserved-side rows, `LEFT ANTI` drops matched ones
-    /// (mirrored for `RIGHT`). Truncating the preserved input to its top-n by sort key
-    /// could discard rows that survive the join while keeping rows that get filtered out,
-    /// changing the final top-n result.
-    if (join_strictness == JoinStrictness::Semi || join_strictness == JoinStrictness::Anti)
-        return 0;
-
-    /// the old any join keeps one right row per key, so it drops right rows
-    if (join_strictness == JoinStrictness::RightAny && preserved_idx == 1)
-        return 0;
-
-    const auto & preserved_input_header = join_node->step->getInputHeaders().at(preserved_idx);
-    const auto & other_input_header = join_node->step->getInputHeaders().at(1 - preserved_idx);
-
-    /// All sort columns must be in the preserved side's input header, by the (now
-    /// translated) name. Other names that may appear in the join output (right-side
-    /// columns of a LEFT JOIN, etc.) come from the non-preserved side and would make
-    /// the transformation unsound. We additionally require the column to NOT also
-    /// appear on the other side: if both inputs carry a column with this name the
-    /// analyzer would have renamed one, but defensively avoid ambiguity.
-    const auto & join_output_header = join_node->step->getOutputHeader();
-    for (const auto & sort_col : description)
+    const size_t sort_key_size = description.size();
+    /// the outer limit and sort
+    size_t depth = 2;
+    bool requires_unique_prefix = false;
+    auto input = findPreservedInput(sort_node->children.front(), description, depth);
+    while (input)
     {
-        const auto * preserved_column = preserved_input_header->findByName(sort_col.column_name);
-        if (!preserved_column)
-            return 0;
-        if (other_input_header->has(sort_col.column_name))
-            return 0;
-        /// `USING` outputs its key cast to the supertype of both sides under the input's name, and the input does not sort like
-        /// the cast: `Enum8` sorts by value code, `String` by bytes.
-        const auto * output_column = join_output_header->findByName(sort_col.column_name);
-        if (!output_column || !output_column->type->equals(*preserved_column->type))
-            return 0;
+        /// a cut inside a tie of the prefix may drop a row the result needs
+        requires_unique_prefix = limit_step->withTies() || description.size() < sort_key_size;
+        auto * preserved = input->join_node->children.at(input->idx);
+        if (!requires_unique_prefix
+            || isUniqueByColumns(*preserved, getExactSortColumns(description, *input->join_node->step->getInputHeaders().at(input->idx))))
+            break;
+
+        /// a join below that keeps every row may have an input where the prefix is unique
+        input = findPreservedInput(preserved, description, depth);
     }
+    if (!input)
+        return 0;
+
+    QueryPlan::Node * join_node = input->join_node;
+    const size_t preserved_idx = input->idx;
+    const JoinKind join_kind = input->semantics.kind;
+    const JoinStrictness join_strictness = input->semantics.strictness;
+    const auto & preserved_input_header = join_node->step->getInputHeaders().at(preserved_idx);
 
     /// `n` is the maximum number of L rows we need to consider on the preserved side.
     /// Any output row we keep after the outer LIMIT has its sort-key value drawn from
@@ -367,7 +408,8 @@ size_t tryTopKThroughJoin(QueryPlan::Node * parent_node, QueryPlan::Nodes & node
     /// preserved input (`addSortingForMergeJoin`), which `findReadingStep` will not descend
     /// through. In either case deferring would silently disable both optimizations.
     const bool second_pass_can_apply
-        = settings.read_in_order
+        = !requires_unique_prefix
+        && settings.read_in_order
         && settings.read_in_order_through_join
         && settings.join_swap_table.has_value() && !settings.join_swap_table.value()
         && join_kind == JoinKind::Left
@@ -488,10 +530,7 @@ size_t tryTopKThroughJoin(QueryPlan::Node * parent_node, QueryPlan::Nodes & node
 
     /// Re-run optimizations down to the inserted Limit so it can
     /// be picked up by tryOptimizeTopK / tryPushDownLimit etc.
-    size_t depth = 2;
-    for (const auto * node = parent_node; node != join_node; node = node->children.front())
-        ++depth;
-    return depth;
+    return depth + 1;
 }
 
 }
