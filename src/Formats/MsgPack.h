@@ -19,6 +19,55 @@ namespace DB
 namespace MsgPack
 {
 
+/// The first byte of a value, as named in the specification. The ranges hold a small value or length in the byte itself.
+namespace Format
+{
+    constexpr UInt8 POSITIVE_FIXINT_LAST = 0x7f;
+    constexpr UInt8 FIXMAP_FIRST = 0x80;
+    constexpr UInt8 FIXMAP_LAST = 0x8f;
+    constexpr UInt8 FIXARRAY_FIRST = 0x90;
+    constexpr UInt8 FIXARRAY_LAST = 0x9f;
+    constexpr UInt8 FIXSTR_FIRST = 0xa0;
+    constexpr UInt8 FIXSTR_LAST = 0xbf;
+    constexpr UInt8 NEGATIVE_FIXINT_FIRST = 0xe0;
+
+    constexpr UInt8 FIXMAP_FIXARRAY_LENGTH_MASK = 0x0f;
+    constexpr UInt8 FIXSTR_LENGTH_MASK = 0x1f;
+
+    constexpr UInt8 NIL = 0xc0;
+    constexpr UInt8 NEVER_USED = 0xc1;
+    constexpr UInt8 BOOLEAN_FALSE = 0xc2;
+    constexpr UInt8 BOOLEAN_TRUE = 0xc3;
+    constexpr UInt8 BIN_8 = 0xc4;
+    constexpr UInt8 BIN_16 = 0xc5;
+    constexpr UInt8 BIN_32 = 0xc6;
+    constexpr UInt8 EXT_8 = 0xc7;
+    constexpr UInt8 EXT_16 = 0xc8;
+    constexpr UInt8 EXT_32 = 0xc9;
+    constexpr UInt8 FLOAT_32 = 0xca;
+    constexpr UInt8 FLOAT_64 = 0xcb;
+    constexpr UInt8 UINT_8 = 0xcc;
+    constexpr UInt8 UINT_16 = 0xcd;
+    constexpr UInt8 UINT_32 = 0xce;
+    constexpr UInt8 UINT_64 = 0xcf;
+    constexpr UInt8 INT_8 = 0xd0;
+    constexpr UInt8 INT_16 = 0xd1;
+    constexpr UInt8 INT_32 = 0xd2;
+    constexpr UInt8 INT_64 = 0xd3;
+    constexpr UInt8 FIXEXT_1 = 0xd4;
+    constexpr UInt8 FIXEXT_2 = 0xd5;
+    constexpr UInt8 FIXEXT_4 = 0xd6;
+    constexpr UInt8 FIXEXT_8 = 0xd7;
+    constexpr UInt8 FIXEXT_16 = 0xd8;
+    constexpr UInt8 STR_8 = 0xd9;
+    constexpr UInt8 STR_16 = 0xda;
+    constexpr UInt8 STR_32 = 0xdb;
+    constexpr UInt8 ARRAY_16 = 0xdc;
+    constexpr UInt8 ARRAY_32 = 0xdd;
+    constexpr UInt8 MAP_16 = 0xde;
+    constexpr UInt8 MAP_32 = 0xdf;
+}
+
 enum class ValueKind : uint8_t
 {
     Nil,
@@ -77,210 +126,210 @@ ALWAYS_INLINE inline bool parseHeader(const char * begin, const char * end, Valu
         return available >= size;
     };
 
-    if (format <= 0x7f)
+    if (format <= Format::POSITIVE_FIXINT_LAST)
     {
         header.kind = ValueKind::UnsignedInteger;
         header.size = 1;
         header.unsigned_value = format;
         return true;
     }
-    if (format >= 0xe0)
+    if (format >= Format::NEGATIVE_FIXINT_FIRST)
     {
         header.kind = ValueKind::SignedInteger;
         header.size = 1;
         header.signed_value = static_cast<Int8>(format);
         return true;
     }
-    if (format <= 0x8f)
+    if (format <= Format::FIXMAP_LAST)
     {
         header.kind = ValueKind::Map;
         header.size = 1;
-        header.length = format & 0x0f;
+        header.length = format & Format::FIXMAP_FIXARRAY_LENGTH_MASK;
         return true;
     }
-    if (format <= 0x9f)
+    if (format <= Format::FIXARRAY_LAST)
     {
         header.kind = ValueKind::Array;
         header.size = 1;
-        header.length = format & 0x0f;
+        header.length = format & Format::FIXMAP_FIXARRAY_LENGTH_MASK;
         return true;
     }
-    if (format <= 0xbf)
+    if (format <= Format::FIXSTR_LAST)
     {
         header.kind = ValueKind::String;
         header.size = 1;
-        header.length = format & 0x1f;
+        header.length = format & Format::FIXSTR_LENGTH_MASK;
         return true;
     }
 
     switch (format)
     {
-        case 0xc0:
+        case Format::NIL:
             header.kind = ValueKind::Nil;
             header.size = 1;
             header.length = 0;
             return true;
-        case 0xc2: [[fallthrough]];
-        case 0xc3:
+        case Format::BOOLEAN_FALSE: [[fallthrough]];
+        case Format::BOOLEAN_TRUE:
             header.kind = ValueKind::Boolean;
             header.size = 1;
-            header.boolean_value = format == 0xc3;
+            header.boolean_value = format == Format::BOOLEAN_TRUE;
             return true;
-        case 0xc4:
+        case Format::BIN_8:
             header.kind = ValueKind::Binary;
             if (!need(2))
                 return false;
             header.length = static_cast<UInt8>(*field);
             return true;
-        case 0xc5:
+        case Format::BIN_16:
             header.kind = ValueKind::Binary;
             if (!need(3))
                 return false;
             header.length = unalignedLoadBigEndian<UInt16>(field);
             return true;
-        case 0xc6:
+        case Format::BIN_32:
             header.kind = ValueKind::Binary;
             if (!need(5))
                 return false;
             header.length = unalignedLoadBigEndian<UInt32>(field);
             return true;
-        case 0xc7:
+        case Format::EXT_8:
             header.kind = ValueKind::Extension;
             if (!need(3))
                 return false;
             header.length = static_cast<UInt8>(field[0]);
             header.extension_type = static_cast<Int8>(field[1]);
             return true;
-        case 0xc8:
+        case Format::EXT_16:
             header.kind = ValueKind::Extension;
             if (!need(4))
                 return false;
             header.length = unalignedLoadBigEndian<UInt16>(field);
             header.extension_type = static_cast<Int8>(field[2]);
             return true;
-        case 0xc9:
+        case Format::EXT_32:
             header.kind = ValueKind::Extension;
             if (!need(6))
                 return false;
             header.length = unalignedLoadBigEndian<UInt32>(field);
             header.extension_type = static_cast<Int8>(field[4]);
             return true;
-        case 0xca:
+        case Format::FLOAT_32:
             header.kind = ValueKind::Float32;
             if (!need(5))
                 return false;
             header.float32_value = std::bit_cast<Float32>(unalignedLoadBigEndian<UInt32>(field));
             return true;
-        case 0xcb:
+        case Format::FLOAT_64:
             header.kind = ValueKind::Float64;
             if (!need(9))
                 return false;
             header.float64_value = std::bit_cast<Float64>(unalignedLoadBigEndian<UInt64>(field));
             return true;
-        case 0xcc:
+        case Format::UINT_8:
             header.kind = ValueKind::UnsignedInteger;
             if (!need(2))
                 return false;
             header.unsigned_value = static_cast<UInt8>(*field);
             return true;
-        case 0xcd:
+        case Format::UINT_16:
             header.kind = ValueKind::UnsignedInteger;
             if (!need(3))
                 return false;
             header.unsigned_value = unalignedLoadBigEndian<UInt16>(field);
             return true;
-        case 0xce:
+        case Format::UINT_32:
             header.kind = ValueKind::UnsignedInteger;
             if (!need(5))
                 return false;
             header.unsigned_value = unalignedLoadBigEndian<UInt32>(field);
             return true;
-        case 0xcf:
+        case Format::UINT_64:
             header.kind = ValueKind::UnsignedInteger;
             if (!need(9))
                 return false;
             header.unsigned_value = unalignedLoadBigEndian<UInt64>(field);
             return true;
-        case 0xd0:
+        case Format::INT_8:
             header.kind = ValueKind::SignedInteger;
             if (!need(2))
                 return false;
             header.signed_value = static_cast<Int8>(*field);
             return true;
-        case 0xd1:
+        case Format::INT_16:
             header.kind = ValueKind::SignedInteger;
             if (!need(3))
                 return false;
             header.signed_value = unalignedLoadBigEndian<Int16>(field);
             return true;
-        case 0xd2:
+        case Format::INT_32:
             header.kind = ValueKind::SignedInteger;
             if (!need(5))
                 return false;
             header.signed_value = unalignedLoadBigEndian<Int32>(field);
             return true;
-        case 0xd3:
+        case Format::INT_64:
             header.kind = ValueKind::SignedInteger;
             if (!need(9))
                 return false;
             header.signed_value = unalignedLoadBigEndian<Int64>(field);
             return true;
-        case 0xd4: [[fallthrough]];
-        case 0xd5: [[fallthrough]];
-        case 0xd6: [[fallthrough]];
-        case 0xd7: [[fallthrough]];
-        case 0xd8:
+        case Format::FIXEXT_1: [[fallthrough]];
+        case Format::FIXEXT_2: [[fallthrough]];
+        case Format::FIXEXT_4: [[fallthrough]];
+        case Format::FIXEXT_8: [[fallthrough]];
+        case Format::FIXEXT_16:
             /// fixext 1, 2, 4, 8, 16.
             header.kind = ValueKind::Extension;
             if (!need(2))
                 return false;
-            header.length = 1u << (format - 0xd4);
+            header.length = 1u << (format - Format::FIXEXT_1);
             header.extension_type = static_cast<Int8>(*field);
             return true;
-        case 0xd9:
+        case Format::STR_8:
             header.kind = ValueKind::String;
             if (!need(2))
                 return false;
             header.length = static_cast<UInt8>(*field);
             return true;
-        case 0xda:
+        case Format::STR_16:
             header.kind = ValueKind::String;
             if (!need(3))
                 return false;
             header.length = unalignedLoadBigEndian<UInt16>(field);
             return true;
-        case 0xdb:
+        case Format::STR_32:
             header.kind = ValueKind::String;
             if (!need(5))
                 return false;
             header.length = unalignedLoadBigEndian<UInt32>(field);
             return true;
-        case 0xdc:
+        case Format::ARRAY_16:
             header.kind = ValueKind::Array;
             if (!need(3))
                 return false;
             header.length = unalignedLoadBigEndian<UInt16>(field);
             return true;
-        case 0xdd:
+        case Format::ARRAY_32:
             header.kind = ValueKind::Array;
             if (!need(5))
                 return false;
             header.length = unalignedLoadBigEndian<UInt32>(field);
             return true;
-        case 0xde:
+        case Format::MAP_16:
             header.kind = ValueKind::Map;
             if (!need(3))
                 return false;
             header.length = unalignedLoadBigEndian<UInt16>(field);
             return true;
-        case 0xdf:
+        case Format::MAP_32:
             header.kind = ValueKind::Map;
             if (!need(5))
                 return false;
             header.length = unalignedLoadBigEndian<UInt32>(field);
             return true;
         default:
-            /// 0xc1.
+            /// `Format::NEVER_USED`.
             throwUnusedFormatByte();
     }
 }
@@ -371,7 +420,7 @@ inline void checkLength(size_t length, bool is_array, std::string_view what)
 
 inline void writeNil(WriteBuffer & out)
 {
-    Detail::writeByte(0xc0, out);
+    Detail::writeByte(Format::NIL, out);
 }
 
 inline void writeUnsignedInteger(UInt64 value, WriteBuffer & out)
@@ -379,13 +428,13 @@ inline void writeUnsignedInteger(UInt64 value, WriteBuffer & out)
     if (value < (1ULL << 7))
         Detail::writeByte(static_cast<UInt8>(value), out);
     else if (value < (1ULL << 8))
-        Detail::writeFormatAndField<UInt8>(0xcc, static_cast<UInt8>(value), out);
+        Detail::writeFormatAndField<UInt8>(Format::UINT_8, static_cast<UInt8>(value), out);
     else if (value < (1ULL << 16))
-        Detail::writeFormatAndField<UInt16>(0xcd, static_cast<UInt16>(value), out);
+        Detail::writeFormatAndField<UInt16>(Format::UINT_16, static_cast<UInt16>(value), out);
     else if (value < (1ULL << 32))
-        Detail::writeFormatAndField<UInt32>(0xce, static_cast<UInt32>(value), out);
+        Detail::writeFormatAndField<UInt32>(Format::UINT_32, static_cast<UInt32>(value), out);
     else
-        Detail::writeFormatAndField<UInt64>(0xcf, value, out);
+        Detail::writeFormatAndField<UInt64>(Format::UINT_64, value, out);
 }
 
 inline void writeSignedInteger(Int64 value, WriteBuffer & out)
@@ -396,47 +445,47 @@ inline void writeSignedInteger(Int64 value, WriteBuffer & out)
         /// Negative fixint: the byte of the value.
         Detail::writeByte(static_cast<UInt8>(static_cast<Int8>(value)), out);
     else if (value >= -(1LL << 7))
-        Detail::writeFormatAndField<Int8>(0xd0, static_cast<Int8>(value), out);
+        Detail::writeFormatAndField<Int8>(Format::INT_8, static_cast<Int8>(value), out);
     else if (value >= -(1LL << 15))
-        Detail::writeFormatAndField<Int16>(0xd1, static_cast<Int16>(value), out);
+        Detail::writeFormatAndField<Int16>(Format::INT_16, static_cast<Int16>(value), out);
     else if (value >= -(1LL << 31))
-        Detail::writeFormatAndField<Int32>(0xd2, static_cast<Int32>(value), out);
+        Detail::writeFormatAndField<Int32>(Format::INT_32, static_cast<Int32>(value), out);
     else
-        Detail::writeFormatAndField<Int64>(0xd3, value, out);
+        Detail::writeFormatAndField<Int64>(Format::INT_64, value, out);
 }
 
 inline void writeFloat32(Float32 value, WriteBuffer & out)
 {
-    Detail::writeFormatAndField<UInt32>(0xca, std::bit_cast<UInt32>(value), out);
+    Detail::writeFormatAndField<UInt32>(Format::FLOAT_32, std::bit_cast<UInt32>(value), out);
 }
 
 inline void writeFloat64(Float64 value, WriteBuffer & out)
 {
-    Detail::writeFormatAndField<UInt64>(0xcb, std::bit_cast<UInt64>(value), out);
+    Detail::writeFormatAndField<UInt64>(Format::FLOAT_64, std::bit_cast<UInt64>(value), out);
 }
 
 inline void writeStringHeader(size_t length, WriteBuffer & out)
 {
     Detail::checkLength(length, false, "string");
     if (length < 32)
-        Detail::writeByte(static_cast<UInt8>(0xa0 | length), out);
+        Detail::writeByte(static_cast<UInt8>(Format::FIXSTR_FIRST | length), out);
     else if (length < (1ULL << 8))
-        Detail::writeFormatAndField<UInt8>(0xd9, static_cast<UInt8>(length), out);
+        Detail::writeFormatAndField<UInt8>(Format::STR_8, static_cast<UInt8>(length), out);
     else if (length < (1ULL << 16))
-        Detail::writeFormatAndField<UInt16>(0xda, static_cast<UInt16>(length), out);
+        Detail::writeFormatAndField<UInt16>(Format::STR_16, static_cast<UInt16>(length), out);
     else
-        Detail::writeFormatAndField<UInt32>(0xdb, static_cast<UInt32>(length), out);
+        Detail::writeFormatAndField<UInt32>(Format::STR_32, static_cast<UInt32>(length), out);
 }
 
 inline void writeBinaryHeader(size_t length, WriteBuffer & out)
 {
     Detail::checkLength(length, false, "binary string");
     if (length < (1ULL << 8))
-        Detail::writeFormatAndField<UInt8>(0xc4, static_cast<UInt8>(length), out);
+        Detail::writeFormatAndField<UInt8>(Format::BIN_8, static_cast<UInt8>(length), out);
     else if (length < (1ULL << 16))
-        Detail::writeFormatAndField<UInt16>(0xc5, static_cast<UInt16>(length), out);
+        Detail::writeFormatAndField<UInt16>(Format::BIN_16, static_cast<UInt16>(length), out);
     else
-        Detail::writeFormatAndField<UInt32>(0xc6, static_cast<UInt32>(length), out);
+        Detail::writeFormatAndField<UInt32>(Format::BIN_32, static_cast<UInt32>(length), out);
 }
 
 inline void writeExtensionHeader(size_t length, Int8 type, WriteBuffer & out)
@@ -444,19 +493,19 @@ inline void writeExtensionHeader(size_t length, Int8 type, WriteBuffer & out)
     Detail::checkLength(length, false, "extension");
     switch (length)
     {
-        case 1: Detail::writeFormatAndField<Int8>(0xd4, type, out); return;
-        case 2: Detail::writeFormatAndField<Int8>(0xd5, type, out); return;
-        case 4: Detail::writeFormatAndField<Int8>(0xd6, type, out); return;
-        case 8: Detail::writeFormatAndField<Int8>(0xd7, type, out); return;
-        case 16: Detail::writeFormatAndField<Int8>(0xd8, type, out); return;
+        case 1: Detail::writeFormatAndField<Int8>(Format::FIXEXT_1, type, out); return;
+        case 2: Detail::writeFormatAndField<Int8>(Format::FIXEXT_2, type, out); return;
+        case 4: Detail::writeFormatAndField<Int8>(Format::FIXEXT_4, type, out); return;
+        case 8: Detail::writeFormatAndField<Int8>(Format::FIXEXT_8, type, out); return;
+        case 16: Detail::writeFormatAndField<Int8>(Format::FIXEXT_16, type, out); return;
         default: break;
     }
     if (length < (1ULL << 8))
-        Detail::writeFormatAndField<UInt8>(0xc7, static_cast<UInt8>(length), out);
+        Detail::writeFormatAndField<UInt8>(Format::EXT_8, static_cast<UInt8>(length), out);
     else if (length < (1ULL << 16))
-        Detail::writeFormatAndField<UInt16>(0xc8, static_cast<UInt16>(length), out);
+        Detail::writeFormatAndField<UInt16>(Format::EXT_16, static_cast<UInt16>(length), out);
     else
-        Detail::writeFormatAndField<UInt32>(0xc9, static_cast<UInt32>(length), out);
+        Detail::writeFormatAndField<UInt32>(Format::EXT_32, static_cast<UInt32>(length), out);
     Detail::writeByte(static_cast<UInt8>(type), out);
 }
 
@@ -464,22 +513,22 @@ inline void writeArrayHeader(size_t size, WriteBuffer & out)
 {
     Detail::checkLength(size, true, "array");
     if (size < 16)
-        Detail::writeByte(static_cast<UInt8>(0x90 | size), out);
+        Detail::writeByte(static_cast<UInt8>(Format::FIXARRAY_FIRST | size), out);
     else if (size < (1ULL << 16))
-        Detail::writeFormatAndField<UInt16>(0xdc, static_cast<UInt16>(size), out);
+        Detail::writeFormatAndField<UInt16>(Format::ARRAY_16, static_cast<UInt16>(size), out);
     else
-        Detail::writeFormatAndField<UInt32>(0xdd, static_cast<UInt32>(size), out);
+        Detail::writeFormatAndField<UInt32>(Format::ARRAY_32, static_cast<UInt32>(size), out);
 }
 
 inline void writeMapHeader(size_t size, WriteBuffer & out)
 {
     Detail::checkLength(size, true, "map");
     if (size < 16)
-        Detail::writeByte(static_cast<UInt8>(0x80 | size), out);
+        Detail::writeByte(static_cast<UInt8>(Format::FIXMAP_FIRST | size), out);
     else if (size < (1ULL << 16))
-        Detail::writeFormatAndField<UInt16>(0xde, static_cast<UInt16>(size), out);
+        Detail::writeFormatAndField<UInt16>(Format::MAP_16, static_cast<UInt16>(size), out);
     else
-        Detail::writeFormatAndField<UInt32>(0xdf, static_cast<UInt32>(size), out);
+        Detail::writeFormatAndField<UInt32>(Format::MAP_32, static_cast<UInt32>(size), out);
 }
 
 }
