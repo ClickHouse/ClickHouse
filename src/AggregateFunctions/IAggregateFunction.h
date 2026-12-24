@@ -610,19 +610,6 @@ public:
       */
     virtual AggregateFunctionPtr getNestedFunction() const { return {}; }
 
-    /** True if this resolves to the only-null placeholder the factory substitutes for a function
-      * whose arguments are all only-null (the nothing* family), possibly wrapped in combinators.
-      * The placeholder base carries no nulls-action variant, so such a function must not contribute
-      * its name to a composed type name (see AggregateFunctionTuple). Combinators propagate the
-      * wrapped answer; -Tuple overrides this to be a placeholder only when all its elements are.
-      */
-    virtual bool isOnlyNullPlaceholder() const
-    {
-        if (auto nested = getNestedFunction())
-            return nested->isOnlyNullPlaceholder();
-        return false;
-    }
-
     /** Whether the function answers the same for the same input. `groupArraySample` without an explicit
       * seed draws from a thread-local generator for every state it creates, so it does not - and an
       * expression that runs it (`arrayReduce('groupArraySample(2)', ...)`) must not be presented to the

@@ -56,8 +56,6 @@ public:
 
     [[nodiscard]] String getName() const override { return Name::name; }
 
-    [[nodiscard]] bool isOnlyNullPlaceholder() const override { return true; }
-
     [[nodiscard]] DataTypePtr getNormalizedStateType() const override
     {
         /// The state of this placeholder is empty and its serialization is a single zero byte,

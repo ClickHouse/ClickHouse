@@ -7,9 +7,8 @@ SELECT toTypeName(anyLastTupleState(tuple(number)) RESPECT NULLS) != toTypeName(
 SELECT toTypeName(anyLastTupleState(tuple(number)) RESPECT NULLS) FROM numbers(1);
 SELECT toTypeName(anyLastTupleState(tuple(number))) FROM numbers(1);
 
--- A placeholder element must be skipped in name derivation. The first element here is only-null, so
--- the factory collapses it to a bare nothing* placeholder; the name must still come from the real
--- second element. The type stays sumDistinctTuple and reconstructing from it rebuilds that element as
+-- An only-null element collapses to a bare nothing* placeholder; the shared name must still come
+-- from the base aggregate. The type stays sumDistinctTuple and reconstructing from it rebuilds that element as
 -- sumDistinct (sum of distinct 0,1,2 = 3), not the placeholder.
 SELECT toTypeName(sumDistinctTupleState((NULL, toUInt64(number)))) FROM numbers(3);
 SELECT finalizeAggregation(CAST(sumDistinctTupleState((NULL, toUInt64(number)))
@@ -17,17 +16,15 @@ SELECT finalizeAggregation(CAST(sumDistinctTupleState((NULL, toUInt64(number)))
 
 -- The stronger carrier: an only-null element whose placeholder keeps an outer combinator. sumArray
 -- over [Nullable(Nothing)] resolves to the composite nothingNullArray (not one of the bare nothing*
--- names), so placeholder-ness must be detected structurally rather than by name. The type must stay
+-- names). The type must stay
 -- sumArrayTuple and the second element rebuilds as sumArray (sum of distinct 0,1,2 = 3).
 SELECT toTypeName(sumArrayTupleState(tuple([NULL], [toUInt64(number)]))) FROM numbers(3);
 SELECT finalizeAggregation(CAST(sumArrayTupleState(tuple([NULL], [toUInt64(number)]))
     AS AggregateFunction(sumArrayTuple, Tuple(Array(Nullable(Nothing)), Array(UInt64))))) FROM numbers(3);
 
--- An element that is itself an all-only-null -Tuple carries no nulls-action variant, so the outer
--- -Tuple must skip it (isOnlyNullPlaceholder must answer true for an all-placeholder -Tuple, not
--- only for the single-nested combinator chain). Otherwise the outer name takes the inner all-null
--- Tuple's pre-resolution spelling and the type stops being injective w.r.t. the nulls action, which
--- makes a -State round-trip fail with CANNOT_CONVERT_TYPE. IGNORE NULLS flips anyRespectNulls to any.
+-- An element that is itself an all-only-null -Tuple must not make the outer type name lose the
+-- nulls action: the respect-nulls and ignore-nulls states must have different type names.
+-- IGNORE NULLS flips anyRespectNulls to any.
 SELECT toTypeName(anyRespectNullsTupleIfTupleState(tuple(tuple(NULL), tuple(toNullable(number))), tuple(1, 1)) IGNORE NULLS) != toTypeName(anyRespectNullsTupleIfTupleState(tuple(tuple(NULL), tuple(toNullable(number))), tuple(1, 1))) FROM numbers(1);
 SELECT toTypeName(anyRespectNullsTupleIfTupleState(tuple(tuple(NULL), tuple(toNullable(number))), tuple(1, 1)) IGNORE NULLS) FROM numbers(1);
 SELECT toTypeName(anyRespectNullsTupleIfTupleState(tuple(tuple(NULL), tuple(toNullable(number))), tuple(1, 1))) FROM numbers(1);
@@ -67,7 +64,8 @@ SELECT toTypeName(anyRespectNullsArgMinTupleState(tuple(toNullable(number)), tup
 -- Distributed + WITH TOTALS reconstructs the aggregate from the action-less declared type name and
 -- merges the totals row on the initiator. With a non-injective name the ArgMin key offset differed
 -- between the resolved state and the reconstructed one, dereferencing a wild pointer while merging
--- SingleValueDataNumeric. It must now merge without crashing.
+-- SingleValueDataNumeric. It must now merge without crashing. The key is distinct per row, so the
+-- result does not depend on which shard answers first.
 DROP TABLE IF EXISTS 04627_totals_src;
 DROP TABLE IF EXISTS 04627_totals_dist;
 
@@ -77,7 +75,7 @@ INSERT INTO 04627_totals_src SELECT number FROM numbers(10);
 CREATE TABLE 04627_totals_dist (number UInt64)
     ENGINE = Distributed(test_cluster_two_shards_localhost, currentDatabase(), 04627_totals_src);
 
-SELECT anyRespectNullsArgMinTupleOrNull(tuple(toNullable(number)), tuple(1.)) IGNORE NULLS
+SELECT anyRespectNullsArgMinTupleOrNull(tuple(toNullable(number)), tuple(toFloat64(number))) IGNORE NULLS
 FROM 04627_totals_dist
 WITH TOTALS;
 
