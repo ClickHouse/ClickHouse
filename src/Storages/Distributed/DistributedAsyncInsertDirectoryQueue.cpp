@@ -621,6 +621,7 @@ void DistributedAsyncInsertDirectoryQueue::processFilesWithBatching(bool force, 
             if (!fs::exists(pathFromString(file_path)))
             {
                 LOG_WARNING(log, "File {} does not exist, likely due to current_batch.txt processing", file_path);
+                file_path.clear();
                 continue;
             }
 
@@ -665,6 +666,7 @@ void DistributedAsyncInsertDirectoryQueue::processFilesWithBatching(bool force, 
                 if (isDistributedSendBroken(e.code(), e.isRemoteException()))
                 {
                     markAsBroken(file_path);
+                    file_path.clear();
                     tryLogCurrentException(log, "File is marked broken due to");
                     continue;
                 }
@@ -680,6 +682,7 @@ void DistributedAsyncInsertDirectoryQueue::processFilesWithBatching(bool force, 
             DistributedAsyncInsertBatch & batch = header_to_batch.try_emplace(batch_header, *this).first->second;
 
             batch.files.push_back(file_path);
+            file_path.clear();
             batch.total_rows += total_rows;
             batch.total_bytes += total_bytes;
 
@@ -695,6 +698,10 @@ void DistributedAsyncInsertDirectoryQueue::processFilesWithBatching(bool force, 
     }
     catch (...)
     {
+        /// A header read or batch construction can fail after the pop but before the batch owns the file.
+        if (!file_path.empty() && !pending_files.pushFront(file_path))
+            LOG_DEBUG(log, "File {} had not been scheduled, since the table had been detached", file_path);
+
         /// Revert uncommitted files.
         for (const auto & [_, batch] : header_to_batch)
         {

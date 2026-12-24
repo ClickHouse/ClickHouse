@@ -151,3 +151,47 @@ def test_recover_batch_with_broken_middle_file(started_cluster):
     assert f"{middle_idx}.bin" in broken_files, (
         f"Expected {middle_idx}.bin in broken/, got: {broken_files}"
     )
+
+
+def test_retry_file_after_batch_header_read_error(started_cluster):
+    node.query("CREATE TABLE retry_target (x UInt64) ENGINE = Memory")
+    node.query(
+        "CREATE TABLE retry_dist AS retry_target "
+        "ENGINE = Distributed(test_cluster, default, retry_target) "
+        "SETTINGS background_insert_batch = 1"
+    )
+    try:
+        node.query("SYSTEM STOP DISTRIBUTED SENDS retry_dist")
+        for value in (1, 2, 3):
+            node.query(
+                f"INSERT INTO retry_dist VALUES ({value})",
+                settings={"prefer_localhost_replica": 0, "distributed_foreground_insert": 0},
+            )
+
+        queue_path = _shard_queue_path(node, "retry_dist")
+        files = node.exec_in_container(["ls", "-1", queue_path]).splitlines()
+        files = sorted(name for name in files if name.endswith(".bin"))
+        assert len(files) == 3
+        path = f"{queue_path}/{files[1]}"
+
+        # A directory at the file's path causes a retryable read error even as root.
+        node.exec_in_container(["mv", path, path + ".saved"])
+        try:
+            node.exec_in_container(["mkdir", path])
+            try:
+                error = node.query_and_get_error("SYSTEM FLUSH DISTRIBUTED retry_dist")
+                assert "CANNOT_READ_FROM_FILE_DESCRIPTOR" in error, error
+            finally:
+                node.exec_in_container(["rmdir", path])
+        finally:
+            node.exec_in_container(["mv", path + ".saved", path])
+
+        node.query("SYSTEM FLUSH DISTRIBUTED retry_dist")
+        assert node.query("SELECT x FROM retry_target ORDER BY x") == "1\n2\n3\n"
+        assert node.query(
+            "SELECT data_files, broken_data_files FROM system.distribution_queue "
+            "WHERE database = 'default' AND table = 'retry_dist'"
+        ) == "0\t0\n"
+    finally:
+        node.query("DROP TABLE retry_dist SYNC")
+        node.query("DROP TABLE retry_target SYNC")
