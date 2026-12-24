@@ -409,77 +409,20 @@ void ColumnObject::getValueNameImpl(WriteBufferFromOwnString & name_buf, size_t 
 
     bool first = true;
 
-    if (options.notFull(name_buf))
+    /// Iterate over paths in sorted order, so equal objects get the same name regardless of how their paths are stored.
+    for (SortedPathsIterator it(*this, n); !it.end(); it.next())
     {
-        for (const auto & [path, column] : typed_paths)
-        {
-            if (!options.notFull(name_buf))
-                break;
+        if (!options.notFull(name_buf))
+            break;
 
-            if (first)
-                first = false;
-            else
-                name_buf << ", ";
-            writeDoubleQuoted(path, name_buf);
-            column->getValueNameImpl(name_buf, n, options);
-        }
-    }
+        if (first)
+            first = false;
+        else
+            name_buf << ", ";
 
-    if (options.notFull(name_buf))
-    {
-        for (const auto & [path, column] : dynamic_paths_ptrs)
-        {
-            if (!options.notFull(name_buf))
-                break;
-
-            /// Output only non-null values from dynamic paths. We cannot distinguish cases when
-            /// dynamic path has Null value and when it's absent in the row and consider them equivalent.
-            if (column->isNullAt(n))
-                continue;
-
-            if (first)
-                first = false;
-            else
-                name_buf << ", ";
-            writeDoubleQuoted(path, name_buf);
-            column->getValueNameImpl(name_buf, n, options);
-        }
-    }
-
-    if (options.notFull(name_buf))
-    {
-        const auto & shared_data_offsets = getSharedDataOffsets();
-        const auto [shared_paths, shared_values] = getSharedDataPathsAndValues();
-        size_t start = shared_data_offsets[static_cast<ssize_t>(n) - 1];
-        size_t end = shared_data_offsets[n];
-        for (size_t i = start; i != end; ++i)
-        {
-            if (!options.notFull(name_buf))
-                break;
-
-            if (first)
-                first = false;
-            else
-                name_buf << ", ";
-
-            String path{shared_paths->getDataAt(i)};
-            writeDoubleQuoted(path, name_buf);
-
-            auto value_data = shared_values->getDataAt(i);
-            ReadBufferFromMemory buf(value_data);
-            auto decoded_type = decodeDataType(buf);
-
-            if (isNothing(decoded_type))
-            {
-                name_buf << ": NULL";
-                continue;
-            }
-
-            const auto column = decoded_type->createColumn();
-            decoded_type->getDefaultSerialization()->deserializeBinary(*column, buf, getDefaultFormatSettings());
-
-            column->getValueNameImpl(name_buf, 0, options);
-        }
+        auto path_info = it.getCurrentPathInfo();
+        writeDoubleQuoted(path_info.path, name_buf);
+        path_info.column->getValueNameImpl(name_buf, path_info.row, options);
     }
 
     if (options.notFull(name_buf))
