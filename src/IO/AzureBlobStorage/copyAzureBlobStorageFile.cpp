@@ -16,6 +16,7 @@
 #include <Disks/IO/ReadBufferFromAzureBlobStorage.h>
 #include <Disks/IO/WriteBufferFromAzureBlobStorage.h>
 #include <Common/getRandomASCIIString.h>
+#include <Common/HTTPConnectionInfo.h>
 
 
 #include <azure/core/credentials/credentials.hpp>
@@ -28,6 +29,7 @@ namespace ProfileEvents
     extern const Event AzureCopyObject;
     extern const Event AzureStageBlock;
     extern const Event AzureCommitBlockList;
+    extern const Event WriteBufferFromAzureBytes;
 
     extern const Event DiskAzureCopyObject;
     extern const Event DiskAzureStageBlock;
@@ -68,7 +70,7 @@ namespace
             , dest_container_for_logging(dest_container_for_logging_)
             , dest_blob(dest_blob_)
             , settings(settings_)
-            , schedule(schedule_)
+            , schedule(std::move(schedule_))
             , blob_storage_log(std::move(blob_storage_log_))
             , log(log_)
             , max_single_part_upload_size(settings_->max_single_part_upload_size)
@@ -153,7 +155,7 @@ namespace
     public:
         void performCopy()
         {
-            if (total_size < max_single_part_upload_size)
+            if (total_size <= max_single_part_upload_size)
             {
                 performSinglepartUpload();
             }
@@ -178,6 +180,9 @@ namespace
 
             Azure::Core::IO::MemoryBodyStream stream(reinterpret_cast<const uint8_t *>(memory.data()), total_size);
 
+            ProfileEvents::increment(ProfileEvents::WriteBufferFromAzureBytes, total_size);
+
+            HTTPConnectionInfoScope connection_info_scope(blob_storage_log != nullptr);
             Stopwatch watch;
             Int32 error_code = 0;
             String error_message;
@@ -221,6 +226,7 @@ namespace
             if (client->IsClientForDisk())
                 ProfileEvents::increment(ProfileEvents::DiskAzureCommitBlockList);
 
+            HTTPConnectionInfoScope connection_info_scope(blob_storage_log != nullptr);
             Stopwatch watch;
             Int32 error_code = 0;
             String error_message;
@@ -308,6 +314,7 @@ namespace
             ProfileEvents::increment(ProfileEvents::AzureStageBlock);
             if (client->IsClientForDisk())
                 ProfileEvents::increment(ProfileEvents::DiskAzureStageBlock);
+            ProfileEvents::increment(ProfileEvents::WriteBufferFromAzureBytes, part_size);
 
             auto block_blob_client = client->GetBlockBlobClient(dest_blob);
             auto read_buffer = std::make_unique<LimitSeekableReadBuffer>(create_read_buffer(), part_offset, part_size);
@@ -327,6 +334,7 @@ namespace
             auto block_id = getRandomASCIIString(64);
             block_ids[part_index] = block_id;
 
+            HTTPConnectionInfoScope connection_info_scope(blob_storage_log != nullptr);
             Stopwatch watch;
             Int32 error_code = 0;
             String error_message;
@@ -382,12 +390,12 @@ void copyDataToAzureBlobStorageFile(
     BlobStorageLogWriterPtr blob_storage_log)
 {
     auto log = getLogger("copyDataToAzureBlobStorageFile");
-    UploadHelper helper{create_read_buffer, dest_client, offset, size, dest_container_for_logging, dest_blob, settings, schedule, std::move(blob_storage_log), log};
+    UploadHelper helper{create_read_buffer, dest_client, offset, size, dest_container_for_logging, dest_blob, settings, std::move(schedule), std::move(blob_storage_log), log};
     helper.performCopy();
 }
 
 
-void copyAzureBlobStorageFile(
+bool copyAzureBlobStorageFile(
     std::shared_ptr<const AzureBlobStorage::ContainerClient> src_client,
     std::shared_ptr<const AzureBlobStorage::ContainerClient> dest_client,
     const String & src_container_for_logging,
@@ -399,7 +407,8 @@ void copyAzureBlobStorageFile(
     const ReadSettings & read_settings,
     const std::optional<ObjectAttributes> & object_to_attributes,
     ThreadPoolCallbackRunnerUnsafe<void> schedule,
-    BlobStorageLogWriterPtr blob_storage_log)
+    BlobStorageLogWriterPtr blob_storage_log,
+    bool allow_copy_through_buffers)
 {
     auto log = getLogger("copyAzureBlobStorageFile");
     bool is_native_copy_done = false;
@@ -419,6 +428,7 @@ void copyAzureBlobStorageFile(
 
             auto source_uri = block_blob_client_src.GetUrl();
 
+            HTTPConnectionInfoScope connection_info_scope(blob_storage_log != nullptr);
             Stopwatch watch;
             auto log_copy = [&](Int32 error_code, const String & error_message)
             {
@@ -517,6 +527,8 @@ void copyAzureBlobStorageFile(
     }
     if (!is_native_copy_done)
     {
+        if (!allow_copy_through_buffers)
+            return false;
         /// Copy through read and write
         LOG_TRACE(log, "Reading and writing Blob: {} from Container: {}", src_blob, src_container_for_logging);
         auto create_read_buffer = [&]
@@ -525,9 +537,10 @@ void copyAzureBlobStorageFile(
                 src_client, src_blob, read_settings, settings->max_single_read_retries, settings->max_single_download_retries);
         };
 
-        UploadHelper helper{create_read_buffer, dest_client, /* offset= */ 0, size, dest_container_for_logging, dest_blob, settings, schedule, blob_storage_log, log};
+        UploadHelper helper{create_read_buffer, dest_client, /* offset= */ 0, size, dest_container_for_logging, dest_blob, settings, std::move(schedule), blob_storage_log, log};
         helper.performCopy();
     }
+    return true;
 }
 
 }
