@@ -3,6 +3,7 @@
 #include <Storages/MergeTree/MergeTreeDataPartWriterOnDisk.h>
 #include <Formats/MarkInCompressedFile.h>
 #include <DataTypes/Serializations/ISerialization.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 
 
 namespace DB
@@ -76,6 +77,7 @@ private:
 
     /// Write mark to disk using stream and rows count
     void flushMarkToFile(const StreamAndMark & stream_with_mark, size_t rows_in_mark);
+    void flushGranuleMarks(const StreamsWithMarks & marks, size_t mark_number);
 
     /// Write mark for column taking offsets from column stream
     void writeSingleMark(
@@ -216,6 +218,9 @@ private:
     /// this marks will be written to disk.
     using MarksForColumns = std::unordered_map<String, StreamsWithMarks>;
     MarksForColumns last_non_written_marks;
+
+    /// Only the number of deferred marks is needed. Their row counts are in `index_granularity`.
+    UnorderedMapWithMemoryTracking<MergeTreeWriterStream *, size_t> deferred_marks;
 
     /// Set of columns to put marks in cache during write.
     NameSet columns_to_load_marks;

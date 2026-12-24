@@ -84,6 +84,9 @@ auto * stream(Settings & settings, Substream::Type type, size_t uncompressed_byt
 
 struct WriteState final : ISerialization::SerializeBinaryBulkState
 {
+    explicit WriteState(bool share) : policy{.share = share, .keep_small_dictionary = share} {}
+
+    Policy policy;
     Dictionary dictionary;
     Granule granule;
     ColumnString::MutablePtr pending;
@@ -97,6 +100,8 @@ struct WriteState final : ISerialization::SerializeBinaryBulkState
             throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE, "Too many strings in one granule: {} (maximum {})", count, max_rows);
         if (unlikely(count > max_indexed_rows))
         {
+            policy.keep_small_dictionary = false;
+
             /// A flattened `Array(String)` can have more than 2^32 elements. Skip the position
             /// and ID buffers entirely, including the remapping of an indexed input.
             auto rows = std::views::iota(offset, offset + count)
@@ -146,7 +151,7 @@ struct WriteState final : ISerialization::SerializeBinaryBulkState
     {
         /// A different preceding dictionary could change the decision even for identical input.
         /// Reconsider sharing in that case, and analyze any slice or joined granule from scratch.
-        if (direct && !dictionary.granules && direct->stats.rows == rows.size())
+        if (direct && !policy.keep_small_dictionary && !dictionary.granules && direct->stats.rows == rows.size())
         {
             granule.stats = direct->stats;
             granule.lengths.clear();
@@ -155,7 +160,8 @@ struct WriteState final : ISerialization::SerializeBinaryBulkState
             return;
         }
 
-        granule.analyze(rows, dictionary, {.share = settings.data_part_type != MergeTreeDataPartType::Compact});
+        granule.analyze(rows, dictionary, policy);
+        policy.keep_small_dictionary = granule.fits_small_dictionary;
         const Choice & choice = granule.best();
         if (choice.sparse())
         {
@@ -172,17 +178,22 @@ struct WriteState final : ISerialization::SerializeBinaryBulkState
         dictionary.clear();
     }
 
+    static void adjustPayloadMarks(WriteSettings & settings, WriteSettings::MarkAction action)
+    {
+        for (auto type : {Substream::StringSizes, Substream::Regular})
+        {
+            settings.path.push_back(type);
+            settings.adjust_mark(settings.path, action);
+            settings.path.pop_back();
+        }
+    }
+
     void closeDictionaryBeforeMark(WriteSettings & settings)
     {
         /// The previous group has reserved the start of both payload streams. Its last key is
         /// known only now. Write it before taking the mark for the next group or direct granule.
         flushDictionary(settings);
-        for (auto type : {Substream::StringSizes, Substream::Regular})
-        {
-            settings.path.push_back(type);
-            settings.refresh_mark(settings.path);
-            settings.path.pop_back();
-        }
+        adjustPayloadMarks(settings, WriteSettings::MarkAction::Refresh);
     }
 
     void encodeChoice(auto rows, WriteSettings & settings, const Choice & choice, const PaddedPODArray<UInt32> & non_empty)
@@ -273,9 +284,12 @@ void write(
             writer.encode(column, offset, count, settings);
         else if (writer.dictionary.granules)
         {
-            /// A granule of empty arrays has no string header. A seek to its mark must land
-            /// at the next non-empty granule in all three streams, even if a dictionary ends here.
-            writer.closeDictionaryBeforeMark(settings);
+            /// Empty arrays write no string header. A seek here must find the next header's
+            /// dictionary. Only the next non-empty granule tells us whether it still fits.
+            if (writer.policy.keep_small_dictionary)
+                WriteState::adjustPayloadMarks(settings, WriteSettings::MarkAction::Defer);
+            else
+                writer.closeDictionaryBeforeMark(settings);
         }
         else
         {
@@ -324,7 +338,7 @@ void SerializationString::serializeBinaryBulkStatePrefix(
         return;
     if (settings.data_part_type == MergeTreeDataPartType::Unknown)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Adaptive strings require a MergeTree part");
-    state = std::make_shared<StringGranules::WriteState>();
+    state = std::make_shared<StringGranules::WriteState>(settings.data_part_type == MergeTreeDataPartType::Wide);
 }
 
 void SerializationString::serializeBinaryBulkStateSuffix(SerializeBinaryBulkSettings & settings, SerializeBinaryBulkStatePtr & state) const

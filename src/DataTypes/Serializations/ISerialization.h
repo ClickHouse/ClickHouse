@@ -366,9 +366,11 @@ public:
         /// False if the granule being written continues in the next call. Used only in MergeTree.
         bool granule_is_complete = true;
 
-        /// Refresh only the stream whose previous group was flushed. Its siblings may have
-        /// already written the current granule and must keep their original marks.
-        StreamCallback refresh_mark;
+        /// Only the named stream changes its mark. Siblings may already have written this granule.
+        /// - `Refresh` takes the position after flushing the previous group.
+        /// - `Defer` gives an empty granule the same position as the next granule with data.
+        enum class MarkAction : UInt8 { Refresh, Defer };
+        std::function<void(const SubstreamPath &, MarkAction)> adjust_mark;
 
         /// Serialization version of the typed shared data of Object. 0 is reserved, so the field is not value-initialized.
         MergeTreeObjectTypedSharedDataSerializationVersion object_typed_shared_data_serialization_version

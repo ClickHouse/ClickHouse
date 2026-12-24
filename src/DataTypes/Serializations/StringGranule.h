@@ -65,6 +65,12 @@ struct Policy
     bool protect_incoming = true;
     bool share = true;
     bool translate = true;
+
+    /// Keep one dictionary from the start of a `Wide` part, even for disjoint granules such as
+    /// `[A, B]` and `[C, D]`. Limit the number of keys to bound lookup work and charge the keys
+    /// and their offsets to `growth_allowance` so a single seek stays cheap.
+    static constexpr size_t small_dictionary_max_keys = 1024;
+    bool keep_small_dictionary = false;
 };
 
 /// The layout header stores the form in bits 0..2 and the selection in bits 3..4. For example,
@@ -157,6 +163,7 @@ public:
     PaddedPODArray<UInt64> lengths;
     Stop stop = Stop::Complete;
     Reuse reuse = Reuse::None;
+    bool fits_small_dictionary = false;
     size_t hashed = 0;
     size_t hits = 0;
     size_t lookups = 0;
@@ -182,6 +189,7 @@ private:
     void collectRepeatedKeys(ColumnSlice rows, size_t & index);
     bool collectIndexed(IndexedSlice rows, size_t sample);
     void collect(auto rows, const Dictionary & dictionary, const Policy & policy);
+    bool trySmallDictionary(auto rows, const Dictionary & dictionary, const Policy & policy);
     void price(Selection selection, size_t position_bytes, bool translate);
 };
 

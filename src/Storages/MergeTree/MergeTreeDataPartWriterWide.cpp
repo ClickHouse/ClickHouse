@@ -605,6 +605,26 @@ void MergeTreeDataPartWriterWide::writeSingleMark(const NameAndTypePair & name_a
         flushMarkToFile(mark, number_of_rows);
 }
 
+void MergeTreeDataPartWriterWide::flushGranuleMarks(const StreamsWithMarks & marks, size_t mark_number)
+{
+    for (const auto & mark : marks)
+    {
+        size_t first = mark_number;
+        if (!deferred_marks.empty())
+        {
+            if (auto it = deferred_marks.find(mark.stream); it != deferred_marks.end())
+            {
+                chassert(it->second <= mark_number);
+                first -= it->second;
+                deferred_marks.erase(it);
+            }
+        }
+
+        for (size_t i = first; i <= mark_number; ++i)
+            flushMarkToFile(mark, index_granularity->getMarkRows(i));
+    }
+}
+
 void MergeTreeDataPartWriterWide::flushMarkToFile(const StreamAndMark & stream_with_mark, size_t rows_in_mark)
 {
     auto & stream = *stream_with_mark.stream;
@@ -711,14 +731,22 @@ ISerialization::SerializeBinaryBulkSettings MergeTreeDataPartWriterWide::getSeri
     auto serialize_settings = getSerializationSettings();
     serialize_settings.getter = createStreamGetter(stream_names, offset_substreams);
     serialize_settings.min_compress_block_size = *stream_names.min_compress_block_size;
-    serialize_settings.refresh_mark = [this, &stream_names](const ISerialization::SubstreamPath & path)
+
+    using MarkAction = ISerialization::SerializeBinaryBulkSettings::MarkAction;
+    serialize_settings.adjust_mark = [this, &stream_names](const ISerialization::SubstreamPath & path, MarkAction action)
     {
         const auto * resolved = resolveStream(stream_names, path);
         chassert(resolved);
         auto & marks = last_non_written_marks.at(*stream_names.column_name);
         auto it = std::ranges::find(marks, resolved->stream, &StreamAndMark::stream);
         chassert(it != marks.end());
-        it->mark = resolved->currentMark();
+        if (action == MarkAction::Defer)
+        {
+            ++deferred_marks[resolved->stream];
+            marks.erase(it);
+        }
+        else
+            it->mark = resolved->currentMark();
     };
     serialize_settings.stream_mark_getter = [this, &stream_names](const ISerialization::SubstreamPath & substream_path) -> MarkInCompressedFile
     {
@@ -830,8 +858,7 @@ void MergeTreeDataPartWriterWide::writeColumn(
             if (marks_it == last_non_written_marks.end())
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "No mark was saved for incomplete granule for column {}", backQuoteIfNeed(name));
 
-            for (const auto & mark : marks_it->second)
-                flushMarkToFile(mark, index_granularity->getMarkRows(granule.mark_number));
+            flushGranuleMarks(marks_it->second, granule.mark_number);
             last_non_written_marks.erase(marks_it);
         }
     }
@@ -997,6 +1024,17 @@ void MergeTreeDataPartWriterWide::finalizeIndexGranularity()
                             rows_written_in_last_mark, index_granularity->getMarksCount());
 
         adjustLastMarkIfNeedAndFlushToDisk(rows_written_in_last_mark, /*final=*/true);
+    }
+
+    /// Trailing empty granules have no next header. Take the payload position before the
+    /// suffix writes the last dictionary, just like the marks of the granules that use it.
+    for (const auto & [stream, count] : deferred_marks)
+    {
+        const StreamAndMark mark{stream, stream->getCurrentMark()};
+        const size_t end = index_granularity->getMarksCountWithoutFinal();
+        chassert(count <= end);
+        for (size_t i = end - count; i < end; ++i)
+            flushMarkToFile(mark, index_granularity->getMarkRows(i));
     }
 
     WrittenOffsetSubstreams dummy_offset_substreams;
@@ -1173,10 +1211,7 @@ void MergeTreeDataPartWriterWide::adjustLastMarkIfNeedAndFlushToDisk(size_t new_
         /// writing any marks to disk, including for the final partial granule.
         completeGranuleWithoutRows(final);
         for (const auto & [name, marks] : last_non_written_marks)
-        {
-            for (const auto & mark : marks)
-                flushMarkToFile(mark, index_granularity->getMarkRows(getCurrentMark()));
-        }
+            flushGranuleMarks(marks, getCurrentMark());
 
         last_non_written_marks.clear();
 

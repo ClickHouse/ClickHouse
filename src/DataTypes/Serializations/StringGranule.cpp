@@ -754,9 +754,10 @@ void Granule::price(Selection selection, size_t position_bytes, bool translate)
             standalone = std::min(standalone, choice.cost());
     };
 
-    /// A new dictionary for unique strings saves only length bytes. An existing dictionary can
-    /// still save the strings themselves, even if each occurs just once in this granule.
-    if (nonEmptyKeys() < stats.rows - stats.empty || (stats.constant && stats.rows > 1))
+    /// The first granule can seed a small dictionary even if every string is unique. Otherwise
+    /// a fresh dictionary needs repetitions to pay for its IDs. An existing dictionary can save
+    /// the strings themselves even when each occurs just once in this granule.
+    if (fits_small_dictionary || nonEmptyKeys() < stats.rows - stats.empty || (stats.constant && stats.rows > 1))
     {
         UInt32 last_id = static_cast<UInt32>(keys.size() - 1);
         add(Form::Fresh, last_id - (sparse && empty_id == last_id), sizeof(UInt32) + all_payload);
@@ -779,13 +780,64 @@ void Granule::price(Selection selection, size_t position_bytes, bool translate)
         add(Form::Translated, highest, new_payload);
 }
 
+bool Granule::trySmallDictionary(auto rows, const Dictionary & dictionary, const Policy & policy)
+{
+    auto fits = [&]
+    {
+        if (!dictionary.granules)
+            return keys.size() <= Policy::small_dictionary_max_keys && all_bytes <= policy.growth_allowance;
+
+        const size_t total_keys = dictionary.values().size() + keys.size() - hits;
+        return reuse == Reuse::Eligible && total_keys <= Policy::small_dictionary_max_keys
+            && dictionary.bytes + new_bytes <= policy.growth_allowance;
+    };
+    if (!fits())
+        return false;
+    if (stop == Stop::Complete)
+        return true;
+
+    chassert(stop == Stop::Sample);
+
+    /// A distinct sample can be followed by repetitions of just those keys. Complete the
+    /// missing IDs only while the part can still fit in one small dictionary.
+    stop = Stop::Complete;
+    for (size_t i = ids.size(); i < rows.size(); ++i)
+    {
+        const size_t before = keys.size();
+        const auto value = rows[i];
+        const UInt32 id = !ids.empty() && keys[ids.back()].value == value ? ids.back() : findOrAdd(value);
+        if (stop != Stop::Complete)
+            return false;
+        if (keys.size() != before)
+        {
+            mapKeys(dictionary, policy);
+            if (!fits())
+            {
+                stop = Stop::Sample;
+                return false;
+            }
+        }
+        ids.push_back(id);
+    }
+
+    stats.constant = nonEmptyKeys() <= 1;
+    return true;
+}
+
 void Granule::analyze(auto rows, const Dictionary & dictionary, const Policy & policy)
 {
     collect(rows, dictionary, policy);
-    if (stop == Stop::Complete)
+    fits_small_dictionary = false;
+    if (stop == Stop::Complete || (policy.keep_small_dictionary && stop == Stop::Sample))
     {
         mapKeys(dictionary, policy);
-        if (reuse == Reuse::Eligible && !stats.constant && dictionary.values().size() > 1 && !nonEmptyHits(dictionary))
+        fits_small_dictionary = policy.keep_small_dictionary && trySmallDictionary(rows, dictionary, policy);
+    }
+
+    if (stop == Stop::Complete)
+    {
+        if (!fits_small_dictionary && reuse == Reuse::Eligible && !stats.constant
+            && dictionary.values().size() > 1 && !nonEmptyHits(dictionary))
             reuse = Reuse::NoHits;
 
         /// Appending a 256-byte key to ["A", "BC"] widens all three lengths. Charge the
@@ -819,6 +871,15 @@ void Granule::analyze(auto rows, const Dictionary & dictionary, const Policy & p
             price(Selection::Positions, positions_bytes, policy.translate);
         else
             price(Selection::Bitmap, bitmap, policy.translate);
+    }
+
+    if (fits_small_dictionary)
+    {
+        std::erase_if(choices, [&](const Choice & choice)
+        {
+            return dictionary.granules ? !choice.reusesDictionary() : choice.form != Form::Fresh;
+        });
+        return;
     }
 
     /// A narrow granule may find all its keys in a large dictionary. A cold read would still load it all.
@@ -907,6 +968,19 @@ void pack(WriteBuffer & out, const Codes & codes, UInt8 width)
         packCodes(codes, width, reinterpret_cast<uint8_t *>(buffer.data()));
         out.write(buffer.data(), bytes);
     }
+}
+
+bool canPackLocalIds(const Granule & granule, const Choice & choice)
+{
+    if (choice.form == Form::Fresh || choice.form == Form::Translated)
+        return true;
+
+    /// Sorted keys [C, D] appended after [A, B] have shared IDs [2, 3]. With base 2, the
+    /// local IDs [0, 1] already match the stored codes, so no row needs a lookup.
+    for (size_t i = 0; i < granule.keys.size(); ++i)
+        if (granule.keys[i].shared_id != choice.base_id + i)
+            return false;
+    return true;
 }
 
 void writeHeader(WriteBuffer & out, const Granule & granule, const Choice & choice)
@@ -1050,7 +1124,7 @@ void writeLayout(WriteBuffer & layout, const Granule & granule, const Choice & c
 
         if (choice.width == 0)
             return;
-        if (!choice.sparse() && (choice.form == Form::Fresh || choice.form == Form::Translated))
+        if (!choice.sparse() && canPackLocalIds(granule, choice))
         {
             pack(layout, granule.ids, choice.width);
             return;
