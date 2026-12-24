@@ -43,4 +43,7 @@ SELECT
         CAST(if(number = 0, '2', '10') AS Enum8('2' = 2, '10' = 10)))
 FROM numbers(2);
 
+-- Same-type String needles keep the lexicographic order.
+SELECT indexOfAssumeSorted(CAST(['10', '2'] AS Array(String)), if(number = 0, '2', '10')) FROM numbers(2);
+
 DROP TABLE IF EXISTS test;

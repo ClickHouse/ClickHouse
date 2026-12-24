@@ -1577,11 +1577,19 @@ private:
             isColumnNullableOrLowCardinalityNullable(
                 assert_cast<const ColumnArray &>(col_array->getDataColumn()).getData());
 
-        /// Enum fields compare numerically, but String and FixedString arrays are sorted lexicographically.
-        const auto & array_type = assert_cast<const DataTypeArray &>(*arguments[0].type);
-        [[maybe_unused]] const bool string_array_with_enum_needle =
-            isStringOrFixedString(removeNullable(array_type.getNestedType()))
-            && isEnum(removeNullable(arguments[1].type));
+        /// The binary search compares `Field`s with `accurateLessOrEqual`, which is the sort order of the array only
+        /// when both sides have the same type or both are integers. For example, a numeric needle against an
+        /// `Array(String)` makes the strings compare as numbers, while the array is sorted lexicographically.
+        /// Floating-point types are excluded because of the order of NaN.
+        [[maybe_unused]] bool field_order_matches_array_order = false;
+        if constexpr (std::is_same_v<ConcreteAction, IndexOfAssumeSorted>)
+        {
+            const auto array_nested_type = removeLowCardinalityAndNullable(
+                assert_cast<const DataTypeArray &>(*removeLowCardinalityAndNullable(arguments[0].type)).getNestedType());
+            const auto needle_type = removeLowCardinalityAndNullable(arguments[1].type);
+            field_order_matches_array_order = (isInteger(array_nested_type) && isInteger(needle_type))
+                || (array_nested_type->equals(*needle_type) && !isFloat(array_nested_type));
+        }
 
         for (size_t row = 0; row < size; ++row)
         {
@@ -1591,7 +1599,7 @@ private:
 
             if constexpr (std::is_same_v<ConcreteAction, IndexOfAssumeSorted>)
             {
-                if (!enum_type && !array_is_nullable && !string_array_with_enum_needle && (!null_map || !(*null_map)[row]))
+                if (!enum_type && !array_is_nullable && field_order_matches_array_order && (!null_map || !(*null_map)[row]))
                 {
                     data[row] = Impl::Main<ConcreteAction, false>::lowerBound(arr, value, arr.size(), 0);
                     continue;
