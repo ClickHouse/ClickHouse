@@ -1,0 +1,12 @@
+enable_url_encoding = 0	20000
+enable_url_encoding = 1	30000
+enable_url_encoding = 0	20000
+enable_url_encoding = 1	30000
+VortexMetadataCacheHits	2
+VortexMetadataCacheMisses	2
+enable_url_encoding = 1	30000
+enable_url_encoding = 0	20000
+enable_url_encoding = 1	30000
+enable_url_encoding = 0	20000
+VortexMetadataCacheHits	2
+VortexMetadataCacheMisses	2
