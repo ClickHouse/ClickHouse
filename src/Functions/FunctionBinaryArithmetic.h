@@ -4725,25 +4725,8 @@ public:
         if ((name_view == "divide" || name_view == "multiply") && return_type
             && isFloat(*removeNullable(recursiveRemoveLowCardinality(return_type))))
         {
-            auto left_type = removeNullable(recursiveRemoveLowCardinality(left.type));
-            auto right_type = removeNullable(recursiveRemoveLowCardinality(right.type));
-            auto ret_type = removeNullable(recursiveRemoveLowCardinality(return_type));
-            const bool left_is_constant = left.column && isColumnConst(*left.column);
-
-            auto transform = [&](const Field & point)
-            {
-                ColumnsWithTypeAndName columns_with_constant
-                    = {{left_type->createColumnConst(1, left_is_constant ? (*left.column)[0] : point), left_type, left.name},
-                       {right_type->createColumnConst(1, left_is_constant ? point : (*right.column)[0]), right_type, right.name}};
-
-                auto col = Base::executeImpl(columns_with_constant, ret_type, 1);
-                Field point_transformed;
-                col->get(0, point_transformed);
-                return point_transformed;
-            };
-
-            if ((left_is_constant || (right.column && isColumnConst(*right.column)))
-                && (isNaNField(transform(left_point)) || isNaNField(transform(right_point))))
+            if (((left.column && isColumnConst(*left.column)) || (right.column && isColumnConst(*right.column)))
+                && (isNaNField(transformPoint(left_point)) || isNaNField(transformPoint(right_point))))
                 return {false, true, false, false};
         }
 
@@ -4774,29 +4757,8 @@ public:
             // const +|- variable
             if (left.column && isColumnConst(*left.column))
             {
-                auto left_type = removeNullable(recursiveRemoveLowCardinality(left.type));
-                auto right_type = removeNullable(recursiveRemoveLowCardinality(right.type));
-                auto ret_type = removeNullable(recursiveRemoveLowCardinality(return_type));
-
-                auto transform = [&](const Field & point)
-                {
-                    ColumnsWithTypeAndName columns_with_constant
-                        = {{left_type->createColumnConst(1, (*left.column)[0]), left_type, left.name},
-                           {right_type->createColumnConst(1, point), right_type, right.name}};
-
-                    /// This is a bit dangerous to call `Base::executeImpl` cause it ignores `use Default Implementation For XXX` flags.
-                    /// It was possible to check monotonicity for nullable right type, which results in an exception.
-                    /// We also strip `LowCardinality` recursively (e.g. `Array(LowCardinality(Float64))` -> `Array(Float64)`)
-                    /// because the framework's `LowCardinality` default implementation is bypassed when calling `Base::executeImpl`
-                    /// directly, and the inner numeric dispatch (via `castBothTypes`) does not recognize `LowCardinality`.
-                    auto col = Base::executeImpl(columns_with_constant, ret_type, 1);
-                    Field point_transformed;
-                    col->get(0, point_transformed);
-                    return point_transformed;
-                };
-
                 bool is_positive_monotonicity = accurateLess(left_point, right_point)
-                            == accurateLess(transform(left_point), transform(right_point));
+                            == accurateLess(transformPoint(left_point), transformPoint(right_point));
 
                 if (name_view == "plus")
                 {
@@ -4814,24 +4776,8 @@ public:
             // variable +|- constant
             if (right.column && isColumnConst(*right.column))
             {
-                auto left_type = removeNullable(recursiveRemoveLowCardinality(left.type));
-                auto right_type = removeNullable(recursiveRemoveLowCardinality(right.type));
-                auto ret_type = removeNullable(recursiveRemoveLowCardinality(return_type));
-
-                auto transform = [&](const Field & point)
-                {
-                    ColumnsWithTypeAndName columns_with_constant
-                        = {{left_type->createColumnConst(1, point), left_type, left.name},
-                           {right_type->createColumnConst(1, (*right.column)[0]), right_type, right.name}};
-
-                    auto col = Base::executeImpl(columns_with_constant, ret_type, 1);
-                    Field point_transformed;
-                    col->get(0, point_transformed);
-                    return point_transformed;
-                };
-
                 // Check if there is an overflow
-                if (accurateLess(left_point, right_point) == accurateLess(transform(left_point), transform(right_point)))
+                if (accurateLess(left_point, right_point) == accurateLess(transformPoint(left_point), transformPoint(right_point)))
                     return {true, true, false, true};
                 return {false, true, false, false};
             }
@@ -5213,6 +5159,29 @@ public:
     }
 
 private:
+    /// Evaluates the function at `point` of the varying argument. The constant argument is the left one
+    /// when it is constant, otherwise the right one.
+    [[nodiscard]] Field transformPoint(const Field & point) const
+    {
+        const auto left_type = removeNullable(recursiveRemoveLowCardinality(left.type));
+        const auto right_type = removeNullable(recursiveRemoveLowCardinality(right.type));
+        const bool left_is_constant = left.column && isColumnConst(*left.column);
+
+        ColumnsWithTypeAndName columns_with_constant
+            = {{left_type->createColumnConst(1, left_is_constant ? (*left.column)[0] : point), left_type, left.name},
+               {right_type->createColumnConst(1, left_is_constant ? point : (*right.column)[0]), right_type, right.name}};
+
+        /// This is a bit dangerous to call `Base::executeImpl` cause it ignores `use Default Implementation For XXX` flags.
+        /// It was possible to check monotonicity for nullable right type, which results in an exception.
+        /// We also strip `LowCardinality` recursively (e.g. `Array(LowCardinality(Float64))` -> `Array(Float64)`)
+        /// because the framework's `LowCardinality` default implementation is bypassed when calling `Base::executeImpl`
+        /// directly, and the inner numeric dispatch (via `castBothTypes`) does not recognize `LowCardinality`.
+        auto col = Base::executeImpl(columns_with_constant, removeNullable(recursiveRemoveLowCardinality(return_type)), 1);
+        Field point_transformed;
+        col->get(0, point_transformed);
+        return point_transformed;
+    }
+
     [[nodiscard]] bool constantDivisorThrowsForSomeRows(const DataTypesWithConstInfo & arguments) const
     {
         if (!right.column || !isColumnConst(*right.column))
