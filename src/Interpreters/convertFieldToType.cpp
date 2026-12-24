@@ -875,6 +875,21 @@ bool isUnconvertibleElement(const Field & src, const Field & converted, const ID
     return !src.isNull() && (strict || !isVariant(type) || !isNullText(src));
 }
 
+const IDataType * getEnumElementTypeHint(const DataTypePtr & source_type, const DataTypePtr & target_type)
+{
+    const auto source = removeLowCardinalityAndNullable(source_type);
+    const auto target = removeLowCardinalityAndNullable(target_type);
+    if (isEnum(source) && isStringOrFixedString(target))
+        return source_type.get();
+
+    /// Carry the hint through nested containers to reach `Enum` elements. Equal types would
+    /// bypass recursive normalization of storage-equivalent types such as `UInt8` and `Bool`.
+    if ((isArray(source) && isArray(target)) || (isTuple(source) && isTuple(target)))
+        return source->equals(*target) ? nullptr : source_type.get();
+
+    return nullptr;
+}
+
 Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const IDataType * from_type_hint, const FormatSettings & format_settings, bool strict, bool convert_inexact_floats)
 {
     /// A non-Null constant of `Nullable(T)` / `LowCardinality(T)` is a plain value of `T`, and the caller only unwraps
@@ -1591,8 +1606,20 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
 
         /// Re-enter so that a `FixedString` target still zero-pads the name to its width.
         if (const auto * enum_from_type = dynamic_cast<const IDataTypeEnum *>(unwrapped_hint))
-            return convertFieldToTypeImpl(
-                enum_from_type->castToName(src), type, nullptr, format_settings, strict, convert_inexact_floats);
+        {
+            Field name = enum_from_type->castToName(src);
+            /// For an exact caller, a name that is not exactly a value of the `FixedString` is not convertible:
+            /// one longer than its width cannot be stored, and one with a trailing zero byte compares unequal to
+            /// the stored zero-padded value once both are cast to `String`.
+            if (strict && which_type.isFixedString())
+            {
+                const auto & name_str = name.safeGet<String>();
+                if (name_str.size() > assert_cast<const DataTypeFixedString &>(type).getN()
+                    || (!name_str.empty() && name_str.back() == '\0'))
+                    return {};
+            }
+            return convertFieldToTypeImpl(name, type, nullptr, format_settings, strict, convert_inexact_floats);
+        }
 
         return applyVisitor(FieldVisitorToString(), src);
     }
@@ -1608,6 +1635,13 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
             const IDataType * element_hint = array_hint
                 ? array_hint->getNestedType().get()
                 : unknownElementSourceHint(from_type_hint, strict, convert_inexact_floats);
+            /// An exact caller (such as partition pruning) gets no element hint above, but an `Enum` element
+            /// must still be converted to its name for a `String` target, see `getEnumElementTypeHint`.
+            if (!element_hint)
+            {
+                if (const auto * array_type_hint = typeid_cast<const DataTypeArray *>(from_type_hint))
+                    element_hint = getEnumElementTypeHint(array_type_hint->getNestedType(), type_array->getNestedType());
+            }
             bool have_unconvertible_element = false;
             Array res(src_arr_size);
             for (size_t i = 0; i < src_arr_size; ++i)
@@ -1643,6 +1677,13 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
             if (tuple_hint && tuple_hint->getElements().size() != src_tuple_size)
                 tuple_hint = nullptr;
 
+            /// For an exact caller, which gets no `tuple_hint`, the source element types still carry `Enum` names.
+            const auto * nullable_hint = typeid_cast<const DataTypeNullable *>(from_type_hint);
+            const auto * enum_tuple_hint
+                = typeid_cast<const DataTypeTuple *>(nullable_hint ? nullable_hint->getNestedType().get() : from_type_hint);
+            if (enum_tuple_hint && enum_tuple_hint->getElements().size() != src_tuple_size)
+                enum_tuple_hint = nullptr;
+
             Tuple res(dst_tuple_size);
             bool have_unconvertible_element = false;
             for (size_t i = 0; i < dst_tuple_size; ++i)
@@ -1651,6 +1692,8 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
                 const IDataType * element_hint = tuple_hint
                     ? tuple_hint->getElements()[i].get()
                     : unknownElementSourceHint(from_type_hint, strict, convert_inexact_floats);
+                if (!element_hint && enum_tuple_hint)
+                    element_hint = getEnumElementTypeHint(enum_tuple_hint->getElement(i), type_tuple->getElement(i));
                 res[i] = convertFieldToType(src_tuple[i], element_type, element_hint, format_settings, strict, convert_inexact_floats);
                 if (isUnconvertibleElement(src_tuple[i], res[i], element_type, strict))
                 {
