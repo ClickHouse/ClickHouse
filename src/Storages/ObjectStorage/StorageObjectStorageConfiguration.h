@@ -251,7 +251,7 @@ public:
     /// See `IDataLakeMetadata::iterateAppendedFiles`.
     virtual ObjectIterator iterateAppendedFiles(
         const ActionsDAG * /* filter_dag */,
-        std::function<void(FileProgress)> /* callback */,
+        std::function<void(FileProgress)> /* file_progress_callback */,
         StorageMetadataPtr /* storage_metadata */,
         const CursorTreeNodePtr & /* cursor */,
         ContextPtr /* context */)

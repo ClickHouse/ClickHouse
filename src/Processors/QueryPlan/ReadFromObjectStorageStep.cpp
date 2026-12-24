@@ -815,6 +815,10 @@ std::shared_ptr<ObjectStorageTopKQueryConditionCacheKey> ReadFromObjectStorageSt
     if (!top_k_filter->filter_rows)
         return {};
 
+    /// The key identifies the files by the snapshot, while a stream from a cursor reads only a part of them.
+    if (query_info.isStream())
+        return {};
+
     /// Only a table with a UUID has cache entries. With distributed processing each worker reads a
     /// set of files that differs from run to run, and makes its own threshold from them.
     if (storage_id.uuid == UUIDHelpers::Nil || distributed_processing)
@@ -1032,6 +1036,10 @@ static InputOrderInfoPtr convertSortingKeyToInputOrder(const KeyDescription & ke
 bool ReadFromObjectStorageStep::canUseLazyMaterialization() const
 {
     if (need_only_count)
+        return false;
+
+    /// A stream from a cursor reads files that may not be in the snapshot the formats of the files are checked on.
+    if (query_info.isStream())
         return false;
 
     /// Reading in order (granted earlier in this optimization pass) rebuilds the pipeline as one

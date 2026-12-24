@@ -223,10 +223,10 @@ public:
         StorageMetadataPtr storage_metadata,
         ContextPtr local_context) const override;
 
-    /// The cursor is `{'snapshot_id': ..., 'sequence_number': ...}` of the last snapshot that was read. Both are required and must match the snapshot.
+    /// The cursor is `{'snapshot_id': ...}`: the last snapshot that was read.
     ObjectIterator iterateAppendedFiles(
         const ActionsDAG * filter_dag,
-        FileProgressCallback callback,
+        FileProgressCallback file_progress_callback,
         StorageMetadataPtr storage_metadata,
         const CursorTreeNodePtr & cursor,
         ContextPtr local_context) const override;

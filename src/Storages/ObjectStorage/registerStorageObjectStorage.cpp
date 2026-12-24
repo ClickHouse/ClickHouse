@@ -1771,10 +1771,10 @@ CREATE TABLE example_table ENGINE = Iceberg(
 With the experimental setting `enable_streaming_queries = 1`, an Iceberg table can be read with `STREAM BOUNDED UNORDERED`. The query reads the rows that were appended after a snapshot and finishes:
 
 ```sql
-SELECT * FROM iceberg_table STREAM BOUNDED UNORDERED CURSOR {'snapshot_id': 3771235613839126942, 'sequence_number': 7};
+SELECT * FROM iceberg_table STREAM BOUNDED UNORDERED CURSOR {'snapshot_id': 3771235613839126942};
 ```
 
-The cursor is the `snapshot_id` and the `sequence_number` of the last snapshot that was already read; both are required, and the query fails if the snapshot has another sequence number. The query reads up to the current snapshot of the table, or up to the snapshot selected with `iceberg_snapshot_id` or `iceberg_timestamp_ms`. Snapshot identifiers are listed in `system.iceberg_history`. Without `CURSOR`, the query reads the whole table.
+The cursor is the `snapshot_id` of the last snapshot that was already read. The query reads up to the current snapshot of the table, or up to the snapshot selected with `iceberg_snapshot_id` or `iceberg_timestamp_ms`. Snapshot identifiers are listed in `system.iceberg_history`. Without `CURSOR`, the query reads the whole table.
 
 The read follows only `append` snapshots:
 
@@ -1782,7 +1782,7 @@ The read follows only `append` snapshots:
 - A snapshot that compaction writes adds no rows.
 - The query fails if the cursor snapshot is not an ancestor of the snapshot that is read, for example because it was expired or the table was rolled back.
 
-Other forms of `STREAM` (unbounded, ordered, `TAIL`, windows) and reads through cluster table functions are not supported for Iceberg tables.
+Other forms of `STREAM` (unbounded, ordered, `TAIL`, windows) and reads through cluster table functions are not supported for Iceberg tables. A cursor is also not supported for format version 1 snapshots that list their manifests in the table metadata instead of a manifest list.
 
 ## Truncate {#truncate}
 

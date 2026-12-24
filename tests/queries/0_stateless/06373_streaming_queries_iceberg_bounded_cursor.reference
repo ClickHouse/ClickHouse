@@ -19,10 +19,7 @@ BAD_ARGUMENTS
 BAD_ARGUMENTS
 --- bad cursors
 BAD_ARGUMENTS
-BAD_ARGUMENTS
-BAD_ARGUMENTS
-BAD_ARGUMENTS
-BAD_ARGUMENTS
+INVALID_CURSOR_LOOKUP
 --- unsupported streams
 NOT_IMPLEMENTED
 NOT_IMPLEMENTED
@@ -39,3 +36,6 @@ NOT_IMPLEMENTED
 --- expired cursor
 2
 BAD_ARGUMENTS
+--- TopN after a read of the whole table filled the query condition cache
+0
+1000

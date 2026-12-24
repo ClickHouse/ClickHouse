@@ -93,7 +93,7 @@ public:
     /// the read of `STREAM BOUNDED UNORDERED CURSOR`.
     virtual ObjectIterator iterateAppendedFiles(
         const ActionsDAG * /* filter_dag */,
-        FileProgressCallback /* callback */,
+        FileProgressCallback /* file_progress_callback */,
         StorageMetadataPtr /* storage_metadata */,
         const CursorTreeNodePtr & /* cursor */,
         ContextPtr /* context */) const

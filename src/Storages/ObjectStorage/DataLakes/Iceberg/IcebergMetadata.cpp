@@ -2559,23 +2559,7 @@ ObjectIterator IcebergMetadata::iterate(
 Iceberg::IcebergDataSnapshotPtr IcebergMetadata::getAppendedFilesSnapshot(
     const Iceberg::TableStateSnapshot & table_state_snapshot, const CursorTreeNode & cursor, ContextPtr local_context) const
 {
-    static constexpr auto cursor_snapshot_id_key = "snapshot_id";
-    static constexpr auto cursor_sequence_number_key = "sequence_number";
-
-    for (const auto & [key, _] : cursor)
-        if (key != cursor_snapshot_id_key && key != cursor_sequence_number_key)
-            throw Exception(
-                ErrorCodes::BAD_ARGUMENTS,
-                "Unknown key '{}' in the cursor of a stream of an Iceberg table, expected '{}' and '{}'",
-                key, cursor_snapshot_id_key, cursor_sequence_number_key);
-
-    if (!cursor.hasValue(cursor_snapshot_id_key) || !cursor.hasValue(cursor_sequence_number_key))
-        throw Exception(
-            ErrorCodes::BAD_ARGUMENTS,
-            "The cursor of a stream of an Iceberg table must have '{}' and '{}'",
-            cursor_snapshot_id_key, cursor_sequence_number_key);
-
-    const Int64 cursor_snapshot_id = cursor.getValue(cursor_snapshot_id_key);
+    const Int64 cursor_snapshot_id = cursor.getValue("snapshot_id");
 
     auto throw_not_reached = [&]()
     {
@@ -2644,6 +2628,13 @@ Iceberg::IcebergDataSnapshotPtr IcebergMetadata::getAppendedFilesSnapshot(
         /// Only appended rows are read: a `replace` holds no new rows, and updates and deletes are not followed.
         if (summary->getValue<String>(f_operation) == f_append)
         {
+            /// Manifests embedded in a snapshot do not tell which snapshot added them.
+            if (!snapshot->has(f_manifest_list))
+                throw Exception(
+                    ErrorCodes::NOT_IMPLEMENTED,
+                    "Snapshot {} of Iceberg table {} has no '{}', a stream from a cursor is not supported for it",
+                    snapshot_id, persistent_components.table_path, f_manifest_list);
+
             if (snapshot_id == result->snapshot_id)
                 add_appended_manifests(result->manifest_list_entries, snapshot_id);
             else
@@ -2657,20 +2648,10 @@ Iceberg::IcebergDataSnapshotPtr IcebergMetadata::getAppendedFilesSnapshot(
         snapshot_id = snapshot->getValue<Int64>(f_parent_snapshot_id);
     }
 
-    const auto cursor_snapshot = snapshots_by_id.find(cursor_snapshot_id);
-    if (cursor_snapshot == snapshots_by_id.end())
+    if (!snapshots_by_id.contains(cursor_snapshot_id))
         throw_not_reached();
 
-    /// Format version 1 has no sequence numbers.
-    const Int64 sequence_number = cursor_snapshot->second->optValue<Int64>(f_metadata_sequence_number, 0);
-    if (cursor.getValue(cursor_sequence_number_key) != sequence_number)
-        throw Exception(
-            ErrorCodes::BAD_ARGUMENTS,
-            "Snapshot {} of the stream cursor has sequence number {} in Iceberg table {}, while the cursor has {}",
-            cursor_snapshot_id, sequence_number, persistent_components.table_path, cursor.getValue(cursor_sequence_number_key));
-
     result->manifest_list_entries = std::move(appended_manifests);
-    result->added_files_only = true;
     /// These describe the whole snapshot.
     result->total_rows.reset();
     result->total_bytes.reset();
@@ -2682,7 +2663,7 @@ Iceberg::IcebergDataSnapshotPtr IcebergMetadata::getAppendedFilesSnapshot(
 
 ObjectIterator IcebergMetadata::iterateAppendedFiles(
     const ActionsDAG * filter_dag,
-    FileProgressCallback callback,
+    FileProgressCallback file_progress_callback,
     StorageMetadataPtr storage_metadata,
     const CursorTreeNodePtr & cursor,
     ContextPtr local_context) const
@@ -2700,10 +2681,11 @@ ObjectIterator IcebergMetadata::iterateAppendedFiles(
         object_storage,
         local_context,
         filter_dag,
-        callback,
+        file_progress_callback,
         iceberg_table_state,
         getAppendedFilesSnapshot(*iceberg_table_state, *cursor, local_context),
-        persistent_components);
+        persistent_components,
+        /*added_files_only_=*/ true);
 }
 
 NamesAndTypesList IcebergMetadata::getTableSchema(ContextPtr local_context) const

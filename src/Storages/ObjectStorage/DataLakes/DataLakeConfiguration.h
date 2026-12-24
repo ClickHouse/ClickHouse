@@ -411,12 +411,12 @@ public:
 
     ObjectIterator iterateAppendedFiles(
         const ActionsDAG * filter_dag,
-        IDataLakeMetadata::FileProgressCallback callback,
+        IDataLakeMetadata::FileProgressCallback file_progress_callback,
         StorageMetadataPtr storage_metadata,
         const CursorTreeNodePtr & cursor,
         ContextPtr context) override
     {
-        return getMetadata()->iterateAppendedFiles(filter_dag, callback, storage_metadata, cursor, context);
+        return getMetadata()->iterateAppendedFiles(filter_dag, file_progress_callback, storage_metadata, cursor, context);
     }
 
     void modifyFormatSettings(FormatSettings & settings_, const Context & local_context) const override
