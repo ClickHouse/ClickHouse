@@ -1,7 +1,6 @@
 ---
 description: 'List of third-party GUI tools and applications for working with ClickHouse'
 sidebarTitle: 'Visual Interfaces'
-slug: /interfaces/third-party/gui
 title: 'Visual Interfaces from Third-party Developers'
 doc_type: 'reference'
 ---
@@ -874,5 +873,20 @@ Features:
 - Optional MCP server for AI assistants, off by default and set per connection. Read-only access runs with `readonly=1`.
 
 SSH tunnels and macOS are not supported yet. A free 7-day trial is available, followed by a yearly license.
+
+</Accordion>
+
+<Accordion title="DbSchema">
+
+[DbSchema](https://dbschema.com/databases/clickhouse/) is a desktop database design tool and SQL client for Windows, macOS, and Linux with ClickHouse support, alongside many other SQL and NoSQL databases.
+
+Features:
+
+- Connects over JDBC using the HTTP interface, and to ClickHouse Cloud through its HTTPS endpoint. The ClickHouse JDBC driver downloads itself on the first connection.
+- Reverse-engineers tables and materialized views into an ER diagram.
+- SQL editor with syntax highlighting and results in a grid.
+- Query Builder that generates ClickHouse-compatible SQL.
+
+A free Community Edition is available, with paid editions for additional features such as schema synchronization and documentation generation. All features can be tried for 15 days.
 
 </Accordion>
