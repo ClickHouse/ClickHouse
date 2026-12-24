@@ -10,6 +10,7 @@
 #include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
+#include <Processors/QueryPlan/Optimizations/actionsDAGUtils.h>
 #include <Processors/QueryPlan/Optimizations/optimizePrewhere.h>
 #include <Processors/QueryPlan/Optimizations/projectionsCommon.h>
 #include <Storages/MergeTree/WhatIf/HypotheticalProjection.h>
@@ -19,6 +20,7 @@
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/FieldToDataType.h>
+#include <Functions/FunctionFactory.h>
 #include <Functions/IFunctionAdaptors.h>
 #include <Functions/FunctionsLogical.h>
 #include <Interpreters/ClusterProxy/executeQuery.h>
@@ -33,7 +35,6 @@ namespace DB
 {
 namespace Setting
 {
-    extern const SettingsBool aggregate_functions_null_for_empty;
     extern const SettingsBool apply_deleted_mask;
     extern const SettingsBool apply_mutations_on_fly;
     extern const SettingsBool apply_patch_parts;
@@ -92,10 +93,6 @@ std::expected<void, std::string> canUseProjectionForReadingStep(ReadFromMergeTre
             return std::unexpected("parallel replicas are enabled without projection support");
     }
 
-    // Currently projection don't support settings which implicitly modify aggregate functions.
-    if (query_settings[Setting::aggregate_functions_null_for_empty])
-        return std::unexpected("setting aggregate_functions_null_for_empty is enabled");
-
     auto mutations_snapshot = reading->getMutationsSnapshot();
 
     /// Don't use projections if have mutations to apply
@@ -108,6 +105,11 @@ std::expected<void, std::string> canUseProjectionForReadingStep(ReadFromMergeTre
         return std::unexpected("setting apply_deleted_mask is disabled and the table has lightweight-deleted rows");
 
     return {};
+}
+
+bool projectionBeatsParent(size_t projection_marks, size_t parent_marks, bool wins_tie)
+{
+    return projection_marks < parent_marks || (projection_marks == parent_marks && (parent_marks == 0 || wins_tie));
 }
 
 void rejectProjections(
@@ -168,6 +170,31 @@ bool isConstantOfLiteral(const ActionsDAG::Node & node, const Field & literal)
         return false;
 
     return accurateEquals(value, literal);
+}
+
+bool hasTypesOfContext(const ActionsDAG::Node & node, const ContextPtr & context)
+{
+    if (node.type == ActionsDAG::ActionType::ALIAS)
+        return hasTypesOfContext(*node.children.front(), context);
+    if (node.type != ActionsDAG::ActionType::FUNCTION)
+        return true;
+    if (!node.function_base)
+        return false;
+
+    for (const auto * child : node.children)
+        if (!hasTypesOfContext(*child, context))
+            return false;
+
+    try
+    {
+        auto resolver = FunctionFactory::instance().tryGet(node.function_base->getName(), context);
+        return resolver && resolver->build(getFunctionArgumentColumns(node))->getResultType()->equals(*node.result_type);
+    }
+    catch (const Exception &)
+    {
+        /// the settings of `context` can forbid what the query that resolved `node` allows, e.g. a `CAST` to `Time`
+        return false;
+    }
 }
 
 void QueryDAG::appendExpression(const ActionsDAG & expression)
