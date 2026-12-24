@@ -112,3 +112,9 @@ done
 $CLICKHOUSE_CLIENT -q "SYSTEM RESTORE REPLICA src_unshared"
 $CLICKHOUSE_CLIENT -q "SYSTEM SYNC REPLICA src_unshared"
 $CLICKHOUSE_CLIENT -q "SELECT 'restore replica', id, n.a, n.c FROM src_unshared ORDER BY id"
+
+$CLICKHOUSE_CLIENT -m -q "
+DROP TABLE src_unshared, dst_shared, src_shared, dst_unshared, dst_unshared_2;
+DROP TABLE src_compact_unshared, dst_compact_shared, dst_compact_unshared_2;
+DROP TABLE b, r, r_new, map_unshared, map_shared, proj_unshared, proj_shared;
+"
