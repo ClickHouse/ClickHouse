@@ -1,0 +1,11 @@
+-- the privilege on the alias only
+Code: 497, merges of the target: run
+Code: 497, merges of the target: run
+Code: 497, merges of the target: run
+ok, merges of the target: run
+-- the privilege on the alias only, the merges of the target stopped by the administrator
+Code: 497, merges of the target: stopped
+ok, merges of the target: stopped
+-- the privilege on the target too
+ok, merges of the target: stopped
+ok, merges of the target: run

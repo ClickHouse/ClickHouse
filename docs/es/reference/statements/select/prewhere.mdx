@@ -12,9 +12,7 @@ doc_type: 'reference'
 
 Con `PREWHERE`, ClickHouse primero lee solo las columnas necesarias para evaluar la condición. Después, lee las demás columnas requeridas por la consulta únicamente en los bloques que contienen al menos una fila coincidente. Esto puede reducir la cantidad de datos leídos cuando la condición usa menos columnas que el resto de la consulta y descarta muchos bloques.
 
-<div id="controlling-prewhere-manually">
-  ## Control manual de `PREWHERE`
-</div>
+## Control manual de `PREWHERE` {#controlling-prewhere-manually}
 
 Especifique `PREWHERE` manualmente cuando una condición haga referencia a un número reducido de columnas y descarte muchas filas. Esto puede reducir la cantidad de datos que se leen de las columnas restantes.
 
@@ -28,9 +26,7 @@ En las consultas con el modificador [`FINAL`](/es/reference/statements/select/fr
   De forma predeterminada, `PREWHERE` se evalúa antes de `FINAL`, por lo que las consultas `FROM ... FINAL` pueden producir resultados inesperados cuando `PREWHERE` hace referencia a columnas que no forman parte de la clave `ORDER BY` de la tabla.
 </Note>
 
-<div id="prewhere-with-join">
-  ## `PREWHERE` con `JOIN`
-</div>
+## `PREWHERE` con `JOIN` {#prewhere-with-join}
 
 Una condición `PREWHERE` en una consulta con un [`JOIN`](/es/reference/statements/select/join) puede hacer referencia directamente a columnas de una sola tabla como máximo. ClickHouse aplica la condición a las filas de esa tabla antes de que lleguen a la unión.
 
@@ -100,15 +96,13 @@ ORDER BY table_1.id;
    └────┴───────┴───────────────┘
 ```
 
-<div id="limitations">
-  ## Limitaciones
-</div>
+## Limitaciones {#limitations}
 
 `PREWHERE` solo se admite en tablas de la familia [*MergeTree](/es/reference/engines/table-engines/mergetree-family/index).
 
-<div id="example">
-  ## Ejemplo
-</div>
+También se puede usar con una vista: la tabla de la que lee la vista ejecuta la condición como su propio `PREWHERE`. La consulta falla si la condición no puede trasladarse a la lectura de esa tabla en su conjunto; por ejemplo, en una vista con agregación, una unión, `ORDER BY`, `LIMIT`, `FINAL` o `arrayJoin`, o en una vista de una tabla `Distributed`.
+
+## Ejemplo {#example}
 
 ```sql
 CREATE TABLE mydata

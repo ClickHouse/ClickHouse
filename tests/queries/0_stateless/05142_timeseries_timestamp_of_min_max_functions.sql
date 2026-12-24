@@ -88,9 +88,9 @@ SELECT
     timeSeriesTimestampOfMinToGrid(100, 120, 10, 15)(timestamps, values),
     timeSeriesTimestampOfMaxToGrid(100, 120, 10, 15)(timestamps, values);
 
--- A window of 64 buckets forces the two-stacks strategy. The values equal the timestamps, so within
+-- A window of 64 buckets. The values equal the timestamps, so within
 -- the window (t - 64, t] the minimum is t - 63 and the maximum is t.
-SELECT 'two_stacks';
+SELECT 'large_window';
 SELECT
     timeSeriesMinToGrid(100, 110, 1, 64)(toUInt32(number + 1), toFloat64(number + 1)),
     timeSeriesMaxToGrid(100, 110, 1, 64)(toUInt32(number + 1), toFloat64(number + 1)),
@@ -116,3 +116,75 @@ WITH
     [1734955421, 1734955436]::Array(DateTime) AS timestamps,
     [1, 2]::Array(Float32) AS values
 SELECT timeSeriesTimestampOfMaxToGrid(1734955421, 1734955436, 15, 30)(timestamps, values);
+
+-- A falling series with a window of 4 buckets: no sample is greater than the samples before it, so each sample
+-- becomes the maximum when the samples before it leave the window, and the minimum is always the latest sample.
+SELECT 'falling';
+WITH
+    [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]::Array(UInt32) AS timestamps,
+    [12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1]::Array(Float64) AS values
+SELECT
+    timeSeriesMinToGrid(1, 14, 1, 4)(timestamps, values),
+    timeSeriesMaxToGrid(1, 14, 1, 4)(timestamps, values),
+    timeSeriesTimestampOfMinToGrid(1, 14, 1, 4)(timestamps, values),
+    timeSeriesTimestampOfMaxToGrid(1, 14, 1, 4)(timestamps, values);
+
+-- Runs of equal values: the latest sample of a run wins while it is in the window. At 10 the window (6, 10]
+-- holds 8, 8, 1, 1: the maximum 8 is at 8 and the minimum 1 is at 10.
+SELECT 'equal_values';
+WITH
+    [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]::Array(UInt32) AS timestamps,
+    [3, 5, 5, 5, 2, 2, 8, 8, 1, 1, 8, 8]::Array(Float64) AS values
+SELECT
+    timeSeriesMinToGrid(1, 14, 1, 4)(timestamps, values),
+    timeSeriesMaxToGrid(1, 14, 1, 4)(timestamps, values),
+    timeSeriesTimestampOfMinToGrid(1, 14, 1, 4)(timestamps, values),
+    timeSeriesTimestampOfMaxToGrid(1, 14, 1, 4)(timestamps, values);
+
+-- NaNs sliding through the window: a real value beats a NaN, so the windows at 2..5 give their only real value, 4 at 2.
+-- A window with only NaNs (at 1, 6, 7 and 14) gives NaN and the timestamp of its latest sample.
+SELECT 'nan_sliding_window';
+WITH
+    [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]::Array(UInt32) AS timestamps,
+    [nan, 4, nan, nan, nan, nan, nan, 2, nan, 6, nan, nan]::Array(Float64) AS values
+SELECT
+    timeSeriesMinToGrid(1, 14, 1, 4)(timestamps, values),
+    timeSeriesMaxToGrid(1, 14, 1, 4)(timestamps, values),
+    timeSeriesTimestampOfMinToGrid(1, 14, 1, 4)(timestamps, values),
+    timeSeriesTimestampOfMaxToGrid(1, 14, 1, 4)(timestamps, values);
+
+-- Gaps longer than the window: the window becomes empty (no result at 10, 15, 30 and 35) and is filled again.
+SELECT 'gap_empties_window';
+WITH
+    [1, 2, 3, 20, 21, 40]::Array(UInt32) AS timestamps,
+    [5, 1, 3, 2, 9, 4]::Array(Float64) AS values
+SELECT
+    timeSeriesMinToGrid(5, 45, 5, 6)(timestamps, values),
+    timeSeriesMaxToGrid(5, 45, 5, 6)(timestamps, values),
+    timeSeriesTimestampOfMinToGrid(5, 45, 5, 6)(timestamps, values),
+    timeSeriesTimestampOfMaxToGrid(5, 45, 5, 6)(timestamps, values);
+
+-- The window is not a multiple of the step, so two buckets enter and two buckets leave the window at every grid point.
+SELECT 'window_not_multiple_of_step';
+WITH
+    [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30]::Array(UInt32) AS timestamps,
+    [17, 3, 20, 6, 23, 9, 26, 12, 29, 15, 1, 18, 4, 21, 7, 24, 10, 27, 13, 30, 16, 2, 19, 5, 22, 8, 25, 11, 28, 14]::Array(Float64) AS values
+SELECT
+    timeSeriesMinToGrid(4, 32, 4, 10)(timestamps, values),
+    timeSeriesMaxToGrid(4, 32, 4, 10)(timestamps, values),
+    timeSeriesTimestampOfMinToGrid(4, 32, 4, 10)(timestamps, values),
+    timeSeriesTimestampOfMaxToGrid(4, 32, 4, 10)(timestamps, values);
+
+-- The same series from three partial states.
+SELECT 'window_not_multiple_of_step_merge';
+SELECT
+    timeSeriesMinToGridMerge(4, 32, 4, 10)(min_state),
+    timeSeriesMaxToGridMerge(4, 32, 4, 10)(max_state)
+FROM
+(
+    SELECT
+        timeSeriesMinToGridState(4, 32, 4, 10)(timestamp, value) AS min_state,
+        timeSeriesMaxToGridState(4, 32, 4, 10)(timestamp, value) AS max_state
+    FROM (SELECT toUInt32(number + 1) AS timestamp, toFloat64(((number + 1) * 17) % 31) AS value FROM numbers(30))
+    GROUP BY timestamp % 3
+);
