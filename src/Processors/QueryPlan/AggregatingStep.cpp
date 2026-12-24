@@ -1840,6 +1840,20 @@ QueryPlanStepPtr AggregatingStep::clone() const
     return step;
 }
 
+Float64 AggregatingStep::estimateWrittenGroups(Float64 groups, Float64 bytes_per_group) const
+{
+    /// `transformPipeline` turns two-level hash tables off for one stream without external aggregation.
+    const bool can_have_buckets = params.max_threads != 1 || params.max_bytes_before_external_group_by != 0;
+    if (!final || !can_have_buckets
+        || !params.reachesTwoLevelThreshold(static_cast<size_t>(groups), static_cast<Int64>(groups * bytes_per_group)))
+        return groups;
+
+    constexpr Float64 buckets = 256;
+    if (!params.selectsBestGroups(static_cast<size_t>(groups / buckets)))
+        return groups;
+    return std::min(groups, buckets * Float64(std::max(params.bucket_top_k, params.result_bucket_top_k)));
+}
+
 void AggregatingStep::setFinal(bool new_value)
 {
     if (new_value == final)

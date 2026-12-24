@@ -190,38 +190,18 @@ static std::pair<Float64, Float64> distinctValuesInHashSets(const CostInputs & i
     return {values, aggregating_step->getFinal() ? bytes : 0};
 }
 
-/// The groups that an aggregation writes on all `node_count` nodes. Below `ORDER BY <aggregate> LIMIT n`, a final
-/// aggregation writes only the best n groups of each hash table bucket (see `tryPushBucketTopKIntoAggregation`).
-/// In a distributed plan, only `threshold_top_k` shows it here: the tasks set the other top-K fields.
-static Float64 estimateWrittenGroups(const CostInputs & inputs, Float64 node_count)
-{
-    constexpr Float64 buckets_of_two_level_table = 256;
-    const Float64 groups = inputs.output_stats.estimated_row_count;
-    const auto * aggregating_step = typeid_cast<const AggregatingStep *>(inputs.step);
-    if (!aggregating_step || !aggregating_step->getFinal() || !aggregating_step->getParams().threshold_top_k)
-        return groups;
-
-    /// The aggregation writes all groups when its hash table has no buckets, and it can do so when a bucket has only a
-    /// few groups for each row of the limit.
-    const auto & params = aggregating_step->getParams();
-    const bool can_have_buckets = params.enable_adaptive_aggregator || params.group_by_two_level_threshold != 0
-        || params.group_by_two_level_threshold_bytes != 0;
-    const size_t limit = params.threshold_top_k->k;
-    const auto groups_of_bucket = static_cast<size_t>(groups / node_count / buckets_of_two_level_table);
-    if (!can_have_buckets || !Aggregator::Params::valueSelectionPays(groups_of_bucket, limit))
-        return groups;
-
-    return std::min(groups, Float64(limit) * buckets_of_two_level_table * node_count);
-}
-
 /// Hash table build + probe + output materialization, divided when each node handles 1/N.
 /// The distinct values of the `uniqExact` states are entries of hash tables as the output rows are.
 static Cost aggregationCost(const CostInputs & inputs, Float64 divide_by)
 {
     const auto [distinct_state_values, distinct_state_bytes] = distinctValuesInHashSets(inputs);
+    const Float64 bytes_per_group = inputs.output_stats.estimated_bytes_per_row;
+    Float64 written_groups = inputs.output_stats.estimated_row_count;
+    if (const auto * aggregating_step = typeid_cast<const AggregatingStep *>(inputs.step))
+        written_groups = divide_by * aggregating_step->estimateWrittenGroups(written_groups / divide_by, bytes_per_group);
     Cost cost;
     cost.work = (inputs.config.row_cost * inputs.output_stats.estimated_row_count
-                 + estimateWrittenGroups(inputs, divide_by) * inputs.output_stats.estimated_bytes_per_row
+                 + written_groups * bytes_per_group
                  + inputs.config.row_cost * distinct_state_values + distinct_state_bytes
                  + inputs.config.row_cost * inputStats(inputs, 0).estimated_row_count) / divide_by;
     return cost;

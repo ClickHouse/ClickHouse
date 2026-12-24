@@ -6,6 +6,21 @@ Expression (Project names)
         Aggregating
           Expression ((Before GROUP BY + Change column names to column identifiers))
             ReadFromMergeTree (default.t_top_k_output)
+-- the best groups only, selected by the lowest count and by the value of another aggregate: one node
+Expression (Project names)
+  Limit (preliminary LIMIT)
+    Sorting
+      Expression ((Before ORDER BY + Projection))
+        Aggregating
+          Expression ((Before GROUP BY + Change column names to column identifiers))
+            ReadFromMergeTree (default.t_top_k_output)
+Expression (Project names)
+  Limit (preliminary LIMIT)
+    Sorting
+      Expression ((Before ORDER BY + Projection))
+        Aggregating
+          Expression ((Before GROUP BY + Change column names to column identifiers))
+            ReadFromMergeTree (default.t_top_k_output)
 -- all groups, because the selection is off: distributed
 Expression (Project names)
   Limit (preliminary LIMIT)
@@ -32,7 +47,20 @@ Expression (Project names)
                   Aggregating
                     Expression ((Before GROUP BY + Change column names to column identifiers))
                       ReadFromMergeTree (ParallelRead default.t_top_k_output)
--- all groups, because the hash table has no buckets: distributed
+-- all groups, because the hash table is too small for buckets: distributed
+Expression (Project names)
+  Limit (preliminary LIMIT)
+    Limit (TopN merge Sorting for ORDER BY)
+      GatherExchange
+        Limit (local top-N)
+          Sorting
+            Expression ((Before ORDER BY + Projection))
+              MergingAggregated
+                ShuffleExchange
+                  Aggregating
+                    Expression ((Before GROUP BY + Change column names to column identifiers))
+                      ReadFromMergeTree (ParallelRead default.t_top_k_output)
+-- all groups, because one thread without external aggregation has no buckets: distributed
 Expression (Project names)
   Limit (preliminary LIMIT)
     Limit (TopN merge Sorting for ORDER BY)
