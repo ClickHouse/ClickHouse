@@ -1,0 +1,8 @@
+merge	[(1,11),(2,20),(3,31)]
+insert	[(1,11),(2,20),(3,31)]
+delete	[(1,11),(2,20),(3,31)]
+probed 2 row(s) against 2 part(s), 0 of them under the partition guard
+UniqueKeyDedupProbes	2
+merge and delete	[(1,11),(2,20),(3,31)]
+merge while queued	[(1,11),(2,20),(3,31),(9,90)]
+fewer than 2 parts under the lock	1

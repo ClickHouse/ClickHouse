@@ -26,7 +26,9 @@
 
 #include <Common/Exception.h>
 #include <Common/FailPoint.h>
+#include <Common/MapWithMemoryTracking.h>
 #include <Common/ProfileEvents.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/logger_useful.h>
 #include <base/EnumReflection.h>
 
@@ -217,6 +219,10 @@ public:
     [[nodiscard]] String partitionId() const override { return own_part->info.getPartitionId(); }
     [[nodiscard]] std::string_view writeKind() const override { return "INSERT"; }
 
+    /// Probes the parts that are active now, so that `finishProbe` finds little left to probe under the partition guard
+    void prepare() override { probeNewParts(); }
+    [[nodiscard]] bool optimizeRepeatedPrepare() const override { return true; }
+
     const IMergeTreeDataPart & publish(
         const PartitionWriteGuard &, const MergeTreeTransactionPtr & txn, const StagedWrite &) override
     {
@@ -237,12 +243,23 @@ protected:
 private:
     ProbeTargetPartPtr makeSSTProbeTarget(const MergeTreeDataPartPtr & target);
 
-    std::vector<ProbeResult> probeActiveParts(const String & partition_id, const Settings & query_settings);
+    /// Probes the committed active parts that no earlier call probed
+    void probeNewParts();
+
+    /// Drops the found rows that were deleted, and the parts that were replaced, since they were probed
+    void dropStaleRows();
+
+    /// Under the partition guard: brings `probed_parts` up to date with the partition. Returns how many incoming rows
+    /// conflict.
+    size_t finishProbe();
 
     [[nodiscard]] const Block & incomingBlock() const { return *block; }
 
     /// Compute the kills of this part's own conflicting rows
-    [[nodiscard]] DeleteBitmapPtr computeOwnKills(const std::vector<size_t> & conflict_rows) const;
+    [[nodiscard]] DeleteBitmapPtr computeOwnKills() const;
+
+    /// Compute the kills of the conflicting rows in the probed parts
+    [[nodiscard]] KillsByPart computeKillsPerPart() const;
 
     StorageMergeTree & storage;
     StorageMetadataPtr metadata_snapshot;
@@ -256,6 +273,16 @@ private:
     /// at most one block number outstanding and no merge can select over a gap a later publish fills.
     const std::vector<DeduplicationHash> & deduplication_hashes;
     std::unique_ptr<BlockAllocation> allocation;
+
+    struct FoundRow
+    {
+        UInt64 block_row;
+        UInt64 row_number;
+    };
+
+    /// The parts probed so far, each with the live rows it has for incoming keys, in block order. Ordered by part info,
+    /// so that the copy that a background move swaps in for a part is not probed as another part.
+    MapWithMemoryTracking<MergeTreeDataPartPtr, VectorWithMemoryTracking<FoundRow>, MergeTreeData::LessDataPart> probed_parts;
 
     /// Every row conflicted under IGNORE, so nothing is published
     bool part_discarded = false;
@@ -310,10 +337,16 @@ static void sortNewestFirst(std::vector<MergeTreeDataPartPtr> & parts)
         parts[i] = std::move(keyed[i].second);
 }
 
-std::vector<ProbeResult> UniqueKeyTxnCommit::InsertCommit::probeActiveParts(const String & partition_id, const Settings & query_settings)
+void UniqueKeyTxnCommit::InsertCommit::probeNewParts()
 {
-    /// The latest parts and not a snapshot: the partition lock excludes concurrent writes
-    auto active_parts = storage.getDataPartsVectorInPartitionForInternalUsage(MergeTreeData::DataPartState::Active, partition_id);
+    /// The latest parts, not the transaction's snapshot, which can miss earlier blocks of the same INSERT
+    auto active_parts = storage.getDataPartsVectorInPartitionForInternalUsage(MergeTreeData::DataPartState::Active, partitionId());
+
+    /// Delta probe: skip the parts that an earlier call probed
+    std::erase_if(active_parts, [&](const auto & part) { return probed_parts.contains(part); });
+
+    /// Before the first bitmap is read, so that a key has at most one live row among the parts kept
+    std::erase_if(active_parts, [](const auto & part) { return !part->version->getInfo().isCreated(); });
 
     sortNewestFirst(active_parts);
 
@@ -322,32 +355,70 @@ std::vector<ProbeResult> UniqueKeyTxnCommit::InsertCommit::probeActiveParts(cons
     targets.reserve(active_parts.size());
     for (const auto & part : active_parts)
     {
-        /// Rolled back after the part list was read.
-        if (part->version->getInfo().creation_csn == Tx::RolledBackCSN)
-            continue;
         if (auto probe_target = makeSSTProbeTarget(part))
+        {
+            probed_parts.try_emplace(part);
             targets.push_back(std::move(probe_target));
+        }
     }
+    if (targets.empty())
+        return;
 
+    const auto & query_settings = context->getSettingsRef();
     auto columns = metadata_snapshot->getUniqueKeyColumns();
     auto probe = makeUniqueKeyProbe(
         query_settings[Setting::unique_key_probe_implementation],
         [&targets](const String &) { return targets; },
         columns,
         query_settings[Setting::unique_key_max_encoded_size]);
-    auto results = probe->probeBatch(incomingBlock(), partition_id);
+    auto results = probe->probeBatch(incomingBlock(), partitionId());
 
-    ProfileEvents::increment(ProfileEvents::UniqueKeyDedupProbes, results.size());
-
-    LOG_TRACE(log, "UNIQUE KEY INSERT (partition {}): probed {} row(s) against {} active part(s)",
-        partition_id, results.size(), targets.size());
-
-    return results;
+    for (size_t i = 0; i < results.size(); ++i)
+        if (results[i].outcome == ProbeOutcome::FOUND_LIVE)
+            probed_parts[results[i].part].push_back({.block_row = i, .row_number = results[i].row_number});
 }
 
-DeleteBitmapPtr UniqueKeyTxnCommit::InsertCommit::computeOwnKills(const std::vector<size_t> & conflict_rows) const
+void UniqueKeyTxnCommit::InsertCommit::dropStaleRows()
 {
-    /// `conflict_rows[i]` is the position in the incoming block of the i-th conflicting row.
+    std::erase_if(probed_parts, [&](auto & entry)
+    {
+        auto & [part, found_rows] = entry;
+        /// A rollback of the merge that replaced it can make it active again; it is then probed again
+        if (part->getState() != MergeTreeDataPartState::Active)
+            return true;
+
+        if (!found_rows.empty())
+        {
+            const auto bitmap = delete_bitmap_store.readLatestBitmap(part->info);
+            std::erase_if(found_rows, [&](const auto & row) { return bitmap->contains(row.row_number); });
+        }
+        return false;
+    });
+}
+
+size_t UniqueKeyTxnCommit::InsertCommit::finishProbe()
+{
+    dropStaleRows();
+    const size_t probed_before = probed_parts.size();
+    probeNewParts();
+
+    ProfileEvents::increment(ProfileEvents::UniqueKeyDedupProbes, incomingBlock().rows());
+
+    LOG_TRACE(log, "UNIQUE KEY INSERT (partition {}): probed {} row(s) against {} part(s), {} of them under the partition guard",
+        partitionId(), incomingBlock().rows(), probed_parts.size(), probed_parts.size() - probed_before);
+
+    size_t conflict_rows = 0;
+    for (const auto & [_, found_rows] : probed_parts)
+        conflict_rows += found_rows.size();
+
+    /// The probe checks this only among the parts of one call
+    chassert(computeOwnKills()->cardinality() == conflict_rows,
+        fmt::format("UNIQUE KEY INSERT (partition {}): a key is live in more than one part", partitionId()));
+    return conflict_rows;
+}
+
+DeleteBitmapPtr UniqueKeyTxnCommit::InsertCommit::computeOwnKills() const
+{
     /// To generate a delete bitmap, we map each conflicting block row to its corresponding part row using the sort permutation.
     const auto & permutation = temp_part.sort_permutation;
     const size_t rows = incomingBlock().rows();
@@ -355,7 +426,10 @@ DeleteBitmapPtr UniqueKeyTxnCommit::InsertCommit::computeOwnKills(const std::vec
         fmt::format("UNIQUE KEY part {} has {} row(s) and a sort permutation of {} for a block of {} row(s)",
             own_part->name, own_part->rows_count, permutation.size(), rows));
 
-    std::vector<UInt64> part_rows(conflict_rows.begin(), conflict_rows.end());
+    std::vector<UInt64> part_rows;
+    for (const auto & [_, found_rows] : probed_parts)
+        for (const auto & row : found_rows)
+            part_rows.push_back(row.block_row);
     if (!permutation.empty())
     {
         /// Invert permutation
@@ -373,6 +447,19 @@ DeleteBitmapPtr UniqueKeyTxnCommit::InsertCommit::computeOwnKills(const std::vec
     return kills;
 }
 
+UniqueKeyCommitBase::KillsByPart UniqueKeyTxnCommit::InsertCommit::computeKillsPerPart() const
+{
+    KillsByPart kills_by_part;
+    for (const auto & [part, found_rows] : probed_parts)
+    {
+        auto kills = std::make_shared<DeleteBitmap>();
+        for (const auto & row : found_rows)
+            kills->add(row.row_number);
+        kills_by_part.emplace(part->info, std::move(kills));
+    }
+    return kills_by_part;
+}
+
 bool UniqueKeyTxnCommit::InsertCommit::resolveConflicts()
 {
     /// Also registers the block ids in the dedup log.
@@ -382,62 +469,45 @@ bool UniqueKeyTxnCommit::InsertCommit::resolveConflicts()
     if (!allocation->dedupConflicts().empty())
         return false;
 
-    /// TODO(unique-key): split the probe into two stages to shrink the lock scope
-    const auto & partition_id = own_part->info.getPartitionId();
-    const auto & query_settings = context->getSettingsRef();
-    auto results = probeActiveParts(partition_id, query_settings);
+    const size_t conflict_rows = finishProbe();
 
-    std::vector<size_t> conflict_rows;
-    for (size_t i = 0; i < results.size(); ++i)
-        if (results[i].outcome == ProbeOutcome::FOUND_LIVE && results[i].part)
-            conflict_rows.push_back(i);
-
-    if (!conflict_rows.empty())
+    if (conflict_rows)
     {
         const auto conflict_action = temp_part.unique_key_conflict_action;
 
         LOG_DEBUG(log, "UNIQUE KEY INSERT (partition {}): {} of {} row(s) conflict, applying {}",
-            partitionId(), conflict_rows.size(), results.size(), conflict_action);
+            partitionId(), conflict_rows, incomingBlock().rows(), conflict_action);
 
         switch (conflict_action)
         {
         case UniqueKeyConflictAction::Abort:
         {
             /// TODO(unique-key): abort is per-part, not atomic across a multi-part INSERT
-            const ProbeResult & first = results[conflict_rows.front()];
+            const auto & [part, found_rows]
+                = *std::ranges::find_if(probed_parts, [](const auto & entry) { return !entry.second.empty(); });
             throw Exception(
                 ErrorCodes::VIOLATED_CONSTRAINT,
                 "UNIQUE KEY constraint violated: key already exists in part {} (row {})",
-                first.part->name, first.row_number);
+                part->name, found_rows.front().row_number);
         }
 
         case UniqueKeyConflictAction::Ignore:
         {
             /// Existing rows win: kill the conflicting rows in the new part
-            ProfileEvents::increment(ProfileEvents::UniqueKeyConflictIgnoredRows, conflict_rows.size());
-            if (conflict_rows.size() == results.size())
+            own_kills = computeOwnKills();
+            /// Counted from the bitmap: an incoming row counts once there, also if its key is live in two parts
+            ProfileEvents::increment(ProfileEvents::UniqueKeyConflictIgnoredRows, own_kills->cardinality());
+            if (own_kills->cardinality() == incomingBlock().rows())
             {
                 part_discarded = true;
                 return false;
             }
-            own_kills = computeOwnKills(conflict_rows);
             break;
         }
         case UniqueKeyConflictAction::Overwrite:
         {
-            /// `kills_per_part` holds const bitmaps; build the kills mutable here, then hand them over.
-            std::map<MergeTreePartInfo, DeleteBitmapPtr> kills_by_target;
-            for (size_t row : conflict_rows)
-            {
-                const auto & part = results[row].part->info;
-                auto & bm = kills_by_target[part];
-                if (!bm)
-                    bm = std::make_shared<DeleteBitmap>();
-                bm->add(results[row].row_number);
-            }
-
-            ProfileEvents::increment(ProfileEvents::UniqueKeyConflictOverwriteRows, conflict_rows.size());
-            kills_per_part.insert(kills_by_target.begin(), kills_by_target.end());
+            ProfileEvents::increment(ProfileEvents::UniqueKeyConflictOverwriteRows, conflict_rows);
+            kills_per_part = computeKillsPerPart();
             break;
         }
         }
