@@ -516,7 +516,7 @@ void addDefaultRequiredExpressionsRecursively(
             if (expression_aliases.contains(name))
                 continue;
 
-            /// Every reference is bound by a lambda (`v -> (t AS x, x.a)`), so the subcolumn is not read.
+            /// Every reference is bound in a lambda (`v -> (t AS x, x.a)`), so the subcolumn is not read.
             if (!hasFreeReference(column_default_expr, name, {}))
                 continue;
 
