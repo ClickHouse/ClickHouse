@@ -6,6 +6,7 @@
 #include <Processors/QueryPlan/IQueryPlanStep.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/QueryPlanFormat.h>
+#include <Common/SensitiveDataMasker.h>
 #include <IO/Operators.h>
 #include <IO/WriteBuffer.h>
 #include <IO/WriteBufferFromString.h>
@@ -59,11 +60,11 @@ struct StepBox
     Int64 center = 0;
     size_t y = 0;
 
-    Int64 left() const { return center - static_cast<Int64>(width / 2); }
-    Int64 right() const { return left() + static_cast<Int64>(width) - 1; }
-    size_t height() const { return TextCanvas::boxHeight(lines.size(), details.size()); }
+    [[nodiscard]] Int64 left() const { return center - static_cast<Int64>(width / 2); }
+    [[nodiscard]] Int64 right() const { return left() + static_cast<Int64>(width) - 1; }
+    [[nodiscard]] size_t height() const { return TextCanvas::boxHeight(lines.size(), details.size()); }
     /// The line of the bottom border.
-    size_t bottom() const { return y + height() - 1; }
+    [[nodiscard]] size_t bottom() const { return y + height() - 1; }
 
     /// Sets `text`, wraps it into `lines` and updates `width`.
     void setText(String new_text)
@@ -185,7 +186,7 @@ private:
     /// (fragment index, exchange name) -> the receive step box of that exchange.
     MapWithMemoryTracking<std::pair<size_t, String>, size_t> receive_boxes;
 
-    size_t fragmentIndex(UInt32 id) const
+    [[nodiscard]] size_t fragmentIndex(UInt32 id) const
     {
         auto it = fragment_index_by_id.find(id);
         if (it == fragment_index_by_id.end())
@@ -195,7 +196,7 @@ private:
 
     /// The fragment that no exchange reads. The drawing hangs every other fragment under it, so it must be the only one:
     /// a second root would never be laid out.
-    size_t rootFragment() const
+    [[nodiscard]] size_t rootFragment() const
     {
         VectorWithMemoryTracking<bool> is_producer(graph.fragments.size(), false);
         for (const auto & exchange : graph.exchanges)
@@ -219,8 +220,12 @@ private:
         String description(step.getStepDescription());
         if (options.pretty)
             description = QueryPlanFormat::trimColumnIdentifier(description);
-        if (max_step_description_length)
-            description = description.substr(0, max_step_description_length);
+        if (max_step_description_length && description.size() > max_step_description_length)
+        {
+            maskBeforeCut(description);
+            if (description.size() > max_step_description_length)
+                description.resize(max_step_description_length);
+        }
         if (options.description && !description.empty())
             text += fmt::format(" ({})", description);
 
@@ -236,6 +241,13 @@ private:
         if (!ids.empty())
             text += fmt::format(" ← {}", fmt::join(ids, ", "));
         return text;
+    }
+
+    /// Masks `text` that is cut or wrapped next, as the masking of the whole output does not find a cut secret.
+    void maskBeforeCut(String & text) const
+    {
+        if (options.mask_secrets)
+            maskExplainText(text);
     }
 
     /// The lines plain `EXPLAIN` prints under the step with the same options, each cut to `max_detail_width`.
@@ -254,7 +266,9 @@ private:
         explainStepDetails(step, settings, options);
 
         VectorWithMemoryTracking<String> details;
-        std::string_view text = out.str();
+        String all_details = out.str();
+        maskBeforeCut(all_details);
+        std::string_view text = all_details;
         while (!text.empty())
         {
             size_t end = text.find('\n');
@@ -272,6 +286,7 @@ private:
     {
         StepBox step_box;
         step_box.details = std::move(details);
+        maskBeforeCut(text);
         step_box.setText(std::move(text));
         step_box.fragment = fragment;
         boxes.push_back(std::move(step_box));
@@ -336,7 +351,7 @@ private:
     }
 
     /// The box of `consumer` that an exchange ends at: the receive step of the exchange.
-    size_t findReceiveBox(size_t consumer, const FragmentExchange & exchange) const
+    [[nodiscard]] size_t findReceiveBox(size_t consumer, const FragmentExchange & exchange) const
     {
         auto it = receive_boxes.find({consumer, exchange.name});
         if (it == receive_boxes.end())
@@ -390,14 +405,15 @@ private:
         }
     }
 
-    bool crossesFragments(size_t parent, size_t child) const { return boxes[parent].fragment != boxes[child].fragment; }
+    [[nodiscard]] bool crossesFragments(size_t parent, size_t child) const { return boxes[parent].fragment != boxes[child].fragment; }
 
-    VectorWithMemoryTracking<String> labelLines(size_t exchange_index) const
+    [[nodiscard]] VectorWithMemoryTracking<String> labelLines(size_t exchange_index) const
     {
         const auto & exchange = graph.exchanges[exchange_index];
         VectorWithMemoryTracking<String> lines;
-        lines.push_back(TextCanvas::cutToWidth(
-            fmt::format("{} · {}", exchange.name, prepared.formatExchangeKind(exchange)), max_label_width));
+        String label = fmt::format("{} · {}", exchange.name, prepared.formatExchangeKind(exchange));
+        maskBeforeCut(label);
+        lines.push_back(TextCanvas::cutToWidth(label, max_label_width));
         String mode(PreparedFragmentGraph::formatExchangeMode(exchange.mode));
         /// A persisted exchange is written to storage before its consumer starts: `⛁` marks it next to the mode, which
         /// still says it in words, so a terminal without the glyph loses nothing but the mark.
@@ -411,7 +427,7 @@ private:
         return lines;
     }
 
-    size_t labelWidth(size_t exchange_index) const
+    [[nodiscard]] size_t labelWidth(size_t exchange_index) const
     {
         size_t width = 0;
         for (const auto & line : labelLines(exchange_index))
@@ -426,7 +442,7 @@ private:
             shiftSubtree(child, offset);
     }
 
-    Int64 frameLeft(size_t fragment) const
+    [[nodiscard]] Int64 frameLeft(size_t fragment) const
     {
         Int64 left = std::numeric_limits<Int64>::max();
         for (const auto & step_box : boxes)
@@ -441,7 +457,7 @@ private:
         return left;
     }
 
-    Int64 frameRight(size_t fragment) const
+    [[nodiscard]] Int64 frameRight(size_t fragment) const
     {
         Int64 right = std::numeric_limits<Int64>::min();
         for (const auto & step_box : boxes)

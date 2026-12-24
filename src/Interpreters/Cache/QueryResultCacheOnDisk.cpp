@@ -310,7 +310,7 @@ std::shared_ptr<const QueryResultCacheOnDisk> QueryResultCacheOnDisk::getFromSet
 
     const String & codec_name = settings[Setting::query_cache_on_disk_codec].value;
     if (enable_writes)
-        CompressionCodecFactory::instance().get(codec_name); /// validate the codec early, a misconfiguration must fail the query
+        (void)CompressionCodecFactory::instance().get(codec_name); /// validate the codec early, a misconfiguration must fail the query
 
     return std::make_shared<const QueryResultCacheOnDisk>(
         file_cache, enable_reads, enable_writes, codec_name,
@@ -796,9 +796,13 @@ std::optional<QueryResultCacheReader> QueryResultCacheOnDisk::tryCreateReader(co
             readStringBinary(column_origin.column, compressed_in);
         }
 
-        /// Treat the read as an access in the eviction policy of the filesystem cache, so that hot entries stay cached.
+        /// Treat the read as an access in the eviction policy of the filesystem cache, so that hot entries stay cached,
+        /// and as a read of the whole entry in its efficiency.
         for (const auto & file_segment : *holder)
+        {
             file_segment->increasePriority();
+            file_segment->markRead(file_segment->range().left, file_segment->getDownloadedSize());
+        }
 
         LOG_TRACE(logger, "Query result found on disk for query {}", doubleQuoteString(key.query_string));
 

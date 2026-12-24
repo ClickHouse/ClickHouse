@@ -8,7 +8,7 @@
 #include <Parsers/ASTViewTargets.h>
 #include <Parsers/ASTSQLSecurity.h>
 #include <Parsers/ASTRefreshStrategy.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 
 namespace Poco::JSON { class Object; }
 
@@ -18,7 +18,6 @@ namespace DB
 class ASTFunction;
 class ASTSetQuery;
 class ASTSelectWithUnionQuery;
-struct CreateQueryUUIDs;
 
 
 class ASTStorage : public IAST
@@ -183,15 +182,6 @@ public:
     bool supportSQLSecurity() const { return is_ordinary_view || is_materialized_view; }
 
     QueryKind getQueryKind() const override { return QueryKind::Create; }
-
-    /// Generates a random UUID for this create query if it's not specified already.
-    /// The function also generates random UUIDs for inner target tables if this create query implies that
-    /// (for example, if it's a `CREATE MATERIALIZED VIEW` query with an inner storage).
-    void generateRandomUUIDs();
-
-    /// Removes UUID from this create query.
-    /// The function also removes UUIDs for inner target tables from this create query (see also generateRandomUUID()).
-    void resetUUIDs();
 
     /// Returns information about a target table.
     /// If that information isn't specified in this create query (or even not allowed) then the function returns an empty value.
