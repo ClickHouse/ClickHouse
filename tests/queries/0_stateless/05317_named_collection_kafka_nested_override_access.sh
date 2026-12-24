@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest
+# Tags: no-fasttest, no-replicated-database
+# Tag no-replicated-database: on a replicated database the DDL runs with no user, so the access check asserted here is skipped and the deny path silently allows, https://github.com/ClickHouse/ClickHouse/issues/111561
 # Tag no-fasttest: requires the Kafka engine omitted from the fast build.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -25,7 +26,7 @@ function cleanup()
 trap cleanup EXIT
 cleanup
 
-# Flattened `SETTINGS` names overwrite the librdkafka properties that are set from nested collection keys.
+# Flattened `SETTINGS` names overwrite the properties of librdkafka that are set from nested collection keys.
 ${CLICKHOUSE_CLIENT} --multiquery --query "
     CREATE USER $user;
     GRANT SOURCES ON *.* TO $user;

@@ -63,7 +63,6 @@ namespace Util
     /// via the config() member function) consisting of:
     ///   - a MapConfiguration (priority -100) storing application-specific
     ///     properties, as well as properties from bound command line arguments.
-    ///   - a SystemConfiguration (priority 100)
     ///   - the configurations loaded with loadConfiguration().
     ///
     /// The Application class sets a few default properties in
@@ -113,8 +112,7 @@ namespace Util
         enum ConfigPriority
         {
             PRIO_APPLICATION = -100,
-            PRIO_DEFAULT = 0,
-            PRIO_SYSTEM = 100
+            PRIO_DEFAULT = 0
         };
 
         Application();
