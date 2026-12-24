@@ -258,8 +258,14 @@ void StorageMaterializedPostgreSQL::set(StoragePtr nested_storage)
 
 void StorageMaterializedPostgreSQL::shutdown(bool)
 {
-    if (replication_handler)
-        replication_handler->shutdown();
+    {
+        std::lock_guard lock(replication_handler_mutex);
+        if (replication_handler)
+            replication_handler->shutdown();
+        /// An earlier drop of this table has shut its nested table down, and another table can have that name now.
+        if (nested_table_id_to_drop)
+            return;
+    }
     auto nested = tryGetNested();
     if (nested)
         nested->shutdown();
@@ -273,12 +279,25 @@ void StorageMaterializedPostgreSQL::dropInnerTableIfAny(bool sync, ContextPtr lo
     if (is_materialized_postgresql_database)
         return;
 
-    replication_handler->shutdownFinal();
-    replication_handler.reset();
+    StorageID nested_table_to_drop = StorageID::createEmpty();
+    {
+        std::lock_guard lock(replication_handler_mutex);
+        /// Already reset if an earlier drop of this table failed while it dropped the nested table.
+        if (replication_handler)
+        {
+            replication_handler->shutdownFinal();
+            auto nested = tryGetNested();
+            nested_table_id_to_drop = nested ? nested->getStorageID() : StorageID::createEmpty();
+            replication_handler.reset();
+        }
+        if (nested_table_id_to_drop)
+            nested_table_to_drop = *nested_table_id_to_drop;
+    }
 
-    auto nested_table = tryGetNested() != nullptr;
-    if (nested_table)
-        InterpreterDropQuery::executeDropQuery(ASTDropQuery::Kind::Drop, local_context, getNestedStorageID(), sync, /* ignore_sync_setting */ true);
+    /// Under the DDL guard of the nested table's name, the check of its UUID and the drop by name see the same table.
+    if (nested_table_to_drop)
+        InterpreterDropQuery::executeDropQuery(
+            ASTDropQuery::Kind::Drop, local_context, nested_table_to_drop, sync, /* ignore_sync_setting */ true, /* need_ddl_guard */ true);
 }
 
 
@@ -851,7 +870,7 @@ PRIMARY KEY key;
 
 ## TLS/SSL {#tls-ssl}
 
-TLS/SSL parameters are forwarded to `libpq` and can be supplied through a [named collection](/concepts/features/configuration/server-config/named-collections) or as trailing key-value arguments of the engine: `sslmode` (`disable`, `allow`, `prefer`, `require`, `verify-ca` or `verify-full`; when unset, the `libpq` default of `prefer` applies), and the certificates and the key in one of two forms. `sslrootcert` (CA certificate), `sslcert` (client certificate) and `sslkey` (client private key) are paths to server-local files, accepted only from a named collection defined in the server configuration file. `sslrootcert_pem`, `sslcert_pem` and `sslkey_pem` accept the literal contents of the corresponding file instead, can be specified from SQL, and are masked in logs and `SHOW` queries like a password.
+TLS/SSL parameters are forwarded to `libpq` and can be supplied through a [named collection](/concepts/features/configuration/server-config/named-collections) or as trailing key-value arguments of the engine: `sslmode` (`disable`, `allow`, `prefer`, `require`, `verify-ca` or `verify-full`; when unset, the `libpq` default of `prefer` applies), and the certificates and the key in one of two forms. `sslrootcert` (CA certificate), `sslcert` (client certificate) and `sslkey` (client private key) are paths to server-local files, accepted only from a named collection defined in the server configuration file. `sslrootcert_pem`, `sslcert_pem` and `sslkey_pem` accept the literal contents of the corresponding file instead, can be specified from SQL, and are masked in logs and `SHOW` queries like a password. Unless both a client certificate (`sslcert` or `sslcert_pem`) and a client key (`sslkey` or `sslkey_pem`) are configured, ClickHouse sends `sslcertmode=disable`, so `libpq` does not authenticate with the service account's ambient default certificate or key (`~/.postgresql/postgresql.{crt,key}`).
 
 ```sql
 CREATE TABLE postgresql_db.postgresql_replica (key UInt64, value UInt64)
