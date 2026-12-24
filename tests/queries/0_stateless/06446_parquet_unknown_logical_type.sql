@@ -15,3 +15,14 @@ SELECT * FROM format(Parquet, 'c DateTime64(6, \'UTC\')', base64Decode('UEFSMRUA
 -- The column order of an unknown logical type is ignored, so the statistics must not skip the row group.
 INSERT INTO FUNCTION file(currentDatabase() || '_06446.parquet', RawBLOB) SELECT base64Decode('UEFSMRUAFRAVECwVBBUAFQYVBgAA/////wEAAAAVAhksSAZzY2hlbWEVAgAVAiUAGAFjbAxkAAAAFgQZHBkcJggcFQIZFQAZGAFjFQAWBBYyFjImCDxYBAoAAAAYBAUAAAAAAAAWMhYEADkcHAAAAFMAAABQQVIx') SETTINGS engine_file_truncate_on_insert = 1;
 SELECT * FROM file(currentDatabase() || '_06446.parquet', Parquet) WHERE c = 1;
+
+-- The same INT64 column inserted through a subquery. The structure of the insertion table doesn't reach the reader there,
+-- so the column is read as Int64 and the INSERT casts the number as seconds. The reader can't know the unit
+-- of an unknown logical type; the caller has to convert it, e.g. with fromUnixTimestamp64Micro.
+INSERT INTO FUNCTION file(currentDatabase() || '_06446_us.parquet', RawBLOB) SELECT base64Decode('UEFSMRUAFRAVECwVAhUAFQYVBgAAQCIgGCQKBgAVAhksSAZzY2hlbWEVAgAVBCUAGAFjbAxkAAAAFgIZHBkcJggcFQQZFQAZGAFjFQAWAhYyFjImCAAAFjIWAgA5HBwAAABFAAAAUEFSMQ==') SETTINGS engine_file_truncate_on_insert = 1;
+DROP TABLE IF EXISTS dst;
+CREATE TABLE dst (c DateTime64(6, 'UTC')) ENGINE = Memory;
+INSERT INTO dst SELECT * FROM (SELECT * FROM file(currentDatabase() || '_06446_us.parquet', Parquet));
+INSERT INTO dst SELECT fromUnixTimestamp64Micro(c, 'UTC') FROM file(currentDatabase() || '_06446_us.parquet', Parquet, 'c Int64');
+SELECT * FROM dst ORDER BY c;
+DROP TABLE dst;
