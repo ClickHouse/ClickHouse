@@ -46,6 +46,9 @@ FROM numbers(2);
 -- Same-type String needles keep the lexicographic order.
 SELECT indexOfAssumeSorted(CAST(['10', '2'] AS Array(String)), if(number = 0, '2', '10')) FROM numbers(2);
 
+-- A NULL needle must not match the zero stored in its nested column.
+SELECT indexOfAssumeSorted([0, 1, 2], if(number = 1, NULL, number)) FROM numbers(3);
+
 -- Nested NULLs sort last, even when the outer element is not Nullable.
 WITH CAST([tuple(1), tuple(NULL)], 'Array(Tuple(Nullable(UInt8)))') AS a
 SELECT indexOfAssumeSorted(a, tuple(toNullable(toUInt8(number + 1)))) FROM numbers(2);
