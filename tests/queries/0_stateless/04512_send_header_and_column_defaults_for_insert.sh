@@ -29,6 +29,10 @@ $CLICKHOUSE_CLIENT --send_header_and_column_defaults_for_insert 0 --query "INSER
 python3 "$CUR_DIR"/04512_send_header_and_column_defaults_for_insert.python 1 100
 python3 "$CUR_DIR"/04512_send_header_and_column_defaults_for_insert.python 0 200
 
+# The setting is forwarded to the remote server of a distributed INSERT, but the initiator
+# still needs the header block from it to know the structure of the blocks to send.
+$CLICKHOUSE_CLIENT --send_header_and_column_defaults_for_insert 0 --query "INSERT INTO TABLE FUNCTION remote('127.0.0.2', currentDatabase(), test_04512) (x) SELECT 300"
+
 $CLICKHOUSE_CLIENT --query "SELECT * FROM test_04512 ORDER BY x"
 
 $CLICKHOUSE_CLIENT --query "DROP TABLE test_04512"
