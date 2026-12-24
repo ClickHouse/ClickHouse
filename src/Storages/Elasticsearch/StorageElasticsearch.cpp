@@ -504,6 +504,25 @@ The settings cannot be changed with `ALTER TABLE ... MODIFY SETTING`. To change 
 
 When a query reads only virtual columns, the document `_source` is not requested from Elasticsearch. An index that does not store `_source` (the `_source` field is disabled in its mapping) can be read only through the virtual columns: a query that reads the `JSON` column from such an index fails with an error instead of returning empty documents.
 
+## Filter pushdown {#filter-pushdown}
+
+With `elasticsearch_filter_pushdown = 1`, ClickHouse sends the `WHERE` conditions that it can translate to Elasticsearch, and then applies the full filter again. To see what is sent, run `EXPLAIN actions = 1` and look for `Pushed filter`.
+
+Recommendations:
+
+- We recommend that you specify the types of the fields that you use in filters. ClickHouse does not send a condition on a field without a type, such as `document.level = 'error'`.
+- `Nullable` types are usually the best choice, because any field can be missing in an Elasticsearch document. For dates, we recommend `Nullable(DateTime64(3, 'UTC'))`.
+- If a field can contain arrays, it is better not to specify a scalar type for it.
+- Filter pushdown works best when the matching documents form a continuous range in the order in which Elasticsearch stores them, much longer than `page_size`. Then the query is usually fast even if many documents match. An example is a time range, when the documents were indexed in the order of time.
+- If there are many gaps between the matching documents, filter pushdown helps only when few documents match. Otherwise, the query can be many times slower than without pushdown: Elasticsearch stores documents in compressed blocks, and it can decompress the same block again for each document that it returns. The operator does not matter: a condition such as `document.price < 100` can also match documents with many gaps between them.
+
+For example, this table specifies the types of two fields:
+
+```sql
+CREATE TABLE logs (document JSON(level Nullable(String), created_at Nullable(DateTime64(3, 'UTC'))))
+ENGINE = Elasticsearch('https://localhost:9200', 'logs-*');
+```
+
 ## Usage example {#usage-example}
 
 ```sql
