@@ -188,15 +188,21 @@ private:
 /// Keeps the keys of consecutive granules in first-seen order. For example, a granule containing
 /// `[Paris, Rome, Paris]` uses IDs `[0, 1, 0]`. If the next granule shares the dictionary, its rows
 /// `[Rome, Berlin, Rome]` use `[1, 2, 1]`. Appending `Berlin` leaves all earlier IDs valid.
-/// Only `commit` adds keys, so trying a shared encoding cannot change a group that is about to close.
+/// Only `commit` extends a shared group, so trying another encoding cannot change a group about to close.
 class Dictionary
 {
 public:
     void clear();
     [[nodiscard]] UInt32 widthAfter(const Statistics & stats) const;
     void commit(const Granule & granule, const Choice & choice);
+
+    /// Borrows one granule's keys for immediate serialization. The caller clears the dictionary
+    /// before the source column goes out of scope. Only `commit` builds an index for later lookups.
+    void borrowKeys(const Granule & granule);
+
     [[nodiscard]] std::optional<UInt32> find(std::string_view value, size_t hash) const;
     [[nodiscard]] Rows values() const { return ordered; }
+    [[nodiscard]] size_t characterBytes() const { return bytes - ordered.size() * sizeof(UInt64); }
     [[nodiscard]] size_t allocatedBytes() const;
 
     size_t bytes = 0;

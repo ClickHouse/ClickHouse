@@ -220,7 +220,9 @@ struct SerializationSubstream
     /// Index of a bucket in Object shared data serialization or Map serialization with buckets.
     size_t bucket = 0;
 
-    /// For a stream shared with other subcolumns: this subcolumn's bytes of it, set by the serialization that knows them.
+    /// When enumerating a shared stream, the serializer reports this subcolumn's share of its bytes.
+    /// Before a write, it can report just the incoming uncompressed bytes so the `Compact` writer
+    /// can start a new block before a large substream.
     struct SizeHint
     {
         size_t compressed = 0;

@@ -72,9 +72,11 @@ constexpr size_t max_indexed_rows = std::numeric_limits<UInt32>::max();
 static_assert(max_indexed_rows <= std::numeric_limits<UInt64>::max() / max_bytes);
 
 template <typename Settings>
-auto * stream(Settings & settings, Substream::Type type)
+auto * stream(Settings & settings, Substream::Type type, size_t uncompressed_bytes = 0)
 {
     settings.path.push_back(type);
+    if (uncompressed_bytes)
+        settings.path.back().size_hint = Substream::SizeHint{.uncompressed = uncompressed_bytes};
     auto * result = settings.getter(settings.path);
     settings.path.pop_back();
     return result;
@@ -166,7 +168,7 @@ struct WriteState final : ISerialization::SerializeBinaryBulkState
     void flushDictionary(WriteSettings & settings)
     {
         writeDictionaryLengths(*stream(settings, Substream::StringSizes), dictionary);
-        writeDictionaryStrings(*stream(settings, Substream::Regular), dictionary);
+        writeDictionaryStrings(*stream(settings, Substream::Regular, dictionary.characterBytes()), dictionary);
         dictionary.clear();
     }
 
@@ -190,18 +192,24 @@ struct WriteState final : ISerialization::SerializeBinaryBulkState
 
         /// In a `Compact` part each call to the getter writes a mark into one shared file.
         /// Finish each stream before opening the next one, even if the next stream is empty.
-        writeLayout(*stream(settings, Substream::StringLayout), granule, choice, non_empty);
-        dictionary.commit(granule, choice);
+        writeLayout(*stream(settings, Substream::StringLayout, choice.layout_bytes), granule, choice, non_empty);
         if (choice.usesDictionary())
         {
-            /// The next column follows immediately in a `Compact` part. Only a `Wide` part
-            /// can reserve these payload marks for keys introduced by later granules.
+            /// A `Compact` dictionary ends at this granule. Write its keys while the source
+            /// column is alive, without copying them or building a lookup for the next granule.
             if (settings.data_part_type == MergeTreeDataPartType::Compact)
+            {
+                dictionary.borrowKeys(granule);
                 flushDictionary(settings);
+            }
+            else
+                dictionary.commit(granule, choice);
             return;
         }
 
-        auto & sizes = *stream(settings, Substream::StringSizes);
+        const size_t stored = choice.sparse() ? non_empty.size() : rows.size();
+        const size_t size_bytes = choice.form == Form::Plain ? stored * choice.length_width : 0;
+        auto & sizes = *stream(settings, Substream::StringSizes, size_bytes);
         if (choice.form == Form::Plain)
         {
             const size_t count = rows.size();
@@ -229,7 +237,8 @@ struct WriteState final : ISerialization::SerializeBinaryBulkState
             }
         }
 
-        auto & data = *stream(settings, Substream::Regular);
+        const size_t chars = choice.form == Form::Constant ? granule.stats.minimum.size() : granule.stats.bytes;
+        auto & data = *stream(settings, Substream::Regular, chars);
         if (choice.form == Form::Constant)
         {
             auto value = granule.stats.minimum;

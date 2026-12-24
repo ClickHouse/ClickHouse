@@ -7,9 +7,9 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
-# compress_per_substream_in_compact_parts cuts a new compressed block at a column substream boundary, but
-# only once the block reached min_compress_block_size, so small substreams keep sharing a block. Measures
-# the decompressed size through query_log ProfileEvents, which also works on object storage.
+# With `compress_per_substream_in_compact_parts`, a large buffered block or a large incoming substream
+# starts a new block at the boundary. Small substreams still share a block. The test measures decompressed
+# bytes through `system.query_log` so it also works on object storage.
 
 # $1 table, $2 columns, $3 compress_per_substream_in_compact_parts, $4 min_compress_block_size,
 # $5 row expression, $6 compress_per_column_in_compact_parts

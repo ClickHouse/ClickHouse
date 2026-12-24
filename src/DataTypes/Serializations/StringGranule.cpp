@@ -119,15 +119,30 @@ UInt32 Dictionary::widthAfter(const Statistics & stats) const
     return static_cast<UInt32>(stats.minimum.size());
 }
 
+void Dictionary::borrowKeys(const Granule & granule)
+{
+    chassert(ordered.empty());
+    key_width = widthAfter(granule.stats);
+    longest = granule.stats.longest;
+    bytes = granule.all_bytes;
+    ordered.reserve(granule.keys.size());
+    for (const auto & key : granule.keys)
+    {
+        if (key.value.empty())
+            empty_id = static_cast<UInt32>(ordered.size());
+        ordered.push_back(key.value);
+    }
+}
+
 void Dictionary::commit(const Granule & granule, const Choice & choice)
 {
-    if (!choice.reusesDictionary() && !ordered.empty())
-        clear();
-    if (!choice.usesDictionary())
-        return;
-
+    chassert(choice.usesDictionary());
     if (choice.form == Form::Fresh)
+    {
+        if (!ordered.empty())
+            clear();
         arena.emplace(4096, 2, 65536);
+    }
 
     key_width = widthAfter(granule.stats);
     longest = std::max(longest, granule.stats.longest);
@@ -136,6 +151,8 @@ void Dictionary::commit(const Granule & granule, const Choice & choice)
     if (additions)
     {
         positions.reserve(previous_size + additions);
+        if (!previous_size)
+            ordered.reserve(additions);
         for (const auto & key : granule.keys)
         {
             if (key.shared_id < previous_size)

@@ -371,13 +371,15 @@ void MergeTreeDataPartWriterCompact::writeDataBlock(const Block & block, const G
                     prev_stream->hashing_buf.next();
                 }
                 else if (prev_stream && settings.compress_per_substream_in_compact_parts && index_granularity_info.mark_type.with_substreams
-                    && settings.compress_per_column_in_compact_parts
-                    && prev_stream->hashing_buf.offset() >= min_compress_block_size)
+                    && settings.compress_per_column_in_compact_parts)
                 {
-                    /// Cut a new block at a substream boundary only once it's worth closing: a subcolumn read
-                    /// then doesn't decompress the column's other substreams, while small substreams keep
-                    /// sharing a block.
-                    prev_stream->hashing_buf.next();
+                    /// Small substreams can share a block. Also split before a large payload when
+                    /// the serializer knows its size. Otherwise reading just `arr.size0` can decompress
+                    /// a full block of string data when the array offsets and string layout are small.
+                    const auto hint = substream_path.empty() ? std::nullopt : substream_path.back().size_hint;
+                    if (prev_stream->hashing_buf.offset() >= min_compress_block_size
+                        || (hint && hint->uncompressed >= min_compress_block_size))
+                        prev_stream->hashing_buf.next();
                 }
 
                 /// We have 2 types of marks in Compact part. With or without substreams.

@@ -1407,13 +1407,14 @@ This is beneficial for workloads that always read all columns (e.g. projections)
 )", 0, \
         {"26.4", true, true, "New setting"}) \
     DECLARE(Bool, compress_per_substream_in_compact_parts, true, R"(
-Controls the physical layout of Compact parts. If true (default), a column substream in a granule starts
-a new compressed block once the current block reached `min_compress_block_size`, so reading a single
-subcolumn (e.g. an `Array` size, a `Tuple` element, or a JSON path) decompresses only that substream,
-while small substreams still share a block. If false, all substreams of a column in a granule are packed
-into the same compressed block, improving compression ratio but requiring more data to be decompressed
-when reading a subcolumn. Has an effect only when `write_marks_for_substreams_in_compact_parts` and
-`compress_per_column_in_compact_parts` are enabled.
+Controls how substreams share compressed blocks in `Compact` parts. If true (default), the writer starts
+a new block before a substream when the buffered data reaches `min_compress_block_size` or the serializer
+reports that the incoming substream has at least that many uncompressed bytes. Small substreams can share
+a block, while reading an `Array` size, a `Tuple` element or a JSON path can skip large substreams.
+
+If false, the writer packs substreams of the same column together. This can improve compression but may
+require decompressing more data to read a subcolumn. This setting takes effect only when both
+`write_marks_for_substreams_in_compact_parts` and `compress_per_column_in_compact_parts` are enabled.
 )", 0, \
         {"26.12", false, true, "New setting: start a new compressed block at column substream boundaries in Compact parts for faster subcolumn reads"}) \
     /** Inserts settings. */ \
