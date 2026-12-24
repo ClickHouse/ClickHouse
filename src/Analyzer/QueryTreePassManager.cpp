@@ -61,6 +61,7 @@
 #include <Analyzer/Passes/UniqInjectiveFunctionsEliminationPass.h>
 #include <Analyzer/Passes/UniqToCountPass.h>
 #include <Analyzer/Utils.h>
+#include <Functions/UnregisteredFunction.h>
 
 namespace DB
 {
@@ -120,7 +121,7 @@ private:
         if (isNameOfInFunction(function->getFunctionName()))
             return;
 
-        if (function->getFunctionName() == "exists")
+        if (function->getFunctionName() == UnregisteredFunctionName::exists)
             return;
 
         const auto & expected_argument_types = function->getArgumentTypes();

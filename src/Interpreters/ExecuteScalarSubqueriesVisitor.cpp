@@ -9,6 +9,7 @@
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeTuple.h>
+#include <Functions/UnregisteredFunction.h>
 #include <IO/WriteHelpers.h>
 #include <Access/EnabledQuota.h>
 #include <Interpreters/Context.h>
@@ -402,7 +403,7 @@ void ExecuteScalarSubqueriesMatcher::visit(const ASTFunction & func, ASTPtr & as
                         out.push_back(&func.arguments->children[i]);
         }
     }
-    else if (func.name == "exists")
+    else if (func.name == UnregisteredFunctionName::exists)
     {
         /// Since exists does not use parameters, and the only
         /// argument to exists function is a subquery, out

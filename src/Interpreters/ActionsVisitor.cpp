@@ -10,6 +10,7 @@
 #include <Core/ColumnWithTypeAndName.h>
 #include <Core/Settings.h>
 
+#include <Functions/UnregisteredFunction.h>
 #include <Functions/grouping.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionsMiscellaneous.h>
@@ -941,7 +942,7 @@ void ActionsMatcher::visit(ASTExpressionList & expression_list, const ASTPtr &, 
     {
         if (const auto * function = expression_list.children[i]->as<ASTFunction>())
         {
-            if (function->name == "untuple")
+            if (function->name == UnregisteredFunctionName::untuple)
             {
                 auto columns = doUntuple(function, data);
 
@@ -1026,7 +1027,7 @@ void ActionsMatcher::visit(const ASTFunction & node, const ASTPtr & ast, Data & 
         return;
     }
 
-    if (node.name == "grouping")
+    if (node.name == UnregisteredFunctionName::grouping)
     {
         checkFunctionHasEmptyNullsAction(node);
         if (data.only_consts)
@@ -1501,7 +1502,7 @@ void ActionsMatcher::visit(const ASTFunction & node, const ASTPtr & ast, Data & 
                 /// Select the name in the next cycle.
                 argument_names.emplace_back();
             }
-            else if (function && function->name == "untuple")
+            else if (function && function->name == UnregisteredFunctionName::untuple)
             {
                 auto columns = doUntuple(function, data);
 

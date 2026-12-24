@@ -12,6 +12,7 @@
 #include <DataTypes/DataTypesNumber.h>
 
 #include <Functions/FunctionFactory.h>
+#include <Functions/UnregisteredFunction.h>
 
 #include <Interpreters/Context.h>
 
@@ -121,7 +122,7 @@ public:
     void enterImpl(const QueryTreeNodePtr & node)
     {
         auto * function_node = node->as<FunctionNode>();
-        if (!function_node || function_node->getFunctionName() != "grouping")
+        if (!function_node || function_node->getFunctionName() != UnregisteredFunctionName::grouping)
             return;
 
         auto & function_arguments = function_node->getArguments().getNodes();
@@ -288,7 +289,7 @@ void resolveGroupingFunctions(QueryTreeNodePtr & query_node, ContextPtr context)
 
         /// `()` is the empty grouping set, not a constant key, so with aggregate functions `GROUP BY ()` is a query without `GROUP BY`.
         if (!query_node_typed.isGroupByWithGroupingSets() && !query_node_typed.isGroupByWithRollup() && !query_node_typed.isGroupByWithCube()
-            && hasAggregateFunctionNodes(query_node) && !hasFunctionNode(query_node, "grouping"))
+            && hasAggregateFunctionNodes(query_node) && !hasFunctionNode(query_node, UnregisteredFunctionName::grouping))
         {
             std::erase_if(query_node_typed.getGroupBy().getNodes(), [](const QueryTreeNodePtr & key)
             {
