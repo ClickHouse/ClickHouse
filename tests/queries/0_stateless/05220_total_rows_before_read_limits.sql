@@ -8,15 +8,17 @@ SET enable_parallel_replicas = 0, read_overflow_mode = 'throw';
 DROP TABLE IF EXISTS t_parts;
 DROP TABLE IF EXISTS t_one;
 DROP TABLE IF EXISTS t_single;
-CREATE TABLE t_parts (k UInt64, v String) ENGINE = MergeTree ORDER BY k SETTINGS index_granularity = 8;
+-- Local disk: on object storage one thread reads all the parts of a table with one source, and a read in order
+-- splits a single part among the threads, so other reads would start.
+CREATE TABLE t_parts (k UInt64, v String) ENGINE = MergeTree ORDER BY k SETTINGS index_granularity = 8, storage_policy = 'default';
 SYSTEM STOP MERGES t_parts;
 INSERT INTO t_parts SELECT number, 'a' FROM numbers(1000);
 INSERT INTO t_parts SELECT 1000 + number, 'b' FROM numbers(1000);
 INSERT INTO t_parts SELECT 2000 + number, 'c' FROM numbers(1000);
 INSERT INTO t_parts SELECT 3000 + number, 'd' FROM numbers(1000);
-CREATE TABLE t_one (k UInt64) ENGINE = MergeTree ORDER BY k;
+CREATE TABLE t_one (k UInt64) ENGINE = MergeTree ORDER BY k SETTINGS storage_policy = 'default';
 INSERT INTO t_one SELECT number FROM numbers(4000);
-CREATE TABLE t_single (k UInt64, v String) ENGINE = MergeTree ORDER BY k SETTINGS index_granularity = 8;
+CREATE TABLE t_single (k UInt64, v String) ENGINE = MergeTree ORDER BY k SETTINGS index_granularity = 8, storage_policy = 'default';
 INSERT INTO t_single SELECT number, 'a' FROM numbers(4000);
 
 -- A read in order with virtual rows stops at the limit and never starts the parts it does not reach.
@@ -24,7 +26,8 @@ SELECT k, v FROM t_parts WHERE v != 'z' ORDER BY k LIMIT 3
 SETTINGS max_rows_to_read = 2000, optimize_read_in_order = 1, read_in_order_use_virtual_row = 1,
     read_in_order_use_virtual_row_per_block = 0, max_threads = 3;
 
--- With one thread the limit is reached in the first branch, and the second one never starts.
+-- With one thread the limit is reached in the first branch, and the second one, reading its parts one by one,
+-- starts only the first.
 SELECT count() FROM (SELECT * FROM (SELECT k FROM t_one UNION ALL SELECT k FROM t_parts) LIMIT 1)
 SETTINGS max_rows_to_read = 6000, max_threads = 1;
 
