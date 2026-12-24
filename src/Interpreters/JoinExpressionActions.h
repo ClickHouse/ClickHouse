@@ -11,6 +11,11 @@
 namespace DB
 {
 
+namespace ErrorCodes
+{
+    extern const int LOGICAL_ERROR;
+}
+
 enum class JoinConditionOperator : UInt8
 {
     And,
@@ -191,14 +196,23 @@ public:
 
     JoinExpressionActions();
     JoinExpressionActions(const Block & left_header, const Block & right_header);
-    JoinExpressionActions(const Block & left_header, const Block & right_header, ActionsDAG && actions_dag);
+    /// `error_code` is thrown when `actions_dag` does not match the headers.
+    JoinExpressionActions(
+        const Block & left_header, const Block & right_header, ActionsDAG && actions_dag, int error_code = ErrorCodes::LOGICAL_ERROR);
+    /// `input_sides[i]` is the side of `actions_dag.getInputs()[i]`.
+    JoinExpressionActions(
+        const Block & left_header,
+        const Block & right_header,
+        ActionsDAG && actions_dag,
+        const VectorWithMemoryTracking<JoinTableSide> & input_sides,
+        int error_code = ErrorCodes::LOGICAL_ERROR);
 
     JoinExpressionActions clone(ActionsDAG::NodeMapping & node_map) const;
 
-    JoinActionRef findNode(const String & column_name, bool is_input = false, bool throw_if_not_found = true) const;
+    [[nodiscard]] JoinActionRef findNode(const String & column_name, bool is_input = false, bool throw_if_not_found = true) const;
     JoinActionRef addInput(const String & column_name, const DataTypePtr & type, size_t source_relation);
 
-    std::shared_ptr<ActionsDAG> getActionsDAG() const;
+    [[nodiscard]] std::shared_ptr<ActionsDAG> getActionsDAG() const;
 
     void resetNodeSources(NodeToSourceMapping expression_sources);
     void setNodeSources(const NodeToSourceMapping & expression_sources);
@@ -212,7 +226,7 @@ public:
         return ActionsDAG::cloneSubDAG(nodes, /* remove_aliases= */ false);
     }
 
-    static ActionsDAG getSubDAG(JoinActionRef action);
+    static ActionsDAG getSubDAG(const JoinActionRef & action);
 
     JoinExpressionActions(const JoinExpressionActions &) = delete;
     JoinExpressionActions & operator=(const JoinExpressionActions &) = delete;
@@ -261,36 +275,36 @@ public:
         return JoinActionRef(func(getActionsDAG(*data_ptr), std::move(nodes)), data_ptr);
     }
 
-    NodeRawPtr getNode() const;
+    [[nodiscard]] NodeRawPtr getNode() const;
 
-    ColumnWithTypeAndName getColumn() const;
-    const String & getColumnName() const;
-    DataTypePtr getType() const;
+    [[nodiscard]] ColumnWithTypeAndName getColumn() const;
+    [[nodiscard]] const String & getColumnName() const;
+    [[nodiscard]] DataTypePtr getType() const;
 
     operator bool() const { return node_ptr != nullptr; } /// NOLINT
 
-    VectorWithMemoryTracking<JoinActionRef> getArguments(bool recursive = false) const;
+    [[nodiscard]] VectorWithMemoryTracking<JoinActionRef> getArguments(bool recursive = false) const;
 
     void setSourceRelations(const BitSet & source_relations) const;
-    const BitSet & getSourceRelations() const;
-    bool fromLeft() const;
-    bool fromRight() const;
-    bool fromNone() const;
-    bool isFromSameActions(const JoinActionRef & other) const;
+    [[nodiscard]] const BitSet & getSourceRelations() const;
+    [[nodiscard]] bool fromLeft() const;
+    [[nodiscard]] bool fromRight() const;
+    [[nodiscard]] bool fromNone() const;
+    [[nodiscard]] bool isFromSameActions(const JoinActionRef & other) const;
 
-    bool isFunction(JoinConditionOperator op) const;
-    std::tuple<JoinConditionOperator, JoinActionRef, JoinActionRef> asBinaryPredicate() const;
+    [[nodiscard]] bool isFunction(JoinConditionOperator op) const;
+    [[nodiscard]] std::tuple<JoinConditionOperator, JoinActionRef, JoinActionRef> asBinaryPredicate() const;
 
     /// Follow alias chain to the underlying non-alias node.
-    JoinActionRef resolveAliases() const;
+    [[nodiscard]] JoinActionRef resolveAliases() const;
 
-    String dump() const;
+    [[nodiscard]] String dump() const;
 
     friend bool operator==(const JoinActionRef & left, const JoinActionRef & right) { return left.node_ptr == right.node_ptr; }
     friend struct std::hash<JoinActionRef>;
 
 private:
-    std::shared_ptr<JoinExpressionActions::Data> getData() const;
+    [[nodiscard]] std::shared_ptr<JoinExpressionActions::Data> getData() const;
     static std::shared_ptr<JoinExpressionActions::Data> getData(const VectorWithMemoryTracking<JoinActionRef> & actions);
     static ActionsDAG & getActionsDAG(JoinExpressionActions::Data & data_);
 

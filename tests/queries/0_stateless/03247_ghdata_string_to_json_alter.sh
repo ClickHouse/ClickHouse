@@ -12,7 +12,7 @@ ${CLICKHOUSE_CLIENT} -q "CREATE TABLE ghdata (data String) ENGINE = MergeTree OR
 cat $CUR_DIR/data_json/ghdata_sample.json | ${CLICKHOUSE_CLIENT} \
   --max_execution_time 300 --max_memory_usage 10G --query "INSERT INTO ghdata FORMAT JSONAsString"
 
-${CLICKHOUSE_CLIENT} --max_execution_time 300 -q "ALTER TABLE ghdata MODIFY column data JSON SETTINGS mutations_sync=1" --enable_json_type 1
+${CLICKHOUSE_CLIENT} --max_execution_time 300 -q "ALTER TABLE ghdata MODIFY column data JSON SETTINGS mutations_sync=1"
 
 ${CLICKHOUSE_CLIENT} -q "SELECT count() FROM ghdata WHERE NOT ignore(*)"
 
@@ -25,6 +25,6 @@ ${CLICKHOUSE_CLIENT} -q \
     ARRAY JOIN data.payload.commits[].author.name \
     GROUP BY name ORDER BY c DESC, name LIMIT 5" --allow_suspicious_types_in_group_by=1 --allow_suspicious_types_in_order_by=1
 
-${CLICKHOUSE_CLIENT} -q "SELECT max(data.payload.pull_request.assignees[].size0) FROM ghdata"
+${CLICKHOUSE_CLIENT} -q "SELECT max(length(data.payload.pull_request.assignees[])) FROM ghdata"
 
 ${CLICKHOUSE_CLIENT} -q "DROP TABLE IF EXISTS ghdata"
