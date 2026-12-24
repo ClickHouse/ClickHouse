@@ -117,3 +117,6 @@ echo "IN a qualified column, not allowed: $(run "SELECT sum(n) FROM $ARR_URL AS 
 echo "IN an alias of a column, not allowed: $(run "WITH arr AS a SELECT sum(n) FROM $ARR_URL WHERE n IN a" "enable_parallel_replicas = 1, parallel_replicas_allow_in_with_subquery = 0")"
 echo "IN a table with a database, not allowed: $(run "SELECT sum(n) FROM $URL WHERE n IN ${CLICKHOUSE_DATABASE}.in_set" "enable_parallel_replicas = 1, parallel_replicas_allow_in_with_subquery = 0")"
 echo "IN a CTE of a subquery, not allowed: $(run "SELECT * FROM (WITH c AS (SELECT x FROM in_set) SELECT sum(n) FROM $URL WHERE n IN c)" "enable_parallel_replicas = 1, parallel_replicas_allow_in_with_subquery = 0")"
+# `IN` the alias of a table expression builds the set from a subquery as well.
+echo "IN a table expression, not allowed: $(run "SELECT sum(n) FROM $URL AS src WHERE n IN src" "enable_parallel_replicas = 1, parallel_replicas_allow_in_with_subquery = 0")"
+echo "IN a table expression of a subquery, not allowed: $(run "SELECT * FROM (SELECT sum(n) FROM $URL AS src WHERE n IN src)" "enable_parallel_replicas = 1, parallel_replicas_allow_in_with_subquery = 0")"

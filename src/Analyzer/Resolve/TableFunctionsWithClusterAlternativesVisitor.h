@@ -30,7 +30,8 @@ public:
 
     /// Whether the query may have `IN` with a subquery (`x IN (SELECT ...)`, `x IN t`, `x IN cte`), which a cluster engine would
     /// execute on every replica. `EXISTS (subquery)` counts where it is rewritten to `IN` (`execute_exists_as_scalar_subquery = 0`).
-    /// `x IN t` counts only if there is a table or a CTE `t`, as otherwise `t` is a column.
+    /// `x IN t` counts only if there is a table, a CTE or a table expression `t`, as otherwise `t` is a column. Computed only
+    /// with `parallel_replicas_allow_in_with_subquery = 0` and `parallel_replicas_for_cluster_engines = 1`.
     [[nodiscard]] bool mayHaveInWithSubquery() const;
 
     [[nodiscard]] bool shouldReplaceWithClusterAlternatives() const
@@ -101,8 +102,11 @@ private:
     ContextPtr context;
     /// The aliased expressions already visited, shared by all the visitors of the query.
     std::shared_ptr<NodeSet> visited_aliased_expressions;
-    /// The names of the CTEs of the query and of its parent scopes, shared by all the visitors of the query.
-    std::shared_ptr<NameSet> cte_names;
+    /// The names of the CTEs and the aliases of the table expressions of the query and of its parent scopes, shared by all
+    /// the visitors of the query.
+    std::shared_ptr<NameSet> table_expression_names;
+    /// Whether to look for `IN` with a subquery, or only count the tables, subqueries and joins.
+    bool analyze_in = false;
 
     size_t table_count = 0;
     size_t table_function_count = 0;
