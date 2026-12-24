@@ -1,8 +1,10 @@
 #pragma once
 
 #include <Processors/IProcessor.h>
+#include <QueryPipeline/Pipe.h>
 #include <Storages/MergeTree/MergeTreeIOSettings.h>
 #include <Storages/MergeTree/MergeTreeData.h>
+#include <QueryPipeline/QueryPlanResourceHolder.h>
 
 namespace DB
 {
@@ -30,7 +32,7 @@ public:
 
     String getName() const override { return "LazyUnorderedReadFromMergeTreeSource"; }
     Status prepare() override;
-    PipelineUpdate updatePipeline() override;
+    void updatePipeline(PipelineUpdate & update) override;
 
 private:
     size_t max_block_size;
@@ -45,7 +47,7 @@ private:
 
     QueryPlanResourceHolder resources;
 
-    Processors buildReaders();
+    Pipe buildPipe();
 };
 
 }

@@ -26,7 +26,8 @@ struct TokenizeQueryImpl
         PaddedPODArray<UInt64> & data_end,
         PaddedPODArray<Int8> & data_type,
         size_t & total,
-        const QueryTokenizationSettings & /*settings*/)
+        const QueryTokenizationSettings & /*settings*/,
+        CancellationBudget & budget)
     {
         const char * begin = query.data();
         const char * end = begin + query.size();
@@ -36,6 +37,8 @@ struct TokenizeQueryImpl
             Token token = lexer.nextToken();
             if (token.isEnd())
                 break;
+
+            budget.chargeParsedBytes(token.size());
 
             data_begin.push_back(token.begin - begin);
             data_end.push_back(token.end - begin);
@@ -58,7 +61,7 @@ Each token is a named tuple with the beginning position (in bytes), the end posi
         .arguments = {{"query", "A ClickHouse SQL query string. String."}},
         .returned_value = {"An array of named tuples `(begin UInt64, end UInt64, type Enum8(...))` representing the tokens of the query.", {"Array(Tuple(begin UInt64, end UInt64, type Enum8(...)))"}},
         .examples = {{"simple", "SELECT tokenizeQuery('SELECT 1')", R"([(0,6,'BareWord'),(6,7,'Whitespace'),(7,8,'Number')])"}},
-        .introduced_in = {26, 4},
+        .introduced_in = {26, 5},
         .category = FunctionDocumentation::Category::Other,
     });
 }

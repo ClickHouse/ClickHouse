@@ -1,5 +1,6 @@
 #include <Interpreters/JoinExpressionActions.h>
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <ranges>
 #include <stack>
@@ -33,6 +34,7 @@ std::string_view toString(JoinConditionOperator op)
     switch (op)
     {
         case JoinConditionOperator::Equals: return "=";
+        case JoinConditionOperator::NotEquals: return "!=";
         case JoinConditionOperator::NullSafeEquals: return "<=>";
         case JoinConditionOperator::Less: return "<";
         case JoinConditionOperator::LessOrEquals: return "<=";
@@ -43,6 +45,19 @@ std::string_view toString(JoinConditionOperator op)
         case JoinConditionOperator::Unknown: break;
     }
     throw Exception(ErrorCodes::LOGICAL_ERROR, "Illegal value for JoinConditionOperator: {}", static_cast<Int32>(op));
+}
+
+JoinConditionOperator reverseInequalityOperator(JoinConditionOperator op)
+{
+    switch (op)
+    {
+        case JoinConditionOperator::Less: return JoinConditionOperator::Greater;
+        case JoinConditionOperator::Greater: return JoinConditionOperator::Less;
+        case JoinConditionOperator::LessOrEquals: return JoinConditionOperator::GreaterOrEquals;
+        case JoinConditionOperator::GreaterOrEquals: return JoinConditionOperator::LessOrEquals;
+        default:
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot reverse operator {}", toString(op));
+    }
 }
 
 
@@ -115,36 +130,80 @@ JoinExpressionActions::JoinExpressionActions(const Block & left_header, const Bl
     data = std::make_shared<Data>(std::move(actions_dag), std::move(expression_sources));
 }
 
-JoinExpressionActions::JoinExpressionActions(const Block & left_header, const Block & right_header, ActionsDAG && actions_dag_)
+JoinExpressionActions::JoinExpressionActions(
+    const Block & left_header, const Block & right_header, ActionsDAG && actions_dag_, int error_code)
 {
-    Data::NodeToSourceMapping expression_sources;
-
     const auto & input_nodes = actions_dag_.getInputs();
     if (input_nodes.size() != left_header.columns() + right_header.columns())
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Input nodes size mismatch in dag: {}, expected: [{}], [{}]",
+        throw Exception(error_code, "Input nodes size mismatch in dag: {}, expected: [{}], [{}]",
                         actions_dag_.dumpDAG(), left_header.dumpNames(), right_header.dumpNames());
 
     auto left_column_names = std::ranges::to<std::unordered_set<std::string_view>>(left_header | std::views::transform(&ColumnWithTypeAndName::name));
     auto right_column_names = std::ranges::to<std::unordered_set<std::string_view>>(right_header | std::views::transform(&ColumnWithTypeAndName::name));
 
     if (std::ranges::any_of(left_column_names, [&right_column_names](const auto & name) { return right_column_names.contains(name); }))
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Left and right columns have same names: [{}], [{}]", left_header.dumpNames(), right_header.dumpNames());
+        throw Exception(error_code, "Left and right columns have same names: [{}], [{}]",
+                        left_header.dumpNames(), right_header.dumpNames());
 
+    VectorWithMemoryTracking<JoinTableSide> input_sides;
+    input_sides.reserve(input_nodes.size());
     for (size_t i = 0; i < input_nodes.size(); ++i)
     {
-        BitSet rels;
         if (input_nodes[i]->type != ActionsDAG::ActionType::INPUT)
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "Input node {} is not INPUT in dag: {}",
+            throw Exception(error_code, "Input node {} is not INPUT in dag: {}",
                             i, actions_dag_.dumpDAG());
         const auto & column_name = input_nodes[i]->result_name;
         if (left_column_names.contains(column_name))
-            rels.set(0);
+            input_sides.push_back(JoinTableSide::Left);
         else if (right_column_names.contains(column_name))
-            rels.set(1);
+            input_sides.push_back(JoinTableSide::Right);
         else
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "Input node {} from is not in headers: [{}] [{}], dag: {}",
+            throw Exception(error_code, "Input node {} from is not in headers: [{}] [{}], dag: {}",
                             column_name, actions_dag_.dumpDAG(), left_header.dumpNames(), right_header.dumpNames());
-        expression_sources[input_nodes[i]] = rels;
+    }
+
+    *this = JoinExpressionActions(left_header, right_header, std::move(actions_dag_), input_sides, error_code);
+}
+
+JoinExpressionActions::JoinExpressionActions(
+    const Block & left_header,
+    const Block & right_header,
+    ActionsDAG && actions_dag_,
+    const VectorWithMemoryTracking<JoinTableSide> & input_sides,
+    int error_code)
+{
+    Data::NodeToSourceMapping expression_sources;
+
+    const auto & input_nodes = actions_dag_.getInputs();
+    if (input_nodes.size() != left_header.columns() + right_header.columns())
+        throw Exception(error_code, "Input nodes size mismatch in dag: {}, expected: [{}], [{}]",
+                        actions_dag_.dumpDAG(), left_header.dumpNames(), right_header.dumpNames());
+
+    if (input_sides.size() != input_nodes.size())
+        throw Exception(error_code, "Got {} input sides for {} input nodes in dag: {}",
+                        input_sides.size(), input_nodes.size(), actions_dag_.dumpDAG());
+
+    /// Each header column is read by exactly one input.
+    std::array<std::unordered_map<std::string_view, size_t>, 2> unread_columns;
+    for (const auto & column : left_header)
+        ++unread_columns[0][column.name];
+    for (const auto & column : right_header)
+        ++unread_columns[1][column.name];
+
+    for (size_t i = 0; i < input_nodes.size(); ++i)
+    {
+        if (input_nodes[i]->type != ActionsDAG::ActionType::INPUT)
+            throw Exception(error_code, "Input node {} is not INPUT in dag: {}",
+                            i, actions_dag_.dumpDAG());
+        const bool is_left = input_sides[i] == JoinTableSide::Left;
+        const auto & column_name = input_nodes[i]->result_name;
+        auto & side_columns = unread_columns[is_left ? 0 : 1];
+        auto it = side_columns.find(column_name);
+        if (it == side_columns.end() || it->second == 0)
+            throw Exception(error_code, "Input node {} of the {} side has no unread column of that name in its header: [{}] [{}]",
+                            column_name, toString(input_sides[i]), left_header.dumpNames(), right_header.dumpNames());
+        --it->second;
+        expression_sources[input_nodes[i]].set(is_left ? 0 : 1);
     }
 
     data = std::make_shared<Data>(std::move(actions_dag_), std::move(expression_sources));
@@ -152,7 +211,7 @@ JoinExpressionActions::JoinExpressionActions(const Block & left_header, const Bl
 
 using NodeRawPtr = JoinExpressionActions::NodeRawPtr;
 
-BitSet getExpressionSourcesImpl(std::unordered_map<NodeRawPtr, BitSet> & expression_sources, const JoinActionRef & action)
+static const BitSet & getExpressionSourcesImpl(std::unordered_map<NodeRawPtr, BitSet> & expression_sources, const JoinActionRef & action)
 {
     const auto * node = action.getNode();
     if (auto it = expression_sources.find(node); it != expression_sources.end())
@@ -220,7 +279,7 @@ std::pair<ActionsDAG, JoinExpressionActions::NodeToSourceMapping> JoinExpression
 
 JoinActionRef::JoinActionRef(NodeRawPtr node_, std::weak_ptr<JoinExpressionActions::Data> data_)
     : node_ptr(node_)
-    , data(data_)
+    , data(std::move(data_))
 {
 #ifndef NDEBUG
     /// TODO: once we have map with sources initialized in advance we may do lookup there instead
@@ -232,10 +291,7 @@ JoinActionRef::JoinActionRef(NodeRawPtr node_, std::weak_ptr<JoinExpressionActio
         auto raw_nodes = data_ptr->actions_dag.getNodes() | std::views::transform([](const ActionsDAG::Node & node) { return &node; });
         if (!std::ranges::contains(raw_nodes, node_ptr))
             throw Exception(ErrorCodes::LOGICAL_ERROR,
-                "Cannot create JoinActionRef for node {} not in actions DAG: [{}] <- {}",
-                    node_ptr->result_name,
-                    fmt::join(raw_nodes | std::views::transform([](const ActionsDAG::Node * node) { return fmt::ptr(node); }), ", "),
-                    fmt::ptr(node_ptr));
+                "Cannot create JoinActionRef for node {} not in actions DAG", node_ptr->result_name);
     }
 #endif
 }
@@ -300,9 +356,33 @@ JoinActionRef JoinExpressionActions::addInput(const String & column_name, const 
     return JoinActionRef(actions_dag_node, data);
 }
 
-ActionsDAG JoinExpressionActions::getSubDAG(JoinActionRef action)
+ActionsDAG JoinExpressionActions::getSubDAG(const JoinActionRef & action)
 {
     return getSubDAG(std::views::single(action));
+}
+
+void JoinExpressionActions::swapExpressionSources()
+{
+    if (!data)
+        return;
+
+    for (auto & source : data->expression_sources)
+    {
+        /// Check that there are not more than 2 sources
+        if (source.second.count() > 2)
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected expression source count {}, should be <=2", source.second.count());
+
+        /// Check that sources are 0 and/or 1
+        if ((source.second & BitSet::allSet(2)) != source.second)
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected expression sources {}, should only have 0 and/or 1", source.second);
+
+        BitSet swapped_sources;
+        /// Swap source 0 with source 1
+        swapped_sources.set(1, source.second.test(0));
+        /// Swap source 1 with source 0
+        swapped_sources.set(0, source.second.test(1));
+        source.second = swapped_sources;
+    }
 }
 
 JoinExpressionActions JoinExpressionActions::clone(ActionsDAG::NodeMapping & node_map) const
@@ -321,7 +401,7 @@ JoinExpressionActions JoinExpressionActions::clone(ActionsDAG::NodeMapping & nod
     return JoinExpressionActions(std::move(result_data));
 }
 
-BitSet JoinActionRef::getSourceRelations() const
+const BitSet & JoinActionRef::getSourceRelations() const
 {
     return getExpressionSourcesImpl(getData()->expression_sources, *this);
 }
@@ -347,7 +427,7 @@ void JoinActionRef::setSourceRelations(const BitSet & source_relations) const
     }
 }
 
-std::string operatorToFunctionName(JoinConditionOperator op)
+static std::string operatorToFunctionName(JoinConditionOperator op)
 {
     switch (op)
     {
@@ -355,6 +435,7 @@ std::string operatorToFunctionName(JoinConditionOperator op)
         case JoinConditionOperator::Or: return FunctionOr::name;
         case JoinConditionOperator::NullSafeEquals: return FunctionIsNotDistinctFrom::name;
         case JoinConditionOperator::Equals: return NameEquals::name;
+        case JoinConditionOperator::NotEquals: return NameNotEquals::name;
         case JoinConditionOperator::Less: return NameLess::name;
         case JoinConditionOperator::LessOrEquals: return NameLessOrEquals::name;
         case JoinConditionOperator::Greater: return NameGreater::name;
@@ -364,7 +445,7 @@ std::string operatorToFunctionName(JoinConditionOperator op)
     throw Exception(ErrorCodes::LOGICAL_ERROR, "Illegal value for JoinConditionOperator: {}", static_cast<Int32>(op));
 }
 
-JoinConditionOperator functionNameToOperator(std::string_view name)
+static JoinConditionOperator functionNameToOperator(std::string_view name)
 {
     using UnderlyingType = std::underlying_type_t<JoinConditionOperator>;
     for (UnderlyingType i = 0; i < static_cast<UnderlyingType>(JoinConditionOperator::Unknown); ++i)
@@ -425,11 +506,11 @@ std::tuple<JoinConditionOperator, JoinActionRef, JoinActionRef> JoinActionRef::a
     return {op, lhs, rhs};
 }
 
-std::vector<JoinActionRef> JoinActionRef::getArguments(bool recursive) const
+VectorWithMemoryTracking<JoinActionRef> JoinActionRef::getArguments(bool recursive) const
 {
     UNUSED(recursive);
     const auto * node = getNode();
-    std::vector<JoinActionRef> arguments;
+    VectorWithMemoryTracking<JoinActionRef> arguments;
     auto data_ptr = getData();
     for (const auto & child : node->children)
         arguments.emplace_back(child, data_ptr);
@@ -452,7 +533,7 @@ std::shared_ptr<JoinExpressionActions::Data> JoinActionRef::getData() const
     return data_ptr;
 }
 
-std::shared_ptr<JoinExpressionActions::Data> JoinActionRef::getData(const std::vector<JoinActionRef> & actions)
+std::shared_ptr<JoinExpressionActions::Data> JoinActionRef::getData(const VectorWithMemoryTracking<JoinActionRef> & actions)
 {
     if (actions.empty())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot get actions DAG for empty actions");

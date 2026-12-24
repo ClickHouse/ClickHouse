@@ -8,6 +8,7 @@
 #include <sparsehash/sparse_hash_map>
 
 #include <Common/Stopwatch.h>
+#include <Examples/clickhouse_examples.h>
 /*
 #define DBMS_HASH_MAP_COUNT_COLLISIONS
 */
@@ -75,12 +76,11 @@ int mainEntryExampleHashMap(int argc, char ** argv)
     using Value = std::vector<const IAggregateFunction*>;
 
     size_t n = argc < 2 ? 10000000 : std::stol(argv[1]);
-    //size_t m = std::stol(argv[2]);
 
     AggregateFunctionFactory factory;
     DataTypes data_types_empty;
     DataTypes data_types_uint64;
-    data_types_uint64.push_back(std::make_shared<DataTypeUInt64>());
+    data_types_uint64.push_back(DB::make_intrusive<DataTypeUInt64>());
 
     std::vector<Key> data(n);
     Value value;
@@ -133,8 +133,8 @@ int mainEntryExampleHashMap(int argc, char ** argv)
         Stopwatch watch;
 
         HashMap<Key, Value> map;
-        HashMap<Key, Value>::LookupResult it;
-        bool inserted;
+        HashMap<Key, Value>::LookupResult it = {};
+        bool inserted = {};
 
         for (size_t i = 0; i < n; ++i)
         {
@@ -164,8 +164,8 @@ int mainEntryExampleHashMap(int argc, char ** argv)
 
         using Map = HashMap<Key, Value, AlternativeHash>;
         Map map;
-        Map::LookupResult it;
-        bool inserted;
+        Map::LookupResult it = {};
+        bool inserted = {};
 
         for (size_t i = 0; i < n; ++i)
         {

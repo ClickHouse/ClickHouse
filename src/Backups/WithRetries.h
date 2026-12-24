@@ -26,6 +26,9 @@ public:
         kErrorHandling,
     };
 
+    /// The backup and restore coordination calls `finish` and `cleanup` with `throw_if_error = false` only while handling an error.
+    static Kind kindForThrowIfError(bool throw_if_error) { return throw_if_error ? kNormal : kErrorHandling; }
+
     /// For simplicity a separate ZooKeeperRetriesInfo and a faulty [Zoo]Keeper client
     /// are stored in one place.
     /// This helps to avoid writing too much boilerplate each time we need to
@@ -51,6 +54,12 @@ public:
 
     /// Used to re-establish new connection inside a retry loop.
     void renewZooKeeper(FaultyKeeper my_faulty_zookeeper) const;
+
+    /// Executes `f` with retries. Every attempt renews the [Zoo]Keeper connection first and then passes the client to `f`.
+    /// All the attempts share one `RetriesControlHolder`: with a fixed fault injection seed a new holder per attempt
+    /// would replay the same faults on every attempt.
+    void retryLoop(const String & name, Kind kind, const std::function<void(const FaultyKeeper &)> & f) const;
+    void retryLoop(const String & name, const std::function<void(const FaultyKeeper &)> & f) const;
 
     const BackupKeeperSettings & getKeeperSettings() const;
 private:

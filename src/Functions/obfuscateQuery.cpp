@@ -3,16 +3,36 @@
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnConst.h>
 #include <DataTypes/DataTypeString.h>
+#include <DataTypes/DataTypeFactory.h>
 #include <Parsers/obfuscateQueries.h>
 #include <IO/WriteBufferFromString.h>
 #include <Functions/FunctionHelpers.h>
+#include <AggregateFunctions/AggregateFunctionFactory.h>
+#include <WindowFunctions/WindowFunctionFactory.h>
+#include <TableFunctions/TableFunctionFactory.h>
+#include <Storages/StorageFactory.h>
+#include <Storages/MergeTree/MergeTreeSettings.h>
+#include <Storages/MergeTree/MergeTreeIndices.h>
+#include <Formats/FormatFactory.h>
+#include <Compression/CompressionFactory.h>
+#include <Databases/DatabaseFactory.h>
+#include <Dictionaries/DictionaryFactory.h>
+#include <Dictionaries/DictionarySourceFactory.h>
+#include <Core/Settings.h>
 #include <Common/SipHash.h>
 #include <Common/thread_local_rng.h>
 #include <Common/typeid_cast.h>
 #include <Common/Exception.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
+#include <Poco/String.h>
+#include <boost/algorithm/string/split.hpp>
 #include <string_view>
 #include <optional>
+#include <unordered_set>
 
+
+extern const char * auto_time_zones[];
 
 namespace DB
 {
@@ -24,6 +44,60 @@ namespace ErrorCodes
 
 namespace
 {
+
+const KnownIdentifierFunc & getKnownIdentifierFunc()
+{
+    /// Built once per process: the registered names are populated at server startup
+    /// and do not change afterwards. Mirrors the logic of `clickhouse-format --obfuscate`
+    /// in programs/format/Format.cpp so that names of functions, aggregate functions,
+    /// table functions, formats, storages, data types, settings, codecs, etc. are kept
+    /// as-is instead of being replaced by random words.
+    static const KnownIdentifierFunc func = []() -> KnownIdentifierFunc
+    {
+        auto names = std::make_shared<UnorderedSetWithMemoryTracking<std::string>>();
+
+        auto insert = [&](const auto & range) { names->insert(range.begin(), range.end()); };
+        insert(StorageFactory::instance().getAllRegisteredNames());
+        insert(DataTypeFactory::instance().getAllRegisteredNames());
+        insert(Settings().getAllRegisteredNames());
+        insert(MergeTreeSettings().getAllRegisteredNames());
+        insert(MergeTreeIndexFactory::instance().getAllRegisteredNames());
+        insert(CompressionCodecFactory::instance().getAllRegisteredNames());
+        insert(DatabaseFactory::instance().getAllRegisteredNames());
+        insert(DictionaryFactory::instance().getAllRegisteredNames());
+        insert(DictionarySourceFactory::instance().getAllRegisteredNames());
+
+        for (const auto * it = auto_time_zones; *it; ++it)
+        {
+            VectorWithMemoryTracking<std::string> split;
+            boost::split(split, std::string(*it), [](char c) { return c == '/'; });
+            for (const auto & word : split)
+                if (!word.empty())
+                    names->insert(word);
+        }
+
+        auto names_lowercase = std::make_shared<UnorderedSetWithMemoryTracking<std::string>>();
+        for (const auto & name : *names)
+            names_lowercase->insert(Poco::toLower(name));
+
+        return [names, names_lowercase](std::string_view name) -> bool
+        {
+            std::string what(name);
+            if (FunctionFactory::instance().has(what)
+                || AggregateFunctionFactory::instance().isAggregateFunctionName(what)
+                || WindowFunctionFactory::instance().isWindowFunctionName(what)
+                || TableFunctionFactory::instance().isTableFunctionName(what)
+                || FormatFactory::instance().isOutputFormat(what)
+                || FormatFactory::instance().isInputFormat(what)
+                || names->contains(what))
+                return true;
+
+            return names_lowercase->contains(Poco::toLower(what));
+        };
+    }();
+
+    return func;
+}
 
 class ObfuscateQueryFunction
 {
@@ -37,7 +111,7 @@ public:
 
     explicit ObfuscateQueryFunction(String function_name_, Mode mode_) : function_name(std::move(function_name_)), mode(mode_) {}
 
-    ColumnPtr execute(const ColumnsWithTypeAndName & arguments, size_t input_rows_count) const;
+    [[nodiscard]] ColumnPtr execute(const ColumnsWithTypeAndName & arguments, size_t input_rows_count) const;
 
 private:
     String function_name;
@@ -84,6 +158,7 @@ ColumnPtr ObfuscateQueryFunction::execute(const ColumnsWithTypeAndName & argumen
 
     auto col_res = ColumnString::create();
     const std::optional<UInt64> const_seed_hash = (arguments.size() >= 2) ? extractConstSeedFromArg(arguments[1].column) : std::nullopt;
+    const KnownIdentifierFunc & known_identifier_func = getKnownIdentifierFunc();
 
     /// Two main paths: column of strings, or a const column.
     if (const ColumnString * col_query_string = checkAndGetColumn<ColumnString>(col_query.get()))
@@ -109,7 +184,7 @@ ColumnPtr ObfuscateQueryFunction::execute(const ColumnsWithTypeAndName & argumen
             hash_func.update(seed_value);
 
             WriteBufferFromOwnString wb;
-            obfuscateQueries(src, wb, obfuscate_map, used_nouns, hash_func, [](std::string_view){ return false; });
+            obfuscateQueries(src, wb, obfuscate_map, used_nouns, hash_func, known_identifier_func);
             auto & out = wb.str();
 
             col_res->insertData(out.data(), out.size());
@@ -137,7 +212,7 @@ ColumnPtr ObfuscateQueryFunction::execute(const ColumnsWithTypeAndName & argumen
             hash_func.update(seed_value);
 
             WriteBufferFromOwnString wb;
-            obfuscateQueries(std::string_view(const_query), wb, obfuscate_map, used_nouns, hash_func, [](std::string_view){ return false; });
+            obfuscateQueries(std::string_view(const_query), wb, obfuscate_map, used_nouns, hash_func, known_identifier_func);
             auto & out = wb.str();
 
             col_res->insertData(out.data(), out.size());
@@ -151,10 +226,10 @@ ColumnPtr ObfuscateQueryFunction::execute(const ColumnsWithTypeAndName & argumen
     return col_res;
 }
 
-class ObfuscateQueryFunctionAdaptor : public IFunction
+class ObfuscateQueryFunctionAdaptor final : public IFunction
 {
 private:
-    ObfuscateQueryFunction::Mode getMode(size_t num_args) const
+    [[nodiscard]] ObfuscateQueryFunction::Mode getMode(size_t num_args) const
     {
         if (name == "obfuscateQueryWithSeed")
         {
@@ -173,78 +248,50 @@ private:
 public:
     explicit ObfuscateQueryFunctionAdaptor(String name_) : name(std::move(name_)) {}
 
-    String getName() const override { return name; }
+    [[nodiscard]] String getName() const override { return name; }
 
-    bool isVariadic() const override { return true; }
-    size_t getNumberOfArguments() const override { return 0; }
-    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
+    [[nodiscard]] bool isVariadic() const override { return true; }
+    [[nodiscard]] size_t getNumberOfArguments() const override { return 0; }
+    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
-    bool useDefaultImplementationForConstants() const override
+    [[nodiscard]] bool useDefaultImplementationForConstants() const override
     {
         // Only deterministic for obfuscateQueryWithSeed with constant seed
         return name == "obfuscateQueryWithSeed";
     }
 
-    bool useDefaultImplementationForLowCardinalityColumns() const override
+    [[nodiscard]] bool useDefaultImplementationForLowCardinalityColumns() const override
     {
         return true;
     }
 
-    bool canBeExecutedOnLowCardinalityDictionary() const override
+    [[nodiscard]] bool canBeExecutedOnLowCardinalityDictionary() const override
     {
         // `obfuscateQuery` relies on per-row randomness, so dictionary execution
         // would collapse equal values and produce undesired behavior.
         return name == "obfuscateQueryWithSeed";
     }
 
-    bool isDeterministic() const override
+    [[nodiscard]] bool isDeterministic() const override
     {
         // obfuscateQueryWithSeed is deterministic when provided with constant seed
         return name == "obfuscateQueryWithSeed";
     }
 
-    bool isDeterministicInScopeOfQuery() const override
+    [[nodiscard]] bool isDeterministicInScopeOfQuery() const override
     {
         // Only obfuscateQueryWithSeed is deterministic in scope of query.
         return name == "obfuscateQueryWithSeed";
     }
 
-    DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
+    [[nodiscard]] String getSignatureString() const override
     {
         if (name == "obfuscateQueryWithSeed")
-        {
-            if (arguments.size() != 2)
-                throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH,
-                    "Function {} requires exactly 2 arguments", getName());
-        }
-        else
-        {
-            if (arguments.empty())
-                throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH,
-                    "Function {} requires at least 1 argument", getName());
-
-            if (arguments.size() > 2)
-                throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH,
-                    "Function {} requires at most 2 arguments", getName());
-        }
-
-        // First argument must be string
-        if (!isString(arguments[0].type))
-            throw Exception(ErrorCodes::ILLEGAL_COLUMN,
-                "First argument of function {} must be String", getName());
-
-        // For both `obfuscateQuery` and `obfuscateQueryWithSeed`, second argument must be integer or String.
-        if (arguments.size() == 2)
-        {
-            if (!isInteger(arguments[1].type) && !isString(arguments[1].type))
-                throw Exception(ErrorCodes::ILLEGAL_COLUMN,
-                    "Second argument of function {} must be an integer type or String", getName());
-        }
-
-        return std::make_shared<DataTypeString>();
+            return "(String, Integer | String) -> String";
+        return "(String, [Integer | String]) -> String";
     }
 
-    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
     {
         ObfuscateQueryFunction::Mode mode = getMode(arguments.size());
         ObfuscateQueryFunction impl(name, mode);
@@ -273,17 +320,17 @@ REGISTER_FUNCTION(obfuscateQuery)
 
     FunctionDocumentation::Examples obfuscate_query_examples = {
         {"Basic usage",
-         "SELECT obfuscateQuery('SELECT name, age FROM users WHERE age > 30')",
-         "SELECT fruit, number FROM table WHERE number > 12"},
+         "SELECT obfuscateQuery('SELECT title, price FROM products WHERE price > 30')",
+         "SELECT verification, demur FROM riding WHERE demur > 27"},
         {"With tag to prevent common subexpression elimination",
-         "SELECT obfuscateQuery('SELECT * FROM t', 1), obfuscateQuery('SELECT * FROM t', 2)",
-         "SELECT a FROM b, SELECT c FROM d"},
+         "SELECT obfuscateQuery('SELECT title FROM products', 1), obfuscateQuery('SELECT title FROM products', 2)",
+         "SELECT woodland FROM privilege\tSELECT phrase FROM offense"},
         {"Different rows produce different results",
-         "SELECT obfuscateQuery('SELECT 1') AS a, obfuscateQuery('SELECT 1') AS b",
-         "A B"}
+         "SELECT obfuscateQuery('SELECT title FROM products') AS query FROM numbers(3)",
+         "SELECT carrier FROM repair\nSELECT indigence FROM fav\nSELECT act FROM online"}
     };
 
-    FunctionDocumentation::IntroducedIn introduced_in = {26, 3};
+    FunctionDocumentation::IntroducedIn introduced_in = {26, 4};
     FunctionDocumentation::Category category = FunctionDocumentation::Category::Other;
     FunctionDocumentation::Parameters parameters = {};
 
@@ -330,14 +377,14 @@ Features:
 
     FunctionDocumentation::Examples obfuscate_query_with_seed_examples = {
         {"Deterministic obfuscation with integer seed",
-         "SELECT obfuscateQueryWithSeed('SELECT name FROM users', 42)",
-         "SELECT fruit FROM table"},
+         "SELECT obfuscateQueryWithSeed('SELECT title, price FROM products WHERE price > 30', 42)",
+         "SELECT basin, diction FROM squeegee WHERE diction > 25"},
         {"Deterministic obfuscation with string seed",
-         "SELECT obfuscateQueryWithSeed('SELECT id, value FROM data', 'myseed')",
-         "SELECT a, b FROM c"},
+         "SELECT obfuscateQueryWithSeed('SELECT title, price FROM products WHERE price > 30', 'myseed')",
+         "SELECT bonus, frenzy FROM timbale WHERE frenzy > 27"},
         {"Same seed produces same result",
-         "SELECT obfuscateQueryWithSeed('SELECT 1', 100) = obfuscateQueryWithSeed('SELECT 1', 100)",
-         "true"}
+         "SELECT obfuscateQueryWithSeed('SELECT title FROM products', 100) = obfuscateQueryWithSeed('SELECT title FROM products', 100)",
+         "1"}
     };
 
     FunctionDocumentation obfuscate_query_with_seed_documentation = {

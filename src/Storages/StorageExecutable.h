@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Common/VectorWithMemoryTracking.h>
 #include <Storages/StorageWithCommonVirtualColumns.h>
 #include <Processors/Sources/ShellCommandSource.h>
 
@@ -20,14 +21,17 @@ public:
         const StorageID & table_id,
         const String & format,
         const ExecutableSettings & settings,
-        const std::vector<ASTPtr> & input_queries,
+        const VectorWithMemoryTracking<ASTPtr> & input_queries,
         const ColumnsDescription & columns,
         const ConstraintsDescription & constraints,
-        const String & comment);
+        const String & comment,
+        bool query_is_table_function_argument_ = false);
 
     ~StorageExecutable() override;
 
     String getName() const override;
+
+    bool supportsTruncate() const override { return false; }
 
     static VirtualColumnsDescription createVirtuals();
 
@@ -43,7 +47,9 @@ public:
 
 private:
     std::unique_ptr<ExecutableSettings> settings;
-    std::vector<ASTPtr> input_queries;
+    VectorWithMemoryTracking<ASTPtr> input_queries;
+    /// The input queries are a part of the calling query (the `executable` table function), not a stored definition.
+    const bool query_is_table_function_argument;
     LoggerPtr log;
     std::unique_ptr<ShellCommandSourceCoordinator> coordinator;
 };

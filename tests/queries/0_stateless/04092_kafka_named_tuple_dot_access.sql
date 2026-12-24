@@ -4,6 +4,11 @@
 -- Previously, `foo.a` on a Kafka table with Tuple(a String, b String) column
 -- failed with UNKNOWN_IDENTIFIER.
 
+-- Suppress expected Kafka consumer connection errors from reaching client stderr.
+-- The background consumer tries to connect to a broker that does not exist (nothing
+-- listens on port 1) and logs the failed connections, which send_logs_level would forward.
+SET send_logs_level = 'fatal';
+
 DROP TABLE IF EXISTS mv;
 DROP TABLE IF EXISTS mt;
 DROP TABLE IF EXISTS users;
@@ -11,7 +16,7 @@ DROP TABLE IF EXISTS users;
 CREATE TABLE users (foo Tuple(a String, b String))
   ENGINE = Kafka
   SETTINGS
-  kafka_broker_list = 'foo',
+  kafka_broker_list = '127.0.0.1:1',
   kafka_topic_list = 'foo',
   kafka_group_name = 'foo',
   kafka_format = 'JSONEachRow';
