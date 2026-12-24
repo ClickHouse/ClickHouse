@@ -48,6 +48,7 @@ workflow = Workflow.Config(
         *JobConfigs.sqlancer_master_jobs,
         *JobConfigs.sqlancer_pp_jobs,
         *JobConfigs.datalake_fuzzer_jobs,
+        *JobConfigs.unique_key_random_jobs,
         # Fixed third-party SQL suites on the release build. They ran in every PR until
         # 2026-11: over 30 days 1 of 5169 PR commits failed `SQLLogic test` and none failed
         # `SQLStorm test`, while `SQLLogic test` took 92 minutes and ended the PR run in a

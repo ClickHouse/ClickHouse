@@ -2562,6 +2562,33 @@ class JobConfigs:
             ),
         )
     )
+    # Every pull request runs this test briefly, with seed 0 and two fixed layouts. Here seeds and layouts are random,
+    # and the load is longer.
+    unique_key_random_jobs = (
+        common_integration_test_job_config.set_name(JobNames.UNIQUE_KEY_RANDOM)
+        .set_command(
+            "python3 ./ci/jobs/integration_test_job.py --options '{PARAMETER}'"
+            " --test test_unique_key_random/test.py --session-timeout 6000"
+            " --param UNIQUE_KEY_RANDOM_SEED=random,UNIQUE_KEY_RANDOM_ROUNDS=20,UNIQUE_KEY_RANDOM_SECONDS=240"
+        )
+        # Not cacheable: every run draws new seeds, so a green run says nothing about the next.
+        .set_digest_config(None)
+        .set_post_hooks(["python3 ci/jobs/scripts/job_hooks/docker_volume_clean_up_hook.py"])
+        # The parallel phase gets twice the session timeout.
+        .set_timeout(3600 * 4)
+        .parametrize(
+            Job.ParamSet(
+                parameter="arm_release",
+                runs_on=RunnerLabels.ARM_MEDIUM,
+                requires=[ArtifactNames.CH_ARM_RELEASE],
+            ),
+            Job.ParamSet(
+                parameter="arm_asan_ubsan",
+                runs_on=RunnerLabels.ARM_MEDIUM,
+                requires=[ArtifactNames.CH_ARM_ASAN_UBSAN],
+            ),
+        )
+    )
     sqltest_master_job = Job.Config(
         name=JobNames.SQL_TEST,
         runs_on=RunnerLabels.ARM_MEDIUM,
