@@ -1,6 +1,3 @@
-#include "config.h"
-
-#if USE_YAML_CPP
 #include <Common/tests/gtest_helper_functions.h>
 #include <base/scope_guard.h>
 #include <Common/Config/YAMLParser.h>
@@ -183,5 +180,3 @@ test_cluster:
 )CONFIG");
 
 }
-
-#endif

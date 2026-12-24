@@ -1,0 +1,2 @@
+clickhouse_add_executable (yaml_reader_fuzzer yaml_reader_fuzzer.cpp)
+target_link_libraries (yaml_reader_fuzzer PRIVATE clickhouse_common_config)
