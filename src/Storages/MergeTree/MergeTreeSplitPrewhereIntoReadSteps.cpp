@@ -5,6 +5,7 @@
 #include <Functions/FunctionsMiscellaneous.h>
 #include <Interpreters/ActionsDAGTraversal.h>
 #include <Processors/QueryPlan/FilterStep.h>
+#include <Storages/ColumnsDescription.h>
 #include <Storages/MergeTree/MergeTreeReadTask.h>
 
 
@@ -556,7 +557,8 @@ bool tryBuildPrewhereSteps(
     bool read_ahead_columns,
     const IndexReadTasks * index_read_tasks,
     VectorWithMemoryTracking<ActionsDAG::NodeRawConstPtrs> * step_conditions,
-    const UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> * step_starts)
+    const UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> * step_starts,
+    const ColumnsDescription * columns)
 {
     if (!prewhere_info)
         return true;

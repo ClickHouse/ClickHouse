@@ -1232,7 +1232,12 @@ MemorySourceFilterPtr ReadFromMemoryStorageStep::makeSourceFilter(const NamesAnd
                 query_info.prewhere_info,
                 actions_settings,
                 prewhere_steps,
-                /*force_short_circuit_execution*/ false))
+                /*force_short_circuit_execution*/ false,
+                /*read_ahead_columns*/ false,
+                /*index_read_tasks*/ nullptr,
+                /*step_conditions*/ nullptr,
+                /*step_starts*/ nullptr,
+                &storage_snapshot->metadata->getColumns()))
         {
             for (const auto & step : prewhere_steps.steps)
             {
