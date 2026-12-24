@@ -143,7 +143,7 @@ AdaptiveStagedBytes NO_INLINE Aggregator::appendDelayedRecords(
     /// the next record or the chunk's padding go, as the overflow of `copyPaddedKeyBytes` does.
     const auto batch_keeps_key_bytes = adaptiveMissesKeepKeyBytes<RecordKey>(local_find_state);
     const char * kept_key_bytes = staged_keys;
-    const auto write_key = [&](size_t record, size_t key_size, char * to, const auto & format) ALWAYS_INLINE
+    const auto write_key = [&](size_t record, [[maybe_unused]] size_t key_size, char * to, [[maybe_unused]] const auto & format) ALWAYS_INLINE
     {
         if constexpr (is_keys_and_packed_string<RecordKey>)
         {
@@ -172,7 +172,7 @@ AdaptiveStagedBytes NO_INLINE Aggregator::appendDelayedRecords(
     /// the bytes that the record stores. Every walk over the records, the rollback of a tail and the read-back
     /// of a spill step from a record to the next by the size that the format reads from the record.
     const auto check_record
-        = [&](const auto & format, const char * record, size_t i, UInt64 hash, size_t bytes)
+        = [&](const auto & format, const char * record, [[maybe_unused]] size_t i, UInt64 hash, size_t bytes)
     {
         if constexpr (adaptive_key_stages_bytes<RecordKey>)
             chassert(format.routingHash(record) == hash);

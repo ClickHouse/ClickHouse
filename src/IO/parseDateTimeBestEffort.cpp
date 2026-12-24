@@ -113,9 +113,9 @@ ReturnType parseDateTimeBestEffortImpl(
     DateTimeOverflow overflow = DateTimeOverflow::Saturate)
 {
     auto on_error = [&]<typename... FmtArgs>(
-                        int error_code,
-                        FormatStringHelper<FmtArgs...> fmt_string,
-                        FmtArgs &&... fmt_args)
+                        int error_code [[maybe_unused]],
+                        FormatStringHelper<FmtArgs...> fmt_string [[maybe_unused]],
+                        FmtArgs &&... fmt_args [[maybe_unused]])
     {
         if constexpr (std::is_same_v<ReturnType, void>)
             throw Exception(error_code, std::move(fmt_string), std::forward<FmtArgs>(fmt_args)...);

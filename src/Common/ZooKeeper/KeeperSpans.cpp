@@ -54,7 +54,7 @@ void ZooKeeperOpentelemetrySpans::maybeInitialize(
     current_span = makeSpan(operation, *parent_context, start_time_us);
 }
 
-void ZooKeeperOpentelemetrySpans::onFinalizeNotOpen(KeeperSpan::Operation operation)
+void ZooKeeperOpentelemetrySpans::onFinalizeNotOpen([[maybe_unused]] KeeperSpan::Operation operation)
 {
     chassert(false, fmt::format("Keeper span operation {} is finished, but it is not open", getSpanDescriptor(operation).operation_name));
 }

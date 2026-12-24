@@ -5018,7 +5018,7 @@ void NO_INLINE Aggregator::mergeSingleLevelPartitionsImpl(
     /// Merges into `dst_table` a source cell that a walk of its table or its cell index handed out. `dst_table` is
     /// the destination table, or the sub-table of the destination that pairs with the walked sub-table of the
     /// source.
-    auto merge_cell_into = [&](auto & dst_table, const auto & key, auto && src_data, size_t hash_value)
+    auto merge_cell_into = [&](auto & dst_table, const auto & key, [[maybe_unused]] auto && src_data, size_t hash_value)
     {
         typename std::decay_t<decltype(dst_table)>::LookupResult it;
         bool inserted = false;
@@ -5059,7 +5059,7 @@ void NO_INLINE Aggregator::mergeSingleLevelPartitionsImpl(
 
     /// The NULL key of the single-key nullable methods lives in a dedicated slot outside the cells,
     /// so partition 0's worker merges it.
-    auto merge_null_slot = [&](auto & src_table)
+    auto merge_null_slot = [&]([[maybe_unused]] auto & src_table)
     {
         if constexpr (Method::low_cardinality_optimization || Method::one_key_nullable_optimization)
         {

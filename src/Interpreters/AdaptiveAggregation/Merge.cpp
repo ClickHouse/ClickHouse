@@ -444,7 +444,7 @@ public:
 
             for (size_t b = bucket; b < bucket + buckets; ++b)
             {
-                forEachCellOfBucket<Method>(*source, layout, b, [&](const auto & key, auto && mapped, size_t hash)
+                forEachCellOfBucket<Method>(*source, layout, b, [&](const auto & key, [[maybe_unused]] auto && mapped, size_t hash)
                 {
                     const size_t partition = layout.partitionOf(hash);
                     chassert(layout.bucketOf(partition) == b);
@@ -640,7 +640,7 @@ private:
             if (source->isTwoLevel())
                 continue;
             source->cellIndex().forEachCell<Table>(
-                first_partition, end_partition, [&](const auto & key, auto && mapped, size_t hash)
+                first_partition, end_partition, [&](const auto & key, [[maybe_unused]] auto && mapped, size_t hash)
                 {
                     if constexpr (MapAggregationMethod<Method>)
                         callback(key, &mapped, hash);
@@ -1016,7 +1016,7 @@ size_t Aggregator::AdaptiveMergeUnit<Method>::mergeSelected(
     /// when the table grows.
     task.places.clear();
     task.source_slots.clear();
-    forEachCell([&](const auto & key, AggregateDataPtr * mapped, size_t hash)
+    forEachCell([&](const auto & key, [[maybe_unused]] AggregateDataPtr * mapped, size_t hash)
     {
         if (!filter.takes(hash))
         {
