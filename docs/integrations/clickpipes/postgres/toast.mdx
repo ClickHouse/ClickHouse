@@ -37,6 +37,19 @@ WHERE c.relname = 'your_table_name'
 
 This query will return the names and data types of columns that could potentially be TOASTed. However, it's important to note that this query only identifies columns that are eligible for TOAST storage based on their data type and storage attributes. To determine if these columns actually contain TOASTed data, you'll need to consider whether the values in these columns exceed the size. The actual TOASTing of data depends on the specific content stored in these columns.
 
+### Finding rows with TOASTed values (PostgreSQL 17+) {#finding-rows-with-toasted-values}
+
+On PostgreSQL 17 and later, `pg_column_toast_chunk_id` tells you whether a specific value is stored in the TOAST table. The following query returns up to 10 rows where a column's value is TOASTed:
+
+```sql
+SELECT id, pg_column_size(your_column_name) AS stored_bytes
+FROM your_table_name
+WHERE pg_column_toast_chunk_id(your_column_name) IS NOT NULL
+LIMIT 10;
+```
+
+Replace `id` with the table's primary key and run the query once for each column returned by the previous query. If no value in the column is TOASTed, the query scans the entire table, so it can be slow on large tables.
+
 ## Ensuring proper handling of TOAST columns {#ensuring-proper-handling-of-toast-columns}
 
 To ensure that TOAST columns are handled correctly during replication, you should set the `REPLICA IDENTITY` of the table to `FULL`. This tells PostgreSQL to include the full old row in the WAL for UPDATE and DELETE operations, ensuring that all column values (including TOAST columns) are available for replication.
@@ -48,6 +61,35 @@ ALTER TABLE your_table_name REPLICA IDENTITY FULL;
 ```
 
 Refer to [this blog post](https://xata.io/blog/replica-identity-full-performance) for performance considerations when setting `REPLICA IDENTITY FULL`.
+
+### Partitioned tables {#partitioned-tables}
+
+`REPLICA IDENTITY FULL` doesn't cascade from a partitioned table to its partitions, so you need to set it on the table and on each of its partitions. The following block does this for the table, all of its partitions (including nested ones) and any inherited child tables:
+
+```sql
+DO $$
+DECLARE r regclass;
+BEGIN
+  FOR r IN
+    WITH RECURSIVE tree AS (
+      SELECT 'your_schema_name.your_table_name'::regclass AS rel
+      UNION
+      SELECT i.inhrelid::regclass
+      FROM tree t
+      JOIN pg_inherits i ON i.inhparent = t.rel
+    )
+    SELECT rel FROM tree
+  LOOP
+    EXECUTE format('ALTER TABLE %s REPLICA IDENTITY FULL', r);
+  END LOOP;
+END $$;
+```
+
+<Note>
+Partitions created or attached after you run this block don't inherit `REPLICA IDENTITY FULL`. Set it in the job that creates your partitions, or re-run the block after adding new ones.
+
+TimescaleDB hypertables are an exception: a single `ALTER TABLE ... REPLICA IDENTITY FULL` on the hypertable applies to all existing chunks and to new ones.
+</Note>
 
 ## Replication behavior when REPLICA IDENTITY FULL isn't set {#replication-behavior-when-replica-identity-full-is-not-set}
 
