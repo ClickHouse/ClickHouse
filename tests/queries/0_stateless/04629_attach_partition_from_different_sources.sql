@@ -30,6 +30,52 @@ SELECT 'after attach from src2', count() FROM dst_105632;
 ALTER TABLE dst_105632 ATTACH PARTITION 0 FROM src1_105632;
 SELECT 'after repeated attach from src1', count() FROM dst_105632;
 
+-- A retry issued through another replica of the destination table, using another replica of a replicated
+-- source table, must be deduplicated: the replicas of the source table have different local UUIDs, but the
+-- same shared table identity.
+CREATE TABLE src_r1_105632 (k Int32, v Int32)
+ENGINE = ReplicatedMergeTree('/clickhouse/tables/{database}/src_105632', 'r1')
+PARTITION BY k ORDER BY v;
+CREATE TABLE src_r2_105632 (k Int32, v Int32)
+ENGINE = ReplicatedMergeTree('/clickhouse/tables/{database}/src_105632', 'r2')
+PARTITION BY k ORDER BY v;
+CREATE TABLE dst_r2_105632 (k Int32, v Int32)
+ENGINE = ReplicatedMergeTree('/clickhouse/tables/{database}/dst_105632', 'r2')
+PARTITION BY k ORDER BY v;
+
+INSERT INTO src_r1_105632 VALUES (1, 1), (1, 2), (1, 3);
+SYSTEM SYNC REPLICA src_r2_105632;
+SYSTEM SYNC REPLICA dst_r2_105632;
+
+ALTER TABLE dst_105632 ATTACH PARTITION 1 FROM src_r1_105632;
+SELECT 'after attach from replicated source', count() FROM dst_105632 WHERE k = 1;
+SYSTEM SYNC REPLICA dst_r2_105632;
+ALTER TABLE dst_r2_105632 ATTACH PARTITION 1 FROM src_r2_105632;
+SYSTEM SYNC REPLICA dst_105632;
+SELECT 'after retry through other replicas', count() FROM dst_105632 WHERE k = 1;
+
+-- A block id in the legacy format (without the source table identity), written by an older version,
+-- must still deduplicate a retry of the same attach.
+CREATE TABLE dst_legacy_105632 (k Int32, v Int32)
+ENGINE = ReplicatedMergeTree('/clickhouse/tables/{database}/dst_legacy_105632', 'r1')
+PARTITION BY k ORDER BY v;
+
+INSERT INTO system.zookeeper (path, name, value)
+SELECT
+    (SELECT zookeeper_path FROM system.replicas WHERE database = currentDatabase() AND table = 'dst_legacy_105632') || '/blocks',
+    '0_replace_from_' || extract(name, '^0_replace_from_[0-9A-F]+_([0-9A-F]+)$'),
+    ''
+FROM system.zookeeper
+WHERE path = (SELECT zookeeper_path FROM system.replicas WHERE database = currentDatabase() AND table = 'dst_105632') || '/blocks'
+    AND name LIKE '0_replace_from_%';
+
+ALTER TABLE dst_legacy_105632 ATTACH PARTITION 0 FROM src1_105632;
+SELECT 'after attach with legacy block id', count() FROM dst_legacy_105632;
+
 DROP TABLE dst_105632 SYNC;
+DROP TABLE dst_r2_105632 SYNC;
+DROP TABLE dst_legacy_105632 SYNC;
+DROP TABLE src_r1_105632 SYNC;
+DROP TABLE src_r2_105632 SYNC;
 DROP TABLE src1_105632;
 DROP TABLE src2_105632;

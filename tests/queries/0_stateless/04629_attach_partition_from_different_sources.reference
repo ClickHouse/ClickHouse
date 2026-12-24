@@ -1,3 +1,6 @@
 after attach from src1	3
 after attach from src2	6
 after repeated attach from src1	6
+after attach from replicated source	3
+after retry through other replicas	3
+after attach with legacy block id	0
