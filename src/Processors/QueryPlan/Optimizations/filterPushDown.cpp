@@ -1770,6 +1770,62 @@ static bool mayFixColumn(const ActionsDAG::Node * conjunct)
     });
 }
 
+/// a filter on the column can merge with the expressions below and go below a step that removes rows (e.g. a JOIN),
+/// so the steps below must make the column from a source step or an ARRAY JOIN with only functions that cannot throw
+static bool isColumnSafeOnMoreRows(const QueryPlan::Node * node, const String & column_name)
+{
+    NameSet names{column_name};
+    while (!names.empty() && !node->children.empty())
+    {
+        if (node->children.size() != 1)
+            return false;
+
+        const ActionsDAG * dag = nullptr;
+        if (const auto * expression = typeid_cast<const ExpressionStep *>(node->step.get()))
+            dag = &expression->getExpression();
+        else if (const auto * filter = typeid_cast<const FilterStep *>(node->step.get()))
+            dag = &filter->getExpression();
+        else if (const auto * array_join = typeid_cast<const ArrayJoinStep *>(node->step.get()))
+        {
+            for (const auto & column : array_join->getColumns())
+                names.erase(column);
+        }
+        else
+            return false;
+
+        if (dag)
+        {
+            NameSet inputs;
+            for (const auto & name : names)
+            {
+                const auto * output = dag->tryFindInOutputs(name);
+                if (!output)
+                {
+                    /// the step passes through a column that its actions do not read
+                    if (std::ranges::any_of(dag->getInputs(), [&](const auto * input) { return input->result_name == name; }))
+                        return false;
+                    inputs.insert(name);
+                    continue;
+                }
+                if (!canBeMovedToTheFrontOfAndChain(output))
+                    return false;
+                for (const auto * reachable : findReachableNodes({output}))
+                    if (reachable->type == ActionsDAG::ActionType::INPUT)
+                        inputs.insert(reachable->result_name);
+            }
+            names = std::move(inputs);
+        }
+
+        node = node->children.front();
+    }
+
+    /// other sources (e.g. `Merge` or remote tables) can give a filter to a plan that this walk does not see, where it can go below a JOIN
+    const auto * source = node->step.get();
+    return names.empty() || typeid_cast<const ReadFromMergeTree *>(source) || typeid_cast<const ReadFromMemoryStorageStep *>(source)
+        || typeid_cast<const ReadFromStorageLogStep *>(source) || typeid_cast<const ReadFromSystemNumbersStep *>(source)
+        || dynamic_cast<const ReadFromPreparedSource *>(source);
+}
+
 template <typename Step>
 concept RollupOrCubeStep = std::same_as<Step, RollupStep> || std::same_as<Step, CubeStep>;
 
@@ -1844,14 +1900,27 @@ static std::optional<ActionsDAG::ActionsForFilterPushDown> takeNewConditionsOn(c
     return ActionsDAG::createActionsForConjunction(new_conditions, step.getInputHeaders().front()->getColumnsWithTypeAndName());
 }
 
+/// a copy that went further down leaves an empty expression above the aggregation
+static const QueryPlan::Node * findAggregationInput(const QueryPlan::Node * node)
+{
+    while (const auto * expression = typeid_cast<const ExpressionStep *>(node->step.get()))
+    {
+        if (!isPassthroughActions(expression->getExpression()))
+            return nullptr;
+        node = node->children.front();
+    }
+    return typeid_cast<const AggregatingStep *>(node->step.get()) ? node->children.front() : nullptr;
+}
+
 /// a row that passes the filter has these keys, so their conditions hold below the step
 template <RollupOrCubeStep Step>
 static size_t tryCopyKeyConditionsBelow(QueryPlan::Node * filter_node, QueryPlan::Nodes & nodes)
 {
     auto & step_node = *filter_node->children.front();
     auto * step = typeid_cast<Step *>(step_node.step.get());
-    /// a filter below the step changes the totals
-    if (!step || canProduceTotals(step_node))
+    /// no copy above totals or above a merge of remote aggregates
+    const auto * aggregation_input = step ? findAggregationInput(step_node.children.front()) : nullptr;
+    if (!aggregation_input)
         return 0;
 
     const auto & filter = assert_cast<const FilterStep &>(*filter_node->step);
@@ -1859,67 +1928,15 @@ static size_t tryCopyKeyConditionsBelow(QueryPlan::Node * filter_node, QueryPlan
     if (isSensitiveToEvaluationCount(filter.getExpression()) || canThrowOnOtherSubtotals(filter.getExpression(), step->getParams().aggregates))
         return 0;
 
-    auto key_conditions = takeNewConditionsOn(keysWithRejectedSubtotals(*step, filter), filter, *step);
+    /// a copy can merge with the expression of a key and go below a step that removes rows
+    auto is_safe_below = [&](const String & key) { return isColumnSafeOnMoreRows(aggregation_input, key); };
+    auto keys = keysWithRejectedSubtotals(*step, filter) | std::views::filter(is_safe_below) | std::ranges::to<Names>();
+
+    auto key_conditions = takeNewConditionsOn(keys, filter, *step);
     if (!key_conditions)
         return 0;
 
     return addNewFilterStepOrThrow(filter_node, nodes, std::move(*key_conditions), 0, /*update_parent_filter=*/ false);
-}
-
-/// a filter on the column can merge with the expressions below and go below a step that removes rows (e.g. a JOIN),
-/// so the steps below must make the column from a source step or an ARRAY JOIN with only functions that cannot throw
-static bool isColumnSafeOnMoreRows(const QueryPlan::Node * node, const String & column_name)
-{
-    NameSet names{column_name};
-    while (!names.empty() && !node->children.empty())
-    {
-        if (node->children.size() != 1)
-            return false;
-
-        const ActionsDAG * dag = nullptr;
-        if (const auto * expression = typeid_cast<const ExpressionStep *>(node->step.get()))
-            dag = &expression->getExpression();
-        else if (const auto * filter = typeid_cast<const FilterStep *>(node->step.get()))
-            dag = &filter->getExpression();
-        else if (const auto * array_join = typeid_cast<const ArrayJoinStep *>(node->step.get()))
-        {
-            for (const auto & column : array_join->getColumns())
-                names.erase(column);
-        }
-        else
-            return false;
-
-        if (dag)
-        {
-            NameSet inputs;
-            for (const auto & name : names)
-            {
-                const auto * output = dag->tryFindInOutputs(name);
-                if (!output)
-                {
-                    /// the step passes through a column that its actions do not read
-                    if (std::ranges::any_of(dag->getInputs(), [&](const auto * input) { return input->result_name == name; }))
-                        return false;
-                    inputs.insert(name);
-                    continue;
-                }
-                if (!canBeMovedToTheFrontOfAndChain(output))
-                    return false;
-                for (const auto * reachable : findReachableNodes({output}))
-                    if (reachable->type == ActionsDAG::ActionType::INPUT)
-                        inputs.insert(reachable->result_name);
-            }
-            names = std::move(inputs);
-        }
-
-        node = node->children.front();
-    }
-
-    /// other sources (e.g. `Merge` or remote tables) can give a filter to a plan that this walk does not see, where it can go below a JOIN
-    const auto * source = node->step.get();
-    return names.empty() || typeid_cast<const ReadFromMergeTree *>(source) || typeid_cast<const ReadFromMemoryStorageStep *>(source)
-        || typeid_cast<const ReadFromStorageLogStep *>(source) || typeid_cast<const ReadFromSystemNumbersStep *>(source)
-        || dynamic_cast<const ReadFromPreparedSource *>(source);
 }
 
 size_t tryPushDownFilter(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes, const Optimization::ExtraSettings & settings)
