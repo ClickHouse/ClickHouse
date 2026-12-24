@@ -277,10 +277,8 @@ String canonicalizeTypeName(const String & s)
         const String algorithm = Poco::toLower(result.substr(comma + 1, result.size() - comma - 2));
         result = result.substr(0, comma) + (algorithm == "spherical" ? ")" : "," + algorithm + ")");
     }
-    if (result == "geometry(OGC:CRS84)")
-        return f_geometry;
-    if (result == "geography(OGC:CRS84)")
-        return f_geography;
+    if (result == "geometry(OGC:CRS84)" || result == "geography(OGC:CRS84)")
+        return result.substr(0, result.find('('));
     return result;
 }
 
