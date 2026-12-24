@@ -36,6 +36,9 @@ DROP TABLE IF EXISTS dist_u8_nullable_bool;
 DROP TABLE IF EXISTS dist_u8_array_bool;
 DROP TABLE IF EXISTS t_nullable_u8;
 DROP TABLE IF EXISTS dist_nullable_u8_lc_bool;
+DROP TABLE IF EXISTS dist_u8_plain_array_bool;
+DROP TABLE IF EXISTS t_lc_u8;
+DROP TABLE IF EXISTS dist_lc_u8_lc_bool;
 
 CREATE TABLE t_str (s String) ENGINE = MergeTree ORDER BY s;
 INSERT INTO t_str SELECT toString(number % 21) FROM numbers(100);
@@ -206,7 +209,17 @@ INSERT INTO t_nullable_u8 VALUES (1), (2);
 SET allow_suspicious_low_cardinality_types = 1;
 CREATE TABLE dist_nullable_u8_lc_bool (v LowCardinality(Nullable(Bool))) ENGINE = Distributed('test_cluster_two_shards_localhost', currentDatabase(), t_nullable_u8);
 SELECT DISTINCT v FROM dist_nullable_u8_lc_bool SETTINGS distributed_group_by_no_merge = 1; -- { serverError INCOMPATIBLE_COLUMNS }
+-- `Array(UInt8)` equals `Array(Bool)` and `LowCardinality(UInt8)` equals `LowCardinality(Bool)` as a whole.
+CREATE TABLE dist_u8_plain_array_bool (a Array(Bool)) ENGINE = Distributed('test_cluster_two_shards_localhost', currentDatabase(), t_u8);
+SELECT DISTINCT a FROM dist_u8_plain_array_bool SETTINGS distributed_group_by_no_merge = 1; -- { serverError INCOMPATIBLE_COLUMNS }
+CREATE TABLE t_lc_u8 (v LowCardinality(UInt8)) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO t_lc_u8 VALUES (1), (2);
+CREATE TABLE dist_lc_u8_lc_bool (v LowCardinality(Bool)) ENGINE = Distributed('test_cluster_two_shards_localhost', currentDatabase(), t_lc_u8);
+SELECT DISTINCT v FROM dist_lc_u8_lc_bool SETTINGS distributed_group_by_no_merge = 1; -- { serverError INCOMPATIBLE_COLUMNS }
 
+DROP TABLE dist_lc_u8_lc_bool;
+DROP TABLE t_lc_u8;
+DROP TABLE dist_u8_plain_array_bool;
 DROP TABLE dist_nullable_u8_lc_bool;
 DROP TABLE t_nullable_u8;
 DROP TABLE dist_u8_array_bool;

@@ -307,17 +307,39 @@ bool canBeSafelyCast(const DataTypePtr & from_type, const DataTypePtr & to_type)
     return true;
 }
 
+namespace
+{
+
+/// Whether `type` is `Bool` or has a `Bool` anywhere inside it.
+bool containsBool(const IDataType & type)
+{
+    if (type.getName() == "Bool")
+        return true;
+    if (const auto * nullable = typeid_cast<const DataTypeNullable *>(&type))
+        return containsBool(*nullable->getNestedType());
+    if (const auto * low_cardinality = typeid_cast<const DataTypeLowCardinality *>(&type))
+        return containsBool(*low_cardinality->getDictionaryType());
+    if (const auto * array = typeid_cast<const DataTypeArray *>(&type))
+        return containsBool(*array->getNestedType());
+    if (const auto * map = typeid_cast<const DataTypeMap *>(&type))
+        return containsBool(*map->getKeyType()) || containsBool(*map->getValueType());
+    if (const auto * tuple = typeid_cast<const DataTypeTuple *>(&type))
+        return std::ranges::any_of(tuple->getElements(), [](const auto & element) { return containsBool(*element); });
+    if (const auto * variant = typeid_cast<const DataTypeVariant *>(&type))
+        return std::ranges::any_of(variant->getVariants(), [](const auto & element) { return containsBool(*element); });
+    return false;
+}
+
+}
+
 bool conversionPreservesOrder(const IDataType & from, const IDataType & to)
 {
     /// `Bool` is a `UInt8` with a custom name, so `equals` does not tell them apart, but casting to
-    /// `Bool` maps every non-zero value to `true`. `Nullable` is looked through because its `equals`
-    /// only compares the nested types.
-    auto is_bool = [](const IDataType & type)
-    {
-        const auto * nullable = typeid_cast<const DataTypeNullable *>(&type);
-        return (nullable ? *nullable->getNestedType() : type).getName() == "Bool";
-    };
-    if (from.equals(to) && (!is_bool(to) || is_bool(from)))
+    /// `Bool` maps every non-zero value to `true`. The wrappers' `equals` only compare their nested
+    /// types, so a `Bool` anywhere inside `to` is suspicious. In that case the shortcut is taken only
+    /// when the names match too; otherwise the pair falls through to the unwrapping below, which
+    /// reaches the `UInt8` to `Bool` leaf and refuses it.
+    if (from.equals(to) && (from.getName() == to.getName() || !containsBool(to)))
         return true;
 
     const WhichDataType which_from(from);
