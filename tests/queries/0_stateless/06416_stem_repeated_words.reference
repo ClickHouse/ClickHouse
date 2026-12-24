@@ -6,6 +6,8 @@
 -- More distinct words than the function remembers
 300000	1	0
 300000	0
+-- Repeated words of all lengths
+100000	0	0
 -- Stems longer than words
 100000	0	1
 -- A word with whitespace after repeated words

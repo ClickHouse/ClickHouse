@@ -7,6 +7,7 @@
 #include <limits>
 #include <optional>
 #include <string_view>
+#include <type_traits>
 
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnFixedString.h>
@@ -21,9 +22,11 @@
 #include <Common/BitHelpers.h>
 #include <Common/PODArray.h>
 #include <Common/StringUtils.h>
+#include <Common/memcpySmall.h>
 #include <Interpreters/Context.h>
 
 #include <base/StringViewHash.h>
+#include <base/memcmpSmall.h>
 
 #include <libstemmer.h>
 
@@ -119,16 +122,21 @@ public:
     /// For String, trailing zero bytes are valid data and must not be trimmed.
     MutableColumnPtr stemColumn(const IColumn & col, size_t input_rows_count, std::optional<NullMapView> null_map = std::nullopt)
     {
+        if (const auto * col_str = checkAndGetColumn<ColumnString>(&col))
+            return stemStringColumn(*col_str, input_rows_count, null_map);
+        if (const auto * col_fixed_str = checkAndGetColumn<ColumnFixedString>(&col))
+            return stemStringColumn(*col_fixed_str, input_rows_count, null_map);
+        UNREACHABLE();
+    }
+
+private:
+    /// The type of the column is a template argument, because virtual calls of `getDataAt` are slow compared to copying a stem.
+    template <typename StringColumn>
+    MutableColumnPtr stemStringColumn(const StringColumn & col, size_t input_rows_count, std::optional<NullMapView> null_map)
+    {
         /// upper_bound is only an initial estimate: some stemmers lengthen a word (e.g. Turkish maps
         /// the ASCII 'i' to the 2-byte 'ı'), so the loop grows res_data when the output overflows it.
-        size_t upper_bound = 0;
-        const bool is_fixed_string = checkAndGetColumn<ColumnFixedString>(&col) != nullptr;
-        if (const auto * col_str = checkAndGetColumn<ColumnString>(&col))
-            upper_bound = col_str->getChars().size();
-        else if (const auto * col_fixed_str = checkAndGetColumn<ColumnFixedString>(&col))
-            upper_bound = col_fixed_str->getChars().size();
-        else
-            UNREACHABLE();
+        const size_t upper_bound = col.getChars().size();
 
         auto col_res = ColumnString::create();
         ColumnString::Chars & res_data = col_res->getChars();
@@ -154,6 +162,13 @@ public:
         const size_t num_slots = std::min(roundUpToPowerOfTwoOrZero(input_rows_count), max_word_slots);
         PaddedPODArray<WordSlot> slots(num_slots, WordSlot{});
 
+        /// The characters of the columns are padded, so the words can be compared and copied by 16 bytes.
+        auto is_same_word = [&](size_t row, std::string_view word)
+        {
+            const std::string_view other = col.getDataAt(row);
+            return memequalSmallAllowOverflow15(other.data(), other.size(), word.data(), word.size());
+        };
+
         for (size_t i = 0; i < input_rows_count; ++i)
         {
             if (null_map && (*null_map)[i])
@@ -167,18 +182,18 @@ public:
             auto & slot = slots[hash & (num_slots - 1)];
             const size_t last_row = slot.row_plus_one;
 
-            if (last_row != 0 && slot.hash == hash && col.getDataAt(last_row - 1) == word)
+            if (last_row != 0 && slot.hash == hash && is_same_word(last_row - 1, word))
             {
                 const size_t stem_begin = res_offsets[static_cast<ssize_t>(last_row) - 2];
                 const size_t stem_size = res_offsets[last_row - 1] - stem_begin;
 
                 /// Allocate first, it can move `res_data`.
                 auto * result = allocate_result(stem_size);
-                memcpy(result, res_data.data() + stem_begin, stem_size);
+                memcpySmallAllowReadWriteOverflow15(result, res_data.data() + stem_begin, stem_size);
             }
             else
             {
-                if (is_fixed_string)
+                if constexpr (std::is_same_v<StringColumn, ColumnFixedString>)
                     trimRight(word, '\0');
 
                 std::string_view stemmed = stem(word);
@@ -194,7 +209,6 @@ public:
         return col_res;
     }
 
-private:
     sb_stemmer * handle;
 };
 
