@@ -16,16 +16,24 @@ workflow = Workflow.Config(
     engine=Workflow.Engine.GH_ACTIONS,
     jobs=[
         JobConfigs.style_check,
+        # The whole Fast test set on the merge group state. The targeted stateless check
+        # below runs only the tests selected for the change, and a change at the top of a
+        # function that thousands of tests execute has no coverage region narrow enough to
+        # select from (`max_precise_region_owners`), so a test the PR breaks without touching
+        # it reaches `master`: e.g. `05628_aggregate_function_explicit_state_version_0` after
+        # https://github.com/ClickHouse/ClickHouse/pull/125411. Fast test builds its own
+        # binary, so it runs beside `Build (amd_release)` and is not on the critical path.
+        # The full `amd_release` stateless suite runs in `MasterTests` instead.
         JobConfigs.fast_test,
-        *[job for job in JobConfigs.build_jobs if job.name == "Build (amd_binary)"],
-        # Reruns the PR's new/changed stateless tests against the merge group
-        # state, catching semantic conflicts with `master` changes that landed
-        # after the PR's last CI run (e.g. a new randomized setting in
-        # `tests/clickhouse-test`). Also reruns the tests that `master` added or
-        # changed after the PR's last CI run, which the PR may break (see
-        # `Targeting.get_merge_queue_drift_tests`). Self-skips when there are no
-        # such tests.
-        *JobConfigs.stateless_tests_flaky_mq_jobs,
+        # Only the binary is needed here, so drop the package artifacts the release build
+        # also provides (the merge queue has no config for them).
+        *[
+            job.set_provides(ArtifactNames.CH_AMD_RELEASE, reset=True)
+            for job in JobConfigs.release_build_jobs
+            if job.name == "Build (amd_release)"
+        ],
+        *JobConfigs.stateless_tests_targeted_mq_jobs,
+        *JobConfigs.integration_test_targeted_mq_jobs,
         # Reruns the documentation examples against the merge group state, so a
         # pull request and a `master` commit that are each green on their own
         # cannot break them together. Cheap enough to run unconditionally - see
@@ -38,12 +46,16 @@ workflow = Workflow.Config(
         # request touches, which is cheap enough for the queue; the full check on
         # `master` still covers the rest of the tree.
         JobConfigs.tidy_changed_files_job,
+        # The cross-compiled builds that pull requests do not run, see
+        # `MERGE_QUEUE_SPECIAL_BUILD_TYPES`. They need nothing but the source,
+        # so they start right away.
+        *JobConfigs.special_build_mq_jobs,
     ],
     artifacts=[
         *[
             a
             for a in ArtifactConfigs.clickhouse_binaries
-            if a.name == ArtifactNames.CH_AMD_BINARY
+            if a.name == ArtifactNames.CH_AMD_RELEASE
         ],
     ],
     dockers=DOCKERS,
@@ -52,10 +64,15 @@ workflow = Workflow.Config(
     enable_report=True,
     enable_cidb=True,
     enable_merge_ready_status=True,
+    # GitHub removes a failing pull request from the queue only when its group is the
+    # first one. Until then every group built on top of it is lost. A failed job
+    # that passed in the group below shows that the pull request of the group is the
+    # one to remove, so it is removed at once. See `ci/praktika/merge_queue.py`.
+    enable_merge_queue_culprit_removal=True,
     enable_commit_status_on_failure=True,
-    # Config-time skip for the stateless flaky check on PRs that change no
-    # stateless tests, so non-test PRs do not schedule the runner and restore
-    # the binary only for the job to self-skip inside `functional_tests.py`.
+    enable_job_filtering_by_changes=True,
+    # The Config Workflow stores the PR diff once for the jobs that select tests by it.
+    ext={"enable_change_diff": True},
     workflow_filter_hooks=[should_skip_merge_queue_job],
     pre_hooks=[
         "python3 ./ci/jobs/scripts/workflow_hooks/store_data.py",

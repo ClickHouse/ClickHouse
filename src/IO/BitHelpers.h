@@ -57,7 +57,12 @@ public:
     ALWAYS_INLINE UInt64 readBits(UInt8 bits_to_read)
     {
         if (bits_to_read > bits_count)
+        {
             fillBitBuffer();
+            if (bits_to_read > bits_count) [[unlikely]]
+                throw Exception(ErrorCodes::ATTEMPT_TO_READ_AFTER_EOF, "Cannot read {} bits, only {} bits left",
+                                UInt32{bits_to_read}, UInt32{bits_count});
+        }
 
         return getBitsFromBitBuffer<CONSUME>(bits_to_read);
     }
@@ -83,18 +88,18 @@ public:
     }
 
 
-    bool eof() const
+    [[nodiscard]] bool eof() const
     {
         return bits_count == 0 && source_current >= source_end;
     }
 
     // number of bits that was already read by clients with readBits()
-    UInt64 count() const
+    [[nodiscard]] UInt64 count() const
     {
         return (source_current - source_begin) * 8 - bits_count;
     }
 
-    UInt64 remaining() const
+    [[nodiscard]] UInt64 remaining() const
     {
         return (source_end - source_current) * 8 + bits_count;
     }
@@ -202,7 +207,7 @@ public:
             doFlush();
     }
 
-    UInt64 count() const
+    [[nodiscard]] UInt64 count() const
     {
         return (dest_current - dest_begin) * 8 + bits_count;
     }
