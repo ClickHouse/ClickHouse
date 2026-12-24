@@ -1,5 +1,46 @@
 #include <Server/ClientEmbedded/PtyClientDescriptorSet.h>
+
 #include <Common/Exception.h>
+
+/// A pseudo-terminal pair for the embedded client, from `posix_openpt`. Windows has ConPTY, which
+/// is a different interface - `CreatePseudoConsole`, handles rather than descriptors - and the
+/// embedded client it serves is server-side, so this reports that it was not ported. The class is
+/// still declared and its members still defined, because the web terminal and the SSH handler
+/// reference it and are compiled.
+#if defined(OS_WINDOWS)
+
+namespace DB
+{
+
+namespace ErrorCodes
+{
+    extern const int NOT_IMPLEMENTED;
+}
+
+void PtyClientDescriptorSet::FileDescriptorWrapper::close()
+{
+}
+
+PtyClientDescriptorSet::FileDescriptorWrapper::~FileDescriptorWrapper() = default;
+
+PtyClientDescriptorSet::PtyClientDescriptorSet(const String & term_name_, int width, int height, int width_pixels, int height_pixels)
+{
+    UNUSED(term_name_, width, height, width_pixels, height_pixels);
+    throw Exception(ErrorCodes::NOT_IMPLEMENTED, "A pseudo-terminal is not implemented on Windows");
+}
+
+void PtyClientDescriptorSet::changeWindowSize(int width, int height, int width_pixels, int height_pixels) const
+{
+    UNUSED(width, height, width_pixels, height_pixels);
+    throw Exception(ErrorCodes::NOT_IMPLEMENTED, "A pseudo-terminal is not implemented on Windows");
+}
+
+PtyClientDescriptorSet::~PtyClientDescriptorSet() = default;
+
+}
+
+#else
+
 #include <Common/ErrnoException.h>
 #include <Common/logger_useful.h>
 
@@ -61,8 +102,6 @@ PtyClientDescriptorSet::PtyClientDescriptorSet(const String & term_name_, int wi
     }
     pty_master.capture(pty_master_raw);
     pty_slave.capture(pty_slave_raw);
-    fd_source.open(pty_slave.get(), boost::iostreams::never_close_handle);
-    fd_sink.open(pty_slave.get(), boost::iostreams::never_close_handle);
 
     // disable signals from tty
     struct termios tios{};
@@ -75,9 +114,6 @@ PtyClientDescriptorSet::PtyClientDescriptorSet(const String & term_name_, int wi
     {
         throw ErrnoException(ErrorCodes::SYSTEM_ERROR, "Cannot set termios to tty via tcsetattr");
     }
-    input_stream.open(fd_source);
-    output_stream.open(fd_sink);
-    output_stream << std::unitbuf;
 }
 
 
@@ -99,3 +135,5 @@ void PtyClientDescriptorSet::changeWindowSize(int width, int height, int width_p
 PtyClientDescriptorSet::~PtyClientDescriptorSet() = default;
 
 }
+
+#endif
