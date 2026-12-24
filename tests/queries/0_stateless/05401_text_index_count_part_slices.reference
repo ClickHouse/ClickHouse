@@ -1,10 +1,8 @@
 one part
 (ReadFromTextIndexCount)
-TextIndexCount 0 → 1
+TextIndexCount × 5 0 → 1
 all folded	1
 any folded	1599
-(ReadFromTextIndexCount)
-TextIndexCount × 5 0 → 1
 all	200
 any	200400
 normal read all	200
@@ -57,28 +55,20 @@ normal read all three	14286
 any	128572
 codec none
 (ReadFromTextIndexCount)
-TextIndexCount 0 → 1
+TextIndexCount × 4 0 → 1
 all rare	50
 all	100000
+all three	100000
+all three rare	17
+all three, one stream	100000
+normal read all three	100000
 any rare	200066
 single token	300000
-codec none, two parts
-(ReadFromTextIndexCount)
-TextIndexCount × 4 0 → 1
-all rare	60
-all	100010
-all three	100010
-all three rare	27
-all three, one stream	100010
-normal read all three	100010
-any rare	200076
 phrase
 (ReadFromTextIndexCount)
 TextIndexCount 0 → 1
 (ReadFromTextIndexCount)
 TextIndexCount × 4 0 → 1
-(ReadFromTextIndexCount)
-TextIndexCount 0 → 1
 two tokens	200000
 one token	600000
 frequent and rare token	200
