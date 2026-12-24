@@ -34,7 +34,7 @@ SETTINGS enable_lightweight_update = 1, allow_nondeterministic_mutations = 1,
     function_sleep_max_microseconds_per_block = 60000000, insert_keeper_fault_injection_probability = 0" > "$update_output" 2>&1 &
 update_pid=$!
 
-for _ in {1..100}; do
+for _ in {1..300}; do
     [[ $($CLICKHOUSE_CLIENT -q "SELECT count() FROM system.processes WHERE query_id = '$stalled_update_query_id' AND read_rows > 0") == 1 ]] && break
     sleep 0.1
 done
@@ -47,9 +47,9 @@ for _ in {1..400}; do
     sleep 0.1
 done
 
-# The table is read-only for a moment after the reconnect.
+# The table keeps the closed session until it notices, and is then read-only for a moment.
 for _ in {1..300}; do
-    [[ $($CLICKHOUSE_CLIENT -q "SELECT is_readonly FROM system.replicas WHERE database = currentDatabase() AND table = 't_lwu_commit_lost_lock'" 2>/dev/null) == 0 ]] && break
+    [[ $($CLICKHOUSE_CLIENT -q "SELECT is_readonly OR is_session_expired FROM system.replicas WHERE database = currentDatabase() AND table = 't_lwu_commit_lost_lock'" 2>/dev/null) == 0 ]] && break
     sleep 0.1
 done
 

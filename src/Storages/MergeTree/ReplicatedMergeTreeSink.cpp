@@ -1309,7 +1309,7 @@ ReplicatedMergeTreeSink::CommitPartResult ReplicatedMergeTreeSink::commitPart(
             throw zkutil::KeeperException(
                 Coordination::Error::ZNONODE,
                 "Cannot commit patch part {}: the block number {} of the lightweight update in partition {} is not locked anymore, "
-                "probably because the Keeper session that held it expired. Retry the query",
+                "probably because the Keeper session that held it expired. Patch parts the update has already committed are kept",
                 part->name,
                 locked_block_numbers->getBlockNumbers().at(partition_id),
                 partition_id);
