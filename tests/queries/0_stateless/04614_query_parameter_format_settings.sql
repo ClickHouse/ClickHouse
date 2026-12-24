@@ -22,3 +22,26 @@ create table t_04614 (d DateTime('UTC')) engine = Memory;
 insert into t_04614 values ({dt:DateTime('UTC')});
 select * from t_04614;
 drop table t_04614;
+
+select 'output format settings do not change the value of a parameter';
+set param_p = '1.23456789';
+set output_format_float_precision = 3;
+select variantElement({p:Variant(Float64, String)}, 'Float64') = 1.23456789;
+set param_j = '{"x":123,"y":1.23456789}';
+set output_format_json_quote_64bit_integers = 1;
+select dynamicType(j.x), dynamicType(j.y), j.y::Float64 = 1.23456789 from (select {j:JSON} as j);
+set output_format_float_precision = 0;
+set output_format_json_quote_64bit_integers = 0;
+
+select 'input format settings do not reinterpret arguments of a parameterized view';
+drop view if exists pv_04614;
+create view pv_04614 as select isNull({x:Nullable(String)}) as is_null;
+set format_tsv_null_representation = 'NULL';
+select * from pv_04614(x = cast(null, 'Nullable(String)'));
+select * from pv_04614(x = 'NULL');
+drop view pv_04614;
+drop view if exists pv_enum_04614;
+create view pv_enum_04614 as select {e:Enum8('hello' = 1)} as e;
+set input_format_tsv_enum_as_number = 1;
+select * from pv_enum_04614(e = cast('hello', 'Enum8(\'hello\' = 1)'));
+drop view pv_enum_04614;

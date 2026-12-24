@@ -18,10 +18,13 @@ class SettingsChanges;
 class ReplaceQueryParameterVisitor
 {
 public:
-    /// Format settings affect how parameter values are parsed, e.g. `date_time_input_format`
+    /// Format settings affect how parameter values supplied by the user are parsed, e.g. `date_time_input_format`
     /// for a `{param:DateTime}` parameter. Pass the settings obtained from the query context
     /// (see `getFormatSettings`) so that the corresponding settings of the user are respected.
-    ReplaceQueryParameterVisitor(const NameToNameMap & parameters, const FormatSettings & format_settings_)
+    /// The default (canonical) settings are for values serialized internally with the default settings,
+    /// such as the arguments of a parameterized view (see `analyzeFunctionParamValues`): the user's
+    /// input format settings must not reinterpret them.
+    explicit ReplaceQueryParameterVisitor(const NameToNameMap & parameters, const FormatSettings & format_settings_ = {})
         : query_parameters(parameters)
         , format_settings(format_settings_)
     {}

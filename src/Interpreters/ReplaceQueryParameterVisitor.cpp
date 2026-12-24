@@ -291,8 +291,11 @@ Field ReplaceQueryParameterVisitor::resolveParameterValueAsField(const String & 
     /// because CAST from field may not work correctly (for example for type IPv6, JSON, Dynamic, etc).
     if (needCastFromString(data_type))
     {
+        /// This is an internal round-trip: the value is parsed back by `_CAST` from `String`.
+        /// Use the default settings so that output format settings (e.g. `output_format_float_precision`
+        /// or `output_format_json_quote_64bit_integers`) cannot change the value.
         WriteBufferFromOwnString value_buf;
-        serialization->serializeText(temp_column, 0, value_buf, format_settings);
+        serialization->serializeText(temp_column, 0, value_buf, FormatSettings{});
         literal = value_buf.str();
     }
     else

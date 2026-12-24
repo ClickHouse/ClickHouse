@@ -2786,6 +2786,23 @@ bool fillHTTPResponseHeaders(const Map & additional_http_headers, QueryResultDet
 }
 
 
+/// The format settings to parse the values of query parameters with, e.g. `date_time_input_format` for
+/// a `{dt:DateTime}` parameter. The parameters are substituted before the query's own `SETTINGS` clause
+/// is applied to the context (`InterpreterSetQuery::applySettingsFromQuery`), but the clause must be
+/// respected, as it is by the native client, which applies it on its side before sending the query.
+/// So apply the clause to a copy of the context. Any error it raises would be raised by the same call
+/// on the real context right after the substitution.
+static FormatSettings getFormatSettingsForQueryParameters(const ASTPtr & ast, const ContextPtr & context)
+{
+    /// Without parameter values there is nothing to parse.
+    if (context->getQueryParameters().empty())
+        return getFormatSettings(context);
+
+    auto context_copy = Context::createCopy(context);
+    InterpreterSetQuery::applySettingsFromQuery(ast->clone(), context_copy);
+    return getFormatSettings(context_copy);
+}
+
 static BlockIO executeQueryImpl(
     const char * begin,
     const char * end,
@@ -3215,7 +3232,7 @@ static BlockIO executeQueryImpl(
         bool probably_has_params = find_first_symbols<'{'>(begin, end) != end;
         if (out_ast && probably_has_params)
         {
-            ReplaceQueryParameterVisitor visitor(context->getQueryParameters(), getFormatSettings(context));
+            ReplaceQueryParameterVisitor visitor(context->getQueryParameters(), getFormatSettingsForQueryParameters(out_ast, context));
             visitor.visit(out_ast);
             if (visitor.getNumberOfReplacedParameters())
                 query = out_ast->formatWithSecretsOneLine();

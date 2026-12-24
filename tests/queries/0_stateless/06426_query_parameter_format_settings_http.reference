@@ -1,0 +1,6 @@
+SETTINGS best_effort overrides URL basic
+2026-02-03 21:03:24
+SETTINGS basic overrides URL best_effort
+BAD_QUERY_PARAMETER
+URL setting without SETTINGS clause
+2026-02-03 21:03:24

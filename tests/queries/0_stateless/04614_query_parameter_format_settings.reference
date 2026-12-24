@@ -5,3 +5,10 @@ parameters in a SETTINGS clause still work
 54321
 parameters in INSERT VALUES respect the setting
 2026-02-03 21:03:24
+output format settings do not change the value of a parameter
+1
+Int64	Float64	1
+input format settings do not reinterpret arguments of a parameterized view
+1
+0
+hello
