@@ -3,7 +3,9 @@
 #include <base/scope_guard.h>
 
 #include <Common/Exception.h>
+#include <Common/checkStackSize.h>
 
+#include <Analyzer/Passes/OptimizeKeyExpressionsUtils.h>
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/TableFunctionNode.h>
 #include <Analyzer/UnionNode.h>
@@ -42,7 +44,7 @@ public:
     using VisitQueryTreeNodeType = std::conditional_t<const_visitor, const QueryTreeNodePtr, QueryTreeNodePtr>;
 
     /// Return true if visitor should traverse tree top to bottom, false otherwise
-    bool shouldTraverseTopToBottom() const
+    [[nodiscard]] bool shouldTraverseTopToBottom() const
     {
         return true;
     }
@@ -55,6 +57,8 @@ public:
 
     void visit(VisitQueryTreeNodeType & query_tree_node)
     {
+        checkStackSize();
+
         bool traverse_top_to_bottom = getDerived().shouldTraverseTopToBottom();
         if (!traverse_top_to_bottom)
             visitChildren(query_tree_node);
@@ -71,7 +75,7 @@ private:
         return *static_cast<Derived *>(this);
     }
 
-    const Derived & getDerived() const
+    [[nodiscard]] const Derived & getDerived() const
     {
         return *static_cast<Derived *>(this);
     }
@@ -119,50 +123,48 @@ public:
         return true;
     }
 
-    const ContextPtr & getContext() const
+    [[nodiscard]] const ContextPtr & getContext() const
     {
         return current_context;
     }
 
-    const Settings & getSettings() const
+    [[nodiscard]] const Settings & getSettings() const
     {
         return current_context->getSettingsRef();
     }
 
-    size_t getSubqueryDepth() const
+    [[nodiscard]] size_t getSubqueryDepth() const
     {
         return subquery_depth;
     }
 
+    /// set to true in a visitor that calls readsGroupByKey
+    static constexpr bool collects_group_by_key_readers = false;
+
+    /// true if node reads a group by key after aggregation, where the arguments of the key are gone
+    [[nodiscard]] bool readsGroupByKey(const QueryTreeNodePtr & node) const
+    {
+        static_assert(Derived::collects_group_by_key_readers);
+        return !group_by_key_readers.empty() && group_by_key_readers.back().contains(node);
+    }
+
     void visit(VisitQueryTreeNodeType & query_tree_node)
     {
-        auto current_scope_context_ptr = current_context;
-        bool is_subquery_node = false;
-        SCOPE_EXIT(
-            current_context = std::move(current_scope_context_ptr);
-            if (is_subquery_node)
-                --subquery_depth;
-        );
+        checkStackSize();
 
+        /// Only a query or a union node changes the context and the subquery depth.
         if (auto * query_node = query_tree_node->template as<QueryNode>())
         {
-            current_context = query_node->getContext();
-            is_subquery_node = true;
+            /// before the visit: collecting can replace where and prewhere
+            group_by_key_readers.emplace_back(
+                Derived::collects_group_by_key_readers ? collectGroupByKeyReaders(*query_node) : std::unordered_set<QueryTreeNodePtr>{});
+            SCOPE_EXIT(group_by_key_readers.pop_back());
+            visitSubqueryNode(query_tree_node, query_node->getContext());
         }
         else if (auto * union_node = query_tree_node->template as<UnionNode>())
-        {
-            current_context = union_node->getContext();
-            is_subquery_node = true;
-        }
-
-        if (is_subquery_node)
-            ++subquery_depth;
-
-        getDerived().enterImpl(query_tree_node);
-
-        visitChildren(query_tree_node);
-
-        getDerived().leaveImpl(query_tree_node);
+            visitSubqueryNode(query_tree_node, union_node->getContext());
+        else
+            visitNode(query_tree_node);
     }
 
     void enterImpl(VisitQueryTreeNodeType & node [[maybe_unused]])
@@ -176,9 +178,30 @@ private:
         return *static_cast<Derived *>(this);
     }
 
-    const Derived & getDerived() const
+    [[nodiscard]] const Derived & getDerived() const
     {
         return *static_cast<Derived *>(this);
+    }
+
+    void visitSubqueryNode(VisitQueryTreeNodeType & query_tree_node, ContextPtr subquery_context)
+    {
+        auto current_scope_context_ptr = std::exchange(current_context, std::move(subquery_context));
+        ++subquery_depth;
+        SCOPE_EXIT(
+            current_context = std::move(current_scope_context_ptr);
+            --subquery_depth;
+        );
+
+        visitNode(query_tree_node);
+    }
+
+    void visitNode(VisitQueryTreeNodeType & query_tree_node)
+    {
+        getDerived().enterImpl(query_tree_node);
+
+        visitChildren(query_tree_node);
+
+        getDerived().leaveImpl(query_tree_node);
     }
 
     void visitChildIfNeeded(
@@ -224,6 +247,8 @@ private:
 
     ContextPtr current_context;
     size_t subquery_depth = 0;
+    /// readers of the enclosing queries, innermost last
+    std::vector<std::unordered_set<QueryTreeNodePtr>> group_by_key_readers;
 };
 
 }

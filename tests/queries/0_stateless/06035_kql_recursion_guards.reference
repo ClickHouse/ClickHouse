@@ -1,0 +1,19 @@
+-- a chain of unary operators --
+minus TOO_DEEP_RECURSION
+not TOO_DEEP_RECURSION
+-- a union whose operand is a union --
+union source TOO_DEEP_RECURSION
+union operator TOO_DEEP_RECURSION
+-- the stack is checked when the depth is unlimited --
+minus TOO_DEEP_RECURSION
+dynamic TOO_DEEP_RECURSION
+parentheses TOO_DEEP_RECURSION
+function calls TOO_DEEP_RECURSION
+tabular parentheses TOO_DEEP_RECURSION
+-- nesting built by tabular functions, deeper than the parser recurses --
+translated TOO_DEEP_RECURSION
+1
+1
+-- moderate nesting still works --
+1
+1

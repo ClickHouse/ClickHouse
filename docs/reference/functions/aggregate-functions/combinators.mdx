@@ -117,6 +117,10 @@ To work with these states, use:
 
 If you apply this combinator, the aggregate function takes the intermediate aggregation state as an argument, combines the states to finish aggregation, and returns the resulting value.
 
+The combinator can be omitted if a state of the same aggregate function is passed as the only argument: for a state of type `AggregateFunction(uniq, UInt64)`, `uniq(state)` is the same as `uniqMerge(state)`. It also works under other combinators: `uniqIf(state, cond)` is the same as `uniqMergeIf(state, cond)`. This behavior is controlled by the `implicit_merge_of_aggregate_function_states` setting.
+
+To merge the states without naming the aggregate function at all, use the [`merge`](/reference/functions/aggregate-functions/merge) aggregate function: it takes the function and its parameters from the type of the argument.
+
 ## -MergeState {#-mergestate}
 
 Merges the intermediate aggregation states in the same way as the -Merge combinator. However, it does not return the resulting value, but an intermediate aggregation state, similar to the -State combinator.
