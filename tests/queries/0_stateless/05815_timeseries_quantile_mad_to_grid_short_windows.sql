@@ -40,3 +40,12 @@ WITH [100]::Array(DateTime) AS timestamps, [1.]::Array(Float64) AS values
 SELECT timeSeriesQuantileToGrid(100, 200, 100, 30)(timestamps, values, 0.5), timeSeriesMadToGrid(100, 200, 100, 30)(timestamps, values);
 
 DROP TABLE ts;
+
+-- Halving the two middle deviations separately would round both to zero.
+-- Exercise both a single window and overlapping windows.
+WITH [0, 1]::Array(UInt32) AS timestamps, [0., 1e-323] AS samples
+SELECT timeSeriesMadToGrid(1, 1, 1, 2)(timestamps, samples), timeSeriesMadToGrid(1, 2, 1, 3)(timestamps, samples);
+
+-- Averaging the deviations must not overflow either.
+WITH [0, 1]::Array(UInt32) AS timestamps, [-1.7976931348623157e308, 1.7976931348623157e308] AS samples
+SELECT timeSeriesMadToGrid(1, 1, 1, 2)(timestamps, samples), timeSeriesMadToGrid(1, 2, 1, 3)(timestamps, samples);

@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <functional>
 #include <limits>
+#include <numeric>
 #include <optional>
 #include <type_traits>
 #include <utility>
@@ -153,7 +154,7 @@ Float64 calculateTimeseriesMadOfSorted(const VectorWithMemoryTracking<ValueType>
         return calculateTimeseriesKthSmallestDeviation</* with_next = */ false>(values.data(), count, median, middle);
 
     const auto [lower_deviation, upper_deviation] = calculateTimeseriesKthSmallestDeviation</* with_next = */ true>(values.data(), count, median, middle);
-    return lower_deviation * 0.5 + upper_deviation * 0.5;
+    return std::midpoint(lower_deviation, upper_deviation);
 }
 
 /// `calculateTimeseriesMadOfSorted` of non-empty unsorted values: both medians are selected instead of sorting.
@@ -176,7 +177,8 @@ Float64 calculateTimeseriesMad(VectorWithMemoryTracking<ValueType> values)
         ::nth_element(deviations.begin(), deviations.begin() + middle, deviations.end());
         if (deviations.size() % 2 == 1)
             return deviations[middle];
-        return deviations[middle] * 0.5 + *std::min_element(deviations.begin() + middle + 1, deviations.end()) * 0.5;
+        const auto upper_deviation = *std::min_element(deviations.begin() + middle + 1, deviations.end());
+        return std::midpoint(deviations[middle], upper_deviation);
     };
 
     /// `Float64` deviations, as in `calculateTimeseriesKthSmallestDeviation`: in place for `Float64` values, in a buffer
