@@ -906,7 +906,7 @@ The stream is the list of the files of the backup, followed by the files:
 |---|-------|------|-------------|
 | 1 | magic | 16 bytes | `ClickHouseBackup` |
 | 2 | version | VarUInt | Version of the stream format, `1`. A reader rejects a version that it does not know. |
-| 3 | backup_uuid | UUID | UUID of the backup. |
+| 3 | backup_uuid | 16 bytes | UUID of the backup, encoded as a value of the `UUID` type in the [Native Format](/resources/develop-contribute/native-protocol/format). |
 | 4 | timestamp | VarUInt | Time when the backup was made, in seconds since the epoch. |
 | 5 | num_files | VarUInt | Number of the files of the backup. |
 | 6 | files | `num_files` repetitions of the file entry below | The files in the order in which their contents follow. |
