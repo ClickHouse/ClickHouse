@@ -2502,7 +2502,7 @@ KeeperResponsesForSessions KeeperStorageImpl<NS>::processLocalRequests(
     /// One `keeper.read.process` span and one `keeper_read_process_time_milliseconds` sample per client
     /// request (a `MultiRead` counts once, not once per subrequest). They are recorded on this thread
     /// after the batch is processed or fails, not on the pool threads: there `Metric::observe` would contend on shared
-    /// atomics, and subrequests of one `MultiRead` would race on the `spans` of the parent.
+    /// atomics.
     /// All requests of the batch get the same interval: from the batch start to the end of its processing.
     /// Iterate over `requests` and not over `tasks`: a `MultiRead` without subrequests has no task.
     const auto record_read_process_spans = [&](OpenTelemetry::SpanStatus status, const std::string & error_message)
@@ -2511,9 +2511,10 @@ KeeperResponsesForSessions KeeperStorageImpl<NS>::processLocalRequests(
         for (const auto & request_for_session : requests)
         {
             const Coordination::ZooKeeperRequestPtr & zk_request = request_for_session.request;
-            zk_request->spans.maybeInitialize(KeeperSpan::ReadProcess, zk_request->tracing_context.get(), start_time_us);
-            zk_request->spans.maybeFinalize(
+            ZooKeeperOpentelemetrySpans::record(
                 KeeperSpan::ReadProcess,
+                zk_request->tracing_context.get(),
+                start_time_us,
                 [&]
                 {
                     return std::vector<OpenTelemetry::SpanAttribute>{
