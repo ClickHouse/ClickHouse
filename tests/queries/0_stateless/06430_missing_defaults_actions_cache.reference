@@ -7,3 +7,4 @@ virtual columns	4667	39667	1
 steps	500	1
 not deterministic	10000
 after merge	1
+missing key of a patch	1000	1000	500	500

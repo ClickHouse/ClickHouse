@@ -1,4 +1,5 @@
-<test>
+<test iceberg="0">
+    <!-- Not on Iceberg tables: they do not support `ALTER` with several commands. -->
     <!-- The columns are added after the insert, so every block of the part computes them by their default expressions. -->
     <create_query>
         CREATE TABLE t_missing_defaults (id UInt64, a UInt64) ENGINE = MergeTree ORDER BY id
