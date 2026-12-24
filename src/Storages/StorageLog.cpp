@@ -822,7 +822,7 @@ StorageLog::StorageLog(
 
     if (auto collision = findStreamFileNameCollision(columns_))
     {
-        if (mode <= LoadingStrictnessLevel::CREATE)
+        if (isFreshDefinition(mode))
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "{}", *collision);
         LOG_ERROR(getLogger("StorageLog"), "Table {} definition is incorrect. {}. It may lead to corruption of data or crashes. "
             "You need to resolve it manually", table_id_.getNameForLogs(), *collision);
