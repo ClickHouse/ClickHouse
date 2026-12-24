@@ -517,6 +517,9 @@ class S3:
                     if include_pattern and not Path(name).match(include_pattern):
                         continue
                     rel = key[len(prefix):].lstrip("/") if recursive else name
+                    # `..` is a valid part of an S3 key, but here it could leave `local_path`.
+                    if ".." in Path(rel).parts:
+                        raise ValueError(f"S3 key [{key}] has `..` in its path, not downloading it to [{local_path}]")
                     dest = Path(local_path) / rel
                     dest.parent.mkdir(parents=True, exist_ok=True)
                     client.download_file(bucket, key, str(dest))
