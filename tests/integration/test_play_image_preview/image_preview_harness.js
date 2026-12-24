@@ -299,8 +299,6 @@ function makeElement(tag) {
         setViewState() {},
         finalizeFailedTable() {},
         flushFragment() {},
-        async renderChart() {},
-        redrawChart() {},
         renderGraph() {},
         renderTotals() {},
         applyColumnColors() {},
@@ -1117,7 +1115,7 @@ async function main() {
             postImpl = async (_tab, _req, query) => {
                 calls.push(query);
                 return { format: '', reply: '', response_ok: false, is_error: true,
-                    is_table: false, is_raw: false, is_chart: false, is_image: false,
+                    is_table: false, is_raw: false, is_image: false,
                     is_base64: false, is_truncated: false, framing_kind: '' };
             };
             await postMulti(cell, 1, [
@@ -1227,7 +1225,7 @@ async function main() {
                     'TabSeparated');
                 return {
                     format: 'TabSeparated', reply: '', response_ok: true, is_error: false,
-                    is_table: false, is_raw: true, is_chart: false, is_image: false,
+                    is_table: false, is_raw: true, is_image: false,
                     is_base64: true, is_truncated: false, framing_kind: 'event_stream',
                 };
             };
