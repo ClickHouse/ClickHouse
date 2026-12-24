@@ -528,8 +528,13 @@ def run_fuzzer(fuzzer: str, timeout: int):
                 },
             )
             # A successful minimization can spend the whole budget printing
-            # progress lines; keep its output bounded like the fuzzing output.
-            truncate_output(Path(out_path))
+            # progress lines; keep its output bounded like the fuzzing output,
+            # unless it saved failing inputs whose reports are in the output.
+            if not any(
+                not file.name.startswith("mini-slow-unit-")
+                for file in Path(results_path).glob("mini-*")
+            ):
+                truncate_output(Path(out_path))
         else:
             # Delete minimized corpus directory
             shutil.rmtree(mini_corpus_dir)
