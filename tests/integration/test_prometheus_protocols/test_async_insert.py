@@ -358,3 +358,130 @@ def test_async_insert_flush_timeout_is_clamped():
     assert_eq_with_retry(
         node, "SELECT count() FROM timeSeriesSamples(prometheus)", "2", retry_count=60
     )
+
+
+def test_async_insert_no_wait_acknowledged_when_queued():
+    node.query("CREATE TABLE prometheus ENGINE=TimeSeries")
+
+    exemplars_before = get_profile_event("PrometheusRemoteWriteDroppedExemplars")
+    qid1 = f"remote-write-no-wait-1-{uuid.uuid4()}"
+    qid2 = f"remote-write-no-wait-2-{uuid.uuid4()}"
+
+    req1 = write_request_with_exemplar("no_wait_metric_a", {1724112015: 1.5})
+    req1.metadata.append(
+        types_pb2.MetricMetadata(
+            metric_family_name="no_wait_metric_a",
+            type=types_pb2.MetricMetadata.MetricType.Value("GAUGE"),
+            help="Metric A",
+            unit="seconds",
+        )
+    )
+
+    req2 = convert_time_series_to_protobuf(
+        [({"__name__": "no_wait_metric_b", "job": "test"}, {1724112030: 2.5})]
+    )
+    req2.metadata.append(
+        types_pb2.MetricMetadata(
+            metric_family_name="no_wait_metric_b",
+            type=types_pb2.MetricMetadata.MetricType.Value("COUNTER"),
+            help="Metric B",
+            unit="count",
+        )
+    )
+
+    base_params = (
+        "/write?async_insert=1&wait_for_async_insert=0&wait_for_async_insert_timeout=0"
+        "&async_insert_use_adaptive_busy_timeout=0&async_insert_busy_timeout_max_ms=600000"
+    )
+    resp1 = get_response_to_remote_write(
+        node.ip_address, 9093, f"{base_params}&query_id={qid1}", req1
+    )
+    resp2 = get_response_to_remote_write(
+        node.ip_address, 9093, f"{base_params}&query_id={qid2}", req2
+    )
+    assert resp1.status_code == 204
+    assert resp2.status_code == 204
+
+    node.query("SYSTEM FLUSH ASYNC INSERT QUEUE prometheus")
+    node.query("SYSTEM FLUSH LOGS")
+
+    flush_ids = (
+        node.query(
+            "SELECT flush_query_id FROM system.asynchronous_insert_log "
+            f"WHERE query_id IN ('{qid1}', '{qid2}') AND status = 'Ok'"
+        )
+        .strip()
+        .splitlines()
+    )
+    assert len(flush_ids) == 2
+    assert len(set(flush_ids)) == 1
+    flush_query_id = flush_ids[0]
+    assert flush_query_id
+
+    assert (
+        node.query("SELECT sum(length(samples)) FROM timeSeriesData(prometheus)")
+        == "2\n"
+    )
+    assert (
+        node.query(
+            "SELECT tags['job'] FROM timeSeriesTags(prometheus) "
+            "WHERE metric_name = 'no_wait_metric_b'"
+        )
+        == "test\n"
+    )
+    assert (
+        node.query(
+            "SELECT metric_family, type, help, unit FROM timeSeriesMetricFamilies(prometheus) "
+            "ORDER BY metric_family"
+        )
+        == "no_wait_metric_a\tgauge\tMetric A\tseconds\n"
+        "no_wait_metric_b\tcounter\tMetric B\tcount\n"
+    )
+
+    assert (
+        node.query(
+            "SELECT count(), sum(written_rows) FROM system.query_log "
+            f"WHERE type = 'QueryFinish' AND query_id IN ('{qid1}', '{qid2}')"
+        )
+        == "2\t0\n"
+    )
+    assert (
+        node.query(
+            "SELECT written_rows > 0, ProfileEvents['PrometheusRemoteWriteDroppedExemplars'] "
+            "FROM system.query_log "
+            f"WHERE type = 'QueryFinish' AND query_id = '{flush_query_id}'"
+        )
+        == "1\t1\n"
+    )
+    assert (
+        get_profile_event("PrometheusRemoteWriteDroppedExemplars") - exemplars_before
+        == 1
+    )
+
+
+def test_async_insert_no_wait_late_flush_failure():
+    create_table_with_partition_per_bucket()
+
+    write_request = write_request_with_exemplar(
+        "exemplar_no_wait_rejected_metric", TWO_BUCKETS
+    )
+    before = get_profile_event("PrometheusRemoteWriteDroppedExemplars")
+    failed_before = get_profile_event("FailedAsyncInsertQuery")
+    response = get_response_to_remote_write(
+        node.ip_address,
+        9093,
+        "/write?async_insert=1&wait_for_async_insert=0&max_partitions_per_insert_block=1"
+        "&async_insert_use_adaptive_busy_timeout=0&async_insert_busy_timeout_max_ms=600000",
+        write_request,
+    )
+    assert response.status_code == 204
+
+    node.query("SYSTEM FLUSH ASYNC INSERT QUEUE prometheus")
+    assert_eq_with_retry(
+        node,
+        f"SELECT sum(value) > {failed_before} FROM system.events WHERE event = 'FailedAsyncInsertQuery'",
+        "1",
+        retry_count=60,
+    )
+    assert node.query("SELECT count() FROM timeSeriesSamples(prometheus)") == "0\n"
+    assert get_profile_event("PrometheusRemoteWriteDroppedExemplars") - before == 0
