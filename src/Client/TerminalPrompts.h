@@ -53,9 +53,9 @@ std::optional<size_t> chooseInTerminal(int in_fd, WriteBuffer & out, const Termi
 /// prompt is one line that starts where the cursor is, at the beginning of a line.
 ///
 /// The keys: Backspace erases a character, Ctrl+U erases all of them, Ctrl+V inserts the next
-/// byte literally, Enter (or Ctrl+D on a non-empty line) ends the line, and Esc, Ctrl+C, or
-/// Ctrl+D on an empty line give the prompt up. The keys that are not characters (the arrows, for
-/// example) are not a part of the line.
+/// byte literally, Enter ends the line, and Esc, Ctrl+C, or Ctrl+D on an empty line give the
+/// prompt up. The keys that are not characters (the arrows, for example) are not a part of the
+/// line.
 ///
 /// Returns the line, or nothing if the user gave the prompt up or the terminal is gone.
 std::optional<String> readSecretInTerminal(int in_fd, WriteBuffer & out, std::string_view prompt);

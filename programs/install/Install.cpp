@@ -1367,7 +1367,10 @@ int mainEntryClickHouseInstall(int argc, char ** argv)
                     break;
 
                 fmt::print("Passwords do not match. Please try again.\n");
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdisabled-macro-expansion"
                 (void)std::fflush(stdout);
+#pragma clang diagnostic pop
             }
 
             if (!password.empty())

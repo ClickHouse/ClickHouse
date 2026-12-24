@@ -89,6 +89,31 @@ thread_local wchar_t console_high_surrogate = 0;
 /// not shown; without `ENABLE_PROCESSED_INPUT` Ctrl+C is a key like the others rather than a
 /// console control event; with `ENABLE_VIRTUAL_TERMINAL_INPUT` the arrows and the other special
 /// keys arrive as the same control sequences as from a POSIX terminal.
+///
+/// `Ctrl+Break` is always delivered as a console control event regardless of
+/// `ENABLE_PROCESSED_INPUT`, and `ClientApplicationBase`'s `consoleControlHandler` may terminate the
+/// process without unwinding `KeyByKeyMode`. A temporary control handler restores the original
+/// console mode under `restore_console_lock` before declining the event (`0`, since
+/// `Poco/UnWindows.h` undefines `FALSE`/`TRUE`).
+SRWLOCK restore_console_lock = SRWLOCK_INIT;
+HANDLE restore_console_handle = INVALID_HANDLE_VALUE;
+DWORD restore_console_mode = 0;
+bool restore_console_armed = false;
+bool restore_console_interrupted = false;
+
+BOOL WINAPI restoreConsoleModeHandler(DWORD /*type*/)
+{
+    AcquireSRWLockExclusive(&restore_console_lock);
+    if (restore_console_armed)
+    {
+        SetConsoleMode(restore_console_handle, restore_console_mode);
+        restore_console_armed = false;
+    }
+    restore_console_interrupted = true;
+    ReleaseSRWLockExclusive(&restore_console_lock);
+    return 0;
+}
+
 class KeyByKeyMode
 {
 public:
@@ -101,13 +126,53 @@ public:
 
         const DWORD mode = (original & ~static_cast<DWORD>(ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT | ENABLE_PROCESSED_INPUT))
             | ENABLE_VIRTUAL_TERMINAL_INPUT;
-        if (!SetConsoleMode(handle, mode))
-            throw Exception(ErrorCodes::SYSTEM_ERROR, "Cannot change the mode of the console (SetConsoleMode)");
+
+        AcquireSRWLockExclusive(&restore_console_lock);
+        restore_console_handle = handle;
+        restore_console_mode = original;
+        restore_console_armed = false;
+        restore_console_interrupted = false;
+        ReleaseSRWLockExclusive(&restore_console_lock);
+
+        handler_registered = (SetConsoleCtrlHandler(restoreConsoleModeHandler, 1) != 0);
+
+        const auto cleanup_handler = [&]
+        {
+            AcquireSRWLockExclusive(&restore_console_lock);
+            if (restore_console_armed)
+            {
+                SetConsoleMode(handle, original);
+                restore_console_armed = false;
+            }
+            restore_console_handle = INVALID_HANDLE_VALUE;
+            ReleaseSRWLockExclusive(&restore_console_lock);
+            if (handler_registered)
+            {
+                SetConsoleCtrlHandler(restoreConsoleModeHandler, 0);
+                handler_registered = false;
+            }
+        };
+
+        AcquireSRWLockExclusive(&restore_console_lock);
+        const bool interrupted = restore_console_interrupted;
+        if (!interrupted)
+        {
+            if (!SetConsoleMode(handle, mode))
+            {
+                restore_console_handle = INVALID_HANDLE_VALUE;
+                ReleaseSRWLockExclusive(&restore_console_lock);
+                if (handler_registered)
+                    SetConsoleCtrlHandler(restoreConsoleModeHandler, 0);
+                throw Exception(ErrorCodes::SYSTEM_ERROR, "Cannot change the mode of the console (SetConsoleMode)");
+            }
+            restore_console_armed = true;
+        }
+        ReleaseSRWLockExclusive(&restore_console_lock);
 
         /// What was typed before is discarded, and not taken for an answer.
         if (!FlushConsoleInputBuffer(handle))
         {
-            SetConsoleMode(handle, original);
+            cleanup_handler();
             throw Exception(ErrorCodes::SYSTEM_ERROR, "Cannot discard the input of the console (FlushConsoleInputBuffer)");
         }
         console_pending_bytes.clear();
@@ -116,8 +181,17 @@ public:
 
     ~KeyByKeyMode()
     {
-        /// A console that does not take back the mode it had is gone, and there is nobody to tell.
-        SetConsoleMode(handle, original);
+        AcquireSRWLockExclusive(&restore_console_lock);
+        if (restore_console_armed)
+        {
+            /// A console that does not take back the mode it had is gone, and there is nobody to tell.
+            SetConsoleMode(handle, original);
+            restore_console_armed = false;
+        }
+        restore_console_handle = INVALID_HANDLE_VALUE;
+        ReleaseSRWLockExclusive(&restore_console_lock);
+        if (handler_registered)
+            SetConsoleCtrlHandler(restoreConsoleModeHandler, 0);
     }
 
     KeyByKeyMode(const KeyByKeyMode &) = delete;
@@ -129,6 +203,7 @@ private:
     const int fd;
     HANDLE handle;
     DWORD original = 0;
+    bool handler_registered = false;
 };
 
 #else
@@ -702,8 +777,13 @@ ReadStatus readByte(KeyByKeyMode & mode, int timeout_milliseconds, unsigned char
                 return ReadStatus::Timeout;
             if (errno != EINTR)
                 throw ErrnoException(ErrorCodes::CANNOT_POLL, "Cannot poll the terminal");
+            if (!mode.isActive())
+                return ReadStatus::InputEnded;
         }
     }
+
+    if (!mode.isActive())
+        return ReadStatus::InputEnded;
 
     while (true)
     {
@@ -715,6 +795,8 @@ ReadStatus readByte(KeyByKeyMode & mode, int timeout_milliseconds, unsigned char
             return ReadStatus::InputEnded;
         if (errno != EINTR)
             throw ErrnoException(ErrorCodes::CANNOT_READ_FROM_FILE_DESCRIPTOR, "Cannot read from the terminal");
+        if (!mode.isActive())
+            return ReadStatus::InputEnded;
     }
 #endif
 }
@@ -1276,11 +1358,9 @@ std::optional<String> readSecretInTerminalImpl(int in_fd, WriteBuffer & out, int
                 return secret;
 
             case Key::EndOfFile:
-                end_line();
                 if (!secret.empty())
-                    return secret;
-                return {};
-
+                    break;
+                [[fallthrough]];
             case Key::Escape:
             case Key::Interrupt:
             case Key::InputEnded:
@@ -1477,7 +1557,13 @@ std::optional<String> readPassword(std::string_view prompt, bool * used_terminal
     {
         if (used_terminal)
             *used_terminal = true;
-        const int out_fd = ::isatty(STDERR_FILENO) ? STDERR_FILENO : STDIN_FILENO;
+        int out_fd = STDERR_FILENO;
+        if (!::isatty(STDERR_FILENO))
+        {
+            const int flags = ::fcntl(STDIN_FILENO, F_GETFL);
+            if (flags != -1 && (flags & O_ACCMODE) != O_RDONLY)
+                out_fd = STDIN_FILENO;
+        }
         WriteBufferFromFileDescriptor out(out_fd);
         auto result = readSecretInTerminalImpl(STDIN_FILENO, out, out_fd, prompt);
         out.finalize();
