@@ -15,6 +15,7 @@
 namespace DB
 {
 
+
 #define CLIENT_SETTINGS(DECLARE, ALIAS) \
     DECLARE(UInt64, connect_timeout_ms, S3::DEFAULT_CONNECT_TIMEOUT_MS, "", 0) \
     DECLARE(UInt64, request_timeout_ms, S3::DEFAULT_REQUEST_TIMEOUT_MS, "", 0) \
@@ -27,7 +28,6 @@ namespace DB
     DECLARE(Bool, use_adaptive_timeouts, S3::DEFAULT_USE_ADAPTIVE_TIMEOUTS, "", 0) \
     DECLARE(Bool, is_virtual_hosted_style, false, "", 0) \
     DECLARE(Bool, gcs_issue_compose_request, false, "", 0) \
-    DECLARE(S3RequestPayer, request_payer, S3RequestPayer::NONE, "", 0) \
     DECLARE(S3UriStyle, uri_style, S3UriStyle::AUTO, "", 0)
 
 #define AUTH_SETTINGS(DECLARE, ALIAS) \
@@ -116,7 +116,6 @@ S3AuthSettings::S3AuthSettings(const S3AuthSettings & settings)
     , users(settings.users)
     , server_side_encryption_kms_config(settings.server_side_encryption_kms_config)
     , google_credentials_explicit(settings.google_credentials_explicit)
-    , use_server_web_identity(settings.use_server_web_identity)
     , impl(std::make_unique<S3AuthSettingsImpl>(*settings.impl))
 {
 }
@@ -258,14 +257,6 @@ NormalizedHTTPHeaderEntries S3AuthSettings::getHeaders() const
     result.append(access_headers);
 
     return result;
-}
-
-HTTPHeaderEntries S3AuthSettings::getRequestPayerHeaders() const
-{
-    if ((*this)[S3AuthSetting::request_payer] == S3RequestPayer::NONE)
-        return {};
-
-    return {{"x-amz-request-payer", "requester"}};
 }
 
 

@@ -11,5 +11,5 @@ UNKNOWN_QUERY_PARAMETER
 1
 BackupQuery
 RestoreQuery
-BackupQuery
+SYNTAX_ERROR
 SYNTAX_ERROR

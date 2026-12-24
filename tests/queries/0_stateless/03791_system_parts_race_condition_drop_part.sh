@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tags: race
+# Tags: race, no-parallel
 # Test for a race condition between reading system.parts and removing parts.
 # The race was in DataPartStorageOnDiskBase::remove() modifying part_dir
 # while getFullPath() was reading it concurrently.
@@ -15,7 +15,7 @@ ${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}" -d "CREATE TABLE part_race (x UInt64)
     SETTINGS old_parts_lifetime = 0, cleanup_delay_period = 0, cleanup_delay_period_random_add = 0,
     cleanup_thread_preferred_points_per_iteration = 0, max_cleanup_delay_period = 0"
 
-TIMEOUT=10
+TIMEOUT=30
 
 function thread_insert()
 {

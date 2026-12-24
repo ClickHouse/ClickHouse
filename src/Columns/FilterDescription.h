@@ -2,9 +2,6 @@
 
 #include <Columns/IColumn_fwd.h>
 #include <Common/PODArray_fwd.h>
-#include <Common/PaddedSpan.h>
-
-#include <optional>
 
 namespace DB
 {
@@ -13,7 +10,6 @@ template <class> class ColumnVector;
 using ColumnUInt64 = ColumnVector<UInt64>;
 
 using IColumnFilter = PaddedPODArray<UInt8>;
-using IColumnFilterView = PaddedSpan<const UInt8>;
 bool tryConvertAnyColumnToBool(const IColumn & column, IColumnFilter & res);
 
 /// Support methods for implementation of WHERE, PREWHERE and HAVING.
@@ -41,7 +37,7 @@ struct IFilterDescription
 
 struct FilterDescription final : public IFilterDescription
 {
-    std::optional<IColumnFilterView> data;
+    const IColumnFilter * data = nullptr;
     ColumnPtr data_holder;
 
     explicit FilterDescription(const IColumn & column);

@@ -1,9 +1,0 @@
-plain key	Source: a.b
-trailing space	Source: true
-leading space	Source: true
-empty key	Source: true
-trailing dot	Source: true
-backslash	Source: true
-star	Source: true
-control character	Source: true
-at sign and dash	Source: @timestamp.user-agent

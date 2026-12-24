@@ -1,7 +1,10 @@
 #pragma once
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
+#include <limits>
+#include <optional>
 #include <utility>
 
 #include <Common/Exception.h>
@@ -30,8 +33,12 @@ struct AggregateFunctionTimeseriesSortedValues
 
     /// The order of the values: NaN samples are kept and ordered before every real value, like in Prometheus.
     /// It is a strict weak ordering (all NaNs are equivalent), which plain `<` on floats is not.
-    /// `lhs >= rhs` is false for a NaN `lhs`, so only `rhs` needs a NaN check.
-    static bool less(ValueType lhs, ValueType rhs) { return !isNaN(rhs) && !(lhs >= rhs); }
+    static bool less(ValueType lhs, ValueType rhs)
+    {
+        if (isNaN(lhs))
+            return !isNaN(rhs);
+        return !isNaN(rhs) && lhs < rhs;
+    }
 
     /// Adds values in any order.
     void add(VectorWithMemoryTracking<ValueType> && new_values)
@@ -77,6 +84,40 @@ struct AggregateFunctionTimeseriesSortedValues
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot remove values from the sorted values of a time series window: they were not added");
 
         values.resize(kept);
+    }
+
+    /// R-7 (quantileExactInclusive) quantile of the values, with the Prometheus edge cases of the level: NaN gives NaN,
+    /// a level below 0 gives -Inf and a level above 1 gives +Inf. There is no result if there are no values.
+    [[nodiscard]] std::optional<Float64> quantile(Float64 phi) const
+    {
+        if (values.empty())
+            return std::nullopt;
+
+        if (std::isnan(phi))
+            return std::numeric_limits<Float64>::quiet_NaN();
+        if (phi < 0.0)
+            return -std::numeric_limits<Float64>::infinity();
+        if (phi > 1.0)
+            return std::numeric_limits<Float64>::infinity();
+
+        const size_t n = values.size();
+        if (n == 1)
+            return static_cast<Float64>(values[0]);
+
+        /// rank = phi * (n - 1), interpolated between the neighbouring values.
+        const Float64 rank = phi * static_cast<Float64>(n - 1);
+        const size_t lower = static_cast<size_t>(std::floor(rank));
+        const size_t upper = static_cast<size_t>(std::ceil(rank));
+
+        /// An exact rank gives the sample itself. Prometheus has no such shortcut and computes `lower * 1 + upper * 0`,
+        /// which is NaN when either sample is infinite.
+        if (lower == upper)
+            return static_cast<Float64>(values[lower]);
+
+        /// The weighted form of Prometheus (`lower * (1 - weight) + upper * weight`) rather than `lower + weight * (upper - lower)`,
+        /// so that infinite samples give the infinity instead of `Inf - Inf = NaN`.
+        const Float64 weight = rank - static_cast<Float64>(lower);
+        return static_cast<Float64>(values[lower]) * (1.0 - weight) + static_cast<Float64>(values[upper]) * weight;
     }
 };
 

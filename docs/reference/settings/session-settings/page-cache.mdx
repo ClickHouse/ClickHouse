@@ -43,14 +43,6 @@ On userspace page cache miss, read up to this many consecutive blocks at once fr
 
 A higher value is good for high-throughput queries, while low-latency point queries will work better without readahead.
 
-## page_cache_max_blocks_per_read {#page_cache_max_blocks_per_read}
-
-<SettingsInfoBlock type="UInt64" default_value="256" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "256"},{"label": "The change was backported to 26.12 and is recorded there."}]}, {"id": "row-2","items": [{"label": "26.12"},{"label": "256"},{"label": "New setting. A sequential read through the userspace page cache loads several blocks with one read or prefetch."}]}]}/>
-
-The maximum number of consecutive userspace page cache blocks that one read or prefetch loads when a file is read sequentially. A read right after a seek loads one block, and each following sequential read loads twice as many, up to this number and up to the size of the read buffer. With 0 or 1 every read or prefetch loads one block.
-
 ## page_cache_max_coalesced_bytes {#page_cache_max_coalesced_bytes}
 
 <SettingsInfoBlock type="UInt64" default_value="16777216" />

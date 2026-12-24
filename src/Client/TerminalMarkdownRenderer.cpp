@@ -437,11 +437,10 @@ std::optional<std::vector<String>> mdxStringArrayAttribute(std::string_view attr
                 rest.remove_prefix(1);
             if (rest.empty() || rest.front() == ']')
                 return result;
-            const char quote = rest.front();
-            if (quote != '"' && quote != '\'')
+            if (rest.front() != '"')
                 return std::nullopt;
             rest.remove_prefix(1);
-            const size_t close = rest.find(quote);
+            const size_t close = rest.find('"');
             if (close == std::string_view::npos)
                 return std::nullopt;
             result.emplace_back(rest.substr(0, close));
@@ -454,7 +453,7 @@ std::optional<std::vector<String>> mdxStringArrayAttribute(std::string_view attr
 String cloudOnlyBadgeLabel(std::string_view attributes)
 {
     std::vector<String> supported = {"cloud", "private", "BYOC"};
-    if (auto attribute = mdxStringArrayAttribute(attributes, "supported"); attribute && !attribute->empty())
+    if (auto attribute = mdxStringArrayAttribute(attributes, "supported"))
         supported = std::move(*attribute);
 
     for (auto & platform : supported)

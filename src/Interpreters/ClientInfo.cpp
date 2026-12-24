@@ -1,5 +1,3 @@
-#include <base/clickhouseGetEnv.h>
-#include <base/getOSUserName.h>
 #include <Core/ProtocolDefines.h>
 #include <DataTypes/DataTypeEnum.h>
 #include <IO/ReadBuffer.h>
@@ -8,7 +6,6 @@
 #include <Interpreters/ClientInfo.h>
 #include <base/EnumReflection.h>
 #include <base/getFQDNOrHostName.h>
-#include <base/sanitizer_defs.h>
 #include <Common/StringUtils.h>
 #include <Common/logger_useful.h>
 #include <Poco/Net/HTTPRequest.h>
@@ -133,16 +130,16 @@ String detectClientAgent()
     };
 
     for (const auto & [env_name, agent_id] : agent_env_markers)
-        if (nullptr != clickhouseGetEnv(env_name))
+        if (nullptr != std::getenv(env_name)) // NOLINT(concurrency-mt-unsafe)
             return String(agent_id);
 
     /// Cursor CLI also identifies itself via a role marker that must have a specific value.
-    if (const char * cursor_role = clickhouseGetEnv("CURSOR_EXTENSION_HOST_ROLE");
+    if (const char * cursor_role = std::getenv("CURSOR_EXTENSION_HOST_ROLE"); // NOLINT(concurrency-mt-unsafe)
         cursor_role != nullptr && 0 == std::strcmp(cursor_role, "agent-exec"))
         return "cursor-cli";
 
     /// Generic convention: any tool may advertise itself via the standard AGENT environment variable.
-    if (const char * generic_agent = clickhouseGetEnv("AGENT");
+    if (const char * generic_agent = std::getenv("AGENT"); // NOLINT(concurrency-mt-unsafe)
         generic_agent != nullptr && generic_agent[0] != '\0')
         return String(generic_agent);
 
@@ -168,7 +165,6 @@ ClientInfo::ClientInfo()
     initial_address = Poco::Net::SocketAddress();
 }
 
-NO_SANITIZE_UNSIGNED_OVERFLOW
 std::optional<Poco::Net::SocketAddress> ClientInfo::getLastForwardedFor() const
 {
     if (forwarded_for.empty())
@@ -235,9 +231,8 @@ void ClientInfo::write(WriteBuffer & out, UInt64 server_protocol_revision, bool 
     writeBinary(initial_query_id, out);
     writeBinary(initial_address->toString(), out);
 
-    /// The numbers wider than a byte are little-endian in the protocol: the peer may have another byte order.
     if (server_protocol_revision >= DBMS_MIN_PROTOCOL_VERSION_WITH_INITIAL_QUERY_START_TIME)
-        writeBinaryLittleEndian(initial_query_start_time_microseconds, out);
+        writeBinary(initial_query_start_time_microseconds, out);
 
     writeBinary(static_cast<UInt8>(interface), out);
 
@@ -292,8 +287,8 @@ void ClientInfo::write(WriteBuffer & out, UInt64 server_protocol_revision, bool 
             writeBinary(uint8_t(1), out);
             // No point writing these numbers with variable length, because they
             // are random and will probably require the full length anyway.
-            writeBinaryLittleEndian(client_trace_context.trace_id, out);
-            writeBinaryLittleEndian(client_trace_context.span_id, out);
+            writeBinary(client_trace_context.trace_id, out);
+            writeBinary(client_trace_context.span_id, out);
             writeBinary(client_trace_context.tracestate, out);
             writeBinary(client_trace_context.trace_flags, out);
         }
@@ -348,16 +343,6 @@ void ClientInfo::write(WriteBuffer & out, UInt64 server_protocol_revision, bool 
         else
             writeBinary(static_cast<UInt8>(0), out);
     }
-
-    /// Both are sent for all interfaces, `http_host` too: the interface of a query that came over HTTP
-    /// does not stay `HTTP` on every hop (a server that got the query through a cluster with a secret
-    /// forwards it as `TCP_INTERSERVER`, the web terminal runs it as `LOCAL`), and the host name
-    /// under which the client addressed the cluster has to survive that.
-    if (with_trailing_fields && server_protocol_revision >= DBMS_MIN_REVISION_WITH_HTTP_HOST_AND_TLS_SNI_IN_CLIENT_INFO)
-    {
-        writeBinary(http_host, out);
-        writeBinary(tls_sni, out);
-    }
 }
 
 
@@ -406,7 +391,7 @@ void ClientInfo::read(ReadBuffer & in, UInt64 client_protocol_revision, bool wit
 
     if (client_protocol_revision >= DBMS_MIN_PROTOCOL_VERSION_WITH_INITIAL_QUERY_START_TIME)
     {
-        readBinaryLittleEndian(initial_query_start_time_microseconds, in);
+        readBinary(initial_query_start_time_microseconds, in);
         initial_query_start_time = initial_query_start_time_microseconds / 1000000;
     }
 
@@ -466,8 +451,8 @@ void ClientInfo::read(ReadBuffer & in, UInt64 client_protocol_revision, bool wit
         readBinary(have_trace_id, in);
         if (have_trace_id)
         {
-            readBinaryLittleEndian(client_trace_context.trace_id, in);
-            readBinaryLittleEndian(client_trace_context.span_id, in);
+            readBinary(client_trace_context.trace_id, in);
+            readBinary(client_trace_context.span_id, in);
             readStringBinaryGrowing(client_trace_context.tracestate, in);
             readBinary(client_trace_context.trace_flags, in);
         }
@@ -513,12 +498,6 @@ void ClientInfo::read(ReadBuffer & in, UInt64 client_protocol_revision, bool wit
         else
             current_roles.reset();
     }
-
-    if (with_trailing_fields && client_protocol_revision >= DBMS_MIN_REVISION_WITH_HTTP_HOST_AND_TLS_SNI_IN_CLIENT_INFO)
-    {
-        readStringBinaryGrowing(http_host, in);
-        readStringBinaryGrowing(tls_sni, in);
-    }
 }
 
 
@@ -560,10 +539,16 @@ void ClientInfo::setInitiatorVersionIfUnset()
     if (client_version_major != 0 || client_version_minor != 0 || client_version_patch != 0)
         return;
 
-    unsigned revision = client_tcp_protocol_version;
-    if (revision == 0)
-        revision = connection_tcp_protocol_version != 0 ? connection_tcp_protocol_version : DBMS_TCP_PROTOCOL_VERSION;
-    setClientVersion(VERSION_MAJOR, VERSION_MINOR, VERSION_PATCH, revision);
+    setClientVersion(VERSION_MAJOR, VERSION_MINOR, VERSION_PATCH, DBMS_TCP_PROTOCOL_VERSION);
+}
+
+bool ClientInfo::clientVersionEquals(const ClientInfo & other, bool compare_patch) const
+{
+    bool patch_equals = compare_patch ? client_version_patch == other.client_version_patch : true;
+    return client_version_major == other.client_version_major &&
+           client_version_minor == other.client_version_minor &&
+           patch_equals &&
+           client_tcp_protocol_version == other.client_tcp_protocol_version;
 }
 
 const String & ClientInfo::getClientHostName() const
@@ -580,7 +565,11 @@ String ClientInfo::getVersionStr() const
 
 void ClientInfo::fillOSUserHostNameAndVersionInfo()
 {
-    os_user = getOSUserName();
+    os_user.resize(256, '\0');
+    if (0 == getlogin_r(os_user.data(), static_cast<int>(os_user.size() - 1)))
+        os_user.resize(strlen(os_user.c_str()));
+    else
+        os_user.clear();    /// Don't mind if we cannot determine user login.
 
     resolve_client_hostname_on_demand = true;
     client_hostname.clear();
@@ -638,20 +627,12 @@ void ClientInfo::setFromHTTPRequest(const Poco::Net::HTTPRequest & request)
     else if (request.getMethod() == Poco::Net::HTTPRequest::HTTP_HEAD)
         http_method = ClientInfo::HTTPMethod::HEAD;
 
-    http_host = request.get("Host", "");
     http_user_agent = request.get("User-Agent", "");
     http_referer = request.get("Referer", "");
-    forwarded_for.clear();
+    forwarded_for = request.get("X-Forwarded-For", "");
 
     for (const auto & header : request)
     {
-        if (Poco::icompare(header.first, "X-Forwarded-For") == 0)
-        {
-            if (!forwarded_for.empty())
-                forwarded_for += ", ";
-            forwarded_for += header.second;
-        }
-
         /// These headers can contain authentication info and shouldn't be accessible by the user.
         String key_lowercase = Poco::toLower(header.first);
         if (key_lowercase.starts_with("x-clickhouse") || key_lowercase == "authentication" || key_lowercase == "authorization")
@@ -771,14 +752,14 @@ constexpr bool isNamed(const Mapping & mapping, Enum value)
 
 DataTypePtr getClientInterfaceEnum()
 {
-    return make_intrusive<DataTypeEnum8>(enumValues(interface_names));
+    return std::make_shared<DataTypeEnum8>(enumValues(interface_names));
 }
 
 DataTypePtr getReportedClientInterfaceEnum()
 {
     auto values = enumValues(interface_names);
     values.emplace_back("Unknown", 0);
-    return make_intrusive<DataTypeEnum8>(std::move(values));
+    return std::make_shared<DataTypeEnum8>(std::move(values));
 }
 
 Int8 reportedClientInterfaceEnumValue(ClientInfo::Interface interface)
@@ -789,7 +770,7 @@ Int8 reportedClientInterfaceEnumValue(ClientInfo::Interface interface)
 
 DataTypePtr getClientHTTPMethodEnum()
 {
-    return make_intrusive<DataTypeEnum8>(enumValues(http_method_names));
+    return std::make_shared<DataTypeEnum8>(enumValues(http_method_names));
 }
 
 Int8 reportedClientHTTPMethodEnumValue(ClientInfo::HTTPMethod method)

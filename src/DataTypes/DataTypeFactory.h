@@ -1,6 +1,5 @@
 #pragma once
 
-#include <DataTypes/DataTypePtr_fwd.h>
 #include <Parsers/IAST_fwd.h>
 #include <Common/Documentation.h>
 #include <Common/IFactoryWithAliases.h>
@@ -16,6 +15,7 @@ namespace DB
 {
 
 class IDataType;
+using DataTypePtr = std::shared_ptr<const IDataType>;
 
 
 /** Creates a data type by name of data type family and parameters.
@@ -30,16 +30,6 @@ private:
 
 public:
     static DataTypeFactory & instance();
-
-    /// Data type parser can be invoked from coroutines with small stack.
-    /// Value 315 is known to cause stack overflow in some test configurations (debug build, sanitizers)
-    /// let's make the threshold significantly lower.
-    /// It is impractical for user to have complex data types with this depth.
-#if defined(SANITIZER) || !defined(NDEBUG)
-    static constexpr size_t data_type_max_parse_depth = 150;
-#else
-    static constexpr size_t data_type_max_parse_depth = 300;
-#endif
 
     [[nodiscard]] DataTypePtr get(const String & full_name) const;
     [[nodiscard]] DataTypePtr get(const String & family_name, const ASTPtr & parameters) const;

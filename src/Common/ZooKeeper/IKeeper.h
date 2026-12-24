@@ -143,9 +143,6 @@ bool isUserError(Error code);
 
 const char * errorMessage(Error code);
 
-/// Strips the chroot `root_path` from a path received from the server; `root_path` itself becomes "/".
-void removeRootPath(String & path, const String & root_path);
-
 struct Request;
 using RequestPtr = std::shared_ptr<Request>;
 using Requests = std::vector<RequestPtr>;
@@ -208,7 +205,7 @@ private:
     /// The ProfileEvent incremented when this watch is triggered, identifying the subsystem that owns the callback.
     ProfileEvents::Event triggered_event = ProfileEvents::ZooKeeperWatchTriggeredOther;
 
-    void operator()(const WatchResponse & response) const
+    void operator()(WatchResponse response) const
     {
         if (callback)
             (*callback)(response);
@@ -229,7 +226,7 @@ public:
     [[nodiscard]] ProfileEvents::Event getTriggeredEvent() const { return triggered_event; }
     void setTriggeredEvent(ProfileEvents::Event triggered_event_) { triggered_event = triggered_event_; }
 
-    void invoke(const WatchResponse & response) const { (*this)(response); }
+    void invoke(WatchResponse response) const { (*this)(std::move(response)); }
 
     WatchCallbackPtrOrEventPtr(WatchCallbackPtrOrEventPtr &&) = default;
     WatchCallbackPtrOrEventPtr(const WatchCallbackPtrOrEventPtr &) = default;
@@ -380,7 +377,7 @@ struct SetWatchesRequest : virtual Request
     std::vector<String> exist_watches;
     std::vector<String> data_watches;
 
-    [[nodiscard]] String getPath() const override { return data_watches.empty() ? String{} : data_watches[0]; }
+    [[nodiscard]] String getPath() const override { return data_watches[0]; }
     void addRootPath(const String &) override {}
     [[nodiscard]] size_t bytesSize() const override
     {
@@ -412,7 +409,7 @@ struct SetWatches2Request : virtual SetWatchesRequest
     std::vector<String> persistent_watches;
     std::vector<String> persistent_recursive_watches;
 
-    [[nodiscard]] String getPath() const override { return data_watches.empty() ? String{} : data_watches[0]; }
+    [[nodiscard]] String getPath() const override { return data_watches[0]; }
     void addRootPath(const String &) override {}
     [[nodiscard]] size_t bytesSize() const override
     {

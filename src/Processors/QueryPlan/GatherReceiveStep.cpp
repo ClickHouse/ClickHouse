@@ -45,6 +45,7 @@ void GatherReceiveStep::initializePipeline(QueryPipelineBuilder & pipeline, cons
                 /* limit */ 0,
                 /* always_read_till_end */ false,
                 /* rows_sources_write_buf */ nullptr,
+                /* filter_column_name */ std::nullopt,
                 /* blocks_are_granules_size */ false));
     }
 }
@@ -72,7 +73,7 @@ std::unique_ptr<IQueryPlanStep> GatherReceiveStep::deserialize(Deserialization &
     if (has_maintain_sort_description)
     {
         maintain_sort_description.emplace();
-        deserializeSortDescription(*maintain_sort_description, ctx.in, ctx.max_type_complexity);
+        deserializeSortDescription(*maintain_sort_description, ctx.in, ctx.version, ctx.max_type_complexity);
     }
 
     return std::make_unique<GatherReceiveStep>(ctx.output_header, exchange_id, num_buckets, std::move(maintain_sort_description));

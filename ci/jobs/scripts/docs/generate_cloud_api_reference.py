@@ -98,11 +98,6 @@ def dir_slug(tag: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", tag.lower()).strip("-")
 
 
-def summary_slug(summary: str) -> str:
-    """Match Mintlify's removal of apostrophes in GA page titles."""
-    return dir_slug(summary.replace("'", ""))
-
-
 def file_slug(operation_id: str) -> str:
     """Kebab-case an operationId (camelCase aware) for use as a file name."""
     spaced = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", operation_id)
@@ -206,7 +201,7 @@ def operation_slug_map(spec: dict) -> dict:
     """
     slugs = {}
     for entry in iter_operations(spec):
-        leaf = file_slug(entry["operation_id"]) if needs_page(entry) else summary_slug(entry["summary"])
+        leaf = file_slug(entry["operation_id"]) if needs_page(entry) else dir_slug(entry["summary"])
         slugs[entry["operation_id"]] = f"/{API_REF_DIR}/{dir_slug(entry['tag'])}/{leaf}"
     return slugs
 
@@ -217,7 +212,7 @@ def operation_url(entry: dict, locale: str | None = None) -> str:
     GA operations are generated separately for each locale, while operations
     with a badge use a single English MDX page referenced by every locale.
     """
-    leaf = file_slug(entry["operation_id"]) if needs_page(entry) else summary_slug(entry["summary"])
+    leaf = file_slug(entry["operation_id"]) if needs_page(entry) else dir_slug(entry["summary"])
     prefix = API_REF_DIR if needs_page(entry) or locale is None else f"{locale}/{API_REF_DIR}"
     return f"/{prefix}/{dir_slug(entry['tag'])}/{leaf}"
 

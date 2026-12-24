@@ -10,15 +10,14 @@
 #include <Poco/Logger.h>
 
 #include <array>
-#include <atomic>
 #include <cmath>
-#include <functional>
-#include <limits>
 #include <numeric>
 
-#include <Common/Geometry/Float32Polygon.h>
-#include <Common/Geometry/Relate.h>
-#include <Common/Geometry/Types.h>
+#include <boost/geometry.hpp>
+#include <boost/geometry/geometries/box.hpp>
+#include <boost/geometry/geometries/point_xy.hpp>
+#include <boost/geometry/geometries/polygon.hpp>
+
 #include <Dictionaries/PolygonDictionary.h>
 
 namespace CurrentMetrics
@@ -36,49 +35,27 @@ namespace ErrorCodes
     extern const int BAD_ARGUMENTS;
 }
 
+namespace bg = boost::geometry;
+
 using Coord = IPolygonDictionary::Coord;
 using Point = IPolygonDictionary::Point;
 using Polygon = IPolygonDictionary::Polygon;
 using Ring = IPolygonDictionary::Ring;
+using Box = bg::model::box<IPolygonDictionary::Point>;
 
-/// An axis-aligned rectangle in the coordinates of the dictionary.
-struct Box
-{
-    Point min_corner;
-    Point max_corner;
-
-    Box() = default;
-    Box(const Point & min_corner_, const Point & max_corner_) : min_corner(min_corner_), max_corner(max_corner_) {}
-};
-
-/// The cells of the grid have double precision: in single precision the differences of coordinates of small polygons
-/// lose too much. Whether a cell and a polygon intersect is decided the way Boost.Geometry decides it for a box of
-/// double precision and a polygon of single precision (`Geo::float32Intersects`). Whether a polygon covers a cell,
-/// and the parts of the polygons inside a cell, are calculated from the polygon converted to double precision.
-/// (Boost.Geometry does parts of these two calculations in single precision when the polygon has it, so its answers
-/// differ for polygons whose points are as near to each other as the tolerance of single precision,
-/// and its clipped coordinates can differ in the last bit.)
-using PointF64 = Geo::Point;
-using BoxF64 = Geo::Box;
-using PolygonF64 = Geo::Polygon;
+/// Boost.Geometry relate and overlay misclassify small polygons on Float32 points, so grid predicates and clips use Float64 boxes.
+using PointF64 = bg::model::d2::point_xy<Float64>;
+using BoxF64 = bg::model::box<PointF64>;
+using PolygonF64 = bg::model::polygon<PointF64>;
 
 inline BoxF64 toBoxF64(const Box & box, Float64 pad = 0)
 {
-    const auto & lo = box.min_corner;
-    const auto & hi = box.max_corner;
+    const auto & lo = box.min_corner();
+    const auto & hi = box.max_corner();
     return BoxF64(
-        PointF64(static_cast<Float64>(lo.x) - pad, static_cast<Float64>(lo.y) - pad),
-        PointF64(static_cast<Float64>(hi.x) + pad, static_cast<Float64>(hi.y) + pad));
+        PointF64(static_cast<Float64>(lo.x()) - pad, static_cast<Float64>(lo.y()) - pad),
+        PointF64(static_cast<Float64>(hi.x()) + pad, static_cast<Float64>(hi.y()) + pad));
 }
-
-/// The polygon with its coordinates in double precision, in `res` (its memory is reused).
-void toPolygonF64(const Polygon & polygon, PolygonF64 & res);
-
-/// The rectangle as a polygon: (min, min), (min, max), (max, max), (max, min), (min, min).
-PolygonF64 toPolygonF64(const BoxF64 & box);
-
-/// The number of points of all rings of a polygon.
-size_t pointCount(const Polygon & polygon);
 
 /** SlabsPolygonIndex builds index based on shooting ray down from point.
   * When this ray crosses odd number of edges in single polygon, point is considered inside.
@@ -174,7 +151,7 @@ public:
 class FinalCell : public ICell<FinalCell>
 {
 public:
-    explicit FinalCell(const VectorWithMemoryTracking<size_t> & polygon_ids_, const VectorWithMemoryTracking<Polygon> &, const Box &, bool is_last_covered_, const std::function<void()> & check_cancellation);
+    explicit FinalCell(const VectorWithMemoryTracking<size_t> & polygon_ids_, const VectorWithMemoryTracking<Polygon> &, const Box &, bool is_last_covered_);
     VectorWithMemoryTracking<size_t> polygon_ids;
     size_t first_covered = kNone;
 
@@ -196,7 +173,7 @@ private:
 class FinalCellWithSlabs : public ICell<FinalCellWithSlabs>
 {
 public:
-    explicit FinalCellWithSlabs(const VectorWithMemoryTracking<size_t> & polygon_ids_, const VectorWithMemoryTracking<Polygon> & polygons_, const Box & box_, bool is_last_covered_, const std::function<void()> & check_cancellation);
+    explicit FinalCellWithSlabs(const VectorWithMemoryTracking<size_t> & polygon_ids_, const VectorWithMemoryTracking<Polygon> & polygons_, const Box & box_, bool is_last_covered_);
 
     SlabsPolygonIndex index;
     VectorWithMemoryTracking<size_t> corresponding_ids;
@@ -259,15 +236,13 @@ private:
   * Both of these parameters are set in the constructor.
   * Once these conditions are fulfilled some index is built and stored in the leaf cells.
   * The ReturnCell class passed in the template parameter is responsible for this.
-  * The grid is built with the deepest maximum depth, at most the given one, whose grid takes at most
-  * kMaxBytesPerPolygonByte times the memory of the polygons; a grid of a single cell is always allowed.
   */
 template <class ReturnCell>
 class GridRoot : public ICell<ReturnCell>
 {
 public:
-    GridRoot(size_t min_intersections_, size_t max_depth_, const VectorWithMemoryTracking<Polygon> & polygons_, const std::function<void()> & check_cancellation = {}):
-            k_min_intersections(min_intersections_), polygons(polygons_)
+    GridRoot(size_t min_intersections_, size_t max_depth_, const VectorWithMemoryTracking<Polygon> & polygons_):
+            k_min_intersections(min_intersections_), k_max_depth(max_depth_), polygons(polygons_)
     {
         setBoundingBox();
         VectorWithMemoryTracking<size_t> order(polygons.size());
@@ -282,21 +257,7 @@ public:
             CurrentMetrics::PolygonDictionaryThreadsScheduled,
             128);
 
-        const size_t budget = kMaxBytesPerPolygonByte * polygonBytes();
-        size_t depth_limit = max_depth_;
-        while (true)
-        {
-            Build build{depth_limit, depth_limit == 0 ? std::numeric_limits<size_t>::max() : budget};
-            auto cell = makeCell(min_x, min_y, max_x, max_y, order, 0, pool, check_cancellation, build);
-            if (build.bytes <= build.budget || !build.split)
-            {
-                root = std::move(cell);
-                built_max_depth = depth_limit;
-                break;
-            }
-            /// A smaller limit that is deeper than every split of this build would make the same cells, so it exceeds too.
-            depth_limit = build.deepest_split;
-        }
+        root = makeCell(min_x, min_y, max_x, max_y, order, 0, pool);
     }
 
     /** Retrieves the cell containing a given point.
@@ -316,10 +277,6 @@ public:
         return root ? root->getBytesAllocated() : 0;
     }
 
-    [[nodiscard]] size_t getMaxDepth() const { return built_max_depth; }
-
-    static constexpr size_t kMaxBytesPerPolygonByte = 64;
-
     /** Until this depth is reached each row of cells is calculated concurrently in a new thread. */
     static constexpr size_t kMultiProcessingDepth = 2;
 
@@ -331,36 +288,9 @@ private:
     Coord min_x = 0, min_y = 0;
     Coord max_x = 0, max_y = 0;
     const size_t k_min_intersections;
-    size_t built_max_depth = 0;
+    const size_t k_max_depth;
 
     const VectorWithMemoryTracking<Polygon> & polygons;
-
-    /// The state of one build of the grid: `bytes` counts the bytes of the cells built so far.
-    struct Build
-    {
-        const size_t depth_limit = 0;
-        const size_t budget = 0;
-        std::atomic<size_t> bytes{0};
-        std::atomic<size_t> deepest_split{0};
-        std::atomic<bool> split{false};
-    };
-
-    [[nodiscard]] size_t polygonBytes() const
-    {
-        size_t bytes = polygons.size() * sizeof(Polygon);
-        for (const auto & polygon : polygons)
-            bytes += pointCount(polygon) * sizeof(Point);
-        return bytes;
-    }
-
-    /// Whether some child gets a part of the side and another child the rest of it.
-    static bool canDivide(const std::array<Coord, DividedCell<ReturnCell>::kSplit + 1> & bounds)
-    {
-        for (size_t bin = 1; bin < DividedCell<ReturnCell>::kSplit; ++bin)
-            if (bounds.front() < bounds[bin] && bounds[bin] < bounds.back())
-                return true;
-        return false;
-    }
 
     static Coord toRatio(Coord v, Coord lo, Coord hi) { return (v - lo) / (hi - lo); }
 
@@ -405,65 +335,38 @@ private:
         return bounds;
     }
 
-    /// Returns nullptr when the build exceeds its budget.
-    std::unique_ptr<ICell<ReturnCell>> makeCell(Coord current_min_x, Coord current_min_y, Coord current_max_x, Coord current_max_y, VectorWithMemoryTracking<size_t> possible_ids, size_t depth, ThreadPool & pool, const std::function<void()> & check_cancellation, Build & build)
+    std::unique_ptr<ICell<ReturnCell>> makeCell(Coord current_min_x, Coord current_min_y, Coord current_max_x, Coord current_max_y, VectorWithMemoryTracking<size_t> possible_ids, size_t depth, ThreadPool & pool)
     {
         checkStackSize();
-        if (check_cancellation)
-            check_cancellation();
-        if (build.bytes.load(std::memory_order_relaxed) > build.budget)
-            return nullptr;
         auto current_box = Box(Point(current_min_x, current_min_y), Point(current_max_x, current_max_y));
         const BoxF64 current_box_f64 = toBoxF64(current_box);
-        const PolygonF64 box_polygon = toPolygonF64(current_box_f64);
-        const Geo::GeometryParts box_parts(box_polygon);
-        /// The polygon that is being tested, in double precision; its memory is reused between the polygons.
-        PolygonF64 polygon_f64;
+        PolygonF64 tmp_poly;
+        bg::convert(current_box_f64, tmp_poly);
         std::erase_if(possible_ids, [&](const auto id)
         {
-            if (check_cancellation)
-                check_cancellation();
-            return !Geo::float32Intersects(current_box_f64, polygons[id]);
+            return !bg::intersects(current_box_f64, polygons[id]);
         });
         int covered = 0;
+#ifndef __clang_analyzer__ /// Triggers a warning in boost geometry.
         auto it = std::find_if(possible_ids.begin(), possible_ids.end(), [&](const auto id)
         {
-            if (check_cancellation)
-                check_cancellation();
-            toPolygonF64(polygons[id], polygon_f64);
-            return Geo::coveredBy<Geo::Cartesian>(box_parts, Geo::GeometryParts(polygon_f64));
+            return bg::covered_by(tmp_poly, polygons[id]);
         });
         if (it != possible_ids.end())
         {
             possible_ids.erase(it + 1, possible_ids.end());
             covered = 1;
         }
-        auto make_leaf = [&]
-        {
-            auto cell = std::make_unique<ReturnCell>(possible_ids, polygons, current_box, covered, check_cancellation);
-            build.bytes.fetch_add(cell->getBytesAllocated(), std::memory_order_relaxed);
-            return cell;
-        };
+#endif
         size_t intersections = possible_ids.size() - covered;
-        if (intersections <= k_min_intersections || depth == build.depth_limit || hasZeroSide())
-            return make_leaf();
+        if (intersections <= k_min_intersections || depth++ == k_max_depth || hasZeroSide())
+            return std::make_unique<ReturnCell>(possible_ids, polygons, current_box, covered);
         if (!std::isfinite(max_x - min_x) || !std::isfinite(max_y - min_y))
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
                 "PolygonDictionary polygons are too far apart for a grid index: a side of their bounding box exceeds the Float32 range");
-        /// `splitSide` takes the level of this cell, the root's is 1.
-        const auto x_bounds = splitSide(current_min_x, current_max_x, min_x, max_x, depth + 1);
-        const auto y_bounds = splitSide(current_min_y, current_max_y, min_y, max_y, depth + 1);
-        if (!canDivide(x_bounds) && !canDivide(y_bounds))
-            return make_leaf();
-
-        build.bytes.fetch_add(
-            sizeof(DividedCell<ReturnCell>) + DividedCell<ReturnCell>::kSplit * DividedCell<ReturnCell>::kSplit * sizeof(std::unique_ptr<ICell<ReturnCell>>),
-            std::memory_order_relaxed);
-        size_t deepest_split = build.deepest_split.load(std::memory_order_relaxed);
-        while (deepest_split < depth && !build.deepest_split.compare_exchange_weak(deepest_split, depth, std::memory_order_relaxed))
-            ;
-        build.split.store(true, std::memory_order_relaxed);
-
+        /// `depth` is now this cell's level, the root's is 1.
+        const auto x_bounds = splitSide(current_min_x, current_max_x, min_x, max_x, depth);
+        const auto y_bounds = splitSide(current_min_y, current_max_y, min_y, max_y, depth);
         VectorWithMemoryTracking<std::unique_ptr<ICell<ReturnCell>>> children;
         children.resize(DividedCell<ReturnCell>::kSplit * DividedCell<ReturnCell>::kSplit);
 
@@ -471,15 +374,15 @@ private:
         for (size_t i = 0; i < DividedCell<ReturnCell>::kSplit; ++i)
         {
             /// Capturing by reference is fine, all variables outlive runner
-            auto handle_row = [this, &children, &x_bounds, &y_bounds, &possible_ids, &pool, &check_cancellation, &build, depth, i]()
+            auto handle_row = [this, &children, &x_bounds, &y_bounds, &possible_ids, &pool, depth, i]()
             {
                 for (size_t j = 0; j < DividedCell<ReturnCell>::kSplit; ++j)
                 {
                     children[i * DividedCell<ReturnCell>::kSplit + j] = makeCell(
-                        x_bounds[i], y_bounds[j], x_bounds[i + 1], y_bounds[j + 1], possible_ids, depth + 1, pool, check_cancellation, build);
+                        x_bounds[i], y_bounds[j], x_bounds[i + 1], y_bounds[j + 1], possible_ids, depth, pool);
                 }
             };
-            if (depth < kMultiProcessingDepth)
+            if (depth <= kMultiProcessingDepth)
                 runner.enqueueAndKeepTrack(std::move(handle_row));
             else
                 handle_row();
@@ -493,10 +396,10 @@ private:
         bool first = true;
         std::for_each(polygons.begin(), polygons.end(), [&](const auto & polygon)
         {
-            auto add_point = [&](const Point & point)
+            bg::for_each_point(polygon, [&](const Point & point)
             {
-                auto x = point.x;
-                auto y = point.y;
+                auto x = point.x();
+                auto y = point.y();
                 if (first || x < min_x)
                     min_x = x;
                 if (first || x > max_x)
@@ -507,12 +410,7 @@ private:
                     max_y = y;
                 if (first)
                     first = false;
-            };
-            for (const Point & point : polygon.outer)
-                add_point(point);
-            for (const Ring & inner : polygon.inners)
-                for (const Point & point : inner)
-                    add_point(point);
+            });
         });
         max_x += kEps;
         max_y += kEps;

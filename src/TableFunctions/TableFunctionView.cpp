@@ -52,9 +52,7 @@ ColumnsDescription TableFunctionView::getActualTableStructure(ContextPtr context
     chassert(create.children.size() == 1);
     chassert(create.children[0]->as<ASTSelectWithUnionQuery>());
 
-    /// The query argument is a part of the calling query, unless the call creates a table.
-    SharedHeader sample_block = InterpreterSelectQueryAnalyzer::getSampleBlock(
-        create.children[0], context, SelectQueryOptions().allowCompoundTableIdentifierQualification(!creates_table));
+    SharedHeader sample_block = InterpreterSelectQueryAnalyzer::getSampleBlock(create.children[0], context);
 
     return ColumnsDescription(sample_block->getNamesAndTypesList());
 }
@@ -71,7 +69,6 @@ StoragePtr TableFunctionView::executeImpl(
     auto columns = has_cached_columns ? std::move(cached_columns) : getActualTableStructure(context, is_insert_query);
     auto res = std::make_shared<StorageView>(
         StorageID(getDatabaseName(), table_name), create, columns, "", /* is_parameterized_view_ = */ false,
-        /* query_is_table_function_argument_ = */ !creates_table,
         /// The query result is converted to these columns, as `StorageTableFunctionProxy` did for the columns of the query.
         /* converts_query_result_to_columns_ = */ has_cached_columns);
     res->startup();
@@ -136,8 +133,7 @@ SELECT * FROM cluster(`cluster_name`, view(SELECT a, b, c FROM table_name));
 ## Related {#related}
 
 - [View Table Engine](/reference/engines/table-engines/special/view)
-)DOCS_MD", .category = FunctionDocumentation::Category::TableFunction}, SecretArgumentsSpec{},
-        {.allow_readonly = true, .is_expression_argument_fn = [](const ASTs &, size_t) { return true; }});
+)DOCS_MD", .category = FunctionDocumentation::Category::TableFunction}, SecretArgumentsSpec{}, {.allow_readonly = true});
 }
 
 }

@@ -1,6 +1,6 @@
 #include <Parsers/IAST.h>
-#include <Parsers/HiddenSecretsCollector.h>
 
+#include <Formats/FormatSettings.h>
 #include <IO/Operators.h>
 #include <Poco/JSON/Object.h>
 #include <Poco/JSON/Array.h>
@@ -20,7 +20,6 @@
 #include <Common/checkStackSize.h>
 
 #include <algorithm>
-#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
@@ -175,7 +174,7 @@ void IAST::updateTreeHashImpl(SipHash & hash_state, bool /*ignore_aliases*/) con
 
 size_t IAST::checkDepthImpl(size_t max_depth) const
 {
-    VectorWithMemoryTracking<std::pair<ASTPtr, size_t>> stack;
+    std::vector<std::pair<ASTPtr, size_t>> stack;
     stack.reserve(children.size());
 
     for (const auto & i: children)
@@ -235,13 +234,8 @@ String IAST::formatWithPossiblyHidingSensitiveData(
     settings.identifier_quoting_rule = identifier_quoting_rule;
     settings.identifier_quoting_style = identifier_quoting_style;
     settings.ignore_redundant_parentheses = ignore_redundant_parentheses;
-    if (!show_secrets)
-    {
-        HiddenSecretsCollector hidden_secrets;
-        return wipeSensitiveDataAndCutToLength(formatHidingSecrets(*this, settings, hidden_secrets), max_length, true);
-    }
     format(buf, settings);
-    return wipeSensitiveDataAndCutToLength(buf.str(), max_length, false);
+    return wipeSensitiveDataAndCutToLength(buf.str(), max_length, !show_secrets);
 #endif
 }
 
@@ -410,7 +404,6 @@ void IAST::FormatSettings::writeIdentifier(WriteBuffer & ostr, const String & na
             break;
         }
         case IdentifierQuotingStyle::BackticksSQLite:
-        case IdentifierQuotingStyle::BackticksMySQLRemote:
             if (must_quote)
                 writeBackQuotedStringSQLite(name, ostr);
             else

@@ -11,7 +11,7 @@ SET allow_experimental_time_series_table = 1;
 SET session_timezone = 'UTC';
 
 DROP TABLE IF EXISTS ts;
-CREATE TABLE ts ENGINE = TimeSeries SETTINGS version = 12;
+CREATE TABLE ts ENGINE = TimeSeries;
 
 -- Every metric has a series with samples inside the selected time range [100, 300] and a series with samples only after it.
 INSERT INTO ts (metric_name, tags, samples) VALUES
@@ -38,15 +38,15 @@ INSERT INTO FUNCTION timeSeriesSamples({CLICKHOUSE_DATABASE:Identifier}.ts) (id,
     ((2, '00000000-0000-0000-0000-000000000002'), [(toDateTime64(4000, 3), 9.)], toDateTime64(3600, 3), toDateTime64(4000, 3), toDateTime64(4000, 3));
 
 SELECT '-- one metric';
-SELECT timestamp, value FROM timeSeriesSelector(ts, 'foo', min_time = 100, max_time = 300, return_columns = 'timestamp_and_value') ORDER BY timestamp, value
+SELECT timestamp, value FROM timeSeriesSelector(ts, 'foo', 100, 300, 'timestamp_and_value') ORDER BY timestamp, value
 SETTINGS log_comment = '05493_one_metric';
 
 SELECT '-- list of alternatives';
-SELECT timestamp, value FROM timeSeriesSelector(ts, '{__name__=~"foo|bar"}', min_time = 100, max_time = 300, return_columns = 'timestamp_and_value') ORDER BY timestamp, value
+SELECT timestamp, value FROM timeSeriesSelector(ts, '{__name__=~"foo|bar"}', 100, 300, 'timestamp_and_value') ORDER BY timestamp, value
 SETTINGS log_comment = '05493_alternatives';
 
 SELECT '-- regular expression, no id ranges';
-SELECT timestamp, value FROM timeSeriesSelector(ts, '{__name__=~"fo.|ba[r]"}', min_time = 100, max_time = 300, return_columns = 'timestamp_and_value') ORDER BY timestamp, value
+SELECT timestamp, value FROM timeSeriesSelector(ts, '{__name__=~"fo.|ba[r]"}', 100, 300, 'timestamp_and_value') ORDER BY timestamp, value
 SETTINGS log_comment = '05493_regex';
 
 SELECT '-- generated query: index hints, filters by the first component of id';
@@ -70,7 +70,7 @@ SELECT '-- the id ranges in indexHint still prune the time ranges table';
 -- `max_bytes_to_merge_at_max_space_in_pool = 1` keeps the time range of `qux` in a part of its own; every other inner table has one part.
 -- The filter by the first component of `id` alone does not prune that part, so without the index hint the list reads as many rows as the regex.
 DROP TABLE IF EXISTS ts_prune;
-CREATE TABLE ts_prune ENGINE = TimeSeries SETTINGS version = 12
+CREATE TABLE ts_prune ENGINE = TimeSeries
 TIME RANGES INNER ENGINE = AggregatingMergeTree ORDER BY id SETTINGS max_bytes_to_merge_at_max_space_in_pool = 1;
 
 INSERT INTO ts_prune (metric_name, tags, samples) VALUES
@@ -80,10 +80,10 @@ INSERT INTO ts_prune (metric_name, tags, samples) VALUES
 INSERT INTO FUNCTION timeSeriesTimeRanges({CLICKHOUSE_DATABASE:Identifier}.ts_prune) (id, min_time, max_time) VALUES
     ((sipHash64('qux'), '00000000-0000-0000-0000-000000000001'), toDateTime64(150, 3), toDateTime64(150, 3));
 
-SELECT sum(value) FROM timeSeriesSelector(ts_prune, '{__name__=~"foo|bar"}', min_time = 0, max_time = 1000, return_columns = 'timestamp_and_value')
+SELECT sum(value) FROM timeSeriesSelector(ts_prune, '{__name__=~"foo|bar"}', 0, 1000, 'timestamp_and_value')
 SETTINGS log_comment = 'pruning_list', enable_parallel_replicas = 0;
 
-SELECT sum(value) FROM timeSeriesSelector(ts_prune, '{__name__=~"fo.|ba[r]"}', min_time = 0, max_time = 1000, return_columns = 'timestamp_and_value')
+SELECT sum(value) FROM timeSeriesSelector(ts_prune, '{__name__=~"fo.|ba[r]"}', 0, 1000, 'timestamp_and_value')
 SETTINGS log_comment = 'pruning_regex', enable_parallel_replicas = 0;
 
 SYSTEM FLUSH LOGS query_log;

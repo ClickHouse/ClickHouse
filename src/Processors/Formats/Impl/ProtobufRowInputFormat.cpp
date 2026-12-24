@@ -20,7 +20,7 @@ ProtobufRowInputFormat::ProtobufRowInputFormat(
     bool flatten_google_wrappers_,
     bool oneof_presence_,
     const String & google_protos_path)
-    : IRowInputFormat(std::move(header_), in_, params_)
+    : IRowInputFormat(header_, in_, params_)
     , descriptor(ProtobufSchemas::instance().getMessageTypeForFormatSchema(
           schema_info_.getSchemaInfo(), ProtobufSchemas::WithEnvelope::No, google_protos_path))
     , with_length_delimiter(with_length_delimiter_)
@@ -86,8 +86,7 @@ catch (...)
     /// here directly via endMessage(true), which skips any unread bytes in the
     /// current message. This keeps the logic self-contained in readRow and leaves
     /// syncAfterError as a no-op.
-    /// A failed read cancels the buffer (ReadBuffer::next), and a canceled buffer cannot be read to the end of the message.
-    if (reader && !getReadBuffer().isCanceled())
+    if (reader)
     {
         try
         {

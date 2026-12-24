@@ -191,38 +191,14 @@ class GHAuth:
             return False
 
     @classmethod
-    def get_token_from_lambda(cls, lambda_name: str) -> str:
-        """
-        Return a GitHub token minted by the given AWS Lambda, without
-        authenticating `gh` with it: for one command that needs another
-        permission scope than the rest of the job. Raises if it cannot be minted.
-        """
-        from praktika.settings import Settings
-
-        print(f"Mint GitHub token via lambda [{lambda_name}]")
-        return cls._get_access_token_from_lambda(
-            lambda_name, Settings.GH_AUTH_LAMBDA_REGION
-        )
-
-    @classmethod
-    def auth(
-        cls,
-        workflow=None,
-        job=None,
-        lambda_name: str = "",
-        force=False,
-        no_strict: bool = False,
-    ) -> bool:
+    def auth(cls, workflow=None, force=False, no_strict: bool = False) -> bool:
         """
         Authenticate `gh` for GitHub API calls and return whether `gh` is usable.
 
-        A token is minted from the AWS Lambda chosen with precedence: an explicit
-        `lambda_name`, then the job (Job.Config.gh_auth_lambda_name), then the
-        workflow (Workflow.Config.gh_auth_lambda_name), then the global
-        (Settings.GH_AUTH_LAMBDA_NAME). When no lambda is configured, the ambient
-        `gh` token is assumed and this is a no-op. Pass `lambda_name` from a code
-        path that mints directly (no job/workflow in hand) and needs a specific
-        scope, e.g. a write-capable minter for a `git push`.
+        A token is minted from the AWS Lambda configured for the workflow
+        (Workflow.Config.gh_auth_lambda_name) or globally
+        (Settings.GH_AUTH_LAMBDA_NAME). When no lambda is configured, the
+        ambient `gh` token is assumed and this is a no-op.
 
         The token is minted at most once per process unless `force` is set.
 
@@ -235,11 +211,8 @@ class GHAuth:
             return True
 
         lambda_name = (
-            lambda_name
-            or (job.gh_auth_lambda_name if job else "")
-            or (workflow.gh_auth_lambda_name if workflow else "")
-            or Settings.GH_AUTH_LAMBDA_NAME
-        )
+            workflow.gh_auth_lambda_name if workflow else ""
+        ) or Settings.GH_AUTH_LAMBDA_NAME
 
         if not lambda_name:
             # No lambda configured - rely on the ambient gh token.

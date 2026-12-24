@@ -1,13 +1,10 @@
 #include <Access/RowPolicy.h>
 #include <Common/Exception.h>
 #include <Common/quoteString.h>
-#include <Core/Defines.h>
 #include <Interpreters/ExpressionContainsArrayJoin.h>
 #include <Interpreters/ExpressionContainsColumnMatcher.h>
-#include <Parsers/ExpressionListParsers.h>
 #include <Parsers/IAST.h>
-#include <Parsers/parseQuery.h>
-#include <algorithm>
+#include <boost/range/algorithm/equal.hpp>
 
 
 namespace DB
@@ -34,21 +31,6 @@ void checkRowPolicyFilterExpression(const ASTPtr & expression)
                 "Column matcher {} is not allowed in a row policy filter expression; list the columns explicitly. In filter {}",
                 matcher->formatForErrorMessage(),
                 expression->formatForErrorMessage());
-    }
-}
-
-ASTPtr parseRowPolicyFilter(const String & policy_name, RowPolicyFilterType filter_type, const String & filter)
-{
-    try
-    {
-        /// An exception is recorded into `system.errors` when it is constructed, so keep the one quoting the filter out of it.
-        Exception::SuppressErrorCodesScope suppress_error_codes;
-        ParserExpression parser;
-        return parseQuery(parser, filter, 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS);
-    }
-    catch (const Exception & e)
-    {
-        throw Exception(e.code(), "Cannot parse {} of row policy {}", RowPolicyFilterTypeInfo::get(filter_type).name, backQuote(policy_name));
     }
 }
 
@@ -96,7 +78,7 @@ bool RowPolicy::equal(const IAccessEntity & other) const
     if (!IAccessEntity::equal(other))
         return false;
     const auto & other_policy = typeid_cast<const RowPolicy &>(other);
-    return (full_name == other_policy.full_name) && std::ranges::equal(filters, other_policy.filters)
+    return (full_name == other_policy.full_name) && boost::range::equal(filters, other_policy.filters)
         && restrictive == other_policy.restrictive && (to_roles == other_policy.to_roles);
 }
 

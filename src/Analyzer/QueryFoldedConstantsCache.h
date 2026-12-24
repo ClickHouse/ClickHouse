@@ -62,8 +62,7 @@ public:
             stack.pop_back();
             if (const auto * constant = node->as<ConstantNode>())
             {
-                /// A long tuple of literals keeps a `Field` until its column is needed, and is never folded.
-                const UInt64 constant_source = constant->tryGetDeferredField() ? 0 : tryGetSource(*constant->getColumn());
+                const UInt64 constant_source = tryGetSource(*constant->getColumn());
                 hash.update(constant_source ? constant_source : constant->getTreeHash().low64);
                 continue;
             }

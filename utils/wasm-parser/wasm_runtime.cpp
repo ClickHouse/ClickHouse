@@ -15,8 +15,6 @@
 #include <Common/MemoryTrackerBlockerInThread.h>
 #include <Common/logger_useful.h>
 #include <Common/CurrentMemoryTracker.h>
-#include <Common/SensitiveDataMasker.h>
-#include <Common/maskURIPassword.h>
 #include <Core/Settings.h>
 #include <Core/SettingsSecrets.h>
 
@@ -81,33 +79,6 @@ Exception::Exception(MessageMasked && msg_masked, int code, bool remote_)
 {
 }
 
-/// The same as in `Common/Exception.cpp`. The message is formatted by `Common/LoggingFormatStringHelpers.cpp`,
-/// which is built: it needs nothing but `fmt`.
-Exception::Exception(const PreformattedMessage & msg, int code)
-    : Exception(msg.text, code, std::string(msg.format_string))
-{
-    if (terminate_on_any_exception)
-        std::terminate();
-    capture_thread_frame_pointers = getThreadFramePointers();
-    message_format_string = msg.format_string;
-    message_format_string_args = msg.format_string_args;
-}
-
-Exception::Exception(PreformattedMessage && msg, int code)
-    : Exception(std::move(msg.text), code, std::string(msg.format_string))
-{
-    if (terminate_on_any_exception)
-        std::terminate();
-    capture_thread_frame_pointers = getThreadFramePointers();
-    message_format_string = msg.format_string;
-    message_format_string_args = std::move(msg.format_string_args);
-}
-
-Exception::Exception(FormatArgsTag, int code, std::string_view message_format_string_, fmt::string_view fmt_str, fmt::format_args args, size_t num_args)
-    : Exception(PreformattedMessage::format(message_format_string_, fmt_str, args, num_args), code)
-{
-}
-
 Exception::~Exception() = default;
 
 void Exception::addMessage(const MessageMasked & msg_masked)
@@ -132,32 +103,18 @@ bool Exception::isErrorCodeImportant() const
 
 template Exception::Exception(int, FormatStringHelperImpl<>);
 
+/// `Core/Settings.cpp` is not built: one call (`ParserSetQuery` asking whether a bare `SET x`
+/// names a Bool setting) would otherwise pull in the whole settings schema - every
+/// `SettingField*Traits` specialization - which dwarfs the parser itself. Answering
+/// "yes, it could be a Bool" keeps `SET x` parsing; the server still validates the name.
+Field Settings::castValueUtil(std::string_view, const Field & value)
+{
+    return value;
+}
+
 /// `Core/SettingsSecrets.cpp` is not built: the module formats with secrets shown, so no setting
 /// value is masked, and the URL masking it reaches stays out of the bundle.
 std::optional<String> CoreSettings::renderSecretSettingValue(const String &, const Field &)
-{
-    return {};
-}
-
-/// `Common/SensitiveDataMasker.cpp` is not built: it needs `re2` and the server configuration. No `query_masking_rules`
-/// exist in a browser, so there is no masker, and the parser that asks for it to mask a syntax error message gets none.
-SensitiveDataMasker::MaskerMultiVersion::Version SensitiveDataMasker::getInstance()
-{
-    return {};
-}
-
-bool SensitiveDataMasker::hasSensitiveData(std::string_view) const
-{
-    return false;
-}
-
-size_t SensitiveDataMasker::wipeSensitiveData(std::string &) const
-{
-    return 0;
-}
-
-/// `Common/maskURIPassword.cpp` is not built: the module formats with secrets shown, so no hidden value is collected.
-Strings collectHiddenValues(std::string_view, std::string_view)
 {
     return {};
 }
@@ -197,28 +154,6 @@ namespace ProfileEvents
 {
     void incrementForLogMessage(int) {}
     void incrementLoggerElapsedNanoseconds(UInt64) {}
-}
-
-/// The part of the `LOG_*` macros that lives in `Common/LoggingHelpers.cpp`, which is not built (it needs the server's
-/// channels and `ProfileEvents`). No logger has a channel here, so the macros never get to format or write a message,
-/// but they name these methods.
-namespace impl
-{
-    LogMessageWriter::LogMessageWriter(Poco::Message::Priority priority_, bool) : priority(priority_) {}
-    LogMessageWriter::~LogMessageWriter() = default;
-
-    void LogMessageWriter::setMessage(const char *) {}
-    void LogMessageWriter::setMessage(std::string &&) {}
-    void LogMessageWriter::setPreformatted(const PreformattedMessage &) {}
-    void LogMessageWriter::setPreformatted(PreformattedMessage &&) {}
-    void LogMessageWriter::format(fmt::string_view, fmt::format_args, size_t) {}
-
-    void LogMessageWriter::write(Poco::Channel &, const std::string &, const char *, const char *, int, const char *) noexcept {}
-    void LogMessageWriter::write(LogFrequencyLimiterImpl &, const std::string &, const char *, const char *, int, const char *) noexcept {}
-    void LogMessageWriter::write(LogSeriesLimiter &, const std::string &, const char *, const char *, int, const char *) noexcept {}
-    void LogMessageWriter::write(LogToStrImpl &, const std::string &, const char *, const char *, int, const char *) noexcept {}
-
-    void LogMessageWriter::onBadAlloc(const char *, const std::bad_alloc &) noexcept {}
 }
 
 /// ---------------------------------------------------------------------------------------------
@@ -373,14 +308,13 @@ const AccessControl & Context::getAccessControl() const
 
 /// `Interpreters/Context.cpp` is not built either, and these two are defined there. There is no
 /// server context in a browser, so they stay null and every `Context::getGlobalContextInstance`
-/// that the parser reaches - the access-control lookups in `AccessRightsElement` - takes its
-/// contextless branch.
+/// in the parser - the `storage_shared_set_join_use_inner_uuid` lookup in `CreateQueryUUIDs`, the
+/// access-control lookups in `AccessRightsElement` - takes its contextless branch.
 ContextPtr ContextData::global_context_instance;
 ContextPtr ContextData::background_context_instance;
 
-/// No timezone database is linked in (see `getTimeZone` above), so nothing validates, and no alias
-/// of a time zone is resolved to its canonical name: the name stays as it is.
-String SettingFieldTimezone::validatedTimezone(std::string_view tz_str) { return String(tz_str); }
+/// No timezone database is linked in (see `getTimeZone` above), so nothing validates.
+void SettingFieldTimezone::validateTimezone(const std::string &) {}
 
 /// `DateLUT` reads the session timezone out of the settings; without a server context it never
 /// gets that far, but the reference still has to resolve.

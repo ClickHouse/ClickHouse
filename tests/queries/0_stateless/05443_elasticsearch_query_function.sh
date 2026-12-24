@@ -37,7 +37,6 @@ CREATE NAMED COLLECTION ${NC} AS url = 'http://localhost:1', index = 'idx', quer
 
 -- The evaluated query(...) is saved in the definition, so a reload does not evaluate it again.
 SET log_comment = '{"term": {"id": 2}}';
-SET allow_nondeterministic_engine_arguments = 1;
 DROP TABLE IF EXISTS es_query_persisted_function;
 DROP TABLE IF EXISTS es_query_persisted_engine;
 DROP TABLE IF EXISTS es_query_persisted_collection;

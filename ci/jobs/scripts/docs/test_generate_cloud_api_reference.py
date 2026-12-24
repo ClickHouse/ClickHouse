@@ -118,22 +118,6 @@ def main() -> int:
         assert all(source != destination for source, destination in deprecated_redirects.items())
         run_generator(docs, deprecated_input, "--check")
 
-    for verb in ("List", "Update"):
-        with tempfile.TemporaryDirectory() as root:
-            root_path = Path(root)
-            docs = root_path / "docs"
-            summary = f"{verb} a member's notification settings"
-            beta_spec = spec(summary, beta=True)
-            create_docs_fixture(docs, beta_spec)
-            input_spec = root_path / "spec.json"
-            write_json(input_spec, beta_spec)
-            run_generator(docs, input_spec, "--write")
-            write_json(input_spec, spec(summary))
-            run_generator(docs, input_spec, "--write")
-            expected_url = f"{API_PREFIX}/{verb.lower()}-a-members-notification-settings"
-            assert redirects(docs)[f"{API_PREFIX}/get-widget"] == expected_url
-            run_generator(docs, input_spec, "--check")
-
     print("OK: Cloud API reference redirects preserve endpoint URLs")
     return 0
 
