@@ -44,6 +44,10 @@ namespace
     /// The sizes of all files of a backup together are less than this, so that their sums do not overflow.
     constexpr UInt64 MAX_TOTAL_SIZE = 1ULL << 62;
 
+    /// A restore asks for a buffer only to read a file as a whole into memory: it is the definition of a table
+    /// or of another object. The other server tells the size of the file, so it is bounded: no definition is as large.
+    constexpr UInt64 MAX_SIZE_OF_FILE_READ_AS_A_WHOLE = 16 * 1024 * 1024;
+
     String removeLeadingSlash(const String & path)
     {
         if (path.starts_with('/'))
@@ -359,6 +363,15 @@ std::unique_ptr<ReadBufferFromFileBase> BackupStreamReader::readFile(const Strin
         num_read_files.fetch_add(1, std::memory_order_relaxed);
         return std::make_unique<ReadBufferFromOutsideMemoryFile>(String(file.name), std::string_view{});
     }
+
+    if (file.size > MAX_SIZE_OF_FILE_READ_AS_A_WHOLE)
+        throw Exception(
+            ErrorCodes::BACKUP_DAMAGED,
+            "Backup {}: The file {} of {} bytes is too large to be read as a whole: the limit is {} bytes",
+            backup_name_for_logging,
+            quoteString(file.name),
+            file.size,
+            MAX_SIZE_OF_FILE_READ_AS_A_WHOLE);
 
     std::lock_guard lock{mutex};
     auto & state = states[index];

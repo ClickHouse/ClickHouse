@@ -1944,6 +1944,10 @@ BackupStatus BackupsWorker::waitForBackupToClient(const OperationID & backup_id,
         }
     };
 
+    /// The time of the next empty chunk does not depend on how often this thread is woken up: `status_changed`
+    /// is notified by every backup and restore of the server.
+    auto time_of_next_keep_alive = std::chrono::steady_clock::now() + keep_alive_interval;
+
     std::unique_lock lock{infos_mutex};
     while (true)
     {
@@ -1957,11 +1961,14 @@ BackupStatus BackupsWorker::waitForBackupToClient(const OperationID & backup_id,
         if (isFinalStatus(info.status))
             return info.status;
 
-        if (status_changed.wait_for(lock, keep_alive_interval) == std::cv_status::timeout)
+        status_changed.wait_until(lock, time_of_next_keep_alive);
+
+        if (std::chrono::steady_clock::now() >= time_of_next_keep_alive)
         {
             lock.unlock();
             send_keep_alive();
             lock.lock();
+            time_of_next_keep_alive = std::chrono::steady_clock::now() + keep_alive_interval;
         }
     }
 }

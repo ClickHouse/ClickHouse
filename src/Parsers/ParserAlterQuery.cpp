@@ -2276,8 +2276,8 @@ Note that:
   another one: `toYYYYMM(time)` or `toDate(time)` of a `DateTime` without a time zone, `toDateTime(string)`, `toUnixTimestamp(string)`,
   `fromUnixTimestamp(number, format)`. If the two servers have different time zones, the same definition gives different values on them.
   The query does not know which functions do so, and it takes every function to depend on the time zone, except the arithmetic
-  and hash functions, the conversions to numbers, a few functions of strings, and the functions that have an argument
-  that names a time zone, like `toYYYYMM(time, 'America/New_York')`:
+  and hash functions, the conversions to numbers, a few functions of strings, and the functions of dates and times
+  that are given a time zone as their last argument, like `toYYYYMM(time, 'America/New_York')`:
   - If the partition key has such a function, the query finds the partitions of the data parts anew, by the same rules:
     a data part with rows of two partitions of the destination table is refused. To keep the partitions of the source table,
     name its time zone in the partition key of the destination table: `toYYYYMM(time, 'America/New_York')`.

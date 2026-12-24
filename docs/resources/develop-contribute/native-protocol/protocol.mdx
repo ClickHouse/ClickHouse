@@ -924,7 +924,7 @@ A file entry:
 | 3 | checksum | UInt128 | Checksum of the file, as in the metadata of the other kinds of backups, little-endian. |
 | 4 | flags | UInt8 | Bit `0`: the contents are the bytes as an encrypted disk stores them, which only a disk with the same key can read. A reader rejects the other bits. |
 
-The paths have the layout of the other kinds of backups: the definitions of the tables are in `metadata/`, their data in `data/`. An empty file is only in the list. After the end marker nothing follows: the next packet of the query that matters is `EndOfStream`.
+The paths have the layout of the other kinds of backups: the definitions of the tables are in `metadata/`, their data in `data/`. A definition is read into memory as a whole, so a reader refuses one that is larger than 16 MiB. An empty file is only in the list. After the end marker nothing follows: the next packet of the query that matters is `EndOfStream`.
 
 ### SSH challenge-response authentication (packet types 11, 12, 18) {#ssh-authentication}
 

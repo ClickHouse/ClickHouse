@@ -27,7 +27,8 @@ struct StorageInMemoryMetadata;
   * every function can depend on the time zone, except
   * - the functions of a short list that do not look at a calendar whatever their arguments are (arithmetic, hash
   *   functions, conversions to numbers, a few functions of strings), and the aggregate functions of a short list;
-  * - a function that has a constant argument that names a time zone: `toYYYYMM(time, 'America/New_York')`.
+  * - a function of dates and times whose last argument is a constant that names a time zone:
+  *   `toYYYYMM(time, 'America/New_York')`. These functions are a list as well: `concat(time, 'UTC')` is not one of them.
   * The arguments of these functions are looked at as well, and so is the expression of an `ALIAS` column
   * that the definition mentions.
   */

@@ -367,6 +367,13 @@ TEST_F(BackupStreamTest, SizesOfFilesAreChecked)
     expectError(ErrorCodes::BACKUP_DAMAGED, [&] { open(stream_with_sizes({1ULL << 63})); });
     expectError(ErrorCodes::BACKUP_DAMAGED, [&] { open(stream_with_sizes({std::numeric_limits<UInt64>::max()})); });
     expectError(ErrorCodes::BACKUP_DAMAGED, [&] { open(stream_with_sizes({1ULL << 61, 1ULL << 61, 1ULL << 61})); });
+
+    /// A file that is read as a whole is the definition of a table, which a restore keeps in memory: it is not as large.
+    /// The file is refused by the size in the list, before anything of it is read.
+    {
+        auto backup = open(stream_with_sizes({(16ULL << 20) + 1}));
+        expectError(ErrorCodes::BACKUP_DAMAGED, [&] { (void)backup->readFile("data/db/table/all_1_1_0/file0"); });
+    }
 }
 
 TEST_F(BackupStreamTest, ListOfFilesIsUnderTheMemoryLimit)

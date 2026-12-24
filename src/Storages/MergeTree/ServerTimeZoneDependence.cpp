@@ -71,33 +71,46 @@ bool isAggregateFunctionWithoutCalendar(String name)
     }
 }
 
-/// An argument that names a time zone: the function takes this one, not the one of the server.
-bool hasTimeZoneArgument(const ASTFunction & function)
-{
-    if (!function.arguments)
-        return false;
+/// The functions of dates and times that take a time zone as their last argument. If it is there, the function takes
+/// this time zone, not the one of the server. A string that names a time zone is not enough to tell it:
+/// `concat(time, 'UTC')` appends it to the text of the time, which is made in the time zone of the server.
+const std::unordered_set<std::string_view> functions_with_time_zone_argument = {
+    "toDate", "toDate32", "toDateTime", "toDateTime64", "toUnixTimestamp", "toString", "toTimeZone", "toTime",
+    "toYear", "toQuarter", "toMonth", "toDayOfYear", "toDayOfMonth", "toDayOfWeek", "toHour", "toMinute", "toSecond",
+    "toYYYYMM", "toYYYYMMDD", "toYYYYMMDDhhmmss", "toISOWeek", "toISOYear", "toWeek", "toYearWeek",
+    "toMonday", "toLastDayOfMonth", "toStartOfMinute", "toStartOfFiveMinutes", "toStartOfTenMinutes", "toStartOfFifteenMinutes",
+    "toStartOfHour", "toStartOfDay", "toStartOfWeek", "toStartOfMonth", "toStartOfQuarter", "toStartOfYear", "toStartOfISOYear",
+    "toStartOfInterval", "dateTrunc", "formatDateTime",
+};
 
-    for (const auto & argument : function.arguments->children)
-    {
-        const auto * literal = argument->as<ASTLiteral>();
-        if (literal && literal->value.getType() == Field::Types::String
-            && DateLUTImpl::isSupportedTimeZoneName(literal->value.safeGet<String>()))
-            return true;
-    }
-    return false;
+bool isLiteralWithTimeZone(const ASTPtr & ast)
+{
+    const auto * literal = ast->as<ASTLiteral>();
+    return literal && literal->value.getType() == Field::Types::String
+        && DateLUTImpl::isSupportedTimeZoneName(literal->value.safeGet<String>());
 }
 
-bool canDependOnServerTimeZone(const ASTFunction & function)
+/// `toYYYYMM(time, 'America/New_York')`.
+bool hasTimeZoneArgument(const ASTFunction & function, const String & canonical_name)
 {
-    if (hasTimeZoneArgument(function))
-        return false;
+    return functions_with_time_zone_argument.contains(canonical_name) && function.arguments
+        && function.arguments->children.size() >= 2 && isLiteralWithTimeZone(function.arguments->children.back());
+}
 
-    /// The name as the function is registered: `MOD` and `mod` are `modulo`.
+/// `INTERVAL 1 DAY`, which is the function `toIntervalDay(1)`. An interval is not accepted in general:
+/// `time + INTERVAL 1 MONTH` goes by the calendar.
+bool isIntervalLiteral(const ASTPtr & ast)
+{
+    const auto * function = ast->as<ASTFunction>();
+    return function && function->name.starts_with("toInterval") && function->arguments
+        && function->arguments->children.size() == 1 && function->arguments->children.front()->as<ASTLiteral>();
+}
+
+/// The name as the function is registered: `MOD` and `mod` are `modulo`.
+String getCanonicalName(const ASTFunction & function)
+{
     const auto & functions = FunctionFactory::instance();
-    if (functions_without_calendar.contains(functions.getCanonicalNameIfAny(functions.getAliasToOrName(function.name))))
-        return false;
-
-    return !isAggregateFunctionWithoutCalendar(function.name);
+    return functions.getCanonicalNameIfAny(functions.getAliasToOrName(function.name));
 }
 
 class Finder
@@ -109,7 +122,22 @@ public:
     {
         if (const auto * function = ast->as<ASTFunction>())
         {
-            if (canDependOnServerTimeZone(*function))
+            const String name = getCanonicalName(*function);
+
+            if (hasTimeZoneArgument(*function, name))
+            {
+                /// The interval of `toStartOfInterval(time, INTERVAL 1 DAY, 'America/New_York')` is in this time zone too.
+                for (const auto & argument : function->arguments->children)
+                {
+                    if (isIntervalLiteral(argument))
+                        continue;
+                    if (auto res = find(argument))
+                        return res;
+                }
+                return {};
+            }
+
+            if (!functions_without_calendar.contains(name) && !isAggregateFunctionWithoutCalendar(function->name))
                 return function->name;
         }
         else if (const auto * identifier = ast->as<ASTIdentifier>())

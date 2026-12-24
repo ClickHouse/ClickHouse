@@ -100,6 +100,8 @@ def test_partition_key_with_hidden_time_zone(start_cluster):
     for table, column, key, value, has_partition in (
         ("of_string", "v String", "toUnixTimestamp(v)", "'2026-11-15 12:00:00'", True),
         ("of_number", "v UInt64", "fromUnixTimestamp(v, '%Y%m%d')", "1796086800", True),
+        # A string that names a time zone, which is not an argument for a time zone.
+        ("of_text", "v DateTime", "concat(v, 'UTC')", "1796086800", True),
         (
             "of_constant",
             "v UInt64",
