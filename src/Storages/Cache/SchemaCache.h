@@ -52,6 +52,8 @@ public:
         std::optional<ColumnsDescription> columns;
         std::optional<size_t> num_rows;
         time_t registration_time{};
+        /// The hash of the column names `num_rows` was counted with, for the formats whose number of rows depends on them.
+        std::optional<UInt128> num_rows_column_names_hash;
     };
 
     using LastModificationTimeGetter = std::function<std::optional<time_t>()>;
@@ -61,18 +63,19 @@ public:
     /// Add/update many keys with the same schema (usually used for globs)
     void addManyColumns(const Keys & keys, const ColumnsDescription & columns);
 
-    /// Add new key or update existing with number of rows
-    void addNumRows(const Key & key, size_t num_rows);
+    /// Add new key or update existing with number of rows counted with the column names of the given hash
+    void addNumRows(const Key & key, size_t num_rows, std::optional<UInt128> num_rows_column_names_hash = std::nullopt);
 
     std::optional<ColumnsDescription> tryGetColumns(const Key & key, LastModificationTimeGetter get_last_mod_time = {});
-    std::optional<size_t> tryGetNumRows(const Key & key, LastModificationTimeGetter get_last_mod_time = {});
+    /// The number of rows, if it was counted with the column names of the same hash.
+    std::optional<size_t> tryGetNumRows(const Key & key, LastModificationTimeGetter get_last_mod_time = {}, std::optional<UInt128> num_rows_column_names_hash = std::nullopt);
 
     void clear();
 
     std::unordered_map<Key, SchemaInfo, SchemaCache::KeyHash> getAll();
 
 private:
-    void addUnlocked(const Key & key, const std::optional<ColumnsDescription> & columns, std::optional<size_t> num_rows);
+    void addUnlocked(const Key & key, const std::optional<ColumnsDescription> & columns, std::optional<size_t> num_rows, std::optional<UInt128> num_rows_column_names_hash = std::nullopt);
     std::optional<SchemaInfo> tryGetImpl(const Key & key, LastModificationTimeGetter get_last_mod_time);
     void checkOverflow();
 
