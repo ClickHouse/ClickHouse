@@ -19,6 +19,7 @@ namespace DB
 {
 namespace Setting
 {
+    extern const SettingsBool optimize_and_compare_chain;
     extern const SettingsBool use_primary_key;
 }
 }
@@ -35,26 +36,81 @@ void addFilterOnTop(QueryPlan::Node & join_node, size_t child_idx, QueryPlan::No
 namespace
 {
 
-using SubstitutionMap = UnorderedMapWithMemoryTracking<std::string, ColumnWithTypeAndName>;
-
-/// Equi-key pairs, left first. Differing types are skipped: the JOIN casts them itself
-VectorWithMemoryTracking<std::pair<JoinActionRef, JoinActionRef>> getEquiJoinKeyPairs(const JoinOperator & join_operator)
+/// kinds of conditions on a column, a bit mask
+enum ConditionKind : UInt8
 {
-    VectorWithMemoryTracking<std::pair<JoinActionRef, JoinActionRef>> pairs;
+    UpperBound = 1,
+    LowerBound = 2,
+    OtherCondition = 4,
+    AnyCondition = 7,
+};
+
+/// the kind of a condition for its argument that is the column
+UInt8 getConditionKind(const ActionsDAG::Node & condition, size_t column_argument)
+{
+    const auto & name = condition.function_base->getName();
+    if (name == "equals")
+        return UpperBound | LowerBound;
+    if (name == "less" || name == "lessOrEquals")
+        return column_argument == 0 ? UpperBound : LowerBound;
+    if (name == "greater" || name == "greaterOrEquals")
+        return column_argument == 0 ? LowerBound : UpperBound;
+    return OtherCondition;
+}
+
+struct Link
+{
+    ColumnWithTypeAndName column;
+    /// conditions on the source column that hold for this column too
+    UInt8 kinds = AnyCondition;
+};
+
+using Links = UnorderedMapWithMemoryTracking<std::string, Link>;
+
+struct KeyPair
+{
+    JoinActionRef left;
+    JoinActionRef right;
+    /// conditions on the left key that hold for the right key, and the reverse
+    UInt8 left_to_right = AnyCondition;
+    UInt8 right_to_left = AnyCondition;
+};
+
+/// Key pairs, left first. Differing types are skipped: the JOIN casts them itself.
+/// An inequality passes only the bounds of its direction: for l < r an upper bound of r bounds l
+VectorWithMemoryTracking<KeyPair> getJoinKeyPairs(const JoinOperator & join_operator)
+{
+    VectorWithMemoryTracking<KeyPair> pairs;
     for (const auto & predicate : join_operator.expression)
     {
         auto [predicate_op, lhs, rhs] = predicate.asBinaryPredicate();
-        if (predicate_op != JoinConditionOperator::Equals && predicate_op != JoinConditionOperator::NullSafeEquals)
+        UInt8 forward = AnyCondition;
+        if (predicate_op == JoinConditionOperator::Less || predicate_op == JoinConditionOperator::LessOrEquals)
+            forward = LowerBound;
+        else if (predicate_op == JoinConditionOperator::Greater || predicate_op == JoinConditionOperator::GreaterOrEquals)
+            forward = UpperBound;
+        else if (predicate_op != JoinConditionOperator::Equals && predicate_op != JoinConditionOperator::NullSafeEquals)
             continue;
 
+        UInt8 backward = forward == AnyCondition ? forward : forward ^ (UpperBound | LowerBound);
+        if (forward != AnyCondition)
+        {
+            /// a residual condition runs after ANY picks a row, and the bounds need one order for both comparisons
+            if (join_operator.strictness != JoinStrictness::All || !predicate.getNode()->function_base->getComparisonOrderDomain().isValid())
+                continue;
+        }
+
         if (lhs.fromRight() && rhs.fromLeft())
+        {
             std::swap(lhs, rhs);
+            std::swap(forward, backward);
+        }
         else if (!lhs.fromLeft() || !rhs.fromRight())
             continue;
 
         if (!lhs.getColumn().type->equals(*rhs.getColumn().type))
             continue;
-        pairs.emplace_back(lhs, rhs);
+        pairs.emplace_back(lhs, rhs, forward, backward);
     }
     return pairs;
 }
@@ -93,8 +149,56 @@ const FilterStep * findFilterBelow(const QueryPlan::Node * node)
     return found ? typeid_cast<const FilterStep *>(found->step.get()) : nullptr;
 }
 
-/// Columns the target's read can prune by: a MergeTree primary key, or join keys the source skips data by
-NameSet getTargetPrunableColumns(const QueryPlan::Node * target_root, const SubstitutionMap & substitution)
+/// The read of such a side derives the bounds of comparison chains for its index analysis
+bool readDerivesChainBounds(const QueryPlan::Node * root)
+{
+    const auto * read = walkDown(root, [](const auto * n)
+    {
+        return typeid_cast<const ReadFromMergeTree *>(n->step.get()) != nullptr;
+    });
+    return read && typeid_cast<const ReadFromMergeTree &>(*read->step).getContext()->getSettingsRef()[Setting::optimize_and_compare_chain];
+}
+
+using PrunableColumns = UnorderedMapWithMemoryTracking<std::string, UInt8>;
+
+/// A bound on a column that the target filter compares with a key column bounds the key: the read derives it
+void addColumnsComparedWithKeys(const QueryPlan::Node * target_root, PrunableColumns & columns)
+{
+    const auto * filter_node = walkDown(target_root, [](const auto * n)
+    {
+        return typeid_cast<const FilterStep *>(n->step.get()) != nullptr;
+    });
+    if (!filter_node)
+        return;
+
+    const auto & filter = typeid_cast<const FilterStep &>(*filter_node->step);
+    const auto * filter_root = filter.getExpression().tryFindInOutputs(filter.getFilterColumnName());
+    if (!filter_root)
+        return;
+
+    PrunableColumns compared;
+    for (const auto * atom : ActionsDAG::extractConjunctionAtoms(filter_root))
+    {
+        if (atom->type != ActionsDAG::ActionType::FUNCTION || atom->children.size() != 2
+            || !atom->function_base->getComparisonOrderDomain().isValid()
+            || !std::ranges::all_of(atom->children, [](const auto * child) { return child->type == ActionsDAG::ActionType::INPUT; }))
+            continue;
+
+        for (size_t key_argument = 0; key_argument < 2; ++key_argument)
+        {
+            const auto key = resolveDown(filter_node->children.front(), atom->children[key_argument]->result_name, /*stop_at_filter=*/false);
+            const auto other = resolveDown(filter_node->children.front(), atom->children[1 - key_argument]->result_name, /*stop_at_filter=*/false);
+            if (key && other && columns.contains(*key))
+                compared[*other] |= getConditionKind(*atom, key_argument);
+        }
+    }
+    for (const auto & [name, kinds] : compared)
+        columns[name] |= kinds;
+}
+
+/// Columns the target's read can prune by, with the kinds of conditions that prune:
+/// a MergeTree primary key, or join keys the source skips data by
+PrunableColumns getTargetPrunableColumns(const QueryPlan::Node * target_root, const Links & substitution)
 {
     const auto * read = walkDown(target_root, [](const auto * n)
     {
@@ -108,20 +212,24 @@ NameSet getTargetPrunableColumns(const QueryPlan::Node * target_root, const Subs
         /// Without `use_primary_key` the copy would just be a full scan filter
         if (!merge_tree->getContext()->getSettingsRef()[Setting::use_primary_key])
             return {};
-        const auto & primary_key = merge_tree->getStorageMetadata()->getPrimaryKey();
-        return NameSet(primary_key.column_names.begin(), primary_key.column_names.end());
+        PrunableColumns result;
+        for (const auto & name : merge_tree->getStorageMetadata()->getPrimaryKey().column_names)
+            result[name] = AnyCondition;
+        if (readDerivesChainBounds(target_root))
+            addColumnsComparedWithKeys(target_root, result);
+        return result;
     }
 
     const auto & source = dynamic_cast<const SourceStepWithFilterBase &>(*read->step);
     const auto & header = *source.getOutputHeader();
-    NameSet result;
-    for (const auto & [_, target_column] : substitution)
+    PrunableColumns result;
+    for (const auto & [_, link] : substitution)
     {
-        const auto name = resolveDown(target_root, target_column.name, /*stop_at_filter=*/false);
+        const auto name = resolveDown(target_root, link.column.name, /*stop_at_filter=*/false);
         if (!name || result.contains(*name))
             continue;
         if (const auto * column = header.findByName(*name); column && source.canSkipDataByFilterOn(*column))
-            result.insert(*name);
+            result[*name] = AnyCondition;
     }
     return result;
 }
@@ -129,19 +237,23 @@ NameSet getTargetPrunableColumns(const QueryPlan::Node * target_root, const Subs
 /// Worth copying only when every substituted key is a prunable column of the target
 bool atomCanPruneTarget(
     const QueryPlan::Node * target_root,
-    const NameSet & prunable_columns,
+    const PrunableColumns & prunable_columns,
     const ActionsDAG::Node * atom,
-    const SubstitutionMap & substitution)
+    const Links & substitution)
 {
-    for (const auto * child : atom->children)
+    for (size_t i = 0; i < atom->children.size(); ++i)
     {
+        const auto * child = atom->children[i];
         if (child->type != ActionsDAG::ActionType::INPUT)
             continue;
         const auto it = substitution.find(child->result_name);
         if (it == substitution.end())
             return false;
-        const auto target_column = resolveDown(target_root, it->second.name, /*stop_at_filter=*/false);
-        if (!target_column || !prunable_columns.contains(*target_column))
+        const auto target_column = resolveDown(target_root, it->second.column.name, /*stop_at_filter=*/false);
+        if (!target_column)
+            return false;
+        const auto prunable = prunable_columns.find(*target_column);
+        if (prunable == prunable_columns.end() || !(prunable->second & getConditionKind(*atom, i)))
             return false;
     }
     return true;
@@ -165,7 +277,7 @@ UnorderedSetWithMemoryTracking<std::string> collectTargetAtoms(const QueryPlan::
 
 /// Shapes `KeyCondition` can turn into a key atom. `IN` with a constant set gives ranges just like
 /// a comparison does
-bool atomSafelySubstitutable(const ActionsDAG::Node * node, const SubstitutionMap & sub)
+bool atomSafelySubstitutable(const ActionsDAG::Node * node, const Links & sub)
 {
     if (!node || node->type != ActionsDAG::ActionType::FUNCTION || !node->function_base)
         return false;
@@ -185,8 +297,9 @@ bool atomSafelySubstitutable(const ActionsDAG::Node * node, const SubstitutionMa
         return false;
 
     size_t substituted_keys = 0;
-    for (const auto * child : node->children)
+    for (size_t i = 0; i < node->children.size(); ++i)
     {
+        const auto * child = node->children[i];
         if (child->type == ActionsDAG::ActionType::INPUT)
         {
             const auto it = sub.find(child->result_name);
@@ -194,7 +307,13 @@ bool atomSafelySubstitutable(const ActionsDAG::Node * node, const SubstitutionMa
                 return false;
             /// Substituting a column of another type would change the atom, and `FunctionIn`
             /// rejects a left argument that does not match the type the set was built with
-            if (!it->second.type->equals(*child->result_type))
+            if (!it->second.column.type->equals(*child->result_type))
+                return false;
+            /// across an inequality only a bound of its direction holds, in the order of that inequality
+            const auto kind = getConditionKind(*node, i);
+            if ((it->second.kinds & kind) != kind)
+                return false;
+            if (it->second.kinds != AnyCondition && !node->function_base->getComparisonOrderDomain().isValid())
                 return false;
             ++substituted_keys;
         }
@@ -247,7 +366,7 @@ size_t tryPropagateToSide(
     size_t target_idx,
     QueryPlan::Node * source_root,
     const FilterStep * source_filter,
-    const SubstitutionMap & substitution,
+    const Links & substitution,
     QueryPlan::Nodes & nodes)
 {
     auto * target_root = join_node->children[target_idx];
@@ -257,11 +376,15 @@ size_t tryPropagateToSide(
     if (prunable_columns.empty())
         return 0;
 
-    SubstitutionMap filter_level_sub;
-    for (const auto & [join_name, target_col] : substitution)
+    Links filter_level_sub;
+    UnorderedMapWithMemoryTracking<std::string, ColumnWithTypeAndName> filter_level_columns;
+    for (const auto & [join_name, link] : substitution)
     {
         if (auto filter_name = resolveDown(source_root, join_name, /*stop_at_filter=*/true))
-            filter_level_sub[*filter_name] = target_col;
+        {
+            filter_level_sub[*filter_name] = link;
+            filter_level_columns[*filter_name] = link.column;
+        }
     }
 
     const auto & src_dag = source_filter->getExpression();
@@ -279,7 +402,7 @@ size_t tryPropagateToSide(
     if (propagatable.empty())
         return 0;
 
-    auto propagated_dag = ActionsDAG::buildFilterActionsDAG(propagatable, filter_level_sub, /*single_output_condition_node=*/true);
+    auto propagated_dag = ActionsDAG::buildFilterActionsDAG(propagatable, filter_level_columns, /*single_output_condition_node=*/true);
     if (!propagated_dag)
         return 0;
     propagated_dag->deduplicateSubtrees();
@@ -330,22 +453,26 @@ size_t tryPropagatePredicateAcrossEquiJoin(QueryPlan::Node * parent_node, QueryP
         return 0;
 
     /// Only this join's keys: pushdown has already sunk any usable filter below a nested join
-    auto equi_pairs = getEquiJoinKeyPairs(op);
-    if (equi_pairs.empty())
+    auto key_pairs = getJoinKeyPairs(op);
+    if (key_pairs.empty())
         return 0;
 
     /// Both the source and the target filters are below the join, so `join_use_nulls`, which changes only the join output, does not matter
-    SubstitutionMap l_to_r;
-    SubstitutionMap r_to_l;
+    Links l_to_r;
+    Links r_to_l;
     /// The substituted column must be in the child's header; for `ON l.k = r.k + 1` it is not
     const auto & left_header  = *parent_node->children[0]->step->getOutputHeader();
     const auto & right_header = *parent_node->children[1]->step->getOutputHeader();
-    for (const auto & [lhs, rhs] : equi_pairs)
+    const bool chains_to_left = readDerivesChainBounds(parent_node->children[0]);
+    const bool chains_to_right = readDerivesChainBounds(parent_node->children[1]);
+    for (const auto & [lhs, rhs, left_to_right, right_to_left] : key_pairs)
     {
-        if (right_header.has(rhs.getColumn().name))
-            l_to_r[lhs.getColumnName()] = rhs.getColumn();
-        if (left_header.has(lhs.getColumn().name))
-            r_to_l[rhs.getColumnName()] = lhs.getColumn();
+        /// an equality passes more than an inequality of the same key, keep it
+        const bool is_equality = left_to_right == AnyCondition;
+        if (right_header.has(rhs.getColumn().name) && (is_equality || (chains_to_right && !l_to_r.contains(lhs.getColumnName()))))
+            l_to_r[lhs.getColumnName()] = {rhs.getColumn(), left_to_right};
+        if (left_header.has(lhs.getColumn().name) && (is_equality || (chains_to_left && !r_to_l.contains(rhs.getColumnName()))))
+            r_to_l[rhs.getColumnName()] = {lhs.getColumn(), right_to_left};
     }
 
     /// LEFT keeps unmatched left rows, so only L->R is safe there; mirrored for RIGHT, both for INNER
