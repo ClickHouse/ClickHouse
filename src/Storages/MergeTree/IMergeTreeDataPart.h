@@ -3,6 +3,7 @@
 #include "config.h"
 
 #include <array>
+#include <optional>
 #include <string_view>
 
 #include <Common/CacheBase.h>
@@ -37,7 +38,6 @@
 #include <Storages/MergeTree/MergeTreePartition.h>
 #include <Storages/MergeTree/PatchParts/PatchPartIndex.h>
 #include <Storages/MergeTree/PartDirIntent.h>
-#include <Storages/MergeTree/UniqueKey/DeleteBitmap.h>
 #include <Storages/MergeTree/VectorSimilarityIndexCache.h>
 #include <Storages/Statistics/Statistics.h>
 #include <base/defines.h>
@@ -251,6 +251,11 @@ public:
     void writeMetadataVersion(ContextPtr local_context, int32_t metadata_version, bool sync);
 
     const NamesAndTypesList & getColumns() const { return shared_part_columns->columns; }
+
+    /// The hash (see `ReplicatedMergeTreePartHeader`) of the `columns.txt` of the part as stored, set only when the
+    /// part was loaded from a `columns.txt` with a type that `getStoredDataType` reads under another name, so that
+    /// `getColumns` no longer gives the text of the file.
+    const std::optional<std::array<char, 16>> & getLegacyColumnsHash() const { return legacy_columns_hash; }
     const ColumnsDescription & getColumnsDescription() const { return *shared_part_columns->columns_description; }
     const ColumnsDescription & getColumnsDescriptionWithCollectedNested() const { return *shared_part_columns->columns_description_with_collected_nested; }
     const ColumnsSubstreams & getColumnsSubstreams() const { return *columns_substreams; }
@@ -400,6 +405,10 @@ public:
     /// FIXME Why do we need this flag? What's difference from Temporary and DeleteOnDestroy state? Can we get rid of this?
     bool is_temp = false;
     std::atomic<bool> is_removed = false;
+
+    /// The commit records the removal of the parts this one replaces, so it syncs this part first, under the parts lock.
+    /// The merge or mutation that sets it syncs the files it writes itself, so that the commit finds them clean.
+    bool sync_before_commit = false;
 
     /// This type and the field remove_tmp_policy is used as a hint
     /// to help avoid communication with keeper when temporary part is deleting.
@@ -735,6 +744,9 @@ public:
     SSTFileReaderPtr getOrOpenSSTReader() const;
 #endif
 
+    /// The index of the part's `delete_bitmaps.packed`, read on first use; nullptr if the part has none.
+    const PackedFilesReader * getDeleteBitmapsPackReader() const;
+
     /// UNIQUE KEY — cache-key identity for this part. Prefers the part's
     /// UUID when set (stable across ATTACH / rename); falls back to
     /// disk:path otherwise (unique within the process, sufficient for an
@@ -939,6 +951,11 @@ private:
     mutable std::mutex statistics_reader_mutex;
     mutable std::unique_ptr<PackedFilesReader> statistics_reader TSA_GUARDED_BY(statistics_reader_mutex);
 
+    mutable std::mutex delete_bitmaps_pack_mutex;
+    /// TODO(unique-key): reduce its memory, 80 bytes or more per bitmap: `DeleteBitmapStore` could keep each bitmap's offset
+    /// and size in the link it already has.
+    mutable std::unique_ptr<PackedFilesReader> delete_bitmaps_pack_reader TSA_GUARDED_BY(delete_bitmaps_pack_mutex);
+
 protected:
     /// Total size on disk, not only columns. May not contain size of
     /// checksums.txt and columns.txt. 0 - if not counted;
@@ -1005,6 +1022,9 @@ private:
     /// to) the per-table cache in `MergeTreeData`, see `SharedPartColumns.h`. The holder makes the
     /// reference accounting impossible to bypass (see `SharedPartColumnsHolder`).
     SharedPartColumnsHolder shared_part_columns;
+
+    /// See `getLegacyColumnsHash`.
+    std::optional<std::array<char, 16>> legacy_columns_hash;
 
     /// List of substreams in order of serialization/deserialization for each column.
     /// Shared across parts of the table with the same substreams. Never null.

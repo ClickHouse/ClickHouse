@@ -16,7 +16,7 @@
 #include <Disks/WriteMode.h>
 #include <Core/BackgroundSchedulePool.h>
 #include <Interpreters/Context.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 
 #include <cstddef>
 #include <memory>
@@ -629,7 +629,7 @@ bool MetadataStorageFromPlainRewritableObjectStorage::loadRemoteLayout(
             directories.clear();
             std::mutex directories_mutex;
 
-            auto list_shard = [&](const std::string & prefix, std::optional<std::string> start_after, bool stop_at_alphabet)
+            auto list_shard = [&](const std::string & prefix, const std::optional<std::string> & start_after, bool stop_at_alphabet)
             {
                 std::vector<DirectoryObject> shard;
                 for (auto iterator = object_storage->iterate(prefix, 0, /*with_tags=*/ false, start_after); iterator->isValid(); iterator->next())
@@ -929,7 +929,10 @@ bool MetadataStorageFromPlainRewritableObjectStorage::loadRemoteLayout(
             continue;
         }
 
-        remote_layout[std::move(result.local_path)] = std::move(result.info);
+        /// The logical path in `prefix.path` ends with a slash, while the directories reused from the base above are keyed
+        /// by the normalized path. Key both the same way, so that two `prefix.path` objects claiming the same directory
+        /// (written by different servers sharing the disk) collapse into one entry instead of being recorded twice.
+        remote_layout[pathToGenericString(normalizePath(result.local_path))] = std::move(result.info);
     }
 
     /// Root folder is a special case. Files are stored as /__root/{file-name}, unless the root has switched to the explicit file list.

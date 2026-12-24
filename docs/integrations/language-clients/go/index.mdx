@@ -94,9 +94,9 @@ func connect() (driver.Conn, error) {
             Debugf: func(format string, v ...interface{}) {
                 fmt.Printf(format, v)
             },
-            TLS: &tls.Config{
-                InsecureSkipVerify: true,
-            },
+            // Checks the server certificate with the root CAs of the system.
+            // A ClickHouse Cloud certificate passes this check.
+            TLS: &tls.Config{},
         })
     )
 
@@ -168,7 +168,7 @@ clickhouse-go gives you two independent choices: **which API** to use and **whic
 |  | **TCP** (Native protocol, port 9000/9440) | **HTTP** (port 8123/8443) |
 |:---|:---:|:---:|
 | **ClickHouse API** (`clickhouse.Open`) | Default — best performance | Set `Protocol: clickhouse.HTTP` |
-| **`database/sql` API** (`OpenDB` / `sql.Open`) | `clickhouse://host:9000` | `http://host:8123` |
+| **`database/sql` API** (`OpenDB` / `sql.Open`) | `clickhouse://host:9440?secure=true` | `https://host:8443?secure=true` |
 
 **Choosing an API:** Pick the ClickHouse API for maximum performance and the full feature set (progress callbacks, columnar inserts, rich type support). Pick `database/sql` when you need to integrate with ORMs or tools that expect a standard Go database interface.
 
