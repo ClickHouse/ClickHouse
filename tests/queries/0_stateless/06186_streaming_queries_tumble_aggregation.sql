@@ -71,6 +71,11 @@ SELECT windowStart(), k, count()
 FROM t_tumble_aggregation_late_keys STREAM WATERMARK FOR ts AS ts TUMBLE INTERVAL 1 MINUTE GROUP BY k LIMIT 1
 SETTINGS max_block_size = 1, max_threads = 1, max_rows_to_group_by = 2;
 
+-- The same when all late rows come in one block.
+SELECT windowStart(), k, count()
+FROM t_tumble_aggregation_late_keys STREAM WATERMARK FOR ts AS ts TUMBLE INTERVAL 1 MINUTE GROUP BY k LIMIT 1
+SETTINGS max_block_size = 65536, max_threads = 1, max_rows_to_group_by = 2;
+
 -- max_rows_to_group_by also holds while the watermark stands still: all rows are of one time, so no window is closed.
 CREATE TABLE t_tumble_aggregation_keys (ts DateTime('UTC'), k UInt64)
 ENGINE = MergeTree ORDER BY tuple()

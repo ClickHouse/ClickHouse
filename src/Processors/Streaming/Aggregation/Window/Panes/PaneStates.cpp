@@ -44,6 +44,14 @@ VectorWithMemoryTracking<ClosedPane> PaneStates::closeAllPanes()
     return closed_panes;
 }
 
+ClosedPane PaneStates::aggregateClosedPane(Int64 pane, const Columns & columns, size_t rows) const
+{
+    /// The rows go to the second phase right away, so their keys do not count toward the limit of the open panes.
+    StatesTable table(params, std::make_shared<KeysCounter>(/*max_keys_=*/0));
+    table.addRows(columns, rows);
+    return ClosedPane{pane, table.convertToChunks()};
+}
+
 bool PaneStates::isPaneClosed(Int64 pane, Int64 watermark) const
 {
     return addTimeUnits(pane, grid.pane) <= watermark;

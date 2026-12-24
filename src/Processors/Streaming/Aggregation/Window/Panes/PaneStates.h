@@ -29,6 +29,7 @@ public:
     StatesTable & getOrCreatePane(Int64 pane);
     std::optional<ClosedPane> tryCloseOldestPane(Int64 watermark);
     VectorWithMemoryTracking<ClosedPane> closeAllPanes();
+    [[nodiscard]] ClosedPane aggregateClosedPane(Int64 pane, const Columns & columns, size_t rows) const;
 
     [[nodiscard]] bool isPaneClosed(Int64 pane, Int64 watermark) const;
     [[nodiscard]] bool empty() const;

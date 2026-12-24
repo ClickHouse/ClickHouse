@@ -59,16 +59,6 @@ VectorWithMemoryTracking<PaneRows> splitRowsByPane(const Columns & columns, Colu
     return panes;
 }
 
-void addRowsToPanes(Chunk chunk, PaneStates & pane_states)
-{
-    if (!chunk.hasRows())
-        return;
-
-    const auto pane_start_column = extractPaneStartColumn(chunk);
-    for (const auto & pane : splitRowsByPane(chunk.getColumns(), assert_cast<const ColumnInt64 &>(*pane_start_column).getData()))
-        pane_states.getOrCreatePane(pane.pane_start).addRows(pane.columns, pane.num_rows);
-}
-
 void pushClosedPane(ClosedPane closed_pane, PendingChunks & pending_outputs)
 {
     for (auto & chunk : closed_pane.chunks)
@@ -77,10 +67,19 @@ void pushClosedPane(ClosedPane closed_pane, PendingChunks & pending_outputs)
     pending_outputs.append_range(closed_pane.chunks | std::views::as_rvalue);
 }
 
-void flushClosedPanes(PaneStates & pane_states, Int64 watermark, PendingChunks & pending_outputs)
+void addRowsToPanes(Chunk chunk, PaneStates & pane_states, const std::optional<Int64> & last_watermark, PendingChunks & pending_outputs)
 {
-    while (auto closed_pane = pane_states.tryCloseOldestPane(watermark))
-        pushClosedPane(std::move(*closed_pane), pending_outputs);
+    if (!chunk.hasRows())
+        return;
+
+    const auto pane_start_column = extractPaneStartColumn(chunk);
+    for (const auto & pane : splitRowsByPane(chunk.getColumns(), assert_cast<const ColumnInt64 &>(*pane_start_column).getData()))
+    {
+        if (last_watermark && pane_states.isPaneClosed(pane.pane_start, *last_watermark))
+            pushClosedPane(pane_states.aggregateClosedPane(pane.pane_start, pane.columns, pane.num_rows), pending_outputs);
+        else
+            pane_states.getOrCreatePane(pane.pane_start).addRows(pane.columns, pane.num_rows);
+    }
 }
 
 void flushAllPanes(PaneStates & pane_states, PendingChunks & pending_outputs)
@@ -178,11 +177,7 @@ void PaneAggregationTransform::work()
     }
     else
     {
-        addRowsToPanes(std::move(*pending_input), pane_states);
-
-        if (last_watermark)
-            flushClosedPanes(pane_states, *last_watermark, pending_outputs);
-
+        addRowsToPanes(std::move(*pending_input), pane_states, last_watermark, pending_outputs);
         pending_input.reset();
     }
 }
