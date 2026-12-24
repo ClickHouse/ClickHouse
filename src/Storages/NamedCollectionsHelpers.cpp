@@ -14,6 +14,8 @@
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTSetQuery.h>
+#include <Parsers/ASTTablesInSelectQuery.h>
+#include <Parsers/ASTExpressionList.h>
 #include <Storages/StorageFactory.h>
 #include <Storages/checkAndGetLiteralArgument.h>
 #include <TableFunctions/TableFunctionFactory.h>
@@ -586,14 +588,26 @@ std::optional<std::string> tryGetUsedNamedCollectionName(const String & engine_n
 namespace
 {
 
-void collectNestedTableFunctionNamedCollections(const ASTPtr & ast, std::vector<String> & collection_names)
+/// `in_table_position` tells whether `ast` stands where a table function can be: the root of the walk,
+/// an argument of a table function (a nested target such as `remote('addr', url(nc, ...))`), or the
+/// table expression of a `SELECT` (the `FROM` of `view(SELECT ...)`). Elsewhere a function with the name
+/// of a table function is an ordinary function call - e.g. `url(nc)` calling a lambda named `url` in
+/// the stored `SELECT` of `view` - and does not reference a collection.
+void collectNestedTableFunctionNamedCollections(const ASTPtr & ast, std::vector<String> & collection_names, bool in_table_position = true)
 {
     if (!ast)
         return;
 
-    if (const auto * function = ast->as<ASTFunction>();
-        function && function->arguments && TableFunctionFactory::instance().isTableFunctionName(function->name))
+    bool children_in_table_position = false;
+    if (ast->as<ASTExpressionList>())
+        children_in_table_position = in_table_position;
+    else if (ast->as<ASTTableExpression>())
+        children_in_table_position = true;
+
+    if (const auto * function = ast->as<ASTFunction>(); function && function->arguments && in_table_position
+        && TableFunctionFactory::instance().isTableFunctionName(function->name))
     {
+        children_in_table_position = true;
         /// Decided from the AST, exactly like the engine arguments of a lazily loaded table, and not from
         /// whether a collection with that name exists right now: a target persisted while its collection
         /// was missing (after a drop with `check_named_collection_dependencies = 0`) resolves it at read
@@ -606,7 +620,7 @@ void collectNestedTableFunctionNamedCollections(const ASTPtr & ast, std::vector<
     }
 
     for (const auto & child : ast->children)
-        collectNestedTableFunctionNamedCollections(child, collection_names);
+        collectNestedTableFunctionNamedCollections(child, collection_names, children_in_table_position);
 }
 
 }
