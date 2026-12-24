@@ -42,6 +42,15 @@ public:
         return is_injective;
     }
 
+    /// An implementation that is not stable declares `static constexpr FunctionStability stability`.
+    [[nodiscard]] FunctionStability getStability(const ColumnsWithTypeAndName &) const override
+    {
+        if constexpr (requires { Impl::stability; })
+            return Impl::stability;
+        else
+            return FunctionStability::Stable;
+    }
+
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override
     {
         return true;

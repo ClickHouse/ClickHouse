@@ -171,6 +171,8 @@ public:
     [[nodiscard]] bool useDefaultImplementationForNulls() const override { return false; }
     [[nodiscard]] bool isDeterministic() const override { return executable_function->getConfiguration().is_deterministic; }
     [[nodiscard]] bool isDeterministicInScopeOfQuery() const override { return executable_function->getConfiguration().is_deterministic; }
+    /// Even a function that is declared deterministic is defined by a script and a configuration, which can be replaced.
+    [[nodiscard]] FunctionStability getStability(const ColumnsWithTypeAndName &) const override { return FunctionStability::DependsOnUserDefinedObject; }
 
     [[nodiscard]] DataTypePtr getReturnTypeImpl(const DataTypes &) const override
     {

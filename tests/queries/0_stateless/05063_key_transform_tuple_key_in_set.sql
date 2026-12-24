@@ -1,3 +1,6 @@
+-- The keys below convert to or from a text, which depends on the settings of a query.
+SET allow_unstable_functions_in_keys = 1;
+
 -- A Tuple-typed key column wrapped in a key transform: `k IN (<tuple literal>)` builds the set
 -- unpacked, one column per tuple element, so key analysis must re-pack it against the transform's
 -- input type. Master raises TYPE_MISMATCH on that layout, or silently returns a wrong count where the

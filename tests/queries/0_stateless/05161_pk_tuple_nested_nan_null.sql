@@ -1,3 +1,6 @@
+-- The keys below convert to or from a text, which depends on the settings of a query.
+SET allow_unstable_functions_in_keys = 1;
+
 -- A `NULL` or a `NaN` nested in a `Tuple` constant makes a comparison against that constant "not
 -- true" for every row - `NULL` for a `NULL` element, false for a `NaN` one - while in key order the
 -- constant has a definite position. A `NaN` nested in a `Tuple` key value is the mirror case: the

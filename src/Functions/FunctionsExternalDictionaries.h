@@ -240,6 +240,7 @@ public:
     bool isVariadic() const override { return true; }
 
     bool isDeterministic() const override { return false; }
+    FunctionStability getStability(const ColumnsWithTypeAndName &) const override { return FunctionStability::DependsOnUserDefinedObject; }
 
     bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
@@ -421,6 +422,7 @@ public:
     }
 
     bool isDeterministic() const override { return false; }
+    FunctionStability getStability(const ColumnsWithTypeAndName &) const override { return FunctionStability::DependsOnUserDefinedObject; }
 
     bool isInjective(const ColumnsWithTypeAndName & sample_columns) const override
     {
@@ -1011,6 +1013,7 @@ private:
     [[nodiscard]] bool canBeExecutedOnDefaultArguments() const override { return impl.canBeExecutedOnDefaultArguments(); }
 
     [[nodiscard]] bool isDeterministic() const override { return false; }
+    [[nodiscard]] FunctionStability getStability(const ColumnsWithTypeAndName &) const override { return FunctionStability::DependsOnUserDefinedObject; }
 
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
@@ -1160,6 +1163,7 @@ private:
     bool useDefaultImplementationForNulls() const override { return false; }
 
     bool isDeterministic() const override { return false; }
+    FunctionStability getStability(const ColumnsWithTypeAndName &) const override { return FunctionStability::DependsOnUserDefinedObject; }
 
     ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return {0, 1}; }
 
@@ -1345,6 +1349,7 @@ private:
     bool useDefaultImplementationForConstants() const final { return true; }
     ColumnNumbers getArgumentsThatAreAlwaysConstant() const final { return {0}; }
     bool isDeterministic() const override { return false; }
+    FunctionStability getStability(const ColumnsWithTypeAndName &) const override { return FunctionStability::DependsOnUserDefinedObject; }
 
     /// Documentation-only — returns an array of ancestor keys from a
     /// hierarchical dictionary. The key column type matches the dictionary's
@@ -1418,6 +1423,7 @@ private:
     bool useDefaultImplementationForConstants() const final { return true; }
     ColumnNumbers getArgumentsThatAreAlwaysConstant() const final { return {0}; }
     bool isDeterministic() const override { return false; }
+    FunctionStability getStability(const ColumnsWithTypeAndName &) const override { return FunctionStability::DependsOnUserDefinedObject; }
 
     DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
     {
@@ -1505,6 +1511,7 @@ private:
     void checkArgumentsAccessOnBuild(const ColumnsWithTypeAndName & arguments) const override { helper.checkDictionaryAccess(arguments); }
 
     bool isDeterministic() const override { return false; }
+    FunctionStability getStability(const ColumnsWithTypeAndName &) const override { return FunctionStability::DependsOnUserDefinedObject; }
 
     ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
     {
@@ -1595,6 +1602,8 @@ public:
 
     bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
+    FunctionStability getStability(const ColumnsWithTypeAndName &) const override { return FunctionStability::DependsOnUserDefinedObject; }
+
     ExecutableFunctionPtr prepare(const ColumnsWithTypeAndName &) const override
     {
         return std::make_shared<FunctionDictGetDescendantsExecutable>(name, level, hierarchical_parent_to_child_index, helper);
@@ -1639,6 +1648,7 @@ public:
     ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return {0, 2}; }
 
     bool isDeterministic() const override { return false; }
+    FunctionStability getStability(const ColumnsWithTypeAndName &) const override { return FunctionStability::DependsOnUserDefinedObject; }
 
     /// Documentation-only — covers `dictGetDescendants` (variadic, with
     /// optional const-UInt level) and `dictGetChildren` (fixed level=1).

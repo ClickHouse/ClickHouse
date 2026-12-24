@@ -137,6 +137,8 @@ DROP TABLE t_int_division;
 
 -- `DateTime` types with other time zones are equal for `IDataType::equals`, but `toString` gives other values.
 DROP TABLE IF EXISTS t_time_zone;
+-- The text of a `DateTime` depends on `date_time_output_format`, so `toString` of it is allowed in a key only with this setting.
+SET allow_unstable_functions_in_keys = 1;
 CREATE TABLE t_time_zone (x UInt64) ENGINE = MergeTree PARTITION BY toString(tuple(x, toDateTime(1704067200, 'UTC'))) ORDER BY tuple();
 INSERT INTO t_time_zone VALUES (7);
 SELECT 'other time zone', count() FROM t_time_zone WHERE toString(tuple(x, toDateTime(1704067200, 'Asia/Tokyo'))) = toString(tuple(toUInt64(7), toDateTime(1704067200, 'Asia/Tokyo')));

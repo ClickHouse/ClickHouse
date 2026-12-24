@@ -91,6 +91,7 @@ public:
     /// whoever asks the built function - a predicate on its way to a shard, an index analysis - asks
     /// this one, and `IFunctionBase` answers `true` by default. `dictGet` overrides it here as well.
     bool isDeterministic() const override { return false; }
+    FunctionStability getStability(const ColumnsWithTypeAndName &) const override { return FunctionStability::DependsOnUserDefinedObject; }
 
     bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
@@ -121,6 +122,7 @@ public:
     }
 
     bool isDeterministic() const override { return false; }
+    FunctionStability getStability(const ColumnsWithTypeAndName &) const override { return FunctionStability::DependsOnUserDefinedObject; }
     String getName() const override { return function_name; }
 
     FunctionBasePtr buildImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &) const override;
