@@ -777,7 +777,10 @@ bool ASTSelectQuery::hasQueryParameters() const
 {
     if (!has_query_parameters.has_value())
     {
-        has_query_parameters = !analyzeReceiveQueryParams(make_intrusive<ASTSelectQuery>(*this)).empty();
+        /// A query parameter alias does not make a view parameterized: it is substituted at `CREATE VIEW`.
+        has_query_parameters
+            = !analyzeReceiveQueryParams(make_intrusive<ASTSelectQuery>(*this), /*include_deferred_expressions=*/ true, /*include_parametrised_aliases=*/ false)
+                   .empty();
     }
 
     return  has_query_parameters.value();
