@@ -406,6 +406,27 @@ TEST(MemoryTracker, UnenforcedAllocationIsNotCheckedByNextAllocation)
     });
 }
 
+/// The checked allocations that an unenforced allocation, e.g. by `operator new`, flushes with its own are checked by the
+/// next allocation.
+TEST(MemoryTracker, CheckedAllocationsFlushedByUnenforcedAllocationAreCheckedByNextAllocation)
+{
+    MemoryTrackerHierarchy hierarchy;
+    hierarchy.process.setHardLimit(MB);
+
+    runInThread(hierarchy, [&](MemoryTracker &)
+    {
+        DB::CurrentThread::get().untracked_memory_limit = MB;
+        /// Each checked allocation stays in the batch, and the unenforced one fills it, so the batch is flushed without a check.
+        for (int round = 0; round < 2; ++round)
+        {
+            std::ignore = CurrentMemoryTracker::alloc(3 * MB / 4);
+            std::ignore = CurrentMemoryTracker::allocNoThrow(MB / 2);
+        }
+        expectMemoryLimitExceeded(1);
+        std::ignore = CurrentMemoryTracker::free(5 * MB / 2);
+    });
+}
+
 /// The unchecked flushes of a thread do not follow it into the next group it attaches to.
 TEST(MemoryTracker, UncheckedFlushesDoNotFollowThreadToAnotherGroup)
 {
@@ -440,13 +461,15 @@ TEST(MemoryTracker, UncheckedFlushesDoNotFollowThreadToAnotherGroup)
     }).join();
 }
 
-/// The unchecked flushes made at the detach of short tasks stay with their group, so a later task of the group checks them.
+/// The unchecked flushes made at the detach of short tasks stay with their group, so a later task of the group checks them,
+/// also on another thread.
 TEST(MemoryTracker, UncheckedFlushesStayWithTheirGroup)
 {
+    DB::ThreadGroupPtr group;
     std::thread([&]
     {
         DB::ThreadStatus thread_status;
-        auto group = std::make_shared<DB::ThreadGroup>(getContext().context, 0);
+        group = std::make_shared<DB::ThreadGroup>(getContext().context, 0);
 
         for (int task = 0; task < 2; ++task)
         {
@@ -455,7 +478,11 @@ TEST(MemoryTracker, UncheckedFlushesStayWithTheirGroup)
             std::ignore = CurrentMemoryTracker::alloc(3 * MB / 4);
             DB::CurrentThread::detachFromGroupIfNotDetached();
         }
+    }).join();
 
+    std::thread([&]
+    {
+        DB::ThreadStatus thread_status;
         group->memory_tracker.setHardLimit(MB);
         thread_status.untracked_memory_limit = 16 * MB;
         DB::CurrentThread::attachToGroup(group);
@@ -463,17 +490,20 @@ TEST(MemoryTracker, UncheckedFlushesStayWithTheirGroup)
         expectMemoryLimitExceeded(1);
         std::ignore = CurrentMemoryTracker::free(3 * MB / 2);
         DB::CurrentThread::detachFromGroupIfNotDetached();
+        group.reset();
     }).join();
 }
 
 /// A nested group that charges its parent, e.g. of `EXPLAIN ANALYZE`, shares the unchecked flushes with it.
 TEST(MemoryTracker, UncheckedFlushesOfNestedGroupStayWithParent)
 {
+    DB::ThreadGroupPtr parent;
+    DB::ThreadGroupPtr nested;
     std::thread([&]
     {
         DB::ThreadStatus thread_status;
-        auto parent = std::make_shared<DB::ThreadGroup>(getContext().context, 0);
-        auto nested = DB::ThreadGroup::createForExplainAnalyze(parent);
+        parent = std::make_shared<DB::ThreadGroup>(getContext().context, 0);
+        nested = DB::ThreadGroup::createForExplainAnalyze(parent);
 
         for (int task = 0; task < 2; ++task)
         {
@@ -482,7 +512,11 @@ TEST(MemoryTracker, UncheckedFlushesOfNestedGroupStayWithParent)
             std::ignore = CurrentMemoryTracker::alloc(3 * MB / 4);
             DB::CurrentThread::detachFromGroupIfNotDetached();
         }
+    }).join();
 
+    std::thread([&]
+    {
+        DB::ThreadStatus thread_status;
         parent->memory_tracker.setHardLimit(MB);
         thread_status.untracked_memory_limit = 16 * MB;
         DB::CurrentThread::attachToGroup(parent);
@@ -494,6 +528,8 @@ TEST(MemoryTracker, UncheckedFlushesOfNestedGroupStayWithParent)
         DB::CurrentThread::attachToGroup(nested);
         std::ignore = CurrentMemoryTracker::free(3 * MB / 2);
         DB::CurrentThread::detachFromGroupIfNotDetached();
+        nested.reset();
+        parent.reset();
     }).join();
 }
 
