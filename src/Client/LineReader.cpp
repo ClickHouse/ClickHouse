@@ -54,13 +54,6 @@
 #include <Common/quoteString.h>
 #include "config.h" // USE_CLIENT_AI
 
-namespace DB::ErrorCodes
-{
-    extern const int SYNTAX_ERROR;
-    extern const int TOO_DEEP_RECURSION;
-    extern const int TOO_SLOW_PARSING;
-}
-
 namespace
 {
 
@@ -78,44 +71,49 @@ bool endsWithQueryDelimiter(const String & query, const DB::LineReader::Patterns
     const char * begin = query.data();
     const char * end = begin + query.size();
     DB::Lexer lexer(begin, end);
-    DB::Token first = lexer.nextToken();
-    while (!first.isSignificant())
-        first = lexer.nextToken();
 
-    for (auto token = first; !token.isEnd(); token = lexer.nextToken())
+    /// Beginnings of the statements that start with `INSERT`: the data after `INSERT ... FORMAT` is not SQL
+    /// and can contain unmatched quotes or comment markers that hide the final delimiter from the lexer.
+    std::vector<const char *> insert_candidates;
+    bool statement_start = true;
+    for (auto token = lexer.nextToken(); !token.isEnd(); token = lexer.nextToken())
     {
-        if (token.end == end)
-        {
-            if (token.type == DB::TokenType::Semicolon || token.type == DB::TokenType::VerticalDelimiter)
-                return true;
-            break;
-        }
-    }
+        if (!token.isSignificant())
+            continue;
 
-    /// Data after `INSERT ... FORMAT` is not SQL and can contain unmatched quotes or comment markers.
-    if (first.type != DB::TokenType::BareWord || !equalsCaseInsensitive(std::string_view(first.begin, first.size()), "INSERT"))
-        return false;
-
-    DB::Tokens tokens(begin, end);
-    DB::IParser::Pos pos(tokens, DB::DBMS_DEFAULT_MAX_PARSER_DEPTH, DB::DBMS_DEFAULT_MAX_PARSER_BACKTRACKS);
-    DB::ParserInsertQuery parser(end, false);
-    DB::ASTPtr ast;
-    DB::Expected expected;
-    try
-    {
-        if (parser.parse(pos, ast, expected))
-        {
-            const auto & insert = ast->as<DB::ASTInsertQuery &>();
-            return insert.data && !insert.format.empty();
-        }
-    }
-    catch (const DB::Exception & e)
-    {
-        /// Submit a delimited input if parsing reported an error so the client can show the diagnostic.
-        if (e.code() == DB::ErrorCodes::SYNTAX_ERROR || e.code() == DB::ErrorCodes::TOO_DEEP_RECURSION
-            || e.code() == DB::ErrorCodes::TOO_SLOW_PARSING)
+        if (token.end == end && (token.type == DB::TokenType::Semicolon || token.type == DB::TokenType::VerticalDelimiter))
             return true;
-        throw;
+
+        if (statement_start && token.type == DB::TokenType::BareWord
+            && equalsCaseInsensitive(std::string_view(token.begin, token.size()), "INSERT"))
+            insert_candidates.push_back(token.begin);
+
+        statement_start = token.type == DB::TokenType::Semicolon;
+    }
+
+    for (const char * candidate : insert_candidates)
+    {
+        DB::Tokens tokens(candidate, end);
+        DB::IParser::Pos pos(tokens, DB::DBMS_DEFAULT_MAX_PARSER_DEPTH, DB::DBMS_DEFAULT_MAX_PARSER_BACKTRACKS);
+        DB::ParserInsertQuery parser(end, false);
+        DB::ASTPtr ast;
+        DB::Expected expected;
+        try
+        {
+            if (parser.parse(pos, ast, expected))
+            {
+                const auto & insert = ast->as<DB::ASTInsertQuery &>();
+                if (insert.data && !insert.format.empty())
+                    return true;
+            }
+        }
+        catch (const DB::Exception &)
+        {
+            /// The parser can throw on invalid input (e.g. `BAD_ARGUMENTS` for an empty parameter name).
+            /// This callback runs outside of the query error handler, so an exception here would terminate
+            /// the client. Submit the delimited input instead: the client parses it again and reports the error.
+            return true;
+        }
     }
     return false;
 }

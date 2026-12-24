@@ -59,6 +59,19 @@ send -- "SELECT countIf(startsWith(s, char(39))) + 46 FROM multiline_input FORMA
 expect -re {47\r?\n}
 expect ":) "
 
+# Raw `INSERT` data in a later statement can hide the final delimiter from the SQL lexer.
+send -- "\033\[200~SELECT 50 FORMAT TSV;\nINSERT INTO multiline_input FORMAT TSV\n'raw; \033\[201~\r"
+expect -re {50\r?\n}
+expect ":) "
+send -- "SELECT countIf(startsWith(s, char(39))) + 47 FROM multiline_input FORMAT TSV;\r"
+expect -re {49\r?\n}
+expect ":) "
+
+# An `INSERT` header error other than a syntax error must not terminate the client.
+send -- "\033\[200~INSERT INTO multiline_input SETTINGS param_ = 1 FORMAT TSV\n'raw; \033\[201~\r"
+expect "Parameter name cannot be empty"
+expect ":) "
+
 # A parser error in a submitted INSERT header is reported at the prompt.
 send -- "\033\[200~INSERT INTO multiline_input FORMAT TSV; 'raw; \033\[201~\r"
 expect "excessive ';' symbol before data for INSERT"
