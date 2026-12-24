@@ -398,7 +398,7 @@ ReplicatedCheckResult ReplicatedMergeTreePartCheckThread::checkPartImpl(const St
 
             zk_part_header.getChecksums().checkEqual(local_part_header.getChecksums(), true, part_name);
 
-            checkDataPart(
+            auto computed_checksums = checkDataPart(
                 part,
                 /* require_checksums */true,
                 is_broken_projection,
@@ -409,6 +409,22 @@ ReplicatedCheckResult ReplicatedMergeTreePartCheckThread::checkPartImpl(const St
             {
                 result.status = {part_name, false, "Checking part was cancelled"};
                 result.action = ReplicatedCheckResult::Cancelled;
+                return result;
+            }
+
+            /// `checkDataPart` returns empty checksums instead of throwing when it hits a retryable error
+            /// (e.g. a transient S3 authentication or network error). The part was not verified in this case,
+            /// so do not report it as good and do not treat it as broken: check it again later.
+            /// A real part always has files, so a successful check never yields empty checksums.
+            if (computed_checksums.empty())
+            {
+                result.recheck_after_seconds = 60;
+                auto message = PreformattedMessage::create(
+                    "Could not verify part {} because of a transient error, will check again after {}s",
+                    part_name, result.recheck_after_seconds);
+                LOG_WARNING(log, message);
+                result.status = {part_name, false, message.text};
+                result.action = ReplicatedCheckResult::RecheckLater;
                 return result;
             }
 

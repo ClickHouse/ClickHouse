@@ -3437,6 +3437,9 @@ std::optional<CheckResult> StorageMergeTree::checkDataNext(DataValidationTasksPt
             try
             {
                 auto calculated_checksums = checkDataPart(part, false, noop, /* is_cancelled */[]{ return false; }, /* throw_on_broken_projection */true);
+                /// `checkDataPart` returns empty checksums instead of throwing when it hits a retryable error.
+                if (calculated_checksums.empty())
+                    return CheckResult(part->name, false, "Could not verify part because of a transient error, the check can be retried");
                 calculated_checksums.checkEqual(part->checksums, true, part->name);
 
                 auto & part_mutable = const_cast<IMergeTreeDataPart &>(*part);
@@ -3457,7 +3460,12 @@ std::optional<CheckResult> StorageMergeTree::checkDataNext(DataValidationTasksPt
         {
             try
             {
-                checkDataPart(part, true, noop, /* is_cancelled */[]{ return false; }, /* throw_on_broken_projection */true);
+                auto calculated_checksums = checkDataPart(part, true, noop, /* is_cancelled */[]{ return false; }, /* throw_on_broken_projection */true);
+                /// `checkDataPart` returns empty checksums instead of throwing when it hits a retryable error
+                /// (e.g. a transient S3 authentication or network error). Do not report an unverified part as good.
+                /// A real part always has files, so a successful check never yields empty checksums.
+                if (calculated_checksums.empty())
+                    return CheckResult(part->name, false, "Could not verify part because of a transient error, the check can be retried");
                 return CheckResult(part->name, true, "");
             }
             catch (...)
