@@ -307,9 +307,10 @@ private:
 };
 
 /// Why a bare name that neither an enclosing lambda nor an alias binds makes `node` non-deterministic: it calls a niladic
-/// function such as `today`, or it is a table on the right side of `IN`.
+/// function such as `today`, or it is a table on the right side of `IN`. Adds the functions that such names call to `references`.
 std::optional<String> findNonDeterministicName(
-    const ASTPtr & node, ArgumentPosition position, const Names & bound, const ExpressionAliases * aliases, const ContextPtr & context);
+    const ASTPtr & node, ArgumentPosition position, const Names & bound, const ExpressionAliases * aliases, Names & references,
+    const ContextPtr & context);
 
 /// Whether the analyzer calls the function that the name in argument `index` of `function` is: an operand of `f | g`, or the
 /// first argument of a higher-order function, as in `arrayMap(f, [1])`.
@@ -326,11 +327,12 @@ bool isFunctionReference(const ASTFunction & function, size_t index, const Conte
 
 /// `is_function`: a name in `value` is a function that the analyzer calls, see `isFunctionReference`.
 std::optional<String> findNonDeterministicNameInExpression(
-    const ASTPtr & value, const Names & bound, const ExpressionAliases & aliases, bool is_function, const ContextPtr & context)
+    const ASTPtr & value, const Names & bound, const ExpressionAliases & aliases, bool is_function, Names & references,
+    const ContextPtr & context)
 {
     const auto * identifier = value->as<ASTIdentifier>();
     if (!identifier)
-        return findNonDeterministicName(value, ArgumentPosition::Expression, bound, &aliases, context);
+        return findNonDeterministicName(value, ArgumentPosition::Expression, bound, &aliases, references, context);
     if (bound.contains(identifier->name()) || aliases.binds(*identifier))
         return {};
 
@@ -339,6 +341,7 @@ std::optional<String> findNonDeterministicNameInExpression(
         const auto properties = tryGetFunctionProperties(identifier->name(), context);
         if (properties && !properties->is_deterministic && properties->name != "currentDatabase")
             return "calls the non-deterministic function " + properties->name;
+        references.insert(identifier->name());
         return {};
     }
 
@@ -349,7 +352,8 @@ std::optional<String> findNonDeterministicNameInExpression(
 }
 
 std::optional<String> findNonDeterministicName(
-    const ASTPtr & node, ArgumentPosition position, const Names & bound, const ExpressionAliases * aliases, const ContextPtr & context)
+    const ASTPtr & node, ArgumentPosition position, const Names & bound, const ExpressionAliases * aliases, Names & references,
+    const ContextPtr & context)
 {
     const auto * function = node->as<ASTFunction>();
     if (!function || !function->arguments)
@@ -360,7 +364,8 @@ std::optional<String> findNonDeterministicName(
     {
         const Names lambda_bound = bindLambdaParameters(arguments, bound);
         const ExpressionAliases lambda_aliases(*arguments[1], lambda_bound, aliases);
-        return findNonDeterministicNameInExpression(arguments[1], lambda_bound, lambda_aliases, /*is_function=*/ false, context);
+        return findNonDeterministicNameInExpression(
+            arguments[1], lambda_bound, lambda_aliases, /*is_function=*/ false, references, context);
     }
 
     const auto properties = tryGetFunctionProperties(function->name, context);
@@ -386,57 +391,44 @@ std::optional<String> findNonDeterministicName(
     for (size_t i = 0; i < arguments.size(); ++i)
     {
         auto found = reads_names
-            ? findNonDeterministicName(arguments[i], arguments_position, bound, /*aliases=*/ nullptr, context)
-            : findNonDeterministicNameInExpression(arguments[i], bound, *aliases, isFunctionReference(*function, i, context), context);
+            ? findNonDeterministicName(arguments[i], arguments_position, bound, /*aliases=*/ nullptr, references, context)
+            : findNonDeterministicNameInExpression(
+                arguments[i], bound, *aliases, isFunctionReference(*function, i, context), references, context);
         if (found)
             return found;
     }
     return {};
 }
 
-std::optional<String> findNonDeterministicPart(const ASTPtr & expression, const ContextPtr & context)
-{
-    NonDeterministicArgumentMatcher::Data data{.context = context, .reason = {}};
-    ConstInDepthNodeVisitor<NonDeterministicArgumentMatcher, true>(data).visit(expression);
-    if (!data.reason)
-        data.reason = findNonDeterministicName(expression, ArgumentPosition::Engine, /*bound=*/ {}, /*aliases=*/ nullptr, context);
-    return data.reason;
-}
-
-void collectFunctionReferences(const IAST & node, const ContextPtr & context, VectorWithMemoryTracking<String> & names)
-{
-    if (const auto * function = node.as<ASTFunction>(); function && function->arguments)
-    {
-        const ASTs & arguments = function->arguments->children;
-        for (size_t i = 0; i < arguments.size(); ++i)
-        {
-            const auto * identifier = arguments[i]->as<ASTIdentifier>();
-            if (identifier && !identifier->compound() && isFunctionReference(*function, i, context))
-                names.push_back(identifier->name());
-        }
-    }
-    for (const auto & child : node.children)
-        collectFunctionReferences(*child, context, names);
-}
-
 /// Also checks the body of a SQL function that is called by name, see `isFunctionReference`. A SQL function can call itself so.
-std::optional<String> findNonDeterministicPartWithSQLFunctions(const ASTPtr & argument, const ContextPtr & context)
+std::optional<String> findNonDeterministicPart(const ASTPtr & argument, const ContextPtr & context)
 {
+    const auto & sql_functions = UserDefinedSQLFunctionFactory::instance();
     VectorWithMemoryTracking<ASTPtr> to_check{argument};
     Names checked;
     while (!to_check.empty())
     {
-        ASTPtr expression = to_check.back()->clone();
+        ASTPtr expression = to_check.back();
         to_check.pop_back();
-        UserDefinedSQLFunctionVisitor::visit(expression, context);
-        if (auto reason = findNonDeterministicPart(expression, context))
-            return reason;
+        if (!sql_functions.empty())
+        {
+            expression = expression->clone();
+            UserDefinedSQLFunctionVisitor::visit(expression, context);
+        }
 
-        VectorWithMemoryTracking<String> references;
-        collectFunctionReferences(*expression, context, references);
+        NonDeterministicArgumentMatcher::Data data{.context = context, .reason = {}};
+        ConstInDepthNodeVisitor<NonDeterministicArgumentMatcher, true>(data).visit(expression);
+        if (data.reason)
+            return data.reason;
+
+        Names references;
+        auto reason = findNonDeterministicName(
+            expression, ArgumentPosition::Engine, /*bound=*/ {}, /*aliases=*/ nullptr, references, context);
+        if (reason)
+            return reason;
         for (const auto & name : references)
         {
-            const auto definition = UserDefinedSQLFunctionFactory::instance().tryGet(name);
+            const auto definition = sql_functions.tryGet(name);
             const auto * create = definition ? definition->as<ASTCreateSQLFunctionQuery>() : nullptr;
             if (create && create->function_core && checked.insert(name).second)
                 to_check.push_back(create->function_core);
@@ -460,9 +452,7 @@ void checkEngineArgumentsAreDeterministic(
         if (is_expression_argument && is_expression_argument(arguments, i))
             continue;
 
-        const auto reason = UserDefinedSQLFunctionFactory::instance().empty()
-            ? findNonDeterministicPart(arguments[i], context)
-            : findNonDeterministicPartWithSQLFunctions(arguments[i], context);
+        const auto reason = findNonDeterministicPart(arguments[i], context);
         /// The argument itself is not in the message: it can hold a secret.
         if (reason)
             throw Exception(
