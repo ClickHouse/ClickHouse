@@ -15,7 +15,9 @@ INSERT INTO t2_04931 SELECT number FROM numbers(100);
 
 -- max_rows_to_group_by is reset because the test profile sets it to a nonzero value and distributed
 -- aggregation rejects any limit; automatic_parallel_replicas_mode is pinned off alongside
--- enable_parallel_replicas because the test runner randomizes it.
+-- enable_parallel_replicas because the test runner randomizes it. The outer queries pin
+-- parallel_replicas_plan_based = 0: plan-based parallel replicas follows the outer query's settings, not
+-- the subquery's, and with some join orders it multiplied the count by the number of workers.
 
 -- The stress profile sets `ast_fuzzer_runs = 5`; a fuzzed re-run inherits `log_comment`, so it would
 -- add rows to the lookup below and break the exact Cascades run count.
@@ -27,7 +29,7 @@ SELECT (
     SETTINGS make_distributed_plan = 1, enable_cascades_optimizer = 1,
         distributed_plan_execute_locally = 1, distributed_plan_workers_num = 1,
         enable_parallel_replicas = 0, automatic_parallel_replicas_mode = 0, max_rows_to_group_by = 0
-) SETTINGS log_comment = 'one_worker_04931';
+) SETTINGS parallel_replicas_plan_based = 0, log_comment = 'one_worker_04931';
 
 SELECT (
     SELECT count()
@@ -35,7 +37,7 @@ SELECT (
     SETTINGS make_distributed_plan = 1, enable_cascades_optimizer = 1,
         distributed_plan_execute_locally = 1, distributed_plan_workers_num = 4,
         enable_parallel_replicas = 0, automatic_parallel_replicas_mode = 0, max_rows_to_group_by = 0
-) SETTINGS log_comment = 'four_workers_04931';
+) SETTINGS parallel_replicas_plan_based = 0, log_comment = 'four_workers_04931';
 
 -- Both sides non-zero and different, so the requested count cannot win by coincidence.
 SELECT (
@@ -45,7 +47,7 @@ SELECT (
         distributed_plan_execute_locally = 1, distributed_plan_workers_num = 4,
         enable_parallel_replicas = 0, automatic_parallel_replicas_mode = 0, max_rows_to_group_by = 0
 ) SETTINGS distributed_plan_execute_locally = 1, distributed_plan_workers_num = 8,
-    log_comment = 'outer_disagrees_04931';
+    parallel_replicas_plan_based = 0, log_comment = 'outer_disagrees_04931';
 
 -- Control: the same settings applied to the whole query, so nothing diverges. A blanket change that
 -- stopped honoring the requested count would move this one too.
