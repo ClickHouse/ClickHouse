@@ -163,13 +163,10 @@ const char * skipPosixNamedClass(const char * pos, const char * end)
     return pos + 1;
 }
 
-/// Returns the position of the `]` that ends a character class whose body starts at `pos` (right after the `[`),
-/// or `end` when the class is not closed. Follows re2's `ParseCharClass` item by item: a `]` first in the body is
-/// a member, a POSIX named class is recognized only where an item starts, and the upper bound of a range is one
-/// character, so the `[` in `[!-[:]` is a member and not a named class.
+/// Returns the `]` that ends the class whose body starts at `pos`, or `end`. As in re2's `ParseCharClass`, a `]` first
+/// in the body is a member and a range's upper bound is one character: the `[` in `[!-[:]` is not a named class.
 const char * findCharacterClassEnd(const char * pos, const char * end, bool is_utf8)
 {
-    /// One character of the class: an escape such as `\]` or `\x5B`, a code point of UTF-8, or a byte of Latin-1.
     auto skip_character = [end, is_utf8](const char * p)
     {
         if (*p == '\\')
@@ -203,7 +200,6 @@ const char * findCharacterClassEnd(const char * pos, const char * end, bool is_u
         }
 
         pos = skip_character(pos);
-        /// A `-` right before the closing `]` is a member, as in `[a-]`.
         if (end - pos >= 2 && pos[0] == '-' && pos[1] != ']')
             pos = skip_character(pos + 1);
     }
@@ -433,7 +429,6 @@ const char * analyzeImpl(
 
     bool in_curly_braces = false;
     bool in_square_braces = false;
-    /// The `]` that ends the open character class, so that any other `]` in its body is a member of it.
     const char * square_braces_end = nullptr;
 
     while (pos != end)
@@ -569,8 +564,7 @@ const char * analyzeImpl(
                 break;
 
             case '[':
-                /// Inside an open class a `[` is a member or a part of a named class such as `[:alpha:]`: it neither
-                /// opens nor nests a class. Where the class ends was found when it opened.
+                /// Inside an open class a `[` neither opens nor nests a class: where the class ends was found when it opened.
                 if (in_square_braces)
                 {
                     ++pos;
@@ -588,7 +582,6 @@ const char * analyzeImpl(
                 if (!in_square_braces)
                     goto ordinary;
 
-                /// A `]` first in the class, as in `[]a]`, or the `]` of a named class is a member.
                 if (pos != square_braces_end)
                 {
                     ++pos;
