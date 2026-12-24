@@ -64,11 +64,13 @@ namespace Net {
 
 namespace
 {
-	/// True if `name` is a DNS name under `parent`, e.g. `a.sticky.host` under `host`. An IP address has no names under it.
+	/// True if `name` is a DNS name under `parent`, e.g. `a.sticky.host` under `host`.
+	/// An IP address, bracketed or not, has no names under it.
 	bool isNameUnder(const std::string & name, const std::string & parent)
 	{
 		IPAddress ip;
-		if (parent.empty() || IPAddress::tryParse(parent, ip) || name.size() <= parent.size() + 1)
+		if (parent.empty() || parent.find_first_of("[]:") != std::string::npos || IPAddress::tryParse(parent, ip)
+			|| name.size() <= parent.size() + 1)
 			return false;
 		const size_t dot = name.size() - parent.size() - 1;
 		return name[dot] == '.' && Poco::icompare(name, dot + 1, parent.size(), parent) == 0;
