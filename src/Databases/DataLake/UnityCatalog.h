@@ -1,5 +1,5 @@
 #pragma once
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include "config.h"
 
 #if USE_PARQUET
