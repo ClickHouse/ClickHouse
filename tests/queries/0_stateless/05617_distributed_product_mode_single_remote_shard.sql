@@ -35,6 +35,12 @@ SELECT 'JOIN with a single remote shard';
 SELECT a.x, b.x FROM t_dist AS a JOIN t_single_remote AS b ON a.x = b.x ORDER BY a.x SETTINGS distributed_product_mode = 'deny'; -- { serverError DISTRIBUTED_IN_JOIN_SUBQUERY_DENIED }
 SELECT a.x, b.x FROM t_dist AS a JOIN t_single_remote AS b ON a.x = b.x ORDER BY a.x SETTINGS distributed_product_mode = 'global';
 
+SELECT 'single remote shard with a table-function target is not rewritten';
+DROP TABLE IF EXISTS t_remote_numbers;
+CREATE TABLE t_remote_numbers (number UInt64) ENGINE = Remote('127.0.0.2', numbers(10));
+SELECT x FROM t_dist WHERE x IN (SELECT count() - 7 FROM t_remote_numbers) ORDER BY x SETTINGS distributed_product_mode = 'local';
+DROP TABLE t_remote_numbers;
+
 SELECT 'old analyzer';
 SET enable_analyzer = 0;
 SELECT x FROM t_dist WHERE x IN (SELECT x FROM t_single_local WHERE x < 3) ORDER BY x SETTINGS distributed_product_mode = 'deny';

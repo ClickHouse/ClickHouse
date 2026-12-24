@@ -23,6 +23,9 @@ JOIN with a single remote shard
 2	2
 3	3
 3	3
+single remote shard with a table-function target is not rewritten
+3
+3
 old analyzer
 1
 1

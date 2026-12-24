@@ -162,7 +162,7 @@ public:
     /// A non-GLOBAL subquery over the table runs on each shard of the outer query. A single local shard is
     /// then read in place on every node, so there is nothing to rewrite. A single shard without a local
     /// replica is read over the network again from every shard of the outer query, the same as a table with
-    /// several shards, so it is rewritten too.
+    /// several shards, so it is rewritten too, unless its target is a table function.
     bool needsDistributedProductMode() const;
 
     bool initializeDiskOnConfigChange(const std::set<String> & new_added_disks) override;
