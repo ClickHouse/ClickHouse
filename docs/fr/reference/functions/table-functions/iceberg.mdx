@@ -46,7 +46,7 @@ SELECT * FROM icebergS3('http://test.s3.amazonaws.com/clickhouse-bucket/test_tab
 ```
 
 <Warning>
-  ClickHouse prend actuellement en charge la lecture des versions v1 et v2 du format Iceberg via les fonctions de table `icebergS3`, `icebergAzure`, `icebergHDFS` et `icebergLocal`, ainsi que les moteurs de table `IcebergS3`, `IcebergAzure`, `IcebergHDFS` et `IcebergLocal`. La prise en charge de v3 est partielle : la lecture des vecteurs de suppression est prise en charge ; la compaction des manifestes ne l&#39;est pas.
+  ClickHouse prend actuellement en charge la lecture des versions v1 et v2 du format Iceberg via les fonctions de table `icebergS3`, `icebergAzure`, `icebergHDFS` et `icebergLocal`, ainsi que les moteurs de table `IcebergS3`, `IcebergAzure`, `IcebergHDFS` et `IcebergLocal`. La prise en charge de v3 est partielle : les vecteurs de suppression sont pris en charge ; la compaction des manifests ne l&#39;est pas.
 </Warning>
 
 ## Définir une collection nommée {#defining-a-named-collection}
@@ -126,7 +126,7 @@ ClickHouse prend en charge le time travel pour les tables Iceberg, ce qui permet
 
 ClickHouse prend en charge les tables Iceberg avec des [suppressions par position](https://iceberg.apache.org/spec/#position-delete-files) et des [suppressions par égalité](https://iceberg.apache.org/spec/#equality-delete-files). Les suppressions par égalité sont prises en charge à partir de la v25.8.
 
-ClickHouse prend également en charge la lecture des [vecteurs de suppression](https://iceberg.apache.org/spec/#deletion-vectors) (introduits en v3). Cette prise en charge est en lecture seule : ClickHouse n’écrit, ne met à jour ni ne compacte les vecteurs de suppression, et `ALTER TABLE ... DELETE` et `ALTER TABLE ... UPDATE` ne sont pas pris en charge pour les tables Iceberg au format version 3.
+ClickHouse prend également en charge les [vecteurs de suppression](https://iceberg.apache.org/spec/#deletion-vectors) (introduits en v3), qu’il sait lire. `ALTER TABLE ... DELETE` et `ALTER TABLE ... UPDATE` nécessitent un format d’écriture `Parquet` et des fichiers de données `Parquet` dans l’instantané actuel. Pour les tables au format version 2, ces commandes écrivent des fichiers de suppression par position. Pour les tables au format version 3, elles écrivent des vecteurs de suppression. ClickHouse ne compacte pas les vecteurs de suppression.
 
 ### Utilisation de base {#basic-usage}
 
@@ -316,6 +316,8 @@ Après avoir identifié les fichiers candidats à l’aide des règles ci-dessus
 * Le fichier dont le numéro de version est le plus élevé est sélectionné
 
 * (La version apparaît sous la forme `V` dans les noms de fichiers au format `V.metadata.json` ou `V-uuid.metadata.json`)
+
+* Lors de la lecture, tout fichier dont le nom ne comporte pas de numéro de version (c’est-à-dire un nom autre que `v<N>.metadata.json`, `v<N>-<uuid>.metadata.json` ou `<N>-<uuid>.metadata.json`) est ignoré
 
 **Remarque** : tous les paramètres mentionnés, à l’exception de `iceberg_list_only_v_prefixed_metadata_files`, sont des paramètres de fonction de table (et non des paramètres globaux ou au niveau de la requête) et doivent être spécifiés comme indiqué ci-dessous :
 

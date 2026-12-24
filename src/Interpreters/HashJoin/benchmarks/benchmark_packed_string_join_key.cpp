@@ -23,7 +23,9 @@
 #include <Interpreters/HashJoin/KeyGetter.h>
 #include <Common/assert_cast.h>
 
-#if (defined(__aarch64__) && defined(__ARM_NEON)) || defined(__AVX2__)
+#include <base/simd.h>
+
+#if CH_SIMD_ARM || defined(__AVX2__)
 #    include <Common/SipHashStringsImpl.h>
 #endif
 
@@ -340,7 +342,7 @@ void buildPerRow(benchmark::State & state, const Data & data)
     setRows(state, column.size());
 }
 
-#if (defined(__aarch64__) && defined(__ARM_NEON)) || defined(__AVX2__)
+#if CH_SIMD_ARM || defined(__AVX2__)
 
 static_assert(chunk_rows == SipHashStrings::chunk_rows);
 
@@ -453,7 +455,7 @@ int main(int argc, char ** argv)
         benchmark::RegisterBenchmark(
             "buildRangeSmall/" + name, [&input_data](benchmark::State & state) { buildRangeSmall(state, input_data); });
         benchmark::RegisterBenchmark("buildPerRow/" + name, [&input_data](benchmark::State & state) { buildPerRow(state, input_data); });
-#if (defined(__aarch64__) && defined(__ARM_NEON)) || defined(__AVX2__)
+#if CH_SIMD_ARM || defined(__AVX2__)
         benchmark::RegisterBenchmark("hashRange/" + name, [&input_data](benchmark::State & state) { hashRange(state, input_data); });
         benchmark::RegisterBenchmark("hashPerRow/" + name, [&input_data](benchmark::State & state) { hashPerRow(state, input_data); });
 #endif

@@ -47,7 +47,7 @@ SELECT * FROM icebergS3('http://test.s3.amazonaws.com/clickhouse-bucket/test_tab
 ```
 
 <Warning>
-  Atualmente, o ClickHouse oferece suporte à leitura das versões v1 e v2 do formato Iceberg por meio das funções de tabela `icebergS3`, `icebergAzure`, `icebergHDFS` e `icebergLocal` e dos motores de tabela `IcebergS3`, `IcebergAzure`, `IcebergHDFS` e `IcebergLocal`. O suporte à v3 é parcial: leituras de vetores de exclusão são compatíveis; a compactação de manifest não é compatível.
+  Atualmente, o ClickHouse oferece suporte à leitura das versões v1 e v2 do formato Iceberg por meio das funções de tabela `icebergS3`, `icebergAzure`, `icebergHDFS` e `icebergLocal` e dos motores de tabela `IcebergS3`, `IcebergAzure`, `IcebergHDFS` e `IcebergLocal`. O suporte à v3 é parcial: vetores de exclusão são compatíveis; a compactação de manifesto não é compatível.
 </Warning>
 
 ## Definindo uma coleção nomeada {#defining-a-named-collection}
@@ -127,7 +127,7 @@ O ClickHouse oferece suporte ao recurso de viagem no tempo em tabelas Iceberg, p
 
 O ClickHouse oferece suporte a tabelas Iceberg com [exclusões por posição](https://iceberg.apache.org/spec/#position-delete-files) e [exclusões por igualdade](https://iceberg.apache.org/spec/#equality-delete-files). As exclusões por igualdade são suportadas a partir da v25.8.
 
-O ClickHouse também oferece suporte à leitura de [vetores de exclusão](https://iceberg.apache.org/spec/#deletion-vectors) (introduzidos na v3). Esse suporte é read-only: o ClickHouse não escreve, atualiza nem compacta vetores de exclusão, e `ALTER TABLE ... DELETE` e `ALTER TABLE ... UPDATE` não são suportados em tabelas Iceberg na versão de formato 3.
+O ClickHouse também oferece suporte à leitura de [vetores de exclusão](https://iceberg.apache.org/spec/#deletion-vectors) (introduzidos na v3). `ALTER TABLE ... DELETE` e `ALTER TABLE ... UPDATE` exigem o formato de gravação `Parquet` e arquivos de dados `Parquet` no snapshot atual. Em tabelas com format-version 2, esses comandos gravam arquivos de exclusão por posição; em tabelas com format-version 3, gravam vetores de exclusão. O ClickHouse não compacta vetores de exclusão.
 
 ### Uso básico {#basic-usage}
 
@@ -317,6 +317,8 @@ Após identificar os arquivos candidatos usando as regras acima, o sistema deter
 * O arquivo com o número de versão mais alto é selecionado
 
 * (A versão aparece como `V` em nomes de arquivo no formato `V.metadata.json` ou `V-uuid.metadata.json`)
+
+* Durante a leitura, um arquivo cujo nome não contém número de versão (um nome diferente de `v<N>.metadata.json`, `v<N>-<uuid>.metadata.json` ou `<N>-<uuid>.metadata.json`) é ignorado
 
 **Observação**: Todas as configurações mencionadas, exceto `iceberg_list_only_v_prefixed_metadata_files`, são configurações de função de tabela (não configurações globais nem configurações no nível da consulta) e devem ser especificadas como mostrado abaixo:
 

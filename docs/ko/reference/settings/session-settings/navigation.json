@@ -29,6 +29,7 @@
     "ko/reference/settings/session-settings/azure-sdk",
     "ko/reference/settings/session-settings/azure-upload",
     "ko/reference/settings/session-settings/backup-restore",
+    "ko/reference/settings/session-settings/bigquery",
     "ko/reference/settings/session-settings/cast",
     "ko/reference/settings/session-settings/cast-string",
     "ko/reference/settings/session-settings/check",

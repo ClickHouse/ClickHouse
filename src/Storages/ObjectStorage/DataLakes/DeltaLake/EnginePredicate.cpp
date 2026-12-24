@@ -4,6 +4,7 @@
 #include <Analyzer/Utils.h>
 #include <Common/logger_useful.h>
 #include <Common/FailPoint.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 #include <Columns/ColumnConst.h>
 #include <Columns/IColumn.h>
@@ -11,6 +12,7 @@
 #include <Common/assert_cast.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
+#include <DataTypes/DataTypeTuple.h>
 #include <Formats/FormatFactory.h>
 #include <Functions/CastOverloadResolver.h>
 #include <Functions/IFunction.h>
@@ -175,12 +177,75 @@ namespace
             result_type->getTypeId() == DB::TypeIndex::Date,
             visitors.forOperands(swapped)};
     }
+
+    /// Registers the column `name` in the kernel expression. The name is split at dots into the parts of a nested
+    /// column, as the kernel did itself when it took the name as one string.
+    uintptr_t visitColumn(::KernelExpressionVisitorState * state, const std::string & name)
+    {
+        DB::VectorWithMemoryTracking<::KernelStringSlice> parts;
+        size_t begin = 0;
+        while (true)
+        {
+            const size_t end = name.find('.', begin);
+            parts.push_back(KernelUtils::toDeltaString(
+                std::string_view(name).substr(begin, end == std::string::npos ? std::string::npos : end - begin)));
+            if (end == std::string::npos)
+                break;
+            begin = end + 1;
+        }
+        return KernelUtils::unwrapResult(
+            ::visit_expression_column(state, parts.data(), parts.size(), &KernelUtils::allocateError),
+            "visit_expression_column");
+    }
 }
 
 std::shared_ptr<EnginePredicate> getEnginePredicate(
-    const DB::ActionsDAG & filter, std::exception_ptr & exception, DB::ContextPtr context)
+    const DB::ActionsDAG & filter,
+    std::exception_ptr & exception,
+    DB::ContextPtr context,
+    const DB::NamesAndTypesList & table_schema)
 {
-    return std::make_unique<EnginePredicate>(filter, exception, context);
+    return std::make_unique<EnginePredicate>(filter, exception, context, table_schema);
+}
+
+bool EnginePredicate::canReferenceColumn(const std::string & name) const
+{
+    for (const auto & column : table_schema)
+    {
+        if (name == column.name)
+        {
+            /// The kernel would split the name of such a column into a path.
+            return !name.contains('.');
+        }
+
+        if (!name.starts_with(column.name) || name.size() <= column.name.size() || name[column.name.size()] != '.')
+            continue;
+
+        /// Every element of the rest of the path must be a named field of a struct.
+        auto type = column.type;
+        std::string_view path = std::string_view(name).substr(column.name.size() + 1);
+        while (true)
+        {
+            /// `null` is the null map of a `Nullable` column, not a field of the struct.
+            const bool is_nullable = type->isNullable();
+            const auto * tuple = typeid_cast<const DB::DataTypeTuple *>(DB::removeNullable(type).get());
+            if (!tuple || !tuple->hasExplicitNames())
+                return false;
+
+            const auto pos = path.find('.');
+            const auto field = path.substr(0, pos);
+            const auto index = tuple->tryGetPositionByName(field);
+            if (!index || (is_nullable && field == "null"))
+                return false;
+
+            if (pos == std::string_view::npos)
+                return true;
+
+            type = tuple->getElement(*index);
+            path = path.substr(pos + 1);
+        }
+    }
+    return false;
 }
 
 /// Contains state for EngineIterator
@@ -325,6 +390,9 @@ private:
     static uintptr_t visitComparisonOverDateConversion(
         EngineIteratorData & iterator_data,
         const DateComparison & comparison);
+
+    static uintptr_t unknownWhereNull(
+        EngineIteratorData & iterator_data, const DB::ActionsDAG::Node * column, uintptr_t predicate);
 };
 
 uintptr_t EnginePredicate::visitPredicate(void * data, ::KernelExpressionVisitorState * state)
@@ -465,20 +533,21 @@ struct ColumnPredicateBuilder
 
     uintptr_t compare(ComparisonVisitor visitor, Int32 day) const
     {
-        /// Comparisons consume expression IDs, so register a fresh column and literal each time.
-        auto column_id = assertValid(
-            KernelUtils::unwrapResult(
-                ::visit_expression_column(
-                    visitor_state,
-                    KernelUtils::toDeltaString(column_node->result_name),
-                    &KernelUtils::allocateError),
-                "visit_expression_column"),
-            "column");
         auto literal_id = assertValid(
             visitLiteralValue(
                 DB::Field(Int64(day)), column_type->getTypeId(), column_type, visitor_state),
             "date literal");
-        return assertValid(visitor(visitor_state, column_id, literal_id), "date comparison");
+        return assertValid(visitor(visitor_state, column(), literal_id), "date comparison");
+    }
+
+    [[nodiscard]] uintptr_t isNull() const
+    {
+        return assertValid(::visit_predicate_is_null(visitor_state, column()), "IS NULL");
+    }
+
+    [[nodiscard]] uintptr_t notOf(uintptr_t predicate) const
+    {
+        return assertValid(::visit_predicate_not(visitor_state, assertValid(predicate, "NOT")), "NOT");
     }
 
     [[nodiscard]] uintptr_t andOf(uintptr_t left, uintptr_t right) const
@@ -492,6 +561,12 @@ struct ColumnPredicateBuilder
     }
 
 private:
+    /// Predicates consume expression IDs, so every use registers a fresh column.
+    [[nodiscard]] uintptr_t column() const
+    {
+        return assertValid(visitColumn(visitor_state, column_node->result_name), "column");
+    }
+
     [[nodiscard]] uintptr_t junction(
         Junction kind, uintptr_t left, uintptr_t right, std::string_view description) const
     {
@@ -538,6 +613,20 @@ uintptr_t EngineIterator::visitComparisonOverDateConversion(
         predicates.andOf(is_date_range, compared), unknown_outside_range);
 }
 
+/// A NULL read into a column that is not `Nullable` becomes a value the kernel does not see (the type default,
+/// the column's `DEFAULT`, or an error), so such rows must stay Unknown.
+uintptr_t EngineIterator::unknownWhereNull(
+    EngineIteratorData & iterator_data, const DB::ActionsDAG::Node * column, uintptr_t predicate)
+{
+    if (!predicate || predicate == VISITOR_FAILED_OR_UNSUPPORTED || DB::isNullableOrLowCardinalityNullable(column->result_type))
+        return predicate;
+
+    ColumnPredicateBuilder predicates{iterator_data.state, column, getTypeOrNestedType(column)};
+    auto not_null = predicates.andOf(predicates.notOf(predicates.isNull()), predicate);
+    auto null_unknown = predicates.andOf(predicates.isNull(), visitUntranslated(iterator_data));
+    return predicates.orOf(not_null, null_unknown);
+}
+
 uintptr_t EngineIterator::getNextImpl(EngineIteratorData & iterator_data, const DB::ActionsDAG::Node * node)
 {
     if (iterator_data.hasException())
@@ -576,12 +665,11 @@ uintptr_t EngineIterator::getNextImpl(EngineIteratorData & iterator_data, const 
 
                 if (isColumnNode(node->children[0]))
                 {
-                    const auto column_name = KernelUtils::toDeltaString(node->children[0]->result_name);
-                    uintptr_t column = KernelUtils::unwrapResult(
-                        ::visit_expression_column(iterator_data.state,
-                                                     column_name,
-                                                     &KernelUtils::allocateError), "visit_expression_column");
-                    return ::visit_predicate_not(iterator_data.state, column);
+                    if (!iterator_data.predicate.canReferenceColumn(node->children[0]->result_name))
+                        return VISITOR_FAILED_OR_UNSUPPORTED;
+
+                    uintptr_t column = visitColumn(iterator_data.state, node->children[0]->result_name);
+                    return unknownWhereNull(iterator_data, node->children[0], ::visit_predicate_not(iterator_data.state, column));
                 }
 
                 if (isFunctionNode(node->children[0]))
@@ -636,12 +724,15 @@ uintptr_t EngineIterator::getNextImpl(EngineIteratorData & iterator_data, const 
 
                 if (literal_node && column_node)
                 {
+                    if (!iterator_data.predicate.canReferenceColumn(column_node->result_name))
+                        return VISITOR_FAILED_OR_UNSUPPORTED;
+
                     /// If literal node has a different type from column's,
                     /// cast it to column's type.
                     if (!column_node->result_type->equals(*literal_node->result_type))
                     {
                         auto column_name = column_node->result_type->getName();
-                        auto column_type = std::make_shared<DB::DataTypeString>();
+                        auto column_type = DB::make_intrusive<DB::DataTypeString>();
                         auto column = assert_cast<const DB::ColumnConst &>(*column_type->createColumnConst(0, column_name)).getPtr();
 
                         /// TODO: get rid of const_cast.
@@ -665,11 +756,7 @@ uintptr_t EngineIterator::getNextImpl(EngineIteratorData & iterator_data, const 
                         print_node_info(literal_node);
                     }
 
-                    const auto column_name = KernelUtils::toDeltaString(column_node->result_name);
-                    uintptr_t column = KernelUtils::unwrapResult(
-                        ::visit_expression_column(iterator_data.state,
-                                                    column_name,
-                                                    &KernelUtils::allocateError), "visit_expression_column");
+                    uintptr_t column = visitColumn(iterator_data.state, column_node->result_name);
 
                     const auto comparison_type_index = getTypeIndex(column_node);
 
@@ -688,12 +775,13 @@ uintptr_t EngineIterator::getNextImpl(EngineIteratorData & iterator_data, const 
                     }
 
                     auto visitor = visitors->forOperands(isConstNode(node->children[0]));
-                    return visitor(iterator_data.state, column, constant);
+                    return unknownWhereNull(iterator_data, column_node, visitor(iterator_data.state, column, constant));
                 }
 
                 if (auto comparison = matchDateComparison(
-                        node, *visitors, iterator_data.predicate.getFormatSettings()))
-                    return visitComparisonOverDateConversion(iterator_data, *comparison);
+                        node, *visitors, iterator_data.predicate.getFormatSettings());
+                    comparison && iterator_data.predicate.canReferenceColumn(comparison->column->result_name))
+                    return unknownWhereNull(iterator_data, comparison->column, visitComparisonOverDateConversion(iterator_data, *comparison));
             }
 
             break;
