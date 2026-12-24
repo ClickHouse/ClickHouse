@@ -27,6 +27,13 @@ PARTITION BY partition_id
 ORDER BY (topic, partition_id, inserted_at, batch_id, ordinal)
 SETTINGS assign_kafka_offsets = 0, enable_block_number_column = 1, enable_block_offset_column = 1;
 
+-- All replicas must have the setting.
+CREATE TABLE log_b AS log
+ENGINE = ReplicatedMergeTree('/clickhouse/tables/{database}/log', 'b')
+PARTITION BY partition_id
+ORDER BY (topic, partition_id, inserted_at, batch_id, ordinal)
+SETTINGS assign_kafka_offsets = 0, enable_block_number_column = 1, enable_block_offset_column = 1; -- { serverError METADATA_MISMATCH }
+
 INSERT INTO log (topic, value) SETTINGS async_insert = 0 VALUES ('a', 'x');
 INSERT INTO other (topic, value) SETTINGS async_insert = 0 VALUES ('a', 'y');
 
@@ -41,6 +48,8 @@ SELECT value FROM other;
 
 SELECT 'rows cannot be changed in place';
 INSERT INTO log (topic, value) SETTINGS async_insert = 0 VALUES ('a', 'x');
+BACKUP TABLE other TO Memory('other') FORMAT Null;
+RESTORE TABLE other AS log FROM Memory('other') SETTINGS allow_non_empty_tables = 1, allow_different_table_def = 1; -- { serverError CANNOT_RESTORE_TABLE }
 UPDATE log SET value = 'z' WHERE 1; -- { serverError SUPPORT_IS_DISABLED, NOT_IMPLEMENTED, BAD_ARGUMENTS }
 
 SELECT 'they can be copied from the table';

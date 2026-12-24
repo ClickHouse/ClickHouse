@@ -63,6 +63,23 @@ struct BatchRecord
     bool operator==(const BatchRecord &) const = default;
 };
 
+/// For batches from clients that are not trusted.
+struct RecordBatchLimits
+{
+    /// Of the records of a compressed batch. `DecompressedSizeException` if there is more.
+    size_t max_decompressed_size;
+    /// Of all records together. A header of 2 bytes takes more than fifty in memory. `TooManyHeadersException` if there are more.
+    size_t max_headers;
+    /// Called with the size of the records of a compressed batch before they are created.
+    std::function<void(size_t)> on_decompressed;
+};
+
+class TooManyHeadersException : public Exception
+{
+public:
+    explicit TooManyHeadersException(size_t max_headers);
+};
+
 struct RecordBatch
 {
     Int64 base_offset = 0;
@@ -104,9 +121,7 @@ struct RecordBatch
     /// Decode one batch. Verifies CRC32C, rejects non-v2 magic, decompresses
     /// compressed record sections (NotSupported for codecs the build lacks).
     static RecordBatch decode(Reader & r);
-    /// Throws `DecompressedSizeException` if the records of a compressed batch have more than `max_decompressed_size` bytes.
-    /// Otherwise calls `on_decompressed` with their size before it creates the records.
-    static RecordBatch decode(Reader & r, size_t max_decompressed_size, const std::function<void(size_t)> & on_decompressed);
+    static RecordBatch decode(Reader & r, const RecordBatchLimits & limits);
 };
 
 struct DecodedBatches

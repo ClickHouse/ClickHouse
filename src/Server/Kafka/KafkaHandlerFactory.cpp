@@ -30,6 +30,7 @@
 namespace ProfileEvents
 {
     extern const Event InterfaceKafkaReceiveBytes;
+    extern const Event KafkaProtocolRequests;
     extern const Event InterfaceKafkaSendBytes;
 }
 
@@ -43,6 +44,7 @@ namespace DB
 namespace ServerSetting
 {
     extern const ServerSettingsBool enable_kafka_protocol;
+    extern const ServerSettingsUInt64 handshake_timeout_milliseconds;
 }
 
 namespace ErrorCodes
@@ -58,8 +60,8 @@ namespace
 constexpr size_t max_memory_bytes = 512 << 20;
 constexpr size_t small_frame_bytes = 64 << 10;
 constexpr size_t max_frame_bytes = 8 << 20;
-/// Of a request from a client that is not authenticated yet, except that the first one of a client without a login can be a batch.
-constexpr size_t max_login_bytes = 2 << 20;
+/// Of a request from a client that has to log in first.
+constexpr size_t max_login_bytes = 64 << 10;
 /// Of one connection. Clients have 5 by default.
 constexpr size_t max_requests_in_flight = 100;
 constexpr std::chrono::milliseconds max_wait_for_memory{10000};
@@ -113,10 +115,26 @@ public:
 
             Session session(server.context(), ClientInfo::Interface::KAFKA, socket().secure());
             auto first_frame = logInToKafka(session, socket().peerAddress(), endpoint.default_user, groups,
-                [&]
+                [&, waiting = Stopwatch(), is_limited = false](bool must_log_in) mutable -> std::optional<KafkaFrame>
                 {
-                    StringWithMemoryTracking frame(readFrameSize(in, max_login_bytes), '\0');
-                    in.readStrict(frame.data(), frame.size());
+                    /// All of the login must not take longer than that, however the client divides it.
+                    const UInt64 login_timeout_ms = server.context()->getServerSettings()[ServerSetting::handshake_timeout_milliseconds];
+                    if (must_log_in && !std::exchange(is_limited, true))
+                    {
+                        in.setHandshakeTimeout(login_timeout_ms);
+                        waiting.restart();
+                    }
+                    while (!in.available() && !in.poll(1'000'000))
+                        if (!tcp.isOpen() || waiting.elapsedMilliseconds() > (must_log_in && login_timeout_ms ? login_timeout_ms : UInt64(max_idle_seconds * 1000)))
+                            return {};
+                    if (in.eof())
+                        return {};
+                    KafkaFrame frame;
+                    const size_t size = readFrameSize(in, must_log_in ? max_login_bytes : max_frame_bytes);
+                    if (size > small_frame_bytes)
+                        frame.memory.emplace(requests.reserve(size, max_wait_for_memory));
+                    frame.bytes.resize(size);
+                    in.readStrict(frame.bytes.data(), size);
                     return frame;
                 },
                 [&](const String & response)
@@ -124,6 +142,9 @@ public:
                     out.write(response.data(), response.size());
                     out.next();
                 });
+            if (!session.getUserID())
+                return;
+            in.clearHandshakeTimeout();
             auto context = session.makeSessionContext();
             const auto address = socket().address();
             KafkaBroker broker{session, endpoint, address.host().toString(), address.port(), log, writer, groups, requests, responses};
@@ -160,6 +181,7 @@ public:
 
             const auto process = [&](StringWithMemoryTracking && frame, std::optional<KafkaMemory::Lease> && lease)
             {
+                ProfileEvents::increment(ProfileEvents::KafkaProtocolRequests);
                 if (KafkaBroker::isProduce(frame))
                 {
                     in_flight.emplace_back(broker, std::move(frame), std::move(lease));
@@ -171,7 +193,7 @@ public:
                 broker.response_memory.reset();
             };
             if (first_frame)
-                process(std::move(*first_frame), {});
+                process(std::move(first_frame->bytes), std::move(first_frame->memory));
 
             while (tcp.isOpen())
             {

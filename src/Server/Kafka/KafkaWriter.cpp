@@ -42,8 +42,8 @@ extern const Metric LocalThreadScheduled;
 
 namespace ProfileEvents
 {
-    extern const Event KafkaBrokerDuplicateBatches;
-    extern const Event KafkaBrokerExpiredProducers;
+    extern const Event KafkaProtocolDuplicateBatches;
+    extern const Event KafkaProtocolExpiredProducers;
 }
 
 namespace DB
@@ -110,7 +110,7 @@ void KafkaWriter::removeExpiredProducers() const
             /// Not if the producer has just come back.
             if (nodes[i].error == Coordination::Error::ZOK && now - nodes[i].stat.mtime > endpoint.producer_expiration.count()
                 && keeper.client->tryRemove(paths[i], nodes[i].stat.version) == Coordination::Error::ZOK)
-                ProfileEvents::increment(ProfileEvents::KafkaBrokerExpiredProducers);
+                ProfileEvents::increment(ProfileEvents::KafkaProtocolExpiredProducers);
     }
 }
 
@@ -188,8 +188,6 @@ KafkaWriter::append(Session & session, const KafkaKey & key, const Kafka::Protoc
         for (const auto & header : record.headers)
             bytes += header.key.size() + (header.value ? header.value->size() : 0);
     }
-
-    checkKafkaAccess(session.sessionContext(), endpoint, AccessType::INSERT);
 
     /// Make the context here, because a session cannot be used from several threads.
     Submission submission{session.makeQueryContext(), key, &batch, bytes, timeout_ms, {}, {}, {}};
@@ -451,7 +449,7 @@ bool KafkaWriter::tryInsert(
             }
             if (verdict.stored)
             {
-                ProfileEvents::increment(ProfileEvents::KafkaBrokerDuplicateBatches);
+                ProfileEvents::increment(ProfileEvents::KafkaProtocolDuplicateBatches);
                 /// If the first attempt is in this group too, let the client repeat it once more.
                 results[i] = verdict.stored->is_new ? Result{.error = Kafka::BrokerError::KAFKA_STORAGE_ERROR} : Result{.offset = verdict.stored->offset};
                 continue;

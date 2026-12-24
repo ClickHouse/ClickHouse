@@ -95,8 +95,12 @@ def main():
     cluster.build_chat()
     faults.IDEMPOTENT = not args.plain
     if args.tier == "perf":
-        busy = cluster.busy_cores()
-        if busy > 1.5:
+        # What has just ended can still write to the disk for a while.
+        for _ in range(30):
+            busy = cluster.busy_cores()
+            if busy <= 1.5:
+                break
+        else:
             sys.exit(f"Other processes use {busy:.1f} cores, so the numbers would mean nothing. Look at `top`.")
         code = perf.compare(cluster.Cluster, args.baseline, args.binary, args.subnet, args.only.split(",") if args.only else ())
         return 1 if left_behind() else code

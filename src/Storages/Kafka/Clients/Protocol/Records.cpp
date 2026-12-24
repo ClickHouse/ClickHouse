@@ -125,7 +125,8 @@ size_t elementsToReserve(size_t count, size_t bytes)
     return std::min(count, std::max(bytes / sizeof(T), reserved_by_count));
 }
 
-BatchRecord decodeRecord(Reader & r)
+/// `max_headers` is what is left for this record and the next ones.
+BatchRecord decodeRecord(Reader & r, size_t & max_headers)
 {
     const Int32 length = r.readVarint();
     if (length < 0)
@@ -146,6 +147,9 @@ BatchRecord decodeRecord(Reader & r)
     if (static_cast<size_t>(header_count) > body.remaining() / min_header_size)
         throw Exception(
             ErrorKind::Protocol, "Record header count {} exceeds what the remaining {} bytes can hold", header_count, body.remaining());
+    if (static_cast<size_t>(header_count) > max_headers)
+        throw TooManyHeadersException(max_headers);
+    max_headers -= header_count;
     record.headers.reserve(elementsToReserve<RecordHeader>(static_cast<size_t>(header_count), body.remaining()));
     for (Int32 i = 0; i < header_count; ++i)
     {
@@ -162,6 +166,11 @@ BatchRecord decodeRecord(Reader & r)
     return record;
 }
 
+}
+
+TooManyHeadersException::TooManyHeadersException(size_t max_headers)
+    : Exception(ErrorKind::Protocol, "The records of a batch have too many headers, there can be {} more", max_headers)
+{
 }
 
 size_t recordWireSize(const BatchRecord & record)
@@ -286,10 +295,10 @@ void RecordBatch::encode(Writer & w, CompressionType compression, int compressio
 
 RecordBatch RecordBatch::decode(Reader & r)
 {
-    return decode(r, default_max_decompressed_size, {});
+    return decode(r, {default_max_decompressed_size, std::numeric_limits<size_t>::max(), {}});
 }
 
-RecordBatch RecordBatch::decode(Reader & r, size_t max_decompressed_size, const std::function<void(size_t)> & on_decompressed)
+RecordBatch RecordBatch::decode(Reader & r, const RecordBatchLimits & limits)
 {
     RecordBatch batch;
     batch.base_offset = r.readInt64();
@@ -348,8 +357,9 @@ RecordBatch RecordBatch::decode(Reader & r, size_t max_decompressed_size, const 
             throw Exception(
                 ErrorKind::Protocol, "Record count {} exceeds what the {} bytes of the records can hold", count, records_reader.remaining());
         batch.records.reserve(elementsToReserve<BatchRecord>(static_cast<size_t>(count), records_reader.remaining()));
+        size_t max_headers = limits.max_headers;
         for (Int32 i = 0; i < count; ++i)
-            batch.records.push_back(decodeRecord(records_reader));
+            batch.records.push_back(decodeRecord(records_reader, max_headers));
         if (!records_reader.empty())
             throwProtocol("Trailing bytes after records in batch");
     };
@@ -360,9 +370,9 @@ RecordBatch RecordBatch::decode(Reader & r, size_t max_decompressed_size, const 
     }
     else
     {
-        const auto decompressed = decompress(batch.compressionType(), fields.readRaw(fields.remaining()), max_decompressed_size);
-        if (on_decompressed)
-            on_decompressed(decompressed.size());
+        const auto decompressed = decompress(batch.compressionType(), fields.readRaw(fields.remaining()), limits.max_decompressed_size);
+        if (limits.on_decompressed)
+            limits.on_decompressed(decompressed.size());
         Reader records_reader(decompressed);
         read_records(records_reader);
     }

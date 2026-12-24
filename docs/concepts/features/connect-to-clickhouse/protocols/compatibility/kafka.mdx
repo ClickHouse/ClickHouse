@@ -233,7 +233,7 @@ You can also remove the oldest days yourself:
 ALTER TABLE kafka_log DROP PARTITION '2026-01-31';
 ```
 
-A consumer that asks for a removed record gets `OFFSET_OUT_OF_RANGE`. If newer records are removed while older ones still exist, consumers of the older ones skip them, and `KafkaBrokerRemovedRanges` counts that.
+A consumer that asks for a removed record gets `OFFSET_OUT_OF_RANGE`. If newer records are removed while older ones still exist, consumers of the older ones skip them, and `KafkaProtocolRemovedRanges` counts that.
 
 Do not drop the current day or use `TRUNCATE` for retention. They also remove the newest records.
 
@@ -243,10 +243,12 @@ Do not drop the current day or use `TRUNCATE` for retention. They also remove th
 
 | Event | Meaning |
 |---|---|
-| `KafkaBrokerDuplicateBatches` | Repeated batches that were not stored again |
-| `KafkaBrokerFollowerResets` | The server had to find its position in the table again. An increase while the server runs needs attention, see the server log |
-| `KafkaBrokerRemovedRanges` | Consumers skipped records, because they were removed while older ones still existed |
-| `KafkaBrokerExpiredProducers` | Removed states of idle producers |
+| `KafkaProtocolRequests` | Requests from clients |
+| `KafkaProtocolFailures` | Partitions in requests that failed with an exception, see the server log |
+| `KafkaProtocolDuplicateBatches` | Repeated batches that were not stored again |
+| `KafkaProtocolFollowerResets` | The server had to find its position in the table again. An increase while the server runs needs attention, see the server log |
+| `KafkaProtocolRemovedRanges` | Consumers skipped records, because they were removed while older ones still existed |
+| `KafkaProtocolExpiredProducers` | Removed states of idle producers |
 | `InterfaceKafkaReceiveBytes`, `InterfaceKafkaSendBytes` | Traffic of the interface |
 
 The metric `KafkaConnection` in [`system.metrics`](/reference/system-tables/metrics) is the number of connected clients.
@@ -257,14 +259,15 @@ The metric `KafkaConnection` in [`system.metrics`](/reference/system-tables/metr
 - Consumer groups only have the classic protocol. Consumers with `group.protocol=consumer` cannot join a group. The default of the clients is `classic`.
 - Offsets are not consecutive, so the consumer lag that clients and Kafka tools compute from them is too high.
 - Transactions and topic administration are not supported.
-- A batch can have at most 1 MiB, compressed or not, and a request 8 MiB.
+- A batch can have at most 1 MiB, compressed or not, and a request 8 MiB. The records of a batch can have 262144 headers together.
 - Offsets cannot be looked up by timestamp.
 - If a client asks for the latest offsets of more than 100 partitions in one request, it gets a position after all records, and not the one directly after the last record. Programs that read until they reach the latest offset, for example batch jobs, must ask for fewer partitions at a time.
 - The server reads records once for all consumers. These queries do not count for the quotas and limits of a user.
 - Do not use `ALTER TABLE ... FORGET PARTITION`. After it, consumers that wait at the start of an empty partition can get `OFFSET_OUT_OF_RANGE`.
-- `ATTACH PARTITION`, `REPLACE PARTITION`, `MOVE PARTITION TO TABLE` and lightweight updates are refused for the table, because consumers would miss the records. Use `INSERT SELECT` to add records. `RESTORE` does not assign offsets either. Restore into another table, and copy the records with `INSERT SELECT`.
+- `ATTACH PARTITION`, `REPLACE PARTITION`, `MOVE PARTITION TO TABLE` and lightweight updates are refused for the table, because consumers would miss the records. Use `INSERT SELECT` to add records. `RESTORE` works only if the table is empty, and does not assign offsets. Restore into another table, and copy the records with `INSERT SELECT`. After `SYSTEM RESTORE REPLICA` the records have other offsets, so reset the positions of all consumers.
 - A server only remembers in memory that a consumer has read everything, for up to 262144 partitions without connected consumers. If all records before the position of a consumer are removed while it is disconnected, or the servers restart after that, the consumer can get `OFFSET_OUT_OF_RANGE` although it has not missed anything. This can happen in a partition without new records for longer than the `TTL`. Prefer `auto.offset.reset=earliest`.
 - After a `TRUNCATE`, do not restart all servers before there are new records. Otherwise a consumer with an old position gets `OFFSET_OUT_OF_RANGE`, and with `auto.offset.reset=latest` it can miss the records that arrive before it has asked for the new position.
+- All replicas of the table must run a version that has the setting `assign_kafka_offsets`. Upgrade all servers before you create the table. A replica with another value of the setting is refused.
 - Row policies on the table are not supported.
 - Do not use mutations, lightweight deletes or a row-level `TTL` on the table. They change or remove records that consumers may already have.
 - A replica that cannot write because it has no connection to Keeper sends clients to the next one. One with a full disk or too many parts does not, its clients get retriable errors.

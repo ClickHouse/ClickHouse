@@ -27,8 +27,8 @@
 
 namespace ProfileEvents
 {
-    extern const Event KafkaBrokerFollowerResets;
-    extern const Event KafkaBrokerRemovedRanges;
+    extern const Event KafkaProtocolFollowerResets;
+    extern const Event KafkaProtocolRemovedRanges;
 }
 
 namespace DB
@@ -76,7 +76,7 @@ std::optional<Kafka::RecordBytes> readNullable(ReadBuffer & in)
 
 void reportSkipped(const String & bucket, Int64 block)
 {
-    ProfileEvents::increment(ProfileEvents::KafkaBrokerRemovedRanges);
+    ProfileEvents::increment(ProfileEvents::KafkaProtocolRemovedRanges);
     LOG_WARNING(getLogger("KafkaLog"), "Blocks of {} from {} on were removed before newer ones, consumers skip them", bucket, block);
 }
 }
@@ -200,7 +200,7 @@ void KafkaLog::run()
         {
             tryLogCurrentException("KafkaLog");
         }
-        ProfileEvents::increment(ProfileEvents::KafkaBrokerFollowerResets);
+        ProfileEvents::increment(ProfileEvents::KafkaProtocolFollowerResets);
         reset();
         std::unique_lock lock(mutex);
         if (state_changed.wait_for(lock, std::chrono::milliseconds(follow_interval_ms), [this] { return stopped; }))
@@ -353,14 +353,14 @@ Int64 KafkaLog::addBucket(const String & name, Int64 beginning, const BlockRange
         /// Or its only part was broken and has been fetched again, then the previous records are still there.
         if (next > 0 && (!gaps.contains(0) || gaps.at(0) < next - 1))
             throw Exception(ErrorCodes::TABLE_IS_BEING_RESTARTED, "Records of {} were missing on this replica for some time", name);
-        buckets[name] = {.beginning = beginning, .first = next, .first_part = {}, .start_checked = {}, .done = next - 1, .buffered_from = next * kafka_offsets_per_block};
+        buckets[name] = {.beginning = beginning, .first = next, .first_part = {}, .start_checked = {}, .last_start_check = {}, .done = next - 1, .buffered_from = next * kafka_offsets_per_block};
         for (auto & [_, partition] : partitions)
             if (partition.bucket == name)
                 partition.start = next - 1;
         return next - 1;
     }
 
-    buckets[name] = {.beginning = beginning, .first = gaps.contains(0) ? gaps.at(0) + 1 : 0, .first_part = {}, .start_checked = {}, .done = safe_block, .buffered_from = (safe_block + 1) * kafka_offsets_per_block};
+    buckets[name] = {.beginning = beginning, .first = gaps.contains(0) ? gaps.at(0) + 1 : 0, .first_part = {}, .start_checked = {}, .last_start_check = {}, .done = safe_block, .buffered_from = (safe_block + 1) * kafka_offsets_per_block};
     seen_blocks[name] = std::max(nextBlock(name) - 1, safe_block);
     for (auto & [_, partition] : partitions)
         if (partition.bucket == name)
@@ -457,14 +457,14 @@ String KafkaLog::bucketOf(const KafkaKey & key)
     return name;
 }
 
-UInt64 KafkaLog::checkReadable(Session & session)
+UInt64 KafkaLog::checkReadable(Session & session, Clock::time_point since)
 {
     const auto uuid = checkKafkaAccess(session.sessionContext(), endpoint, AccessType::SELECT);
 
     std::unique_lock lock(mutex);
     const auto is_ready = [&] { return subscription && table_uuid == uuid && !stopped; };
     if (!is_ready())
-        state_changed.wait_for(lock, max_wait_for_state, [&] { return stopped || is_ready(); });
+        state_changed.wait_until(lock, since + max_wait_for_state, [&] { return stopped || is_ready(); });
     if (!is_ready())
         throw Exception(ErrorCodes::TABLE_IS_BEING_RESTARTED, "The replica has not established a safe position in {} yet", endpoint.table.getNameForLogs());
     return generation;
@@ -620,7 +620,7 @@ Int64 KafkaLog::highestBlock(const String & bucket, Clock::time_point since)
 
 void KafkaLog::waitForConfirmed(Session & session, const KafkaKey & key, Clock::time_point since)
 {
-    const auto expected = checkReadable(session);
+    const auto expected = checkReadable(session, since);
     const auto bucket = bucketOf(key);
     const Int64 target = highestBlock(bucket, since);
     const auto deadline = since + max_wait_for_state;
@@ -635,7 +635,7 @@ void KafkaLog::waitForConfirmed(Session & session, const KafkaKey & key, Clock::
                 done = it == buckets.end() ? -1 : it->second.done;
                 return done >= target;
             };
-            state_changed.wait_for(lock, check_confirmed_interval, [&] { return stopped || generation != expected || is_done(); });
+            state_changed.wait_until(lock, std::min(deadline, Clock::now() + check_confirmed_interval), [&] { return stopped || generation != expected || is_done(); });
             checkGeneration(expected);
             if (is_done())
                 return;
@@ -644,13 +644,19 @@ void KafkaLog::waitForConfirmed(Session & session, const KafkaKey & key, Clock::
         }
         /// The highest block can belong to an insert that has failed since then.
         if (KafkaPromoters(global_context, endpoint).isEmptyBetween(bucket, done, target + 1))
+        {
+            /// The other partitions of the request do not have to find that out again.
+            std::lock_guard lock(mutex);
+            if (const auto it = highest_blocks.find(bucket); it != highest_blocks.end() && it->second == target)
+                it->second = done;
             return;
+        }
     }
 }
 
 KafkaLog::Bounds KafkaLog::bounds(Session & session, const KafkaKey & key, Clock::time_point since)
 {
-    const auto expected = checkReadable(session);
+    const auto expected = checkReadable(session, since);
     const auto bucket = bucketOf(key);
     /// The oldest records can be removed at any time.
     advanceStart(expected, bucket);
@@ -748,30 +754,34 @@ KafkaLog::Bounds KafkaLog::bounds(Session & session, const KafkaKey & key, Clock
 
 Int64 KafkaLog::currentStart(Session & session, const KafkaKey & key, Clock::time_point since)
 {
-    const auto expected = checkReadable(session);
+    const auto expected = checkReadable(session, since);
     const auto bucket = bucketOf(key);
-    for (bool is_checked = false;; is_checked = true)
     {
+        std::lock_guard lock(mutex);
+        checkGeneration(expected);
+        const auto it = buckets.find(bucket);
+        if (it != buckets.end() && it->second.start_checked >= since)
+            return it->second.first * kafka_offsets_per_block;
+    }
+    /// What is removed during the check can be missed.
+    const auto now = Clock::now();
+    advanceStart(expected, bucket);
+    {
+        std::lock_guard lock(mutex);
+        checkGeneration(expected);
+        if (const auto it = buckets.find(bucket); it != buckets.end())
         {
-            std::lock_guard lock(mutex);
-            checkGeneration(expected);
-            const auto it = buckets.find(bucket);
-            if (it == buckets.end())
-                break;
-            if (is_checked)
-                it->second.start_checked = Clock::now();
-            if (it->second.start_checked >= since)
-                return it->second.first * kafka_offsets_per_block;
+            it->second.start_checked = std::max(it->second.start_checked, now);
+            return it->second.first * kafka_offsets_per_block;
         }
-        advanceStart(expected, bucket);
     }
     /// There are no records, or this replica has not fetched any.
     return bounds(session, key, since).first;
 }
 
-Int64 KafkaLog::currentEnd(Session & session, const KafkaKey & key)
+Int64 KafkaLog::currentEnd(Session & session, const KafkaKey & key, Clock::time_point since)
 {
-    const auto expected = checkReadable(session);
+    const auto expected = checkReadable(session, since);
     const auto bucket = bucketOf(key);
     std::lock_guard lock(mutex);
     checkGeneration(expected);
@@ -816,7 +826,7 @@ public:
 };
 
 std::shared_ptr<KafkaLog::History>
-KafkaLog::readHistory(Session & session, const VectorWithMemoryTracking<Position> & positions, size_t budget)
+KafkaLog::readHistory(Session & session, const VectorWithMemoryTracking<Position> & positions, size_t budget, Clock::time_point since)
 {
     auto history = std::make_shared<History>();
     {
@@ -834,7 +844,7 @@ KafkaLog::readHistory(Session & session, const VectorWithMemoryTracking<Position
         if (count < 2)
             return history;
     }
-    history->generation = checkReadable(session);
+    history->generation = checkReadable(session, since);
     MapWithMemoryTracking<String, std::pair<BlockRanges, VectorWithMemoryTracking<Search *>>> by_bucket;
     VectorWithMemoryTracking<String> names;
     names.reserve(positions.size());
@@ -987,7 +997,7 @@ void KafkaLog::searchBucket(
 KafkaLog::Slice KafkaLog::read(
     Session & session, const KafkaKey & key, Int64 offset, size_t budget, bool allow_oversized, Clock::time_point since, History * history)
 {
-    const auto expected = checkReadable(session);
+    const auto expected = checkReadable(session, since);
     const auto bucket = bucketOf(key);
 
     Slice slice;
@@ -1047,9 +1057,9 @@ KafkaLog::Slice KafkaLog::read(
         {
             auto batch = std::ranges::lower_bound(partition.batches, offset, {}, &Batch::last);
             /// These records can have been removed from the table.
-            if (batch != partition.batches.end() && Clock::now() - position->second.start_checked > start_check_interval)
+            if (batch != partition.batches.end() && Clock::now() - position->second.last_start_check > start_check_interval)
             {
-                position->second.start_checked = Clock::now();
+                position->second.last_start_check = Clock::now();
                 check_start = true;
             }
             slice.at_end = batch == partition.batches.end();
@@ -1066,7 +1076,7 @@ KafkaLog::Slice KafkaLog::read(
             std::lock_guard lock(mutex);
             checkGeneration(expected);
             if (const auto position = buckets.find(bucket); position != buckets.end())
-                position->second.start_checked = Clock::now();
+                position->second.last_start_check = Clock::now();
         }
         return read(session, key, offset, budget, allow_oversized, since);
     }

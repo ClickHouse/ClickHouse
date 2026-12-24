@@ -9,24 +9,12 @@
 #include <Common/ZooKeeper/ZooKeeper.h>
 #include <Common/ZooKeeper/ZooKeeperWithFaultInjection.h>
 #include <Core/Block.h>
-#include <Core/Settings.h>
 #include <Functions/UUIDv7Utils.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
-#include <Interpreters/Context.h>
-#include <Interpreters/InsertDeduplication.h>
-#include <Common/ZooKeeper/ZooKeeperRetries.h>
-#include <Common/logger_useful.h>
 
 namespace DB
 {
-namespace Setting
-{
-    extern const SettingsUInt64 insert_keeper_max_retries;
-    extern const SettingsUInt64 insert_keeper_retry_initial_backoff_ms;
-    extern const SettingsUInt64 insert_keeper_retry_max_backoff_ms;
-}
-
 namespace ErrorCodes
 {
     extern const int INCORRECT_DATA;
@@ -161,49 +149,5 @@ void KafkaInsert::addOperations(Int64 block_number, size_t, Coordination::Reques
 void KafkaInsert::onConflict()
 {
     throw Exception(ErrorCodes::UNFINISHED, "A new day has begun for the Kafka table during the insert. Repeat it, this block was not inserted");
-}
-
-VectorWithMemoryTracking<Chunk> splitKafkaInsert(const Block & block, DeduplicationInfo & deduplication_info)
-{
-    deduplication_info.ignoreDataHashes();
-    VectorWithMemoryTracking<Chunk> result;
-    /// With a token it must stay whole: the parts would be duplicates of each other.
-    if (block.rows() <= static_cast<size_t>(kafka_offsets_per_block) || !deduplication_info.isDisabled())
-        return result;
-    for (size_t begin = 0; begin < block.rows(); begin += kafka_offsets_per_block)
-    {
-        const auto rows = block.cloneWithCutColumns(begin, std::min<size_t>(kafka_offsets_per_block, block.rows() - begin));
-        auto & piece = result.emplace_back(rows.getColumns(), rows.rows());
-        piece.getChunkInfos().add(deduplication_info.cloneSelf());
-    }
-    return result;
-}
-
-std::shared_ptr<IInsertCommitParticipant> startKafkaInsert(
-    const String & table_path,
-    const std::function<zkutil::ZooKeeperPtr()> & get_session,
-    const ZooKeeperWithFaultInjectionPtr & zookeeper,
-    const ContextPtr & context,
-    Block & block,
-    DeduplicationInfo & deduplication_info)
-{
-    const auto & settings = context->getSettingsRef();
-    std::shared_ptr<IInsertCommitParticipant> result;
-    ZooKeeperRetriesControl retries(
-        "startKafkaInsert",
-        getLogger("KafkaInsert"),
-        {settings[Setting::insert_keeper_max_retries],
-         settings[Setting::insert_keeper_retry_initial_backoff_ms],
-         settings[Setting::insert_keeper_retry_max_backoff_ms],
-         context->getProcessListElement()});
-    retries.retryLoop([&]
-    {
-        zookeeper->setKeeper(get_session());
-        const Int64 unix_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
-        result = std::make_shared<KafkaInsert>(table_path, KafkaDay::get(zookeeper, table_path, unix_ms), unix_ms);
-    });
-    deduplication_info.setPrepareRows([result](Block & rows) { result->beforeSplit(rows); });
-    result->beforeSplit(block);
-    return result;
 }
 }

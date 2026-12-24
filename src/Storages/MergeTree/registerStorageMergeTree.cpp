@@ -1166,7 +1166,7 @@ static StoragePtr create(const StorageFactory::Arguments & args)
             validate_codec_setting("default_compression_codec", (*storage_settings)[MergeTreeSetting::default_compression_codec].value);
         }
 
-        if ((*storage_settings)[MergeTreeSetting::assign_kafka_offsets] && !replicated && args.mode == LoadingStrictnessLevel::CREATE)
+        if ((*storage_settings)[MergeTreeSetting::assign_kafka_offsets] && !replicated && is_fresh_definition)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "The setting `assign_kafka_offsets` requires a ReplicatedMergeTree table");
 
         metadata.add_minmax_index_for_numeric_columns = (*storage_settings)[MergeTreeSetting::add_minmax_index_for_numeric_columns];

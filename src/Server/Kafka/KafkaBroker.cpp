@@ -15,6 +15,7 @@
 #include <Storages/Kafka/Clients/Protocol/Messages/Produce.h>
 #include <Storages/Kafka/Clients/Protocol/RequestHeader.h>
 #include <base/arithmeticOverflow.h>
+#include <Common/ProfileEvents.h>
 #include <Common/Exception.h>
 #include <Common/Logger.h>
 #include <Common/logger_useful.h>
@@ -23,6 +24,11 @@
 #include <chrono>
 #include <limits>
 #include <optional>
+
+namespace ProfileEvents
+{
+    extern const Event KafkaProtocolFailures;
+}
 
 namespace DB
 {
@@ -145,8 +151,11 @@ Int16 decodeBatch(
         return BrokerError::UNSUPPORTED_COMPRESSION_TYPE;
 
     /// Without waiting, because the connection can hold the memory of earlier requests. The client repeats the batch.
+    size_t reserved = 0;
     const auto reserve = [&](size_t bytes)
     {
+        memory.reset();
+        reserved = bytes;
         auto lease = broker.request_memory.tryReserve(bytes + std::max(count, 0) * sizeof(BatchRecord));
         if (!lease)
             throw Exception(ErrorCodes::TOO_MANY_SIMULTANEOUS_QUERIES, "Not enough memory for a batch from a Kafka client");
@@ -161,13 +170,18 @@ Int16 decodeBatch(
     try
     {
         Reader reader(*part.records);
-        batch = RecordBatch::decode(reader, KafkaBroker::max_decompressed_batch_bytes, reserve);
+        batch = RecordBatch::decode(reader, {KafkaBroker::max_decompressed_batch_bytes, KafkaBroker::max_batch_headers, reserve});
         if (!reader.empty() || batch.records.empty() || batch.last_offset_delta != static_cast<Int32>(batch.records.size() - 1))
             return BrokerError::CORRUPT_MESSAGE;
         const bool is_plain = batch.producer_id == -1 && batch.producer_epoch == -1 && batch.base_sequence == -1;
         const bool is_idempotent = batch.producer_id >= 0 && batch.producer_epoch >= 0 && batch.base_sequence >= 0;
         if ((batch.attributes & ~7) != 0 || !(is_plain || is_idempotent))
             return BrokerError::INVALID_CONFIG;
+        size_t headers = 0;
+        for (const auto & record : batch.records)
+            headers += record.headers.capacity();
+        if (headers)
+            reserve(reserved + headers * sizeof(Kafka::RecordHeader));
         Int32 ordinal = 0;
         for (const auto & record : batch.records)
         {
@@ -181,6 +195,10 @@ Int16 decodeBatch(
         /// The Java client splits the batch then.
         return BrokerError::MESSAGE_TOO_LARGE;
     }
+    catch (const TooManyHeadersException &)
+    {
+        return BrokerError::MESSAGE_TOO_LARGE;
+    }
     catch (const Kafka::Exception &)
     {
         return BrokerError::CORRUPT_MESSAGE;
@@ -192,6 +210,7 @@ Int16 decodeBatch(
 /// Clients repeat a request after `KAFKA_STORAGE_ERROR`. Do not make them repeat what cannot succeed.
 Int16 currentErrorCode()
 {
+    ProfileEvents::increment(ProfileEvents::KafkaProtocolFailures);
     const int code = getCurrentExceptionCode();
     if (code == ErrorCodes::ACCESS_DENIED)
         return BrokerError::TOPIC_AUTHORIZATION_FAILED;
@@ -446,7 +465,7 @@ String handleFetch(KafkaBroker & broker, Reader & r, const RequestHeader & heade
                     positions.push_back({key, offset, static_cast<size_t>(max_bytes)});
             try
             {
-                history = broker.log.readHistory(broker.session, positions, remaining);
+                history = broker.log.readHistory(broker.session, positions, remaining, pass_start);
             }
             catch (...)
             {
@@ -564,7 +583,7 @@ String handleListOffsets(KafkaBroker & broker, Reader & r, const RequestHeader &
                     if (total_parts > max_exact_bounds)
                     {
                         const KafkaKey key{topic.name, part.partition_index};
-                        partition_response.offset = part.timestamp == list_offsets_latest ? broker.log.currentEnd(broker.session, key)
+                        partition_response.offset = part.timestamp == list_offsets_latest ? broker.log.currentEnd(broker.session, key, start)
                                                                                           : broker.log.currentStart(broker.session, key, start);
                         continue;
                     }
@@ -618,6 +637,7 @@ KafkaProduce::KafkaProduce(KafkaBroker & broker, StringWithMemoryTracking frame_
                 auto & item = pending.emplace_back(response.responses.size() - 1, topic_response.partition_responses.size() - 1);
                 try
                 {
+                    checkKafkaAccess(broker.session.sessionContext(), broker.endpoint, AccessType::INSERT);
                     partition_response.error_code = decodeBatch(broker, part, header.api_version, item.batch, item.memory);
                     if (partition_response.error_code)
                         continue;
@@ -688,7 +708,8 @@ String handleKafkaAPIVersions(std::string_view frame, const KafkaGroups * groups
     auto header = RequestHeader::decode(reader, APIVersionsRequest::flexible(version));
     APIVersionsResponse response;
     response.api_keys = supportedAPIs(groups);
-    response.api_keys.push_back({toWire(APIKey::SASLHandshake), SASLHandshakeRequest::min_version, SASLHandshakeRequest::max_version});
+    /// Nobody needs version 0 if there is `SaslAuthenticate`, but older versions of librdkafka only look for it.
+    response.api_keys.push_back({toWire(APIKey::SASLHandshake), 0, SASLHandshakeRequest::max_version});
     response.api_keys.push_back({toWire(APIKey::SASLAuthenticate), SASLAuthenticateRequest::min_version, SASLAuthenticateRequest::max_version});
     if (version > APIVersionsRequest::max_version)
     {

@@ -46,6 +46,7 @@ struct KafkaBroker
     static constexpr size_t max_batch_bytes = 1 << 20;
     /// Of the records of a compressed batch.
     static constexpr size_t max_decompressed_batch_bytes = 16 << 20;
+    static constexpr size_t max_batch_headers = 1 << 18;
 
     Session & session;
     const KafkaEndpoint & endpoint;

@@ -50,15 +50,20 @@ $CLICKHOUSE_CLIENT -m -q "
 INSERT INTO queue SELECT number, 'client' FROM numbers(1000);
 INSERT INTO kafka_protocol.log (topic, partition_id, value) SELECT '$topic', number % 4, toJSONString(map('id', toString(number), 'text', 'sql')) FROM numbers(1000, 1000);
 "
+for codec in gzip snappy lz4 zstd; do
+    echo "CREATE TABLE $codec (id UInt64, text String) $(engine secret), kafka_compression_codec = '$codec';
+        INSERT INTO $codec SELECT number, '$codec' FROM numbers(1000);
+        DROP TABLE $codec;"
+done | $CLICKHOUSE_CLIENT -m
 for _ in {1..600}; do
-    [ "$($CLICKHOUSE_CLIENT -q "SELECT count() FROM received")" -ge 2000 ] && break
+    [ "$($CLICKHOUSE_CLIENT -q "SELECT count() FROM received")" -ge 6000 ] && break
     sleep 0.1
 done
 $CLICKHOUSE_CLIENT -m -q "
 SELECT text, count(), uniqExact(id), min(id), max(id) FROM received GROUP BY text ORDER BY text;
 SELECT 'every offset once', count() = uniqExact(partition, offset) FROM received;
 SELECT 'the same records in the table', count() FROM received AS r INNER JOIN (SELECT * FROM kafka_protocol.log WHERE topic = '$topic') AS l
-    ON r.id = JSONExtract(assumeNotNull(l.value), 'id', 'UInt64') WHERE r.partition = l.partition_id AND r.offset % 1048576 = l.ordinal;
+    ON r.id = JSONExtract(assumeNotNull(l.value), 'id', 'UInt64') AND r.text = JSONExtractString(assumeNotNull(l.value), 'text') WHERE r.partition = l.partition_id AND r.offset % 1048576 = l.ordinal;
 "
 
 echo 'a wrong password'

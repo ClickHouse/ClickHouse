@@ -40,7 +40,7 @@ public:
     void stop();
 
     /// The future returns once the batch is stored, on a quorum of replicas if requested. An exception does not mean that it is not.
-    /// The batch must be valid, and outlive the future.
+    /// The batch must be valid, and outlive the future. The caller has checked that the user can insert.
     std::future<Result> append(Session & session, const KafkaKey & key, const Kafka::Protocol::RecordBatch & batch, bool quorum, Int32 timeout_ms);
 
 private:

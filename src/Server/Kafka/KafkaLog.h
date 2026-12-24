@@ -106,7 +106,7 @@ public:
     Int64 currentStart(Session & session, const KafkaKey & key, Clock::time_point since);
     /// A position after all records that this replica has, and before all later ones. Does not read the history, so it can be higher
     /// than the end of the bounds.
-    Int64 currentEnd(Session & session, const KafkaKey & key);
+    Int64 currentEnd(Session & session, const KafkaKey & key, Clock::time_point since);
     /// After this the end of the bounds covers everything that any server has confirmed before `since`. Throws if this replica is too far behind.
     void waitForConfirmed(Session & session, const KafkaKey & key, Clock::time_point since);
     /// Whole record batches from the one that contains `offset`. The first one may exceed the budget if `allow_oversized`.
@@ -115,7 +115,7 @@ public:
     Slice read(
         Session & session, const KafkaKey & key, Int64 offset, size_t budget, bool allow_oversized, Clock::time_point since, History * history = nullptr);
     /// Reads all positions that are not in the buffer together, about `budget` bytes. Either there are records, or no position has any.
-    std::shared_ptr<History> readHistory(Session & session, const VectorWithMemoryTracking<Position> & positions, size_t budget);
+    std::shared_ptr<History> readHistory(Session & session, const VectorWithMemoryTracking<Position> & positions, size_t budget, Clock::time_point since);
 
 private:
     struct Batch
@@ -133,7 +133,10 @@ private:
         Int64 first = 0;
         /// The part that has it.
         String first_part;
+        /// `first` is not older than that.
         Clock::time_point start_checked;
+        /// Not to look too often while consumers read from the buffer.
+        Clock::time_point last_start_check;
         Int64 done = -1;
         /// The buffer has all records from this offset on. So a partition without any batches there has no records after it.
         Int64 buffered_from = 0;
@@ -187,7 +190,7 @@ private:
     /// The reference is valid until the next call.
     Partition & getPartition(const KafkaKey & key, const String & bucket);
     /// Returns the generation of the state.
-    UInt64 checkReadable(Session & session);
+    UInt64 checkReadable(Session & session, Clock::time_point since);
     /// Throws if the state was reset since `checkReadable`. Call it after each lock, before using the state.
     void checkGeneration(UInt64 expected) const;
     /// `block` is not here. If it was removed for good, remembers that in the gaps. Returns false if it can appear again.

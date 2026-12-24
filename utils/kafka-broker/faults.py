@@ -91,7 +91,7 @@ def drop_replica(on, name, replicas_left, timeout):
 
 
 def duplicate_batches(replica):
-    return int(replica.query("SELECT sum(value) FROM system.events WHERE event = 'KafkaBrokerDuplicateBatches'"))
+    return int(replica.query("SELECT sum(value) FROM system.events WHERE event = 'KafkaProtocolDuplicateBatches'"))
 
 
 def freeze_writers(c, slow, until=lambda: True, **options):

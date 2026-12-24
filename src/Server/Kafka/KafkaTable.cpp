@@ -164,6 +164,8 @@ MapWithMemoryTracking<String, Int64> getKafkaBeginnings(const ContextPtr & conte
 
 KafkaPromoters::KafkaPromoters(const ContextPtr & context, const KafkaEndpoint & endpoint)
 {
+    /// The log of the table cannot be read before the table has started with a new session.
+    getKafkaKeeper(context, endpoint);
     auto storage = DatabaseCatalog::instance().getTable(endpoint.table, context);
     auto tree = castStorage<MergeTreeData>(storage, DeferredTable::Load);
     for (auto & [partition_id, promoter] : tree->buildPromoters())

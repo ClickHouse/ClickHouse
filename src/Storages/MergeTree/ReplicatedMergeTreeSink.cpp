@@ -4,7 +4,6 @@
 #include <Storages/MergeTree/ReplicatedMergeTreeQuorumAddedParts.h>
 #include <Storages/MergeTree/ReplicatedMergeTreeQuorumEntry.h>
 #include <Storages/MergeTree/ReplicatedMergeTreeSink.h>
-#include <Storages/MergeTree/KafkaInsert.h>
 #include <Storages/MergeTree/InsertBlockInfo.h>
 #include <Storages/MergeTree/MergeAlgorithm.h>
 #include <Storages/MergeTree/MergeTreeDataWriter.h>
@@ -68,7 +67,6 @@ namespace Setting
 
 namespace MergeTreeSetting
 {
-    extern const MergeTreeSettingsBool assign_kafka_offsets;
     extern const MergeTreeSettingsMilliseconds sleep_before_commit_local_part_in_replicated_table_ms;
     extern const MergeTreeSettingsUInt64 replicated_deduplication_window;
 }
@@ -347,18 +345,6 @@ void ReplicatedMergeTreeSink::consume(Chunk & chunk)
     std::shared_ptr<IInsertCommitParticipant> commit_participant;
     if (auto info = chunk.getChunkInfos().get<InsertCommitParticipantInfo>(); info && info->table == storage.getStorageID().uuid)
         commit_participant = info->participant;
-    if (!commit_participant && (*storage.getSettings())[MergeTreeSetting::assign_kafka_offsets])
-    {
-        deduplication_info = deduplication_info->cloneSelf();
-        if (auto pieces = splitKafkaInsert(block, *deduplication_info); !pieces.empty())
-        {
-            for (auto & piece : pieces)
-                consume(piece);
-            return;
-        }
-        commit_participant = startKafkaInsert(
-            storage.zookeeper_path, [&] { return storage.getZooKeeper(); }, zookeeper, context, block, *deduplication_info);
-    }
 
     IColumn::Selector partition_selector;
     BlocksWithPartition part_blocks = MergeTreeDataWriter::splitBlockIntoParts(std::move(block), max_parts_per_block, metadata_snapshot, context, &partition_selector);

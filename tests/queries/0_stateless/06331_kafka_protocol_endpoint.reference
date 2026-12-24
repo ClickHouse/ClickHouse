@@ -1,8 +1,12 @@
 from a client and from SQL
 client	1000	1000	0	999
+gzip	1000	1000	0	999
+lz4	1000	1000	0	999
+snappy	1000	1000	0	999
 sql	1000	1000	1000	1999
+zstd	1000	1000	0	999
 every offset once	1
-the same records in the table	2000
+the same records in the table	6000
 a wrong password
 Authentication failed
 0

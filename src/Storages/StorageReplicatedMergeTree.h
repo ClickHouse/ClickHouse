@@ -355,12 +355,14 @@ public:
 
     bool createEmptyPartInsteadOfLost(zkutil::ZooKeeperPtr zookeeper, const String & lost_part_name);
 
-    /// Parts whose quorum is neither reached nor failed, with the required number of replicas.
-    std::unordered_map<String, size_t> getPendingQuorums(zkutil::ZooKeeper & zookeeper) const;
+    /// Parts whose quorum is neither reached nor failed, with the required number of replicas. Only those that pass the filter.
+    std::unordered_map<String, size_t> getPendingQuorums(zkutil::ZooKeeper & zookeeper, const std::function<bool(const String &)> & filter) const;
     /// The same for one part. 0 if it does not wait for a quorum.
     size_t getPendingQuorum(zkutil::ZooKeeper & zookeeper, const String & part_name) const;
+    /// Then the insert reports that its part was not stored. Returns `false` if something has changed meanwhile.
+    bool tryFailPendingQuorum(zkutil::ZooKeeper & zookeeper, const String & part_name, const Coordination::Requests & other_ops) const;
     /// Nobody waits for more replicas of parts that were dropped.
-    void removePendingQuorumsInRange(zkutil::ZooKeeper & zookeeper, const MergeTreePartInfo & drop_range) const;
+    void failPendingQuorumsInRange(zkutil::ZooKeeper & zookeeper, const MergeTreePartInfo & drop_range) const;
 
     // Return default or custom zookeeper name for table
     const String & getZooKeeperName() const { return zookeeper_info.zookeeper_name; }

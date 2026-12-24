@@ -15,7 +15,7 @@ class KafkaBlocks
 public:
     /// Knows the safe block of every partition.
     const std::shared_ptr<MergeTreeBoundsSubscription> subscription = std::make_shared<MergeTreeBoundsSubscription>(
-        /*query_subscriptions_count_=*/1, /*current_subscription_index_=*/0, /*pins_schema_=*/false, /*tracks_gaps_=*/true);
+        /*query_subscriptions_count_=*/1, /*current_subscription_index_=*/0, /*pins_schema_=*/false, /*is_exact_=*/true);
 
     /// The safe blocks of all buckets that have parts, or nothing if they are not known yet. Asks Keeper when a new day begins.
     std::optional<MapWithMemoryTracking<String, Int64>> refresh(const ContextPtr & context, const KafkaEndpoint & endpoint);

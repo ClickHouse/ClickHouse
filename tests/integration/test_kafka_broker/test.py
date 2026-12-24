@@ -1,4 +1,3 @@
-import json
 import time
 from contextlib import closing
 
@@ -13,7 +12,6 @@ from confluent_kafka import (
 )
 
 from helpers.cluster import ClickHouseCluster
-from helpers.test_tools import assert_eq_with_retry
 
 cluster = ClickHouseCluster(__file__)
 nodes = [
@@ -165,38 +163,6 @@ def test_empty_partition_cursor():
         assert (message.offset(), message.value()) == (offset, b"first")
 
 
-@pytest.mark.parametrize("codec", ["gzip", "snappy", "lz4", "zstd"])
-def test_compressed_batches(codec):
-    """The client decides from the versions of the requests whether it can compress, and does not report if it cannot."""
-    sent = []
-    producer = Producer(
-        {
-            "bootstrap.servers": f"{a.ip_address}:19093",
-            "compression.type": codec,
-            "statistics.interval.ms": 100,
-            "stats_cb": lambda text: sent.append(json.loads(text)["tx_bytes"]),
-        }
-    )
-    offsets = []
-    values = [f"{codec} {i} ".encode() * 1000 for i in range(200)]
-    for value in values:
-        producer.produce(
-            "payments",
-            value,
-            partition=0,
-            on_delivery=lambda error, message: offsets.append(message.offset()),
-        )
-    assert producer.flush(30) == 0
-    while not sent or not sent[-1]:
-        producer.poll(0.1)
-    assert sent[-1] < sum(map(len, values)) / 4, "Not compressed"
-    with consumer(a, codec) as client:
-        messages = replay(client, "payments", 0, offsets[0], 200)
-        assert [(offset, value) for offset, _, value, _ in messages] == list(
-            zip(offsets, values)
-        )
-
-
 def test_idempotent_producer_survives_a_dead_server():
     """The default settings of the client, which knows the other brokers only from the first one."""
     producer = Producer({"bootstrap.servers": f"{a.ip_address}:19093"})
@@ -232,40 +198,6 @@ def test_idempotent_producer_survives_a_dead_server():
             assert [value for _, _, value, _ in messages] == values
     finally:
         a.start_clickhouse()
-
-
-def test_kafka_table_engine():
-    """The clients of ClickHouse itself: a table produces, two servers share the partitions in a consumer group."""
-    for node in (a, b):
-        node.query("""
-            CREATE TABLE queue (id UInt64, text String) ENGINE = Kafka
-            SETTINGS kafka_broker_list = '10.5.93.11:19093,10.5.93.12:19093', kafka_topic_list = 'events',
-                kafka_group_name = 'engine', kafka_format = 'JSONEachRow', kafka_num_consumers = 1;
-            CREATE TABLE received (id UInt64, text String, partition UInt64, offset UInt64) ENGINE = MergeTree ORDER BY id;
-            CREATE MATERIALIZED VIEW receive TO received AS
-                SELECT id, text, _partition AS partition, _offset AS offset FROM queue;
-        """)
-    rows = "SELECT number AS id, repeat(toString(number), 20) AS text"
-    both = "SELECT * FROM received UNION ALL SELECT * FROM remote('10.5.93.12', default.received)"
-    summary = f"SELECT count(), uniqExact(id), uniqExact(partition), sum(cityHash64(id, text)) FROM ({both})"
-    try:
-        a.query(f"INSERT INTO queue {rows} FROM numbers(5000)")
-        # SQL inserts into the log itself reach the engine as well.
-        a.query(f"""
-            INSERT INTO kafka_log (topic, partition_id, value)
-            SELECT 'events', id % 2, toJSONString(map('id', toString(id), 'text', text)) FROM ({rows} FROM numbers(5000, 5000))
-        """)
-        checksum = a.query(f"SELECT sum(cityHash64(id, text)) FROM ({rows} FROM numbers(10000))")
-        assert_eq_with_retry(a, summary, f"10000\t10000\t2\t{checksum}", retry_count=120)
-        assert a.query(f"""
-            SELECT count() FROM ({both}) AS r FULL JOIN (SELECT * FROM kafka_log WHERE topic = 'events') AS l
-            ON r.partition = l.partition_id AND r.id = JSONExtract(assumeNotNull(l.value), 'id', 'UInt64')
-            WHERE r.offset % 1048576 != l.ordinal
-        """) == "0\n"
-    finally:
-        for node in (a, b):
-            for table in ("receive", "queue", "received"):
-                node.query(f"DROP TABLE IF EXISTS {table} SYNC")
 
 
 def test_consumer_group_survives_a_dead_coordinator():

@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 
 from cluster import BLOCK, KAFKA, OFFSET
-from wire import GZIP, LZ4, OUT_OF_RANGE, SNAPPY, STORAGE_ERROR, ZSTD, Client, codecs, encode_batch, snappy_block, varint
+from wire import GZIP, LZ4, OUT_OF_RANGE, SNAPPY, STORAGE_ERROR, ZSTD, Client, codecs, compress, encode_batch, nullable, snappy_block, varint
 
 TESTS = []
 
@@ -515,7 +515,7 @@ def dropped_partition_does_not_disturb_the_others(c):
     for client in clients:
         assert client.read(logs[dropped][0][0], 3, dropped) == logs[dropped]
         assert client.read(logs[kept][0][0], 3, kept) == logs[kept]
-    resets = [r.query("SELECT sum(value) FROM system.events WHERE event = 'KafkaBrokerFollowerResets'") for r in c.replicas]
+    resets = [r.query("SELECT sum(value) FROM system.events WHERE event = 'KafkaProtocolFollowerResets'") for r in c.replicas]
     c.a.query(f"ALTER TABLE kafka_log DROP PARTITION ID '{ids[dropped]}'")
     c.sync()
     for client in clients:
@@ -528,7 +528,7 @@ def dropped_partition_does_not_disturb_the_others(c):
         assert eventually(lambda: client.offsets(dropped, timestamp=-2), "offsets") == (0, new[0][0])
     more = put(a, values("more", 1), kept)
     assert clients[1].read(more[0][0], 1, kept) == more
-    assert resets == [r.query("SELECT sum(value) FROM system.events WHERE event = 'KafkaBrokerFollowerResets'") for r in c.replicas]
+    assert resets == [r.query("SELECT sum(value) FROM system.events WHERE event = 'KafkaProtocolFollowerResets'") for r in c.replicas]
 
 
 @test()
@@ -732,7 +732,7 @@ def removed_middle_part_is_reported(c):
     part = c.a.query("SELECT name FROM system.parts WHERE active AND table = 'kafka_log' ORDER BY min_block_number LIMIT 1 OFFSET 1")
     c.a.query(f"ALTER TABLE kafka_log DROP PART '{part}'", alter_sync=2)
     assert client.read(log[0][0][0], 6) == log[0] + log[2] + log[3]
-    assert c.b.query("SELECT sum(value) FROM system.events WHERE event = 'KafkaBrokerRemovedRanges'") == "1"
+    assert c.b.query("SELECT sum(value) FROM system.events WHERE event = 'KafkaProtocolRemovedRanges'") == "1"
 
 
 @test(replicas=3, session_timeout_ms=3000)
@@ -1207,7 +1207,7 @@ def removed_parts_in_a_common_read(c):
     assert all(result[p][0] in (0, STORAGE_ERROR) for p in range(1, 6)), result
     found = follow(b, {p: logs[p] + last[p] for p in range(1, 6)}, {}, 1 << 20)
     assert found == {p: logs[p] + last[p] for p in range(1, 6)}
-    assert c.b.query("SELECT sum(value) FROM system.events WHERE event = 'KafkaBrokerRemovedRanges'") == "1"
+    assert c.b.query("SELECT sum(value) FROM system.events WHERE event = 'KafkaProtocolRemovedRanges'") == "1"
 
 
 @test(partitions=1024, replicas=1)
@@ -1766,3 +1766,71 @@ def earliest_offsets_of_many_partitions(c):
     assert all(offsets[p] <= first[p] for p in range(300))
     found = a.fetch_many(offsets, wait_ms=0, max_bytes=8 << 20)
     assert all(found[p][0] == 0 and found[p][3] == [(first[p], b"first")] for p in range(300))
+
+
+@test(replicas=1, default_user="")
+def clients_without_a_login_take_little(c):
+    c.a.query("CREATE USER writer IDENTIFIED BY 'secret'")
+    c.a.query("GRANT SELECT, INSERT ON kafka_log TO writer")
+    client = Client(c.a.host)
+    assert closes(client, lambda: client.produce({0: encode_batch([b"x" * (1 << 20)])})), "A login is small"
+    client = Client(c.a.host)
+    client.socket.close()
+    client = Client(c.a.host)
+    assert client.log_in("writer", "secret") == 0
+    assert client.produce({0: encode_batch([b"x" * (900 << 10)])})[0][0] == 0, "Large requests are allowed after it"
+
+
+@test(replicas=1, default_user="", server_config="<handshake_timeout_milliseconds>2000</handshake_timeout_milliseconds>")
+def a_slow_login_ends(c):
+    """However the client divides it: one byte at a time, or with requests that need no login."""
+    started = time.time()
+    client = Client(c.a.host)
+    def trickle():
+        client.socket.sendall(struct.pack(">i", 1000))
+        while time.time() - started < 20:
+            client.socket.sendall(b"\0")
+            time.sleep(0.2)
+    assert closes(client, trickle) and time.time() - started < 6
+    started = time.time()
+    client = Client(c.a.host)
+    def ask():
+        while time.time() - started < 20:
+            client.request(18, 0, b"")
+            time.sleep(0.2)
+    assert closes(client, ask) and time.time() - started < 6
+
+
+@test(replicas=1, partitions=8)
+def the_first_request_can_be_large(c):
+    """A client without a login produces with its first request."""
+    batches = {p: encode_batch([bytes([p]) * (900 << 10)]) for p in range(6)}
+    assert all(error == 0 for error, _ in Client(c.a.host).produce(batches).values())
+
+
+@test(replicas=1)
+def headers_cannot_fill_the_memory(c):
+    """An empty header takes 2 bytes, and in memory more than fifty."""
+    client = Client(c.a.host)
+    many = [[(b"", None)] * 1000]
+    assert client.produce({0: encode_batch([b"x"], headers=many)})[0][0] == 0
+    count = 7 << 20
+    record = b"\0" + varint(0) + varint(0) + nullable(None) + nullable(b"x") + varint(count) + b"\0\1" * count
+    payload = compress(4, varint(len(record)) + record)
+    assert client.produce({0: encode_batch([b"x"], codec=4, payload=payload)}, version=7)[0][0] == 10
+    assert client.produce({0: encode_batch([b"y"])})[0][0] == 0
+
+
+@test(partitions=200)
+def a_request_waits_once(c):
+    """A replica that does not know its position answers within the limit, however many partitions a request has."""
+    a = Client(c.a.host)
+    a.produce({p: encode_batch([b"x"]) for p in range(200)})
+    for keeper in c.keepers:
+        keeper.stop(kill=True)
+    c.b.query("SELECT 1")
+    started = time.time()
+    b = Client(c.b.host, timeout=60)
+    data = b.request(2, 1, struct.pack(">iih", -1, 1, 6) + b"orders" + struct.pack(">i", 200) + b"".join(struct.pack(">iq", p, -1) for p in range(200)))
+    assert time.time() - started < 12, time.time() - started
+    assert all(struct.unpack_from(">ih", data, 16 + 22 * i)[1] for i in range(200))

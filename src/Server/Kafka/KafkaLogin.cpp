@@ -58,18 +58,21 @@ std::pair<String, String> parsePlain(std::string_view token)
 }
 }
 
-std::optional<StringWithMemoryTracking> logInToKafka(
+std::optional<KafkaFrame> logInToKafka(
     Session & session,
     const Poco::Net::SocketAddress & address,
     const std::optional<String> & default_user,
     const KafkaGroups * groups,
-    const std::function<StringWithMemoryTracking()> & receive,
+    const std::function<std::optional<KafkaFrame>(bool must_log_in)> & receive,
     const std::function<void(const String &)> & send)
 {
     bool has_mechanism = false;
     while (true)
     {
-        auto frame = receive();
+        auto received = receive(has_mechanism || !default_user);
+        if (!received)
+            return {};
+        const auto & frame = received->bytes;
         const auto key = static_cast<APIKey>(Reader(frame).readInt16());
         if (key == APIKey::APIVersions)
         {
@@ -116,7 +119,7 @@ std::optional<StringWithMemoryTracking> logInToKafka(
         if (has_mechanism || !default_user)
             throw DB::Exception(ErrorCodes::AUTHENTICATION_FAILED, "A Kafka client has sent a request before its login");
         session.authenticate(*default_user, "", address);
-        return frame;
+        return received;
     }
 }
 }
