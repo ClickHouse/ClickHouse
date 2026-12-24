@@ -44,6 +44,7 @@ def started_cluster():
 
 
 config = """<clickhouse>
+    <tls-sni-override>{sslHost}</tls-sni-override>
     <openSSL>
         <client>
             <verificationMode>strict</verificationMode>
@@ -62,6 +63,7 @@ def execute_query_native(node, query, user, cert_name, password=None):
         certificateFile=f"{SCRIPT_DIR}/certs/{cert_name}-cert.pem",
         privateKeyFile=f"{SCRIPT_DIR}/certs/{cert_name}-key.pem",
         caConfig=f"{SCRIPT_DIR}/certs/ca-cert.pem",
+        sslHost=SSL_HOST,
     )
 
     file = open(config_path, "w")
@@ -112,12 +114,15 @@ def test_native_wrong_cert():
     assert "AUTHENTICATION_FAILED" in str(err.value)
 
     # Wrong certificate: self-signed certificate.
-    # In this case clickhouse-client itself will throw an error
+    # The server rejects it with the alert `unknown ca`. With TLS 1.3 the client
+    # considers the handshake complete before the server has verified the
+    # certificate, so it may get `Broken pipe` while writing the query instead,
+    # if the server has already closed the connection.
     with pytest.raises(Exception) as err:
         execute_query_native(
             instance, "SELECT currentUser()", user="john", cert_name="wrong"
         )
-    assert "unknown ca" in str(err.value)
+    assert "unknown ca" in str(err.value) or "Broken pipe" in str(err.value)
 
 
 def test_native_fallback_to_password():
@@ -141,6 +146,18 @@ def test_native_fallback_to_password():
             user="jane",
             cert_name="client2",
             password="wrong",
+        )
+    assert "AUTHENTICATION_FAILED" in str(err.value)
+
+
+def test_native_cn_nul_byte_no_bypass():
+    # Authentication bypass: client13's CN is "client1\0.evil.com" and user 'john' is configured with
+    # <common_name>client1</common_name>. If server-side CN extraction truncated at the embedded NUL
+    # byte, the CN would collapse to "client1" and the certificate would authenticate as user 'john'.
+    # The full CN must be preserved, so the match must fail.
+    with pytest.raises(Exception) as err:
+        execute_query_native(
+            instance, "SELECT currentUser()", user="john", cert_name="client13"
         )
     assert "AUTHENTICATION_FAILED" in str(err.value)
 
@@ -219,9 +236,16 @@ def test_https_wrong_cert():
         )
 
 
+def test_https_cn_nul_byte_no_bypass():
+    # Same bypass as test_native_cn_nul_byte_no_bypass, over the HTTPS interface: client13's CN
+    # "client1\0.evil.com" must not be truncated to "client1" and authenticate as user 'john'.
+    with pytest.raises(Exception) as err:
+        execute_query_https("SELECT currentUser()", user="john", cert_name="client13")
+    assert "403" in str(err.value)
+
+
 def test_https_non_ssl_auth():
     # Users with non-SSL authentication are allowed, in this case we can skip sending a client certificate at all (because "verificationMode" is set to "relaxed").
-    # assert execute_query_https("SELECT currentUser()", user="peter", enable_ssl_auth=False) == "peter\n"
     assert (
         execute_query_https(
             "SELECT currentUser()",
@@ -544,6 +568,21 @@ def test_x509_cn_wildcard_single_label():
     assert "403" in str(err.value)
 
 
+def test_x509_wildcard_nul_byte_no_bypass():
+    # Authentication bypass: client14's CN and DNS SAN are both "evil\0.corp.example.com". Users
+    # 'wildcard_cn' and 'wildcard_dns' are configured with '*.corp.example.com' and
+    # 'DNS:*.corp.example.com'. The '*' must not match the span "evil\0", so both must fail.
+    for user in ["wildcard_cn", "wildcard_dns"]:
+        with pytest.raises(Exception) as err:
+            execute_query_native(
+                instance, "SELECT currentUser()", user=user, cert_name="client14"
+            )
+        assert "AUTHENTICATION_FAILED" in str(err.value)
+        with pytest.raises(Exception) as err:
+            execute_query_https("SELECT currentUser()", user=user, cert_name="client14")
+        assert "403" in str(err.value)
+
+
 def test_x509_uri_san_wildcard_dot_in_segment():
     # Non-regression: '.' separates labels for DNS/CN but is NOT a separator for URI SANs,
     # whose separator is '/'. A wildcard URI path segment may legitimately contain dots, so
@@ -729,3 +768,236 @@ def test_session_log_certificate_far_future_validity():
         check_callback=lambda r: r.strip() not in ("", "0"),
     ).strip()
     assert result == "2126", result
+
+
+def test_x509_san_email_support():
+    instance.query("DROP USER IF EXISTS bob")
+
+    # Test native protocol with email SAN
+    assert (
+        execute_query_native(
+            instance, "SELECT currentUser()", user="alice", cert_name="client15"
+        )
+        == "alice\n"
+    )
+
+    # Test HTTPS protocol with email SAN
+    assert (
+        execute_query_https("SELECT currentUser()", user="alice", cert_name="client15")
+        == "alice\n"
+    )
+
+    # Verify system.users shows the email SAN correctly
+    assert (
+        instance.query(
+            "SELECT name, auth_type, auth_params FROM system.users WHERE name='alice'"
+        )
+        == 'alice\t[\'ssl_certificate\']\t[\'{"subject_alt_names":["EMAIL:alice@example.com"]}\']\n'
+    )
+
+    # Verify SHOW CREATE USER displays email SAN correctly
+    assert (
+        instance.query("SHOW CREATE USER alice")
+        == "CREATE USER alice IDENTIFIED WITH ssl_certificate SAN \\'EMAIL:alice@example.com\\'\n"
+    )
+
+    # Test creating a user with email SAN via SQL
+    instance.query(
+        "CREATE USER bob IDENTIFIED WITH ssl_certificate SAN 'EMAIL:alice@example.com'"
+    )
+    assert (
+        execute_query_https("SELECT currentUser()", user="bob", cert_name="client15")
+        == "bob\n"
+    )
+    assert (
+        instance.query("SHOW CREATE USER bob")
+        == "CREATE USER bob IDENTIFIED WITH ssl_certificate SAN \\'EMAIL:alice@example.com\\'\n"
+    )
+
+    instance.query("DROP USER IF EXISTS bob")
+
+
+def test_x509_san_email_lowercase_type_prefix():
+    # The SAN type prefix is case-insensitive on input: `openssl x509 -text` prints the type as
+    # 'email:', and a subject copied from there must still match the certificate's 'EMAIL:' SAN.
+    # The prefix is stored in the canonical uppercase form.
+
+    # users.xml: <subject_alt_name>email:alice@example.com</subject_alt_name>
+    assert (
+        execute_query_native(
+            instance,
+            "SELECT currentUser()",
+            user="email_lowercase_prefix",
+            cert_name="client15",
+        )
+        == "email_lowercase_prefix\n"
+    )
+    assert (
+        execute_query_https(
+            "SELECT currentUser()", user="email_lowercase_prefix", cert_name="client15"
+        )
+        == "email_lowercase_prefix\n"
+    )
+    assert (
+        instance.query("SHOW CREATE USER email_lowercase_prefix")
+        == "CREATE USER email_lowercase_prefix IDENTIFIED WITH ssl_certificate SAN \\'EMAIL:alice@example.com\\'\n"
+    )
+
+    # SQL: the same lowercase spelling, both for the host-part-insensitive and the literal '*' cases.
+    instance.query("DROP USER IF EXISTS email_lowercase_sql")
+    instance.query("DROP USER IF EXISTS email_lowercase_literal")
+    instance.query(
+        "CREATE USER email_lowercase_sql IDENTIFIED WITH ssl_certificate SAN 'email:alice@EXAMPLE.COM'"
+    )
+    instance.query(
+        "CREATE USER email_lowercase_literal IDENTIFIED WITH ssl_certificate SAN 'Email:*@example.com'"
+    )
+    try:
+        assert (
+            execute_query_https(
+                "SELECT currentUser()", user="email_lowercase_sql", cert_name="client15"
+            )
+            == "email_lowercase_sql\n"
+        )
+        assert (
+            instance.query("SHOW CREATE USER email_lowercase_sql")
+            == "CREATE USER email_lowercase_sql IDENTIFIED WITH ssl_certificate SAN \\'EMAIL:alice@EXAMPLE.COM\\'\n"
+        )
+        assert (
+            execute_query_https(
+                "SELECT currentUser()",
+                user="email_lowercase_literal",
+                cert_name="client16",
+            )
+            == "email_lowercase_literal\n"
+        )
+        with pytest.raises(Exception) as err:
+            execute_query_https(
+                "SELECT currentUser()",
+                user="email_lowercase_literal",
+                cert_name="client15",
+            )
+        assert "403" in str(err.value)
+    finally:
+        instance.query("DROP USER IF EXISTS email_lowercase_sql")
+        instance.query("DROP USER IF EXISTS email_lowercase_literal")
+
+
+def test_x509_san_uri_lowercase_type_prefix():
+    # The case-insensitive SAN type prefix applies to every recognized type, not only 'EMAIL:':
+    # a lowercase 'uri:' must match the certificate's 'URI:' SAN and be stored canonically.
+    instance.query("DROP USER IF EXISTS uri_lowercase_prefix")
+    instance.query(
+        "CREATE USER uri_lowercase_prefix IDENTIFIED WITH ssl_certificate SAN 'uri:spiffe://foo.com/bar'"
+    )
+    try:
+        # client4's certificate carries 'URI:spiffe://foo.com/bar'.
+        assert (
+            execute_query_native(
+                instance,
+                "SELECT currentUser()",
+                user="uri_lowercase_prefix",
+                cert_name="client4",
+            )
+            == "uri_lowercase_prefix\n"
+        )
+        assert (
+            execute_query_https(
+                "SELECT currentUser()", user="uri_lowercase_prefix", cert_name="client4"
+            )
+            == "uri_lowercase_prefix\n"
+        )
+        assert (
+            instance.query("SHOW CREATE USER uri_lowercase_prefix")
+            == "CREATE USER uri_lowercase_prefix IDENTIFIED WITH ssl_certificate SAN \\'URI:spiffe://foo.com/bar\\'\n"
+        )
+    finally:
+        instance.query("DROP USER IF EXISTS uri_lowercase_prefix")
+
+def test_x509_san_email_no_wildcard():
+    # '*' is a legal character in an email address local part (RFC 5321), so EMAIL: SANs are
+    # matched exactly and a '*' is NEVER treated as a wildcard (unlike the Common Name and DNS:/URI:
+    # SANs). A user configured with 'EMAIL:*@example.com' must therefore match only a certificate
+    # whose email SAN is literally '*@example.com', and must NOT authenticate 'alice@example.com'.
+    instance.query("DROP USER IF EXISTS email_wildcard")
+    instance.query(
+        "CREATE USER email_wildcard IDENTIFIED WITH ssl_certificate SAN 'EMAIL:*@example.com'"
+    )
+    try:
+        # client16's certificate carries the literal 'EMAIL:*@example.com', which must match.
+        assert (
+            execute_query_native(
+                instance,
+                "SELECT currentUser()",
+                user="email_wildcard",
+                cert_name="client16",
+            )
+            == "email_wildcard\n"
+        )
+
+        # client15's certificate carries 'EMAIL:alice@example.com', which is not the literal
+        # pattern, so authentication must fail on both interfaces (no wildcard expansion).
+        with pytest.raises(Exception) as err:
+            execute_query_native(
+                instance,
+                "SELECT currentUser()",
+                user="email_wildcard",
+                cert_name="client15",
+            )
+        assert "AUTHENTICATION_FAILED" in str(err.value)
+        with pytest.raises(Exception) as err:
+            execute_query_https(
+                "SELECT currentUser()", user="email_wildcard", cert_name="client15"
+            )
+        assert "403" in str(err.value)
+    finally:
+        instance.query("DROP USER IF EXISTS email_wildcard")
+
+
+def test_x509_san_email_host_part_case():
+    # An 'EMAIL:' SAN is an rfc822Name (RFC 5280): the local part is case-sensitive, while the host
+    # part is a DNS name and is therefore compared case-insensitively. client15's certificate carries
+    # 'EMAIL:alice@example.com'.
+    instance.query("DROP USER IF EXISTS email_upper_host")
+    instance.query("DROP USER IF EXISTS email_upper_local")
+    instance.query(
+        "CREATE USER email_upper_host IDENTIFIED WITH ssl_certificate SAN 'EMAIL:alice@EXAMPLE.COM'"
+    )
+    instance.query(
+        "CREATE USER email_upper_local IDENTIFIED WITH ssl_certificate SAN 'EMAIL:ALICE@example.com'"
+    )
+    try:
+        # Only the host part differs in case, so the certificate must be accepted.
+        assert (
+            execute_query_native(
+                instance,
+                "SELECT currentUser()",
+                user="email_upper_host",
+                cert_name="client15",
+            )
+            == "email_upper_host\n"
+        )
+        assert (
+            execute_query_https(
+                "SELECT currentUser()", user="email_upper_host", cert_name="client15"
+            )
+            == "email_upper_host\n"
+        )
+
+        # The local part differs in case, so the certificate must be rejected.
+        with pytest.raises(Exception) as err:
+            execute_query_native(
+                instance,
+                "SELECT currentUser()",
+                user="email_upper_local",
+                cert_name="client15",
+            )
+        assert "AUTHENTICATION_FAILED" in str(err.value)
+        with pytest.raises(Exception) as err:
+            execute_query_https(
+                "SELECT currentUser()", user="email_upper_local", cert_name="client15"
+            )
+        assert "403" in str(err.value)
+    finally:
+        instance.query("DROP USER IF EXISTS email_upper_host")
+        instance.query("DROP USER IF EXISTS email_upper_local")

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Interpreters/InterserverCredentials.h>
 #include <Common/ActionBlocker.h>
 #include <Common/Exception.h>
 #include <Common/SharedMutex.h>
@@ -21,10 +22,10 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int DUPLICATE_INTERSERVER_IO_ENDPOINT;
-    extern const int NO_SUCH_INTERSERVER_IO_ENDPOINT;
 }
 
 class HTMLForm;
+class HTTPServerRequest;
 class HTTPServerResponse;
 class ReadBuffer;
 class WriteBuffer;
@@ -35,7 +36,17 @@ class InterserverIOEndpoint
 {
 public:
     virtual std::string getId(const std::string & path) const = 0;
-    virtual void processQuery(const HTMLForm & params, ReadBufferPtr body, WriteBuffer & out, HTTPServerResponse & response) = 0;
+    /// Called for every request before `processQuery`. Throws `REQUIRED_PASSWORD` to reject the request.
+    /// Returns the authenticated principal, which is empty for the interserver Basic credentials.
+    virtual String authenticate(const HTTPServerRequest & request, const InterserverCredentials * server_credentials) const
+    {
+        InterserverCredentials::checkBasicAuthentication(request, server_credentials);
+        return {};
+    }
+
+    /// `principal` is the result of `authenticate`.
+    virtual void processQuery(const String & principal, const HTMLForm & params, ReadBufferPtr body, WriteBuffer & out, HTTPServerResponse & response) = 0;
+
     virtual ~InterserverIOEndpoint() = default;
 
     /// You need to stop the data transfer if blocker is activated.
@@ -66,15 +77,12 @@ public:
         return endpoint_map.erase(name);
     }
 
-    InterserverIOEndpointPtr getEndpoint(const String & name) const
-    try
+    /// Non-throwing `getEndpoint`: returns nullptr if no endpoint is registered under `name`.
+    InterserverIOEndpointPtr tryGetEndpoint(const String & name) const
     {
         std::lock_guard lock(mutex);
-        return endpoint_map.at(name);
-    }
-    catch (...)
-    {
-        throw Exception(ErrorCodes::NO_SUCH_INTERSERVER_IO_ENDPOINT, "No interserver IO endpoint named {}", name);
+        auto it = endpoint_map.find(name);
+        return it == endpoint_map.end() ? nullptr : it->second;
     }
 
 private:

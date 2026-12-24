@@ -1,0 +1,50 @@
+UInt64	0	2500	2500
+UInt64	1	2500	0
+UInt64	2	2500	2500
+UInt64	3	2500	0
+String	0	2000	2000
+String	1	2000	0
+String	2	1991	1991
+String	3	1994	0
+String	ASOF LEFT	7985	1
+String	FULL ALL	345419	1
+String	INNER ALL	4491	1
+String	LEFT ALL mixed ON	8218	1
+String	LEFT ANY	7985	1
+String	LEFT ANY Nullable	7985	1
+String	RIGHT ANY	341425	1
+UInt64	ASOF LEFT	10000	1
+UInt64	FULL ALL	148129	1
+UInt64	INNER ALL	5638	1
+UInt64	LEFT ALL mixed ON	10298	1
+UInt64	LEFT ANY	10000	1
+UInt64	LEFT ANY Nullable	10000	1
+UInt64	RIGHT ANY	142500	1
+String	ASOF LEFT	off	1	1
+String	ASOF LEFT	on	1	1
+String	FULL ALL	off	1	1
+String	FULL ALL	on	1	1
+String	INNER ALL	off	1	1
+String	INNER ALL	on	1	1
+String	LEFT ALL mixed ON	off	1	1
+String	LEFT ALL mixed ON	on	1	1
+String	LEFT ANY	off	1	1
+String	LEFT ANY	on	1	1
+String	LEFT ANY Nullable	off	1	1
+String	LEFT ANY Nullable	on	1	1
+String	RIGHT ANY	off	1	1
+String	RIGHT ANY	on	1	1
+UInt64	ASOF LEFT	off	1	1
+UInt64	ASOF LEFT	on	1	1
+UInt64	FULL ALL	off	1	1
+UInt64	FULL ALL	on	1	1
+UInt64	INNER ALL	off	1	1
+UInt64	INNER ALL	on	1	1
+UInt64	LEFT ALL mixed ON	off	1	1
+UInt64	LEFT ALL mixed ON	on	1	1
+UInt64	LEFT ANY	off	1	1
+UInt64	LEFT ANY	on	1	1
+UInt64	LEFT ANY Nullable	off	1	1
+UInt64	LEFT ANY Nullable	on	1	1
+UInt64	RIGHT ANY	off	1	1
+UInt64	RIGHT ANY	on	1	1
