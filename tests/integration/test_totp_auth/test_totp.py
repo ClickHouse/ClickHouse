@@ -327,12 +327,17 @@ def test_mysql_protocol_requires_totp(started_cluster):
     """
 
     for user, password in MYSQL_USERS.items():
+        assert mysql_first_reply(user) == mysql_first_reply(f"no_such_{user}") == (0xFE, b"sha256_password", 21)
+
         # The correct password alone must not authenticate: the second factor is required.
         # The error is the same as for a wrong password or an unknown user, so it does not show who has a one-time password.
         for login, attempt in ((user, password), (user, "wrong"), (f"no_such_{user}", password)):
             with pytest.raises(pymysql.err.MySQLError, match="Authentication failed") as exc_info:
                 mysql_connect(login, attempt)
             assert exc_info.value.args[0] == 516  # AUTHENTICATION_FAILED
+            assert exc_info.value.args[1] == (
+                f"{login}: Authentication failed: password is incorrect, or there is no user with such name"
+            )
 
         # A wrong one-time password must not authenticate.
         with pytest.raises(pymysql.err.MySQLError, match="Authentication failed"):
@@ -431,6 +436,32 @@ def mysql_sha256_password_answer(password, salt, public_key):
     )
 
 
+def mysql_handshake_response(user, auth_response, plugin_name):
+    CLIENT_PROTOCOL_41 = 0x200
+    CLIENT_SECURE_CONNECTION = 0x8000
+    CLIENT_PLUGIN_AUTH = 0x80000
+    capabilities = CLIENT_PROTOCOL_41 | CLIENT_SECURE_CONNECTION | CLIENT_PLUGIN_AUTH
+    return (
+        struct.pack("<IIB", capabilities, 16 * 1024 * 1024, 33)
+        + b"\0" * 23
+        + user.encode() + b"\0"
+        + bytes([len(auth_response)]) + auth_response
+        + plugin_name + b"\0"
+    )
+
+
+def mysql_first_reply(user):
+    """The server's first packet after a HandshakeResponse with a wrong `mysql_native_password` answer, without its salt."""
+    with socket.create_connection((node.ip_address, 9004), timeout=30) as sock:
+        mysql_read_packet(sock)  # Initial handshake.
+        mysql_write_packet(sock, 1, mysql_handshake_response(user, b"x" * 20, b"mysql_native_password"))
+        _, reply = mysql_read_packet(sock)
+        if reply[0] == 0xFE:
+            plugin_name, salt = reply[1:].split(b"\0", 1)
+            return (0xFE, plugin_name, len(salt))
+        return (reply[0], reply[1:])
+
+
 def mysql_login_while_altered(user, alter_query, password):
     """Start a login as `user`, run `alter_query` while the server waits for the password, then send `password`.
 
@@ -439,19 +470,7 @@ def mysql_login_while_altered(user, alter_query, password):
     """
     with socket.create_connection((node.ip_address, 9004), timeout=30) as sock:
         mysql_read_packet(sock)  # Initial handshake.
-
-        CLIENT_PROTOCOL_41 = 0x200
-        CLIENT_SECURE_CONNECTION = 0x8000
-        CLIENT_PLUGIN_AUTH = 0x80000
-        capabilities = CLIENT_PROTOCOL_41 | CLIENT_SECURE_CONNECTION | CLIENT_PLUGIN_AUTH
-        handshake_response = (
-            struct.pack("<IIB", capabilities, 16 * 1024 * 1024, 33)
-            + b"\0" * 23
-            + user.encode() + b"\0"
-            + b"\0"  # Empty auth response.
-            + b"sha256_password\0"
-        )
-        mysql_write_packet(sock, 1, handshake_response)
+        mysql_write_packet(sock, 1, mysql_handshake_response(user, b"", b"sha256_password"))
 
         sequence_id, auth_switch_request = mysql_read_packet(sock)
         assert auth_switch_request[0] == 0xFE
@@ -486,9 +505,9 @@ def test_mysql_protocol_user_altered_during_authentication(started_cluster):
 
         result = mysql_login_while_altered(
             user,
-            f"ALTER USER {user} IDENTIFIED WITH double_sha1_password BY 'newer', "
-            "bcrypt_password BY 'newer' VALID UNTIL '2000-01-01 00:00:00'",
-            "newer",
+            f"ALTER USER {user} IDENTIFIED WITH double_sha1_password BY 'new', "
+            "bcrypt_password BY 'new' VALID UNTIL '2000-01-01 00:00:00'",
+            "new",
         )
         assert result[0] == 0xFF, "the login must be rejected"
         assert b"Authentication failed" in result
