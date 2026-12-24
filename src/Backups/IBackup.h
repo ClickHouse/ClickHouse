@@ -1,10 +1,13 @@
 #pragma once
 
+#include "config.h"
+
 #include <ctime>
 #include <map>
 #include <memory>
 #include <optional>
 
+#include <Common/VectorWithMemoryTracking.h>
 #include <Core/Types.h>
 #include <Disks/WriteMode.h>
 #include <IO/WriteSettings.h>
@@ -29,7 +32,6 @@ public:
     virtual ~IBackup() = default;
 
     /// Name of the backup.
-    //virtual const String & getName() const = 0;
     virtual const String & getNameForLogging() const = 0;
 
     enum class OpenMode : uint8_t
@@ -54,6 +56,10 @@ public:
     /// The backup's operation id (the `id` setting, else the UUID), as recorded in the manifest.
     /// Empty for backups written before this field existed.
     virtual const String & getBackupId() const = 0;
+
+    /// The SHA-256 of the metadata (`.backup`) of a backup opened for reading, in lowercase hex. The metadata holds
+    /// the UUIDs, the base backup and every file, so a backup with other contents has another digest even with the same UUID.
+    virtual const String & getMetadataSHA256() const = 0;
 
     /// Returns the base backup or null if there is no base backup.
     virtual std::shared_ptr<const IBackup> getBaseBackup() const = 0;
@@ -111,6 +117,35 @@ public:
     /// This function does the same as `read(file_name)->getSize()` but faster.
     virtual UInt64 getFileSize(const String & file_name) const = 0;
 
+#if CLICKHOUSE_CLOUD
+    /// Methods guarded by CLICKHOUSE_CLOUD are deliberately not pure: they do not exist in the public
+    /// build, so a subclass written there cannot know it must override them.
+
+    /// Returns the disk name where the object is stored, e.g., in a lightweight snapshot.
+    /// Throws BACKUP_ENTRY_NOT_FOUND if the object_key is not found in the snapshot.
+    virtual const String & getRemoteDiskName(const String & object_key) const;
+
+    /// Converts a backup file name to its object key in remote storage.
+    /// Returns empty string if the file is not stored as a remote object (i.e., not part of a snapshot).
+    /// This is used for lightweight snapshot backups.
+    virtual String getObjectKey(const String & file_name) const;
+
+    /// Returns whether the file referenced by a lightweight snapshot is stored in the encrypted form
+    /// (i.e. it belongs to an encrypted disk and the object contains the raw encrypted bytes),
+    /// according to the metadata of the snapshot.
+    /// object_key is the remote storage path (e.g. S3 key) where the file is located.
+    virtual bool isFileEncryptedByDisk(const String & /* object_key */) const { return false; }
+
+    /// Returns the namespace (e.g. S3 bucket) of the object storage the files referenced by
+    /// a lightweight snapshot are located in, according to the metadata of the snapshot.
+    /// Empty if the backup is not a lightweight snapshot.
+    virtual String getOriginalNamespace() const { return ""; }
+
+    /// Returns the endpoint of the object storage the files referenced by a lightweight snapshot
+    /// are located in, according to the metadata of the snapshot.
+    /// Empty if the backup is not a lightweight snapshot.
+    virtual String getOriginalEndpoint() const { return ""; }
+#endif
     /// Returns the checksum of the entry's data.
     /// This function does the same as `read(file_name)->getChecksum()` but faster.
     virtual UInt128 getFileChecksum(const String & file_name) const = 0;
@@ -122,13 +157,40 @@ public:
     virtual std::unique_ptr<ReadBufferFromFileBase> readFile(const String & file_name) const = 0;
     virtual std::unique_ptr<ReadBufferFromFileBase> readFile(const String & file_name, const SizeAndChecksum & size_and_checksum) const = 0;
 
-    /// Copies a file from the backup to a specified destination disk. Returns the number of bytes written.
-    virtual size_t copyFileToDisk(const String & file_name, DiskPtr destination_disk, const String & destination_path, WriteMode write_mode) const = 0;
+#if CLICKHOUSE_CLOUD
+    /// Reads a file directly from remote storage using its object key.
+    /// Used for lightweight snapshot backups.
+    /// object_key is the remote storage path (e.g., S3 key) where the file is located.
+    virtual std::unique_ptr<ReadBufferFromFileBase> readRemoteFile(const String & object_key) const;
 
-    virtual size_t copyFileToDisk(const SizeAndChecksum & size_and_checksum, DiskPtr destination_disk, const String & destination_path, WriteMode write_mode) const = 0;
+    /// Reads a file of the backup, resolving the reference when the backup only references its data: a
+    /// lightweight snapshot leaves its objects where they were. `destination_disk` is where they already
+    /// are when the snapshot was taken on this service, which a caller cannot tell apart on its own.
+    virtual std::unique_ptr<ReadBufferFromFileBase>
+    readFileResolvingReference(const String & file_name, const DiskPtr & destination_disk) const;
+
+    /// Whether any part of this backup is carried as its `blobs.list` rather than as the files held
+    /// inside it. A backup that cannot carry one answers `false`.
+    [[nodiscard]] virtual bool carriesBlobsListContainers() const { return false; }
+#endif
+
+    /// Copies a file from the backup to a specified destination disk. Returns the number of bytes written.
+    /// When `sync` is true the destination file's contents are fsynced before this call returns, so a
+    /// restored part can be made as durable as an inserted one (see MergeTreeData::restorePartFromBackup).
+    virtual size_t copyFileToDisk(const String & file_name, DiskPtr destination_disk, const String & destination_path, WriteMode write_mode, bool sync) const = 0;
+
+    virtual size_t copyFileToDisk(const SizeAndChecksum & size_and_checksum, DiskPtr destination_disk, const String & destination_path, WriteMode write_mode, bool sync) const = 0;
 
     /// Puts a new entry to the backup.
     virtual void writeFile(const BackupFileInfo & file_info, BackupEntryPtr entry) = 0;
+
+    /// Writes one pack object bundling several small data files.
+    /// `members` are the pack's unique data files (already deduplicated); each writes its physical suffix.
+    /// Called once per pack; calls for different packs and per-entry `writeFile` calls may run concurrently.
+    using PackMembers = VectorWithMemoryTracking<std::pair<const BackupFileInfo *, BackupEntryPtr>>;
+    virtual void writeFilePack(size_t pack_id, const PackMembers & members) = 0;
+
+    virtual void setOriginalEndpointAndNamespaceIfEmpty(const String & endpoint_, const String & namespace_) noexcept = 0;
 
     /// Whether it's possible to add new entries to the backup in multiple threads.
     virtual bool supportsWritingInMultipleThreads() const = 0;
@@ -143,6 +205,9 @@ public:
 
     /// Try to remove all files copied to the backup. Could be used after setIsCorrupted().
     virtual bool tryRemoveAllFiles() noexcept = 0;
+
+    /// Try to remove the lock file of a backup which wrote nothing else. Could be used after setIsCorrupted().
+    virtual bool tryRemoveLockFileIfNothingWritten() noexcept = 0;
 };
 
 using BackupPtr = std::shared_ptr<const IBackup>;

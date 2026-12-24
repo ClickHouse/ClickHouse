@@ -31,12 +31,13 @@ concept HasLowCardinalityFastPath = requires(
   * execution on the dictionary, constant folding. This mixin restores those behaviors, so that
   * Base only implements the fast path itself: a tryExecuteLowCardinality method that returns
   * nullptr when it does not apply (see HasLowCardinalityFastPath above). Base must otherwise be
-  * an ordinary stateless, default-constructible IFunction with all default implementations left
-  * enabled. The function is registered as FunctionWithLowCardinalityFastPath<Base>.
+  * an ordinary stateless IFunction with all default implementations left enabled, constructible
+  * either from ContextPtr (when it needs settings) or by default. The function is registered as
+  * FunctionWithLowCardinalityFastPath<Base>.
   *
   * The mixin inherits from Base instead of wrapping it, because IFunction has dozens of other
   * virtual methods (isDeterministic, getMonotonicityForRange, ...) that a wrapper would have to
-  * forward one by one, and a missed one would go unnoticed. Only four methods are overridden:
+  * forward one by one, and a missed one would go unnoticed. Only five methods are overridden:
   *
   * - useDefaultImplementationForLowCardinalityColumns() returns false, so executeImpl sees the
   *   original LowCardinality columns.
@@ -55,6 +56,10 @@ concept HasLowCardinalityFastPath = requires(
   *   agree, and the rules for wrapping results in LowCardinality and for handling
   *   Nullable inside LowCardinality are easy to get wrong.
   *
+  * - `executeImplDryRun` takes that same path with the dry run forwarded to the delegate and to
+  *   `Base`, so that a dry run's column is produced by the path whose result type `getReturnTypeImpl`
+  *   below declares.
+  *
   * - getReturnTypeImpl(ColumnsWithTypeAndName) is likewise redone on the plain Base instance
   *   whenever an argument type contains LowCardinality, since disabling the conversion also
   *   changes how the return type is deduced (a LowCardinality(Nullable) argument no longer makes
@@ -65,15 +70,31 @@ requires HasLowCardinalityFastPath<Base>
 class FunctionWithLowCardinalityFastPath : public Base
 {
 public:
-    static FunctionPtr create(ContextPtr) { return std::make_shared<FunctionWithLowCardinalityFastPath>(); }
+    static FunctionPtr create(ContextPtr context)
+    {
+        if constexpr (std::is_constructible_v<Base, ContextPtr>)
+            return std::make_shared<FunctionWithLowCardinalityFastPath>(context);
+        else
+            return std::make_shared<FunctionWithLowCardinalityFastPath>();
+    }
 
-    FunctionWithLowCardinalityFastPath() : delegate(std::make_shared<Base>()) { }
+    FunctionWithLowCardinalityFastPath()
+        requires std::is_default_constructible_v<Base>
+        : delegate(std::make_shared<Base>())
+    {
+    }
 
-    bool useDefaultImplementationForLowCardinalityColumns() const override { return false; }
-    bool useDefaultImplementationForConstants() const override { return false; }
+    explicit FunctionWithLowCardinalityFastPath(ContextPtr context)
+        requires std::is_constructible_v<Base, ContextPtr>
+        : Base(context), delegate(std::make_shared<Base>(context))
+    {
+    }
+
+    [[nodiscard]] bool useDefaultImplementationForLowCardinalityColumns() const override { return false; }
+    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return false; }
 
     using Base::getReturnTypeImpl;
-    DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
+    [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
     {
         if (hasLowCardinalityTypes(arguments))
             return FunctionToOverloadResolverAdaptor(delegate).getReturnType(arguments);
@@ -81,18 +102,30 @@ public:
         return Base::getReturnTypeImpl(arguments);
     }
 
-    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
+    {
+        return executeImplCommon(arguments, result_type, input_rows_count, /*dry_run=*/ false);
+    }
+
+    [[nodiscard]] ColumnPtr executeImplDryRun(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
+    {
+        return executeImplCommon(arguments, result_type, input_rows_count, /*dry_run=*/ true);
+    }
+
+private:
+    [[nodiscard]] ColumnPtr executeImplCommon(
+        const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count, bool dry_run) const
     {
         if (auto result = Base::tryExecuteLowCardinality(arguments, result_type, input_rows_count))
             return result;
 
         if (hasLowCardinalityTypes(arguments) || allArgumentColumnsAreConstant(arguments))
-            return FunctionToExecutableFunctionAdaptor(delegate).execute(arguments, result_type, input_rows_count, /*dry_run=*/ false);
+            return FunctionToExecutableFunctionAdaptor(delegate).execute(arguments, result_type, input_rows_count, dry_run);
 
-        return Base::executeImpl(arguments, result_type, input_rows_count);
+        return dry_run ? Base::executeImplDryRun(arguments, result_type, input_rows_count)
+                       : Base::executeImpl(arguments, result_type, input_rows_count);
     }
 
-private:
     /// The delegate is stateless, so it is created once and shared across calls.
     std::shared_ptr<Base> delegate;
 };
