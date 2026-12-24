@@ -1,0 +1,32 @@
+-- Tags: no-parallel-replicas
+
+-- The totals are published before the query reads anything, but `max_rows_to_read` counts the total of
+-- a read only once that read runs: the reads a query never starts must not reject it.
+
+SET enable_parallel_replicas = 0, read_overflow_mode = 'throw';
+
+DROP TABLE IF EXISTS t_parts;
+DROP TABLE IF EXISTS t_one;
+CREATE TABLE t_parts (k UInt64, v String) ENGINE = MergeTree ORDER BY k SETTINGS index_granularity = 8;
+SYSTEM STOP MERGES t_parts;
+INSERT INTO t_parts SELECT number, 'a' FROM numbers(1000);
+INSERT INTO t_parts SELECT 1000 + number, 'b' FROM numbers(1000);
+INSERT INTO t_parts SELECT 2000 + number, 'c' FROM numbers(1000);
+INSERT INTO t_parts SELECT 3000 + number, 'd' FROM numbers(1000);
+CREATE TABLE t_one (k UInt64) ENGINE = MergeTree ORDER BY k;
+INSERT INTO t_one SELECT number FROM numbers(4000);
+
+-- A read in order with virtual rows stops at the limit and never starts the parts it does not reach.
+SELECT k, v FROM t_parts WHERE v != 'z' ORDER BY k LIMIT 3
+SETTINGS max_rows_to_read = 2000, optimize_read_in_order = 1, read_in_order_use_virtual_row = 1,
+    read_in_order_use_virtual_row_per_block = 0, max_threads = 3;
+
+-- With one thread the limit is reached in the first branch, and the second one never starts.
+SELECT count() FROM (SELECT * FROM (SELECT k FROM t_one UNION ALL SELECT k FROM t_parts) LIMIT 1)
+SETTINGS max_rows_to_read = 6000, max_threads = 1;
+
+-- A query that reads more than the limit is still rejected.
+SELECT count() FROM (SELECT k FROM t_one UNION ALL SELECT k FROM t_parts) SETTINGS max_rows_to_read = 6000, max_threads = 1; -- { serverError TOO_MANY_ROWS }
+
+DROP TABLE t_parts;
+DROP TABLE t_one;
