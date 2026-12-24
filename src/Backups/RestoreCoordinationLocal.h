@@ -2,7 +2,7 @@
 
 #include <Backups/IRestoreCoordination.h>
 #include <Backups/BackupConcurrencyCheck.h>
-#include <Parsers/CreateQueryUUIDs.h>
+#include <Interpreters/CreateQueryUUIDs.h>
 #include <Common/Logger.h>
 #include <mutex>
 #include <set>
