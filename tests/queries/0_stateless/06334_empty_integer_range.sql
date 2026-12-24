@@ -4,6 +4,7 @@
 SET enable_analyzer = 1;
 -- These change the form of the printed conditions and are randomized by the test runner.
 SET optimize_extract_common_expressions = 1, optimize_and_compare_chain = 1, optimize_using_constraints = 0;
+SET optimize_redundant_comparisons = 1, optimize_and_compare_chain_max_hash_work = 5000000;
 
 DROP TABLE IF EXISTS t_empty_integer_range;
 CREATE TABLE t_empty_integer_range

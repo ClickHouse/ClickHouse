@@ -13,7 +13,8 @@ CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # an async insert whose hash is gone from it must land.
 
 HASHES="/clickhouse/tables/$CLICKHOUSE_TEST_ZOOKEEPER_PREFIX/t/deduplication_hashes"
-INSERT_SETTINGS="async_insert = 1, wait_for_async_insert = 1, async_insert_deduplicate = 1,
+# The test checks that the deduplication cache was hit, so it must be on.
+INSERT_SETTINGS="async_insert = 1, wait_for_async_insert = 1, async_insert_deduplicate = 1, async_insert_use_deduplication_cache = 1,
     async_insert_busy_timeout_min_ms = 10, async_insert_busy_timeout_max_ms = 20,
     insert_keeper_fault_injection_probability = 0"
 

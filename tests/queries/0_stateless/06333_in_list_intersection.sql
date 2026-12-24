@@ -5,6 +5,8 @@ SET enable_analyzer = 1;
 -- These change the form of the printed conditions and are randomized by the test runner.
 SET optimize_extract_common_expressions = 1, optimize_and_compare_chain = 1, optimize_using_constraints = 0, transform_null_in = 0;
 SET optimize_min_equality_disjunction_chain_length = 3;
+-- CI may inject `optimize_redundant_comparisons = 0`, which leaves the lists unintersected.
+SET optimize_redundant_comparisons = 1;
 
 DROP TABLE IF EXISTS t_in_lists;
 CREATE TABLE t_in_lists

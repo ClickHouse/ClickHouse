@@ -1,6 +1,9 @@
 -- The join decides whether to build the runtime Bloom filter from the probe rows that the AMAC lookup reports.
 
 SET enable_join_runtime_filters = 1, join_runtime_filter_min_probe_rows = 0;
+-- Pin (randomized in CI):
+-- With a limit of 1.0 the stream filter always fits, so the join never takes it over.
+SET join_runtime_bloom_filter_max_ratio_of_set_bits = 0.7;
 SET join_runtime_filter_exact_values_limit = 1000;
 SET join_runtime_filter_size_from_hash_table_stats = 0;
 SET join_runtime_bloom_filter_bytes = 4096;

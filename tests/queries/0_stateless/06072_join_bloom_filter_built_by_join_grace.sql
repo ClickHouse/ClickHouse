@@ -1,6 +1,11 @@
 -- The Bloom filter of a `grace_hash` join must include keys from every build bucket.
 
 SET enable_join_runtime_filters = 1, join_runtime_filter_min_probe_rows = 0;
+-- Pin (randomized in CI):
+-- With a limit of 1.0 the stream filter always fits, so the join never takes it over.
+-- The hash function count changes the bits-per-key limit that decides whether the join takes the filter over.
+-- The parallel layout builds no direct-addressed table and moves the decision to the join.
+SET join_runtime_bloom_filter_max_ratio_of_set_bits = 0.7, join_runtime_bloom_filter_hash_functions = 3, hash_join_layout = 'auto';
 SET join_runtime_filter_exact_values_limit = 10000;
 -- The 20,000 build keys exceed the capacity of the 4 KiB stream filter.
 SET join_runtime_bloom_filter_bytes = 4096;

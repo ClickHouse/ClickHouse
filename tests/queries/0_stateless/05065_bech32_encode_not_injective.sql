@@ -13,6 +13,8 @@ SELECT 'group by';
 SELECT count() FROM (SELECT 1 FROM numbers(4) GROUP BY bech32Encode('bc', repeat('x', 60) || toString(number)));
 SELECT count() FROM (SELECT 1 FROM numbers(4) GROUP BY bech32Encode('bc', repeat('x', 60) || toString(number))) SETTINGS optimize_injective_functions_in_group_by = 0;
 
+-- CI may inject `optimize_injective_functions_in_limit_by = 0`, which would turn the pass off in both arms.
+SET optimize_injective_functions_in_limit_by = 1;
 SELECT 'limit by';
 SELECT count() FROM (SELECT bech32Encode('bc', repeat('x', 60) || toString(number)) AS k FROM numbers(4) LIMIT 1 BY k);
 SELECT count() FROM (SELECT bech32Encode('bc', repeat('x', 60) || toString(number)) AS k FROM numbers(4) LIMIT 1 BY k) SETTINGS optimize_injective_functions_in_limit_by = 0;

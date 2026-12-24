@@ -33,7 +33,7 @@ ${CLICKHOUSE_CLIENT} --query "
     CREATE TABLE t_vortex_query_condition_cache (n UInt64, s String)
     ENGINE = File(Vortex, '${DATA_DIR}/data.vortex')"
 
-SETTINGS="use_query_condition_cache = 1, use_top_k_dynamic_filtering = 1, query_plan_max_limit_for_top_k_optimization = 1000"
+SETTINGS="use_query_condition_cache = 1, use_query_condition_cache_for_top_k = 1, use_top_k_dynamic_filtering = 1, query_plan_max_limit_for_top_k_optimization = 1000"
 
 function run()
 {

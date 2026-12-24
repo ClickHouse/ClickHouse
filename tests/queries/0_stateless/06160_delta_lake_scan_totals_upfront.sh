@@ -71,9 +71,10 @@ T="deltaLakeLocal('${ROOT}/t')"
 NO_STATS="deltaLakeLocal('${ROOT}/no_stats')"
 
 # total_rows <settings> <query>: the total number of rows to read that the query has reported by its end.
+# Up front, only delta-kernel prunes files by their statistics, so its predicate is on unless <settings> turns it off.
 function total_rows()
 {
-    ${CLICKHOUSE_CURL} -sS -D - -o /dev/null "${CLICKHOUSE_URL}&wait_end_of_query=1&enable_parallel_replicas=0&$1" -d "$2" \
+    ${CLICKHOUSE_CURL} -sS -D - -o /dev/null "${CLICKHOUSE_URL}&wait_end_of_query=1&enable_parallel_replicas=0&delta_lake_enable_engine_predicate=1&$1" -d "$2" \
         | grep -i '^X-ClickHouse-Summary' | grep -o '"total_rows_to_read":"[0-9]*"'
 }
 

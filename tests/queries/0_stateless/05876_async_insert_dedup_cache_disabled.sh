@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Tags: zookeeper
+# Random settings limits: async_insert_use_deduplication_cache=(1, 1)
 
 # With `async_insert_use_deduplication_cache = 0` an async insert must not be dropped as a duplicate
 # when the deduplication cache of a replica still holds a hash that was removed from Keeper

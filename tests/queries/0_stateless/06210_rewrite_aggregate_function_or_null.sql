@@ -11,7 +11,7 @@ SET optimize_syntax_fuse_functions = 0, optimize_arithmetic_operations_in_aggreg
 SET optimize_aggregation_in_order = 0, force_aggregation_in_order = 0;
 SET aggregate_functions_null_for_empty = 0;
 -- `sum` and `avg` are answered from the `basic` statistics of the data parts.
-SET materialize_statistics_on_insert = 1;
+SET materialize_statistics_on_insert = 1, use_statistics_for_sum_avg_aggregation = 1;
 
 DROP TABLE IF EXISTS t_or_null;
 DROP TABLE IF EXISTS t_or_null_empty;

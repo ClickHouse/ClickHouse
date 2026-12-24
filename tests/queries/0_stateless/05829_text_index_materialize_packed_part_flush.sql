@@ -4,6 +4,8 @@ DROP TABLE IF EXISTS tab_packed;
 DROP TABLE IF EXISTS tab_compact;
 
 -- The mutation reads a granule per block, and the flush limit is checked after each block.
+-- The segments must come from the memory limit: CI may inject a low `text_index_max_processed_tokens_before_flush`,
+-- which would flush them on its own, so it is pinned high in both tables.
 CREATE TABLE tab_packed (
     id UInt64,
     s String,
@@ -12,7 +14,7 @@ CREATE TABLE tab_packed (
 )
 ENGINE = MergeTree
 ORDER BY id
-SETTINGS min_level_for_full_part_storage = 2, min_bytes_for_wide_part = 0, text_index_max_memory_usage_before_flush = 65536, index_granularity = 1024, replace_long_file_name_to_hash = 1;
+SETTINGS min_level_for_full_part_storage = 2, min_bytes_for_wide_part = 0, text_index_max_memory_usage_before_flush = 65536, text_index_max_processed_tokens_before_flush = 100000000, index_granularity = 1024, replace_long_file_name_to_hash = 1;
 
 CREATE TABLE tab_compact (
     id UInt64,
@@ -22,7 +24,7 @@ CREATE TABLE tab_compact (
 )
 ENGINE = MergeTree
 ORDER BY id
-SETTINGS min_bytes_for_full_part_storage = 0, min_bytes_for_wide_part = '1G', text_index_max_memory_usage_before_flush = 65536, index_granularity = 1024, replace_long_file_name_to_hash = 1;
+SETTINGS min_bytes_for_full_part_storage = 0, min_bytes_for_wide_part = '1G', text_index_max_memory_usage_before_flush = 65536, text_index_max_processed_tokens_before_flush = 100000000, index_granularity = 1024, replace_long_file_name_to_hash = 1;
 
 INSERT INTO tab_packed SELECT number, concat('token', toString(number)), concat('other', toString(number)) FROM numbers(20000);
 INSERT INTO tab_compact SELECT number, concat('token', toString(number)), concat('other', toString(number)) FROM numbers(20000);

@@ -125,7 +125,8 @@ $CLICKHOUSE_CLIENT --query "
     CREATE TABLE deletion_not_postponed (k UInt8, g DateTime, d DateTime, v UInt64)
     ENGINE = MergeTree ORDER BY (k, g)
     TTL g GROUP BY k SET v = sum(v), d DELETE
-    SETTINGS merge_with_ttl_timeout = 86400, persist_ttl_merge_times = 1, max_number_of_merges_with_ttl_in_pool = 100, min_parts_to_merge_at_once = 3;
+    SETTINGS merge_with_ttl_timeout = 86400, persist_ttl_merge_times = 1, max_number_of_merges_with_ttl_in_pool = 100, min_parts_to_merge_at_once = 3,
+        ttl_group_by_only_fully_expired_parts = 0;
     SYSTEM STOP MERGES deletion_not_postponed;
     INSERT INTO deletion_not_postponed VALUES (1, '2020-01-01 00:00:00', '2100-01-01 00:00:00', 1), (1, '2020-01-02 00:00:00', '2100-01-01 00:00:00', 2), (1, '2100-01-01 00:00:00', '2100-01-01 00:00:00', 4);
     INSERT INTO deletion_not_postponed VALUES (2, '2100-01-01 00:00:00', '2000-01-01 00:00:00', 8);

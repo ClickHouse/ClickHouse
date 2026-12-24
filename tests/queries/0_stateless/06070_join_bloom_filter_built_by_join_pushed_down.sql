@@ -2,6 +2,9 @@
 -- A filter pushed below another join or an aggregation stays in the build streams.
 
 SET enable_join_runtime_filters = 1, join_runtime_filter_min_probe_rows = 0;
+-- Pin (randomized in CI):
+-- A 1 KiB stream filter no longer fits the keys, so the join takes it over.
+SET join_runtime_bloom_filter_bytes = 524288;
 SET join_runtime_filter_exact_values_limit = 10000;
 SET join_runtime_filter_size_from_hash_table_stats = 0;
 -- Omit row estimates so each probe plan reaches the decision to leave the filter to the join.

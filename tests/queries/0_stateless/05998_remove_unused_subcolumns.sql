@@ -2,6 +2,8 @@
 
 -- the checks print the sorted columns of the read step, their order depends on settings
 SET optimize_move_to_prewhere = 0, optimize_read_in_order = 0, query_plan_optimize_lazy_materialization = 0, enable_parallel_replicas = 0;
+-- The optimization under test, which CI may disable. The last check turns it off itself.
+SET query_plan_remove_unused_subcolumns = 1;
 
 DROP TABLE IF EXISTS tab;
 DROP TABLE IF EXISTS tab_replacing;

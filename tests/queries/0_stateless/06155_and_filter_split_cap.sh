@@ -79,7 +79,9 @@ $CLICKHOUSE_CLIENT --query "
             SETTINGS query_plan_merge_filters = 1, query_plan_filter_push_down = 0, optimize_move_to_prewhere = 0,
                 short_circuit_function_evaluation = 'enable', short_circuit_function_evaluation_reorder_arguments = 1)
         WHERE explain LIKE '%AND column%')
-    WHERE explain LIKE '%equals(modulo(%';
+    WHERE explain LIKE '%equals(modulo(%'
+    -- EXPLAIN describes the split with the settings of the outer query.
+    SETTINGS short_circuit_function_evaluation = 'enable', short_circuit_function_evaluation_reorder_arguments = 1;
     DROP TABLE t_and_split;"
 
 # The ninth condition rejects every row. Eager map lookups and comparisons in the same filter would

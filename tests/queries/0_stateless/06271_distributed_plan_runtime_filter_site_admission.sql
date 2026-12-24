@@ -28,6 +28,9 @@ INSERT INTO rf_probe SELECT number % 10, 'x' FROM numbers(200);
 SET enable_join_runtime_filters = 1, join_runtime_filter_min_probe_rows = 0, enable_parallel_replicas = 0;
 SET enable_join_runtime_filters_index_analysis = 1, use_skip_indexes_on_data_read = 1, use_query_condition_cache = 0;
 SET join_runtime_filter_size_from_hash_table_stats = 0, max_rows_to_group_by = 0;
+-- The exact-set byte budget starts at the bloom filter size. A 16 MiB bloom filter already holds the
+-- 1000000 estimated keys of the second scenario, so the budget is not upsized and the transport is admitted.
+SET join_runtime_bloom_filter_bytes = 524288;
 SET make_distributed_plan = 1, distributed_plan_execute_locally = 1, distributed_plan_max_rows_to_broadcast = 0;
 SET distributed_plan_join_runtime_filters = 1, distributed_plan_default_reader_bucket_count = 8;
 SET query_plan_join_swap_table = 0, query_plan_optimize_join_order_randomize = 0, query_plan_optimize_join_order_limit = 64;

@@ -16,7 +16,7 @@ SET enable_parallel_replicas = 0;
 -- Pinned so that the plans do not get a top-K filter in PREWHERE.
 SET use_top_k_dynamic_filtering = 0;
 -- Pinned so that the sorting and the LIMIT go below a LEFT JOIN when they sort by the left side only.
-SET query_plan_max_limit_for_top_k_optimization = 0;
+SET query_plan_max_limit_for_top_k_optimization = 0, query_plan_top_k_through_join = 1;
 
 DROP TABLE IF EXISTS l;
 DROP TABLE IF EXISTS r;
