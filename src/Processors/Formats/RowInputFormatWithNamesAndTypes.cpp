@@ -633,8 +633,12 @@ void FormatWithNamesAndTypesSchemaReader::tryDetectHeader(VectorWithMemoryTracki
 
     const auto & [first_row_values, first_row_types] = *first_row;
 
+    /// With the JSON escaping rule, unquoted values (objects, big integers) can be inferred as String, but they cannot be column names.
+    bool has_unquoted_json = format_reader->getEscapingRule() == FormatSettings::EscapingRule::JSON
+        && std::ranges::any_of(first_row_values, [](const String & value) { return !value.starts_with('"'); });
+
     /// The first row contains non String elements, it cannot be a header.
-    if (!checkIfAllTypesAreString(first_row_types))
+    if (has_unquoted_json || !checkIfAllTypesAreString(first_row_types))
     {
         buffered_types = first_row_types;
         return;
@@ -738,7 +742,7 @@ VectorWithMemoryTracking<String> FormatWithNamesAndTypesSchemaReader::readNamesF
     for (const auto & field : fields)
     {
         ReadBufferFromString field_buf(field);
-        names.emplace_back(readStringByEscapingRule(field_buf, escaping_rule, format_settings));
+        names.emplace_back(readStringOrFieldByEscapingRule(field_buf, escaping_rule, format_settings));
     }
     return names;
 }

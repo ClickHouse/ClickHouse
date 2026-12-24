@@ -88,7 +88,7 @@ struct HasTokenImpl
             }
 
             /// We check that the token does not pass through the boundaries of strings.
-            if (pos + pattern_size <= begin + haystack_offsets[i])
+            if (static_cast<size_t>(begin + haystack_offsets[i] - pos) >= pattern_size)
             {
                 /// Now check that this is a token
                 if ((pos == begin + haystack_offsets[static_cast<ssize_t>(i) - 1] || isTokenSeparator(pos[-1]))
