@@ -5,126 +5,35 @@
 #include <base/defines.h>
 #include <base/types.h>
 
-#include <string_view>
-#include <type_traits>
+#include <concepts>
+#include <tuple>
 #include <utility>
 
 
 namespace DB
 {
 
-/// Whether an aggregation table iterates its cells, which all have one type, as `HashTable` does.
-template <typename Table>
-concept IterableCells = requires (Table & table) { table.begin(); };
-
-/// Whether an aggregation table keeps its cells in submaps, each with its own type of cell, as the string
-/// table does. Such a table gives the number of its submaps and the type of the cells of each. It walks its
-/// cells submap by submap with their hashes (see `StringHashTable::forEachCellWithHash`), and turns a cell
-/// into the key that its iterations hand out.
-template <typename Table>
-concept SubmapCells = requires (Table & table)
-{
-    Table::NUM_SUBMAPS;
-    table.forEachCellWithHash([](auto, auto &, size_t) {});
-    Table::template iteratedKey<0>(std::declval<const typename Table::template SubmapCell<0> &>());
-};
-
-/// How a cell index sees the cells of an aggregation table (see `AggregationCellIndex`): in key classes, each
-/// with its own type of cell. Each kind of table has its own specialization. It provides the number of
-/// classes `key_classes`, the type `Cell<key_class>` of the cells of a class, `forEachCellWithHash` and
-/// `iteratedKey`. A table of any other kind does not compile.
-template <typename Table>
-struct CellIndexTraits;
-
-/// A table that iterates its cells has one key class.
-template <IterableCells Table>
-struct CellIndexTraits<Table>
-{
-    static constexpr size_t key_classes = 1;
-
-    template <size_t key_class>
-    using Cell = typename Table::cell_type;
-
-    /// Calls `func(key_class, cell, hash)` for every cell of `table`, key class by key class: `key_class` is
-    /// a `std::integral_constant`, and `hash` is the hash of the cell's key.
-    template <typename Func>
-    static void ALWAYS_INLINE forEachCellWithHash(Table & table, Func && func)
-    {
-        for (auto it = table.begin(); it != table.end(); ++it)
-            func(std::integral_constant<size_t, 0>{}, *it, it.getHash());
-    }
-
-    /// The key of a cell as `forEachCellWithHash` hands it out, which goes into another table with
-    /// `emplaceIteratedKey`.
-    template <size_t key_class>
-    static decltype(auto) ALWAYS_INLINE iteratedKey(const Cell<key_class> & cell)
-    {
-        return Cell<key_class>::getKey(cell.getValue());
-    }
-};
-
-/// A table of submaps has a key class per submap.
-template <SubmapCells Table>
-struct CellIndexTraits<Table>
-{
-    static constexpr size_t key_classes = Table::NUM_SUBMAPS;
-
-    template <size_t key_class>
-    using Cell = typename Table::template SubmapCell<key_class>;
-
-    template <typename Func>
-    static void ALWAYS_INLINE forEachCellWithHash(Table & table, Func && func)
-    {
-        table.forEachCellWithHash(std::forward<Func>(func));
-    }
-
-    template <size_t key_class>
-    static std::string_view ALWAYS_INLINE iteratedKey(const Cell<key_class> & cell)
-    {
-        return Table::template iteratedKey<key_class>(cell);
-    }
-};
-
-/// Whether the cells of an index built from a `Table` can be read as the cells of a `ReadTable` (see
-/// `AggregationCellIndex::forEachCell`): the two have the same key classes, each with cells of the same type.
-template <typename Table, typename ReadTable>
-constexpr bool cellsReadableAs()
-{
-    using From = CellIndexTraits<Table>;
-    using As = CellIndexTraits<ReadTable>;
-    if constexpr (From::key_classes != As::key_classes)
-        return false;
-    else
-        return []<size_t... key_class>(std::index_sequence<key_class...>)
-        {
-            return (std::is_same_v<typename From::template Cell<key_class>, typename As::template Cell<key_class>> && ...);
-        }(std::make_index_sequence<From::key_classes>{});
-}
-
-/// The cells of a single-level aggregation table grouped by their key classes (see `CellIndexTraits`), and
-/// the cells of a class by partitions of their hashes: a merge reads the cells of any run of consecutive
-/// partitions without walking the table, a key class at a time with the code of its type of cell. The index
-/// keeps only the partition numbers, and whoever chose the partitions maps them back: the adaptive
-/// aggregation indexes by the partitions of its layout, which nest in the buckets of the two-level
-/// counterpart, so its merge finds the cells of a bucket by `AdaptivePartitionLayout::firstPartition`. The
-/// index points into the table's buffer, which an insertion may move, so it serves only while the table takes
-/// no more keys.
+/// Groups the cells of a single-level aggregation table by key class and then by hash partition.
+/// A spill or merge can read consecutive partitions without walking the table. It reads each key
+/// class with its own cell type. The caller chooses the partitions and maps them back. For example,
+/// adaptive aggregation nests partitions within two-level buckets, so it finds the cells of a bucket
+/// with `AdaptivePartitionLayout::firstPartition`. The index points into the table's buffer, which an
+/// insertion may move, so it serves only while the table takes no more keys.
 class AggregationCellIndex
 {
 public:
     /// Indexes the cells of `table` by `partition_of` of their hashes with a counting sort. The caller
-    /// guarantees that `partition_of` returns a partition below `num_partitions_`. Each hash is computed
-    /// once: a table that does not save the hashes computes one for every call of `getHash`, which reads the
-    /// bytes of a long string key. The table of a `Nullable` key keeps the null key outside its cells, though
-    /// `size` counts it, so the index takes the cells that the table visits; the merges take the null key
-    /// from the table.
+    /// guarantees that `partition_of` returns a partition below `num_partitions_`. The index saves each
+    /// hash because recomputing it can read all the bytes of a long string key. A table with a separate
+    /// `NULL` slot counts it in `size` but skips it when visiting cells. Spills and merges read that slot
+    /// directly from the table.
     template <typename Table, typename PartitionOf>
     AggregationCellIndex(Table & table, size_t num_partitions_, PartitionOf && partition_of);
 
-    size_t numPartitions() const { return num_partitions; }
+    [[nodiscard]] size_t numPartitions() const { return num_partitions; }
 
     /// The cells of the partitions from `first_partition` to `end_partition`.
-    size_t cellCount(size_t first_partition, size_t end_partition) const
+    [[nodiscard]] size_t cellCount(size_t first_partition, size_t end_partition) const
     {
         size_t count = 0;
         for (size_t key_class = 0; key_class < key_classes; ++key_class)
@@ -150,6 +59,7 @@ private:
     size_t num_partitions;
     PaddedPODArray<void *> cells;
     PaddedPODArray<UInt64> hashes;
+
     /// The cells of key class `c` in partition `p` and their hashes are at the positions from
     /// `offsets[c * num_partitions + p]` to `offsets[c * num_partitions + p + 1]`, so the cells of a class in
     /// a run of partitions take a run of positions.
@@ -158,46 +68,47 @@ private:
 
 template <typename Table, typename PartitionOf>
 AggregationCellIndex::AggregationCellIndex(Table & table, size_t num_partitions_, PartitionOf && partition_of)
-    : key_classes(CellIndexTraits<Table>::key_classes)
+    : key_classes(std::tuple_size_v<typename Table::CellsByKeyClass>)
     , num_partitions(num_partitions_)
 {
-    /// The build reads the number of key classes from the traits: a constant, which folds the arithmetic of a
-    /// table with one class.
-    using Traits = CellIndexTraits<Table>;
+    using Cells = typename Table::CellsByKeyClass;
     PaddedPODArray<void *> table_cells(table.size());
     PaddedPODArray<UInt64> table_hashes(table.size());
     PaddedPODArray<UInt64> next;
-    next.resize_fill(Traits::key_classes * num_partitions, 0);
+    const size_t num_ranges = key_classes * num_partitions;
+    next.resize_fill(num_ranges, 0);
     size_t num_cells = 0;
     size_t previous_key_class = 0;
-    const auto add_cell = [&](size_t key_class, void * cell, UInt64 hash)
+    table.forEachCellWithHash([&](auto key_class, auto & cell, size_t hash)
     {
+        using Cell = std::tuple_element_t<decltype(key_class)::value, Cells>;
+        static_assert(std::same_as<decltype(cell), Cell &>);
+
         /// The placement of the cells below relies on the table handing them out key class by key class.
         chassert(key_class >= previous_key_class);
         previous_key_class = key_class;
         const size_t partition = partition_of(hash);
         chassert(partition < num_partitions);
-        table_cells[num_cells] = cell;
+        table_cells[num_cells] = &cell;
         table_hashes[num_cells] = hash;
         ++num_cells;
         ++next[key_class * num_partitions + partition];
-    };
-    Traits::forEachCellWithHash(table, [&](auto key_class, auto & cell, size_t hash) { add_cell(key_class, &cell, hash); });
+    });
 
-    offsets.resize(Traits::key_classes * num_partitions + 1);
+    offsets.resize(num_ranges + 1);
     UInt64 position = 0;
-    for (size_t i = 0; i < Traits::key_classes * num_partitions; ++i)
+    for (size_t i = 0; i < num_ranges; ++i)
     {
         offsets[i] = position;
         position += std::exchange(next[i], position);
     }
-    offsets[Traits::key_classes * num_partitions] = position;
+    offsets[num_ranges] = position;
 
-    /// The table hands out its cells key class by key class (see `CellIndexTraits::forEachCellWithHash`), so
-    /// the cells of a class take the same positions in the order of the table as in the index.
+    /// `forEachCellWithHash` visits one key class at a time, so each class occupies the same range
+    /// of positions in the table walk and in the index.
     cells.resize(num_cells);
     hashes.resize(num_cells);
-    for (size_t key_class = 0; key_class < Traits::key_classes; ++key_class)
+    for (size_t key_class = 0; key_class < std::tuple_size_v<Cells>; ++key_class)
     {
         UInt64 * class_next = next.data() + key_class * num_partitions;
         const size_t class_end = offsets[(key_class + 1) * num_partitions];
@@ -213,19 +124,18 @@ AggregationCellIndex::AggregationCellIndex(Table & table, size_t num_partitions_
 template <typename Table, typename Callback>
 void AggregationCellIndex::forEachCell(size_t first_partition, size_t end_partition, Callback && callback) const
 {
-    /// The cells are cast to the types of the cells of `Table`, so it has the key classes of the indexed
-    /// table.
-    using Traits = CellIndexTraits<Table>;
-    chassert(key_classes == Traits::key_classes);
-    static_for<size_t{0}, Traits::key_classes>([&](auto class_constant)
+    /// `AggregatedDataVariants::indexCells` checks that the cast uses the indexed cell type for each class.
+    using Cells = typename Table::CellsByKeyClass;
+    chassert(key_classes == std::tuple_size_v<Cells>);
+    static_for<size_t{0}, std::tuple_size_v<Cells>>([&](auto class_constant)
     {
         constexpr size_t key_class = decltype(class_constant)::value;
-        using Cell = typename Traits::template Cell<key_class>;
+        using Cell = std::tuple_element_t<key_class, Cells>;
         const UInt64 * class_offsets = offsets.data() + key_class * num_partitions;
         for (size_t i = class_offsets[first_partition]; i < class_offsets[end_partition]; ++i)
         {
             Cell & cell = *static_cast<Cell *>(cells[i]);
-            callback(Traits::template iteratedKey<key_class>(cell), cell.getMapped(), hashes[i]);
+            callback(Table::template iteratedKey<key_class>(cell), cell.getMapped(), hashes[i]);
         }
     });
 }

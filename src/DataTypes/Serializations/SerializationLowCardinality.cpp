@@ -14,6 +14,8 @@
 #include <Common/SipHash.h>
 #include <Core/Field.h>
 
+#include <array>
+
 namespace DB
 {
 
@@ -232,21 +234,38 @@ struct IndexesSerializationType
                             "Expected ColumnUInt*, got {}", column.getName());
     }
 
-    DataTypePtr getDataType() const
+    [[nodiscard]] const DataTypePtr & getDataType() const
     {
-        if (type == TUInt8)
-            return std::make_shared<DataTypeUInt8>();
-        if (type == TUInt16)
-            return std::make_shared<DataTypeUInt16>();
-        if (type == TUInt32)
-            return std::make_shared<DataTypeUInt32>();
-        if (type == TUInt64)
-            return std::make_shared<DataTypeUInt64>();
+        return getDataTypes()[getTypeIndex()];
+    }
 
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Can't create DataType from IndexesSerializationType.");
+    [[nodiscard]] const SerializationPtr & getSerialization() const
+    {
+        static const std::array<SerializationPtr, 4> serializations
+            = {getDataTypes()[TUInt8]->getDefaultSerialization(),
+               getDataTypes()[TUInt16]->getDefaultSerialization(),
+               getDataTypes()[TUInt32]->getDefaultSerialization(),
+               getDataTypes()[TUInt64]->getDefaultSerialization()};
+
+        return serializations[getTypeIndex()];
     }
 
     IndexesSerializationType() = default;
+
+private:
+    static const std::array<DataTypePtr, 4> & getDataTypes()
+    {
+        static const std::array<DataTypePtr, 4> data_types
+            = {make_intrusive<DataTypeUInt8>(), make_intrusive<DataTypeUInt16>(), make_intrusive<DataTypeUInt32>(), make_intrusive<DataTypeUInt64>()};
+        return data_types;
+    }
+
+    [[nodiscard]] size_t getTypeIndex() const
+    {
+        if (type > TUInt64)
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Can't create DataType from IndexesSerializationType.");
+        return type;
+    }
 };
 
 struct SerializeStateLowCardinality : public ISerialization::SerializeBinaryBulkState
@@ -640,8 +659,7 @@ void SerializationLowCardinality::serializeBinaryBulkWithMultipleStreams(
 
     UInt64 num_rows = positions->size();
     writeBinaryLittleEndian(num_rows, *indexes_stream);
-    auto index_serialization = index_version.getDataType()->getDefaultSerialization();
-    index_serialization->serializeBinaryBulk(*positions, *indexes_stream, 0, num_rows);
+    index_version.getSerialization()->serializeBinaryBulk(*positions, *indexes_stream, 0, num_rows);
 }
 
 void SerializationLowCardinality::deserializeBinaryBulkWithMultipleStreams(
@@ -701,9 +719,9 @@ void SerializationLowCardinality::deserializeBinaryBulkWithMultipleStreams(
 
     auto read_indexes = [this, low_cardinality_state, indexes_stream, &low_cardinality_column](UInt64 num_rows)
     {
-        auto indexes_type = low_cardinality_state->index_type.getDataType();
-        MutableColumnPtr indexes_column = indexes_type->createColumn();
-        indexes_type->getDefaultSerialization()->deserializeBinaryBulk(*indexes_column, *indexes_stream, num_rows, 0);
+        const auto & index_type = low_cardinality_state->index_type;
+        MutableColumnPtr indexes_column = index_type.getDataType()->createColumn();
+        index_type.getSerialization()->deserializeBinaryBulk(*indexes_column, *indexes_stream, num_rows, 0);
 
         auto & global_dictionary = low_cardinality_state->global_dictionary;
         const auto & additional_keys = low_cardinality_state->additional_keys;
@@ -925,6 +943,11 @@ void SerializationLowCardinality::serializeTextRaw(const IColumn & column, size_
     serializeImpl(column, row_num, &ISerialization::serializeTextRaw, ostr, settings);
 }
 
+void SerializationLowCardinality::serializeTextMarkdown(const IColumn & column, size_t row_num, WriteBuffer & ostr, const FormatSettings & settings) const
+{
+    serializeImpl(column, row_num, &ISerialization::serializeTextMarkdown, ostr, settings);
+}
+
 template <typename... Params, typename... Args>
 void SerializationLowCardinality::serializeImpl(
     const IColumn & column, size_t row_num, SerializationLowCardinality::SerializeFunctionPtr<Params...> func, Args &&... args) const
@@ -939,7 +962,8 @@ void SerializationLowCardinality::deserializeImpl(
     IColumn & column, SerializationLowCardinality::DeserializeFunctionPtr<Params...> func, Args &&... args) const
 {
     auto & low_cardinality_column = getColumnLowCardinality(column);
-    auto temp_column = low_cardinality_column.getDictionary().getNestedColumn()->cloneEmpty();
+    /// The dictionary may still be shared here; insertFromFullColumn unshares it before writing.
+    auto temp_column = std::as_const(low_cardinality_column).getDictionary().getNestedColumn()->cloneEmpty();
 
     (nested_serialization.get()->*func)(*temp_column, std::forward<Args>(args)...);
     low_cardinality_column.insertFromFullColumn(*temp_column, 0);
@@ -950,7 +974,7 @@ bool SerializationLowCardinality::tryDeserializeImpl(
     IColumn & column, SerializationLowCardinality::TryDeserializeFunctionPtr<Params...> func, Args &&... args) const
 {
     auto & low_cardinality_column = getColumnLowCardinality(column);
-    auto temp_column = low_cardinality_column.getDictionary().getNestedColumn()->cloneEmpty();
+    auto temp_column = std::as_const(low_cardinality_column).getDictionary().getNestedColumn()->cloneEmpty();
 
     if (!(nested_serialization.get()->*func)(*temp_column, std::forward<Args>(args)...))
         return false;

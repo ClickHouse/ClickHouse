@@ -70,7 +70,7 @@ EXPLAIN QUERY TREE run_passes=1 SELECT materialize('Hello World') AS s WHERE (s 
 SELECT materialize('Hello World') AS s WHERE (s ILIKE '%hello%') OR (s ILIKE '%world%') SETTINGS optimize_or_like_chain = 1;
 SELECT materialize('Hello World') AS s WHERE (s ILIKE '%hello%') OR (s ILIKE '%world%') SETTINGS optimize_or_like_chain = 0;
 
--- Test mixed case sensitivity (uses `multiMatchAny` with case flags inside the regexps)
+-- Test mixed case sensitivity (kept as written: `ILIKE` stays off `multiMatchAny`)
 EXPLAIN SYNTAX SELECT materialize('Hello World') AS s WHERE (s LIKE '%Hello%') OR (s ILIKE '%world%') SETTINGS optimize_or_like_chain = 1;
 EXPLAIN QUERY TREE run_passes=1 SELECT materialize('Hello World') AS s WHERE (s LIKE '%Hello%') OR (s ILIKE '%world%') SETTINGS optimize_or_like_chain = 1;
 
@@ -116,3 +116,19 @@ EXPLAIN QUERY TREE run_passes=1 SELECT materialize('aaa') AS s1, materialize('bb
 -- the kept-original group; with the indexHint bug, the row could be pruned.
 SELECT materialize('bbb foo') WHERE materialize('aaa') LIKE 'hellooooo%' OR materialize('bbb foo') LIKE '%foo%' SETTINGS optimize_or_like_chain = 1, max_hyperscan_regexp_length = 4;
 SELECT materialize('bbb foo') WHERE materialize('aaa') LIKE 'hellooooo%' OR materialize('bbb foo') LIKE '%foo%' SETTINGS optimize_or_like_chain = 0, max_hyperscan_regexp_length = 4;
+
+-- `ILIKE` keeps its original branches: Vectorscan's caseless mode matches U+212A KELVIN SIGN as `k` and
+-- U+017F LONG S as `s`, which these `ILIKE` patterns do not.
+DROP TABLE IF EXISTS t_or_ilike_case_folding;
+CREATE TABLE t_or_ilike_case_folding (s String) ENGINE = Memory;
+INSERT INTO t_or_ilike_case_folding VALUES (concat(char(226, 132, 170), 'ey')), (concat(char(197, 191), 'un')), ('Key'), ('KEY'), ('sun'), ('SUN'), ('xKey');
+SELECT 'ilike prefixes', count() FROM t_or_ilike_case_folding WHERE s ILIKE 'Key%' OR s ILIKE 'sun%' OR s ILIKE 'foo%' OR s ILIKE 'bar%' SETTINGS optimize_or_like_chain = 1;
+SELECT 'ilike prefixes, rewrite off', count() FROM t_or_ilike_case_folding WHERE s ILIKE 'Key%' OR s ILIKE 'sun%' OR s ILIKE 'foo%' OR s ILIKE 'bar%' SETTINGS optimize_or_like_chain = 0;
+SELECT 'like and ilike substrings', count() FROM t_or_ilike_case_folding WHERE s LIKE '%foo%' OR s ILIKE '%Key%' OR s ILIKE '%sun%' SETTINGS optimize_or_like_chain = 1;
+SELECT 'like and ilike substrings, rewrite off', count() FROM t_or_ilike_case_folding WHERE s LIKE '%foo%' OR s ILIKE '%Key%' OR s ILIKE '%sun%' SETTINGS optimize_or_like_chain = 0;
+SELECT 'ilike prefixes use multiMatchAny', count() FROM (EXPLAIN QUERY TREE run_passes = 1 SELECT count() FROM t_or_ilike_case_folding WHERE s ILIKE 'Key%' OR s ILIKE 'sun%' OR s ILIKE 'foo%' OR s ILIKE 'bar%' SETTINGS optimize_or_like_chain = 1) WHERE explain ILIKE '%function_name: multiMatchAny%';
+SELECT 'like prefixes use multiMatchAny', count() FROM (EXPLAIN QUERY TREE run_passes = 1 SELECT count() FROM t_or_ilike_case_folding WHERE s LIKE 'Key%' OR s LIKE 'sun%' OR s LIKE 'foo%' OR s LIKE 'bar%' SETTINGS optimize_or_like_chain = 1) WHERE explain ILIKE '%function_name: multiMatchAny%';
+SELECT 'like prefixes under the limits use multiMatchAny', count() FROM (EXPLAIN QUERY TREE run_passes = 1 SELECT count() FROM t_or_ilike_case_folding WHERE s LIKE 'hellooooo%' OR s LIKE 'worldddddd%' SETTINGS optimize_or_like_chain = 1) WHERE explain ILIKE '%function_name: multiMatchAny%';
+SELECT 'like prefixes over max_hyperscan_regexp_length use multiMatchAny', count() FROM (EXPLAIN QUERY TREE run_passes = 1 SELECT count() FROM t_or_ilike_case_folding WHERE s LIKE 'hellooooo%' OR s LIKE 'worldddddd%' SETTINGS optimize_or_like_chain = 1, max_hyperscan_regexp_length = 5) WHERE explain ILIKE '%function_name: multiMatchAny%';
+SELECT 'like prefixes over max_hyperscan_regexp_total_length use multiMatchAny', count() FROM (EXPLAIN QUERY TREE run_passes = 1 SELECT count() FROM t_or_ilike_case_folding WHERE s LIKE 'hellooooo%' OR s LIKE 'worldddddd%' SETTINGS optimize_or_like_chain = 1, max_hyperscan_regexp_total_length = 10) WHERE explain ILIKE '%function_name: multiMatchAny%';
+DROP TABLE t_or_ilike_case_folding;

@@ -106,8 +106,8 @@ class CompressionCodecGorilla : public ICompressionCodec
 public:
     explicit CompressionCodecGorilla(UInt8 data_bytes_size_);
 
-    uint8_t getMethodByte() const override;
-    ASTPtr getCodecDescription() const override;
+    [[nodiscard]] uint8_t getMethodByte() const override;
+    [[nodiscard]] ASTPtr getCodecDescription() const override;
 
     void updateHash(SipHash & hash) const override;
 
@@ -117,13 +117,13 @@ protected:
 
     UInt32 doDecompressData(const char * source, UInt32 source_size, char * dest, UInt32 uncompressed_size) const override;
 
-    UInt32 getMaxCompressedDataSize(UInt32 uncompressed_size) const override;
+    [[nodiscard]] UInt32 getMaxCompressedDataSize(UInt32 uncompressed_size) const override;
 
-    bool isCompression() const override { return true; }
-    bool isGenericCompression() const override { return false; }
-    bool isFloatingPointTimeSeriesCodec() const override { return true; }
+    [[nodiscard]] bool isCompression() const override { return true; }
+    [[nodiscard]] bool isGenericCompression() const override { return false; }
+    [[nodiscard]] bool isFloatingPointTimeSeriesCodec() const override { return true; }
 
-    String getDescription() const override
+    [[nodiscard]] String getDescription() const override
     {
         return "Calculates XOR between current and previous value; suitable for slowly changing numbers.";
     }
@@ -276,7 +276,7 @@ UInt32 decompressDataForType(const char * source, UInt32 source_size, char * des
     const char * const original_dest = dest;
     const char * const source_end = source + source_size;
 
-    if (source + sizeof(UInt32) > source_end)
+    if (static_cast<size_t>(source_end - source) < sizeof(UInt32))
         return 0;
 
     const UInt32 items_count = unalignedLoadLittleEndian<UInt32>(source);
@@ -285,7 +285,7 @@ UInt32 decompressDataForType(const char * source, UInt32 source_size, char * des
     T prev_value = 0;
 
     // decoding first item
-    if (source + sizeof(T) > source_end || items_count < 1)
+    if (static_cast<size_t>(source_end - source) < sizeof(T) || items_count < 1)
         return 0;
 
     if (static_cast<UInt64>(items_count) * sizeof(T) > dest_size)
