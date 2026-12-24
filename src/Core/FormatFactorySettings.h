@@ -1798,7 +1798,7 @@ Write Date values as plain 16-bit numbers (read back as UInt16), instead of conv
     DECLARE(Bool, output_format_arrow_datetime_as_timestamp, false, R"(
 Write `DateTime` values as an Arrow `TIMESTAMP` in seconds with the time zone of the column (read back as `DateTime64(0)`), instead of plain 32-bit unsigned integers (read back as `UInt32`).
 )", 0, \
-        {"26.12", false, false, "New setting."}) \
+        {"27.1", false, false, "New setting."}) \
     DECLARE(Bool, output_format_arrow_variant_as_json_string, false, R"(
 Write `Variant` values as a nullable Arrow `Utf8` column holding the JSON representation of each value (as in the `JSONEachRow`
 format, e.g. a `String` value is quoted), instead of an Arrow dense union. Use it for Arrow readers that do not support unions.
