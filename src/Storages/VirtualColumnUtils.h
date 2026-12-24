@@ -227,6 +227,8 @@ struct VirtualsForFileLikeStorage
     ColumnPtr materialized_last_updated_sequence_numbers = {};
     /// The HTTP response headers of the read: the value of the `_headers` virtual column of the storages which read over HTTP.
     const Map * http_response_headers { nullptr };
+    /// The path Hive partition columns are read from, when it is not `path`: the `_path` of a URL keeps its URI escaping.
+    const String * hive_partitioning_path { nullptr };
 };
 
 void addRequestedFileLikeStorageVirtualsToChunk(

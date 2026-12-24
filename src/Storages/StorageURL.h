@@ -214,6 +214,11 @@ void checkReadAccessForURLGlob(const String & uri, const ContextPtr & context, c
 
 String getSampleURI(String uri, ContextPtr context, const RemoteDescriptionCaller & caller = tableFunctionURLCaller());
 
+/// The path of `uri` with its URI escaping removed, whatever `enable_url_encoding` is: the path Hive partition columns are read from,
+/// as the `_path` filter sees it. A partition value keeps its own escaping (the directory `p=a%20b` is requested as `p=a%2520b`),
+/// which `HivePartitioningUtils` removes.
+String getHivePartitioningPathFromURI(const String & uri);
+
 /// The `URL` engine and the `url` table function act as a unified wrapper on top of the
 /// File and object-storage engines: they dispatch to the right backend based on the URL scheme.
 enum class URLSchemeTarget : uint8_t
@@ -345,6 +350,8 @@ private:
     std::optional<UInt128> num_rows_cache_header_hash;
     std::shared_ptr<IteratorWrapper> uri_iterator;
     Poco::URI curr_uri;
+    /// See `getHivePartitioningPathFromURI`.
+    String curr_hive_partitioning_path;
     std::optional<size_t> current_file_size;
     std::optional<time_t> current_file_last_modified;
     /// The `Date` of the response that reported `current_file_last_modified`, by the clock of the same server.

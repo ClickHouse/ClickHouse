@@ -101,7 +101,7 @@ StorageURLCluster::StorageURLCluster(
 
     auto & storage_columns = storage_metadata.columns;
 
-    const auto sample_path = getSampleURI(uri, context, glob_caller);
+    const auto sample_path = getHivePartitioningPathFromURI(getSampleURI(uri, context, glob_caller));
     /// Not grabbing the file_columns because it is not necessary to do it here.
     std::tie(hive_partition_columns_to_read_from_file_path, std::ignore) = HivePartitioningUtils::setupHivePartitioningForFileURLLikeStorage(
         storage_columns,

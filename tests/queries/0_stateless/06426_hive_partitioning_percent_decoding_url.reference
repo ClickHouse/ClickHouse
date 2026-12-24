@@ -1,0 +1,12 @@
+--- enable_url_encoding = 0
+schema	a b
+virtual	a b
+filter	c d
+number	1000
+inferred	DateTime	2024-01-02 10:20:30
+--- enable_url_encoding = 1
+schema	a b
+virtual	a b
+filter	c d
+number	1000
+inferred	DateTime	2024-01-02 10:20:30

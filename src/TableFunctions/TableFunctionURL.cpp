@@ -453,7 +453,7 @@ ColumnsDescription TableFunctionURL::getActualTableStructure(ContextPtr context,
     if (structure == "auto")
     {
         ColumnsDescription columns;
-        String sample_path = filename;
+        String sample_path = getHivePartitioningPathFromURI(filename);
 
         if (configuration.http_method.empty() && urlPathHasListableGlobs(filename))
         {

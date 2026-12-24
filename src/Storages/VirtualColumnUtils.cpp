@@ -646,18 +646,19 @@ void addRequestedFileLikeStorageVirtualsToChunk(
         else
         {
             /// Any other virtual column is a Hive partition column.
+            const String & hive_path = virtual_values.hive_partitioning_path ? *virtual_values.hive_partitioning_path : virtual_values.path;
             if (!hive_map)
             {
-                hive_map = HivePartitioningUtils::parseHivePartitioningKeysAndValues(virtual_values.path);
+                hive_map = HivePartitioningUtils::parseHivePartitioningKeysAndValues(hive_path);
                 hive_format_settings = HivePartitioningUtils::buildHiveFormatSettings(format_settings, context);
             }
 
-            const auto value = HivePartitioningUtils::getPartitionValueFromPath(*hive_map, virtual_column.getNameInStorage(), virtual_values.path);
+            const auto value = HivePartitioningUtils::getPartitionValueFromPath(*hive_map, virtual_column.getNameInStorage(), hive_path);
             chunk.addColumn(
                 virtual_column.type->createColumnConst(
                     chunk.getNumRows(),
                     HivePartitioningUtils::convertPartitionValueToType(
-                        value, *virtual_column.type, virtual_column.getNameInStorage(), virtual_values.path, hive_format_settings))
+                        value, *virtual_column.type, virtual_column.getNameInStorage(), hive_path, hive_format_settings))
                     ->convertToFullColumnIfConst());
         }
     }
