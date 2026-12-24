@@ -150,6 +150,13 @@ void StorageWebConfiguration::check(ContextPtr context)
         for (const auto & url_option : url_shard)
             context->getGlobalContext()->getRemoteHostFilter().checkURL(parseURI(url_option.base_url + url_option.query_fragment, false));
     }
+    /// A stored definition still loads after `http_forbid_headers` bans one of its headers: its reads and writes are refused.
+    if (!is_replayed_definition && !arguments_from_stored_definition)
+        context->getGlobalContext()->getHTTPHeaderFilter().checkHeaders(headers_from_ast);
+}
+
+void StorageWebConfiguration::checkHeaders(ContextPtr context, IObjectStorage &) const
+{
     context->getGlobalContext()->getHTTPHeaderFilter().checkHeaders(headers_from_ast);
 }
 
