@@ -6,7 +6,10 @@ cluster = ClickHouseCluster(__file__)
 
 node1 = cluster.add_instance(
     "node1",
-    main_configs=["configs/config_replicated_default.xml"],
+    main_configs=[
+        "configs/config_replicated_default.xml",
+        "configs/table_engines_require_grant.xml",
+    ],
     user_configs=["configs/settings.xml"],
     with_zookeeper=True,
     stay_alive=True,
@@ -16,7 +19,10 @@ node1 = cluster.add_instance(
 
 node2 = cluster.add_instance(
     "node2",
-    main_configs=["configs/config_replicated_default.xml"],
+    main_configs=[
+        "configs/config_replicated_default.xml",
+        "configs/default_database.xml",
+    ],
     user_configs=["configs/settings.xml"],
     with_zookeeper=True,
     stay_alive=True,
@@ -105,3 +111,77 @@ def test_default_database_engine_replicated(started_cluster):
         assert eng != "Replicated", (
             f"Predefined database '{db_name}' should not be Replicated, got {eng}"
         )
+
+    # A configured default database with another name is created by the server itself on the first start, and it
+    # must stay Atomic as well, otherwise the server could not start.
+    assert (
+        node2.query("SELECT engine FROM system.databases WHERE name = 'main'").strip()
+        == "Atomic"
+    )
+
+
+def test_plain_create_and_legacy_values(started_cluster):
+    """A plain CREATE DATABASE with an explicit UUID also gets the Replicated engine, and the obsolete Ordinary value
+    keeps meaning Atomic, as it did while the setting was obsolete."""
+
+    node1.query(
+        "CREATE DATABASE test_plain_uuid UUID '10000000-0000-0000-0000-000000000099'"
+    )
+    assert (
+        node1.query(
+            "SELECT engine FROM system.databases WHERE name = 'test_plain_uuid'"
+        ).strip()
+        == "Replicated"
+    )
+    node1.query("DROP DATABASE test_plain_uuid SYNC")
+
+    node1.query(
+        "CREATE DATABASE test_legacy_ordinary",
+        settings={"default_database_engine": "Ordinary"},
+    )
+    assert (
+        node1.query(
+            "SELECT engine FROM system.databases WHERE name = 'test_legacy_ordinary'"
+        ).strip()
+        == "Atomic"
+    )
+    node1.query("DROP DATABASE test_legacy_ordinary SYNC")
+
+
+def test_implicit_engine_requires_grant(started_cluster):
+    """With table_engines_require_grant, the implicit Replicated engine needs the same TABLE ENGINE grant as an
+    explicit one, both for a local CREATE and for ON CLUSTER."""
+
+    node1.query("DROP USER IF EXISTS restricted")
+    node1.query("CREATE USER restricted")
+    node1.query("GRANT CREATE DATABASE ON *.*, CLUSTER ON *.* TO restricted")
+
+    queries = [
+        "CREATE DATABASE test_grant_local UUID '10000000-0000-0000-0000-000000000100'",
+        "CREATE DATABASE test_grant_cluster ON CLUSTER 'default'",
+    ]
+    for query in queries:
+        error = node1.query_and_get_error(query, user="restricted")
+        assert "ACCESS_DENIED" in error, error
+        assert "Replicated" in error, error
+    assert (
+        node1.query(
+            "SELECT count() FROM system.databases WHERE name LIKE 'test_grant_%'"
+        ).strip()
+        == "0"
+    )
+
+    # `GRANT TABLE ENGINE ON Replicated` names a table engine, so the database engine is granted through the wildcard.
+    node1.query("GRANT TABLE ENGINE ON * TO restricted")
+    for query in queries:
+        node1.query(query, user="restricted")
+    assert (
+        node1.query(
+            "SELECT groupArray(engine) FROM (SELECT engine FROM system.databases WHERE name LIKE 'test_grant_%')"
+        ).strip()
+        == "['Replicated','Replicated']"
+    )
+
+    node1.query("DROP DATABASE test_grant_local SYNC")
+    node1.query("DROP DATABASE test_grant_cluster ON CLUSTER 'default' SYNC")
+    node1.query("DROP USER restricted")

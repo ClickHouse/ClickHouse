@@ -1,0 +1,4 @@
+<clickhouse>
+    <!-- The server creates this database itself on the first start; it must stay `Atomic` even with `default_database_engine = 'Replicated'` in the default profile. -->
+    <default_database>main</default_database>
+</clickhouse>
