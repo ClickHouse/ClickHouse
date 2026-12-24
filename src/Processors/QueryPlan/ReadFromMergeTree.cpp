@@ -446,7 +446,6 @@ namespace Setting
     extern const SettingsBool force_window_partitions_independently;
     extern const SettingsBool force_optimize_projection;
     extern const SettingsString force_optimize_projection_name;
-    extern const SettingsBool force_primary_key;
     extern const SettingsString ignore_data_skipping_indexes;
     extern const SettingsBool prefer_optimize_projection;
     extern const SettingsUInt64 max_number_of_partitions_for_independent_aggregation;
@@ -4624,7 +4623,7 @@ ReadFromMergeTree::AnalysisResultPtr ReadFromMergeTree::selectRangesToRead(
 
     if (indexes->key_condition->generateUnsubstituted().alwaysUnknownOrTrue())
     {
-        if (settings[Setting::force_primary_key])
+        if (context_->forcesPrimaryKey())
         {
             throw Exception(ErrorCodes::INDEX_NOT_USED,
                 "Primary key ({}) is not used and setting 'force_primary_key' is set",
