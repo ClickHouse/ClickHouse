@@ -119,6 +119,9 @@ ColumnsDescription StorageSystemScheduler::getColumnsDescription()
         {"consumed", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeInt64>()),
             "For space-shared nodes only. Usage reported without admission, counted against limits in addition to `allocated`."
         },
+        {"unattributed", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeInt64>()),
+            "For `allocation_limit` nodes only. The part of `consumed` charged directly to the server limit because no workload accounts for it."
+        },
         {"reclaimable", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeInt64>()),
             "For space-shared nodes only. Memory available for new spill requests under this node. "
             "For each allocation, outstanding requests are subtracted from its reported reclaimable memory and the result is clamped at zero before summing."
@@ -208,6 +211,7 @@ void StorageSystemScheduler::fillData(MutableColumns & res_columns, ContextPtr c
         Field tokens;
         Field allocated;
         Field consumed;
+        Field unattributed;
         Field reclaimable;
         Field reclaiming;
         Field allocations;
@@ -290,6 +294,7 @@ void StorageSystemScheduler::fillData(MutableColumns & res_columns, ContextPtr c
         {
             max_cost = ptr->getLimit();
             soft_limit = ptr->getSoftLimit();
+            unattributed = ptr->getUnattributed();
         }
         if (auto * ptr = dynamic_cast<AllocationQueue *>(node))
         {
@@ -323,6 +328,7 @@ void StorageSystemScheduler::fillData(MutableColumns & res_columns, ContextPtr c
         res_columns[i++]->insert(tokens);
         res_columns[i++]->insert(allocated);
         res_columns[i++]->insert(consumed);
+        res_columns[i++]->insert(unattributed);
         res_columns[i++]->insert(reclaimable);
         res_columns[i++]->insert(reclaiming);
         res_columns[i++]->insert(allocations);

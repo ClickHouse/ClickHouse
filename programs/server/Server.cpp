@@ -3253,6 +3253,7 @@ try
                 try
                 {
                     global_context->getWorkloadEntityStoragePtr()->updateImplicitEntities(implicit_entities_config);
+                    memory_worker.setResourceManager(implicit_entities_config.respect_memory_limit ? global_context->getResourceManager() : nullptr);
                 }
                 catch (...)
                 {

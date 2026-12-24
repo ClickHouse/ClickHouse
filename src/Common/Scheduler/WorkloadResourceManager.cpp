@@ -6,6 +6,7 @@
 #include <Common/Scheduler/Nodes/TimeShared/TimeSharedScheduler.h>
 #include <Common/Scheduler/Nodes/WorkloadNode.h>
 #include <Common/Scheduler/Debug.h>
+#include <Common/CurrentMetrics.h>
 
 #include <Common/logger_useful.h>
 #include <Common/Exception.h>
@@ -19,6 +20,11 @@
 #include <mutex>
 #include <unordered_map>
 
+
+namespace CurrentMetrics
+{
+    extern const Metric MemoryReservationActual;
+}
 
 namespace DB
 {
@@ -566,6 +572,36 @@ ClassifierPtr WorkloadResourceManager::acquire(const String & workload_name, con
     classifier->finalizeResourceStates();
 
     return classifier;
+}
+
+void WorkloadResourceManager::reportMemoryUsage(Int64 total_usage)
+{
+    /// `MemoryWorker` must not wait for workload DDL. Its next sample supersedes this one.
+    std::unique_lock lock(mutex, std::try_to_lock);
+    if (!lock)
+        return;
+    for (const auto & [_, resource] : resources)
+    {
+        if (resource->getUnit() == CostUnit::MemoryByte)
+        {
+            resource->reportMemoryUsage(total_usage);
+            return;
+        }
+    }
+}
+
+void WorkloadResourceManager::Resource::reportMemoryUsage(Int64 total_usage)
+{
+    /// Sample query trackers alongside the server total. Subtracting approved reservations would
+    /// give away their unused portions to other queries. A later approval must not change this sample.
+    const auto queries = CurrentMetrics::get(CurrentMetrics::MemoryReservationActual);
+    const auto other = total_usage - std::min(total_usage, queries);
+    scheduler->event_queue.enqueue([this, other]
+    {
+        auto * limit = static_cast<SpaceSharedWorkloadNode &>(*implicitRoot()).getAllocationLimit();
+        if (limit)
+            limit->setUnattributed(other);
+    });
 }
 
 void WorkloadResourceManager::Resource::forEachResourceNode(IResourceManager::VisitorFunc & visitor)

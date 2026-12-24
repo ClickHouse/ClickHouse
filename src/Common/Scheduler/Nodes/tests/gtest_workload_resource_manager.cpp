@@ -3034,6 +3034,42 @@ TEST(SchedulerWorkloadResourceManager, ServerLimitsAutoCreateAndRemove)
     EXPECT_EQ(t.storage.get(WORKLOAD, "")->formatForLogging(), "CREATE WORKLOAD ``");
 }
 
+TEST(SchedulerWorkloadResourceManager, ServerMemoryOutsideReservations)
+{
+    ResourceTest t;
+    t.query("CREATE WORKLOAD queries");
+    t.setImplicitEntities({.respect_memory_limit = true, .memory_bytes = 1000});
+    const String memory(IMPLICIT_MEMORY_RESOURCE_NAME);
+    auto classifier = t.manager->acquire("queries");
+    auto link = classifier->get(memory);
+    MemoryReservation query(link, "running", 400, 1);
+    MemoryTracker tracker;
+    tracker.adjustWithUntrackedMemory(100);
+    query.syncWithMemoryTracker(&tracker);
+
+    /// The server uses 600 bytes, including 100 of the reservation. Only 100 more can be admitted.
+    t.manager->reportMemoryUsage(600);
+    TestAllocation pending(link, "pending", 200);
+    t.manager->forEachNode([&](const String &, const String & path, ISchedulerNode * node)
+    {
+        if (path == "/limit")
+        {
+            auto & limit = dynamic_cast<AllocationLimit &>(*node);
+            EXPECT_EQ(limit.getUnattributed(), 500);
+            EXPECT_EQ(limit.getUsage(), 900);
+            EXPECT_EQ(limit.increase, nullptr);
+        }
+    });
+    pending.assertIncreaseEnqueued();
+
+    /// The reservation stays at 400 as the query grows into it. The next sample releases 100 bytes.
+    tracker.adjustWithUntrackedMemory(100);
+    query.syncWithMemoryTracker(&tracker);
+    t.manager->reportMemoryUsage(600);
+    pending.waitSync();
+    tracker.adjustWithUntrackedMemory(-200);
+}
+
 // The root limit caps the aggregate reservation of all workloads, which declare no memory limit themselves.
 TEST(SchedulerWorkloadResourceManager, ServerMemoryLimitAggregateCap)
 {

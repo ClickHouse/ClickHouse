@@ -108,6 +108,18 @@ ResourceAllocation * AllocationLimit::selectAllocationToSpill(ResourceCost at_le
     return child->selectAllocationToSpill(at_least, details);
 }
 
+void AllocationLimit::setUnattributed(ResourceCost bytes)
+{
+    chassert(bytes >= 0);
+    if (bytes == unattributed)
+        return;
+
+    Update update;
+    update.consumed_delta = bytes - unattributed;
+    unattributed = bytes;
+    propagateUpdate(*child, std::move(update));
+}
+
 void AllocationLimit::checkSoftLimit()
 {
     if (checking_soft_limit)

@@ -143,7 +143,8 @@ private:
     std::exception_ptr fail_reason;
     bool removed = false;
     ResourceCost allocated_size = 0; // equals ResourceAllocation::allocated, which is private and controlled by the scheduler
-    ResourceCost actual_size = 0; // real size of the resource used by the allocation
+    ResourceCost actual_size = 0; // Last tracker reading, floored at `reserved_size` for admission.
+    ResourceCost tracked_size = 0; // Last tracker reading without the reservation floor.
     ResourceCost enqueued_demand = 0; // amount added to demand_increment when increase was enqueued
     ResourceCost enqueued_decrease = 0; // size of the in-flight decrease request
 
@@ -171,6 +172,7 @@ private:
 
     /// Introspection
     CurrentMetrics::Increment approved_increment;
+    CurrentMetrics::Increment actual_increment;
     CurrentMetrics::Increment demand_increment;
     CurrentMetrics::Increment reclaimable_increment;
 };
