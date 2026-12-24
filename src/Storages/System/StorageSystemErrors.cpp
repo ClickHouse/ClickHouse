@@ -37,19 +37,19 @@ namespace Setting
 
 ColumnsDescription StorageSystemErrors::getColumnsDescription()
 {
-    DataTypePtr symbolized_type = std::make_shared<DataTypeArray>(std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()));
+    DataTypePtr symbolized_type = make_intrusive<DataTypeArray>(make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()));
 
     return ColumnsDescription
     {
-        { "name",                     std::make_shared<DataTypeString>(), "Name of the error (errorCodeToName)."},
-        { "code",                     std::make_shared<DataTypeInt32>(), "Code number of the error."},
-        { "value",                    std::make_shared<DataTypeUInt64>(), "The number of times this error happened."},
-        { "last_error_time",          std::make_shared<DataTypeDateTime>(), "The time when the last error happened."},
-        { "last_error_message",       std::make_shared<DataTypeString>(), "Message for the last error."},
-        { "last_error_format_string", std::make_shared<DataTypeString>(), "Format string for the last error."},
-        { "last_error_trace",         std::make_shared<DataTypeArray>(std::make_shared<DataTypeUInt64>()), "A stack trace of the last error. On ELF platforms except FreeBSD, addresses inside the main ClickHouse binary are stored as physical file offsets, and other addresses are virtual memory addresses inside the ClickHouse server process."},
-        { "remote",                   std::make_shared<DataTypeUInt8>(), "Remote exception (i.e. received during one of the distributed queries)."},
-        { "query_id",                 std::make_shared<DataTypeString>(), "Id of a query that caused an error (if available)." },
+        { "name",                     make_intrusive<DataTypeString>(), "Name of the error (errorCodeToName)."},
+        { "code",                     make_intrusive<DataTypeInt32>(), "Code number of the error."},
+        { "value",                    make_intrusive<DataTypeUInt64>(), "The number of times this error happened."},
+        { "last_error_time",          make_intrusive<DataTypeDateTime>(), "The time when the last error happened."},
+        { "last_error_message",       make_intrusive<DataTypeString>(), "Message for the last error."},
+        { "last_error_format_string", make_intrusive<DataTypeString>(), "Format string for the last error."},
+        { "last_error_trace",         make_intrusive<DataTypeArray>(make_intrusive<DataTypeUInt64>()), "A stack trace of the last error. Except on FreeBSD, addresses inside the main ClickHouse binary are stored as physical file offsets, and frames outside it (shared libraries, JIT code) are stored as 0."},
+        { "remote",                   make_intrusive<DataTypeUInt8>(), "Remote exception (i.e. received during one of the distributed queries)."},
+        { "query_id",                 make_intrusive<DataTypeString>(), "Id of a query that caused an error (if available)." },
         { "last_error_symbols", symbolized_type, "Demangled symbol names corresponding to last_error_trace." },
         { "last_error_lines",   symbolized_type, "File names with line numbers corresponding to last_error_trace." },
     };
@@ -58,14 +58,14 @@ ColumnsDescription StorageSystemErrors::getColumnsDescription()
 Block StorageSystemErrors::getFilterSampleBlock() const
 {
     return {
-        {{}, std::make_shared<DataTypeString>(), "name"},
-        {{}, std::make_shared<DataTypeInt32>(), "code"},
-        {{}, std::make_shared<DataTypeUInt64>(), "value"},
-        {{}, std::make_shared<DataTypeDateTime>(), "last_error_time"},
-        {{}, std::make_shared<DataTypeString>(), "last_error_message"},
-        {{}, std::make_shared<DataTypeString>(), "last_error_format_string"},
-        {{}, std::make_shared<DataTypeUInt8>(), "remote"},
-        {{}, std::make_shared<DataTypeString>(), "query_id"},
+        {{}, make_intrusive<DataTypeString>(), "name"},
+        {{}, make_intrusive<DataTypeInt32>(), "code"},
+        {{}, make_intrusive<DataTypeUInt64>(), "value"},
+        {{}, make_intrusive<DataTypeDateTime>(), "last_error_time"},
+        {{}, make_intrusive<DataTypeString>(), "last_error_message"},
+        {{}, make_intrusive<DataTypeString>(), "last_error_format_string"},
+        {{}, make_intrusive<DataTypeUInt8>(), "remote"},
+        {{}, make_intrusive<DataTypeString>(), "query_id"},
     };
 }
 
@@ -259,7 +259,7 @@ void StorageSystemErrors::fillData(MutableColumns & res_columns, ContextPtr cont
 
         for (size_t i = 0; i < columns.size(); ++i)
             block.getByPosition(i).column = std::move(columns[i]);
-        block.insert({std::move(idx_column), std::make_shared<DataTypeUInt64>(), "_idx"});
+        block.insert({std::move(idx_column), make_intrusive<DataTypeUInt64>(), "_idx"});
 
         VirtualColumnUtils::filterBlockWithExpression(VirtualColumnUtils::buildFilterExpression(std::move(*filter_dag), context), block);
 
