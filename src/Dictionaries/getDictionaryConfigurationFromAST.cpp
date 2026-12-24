@@ -53,19 +53,24 @@ struct AttributeConfiguration
 
 using AttributeNameToConfiguration = UnorderedMapWithMemoryTracking<std::string, AttributeConfiguration>;
 
-String getAttributeExpression(const ASTDictionaryAttributeDeclaration * dict_attr)
+String getAttributeExpression(
+    const ASTDictionaryAttributeDeclaration * dict_attr,
+    IdentifierQuotingStyle quoting_style)
 {
     if (!dict_attr->expression)
         return {};
 
     /// EXPRESSION PROPERTY should be expression or string
-    String expression_str;
     if (const auto * literal = dict_attr->expression->as<ASTLiteral>(); literal && literal->value.getType() == Field::Types::String)
-        expression_str = convertFieldToString(literal->value);
-    else
-        expression_str = dict_attr->expression->formatWithSecretsOneLine();
+        return convertFieldToString(literal->value);
 
-    return expression_str;
+    return dict_attr->expression->formatWithPossiblyHidingSensitiveData(
+        /*max_length=*/0,
+        /*one_line=*/true,
+        /*show_secrets=*/true,
+        /*print_pretty_type_names=*/false,
+        IdentifierQuotingRule::WhenNecessary,
+        quoting_style);
 }
 
 
@@ -375,13 +380,14 @@ Names getPrimaryKeyColumns(const ASTExpressionList * primary_key)
 void buildAttributeExpressionIfNeeded(
     AutoPtr<Document> doc,
     AutoPtr<Element> root,
-    const ASTDictionaryAttributeDeclaration * dict_attr)
+    const ASTDictionaryAttributeDeclaration * dict_attr,
+    IdentifierQuotingStyle quoting_style)
 {
     if (!dict_attr->expression)
         return;
 
     AutoPtr<Element> expression_element(doc->createElement("expression"));
-    String expression_str = getAttributeExpression(dict_attr);
+    String expression_str = getAttributeExpression(dict_attr, quoting_style);
     AutoPtr<Text> expression(doc->createTextNode(toXMLString(expression_str)));
     expression_element->appendChild(expression);
     root->appendChild(expression_element);
@@ -400,7 +406,8 @@ void buildAttributeExpressionIfNeeded(
 void buildSingleAttribute(
     AutoPtr<Document> doc,
     AutoPtr<Element> root,
-    const ASTDictionaryAttributeDeclaration * dict_attr)
+    const ASTDictionaryAttributeDeclaration * dict_attr,
+    IdentifierQuotingStyle quoting_style)
 {
     AutoPtr<Element> attribute_element(doc->createElement("attribute"));
     root->appendChild(attribute_element);
@@ -423,7 +430,7 @@ void buildSingleAttribute(
     null_value_element->appendChild(null_value);
     attribute_element->appendChild(null_value_element);
 
-    buildAttributeExpressionIfNeeded(doc, attribute_element, dict_attr);
+    buildAttributeExpressionIfNeeded(doc, attribute_element, dict_attr, quoting_style);
 
     if (dict_attr->hierarchical)
     {
@@ -479,7 +486,8 @@ void buildPrimaryKeyConfiguration(
     AutoPtr<Element> root,
     bool complex,
     const Names & key_names,
-    const ASTExpressionList * dictionary_attributes)
+    const ASTExpressionList * dictionary_attributes,
+    IdentifierQuotingStyle quoting_style)
 {
     const auto & children = dictionary_attributes->children;
 
@@ -517,7 +525,7 @@ void buildPrimaryKeyConfiguration(
         AutoPtr<Text> name(doc->createTextNode(toXMLString(dict_attr->name)));
         name_element->appendChild(name);
 
-        buildAttributeExpressionIfNeeded(doc, id_element, dict_attr);
+        buildAttributeExpressionIfNeeded(doc, id_element, dict_attr, quoting_style);
 
         if (!dict_attr->type)
             return;
@@ -545,7 +553,7 @@ void buildPrimaryKeyConfiguration(
                 if (dict_attr->name == key_name)
                 {
                     found = true;
-                    buildSingleAttribute(doc, key_element, dict_attr);
+                    buildSingleAttribute(doc, key_element, dict_attr, quoting_style);
                     break;
                 }
             }
@@ -564,7 +572,8 @@ AttributeNameToConfiguration buildDictionaryAttributesConfiguration(
     AutoPtr<Document> doc,
     AutoPtr<Element> root,
     const ASTExpressionList * dictionary_attributes,
-    const Names & key_columns)
+    const Names & key_columns,
+    IdentifierQuotingStyle quoting_style)
 {
     const auto & children = dictionary_attributes->children;
     AttributeNameToConfiguration attributes_name_to_configuration;
@@ -575,11 +584,12 @@ AttributeNameToConfiguration buildDictionaryAttributesConfiguration(
         if (!dict_attr->type)
             throw Exception(ErrorCodes::INCORRECT_DICTIONARY_DEFINITION, "Dictionary attribute must has type");
 
-        AttributeConfiguration attribute_configuration {dict_attr->type->formatWithSecretsOneLine(), getAttributeExpression(dict_attr)};
+        AttributeConfiguration attribute_configuration {
+            dict_attr->type->formatWithSecretsOneLine(), getAttributeExpression(dict_attr, quoting_style)};
         attributes_name_to_configuration.emplace(dict_attr->name, std::move(attribute_configuration));
 
         if (std::find(key_columns.begin(), key_columns.end(), dict_attr->name) == key_columns.end())
-            buildSingleAttribute(doc, root, dict_attr);
+            buildSingleAttribute(doc, root, dict_attr, quoting_style);
     }
     return attributes_name_to_configuration;
 }
@@ -797,8 +807,12 @@ getDictionaryConfigurationFromAST(const ASTCreateQuery & query, ContextPtr conte
 
     bool complex = DictionaryFactory::instance().isComplex(dictionary_layout->layout_type);
 
+    const auto quoting_style = Poco::toLower(query.dictionary->source->name) == "postgresql"
+        ? IdentifierQuotingStyle::DoubleQuotesPostgreSQL
+        : IdentifierQuotingStyle::Backticks;
+
     auto all_attr_names_and_types = buildDictionaryAttributesConfiguration(
-        xml_document, structure_element, query.dictionary_attributes_list, pk_attrs);
+        xml_document, structure_element, query.dictionary_attributes_list, pk_attrs, quoting_style);
 
     checkPrimaryKey(all_attr_names_and_types, pk_attrs);
 
@@ -812,7 +826,7 @@ getDictionaryConfigurationFromAST(const ASTCreateQuery & query, ContextPtr conte
         complex = true;
     }
 
-    buildPrimaryKeyConfiguration(xml_document, structure_element, complex, pk_attrs, query.dictionary_attributes_list);
+    buildPrimaryKeyConfiguration(xml_document, structure_element, complex, pk_attrs, query.dictionary_attributes_list, quoting_style);
 
     buildLayoutConfiguration(xml_document, current_dictionary, query.dictionary->dict_settings, dictionary_layout);
     buildSourceConfiguration(xml_document, current_dictionary, query.dictionary->source, query.dictionary->dict_settings, full_dictionary_name, context);
