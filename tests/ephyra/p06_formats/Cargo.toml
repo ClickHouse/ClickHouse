@@ -1,0 +1,11 @@
+[package]
+name = "p06_formats"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+chdriver = { path = "../chdriver" }
+ephyra = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+ureq = { workspace = true }

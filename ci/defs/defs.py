@@ -366,6 +366,13 @@ DOCKERS = [
         build_args=APT_MIRROR_BUILD_ARGS,
     ),
     Docker.Config(
+        name="clickhouse/ephyra-test",
+        path="./ci/docker/ephyra-test",
+        platforms=Docker.Platforms.arm_amd,
+        depends_on=[],
+        build_args=APT_MIRROR_BUILD_ARGS,
+    ),
+    Docker.Config(
         name="clickhouse/mysql_dotnet_client",
         path="./ci/docker/integration/mysql_dotnet_client",
         platforms=Docker.Platforms.arm_amd,
@@ -463,6 +470,7 @@ class JobNames:
     # Utils.normalize_string, and '+' is not a valid id character.
     SQLANCER_PP = "SQLancerPP"
     DATALAKE_FUZZER = "Data lake fuzzer"
+    EPHYRA = "Ephyra"
     LLVM_COVERAGE = "LLVM Coverage"
     PROMQL_COMPLIANCE = "PromQL Compliance"
     BUILD_PROFILE_DIFF = "Build profile diff"

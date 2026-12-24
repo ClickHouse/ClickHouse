@@ -1,0 +1,20 @@
+{
+  "_comment": "Registry of the Ephyra harnesses run by ci/jobs/ephyra_job.py. `server` is the harness's default server number (HTTP 18100+N, TCP 19100+N); `paths` are the source paths whose change selects the harness in a pull request when coverage data cannot (regexes matched against the changed file paths).",
+  "harnesses": [
+    {"name": "p01_tlp", "server": 1, "paths": ["^src/(Analyzer|Planner|Interpreters/(ExpressionAnalyzer|TreeRewriter)|Functions/(FunctionsLogical|if|multiIf|isNull|coalesce))", "^src/Processors/QueryPlan/Optimizations/"]},
+    {"name": "p02_norec", "server": 2, "paths": ["^src/Storages/MergeTree/(KeyCondition|MergeTreeIndex|MergeTreeDataSelectExecutor|PK)", "^src/Processors/QueryPlan/Optimizations/(filterPushDown|optimizePrewhere|optimizeUseProjections)", "^src/Analyzer/Passes/"]},
+    {"name": "p03_optdiff", "server": 3, "paths": ["^src/Processors/QueryPlan/Optimizations/", "^src/Analyzer/Passes/", "^src/Core/Settings\\.cpp$", "^src/Planner/"]},
+    {"name": "p04_joins", "server": 4, "paths": ["Join", "^src/Interpreters/(HashJoin|MergeJoin|FullSortingMergeJoin|GraceHashJoin|ConcurrentHashJoin|joinDispatch|TableJoin)", "^src/Processors/QueryPlan/(JoinStep|JoinStepLogical)"]},
+    {"name": "p05_storage", "server": 5, "paths": ["^src/Storages/MergeTree/", "^src/Storages/Statistics/", "^src/Interpreters/MutationsInterpreter"]},
+    {"name": "p06_formats", "server": 6, "paths": ["^src/Processors/Formats/", "^src/Formats/", "^src/IO/(ReadHelpers|WriteHelpers|readFloatText|writeFloatText)"]},
+    {"name": "p07_casts", "server": 7, "paths": ["^src/Functions/(FunctionsConversion|FunctionsRound|greatest|least|DateTimeTransforms|toDecimal|accurateCast|castOrDefault)", "^src/DataTypes/", "^src/Core/(DecimalFunctions|Field)", "^src/IO/(ReadHelpers|parseDateTime)"]},
+    {"name": "p08_aggstate", "server": 8, "paths": ["^src/AggregateFunctions/", "^src/Interpreters/Aggregator", "^src/Processors/Transforms/(Aggregating|MergingAggregated)"]},
+    {"name": "p09_stateful", "server": 9, "paths": ["^src/Storages/MergeTree/", "^src/Storages/(AlterCommands|MutationCommands|PartitionCommands)", "^src/Interpreters/(InterpreterAlterQuery|InterpreterOptimizeQuery|MutationsInterpreter)"]},
+    {"name": "p10_format_ast", "server": 10, "paths": ["^src/Parsers/", "^src/Analyzer/(QueryTreeBuilder|Utils)", "^src/Interpreters/(InterpreterCreateQuery|formatAST)"]},
+    {"name": "p11_access", "server": 11, "paths": ["^src/Access/", "^src/Interpreters/Access/", "^src/Parsers/Access/"]},
+    {"name": "p12_backup", "server": 12, "paths": ["^src/Backups/", "^src/Storages/MergeTree/MergeTreeData\\.cpp$"]},
+    {"name": "p13_cache", "server": 13, "paths": ["^src/Interpreters/Cache/", "^src/Disks/", "^src/IO/(CachedOnDiskReadBufferFromFile|ReadBufferFromRemoteFSGather|AsynchronousBoundedReadBuffer)"]},
+    {"name": "p14_distributed", "server": 14, "paths": ["ParallelReplicas", "^src/Interpreters/ClusterProxy/", "^src/Storages/(StorageDistributed|Distributed/)", "^src/QueryPipeline/RemoteQuery", "^src/Processors/QueryPlan/(ReadFromRemote|ParallelReplicas)"]},
+    {"name": "p15_mv_dict", "server": 15, "paths": ["^src/Dictionaries/", "^src/Storages/(StorageMaterializedView|MaterializedView/)", "^src/Processors/Transforms/buildPushingToViewsChain", "^src/Interpreters/(ExternalLoader|ExternalDictionariesLoader)", "^src/Functions/FunctionsExternalDictionaries"]}
+  ]
+}

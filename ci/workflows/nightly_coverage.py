@@ -56,6 +56,8 @@ workflow = Workflow.Config(
         *JobConfigs.functional_tests_jobs_coverage,
         *JobConfigs.integration_test_per_test_coverage_jobs,
         *JobConfigs.performance_coverage_jobs,
+        # What each Ephyra harness reaches; the pull request `Ephyra` job selects harnesses from it.
+        *JobConfigs.ephyra_coverage_job,
     ],
     dockers=DOCKERS,
     secrets=SECRETS,

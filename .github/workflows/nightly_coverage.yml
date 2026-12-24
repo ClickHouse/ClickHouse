@@ -1487,6 +1487,46 @@ jobs:
           . ./ci/tmp/praktika_setup_env.sh
           PYTHONUNBUFFERED=1 python3 -m praktika run 'Performance Comparison (amd_llvm_coverage_per_test, per_query_coverage, 16/16)' --workflow "NightlyCoverage" --ci --timestamp
 
+  ephyra_amd_llvm_coverage_per_test_coverage:
+    runs-on: [self-hosted, amd-medium]
+    needs:
+    - build_amd_llvm_coverage_per_test
+    - config_workflow
+    - dockers_build_amd
+    - dockers_build_arm
+    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'RXBoeXJhIChhbWRfbGx2bV9jb3ZlcmFnZV9wZXJfdGVzdCwgY292ZXJhZ2Up') }}
+    name: "Ephyra (amd_llvm_coverage_per_test, coverage)"
+    outputs:
+      data: ${{ steps.run.outputs.DATA }}
+      pipeline_status: ${{ steps.run.outputs.pipeline_status || 'undefined' }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ env.CHECKOUT_REF }}
+      - name: Prepare env script
+        run: |
+          rm -rf ./ci/tmp
+          mkdir -p ./ci/tmp
+          cat > ./ci/tmp/praktika_setup_env.sh << 'ENV_SETUP_SCRIPT_EOF'
+          export PYTHONPATH=.:./ci
+          cat > ./ci/tmp/workflow_inputs.json << 'EOF'
+          ${{ toJson(github.event.inputs) }}
+          EOF
+          cat > ./ci/tmp/workflow_job.json << 'EOF'
+          ${{ toJson(job) }}
+          EOF
+          cat > ./ci/tmp/workflow_status.json << 'EOF'
+          ${{ toJson(needs) }}
+          EOF
+          ENV_SETUP_SCRIPT_EOF
+
+      - name: Run
+        id: run
+        run: |
+          . ./ci/tmp/praktika_setup_env.sh
+          PYTHONUNBUFFERED=1 python3 -m praktika run 'Ephyra (amd_llvm_coverage_per_test, coverage)' --workflow "NightlyCoverage" --ci --timestamp
+
   finish_workflow:
     runs-on: [self-hosted, arm-tiny]
     needs:
@@ -1494,6 +1534,7 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
+    - ephyra_amd_llvm_coverage_per_test_coverage
     - integration_tests_amd_llvm_coverage_per_test_per_test_coverage_1_8
     - integration_tests_amd_llvm_coverage_per_test_per_test_coverage_2_8
     - integration_tests_amd_llvm_coverage_per_test_per_test_coverage_3_8
