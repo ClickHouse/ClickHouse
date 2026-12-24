@@ -83,6 +83,13 @@ namespace
     /// slots from (see `ThreadFromThreadPool::global_slots_for_idle`). Set when the singleton is created.
     std::atomic<std::atomic<int64_t> *> singleton_thread_job_capacity = nullptr;
 
+    /// Whether `slots` is the counter of the slots of `GlobalThreadPool::instance`. Another pool of the same type,
+    /// such as an independent `FreeThreadPool`, has its own counter, and its workers are not workers of the singleton.
+    bool isSingletonThreadJobCapacity(const std::atomic<int64_t> & slots)
+    {
+        return &slots == singleton_thread_job_capacity.load(std::memory_order_relaxed);
+    }
+
     IdleGlobalSlotHolders & getIdleGlobalSlotHolders()
     {
         /// Never destroyed, for the same reason as `getLocalThreadPoolRegistry`. Constructed in static storage
@@ -827,11 +834,15 @@ ReturnType ThreadPoolImpl<Thread>::scheduleImpl(
         /// wait for it. For example, the constructor of `CacheDictionaryUpdateQueue` runs in the thread that loads
         /// the dictionary, and it joins the workers that it has already scheduled when it fails to schedule the
         /// next one. Its slot is taken below, under the same lock.
-        bool nested_thread_job_may_queue = false;
+        ///
+        /// Only the singleton counts the current worker: the thread-local state describes a worker of the singleton,
+        /// and a job scheduled into an independent `FreeThreadPool` is run by a worker of that pool, not of the singleton.
+        bool current_worker_may_wait_for_job = false;
         if constexpr (std::is_same_v<Thread, GlobalThreadType>)
-            nested_thread_job_may_queue = thread_job_may_queue && currentGlobalWorkerMayWaitForScheduledThread();
+            current_worker_may_wait_for_job = thread_job_may_queue && isSingletonThreadJobCapacity(remaining_thread_job_capacity)
+                && currentGlobalWorkerMayWaitForScheduledThread();
 
-        if (job_occupies_thread && (!thread_job_takes_slot || nested_thread_job_may_queue))
+        if (job_occupies_thread && (!thread_job_takes_slot || current_worker_may_wait_for_job))
         {
             int64_t remaining_capacity = 0;
 
@@ -848,7 +859,7 @@ ReturnType ThreadPoolImpl<Thread>::scheduleImpl(
             /// (or is evicted when the job is queued), see `queued_jobs_count`.
             if constexpr (std::is_same_v<Thread, GlobalThreadType>)
             {
-                const int64_t needed_capacity = (thread_job_may_queue && currentGlobalWorkerMayWaitForScheduledThread()) ? 2 : 1;
+                const int64_t needed_capacity = current_worker_may_wait_for_job ? 2 : 1;
                 remaining_capacity = reclaimIdleGlobalSlots(remaining_thread_job_capacity, needed_capacity);
             }
             else
@@ -859,7 +870,7 @@ ReturnType ThreadPoolImpl<Thread>::scheduleImpl(
 
             if constexpr (std::is_same_v<Thread, GlobalThreadType>)
             {
-                if (thread_job_may_queue && currentGlobalWorkerMayWaitForScheduledThread())
+                if (current_worker_may_wait_for_job)
                 {
                     auto on_only_current_worker_left = [&]
                     {
@@ -2036,15 +2047,25 @@ void ThreadPoolImpl<Thread>::ThreadFromThreadPool::worker()
             }
             else
             {
-                /// A job that holds a slot is not counted as a worker that frees up anyway.
-                current_global_worker_holds_no_slot = !job_data->thread_job_slot.has_value();
-                current_global_thread_job_slot = &job_data->thread_job_slot;
-                SCOPE_EXIT(
-                    current_global_worker_holds_no_slot = false;
-                    current_global_thread_job_slot = nullptr;
-                    current_global_worker_took_slot_for_itself = false;
-                );
-                job_data->job();
+                /// The thread-local state describes a worker of the singleton `GlobalThreadPool`. A worker of an
+                /// independent `FreeThreadPool` is a thread of its own, which occupies no worker of the singleton:
+                /// a `ThreadFromGlobalPool` that its job starts must be able to use any free worker of the singleton.
+                if (isSingletonThreadJobCapacity(parent_pool.remaining_thread_job_capacity))
+                {
+                    /// A job that holds a slot is not counted as a worker that frees up anyway.
+                    current_global_worker_holds_no_slot = !job_data->thread_job_slot.has_value();
+                    current_global_thread_job_slot = &job_data->thread_job_slot;
+                    SCOPE_EXIT(
+                        current_global_worker_holds_no_slot = false;
+                        current_global_thread_job_slot = nullptr;
+                        current_global_worker_took_slot_for_itself = false;
+                    );
+                    job_data->job();
+                }
+                else
+                {
+                    job_data->job();
+                }
             }
 
 #ifdef DEBUG_OR_SANITIZER_BUILD

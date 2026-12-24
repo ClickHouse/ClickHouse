@@ -1041,6 +1041,49 @@ TEST(ThreadPool, IndependentFreeThreadPoolDoesNotEvictIdleWorkerOfSingleton)
     EXPECT_FALSE(threw) << "the singleton must not lose the slot of its idle worker to an independent pool";
 }
 
+/// A worker of an independent `FreeThreadPool` is a thread of its own, not a worker of the singleton. A
+/// `ThreadFromGlobalPool` that its job starts must use a free worker of the singleton, and must not be rejected as
+/// if the current thread occupied the only worker of the singleton. `DatabaseCatalog::shutdownImpl` runs the
+/// shutdown of the databases in such a pool, and they schedule the shutdown of their tables in the global pool.
+TEST(ThreadPool, IndependentFreeThreadPoolWorkerStartsThreadInSingleton)
+{
+    GlobalThreadPool & global_pool = GlobalThreadPool::instance();
+
+    SCOPE_EXIT({
+        global_pool.setMaxThreads(10000);
+        global_pool.setMaxFreeThreads(1000);
+        global_pool.setQueueSize(10000);
+    });
+
+    global_pool.setMaxThreads(1);
+    global_pool.setMaxFreeThreads(1);
+    global_pool.setQueueSize(1000);
+    global_pool.wait();
+
+    FreeThreadPool independent_pool(
+        CurrentMetrics::LocalThread, CurrentMetrics::LocalThreadActive, CurrentMetrics::LocalThreadScheduled,
+        /* max_threads = */ 1, /* max_free_threads = */ 1, /* queue_size = */ 1000);
+
+    std::atomic<bool> helper_ran = false;
+    std::exception_ptr exception;
+    independent_pool.scheduleOrThrowOnError([&]
+    {
+        try
+        {
+            ThreadFromGlobalPool helper([&] { helper_ran = true; });
+            helper.join();
+        }
+        catch (...)
+        {
+            exception = std::current_exception();
+        }
+    });
+    independent_pool.wait();
+
+    EXPECT_FALSE(exception) << "a thread started by a worker of an independent pool must use the free worker of the singleton";
+    EXPECT_TRUE(helper_ran.load());
+}
+
 /// A worker of a local pool with long-lived jobs takes a slot and may wait in the queue. When it is scheduled
 /// by a worker of the global pool that holds no slot and it would take the last slot, it must be rejected:
 /// it could only run after the job of the scheduling worker, which may wait for it. The constructor of
