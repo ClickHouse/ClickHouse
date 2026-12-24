@@ -36,6 +36,11 @@ ALTER TABLE t MODIFY SETTING allow_experimental_iceberg_compaction = 0;
 ALTER TABLE t RESET SETTING iceberg_compaction_delay_bias;
 SELECT extract(create_table_query, 'SETTINGS .*') FROM system.tables WHERE database = currentDatabase() AND name = 't';
 
+ALTER TABLE t MODIFY SETTING iceberg_compaction_vertical_merge = 0, iceberg_compaction_vertical_merge_min_rows_to_activate = 1, iceberg_compaction_vertical_merge_min_bytes_to_activate = 1, iceberg_compaction_vertical_merge_min_columns_to_activate = 1, iceberg_compaction_vertical_merge_range_rows = 1000;
+SELECT extract(create_table_query, 'SETTINGS .*') FROM system.tables WHERE database = currentDatabase() AND name = 't';
+ALTER TABLE t RESET SETTING iceberg_compaction_vertical_merge, iceberg_compaction_vertical_merge_min_rows_to_activate, iceberg_compaction_vertical_merge_min_bytes_to_activate, iceberg_compaction_vertical_merge_min_columns_to_activate, iceberg_compaction_vertical_merge_range_rows;
+SELECT extract(create_table_query, 'SETTINGS .*') FROM system.tables WHERE database = currentDatabase() AND name = 't';
+
 -- The writes and the reads work with the new settings.
 INSERT INTO t VALUES (3);
 SELECT id FROM t ORDER BY id;

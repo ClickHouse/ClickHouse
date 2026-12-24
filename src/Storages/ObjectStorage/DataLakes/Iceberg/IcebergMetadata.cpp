@@ -1127,6 +1127,11 @@ void IcebergMetadata::checkAlterIsPossible(const AlterCommands & commands)
             "iceberg_compaction_max_download_threads",
             "iceberg_compaction_parquet_memory_high_watermark",
             "iceberg_compaction_parquet_row_group_size_bytes",
+            "iceberg_compaction_vertical_merge",
+            "iceberg_compaction_vertical_merge_min_rows_to_activate",
+            "iceberg_compaction_vertical_merge_min_bytes_to_activate",
+            "iceberg_compaction_vertical_merge_min_columns_to_activate",
+            "iceberg_compaction_vertical_merge_range_rows",
         });
 
         auto check_setting = [](std::string_view setting_name, bool reset)
