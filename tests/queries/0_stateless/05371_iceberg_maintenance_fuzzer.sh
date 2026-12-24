@@ -43,8 +43,7 @@ for format_version in 2 3; do
                     next_random 5
                     rows=$((random + 1))
                     values="SELECT number, number % 3 FROM numbers(${next_id}, ${rows})"
-                    $CH --query "INSERT INTO ${TABLE} ${values}"
-                    $CH --query "INSERT INTO ${TABLE}_expected ${values}"
+                    $CH --query "INSERT INTO ${TABLE} ${values}; INSERT INTO ${TABLE}_expected ${values}"
                     next_id=$((next_id + rows))
                     steps+=" insert:${rows}";;
                 2)
@@ -63,19 +62,22 @@ for format_version in 2 3; do
                 5)
                     next_random 4
                     key=${random}
-                    $CH --query "ALTER TABLE ${TABLE} DELETE WHERE id % 4 = ${key}"
-                    $CH --query "ALTER TABLE ${TABLE}_expected DELETE WHERE id % 4 = ${key}"
+                    $CH --query "ALTER TABLE ${TABLE} DELETE WHERE id % 4 = ${key}; ALTER TABLE ${TABLE}_expected DELETE WHERE id % 4 = ${key}"
                     steps+=" delete:${key}";;
                 6)
                     next_random 3
                     partition=${random}
-                    $CH --query "ALTER TABLE ${TABLE} DROP PARTITION ${partition}"
-                    $CH --query "ALTER TABLE ${TABLE}_expected DELETE WHERE p = ${partition}"
+                    $CH --query "ALTER TABLE ${TABLE} DROP PARTITION ${partition}; ALTER TABLE ${TABLE}_expected DELETE WHERE p = ${partition}"
                     steps+=" drop_partition:${partition}";;
             esac
-            actual=$($CH --query "SELECT groupArray((id, p)) FROM (SELECT * FROM ${TABLE} ORDER BY id)" 2>&1)
-            expected=$($CH --query "SELECT groupArray((id, p)) FROM (SELECT * FROM ${TABLE}_expected ORDER BY id)")
-            if [ "${actual}" != "${expected}" ]; then
+            # One client call reads both tables: the expected rows on the first line, then the rows or the error of the
+            # Iceberg table.
+            result=$($CH --query "
+                SELECT groupArray((id, p)) FROM (SELECT * FROM ${TABLE}_expected ORDER BY id);
+                SELECT groupArray((id, p)) FROM (SELECT * FROM ${TABLE} ORDER BY id)" 2>&1)
+            expected=${result%%$'\n'*}
+            actual=${result#*$'\n'}
+            if [ "${result}" = "${expected}" ] || [ "${actual}" != "${expected}" ]; then
                 echo "format version ${format_version}, seed ${seed}, steps:${steps}"
                 echo "expected ${expected}, got ${actual}"
                 break

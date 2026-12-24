@@ -29,6 +29,7 @@
 #include <Common/typeid_cast.h>
 #include <algorithm>
 #include <chrono>
+#include <limits>
 #include <memory>
 #include <mutex>
 
@@ -314,7 +315,8 @@ ProcessList::EntryPtr ProcessList::insert(
 
             if (user_process_list != user_to_queries.end())
             {
-                if (!is_unlimited_query && settings[Setting::max_concurrent_queries_for_user]
+                /// A query of the DDL queue runs an entry of an already counted query, which may be waiting for it on this host.
+                if (!is_unlimited_query && !query_context->isDDLOrOnClusterInternal() && settings[Setting::max_concurrent_queries_for_user]
                     && user_process_list->second.non_internal_queries >= settings[Setting::max_concurrent_queries_for_user])
                     throw Exception(
                         ErrorCodes::TOO_MANY_SIMULTANEOUS_QUERIES,
@@ -380,11 +382,15 @@ ProcessList::EntryPtr ProcessList::insert(
             user_process_list.startNewPeriod();
 
         /// Track memory usage for all simultaneously running queries from single user.
+        /// A value above the Int64 range would turn into a negative limit.
+        const Int64 max_memory_usage_for_user = static_cast<Int64>(
+            std::min<UInt64>(settings[Setting::max_memory_usage_for_user], std::numeric_limits<Int64>::max()));
         if (starts_a_new_period)
-            user_process_list.user_memory_tracker.setHardLimit(settings[Setting::max_memory_usage_for_user]);
+            user_process_list.user_memory_tracker.setHardLimit(max_memory_usage_for_user);
         else
-            user_process_list.user_memory_tracker.setOrRaiseHardLimit(settings[Setting::max_memory_usage_for_user]);
-        user_process_list.user_memory_tracker.setSoftLimit(settings[Setting::memory_overcommit_ratio_denominator_for_user]);
+            user_process_list.user_memory_tracker.setOrRaiseHardLimit(max_memory_usage_for_user);
+        user_process_list.user_memory_tracker.setSoftLimit(static_cast<Int64>(
+            std::min<UInt64>(settings[Setting::memory_overcommit_ratio_denominator_for_user], std::numeric_limits<Int64>::max())));
         user_process_list.user_memory_tracker.setDescription("User");
 
         /// Actualize thread group info
@@ -676,7 +682,7 @@ void QueryStatus::ExecutorHolder::remove()
     executor = nullptr;
 }
 
-CancellationCode QueryStatus::cancelQuery(CancelReason reason, std::exception_ptr exception)
+CancellationCode QueryStatus::cancelQuery(CancelReason reason, const std::exception_ptr & exception)
 {
     {
         std::lock_guard<std::mutex> lock(cancel_mutex);
@@ -1105,8 +1111,28 @@ void QueryStatus::addRemoteProfileEvents(const Block & block, bool from_insert)
 
         if (!remote_profile_events)
             remote_profile_events = std::make_unique<ProfileEvents::Counters>(VariableContext::Process, /* parent = */ nullptr);
-        remote_profile_events->incrementNoTrace(*event, values[row]);
+        ProfileEvents::Count headroom = std::numeric_limits<ProfileEvents::Count>::max() - (*remote_profile_events)[*event];
+        remote_profile_events->incrementNoTrace(*event, std::min(static_cast<ProfileEvents::Count>(values[row]), headroom));
     }
+}
+
+
+static UInt64 addUpToMax(std::atomic<UInt64> & total, UInt64 value)
+{
+    UInt64 old_total = total.load(std::memory_order_relaxed);
+    UInt64 added = 0;
+    do
+    {
+        added = std::min(value, std::numeric_limits<UInt64>::max() - old_total);
+    }
+    while (!total.compare_exchange_weak(old_total, old_total + added, std::memory_order_relaxed));
+    return added;
+}
+
+
+std::pair<UInt64, UInt64> QueryStatus::addSelected(UInt64 rows, UInt64 bytes)
+{
+    return {addUpToMax(selected_rows, rows), addUpToMax(selected_bytes, bytes)};
 }
 
 
@@ -1158,6 +1184,7 @@ QueryStatusInfo QueryStatus::getInfo(bool get_thread_list, bool get_profile_even
     res.read_rows         = progress_in.read_rows;
     res.read_bytes        = progress_in.read_bytes;
     res.total_rows        = progress_in.total_rows_to_read;
+    res.total_bytes       = progress_in.total_bytes_to_read;
 
     res.written_rows      = progress_out.written_rows;
     res.written_bytes     = progress_out.written_bytes;

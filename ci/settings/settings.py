@@ -11,6 +11,8 @@ S3_REPORT_BUCKET_HTTP_ENDPOINT = "s3.amazonaws.com/clickhouse-test-reports"
 class RunnerLabels:
     AMD_TINY = ["self-hosted", "amd-tiny"]
     ARM_TINY = ["self-hosted", "arm-tiny"]
+    AMD_SMALL_CI_SERVICE = ["self-hosted", "amd-small-ci-service"]
+    ARM_SMALL_CI_SERVICE = ["self-hosted", "arm-small-ci-service"]
 
 
 MAIN_BRANCH = "master"
@@ -19,9 +21,9 @@ S3_REPORT_BUCKET = S3_REPORT_BUCKET_NAME
 CI_CONFIG_RUNS_ON = RunnerLabels.ARM_TINY
 
 ENABLE_MULTIPLATFORM_DOCKER_IN_ONE_JOB = False
-DOCKER_MERGE_RUNS_ON = RunnerLabels.AMD_TINY
-DOCKER_BUILD_ARM_RUNS_ON = RunnerLabels.ARM_TINY
-DOCKER_BUILD_AMD_RUNS_ON = RunnerLabels.AMD_TINY
+DOCKER_MERGE_RUNS_ON = RunnerLabels.AMD_SMALL_CI_SERVICE
+DOCKER_BUILD_ARM_RUNS_ON = RunnerLabels.ARM_SMALL_CI_SERVICE
+DOCKER_BUILD_AMD_RUNS_ON = RunnerLabels.AMD_SMALL_CI_SERVICE
 
 CACHE_S3_PATH = f"{S3_BUCKET_NAME}/ci_ch_cache"
 ENABLE_SUBMODULE_CACHE = True
@@ -49,6 +51,10 @@ SECRET_DOCKER_REGISTRY = "clickhouse-dockerhub-registry"
 
 CI_DB_DB_NAME = "default"
 CI_DB_TABLE_NAME = "checks"
+
+# Keeper stress test metrics storage (project-specific, see tests/stress/keeper)
+KEEPER_STRESS_METRICS_DB_NAME = "keeper_stress_tests"
+KEEPER_STRESS_METRICS_TABLE_NAME = "keeper_metrics_ts"
 # Single JSON connection secret used by praktika CIDB:
 # {"url": ..., "user": ..., "password": ...}
 SECRET_CI_DB_CONNECTION = "clickhouse-test-stat-connection"
@@ -64,6 +70,7 @@ DISABLED_WORKFLOWS = [
 
 DEFAULT_LOCAL_TEST_WORKFLOW = "pull_request.py"
 READY_FOR_MERGE_CUSTOM_STATUS_NAME = "Mergeable Check"
+GH_STATUS_BADGE_URL = "https://raw.githubusercontent.com/ClickHouse/ClickHouse/{ref}/ci/assets/badges"
 
 CI_DB_READ_USER = "play"
 CI_DB_READ_URL = "https://xy8c38q4lw.us-east-2.aws.clickhouse-staging.com"

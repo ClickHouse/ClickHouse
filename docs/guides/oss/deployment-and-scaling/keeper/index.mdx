@@ -74,18 +74,22 @@ Internal coordination settings are located in the `<keeper_server>.<coordination
 | `snapshots_to_keep`                | How many snapshots to keep.                                                                                                                                                                                              | `3`                                                                                                          |
 | `compress_snapshots_with_zstd_format` | Write snapshots in the ZSTD format instead of the custom ClickHouse LZ4 block format.                                                                                                                                    | `true`                                                                                                       |
 | `snapshot_zstd_compression_level`  | ZSTD compression level for snapshots. Lower levels use less CPU but produce larger snapshots. Negative values select ZSTD fast levels. Used only when `compress_snapshots_with_zstd_format` is enabled.                  | `3`                                                                                                          |
+| `snapshot_nodes_per_chunk` | Number of nodes in each ZSTD frame of a written snapshot, so that the snapshot can be loaded on several threads. Older versions read such a snapshot as usual. `0` = one frame. Must be `0` or at least `1000`. Used only with `compress_snapshots_with_zstd_format`. | `100000` |
+| `snapshot_load_threads` | Number of threads that load a snapshot. `0` = the number of CPU cores, at most `16`. At most `256`. Not used with `use_lsmt_storage`. The load needs about 16 bytes per node more memory than in older versions, also with `1`. | `0` |
+| `snapshot_load_read_ahead_chunks` | Number of chunks that each thread loading a chunked snapshot at startup reads ahead from the snapshot file while it decompresses the current chunk. Each chunk read ahead holds its compressed bytes, a thread and an open reader of the file. `0` = automatically: `1` on a local disk, `4` on a remote disk. At most `64`. Used only when the snapshot is loaded on several threads (see `snapshot_load_threads`); not used with `use_lsmt_storage`. Since version 27.1. | `0` |
 | `snapshot_transfer_chunk_size` | Bytes per object when sending a snapshot. Keep `0` (whole snapshot at once) until every Keeper server supports chunking. | `0` |
 | `snapshot_transfer_remote_disk_streaming` | Send remote-disk snapshots to followers without caching the whole file in memory. The leader reads remote storage once per follower. Needs nonzero `snapshot_transfer_chunk_size`. | `false` |
 | `stale_log_gap`                    | Threshold when leader considers follower as stale and sends the snapshot to it instead of logs.                                                                                                                          | `10000`                                                                                                      |
 | `fresh_log_gap`                    | When node became fresh.                                                                                                                                                                                                  | `200`                                                                                                        |
 | `max_requests_batch_size`          | Max size of batch in requests count before it will be sent to RAFT.                                                                                                                                                      | `100`                                                                                                        |
 | `force_sync`                       | Call `fsync` on each write to coordination log.                                                                                                                                                                          | `true`                                                                                                       |
+| `changelog_prefill_next_file`      | A background thread writes zeros into the next changelog file before the writer needs it, so a `fsync` of the changelog does not wait for a filesystem journal commit. It helps with `force_sync` where an `fsync` is slow, such as network block storage (EBS). Works on Linux, with a local latest log disk, a non-zero `max_log_file_size` and uncompressed changelogs. See the note below the table for the costs and for the steps before a downgrade. | `false`                                                                                                      |
 | `quorum_reads`                     | Execute read requests as writes through whole RAFT consensus with similar speed.                                                                                                                                         | `false`                                                                                                      |
 | `raft_logs_level`                  | Text logging level about coordination (trace, debug, and so on).                                                                                                                                                         | `system default`                                                                                             |
-| `auto_forwarding`                  | Allow to forward write requests from followers to the leader.                                                                                                                                                            | `true`                                                                                                       |
+| `auto_forwarding`                  | Allow followers to forward cluster configuration changes (for example `reconfig`) to the leader. Client writes do not depend on it: Keeper forwards them to the leader itself. Before version 26.6, and before 27.1 with `use_new_dispatcher = false`, it also controlled the forwarding of client writes. | `true`                                                                                                       |
 | `shutdown_timeout`                 | Wait to finish internal connections and shutdown (ms).                                                                                                                                                                   | `5000`                                                                                                       |
 | `startup_timeout`                  | If the server doesn't connect to other quorum participants in the specified timeout it will terminate (ms).                                                                                                              | `30000`                                                                                                      |
-| `async_replication`                | Enable async replication. All write and read guarantees are preserved while better performance is achieved. Settings is disabled by default to not break backwards compatibility                                         | `false`                                                                                                      |
+| `async_replication`                | Enable asynchronous Raft replication to improve throughput while preserving read and write guarantees.                                                                                                                   | `true`                                                                                                       |
 | `latest_logs_cache_entry_count_threshold` | Maximum number of entries in the in-memory cache of latest log entries; ignored for compressed logs (`compress_logs`)                                                                                                                                                          | `200000`                                                                                                     |
 | `latest_logs_cache_size_threshold` | Maximum memory held by the in-memory cache of latest log entries, counting the per-entry allocation overhead; ignored for compressed logs (`compress_logs`)                                                                                                                                                            | `1GiB`                                                                                                       |
 | `commit_logs_cache_size_threshold` | Deprecated. Used for `log_readahead_commit_window_bytes` if that setting is not itself set.                                                                                                              | -                                                                                                            |
@@ -105,6 +109,26 @@ Internal coordination settings are located in the `<keeper_server>.<coordination
 | `experimental_use_rocksdb`         | Use rocksdb as backend storage                                                                                                    | `0`                                                                                                        |
 | `slow_member_backpressure_no_progress_timeout_ms` | How long the leader keeps waiting for a replica that makes no progress at all, while the backpressure is on with [`bpon`](#four-letter-word-commands), before leaving it behind. Progress means an accepted response - log entries taken, or a snapshot object saved - so a replica that is merely slow keeps resetting this and only one that is stuck stops being waited for. The default is five minutes, and it is meant to be that large: a replica applying a large snapshot can be quiet for minutes and is exactly the one worth waiting for. A replica the leader cannot reach at all is dropped straight away, without waiting for this. `0` means the leader never stops waiting for a replica it can reach. | `300000` |
 | `slow_member_backpressure_max_uncommitted_log_entries` | The value `nuraft_max_uncommitted_log_entries` takes while the slow member backpressure is switched on with [`bpon`](#four-letter-word-commands). Holding the commit index back does not stop the leader appending, so without a tighter limit the log runs further ahead and the replica falls further behind instead of catching up. Tightening it makes the leader refuse new requests with a retriable error until the replica closes the gap. `0` leaves the limit unchanged. | `0` |
+| `nuraft_thread_pool_size` | Number of NuRaft asio worker threads, which do the Raft network communication between Keeper servers and run the handlers of the Raft messages. `0` = `max(16, number of CPU cores)`, as in older versions. At most `256`. Requires a restart. The best value depends on the number of servers: on a 3-server cluster fewer threads (for example `2`) lowered the CPU usage and raised the write throughput, but a 5-server cluster needed about `8` threads to match `16`. Keep `0` unless you measured your cluster with the new value. Available since version 27.1. | `0` |
+
+<Note>
+`changelog_prefill_next_file` has these costs:
+
+- About twice the bytes are written to the changelog disk: the zeros, and then the records over them.
+- Disk space for one more changelog file (up to `max_log_file_size + log_file_overallocate_size`) is reserved.
+- A start can wait up to 10 seconds for the first prefilled file, and a start begins a new changelog file (the last file is not continued).
+
+A crash leaves zeros after the last record of the last changelog, and the next start of this version truncates them. Zeros before a gap in the log stop the start with `CORRUPTED_DATA`.
+
+Before a downgrade of Keeper to a version without `changelog_prefill_next_file`, do these steps for each Keeper of the cluster, one at a time:
+
+1. Set `changelog_prefill_next_file` to `false`.
+2. Restart Keeper and wait until it has started.
+3. Make sure that its log has no message that starts with `Cannot truncate the zero`. If there is one, restart Keeper again. If the message stays, do not downgrade.
+4. Remove the setting.
+
+An older version reads the zeros after the last record of a changelog as a damaged record. It can then append records to such a file behind the zeros, where its next start does not read them, so these records are lost.
+</Note>
 
 Quorum configuration is located in the `<keeper_server>.<raft_configuration>` section and contain servers description.
 
@@ -125,7 +149,7 @@ If the host of a Keeper instance can change, we recommend defining and using a h
 </Note>
 
 <Note>
-`async_replication` is disabled by default to avoid breaking backwards compatibility. If you have all your Keeper instances in a cluster running a version supporting `async_replication` (v23.9+), we recommend enabling it because it can improve performance without any downsides.
+Keeper enables `async_replication` by default. If your cluster includes Keeper versions older than 23.9, keep this setting disabled until all nodes support it. Asynchronous replication does not disable `force_sync`, which controls when Keeper syncs the Raft log to disk.
 </Note>
 
 Examples of configuration for quorum with three nodes can be found in [integration tests](https://github.com/ClickHouse/ClickHouse/tree/master/tests/integration) with `test_keeper_` prefix. Example configuration for server #1:
@@ -598,12 +622,17 @@ After migration, consider tuning these settings for larger clusters or higher th
 | Setting | Default | Recommended | Notes |
 |---------|---------|-------------|-------|
 | `max_requests_batch_size` | `100` | `10000` | Increase for clusters with high part counts or many shards |
-| `force_sync` | `true` | `false` | Asynchronous log writes improve throughput |
 | `compress_logs` | `false` | `true` | Compresses Raft log files to reduce disk I/O |
 | `compress_snapshots_with_zstd_format` | `true` | — | Already enabled by default; compresses snapshots with zstd |
 | `snapshot_zstd_compression_level` | `3` | — | Lower values reduce snapshot compression CPU at the cost of larger snapshots |
 
 These settings are configured under `coordination_settings` in your [Keeper configuration](#internal-coordination-settings).
+
+<Warning>
+Keep `force_sync` enabled (the default) to sync the Raft log to disk on flush.
+With `force_sync` disabled, a power failure affecting a majority of nodes can cause Keeper to lose acknowledged writes.
+If the remaining log no longer covers the committed entries, Keeper may require manual recovery before it can restart.
+</Warning>
 
 ### Recovering after losing quorum {#recovering-after-losing-quorum}
 
