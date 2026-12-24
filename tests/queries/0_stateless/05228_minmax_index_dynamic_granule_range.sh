@@ -1,74 +1,68 @@
 #!/usr/bin/env bash
-# Tags: no-ordinary-database, no-replicated-database, no-parallel-replicas
-# no-ordinary-database: a full-definition ATTACH needs an explicit UUID, which Ordinary rejects.
-# no-replicated-database: a Replicated database rejects an explicit UUID in ATTACH.
-# no-parallel-replicas: EXPLAIN indexes = 1 gains a per-node Granules block, and
-# use_skip_indexes_on_data_read is not supported with parallel replicas.
-
-# A full-definition ATTACH always logs a <Warning> recommending the short form. This test asserts
-# counts, not warnings, so keep it off stderr; real errors still reach it.
-CLICKHOUSE_CLIENT_SERVER_LOGS_LEVEL=error
 
 CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CURDIR"/../shell_config.sh
 
-# CREATE and ALTER refuse a minmax index over Dynamic, so the only way to reach the read side is
-# ATTACH, which skips index validation. Startup metadata load takes the same path, which is how
-# tables created before the validator grew its nested arm still load today. A full-definition
-# ATTACH needs an explicit UUID: generate one per table so the test stays parallel-safe.
-UUID_DYN=$($CLICKHOUSE_CLIENT -q "SELECT generateUUIDv4()")
-UUID_NULL=$($CLICKHOUSE_CLIENT -q "SELECT generateUUIDv4()")
-UUID_ARR=$($CLICKHOUSE_CLIENT -q "SELECT generateUUIDv4()")
-UUID_MC=$($CLICKHOUSE_CLIENT -q "SELECT generateUUIDv4()")
-
+# CREATE, ALTER and a full-definition ATTACH refuse a minmax index over Dynamic, so the only way to
+# reach the read side is a definition loaded from stored metadata, which skips index validation:
+# server startup or a short ATTACH. That is how tables created before the validator grew its nested
+# arm still load today. Reproduce it with clickhouse-local over a persistent path: create the tables
+# with a placeholder index over `k`, retarget the index in the stored metadata, and load them again.
+#
 # Auto statistics can drop a whole part before any skip index is read, which would make the
 # assertions below measure something other than the skip index.
 #
 # Every table pins index_granularity, index_granularity_bytes and min_bytes_for_wide_part in its
-# DDL so the granule counts asserted through EXPLAIN are stable under merge-tree settings
-# randomization, and orders by tuple() so the primary key never prunes. 64 rows give 16 granules.
+# DDL so the granule counts asserted through EXPLAIN are stable, and orders by tuple() so the
+# primary key never prunes. 64 rows give 16 granules.
 #
-# The runner redraws secondary_indices_enable_bulk_filtering and use_skip_indexes_on_data_read per
-# test run, so every arm that reads the index pins all three skip-index settings; only the row
-# labelled 'on data read' asks for use_skip_indexes_on_data_read = 1.
-# Both values of secondary_indices_enable_bulk_filtering are asserted because the runner randomizes
-# it, not because minmax has a bulk path of its own: it implements none, so the row labelled
-# 'default' (that setting's default, 1) reads the index exactly as the row above it does.
-$CLICKHOUSE_CLIENT --multiquery -q "
-SET use_statistics_for_part_pruning = 0;
+# Every arm that reads the index pins all three skip-index settings; only the row labelled
+# 'on data read' asks for use_skip_indexes_on_data_read = 1. Both values of
+# secondary_indices_enable_bulk_filtering are asserted, although minmax has no bulk path of its own.
 
-ATTACH TABLE t_dyn UUID '${UUID_DYN}' (k UInt64, d Dynamic, INDEX idx d TYPE minmax GRANULARITY 1)
-ENGINE = MergeTree ORDER BY tuple()
-SETTINGS index_granularity = 4, index_granularity_bytes = 0, min_bytes_for_wide_part = 0;
-INSERT INTO t_dyn SELECT number, number FROM numbers(64);
+DATA_PATH="${CLICKHOUSE_TMP}/${CLICKHOUSE_TEST_UNIQUE_NAME}"
+rm -rf "${DATA_PATH}"
+mkdir -p "${DATA_PATH}"
+trap 'rm -rf "${DATA_PATH}"' EXIT
 
-ATTACH TABLE t_dyn_null UUID '${UUID_NULL}' (k UInt64, d Dynamic, INDEX idx d TYPE minmax GRANULARITY 1)
-ENGINE = MergeTree ORDER BY tuple()
-SETTINGS index_granularity = 4, index_granularity_bytes = 0, min_bytes_for_wide_part = 0;
-INSERT INTO t_dyn_null SELECT number, if(number % 2 = 0, NULL, number) FROM numbers(64);
+LOCAL="$CLICKHOUSE_LOCAL --path ${DATA_PATH}"
+TABLE_SETTINGS="SETTINGS index_granularity = 4, index_granularity_bytes = 0, min_bytes_for_wide_part = 0"
 
-ATTACH TABLE t_arr UUID '${UUID_ARR}' (k UInt64, d Array(Dynamic), INDEX idx d TYPE minmax GRANULARITY 1)
-ENGINE = MergeTree ORDER BY tuple()
-SETTINGS index_granularity = 4, index_granularity_bytes = 0, min_bytes_for_wide_part = 0;
-INSERT INTO t_arr SELECT number, [number::Dynamic] FROM numbers(64);
-
+$LOCAL --multiquery -q "
+CREATE DATABASE d;
+CREATE TABLE d.t_dyn (k UInt64, d Dynamic, INDEX idx k TYPE minmax GRANULARITY 1)
+ENGINE = MergeTree ORDER BY tuple() ${TABLE_SETTINGS};
+CREATE TABLE d.t_dyn_null (k UInt64, d Dynamic, INDEX idx k TYPE minmax GRANULARITY 1)
+ENGINE = MergeTree ORDER BY tuple() ${TABLE_SETTINGS};
+CREATE TABLE d.t_arr (k UInt64, d Array(Dynamic), INDEX idx k TYPE minmax GRANULARITY 1)
+ENGINE = MergeTree ORDER BY tuple() ${TABLE_SETTINGS};
 -- The flagged column is FIRST so a read that skipped its bounds instead of consuming them would take
 -- u's bounds out of d's bytes: both bounds of every column go consecutively into one stream.
-ATTACH TABLE t_multi UUID '${UUID_MC}'
-    (k UInt64, d Dynamic, u UInt64, INDEX idx (d, u) TYPE minmax GRANULARITY 1)
-ENGINE = MergeTree ORDER BY tuple()
-SETTINGS index_granularity = 4, index_granularity_bytes = 0, min_bytes_for_wide_part = 0;
+CREATE TABLE d.t_multi (k UInt64, d Dynamic, u UInt64, INDEX idx (k, u) TYPE minmax GRANULARITY 1)
+ENGINE = MergeTree ORDER BY tuple() ${TABLE_SETTINGS};
+"
+
+for table in t_dyn t_dyn_null t_arr t_multi
+do
+    sed -i -e 's/INDEX idx k TYPE/INDEX idx d TYPE/' -e 's/INDEX idx (k, u) TYPE/INDEX idx (d, u) TYPE/' "${DATA_PATH}/metadata/d/${table}.sql"
+done
+
+$LOCAL --multiquery -q "
+SET use_statistics_for_part_pruning = 0;
+USE d;
+
+INSERT INTO t_dyn SELECT number, number FROM numbers(64);
+INSERT INTO t_dyn_null SELECT number, if(number % 2 = 0, NULL, number) FROM numbers(64);
+INSERT INTO t_arr SELECT number, [number::Dynamic] FROM numbers(64);
 INSERT INTO t_multi SELECT number, number, number FROM numbers(64);
 
 CREATE TABLE t_uint (k UInt64, u UInt64, INDEX idx u TYPE minmax GRANULARITY 1)
-ENGINE = MergeTree ORDER BY tuple()
-SETTINGS index_granularity = 4, index_granularity_bytes = 0, min_bytes_for_wide_part = 0;
+ENGINE = MergeTree ORDER BY tuple() ${TABLE_SETTINGS};
 INSERT INTO t_uint SELECT number, number FROM numbers(64);
 
 CREATE TABLE t_nullable (k UInt64, n Nullable(UInt64), INDEX idx n TYPE minmax GRANULARITY 1)
-ENGINE = MergeTree ORDER BY tuple()
-SETTINGS index_granularity = 4, index_granularity_bytes = 0, min_bytes_for_wide_part = 0;
+ENGINE = MergeTree ORDER BY tuple() ${TABLE_SETTINGS};
 INSERT INTO t_nullable SELECT number, if(number % 2 = 0, NULL, number) FROM numbers(64);
 
 SELECT '-- 1. Dynamic column, equality atom';
@@ -137,9 +131,21 @@ SELECT '-- 9. Control: DDL still refuses these types';
 "
 
 # CREATE must keep refusing what ATTACH lets through, at the top level and through a wrapper.
-$CLICKHOUSE_CLIENT -q "CREATE TABLE t_reject_dyn (k UInt64, d Dynamic, INDEX idx d TYPE minmax GRANULARITY 1)
+$LOCAL -q "CREATE TABLE d.t_reject_dyn (k UInt64, d Dynamic, INDEX idx d TYPE minmax GRANULARITY 1)
 ENGINE = MergeTree ORDER BY tuple()" 2>&1 | grep -c -m 1 -F 'is not allowed in minmax index'
-$CLICKHOUSE_CLIENT -q "CREATE TABLE t_reject_arr (k UInt64, d Array(Dynamic), INDEX idx d TYPE minmax GRANULARITY 1)
+$LOCAL -q "CREATE TABLE d.t_reject_arr (k UInt64, d Array(Dynamic), INDEX idx d TYPE minmax GRANULARITY 1)
 ENGINE = MergeTree ORDER BY tuple()" 2>&1 | grep -c -m 1 -F 'is not allowed in minmax index'
-$CLICKHOUSE_CLIENT -q "CREATE TABLE t_reject_var (k UInt64, v Variant(UInt64, String), INDEX idx v TYPE minmax GRANULARITY 1)
+$LOCAL -q "CREATE TABLE d.t_reject_var (k UInt64, v Variant(UInt64, String), INDEX idx v TYPE minmax GRANULARITY 1)
 ENGINE = MergeTree ORDER BY tuple()" 2>&1 | grep -c -m 1 -F 'is not allowed in minmax index'
+
+# JSON is governed by its own `allow_minmax_index_for_json` gate: typed `Dynamic` paths must neither
+# make CREATE refuse it nor stop it from pruning.
+$LOCAL --multiquery -q "
+SET use_statistics_for_part_pruning = 0;
+CREATE TABLE d.t_json (k UInt64, j JSON(a Dynamic), INDEX idx j TYPE minmax GRANULARITY 1)
+ENGINE = MergeTree ORDER BY tuple()
+SETTINGS index_granularity = 4, index_granularity_bytes = 0, min_bytes_for_wide_part = 0, allow_minmax_index_for_json = 1;
+INSERT INTO d.t_json SELECT number, toJSONString(map('a', number)) FROM numbers(64);
+SELECT '-- 10. JSON with a typed Dynamic path keeps the allow_minmax_index_for_json gate';
+SELECT 'created       ', count() FROM d.t_json;
+"

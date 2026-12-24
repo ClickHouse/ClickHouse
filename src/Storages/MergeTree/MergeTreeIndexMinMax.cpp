@@ -9,6 +9,7 @@
 #include <limits>
 
 #include <Common/FieldAccurateComparison.h>
+#include <Common/checkStackSize.h>
 #include <Common/quoteString.h>
 
 #include <Columns/ColumnNullable.h>
@@ -26,9 +27,20 @@ namespace ErrorCodes
 
 /// ColumnVariant::getExtremes, which ColumnDynamic delegates to, ignores its rows and returns Null for
 /// both bounds; a nested Dynamic's Fields carry per-element type tags, which Field ordering compares first.
+/// `Object` (JSON) is not descended into: its untyped paths are `Dynamic` anyway, so a minmax index over it is
+/// governed by the dedicated `allow_minmax_index_for_json` gate, and typed `Dynamic`/`Variant` paths change nothing.
 static bool hasMeaningfulFieldExtremes(const IDataType & type)
 {
-    return !anyInTypeTree(type, [](const IDataType & subtype) { return isDynamic(subtype) || isVariant(subtype); });
+    checkStackSize();
+
+    if (isDynamic(type) || isVariant(type))
+        return false;
+    if (isObject(type))
+        return true;
+    for (size_t i = 0; i < type.getNumberOfChildren(); ++i)
+        if (!hasMeaningfulFieldExtremes(*type.getChild(i)))
+            return false;
+    return true;
 }
 
 

@@ -37,3 +37,5 @@ granule null  	32
 1
 1
 1
+-- 10. JSON with a typed Dynamic path keeps the allow_minmax_index_for_json gate
+created       	64
