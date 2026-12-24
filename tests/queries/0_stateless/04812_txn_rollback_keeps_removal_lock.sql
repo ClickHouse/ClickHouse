@@ -1,5 +1,6 @@
--- Tags: no-parallel, no-fasttest
+-- Tags: no-parallel, no-fasttest, no-replicated-database
 -- Tag no-parallel: enables a server-wide fail point
+-- Tag no-replicated-database: a `Replicated` database refuses an `ALTER` inside a transaction
 
 -- A rollback that cannot clear `removal_tid` must not release the removal lock:
 -- that pair leaves the part stamped with a rolled-back TID and unguarded, and the
