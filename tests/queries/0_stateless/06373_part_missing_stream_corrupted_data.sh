@@ -62,3 +62,32 @@ do
         "ALTER TABLE t DROP COLUMN v; ALTER TABLE t ADD COLUMN v Variant(String, UInt64);"
     check "${VARIANT}" "${part_settings}" "${VARIANT_INSERT}" 's/Variant(String, UInt32)/Variant(String)/' "SELECT * FROM t"
 done
+
+# An alternative with fewer values than the discriminators refer to: the part gets the `UInt32` values
+# of a part with one row. The column, then its `UInt32` subcolumn.
+rm -rf "${WORKING_DIR}"
+mkdir -p "${WORKING_DIR}"
+
+${CLICKHOUSE_LOCAL} --path "${WORKING_DIR}" --multiquery -q "
+    CREATE TABLE t (k UInt64, ${VARIANT}) ENGINE = MergeTree ORDER BY k
+    SETTINGS ${WIDE}, min_bytes_for_full_part_storage = 0;
+    CREATE TABLE one_row AS t;
+    INSERT INTO t SELECT number, number::UInt32::Variant(String, UInt32) FROM numbers(3);
+    INSERT INTO one_row SELECT number, number::UInt32::Variant(String, UInt32) FROM numbers(1);
+    ALTER TABLE t DETACH PARTITION ID 'all';
+    ALTER TABLE one_row DETACH PARTITION ID 'all';
+    INSERT INTO FUNCTION file('${WORKING_DIR}/paths', LineAsString)
+        SELECT data_paths[1] FROM system.tables WHERE database = currentDatabase() AND name IN ('t', 'one_row') ORDER BY name = 't';
+" </dev/null
+
+{ read -r one_row_path; read -r t_path; } < "${WORKING_DIR}/paths"
+cp --remove-destination "${one_row_path}"/detached/all_1_1_0/v.UInt32.bin "${t_path}"/detached/all_1_1_0/v.UInt32.bin
+rm "${t_path}"/detached/all_1_1_0/checksums.txt
+
+${CLICKHOUSE_LOCAL} --path "${WORKING_DIR}" -q "ALTER TABLE t ATTACH PARTITION ID 'all'" </dev/null
+for column in v v.UInt32
+do
+    ${CLICKHOUSE_LOCAL} --path "${WORKING_DIR}" -q "SELECT ${column} FROM t FORMAT Null" </dev/null 2>&1 | grep -o -m1 'CORRUPTED_DATA'
+done
+
+rm -rf "${WORKING_DIR}"
