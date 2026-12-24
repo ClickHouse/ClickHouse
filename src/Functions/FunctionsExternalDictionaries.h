@@ -874,21 +874,47 @@ private:
             }
             else if (dictionary_get_function_type == DictionaryGetFunctionType::getOrDefault && default_cols.empty())
             {
-                IColumn::Filter default_mask;
-                result_columns = dictionary->getColumns(attribute_names, attribute_tuple_type.getElements(), key_columns, key_types, default_mask);
+                IDictionary::Filters default_masks;
+                result_columns = dictionary->getColumns(attribute_names, attribute_tuple_type.getElements(), key_columns, key_types, default_masks);
+
+                chassert(default_masks.size() == 1 || default_masks.size() == attribute_names.size());
+                const bool has_mask_for_each_attribute = default_masks.size() > 1;
+
+                /// The default is one tuple for all attributes: it is calculated for a row if any of them needs it.
+                IColumn::Filter any_default_mask;
+                if (has_mask_for_each_attribute)
+                {
+                    const size_t rows = default_masks.front().size();
+                    any_default_mask.resize_fill(rows);
+                    for (const auto & default_mask : default_masks)
+                        for (size_t row = 0; row < rows; ++row)
+                            any_default_mask[row] |= default_mask[row];
+                }
+                else
+                {
+                    any_default_mask = std::move(default_masks.front());
+                }
 
                 auto [defaults_column, mask_column] =
-                    getDefaultsShortCircuit(std::move(default_mask), result_type, last_argument, nullable_key_column);
+                    getDefaultsShortCircuit(std::move(any_default_mask), result_type, last_argument, nullable_key_column);
 
                 const auto & tuple_defaults = assert_cast<const ColumnTuple &>(*defaults_column);
                 const auto & result_tuple_type = assert_cast<const DataTypeTuple &>(*result_type);
 
                 for (size_t col = 0; col < result_columns.size(); ++col)
                 {
+                    ColumnPtr attribute_mask_column = mask_column;
+                    if (has_mask_for_each_attribute)
+                    {
+                        auto mask_col = ColumnUInt8::create();
+                        mask_col->getData() = std::move(default_masks[col]);
+                        attribute_mask_column = std::move(mask_col);
+                    }
+
                     restoreShortCircuitColumn(
                         result_columns[col],
                         tuple_defaults.getColumnPtr(col),
-                        mask_column,
+                        attribute_mask_column,
                         result_tuple_type.getElements()[col]);
                 }
             }

@@ -1,0 +1,70 @@
+-- A key of a `REGEXP_TREE` dictionary can have some of the requested attributes and not have the others.
+-- `dictGetOrDefault` takes the given default for each attribute without a value, also when the default is calculated lazily.
+
+DROP DICTIONARY IF EXISTS regexp_dict;
+DROP DICTIONARY IF EXISTS simple_dict;
+DROP TABLE IF EXISTS regexp_src;
+DROP TABLE IF EXISTS simple_src;
+DROP TABLE IF EXISTS lookup_keys;
+
+CREATE TABLE regexp_src (id UInt64, parent_id UInt64, regexp String, keys Array(String), values Array(String)) ENGINE = Memory;
+INSERT INTO regexp_src VALUES
+    (1, 0, 'only_s', ['s'], ['s1']),
+    (2, 0, 'only_n', ['n'], ['2']),
+    (3, 0, 'all', ['s', 'n', 'u'], ['s3', '3', '33']),
+    (4, 0, 'parent', ['s'], ['s4']),
+    (5, 4, 'parent_child', ['n'], ['5']),
+    (6, 0, 'ref(x?)', ['s', 'n'], ['\\1', '6']);
+
+CREATE DICTIONARY regexp_dict (regexp String, s String DEFAULT 'dict_s', n UInt64 DEFAULT 100, u Nullable(UInt64))
+PRIMARY KEY regexp
+SOURCE(CLICKHOUSE(TABLE 'regexp_src'))
+LAYOUT(REGEXP_TREE)
+LIFETIME(0);
+
+-- 'parent_child' takes `s` from the parent node, and in 'ref' the reference of `s` captures nothing.
+CREATE TABLE lookup_keys (key String) ENGINE = Memory;
+INSERT INTO lookup_keys VALUES ('only_s'), ('only_n'), ('all'), ('parent_child'), ('ref'), ('refx'), ('none');
+
+{% for short_circuit in ["enable", "disable"] -%}
+SELECT '{{ short_circuit }}';
+SELECT key, dictGetOrDefault('regexp_dict', ('s', 'n', 'u'), key, (concat('fb_', key), 1000 + length(key), 2000 + length(key)))
+FROM lookup_keys ORDER BY key SETTINGS short_circuit_function_evaluation = '{{ short_circuit }}';
+{% endfor %}
+SELECT 'another order of the attributes';
+SELECT key, dictGetOrDefault('regexp_dict', ('n', 's'), key, (1000 + length(key), concat('fb_', key)))
+FROM lookup_keys ORDER BY key SETTINGS short_circuit_function_evaluation = 'enable';
+
+SELECT 'the default is calculated only for the rows that need it';
+SELECT key, dictGetOrDefault('regexp_dict', ('s', 'n'), key, (concat('fb_', key), 1000 + intDiv(1, key != 'all')))
+FROM lookup_keys ORDER BY key SETTINGS short_circuit_function_evaluation = 'enable';
+SELECT key, dictGetOrDefault('regexp_dict', ('s', 'n'), key, (concat('fb_', key), 1000 + intDiv(1, key != 'only_s')))
+FROM lookup_keys ORDER BY key SETTINGS short_circuit_function_evaluation = 'enable'; -- { serverError ILLEGAL_DIVISION }
+
+DROP DICTIONARY regexp_dict;
+DROP TABLE regexp_src;
+DROP TABLE lookup_keys;
+
+-- In the other layouts a key has either all attributes or none.
+CREATE TABLE simple_src (id UInt64, s String, n UInt64) ENGINE = Memory;
+INSERT INTO simple_src VALUES (1, 's1', 1), (3, 's3', 3);
+
+-- The default for the found key 1 would divide by zero.
+{% for layout, options in [
+    ("FLAT", "LAYOUT(FLAT()) LIFETIME(0)"),
+    ("DIRECT", "LAYOUT(DIRECT())"),
+    ("CACHE", "LAYOUT(CACHE(SIZE_IN_CELLS 10)) LIFETIME(1000)"),
+] -%}
+CREATE DICTIONARY simple_dict (id UInt64, s String DEFAULT 'dict_s', n UInt64 DEFAULT 100)
+PRIMARY KEY id
+SOURCE(CLICKHOUSE(TABLE 'simple_src'))
+{{ options }};
+
+SELECT '{{ layout }}';
+SELECT number, dictGetOrDefault('simple_dict', ('s', 'n'), number, (concat('fb_', toString(number)), 1000 + intDiv(number, number != 1)))
+FROM numbers(5) ORDER BY number SETTINGS short_circuit_function_evaluation = 'enable';
+
+DROP DICTIONARY simple_dict;
+
+{% endfor -%}
+DROP TABLE simple_src;
