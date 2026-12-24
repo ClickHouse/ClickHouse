@@ -51,6 +51,9 @@ selected ranges
 materialize
 all	103000
 all edge	714
+all three	14286
+all three, one stream	14286
+normal read all three	14286
 any	128572
 codec none
 (ReadFromTextIndexCount)
@@ -64,6 +67,10 @@ codec none, two parts
 TextIndexCount × 4 0 → 1
 all rare	60
 all	100010
+all three	100010
+all three rare	27
+all three, one stream	100010
+normal read all three	100010
 any rare	200076
 phrase
 (ReadFromTextIndexCount)

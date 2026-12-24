@@ -83,7 +83,7 @@ size_t countSelectedRows(const RangesInDataPart & part, const RowsRange & range)
     return rows;
 }
 
-/// Reads a token's posting blocks from the postings stream, unioning the postings of the blocks in a row range.
+/// Reads a token's posting blocks from the postings stream.
 template <typename CheckCancelledCallback>
 class PostingBlockReader
 {
@@ -102,25 +102,17 @@ public:
     {
     }
 
-    PostingList read(const TokenPostingsInfo & token_info, const RowsRange & range, const PostingList * candidates) const
+    /// The postings of the token in the rows of `range`.
+    PostingList read(const TokenPostingsInfo & token_info, const RowsRange & range) const
     {
-        /// The postings intersected with the candidates, which are in `range`, need no clipping.
-        if (!token_info.embedded_postings.empty())
-        {
-            const auto & embedded = token_info.embedded_postings;
-            PostingList embedded_postings(embedded.size(), embedded.data());
-            if (candidates)
-                return embedded_postings;
-            return clipToRange(embedded_postings, range);
-        }
+        const auto & embedded = token_info.embedded_postings;
+        if (!embedded.empty())
+            return clipToRange(PostingList(embedded.size(), embedded.data()), range);
 
         PostingList postings;
         for (size_t block_idx : token_info.getBlocksToRead(range))
         {
             check_cancelled();
-
-            if (candidates && countInRange(*candidates, token_info.ranges[block_idx]) == 0)
-                continue;
 
             auto block = MergeTreeIndexGranuleText::readPostingsBlock(
                 postings_stream, state, token_info, block_idx, serialization, index_id);
@@ -130,7 +122,7 @@ public:
 
             /// A block of a sparse token can span many slices, so only the postings in `range` are copied from it.
             const auto & block_range = token_info.ranges[block_idx];
-            if (candidates || (block_range.begin >= range.begin && block_range.end <= range.end))
+            if (block_range.begin >= range.begin && block_range.end <= range.end)
                 postings |= *block;
             else
                 postings |= clipToRange(*block, range);
@@ -138,7 +130,49 @@ public:
         return postings;
     }
 
+    /// The candidates that are among the postings of the token.
+    PostingList intersect(const TokenPostingsInfo & token_info, const PostingList & candidates) const
+    {
+        PostingList result;
+        forEachBlockWithCandidates(token_info, candidates, [&](const PostingList & block) { result |= candidates & block; });
+        return result;
+    }
+
+    /// The number of the candidates that are among the postings of the token. Nothing is copied from the postings.
+    UInt64 countIntersection(const TokenPostingsInfo & token_info, const PostingList & candidates) const
+    {
+        UInt64 count = 0;
+        forEachBlockWithCandidates(token_info, candidates, [&](const PostingList & block) { count += candidates.and_cardinality(block); });
+        return count;
+    }
+
 private:
+    /// The blocks are not copied, because a block of a sparse token can span many slices.
+    template <typename Callback>
+    void forEachBlockWithCandidates(const TokenPostingsInfo & token_info, const PostingList & candidates, Callback && callback) const
+    {
+        const auto & embedded = token_info.embedded_postings;
+        if (!embedded.empty())
+        {
+            callback(PostingList(embedded.size(), embedded.data()));
+            return;
+        }
+
+        for (size_t block_idx : token_info.getBlocksToRead(RowsRange(candidates.minimum(), candidates.maximum())))
+        {
+            check_cancelled();
+
+            if (countInRange(candidates, token_info.ranges[block_idx]) == 0)
+                continue;
+
+            auto block = MergeTreeIndexGranuleText::readPostingsBlock(
+                postings_stream, state, token_info, block_idx, serialization, index_id);
+
+            if (block)
+                callback(*block);
+        }
+    }
+
     MergeTreeReaderStream & postings_stream;
     MergeTreeIndexDeserializationState & state;
     PostingsSerialization & serialization;
@@ -533,7 +567,7 @@ UInt64 computeCountForPart(
         for (const auto * token_info : tokens_to_read)
         {
             check_cancelled();
-            auto token_postings = posting_reader.read(*token_info, slice, nullptr);
+            auto token_postings = posting_reader.read(*token_info, slice);
             if (!merged_postings)
                 merged_postings = std::move(token_postings);
             else
@@ -557,16 +591,18 @@ UInt64 computeCountForPart(
     }
     else
     {
-        candidates = posting_reader.read(*tokens_to_read.front(), slice, nullptr);
+        candidates = posting_reader.read(*tokens_to_read.front(), slice);
         next = 1;
     }
 
-    while (next < tokens_to_read.size() && !candidates->isEmpty())
+    for (; next < tokens_to_read.size() && !candidates->isEmpty(); ++next)
     {
         check_cancelled();
-        const RowsRange candidate_range(candidates->minimum(), candidates->maximum());
-        *candidates &= posting_reader.read(*tokens_to_read[next], candidate_range, &*candidates);
-        ++next;
+
+        if (next + 1 == tokens_to_read.size())
+            return posting_reader.countIntersection(*tokens_to_read[next], *candidates);
+
+        candidates = posting_reader.intersect(*tokens_to_read[next], *candidates);
     }
 
     return candidates->cardinality();
@@ -686,13 +722,14 @@ void ReadFromTextIndexCount::initializePipeline(QueryPipelineBuilder & pipeline,
     /// The dictionary gives the count of one token and of a phrase of one term for the whole part, so for them each part
     /// is one slice: a pipeline wider than the parts would only add its fixed cost, which is most of such a count.
     /// A phrase that repeats one token, e.g. 'go go', is matched by positions like any other phrase.
+    /// A single stream gains nothing from the slices and would only repeat the setup for each of them.
     const auto & query = *resolved->query;
     const auto & tokens = query.getTokens();
-    const bool split_parts = query.getSearchMode() == TextSearchMode::Phrase
-        ? query.getPhraseTokens().size() > 1
-        : !std::ranges::all_of(tokens, [&](const auto & token) { return token == tokens.front(); });
-
     const size_t max_streams = std::max<size_t>(1, num_streams);
+    const bool split_parts = max_streams > 1 && (query.getSearchMode() == TextSearchMode::Phrase
+        ? query.getPhraseTokens().size() > 1
+        : !std::ranges::all_of(tokens, [&](const auto & token) { return token == tokens.front(); }));
+
     auto divide_round_up = [](size_t value, size_t divisor) { return (value + divisor - 1) / divisor; };
 
     size_t rows_of_all_parts = 0;
@@ -719,7 +756,7 @@ void ReadFromTextIndexCount::initializePipeline(QueryPipelineBuilder & pipeline,
         /// The slices of a single part widen the pipeline from one stream, which runs in the calling thread. The dictionary
         /// of the part tells whether that pays, so the granule is read here, and the slices reuse it.
         /// The streams read the dictionaries of several parts.
-        if (split_part && parts_with_rows == 1 && max_streams > 1)
+        if (split_part && parts_with_rows == 1)
         {
             PartIndexReadState read_state(part.data_part, *resolved, reader_settings);
             auto & shared_granule = state->granules[part_idx];

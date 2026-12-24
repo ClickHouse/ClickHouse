@@ -144,6 +144,9 @@ WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comm
 SELECT 'materialize';
 SELECT 'all', count() FROM tab WHERE hasAllTokens(text, ['half', 'third']) SETTINGS max_threads = 4, query_plan_optimize_count_from_text_index = 1, text_index_posting_list_apply_mode = 'materialize';
 SELECT 'all edge', count() FROM tab WHERE hasAllTokens(text, ['seventh', 'edge']) SETTINGS max_threads = 4, query_plan_optimize_count_from_text_index = 1, text_index_posting_list_apply_mode = 'materialize';
+SELECT 'all three', count() FROM tab WHERE hasAllTokens(text, ['half', 'third', 'seventh']) SETTINGS max_threads = 4, query_plan_optimize_count_from_text_index = 1, text_index_posting_list_apply_mode = 'materialize';
+SELECT 'all three, one stream', count() FROM tab WHERE hasAllTokens(text, ['half', 'third', 'seventh']) SETTINGS max_threads = 1, query_plan_optimize_count_from_text_index = 1, text_index_posting_list_apply_mode = 'materialize';
+SELECT 'normal read all three', count() FROM tab WHERE hasAllTokens(text, ['half', 'third', 'seventh']) SETTINGS query_plan_optimize_count_from_text_index = 0;
 SELECT 'any', count() FROM tab WHERE hasAnyTokens(text, ['seventh', 'tail']) SETTINGS max_threads = 4, query_plan_optimize_count_from_text_index = 1, text_index_posting_list_apply_mode = 'materialize';
 
 CREATE TABLE tab_none
@@ -179,6 +182,10 @@ SELECT trimLeft(explain) FROM (EXPLAIN PIPELINE SELECT count() FROM tab_none WHE
 WHERE explain LIKE '%TextIndexCount%';
 SELECT 'all rare', count() FROM tab_none WHERE hasAllTokens(text, ['rare', 'half']) SETTINGS max_threads = 4, query_plan_optimize_count_from_text_index = 1;
 SELECT 'all', count() FROM tab_none WHERE hasAllTokens(text, ['half', 'third']) SETTINGS max_threads = 4, query_plan_optimize_count_from_text_index = 1;
+SELECT 'all three', count() FROM tab_none WHERE hasAllTokens(text, ['every', 'half', 'third']) SETTINGS max_threads = 4, query_plan_optimize_count_from_text_index = 1;
+SELECT 'all three rare', count() FROM tab_none WHERE hasAllTokens(text, ['rare', 'half', 'third']) SETTINGS max_threads = 4, query_plan_optimize_count_from_text_index = 1;
+SELECT 'all three, one stream', count() FROM tab_none WHERE hasAllTokens(text, ['every', 'half', 'third']) SETTINGS max_threads = 1, query_plan_optimize_count_from_text_index = 1;
+SELECT 'normal read all three', count() FROM tab_none WHERE hasAllTokens(text, ['every', 'half', 'third']) SETTINGS query_plan_optimize_count_from_text_index = 0;
 SELECT 'any rare', count() FROM tab_none WHERE hasAnyTokens(text, ['rare', 'third']) SETTINGS max_threads = 4, query_plan_optimize_count_from_text_index = 1;
 
 -- A phrase is matched in whole chunks of phrase results of the slices, and a phrase of one token is counted from the
