@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Tags: no-parallel, no-shared-merge-tree, no-fasttest
 # no-parallel: enables mt_merge_task_pause_in_prepare_with_patches, which is server wide, so while
-# this test runs it would also hold a concurrent test's merge of patch parts
+# this test runs it would also hold a concurrent test's merge of patch parts; the last case also
+# enables mt_merge_task_pause_in_prepare_of_patch_parts, which does the same
 # no-shared-merge-tree: the ENGINE = MergeTree DDL is rewritten to SharedMergeTree, which uses
 # neither MergePlainMergeTreeTask, so the failpoint never fires, nor the merge predicate under test
 
@@ -23,10 +24,12 @@ CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 set -e
 
 FAILPOINT="mt_merge_task_pause_in_prepare_with_patches"
+PATCH_MERGE_FAILPOINT="mt_merge_task_pause_in_prepare_of_patch_parts"
 
 function cleanup()
 {
     $CLICKHOUSE_CLIENT --query "SYSTEM DISABLE FAILPOINT $FAILPOINT" 2>/dev/null ||:
+    $CLICKHOUSE_CLIENT --query "SYSTEM DISABLE FAILPOINT $PATCH_MERGE_FAILPOINT" 2>/dev/null ||:
 }
 trap cleanup EXIT
 
@@ -68,7 +71,7 @@ function create_table()
             -- Only the explicit OPTIMIZE statements below may merge anything.
             max_bytes_to_merge_at_max_space_in_pool = 1,
             -- A refused OPTIMIZE FINAL waits for the paused merge; keep that wait short.
-            lock_acquire_timeout_for_background_operations = 1;
+            lock_acquire_timeout_for_background_operations = ${1:-1};
 
         INSERT INTO t_lwu_merge_span SELECT number, number, number FROM numbers(10);"
 }
@@ -153,5 +156,97 @@ wait $optimize_pid
 $CLICKHOUSE_CLIENT --query "
     SELECT id, c1 FROM t_lwu_merge_span WHERE id IN (1, 3) ORDER BY id SETTINGS apply_patch_parts = 1;
     SELECT id, c1 FROM t_lwu_merge_span WHERE id IN (1, 3) ORDER BY id SETTINGS apply_patch_parts = 0;
+
+    DROP TABLE t_lwu_merge_span SYNC;"
+
+function wait_for_running_merges()
+{
+    local expected="$1"
+    while clickhouse_test_time_left; do
+        [[ "$(count_running_merges)" == "$expected" ]] && return 0
+        sleep 0.1
+    done
+    exit 1
+}
+
+# Returns once the OPTIMIZE with query id $1 has logged $3 times that it waits for the running merges, or its client $2 exited.
+function wait_for_optimize_to_wait()
+{
+    local query_id="$1"
+    local client_pid="$2"
+    local waits="$3"
+    while clickhouse_test_time_left; do
+        [[ $($CLICKHOUSE_CLIENT --query "
+            SYSTEM FLUSH LOGS text_log;
+            SELECT count() FROM system.text_log
+            WHERE event_date >= yesterday() AND event_time >= now() - 600 AND query_id = '$query_id'
+                AND message LIKE 'Waiting for currently running merges % to perform OPTIMIZE FINAL'
+        ") -ge "$waits" ]] && return 0
+        kill -0 "$client_pid" 2>/dev/null || return 0
+        sleep 0.1
+    done
+    exit 1
+}
+
+echo "-- a merge assigned while OPTIMIZE FINAL waits for running merges keeps the patches apart"
+# The wait releases the merge lock, so the OPTIMIZE has to see the merge assigned meanwhile when it retries.
+create_table 30
+# Once the regular merge below commits, the patches it applied are unused; keep them for the checks below.
+$CLICKHOUSE_CLIENT --query "ALTER TABLE t_lwu_merge_span MODIFY SETTING remove_unused_patch_parts = 0"
+RETRY_ID="${CLICKHOUSE_TEST_UNIQUE_NAME}_retry"
+RETRY_OUT="${CLICKHOUSE_TMP}/${RETRY_ID}.out"
+
+$CLICKHOUSE_CLIENT --query "
+    SET enable_lightweight_update = 1;
+    UPDATE t_lwu_merge_span SET c1 = 100 WHERE id = 1;
+    UPDATE t_lwu_merge_span SET c1 = 300 WHERE id = 3;
+
+    SYSTEM ENABLE FAILPOINT $PATCH_MERGE_FAILPOINT;"
+
+# Merges the two patches and blocks before writing the result, so both stay tagged as merging.
+$CLICKHOUSE_CLIENT --query "
+    OPTIMIZE TABLE t_lwu_merge_span PARTITION ID '$(patch_partition_id)' FINAL
+    SETTINGS optimize_throw_if_noop = 1" &
+patch_merge_pid=$!
+wait_for_running_merges 1
+$CLICKHOUSE_CLIENT --query "SYSTEM WAIT FAILPOINT $PATCH_MERGE_FAILPOINT PAUSE"
+
+$CLICKHOUSE_CLIENT --query "
+    SET enable_lightweight_update = 1;
+    UPDATE t_lwu_merge_span SET c1 = 500 WHERE id = 5;"
+
+# Cannot take the two tagged patches, so it waits for the running merges.
+$CLICKHOUSE_CLIENT --query_id "$RETRY_ID" --query "
+    OPTIMIZE TABLE t_lwu_merge_span PARTITION ID '$(patch_partition_id)' FINAL
+    SETTINGS optimize_throw_if_noop = 1" > "$RETRY_OUT" 2>&1 &
+retry_pid=$!
+wait_for_optimize_to_wait "$RETRY_ID" "$retry_pid" 1
+
+# Assigned during that wait. It applies the three patches, so its result version is between them and the next one.
+$CLICKHOUSE_CLIENT --query "SYSTEM ENABLE FAILPOINT $FAILPOINT"
+$CLICKHOUSE_CLIENT --query "OPTIMIZE TABLE t_lwu_merge_span PARTITION ID 'all' FINAL SETTINGS optimize_throw_if_noop = 1" &
+optimize_pid=$!
+wait_for_running_merges 2
+$CLICKHOUSE_CLIENT --query "SYSTEM WAIT FAILPOINT $FAILPOINT PAUSE"
+
+$CLICKHOUSE_CLIENT --query "
+    SET enable_lightweight_update = 1;
+    UPDATE t_lwu_merge_span SET c1 = 700 WHERE id = 7;"
+
+# The finished merge of patches wakes the waiting OPTIMIZE, which must not merge the patches across that version:
+# it refuses and waits again while the paused merge still runs, then fails with the same reason once it commits.
+$CLICKHOUSE_CLIENT --query "SYSTEM DISABLE FAILPOINT $PATCH_MERGE_FAILPOINT"
+wait $patch_merge_pid
+wait_for_optimize_to_wait "$RETRY_ID" "$retry_pid" 2
+$CLICKHOUSE_CLIENT --query "SYSTEM DISABLE FAILPOINT $FAILPOINT"
+wait $optimize_pid
+wait $retry_pid ||:
+grep -o -m1 'would span data version' "$RETRY_OUT" ||:
+rm -f "$RETRY_OUT"
+count_patch_parts
+
+$CLICKHOUSE_CLIENT --query "
+    SELECT id, c1 FROM t_lwu_merge_span WHERE id IN (1, 3, 5, 7) ORDER BY id SETTINGS apply_patch_parts = 1;
+    SELECT id, c1 FROM t_lwu_merge_span WHERE id IN (1, 3, 5, 7) ORDER BY id SETTINGS apply_patch_parts = 0;
 
     DROP TABLE t_lwu_merge_span SYNC;"
