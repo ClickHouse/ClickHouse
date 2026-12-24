@@ -369,15 +369,8 @@ public:
             /// thread of a cancelled query, and nothing removes the file later until the server restarts.
             ThreadStatus::QueryCancellationBlocker cancellation_blocker;
 
-            if (disk->existsFile(path_to_file))
-            {
-                LOG_TRACE(getLogger("TemporaryFileOnLocalDisk"), "Removing temporary file '{}'", path_to_file);
-                disk->removeFile(path_to_file);
-            }
-            else
-            {
-                LOG_WARNING(getLogger("TemporaryFileOnLocalDisk"), "Temporary path '{}' does not exist in '{}' on disk {}", path_to_file, disk->getPath(), disk->getName());
-            }
+            LOG_TRACE(getLogger("TemporaryFileOnLocalDisk"), "Removing temporary file '{}'", path_to_file);
+            disk->removeFileIfExists(path_to_file);
         }
         catch (...)
         {
@@ -722,7 +715,7 @@ TemporaryFileProvider createTemporaryFileProvider(NoTemporaryFiles no_files)
     };
 }
 
-TemporaryDataOnDiskScopePtr TemporaryDataOnDiskScope::childScope(TemporaryDataMetrics metrics_, UInt64 buffer_size_, String compression_codec_)
+TemporaryDataOnDiskScopePtr TemporaryDataOnDiskScope::childScope(TemporaryDataMetrics metrics_, UInt64 buffer_size_, const String & compression_codec_)
 {
     TemporaryDataOnDiskSettings child_settings = settings;
     child_settings.metrics = metrics_;
@@ -854,7 +847,8 @@ size_t TemporaryDataBuffer::startNewBlock()
 
 std::unique_ptr<ReadBuffer> TemporaryDataBuffer::readFromPosition(size_t position, size_t until_position)
 {
-    auto in = readRaw();
+    /// Keep the buffer no larger than the part to read, to avoid memory overhead for a large amount of small parts.
+    auto in = readRaw(until_position ? std::min<size_t>(until_position - position, DBMS_DEFAULT_BUFFER_SIZE) : DBMS_DEFAULT_BUFFER_SIZE);
     if (until_position)
         in->setReadUntilPosition(until_position);
     in->seek(position, SEEK_SET);

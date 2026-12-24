@@ -19,7 +19,7 @@
 namespace DB
 {
 
-namespace ArrowFlight { class CallsData; }
+namespace ArrowFlight { class CallsData; struct HandleOwner; }
 class AuthMiddleware;
 class AuthMiddlewareFactory;
 
@@ -64,14 +64,14 @@ private:
     [[nodiscard]] ArrowFlight::Result<DecodeResult> decodeDescriptor(
         const FlightDescriptor & descriptor,
         bool for_put_operation,
-        const std::string & username) const;
+        const UUID & user_id) const;
 
     /// Authenticates a call, runs `func` and reports its outcome to the client.
     grpc::Status handleCall(
         grpc::ServerContext & context, std::string_view method_name, const std::function<Status(AuthMiddleware &)> & func);
 
     Status tryRunAndLogIfError(std::string_view method_name, const std::function<Status()> & func) const;
-    Status evaluatePollDescriptor(const String & poll_descriptor);
+    Status evaluatePollDescriptor(const String & poll_descriptor, const ArrowFlight::HandleOwner & owner);
 
     IServer & server;
     LoggerPtr log;
