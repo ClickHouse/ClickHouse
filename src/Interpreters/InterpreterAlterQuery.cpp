@@ -966,6 +966,11 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
             /// `throw_if_unresolved` means the hosts do not run the query as this user.
             if (throw_if_unresolved)
             {
+                /// Without the user, the hosts do not apply the restriction of remote sources to a disk defined in the query,
+                /// which they build, see `ContextAccess::checkRemoteSourcesAllowed`.
+                if (DiskFromAST::definesRemoteDisk(captured_alter.command_list->ptr()))
+                    context->getAccess()->checkRemoteSourcesAllowed();
+
                 for (const auto & child : captured_alter.command_list->children)
                 {
                     const auto & command = child->as<const ASTAlterCommand &>();
@@ -1132,6 +1137,35 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
     return runCommandSegments(segments, table, getContext(), alter.no_ddl_lock);
 }
 
+namespace
+{
+
+/// `MODIFY SETTING` of a database whose engine connects to a remote source can change the source (e.g. the credentials
+/// or the warehouse of a `DataLakeCatalog`), so it is subject to the restriction of remote sources, like `CREATE DATABASE`,
+/// see `ContextAccess::checkRemoteSourcesAllowed`.
+bool modifiesDatabaseSettings(const AlterCommands & alter_commands)
+{
+    return std::ranges::any_of(
+        alter_commands, [](const AlterCommand & command) { return command.type == AlterCommand::MODIFY_DATABASE_SETTING; });
+}
+
+void checkRemoteSourcesAllowedForDatabaseSettings(const DatabasePtr & database, const AlterCommands & alter_commands, const ContextPtr & context)
+{
+    if (!database || !modifiesDatabaseSettings(alter_commands))
+        return;
+
+    const auto & engines = DatabaseFactory::instance().getDatabaseEngines();
+    const auto it = engines.find(database->getEngineName());
+    if (it == engines.end())
+        return;
+
+    const auto & features = it->second.features;
+    if (features.connects_to_network || (features.source_access_type && ContextAccess::isRemoteSource(*features.source_access_type)))
+        context->getAccess()->checkRemoteSourcesAllowed();
+}
+
+}
+
 BlockIO InterpreterAlterQuery::executeToDatabase(const ASTAlterQuery & alter)
 {
     BlockIO res;
@@ -1150,13 +1184,30 @@ BlockIO InterpreterAlterQuery::executeToDatabase(const ASTAlterQuery & alter)
 
     if (!alter.cluster.empty())
     {
+        /// The hosts check it themselves when they run the query as this user; the initiator checks it for its own database.
+        checkRemoteSourcesAllowedForDatabaseSettings(DatabaseCatalog::instance().tryGetDatabase(alter.getDatabase()), alter_commands, getContext());
+
         DDLQueryOnClusterParams params;
         params.access_to_check = getRequiredAccess(nullptr);
+
+        /// Without the user, the hosts apply the settings with full access, and the database on a host may connect to a remote
+        /// source even if it does not exist here or has another engine here, so the restriction is applied regardless of the engine.
+        if (modifiesDatabaseSettings(alter_commands))
+        {
+            params.additional_access_check = [context = getContext()](const String &, bool throw_if_unresolved)
+            {
+                /// `throw_if_unresolved` means the hosts do not run the query as this user.
+                if (throw_if_unresolved)
+                    context->getAccess()->checkRemoteSourcesAllowed();
+            };
+        }
+
         return executeDDLQueryOnCluster(query_ptr, getContext(), params);
     }
 
     auto ddl_guard = (!alter.no_ddl_lock ? DatabaseCatalog::instance().getDDLGuard(alter.getDatabase(), "", nullptr) : nullptr);
     DatabasePtr database = DatabaseCatalog::instance().getDatabase(alter.getDatabase());
+    checkRemoteSourcesAllowedForDatabaseSettings(database, alter_commands, getContext());
 
 #if CLICKHOUSE_CLOUD
     bool managed_by_shared_catalog = SharedDatabaseCatalog::initialized() && SharedDatabaseCatalog::isDatabaseEngineSupported(database->getEngineName());
