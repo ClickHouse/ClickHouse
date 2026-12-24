@@ -9,6 +9,7 @@ keywords: ['ClickHouse Cloud', '데이터 복원력', '재해 복구']
 
 이 페이지에서는 ClickHouse Cloud의 재해 복구 권장 사항과 장애 발생 시 고객이 복구할 수 있도록 지침을 제공합니다.
 현재 ClickHouse Cloud는 자동 장애 조치 또는 여러 지리적 리전 간 자동 동기화를 지원하지 않습니다.
+서비스 데이터를 두 번째 리전으로 동기식으로 복제하고 수동 장애 조치(failover)를 지원하는 [cross-region 복제](/ko/products/cloud/features/infrastructure/cross-region-replication)는 AWS에서 비공개 프리뷰로 제공됩니다.
 
 <Tip>
   고객은 서비스 규모와 구성에 따른 구체적인 RTO를 파악하기 위해 주기적으로 백업(backup) 복원 테스트를 수행해야 합니다.

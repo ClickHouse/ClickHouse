@@ -14,6 +14,7 @@
 #include <Analyzer/Utils.h>
 #include <Analyzer/WindowFunctionsUtils.h>
 #include <Analyzer/traverseQueryTree.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Storages/IStorage.h>
@@ -443,7 +444,7 @@ void assertNoArrayJoinOutside(const QueryTreeNodePtr & node,
     int exception_code,
     std::string_view exception_place_message)
 {
-    QueryTreeNodePtrWithHashIgnoreAliasesSet ready(ready_columns.begin(), ready_columns.end());
+    QueryTreeNodePtrWithLocalHashIgnoreAliasesSet ready(ready_columns.begin(), ready_columns.end());
     QueryTreeNodes nodes_to_process{node};
     while (!nodes_to_process.empty())
     {
@@ -533,6 +534,28 @@ void validateTreeSize(const QueryTreeNodePtr & node,
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
             "Query tree is too big. Maximum: {}",
             max_size);
+}
+
+void validateTreeTraversalSize(const QueryTreeNodePtr & node, size_t max_size)
+{
+    size_t traversal_size = 0;
+    VectorWithMemoryTracking<const IQueryTreeNode *> nodes_to_process{node.get()};
+
+    /// A node that several nodes refer to is counted for every reference. So the loop makes at most max_size + 1 steps.
+    while (!nodes_to_process.empty())
+    {
+        const auto * node_to_process = nodes_to_process.back();
+        nodes_to_process.pop_back();
+
+        if (++traversal_size > max_size)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "Query tree is too big. Maximum: {}",
+                max_size);
+
+        for (const auto & child : node_to_process->getChildren())
+            if (child)
+                nodes_to_process.push_back(child.get());
+    }
 }
 
 void validateSubqueryDepth(const QueryTreeNodePtr &node, size_t initial_subquery_depth, size_t max_subquery_depth)

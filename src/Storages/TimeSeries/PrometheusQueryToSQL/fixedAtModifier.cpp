@@ -1,8 +1,5 @@
 #include <Storages/TimeSeries/PrometheusQueryToSQL/fixedAtModifier.h>
 
-#include <Parsers/ASTFunction.h>
-#include <Parsers/ASTLiteral.h>
-#include <Parsers/Prometheus/stepsInTimeSeriesRange.h>
 #include <Common/Exception.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/ConverterContext.h>
 #include <base/defines.h>
@@ -60,26 +57,10 @@ NodeEvaluationRange getRangeAggregationRange(
     /// The range function aggregates on the evaluation range of the expression under the offset node, that is where
     /// its samples are: the function's own grid shifted back by an offset, or the single point of a fixed @ timestamp.
     const auto * offset_node = static_cast<const PrometheusQueryTree::Offset *>(range_argument.node);
-    NodeEvaluationRange aggregation_range = context.node_range_getter.get(offset_node->getExpression());
+    NodeEvaluationRange aggregation_range = context.node_range_getter.getEvaluationRange(offset_node->getExpression());
     aggregation_range.window = node_range.window;
     chassert(!offset_node->hasAtModifier() || aggregation_range.start_time == aggregation_range.end_time);
     return aggregation_range;
-}
-
-
-ASTPtr repeatFixedAtResultOverGrid(
-    ASTPtr && aggregate_values, const NodeEvaluationRange & aggregation_range, size_t result_grid_size)
-{
-    /// A fixed @ expression is evaluated once by Prometheus. Repeat the single aggregate result on the outer
-    /// query grid instead of sliding the range function over the outer evaluation timestamps.
-    const auto aggregation_grid_size
-        = stepsInTimeSeriesRange(aggregation_range.start_time, aggregation_range.end_time, aggregation_range.step);
-
-    return makeASTFunction(
-        "arrayResize",
-        make_intrusive<ASTLiteral>(Array{}),
-        make_intrusive<ASTLiteral>(result_grid_size),
-        makeASTFunction("arrayElement", std::move(aggregate_values), make_intrusive<ASTLiteral>(aggregation_grid_size)));
 }
 
 }

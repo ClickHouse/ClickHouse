@@ -28,6 +28,19 @@ public:
     using ClientPtr = std::unique_ptr<AzureBlobStorage::ContainerClient>;
     using SettingsPtr = std::unique_ptr<AzureBlobStorage::RequestSettings>;
 
+    /// Where the objects of a storage are, as reported by `getObjectsNamespace` and `getDescription`.
+    struct ObjectsLocation
+    {
+        /// Container and prefix.
+        String objects_namespace;
+        /// The source url without container and prefix, because in Azure there are no limitations for operations
+        /// between different containers.
+        String description;
+    };
+
+    /// The location of a storage configured with `params`, as a disk is.
+    static ObjectsLocation getObjectsLocation(const AzureBlobStorage::ConnectionParams & params);
+
     AzureObjectStorage(
         const String & name_,
         ClientPtr && client_,
@@ -35,7 +48,8 @@ public:
         const AzureBlobStorage::ConnectionParams & connection_params_,
         const String & object_namespace_,
         const String & description_,
-        const String & common_key_prefix_);
+        const String & common_key_prefix_,
+        const String & blob_version_id_ = {});
 
     void listObjects(const std::string & path, RelativePathsWithMetadata & children, size_t max_keys) const override;
 
@@ -52,12 +66,16 @@ public:
 
     ObjectStorageType getType() const override { return ObjectStorageType::Azure; }
 
-    std::string getRootPrefix() const override { return object_namespace; }
+    std::string getRootPrefix() const override { return objects_location.get()->objects_namespace; }
 
     /// Object keys are unique within the object namespace (container + prefix).
     std::string getCommonKeyPrefix() const override { return common_key_prefix; }
 
-    std::string getDescription() const override { return description; }
+    std::string getDescription() const override { return objects_location.get()->description; }
+
+    /// The version of a blob that the reads and the metadata requests are made for (the `version_id` argument of
+    /// `azureBlobStorage`), or an empty string for the current version. Writes and removals do not use it.
+    const String & getBlobVersionId() const { return blob_version_id; }
 
     bool exists(const StoredObject & object) const override;
 
@@ -118,7 +136,15 @@ public:
         ContextPtr context,
         const ApplyNewSettingsOptions & options) override;
 
-    String getObjectsNamespace() const override { return object_namespace ; }
+    String getObjectsNamespace() const override { return objects_location.get()->objects_namespace; }
+
+    /// The client and the namespace it reaches, read together: `applyNewSettings` replaces both together.
+    struct ClientAndNamespace
+    {
+        std::shared_ptr<const AzureBlobStorage::ContainerClient> client;
+        String objects_namespace;
+    };
+    [[nodiscard]] ClientAndNamespace getClientAndNamespace() const;
 
     ObjectStorageKeyGeneratorPtr createKeyGenerator() const override;
 
@@ -155,6 +181,9 @@ private:
     /// single `Download` request, so that no `If-Match` condition pins it.
     ObjectMetadata getObjectMetadataOfListedGeneration(const StoredObject & object) const;
 
+    /// A version of a blob is read-only, so a storage with `blob_version_id` rejects writes and removals.
+    void throwIfReadsBlobVersion(std::string_view operation) const;
+
     void removeObjectImpl(
         const StoredObject & object,
         const std::shared_ptr<const AzureBlobStorage::ContainerClient> & client_ptr,
@@ -174,12 +203,14 @@ private:
     /// client used to access the files in the Blob Storage cloud
     MultiVersion<AzureBlobStorage::ContainerClient> client;
     MultiVersion<AzureBlobStorage::RequestSettings> settings;
-    const String object_namespace; /// container + prefix
-
-    /// We use source url without container and prefix as description, because in Azure there are no limitations for operations between different containers.
-    const String description;
+    /// Republished with the client when `applyNewSettings` rebuilds it from the configuration. `cloneImpl` and
+    /// `getClientAndNamespace` read both under `client_inputs_mutex`; other readers can pair the new location with the
+    /// old client during a reload. A disk may be pointed only at a location that holds the same objects under the
+    /// same keys, since its metadata keeps referring to them, so such a reader still reads the same bytes.
+    MultiVersion<ObjectsLocation> objects_location;
 
     const String common_key_prefix;
+    const String blob_version_id;
 
     /// The parameters the current `client` was built from (the auth method included). Swapped
     /// together with the client by `applyNewSettings`, so the ADLS paths, which build a client

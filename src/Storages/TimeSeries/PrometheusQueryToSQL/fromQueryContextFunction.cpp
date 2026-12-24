@@ -16,12 +16,13 @@ SQLQueryPiece fromQueryContextFunction(
 
     checkNumberOfArguments(function_node, arguments, 0);
 
-    const auto & node_range = context.node_range_getter.get(function_node);
+    const auto & node_range = context.node_range_getter.getEvaluationRange(function_node);
     if (node_range.empty())
         return SQLQueryPiece{function_node, ResultType::SCALAR, StoreMethod::EMPTY};
 
-    /// A subquery changes the node's grid, but not the outer query's metadata.
-    const auto & query_range = context.node_range_getter.get(context.promql_tree->getRoot());
+    /// The grid of the node isn't the outer query's: a subquery changes it, and a step-invariant subtree, even the whole query,
+    /// is evaluated at its first step only.
+    const auto & query_range = context.node_range_getter.getQueryRange();
 
     SQLQueryPiece res{function_node, ResultType::SCALAR, StoreMethod::CONST_SCALAR};
     res.start_time = node_range.start_time;
