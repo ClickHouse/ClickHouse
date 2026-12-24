@@ -13,10 +13,6 @@ doc_type: 'reference'
 
 算術平均を計算します。
 
-整数の引数の場合、合計は符号の有無が同じ整数型で累積されます (`Int8`..`Int64` には `Int64`、`UInt8`..`UInt64` には `UInt64`、それより幅の広い整数には引数の型) 。そのためオーバーフローが発生する可能性があり、たとえば型の上限・下限に近い `Int64` の値では誤った結果になります。
-これを回避するには、引数をより幅の広い型にキャストしてください。`avg(toInt128(x))` を使用すると、合計が `Int128` に収まる限り正確に累積され、`avg(toFloat64(x))` を使用すると近似的に累積されます。
-いずれの場合も結果は `Float64` となるため、2^53 を超える値では平均値自体が近似値になります。たとえば、`avg(toInt128(9007199254740993))` は `9007199254740992` を返します。
-
 **構文**
 
 ```sql
@@ -29,7 +25,7 @@ avg(x)
 
 **戻り値**
 
-算術平均を返します。`x` が数値型の場合、結果は `Float64` となり、`x` が空の場合は `NaN` を返します。`x` が日付型、時刻型、またはインターバル型の場合、結果は `x` と同じ型になります。平均値は表現可能な最も近い値に丸められ、`x` が空の場合はその型のゼロ値を返します。`x` が [`Nullable`](/ja/reference/data-types/nullable) の場合、結果の型は `Nullable(T)` になります。ここで `T` は、`Nullable` でない同等の `x` に対する結果の型です (数値入力の場合は `Float64`) 。入力が空の場合は `NULL` を返します。[`Float64`](/ja/reference/data-types/float)、[`Date`](/ja/reference/data-types/date)、[`Date32`](/ja/reference/data-types/date32)、[`DateTime`](/ja/reference/data-types/datetime)、[`DateTime64(P)`](/ja/reference/data-types/datetime64)、[`Time`](/ja/reference/data-types/time)、[`Time64(P)`](/ja/reference/data-types/time64)、または [`Interval`](/ja/reference/data-types/special-data-types/interval)
+算術平均を返します。`x` が数値型の場合、結果は `Float64` となり、`x` が空の場合は `NaN` を返します。`x` が日付型、時刻型、またはインターバル型の場合、結果は `x` と同じ型になります。平均値は表現可能な最も近い値に丸められ、`x` が空の場合はその型のゼロ値を返します。[`Float64`](/ja/reference/data-types/float)、[`Date`](/ja/reference/data-types/date)、[`Date32`](/ja/reference/data-types/date32)、[`DateTime`](/ja/reference/data-types/datetime)、[`DateTime64(P)`](/ja/reference/data-types/datetime64)、[`Time`](/ja/reference/data-types/time)、[`Time64(P)`](/ja/reference/data-types/time64)、または [`Interval`](/ja/reference/data-types/special-data-types/interval)
 
 **例**
 

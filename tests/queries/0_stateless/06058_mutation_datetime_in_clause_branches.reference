@@ -1,5 +1,0 @@
-1 left not a column	[2,3,4,5]
-2 left not a datetime column	[3,4,5]
-3 tuple child not a string literal	[4,5]
-4 right not a tuple call	[5]
-5 right not a function	[5]

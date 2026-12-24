@@ -19,7 +19,7 @@ if {[info exists env(CLICKHOUSE_TMP)]} {
 exp_internal -f $CLICKHOUSE_TMP/$basename.debuglog 0
 log_user 0
 set timeout 60
-match_max -d 100000
+match_max 100000
 expect_after {
     # Do not ignore eof from expect
     -i $any_spawn_id eof { exp_continue }
@@ -33,6 +33,7 @@ send -- "DROP TABLE IF EXISTS tab;\r"
 expect "Query OK, 0 rows affected"
 
 send -- "SET allow_suspicious_low_cardinality_types = 1;\r"
+send -- "SET enable_json_type = 1;\r"
 
 send -- "
 CREATE TABLE tab

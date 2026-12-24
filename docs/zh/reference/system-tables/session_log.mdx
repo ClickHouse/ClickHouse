@@ -75,8 +75,6 @@ ALTER TABLE system.session_log_1
 * `certificate_issuer` ([LowCardinality(String)](/zh/reference/data-types/lowcardinality)) — TLS 客户端证书的签发方。如果未提供证书，则为空。
 * `certificate_not_before` ([Nullable(DateTime64(0, &#39;UTC&#39;))](/zh/reference/data-types/nullable)) — TLS 客户端证书自该时间起有效。如果未提供证书，则为 NULL。
 * `certificate_not_after` ([Nullable(DateTime64(0, &#39;UTC&#39;))](/zh/reference/data-types/nullable)) — TLS 客户端证书在该时间之后失效。如果未提供证书，则为 NULL。
-* `tls_sni` ([LowCardinality(String)](/zh/reference/data-types/lowcardinality)) — 客户端在 TLS 握手的服务器名称指示 (SNI) 扩展中请求的服务器名称，表明客户端访问服务器时所用的主机名。如果连接未加密或客户端未发送 SNI，则为空。
-* `http_host` ([LowCardinality(String)](/zh/reference/data-types/lowcardinality)) — 发起登录的 HTTP 请求中的 HTTP 请求头 `Host`，表明客户端访问服务器时所用的主机名 (可能还包括端口) 。如果不是通过 HTTP 登录，则为空。
 
 ## 示例 {#example}
 

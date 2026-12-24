@@ -24,7 +24,6 @@
 #include <IO/Operators.h>
 
 #include <algorithm>
-#include <optional>
 #include <utility>
 #include <boost/container_hash/hash.hpp>
 #include <city.h>
@@ -74,8 +73,7 @@ namespace
     {
         ColumnPtr column;                   /// The full column, it keeps `data` and `null_map` alive.
         const IColumn * data = nullptr;     /// The column containing values of identifiers (not Nullable).
-        std::optional<NullMapView> null_map; /// The null map if the original column was Nullable and has a null map.
-        bool is_nullable = false;           /// Whether the original column was Nullable.
+        const NullMap * null_map = nullptr; /// The null map if the original column was Nullable.
     };
 
     UnwrappedIDColumn unwrapIDColumn(const ColumnPtr & id_column)
@@ -83,11 +81,10 @@ namespace
         UnwrappedIDColumn res;
         res.column = id_column->convertToFullIfWrapped()->convertToFullColumnIfLowCardinality();
         res.data = res.column.get();
-        res.null_map.reset();
+        res.null_map = nullptr;
         if (const auto * nullable_column = typeid_cast<const ColumnNullable *>(res.data))
         {
-            res.null_map = nullable_column->tryGetNullMapData();
-            res.is_nullable = true;
+            res.null_map = &nullable_column->getNullMapData();
             res.data = &nullable_column->getNestedColumn();
         }
         return res;
@@ -104,7 +101,7 @@ namespace
     {
         using IDType = decltype(toIDComponent(Type{}));
         const Type * data;
-        [[nodiscard]] IDType get(size_t i) const { return toIDComponent(data[i]); }
+        IDType get(size_t i) const { return toIDComponent(data[i]); }
     };
 
     /// Gets identifiers stored in a `FixedString(16)` column, which holds them as raw bytes
@@ -113,7 +110,7 @@ namespace
     {
         using IDType = UInt128;
         const UInt8 * data;
-        [[nodiscard]] IDType get(size_t i) const { return unalignedLoad<UInt128>(data + sizeof(UInt128) * i); }
+        IDType get(size_t i) const { return unalignedLoad<UInt128>(data + sizeof(UInt128) * i); }
     };
 
     /// Gets identifiers stored in a two-element tuple column by combining two component getters.
@@ -123,7 +120,7 @@ namespace
         using IDType = std::pair<typename FirstGetter::IDType, typename SecondGetter::IDType>;
         FirstGetter first;
         SecondGetter second;
-        [[nodiscard]] IDType get(size_t i) const { return {first.get(i), second.get(i)}; }
+        IDType get(size_t i) const { return {first.get(i), second.get(i)}; }
     };
 
     /// Gets identifier components stored in a LowCardinality column: the per-row dictionary index
@@ -135,7 +132,7 @@ namespace
         using IDType = typename DictionaryGetter::IDType;
         const IndexType * indexes;
         DictionaryGetter dictionary;
-        [[nodiscard]] IDType get(size_t i) const { return dictionary.get(indexes[i]); }
+        IDType get(size_t i) const { return dictionary.get(indexes[i]); }
     };
 
     /// Calls `func` with the raw data of a LowCardinality index column.
@@ -1168,7 +1165,7 @@ const ContextTimeSeriesTagsCollector::IDMap<IDType> & ContextTimeSeriesTagsColle
 void ContextTimeSeriesTagsCollector::storeTags(const ColumnPtr & id_column, const VectorWithMemoryTracking<TagNamesAndValuesPtr> & tags_vector)
 {
     auto unwrapped = unwrapIDColumn(id_column);
-    std::optional<NullMapView> null_map = unwrapped.null_map;
+    const NullMap * null_map = unwrapped.null_map;
     size_t num_rows = unwrapped.data->size();
     chassert(num_rows == tags_vector.size());
 
@@ -1339,7 +1336,7 @@ void ContextTimeSeriesTagsCollector::storeTagsGeneric(
 void ContextTimeSeriesTagsCollector::getGroupByID(const ColumnPtr & id_column, PaddedPODArray<Group> & res) const
 {
     auto unwrapped = unwrapIDColumn(id_column);
-    if (unwrapped.is_nullable)
+    if (unwrapped.null_map)
         throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Unexpected Nullable column {} of identifiers", id_column->getName());
     size_t num_rows = unwrapped.data->size();
 
@@ -1431,7 +1428,7 @@ void ContextTimeSeriesTagsCollector::getGroupByIDGeneric(const IColumn & id_data
 VectorWithMemoryTracking<TagNamesAndValuesPtr> ContextTimeSeriesTagsCollector::getTagsByID(const ColumnPtr & id_column) const
 {
     auto unwrapped = unwrapIDColumn(id_column);
-    if (unwrapped.is_nullable)
+    if (unwrapped.null_map)
         throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Unexpected Nullable column {} of identifiers", id_column->getName());
     size_t num_rows = unwrapped.data->size();
 

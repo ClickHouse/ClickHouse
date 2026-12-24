@@ -6,4 +6,5 @@ hr
 1	engineering
 3	engineering
 -- mergeTreeIndex must not expose primary key values of policy-hidden rows
--- mergeTreeAnalyzeIndexes tells whether there are rows that match a predicate, also among the policy-hidden rows
+-- mergeTreeAnalyzeIndexes returns mark ranges, not values, so the policy does not apply
+1

@@ -188,19 +188,6 @@
             white-space: nowrap;
         }
 
-        /* A deep-sea fish. It lives in the dark, twenty thousand pixels under the sea: at the bottom of really long lists of tests.
-           The background is attached to the scrolled content, and `max` keeps it below the end of shorter pages. */
-        .night-theme #result-container {
-            --fish-veil: color-mix(in srgb, var(--tile-background) 95%, transparent);
-            background-image:
-                linear-gradient(var(--fish-veil), var(--fish-veil)),
-                url("https://presentations.clickhouse.com/images/fish.png");
-            background-repeat: no-repeat;
-            background-attachment: local;
-            background-size: auto, 30vw auto;
-            background-position: 0 0, right 2vw top max(20000px, calc(100% - 1em));
-        }
-
         .info-text {
             white-space: normal; /* Allow text to wrap */
             word-wrap: break-word;

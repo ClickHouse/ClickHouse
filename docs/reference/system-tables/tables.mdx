@@ -60,7 +60,6 @@ Contains metadata of each table that the server knows about.
 - `loading_dependent_table` ([Array(String)](/reference/data-types/array)) — Dependent loading table.
 - `target_database` ([String](/reference/data-types/string)) — For a materialized view, the database of the destination table the view writes to (the `TO` target, or the implicit `.inner.*` table). Empty for other engines.
 - `target_table` ([String](/reference/data-types/string)) — For a materialized view, the name of the destination table the view writes to (the `TO` target, or the implicit `.inner.*` table). Empty for other engines.
-- `owner_table` ([String](/reference/data-types/string)) — For an inner table of a materialized view or a `TimeSeries` table, the name of that view or table (always in the same database). Empty for other tables.
 - `definer` ([String](/reference/data-types/string)) — SQL security definer's name used for the table.
 
 **Aliases:**

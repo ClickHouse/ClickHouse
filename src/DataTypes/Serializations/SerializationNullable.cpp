@@ -8,7 +8,6 @@
 #include <DataTypes/DataTypesNumber.h>
 
 #include <Columns/ColumnNullable.h>
-#include <Columns/ColumnsCommon.h>
 #include <Core/Field.h>
 #include <Formats/FormatSettings.h>
 #include <Formats/ParseError.h>
@@ -46,29 +45,19 @@ void SerializationNullable::enumerateStreams(
 {
     const auto * type_nullable = data.type ? &assert_cast<const DataTypeNullable &>(*data.type) : nullptr;
     const auto * column_nullable = data.column ? &assert_cast<const ColumnNullable &>(*data.column) : nullptr;
-    /// nullptr if the column has no null map, which means it has no NULLs.
-    auto column_null_map = column_nullable ? column_nullable->tryGetNullMapColumnPtr() : nullptr;
+    auto column_null_map = column_nullable ? column_nullable->getNullMapColumnPtr() : nullptr;
 
     if (!use_default_null_map)
     {
         auto null_map_serialization
             = SerializationNamed::create(SerializationNumber<UInt8>::create(), "null", SubstreamType::NamedNullMap);
 
-        settings.path.push_back(Substream::NullMap);
+        bool hide_null_map_subcolumn = type_nullable ? type_nullable->getNestedType()->hasSubcolumn("null") : false;
+        settings.path.push_back(hide_null_map_subcolumn ? Substream::NullMapHidden : Substream::NullMap);
         auto null_map_data = SubstreamData(null_map_serialization)
-                                 .withType(type_nullable ? make_intrusive<DataTypeUInt8>() : nullptr)
+                                 .withType(type_nullable ? std::make_shared<DataTypeUInt8>() : nullptr)
                                  .withColumn(column_null_map)
                                  .withSerializationInfo(data.serialization_info);
-
-        /// The null map subcolumn is provided even if the column has no null map.
-        /// The zero null map is created only if the subcolumn is actually requested.
-        if (column_nullable && !column_null_map)
-        {
-            null_map_data.withLazyColumnCreator([size = column_nullable->size()]() -> ColumnPtr
-            {
-                return ColumnUInt8::create(size, static_cast<UInt8>(0));
-            });
-        }
 
         settings.path.back().data = null_map_data;
         callback(settings.path);
@@ -122,22 +111,6 @@ void SerializationNullable::deserializeBinaryBulkStatePrefix(
 }
 
 
-namespace
-{
-
-void writeZeros(WriteBuffer & ostr, size_t size)
-{
-    static constexpr char zeros[4096]{};
-    while (size)
-    {
-        size_t chunk = std::min(size, sizeof(zeros));
-        ostr.write(zeros, chunk);
-        size -= chunk;
-    }
-}
-
-}
-
 void SerializationNullable::serializeBinaryBulkWithMultipleStreams(
     const IColumn & column,
     size_t offset,
@@ -153,19 +126,7 @@ void SerializationNullable::serializeBinaryBulkWithMultipleStreams(
         /// First serialize null map.
         settings.path.push_back(Substream::NullMap);
         if (auto * stream = settings.getter(settings.path))
-        {
-            if (auto null_map = col.tryGetNullMapData())
-            {
-                SerializationNumber<UInt8>::serializeBinaryBulk(*null_map, *stream, offset, limit);
-            }
-            else
-            {
-                /// The column has no NULLs, write the zero-filled null map without creating it.
-                if (const size_t size = col.size(); limit == 0 || offset + limit > size)
-                    limit = size - offset;
-                writeZeros(*stream, limit);
-            }
-        }
+            SerializationNumber<UInt8>::create()->serializeBinaryBulk(col.getNullMapColumn(), *stream, offset, limit);
         settings.path.pop_back();
     }
 
@@ -185,88 +146,38 @@ void SerializationNullable::deserializeBinaryBulkWithMultipleStreams(
 {
     ColumnNullable & col = assert_cast<ColumnNullable &>(column);
 
-    /// Read into a column without a null map while the data has no NULLs.
-    if (col.empty())
-        col.dropNullMapIfNoNulls();
-
-    /// The number of rows read into the null map, if the column has no null map.
-    size_t num_rows_without_null_map = 0;
-
     if (!use_default_null_map)
     {
         settings.path.push_back(Substream::NullMap);
-        if (col.hasNullMap())
+        if (insertDataFromSubstreamsCacheIfAny(cache, settings, col.getNullMapColumn()))
         {
-            if (insertDataFromSubstreamsCacheIfAny(cache, settings, col.getNullMapColumn()))
-            {
-                /// Data was inserted from cache.
-            }
-            else if (auto * stream = settings.getter(settings.path))
-            {
-                size_t prev_size = col.getNullMapColumn().size();
-                SerializationNumber<UInt8>::create()->deserializeBinaryBulk(col.getNullMapColumn(), *stream, limit, 0);
-                size_t n = col.getNullMapColumn().size() - prev_size;
-                addColumnWithNumReadRowsToSubstreamsCache(
-                    cache, settings.path, col.getNullMapColumn().getPtr(), n);
-            }
+            /// Data was inserted from cache.
         }
-        else
+        else if (auto * stream = settings.getter(settings.path))
         {
-            /// Read the null map separately and add it to the column only if it has NULLs.
-            auto null_map = ColumnUInt8::create();
-            if (insertDataFromSubstreamsCacheIfAny(cache, settings, *null_map))
-            {
-                /// Data was inserted from cache.
-            }
-            else if (auto * stream = settings.getter(settings.path))
-            {
-                SerializationNumber<UInt8>::create()->deserializeBinaryBulk(*null_map, *stream, limit, 0);
-                addColumnWithNumReadRowsToSubstreamsCache(cache, settings.path, null_map->getPtr(), null_map->size());
-            }
-
-            if (memoryIsZero(null_map->getData().data(), 0, null_map->size()))
-            {
-                num_rows_without_null_map = null_map->size();
-            }
-            else if (col.empty())
-            {
-                col.getNullMapColumnPtr() = std::move(null_map);
-            }
-            else
-            {
-                col.materializeNullMap();
-                col.getNullMapColumn().insertRangeFrom(*null_map, 0, null_map->size());
-            }
+            size_t prev_size = col.getNullMapColumn().size();
+            SerializationNumber<UInt8>::create()->deserializeBinaryBulk(col.getNullMapColumn(), *stream, limit, 0);
+            size_t n = col.getNullMapColumn().size() - prev_size;
+            addColumnWithNumReadRowsToSubstreamsCache(
+                cache, settings.path, col.getNullMapColumn().getPtr(), n);
         }
         settings.path.pop_back();
     }
 
-    /// Do not create the null map, the rows inserted into the nested column of a column without a null map are not NULL.
-    IColumn & nested_column = col.getNestedColumnNoMaterialize();
-    const size_t prev_nested_size = nested_column.size();
-
     settings.path.push_back(Substream::NullableElements);
-    nested->deserializeBinaryBulkWithMultipleStreams(nested_column, limit, settings, state, cache);
+    nested->deserializeBinaryBulkWithMultipleStreams(col.getNestedColumn(), limit, settings, state, cache);
     settings.path.pop_back();
 
-    if (use_default_null_map && col.hasNullMap())
-        col.getNullMapData().resize_fill(nested_column.size());
+    if (use_default_null_map)
+        col.getNullMapData().resize_fill(col.getNestedColumn().size());
 
-    size_t null_map_size = 0;
-    if (const auto * null_map = col.tryGetNullMapColumn())
-        null_map_size = null_map->size();
-    else if (!use_default_null_map)
-        null_map_size = prev_nested_size + num_rows_without_null_map;
-    else
-        null_map_size = nested_column.size();
-
-    if (null_map_size != nested_column.size())
+    if (col.getNullMapColumn().size() != col.getNestedColumn().size())
         throw Exception(
             settings.native_format ? ErrorCodes::INCORRECT_DATA : ErrorCodes::LOGICAL_ERROR,
             "Sizes of nested column and null map of Nullable column are not equal after deserialization (null map size = {}, nested "
             "column size = {})",
-            null_map_size,
-            nested_column.size());
+            col.getNullMapColumn().size(),
+            col.getNestedColumn().size());
 }
 
 
@@ -318,29 +229,15 @@ void SerializationNullable::serializeForHashCalculation(const IColumn & column, 
 }
 
 template <typename ReturnType>
-ALWAYS_INLINE ReturnType safeAppendToNullMap(ColumnNullable & column, bool is_null)
+ReturnType safeAppendToNullMap(ColumnNullable & column, bool is_null)
 {
-    /// The row is already inserted into the nested column.
-    /// A column without a null map has no NULLs, so the map is created only on the first NULL.
-    if (!column.hasNullMap() && !is_null)
-        return ReturnType(true);
-
     try
     {
-        if (column.hasNullMap())
-        {
-            column.getNullMapData().push_back(is_null);
-        }
-        else
-        {
-            /// The created map already has the size of the nested column, including the inserted row.
-            column.materializeNullMap();
-            column.getNullMapData().back() = 1;
-        }
+        column.getNullMapData().push_back(is_null);
     }
     catch (...)
     {
-        column.getNestedColumnNoMaterialize().popBack(1);
+        column.getNestedColumn().popBack(1);
         if constexpr (std::is_same_v<ReturnType, void>)
             throw;
         /// Other errors (e.g. MEMORY_LIMIT_EXCEEDED) must propagate, not be reported as a failed parse.
@@ -351,18 +248,15 @@ ALWAYS_INLINE ReturnType safeAppendToNullMap(ColumnNullable & column, bool is_nu
     return ReturnType(true);
 }
 
-/// Deserialize value into non-nullable column. In case of NULL, insert the default of nested_type (if given) and set is_null to true.
+/// Deserialize value into non-nullable column. In case of NULL, insert default and set is_null to true.
 /// If ReturnType is bool, return true if parsing was successful and false in case of any error.
 template <typename ReturnType = void, typename CheckForNull, typename DeserializeNested>
-static ReturnType deserializeImpl(IColumn & column, ReadBuffer & buf, CheckForNull && check_for_null, DeserializeNested && deserialize_nested, bool & is_null, const IDataType * nested_type = nullptr)
+static ReturnType deserializeImpl(IColumn & column, ReadBuffer & buf, CheckForNull && check_for_null, DeserializeNested && deserialize_nested, bool & is_null)
 {
     is_null = check_for_null(buf);
     if (is_null)
     {
-        if (nested_type && !nested_type->isDefaultInsertTrivial())
-            nested_type->insertDefaultInto(column);
-        else
-            column.insertDefault();
+        column.insertDefault();
     }
     else
     {
@@ -387,7 +281,7 @@ void SerializationNullable::deserializeBinary(IColumn & column, ReadBuffer & ist
         return is_null_;
     };
     auto deserialize_nested = [this, &settings] (IColumn & nested_column, ReadBuffer & buf) { nested->deserializeBinary(nested_column, buf, settings); };
-    deserializeImpl(col.getNestedColumnNoMaterialize(), istr, check_for_null, deserialize_nested, is_null);
+    deserializeImpl(col.getNestedColumn(), istr, check_for_null, deserialize_nested, is_null);
     safeAppendToNullMap<void>(col, is_null);
 }
 
@@ -429,16 +323,11 @@ void SerializationNullable::serializeNullRaw(DB::WriteBuffer & ostr, const DB::F
 
 bool SerializationNullable::tryDeserializeNullRaw(DB::ReadBuffer & istr, const DB::FormatSettings & settings)
 {
-    if (!checkString(settings.tsv.null_representation, istr))
-        return false;
-    /// A raw field read with `readString` keeps the trailing CRLF terminator, so consume it to reach the field end.
-    if (settings.tsv.crlf_end_of_line_input && !istr.eof() && *istr.position() == '\r')
-        ++istr.position();
-    return true;
+    return checkString(settings.tsv.null_representation, istr);
 }
 
 template<typename ReturnType, bool escaped>
-ReturnType  deserializeTextEscapedAndRawImpl(IColumn & column, ReadBuffer & istr, const FormatSettings & settings, const SerializationPtr & nested_serialization, bool & is_null, const IDataType * nested_type = nullptr)
+ReturnType  deserializeTextEscapedAndRawImpl(IColumn & column, ReadBuffer & istr, const FormatSettings & settings, const SerializationPtr & nested_serialization, bool & is_null)
 {
     static constexpr bool throw_exception = std::is_same_v<ReturnType, void>;
 
@@ -479,7 +368,7 @@ ReturnType  deserializeTextEscapedAndRawImpl(IColumn & column, ReadBuffer & istr
             buf.position() = pos;
             return false;
         };
-        return deserializeImpl<ReturnType>(column, istr, check_for_null, deserialize_nested, is_null, nested_type);
+        return deserializeImpl<ReturnType>(column, istr, check_for_null, deserialize_nested, is_null);
     }
 
     /// We don't have enough data in buffer to check if it's a null.
@@ -529,13 +418,10 @@ ReturnType  deserializeTextEscapedAndRawImpl(IColumn & column, ReadBuffer & istr
                 "containing '\\r' may not work correctly for large input.");
 
         WriteBufferFromOwnString parsed_value;
-        if (!nested_column.empty())
-        {
-            if constexpr (escaped)
-                nested_serialization->serializeTextEscaped(nested_column, nested_column.size() - 1, parsed_value, settings);
-            else
-                nested_serialization->serializeTextRaw(nested_column, nested_column.size() - 1, parsed_value, settings);
-        }
+        if constexpr (escaped)
+            nested_serialization->serializeTextEscaped(nested_column, nested_column.size() - 1, parsed_value, settings);
+        else
+            nested_serialization->serializeTextRaw(nested_column, nested_column.size() - 1, parsed_value, settings);
         throw DB::Exception(ErrorCodes::CANNOT_READ_ALL_DATA, "Error while parsing \"{}{}\" as Nullable"
                                    " at position {}: got \"{}\", which was deserialized as \"{}\". "
                                    "It seems that input data is ill-formatted.",
@@ -544,14 +430,14 @@ ReturnType  deserializeTextEscapedAndRawImpl(IColumn & column, ReadBuffer & istr
                                    istr.count(), std::string(pos, buf.position() - pos), parsed_value.str());
     };
 
-    return deserializeImpl<ReturnType>(column, peekable_buf, check_for_null, deserialize_nested_with_check, is_null, nested_type);
+    return deserializeImpl<ReturnType>(column, peekable_buf, check_for_null, deserialize_nested_with_check, is_null);
 }
 
 void SerializationNullable::deserializeTextEscaped(IColumn & column, ReadBuffer & istr, const FormatSettings & settings) const
 {
     ColumnNullable & col = assert_cast<ColumnNullable &>(column);
     bool is_null = false;
-    deserializeTextEscapedAndRawImpl<void, true>(col.getNestedColumnNoMaterialize(), istr, settings, nested, is_null);
+    deserializeTextEscapedAndRawImpl<void, true>(col.getNestedColumn(), istr, settings, nested, is_null);
     safeAppendToNullMap<void>(col, is_null);
 }
 
@@ -559,27 +445,27 @@ bool SerializationNullable::tryDeserializeTextEscaped(IColumn & column, ReadBuff
 {
     ColumnNullable & col = assert_cast<ColumnNullable &>(column);
     bool is_null = false;
-    return deserializeTextEscapedAndRawImpl<bool, true>(col.getNestedColumnNoMaterialize(), istr, settings, nested, is_null) && safeAppendToNullMap<bool>(col, is_null);
+    return deserializeTextEscapedAndRawImpl<bool, true>(col.getNestedColumn(), istr, settings, nested, is_null) && safeAppendToNullMap<bool>(col, is_null);
 }
 
-bool SerializationNullable::deserializeNullAsDefaultOrNestedTextEscaped(IColumn & nested_column, ReadBuffer & istr, const FormatSettings & settings, const SerializationPtr & nested_serialization, const IDataType * nested_type)
+bool SerializationNullable::deserializeNullAsDefaultOrNestedTextEscaped(IColumn & nested_column, ReadBuffer & istr, const FormatSettings & settings, const SerializationPtr & nested_serialization)
 {
     bool is_null = false;
-    deserializeTextEscapedAndRawImpl<void, true>(nested_column, istr, settings, nested_serialization, is_null, nested_type);
+    deserializeTextEscapedAndRawImpl<void, true>(nested_column, istr, settings, nested_serialization, is_null);
     return !is_null;
 }
 
-bool SerializationNullable::tryDeserializeNullAsDefaultOrNestedTextEscaped(IColumn & nested_column, ReadBuffer & istr, const FormatSettings & settings, const SerializationPtr & nested_serialization, const IDataType * nested_type)
+bool SerializationNullable::tryDeserializeNullAsDefaultOrNestedTextEscaped(IColumn & nested_column, ReadBuffer & istr, const FormatSettings & settings, const SerializationPtr & nested_serialization)
 {
     bool is_null = false;
-    return deserializeTextEscapedAndRawImpl<bool, true>(nested_column, istr, settings, nested_serialization, is_null, nested_type);
+    return deserializeTextEscapedAndRawImpl<bool, true>(nested_column, istr, settings, nested_serialization, is_null);
 }
 
 void SerializationNullable::deserializeTextRaw(IColumn & column, ReadBuffer & istr, const FormatSettings & settings) const
 {
     ColumnNullable & col = assert_cast<ColumnNullable &>(column);
     bool is_null = false;
-    deserializeTextEscapedAndRawImpl<void, false>(col.getNestedColumnNoMaterialize(), istr, settings, nested, is_null);
+    deserializeTextEscapedAndRawImpl<void, false>(col.getNestedColumn(), istr, settings, nested, is_null);
     safeAppendToNullMap<void>(col, is_null);
 }
 
@@ -587,20 +473,20 @@ bool SerializationNullable::tryDeserializeTextRaw(IColumn & column, ReadBuffer &
 {
     ColumnNullable & col = assert_cast<ColumnNullable &>(column);
     bool is_null = false;
-    return deserializeTextEscapedAndRawImpl<bool, false>(col.getNestedColumnNoMaterialize(), istr, settings, nested, is_null) && safeAppendToNullMap<bool>(col, is_null);
+    return deserializeTextEscapedAndRawImpl<bool, false>(col.getNestedColumn(), istr, settings, nested, is_null) && safeAppendToNullMap<bool>(col, is_null);
 }
 
-bool SerializationNullable::deserializeNullAsDefaultOrNestedTextRaw(IColumn & nested_column, ReadBuffer & istr, const FormatSettings & settings, const SerializationPtr & nested_serialization, const IDataType * nested_type)
+bool SerializationNullable::deserializeNullAsDefaultOrNestedTextRaw(IColumn & nested_column, ReadBuffer & istr, const FormatSettings & settings, const SerializationPtr & nested_serialization)
 {
     bool is_null = false;
-    deserializeTextEscapedAndRawImpl<void, false>(nested_column, istr, settings, nested_serialization, is_null, nested_type);
+    deserializeTextEscapedAndRawImpl<void, false>(nested_column, istr, settings, nested_serialization, is_null);
     return !is_null;
 }
 
-bool SerializationNullable::tryDeserializeNullAsDefaultOrNestedTextRaw(IColumn & nested_column, ReadBuffer & istr, const FormatSettings & settings, const SerializationPtr & nested_serialization, const IDataType * nested_type)
+bool SerializationNullable::tryDeserializeNullAsDefaultOrNestedTextRaw(IColumn & nested_column, ReadBuffer & istr, const FormatSettings & settings, const SerializationPtr & nested_serialization)
 {
     bool is_null = false;
-    return deserializeTextEscapedAndRawImpl<bool, false>(nested_column, istr, settings, nested_serialization, is_null, nested_type);
+    return deserializeTextEscapedAndRawImpl<bool, false>(nested_column, istr, settings, nested_serialization, is_null);
 }
 
 void SerializationNullable::serializeTextQuoted(const IColumn & column, size_t row_num, WriteBuffer & ostr, const FormatSettings & settings) const
@@ -624,7 +510,7 @@ bool SerializationNullable::tryDeserializeNullQuoted(DB::ReadBuffer & istr)
 }
 
 template<typename ReturnType>
-ReturnType deserializeTextQuotedImpl(IColumn & column, ReadBuffer & istr, const FormatSettings & settings, const SerializationPtr & nested, bool & is_null, const IDataType * nested_type = nullptr)
+ReturnType deserializeTextQuotedImpl(IColumn & column, ReadBuffer & istr, const FormatSettings & settings, const SerializationPtr & nested, bool & is_null)
 {
     static constexpr bool throw_exception = std::is_same_v<ReturnType, void>;
 
@@ -652,7 +538,7 @@ ReturnType deserializeTextQuotedImpl(IColumn & column, ReadBuffer & istr, const 
             buf.position() = pos;
             return false;
         };
-        return deserializeImpl<ReturnType>(column, istr, check_for_null, deserialize_nested, is_null, nested_type);
+        return deserializeImpl<ReturnType>(column, istr, check_for_null, deserialize_nested, is_null);
     }
 
     /// We don't have enough data in buffer to check if it's a NULL
@@ -697,10 +583,10 @@ ReturnType deserializeTextQuotedImpl(IColumn & column, ReadBuffer & istr, const 
         throw DB::Exception(
             ErrorCodes::CANNOT_READ_ALL_DATA,
             "Error while parsing Nullable: got an unquoted string {} instead of a number",
-            String(buf.position(), std::min(10uz, buf.available())));
+            String(buf.position(), std::min(10ul, buf.available())));
     };
 
-    return deserializeImpl<ReturnType>(column, peekable_buf, check_for_null, deserialize_nested_with_check, is_null, nested_type);
+    return deserializeImpl<ReturnType>(column, peekable_buf, check_for_null, deserialize_nested_with_check, is_null);
 }
 
 
@@ -708,7 +594,7 @@ void SerializationNullable::deserializeTextQuoted(IColumn & column, ReadBuffer &
 {
     ColumnNullable & col = assert_cast<ColumnNullable &>(column);
     bool is_null = false;
-    deserializeTextQuotedImpl<void>(col.getNestedColumnNoMaterialize(), istr, settings, nested, is_null);
+    deserializeTextQuotedImpl<void>(col.getNestedColumn(), istr, settings, nested, is_null);
     safeAppendToNullMap<void>(col, is_null);
 }
 
@@ -716,24 +602,24 @@ bool SerializationNullable::tryDeserializeTextQuoted(IColumn & column, ReadBuffe
 {
     ColumnNullable & col = assert_cast<ColumnNullable &>(column);
     bool is_null = false;
-    return deserializeTextQuotedImpl<bool>(col.getNestedColumnNoMaterialize(), istr, settings, nested, is_null) && safeAppendToNullMap<bool>(col, is_null);
+    return deserializeTextQuotedImpl<bool>(col.getNestedColumn(), istr, settings, nested, is_null) && safeAppendToNullMap<bool>(col, is_null);
 }
 
-bool SerializationNullable::deserializeNullAsDefaultOrNestedTextQuoted(DB::IColumn & nested_column, DB::ReadBuffer & istr, const DB::FormatSettings & settings, const DB::SerializationPtr & nested_serialization, const IDataType * nested_type)
+bool SerializationNullable::deserializeNullAsDefaultOrNestedTextQuoted(DB::IColumn & nested_column, DB::ReadBuffer & istr, const DB::FormatSettings & settings, const DB::SerializationPtr & nested_serialization)
 {
     bool is_null = false;
-    deserializeTextQuotedImpl<void>(nested_column, istr, settings, nested_serialization, is_null, nested_type);
+    deserializeTextQuotedImpl<void>(nested_column, istr, settings, nested_serialization, is_null);
     return !is_null;
 }
 
-bool SerializationNullable::tryDeserializeNullAsDefaultOrNestedTextQuoted(DB::IColumn & nested_column, DB::ReadBuffer & istr, const DB::FormatSettings & settings, const DB::SerializationPtr & nested_serialization, const IDataType * nested_type)
+bool SerializationNullable::tryDeserializeNullAsDefaultOrNestedTextQuoted(DB::IColumn & nested_column, DB::ReadBuffer & istr, const DB::FormatSettings & settings, const DB::SerializationPtr & nested_serialization)
 {
     bool is_null = false;
-    return deserializeTextQuotedImpl<bool>(nested_column, istr, settings, nested_serialization, is_null, nested_type);
+    return deserializeTextQuotedImpl<bool>(nested_column, istr, settings, nested_serialization, is_null);
 }
 
 template <typename ReturnType>
-ReturnType deserializeWholeTextImpl(IColumn & column, ReadBuffer & istr, const FormatSettings & settings, const SerializationPtr & nested, bool & is_null, const IDataType * nested_type = nullptr)
+ReturnType deserializeWholeTextImpl(IColumn & column, ReadBuffer & istr, const FormatSettings & settings, const SerializationPtr & nested, bool & is_null)
 {
     static constexpr bool throw_exception = std::is_same_v<ReturnType, void>;
 
@@ -765,14 +651,14 @@ ReturnType deserializeWholeTextImpl(IColumn & column, ReadBuffer & istr, const F
         chassert(!buf.hasUnreadData());
     };
 
-    return deserializeImpl<ReturnType>(column, peekable_buf, check_for_null, deserialize_nested, is_null, nested_type);
+    return deserializeImpl<ReturnType>(column, peekable_buf, check_for_null, deserialize_nested, is_null);
 }
 
 void SerializationNullable::deserializeWholeText(IColumn & column, ReadBuffer & istr, const FormatSettings & settings) const
 {
     ColumnNullable & col = assert_cast<ColumnNullable &>(column);
     bool is_null = false;
-    deserializeWholeTextImpl<void>(col.getNestedColumnNoMaterialize(), istr, settings, nested, is_null);
+    deserializeWholeTextImpl<void>(col.getNestedColumn(), istr, settings, nested, is_null);
     safeAppendToNullMap<void>(col, is_null);
 }
 
@@ -780,20 +666,20 @@ bool SerializationNullable::tryDeserializeWholeText(IColumn & column, ReadBuffer
 {
     ColumnNullable & col = assert_cast<ColumnNullable &>(column);
     bool is_null = false;
-    return deserializeWholeTextImpl<bool>(col.getNestedColumnNoMaterialize(), istr, settings, nested, is_null) && safeAppendToNullMap<bool>(col, is_null);
+    return deserializeWholeTextImpl<bool>(col.getNestedColumn(), istr, settings, nested, is_null) && safeAppendToNullMap<bool>(col, is_null);
 }
 
-bool SerializationNullable::deserializeNullAsDefaultOrNestedWholeText(DB::IColumn & nested_column, DB::ReadBuffer & istr, const DB::FormatSettings & settings, const DB::SerializationPtr & nested_serialization, const IDataType * nested_type)
+bool SerializationNullable::deserializeNullAsDefaultOrNestedWholeText(DB::IColumn & nested_column, DB::ReadBuffer & istr, const DB::FormatSettings & settings, const DB::SerializationPtr & nested_serialization)
 {
     bool is_null = false;
-    deserializeWholeTextImpl<void>(nested_column, istr, settings, nested_serialization, is_null, nested_type);
+    deserializeWholeTextImpl<void>(nested_column, istr, settings, nested_serialization, is_null);
     return !is_null;
 }
 
-bool SerializationNullable::tryDeserializeNullAsDefaultOrNestedWholeText(DB::IColumn & nested_column, DB::ReadBuffer & istr, const DB::FormatSettings & settings, const DB::SerializationPtr & nested_serialization, const IDataType * nested_type)
+bool SerializationNullable::tryDeserializeNullAsDefaultOrNestedWholeText(DB::IColumn & nested_column, DB::ReadBuffer & istr, const DB::FormatSettings & settings, const DB::SerializationPtr & nested_serialization)
 {
     bool is_null = false;
-    return deserializeWholeTextImpl<bool>(nested_column, istr, settings, nested_serialization, is_null, nested_type);
+    return deserializeWholeTextImpl<bool>(nested_column, istr, settings, nested_serialization, is_null);
 }
 
 void SerializationNullable::serializeTextCSV(const IColumn & column, size_t row_num, WriteBuffer & ostr, const FormatSettings & settings) const
@@ -832,7 +718,7 @@ bool SerializationNullable::tryDeserializeNullCSV(DB::ReadBuffer & istr, const D
 }
 
 template<typename ReturnType>
-ReturnType deserializeTextCSVImpl(IColumn & column, ReadBuffer & istr, const FormatSettings & settings, const SerializationPtr & nested_serialization, bool & is_null, const IDataType * nested_type = nullptr)
+ReturnType deserializeTextCSVImpl(IColumn & column, ReadBuffer & istr, const FormatSettings & settings, const SerializationPtr & nested_serialization, bool & is_null)
 {
     static constexpr bool throw_exception = std::is_same_v<ReturnType, void>;
 
@@ -861,7 +747,7 @@ ReturnType deserializeTextCSVImpl(IColumn & column, ReadBuffer & istr, const For
             buf.position() = pos;
             return false;
         };
-        return deserializeImpl<ReturnType>(column, istr, check_for_null, deserialize_nested, is_null, nested_type);
+        return deserializeImpl<ReturnType>(column, istr, check_for_null, deserialize_nested, is_null);
     }
 
     /// We don't have enough data in buffer to check if it's a null.
@@ -921,8 +807,7 @@ ReturnType deserializeTextCSVImpl(IColumn & column, ReadBuffer & istr, const For
                                        "format_csv_delimiter, '\\r' or '\\n' may not work correctly for large input.");
 
         WriteBufferFromOwnString parsed_value;
-        if (!nested_column.empty())
-            nested_serialization->serializeTextCSV(nested_column, nested_column.size() - 1, parsed_value, settings);
+        nested_serialization->serializeTextCSV(nested_column, nested_column.size() - 1, parsed_value, settings);
         throw DB::Exception(ErrorCodes::CANNOT_READ_ALL_DATA, "Error while parsing \"{}{}\" as Nullable"
                                    " at position {}: got \"{}\", which was deserialized as \"{}\". "
                                    "It seems that input data is ill-formatted.",
@@ -931,7 +816,7 @@ ReturnType deserializeTextCSVImpl(IColumn & column, ReadBuffer & istr, const For
                                    istr.count(), std::string(pos, buf.position() - pos), parsed_value.str());
     };
 
-    return deserializeImpl<ReturnType>(column, peekable_buf, check_for_null, deserialize_nested_with_check, is_null, nested_type);
+    return deserializeImpl<ReturnType>(column, peekable_buf, check_for_null, deserialize_nested_with_check, is_null);
 }
 
 /// A Nullable(Tuple) value is written as a single CSV field (see serializeTextCSV), so it must be
@@ -954,7 +839,7 @@ void SerializationNullable::deserializeTextCSV(IColumn & column, ReadBuffer & is
     std::optional<FormatSettings> settings_storage;
     adjustCSVSettingsForNullableTuple(nested, settings, settings_storage);
     const FormatSettings & effective_settings = settings_storage ? *settings_storage : settings;
-    deserializeTextCSVImpl<void>(col.getNestedColumnNoMaterialize(), istr, effective_settings, nested, is_null);
+    deserializeTextCSVImpl<void>(col.getNestedColumn(), istr, effective_settings, nested, is_null);
     safeAppendToNullMap<void>(col, is_null);
 }
 
@@ -965,20 +850,20 @@ bool SerializationNullable::tryDeserializeTextCSV(IColumn & column, ReadBuffer &
     std::optional<FormatSettings> settings_storage;
     adjustCSVSettingsForNullableTuple(nested, settings, settings_storage);
     const FormatSettings & effective_settings = settings_storage ? *settings_storage : settings;
-    return deserializeTextCSVImpl<bool>(col.getNestedColumnNoMaterialize(), istr, effective_settings, nested, is_null) && safeAppendToNullMap<bool>(col, is_null);
+    return deserializeTextCSVImpl<bool>(col.getNestedColumn(), istr, effective_settings, nested, is_null) && safeAppendToNullMap<bool>(col, is_null);
 }
 
-bool SerializationNullable::deserializeNullAsDefaultOrNestedTextCSV(DB::IColumn & nested_column, DB::ReadBuffer & istr, const DB::FormatSettings & settings, const DB::SerializationPtr & nested_serialization, const IDataType * nested_type)
+bool SerializationNullable::deserializeNullAsDefaultOrNestedTextCSV(DB::IColumn & nested_column, DB::ReadBuffer & istr, const DB::FormatSettings & settings, const DB::SerializationPtr & nested_serialization)
 {
     bool is_null = false;
-    deserializeTextCSVImpl<void>(nested_column, istr, settings, nested_serialization, is_null, nested_type);
+    deserializeTextCSVImpl<void>(nested_column, istr, settings, nested_serialization, is_null);
     return !is_null;
 }
 
-bool SerializationNullable::tryDeserializeNullAsDefaultOrNestedTextCSV(DB::IColumn & nested_column, DB::ReadBuffer & istr, const DB::FormatSettings & settings, const DB::SerializationPtr & nested_serialization, const IDataType * nested_type)
+bool SerializationNullable::tryDeserializeNullAsDefaultOrNestedTextCSV(DB::IColumn & nested_column, DB::ReadBuffer & istr, const DB::FormatSettings & settings, const DB::SerializationPtr & nested_serialization)
 {
     bool is_null = false;
-    return deserializeTextCSVImpl<bool>(nested_column, istr, settings, nested_serialization, is_null, nested_type);
+    return deserializeTextCSVImpl<bool>(nested_column, istr, settings, nested_serialization, is_null);
 }
 
 void SerializationNullable::serializeTextHive(const IColumn & column, size_t row_num, WriteBuffer & ostr, const FormatSettings & settings) const
@@ -1056,7 +941,7 @@ bool SerializationNullable::tryDeserializeNullJSON(DB::ReadBuffer & istr)
 }
 
 template<typename ReturnType>
-ReturnType deserializeTextJSONImpl(IColumn & column, ReadBuffer & istr, const FormatSettings & settings, const SerializationPtr & nested, bool & is_null, const IDataType * nested_type = nullptr)
+ReturnType deserializeTextJSONImpl(IColumn & column, ReadBuffer & istr, const FormatSettings & settings, const SerializationPtr & nested, bool & is_null)
 {
     auto check_for_null = [](ReadBuffer & buf){ return checkStringByFirstCharacterAndAssertTheRest("null", buf); };
     auto deserialize_nested = [&nested, &settings](IColumn & nested_column, ReadBuffer & buf)
@@ -1066,14 +951,14 @@ ReturnType deserializeTextJSONImpl(IColumn & column, ReadBuffer & istr, const Fo
         nested->deserializeTextJSON(nested_column, buf, settings);
     };
 
-    return deserializeImpl<ReturnType>(column, istr, check_for_null, deserialize_nested, is_null, nested_type);
+    return deserializeImpl<ReturnType>(column, istr, check_for_null, deserialize_nested, is_null);
 }
 
 void SerializationNullable::deserializeTextJSON(IColumn & column, ReadBuffer & istr, const FormatSettings & settings) const
 {
     ColumnNullable & col = assert_cast<ColumnNullable &>(column);
     bool is_null = false;
-    deserializeTextJSONImpl<void>(col.getNestedColumnNoMaterialize(), istr, settings, nested, is_null);
+    deserializeTextJSONImpl<void>(col.getNestedColumn(), istr, settings, nested, is_null);
     safeAppendToNullMap<void>(col, is_null);
 }
 
@@ -1081,20 +966,20 @@ bool SerializationNullable::tryDeserializeTextJSON(IColumn & column, ReadBuffer 
 {
     ColumnNullable & col = assert_cast<ColumnNullable &>(column);
     bool is_null = false;
-    return deserializeTextJSONImpl<bool>(col.getNestedColumnNoMaterialize(), istr, settings, nested, is_null) && safeAppendToNullMap<bool>(col, is_null);
+    return deserializeTextJSONImpl<bool>(col.getNestedColumn(), istr, settings, nested, is_null) && safeAppendToNullMap<bool>(col, is_null);
 }
 
-bool SerializationNullable::deserializeNullAsDefaultOrNestedTextJSON(DB::IColumn & nested_column, DB::ReadBuffer & istr, const DB::FormatSettings & settings, const DB::SerializationPtr & nested_serialization, const IDataType * nested_type)
+bool SerializationNullable::deserializeNullAsDefaultOrNestedTextJSON(DB::IColumn & nested_column, DB::ReadBuffer & istr, const DB::FormatSettings & settings, const DB::SerializationPtr & nested_serialization)
 {
     bool is_null = false;
-    deserializeTextJSONImpl<void>(nested_column, istr, settings, nested_serialization, is_null, nested_type);
+    deserializeTextJSONImpl<void>(nested_column, istr, settings, nested_serialization, is_null);
     return !is_null;
 }
 
-bool SerializationNullable::tryDeserializeNullAsDefaultOrNestedTextJSON(DB::IColumn & nested_column, DB::ReadBuffer & istr, const DB::FormatSettings & settings, const DB::SerializationPtr & nested_serialization, const IDataType * nested_type)
+bool SerializationNullable::tryDeserializeNullAsDefaultOrNestedTextJSON(DB::IColumn & nested_column, DB::ReadBuffer & istr, const DB::FormatSettings & settings, const DB::SerializationPtr & nested_serialization)
 {
     bool is_null = false;
-    return deserializeTextJSONImpl<bool>(nested_column, istr, settings, nested_serialization, is_null, nested_type);
+    return deserializeTextJSONImpl<bool>(nested_column, istr, settings, nested_serialization, is_null);
 }
 
 void SerializationNullable::serializeTextXML(const IColumn & column, size_t row_num, WriteBuffer & ostr, const FormatSettings & settings) const
