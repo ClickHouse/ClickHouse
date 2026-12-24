@@ -575,7 +575,7 @@ CheckResult ReplicatedMergeTreePartCheckThread::checkPartAndFix(
             if (handled_lost_part)
                 break;
 
-            /// We failed to create empty part, need retry
+            /// We failed to create empty part, or the quorum write for the part is still pending, need retry
             constexpr time_t retry_after_seconds = 30;
             if (recheck_after)
                 *recheck_after = retry_after_seconds;
@@ -613,17 +613,20 @@ bool ReplicatedMergeTreePartCheckThread::onPartIsLostForever(const String & part
     {
         auto zookeeper = storage.getZooKeeper();
 
+        /// The pending state must be checked before the failed state: another replica removes the pending quorum node
+        /// and creates the failed-quorum marker atomically, so with this order the transition between the two reads
+        /// is still noticed by the second read, and a part with a failed quorum is never mistaken for an ordinary lost part.
+        if (storage.isQuorumWritePendingForPart(part_name, zookeeper))
+        {
+            /// Returning false makes the caller schedule a recheck of this part.
+            LOG_INFO(log, "Quorum write for part {} is still pending, will recheck later.", part_name);
+            return false;
+        }
+
         if (storage.isQuorumFailedForPart(part_name, zookeeper))
         {
             LOG_INFO(log, "Part {} has failed quorum, will not create empty part.", part_name);
             storage.queue.removeFailedQuorumPart(lost_part_info);
-            return true;
-        }
-
-        if (storage.isQuorumWritePendingForPart(part_name, zookeeper))
-        {
-            LOG_INFO(log, "Quorum write for part {} is still pending, will recheck later.", part_name);
-            enqueuePart(part_name, 30);
             return true;
         }
     }

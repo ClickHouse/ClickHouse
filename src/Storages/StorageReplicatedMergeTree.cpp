@@ -2842,7 +2842,11 @@ bool StorageReplicatedMergeTree::executeLogEntry(LogEntry & entry)
 
     /// Perhaps we don't need this part, because during write with quorum, the quorum has failed
     /// (see below about `/quorum/failed_parts`).
-    if (entry.quorum && isQuorumFailedForPart(entry.new_part_name, getZooKeeper()))
+    /// A `GET_PART` entry without a source replica is a repair fetch created by `removePartAndEnqueueFetch`. It has no
+    /// `quorum` even if it replaced the original quorum fetch, so check the failed-quorum marker for it as well:
+    /// otherwise it would retry forever for a part that no replica is going to have.
+    bool is_repair_fetch = entry.type == LogEntry::GET_PART && entry.source_replica.empty();
+    if ((entry.quorum || is_repair_fetch) && isQuorumFailedForPart(entry.new_part_name, getZooKeeper()))
     {
         LOG_DEBUG(log, "Skipping action for part {} because quorum for that part was failed.", entry.new_part_name);
         queue.removeFailedQuorumPart(MergeTreePartInfo::fromPartName(entry.new_part_name, format_version));
@@ -12701,26 +12705,22 @@ bool StorageReplicatedMergeTree::checkIfDetachedPartitionExists(const String & p
 
 bool StorageReplicatedMergeTree::isQuorumFailedForPart(const String & part_name, const zkutil::ZooKeeperPtr & zookeeper) const
 {
-    return zookeeper->exists(fs::path(zookeeper_path) / "quorum" / "failed_parts" / part_name);
+    return zookeeper->exists(zkutil::joinZooKeeperPath(zookeeper_path, "quorum", "failed_parts", part_name));
 }
 
 bool StorageReplicatedMergeTree::isQuorumWritePendingForPart(const String & part_name, const zkutil::ZooKeeperPtr & zookeeper) const
 {
     String quorum_str;
-    const String quorum_unparallel_path = fs::path(zookeeper_path) / "quorum" / "status";
-    const String quorum_parallel_path = fs::path(zookeeper_path) / "quorum" / "parallel" / part_name;
+    const String quorum_parallel_path = zkutil::joinZooKeeperPath(zookeeper_path, "quorum", "parallel", part_name);
+    const String quorum_unparallel_path = zkutil::joinZooKeeperPath(zookeeper_path, "quorum", "status");
 
-    if (zookeeper->tryGet(quorum_unparallel_path, quorum_str))
-    {
-        ReplicatedMergeTreeQuorumEntry quorum_entry(quorum_str);
-        return quorum_entry.part_name == part_name;
-    }
+    /// `/quorum/status` may belong to another (sequential) insert while this part has a parallel quorum,
+    /// so a mismatching sequential entry must not hide the parallel one.
+    if (zookeeper->tryGet(quorum_parallel_path, quorum_str) && ReplicatedMergeTreeQuorumEntry(quorum_str).part_name == part_name)
+        return true;
 
-    if (zookeeper->tryGet(quorum_parallel_path, quorum_str))
-    {
-        ReplicatedMergeTreeQuorumEntry quorum_entry(quorum_str);
-        return quorum_entry.part_name == part_name;
-    }
+    if (zookeeper->tryGet(quorum_unparallel_path, quorum_str) && ReplicatedMergeTreeQuorumEntry(quorum_str).part_name == part_name)
+        return true;
 
     return false;
 }
