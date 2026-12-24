@@ -6,6 +6,9 @@
 #include <IO/Protobuf/ProtobufZeroCopyInputStreamFromReadBuffer.h>
 #include <IO/ReadBuffer.h>
 
+#include <algorithm>
+#include <limits>
+
 
 namespace DB
 {
@@ -26,7 +29,8 @@ bool ProtobufZeroCopyInputStreamFromReadBuffer::Next(const void ** data, int * s
     if (in->eof())
         return false;
     *data = in->position();
-    *size = static_cast<int>(in->available());
+    /// A buffer can be longer than `int` holds, for example a snappy block, which is decompressed as a whole.
+    *size = static_cast<int>(std::min<size_t>(in->available(), std::numeric_limits<int>::max()));
     in->position() += *size;
     return true;
 }
