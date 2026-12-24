@@ -133,6 +133,7 @@ namespace ErrorCodes
     extern const int NETWORK_ERROR;
     extern const int BAD_ARGUMENTS;
     extern const int CANNOT_EXTRACT_TABLE_STRUCTURE;
+    extern const int CANNOT_DETECT_FORMAT;
     extern const int LOGICAL_ERROR;
     extern const int SUPPORT_IS_DISABLED;
 }
@@ -273,7 +274,8 @@ IStorageURLBase::IStorageURLBase(
     ASTPtr partition_by_,
     bool distributed_processing_,
     const RemoteDescriptionCaller & glob_caller_,
-    bool check_redirect_access_)
+    bool check_redirect_access_,
+    bool is_replayed_definition_)
     : IStorage(table_id_)
     , uri(uri_)
     , compression_method(chooseCompressionMethod(parseURI(uri_).getPath(), compression_method_))
@@ -305,8 +307,23 @@ IStorageURLBase::IStorageURLBase(
     else
     {
         if (format_name == "auto")
-            format_name
-                = getTableStructureAndFormatFromData(uri, compression_method, headers, format_settings, context_, glob_caller, check_redirect_access).second;
+        {
+            try
+            {
+                format_name = getTableStructureAndFormatFromData(
+                    uri, compression_method, headers, format_settings, context_, glob_caller, check_redirect_access).second;
+            }
+            catch (...)
+            {
+                /// A stored definition loads with the format unresolved; its reads and writes detect it again (see `checkFormatResolved`).
+                if (!is_replayed_definition_)
+                    throw;
+                tryLogCurrentException(
+                    getLogger("StorageURL"),
+                    fmt::format("Cannot detect the format of table {}, it stays unresolved", table_id_.getNameForLogs()),
+                    LogsLevel::warning);
+            }
+        }
 
         /// We don't allow special columns in URL storage.
         if (!columns_.hasOnlyOrdinary())
@@ -314,7 +331,8 @@ IStorageURLBase::IStorageURLBase(
         storage_metadata.setColumns(columns_);
     }
 
-    supports_prewhere = FormatFactory::instance().checkIfFormatSupportsPrewhere(format_name, context_, format_settings);
+    if (format_name != "auto")
+        supports_prewhere = FormatFactory::instance().checkIfFormatSupportsPrewhere(format_name, context_, format_settings);
 
     storage_metadata.setConstraints(constraints_);
     storage_metadata.setComment(comment);
@@ -362,7 +380,7 @@ namespace
         const auto & current_trace_context = OpenTelemetry::CurrentContext();
         if (current_trace_context.isTraceEnabled())
         {
-            /// The user headers are checked in the `StorageURL` constructor; `tracestate` comes from the client as is.
+            /// The user headers are checked per request in `getFirstAvailableURIAndReadBuffer`; `tracestate` comes from the client as is.
             HTTPHeaderEntries trace_headers{{"traceparent", current_trace_context.composeTraceparentHeader()}};
             if (!current_trace_context.tracestate.empty())
                 trace_headers.emplace_back("tracestate", current_trace_context.tracestate);
@@ -1399,8 +1417,9 @@ std::pair<Poco::URI, std::unique_ptr<ReadWriteBufferFromHTTP>> StorageURLSource:
         for (const auto & [param, value] : params)
             request_uri.addQueryParameter(param, value);
 
-        /// Not inside the `try` below: a forbidden option must fail the read, not fall through to the next one.
+        /// Not inside the `try` below: a forbidden header must fail the read, not fall through to the next option.
         setCredentialsFromURL(credentials, request_uri, context_->getHTTPHeaderFilter());
+        context_->getHTTPHeaderFilter().checkHeaders(headers);
 
         const auto & settings = context_->getSettingsRef();
 
@@ -1566,6 +1585,9 @@ void StorageURLSink::initBuffers()
 {
     if (write_buf)
         return;
+
+    /// Per request: the table keeps its headers, and <http_forbid_headers> can change after it was created.
+    context->getHTTPHeaderFilter().checkHeaders(headers);
 
     std::string content_type = FormatFactory::instance().getContentType(format, format_settings);
     std::string content_encoding = toContentEncodingName(compression_method);
@@ -2138,7 +2160,22 @@ IStorage::ColumnSizeByName IStorageURLBase::getColumnSizes() const
 
 bool IStorageURLBase::prefersLargeBlocks() const
 {
-    return FormatFactory::instance().checkIfOutputFormatPrefersLargeBlocks(format_name);
+    /// Asked before `write`, which refuses a table whose format is unresolved.
+    return format_name != "auto" && FormatFactory::instance().checkIfOutputFormatPrefersLargeBlocks(format_name);
+}
+
+void IStorageURLBase::checkFormatResolved(const ContextPtr & context) const
+{
+    if (format_name != "auto")
+        return;
+
+    /// Throws the reason why the detection failed when the table was loaded.
+    getTableStructureAndFormatFromData(uri, compression_method, headers, format_settings, context, glob_caller, check_redirect_access);
+    throw Exception(
+        ErrorCodes::CANNOT_DETECT_FORMAT,
+        "The format of table {0} was not detected when the table was loaded. "
+        "It can be detected now: run DETACH TABLE {0} and ATTACH TABLE {0}",
+        getStorageID().getFullTableName());
 }
 
 bool IStorageURLBase::parallelizeOutputAfterReading(ContextPtr context) const
@@ -2304,6 +2341,8 @@ void IStorageURLBase::read(
     size_t max_block_size,
     size_t num_streams)
 {
+    checkFormatResolved(local_context);
+
     if (distributed_processing && local_context->getSettingsRef()[Setting::max_streams_for_files_processing_in_cluster_functions])
         num_streams = clampClusterFunctionNumStreams(
             local_context->getSettingsRef()[Setting::max_streams_for_files_processing_in_cluster_functions]);
@@ -2564,6 +2603,8 @@ void StorageURLWithFailover::read(
 
 SinkToStoragePtr IStorageURLBase::write(const ASTPtr & query, const StorageMetadataPtr & metadata_snapshot, ContextPtr context, bool /*async_insert*/)
 {
+    checkFormatResolved(context);
+
     const String write_method = http_method.empty() ? Poco::Net::HTTPRequest::HTTP_POST : http_method;
 
     bool has_wildcards = uri.contains(PartitionedSink::PARTITION_ID_WILDCARD);
@@ -2674,11 +2715,14 @@ StorageURL::StorageURL(
         partition_by_,
         distributed_processing_,
         glob_caller_,
-        check_redirect_access_)
+        check_redirect_access_,
+        is_replayed_definition_)
     , is_replayed_definition(is_replayed_definition_)
 {
     context_->getRemoteHostFilter().checkURL(parseURI(uri));
-    context_->getHTTPHeaderFilter().checkHeaders(headers);
+    /// Skipped for a stored definition so that a forbidden header does not stop the table from loading; requests check it.
+    if (!is_replayed_definition)
+        context_->getHTTPHeaderFilter().checkHeaders(headers);
 }
 
 

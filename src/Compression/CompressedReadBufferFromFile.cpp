@@ -1,16 +1,91 @@
 
 #include <Compression/CompressedReadBufferFromFile.h>
 
+#include <Compression/CompressionInfo.h>
+#include <Compression/ZstdIncrementalDecompressor.h>
+#include <Common/ProfileEvents.h>
 #include <Common/logger_useful.h>
 #include <IO/WriteHelpers.h>
 #include <IO/ByteRangeSet.h>
+#include <IO/AsynchronousReadBufferFromFileDescriptor.h>
+#include <IO/MMapReadBufferFromFileDescriptor.h>
+#include <IO/MMapReadBufferFromFileWithCache.h>
+#include <IO/ReadBufferFromFileDescriptor.h>
 
+
+namespace ProfileEvents
+{
+    extern const Event CompressedReadBufferBlocks;
+    extern const Event CompressedReadBufferBytes;
+}
 
 namespace DB
 {
 namespace ErrorCodes
 {
     extern const int SEEK_POSITION_OUT_OF_BOUND;
+}
+
+bool CompressedReadBufferFromFile::startPartialDecompression(size_t size_decompressed, size_t size_compressed_without_checksum, size_t min_bytes)
+{
+    if (!codec || codec->getMethodByte() != static_cast<uint8_t>(CompressionMethodByte::ZSTD)
+        || min_bytes + ZstdIncrementalDecompressor::max_block_size >= size_decompressed)
+        return false;
+
+    const UInt8 header_size = ICompressionCodec::getHeaderSize();
+    if (size_compressed_without_checksum <= header_size)
+        return false;
+
+    const char * frame = compressed_buffer + header_size;
+    const size_t frame_size = size_compressed_without_checksum - header_size;
+    if (!partial_decompressor)
+        partial_decompressor = std::make_unique<ZstdIncrementalDecompressor>();
+    if (!partial_decompressor->start(frame, frame_size, memory.data(), size_decompressed))
+        return false;
+
+    /// `readCompressedData` either copies the block to `own_compressed_buffer` after the checksum or uses it in `file_in`'s buffer.
+    partial_source_in_file_in = !file_in_keeps_returned_data && compressed_buffer != own_compressed_buffer.data() + sizeof(Checksum);
+
+    ProfileEvents::increment(ProfileEvents::CompressedReadBufferBlocks);
+    continuePartialDecompression(min_bytes);
+    return true;
+}
+
+bool CompressedReadBufferFromFile::partialDecompressionInProgress() const
+{
+    return partial_decompressor && partial_decompressor->inProgress();
+}
+
+void CompressedReadBufferFromFile::continuePartialDecompression(size_t min_bytes)
+{
+    const size_t decompressed_before = partial_decompressor->decompressedBytes();
+    const size_t decompressed = partial_decompressor->decompressAtLeast(min_bytes);
+    ProfileEvents::increment(ProfileEvents::CompressedReadBufferBytes, decompressed - decompressed_before);
+    working_buffer = WorkingBuffer::fromPaddedStorage(memory, 0, decompressed);
+}
+
+void CompressedReadBufferFromFile::detachPartialDecompressionSource()
+{
+    if (!partial_source_in_file_in || !partialDecompressionInProgress())
+        return;
+
+    const size_t size = partial_decompressor->remainingSourceSize();
+    own_compressed_buffer.resize(size);
+    memcpy(own_compressed_buffer.data(), partial_decompressor->remainingSource(), size);
+    own_compressed_buffer_header_init = false;
+    partial_decompressor->relocateSource(own_compressed_buffer.data());
+    partial_source_in_file_in = false;
+}
+
+/// Whether the data that `in` has returned stays valid until `in` is read or seeked again, also across `prefetch`,
+/// `setReadUntilPosition`, `setReadUntilEnd` and `setRequestMap`: the local file buffers do not override the last three,
+/// and their `prefetch` reads into another buffer or only advises the OS. Other buffers may release their data there.
+static bool keepsReturnedData(const ReadBufferFromFileBase & in)
+{
+    return dynamic_cast<const ReadBufferFromFileDescriptor *>(&in)
+        || dynamic_cast<const AsynchronousReadBufferFromFileDescriptor *>(&in)
+        || dynamic_cast<const MMapReadBufferFromFileDescriptor *>(&in)
+        || dynamic_cast<const MMapReadBufferFromFileWithCache *>(&in);
 }
 
 /// Cached: `getLogger` takes a process-global mutex, and these buffers are created per column stream
@@ -25,6 +100,17 @@ bool CompressedReadBufferFromFile::nextImpl()
 {
     try
     {
+        if (partialDecompressionInProgress())
+        {
+            /// `working_buffer` keeps the beginning of the block (ZSTD needs it as the history): skip the old part,
+            /// which `next` has already added to `bytes`.
+            const size_t old_size = working_buffer.size();
+            continuePartialDecompression(old_size + 1);
+            bytes -= old_size;
+            nextimpl_working_buffer_offset = old_size;
+            return true;
+        }
+
         size_t size_decompressed = 0;
         size_t size_compressed_without_checksum = 0;
         const size_t block_offset = ranges_read ? file_in.getPosition() : 0;
@@ -64,6 +150,7 @@ CompressedReadBufferFromFile::CompressedReadBufferFromFile(std::unique_ptr<ReadB
     : BufferWithOwnMemory<ReadBuffer>(0)
     , p_file_in(std::move(buf))
     , file_in(*p_file_in)
+    , file_in_keeps_returned_data(keepsReturnedData(file_in))
     , log(getCompressedReadBufferFromFileLogger(), /* allowed_count */ 1, /* interval */ 1)
 {
     compressed_in = &file_in;
@@ -71,9 +158,12 @@ CompressedReadBufferFromFile::CompressedReadBufferFromFile(std::unique_ptr<ReadB
     LOG_TEST(log, "Decompressing {}", file_in.getFileName());
 }
 
+CompressedReadBufferFromFile::~CompressedReadBufferFromFile() = default;
+
 
 void CompressedReadBufferFromFile::prefetch(Priority priority)
 {
+    detachPartialDecompressionSource();
     file_in.prefetch(priority);
 }
 
@@ -81,6 +171,21 @@ void CompressedReadBufferFromFile::prefetch(Priority priority)
 void CompressedReadBufferFromFile::seek(size_t offset_in_compressed_file, size_t offset_in_decompressed_block)
 {
     chassert(size_compressed || working_buffer.empty());
+
+    if (partialDecompressionInProgress())
+    {
+        if (size_compressed && offset_in_compressed_file == file_in.getPosition() - size_compressed)
+        {
+            if (offset_in_decompressed_block > working_buffer.size())
+            {
+                const size_t pos_offset = offset();
+                continuePartialDecompression(offset_in_decompressed_block);
+                pos = working_buffer.begin() + pos_offset;
+            }
+        }
+        else
+            partial_decompressor->reset();
+    }
 
     /// Nothing to do if we already at required position
     if (!size_compressed && static_cast<size_t>(file_in.getPosition()) == offset_in_compressed_file && /// correct position in compressed file
@@ -132,6 +237,14 @@ size_t CompressedReadBufferFromFile::readBigWithPadding(char * to, size_t n, siz
         /// If you need to read more - we will, if possible, decompress at once to `to`.
         while (bytes_read < n)
         {
+            if (partialDecompressionInProgress())
+            {
+                if (!next())
+                    return bytes_read;
+                bytes_read += read(to + bytes_read, std::min(available(), n - bytes_read));
+                continue;
+            }
+
             size_t size_decompressed = 0;
             size_t size_compressed_without_checksum = 0;
 
@@ -205,9 +318,13 @@ size_t CompressedReadBufferFromFile::readBigWithPadding(char * to, size_t n, siz
                 /// This is for clang static analyzer.
                 chassert(size_decompressed + additional_size_at_the_end_of_buffer > 0);
                 memory.resize(size_decompressed + additional_size_at_the_end_of_buffer);
-                working_buffer = WorkingBuffer::fromPaddedStorage(memory, 0, size_decompressed);
-                // Asynchronous mode can be set here because working_buffer wouldn't be overwritten any more since this is the last block.
-                decompress(working_buffer, size_decompressed, size_compressed_without_checksum);
+
+                if (!startPartialDecompression(size_decompressed, size_compressed_without_checksum, n - bytes_read))
+                {
+                    working_buffer = WorkingBuffer::fromPaddedStorage(memory, 0, size_decompressed);
+                    // Asynchronous mode can be set here because working_buffer wouldn't be overwritten any more since this is the last block.
+                    decompress(working_buffer, size_decompressed, size_compressed_without_checksum);
+                }
 
                 /// Read partial data from last block.
                 pos = working_buffer.begin();
@@ -226,8 +343,21 @@ size_t CompressedReadBufferFromFile::readBigWithPadding(char * to, size_t n, siz
 }
 
 
+void CompressedReadBufferFromFile::setReadUntilPosition(size_t position)
+{
+    detachPartialDecompressionSource();
+    file_in.setReadUntilPosition(position);
+}
+
+void CompressedReadBufferFromFile::setReadUntilEnd()
+{
+    detachPartialDecompressionSource();
+    file_in.setReadUntilEnd();
+}
+
 void CompressedReadBufferFromFile::setRequestMap(ByteRangeSet ranges)
 {
+    detachPartialDecompressionSource();
     file_in.setRequestMap(std::move(ranges));
 }
 
