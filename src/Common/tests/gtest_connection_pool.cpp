@@ -793,42 +793,6 @@ TEST_F(ConnectionPoolTest, ConnectionInfoClearedWhenReconnectFails)
     }
 }
 
-/// When the first write of a request header fails, the session writes it again over a new connection, unless the request has a
-/// send check: the check would not run before that write.
-TEST_F(ConnectionPoolTest, RequestWithSendCheckIsNotResentOverNewConnection)
-{
-    struct FailFirstWrite : Poco::Net::IHTTPSessionDataHooks
-    {
-        bool failed = false;
-        void atStart(int) override
-        {
-            if (!std::exchange(failed, true))
-                throw Poco::Net::ConnectionResetException("Injected failure of the first write");
-        }
-        void atFinish(int) override {}
-        void atFail() override {}
-    };
-
-    const auto port = Poco::URI(getServerUrl()).getPort();
-    size_t checks = 0;
-    auto send = [&](bool with_check)
-    {
-        Poco::Net::HTTPClientSession session("127.0.0.1", port);
-        session.setKeepAlive(true);
-        session.setSendDataHooks(std::make_shared<FailFirstWrite>());
-        Poco::Net::HTTPRequest request(Poco::Net::HTTPRequest::HTTP_GET, "/", Poco::Net::HTTPRequest::HTTP_1_1);
-        if (with_check)
-            request.setSendCheck([&] { ++checks; });
-        session.sendRequestHeaders(request);
-    };
-
-    /// Without a check the header goes out over a new connection.
-    ASSERT_NO_THROW(send(false));
-    /// With a check the failure reaches the caller, whose retry builds and checks a new request.
-    ASSERT_THROW(send(true), Poco::Net::ConnectionResetException);
-    ASSERT_EQ(1, checks);
-}
-
 /// The pool is shared with everything that speaks HTTP - `StorageURL`, dictionary sources, the
 /// proxy resolver, the REST catalogs, the SDKs' credential refreshes - and none of that logs to
 /// `system.blob_storage_log`. A request they make must not be left in the slot for the next blob

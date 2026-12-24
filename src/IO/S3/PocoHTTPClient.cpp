@@ -748,7 +748,18 @@ void PocoHTTPClient::makeRequestInternalImpl(
             }
 
             if (http_header_filter)
-                poco_request.setSendCheck([this] { http_header_filter->checkHeaders(headers_to_check); });
+            {
+                try
+                {
+                    http_header_filter->checkHeaders(headers_to_check);
+                }
+                catch (...)
+                {
+                    /// The pool must not keep an open connection that has not sent a request: the server may wait for it.
+                    session->reset();
+                    throw;
+                }
+            }
 
             const Poco::Net::HTTPHeaderLimits response_header_limits{
                 .fields = static_cast<int>(http_max_fields),

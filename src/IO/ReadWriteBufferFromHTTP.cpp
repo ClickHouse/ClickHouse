@@ -172,13 +172,6 @@ void ReadWriteBufferFromHTTP::prepareRequest(Poco::Net::HTTPRequest & request, s
 
     if (!credentials.getUsername().empty())
         credentials.authenticate(request);
-
-    if (http_header_filter)
-        request.setSendCheck([this]
-        {
-            http_header_filter->checkHeaders(headers_to_check);
-            http_header_filter->checkBasicCredentials(credentials);
-        });
 }
 
 std::optional<size_t> ReadWriteBufferFromHTTP::tryGetFileSize()
@@ -358,6 +351,21 @@ ReadWriteBufferFromHTTP::CallResult ReadWriteBufferFromHTTP::callImpl(
     /// Connecting and sending use up some of the time.
     if (deadline)
         setTimeouts(*session, getTimeoutsForTry());
+
+    if (http_header_filter)
+    {
+        try
+        {
+            http_header_filter->checkHeaders(headers_to_check);
+            http_header_filter->checkBasicCredentials(credentials);
+        }
+        catch (...)
+        {
+            /// The pool must not keep an open connection that has not sent a request: the server may wait for it.
+            session->reset();
+            throw;
+        }
+    }
 
     ProfileEvents::increment(ProfileEvents::ReadWriteBufferFromHTTPRequestsSent);
 
