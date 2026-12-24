@@ -150,6 +150,14 @@ public:
                 {
                     const auto & column_node = node->as<ColumnNode &>();
                     result = column_node.getColumnName();
+                    if (naming_index_hint)
+                    {
+                        /// A MergeTree shard skips collecting columns used only by `indexHint`. Use the same
+                        /// qualified name as the initiator without adding the column to the read list.
+                        auto source = column_node.getColumnSourceOrNull();
+                        if (source && source->getNodeType() == QueryTreeNodeType::TABLE && !source->getAlias().empty())
+                            result = backQuoteIfNeed(source->getAlias()) + "." + backQuoteIfNeed(result);
+                    }
                 }
 
                 break;
@@ -367,7 +375,16 @@ public:
                     else
                     {
                         const auto & function_argument_node = function_arguments_nodes[i];
-                        function_argument_name = calculateActionNodeName(function_argument_node);
+                        if (use_column_identifier_as_action_node_name && !naming_index_hint && function_node.getFunctionName() == "indexHint")
+                        {
+                            /// Keep these names separate from the inputs of the hint's own index analysis DAG.
+                            QueryTreeNodeToName hint_names;
+                            ActionNodeNameHelper hint_helper(hint_names, planner_context, true);
+                            hint_helper.naming_index_hint = true;
+                            function_argument_name = hint_helper.calculateActionNodeName(function_argument_node);
+                        }
+                        else
+                            function_argument_name = calculateActionNodeName(function_argument_node);
                     }
 
                     buffer << function_argument_name;
@@ -544,6 +561,7 @@ private:
     std::unordered_map<QueryTreeNodePtr, std::string> & node_to_name;
     const PlannerContext & planner_context;
     bool use_column_identifier_as_action_node_name = true;
+    bool naming_index_hint = false;
 };
 
 class ActionsScopeNode
