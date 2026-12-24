@@ -54,6 +54,7 @@ public:
         Poco::JSON::Object::Ptr metadata_object_,
         const PersistentTableComponents & persistent_table_components_,
         ObjectStoragePtr object_storage_,
+        std::shared_ptr<ExternalStorageCache> external_storages_,
         ContextPtr context_,
         SharedHeader sample_block_,
         String write_format_,
@@ -148,6 +149,7 @@ private:
     Poco::JSON::Object::Ptr metadata_object;
     const PersistentTableComponents & persistent_table_components;
     ObjectStoragePtr object_storage;
+    std::shared_ptr<ExternalStorageCache> external_storages;
     ContextPtr context;
     SharedHeader sample_block;
     String write_format;

@@ -7,6 +7,7 @@
 #include <Poco/JSON/Array.h>
 #include <Poco/JSON/Object.h>
 #include <Common/UniqueLock.h>
+#include <Common/maskURIPassword.h>
 
 #if USE_AVRO
 
@@ -686,12 +687,16 @@ String AvroForIcebergDeserializer::formatRowAsJSON(const ColumnsWithTypeAndName 
     WriteBufferFromOwnString buf;
     FormatSettings settings;
     settings.write_statistics = false;
+    /// Unescaped, so that the masking of the output recognizes the URLs in it.
+    settings.json.escape_forward_slashes = false;
     JSONEachRowRowOutputFormat output_format = JSONEachRowRowOutputFormat(buf, std::make_shared<const Block>(parsed_columns), settings);
     output_format.writeRow({parsed_column}, row_number);
     output_format.finalize();
     auto result_json = buf.str();
     /// result_json looks like '{"":<some_json>}\n'. We need to extract just <some_json>
-    return result_json.substr(4, result_json.size() - 6);
+    auto row_json = result_json.substr(4, result_json.size() - 6);
+    maskCredentialsInText(row_json);
+    return row_json;
 }
 
 String AvroForIcebergDeserializer::getContent(size_t row_number) const

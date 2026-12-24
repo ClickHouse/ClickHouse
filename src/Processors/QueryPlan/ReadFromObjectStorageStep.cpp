@@ -724,7 +724,8 @@ ObjectInfos DeferredObjectSplit::splitObject(const ObjectInfoPtr & object_info)
     if (format_filter_info->condition_hash)
     {
         const auto query_condition_cache = Context::getGlobalContextInstance()->getQueryConditionCache();
-        const auto query_condition_cache_key = StorageObjectStorageSource::makeQueryConditionCacheKey(*configuration, *object_info, storage_id.uuid);
+        const auto query_condition_cache_key = StorageObjectStorageSource::makeQueryConditionCacheKey(
+            *configuration, object_info, object_storage, storage_id.uuid);
         if (query_condition_cache && query_condition_cache_key)
         {
             const auto query_condition_cache_table_id = StorageObjectStorageSource::getQueryConditionCacheTableId(

@@ -17,6 +17,9 @@
 #include <Processors/Formats/IInputFormat.h>
 #include <Storages/ObjectStorage/StorageObjectStorage.h>
 #include <Storages/ObjectStorage/IObjectIterator.h>
+#include <Storages/ObjectStorage/Utils.h>
+#include <Storages/ObjectStorage/DataLakes/Iceberg/ExternalPathResolver.h>
+#include <Formats/FormatParserSharedResources.h>
 #include <Formats/FormatFilterInfo.h>
 #include <Interpreters/FileCache/FileCacheKey.h>
 
@@ -197,20 +200,38 @@ public:
     static std::string getUniqueStoragePathIdentifier(
         const StorageObjectStorageConfiguration & configuration, const ObjectInfo & object_info, bool include_connection_info = true);
 
-    static std::optional<ObjectMetadata> tryMakeObjectMetadataFromTableRecords(
-        const StorageObjectStorageConfiguration & configuration, const ObjectInfo & object_info, const StorageID & storage_id);
+    static std::string getUniqueStoragePathIdentifier(
+        const StorageObjectStorageConfiguration & configuration,
+        const ObjectInfoPtr & object_info,
+        const ObjectStoragePtr & object_storage,
+        bool include_connection_info = true);
 
     static std::optional<ObjectMetadata> tryMakeObjectMetadataFromTableRecords(
-        const StorageObjectStorageConfiguration & configuration, const StorageID & storage_id,
-        std::optional<size_t> size_from_table, const String & file_format);
+        const StorageObjectStorageConfiguration & configuration,
+        const ObjectInfo & object_info,
+        const ObjectStoragePtr & object_storage,
+        const StorageID & storage_id);
+
+    /// `storage_to_use` is the storage the object is read from, `object_storage` is the table's own one.
+    static std::optional<ObjectMetadata> tryMakeObjectMetadataFromTableRecords(
+        const StorageObjectStorageConfiguration & configuration,
+        const ObjectStoragePtr & object_storage,
+        const ObjectStoragePtr & storage_to_use,
+        const StorageID & storage_id,
+        std::optional<size_t> size_from_table,
+        const String & file_format);
 
     /// Compose the Query Condition Cache key (`part_name`) for an object, or return nullopt when the
     /// object cannot be safely cached and caching must be skipped (fail-close). Exposed for testing:
     /// the safety-critical contract is that a weak etag (e.g. HDFS) never keys the cache.
     static std::optional<String> makeQueryConditionCacheKey(
-        const StorageObjectStorageConfiguration & configuration, const ObjectInfo & object_info, const UUID & table_uuid);
+        const StorageObjectStorageConfiguration & configuration,
+        const ObjectInfoPtr & object_info,
+        const ObjectStoragePtr & object_storage,
+        const UUID & table_uuid);
     /// The key for a table with a UUID, from the path of the object within its storage.
-    static std::optional<String> makeQueryConditionCacheKey(const ObjectInfo & object_info, bool is_data_lake);
+    static std::optional<String> makeQueryConditionCacheKey(
+        const ObjectInfo & object_info, const ObjectStoragePtr & object_storage, bool is_data_lake);
     static std::optional<String> makeQueryConditionCacheKey(const String & identifier, const ObjectInfo & object_info, bool is_data_lake);
 
     static UUID getQueryConditionCacheTableId(
@@ -402,7 +423,7 @@ protected:
     void startReading();
     void stopReading();
 
-    void addNumRowsToCache(const ObjectInfo & object_info, size_t num_rows);
+    void addNumRowsToCache(const ObjectInfoPtr & object_info, size_t num_rows);
     /// Add the number of rows of the object recorded in the table metadata (e.g. `record_count` of an
     /// Iceberg data file) to the total number of rows to read, so that the progress of the query is known.
     void addTotalRowsApproxFromMetadata(const ObjectInfo & object_info);
@@ -424,6 +445,7 @@ public:
         size_t max_threads_count,
         bool is_archive_,
         ObjectStoragePtr object_storage_,
+        const std::string & table_location_,
         ContextPtr context_);
 
     ObjectInfoPtr next(size_t) override;
@@ -438,11 +460,17 @@ private:
         std::optional<size_t> archive_entry_index,
         std::optional<size_t> listed_archive_size);
 
+    void resolveObjectStorageIfNeeded(const ObjectInfoPtr & object);
+
     ClusterFunctionReadTaskCallback callback;
     ObjectInfos buffer;
     std::atomic_size_t index = 0;
     bool is_archive;
     ObjectStoragePtr object_storage;
+    std::string table_location;
+#if USE_AVRO
+    ExternalStorageCache external_storages;
+#endif
     /// path_to_archive -> archive reader.
     std::unordered_map<std::string, std::shared_ptr<IArchiveReader>> archive_readers;
     std::mutex archive_readers_mutex;
