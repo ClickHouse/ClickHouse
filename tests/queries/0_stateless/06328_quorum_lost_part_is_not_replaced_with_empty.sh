@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tags: replica
+# Tags: replica, no-parallel
 
 CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -8,11 +8,11 @@ CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # An insert waits for a quorum, and the only replica that has the part is lost. A new replica must not put an empty part in its place:
 # others would fetch that, the quorum would be reached, and a repeated insert would be deduplicated against data that does not exist.
 
-path="/test/$CLICKHOUSE_DATABASE/t"
+path="/clickhouse/tables/$CLICKHOUSE_TEST_ZOOKEEPER_PREFIX/t"
 
 function create()
 {
-    $CLICKHOUSE_CLIENT -q "CREATE TABLE $1 (x UInt64) ENGINE = ReplicatedMergeTree('$path', '$1') ORDER BY x"
+    $CLICKHOUSE_CLIENT -q "CREATE TABLE $1 (x UInt64) ENGINE = ReplicatedMergeTree('/clickhouse/tables/$CLICKHOUSE_TEST_ZOOKEEPER_PREFIX/t', '$1') ORDER BY x"
 }
 
 function wait_for()

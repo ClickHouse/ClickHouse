@@ -12,7 +12,7 @@ CREATE TABLE IF NOT EXISTS kafka_protocol.log
     value Nullable(String),
     headers Array(Tuple(String, Nullable(String)))
 )
-ENGINE = ReplicatedMergeTree('/clickhouse/tables/kafka_protocol/log', 'a')
+ENGINE = ReplicatedMergeTree('/clickhouse/tables/{database}/log', 'a')
 PARTITION BY toDate(inserted_at)
 ORDER BY (topic, partition_id, inserted_at, batch_id, ordinal)
 SETTINGS assign_kafka_offsets = 1, enable_block_number_column = 1, enable_block_offset_column = 1,

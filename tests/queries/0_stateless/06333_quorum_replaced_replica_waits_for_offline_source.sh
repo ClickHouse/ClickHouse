@@ -8,11 +8,11 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # A new replica copies the list of parts. If the only replica with a part is offline at that time, the quorum of the part must not fail:
 # that replica would detach the part when it comes back.
 
-path="/test/$CLICKHOUSE_DATABASE/t"
+path="/clickhouse/tables/$CLICKHOUSE_TEST_ZOOKEEPER_PREFIX/t"
 
 function create()
 {
-    $CLICKHOUSE_CLIENT -q "CREATE TABLE $1 (x UInt64) ENGINE = ReplicatedMergeTree('$path', '$1') ORDER BY x"
+    $CLICKHOUSE_CLIENT -q "CREATE TABLE $1 (x UInt64) ENGINE = ReplicatedMergeTree('/clickhouse/tables/$CLICKHOUSE_TEST_ZOOKEEPER_PREFIX/t', '$1') ORDER BY x"
 }
 
 function wait_for()

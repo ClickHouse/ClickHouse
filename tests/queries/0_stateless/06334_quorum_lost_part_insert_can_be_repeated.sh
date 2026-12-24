@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tags: replica
+# Tags: replica, no-parallel
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -8,11 +8,11 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # The only replica with a part is lost before the quorum of the part, and the queue entry comes from an older version that did not
 # write the quorum to it. The insert has failed, so its rows must be stored when the client repeats it.
 
-path="/test/$CLICKHOUSE_DATABASE/t"
+path="/clickhouse/tables/$CLICKHOUSE_TEST_ZOOKEEPER_PREFIX/t"
 
 function create()
 {
-    $CLICKHOUSE_CLIENT -q "CREATE TABLE $1 (x UInt64) ENGINE = ReplicatedMergeTree('$path', '$1') ORDER BY x"
+    $CLICKHOUSE_CLIENT -q "CREATE TABLE $1 (x UInt64) ENGINE = ReplicatedMergeTree('/clickhouse/tables/$CLICKHOUSE_TEST_ZOOKEEPER_PREFIX/t', '$1') ORDER BY x"
 }
 
 create lost
