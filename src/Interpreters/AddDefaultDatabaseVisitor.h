@@ -668,7 +668,8 @@ private:
         if (function.name == "currentDatabase")
         {
             /// A string literal at the root of a dictionary attribute `EXPRESSION` is the text of the expression, not a value.
-            if (const auto * attribute = parent ? parent->as<ASTDictionaryAttributeDeclaration>() : nullptr; attribute && attribute->expression == node)
+            const auto * attribute = parent ? parent->as<ASTDictionaryAttributeDeclaration>() : nullptr;
+            if (attribute && attribute->expression == node)
                 return;
 
             /// The `updatePointerToChild` function replaces the old address with the new one without access, so it is safe to invalidate it in place.
