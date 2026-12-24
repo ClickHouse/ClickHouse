@@ -480,7 +480,7 @@ const UnorderedMapWithMemoryTracking<String, Rewriter> & getRewriters()
                 {makeLambda({element}, result),
                  makeFunctionWithArguments("arrayZipUnaligned", {arguments[0], arguments[1]})});
         }},
-        {"array_except", [](ASTPtr &, ASTFunction & function, ASTs & arguments)
+        {"array_except", [](ASTPtr & node, ASTFunction & function, ASTs & arguments)
         {
             /// Trino's array_except returns the difference without duplicates;
             /// ClickHouse's arrayExcept preserves them.
@@ -489,7 +489,7 @@ const UnorderedMapWithMemoryTracking<String, Rewriter> & getRewriters()
                 "arrayDistinct",
                 {makeFunctionWithArguments("arrayExcept", {arguments[0], arguments[1]})});
         }},
-        {"reverse", [](ASTPtr &, ASTFunction & function, ASTs & arguments)
+        {"reverse", [](ASTPtr & node, ASTFunction & function, ASTs & arguments)
         {
             /// Trino's reverse(varchar) reverses code points; ClickHouse's
             /// reverse reverses bytes. Rewrite string literals to the UTF8
