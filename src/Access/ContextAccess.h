@@ -59,6 +59,9 @@ public:
     /// The function returns nullptr if there is no filter to apply.
     RowPolicyFilterPtr getRowPolicyFilter(const String & database, const String & table_name, RowPolicyFilterType filter_type) const;
 
+    /// Whether a row policy filter of the specified type restricts the rows of some table.
+    bool hasRestrictingRowPolicyFilter(RowPolicyFilterType filter_type) const;
+
 #if CLICKHOUSE_CLOUD
     std::shared_ptr<const EnabledMaskingPolicies> getEnabledMaskingPolicies() const;
 #endif
@@ -191,6 +194,8 @@ private:
     void findRowPoliciesOfInitialUserImpl(
         std::shared_ptr<const EnabledRowPolicies> & row_policies, std::vector<String> & unknown_current_roles) const TSA_REQUIRES(mutex);
     void calculateAccessRights() const TSA_REQUIRES(mutex);
+    /// Throws if the row policies of the initial user of a distributed query are not known on this node.
+    void checkRowPoliciesAreKnown() const TSA_REQUIRES(mutex);
 
     template <bool throw_if_denied, bool grant_option, bool wildcard>
     bool checkAccessImpl(QueryPrivilegesInfo & privileges_info, const AccessFlags & flags) const;
@@ -295,6 +300,7 @@ public:
     /// Returns the row policy filter for a specified table.
     /// The function returns nullptr if there is no filter to apply.
     ALWAYS_INLINE RowPolicyFilterPtr getRowPolicyFilter(const String & database, const String & table_name, RowPolicyFilterType filter_type) const { return access->getRowPolicyFilter(database, table_name, filter_type); }
+    ALWAYS_INLINE bool hasRestrictingRowPolicyFilter(RowPolicyFilterType filter_type) const { return access->hasRestrictingRowPolicyFilter(filter_type); }
 
 #if CLICKHOUSE_CLOUD
     ALWAYS_INLINE std::shared_ptr<const EnabledMaskingPolicies> getEnabledMaskingPolicies() const { return access->getEnabledMaskingPolicies(); }

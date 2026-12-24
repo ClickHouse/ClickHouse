@@ -1197,9 +1197,9 @@ SELECT * FROM system.build_options LIMIT 5
 ┌─name─────────────┬─value─┐
 │ USE_AWS_S3       │ 1     │
 │ USE_BROTLI       │ 1     │
-│ USE_BZIP2        │ 1     │
 │ USE_CASSANDRA    │ 1     │
 │ USE_DATASKETCHES │ 1     │
+│ USE_ICU          │ 1     │
 └──────────────────┴───────┘
 ```
 )DOCS_MD");
@@ -1949,6 +1949,8 @@ ORDER BY event_time_microseconds;
 .description
 Contains information about existing data skipping indices in all the tables.
 
+The `type_full` and `expr` columns are empty unless you have the `SHOW COLUMNS` privilege on the table, the privilege that `DESCRIBE` and `SHOW CREATE TABLE` require. Indices created implicitly (for example by `add_minmax_index_for_numeric_columns`) are listed only with `SHOW COLUMNS`. Before version 27.1, `SHOW TABLES` was enough.
+
 .examples
 ```sql
 SELECT * FROM system.data_skipping_indices LIMIT 2 FORMAT Vertical;
@@ -1990,6 +1992,8 @@ Contains information about existing projections in all tables.
 
 The `total_rows`, `data_compressed_bytes` and `data_uncompressed_bytes` columns are summed over the active parts of the table that contain the projection, so they are zero until the projection is built, for example by inserts made after it was added or by `ALTER TABLE ... MATERIALIZE PROJECTION`. For the size of each projection part, see [system.projection_parts](/operations/system-tables/projection_parts).
 
+The `sorting_key` and `query` columns are empty unless you have the `SHOW COLUMNS` privilege on the table, the privilege that `DESCRIBE` and `SHOW CREATE TABLE` require. Before version 27.1, `SHOW TABLES` was enough.
+
 .examples
 ```sql
 SELECT * FROM system.projections LIMIT 2 FORMAT Vertical;
@@ -2028,6 +2032,8 @@ settings:                {}
 Contains information about existing constraints in all tables.
 
 Constraints defined on [temporary tables](/reference/statements/create/table/temporary-table) are visible in `system.constraints` only in the session where they were created. They are shown with an empty `database` field.
+
+The `expression` column is empty unless you have the `SHOW COLUMNS` privilege on the table, the privilege that `DESCRIBE` and `SHOW CREATE TABLE` require. Constraints of the temporary tables of your own session are always shown. Before version 27.1, `SHOW TABLES` was enough.
 
 .examples
 ```sql
@@ -2215,6 +2221,8 @@ table_dropped_time:    2023-03-16 23:43:31
 Contains information about parts of [MergeTree](/reference/engines/table-engines/mergetree-family/mergetree) dropped tables from [system.dropped_tables](/reference/system-tables/dropped_tables)
 
 The schema of this table is the same as [system.parts](/reference/system-tables/parts)
+
+Its TTL columns follow the same privilege rules as in `system.parts`.
 
 .see_also
 - [MergeTree family](/reference/engines/table-engines/mergetree-family/mergetree)
@@ -2489,6 +2497,16 @@ Contains a list of all keywords used in ClickHouse parser.
 Contains information about parts of [MergeTree](/reference/engines/table-engines/mergetree-family/mergetree) tables.
 
 Each row describes one data part.
+
+Some TTL columns depend on your privileges on the table:
+
+- `move_ttl_info.expression`, `recompression_ttl_info.expression`, `group_by_ttl_info.expression` and
+  `rows_where_ttl_info.expression` hold empty strings without the `SHOW COLUMNS` privilege, which `DESCRIBE` and
+  `SHOW CREATE TABLE` also require.
+- The `min` and `max` values of these TTL rules, `delete_ttl_info_min` and `delete_ttl_info_max` are zero without
+  the `SELECT` privilege, because they are computed from the table's rows.
+
+Before version 27.1, `SHOW TABLES` was enough.
 
 .examples
 ```sql

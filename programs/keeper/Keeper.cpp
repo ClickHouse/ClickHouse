@@ -738,10 +738,10 @@ try
         else
             LOG_INFO(log, "Closed Keeper TCP connections.");
 
-        global_context->shutdownKeeperDispatcherAfterConnectionsFinish(keeper_tcp_connections == 0);
-
-        /// Wait server pool to avoid use-after-free of destroyed context in the handlers
+        /// The handlers can read the RAFT state and the context, so wait for them before the dispatcher stops RAFT.
         server_pool.wait();
+
+        global_context->shutdownKeeperDispatcherAfterConnectionsFinish(keeper_tcp_connections == 0);
 
         LOG_DEBUG(log, "Destroyed global context.");
 

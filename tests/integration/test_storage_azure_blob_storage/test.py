@@ -3,6 +3,7 @@
 import functools
 import gzip
 import io
+import os
 import random
 import re
 import threading
@@ -17,6 +18,7 @@ from azure.storage.blob import (
 )
 
 from helpers.cluster import ClickHouseCluster
+from helpers.mock_servers import start_mock_servers
 from helpers.test_tools import TSV, assert_logs_contain_with_retry
 from helpers.utility import SafeThread
 
@@ -2158,6 +2160,76 @@ def test_server_credentials_on_reload(cluster):
     node.query("DROP TABLE test_server_credentials_disk_reload SYNC")
     node.query("DROP TABLE system.test_server_credentials_system_disk_reload SYNC")
     node.query("DROP NAMED COLLECTION azure_server_credentials_reload")
+
+
+def test_read_blob_version(cluster):
+    # With the `version_id` argument, a read returns that version of a blob: its data, its size and its schema.
+    # The mock serves a deleted blob: it has two previous versions and no current one, so a request finds
+    # the data only if it names a version with `versionid`.
+    node = cluster.instances["node"]
+    port = 18086
+    start_mock_servers(
+        cluster,
+        os.path.join(os.path.dirname(__file__), "mocks"),
+        [("blob_versions_mock.py", "node", str(port))],
+    )
+    url = f"http://127.0.0.1:{port}/devstoreaccount1"
+    account_key = "Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw=="
+    old_version = "2026-11-20T10:00:00.0000001Z"
+    new_version = "2026-11-20T10:00:01.0000002Z"
+
+    def blob(version_id=None, structure="x UInt64", path="data.csv"):
+        structure = f", '{structure}'" if structure else ""
+        version_id = f", version_id = '{version_id}'" if version_id else ""
+        return (
+            f"azureBlobStorage('{url}', 'cont', '{path}', 'devstoreaccount1', '{account_key}', "
+            f"'CSV', 'auto'{structure}{version_id})"
+        )
+
+    assert "1\n2\n3\n" == azure_query(node, f"SELECT * FROM {blob(old_version)} ORDER BY x")
+    assert "9\n" == azure_query(node, f"SELECT * FROM {blob(new_version)}")
+    assert "6\n" == azure_query(node, f"SELECT DISTINCT _size FROM {blob(old_version)}")
+    assert "c1\tNullable(Int64)\n" == azure_query(
+        node, f"DESCRIBE TABLE {blob(old_version, structure=None)}", settings={"describe_compact_output": 1}
+    )
+
+    # The same with a named collection.
+    assert "9\n" == azure_query(
+        node,
+        f"SELECT * FROM azureBlobStorage(azure_conf2, storage_account_url = '{url}', container = 'cont', "
+        f"blob_path = 'data.csv', format = 'CSV', structure = 'x UInt64', version_id = '{new_version}')",
+    )
+
+    # The blob has no current version.
+    azure_query(node, f"SELECT * FROM {blob()}", expect_error=True)
+    # A version that does not exist.
+    azure_query(node, f"SELECT * FROM {blob('2026-11-20T10:00:02.0000003Z')}", expect_error=True)
+    # A version belongs to a single blob, so every read that lists blobs is rejected: a path with globs,
+    # and hive partitioning, which reads the path as a directory.
+    assert "cannot be used with a path that lists blobs" in azure_query(
+        node, f"SELECT * FROM {blob(old_version, path='*.csv')}", expect_error=True
+    )
+    assert "cannot be used with a path that lists blobs" in azure_query(
+        node,
+        f"CREATE TABLE test_read_blob_version_hive (year UInt16, key UInt64) "
+        f"ENGINE = AzureBlobStorage(azure_conf2, storage_account_url = '{url}', container = 'cont', "
+        f"blob_path = 'hive_root', format = 'Parquet', partition_strategy = 'hive', version_id = '{old_version}') "
+        f"PARTITION BY year",
+        expect_error=True,
+    )
+    # A data lake table has many files.
+    assert "cannot be used with a data lake table" in azure_query(
+        node,
+        f"SELECT * FROM icebergAzure('{url}', 'cont', 'iceberg/', 'devstoreaccount1', '{account_key}', "
+        f"version_id = '{old_version}')",
+        expect_error=True,
+    )
+    # A version can only be read.
+    assert "a version of a blob can only be read" in azure_query(
+        node,
+        f"INSERT INTO TABLE FUNCTION {blob(old_version, path='new.csv')} VALUES (1)",
+        expect_error=True,
+    )
 
 
 def get_azure_blob_metadata(filename, port):

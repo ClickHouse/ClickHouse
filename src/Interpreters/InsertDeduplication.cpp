@@ -68,7 +68,8 @@ DeduplicationHash DeduplicationHash::createUnifiedHash(UInt128 hash, std::string
 
 std::string DeduplicationHash::getBlockId() const
 {
-    return fmt::format("{}_{}_{}", partition_id, hash.items[0], hash.items[1]);
+    /// The halves in numeric order, so that a block id does not depend on the byte order.
+    return fmt::format("{}_{}_{}", partition_id, hash.items[UInt128::_impl::little(0)], hash.items[UInt128::_impl::little(1)]);
 }
 
 
@@ -468,7 +469,7 @@ DeduplicationHash DeduplicationInfo::getBlockUnifiedHash(size_t offset, const st
     else
     {
         auto data_hash = getDataHash(offset);
-        extension = fmt::format("{}_{}", data_hash.items[0], data_hash.items[1]);
+        extension = fmt::format("{}_{}", data_hash.items[UInt128::_impl::little(0)], data_hash.items[UInt128::_impl::little(1)]);
     }
 
     // for other token sources addition parts are appended

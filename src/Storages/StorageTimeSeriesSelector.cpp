@@ -27,6 +27,7 @@
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTSelectQuery.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
+#include <Parsers/ASTSetQuery.h>
 #include <Parsers/ASTSubquery.h>
 #include <Parsers/ASTTablesInSelectQuery.h>
 #include <Parsers/Prometheus/parseTimeSeriesTypes.h>
@@ -1456,6 +1457,20 @@ void StorageTimeSeriesSelector::readImpl(
     ASTPtr select_query_from_tags_table = makeSelectQueryFromTagsTable(
         tags_table_id, matchers, time_range_to_filter_ids, column_name_by_tag_name, tags_bucket_step_seconds, end_inclusive_buckets,
         time_ranges_table_id, metric_id_ranges, config.table_timestamp_type);
+
+    /// `timeSeriesStoreTags` runs in the streams reading the tags table unless the time ranges table is joined.
+    if (!context->getSettingsRef().isChanged("merge_tree_min_read_task_size"))
+    {
+        const auto & tags_select_with_union = typeid_cast<const ASTSelectWithUnionQuery &>(*select_query_from_tags_table);
+        auto & tags_select = typeid_cast<ASTSelectQuery &>(*tags_select_with_union.list_of_selects->children.at(0));
+        if (tags_select.tables()->children.size() == 1)
+        {
+            auto settings = make_intrusive<ASTSetQuery>();
+            settings->is_standalone = false;
+            settings->changes.emplace_back("merge_tree_min_read_task_size", Field{UInt64{1}});
+            tags_select.setExpression(ASTSelectQuery::Expression::SETTINGS, std::move(settings));
+        }
+    }
 
     if (whole_metric_id_range_condition)
     {

@@ -19,6 +19,7 @@ Making that change on a production table requires that you have a plan, validati
 Schema Advisor helps you with that work. Recommendations come from your query logs in [Monitoring](/products/cloud/features/monitoring/recommendations#schema-recommendations), based on deterministic tests, not AI-generated.
 If you want to action those recommendations, then Schema Advisor proposes the plan to help you get there.
 A durable workflow executes the SQL and you approve each step before the workflow continues.
+The same sequence is available through the Cloud API. See [Use Schema Advisor through the API](/products/cloud/features/ai-ml/schema-advisor-api).
 
 <Warning>
 Schema Advisor is a preview feature. It may change, and it is not covered by the standard ClickHouse Cloud SLA.
@@ -94,7 +95,7 @@ Schema Advisor builds a plan and shows the SQL for every step. After you approve
 You can choose where the analysis runs:
 
 - **In the current service.** The analysis uses the service you are already in.
-- **In an isolated service.** Schema Advisor creates a separate ephemeral service restored from your latest backup. You must have backups set up to use this. 
+- **In an isolated service.** Schema Advisor creates a separate ephemeral service restored from your latest backup. You must have backups set up to use this, and you need permission to create services in the organization and to manage backups on the service.
 The benchmarking queries run on that copy of the data. This is separate from a [warehouse](/products/cloud/features/infrastructure/warehouses), where services share the same storage.
 
 ## Deploy a change {#deploy-a-change}
@@ -117,7 +118,6 @@ When you click it, Schema Advisor drops any existing backup tables and any ephem
 ## Models and data handling {#models-and-data-handling}
 
 By default, model calls from Schema Advisor go through the ClickHouse Inference Gateway on Amazon Bedrock.
-
 We do not train models on your data. The only information sent to the model is metadata about your table schema and the recommendation.
 
 ## Limitations {#limitations}
@@ -130,6 +130,7 @@ In this private preview, deployment of a full table rebuild change is unavailabl
 
 ## Related pages {#related-pages}
 
+- [Use Schema Advisor through the API](/products/cloud/features/ai-ml/schema-advisor-api)
 - [Monitoring in the Cloud console](/products/cloud/features/monitoring/cloud-console)
 - [Query insights](/products/cloud/features/sql-console-features/query-insights)
 - [Warehouses](/products/cloud/features/infrastructure/warehouses)

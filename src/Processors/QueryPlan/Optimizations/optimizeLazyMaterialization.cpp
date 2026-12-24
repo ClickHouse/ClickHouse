@@ -39,6 +39,8 @@ namespace DB::QueryPlanOptimizations
 
 using StepStack = VectorWithMemoryTracking<IQueryPlanStep *>;
 
+static constexpr auto global_row_index_name = "__global_row_index";
+
 /// Returns two vectors of total size equal to the number of columns in the header.
 /// The first vector (size of `inputs.size()`) contains positions of the inputs in the header.
 /// The second vector contains other positions (sorted).
@@ -438,7 +440,7 @@ static ActionsDAG calculateGlobalOffset(ReadFromMergeTree & reading_step)
 
     auto plus = FunctionFactory::instance().get("plus", nullptr);
     const auto * global_offset_node = &dag.addFunction(plus, dag.getInputs(), {});
-    global_offset_node = &dag.addAlias(*global_offset_node, "__global_row_index");
+    global_offset_node = &dag.addAlias(*global_offset_node, global_row_index_name);
 
     dag.getOutputs().push_back(global_offset_node);
 
@@ -469,19 +471,50 @@ static IQueryPlanStep * findReadingStep(QueryPlan::Node & node, StepStack & back
     return nullptr;
 }
 
-/// A computed node can carry the same name as one of the DAG's inputs, e.g. a storage-level
+/// `ActionsDAG::split` renames a computed node that reuses an input's name (`CAST(x, ...) AS x`)
+/// when the node crosses into the lazy half, and the main half's output then no longer matches the
+/// next main-branch step, which binds its inputs by name. Such a node crosses only if it is an
+/// output or feeds a node that may land in the lazy half. An ALIAS lands in the same half as a
+/// non-constant child, so such a node read only through aliases stays put: e.g. the `id -> __table2.id
+/// -> id -> __table1.id` chain that merged projections build over `SELECT * FROM (SELECT * FROM t)`.
+static bool hasShadowedInputNameCrossingSplit(const ActionsDAG & dag)
+{
+    UnorderedSetWithMemoryTracking<std::string_view> input_names;
+    for (const auto * input : dag.getInputs())
+        input_names.insert(input->result_name);
+
+    UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> shadowing_nodes;
+    for (const auto & node : dag.getNodes())
+        if (node.type != ActionsDAG::ActionType::INPUT && input_names.contains(node.result_name))
+            shadowing_nodes.insert(&node);
+
+    if (shadowing_nodes.empty())
+        return false;
+
+    for (const auto * output : dag.getOutputs())
+        if (shadowing_nodes.contains(output))
+            return true;
+
+    for (const auto & node : dag.getNodes())
+        for (const auto * child : node.children)
+            if (shadowing_nodes.contains(child) && (node.type != ActionsDAG::ActionType::ALIAS || child->column))
+                return true;
+
+    return false;
+}
+
 static bool allExpressionsSuitableForLazyMaterialization(const QueryPlan::Node * node)
 {
     while (!node->children.empty())
     {
         if (const auto * expr_step = typeid_cast<ExpressionStep *>(node->step.get()))
         {
-            if (expr_step->getExpression().hasArrayJoin() || expr_step->getExpression().hasInputNameShadowedByComputedNode())
+            if (expr_step->getExpression().hasArrayJoin() || hasShadowedInputNameCrossingSplit(expr_step->getExpression()))
                 return false;
         }
         else if (const auto * filter_step = typeid_cast<FilterStep *>(node->step.get()))
         {
-            if (filter_step->getExpression().hasArrayJoin() || filter_step->getExpression().hasInputNameShadowedByComputedNode())
+            if (filter_step->getExpression().hasArrayJoin() || hasShadowedInputNameCrossingSplit(filter_step->getExpression()))
                 return false;
         }
         else
@@ -543,6 +576,11 @@ bool optimizeLazyMaterialization2(QueryPlan::Node & root, QueryPlan & query_plan
     auto * reading_step = findReadingStep(*chain_top_node, steps_to_update);
     if (!reading_step)
         return false;
+
+    /// The row index is found by its name, so a column of the same name would be taken for it.
+    for (const auto * step : steps_to_update)
+        if (step->getOutputHeader()->has(global_row_index_name))
+            return false;
 
     auto * merge_tree_reading_step = typeid_cast<ReadFromMergeTree *>(reading_step);
     auto * object_storage_reading_step = typeid_cast<ReadFromObjectStorageStep *>(reading_step);

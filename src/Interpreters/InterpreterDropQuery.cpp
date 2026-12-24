@@ -543,6 +543,9 @@ BlockIO InterpreterDropQuery::executeToDatabaseImpl(const ASTDropQuery & query, 
     auto ddl_guard = DatabaseCatalog::instance().getDDLGuard(database_name, "", nullptr);
 
     database = tryGetDatabase(database_name, query.if_exists);
+    /// Only the server sets the UUID, to drop exactly that database and not a later one with the same name.
+    if (database && query.uuid != UUIDHelpers::Nil && database->getUUID() != query.uuid)
+        return {};
     if (!database)
         return {};
 

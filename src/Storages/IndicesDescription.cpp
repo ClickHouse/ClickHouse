@@ -269,7 +269,7 @@ IndexDescription IndexDescription::getIndexFromAST(
     if (!index_type)
         throw Exception(ErrorCodes::INCORRECT_QUERY, "TYPE is required for index");
 
-    if (index_type->parameters && !index_type->parameters->children.empty())
+    if (index_type->parameters)
         throw Exception(ErrorCodes::INCORRECT_QUERY, "Index type cannot have parameters");
 
     if (index_definition->granularity == 0)

@@ -82,7 +82,7 @@ $CLICKHOUSE_CLIENT --query "DROP TABLE uk_carry SYNC"
 
 # 2. three versions: red if a merge folds a target's carried versions into one file
 # (`pinned_sources` 2).
-PINNED_STATE='Holds the delete bitmap of another part that is still in the part set'
+PINNED_STATE='Holds the delete bitmap of another part that is still visible to readers'
 
 $CLICKHOUSE_CLIENT --query "DROP TABLE IF EXISTS uk_unpin SYNC"
 $CLICKHOUSE_CLIENT --query "

@@ -1,4 +1,7 @@
 #include <Parsers/ASTColumnsTransformers.h>
+#include <Parsers/ASTAsterisk.h>
+#include <Parsers/ASTColumnsMatcher.h>
+#include <Parsers/ASTQualifiedAsterisk.h>
 #include <Parsers/ASTJSONHelpers.h>
 #include <Parsers/ASTJSONReadHelpers.h>
 #include <IO/WriteHelpers.h>
@@ -44,11 +47,24 @@ bool ASTColumnsApplyTransformer::hasSecretParts() const
     return hasSecretParameters() || childrenHaveSecretParts();
 }
 
+/// The transformers that follow `x -> t.*` would be parsed as the transformers of `t.*`.
+static bool lambdaBodyTakesTransformers(const ASTPtr & lambda)
+{
+    const auto * function = lambda->as<ASTFunction>();
+    if (!function || !function->arguments || function->arguments->children.size() != 2)
+        return false;
+
+    const auto & body = function->arguments->children[1];
+    return body->as<ASTAsterisk>() || body->as<ASTQualifiedAsterisk>() || body->as<ASTColumnsListMatcher>()
+        || body->as<ASTColumnsRegexpMatcher>() || body->as<ASTQualifiedColumnsListMatcher>() || body->as<ASTQualifiedColumnsRegexpMatcher>();
+}
+
 void ASTColumnsApplyTransformer::formatImpl(WriteBuffer & ostr, const FormatSettings & settings, FormatState & state, FormatStateStacked frame) const
 {
     ostr << "APPLY" << " ";
 
-    if (!column_name_prefix.empty())
+    const bool parenthesized = !column_name_prefix.empty() || (lambda && lambdaBodyTakesTransformers(lambda));
+    if (parenthesized)
         ostr << "(";
 
     if (lambda)
@@ -79,7 +95,9 @@ void ASTColumnsApplyTransformer::formatImpl(WriteBuffer & ostr, const FormatSett
     }
 
     if (!column_name_prefix.empty())
-        ostr << ", " << quoteString(column_name_prefix) << ")";
+        ostr << ", " << quoteString(column_name_prefix);
+    if (parenthesized)
+        ostr << ")";
 }
 
 void ASTColumnsApplyTransformer::appendColumnName(WriteBuffer & ostr) const

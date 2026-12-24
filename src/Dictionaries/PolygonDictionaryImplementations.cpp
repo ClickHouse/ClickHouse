@@ -7,8 +7,11 @@
 #include <DataTypes/DataTypesNumber.h>
 #include <Dictionaries/ClickHouseDictionarySource.h>
 #include <Dictionaries/DictionarySourceHelpers.h>
+#include <Interpreters/CancellationBudget.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ExternalLoader.h>
+#include <Common/CurrentThread.h>
+#include <Common/Stopwatch.h>
 #include <Common/logger_useful.h>
 #include <Core/Settings.h>
 
@@ -22,6 +25,42 @@ namespace Setting
 namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
+}
+
+namespace
+{
+
+/// Throws when the loading is no longer needed, or when the query that started it is killed or exceeds its time limit.
+std::function<void()> makeGridBuildCancellationCheck()
+{
+    auto loading_check = ExternalLoader::getLoadingCancellationCheck();
+    if (!CurrentThread::getGroup())
+        return loading_check;
+
+    return [loading_stop_check = std::move(loading_check)]
+    {
+        loading_stop_check();
+
+        /// Runs for every candidate polygon on all threads of the build: look the query up at most once per period on each thread.
+        static constexpr UInt64 query_check_period_ns = 10'000'000;
+        thread_local UInt32 calls_until_clock = 0;
+        if (calls_until_clock)
+        {
+            --calls_until_clock;
+            return;
+        }
+        calls_until_clock = 7;
+        thread_local UInt64 next_query_check_ns = 0;
+        const UInt64 now_ns = clock_gettime_ns(CLOCK_MONOTONIC_COARSE);
+        if (now_ns < next_query_check_ns)
+            return;
+        next_query_check_ns = now_ns + query_check_period_ns;
+
+        if (const auto check = makeCancellationCheck("polygon dictionary grid build"))
+            check();
+    };
+}
+
 }
 
 PolygonDictionarySimple::PolygonDictionarySimple(
@@ -69,7 +108,7 @@ PolygonDictionaryIndexEach::PolygonDictionaryIndexEach(
         int min_intersections_,
         int max_depth_)
         : IPolygonDictionary(dict_id_, dict_struct_, std::move(source_ptr_), dict_lifetime_, configuration_),
-          grid(min_intersections_, max_depth_, polygons, ExternalLoader::getLoadingCancellationCheck()),
+          grid(min_intersections_, max_depth_, polygons, makeGridBuildCancellationCheck()),
           min_intersections(min_intersections_),
           max_depth(max_depth_)
 {
@@ -136,7 +175,7 @@ PolygonDictionaryIndexCell::PolygonDictionaryIndexCell(
     size_t min_intersections_,
     size_t max_depth_)
     : IPolygonDictionary(dict_id_, dict_struct_, std::move(source_ptr_), dict_lifetime_, configuration_),
-      index(min_intersections_, max_depth_, polygons, ExternalLoader::getLoadingCancellationCheck()),
+      index(min_intersections_, max_depth_, polygons, makeGridBuildCancellationCheck()),
       min_intersections(min_intersections_),
       max_depth(max_depth_)
 {

@@ -180,7 +180,8 @@ void validateHTTPPathUpload(const HTTPPathInfo & path_info)
 void addHTTPOptionHeadersFromConfig(HTTPServerResponse & response, const Context::ServerConnectionConfig & config)
 {
     for (const auto & [name, value] : config.http_options_response_headers)
-        response.add(name, value);
+        if (!isHTTPFramingHeader(name))
+            response.add(name, value);
 }
 
 /// Process options request. Useful for CORS.

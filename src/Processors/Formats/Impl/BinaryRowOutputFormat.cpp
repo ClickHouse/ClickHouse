@@ -63,9 +63,9 @@ template <typename... T>
     if constexpr (std::endian::native != std::endian::little)
         return 0;
 
-    UInt8 size = 0;
-    ((typeid(serialization) == typeid(SerializationNumber<T>) && typeid(column) == typeid(ColumnVector<T>) && (size = sizeof(T))) || ...);
-    return size;
+    /// At most one of the types matches, so the sum is either its size or zero.
+    return static_cast<UInt8>(
+        (((typeid(serialization) == typeid(SerializationNumber<T>) && typeid(column) == typeid(ColumnVector<T>)) ? sizeof(T) : 0) + ...));
 }
 
 [[nodiscard]] UInt8 rawValueSize(const IColumn & column, const ISerialization & serialization)

@@ -165,6 +165,9 @@ private:
 
     const Poco::Net::HTTPBasicCredentials & credentials;
     const RemoteHostFilter * remote_host_filter;
+    /// When set, every request checks `headers_to_check` and `credentials` against it: a config reload can change it during a read.
+    const HTTPHeaderFilter * http_header_filter;
+    HTTPHeaderEntries headers_to_check;
 
     const size_t buffer_size;
     const size_t max_redirects;
@@ -289,6 +292,7 @@ private:
         std::optional<std::chrono::steady_clock::time_point> deadline_,
         const Poco::Net::HTTPBasicCredentials & credentials_,
         const RemoteHostFilter * remote_host_filter_,
+        const HTTPHeaderFilter * http_header_filter_,
         size_t buffer_size_,
         size_t max_redirects_,
         bool enable_url_encoding_,
@@ -356,6 +360,7 @@ class BuilderRWBufferFromHTTP
     ConnectionTimeouts timeouts{};
     std::optional<std::chrono::steady_clock::time_point> deadline{};
     const RemoteHostFilter * remote_host_filter = nullptr;
+    const HTTPHeaderFilter * http_header_filter = nullptr;
     size_t buffer_size = DBMS_DEFAULT_BUFFER_SIZE;
     size_t max_redirects = 0;
     bool enable_url_encoding = false;
@@ -390,6 +395,7 @@ public:
     setterMember(withTimeouts, timeouts)
     setterMember(withDeadline, deadline)
     setterMember(withHostFilter, remote_host_filter)
+    setterMember(withHeaderFilter, http_header_filter)
     setterMember(withBufSize, buffer_size)
     setterMember(withRedirects, max_redirects)
     setterMember(withEnableUrlEncoding, enable_url_encoding)

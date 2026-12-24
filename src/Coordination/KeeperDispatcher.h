@@ -98,8 +98,8 @@ private:
     /// It lets non-TCP protocol handlers finish while the Keeper state and RAFT remain live.
     std::atomic<bool> tcp_connections_draining{false};
 
-    /// Set after all request and response producers have stopped. Queue accounting can be
-    /// finalized after the TCP handlers have released their pending responses.
+    /// Set by `shutdownBeforeConnectionsFinish` once the request dispatcher is stopped.
+    /// `shutdownAfterConnectionsFinish` then stops RAFT and finalizes the queue accounting.
     std::atomic<bool> ready_to_finish_shutdown{false};
     std::atomic<bool> shutdown_finished{false};
 
@@ -204,12 +204,12 @@ public:
     /// `closed_all_connections` should be false if there may be any remaining KeeperTCPHandler instances.
     void shutdown(bool closed_all_connections);
 
-    /// Stop all request and response producers and complete pending session-ID requests.
-    /// TCP handlers can then finish without waiting for the Keeper session timeout.
+    /// Stop the request dispatcher and complete pending session-ID requests, so the TCP handlers
+    /// can finish. RAFT stays up: a finishing handler can still read it.
     void shutdownBeforeConnectionsFinish();
 
-    /// Drain the queues after TCP handlers finish and check their byte accounting when all
-    /// connections closed. Must be called after `shutdownBeforeConnectionsFinish`.
+    /// Stop RAFT, then drain the queues and check their byte accounting when all connections closed.
+    /// Call it after `shutdownBeforeConnectionsFinish`, once the TCP handlers that may read the RAFT state have finished.
     void shutdownAfterConnectionsFinish(bool closed_all_connections);
 
     void forceRecovery();

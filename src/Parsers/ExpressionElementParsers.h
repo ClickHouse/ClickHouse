@@ -299,7 +299,8 @@ protected:
 class ParserNull : public IParserBase
 {
 protected:
-    [[nodiscard]] const char * getName() const override { return "NULL"; }
+    /// The keyword itself: `Expected` tells the variants apart by address.
+    [[nodiscard]] const char * getName() const override;
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override;
 };
 
@@ -307,8 +308,12 @@ protected:
   */
 class ParserBool : public IParserBase
 {
+public:
+    /// One object for every translation unit: `Expected` tells the variants apart by address.
+    static constexpr char name[] = "Bool";
+
 protected:
-    [[nodiscard]] const char * getName() const override { return "Bool"; }
+    [[nodiscard]] const char * getName() const override { return name; }
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override;
 };
 
@@ -316,8 +321,12 @@ protected:
   */
 class ParserNumber : public IParserBase
 {
+public:
+    /// One object for every translation unit: `Expected` tells the variants apart by address.
+    static constexpr char name[] = "number";
+
 protected:
-    [[nodiscard]] const char * getName() const override { return "number"; }
+    [[nodiscard]] const char * getName() const override { return name; }
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override;
     [[nodiscard]] Highlight highlight() const override { return Highlight::number; }
 };

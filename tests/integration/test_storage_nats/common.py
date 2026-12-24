@@ -1,4 +1,5 @@
 import asyncio
+import json
 import logging
 import os.path as p
 import shlex
@@ -51,6 +52,29 @@ def check_result(query_result, check=False, ref_file="test_nats_json.reference")
             assert TSV(query_result) == TSV(reference)
         else:
             return TSV(query_result) == TSV(reference)
+
+
+# A header block that nats-py would not write: the server forwards it unchanged, it does not start with `NATS/1.0`.
+MALFORMED_HEADERS = b"XYZ/1.0\r\n\r\n"
+
+async def publish_with_malformed_headers(cluster_inst, subject, num_keys, malformed_key):
+    # Publishes `{"key": k, "value": k}` for k in 1..num_keys. The message of `malformed_key`, and a message without
+    # payload right after it, have `MALFORMED_HEADERS`, so they are sent as a raw `HPUB`.
+    nc = await nats_connect_ssl(cluster_inst)
+
+    async def publish_raw(payload):
+        await nc._send_command(b"HPUB %s %d %d\r\n%s%s\r\n" % (
+            subject.encode(), len(MALFORMED_HEADERS), len(MALFORMED_HEADERS) + len(payload), MALFORMED_HEADERS, payload))
+
+    for key in range(1, num_keys + 1):
+        payload = json.dumps({"key": key, "value": key}).encode()
+        if key == malformed_key:
+            await publish_raw(payload)
+            await publish_raw(b"")
+        else:
+            await nc.publish(subject, payload)
+        await nc.flush()
+    await nc.close()
 
 
 def kill_nats(cluster):

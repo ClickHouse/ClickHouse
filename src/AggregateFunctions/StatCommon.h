@@ -8,7 +8,10 @@
 #include <base/sort.h>
 
 #include <Common/ArenaAllocator.h>
+#include <Common/Exception.h>
+#include <Common/FieldVisitorConvertToNumber.h>
 #include <Common/iota.h>
+#include <Core/Field.h>
 
 #include <IO/ReadHelpers.h>
 #include <Common/VectorWithMemoryTracking.h>
@@ -23,6 +26,36 @@ namespace ErrorCodes
     extern const int TOO_LARGE_ARRAY_SIZE;
     extern const int CANNOT_READ_ALL_DATA;
     extern const int INCORRECT_DATA;
+    extern const int BAD_ARGUMENTS;
+}
+
+/// Reads a numeric parameter of a statistical test, such as a population variance or a confidence level.
+/// Integer and decimal literals are converted, so `meanZTest(1, 1, 0.95)` works like `meanZTest(1., 1., 0.95)`.
+inline Float64 getStatisticalTestParameter(
+    const Array & params, size_t index, std::string_view function_name, std::string_view parameter_name)
+{
+    const Field & param = params.at(index);
+    switch (param.getType())
+    {
+        case Field::Types::UInt64:
+        case Field::Types::Int64:
+        case Field::Types::UInt128:
+        case Field::Types::Int128:
+        case Field::Types::UInt256:
+        case Field::Types::Int256:
+        case Field::Types::UInt512:
+        case Field::Types::Int512:
+        case Field::Types::Float64:
+        case Field::Types::Decimal32:
+        case Field::Types::Decimal64:
+        case Field::Types::Decimal128:
+        case Field::Types::Decimal256:
+        case Field::Types::Decimal512:
+            return applyVisitor(FieldVisitorConvertToNumber<Float64>(), param);
+        default:
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "Parameter {} of aggregate function {} must be a number, got {}", parameter_name, function_name, param.getTypeName());
+    }
 }
 
 /// Matches the `largestTriangleThreeBuckets` contract (its `MAX_ARRAY_SIZE`), so no state readable today is rejected.

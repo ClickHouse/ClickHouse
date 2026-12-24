@@ -343,7 +343,7 @@ static FillColumnDescription::StepFunction getStepFunction(
                         else \
                         { \
                             const Int64 multiplier = DecimalUtils::scaleMultiplier<Int64>(field_decimal.getScale()); \
-                            const auto whole = std::div(value, multiplier); \
+                            const auto whole = divTicksRoundingDown(value, multiplier); \
                             const Int64 whole_res = Add##NAME##sImpl::execute(DateTime64(whole.quot), delta, time_zone, utc_time_zone, 0).value; \
                             res = static_cast<Int128>(whole_res) * multiplier + whole.rem; \
                         } \

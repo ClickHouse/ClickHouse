@@ -113,6 +113,7 @@ public:
         const StorageMetadataPtr & /*metadata_snapshot*/,
         ContextPtr context,
         bool async_insert) override;
+    bool locksTableUntilSinkFinishes() const override { return true; }
 
     void truncate(
         const ASTPtr & /*query*/,

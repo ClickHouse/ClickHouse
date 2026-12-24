@@ -4,6 +4,7 @@
 #include <Analyzer/Resolve/FunctionCompositionRewrite.h>
 #include <Analyzer/Resolve/IdentifierResolveScope.h>
 #include <Analyzer/Resolve/QueryExpressionsAliasVisitor.h>
+#include <Analyzer/Resolve/TypoCorrection.h>
 
 #include <Analyzer/ColumnNode.h>
 #include <Analyzer/ConstantNode.h>
@@ -68,6 +69,7 @@
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTCreateWasmFunctionQuery.h>
 
+#include <algorithm>
 
 namespace DB
 {
@@ -918,6 +920,29 @@ FunctionOverloadResolverPtr bindStreamColumnAccessor(const FunctionOverloadResol
             scope.scope_node->formatASTForErrorMessage());
 
     return std::make_shared<FunctionToOverloadResolverAdaptor>(std::make_shared<FunctionStreamColumnAccessor>(stream_column, time_attribute->type));
+}
+
+/// The planner identifies actions by name, so it cannot tell a lambda argument from a stream column of the same name.
+void validateLambdaArgumentNames(const LambdaNode & lambda, const IdentifierResolveScope & scope)
+{
+    const auto & names = lambda.getArguments().getNames();
+    const auto it = std::ranges::find_if(names, isStreamColumnName);
+    const auto * query_scope = scope.getNearestQueryScope();
+    if (it == names.end() || !query_scope)
+        return;
+
+    /// The table expressions resolved so far: the join tree cannot be asked while a table function in it is not resolved.
+    const auto reads_stream = [](const auto & table_expression_and_data)
+    {
+        return tryGetStreamColumnSource(table_expression_and_data.first, StreamColumn::TimeAttribute).has_value();
+    };
+
+    if (std::ranges::any_of(query_scope->table_expression_node_to_data, reads_stream))
+        throw Exception(ErrorCodes::ILLEGAL_STREAM,
+            "Lambda {} is in a query that reads a table as a stream with WATERMARK, so it cannot have an argument named '{}': this is the name of a stream column. In scope {}",
+            lambda.formatASTForErrorMessage(),
+            *it,
+            scope.scope_node->formatASTForErrorMessage());
 }
 }
 
@@ -3356,22 +3381,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
 
         if (!AggregateFunctionFactory::instance().isAggregateFunctionName(function_name))
         {
-            VectorWithMemoryTracking<std::string> possible_function_names;
-
-            auto function_names = UserDefinedExecutableFunctionFactory::instance().getRegisteredNames(scope.context); /// NOLINT(readability-static-accessed-through-instance)
-            possible_function_names.insert(possible_function_names.end(), function_names.begin(), function_names.end());
-
-            function_names = UserDefinedSQLFunctionFactory::instance().getAllRegisteredNames();
-            possible_function_names.insert(possible_function_names.end(), function_names.begin(), function_names.end());
-
-            function_names = FunctionFactory::instance().getAllRegisteredNames();
-            possible_function_names.insert(possible_function_names.end(), function_names.begin(), function_names.end());
-
-            function_names = AggregateFunctionFactory::instance().getAllRegisteredNames();
-            possible_function_names.insert(possible_function_names.end(), function_names.begin(), function_names.end());
-
-            function_names = WindowFunctionFactory::instance().getAllRegisteredNames();
-            possible_function_names.insert(possible_function_names.end(), function_names.begin(), function_names.end());
+            auto possible_function_names = TypoCorrection::collectFunctionNames(scope.context);
 
             for (auto & [name, lambda_node] : scope.aliases.alias_name_to_lambda_node)
             {
@@ -3459,6 +3469,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
             auto & lambda_argument = function_arguments[function_lambda_argument_index];
             auto lambda_to_resolve = lambda_argument->clone();
             auto & lambda_to_resolve_typed = lambda_to_resolve->as<LambdaNode &>();
+            validateLambdaArgumentNames(lambda_to_resolve_typed, scope);
 
             const auto & lambda_argument_names = lambda_to_resolve_typed.getArguments().getNames();
             size_t lambda_arguments_size = lambda_argument_names.size();

@@ -1733,6 +1733,12 @@
       "/clickstack/observability/integration-partners/bitdrift"
     ]
   ],
+  "/clickstack/observability/integration-partners/encore": [
+    [
+      "ClickHouse Observability",
+      "/clickstack/observability/integration-partners/encore"
+    ]
+  ],
   "/clickstack/observability/integration-partners/odigos": [
     [
       "Open Source",
@@ -2642,6 +2648,25 @@
       ]
     ]
   },
+  "/clickstack/demo-days/2026/2026-12-04": {
+    "observabilityOnly": [
+      "building-observability-apps-through-mcp",
+      "api-key-authentication-for-the-mcp-server-in-clickhouse-cloud"
+    ],
+    "openSourceOnly": [
+      "restricting-organization-api-keys-to-mcp-or-the-external-api"
+    ],
+    "variants": [
+      [
+        "Open Source",
+        "/clickstack/demo-days/2026/2026-12-04"
+      ],
+      [
+        "ClickHouse Observability",
+        "/clickstack/observability/demo-days/2026/2026-12-04"
+      ]
+    ]
+  },
   "/clickstack/observability/demo-days/2026/2026-04-03": {
     "observabilityOnly": [
       "rbac-for-predefined-dashboards"
@@ -3087,6 +3112,25 @@
       [
         "ClickHouse Observability",
         "/clickstack/observability/demo-days/2026/2026-11-20"
+      ]
+    ]
+  },
+  "/clickstack/observability/demo-days/2026/2026-12-04": {
+    "observabilityOnly": [
+      "building-observability-apps-through-mcp",
+      "api-key-authentication-for-the-mcp-server-in-clickhouse-cloud"
+    ],
+    "openSourceOnly": [
+      "restricting-organization-api-keys-to-mcp-or-the-external-api"
+    ],
+    "variants": [
+      [
+        "Open Source",
+        "/clickstack/demo-days/2026/2026-12-04"
+      ],
+      [
+        "ClickHouse Observability",
+        "/clickstack/observability/demo-days/2026/2026-12-04"
       ]
     ]
   }

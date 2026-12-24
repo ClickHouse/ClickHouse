@@ -78,7 +78,7 @@ namespace QueryPlanSerializationSetting
     extern const QueryPlanSerializationSettingsUInt64 adaptive_aggregator_freeze_threshold;
     extern const QueryPlanSerializationSettingsUInt64 adaptive_aggregator_freeze_threshold_bytes;
     extern const QueryPlanSerializationSettingsBool adaptive_aggregator_disable_thaw;
-    extern const QueryPlanSerializationSettingsBool adaptive_aggregator_combine_arg_min_max;
+    extern const QueryPlanSerializationSettingsBool adaptive_aggregator_combine_rows;
     extern const QueryPlanSerializationSettingsBool serialize_string_in_memory_with_zero_byte;
     extern const QueryPlanSerializationSettingsBool enable_packed_string_keys_in_aggregation;
     extern const QueryPlanSerializationSettingsBool enable_fixed_and_packed_string_keys_in_aggregation;
@@ -1454,9 +1454,9 @@ void AggregatingStep::serializeSettings(QueryPlanSerializationSettings & setting
 
     /// The same for a name of a later version. A peer that predates it stages every missed row, which changes
     /// only the speed and the memory of the aggregation.
-    if (version >= DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_ADAPTIVE_AGGREGATOR_COMBINE_ARG_MIN_MAX)
-        settings[QueryPlanSerializationSetting::adaptive_aggregator_combine_arg_min_max]
-            = params.adaptive_aggregator_combine_arg_min_max;
+    if (version >= DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_ADAPTIVE_AGGREGATOR_COMBINE_ROWS)
+        settings[QueryPlanSerializationSetting::adaptive_aggregator_combine_rows]
+            = params.adaptive_aggregator_combine_rows;
 
     settings[QueryPlanSerializationSetting::use_aggregation_memory_tracker] = params.use_aggregation_memory_tracker;
 
@@ -1773,7 +1773,7 @@ QueryPlanStepPtr AggregatingStep::deserialize(Deserialization & ctx)
         ctx.settings[QueryPlanSerializationSetting::adaptive_aggregator_freeze_threshold],
         ctx.settings[QueryPlanSerializationSetting::adaptive_aggregator_freeze_threshold_bytes],
         ctx.settings[QueryPlanSerializationSetting::adaptive_aggregator_disable_thaw],
-        ctx.settings[QueryPlanSerializationSetting::adaptive_aggregator_combine_arg_min_max],
+        ctx.settings[QueryPlanSerializationSetting::adaptive_aggregator_combine_rows],
         ctx.settings[QueryPlanSerializationSetting::use_aggregation_memory_tracker]};
 
     params.top_k = std::move(top_k);

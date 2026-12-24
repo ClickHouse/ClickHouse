@@ -338,6 +338,20 @@ COLLECTIONS = {
         ],
         100,
     ),
+    # BSON dates are milliseconds since the epoch: 2020-01-01 00:00:00.123, 1969-12-31 23:59:58.5,
+    # and 2290-01-01, which does not fit into DateTime64(9).
+    "dates": (
+        [
+            {
+                "x": DateTime(1577836800123),
+                "n": DateTime(-1500),
+                "a": [DateTime(1577836800123), None, DateTime(-1500)],
+                "nested": [[DateTime(1577836800123)], []],
+                "far": DateTime(10098259200000),
+            }
+        ],
+        100,
+    ),
     "numbers": ([{"x": i, "s": f"row {i}"} for i in range(10)], 3),
     "empty": ([], 100),
     # A number that no integer type can hold.

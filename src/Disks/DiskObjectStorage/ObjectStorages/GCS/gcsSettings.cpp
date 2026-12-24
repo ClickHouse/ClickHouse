@@ -695,8 +695,12 @@ std::shared_ptr<gc::Credentials> makeGCSCredentials(
             /// authenticating as the server's ambient Google identity.
             return gc::MakeInsecureCredentials();
         case GCSCredentialSource::ApplicationDefault:
-            /// Application Default Credentials: GOOGLE_APPLICATION_CREDENTIALS, the GCE/GKE metadata
-            /// server, or the gcloud SDK configuration.
+            /// Application Default Credentials, the first of: the file that `GOOGLE_APPLICATION_CREDENTIALS`
+            /// names, the credentials file of `gcloud` under `$HOME/.config/gcloud/` if the server can see
+            /// that it exists, the GCE/GKE metadata server (Workload Identity). A server usually keeps the
+            /// `HOME` of the user that started it and may not search that directory (`/root` in the
+            /// official image): that is no file rather than an error, see `MaybeLoadCredsFromAdcPaths`
+            /// in the SDK.
             return gc::MakeGoogleDefaultCredentials(std::move(token_request_options));
     }
     UNREACHABLE();

@@ -296,7 +296,7 @@ void StorageSystemProjectionPartsColumns::processPart(
         }
 
         if (has_state_column)
-            columns[res_index++]->insert(part->stateString());
+            columns[res_index++]->insert(IMergeTreeDataPart::stateString(part_state));
     }
 }
 

@@ -94,6 +94,11 @@ public:
 
     bool allocatesMemoryInArena() const override { return false; }
 
+    AggregateFunctionRowSelection getRowSelection() const override
+    {
+        return {.kind = AggregateFunctionRowSelection::Kind::DistinctRows};
+    }
+
     void add(AggregateDataPtr __restrict place, const IColumn ** columns, const size_t row_num, Arena *) const override
     {
         for (const auto i : collections::range(0, events_size))

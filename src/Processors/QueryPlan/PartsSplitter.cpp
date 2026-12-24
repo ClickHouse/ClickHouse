@@ -32,19 +32,12 @@
 
 #include <boost/functional/hash.hpp>
 
-#include <fmt/ranges.h>
-
 using namespace DB;
 
 namespace
 {
 
 using Values = VectorWithMemoryTracking<Field>;
-
-std::string toString(const Values & value)
-{
-    return fmt::format("({})", fmt::join(value, ", "));
-}
 
 } /// end anonymous namespace
 
@@ -371,13 +364,13 @@ struct PartsRangesIterator
         return true;
     }
 
+    /// No key values: logs can be sent to a client that may not read the key columns.
     void dump(WriteBuffer & buffer) const
     {
         buffer << "Part index " << part_index;
         buffer << " event " << (event == PartsRangesIterator::EventType::RangeStart ? "Range Start" : "Range End");
         buffer << " range begin " << range.begin;
-        buffer << " end " << range.end;
-        buffer << " value " << ::toString(value) << '\n';
+        buffer << " end " << range.end << '\n';
     }
 
     [[nodiscard]] [[maybe_unused]] String toString() const
@@ -972,20 +965,8 @@ SplitPartsByRanges splitIntersectingPartsRangesIntoLayers(
     {
         auto & layer = result_layers[i];
 
-        if (in_reverse_order)
-        {
-            LOG_TEST(logger, "Layer {} {} filter values in [{}, {}))",
-                i,
-                layer.getDescriptions().describe(),
-                i < borders.size() ? ::toString(borders[i]) : "-inf", i ? ::toString(borders[i - 1]) : "+inf");
-        }
-        else
-        {
-            LOG_TEST(logger, "Layer {} {} filter values in ({}, {}])",
-                i,
-                layer.getDescriptions().describe(),
-                i ? ::toString(borders[i - 1]) : "-inf", i < borders.size() ? ::toString(borders[i]) : "+inf");
-        }
+        /// No border values: logs can be sent to a client that may not read the key columns.
+        LOG_TEST(logger, "Layer {} {}", i, layer.getDescriptions().describe());
 
         ::stableSort(
             layer.begin(),
@@ -1451,15 +1432,8 @@ Pipes readByLayers(
         if (borders.empty())
             continue;
 
-        auto description = in_reverse_order ? fmt::format(
-                                                  "filter values in [{}, {})",
-                                                  i < borders.size() ? ::toString(borders[i]) : "-inf",
-                                                  i ? ::toString(borders[i - 1]) : "+inf")
-                                            : fmt::format(
-                                                  "filter values in ({}, {}]",
-                                                  i ? ::toString(borders[i - 1]) : "-inf",
-                                                  i < borders.size() ? ::toString(borders[i]) : "+inf");
-        applyRangeFilterFromAST(merging_pipes[i], filters[i], description, primary_key, context);
+        /// EXPLAIN shows the description to users who may not read the key columns, so it has no key values.
+        applyRangeFilterFromAST(merging_pipes[i], filters[i], "filter values in the primary key range of the layer", primary_key, context);
     }
 
     return merging_pipes;

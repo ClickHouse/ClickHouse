@@ -579,6 +579,8 @@ convertFieldToORCLiteral(const ORC::Type & orc_type, const Field & field, DataTy
             case ORC::BOOLEAN: {
                 /// May throw exception
                 auto val = field.safeGet<UInt64>();
+                if (val > 1)
+                    return std::nullopt;
                 return ORC::Literal(val != 0);
             }
             case ORC::BYTE:
@@ -586,11 +588,10 @@ convertFieldToORCLiteral(const ORC::Type & orc_type, const Field & field, DataTy
             case ORC::INT:
             case ORC::LONG: {
                 /// May throw exception.
-                ///
-                /// In particular, it'll throw if we request the column as unsigned, like this:
-                ///   SELECT * FROM file('t.orc', ORC, 'x UInt8') WHERE x > 10
-                /// We have to reject this, otherwise it would miss values > 127 (because
-                /// they're treated as negative by ORC).
+                /// `safeGet<Int64>` would turn a `UInt64` above `INT64_MAX` into a negative value.
+                if (field.getType() == Field::Types::UInt64
+                    && field.safeGet<UInt64>() > static_cast<UInt64>(std::numeric_limits<Int64>::max()))
+                    return std::nullopt;
                 auto val = field.safeGet<Int64>();
                 return ORC::Literal(val);
             }

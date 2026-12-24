@@ -1082,6 +1082,9 @@ void BackupsWorker::writeBackupEntries(
         if (failed)
             break;
 
+        /// Writing keeps state for each file, for example the data files the coordination has started writing.
+        BackupUtils::checkMemoryLimitPeriodically(i);
+
         size_t index = !writing_order.empty() ? writing_order[i] : i;
 
         auto & entry = backup_entries[index];

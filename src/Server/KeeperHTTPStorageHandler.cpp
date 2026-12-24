@@ -109,8 +109,12 @@ bool setErrorResponseForZKCode(const Coordination::Error error, HTTPServerRespon
             response.setStatusAndReason(Poco::Net::HTTPResponse::HTTP_CONFLICT, "Version conflict.");
             *response.send() << "Version conflict. Check the current version and try again.\n";
             return true;
+        case Coordination::Error::ZNOTEMPTY:
+            response.setStatusAndReason(Poco::Net::HTTPResponse::HTTP_CONFLICT, "Node has children.");
+            *response.send() << "Node has children. Remove them first.\n";
+            return true;
         default:
-            response.setStatus(Poco::Net::HTTPResponse::HTTP_INTERNAL_SERVER_ERROR);
+            response.setStatusAndReason(Poco::Net::HTTPResponse::HTTP_INTERNAL_SERVER_ERROR);
             *response.send() << "Keeper request finished with error: " << errorMessage(error) << ".\n";
             return true;
     }
@@ -354,7 +358,7 @@ try
     catch (...)
     {
         tryLogCurrentException(log, "Error when executing Keeper storage operation");
-        response.setStatus(Poco::Net::HTTPResponse::HTTP_INTERNAL_SERVER_ERROR);
+        response.setStatusAndReason(Poco::Net::HTTPResponse::HTTP_INTERNAL_SERVER_ERROR);
         *response.send() << getCurrentExceptionMessage(false) << '\n';
     }
 }
@@ -364,7 +368,7 @@ catch (...)
 
     try
     {
-        response.setStatus(Poco::Net::HTTPResponse::HTTP_INTERNAL_SERVER_ERROR);
+        response.setStatusAndReason(Poco::Net::HTTPResponse::HTTP_INTERNAL_SERVER_ERROR);
 
         if (!response.sent())
         {
