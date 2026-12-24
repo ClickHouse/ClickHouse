@@ -25,16 +25,22 @@ expect_after {
     -i $any_spawn_id timeout { exit 1 }
 }
 
-# Test 1: {database} in prompt shows "default" when --database flag is not passed.
-# default_database is empty in that case; getPrompt() falls back to the literal
-# string "default" so no server round-trip is needed.
-spawn bash -c "source $basedir/../shell_config.sh ; \$CLICKHOUSE_LOCAL --disable_suggestion --enable-progress-table-toggle=0 --prompt '{database}' --history_file=$history_file"
-expect -re "\ndefault :) $"
+# Test 1: {database} in prompt shows the database clickhouse-local starts in
+# ("default") when the --database flag is not passed.
+spawn bash -c "source $basedir/../shell_config.sh ; \$CLICKHOUSE_LOCAL --disable_suggestion --enable-progress-table-toggle=0 --prompt 'db=<{database}>' --history_file=$history_file"
+expect -exact "db=<default> :) "
 
 # Test 2: {database} updates in the prompt after a USE statement.
 send -- "USE system;\r"
 expect "\nOk."
-expect -re "\nsystem :) $"
+expect -exact "db=<system> :) "
+
+send -- "\4"
+expect eof
+
+# Test 3: {database} shows the database passed with the --database flag.
+spawn bash -c "source $basedir/../shell_config.sh ; \$CLICKHOUSE_LOCAL --disable_suggestion --enable-progress-table-toggle=0 --database system --prompt 'db=<{database}>' --history_file=$history_file"
+expect -exact "db=<system> :) "
 
 send -- "\4"
 expect eof

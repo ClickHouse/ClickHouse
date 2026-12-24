@@ -5057,7 +5057,6 @@ void ClientBase::initAIAgent()
     ai_agent = std::make_unique<AIAgent>(
         ai_config, std::move(transport), hooks, ai_query_context, output_stream, stdout_is_a_tty, stdout_is_a_tty ? stdout_fd : -1);
 }
-#endif
 
 bool ClientBase::processAIChat(const String & text_)
 {
@@ -6757,6 +6756,7 @@ void ClientBase::recordUnparsedErrorForAIContext(std::string_view input, const E
     ai_query_context->recordError(
         wipeSensitiveDataAndCutToLength(masked_input, /*max_length=*/ 0, /*wipe_sensitive=*/ true), message, /*from_ai=*/ false);
 }
+#endif
 
 void ClientBase::resetServerSessionCaches()
 {
@@ -7430,17 +7430,16 @@ bool ClientBase::processHelpCommand(const String & word_arg)
 
 void ClientBase::syncDefaultDatabase()
 {
+    /// Only the prompt depends on the result, so a failure to ask must not prevent the client from starting.
     try
     {
-        const auto db = executeQueryForSingleString("SELECT currentDatabase()");
-        if (!db.empty())
-            default_database = db;
-        else
-            LOG_WARNING(getLogger("ClientBase"), "syncDefaultDatabase: server returned empty result for SELECT currentDatabase()");
+        const Block result = materializeBlock(fetchInternalQueryResult("SELECT currentDatabase()", {}));
+        if (result.rows() != 0 && result.columns() != 0)
+            default_database = String(result.getByPosition(0).column->getDataAt(0));
     }
     catch (...)
     {
-        LOG_WARNING(getLogger("ClientBase"), "syncDefaultDatabase: failed to query current database from server: {}", getCurrentExceptionMessage(false));
+        LOG_WARNING(getLogger("ClientBase"), "Failed to query the current database from the server: {}", getCurrentExceptionMessage(false));
     }
 }
 

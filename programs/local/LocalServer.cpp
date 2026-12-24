@@ -2231,7 +2231,8 @@ void LocalServer::processConfig()
         && hasAnySystemLogConfigured(config()))
         global_context->initializeSystemLogs();
 
-    std::string default_database = getClientConfiguration().getString("database", server_default_database);
+    /// Also remember it in the `ClientBase` member, so that the `{database}` prompt macro shows it.
+    default_database = getClientConfiguration().getString("database", server_default_database);
     if (default_database.empty())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "default_database cannot be empty");
     global_context->setCurrentDatabase(default_database);
