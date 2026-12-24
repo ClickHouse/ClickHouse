@@ -12416,6 +12416,7 @@ public:
         const ZooKeeperRetriesInfo & zookeeper_retries_info_,
         bool reset_level_,
         bool parts_of_another_table_,
+        const String & another_time_zone_of_parts_,
         const StorageMetadataPtr & metadata_of_parts_with_another_partition_key_,
         const String & note_about_another_partition_key_)
         : storage(storage_)
@@ -12424,6 +12425,7 @@ public:
         , zookeeper_retries_info(zookeeper_retries_info_)
         , reset_level(reset_level_)
         , parts_of_another_table(parts_of_another_table_)
+        , another_time_zone_of_parts(another_time_zone_of_parts_)
         , metadata_of_parts_with_another_partition_key(metadata_of_parts_with_another_partition_key_)
         , note_about_another_partition_key(note_about_another_partition_key_)
     {
@@ -12433,6 +12435,10 @@ public:
 
     /// Whether the data parts were made by another table, see `RestoreSettings::adopt_data_of_another_table`.
     bool arePartsOfAnotherTable() const { return parts_of_another_table; }
+
+    /// The time zone of the server that has made the data parts, if it is another one than the time zone of this server.
+    /// Empty otherwise.
+    const String & getAnotherTimeZoneOfParts() const { return another_time_zone_of_parts; }
 
     /// The metadata of the table of the backup if it is another table with a different partition key:
     /// its data parts have to get the partitions of this table before they are loaded. Otherwise nullptr.
@@ -12526,6 +12532,7 @@ private:
     const ZooKeeperRetriesInfo zookeeper_retries_info;
     const bool reset_level;
     const bool parts_of_another_table;
+    const String another_time_zone_of_parts;
     const StorageMetadataPtr metadata_of_parts_with_another_partition_key;
     const String note_about_another_partition_key;
     size_t num_parts = 0;
@@ -12614,6 +12621,7 @@ void MergeTreeData::restorePartsFromBackup(RestorerFromBackup & restorer, const 
     /// if every data part belongs to one partition of this table: the parts get these partitions before they are loaded.
     StorageMetadataPtr metadata_of_parts_with_another_partition_key;
     String note_about_another_partition_key;
+    String another_time_zone_of_parts;
     if (restorer.getRestoreSettings().adopt_data_of_another_table)
     {
         if (format_version < MERGE_TREE_DATA_MIN_FORMAT_VERSION_WITH_CUSTOM_PARTITIONING)
@@ -12648,6 +12656,8 @@ void MergeTreeData::restorePartsFromBackup(RestorerFromBackup & restorer, const 
         const auto & my_time_zone = DateLUT::serverTimezoneInstance();
         if (!other_time_zone.empty() && !isSameTimeZone(other_time_zone, my_time_zone))
         {
+            another_time_zone_of_parts = other_time_zone;
+
             /// The data parts are sorted and indexed by the values of the other server: this table cannot read them.
             if (const String what = findWhatDependsOnServerTimeZone(*metadata_in_backup); !what.empty())
                 throw Exception(ErrorCodes::BAD_ARGUMENTS,
@@ -12690,6 +12700,7 @@ void MergeTreeData::restorePartsFromBackup(RestorerFromBackup & restorer, const 
         restorer.getZooKeeperRetriesInfo(),
         reset_level,
         restorer.getRestoreSettings().adopt_data_of_another_table,
+        another_time_zone_of_parts,
         metadata_of_parts_with_another_partition_key,
         note_about_another_partition_key);
 
@@ -12814,6 +12825,21 @@ void MergeTreeData::restorePartFromBackup(std::shared_ptr<RestoredPartsHolder> r
     {
         if (restored_parts_holder->arePartsOfAnotherTable())
             checkOffsetsOfNestedInAdoptedPart(*part, getSettings(), getStorageID());
+
+        /// A column that the part does not have is calculated when the part is read, in the time zone of this server,
+        /// while the other server may have built an index or a projection of the part from its own values.
+        if (const auto & another_time_zone = restored_parts_holder->getAnotherTimeZoneOfParts(); !another_time_zone.empty())
+        {
+            const auto my_metadata = getInMemoryMetadataPtr(getContext(), false);
+            if (const auto missing = findMissingColumnDependentOnServerTimeZone(my_metadata->getColumns(), part->getColumns()))
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                    "Data part {} of the source table does not have the column {}, and the expression that its values "
+                    "are calculated by has the function {}, which can depend on the time zone of the server, "
+                    "and the time zone is {} for the source table and {} for table {}",
+                    part->name, backQuote(missing->column), backQuote(missing->function),
+                    another_time_zone, DateLUT::serverTimezoneInstance().getTimeZone(), getStorageID().getNameForLogs());
+        }
+
         restored_parts_holder->addPart(part);
     }
     else

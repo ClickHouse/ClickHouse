@@ -208,6 +208,48 @@ def test_projection_in_the_time_zone_of_the_server(start_cluster):
     ) == destination.query(query + " SETTINGS optimize_use_projections = 0")
 
 
+def test_missing_column_in_the_time_zone_of_the_server(start_cluster):
+    """
+    A data part that was written before a column was added does not have the column: its values are calculated
+    by the default expression when the part is read, in the time zone of the server, while a projection
+    that was built later keeps the values of the other server. Such a data part is refused,
+    and it is accepted when the values of the column are in the part.
+    """
+    column = "ts UInt64 DEFAULT toUnixTimestamp('2026-11-15 12:00:00')"
+    projection = "PROJECTION p (SELECT ts, sum(x) GROUP BY ts)"
+    # A mutation of a wide part writes only the files that it changes, so the part stays without the column.
+    engine = "ENGINE = MergeTree ORDER BY x SETTINGS min_bytes_for_wide_part = 0"
+
+    source.query(f"CREATE TABLE added_column (x UInt64) {engine}")
+    source.query("INSERT INTO added_column VALUES (1), (2)")
+    source.query(f"ALTER TABLE added_column ADD COLUMN {column}")
+    source.query(f"ALTER TABLE added_column ADD {projection}")
+    source.query(
+        "ALTER TABLE added_column MATERIALIZE PROJECTION p SETTINGS mutations_sync = 2"
+    )
+    destination.query(
+        f"CREATE TABLE added_column (x UInt64, {column}, {projection}) {engine}"
+    )
+
+    fetch = "ALTER TABLE added_column FETCH PARTITION ALL FROM remote('source', default.added_column)"
+
+    error = destination.query_and_get_error(fetch)
+    assert "does not have the column `ts`" in error
+    assert "the function `toUnixTimestamp`, which can depend on the time zone of the server" in error
+    assert destination.query("SELECT count() FROM added_column") == "0\n"
+
+    source.query(
+        "ALTER TABLE added_column MATERIALIZE COLUMN ts SETTINGS mutations_sync = 2"
+    )
+    destination.query(fetch)
+
+    query = "SELECT ts, sum(x) FROM added_column GROUP BY ts"
+    assert destination.query(query + " SETTINGS optimize_use_projections = 0") == source.query(query)
+    assert destination.query(
+        query + " SETTINGS force_optimize_projection = 1"
+    ) == source.query(query)
+
+
 def test_share_nested_offsets_of_the_other_server(start_cluster):
     """
     The source server has `share_nested_offsets` disabled for all its tables, so the definitions of its tables

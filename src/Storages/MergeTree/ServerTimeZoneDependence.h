@@ -12,6 +12,7 @@ namespace DB
 {
 
 class ColumnsDescription;
+class NamesAndTypesList;
 struct StorageInMemoryMetadata;
 
 /** The data parts of a `MergeTree` table keep values that the table calculated: the partition of a part, the order
@@ -30,7 +31,8 @@ struct StorageInMemoryMetadata;
   * - a function of dates and times whose last argument is a constant that names a time zone:
   *   `toYYYYMM(time, 'America/New_York')`. These functions are a list as well: `concat(time, 'UTC')` is not one of them.
   * The arguments of these functions are looked at as well, and so is the expression of an `ALIAS` column
-  * that the definition mentions.
+  * that the definition mentions. The values of a `DEFAULT` or a `MATERIALIZED` column are in the data parts,
+  * except for a part that was written before the column was added: see `findMissingColumnDependentOnServerTimeZone`.
   */
 
 /** The name of a function of `expression` that can depend on the time zone of the server, if there is one.
@@ -44,6 +46,22 @@ struct StorageInMemoryMetadata;
   * of another table anew.
   */
 [[nodiscard]] String findWhatDependsOnServerTimeZone(const StorageInMemoryMetadata & metadata);
+
+/// A column that a data part does not have, and a function of its expression.
+struct MissingColumnDependentOnServerTimeZone
+{
+    String column;
+    String function;
+};
+
+/** A data part that was written before a column was added does not have the column, and its values are calculated
+  * from the `DEFAULT` or `MATERIALIZED` expression of the column when the part is read, while an index or a projection
+  * of the part that was built later keeps the values that the other server calculated.
+  * Returns such a column of `columns`, which is not among `part_columns`, if its expression has a function
+  * that can depend on the time zone of the server.
+  */
+[[nodiscard]] std::optional<MissingColumnDependentOnServerTimeZone>
+findMissingColumnDependentOnServerTimeZone(const ColumnsDescription & columns, const NamesAndTypesList & part_columns);
 
 /** Whether the time zone with the name `other_name` is the time zone `mine` for every moment that a `DateTime` or
   * a `DateTime64` can have. Time zones with different names can be the same one: `UTC` and `Etc/UTC`.

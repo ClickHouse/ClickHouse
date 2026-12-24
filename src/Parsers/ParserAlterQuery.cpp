@@ -2284,6 +2284,9 @@ Note that:
   - If the sorting key, a secondary index or a projection has such a function, the query is refused:
     the data parts are sorted, indexed and aggregated by the values of the other server. Name the time zone in the functions
     of both tables, like `toDate(time, 'America/New_York')`, or set the same time zone for both servers.
+  - A data part that was written before a column was added does not have the column, and its values are calculated
+    by the `DEFAULT` or `MATERIALIZED` expression of the column when the part is read. Such a data part is refused
+    if the expression has such a function.
   - The TTL expressions are not looked at: a data part keeps the times when its rows expire as the source table has calculated them,
     until the part is merged.
 - The setting `share_nested_offsets` must have the same value for both tables.

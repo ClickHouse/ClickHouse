@@ -4,6 +4,7 @@
 #include <AggregateFunctions/Combinators/AggregateFunctionCombinatorFactory.h>
 #include <AggregateFunctions/Combinators/IAggregateFunctionCombinator.h>
 #include <Core/Field.h>
+#include <Core/NamesAndTypes.h>
 #include <Functions/FunctionFactory.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
@@ -200,6 +201,24 @@ String findWhatDependsOnServerTimeZone(const StorageInMemoryMetadata & metadata)
             return fmt::format("The projection {} has the function {}", backQuote(projection.name), backQuote(*function));
     }
 
+    return {};
+}
+
+std::optional<MissingColumnDependentOnServerTimeZone>
+findMissingColumnDependentOnServerTimeZone(const ColumnsDescription & columns, const NamesAndTypesList & part_columns)
+{
+    for (const auto & column : columns)
+    {
+        const auto kind = column.default_desc.kind;
+        if (!column.default_desc.expression || (kind != ColumnDefaultKind::Default && kind != ColumnDefaultKind::Materialized))
+            continue;
+
+        if (part_columns.contains(column.name))
+            continue;
+
+        if (auto function = findFunctionDependentOnServerTimeZone(column.default_desc.expression, columns))
+            return MissingColumnDependentOnServerTimeZone{.column = column.name, .function = std::move(*function)};
+    }
     return {};
 }
 
