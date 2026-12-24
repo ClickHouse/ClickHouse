@@ -50,6 +50,15 @@ struct LikePatternTokensTraits
 
 std::unique_ptr<ITokenizer> createTokenizer(const ColumnsWithTypeAndName & arguments, std::string_view function_name)
 {
+    if (arguments.size() > arg_tokenizer && arguments[arg_tokenizer].column && arguments[arg_tokenizer].column->onlyNull())
+    {
+        /// A literal `NULL` short-circuits execution. For a typed null, `Array(String)` cannot be made nullable.
+        if (arguments[arg_tokenizer].type->onlyNull())
+            return TokenizerFactory::instance().get(SplitByNonAlphaTokenizer::getExternalName());
+
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Tokenizer argument of function {} cannot be NULL", function_name);
+    }
+
     const auto tokenizer_str = arguments.size() < 2 || !arguments[arg_tokenizer].column
         ? SplitByNonAlphaTokenizer::getExternalName()
         : arguments[arg_tokenizer].column->getDataAt(0);

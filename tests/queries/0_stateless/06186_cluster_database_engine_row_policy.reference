@@ -1,0 +1,24 @@
+-- local replica
+2
+3
+-- Distributed, remote replica
+2
+3
+-- remote replica
+2
+3
+-- two shards
+2
+2
+3
+3
+-- two shards with an inter-server secret
+2
+2
+3
+3
+-- policies of the default roles
+a
+b
+-- policies of the role set with SET ROLE
+a

@@ -40,8 +40,7 @@ struct ExtractURLParameterImpl
             /// Will point to the beginning of "name=value" pair. Then it will be reassigned to the beginning of "value".
             const char * param_begin = nullptr;
 
-            /// If there is no query string and no fragment identifier, `query_string_begin` is `end`: do not step over it.
-            if (query_string_begin != end && query_string_begin + 1 < end)
+            if (end - query_string_begin > 1)
             {
                 param_begin = query_string_begin + 1;
 

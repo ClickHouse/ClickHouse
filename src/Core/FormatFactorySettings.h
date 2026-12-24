@@ -307,7 +307,7 @@ Treat ORC dictionary encoded columns as LowCardinality columns while reading ORC
 )", 0, \
         {"24.10", false, true, "Treat ORC dictionary encoded columns as LowCardinality columns while reading ORC files"}) \
     DECLARE(Bool, input_format_vortex_filter_push_down, true, R"(
-When reading Vortex files, push translatable parts of WHERE conditions on top-level integer, floating-point, string/binary, `Bool`, `Date`, `Date32` and `DateTime64` columns down into the scan, so that a selective query reads and decodes less data. Only the translated part of the condition is enforced inside the scan: a condition that is only partly translatable is widened to one that keeps at least every matching row, so rows that do not match can still be read and decoded. ClickHouse reapplies the full filter after the scan.
+When reading Vortex files, push translatable parts of WHERE conditions on top-level integer, floating-point, string/binary, `Bool`, `Date`, `Date32` and `DateTime64` columns down into the scan, so that a selective query reads and decodes less data. Only the translated part of the condition is enforced inside the scan: a condition that is only partly translatable is widened to one that keeps at least every matching row, so rows that do not match can still be read and decoded. ClickHouse reapplies the full filter after the scan. The conditions of PREWHERE that translate exactly are applied only in the scan.
 )", 0, \
         {"26.11", true, true, "New setting to push translatable parts of WHERE conditions on top-level integer, floating-point, string/binary, `Bool`, `Date`, `Date32` and `DateTime64` columns down into the Vortex format scan, which may reduce the rows decoded; a condition that is only partly translatable is widened to one that keeps at least every matching row, and ClickHouse reapplies the full filter after the scan."}) \
     DECLARE(Bool, input_format_vortex_preserve_order, false, R"(
@@ -707,7 +707,7 @@ When enabled, parsing a JSON object into the `JSON` type skips the per-object du
 )", 0, \
         {"26.11", false, false, "Add a setting to skip per-object duplicate-key detection when keys are known to be unique"}) \
     DECLARE(Bool, json_type_escape_dots_in_keys, false, R"(
-When enabled, dots in JSON keys will be escaped during parsing.
+When enabled, dots in JSON keys will be escaped during parsing: a dot is escaped as `%2E`, and a `%` followed by `2E` or `25` as `%25`. Both are unescaped when the JSON is formatted.
 )", 0, \
         {"25.8", false, false, "Add new setting that allows to escape dots in JSON keys during JSON type parsing"}) \
     DECLARE(UInt64, input_format_json_max_depth, 1000, R"(

@@ -455,13 +455,35 @@ DateLUT::DateLUT()
 }
 
 
+const DateLUTImpl * DateLUT::tryInstance(std::string_view time_zone)
+{
+    if (time_zone.empty() || time_zone == "UTC")
+        return &instance(time_zone);
+    return getInstance().tryGetImplementation(time_zone);
+}
+
+
 const DateLUTImpl & DateLUT::getImplementation(std::string_view time_zone) const
+{
+    if (const auto * impl = tryGetImplementation(time_zone))
+        return *impl;
+
+    throw DB::Exception(
+        DB::ErrorCodes::BAD_ARGUMENTS,
+        "Time zone {} is not supported. Use a name from `system.time_zones`, an offset from UTC "
+        "like `+03:00` or `UTC-5`, which has to be a whole number of quarters of an hour, no "
+        "further from UTC than 14 hours, or one of the supported abbreviations like `PST`",
+        time_zone);
+}
+
+
+const DateLUTImpl * DateLUT::tryGetImplementation(std::string_view time_zone) const
 {
     std::string name(time_zone);
     {
         std::lock_guard lock(mutex);
         if (auto it = impls.find(name); it != impls.end())
-            return *it->second;
+            return it->second.get();
     }
 
     /// The name is either one that is not loaded yet, or an alias - an abbreviation or an offset.
@@ -469,18 +491,13 @@ const DateLUTImpl & DateLUT::getImplementation(std::string_view time_zone) const
     /// an alias cannot add an entry that its canonical name would not add.
     std::string canonical_name = DateLUTImpl::normalizeTimeZoneName(time_zone);
     if (canonical_name.empty())
-        throw DB::Exception(
-            DB::ErrorCodes::BAD_ARGUMENTS,
-            "Time zone {} is not supported. Use a name from `system.time_zones`, an offset from UTC "
-            "like `+03:00` or `UTC-5`, which has to be a whole number of quarters of an hour, no "
-            "further from UTC than 14 hours, or one of the supported abbreviations like `PST`",
-            time_zone);
+        return nullptr;
 
     if (canonical_name != name)
     {
         std::lock_guard lock(mutex);
         if (auto it = impls.find(canonical_name); it != impls.end())
-            return *it->second;
+            return it->second.get();
     }
 
     /// Lives as long as the process, not the query that first named this time zone.
@@ -490,7 +507,7 @@ const DateLUTImpl & DateLUT::getImplementation(std::string_view time_zone) const
 
     std::lock_guard lock(mutex);
     /// If another thread has built the same time zone meanwhile, its table is kept and `impl` is freed.
-    return *impls.try_emplace(std::move(canonical_name), std::move(impl)).first->second;
+    return impls.try_emplace(std::move(canonical_name), std::move(impl)).first->second.get();
 }
 
 const DateLUTImpl & DateLUT::instanceByCanonicalName(std::string_view time_zone)
