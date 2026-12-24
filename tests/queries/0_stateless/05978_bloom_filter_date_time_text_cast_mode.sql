@@ -40,4 +40,8 @@ SELECT count() FROM tab WHERE d = toDateTime64('2200-01-01 00:00:00', 3) SETTING
 
 SELECT trimLeft(explain) FROM (EXPLAIN indexes = 1 SELECT count() FROM tab WHERE d = '20260102') WHERE explain ILIKE '%Granules:%';
 
+-- The outer `WHERE` pushed down into a subquery with another mode keeps the mode of the outer query.
+SELECT count() FROM (SELECT * FROM tab SETTINGS cast_string_to_date_time_mode = 'best_effort') WHERE d = '20260102' SETTINGS cast_string_to_date_time_mode = 'basic', force_data_skipping_indices = 'idx_d';
+SELECT count() FROM (SELECT * FROM tab SETTINGS cast_string_to_date_time_mode = 'basic') WHERE d = '20260102' SETTINGS cast_string_to_date_time_mode = 'best_effort', force_data_skipping_indices = 'idx_d';
+
 DROP TABLE tab;
