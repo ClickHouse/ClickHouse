@@ -7,6 +7,7 @@
 #include <Analyzer/InDepthQueryTreeVisitor.h>
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/SortNode.h>
+#include <Analyzer/Utils.h>
 #include <Core/Settings.h>
 
 namespace DB
@@ -46,6 +47,13 @@ public:
         if (query->isLimitWithTies())
             return;
 
+        /// The `arrayJoin` function in the projection or in ORDER BY can multiply rows
+        /// after GROUP BY, so a single GROUP BY key value may correspond to multiple
+        /// output rows. Truncating ORDER BY elements after covering all GROUP BY keys
+        /// would lose tiebreakers among those expanded rows, producing wrong output order.
+        if (hasFunctionNode(query->getProjectionNode(), "arrayJoin") || hasFunctionNode(query->getOrderByNode(), "arrayJoin"))
+            return;
+
         /// If any ORDER BY element uses WITH FILL or COLLATE, do not optimize.
         /// Collation can make distinct GROUP BY key values compare equal,
         /// so tiebreaker expressions after them must be preserved.
@@ -59,15 +67,15 @@ public:
 
         /// Collect GROUP BY keys.
         auto & group_by_nodes = query->getGroupBy().getNodes();
-        QueryTreeNodePtrWithHashSet group_by_keys;
+        QueryTreeNodePtrWithLocalHashSet group_by_keys;
         for (auto & key : group_by_nodes)
-            group_by_keys.insert(QueryTreeNodePtrWithHash(key));
+            group_by_keys.insert(QueryTreeNodePtrWithLocalHash(key));
 
         if (group_by_keys.empty())
             return;
 
         /// Scan ORDER BY elements and track which GROUP BY keys have been covered.
-        QueryTreeNodePtrWithHashSet covered_keys;
+        QueryTreeNodePtrWithLocalHashSet covered_keys;
         size_t truncate_after = order_by_nodes.size();
 
         for (size_t i = 0; i < order_by_nodes.size(); ++i)
@@ -92,12 +100,12 @@ private:
     /// or if it is an injective function whose arguments cover the key(s).
     static void collectCoveredKeys(
         const QueryTreeNodePtr & expr,
-        const QueryTreeNodePtrWithHashSet & group_by_keys,
-        QueryTreeNodePtrWithHashSet & covered_keys)
+        const QueryTreeNodePtrWithLocalHashSet & group_by_keys,
+        QueryTreeNodePtrWithLocalHashSet & covered_keys)
     {
-        if (group_by_keys.contains(QueryTreeNodePtrWithHash(expr)))
+        if (group_by_keys.contains(QueryTreeNodePtrWithLocalHash(expr)))
         {
-            covered_keys.insert(QueryTreeNodePtrWithHash(expr));
+            covered_keys.insert(QueryTreeNodePtrWithLocalHash(expr));
             return;
         }
 

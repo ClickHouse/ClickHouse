@@ -1,18 +1,46 @@
-#if __has_include(<mysql.h>)
-#include <mysql.h>
-#include <mysqld_error.h>
-#else
-#include <mysql/mysql.h>
-#include <mysql/mysqld_error.h>
-#endif
-
 #include <mysqlxx/Pool.h>
+#include <mysqlxx/Protocol.h>
 #include <base/sleep.h>
 #include <Poco/Util/LayeredConfiguration.h>
+#include <Common/CurrentThread.h>
+#include <Common/Exception.h>
 #include <Common/logger_useful.h>
 #include <Common/Stopwatch.h>
 #include <ctime>
 
+
+namespace DB::ErrorCodes
+{
+    extern const int BAD_ARGUMENTS;
+}
+
+namespace
+{
+
+/// The host is resolved as it is, with nothing in it interpreted: what is connected to is exactly what
+/// `remote_url_allow_hosts` checked. The resolver takes it as a string which ends with a NUL byte though.
+void checkConnectionTarget(const std::string & server, unsigned port, const std::string & socket)
+{
+    if (server.contains('\0'))
+    {
+        std::string printable;
+        for (const char c : server)
+            printable += c == '\0' ? std::string_view("\\0") : std::string_view(&c, 1);
+
+        throw DB::Exception(DB::ErrorCodes::BAD_ARGUMENTS, "MySQL host '{}' contains a NUL byte, where the resolver would end it", printable);
+    }
+
+    if (socket.contains('\0'))
+        throw DB::Exception(DB::ErrorCodes::BAD_ARGUMENTS, "MySQL socket for host '{}' contains a NUL byte", server);
+
+    /// The socket is used only for an empty host or `localhost`, otherwise the connection is over TCP.
+    const bool uses_socket = !socket.empty() && (server.empty() || server == "localhost");
+    if (port == 0 && !uses_socket)
+        throw DB::Exception(
+            DB::ErrorCodes::BAD_ARGUMENTS, "MySQL port 0 for host '{}' cannot be connected to. Specify the port explicitly", server);
+}
+
+}
 
 namespace mysqlxx
 {
@@ -22,9 +50,7 @@ void Pool::Entry::incrementRefCount()
     if (!data)
         return;
 
-    /// First reference, initialize thread
-    if (data->ref_count.fetch_add(1) == 0)
-        mysql_thread_init();
+    data->ref_count.fetch_add(1);
 }
 
 
@@ -36,8 +62,6 @@ void Pool::Entry::decrementRefCount()
     const auto ref_count = data->ref_count.fetch_sub(1);
     if (ref_count == 1)
     {
-        /// We were the last user of this thread, deinitialize it
-        mysql_thread_end();
         /// In Pool::Entry::disconnect() we remove connection from the list of pool's connections.
         /// So now we must deallocate the memory.
         if (data->removed_from_pool)
@@ -78,18 +102,19 @@ Pool::Pool(const Poco::Util::AbstractConfiguration & cfg, const std::string & co
         socket = cfg.has(config_name + ".socket")
             ? cfg.getString(config_name + ".socket")
             : cfg.getString(parent_config_name + ".socket", "");
-        ssl_ca = cfg.has(config_name + ".ssl_ca")
-            ? cfg.getString(config_name + ".ssl_ca")
-            : cfg.getString(parent_config_name + ".ssl_ca", "");
-        ssl_cert = cfg.has(config_name + ".ssl_cert")
-            ? cfg.getString(config_name + ".ssl_cert")
-            : cfg.getString(parent_config_name + ".ssl_cert", "");
-        ssl_key = cfg.has(config_name + ".ssl_key")
-            ? cfg.getString(config_name + ".ssl_key")
-            : cfg.getString(parent_config_name + ".ssl_key", "");
-
-        enable_local_infile = cfg.getBool(config_name + ".enable_local_infile",
-            cfg.getBool(parent_config_name + ".enable_local_infile", MYSQLXX_DEFAULT_ENABLE_LOCAL_INFILE));
+        auto get_ssl_param = [&](const std::string & key)
+        {
+            return cfg.has(config_name + "." + key)
+                ? cfg.getString(config_name + "." + key)
+                : cfg.getString(parent_config_name + "." + key, "");
+        };
+        ssl_params.ca_path = get_ssl_param("ssl_ca");
+        ssl_params.cert_path = get_ssl_param("ssl_cert");
+        ssl_params.key_path = get_ssl_param("ssl_key");
+        ssl_params.ca_pem = get_ssl_param("ssl_ca_pem");
+        ssl_params.cert_pem = get_ssl_param("ssl_cert_pem");
+        ssl_params.key_pem = get_ssl_param("ssl_key_pem");
+        ssl_params.key_passphrase = get_ssl_param("ssl_key_passphrase");
 
         opt_reconnect = cfg.getBool(config_name + ".opt_reconnect",
             cfg.getBool(parent_config_name + ".opt_reconnect", MYSQLXX_DEFAULT_MYSQL_OPT_RECONNECT));
@@ -108,12 +133,13 @@ Pool::Pool(const Poco::Util::AbstractConfiguration & cfg, const std::string & co
 
         port = cfg.getInt(config_name + ".port", 0);
         socket = cfg.getString(config_name + ".socket", "");
-        ssl_ca = cfg.getString(config_name + ".ssl_ca", "");
-        ssl_cert = cfg.getString(config_name + ".ssl_cert", "");
-        ssl_key = cfg.getString(config_name + ".ssl_key", "");
-
-        enable_local_infile = cfg.getBool(
-            config_name + ".enable_local_infile", MYSQLXX_DEFAULT_ENABLE_LOCAL_INFILE);
+        ssl_params.ca_path = cfg.getString(config_name + ".ssl_ca", "");
+        ssl_params.cert_path = cfg.getString(config_name + ".ssl_cert", "");
+        ssl_params.key_path = cfg.getString(config_name + ".ssl_key", "");
+        ssl_params.ca_pem = cfg.getString(config_name + ".ssl_ca_pem", "");
+        ssl_params.cert_pem = cfg.getString(config_name + ".ssl_cert_pem", "");
+        ssl_params.key_pem = cfg.getString(config_name + ".ssl_key_pem", "");
+        ssl_params.key_passphrase = cfg.getString(config_name + ".ssl_key_passphrase", "");
 
         opt_reconnect = cfg.getBool(config_name + ".opt_reconnect", MYSQLXX_DEFAULT_MYSQL_OPT_RECONNECT);
 
@@ -128,6 +154,8 @@ Pool::Pool(const Poco::Util::AbstractConfiguration & cfg, const std::string & co
         cfg.getInt(config_name + ".rw_timeout",
             cfg.getInt("mysql_rw_timeout",
                 MYSQLXX_DEFAULT_RW_TIMEOUT));
+
+    ssl_params.validate();
 }
 
 
@@ -137,15 +165,12 @@ Pool::Pool(
      const std::string & user_,
      const std::string & password_,
      unsigned port_,
-     const std::string & ssl_ca_,
-     const std::string & ssl_cert_,
-     const std::string & ssl_key_,
+     const SSLParams & ssl_params_,
      const std::string & socket_,
      unsigned connect_timeout_,
      unsigned rw_timeout_,
      unsigned default_connections_,
      unsigned max_connections_,
-     unsigned enable_local_infile_,
      bool opt_reconnect_,
      bool enable_compression_)
     : default_connections(default_connections_)
@@ -158,13 +183,12 @@ Pool::Pool(
     , socket(socket_)
     , connect_timeout(connect_timeout_)
     , rw_timeout(rw_timeout_)
-    , ssl_ca(ssl_ca_)
-    , ssl_cert(ssl_cert_)
-    , ssl_key(ssl_key_)
-    , enable_local_infile(enable_local_infile_)
+    , ssl_params(ssl_params_)
     , opt_reconnect(opt_reconnect_)
     , enable_compression(enable_compression_)
 {
+    ssl_params.validate();
+
     LOG_DEBUG(log,
         "Created MySQL Pool with settings: connect_timeout={}, read_write_timeout={}, default_connections_number={}, max_connections_number={}",
         connect_timeout, rw_timeout, default_connections, max_connections);
@@ -298,6 +322,8 @@ void Pool::Entry::forceConnected() const
     bool first = true;
     while (!tryForceConnected())
     {
+        DB::CurrentThread::checkIfNotCancelled();
+
         if (first)
             first = false;
         else
@@ -315,12 +341,9 @@ void Pool::Entry::forceConnected() const
                 pool->password.c_str(),
                 pool->port,
                 pool->socket.c_str(),
-                pool->ssl_ca.c_str(),
-                pool->ssl_cert.c_str(),
-                pool->ssl_key.c_str(),
+                pool->ssl_params,
                 pool->connect_timeout,
                 pool->rw_timeout,
-                pool->enable_local_infile,
                 pool->opt_reconnect,
                 pool->enable_compression);
         }
@@ -328,6 +351,7 @@ void Pool::Entry::forceConnected() const
         {
             pool->online = false;
             pool->removeConnection(data);
+            DB::CurrentThread::checkIfNotCancelled();
             throw;
         }
         pool->online = true;
@@ -337,13 +361,12 @@ void Pool::Entry::forceConnected() const
 
 bool Pool::Entry::tryForceConnected() const
 {
-    auto * const mysql_driver = data->conn.getDriver();
-    const auto prev_connection_id = mysql_thread_id(mysql_driver);
+    const auto prev_connection_id = data->conn.getConnectionID();
 
     LOG_TRACE(pool->log, "Entry(connection {}): sending PING to check if it is alive.", prev_connection_id);
-    if (data->conn.ping())  /// Attempts to reestablish lost connection
+    if (data->conn.ping())
     {
-        const auto current_connection_id = mysql_thread_id(mysql_driver);
+        const auto current_connection_id = data->conn.getConnectionID();
         if (prev_connection_id != current_connection_id)
         {
             LOG_DEBUG(pool->log, "Entry(connection {}): Reconnected to MySQL server. Connection id changed: {} -> {}",
@@ -375,6 +398,9 @@ void Pool::initialize()
 
 Pool::Connection * Pool::allocConnection(bool dont_throw_if_failed_first_time)
 {
+    /// All connections of the pool are created here.
+    checkConnectionTarget(server, port, socket);
+
     auto conn_ptr = std::make_unique<Connection>();
 
     try
@@ -392,24 +418,28 @@ Pool::Connection * Pool::allocConnection(bool dont_throw_if_failed_first_time)
             password.c_str(),
             port,
             socket.c_str(),
-            ssl_ca.c_str(),
-            ssl_cert.c_str(),
-            ssl_key.c_str(),
+            ssl_params,
             connect_timeout,
             rw_timeout,
-            enable_local_infile,
             opt_reconnect,
             enable_compression);
     }
     catch (mysqlxx::ConnectionFailed & e)
     {
-        LOG_ERROR(log, "Failed to connect to MySQL ({}): {}", description, e.what());
+        const bool permanent_error = e.errnum() == ER_ACCESS_DENIED_ERROR
+            || e.errnum() == ER_DBACCESS_DENIED_ERROR
+            || e.errnum() == ER_BAD_DB_ERROR;
+
+        /// A transient failure is left for the caller to tolerate (e.g. on ATTACH), so it is not an
+        /// error yet, while a permanent one must stay visible even if the caller tolerates it.
+        if (permanent_error)
+            LOG_ERROR(log, "Failed to connect to MySQL ({}): {}", description, e.what());
+        else
+            LOG_WARNING(log, "Failed to connect to MySQL ({}): {}", description, e.what());
 
         if (!online
             || (!was_successful && !dont_throw_if_failed_first_time)
-            || e.errnum() == ER_ACCESS_DENIED_ERROR
-            || e.errnum() == ER_DBACCESS_DENIED_ERROR
-            || e.errnum() == ER_BAD_DB_ERROR)
+            || permanent_error)
         {
             online = false;
             throw;

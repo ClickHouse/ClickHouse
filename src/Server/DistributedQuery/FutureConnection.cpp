@@ -1,45 +1,27 @@
-#ifdef OS_LINUX
-
 #include <Server/DistributedQuery/FutureConnection.h>
+
+#if defined(OS_LINUX) || defined(OS_DARWIN)
+
 #include <Common/Exception.h>
 #include <Common/logger_useful.h>
-#include <base/scope_guard.h>
-#include <sys/eventfd.h>
-#include <unistd.h>
 
 namespace DB
 {
 
 namespace ErrorCodes
 {
-    extern const int CANNOT_OPEN_FILE;
     extern const int LOGICAL_ERROR;
 }
 
 FutureConnection::FutureConnection()
     : future(promise.get_future())
-    , event_fd(createEventFd())
 {
     LOG_TRACE(log, "Created FutureConnection");
 }
 
-FutureConnection::~FutureConnection()
-{
-    [[maybe_unused]] int err = close(event_fd);
-    chassert(!err || errno == EINTR);
-}
-
-int FutureConnection::createEventFd()
-{
-    auto fd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
-    if (fd == -1)
-        throw Exception(ErrorCodes::CANNOT_OPEN_FILE, "Failed to create eventfd, error {}", errno);
-    return fd;
-}
-
 int FutureConnection::getEventFd() const
 {
-    return event_fd;
+    return event_fd.fd;
 }
 
 bool FutureConnection::isReady() const
@@ -47,7 +29,7 @@ bool FutureConnection::isReady() const
     return future.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
 }
 
-Poco::Net::Socket FutureConnection::getSocket()
+const FutureConnection::Connection & FutureConnection::getConnection()
 {
     if (!isReady())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "FutureConnection does not have a ready future, check is Ready() before calling getSocket()");
@@ -56,7 +38,17 @@ Poco::Net::Socket FutureConnection::getSocket()
     return future.get();
 }
 
-void FutureConnection::setSocket(Poco::Net::Socket socket)
+Poco::Net::Socket FutureConnection::getSocket()
+{
+    return getConnection().socket;
+}
+
+UInt64 FutureConnection::getProtocolVersion()
+{
+    return getConnection().protocol_version;
+}
+
+void FutureConnection::setSocket(Poco::Net::Socket socket, UInt64 protocol_version)
 {
     /// First completion wins; a later setSocket/cancel is a no-op (the connection already paired
     /// or the query was torn down).
@@ -64,7 +56,7 @@ void FutureConnection::setSocket(Poco::Net::Socket socket)
         return;
 
     LOG_TRACE(log, "Setting socket for FutureConnection");
-    promise.set_value(std::move(socket));
+    promise.set_value(Connection{.socket = socket, .protocol_version = protocol_version});
     notifyWaiter();
 }
 
@@ -80,14 +72,7 @@ void FutureConnection::cancel(std::exception_ptr exception)
 
 void FutureConnection::notifyWaiter() const
 {
-    uint64_t value = 1;
-    ssize_t written = 0;
-    /// Retry on EINTR so a signal does not leave the promise ready while the epoll waiter is never
-    /// woken. Other write failures cannot happen for a non-full, valid eventfd.
-    do
-        written = write(event_fd, &value, sizeof(value));
-    while (written < 0 && errno == EINTR);
-    chassert(written == sizeof(value));
+    event_fd.write();
 }
 
 }
