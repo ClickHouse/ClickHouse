@@ -238,7 +238,7 @@ void writeCommonErrorMessage(
 
     /// If query is multiline.
     const char * nl = find_first_symbols<'\n'>(begin, end);
-    if (nl + 1 < end)
+    if (end - nl > 1)
     {
         size_t line = 0;
         size_t col = 0;
@@ -346,7 +346,7 @@ void writeBracketPosition(WriteBuffer & out, const char * begin, const char * en
 
     /// If query is multiline.
     const char * nl = find_first_symbols<'\n'>(begin, end);
-    if (nl + 1 < end)
+    if (end - nl > 1)
     {
         const auto [line, col] = getLineAndCol(begin, bracket.begin);
         out << " (line " << line << ", col " << col << ")";

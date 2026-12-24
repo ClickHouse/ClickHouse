@@ -53,9 +53,7 @@ String responseExcerpt(const Poco::JSON::Object::Ptr & response)
 {
     static constexpr size_t max_excerpt_size = 1024;
 
-    std::ostringstream stream; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-    response->stringify(stream);
-    String excerpt = stream.str();
+    String excerpt = response->stringify();
     if (excerpt.size() > max_excerpt_size)
     {
         excerpt.resize(max_excerpt_size);
@@ -168,9 +166,7 @@ std::unique_ptr<ElasticsearchSearchResponse> ElasticsearchClient::searchIndex(co
             break;
     }
 
-    std::ostringstream body; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-    request_body.stringify(body);
-    String body_str = std::move(body).str();
+    String body_str = request_body.stringify();
     body_str.pop_back();
     body_str += fmt::format(R"(,"query":{}}})", config.query);
     auto buf = sendRequest(Poco::Net::HTTPRequest::HTTP_POST, uri, body_str, read_settings, timeouts);
@@ -231,8 +227,7 @@ void ElasticsearchClient::deletePointInTime()
     Poco::JSON::Object request_body;
     request_body.set("id", pit_id);
 
-    std::ostringstream body; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-    request_body.stringify(body);
+    const String body = request_body.stringify();
     static constexpr size_t close_timeout_sec = 1;
 
     auto close_read_settings = read_settings;
@@ -240,7 +235,7 @@ void ElasticsearchClient::deletePointInTime()
     auto close_timeouts = timeouts;
     close_timeouts.withConnectionTimeout(close_timeout_sec).withSendTimeout(close_timeout_sec).withReceiveTimeout(close_timeout_sec);
 
-    auto response = readJSONObject(*sendRequest(Poco::Net::HTTPRequest::HTTP_DELETE, uri, body.str(), close_read_settings, close_timeouts));
+    auto response = readJSONObject(*sendRequest(Poco::Net::HTTPRequest::HTTP_DELETE, uri, body, close_read_settings, close_timeouts));
 
     if (!response->optValue<bool>("succeeded", false))
       throw Exception(ErrorCodes::RECEIVED_ERROR_FROM_REMOTE_IO_SERVER, "Elasticsearch did not close the point in time");
