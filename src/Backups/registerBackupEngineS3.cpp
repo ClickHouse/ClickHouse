@@ -389,8 +389,13 @@ void registerBackupEngineS3(BackupFactory & factory)
                 params.is_internal_backup);
 
 
-            auto snapshot_reader_creator = [&](const String & s3_uri_, const String & s3_bucket_)
+            /// `collection` and `context` are captured by value: `BackupImpl` keeps this lambda after this
+            /// function returns, and the authorization below must not read them through a dangling reference.
+            auto snapshot_reader_creator
+                = [&, collection = location.collection, context = params.context](const String & s3_uri_, const String & s3_bucket_)
             {
+                BackupFactory::checkSourceAccessForMetadataLocation(
+                    context, AccessTypeObjects::Source::S3, collection, {"url"}, s3BackupSecretArguments());
                 String full_uri = std::filesystem::path(s3_uri_) / s3_bucket_;
                 auto uri_for_lightweight = S3::URI{full_uri};
                 /// We set the prefix to "" because in meta file, object key is absolute path.

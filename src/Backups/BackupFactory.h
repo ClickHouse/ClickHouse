@@ -46,7 +46,6 @@ public:
         bool is_internal_backup = false;
         bool is_lightweight_snapshot = false;
         BackupDataFileNameGeneratorType data_file_name_generator = BackupDataFileNameGeneratorType::FirstFileName;
-        size_t data_file_name_prefix_length = 3;
         std::shared_ptr<IBackupCoordination> backup_coordination;
         std::optional<UUID> backup_uuid;
         String backup_id;
@@ -97,6 +96,16 @@ public:
     /// Performs no I/O, so it is also callable as a preflight before a query is distributed or a
     /// database is created.
     void checkSourceAccess(const BackupInfo & backup_info, ContextPtr context, OpenMode open_mode) const;
+
+    /// A location named by a backup's metadata and read with the backup's credentials is authorized on the whole `source`,
+    /// and as an override of `location_keys` under the engine's `spec` when the backup is opened through a named collection.
+    /// A context with no user (a host of `ON CLUSTER`) checks only the override lock: the initiator checked the grants as the user.
+    static void checkSourceAccessForMetadataLocation(
+        const ContextPtr & context,
+        AccessTypeObjects::Source source,
+        const NamedCollectionPtr & collection,
+        const Strings & location_keys,
+        const SecretArgumentsSpec & spec);
 
     using CreatorFn = std::function<BackupMutablePtr(const CreateParams & params)>;
     using DestinationIdentityFn = std::function<Strings(const BackupInfo & backup_info, ContextPtr context)>;

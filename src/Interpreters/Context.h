@@ -695,7 +695,11 @@ protected:
     /// True while building the plan with parallel replicas that `automatic_parallel_replicas_mode` costs against the
     /// single-node plan. It is a context field rather than a setting, because it must reach every planning of that
     /// plan, including views analyzed later by their own interpreters, and no `SETTINGS` clause there may undo it.
+    /// That plan can replace the single-node plan as a whole, so it keeps the query's settings, which `getSetting` and
+    /// the replicas see, and the code that must act differently for it asks this mark instead.
     bool is_automatic_parallel_replicas_probe = false;
+    /// Set for the query that `EXPLAIN` describes: its plan is shown to the user, see `StorageView::readImpl`.
+    bool is_explain = false;
     /// Set for the context `system.tables` reads table totals with: a storage that would have to read remote
     /// storage (e.g. data lake metadata) to compute `totalRows`/`totalBytes` returns nullopt instead.
     bool totals_without_storage_access = false;
@@ -2108,6 +2112,9 @@ public:
 
     using StoragePolicyCreator = std::function<StoragePolicyPtr(const StoragePoliciesMap & storage_policies_map)>;
     StoragePolicyPtr getOrCreateStoragePolicy(const String & name, StoragePolicyCreator creator) const;
+    /// Installs the policy, replacing any policy already cached under its name. The name must be temporary
+    /// (`StoragePolicySelector::TMP_STORAGE_POLICY_PREFIX`), otherwise this throws.
+    void addOrReplaceTemporaryStoragePolicy(StoragePolicyPtr storage_policy) const;
 
     /// Get the server uptime in seconds.
     double getUptimeSeconds() const;
@@ -2164,6 +2171,9 @@ public:
 
     bool isAutomaticParallelReplicasProbe() const { return is_automatic_parallel_replicas_probe; }
     void setIsAutomaticParallelReplicasProbe(bool value) { is_automatic_parallel_replicas_probe = value; }
+
+    [[nodiscard]] bool isExplain() const { return is_explain; }
+    void setIsExplain(bool value) { is_explain = value; }
 
     [[nodiscard]] bool totalsWithoutStorageAccess() const { return totals_without_storage_access; }
     void setTotalsWithoutStorageAccess(bool value) { totals_without_storage_access = value; }
@@ -2341,6 +2351,13 @@ public:
     /// `automatic_parallel_replicas_mode`, except that forcing parallel replicas (`enable_parallel_replicas = 2`) turns the
     /// automatic mode off. Read the mode through it rather than from the setting.
     static UInt64 getAutomaticParallelReplicasMode(const Settings & settings_ref);
+    /// The same for this context, where the automatic mode is off as well
+    /// * in the plan with parallel replicas it builds
+    /// * on a follower, which reads what the initiator asks.
+    UInt64 getAutomaticParallelReplicasMode() const;
+    /// `force_primary_key`, which the plan with parallel replicas of the automatic mode does not check: it does not
+    /// analyze the primary key, and takes the index analysis over from the single-node plan, which checks it.
+    bool forcesPrimaryKey() const;
     bool canUseTaskBasedParallelReplicas() const;
     /// Whether a cluster engine (`s3`, `url`, a table of a data lake catalog, ...) may be replaced by its `*Cluster`
     /// variant over `cluster_for_parallel_replicas`, which ships the query text to the replicas.
