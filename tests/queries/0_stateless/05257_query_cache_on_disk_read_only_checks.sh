@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# The checks which protect the query cache against storing wrong results (non-deterministic functions, system tables, non-throw overflow
-# modes) apply only if some backend can actually store the result. `clickhouse-local` has no in-memory query cache, so with
+# The checks which protect the query cache against storing wrong results (non-deterministic functions and system tables)
+# apply only if some backend can actually store the result. `clickhouse-local` has no in-memory query cache, so with
 # `enable_writes_to_query_cache_on_disk = 0` (or without a query cache on disk) nothing can be written and the query must run normally.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -35,12 +35,21 @@ ${CLICKHOUSE_LOCAL} --query "
 echo "-- Query cache on disk with writes: the checks apply"
 ${CLICKHOUSE_LOCAL} --config-file "${CONFIG_FILE}" --query "SELECT rand() SETTINGS ${settings}" 2>&1 | grep -o "QUERY_CACHE_USED_WITH_NONDETERMINISTIC_FUNCTIONS"
 ${CLICKHOUSE_LOCAL} --config-file "${CONFIG_FILE}" --query "SELECT count() FROM system.one SETTINGS ${settings}" 2>&1 | grep -o "QUERY_CACHE_USED_WITH_SYSTEM_TABLE"
-${CLICKHOUSE_LOCAL} --config-file "${CONFIG_FILE}" --query "SELECT count() FROM numbers(10) SETTINGS ${settings}, read_overflow_mode = 'break'" 2>&1 | grep -o "QUERY_CACHE_USED_WITH_NON_THROW_OVERFLOW_MODE"
 
 echo "-- Nothing was written by the read-only queries"
 ${CLICKHOUSE_LOCAL} --config-file "${CONFIG_FILE}" --query "
     SELECT count() FROM numbers(10) SETTINGS ${settings}, enable_writes_to_query_cache_on_disk = false, read_overflow_mode = 'break';
     SELECT event FROM system.events WHERE event LIKE 'QueryCacheOnDisk%' AND value > 0 ORDER BY event;"
+
+# An inherited read limit must also distinguish entries across `clickhouse-local` invocations.
+subquery="SELECT sum(number) FROM numbers(10000) SETTINGS ${settings}, max_rows_to_read = 0, read_overflow_mode = 'throw'"
+query="SELECT * FROM (${subquery}) SETTINGS max_block_size = 100, max_threads = 1, parallel_replicas_plan_based = 0"
+limited="${query}, max_rows_to_read = 10, read_overflow_mode = 'break'"
+${CLICKHOUSE_LOCAL} --config-file "${CONFIG_FILE}" --query "${limited}"
+${CLICKHOUSE_LOCAL} --config-file "${CONFIG_FILE}" --query "
+    ${limited};
+    ${query};
+    SELECT value FROM system.events WHERE event = 'QueryCacheOnDiskHits';"
 
 rm -rf "${CACHE_DIR}"
 rm "${CONFIG_FILE}"

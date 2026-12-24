@@ -44,29 +44,29 @@ public:
         std::optional<Date32RoundingNarrowing> date32_narrowing_)
         : to_start_of_interval(to_start_of_interval_), datepart_kind(datepart_kind_), date32_narrowing(date32_narrowing_) {}
 
-    String getName() const override { return name; }
+    [[nodiscard]] String getName() const override { return name; }
 
-    bool isVariadic() const override { return true; }
-    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
-    size_t getNumberOfArguments() const override { return 0; }
+    [[nodiscard]] bool isVariadic() const override { return true; }
+    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
+    [[nodiscard]] size_t getNumberOfArguments() const override { return 0; }
 
-    DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & /*arguments*/) const override
+    [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & /*arguments*/) const override
     {
         /// Not called through the overload resolver path.
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Function {} should only be used through the overload resolver", getName());
     }
 
-    bool useDefaultImplementationForConstants() const override { return true; }
-    ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return {0, 2}; }
+    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
+    [[nodiscard]] ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return {0, 2}; }
 
-    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
     {
         ColumnsWithTypeAndName temp_columns(arguments.size());
         temp_columns[0] = arguments[1];
 
         const UInt16 interval_value = 1;
         const ColumnPtr interval_column = ColumnConst::create(ColumnInt64::create(1, interval_value), input_rows_count);
-        temp_columns[1] = {interval_column, std::make_shared<DataTypeInterval>(datepart_kind), ""};
+        temp_columns[1] = {interval_column, make_intrusive<DataTypeInterval>(datepart_kind), ""};
 
         if (arguments.size() == 2)
             return to_start_of_interval->build(temp_columns)->execute(temp_columns, result_type, input_rows_count, /* dry_run = */ false);
@@ -75,12 +75,12 @@ public:
         return to_start_of_interval->build(temp_columns)->execute(temp_columns, result_type, input_rows_count, /* dry_run = */ false);
     }
 
-    bool hasInformationAboutMonotonicity() const override
+    [[nodiscard]] bool hasInformationAboutMonotonicity() const override
     {
         return true;
     }
 
-    Monotonicity getMonotonicityForRange(const IDataType &, const Field & left, const Field & right) const override
+    [[nodiscard]] Monotonicity getMonotonicityForRange(const IDataType &, const Field & left, const Field & right) const override
     {
         if (date32_narrowing)
             return getDate32RoundingMonotonicity(*date32_narrowing, left, right);
@@ -225,11 +225,11 @@ public:
         }
 
         if (result_type == ResultType::Date)
-            return std::make_shared<DataTypeDate>();
+            return make_intrusive<DataTypeDate>();
         if (result_type == ResultType::Date32)
-            return std::make_shared<DataTypeDate32>();
+            return make_intrusive<DataTypeDate32>();
         if (result_type == ResultType::DateTime)
-            return std::make_shared<DataTypeDateTime>(extractTimeZoneNameFromFunctionArguments(arguments, 2, 1, false));
+            return make_intrusive<DataTypeDateTime>(extractTimeZoneNameFromFunctionArguments(arguments, 2, 1, false));
 
         size_t scale = 0;
         if (datepart_kind == IntervalKind::Kind::Millisecond)
@@ -238,7 +238,7 @@ public:
             scale = 6;
         else if (datepart_kind == IntervalKind::Kind::Nanosecond)
             scale = 9;
-        return std::make_shared<DataTypeDateTime64>(scale, extractTimeZoneNameFromFunctionArguments(arguments, 2, 1, false));
+        return make_intrusive<DataTypeDateTime64>(static_cast<UInt32>(scale), extractTimeZoneNameFromFunctionArguments(arguments, 2, 1, false));
     }
 
     FunctionBasePtr buildImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & return_type) const override

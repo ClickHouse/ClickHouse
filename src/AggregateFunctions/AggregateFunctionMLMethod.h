@@ -333,7 +333,7 @@ template <
 class AggregateFunctionMLMethod final : public IAggregateFunctionDataHelper<Data, AggregateFunctionMLMethod<Data, Name>>
 {
 public:
-    String getName() const override { return Name::name; }
+    [[nodiscard]] String getName() const override { return Name::name; }
 
     explicit AggregateFunctionMLMethod(
         UInt32 param_num_,
@@ -356,15 +356,15 @@ public:
 
     static DataTypePtr createResultType()
     {
-        return std::make_shared<DataTypeArray>(std::make_shared<DataTypeFloat64>());
+        return make_intrusive<DataTypeArray>(make_intrusive<DataTypeFloat64>());
     }
 
-    bool allocatesMemoryInArena() const override { return false; }
+    [[nodiscard]] bool allocatesMemoryInArena() const override { return false; }
 
     /// This function is called from evalMLMethod function for correct predictValues call
-    DataTypePtr getReturnTypeToPredict() const override
+    [[nodiscard]] DataTypePtr getReturnTypeToPredict() const override
     {
-        return std::make_shared<DataTypeNumber<Float64>>();
+        return make_intrusive<DataTypeNumber<Float64>>();
     }
 
     void create(AggregateDataPtr __restrict place) const override /// NOLINT
