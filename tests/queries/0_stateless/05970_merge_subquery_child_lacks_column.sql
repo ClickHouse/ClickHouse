@@ -51,6 +51,7 @@ SELECT * FROM (SELECT id, sum(b) AS s FROM t_m GROUP BY id) ORDER BY id;
 SELECT * FROM (SELECT id, _table = 't_r' AS from_r, count() OVER () AS c FROM t_m) ORDER BY id;
 SELECT k FROM t_x WHERE k IN (SELECT id FROM (SELECT id, b, count() OVER () AS c FROM t_m)) ORDER BY k;
 SELECT * FROM (SELECT id AS `__table1.id`, id + 1 AS `__table1.y`, count() OVER () AS c FROM merge(currentDatabase(), '^t_dist_s$')) ORDER BY 1;
+SELECT * FROM (SELECT id, n, n.null, n.null + 1 AS x FROM merge(currentDatabase(), '^t_(r|dist_s)$') ORDER BY id) ORDER BY id;
 
 -- { echoOff }
 

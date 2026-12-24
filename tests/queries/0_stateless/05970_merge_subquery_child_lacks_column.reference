@@ -98,3 +98,7 @@ SELECT k FROM t_x WHERE k IN (SELECT id FROM (SELECT id, b, count() OVER () AS c
 SELECT * FROM (SELECT id AS `__table1.id`, id + 1 AS `__table1.y`, count() OVER () AS c FROM merge(currentDatabase(), '^t_dist_s$')) ORDER BY 1;
 10	11	2
 11	12	2
+SELECT * FROM (SELECT id, n, n.null, n.null + 1 AS x FROM merge(currentDatabase(), '^t_(r|dist_s)$') ORDER BY id) ORDER BY id;
+1	\N	1	2
+10	1	0	1
+11	2	0	1

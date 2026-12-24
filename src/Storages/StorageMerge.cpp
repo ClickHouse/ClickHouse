@@ -3335,8 +3335,10 @@ void ReadFromMerge::convertAndFilterSourceStream(
     }
 
     /// A child read above `FetchColumns` is planned as a query of its own, which numbers its table qualifiers from 1,
-    /// while the header is named with this query's alias of the `Merge` table.
-    if (processed_stage != QueryProcessingStage::FetchColumns && outer_query_info.table_expression && !outer_query_info.table_expression->getAlias().empty())
+    /// while the header is named with this query's alias of the `Merge` table. A child header of the same width is
+    /// paired by position below, so its names stay as they are.
+    if (processed_stage != QueryProcessingStage::FetchColumns && outer_query_info.table_expression
+        && !outer_query_info.table_expression->getAlias().empty() && child.plan.getCurrentHeader()->columns() != header.columns())
     {
         const auto & qualifier = outer_query_info.table_expression->getAlias();
         auto child_header = child.plan.getCurrentHeader();
