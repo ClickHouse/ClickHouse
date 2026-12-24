@@ -58,10 +58,16 @@ for bitmap in "${bitmaps[@]}"; do
     : > "${bitmap}"
 done
 
+# A load that fails after it has found the part leaves the part to the next one, with its deduplication record.
+mutation="$(dirname "${written}")/mutation_99.txt"
+echo broken > "${mutation}"
+$LOCAL --query "SELECT count() FROM uk.t" < /dev/null 2>&1 | grep -q CANNOT_PARSE_INPUT || echo "the load did not fail"
+rm "${mutation}"
+
 $LOCAL --query "SELECT 'detached', count() FROM system.detached_parts WHERE database = 'uk' AND table = 't'" < /dev/null
 echo "directory $([ -e "${written}" ] && echo left || echo gone)"
 # A duplicate waits for the last commit to be visible, forever here: `testkeeper` lost the transaction log with its process.
-$LOCAL --max_execution_time 60 --query "${insert}; SELECT 'repeated', count() FROM uk.t WHERE v = 2" < /dev/null
+$LOCAL --max_execution_time 60 --query "${insert}; SELECT 'repeated', count() FROM uk.t WHERE v = 2" < /dev/null || exit 1
 
 # The part of the repeated INSERT holds the only pack.
 pack=("${work}"/db/store/*/*/all_*/delete_bitmaps.packed)

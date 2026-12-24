@@ -3966,7 +3966,7 @@ static bool isCreationRolledBack(IMergeTreeDataPart & part, LoggerPtr log)
     }
 }
 
-MergeTreeData::DataPartsVector MergeTreeData::loadDataParts(bool skip_sanity_checks, std::optional<std::unordered_set<std::string>> expected_parts)
+MergeTreeData::MutableDataPartsVector MergeTreeData::loadDataParts(bool skip_sanity_checks, std::optional<std::unordered_set<std::string>> expected_parts)
 {
     auto component_guard = Coordination::setCurrentComponent("MergeTreeData::loadDataParts");
     Stopwatch watch;
@@ -4109,7 +4109,7 @@ MergeTreeData::DataPartsVector MergeTreeData::loadDataParts(bool skip_sanity_che
 
     MutableDataPartsVector broken_parts_to_detach;
     MutableDataPartsVector duplicate_parts_to_remove;
-    DataPartsVector removed_rolled_back_parts;
+    MutableDataPartsVector broken_rolled_back_parts;
 
     size_t suspicious_broken_parts = 0;
     size_t suspicious_broken_parts_bytes = 0;
@@ -4136,10 +4136,7 @@ MergeTreeData::DataPartsVector MergeTreeData::loadDataParts(bool skip_sanity_che
                 const bool part_storage_is_writable = !is_static_storage && !is_table_readonly && !res.part->isStoredOnReadonlyDisk();
                 if (hasUniqueKey() && part_storage_is_writable && isCreationRolledBack(*res.part, log.load()))
                 {
-                    LOG_WARNING(log, "Removing broken part {}, which a transaction that did not commit created",
-                        res.part->getDataPartStorage().getFullPath());
-                    res.part->remove();
-                    removed_rolled_back_parts.push_back(res.part);
+                    broken_rolled_back_parts.push_back(res.part);
                     continue;
                 }
 
@@ -4395,7 +4392,7 @@ MergeTreeData::DataPartsVector MergeTreeData::loadDataParts(bool skip_sanity_che
             refresh_parts_task->scheduleAfter(refresh_parts_interval);
     }
 
-    return removed_rolled_back_parts;
+    return broken_rolled_back_parts;
 }
 
 bool MergeTreeData::mayRetirePartsFromMemory(bool strict_takeover) const

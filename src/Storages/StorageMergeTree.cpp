@@ -523,7 +523,7 @@ StorageMergeTree::StorageMergeTree(
     initializeDirectoriesAndFormatVersion(relative_data_path_, expectsExistingState(mode), date_column_name);
     chassert(!leader_election_ptr || getRelativeDataPath() == relative_data_path_for_lease);
 
-    const auto removed_rolled_back_parts = loadDataParts(mode == LoadingStrictnessLevel::FORCE_RESTORE, std::nullopt);
+    const auto broken_rolled_back_parts = loadDataParts(mode == LoadingStrictnessLevel::FORCE_RESTORE, std::nullopt);
 
     if (!expectsExistingState(mode) && !getDataPartsForInternalUsage().empty() && !isTableReadonly())
         throw Exception(ErrorCodes::INCORRECT_DATA,
@@ -540,7 +540,18 @@ StorageMergeTree::StorageMergeTree(
         getContext()->clearQueryConditionCache();
 
     loadMutations();
-    loadDeduplicationLog(removed_rolled_back_parts);
+    loadDeduplicationLog();
+
+    /// The entries go first, durably: if the load stops in between, the next one finds the part again.
+    for (const auto & part : broken_rolled_back_parts)
+    {
+        LOG_WARNING(log, "Removing broken part {}, which a transaction that did not commit created",
+            part->getDataPartStorage().getFullPath());
+        if (deduplication_log)
+            deduplication_log->dropPart(part->info, /*sync_to_disk=*/ true, /*include_covered_parts=*/ false);
+        part->remove();
+    }
+
     prewarmCaches(getActivePartsLoadingThreadPool().get(), getCachesToPrewarm(0));
 }
 
@@ -2629,7 +2640,7 @@ CancellationCode StorageMergeTree::killMutation(const String & mutation_id)
     return CancellationCode::CancelSent;
 }
 
-void StorageMergeTree::loadDeduplicationLog(const DataPartsVector & removed_rolled_back_parts)
+void StorageMergeTree::loadDeduplicationLog()
 {
     auto settings = getSettings();
     if ((*settings)[MergeTreeSetting::non_replicated_deduplication_window] != 0 && format_version < MERGE_TREE_DATA_MIN_FORMAT_VERSION_WITH_CUSTOM_PARTITIONING)
@@ -2648,9 +2659,7 @@ void StorageMergeTree::loadDeduplicationLog(const DataPartsVector & removed_roll
         /// if the transaction never committed.
         for (const auto & part : getDataPartsVectorForInternalUsage({DataPartState::Outdated}))
             if (part->version->getInfo().creation_csn == Tx::RolledBackCSN)
-                dropDeduplicationOfRolledBackPart(*part);
-        for (const auto & part : removed_rolled_back_parts)
-            dropDeduplicationOfRolledBackPart(*part);
+                deduplication_log->dropPart(part->info, /*sync_to_disk=*/ true, /*include_covered_parts=*/ false);
     }
 }
 
