@@ -11556,7 +11556,7 @@ Possible values:
 - 0 — read using the recursive glob.
 - 1 — read only paths matching the partition columns layout.
 )", 0, \
-        {"26.11", false, false, "New setting: build the read glob of tables with `partition_strategy = 'hive'` from the partition columns instead of a recursive glob, so only objects laid out as the table writes them are read."}) \
+        {"27.1", false, false, "New setting: build the read glob of tables with `partition_strategy = 'hive'` from the partition columns instead of a recursive glob, so only objects laid out as the table writes them are read."}) \
     DECLARE(UInt64, parallel_hash_join_threshold, 100'000, R"(
 For an `INNER`, `LEFT`, `RIGHT` or `FULL` hash join, this threshold decides how the hash table is built.
 If the estimated number of rows in the right table is below the threshold, the join builds the hash table as one part, on one thread.
