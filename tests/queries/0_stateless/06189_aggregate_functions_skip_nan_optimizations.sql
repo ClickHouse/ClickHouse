@@ -101,4 +101,12 @@ SELECT '-- totals, rollup';
 SELECT k, sum(x), count(x) FROM t_skip_nan_opt GROUP BY k WITH TOTALS ORDER BY k;
 SELECT k, sum(x), count(x) FROM t_skip_nan_opt GROUP BY k WITH ROLLUP ORDER BY k;
 
+SELECT '-- -OrNull of only NaN values';
+SELECT sumOrNull(x), avgOrNull(x), minOrNull(x), maxOrNull(x) FROM values('x Float64', nan)
+SETTINGS optimize_rewrite_aggregate_function_or_null = 0;
+SELECT sumOrNull(x), avgOrNull(x), minOrNull(x), maxOrNull(x) FROM values('x Float64', nan)
+SETTINGS optimize_rewrite_aggregate_function_or_null = 1;
+SELECT k, sumOrNull(x), avgOrNull(x), minOrNull(x), maxOrNull(x) FROM values('k UInt8, x Float64', (1, nan), (2, 5)) GROUP BY k ORDER BY k
+SETTINGS optimize_rewrite_aggregate_function_or_null = 1;
+
 DROP TABLE t_skip_nan_opt;
