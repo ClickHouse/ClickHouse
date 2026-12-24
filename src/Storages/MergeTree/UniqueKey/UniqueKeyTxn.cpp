@@ -35,6 +35,7 @@ namespace ErrorCodes
     extern const int SERIALIZATION_ERROR;
     extern const int SUPPORT_IS_DISABLED;
     extern const int UNKNOWN_STATUS_OF_TRANSACTION;
+    extern const int VIOLATED_CONSTRAINT;
 }
 
 class PartitionWriteGuard
@@ -189,6 +190,9 @@ CSN UniqueKeyTxnManager::commitTransaction(
             LOG_DEBUG(log, "UNIQUE KEY {} (partition {}): staged nothing, rolling back tid {}",
                 kind, partition_id, txn->tid);
             rollbackTransaction(txn);
+
+            /// The rows this write lost to, or the block it repeats, may be committed but not visible yet.
+            waitForCommittedPartsVisible(partition_id, write_guard);
             return INVALID_CSN;
         }
 
@@ -232,6 +236,10 @@ CSN UniqueKeyTxnManager::commitTransaction(
         if (registered_holder && txn && txn->getState() == MergeTreeTransaction::ROLLED_BACK)
             deleteBitmapStore().removeStagedBitmaps(*registered_holder, staged->allTargets());
 
+        /// `abort` refused a key: the client must be able to read it, as above.
+        if (getCurrentExceptionCode() == ErrorCodes::VIOLATED_CONSTRAINT)
+            waitForCommittedPartsVisible(partition_id, write_guard);
+
         throw;
     }
 
@@ -253,6 +261,21 @@ void UniqueKeyTxnManager::throwIfUnresolvedPart(const String & partition_id, std
     if (it != parts.end())
         throw Exception(ErrorCodes::ABORTED,
             "UNIQUE KEY {} (partition {}): part {} has no creation csn yet; retry the query", kind, partition_id, (*it)->name);
+}
+
+void UniqueKeyTxnManager::waitForCommittedPartsVisible(
+    const String & partition_id, std::optional<PartitionWriteGuard> & write_guard) const
+{
+    CSN newest = Tx::NonTransactionalCSN;
+    for (const auto & part : data.getDataPartsVectorInPartitionForInternalUsage(MergeTreeData::DataPartState::Active, partition_id))
+    {
+        const CSN csn = part->version->getInfo().creation_csn;
+        if (csn != Tx::UnknownCSN && csn != Tx::RolledBackCSN)
+            newest = std::max(newest, csn);
+    }
+
+    write_guard.reset();
+    TransactionManager::instance().waitForCSNLoaded(newest);
 }
 
 }

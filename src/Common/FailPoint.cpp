@@ -543,6 +543,7 @@ namespace DB
     REGULAR(tx_log_abort_cleanup_multi) \
     PAUSEABLE(transaction_after_commit_pause) \
     PAUSEABLE(transaction_pause_before_mutation_csn_store) \
+    PAUSEABLE(transaction_pause_before_snapshot_publish) \
     PAUSEABLE(transaction_rollback_pause_after_mark) \
     PAUSEABLE(version_metadata_store_pause_before_rename) \
     REGULAR(transaction_slow_resolve_removal_csn) \

@@ -52,6 +52,7 @@ namespace FailPoints
     extern const char transaction_force_unknown_state_after_commit[];
     extern const char smt_force_txn_rollback_invalidation[];
     extern const char transaction_hold_unknown_state[];
+    extern const char transaction_pause_before_snapshot_publish[];
 }
 
 static void tryWriteEventToSystemLog(LoggerPtr log, ContextPtr context,
@@ -215,6 +216,10 @@ void TransactionManager::publishLoadedSnapshot(std::optional<CSN> new_snapshot)
 {
     if (!new_snapshot)
         return;
+
+    /// Test-only: commits stay invisible until it is released.
+    FailPointInjection::pauseFailPoint(FailPoints::transaction_pause_before_snapshot_publish);
+
     std::lock_guard lock{running_list_mutex};
     txn_log.publishSnapshot(*new_snapshot);
     local_tid_counter = Tx::MaxReservedLocalTID;

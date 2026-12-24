@@ -232,6 +232,7 @@ public:
         const PartitionWriteGuard &, const MergeTreeTransactionPtr & txn, const StagedWrite &) override
     {
         addPartToActiveSet(storage, own_part, txn);
+        allocation->registerBlock(txn);
 
         /// The window a read sees the part Active before its commit point, otherwise too narrow to hit.
         FailPointInjection::pauseFailPoint(FailPoints::unique_key_insert_pause_before_commit);
@@ -262,9 +263,7 @@ private:
     std::shared_ptr<const Block> block;
     MergeTreeTransactionHolder & transaction;
 
-    /// Block deduplication. `resolveConflicts` allocates the block number and registers it in the
-    /// dedup log, and `publish` adds the part. Both run under the partition guard, so a partition has
-    /// at most one block number outstanding and no merge can select over a gap a later publish fills.
+    /// Block deduplication, see `BlockAllocation`.
     const std::vector<DeduplicationHash> & deduplication_hashes;
     std::unique_ptr<BlockAllocation> allocation;
 
@@ -386,7 +385,6 @@ DeleteBitmapPtr UniqueKeyTxnCommit::InsertCommit::computeOwnKills(const std::vec
 
 bool UniqueKeyTxnCommit::InsertCommit::resolveConflicts()
 {
-    /// Also registers the block ids in the dedup log.
     allocation = std::make_unique<BlockAllocation>(
         storage.log.load(), storage.allocateBlockNumber(CommittingBlock::Op::NewPart), storage.getDeduplicationLog(), *own_part,
         deduplication_hashes);
@@ -459,22 +457,7 @@ bool UniqueKeyTxnCommit::InsertCommit::resolveConflicts()
 
 std::vector<std::string> UniqueKeyTxnCommit::InsertCommit::run()
 {
-    try
-    {
-        const CSN csn = storage.uniqueKeyTxnManager().commitTransaction(transaction, *this);
-        if (csn != INVALID_CSN)
-            allocation->commit();
-    }
-    catch (...)
-    {
-        /// The deduplication entry stays while the transaction is committing or committed, so a replay of the block
-        /// stays deduplicated. Otherwise the transaction rolled back, and the entry is dropped with the allocation.
-        const auto state = transaction.getTransaction()->getState();
-        if (allocation && (state == MergeTreeTransaction::COMMITTING || state == MergeTreeTransaction::COMMITTED))
-            allocation->commit();
-        throw;
-    }
-
+    storage.uniqueKeyTxnManager().commitTransaction(transaction, *this);
     return allocation->dedupConflicts();
 }
 
