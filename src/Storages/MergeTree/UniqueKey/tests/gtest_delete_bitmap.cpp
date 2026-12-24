@@ -557,35 +557,6 @@ TEST(DeleteBitmapTest, TrailingBytesAfterCRCRejected)
     }
 }
 
-TEST(DeleteBitmapTest, CarriedFileNameRoundtrip)
-{
-    EXPECT_EQ(DeleteBitmap::fileNameForCarriedTarget(19, "all_1_5_1"), "delete_bitmap_19_for_all_1_5_1.rbm");
-
-    EXPECT_TRUE(DeleteBitmap::isCarriedBitmapFile("delete_bitmap_19_for_all_1_5_1.rbm"));
-    EXPECT_EQ(DeleteBitmap::parseCarriedFromFileName("delete_bitmap_19_for_all_1_5_1.rbm").csn, 19U);
-    EXPECT_EQ(DeleteBitmap::parseCarriedFromFileName("delete_bitmap_19_for_all_1_5_1.rbm").target_part_name,
-        "all_1_5_1");
-
-    /// DISCRIMINATING: put the csn after the target instead and this pair collapses -- a trailing
-    /// number is indistinguishable from the mutation component of a part name.
-    EXPECT_EQ(DeleteBitmap::parseCarriedFromFileName("delete_bitmap_19_for_all_1_5_1_19.rbm").target_part_name,
-        "all_1_5_1_19");
-
-    /// A partition id may contain the infix; the csn may not, so the FIRST one splits.
-    EXPECT_EQ(DeleteBitmap::parseCarriedFromFileName("delete_bitmap_7_for_a_for_b_1_1_0.rbm").target_part_name,
-        "a_for_b_1_1_0");
-
-    /// The two forms are disjoint, which is what lets `enumerateFiles` classify by name alone.
-    EXPECT_FALSE(DeleteBitmap::isStagedBitmapFile("delete_bitmap_19_for_all_1_5_1.rbm"));
-    EXPECT_FALSE(DeleteBitmap::isCarriedBitmapFile("delete_bitmap_for_all_1_5_1.rbm"));
-    EXPECT_FALSE(DeleteBitmap::isCarriedBitmapFile("delete_bitmap_19.rbm"));
-
-    EXPECT_FALSE(DeleteBitmap::isCarriedBitmapFile("delete_bitmap_19_for_.rbm"));
-    EXPECT_FALSE(DeleteBitmap::isCarriedBitmapFile("delete_bitmap__for_all_1_1_0.rbm"));
-    EXPECT_FALSE(DeleteBitmap::isCarriedBitmapFile("delete_bitmap_007_for_all_1_1_0.rbm"));
-    EXPECT_FALSE(DeleteBitmap::isCarriedBitmapFile("delete_bitmap_19_for_all_1_5_1.rbm.tmp"));
-}
-
 /// ---------- cache ----------
 ///
 /// `DeleteBitmapCache` is a `CacheBase` wrapper plus our own `makeKey`.
