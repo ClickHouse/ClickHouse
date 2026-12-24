@@ -2889,6 +2889,13 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
             "CREATE CLONE AS is not supported with ON CLUSTER. Consider using separate CREATE and INSERT queries.");
 
+    /// A `Replicated` database runs the query without the user, so an error there would show the value of a private macro.
+    if (!create.cluster.empty())
+    {
+        String cluster_name = create.cluster;
+        getClusterExpandingMacros(cluster_name, getContext());
+    }
+
     String current_database = getContext()->getCurrentDatabase();
     auto database_name = create.database ? create.getDatabase() : current_database;
 
@@ -4996,13 +5003,6 @@ BlockIO InterpreterCreateQuery::execute()
     }
 
     getContext()->checkAccess(getRequiredAccess());
-
-    /// A `Replicated` database runs the query without the user, so an error there would show the value of a private macro.
-    if (!create.cluster.empty())
-    {
-        String cluster_name = create.cluster;
-        getClusterExpandingMacros(cluster_name, getContext());
-    }
 
     ASTQueryWithOutput::resetOutputASTIfExist(create);
 
