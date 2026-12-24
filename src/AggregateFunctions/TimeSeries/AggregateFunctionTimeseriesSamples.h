@@ -10,6 +10,7 @@
 
 #include <base/sort.h>
 
+#include <Common/GallopingSearch.h>
 #include <Common/PODArray.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <IO/ReadHelpers.h>
@@ -662,21 +663,9 @@ private:
     }
 
     /// Returns the first position in the sorted samples `[begin, end)` with a timestamp not less than `timestamp`.
-    /// The position is searched with steps growing exponentially from `begin`, so the search is fast if the position is close to `begin`.
-    static const Sample * gallopingLowerBound(const Sample * begin, const Sample * end, TimestampType timestamp)
+    static const Sample * lowerBoundByTimestamp(const Sample * begin, const Sample * end, TimestampType timestamp)
     {
-        const size_t size = end - begin;
-        /// The samples before `offset` are less than `timestamp`.
-        size_t offset = 0;
-        size_t step = 1;
-        while (offset + step <= size && begin[offset + step - 1].first < timestamp)
-        {
-            offset += step;
-            step *= 2;
-        }
-        /// The sample at `offset + step - 1`, if any, is not less than `timestamp`.
-        const Sample * search_end = begin + std::min(offset + step - 1, size);
-        return std::lower_bound(begin + offset, search_end, timestamp,
+        return gallopingLowerBound(begin, end, timestamp,
             [](const Sample & sample, TimestampType searched_timestamp) { return sample.first < searched_timestamp; });
     }
 
@@ -686,7 +675,7 @@ private:
     {
         while (left != left_end && right != right_end)
         {
-            const Sample * left_run_end = gallopingLowerBound(left, left_end, right->first);
+            const Sample * left_run_end = lowerBoundByTimestamp(left, left_end, right->first);
             out = std::copy(left, left_run_end, out);
             left = left_run_end;
             if (left == left_end)
@@ -700,7 +689,7 @@ private:
                 continue;
             }
 
-            const Sample * right_run_end = gallopingLowerBound(right, right_end, left->first);
+            const Sample * right_run_end = lowerBoundByTimestamp(right, right_end, left->first);
             out = std::copy(right, right_run_end, out);
             right = right_run_end;
         }
@@ -905,7 +894,7 @@ private:
         }
 
         const Sample * samples_begin = remaining.data();
-        const Sample * samples_end = gallopingLowerBound(samples_begin, samples_begin + remaining.size(), end_timestamp);
+        const Sample * samples_end = lowerBoundByTimestamp(samples_begin, samples_begin + remaining.size(), end_timestamp);
         const size_t count = samples_end - samples_begin;
         writer.append(remaining.first(count));
         reader.skip(count);

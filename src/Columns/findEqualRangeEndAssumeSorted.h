@@ -5,6 +5,7 @@
 
 #include <base/defines.h>
 #include <base/types.h>
+#include <Common/GallopingSearch.h>
 #include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
@@ -30,39 +31,8 @@ size_t findEqualRangeEndAssumeSortedImpl(size_t begin, size_t end, size_t linear
     if (probe_end == end)
         return end;
 
-    /// Gallop forward with an exponentially growing step to bracket the run end between `lo` (still
-    /// equal, as established by the earlier linear scan) and `hi` (the first probe past it).
-    size_t lo = probe_end; /// rows in [begin, lo) all equal the value at `begin`
-    size_t hi = end;
-    size_t step = linear_probe;
-    while (lo < end)
-    {
-        const size_t probe = std::min(lo + step, end);
-        if (equals(probe - 1))
-        {
-            lo = probe;
-            if (probe == end)
-                return end;
-            step <<= 1;
-        }
-        else
-        {
-            hi = probe;
-            break;
-        }
-    }
-
-    /// Binary-search the bracketed range `[lo, hi)` for the first position that is not equal; that is the run end.
-    /// `lo` is known from the gallop to equal the value at `begin`.
-    while (lo < hi)
-    {
-        const size_t mid = lo + (hi - lo) / 2;
-        if (equals(mid))
-            lo = mid + 1;
-        else
-            hi = mid;
-    }
-    return lo;
+    /// Rows in [begin, probe_end) all equal the value at `begin`, as established by the linear scan.
+    return gallopingPartitionPoint(probe_end, end, /*first_step=*/ linear_probe, equals);
 }
 
 }

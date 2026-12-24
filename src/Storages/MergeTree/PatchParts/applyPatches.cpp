@@ -11,6 +11,7 @@
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <Interpreters/castColumn.h>
 #include <Interpreters/ExpressionActions.h>
+#include <Common/GallopingSearch.h>
 #include <Common/HashTable/Hash.h>
 #include <Common/ProfileEvents.h>
 #include <base/range.h>
@@ -280,30 +281,7 @@ ALWAYS_INLINE size_t gallopingBinarySearch(
             return res <= 0;
     };
 
-    static constexpr size_t max_step = 1ULL << 32;
-
-    size_t prev = 0;
-    size_t step = 1;
-
-    while (begin + step <= end && compare(begin + step - 1))
-    {
-        prev = step;
-        step = step < max_step ? step << 1 : max_step;
-    }
-
-    size_t lo = begin + prev;
-    size_t hi = std::min(end, begin + step);
-
-    while (lo < hi)
-    {
-        size_t mid = lo + (hi - lo) / 2;
-        if (compare(mid))
-            lo = mid + 1;
-        else
-            hi = mid;
-    }
-
-    return lo;
+    return gallopingPartitionPoint(begin, end, /*first_step=*/ 1, compare);
 }
 
 /// Pack `(block_number, block_offset)` into a `UInt128`: `block_offset` in the low 64 bits,

@@ -1,6 +1,7 @@
 #include <Common/isValidUTF8.h>
 
 #include <Common/ByteVectors.h>
+#include <Common/GallopingSearch.h>
 #include <Common/TargetSpecific.h>
 #include <base/unaligned.h>
 
@@ -815,14 +816,7 @@ ALWAYS_INLINE void isValidUTF8RowsImpl(const UInt8 * chars, const UInt64 * offse
         }
         else
         {
-            size_t low = row;
-            size_t step = 1;
-            while (low + step < count && offsets[low + step] <= end)
-            {
-                low += step;
-                step *= 2;
-            }
-            return std::upper_bound(offsets + low, offsets + std::min(count, low + step), end) - offsets;
+            return gallopingPartitionPoint(row, count, /*first_step=*/ 1, [&](size_t i) ALWAYS_INLINE { return offsets[i] <= end; });
         }
     };
     auto is_boundary = [&](size_t pos) ALWAYS_INLINE { return static_cast<UInt8>((chars[pos] & 0xC0) != 0x80); };

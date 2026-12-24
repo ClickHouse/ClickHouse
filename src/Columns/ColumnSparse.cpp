@@ -5,6 +5,7 @@
 #include <Columns/ColumnsCommon.h>
 #include <Columns/ColumnTuple.h>
 #include <Columns/ColumnReplicated.h>
+#include <Common/GallopingSearch.h>
 #include <Common/HashTable/Hash.h>
 #include <Common/SipHash.h>
 #include <Common/iota.h>
@@ -635,13 +636,7 @@ ColumnPtr ColumnSparse::indexImpl(PaddedSpan<const Type> indexes, size_t limit) 
         {
             chassert(indexes[i] < _size);
             size_t run_end = get_run_end(i);
-            size_t step = 1;
-            while (step <= static_cast<size_t>(offsets_end - pos) && pos[step - 1] < indexes[i])
-            {
-                pos += step;
-                step *= 2;
-            }
-            pos = std::lower_bound(pos, pos + std::min<size_t>(step - 1, offsets_end - pos), indexes[i]);
+            pos = gallopingLowerBound(pos, offsets_end, static_cast<UInt64>(indexes[i]));
             const bool found = pos != offsets_end && *pos == indexes[i];
             pos += found;
 
