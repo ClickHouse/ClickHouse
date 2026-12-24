@@ -52,22 +52,27 @@ trap cleanup EXIT
 
 # Gives the walk 3 seconds to pause at failpoint $1 again, counted from the moment the waiting query runs on
 # the server, so a slow client start cannot pass for "no pause". Returns 0 if it paused, 124 if it did not,
-# and the client's status if the wait itself failed.
+# 2 if the waiting query never showed up on the server, and the client's status if the wait itself failed.
 function wait_for_pause_again()
 {
     local qid="merge_structure_wait_${CLICKHOUSE_DATABASE}_$$_${RANDOM}"
     $CLICKHOUSE_CLIENT --query_id="${qid}" --query "SYSTEM WAIT FAILPOINT $1 PAUSE" > /dev/null 2>&1 &
     local pid=$!
     local deadline=$((SECONDS + 60))
+    local registered=0
     while kill -0 "${pid}" 2>/dev/null && [ "${SECONDS}" -lt "${deadline}" ]; do
-        [ "$($CLICKHOUSE_CLIENT --query "SELECT count() FROM system.processes WHERE query_id = '${qid}'")" = "1" ] && break
+        if [ "$($CLICKHOUSE_CLIENT --query "SELECT count() FROM system.processes WHERE query_id = '${qid}'")" = "1" ]; then
+            registered=1
+            break
+        fi
         sleep 0.1
     done
-    sleep 3
+    [ "${registered}" -eq 1 ] && sleep 3
     if kill -0 "${pid}" 2>/dev/null; then
         kill "${pid}" 2>/dev/null
         wait "${pid}" 2>/dev/null
-        return 124
+        [ "${registered}" -eq 1 ] && return 124
+        return 2
     fi
     wait "${pid}"
 }
