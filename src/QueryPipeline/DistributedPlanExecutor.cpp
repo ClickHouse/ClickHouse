@@ -1055,6 +1055,8 @@ void doExecuteTask(const DistributedQueryTaskDescription & task_description, Obj
         /*database*/ "",
         /*table*/ "",
         /*async_insert*/ false,
+        /*applied_rewrite_rules*/ {},
+        /*ast_for_formatted_query*/ no_ast,
         query_log_rows ? &added_to_query_log : nullptr);
 
     try

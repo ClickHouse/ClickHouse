@@ -1,0 +1,12 @@
+SET NAMES utf8
+  no rules, text protocol: ok
+  no rules, prepare: prepared, num_columns=0
+  SET query_rules to a missing rule: ok
+  missing rule, text protocol: refused: the rule does not exist
+  missing rule, prepare: refused: the rule does not exist
+SET FOREIGN_KEY_CHECKS = 0
+  no rules, text protocol: ok
+  no rules, prepare: prepared, num_columns=0
+  SET query_rules to a missing rule: ok
+  missing rule, text protocol: refused: the rule does not exist
+  missing rule, prepare: refused: the rule does not exist

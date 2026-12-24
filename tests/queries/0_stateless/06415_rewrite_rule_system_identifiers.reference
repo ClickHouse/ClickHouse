@@ -1,0 +1,8 @@
+SYSTEM query (children 2)
+ Identifier a
+ Identifier c
+SYSTEM query (children 2)
+ Identifier a
+ Identifier b
+SYSTEM query (children 1)
+ Identifier a
