@@ -859,6 +859,10 @@ Block MergeTreeReadersChain::executeSortingKeyExpressions(const Block & result_h
     bool should_evaluate_missing_defaults = false;
     range_readers.front().getReader()->fillMissingColumns(read_result.columns, should_evaluate_missing_defaults, read_result.num_rows);
 
+    /// The key columns computed here stay missing in `read_result`, so that the reader evaluates
+    /// the defaults of the block (see `executeActionsBeforePrewhere`) from the same columns as here.
+    Columns columns_with_keys = read_result.columns;
+
     if (should_evaluate_missing_defaults)
     {
         NameSet required_key_columns;
@@ -899,12 +903,12 @@ Block MergeTreeReadersChain::executeSortingKeyExpressions(const Block & result_h
             for (size_t pos = 0; pos < num_columns; ++pos)
             {
                 if (is_missing_key_column(pos))
-                    read_result.columns[pos] = columns_with_defaults[pos];
+                    columns_with_keys[pos] = columns_with_defaults[pos];
             }
         }
     }
 
-    auto main_block = result_header.cloneWithColumns(read_result.columns);
+    auto main_block = result_header.cloneWithColumns(columns_with_keys);
 
     /// Materialize the sort-key result columns of MergeOnKey patches on `main_block` once per main block.
     for (const auto & patch_reader : patch_readers)
@@ -921,7 +925,7 @@ Block MergeTreeReadersChain::executeSortingKeyExpressions(const Block & result_h
 
         if (patch.sorting_key->expression && std::ranges::any_of(patch.sorting_key->column_names, is_missing))
         {
-            auto block_for_key = result_header.cloneWithColumns(read_result.columns);
+            auto block_for_key = result_header.cloneWithColumns(columns_with_keys);
             patch.sorting_key->expression->execute(block_for_key);
 
             for (const auto & name : patch.sorting_key->column_names)
