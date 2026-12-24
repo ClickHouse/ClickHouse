@@ -1,0 +1,19 @@
+integer	1
+450	8
+600	8
+1900	12
+descending	1
+4649	999
+2399	998
+3649	996
+string	1
+000	0	5000
+000	0	10000
+000	0	15000
+with ties	1
+0	0	1
+0	6	1
+nullable key	0
+whole key	0
+unique prefix	0
+probe side	0
