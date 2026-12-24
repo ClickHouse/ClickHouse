@@ -42,6 +42,7 @@
 #include <Columns/ColumnNullable.h>
 #include <Functions/IFunction.h>
 #include <Functions/FunctionHelpers.h>
+#include <Functions/FunctionMD5.h>
 #include <IO/WriteBufferFromString.h>
 #include <IO/WriteBufferFromVector.h>
 #include <Common/TargetSpecific.h>
@@ -209,6 +210,7 @@ struct SipHash64Impl
 
     static UInt64 apply(const char * begin, size_t size) { return sipHash64(begin, size); }
     static UInt64 combineHashes(UInt64 h1, UInt64 h2) { return combineHashesFunc<UInt64, SipHash64Impl>(h1, h2); }
+    static bool hashesManyRowsAtOnce() { return sipHashManyRowsIsVectorized(); }
     static void applyPaddedStrings(const char * chars, const UInt64 * offsets, size_t num_rows, UInt64 * hashes)
     {
         sipHash64PaddedStrings(chars, offsets, num_rows, hashes);
@@ -312,6 +314,18 @@ struct HalfMD5Impl
         return combineHashesFunc<UInt64, HalfMD5Impl>(h1, h2);
     }
 
+    static bool hashesManyRowsAtOnce() { return true; }
+    static void applyPaddedStrings(const char * chars, const UInt64 * offsets, size_t num_rows, UInt64 * hashes)
+    {
+        halfMD5Strings(chars, offsets, num_rows, hashes);
+    }
+    static void applyPaddedFixedStrings(const char * chars, size_t n, size_t num_rows, UInt64 * hashes)
+    {
+        halfMD5FixedStrings(chars, n, num_rows, hashes);
+    }
+    static void applyCombine(UInt64 * hashes, const UInt64 * rhs, size_t num_rows) { halfMD5Combine(hashes, rhs, num_rows); }
+    static void applyCombineWith(UInt64 * hashes, UInt64 rhs, size_t num_rows) { halfMD5CombineWith(hashes, rhs, num_rows); }
+
     /// If true, it will use intHash32 or intHash64 to hash POD types. This behaviour is intended for better performance of some functions.
     /// Otherwise it will hash bytes in memory as a string using corresponding hash function.
 
@@ -329,6 +343,7 @@ struct SipHash128Impl
     static UInt128 combineHashes(UInt128 h1, UInt128 h2) { return combineHashesFunc<UInt128, SipHash128Impl>(h1, h2); }
     static UInt128 apply(const char * data, const size_t size) { return sipHash128(data, size); }
     static UInt128 applyPadded(const char * data, const size_t size) { return sipHash128Padded(data, size); }
+    static bool hashesManyRowsAtOnce() { return sipHashManyRowsIsVectorized(); }
     static void applyPaddedStrings(const char * chars, const UInt64 * offsets, size_t num_rows, UInt128 * hashes)
     {
         sipHash128PaddedStrings(chars, offsets, num_rows, hashes);
@@ -1479,8 +1494,8 @@ private:
         out.finalize();
     }
 
-    /// The unkeyed `sipHash64` and `sipHash128` hash the strings of a `ColumnString` or a `ColumnFixedString` several at a
-    /// time.
+    /// The unkeyed `sipHash64` and `sipHash128`, and `halfMD5`, hash the strings of a `ColumnString` or a `ColumnFixedString`
+    /// several at a time.
     static constexpr bool hashes_many_strings = !Keyed && requires(const char * chars, const UInt64 * offsets, size_t n, ToType * hashes) {
         Impl::applyPaddedStrings(chars, offsets, n, hashes);
         Impl::applyPaddedFixedStrings(chars, n, n, hashes);
@@ -1497,7 +1512,7 @@ private:
     static bool hashManyRows()
     {
         if constexpr (hashes_many_rows)
-            return sipHashManyRowsIsVectorized();
+            return Impl::hashesManyRowsAtOnce();
         else
             return false;
     }
