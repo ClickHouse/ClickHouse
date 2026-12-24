@@ -6,6 +6,7 @@
 #include <Access/Common/AccessType.h>
 #include <Access/Common/AccessFlags.h>
 #include <Access/Common/SQLSecurityDefs.h>
+#include <Access/SettingsConstraintsAndProfileIDs.h>
 #include <Processors/ForkProcessor.h>
 #include <Processors/ISink.h>
 #include <Processors/ResizeProcessor.h>
@@ -1598,6 +1599,14 @@ std::pair<ContextPtr, ContextPtr> InsertDependenciesBuilder::createSelectInsertC
         /// An `INSERT` has no result to filter.
         if (!select_context->getSettingsRef()[Setting::additional_result_filter].value.empty())
             select_context->setSetting("additional_result_filter", Field{""});
+        /// Nor does the caller's constraint on it apply to the `SETTINGS` of the view's own query.
+        auto caller_constraints = select_context->getSettingsConstraintsAndCurrentProfiles();
+        if (caller_constraints->constraints.has("additional_result_filter"))
+        {
+            auto view_constraints = std::make_shared<SettingsConstraintsAndProfileIDs>(*caller_constraints);
+            view_constraints->constraints.erase("additional_result_filter");
+            select_context->setSettingsConstraintsAndCurrentProfiles(std::move(view_constraints));
+        }
     }
     // Processing of blocks for MVs is done block by block, and there will
     // be no parallel reading after (plus it is not a costless operation)

@@ -155,6 +155,16 @@ void SettingsConstraints::set(const String & full_name, const Field & min_value,
         constraint.writability = writability;
 }
 
+bool SettingsConstraints::has(std::string_view full_name) const
+{
+    return constraints.contains(resolveSettingName(full_name));
+}
+
+void SettingsConstraints::erase(std::string_view full_name)
+{
+    constraints.erase(resolveSettingName(full_name));
+}
+
 void SettingsConstraints::get(const Settings & current_settings, std::string_view short_name, Field & min_value, Field & max_value, VectorWithMemoryTracking<Field> & disallowed_values, SettingConstraintWritability & writability) const
 {
     // NOTE: for `Settings` short name is equal to full name
