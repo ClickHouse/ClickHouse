@@ -14,11 +14,11 @@ import fake_native_server
 from fake_native_server import runClientAgainstFakeServer, writeStringBinary, writeVarUInt
 
 END_OF_STREAM = b"\x05"
-server_hello = fake_native_server.serverHello
+original_server_hello = fake_native_server.serverHello
 
 
-def serverHelloWithUnknownSetting(proto_caps="notchunked"):
-    hello = server_hello(proto_caps)
+def serverHelloWithUnknownSetting(*args, **kwargs):
+    hello = original_server_hello(*args, **kwargs)
     setting = bytearray()
     writeStringBinary("unknown_\x1b[31mred\x1b[0m_\u009b0m", setting)
     writeVarUInt(0, setting)  # flags
