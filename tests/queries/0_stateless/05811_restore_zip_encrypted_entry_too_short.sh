@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest
-# Tag no-fasttest: zip archives need minizip, which is not in the fast test build.
 
 # An encrypted entry of a zip archive whose compressed size is less than the size of the encryption header
 # must be rejected when restoring a backup from the archive.

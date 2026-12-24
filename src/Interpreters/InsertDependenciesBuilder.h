@@ -3,9 +3,10 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <Core/Block_fwd.h>
 #include <Interpreters/QueryViewsLog.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <Interpreters/StorageIDMaybeEmpty.h>
 #include <QueryPipeline/Chain.h>
+#include <Storages/IStorageWriteSession.h>
 #include <Storages/StorageSnapshot.h>
 
 #include <Common/Logger.h>
@@ -25,6 +26,9 @@ using ThreadGroupPtr = std::shared_ptr<ThreadGroup>;
 
 class IStorage;
 using StoragePtr = std::shared_ptr<IStorage>;
+
+class IQuerySnapshotStore;
+using QuerySnapshotStorePtr = std::shared_ptr<IQuerySnapshotStore>;
 
 struct StorageInMemoryMetadata;
 using StorageMetadataPtr = std::shared_ptr<const StorageInMemoryMetadata>;
@@ -86,6 +90,11 @@ private:
         = std::unordered_map<StorageIDMaybeEmpty, SharedHeader, StorageID::DatabaseAndTableNameHash, StorageID::DatabaseAndTableNameEqual>;
     using MapIdThreadGroup = std::
         unordered_map<StorageIDMaybeEmpty, ThreadGroupPtr, StorageID::DatabaseAndTableNameHash, StorageID::DatabaseAndTableNameEqual>;
+    using MapIdWriteSession = std::unordered_map<
+        StorageIDMaybeEmpty,
+        StorageWriteSessionPtr,
+        StorageID::DatabaseAndTableNameHash,
+        StorageID::DatabaseAndTableNameEqual>;
     using MapIdViewType = std::unordered_map<
         StorageIDMaybeEmpty,
         QueryViewsLogElement::ViewType,
@@ -120,6 +129,8 @@ public:
 
     void logQueryView(StorageID view_id, std::exception_ptr exception, bool before_start = false) const;
     StorageIDMaybeEmpty getRootViewID() const { return root_view; }
+    /// The metadata of the destination table the chains are built with.
+    StorageMetadataPtr getDestinationMetadata() const { return metadata_snapshots.at(init_table_id); }
 
     const auto & getSquashingProcessors() const { return squashing_processors; }
 
@@ -127,6 +138,10 @@ public:
     {
         return sink_stream_size;
     }
+
+    /// The sink for the output of all the chains: commits the insert when they have finished, a table before its dependent views.
+    /// Call it after all the chains are created: it commits the sessions of their sinks.
+    ProcessorPtr createCommitSink(SharedHeader header) const;
 
     /// Whether a synchronous insert into `storage` would actually deduplicate blocks, i.e. some sink
     /// consults the deduplication block ids. For MergeTree-family engines this mirrors how
@@ -214,6 +229,22 @@ public:
     static bool dependentViewForwardsInsertToSeparateContext(
         const StoragePtr & storage, ContextPtr context, size_t depth = 0);
 
+    /// Whether inserting into `storage` can reach - through a dependent-view graph *hidden* behind an
+    /// `Alias` hop - a destination that requires a single stream for this input. Each `AliasSink` of a write
+    /// fan-out runs its own nested `INSERT` into the target, and keeping every nested `INSERT`
+    /// single-stream does not order the concurrent nested inserts against one another, so the outer
+    /// insert must stay single-stream itself. It fails closed (returns true) when a hop of the chain,
+    /// a dependent view or its target cannot be resolved, or the chain is too deep.
+    static bool forwardedInsertHidesSerialDestination(
+        const StoragePtr & storage, ContextPtr context, bool preserve_input_order, size_t depth = 0);
+
+    /// Whether a nested `INSERT` into `storage` can reach a destination that requires serial writes,
+    /// or ordered writes when `preserve_input_order` is true: `storage` itself, its dependent views, and the
+    /// tables reached through `Alias`, `MaterializedView` and proxy hops. Helper for
+    /// `forwardedInsertHidesSerialDestination`; fails closed like it.
+    static bool insertReachesSerialDestination(
+        const StoragePtr & storage, ContextPtr context, bool preserve_input_order, size_t depth = 0);
+
     size_t getViewProcessingNumThreads() const;
 
 
@@ -225,10 +256,12 @@ protected:
         bool async_insert_,
         bool skip_destination_table_,
         size_t max_insert_threads,
-        ContextPtr context);
+        ContextPtr context,
+        bool preserve_input_order = true,
+        QuerySnapshotStorePtr query_snapshot_store_ = nullptr);
 
 private:
-    bool isView(StorageIDMaybeEmpty id) const;
+    bool isView(const StorageIDMaybeEmpty & id) const;
 
     std::pair<ContextPtr, ContextPtr> createSelectInsertContext(const DependencyPath & path);
     bool observePath(const DependencyPath & path);
@@ -236,17 +269,20 @@ private:
     String debugPath(const DependencyPath & path) const;
     void collectAllDependencies();
 
-    Chain createPreSink(StorageIDMaybeEmpty view_id) const;
-    Chain createSelect(StorageIDMaybeEmpty view_id) const;
-    Chain createSink(StorageIDMaybeEmpty view_id) const;
-    Chain createSinkImpl(StorageIDMaybeEmpty view_id) const;
-    Chain createPostSink(StorageIDMaybeEmpty view_id) const;
+    Chain createPreSink(const StorageIDMaybeEmpty & view_id) const;
+    Chain createSelect(const StorageIDMaybeEmpty & view_id) const;
+    Chain createSink(const StorageIDMaybeEmpty & view_id) const;
+    Chain createSinkImpl(const StorageIDMaybeEmpty & view_id) const;
+    Chain createPostSink(const StorageIDMaybeEmpty & view_id) const;
+
+    /// The session of the destination table (by `root_view`) or of the target of a view, begun on the first call.
+    StorageWriteSessionPtr getWriteSession(const StorageIDMaybeEmpty & view_id) const;
 
     Chain createRetry(const std::vector<StorageIDMaybeEmpty> & path, StorageIDMaybeEmpty start_from, const std::string & partition) const;
 
-    static QueryViewsLogElement::ViewStatus getQueryViewStatus(std::exception_ptr exception, bool before_start);
+    static QueryViewsLogElement::ViewStatus getQueryViewStatus(const std::exception_ptr & exception, bool before_start);
 
-    String getViewQueryForLog(StorageID view_id) const;
+    String getViewQueryForLog(const StorageID & view_id) const;
 
     StorageIDMaybeEmpty init_table_id;
     StoragePtr init_storage;
@@ -256,7 +292,12 @@ private:
 
     bool async_insert = false;
     bool skip_destination_table = false;
+    QuerySnapshotStorePtr query_snapshot_store;
     size_t sink_stream_size = 1;
+    /// The sessions of the tables this insert has sinks for, see `getWriteSession`.
+    mutable MapIdWriteSession write_sessions;
+    /// The tables with `locksTableUntilSinkFinishes` this insert already has a sink for.
+    mutable StorageIDSet tables_with_locking_sink;
 
     /// When the insertion is made into a materialized view, the root_view is the view itself and dependent_views contains its inner table.
     /// When the insertion is made into a regular table (it is init_table_id), the root_view is {} / StorageID::createEmpty() and dependent_views contains init_table_id.
@@ -278,7 +319,7 @@ private:
 
     using SquashingProcessorsMap = std::unordered_map<
         StorageIDMaybeEmpty,
-        std::vector<std::list<ProcessorPtr>::const_iterator>,
+        std::vector<Processors::const_iterator>,
         StorageID::DatabaseAndTableNameHash,
         StorageID::DatabaseAndTableNameEqual>;
 

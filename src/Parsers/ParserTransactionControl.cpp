@@ -3,6 +3,7 @@
 #include <Parsers/CommonParsers.h>
 #include <Parsers/ExpressionElementParsers.h>
 #include <Parsers/ASTLiteral.h>
+#include <Common/MapWithMemoryTracking.h>
 
 namespace DB
 {
@@ -40,9 +41,9 @@ bool ParserTransactionControl::parseImpl(Pos & pos, ASTPtr & node, Expected & ex
     return true;
 }
 
-std::map<String, Documentation> ParserTransactionControl::getDocumentation() const
+MapWithMemoryTracking<String, Documentation> ParserTransactionControl::getDocumentation() const
 {
-    std::map<String, Documentation> documentation;
+    MapWithMemoryTracking<String, Documentation> documentation;
 
     documentation["BEGIN TRANSACTION"] =
     {
