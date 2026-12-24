@@ -963,6 +963,30 @@ TEST(SchedulerSpaceShared, ConsumptionTriggersSpillWithoutAdmission)
     EXPECT_EQ(query.lastSpillAtLeast(), 1000);
 }
 
+TEST(SchedulerSpaceShared, ConsumptionChangesFairSpillOrder)
+{
+    SpaceSharedTest t;
+    SpaceSharedResourceHolder r(t);
+    auto * limit = r.addLimit("/", 10000);
+    auto * fair = r.addFair("/fair", limit);
+    auto * first = r.addQueueUnder("/fair/first", fair);
+    auto * second = r.addQueueUnder("/fair/second", fair);
+    r.registerResource();
+    r.setSoftLimit(limit, 8000);
+
+    SpillableAllocation a(first, "a", 2000);
+    SpillableAllocation b(second, "b", 4000);
+    a.reportReclaimable(2000);
+    b.reportReclaimable(4000);
+    r.sync();
+
+    /// The smaller query is now in the larger workload, so it should spill first.
+    r.execute([&] { first->setConsumed(3000); });
+    EXPECT_EQ(a.spillCount(), 1);
+    EXPECT_EQ(a.lastSpillAtLeast(), 1000);
+    EXPECT_EQ(b.spillCount(), 0);
+}
+
 TEST(SchedulerSpaceShared, SoftLimitSpillsByFairKey)
 {
     SpaceSharedTest t;
