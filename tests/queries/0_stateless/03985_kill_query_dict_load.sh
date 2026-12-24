@@ -73,8 +73,8 @@ $CLICKHOUSE_CURL -sS "$CLICKHOUSE_URL" -d "KILL QUERY WHERE query_id = '$query_i
 wait "$client_pid"
 status=$(dictionary_status)
 
-# Cancelled while the load still runs: only the wait in `dictGet` can do that.
-if grep -qF "QUERY_WAS_CANCELLED" "$client_output" && [[ "$status" == "LOADING" ]]; then
+# The exception comes from the wait in `dictGet`, and the load still runs.
+if grep -qF "Query was cancelled: In scope SELECT dictGet(" "$client_output" && [[ "$status" == "LOADING" ]]; then
     echo "OK"
 else
     echo "status: $status"
