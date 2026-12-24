@@ -2355,7 +2355,7 @@ void InsertDependenciesBuilder::logQueryView(StorageID view_id, std::exception_p
             if (settings[Setting::log_query_settings])
             {
                 if (auto it = insert_contexts.find(view_id); it != insert_contexts.end())
-                    element.view_settings = it->second->getSettingsRef().changedToFlatMap(/* show_secrets */ false);
+                    element.view_settings = it->second->getSettingsRef().changedToPackedString();
             }
 
             element.status = event_status;
