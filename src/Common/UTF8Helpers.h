@@ -5,6 +5,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <base/simd.h>
 #include <base/types.h>
 #include <Common/BitHelpers.h>
 
@@ -77,43 +78,24 @@ inline bool isLegalSequence(const UInt8 * bytes, size_t length)
 /// Every byte except a continuation byte (`0b10xxxxxx`) starts a code point: as signed bytes, those above `0xBF`.
 inline size_t countCodePoints(const UInt8 * data, size_t size)
 {
-    using Bytes64 = Int8 __attribute__((ext_vector_type(64)));
-    using Counters64 = UInt8 __attribute__((ext_vector_type(64)));
-    using WideCounters64 = UInt16 __attribute__((ext_vector_type(64)));
-    using Mask64 = bool __attribute__((ext_vector_type(64)));
-    using Bytes16 = Int8 __attribute__((ext_vector_type(16)));
-    using Counters16 = UInt8 __attribute__((ext_vector_type(16)));
-    using Mask16 = bool __attribute__((ext_vector_type(16)));
-
     constexpr auto threshold = static_cast<Int8>(0xBF);
-    /// `(byte ^ 0x80) & 0xC0` is nonzero exactly where `byte > threshold` is true: a comparison would
-    /// depend on `-faltivec-src-compat` on PowerPC.
+    /// `(byte ^ 0x80) & 0xC0` is nonzero exactly where `byte > threshold` is true, without a signed comparison.
     constexpr auto flip = static_cast<Int8>(0x80);
     constexpr auto top_two_bits = static_cast<Int8>(0xC0);
 
-    size_t res = 0;
     const UInt8 * end = data + size;
-
-    /// One counter per byte of a 64-byte block: `vpcmpgtb` plus `vpsubb` on x86, `cmgt` plus `sub` on NEON.
-    /// A counter is one byte, so the counters are summed every 255 blocks, and 64 * 255 fits in `UInt16`.
-    while (end - data >= 64)
+    size_t res = SIMD::countLanesInBlocks(data, end, [](const UInt8 * block)
     {
-        const size_t blocks = std::min<size_t>(255, (end - data) / 64);
-        Counters64 counters = {};
-        for (size_t i = 0; i < blocks; ++i, data += 64)
-        {
-            Bytes64 bytes;
-            memcpy(&bytes, data, sizeof(bytes));
-            counters += __builtin_convertvector(__builtin_convertvector((bytes ^ flip) & top_two_bits, Mask64), Counters64);
-        }
-        res += __builtin_reduce_add(__builtin_convertvector(counters, WideCounters64));
-    }
+        Int8x64 bytes;
+        SIMD::load(bytes, block);
+        return SIMD::nonZero(Int8x64((bytes ^ flip) & top_two_bits));
+    });
 
     for (; end - data >= 16; data += 16)
     {
-        Bytes16 bytes;
-        memcpy(&bytes, data, sizeof(bytes));
-        res += __builtin_reduce_add(__builtin_convertvector(__builtin_convertvector((bytes ^ flip) & top_two_bits, Mask16), Counters16));
+        Int8x16 bytes;
+        SIMD::load(bytes, data);
+        res += __builtin_reduce_add(__builtin_convertvector(SIMD::nonZero(Int8x16((bytes ^ flip) & top_two_bits)), UInt8x16));
     }
 
     for (; data < end; ++data)

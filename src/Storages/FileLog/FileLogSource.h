@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Core/StreamingHandleErrorMode.h>
+#include <Formats/FormatSettings.h>
 #include <Processors/ISource.h>
 #include <Storages/FileLog/FileLogConsumer.h>
 #include <Storages/FileLog/StorageFileLog.h>
@@ -30,6 +31,11 @@ public:
 
     bool noRecords() { return !consumer || consumer->noRecords(); }
 
+    /// The format settings for parsing the data consumed in the background, pinned to the engine context so the definer's
+    /// profile cannot change how the data is parsed (see `StreamingSQLSecurity::makeParsingFormatSettings`). A background
+    /// streaming source must set this; a direct `SELECT` leaves it empty, so the format uses `context`'s settings.
+    void setParsingFormatSettings(std::optional<FormatSettings> value) { parsing_format_settings = std::move(value); }
+
     void close();
 
     ~FileLogSource() override;
@@ -38,6 +44,17 @@ protected:
     Chunk generate() override;
 
 private:
+    Chunk generateImpl();
+
+    struct ReadPosition
+    {
+        UInt64 offset;
+        StorageFileLog::FileStatus status;
+    };
+
+    /// Closes the files [start, end) without storing their read positions, and moves them back to `positions`.
+    void closeAndRestoreReadPositions(const std::vector<ReadPosition> & positions);
+
     StorageFileLog & storage;
     StorageSnapshotPtr storage_snapshot;
     ContextPtr context;
@@ -50,6 +67,9 @@ private:
     size_t max_streams_number;
     StreamingHandleErrorMode handle_error_mode;
     bool skip_broken_records;
+    /// Pinned to the engine context when parsing as the definer, so the definer's profile cannot change how the data is
+    /// parsed. Empty for a direct `SELECT` and for parsing without a definer: then the format uses `context`'s settings.
+    std::optional<FormatSettings> parsing_format_settings;
 
     std::unique_ptr<FileLogConsumer> consumer;
 
