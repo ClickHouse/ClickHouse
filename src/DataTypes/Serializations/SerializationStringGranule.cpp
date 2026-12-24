@@ -1253,7 +1253,7 @@ struct ReadState final : ISerialization::DeserializeBinaryBulkState
         {
             values.reset();
             loadDictionary(input);
-            const auto it = std::find(lengths.begin(), lengths.end(), 0);
+            auto * const it = std::find(lengths.begin(), lengths.end(), 0);
             empty_key.reset();
             if (it != lengths.end())
             {
