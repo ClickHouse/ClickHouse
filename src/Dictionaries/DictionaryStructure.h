@@ -28,10 +28,10 @@ using TypeIndexUnderlying = magic_enum::underlying_type_t<TypeIndex>;
 
 enum class AttributeUnderlyingType : TypeIndexUnderlying
 {
-    map_item(Int8), map_item(Int16), map_item(Int32), map_item(Int64), map_item(Int128), map_item(Int256),
-    map_item(UInt8), map_item(UInt16), map_item(UInt32), map_item(UInt64), map_item(UInt128), map_item(UInt256),
+    map_item(Int8), map_item(Int16), map_item(Int32), map_item(Int64), map_item(Int128), map_item(Int256), map_item(Int512),
+    map_item(UInt8), map_item(UInt16), map_item(UInt32), map_item(UInt64), map_item(UInt128), map_item(UInt256), map_item(UInt512),
     map_item(Float32), map_item(Float64),
-    map_item(Decimal32), map_item(Decimal64), map_item(Decimal128), map_item(Decimal256),
+    map_item(Decimal32), map_item(Decimal64), map_item(Decimal128), map_item(Decimal256), map_item(Decimal512),
     map_item(DateTime64),
 
     map_item(UUID), map_item(String), map_item(Array),
@@ -113,17 +113,17 @@ struct DictionaryStructure final
 
     DictionaryStructure(const Poco::Util::AbstractConfiguration & config, const std::string & config_prefix);
 
-    DataTypes getKeyTypes() const;
+    [[nodiscard]] DataTypes getKeyTypes() const;
     void validateKeyTypes(const DataTypes & key_types) const;
 
-    bool hasAttribute(const std::string & attribute_name) const;
-    const DictionaryAttribute & getAttribute(const std::string & attribute_name) const;
-    const DictionaryAttribute & getAttribute(const std::string & attribute_name, const DataTypePtr & type) const;
+    [[nodiscard]] bool hasAttribute(const std::string & attribute_name) const;
+    [[nodiscard]] const DictionaryAttribute & getAttribute(const std::string & attribute_name) const;
+    [[nodiscard]] const DictionaryAttribute & getAttribute(const std::string & attribute_name, const DataTypePtr & type) const;
 
-    Strings getKeysNames() const;
-    size_t getKeysSize() const;
+    [[nodiscard]] Strings getKeysNames() const;
+    [[nodiscard]] size_t getKeysSize() const;
 
-    std::string getKeyDescription() const;
+    [[nodiscard]] std::string getKeyDescription() const;
 
 private:
     /// range_min and range_max have to be parsed before this function call
