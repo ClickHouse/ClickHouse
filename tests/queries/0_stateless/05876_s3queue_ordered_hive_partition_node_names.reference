@@ -44,10 +44,8 @@ ___70f3f2fe98491f2f76f3989e1c655218	date=2025-01-01/_/city=x/a.csv
 date=2025-01-01____city=x	a/b/date=2025-01-01__city=x/a.csv
 Double quotes, smaller files after the bucket node of an older version
 bucket node	p=b"2/a.csv
-bucket node	q=1/a.csv
+bucket node	a=1/a.csv
 [81,82,83]
-___1ecaad4128f593ab1006f1fc5fb60848	p="a"b/a.csv
 ___82229df4576ce808332ad449f84d46db	p=a"1/a.csv
 ___faa08ee8974537bfe4591e239e1cbc72	p=b"2/a.csv
-p="a	p="a"b/a.csv
-q=1	q=1/a.csv
+a=1	a=1/a.csv

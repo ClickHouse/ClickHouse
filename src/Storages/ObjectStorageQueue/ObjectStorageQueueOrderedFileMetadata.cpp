@@ -161,13 +161,6 @@ namespace
         return getHivePart(file_path);
     }
 
-    /// Older versions found no hive part in such a file and kept its position in the bucket node.
-    bool usesBucketNodeInOldVersions(const std::string & file_path)
-    {
-        const auto old_node_name = getOldPartitionNodeName(file_path, ObjectStorageQueuePartitioningMode::HIVE);
-        return old_node_name && old_node_name->empty();
-    }
-
     bool isSameHivePartition(const std::string & file_path, const std::string & stored_path)
     {
         return !stored_path.empty() && findLiteralHivePart(stored_path) == findLiteralHivePart(file_path);
@@ -1012,11 +1005,11 @@ void ObjectStorageQueueOrderedFileMetadata::doPrepareProcessedRequests(
             state.last_processed_path.value(), path);
     }
 
-    /// Older versions read the bucket node as the position of the partitions in which they found no hive part,
-    /// so it does not move back past a file of theirs.
+    /// Older versions read the bucket node as the position of a partition in which they found no hive part,
+    /// so a file of such a partition does not move it back.
     NodeMetadata metadata = node_metadata;
-    if (writes_hive_bucket_node && metadata.file_path < state.processed_bucket_file_path
-        && (usesBucketNodeInOldVersions(path) || usesBucketNodeInOldVersions(state.processed_bucket_file_path)))
+    if (writes_hive_bucket_node && old_processed_node_path == processed_bucket_path
+        && metadata.file_path < state.processed_bucket_file_path)
         metadata.file_path = state.processed_bucket_file_path;
     if (writes_hive_bucket_node && metadata.file_path != state.processed_bucket_file_path)
         replaced_bucket_file_path = state.processed_bucket_file_path;

@@ -218,8 +218,8 @@ create_mv qg
 flush qg "date=2025-01-01/_/city=x/a.csv"
 show qg
 
-# Older versions read the bucket node as the position of `p=a"1` and `p=b"2`: commits of smaller files must not move it back,
-# whichever of the two files is in such a partition.
+# Older versions read the bucket node as the position of `p=a"1` and `p=b"2`: a smaller file of such a partition must not move it back.
+# A smaller file of another partition moves it back as before, otherwise `b/a.csv`, which has no partition, is skipped.
 echo "Double quotes, smaller files after the bucket node of an older version"
 P="${CLICKHOUSE_DATABASE}_05876_qh"
 KH="/clickhouse/${CLICKHOUSE_DATABASE}/05876_qh"
@@ -232,14 +232,14 @@ $CLICKHOUSE_CLIENT -q "
 upload "${P}/p=b\"2/a.csv" 80
 flush qh 'p=b"2/a.csv'
 create_mv qh
-upload "${P}/p=\"a\"b/a.csv" 82
-flush qh 'p="a"b/a.csv'
-bucket qh
-upload "${P}/q=1/a.csv" 83
-flush qh 'q=1/a.csv'
 upload "${P}/p=a\"1/a.csv" 81
 flush qh 'p=a"1/a.csv'
 bucket qh
+upload "${P}/a=1/a.csv" 82
+flush qh 'a=1/a.csv'
+bucket qh
+upload "${P}/b/a.csv" 83
+flush qh 'b/a.csv'
 show qh
 
 $CLICKHOUSE_CLIENT -q "DROP TABLE dst_qa; DROP TABLE dst_qb; DROP TABLE dst_qc; DROP TABLE dst_qd; DROP TABLE dst_qe; DROP TABLE dst_qf; DROP TABLE dst_qg; DROP TABLE dst_qh;"
