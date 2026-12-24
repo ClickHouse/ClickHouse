@@ -1,19 +1,21 @@
 #pragma once
 
+#include <array>
+
 #include <Common/ZooKeeper/KeeperClientCLI/Commands.h>
 #include <Common/ZooKeeper/ZooKeeper.h>
 #include <Core/Names.h>
-#include <filesystem>
 #include <future>
 #include <unordered_map>
 
 
-namespace fs = std::filesystem;
-
 namespace DB
 {
 
-static const NameSet four_letter_word_commands
+class WriteBuffer;
+
+/// `constexpr` so that including this header costs no static initializer.
+constexpr std::array<const char *, 31> four_letter_word_commands
     {
         "ruok", "mntr", "srvr", "stat", "srst", "conf",
         "cons", "crst", "envi", "dirs", "isro", "wchs",
@@ -33,16 +35,19 @@ String formatKeeperNodeName(const String & name);
 class KeeperClientBase
 {
 public:
-    explicit KeeperClientBase(std::ostream & cout_, std::ostream & cerr_);
+    /// The results of the commands are written to `cout_` and the error messages to `cerr_`; both can be the same buffer.
+    /// Every message is flushed (with `next`) as soon as it is complete, so the caller does not have to flush
+    /// and the output to both buffers appears in the order in which it was written.
+    KeeperClientBase(WriteBuffer & cout_, WriteBuffer & cerr_);
 
-    fs::path getAbsolutePath(const String & relative) const;
+    String getAbsolutePath(const String & relative) const;
 
     void askConfirmation(const String & prompt, std::function<void()> && callback);
 
     virtual String executeFourLetterCommand(const String & command);
 
     zkutil::ZooKeeperPtr zookeeper;
-    std::filesystem::path cwd = "/";
+    String cwd = "/";
     std::function<void()> confirmation_callback;
     bool ask_confirmation = true;
 
@@ -51,8 +56,8 @@ public:
 
     std::unordered_map<String, std::future<Coordination::WatchResponse>> watches;
 
-    std::ostream & cout;
-    std::ostream & cerr;
+    WriteBuffer & cout;
+    WriteBuffer & cerr;
 
     void processQueryText(const String & text);
 

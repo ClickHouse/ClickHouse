@@ -1,6 +1,8 @@
 #pragma once
 
 #include <Core/Types.h>
+/// Complete type needed: readFileForPackedMember returns a std::unique_ptr to it inline.
+#include <IO/ReadBufferFromFileBase.h>
 
 #include <map>
 
@@ -12,7 +14,6 @@ class IDisk;
 using DiskPtr = std::shared_ptr<IDisk>;
 class ReadBuffer;
 class SeekableReadBuffer;
-class ReadBufferFromFileBase;
 class WriteBuffer;
 enum class WriteMode : uint8_t;
 struct WriteSettings;
@@ -30,6 +31,13 @@ public:
 
     virtual std::unique_ptr<ReadBufferFromFileBase> readFile(const String & file_name) = 0;
 
+    /// Opens a pack object for reading one member through ReadBufferFromFileView. Local readers turn off O_DIRECT
+    /// and mmap here: O_DIRECT floors seek positions to its alignment, which the view can't track.
+    virtual std::unique_ptr<ReadBufferFromFileBase> readFileForPackedMember(const String & file_name) { return readFile(file_name); }
+
+    /// Whether the backup is on remote storage, where every read is a request. Restore then downloads pack objects whole.
+    [[nodiscard]] virtual bool isRemote() const { return false; }
+
     /// The function copyFileToDisk() can be much faster than reading the file with readFile() and then writing it to some disk.
     /// (especially for S3 where it can use CopyObject to copy objects inside S3 instead of downloading and uploading them).
     /// Parameters:
@@ -45,12 +53,12 @@ public:
                                      bool encrypted_in_backup, DiskPtr destination_disk, const String & destination_path,
                                      WriteMode write_mode) = 0;
 
-    virtual const ReadSettings & getReadSettings() const = 0;
-    virtual const WriteSettings & getWriteSettings() const = 0;
-    virtual size_t getWriteBufferSize() const = 0;
+    [[nodiscard]] virtual const ReadSettings & getReadSettings() const = 0;
+    [[nodiscard]] virtual const WriteSettings & getWriteSettings() const = 0;
+    [[nodiscard]] virtual size_t getWriteBufferSize() const = 0;
 
     /// Settings effectively used by this reader (e.g. S3 request settings). Empty if none.
-    virtual std::map<String, String> getSerializedSettings() const { return {}; }
+    [[nodiscard]] virtual std::map<String, String> getSerializedSettings() const { return {}; }
 };
 
 /// Represents operations of storing to disk or uploading for writing a backup.
@@ -74,7 +82,7 @@ public:
     /// `writeFile`, which overwrites, so only writers that override both may answer `true`. Callers that
     /// take the destination with a lock file rely on this: with an overwriting writer, finding one's own
     /// contents in the lock proves nothing, because the write could have destroyed a foreign lock.
-    virtual bool supportsAtomicCreateIfNotExists() const { return false; }
+    [[nodiscard]] virtual bool supportsAtomicCreateIfNotExists() const { return false; }
 
     /// Whether `writeFileIfNotExists` creates the file exclusively already when it returns the buffer, before
     /// any of its contents are written (an `O_EXCL` open). If the write fails afterwards, the file left in the
@@ -82,7 +90,10 @@ public:
     /// write. It is not proof that the file is still the caller's: another writer reaching the same path in
     /// rewrite mode can have written over it since. Object-storage writers create the object only when the
     /// buffer is finalized, so they answer `false`.
-    virtual bool createsFileOnOpenIfNotExists() const { return false; }
+    [[nodiscard]] virtual bool createsFileOnOpenIfNotExists() const { return false; }
+
+    /// Whether two names that differ only in case refer to the same file in the destination.
+    virtual bool isCaseInsensitive() { return false; }
 
     using CreateReadBufferFunction = std::function<std::unique_ptr<SeekableReadBuffer>()>;
     virtual void copyDataToFile(const String & path_in_backup, const CreateReadBufferFunction & create_read_buffer, UInt64 start_pos, UInt64 length) = 0;
@@ -146,12 +157,12 @@ public:
     /// its parent directory entry is persisted. Called once after all files are synced.
     virtual void syncDirectoriesToDisk() {}
 
-    virtual const ReadSettings & getReadSettings() const = 0;
-    virtual const WriteSettings & getWriteSettings() const = 0;
-    virtual size_t getWriteBufferSize() const = 0;
+    [[nodiscard]] virtual const ReadSettings & getReadSettings() const = 0;
+    [[nodiscard]] virtual const WriteSettings & getWriteSettings() const = 0;
+    [[nodiscard]] virtual size_t getWriteBufferSize() const = 0;
 
     /// Settings effectively used by this writer (e.g. S3 request settings). Empty if none.
-    virtual std::map<String, String> getSerializedSettings() const { return {}; }
+    [[nodiscard]] virtual std::map<String, String> getSerializedSettings() const { return {}; }
 };
 
 }
