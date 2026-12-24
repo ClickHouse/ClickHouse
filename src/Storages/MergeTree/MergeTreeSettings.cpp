@@ -854,7 +854,7 @@ being read from the page cache. Each file is dropped as soon as it is written, a
 the page cache does not drop dirty pages. Applies only to files written to local disks, and only on
 systems with `posix_fadvise` (for example, Linux).
 )", 0, \
-        {"26.11", 0, 0, "New setting"}) \
+        {"27.1", 0, 0, "New setting"}) \
     DECLARE(UInt64, replicated_fetches_min_part_level, 0, R"(
 Minimum part level to fetch from other replicas. Parts with level below this threshold are postponed
 (kept in the replication queue and re-evaluated each scheduling cycle, not permanently skipped).

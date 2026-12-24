@@ -9,6 +9,7 @@
 #include <Formats/NativeWriter.h>
 #include <IO/HTTPCommon.h>
 #include <IO/WriteBufferFromFileDescriptor.h>
+#include <IO/WriteBufferFromEncryptedFile.h>
 #include <IO/ReadWriteBufferFromHTTP.h>
 #include <IO/S3Common.h>
 #include <Interpreters/Context.h>
@@ -37,6 +38,7 @@
 #include <Core/UUID.h>
 #include <base/errnoToString.h>
 #include <base/sleep.h>
+#include <base/scope_guard.h>
 
 #include <fcntl.h>
 #include <optional>
@@ -101,14 +103,30 @@ std::string getEndpointId(const std::string & node_id)
 }
 
 /// Returns the descriptor of a written file if the file can be dropped from the OS page cache.
-/// A file on a remote disk is not in the page cache.
-std::optional<int> getDescriptorToDropPageCache([[maybe_unused]] const WriteBufferFromFileBase & file)
+/// A file on a remote disk is not in the page cache. A file on an encrypted disk is written through a
+/// decorator, so the descriptor is taken from the underlying file.
+std::optional<int> getDescriptorToDropPageCache([[maybe_unused]] WriteBufferFromFileBase & file)
 {
 #if defined(POSIX_FADV_DONTNEED)
-    if (const auto * file_with_descriptor = dynamic_cast<const WriteBufferFromFileDescriptor *>(&file))
+    WriteBuffer * buffer = &file;
+#if USE_SSL
+    if (auto * encrypted = dynamic_cast<WriteBufferFromEncryptedFile *>(buffer))
+        buffer = encrypted->getNestedBuffer();
+#endif
+    if (const auto * file_with_descriptor = dynamic_cast<const WriteBufferFromFileDescriptor *>(buffer))
         return file_with_descriptor->getFD();
 #endif
     return {};
+}
+
+/// Returns the path of the local file which is written by the buffer from `getDescriptorToDropPageCache`.
+String getLocalFileName(WriteBufferFromFileBase & file)
+{
+#if USE_SSL
+    if (auto * encrypted = dynamic_cast<WriteBufferFromEncryptedFile *>(&file))
+        return assert_cast<WriteBufferFromFileBase &>(*encrypted->getNestedBuffer()).getFileName();
+#endif
+    return file.getFileName();
 }
 
 /// Drops a written and synced file from the OS page cache. It is only advice, so a failure is not an error.
@@ -118,6 +136,21 @@ void dropPageCache([[maybe_unused]] int fd, [[maybe_unused]] const String & file
     /// Unlike most functions, it returns the error number instead of setting errno.
     if (int res = posix_fadvise(fd, 0, 0, POSIX_FADV_DONTNEED); res != 0)
         LOG_WARNING(log, "Cannot drop file {} from the page cache: {}", file_name, errnoToString(res));
+#endif
+}
+
+/// Drops a local file, which was already synced, from the OS page cache again after it was read back.
+void dropPageCache([[maybe_unused]] const String & file_name, [[maybe_unused]] LoggerPtr log)
+{
+#if defined(POSIX_FADV_DONTNEED)
+    int fd = ::open(file_name.c_str(), O_RDONLY | O_CLOEXEC);
+    if (fd < 0)
+    {
+        LOG_WARNING(log, "Cannot open file {} to drop it from the page cache: {}", file_name, errnoToString(errno));
+        return;
+    }
+    SCOPE_EXIT({ ::close(fd); });
+    dropPageCache(fd, file_name, log);
 #endif
 }
 
@@ -787,7 +820,7 @@ void Fetcher::downloadBaseOrProjectionPartToDisk(
     MergeTreeData::DataPart::Checksums & checksums,
     ThrottlerPtr throttler,
     bool sync,
-    bool drop_page_cache) const
+    VectorWithMemoryTracking<String> * files_dropped_from_page_cache) const
 {
     size_t files = 0;
     readBinary(files, in);
@@ -849,13 +882,15 @@ void Fetcher::downloadBaseOrProjectionPartToDisk(
 
         /// Drop each file as soon as it is written, so that a big part does not evict much more than one file.
         /// The page cache does not drop dirty pages, so the file has to be synced first.
-        if (drop_page_cache)
+        if (files_dropped_from_page_cache)
         {
             if (auto fd = getDescriptorToDropPageCache(file))
             {
                 file.finalize();
                 file.sync();
-                dropPageCache(*fd, file.getFileName(), log);
+                String local_file_name = getLocalFileName(file);
+                dropPageCache(*fd, local_file_name, log);
+                files_dropped_from_page_cache->push_back(std::move(local_file_name));
             }
         }
     }
@@ -884,6 +919,8 @@ MergeTreeData::MutableDataPartPtr Fetcher::downloadPartToDisk(
     bool drop_page_cache)
 {
     String part_id;
+    /// Local files which were dropped from the page cache, to drop them again after they are read back.
+    VectorWithMemoryTracking<String> files_dropped_from_page_cache;
     const auto data_settings = data.getSettings();
     MergeTreeData::DataPart::Checksums data_checksums;
 
@@ -973,14 +1010,14 @@ MergeTreeData::MutableDataPartPtr Fetcher::downloadPartToDisk(
             projection_part_storage->createDirectories();
 
             downloadBaseOrProjectionPartToDisk(
-                replica_path, projection_part_storage, in, output_buffer_getter, projection_checksum, throttler, sync, drop_page_cache);
+                replica_path, projection_part_storage, in, output_buffer_getter, projection_checksum, throttler, sync, drop_page_cache ? &files_dropped_from_page_cache : nullptr);
 
             data_checksums.addFile(
                 projection_name + ".proj", projection_checksum.getTotalSizeOnDisk(), projection_checksum.getTotalChecksumUInt128());
         }
 
         downloadBaseOrProjectionPartToDisk(
-            replica_path, part_storage_for_loading, in, output_buffer_getter, data_checksums, throttler, sync, drop_page_cache);
+            replica_path, part_storage_for_loading, in, output_buffer_getter, data_checksums, throttler, sync, drop_page_cache ? &files_dropped_from_page_cache : nullptr);
     }
     catch (const Exception & e)
     {
@@ -1064,6 +1101,10 @@ MergeTreeData::MutableDataPartPtr Fetcher::downloadPartToDisk(
             bool is_broken_projection = false;
             /// checkDataPart rethrows a retryable error (transient read / memory limit / Azure 403), failing the fetch so it retries instead of publishing an unverified part.
             checkDataPart(new_data_part, /*require_checksums=*/ true, is_broken_projection);
+
+            /// The check has read the archive back into the page cache, so drop it again.
+            for (const auto & file_name : files_dropped_from_page_cache)
+                dropPageCache(file_name, log);
         }
         LOG_DEBUG(log, "Download of part {} onto disk {} finished.", part_name, disk->getName());
     }
