@@ -4,11 +4,7 @@
 #include <Core/MySQL/PacketEndpoint.h>
 #include <Poco/Net/SocketAddress.h>
 
-#include "config.h"
-
-#if USE_SSL
-#    include <Common/Crypto/KeyPair.h>
-#endif
+#include <Common/Crypto/KeyPair.h>
 
 namespace DB
 {
@@ -54,7 +50,6 @@ private:
     String scramble;
 };
 
-#if USE_SSL
 /// Caching SHA2 plugin is not used because it would be possible to authenticate knowing hash from users.xml.
 /// https://dev.mysql.com/doc/internals/en/sha256.html
 class Sha256Password : public IPlugin
@@ -75,7 +70,6 @@ private:
     LoggerPtr log;
     String scramble;
 };
-#endif
 
 }
 

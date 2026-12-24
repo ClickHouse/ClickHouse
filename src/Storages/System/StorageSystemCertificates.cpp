@@ -2,8 +2,6 @@
 #include <Storages/System/StorageSystemCertificates.h>
 #include <Storages/System/SystemTableSourceRegistry.h>
 
-#include "config.h"
-
 #include <Columns/IColumn.h>
 #include <Common/Exception.h>
 #include <Common/re2.h>
@@ -13,13 +11,11 @@
 #include <DataTypes/DataTypesNumber.h>
 #include <base/scope_guard.h>
 
-#if USE_SSL
-    #include <Poco/Net/EmbeddedCertificates.h>
-    #include <Poco/Net/SSLManager.h>
-    #include <Poco/Net/SSLException.h>
-    #include <Common/Crypto/X509Certificate.h>
-    #include <Server/CertificateReloader.h>
-#endif
+#include <Poco/Net/EmbeddedCertificates.h>
+#include <Poco/Net/SSLManager.h>
+#include <Poco/Net/SSLException.h>
+#include <Common/Crypto/X509Certificate.h>
+#include <Server/CertificateReloader.h>
 
 #include <boost/algorithm/string/classification.hpp>
 #include <boost/algorithm/string/constants.hpp>
@@ -54,8 +50,6 @@ ColumnsDescription StorageSystemCertificates::getColumnsDescription()
         {"protocol",        make_intrusive<DataTypeString>(), "Protocol name if certificate is from per-protocol TLS config, otherwise empty."}
     };
 }
-
-#if USE_SSL
 
 static std::unordered_set<std::string> parse_dir(const std::string & dir)
 {
@@ -119,11 +113,8 @@ static void enumCertificates(const std::string & dir, bool def, MutableColumns &
     }
 }
 
-#endif
-
-void StorageSystemCertificates::fillData([[maybe_unused]] MutableColumns & res_columns, [[maybe_unused]] ContextPtr context, const ActionsDAG::Node *, std::vector<UInt8>) const
+void StorageSystemCertificates::fillData(MutableColumns & res_columns, ContextPtr, const ActionsDAG::Node *, std::vector<UInt8>) const
 {
-#if USE_SSL
     auto process_ca_paths = [&](const Poco::Net::Context::CAPaths & ca_paths, const std::string & protocol_name)
     {
         if (!ca_paths.caLocation.empty())
@@ -204,7 +195,6 @@ void StorageSystemCertificates::fillData([[maybe_unused]] MutableColumns & res_c
         if (auto ctx = Poco::Net::SSLManager::instance().getCustomServerContext(prefix))
             process_ca_paths(current_ca_paths(prefix, ctx), protocol_name);
     }
-#endif
 }
 
 }

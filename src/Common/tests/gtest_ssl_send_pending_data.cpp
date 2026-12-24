@@ -1,7 +1,3 @@
-#include "config.h"
-
-#if USE_SSL
-
 #include <gtest/gtest.h>
 
 #include <Common/tests/gtest_ephemeral_certificate.h>
@@ -172,6 +168,3 @@ TEST(SSLSocketError, SendFailureDoesNotConsumePendingApplicationData)
     /// one pending application-data byte. Handling the write error must leave all incoming data untouched.
     EXPECT_EQ(SSL_pending(ssl), pending_before_send);
 }
-
-
-#endif

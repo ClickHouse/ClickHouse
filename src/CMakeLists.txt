@@ -341,11 +341,6 @@ list(APPEND clickhouse_common_io_sources ${CONFIG_INCLUDE_PATH}/config_version.c
 # Changes with every commit.
 clickhouse_add_no_lto_sources(clickhouse_common_io ${CONFIG_INCLUDE_PATH}/config_version.cpp)
 
-if (NOT ENABLE_SSL)
-    list (REMOVE_ITEM clickhouse_common_io_sources Common/OpenSSLHelpers.cpp)
-    list (REMOVE_ITEM clickhouse_common_io_headers Common/OpenSSLHelpers.h)
-endif ()
-
 add_library(clickhouse_common_io ${clickhouse_common_io_headers} ${clickhouse_common_io_sources})
 
 # `FiberLocal.h` reaches `FiberLocalStorageThreadStorage` only from inline asm, which the linker does not see, so a binary
@@ -549,9 +544,7 @@ ${CMAKE_CURRENT_SOURCE_DIR}/Storages/System/information_schema/schema_privileges
 ${CMAKE_CURRENT_SOURCE_DIR}/Storages/System/information_schema/table_privileges.sql;\
 ${CMAKE_CURRENT_SOURCE_DIR}/Storages/System/information_schema/column_privileges.sql")
 
-if (ENABLE_SSL)
-    add_object_library(clickhouse_server_acme Server/ACME)
-endif()
+add_object_library(clickhouse_server_acme Server/ACME)
 if (TARGET ch_contrib::ssh)
     add_object_library(clickhouse_server_ssh Server/SSH)
 endif()
@@ -897,10 +890,8 @@ endif ()
 set_source_files_properties(Common/CaresPTRResolver.cpp PROPERTIES COMPILE_FLAGS -Wno-reserved-identifier)
 target_link_libraries (clickhouse_common_io PRIVATE ch_contrib::c-ares)
 
-if (TARGET OpenSSL::Crypto)
-    target_link_libraries(dbms PRIVATE OpenSSL::Crypto)
-    target_link_libraries (clickhouse_common_io PRIVATE OpenSSL::Crypto)
-endif ()
+target_link_libraries(dbms PRIVATE OpenSSL::Crypto)
+target_link_libraries (clickhouse_common_io PRIVATE OpenSSL::Crypto)
 
 if (ENABLE_CLIENT_AI AND TARGET ch_contrib::ai-sdk-cpp)
     target_link_libraries(dbms PUBLIC ch_contrib::ai-sdk-cpp)

@@ -1,10 +1,5 @@
 #pragma once
 
-#include "config.h"
-
-#if USE_SSL
-
-
 #include <Common/MultiVersion.h>
 #include <Common/Logger.h>
 #include <Common/Crypto/KeyPair.h>
@@ -171,5 +166,3 @@ private:
 int setCertificateCallback(SSL * ssl, const CertificateReloader::Data * current_data, LoggerPtr log);
 
 }
-
-#endif

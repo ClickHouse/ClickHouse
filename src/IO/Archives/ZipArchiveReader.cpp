@@ -1,7 +1,5 @@
 #include <IO/Archives/ZipArchiveReader.h>
 
-#include "config.h"
-
 #include <IO/Archives/ZipCompression.h>
 #include <IO/Archives/ZipEncryption.h>
 #include <IO/Archives/ZipFormat.h>
@@ -233,11 +231,6 @@ private:
         if (!ZipCompression::isMethodSupported(entry.method))
             throw Exception(ErrorCodes::CANNOT_UNPACK_ARCHIVE, "The compression method {} is not supported", entry.method);
 
-#if !USE_SSL
-        if (entry.aes_version)
-            throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "Encryption in zip archive is disabled");
-#endif
-
         /// The data of a file that is stored as it is has the size of the file. It is checked here, not while reading:
         /// such a file can be read from the middle, and then it is not known how much of it is read.
         if (entry.method == METHOD_STORE && !is_encrypted && entry.compressed_size != entry.uncompressed_size)
@@ -279,9 +272,7 @@ private:
 
         if (entry.aes_version)
         {
-#if USE_SSL
             in = ZipEncryption::createAESDecryptingReadBuffer(std::move(in), entry.compressed_size, entry.aes_strength, entry_password);
-#endif
         }
         else if (is_encrypted)
         {

@@ -1,7 +1,5 @@
 #include <IO/ReaderExecutorDecryptor.h>
 
-#if USE_SSL
-
 #include <IO/ReadBufferFromMemory.h>
 
 #include <array>
@@ -84,5 +82,3 @@ void ReaderExecutorDecryptor::decrypt(char * data, size_t size, size_t logical_o
 }
 
 }
-
-#endif

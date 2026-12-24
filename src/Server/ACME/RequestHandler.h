@@ -1,9 +1,5 @@
 #pragma once
 
-#include "config.h"
-
-#if USE_SSL
-
 #include <Server/HTTP/HTTPRequestHandler.h>
 
 
@@ -22,5 +18,3 @@ public:
 };
 
 }
-
-#endif

@@ -1,7 +1,5 @@
 #include <Server/ACME/API.h>
 
-#if USE_SSL
-
 #include <Common/Base64.h>
 #include <Common/HTTPConnectionPool.h>
 #include <Common/JSONWebKey.h>
@@ -335,4 +333,3 @@ void API::processAuthorization(const Poco::URI & auth_url, OrderCallback callbac
 
 }
 }
-#endif

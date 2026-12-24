@@ -1,7 +1,5 @@
 #include <Common/Crypto/Bcrypt.h>
 
-#if USE_SSL
-
 #include <Common/Exception.h>
 #include <Common/OpenSSLHelpers.h>
 #include <base/arithmeticOverflow.h>
@@ -559,5 +557,3 @@ std::optional<bool> checkPassword(std::string_view password, std::string_view ha
 }
 
 }
-
-#endif

@@ -1,23 +1,16 @@
 #pragma once
 
-#include "config.h"
-
-
-#if USE_SSL
-#    include <openssl/evp.h>
-#    include <openssl/pem.h>
-#    include <openssl/rsa.h>
-#    include <openssl/bio.h>
-#    include <Common/OpenSSLHelpers.h>
-#endif
+#include <openssl/evp.h>
+#include <openssl/pem.h>
+#include <openssl/rsa.h>
+#include <openssl/bio.h>
+#include <Common/OpenSSLHelpers.h>
 
 #include <memory>
 
 
 namespace DB
 {
-
-#if USE_SSL
 
 class KeyPair
 {
@@ -56,5 +49,4 @@ private:
     EVP_PKEY * key;
 };
 
-#endif
 }

@@ -39,7 +39,7 @@
 #include <Databases/DataLake/UnityV2Catalog.h>
 #include <Databases/DataLake/GlueCatalog.h>
 #include <Databases/DataLake/PaimonRestCatalog.h>
-#if USE_AWS_S3 && USE_SSL
+#if USE_AWS_S3
 #include <Databases/DataLake/S3TablesCatalog.h>
 #endif
 #include <DataTypes/DataTypeArray.h>
@@ -649,7 +649,7 @@ std::shared_ptr<DataLake::ICatalog> DatabaseDataLake::createCatalog(const Databa
         }
         case DB::DatabaseDataLakeCatalogType::S3_TABLES:
         {
-#if USE_AWS_S3 && USE_SSL
+#if USE_AWS_S3
             catalog = std::make_shared<DataLake::S3TablesCatalog>(
                 settings[DatabaseDataLakeSetting::warehouse].value,
                 url,
@@ -662,7 +662,7 @@ std::shared_ptr<DataLake::ICatalog> DatabaseDataLake::createCatalog(const Databa
 #else
             throw Exception(
                 ErrorCodes::SUPPORT_IS_DISABLED,
-                "Amazon S3 Tables catalog requires ClickHouse built with USE_AWS_S3 and USE_SSL");
+                "Amazon S3 Tables catalog requires ClickHouse built with USE_AWS_S3");
 #endif
         }
     }

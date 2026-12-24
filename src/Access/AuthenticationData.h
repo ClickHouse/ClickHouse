@@ -65,11 +65,9 @@ public:
     [[nodiscard]] const String & getKerberosRealm() const { return kerberos_realm; }
     void setKerberosRealm(const String & realm) { kerberos_realm = realm; }
 
-#if USE_SSL
     [[nodiscard]] const X509Certificate::Subjects & getSSLCertificateSubjects() const { return ssl_certificate_subjects; }
     void setSSLCertificateSubjects(X509Certificate::Subjects && ssl_certificate_subjects_);
     void addSSLCertificateSubject(X509Certificate::Subjects::Type type_, String && subject_);
-#endif
 
 #if USE_SSH
     [[nodiscard]] const std::vector<SSHKey> & getSSHKeys() const { return ssh_keys; }
@@ -127,9 +125,7 @@ private:
     std::optional<OneTimePasswordSecret> otp_secret;
     String ldap_server_name;
     String kerberos_realm;
-#if USE_SSL
     X509Certificate::Subjects ssl_certificate_subjects;
-#endif
 
     String salt;
 

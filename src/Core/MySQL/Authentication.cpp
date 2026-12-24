@@ -102,8 +102,6 @@ void Native41::authenticate(
     session.authenticate(MySQLNative41Credentials{user_name, scramble, *auth_response}, address);
 }
 
-#if USE_SSL
-
 Sha256Password::Sha256Password(KeyPair & private_key_, LoggerPtr log_)
     : private_key(private_key_), log(log_)
 {
@@ -218,8 +216,6 @@ void Sha256Password::authenticate(
 
     session.authenticate(user_name, password, address);
 }
-
-#endif
 
 }
 

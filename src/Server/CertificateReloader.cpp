@@ -1,7 +1,5 @@
 #include <Server/CertificateReloader.h>
 
-#if USE_SSL
-
 #include <Common/Exception.h>
 #include <Common/OpenSSLHelpers.h>
 #include <Common/SipHash.h>
@@ -570,5 +568,3 @@ bool CertificateReloader::File::changeIfModified(std::string new_path, LoggerPtr
 }
 
 }
-
-#endif

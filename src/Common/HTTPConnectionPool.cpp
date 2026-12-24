@@ -43,18 +43,14 @@
 
 #include "config.h"
 
-#if USE_SSL
 #include <Poco/Net/HTTPSClientSession.h>
 #include <Poco/Net/SecureStreamSocket.h>
 #include <Poco/Net/SSLException.h>
-#endif
 
 #if USE_SILK
 #include <Common/Silk/FiberStreamSocketImpl.h>
-#if USE_SSL
 #include <Common/Silk/SecureFiberStreamSocketImpl.h>
 #include <Poco/Net/SSLManager.h>
-#endif
 #endif
 
 
@@ -1055,12 +1051,7 @@ private:
         {
             Poco::Net::StreamSocket socket;
             if (https)
-#if USE_SSL
                 socket = Poco::Net::StreamSocket(new Silk::SecureFiberStreamSocketImpl(Poco::Net::SSLManager::instance().defaultClientContext()));
-#else
-                throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
-                    "HTTPS protocol is disabled because poco library was built without NetSSL support.");
-#endif
             else
                 socket = Poco::Net::StreamSocket(new Silk::FiberStreamSocketImpl);
             auto connection = PooledConnection::create(this->getWeakFromThis(), group, getMetrics(), socket);
@@ -1323,7 +1314,6 @@ private:
                 SCOPE_EXIT({ total_connect_time += attempt_connect_time; });
                 connection->doConnect(&attempt_connect_time);
             }
-#if USE_SSL
             catch (const Poco::Net::SSLException &)
             {
                 /// `SSLException` derives from `NetException`, but a TLS/certificate failure is not
@@ -1334,7 +1324,6 @@ private:
                 (*connection).reset();
                 throw;
             }
-#endif
             catch (const Poco::Net::NetException &)
             {
                 if (onConnectFailure(connection, address))
@@ -1519,13 +1508,8 @@ static IExtendedPool::Ptr createConnectionPool(
 {
     if (secure)
     {
-#if USE_SSL
         return EndpointConnectionPool<Poco::Net::HTTPSClientSession>::create(
             group, transport, std::move(host), port, secure, std::move(proxy_configuration));
-#else
-        throw Exception(
-            ErrorCodes::SUPPORT_IS_DISABLED, "HTTPS support is disabled, because ClickHouse was built without SSL library");
-#endif
     }
     else
     {

@@ -1,5 +1,3 @@
-#include "config.h"
-
 #include <memory>
 #include <optional>
 #include <string>
@@ -15,24 +13,16 @@
 #include <Functions/IFunction.h>
 #include <Interpreters/Context.h>
 
-#if USE_SSL
-    #include <Poco/Net/SSLManager.h>
-    #include <Common/Crypto/X509Certificate.h>
-    #include <Server/CertificateReloader.h>
-#endif
+#include <Poco/Net/SSLManager.h>
+#include <Common/Crypto/X509Certificate.h>
+#include <Server/CertificateReloader.h>
 
 namespace DB
 {
 
-namespace ErrorCodes
-{
-    extern const int SUPPORT_IS_DISABLED;
-}
-
 namespace
 {
 
-#if USE_SSL
 /// The certificate that the server currently serves to clients.
 /// It is not always the certificate of the default SSL context: when certificates are provisioned
 /// dynamically (the `<acme>` configuration), that context has no certificate at all, and only
@@ -51,7 +41,6 @@ std::optional<X509Certificate> getServerCertificate()
     X509_up_ref(context_certificate);
     return X509Certificate(context_certificate);
 }
-#endif
 
 // showCertificate()
 class FunctionShowCertificate final : public IFunction
@@ -59,20 +48,14 @@ class FunctionShowCertificate final : public IFunction
 public:
     static constexpr auto name = "showCertificate";
 
-    static FunctionPtr create(ContextPtr ctx [[maybe_unused]])
+    static FunctionPtr create(ContextPtr ctx)
     {
-#if USE_SSL
         return std::make_shared<FunctionShowCertificate>(ctx->getQueryContext()->getClientInfo().certificate);
-#else
-        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "SSL support is disabled");
-#endif
     }
 
     std::string certificate;
 
-#if USE_SSL
     explicit FunctionShowCertificate(const std::string & certificate_ = "") : certificate(certificate_) {}
-#endif
 
     [[nodiscard]] String getName() const override { return name; }
 
@@ -97,7 +80,6 @@ public:
 
         if (input_rows_count)
         {
-#if USE_SSL
             std::optional<X509Certificate> x509_cert;
             if (!certificate.empty())
                 x509_cert.emplace(certificate);
@@ -131,7 +113,6 @@ public:
                 values->insert(x509_cert->publicKeyAlgorithm());
             }
             offsets->insert(keys->size());
-#endif
         }
 
         size_t sz = keys->size();

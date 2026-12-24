@@ -1,15 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
 
-# Actually, so many 3rd party libraries + unit tests need SSL that we cannot disable it
-# without breaking the build ...
-set(ENABLE_SSL 1 CACHE INTERNAL "")
-# TODO: Making SSL dependent on ENABLE_LIBRARIES is desirable but needs fixing dependent libs + tests.
-# option(ENABLE_SSL "Enable ssl" ${ENABLE_LIBRARIES})
-if(NOT ENABLE_SSL)
-  message(STATUS "Not using openssl")
-  return()
-endif()
-
 # Below build description was generated from these steps:
 # - Checkout OpenSSL in the desired version (e.g. 3.2)
 # - Take a brief look (but not too long to save your mental sanity) at the supported build options (*)

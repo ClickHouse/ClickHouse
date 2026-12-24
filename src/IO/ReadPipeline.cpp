@@ -834,7 +834,6 @@ std::unique_ptr<ReadBufferFromFileBase> ReadPipeline::wrapAsyncPrefetch(std::uni
 std::unique_ptr<ReadBufferFromFileBase> ReadPipeline::wrapDecryption(std::unique_ptr<ReadBufferFromFileBase> impl) const
 {
     /// -- Stage 6: Decryption (may have multiple layers for double encryption) --
-#if USE_SSL
     const size_t layers = std::ranges::count_if(decryption_stages, [](const auto & dec) { return dec.key_finder != nullptr; });
 
     /// Bound the source before reading the headers. Every encryption layer adds a header in front of the data it wraps.
@@ -893,7 +892,6 @@ std::unique_ptr<ReadBufferFromFileBase> ReadPipeline::wrapDecryption(std::unique
             key,
             header);
     }
-#endif
     return impl;
 }
 

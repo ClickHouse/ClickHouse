@@ -470,7 +470,6 @@ void Session::onAuthenticationFailure(const std::optional<String> & user_name, c
 
 void Session::setClientCertificate(const X509Certificate & certificate)
 {
-#if USE_SSL
     ClientCertificateInfo info;
 
     auto subjects = certificate.extractAllSubjects();
@@ -484,9 +483,6 @@ void Session::setClientCertificate(const X509Certificate & certificate)
     info.not_after = certificate.notAfter();
 
     certificate_info = std::move(info);
-#else
-    (void)certificate;
-#endif
 }
 
 const ClientInfo & Session::getClientInfo() const

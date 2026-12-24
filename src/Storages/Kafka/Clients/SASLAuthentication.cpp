@@ -8,10 +8,8 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/getRandomASCIIString.h>
 
-#if USE_SSL
 #include <openssl/evp.h>
 #include <openssl/hmac.h>
-#endif
 
 #if USE_KRB5
 #include <base/scope_guard.h>
@@ -61,8 +59,6 @@ public:
 private:
     const SASLPlainConfig config;
 };
-
-#if USE_SSL
 
 /// RFC 5802 section 5.1: '=' and ',' inside a saslname are escaped.
 String saslName(const String & username)
@@ -278,8 +274,6 @@ private:
     /// HMAC(ServerKey, AuthMessage), computed in round one and checked in round two.
     String expected_server_signature;
 };
-
-#endif
 
 /// OAUTHBEARER (RFC 7628): the token goes out in the first message; on failure
 /// the server sends a JSON error challenge, the client answers with a single
@@ -601,24 +595,10 @@ private:
 
 }
 
-#if USE_SSL
-
 std::unique_ptr<SASLMechanism> createSCRAMMechanism(const SASLSCRAMConfig & config, String client_nonce)
 {
     return std::make_unique<SCRAMMechanism>(config, std::move(client_nonce));
 }
-
-#else
-
-std::unique_ptr<SASLMechanism> createSCRAMMechanism(const SASLSCRAMConfig & config, String /*client_nonce*/)
-{
-    throw Exception(
-        ErrorKind::NotSupported,
-        "SCRAM-SHA-{} requires a build with SSL support",
-        config.algorithm == SASLSCRAMConfig::Algorithm::SHA256 ? 256 : 512);
-}
-
-#endif
 
 std::unique_ptr<SASLMechanism> createSASLMechanism(const SASLConfig & config, [[maybe_unused]] const String & broker_host)
 {
@@ -651,16 +631,7 @@ void checkSASLMechanismSupported(const SASLConfig & config)
         []([[maybe_unused]] const auto & mechanism_config)
         {
             using T = std::decay_t<decltype(mechanism_config)>;
-            if constexpr (std::is_same_v<T, SASLSCRAMConfig>)
-            {
-#if !USE_SSL
-                throw Exception(
-                    ErrorKind::NotSupported,
-                    "SCRAM-SHA-{} requires a build with SSL support",
-                    mechanism_config.algorithm == SASLSCRAMConfig::Algorithm::SHA256 ? 256 : 512);
-#endif
-            }
-            else if constexpr (std::is_same_v<T, SASLOAuthBearerConfig>)
+            if constexpr (std::is_same_v<T, SASLOAuthBearerConfig>)
             {
                 if (!mechanism_config.token_provider)
                     throw Exception(ErrorKind::Config, "SASL/OAUTHBEARER requires a token provider");

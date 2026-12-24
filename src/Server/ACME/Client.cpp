@@ -1,7 +1,5 @@
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
-#include "config.h"
 
-#if USE_SSL
 #include <Common/Base64.h>
 #include <Common/Exception.h>
 #include <Common/HTTPConnectionPool.h>
@@ -543,4 +541,3 @@ std::string Client::requestChallenge(const std::string & uri)
 
 }
 }
-#endif

@@ -1,8 +1,5 @@
 #pragma once
 
-#include "config.h"
-
-#if USE_SSL
 #include <IO/ReadBufferFromFileBase.h>
 #include <IO/FileEncryptionCommon.h>
 
@@ -61,5 +58,3 @@ private:
 };
 
 }
-
-#endif

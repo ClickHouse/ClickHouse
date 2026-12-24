@@ -123,7 +123,7 @@ protected:
             SSHKey(), /*jwt*/ "", quota_key,
             cluster, cluster_secret,
             client_name, compression, secure, "", bind_host,
-#if USE_JWT_CPP && USE_SSL
+#if USE_JWT_CPP
             /*jwt_provider*/ nullptr,
 #endif
             socket_factory);

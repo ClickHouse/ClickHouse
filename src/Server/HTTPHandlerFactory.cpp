@@ -19,10 +19,8 @@
 #include <Server/CloudReadinessHandler.h>
 #endif
 
-#if USE_SSL
 #include <Server/ACME/RequestHandler.h>
 #include <Server/ACME/Client.h>
-#endif
 
 #include <Poco/Util/AbstractConfiguration.h>
 
@@ -368,14 +366,12 @@ static inline auto createHandlersFactoryFromConfig(
                 handler->addFiltersFromConfig(config, prefix + "." + key);
                 main_handler_factory->addHandler(std::move(handler));
             }
-#if USE_SSL
             else if (handler_type == "acme")
             {
                 auto handler = std::make_shared<HandlingRuleHTTPHandlerFactory<ACMERequestHandler>>(server);
                 handler->addFiltersFromConfig(config, prefix + "." + key);
                 main_handler_factory->addHandler(std::move(handler));
             }
-#endif
 #if CLICKHOUSE_CLOUD
             else if (handler_type == "cloud")
             {
@@ -579,7 +575,6 @@ void addCommonDefaultHandlersFactory(HTTPRequestHandlerFactoryMain & factory, IS
     factory.addPathToHints("/ui");
     factory.addHandler(sql_console_handler);
 
-#if USE_SSL
     if (server.config().has("acme"))
     {
         auto acme_handler = std::make_shared<HandlingRuleHTTPHandlerFactory<ACMERequestHandler>>(server);
@@ -587,7 +582,6 @@ void addCommonDefaultHandlersFactory(HTTPRequestHandlerFactoryMain & factory, IS
         acme_handler->allowGetAndHeadRequest();
         factory.addHandler(acme_handler);
     }
-#endif
 }
 
 void addDefaultHandlersFactory(

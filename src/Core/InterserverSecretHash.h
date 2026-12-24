@@ -1,7 +1,5 @@
 #pragma once
 
-#include "config.h"
-
 #include <base/types.h>
 
 #include <optional>
@@ -15,7 +13,6 @@ namespace DB
 /// Every hash covers the salt, so a server refuses it from a peer that declares an older revision (a downgrade).
 inline constexpr std::string_view INTERSERVER_SALT_MARKER_V3 = "hash_v3:";
 
-#if USE_SSL
 /// The interserver secret hash of a `Query` packet, computed with the protocol revision of the other side.
 std::string calculateInterserverQueryHash(
     UInt64 peer_revision,
@@ -27,6 +24,5 @@ std::string calculateInterserverQueryHash(
     std::string_view initial_user,
     std::string_view external_roles,
     const std::optional<std::vector<String>> & current_roles);
-#endif
 
 }

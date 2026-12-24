@@ -15,20 +15,16 @@
 #include <IO/WriteHelpers.h>
 #include <base/unaligned.h>
 
-#include "config.h"
-
-#if USE_SSL
-#    include <Common/OpenSSLHelpers.h>
-#    include <Poco/Net/Context.h>
-#    include <Poco/Net/DistrustedCertificates.h>
-#    include <Poco/Net/IPAddress.h>
-#    include <Poco/Net/SecureStreamSocket.h>
-#    include <Poco/Net/SecureStreamSocketImpl.h>
-#    include <base/scope_guard.h>
-#    include <openssl/ocsp.h>
-#    include <openssl/ssl.h>
-#    include <openssl/x509v3.h>
-#endif
+#include <Common/OpenSSLHelpers.h>
+#include <Poco/Net/Context.h>
+#include <Poco/Net/DistrustedCertificates.h>
+#include <Poco/Net/IPAddress.h>
+#include <Poco/Net/SecureStreamSocket.h>
+#include <Poco/Net/SecureStreamSocketImpl.h>
+#include <base/scope_guard.h>
+#include <openssl/ocsp.h>
+#include <openssl/ssl.h>
+#include <openssl/x509v3.h>
 
 #include <zstd.h>
 
@@ -42,11 +38,8 @@ namespace ErrorCodes
     extern const int MONGODB_ERROR;
     extern const int NETWORK_ERROR;
     extern const int NOT_IMPLEMENTED;
-    extern const int SOCKET_TIMEOUT;
-    extern const int SUPPORT_IS_DISABLED;
-#if USE_SSL
     extern const int OPENSSL_ERROR;
-#endif
+    extern const int SOCKET_TIMEOUT;
 }
 
 }
@@ -54,16 +47,10 @@ namespace ErrorCodes
 namespace DB::MongoDB
 {
 
-#if USE_SSL
 struct TLSContext
 {
     Poco::Net::Context::Ptr context;
 };
-#else
-struct TLSContext
-{
-};
-#endif
 
 namespace
 {
@@ -212,7 +199,6 @@ Strings getShortStrings(const BSON::Element & element, std::string_view what)
     return res;
 }
 
-#if USE_SSL
 /// Why the last verification of a certificate in this thread has failed, for the message of the exception:
 /// OpenSSL only lets a callback say that the handshake has to fail.
 thread_local String certificate_failure;
@@ -410,7 +396,6 @@ bool expectCertificateForHost(SSL * ssl, const String & host)
     SSL_set_hostflags(ssl, X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS);
     return SSL_set1_host(ssl, host.c_str()) == 1;
 }
-#endif
 
 void writeHeader(WriteBuffer & out, size_t message_size, Int32 request_id, Int32 operation)
 {
@@ -453,7 +438,6 @@ std::shared_ptr<TLSContext> makeTLSContext(const URI & uri)
     if (!uri.tls)
         return nullptr;
 
-#if USE_SSL
     Poco::Net::Context::Params params;
     params.verificationMode = uri.tls_allow_invalid_certificates ? Poco::Net::Context::VERIFY_NONE : Poco::Net::Context::VERIFY_STRICT;
     params.caLocation = uri.tls_ca_file;
@@ -525,9 +509,6 @@ std::shared_ptr<TLSContext> makeTLSContext(const URI & uri)
     }
 
     return res;
-#else
-    throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "TLS connections to MongoDB are disabled, because ClickHouse was built without SSL support");
-#endif
 }
 
 
@@ -566,7 +547,6 @@ void Connection::connect()
 
     auto make_socket = [&]() -> std::unique_ptr<Poco::Net::StreamSocket>
     {
-#if USE_SSL
         if (tls_context)
         {
             auto secure_socket = std::make_unique<Poco::Net::SecureStreamSocket>(tls_context->context);
@@ -575,7 +555,6 @@ void Connection::connect()
             secure_socket->setLazyHandshake(true);
             return secure_socket;
         }
-#endif
         return std::make_unique<Poco::Net::StreamSocket>();
     };
 
@@ -615,7 +594,6 @@ void Connection::connect()
     setSocketTimeout(uri.connect_timeout_ms);
     socket->setNoDelay(true);
 
-#if USE_SSL
     if (tls_context)
     {
         auto & secure_socket = static_cast<Poco::Net::SecureStreamSocket &>(*socket);
@@ -657,7 +635,6 @@ void Connection::connect()
                     address.toString(), address.host);
         }
     }
-#endif
 
     in = std::make_unique<ReadBufferFromPocoSocket>(*socket, socket_buffer_size);
     out = std::make_unique<WriteBufferFromPocoSocket>(*socket, socket_buffer_size);

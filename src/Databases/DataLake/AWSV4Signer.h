@@ -2,7 +2,7 @@
 
 #include "config.h"
 
-#if USE_AVRO && USE_SSL && USE_AWS_S3
+#if USE_AVRO && USE_AWS_S3
 
 #include <Core/Types.h>
 #include <IO/HTTPHeaderEntries.h>

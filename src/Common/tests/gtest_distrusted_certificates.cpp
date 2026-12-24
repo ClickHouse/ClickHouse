@@ -1,7 +1,3 @@
-#include "config.h"
-
-#if USE_SSL
-
 #include <gtest/gtest.h>
 
 #include <Poco/Net/Context.h>
@@ -133,5 +129,3 @@ TEST(DistrustedCertificates, RejectedEvenIfTrusted)
     EXPECT_EQ(verifyTrustedRoot(emsign_ecc_root_g3), X509_V_ERR_CERT_REVOKED);
     EXPECT_EQ(verifyTrustedRoot(emsign_root_g1), X509_V_OK);
 }
-
-#endif

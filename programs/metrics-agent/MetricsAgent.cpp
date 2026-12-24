@@ -22,12 +22,8 @@
 #include <Poco/Net/HTTPResponse.h>
 #include <Poco/URI.h>
 
-#include "config.h"
-
-#if USE_SSL
-#    include <Poco/Net/Context.h>
-#    include <Poco/Net/HTTPSClientSession.h>
-#endif
+#include <Poco/Net/Context.h>
+#include <Poco/Net/HTTPSClientSession.h>
 
 #include <zstd.h>
 
@@ -55,7 +51,6 @@ namespace ErrorCodes
     extern const int BAD_ARGUMENTS;
     extern const int CANNOT_BLOCK_SIGNAL;
     extern const int RECEIVED_ERROR_FROM_REMOTE_IO_SERVER;
-    extern const int SUPPORT_IS_DISABLED;
 }
 
 }
@@ -284,10 +279,6 @@ public:
     {
         if (uri.getScheme() != "http" && uri.getScheme() != "https")
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "The URL must start with http:// or https://, got '{}'", options.url);
-#if !USE_SSL
-        if (uri.getScheme() == "https")
-            throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "HTTPS is not supported: the agent is built without SSL");
-#endif
 
         /// `Poco::URI` keeps an empty path for a URL like `https://host:8443`, and the request target
         /// would then start with `?`, while HTTP requires it to start with `/`.
@@ -393,7 +384,6 @@ private:
         if (session)
             return *session;
 
-#if USE_SSL
         if (uri.getScheme() == "https")
         {
             Poco::Net::Context::Ptr context = new Poco::Net::Context(
@@ -401,7 +391,6 @@ private:
             session = std::make_unique<Poco::Net::HTTPSClientSession>(uri.getHost(), uri.getPort(), context);
         }
         else
-#endif
             session = std::make_unique<Poco::Net::HTTPClientSession>(uri.getHost(), uri.getPort());
 
         session->setTimeout(Poco::Timespan(30, 0));

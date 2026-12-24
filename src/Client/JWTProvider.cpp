@@ -1,6 +1,6 @@
 #include <config.h>
 
-#if USE_JWT_CPP && USE_SSL
+#if USE_JWT_CPP
 #include <Client/JWTProvider.h>
 #include <Client/OAuthDeviceFlow.h>
 #include <Common/Exception.h>
@@ -466,7 +466,7 @@ std::unique_ptr<Poco::Net::HTTPSClientSession> JWTProvider::createHTTPSession(co
         Poco::Net::Context::Ptr context = Poco::Net::SSLManager::instance().defaultClientContext();
         return std::make_unique<Poco::Net::HTTPSClientSession>(uri.getHost(), uri.getPort(), context);
     }
-    throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "Built without SSL, ClickHouse cannot use JWT authentication without SSL support.");
+    throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "JWT authentication supports only https endpoints, got the scheme '{}'", uri.getScheme());
 }
 
 void JWTProvider::tryOpenURLInBrowser(const std::string & url)

@@ -1,7 +1,5 @@
 #include <IO/GCPOAuth.h>
 
-#include "config.h"
-
 #include <chrono>
 #include <fmt/format.h>
 #include <Poco/JSON/Parser.h>
@@ -16,10 +14,8 @@
 #include <Common/logger_useful.h>
 #include <IO/HTTPCommon.h>
 
-#if USE_SSL
-#    include <Common/Crypto/KeyPair.h>
-#    include <Common/OpenSSLHelpers.h>
-#endif
+#include <Common/Crypto/KeyPair.h>
+#include <Common/OpenSSLHelpers.h>
 
 namespace DB
 {
@@ -29,7 +25,6 @@ namespace ErrorCodes
     extern const int AUTHENTICATION_FAILED;
     extern const int BAD_ARGUMENTS;
     extern const int INCORRECT_DATA;
-    extern const int SUPPORT_IS_DISABLED;
 }
 
 namespace
@@ -168,7 +163,7 @@ GCPOAuthToken fetchGCPOAuthTokenWithJWTAssertion(
 
 GCPServiceAccountAssertion makeGCPServiceAccountAssertion(
     std::string_view service_account_key,
-    [[maybe_unused]] const std::string & scope, /// Unused without SSL.
+    const std::string & scope,
     const std::string & token_endpoint_override)
 {
     Poco::JSON::Object::Ptr key_object;
@@ -196,7 +191,6 @@ GCPServiceAccountAssertion makeGCPServiceAccountAssertion(
     if (!token_endpoint_override.empty())
         token_endpoint = token_endpoint_override;
 
-#if USE_SSL
     const auto now = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
 
     /// The claim set of a service account JWT, as specified in
@@ -221,11 +215,6 @@ GCPServiceAccountAssertion makeGCPServiceAccountAssertion(
 
     String assertion = fmt::format("{}.{}", to_sign, base64Encode(signature, /*url_encoding*/ true, /*no_padding*/ true));
     return {std::move(assertion), std::move(token_endpoint)};
-#else
-    throw Exception(
-        ErrorCodes::SUPPORT_IS_DISABLED,
-        "Authentication with a Google service account key requires ClickHouse to be built with SSL support");
-#endif
 }
 
 }

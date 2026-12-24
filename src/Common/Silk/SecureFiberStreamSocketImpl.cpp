@@ -1,6 +1,6 @@
 #include <Common/Silk/SecureFiberStreamSocketImpl.h>
 
-#if USE_SILK && USE_SSL
+#if USE_SILK
 
 #include <Common/Silk/FiberStreamSocketImpl.h>
 

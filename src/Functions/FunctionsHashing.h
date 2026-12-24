@@ -6,8 +6,6 @@
 #include <MurmurHash2.h>
 #include <MurmurHash3.h>
 
-#include "config.h"
-
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wused-but-marked-unused"
 #include <xxhash.h>
@@ -20,9 +18,7 @@
 #include <Common/safe_cast.h>
 #include <Common/HashTable/Hash.h>
 
-#if USE_SSL
-#    include <openssl/evp.h>
-#endif
+#include <openssl/evp.h>
 
 #include <bit>
 #include <DataTypes/DataTypesNumber.h>
@@ -248,7 +244,6 @@ struct SipHash64KeyedImpl
     static constexpr bool return_bigint_instead_of_fixedstring = false;
 };
 
-#if USE_SSL
 struct HalfMD5Impl
 {
     static constexpr auto name = "halfMD5";
@@ -318,7 +313,6 @@ struct HalfMD5Impl
     static constexpr bool use_int_hash_for_pods = false;
     static constexpr bool return_bigint_instead_of_fixedstring = false;
 };
-#endif
 
 struct SipHash128Impl
 {
@@ -2604,9 +2598,7 @@ using FunctionSipHash64 = FunctionAnyHash<SipHash64Impl>;
 using FunctionSipHash64Keyed = FunctionAnyHash<SipHash64KeyedImpl, true, SipHash64KeyedImpl::Key, SipHash64KeyedImpl::KeyColumns>;
 using FunctionIntHash32 = FunctionIntHash<IntHash32Impl, NameIntHash32>;
 using FunctionIntHash64 = FunctionIntHash<IntHash64Impl, NameIntHash64>;
-#if USE_SSL
 using FunctionHalfMD5 = FunctionAnyHash<HalfMD5Impl>;
-#endif
 using FunctionSipHash128 = FunctionAnyHash<SipHash128Impl>;
 using FunctionSipHash128Keyed = FunctionAnyHash<SipHash128KeyedImpl, true, SipHash128KeyedImpl::Key, SipHash128KeyedImpl::KeyColumns>;
 using FunctionSipHash128Reference = FunctionAnyHash<SipHash128ReferenceImpl>;

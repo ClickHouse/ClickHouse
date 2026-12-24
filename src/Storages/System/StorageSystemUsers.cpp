@@ -353,7 +353,6 @@ void StorageSystemUsers::fillData(MutableColumns & res_columns, ContextPtr conte
             {
                 auth_params_json.set("realm", auth_data.getKerberosRealm());
             }
-#if USE_SSL
             else if (auth_data.getType() == AuthenticationType::SSL_CERTIFICATE)
             {
                 Poco::JSON::Array::Ptr common_names = new Poco::JSON::Array();
@@ -370,7 +369,6 @@ void StorageSystemUsers::fillData(MutableColumns & res_columns, ContextPtr conte
                 if (subject_alt_names->size() > 0)
                     auth_params_json.set("subject_alt_names", subject_alt_names);
             }
-#endif
             else if (const auto & otp_data = auth_data.getOneTimePassword(); otp_data.has_value())
             {
                 auth_params_json.set("second_factor", "one_time_password");

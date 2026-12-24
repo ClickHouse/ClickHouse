@@ -1,6 +1,5 @@
 #include <base/clickhouseGetEnv.h>
 #include <base/pathToString.h>
-#include "config.h"
 #include <Common/Config/ConfigProcessor.h>
 #include <Common/Config/YAMLParser.h>
 
@@ -36,12 +35,10 @@
 
 #include <fstream>
 
-#if USE_SSL
 #include <IO/BufferWithOwnMemory.h>
 #include <Compression/ICompressionCodec.h>
 #include <Compression/CompressionCodecEncrypted.h>
 #include <boost/algorithm/hex.hpp>
-#endif
 
 #define PREPROCESSED_SUFFIX "-preprocessed"
 
@@ -56,9 +53,7 @@ namespace ErrorCodes
 {
     extern const int FILE_DOESNT_EXIST;
     extern const int CANNOT_LOAD_CONFIG;
-#if USE_SSL
     extern const int BAD_ARGUMENTS;
-#endif
 }
 
 /// Escape special XML characters in a string so it can be safely embedded as text content in an XML document.
@@ -253,8 +248,6 @@ static void mergeAttributes(Element & config_element, Element & with_element)
     with_element_attributes->release();
 }
 
-#if USE_SSL
-
 std::string ConfigProcessor::encryptValue(const std::string & codec_name, const std::string & value)
 {
     EncryptionMethod encryption_method = toEncryptionMethod(codec_name);
@@ -361,8 +354,6 @@ bool ConfigProcessor::hasNodeWithNameAndChildNodeWithAttribute(LoadedConfig & lo
 {
     return hasNodeWithNameAndChildNodeWithAttribute(loaded_config.preprocessed_xml.get(), node_name, attribute_name);
 }
-
-#endif
 
 void ConfigProcessor::hideRecursive(Poco::XML::Node * config_root)
 {
@@ -1108,11 +1099,7 @@ XMLDocumentPtr ConfigProcessor::hideElements(XMLDocumentPtr xml_tree)
     return xml_tree_copy;
 }
 
-void ConfigProcessor::savePreprocessedConfig(LoadedConfig & loaded_config, std::string preprocessed_dir
-#if USE_SSL
-    , bool skip_zk_encryption_keys
-#endif
-)
+void ConfigProcessor::savePreprocessedConfig(LoadedConfig & loaded_config, std::string preprocessed_dir, bool skip_zk_encryption_keys)
 {
     try
     {
@@ -1181,14 +1168,11 @@ void ConfigProcessor::savePreprocessedConfig(LoadedConfig & loaded_config, std::
         LOG_WARNING(log, "Couldn't save preprocessed config to {}: {}", preprocessed_path, e.displayText());
     }
 
-#if USE_SSL
     decryptConfig(loaded_config, skip_zk_encryption_keys);
-#endif
 }
 
-void ConfigProcessor::decryptConfig(LoadedConfig & loaded_config [[maybe_unused]], bool skip_zk_encryption_keys [[maybe_unused]])
+void ConfigProcessor::decryptConfig(LoadedConfig & loaded_config, bool skip_zk_encryption_keys)
 {
-#if USE_SSL
     /* Some callers (e.g. during very early server startup) will not have access to Zookeeper. Such callers can specify `skip_zk_encryption_keys = false`
     (but they will not be able to decrypt encrypted elements). If there are no `encryption_codecs` tags with `from_zk` attributes, we can decrypt anyways.
 
@@ -1218,7 +1202,6 @@ void ConfigProcessor::decryptConfig(LoadedConfig & loaded_config [[maybe_unused]
         CompressionCodecEncrypted::Configuration::instance().load(*loaded_config.configuration, encryption_codecs_key);
         decryptEncryptedElements(loaded_config);
     }
-#endif
 }
 
 void ConfigProcessor::setConfigPath(const std::string & config_path)

@@ -67,10 +67,8 @@
 #include <Common/re2.h>
 #include <Common/setThreadName.h>
 
-#if USE_SSL
-#    include <Poco/Net/SSLManager.h>
-#    include <Poco/Net/SecureStreamSocket.h>
-#endif
+#include <Poco/Net/SSLManager.h>
+#include <Poco/Net/SecureStreamSocket.h>
 
 namespace DB
 {
@@ -98,10 +96,8 @@ using namespace MySQLProtocol::ProtocolText;
 using namespace MySQLProtocol::ConnectionPhase;
 using namespace MySQLProtocol::PreparedStatements;
 
-#if USE_SSL
 using Poco::Net::SecureStreamSocket;
 using Poco::Net::SSLManager;
-#endif
 
 namespace ErrorCodes
 {
@@ -110,7 +106,6 @@ namespace ErrorCodes
     extern const int CANNOT_READ_ALL_DATA;
     extern const int NOT_IMPLEMENTED;
     extern const int MYSQL_CLIENT_INSUFFICIENT_CAPABILITIES;
-    extern const int SUPPORT_IS_DISABLED;
     extern const int UNSUPPORTED_METHOD;
     extern const int OPENSSL_ERROR;
     extern const int REQUIRED_SECOND_FACTOR;
@@ -1239,20 +1234,6 @@ void MySQLHandler::erasePreparedStatement(UInt32 statement_id)
     prepared_statements.erase(statement_id);
 }
 
-void MySQLHandler::authPluginSSL()
-{
-    throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
-                    "ClickHouse was built without SSL support. Try specifying password using double SHA1 in users.xml.");
-}
-
-void MySQLHandler::finishHandshakeSSL(
-    [[maybe_unused]] size_t packet_size, [[maybe_unused]] char * buf, [[maybe_unused]] size_t pos,
-    [[maybe_unused]] std::function<void(size_t)> read_bytes, [[maybe_unused]] MySQLProtocol::ConnectionPhase::HandshakeResponse & packet)
-{
-    throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "Client requested SSL, while it is disabled.");
-}
-
-#if USE_SSL
 MySQLHandlerSSL::MySQLHandlerSSL(
     IServer & server_,
     TCPServer & tcp_server_,
@@ -1329,5 +1310,4 @@ void MySQLHandlerSSL::finishHandshakeSSL(
     packet_endpoint->sequence_id++;
 }
 
-#endif
 }

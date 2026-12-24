@@ -53,12 +53,8 @@
 #include <Common/Exception.h>
 #include <Common/unsetEnvironmentVariable.h>
 
-#include "config.h"
-
-#if USE_SSL
-#    include <Poco/Net/Context.h>
-#    include <Poco/Net/HTTPSClientSession.h>
-#endif
+#include <Poco/Net/Context.h>
+#include <Poco/Net/HTTPSClientSession.h>
 
 #include <fcntl.h>
 #include <grp.h>
@@ -1030,12 +1026,11 @@ std::string exchangeWithServer(Poco::Net::HTTPClientSession & session, Poco::Net
 /// Whether the server on 127.0.0.1:`port` answers `/ping`. It is polled while the server is starting,
 /// so failing to connect means "not ready yet". The certificate of HTTPS is not verified, as `wget --no-check-certificate`
 /// in entrypoint.sh: the server is local, and the check sends nothing secret.
-bool pingServer(Poco::UInt16 port_number, [[maybe_unused]] bool secure)
+bool pingServer(Poco::UInt16 port_number, bool secure)
 {
     try
     {
         std::unique_ptr<Poco::Net::HTTPClientSession> session;
-#if USE_SSL
         if (secure)
         {
             Poco::Net::Context::Ptr context = new Poco::Net::Context(
@@ -1043,7 +1038,6 @@ bool pingServer(Poco::UInt16 port_number, [[maybe_unused]] bool secure)
             session = std::make_unique<Poco::Net::HTTPSClientSession>("127.0.0.1", port_number, context);
         }
         else
-#endif
             session = std::make_unique<Poco::Net::HTTPClientSession>("127.0.0.1", port_number);
         session->setTimeout(Poco::Timespan(1, 0));
 
@@ -1204,13 +1198,11 @@ bool initClickHouseDB(
     /// from the configuration file then.
     std::string ping_port = getEffectiveConfigValue(extra_server_args, config_file, "http_port");
     bool ping_secure = false;
-#if USE_SSL
     if (ping_port.empty())
     {
         ping_port = getEffectiveConfigValue(extra_server_args, config_file, "https_port");
         ping_secure = true;
     }
-#endif
     auto parse_port = [](const std::string & port, std::string_view setting, Poco::UInt16 & port_number)
     {
         const char * port_end = port.data() + port.size();

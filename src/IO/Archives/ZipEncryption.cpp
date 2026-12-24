@@ -12,14 +12,12 @@
 #include <optional>
 #include <span>
 
-#if USE_SSL
-#    include <Common/OpenSSLHelpers.h>
-#    include <openssl/core_names.h>
-#    include <openssl/crypto.h>
-#    include <openssl/evp.h>
-#    include <openssl/params.h>
-#    include <openssl/rand.h>
-#endif
+#include <Common/OpenSSLHelpers.h>
+#include <openssl/core_names.h>
+#include <openssl/crypto.h>
+#include <openssl/evp.h>
+#include <openssl/params.h>
+#include <openssl/rand.h>
 
 
 namespace DB
@@ -125,8 +123,6 @@ private:
     PKWARECipher cipher;
 };
 
-
-#if USE_SSL
 
 constexpr size_t AES_BLOCK_SIZE = 16;
 constexpr size_t AES_MAX_KEY_SIZE = 32;
@@ -428,8 +424,6 @@ private:
     bool is_finished = false;
 };
 
-#endif
-
 }
 
 
@@ -437,8 +431,6 @@ std::unique_ptr<ReadBuffer> createPKWAREDecryptingReadBuffer(std::unique_ptr<Rea
 {
     return std::make_unique<PKWAREDecryptingReadBuffer>(std::move(in), password, check_byte);
 }
-
-#if USE_SSL
 
 size_t getAESOverhead(UInt8 strength)
 {
@@ -456,8 +448,6 @@ std::unique_ptr<WriteBuffer> createAESEncryptingWriteBuffer(std::unique_ptr<Writ
 {
     return std::make_unique<AESEncryptingWriteBuffer>(std::move(out), strength, password);
 }
-
-#endif
 
 }
 

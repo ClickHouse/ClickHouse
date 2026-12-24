@@ -27,7 +27,6 @@
 #include <Common/Exception.h>
 #include <Common/Logger.h>
 #include <Common/OpenSSLHelpers.h>
-#include <Common/SipHash.h>
 #include <Common/StringUtils.h>
 #include <Common/filesystemHelpers.h>
 #include <Common/getRandomASCIIString.h>
@@ -540,14 +539,10 @@ void FormatSchemaInfo::processSchemaFile(
 String FormatSchemaInfo::generateSchemaFileName(const String & hashing_content, const String & file_extention, const String & key_salt)
 {
     const String salted_content = key_salt + hashing_content;
-#if USE_SSL
     String content_hash_hex;
     auto hash = encodeSHA256(salted_content);
     content_hash_hex.resize(hash.size() * 2);
     boost::algorithm::hex(hash.begin(), hash.end(), content_hash_hex.data());
-#else
-    String content_hash_hex = getHexUIntLowercase(sipHash64(salted_content));
-#endif
 
     static constexpr size_t CONTENT_SAMPLE_MAX_LEN = 32;
     size_t content_sample_len = std::min(CONTENT_SAMPLE_MAX_LEN, hashing_content.size());

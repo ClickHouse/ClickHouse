@@ -1,7 +1,5 @@
 #include <Storages/Kafka/KafkaOAuthBearerOIDC.h>
 
-#include "config.h"
-
 #include <Common/Base64.h>
 #include <Common/Exception.h>
 #include <Common/RemoteHostFilter.h>
@@ -23,13 +21,11 @@
 #include <Poco/Net/HTTPResponse.h>
 #include <Poco/URI.h>
 
-#if USE_SSL
-#    include <Common/Crypto/X509Certificate.h>
-#    include <Poco/Net/Context.h>
-#    include <Poco/Net/HTTPSClientSession.h>
-#    include <openssl/ssl.h>
-#    include <openssl/x509.h>
-#endif
+#include <Common/Crypto/X509Certificate.h>
+#include <Poco/Net/Context.h>
+#include <Poco/Net/HTTPSClientSession.h>
+#include <openssl/ssl.h>
+#include <openssl/x509.h>
 
 #include <algorithm>
 #include <chrono>
@@ -46,7 +42,6 @@ namespace ErrorCodes
     extern const int AUTHENTICATION_FAILED;
     extern const int BAD_ARGUMENTS;
     extern const int RECEIVED_ERROR_FROM_REMOTE_IO_SERVER;
-    extern const int SUPPORT_IS_DISABLED;
 }
 
 namespace
@@ -177,10 +172,8 @@ private:
 
     const KafkaOAuthBearerOIDCConfig config;
     Poco::URI uri;
-#if USE_SSL
     /// Set when the endpoint is verified with the certificates of `https.ca.location` or `https.ca.pem`.
     Poco::Net::Context::Ptr tls_context;
-#endif
 
     std::mutex mutex;
     std::optional<Kafka::OAuthToken> cached TSA_GUARDED_BY(mutex);
@@ -216,7 +209,6 @@ OIDCTokenSource::OIDCTokenSource(KafkaOAuthBearerOIDCConfig config_) : config(st
     const bool has_ca_location = !config.ca_location.empty() && config.ca_location != "probe";
     if (uri.getScheme() == "https" && (has_ca_location || !config.ca_pem.empty()))
     {
-#if USE_SSL
         /// Only the configured certificates are trusted, not the ones of the system as well:
         /// this is what the properties meant in librdkafka, and it allows to pin the certificate authority.
         tls_context = new Poco::Net::Context(
@@ -238,17 +230,11 @@ OIDCTokenSource::OIDCTokenSource(KafkaOAuthBearerOIDCConfig config_) : config(st
                 if (X509_STORE_add_cert(store, static_cast<X509 *>(certificate)) != 1)
                     throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot use a certificate of the Kafka property `https.ca.pem`");
         }
-#else
-        throw Exception(
-            ErrorCodes::SUPPORT_IS_DISABLED,
-            "Kafka properties `https.ca.location` and `https.ca.pem` require a build with SSL support");
-#endif
     }
 }
 
 HTTPSessionPtr OIDCTokenSource::makeSession(const ConnectionTimeouts & timeouts) const
 {
-#if USE_SSL
     if (tls_context)
     {
         auto session = std::make_shared<Poco::Net::HTTPSClientSession>(uri.getHost(), uri.getPort(), tls_context);
@@ -256,7 +242,6 @@ HTTPSessionPtr OIDCTokenSource::makeSession(const ConnectionTimeouts & timeouts)
         session->setKeepAlive(false);
         return session;
     }
-#endif
     return makeHTTPSession(HTTPConnectionGroupType::HTTP, uri, timeouts, {});
 }
 

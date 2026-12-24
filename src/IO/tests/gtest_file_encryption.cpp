@@ -1,6 +1,3 @@
-#include "config.h"
-
-#if USE_SSL
 #include <gtest/gtest.h>
 #include <IO/WriteBufferFromString.h>
 #include <IO/FileEncryptionCommon.h>
@@ -502,5 +499,3 @@ TEST(FileEncryptionPreFinalizeTest, ForwardsToUnderlyingBuffer)
         }
     }
 }
-
-#endif

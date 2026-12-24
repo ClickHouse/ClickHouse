@@ -1,6 +1,3 @@
-#include "config.h"
-
-#if USE_SSL
 #include <Common/OpenSSLHelpers.h>
 
 #include <Common/Base64.h>
@@ -349,4 +346,3 @@ TLSConnectionParameters getTLSConnectionParameters(SSL * ssl)
 }
 
 }
-#endif
