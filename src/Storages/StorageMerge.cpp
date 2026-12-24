@@ -85,6 +85,7 @@
 #include <Processors/QueryPlan/ReadNothingStep.h>
 #include <Processors/QueryPlan/UnionStep.h>
 #include <Processors/ISimpleTransform.h>
+#include <Processors/ISource.h>
 #include <Processors/PrefetchingConcatProcessor.h>
 #include <Processors/Sources/NullSource.h>
 #include <Processors/Transforms/AggregatingTransform.h>
@@ -174,6 +175,7 @@ namespace
 {
 
 /// The processor snapshot of a read of a child of a `Merge` table, with the path of its cursor in the cursor of the `Merge` table.
+/// A snapshot without `snapshot` comes from `MergeEmptyStreamSnapshotSource`, a read that matched no children.
 struct MergeChildStreamSnapshot final : public IProcessorSnapshot
 {
     Strings path;
@@ -195,6 +197,10 @@ struct MergeStreamSnapshot final : public IStreamStepSnapshot
     void addProcessorSnapshot(std::shared_ptr<const IProcessorSnapshot> processor_snapshot) override
     {
         const auto & child = typeid_cast<const MergeChildStreamSnapshot &>(*processor_snapshot);
+        /// No child is read: the cursor stays the one the read started from.
+        if (!child.snapshot)
+            return;
+
         auto wrapped = typeid_cast<const MergeTreeCommitOrderSourceSnapshot &>(*child.snapshot).cursor;
         for (const auto & key : child.path | std::views::reverse)
         {
@@ -242,7 +248,7 @@ class MergeStreamSnapshotFactory final : public IStepSnapshotFactory
 public:
     explicit MergeStreamSnapshotFactory(CursorTreeNodePtr initial_cursor_) : initial_cursor(std::move(initial_cursor_)) {}
 
-    std::shared_ptr<IStepSnapshot> createStepSnapshot() const override
+    [[nodiscard]] std::shared_ptr<IStepSnapshot> createStepSnapshot() const override
     {
         auto snapshot = std::make_shared<MergeStreamSnapshot>();
         /// A copy, as the snapshot changes its cursor in place.
@@ -252,6 +258,33 @@ public:
 
 private:
     const CursorTreeNodePtr initial_cursor;
+};
+
+/// The source of a streaming read of an incremental refresh from a `Merge` table that matches no tables (e.g. before the
+/// first table is created, or during a gap in a rotation of tables). It gives the snapshot of the step, so that the snapshot
+/// of the query is completed and the refresh commits, keeping the cursor the read started from.
+class MergeEmptyStreamSnapshotSource final : public ISource
+{
+public:
+    MergeEmptyStreamSnapshotSource(SharedHeader header, QuerySnapshotParticipantPtr participant_, String step_id_)
+        : ISource(std::move(header)), participant(std::move(participant_)), step_id(std::move(step_id_))
+    {
+        participant->registerProcessor(step_id);
+    }
+
+    String getName() const override { return "MergeEmptyStreamSnapshotSource"; }
+
+protected:
+    Chunk generate() override
+    {
+        if (const auto snapshot_id = participant->getRequestedSnapshotId())
+            participant->addProcessorSnapshot(*snapshot_id, step_id, std::make_shared<MergeChildStreamSnapshot>());
+        return {};
+    }
+
+private:
+    const QuerySnapshotParticipantPtr participant;
+    const String step_id;
 };
 
 /// The participant in the snapshot of the query for the read of a child of a `Merge` table: the steps of the child give
@@ -1508,9 +1541,18 @@ void ReadFromMerge::initializePipeline(QueryPipelineBuilder & pipeline, const Bu
         settings.query_snapshot_participant->registerStep(
             step_id, std::make_shared<MergeStreamSnapshotFactory>(query_info.table_expression_modifiers->getStreamSettings()->cursor));
 
+    /// No child is read. A read that takes a snapshot still has to give it, see `MergeEmptyStreamSnapshotSource`.
+    auto init_empty_pipeline = [&]
+    {
+        if (takes_snapshot)
+            pipeline.init(Pipe(std::make_shared<MergeEmptyStreamSnapshotSource>(output_header, settings.query_snapshot_participant, step_id)));
+        else
+            pipeline.init(Pipe(std::make_shared<NullSource>(output_header)));
+    };
+
     if (selected_tables.empty())
     {
-        pipeline.init(Pipe(std::make_shared<NullSource>(output_header)));
+        init_empty_pipeline();
         return;
     }
 
@@ -1560,7 +1602,7 @@ void ReadFromMerge::initializePipeline(QueryPipelineBuilder & pipeline, const Bu
 
     if (pipelines.empty())
     {
-        pipeline.init(Pipe(std::make_shared<NullSource>(output_header)));
+        init_empty_pipeline();
         return;
     }
 
