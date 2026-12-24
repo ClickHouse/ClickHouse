@@ -44,6 +44,9 @@ public:
     virtual bool tryUniqueInsert(const Field & x, size_t & index) = 0;
 
     virtual size_t uniqueInsertFrom(const IColumn & src, size_t n) = 0;
+    /// Inserts rows `rows` of `src` with the rules of `uniqueInsertRangeFrom`, which differ from `uniqueInsertFrom` for NULL
+    /// and for values that compare equal to the default, such as `-0.0`, and replaces each row number with its index.
+    virtual void uniqueInsertRowsFrom(const IColumn & src, std::span<UInt64> rows) = 0;
     /// Appends range of elements from other column.
     /// Could be used to concatenate columns.
     virtual MutableColumnPtr uniqueInsertRangeFrom(const IColumn & src, size_t start, size_t length) = 0;
@@ -132,27 +135,27 @@ public:
         throwNotImplementedForColumnUnique("cut");
     }
 
-    ColumnPtr filter(const IColumn::Filter &, ssize_t) const override
+    ColumnPtr filter(IColumn::FilterView, ssize_t) const override
     {
         throwNotImplementedForColumnUnique("filter");
     }
 
-    void filter(const IColumn::Filter &) override
+    void filter(IColumn::FilterView) override
     {
         throwNotImplementedForColumnUnique("in-place filter");
     }
 
-    void expand(const IColumn::Filter &, bool) override
+    void expand(IColumn::FilterView, bool) override
     {
         throwNotImplementedForColumnUnique("expand");
     }
 
-    ColumnPtr permute(const IColumn::Permutation &, size_t) const override
+    ColumnPtr permute(IColumn::PermutationView, size_t) const override
     {
         throwNotImplementedForColumnUnique("permute");
     }
 
-    ColumnPtr replicate(const IColumn::Offsets &) const override
+    ColumnPtr replicate(IColumn::OffsetsView) const override
     {
         throwNotImplementedForColumnUnique("replicate");
     }
@@ -169,7 +172,7 @@ public:
         throwNotImplementedForColumnUnique("updatePermutation");
     }
 
-    VectorWithMemoryTracking<MutableColumnPtr> scatter(size_t, const IColumn::Selector &) const override
+    VectorWithMemoryTracking<MutableColumnPtr> scatter(size_t, IColumn::SelectorView) const override
     {
         throwNotImplementedForColumnUnique("scatter");
     }

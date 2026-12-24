@@ -16,9 +16,7 @@ doc_type: 'reference'
 
 クラスター内に複数のレプリカがある場合は、代わりに [s3Cluster function](/ja/reference/functions/table-functions/s3Cluster) (GCS でも使用可能) を使うことで、挿入を並列化できます。
 
-<div id="syntax">
-  ## 構文
-</div>
+## 構文 {#syntax}
 
 ```sql
 gcs(url [, NOSIGN | hmac_key, hmac_secret] [,format] [,structure] [,compression_method] [,partition_strategy])
@@ -32,19 +30,45 @@ gcs(named_collection[, option=value [,..]])
   エンドポイントと HMAC の詳細については、[Google の相互運用性に関するドキュメント](https://cloud.google.com/storage/docs/interoperability) を参照してください。
 </Tip>
 
-<div id="arguments">
-  ## 引数
-</div>
+## ネイティブ GCS インテグレーション {#native-gcs}
 
-| 引数                           | 説明                                                                                                                                                                                                                                  |
-| ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `url`                        | ファイルへの バケット パスです。読み取り専用モードでは、次のワイルドカードをサポートします: `*`, `**`, `?`, `{abc,def}`、`{N..M}`。ここで `N`、`M` は数値、`'abc'`、`'def'` は文字列です。                                                                                                        |
-| `NOSIGN`                     | 認証情報の代わりにこのキーワードを指定すると、すべてのリクエストが署名されなくなります。                                                                                                                                                                                        |
-| `hmac_key` and `hmac_secret` | 指定した エンドポイント で使用する認証情報を指定するオプションです。省略可能です。                                                                                                                                                                                          |
-| `format`                     | ファイルの [フォーマット](/ja/reference/formats/index) です。                                                                                                                                                                                        |
-| `structure`                  | テーブルの構造です。形式は `'column1_name column1_type, column2_name column2_type, ...'` です。                                                                                                                                                     |
-| `compression_method`         | この parameter は省略可能です。サポートされる値は `none`、`gzip` または `gz`、`brotli` または `br`、`xz` または `LZMA`、`zstd` または `zst` です。デフォルトでは、ファイル拡張子から圧縮方式を自動判別します。                                                                                          |
-| `partition_strategy`         | 省略可能です。サポートされる値は `wildcard` または `hive` です。`wildcard` ではパスに `{_partition_id}` が必要です。パスに `{_partition_id}` が含まれる場合 (このようなパスと互換性がある唯一の戦略) 、または `compatibility` が `26.6` より古い場合はデフォルトになります。それ以外では、現在のデフォルトが適用される場合も含め、デフォルトは `hive` です。 |
+<Note>
+  **実験的機能**
+
+  ネイティブ GCS インテグレーションは実験的機能です (`use_native_gcs` 設定は実験的ティアに属し、デフォルトでは無効です) 。動作は今後のリリースで変更される可能性があります。
+</Note>
+
+デフォルトでは、`gcs` は S3 互換の XML API を介して (AWS SDK と HMAC キーを使用して) Google Cloud ストレージと通信します。代わりにネイティブの Google Cloud SDK (`google-cloud-cpp`、GCS JSON API) を使用するには、[`use_native_gcs`](/ja/reference/settings/session-settings/use#use_native_gcs) 設定を有効にします。
+
+```sql
+SELECT * FROM gcs('https://storage.googleapis.com/my-bucket/data.parquet')
+SETTINGS use_native_gcs = 1;
+```
+
+ネイティブモードでは、認証情報は S3 HMAC キーではなく、Google ネイティブの仕組みによって解決されます。
+
+* **Application Default Credentials** (認証情報が指定されていない場合のデフォルト) : `GOOGLE_APPLICATION_CREDENTIALS`、GCE/GKE メタデータサーバー、または `gcloud` SDK の設定。
+* **`NOSIGN`** および **`use_environment_credentials = 0`** — 匿名アクセス (公開バケットおよび GCS エミュレーター) 。`url` のみを指定した名前付きコレクションは匿名アクセスになります。`use_environment_credentials = 0` はまさに匿名アクセスを意味し、名前付きコレクションではこの値がデフォルトで `0` になるためです。
+* **`google_adc_client_id`、`google_adc_client_secret`、`google_adc_refresh_token`** — Google の「authorized user」リフレッシュトークンの 3 つ組。これを基に発行されたアクセストークンは有効期限が近づくと自動的に更新されるため、長期間使用するディスクでも利用できます。
+* SQL から利用できる認証モードは以上です。サービスアカウントキーは、サーバー側で設定された GCS ディスクでサポートされています。
+
+位置指定の HMAC `access_key_id`/`secret_access_key` 引数は、デフォルトの S3 互換パスでのみ有効です。これらを引き続き使用する場合は、`use_native_gcs` を未設定 (デフォルト) のままにしてください。
+
+ネイティブバックエンドはオブジェクトを常にバケットのデフォルトのストレージクラスでアップロードするため、`use_native_gcs` が有効な場合に `storage_class_name` を指定するとエラーになります。
+
+ネイティブ GCS は、`object_storage_type: gcs` (または `type: gcs`) を指定することで MergeTree のストレージディスクとしても利用できます。`use_native_gcs` は `gcs` テーブル関数と動的な `disk(...)` 定義に対する有効化を制御しますが、サーバー構成で定義されたディスクはその構成だけで選択されるため、セッション設定は不要です。`GCS` テーブルエンジンは常に S3 互換バックエンドを使用します。テーブルメタデータは `ATTACH` やサーバー再起動の前後で同じバックエンドを記述している必要がありますが、バックエンドの選択はまだメタデータに永続化されていないためです。同じ理由から、`use_native_gcs` が有効な間は `CREATE TABLE ... AS gcs(...)` でテーブルを作成できません。このようなディスクは、`disk` 設定を介して [`Iceberg`](/ja/reference/engines/table-engines/integrations/iceberg) テーブルのストレージとして使用できます。
+
+## 引数 {#arguments}
+
+| 引数                           | 説明                                                                                                                                                                                                                                                                                                                    |
+| ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `url`                        | ファイルへの バケット パスです。読み取り専用モードでは、次のワイルドカードをサポートします: `*`, `**`, `?`, `{abc,def}`、`{N..M}`。ここで `N`、`M` は数値、`'abc'`、`'def'` は文字列です。                                                                                                                                                                                          |
+| `NOSIGN`                     | 認証情報の代わりにこのキーワードを指定すると、すべてのリクエストが署名されなくなります。                                                                                                                                                                                                                                                                          |
+| `hmac_key` and `hmac_secret` | 指定した エンドポイント で使用する認証情報を指定するオプションです。省略可能です。                                                                                                                                                                                                                                                                            |
+| `format`                     | ファイルの [フォーマット](/ja/reference/formats/index) です。                                                                                                                                                                                                                                                                          |
+| `structure`                  | テーブルの構造です。形式は `'column1_name column1_type, column2_name column2_type, ...'` です。                                                                                                                                                                                                                                       |
+| `compression_method`         | この パラメーター は省略可能です。サポートされる値は `none`、`gzip` または `gz`、`deflate`、`brotli` または `br`、`xz` または `LZMA`、`zstd` または `zst`、`lz4`、`bz2`、`snappy` です。デフォルトでは、ファイル拡張子から圧縮方式を自動判別します。`snappy` では、ワイヤ形式は [snappy&#95;mode](/ja/reference/settings/session-settings/other#snappy_mode) 設定によって選択されます (デフォルトは `basic`) 。                 |
+| `partition_strategy`         | 省略可能です。サポートされる値は `wildcard` または `hive` です。`wildcard` ではパスに `{_partition_id}` が必要です。明示的な戦略を指定しない場合、`{_partition_id}` を含むパスでは `wildcard` が使用されます。別の glob を含むパスではパーティション方式は使用されず、`PARTITION BY` は無視されます。glob を含まないパスでは、`file_like_engine_default_partition_strategy` が `hive` の場合は `hive` が使用され、それ以外ではパーティション方式は使用されません。 |
 
 <Info>
   **GCS**
@@ -58,26 +82,22 @@ gcs(named_collection[, option=value [,..]])
   ~~https://storage.cloud.google.com~~ ではありません。
 </Info>
 
-引数は [named collections](/ja/concepts/features/configuration/server-config/named-collections) を使って渡すこともできます。この場合、`url`、`format`、`structure`、`compression_method`、`partition_strategy` は同様に機能し、追加のパラメータもいくつかサポートされます:
+引数は [名前付きコレクション](/ja/concepts/features/configuration/server-config/named-collections) を使って渡すこともできます。この場合、`url`、`format`、`structure`、`compression_method`、`partition_strategy` は同様に機能し、追加のパラメーターもいくつかサポートされます:
 
-| パラメータ                         | 説明                                                                                                                                                                               |
-| ----------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `access_key_id`               | `hmac_key`、省略可能です。                                                                                                                                                               |
-| `secret_access_key`           | `hmac_secret`、省略可能です。                                                                                                                                                            |
-| `filename`                    | 指定した場合、url に追加されます。                                                                                                                                                              |
-| `use_environment_credentials` | デフォルトで有効です。環境変数 `AWS_CONTAINER_CREDENTIALS_RELATIVE_URI`、`AWS_CONTAINER_CREDENTIALS_FULL_URI`、`AWS_CONTAINER_AUTHORIZATION_TOKEN`、`AWS_EC2_METADATA_DISABLED` を使用して追加パラメータを渡せます。 |
-| `no_sign_request`             | デフォルトでは無効です。                                                                                                                                                                     |
-| `expiration_window_seconds`   | デフォルト値は 120 です。                                                                                                                                                                  |
+| パラメーター                         | 説明                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| ----------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `access_key_id`               | `hmac_key`、省略可能です。                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `secret_access_key`           | `hmac_secret`、省略可能です。                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `filename`                    | 指定した場合、url に追加されます。                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `use_environment_credentials` | 自身の認証情報を持たないリクエストが、サーバー側の認証情報を利用できるかどうかを指定します。対象となるのは、S3 互換パスでは環境変数 `AWS_CONTAINER_CREDENTIALS_RELATIVE_URI`、`AWS_CONTAINER_CREDENTIALS_FULL_URI`、`AWS_CONTAINER_AUTHORIZATION_TOKEN`、`AWS_EC2_METADATA_DISABLED`、`use_native_gcs` 使用時は Application Default Credentials です。**名前付きコレクションではデフォルトで `0` になります**。そのため、`url` のみを指定したコレクションは匿名で読み取りを行います。それ以外の指定方法では、組み込みのデフォルト値 `1` が適用されます。ユーザークエリで `1` が実際に有効になるかどうかは、[`s3_allow_server_credentials_in_user_queries`](/ja/reference/settings/session-settings/s3-allow#s3_allow_server_credentials_in_user_queries) によって決まります。 |
+| `no_sign_request`             | デフォルトでは無効です。                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `expiration_window_seconds`   | デフォルト値は 120 です。                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 
-<div id="returned-value">
-  ## 戻り値
-</div>
+## 戻り値 {#returned-value}
 
 指定されたファイル内のデータの読み取りまたは書き込みに使用される、指定された構造のテーブル。
 
-<div id="examples">
-  ## 例
-</div>
+## 例 {#examples}
 
 GCSファイル `https://storage.googleapis.com/clickhouse_public_datasets/my-test-bucket-768/data.csv.gz` から先頭2行を選択する例です。圧縮方式は `.gz` ファイル拡張子から自動的に検出されます:
 
@@ -109,9 +129,7 @@ LIMIT 2;
 └─────────┴─────────┴─────────┘
 ```
 
-<div id="usage">
-  ## 使用例
-</div>
+## 使用例 {#usage}
 
 GCS 上に、次の URI を持つ複数のファイルがあるとします。
 
@@ -204,13 +222,11 @@ SELECT count(*)
 FROM gcs(creds, url='https://s3-object-url.csv')
 ```
 
-<div id="partitioned-write">
-  ## パーティション単位での書き込み
-</div>
+## パーティション単位での書き込み {#partitioned-write}
 
 `GCS` テーブルへのデータ挿入時に `PARTITION BY` 式を指定すると、パーティション値ごとに個別のファイルが作成されます。データをファイルごとに分割することで、読み取り処理の効率向上につながります。
 
-`{_partition_id}` を含むパスでは `wildcard` パーティション方式が使用されるため、以下の例の `partition_strategy='wildcard'` の明示的な指定は省略可能です。プレースホルダーを含まないパスでは、`compatibility` が `26.6` 以降 (現在のデフォルト設定を含む) の場合、デフォルトは `hive` です。`file_like_engine_default_partition_strategy` 設定を参照してください。
+`{_partition_id}` を含むパスでは `wildcard` パーティション方式が使用されるため、以下の例の `partition_strategy='wildcard'` の明示的な指定は省略可能です。別の glob を含むパスではパーティション方式は使用されず、`PARTITION BY` は無視されます。glob を含まないパスでは、`file_like_engine_default_partition_strategy` が `hive` の場合は `hive` が使用され、それ以外の場合はパーティション方式は使用されません。
 
 **例**
 
@@ -224,7 +240,7 @@ INSERT INTO TABLE FUNCTION
 
 その結果、データは `file_x.csv`、`file_y.csv`、`file_z.csv` の3つのファイルに書き込まれます。
 
-2. バケット名にパーティション ID を使用すると、ファイルは異なるバケットに作成されます。
+2. バケット名にパーティション ID を使用すると、ファイルは異なるバケットに作成されます:
 
 ```sql
 INSERT INTO TABLE FUNCTION
@@ -234,9 +250,7 @@ INSERT INTO TABLE FUNCTION
 
 その結果、データは異なる3つのバケット内の `my_bucket_1/file.csv`、`my_bucket_10/file.csv`、`my_bucket_20/file.csv` という3つのファイルに書き込まれます。
 
-<div id="related">
-  ## 関連
-</div>
+## 関連 {#related}
 
 * [S3 テーブル関数](/ja/reference/functions/table-functions/s3)
 * [S3 エンジン](/ja/reference/engines/table-engines/integrations/s3)
