@@ -4,7 +4,7 @@
 # no-replicated-database, no-distributed-cache: the table uses `SETTINGS disk = ...`, as in 04208_iceberg_disk_with_cache_no_bad_cast
 
 # An Iceberg table on a disk with a cache deletes its files from the object storage under the cache:
-# `expire_snapshots`, `remove_orphan_files`, `OPTIMIZE TABLE` and `DROP TABLE` with `iceberg_delete_data_on_drop`.
+# `expire_snapshots`, `remove_orphan_files` and `DROP TABLE` with `iceberg_delete_data_on_drop` (`OPTIMIZE TABLE` is in 06323).
 # https://github.com/ClickHouse/ClickHouse/issues/144925
 
 CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -61,16 +61,4 @@ objects_in_bucket "objects" "**"
 create && echo "created again"
 $CH --iceberg_delete_data_on_drop=1 -q "DROP TABLE ${TABLE}"
 
-echo "optimize"
-TABLE="${DATABASE}.t_optimize"
-TABLE_PATH="${CLICKHOUSE_TEST_UNIQUE_NAME}_optimize"
-create
-$CH -q "INSERT INTO ${TABLE} VALUES (1, 1), (2, 1)"
-$CH -q "ALTER TABLE ${TABLE} DELETE WHERE id = 1"
-files_in_bucket
-$CH -q "OPTIMIZE TABLE ${TABLE} SETTINGS allow_experimental_iceberg_compaction = 1"
-files_in_bucket
-$CH -q "SELECT * FROM ${TABLE}"
-
-$CH --iceberg_delete_data_on_drop=1 -q "DROP TABLE ${TABLE}"
 $CH -q "DROP DATABASE ${DATABASE}"
