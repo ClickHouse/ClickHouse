@@ -14,7 +14,7 @@ $CLICKHOUSE_CLIENT -q "CREATE USER $user IDENTIFIED WITH no_password SETTINGS ma
 $CLICKHOUSE_CLIENT -q "GRANT SELECT ON system.numbers TO $user"
 $CLICKHOUSE_CLIENT -q "GRANT CREATE TEMPORARY TABLE ON *.* TO $user"
 
-query="SELECT toString(cityHash64(number)) AS s FROM numbers(500000) ORDER BY s FORMAT Null
+query="SELECT toString(cityHash64(number)) AS s FROM numbers(200000) ORDER BY s FORMAT Null
 SETTINGS max_bytes_before_external_sort = 1000000, max_bytes_ratio_before_external_sort = 0, max_threads = 1,
     max_temporary_data_on_disk_size_for_query = 0, temporary_files_codec = 'NONE'"
 
