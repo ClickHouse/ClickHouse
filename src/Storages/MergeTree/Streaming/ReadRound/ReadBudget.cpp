@@ -5,6 +5,7 @@
 
 #include <QueryPipeline/StreamLocalLimits.h>
 
+#include <algorithm>
 #include <utility>
 
 namespace DB
@@ -18,6 +19,8 @@ namespace ErrorCodes
 
 namespace
 {
+
+constexpr UInt64 max_remaining_time_ms = 24 * 60 * 60 * 1000;
 
 struct ReadSize
 {
@@ -132,7 +135,7 @@ std::optional<Int64> ReadBudget::getRemainingTimeMs() const
     if (elapsed_us > *time_limit_us)
         return 0;
     else
-        return static_cast<Int64>((*time_limit_us - elapsed_us) / 1000 + 1);
+        return static_cast<Int64>(std::min<UInt64>((*time_limit_us - elapsed_us) / 1000 + 1, max_remaining_time_ms));
 }
 
 }
