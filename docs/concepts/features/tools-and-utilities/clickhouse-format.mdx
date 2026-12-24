@@ -21,6 +21,7 @@ Keys:
 - `--seed <string>` — Seed arbitrary string that determines the result of obfuscation.
 - `--backslash` — Add a backslash at the end of each line of the formatted query. Can be useful when you copy a query from web or somewhere else with multiple lines, and want to execute it in command line.
 - `--semicolons_inline` — In multiquery mode, write semicolons on last line of query instead of a new line.
+- `--align_column_types` — Align the types of the columns in `CREATE TABLE` column lists, so that all types start at the same position. Has no effect on queries formatted in a single line.
 
 If a function call, an array or tuple, an `AND`/`OR` chain, a window definition or the column list of `INSERT` does not fit into the width, its elements start on new lines with deeper indentation. Function arguments and array elements that are plain values (column names and literals) are packed several per line. Queries whose formatted lines already fit are not changed. The width is a soft limit: strings, identifiers and other indivisible fragments can exceed it. Unicode character widths are taken into account. Comments retained by `--comments` and data following `INSERT ... VALUES` are not wrapped.
 
