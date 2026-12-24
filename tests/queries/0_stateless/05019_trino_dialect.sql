@@ -100,6 +100,7 @@ SELECT bitwise_left_shift(CAST(1 AS TINYINT), 4), toTypeName(bitwise_left_shift(
 SELECT bitwise_right_shift(-8, 3);
 SELECT array_except(ARRAY[1, 1, 2, 2, 3], ARRAY[3]);
 SELECT flatten(ARRAY[ARRAY[ARRAY[1], ARRAY[2]], ARRAY[ARRAY[3]]]);
+SELECT flatten(ARRAY[ARRAY[1, NULL], ARRAY[], ARRAY[2]]), flatten(CAST(ARRAY[] AS ARRAY(ARRAY(INTEGER))));
 SELECT reverse('héllo');
 SELECT bitwise_left_shift(TINYINT '-128', 1), bitwise_left_shift(SMALLINT '-32768', 1), toTypeName(bitwise_left_shift(TINYINT '1', 2));
 SELECT to_hex(from_hex('414243'));
