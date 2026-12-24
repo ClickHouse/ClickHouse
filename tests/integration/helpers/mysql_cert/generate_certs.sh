@@ -7,7 +7,7 @@ openssl req -new -x509 -nodes -days 3600 -key ca-key.pem -out ca.pem -subj "/C=A
 # Create server certificate, remove passphrase, and sign it
 # server-cert.pem = public key, server-key.pem = private key
 # The subjectAltName must list every hostname clients connect to, because
-# mariadb-connector-c (since 3.4.10) verifies the server hostname whenever
+# the MySQL client of ClickHouse verifies the server hostname whenever
 # a CA certificate is configured.
 openssl req -newkey rsa:2048 -days 3600 -nodes -keyout server-key.pem -out server-req.pem -subj "/C=AU/ST=Some-State/O=Internet Widgits Pty Ltd/CN=server" -addext "subjectAltName=DNS:mysql80,DNS:mysql2,DNS:mysql3,DNS:mysql4"
 openssl rsa -in server-key.pem -out server-key.pem

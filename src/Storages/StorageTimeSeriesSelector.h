@@ -43,40 +43,48 @@ public:
         /// of the arguments `min_time` and `max_time` of the table function and not less than 3 (milliseconds).
         /// The time range is converted to the scale of the table when the samples are read.
         UInt32 time_scale = 0;
-        DateTime64 min_time{};
-        DateTime64 max_time{};
+
+        /// The bounds of the time range to select the samples by, both inclusive; an absent bound is unlimited.
+        std::optional<DateTime64> min_time;
+        std::optional<DateTime64> max_time;
 
         /// The columns the table function timeSeriesSelector() returns besides `id`, named by its argument `return_columns`:
         /// `samples` (of type `table_samples_type`), `histograms` (of type `table_histograms_type`, for a table storing histogram
         /// samples only) or both; or `timestamp` and `value` with one float sample per row. The returned rows are those with
         /// samples in the time range, whatever columns a query requests; for a range shorter than a bucket, only those with samples
         /// of the returned kinds, so a longer range can return empty arrays.
+        /// `Tags` returns `tags` (of type `Map(String, String)`) instead of samples: one row per time series whatever
+        /// the kinds of its samples, no samples are read.
         enum class ReturnColumns
         {
             Samples,
             Histograms,
             SamplesAndHistograms,
             TimestampAndValue,
+            Tags,
         };
-        ReturnColumns return_columns = ReturnColumns::Samples;
+        ReturnColumns return_columns = ReturnColumns::Tags;
+
+        /// Whether the tags of the time series are registered for `timeSeriesIdToTags` (the argument `store_tags_in_context`
+        /// of the table function); the returned rows don't depend on it.
+        bool store_tags_in_context = false;
     };
 
-    /// What the arguments of timeSeriesSelector() determine without reading the catalog. The selector and the time
-    /// bounds stay unparsed: the TimeSeries table is checked first, and the bounds need the scale of its timestamps.
+    /// What the arguments of timeSeriesSelector() determine without looking the TimeSeries table up. The selector and the time
+    /// bounds stay unparsed: the table is checked first, and the bounds need the scale of its timestamps.
     struct Arguments
     {
         StorageID time_series_storage_id = StorageID::createEmpty();
         String selector;
-
         std::optional<ConstantValue> min_time;
         std::optional<ConstantValue> max_time;
-
-        Configuration::ReturnColumns return_columns = Configuration::ReturnColumns::Samples;
+        Configuration::ReturnColumns return_columns = Configuration::ReturnColumns::Tags;
+        bool store_tags_in_context = false;
     };
 
-    /// `parseArgumentsOnly()` must not read the catalog: a stored `AS timeSeriesSelector(...)` definition is replayed
-    /// through it while metadata is loaded, and has to load even when the objects it names are gone.
-    static Arguments parseArgumentsOnly(ASTs & args, const ContextPtr & context);
+    /// With `stored_definition` (see `ITableFunction::setReplayedDefinition`) the catalog is not read: a stored
+    /// `AS timeSeriesSelector(...)` definition has to load even when the objects it names are gone.
+    static Arguments parseArgumentsOnly(ASTs & args, const ContextPtr & context, bool stored_definition);
     static Configuration resolveConfiguration(const Arguments & parsed_args, const ContextPtr & context);
 
     StorageTimeSeriesSelector(const StorageID & table_id_, const ColumnsDescription & columns_, const Configuration & config_);

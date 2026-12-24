@@ -19,8 +19,8 @@ on the [ClickHouse Cloud API][cloud-api]:
 
 <Note>
 The org-level endpoint returns metrics for up to 100 services. If your
-organization has more than 100 ClickHouse Managed Postgres services, [contact
-support](https://clickhouse.com/support/program).
+organization has more than 100 ClickHouse Managed Postgres services, use
+[automatic service discovery](#automatic-service-discovery) instead.
 </Note>
 
 ## Authentication {#authentication}
@@ -97,6 +97,46 @@ Set `honor_labels: true` so the `postgres_service` and
 of being overwritten by Prometheus.
 
 To scrape a single service, append `/<PG_ID>` to the `metrics_path`.
+
+### Automatic service discovery {#automatic-service-discovery}
+
+With `?service_type=postgres`, the ClickHouse Cloud [discovery
+endpoint](/products/cloud/features/monitoring/prometheus#automatic-service-discovery)
+returns one scrape target per ClickHouse Managed Postgres service in your
+organization, in the Prometheus [HTTP service
+discovery](https://prometheus.io/docs/prometheus/latest/http_sd/) format. Each
+target is the instance endpoint of one service, so Prometheus scrapes every
+service separately, picks up new services on the next discovery poll, and drops
+deleted ones. Only services your API key is authorized to view are included;
+services that are being deleted are omitted.
+
+```yaml
+scrape_configs:
+  - job_name: "managed-postgres"
+    http_sd_configs:
+      - url: https://api.clickhouse.cloud/v1/organizations/<ORG_ID>/prometheus/discovery?service_type=postgres
+        refresh_interval: 60s
+        basic_auth:
+          username: <KEY_ID>
+          password: <KEY_SECRET>
+    basic_auth:
+      username: <KEY_ID>
+      password: <KEY_SECRET>
+    honor_labels: true
+    scrape_interval: 60s
+```
+
+Set `basic_auth` in both places: the block under `http_sd_configs`
+authenticates the discovery polls, and the block on the scrape job
+authenticates the per-service scrapes.
+
+`service_type` defaults to `clickhouse`, which returns only ClickHouse
+services. Use `?service_type=all` to discover both ClickHouse and Managed
+Postgres services in one job. Every target carries a
+`__meta_clickhouse_service_type` label (`clickhouse` or `postgres`) and the
+region, cloud provider, and tag labels described in the [ClickHouse
+guide](/products/cloud/features/monitoring/prometheus#automatic-service-discovery),
+which you can use in `relabel_configs`.
 
 ## Pre-built Grafana dashboard {#grafana-dashboard}
 
