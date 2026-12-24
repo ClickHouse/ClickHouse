@@ -43,7 +43,8 @@ struct FailPointChannel
     /// if the current epoch is greater than their recorded epoch.
     size_t resume_epoch = 0;
 
-    /// Pause epoch: incremented each time a thread pauses at this failpoint.
+    /// Pause epoch: set to resume_epoch + 1 each time a thread pauses at this failpoint,
+    /// so several pauses before one notify still count as one.
     /// Used by waitForPause to distinguish new pauses from stale ones:
     /// after a notify, waitForPause waits for pause_epoch > resume_epoch,
     /// ensuring the pause happened after the most recent resume.
@@ -162,7 +163,7 @@ void FailPointInjection::notifyPauseAndWaitForResume(const String & fail_point_n
     size_t my_resume_epoch = channel->resume_epoch;
 
     /// Signal that a thread has reached and paused at this failpoint
-    ++channel->pause_epoch;
+    channel->pause_epoch = channel->resume_epoch + 1;
     channel->pause_cv.notify_all();
 
     /// Wait for resume_epoch to be incremented by notify or disable
