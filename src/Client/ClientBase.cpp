@@ -954,6 +954,42 @@ ASTPtr ClientBase::parseQuery(const char *& pos, const char * end, const Setting
 void ClientBase::adjustQueryEnd(
     const char *& this_query_end, const char * all_queries_end, uint32_t max_parser_depth, uint32_t max_parser_backtracks)
 {
+    if (client_context->getSettingsRef()[Setting::dialect] == Dialect::promql)
+    {
+        /// The SQL lexer treats `#` comments differently from PromQL (e.g. it ends them only at LF),
+        /// so it can swallow the next PromQL statement after a CR-terminated comment.
+        /// Skip the trailing semicolons and find the next statement with PromQL comment rules.
+        const char * pos = this_query_end;
+        const char * next_query_begin = all_queries_end;
+        while (pos < all_queries_end)
+        {
+            if (isWhitespaceASCII(*pos))
+            {
+                ++pos;
+            }
+            else if (*pos == ';')
+            {
+                ++pos;
+                this_query_end = pos;
+            }
+            else if (*pos == '#')
+            {
+                pos = find_first_symbols<'\r', '\n'>(pos, all_queries_end);
+            }
+            else
+            {
+                next_query_begin = pos;
+                break;
+            }
+        }
+
+        /// Include the trailing same-line comment, as for SQL below.
+        const char * newline = find_first_symbols<'\r', '\n'>(this_query_end, all_queries_end);
+        if (newline <= next_query_begin)
+            this_query_end = newline;
+        return;
+    }
+
     // We have to skip the trailing semicolon that might be left
     // after VALUES parsing or just after a normal semicolon-terminated query.
     Tokens after_query_tokens(this_query_end, all_queries_end);
@@ -975,10 +1011,7 @@ void ClientBase::adjustQueryEnd(
     // newline is some trailing whitespace or comment, and we should
     // add it to our query. There are also several special cases
     // that are described below.
-    /// PromQL line comments end at either CR or LF. Keep SQL's newline handling unchanged.
-    const auto * newline = client_context->getSettingsRef()[Setting::dialect] == Dialect::promql
-        ? find_first_symbols<'\r', '\n'>(this_query_end, all_queries_end)
-        : find_first_symbols<'\n'>(this_query_end, all_queries_end);
+    const auto * newline = find_first_symbols<'\n'>(this_query_end, all_queries_end);
     const char * next_query_begin = after_query_iterator->begin;
 
     // We include the entire line if the next query starts after

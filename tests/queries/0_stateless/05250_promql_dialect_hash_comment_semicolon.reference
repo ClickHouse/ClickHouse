@@ -43,6 +43,10 @@ done
 -- a CR-terminated PromQL comment between statements in clickhouse-local
 {}	1
 {}	2
+-- a CR-terminated PromQL comment before a statement whose semicolon is on the next line
+{}	1
+{}	2
+{}	3
 -- a trailing PromQL #comment at EOF
 {'__name__':'up','instance':'host1'}	30
 -- only PromQL #comments at EOF
