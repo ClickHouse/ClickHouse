@@ -2997,8 +2997,12 @@ void SchemaConverter::processPrimitiveColumn(
         parq::SchemaElement physical_element = element;
         physical_element.__isset.logicalType = false;
         processPrimitiveColumn(
-            physical_element, type_hint, time_as_stored_integer, out_decoder, out_decoded_type, out_inferred_type, geo_metadata,
-            column_idx);
+            physical_element, /*type_hint=*/ nullptr, time_as_stored_integer, out_decoder, out_decoded_type, out_inferred_type,
+            geo_metadata, column_idx);
+        /// Any other requested type would be cast from the raw stored value, e.g. microseconds of an unknown
+        /// timestamp type read as seconds of `DateTime64`, so it is still an error.
+        if (type_hint && !type_hint->equals(*out_inferred_type))
+            throw Exception(ErrorCodes::INCORRECT_DATA, "Unexpected logical/converted type: {}", thriftToString(element));
         out_decoder.allow_stats = false;
         return;
     }
