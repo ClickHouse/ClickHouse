@@ -55,6 +55,20 @@ SELECT a, b FROM table_with_cyclic_defaults_tuple_subcolumns;
 
 DROP TABLE table_with_cyclic_defaults_tuple_subcolumns;
 
+-- Next to a `Tuple` column `a.x` declared first, `a.x.y` is registered as the subcolumn `y` of `a.x`, not as the subcolumn `x.y`
+-- of `a`, and the analyzer reads it from `a.x`: the defaults form the chain `a -> b -> a.x`, with no cycle.
+CREATE TABLE table_with_cyclic_defaults_tuple_subcolumns
+(
+    `a.x` Tuple(y UInt32),
+    a Tuple(x Tuple(y UInt32)) DEFAULT tuple(tuple(b)),
+    b UInt32 DEFAULT `a.x`.y
+) ENGINE = Memory;
+
+INSERT INTO table_with_cyclic_defaults_tuple_subcolumns (`a.x`) VALUES ((7));
+SELECT a, b FROM table_with_cyclic_defaults_tuple_subcolumns;
+
+DROP TABLE table_with_cyclic_defaults_tuple_subcolumns;
+
 -- An ALTER that closes a cycle through the existing defaults is rejected; one that only reads them is not.
 CREATE TABLE table_with_cyclic_defaults_tuple_subcolumns
 (
@@ -85,3 +99,4 @@ DROP TABLE table_with_cyclic_defaults_tuple_subcolumns;
 CREATE TABLE table_with_cyclic_defaults_tuple_subcolumns (c UInt32) ENGINE = Memory;
 ALTER TABLE table_with_cyclic_defaults_tuple_subcolumns ADD COLUMN e UInt32 DEFAULT c, RENAME COLUMN e TO f, MODIFY COLUMN c DEFAULT f; -- {serverError CYCLIC_ALIASES}
 DROP TABLE table_with_cyclic_defaults_tuple_subcolumns;
+

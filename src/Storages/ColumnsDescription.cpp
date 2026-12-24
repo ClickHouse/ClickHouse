@@ -1479,22 +1479,24 @@ void assertNoMatcherNodes(const QueryTreeNodePtr & node, const String & context_
     }
 }
 
-using ColumnTypes = UnorderedMapWithMemoryTracking<std::string, DataTypePtr>;
-
-/// The column that the identifier `name` reads, found as the analyzer finds it (`TableExpressionData::tryGetSubcolumnInfo`):
-/// the column or default named `name`, else the first dotted prefix of `name` whose type has the rest as a subcolumn.
-/// So `b.x` and `` `b.x` `` (a single quoted token) read `b`, a column literally named `b.x` wins over `b`,
-/// and `` `a.x`.y `` reads a `Tuple` column `a.x` even when a column `a` exists.
-std::optional<String> tryGetColumnReadByIdentifier(const String & name, const ColumnTypes & column_types, const NameSet & alias_names)
+/// The column that the identifier `name` reads, found as the analyzer finds it (`IdentifierResolver::tryResolveIdentifierFromStorage`):
+/// the default named `name`, else the column or registered subcolumn named `name`, else the first dotted prefix of `name` that
+/// names a column or registered subcolumn whose type has the rest as a subcolumn (`TableExpressionData::tryGetSubcolumnInfo`).
+/// So `b.x` and `` `b.x` `` (a single quoted token) read `b`, a column literally named `b.x` wins over `b`, and `` `a.x`.y ``
+/// reads a `Tuple` column `a.x` even when a column `a` exists, as `a.x.y` is registered as the subcolumn of the column declared first.
+std::optional<String> tryGetColumnReadByIdentifier(const String & name, const ColumnsDescription & columns, const NameSet & alias_names)
 {
-    if (column_types.contains(name) || alias_names.contains(name))
+    if (alias_names.contains(name))
         return name;
+
+    if (auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, name))
+        return column->getNameInStorage();
 
     for (auto [column_name, subcolumn_name] : Nested::getAllColumnAndSubcolumnPairs(name))
     {
-        auto it = column_types.find(String(column_name));
-        if (it != column_types.end() && it->second->tryGetSubcolumnType(subcolumn_name))
-            return it->first;
+        auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, String(column_name));
+        if (column && column->type->tryGetSubcolumnType(subcolumn_name))
+            return column->getNameInStorage();
     }
 
     return std::nullopt;
@@ -1502,7 +1504,7 @@ std::optional<String> tryGetColumnReadByIdentifier(const String & name, const Co
 
 void collectAliasDependenciesFromAST(
     const ASTPtr & node,
-    const ColumnTypes & column_types,
+    const ColumnsDescription & columns,
     const NameSet & candidate_names,
     NameSet & dependencies)
 {
@@ -1511,7 +1513,7 @@ void collectAliasDependenciesFromAST(
 
     if (const auto * identifier = node->as<ASTIdentifier>())
     {
-        auto column_name = tryGetColumnReadByIdentifier(identifier->name(), column_types, candidate_names);
+        auto column_name = tryGetColumnReadByIdentifier(identifier->name(), columns, candidate_names);
         if (column_name && candidate_names.contains(*column_name))
             dependencies.insert(std::move(*column_name));
         return;
@@ -1519,7 +1521,7 @@ void collectAliasDependenciesFromAST(
 
     for (const auto & child : node->children)
         if (child)
-            collectAliasDependenciesFromAST(child, column_types, candidate_names, dependencies);
+            collectAliasDependenciesFromAST(child, columns, candidate_names, dependencies);
 }
 
 [[noreturn]] void throwDefaultCycleException(const Strings & cycle_path)
@@ -1580,7 +1582,8 @@ void detectRecursiveDefaultCycles(
         alias_to_expression.emplace(alias, child);
     }
 
-    const auto column_types = all_columns.getNameToTypeMap();
+    /// The columns and their subcolumns registered in the order of `all_columns`, as for the analysis of the defaults.
+    const ColumnsDescription columns(all_columns);
 
     enum class Color
     {
@@ -1624,7 +1627,7 @@ void detectRecursiveDefaultCycles(
         NameSet dependencies;
         if (auto it = alias_to_expression.find(vertex); it != alias_to_expression.end())
         {
-            collectAliasDependenciesFromAST(it->second, column_types, alias_names, dependencies);
+            collectAliasDependenciesFromAST(it->second, columns, alias_names, dependencies);
             for (const auto & dependency : dependencies)
                 dfs(dependency);
         }
