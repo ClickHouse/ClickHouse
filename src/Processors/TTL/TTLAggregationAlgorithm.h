@@ -21,6 +21,7 @@ public:
         time_t current_time_,
         bool force_,
         const Block & header_,
+        const NamesAndTypesList & part_columns_,
         const MergeTreeData & storage_,
         const StorageMetadataPtr & metadata_snapshot_);
 
@@ -46,6 +47,8 @@ private:
     Columns calculateSortingKey(const Block & block) const;
 
     const Block header;
+    /// The Array members of `Nested` columns that the new part stores: their sizes must match in every row.
+    Names nested_array_columns;
     /// `header` plus the aggregate function arguments that `argument_expressions` calculate from its columns.
     Block aggregator_header;
     VectorWithMemoryTracking<std::pair<ExpressionActionsPtr, Names>> argument_expressions;
@@ -53,9 +56,11 @@ private:
     ExpressionActionsPtr sorting_key_expression;
     /// The columns of the header the sorting key is calculated from.
     Names sorting_key_required_columns;
+    /// `sorting_key_required_columns` and the columns of the same `Nested` that share array sizes with them.
+    Names columns_to_replace;
     /// The full sorting key. The header may lack some of its columns: a mutation calculates only the primary key.
     SortDescription sort_description;
-    /// The sorting key of the last emitted row and the columns it was calculated from, to check the order across blocks.
+    /// The sorting key of the last emitted row and its `columns_to_replace`, to check the order across blocks.
     Columns last_row_sort_key;
     Columns last_row_required_columns;
     std::unique_ptr<Aggregator> aggregator;

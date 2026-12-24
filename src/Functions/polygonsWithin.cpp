@@ -1,4 +1,5 @@
 #include <Functions/FunctionFactory.h>
+#include <Functions/FunctionGeometryDomainChecked.h>
 #include <Functions/geometryConverters.h>
 
 #include <Common/Geometry/Relate.h>
@@ -20,7 +21,7 @@ namespace
 {
 
 template <typename CoordinateSystem>
-class FunctionPolygonsWithin final : public IFunction
+class FunctionPolygonsWithin final : public FunctionGeometryDomainChecked
 {
 public:
     static inline const char * name;
@@ -52,9 +53,18 @@ public:
         return "(Any, Any) -> UInt8";
     }
 
+    /// The `ColumnsWithTypeAndName` overload lives in the base: it forwards to the check below.
+    using FunctionGeometryDomainChecked::getReturnTypeImpl;
+
+    [[nodiscard]] DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
+    {
+        checkGeometryArgumentsAreAreal(getGeometryKind(arguments[0]), getGeometryKind(arguments[1]), getName());
+        return make_intrusive<DataTypeUInt8>();
+    }
+
     [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
     {
-        return std::make_shared<DataTypeUInt8>();
+        return make_intrusive<DataTypeUInt8>();
     }
 
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
