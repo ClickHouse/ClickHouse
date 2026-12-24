@@ -141,7 +141,7 @@ struct NodeString : public NodeBase<NodeString<MaxEventsSize>, MaxEventsSize>
 
     bool compare(const Node * rhs) const
     {
-        auto cmp = strncmp(this->data(), rhs->data(), std::min(this->size, rhs->size));
+        auto cmp = memcmp(this->data(), rhs->data(), std::min(this->size, rhs->size));
         return (cmp == 0) ? this->size < rhs->size : cmp < 0;
     }
 };
