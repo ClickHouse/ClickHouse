@@ -1721,6 +1721,38 @@ def test_stored_s3_tables_with_forbidden_header_after_reload():
             node1.query(f"DROP TABLE IF EXISTS {name} SYNC")
 
 
+def test_s3_redirect_with_forbidden_authorization():
+    # The header is forbidden while an S3 request waits for its `307`, so the redirect target must not be requested.
+    resolver_id = cluster.get_container_id("resolver")
+    markers = ["/tmp/s3_redirect_hold.armed", "/tmp/s3_redirect_hold.arrived", "/tmp/s3_redirect_hold.release"]
+    # With adaptive timeouts the held first attempt times out, and its retry is checked as a new request, not as a redirect.
+    query = (
+        "SELECT * FROM s3('http://resolver:8087/data/s3_redirect_hold/part1.tsv', NOSIGN, 'TSV', 'x UInt64', "
+        "headers('Authorization'='Bearer probe')) SETTINGS s3_use_adaptive_timeouts = 0"
+    )
+    try:
+        cluster.exec_in_container(resolver_id, ["rm", "-f"] + markers)
+        reset_index_page_server_stats(8088)
+        assert node1.query(query) == "1\n2\n"
+        assert authorization_requests(8088) > 0
+
+        reset_index_page_server_stats(8088)
+        cluster.exec_in_container(resolver_id, ["touch", markers[0]])
+        request = node1.get_query_request(query)
+        # The mock on 8087 serves nothing else, its stats included, until it is released.
+        cluster.exec_in_container(
+            resolver_id,
+            ["bash", "-c", f"for i in $(seq 600); do [ -f {markers[1]} ] && exit 0; sleep 0.1; done; exit 1"],
+        )
+        with forbidden_header("Authorization"):
+            cluster.exec_in_container(resolver_id, ["touch", markers[2]])
+            assert_header_forbidden(request.get_error(), query)
+        assert get_index_page_server_stats(8088) == {}
+    finally:
+        cluster.exec_in_container(resolver_id, ["rm", "-f", markers[0]])
+        cluster.exec_in_container(resolver_id, ["touch", markers[2]])
+
+
 def test_stored_s3_tables_with_forbidden_header_on_restart():
     # Stored tables load after a restart with their header forbidden, and their requests are refused.
     minio_url = f"http://{cluster.minio_host}:{cluster.minio_port}/{cluster.minio_bucket}/s3_headers_restart_{uuid.uuid4().hex}"
