@@ -1,6 +1,6 @@
 -- Tags: no-parallel-replicas
 -- no-parallel-replicas: `force_optimize_projection` fails without the parallel replicas local plan.
--- Random settings limits: query_plan_optimize_lazy_materialization=(1, 1); query_plan_max_limit_for_lazy_materialization=(10, None); optimize_use_projections=(1, 1); use_top_k_dynamic_filtering=(0, 0); max_insert_threads=(1, 1); optimize_on_insert=(1, 1)
+-- Random settings limits: query_plan_optimize_lazy_materialization=(1, 1); query_plan_max_limit_for_lazy_materialization=(10, None); optimize_use_projections=(1, 1); use_top_k_dynamic_filtering=(0, 0); max_insert_threads=(1, 1); optimize_on_insert=(1, 1); force_primary_key_reverse_order=(0, 0)
 -- Lazily read columns are correct when `_part_offset` / `_part_starting_offset` of the read are not its own row positions.
 
 DROP TABLE IF EXISTS t_proj;
@@ -11,6 +11,9 @@ DROP TABLE IF EXISTS t_alias;
 DROP TABLE IF EXISTS t_repl;
 DROP TABLE IF EXISTS t_repl_float;
 DROP TABLE IF EXISTS t_repl_plain;
+
+-- Tables with columns named `_part_offset` / `_part_starting_offset` are rejected by default.
+SET allow_reserved_column_names = 1;
 
 -- A projection that stores `_part_offset` of the parent part, `_part_offset` both filtered and selected.
 CREATE TABLE t_proj (a Int32, b Int32, PROJECTION p (SELECT a, b, _part_offset ORDER BY b))
