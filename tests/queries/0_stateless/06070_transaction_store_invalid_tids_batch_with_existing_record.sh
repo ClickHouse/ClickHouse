@@ -35,7 +35,7 @@ mkdir -p "$TID_DIR"
 
 open_tx() {
     tx_query "$1" "BEGIN TRANSACTION"
-    tx_query "$1" "INSERT INTO t VALUES ($1)"
+    tx_query "$1" "INSERT INTO t SETTINGS async_insert = 0 VALUES ($1)"
     tx_query "$1" "SELECT transactionID()" > "$TID_DIR/$1"
 }
 
@@ -66,7 +66,7 @@ echo "transactions $($CLICKHOUSE_CLIENT -q "SELECT length(splitByChar(',', '$has
 # The record of the first transaction exists already, as written by a takeover.
 first_hash=$($CLICKHOUSE_CLIENT -q "SELECT tid_hash FROM system.transactions WHERE tid = ${tids[0]}")
 first_tid_text=$($CLICKHOUSE_CLIENT -q "SELECT format('({}, {}, {}, {})', t.1, t.2, toString(t.3), t.4) FROM (SELECT ${tids[0]} AS t)")
-$CLICKHOUSE_CLIENT -q "INSERT INTO system.zookeeper (path, name, value) VALUES ('$INVALID_JOBS', '$first_hash', '1 $first_tid_text lock taken over by test')"
+$CLICKHOUSE_CLIENT -q "INSERT INTO system.zookeeper (path, name, value) SETTINGS async_insert = 0 VALUES ('$INVALID_JOBS', '$first_hash', '1 $first_tid_text lock taken over by test')"
 
 $CLICKHOUSE_CLIENT -q "SYSTEM ENABLE FAILPOINT $FP_INVALIDATE"
 run_parallel rollback_tx
