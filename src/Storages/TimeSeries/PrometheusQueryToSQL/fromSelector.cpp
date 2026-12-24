@@ -220,11 +220,6 @@ namespace
                 builder.where = makeASTFunction("not", isStaleMarker(make_intrusive<ASTIdentifier>(ColumnNames::Value)));
         }
 
-        /// The range is (start_time - window, end_time] at the result scale. The table function converts the bounds to the scale
-        /// of the table itself, rounding them towards the inside of the range. The query reads the tags of the time series with
-        /// `timeSeriesIdToGroup`, so the selector registers them (`store_tags_in_context = true`).
-
-
         builder.from_table_function = makeASTFunction(
             "timeSeriesSelector",
             make_intrusive<ASTLiteral>(context.time_series_storage_id.getDatabaseName()),
