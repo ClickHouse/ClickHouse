@@ -2490,8 +2490,7 @@ static void applyQueryConstructionSettings(
     const Float64 limit_setting = settings[Setting::limit];
     const Float64 offset_setting = settings[Setting::offset];
 
-    /// The planner applies `additional_result_filter` to every top-level `SELECT`, including each `SELECT` of a set
-    /// operation with its own column names. Wrap a set operation so the filter sees its result once.
+    /// The planner applies `additional_result_filter` to each `SELECT` of a set operation, using that `SELECT`'s own column names.
     const bool wrap_set_operation_for_result_filter = !settings[Setting::additional_result_filter].value.empty()
         && base_select->list_of_selects->children.size() > 1;
 
