@@ -5747,7 +5747,7 @@ When enabled and aggregation in order is active, pushes LIMIT into the aggregati
     DECLARE(Bool, enable_adaptive_aggregator, true, R"(
 Enables the adaptive `GROUP BY` algorithm: every thread aggregates into its local hash table until it reaches `adaptive_aggregator_freeze_threshold` keys or its hash-table buffer reaches `adaptive_aggregator_freeze_threshold_bytes`, then the table freezes, so that rows of already-seen (frequent) keys keep updating it in place, while new (rare) keys are staged by their hash into per-partition buffers and aggregated exactly once, inside the bucket-parallel merge, which takes the partitions a few at a time in cache-sized tables. Frequent keys stay in small cache-resident tables, and rare keys are stored and processed once instead of once per thread.
 
-The external aggregation settings (`max_bytes_before_external_group_by`, `max_bytes_ratio_before_external_group_by`) are honored: past the threshold a thread writes its staged records to disk and frees them, and the merge reads them back bucket by bucket. A table that has not frozen yet is written to disk as in the ordinary external aggregation once it holds enough memory, and a frozen one once its aggregate states, such as those of `uniqExact` or `groupArray`, grow enough; the thread then starts filling a new table.
+The settings `max_bytes_before_external_group_by` and `max_bytes_ratio_before_external_group_by` control when the adaptive aggregator spills staged records and local hash tables to disk.
 )", 0, \
         {"26.8", false, true, "New setting to enable adaptive `GROUP BY` aggregation that freezes each thread's local hash table once it reaches `adaptive_aggregator_freeze_threshold` keys, so frequent keys keep aggregating in the small local tables while rare keys are routed by their hash into per-bucket backlogs and aggregated exactly once, inside the bucket-parallel merge; this stores and processes rare keys once instead of once per thread."}) \
     DECLARE(UInt64, adaptive_aggregator_freeze_threshold, 16384, R"(
@@ -5759,7 +5759,7 @@ The memory size at which the adaptive aggregator freezes a thread's local hash t
 )", 0, \
         {"26.9", 4194304, 4194304, "New setting bounding the adaptive aggregator's frozen local tables in bytes, whichever of it and the key-count threshold is reached first; 0 disables the byte bound."}) \
     DECLARE(Bool, adaptive_aggregator_disable_thaw, false, R"(
-Disables the per-thread thaw guard of the adaptive aggregator (see `enable_adaptive_aggregator`). By default, a thread whose staged records keep repeating the same keys can thaw its table and resume ordinary aggregation. When at least half of the frozen threads thaw, the verdict is remembered in the hash-table statistics (`collect_hash_table_stats_during_aggregation`), so that later runs of the query do not use the adaptive aggregator. A query of the form `GROUP BY ... ORDER BY count() DESC LIMIT n`, or with a `max(...) DESC` or `min(...) ASC` that `query_plan_aggregation_bucket_top_k` selects by its value instead of `count() DESC`, merges only the groups that can reach the top (top-K pruning). With `count()`, it remembers its verdict separately from the same aggregation without the `LIMIT`. If `count()` is its only aggregate, a thread also keeps its table frozen while the pruning is expected to discard most of the rows that the table stages.
+Disables the per-thread thaw guard of the adaptive aggregator (see `enable_adaptive_aggregator`). By default, a thread whose staged records keep repeating the same keys can thaw its table and resume ordinary aggregation. When at least half of the frozen threads thaw, the verdict is remembered in the hash-table statistics (`collect_hash_table_stats_during_aggregation`), so that threads in later runs of the query start with thawed tables. A query of the form `GROUP BY ... ORDER BY count() DESC LIMIT n`, or with a `max(...) DESC` or `min(...) ASC` that `query_plan_aggregation_bucket_top_k` selects by its value instead of `count() DESC`, merges only the groups that can reach the top (top-K pruning). With `count()`, it remembers its verdict separately from the same aggregation without the `LIMIT`. If `count()` is its only aggregate, a thread also keeps its table frozen while the pruning is expected to discard most of the rows that the table stages.
 
 With this setting, repeated staged keys do not thaw a table, and a remembered verdict is ignored. The external aggregation settings still allow a growing frozen table to be written to disk and replaced with a new learning table.
 )", 0, \
@@ -6120,6 +6120,16 @@ By default this is disallowed: `REPLACE PARTITION` from a source that has no dat
 Enable this setting to restore the previous behavior, for example when you intentionally use an empty source partition to clear data in the destination. For an unconditional drop, prefer `ALTER TABLE ... DROP PARTITION ...` instead.
 )", 0, \
         {"26.6", true, false, "New safety check: `ALTER TABLE ... REPLACE PARTITION ... FROM ...` now throws when the source table has no parts in the requested partition (fixes the silent data loss in [#23727](https://github.com/ClickHouse/ClickHouse/issues/23727)). The previous behavior, silently dropping the destination partition, is preserved by setting `allow_replace_partition_from_empty_source = 1`."}) \
+    DECLARE(Bool, dynamic_disk_allow_include, false, R"(
+Allow using `include` in the dynamic disk configuration (i.e. in the arguments of the `disk` function).
+
+The argument `include = 'name'` adds the elements of the section `name` of the substitutions file of the server (the file specified in `include_from` of the server configuration) to the configuration of the disk.
+
+Disabled by default. The setting is checked when a table is created or attached by a query. A table whose stored definition uses `include` is loaded at server startup regardless of the setting.
+)", 0, \
+        {"27.1", false, false, "`include` in the dynamic disk configuration (the `disk` function) is supported again, and the setting is not obsolete anymore. Disabled by default."}, \
+        {"26.12", false, false, "Obsolete setting: `include` in the dynamic disk configuration (the `disk` function) has been removed."}, \
+        {"26.5", false, false, "New setting to allow `include` in dynamic disk configuration (the `disk()` function). Disabled by default."}) \
     DECLARE_WITH_ALIAS(Bool, s3_allow_server_credentials_in_user_queries, false, R"(
 Allow S3, native GCS, Azure Blob Storage and MongoDB access that originates from user SQL to use server-managed credentials.
 
@@ -13373,9 +13383,6 @@ grouping lanes on the device as there are readers, up to eight.
     MAKE_OBSOLETE(M, Bool, dynamic_disk_allow_from_env, false, \
         {"26.12", false, false, "Obsolete setting: `from_env` substitutions in the dynamic disk configuration (the `disk` function) have been removed."}, \
         {"26.5", false, false, "New setting to allow `from_env` substitutions in dynamic disk configuration (the `disk()` function). Disabled by default for security."}) \
-    MAKE_OBSOLETE(M, Bool, dynamic_disk_allow_include, false, \
-        {"26.12", false, false, "Obsolete setting: `include` in the dynamic disk configuration (the `disk` function) has been removed."}, \
-        {"26.5", false, false, "New setting to allow `include` in dynamic disk configuration (the `disk()` function). Disabled by default."}) \
     MAKE_OBSOLETE(M, Bool, dynamic_disk_allow_from_zk, false, \
         {"26.12", false, false, "Obsolete setting: `from_zk` substitutions in the dynamic disk configuration (the `disk` function) have been removed."}, \
         {"26.5", false, false, "New setting to allow `from_zk` substitutions in dynamic disk configuration (the `disk()` function). Disabled by default."}) \

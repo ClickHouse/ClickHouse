@@ -775,8 +775,20 @@ const VectorWithMemoryTracking<std::pair<UInt64, size_t>> * Reader::getRowGroupS
     return getRowGroupStarts(*file_footer, *shared_column_chunks).get();
 }
 
-void Reader::getHyperrectangleForRowGroup(size_t row_group_idx, Hyperrectangle & hyperrectangle, bool only_spatial_bbox) const
+/// Only float statistics can hide a value from their own min/max: per parquet.thrift, NaN is
+/// excluded from min/max, and a reader must assume NaNs are present unless a nan count says otherwise.
+static bool typeMayHoldNaN(const IDataType & type)
 {
+    return WhichDataType(removeLowCardinalityAndNullable(type.getPtr())).isFloat();
+}
+
+void Reader::getHyperrectangleForRowGroup(
+    size_t row_group_idx,
+    Hyperrectangle & hyperrectangle,
+    VectorWithMemoryTracking<UInt8> & bounds_may_hide_nan,
+    bool only_spatial_bbox) const
+{
+    bounds_may_hide_nan.assign(hyperrectangle.size(), 0);
     for (const PrimitiveColumnInfo & column_info : primitive_columns)
     {
         const bool used_by_static_condition
@@ -810,6 +822,10 @@ void Reader::getHyperrectangleForRowGroup(size_t row_group_idx, Hyperrectangle &
             const auto & converter = column_info.decoder.fixed_size_converter;
             if (!(nullable && always_null) && (!has_min || !has_max) && converter && converter->statsNeedBothBounds())
                 continue;
+
+            bounds_may_hide_nan[column_info.idx_in_output_block] = !(nullable && always_null)
+                && typeMayHoldNaN(output_block_type)
+                && !(column_meta.statistics.__isset.nan_count && column_meta.statistics.nan_count == 0);
 
             setRangeFromStatistics(
                 range, column_info, output_block_type,
@@ -1664,6 +1680,7 @@ void Reader::prefilterAndInitRowGroups(const RowGroupSelection & row_group_selec
         size_t start_global_row_idx = 0;
         std::pair<size_t, size_t> requested_rows_slice {0, 0};
         Hyperrectangle hyperrectangle;
+        VectorWithMemoryTracking<UInt8> bounds_may_hide_nan;
         std::optional<Range> top_k_sort_column_range;
     };
     VectorWithMemoryTracking<RowGroupCandidate> candidates;
@@ -1730,6 +1747,7 @@ void Reader::prefilterAndInitRowGroups(const RowGroupSelection & row_group_selec
         }
 
         Hyperrectangle hyperrectangle(extended_sample_block.columns(), Range::createWholeUniverse());
+        VectorWithMemoryTracking<UInt8> bounds_may_hide_nan(extended_sample_block.columns(), 0);
         if ((options.format.parquet.filter_push_down && format_filter_info->key_condition)
             || !spatial_key_conditions.empty() || join_runtime_filter_key_condition)
         {
@@ -1737,7 +1755,7 @@ void Reader::prefilterAndInitRowGroups(const RowGroupSelection & row_group_selec
             /// escape hatch for malformed non-spatial stats: spatial pruning builds its own
             /// hyperrectangle from the four bbox primitives only.
             bool only_spatial_bbox = !options.format.parquet.filter_push_down || !format_filter_info->key_condition;
-            getHyperrectangleForRowGroup(row_group_idx, hyperrectangle, only_spatial_bbox);
+            getHyperrectangleForRowGroup(row_group_idx, hyperrectangle, bounds_may_hide_nan, only_spatial_bbox);
         }
         /// `canSkipFile` matches ranges kept by different queries by position, which must be the same row group for every
         /// query: no `continue` that depends on the query may come before this push (hence no recording with `rows_to_read`).
@@ -1745,7 +1763,8 @@ void Reader::prefilterAndInitRowGroups(const RowGroupSelection & row_group_selec
         {
             for (auto & column : key_condition_column_ranges)
             {
-                const Range & range = hyperrectangle[column.idx];
+                /// The kept ranges cannot say that the bounds hide a NaN, so such a column is kept as unknown.
+                const Range range = bounds_may_hide_nan[column.idx] ? Range::createWholeUniverse() : hyperrectangle[column.idx];
                 const size_t range_bytes = sizeof(Range) + heapBytesOfField(range.left) + heapBytesOfField(range.right);
                 column.ranges.push_back(range);
                 column.bytes += range_bytes;
@@ -1765,12 +1784,13 @@ void Reader::prefilterAndInitRowGroups(const RowGroupSelection & row_group_selec
         if (options.format.parquet.filter_push_down && format_filter_info->key_condition)
         {
             if (!format_filter_info->key_condition->checkInHyperrectangle(
-                    hyperrectangle, extended_sample_block_data_types).can_be_true)
+                    hyperrectangle, extended_sample_block_data_types, {}, nullptr, &bounds_may_hide_nan).can_be_true)
                 continue;
         }
 
         if (join_runtime_filter_key_condition
-            && !join_runtime_filter_key_condition->checkInHyperrectangle(hyperrectangle, extended_sample_block_data_types).can_be_true)
+            && !join_runtime_filter_key_condition->checkInHyperrectangle(
+                hyperrectangle, extended_sample_block_data_types, {}, nullptr, &bounds_may_hide_nan).can_be_true)
         {
             ++row_groups_pruned_by_join_runtime_filter;
             continue;
@@ -1789,7 +1809,8 @@ void Reader::prefilterAndInitRowGroups(const RowGroupSelection & row_group_selec
             {
                 if (!spatialBboxStatsHaveNoNulls(row_group_idx, sci))
                     continue;
-                if (!spatial_key_conditions[sci]->checkInHyperrectangle(hyperrectangle, extended_sample_block_data_types).can_be_true)
+                if (!spatial_key_conditions[sci]->checkInHyperrectangle(
+                        hyperrectangle, extended_sample_block_data_types, {}, nullptr, &bounds_may_hide_nan).can_be_true)
                 {
                     prune_by_spatial = true;
                     break;
@@ -1810,6 +1831,7 @@ void Reader::prefilterAndInitRowGroups(const RowGroupSelection & row_group_selec
             .start_global_row_idx = total_rows - size_t(meta->num_rows),
             .requested_rows_slice = requested_rows_slice,
             .hyperrectangle = std::move(hyperrectangle),
+            .bounds_may_hide_nan = std::move(bounds_may_hide_nan),
             .top_k_sort_column_range = getTopKSortColumnRange(row_group_idx)});
         if (candidates.back().top_k_sort_column_range.has_value()
             && (!row_groups_to_read.has_value() || row_groups_to_read->contains(row_group_idx)))
@@ -1874,6 +1896,7 @@ void Reader::prefilterAndInitRowGroups(const RowGroupSelection & row_group_selec
         row_group.start_global_row_idx = candidate.start_global_row_idx;
         row_group.columns.resize(primitive_columns.size());
         row_group.hyperrectangle = std::move(candidate.hyperrectangle);
+        row_group.bounds_may_hide_nan = std::move(candidate.bounds_may_hide_nan);
         row_group.top_k_sort_column_range = std::move(candidate.top_k_sort_column_range);
         row_group.filter_passes_all_rows = filterPassesAllRows(row_group.hyperrectangle);
         if (row_group.filter_passes_all_rows && row_group.need_to_process)
@@ -2451,16 +2474,17 @@ bool Reader::addSteps(FileSteps & file_steps)
     ///     Single-column steps could instead run in parallel, as soon as their column is decoded.
 
     /// Convert ActionsDAG to ExpressionActions.
-    std::optional<ExpressionActionsSettings> actions_settings;
+    /// Query settings, so that the steps honor e.g. short_circuit_function_evaluation.
+    ExpressionActionsSettings actions_settings;
+    if (auto context = format_filter_info->context.lock())
+        actions_settings = ExpressionActionsSettings(context);
 
     /// Slots of the intermediates the steps of the current `add_step` call pass to each other.
     UnorderedMapWithMemoryTracking<String, size_t> intermediate_slots;
 
     auto to_actions = [&] (const ActionsDAG & dag)
     {
-        if (!actions_settings.has_value())
-            actions_settings.emplace();
-        return std::make_shared<ExpressionActions>(dag.clone(), actions_settings.value());
+        return std::make_shared<ExpressionActions>(dag.clone(), actions_settings);
     };
 
     auto add_single_step = [&] (ExpressionActionsPtr actions, const String & filter_column_name, bool needs_filter, size_t step_idx)
@@ -2523,9 +2547,6 @@ bool Reader::addSteps(FileSteps & file_steps)
     auto add_step
         = [&](const ActionsDAG & dag, const String & filter_column_name, bool needs_filter, const AdaptivePrewhereStepOrder::Plan * plan)
     {
-        if (!actions_settings.has_value())
-            actions_settings.emplace();
-
         PrewhereExprInfo prewhere_expr_info;
         bool success = false;
         VectorWithMemoryTracking<NameAndTypePair> new_intermediates;
@@ -2546,7 +2567,7 @@ bool Reader::addSteps(FileSteps & file_steps)
 
                 success = tryBuildPrewhereSteps(
                     prewhere_info_patched,
-                    *actions_settings,
+                    actions_settings,
                     prewhere_expr_info,
                     /*force_short_circuit_execution*/ false);
             }
@@ -3442,7 +3463,8 @@ bool Reader::applyBloomFilters(RowGroup & row_group)
         }
     }
     if (!bloom_filter_condition->checkInHyperrectangle(
-            row_group.hyperrectangle, extended_sample_block_data_types, filter_map).can_be_true)
+            row_group.hyperrectangle, extended_sample_block_data_types, filter_map, nullptr,
+            &row_group.bounds_may_hide_nan).can_be_true)
         return false;
 
     /// The row group survives, but some branch of the condition may already be dead: in `a = 1 OR b = 2`
@@ -3497,7 +3519,8 @@ bool Reader::applyBloomAndDictionaryFilters(RowGroup & row_group, PruningMemoryR
     /// `y = 1337` is ruled out by the filter.
     /// (I'm guessing this hardly ever comes up in practice, but it was easy enough to support.)
     return bloom_filter_condition->checkInHyperrectangle(
-        row_group.hyperrectangle, extended_sample_block_data_types, filter_map).can_be_true;
+        row_group.hyperrectangle, extended_sample_block_data_types, filter_map, nullptr,
+        &row_group.bounds_may_hide_nan).can_be_true;
 }
 
 void Reader::applyColumnIndex(ColumnChunk & column, const PrimitiveColumnInfo & column_info, const RowGroup & row_group)
@@ -3516,8 +3539,9 @@ void Reader::applyColumnIndex(ColumnChunk & column, const PrimitiveColumnInfo & 
         size_t num_pages = column.offset_index.page_locations.size();
         if (column_index.min_values.size() != num_pages || column_index.max_values.size() != num_pages ||
             (column_index.null_pages.size() != num_pages && !column_index.null_pages.empty()) ||
-            (column_index.__isset.null_counts && column_index.null_counts.size() != num_pages))
-            throw Exception(ErrorCodes::INCORRECT_DATA, "Unexpected number of pages: {} null_pages, {} null_counts, {} min_values, {} max_values, {} pages in offset index", column_index.null_pages.size(), column_index.null_counts.size(), column_index.min_values.size(), column_index.max_values.size(), num_pages);
+            (column_index.__isset.null_counts && column_index.null_counts.size() != num_pages) ||
+            (column_index.__isset.nan_counts && column_index.nan_counts.size() != num_pages))
+            throw Exception(ErrorCodes::INCORRECT_DATA, "Unexpected number of pages: {} null_pages, {} null_counts, {} nan_counts, {} min_values, {} max_values, {} pages in offset index", column_index.null_pages.size(), column_index.null_counts.size(), column_index.nan_counts.size(), column_index.min_values.size(), column_index.max_values.size(), num_pages);
 
         if (max_read_column_indexes_bytes && !column.kept_column_index)
         {
@@ -3538,6 +3562,7 @@ void Reader::applyColumnIndex(ColumnChunk & column, const PrimitiveColumnInfo & 
         const IDataType & output_block_type = *extended_sample_block_data_types.at(column_info.idx_in_output_block);
 
         Hyperrectangle hyperrectangle(extended_sample_block.columns(), Range::createWholeUniverse());
+        VectorWithMemoryTracking<UInt8> bounds_may_hide_nan(extended_sample_block.columns(), 0);
         size_t prev_row_idx = 0; // start of the latest range of rows that pass filter
         size_t pruned_pages = 0;
         size_t pruned_pages_by_join_runtime_filter = 0;
@@ -3554,9 +3579,14 @@ void Reader::applyColumnIndex(ColumnChunk & column, const PrimitiveColumnInfo & 
         {
             Range & range = hyperrectangle[column_info.idx_in_output_block];
             range = Range::createWholeUniverse();
+            bounds_may_hide_nan[column_info.idx_in_output_block] = 0;
 
             bool always_null = !column_index.null_pages.empty() && column_index.null_pages[page_idx];
             bool can_be_null = !column_index.__isset.null_counts || column_index.null_counts[page_idx] != 0;
+
+            bounds_may_hide_nan[column_info.idx_in_output_block] = !(nullable_column && always_null)
+                && typeMayHoldNaN(output_block_type)
+                && !(column_index.__isset.nan_counts && column_index.nan_counts[page_idx] == 0);
 
             setRangeFromStatistics(
                 range, column_info, output_block_type,
@@ -3583,7 +3613,8 @@ void Reader::applyColumnIndex(ColumnChunk & column, const PrimitiveColumnInfo & 
                         && (can_be_null || always_null
                             || !spatialBboxStatsHaveNoNulls(row_group.row_group_idx, c.spatial_key_condition_idx)))
                         return true;
-                    return c.condition->checkInHyperrectangle(hyperrectangle, extended_sample_block_data_types).can_be_true;
+                    return c.condition->checkInHyperrectangle(
+                        hyperrectangle, extended_sample_block_data_types, {}, nullptr, &bounds_may_hide_nan).can_be_true;
                 });
 
             /// The bounds describe only the non-null values, and the null rows of a page may belong to the top-K.

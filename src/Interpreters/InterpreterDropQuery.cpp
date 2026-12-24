@@ -52,6 +52,7 @@ namespace DB
 namespace FailPoints
 {
     extern const char drop_database_before_exclusive_ddl_lock[];
+    extern const char detach_permanently_pause_before_remove_dependencies[];
     extern const char drop_table_fail_before_metadata_drop[];
     extern const char drop_table_fail_after_metadata_drop[];
 }
@@ -258,7 +259,45 @@ static void checkTableIsEmpty(const StoragePtr & table, const String & table_nam
             backQuoteIfNeed(table_name), table->getName());
 }
 
-BlockIO InterpreterDropQuery::executeToTableImpl(const ContextPtr & context_, ASTDropQuery & query, DatabasePtr & db, UUID & uuid_to_wait)
+/// The dependents are checked before the table is shut down. A dependent registered after that check cannot stop the removal
+/// any more: the table would stay attached, but shut down. So the removal is finished, and such dependents are reported here.
+///
+/// `tables_left_to_drop` is set for a query on a whole database. It does not check the dependents from the same database,
+/// because it drops them as well, except for those created after the list of tables was taken.
+static void reportRemainingDependents(
+    const StorageID & removed_table,
+    bool check_ref_deps,
+    bool check_loading_deps,
+    const IDatabase & database,
+    const std::unordered_set<String> * tables_left_to_drop,
+    const ContextPtr & context)
+{
+    std::vector<StorageID> dependents;
+    if (check_ref_deps)
+        dependents = DatabaseCatalog::instance().getReferentialDependents(removed_table);
+    else if (check_loading_deps)
+        dependents = DatabaseCatalog::instance().getLoadingDependents(removed_table);
+
+    if (tables_left_to_drop)
+    {
+        std::erase_if(dependents, [&](const StorageID & dependent)
+        {
+            /// A detached table keeps its dependencies registered, but `DROP DATABASE` removes its metadata with the database.
+            return dependent.database_name == removed_table.database_name
+                && (tables_left_to_drop->contains(dependent.getFullTableName()) || !database.isTableExist(dependent.table_name, context));
+        });
+    }
+
+    if (!dependents.empty())
+        LOG_WARNING(getLogger("InterpreterDropQuery"),
+            "Removed {} while some tables still depend on it: {}. "
+            "These dependents were registered concurrently, after the dependency check, and are left referencing a removed object.",
+            removed_table, fmt::join(dependents, ", "));
+}
+
+BlockIO InterpreterDropQuery::executeToTableImpl(
+    const ContextPtr & context_, ASTDropQuery & query, DatabasePtr & db, UUID & uuid_to_wait,
+    const std::unordered_set<String> * tables_left_to_drop)
 {
     if (query.kind == ASTDropQuery::Kind::Detach && query.isTemporary())
         throw Exception(ErrorCodes::SYNTAX_ERROR, "DETACH of TEMPORARY tables are not supported");
@@ -445,10 +484,15 @@ BlockIO InterpreterDropQuery::executeToTableImpl(const ContextPtr & context_, AS
 
             if (query.permanently)
             {
-                DatabaseCatalog::instance().removeDependencies(table_id, check_ref_deps, check_loading_deps, is_drop_or_detach_database);
+                FailPointInjection::pauseFailPoint(FailPoints::detach_permanently_pause_before_remove_dependencies);
+
+                /// The dependents are not checked again: the table is already shut down, see `reportRemainingDependents`.
+                DatabaseCatalog::instance().removeDependencies(
+                    table_id, /*check_referential_dependencies=*/ false, /*check_loading_dependencies=*/ false);
                 NamedCollectionFactory::instance().removeDependencies(table_id);
                 /// Drop table from memory, don't touch data, metadata file renamed and will be skipped during server restart
                 database->detachTablePermanently(context_, table_id.table_name);
+                reportRemainingDependents(table_id, check_ref_deps, check_loading_deps, *database, tables_left_to_drop, context_);
             }
             else
             {
@@ -495,8 +539,15 @@ BlockIO InterpreterDropQuery::executeToTableImpl(const ContextPtr & context_, AS
                 ddl_guard.reset();
 
             context_->onQueryExecutionStarted();
+
+            /// A `TimeSeries` table remembers the rows it has written to its target tables, and skips them in the next inserts.
+            /// The rows of this table are going away, so the `TimeSeries` tables writing to it must forget them. The caches are
+            /// cleared before the truncation, so that a truncation failed in the middle leaves no removed rows in them, and
+            /// again after it, because an insert running at the same time could cache a row which was removed after that.
+            StorageTimeSeries::clearCachesOfTablesWritingTo(table_id, context_);
             /// Drop table data, don't touch metadata
             table->truncate(current_query_ptr, metadata_snapshot, context_, table_excl_lock);
+            StorageTimeSeries::clearCachesOfTablesWritingTo(table_id, context_);
         }
         else if (query.kind == ASTDropQuery::Kind::Drop)
         {
@@ -525,8 +576,11 @@ BlockIO InterpreterDropQuery::executeToTableImpl(const ContextPtr & context_, AS
             if (database->getUUID() == UUIDHelpers::Nil)
                 table_lock = table->lockExclusively(context_->getCurrentQueryId(), context_->getSettingsRef()[Setting::lock_acquire_timeout]);
 
-            auto [removed_ref_deps, removed_loading_deps, removed_view_deps]
-                = DatabaseCatalog::instance().removeDependencies(table_id, check_ref_deps, check_loading_deps, is_drop_or_detach_database);
+            FailPointInjection::pauseFailPoint(FailPoints::detach_permanently_pause_before_remove_dependencies);
+
+            /// The dependents are not checked again: the table is already shut down, see `reportRemainingDependents`.
+            auto [removed_ref_deps, removed_loading_deps, removed_view_deps] = DatabaseCatalog::instance().removeDependencies(
+                table_id, /*check_referential_dependencies=*/ false, /*check_loading_dependencies=*/ false);
 
             /// What has to be done as soon as the table is gone, also when `dropTable` reports an error after that.
             auto on_table_gone = [&]
@@ -539,6 +593,8 @@ BlockIO InterpreterDropQuery::executeToTableImpl(const ContextPtr & context_, AS
                 /// to avoid reading old data if new table with the same name is created
                 if (database->getUUID() == UUIDHelpers::Nil)
                     context_->clearMMappedFileCache();
+
+                reportRemainingDependents(table_id, check_ref_deps, check_loading_deps, *database, tables_left_to_drop, context_);
             };
 
             try
@@ -1122,6 +1178,10 @@ BlockIO InterpreterDropQuery::executeToDatabaseImpl(const ASTDropQuery & query, 
             const auto original_kind = query_for_table.kind;
             const auto original_sync = query_for_table.sync;
 
+            std::unordered_set<String> tables_left_to_drop;
+            for (const auto & [id, _] : tables_to_drop)
+                tables_left_to_drop.insert(id.getFullTableName());
+
             for (const auto & table : tables_to_drop)
             {
                 if (auto query_status = getContext()->getProcessListElementSafe())
@@ -1136,8 +1196,9 @@ BlockIO InterpreterDropQuery::executeToDatabaseImpl(const ASTDropQuery & query, 
                 /// A failure here (`KILL QUERY`, a dependent created after `check_tables`, a table that has grown over
                 /// `max_table_size_to_drop` since then, a Keeper error) leaves the remaining tables prepared for shutdown
                 /// but not shut down.
-                executeToTableImpl(table_context, query_for_table, db, table_to_wait);
+                executeToTableImpl(table_context, query_for_table, db, table_to_wait, &tables_left_to_drop);
                 uuids_to_wait.push_back(table_to_wait);
+                tables_left_to_drop.erase(table.first.getFullTableName());
             }
         }
     }
@@ -1320,13 +1381,15 @@ AccessRightsElements InterpreterDropQuery::getRequiredAccessForDDLOnCluster() co
     }
     else if (!drop.isTemporary())
     {
-        /// It can be view or table.
+        /// `DROP VIEW` and `DETACH VIEW` are refused by every host unless the object is a view, so `DROP VIEW` is enough,
+        /// as in `executeToTableImpl`. Without `VIEW` the object can be either a table or a view, so both are required.
+        const AccessFlags drop_storage = drop.is_view ? AccessFlags(AccessType::DROP_VIEW) : (AccessType::DROP_TABLE | AccessType::DROP_VIEW);
         if (drop.kind == ASTDropQuery::Kind::Drop)
-            required_access.emplace_back(AccessType::DROP_TABLE | AccessType::DROP_VIEW, drop.getDatabase(), drop.getTable());
+            required_access.emplace_back(drop_storage, drop.getDatabase(), drop.getTable());
         else if (drop.kind == ASTDropQuery::Kind::Truncate)
             required_access.emplace_back(AccessType::TRUNCATE, drop.getDatabase(), drop.getTable());
         else if (drop.kind == ASTDropQuery::Kind::Detach)
-            required_access.emplace_back(AccessType::DROP_TABLE | AccessType::DROP_VIEW, drop.getDatabase(), drop.getTable());
+            required_access.emplace_back(drop_storage, drop.getDatabase(), drop.getTable());
     }
 
     return required_access;
