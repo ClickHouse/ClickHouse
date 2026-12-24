@@ -22,6 +22,7 @@
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeDateTime64.h>
 #include <DataTypes/DataTypeDynamic.h>
+#include <DataTypes/DataTypeEnum.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
@@ -3144,8 +3145,16 @@ private:
             const auto expression_type = removeLowCardinality(expression.node->getResultType());
             const bool is_single_value = values.size() == 1;
             const String function_name = is_single_value ? "equals" : *in_function_name;
+            /// The type of an `Enum` is its whole definition, so the values of a list are written by name.
+            const auto * enum_type = dynamic_cast<const IDataTypeEnum *>(expression_type.get());
+            const bool is_enum_list = enum_type && !is_single_value;
+            if (is_enum_list)
+            {
+                for (auto & value : values)
+                    value = enum_type->castToName(value);
+            }
             /// An integer and a string are written as the literal, the other types need the type of the expression.
-            const bool is_plain_literal = isNativeInteger(expression_type) || isString(expression_type);
+            const bool is_plain_literal = isNativeInteger(expression_type) || isString(expression_type) || is_enum_list;
             /// A literal that is not negative is unsigned.
             if (is_single_value || is_plain_literal)
             {
