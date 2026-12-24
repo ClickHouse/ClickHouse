@@ -1180,7 +1180,7 @@ namespace
 /// input_format_null_as_default is meant to trigger, but a tuple/array/map element has no default of its
 /// own, so there is nothing to substitute and turning the value into 0 is pure information loss.
 ///
-/// SerializationNumber<Float32|Float64>::deserializeTextJSON already maps the `null` literal to
+/// SerializationNumber<BFloat16|Float32|Float64>::deserializeTextJSON already maps the `null` literal to
 /// NaNOrZero<T>(), so it is enough to let the nested serialization consume the value itself.
 bool nullShouldBeReadAsNaN(const IColumn & column)
 {
@@ -1188,7 +1188,7 @@ bool nullShouldBeReadAsNaN(const IColumn & column)
     if (const auto * low_cardinality = typeid_cast<const ColumnLowCardinality *>(col))
         col = low_cardinality->getDictionary().getNestedColumn().get();
 
-    return typeid_cast<const ColumnFloat32 *>(col) || typeid_cast<const ColumnFloat64 *>(col);
+    return typeid_cast<const ColumnBFloat16 *>(col) || typeid_cast<const ColumnFloat32 *>(col) || typeid_cast<const ColumnFloat64 *>(col);
 }
 
 }
