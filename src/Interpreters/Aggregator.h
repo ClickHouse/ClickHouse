@@ -53,6 +53,7 @@ class NativeWriter;
 struct OutputBlockColumns;
 struct ReplicatedRowsGroups;
 class PartitionedRecordBuffer;
+struct SpilledGroupStream;
 
 struct GroupingSetsParams
 {
@@ -227,10 +228,10 @@ public:
                 && (n <= result_bucket_top_k_any_bucket_limit || groups >= result_bucket_top_k_min_groups_per_row * n);
         }
 
-        /// Whether the adaptive aggregation prunes its merge by the top-K of `bucket_top_k` (see
-        /// `AdaptiveTopKPruning`): the count bins bound the ranks from above, which serves a descending
-        /// order only. It prunes under a throw-mode group limit too: the merge checks the limit against the
-        /// groups it builds (see `checkMergedGroupLimit`).
+        /// The bins bound ranks from above, so the merge can prune only when larger ranks win (see
+        /// `AdaptiveTopKPruning`). This includes ascending `min`, whose rank is inverted. A throw-mode
+        /// group limit still allows pruning because the merge checks the groups it builds (see
+        /// `checkMergedGroupLimit`).
         [[nodiscard]] bool adaptiveTopKPrunes() const { return bucket_top_k && !bucket_top_k_ascending; }
 
         /// Whether a frozen producer of the adaptive aggregation may thaw: not with
@@ -496,47 +497,39 @@ public:
         AdaptiveAggregationProducer * adaptive,
         const std::atomic<bool> * is_cancelled = nullptr) const;
 
-    /// Creates the shared state of an adaptive aggregation over `producers` streams: their partition layout, the scope
-    /// of the spill streams when the aggregation may spill, and the count bins of the top-K pruning when the
-    /// aggregation feeds a descending top-K.
+    /// Chooses the partition layout and whether the `producers` streams start thawed (see
+    /// `adaptiveProducersStartThawed`). Sets up the shared spill streams and top-K pruning when needed.
     AdaptiveAggregationSessionPtr createAdaptiveSession(size_t producers) const;
 
-    /// Ends a producer's production when its input ends, whatever its phase. Hands its partitions to the
-    /// session with its count bins when the aggregation prunes by the top-K; the bins take the rows of
-    /// `local_variants`, the producer's own table, as well. A producer that never froze has no bins and hands
-    /// `local_variants` over for the merge to count instead. Adds the rank of the NULL key of its table to
-    /// the session for a top-K (see `AdaptiveTopKNullKey`). Counts the producer toward the verdict of the
-    /// run, and indexes the cells of a single-level table by the partitions of the layout for the merges.
-    /// Every producer with the adaptive context calls it before the finish barrier, so the session holds
-    /// every producer's contribution by the time the last finisher assembles the merge.
+    /// Ends a producer's production when its input ends, whatever its phase. Once the aggregation has written
+    /// to disk, writes `local_variants`, the producer's own table, to disk as well if that is worth a write
+    /// (see `spillAdaptiveTable`). Hands its partitions and any pruning bins to the session. The bins include
+    /// the groups of the last table. A producer without bins, such as one still learning in its first table,
+    /// leaves the merge to include its groups in the bounds.
+    /// Adds the ranks of the NULL key of its tables to the session for a top-K (see `AdaptiveTopKNullKey`).
+    /// Counts the producer toward the verdict of the run, and indexes the cells of a single-level table by
+    /// the partitions of the layout for the merges. Every producer with the adaptive context calls it before
+    /// the finish barrier, so the session holds every producer's contribution by the time the last finisher
+    /// assembles the merge.
     void finishAdaptiveProducer(AggregatedDataVariants & local_variants, AdaptiveAggregationProducer & adaptive) const;
 
     /// Serves a spill request of the memory scheduler for an adaptive producer: writes its staged records to the
-    /// session's spill streams and, if that releases less than `at_least_bytes`, its table to disk. A table on the
-    /// adaptive path is written as over the external-aggregation threshold, and its producer learns again; a table on
-    /// the baseline path is spilled as with the feature off. The staged records go first: the merge reads them back
-    /// unit by unit, while a written table takes the whole merge external. Unlike the writes over the threshold, these
-    /// skip the floor of `adaptive_spill_min_bytes`: the scheduler asks for memory now, in amounts of at least
-    /// `min_bytes_to_spill`, while the floor keeps a query that stays over the threshold from writing on every block.
-    /// Returns the released bytes.
-    size_t spillAdaptiveProducer(
-        AggregatedDataVariants & result, AdaptiveAggregationProducer & adaptive, bool no_more_keys, size_t at_least_bytes) const;
+    /// session's spill streams and, if that releases less than `at_least_bytes`, its table as well (see
+    /// `spillAdaptiveTable`). Unlike the writes over the external-aggregation threshold, these skip the floor of
+    /// `adaptive_spill_min_bytes`: the scheduler asks for memory now, in amounts of at least `min_bytes_to_spill`,
+    /// while the floor keeps a query that stays over the threshold from writing on every block. Returns the
+    /// released bytes.
+    size_t spillAdaptiveProducer(AggregatedDataVariants & result, AdaptiveAggregationProducer & adaptive, size_t at_least_bytes) const;
 
     /// Serves a spill request of the memory scheduler for the staged records that finished producers handed over to the
     /// session (see `AdaptiveAggregationSession::producer_buffers`): writes them all to the session's spill streams and
     /// frees them, while their spills have not ended at the finish barrier. Returns the released bytes.
     size_t spillHandedOverStagedRecords(AdaptiveAggregationSession & shared) const;
 
-    /// Decides once, after the finish barrier and before the merge starts, how the merge uses the top-K it
-    /// feeds. The merge prunes by the count bins where `mergePrunesByTopK` says it can: bucket 0 then takes
-    /// the bound of the NULL key into its own (see `AdaptiveTopKNullKey`), and the buckets are ordered for it
-    /// by their bounds. Otherwise the pruning is dropped, and the tables take the bucket merge only if some
-    /// producer froze (see `AdaptiveAggregationSession::mergesByBuckets`). The threshold that the merge
-    /// threads share (see `AdaptiveTopKThreshold`) is created for every bucket merge but an external one,
-    /// which outputs partial states, and takes a rank of the NULL key before the merge. It settles an
-    /// ascending top-K unless the merge collects the statistics, which need every group.
-    void prepareAdaptiveTopK(
-        AdaptiveAggregationSession & shared, size_t producers, bool external_merge, bool collects_statistics) const;
+    /// The last producer calls this once after the finish barrier. It stops spills of the handed-over
+    /// buffers, chooses the merge strategy and prepares the shared top-K threshold for a bucket merge.
+    /// Runtime dataflow statistics require every group, so they disable pruning and early termination.
+    void prepareAdaptiveMerge(AdaptiveAggregationSession & shared, bool collects_statistics) const;
 
     /// The work above which the states of one group of a merge take the pool together (see `mergeSourceStates`), read
     /// at each group. While the merge has claims of partitions or of buckets left to take, the other workers are busy,
@@ -551,6 +544,10 @@ public:
         const std::atomic<UInt32> * taken = nullptr;
         UInt32 total = 0;
 
+        /// The other use of the pool: a merge unit whose groups have more bytes of large states on disk than this,
+        /// counted before compression, reads them back together with the pool (see `mergeLargeSpilledStatesOnPool`).
+        size_t large_state_bytes = 0;
+
         [[nodiscard]] size_t get() const { return taken && taken->load(std::memory_order_relaxed) >= total ? idle : busy; }
     };
 
@@ -558,11 +555,10 @@ public:
     /// the slots of `bucket`, and converts it, one merge unit at a time, as a step of `task`.
     /// A unit is a run of the bucket's partitions: its records from every producer and the cells of the sources that fall
     /// into it, read through a source's cell index or from its bucket tables, are merged into the destination's bucket
-    /// table, grown for them, which is converted, and the unit's staged records are freed. `data[0]` is
-    /// the destination of `createAdaptiveMergeDestination`: in front of the adaptive sources (see
-    /// `prepareVariantsToMerge`), or with no sources behind it for an external merge. The table is kept, emptied, from
-    /// one unit to the next, and taken over from the slot of the bucket the task merged before, so a task allocates and
-    /// faults in one table instead of one per unit. Each unit creates its states in a fresh arena of the bucket's arena
+    /// table, grown for them, which is converted, and the unit's staged records are freed. `data[0]` is the empty
+    /// destination that `prepareVariantsToMerge` puts in front of the sources. The table is kept, emptied, from one unit
+    /// to the next, and taken over from the slot of the bucket the task merged before, so a task allocates and faults in
+    /// one table instead of one per unit. Each unit creates its states in a fresh arena of the bucket's arena
     /// slot, so the states of a converted unit free with its arena, at once or with the chunk that captured it, and once
     /// the bucket's last unit converted, the slot retires. A unit reads the spill streams of its partitions back a block
     /// at a time and drains each block before the next, so the merge holds the unit's groups instead of all its spilled
@@ -570,7 +566,7 @@ public:
     /// `merged_group_count` receives the number of groups that the merge builds over all the bucket's units, before any
     /// top-K truncation. The groups that the top-K pruning skips, with their unit or with their count bin, add none, and
     /// so do the units that a settled ascending top-K skips. `parallel_merge` tells when the source states of one group
-    /// merge together on the pool (see `mergeSourceStates`).
+    /// merge together on the pool (see `mergeSourceStates`), and when a unit reads large states back on it.
     /// A unit converts into chunks of at most a block (see `adaptive_merge_block_bytes`), whose rows
     /// `adaptiveMergeRowsPerChunk` estimates, and into one chunk for a top-K, whose conversion keeps few
     /// rows, and with the runtime dataflow statistics, which price the chunk of a unit. Joining the small
@@ -606,25 +602,14 @@ public:
     /// states have destructors it first walks all their cells for states to destroy, although every cell is empty.
     void releaseAdaptiveMergeTable(ManyAggregatedDataVariants & data, const AdaptiveMergeTask & task) const;
 
-    /// Ends the sources of an adaptive in-memory merge of `data` once every bucket merged, and frees what the producers
-    /// left: the source tables with their cell indexes and arenas, the staging buffers and the count bins of the top-K
-    /// pruning. Every bucket took the states out of its source cells (a skipped unit leaves those that need no
-    /// destructor), so the source tables stop owning states and their destruction only frees memory. `data` is the
-    /// result of `prepareVariantsToMerge`, which made it the only owner of the source tables. The caller guarantees
-    /// that no merge task reads the sources any more. With many producers the work is spread over the thread pool:
-    /// one thread would otherwise free everything at the end of the query, which with 192 producers takes several
-    /// milliseconds.
+    /// Ends the sources of an adaptive merge of `data` once every bucket merged, and frees what the producers
+    /// left: the source tables with their cell indexes and arenas, the staging buffers, the count bins of the
+    /// top-K pruning. Every bucket took the states out of its source cells (a
+    /// skipped unit leaves those that need no destructor), so the source tables stop owning states and their
+    /// destruction only frees memory. `data` is the result of `prepareVariantsToMerge`, which made it the
+    /// only owner of the source tables. The caller guarantees that no merge task reads the sources any more.
+    /// With many producers the thread pool shares the work of freeing the sources.
     void releaseAdaptiveMergeSources(ManyAggregatedDataVariants & data, AdaptiveAggregationSession & session) const;
-
-    /// The destination of the adaptive merge: an empty two-level variants of the aggregation's method with an arena slot
-    /// per bucket, which holds the arena in which the merge creates the states of the bucket's unit. For a merge that goes
-    /// external because producers wrote tables to disk (on the baseline path, or frozen ones), the staged records
-    /// join the external merge as chunks of aggregate states, the form of a spilled part, which
-    /// `mergeAndConvertAdaptiveBucket` makes with no sources behind the destination.
-    AggregatedDataVariantsPtr createAdaptiveMergeDestination() const;
-
-    /// The header of the blocks of aggregate states that the external aggregation spills and merges.
-    Block getSpilledStatesHeader() const;
 
     /// Holds a throw-mode `max_rows_to_group_by` against the groups of the buckets merged so far: adds
     /// `bucket_groups`, the groups of the bucket just merged, to `merged_groups`, the running total of the
@@ -736,16 +721,10 @@ public:
         bool repeat_dominated;
     };
 
-    /// Records the adaptive verdict of the run in the hash-table statistics when the run measured one (see
-    /// `adaptiveStagingVerdict`). The in-memory merge records it inside `prepareVariantsToMerge`; the external merge
-    /// never reaches that, so its finish path calls this instead.
-    void recordAdaptiveStagingVerdict(const AdaptiveAggregationSession & shared) const;
-
-    /// `adaptive_session` (or nullptr when the adaptive aggregation is off) puts the destination of the adaptive merge
-    /// in front of the tables when the session is engaged. It also gives the adaptive verdict of the run to the
-    /// hash-table statistics. The adaptive bucket merge takes the tables over and leaves `data_variants` empty,
-    /// because it frees them itself (see `releaseAdaptiveMergeSources`). Every other merge shares them with the
-    /// caller, which keeps `data_variants` as it was.
+    /// With an `adaptive_session`, the caller first calls `prepareAdaptiveMerge`. The session supplies
+    /// the run's verdict for the hash-table statistics. A bucket merge puts its destination first and
+    /// takes ownership of the sources, leaving `data_variants` empty (see `releaseAdaptiveMergeSources`).
+    /// Other merges share the tables with the caller and leave `data_variants` unchanged.
     ManyAggregatedDataVariants prepareVariantsToMerge(
         ManyAggregatedDataVariants && data_variants, AdaptiveAggregationSession * adaptive_session) const;
 
@@ -797,7 +776,8 @@ public:
     /// one of the merge's `workers` in the merge work that the producers of `session` estimated, within fixed
     /// bounds, or the upper bound without a session. The caller guarantees that the merge has at least one
     /// worker and that the session's producers have finished. Once the workers run out of work, any group
-    /// above the lower bound takes the pool.
+    /// above the lower bound takes the pool. The limit of a unit for its large states on disk is a worker's share
+    /// of all of them, within a lower bound.
     ParallelMergeThreshold parallelMergeThreshold(const AdaptiveAggregationSession * session, size_t workers) const;
 
     using BucketToChunks = std::map<Int32, AggregatedChunks>;
@@ -878,8 +858,8 @@ private:
     /// key combine into one record (see `AdaptiveRowSelection`).
     std::unique_ptr<const AdaptiveRowSelection> adaptive_row_selection;
     /// Whether every aggregate takes any one row of its group, as `any` does (see
-    /// `AggregateFunctionRowSelection::Kind::AnyRow`). The drain then applies only the record that creates
-    /// a key (see `drainAdaptivePartition`).
+    /// `AggregateFunctionRowSelection::Kind::AnyRow`). The merge then applies only the record that creates
+    /// a key, a staged one (see `drainAdaptivePartition`) or a group of a table (see `takeSpilledStates`).
     bool adaptive_aggregates_take_any_row = false;
     /// The sum of `key_sizes`, from which the staged records take the stored width of a packed key (see
     /// `stagedFixedKeyBytes`).
@@ -890,6 +870,11 @@ private:
     /// `adaptive_state_bytes_per_distinct_input` is non-zero.
     size_t adaptive_distinct_input_aggregate = 0;
     std::vector<size_t> adaptive_parallel_merge_indices;
+
+    /// A spill uses each aggregate's serializer at the current revision. The public state type of
+    /// `groupBitmapOr` is `groupBitmap`, whose version omits the initialization flag. The default version
+    /// of `groupConcat` loses empty strings.
+    VectorWithMemoryTracking<size_t> group_record_state_versions;
 
     /// The tightest top-K skip boundary any aggregation thread has published; shared by the
     /// per-thread heaps of this aggregation (see `SharedTopKBoundary`). Mutable because the
@@ -996,7 +981,16 @@ private:
         return bucket_top_k_extremum_inverted ? ~key : key;
     }
 
+    bool bucketTopKRankNeedsFinalization() const
+    {
+        return bucket_top_k_rank == BucketTopKRank::FinalizedResult || bucket_top_k_rank == BucketTopKRank::Extremum;
+    }
+
     MutableColumnPtr createBucketTopKRankScratch() const;
+
+    /// A top-K by `count` among other aggregates can count first and build the remaining states
+    /// only for the best groups (see `AdaptiveMergeUnit::selectBestGroups`).
+    bool ranksByCountState() const { return params.bucket_top_k && bucket_top_k_rank == BucketTopKRank::CountState; }
 
     /// The smallest rank that a group can have by the aggregate of `Params::bucket_top_k`, where an ascending
     /// top-K settles (see `AdaptiveTopKThreshold`). Set when `Params::bucket_top_k` is.
@@ -1032,6 +1026,9 @@ private:
     /// functions' states in one JIT call plus the rest generically when the query's functions
     /// are compiled, everything generically otherwise.
     void createAggregateStates(AggregateDataPtr & aggregate_data, bool use_compiled_functions) const;
+
+    /// Destroys the states of aggregate functions for one key.
+    void destroyAggregateStates(AggregateDataPtr aggregate_data) const;
 
     /** Call `destroy` methods for states of aggregate functions.
       * Used in the exception handler for aggregation, since RAII in this case is not applicable.
@@ -1237,18 +1234,9 @@ private:
     /// `AggregatedDataVariants::hashTableBufferBytes`).
     bool adaptiveFreezeBoundReached(const AggregatedDataVariants & result) const;
 
-    /// Whether the top-K pruning can take the adaptive merge of an aggregation in which no producer froze (see
-    /// `mergePrunesByTopK`): only where it skips the merge of heavy states.
-    bool adaptiveTopKPrunesWithoutFreeze() const { return params.adaptiveTopKPrunes() && has_heavy_states; }
-
-    /// Whether the merge of a finished aggregation prunes by the top-K of `pruning`: the bounds hold every
-    /// row of the `producers`, and the bucket merge, which alone prunes, runs anyway or pays for itself.
-    bool mergePrunesByTopK(
-        const AdaptiveAggregationSession & shared,
-        const AdaptiveTopKPruning & pruning,
-        size_t producers,
-        bool external_merge,
-        bool collects_statistics) const;
+    /// Skipping the merge of heavy states can justify a bucket merge for pruning alone, even if no
+    /// producer froze or spilled a table (see `prepareAdaptiveMerge`).
+    bool adaptiveTopKPrunesHeavyStates() const { return params.adaptiveTopKPrunes() && has_heavy_states; }
 
     /// Whether a learning table still slices its blocks to freeze exactly at the key-count threshold: until it has
     /// taken more than `adaptive_learning_slicing_row_multiple` times the threshold in rows.
@@ -1257,13 +1245,14 @@ private:
     /// Whether a producer over the external-aggregation threshold holds enough staged records to write them to disk.
     bool adaptiveStagingWorthSpilling(const AdaptiveAggregationProducer & adaptive) const;
 
-    /// Whether writing a learning or frozen table to disk over the external-aggregation threshold frees enough memory:
-    /// a learning table holds the floor of `adaptive_spill_min_bytes` in its tracked memory, a frozen one's states grew
-    /// past the floor since the freeze, in its tracked memory or in its arenas. For a learning table the caller reports
-    /// the thread's unreported allocations to the table's tracker first (see `executeOnBlock`).
+    /// Whether writing a producer's table to disk over the external-aggregation threshold frees enough
+    /// memory: a learning or thawed table grew by the floor of `adaptive_spill_min_bytes` in its tracked
+    /// memory since the last write emptied it, a frozen one's states grew past the floor since the freeze, in
+    /// its tracked memory or in its arenas. For a learning or thawed table the caller reports the thread's
+    /// unreported allocations to the table's tracker first (see `executeOnBlock`).
     bool adaptiveTableWorthSpilling(const AggregatedDataVariants & result, const AdaptiveAggregationProducer & adaptive) const;
 
-    /// The freeze transition: creates the producer's partitions and count bins at its first freeze, flips its phase,
+    /// The freeze transition: creates the producer's partitions and count bins if it has none, flips its phase,
     /// and records the event. Owned here so the mid-block crossing and the between-blocks check perform the identical
     /// transition. The frozen phase takes the table's arena bytes and tracked memory as the bases of its spill guard
     /// (see `adaptiveTableWorthSpilling`), so the caller reports the thread's unreported allocations to the table's
@@ -1289,9 +1278,13 @@ private:
         std::atomic<bool> & is_cancelled) const;
 
     /// The adaptive verdict of a finished run: whether at least half of the producers whose tables froze
-    /// thawed, so that later runs of the same kind should not engage the adaptive aggregation, or nothing
-    /// when the run measured nothing.
+    /// thawed, so that the producers of later runs of the same kind should start thawed (see
+    /// `adaptiveProducersStartThawed`), or nothing when the run measured nothing.
     std::optional<AdaptiveStagingVerdict> adaptiveStagingVerdict(const AdaptiveAggregationSession & shared) const;
+
+    /// Whether the `producers` of a new session start on the baseline path: a prior run of their kind found
+    /// its staged streams repeat-dominated.
+    bool adaptiveProducersStartThawed(size_t producers) const;
 
     /// Whether a frozen producer thaws, checked between blocks: its own staged stream repeats its misses so
     /// much that its table would do better absorbing them in place (see the tuning constants in
@@ -1489,7 +1482,7 @@ private:
     AggregatedChunks mergeAndConvertAdaptiveBucketImpl(
         AggregatedDataVariants & dest,
         Method & dest_method,
-        ManyAggregatedDataVariants & data,
+        std::span<const AggregatedDataVariantsPtr> sources,
         AdaptiveAggregationSession & session,
         AdaptiveMergeTask & task,
         bool final,
@@ -1497,7 +1490,7 @@ private:
         size_t buckets,
         const ParallelMergeThreshold & parallel_merge,
         std::atomic<bool> & is_cancelled,
-        RuntimeDataflowStatisticsCacheUpdaterPtr updater,
+        const RuntimeDataflowStatisticsCacheUpdaterPtr & updater,
         size_t * merged_group_count) const;
 
     /// Drains one partition's records into `table`, only those whose routing hash `filter` takes: every record, those
@@ -1519,91 +1512,27 @@ private:
         RowPointers & records,
         PaddedPODArray<UInt32> & diverged_records) const;
 
-    /// Counts the groups of one partition's argument records into `counting_table`, only those whose routing
-    /// hash `filter` takes: a record adds the rows it stands for to the count its group keeps in the mapped
-    /// value, as a lone `count()` keeps it, and builds no state. A record stands for one row, or for the rows
-    /// that a row selection combined into it (see `AdaptiveRowSelection`).
-    /// `update_candidates(count, key, hash, copy_key)` then takes the grown count by reference, so a tracker
-    /// of the best groups can keep its metadata in the count's high bits. String-like keys point into the
-    /// records, unless `copy_keys`: records read back from a spill go before the counting ends, so the
-    /// counting table copies its new keys into `arena`, and the tracker keeps copies of its own, which
-    /// `copy_key` asks for. Returns how many records it skipped.
-    template <typename Method, bool copy_keys, typename Table, typename Filter, typename UpdateCandidates>
-    requires MapAggregationMethod<Method>
-    size_t countPartitionGroups(
-        Table & counting_table,
-        Arena * arena,
-        const AdaptiveRecordRanges & ranges,
-        const Filter & filter,
-        const UpdateCandidates & update_candidates) const;
-
-    /// Whether the states of a source cell have destructors to run. Where they have none, the cells of a unit that
-    /// goes unread need no visit.
-    bool adaptiveSourceStatesHaveDestructors() const { return !is_simple_count && !all_aggregates_has_trivial_destructor; }
+    /// Whether the states of a producer's table have destructors to run. Where they have none, the cells of a
+    /// merge unit that goes unread need no visit, and neither does a table that went to disk.
+    bool adaptiveStatesHaveDestructors() const { return !is_simple_count && !all_aggregates_has_trivial_destructor; }
 
     /// Destroys the states of a source cell whose group cannot reach the top, and clears the cell's slot.
     void discardAdaptiveSourceState(AggregateDataPtr & place) const;
 
-    /// Takes the source cells of a merge unit that `filter` takes into `table`, and discards the others with their
-    /// states. `for_each_cell(f)` calls `f(key, mapped, hash)` for every source cell of the unit, `mapped` being the slot
-    /// of the cell's states. A cell whose key is new in `table` hands its state over, and an aggregation by a lone
-    /// `count` adds the count. Otherwise the cell's state is to merge into the table's: its place and its slot go to
-    /// `task.places` and `task.source_slots` for `mergeSourceStates`.
-    template <typename Method, typename Table, typename ForEachCell, typename Filter>
-    void adoptSourceCells(Table & table, const ForEachCell & for_each_cell, const Filter & filter, AdaptiveMergeTask & task) const;
+    /// All contributions to the groups of one run of partitions, shared by the count and merge passes.
+    template <typename Method>
+    class AdaptiveMergeUnit;
 
-    /// Takes the NULL keys of the sources of a merge unit into `table` as `adoptSourceCells` takes their
-    /// cells, for a method that keeps the key in a slot of its own (see `keeps_null_key_slot`).
-    /// `for_each_source_table(f)` calls `f(source_table)` for every source table whose slot holds the key.
-    /// The caller calls it after `adoptSourceCells`, which resets `task.places` and `task.source_slots`.
-    template <typename Method, typename Table, typename ForEachSourceTable>
-    void adoptSourceNullKeys(Table & table, const ForEachSourceTable & for_each_source_table, AdaptiveMergeTask & task) const;
-
-    /// Discards the NULL keys of the sources of a merge unit with their states, as `adoptSourceCells`
-    /// discards a cell whose group cannot reach the top. `for_each_source_table` is as for
-    /// `adoptSourceNullKeys`.
-    template <typename Method, typename ForEachSourceTable>
-    void discardSourceNullKeys(const ForEachSourceTable & for_each_source_table) const;
-
-    /// What the first pass of a count-first unit found (see `selectCountFirstBestGroups`).
-    struct CountFirstSelection
-    {
-        /// The groups of the unit, the NULL key included.
-        size_t groups = 0;
-        /// Whether the NULL key is among the best groups.
-        bool keeps_null_key = false;
-    };
-
-    /// The first pass of a count-first unit: counts the unit's groups exactly in `counting_table`, from its
-    /// source cells that `for_each_cell` visits (see `adoptSourceCells`), the records in memory of every
-    /// partition `for_each_in_memory_partition` hands out and the records of every spilled block
-    /// `for_each_spilled_block` reads back, in the count bins `alive_bins` keeps (all bins when null), and
-    /// puts the hashes of its best groups by the count into `task.best_hashes`. The counting table and
-    /// `top_k` copy the string-like keys of spilled records they keep into `arena`. With a descending order
-    /// `top_k` keeps the best groups up to date while they are counted, and an ascending order selects them
-    /// by a pass over the counted groups. Either drops the groups ranked worse than `threshold`.
-    /// `null_key_count`, when set, is the count of the NULL key of the sources (see `adoptSourceNullKeys`), a
-    /// group that the counting table does not hold, and that competes with the counted groups by its count.
-    /// Adds the records the bins skipped to `pruned_records`.
-    template <
-        typename Method,
-        typename Table,
-        typename ForEachCell,
-        typename TopK,
-        typename ForEachInMemoryPartition,
-        typename ForEachSpilledBlock>
-    CountFirstSelection selectCountFirstBestGroups(
-        Table & counting_table,
-        const ForEachCell & for_each_cell,
-        const bool * alive_bins,
-        TopK * top_k,
-        const AdaptiveTopKThreshold & threshold,
-        const ForEachInMemoryPartition & for_each_in_memory_partition,
-        const ForEachSpilledBlock & for_each_spilled_block,
-        std::optional<UInt64> null_key_count,
-        Arena * arena,
-        AdaptiveMergeTask & task,
-        size_t & pruned_records) const;
+    /// Converts a merged unit before releasing its records, updates the top-K threshold and records
+    /// the statistics of its groups. The caller keeps the empty bucket table for the next unit.
+    AggregatedChunks convertAdaptiveUnit(
+        AggregatedDataVariants & dest,
+        const AdaptiveAggregationSession & session,
+        bool final,
+        Int32 bucket,
+        size_t rows_per_chunk,
+        bool may_output_null_key,
+        const RuntimeDataflowStatisticsCacheUpdaterPtr & updater) const;
 
     /// Rebuilds the aggregate arguments of drained argument records of `format` (see `visitStagedRecordFormat`)
     /// into dense columns and applies them to the places of their groups (see `executeStagedArguments`).
@@ -1643,35 +1572,44 @@ private:
         std::span<const PaddedPODArray<UInt32>> slot_records,
         const Columns & arguments) const;
 
-    /// Estimates the work of the selected aggregate states and, when requested, adds the ranks to the
-    /// producer's top-K bins (an `Extremum` rank raises them), or, with `max_count_per_bucket`, raises its largest rank of each bucket, or,
-    /// with `table_threshold`, offers it the rank of every group. The statistics visit the same cells before
-    /// the producer hands its table to the merge.
+    /// The destination of the adaptive merge: an empty two-level variants of the aggregation's method with an
+    /// arena slot per bucket, which holds the arena in which the merge creates the states of the bucket's
+    /// unit.
+    AggregatedDataVariantsPtr createAdaptiveMergeDestination() const;
+
+    /// Before a spill or handover, records the estimated merge work of `table` and, for a top-K, the rank
+    /// of its NULL key in `adaptive`. With `ranks_groups`, the group ranks set a lower bound on the K-th
+    /// rank (see `AdaptiveAggregationSession::top_k_floor`) and update any pruning bins. A producer without
+    /// bins can supply `max_rank_per_bucket` to collect the largest rank in each bucket.
+    void accountAdaptiveTable(
+        AggregatedDataVariants & table,
+        AdaptiveAggregationProducer & adaptive,
+        bool ranks_groups,
+        std::array<UInt64, ADAPTIVE_AGGREGATION_NUM_BUCKETS> * max_rank_per_bucket) const;
+
+    /// Estimates the work of merging the selected states before a table goes to disk or to the merge.
+    /// When requested, updates the producer's bins or per-bucket maxima and offers the ranks of all groups
+    /// to `table_threshold`. A bin sums counts and keeps the best rank for `min` and `max`.
     size_t collectAdaptiveTableStatistics(
         AggregatedDataVariants & variants,
         AdaptiveTopKCountBins * bins,
-        std::array<UInt64, ADAPTIVE_AGGREGATION_NUM_BUCKETS> * max_count_per_bucket,
+        std::array<UInt64, ADAPTIVE_AGGREGATION_NUM_BUCKETS> * max_rank_per_bucket,
         AdaptiveTopKThreshold * table_threshold) const;
     template <typename Method>
     size_t collectAdaptiveTableStatistics(
         Method & method,
         Arena * arena,
         AdaptiveTopKCountBins * bins,
-        std::array<UInt64, ADAPTIVE_AGGREGATION_NUM_BUCKETS> * max_count_per_bucket,
+        std::array<UInt64, ADAPTIVE_AGGREGATION_NUM_BUCKETS> * max_rank_per_bucket,
         AdaptiveTopKThreshold * table_threshold) const;
 
-    /// The rank of the NULL key in `variants`, a producer's table, as `bucketTopKRank` reads it, for a
-    /// method that keeps the NULL key in a slot of its own (see `keeps_null_key_slot`). Nothing for another
-    /// method or for a table without the NULL key.
-    std::optional<UInt64> adaptiveNullKeyRank(AggregatedDataVariants & variants) const;
-
-    /// Adds the groups that the tables of the producers that never froze hold in bucket `bucket` (see
+    /// Adds the groups that the tables of the producers without count bins hold in bucket `bucket` (see
     /// `AdaptiveTopKPruning::isMergeCounted`) to the bucket's `bounds`, finding the bucket's partitions in
     /// their cell indexes by `layout`. It stays out of line: inlined into the bucket merge, its loops change
     /// the register allocation of the merge's hot loops.
     template <typename Method>
     void addMergeCountedTablesToBounds(
-        ManyAggregatedDataVariants & data,
+        std::span<const AggregatedDataVariantsPtr> sources,
         const AdaptivePartitionLayout & layout,
         Int32 bucket,
         const AdaptiveTopKPruning & pruning,
@@ -1688,11 +1626,67 @@ private:
     /// tails of its partitions, which point into those records (see `AdaptivePartitionTails`).
     void spillAdaptiveStagedRecords(AdaptiveAggregationProducer & adaptive) const;
 
-    /// Writes the producer's learning or frozen table to disk as a part of the ordinary external aggregation, then lets
-    /// the producer learn its keys again in an empty single-level table. Called for a table over the
-    /// external-aggregation threshold when the write frees enough memory (see `adaptiveTableWorthSpilling`), and on
-    /// request of the memory scheduler (see `spillAdaptiveProducer`).
-    void spillAdaptiveTable(AggregatedDataVariants & result, AdaptiveAggregationProducer & adaptive, size_t max_temp_file_size) const;
+    /// Writes the groups of a producer's table to the session's spill streams, each with its key and its
+    /// serialized states (see `SpilledGroupRecord`), and frees the table: the producer goes on with an empty
+    /// one. The streams are those of the staged records, one per partition, so the merge stays the adaptive
+    /// one, which reads them back partition by partition. A learning or frozen producer learns its keys
+    /// again, and a thawed one stays on the baseline path. Called over the external-aggregation threshold and
+    /// at the producer's finish when the write frees enough memory (see `adaptiveTableWorthSpilling`), and on
+    /// request of the memory scheduler (see `spillAdaptiveProducer`). The caller guarantees that the table
+    /// has data and that its tracker is the current one; `aggregator_tracker` takes the memory of the write
+    /// (see `switchToOwnTracker`).
+    void spillAdaptiveTable(
+        AggregatedDataVariants & table, AdaptiveAggregationProducer & adaptive, MemoryTracker * aggregator_tracker) const;
+
+    /// Counts the groups written from one table and their uncompressed bytes, including streamed states.
+    struct WrittenGroups
+    {
+        size_t groups = 0;
+        size_t bytes = 0;
+    };
+
+    template <typename Method>
+    auto spilledGroupRecordFormat() const;
+
+    /// Writes the groups of `table`, the table of `adaptive`, to the spill streams of its session (see
+    /// `TableGroupsWriter`).
+    WrittenGroups writeTableGroups(AggregatedDataVariants & table, const AdaptiveAggregationProducer & adaptive) const;
+    template <typename Method>
+    class TableGroupsWriter;
+
+    /// Write and read the states of a group on disk: those of its aggregates one after another, each in its
+    /// version of `group_record_state_versions`.
+    void serializeGroupStates(ConstAggregateDataPtr states, WriteBuffer & out) const;
+    void deserializeGroupStates(AggregateDataPtr states, ReadBuffer & in, Arena * arena) const;
+
+    /// Merges the states of a group on disk into `place`, the slot of the group's key in the table of a merge
+    /// unit. A key that is new there (`inserted`) first gets empty states in `arena`, the arena of the unit. Large
+    /// states can wait in `task` for the pool. A group too large for a batch streams directly from `streamed`.
+    void takeSpilledStates(
+        AggregateDataPtr & place, bool inserted, const SpilledGroupStates & spilled, SpilledGroupStream * streamed, Arena * arena, AdaptiveMergeTask & task) const;
+
+    /// Reads the states of a group back from `in` and merges them into those at `place`.
+    void mergeSpilledStates(AggregateDataPtr place, ReadBuffer & in, Arena * arena, AdaptiveMergeTask & task) const;
+
+    /// Deserializes a batch of large states on the pool and merges them like the states of source tables.
+    void mergeLargeSpilledStatesOnPool(
+        AdaptiveMergeTask & task,
+        const ParallelMergeThreshold & parallel_merge,
+        Arena * arena,
+        std::atomic<bool> & is_cancelled) const;
+
+    /// Drains a block of groups of a spill stream into `table`, only those whose routing hash `filter` takes, as
+    /// `drainAdaptivePartition` drains staged records. The next block overwrites this one, so new string-like
+    /// keys are copied into `arena`. Returns how many groups it skipped.
+    template <typename KeyFormat, typename Table, typename Filter>
+    size_t drainSpilledGroups(
+        const SpilledGroupRecord<KeyFormat> & format,
+        Table & table,
+        Arena * arena,
+        const AdaptiveRecordRanges & ranges,
+        const Filter & filter,
+        AdaptiveMergeTask & task,
+        SpilledGroupStream * streamed) const;
 
     void executeAggregateInstructions(
         Arena * aggregates_pool,
