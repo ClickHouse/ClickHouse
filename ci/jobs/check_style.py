@@ -1547,8 +1547,15 @@ def check_settings_changes_history():
 def check_broken_links_in_diff():
     """The links added by the PR must be reachable. Not run outside of PRs: the merge queue and
     master would only get flaky on unrelated sites going down, as every link was checked in its PR."""
+    from ci.praktika.settings import Settings
+
     info = Info()
     if info.pr_number <= 0:
+        return ""
+    # A private sync PR re-runs this on a copy of a public PR whose links were already
+    # checked, and the style container cannot read the private bucket's diff. Skip it there.
+    if "private" in (Settings.S3_ARTIFACT_BUCKET or ""):
+        print("Private sync workflow; added links were already checked upstream, skipping")
         return ""
     return check_pr_links()
 
