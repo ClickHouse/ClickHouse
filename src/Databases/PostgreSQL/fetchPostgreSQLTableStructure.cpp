@@ -57,7 +57,7 @@ DataTypePtr wrapInArrays(DataTypePtr type, Int64 dimensions)
 
 
 template<typename T>
-std::set<String> fetchPostgreSQLTablesList(T & tx, const String & postgres_schema)
+std::set<String> fetchPostgreSQLTablesList(T & tx, const String & postgres_schema, bool with_schema_name)
 {
     Names schemas;
     boost::split(schemas, postgres_schema, [](char c){ return c == ','; });
@@ -65,7 +65,7 @@ std::set<String> fetchPostgreSQLTablesList(T & tx, const String & postgres_schem
         boost::trim(key);
 
     std::set<std::string> tables;
-    if (schemas.size() <= 1)
+    if (!with_schema_name && schemas.size() <= 1)
     {
         std::string query = fmt::format(
             "SELECT tablename FROM pg_catalog.pg_tables WHERE schemaname = {}",
@@ -77,11 +77,17 @@ std::set<String> fetchPostgreSQLTablesList(T & tx, const String & postgres_schem
         return tables;
     }
 
-    /// We add schema to table name only in case of multiple schemas for the whole database engine.
-    /// Because there is no need to add it if there is only one schema.
-    /// If we add schema to table name then table can be accessed only this way: database_name.`schema_name.table_name`
+    if (postgres_schema.empty())
+        schemas = {"public"};
+
+    /// Qualify table names with the schema when multiple schemas are selected or when the caller
+    /// expects `schema.table` names (e.g. non-empty `materialized_postgresql_schema_list`).
+    /// Such tables are accessed as database_name.`schema_name.table_name`.
     for (const auto & schema : schemas)
     {
+        if (schema.empty())
+            continue;
+
         std::string query = fmt::format(
             "SELECT tablename FROM pg_catalog.pg_tables WHERE schemaname = {}",
             quoteStringPostgreSQL(schema));
@@ -619,10 +625,10 @@ PostgreSQLTableStructure fetchPostgreSQLTableStructure(
 std::set<String> fetchPostgreSQLTablesList(pqxx::work & tx, const String & postgres_schema);
 
 template
-std::set<String> fetchPostgreSQLTablesList(pqxx::ReadTransaction & tx, const String & postgres_schema);
+std::set<String> fetchPostgreSQLTablesList(pqxx::ReadTransaction & tx, const String & postgres_schema, bool with_schema_name);
 
 template
-std::set<String> fetchPostgreSQLTablesList(pqxx::nontransaction & tx, const String & postgres_schema);
+std::set<String> fetchPostgreSQLTablesList(pqxx::nontransaction & tx, const String & postgres_schema, bool with_schema_name);
 
 }
 

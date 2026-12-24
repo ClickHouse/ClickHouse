@@ -1400,7 +1400,8 @@ std::set<String> PostgreSQLReplicationHandler::fetchRequiredTables(const std::se
 
                 {
                     pqxx::nontransaction tx(connection.getRef());
-                    result_tables = fetchPostgreSQLTablesList(tx, schema_list.empty() ? postgres_schema : schema_list);
+                    result_tables = fetchPostgreSQLTablesList(
+                        tx, schema_list.empty() ? postgres_schema : schema_list, /* with_schema_name */ !schema_list.empty());
                 }
 
                 /// The tables of the PostgreSQL schema that do not have nested tables are not replicated:
@@ -1528,7 +1529,8 @@ std::set<String> PostgreSQLReplicationHandler::fetchRequiredTables(const std::se
             /// startSynchronization method.
             {
                 pqxx::nontransaction tx(connection.getRef());
-                result_tables = fetchPostgreSQLTablesList(tx, schema_list.empty() ? postgres_schema : schema_list);
+                result_tables = fetchPostgreSQLTablesList(
+                    tx, schema_list.empty() ? postgres_schema : schema_list, /* with_schema_name */ !schema_list.empty());
 
                 std::string tables_string;
                 for (const auto & table : result_tables)

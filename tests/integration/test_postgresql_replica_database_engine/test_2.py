@@ -593,6 +593,68 @@ def test_database_with_multiple_non_default_schemas_2(started_cluster):
     )
 
 
+@pytest.mark.parametrize("schema_name", ["public", "single_schema"])
+def test_database_with_single_schema_in_schema_list(started_cluster, schema_name):
+    cursor = pg_manager.get_db_cursor()
+    table_name = "postgresql_replica_0"
+    qualified_name = f"{schema_name}.{table_name}"
+
+    if schema_name == "public":
+        clickhouse_postgres_db = "postgres_database"
+    else:
+        clickhouse_postgres_db = "clickhouse_postgres_db_single"
+        create_postgres_schema(cursor, schema_name)
+        pg_manager.create_clickhouse_postgres_db(
+            database_name=clickhouse_postgres_db,
+            schema_name=schema_name,
+            postgres_database="postgres_database",
+        )
+
+    create_postgres_table_with_schema(cursor, schema_name, table_name)
+    pg_manager.execute(
+        f'INSERT INTO "{schema_name}"."{table_name}" VALUES (1, 10), (2, 20)'
+    )
+
+    pg_manager.create_materialized_db(
+        ip=started_cluster.postgres_ip,
+        port=started_cluster.postgres_port,
+        settings=[
+            f"materialized_postgresql_schema_list = '{schema_name}'",
+        ],
+    )
+
+    check_tables_are_synchronized(
+        instance,
+        table_name,
+        schema_name=schema_name,
+        postgres_database=clickhouse_postgres_db,
+    )
+    assert instance.query("SHOW TABLES FROM test_database") == f"{qualified_name}\n"
+
+    pg_manager.execute(f'INSERT INTO "{schema_name}"."{table_name}" VALUES (3, 30)')
+    pg_manager.execute(
+        f'UPDATE "{schema_name}"."{table_name}" SET value = 200 WHERE key = 2'
+    )
+    pg_manager.execute(f'DELETE FROM "{schema_name}"."{table_name}" WHERE key = 1')
+
+    check_tables_are_synchronized(
+        instance,
+        table_name,
+        schema_name=schema_name,
+        postgres_database=clickhouse_postgres_db,
+    )
+
+    instance.restart_clickhouse()
+    assert instance.query("SHOW TABLES FROM test_database") == f"{qualified_name}\n"
+    pg_manager.execute(f'INSERT INTO "{schema_name}"."{table_name}" VALUES (4, 40)')
+    check_tables_are_synchronized(
+        instance,
+        table_name,
+        schema_name=schema_name,
+        postgres_database=clickhouse_postgres_db,
+    )
+
+
 if __name__ == "__main__":
     cluster.start()
     input("Cluster created, press any key to destroy...")
