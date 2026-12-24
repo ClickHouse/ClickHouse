@@ -8,6 +8,7 @@ DROP TABLE IF EXISTS t_variant_values_array;
 DROP TABLE IF EXISTS t_variant_values_tuple;
 DROP TABLE IF EXISTS t_variant_values_map;
 DROP TABLE IF EXISTS t_variant_values_nested;
+DROP TABLE IF EXISTS t_variant_values_nested_dynamic;
 
 -- Scalars were already stored in the right alternative.
 CREATE TABLE t_variant_values_scalar (id UInt8, v Variant(Date, UInt64)) ENGINE = MergeTree ORDER BY id;
@@ -33,11 +34,18 @@ CREATE TABLE t_variant_values_nested (id UInt8, v Variant(Tuple(Variant(Date, UI
 INSERT INTO t_variant_values_nested VALUES (1, tuple(CAST(toUInt64(20000) AS Variant(Date, UInt64))));
 SELECT id, variantType(v), v FROM t_variant_values_nested ORDER BY id;
 
+-- The same when another alternative contains `Dynamic`, so the `Variant` has a dynamic structure.
+SET allow_suspicious_variant_types = 1;
+CREATE TABLE t_variant_values_nested_dynamic (id UInt8, v Variant(Tuple(Dynamic), Tuple(Variant(Date, UInt64)))) ENGINE = MergeTree ORDER BY id;
+INSERT INTO t_variant_values_nested_dynamic VALUES (1, tuple(CAST(toUInt64(20000) AS Variant(Date, UInt64))));
+SELECT id, variantType(v), v FROM t_variant_values_nested_dynamic ORDER BY id;
+
 DROP TABLE t_variant_values_scalar;
 DROP TABLE t_variant_values_array;
 DROP TABLE t_variant_values_tuple;
 DROP TABLE t_variant_values_map;
 DROP TABLE t_variant_values_nested;
+DROP TABLE t_variant_values_nested_dynamic;
 
 -- Where no alternative has the exact type of the value, a boolean literal is converted as before, to `true` and not to `1`.
 CREATE TABLE t_variant_values_bool (id UInt8, v Variant(String), a Variant(Array(String))) ENGINE = Memory;
