@@ -709,6 +709,23 @@ bool fillDependency(QueryPlanCacheDependency & dep, const StoragePtr & storage, 
         return false;
     }
 
+    /// A column of type `AggregateFunction(flameGraph, ...)` gets into the headers of the cached plan, and
+    /// deserializing such a type on a hit creates the aggregate function, which checks the `INTROSPECTION`
+    /// grant and `allow_introspection_functions` (see `mentionsAggregateFunctionCheckingAccessOnCreate`).
+    /// The ordinary planning takes the type from the table and creates no function, so a hit would throw
+    /// for a query, such as `SELECT count()`, that succeeds without the cache. A change of the column
+    /// types changes the metadata version, so a hit does not need to repeat this check.
+    for (const auto & column : metadata->getColumns())
+    {
+        if (mentionsAggregateFunctionCheckingAccessOnCreate(column.type->getName()))
+        {
+            LOG_DEBUG(getLogger("QueryPlanCache"),
+                "Not caching plan: the type of column {} of {}.{} creates an aggregate function that checks access rights",
+                column.name, dep.database, dep.table);
+            return false;
+        }
+    }
+
     dep.row_policy_hash = row_policy_info.hash;
     /// Only an expanded view has no plan leaf of its own and is therefore reported as a view in the
     /// query-log access info; a materialized view is read like an ordinary table.
