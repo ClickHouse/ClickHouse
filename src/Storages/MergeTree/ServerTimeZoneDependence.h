@@ -26,8 +26,10 @@ struct StorageInMemoryMetadata;
   * (`fromUnixTimestamp(number, format)`), at the time when a constant expression is calculated, and inside a lambda.
   * So the answer is conservative, and it is made of the definition as it is written, not of the calculated expression:
   * every function can depend on the time zone, except
-  * - the functions of a short list that do not look at a calendar whatever their arguments are (arithmetic, hash
-  *   functions, conversions to numbers, a few functions of strings), and the aggregate functions of a short list;
+  * - the functions of a short list that do not look at a calendar whatever their arguments are (the hash functions
+  *   and the functions that take a part of a composite value), and the aggregate functions of a short list;
+  * - the functions of another short list (arithmetic, conversions to numbers, a few functions of strings) if nothing
+  *   that they calculate with is a date or a time: `date + time_of_day` is a moment in the time zone of the server;
   * - a function of dates and times whose last argument is a constant that names a time zone:
   *   `toYYYYMM(time, 'America/New_York')`. These functions are a list as well: `concat(time, 'UTC')` is not one of them.
   * The arguments of these functions are looked at as well, and so is the expression of an `ALIAS` column

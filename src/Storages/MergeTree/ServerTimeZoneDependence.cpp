@@ -5,12 +5,7 @@
 #include <AggregateFunctions/Combinators/IAggregateFunctionCombinator.h>
 #include <Core/Field.h>
 #include <Core/NamesAndTypes.h>
-#include <DataTypes/DataTypeArray.h>
-#include <DataTypes/DataTypeLowCardinality.h>
-#include <DataTypes/DataTypeMap.h>
-#include <DataTypes/DataTypeNullable.h>
-#include <DataTypes/DataTypeTuple.h>
-#include <DataTypes/TimezoneMixin.h>
+#include <DataTypes/IDataType.h>
 #include <Functions/FunctionFactory.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
@@ -20,8 +15,8 @@
 #include <Common/DateLUT.h>
 #include <Common/DateLUTImpl.h>
 #include <Common/quoteString.h>
-#include <Common/typeid_cast.h>
 
+#include <algorithm>
 #include <string_view>
 #include <unordered_set>
 
@@ -34,50 +29,38 @@ namespace DB
 namespace
 {
 
-/// The functions that do not look at a calendar whatever the types of their arguments are. A function of a `DateTime`
-/// is here only if it takes the value as the number that it is: `toUInt32(time)`, `cityHash64(time)`, `time + 1`.
-/// A function that can make a text of a value or a value of a text is not here: `toString`, `concat`, `CAST`.
-const std::unordered_set<std::string_view> functions_without_calendar = {
-    /// Arithmetic. An interval is made by a function that is not here, so `time + INTERVAL 1 MONTH` is not accepted.
-    "plus", "minus", "multiply", "divide", "intDiv", "intDivOrZero", "modulo", "moduloLegacy", "moduloOrZero", "positiveModulo",
-    "negate", "abs", "bitAnd", "bitOr", "bitXor", "bitNot", "bitShiftLeft", "bitShiftRight",
-    /// Hash functions: of the bytes of a string and of the value of a number.
-    "cityHash64", "sipHash64", "sipHash128", "intHash32", "intHash64", "xxHash32", "xxHash64", "xxh3",
-    "murmurHash2_32", "murmurHash2_64", "murmurHash3_32", "murmurHash3_64", "murmurHash3_128", "farmHash64", "farmFingerprint64",
-    "halfMD5", "MD5", "SHA1", "SHA256", "CRC32",
-    /// Conversions to numbers: a string is read as a number, a `Date` and a `DateTime` are the numbers of days and seconds.
-    "toUInt8", "toUInt16", "toUInt32", "toUInt64", "toInt8", "toInt16", "toInt32", "toInt64", "toFloat32", "toFloat64",
-    /// Strings.
-    "lower", "upper", "lowerUTF8", "upperUTF8", "length", "lengthUTF8", "substring", "reverse", "empty", "notEmpty",
-    /// Parts of composite values.
+/// The functions that give the values that they are given. They do not look at a calendar whatever the types
+/// of their arguments are.
+const std::unordered_set<std::string_view> functions_that_keep_values = {
     "tuple", "tupleElement", "arrayElement", "mapKeys", "mapValues", "identity",
 };
 
+/// The hash functions: of the bytes of a string, of the number that a `DateTime` is. They do not look at a calendar
+/// either, and they give a number whatever they are given.
+const std::unordered_set<std::string_view> hash_functions = {
+    "cityHash64", "sipHash64", "sipHash128", "intHash32", "intHash64", "xxHash32", "xxHash64", "xxh3",
+    "murmurHash2_32", "murmurHash2_64", "murmurHash3_32", "murmurHash3_64", "murmurHash3_128", "farmHash64", "farmFingerprint64",
+    "halfMD5", "MD5", "SHA1", "SHA256", "CRC32",
+};
+
+/// The functions that do not look at a calendar if nothing that they calculate with is a date or a time.
+/// With a date or a time they can: `date + time_of_day` is the moment of that day in the time zone of the server,
+/// and `time + INTERVAL 1 MONTH` is a month later by the calendar. So they are accepted only for numbers and strings,
+/// see `isFreeOfDatesAndTimes`. A function that can make a text of any value or a value of a text is not here at all:
+/// `toString`, `concat`, `CAST`.
+const std::unordered_set<std::string_view> functions_of_numbers_and_strings = {
+    "plus", "minus", "multiply", "divide", "intDiv", "intDivOrZero", "modulo", "moduloLegacy", "moduloOrZero", "positiveModulo",
+    "negate", "abs", "bitAnd", "bitOr", "bitXor", "bitNot", "bitShiftLeft", "bitShiftRight",
+    "toUInt8", "toUInt16", "toUInt32", "toUInt64", "toInt8", "toInt16", "toInt32", "toInt64", "toFloat32", "toFloat64",
+    "lower", "upper", "lowerUTF8", "upperUTF8", "length", "lengthUTF8", "substring", "reverse", "empty", "notEmpty",
+};
+
 /// The aggregate functions whose states keep the values as they are, or counts and sums of them.
-const std::unordered_set<std::string_view> aggregate_functions_without_calendar = {
+const std::unordered_set<std::string_view> aggregate_functions_that_keep_values = {
     "count", "sum", "sumWithOverflow", "min", "max", "avg", "any", "anyLast", "argMin", "argMax",
     "uniq", "uniqExact", "uniqCombined", "uniqCombined64", "uniqHLL12", "groupArray", "groupUniqArray",
     "quantile", "quantiles", "quantileExact", "quantileTDigest", "quantileTiming", "median",
 };
-
-bool isAggregateFunctionWithoutCalendar(String name)
-{
-    const auto & aggregate_functions = AggregateFunctionFactory::instance();
-    if (!aggregate_functions.isAggregateFunctionName(name))
-        return false;
-
-    /// `sumIf`, `uniqExactState`, `argMaxIfState`.
-    while (true)
-    {
-        if (aggregate_functions_without_calendar.contains(aggregate_functions.getCanonicalNameIfAny(name)))
-            return true;
-
-        const auto combinator = AggregateFunctionCombinatorFactory::instance().tryFindSuffix(name);
-        if (!combinator)
-            return false;
-        name.resize(name.size() - combinator->getName().size());
-    }
-}
 
 /// The functions of dates and times that take a time zone as their last argument. If it is there, the function takes
 /// this time zone, not the one of the server. A string that names a time zone is not enough to tell it:
@@ -90,6 +73,25 @@ const std::unordered_set<std::string_view> functions_with_time_zone_argument = {
     "toStartOfHour", "toStartOfDay", "toStartOfWeek", "toStartOfMonth", "toStartOfQuarter", "toStartOfYear", "toStartOfISOYear",
     "toStartOfInterval", "dateTrunc", "formatDateTime",
 };
+
+bool isAggregateFunctionThatKeepsValues(String name)
+{
+    const auto & aggregate_functions = AggregateFunctionFactory::instance();
+    if (!aggregate_functions.isAggregateFunctionName(name))
+        return false;
+
+    /// `sumIf`, `uniqExactState`, `argMaxIfState`.
+    while (true)
+    {
+        if (aggregate_functions_that_keep_values.contains(aggregate_functions.getCanonicalNameIfAny(name)))
+            return true;
+
+        const auto combinator = AggregateFunctionCombinatorFactory::instance().tryFindSuffix(name);
+        if (!combinator)
+            return false;
+        name.resize(name.size() - combinator->getName().size());
+    }
+}
 
 bool isLiteralWithTimeZone(const ASTPtr & ast)
 {
@@ -121,59 +123,120 @@ String getCanonicalName(const ASTFunction & function)
     return functions.getCanonicalNameIfAny(functions.getAliasToOrName(function.name));
 }
 
-/// What a type has of dates and times, also inside a composite type.
+/** What a type has of dates and times. It is told by the name of the type, so that a date or a time is found inside
+  * any type that can have one (`Nullable`, `Array`, `Tuple`, `Map`, `Variant`, the argument of an aggregate function),
+  * and nothing here has to know all such types. A name that only looks like one (a value of an `Enum`) counts too.
+  */
 struct DatesAndTimesInType
 {
-    bool date = false;
+    /// `Date`, `Date32`, `Time`, `Time64`.
+    bool date_or_time_of_day = false;
+    /// `DateTime`, `DateTime64`.
+    bool moment = false;
     /// A `DateTime` or a `DateTime64` that does not name its time zone.
     bool moment_without_time_zone = false;
+
+    [[nodiscard]] bool any() const { return date_or_time_of_day || moment; }
 };
 
-void findDatesAndTimesInType(const DataTypePtr & type, DatesAndTimesInType & res)
+DatesAndTimesInType findDatesAndTimesInType(const DataTypePtr & type)
 {
-    if (const auto * with_time_zone = dynamic_cast<const TimezoneMixin *>(type.get()))
+    const String name = type->getName();
+
+    /// A value of such a type can be of any type.
+    if (name.contains("Dynamic") || name.contains("JSON") || name.contains("Object"))
+        return {.date_or_time_of_day = true, .moment = true, .moment_without_time_zone = true};
+
+    static constexpr std::string_view date = "Date";
+    static constexpr std::string_view time = "Time";
+    static constexpr std::string_view date_time = "DateTime";
+
+    DatesAndTimesInType res;
+
+    for (size_t pos = name.find(date); pos != String::npos; pos = name.find(date, pos + 1))
     {
-        res.moment_without_time_zone |= !with_time_zone->hasExplicitTimeZone();
+        if (name.compare(pos, date_time.size(), date_time) != 0)
+        {
+            res.date_or_time_of_day = true;
+            continue;
+        }
+
+        res.moment = true;
+
+        /// `DateTime`, `DateTime('UTC')`, `DateTime64(3)`, `DateTime64(3, 'UTC')`: the time zone is the argument in quotes.
+        size_t end = pos + date_time.size();
+        if (name.compare(end, 2, "64") == 0)
+            end += 2;
+
+        bool has_time_zone = false;
+        if (end < name.size() && name[end] == '(')
+        {
+            const size_t closing = name.find(')', end);
+            const size_t quote = name.find('\'', end);
+            has_time_zone = quote != String::npos && closing != String::npos && quote < closing;
+        }
+        res.moment_without_time_zone |= !has_time_zone;
     }
-    else if (isDateOrDate32(type))
+
+    /// `Time`, `Time64`: not the second half of `DateTime`.
+    for (size_t pos = name.find(time); pos != String::npos; pos = name.find(time, pos + 1))
     {
-        res.date = true;
+        if (pos < date.size() || name.compare(pos - date.size(), date.size(), date) != 0)
+            res.date_or_time_of_day = true;
     }
-    else if (const auto * nullable = typeid_cast<const DataTypeNullable *>(type.get()))
+
+    return res;
+}
+
+/// The type of a column or of a subcolumn (`tuple.element`, `json.path`) that an identifier names, if it names one.
+DataTypePtr tryGetTypeOfIdentifier(const ASTIdentifier & identifier, const ColumnsDescription & columns)
+{
+    const auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, identifier.name());
+    return column ? column->type : nullptr;
+}
+
+/** Whether nothing in the expression is a date or a time: it is made of the columns without dates and times in their
+  * types, of constants and of the functions which give no date and no time of such arguments.
+  * What an identifier names is not always known (an alias of the query of a projection): it can be a date then.
+  */
+bool isFreeOfDatesAndTimes(const ASTPtr & ast, const ColumnsDescription & columns, std::unordered_set<String> & visited_aliases)
+{
+    if (const auto * function = ast->as<ASTFunction>())
     {
-        findDatesAndTimesInType(nullable->getNestedType(), res);
+        const String name = getCanonicalName(*function);
+
+        /// A number, whatever its arguments are.
+        if (hash_functions.contains(name))
+            return true;
+
+        if (!functions_of_numbers_and_strings.contains(name) && !functions_that_keep_values.contains(name))
+            return false;
     }
-    else if (const auto * low_cardinality = typeid_cast<const DataTypeLowCardinality *>(type.get()))
+    else if (const auto * identifier = ast->as<ASTIdentifier>())
     {
-        findDatesAndTimesInType(low_cardinality->getDictionaryType(), res);
+        const auto type = tryGetTypeOfIdentifier(*identifier, columns);
+        if (!type || findDatesAndTimesInType(type).any())
+            return false;
+
+        /// The expression of an `ALIAS` column is converted to the type of the column, which has no dates and times.
+        const auto * column = columns.tryGet(identifier->name());
+        if (column && column->default_desc.kind == ColumnDefaultKind::Alias && column->default_desc.expression
+            && visited_aliases.emplace(column->name).second
+            && !isFreeOfDatesAndTimes(column->default_desc.expression, columns, visited_aliases))
+            return false;
     }
-    else if (const auto * array = typeid_cast<const DataTypeArray *>(type.get()))
-    {
-        findDatesAndTimesInType(array->getNestedType(), res);
-    }
-    else if (const auto * tuple = typeid_cast<const DataTypeTuple *>(type.get()))
-    {
-        for (const auto & element : tuple->getElements())
-            findDatesAndTimesInType(element, res);
-    }
-    else if (const auto * map = typeid_cast<const DataTypeMap *>(type.get()))
-    {
-        findDatesAndTimesInType(map->getKeyType(), res);
-        findDatesAndTimesInType(map->getValueType(), res);
-    }
+
+    return std::ranges::all_of(
+        ast->children, [&](const ASTPtr & child) { return !child || isFreeOfDatesAndTimes(child, columns, visited_aliases); });
 }
 
 bool mentionsColumnWithMomentWithoutTimeZone(const ASTPtr & ast, const ColumnsDescription & columns)
 {
     if (const auto * identifier = ast->as<ASTIdentifier>())
     {
-        if (const auto * column = columns.tryGet(identifier->name()))
-        {
-            DatesAndTimesInType in_type;
-            findDatesAndTimesInType(column->type, in_type);
-            if (in_type.moment_without_time_zone)
-                return true;
-        }
+        const auto type = tryGetTypeOfIdentifier(*identifier, columns);
+        if (!type || findDatesAndTimesInType(type).moment_without_time_zone)
+            return true;
     }
 
     return std::ranges::any_of(
@@ -192,13 +255,12 @@ bool conversionToTypeOfColumnCanDependOnServerTimeZone(const ColumnDescription &
     /// Another column of the same type: nothing is converted.
     if (const auto * identifier = expression->as<ASTIdentifier>())
     {
-        const auto * source = columns.tryGet(identifier->name());
-        if (source && source->type->equals(*column.type))
+        const auto type = tryGetTypeOfIdentifier(*identifier, columns);
+        if (type && type->equals(*column.type))
             return false;
     }
 
-    DatesAndTimesInType in_type;
-    findDatesAndTimesInType(column.type, in_type);
+    const auto in_type = findDatesAndTimesInType(column.type);
 
     /// Something becomes a moment in the time zone of the server.
     if (in_type.moment_without_time_zone)
@@ -206,7 +268,7 @@ bool conversionToTypeOfColumnCanDependOnServerTimeZone(const ColumnDescription &
 
     /// A string is read as a date in no time zone. A number can be a number of seconds since the epoch,
     /// and a moment has its date in a time zone.
-    if (in_type.date)
+    if (in_type.date_or_time_of_day)
     {
         const auto * literal = expression->as<ASTLiteral>();
         return !literal || literal->value.getType() != Field::Types::String;
@@ -250,8 +312,17 @@ public:
                 return {};
             }
 
-            if (!functions_without_calendar.contains(name) && !isAggregateFunctionWithoutCalendar(function->name))
+            if (functions_of_numbers_and_strings.contains(name))
+            {
+                std::unordered_set<String> visited_aliases_of_function;
+                if (!isFreeOfDatesAndTimes(ast, columns, visited_aliases_of_function))
+                    return fmt::format("{} of dates or times", describeFunction(*function));
+            }
+            else if (!functions_that_keep_values.contains(name) && !hash_functions.contains(name)
+                && !isAggregateFunctionThatKeepsValues(function->name))
+            {
                 return describeFunction(*function);
+            }
         }
         else if (const auto * identifier = ast->as<ASTIdentifier>())
         {

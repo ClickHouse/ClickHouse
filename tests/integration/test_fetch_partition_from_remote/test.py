@@ -102,6 +102,8 @@ def test_partition_key_with_hidden_time_zone(start_cluster):
         ("of_number", "v UInt64", "fromUnixTimestamp(v, '%Y%m%d')", "1796086800", True),
         # A string that names a time zone, which is not an argument for a time zone.
         ("of_text", "v DateTime", "concat(v, 'UTC')", "1796086800", True),
+        # A date and a time of day make a moment of that day in the time zone of the server.
+        ("of_date_and_time", "v Date, t Time", "v + t", "'2026-11-15', '12:00:00'", True),
         (
             "of_constant",
             "v UInt64",
@@ -131,11 +133,11 @@ def test_partition_key_with_hidden_time_zone(start_cluster):
 
         destination.query(fetch)
 
-        # The partition key has other values on the two servers.
-        partition = f"SELECT toString({key}) FROM {table}"
-        assert destination.query(partition) != source.query(partition), table
+        # The data part has another partition in the destination table than in the source table.
+        partition_id = f"SELECT _partition_id FROM {table}"
+        assert destination.query(partition_id) != source.query(partition_id), table
         assert destination.query(
-            f"SELECT count() FROM {table} WHERE toString({key}) = ({partition})"
+            f"SELECT count() FROM {table} WHERE ({key}) = (SELECT any({key}) FROM {table})"
         ) == "1\n", table
 
 
@@ -217,6 +219,23 @@ def test_projection_in_the_time_zone_of_the_server(start_cluster):
         "which can depend on the time zone of the server" in error
     )
     assert destination.query("SELECT count() FROM projection_of_typed_alias") == "0\n"
+
+    # The same with a `DateTime` inside another type, which becomes a text.
+    for node in (source, destination):
+        node.query(
+            "CREATE TABLE projection_of_variant_alias (v Variant(DateTime, UInt32), ts String ALIAS v, x UInt64, "
+            "PROJECTION p (SELECT ts, sum(x) GROUP BY ts)) ENGINE = MergeTree ORDER BY x"
+        )
+    source.query(
+        "INSERT INTO projection_of_variant_alias "
+        "SELECT CAST(toDateTime('2026-11-15 12:00:00') AS Variant(DateTime, UInt32)), 1"
+    )
+    error = destination.query_and_get_error(fetch.format(table="projection_of_variant_alias"))
+    assert (
+        "The projection `p` has the conversion of the expression of the column `ts` to its type String, "
+        "which can depend on the time zone of the server" in error
+    )
+    assert destination.query("SELECT count() FROM projection_of_variant_alias") == "0\n"
 
     destination.query(fetch.format(table="projection_of_columns"))
     query = "SELECT x, max(time) FROM projection_of_columns GROUP BY x ORDER BY x"
