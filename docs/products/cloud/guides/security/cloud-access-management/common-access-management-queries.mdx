@@ -1,7 +1,6 @@
 ---
 sidebarTitle: 'Common access management queries'
 title: 'Common access management queries'
-slug: /cloud/security/common-access-management-queries
 description: 'This article shows the basics of defining SQL users and roles and applying those privileges and permissions to databases, tables, rows, and columns.'
 keywords: ['ClickHouse Cloud', 'access management']
 doc_type: 'guide'
@@ -47,7 +46,7 @@ Admin users are assigned the `sql_console_admin` role by default, so nothing cha
 ### Granular access control {#granular-access-control}
 
 <Tip>
-Prefer [cloud-managed database roles](/products/cloud/guides/security/cloud-access-management/manage-custom-roles#manage-database-roles) (beta) to manage database access from the console. `sql-console-role:<email>` roles are not compatible with [JWT authentication](/products/cloud/guides/security/cloud-access-management/jwt-authentication-setup).
+Prefer [cloud-managed database roles](/products/cloud/guides/security/cloud-access-management/manage-custom-roles#manage-database-roles) to manage database access from the console. `sql-console-role:<email>` roles are not compatible with JWT sessions within the SQL console.
 </Tip>
 
 This access control functionality can also be configured manually for user-level granularity. Before assigning the new `sql_console_*` roles to users, SQL console user-specific database roles matching the namespace `sql-console-role:<email>` should be created. For example: 
