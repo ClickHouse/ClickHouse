@@ -1,0 +1,16 @@
+--- An INSERT creates the database with its list of symbols, and waits before it writes the rows
+the list has 10 bytes
+--- Another program writes rows of another table with the symbol of the INSERT
+the rows of the other program	2024-01-03	x
+the list has 10 bytes
+--- The INSERT does not write its rows
+what is left: ./2024.01.03 ./2024.01.03/other ./2024.01.03/other/.d ./2024.01.03/other/s ./sym
+the list has 10 bytes
+the rows of the other program	2024-01-03	x
+--- A new symbol gets the next place in the list, and not the place of the symbol that the rows refer to
+the rows of the other program	2024-01-03	x
+the rows of the third table	2024-01-04	y
+--- The INSERT can be repeated
+the rows of the INSERT	2024-01-01	x
+the rows of the INSERT	2024-01-02	x
+the list has 12 bytes

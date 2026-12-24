@@ -35,11 +35,13 @@ public:
     [[nodiscard]] bool hasChanges() const { return created_file || size_before_changes.has_value(); }
     /// The rows that the file was changed for are written.
     void keepChanges();
-    /// The rows that the file was changed for are not going to be written. A file that was created is removed.
-    /// A file of the symbols of a column is cut back to what it was, as the other files of the column are.
-    /// A list of the database that was there keeps the new names: no row refers to them, and such a list only grows,
-    /// because other programs can refer to its names as soon as they are there.
-    /// Nothing is done if the file has more than this writer has put there. The writer cannot be used after that.
+    /// The rows that the file was changed for are not going to be written.
+    /// A file of the symbols of a column is brought back as the other files of the column are: it is removed
+    /// if it was created, and cut back to what it was otherwise, unless it has more than this writer has put there.
+    /// A list of the database stays as it is, with the new names that no row of this writer refers to, and it stays
+    /// if this writer has created it as well: such a list only grows, because other programs can refer to its names
+    /// as soon as they are in the file, and they can do that without adding names of their own.
+    /// The writer cannot be used after that.
     void undoChanges();
 
     /// The name that the list has at the position, among the names that this writer has seen. Nothing, if there is no such one.
