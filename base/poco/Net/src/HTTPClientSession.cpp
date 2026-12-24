@@ -312,6 +312,9 @@ HTTPClientSession::BodyInfo HTTPClientSession::sendRequestHeaders(HTTPRequest& r
 
 		first_byte_watch.restart();
 
+		if (const auto & check = request.getSendCheck())
+			check();
+
 		std::string header;
 		request.write(header);
 		writeAllRaw(header.data(), static_cast<std::streamsize>(header.size()));

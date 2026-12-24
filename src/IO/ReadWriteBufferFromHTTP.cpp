@@ -172,6 +172,13 @@ void ReadWriteBufferFromHTTP::prepareRequest(Poco::Net::HTTPRequest & request, s
 
     if (!credentials.getUsername().empty())
         credentials.authenticate(request);
+
+    if (http_header_filter)
+        request.setSendCheck([this]
+        {
+            http_header_filter->checkHeaders(headers_to_check);
+            http_header_filter->checkBasicCredentials(credentials);
+        });
 }
 
 std::optional<size_t> ReadWriteBufferFromHTTP::tryGetFileSize()
@@ -342,12 +349,6 @@ ReadWriteBufferFromHTTP::CallResult ReadWriteBufferFromHTTP::callImpl(
 {
     if (remote_host_filter)
         remote_host_filter->checkURL(current_uri);
-
-    if (http_header_filter)
-    {
-        http_header_filter->checkHeaders(headers_to_check);
-        http_header_filter->checkBasicCredentials(credentials);
-    }
 
     Poco::Net::HTTPRequest request(method_, current_uri.getPathAndQuery(), Poco::Net::HTTPRequest::HTTP_1_1);
     prepareRequest(request, range, with_request_body);

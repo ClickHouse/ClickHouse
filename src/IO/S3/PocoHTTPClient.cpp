@@ -359,9 +359,6 @@ std::shared_ptr<Aws::Http::HttpResponse> PocoHTTPClient::MakeRequest(
 {
     try
     {
-        if (http_header_filter)
-            http_header_filter->checkHeaders(headers_to_check);
-
         auto response = Aws::MakeShared<PocoHTTPResponse>("PocoHTTPClient", request);
         makeRequestInternal(*request, response, readLimiter, writeLimiter);
         return response;
@@ -749,6 +746,9 @@ void PocoHTTPClient::makeRequestInternalImpl(
                     poco_request.set(boost::algorithm::to_lower_copy(header.name), String(header.value));
                 }
             }
+
+            if (http_header_filter)
+                poco_request.setSendCheck([this] { http_header_filter->checkHeaders(headers_to_check); });
 
             const Poco::Net::HTTPHeaderLimits response_header_limits{
                 .fields = static_cast<int>(http_max_fields),

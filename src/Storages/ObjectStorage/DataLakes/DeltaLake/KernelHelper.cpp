@@ -207,7 +207,7 @@ public:
 
     [[nodiscard]] ::ExclusiveEngineBuilder * createBuilder() const override
     {
-        /// The object store of the kernel does not send its requests through `PocoHTTPClient::MakeRequest`, which checks
+        /// The object store of the kernel does not send its requests through `PocoHTTPClient`, whose requests check
         /// the headers of the client against the current `http_forbid_headers`.
         const auto client = object_storage->getS3StorageClient();
         const auto & client_configuration = client->getClientConfiguration();

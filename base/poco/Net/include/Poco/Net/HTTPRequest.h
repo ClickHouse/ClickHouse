@@ -20,7 +20,9 @@
 
 #include "Poco/Net/HTTPMessage.h"
 #include "Poco/Net/Net.h"
+#include <functional>
 #include <string_view>
+#include <utility>
 
 
 namespace Poco
@@ -164,6 +166,13 @@ namespace Net
         bool getSuppressKeepAliveHeader() const;
         /// Returns true if the `Keep-Alive` request header is suppressed for this request.
 
+        void setSendCheck(std::function<void()> check);
+        /// Sets a check that HTTPClientSession::sendRequestHeaders calls right before
+        /// the request is written. An exception from it refuses the request.
+
+        const std::function<void()> & getSendCheck() const;
+        /// Returns the check set by setSendCheck(), empty if none.
+
     protected:
         void getCredentials(const std::string & header, std::string & scheme, std::string & authInfo) const;
         /// Returns the authentication scheme and additional authentication
@@ -187,6 +196,7 @@ namespace Net
         std::string _method;
         std::string _uri;
         bool _suppress_keep_alive_header = false;
+        std::function<void()> _send_check;
 
         HTTPRequest(const HTTPRequest &);
         HTTPRequest & operator=(const HTTPRequest &);
@@ -217,6 +227,18 @@ namespace Net
     inline bool HTTPRequest::getSuppressKeepAliveHeader() const
     {
         return _suppress_keep_alive_header;
+    }
+
+
+    inline void HTTPRequest::setSendCheck(std::function<void()> check)
+    {
+        _send_check = std::move(check);
+    }
+
+
+    inline const std::function<void()> & HTTPRequest::getSendCheck() const
+    {
+        return _send_check;
     }
 
 
