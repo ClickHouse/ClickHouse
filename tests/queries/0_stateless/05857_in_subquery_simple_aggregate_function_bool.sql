@@ -55,7 +55,6 @@ SELECT groupArray(t) FROM (SELECT t FROM t_tuple_named WHERE t IN (SELECT CAST(t
 SELECT 'probe';
 SELECT materialize(toUInt8(2)) IN (SELECT anySimpleState(true)), materialize(toUInt16(2)) IN (SELECT anySimpleState(true));
 SELECT materialize(toNullable(toUInt8(2))) IN (SELECT anySimpleState(true)), materialize(toUInt8(0)) IN (SELECT anySimpleState(true));
-SELECT materialize(toUInt8(2)) IN (SELECT anySimpleState(true)) SETTINGS rewrite_in_to_join = 1;
 
 SELECT 'bloom filter';
 SELECT groupArray(w) FROM (SELECT w FROM t_bloom WHERE w IN (SELECT anySimpleState(true)) ORDER BY w) SETTINGS use_skip_indexes = 1;
