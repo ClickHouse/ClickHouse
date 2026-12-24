@@ -252,3 +252,100 @@ def test_drop_database_keeps_replacement_created_during_drop(started_cluster):
 
     node1.query("DROP DATABASE test_race_new SYNC")
     assert keeper_path_count(node1, "test_race") == "0"
+
+
+def test_drop_database_keeps_replacement_created_before_removal(started_cluster):
+    zk_path = "/clickhouse/db/test_race2"
+    replica_path = f"{zk_path}/replicas/s1|r1"
+    replica_query = (
+        f"SELECT value, czxid, version FROM system.zookeeper WHERE path = '{zk_path}/replicas' AND name = 's1|r1'"
+    )
+    failpoint_name = "database_replicated_drop_pause_before_removing_replica"
+
+    # Only ClickHouse Keeper with `CHECK_STAT` can tell a node created again from the node that was read.
+    assert (
+        node1.query(
+            "SELECT has(enabled_feature_flags, 'CHECK_STAT') FROM system.zookeeper_connection WHERE name = 'default'"
+        ).strip()
+        == "1"
+    )
+
+    for node in [node1, node2]:
+        node.query("DROP DATABASE IF EXISTS test_race2 SYNC")
+        node.query("DROP DATABASE IF EXISTS test_race2_new SYNC")
+    node1.query(f"CREATE DATABASE test_race2 ENGINE=Replicated('{zk_path}', 's1', 'r1')")
+
+    results = {}
+    drop_thread = threading.Thread(
+        target=lambda: results.update(drop=node1.query_and_get_answer_with_error("DROP DATABASE test_race2 SYNC"))
+    )
+    zk = started_cluster.get_kazoo_client("zoo1")
+    node1.query(f"SYSTEM ENABLE FAILPOINT {failpoint_name}")
+    try:
+        drop_thread.start()
+        # The drop has marked its replica node dropped and listed its children.
+        node1.query(f"SYSTEM WAIT FAILPOINT {failpoint_name} PAUSE", timeout=60)
+
+        # The replica is removed and another database is created on the same path, shard and replica.
+        node2.query(f"SYSTEM DROP DATABASE REPLICA 'r1' FROM SHARD 's1' FROM ZKPATH '{zk_path}'")
+        node1.query(f"CREATE DATABASE test_race2_new ENGINE=Replicated('{zk_path}', 's1', 'r1')")
+        node1.query("CREATE TABLE test_race2_new.t (x INT) ENGINE=MergeTree ORDER BY x")
+        # Its shutdown removes its `active` node, so its replica node has the children that the drop listed.
+        node1.query("DETACH DATABASE test_race2_new")
+
+        # The replacement gets the version that the drop expects, as a host ID update of `initDatabaseReplica` gives it.
+        value, _ = zk.get(replica_path)
+        zk.set(replica_path, value)
+        assert zk.exists(replica_path).version == 1
+        replica = node1.query(replica_query)
+    finally:
+        node1.query(f"SYSTEM DISABLE FAILPOINT {failpoint_name}")
+        drop_thread.join(timeout=120)
+        zk.stop()
+        zk.close()
+    assert not drop_thread.is_alive()
+    assert results["drop"] == ("", "")
+    assert database_count(node1, "test_race2") == "0"
+
+    # The drop left the replica node and the table metadata of the new database intact.
+    assert node1.query(replica_query) == replica
+    assert node1.query(f"SELECT name FROM system.zookeeper WHERE path = '{zk_path}/metadata'").strip() == "t"
+    node1.query("ATTACH DATABASE test_race2_new")
+    node1.query("CREATE TABLE test_race2_new.t2 (x INT) ENGINE=MergeTree ORDER BY x")
+    assert node1.query("SELECT count() FROM system.tables WHERE database = 'test_race2_new' AND name = 't2'").strip() == "1"
+
+    node1.query("DROP DATABASE test_race2_new SYNC")
+    assert keeper_path_count(node1, "test_race2") == "0"
+
+
+def test_drop_database_removes_replica_when_child_vanishes(started_cluster):
+    zk_path = "/clickhouse/db/test_vanish"
+    failpoint_name = "database_replicated_drop_pause_before_removing_replica"
+
+    node1.query("DROP DATABASE IF EXISTS test_vanish SYNC")
+    node1.query(f"CREATE DATABASE test_vanish ENGINE=Replicated('{zk_path}', 's1', 'r1')")
+
+    results = {}
+    drop_thread = threading.Thread(
+        target=lambda: results.update(drop=node1.query_and_get_answer_with_error("DROP DATABASE test_vanish SYNC"))
+    )
+    zk = started_cluster.get_kazoo_client("zoo1")
+    node1.query(f"SYSTEM ENABLE FAILPOINT {failpoint_name}")
+    try:
+        drop_thread.start()
+        # The drop has marked its replica node dropped and listed its children.
+        node1.query(f"SYSTEM WAIT FAILPOINT {failpoint_name} PAUSE", timeout=60)
+
+        # Stands in for the ephemeral `active` node of an expired session, which Keeper removes on its own.
+        zk.delete(f"{zk_path}/replicas/s1|r1/digest")
+    finally:
+        node1.query(f"SYSTEM DISABLE FAILPOINT {failpoint_name}")
+        drop_thread.join(timeout=120)
+        zk.stop()
+        zk.close()
+    assert not drop_thread.is_alive()
+    assert results["drop"] == ("", "")
+    assert database_count(node1, "test_vanish") == "0"
+
+    # The drop removed the replica and, as the last replica, the database path.
+    assert keeper_path_count(node1, "test_vanish") == "0"

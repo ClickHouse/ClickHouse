@@ -145,6 +145,7 @@ namespace FailPoints
     extern const char database_replicated_drop_before_removing_keeper_failed[];
     extern const char database_replicated_drop_after_removing_keeper_failed[];
     extern const char database_replicated_drop_pause_before_marking_replica[];
+    extern const char database_replicated_drop_pause_before_removing_replica[];
     extern const char database_replicated_force_metadata_digest_check[];
     extern const char database_replicated_pause_after_reading_log_pointer[];
     extern const char database_replicated_pause_after_snapshot_identity_check[];
@@ -2800,6 +2801,7 @@ void DatabaseReplicated::drop(ContextPtr context_)
     while (true)
     {
         String replica_host_id;
+        /// `DROPPED` is final: only a drop writes it before removing the node, and no database can use such a node again
         if (!current_zookeeper->tryGet(replica_path, replica_host_id, &replica_stat)
             || (replica_host_id != DROPPED_MARK && getDatabaseUUIDFromHostID(replica_host_id) != db_uuid))
         {
@@ -2833,17 +2835,35 @@ void DatabaseReplicated::drop(ContextPtr context_)
 
     /// The replica node has only leaf children, and our mark gave it the version `replica_stat.version + 1`
     bool replica_removed = false;
-    Strings replica_children;
-    if (current_zookeeper->tryGetChildren(replica_path, replica_children) == Coordination::Error::ZOK)
+    while (true)
     {
+        Strings replica_children;
+        if (current_zookeeper->tryGetChildren(replica_path, replica_children) != Coordination::Error::ZOK)
+            break;
+
+        FailPointInjection::pauseFailPoint(FailPoints::database_replicated_drop_pause_before_removing_replica);
+
         Coordination::Requests ops;
         add_check_replica_node(ops);
+        const size_t first_child_op = ops.size();
         for (const auto & child : replica_children)
             ops.emplace_back(zkutil::makeRemoveRequest(zkutil::joinZooKeeperPath(replica_path, child), -1));
         ops.emplace_back(zkutil::makeRemoveRequest(replica_path, replica_stat.version + 1));
         Coordination::Responses responses;
-        replica_removed = current_zookeeper->tryMulti(ops, responses) == Coordination::Error::ZOK;
+        auto code = current_zookeeper->tryMulti(ops, responses);
+        if (code == Coordination::Error::ZOK)
+        {
+            replica_removed = true;
+            break;
+        }
+        /// A listed child can disappear before the removal: the ephemeral `active` node of an expired session
+        size_t failed_op = zkutil::getFailedOpIndex(code, responses);
+        if (code != Coordination::Error::ZNONODE || failed_op < first_child_op || failed_op + 1 >= ops.size())
+            break;
     }
+    if (!replica_removed)
+        LOG_WARNING(log, "Replica {} of database {} was removed or changed in Keeper after it was marked dropped, not removing it",
+            replica_path, getDatabaseName());
     /// TODO it may leave garbage in ZooKeeper if the last node lost connection here
     if (replica_removed && current_zookeeper->tryRemove(zookeeper_path + "/replicas") == Coordination::Error::ZOK)
     {
