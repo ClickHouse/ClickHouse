@@ -24,6 +24,7 @@ public:
 
     const std::string & getPath() const override;
     MetadataStorageType getType() const override;
+    void syncMetadataFile(const std::string & path) override;
     std::string getZooKeeperName() const override;
     std::string getZooKeeperPath() const override;
 
@@ -45,7 +46,6 @@ public:
 
     time_t getLastChanged(const std::string & path) const override;
 
-    bool supportsChmod() const override;
     bool supportsStat() const override;
     struct stat stat(const String & path) const override;
 
@@ -72,12 +72,12 @@ public:
     bool isTransactional() const override;
     bool isPlain() const override;
     bool isWriteOnce() const override;
+    bool writesMetadataSnapshot() const override;
     bool supportsHardLinks() const override;
     bool supportWritingWithAppend() const override;
 
     BlobsToRemove getBlobsToRemove(const ClusterConfigurationPtr & cluster, int64_t max_count) override;
     int64_t recordAsRemoved(const StoredObjects & blobs) override;
-    bool hasPendingRemovalBlobs(const StoredObjects & blobs) const override;
     int64_t getDeadBlobsQueueEstimate() override;
     bool hasDeadBlobsQueue() const override;
     void setDeadBlobsQueuedCallback(std::function<void()> callback) override;
@@ -98,8 +98,7 @@ private:
     const MetadataStoragePtr underlying;
     const ObjectStoragePtr object_storage;
 
-    mutable std::mutex removed_objects_mutex;
-    InMemoryRemovalQueue objects_to_remove TSA_GUARDED_BY(removed_objects_mutex);
+    InMemoryRemovalQueue objects_to_remove;
 
     /// Queues the blobs removed by a committed transaction and wakes up the blob killer.
     void submitForRemoval(const StoredObjects & blobs);
@@ -117,12 +116,11 @@ public:
     void commit(const TransactionCommitOptionsVariant & options) override;
     TransactionCommitOutcomeVariant tryCommit(const TransactionCommitOptionsVariant & options) override;
 
+    void setSyncMetadata(bool sync) override;
+
     void writeStringToFile(const std::string & path, const std::string & data) override;
     void writeInlineDataToFile(const std::string & path, const std::string & data) override;
     void setLastModified(const std::string & path, const Poco::Timestamp & timestamp) override;
-
-    bool supportsChmod() const override;
-    void chmod(const String & path, mode_t mode) override;
 
     void setReadOnly(const std::string & path) override;
 

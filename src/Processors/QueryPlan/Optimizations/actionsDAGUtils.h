@@ -21,6 +21,9 @@ namespace DB
 VectorWithMemoryTracking<RuntimeFilterIndexAnalysisDescriptor> findAppliedRuntimeFilters(const ActionsDAG::Node * predicate);
 VectorWithMemoryTracking<RuntimeFilterIndexAnalysisDescriptor> findAppliedRuntimeFilters(const ActionsDAG & dag, const String & filter_column_name);
 
+/// Every `__applyFilter` call anywhere in `dag`, paired with the value of its constant label: the key of its runtime filter.
+VectorWithMemoryTracking<std::pair<const ActionsDAG::Node *, std::string_view>> findApplyFilterCalls(const ActionsDAG & dag);
+
 using NodeSet = UnorderedSetWithMemoryTracking<const ActionsDAG::Node *>;
 using NodeMap = UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, bool>;
 
@@ -62,6 +65,11 @@ struct ActionsDAGOutputLineage
 /// Classify a single node relative to its first child. This does not recursively
 /// establish that the child itself reaches an input. Absence means the hop is unsupported.
 std::optional<ActionsDAGLineageHop> describeActionsDAGLineageHop(const ActionsDAG::Node & node);
+
+/// Whether `node` holds the values of an input column, up to `Nullable` and `LowCardinality`: an input under aliases, `CAST`,
+/// `materialize` and `toNullable`. A lineage hop keeps the width of a column through any function that returns the type of its
+/// argument, such as `hex`, but the values it changed have another width.
+bool holdsInputValues(const ActionsDAG::Node & node);
 
 /// Trace every output to at most one input using iterative, memoized traversal.
 /// The returned vector is ordered by output position and remains unambiguous even
@@ -107,6 +115,9 @@ struct MatchedTrees
 
     using Matches = UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, Match>;
 };
+
+/// an alias has the value of its child
+const ActionsDAG::Node * skipAliases(const ActionsDAG::Node * node);
 
 /// `max_size_for_sets_from_tuple_to_compare` bounds the cost of comparing `IN`-clause sets
 /// (`ColumnSet` wrapping a `FutureSetFromTuple`) by content hash. Zero disables content-hash
@@ -173,8 +184,8 @@ struct HeaderColumnsToInputs
 
     VectorWithMemoryTracking<size_t> read_by;
 
-    size_t size() const { return read_by.size(); }
-    bool passesThrough(size_t header_position) const { return read_by[header_position] == passes_through; }
+    [[nodiscard]] size_t size() const { return read_by.size(); }
+    [[nodiscard]] bool passesThrough(size_t header_position) const { return read_by[header_position] == passes_through; }
 };
 
 HeaderColumnsToInputs mapHeaderColumnsToInputs(const ActionsDAG::NodeRawConstPtrs & inputs, const Block & header);
@@ -200,5 +211,10 @@ bool allOutputsDependsOnlyOnAllowedNodes(
     const ActionsDAG::NodeRawConstPtrs & key_nodes, const NodeSet & irreducible_nodes, const MatchedTrees::Matches & matches);
 bool allOutputsDependsOnlyOnAllowedNodes(
     const NodeSet & irreducible_nodes, const MatchedTrees::Matches & matches, const ActionsDAG::Node * node, NodeMap & visited);
+
+/// Names of the outputs computed with a JIT-compiled function. The pipeline can have a full column for such an output
+/// where the output header of the step, computed before compilation, has a constant.
+/// An input named in `compiled_inputs` counts as computed with a JIT-compiled function.
+NameSet getColumnsContainCompiledFunction(const ActionsDAG & actions_dag, const NameSet * compiled_inputs = nullptr);
 
 }
