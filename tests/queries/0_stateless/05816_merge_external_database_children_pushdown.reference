@@ -5,6 +5,8 @@ Query: SELECT `id`, `v` FROM `src` WHERE `id` = 5
 Two SQLite tables:
 Query: SELECT `id`, `v` FROM `src2` WHERE `id` = 5
 Query: SELECT `id`, `v` FROM `src` WHERE `id` = 5
+LEFT JOIN, a local table first:
+9
 Strict mode, a filter SQLite cannot evaluate:
 1
 Strict mode, a table without STRICT:

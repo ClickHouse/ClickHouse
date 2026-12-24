@@ -49,6 +49,17 @@ ${CLICKHOUSE_LOCAL} --send_logs_level=trace --query="${TABLES}
 SELECT id, v FROM merge(currentDatabase(), '^t_s2?$') WHERE id = 5 FORMAT Null;
 " 2>&1 | grep -oE 'Query: SELECT .* FROM `src2?`.*$' | sort
 
+# The filter over the non-preserving side of an outer join must not reach SQLite, also after a local table
+# with the same columns: the rows the join pads with NULL have to reach it.
+echo 'LEFT JOIN, a local table first:'
+${CLICKHOUSE_LOCAL} --query="${TABLES}
+CREATE TABLE t_e (id Nullable(Int64), v Nullable(String)) ENGINE = Memory;
+CREATE TABLE orders (id Int64) ENGINE = Memory;
+INSERT INTO orders VALUES (5), (9);
+SELECT o.id FROM orders AS o LEFT JOIN merge(currentDatabase(), '^t_(e|s)$') AS p ON o.id = p.id
+WHERE p.v IS NULL ORDER BY o.id;
+"
+
 echo 'Strict mode, a filter SQLite cannot evaluate:'
 ${CLICKHOUSE_LOCAL} --query="${TABLES}
 SELECT id, v FROM m WHERE v LIKE 's%' SETTINGS external_table_strict_query = 1;
