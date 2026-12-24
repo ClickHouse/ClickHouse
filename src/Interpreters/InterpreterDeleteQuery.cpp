@@ -13,6 +13,7 @@
 #include <Interpreters/InterpreterAlterQuery.h>
 #include <Interpreters/InterpreterUpdateQuery.h>
 #include <Interpreters/MutationsInterpreter.h>
+#include <Interpreters/executeDDLQueryOnCluster.h>
 #include <Interpreters/getColumnsReadByExpressionsOverTable.h>
 #include <Parsers/parseQuery.h>
 #include <Parsers/ParserAlterQuery.h>
@@ -95,6 +96,8 @@ BlockIO InterpreterDeleteQuery::execute()
     DatabasePtr database = DatabaseCatalog::instance().getDatabase(table_id.database_name);
     if (database->shouldReplicateQuery(getContext(), query_ptr))
     {
+        /// The other replicas evaluate a partition value without the user, see `rejectPartitionValuesInReplicatedDatabase`.
+        rejectPartitionValuesInReplicatedDatabase(*query_ptr, table_id);
         auto guard = DatabaseCatalog::instance().getDDLGuard(table_id.database_name, table_id.table_name, database.get());
         guard->releaseTableLock();
         return database->tryEnqueueReplicatedDDL(query_ptr, getContext(), {}, std::move(guard));
