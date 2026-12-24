@@ -24,6 +24,8 @@
 #include <delta_kernel_ffi.hpp>
 #include <fmt/ranges.h>
 
+#include <charconv>
+
 namespace DB::ErrorCodes
 {
     extern const int LOGICAL_ERROR;
@@ -62,18 +64,18 @@ WriteMetadata getWriteMetadata(
     LoggerPtr log)
 {
     DB::ColumnsWithTypeAndName names_and_types{
-        {std::make_shared<DB::DataTypeString>(), "path"},
+        {DB::make_intrusive<DB::DataTypeString>(), "path"},
         /// Partition values are nullable: Delta commits a JSON null for a null-equivalent
         /// partition value (SQL NULL or empty string), distinct from the string "null".
-        {std::make_shared<DB::DataTypeMap>(
-            std::make_shared<DB::DataTypeString>(),
-            std::make_shared<DB::DataTypeNullable>(std::make_shared<DB::DataTypeString>())), "partitionValues"},
-        {std::make_shared<DB::DataTypeInt64>(), "size"},
-        {std::make_shared<DB::DataTypeInt64>(), "modificationTime"},
+        {DB::make_intrusive<DB::DataTypeMap>(
+            DB::make_intrusive<DB::DataTypeString>(),
+            DB::make_intrusive<DB::DataTypeNullable>(DB::make_intrusive<DB::DataTypeString>())), "partitionValues"},
+        {DB::make_intrusive<DB::DataTypeInt64>(), "size"},
+        {DB::make_intrusive<DB::DataTypeInt64>(), "modificationTime"},
         /// The kernel JSON-encodes this struct into `add.stats`, so its field names are the
         /// committed JSON keys and must be the protocol's own.
-        {std::make_shared<DB::DataTypeTuple>(
-                DB::DataTypes{std::make_shared<DB::DataTypeInt64>()}, DB::Names{"numRecords"}), "stats"}
+        {DB::make_intrusive<DB::DataTypeTuple>(
+                DB::DataTypes{DB::make_intrusive<DB::DataTypeInt64>()}, DB::Names{"numRecords"}), "stats"}
     };
 
     DB::MutableColumns columns;
@@ -106,6 +108,26 @@ WriteMetadata getWriteMetadata(
     }
     result.num_rows = files.size();
     return result;
+}
+
+/// The Delta default of `delta.checkpointInterval`.
+constexpr UInt64 default_checkpoint_interval = 10;
+
+/// Called from the kernel, so it must not throw.
+void visitCheckpointInterval(void * context, ::KernelStringSlice key, ::KernelStringSlice value)
+{
+    if (std::string_view(key.ptr, key.len) != "delta.checkpointInterval")
+        return;
+
+    std::string_view text(value.ptr, value.len);
+    if (text.starts_with('+'))
+        text.remove_prefix(1);
+
+    UInt64 interval = 0;
+    const auto [end, ec] = std::from_chars(text.data(), text.data() + text.size(), interval);
+    if (ec == std::errc{} && end == text.data() + text.size() && interval > 0
+        && interval <= static_cast<UInt64>(std::numeric_limits<Int64>::max()))
+        *static_cast<UInt64 *>(context) = interval;
 }
 
 }
@@ -152,32 +174,54 @@ void WriteTransaction::create(const DB::Names & partition_columns)
     auto * engine_builder = kernel_helper->createBuilder();
     engine = DeltaLake::KernelUtils::unwrapResult(::builder_build(engine_builder), "builder_build");
 
-    auto * new_transaction = DeltaLake::KernelUtils::unwrapResult(
-        ::transaction(
+    /// The transaction starts from the latest version of the table.
+    using KernelSnapshot = DeltaLake::KernelPointerWrapper<::SharedSnapshot, ::free_snapshot>;
+    using KernelTransactionBuilder
+        = DeltaLake::KernelPointerWrapper<::ExclusiveUpdateTableTransactionBuilder, ::free_update_table_txn_builder>;
+
+    auto * snapshot_builder = DeltaLake::KernelUtils::unwrapResult(
+        ::get_snapshot_builder(
             DeltaLake::KernelUtils::toDeltaString(kernel_helper->getTableLocation()),
             engine.get()),
-        "transaction");
-    transaction = DeltaLake::KernelUtils::unwrapResult(
-        ::with_engine_info(
-            new_transaction,
+        "get_snapshot_builder");
+    /// `snapshot_builder_build` consumes the builder on both success and failure.
+    KernelSnapshot snapshot(DeltaLake::KernelUtils::unwrapResult(::snapshot_builder_build(snapshot_builder), "snapshot_builder_build"));
+
+    KernelTransactionBuilder transaction_builder(DeltaLake::KernelUtils::unwrapResult(
+        ::new_update_table_txn_builder(
+            snapshot.get(),
+            ::KernelUpdateTableOperation::KernelUpdateTableOperationWrite,
             DeltaLake::KernelUtils::toDeltaString(engine_info),
+            /* data_change */ true,
             engine.get()),
-        "with_engine_info");
+        "new_update_table_txn_builder"));
+    /// `update_table_txn_builder_build` consumes the builder on both success and failure.
+    transaction = DeltaLake::KernelUtils::unwrapResult(
+        ::update_table_txn_builder_build(transaction_builder.release(), engine.get()),
+        "update_table_txn_builder_build");
 
     if (partition_columns.empty())
     {
         /// Unpartitioned tables: let the kernel build the write context.
         unpartitioned_write_context = DeltaLake::KernelUtils::unwrapResult(
-            ::get_unpartitioned_write_context(transaction.get(), engine.get()),
-            "get_unpartitioned_write_context");
+            ::update_table_txn_get_unpartitioned_write_context(transaction.get(), engine.get()),
+            "update_table_txn_get_unpartitioned_write_context");
         auto write_schema_result = DeltaLake::getWriteSchema(unpartitioned_write_context.get(), engine.get());
         write_schema = std::move(write_schema_result.schema);
         write_timestamp_ntz_paths = std::move(write_schema_result.timestamp_ntz_paths);
     }
     else
     {
-        /// delta-kernel exposes no partitioned write context via FFI (TODO(#2355)), so derive the
-        /// write schema directly; per-partition values are handled when committing.
+        /// Partitioned tables: the write schema is the table schema, and the partition values are
+        /// added at commit.
+        /// TODO: get a write context for each partition with `update_table_txn_get_partitioned_write_context`,
+        /// as for unpartitioned tables (https://github.com/delta-io/delta-kernel-rs/issues/2355).
+        /// Until then, request the write state: it does checks that the commit does not do. For example,
+        /// it refuses a table with column defaults, which this writer does not fill.
+        using KernelWriteState = DeltaLake::KernelPointerWrapper<::SharedWriteState, ::free_write_state>;
+        KernelWriteState write_state(DeltaLake::KernelUtils::unwrapResult(
+            ::update_table_txn_write_state(transaction.get(), engine.get()),
+            "update_table_txn_write_state"));
         write_schema = table_schema;
         write_timestamp_ntz_paths = table_timestamp_ntz_paths;
     }
@@ -262,7 +306,7 @@ void WriteTransaction::commit(const std::vector<CommitFile> & files)
             throw;
         }
 
-        ::add_files(transaction.get(), engine_data.release());
+        ::update_table_txn_add_files(transaction.get(), engine_data.release());
     } while (begin < write_metadata.num_rows);
 
     fiu_do_on(DB::FailPoints::delta_lake_commit_fail_before_log_write, {
@@ -271,12 +315,57 @@ void WriteTransaction::commit(const std::vector<CommitFile> & files)
 
     using KernelCommittedTransaction = DeltaLake::KernelPointerWrapper<::ExclusiveCommittedTransaction, ::free_committed_transaction>;
     KernelCommittedTransaction committed(DeltaLake::KernelUtils::unwrapResult(
-        ::commit(transaction.release(), engine.get()),
-        "commit"));
+        ::update_table_txn_commit(transaction.release(), engine.get()),
+        "update_table_txn_commit"));
     auto * committed_handle = committed.get();
     auto version = ::committed_transaction_version(&committed_handle);
 
     LOG_TEST(log, "Commit version: {}", version);
+
+    writeCheckpointIfDue(committed_handle, version);
+}
+
+void WriteTransaction::writeCheckpointIfDue(::ExclusiveCommittedTransaction * committed, UInt64 version) const
+{
+    if (version == 0)
+        return;
+
+    try
+    {
+        using KernelSnapshot = DeltaLake::KernelPointerWrapper<::SharedSnapshot, ::free_snapshot>;
+
+        auto post_commit_snapshot = ::committed_transaction_post_commit_snapshot(&committed);
+        if (post_commit_snapshot.tag != decltype(post_commit_snapshot)::Tag::Some)
+            return;
+        KernelSnapshot snapshot(post_commit_snapshot.some._0);
+
+        UInt64 interval = default_checkpoint_interval;
+        ::visit_metadata_configuration(snapshot.get(), &interval, &visitCheckpointInterval);
+        if (version % interval != 0)
+            return;
+
+        /// Checkpointing nests `block_on`, which only the multi-threaded executor can serve.
+        auto * engine_builder = ::builder_with_multithreaded_executor(kernel_helper->createBuilder(), 2, 0);
+        KernelExternEngine checkpoint_engine(DeltaLake::KernelUtils::unwrapResult(::builder_build(engine_builder), "builder_build"));
+
+        auto result = DeltaLake::KernelUtils::unwrapResult(
+            ::checkpoint_snapshot(snapshot.get(), checkpoint_engine.get(), /* spec */ nullptr), "checkpoint_snapshot");
+        const bool written = result.tag == ::FfiCheckpointWriteResult::Tag::FfiCheckpointWriteResultWritten;
+        KernelSnapshot checkpointed_snapshot(written ? result.written._0 : result.already_exists._0);
+
+        LOG_DEBUG(
+            log, "{} the checkpoint at version {} of the Delta Lake table {}",
+            written ? "Wrote" : "Found", version, kernel_helper->getTableLocation());
+    }
+    catch (...)
+    {
+        /// The commit is durable, so this must not throw; `LOG_ERROR` does not, even when an allocation fails.
+        LOG_ERROR(
+            log,
+            "Failed to write the checkpoint at version {} of the Delta Lake table: {}",
+            version,
+            DB::getCurrentExceptionMessage(/* with_stacktrace */ true));
+    }
 }
 
 void WriteTransaction::createTable()
@@ -294,21 +383,24 @@ void WriteTransaction::createTable()
     schema_state.schema_list = &table_schema;
     auto engine_schema = DeltaLake::buildKernelEngineSchema(schema_state);
 
-    using KernelCreateTableBuilder = DeltaLake::KernelPointerWrapper<::ExclusiveCreateTableBuilder, ::free_create_table_builder>;
-    using KernelCreateTransaction = DeltaLake::KernelPointerWrapper<::ExclusiveCreateTransaction, ::create_table_free_transaction>;
+    using KernelCreateTableBuilder
+        = DeltaLake::KernelPointerWrapper<::ExclusiveCreateTableTransactionBuilder, ::free_create_table_txn_builder>;
+    using KernelCreateTransaction = DeltaLake::KernelPointerWrapper<::ExclusiveCreateTableTransaction, ::free_create_table_txn>;
     using KernelCommittedTransaction = DeltaLake::KernelPointerWrapper<::ExclusiveCommittedTransaction, ::free_committed_transaction>;
 
-    auto builder_result = ::get_create_table_builder(
+    /// No files are staged at creation, so the commit does not change data.
+    auto builder_result = ::new_create_table_txn_builder(
         DeltaLake::KernelUtils::toDeltaString(kernel_helper->getTableLocation()),
         &engine_schema,
         DeltaLake::KernelUtils::toDeltaString(engine_info),
+        /* data_change */ false,
         engine.get());
     /// Unwrap inside a `try` -- it must run either way, since it is what
     /// consumes `builder_result` -- and prefer the visitor's exception when there is one.
     KernelCreateTableBuilder builder;
     try
     {
-        builder = DeltaLake::KernelUtils::unwrapResult(builder_result, "get_create_table_builder");
+        builder = DeltaLake::KernelUtils::unwrapResult(builder_result, "new_create_table_txn_builder");
     }
     catch (...)
     {
@@ -319,15 +411,15 @@ void WriteTransaction::createTable()
     if (schema_state.exception)
         std::rethrow_exception(schema_state.exception);
 
-    /// `create_table_builder_build` consumes the builder on both success and failure, so release() is correct here.
+    /// `create_table_txn_builder_build` consumes the builder on both success and failure, so release() is correct here.
     KernelCreateTransaction create_txn(DeltaLake::KernelUtils::unwrapResult(
-        ::create_table_builder_build(builder.release(), engine.get()),
-        "create_table_builder_build"));
+        ::create_table_txn_builder_build(builder.release(), engine.get()),
+        "create_table_txn_builder_build"));
 
-    /// `create_table_commit` likewise consumes the transaction handle.
+    /// `create_table_txn_commit` likewise consumes the transaction handle.
     KernelCommittedTransaction committed(DeltaLake::KernelUtils::unwrapResult(
-        ::create_table_commit(create_txn.release(), engine.get()),
-        "create_table_commit"));
+        ::create_table_txn_commit(create_txn.release(), engine.get()),
+        "create_table_txn_commit"));
     auto * committed_handle = committed.get();
     auto version = ::committed_transaction_version(&committed_handle);
 

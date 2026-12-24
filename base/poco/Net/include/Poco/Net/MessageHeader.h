@@ -19,7 +19,6 @@
 
 
 #include <istream>
-#include <ostream>
 #include <vector>
 #include "Poco/Net/NameValueCollection.h"
 #include "Poco/Net/Net.h"
@@ -64,20 +63,13 @@ namespace Net
         MessageHeader & operator=(const MessageHeader & messageHeader);
         /// Assigns the content of another MessageHeader.
 
-        virtual void write(std::ostream & ostr) const;
-        /// Writes the message header to the given output stream.
+        void write(std::string & out) const;
+        /// Appends the message header to the given string.
         ///
         /// The format is one name-value pair per line, with
         /// name and value separated by a colon and lines
         /// delimited by a carriage return and a linefeed
         /// character. See RFC 2822 for details.
-
-        void write(std::string & out) const;
-        /// Appends the message header to the given string, in the same
-        /// format as the `std::ostream` overload writes it.
-        ///
-        /// Lets a client serialize the header without an `std::ostream`,
-        /// so that the header can be handed to a socket directly.
 
         virtual void read(std::istream & istr);
         /// Reads the message header from the given input stream.

@@ -38,6 +38,12 @@ Actualmente, los servicios incluyen por defecto una copia de seguridad diaria co
 
 Consulta [&quot;Revisar y restaurar copias de seguridad&quot;](/es/products/cloud/guides/backups/review-and-restore-backups) para obtener más detalles.
 
+### Copias de seguridad y eliminación del servicio {#backups-and-service-deletion}
+
+Las copias de seguridad guardadas en el almacenamiento gestionado por ClickHouse Cloud están asociadas a su servicio de origen. Una vez eliminado el servicio, esas copias de seguridad dejan de estar disponibles mediante el flujo de trabajo normal de restauración. El período de retención de copias de seguridad que haya configurado no garantiza la recuperación tras la eliminación del servicio. No confíe en estas copias de seguridad para recuperar un servicio eliminado.
+
+Para conservar copias de seguridad con independencia del servicio, [exporte las copias de seguridad a su propio bucket](#byob) antes de eliminarlo, cuando esta opción sea compatible. Usted es responsable de gestionar el ciclo de vida de los objetos de copia de seguridad en su bucket. Una copia de seguridad completa y accesible puede restaurarse en un nuevo servicio de ClickHouse Cloud compatible.
+
 ## Copias de seguridad configurables {#configurable-backups}
 
 <ScalePlanFeatureBadge feature="Configurable Backups" linking_verb_are="True" />
@@ -81,7 +87,7 @@ También compartimos comandos de copia de seguridad / restauración que te permi
 <Warning>
   **Servicios que no pueden exportar copias de seguridad a tu propio bucket**
 
-  Las copias de seguridad en tu propio bucket no están disponibles para los servicios creados con el tipo de región **conforme con HIPAA** o **compatible con PCI** (servicios regulados), ni para los servicios que utilizan [Cifrado transparente de datos (TDE)](/es/products/cloud/guides/security/cmek#transparent-data-encryption-tde).
+  Las copias de seguridad en tu propio bucket no están disponibles para los servicios creados con el tipo de cumplimiento normativo **HIPAA** o **PCI** (servicios regulados), ni para los servicios que utilizan [Cifrado transparente de datos (TDE)](/es/products/cloud/guides/security/cmek#transparent-data-encryption-tde).
 
   En los servicios regulados, no se trata de un parámetro de configuración, sino de un control de seguridad propio del entorno regulado: la opción **Set up copia de seguridad externa** está deshabilitada en la consola y no se concede el privilegio `BACKUP`, por lo que tampoco se permite `BACKUP ... TO` a un bucket externo. Las copias de seguridad gestionadas por ClickHouse, las programaciones de copias de seguridad configurables y las restauraciones en un nuevo servicio de la misma región siguen estando disponibles. Consulta [onboarding de HIPAA](/es/products/cloud/guides/security/compliance/hipaa-onboarding#backups) y [onboarding de PCI](/es/products/cloud/guides/security/compliance/pci-onboarding#backups).
 </Warning>

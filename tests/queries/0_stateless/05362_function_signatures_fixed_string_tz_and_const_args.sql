@@ -1,5 +1,5 @@
 -- Tags: no-fasttest
--- no-fasttest: `ULIDStringToDateTime` and `lemmatize` are not available in the fast test build.
+-- no-fasttest: `lemmatize` is not available in the fast test build.
 
 -- Timezone arguments accept a constant `FixedString` as well as a constant `String`.
 SELECT ULIDStringToDateTime('01GNB2S2FGN2P93QPXDNB4EN2R', toFixedString('UTC', 3));
