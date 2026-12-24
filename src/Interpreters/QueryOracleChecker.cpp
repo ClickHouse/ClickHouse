@@ -194,8 +194,6 @@ const std::unordered_set<String> & nonDeterministicFunctions()
         "initializeAggregation",
         /// Order-dependent aggregate functions.
         "groupArraySorted",
-        /// Events with equal timestamps are matched in arrival order.
-        "sequenceMatch", "sequenceCount", "sequenceMatchEvents", "sequenceNextNode",
         /// Approximate/formatting-dependent aggregates.
         "entropy", "exponentialMovingAverage", "exponentialTimeDecayedAvg",
         "simpleLinearRegression", "sparkBar", "histogram",
