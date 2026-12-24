@@ -6,8 +6,10 @@ CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 # `sipHash64` and `sipHash128` of every type, of nested types, of several arguments and of constants. The checksums in
 # the reference were computed by the code that hashes one row at a time, so they must not change. Every value is made
-# from `number`, so the same rows give the same checksums at every block size. Blocks of 7 and 9 rows are just under
-# and just over the 8 rows hashed at once, and blocks of 257 rows are just over a chunk of 256 rows.
+# from `number`, so the same rows give the same checksums at every block size. One query hashes the first 16 rows in
+# blocks of 1 row, the first 301 rows in blocks of 7 and 9 rows, and all 1003 rows in blocks of 257 rows and in one
+# block, so it is analyzed once. Blocks of 7 and 9 rows are just under and just over the 8 rows hashed at once, and
+# blocks of 257 rows are just over a chunk of 256 rows. `max_block_size` is the largest block measured in each variant.
 
 # Special values of an integer type for `k` < 5 (0, 1, all bits set, the maximum and the minimum of the signed type),
 # random bits otherwise.
@@ -112,7 +114,7 @@ source_query()
 {
     echo "
     SELECT
-        number,
+        *,
         cityHash64(number) AS h,
         cityHash64(number, 1) AS g,
         number % 13 AS k,
@@ -133,7 +135,7 @@ source_query()
             ',\"s', toString(number % 3), '\":\"', hex(substring(str, 1, number % 9)), '\",\"arr', toString(number % 2), '\":[',
             arrayStringConcat(arrayMap(i -> toString(number + i), range(1 + number % 4)), ','), '],\"f\":', toString(number % 10 / 4), '}'))
             AS JSON(a.b UInt32)) AS js
-    FROM numbers($1)"
+    FROM $1"
 }
 
 # Full column names and no readable number tips in the output.
@@ -145,12 +147,14 @@ while IFS='|' read -r name args; do
     COLUMNS+=", groupBitXor(cityHash64(number, sipHash128($args))) AS \`$name sipHash128\`"
 done <<< "$TYPES"
 
-QUERIES=""
-for rows_and_block_size in "64 1" "301 7" "301 9" "1003 257" "1003 65536"; do
+BLOCKS=""
+for rows_and_block_size in "16 1" "301 7" "301 9" "1003 257" "1003 1003"; do
     read -r rows block_size <<< "$rows_and_block_size"
-    QUERIES+="SELECT $rows AS rows, $block_size AS max_block_size $COLUMNS FROM ($(source_query "$rows"))
-        SETTINGS max_block_size = $block_size, $FORMAT;"
+    BLOCKS+="${BLOCKS:+ UNION ALL }SELECT $rows AS rows, $block_size AS block, number
+        FROM (SELECT number FROM numbers($rows) SETTINGS max_block_size = $block_size)"
 done
+QUERIES="SELECT rows, max(blockSize()) AS max_block_size $COLUMNS FROM ($(source_query "($BLOCKS)"))
+    GROUP BY rows, block ORDER BY rows, block SETTINGS $FORMAT;"
 
 # The keyed and reference variants share code paths with the functions above.
 KEYED=""
@@ -159,6 +163,6 @@ while IFS='|' read -r name args; do
     KEYED+=", groupBitXor(cityHash64(number, sipHash128Keyed((toUInt64(1), toUInt64(2)), $args))) AS \`$name sipHash128Keyed\`"
     KEYED+=", groupBitXor(cityHash64(number, sipHash128Reference($args))) AS \`$name sipHash128Reference\`"
 done <<< "$(grep -E '^(Tuple\(Nullable|Array\(String\)|Map\(String|UInt64, String)' <<< "$TYPES")"
-QUERIES+="SELECT 'keyed' AS functions $KEYED FROM ($(source_query 1003)) SETTINGS $FORMAT;"
+QUERIES+="SELECT 'keyed' AS functions $KEYED FROM ($(source_query "numbers(1003)")) SETTINGS $FORMAT;"
 
 $CLICKHOUSE_CLIENT <<< "$QUERIES"

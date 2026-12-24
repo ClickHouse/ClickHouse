@@ -1283,10 +1283,19 @@ int SocketImpl::socketError()
 
 void SocketImpl::init(int af)
 {
+	// Sockets must not be inherited by processes the server starts.
 #ifdef SOCK_CLOEXEC
 	initSocket(af, SOCK_STREAM|SOCK_CLOEXEC);
 #else
 	initSocket(af, SOCK_STREAM);
+#if !defined(POCO_OS_FAMILY_WINDOWS)
+	if (::fcntl(_sockfd, F_SETFD, FD_CLOEXEC) == -1)
+	{
+		int err = lastError();
+		close();
+		error(err); // will throw
+	}
+#endif
 #endif
 }
 

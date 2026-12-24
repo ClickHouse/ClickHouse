@@ -1161,6 +1161,14 @@ std::unique_ptr<TimeSeriesSink::TargetPipeline> TimeSeriesSink::createTargetPipe
         async_insert);
 
     pipeline->io = interpreter.execute();
+
+    /// The targets are written one after another, so each checks before any of them is written.
+    for (const auto & processor : pipeline->io.pipeline.getProcessors())
+    {
+        if (auto * sink = dynamic_cast<SinkToStorage *>(processor.get()))
+            sink->setCheckPreconditionsOnStart(true);
+    }
+
     pipeline->executor = std::make_unique<PushingPipelineExecutor>(pipeline->io.pipeline);
     pipeline->executor->start();
 

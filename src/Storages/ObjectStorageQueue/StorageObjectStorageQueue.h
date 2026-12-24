@@ -32,7 +32,7 @@ class StorageObjectStorageQueue : public IStreamingStorage, WithContext
 public:
     StorageObjectStorageQueue(
         std::unique_ptr<ObjectStorageQueueSettings> queue_settings_,
-        StorageObjectStorageConfigurationPtr configuration_,
+        const StorageObjectStorageConfigurationPtr & configuration_,
         const StorageID & table_id_,
         const ColumnsDescription & columns_,
         const ConstraintsDescription & constraints_,
@@ -245,6 +245,8 @@ private:
 
     /// Get number of dependent materialized views.
     size_t getDependencies() const;
+    /// Whether the server settings forbid this table to consume files.
+    bool isStreamingDisabled() const;
     /// A background thread function,
     /// executing the whole process of reading from object storage
     /// and pushing result to dependent tables.
