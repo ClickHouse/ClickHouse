@@ -16,7 +16,7 @@ doc_type: 'reference'
 
 如果你的集群中有多个副本，可以改用 [s3Cluster 函数](/zh/reference/functions/table-functions/s3Cluster) (可与 GCS 配合使用) 来并行执行插入操作。
 
-## 语法
+## 语法 {#syntax}
 
 ```sql
 gcs(url [, NOSIGN | hmac_key, hmac_secret] [,format] [,structure] [,compression_method] [,partition_strategy])
@@ -30,16 +30,44 @@ gcs(named_collection[, option=value [,..]])
   有关端点和 HMAC 的更多信息，请参阅 [Google 互操作性文档](https://cloud.google.com/storage/docs/interoperability)。
 </Tip>
 
-## 参数
+## 原生 GCS 集成 {#native-gcs}
+
+<Note>
+  **Experimental 功能**
+
+  原生 GCS 集成是一项实验性功能 (`use_native_gcs` 设置属于实验性层级，默认关闭) 。其行为可能会在未来的发行版中发生变化。
+</Note>
+
+默认情况下，`gcs` 通过 Google Cloud Storage 兼容 S3 的 XML API (借助 AWS SDK 和 HMAC 密钥) 与其通信。启用 [`use_native_gcs`](/zh/reference/settings/session-settings/use#use_native_gcs) 设置后，将改用原生 Google Cloud SDK (`google-cloud-cpp`，即 GCS JSON API) ：
+
+```sql
+SELECT * FROM gcs('https://storage.googleapis.com/my-bucket/data.parquet')
+SETTINGS use_native_gcs = 1;
+```
+
+在原生模式下，凭证通过 Google 原生机制解析，而不是使用 S3 HMAC 密钥：
+
+* **Application Default Credentials** (未提供凭证时的默认方式) ：`GOOGLE_APPLICATION_CREDENTIALS`、GCE/GKE 元数据服务器，或 `gcloud` SDK 配置。
+* **`NOSIGN`** 和 **`use_environment_credentials = 0`** — 匿名访问 (适用于公共存储桶和 GCS 模拟器) 。仅指定了 `url` 的命名集合即为匿名访问，因为这正是 `use_environment_credentials = 0` 的含义，而命名集合默认将其设为 `0`。
+* **`google_adc_client_id`、`google_adc_client_secret`、`google_adc_refresh_token`** — 一组 Google “authorized user” 刷新令牌三元组。由其生成的访问令牌会在临近过期时自动续期，因此也适用于长期存在的磁盘。
+* 以上是 SQL 层面支持的全部身份验证模式。服务账号私钥仅由在服务器配置中定义的 GCS 磁盘支持。
+
+按位置的 HMAC `access_key_id`/`secret_access_key` 参数仅适用于默认的 S3 兼容路径；如需继续使用这些参数，请勿设置 `use_native_gcs` (默认即未设置) 。
+
+原生后端会以桶的默认存储类别上传对象，因此启用 `use_native_gcs` 时，`storage_class_name` 会被拒绝。
+
+原生 GCS 还可通过 `object_storage_type: gcs` (或 `type: gcs`) 用作 MergeTree 存储磁盘。`use_native_gcs` 控制 `gcs` 表函数和动态 `disk(...)` 定义是否使用原生 GCS，而在服务器配置中定义的磁盘则完全由该配置决定，无需任何会话设置。`GCS` 表引擎始终使用兼容 S3 的后端，因为表元数据必须在 `ATTACH` 和服务器重启前后指向同一个稳定的后端，而目前后端选择尚未持久化到元数据中。出于同样的原因，启用 `use_native_gcs` 时，无法通过 `CREATE TABLE ... AS gcs(...)` 创建表。此类磁盘可通过 `disk` 设置为 [`Iceberg`](/zh/reference/engines/table-engines/integrations/iceberg) 表提供存储。
+
+## 参数 {#arguments}
 
 | 参数                           | 描述                                                                                                                                                                                                                                                  |
 | ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `url`                        | 指向文件的存储桶路径。在只读模式下支持以下通配符：`*`、`**`、`?`、`{abc,def}` 和 `{N..M}`，其中 `N`、`M` 表示数字，`'abc'`、`'def'` 表示字符串。                                                                                                                                                 |
-| `NOSIGN`                     | 如果提供此关键字来代替认证凭据，则所有请求都不会被签名。                                                                                                                                                                                                                        |
-| `hmac_key` and `hmac_secret` | 用于指定给定端点所使用认证凭据的键。可选。                                                                                                                                                                                                                               |
-| `format`                     | 文件的[格式](/zh/reference/formats/index)。                                                                                                                                                                                                                  |
+| `NOSIGN`                     | 如果提供此关键字来代替凭证，则所有请求都不会被签名。                                                                                                                                                                                                                        |
+| `hmac_key` and `hmac_secret` | 用于指定给定端点所使用凭证的键。可选。                                                                                                                                                                                                                               |
+| `format`                     | 文件的[格式](/zh/reference/formats/index)。                                                                                                                                                                                                               |
 | `structure`                  | 表的结构。格式为 `'column1_name column1_type, column2_name column2_type, ...'`。                                                                                                                                                                             |
-| `compression_method`         | 此参数可选。支持的值有：`none`、`gzip` 或 `gz`、`deflate`、`brotli` 或 `br`、`xz` 或 `LZMA`、`zstd` 或 `zst`、`lz4`、`bz2`、`snappy`。默认会根据文件扩展名自动检测压缩方法。对于 `snappy`，传输格式由 [snappy&#95;mode](/zh/reference/settings/session-settings/other#snappy_mode) 设置决定 (默认为 `basic`) 。    |
+| `compression_method`         | 此参数可选。支持的值有：`none`、`gzip` 或 `gz`、`deflate`、`brotli` 或 `br`、`xz` 或 `LZMA`、`zstd` 或 `zst`、`lz4`、`bz2`、`snappy`。默认会根据文件扩展名自动检测压缩方法。对于 `snappy`，传输格式由 [snappy&#95;mode](/zh/reference/settings/session-settings/other#snappy_mode) 设置决定 (默认为 `basic`) 。 |
 | `partition_strategy`         | 可选。支持的值有：`wildcard` 或 `hive`。`wildcard` 要求路径中包含 `{_partition_id}`。未显式指定策略时，包含 `{_partition_id}` 的路径使用 `wildcard`。包含其他 glob 的路径不使用分区策略，并忽略 `PARTITION BY`。不包含 glob 的路径在 `file_like_engine_default_partition_strategy` 为 `hive` 时使用 `hive`；否则不使用分区策略。 |
 
 <Info>
@@ -56,20 +84,20 @@ gcs(named_collection[, option=value [,..]])
 
 参数也可以通过[命名集合](/zh/concepts/features/configuration/server-config/named-collections)传递。在这种情况下，`url`、`format`、`structure`、`compression_method`、`partition_strategy` 的用法相同，并且还支持一些额外参数：
 
-| 参数                            | 描述                                                                                                                                                                  |
-| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `access_key_id`               | `hmac_key`，可选。                                                                                                                                                      |
-| `secret_access_key`           | `hmac_secret`，可选。                                                                                                                                                   |
-| `filename`                    | 如果指定，则会追加到 url。                                                                                                                                                     |
-| `use_environment_credentials` | 默认启用，允许通过环境变量 `AWS_CONTAINER_CREDENTIALS_RELATIVE_URI`、`AWS_CONTAINER_CREDENTIALS_FULL_URI`、`AWS_CONTAINER_AUTHORIZATION_TOKEN`、`AWS_EC2_METADATA_DISABLED` 传递额外参数。 |
-| `no_sign_request`             | 默认禁用。                                                                                                                                                               |
-| `expiration_window_seconds`   | 默认值为 120。                                                                                                                                                           |
+| 参数                            | 描述                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| ----------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `access_key_id`               | `hmac_key`，可选。                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `secret_access_key`           | `hmac_secret`，可选。                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `filename`                    | 如果指定，则会追加到 url。                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `use_environment_credentials` | 控制本身未携带凭证的请求能否使用服务器的凭证：在 S3 兼容路径下为环境变量 `AWS_CONTAINER_CREDENTIALS_RELATIVE_URI`、`AWS_CONTAINER_CREDENTIALS_FULL_URI`、`AWS_CONTAINER_AUTHORIZATION_TOKEN`、`AWS_EC2_METADATA_DISABLED`，启用 `use_native_gcs` 时则为 Application Default Credentials。**在命名集合中其默认值为 `0`**，因此仅指定了 `url` 的集合会以匿名方式读取；其他形式则沿用内置默认值 `1`。对于用户查询，`1` 是否生效由 [`s3_allow_server_credentials_in_user_queries`](/zh/reference/settings/session-settings/s3-allow#s3_allow_server_credentials_in_user_queries) 决定。 |
+| `no_sign_request`             | 默认禁用。                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `expiration_window_seconds`   | 默认值为 120。                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 
-## 返回值
+## 返回值 {#returned-value}
 
 一个具有指定结构的表，用于读取指定文件中的数据或向其中写入数据。
 
-## 示例
+## 示例 {#examples}
 
 从 GCS 文件 `https://storage.googleapis.com/clickhouse_public_datasets/my-test-bucket-768/data.csv.gz` 中选取前两行。压缩方法会根据 `.gz` 文件扩展名自动识别：
 
@@ -101,7 +129,7 @@ LIMIT 2;
 └─────────┴─────────┴─────────┘
 ```
 
-## 用法
+## 用法 {#usage}
 
 假设我们在 GCS 上有多个文件，其 URI 如下：
 
@@ -194,7 +222,7 @@ SELECT count(*)
 FROM gcs(creds, url='https://s3-object-url.csv')
 ```
 
-## 分区写入
+## 分区写入 {#partitioned-write}
 
 如果在向 `GCS` 表插入数据时指定了 `PARTITION BY` 表达式，系统会为每个分区值分别创建一个文件。将数据拆分到不同文件中，有助于提升读取操作的效率。
 
@@ -222,7 +250,7 @@ INSERT INTO TABLE FUNCTION
 
 因此，数据会被写入不同存储桶中的三个文件：`my_bucket_1/file.csv`、`my_bucket_10/file.csv` 和 `my_bucket_20/file.csv`。
 
-## 相关
+## 相关 {#related}
 
 * [S3 表函数](/zh/reference/functions/table-functions/s3)
 * [S3 引擎](/zh/reference/engines/table-engines/integrations/s3)

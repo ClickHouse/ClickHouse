@@ -15,9 +15,9 @@ namespace DB
 ColumnsDescription StorageSystemFailPoints::getColumnsDescription()
 {
     return ColumnsDescription{
-        {"name", std::make_shared<DataTypeString>(), "Name of the failpoint."},
+        {"name", make_intrusive<DataTypeString>(), "Name of the failpoint."},
         {"type",
-         std::make_shared<DataTypeEnum8>(DataTypeEnum8::Values{
+         make_intrusive<DataTypeEnum8>(DataTypeEnum8::Values{
              {"once", 0},
              {"regular", 1},
              {"pauseable_once", 2},
@@ -27,7 +27,7 @@ ColumnsDescription StorageSystemFailPoints::getColumnsDescription()
          "'regular' fires every time, "
          "'pauseable_once' blocks execution once, "
          "'pauseable' blocks execution every time until resumed."},
-        {"enabled", std::make_shared<DataTypeUInt8>(), "Whether the failpoint is currently enabled (1) or disabled (0)."},
+        {"enabled", make_intrusive<DataTypeUInt8>(), "Whether the failpoint is currently enabled (1) or disabled (0)."},
     };
 }
 
