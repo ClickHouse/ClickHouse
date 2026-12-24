@@ -410,7 +410,8 @@ ContextPtr getViewContext(ContextPtr context, const StorageSnapshotPtr & storage
     view_settings[Setting::max_result_bytes] = 0;
     view_settings[Setting::extremes] = false;
     view_context->setSettings(view_settings);
-    if (!view->isQueryTableFunctionArgument())
+    /// The query of a table function such as `view` is a part of the query that calls it, not a stored definition.
+    if (view->getStorageID().database_name != ITableFunction::getDatabaseName())
         dropInvokerFiltersIfBodyReadsWithStoredCredentials(*view_context, *storage_snapshot->metadata);
     view_context->setIsViewInnerQuery(true);
     return view_context;
