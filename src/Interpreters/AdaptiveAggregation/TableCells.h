@@ -1,9 +1,9 @@
 #pragma once
 
+#include <cstddef>
 #include <optional>
 
 #include <AggregateFunctions/IAggregateFunction_fwd.h>
-#include <Interpreters/AggregationCellIndex.h>
 
 namespace DB
 {
@@ -18,10 +18,9 @@ struct AggregatedDataVariants;
 template <typename Table, typename Callback>
 void forEachBucketCell(Table & bucket, Callback && callback)
 {
-    using Traits = CellIndexTraits<Table>;
-    Traits::forEachCellWithHash(bucket, [&](auto key_class, auto & cell, size_t hash)
+    bucket.forEachCellWithHash([&](auto key_class, auto & cell, size_t hash)
     {
-        callback(Traits::template iteratedKey<decltype(key_class)::value>(cell), cell.getMapped(), hash);
+        callback(Table::template iteratedKey<decltype(key_class)::value>(cell), cell.getMapped(), hash);
     });
 }
 
