@@ -157,7 +157,31 @@ void StorageWebConfiguration::check(ContextPtr context)
 
 void StorageWebConfiguration::checkHeaders(ContextPtr context, IObjectStorage &) const
 {
-    context->getGlobalContext()->getHTTPHeaderFilter().checkHeaders(headers_from_ast);
+    const auto & filter = context->getGlobalContext()->getHTTPHeaderFilter();
+    filter.checkHeaders(headers_from_ast);
+
+    /// The userinfo of a URL is sent as `Authorization`: a shard is refused only when each of its failover options sends a forbidden one.
+    for (const auto & url_shard : url_shards)
+    {
+        std::exception_ptr error;
+        for (const auto & url_option : url_shard)
+        {
+            const auto uri = parseURI(url_option.base_url + url_option.query_fragment, false);
+            try
+            {
+                Poco::Net::HTTPBasicCredentials credentials;
+                setCredentialsFromURL(credentials, uri, filter);
+                error = nullptr;
+                break;
+            }
+            catch (const Exception &)
+            {
+                error = std::current_exception();
+            }
+        }
+        if (error)
+            std::rethrow_exception(error);
+    }
 }
 
 ObjectStoragePtr StorageWebConfiguration::createObjectStorage(ContextPtr context, bool, CredentialsConfigurationCallback) /// NOLINT

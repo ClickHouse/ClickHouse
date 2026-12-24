@@ -1925,41 +1925,56 @@ def test_stored_url_wildcard_table_with_forbidden_header_after_reload():
 
 def test_stored_url_wildcard_tables_with_forbidden_header_on_restart():
     # Stored wildcard `URL` tables load after a restart with their header forbidden, and their reads are refused.
+    userinfo_table = "url_wildcard_restart_userinfo"
     tables = {
         "url_wildcard_restart_format": f"(x UInt64) ENGINE = URL('http://resolver:8087/data/2025/part*.tsv', 'TSV', {URL_WILDCARD_AUTH})",
         # Without an extension in the path, a load without a format detects it from the data.
         "url_wildcard_restart_auto": f"(x UInt64) ENGINE = URL('http://resolver:8087/data/2025/part*', {URL_WILDCARD_AUTH})",
+        # The userinfo of the URL is sent as `Authorization`.
+        userinfo_table: "(x UInt64) ENGINE = URL('http://user:pass@resolver:8087/data/2025/part*')",
     }
-    if node1.with_remote_database_disk:
-        # Its definition is edited in its metadata file, which a remote database disk does not keep locally.
-        del tables["url_wildcard_restart_auto"]
+    without_format = ["url_wildcard_restart_auto", userinfo_table]
+
+    def assert_refused(name, error):
+        if name == userinfo_table:
+            assert_authorization_forbidden(error, secret="user:pass")
+        else:
+            assert_header_forbidden(error, tables[name])
+
     try:
         for name, definition in tables.items():
             node1.query(f"DROP TABLE IF EXISTS {name}")
             node1.query(f"CREATE TABLE {name} {definition}", settings={"allow_url_wildcard_from_index_pages": 1})
-        if "url_wildcard_restart_auto" in tables:
-            # The detected format is stored since 24.12: remove it, as older versions wrote the definition.
-            metadata_path = node1.query("SELECT metadata_path FROM system.tables WHERE name = 'url_wildcard_restart_auto'").strip()
-            node1.query("DETACH TABLE url_wildcard_restart_auto")
-            node1.replace_in_config(f"/var/lib/clickhouse/{metadata_path}", ", 'TSV', headers", ", headers")
-            node1.query("ATTACH TABLE url_wildcard_restart_auto")
-            assert "'TSV'" not in node1.query("SHOW CREATE TABLE url_wildcard_restart_auto FORMAT TSVRaw")
+        # Relative to the database disk, which is remote in the `db disk` configuration.
+        metadata_paths = {
+            name: node1.query(
+                f"SELECT metadata_path FROM system.tables WHERE database = currentDatabase() AND name = '{name}'"
+            ).strip()
+            for name in without_format
+        }
 
         with forbidden_header("Authorization"):
             reset_index_page_server_stats()
-            node1.restart_clickhouse()
+            node1.stop_clickhouse()
+            try:
+                # The detected format is stored since 24.12: remove it, as older versions wrote the definition.
+                for name, metadata_path in metadata_paths.items():
+                    replace_text_in_metadata(node1, metadata_path, ", 'TSV'", "")
+                    assert "'TSV'" not in read_metadata(node1, metadata_path)
+            finally:
+                node1.start_clickhouse()
             for attach_again in [False, True]:
-                for name, definition in tables.items():
+                for name in tables:
                     if attach_again:
                         node1.query(f"DETACH TABLE {name}")
                         node1.query(f"ATTACH TABLE {name}")
                     assert node1.query(f"SELECT count() FROM system.tables WHERE database = 'default' AND name = '{name}'") == "1\n"
-                    assert_header_forbidden(node1.query_and_get_error(f"SELECT sum(x) FROM {name}"), definition)
+                    assert_refused(name, node1.query_and_get_error(f"SELECT sum(x) FROM {name}"))
             assert authorization_requests() == 0
 
-        if "url_wildcard_restart_auto" in tables:
-            error = node1.query_and_get_error("SELECT sum(x) FROM url_wildcard_restart_auto")
-            assert "Run DETACH TABLE default.url_wildcard_restart_auto and ATTACH TABLE default.url_wildcard_restart_auto" in error, error
+        for name in without_format:
+            error = node1.query_and_get_error(f"SELECT sum(x) FROM {name}")
+            assert f"Run DETACH TABLE default.{name} and ATTACH TABLE default.{name}" in error, error
 
         for name in tables:
             node1.query(f"DETACH TABLE {name}")
@@ -1968,6 +1983,35 @@ def test_stored_url_wildcard_tables_with_forbidden_header_on_restart():
     finally:
         for name in tables:
             node1.query(f"DROP TABLE IF EXISTS {name}")
+
+
+def test_stored_url_wildcard_table_restart_with_userinfo_in_later_failover_option():
+    # The first option sends no userinfo, so a stored definition without a format still detects it and reads.
+    table_name = "url_wildcard_userinfo_later_option"
+    node1.query(f"DROP TABLE IF EXISTS {table_name}")
+    node1.query(
+        f"CREATE TABLE {table_name} (x UInt64) "
+        "ENGINE = URL('http://{resolver|user:pass@resolver}:8087/data/2025/part*')",
+        settings={"allow_url_wildcard_from_index_pages": 1},
+    )
+    try:
+        metadata_path = node1.query(
+            f"SELECT metadata_path FROM system.tables WHERE database = currentDatabase() AND name = '{table_name}'"
+        ).strip()
+
+        with forbidden_authorization():
+            reset_index_page_server_stats()
+            node1.stop_clickhouse()
+            try:
+                replace_text_in_metadata(node1, metadata_path, ", 'TSV'", "")
+                assert "'TSV'" not in read_metadata(node1, metadata_path)
+            finally:
+                node1.start_clickhouse()
+
+            assert node1.query(f"SELECT sum(x) FROM {table_name}") == "12\n"
+            assert authorization_requests() == 0
+    finally:
+        node1.query(f"DROP TABLE IF EXISTS {table_name}")
 
 
 @pytest.mark.parametrize(
