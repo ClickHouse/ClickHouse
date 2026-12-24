@@ -7,7 +7,7 @@ ENGINE = MergeTree
 PARTITION BY toYYYYMM(ts)
 ORDER BY key
 TTL ts + INTERVAL 3 MONTH GROUP BY key SET value = sum(value),
-    ts + INTERVAL 50 YEAR DELETE
+    ts + INTERVAL 70 YEAR DELETE
 SETTINGS merge_with_ttl_timeout = 0;
 
 INSERT INTO test_ttl_group_by VALUES (1, '2020-01-01 00:00:00', 1), (1, '2021-01-01 00:00:00', 2), (1, '2020-01-01 00:00:00', 1), (1, '2021-01-01 00:00:00', 2);

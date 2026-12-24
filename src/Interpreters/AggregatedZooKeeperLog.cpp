@@ -11,9 +11,11 @@
 #include <Storages/ColumnsDescription.h>
 #include <Columns/ColumnMap.h>
 #include <base/getFQDNOrHostName.h>
+#include <Common/config_version.h>
 #include <city.h>
 #include <Common/DateLUTImpl.h>
 #include <Common/ZooKeeper/SystemTablesDataTypes.h>
+#include <Common/ZooKeeper/ZooKeeperPathUtils.h>
 
 
 namespace DB
@@ -25,23 +27,31 @@ ColumnsDescription AggregatedZooKeeperLogElement::getColumnsDescription()
     ParserCodec codec_parser;
 
     result.add({"hostname",
-                std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()),
+                make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()),
                 "Hostname of the server."});
 
+    result.add({"clickhouse_version",
+                make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()),
+                "Version of the ClickHouse server that produced the row."});
+
+    result.add({"system_processor",
+                make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()),
+                "CPU architecture of the ClickHouse server that produced the row."});
+
     result.add({"event_date",
-                std::make_shared<DataTypeDate>(),
+                make_intrusive<DataTypeDate>(),
                 "Date the group was flushed."});
 
     result.add({"event_time",
-                std::make_shared<DataTypeDateTime>(),
+                make_intrusive<DataTypeDateTime>(),
                 "Time the group was flushed."});
 
     result.add({"session_id",
-                std::make_shared<DataTypeInt64>(),
+                make_intrusive<DataTypeInt64>(),
                 "Session id."});
 
     result.add({"parent_path",
-                std::make_shared<DataTypeString>(),
+                make_intrusive<DataTypeString>(),
                 "Prefix of the path."});
 
     result.add({"operation",
@@ -49,23 +59,23 @@ ColumnsDescription AggregatedZooKeeperLogElement::getColumnsDescription()
                 "Type of ZooKeeper operation."});
 
     result.add({"is_subrequest",
-                std::make_shared<DataTypeUInt8>(),
+                make_intrusive<DataTypeUInt8>(),
                 "Whether this operation was a subrequest inside a Multi or MultiRead operation."});
 
     result.add({"count",
-                std::make_shared<DataTypeUInt32>(),
+                make_intrusive<DataTypeUInt32>(),
                 "Number of operations in the (session_id, parent_path, operation, component, is_subrequest) group."});
 
     result.add({"errors",
-                std::make_shared<DataTypeMap>(Coordination::SystemTablesDataTypes::errorCodeEnum(), std::make_shared<DataTypeUInt32>()),
+                make_intrusive<DataTypeMap>(Coordination::SystemTablesDataTypes::errorCodeEnum(), make_intrusive<DataTypeUInt32>()),
                 "Errors in the (session_id, parent_path, operation, component, is_subrequest) group."});
 
     result.add({"average_latency",
-                std::make_shared<DataTypeFloat64>(),
+                make_intrusive<DataTypeFloat64>(),
                 "Average latency across all operations in (session_id, parent_path, operation, component, is_subrequest) group, in microseconds. Subrequests have zero latency because the latency is attributed to the enclosing Multi or MultiRead operation."});
 
     result.add({"component",
-                std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()),
+                make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()),
                 "Component that caused the event."});
     return result;
 }
@@ -74,6 +84,8 @@ void AggregatedZooKeeperLogElement::appendToBlock(MutableColumns & columns) cons
 {
     size_t i = 0;
     columns[i++]->insert(getFQDNOrHostName());
+    columns[i++]->insert(VERSION_STRING);
+    columns[i++]->insert(SYSTEM_PROCESSOR);
     columns[i++]->insert(DateLUT::instance().toDayNum(event_time).toUnderType());
     columns[i++]->insert(event_time);
     columns[i++]->insert(session_id);
@@ -116,7 +128,7 @@ void AggregatedZooKeeperLog::stepFunction(TimePoint current_time)
 void AggregatedZooKeeperLog::observe(
     Int64 session_id,
     Int32 operation,
-    const std::filesystem::path & path,
+    std::string_view path,
     UInt64 latency_microseconds,
     Coordination::Error error,
     StaticString component,
@@ -127,7 +139,7 @@ void AggregatedZooKeeperLog::observe(
     EntryKey entry_key{
         .session_id = session_id,
         .operation = operation,
-        .parent_path = path.parent_path(),
+        .parent_path = zkutil::parentZooKeeperPath(path),
         .component = component,
         .is_subrequest = is_subrequest
     };

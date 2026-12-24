@@ -1,7 +1,6 @@
 ---
 description: 'This table function allows integrating ClickHouse with Redis.'
 sidebarTitle: 'redis'
-slug: /sql-reference/table-functions/redis
 title: 'redis'
 doc_type: 'reference'
 ---
@@ -32,7 +31,7 @@ redis(host:port, key, structure[, db_index[, password[, pool_size]]])
 
 [Named collections](/concepts/features/configuration/server-config/named-collections) are not supported for `redis` table function at the moment.
 
-## Returned value {#returned_value}
+## Returned value {#returned-value}
 
 A table object with key as Redis key, other columns packaged together as Redis value.
 
