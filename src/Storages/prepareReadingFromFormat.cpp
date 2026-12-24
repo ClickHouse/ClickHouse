@@ -485,6 +485,8 @@ ReadFromFormatInfo updateFormatPrewhereInfo(const ReadFromFormatInfo & info, con
         new_info.source_header.insert({column_from_file_path.type->createColumn(), column_from_file_path.type, column_from_file_path.name});
 
     new_info.columns_added_after_format = info.columns_added_after_format;
+    /// Hints are looked up by column name, so the ones of the columns pruned by prewhere are unused.
+    new_info.serialization_hints = info.serialization_hints;
 
     new_info.requested_virtual_columns = info.requested_virtual_columns;
     new_info.columns_read_under_other_names = info.columns_read_under_other_names;
