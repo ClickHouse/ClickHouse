@@ -299,3 +299,52 @@ class BuzzHouseGenerator(Generator):
 
     def validate_exit_code(self, exit_code: int) -> bool:
         return exit_code in (-9, -15, -2, 0, 32, 130, 137, 143, 210)
+
+
+class EphyraGenerator(Generator):
+    """An Ephyra property-based testing harness (`tests/ephyra`) in its `chaos` mode.
+
+    The harness drives a model-based workload against every node while `dolor.py` kills, restarts
+    and upgrades the servers, and checks the properties that must survive that: acknowledged
+    writes are durable, and the replicas converge to the same contents. It writes each failure to
+    `<tmp_files_dir>/ephyra/findings/<signature>/`, which `lacasadeldolor_job.py` reports; the
+    exit code stays 0 with findings.
+    """
+
+    name = "Ephyra"
+
+    def __init__(self, args, servers):
+        super().__init__()
+        self.binary: pathlib.Path = args.ephyra_binary
+        self.seed = str(random.randint(1, 2**31))
+        # Stop two minutes before `dolor.py` does, so the final quiet check (all nodes up, every
+        # replica synced) runs before the cluster is torn down.
+        # Without `--timeout` (an `object` sentinel in `dolor.py`) the run is open-ended: one hour.
+        minutes = args.timeout if isinstance(args.timeout, int) else 60
+        self.seconds = str(max(60, minutes * 60 - 120))
+        self.out = os.path.join(args.tmp_files_dir, "ephyra")
+        # HTTP endpoints, node0 first: the harness creates its tables through it.
+        self.nodes = ",".join(f"{server.ip_address}:8123" for server in servers)
+
+    def get_run_cmd(self, server: ClickHouseInstance) -> list[str]:
+        return [str(self.binary), "chaos", self.seed, self.seconds, self.out]
+
+    def run_generator(self, server: ClickHouseInstance, logger, args) -> CommandRequest:
+        env = set_environment_variables(logger, args, "generator")
+        env.update({"EPHYRA_NODES": self.nodes, "EPHYRA_DATABASE": "ephyra"})
+        return CommandRequest(
+            self.get_run_cmd(server),
+            stdin="",
+            timeout=None,
+            ignore_error=True,
+            parse=False,
+            stdout_file_path=sys.stdout,
+            stderr_file_path=sys.stderr,
+            env=env,
+            cwd=args.tmp_files_dir,
+        )
+
+    def validate_exit_code(self, exit_code: int) -> bool:
+        # 3: the server refused to create the harness's table (an unsupported engine on this
+        # binary), which the job reports instead of the harness.
+        return exit_code in (-9, -15, -2, 0, 3, 130, 137, 143)

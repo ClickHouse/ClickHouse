@@ -41,7 +41,7 @@ from tests.integration.helpers.s3_tools import (
 )
 from tests.integration.helpers.config_cluster import minio_access_key, minio_secret_key
 from tests.casa_del_dolor.binary import detect_private_binary
-from generators import Generator, BuzzHouseGenerator
+from generators import Generator, BuzzHouseGenerator, EphyraGenerator
 from leaks import ElOracloDeLeaks
 from oracles import ElOraculoDeTablas
 from properties import (
@@ -151,10 +151,15 @@ parser.add_argument(
 parser.add_argument(
     "-g",
     "--generator",
-    choices=["buzzhouse"],
+    choices=["buzzhouse", "ephyra"],
     type=str.lower,
     required=True,
     help="What generator to use",
+)
+parser.add_argument(
+    "--ephyra-binary",
+    type=pathlib.Path,
+    help="The Ephyra harness binary (tests/ephyra) for `--generator=ephyra`, run in its `chaos` mode",
 )
 parser.add_argument(
     "-l",
@@ -780,10 +785,14 @@ if args.with_postgresql:
 # Handler for HTTP server
 catalog_server = create_spark_http_server(cluster, args.with_unity, test_env_variables)
 
-# Start the load generator, at the moment only BuzzHouse is available
+# Start the load generator
 generator: Generator = Generator()
 if args.generator == "buzzhouse":
     generator = BuzzHouseGenerator(args, cluster, catalog_server, server_settings)
+elif args.generator == "ephyra":
+    if args.ephyra_binary is None:
+        raise ValueError("--generator=ephyra needs --ephyra-binary")
+    generator = EphyraGenerator(args, servers)
 logger.info("Starting load generator")
 client = generator.run_generator(servers[0], logger, args)
 logger.info("Load generator started with PID %s", client.process.pid)

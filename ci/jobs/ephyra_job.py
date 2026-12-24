@@ -159,14 +159,62 @@ def previous_release_binary(binary: Path) -> str:
     return ""
 
 
-def build_harnesses():
+def build_harnesses(package=""):
+    """Builds the harnesses (or one `package`) into `TARGET_DIR/release`.
+
+    The `clickhouse/ephyra-test` image has the toolchain; other images (La Casa Del Dolor runs in
+    the integration tests runner) get a minimal one installed under `ci/tmp` first.
+    """
+    WORK_DIR.mkdir(parents=True, exist_ok=True)
     log = WORK_DIR / "cargo_build.log"
+    env = ""
+    if not shutil.which("cargo"):
+        rust = WORK_DIR / "rust"
+        env = f"CARGO_HOME={rust}/cargo RUSTUP_HOME={rust}/rustup PATH={rust}/cargo/bin:$PATH "
+        if not Path(f"{rust}/cargo/bin/cargo").is_file() and not Shell.check(
+            f"curl -sSf https://sh.rustup.rs | {env} sh -s -- -y --profile minimal --no-modify-path",
+            log_file=str(log),
+            verbose=True,
+        ):
+            return False, log
+    select = f"-p {package}" if package else ""
     ok = Shell.check(
-        f"cd {EPHYRA_DIR} && CARGO_TARGET_DIR={TARGET_DIR} cargo build --release --locked",
+        f"cd {EPHYRA_DIR} && {env}CARGO_TARGET_DIR={TARGET_DIR} cargo build --release --locked {select}",
         log_file=str(log),
         verbose=True,
     )
     return ok, log
+
+
+def findings_results(harness: str, out: Path, known) -> list:
+    """One result per failure signature under `<out>/findings`, XFAIL when it is a known failure."""
+    results = []
+    record = {"out": out}
+    for signature, examples in collect_findings(record).items():
+        fingerprint = f"{harness}/{signature}"
+        examples = examples[:MAX_EXAMPLES_PER_SIGNATURE]
+        attach = []
+        for k, example in enumerate(examples):
+            for f in sorted(example.iterdir()):
+                if f.is_file():
+                    renamed = out / f"{signature}.{k}.{f.name}"
+                    shutil.copyfile(f, renamed)
+                    attach.append(renamed)
+        detail = ""
+        first_detail = examples[0] / "finding.txt"
+        if first_detail.is_file():
+            detail = first_detail.read_text(errors="replace")[:1500]
+        known_issue = match_known(known, fingerprint)
+        result = Result(
+            name=fingerprint,
+            status=Result.Status.XFAIL if known_issue else Result.Status.FAIL,
+            info=f"known: {known_issue[0]} {known_issue[1]}\n{detail}" if known_issue else detail,
+            files=attach,
+        )
+        if known_issue and known_issue[0].startswith("https://"):
+            result.set_label(Result.Label.ISSUE, link=known_issue[0])
+        results.append(result)
+    return results
 
 
 def srv(command: str, server: int, env: dict, lines: int = 0) -> str:
@@ -243,7 +291,7 @@ def collect_findings(record):
     return findings
 
 
-def recheck_on_base(record, signature, example, base_env, base_binary):
+def recheck_on_base(record, example, base_env, base_binary):
     """True when the failure reproduces with the master build the pull request is based on."""
     case = example / "case.json"
     if not case.is_file():
@@ -446,39 +494,22 @@ def main():
         results.append(
             Result(name=name, status=Result.Status.OK, info="\n".join(info_lines), files=row_files)
         )
-        for signature, examples in findings.items():
-            fingerprint = f"{name}/{signature}"
-            examples = examples[:MAX_EXAMPLES_PER_SIGNATURE]
-            attach = []
-            for k, example in enumerate(examples):
-                for f in sorted(example.iterdir()):
-                    if f.is_file():
-                        renamed = record["out"] / f"{signature}.{k}.{f.name}"
-                        shutil.copyfile(f, renamed)
-                        attach.append(renamed)
-            detail = ""
-            first_detail = examples[0] / "finding.txt"
-            if first_detail.is_file():
-                detail = first_detail.read_text(errors="replace")[:1500]
-            known_issue = match_known(known, fingerprint)
-            status = Result.Status.FAIL
-            row_info = detail
-            if known_issue:
-                status = Result.Status.XFAIL
-                row_info = f"known: {known_issue[0]} {known_issue[1]}\n{detail}"
-            elif base_binary and recheck_on_base(record, signature, examples[0], env, base_binary):
-                status = Result.Status.XFAIL
-                row_info = f"also fails with the master build the pull request is based on\n{detail}"
-            result = Result(name=fingerprint, status=status, info=row_info, files=attach)
-            if known_issue and known_issue[0].startswith("https://"):
-                result.set_label(Result.Label.ISSUE, link=known_issue[0])
+        findings_by_fingerprint = {f"{name}/{sig}": examples for sig, examples in findings.items()}
+        for result in findings_results(name, record["out"], known):
+            if (
+                result.status == Result.Status.FAIL
+                and base_binary
+                and recheck_on_base(record, findings_by_fingerprint[result.name][0], env, base_binary)
+            ):
+                result.status = Result.Status.XFAIL
+                result.info = f"also fails with the master build the pull request is based on\n{result.info}"
             results.append(result)
-            if status == Result.Status.FAIL:
+            if result.status == Result.Status.FAIL:
                 notify_failures.append(
                     {
-                        "fingerprint": fingerprint,
-                        "count": len(examples),
-                        "message_shapes": [detail.splitlines()[0] if detail else signature],
+                        "fingerprint": result.name,
+                        "count": len(findings_by_fingerprint[result.name][:MAX_EXAMPLES_PER_SIGNATURE]),
+                        "message_shapes": [result.info.splitlines()[0] if result.info else result.name],
                     }
                 )
         if record.get("server_fatal"):
