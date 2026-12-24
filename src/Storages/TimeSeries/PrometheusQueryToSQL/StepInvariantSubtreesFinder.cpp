@@ -127,6 +127,19 @@ bool StepInvariantSubtreesFinder::visit(const Node * node)
     const auto is_child_step_invariant = visitChildren(node);
 
     const bool is_step_invariant = isStepInvariant(node, is_child_step_invariant);
+    if (is_step_invariant && node->node_type == NodeType::AggregationOperator)
+    {
+        /// The parameter is read at the first step of the converted range, so a non-step-invariant parameter makes the
+        /// aggregation's value depend on that step and on the bounds of a chunk the query is split into.
+        for (size_t i = 0; i + 1 < node->children.size(); ++i)
+        {
+            if (!is_child_step_invariant[i])
+            {
+                has_step_invariant_aggregation_with_varying_parameter = true;
+                break;
+            }
+        }
+    }
     if (!is_step_invariant)
     {
         for (size_t i = 0; i < node->children.size(); ++i)

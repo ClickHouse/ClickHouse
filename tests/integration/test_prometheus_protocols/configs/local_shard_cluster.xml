@@ -1,0 +1,12 @@
+<clickhouse>
+    <remote_servers>
+        <local_shard>
+            <shard>
+                <replica>
+                    <host>localhost</host>
+                    <port>9000</port>
+                </replica>
+            </shard>
+        </local_shard>
+    </remote_servers>
+</clickhouse>
