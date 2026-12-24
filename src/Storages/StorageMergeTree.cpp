@@ -60,6 +60,7 @@
 #include <Storages/MergeTree/MergeTreeSink.h>
 #include <Storages/MergeTree/MergeTreeVirtualColumns.h>
 #include <Storages/MergeTree/MergeTreeSinkPatch.h>
+#include <Storages/MergeTree/UniqueKey/DeleteBitmapSnapshot.h>
 #include <Storages/MergeTree/UniqueKey/UniqueKeyTxn.h>
 #include <Storages/MergeTree/PartitionOfAdoptedParts.h>
 #include <Storages/MergeTree/PatchParts/PatchPartsUtils.h>
@@ -120,6 +121,7 @@ namespace FailPoints
 {
     extern const char storage_merge_tree_background_clear_old_parts_pause[];
     extern const char storage_merge_tree_load_mutations_pause_before_read[];
+    extern const char storage_merge_tree_load_mutations_pause_after_failed_read[];
     extern const char mt_merge_selecting_task_pause_when_scheduled[];
     extern const char mt_select_parts_to_mutate_no_free_threads[];
     extern const char mt_select_parts_to_mutate_max_part_size[];
@@ -136,12 +138,14 @@ namespace FailPoints
     extern const char mt_move_partition_pause_before_commit[];
     extern const char mt_drop_partition_pause_after_merges_stopped[];
     extern const char mt_merge_selecting_task_pause_after_selection[];
+    extern const char mt_merge_selecting_task_pause_before_mutate_task[];
     extern const char mt_alter_readonly_throw_in_start_background_workers[];
     extern const char mt_alter_throw_after_mutation_registered[];
     extern const char mt_throw_after_mutation_commit[];
     extern const char mt_pause_before_register_mutation[];
     extern const char mt_alter_throw_in_durable_rollback[];
     extern const char mt_lightweight_update_pause_after_block_allocation[];
+    extern const char kill_mutation_pause_after_transaction_resolve[];
 }
 
 namespace Setting
@@ -2087,8 +2091,8 @@ void StorageMergeTree::setMutationCSN(const String & mutation_id, CSN csn)
         auto it = current_mutations_by_version.find(version);
         if (it == current_mutations_by_version.end())
         {
-            /// `KILL MUTATION` erases the entry before the committing transaction stores the CSN,
-            /// and cannot roll that transaction back any more. The parts are already mutated; the
+            /// The entry was removed before the committing transaction stored the CSN, and that
+            /// transaction cannot be rolled back any more. The parts are already mutated; the
             /// file, if its deletion is still pending or failed, is resolved at the next load.
             LOG_WARNING(log, "Mutation {} was killed before its CSN {} could be stored", mutation_id, csn);
             return;
@@ -2547,8 +2551,47 @@ CancellationCode StorageMergeTree::killMutation(const String & mutation_id)
     if (!mutation_version)
         return CancellationCode::NotFound;
 
+    /// A transaction past its commit point stamps this mutation's CSN in `afterCommit` through
+    /// `setMutationCSN`, which needs the entry to still be registered.
+    MergeTreeTransactionPtr txn;
+    {
+        std::lock_guard lock(currently_processing_in_background_mutex);
+        auto it = current_mutations_by_version.find(mutation_version);
+        if (it == current_mutations_by_version.end())
+            return CancellationCode::NotFound;
+        txn = tryGetTransactionForMutation(it->second, log.load());
+    }
+
+    bool claimed_transaction = false;
+    if (txn && txn->getCSN() != Tx::RolledBackCSN)
+    {
+        /// Test-only: makes the CSN read above stale before the claim.
+        FailPointInjection::pauseFailPoint(FailPoints::kill_mutation_pause_after_transaction_resolve);
+
+        /// This CAS contends with the commit's on the same atomic, so exactly one of them wins.
+        claimed_transaction = TransactionManager::claimRollbackFor(txn);
+
+        if (!claimed_transaction && txn->getCSN() != Tx::RolledBackCSN)
+        {
+            /// The commit won. `beforeCommit` waits for all mutations of the transaction before its
+            /// CAS, so there is nothing left to cancel and the entry must survive for `setMutationCSN`.
+            LOG_TRACE(log, "Cannot kill mutation {}: transaction {} is already past its commit point", mutation_id, txn->tid);
+            return CancellationCode::CancelCannotBeSent;
+        }
+    }
+
     std::optional<MergeTreeMutationEntry> to_kill;
     {
+        /// A won claim is always followed by the rollback, also when the erase throws. It runs after
+        /// the erase and the unlock, so the rollback's re-entrant `killMutation` has nothing to remove.
+        SCOPE_EXIT({
+            if (claimed_transaction)
+            {
+                LOG_TRACE(log, "Cancelling transaction {} which had started mutation {}", txn->tid, mutation_id);
+                TransactionManager::instance().rollbackTransaction(txn, /* already_claimed */ true);
+            }
+        });
+
         std::lock_guard lock(currently_processing_in_background_mutex);
 
         auto it = current_mutations_by_version.find(mutation_version);
@@ -2556,8 +2599,9 @@ CancellationCode StorageMergeTree::killMutation(const String & mutation_id)
         {
             if (!it->second.is_done)
             {
-                decrementMutationsCounters(mutation_counters, *it->second.commands);
+                /// Can throw (it allocates), so it runs before the counters change.
                 rememberUnfinishedRemovedMutation(it->first);
+                decrementMutationsCounters(mutation_counters, *it->second.commands);
             }
 
             to_kill.emplace(std::move(it->second));
@@ -2567,14 +2611,9 @@ CancellationCode StorageMergeTree::killMutation(const String & mutation_id)
 
     mutation_backoff_policy.resetMutationFailures();
 
+    /// A concurrent eraser may have taken the entry after our claim, which already cancelled it.
     if (!to_kill)
-        return CancellationCode::NotFound;
-
-    if (auto txn = tryGetTransactionForMutation(*to_kill, log.load()))
-    {
-        LOG_TRACE(log, "Cancelling transaction {} which had started mutation {}", to_kill->tid, mutation_id);
-        TransactionManager::instance().rollbackTransaction(txn);
-    }
+        return claimed_transaction ? CancellationCode::CancelSent : CancellationCode::NotFound;
 
     getContext()->getMergeList().cancelPartMutations(getStorageID(), {}, to_kill->block_number);
     to_kill->removeFile();
@@ -2619,40 +2658,65 @@ MergeTreeMutationEntry StorageMergeTree::loadMutationEntry(const DiskPtr & disk,
     {
         return MergeTreeMutationEntry(disk, relative_data_path, file_name);
     }
-    catch (const Exception & e)
+    catch (const std::exception & e)
     {
-        /// A readonly table over the directory of a live table (`table_disk` on a shared `plain_rewritable` endpoint)
-        /// does not own the entries: the owner removes one at any moment (`KILL MUTATION`, `clearOldMutations`), also
-        /// between the listing and this read. The table cannot load without the entry - a part below its version
-        /// would miss the commands - so the load fails, but with the reason instead of a missing object: the error
-        /// is transient, and the caller can retry once the metadata of the disk, which still lists the entry, is reloaded.
-        /// Convert the error only when the probe proves that the metadata still lists the entry, but its object is
-        /// gone. If the probe itself fails, the original read failure is the more useful one.
+        /// A readonly table over the directory of a live table does not own the entries: the owner removes one at any moment,
+        /// also between the listing and this read (on Azure the read throws the SDK's own exception, not an `Exception`).
         if (!disk->isReadOnly())
             throw;
 
+        FailPointInjection::pauseFailPoint(FailPoints::storage_merge_tree_load_mutations_pause_after_failed_read);
+
+        const String path = pathToGenericString(fs::path(relative_data_path) / file_name);
         bool object_exists = true;
         try
         {
-            object_exists = disk->checkUniqueId(disk->getUniqueId(pathToGenericString(fs::path(relative_data_path) / file_name)));
+            object_exists = disk->checkUniqueId(disk->getUniqueId(path));
         }
         catch (...)
         {
-            tryLogCurrentException(log, fmt::format("While checking whether the mutation entry {} still exists", file_name));
+            /// Another table on the same disk may have reloaded its metadata since the read, which then no longer lists the entry.
+            object_exists = getCurrentExceptionCode() != ErrorCodes::FILE_DOESNT_EXIST;
+            if (object_exists)
+                tryLogCurrentException(log, fmt::format("While checking whether the mutation entry {} still exists", file_name));
         }
 
         if (object_exists)
             throw;
 
+        /// The owner rewrites the metadata that the disk loads some time after a change (`metadata_snapshot_write_delay_ms`),
+        /// so wait until the reloaded metadata no longer lists the entry: a new construction of the table then loads a newer state.
+        static constexpr UInt64 max_wait_ms = 30000;
+        bool still_listed = true;
+        Stopwatch watch;
+        for (size_t backoff_ms = 100;; backoff_ms = std::min<size_t>(backoff_ms * 2, 1000))
+        {
+            try
+            {
+                disk->refresh(/*not_sooner_than_milliseconds=*/ 0);
+                still_listed = disk->existsFile(path);
+            }
+            catch (...)
+            {
+                tryLogCurrentException(log, fmt::format("While reloading the metadata of the disk {}", backQuoteIfNeed(disk->getName())));
+            }
+            if (!still_listed || watch.elapsedMilliseconds() >= max_wait_ms)
+                break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(backoff_ms));
+        }
+
+        if (still_listed)
+            throw Exception(
+                ErrorCodes::TIMEOUT_EXCEEDED,
+                "The mutation entry {} of the readonly table {} was removed by the table that owns the directory while this "
+                "table was loading it, and the metadata of the disk {} still lists it after {} ms. The read failed with: {}",
+                file_name, getStorageID().getNameForLogs(), backQuoteIfNeed(disk->getName()), watch.elapsedMilliseconds(), e.what());
+
         throw Exception(
             ErrorCodes::FILE_DOESNT_EXIST,
             "The mutation entry {} of the readonly table {} was removed by the table that owns the directory while this "
-            "table was loading it. Reload the metadata of the disk (SYSTEM DROP DISK METADATA CACHE {}) and retry the "
-            "attach. The read failed with: {}",
-            file_name,
-            getStorageID().getNameForLogs(),
-            backQuoteIfNeed(disk->getName()),
-            e.message());
+            "table was loading it. The read failed with: {}",
+            file_name, getStorageID().getNameForLogs(), e.what());
     }
 }
 
@@ -3707,6 +3771,7 @@ bool StorageMergeTree::scheduleDataProcessingJob(BackgroundJobsAssignee & assign
         /// which is equal or more fresh than commands themselves. In extremely rare case it can happen that we will have alter
         /// in between we took snapshot above and selected commands. That is why we take new snapshot here.
         const auto new_metadata_snapshot = getInMemoryMetadataPtr(getContext(), false);
+        FailPointInjection::pauseFailPoint(FailPoints::mt_merge_selecting_task_pause_before_mutate_task);
         auto task = std::make_shared<MutatePlainMergeTreeTask>(*this, new_metadata_snapshot, mutate_entry, shared_lock, common_assignee_trigger);
         return assignee.scheduleMergeMutateTask(task);
     }
@@ -3911,6 +3976,15 @@ UInt64 StorageMergeTree::getNextMutationVersion(UInt64 data_version, std::unique
     if (it == current_mutations_by_version.end())
         return 0;
     return it->first;
+}
+
+bool StorageMergeTree::areMutationsRegistered(const Strings & mutation_ids) const
+{
+    std::lock_guard lock(currently_processing_in_background_mutex);
+    return std::ranges::all_of(mutation_ids, [&](const String & mutation_id)
+    {
+        return current_mutations_by_version.contains(MergeTreeMutationEntry::parseFileName(mutation_id));
+    });
 }
 
 size_t StorageMergeTree::markFinishedMutations(UInt64 first_just_completed_version)
@@ -4654,6 +4728,11 @@ void StorageMergeTree::truncate(const ASTPtr &, const StorageMetadataPtr &, Cont
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "TRUNCATE is not supported under `leader_election`");
 
     assertNotReadonly();
+
+    /// A transaction removes the parts with no covering part to carry their delete bitmaps, so UNIQUE KEY refuses
+    /// TRUNCATE there.
+    if (hasUniqueKey())
+        throwIfInsideTransaction(query_context->getCurrentTransaction(), "TRUNCATE");
 
     {
         /// Asks to complete merges and does not allow them to start.

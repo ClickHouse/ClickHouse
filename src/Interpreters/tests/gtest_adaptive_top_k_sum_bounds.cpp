@@ -22,6 +22,14 @@ UInt64 signedKey(Int64 value)
     return static_cast<UInt64>(value) ^ (1ULL << 63);
 }
 
+/// Adds a producer's partial sum of the NULL key, with key `rank`, as `Aggregator::accountAdaptiveTable` does.
+void addPartialSum(AdaptiveTopKNullKey & key, UInt64 rank, bool signed_keys)
+{
+    AdaptiveTopKNullKey::TableRanks ranks;
+    ranks.add(adaptiveSumMagnitudeOfKey(rank, signed_keys), /*extremum=*/false);
+    key.addProducerRanks(ranks, /*extremum=*/false);
+}
+
 /// A hash whose count bin is bin `bin` of bucket `bucket`.
 UInt64 hashOfBin(size_t bucket, size_t bin)
 {
@@ -52,35 +60,37 @@ TEST(AdaptiveTopKSumBounds, NullKeyBoundOnly)
     /// The magnitudes of two partial sums of `INT64_MIN` add up to 2^64.
     AdaptiveTopKNullKey signed_key;
     signed_key.setRanksBoundOnly(/*signed_keys_=*/true);
-    signed_key.addProducerRank(signedKey(std::numeric_limits<Int64>::min()));
-    signed_key.addProducerRank(signedKey(std::numeric_limits<Int64>::min()));
+    addPartialSum(signed_key, signedKey(std::numeric_limits<Int64>::min()), true);
+    addPartialSum(signed_key, signedKey(std::numeric_limits<Int64>::min()), true);
     EXPECT_EQ(signed_key.upperBound(), max_key);
 
     AdaptiveTopKNullKey small_signed_key;
     small_signed_key.setRanksBoundOnly(/*signed_keys_=*/true);
-    small_signed_key.addProducerRank(signedKey(7));
-    small_signed_key.addProducerRank(signedKey(-3));
+    addPartialSum(small_signed_key, signedKey(7), true);
+    addPartialSum(small_signed_key, signedKey(-3), true);
     EXPECT_EQ(small_signed_key.upperBound(), signedKey(10));
 
     AdaptiveTopKNullKey unsigned_key;
     unsigned_key.setRanksBoundOnly(/*signed_keys_=*/false);
-    unsigned_key.addProducerRank((1ULL << 63) + 1);
-    unsigned_key.addProducerRank((1ULL << 63) + 1);
+    addPartialSum(unsigned_key, (1ULL << 63) + 1, false);
+    addPartialSum(unsigned_key, (1ULL << 63) + 1, false);
     EXPECT_EQ(unsigned_key.upperBound(), max_key);
 
     /// A partial sum is no lower bound, so the threshold takes nothing before the merge, and the unit that holds the NULL
     /// key offers it like a cell.
     AdaptiveTopKThreshold threshold(/*limit_=*/1, /*ascending_=*/false, /*best_possible_rank_=*/std::nullopt);
-    small_signed_key.offerBeforeMerge(threshold, /*ascending_=*/false, /*exact_ranks=*/true, /*every_producer_finished=*/true);
+    small_signed_key.offerBeforeMerge(threshold, /*ascending_=*/false, /*exact_ranks=*/true);
     EXPECT_EQ(threshold.current(), 0);
     EXPECT_FALSE(small_signed_key.replaceOffer(threshold, signedKey(4)));
 
     /// The NULL key of a count is offered with the sum of its ranks.
     AdaptiveTopKNullKey count_key;
-    count_key.addProducerRank(3);
-    count_key.addProducerRank(4);
+    AdaptiveTopKNullKey::TableRanks count_ranks;
+    count_ranks.add(3, /*extremum=*/false);
+    count_ranks.add(4, /*extremum=*/false);
+    count_key.addProducerRanks(count_ranks, /*extremum=*/false);
     AdaptiveTopKThreshold count_threshold(/*limit_=*/1, /*ascending_=*/false, /*best_possible_rank_=*/std::nullopt);
-    count_key.offerBeforeMerge(count_threshold, /*ascending_=*/false, /*exact_ranks=*/true, /*every_producer_finished=*/true);
+    count_key.offerBeforeMerge(count_threshold, /*ascending_=*/false, /*exact_ranks=*/true);
     EXPECT_EQ(count_threshold.current(), 7);
 }
 
@@ -135,9 +145,9 @@ TEST(AdaptiveTopKSumBounds, BoundsBecomeKeys)
     EXPECT_EQ(bounds[2], max_key);
 
     /// The NULL key's bound is a key, which the bucket's bound takes as the magnitude of its value.
-    pruning.raiseBucketBound(0, signedKey(100));
+    pruning.orderBuckets(/*producers=*/0, signedKey(100));
     EXPECT_EQ(pruning.bucketBound(0), signedKey(100));
-    pruning.raiseBucketBound(0, signedKey(-200));
+    pruning.orderBuckets(/*producers=*/0, signedKey(-200));
     EXPECT_EQ(pruning.bucketBound(0), signedKey(200));
 }
 
