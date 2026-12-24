@@ -1,0 +1,6 @@
+link in ON, bound in WHERE	100
+link in ON, bound in a subquery	100
+no equality in ON	1225
+bound of the left input	100
+left join, right input	110
+link in a filter of the other input	49
