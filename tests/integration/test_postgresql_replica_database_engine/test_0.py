@@ -482,12 +482,6 @@ def test_many_concurrent_queries(started_cluster):
         print(count1, count2)
 
 
-if __name__ == "__main__":
-    cluster.start()
-    input("Cluster created, press any key to destroy...")
-    cluster.shutdown()
-
-
 def test_slot_is_advanced_on_empty_batches(started_cluster):
     """The slot must advance when only WAL outside the publication is produced.
 
@@ -514,12 +508,11 @@ def test_slot_is_advanced_on_empty_batches(started_cluster):
     cursor = conn.cursor()
 
     def slot_lsn():
-        # Both the legacy and the schema-aware slot names end with `_ch_replication_slot`;
-        # the temporary slot is excluded by the exact suffix.
+        # The database engine over the default schema names its slot after the PostgreSQL
+        # database; the exact match excludes the temporary `_tmp` slot.
         cursor.execute(
             "SELECT confirmed_flush_lsn FROM pg_replication_slots "
-            "WHERE database = 'postgres_database' "
-            "AND slot_name LIKE '%slot_advance_test%_ch_replication_slot'"
+            "WHERE database = 'postgres_database' AND slot_name = 'postgres_database'"
         )
         rows = cursor.fetchall()
         assert len(rows) == 1, rows
@@ -556,3 +549,10 @@ def test_slot_is_advanced_on_empty_batches(started_cluster):
     # Advancing must not skip published changes: a row written afterwards is still replicated.
     pg_manager.execute("INSERT INTO slot_advance_test VALUES (1, 1)")
     check_tables_are_synchronized(instance, "slot_advance_test")
+
+
+if __name__ == "__main__":
+    cluster.start()
+    input("Cluster created, press any key to destroy...")
+    cluster.shutdown()
+

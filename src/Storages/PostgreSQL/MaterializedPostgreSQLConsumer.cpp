@@ -1220,9 +1220,11 @@ String MaterializedPostgreSQLConsumer::advanceLSN(std::shared_ptr<pqxx::nontrans
 
 /// The current WAL flush position. Read before the peek on every poll, which is cheap. A position taken later
 /// could be past the WAL the peek decoded, and moving the slot there would skip the changes committed in between.
+/// On a hot standby `pg_current_wal_flush_lsn` throws, and `pg_stat_activity` there cannot see the transactions
+/// open on the primary, so the slot is not moved on empty batches and nullopt is returned instead.
 std::optional<String> MaterializedPostgreSQLConsumer::getWalFlushLSN(std::shared_ptr<pqxx::nontransaction> tx)
 {
-    pqxx::result flush_result{tx->exec("SELECT pg_current_wal_flush_lsn()")};
+    pqxx::result flush_result{tx->exec("SELECT CASE WHEN pg_is_in_recovery() THEN NULL ELSE pg_current_wal_flush_lsn() END")};
     if (flush_result[0][0].is_null())
         return std::nullopt;
     return flush_result[0][0].as<std::string>();
