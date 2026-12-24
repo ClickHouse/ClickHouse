@@ -24,6 +24,11 @@ Block generateOutputHeader(const Block & input_header, const Names & keys, bool 
 bool aggregationCanUseFixedAndPackedStringKeys(
     const Block & header, const Names & keys, const GroupingSetsParamsList & grouping_sets_params);
 
+/// The same with a nullable key: whether `Aggregator::Params::enable_nullable_fixed_and_packed_string_keys`
+/// can affect it.
+bool aggregationCanUseFixedAndPackedStringKeysWithNullableKey(
+    const Block & header, const Names & keys, const GroupingSetsParamsList & grouping_sets_params);
+
 /// The same for the serialized methods (see `AggregatedDataVariants::isSerialized`), whose key is the concatenation
 /// of the values serialized by `IColumn::serializeValueIntoArena`. The methods of fixed-width keys and one `String`
 /// key count as well, because the aggregation takes a serialized method instead of them when
@@ -98,11 +103,16 @@ public:
     [[nodiscard]] bool canUseRadixUniqExact() const;
 
     /// See `Aggregator::Params::bucket_top_k`; called by the plan optimization.
-    void enableBucketTopK(size_t n, bool ascending, size_t rank_index)
+    void enableBucketTopK(
+        size_t n,
+        bool ascending,
+        size_t rank_index,
+        Aggregator::Params::BucketTopKExtremum extremum = Aggregator::Params::BucketTopKExtremum::None)
     {
         params.bucket_top_k = n;
         params.bucket_top_k_ascending = ascending;
         params.bucket_top_k_rank_index = rank_index;
+        params.bucket_top_k_extremum = extremum;
     }
 
     void enableResultBucketTopK(size_t n, int direction, int nulls_direction, size_t rank_index)
