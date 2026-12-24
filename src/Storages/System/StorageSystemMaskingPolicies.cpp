@@ -16,25 +16,25 @@ ColumnsDescription StorageSystemMaskingPolicies::getColumnsDescription()
 {
     return ColumnsDescription
     {
-        {"name", std::make_shared<DataTypeString>(), "Name of a masking policy."},
-        {"short_name", std::make_shared<DataTypeString>(),
+        {"name", make_intrusive<DataTypeString>(), "Name of a masking policy."},
+        {"short_name", make_intrusive<DataTypeString>(),
             "Short name of a masking policy. Names of masking policies are compound, for example: mask_email ON mydb.mytable. "
             "Here 'mask_email ON mydb.mytable' is the name of the masking policy, and 'mask_email' is its short name."},
-        {"database", std::make_shared<DataTypeString>(), "Database name."},
-        {"table", std::make_shared<DataTypeString>(), "Table name."},
-        {"id", std::make_shared<DataTypeUUID>(), "Masking policy ID."},
-        {"storage", std::make_shared<DataTypeString>(), "Name of the directory where the masking policy is stored."},
-        {"update_assignments", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>()),
+        {"database", make_intrusive<DataTypeString>(), "Database name."},
+        {"table", make_intrusive<DataTypeString>(), "Table name."},
+        {"id", make_intrusive<DataTypeUUID>(), "Masking policy ID."},
+        {"storage", make_intrusive<DataTypeString>(), "Name of the directory where the masking policy is stored."},
+        {"update_assignments", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>()),
             "UPDATE assignments that define how data should be masked, for example: email = '***masked***', phone = '***-***-****'. NULL if not set."},
-        {"where_condition", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>()),
+        {"where_condition", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>()),
             "Optional condition selecting the rows the mask is applied to. NULL if not set."},
-        {"priority", std::make_shared<DataTypeInt64>(),
+        {"priority", make_intrusive<DataTypeInt64>(),
             "Priority of the masking policy. Policies with higher priority are applied first."},
-        {"apply_to_all", std::make_shared<DataTypeUInt8>(),
+        {"apply_to_all", make_intrusive<DataTypeUInt8>(),
             "Shows that the masking policy is set for all roles and/or users."},
-        {"apply_to_list", std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()),
+        {"apply_to_list", make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()),
             "List of the roles and/or users to which the masking policy is applied."},
-        {"apply_to_except", std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()),
+        {"apply_to_except", make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()),
             "The masking policy is applied to all roles and/or users except the listed ones."},
     };
 }

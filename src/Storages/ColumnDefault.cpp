@@ -1,4 +1,5 @@
 #include <Storages/ColumnDefault.h>
+#include <Parsers/ASTColumnDeclaration.h>
 #include <Parsers/IAST.h>
 
 namespace
@@ -54,6 +55,41 @@ std::string toString(const ColumnDefaultKind kind)
         return it->second;
 
     throw Exception(ErrorCodes::LOGICAL_ERROR, "Invalid ColumnDefaultKind");
+}
+
+static bool columnIsPhysical(ColumnDefaultKind kind)
+{
+    return kind == ColumnDefaultKind::Default || kind == ColumnDefaultKind::Materialized;
+}
+
+bool columnDefaultKindHasSameType(ColumnDefaultKind lhs, ColumnDefaultKind rhs)
+{
+    return lhs == rhs || columnIsPhysical(lhs) == columnIsPhysical(rhs);
+}
+
+ColumnDefaultSpecifier toColumnDefaultSpecifier(ColumnDefaultKind kind)
+{
+    switch (kind)
+    {
+        case ColumnDefaultKind::Default: return ColumnDefaultSpecifier::Default;
+        case ColumnDefaultKind::Materialized: return ColumnDefaultSpecifier::Materialized;
+        case ColumnDefaultKind::Alias: return ColumnDefaultSpecifier::Alias;
+        case ColumnDefaultKind::Ephemeral: return ColumnDefaultSpecifier::Ephemeral;
+    }
+}
+
+ColumnDefaultKind toColumnDefaultKind(ColumnDefaultSpecifier specifier)
+{
+    switch (specifier)
+    {
+        case ColumnDefaultSpecifier::Empty:
+        case ColumnDefaultSpecifier::Default:
+        case ColumnDefaultSpecifier::AutoIncrement:
+            return ColumnDefaultKind::Default;
+        case ColumnDefaultSpecifier::Materialized: return ColumnDefaultKind::Materialized;
+        case ColumnDefaultSpecifier::Alias: return ColumnDefaultKind::Alias;
+        case ColumnDefaultSpecifier::Ephemeral: return ColumnDefaultKind::Ephemeral;
+    }
 }
 
 ColumnDefault & ColumnDefault::operator=(const ColumnDefault & other)
