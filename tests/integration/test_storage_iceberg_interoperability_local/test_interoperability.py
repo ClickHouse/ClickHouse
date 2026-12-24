@@ -403,18 +403,13 @@ def test_spark_gzip_metadata_ch_write_spark_read(started_cluster_iceberg):
 
 
 def latest_metadata_file(table_dir):
-    """Newest `vN.metadata.json` of a table, by `N`.
-
-    The documents are numbered in write order, and two of them can carry the same
-    `last-updated-ms`, so the number decides rather than the timestamp. That is also
-    how ClickHouse itself resolves the table by default. `N` is not zero padded, so
-    the name itself does not sort.
-    """
-    candidates = glob.glob(os.path.join(table_dir, "metadata", "v*.metadata.json"))
+    """Select by numeric version because `last-updated-ms` can tie."""
+    candidates = glob.glob(os.path.join(table_dir, "metadata", "*.metadata.json"))
     assert candidates, f"no metadata file under {table_dir}"
 
     def version(path):
-        return int(os.path.basename(path).split(".", 1)[0][1:])
+        stem = os.path.basename(path).removesuffix(".metadata.json")
+        return int(stem.removeprefix("v").partition("-")[0])
 
     return max(candidates, key=version)
 
@@ -586,8 +581,9 @@ def test_pyiceberg_v1_schema_evolution_ch_read(started_cluster_iceberg):
         settings=ch_settings,
     )
 
-    # pyiceberg names its metadata files `<N>-<uuid>.metadata.json`, so the only `v<N>` one is ClickHouse's.
     latest = latest_metadata_file(table_path)
+    version, suffix = os.path.basename(table.metadata_location).split("-", 1)
+    assert os.path.basename(latest) == f"{int(version) + 1:05d}-{suffix}"
     with open(latest) as f:
         metadata = json.load(f)
     current_schema = next(

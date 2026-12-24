@@ -1,0 +1,16 @@
+optimize_main_ref
+NOT_IMPLEMENTED
+optimize_main_metadata_unchanged
+1
+tag_before
+3
+main_after_delete
+2
+optimize_with_ref
+NOT_IMPLEMENTED
+metadata_unchanged
+1
+tag_after
+3
+main_after
+2

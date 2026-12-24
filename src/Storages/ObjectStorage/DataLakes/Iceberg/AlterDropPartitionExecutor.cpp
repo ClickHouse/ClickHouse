@@ -66,6 +66,7 @@ namespace Setting
 {
 extern const SettingsInt64 iceberg_snapshot_id;
 extern const SettingsInt64 iceberg_timestamp_ms;
+extern const SettingsString iceberg_ref;
 extern const SettingsNonZeroUInt64 iceberg_metadata_previous_versions_max;
 }
 
@@ -777,8 +778,8 @@ bool AlterDropPartitionExecutor::tryCommit(SnapshotState & state, const DropPlan
     /// setting), and the replacement metadata must follow the same convention.
     const auto compression_method = DB::Iceberg::getCompressionMethodFromMetadataFile(state.table_state.metadata_file_path);
     FileNamesGenerator filename_generator(
-        components.path_resolver.getTableLocation(), /* use_uuid_in_metadata */ catalog != nullptr, compression_method, write_format);
-    filename_generator.setVersion(state.table_state.metadata_version + 1);
+        components.path_resolver.getTableLocation(), catalog != nullptr, compression_method, write_format);
+    filename_generator.setBaseMetadata(state.table_state.metadata_version, state.table_state.metadata_file_path);
     filename_generator.setCompressionMethod(compression_method);
 
     const bool write_statistics = shouldWriteIcebergTableStatisticsNdv(context, catalog);
@@ -833,10 +834,11 @@ void AlterDropPartitionExecutor::run()
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "DROP PARTITION does not support the iceberg_metadata_file_path setting");
 
     const auto & settings = context->getSettingsRef();
-    if (settings[Setting::iceberg_snapshot_id].changed || settings[Setting::iceberg_timestamp_ms].changed)
+    if (settings[Setting::iceberg_snapshot_id].changed || settings[Setting::iceberg_timestamp_ms].changed
+        || settings[Setting::iceberg_ref].changed)
         throw Exception(
             ErrorCodes::BAD_ARGUMENTS,
-            "DROP PARTITION does not support iceberg_snapshot_id or iceberg_timestamp_ms settings");
+            "DROP PARTITION does not support iceberg_snapshot_id, iceberg_timestamp_ms, or iceberg_ref settings");
 
     const auto & partition_ast = command.partition->as<ASTPartition &>();
     validateDropPartitionAST(partition_ast, command);

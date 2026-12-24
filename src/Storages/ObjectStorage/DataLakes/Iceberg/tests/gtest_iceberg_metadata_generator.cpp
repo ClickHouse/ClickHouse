@@ -8,6 +8,7 @@
 #include <IO/CompressionMethod.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/Constant.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/FileNamesGenerator.h>
+#include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergPath.h>
 #include <Poco/JSON/Array.h>
 #include <Poco/JSON/Object.h>
 #include <Poco/JSON/Parser.h>
@@ -21,6 +22,8 @@ namespace DB::ErrorCodes
 
 namespace
 {
+
+constexpr auto METADATA_FILE = "s3://bucket/table/metadata/v1.metadata.json";
 
 /// Minimal V2 table metadata with all spec-optional arrays present, modelled on
 /// what createEmptyMetadataFile writes for a ClickHouse-created empty table.
@@ -42,12 +45,10 @@ Poco::JSON::Object::Ptr makeMinimalV2Metadata()
 
 void appendSnapshot(Poco::JSON::Object::Ptr metadata, Int64 parent_snapshot_id = -1, std::optional<UInt64> metadata_previous_versions_max = std::nullopt)
 {
-    FileNamesGenerator generator("s3://bucket/table", /*use_uuid_in_metadata=*/ false, CompressionMethod::None, "Parquet");
-    generator.setVersion(1);
-    auto metadata_info = generator.generateMetadataPathWithInfo();
+    FileNamesGenerator generator("s3://bucket/table", /*has_catalog=*/ false, CompressionMethod::None, "Parquet");
     MetadataGenerator(metadata, metadata_previous_versions_max).generateNextMetadata(
         generator,
-        metadata_info.path,
+        Iceberg::IcebergPathFromMetadata::deserialize(METADATA_FILE),
         parent_snapshot_id,
         /*added_files=*/ 1,
         /*added_records=*/ 1,
@@ -64,12 +65,10 @@ String snapshotOperation(
     Int64 num_deleted_rows,
     MetadataGenerator::SnapshotOperation operation = MetadataGenerator::SnapshotOperation::Append)
 {
-    FileNamesGenerator generator("s3://bucket/table", /*use_uuid_in_metadata=*/ false, CompressionMethod::None, "Parquet");
-    generator.setVersion(1);
-    auto metadata_info = generator.generateMetadataPathWithInfo();
+    FileNamesGenerator generator("s3://bucket/table", /*has_catalog=*/ false, CompressionMethod::None, "Parquet");
     auto result = MetadataGenerator(metadata, /* metadata_previous_versions_max */ std::nullopt).generateNextMetadata(
         generator,
-        metadata_info.path,
+        Iceberg::IcebergPathFromMetadata::deserialize(METADATA_FILE),
         /*parent_snapshot_id=*/ -1,
         /*added_files=*/ 1,
         /*added_records=*/ 1,
@@ -85,10 +84,9 @@ String snapshotOperation(
 
 void callManifestOnlySnapshot(Poco::JSON::Object::Ptr metadata, Int64 parent_snapshot_id)
 {
-    FileNamesGenerator generator("s3://bucket/table", /*use_uuid_in_metadata=*/ false, CompressionMethod::None, "Parquet");
-    generator.setVersion(1);
-    auto metadata_info = generator.generateMetadataPathWithInfo();
-    MetadataGenerator(metadata, /* metadata_previous_versions_max */ std::nullopt).generateManifestOnlySnapshot(generator, metadata_info.path, parent_snapshot_id);
+    FileNamesGenerator generator("s3://bucket/table", /*has_catalog=*/ false, CompressionMethod::None, "Parquet");
+    MetadataGenerator(metadata, /* metadata_previous_versions_max */ std::nullopt).generateManifestOnlySnapshot(
+        generator, Iceberg::IcebergPathFromMetadata::deserialize(METADATA_FILE), parent_snapshot_id);
 }
 
 }
@@ -281,7 +279,7 @@ TEST(IcebergMetadataGenerator, MetadataLogDropsOldestEntries)
     ASSERT_EQ(files.size(), 3u);
     EXPECT_EQ(files[0], "old3");
     EXPECT_EQ(files[1], "old4");
-    EXPECT_NE(files[2].find("v1"), String::npos);
+    EXPECT_EQ(files[2], METADATA_FILE);
 }
 
 TEST(IcebergMetadataGenerator, MetadataLogDropsOneEntryAtLimit)
@@ -292,7 +290,7 @@ TEST(IcebergMetadataGenerator, MetadataLogDropsOneEntryAtLimit)
     ASSERT_EQ(files.size(), 3u);
     EXPECT_EQ(files[0], "old1");
     EXPECT_EQ(files[1], "old2");
-    EXPECT_NE(files[2].find("v1"), String::npos);
+    EXPECT_EQ(files[2], METADATA_FILE);
 }
 
 TEST(IcebergMetadataGenerator, MetadataLogIsUnboundedWithoutLimit)
@@ -332,7 +330,7 @@ TEST(IcebergMetadataGenerator, MetadataLogTablePropertyKeepsAtLeastOneEntry)
     auto files = metadataLogFiles(metadata);
     ASSERT_EQ(files.size(), 2u);
     EXPECT_EQ(files[0], "old4");
-    EXPECT_NE(files[1].find("v1"), String::npos);
+    EXPECT_EQ(files[1], METADATA_FILE);
 }
 
 #endif

@@ -61,13 +61,14 @@ void writeMessageToFile(
 /// Whether a conditional write failed because another writer created or changed the object first.
 bool isConditionalWriteConflict(const DB::Exception & e);
 
-/// Writes the metadata file with If-None-Match; false means the write was not confirmed or the path already exists.
+/// With `verify_write_on_error`, only a confirmed conflict returns false. Otherwise an unconfirmed write also returns false.
 bool writeMetadataFile(
     const IcebergPathResolver & resolver,
     const DB::GeneratedMetadataFileWithInfo & metadata_file_info,
     const std::string & metadata_file_content,
     DB::ObjectStoragePtr object_storage,
-    DB::ContextPtr context);
+    DB::ContextPtr context,
+    bool verify_write_on_error = false);
 
 /// Advances the hint, creating it when requested; exact mode confirms that it resolves to this metadata file.
 bool tryWriteVersionHintFile(
@@ -186,6 +187,15 @@ Poco::JSON::Object::Ptr parseMetadataJSONString(const String & metadata_json_str
 void validateTableMetadata(const Poco::JSON::Object & metadata, const String & metadata_file_path);
 
 Poco::JSON::Object::Ptr deepCopy(const Poco::JSON::Object::Ptr & object);
+
+struct ResolvedSnapshotRef
+{
+    Int64 snapshot_id{};
+    bool is_tag = false;
+};
+
+/// Resolve a named reference, including the implicit `main` branch.
+ResolvedSnapshotRef resolveSnapshotIdFromRef(const Poco::JSON::Object::Ptr & metadata, const String & ref_name);
 
 /// The `manifest-list` of a snapshot that a writer builds on; writing on top of a snapshot that lists its `manifests` itself is not supported.
 String getManifestListPathForWrite(const Poco::JSON::Object::Ptr & snapshot);
