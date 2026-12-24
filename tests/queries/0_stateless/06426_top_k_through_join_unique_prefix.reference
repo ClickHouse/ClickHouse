@@ -6,14 +6,14 @@ right join	2
 a	1	13
 b	2	10
 b	2	11
-not unique	1
+not unique	2
 a	13
 b	10
 with ties	2
 a	1	13
 b	2	10
 b	2	11
-with ties not unique	1
+with ties not unique	2
 chain
   Limit (preliminary LIMIT)
     Sorting (Sorting for ORDER BY)
@@ -32,6 +32,6 @@ chain
           Expression ((Right Pre Join Actions + Change column names to column identifiers))
             ReadFromMergeTree (default.tags)
 2	11	1
-float	1
+float	2
 nan	10
 float then unique id	2

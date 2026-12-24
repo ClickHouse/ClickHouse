@@ -35,7 +35,7 @@ SELECT item.name, item.id, fact.id
 FROM facts AS fact RIGHT JOIN (SELECT id, min(name) AS name FROM items GROUP BY id) AS item ON fact.k = item.id
 ORDER BY item.name, item.id, fact.id LIMIT 3;
 
--- items 2 and 3 tie on name, a pushed limit could keep item 3 and lose fact 10
+-- items 2 and 3 tie on name, a plain limit could keep item 3 and lose fact 10, so the pushed limit keeps the ties
 SELECT 'not unique', countIf(explain LIKE '%Sorting%') FROM (EXPLAIN
     SELECT item.name, fact.id FROM items AS item LEFT JOIN facts AS fact ON fact.k = item.id
     ORDER BY item.name, fact.id LIMIT 2);
@@ -67,7 +67,7 @@ SELECT item.id, fact.id, tag.score
 FROM (SELECT DISTINCT id FROM items) AS item LEFT JOIN facts AS fact ON fact.k = item.id LEFT JOIN tags AS tag ON tag.fact = fact.id
 ORDER BY item.id DESC, tag.score, fact.id LIMIT 1 OFFSET 2;
 
--- grouping keeps nan and -nan apart but sorting ties them, so a float key proves nothing
+-- grouping keeps nan and -nan apart but sorting ties them, so a float key proves nothing and the limit keeps the ties
 SELECT 'float', countIf(explain LIKE '%Sorting%') FROM (EXPLAIN
     SELECT item.f, fact.id FROM (SELECT f, min(id) AS id FROM items GROUP BY f) AS item LEFT JOIN facts AS fact ON fact.k = item.id
     ORDER BY item.f NULLS FIRST, fact.id LIMIT 1);
