@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Tags: no-darwin
+# no-darwin: the remote shard is a random 127.0.0.0/8 address, and macOS answers only on the addresses assigned to lo0.
 # this test doesn't need 'current_database = currentDatabase()',
 
 CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
