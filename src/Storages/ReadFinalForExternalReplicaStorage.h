@@ -17,6 +17,7 @@ void readFinalFromNestedStorage(
     QueryPlan & query_plan,
     StoragePtr nested_storage,
     const Names & column_names,
+    const StorageSnapshotPtr & storage_snapshot,
     SelectQueryInfo & query_info,
     ContextPtr context,
     QueryProcessingStage::Enum processed_stage,

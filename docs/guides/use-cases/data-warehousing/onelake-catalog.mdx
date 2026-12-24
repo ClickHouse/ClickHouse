@@ -8,16 +8,12 @@ show_related_blogs: true
 doc_type: 'guide'
 ---
 
-import { BetaBadge } from "/snippets/components/BetaBadge/BetaBadge.jsx";
-
-<BetaBadge/>
-
 ClickHouse supports integration with multiple catalogs (OneLake, Unity, Glue, Polaris, etc.). This guide will walk you through the steps to query your data stored in Microsoft OneLake using ClickHouse and [OneLake](https://learn.microsoft.com/en-us/fabric/onelake/onelake-overview). 
 
 Microsoft OneLake supports multiple table formats for their lakehouse. With ClickHouse, you can query Iceberg tables.
 
 <Note>
-As this feature is beta, you will need to enable it using:
+This catalog is enabled by default from version 26.12. On earlier versions, or when the `compatibility` setting is set to a version older than 26.12, enable it with:
 `SET allow_database_iceberg = 1;`
 </Note>
 
@@ -38,11 +34,7 @@ See [Microsoft OneLake's documentation](http://learn.microsoft.com/en-us/fabric/
 
 ## Creating a connection between OneLake and ClickHouse {#creating-a-connection-between-unity-catalog-and-clickhouse}
 
-With the required info above you can now create a connection between Microsoft OneLake and ClickHouse, but before that you need to enable catalogs:
-
-```sql
-SET allow_database_iceberg=1
-```
+With the required info above you can now create a connection between Microsoft OneLake and ClickHouse.
 
 ### Connect to OneLake {#connect-onelake}
 
