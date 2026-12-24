@@ -111,7 +111,7 @@ private:
     void cancelRequest();
 
     /// The query id the current statement runs under, which a cancel request resolves to.
-    String currentQueryId() const;
+    [[nodiscard]] String currentQueryId() const;
     static String queryIdFor(Int32 connection_id_, UInt32 query_id_token_);
 
     /// Give the statement that is about to run its own query id, and point cancellation at it.
@@ -124,6 +124,8 @@ private:
     bool processPrepareStatement(const String & query);
     bool processExecute(const String & query, ContextMutablePtr query_context);
     bool processDeallocate(const String & query);
+    /// Handles the commands that change only the state of this connection and are not ClickHouse SQL.
+    bool processSessionCommand(const String & query);
     enum class CopyQueryResult : uint8_t
     {
         NotCopy,

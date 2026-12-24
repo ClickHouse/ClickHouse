@@ -15,9 +15,9 @@ class ExecutableFunctionYesterday final : public IExecutableFunction
 public:
     explicit ExecutableFunctionYesterday(time_t time_) : day_value(static_cast<UInt16>(time_)) {}
 
-    String getName() const override { return "yesterday"; }
+    [[nodiscard]] String getName() const override { return "yesterday"; }
 
-    ColumnPtr executeImpl(const ColumnsWithTypeAndName &, const DataTypePtr &, size_t input_rows_count) const override
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName &, const DataTypePtr &, size_t input_rows_count) const override
     {
         return DataTypeDate().createColumnConst(input_rows_count, day_value);
     }
@@ -29,7 +29,7 @@ private:
 class FunctionBaseYesterday final : public IFunctionBase
 {
 public:
-    explicit FunctionBaseYesterday(DayNum day_value_) : day_value(day_value_), return_type(std::make_shared<DataTypeDate>()) {}
+    explicit FunctionBaseYesterday(DayNum day_value_) : day_value(day_value_), return_type(make_intrusive<DataTypeDate>()) {}
 
     String getName() const override { return "yesterday"; }
 
