@@ -15,7 +15,7 @@ $CLICKHOUSE_CLIENT --query 'SYSTEM FLUSH LOGS opentelemetry_span_log, processors
 # For this query, every processor span must identify its own profile row.
 $CLICKHOUSE_CLIENT --query "
     SELECT uniqExact(operation_name) > 1 AND countIf(
-        (operation_name, attribute['clickhouse.processor_id']) NOT IN
+        (operation_name, attribute['processor_id']) NOT IN
         (SELECT processor_uniq_id, toString(id) FROM system.processors_profile_log
          WHERE query_id = '$trace_id')) = 0
     FROM system.opentelemetry_span_log
