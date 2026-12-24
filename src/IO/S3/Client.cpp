@@ -131,14 +131,6 @@ bool isRetryableError(const Aws::Client::AWSError<Aws::Client::CoreErrors> & err
         || (error.GetErrorType() == Aws::Client::CoreErrors::UNKNOWN && Aws::Http::IsRetryableHttpResponseCode(error.GetResponseCode()));
 }
 
-/// For a response without a code the SDK takes the error type from the HTTP status, e.g. `SERVICE_UNAVAILABLE` for 503.
-Aws::S3::S3Errors getErrorTypeOrTypeOfStatus(const Aws::Client::AWSError<Aws::Client::CoreErrors> & error)
-{
-    if (error.GetErrorType() != Aws::Client::CoreErrors::UNKNOWN)
-        return static_cast<Aws::S3::S3Errors>(error.GetErrorType());
-    return static_cast<Aws::S3::S3Errors>(Aws::Client::CoreErrorsMapper::GetErrorForHttpResponseCode(error.GetResponseCode()).GetErrorType());
-}
-
 }
 
 Client::RetryStrategy::RetryStrategy(const PocoHTTPClientConfiguration::RetryStrategy & config_)
@@ -155,7 +147,7 @@ bool Client::RetryStrategy::ShouldRetry(const Aws::Client::AWSError<Aws::Client:
     if (error.GetResponseCode() == Aws::Http::HttpResponseCode::MOVED_PERMANENTLY)
         return false;
 
-    if (S3NoSlowDownRetryScope::isActive() && isSlowDownError(getErrorTypeOrTypeOfStatus(error)))
+    if (S3NoSlowDownRetryScope::isActive() && isSlowDownError(static_cast<Aws::S3::S3Errors>(error.GetErrorType()), error.GetResponseCode()))
         return false;
 
     if (attemptedRetries >= config.max_retries)
