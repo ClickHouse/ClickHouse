@@ -24,3 +24,11 @@ SELECT 1 / x AS y FROM (SELECT toFloat32(-0.) AS x UNION ALL SELECT toFloat64(0.
 -- In `Variant`, the conversions of `toUInt8(1)`, `toInt32(1)` and `toUInt64(1)` are other values.
 SELECT x, toTypeName(x), variantType(x) FROM (SELECT toUInt8(1) AS x UNION ALL SELECT toInt32(1) UNION ALL SELECT toUInt64(1)) ORDER BY 3 SETTINGS enable_analyzer = 1;
 SELECT x, toTypeName(x), variantType(x) FROM (SELECT toUInt8(1) AS x UNION ALL SELECT toInt32(1) UNION ALL SELECT toUInt64(1)) ORDER BY 3 SETTINGS enable_analyzer = 0;
+
+-- The conversions into `Dynamic` and `Variant` can depend on the settings, so constants of other types are not kept constant:
+-- with the inference, `'1'` is `Int64(1)` in `Dynamic` and `UInt64(1)` in `Variant(String, UInt64)`.
+SELECT dynamicType(x), x FROM (SELECT '1' AS x UNION ALL SELECT CAST('"1"', 'Dynamic')) ORDER BY 1 SETTINGS cast_string_to_dynamic_use_inference = 1;
+SELECT dynamicType(x), x FROM (SELECT CAST('"1"', 'Dynamic') AS x UNION ALL SELECT '1') ORDER BY 1 SETTINGS cast_string_to_dynamic_use_inference = 1;
+SELECT variantType(x), x FROM (SELECT '1' AS x UNION ALL SELECT CAST('"1"', 'Variant(String, UInt64)')) ORDER BY 1 SETTINGS cast_string_to_variant_use_inference = 1;
+SELECT variantType(x), x FROM (SELECT CAST('"1"', 'Variant(String, UInt64)') AS x UNION ALL SELECT '1') ORDER BY 1 SETTINGS cast_string_to_variant_use_inference = 1;
+SELECT dynamicType(x), x FROM (SELECT '1' AS x UNION ALL SELECT CAST('1', 'Dynamic')) ORDER BY 1 SETTINGS cast_string_to_dynamic_use_inference = 0;

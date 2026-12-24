@@ -22,3 +22,13 @@ inf
 1	Variant(Int32, UInt64, UInt8)	Int32
 1	Variant(Int32, UInt64, UInt8)	UInt64
 1	Variant(Int32, UInt64, UInt8)	UInt8
+Int64	1
+String	"1"
+Int64	1
+String	"1"
+String	"1"
+UInt64	1
+String	"1"
+UInt64	1
+String	1
+String	1
