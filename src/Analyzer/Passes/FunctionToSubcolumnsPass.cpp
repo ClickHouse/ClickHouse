@@ -35,6 +35,7 @@
 #include <Interpreters/convertFieldToType.h>
 
 #include <Analyzer/AggregationUtils.h>
+#include <Analyzer/ArrayJoinNode.h>
 #include <Analyzer/ColumnNode.h>
 #include <Analyzer/ConstantNode.h>
 #include <Analyzer/FunctionNode.h>
@@ -1796,6 +1797,16 @@ private:
         }
     }
 
+    /// A JOIN can sit below an ARRAY JOIN or a CROSS JOIN in the join tree.
+    static bool hasJoin(const QueryTreeNodePtr & join_tree)
+    {
+        if (const auto * array_join = join_tree->as<ArrayJoinNode>())
+            return hasJoin(array_join->getTableExpressionNode());
+        if (const auto * cross_join = join_tree->as<CrossJoinNode>())
+            return std::ranges::any_of(cross_join->getTableExpressions(), [](const auto & node) { return hasJoin(node); });
+        return join_tree->getNodeType() == QueryTreeNodeType::JOIN;
+    }
+
     /// WHERE, PREWHERE, HAVING, QUALIFY and JOIN ON of an outer query can be pushed down to this query.
     /// A view body is analyzed apart from the query that reads it, so its outer filter is unknown here.
     [[nodiscard]] bool isBelowOuterFilter() const
@@ -1806,7 +1817,7 @@ private:
         {
             const auto & outer_query = query_nodes[i]->as<const QueryNode &>();
             if (outer_query.hasWhere() || outer_query.hasPrewhere() || outer_query.hasHaving() || outer_query.hasQualify()
-                || outer_query.getJoinTree().getNodeType() == QueryTreeNodeType::JOIN)
+                || hasJoin(outer_query.getJoinTree()))
                 return true;
         }
         return false;
