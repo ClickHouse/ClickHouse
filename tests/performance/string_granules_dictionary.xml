@@ -10,6 +10,7 @@
                 <value>one_key</value>
                 <value>far_keys</value>
                 <value>near_keys</value>
+                <value>sorted_tags</value>
             </values>
         </substitution>
     </substitutions>
@@ -26,14 +27,15 @@
         CREATE TABLE string_dictionary
         (
             i UInt64, local_tags String, shared_tags String, fixed_tags String, growing_tags String,
-            one_key String, far_keys String, near_keys String
+            one_key String, far_keys String, near_keys String, sorted_tags String
         )
         ENGINE = MergeTree ORDER BY i
         SETTINGS index_granularity = 8192, index_granularity_bytes = 0, min_bytes_for_wide_part = 0,
                  min_rows_for_wide_part = 0
     </create_query>
-    <!-- The first granule seeds the last three dictionaries. Later granules use one
-         key, two widely separated IDs or 64 contiguous IDs starting at 1600. -->
+    <!-- After the first granule, `one_key`, `far_keys` and `near_keys` use one key, two widely
+         separated IDs or 64 contiguous IDs starting at 1600. Each granule of `sorted_tags`
+         adds two new keys, so the 512 granules share one dictionary of 1,024 keys. -->
     <fill_query>
         INSERT INTO string_dictionary
         WITH number DIV 8192 AS granule, number % 127 AS key
@@ -44,7 +46,8 @@
                concat('tag-', toString(granule + key)),
                concat('city-', toString(if(granule = 0, key, granule % 127))),
                concat('city-', toString(if(granule = 0, number % 256, if(number % 2, 9, 199)))),
-               concat('city-', toString(if(granule = 0, number % 2048, 1600 + number % 64)))
+               concat('city-', toString(if(granule = 0, number % 2048, 1600 + number % 64))),
+               concat('region/', leftPad(toString(number DIV 4096), 4, '0'))
         FROM numbers(4194304)
         SETTINGS min_insert_block_size_rows = 4194304, min_insert_block_size_bytes = 0
     </fill_query>
@@ -64,6 +67,7 @@
     <query>SELECT sum(cityHash64(near_keys)) FROM string_dictionary WHERE i >= 3932160</query>
     <query>SELECT sum(cityHash64(far_keys)) FROM string_dictionary SETTINGS max_block_size = 3000</query>
     <query>SELECT sum(cityHash64(shared_tags)) FROM string_dictionary SETTINGS max_threads = 8</query>
+    <query>SELECT sum(cityHash64(sorted_tags)) FROM string_dictionary SETTINGS max_threads = 8</query>
     <query>SELECT uniqExact(shared_tags) FROM string_dictionary PREWHERE intHash32(i) % 1000 = 0</query>
     <drop_query>DROP TABLE IF EXISTS string_dictionary</drop_query>
 </test>
