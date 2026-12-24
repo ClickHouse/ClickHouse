@@ -1,0 +1,9 @@
+\N	Nullable(UInt32)	2	Nullable(UInt32)
+1	Nullable(UInt32)	3	Nullable(UInt32)
+2	Nullable(UInt32)	\N	Nullable(UInt32)
+9	UInt32	9	UInt32
+\N	Nullable(Tuple(UInt32))
+(0)	Nullable(Tuple(UInt32))
+(1)	Nullable(Tuple(UInt32))
+1
+0	UInt32	0	UInt32

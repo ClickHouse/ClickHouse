@@ -61,6 +61,7 @@
 #include <Common/ProfileEvents.h>
 #include <Common/Stopwatch.h>
 #include <base/scope_guard.h>
+#include <base/pathToString.h>
 #include <fmt/ranges.h>
 
 
@@ -84,6 +85,10 @@ namespace DB::Setting
 namespace DB::FailPoints
 {
     extern const char check_database_datalake_negative[];
+    extern const char rest_catalog_create_namespace_http_error[];
+    extern const char rest_catalog_lose_request_response[];
+    extern const char rest_catalog_skip_namespace_existence_check[];
+    extern const char rest_catalog_update_schema_http_error[];
 }
 
 namespace ProfileEvents
@@ -180,7 +185,7 @@ std::string correctAPIURI(const std::string & uri)
 {
     if (uri.ends_with("v1"))
         return uri;
-    return std::filesystem::path(uri) / "v1";
+    return pathToGenericString(std::filesystem::path(uri) / "v1");
 }
 
 /// Percent-encodes every byte of a level outside the RFC 3986 unreserved set and joins the levels with `%1F`.
@@ -277,6 +282,9 @@ std::string RestCatalog::Config::toString() const
 
     if (!uri.empty())
         wb << "uri: " << uri.string() << ", ";
+
+    if (!storage_endpoint.empty())
+        wb << "storage_endpoint: " << storage_endpoint << ", ";
 
     return wb.str();
 }
@@ -414,6 +422,10 @@ void RestCatalog::parseCatalogConfigurationSettings(
 
     if (object->has("default-base-location"))
         result.default_base_location = object->get("default-base-location").extract<String>();
+
+    /// An empty or `null` value in `overrides` unsets the endpoint from `defaults`.
+    if (object->has("s3.endpoint"))
+        result.storage_endpoint = object->optValue<std::string>("s3.endpoint", "");
 
     snapshot_loading_mode = Poco::toLower(object->optValue<std::string>("snapshot-loading-mode", ""));
 }
@@ -930,7 +942,7 @@ AccessToken RestCatalog::retrieveAccessToken(const std::string & client_id, std:
 
     if (oauth_server_uri.empty() && !oauth_server_use_request_body)
     {
-        url = DB::parseURI(base_url / oauth_tokens_endpoint);
+        url = DB::parseURI(pathToGenericString(base_url / oauth_tokens_endpoint));
 
         Poco::URI::QueryParameters params = {
             {"grant_type", "client_credentials"},
@@ -960,7 +972,7 @@ AccessToken RestCatalog::retrieveAccessToken(const std::string & client_id, std:
         }
 
         if (oauth_server_uri.empty())
-            url = DB::parseURI(base_url / oauth_tokens_endpoint);
+            url = DB::parseURI(pathToGenericString(base_url / oauth_tokens_endpoint));
         else
             url = DB::parseURI(oauth_server_uri);
     }
@@ -1316,6 +1328,11 @@ std::optional<StorageType> RestCatalog::getStorageType() const
     return parseStorageTypeFromLocation(state_snapshot->config.default_base_location);
 }
 
+std::string RestCatalog::getStorageEndpoint() const
+{
+    return state.get()->config.storage_endpoint;
+}
+
 std::unique_ptr<DB::ReadBuffer> RestCatalog::createReadBuffer(
     const CatalogState & catalog_state,
     const std::string & endpoint,
@@ -1326,7 +1343,7 @@ std::unique_ptr<DB::ReadBuffer> RestCatalog::createReadBuffer(
     const auto & context = getContext();
 
     /// enable_url_encoding=false to allow using tables with encoded sequences in names like 'foo%2Fbar'
-    Poco::URI url = DB::parseURI(getBaseURL(catalog_state) / endpoint, /* enable_url_encoding */ false);
+    Poco::URI url = DB::parseURI(pathToGenericString(getBaseURL(catalog_state) / endpoint), /* enable_url_encoding */ false);
     if (!params.empty())
         url.setQueryParameters(params);
 
@@ -1529,7 +1546,7 @@ RestCatalog::Namespaces RestCatalog::listChildNamespaces(const std::string & bas
                 params.push_back({"pageToken", page_token});
 
             auto buf = createReadBuffer(
-                *state_snapshot, state_snapshot->config.prefix / NAMESPACES_ENDPOINT, params, /* headers */ {}, /* auth_headers */ std::nullopt);
+                *state_snapshot, pathToGenericString(state_snapshot->config.prefix / NAMESPACES_ENDPOINT), params, /* headers */ {}, /* auth_headers */ std::nullopt);
             String next_page_token;
             auto page_namespaces = parseNamespaces(*buf, base_namespace, next_page_token);
             LOG_DEBUG(
@@ -1705,7 +1722,7 @@ DB::Names RestCatalog::listTablesInNamespace(const std::string & base_namespace,
     const auto state_snapshot = state.get();
 
     auto encoded_namespace = encodeNamespaceForURI(base_namespace);
-    const std::string endpoint = std::filesystem::path(NAMESPACES_ENDPOINT) / encoded_namespace / "tables";
+    const std::string endpoint = pathToGenericString(std::filesystem::path(NAMESPACES_ENDPOINT) / encoded_namespace / "tables");
 
     DB::Names tables;
     String page_token;
@@ -1728,7 +1745,7 @@ DB::Names RestCatalog::listTablesInNamespace(const std::string & base_namespace,
                 params.push_back({"pageToken", page_token});
 
             auto buf = createReadBuffer(
-                *state_snapshot, state_snapshot->config.prefix / endpoint, params, /* headers */ {}, /* auth_headers */ std::nullopt);
+                *state_snapshot, pathToGenericString(state_snapshot->config.prefix / endpoint), params, /* headers */ {}, /* auth_headers */ std::nullopt);
 
             /// Pass through the remaining limit so that single-page short-circuiting still works
             /// when the caller is in `empty()` (limit=1) and the first page already contains a row.
@@ -1884,8 +1901,8 @@ bool RestCatalog::getTableMetadataImpl(
     }
 
     const auto state_snapshot = state.get();
-    const std::string endpoint = std::filesystem::path(NAMESPACES_ENDPOINT) / encodeNamespaceForURI(namespace_name) / "tables" / table_name;
-    auto buf = createReadBuffer(*state_snapshot, state_snapshot->config.prefix / endpoint, getLoadTableParams(state_snapshot->config), headers, /* auth_headers */ std::nullopt);
+    const std::string endpoint = pathToGenericString(std::filesystem::path(NAMESPACES_ENDPOINT) / encodeNamespaceForURI(namespace_name) / "tables" / table_name);
+    auto buf = createReadBuffer(*state_snapshot, pathToGenericString(state_snapshot->config.prefix / endpoint), getLoadTableParams(state_snapshot->config), headers, /* auth_headers */ std::nullopt);
 
     if (buf->eof())
     {
@@ -1965,10 +1982,7 @@ bool RestCatalog::getTableMetadataImpl(
 
 String RestCatalog::sendRequest(const CatalogState & catalog_state, const String & endpoint, Poco::JSON::Object::Ptr request_body, const String & method, bool ignore_result, bool allow_retries) const
 {
-    std::ostringstream oss;  // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-    if (request_body)
-        request_body->stringify(oss);
-    const std::string body_str = DB::removeEscapedSlashes(oss.str());
+    const std::string body_str = request_body ? DB::removeEscapedSlashes(request_body->stringify()) : std::string{};
 
     LOG_TEST(log, "REST catalog {} {} body ({} bytes): {}", method, endpoint, body_str.size(), body_str);
 
@@ -1985,6 +1999,13 @@ String RestCatalog::sendRequest(const CatalogState & catalog_state, const String
         out_stream_callback = [body_str](DB::WriteBuffer & out)
         {
             DB::writeString(body_str, out);
+
+            /// The connection breaks after the catalog has received the request, but before the response arrives.
+            fiu_do_on(DB::FailPoints::rest_catalog_lose_request_response,
+            {
+                out.finalize();
+                throw Poco::Net::NetException("Injected connection failure after sending the REST catalog request");
+            });
         };
     }
 
@@ -2027,6 +2048,18 @@ void RestCatalog::createNamespaceIfNotExists(const String & namespace_name) cons
         = (getBaseURL(*state_snapshot) / state_snapshot->config.prefix / NAMESPACES_ENDPOINT / encodeNamespaceForURI(namespace_name)).generic_string();
     try
     {
+        /// Lets a test reach the "create" request below for a namespace that is already there,
+        /// which is otherwise only possible by losing a race against a concurrent creator.
+        fiu_do_on(DB::FailPoints::rest_catalog_skip_namespace_existence_check,
+        {
+            throw DB::HTTPException(
+                DB::ErrorCodes::FAULT_INJECTED,
+                check_endpoint,
+                Poco::Net::HTTPResponse::HTTP_NOT_FOUND,
+                "Injecting fault when checking namespace existence",
+                "");
+        });
+
         sendRequest(*state_snapshot, check_endpoint, /* request_body */ nullptr, Poco::Net::HTTPRequest::HTTP_GET, /* ignore_result */ true, /* allow_retries */ true);
         return;
     }
@@ -2045,26 +2078,41 @@ void RestCatalog::createNamespaceIfNotExists(const String & namespace_name) cons
 
     try
     {
+        fiu_do_on(DB::FailPoints::rest_catalog_create_namespace_http_error,
+        {
+            throw DB::HTTPException(
+                DB::ErrorCodes::FAULT_INJECTED,
+                endpoint,
+                Poco::Net::HTTPResponse::HTTP_INTERNAL_SERVER_ERROR,
+                "Injecting fault when creating namespace",
+                "");
+        });
+
         sendRequest(*state_snapshot, endpoint, request_body, Poco::Net::HTTPRequest::HTTP_POST, /* ignore_result */ false, /* allow_retries */ true);
     }
     catch (const DB::HTTPException & e)
     {
-        /// Lost the race to a concurrent creator.
+        /// `HTTP_CONFLICT` is how the REST catalog reports that the namespace is already there,
+        /// which is exactly the outcome this method asks for, so it is the only consumed error.
+        /// Any other failure means the namespace may not exist and must not be hidden behind
+        /// whatever the subsequent "create table" request happens to answer.
         if (e.getHTTPStatus() != Poco::Net::HTTPResponse::HTTPStatus::HTTP_CONFLICT)
             throw;
+
+        LOG_DEBUG(log, "Namespace '{}' already exists, skipping creation", namespace_name);
     }
 }
 
 std::optional<std::string> RestCatalog::getNamespaceLocation(const std::string & namespace_name) const
 {
     const auto state_snapshot = state.get();
-    const std::string endpoint = std::filesystem::path(NAMESPACES_ENDPOINT) / encodeNamespaceForURI(namespace_name);
+    const std::string endpoint = pathToGenericString(std::filesystem::path(NAMESPACES_ENDPOINT) / encodeNamespaceForURI(namespace_name));
 
     String json_str;
     try
     {
         auto buf = createReadBuffer(
-            *state_snapshot, state_snapshot->config.prefix / endpoint, /* params */ {}, /* headers */ {}, /* auth_headers */ std::nullopt);
+            *state_snapshot, pathToGenericString(state_snapshot->config.prefix / endpoint), /* params */ {}, /* headers */ {}, /* auth_headers */ std::nullopt);
         readJSONObjectPossiblyInvalid(json_str, *buf);
     }
     catch (const DB::HTTPException & ex)
@@ -2096,7 +2144,7 @@ std::optional<std::string> RestCatalog::getDefaultTableLocation(
     if (!namespace_location)
         return std::nullopt;
 
-    return std::string(std::filesystem::path(*namespace_location) / table_name);
+    return pathToGenericString(std::filesystem::path(*namespace_location) / table_name);
 }
 
 std::string RestCatalog::getCreateTableEndpoint(const CatalogState & catalog_state, const String & namespace_name) const
@@ -2436,7 +2484,7 @@ Poco::JSON::Object::Ptr RestCatalog::removeSnapshots(
             for (const auto & ref_name : refs->getNames())
                 add_ref_requirement(ref_name, refs->getObject(ref_name)->getValue<Int64>("snapshot-id"));
         }
-        else if (base_metadata->has("current-snapshot-id"))
+        else if (base_metadata->has("current-snapshot-id") && !base_metadata->isNull("current-snapshot-id"))
         {
             Int64 current_snapshot_id = base_metadata->getValue<Int64>("current-snapshot-id");
             if (current_snapshot_id >= 0)
@@ -2558,12 +2606,35 @@ bool RestCatalog::updateSchema(
 
     try
     {
-        sendRequest(*state_snapshot, endpoint, request_body, Poco::Net::HTTPRequest::HTTP_POST, /* ignore_result */ false, /* allow_retries */ true);
+        fiu_do_on(DB::FailPoints::rest_catalog_update_schema_http_error,
+        {
+            throw DB::HTTPException(
+                DB::ErrorCodes::FAULT_INJECTED,
+                endpoint,
+                Poco::Net::HTTPResponse::HTTP_INTERNAL_SERVER_ERROR,
+                "Injecting fault when updating schema",
+                "");
+        });
+
+        /// The schema commit is not replayed at the HTTP layer: if the catalog has applied it but the response
+        /// was lost, a replay fails with `409 Conflict`, which the caller takes for a concurrent schema change
+        /// and retries against the updated schema, e.g. `ALTER TABLE ADD COLUMN` then fails because the column
+        /// already exists. The original error is reported instead.
+        sendRequest(*state_snapshot, endpoint, request_body, Poco::Net::HTTPRequest::HTTP_POST, /* ignore_result */ false, /* allow_retries */ false);
     }
     catch (const DB::HTTPException & ex)
     {
-        LOG_TRACE(log, "Unsucceeded request {}", ex.what());
-        return false;
+        /// 409 Conflict: the `assert-current-schema-id` requirement failed because of a concurrent
+        /// schema change, and the caller retries with the current schema.
+        if (ex.getHTTPStatus() == Poco::Net::HTTPResponse::HTTPStatus::HTTP_CONFLICT)
+        {
+            LOG_DEBUG(log, "updateSchema conflict for {}/{}: {}", namespace_name, table_name, ex.displayText());
+            return false;
+        }
+        /// Anything else is not something a retry with the current schema can fix, so report it as is
+        /// instead of letting the caller retry until it gives up with an unrelated error.
+        LOG_ERROR(log, "updateSchema failed for {}/{}: {}", namespace_name, table_name, ex.displayText());
+        throw;
     }
     return true;
 }
@@ -2670,8 +2741,8 @@ ICatalog::CredentialsRefreshCallback RestCatalog::getCredentialsConfigurationCal
         const auto state_snapshot = state.get();
         const auto & table = storage_id.getTableName();
         auto [namespace_name, table_name] = DataLake::parseTableName(table);
-        const std::string endpoint = std::filesystem::path(NAMESPACES_ENDPOINT) / encodeNamespaceForURI(namespace_name) / "tables" / table_name;
-        auto buf = createReadBuffer(*state_snapshot, state_snapshot->config.prefix / endpoint, getLoadTableParams(state_snapshot->config), headers, /* auth_headers */ std::nullopt);
+        const std::string endpoint = pathToGenericString(std::filesystem::path(NAMESPACES_ENDPOINT) / encodeNamespaceForURI(namespace_name) / "tables" / table_name);
+        auto buf = createReadBuffer(*state_snapshot, pathToGenericString(state_snapshot->config.prefix / endpoint), getLoadTableParams(state_snapshot->config), headers, /* auth_headers */ std::nullopt);
 
         if (buf->eof())
         {

@@ -148,6 +148,17 @@ public:
         return result_type->createColumnConst(1, static_cast<UInt8>(negative));
     }
 
+    [[nodiscard]] bool isResultIndependentOfArgumentValues(const ColumnsWithTypeAndName & arguments) const override
+    {
+        if (ignore_set || arguments.size() != 2 || (null_is_skipped && isNullableOrLowCardinalityNullable(arguments[0].type)))
+            return false;
+
+        const ColumnSet * column_set = tryGetColumnSet(arguments[1].column);
+        FutureSetPtr future_set = column_set ? column_set->getData() : nullptr;
+        SetPtr set = future_set ? future_set->get() : nullptr;
+        return set && set->getTotalRowCount() == 0 && canReportEmptySetAsConstant(*future_set);
+    }
+
     [[nodiscard]] ColumnPtr executeImplDryRun(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
     {
         return executeImpl(arguments, true, input_rows_count);
@@ -218,7 +229,7 @@ public:
         else
             columns_of_key_columns.emplace_back(left_arg);
 
-        auto res = set->execute(columns_of_key_columns, negative);
+        auto res = set->execute(columns_of_key_columns, negative, /*compare_nulls=*/ !null_is_skipped);
 
         if (left_is_const)
             return ColumnConst::create(std::move(res), input_rows_count);
