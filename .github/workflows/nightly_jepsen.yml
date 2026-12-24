@@ -52,7 +52,7 @@ jobs:
   dockers_build_amd:
     runs-on: [self-hosted, amd-small-ci-service]
     needs:
-    - config_workflow
+      - config_workflow
     if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'RG9ja2VycyBCdWlsZCAoYW1kKQ==') }}
     name: "Dockers Build (amd)"
     outputs:
@@ -87,7 +87,7 @@ jobs:
   dockers_build_arm:
     runs-on: [self-hosted, arm-small-ci-service]
     needs:
-    - config_workflow
+      - config_workflow
     if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'RG9ja2VycyBCdWlsZCAoYXJtKQ==') }}
     name: "Dockers Build (arm)"
     outputs:
@@ -122,9 +122,9 @@ jobs:
   build_amd_release:
     runs-on: [self-hosted, amd-large]
     needs:
-    - config_workflow
-    - dockers_build_amd
-    - dockers_build_arm
+      - config_workflow
+      - dockers_build_amd
+      - dockers_build_arm
     if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'QnVpbGQgKGFtZF9yZWxlYXNlKQ==') }}
     name: "Build (amd_release)"
     outputs:
@@ -159,10 +159,10 @@ jobs:
   clickhouse_keeper_jepsen:
     runs-on: [self-hosted, amd-tiny]
     needs:
-    - build_amd_release
-    - config_workflow
-    - dockers_build_amd
-    - dockers_build_arm
+      - build_amd_release
+      - config_workflow
+      - dockers_build_amd
+      - dockers_build_arm
     if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'Q2xpY2tIb3VzZSBLZWVwZXIgSmVwc2Vu') }}
     name: "ClickHouse Keeper Jepsen"
     outputs:
@@ -197,11 +197,11 @@ jobs:
   clickhouse_server_jepsen:
     runs-on: [self-hosted, amd-tiny]
     needs:
-    - build_amd_release
-    - clickhouse_keeper_jepsen
-    - config_workflow
-    - dockers_build_amd
-    - dockers_build_arm
+      - build_amd_release
+      - clickhouse_keeper_jepsen
+      - config_workflow
+      - dockers_build_amd
+      - dockers_build_arm
     if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'Q2xpY2tIb3VzZSBTZXJ2ZXIgSmVwc2Vu') }}
     name: "ClickHouse Server Jepsen"
     outputs:
@@ -236,12 +236,12 @@ jobs:
   finish_workflow:
     runs-on: [self-hosted, arm-tiny]
     needs:
-    - build_amd_release
-    - clickhouse_keeper_jepsen
-    - clickhouse_server_jepsen
-    - config_workflow
-    - dockers_build_amd
-    - dockers_build_arm
+      - build_amd_release
+      - clickhouse_keeper_jepsen
+      - clickhouse_server_jepsen
+      - config_workflow
+      - dockers_build_amd
+      - dockers_build_arm
     if: ${{ always() }}
     name: "Finish Workflow"
     outputs:

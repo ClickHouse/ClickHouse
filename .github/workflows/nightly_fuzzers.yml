@@ -53,7 +53,7 @@ jobs:
   dockers_build_amd:
     runs-on: [self-hosted, amd-small-ci-service]
     needs:
-    - config_workflow
+      - config_workflow
     if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'RG9ja2VycyBCdWlsZCAoYW1kKQ==') }}
     name: "Dockers Build (amd)"
     outputs:
@@ -88,7 +88,7 @@ jobs:
   dockers_build_arm:
     runs-on: [self-hosted, arm-small-ci-service]
     needs:
-    - config_workflow
+      - config_workflow
     if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'RG9ja2VycyBCdWlsZCAoYXJtKQ==') }}
     name: "Dockers Build (arm)"
     outputs:
@@ -123,9 +123,9 @@ jobs:
   dockers_build_multiplatform_manifest:
     runs-on: [self-hosted, amd-small-ci-service]
     needs:
-    - config_workflow
-    - dockers_build_amd
-    - dockers_build_arm
+      - config_workflow
+      - dockers_build_amd
+      - dockers_build_arm
     if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'RG9ja2VycyBCdWlsZCAobXVsdGlwbGF0Zm9ybSBtYW5pZmVzdCk=') }}
     name: "Dockers Build (multiplatform manifest)"
     outputs:
@@ -160,10 +160,10 @@ jobs:
   build_arm_fuzzers:
     runs-on: [self-hosted, arm-medium-cpu]
     needs:
-    - config_workflow
-    - dockers_build_amd
-    - dockers_build_arm
-    - dockers_build_multiplatform_manifest
+      - config_workflow
+      - dockers_build_amd
+      - dockers_build_arm
+      - dockers_build_multiplatform_manifest
     if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'QnVpbGQgKGFybV9mdXp6ZXJzKQ==') }}
     name: "Build (arm_fuzzers)"
     outputs:
@@ -198,10 +198,10 @@ jobs:
   build_arm_release:
     runs-on: [self-hosted, arm-large]
     needs:
-    - config_workflow
-    - dockers_build_amd
-    - dockers_build_arm
-    - dockers_build_multiplatform_manifest
+      - config_workflow
+      - dockers_build_amd
+      - dockers_build_arm
+      - dockers_build_multiplatform_manifest
     if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'QnVpbGQgKGFybV9yZWxlYXNlKQ==') }}
     name: "Build (arm_release)"
     outputs:
@@ -236,12 +236,12 @@ jobs:
   libfuzzer_tests_1_2:
     runs-on: [self-hosted, arm-medium-cpu]
     needs:
-    - build_arm_fuzzers
-    - build_arm_release
-    - config_workflow
-    - dockers_build_amd
-    - dockers_build_arm
-    - dockers_build_multiplatform_manifest
+      - build_arm_fuzzers
+      - build_arm_release
+      - config_workflow
+      - dockers_build_amd
+      - dockers_build_arm
+      - dockers_build_multiplatform_manifest
     if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'bGliRnV6emVyIHRlc3RzICgxLzIp') }}
     name: "libFuzzer tests (1/2)"
     outputs:
@@ -276,12 +276,12 @@ jobs:
   libfuzzer_tests_2_2:
     runs-on: [self-hosted, arm-medium-cpu]
     needs:
-    - build_arm_fuzzers
-    - build_arm_release
-    - config_workflow
-    - dockers_build_amd
-    - dockers_build_arm
-    - dockers_build_multiplatform_manifest
+      - build_arm_fuzzers
+      - build_arm_release
+      - config_workflow
+      - dockers_build_amd
+      - dockers_build_arm
+      - dockers_build_multiplatform_manifest
     if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'bGliRnV6emVyIHRlc3RzICgyLzIp') }}
     name: "libFuzzer tests (2/2)"
     outputs:
@@ -316,10 +316,10 @@ jobs:
   build_arm_asan_ubsan:
     runs-on: [self-hosted, arm-medium-cpu]
     needs:
-    - config_workflow
-    - dockers_build_amd
-    - dockers_build_arm
-    - dockers_build_multiplatform_manifest
+      - config_workflow
+      - dockers_build_amd
+      - dockers_build_arm
+      - dockers_build_multiplatform_manifest
     if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'QnVpbGQgKGFybV9hc2FuX3Vic2FuKQ==') }}
     name: "Build (arm_asan_ubsan)"
     outputs:
@@ -354,11 +354,11 @@ jobs:
   sqlancer_arm_release:
     runs-on: [self-hosted, arm-medium]
     needs:
-    - build_arm_release
-    - config_workflow
-    - dockers_build_amd
-    - dockers_build_arm
-    - dockers_build_multiplatform_manifest
+      - build_arm_release
+      - config_workflow
+      - dockers_build_amd
+      - dockers_build_arm
+      - dockers_build_multiplatform_manifest
     if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'U1FMYW5jZXIgKGFybV9yZWxlYXNlKQ==') }}
     name: "SQLancer (arm_release)"
     outputs:
@@ -393,11 +393,11 @@ jobs:
   sqlancer_arm_asan_ubsan:
     runs-on: [self-hosted, arm-medium]
     needs:
-    - build_arm_asan_ubsan
-    - config_workflow
-    - dockers_build_amd
-    - dockers_build_arm
-    - dockers_build_multiplatform_manifest
+      - build_arm_asan_ubsan
+      - config_workflow
+      - dockers_build_amd
+      - dockers_build_arm
+      - dockers_build_multiplatform_manifest
     if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'U1FMYW5jZXIgKGFybV9hc2FuX3Vic2FuKQ==') }}
     name: "SQLancer (arm_asan_ubsan)"
     outputs:
@@ -432,11 +432,11 @@ jobs:
   sqlancerpp_arm_release:
     runs-on: [self-hosted, arm-medium]
     needs:
-    - build_arm_release
-    - config_workflow
-    - dockers_build_amd
-    - dockers_build_arm
-    - dockers_build_multiplatform_manifest
+      - build_arm_release
+      - config_workflow
+      - dockers_build_amd
+      - dockers_build_arm
+      - dockers_build_multiplatform_manifest
     if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'U1FMYW5jZXJQUCAoYXJtX3JlbGVhc2Up') }}
     name: "SQLancerPP (arm_release)"
     outputs:
@@ -471,11 +471,11 @@ jobs:
   sqlancerpp_arm_asan_ubsan:
     runs-on: [self-hosted, arm-medium]
     needs:
-    - build_arm_asan_ubsan
-    - config_workflow
-    - dockers_build_amd
-    - dockers_build_arm
-    - dockers_build_multiplatform_manifest
+      - build_arm_asan_ubsan
+      - config_workflow
+      - dockers_build_amd
+      - dockers_build_arm
+      - dockers_build_multiplatform_manifest
     if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'U1FMYW5jZXJQUCAoYXJtX2FzYW5fdWJzYW4p') }}
     name: "SQLancerPP (arm_asan_ubsan)"
     outputs:
@@ -510,11 +510,11 @@ jobs:
   data_lake_fuzzer_arm_release:
     runs-on: [self-hosted, arm-medium]
     needs:
-    - build_arm_release
-    - config_workflow
-    - dockers_build_amd
-    - dockers_build_arm
-    - dockers_build_multiplatform_manifest
+      - build_arm_release
+      - config_workflow
+      - dockers_build_amd
+      - dockers_build_arm
+      - dockers_build_multiplatform_manifest
     if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'RGF0YSBsYWtlIGZ1enplciAoYXJtX3JlbGVhc2Up') }}
     name: "Data lake fuzzer (arm_release)"
     outputs:
@@ -549,11 +549,11 @@ jobs:
   data_lake_fuzzer_arm_asan_ubsan:
     runs-on: [self-hosted, arm-medium]
     needs:
-    - build_arm_asan_ubsan
-    - config_workflow
-    - dockers_build_amd
-    - dockers_build_arm
-    - dockers_build_multiplatform_manifest
+      - build_arm_asan_ubsan
+      - config_workflow
+      - dockers_build_amd
+      - dockers_build_arm
+      - dockers_build_multiplatform_manifest
     if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'RGF0YSBsYWtlIGZ1enplciAoYXJtX2FzYW5fdWJzYW4p') }}
     name: "Data lake fuzzer (arm_asan_ubsan)"
     outputs:
@@ -588,11 +588,11 @@ jobs:
   sqllogic_test:
     runs-on: [self-hosted, arm-medium]
     needs:
-    - build_arm_release
-    - config_workflow
-    - dockers_build_amd
-    - dockers_build_arm
-    - dockers_build_multiplatform_manifest
+      - build_arm_release
+      - config_workflow
+      - dockers_build_amd
+      - dockers_build_arm
+      - dockers_build_multiplatform_manifest
     if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'U1FMTG9naWMgdGVzdA==') }}
     name: "SQLLogic test"
     outputs:
@@ -627,11 +627,11 @@ jobs:
   sqlstorm_test:
     runs-on: [self-hosted, arm-medium]
     needs:
-    - build_arm_release
-    - config_workflow
-    - dockers_build_amd
-    - dockers_build_arm
-    - dockers_build_multiplatform_manifest
+      - build_arm_release
+      - config_workflow
+      - dockers_build_amd
+      - dockers_build_arm
+      - dockers_build_multiplatform_manifest
     if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'U1FMU3Rvcm0gdGVzdA==') }}
     name: "SQLStorm test"
     outputs:
@@ -666,23 +666,23 @@ jobs:
   finish_workflow:
     runs-on: [self-hosted, arm-tiny]
     needs:
-    - build_arm_asan_ubsan
-    - build_arm_fuzzers
-    - build_arm_release
-    - config_workflow
-    - data_lake_fuzzer_arm_asan_ubsan
-    - data_lake_fuzzer_arm_release
-    - dockers_build_amd
-    - dockers_build_arm
-    - dockers_build_multiplatform_manifest
-    - libfuzzer_tests_1_2
-    - libfuzzer_tests_2_2
-    - sqlancer_arm_asan_ubsan
-    - sqlancer_arm_release
-    - sqlancerpp_arm_asan_ubsan
-    - sqlancerpp_arm_release
-    - sqllogic_test
-    - sqlstorm_test
+      - build_arm_asan_ubsan
+      - build_arm_fuzzers
+      - build_arm_release
+      - config_workflow
+      - data_lake_fuzzer_arm_asan_ubsan
+      - data_lake_fuzzer_arm_release
+      - dockers_build_amd
+      - dockers_build_arm
+      - dockers_build_multiplatform_manifest
+      - libfuzzer_tests_1_2
+      - libfuzzer_tests_2_2
+      - sqlancer_arm_asan_ubsan
+      - sqlancer_arm_release
+      - sqlancerpp_arm_asan_ubsan
+      - sqlancerpp_arm_release
+      - sqllogic_test
+      - sqlstorm_test
     if: ${{ always() }}
     name: "Finish Workflow"
     outputs:
