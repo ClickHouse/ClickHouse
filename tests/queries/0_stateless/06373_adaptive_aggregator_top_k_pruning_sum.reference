@@ -26,6 +26,7 @@ sumIf of a Nullable value	1	1
 sumIf of a Nullable condition	1	1
 sum of a LowCardinality(Nullable) value	1	1
 streams that never froze	1	1
+spilled tables	1	1
 JIT	1	1
 thaw	1	1
 classic, sum Int32	1	1
@@ -74,8 +75,10 @@ sumIf of a Nullable value	1	1	1	0	0
 sumIf of a Nullable condition	1	1	1	0	0
 sum of a LowCardinality(Nullable) value	1	1	1	0	0
 streams that never froze	1	0	1	0	0
+spilled tables	1	1	1	0	0
 JIT	1	1	1	0	0
 thaw	1	1	1	0	1
 classic, sum Int32	0	0	1	0	0
 classic, sum Int32, limit above the bucket groups	0	0	0	0	0
-streams that never froze	0
+streams that never froze	0	0
+spilled tables	0	1

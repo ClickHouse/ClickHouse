@@ -216,6 +216,14 @@ SELECT 'streams that never froze',
 FROM (SELECT k, sum(v) AS s, uniqExact(number % 97) AS u FROM (SELECT if(number % 4 = 0, intDiv(number % 400, 4), number + 1000000) AS k, toInt32(if(number % 4 = 0, 100000 - toInt64(number), toInt64(number % 1000) - 500)) AS v, number FROM numbers_mt(60000)) GROUP BY k ORDER BY s DESC LIMIT 10)
 SETTINGS log_comment = '06373/streams that never froze', max_threads = 16, adaptive_aggregator_freeze_threshold = 100000;
 
+-- The top, the keys 0..9, is only in tables that went to disk. The table in memory at the end has 20 keys of smaller sums.
+WITH (SELECT groupArray((k, s)) FROM (SELECT k, sum(v) AS s FROM (SELECT toUInt64(multiIf(number % 4 != 0, number + 1000000, number < 40000, intDiv(number, 4) % 10, number >= 180000, 100 + intDiv(number, 4) % 20, number + 1000000)) AS k, toInt32(multiIf(k < 10, 1000 + k, k < 200, 100 + k, number % 100)) AS v, number FROM numbers(200000)) GROUP BY k SETTINGS enable_adaptive_aggregator = 0, query_plan_aggregation_bucket_top_k = 0, max_threads = 1, max_bytes_before_external_group_by = 0)) AS full
+SELECT 'spilled tables',
+    arraySort(groupArray(s)) = arraySort(arrayMap(x -> x.2, arraySlice(arrayReverseSort(x -> x.2, full), 1, 10))),
+    hasAll(arrayFilter(x -> x.2 >= min(s), full), groupArray((k, s)))
+FROM (SELECT k, sum(v) AS s FROM (SELECT toUInt64(multiIf(number % 4 != 0, number + 1000000, number < 40000, intDiv(number, 4) % 10, number >= 180000, 100 + intDiv(number, 4) % 20, number + 1000000)) AS k, toInt32(multiIf(k < 10, 1000 + k, k < 200, 100 + k, number % 100)) AS v, number FROM numbers(200000)) GROUP BY k ORDER BY s DESC LIMIT 10)
+SETTINGS log_comment = '06373/spilled tables', max_threads = 1, max_block_size = 1024, adaptive_aggregator_freeze_threshold = 1000000, group_by_two_level_threshold = 1000000, max_bytes_before_external_group_by = 2000000;
+
 WITH (SELECT groupArray((k, s, n)) FROM (SELECT k, sum(v) AS s, count() AS n FROM (SELECT toUInt64(if(number < 32768, number + 1000000, 100 + intDiv(number - 32768, 8192))) AS k, toInt32(if(number < 32768, toInt64(number % 1000) - 500, 100000 + toInt64(k))) AS v, number FROM numbers_mt(131072)) GROUP BY k SETTINGS enable_adaptive_aggregator = 0, query_plan_aggregation_bucket_top_k = 0, max_threads = 1)) AS full
 SELECT 'JIT',
     arraySort(groupArray((s, n))) = arraySort(arrayMap(x -> (x.2, x.3), arraySlice(arrayReverseSort(x -> x.2, full), 1, 10))),
@@ -284,8 +292,11 @@ WHERE event_date >= yesterday() AND current_database = currentDatabase() AND typ
     AND startsWith(log_comment, '06373/') AND log_comment != '06373/classic, sum UInt32'
 ORDER BY event_time_microseconds;
 
--- Whether the cell of the tables that never froze reached that path.
-SELECT substring(log_comment, 7) AS label, ProfileEvents['AdaptiveAggregationLocalFreezes'] > 0
+-- Whether two cells reached the paths they name: no table froze, and tables went to disk.
+SELECT substring(log_comment, 7) AS label,
+    ProfileEvents['AdaptiveAggregationLocalFreezes'] > 0,
+    ProfileEvents['AdaptiveAggregationTableSpills'] > 0
 FROM system.query_log
 WHERE event_date >= yesterday() AND current_database = currentDatabase() AND type = 'QueryFinish'
-    AND log_comment = '06373/streams that never froze';
+    AND log_comment IN ('06373/streams that never froze', '06373/spilled tables')
+ORDER BY event_time_microseconds;
