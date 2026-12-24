@@ -3,7 +3,13 @@
 #include <Server/HTTP/HTTPContext.h>
 #include <Server/HTTP/HTTPServerRequest.h>
 #include <Server/HTTP/HTTPServerResponse.h>
+#include <Server/HTTP/WriteBufferFromHTTPServerResponse.h>
+#include <Server/HTTP/sendExceptionToHTTPClient.h>
+#include <Common/CurrentMemoryTracker.h>
+#include <Common/CurrentThread.h>
+#include <Common/MemoryTracker.h>
 #include <Common/NetException.h>
+#include <Common/ThreadStatus.h>
 
 #include <Poco/Exception.h>
 #include <Poco/Net/HTTPServerParams.h>
@@ -23,6 +29,7 @@
 namespace DB::ErrorCodes
 {
     extern const int NETWORK_ERROR;
+    extern const int MEMORY_LIMIT_EXCEEDED;
 }
 
 namespace
@@ -126,3 +133,95 @@ TEST(HTTPServerRequest, RestoresBodyTimeoutsAfterReadingHeaders)
     EXPECT_EQ(connection.server->getReceiveTimeout(), context->getReceiveTimeout());
     EXPECT_EQ(connection.server->getSendTimeout(), context->getSendTimeout());
 }
+
+/// Sanitizers replace `operator new`, so its allocations are not tracked and cannot hit the memory limit.
+#if !defined(SANITIZER)
+namespace
+{
+
+/// While armed, every tracked allocation throws `MEMORY_LIMIT_EXCEEDED`.
+class MemoryLimitReached
+{
+public:
+    MemoryLimitReached()
+    {
+        DB::MainThreadStatus::getInstance();
+        auto & thread = DB::CurrentThread::get();
+        saved_untracked_limit = thread.untracked_memory_limit;
+        saved_thread_hard_limit = thread.memory_tracker.getHardLimit();
+        saved_total_hard_limit = total_memory_tracker.getHardLimit();
+        saved_min_alloc_to_throw = CurrentMemoryTracker::getMinAllocationSizeBytesToThrow();
+
+        CurrentMemoryTracker::setMinAllocationSizeBytesToThrow(1);
+        thread.untracked_memory_limit = 0;
+        DB::CurrentThread::flushUntrackedMemory();
+        total_memory_tracker.resetCounters();
+        thread.memory_tracker.resetCounters();
+        total_memory_tracker.setHardLimit(1);
+        thread.memory_tracker.setHardLimit(1);
+    }
+
+    ~MemoryLimitReached() { disarm(); }
+
+    void disarm()
+    {
+        if (!armed)
+            return;
+        armed = false;
+        auto & thread = DB::CurrentThread::get();
+        total_memory_tracker.setHardLimit(saved_total_hard_limit);
+        thread.memory_tracker.setHardLimit(saved_thread_hard_limit);
+        thread.untracked_memory_limit = saved_untracked_limit;
+        CurrentMemoryTracker::setMinAllocationSizeBytesToThrow(saved_min_alloc_to_throw);
+    }
+
+private:
+    bool armed = true;
+    Int64 saved_untracked_limit = 0;
+    Int64 saved_thread_hard_limit = 0;
+    Int64 saved_total_hard_limit = 0;
+    UInt64 saved_min_alloc_to_throw = 0;
+};
+
+}
+
+/// `drainRequestIfNeeded` is `noexcept`, so an exception leaving it calls `std::terminate`. Without the fix this test aborts.
+TEST(HTTPServerRequest, DrainDoesNotThrowOnMemoryLimit)
+{
+    LoopbackConnection connection(/* reset_on_read */ false);
+    const std::string request_text = "POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 5\r\n\r\nhello";
+    connection.client.sendBytes(request_text.data(), static_cast<int>(request_text.size()));
+
+    Poco::Net::HTTPServerSession session(*connection.server, new Poco::Net::HTTPServerParams);
+    DB::HTTPServerResponse response(session);
+    DB::HTTPServerRequest request(std::make_shared<TestHTTPContext>(), response, session);
+    response.setKeepAlive(true);
+
+    MemoryLimitReached memory_limit_reached;
+    DB::drainRequestIfNeeded(request, response);
+    memory_limit_reached.disarm();
+
+    EXPECT_FALSE(response.getKeepAlive());
+}
+
+/// `cancelWithException` is `noexcept`, so an exception leaving it calls `std::terminate`. Without the fix this test aborts.
+TEST(WriteBufferFromHTTPServerResponse, CancelWithExceptionDoesNotThrowOnMemoryLimit)
+{
+    LoopbackConnection connection(/* reset_on_read */ false);
+    const std::string request_text = "POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 5\r\n\r\nhello";
+    connection.client.sendBytes(request_text.data(), static_cast<int>(request_text.size()));
+
+    Poco::Net::HTTPServerSession session(*connection.server, new Poco::Net::HTTPServerParams);
+    DB::HTTPServerResponse response(session);
+    DB::HTTPServerRequest request(std::make_shared<TestHTTPContext>(), response, session);
+    response.setKeepAlive(true);
+    DB::WriteBufferFromHTTPServerResponse out(response, /* is_http_method_head */ false);
+
+    MemoryLimitReached memory_limit_reached;
+    const bool sent = out.cancelWithException(request, DB::ErrorCodes::MEMORY_LIMIT_EXCEEDED, "test", nullptr);
+    memory_limit_reached.disarm();
+
+    EXPECT_FALSE(sent);
+    EXPECT_TRUE(out.isCanceled());
+}
+#endif

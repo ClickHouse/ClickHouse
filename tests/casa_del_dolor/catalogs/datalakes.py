@@ -10,7 +10,13 @@ import threading
 from pathlib import Path
 from tests.integration.helpers.client import Client, QueryRuntimeException
 from pyiceberg.catalog import load_catalog
-from .streamingtest import KafkaHandler, NATSHandler, RabbitMQHandler
+from .streamingtest import (
+    FileLogHandler,
+    KafkaHandler,
+    NATSHandler,
+    ObjectQueueHandler,
+    RabbitMQHandler,
+)
 from .filetables import FileHandler
 from .laketables import (
     TableStorage,
@@ -167,8 +173,8 @@ class DolorCatalog:
 
 
 class SparkHandler:
-    # Engines whose tables a broker handler feeds, keyed in `streaming_handlers`
-    STREAMING_ENGINES = ("kafka", "nats", "rabbitmq")
+    # Engines whose tables a broker, an object storage or a file handler feeds, keyed in `streaming_handlers`
+    STREAMING_ENGINES = ("kafka", "nats", "rabbitmq", "s3queue", "azurequeue", "filelog")
 
     def __init__(self, cluster, with_unity: bool, env: dict[str, str]):
         self.logger = logging.getLogger(__name__)
@@ -248,8 +254,12 @@ logger.jetty.level = warn
 
         self.worker = BackgroundWorker(my_task, interval=1)
         self.worker.start()
-        # Kafka, NATS and RabbitMQ tables by engine name
-        self.streaming_handlers = {}
+        # Kafka, NATS, RabbitMQ, S3Queue, AzureQueue and FileLog tables by engine name
+        self.streaming_handlers = {"filelog": FileLogHandler(cluster, self)}
+        if cluster.with_minio:
+            self.streaming_handlers["s3queue"] = ObjectQueueHandler(cluster, self, False)
+        if cluster.with_azurite:
+            self.streaming_handlers["azurequeue"] = ObjectQueueHandler(cluster, self, True)
         if cluster.with_kafka:
             self.streaming_handlers["kafka"] = KafkaHandler(cluster, self)
         if cluster.with_nats:
@@ -354,15 +364,15 @@ logger.jetty.level = warn
         catalog_extension = ""
         catalog_format = ""
         all_jars = [
-            "io.delta:delta-spark_2.13:4.0.1",
-            "io.unitycatalog:unitycatalog-spark_2.13:0.3.0",
-            "org.apache.iceberg:iceberg-aws-bundle:1.10.0",
-            "org.apache.iceberg:iceberg-azure-bundle:1.10.0",
-            "org.apache.iceberg:iceberg-spark-extensions-4.0_2.13:1.10.0",
-            "org.apache.iceberg:iceberg-spark-runtime-4.0_2.13:1.10.0",
-            "org.apache.spark:spark-avro_2.13:4.0.2",
-            "org.apache.spark:spark-hadoop-cloud_2.13:4.0.1",
-            "org.apache.paimon:paimon-spark-4.0_2.13:1.4.1",
+            "io.delta:delta-spark_4.0_2.13:4.4.1",
+            "io.unitycatalog:unitycatalog-spark_2.13:0.4.1",
+            "org.apache.iceberg:iceberg-aws-bundle:1.12.0",
+            "org.apache.iceberg:iceberg-azure-bundle:1.12.0",
+            "org.apache.iceberg:iceberg-spark-extensions-4.0_2.13:1.12.0",
+            "org.apache.iceberg:iceberg-spark-runtime-4.0_2.13:1.12.0",
+            "org.apache.spark:spark-avro_2.13:4.0.3",
+            "org.apache.spark:spark-hadoop-cloud_2.13:4.0.3",
+            "org.apache.paimon:paimon-spark-4.0_2.13:2.1.1",
             # Derby jars
             "org.apache.derby:derby:10.14.2.0",
             "org.apache.derby:derbytools:10.14.2.0",
@@ -738,18 +748,6 @@ logger.jetty.level = warn
             else:
                 raise Exception("Unknown storage")
 
-            # ============================================================
-            # FILE FORMAT CONFIGURATIONS
-            # ============================================================
-            # builder.config("spark.sql.sources.default", "parquet")
-            # builder.config(f"spark.sql.catalog.{catalog_name}.write.format.default", "parquet")
-            # builder.config(
-            #    f"spark.sql.catalog.{catalog_name}.write.parquet.compression-codec", "snappy"
-            # )
-            # builder.config(
-            #    f"spark.sql.catalog.{catalog_name}.compression.enabled",
-            #    random.choice(["true", "false"]),
-            # )
             # Support very old dates
             builder.config("spark.sql.parquet.datetimeRebaseModeInWrite", "CORRECTED")
             builder.config("spark.sql.parquet.int96RebaseModeInWrite", "CORRECTED")
