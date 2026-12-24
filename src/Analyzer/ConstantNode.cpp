@@ -25,6 +25,8 @@
 #include <Interpreters/convertFieldToType.h>
 
 #include <DataTypes/DataTypeTuple.h>
+#include <DataTypes/TimezoneMixin.h>
+#include <DataTypes/TypeTree.h>
 
 #include <limits>
 #include <mutex>
@@ -361,7 +363,7 @@ bool ConstantNode::isEqualImpl(const IQueryTreeNode & rhs, CompareOptions /*comp
 {
     const auto & rhs_typed = assert_cast<const ConstantNode &>(rhs);
 
-    if (!getResultType()->equals(*rhs_typed.getResultType()))
+    if (!isSameType(*getResultType(), *rhs_typed.getResultType()))
         return false;
 
     /// With equal types, the elements of two deferred values are `Field`s of the same types.
@@ -399,6 +401,21 @@ void ConstantNode::updateTreeHashImpl(HashState & hash_state, CompareOptions /*c
         getColumn()->updateHashFast(hash_state);
 
     type->updateHash(hash_state);
+
+    /// `updateHash` ignores the time zone of `DateTime` and `DateTime64`, but `isEqualImpl` tells apart constants
+    /// whose types differ only in an explicit time zone, so add the full type name for those types.
+    /// The other types keep exactly the previous hash: it is a part of the names of the sets (`__set_...`) and of
+    /// the expressions built over them, which a coordinator and a shard of different versions must agree on.
+    if (anyInTypeTree(*type, [](const IDataType & t)
+        {
+            const auto * mixin = dynamic_cast<const TimezoneMixin *>(&t);
+            return mixin && mixin->hasExplicitTimeZone();
+        }))
+    {
+        const auto type_name = type->getName();
+        hash_state.update(type_name.size());
+        hash_state.update(type_name);
+    }
 }
 
 QueryTreeNodePtr ConstantNode::cloneImpl() const
