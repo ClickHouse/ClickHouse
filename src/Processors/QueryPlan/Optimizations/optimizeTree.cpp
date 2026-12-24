@@ -610,6 +610,9 @@ void optimizeTreeSecondPass(
     traverseQueryPlan(stack, root,
         [&](auto & frame_node)
         {
+            if (optimization_settings.top_k_through_join && extra_settings.use_top_k_dynamic_filtering && !make_distributed_plan)
+                tryFilterTopKBelowJoin(frame_node, nodes, extra_settings);
+
             if (optimization_settings.read_in_order && !make_distributed_plan)
                 optimizeReadInOrder(frame_node, nodes, optimization_settings);
 

@@ -1,20 +1,26 @@
 #include <Core/Joins.h>
 #include <Core/SortDescription.h>
+#include <DataTypes/IDataType.h>
+#include <Functions/FunctionTopKFilter.h>
 #include <Interpreters/ActionsDAG.h>
 #include <Interpreters/FullSortingMergeJoin.h>
 #include <Interpreters/IJoin.h>
 #include <Interpreters/JoinOperator.h>
 #include <Interpreters/TableJoin.h>
+#include <Processors/QueryPlan/BuildRuntimeFilterStep.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
+#include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/JoinStep.h>
 #include <Processors/QueryPlan/JoinStepLogical.h>
 #include <Processors/QueryPlan/LimitStep.h>
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
+#include <Processors/QueryPlan/Optimizations/RelationStatisticsEstimator.h>
 #include <Processors/QueryPlan/Optimizations/Utils.h>
 #include <Processors/QueryPlan/Optimizations/optimizeReadInOrder.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
 #include <Processors/QueryPlan/SortingStep.h>
+#include <Processors/TopKThresholdTracker.h>
 #include <Interpreters/Context.h>
 #include <Storages/StorageInMemoryMetadata.h>
 #include <Storages/StorageMerge.h>
@@ -531,6 +537,68 @@ size_t tryTopKThroughJoin(QueryPlan::Node * parent_node, QueryPlan::Nodes & node
     /// Re-run optimizations down to the inserted Limit so it can
     /// be picked up by tryOptimizeTopK / tryPushDownLimit etc.
     return depth + 1;
+}
+
+void tryFilterTopKBelowJoin(QueryPlan::Node & node, QueryPlan::Nodes & nodes, const Optimization::ExtraSettings & settings)
+{
+    const auto * limit_step = typeid_cast<const LimitStep *>(node.step.get());
+    if (!limit_step || limit_step->alwaysReadTillEnd() || node.children.size() != 1 || settings.enable_parallel_replicas)
+        return;
+
+    const size_t n = limit_step->getLimitForSorting();
+    if (n == 0 || (settings.max_limit_for_top_k_optimization && n > settings.max_limit_for_top_k_optimization))
+        return;
+
+    auto * sort_node = node.children.front();
+    const auto * sort_step = typeid_cast<const SortingStep *>(sort_node->step.get());
+    if (!sort_step || sort_step->getType() != SortingStep::Type::Full || sort_node->children.size() != 1)
+        return;
+
+    SortDescription description = sort_step->getSortDescription();
+    if (limit_step->withTies() && limit_step->getTiesDescription() != description)
+        return;
+
+    /// a whole key is the case of the first pass, the hash table side is the right one
+    const size_t sort_key_size = description.size();
+    size_t depth = 0;
+    const auto input = findPreservedInput(sort_node->children.front(), description, depth);
+    if (!input || description.size() == sort_key_size || input->idx != 1)
+        return;
+
+    auto * build_node = input->join_node->children[1];
+    if (!typeid_cast<const BuildRuntimeFilterStep *>(build_node->step.get()) || build_node->children.size() != 1)
+        return;
+
+    auto & filter_input = build_node->children.front();
+    const auto & header = filter_input->step->getOutputHeader();
+    const auto & key = description.front();
+    const auto * column = header->findByName(key.column_name);
+    if (!column || key.collator || !(isNativeInteger(column->type) || isString(column->type)))
+        return;
+
+    /// the first pass cuts an input where the prefix is unique
+    if (isUniqueByColumns(*filter_input, getExactSortColumns(description, *header)))
+        return;
+
+    /// a constant key filters nothing
+    const auto stats = estimateReadRowsCount(*filter_input, {.analyze_reads = false});
+    if (const auto it = stats.column_stats.find(key.column_name); it != stats.column_stats.end())
+        if (const auto range = it->second.valueRange(ValueRangeGuarantee::Superset); range && range->min == range->max)
+            return;
+
+    /// rows equal to the threshold stay, the columns of the other side order them
+    ActionsDAG dag(header->getNamesAndTypesList());
+    auto resolver = createTopKFilterBelowJoinResolver(createTopKThresholdTracker(key, *column->type), n);
+    const auto * filter_column = &dag.addFunction(resolver, {&dag.findInOutputs(key.column_name)}, {});
+    if (header->has(filter_column->result_name))
+        return;
+    dag.getOutputs().push_back(filter_column);
+
+    auto & filter_node = nodes.emplace_back();
+    filter_node.children.push_back(filter_input);
+    filter_node.step = std::make_unique<FilterStep>(header, std::move(dag), filter_column->result_name, true);
+    filter_node.step->setStepDescription("Top-K filter before JOIN");
+    filter_input = &filter_node;
 }
 
 }
