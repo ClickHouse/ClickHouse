@@ -56,7 +56,10 @@ static TTLExpressions getExpressions(const TTLDescription & ttl_descr, PreparedS
 
 /// What a read of a part without `column_name` computes for it, named so that no column of the block it runs on shadows it.
 static std::pair<ExpressionActionsPtr, String> buildDefaultExpression(
-    const String & column_name, const ColumnsDescription & columns, const ContextPtr & storage_context)
+    const String & column_name,
+    const ColumnsDescription & columns,
+    const ColumnsReadByDefaults & columns_read_by_defaults,
+    const ContextPtr & storage_context)
 {
     auto name_outside_columns = [&](String name)
     {
@@ -65,17 +68,11 @@ static std::pair<ExpressionActionsPtr, String> buildDefaultExpression(
         return name;
     };
 
-    Block header;
-    for (const auto & column : columns.getAllPhysical())
-        if (column.name != column_name)
-            header.insert({column.type->createColumn(), column.type, column.name});
-
-    /// The analyzer resolves the expression against a table of the header's columns, which cannot be empty.
-    if (header.columns() == 0)
-        header.insert({ColumnUInt8::create(), make_intrusive<DataTypeUInt8>(), name_outside_columns("_dummy")});
-
     auto context = Context::createCopy(storage_context);
     enableAllExperimentalSettings(context);
+
+    Block header;
+    columns_read_by_defaults.addColumnsReadByDefault(header, column_name, context);
 
     auto dag = evaluateMissingDefaults(header, {{column_name, columns.get(column_name).type}}, columns, context);
     if (!dag)
@@ -124,6 +121,8 @@ VectorWithMemoryTracking<VectorWithMemoryTracking<TTLTransform::DependentMateria
     if (dependents.empty())
         return {};
 
+    ColumnsReadByDefaults columns_read_by_defaults(storage_columns);
+
     /// The level of a dependent is one past the highest level among the dependents it reads.
     UnorderedMapWithMemoryTracking<String, size_t> level_of;
     auto level_of_column = [&](const String & name, auto && self) -> size_t
@@ -167,7 +166,7 @@ VectorWithMemoryTracking<VectorWithMemoryTracking<TTLTransform::DependentMateria
         if (!dependents.contains(column.name) || unrecomputable_columns.contains(column.name))
             continue;
 
-        auto [expression, result_column_name] = buildDefaultExpression(column.name, storage_columns, context);
+        auto [expression, result_column_name] = buildDefaultExpression(column.name, storage_columns, columns_read_by_defaults, context);
 
         /// A non-deterministic expression would also change the rows the TTL did not touch.
         if (!expression || expression->getActionsDAG().hasNonDeterministic())
@@ -218,6 +217,7 @@ TTLTransform::TTLTransform(
 {
     const auto & storage_columns = metadata_snapshot_->getColumns();
     const auto & column_defaults = storage_columns.getDefaults();
+    ColumnsReadByDefaults columns_read_by_defaults(storage_columns);
 
     if (ttl_skip_flags)
     {
@@ -230,7 +230,7 @@ TTLTransform::TTLTransform(
     {
         if (!column_defaults.contains(name))
             return std::pair<ExpressionActionsPtr, String>{};
-        return buildDefaultExpression(name, storage_columns, storage_.getContext());
+        return buildDefaultExpression(name, storage_columns, columns_read_by_defaults, storage_.getContext());
     };
 
     bool share_nested = (*storage_.getSettings())[MergeTreeSetting::share_nested_offsets];
