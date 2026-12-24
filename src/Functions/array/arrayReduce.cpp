@@ -1,3 +1,4 @@
+#include <Common/SipHash.h>
 #include <Core/Settings.h>
 #include <Interpreters/Context.h>
 #include <AggregateFunctions/AggregateFunctionFactory.h>
@@ -23,6 +24,11 @@
 
 namespace DB
 {
+
+namespace Setting
+{
+    extern const SettingsBool cast_fixed_string_to_string_strip_trailing_zeros;
+}
 
 namespace ErrorCodes
 {
@@ -84,6 +90,10 @@ public:
     [[nodiscard]] bool isDeterministic() const override { return aggregate_function->isDeterministic(); }
     [[nodiscard]] bool isDeterministicInScopeOfQuery() const override { return aggregate_function->isDeterministic(); }
     [[nodiscard]] bool isSuitableForConstantFolding() const override { return aggregate_function->isDeterministic(); }
+
+    /// The parameters of the aggregate are evaluated from the constant name in the scope that parsed it, and the
+    /// aggregate may capture settings that change its result, see `updateHashOfAggregateFunctionWithParameters`.
+    void updateHash(SipHash & hash) const override { updateHashOfAggregateFunctionWithParameters(hash, *aggregate_function); }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override;
 
@@ -198,7 +208,25 @@ class FunctionArrayReduceOverloadResolver final : public IFunctionOverloadResolv
 public:
     static constexpr auto name = "arrayReduce";
     static FunctionOverloadResolverPtr create(ContextPtr context_) { return std::make_unique<FunctionArrayReduceOverloadResolver>(context_); }
-    explicit FunctionArrayReduceOverloadResolver(ContextPtr context_) : WithContext(context_) {}
+    explicit FunctionArrayReduceOverloadResolver(ContextPtr context_)
+        : WithContext(context_)
+        , cast_fixed_string_to_string_strip_trailing_zeros(AggregateFunctionFactory::getCastFixedStringToStringStripTrailingZeros())
+        , parameters_cast_fixed_string_to_string_strip_trailing_zeros(
+              context_ && context_->getSettingsRef()[Setting::cast_fixed_string_to_string_strip_trailing_zeros])
+    {
+    }
+
+    /// The adaptors for `Dynamic` and `Variant` arguments hash the resolver rather than the built function, see
+    /// `IFunctionOverloadResolver::updateHash`. The aggregate built from it captures the conversion mode of
+    /// `FixedString` to `String`, see `IAggregateFunction::updateHash`. Hash the mode the aggregate is created with,
+    /// which is not the one of the scope of this function if a subquery overrides the setting. Also hash the mode
+    /// of the scope of this function: the parameters of the aggregate are evaluated from its constant name in this
+    /// scope, e.g. the delimiter `toString(toFixedString('x', 2))` of `groupConcat`.
+    void updateHash(SipHash & hash) const override
+    {
+        hash.update(cast_fixed_string_to_string_strip_trailing_zeros);
+        hash.update(parameters_cast_fixed_string_to_string_strip_trailing_zeros);
+    }
 
     String getName() const override { return name; }
     bool isVariadic() const override { return true; }
@@ -239,6 +267,10 @@ public:
     }
 
 private:
+    const bool cast_fixed_string_to_string_strip_trailing_zeros;
+    const bool parameters_cast_fixed_string_to_string_strip_trailing_zeros;
+    CachedAggregateFunctionNameAndParameters parsed_aggregate_function_name;
+
     AggregateFunctionPtr resolveAggregateFunction(const ColumnsWithTypeAndName & arguments) const
     {
         if (arguments.size() < 2)
@@ -270,15 +302,15 @@ private:
 
         String aggregate_function_name;
         Array params_row;
-        getAggregateFunctionNameAndParametersArray(aggregate_function_name_with_params,
-                                                   aggregate_function_name, params_row, "function " + getName(), getContext());
+        parsed_aggregate_function_name.get(
+            aggregate_function_name_with_params, aggregate_function_name, params_row, "function " + getName(),
+            [this] { return getContext(); });
 
         auto action = NullsAction::EMPTY;
         AggregateFunctionProperties properties;
         auto aggregate_function = AggregateFunctionFactory::instance().get(aggregate_function_name, action, argument_types, params_row, properties);
-        /// Not for stored definitions, see `Context::shouldCheckAggregateFunctionsAgainstSettings`.
-        if (getContext()->shouldCheckAggregateFunctionsAgainstSettings())
-            aggregate_function->checkAllowedBySettings(getContext()->getSettingsRef());
+        parsed_aggregate_function_name.checkAllowedBySettings(
+            aggregate_function_name_with_params, *aggregate_function, [this] { return getContext(); });
         return aggregate_function;
     }
 };

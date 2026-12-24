@@ -7100,6 +7100,15 @@ Possible values:
 
 A `SimpleAggregateFunction` cannot be `Nullable`: with 1, declare it `NOT NULL` or with a `Nullable` argument type, for example `SimpleAggregateFunction(sum, Nullable(UInt64))`.
 )", 0) \
+    DECLARE(Bool, cast_fixed_string_to_string_strip_trailing_zeros, false, R"(
+Controls whether the conversion of `FixedString` to `String` (`CAST`, `toString`, and implicit conversions) removes the trailing zero bytes.
+
+Possible values:
+
+- 0 — The bytes of the `FixedString` value are kept as is, including the zero bytes that pad it to its length: `CAST(toFixedString('a', 2) AS String)` is `'a\0'`.
+- 1 — The trailing zero bytes are removed: `CAST(toFixedString('a', 2) AS String)` is `'a'`. This was the behavior before version 27.1.
+)", IMPORTANT, \
+        {"27.1", true, false, "The conversion of `FixedString` to `String` keeps the trailing zero bytes instead of removing them."}) \
     DECLARE(Bool, cast_keep_nullable, false, R"(
 Enables or disables keeping of the `Nullable` data type in [CAST](/reference/functions/regular-functions/type-conversion-functions#CAST) operations.
 
