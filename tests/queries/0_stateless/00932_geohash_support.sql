@@ -22,6 +22,10 @@ select geohashDecode('l'); -- { serverError BAD_ARGUMENTS }
 select geohashDecode('o'); -- { serverError BAD_ARGUMENTS }
 select geohashDecode('!'); -- { serverError BAD_ARGUMENTS }
 
+select geohashDecode(hash) from values('hash Nullable(FixedString(5))', ('ezs42'), (NULL));
+select geohashDecode(nullIf(hash, '!!!!!')) from values('hash String', ('ezs42'), ('!!!!!'))
+settings short_circuit_function_evaluation_for_nulls = 0;
+
 select 'constant values:';
 select geohashEncode(-5.60302734375, 42.593994140625, 0);
 select round(geohashDecode('ezs42').1, 5), round(geohashDecode('ezs42').2, 5);
