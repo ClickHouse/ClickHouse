@@ -1925,18 +1925,20 @@ def test_stored_url_wildcard_table_with_forbidden_header_after_reload():
 
 def test_stored_url_wildcard_tables_with_forbidden_header_on_restart():
     # Stored wildcard `URL` tables load after a restart with their header forbidden, and their reads are refused.
-    userinfo_table = "url_wildcard_restart_userinfo"
+    userinfo_tables = ["url_wildcard_restart_userinfo", "url_wildcard_restart_userinfo_first_option"]
     tables = {
         "url_wildcard_restart_format": f"(x UInt64) ENGINE = URL('http://resolver:8087/data/2025/part*.tsv', 'TSV', {URL_WILDCARD_AUTH})",
         # Without an extension in the path, a load without a format detects it from the data.
         "url_wildcard_restart_auto": f"(x UInt64) ENGINE = URL('http://resolver:8087/data/2025/part*', {URL_WILDCARD_AUTH})",
         # The userinfo of the URL is sent as `Authorization`.
-        userinfo_table: "(x UInt64) ENGINE = URL('http://user:pass@resolver:8087/data/2025/part*')",
+        userinfo_tables[0]: "(x UInt64) ENGINE = URL('http://user:pass@resolver:8087/data/2025/part*')",
+        # Every request starts with the first failover option, which sends the userinfo.
+        userinfo_tables[1]: "(x UInt64) ENGINE = URL('http://{user:pass@resolver|resolver}:8087/data/2025/part*')",
     }
-    without_format = ["url_wildcard_restart_auto", userinfo_table]
+    without_format = ["url_wildcard_restart_auto", *userinfo_tables]
 
     def assert_refused(name, error):
-        if name == userinfo_table:
+        if name in userinfo_tables:
             assert_authorization_forbidden(error, secret="user:pass")
         else:
             assert_header_forbidden(error, tables[name])

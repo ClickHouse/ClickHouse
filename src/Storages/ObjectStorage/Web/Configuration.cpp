@@ -160,27 +160,14 @@ void StorageWebConfiguration::checkHeaders(ContextPtr context, IObjectStorage &)
     const auto & filter = context->getGlobalContext()->getHTTPHeaderFilter();
     filter.checkHeaders(headers_from_ast);
 
-    /// The userinfo of a URL is sent as `Authorization`: a shard is refused only when each of its failover options sends a forbidden one.
+    /// The userinfo of a URL is sent as `Authorization`, and every request of a shard starts with its first failover option.
     for (const auto & url_shard : url_shards)
     {
-        std::exception_ptr error;
-        for (const auto & url_option : url_shard)
-        {
-            const auto uri = parseURI(url_option.base_url + url_option.query_fragment, false);
-            try
-            {
-                Poco::Net::HTTPBasicCredentials credentials;
-                setCredentialsFromURL(credentials, uri, filter);
-                error = nullptr;
-                break;
-            }
-            catch (const Exception &)
-            {
-                error = std::current_exception();
-            }
-        }
-        if (error)
-            std::rethrow_exception(error);
+        if (url_shard.empty())
+            continue;
+        const auto & first_option = url_shard.front();
+        Poco::Net::HTTPBasicCredentials credentials;
+        setCredentialsFromURL(credentials, parseURI(first_option.base_url + first_option.query_fragment, false), filter);
     }
 }
 
