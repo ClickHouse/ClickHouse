@@ -207,7 +207,7 @@ public:
 
     [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
     {
-        return std::make_shared<DataTypeUInt64>();
+        return make_intrusive<DataTypeUInt64>();
     }
 };
 
@@ -277,7 +277,7 @@ public:
         if (tuple_size > max_dimensions || tuple_size < 1)
             throw Exception(ErrorCodes::ARGUMENT_OUT_OF_BOUND,
                             "Illegal first argument for function {}, should be a number in range 1-{} or a Tuple of such size",
-                            getName(), String{max_dimensions});
+                            getName(), static_cast<UInt64>(max_dimensions));
         if (mask)
         {
             const auto * type_tuple = typeid_cast<const DataTypeTuple *>(arguments[0].type.get());
@@ -291,13 +291,13 @@ public:
                 if (ratio > max_ratio || ratio < min_ratio)
                     throw Exception(ErrorCodes::ARGUMENT_OUT_OF_BOUND,
                                     "Illegal argument {} in tuple for function {}, should be a number in range {}-{}",
-                                    ratio, getName(), String{min_ratio}, String{max_ratio});
+                                    ratio, getName(), static_cast<UInt64>(min_ratio), static_cast<UInt64>(max_ratio));
             }
         }
         DataTypes types(tuple_size);
         for (size_t i = 0; i < tuple_size; i++)
-            types[i] = std::make_shared<DataTypeUInt64>();
-        return std::make_shared<DataTypeTuple>(types);
+            types[i] = make_intrusive<DataTypeUInt64>();
+        return make_intrusive<DataTypeTuple>(types);
     }
 };
 

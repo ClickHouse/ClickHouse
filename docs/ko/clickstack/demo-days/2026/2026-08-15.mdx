@@ -41,17 +41,21 @@ Builder 차트는 SQL 및 Lucene 입력의 대부분의 편집 가능한 필드�
 
 지금까지 알림에서는 이력 스트립 외에 제공되는 정보가 거의 없었습니다. 알림이 실제로 어떻게 동작하는지 파악하려 해도 확인할 수 있는 내용이 많지 않았습니다.
 
-새 세부 정보 페이지에서는 모든 평가 결과를 표시합니다. 그룹화된 알림에서는 어떤 그룹이 트리거되었는지와 임계값을 초과한 값을 각각 표시합니다. 각 항목에는 ClickHouse 쿼리 실행 시간과 함께 알림 구성도 표시됩니다.
+새 세부 정보 페이지에서는 모든 평가 결과를 표시합니다. 그룹화된 알림에서는 어떤 그룹에서 발생했는지와 임계값을 초과한 값을 각각 표시합니다. 각 항목에는 ClickHouse 쿼리 실행 시간과 함께 알림 구성도 표시됩니다.
 
 백필된 버킷 컬럼은 추가 설명이 필요합니다. 평가가 누락되면 다음 실행 시 누락된 버킷을 처리하여 공백을 채웁니다. 따라서 백필된 버킷이 있으면 알림 실행이 일정에 뒤처졌음을 의미합니다. 이제 느린 ClickHouse 쿼리는 이후 평가를 조용히 지연시키는 대신 눈에 보이는 흔적을 남깁니다.
 
-차트 마커는 평가된 버킷의 시작 시점에 맞춰 표시되므로, 알림이 언제 트리거되었고 언제 OK 상태로 돌아왔는지 더 쉽게 확인할 수 있습니다.
+차트 마커는 평가된 버킷의 시작 시점에 맞춰 표시되므로, 알림이 언제 발생했고 언제 OK 상태로 돌아왔는지 더 쉽게 확인할 수 있습니다.
 
 세부 정보 페이지에서 직접 알림을 편집하거나 삭제할 수도 있습니다. 저장된 검색 모달이나 대시보드 타일 편집기로 돌아갈 필요가 없습니다. 이 페이지에서 더 많은 알림 구성을 제공하는 방안은 아직 검토 중입니다.
 
 이 페이지는 계속 `NEXT_PUBLIC_ENABLE_ALERT_DETAILS` 플래그 뒤에 있습니다.
 
-**관련 PR:** [#2833](https://github.com/hyperdxio/hyperdx/pull/2833) 알림 평가 읽기 모델 및 `GET /alerts/:id/evaluations`, [#2834](https://github.com/hyperdxio/hyperdx/pull/2834) AlertHistory에 알림 평가 오류 및 분석 정보를 영구 저장, [#2835](https://github.com/hyperdxio/hyperdx/pull/2835) 평가 이력이 있는 알림 세부 정보 페이지, [#2928](https://github.com/hyperdxio/hyperdx/pull/2928) 알림 차트 마커를 평가된 버킷 시작점에 맞춤, [#2931](https://github.com/hyperdxio/hyperdx/pull/2931) 알림 세부 정보 페이지에서 알림 편집 및 삭제 허용
+<Note>
+  평가 이력은 알림 세부 정보 페이지에서 확인할 수 있습니다. `GET /alerts/:id/evaluations` 엔드포인트는 UI 내부용이며, 퍼블릭 ClickStack API(`/api/v2`)에 포함되지 않고 ClickHouse Cloud API를 통해서도 노출되지 않습니다. 따라서 API Key로 이 엔드포인트를 호출하여 평가 이력을 조회할 수는 없습니다.
+</Note>
+
+**관련 PR:** [#2833](https://github.com/hyperdxio/hyperdx/pull/2833) 알림 평가 읽기 모델 및 내부 UI 엔드포인트, [#2834](https://github.com/hyperdxio/hyperdx/pull/2834) AlertHistory에 알림 평가 오류 및 분석 정보를 영구 저장, [#2835](https://github.com/hyperdxio/hyperdx/pull/2835) 평가 이력이 있는 알림 세부 정보 페이지, [#2928](https://github.com/hyperdxio/hyperdx/pull/2928) 알림 차트 마커를 평가된 버킷 시작점에 맞춤, [#2931](https://github.com/hyperdxio/hyperdx/pull/2931) 알림 세부 정보 페이지에서 알림 편집 및 삭제 허용
 
 ## 알림 조사 및 MCP 도구 어노테이션 {#investigating-alerts-and-mcp-tool-annotations}
 

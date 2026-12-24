@@ -318,6 +318,127 @@ TEST(UniquesHashSet, MergingLegacyStateDoesNotLoseItsElements)
     EXPECT_LT(versioned.size(), 7000000000ULL);
 }
 
+TEST(UniquesHashSet, IntersectWideSets)
+{
+    auto main_values = randomSampledValues<UInt32>(60000, 16, 41);
+    /// One draw for all the wide values, so that they are distinct.
+    auto wide_values = randomSampledValues<UInt64>(16000, 20, 42);
+
+    /// 10000 common values, 3000 only in `a`, 3000 only in `b`.
+    std::vector<UInt64> a_wide(wide_values.begin(), wide_values.begin() + 13000);
+    std::vector<UInt64> b_wide(wide_values.begin(), wide_values.begin() + 10000);
+    b_wide.insert(b_wide.end(), wide_values.begin() + 13000, wide_values.end());
+
+    TestSet a = deserialize(craftState(16, main_values, false, 20, a_wide), false);
+    TestSet b = deserialize(craftState(16, main_values, false, 20, b_wide), false);
+
+    a.intersect(b);
+    EXPECT_FALSE(a.isWideIncomplete());
+    EXPECT_EQ(a.wideSetSize(), 10000u);
+    /// Above 8192 wide values the estimate is the wide set size times 2^20, plus a remainder below 2^20.
+    EXPECT_EQ(a.size() >> 20, 10000u);
+
+    TestSet a2 = deserialize(craftState(16, main_values, false, 20, a_wide), false);
+    TestSet b2 = deserialize(craftState(16, main_values, false, 20, b_wide), false);
+    b2.intersect(a2);
+    EXPECT_EQ(b2.wideSetSize(), 10000u);
+    EXPECT_EQ(b2.size(), a.size());
+}
+
+TEST(UniquesHashSet, IntersectWideSetsWithDifferentSkipDegrees)
+{
+    auto main_values = randomSampledValues<UInt32>(60000, 16, 43);
+    auto wide21 = randomSampledValues<UInt64>(12000, 21, 44);
+    std::vector<UInt64> common(wide21.begin(), wide21.begin() + 9000);
+    std::vector<UInt64> b_only(wide21.begin() + 9000, wide21.end());
+
+    /// Values with exactly 20 zero low-order bits: the thinning to 2^21 drops them, and none equals a value of `wide21`.
+    std::vector<UInt64> a_only;
+    for (UInt64 value : randomSampledValues<UInt64>(8000, 20, 45))
+        if (value & (1ULL << 20))
+            a_only.push_back(value);
+
+    std::vector<UInt64> a_wide = common;
+    a_wide.insert(a_wide.end(), a_only.begin(), a_only.end());
+    std::vector<UInt64> b_wide = common;
+    b_wide.insert(b_wide.end(), b_only.begin(), b_only.end());
+
+    ASSERT_LE(common.size() + a_only.size(), 16384u);
+    TestSet a = deserialize(craftState(16, main_values, false, 20, a_wide), false);
+    TestSet b = deserialize(craftState(16, main_values, false, 21, b_wide), false);
+
+    /// The intersection takes the coarser wide skip degree.
+    a.intersect(b);
+    EXPECT_EQ(a.wideSetSize(), 9000u);
+    EXPECT_EQ(a.size() >> 21, 9000u);
+
+    TestSet a2 = deserialize(craftState(16, main_values, false, 20, a_wide), false);
+    TestSet b2 = deserialize(craftState(16, main_values, false, 21, b_wide), false);
+    b2.intersect(a2);
+    EXPECT_EQ(b2.wideSetSize(), 9000u);
+    EXPECT_EQ(b2.size(), a.size());
+}
+
+TEST(UniquesHashSet, IntersectWithLegacyStateDropsTheWideSet)
+{
+    auto main_values = randomSampledValues<UInt32>(50000, 16, 47);
+    auto wide_values = randomSampledValues<UInt64>(10000, 20, 48);
+
+    TestSet legacy = deserialize(craftState(16, main_values, true), true);
+    EXPECT_TRUE(legacy.isWideIncomplete());
+
+    /// The intersection with a legacy state falls back to the 32-bit estimate, and the mark travels with the state.
+    TestSet with_wide = deserialize(craftState(16, main_values, false, 20, wide_values), false);
+    with_wide.intersect(legacy);
+    EXPECT_TRUE(with_wide.isWideIncomplete());
+    EXPECT_EQ(with_wide.wideSetSize(), 0u);
+    EXPECT_EQ(with_wide.size(), legacy.size());
+    EXPECT_EQ(serialize(with_wide, false)[0], 2);
+
+    TestSet legacy2 = deserialize(craftState(16, main_values, true), true);
+    TestSet with_wide2 = deserialize(craftState(16, main_values, false, 20, wide_values), false);
+    legacy2.intersect(with_wide2);
+    EXPECT_TRUE(legacy2.isWideIncomplete());
+    EXPECT_EQ(legacy2.wideSetSize(), 0u);
+    EXPECT_EQ(legacy2.size(), legacy.size());
+
+    /// An empty intersection with a legacy state is an ordinary empty state.
+    auto disjoint = randomSampledValues<UInt32>(60000, 16, 51);
+    std::vector<UInt32> x_values(disjoint.begin(), disjoint.begin() + 30000);
+    std::vector<UInt32> y_values(disjoint.begin() + 30000, disjoint.end());
+    TestSet x = deserialize(craftState(16, x_values, false, 20, wide_values), false);
+    TestSet y = deserialize(craftState(16, y_values, true), true);
+    x.intersect(y);
+    EXPECT_EQ(x.size(), 0u);
+    EXPECT_FALSE(x.isWideIncomplete());
+    EXPECT_EQ(x.wideSetSize(), 0u);
+    EXPECT_EQ(serialize(x, false)[0], 0);
+}
+
+TEST(UniquesHashSet, IntersectWithStateWithoutWideSet)
+{
+    auto main_values = randomSampledValues<UInt32>(50000, 16, 49);
+    auto wide_values = randomSampledValues<UInt64>(10000, 20, 50);
+
+    /// A complete state without a wide set: none of its elements passed the wide thinning, so none of the intersection did.
+    TestSet without_wide = deserialize(craftState(16, main_values, false), false);
+    EXPECT_FALSE(without_wide.isWideIncomplete());
+    EXPECT_EQ(without_wide.wideSetSize(), 0u);
+
+    TestSet with_wide = deserialize(craftState(16, main_values, false, 20, wide_values), false);
+    with_wide.intersect(without_wide);
+    EXPECT_FALSE(with_wide.isWideIncomplete());
+    EXPECT_EQ(with_wide.wideSetSize(), 0u);
+    EXPECT_EQ(with_wide.size(), without_wide.size());
+
+    TestSet without_wide2 = deserialize(craftState(16, main_values, false), false);
+    TestSet with_wide2 = deserialize(craftState(16, main_values, false, 20, wide_values), false);
+    without_wide2.intersect(with_wide2);
+    EXPECT_FALSE(without_wide2.isWideIncomplete());
+    EXPECT_EQ(without_wide2.wideSetSize(), 0u);
+    EXPECT_EQ(without_wide2.size(), without_wide.size());
+}
+
 TEST(UniquesHashSet, InsertPathFeedsTheWideSet)
 {
     /// Find values whose 64-bit hashes pass the wide thinning. The wide set samples

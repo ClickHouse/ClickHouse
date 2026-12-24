@@ -11,7 +11,7 @@ $CLICKHOUSE_CLIENT -q "CREATE TABLE legacy_index (a UInt64, s DateTime, e DateTi
 
 # The stored table is emulated in a clickhouse-local data directory: a table with a deterministic index
 # is created, its stored definition is rewritten, and the next start loads it.
-$CLICKHOUSE_LOCAL --path="${CLICKHOUSE_TMP:?}/05626_data" -q "CREATE TABLE legacy_index (a UInt64, s DateTime, e DateTime, INDEX i s TYPE minmax GRANULARITY 1) ENGINE = MergeTree ORDER BY a"
+$CLICKHOUSE_LOCAL --path="${CLICKHOUSE_TMP:?}/05626_data" -q "CREATE TABLE legacy_index (a UInt64, s DateTime, e DateTime, INDEX i s TYPE minmax GRANULARITY 1) ENGINE = MergeTree ORDER BY a SETTINGS add_minmax_index_for_numeric_columns = 0"
 $CLICKHOUSE_LOCAL --param_metadata="${CLICKHOUSE_TMP:?}/05626_data/metadata/default/legacy_index.sql" --param_copy="${CLICKHOUSE_TMP:?}/05626_data.sql" -q "
     SET engine_file_truncate_on_insert = 1;
     INSERT INTO FUNCTION file({copy:String}, 'RawBLOB')
