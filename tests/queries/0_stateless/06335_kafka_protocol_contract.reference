@@ -1,0 +1,6 @@
+records_survive OK
+order_and_positions OK
+waiting_consumer OK
+idempotent_producer OK
+requests_in_flight OK
+bad_requests OK

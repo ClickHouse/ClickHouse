@@ -98,7 +98,6 @@ private:
       * Order of execution is not "queue" at all. Look at selectEntryToProcess.
       */
     Queue queue;
-    size_t mutations_in_queue = 0;
 
     InsertsByTime inserts_by_time;
     std::atomic<time_t> min_unprocessed_insert_time = 0;
@@ -274,7 +273,7 @@ private:
         String & out_postpone_reason,
         MergeTreeDataMergerMutator & merger_mutator,
         MergeTreeData & data,
-        const std::optional<CommittingBlocks> & committing_blocks,
+        const CommittingBlocks & committing_blocks,
         bool merges_delayed_after_startup,
         std::unique_lock<SharedMutex> & state_lock) const;
 
@@ -343,7 +342,7 @@ private:
 
     bool isMergeOfPatchPartsBlocked(const LogEntry & entry, String & out_reason, std::unique_lock<SharedMutex> & /*state_mutex_lock*/) const;
     bool isDropOfPatchPartBlocked(const LogEntry & entry, String & out_reason, std::unique_lock<SharedMutex> & /*state_mutex_lock*/) const;
-    bool havePendingPatchPartsForMutation(const LogEntry & entry, String & out_reason, const std::optional<CommittingBlocks> & committing_blocks, std::unique_lock<SharedMutex> & /*state_mutex_lock*/) const;
+    bool havePendingPatchPartsForMutation(const LogEntry & entry, String & out_reason, const CommittingBlocks & committing_blocks, std::unique_lock<SharedMutex> & /*state_mutex_lock*/) const;
 
     /// Marks the element of the queue as running.
     class CurrentlyExecuting

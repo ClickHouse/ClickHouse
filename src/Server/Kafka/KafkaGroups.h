@@ -74,9 +74,6 @@ private:
     template <typename Request>
     Int16 process(const Request & request, const Call & call, typename Request::Response & response);
     Int16 findCoordinator(const String & name, const KafkaEndpoint & endpoint, KafkaBrokerAddress & result) const;
-    void listGroups(Int16 version, Kafka::Protocol::Writer & writer);
-    void describeGroup(const String & name, Int16 version, Kafka::Protocol::Writer & writer);
-    Int16 deleteGroup(const String & name);
 
     const ContextPtr global_context;
     /// Only what is the same in all of its endpoints is used, and that is the table, the broker id and the expiration.

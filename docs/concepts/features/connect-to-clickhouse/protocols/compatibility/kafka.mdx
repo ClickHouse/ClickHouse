@@ -52,7 +52,7 @@ The replicas agree on the current day in ClickHouse Keeper, and it never goes ba
 The partition key can also have integer expressions of `topic` and `partition_id` after the day, for example `PARTITION BY (toDate(inserted_at), cityHash64(topic, partition_id) % 4)`.
 The parts of such a table are written and followed independently of each other, but every insert creates a part in each partition that it writes to, and all replicas have to fetch it. Start without it, and add it only if one partition per day cannot keep up.
 
-Create a user for the clients. Consumers need `SELECT` on the table, and producers need `INSERT` as well. Whoever deletes consumer groups needs `ALTER DELETE`:
+Create a user for the clients. Consumers need `SELECT` on the table, and producers need `INSERT` as well:
 
 ```sql
 CREATE USER kafka IDENTIFIED BY 'a strong password';
@@ -258,7 +258,8 @@ The metric `KafkaConnection` in [`system.metrics`](/reference/system-tables/metr
 - `PLAIN` is the only SASL mechanism.
 - Consumer groups only have the classic protocol. Consumers with `group.protocol=consumer` cannot join a group. The default of the clients is `classic`.
 - Offsets are not consecutive, so the consumer lag that clients and Kafka tools compute from them is too high.
-- Transactions and topic administration are not supported.
+- Transactions and the administration of topics and consumer groups are not supported.
+- Fetch sessions are not supported, so consumers send all their partitions with every request. Do not follow thousands of partitions with one consumer.
 - A batch can have at most 1 MiB, compressed or not, and a request 8 MiB. The records of a batch can have 262144 headers together.
 - Offsets cannot be looked up by timestamp.
 - If a client asks for the latest offsets of more than 100 partitions in one request, it gets a position after all records, and not the one directly after the last record. Programs that read until they reach the latest offset, for example batch jobs, must ask for fewer partitions at a time.

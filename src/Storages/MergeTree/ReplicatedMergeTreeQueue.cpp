@@ -95,7 +95,6 @@ void ReplicatedMergeTreeQueue::clear()
     current_parts.clear();
     virtual_parts.clear();
     queue.clear();
-    mutations_in_queue = 0;
     inserts_by_time.clear();
     mutations_by_znode.clear();
     mutations_by_partition.clear();
@@ -399,25 +398,18 @@ bool ReplicatedMergeTreeQueue::isDropOfPatchPartBlocked(const LogEntry & entry, 
 bool ReplicatedMergeTreeQueue::havePendingPatchPartsForMutation(
     const LogEntry & entry,
     String & out_reason,
-    const std::optional<CommittingBlocks> & committing_blocks,
+    const CommittingBlocks & committing_blocks,
     std::unique_lock<SharedMutex> & /*state_mutex_lock*/) const
 {
     if (entry.type != LogEntry::MUTATE_PART || !storage.supportsPatchParts())
         return false;
 
-    if (!committing_blocks)
-    {
-        constexpr auto fmt_string = "Not executing log entry {} for part {} because it has just been added, and it is not known yet whether there are uncommitted lightweight updates";
-        LOG_DEBUG(LogToStr(out_reason, log), fmt_string, entry.znode_name, entry.new_part_name);
-        return true;
-    }
-
     auto new_part_info = MergeTreePartInfo::fromPartName(entry.new_part_name, format_version);
     auto data_version = new_part_info.getDataVersion();
 
-    auto it = committing_blocks->find(new_part_info.getPartitionId());
+    auto it = committing_blocks.find(new_part_info.getPartitionId());
 
-    if (it != committing_blocks->end())
+    if (it != committing_blocks.end())
     {
         for (const auto & block : it->second)
         {
@@ -497,8 +489,6 @@ void ReplicatedMergeTreeQueue::insertUnlocked(
         queue.push_front(entry);
     else
         queue.push_back(entry);
-    if (entry->type == LogEntry::MUTATE_PART)
-        ++mutations_in_queue;
 
     if (entry->type == LogEntry::GET_PART || entry->type == LogEntry::ATTACH_PART)
     {
@@ -832,7 +822,6 @@ void ReplicatedMergeTreeQueue::removeProcessedEntry(zkutil::ZooKeeperPtr zookeep
                             min_unprocessed_insert_time_changed, max_processed_insert_time_changed, lock);
 
                     queue.erase(it);
-                    mutations_in_queue -= entry->type == LogEntry::MUTATE_PART;
                     queue_size = queue.size();
                     break;
                 }
@@ -1538,7 +1527,6 @@ void ReplicatedMergeTreeQueue::removePartProducingOpsInRange(
             LogEntryPtr removing_entry = std::move(*it);   /// Make it live a bit longer
             removing_entry->removed_by_other_entry = true;
             it = queue.erase(it);
-            mutations_in_queue -= removing_entry->type == LogEntry::MUTATE_PART;
             notifySubscribers(queue.size(), &znode_name);
             ++removed_entries;
         }
@@ -1730,7 +1718,7 @@ bool ReplicatedMergeTreeQueue::shouldExecuteLogEntry(
     String & out_postpone_reason,
     MergeTreeDataMergerMutator & merger_mutator,
     MergeTreeData & data,
-    const std::optional<CommittingBlocks> & committing_blocks,
+    const CommittingBlocks & committing_blocks,
     bool merges_delayed_after_startup,
     std::unique_lock<SharedMutex> & state_lock) const
 {
@@ -2261,17 +2249,9 @@ void ReplicatedMergeTreeQueue::rollbackAttemptForRejectedEntry(const SelectedEnt
 ReplicatedMergeTreeQueue::SelectedEntryPtr ReplicatedMergeTreeQueue::selectEntryToProcess(MergeTreeDataMergerMutator & merger_mutator, MergeTreeData & data)
 {
     LogEntryPtr entry;
-    std::optional<CommittingBlocks> committing_blocks;
+    CommittingBlocks committing_blocks;
 
-    /// Only mutations need the committing blocks. Entries are selected one by one, so requests to Keeper for each of them
-    /// would limit the rate of fetches.
-    auto has_mutation = [&]
-    {
-        std::shared_lock lock(state_mutex);
-        return mutations_in_queue > 0;
-    };
-
-    if (storage.supportsPatchParts() && has_mutation())
+    if (storage.supportsPatchParts())
     {
         auto zookeeper = storage.getZooKeeper();
         std::optional<PartitionIdsHint> partition_ids_hint;

@@ -43,11 +43,6 @@ namespace
 using Clock = std::chrono::steady_clock;
 using std::chrono::milliseconds;
 
-constexpr Int16 describe_groups = 15;
-constexpr Int16 list_groups = 16;
-constexpr Int16 delete_groups = 42;
-constexpr Int16 non_empty_group = 68;
-
 constexpr milliseconds maintenance_interval{1000};
 /// Consumers often start together, so wait for more of them.
 constexpr milliseconds initial_rebalance_delay{500};
@@ -95,7 +90,6 @@ Int16 guarded(F && call)
 struct KafkaGroups::Member
 {
     std::optional<String> instance_id;
-    String client_id;
     milliseconds session_timeout;
     milliseconds rebalance_timeout;
     VectorWithMemoryTracking<JoinGroupProtocol> protocols;
@@ -267,9 +261,6 @@ const VectorWithMemoryTracking<APIVersionRange> & KafkaGroups::supportedAPIs()
         {toWire(APIKey::Heartbeat), 0, 3},
         {toWire(APIKey::LeaveGroup), 0, 3},
         {toWire(APIKey::SyncGroup), 0, 3},
-        {describe_groups, 0, 4},
-        {list_groups, 0, 2},
-        {delete_groups, 0, 1},
     };
     return result;
 }
@@ -577,7 +568,6 @@ Int16 KafkaGroups::process(const JoinGroupRequest & request, const Call & call, 
     }
     auto & member = group.members[id];
     member.instance_id = request.group_instance_id;
-    member.client_id = call.header.client_id.value_or("");
     member.session_timeout = session_timeout;
     member.rebalance_timeout = milliseconds(std::max(request.rebalance_timeout_ms, 0));
     member.protocols = request.protocols;
@@ -805,74 +795,6 @@ Int16 KafkaGroups::findCoordinator(const String & name, const KafkaEndpoint & en
     return BrokerError::NONE;
 }
 
-void KafkaGroups::listGroups(Int16 version, Writer & writer)
-{
-    VectorWithMemoryTracking<GroupPtr> found;
-    {
-        std::lock_guard lock(mutex);
-        for (const auto & [_, group] : groups)
-            found.push_back(group);
-    }
-    VectorWithMemoryTracking<std::pair<String, String>> result;
-    for (const auto & group : found)
-    {
-        std::lock_guard lock(group->mutex);
-        if (group->session)
-            result.emplace_back(group->name, group->protocol_type);
-    }
-    if (version >= 1)
-        writer.writeInt32(0); /// Throttle time.
-    writer.writeInt16(BrokerError::NONE);
-    writer.writeArray(result, [](Writer & w, const auto & item)
-    {
-        w.writeString(item.first);
-        w.writeString(item.second);
-    });
-}
-
-void KafkaGroups::describeGroup(const String & name, Int16 version, Writer & writer)
-{
-    static constexpr const char * states[] = {"Empty", "PreparingRebalance", "CompletingRebalance", "Stable"};
-    Access access{};
-    const auto error = guarded([&]
-    {
-        access = acquire(name, /*create=*/false);
-        return access.error;
-    });
-    const bool is_missing = error == BrokerError::GROUP_ID_NOT_FOUND;
-    writer.writeInt16(is_missing ? BrokerError::NONE : error);
-    writer.writeString(name);
-    writer.writeString(is_missing ? "Dead" : error ? "" : states[access.group->state]);
-    writer.writeString(error ? "" : access.group->protocol_type);
-    writer.writeString(error ? "" : access.group->protocol);
-    writer.writeInt32(error ? 0 : static_cast<Int32>(access.group->members.size()));
-    if (!error)
-        for (const auto & [id, member] : access.group->members)
-        {
-            const auto * protocol = member.find(access.group->protocol);
-            writer.writeString(id);
-            if (version >= 4)
-                writer.writeNullableString(member.instance_id);
-            writer.writeString(member.client_id);
-            writer.writeString(""); /// The host.
-            writer.writeBytes(protocol ? std::string_view(protocol->metadata) : "");
-            writer.writeBytes(member.assignment);
-        }
-    if (version >= 3)
-        writer.writeInt32(std::numeric_limits<Int32>::min()); /// Allowed operations.
-}
-
-Int16 KafkaGroups::deleteGroup(const String & name)
-{
-    auto access = acquire(name, /*create=*/false);
-    if (access.error)
-        return access.error;
-    if (!access.group->members.empty())
-        return non_empty_group;
-    remove(*access.group, access.keeper);
-    return BrokerError::NONE;
-}
-
 void KafkaGroups::handle(Session & session, const KafkaEndpoint & endpoint, const RequestHeader & header, Reader & reader, Writer & writer)
 {
     auto component_guard = Coordination::setCurrentComponent("KafkaGroups::handle");
@@ -899,15 +821,6 @@ void KafkaGroups::handle(Session & session, const KafkaEndpoint & endpoint, cons
         response.error_code = answer(request, response);
         response.encode(writer, version);
     };
-    const auto read_names = [&]
-    {
-        VectorWithMemoryTracking<String> names;
-        const Int32 count = reader.readInt32();
-        for (Int32 i = 0; i < count; ++i)
-            names.push_back(reader.readString());
-        return names;
-    };
-
     switch (header.api_key)
     {
         case toWire(APIKey::JoinGroup): return simple(std::type_identity<JoinGroupRequest>{});
@@ -971,38 +884,6 @@ void KafkaGroups::handle(Session & session, const KafkaEndpoint & endpoint, cons
             coordinator.host = address.host;
             coordinator.port = address.port;
             return response.encode(writer, version);
-        }
-        case list_groups:
-            check_end();
-            check_access();
-            return listGroups(version, writer);
-        case describe_groups:
-        {
-            const auto names = read_names();
-            if (version >= 3)
-                reader.readBool();
-            check_end();
-            check_access();
-            if (version >= 1)
-                writer.writeInt32(0); /// Throttle time.
-            return writer.writeArray(names, [&](Writer &, const auto & name) { describeGroup(name, version, writer); });
-        }
-        case delete_groups:
-        {
-            const auto names = read_names();
-            check_end();
-            check_access();
-            writer.writeInt32(0); /// Throttle time.
-            return writer.writeArray(names, [&](Writer & w, const auto & name)
-            {
-                w.writeString(name);
-                w.writeInt16(guarded([&]
-                {
-                    /// The group can belong to others.
-                    checkKafkaAccess(session.sessionContext(), endpoint, AccessType::ALTER_DELETE);
-                    return deleteGroup(name);
-                }));
-            });
         }
         default: throwProtocol(fmt::format("Unsupported Kafka API {}", header.api_key));
     }

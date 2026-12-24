@@ -47,46 +47,29 @@ public:
     {
         /// The offset is below the first block or above the last one of all replicas.
         bool out_of_range = false;
-        /// There is nothing from the offset on. A `Waiter` learns about the next record.
-        bool at_end = false;
         Bounds bounds;
         StringWithMemoryTracking records;
     };
-
-    struct Position
-    {
-        KafkaKey key;
-        Int64 offset;
-        size_t budget;
-    };
-
-    /// Older records of several partitions, for the calls of `read` that follow.
-    class History;
 
     /// Learns about records of its keys that appear after it got them.
     class Waiter : boost::noncopyable
     {
     public:
-        explicit Waiter(KafkaLog & log_) : log(log_) { }
+        Waiter(KafkaLog & log_, const VectorWithMemoryTracking<KafkaKey> & added);
         ~Waiter();
-        void add(const VectorWithMemoryTracking<KafkaKey> & added);
-        void remove(const KafkaKey & key);
         /// Returns false on timeout.
         bool wait(Clock::time_point deadline);
-        /// The keys with new records since the last call, some of them repeatedly. Nothing if it can be any key.
-        std::optional<VectorWithMemoryTracking<KafkaKey>> takeChanged();
 
     private:
         friend class KafkaLog;
+        void unregister();
         /// Requires the mutex.
-        void signal(const KafkaKey * key);
+        void signal();
 
         KafkaLog & log;
         SetWithMemoryTracking<KafkaKey> keys;
         std::condition_variable condition;
         bool signaled = false;
-        bool any_changed = false;
-        VectorWithMemoryTracking<KafkaKey> changed;
     };
 
     KafkaLog(ContextPtr global_context_, const KafkaEndpoint & endpoint_);
@@ -111,11 +94,8 @@ public:
     void waitForConfirmed(Session & session, const KafkaKey & key, Clock::time_point since);
     /// Whole record batches from the one that contains `offset`. The first one may exceed the budget if `allow_oversized`.
     /// The end of the bounds is an upper estimate until the first record appears.
-    /// If it finds the partition in `history`, it does not run a query. It returns nothing if only others have records there, then ask again.
     Slice read(
-        Session & session, const KafkaKey & key, Int64 offset, size_t budget, bool allow_oversized, Clock::time_point since, History * history = nullptr);
-    /// Reads all positions that are not in the buffer together, about `budget` bytes. Either there are records, or no position has any.
-    std::shared_ptr<History> readHistory(Session & session, const VectorWithMemoryTracking<Position> & positions, size_t budget, Clock::time_point since);
+        Session & session, const KafkaKey & key, Int64 offset, size_t budget, bool allow_oversized, Clock::time_point since);
 
 private:
     struct Batch
@@ -153,8 +133,6 @@ private:
         DequeWithMemoryTracking<Batch> batches;
         /// How much of the bucket to read for one fetch of history. Adapts to the share of this partition in it.
         size_t history_window = min_history_window;
-        /// There are no records from this offset up to this block, exclusive. A later search goes on from there.
-        std::pair<Int64, Int64> searched{-1, -1};
         /// Of the records that went through the buffer.
         std::optional<Bounds> followed;
         /// Of the records in blocks up to `start`. An empty range if there are none.
@@ -172,8 +150,6 @@ private:
     static constexpr size_t max_idle_partitions = 1 << 18;
     static constexpr size_t max_read_bytes = 64 << 20;
     static constexpr size_t max_history_rows = 16384;
-    /// A query has a condition for each topic, or a common one for all if there are more.
-    static constexpr size_t max_history_topics = 16;
     static constexpr std::ptrdiff_t max_history_reads = 16;
 
     void run();
@@ -212,9 +188,7 @@ private:
     /// Batches in offset order within a partition.
     /// Reads the pinned blocks from `first_block` on.
     KeyedBatches readBatches(
-        ContextMutablePtr query_context, const KafkaPin & pin, Int64 first_block, const String & condition, size_t limit, bool limit_by_key = false) const;
-    struct Search;
-    void searchBucket(UInt64 expected, const String & bucket, const BlockRanges & gaps, VectorWithMemoryTracking<Search *> searches, size_t budget);
+        ContextMutablePtr query_context, const KafkaPin & pin, Int64 first_block, const String & condition, size_t limit) const;
 
     const ContextPtr global_context;
     const KafkaEndpoint & endpoint;
