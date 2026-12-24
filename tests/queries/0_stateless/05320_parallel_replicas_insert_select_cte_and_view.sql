@@ -94,7 +94,7 @@ TRUNCATE TABLE dst;
 INSERT INTO dst SELECT x FROM mv SETTINGS log_comment = 'arm_materialized_view';
 SELECT count(), sum(x) FROM dst;
 
-SELECT '-- a view the replicas read in coordination is inserted by the replicas';
+SELECT '-- a view is inserted once, also when the replicas could read it in coordination';
 INSERT INTO FUNCTION null('x UInt64') SELECT x FROM v SETTINGS log_comment = 'arm_view_over_mergetree', parallel_replicas_allow_view_over_mergetree = 1;
 INSERT INTO FUNCTION null('x UInt64') SELECT x FROM v_limit SETTINGS log_comment = 'arm_view_limit_over_mergetree', parallel_replicas_allow_view_over_mergetree = 1;
 

@@ -14,7 +14,7 @@
 99
 -- a materialized view is read through its target table, so the replicas insert it
 10	10045
--- a view the replicas read in coordination is inserted by the replicas
+-- a view is inserted once, also when the replicas could read it in coordination
 -- a view with an aggregation is inserted once
 -- INSERT queries run by the replicas
 arm_apply_aggregate	0
@@ -38,11 +38,11 @@ arm_view_aggregate_over_mergetree	0
 arm_view_limit	0
 arm_view_limit_over_mergetree	0
 arm_view_named_over_mergetree	0
-arm_view_over_mergetree	2
+arm_view_over_mergetree	0
 arm_view_proxy	0
 arm_window_function	0
 -- rows written for the views over MergeTree
 arm_view_aggregate_nested_over_mergetree	0	1
 arm_view_aggregate_over_mergetree	0	1
 arm_view_limit_over_mergetree	0	5
-arm_view_over_mergetree	2	100
+arm_view_over_mergetree	0	100
