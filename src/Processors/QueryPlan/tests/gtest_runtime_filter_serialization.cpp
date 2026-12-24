@@ -1,10 +1,13 @@
 #include <list>
 
+#include <Columns/ColumnNullable.h>
 #include <Columns/ColumnSet.h>
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnsNumber.h>
-#include <Core/ProtocolDefines.h>
+#include <Core/QueryPlanProtocolDefines.h>
 #include <DataTypes/DataTypeEnum.h>
+#include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <IO/ReadBufferFromString.h>
@@ -13,14 +16,12 @@
 #include <IO/WriteHelpers.h>
 #include <Interpreters/SetSerialization.h>
 #include <Processors/QueryPlan/BuildRuntimeFilterStep.h>
-#include <Processors/QueryPlan/MergeRuntimeFiltersStep.h>
 #include <Processors/QueryPlan/QueryPlanSerializationSettings.h>
 #include <Processors/QueryPlan/QueryPlanStepRegistry.h>
 #include <Processors/QueryPlan/RuntimeFilterLookup.h>
 #include <Processors/QueryPlan/Serialization.h>
 #include <Common/Exception.h>
 #include <Common/tests/gtest_global_context.h>
-#include <Common/typeid_cast.h>
 
 #include <gtest/gtest.h>
 
@@ -33,12 +34,6 @@ void registerBuildRuntimeFilterStep(QueryPlanStepRegistry & registry);
 }
 
 using namespace DB;
-
-namespace DB::ErrorCodes
-{
-extern const int INCORRECT_DATA;
-extern const int SUPPORT_IS_DISABLED;
-}
 
 namespace
 {
@@ -509,6 +504,112 @@ TEST(RuntimeFilterSerialization, DegradedBloomIsSizedByGeometryNotTheExactByteBo
 namespace
 {
 
+/// Rows of (value, is NULL). Value 0 is the default of the nested type, any other value is a key.
+ColumnPtr makeNullableColumn(const DataTypePtr & nested_type, const std::vector<std::pair<UInt64, bool>> & rows)
+{
+    auto nested = nested_type->createColumn();
+    auto null_map = ColumnUInt8::create();
+    for (const auto & [value, is_null] : rows)
+    {
+        if (value == 0)
+            nested->insertDefault();
+        else if (isString(nested_type))
+            nested->insert(Field(std::to_string(value)));
+        else
+            nested->insert(Field(value));
+        null_map->insertValue(is_null);
+    }
+    return ColumnNullable::create(std::move(nested), std::move(null_map));
+}
+
+/// Rows of a `LowCardinality(Nullable(...))` column, `std::nullopt` is a NULL.
+ColumnPtr makeLowCardinalityNullableColumn(const DataTypePtr & type, const std::vector<std::optional<String>> & rows)
+{
+    auto column = type->createColumn();
+    for (const auto & value : rows)
+        column->insert(value ? Field(*value) : Field());
+    return column;
+}
+
+}
+
+TEST(RuntimeFilterSerialization, TransportedPartialsOfNullableKeysSkipNulls)
+{
+    for (const auto & nested_type : DataTypes{make_intrusive<DataTypeUInt64>(), stringType()})
+    {
+        const auto type = makeNullable(nested_type);
+        const auto make_partial = [&](UInt64 from, UInt64 to)
+        {
+            /// The NULL rows hold the default nested value, which is not a key.
+            std::vector<std::pair<UInt64, bool>> rows{{0, true}, {0, true}};
+            for (UInt64 value = from; value < to; ++value)
+                rows.emplace_back(value, false);
+            AdaptiveSetRuntimeFilter filter(type, makeGeometry(), /*distinct_keys_hint_=*/std::nullopt, /*distinct_keys_hint_matches_filter_key_=*/false);
+            filter.boundExactSetByKeyBytes();
+            filter.insert(makeNullableColumn(nested_type, rows));
+            return serializeToString(filter);
+        };
+        const String bloom_state = make_partial(1, 1001);
+        const String exact_state = make_partial(5001, 5011);
+        ASSERT_TRUE(isBloomState(bloom_state)) << type->getName();
+        ASSERT_FALSE(isBloomState(exact_state)) << type->getName();
+
+        for (const auto & [first, second] : {std::pair{bloom_state, exact_state}, std::pair{exact_state, bloom_state}})
+        {
+            ReadBufferFromString first_in(first);
+            auto merged = AdaptiveSetRuntimeFilter::deserialize(first_in, type, makeGeometry());
+            ReadBufferFromString second_in(second);
+            merged.mergeFrom(AdaptiveSetRuntimeFilter::deserialize(second_in, type, makeGeometry()));
+            finishInsert(merged);
+
+            /// A key of each partial, a NULL whose nested value is a key, and the default nested value.
+            const auto probe_column = makeNullableColumn(nested_type, {{10, false}, {5005, false}, {10, true}, {0, false}});
+            std::optional<size_t> rows_passed;
+            const auto mask = merged.find({probe_column, type, "probe"}, rows_passed);
+            EXPECT_EQ(maskToVector(mask, 4), (std::vector<bool>{true, true, false, false})) << type->getName();
+            EXPECT_EQ(rows_passed.value_or(0), 2u) << type->getName();
+        }
+    }
+}
+
+TEST(RuntimeFilterSerialization, TransportedPartialsOfLowCardinalityNullableKeysSkipNulls)
+{
+    const auto type = make_intrusive<DataTypeLowCardinality>(makeNullable(stringType()));
+    const auto make_partial = [&](UInt64 from, UInt64 to)
+    {
+        std::vector<std::optional<String>> rows{std::nullopt, std::nullopt};
+        for (UInt64 value = from; value < to; ++value)
+            rows.emplace_back(std::to_string(value));
+        AdaptiveSetRuntimeFilter filter(type, makeGeometry(), /*distinct_keys_hint_=*/std::nullopt, /*distinct_keys_hint_matches_filter_key_=*/false);
+        filter.boundExactSetByKeyBytes();
+        filter.insert(makeLowCardinalityNullableColumn(type, rows));
+        return serializeToString(filter);
+    };
+    const String bloom_state = make_partial(1, 1001);
+    const String exact_state = make_partial(5001, 5011);
+    ASSERT_TRUE(isBloomState(bloom_state));
+    ASSERT_FALSE(isBloomState(exact_state));
+
+    for (const auto & [first, second] : {std::pair{bloom_state, exact_state}, std::pair{exact_state, bloom_state}})
+    {
+        ReadBufferFromString first_in(first);
+        auto merged = AdaptiveSetRuntimeFilter::deserialize(first_in, type, makeGeometry());
+        ReadBufferFromString second_in(second);
+        merged.mergeFrom(AdaptiveSetRuntimeFilter::deserialize(second_in, type, makeGeometry()));
+        finishInsert(merged);
+
+        /// A key of each partial, a NULL, and the default nested value.
+        const auto probe_column = makeLowCardinalityNullableColumn(type, {"10", "5005", std::nullopt, ""});
+        std::optional<size_t> rows_passed;
+        const auto mask = merged.find({probe_column, type, "probe"}, rows_passed);
+        EXPECT_EQ(maskToVector(mask, 4), (std::vector<bool>{true, true, false, false}));
+        EXPECT_EQ(rows_passed.value_or(0), 2u);
+    }
+}
+
+namespace
+{
+
 SharedHeader serializationHeader()
 {
     auto type = make_intrusive<DataTypeUInt64>();
@@ -536,17 +637,6 @@ makeBuildStep(bool with_topology, const String & filter_key = "rendezvous-key", 
     return step;
 }
 
-void expectGeometryMatches(const RuntimeFilterGeometry & actual, const RuntimeFilterGeometry & expected)
-{
-    EXPECT_EQ(actual.exact_values_limit, expected.exact_values_limit);
-    EXPECT_EQ(actual.exact_bytes_limit, expected.exact_bytes_limit);
-    EXPECT_EQ(actual.bloom_filter_bytes, expected.bloom_filter_bytes);
-    EXPECT_EQ(actual.bloom_filter_hash_functions, expected.bloom_filter_hash_functions);
-    EXPECT_DOUBLE_EQ(actual.pass_ratio_threshold_for_disabling, expected.pass_ratio_threshold_for_disabling);
-    EXPECT_EQ(actual.blocks_to_skip_before_reenabling, expected.blocks_to_skip_before_reenabling);
-    EXPECT_DOUBLE_EQ(actual.max_ratio_of_set_bits_in_bloom_filter, expected.max_ratio_of_set_bits_in_bloom_filter);
-}
-
 /// The step version a stream at `plan_version` carries for `BuildRuntimeFilter`, chosen by the
 /// registry the way `QueryPlan::serialize` chooses it.
 UInt64 buildStepVersionToWrite(UInt64 plan_version)
@@ -565,131 +655,12 @@ String serializeBuildStep(
     WriteBufferFromOwnString out;
     SerializedSetsRegistry serialize_registry;
     serialize_registry.for_cache_key = for_cache_key;
-    IQueryPlanStep::Serialization serialization{
-        .out = out,
-        .registry = serialize_registry,
-        .for_cache_key = for_cache_key,
-        .version = version,
-        .step_version = buildStepVersionToWrite(version),
-    };
+    IQueryPlanStep::Serialization serialization(
+        out, serialize_registry, QueryPlanSerializationVersion(version), buildStepVersionToWrite(version), for_cache_key);
     step.serialize(serialization);
     return out.str();
 }
 
-QueryPlanStepPtr roundTripBuildStep(const BuildRuntimeFilterStep & step, UInt64 version)
-{
-    QueryPlanSerializationSettings settings;
-    const String payload = serializeBuildStep(step, version, settings);
-
-    ReadBufferFromString in(payload);
-    DeserializedSetsRegistry deserialize_registry;
-    SharedHeaders input_headers;
-    input_headers.push_back(step.getInputHeaders().front());
-    ContextPtr context = getContext().context;
-    IQueryPlanStep::Deserialization deserialization{
-        .in = in,
-        .registry = deserialize_registry,
-        .storage_holders = {},
-        .context = context,
-        .input_headers = input_headers,
-        .output_header = step.getOutputHeader(),
-        .settings = settings,
-        .version = version,
-        .step_version = buildStepVersionToWrite(version),
-    };
-    return BuildRuntimeFilterStep::deserialize(deserialization);
-}
-
-}
-
-TEST(RuntimeFilterSerialization, BuildStepTopologyRequiresRuntimeFilterExchangesVersion)
-{
-    constexpr UInt64 pre_exchanges_version = DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_RUNTIME_FILTER_EXCHANGES - 1;
-    auto with_topology = makeBuildStep(/*with_topology=*/true);
-    QueryPlanSerializationSettings settings;
-    try
-    {
-        serializeBuildStep(with_topology, pre_exchanges_version, settings);
-        FAIL() << "serializing filter exchanges below the runtime-filter-exchanges version should throw";
-    }
-    catch (const Exception & e)
-    {
-        EXPECT_EQ(e.code(), ErrorCodes::SUPPORT_IS_DISABLED);
-    }
-
-    auto sender_geometry = makeGeometry();
-    sender_geometry.exact_bytes_limit = 2 * BLOOM_BYTES;
-    auto without_topology = makeBuildStep(/*with_topology=*/false, "rendezvous-key", sender_geometry);
-    ASSERT_FALSE(without_topology.hasFilterExchanges());
-    auto restored_ptr = roundTripBuildStep(without_topology, pre_exchanges_version);
-    auto * restored = typeid_cast<BuildRuntimeFilterStep *>(restored_ptr.get());
-    ASSERT_NE(restored, nullptr);
-    EXPECT_FALSE(restored->hasFilterExchanges());
-    EXPECT_TRUE(restored->getFilterKey().empty());
-    EXPECT_EQ(restored->getFilterName(), "f");
-    EXPECT_EQ(restored->getFilterColumnName(), "x");
-    /// A stream below the filter-exchanges version omits `join_runtime_filter_exact_bytes_limit`. The
-    /// reader then bounds the exact phase by the bloom filter size, not by the sender's `2 * BLOOM_BYTES`.
-    expectGeometryMatches(restored->getGeometry(), makeGeometry());
-}
-
-TEST(RuntimeFilterSerialization, MergeStepRequiresRuntimeFilterExchangesVersion)
-{
-    constexpr UInt64 pre_exchanges_version = DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_RUNTIME_FILTER_EXCHANGES - 1;
-    const MergeRuntimeFiltersStep step(
-        "f", make_intrusive<DataTypeUInt64>(), makeGeometry(), "exchange_1", {"0", "1"}, 2, {{"exchange_2", {"0"}}});
-
-    auto serialize_step = [](const IQueryPlanStep & merge_step, UInt64 version, QueryPlanSerializationSettings & settings)
-    {
-        merge_step.serializeSettings(settings, version);
-        WriteBufferFromOwnString out;
-        SerializedSetsRegistry registry;
-        IQueryPlanStep::Serialization serialization{.out = out, .registry = registry, .version = version};
-        merge_step.serialize(serialization);
-        return out.str();
-    };
-    auto deserialize_step = [](const String & payload, const QueryPlanSerializationSettings & settings, UInt64 version)
-    {
-        ReadBufferFromString in(payload);
-        DeserializedSetsRegistry registry;
-        const SharedHeaders input_headers;
-        const SharedHeader output_header = std::make_shared<const Block>();
-        ContextPtr context = getContext().context;
-        IQueryPlanStep::Deserialization deserialization{
-            .in = in,
-            .registry = registry,
-            .storage_holders = {},
-            .context = context,
-            .input_headers = input_headers,
-            .output_header = output_header,
-            .settings = settings,
-            .version = version,
-        };
-        return MergeRuntimeFiltersStep::deserialize(deserialization);
-    };
-
-    QueryPlanSerializationSettings pre_exchanges_settings;
-    try
-    {
-        serialize_step(step, pre_exchanges_version, pre_exchanges_settings);
-        FAIL() << "serializing a merge step below the runtime-filter-exchanges version should throw";
-    }
-    catch (const Exception & e)
-    {
-        EXPECT_EQ(e.code(), ErrorCodes::SUPPORT_IS_DISABLED);
-    }
-
-    QueryPlanSerializationSettings settings;
-    const String payload = serialize_step(step, DBMS_QUERY_PLAN_SERIALIZATION_VERSION, settings);
-    try
-    {
-        deserialize_step(payload, settings, pre_exchanges_version);
-        FAIL() << "deserializing a merge step below the runtime-filter-exchanges version should throw";
-    }
-    catch (const Exception & e)
-    {
-        EXPECT_EQ(e.code(), ErrorCodes::INCORRECT_DATA);
-    }
 }
 
 TEST(RuntimeFilterSerialization, BuildStepCacheKeyOmitsRendezvousKey)

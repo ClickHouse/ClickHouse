@@ -157,6 +157,22 @@ create_as_user "" "$nc"
 $CLICKHOUSE_CLIENT --query "GRANT SHOW NAMED COLLECTIONS SECRETS ON $nc TO $user"
 echo 'With the grant, ON CLUSTER: created'
 create_as_user "ON CLUSTER test_shard_localhost" "$nc"
+# An `EXPRESSION` adds SQL to the queries of the source, which the hosts check against the stored `db` of the collection.
+echo 'With the grant, ON CLUSTER, only an EXPRESSION over the collection: created'
+$CLICKHOUSE_CLIENT --user "$user" --distributed_ddl_output_mode=none --query "
+    CREATE DICTIONARY ${atomic_db}.dict_nc ON CLUSTER test_shard_localhost (id UInt64, value String EXPRESSION 'v') PRIMARY KEY id
+        SOURCE(MYSQL(NAME $nc)) LAYOUT(FLAT()) LIFETIME(0) SETTINGS(dictionary_lazy_load = 1)" 2>/dev/null || true
+$CLICKHOUSE_CLIENT --multiquery --query "
+    SELECT count() FROM system.tables WHERE database = '${atomic_db}' AND name = 'dict_nc';
+    DROP DICTIONARY IF EXISTS ${atomic_db}.dict_nc;"
+# A setting of a `clickhouse` source adds SQL as well (`select`, `filter`, ...).
+echo 'With the grant, ON CLUSTER, only a setting of a clickhouse source over the collection: created'
+$CLICKHOUSE_CLIENT --user "$user" --distributed_ddl_output_mode=none --query "
+    CREATE DICTIONARY ${atomic_db}.dict_nc ON CLUSTER test_shard_localhost (id UInt64, value String) PRIMARY KEY id
+        SOURCE(CLICKHOUSE(NAME $nc)) LAYOUT(FLAT()) LIFETIME(0) SETTINGS(dictionary_lazy_load = 1, max_threads = 1)" 2>/dev/null || true
+$CLICKHOUSE_CLIENT --multiquery --query "
+    SELECT count() FROM system.tables WHERE database = '${atomic_db}' AND name = 'dict_nc';
+    DROP DICTIONARY IF EXISTS ${atomic_db}.dict_nc;"
 
 echo '--- The errors do not show a query held by a named collection'
 # The values of a named collection are hidden from a user without `SHOW NAMED COLLECTIONS SECRETS`, who can still use it,
