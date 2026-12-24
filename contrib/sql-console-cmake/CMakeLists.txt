@@ -1,36 +1,27 @@
+# The SQL Console is served at the /ui HTTP endpoint by `SQLConsoleUIRequestHandler`.
+# Its files are embedded into the binary compressed, see `cmake/embed_compressed_resources.cmake`.
+#
+# To change the version of sql-console, simply
+#   1. `cd contrib/sql-console`
+#   2. `git checkout <version>`
+
+include("${ClickHouse_SOURCE_DIR}/cmake/embed_compressed_resources.cmake")
+
 set(SQL_CONSOLE_SOURCE_DIR "${ClickHouse_SOURCE_DIR}/contrib/sql-console/dist-standalone")
 
-set(SQL_CONSOLE_DIR "${CMAKE_CURRENT_BINARY_DIR}/sql_console_compressed")
-file(MAKE_DIRECTORY "${SQL_CONSOLE_DIR}")
+set(index_html "${SQL_CONSOLE_SOURCE_DIR}/index.html")
+if(EXISTS "${index_html}")
+    file(READ "${index_html}" index_html_content LIMIT 65536)
+    if(NOT index_html_content MATCHES "/ui/")
+        message(FATAL_ERROR
+            "SQL Console assets must be built with base path `/ui/`. "
+            "Rebuild the standalone bundle with `STANDALONE_BASE_PATH=/ui/`.")
+    endif()
+endif()
 
-set(SQL_CONSOLE_RESOURCES_GENERATED "${CMAKE_CURRENT_BINARY_DIR}/SQLConsoleResources.generated.h")
-
-# Collect all source files for dependencies.
-file(GLOB_RECURSE SQL_CONSOLE_FILES
-    CONFIGURE_DEPENDS
-    "${SQL_CONSOLE_SOURCE_DIR}/*"
-)
-
-add_custom_command(
-    OUTPUT "${SQL_CONSOLE_RESOURCES_GENERATED}"
-    COMMAND ${CMAKE_COMMAND}
-        -DSQL_CONSOLE_SOURCE_DIR="${SQL_CONSOLE_SOURCE_DIR}"
-        -DSQL_CONSOLE_DIR="${SQL_CONSOLE_DIR}"
-        -DGENERATED_FILE="${SQL_CONSOLE_RESOURCES_GENERATED}"
-        -P "${CMAKE_CURRENT_LIST_DIR}/embed_sql_console_resources.cmake"
-    DEPENDS
-        "${CMAKE_CURRENT_LIST_DIR}/embed_sql_console_resources.cmake"
-        ${SQL_CONSOLE_FILES}
-    WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}"
-    COMMENT "Generating embedded SQL Console resources"
-)
-
-add_custom_target(sql_console_resources_gen
-    DEPENDS "${SQL_CONSOLE_RESOURCES_GENERATED}"
-)
-
-add_library(_sql_console_resources INTERFACE)
-target_include_directories(_sql_console_resources SYSTEM INTERFACE "${CMAKE_CURRENT_BINARY_DIR}")
-add_dependencies(_sql_console_resources sql_console_resources_gen)
+add_embedded_compressed_resources(_sql_console_resources
+    NAMESPACE "DB::SQLConsole"
+    HEADER "SQLConsoleResources.generated.h"
+    SOURCE_DIR "${SQL_CONSOLE_SOURCE_DIR}")
 
 add_library(ch_contrib::sql_console_resources ALIAS _sql_console_resources)
