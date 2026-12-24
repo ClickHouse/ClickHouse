@@ -17,7 +17,8 @@
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/TableFunctionNode.h>
 #include <Core/Names.h>
-#include <Core/ProtocolDefines.h>
+#include <Core/DistributedExecutionFormats.h>
+#include <Core/ParallelReplicasProtocolDefines.h>
 #include <Core/ServerSettings.h>
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeLowCardinality.h>
@@ -98,6 +99,7 @@
 #include <Storages/MergeTree/MergeTreeWhereOptimizer.h>
 #include <Storages/MergeTree/RangesInDataPart.h>
 #include <Storages/MergeTree/RequestResponse.h>
+#include <Storages/MergeTree/UniqueKey/DeleteBitmapSnapshot.h>
 #include <Storages/Statistics/ConditionSelectivityEstimator.h>
 #include <Storages/StorageSnapshot.h>
 #include <Storages/VirtualColumnUtils.h>
@@ -444,7 +446,6 @@ namespace Setting
     extern const SettingsBool force_window_partitions_independently;
     extern const SettingsBool force_optimize_projection;
     extern const SettingsString force_optimize_projection_name;
-    extern const SettingsBool force_primary_key;
     extern const SettingsString ignore_data_skipping_indexes;
     extern const SettingsBool prefer_optimize_projection;
     extern const SettingsUInt64 max_number_of_partitions_for_independent_aggregation;
@@ -2052,6 +2053,7 @@ static bool missingColumnReadsPhysicalColumns(
     const StorageSnapshotPtr & storage_snapshot,
     const GetColumnsOptions & storage_options,
     const TryGetColumnInPart & try_get_column_in_part,
+    bool share_nested,
     NameSet & visited)
 {
     /// Defaults can be cyclic, and the expression can be arbitrarily deep.
@@ -2077,6 +2079,16 @@ static bool missingColumnReadsPhysicalColumns(
     if (!column_default && col_in_storage && col_in_storage->isSubcolumn())
         column_default = storage_snapshot->getDefault(col_in_storage->getNameInStorage());
 
+    if (share_nested && !col_in_storage && !column_default)
+    {
+        for (const auto & member : storage_snapshot->metadata->getColumns().getNested(column_name))
+            if (isArray(member.type)
+                && missingColumnReadsPhysicalColumns(
+                    member.name, storage_snapshot, storage_options, try_get_column_in_part, share_nested, visited))
+                return true;
+        return false;
+    }
+
     if (!column_default || !column_default->expression)
         return false;
 
@@ -2085,7 +2097,7 @@ static bool missingColumnReadsPhysicalColumns(
 
     for (const auto & identifier : identifiers)
     {
-        if (missingColumnReadsPhysicalColumns(identifier, storage_snapshot, storage_options, try_get_column_in_part, visited))
+        if (missingColumnReadsPhysicalColumns(identifier, storage_snapshot, storage_options, try_get_column_in_part, share_nested, visited))
             return true;
     }
 
@@ -2215,7 +2227,7 @@ static std::optional<size_t> estimateReadBytes(
                 /// in that case. A default that reads nothing costs nothing, and the estimate over
                 /// the remaining columns stays valid.
                 NameSet visited;
-                if (missingColumnReadsPhysicalColumns(col_name, storage_snapshot, storage_options, try_get_column_in_part, visited))
+                if (missingColumnReadsPhysicalColumns(col_name, storage_snapshot, storage_options, try_get_column_in_part, share_nested, visited))
                     return std::nullopt;
                 continue;
             }
@@ -4208,7 +4220,7 @@ void ReadFromMergeTree::buildIndexes(
     const MergeTreeData & data,
     const RangesInDataParts & parts,
     [[maybe_unused]] const std::optional<VectorSearchParameters> & vector_search_parameters,
-    [[maybe_unused]] const std::optional<TopKFilterInfo> top_k_filter_info,
+    [[maybe_unused]] const std::optional<TopKFilterInfo> & top_k_filter_info,
     const ContextPtr & query_context,
     const SelectQueryInfo & query_info_,
     const StorageMetadataPtr & metadata_snapshot,
@@ -4611,7 +4623,7 @@ ReadFromMergeTree::AnalysisResultPtr ReadFromMergeTree::selectRangesToRead(
 
     if (indexes->key_condition->generateUnsubstituted().alwaysUnknownOrTrue())
     {
-        if (settings[Setting::force_primary_key])
+        if (context_->forcesPrimaryKey())
         {
             throw Exception(ErrorCodes::INDEX_NOT_USED,
                 "Primary key ({}) is not used and setting 'force_primary_key' is set",
@@ -6474,7 +6486,7 @@ void ReadFromMergeTree::readDistributedReadTaskBuckets(const BuildQueryPipelineS
     for (size_t lane = 0; lane < num_lanes; ++lane)
     {
         DistributedReadBucket bucket;
-        bucket.marks.deserialize(buf, DBMS_DISTRIBUTED_PLAN_READ_BUCKET_MARKS_VERSION);
+        bucket.marks.deserialize(buf, settings.distributed_execution_formats.readBucketMarksVersion());
         readBinary(bucket.needs_merge, buf);
         if (bucket.needs_merge)
         {
@@ -8716,7 +8728,7 @@ size_t ReadFromMergeTree::setupDistributedReadBuckets(size_t target_buckets, siz
     return tasks;
 }
 
-VectorWithMemoryTracking<String> ReadFromMergeTree::serializeDistributedReadBuckets() const
+VectorWithMemoryTracking<String> ReadFromMergeTree::serializeDistributedReadBuckets(const DistributedExecutionFormatsVersion & formats) const
 {
     VectorWithMemoryTracking<String> result;
     if (distributed_read_buckets.empty())
@@ -8738,7 +8750,7 @@ VectorWithMemoryTracking<String> ReadFromMergeTree::serializeDistributedReadBuck
         for (size_t i = start; i < end; ++i)
         {
             const auto & bucket = distributed_read_buckets[i];
-            bucket.marks.serialize(buf, DBMS_DISTRIBUTED_PLAN_READ_BUCKET_MARKS_VERSION);
+            bucket.marks.serialize(buf, formats.readBucketMarksVersion(), formats.mergeTreePartInfoVersion());
             writeBinary(bucket.needs_merge, buf);
             if (bucket.needs_merge)
             {
