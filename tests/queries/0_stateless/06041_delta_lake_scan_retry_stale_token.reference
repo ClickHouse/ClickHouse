@@ -1,0 +1,4 @@
+3	3
+other_error: DELTA_KERNEL_ERROR	0	0
+nothing_enqueued: DELTA_KERNEL_ERROR	0	1
+already_enqueued: DELTA_KERNEL_ERROR	1	0

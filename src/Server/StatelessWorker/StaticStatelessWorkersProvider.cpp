@@ -5,7 +5,7 @@
 #include <Interpreters/Cluster.h>
 #include <Interpreters/ClusterProxy/executeQuery.h>
 #include <Interpreters/Context.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <Common/Exception.h>
 #include <Common/UniqueLock.h>
 #include <Poco/Util/AbstractConfiguration.h>

@@ -73,3 +73,7 @@ data_2.parquet	0	1000	val_1000
 -- the number of lazy read steps in the plan
 0
 -- lazily read columns are shown in EXPLAIN
+-- a column named __global_row_index
+0	0	val_0
+9	9	val_9
+0
