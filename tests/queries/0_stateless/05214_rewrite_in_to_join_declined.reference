@@ -1,5 +1,9 @@
 -- IN with a constant left argument
 0	1
+-- IN with a SimpleAggregateFunction target
+0	1
+0
+1
 -- IN inside PREWHERE
 0	1
 -- IN inside a lambda
