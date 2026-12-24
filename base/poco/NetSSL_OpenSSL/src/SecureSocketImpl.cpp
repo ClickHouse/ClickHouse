@@ -26,6 +26,7 @@
 #include "Poco/NumberFormatter.h"
 #include "Poco/NumberParser.h"
 #include "Poco/Format.h"
+#include "Poco/String.h"
 #include <algorithm>
 #include <cerrno>
 #include <openssl/x509v3.h>
@@ -60,6 +61,19 @@ using Poco::Timespan;
 
 namespace Poco {
 namespace Net {
+
+namespace
+{
+	/// True if `name` is a DNS name under `parent`, e.g. `a.sticky.host` under `host`. An IP address has no names under it.
+	bool isNameUnder(const std::string & name, const std::string & parent)
+	{
+		IPAddress ip;
+		if (parent.empty() || IPAddress::tryParse(parent, ip) || name.size() <= parent.size() + 1)
+			return false;
+		const size_t dot = name.size() - parent.size() - 1;
+		return name[dot] == '.' && Poco::icompare(name, dot + 1, parent.size(), parent) == 0;
+	}
+}
 
 struct RemainingTimeCounter
 {
@@ -849,8 +863,9 @@ void SecureSocketImpl::verifyPeerCertificate()
 		return;
 	}
 	long certErr = verifyPeerCertificateImpl(_serverNameIndication);
+	/// Whoever owns the host name owns the names under it, but not the other names a proxy at the host forwards to.
 	/// Name match only: the loopback exemption must not apply to a tunnel endpoint.
-	if (certErr != X509_V_OK && matchPeerCertificate(hostName) == X509_V_OK)
+	if (certErr != X509_V_OK && isNameUnder(_serverNameIndication, hostName) && matchPeerCertificate(hostName) == X509_V_OK)
 		certErr = X509_V_OK;
 	if (certErr != X509_V_OK)
 		throw CertificateValidationException(

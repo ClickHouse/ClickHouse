@@ -157,7 +157,8 @@ namespace Net
         /// Sets the peer's host name used for certificate validation.
 
         void setServerNameIndication(const std::string & serverName);
-        /// Sends serverName as SNI instead of the peer's host name; a certificate naming either is accepted.
+        /// Sends serverName as SNI instead of the peer's host name. A certificate is accepted if it names
+        /// serverName, or the peer's host name when serverName is a name under it.
 
         void bind(const SocketAddress& address, bool reuseAddress);
         /// Binds the socket to the given address
