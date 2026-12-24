@@ -16,7 +16,7 @@ CREATE TABLE t_enc_substreams
 ENGINE = MergeTree ORDER BY tuple()
 SETTINGS min_bytes_for_wide_part = 0, default_compression_codec = 'LZ4, AES_128_GCM_SIV', enable_adaptive_codec_selection = 1,
          serialization_info_version = 'with_types', string_serialization_version = 'with_size_stream',
-         propagate_types_serialization_versions_to_nested_types = 1;
+         propagate_types_serialization_versions_to_nested_types = 1, substream_naming_version = 'basic';
 
 INSERT INTO t_enc_substreams SELECT 'secret', number, 'x', [number, number], 'secret' FROM numbers(1000);
 OPTIMIZE TABLE t_enc_substreams FINAL;

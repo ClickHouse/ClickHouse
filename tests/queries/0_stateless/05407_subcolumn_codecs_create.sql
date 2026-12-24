@@ -25,7 +25,7 @@ ENGINE = MergeTree ORDER BY (id, payload.ts)
 SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, default_compression_codec = 'LZ4',
     replace_long_file_name_to_hash = 0, ratio_of_defaults_for_sparse_serialization = 1,
     map_serialization_version = 'basic', map_serialization_version_for_zero_level_parts = 'basic',
-    enable_adaptive_codec_selection = 0;
+    enable_adaptive_codec_selection = 0, substream_naming_version = 'basic';
 
 SELECT 'create query';
 SELECT replaceRegexpOne(create_table_query, ' SETTINGS .*$', '') FROM system.tables WHERE database = currentDatabase() AND name = 't_subcolumn_codecs';
@@ -86,7 +86,7 @@ CREATE TABLE t_subcolumn_codecs_map (m Map(UInt64, Float64), CODEC m.values (Gor
 SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, default_compression_codec = 'LZ4',
     replace_long_file_name_to_hash = 0, ratio_of_defaults_for_sparse_serialization = 1,
     map_serialization_version = 'with_buckets', map_serialization_version_for_zero_level_parts = 'with_buckets',
-    max_buckets_in_map = 2, map_buckets_strategy = 'constant', map_buckets_min_avg_size = 1, serialization_info_version = 'with_types';
+    max_buckets_in_map = 2, map_buckets_strategy = 'constant', map_buckets_min_avg_size = 1, serialization_info_version = 'with_types', substream_naming_version = 'basic';
 INSERT INTO t_subcolumn_codecs_map SELECT map(number, number / 7, number + 1000, number / 3) FROM numbers(1000);
 SELECT substream, mapKeys(codec_block_counts) FROM mergeTreeCodecBlockCounts(currentDatabase(), t_subcolumn_codecs_map) WHERE column = 'm' ORDER BY substream;
 SELECT round(sum(m[number])) FROM t_subcolumn_codecs_map ARRAY JOIN range(1000) AS number;
@@ -107,7 +107,7 @@ CREATE TABLE t_subcolumn_codecs_sparse
 ENGINE = MergeTree ORDER BY id
 SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, default_compression_codec = 'LZ4',
     replace_long_file_name_to_hash = 0, ratio_of_defaults_for_sparse_serialization = 0.9,
-    string_serialization_version = 'single_stream', nullable_serialization_version = 'basic';
+    string_serialization_version = 'single_stream', nullable_serialization_version = 'basic', substream_naming_version = 'basic';
 
 INSERT INTO t_subcolumn_codecs_sparse SELECT number, (if(number % 100 = 0, number / 7, 0), toString(number), if(number % 2 = 0, NULL, toString(number))) FROM numbers(1000);
 SELECT substream, mapKeys(codec_block_counts) FROM mergeTreeCodecBlockCounts(currentDatabase(), t_subcolumn_codecs_sparse) WHERE column = 'payload' ORDER BY substream;

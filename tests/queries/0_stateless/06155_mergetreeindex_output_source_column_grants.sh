@@ -14,7 +14,7 @@ user2="user2_06155_${CLICKHOUSE_DATABASE}"
 $CLICKHOUSE_CLIENT -q "
 DROP USER IF EXISTS $user, $user2;
 CREATE TABLE mt_marks (k UInt64, secret String, \`secret.mark\` UInt64, a Array(UInt64), \`a.size0\` UInt64, s LowCardinality(String), n Nested(x UInt64, y UInt64))
-    ENGINE = MergeTree ORDER BY k;
+    ENGINE = MergeTree ORDER BY k SETTINGS substream_naming_version = 'basic';
 INSERT INTO mt_marks VALUES (1, 'abc', 424242, [1, 2], 7, 'v', [1], [2]);
 CREATE TABLE mt_key (k UInt64, email String) ENGINE = MergeTree ORDER BY lower(email);
 INSERT INTO mt_key VALUES (1, 'Alice@Example.com');

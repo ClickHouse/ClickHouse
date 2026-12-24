@@ -71,7 +71,8 @@ SELECT id, col, col.size, col.s, col.s.size0, col.u, tup, tup.size, tup.x, tup.x
 
 SELECT 'stream names';
 SELECT table, column, arraySort(substreams) FROM system.parts_columns
-WHERE database = currentDatabase() AND table IN ('t_basic_wide', 't_basic_compact', 't_ns_wide', 't_ns_compact') AND active AND column != 'id'
+WHERE database = currentDatabase() AND table IN ('t_basic_wide', 't_basic_compact', 't_ns_wide', 't_ns_compact') AND active
+    AND column NOT IN ('id', '_block_number', '_block_offset')
 ORDER BY table, column;
 
 DROP TABLE t_basic_wide;
@@ -86,7 +87,8 @@ CREATE TABLE t_ns_array (id UInt8, col Array(String), `col.s` Array(UInt32), `co
 ENGINE = MergeTree ORDER BY id
 SETTINGS substream_naming_version = 'namespaced', min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0,
     replace_long_file_name_to_hash = 0, ratio_of_defaults_for_sparse_serialization = 1,
-    serialization_info_version = 'with_types', string_serialization_version = 'with_size_stream';
+    serialization_info_version = 'with_types', string_serialization_version = 'with_size_stream',
+    propagate_types_serialization_versions_to_nested_types = 1;
 
 INSERT INTO t_ns_array VALUES (1, ['a', 'b', 'c'], [10], [20]);
 INSERT INTO t_ns_array VALUES (2, [], [30, 40], [50, 60]);
@@ -95,7 +97,7 @@ SELECT id, col.s.size0, col.size0, col FROM t_ns_array ORDER BY id;
 OPTIMIZE TABLE t_ns_array FINAL;
 SELECT id, col, col.size0, col.s, col.s.size0, col.u FROM t_ns_array ORDER BY id;
 SELECT column, arraySort(substreams) FROM system.parts_columns
-WHERE database = currentDatabase() AND table = 't_ns_array' AND active AND column != 'id'
+WHERE database = currentDatabase() AND table = 't_ns_array' AND active AND column NOT IN ('id', '_block_number', '_block_offset')
 ORDER BY column;
 
 -- The mutation rewrites the sizes of `col` only.

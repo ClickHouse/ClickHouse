@@ -34,6 +34,7 @@
              no `serialization.json` and no `.size` substreams for String columns,
              like in the `test_merge_tree_s3` counterpart. -->
         <serialization_info_version>basic</serialization_info_version>
+        <substream_naming_version>basic</substream_naming_version>
         <min_bytes_for_full_part_storage>0</min_bytes_for_full_part_storage>
     </merge_tree>
     <allow_remove_stale_moving_parts>true</allow_remove_stale_moving_parts>

@@ -14,7 +14,7 @@ CREATE TABLE t_dynamic_stream_collision
 ENGINE = MergeTree ORDER BY tuple()
 SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0,
     replace_long_file_name_to_hash = 1, max_file_name_length = 127,
-    ratio_of_defaults_for_sparse_serialization = 1;
+    ratio_of_defaults_for_sparse_serialization = 1, substream_naming_version = 'basic';
 
 INSERT INTO t_dynamic_stream_collision
 SELECT CAST(concat('{"', repeat('a', 160), '":11}'), 'JSON'), toInt64(99); -- { serverError INCORRECT_FILE_NAME }

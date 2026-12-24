@@ -83,7 +83,7 @@ DROP TABLE IF EXISTS t_no_info;
 CREATE TABLE t_no_info (x Array(Nullable(UInt64)), c JSON(`object_structure` Int64))
     ENGINE = MergeTree ORDER BY tuple()
     SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0,
-             substream_naming_version = 'namespaced', serialization_info_version = 'basic';
+             substream_naming_version = 'namespaced', serialization_info_version = 'basic', replace_long_file_name_to_hash = 0;
 INSERT INTO t_no_info VALUES ([1,NULL,3], '{"object_structure":5}');
 
 SELECT 'scheme is independent of the info version';

@@ -123,9 +123,9 @@ CREATE TABLE t_log (json JSON(SHARED a UInt64)) ENGINE = Log; -- { serverError I
 CREATE TABLE t_log (json JSON(a UInt64)) ENGINE = Log; -- { serverError ILLEGAL_COLUMN }
 ALTER TABLE t_shared ATTACH PARTITION tuple() FROM t_plain; -- { serverError INCOMPATIBLE_COLUMNS }
 SELECT '-- the stream name collision check sees typed paths; a shared path has no file';
-CREATE TABLE t_collision (x UInt64, json JSON(a Tuple(b String), a.b Int64)) ENGINE = MergeTree ORDER BY x; -- { serverError BAD_ARGUMENTS }
+CREATE TABLE t_collision (x UInt64, json JSON(a Tuple(b String), a.b Int64)) ENGINE = MergeTree ORDER BY x SETTINGS substream_naming_version = 'basic'; -- { serverError BAD_ARGUMENTS }
 DROP TABLE IF EXISTS t_collision;
-CREATE TABLE t_collision (x UInt64, json JSON(a Tuple(b String), SHARED a.b Int64)) ENGINE = MergeTree ORDER BY x SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+CREATE TABLE t_collision (x UInt64, json JSON(a Tuple(b String), SHARED a.b Int64)) ENGINE = MergeTree ORDER BY x SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, substream_naming_version = 'basic';
 INSERT INTO t_collision SELECT number, concat('{"a":{"b":', toString(number + 5), '}}') FROM numbers(3);
 SELECT json.a.b, toTypeName(json.a.b), json.a FROM t_collision ORDER BY x;
 ALTER TABLE t_collision MODIFY COLUMN json JSON(a Tuple(b String), a.b Int64); -- { serverError BAD_ARGUMENTS }

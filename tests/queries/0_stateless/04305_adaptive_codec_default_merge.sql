@@ -18,21 +18,21 @@ CREATE TABLE t_adaptive_on
     f Array(Int32)         -- candidate leaf -> T64
 )
 ENGINE = MergeTree ORDER BY a
-SETTINGS min_bytes_for_wide_part = 0, enable_adaptive_codec_selection = 1, adaptive_codec_selection_period = 1;
+SETTINGS min_bytes_for_wide_part = 0, enable_adaptive_codec_selection = 1, adaptive_codec_selection_period = 1, substream_naming_version = 'basic';
 
 CREATE TABLE t_adaptive_off AS t_adaptive_on
 ENGINE = MergeTree ORDER BY a
-SETTINGS min_bytes_for_wide_part = 0, enable_adaptive_codec_selection = 0;
+SETTINGS min_bytes_for_wide_part = 0, enable_adaptive_codec_selection = 0, substream_naming_version = 'basic';
 
 CREATE TABLE t_adaptive_insert AS t_adaptive_on
 ENGINE = MergeTree ORDER BY a
-SETTINGS min_bytes_for_wide_part = 0, enable_adaptive_codec_selection = 1, adaptive_codec_selection_period = 1;
+SETTINGS min_bytes_for_wide_part = 0, enable_adaptive_codec_selection = 1, adaptive_codec_selection_period = 1, substream_naming_version = 'basic';
 
 -- min_bytes_for_full_part_storage = 0: a mutation of a part in packed storage rewrites all of its columns, not only e
 -- (on object storage a small part is in packed storage, see min_bytes_for_full_part_storage_on_object_storage).
 CREATE TABLE t_adaptive_mutation AS t_adaptive_on
 ENGINE = MergeTree ORDER BY a
-SETTINGS min_bytes_for_wide_part = 0, min_bytes_for_full_part_storage = 0, enable_adaptive_codec_selection = 1, adaptive_codec_selection_period = 1;
+SETTINGS min_bytes_for_wide_part = 0, min_bytes_for_full_part_storage = 0, enable_adaptive_codec_selection = 1, adaptive_codec_selection_period = 1, substream_naming_version = 'basic';
 
 CREATE TABLE t_adaptive_compact AS t_adaptive_on
 ENGINE = MergeTree ORDER BY a

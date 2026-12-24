@@ -84,6 +84,7 @@ def test_exact_num_defaults_compat(started_cluster):
                  ratio_of_defaults_for_sparse_serialization = 0.5,
                  compute_exact_num_defaults_for_sparse_columns = 1,
                  serialization_info_version = 'basic',
+                 substream_naming_version = 'basic',
                  min_bytes_for_wide_part = 0
         """
     )
@@ -110,14 +111,15 @@ def test_exact_num_defaults_compat(started_cluster):
     assert rewrite_fires()
     assert scan_count() == BASELINE
 
-    # 25.12 does not know `compute_exact_num_defaults_for_sparse_columns` and would
-    # refuse to load the CREATE TABLE that still mentions it. The parts are already
-    # written with the `exact_num_defaults` flag, which is what the old binary needs
-    # to tolerate. Strip the setting from the on-disk metadata before downgrading so
-    # the old reader sees a CREATE TABLE it can parse.
+    # 25.12 does not know `compute_exact_num_defaults_for_sparse_columns` and
+    # `substream_naming_version`, and would refuse to load the CREATE TABLE that still
+    # mentions them. The parts are already written with the `exact_num_defaults` flag,
+    # which is what the old binary needs to tolerate. Strip the settings from the
+    # on-disk metadata before downgrading so the old reader sees a CREATE TABLE it can parse.
     node.exec_in_container(
         ["bash", "-c",
-         "sed -i 's/,[[:space:]]*compute_exact_num_defaults_for_sparse_columns[[:space:]]*=[[:space:]]*[0-9]\\+//g' "
+         "sed -i -e 's/,[[:space:]]*compute_exact_num_defaults_for_sparse_columns[[:space:]]*=[[:space:]]*[0-9]\\+//g' "
+         "-e 's/,[[:space:]]*substream_naming_version[[:space:]]*=[[:space:]]*[^,]*//g' "
          "/var/lib/clickhouse/metadata/default/t_compat.sql"],
         user="root",
     )

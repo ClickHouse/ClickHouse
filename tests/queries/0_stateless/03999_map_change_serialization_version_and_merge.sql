@@ -136,7 +136,8 @@ SETTINGS
     map_buckets_min_avg_size = 0,
     min_bytes_for_wide_part = 1,
     min_rows_for_wide_part = 1,
-    serialization_info_version = 'with_types';
+    serialization_info_version = 'with_types',
+    substream_naming_version = 'basic';
 
 INSERT INTO t SELECT number, map('a', number, 'b', number + 1, 'c', number + 2) FROM numbers(50);
 
@@ -193,7 +194,8 @@ SETTINGS
     map_buckets_coefficient = 1, -- CI may inject != 1; sqrt(4)*coeff changes bucket count from 2 to a different value
     min_bytes_for_wide_part = 1,
     min_rows_for_wide_part = 1,
-    serialization_info_version = 'with_types';
+    serialization_info_version = 'with_types',
+    substream_naming_version = 'basic';
 
 -- avg = 4 keys, constant strategy: always 8 buckets
 INSERT INTO t SELECT number, mapFromArrays(range(4), range(4)) FROM numbers(50);
@@ -245,7 +247,8 @@ SETTINGS
     map_serialization_version_for_zero_level_parts = 'basic',
     min_bytes_for_wide_part = 1,
     min_rows_for_wide_part = 1,
-    serialization_info_version = 'with_types';
+    serialization_info_version = 'with_types',
+    substream_naming_version = 'basic';
 
 -- Part 1: basic serialization
 INSERT INTO t SELECT number, map('a', number) FROM numbers(30);

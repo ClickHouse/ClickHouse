@@ -94,7 +94,8 @@ CREATE TABLE t_block_sizes (id UInt64, v Array(Float32) CODEC(Quantized('rabitq'
 ENGINE = MergeTree ORDER BY id
 SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, min_bytes_for_full_part_storage = 0, index_granularity = 64,
     index_granularity_bytes = '10Mi', min_compress_block_size = 65536, max_compress_block_size = 1048576,
-    min_columns_to_activate_adaptive_write_buffer = 0, max_memory_ratio_to_activate_adaptive_write_buffer = 0;
+    min_columns_to_activate_adaptive_write_buffer = 0, max_memory_ratio_to_activate_adaptive_write_buffer = 0,
+    substream_naming_version = 'basic';
 INSERT INTO t_block_sizes SELECT number, arrayMap(j -> toFloat32(sipHash64(number, j) % 2000 / 1000.0 - 1.0), range(64)) FROM numbers(1024)
 SETTINGS max_insert_threads = 1, min_insert_block_size_rows = 1000000, min_insert_block_size_bytes = 0;
 OPTIMIZE TABLE t_block_sizes FINAL;
