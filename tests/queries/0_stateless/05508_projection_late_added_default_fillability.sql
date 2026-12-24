@@ -1122,3 +1122,41 @@ SELECT 'shadowing-subcolumn-dep forced after merge', a, c FROM t_proj_shadowing_
 SETTINGS optimize_use_projections = 1, force_optimize_projection = 1;
 
 DROP TABLE t_proj_shadowing_subcolumn_dep;
+
+-- `MATERIALIZE PROJECTION` uses the same check as the merge, so it rebuilds a part with an unfillable default
+DROP TABLE IF EXISTS t_proj_materialize_default_drift;
+
+CREATE TABLE t_proj_materialize_default_drift
+(
+    a UInt64,
+    b UInt64,
+    f UInt64,
+    c UInt64 ALIAS b + 1,
+    PROJECTION p (SELECT a, c ORDER BY a)
+)
+ENGINE = MergeTree ORDER BY a
+SETTINGS min_bytes_for_wide_part = 1000000000, min_rows_for_wide_part = 1000000000;
+
+INSERT INTO t_proj_materialize_default_drift (a, b, f) VALUES (1, 100, 5);
+
+ALTER TABLE t_proj_materialize_default_drift ADD COLUMN d UInt64 DEFAULT f * 10;
+ALTER TABLE t_proj_materialize_default_drift MODIFY COLUMN c UInt64 ALIAS d + 1;
+
+SELECT a, c FROM t_proj_materialize_default_drift ORDER BY a
+SETTINGS optimize_use_projections = 1, force_optimize_projection = 1; -- { serverError PROJECTION_NOT_USED }
+
+ALTER TABLE t_proj_materialize_default_drift MATERIALIZE PROJECTION p SETTINGS mutations_sync = 2;
+
+SELECT 'materialize-default-drift forced', a, c FROM t_proj_materialize_default_drift ORDER BY a
+SETTINGS optimize_use_projections = 1, force_optimize_projection = 1;
+
+-- the compact part is rewritten as a whole, so the parent and the projection keep the same `d`
+ALTER TABLE t_proj_materialize_default_drift MODIFY COLUMN d UInt64 DEFAULT 700;
+
+SELECT 'materialize-default-drift parent', a, c FROM t_proj_materialize_default_drift ORDER BY a
+SETTINGS optimize_use_projections = 0;
+
+SELECT 'materialize-default-drift forced', a, c FROM t_proj_materialize_default_drift ORDER BY a
+SETTINGS optimize_use_projections = 1, force_optimize_projection = 1;
+
+DROP TABLE t_proj_materialize_default_drift;

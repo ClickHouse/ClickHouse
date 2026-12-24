@@ -131,3 +131,6 @@ shadowing-subcolumn-dep read	1	101
 shadowing-subcolumn-dep read	2	201
 shadowing-subcolumn-dep forced after merge	1	101
 shadowing-subcolumn-dep forced after merge	2	201
+materialize-default-drift forced	1	51
+materialize-default-drift parent	1	51
+materialize-default-drift forced	1	51
