@@ -276,6 +276,16 @@ public:
         reads_only_injected_column = reads_only_injected_column_value;
     }
 
+    [[nodiscard]] bool producesMergeableState() const
+    {
+        return produces_mergeable_state;
+    }
+
+    void setProducesMergeableState(bool produces_mergeable_state_value)
+    {
+        produces_mergeable_state = produces_mergeable_state_value;
+    }
+
     [[nodiscard]] const std::optional<ActionsDAG> & getPrewhereFilterActions() const
     {
         return prewhere_filter_actions;
@@ -391,6 +401,9 @@ private:
 
     /// The only read column was injected for an empty projection - see `readsOnlyInjectedColumn`
     bool reads_only_injected_column = false;
+
+    /// Does storage produce mergeable partial state (see `IStorage::producesMergeableState`)
+    bool produces_mergeable_state = false;
 };
 
 }

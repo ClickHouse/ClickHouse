@@ -54,7 +54,7 @@ def destroy_zk_client(zk):
         if zk:
             zk.stop()
             zk.close()
-    except:
+    except Exception:
         pass
 
 
@@ -428,7 +428,8 @@ def test_no_logical_error_on_shutdown_with_late_commit(started_cluster):
 
         def writer():
             i = 0
-            while not stop.is_set():
+            # A kazoo call made while disconnected blocks forever once its unread wake-up socket is full.
+            while not stop.is_set() and node_zk.connected:
                 try:
                     node_zk.create_async(f"{base}/n{i}", b"payload" * 8)
                     issued[0] += 1

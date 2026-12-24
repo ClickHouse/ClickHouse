@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <Columns/ColumnConst.h>
 #include <Core/Block.h>
+#include <Core/DistributedExecutionFormats.h>
 #include <Core/Settings.h>
 #include <DataTypes/getLeastSupertype.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
@@ -50,12 +51,14 @@
 #include <Processors/QueryPlan/WindowStep.h>
 #include <DataTypes/IDataType.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/DistributedPlanLocalObject.h>
 #include <Interpreters/JoinUtils.h>
 #include <Interpreters/inplaceBlockConversions.h>
 #include <Storages/ColumnsDescription.h>
 #include <Storages/SelectQueryInfo.h>
 #include <Storages/StorageInMemoryMetadata.h>
+#include <Storages/StorageProxy.h>
 #include <fmt/ranges.h>
 #include <Poco/Util/AbstractConfiguration.h>
 #include <Common/CurrentThread.h>
@@ -280,6 +283,11 @@ std::optional<PreformattedMessage> getReasonReadCannotBeDistributed(const ReadFr
                 "make_distributed_plan does not support a distributed read with a pinned block-number "
                 "boundary (for example select_sequential_consistency)"));
 
+    /// The transaction is not shipped with the tasks, so a worker would read the parts its snapshot does not see.
+    if (read->getContext()->getCurrentTransaction())
+        return std::make_optional(
+            PreformattedMessage::create("make_distributed_plan does not support a distributed read inside a transaction"));
+
     /// TODO(unique-key): support distributed plans.
     if (read->getStorageMetadata()->hasUniqueKey())
         return std::make_optional(
@@ -290,6 +298,22 @@ std::optional<PreformattedMessage> getReasonReadCannotBeDistributed(const ReadFr
             return std::make_optional(
                 PreformattedMessage::create(
                     "make_distributed_plan does not support a distributed read exposing the {} virtual column", column));
+
+    /// A worker rebuilds the read from the table name alone (`ReadFromMergeTree::deserialize`), so the read must be of that
+    /// table, and the name must resolve to it in a non-internal context, as in a worker's copy of the global context.
+    const auto & data = read->getMergeTreeData();
+    const auto table_id = data.getStorageID();
+    bool resolves_to_read = &read->getStorageSnapshot()->storage == static_cast<const IStorage *>(&data);
+    if (resolves_to_read)
+    {
+        const auto table = DatabaseCatalog::instance().tryGetTable(
+            StorageID(table_id.database_name, table_id.table_name), read->getContext()->getGlobalContext());
+        resolves_to_read = castStorage<MergeTreeData>(table, DeferredTable::Load).get() == &data;
+    }
+    if (!resolves_to_read)
+        return std::make_optional(PreformattedMessage::create(
+            "make_distributed_plan does not support a distributed read of table {}: its name does not resolve to the table being read",
+            table_id.getNameForLogs()));
 
     return std::nullopt;
 }
@@ -451,7 +475,7 @@ std::optional<PreformattedMessage> getReasonChildPlanSetsCannotBeShipped(QueryPl
 std::optional<PreformattedMessage>
 getReasonPlanCannotBeDistributed(QueryPlan::Node & root, const QueryPlanOptimizationSettings & optimization_settings)
 {
-    /// The distributed executor takes the query context from the current thread.
+    /// A plan built outside of a query runs locally.
     const auto query_context = CurrentThread::tryGetQueryContext();
     if (!query_context)
         return PreformattedMessage::create("make_distributed_plan requires a query context, and the plan is built outside of a query");
@@ -1619,6 +1643,8 @@ DistributedQueryPlan makeDistributedPlan(QueryPlan::Nodes /*nodes*/, QueryPlan::
     size_t exchange_id = 0;
 
     DistributedQueryPlan distributed_plan;
+    distributed_plan.formats_version = resolveDistributedExecutionFormatsVersion(optimization_settings.distributed_execution_formats_version);
+    const DistributedExecutionFormatsVersion formats = getDistributedExecutionFormats(distributed_plan.formats_version);
     DistributedQueryTask main_task;
 
     QueryPlan plan_fragment;
@@ -1906,7 +1932,7 @@ DistributedQueryPlan makeDistributedPlan(QueryPlan::Nodes /*nodes*/, QueryPlan::
                 {
                     /// Ship each bucket's authoritative marks (and FINAL borders + index) the same way the
                     /// replica path does, so the worker reads exactly its slice and does FINAL per-lane.
-                    VectorWithMemoryTracking<String> read_buckets = read_merge_tree->serializeDistributedReadBuckets();
+                    VectorWithMemoryTracking<String> read_buckets = read_merge_tree->serializeDistributedReadBuckets(formats);
                     String read_bucket_param_name = read_merge_tree->getDistributedReadParamName();
 
                     auto worker_step = ReadFromMergeTreeAtWorker::createFrom(*read_merge_tree);
@@ -1928,7 +1954,7 @@ DistributedQueryPlan makeDistributedPlan(QueryPlan::Nodes /*nodes*/, QueryPlan::
                     String read_bucket_param_name;
                     if (auto * read_merge_tree_step = typeid_cast<ReadFromMergeTree *>(frame.node->step.get()))
                     {
-                        read_buckets = read_merge_tree_step->serializeDistributedReadBuckets();
+                        read_buckets = read_merge_tree_step->serializeDistributedReadBuckets(formats);
                         read_bucket_param_name = read_merge_tree_step->getDistributedReadParamName();
                     }
 
