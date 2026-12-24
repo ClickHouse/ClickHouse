@@ -1,6 +1,7 @@
 (Expression)
 ExpressionTransform
   (MergingAggregated)
-  MergingAggregatedTransform
-    (ReadFromPreparedSource)
-    SourceFromSingleChunk 0 → 1
+  ForgetAggregationOfFinalRowsTransform
+    MergingAggregatedTransform
+      (ReadFromPreparedSource)
+      SourceFromSingleChunk 0 → 1
