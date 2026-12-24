@@ -1,0 +1,113 @@
+---
+title: '실패한 비동기 삽입(asynchronous inserts) 문제 해결 방법'
+sidebarTitle: '비동기 삽입(asynchronous inserts) 문제 해결'
+slug: /resources/support-center/knowledge-base/troubleshooting/troubleshoot-async-inserts
+description: 'system.asynchronous_insert_log를 사용하여 파싱 또는 플러시에 실패한 비동기 삽입(asynchronous inserts)을 찾고, 예외를 확인하고, 같은 배치에서 함께 손실된 다른 삽입을 파악합니다.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Troubleshooting', 'Data Ingestion', 'System Tables']
+keywords: ['async_insert', 'asynchronous_insert_log', 'wait_for_async_insert', 'FlushError', 'ParsingError', 'missing data']
+---
+
+비동기 삽입(asynchronous inserts) 큐를 거치는 모든 `INSERT`는 [`system.asynchronous_insert_log`](/ko/reference/system-tables/asynchronous_insert_log)에 상태와 함께 기록되며, 실패한 경우에는 예외도 함께 기록됩니다. 이 테이블은 `wait_for_async_insert = 0`일 때 특히 중요합니다. 이 설정에서는 데이터가 파싱되어 기록되기 전에 버퍼에 저장되는 즉시 클라이언트가 성공 응답을 받으므로, 실패 내역은 이 테이블과 서버 로그에서만 확인할 수 있습니다.
+
+## 비동기 삽입(asynchronous inserts) 실패 여부 확인 {#check-whether-asynchronous-inserts-fail}
+
+[`system.events`](/ko/reference/system-tables/events)의 두 카운터는 서버 시작 이후 실행된 비동기 `INSERT` 쿼리 수와 그중 실패한 쿼리 수를 보여 줍니다. 값이 아직 0인 카운터는 목록에 나타나지 않습니다.
+
+```sql
+SELECT event, value
+FROM system.events
+WHERE event IN ('AsyncInsertQuery', 'FailedAsyncInsertQuery');
+```
+
+자세한 내용을 확인하려면 로그를 테이블 및 상태별로 그룹화하십시오.
+
+```sql
+SYSTEM FLUSH LOGS;
+
+SELECT
+    toStartOfHour(event_time) AS hour,
+    database,
+    table,
+    status,
+    count() AS inserts,
+    sum(rows) AS rows,
+    formatReadableSize(sum(bytes)) AS size,
+    any(exception) AS example_exception
+FROM system.asynchronous_insert_log
+WHERE event_date >= today() - 1
+GROUP BY ALL
+ORDER BY hour DESC, database, table, status;
+```
+
+로그의 각 행은 클라이언트가 보낸 `INSERT` 쿼리 하나에 해당합니다. `status` 컬럼의 값은 다음 세 가지입니다.
+
+| 상태             | 의미                                                                               |
+| -------------- | -------------------------------------------------------------------------------- |
+| `Ok`           | 쿼리의 데이터가 테이블에 기록되었습니다.                                                           |
+| `ParsingError` | 이 쿼리의 데이터를 파싱할 수 없습니다. 이 쿼리의 데이터는 하나도 삽입되지 않았습니다. 같은 배치로 수집된 다른 쿼리는 영향을 받지 않습니다. |
+| `FlushError`   | 데이터는 파싱되었지만 배치를 테이블에 쓰지 못했습니다.                                                   |
+
+로그 항목은 몇 초 늦게 기록됩니다. `SYSTEM FLUSH LOGS`를 실행하면 즉시 기록됩니다.
+
+## 실패한 삽입 작업의 오류 확인 {#read-the-error-of-a-failed-insert}
+
+```sql
+SELECT
+    event_time,
+    database,
+    table,
+    format,
+    status,
+    rows,
+    bytes,
+    query_id,
+    flush_query_id,
+    exception
+FROM system.asynchronous_insert_log
+WHERE event_date >= today() - 1
+    AND status != 'Ok'
+ORDER BY event_time DESC
+LIMIT 20
+FORMAT Vertical;
+```
+
+* `exception`은 전체 오류 메시지입니다.
+* `query_id`는 클라이언트가 보낸 `INSERT` 쿼리의 ID로, 클라이언트 로그와 대조하는 데 사용할 수 있습니다.
+* `flush_query_id`는 배치를 기록한 백그라운드 쿼리의 ID입니다. 이 값으로 [`system.query_log`](/ko/reference/system-tables/query_log)에서 해당 플러시를 찾을 수 있습니다(`WHERE query_id = '...'`). 이 로그에는 플러시의 소요 시간, 기록된 행 수, 프로파일 이벤트(profile events)가 포함되어 있습니다.
+
+ClickHouse는 쿼리 텍스트(query text), 설정, 사용자가 같은 삽입을 하나의 배치로 모아 배치 전체를 한 번에 기록합니다. 쓰기(write)가 실패하면 해당 배치의 모든 삽입이 동일한 예외와 함께 `FlushError` 상태가 됩니다. 데이터를 다시 보내기 전에 target table을 확인하십시오. materialized view에서 실패한 쓰기 작업이라도 테이블 자체에는 이미 행이 저장되어 있습니다. 다음 쿼리는 실패한 각 플러시에 삽입이 몇 개씩 포함되어 있었는지 보여줍니다:
+
+```sql
+SELECT
+    flush_query_id,
+    count() AS inserts_in_batch,
+    sum(rows) AS rows,
+    any(exception) AS exception
+FROM system.asynchronous_insert_log
+WHERE event_date >= today() - 1
+    AND status = 'FlushError'
+GROUP BY flush_query_id
+ORDER BY max(event_time) DESC
+LIMIT 20;
+```
+
+## 일반적인 원인 {#typical-causes}
+
+**`ParsingError`**: 데이터가 쿼리에 지정된 포맷이나 컬럼의 타입과 일치하지 않는 경우입니다. 예를 들어 숫자 필드에 문자열이 들어 있거나 JSON이 유효하지 않은 경우가 이에 해당합니다. 프로듀서 측을 수정하십시오. 거부된 데이터는 서버 어디에도 보관되지 않습니다.
+
+**`FlushError`**: 배치를 기록하는 동안 발생하는 모든 오류입니다. 주로 발생하는 오류는 다음과 같습니다.
+
+* `TOO_MANY_PARTS`: 테이블의 활성 데이터 파트(active parts)가 너무 많아 새로운 삽입을 거부합니다. [&quot;Too many parts&quot; 예외 해결](/ko/resources/support-center/knowledge-base/troubleshooting/exception-too-many-parts)을 참조하십시오.
+* `ACCESS_DENIED`: `Not enough privileges. To execute this query, it's necessary to have the grant ...` 메시지와 함께 발생합니다. target table에 대한 `INSERT` 권한은 삽입 요청을 수신할 때 검사되므로, 이 권한이 없는 클라이언트는 즉시 오류를 받습니다. 배치를 기록할 때 액세스 권한을 다시 검사하며, 이때 테이블에 연결된 materialized view도 함께 검사합니다. materialized view의 정의자(definer)에게 해당 뷰가 읽거나 쓰는 테이블에 대한 권한이 없으면, 원본 테이블로의 삽입이 플러시 시점에 실패합니다. 오류 메시지에는 해당 사용자와 누락된 권한이 표시됩니다. 이를 해당 사용자에 대한 [`SHOW GRANTS`](/ko/reference/statements/show#show-grants) 출력과 비교한 후 [`GRANT`](/ko/reference/statements/grant)로 권한을 부여하십시오. 삽입 요청을 수신한 시점부터 플러시하기 전까지 권한이 철회된 경우에도 동일한 오류가 발생합니다.
+
+## 클라이언트에서 오류를 확인할 수 있도록 설정하기 {#make-the-client-see-the-error}
+
+기본값인 `wait_for_async_insert = 1`을 사용하면 `INSERT` 쿼리는 해당 배치가 기록된 후에야 반환되며, 파싱 오류나 플러시 오류가 클라이언트에 그대로 반환됩니다. 따라서 클라이언트는 재시도하거나 오류를 보고할 수 있습니다. 클라이언트가 [`wait_for_async_insert = 0`](/ko/reference/settings/session-settings/wait-for#wait_for_async_insert)을 사용하면 이러한 실패를 감지할 수 없으므로, 대신 `system.asynchronous_insert_log`를 모니터링해야 합니다. 두 모드의 절충 관계는 [비동기 삽입(asynchronous inserts)](/ko/concepts/features/operations/insert/asyncinserts) 문서의 &quot;오류 처리&quot; 섹션에서 설명합니다.
+
+## 로그를 확인할 수 있는 위치 {#where-the-log-is-available}
+
+* 자가 관리형 서버에서는 서버 구성에 [`asynchronous_insert_log`](/ko/reference/settings/server-settings/settings/asynchronous#asynchronous_insert_log) 섹션이 있으면 이 테이블이 생성됩니다. 기본 `config.xml`에는 이 섹션이 포함되어 있습니다.
+* 로그는 서버마다 로컬에 저장됩니다. 클러스터 환경에서는 [`clusterAllReplicas`](/ko/reference/functions/table-functions/cluster) 테이블 함수를 사용하여 모든 레플리카의 로그를 읽으십시오. ClickHouse Cloud에서는 클러스터 이름이 `default`이므로 `FROM clusterAllReplicas(default, system.asynchronous_insert_log)`와 같이 조회합니다. 자세한 내용은 [ClickHouse Cloud의 시스템 테이블](/ko/reference/system-tables/overview#system-tables-in-clickhouse-cloud)을 참조하십시오.
+* 큐에서 아직 대기 중인 삽입은 로그에 기록되지 않으며, [`system.asynchronous_inserts`](/ko/reference/system-tables/asynchronous_inserts)에서 확인할 수 있습니다.

@@ -69,6 +69,31 @@ namespace common
             return -x;
     }
 
+    namespace detail
+    {
+        /// Only the most significant limbs hold the signs. An addition overflows iff both operands have the sign the result
+        /// lacks; a subtraction iff the operands' signs differ and the result lacks the sign of the minuend.
+        template <typename T>
+        inline Int64 signedHighLimb(const T & x)
+        {
+            return static_cast<Int64>(x.items[T::_impl::big(0)]);
+        }
+
+        template <typename T>
+        inline bool addOverflowBySigns(T x, T y, T & res)
+        {
+            res = addIgnoreOverflow(x, y);
+            return ((signedHighLimb(x) ^ signedHighLimb(res)) & (signedHighLimb(y) ^ signedHighLimb(res))) < 0;
+        }
+
+        template <typename T>
+        inline bool subOverflowBySigns(T x, T y, T & res)
+        {
+            res = subIgnoreOverflow(x, y);
+            return ((signedHighLimb(x) ^ signedHighLimb(y)) & (signedHighLimb(x) ^ signedHighLimb(res))) < 0;
+        }
+    }
+
     template <typename T>
     inline bool addOverflow(T x, T y, T & res)
     {
@@ -96,9 +121,7 @@ namespace common
     template <>
     inline bool addOverflow(Int128 x, Int128 y, Int128 & res)
     {
-        res = addIgnoreOverflow(x, y);
-        return (y > 0 && x > std::numeric_limits<Int128>::max() - y) ||
-            (y < 0 && x < std::numeric_limits<Int128>::min() - y);
+        return detail::addOverflowBySigns(x, y, res);
     }
 
     template <>
@@ -111,9 +134,7 @@ namespace common
     template <>
     inline bool addOverflow(Int256 x, Int256 y, Int256 & res)
     {
-        res = addIgnoreOverflow(x, y);
-        return (y > 0 && x > std::numeric_limits<Int256>::max() - y) ||
-            (y < 0 && x < std::numeric_limits<Int256>::min() - y);
+        return detail::addOverflowBySigns(x, y, res);
     }
 
     template <>
@@ -121,6 +142,19 @@ namespace common
     {
         res = addIgnoreOverflow(x, y);
         return x > std::numeric_limits<UInt256>::max() - y;
+    }
+
+    template <>
+    inline bool addOverflow(Int512 x, Int512 y, Int512 & res)
+    {
+        return detail::addOverflowBySigns(x, y, res);
+    }
+
+    template <>
+    inline bool addOverflow(UInt512 x, UInt512 y, UInt512 & res)
+    {
+        res = addIgnoreOverflow(x, y);
+        return x > std::numeric_limits<UInt512>::max() - y;
     }
 
     template <typename T>
@@ -150,9 +184,7 @@ namespace common
     template <>
     inline bool subOverflow(Int128 x, Int128 y, Int128 & res)
     {
-        res = subIgnoreOverflow(x, y);
-        return (y < 0 && x > std::numeric_limits<Int128>::max() + y) ||
-            (y > 0 && x < std::numeric_limits<Int128>::min() + y);
+        return detail::subOverflowBySigns(x, y, res);
     }
 
     template <>
@@ -165,13 +197,24 @@ namespace common
     template <>
     inline bool subOverflow(Int256 x, Int256 y, Int256 & res)
     {
-        res = subIgnoreOverflow(x, y);
-        return (y < 0 && x > std::numeric_limits<Int256>::max() + y) ||
-            (y > 0 && x < std::numeric_limits<Int256>::min() + y);
+        return detail::subOverflowBySigns(x, y, res);
     }
 
     template <>
     inline bool subOverflow(UInt256 x, UInt256 y, UInt256 & res)
+    {
+        res = subIgnoreOverflow(x, y);
+        return x < y;
+    }
+
+    template <>
+    inline bool subOverflow(Int512 x, Int512 y, Int512 & res)
+    {
+        return detail::subOverflowBySigns(x, y, res);
+    }
+
+    template <>
+    inline bool subOverflow(UInt512 x, UInt512 y, UInt512 & res)
     {
         res = subIgnoreOverflow(x, y);
         return x < y;
@@ -239,6 +282,20 @@ namespace common
 
     template <>
     inline bool mulOverflow(UInt256 x, UInt256 y, UInt256 & res)
+    {
+        res = mulIgnoreOverflow(x, y);
+        return false;
+    }
+
+    template <>
+    inline bool mulOverflow(Int512 x, Int512 y, Int512 & res)
+    {
+        res = mulIgnoreOverflow(x, y);
+        return false;
+    }
+
+    template <>
+    inline bool mulOverflow(UInt512 x, UInt512 y, UInt512 & res)
     {
         res = mulIgnoreOverflow(x, y);
         return false;

@@ -49,6 +49,20 @@ node_plain_rewritable_default = cluster.add_instance(
     ],
 )
 
+# The default profile limits reads, and the dense-index rebuild must not inherit that.
+node_read_limits = cluster.add_instance(
+    "node_read_limits",
+    user_configs=["configs/users.d/read_limits.xml"],
+    with_zookeeper=True,
+    keeper_required_feature_flags=[
+        "filtered_list",
+        "multi_read",
+        "list_with_stat_and_data",
+        "check_stat",
+    ],
+    with_remote_database_disk=False,
+)
+
 UK_SETTINGS = {"enable_unique_key": "1"}
 
 EXPECTED_ROWS = "10\ta\n20\tb\n30\tc\n"
@@ -435,8 +449,8 @@ def test_unique_key_sst_checksums(started_cluster):
 
 
 def test_unique_key_check_detects_a_corrupt_bitmap(started_cluster):
-    # CHECK TABLE re-hashes a delete bitmap through its `checksums.txt` entry: the bitmap is listed,
-    # CHECK passes, then fails once a byte of the bitmap is flipped.
+    # CHECK TABLE re-hashes the delete bitmap pack through its `checksums.txt` entry: the pack is listed,
+    # CHECK passes, then fails once a byte of the pack is flipped.
     node.query("DROP TABLE IF EXISTS uk_bitmap_check SYNC")
     node.query(
         """
@@ -454,22 +468,19 @@ def test_unique_key_check_detects_a_corrupt_bitmap(started_cluster):
         "SELECT path FROM system.parts WHERE database = 'default' AND table = 'uk_bitmap_check'"
         " AND active AND name = 'all_2_2_0'"
     ).strip()
-    bitmaps = bash(node, f"find {shlex.quote(holder)} -maxdepth 1 -name 'delete_bitmap_*.rbm'").split()
+    bitmaps = bash(node, f"find {shlex.quote(holder)} -maxdepth 1 -name 'delete_bitmap*'").split()
 
     # bitmap_written
-    assert len(bitmaps) == 1, f"Expected one bitmap in {holder}, got {bitmaps}"
+    assert bitmaps == [f"{holder}delete_bitmaps.packed"], f"Expected the pack in {holder}, got {bitmaps}"
     bitmap = bitmaps[0]
 
-    # check_before: red if the bitmap is not listed in `checksums.txt` (an unlisted file fails CHECK)
+    # check_before: red if the pack is not listed in `checksums.txt` (an unlisted file fails CHECK)
     check_settings = {"check_query_single_value_result": 1, "send_logs_level": "none"}
     assert node.query("CHECK TABLE uk_bitmap_check", settings=check_settings) == "1\n"
 
     # Flip the last byte, covered by the trailing CRC and by the checksum entry.
     size = file_size(node, bitmap)
     bash(node, f"printf '\\xff' | dd of={shlex.quote(bitmap)} bs=1 seek={size - 1} count=1 conv=notrunc status=none")
-
-    node.query("DETACH TABLE uk_bitmap_check")
-    node.query("ATTACH TABLE uk_bitmap_check")
 
     # corrupt_detected
     answer, error = node.query_and_get_answer_with_error("CHECK TABLE uk_bitmap_check", settings=check_settings)
@@ -701,3 +712,49 @@ def test_unique_key_sst_roundtrip_on_encrypted_disk(started_cluster):
     assert node.query("SELECT id, v FROM uk_encrypted ORDER BY id") == EXPECTED_ROWS
 
     node.query("DROP TABLE uk_encrypted SYNC")
+
+
+def test_unique_key_rebuild_ignores_profile_read_limits(started_cluster):
+    # The default profile of this node sets read limits and forces the primary key, the partition
+    # key, a skipping index and a projection. The rebuild of a missing SST on ATTACH reads the whole
+    # part, and must not fail on those settings and detach the healthy part as broken.
+    no_limits = {
+        "max_rows_to_read": 0,
+        "force_primary_key": 0,
+        "force_index_by_date": 0,
+        "force_optimize_projection": 0,
+        "force_optimize_projection_name": "",
+    }
+    node_read_limits.query("DROP TABLE IF EXISTS uk_read_limits SYNC")
+    node_read_limits.query(
+        """
+        CREATE TABLE uk_read_limits (id UInt64, v String, INDEX id_idx id TYPE minmax GRANULARITY 1)
+        ENGINE = MergeTree
+        PARTITION BY id % 2
+        ORDER BY (id)
+        SETTINGS max_bytes_to_merge_at_max_space_in_pool = 1
+        """
+    )
+    node_read_limits.query(
+        "INSERT INTO uk_read_limits SELECT number, toString(number) FROM numbers(4096)",
+        settings=no_limits,
+    )
+
+    metadata_sql = "/var/lib/clickhouse/" + node_read_limits.query(
+        "SELECT metadata_path FROM system.tables WHERE database = 'default' AND name = 'uk_read_limits'"
+    ).strip()
+    node_read_limits.query("DETACH TABLE uk_read_limits")
+    bash(node_read_limits, f"sed -i 's/^ORDER BY/UNIQUE KEY (id)\\nORDER BY/' {shlex.quote(metadata_sql)}")
+    node_read_limits.query("ATTACH TABLE uk_read_limits", settings=UK_SETTINGS)
+
+    assert node_read_limits.query(
+        "SELECT count() FROM system.detached_parts WHERE database = 'default' AND table = 'uk_read_limits'"
+    ) == "0\n"
+    assert node_read_limits.query(
+        "SELECT count() FROM system.parts WHERE database = 'default' AND table = 'uk_read_limits' AND active"
+    ) == "2\n"
+    assert node_read_limits.query(
+        "SELECT count(), sum(id) FROM uk_read_limits WHERE id < 100000", settings=no_limits
+    ) == "4096\t8386560\n"
+
+    node_read_limits.query("DROP TABLE uk_read_limits SYNC")

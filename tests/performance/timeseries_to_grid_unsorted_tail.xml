@@ -6,13 +6,11 @@
 
     <!--
         Benchmarks the `timeSeries*ToGrid` aggregate functions on buckets whose samples are mostly in order, with a
-        small out-of-order tail: the bucket keeps a sorted prefix and sorts only the unsorted tail when it is read,
-        where re-sorting the whole bucket costs O(n log n) per bucket.
+        small out-of-order tail: only the tail has to be sorted, which is much cheaper than sorting the whole bucket.
 
         The table is ordered by (id, h), where `h` is the sample index for the first 99% of each series and a hash
-        for the last 1% (200 samples), so the last samples of every series arrive in random order. Once a sample
-        goes out of order, all later samples of the bucket land in the unsorted tail, so the tail is ~1% of the
-        bucket: the old code re-sorts all 20000 samples, the new code sorts ~200 and merges them.
+        for the last 1% (200 samples), so the last samples of every series arrive in random order:
+        ~19800 samples of a series come in order, and ~200 come out of order after them.
         The grid is short (a few steps) and the window is large, so each bucket holds thousands of samples and
         the sorting dominates over the grid filling.
     -->
