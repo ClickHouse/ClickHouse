@@ -66,7 +66,7 @@ private:
         String path;
         String name;
         DataTypePtr type;
-        /// For a property of a channel, its value for each channel.
+        /// For a property of a channel, its value for each channel in the type of the format.
         ColumnPtr channel_values;
     };
 
@@ -88,9 +88,11 @@ private:
 
     const Block & header;
     const MCAPChannels & channels;
-    const FormatSettings format_settings;
+    const FormatSettings & format_settings;
     VectorWithMemoryTracking<Step> steps;
 
+    /// The bytes that each row has whatever its message is.
+    size_t row_bytes = 0;
     /// How many bytes of a block a byte of a message can give.
     size_t message_bytes_ratio = 0;
     /// The bytes that each row copies from its channel.

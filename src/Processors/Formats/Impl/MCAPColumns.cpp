@@ -13,6 +13,7 @@
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypesNumber.h>
+#include <Formats/FormatSettings.h>
 #include <base/EnumReflection.h>
 
 #include <algorithm>
@@ -90,13 +91,13 @@ bool isMCAPChannelColumn(MCAPColumn column)
     }
 }
 
-ColumnPtr createMCAPChannelColumn(MCAPColumn column, const MCAPChannels & channels, size_t begin)
+ColumnPtr createMCAPChannelColumn(MCAPColumn column, const MCAPChannels & channels, std::span<const UInt32> positions)
 {
     MutableColumnPtr res = getMCAPColumn(column).type->createColumn();
 
     auto insert_strings = [&](auto && get)
     {
-        for (size_t i = begin; i < channels.size(); ++i)
+        for (const UInt32 i : positions)
         {
             const std::string_view value = get(i);
             res->insertData(value.data(), value.size());
@@ -104,7 +105,7 @@ ColumnPtr createMCAPChannelColumn(MCAPColumn column, const MCAPChannels & channe
     };
     auto insert_ids = [&](auto && get)
     {
-        for (size_t i = begin; i < channels.size(); ++i)
+        for (const UInt32 i : positions)
             assert_cast<ColumnUInt16 &>(*res).insertValue(get(i));
     };
 
@@ -136,7 +137,7 @@ ColumnPtr createMCAPChannelColumn(MCAPColumn column, const MCAPChannels & channe
             auto & map = assert_cast<ColumnMap &>(*res);
             auto & keys = map.getNestedData().getColumn(0);
             auto & values = map.getNestedData().getColumn(1);
-            for (size_t i = begin; i < channels.size(); ++i)
+            for (const UInt32 i : positions)
             {
                 for (const auto & [key, value] : channels.getChannel(i).metadata)
                 {
@@ -151,6 +152,14 @@ ColumnPtr createMCAPChannelColumn(MCAPColumn column, const MCAPChannels & channe
             throw Exception(ErrorCodes::LOGICAL_ERROR, "The column '{}' of the MCAP format is not a property of a channel", getMCAPColumn(column).name);
     }
     return res;
+}
+
+RequestedTypeCastSettings getMCAPCastSettings(const FormatSettings & format_settings)
+{
+    return {
+        .null_as_default = format_settings.null_as_default,
+        .check_conversion_from_numbers_to_enum = format_settings.check_conversion_from_numbers_to_enum,
+        .format_settings = &format_settings};
 }
 
 }

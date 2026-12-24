@@ -2,13 +2,16 @@
 
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnTuple.h>
+#include <Common/checkStackSize.h>
 #include <Common/isValidUTF8.h>
 #include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <Formats/FormatSettings.h>
 #include <IO/WriteBufferValidUTF8.h>
 #include <IO/WriteHelpers.h>
+#include <Processors/Formats/Impl/MCAPColumns.h>
 
 #include <algorithm>
 #include <cmath>
@@ -86,10 +89,10 @@ MCAPFieldPaths MCAPFieldPaths::get(std::string_view field) const
 
 MCAPSchemaMessageDecoder::MCAPSchemaMessageDecoder(MCAPMessageColumns columns_, const FormatSettings & format_settings)
     : columns(std::move(columns_))
-    , cast_settings{
-          .null_as_default = format_settings.null_as_default,
-          .check_conversion_from_numbers_to_enum = format_settings.check_conversion_from_numbers_to_enum}
+    , cast_settings(getMCAPCastSettings(format_settings))
 {
+    /// The NULLs are only the fields that a message does not have, and they are the default values of other types.
+    cast_settings.null_as_default = true;
 }
 
 MutableColumnPtr MCAPSchemaMessageDecoder::createMessages()
@@ -203,6 +206,33 @@ Encoding getEncoding(const MCAPChannel & channel, const MCAPSchema & schema)
     return Encoding::Unsupported;
 }
 
+/// Applies `schema_inference_make_columns_nullable`. A tuple that can be left out gets Nullable fields and is not Nullable itself,
+/// because ClickHouse reads a field of a Nullable tuple only together with the other fields.
+DataTypePtr getInferredType(DataTypePtr type, bool can_be_missing, UInt64 make_columns_nullable)
+{
+    checkStackSize();
+
+    can_be_missing |= isNullableOrLowCardinalityNullable(type);
+    type = removeNullableOrLowCardinalityNullable(type);
+
+    if (const auto * tuple = typeid_cast<const DataTypeTuple *>(type.get()))
+    {
+        DataTypes elements;
+        elements.reserve(tuple->getElements().size());
+        for (const auto & element : tuple->getElements())
+            elements.push_back(getInferredType(element, can_be_missing, make_columns_nullable));
+        return make_intrusive<DataTypeTuple>(std::move(elements), tuple->getElementNames());
+    }
+    if (const auto * array = typeid_cast<const DataTypeArray *>(type.get()))
+        return make_intrusive<DataTypeArray>(getInferredType(array->getNestedType(), false, make_columns_nullable));
+    if (const auto * map = typeid_cast<const DataTypeMap *>(type.get()))
+        return make_intrusive<DataTypeMap>(map->getKeyType(), getInferredType(map->getValueType(), false, make_columns_nullable));
+
+    if (make_columns_nullable == 1 || (make_columns_nullable != 0 && can_be_missing))
+        return makeNullableOrLowCardinalityNullable(type);
+    return type;
+}
+
 }
 
 MCAPMessageDecoderPtr createMCAPMessageDecoder(const MCAPChannel & channel, const MCAPSchema & schema, UInt64 max_array_size)
@@ -238,17 +268,22 @@ MCAPTypedMessageDecoderPtr createMCAPTypedMessageDecoder(
 
 DataTypePtr getMCAPMessageType(const MCAPChannel & channel, const MCAPSchema & schema, const FormatSettings & format_settings)
 {
+    DataTypePtr type;
     switch (getEncoding(channel, schema))
     {
         case Encoding::JSON:
-            return getMCAPJSONMessageType(schema, format_settings);
+            type = getMCAPJSONMessageType(schema);
+            break;
         case Encoding::ROS2:
-            return getMCAPROS2MessageType(schema);
+            type = getMCAPROS2MessageType(schema);
+            break;
         case Encoding::Protobuf:
-            return getMCAPProtobufMessageType(schema, format_settings);
+            type = getMCAPProtobufMessageType(schema);
+            break;
         case Encoding::Unsupported:
-            return nullptr;
+            break;
     }
+    return type ? getInferredType(type, false, format_settings.schema_inference_make_columns_nullable) : nullptr;
 }
 
 }

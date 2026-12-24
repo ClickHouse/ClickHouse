@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Common/VectorWithMemoryTracking.h>
+#include <Core/BlockMissingValues.h>
 #include <Formats/FormatSettings.h>
 #include <Processors/Formats/IInputFormat.h>
 #include <Processors/Formats/ISchemaReader.h>
@@ -16,12 +17,15 @@ public:
 
     String getName() const override { return "MCAPMetadataInputFormat"; }
 
+    const BlockMissingValues * getMissingValues() const override { return &block_missing_values; }
+
 private:
     Chunk read() override;
 
     const FormatSettings format_settings;
     /// The MCAPMetadata column of each column of the header.
     VectorWithMemoryTracking<size_t> column_indexes;
+    BlockMissingValues block_missing_values;
     bool done = false;
 };
 

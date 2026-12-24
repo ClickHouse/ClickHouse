@@ -103,9 +103,11 @@ example	2	1	010203	Example	{'foo':'bar'}
 8	24
 4	20	1310720
 20	20
-2	6
-3	24
-30	30
+1	1
+2	2
+3	27
+4	4
+13	26
 --- errors ---
 THERE_IS_NO_COLUMN
 CHECKSUM_DOESNT_MATCH

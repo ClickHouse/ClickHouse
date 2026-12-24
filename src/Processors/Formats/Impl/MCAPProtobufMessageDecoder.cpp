@@ -26,7 +26,6 @@
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypesNumber.h>
-#include <Formats/FormatSettings.h>
 #include <Formats/ProtobufReader.h>
 #include <Formats/ProtobufSchemas.h>
 #include <Formats/ProtobufSerializer.h>
@@ -49,6 +48,7 @@ namespace DB
 
 namespace ErrorCodes
 {
+    extern const int BAD_ARGUMENTS;
     extern const int INCORRECT_DATA;
     extern const int TOO_DEEP_RECURSION;
 }
@@ -505,23 +505,18 @@ struct ProtobufTypedField
 
     Kind kind = Kind::Value;
     const google::protobuf::EnumDescriptor * enum_type = nullptr;
-    /// The type of the column that `ProtobufSerializer` fills. A message that can be absent is a Nullable tuple in it.
+    /// The type of the column that `ProtobufSerializer` fills.
     DataTypePtr read_type;
-    /// The type that the query gets. The fields of an absent message are NULL in it.
     DataTypePtr type;
     VectorWithMemoryTracking<ProtobufTypedField> children;
 };
 
+/// Makes the types of messages. A field that a message can leave out is Nullable, also if it is a message.
 class ProtobufTypeBuilder
 {
 public:
-    explicit ProtobufTypeBuilder(const FormatSettings & format_settings)
-        : make_columns_nullable(format_settings.schema_inference_make_columns_nullable)
-    {
-    }
-
     /// Makes a tuple of the needed fields of the message type. The types of the result are null if there are none.
-    ProtobufTypedField buildMessage(const google::protobuf::Descriptor & message_type, const MCAPFieldPaths & paths, bool can_be_absent)
+    ProtobufTypedField buildMessage(const google::protobuf::Descriptor & message_type, const MCAPFieldPaths & paths)
     {
         checkStackSize();
 
@@ -542,8 +537,11 @@ public:
             const MCAPFieldPaths field_paths = paths.get(field.name());
             if (field_paths.empty())
                 continue;
+            /// `ProtobufSerializer` does not read the groups of proto2, so they are left out unless the query names them.
+            if (field.type() == ProtobufField::TYPE_GROUP && paths.isWhole())
+                continue;
 
-            ProtobufTypedField child = buildField(field, field_paths, can_be_absent);
+            ProtobufTypedField child = buildField(field, field_paths);
             if (!child.type)
                 continue;
 
@@ -565,36 +563,41 @@ public:
 private:
     static constexpr size_t max_num_fields = 10000;
 
-    const UInt64 make_columns_nullable;
     VectorWithMemoryTracking<const google::protobuf::Descriptor *> open_types;
     size_t num_fields = 0;
 
-    [[nodiscard]] DataTypePtr makeNullable(const DataTypePtr & type, bool can_be_absent) const
+    ProtobufTypedField buildField(const ProtobufField & field, const MCAPFieldPaths & paths)
     {
-        return make_columns_nullable == 1 || (make_columns_nullable != 0 && can_be_absent) ? makeNullableOrLowCardinalityNullableSafe(type) : type;
-    }
-
-    ProtobufTypedField buildField(const ProtobufField & field, const MCAPFieldPaths & paths, bool is_parent_absent)
-    {
-        if (!field.is_repeated())
-            return buildValue(field, paths, is_parent_absent);
+        if (field.type() == ProtobufField::TYPE_GROUP)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "The field '{}' is a group of Protobuf, which cannot be read into columns", field.full_name());
 
         ProtobufTypedField res;
+        if (!field.is_repeated())
+        {
+            res = buildValue(field, paths);
+            if (res.type && field.has_presence())
+            {
+                res.read_type = makeNullableOrLowCardinalityNullable(res.read_type);
+                res.type = makeNullableOrLowCardinalityNullable(res.type);
+            }
+            return res;
+        }
+
         if (field.is_map())
         {
-            const ProtobufTypedField key = buildValue(*field.message_type()->map_key(), MCAPFieldPaths::all(), false);
-            ProtobufTypedField value = buildValue(*field.message_type()->map_value(), MCAPFieldPaths::all(), false);
+            const DataTypePtr key_type = buildValue(*field.message_type()->map_key(), MCAPFieldPaths::all()).type;
+            ProtobufTypedField value = buildValue(*field.message_type()->map_value(), MCAPFieldPaths::all());
             if (!value.type)
                 return res;
 
             res.kind = ProtobufTypedField::Kind::Map;
-            res.read_type = make_intrusive<DataTypeMap>(removeNullable(key.read_type), value.read_type);
-            res.type = make_intrusive<DataTypeMap>(removeNullable(key.read_type), value.type);
+            res.read_type = make_intrusive<DataTypeMap>(key_type, value.read_type);
+            res.type = make_intrusive<DataTypeMap>(key_type, value.type);
             res.children.push_back(std::move(value));
             return res;
         }
 
-        ProtobufTypedField value = buildValue(field, paths, false);
+        ProtobufTypedField value = buildValue(field, paths);
         if (!value.type)
             return res;
         res.kind = ProtobufTypedField::Kind::Array;
@@ -605,85 +608,66 @@ private:
     }
 
     /// Of a field that is not repeated, or of one value of another field.
-    ProtobufTypedField buildValue(const ProtobufField & field, const MCAPFieldPaths & paths, bool is_parent_absent)
+    ProtobufTypedField buildValue(const ProtobufField & field, const MCAPFieldPaths & paths)
     {
         if (++num_fields > max_num_fields)
             throw Exception(ErrorCodes::INCORRECT_DATA, "The type of the Protobuf messages of a topic has more than {} fields", max_num_fields);
 
-        /// The entry of a map always has its key and value.
-        const bool has_presence = !field.is_repeated() && field.has_presence() && !field.containing_type()->options().map_entry();
-
-        if (field.cpp_type() == ProtobufField::CPPTYPE_MESSAGE)
-        {
-            const auto & message_type = *field.message_type();
-            ProtobufTypedField res;
-            if (message_type.full_name() == "google.protobuf.Timestamp" && paths.isWhole())
-            {
-                res.kind = ProtobufTypedField::Kind::Timestamp;
-                res.read_type = make_intrusive<DataTypeTuple>(
-                    DataTypes{make_intrusive<DataTypeInt64>(), make_intrusive<DataTypeInt32>()}, Names{"seconds", "nanos"});
-                res.type = makeNullable(make_intrusive<DataTypeDateTime64>(9), has_presence || is_parent_absent);
-            }
-            else if (field.type() != ProtobufField::TYPE_GROUP)
-                res = buildMessage(message_type, paths, has_presence || is_parent_absent);
-
-            if (res.type && has_presence && make_columns_nullable != 0)
-                res.read_type = make_intrusive<DataTypeNullable>(res.read_type);
-            return res;
-        }
-
         ProtobufTypedField res;
-        DataTypePtr type;
         switch (field.cpp_type())
         {
             case ProtobufField::CPPTYPE_INT32:
-                type = make_intrusive<DataTypeInt32>();
+                res.type = make_intrusive<DataTypeInt32>();
                 break;
             case ProtobufField::CPPTYPE_INT64:
-                type = make_intrusive<DataTypeInt64>();
+                res.type = make_intrusive<DataTypeInt64>();
                 break;
             case ProtobufField::CPPTYPE_UINT32:
-                type = make_intrusive<DataTypeUInt32>();
+                res.type = make_intrusive<DataTypeUInt32>();
                 break;
             case ProtobufField::CPPTYPE_UINT64:
-                type = make_intrusive<DataTypeUInt64>();
+                res.type = make_intrusive<DataTypeUInt64>();
                 break;
             case ProtobufField::CPPTYPE_DOUBLE:
-                type = make_intrusive<DataTypeFloat64>();
+                res.type = make_intrusive<DataTypeFloat64>();
                 break;
             case ProtobufField::CPPTYPE_FLOAT:
-                type = make_intrusive<DataTypeFloat32>();
+                res.type = make_intrusive<DataTypeFloat32>();
                 break;
             case ProtobufField::CPPTYPE_BOOL:
-                type = DataTypeFactory::instance().get("Bool");
+                res.type = DataTypeFactory::instance().get("Bool");
+                break;
+            case ProtobufField::CPPTYPE_STRING:
+                res.type = make_intrusive<DataTypeString>();
                 break;
             case ProtobufField::CPPTYPE_ENUM:
                 res.kind = ProtobufTypedField::Kind::Enum;
                 res.enum_type = field.enum_type();
-                type = make_intrusive<DataTypeInt32>();
-                break;
-            case ProtobufField::CPPTYPE_STRING:
+                res.read_type = make_intrusive<DataTypeInt32>();
+                res.type = make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>());
+                return res;
             case ProtobufField::CPPTYPE_MESSAGE:
-                type = make_intrusive<DataTypeString>();
-                break;
+                if (field.message_type()->full_name() != "google.protobuf.Timestamp" || !paths.isWhole())
+                    return buildMessage(*field.message_type(), paths);
+                res.kind = ProtobufTypedField::Kind::Timestamp;
+                res.read_type = make_intrusive<DataTypeTuple>(
+                    DataTypes{make_intrusive<DataTypeInt64>(), make_intrusive<DataTypeInt32>()}, Names{"seconds", "nanos"});
+                res.type = make_intrusive<DataTypeDateTime64>(9);
+                return res;
         }
-
-        res.read_type = makeNullable(type, has_presence);
-        if (res.kind == ProtobufTypedField::Kind::Enum)
-            type = make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>());
-        res.type = makeNullable(type, has_presence || is_parent_absent);
+        res.read_type = res.type;
         return res;
     }
 };
 
-/// Appends messages to columns with `ProtobufSerializer`, and then makes the columns of the types that the query gets.
+/// Appends messages to columns with `ProtobufSerializer`, and then converts the types that it does not have.
 class MCAPProtobufTypedMessageDecoder final : public MCAPSchemaMessageDecoder
 {
 public:
     MCAPProtobufTypedMessageDecoder(const MCAPSchema & schema_, const MCAPMessageColumns & columns, const FormatSettings & format_settings)
         : MCAPSchemaMessageDecoder(columns, format_settings)
         , schema(schema_)
-        , root(ProtobufTypeBuilder(format_settings).buildMessage(schema.getMessageType(), MCAPFieldPaths(columns), false))
+        , root(ProtobufTypeBuilder().buildMessage(schema.getMessageType(), MCAPFieldPaths(columns)))
     {
         type = root.type;
         if (!type)
@@ -731,70 +715,51 @@ private:
 
     ColumnPtr finishMessages(MutableColumnPtr read_messages) const override
     {
-        return convert(root, std::move(read_messages), nullptr);
+        return convert(root, std::move(read_messages));
     }
 
-    /// `parent_nulls` has the rows where the message of the field is absent. It can be null.
-    static ColumnPtr convert(const ProtobufTypedField & field, ColumnPtr column, ColumnPtr parent_nulls)
+    static ColumnPtr convert(const ProtobufTypedField & field, const ColumnPtr & column)
     {
-        ColumnPtr nulls = parent_nulls;
-        if (const auto * nullable = checkAndGetColumn<ColumnNullable>(column.get()))
-        {
-            nulls = mergeNulls(nullable->tryGetNullMapColumnPtr(), parent_nulls);
-            column = nullable->getNestedColumnPtr();
-        }
+        const auto * nullable = checkAndGetColumn<ColumnNullable>(column.get());
+        const IColumn & values = nullable ? nullable->getNestedColumn() : *column;
+        const ColumnPtr nulls = nullable ? nullable->tryGetNullMapColumnPtr() : nullptr;
 
+        ColumnPtr res;
         switch (field.kind)
         {
             case ProtobufTypedField::Kind::Value:
-                return makeNullable(field, std::move(column), nulls);
+                return column;
             case ProtobufTypedField::Kind::Enum:
-                return convertEnum(field, assert_cast<const ColumnInt32 &>(*column), nulls);
+                return convertEnum(field, assert_cast<const ColumnInt32 &>(values), nulls);
             case ProtobufTypedField::Kind::Timestamp:
-                return makeNullable(field, convertTimestamp(assert_cast<const ColumnTuple &>(*column)), nulls);
+                res = convertTimestamp(assert_cast<const ColumnTuple &>(values));
+                break;
             case ProtobufTypedField::Kind::Message:
             {
-                const auto & tuple = assert_cast<const ColumnTuple &>(*column);
+                const auto & tuple = assert_cast<const ColumnTuple &>(values);
                 Columns elements;
                 elements.reserve(field.children.size());
                 for (size_t i = 0; i < field.children.size(); ++i)
-                    elements.push_back(convert(field.children[i], tuple.getColumnPtr(i), nulls));
-                return ColumnTuple::create(elements);
+                    elements.push_back(convert(field.children[i], tuple.getColumnPtr(i)));
+                res = ColumnTuple::create(elements);
+                break;
             }
             case ProtobufTypedField::Kind::Array:
             {
-                const auto & array = assert_cast<const ColumnArray &>(*column);
-                return ColumnArray::create(convert(field.children.front(), array.getDataPtr(), nullptr), array.getOffsetsPtr());
+                const auto & array = assert_cast<const ColumnArray &>(values);
+                return ColumnArray::create(convert(field.children.front(), array.getDataPtr()), array.getOffsetsPtr());
             }
             case ProtobufTypedField::Kind::Map:
             {
-                const auto & array = assert_cast<const ColumnMap &>(*column).getNestedColumn();
+                const auto & array = assert_cast<const ColumnMap &>(values).getNestedColumn();
                 const auto & entries = assert_cast<const ColumnTuple &>(array.getData());
-                const ColumnPtr values = convert(field.children.front(), entries.getColumnPtr(1), nullptr);
-                return ColumnMap::create(ColumnArray::create(ColumnTuple::create(Columns{entries.getColumnPtr(0), values}), array.getOffsetsPtr()));
+                const ColumnPtr entry_values = convert(field.children.front(), entries.getColumnPtr(1));
+                return ColumnMap::create(ColumnArray::create(ColumnTuple::create(Columns{entries.getColumnPtr(0), entry_values}), array.getOffsetsPtr()));
             }
         }
-    }
-
-    /// Each of them is null if there are no such rows.
-    static ColumnPtr mergeNulls(const ColumnPtr & nulls, const ColumnPtr & parent_nulls)
-    {
-        if (!nulls || !parent_nulls)
-            return nulls ? nulls : parent_nulls;
-
-        const auto & left = assert_cast<const ColumnUInt8 &>(*nulls).getData();
-        const auto & right = assert_cast<const ColumnUInt8 &>(*parent_nulls).getData();
-        auto res = ColumnUInt8::create(left.size());
-        for (size_t i = 0; i < left.size(); ++i)
-            res->getData()[i] = left[i] | right[i];
-        return res;
-    }
-
-    static ColumnPtr makeNullable(const ProtobufTypedField & field, ColumnPtr column, const ColumnPtr & nulls)
-    {
-        if (!field.type->isNullable())
-            return column;
-        return ColumnNullable::create(column, nulls);
+        if (!nullable)
+            return res;
+        return ColumnNullable::create(res, nulls);
     }
 
     static ColumnPtr convertEnum(const ProtobufTypedField & field, const ColumnInt32 & column, const ColumnPtr & nulls)
@@ -853,10 +818,10 @@ createMCAPProtobufTypedMessageDecoder(const MCAPSchema & schema, const MCAPMessa
     return std::make_unique<MCAPProtobufTypedMessageDecoder>(schema, columns, format_settings);
 }
 
-DataTypePtr getMCAPProtobufMessageType(const MCAPSchema & schema, const FormatSettings & format_settings)
+DataTypePtr getMCAPProtobufMessageType(const MCAPSchema & schema)
 {
     const ProtobufSchema protobuf_schema(schema);
-    return ProtobufTypeBuilder(format_settings).buildMessage(protobuf_schema.getMessageType(), MCAPFieldPaths::all(), false).type;
+    return ProtobufTypeBuilder().buildMessage(protobuf_schema.getMessageType(), MCAPFieldPaths::all()).type;
 }
 
 }
@@ -876,7 +841,7 @@ MCAPTypedMessageDecoderPtr createMCAPProtobufTypedMessageDecoder(const MCAPSchem
     return nullptr;
 }
 
-DataTypePtr getMCAPProtobufMessageType(const MCAPSchema &, const FormatSettings &)
+DataTypePtr getMCAPProtobufMessageType(const MCAPSchema &)
 {
     return nullptr;
 }

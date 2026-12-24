@@ -9,6 +9,7 @@
 #include <Columns/FilterDescription.h>
 #include <Common/Exception.h>
 #include <Common/assert_cast.h>
+#include <Common/iota.h>
 #include <Common/typeid_cast.h>
 #include <Core/Block.h>
 #include <DataTypes/DataTypeMap.h>
@@ -16,7 +17,6 @@
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <Formats/FormatFilterInfo.h>
-#include <Formats/castColumnToRequestedType.h>
 #include <IO/WriteBufferFromVector.h>
 #include <IO/WriteHelpers.h>
 #include <Interpreters/Context.h>
@@ -50,6 +50,22 @@ bool isCopiedToEveryRow(const DataTypePtr & type)
     if (const auto * map = typeid_cast<const DataTypeMap *>(type.get()))
         return isCopiedToEveryRow(map->getKeyType()) || isCopiedToEveryRow(map->getValueType());
     return true;
+}
+
+/// A message type can have thousands of fields, and each of them takes the bytes also in the rows whose messages do not have it.
+size_t getMinBytesOfValue(const DataTypePtr & type)
+{
+    if (const auto * nullable = typeid_cast<const DataTypeNullable *>(type.get()))
+        return 1 + getMinBytesOfValue(nullable->getNestedType());
+    if (const auto * tuple = typeid_cast<const DataTypeTuple *>(type.get()))
+    {
+        size_t bytes = 0;
+        for (const auto & element : tuple->getElements())
+            bytes += getMinBytesOfValue(element);
+        return bytes;
+    }
+    /// The other types have an offset or an index.
+    return type->haveMaximumSizeOfValue() ? type->getMaximumSizeOfValueInMemory() : sizeof(UInt64);
 }
 
 ColumnPtr createTimeColumn(std::span<const MCAPMessage> messages, UInt64 MCAPMessage::* time)
@@ -150,6 +166,7 @@ void MCAPBlockBuilder::addStep(const NamesAndTypesList & inputs, NameSet & made_
         if (!made_columns.insert(input.name).second)
             continue;
 
+        row_bytes += getMinBytesOfValue(input.type);
         Column column;
         column.name = input.name;
         column.type = input.type;
@@ -212,6 +229,8 @@ void MCAPBlockBuilder::update()
 
     num_known_channels = channels.size();
     channel_bytes.assign(channels.size(), 0);
+    VectorWithMemoryTracking<UInt32> positions(channels.size());
+    iota(positions.data(), positions.size(), UInt32(0));
     for (auto & step : steps)
     {
         for (auto & column : step.columns)
@@ -219,11 +238,7 @@ void MCAPBlockBuilder::update()
             if (!isMCAPChannelColumn(column.source))
                 continue;
 
-            ColumnWithTypeAndName values(createMCAPChannelColumn(column.source, channels, 0), getMCAPColumn(column.source).type, column.name);
-            castColumnToRequestedType(
-                values, column.type, {.check_conversion_from_numbers_to_enum = format_settings.check_conversion_from_numbers_to_enum});
-            column.channel_values = std::move(values.column);
-
+            column.channel_values = createMCAPChannelColumn(column.source, channels, positions);
             if (isCopiedToEveryRow(column.type))
                 for (size_t i = 0; i < channels.size(); ++i)
                     channel_bytes[i] += column.channel_values->byteSizeAt(i);
@@ -241,7 +256,7 @@ size_t MCAPBlockBuilder::getBlockSize(std::span<const MCAPMessage> messages) con
     UInt64 bytes = 0;
     for (size_t i = 0; i < max_rows; ++i)
     {
-        bytes += messages[i].data.size() * message_bytes_ratio + channel_bytes[messages[i].channel];
+        bytes += row_bytes + messages[i].data.size() * message_bytes_ratio + channel_bytes[messages[i].channel];
         if (bytes >= max_bytes)
             return i + 1;
     }
@@ -312,8 +327,7 @@ Chunk MCAPBlockBuilder::buildChunk(std::span<const MCAPMessage> messages, Decode
 void MCAPBlockBuilder::castTo(const Column & column, const ColumnPtr & values, const DataTypePtr & type, NamedColumns & columns) const
 {
     ColumnWithTypeAndName res(values, type, column.name);
-    castColumnToRequestedType(
-        res, column.type, {.check_conversion_from_numbers_to_enum = format_settings.check_conversion_from_numbers_to_enum});
+    castColumnToRequestedType(res, column.type, getMCAPCastSettings(format_settings));
     columns[column.name] = std::move(res.column);
 }
 
@@ -347,7 +361,7 @@ void MCAPBlockBuilder::makeColumns(
             default:
                 if (!channel_indexes)
                     channel_indexes = createChannelIndexes(messages);
-                columns[column.name] = column.channel_values->index(*channel_indexes, 0);
+                castTo(column, column.channel_values->index(*channel_indexes, 0), type, columns);
                 break;
         }
     }

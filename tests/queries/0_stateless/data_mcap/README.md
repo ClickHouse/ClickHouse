@@ -55,6 +55,12 @@ because the tests do not have that library.
   fields, with one field, and with an enum number that the schema does not name.
   The type has times, messages that can be absent, a map and a message type
   inside of itself.
+- `protobuf_group.mcap` — one Protobuf message of a proto2 schema with a group.
+- `schemas.mcap` — schemas that other writers make. The JSON Schema of `/shape`
+  has `allOf`, `anyOf`, `oneOf`, references with escaped names, a type inside of
+  itself and names with dots. The ROS 2 schema of `/repeated` has each
+  definition twice. The one of `/no_bytes` has an array of a type whose values
+  take no bytes, and the message says that the array has 2^32 - 1 elements.
 - `damaged_message.mcap` — a CDR message that ends in the middle of a value.
 - `empty.mcap` — the channels and no messages.
 - `large_messages.mcap` — 20 messages of 64 KiB each.

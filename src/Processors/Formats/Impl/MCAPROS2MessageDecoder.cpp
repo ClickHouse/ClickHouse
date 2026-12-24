@@ -23,6 +23,7 @@
 #include <IO/WriteHelpers.h>
 #include <base/unaligned.h>
 
+#include <algorithm>
 #include <bit>
 #include <optional>
 
@@ -140,6 +141,7 @@ public:
         String name = normalizeROS2TypeName(schema.name);
         const String root = name;
         definitions[name];
+        bool is_repeated = false;
 
         std::string_view text(schema.data.data(), schema.data.size());
         while (!text.empty())
@@ -161,7 +163,7 @@ public:
             if (line.starts_with("MSG:"))
             {
                 name = normalizeROS2TypeName(trim(line.substr(4)));
-                definitions[name];
+                is_repeated = !definitions[name].empty();
                 continue;
             }
 
@@ -170,7 +172,7 @@ public:
             if (field.empty() || name.empty())
                 throw Exception(ErrorCodes::INCORRECT_DATA, "The schema '{}' has the line '{}', which is not a field of a ROS 2 message", schema_name, type);
             /// A constant has `=` after its name.
-            if (field.contains('=') || trim(line).starts_with('='))
+            if (is_repeated || field.contains('=') || trim(line).starts_with('='))
                 continue;
 
             definitions[name].emplace_back(type, field);
@@ -195,6 +197,8 @@ private:
     UnorderedMapWithMemoryTracking<String, VectorWithMemoryTracking<std::pair<String, String>>> definitions;
     UnorderedMapWithMemoryTracking<String, size_t> positions;
     ROS2Messages messages;
+    /// The positions of the message types that take no bytes in a message.
+    UnorderedSetWithMemoryTracking<size_t> types_without_bytes;
     bool has_wide_strings = false;
 
     size_t compile(const String & name, UnorderedSetWithMemoryTracking<String> & open)
@@ -263,9 +267,21 @@ private:
                 }
                 field.message = compile(type_name, open);
                 field.is_time = type_name == "builtin_interfaces/Time" && isTime(messages[field.message]);
+                /// The size of a message does not limit the number of such elements.
+                if (field.is_array && types_without_bytes.contains(field.message))
+                    throw Exception(ErrorCodes::INCORRECT_DATA,
+                        "The schema '{}' has the array '{}' of the message type '{}', which takes no bytes", schema_name, field_name, type_name);
             }
             message.push_back(std::move(field));
         }
+
+        /// A message type without fields takes one byte.
+        const bool takes_no_bytes = !message.empty() && std::ranges::all_of(message, [&](const ROS2Field & field)
+        {
+            return field.fixed_size == 0 || (field.kind == ROS2Kind::Message && types_without_bytes.contains(field.message));
+        });
+        if (takes_no_bytes)
+            types_without_bytes.insert(position);
 
         open.erase(name);
         messages[position] = std::move(message);

@@ -531,3 +531,66 @@ with open(out / "protobuf_repeated_map_key.mcap", "wb") as f:
     payload = first.SerializeToString(deterministic=True) + second.SerializeToString(deterministic=True)
     writer.add_message(writer.register_channel("/repeated", "protobuf", schema), START, payload, START, 0)
     writer.finish()
+
+# What the generators of JSON Schemas write besides `type` and `properties`: parts of a type in `allOf`, a value that can be null in
+# `anyOf`, an enumeration in `oneOf`, unsigned integers, references with escaped names, a type inside of itself, names with dots.
+SHAPE_SCHEMA = {
+    "type": "object",
+    "allOf": [{"$ref": "#/$defs/Base"}],
+    "properties": {
+        "opacity": {"anyOf": [{"type": "number"}, {"type": "null"}]},
+        "level": {"oneOf": [{"title": "LOW", "const": 0}, {"title": "HIGH", "const": 1}]},
+        "size": {"type": "integer", "minimum": 0},
+        "center": {"description": "a comment", "allOf": [{"$ref": "#/$defs/geometry~1Point"}]},
+        "anchor": {"anyOf": [{"$ref": "#/$defs/geometry~1Point"}, {"type": "null"}]},
+        "value": {"anyOf": [{"type": "number"}, {"type": "string"}]},
+        "children": {"type": "array", "items": {"$ref": "#"}},
+        "cpu": {"type": "number"},
+        "cpu.user": {"type": "number"},
+        "disk": {"type": "object", "properties": {"free": {"type": "number"}}},
+        "disk.used": {"type": "number"},
+    },
+    "required": ["opacity", "level", "size", "center", "value", "children", "cpu", "cpu.user", "disk.used"],
+    "$defs": {
+        "Base": {"type": "object", "properties": {"id": {"type": "integer"}, "tag": {"type": "string"}}, "required": ["id"]},
+        "geometry/Point": {"type": "object", "properties": {"x": {"type": "number"}}, "required": ["x"]},
+    },
+}
+SHAPES = [
+    {"id": -1, "tag": "a", "opacity": 0.5, "level": 1, "size": 2**64 - 1, "center": {"x": 1}, "anchor": {"x": 2}, "value": 3.5,
+     "children": [{"id": 7}], "cpu": 10, "cpu.user": 20, "disk": {"free": 30}, "disk.used": 40},
+    {"id": 2, "opacity": None, "level": 0, "size": 0, "center": {"x": 3}, "anchor": None, "value": "text", "children": [], "cpu": 11, "cpu.user": 21,
+     "disk.used": 41},
+]
+SEPARATOR = b"=" * 80 + b"\n"
+
+with open(out / "schemas.mcap", "wb") as f:
+    writer = Writer(f)
+    writer.start(profile="", library="clickhouse-test")
+    shape = writer.register_channel("/shape", "json", writer.register_schema("Shape", "jsonschema", json.dumps(SHAPE_SCHEMA).encode()))
+    for i, message in enumerate(SHAPES):
+        writer.add_message(shape, START + i, json.dumps(message).encode(), START, i)
+    # The definitions of both types are in the schema twice.
+    point = b"MSG: test_msgs/Point\nint32 x\n"
+    schema = b"Point point\n" + SEPARATOR + point + SEPARATOR + point + SEPARATOR + b"MSG: test_msgs/Repeated\nPoint point\n"
+    channel = writer.register_channel("/repeated", "cdr", writer.register_schema("test_msgs/msg/Repeated", "ros2msg", schema))
+    writer.add_message(channel, START + 2, b"\x00\x01\x00\x00" + struct.pack("<i", 5), START, 0)
+    # The elements of the array take no bytes, so a message can say that it has any number of them.
+    schema = b"Nothing[] values\n" + SEPARATOR + b"MSG: test_msgs/Nothing\nuint8[0] x\n"
+    channel = writer.register_channel("/no_bytes", "cdr", writer.register_schema("test_msgs/msg/NoBytes", "ros2msg", schema))
+    writer.add_message(channel, START + 3, b"\x00\x01\x00\x00" + struct.pack("<I", 2**32 - 1), START, 0)
+    writer.finish()
+
+# A group of proto2, which is a message with its fields between two tags.
+proto = descriptor_pb2.FileDescriptorProto(name="test/group.proto", package="grouped", syntax="proto2")
+message = proto.message_type.add(name="M")
+add_field(message.nested_type.add(name="Part"), "x", 1, F.TYPE_INT32)
+add_field(message, "part", 1, F.TYPE_GROUP, type_name=".grouped.M.Part")
+add_field(message, "id", 2, F.TYPE_INT32)
+
+with open(out / "protobuf_group.mcap", "wb") as f:
+    writer = Writer(f)
+    writer.start(profile="", library="clickhouse-test")
+    schema = writer.register_schema("grouped.M", "protobuf", descriptor_pb2.FileDescriptorSet(file=[proto]).SerializeToString())
+    writer.add_message(writer.register_channel("/group", "protobuf", schema), START, b"\x0b\x08\x63\x0c\x10\x05", START, 0)
+    writer.finish()

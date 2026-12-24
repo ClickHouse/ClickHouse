@@ -71,7 +71,7 @@ public:
 
 using MCAPTypedMessageDecoderPtr = std::unique_ptr<IMCAPTypedMessageDecoder>;
 
-/// Both return null if the encoding is not supported.
+/// Both return null if the encoding is not supported. `format_settings` has to outlive the decoder.
 MCAPTypedMessageDecoderPtr createMCAPTypedMessageDecoder(
     const MCAPChannel & channel, const MCAPSchema & schema, const MCAPMessageColumns & columns, const FormatSettings & format_settings);
 /// The type of the messages by the schema. It is a named tuple. It is also null if the schema does not tell the fields.
@@ -100,7 +100,7 @@ private:
 };
 
 /// Decodes messages into a tuple of the needed fields that the schema has, in the types that follow from the schema.
-/// The columns are made from it.
+/// The columns are made from it. A field that a message does not have is NULL in it.
 class MCAPSchemaMessageDecoder : public IMCAPTypedMessageDecoder
 {
 public:
@@ -115,7 +115,7 @@ protected:
 
 private:
     const MCAPMessageColumns columns;
-    const RequestedTypeCastSettings cast_settings;
+    RequestedTypeCastSettings cast_settings;
     MutableColumnPtr messages;
     size_t num_messages = 0;
 
@@ -125,7 +125,7 @@ private:
     [[nodiscard]] virtual ColumnPtr finishMessages(MutableColumnPtr read_messages) const;
 };
 
-/// The parts of the functions above for each encoding.
+/// The parts of the functions above for each encoding. In the types that they return, all that a message can leave out is Nullable.
 
 MCAPMessageDecoderPtr createMCAPROS2MessageDecoder(const MCAPSchema & schema, UInt64 max_array_size);
 MCAPTypedMessageDecoderPtr
@@ -136,11 +136,11 @@ DataTypePtr getMCAPROS2MessageType(const MCAPSchema & schema);
 MCAPMessageDecoderPtr createMCAPProtobufMessageDecoder(const MCAPSchema & schema, UInt64 max_array_size);
 MCAPTypedMessageDecoderPtr
 createMCAPProtobufTypedMessageDecoder(const MCAPSchema & schema, const MCAPMessageColumns & columns, const FormatSettings & format_settings);
-DataTypePtr getMCAPProtobufMessageType(const MCAPSchema & schema, const FormatSettings & format_settings);
+DataTypePtr getMCAPProtobufMessageType(const MCAPSchema & schema);
 
 MCAPMessageDecoderPtr createMCAPJSONMessageDecoder();
 MCAPTypedMessageDecoderPtr createMCAPJSONTypedMessageDecoder(const MCAPMessageColumns & columns, const FormatSettings & format_settings);
-DataTypePtr getMCAPJSONMessageType(const MCAPSchema & schema, const FormatSettings & format_settings);
+DataTypePtr getMCAPJSONMessageType(const MCAPSchema & schema);
 
 /// Replaces the bytes that are not valid UTF-8, because the JSON type takes only valid UTF-8.
 void writeMCAPJSONString(std::string_view value, WriteBuffer & out);

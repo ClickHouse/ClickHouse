@@ -46,6 +46,21 @@ echo "=== compressed chunks and messages outside of chunks ==="
 check zstd 1500
 check unchunked 1000
 
+echo "=== metadata that the file does not have, in columns without NULL ==="
+$CLICKHOUSE_LOCAL --session_timezone UTC --input_format_mcap_allow_truncated_file 1 -q "
+    SELECT num_messages, message_start_time FROM file('$TMP_DIR/zstd_1500.mcap', MCAPMetadata, 'num_messages UInt64, message_start_time DateTime64(9)');
+    CREATE TABLE metadata (library String, num_messages UInt64 DEFAULT 5, num_chunks Nullable(UInt32)) ENGINE = File(MCAPMetadata, '$TMP_DIR/zstd_1500.mcap');
+    SELECT * FROM metadata"
+
+echo "=== the cached number of rows is only for the same value of the setting ==="
+# The cache is not used for a file that was changed a moment ago.
+touch -d '2026-01-01 00:00:00' "$TMP_DIR/zstd_1500.mcap"
+$CLICKHOUSE_LOCAL -q "
+    SELECT count() FROM file('$TMP_DIR/zstd_1500.mcap', MCAP) SETTINGS input_format_mcap_allow_truncated_file = 1;
+    SELECT count() FROM file('$TMP_DIR/zstd_1500.mcap', MCAP); -- { serverError INCORRECT_DATA }
+    SELECT count() FROM file('$TMP_DIR/zstd_1500.mcap', MCAPMetadata) SETTINGS input_format_mcap_allow_truncated_file = 1;
+    SELECT count() FROM file('$TMP_DIR/zstd_1500.mcap', MCAPMetadata); -- { serverError INCORRECT_DATA }"
+
 echo "=== an input without seek ==="
 head -c 2000 "$DATA_DIR/uncompressed.mcap" | $CLICKHOUSE_LOCAL --input_format_mcap_allow_truncated_file 1 --input-format MCAP --structure 'topic String, sequence UInt32' -q "SELECT count(), max(sequence) FROM table FORMAT TSV"
 head -c 2000 "$DATA_DIR/uncompressed.mcap" | $CLICKHOUSE_LOCAL --input-format MCAP --structure 'topic String, sequence UInt32' -q "SELECT count() FROM table" 2>&1 | grep -o -m1 'CANNOT_READ_ALL_DATA'

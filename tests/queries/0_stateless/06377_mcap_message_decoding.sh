@@ -29,6 +29,12 @@ $CLICKHOUSE_LOCAL -q "
     )
     GROUP BY path ORDER BY path FORMAT TSV"
 
+echo "=== the settings of the JSON type ==="
+for escape_dots in 0 1; do
+    $CLICKHOUSE_LOCAL --json_type_escape_dots_in_keys "$escape_dots" -q "
+        SELECT arrayFilter(path -> path LIKE 'limit%', JSONAllPaths(message)) FROM file('$DATA_DIR/typed_json.mcap', MCAP) WHERE topic = '/state' ORDER BY sequence FORMAT TSV"
+done
+
 echo "=== the limit of the size of an array ==="
 for limit in 5000 2; do
     $CLICKHOUSE_LOCAL --input_format_mcap_max_array_size_in_message "$limit" -q "

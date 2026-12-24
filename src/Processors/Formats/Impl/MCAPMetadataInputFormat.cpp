@@ -15,9 +15,9 @@
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Formats/FormatFactory.h>
-#include <Formats/castColumnToRequestedType.h>
 #include <IO/ReadBufferFromMemory.h>
 #include <IO/SeekableReadBuffer.h>
+#include <Processors/Formats/Impl/MCAPColumns.h>
 #include <Processors/Formats/Impl/MCAPSummary.h>
 
 #include <algorithm>
@@ -159,6 +159,7 @@ MutableColumnPtr createChunksColumn(const MCAPSummary & summary, const DataTypeP
 MCAPMetadataInputFormat::MCAPMetadataInputFormat(ReadBuffer & in_, SharedHeader header_, const FormatSettings & format_settings_)
     : IInputFormat(std::move(header_), &in_)
     , format_settings(format_settings_)
+    , block_missing_values(getPort().getHeader().columns())
 {
     for (const auto & name : getPort().getHeader().getNames())
         column_indexes.push_back(getMCAPMetadataColumnIndex(name));
@@ -244,8 +245,8 @@ Chunk MCAPMetadataInputFormat::read()
     const bool has_messages = statistics && statistics->message_count != 0;
 
     const auto & header = getPort().getHeader();
-    const RequestedTypeCastSettings cast_settings{
-        .check_conversion_from_numbers_to_enum = format_settings.check_conversion_from_numbers_to_enum};
+    const RequestedTypeCastSettings cast_settings = getMCAPCastSettings(format_settings);
+    BlockMissingValues * missing_values = format_settings.defaults_for_omitted_fields ? &block_missing_values : nullptr;
 
     Columns columns;
     columns.reserve(column_indexes.size());
@@ -332,7 +333,7 @@ Chunk MCAPMetadataInputFormat::read()
         }
 
         ColumnWithTypeAndName res(std::move(column), type, requested.name);
-        castColumnToRequestedType(res, requested.type, cast_settings, i);
+        castColumnToRequestedType(res, requested.type, cast_settings, i, missing_values);
         columns.push_back(std::move(res.column));
     }
 
@@ -589,13 +590,15 @@ WHERE topic = '/log' AND log_time >= '2026-01-01 00:00:00.020' AND log_time < '2
 
 Keep the catalog up to date. A table of the `S3Queue` engine finds the new
 files of a bucket, and a materialized view puts their metadata into the
-`recordings` table:
+`recordings` table. The `_path` column of the `s3` table function starts with the
+name of the bucket and the `_path` column of an `S3Queue` table does not, so the
+view adds the name:
 
 ```sql title="Query"
 CREATE TABLE recordings_queue
 (
-    message_start_time Nullable(DateTime64(9)),
-    message_end_time Nullable(DateTime64(9)),
+    message_start_time DateTime64(9),
+    message_end_time DateTime64(9),
     channels Array(Tuple(topic String, num_messages Nullable(UInt64)))
 )
 ENGINE = S3Queue('https://bucket.s3.amazonaws.com/recordings/**/*.mcap', 'MCAPMetadata')
@@ -603,7 +606,7 @@ SETTINGS mode = 'unordered', input_format_mcap_allow_truncated_file = 1;
 
 CREATE MATERIALIZED VIEW recordings_view TO recordings AS
 SELECT
-    _path AS path,
+    concat('bucket/', _path) AS path,
     _size AS size,
     channel.topic AS topic,
     message_start_time AS start_time,
@@ -624,6 +627,11 @@ void registerMCAPMetadataSchemaReader(FormatFactory & factory)
         {
             return std::make_shared<MCAPMetadataSchemaReader>(buf);
         });
+    /// The cache also has the number of rows of a file.
+    factory.registerAdditionalInfoForSchemaCacheGetter("MCAPMetadata", [](const FormatSettings & settings)
+    {
+        return fmt::format("allow_truncated_file={}", settings.mcap.allow_truncated_file);
+    });
 }
 
 }

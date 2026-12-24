@@ -1,6 +1,7 @@
 #pragma once
 
 #include <DataTypes/IDataType_fwd.h>
+#include <Formats/castColumnToRequestedType.h>
 #include <Processors/Formats/Impl/MCAPChannels.h>
 #include <Processors/Formats/Impl/MCAPSummary.h>
 
@@ -19,7 +20,7 @@ struct FormatFilterInfo;
 class MCAPFilter
 {
 public:
-    /// `filter_info` can be null.
+    /// `filter_info` can be null. `format_settings` has to outlive the filter.
     MCAPFilter(const Block & header, const FormatSettings & format_settings, FormatFilterInfo * filter_info);
 
     /// Checks the channels that `channels` got since the last call.
@@ -35,6 +36,7 @@ public:
 private:
     /// Empty if all the topics are read.
     const String topic;
+    const RequestedTypeCastSettings cast_settings;
     /// The part of the condition that needs only the columns of a channel. It is null if there is no such part.
     std::shared_ptr<const ExpressionActions> channel_condition;
     /// For each channel, whether its messages can be in the result.

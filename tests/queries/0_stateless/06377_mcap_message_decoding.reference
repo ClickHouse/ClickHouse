@@ -30,6 +30,11 @@ short_name	['String']
 small	['Int64']
 tags	['Array(Nullable(String))']
 value	['Float64']
+=== the settings of the JSON type ===
+['limit.max']
+[]
+['limit%2Emax']
+[]
 === the limit of the size of an array ===
 0	0	[1,2,250]	[]
 1	5000	[1,2,251]	['a']

@@ -450,7 +450,7 @@ The `MCAP` input format reads only the messages of this topic. The schema infere
 )", 0, \
         {"27.1", "", "", "New setting: the topic whose messages the `MCAP` input format reads."}) \
     DECLARE(UInt64, input_format_mcap_prefer_block_bytes, DEFAULT_BLOCK_SIZE * 256, R"(
-The `MCAP` input format stops filling a block once its messages have this many bytes, even if the block has fewer than `input_format_mcap_max_block_size` rows. The bytes of a message count for each of the columns that are made from it, and four times for its text as JSON. The columns of a channel whose type is not `LowCardinality` count too, because such a column stores the value of the channel in every row. 0 means no byte limit.
+The `MCAP` input format stops filling a block once its messages have this many bytes, even if the block has fewer than `input_format_mcap_max_block_size` rows. The bytes of a message count for each of the columns that are made from it, and four times for its text as JSON. Each row also counts the fixed size of the types of its columns, and the values of its channel in the columns that are not `LowCardinality`. 0 means no byte limit.
 )", 0, \
         {"27.1", DEFAULT_BLOCK_SIZE * 256, DEFAULT_BLOCK_SIZE * 256, "New setting: the `MCAP` input format stops filling a block once its messages have this many bytes."}) \
     DECLARE(Bool, input_format_mcap_verify_checksums, true, R"(

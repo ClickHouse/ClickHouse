@@ -41,8 +41,8 @@ hex(message.raw):
 === the fields of an absent message without NULL ===
 Tuple(stamp DateTime64(9), times Array(DateTime64(9)), id Int32, note String, level LowCardinality(String), pose Tuple(x Float64, level LowCardinality(String)), poses Array(Tuple(x Float64, level LowCardinality(String))), named Map(String, Tuple(x Float64, level LowCardinality(String))), node Tuple(name String), raw String)
 1	2026-01-01 00:00:00.000000005		(0,'HIGH')
-2	1970-01-01 00:00:00.000000000		(0,'LOW')
-3	1970-01-01 00:00:00.000000000		(0,'LOW')
+2	1970-01-01 00:00:00.000000000		(0,'')
+3	1970-01-01 00:00:00.000000000		(0,'')
 === a few fields, and a field that the inferred type does not have because a message type is inside of itself ===
 1	HIGH	[0.5,1.5]	['1970-01-01 00:00:01.000000000','1970-01-01 00:00:00.000000007']
 2	\N	[]	[]
@@ -50,6 +50,10 @@ Tuple(stamp DateTime64(9), times Array(DateTime64(9)), id Int32, note String, le
 ((('leaf',('')),'root'),1)
 (((NULL,('')),''),2)
 (((NULL,('')),''),3)
+=== an absent message is NULL as a Nullable tuple ===
+((0,'HIGH'),('root',('leaf')))	0	0
+(NULL,NULL)	1	\N
+(NULL,NULL)	1	\N
 === other types of the query ===
 ('HIGH',(1767225600,5),'1',{'a':(2.5)},[])
 ('LOW',(0,0),'2',{},[])
@@ -59,3 +63,6 @@ Tuple(frame_id String, count Int32, big UInt64, negative Int64, value Float64, f
 base_link	9223372036854775808	RED	\N	[]	{}	\N	\N	\N	0
 base_link	9223372036854775809	GREEN	1.5	[0]	{'k0':0}	set	one	\N	3
 base_link	9223372036854775810	RED	1.5	[0,-1]	{'k0':0,'k1':1}	set	\N	5	5000
+=== a group of proto2 is only in the JSON object ===
+Tuple(id Nullable(Int32))	(5)
+{"id":5,"part":{"x":99}}

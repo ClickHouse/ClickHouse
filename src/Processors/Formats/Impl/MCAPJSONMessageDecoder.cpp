@@ -27,6 +27,10 @@
 #include <Interpreters/Context.h>
 #include <base/find_symbols.h>
 
+#include <algorithm>
+
+#include <boost/algorithm/string/replace.hpp>
+
 #include "config.h"
 
 namespace DB
@@ -235,18 +239,39 @@ private:
         VectorWithMemoryTracking<JSONValueReader<Parser>> readers;
     };
 
-    const FormatSettings format_settings;
+    const FormatSettings & format_settings;
     Parser parser;
     VectorWithMemoryTracking<Column> columns;
 
-    /// Finds the field `path` inside of `element`. The path goes through `num_arrays` arrays before it.
+    enum class FieldStatus : UInt8
+    {
+        Missing,
+        /// The value before the field is not an object.
+        WrongType,
+        Inserted,
+    };
+
     void insert(const Element & element, std::string_view path, const Column & column, size_t num_arrays, IColumn & to) const
     {
-        const auto & reader = column.readers[num_arrays];
+        switch (tryInsert(element, path, column, num_arrays, to))
+        {
+            case FieldStatus::Missing:
+                column.readers[num_arrays].insertDefault(to);
+                break;
+            case FieldStatus::WrongType:
+                throw Exception(ErrorCodes::INCORRECT_DATA, "The value before the field '{}' is not an object", path);
+            case FieldStatus::Inserted:
+                break;
+        }
+    }
+
+    /// Finds the field `path` inside of `element`. The path goes through `num_arrays` arrays before it.
+    FieldStatus tryInsert(const Element & element, std::string_view path, const Column & column, size_t num_arrays, IColumn & to) const
+    {
         if (path.empty())
         {
-            reader.insert(element, to, format_settings);
-            return;
+            column.readers[num_arrays].insert(element, to, format_settings);
+            return FieldStatus::Inserted;
         }
 
         if (element.isArray() && num_arrays + 1 < column.readers.size())
@@ -255,28 +280,25 @@ private:
             for (const auto & value : element.getArray())
                 insert(value, path, column, num_arrays + 1, array.getData());
             array.getOffsets().push_back(array.getData().size());
-            return;
+            return FieldStatus::Inserted;
         }
 
-        /// The name of a field can also have dots.
-        if (element.isObject())
+        if (!element.isObject())
+            return element.isNull() ? FieldStatus::Missing : FieldStatus::WrongType;
+
+        /// The name of a field can also have dots, so each beginning of the path can be a name.
+        const auto object = element.getObject();
+        auto status = FieldStatus::Missing;
+        for (size_t end = path.find('.'); status != FieldStatus::Inserted; end = path.find('.', end + 1))
         {
-            for (size_t end = path.find('.');; end = path.find('.', end + 1))
-            {
-                Element value;
-                if (element.getObject().find(path.substr(0, end), value))
-                {
-                    insert(value, end == std::string_view::npos ? std::string_view() : path.substr(end + 1), column, num_arrays, to);
-                    return;
-                }
-                if (end == std::string_view::npos)
-                    break;
-            }
+            const bool is_last = end == std::string_view::npos;
+            Element value;
+            if (object.find(path.substr(0, end), value))
+                status = std::max(status, tryInsert(value, is_last ? std::string_view() : path.substr(end + 1), column, num_arrays, to));
+            if (is_last)
+                break;
         }
-        else if (!element.isNull())
-            throw Exception(ErrorCodes::INCORRECT_DATA, "The value before the field '{}' is not an object", path);
-
-        reader.insertDefault(to);
+        return status;
     }
 };
 
@@ -287,139 +309,191 @@ class JSONSchemaTypeBuilder
 public:
     using Element = typename Parser::Element;
 
-    explicit JSONSchemaTypeBuilder(UInt64 make_columns_nullable_)
-        : make_columns_nullable(make_columns_nullable_)
-    {
-    }
-
     /// Returns null if the schema does not tell the fields of the messages.
     DataTypePtr build(std::string_view schema)
     {
         if (!parser.parse(schema, root))
             return nullptr;
 
-        DataTypePtr type = getType(root, false);
-        return type && isTuple(type) ? type : nullptr;
+        const DataTypePtr type = removeNullable(getType(root));
+        return isTuple(type) ? type : nullptr;
     }
 
 private:
-    /// A schema can refer to itself, and a type cannot.
-    static constexpr size_t max_depth = 100;
-    static constexpr size_t max_num_fields = 10000;
+    /// The schemas that a value has to match all.
+    using Parts = VectorWithMemoryTracking<Element>;
 
-    const UInt64 make_columns_nullable;
+    static constexpr size_t max_depth = 100;
+    static constexpr size_t max_num_parts = 10000;
+
     Parser parser;
     Element root;
     size_t depth = 0;
-    size_t num_fields = 0;
+    size_t num_parts = 0;
+    /// The references that lead to the current schema. A schema can refer to itself, and a type cannot.
+    VectorWithMemoryTracking<std::string_view> open_references{"#"};
 
     static bool find(const Element & schema, std::string_view key, Element & value)
     {
         return schema.isObject() && schema.getObject().find(key, value);
     }
 
+    static bool find(const Parts & parts, std::string_view key, Element & value)
+    {
+        return std::ranges::any_of(parts, [&](const Element & part) { return find(part, key, value); });
+    }
+
     /// The value of a type that is not clear stays the text of JSON.
     static DataTypePtr getTypeOfAnyValue() { return make_intrusive<DataTypeString>(); }
 
-    [[nodiscard]] DataTypePtr makeNullable(DataTypePtr type, bool can_be_missing) const
-    {
-        const bool is_nullable = make_columns_nullable == 1 || (make_columns_nullable != 0 && can_be_missing);
-        /// Arrays and tuples have default values instead.
-        return is_nullable && !isTuple(type) ? makeNullableSafe(type) : type;
-    }
-
-    DataTypePtr getType(const Element & schema, bool can_be_missing)
+    DataTypePtr getType(const Element & schema)
     {
         checkStackSize();
-        if (depth == max_depth || ++num_fields > max_num_fields)
-            return makeNullable(getTypeOfAnyValue(), can_be_missing);
+        if (depth == max_depth)
+            return getTypeOfAnyValue();
 
         ++depth;
-        const DataTypePtr type = getTypeWithoutDepth(schema, can_be_missing);
+        const size_t num_outer_references = open_references.size();
+        Parts parts;
+        const DataTypePtr type = addParts(schema, num_outer_references, parts) ? getTypeOfParts(parts) : getTypeOfAnyValue();
+        open_references.resize(num_outer_references);
         --depth;
         return type;
     }
 
-    DataTypePtr getTypeWithoutDepth(const Element & schema, bool can_be_missing)
+    /// Adds the schema, the one that it refers to and the ones of its `allOf`. Returns false if the type cannot be made from them.
+    bool addParts(const Element & schema, size_t num_outer_references, Parts & parts)
     {
-        Element value;
-        if (find(schema, "$ref", value) && value.isString())
-        {
-            Element definition;
-            if (!resolve(value.getString(), definition))
-                return makeNullable(getTypeOfAnyValue(), can_be_missing);
-            return getType(definition, can_be_missing);
-        }
+        checkStackSize();
+        if (++num_parts > max_num_parts)
+            return false;
+        parts.push_back(schema);
 
-        /// `["number", "null"]` is a number that can be null.
-        std::string_view type_name;
-        if (find(schema, "type", value))
+        if (Element reference; find(schema, "$ref", reference) && reference.isString())
         {
-            if (value.isString())
-                type_name = value.getString();
-            else if (value.isArray())
+            const auto open = std::ranges::find(open_references, reference.getString());
+            if (open == open_references.end())
             {
-                for (const auto & item : value.getArray())
-                {
-                    if (!item.isString())
-                        continue;
-                    if (item.getString() == "null")
-                        can_be_missing = true;
-                    else if (type_name.empty())
-                        type_name = item.getString();
-                    else
-                        return makeNullable(getTypeOfAnyValue(), true);
-                }
+                Element definition;
+                if (!resolve(reference.getString(), definition))
+                    return false;
+                open_references.push_back(reference.getString());
+                if (!addParts(definition, num_outer_references, parts))
+                    return false;
             }
+            else if (static_cast<size_t>(open - open_references.begin()) < num_outer_references)
+                return false;
         }
 
-        if (type_name == "object" || (type_name.empty() && find(schema, "properties", value)))
-            return getObjectType(schema, can_be_missing);
-        if (type_name == "array")
-        {
-            Element items;
-            if (!find(schema, "items", items) || !items.isObject())
-                return make_intrusive<DataTypeArray>(getTypeOfAnyValue());
-            return make_intrusive<DataTypeArray>(getType(items, false));
-        }
-
-        DataTypePtr type;
-        if (type_name == "number")
-            type = make_intrusive<DataTypeFloat64>();
-        else if (type_name == "integer")
-            type = make_intrusive<DataTypeInt64>();
-        else if (type_name == "boolean")
-            type = DataTypeFactory::instance().get("Bool");
-        else
-            type = getTypeOfAnyValue();
-        return makeNullable(std::move(type), can_be_missing);
+        if (Element all_of; find(schema, "allOf", all_of) && all_of.isArray())
+            for (const auto & part : all_of.getArray())
+                if (!addParts(part, num_outer_references, parts))
+                    return false;
+        return true;
     }
 
-    DataTypePtr getObjectType(const Element & schema, bool can_be_missing)
+    DataTypePtr getTypeOfParts(const Parts & parts)
     {
-        Element properties;
-        if (!find(schema, "properties", properties) || !properties.isObject())
-            return makeNullable(getTypeOfAnyValue(), can_be_missing);
+        Element value;
+        if (find(parts, "type", value))
+        {
+            auto get_type = [&](const Element & name) { return getTypeByName(name.isString() ? name.getString() : std::string_view(), parts); };
+            return value.isArray() ? getTypeOfAlternatives(value, get_type) : get_type(value);
+        }
+        if (find(parts, "properties", value))
+            return getObjectType(parts);
+        if ((find(parts, "anyOf", value) || find(parts, "oneOf", value)) && value.isArray())
+            return getTypeOfAlternatives(value, [&](const Element & schema) { return getType(schema); });
+        /// An enumeration can be a list of alternatives with one number in each.
+        if (find(parts, "const", value) && value.isInt64())
+            return make_intrusive<DataTypeInt64>();
+        return getTypeOfAnyValue();
+    }
 
+    /// `alternatives` has names of types or schemas. One of them can be null, as in `["number", "null"]`.
+    template <typename GetType>
+    DataTypePtr getTypeOfAlternatives(const Element & alternatives, GetType && get_type)
+    {
+        DataTypePtr type;
+        bool can_be_null = false;
+        for (const auto & alternative : alternatives.getArray())
+        {
+            Element name = alternative;
+            if ((name.isString() || find(alternative, "type", name)) && name.isString() && name.getString() == "null")
+            {
+                can_be_null = true;
+                continue;
+            }
+
+            const DataTypePtr alternative_type = get_type(alternative);
+            if (type && !type->equals(*alternative_type))
+                return makeNullable(getTypeOfAnyValue());
+            type = alternative_type;
+        }
+
+        if (!type)
+            return getTypeOfAnyValue();
+        return can_be_null ? makeNullableSafe(type) : type;
+    }
+
+    DataTypePtr getTypeByName(std::string_view name, const Parts & parts)
+    {
+        if (name == "object")
+            return getObjectType(parts);
+        if (name == "array")
+        {
+            Element items;
+            return make_intrusive<DataTypeArray>(find(parts, "items", items) ? getType(items) : getTypeOfAnyValue());
+        }
+        if (name == "number")
+            return make_intrusive<DataTypeFloat64>();
+        if (name == "integer")
+        {
+            /// It is how the generators of schemas tell that an integer is unsigned.
+            if (Element minimum; find(parts, "minimum", minimum) && isNotNegative(minimum))
+                return make_intrusive<DataTypeUInt64>();
+            return make_intrusive<DataTypeInt64>();
+        }
+        if (name == "boolean")
+            return DataTypeFactory::instance().get("Bool");
+        return getTypeOfAnyValue();
+    }
+
+    static bool isNotNegative(const Element & number)
+    {
+        return number.isUInt64() || (number.isInt64() && number.getInt64() >= 0) || (number.isDouble() && number.getDouble() >= 0);
+    }
+
+    DataTypePtr getObjectType(const Parts & parts)
+    {
         UnorderedSetWithMemoryTracking<std::string_view> required;
-        if (Element value; find(schema, "required", value) && value.isArray())
-            for (const auto & name : value.getArray())
-                if (name.isString())
-                    required.insert(name.getString());
+        for (const auto & part : parts)
+            if (Element value; find(part, "required", value) && value.isArray())
+                for (const auto & name : value.getArray())
+                    if (name.isString())
+                        required.insert(name.getString());
 
         Names names;
         DataTypes types;
         UnorderedSetWithMemoryTracking<std::string_view> known_names;
-        for (const auto & [name, property] : properties.getObject())
+        for (const auto & part : parts)
         {
-            if (name.empty() || !known_names.insert(name).second)
+            Element properties;
+            if (!find(part, "properties", properties) || !properties.isObject())
                 continue;
-            names.emplace_back(name);
-            types.push_back(getType(property, can_be_missing || !required.contains(name)));
+
+            for (const auto & [name, property] : properties.getObject())
+            {
+                if (name.empty() || !known_names.insert(name).second)
+                    continue;
+                const DataTypePtr type = getType(property);
+                names.emplace_back(name);
+                types.push_back(required.contains(name) ? type : makeNullableSafe(type));
+            }
         }
 
         if (types.empty())
-            return makeNullable(getTypeOfAnyValue(), can_be_missing);
+            return getTypeOfAnyValue();
         return make_intrusive<DataTypeTuple>(std::move(types), names);
     }
 
@@ -436,12 +510,15 @@ private:
             if (!reference.starts_with('/'))
                 return false;
             reference.remove_prefix(1);
-            const std::string_view key = reference.substr(0, reference.find('/'));
+            String key(reference.substr(0, reference.find('/')));
+            reference.remove_prefix(key.size());
+            boost::replace_all(key, "~1", "/");
+            boost::replace_all(key, "~0", "~");
+
             Element next;
             if (!find(definition, key, next))
                 return false;
             definition = next;
-            reference.remove_prefix(key.size());
         }
         return true;
     }
@@ -481,15 +558,12 @@ MCAPTypedMessageDecoderPtr createMCAPJSONTypedMessageDecoder(const MCAPMessageCo
     });
 }
 
-DataTypePtr getMCAPJSONMessageType(const MCAPSchema & schema, const FormatSettings & format_settings)
+DataTypePtr getMCAPJSONMessageType(const MCAPSchema & schema)
 {
     if (schema.encoding != "jsonschema")
         return nullptr;
 
-    return callWithJSONParser([&]<typename Parser>()
-    {
-        return JSONSchemaTypeBuilder<Parser>(format_settings.schema_inference_make_columns_nullable).build(schema.data);
-    });
+    return callWithJSONParser([&]<typename Parser>() { return JSONSchemaTypeBuilder<Parser>().build(schema.data); });
 }
 
 }

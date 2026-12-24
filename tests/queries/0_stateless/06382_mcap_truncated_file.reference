@@ -30,6 +30,12 @@ unchunked cut at 1000: 10 rows, the first rows of the file
   with a condition: 10
   metadata: clickhouse-test	\N	\N	\N	0	0
   without the setting: INCORRECT_DATA, INCORRECT_DATA, INCORRECT_DATA
+=== metadata that the file does not have, in columns without NULL ===
+0	1970-01-01 00:00:00.000000000
+clickhouse-test	5	\N
+=== the cached number of rows is only for the same value of the setting ===
+16
+1
 === an input without seek ===
 16	5
 CANNOT_READ_ALL_DATA

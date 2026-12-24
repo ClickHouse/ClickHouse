@@ -407,20 +407,23 @@ also the bytes of an image or of a point cloud.
 | An array, a `repeated` field | `Array` |
 | A `map` of Protobuf | `Map` |
 | An `enum` of Protobuf | `LowCardinality(String)` with the name of the value |
-| `number`, `integer`, `boolean`, `string` of a JSON Schema | `Float64`, `Int64`, `Bool`, `String` |
+| `number`, `boolean`, `string` of a JSON Schema | `Float64`, `Bool`, `String` |
+| `integer` of a JSON Schema | `Int64`, or `UInt64` if its `minimum` is not negative |
 | `object`, `array` of a JSON Schema | `Tuple`, `Array` |
+| A value of a JSON Schema that can have several types or that contains itself | `String` with the text of the JSON value |
 
 A field that a message can leave out is `Nullable`: an `optional` field of
 Protobuf, the fields of a nested Protobuf message, a property of a JSON Schema
-that is not `required`. The setting `schema_inference_make_columns_nullable`
-changes it. If the schema does not tell the fields of the messages, for example
-for a JSON topic without a schema, the `message` column has the type
-`Nullable(JSON)`.
+that is not `required` or that can be `null`. The setting
+`schema_inference_make_columns_nullable` changes it. The type does not have the
+groups of Protobuf and a message type inside of itself. If the schema does not
+tell the fields of the messages, for example for a JSON topic without a schema,
+the `message` column has the type `Nullable(JSON)`.
 
 A type in the structure of the table function works in the same way without the
 setting. It can have any fields of the messages with other types, and it can be
 used for several topics. A field that a message does not have gets the default
-value:
+value, and a nested message that is not there is `NULL` in a `Nullable(Tuple)`:
 
 ```sql title="Query"
 SELECT topic, avg(message.x) AS x, avg(message.y) AS y
@@ -602,7 +605,7 @@ FROM file('recordings/*.mcap', MCAP);
 |---------|-------------|---------|
 | `input_format_mcap_topic` | Read only the messages of this topic, and give the `message` column the type of its schema, see [Messages of one topic](#messages-of-one-topic). An empty string means all the topics. | |
 | `input_format_mcap_max_block_size` | The maximum number of messages (rows) in one block. | `65409` |
-| `input_format_mcap_prefer_block_bytes` | A block is finished once its messages have this many bytes, even if it has fewer than `input_format_mcap_max_block_size` rows. It limits the memory of a block for files with large messages, such as images. The bytes of a message count for each of the columns that are made from it, and four times for its text as JSON. The columns of a channel whose type is not `LowCardinality` count too, because such a column stores the value of the channel in every row. `0` disables the limit. | `16744704` |
+| `input_format_mcap_prefer_block_bytes` | A block is finished once its messages have this many bytes, even if it has fewer than `input_format_mcap_max_block_size` rows. It limits the memory of a block for files with large messages, such as images. The bytes of a message count for each of the columns that are made from it, and four times for its text as JSON. Each row also counts the fixed size of the types of its columns, and the values of its channel in the columns that are not `LowCardinality`. `0` disables the limit. | `16744704` |
 | `input_format_mcap_verify_checksums` | Verify the checksums of the chunks. A chunk whose checksum does not match is an error. | `1` |
 | `input_format_mcap_filter_push_down` | Use the condition of the query to skip chunks and messages, see [Reading a part of a file](#reading-a-part-of-a-file). | `1` |
 | `input_format_mcap_use_message_index` | Read the message indexes of a file instead of its chunks when a query needs only the time and the channel of the messages, see [Reading a part of a file](#reading-a-part-of-a-file). | `1` |
@@ -623,8 +626,8 @@ void registerMCAPSchemaReader(FormatFactory & factory)
     factory.registerAdditionalInfoForSchemaCacheGetter("MCAP", [](const FormatSettings & settings)
     {
         return fmt::format(
-            "topic={}, schema_inference_make_columns_nullable={}",
-            settings.mcap.topic, settings.schema_inference_make_columns_nullable);
+            "topic={}, allow_truncated_file={}, schema_inference_make_columns_nullable={}",
+            settings.mcap.topic, settings.mcap.allow_truncated_file, settings.schema_inference_make_columns_nullable);
     });
 }
 
