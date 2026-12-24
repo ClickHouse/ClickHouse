@@ -16,6 +16,7 @@ GOLDEN="$CUR_DIR/data_delta_lake/kernel_golden"
 QUERIES=""
 
 # Prints the number of rows, the number of rows missing in the Delta table and the number of unexpected rows.
+# The Delta table types its structs as `Tuple`, so it reads a NULL struct as a struct of NULLs: read the expected files as `Tuple` too.
 function check()
 {
     local table="$1"
@@ -24,7 +25,8 @@ function check()
     QUERIES+="
         SELECT '$table', (SELECT count() FROM $delta),
             (SELECT count() FROM (SELECT * FROM $expected EXCEPT ALL SELECT * FROM $delta)),
-            (SELECT count() FROM (SELECT * FROM $delta EXCEPT ALL SELECT * FROM $expected));"
+            (SELECT count() FROM (SELECT * FROM $delta EXCEPT ALL SELECT * FROM $expected))
+        SETTINGS enable_nullable_tuple_type = 0;"
 }
 
 function schema()
