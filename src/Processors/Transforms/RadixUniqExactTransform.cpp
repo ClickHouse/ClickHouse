@@ -986,11 +986,22 @@ public:
         if (!canSpillOnRequest() || stream.finished)
             return {};
 
-        ProcessorMemoryStats res;
-        res.spillable_memory_bytes = static_cast<Int64>(stream.arena->allocatedBytes() + stream.local_set.capacity() * sizeof(Key));
-        /// A spill moves the keys of the local set to the buffers first, and holds a frame while it writes it.
+        /// Without keys a spill frees nothing: it creates the same empty arena and set again.
         const size_t moved_keys = stream.mode == Mode::Routing ? 0 : stream.local_set.size();
-        res.need_reserved_memory_bytes = static_cast<Int64>(moved_keys * sizeof(Key) + SPILL_FRAME_BYTES);
+        if (stream.num_buffered == 0 && moved_keys == 0)
+            return {};
+
+        ProcessorMemoryStats res;
+        res.spillable_memory_bytes = static_cast<Int64>(streamBytes(stream));
+        /// A spill moves the keys of the local set to the buffers, deduplicates each buffer in a scratch set, which grows
+        /// with the largest one, and writes through the buffers of the temporary file.
+        size_t largest_bucket = 0;
+        for (const auto & buffer : stream.local_buffers)
+            largest_bucket = std::max<size_t>(largest_bucket, buffer.size);
+        largest_bucket += moved_keys / num_buckets + 1;
+        const size_t scratch_set_bytes = std::bit_ceil(2 * largest_bucket) * sizeof(Key);
+        res.need_reserved_memory_bytes = static_cast<Int64>(
+            moved_keys * sizeof(Key) + scratch_set_bytes + getTemporaryFileWriteBuffersSize(spill_scope->getSettings().buffer_size));
         return res;
     }
 
@@ -1000,11 +1011,12 @@ public:
         if (!canSpillOnRequest() || stream.finished)
             return 0;
 
+        /// Measured on the stream: the tracker is shared by all the streams, and its frees may not have reached it yet.
         RADIX_UNIQ_EXACT_TRACK_MEMORY(this);
-        const Int64 bytes_before = getMemoryTracker()->get();
-        spill(stream);
-        const Int64 bytes_after = getMemoryTracker()->get();
-        return bytes_before > bytes_after ? static_cast<size_t>(bytes_before - bytes_after) : 0;
+        const size_t bytes_before = streamBytes(stream);
+        spill(stream, /*on_request=*/ true);
+        const size_t bytes_after = streamBytes(stream);
+        return bytes_before > bytes_after ? bytes_before - bytes_after : 0;
     }
 
     const TemporaryDataOnDiskScope * getSpillScope() const override { return spill_scope.get(); }
@@ -1490,6 +1502,8 @@ private:
             && queryMemoryUsage() + static_cast<Int64>(set_bytes) > static_cast<Int64>(max_bytes_before_spill);
     }
 
+    static size_t streamBytes(const Stream & stream) { return stream.arena->allocatedBytes() + stream.local_set.capacity() * sizeof(Key); }
+
     static size_t keysBytes(const Stream & stream) { return (stream.num_buffered + stream.local_set.capacity()) * sizeof(Key); }
 
     /// Spills the stream if the state uses more memory than the threshold.
@@ -1512,7 +1526,9 @@ private:
         spill(stream);
     }
 
-    void spill(Stream & stream)
+    /// `on_request`: the workload scheduler asks for memory, so the keys are written, not compacted (the compaction is judged
+    /// only against the static threshold).
+    void spill(Stream & stream, bool on_request = false)
     {
         /// The keys moved from a set fill the arena, so its free space does not keep the memory from growing.
         const bool from_set = stream.mode != Mode::Routing;
@@ -1541,7 +1557,7 @@ private:
         /// With half of the arena free, the keys are moved to a new arena instead of written, if that brings the state under
         /// the threshold: the free blocks are of the classes that the buffers outgrew, and they would hold the memory.
         const size_t arena_bytes = stream.arena->allocatedBytes();
-        if (!from_set && max_bytes_before_spill && stream.num_buffered * sizeof(Key) * 2 <= arena_bytes
+        if (!on_request && !from_set && max_bytes_before_spill && stream.num_buffered * sizeof(Key) * 2 <= arena_bytes
             && queryMemoryUsage() - static_cast<Int64>(arena_bytes / 2) <= static_cast<Int64>(max_bytes_before_spill))
         {
             compact(stream);
