@@ -318,7 +318,7 @@ private:
 
     /// Load and initialize deduplication logs. Even if deduplication setting
     /// equals zero creates object with deduplication window equals zero.
-    void loadDeduplicationLog();
+    void loadDeduplicationLog(const DataPartsVector & removed_rolled_back_parts);
 
     /// Remove the block ids of parts whose data is discarded from the deduplication log.
     void dropDeduplicationLogParts(const DataPartsVector & parts);

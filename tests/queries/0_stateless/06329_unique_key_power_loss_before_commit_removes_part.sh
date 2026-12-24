@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Tags: no-fasttest
 # UNIQUE KEY: a power loss after an INSERT has written its part and before it commits; the part fails to load and is removed.
-# Red if it is detached (`detached 1`) or its directory is left.
+# Red if it is detached (`detached 1`), its directory is left, or a repeat of the INSERT is taken for a duplicate (`TIMEOUT_EXCEEDED`).
 # no-fasttest: a UNIQUE KEY INSERT writes the dense-index SST, which needs RocksDB.
 # A private `clickhouse-local` database, whose process can be killed.
 
@@ -23,28 +23,31 @@ LOCAL="${CLICKHOUSE_LOCAL} --config-file=${work}/cfg.xml --path ${work}/db --ena
 
 $LOCAL --query "
 CREATE DATABASE uk ENGINE = Atomic;
-CREATE TABLE uk.t (id UInt32, v UInt32) ENGINE = MergeTree ORDER BY id UNIQUE KEY (id);
+CREATE TABLE uk.t (id UInt32, v UInt32) ENGINE = MergeTree ORDER BY id UNIQUE KEY (id) SETTINGS non_replicated_deduplication_window = 100;
 INSERT INTO uk.t SELECT number, 1 FROM numbers(10);
 INSERT INTO uk.t SELECT 10 + number, 1 FROM numbers(10);
 " < /dev/null
 
 # Replaces a key of each part, and is held once its part is in the part set, before the commit.
+insert="INSERT INTO uk.t VALUES (5, 2), (15, 2)"
 $LOCAL --query "
 SYSTEM STOP MERGES uk.t;
 SYSTEM ENABLE FAILPOINT unique_key_insert_pause_before_commit;
-INSERT INTO uk.t SELECT 5 + 10 * number, 2 FROM numbers(2);
+${insert};
 " < /dev/null > /dev/null 2>&1 &
 pid=$!
 
-written=""
+# The deduplication record is written after the part.
+record=""
 for _ in $(seq 600); do
-    written=$(ls -d "${work}"/db/store/*/*/all_3_3_0 2> /dev/null)
-    [ -n "${written}" ] && break
+    record=$(grep -ls all_3_3_0 "${work}"/db/store/*/*/deduplication_logs/*)
+    [ -n "${record}" ] && break
     sleep 0.1
 done
 kill -9 "${pid}"
 wait "${pid}" 2> /dev/null
-[ -n "${written}" ] || { echo "the INSERT did not write its part"; exit 1; }
+[ -n "${record}" ] || { echo "the INSERT did not write its deduplication record"; exit 1; }
+written="${record%/deduplication_logs/*}/all_3_3_0"
 
 # What a power loss leaves of a file that was written and not synced.
 bitmaps=("${written}"/delete_bitmap*)
@@ -55,5 +58,7 @@ done
 
 $LOCAL --query "SELECT 'detached', count() FROM system.detached_parts WHERE database = 'uk' AND table = 't'" < /dev/null
 echo "directory $([ -e "${written}" ] && echo left || echo gone)"
+# A duplicate waits for the last commit to be visible, forever here: `testkeeper` lost the transaction log with its process.
+$LOCAL --max_execution_time 60 --query "${insert}; SELECT 'repeated', count() FROM uk.t WHERE v = 2" < /dev/null
 
 rm -rf "${work}"

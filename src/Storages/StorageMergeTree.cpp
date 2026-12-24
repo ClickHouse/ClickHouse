@@ -521,7 +521,7 @@ StorageMergeTree::StorageMergeTree(
     initializeDirectoriesAndFormatVersion(relative_data_path_, expectsExistingState(mode), date_column_name);
     chassert(!leader_election_ptr || getRelativeDataPath() == relative_data_path_for_lease);
 
-    loadDataParts(mode == LoadingStrictnessLevel::FORCE_RESTORE, std::nullopt);
+    const auto removed_rolled_back_parts = loadDataParts(mode == LoadingStrictnessLevel::FORCE_RESTORE, std::nullopt);
 
     if (!expectsExistingState(mode) && !getDataPartsForInternalUsage().empty() && !isTableReadonly())
         throw Exception(ErrorCodes::INCORRECT_DATA,
@@ -538,7 +538,7 @@ StorageMergeTree::StorageMergeTree(
         getContext()->clearQueryConditionCache();
 
     loadMutations();
-    loadDeduplicationLog();
+    loadDeduplicationLog(removed_rolled_back_parts);
     prewarmCaches(getActivePartsLoadingThreadPool().get(), getCachesToPrewarm(0));
 }
 
@@ -2592,7 +2592,7 @@ CancellationCode StorageMergeTree::killMutation(const String & mutation_id)
     return CancellationCode::CancelSent;
 }
 
-void StorageMergeTree::loadDeduplicationLog()
+void StorageMergeTree::loadDeduplicationLog(const DataPartsVector & removed_rolled_back_parts)
 {
     auto settings = getSettings();
     if ((*settings)[MergeTreeSetting::non_replicated_deduplication_window] != 0 && format_version < MERGE_TREE_DATA_MIN_FORMAT_VERSION_WITH_CUSTOM_PARTITIONING)
@@ -2612,6 +2612,8 @@ void StorageMergeTree::loadDeduplicationLog()
         for (const auto & part : getDataPartsVectorForInternalUsage({DataPartState::Outdated}))
             if (part->version->getInfo().creation_csn == Tx::RolledBackCSN)
                 dropDeduplicationOfRolledBackPart(*part);
+        for (const auto & part : removed_rolled_back_parts)
+            dropDeduplicationOfRolledBackPart(*part);
     }
 }
 
