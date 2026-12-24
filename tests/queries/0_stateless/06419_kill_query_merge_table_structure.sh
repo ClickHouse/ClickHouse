@@ -41,7 +41,8 @@ function cleanup()
     $CLICKHOUSE_CLIENT --query "
         SYSTEM DISABLE FAILPOINT ${FP};
         SYSTEM DISABLE FAILPOINT ${FP_TABLE};
-        KILL QUERY WHERE query_id IN ('${KILL_QID}', '${BREAK_QID}', '${TABLE_QID}', '${JSON_QID}') FORMAT Null;
+        KILL QUERY WHERE query_id IN ('${KILL_QID}', '${BREAK_QID}', '${TABLE_QID}', '${JSON_QID}') FORMAT Null SETTINGS kill_throw_if_noop = false;
+        DROP TABLE IF EXISTS deep0, unary0, wide0, json0, cheap0, shallow0, parts0, same0, same1;
         DROP DATABASE IF EXISTS ${HIDDEN_DB};
         DROP DATABASE IF EXISTS ${DEST_DB};
         DROP USER IF EXISTS ${BLIND_USER};
