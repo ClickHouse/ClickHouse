@@ -16,7 +16,7 @@ trap 'rm -rf "${USER_FILES_PATH}/${PREFIX}_"*' EXIT
 
 CLIENT="${CLICKHOUSE_CLIENT} --allow_insert_into_iceberg=1 --use_iceberg_metadata_files_cache=0"
 
-# Manifests of the current snapshot, and the added and existing data files they list.
+# A query of the manifests of the current snapshot, and the added and existing data files they list.
 manifests()
 {
     local manifest_list
@@ -32,7 +32,7 @@ if path.startswith("file://"):
 print(path)
 PY
 )
-    ${CLIENT} --query "SELECT count(), sum(added_files_count), sum(existing_files_count) FROM file('${manifest_list}', 'Avro')"
+    echo "SELECT count(), sum(added_files_count), sum(existing_files_count) FROM file('${manifest_list}', 'Avro');"
 }
 
 # ClickHouse writes a `DateTime64` column as the Iceberg type `timestamp`. Declares the column `ts` as `timestamptz`
@@ -60,41 +60,48 @@ run_case()
     local value="toDateTime64('2020-01-01 00:00:00', 6, 'UTC') + INTERVAL number * 400 DAY + INTERVAL number HOUR"
 
     echo "${transform}(${iceberg_type})"
-    ${CLIENT} --query "
+    # Four inserts into four partitions: four manifests. The fifth insert merges the four manifests into one; for a
+    # `timestamptz` column it follows the rewrite of the metadata.
+    # The partition of the second row is calculated from the inserted value, which has an explicit time zone: the
+    # table shows a `timestamp` column without one, so the same function of the column depends on `session_timezone`.
+    local fifth_insert="
+        SET iceberg_manifest_min_count_to_compact = 2;
+        INSERT INTO ${table} SELECT number, ${value} FROM numbers(5, 1);"
+    local partition
+    partition=$(${CLIENT} --query "
         CREATE TABLE ${table} (id Int64, ts ${column_type})
-        ENGINE = IcebergLocal('${USER_FILES_PATH}/${table}/', 'Parquet') PARTITION BY ${function}(ts)"
-    # Four inserts into four partitions: four manifests.
-    ${CLIENT} --iceberg_manifest_min_count_to_compact=1000 -m --query "
+        ENGINE = IcebergLocal('${USER_FILES_PATH}/${table}/', 'Parquet') PARTITION BY ${function}(ts);
+        SET iceberg_manifest_min_count_to_compact = 1000;
         INSERT INTO ${table} SELECT number, ${value} FROM numbers(1, 1);
         INSERT INTO ${table} SELECT number, ${value} FROM numbers(2, 1);
         INSERT INTO ${table} SELECT number, ${value} FROM numbers(3, 1);
-        INSERT INTO ${table} SELECT number, ${value} FROM numbers(4, 1);"
+        INSERT INTO ${table} SELECT number, ${value} FROM numbers(4, 1);
+        $(if [ "${iceberg_type}" = "timestamptz" ]; then echo "DROP TABLE ${table};"; else echo "${fifth_insert}"; fi)
+        SELECT ${function}(${value}) FROM numbers(2, 1)")
 
     if [ "${iceberg_type}" = "timestamptz" ]
     then
-        ${CLIENT} --query "DROP TABLE ${table}"
         declare_timestamptz "${table}"
-        ${CLIENT} --query "CREATE TABLE ${table} ENGINE = IcebergLocal('${USER_FILES_PATH}/${table}/', 'Parquet')"
+        ${CLIENT} --query "
+            CREATE TABLE ${table} ENGINE = IcebergLocal('${USER_FILES_PATH}/${table}/', 'Parquet');
+            ${fifth_insert}"
     fi
 
-    # The fifth insert merges the four manifests into one.
-    ${CLIENT} --iceberg_manifest_min_count_to_compact=2 --query "INSERT INTO ${table} SELECT number, ${value} FROM numbers(5, 1)"
-    manifests "${table}"
-
     ${CLIENT} --query "
+        $(manifests "${table}")
         OPTIMIZE TABLE ${table} MANIFEST
         SETTINGS allow_experimental_iceberg_compaction = 1, iceberg_manifest_min_count_to_compact = 1,
             iceberg_insert_single_manifest_for_all_partitions = 1"
-    manifests "${table}"
 
     # The only manifest lists the files of all partitions, so it is rewritten without the file of the dropped one.
-    # The partition of the second row is calculated from the inserted value, which has an explicit time zone: the
-    # table shows a `timestamp` column without one, so the same function of the column depends on `session_timezone`.
-    ${CLIENT} --query "ALTER TABLE ${table} DROP PARTITION $(${CLIENT} --query "SELECT ${function}(${value}) FROM numbers(2, 1)")"
-    manifests "${table}"
+    ${CLIENT} --query "
+        $(manifests "${table}")
+        ALTER TABLE ${table} DROP PARTITION ${partition}"
 
-    ${CLIENT} --query "SELECT count(), groupArray(id) FROM (SELECT id FROM ${table} ORDER BY id)"
-    ${CLIENT} --query "DROP TABLE ${table}"
+    ${CLIENT} --query "
+        $(manifests "${table}")
+        SELECT count(), groupArray(id) FROM (SELECT id FROM ${table} ORDER BY id);
+        DROP TABLE ${table}"
 }
 
 run_case timestamptz year "DateTime64(6, 'UTC')" toYearNumSinceEpoch
