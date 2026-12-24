@@ -658,7 +658,9 @@ void MySQLHandler::run()
 
         HandshakeResponse handshake_response;
         finishHandshake(handshake_response);
-        client_capabilities = handshake_response.capability_flags;
+        /// Keep only the capabilities negotiated with the client: a client can set flags the server
+        /// did not advertise (e.g. `CLIENT_SESSION_TRACK`), and they must not affect the packet layout.
+        client_capabilities = handshake_response.capability_flags & server_capabilities;
         max_packet_size = handshake_response.max_packet_size ? handshake_response.max_packet_size : MAX_PACKET_LENGTH;
 
         LOG_TRACE(log,
@@ -739,7 +741,7 @@ void MySQLHandler::run()
             return;
         }
 
-        OKPacket ok_packet(0, handshake_response.capability_flags, 0, 0, 0);
+        OKPacket ok_packet(0, client_capabilities, 0, 0, 0);
         packet_endpoint->sendPacket(ok_packet);
 
         while (tcp_server.isOpen())
