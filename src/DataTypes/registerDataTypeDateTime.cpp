@@ -34,15 +34,15 @@ static PreformattedMessage getExceptionMessage(
 
 template <typename T, ArgumentKind Kind>
 std::conditional_t<Kind == ArgumentKind::Optional, std::optional<T>, T>
-getArgument(const ASTPtr & arguments, size_t argument_index, const char * argument_name [[maybe_unused]], const std::string context_data_type_name)
+getArgument(const ASTPtr & arguments, size_t argument_index, const char * argument_name [[maybe_unused]], const std::string & context_data_type_name)
 {
     using NearestResultType = NearestFieldType<T>;
     const auto field_type = Field::TypeToEnum<NearestResultType>::value;
     const ASTLiteral * argument = nullptr;
+    if (arguments && arguments->children.size() > argument_index)
+        argument = arguments->children[argument_index]->as<ASTLiteral>();
 
-    if (!arguments || arguments->children.size() <= argument_index
-        || !(argument = arguments->children[argument_index]->as<ASTLiteral>())
-        || argument->value.getType() != field_type)
+    if (!argument || argument->value.getType() != field_type)
     {
         if constexpr (Kind == ArgumentKind::Optional)
             return {};
@@ -63,7 +63,7 @@ getArgument(const ASTPtr & arguments, size_t argument_index, const char * argume
 static DataTypePtr create(const ASTPtr & arguments)
 {
     if (!arguments || arguments->children.empty())
-        return std::make_shared<DataTypeDateTime>();
+        return make_intrusive<DataTypeDateTime>();
 
     const auto scale = getArgument<UInt64, ArgumentKind::Optional>(arguments, 0, "scale", "DateTime");
     const auto timezone = getArgument<String, ArgumentKind::Optional>(arguments, scale ? 1 : 0, "timezone", "DateTime");
@@ -74,15 +74,15 @@ static DataTypePtr create(const ASTPtr & arguments)
 
     /// If scale is defined, the data type is DateTime when scale = 0 otherwise the data type is DateTime64
     if (scale && scale.value() != 0)
-        return std::make_shared<DataTypeDateTime64>(scale.value(), timezone.value_or(String{}));
+        return make_intrusive<DataTypeDateTime64>(static_cast<UInt32>(scale.value()), timezone.value_or(String{}));
 
-    return std::make_shared<DataTypeDateTime>(timezone.value_or(String{}));
+    return make_intrusive<DataTypeDateTime>(timezone.value_or(String{}));
 }
 
 static DataTypePtr create32(const ASTPtr & arguments)
 {
     if (!arguments || arguments->children.empty())
-        return std::make_shared<DataTypeDateTime>();
+        return make_intrusive<DataTypeDateTime>();
 
     if (arguments->children.size() != 1)
         throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH,
@@ -90,13 +90,13 @@ static DataTypePtr create32(const ASTPtr & arguments)
 
     const auto timezone = getArgument<String, ArgumentKind::Mandatory>(arguments, 0, "timezone", "DateTime32");
 
-    return std::make_shared<DataTypeDateTime>(timezone);
+    return make_intrusive<DataTypeDateTime>(timezone);
 }
 
 static DataTypePtr create64(const ASTPtr & arguments)
 {
     if (!arguments || arguments->children.empty())
-        return std::make_shared<DataTypeDateTime64>(DataTypeDateTime64::default_scale);
+        return make_intrusive<DataTypeDateTime64>(DataTypeDateTime64::default_scale);
 
     if (arguments->children.size() > 2)
         throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH,
@@ -105,7 +105,7 @@ static DataTypePtr create64(const ASTPtr & arguments)
     const auto scale = getArgument<UInt64, ArgumentKind::Mandatory>(arguments, 0, "scale", "DateTime64");
     const auto timezone = getArgument<String, ArgumentKind::Optional>(arguments, 1, "timezone", "DateTime64");
 
-    return std::make_shared<DataTypeDateTime64>(scale, timezone.value_or(String{}));
+    return make_intrusive<DataTypeDateTime64>(static_cast<UInt32>(scale), timezone.value_or(String{}));
 }
 
 void registerDataTypeDateTime(DataTypeFactory & factory)
@@ -137,15 +137,91 @@ The point in time is saved as a [Unix timestamp](https://en.wikipedia.org/wiki/U
 
 Timezone agnostic Unix timestamp is stored in tables, and the timezone is used to transform it to text format or back during data import/export or to make calendar calculations on the values (example: `toDate`, `toHour` functions etc.). The time zone is not stored in the rows of the table (or in resultset), but is stored in the column metadata.
 
-A list of supported time zones can be found in the [IANA Time Zone Database](https://www.iana.org/time-zones) and also can be queried by `SELECT * FROM system.time_zones`. [The list](https://en.wikipedia.org/wiki/List_of_tz_database_time_zones) is also available at Wikipedia.
+A time zone is specified by a name of the [IANA Time Zone Database](https://www.iana.org/time-zones) such as `Europe/Berlin`, by an offset from UTC such as `+03:00`, or by an abbreviation such as `PST`. See [Time zone names](#time-zone-names) for the details.
 
-You can explicitly set a time zone for `DateTime`-type columns when creating a table. Example: `DateTime('UTC')`. If the time zone isn't set, ClickHouse uses the value of the [timezone](../../operations/server-configuration-parameters/settings.md#timezone) parameter in the server settings or the operating system settings at the moment of the ClickHouse server start.
+You can explicitly set a time zone for `DateTime`-type columns when creating a table. Example: `DateTime('UTC')`. If the time zone isn't set, ClickHouse uses the value of the [timezone](/reference/settings/server-settings/settings/other#timezone) parameter in the server settings or the operating system settings at the moment of the ClickHouse server start.
 
-The [clickhouse-client](../../interfaces/client.md) applies the server time zone by default if a time zone isn't explicitly set when initializing the data type. To use the client time zone, run `clickhouse-client` with the `--use_client_time_zone` parameter.
+The [clickhouse-client](/concepts/features/interfaces/client) applies the server time zone by default if a time zone isn't explicitly set when initializing the data type. To use the client time zone, run `clickhouse-client` with the `--use_client_time_zone` parameter.
 
-ClickHouse outputs values depending on the value of the [date_time_output_format](../../operations/settings/settings-formats.md#date_time_output_format) setting. `YYYY-MM-DD hh:mm:ss` text format by default. Additionally, you can change the output with the [formatDateTime](../../sql-reference/functions/date-time-functions.md#formatDateTime) function.
+ClickHouse outputs values depending on the value of the [date_time_output_format](/reference/settings/formats/date-time#date_time_output_format) setting. `YYYY-MM-DD hh:mm:ss` text format by default. Additionally, you can change the output with the [formatDateTime](/reference/functions/regular-functions/date-time-functions#formatDateTime) function.
 
-When inserting data into ClickHouse, you can use different formats of date and time strings, depending on the value of the [date_time_input_format](../../operations/settings/settings-formats.md#date_time_input_format) setting.
+When inserting data into ClickHouse, you can use different formats of date and time strings, depending on the value of the [date_time_input_format](/reference/settings/formats/date-time#date_time_input_format) setting.
+
+## Time zone names {#time-zone-names}
+
+A time zone is specified in one of these ways:
+
+- A name of the [IANA Time Zone Database](https://www.iana.org/time-zones), for example `Europe/Berlin` or `UTC`. The database is shipped with the server, so that results do not depend on the host's own database, and `SELECT * FROM system.time_zones` lists its names. [The list](https://en.wikipedia.org/wiki/List_of_tz_database_time_zones) is also available at Wikipedia. A name that only the operating system's database has is rejected.
+- An offset from UTC: `+03:00`, `-05:30`, `+0300`, `+03` or `+3`, optionally after `UTC` or `GMT`: `UTC+3`, `GMT-05:00`. A positive offset is east of Greenwich, as in ISO 8601: `UTC+3` is three hours ahead of UTC. The offset has to be a whole number of quarters of an hour and no further from UTC than 14 hours, which covers every offset that a time zone has today.
+- One of the abbreviations from the table below. An abbreviation is the name of a fixed offset and not of a region: `PST` is eight hours behind UTC in summer as well. For the time of a region, with its daylight saving time, use the name from the database, for example `America/Los_Angeles`.
+
+| Abbreviation | Offset from UTC | Meaning |
+|--------------|-----------------|---------|
+| `ACDT` | +10:30 | Australian Central Daylight Time |
+| `ACST` | +09:30 | Australian Central Standard Time |
+| `ADT` | -03:00 | Atlantic Daylight Time |
+| `AEDT` | +11:00 | Australian Eastern Daylight Time |
+| `AEST` | +10:00 | Australian Eastern Standard Time |
+| `AKDT` | -08:00 | Alaska Daylight Time |
+| `AKST` | -09:00 | Alaska Standard Time |
+| `AST` | -04:00 | Atlantic Standard Time |
+| `AWST` | +08:00 | Australian Western Standard Time |
+| `BST` | +01:00 | British Summer Time |
+| `CAT` | +02:00 | Central Africa Time |
+| `CDT` | -05:00 | Central Daylight Time (North America) |
+| `CEST` | +02:00 | Central European Summer Time |
+| `CST` | -06:00 | Central Standard Time (North America) |
+| `ChST` | +10:00 | Chamorro Standard Time |
+| `EAT` | +03:00 | East Africa Time |
+| `EDT` | -04:00 | Eastern Daylight Time (North America) |
+| `EEST` | +03:00 | Eastern European Summer Time |
+| `HDT` | -09:00 | Hawaii-Aleutian Daylight Time |
+| `HKT` | +08:00 | Hong Kong Time |
+| `IDT` | +03:00 | Israel Daylight Time |
+| `JST` | +09:00 | Japan Standard Time |
+| `KST` | +09:00 | Korea Standard Time |
+| `MDT` | -06:00 | Mountain Daylight Time (North America) |
+| `MSK` | +03:00 | Moscow Time |
+| `NDT` | -02:30 | Newfoundland Daylight Time |
+| `NST` | -03:30 | Newfoundland Standard Time |
+| `NZDT` | +13:00 | New Zealand Daylight Time |
+| `NZST` | +12:00 | New Zealand Standard Time |
+| `PDT` | -07:00 | Pacific Daylight Time (North America) |
+| `PKT` | +05:00 | Pakistan Time |
+| `PST` | -08:00 | Pacific Standard Time (North America) |
+| `SAST` | +02:00 | South Africa Standard Time |
+| `SST` | -11:00 | Samoa Standard Time |
+| `UT` | +00:00 | Universal Time |
+| `WAT` | +01:00 | West Africa Time |
+| `WEST` | +01:00 | Western European Summer Time |
+| `WIB` | +07:00 | Western Indonesia Time |
+| `WIT` | +09:00 | Eastern Indonesia Time |
+| `WITA` | +08:00 | Central Indonesia Time |
+| `Z` | +00:00 | Zulu time, the designator of UTC in ISO 8601 |
+
+An offset and an abbreviation are aliases. The time zone with a fixed offset has a canonical name spelled `Fixed/UTC±HH:MM:SS`, for example `Fixed/UTC+05:30:00`, and the canonical name is what the type of a column, the `timeZone` function and the `session_timezone` setting show: `DateTime('PST')` is `DateTime('Fixed/UTC-08:00:00')`. The canonical name is accepted as well, and it is what reading an Arrow or ORC timestamp column with a fixed-offset time zone produces. A zero offset, `Z` and `UT` are aliases of `UTC`.
+
+```sql
+SELECT
+    toTimeZone(toDateTime('2024-01-15 10:30:45', 'UTC'), 'PST') AS pst,
+    toTimeZone(toDateTime('2024-01-15 10:30:45', 'UTC'), '+05:30') AS india,
+    toTypeName(pst),
+    toTypeName(india)
+```
+
+```text
+┌─────────────────pst─┬───────────────india─┬─toTypeName(pst)────────────────┬─toTypeName(india)──────────────┐
+│ 2024-01-15 02:30:45 │ 2024-01-15 16:00:45 │ DateTime('Fixed/UTC-08:00:00') │ DateTime('Fixed/UTC+05:30:00') │
+└─────────────────────┴─────────────────────┴────────────────────────────────┴────────────────────────────────┘
+```
+
+All names are case-sensitive, and any other name is rejected. Keep in mind:
+
+- `CET`, `EET`, `EST`, `GMT`, `HST`, `MET`, `MST`, `UTC` and `WET` are names of the IANA Time Zone Database, and they have the meaning that the database gives them. In particular, `CET`, `EET`, `MET` and `WET` are zones with daylight saving time there.
+- `CST`, `CDT` and `PST` are also used for the time of China, of Cuba and of the Philippines. Here they have their North American meaning, as in RFC 2822.
+- `IST` is not accepted, because it stands for the time of India, of Israel and of Ireland.
+- The sign of an offset after `UTC` or `GMT` is the opposite of the one in a POSIX `TZ` specification, and of the one in the `Etc/GMT+3` names of the database, which follow POSIX: `UTC+3` is three hours ahead of UTC, while `Etc/GMT+3` is three hours behind it.
+- The aliases are for queries, settings and the server configuration. Where a time zone is named by the metadata of a file, as in the `Arrow` and `ORC` formats, an abbreviation is not accepted, because another program can mean another time zone by it. The same holds for the `TZ` environment variable, where a text like `UTC+3` is a POSIX specification.
 
 ## Examples {#examples}
 
@@ -162,8 +238,8 @@ ENGINE = TinyLog;
 
 ```sql
 -- Parse DateTime
--- - from string,
--- - from integer interpreted as number of seconds since 1970-01-01.
+-- - from a string,
+-- - from a number interpreted as the number of seconds since 1970-01-01 (a fractional part is truncated to whole seconds).
 INSERT INTO dt VALUES ('2019-01-01 00:00:00', 1), (1546300800, 2);
 
 SELECT * FROM dt;
@@ -176,7 +252,7 @@ SELECT * FROM dt;
 └─────────────────────┴──────────┘
 ```
 
-- When inserting datetime as an integer, it is treated as Unix Timestamp (UTC). `1546300800` represents `'2019-01-01 00:00:00'` UTC. However, as `timestamp` column has `Asia/Istanbul` (UTC+3) timezone specified, when outputting as string the value will be shown as `'2019-01-01 03:00:00'`
+- When inserting datetime as a number, it is treated as a Unix Timestamp (UTC) in seconds. `1546300800` represents `'2019-01-01 00:00:00'` UTC. However, as `timestamp` column has `Asia/Istanbul` (UTC+3) timezone specified, when outputting as string the value will be shown as `'2019-01-01 03:00:00'`. A number with a fractional or exponent part is accepted as well and truncated to whole seconds, consistent with `CAST`, `toDateTime` and the `Values` format. (Before version 26.8, such a fractional or exponent number in the `JSON` and `Values`/`Quoted` input paths — the latter covering every format that parses fields with the `Quoted` escaping rule: `Values`, `MySQLDump`, and `Template`/`CustomSeparated`/`Regexp` configured with `Quoted` field escaping — was not accepted by the streaming parser; set `input_format_read_datetime_number_as_raw_value = 1` to restore that. In the `Values` format itself such a literal still worked — and keeps working in compatibility mode — through the SQL-expression fallback, which reads it as a number of seconds. In `JSONExtract` and the `JSON` data type a fractional value is parsed through `Float64`, so a value near a whole-second boundary can round to the adjacent second, unlike the row input formats which truncate the original text exactly. The tab-separated, CSV and other escaped text formats are not governed by this setting.)
 - When inserting string value as datetime, it is treated as being in column timezone. `'2019-01-01 00:00:00'` will be treated as being in `Asia/Istanbul` timezone and saved as `1546290000`.
 
 **2.** Filtering on `DateTime` values
@@ -251,7 +327,7 @@ Time shifts for multiple days. Some pacific islands changed their timezone offse
 
 ClickHouse's DateTime type with time zones can exhibit unexpected behavior during Daylight Saving Time (DST) transitions, particularly when:
 
-- [`date_time_output_format`](../../operations/settings/settings-formats.md#date_time_output_format) is set to `simple`.
+- [`date_time_output_format`](/reference/settings/formats/date-time#date_time_output_format) is set to `simple`.
 - Clocks move backward ("Fall Back"), causing a one-hour overlap.
 - Clocks move forward ("Spring Forward"), causing a one-hour gap.
 
@@ -290,15 +366,15 @@ In this case, ClickHouse shifts the non-existent time `2023-03-26 01:30:00` back
 
 ## See Also {#see-also}
 
-- [Type conversion functions](../../sql-reference/functions/type-conversion-functions.md)
-- [Functions for working with dates and times](../../sql-reference/functions/date-time-functions.md)
-- [Functions for working with arrays](../../sql-reference/functions/array-functions.md)
-- [The `date_time_input_format` setting](../../operations/settings/settings-formats.md#date_time_input_format)
-- [The `date_time_output_format` setting](../../operations/settings/settings-formats.md#date_time_output_format)
-- [The `timezone` server configuration parameter](../../operations/server-configuration-parameters/settings.md#timezone)
-- [The `session_timezone` setting](../../operations/settings/settings.md#session_timezone)
-- [Operators for working with dates and times](../../sql-reference/operators#operators-for-working-with-dates-and-times)
-- [The `Date` data type](../../sql-reference/data-types/date.md)
+- [Type conversion functions](/reference/functions/regular-functions/type-conversion-functions)
+- [Functions for working with dates and times](/reference/functions/regular-functions/date-time-functions)
+- [Functions for working with arrays](/reference/functions/regular-functions/array-functions)
+- [The `date_time_input_format` setting](/reference/settings/formats/date-time#date_time_input_format)
+- [The `date_time_output_format` setting](/reference/settings/formats/date-time#date_time_output_format)
+- [The `timezone` server configuration parameter](/reference/settings/server-settings/settings/other#timezone)
+- [The `session_timezone` setting](/reference/settings/session-settings/other#session_timezone)
+- [Operators for working with dates and times](/reference/operators/index#operators-for-working-with-dates-and-times)
+- [The `Date` data type](/reference/data-types/date)
 )DOCS_MD",
             .syntax = "DateTime([timezone])",
             .related = {"DateTime64", "Date"},
@@ -327,7 +403,7 @@ Default value: 3 (milliseconds).
 DateTime64(precision, [timezone])
 ```
 
-Internally, stores data as a number of 'ticks' since epoch start (1970-01-01 00:00:00 UTC) as Int64. The tick resolution is determined by the precision parameter. Additionally, the `DateTime64` type can store time zone that is the same for the entire column, that affects how the values of the `DateTime64` type values are displayed in text format and how the values specified as strings are parsed ('2020-01-01 05:00:01.000'). The time zone is not stored in the rows of the table (or in resultset), but is stored in the column metadata. See details in [DateTime](../../sql-reference/data-types/datetime.md).
+Internally, stores data as a number of 'ticks' since epoch start (1970-01-01 00:00:00 UTC) as Int64. The tick resolution is determined by the precision parameter. Additionally, the `DateTime64` type can store time zone that is the same for the entire column, that affects how the values of the `DateTime64` type values are displayed in text format and how the values specified as strings are parsed ('2020-01-01 05:00:01.000'). The time zone is not stored in the rows of the table (or in resultset), but is stored in the column metadata. See details in [DateTime](/reference/data-types/datetime).
 
 Supported range of values: \[0000-01-01 00:00:00, 9999-12-31 23:59:59.999999999\]
 
@@ -349,14 +425,14 @@ ENGINE = MergeTree;
 ```
 
 ```sql
--- Parse DateTime
--- - from an integer interpreted as the number of milliseconds (because of precision 3) since 1970-01-01,
--- - from a decimal interpreted as the number of seconds before the decimal part, and based on the precision after the decimal point,
+-- Parse DateTime64
+-- - from an integer interpreted as the number of seconds since 1970-01-01 (like DateTime),
+-- - from a decimal interpreted as the number of seconds, the fractional part giving sub-second precision,
 -- - from a string.
 
 INSERT INTO dt64
 VALUES
-(1546300800123, 1),
+(1546300800, 1),
 (1546300800.123, 2),
 ('2019-01-01 00:00:00', 3);
 
@@ -365,13 +441,13 @@ SELECT * FROM dt64;
 
 ```text
 ┌───────────────timestamp─┬─event_id─┐
-│ 2019-01-01 03:00:00.123 │        1 │
+│ 2019-01-01 03:00:00.000 │        1 │
 │ 2019-01-01 03:00:00.123 │        2 │
 │ 2019-01-01 00:00:00.000 │        3 │
 └─────────────────────────┴──────────┘
 ```
 
-- When inserting datetime as an integer, it is treated as an appropriately scaled Unix Timestamp (UTC). `1546300800000` (with precision 3) represents `'2019-01-01 00:00:00'` UTC. However, as `timestamp` column has `Asia/Istanbul` (UTC+3) timezone specified, when outputting as a string the value will be shown as `'2019-01-01 03:00:00'`. Inserting datetime as a decimal will treat it similarly as an integer, except the value before the decimal point is the Unix Timestamp up to and including the seconds, and after the decimal point will be treated as the precision.
+- When inserting datetime as a number, it is treated as a Unix Timestamp (UTC) in seconds, like `DateTime`. `1546300800` represents `'2019-01-01 00:00:00'` UTC. However, as `timestamp` column has `Asia/Istanbul` (UTC+3) timezone specified, when outputting as a string the value will be shown as `'2019-01-01 03:00:00'`. Inserting a number with a fractional part works the same way: the part before the decimal point is the Unix Timestamp in seconds and the part after it provides sub-second precision according to the column's precision. (Before version 26.8, a bare unquoted integer in the `JSON` and `Values`/`Quoted` input paths — the latter covering every format that parses fields with the `Quoted` escaping rule: `Values`, `MySQLDump`, and `Template`/`CustomSeparated`/`Regexp` configured with `Quoted` field escaping — was instead interpreted as the raw underlying value at the column precision, so `1546300800000` at precision 3 meant `'2019-01-01 00:00:00'`. To restore the previous behavior in these paths, set `input_format_read_datetime_number_as_raw_value = 1` (or `SET compatibility = '26.7'`); this also affects the `JSONExtract` function and the `JSON` data type. The compatibility setting governs only a bare integer: in the `Values` format a fractional number, which the legacy streaming parser rejects, falls back to SQL expression evaluation and is read as seconds — the same as in versions before 26.8. In `JSONExtract` and the `JSON` data type a fractional value is parsed through `Float64`, so a timestamp with more digits than `Float64` preserves can round to the adjacent value, unlike the row input formats which parse the original text exactly. The tab-separated, CSV and other escaped text input formats are not governed by this setting and keep their existing interpretation of an unquoted number: a large value is read as ticks.)
 - When inserting string value as datetime, it is treated as being in column timezone. `'2019-01-01 00:00:00'` will be treated as being in `Asia/Istanbul` timezone and stored as `1546290000000`.
 
 2. Filtering on `DateTime64` values
@@ -399,8 +475,8 @@ SELECT * FROM dt64 WHERE timestamp = toDateTime64(1546300800.123, 3);
 └─────────────────────────┴──────────┘
 ```
 
-Contrary to inserting, the `toDateTime64` function will treat all values as the decimal variant, so precision needs to
-be given after the decimal point.
+As with inserting a number, the `toDateTime64` function treats a numeric argument as a number of seconds, so sub-second
+precision needs to be given after the decimal point.
 
 3. Getting a time zone for a `DateTime64`-type value:
 
@@ -433,15 +509,15 @@ FROM dt64;
 
 **See Also**
 
-- [Type conversion functions](../../sql-reference/functions/type-conversion-functions.md)
-- [Functions for working with dates and times](../../sql-reference/functions/date-time-functions.md)
-- [The `date_time_input_format` setting](../../operations/settings/settings-formats.md#date_time_input_format)
-- [The `date_time_output_format` setting](../../operations/settings/settings-formats.md#date_time_output_format)
-- [The `timezone` server configuration parameter](../../operations/server-configuration-parameters/settings.md#timezone)
-- [The `session_timezone` setting](../../operations/settings/settings.md#session_timezone)
-- [Operators for working with dates and times](../../sql-reference/operators/index.md#operators-for-working-with-dates-and-times)
-- [`Date` data type](../../sql-reference/data-types/date.md)
-- [`DateTime` data type](../../sql-reference/data-types/datetime.md)
+- [Type conversion functions](/reference/functions/regular-functions/type-conversion-functions)
+- [Functions for working with dates and times](/reference/functions/regular-functions/date-time-functions)
+- [The `date_time_input_format` setting](/reference/settings/formats/date-time#date_time_input_format)
+- [The `date_time_output_format` setting](/reference/settings/formats/date-time#date_time_output_format)
+- [The `timezone` server configuration parameter](/reference/settings/server-settings/settings/other#timezone)
+- [The `session_timezone` setting](/reference/settings/session-settings/other#session_timezone)
+- [Operators for working with dates and times](/reference/operators/index#operators-for-working-with-dates-and-times)
+- [`Date` data type](/reference/data-types/date)
+- [`DateTime` data type](/reference/data-types/datetime)
 )DOCS_MD",
             .syntax = "DateTime64(precision, [timezone])",
             .related = {"DateTime"},
@@ -453,7 +529,7 @@ FROM dt64;
 static DataTypePtr createTime(const ASTPtr & arguments)
 {
     if (!arguments || arguments->children.empty())
-        return std::make_shared<DataTypeTime>();
+        return make_intrusive<DataTypeTime>();
 
     const auto scale = getArgument<UInt64, ArgumentKind::Optional>(arguments, 0, "scale", "Time");
     const auto timezone = getArgument<String, ArgumentKind::Optional>(arguments, scale ? 1 : 0, "timezone", "Time");
@@ -469,15 +545,15 @@ static DataTypePtr createTime(const ASTPtr & arguments)
 
     /// If scale is defined, the data type is Time when scale = 0 otherwise the data type is Time64
     if (scale && scale.value() != 0)
-        return std::make_shared<DataTypeTime64>(scale.value());
+        return make_intrusive<DataTypeTime64>(static_cast<UInt32>(scale.value()));
 
-    return std::make_shared<DataTypeTime>();
+    return make_intrusive<DataTypeTime>();
 }
 
 static DataTypePtr createTime64(const ASTPtr & arguments)
 {
     if (!arguments || arguments->children.empty())
-        return std::make_shared<DataTypeTime64>(DataTypeTime64::default_scale);
+        return make_intrusive<DataTypeTime64>(DataTypeTime64::default_scale);
 
     if (arguments->children.size() > 2)
         throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH,
@@ -491,7 +567,7 @@ static DataTypePtr createTime64(const ASTPtr & arguments)
             ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
             "Specifying timezone for Time64 type is not allowed");
 
-    return std::make_shared<DataTypeTime64>(scale);
+    return make_intrusive<DataTypeTime64>(static_cast<UInt32>(scale));
 }
 
 void registerDataTypeTime(DataTypeFactory & factory)
@@ -607,7 +683,7 @@ SELECT CAST('14:30:25' AS Time) AS column, toTypeName(column) AS type
 
 ## Addition with Date {#addition-with-date}
 
-A [Time](time.md) value can be added to a [Date](date.md) or [Date32](date32.md) value to produce a [DateTime](datetime.md) or [DateTime64](datetime64.md):
+A [Time](/reference/data-types/time) value can be added to a [Date](/reference/data-types/date) or [Date32](/reference/data-types/date32) value to produce a [DateTime](/reference/data-types/datetime) or [DateTime64](/reference/data-types/datetime64):
 
 ```sql
 SET use_legacy_to_time = 0;
@@ -620,19 +696,19 @@ SELECT toDate('2024-07-15') + toTime('14:30:25') as datetime;
 └─────────────────────┘
 ```
 
-See [Date and Time Addition](../operators/index.md#date-time-addition) for details on all supported combinations and result types.
+See [Date and Time Addition](/reference/operators/index#date-time-addition) for details on all supported combinations and result types.
 
 ## See Also {#see-also}
 
-- [Type conversion functions](../functions/type-conversion-functions.md)
-- [Functions for working with dates and times](../functions/date-time-functions.md)
-- [Functions for working with arrays](../functions/array-functions.md)
-- [The `date_time_input_format` setting](../../operations/settings/settings-formats.md#date_time_input_format)
-- [The `date_time_output_format` setting](../../operations/settings/settings-formats.md#date_time_output_format)
-- [The `timezone` server configuration parameter](../../operations/server-configuration-parameters/settings.md#timezone)
-- [The `session_timezone` setting](../../operations/settings/settings.md#session_timezone)
-- [The `DateTime` data type](datetime.md)
-- [The `Date` data type](date.md)
+- [Type conversion functions](/reference/functions/regular-functions/type-conversion-functions)
+- [Functions for working with dates and times](/reference/functions/regular-functions/date-time-functions)
+- [Functions for working with arrays](/reference/functions/regular-functions/array-functions)
+- [The `date_time_input_format` setting](/reference/settings/formats/date-time#date_time_input_format)
+- [The `date_time_output_format` setting](/reference/settings/formats/date-time#date_time_output_format)
+- [The `timezone` server configuration parameter](/reference/settings/server-settings/settings/other#timezone)
+- [The `session_timezone` setting](/reference/settings/session-settings/other#session_timezone)
+- [The `DateTime` data type](/reference/data-types/datetime)
+- [The `Date` data type](/reference/data-types/date)
 )DOCS_MD",
             .syntax = "Time",
             .related = {"Time64", "DateTime"},
@@ -657,7 +733,7 @@ The tick resolution is determined by the `precision` parameter.
 Time zones are not supported: specifying a time zone with `Time64` will throw an error.
 
 Unlike `DateTime64`, `Time64` does not store a date component.
-See also [`Time`](../../sql-reference/data-types/time.md).
+See also [`Time`](/reference/data-types/time).
 
 Text representation range: [-999:59:59.000, 999:59:59.999] for `precision = 3`. In general, the minimum is `-999:59:59` and the maximum is `999:59:59` with up to `precision` fractional digits (for `precision = 9`, the minimum is `-999:59:59.999999999`).
 
@@ -753,7 +829,7 @@ SELECT CAST('14:30:25.250' AS Time64(3)) AS column, toTypeName(column) AS type;
 
 ## Addition with Date {#addition-with-date}
 
-A [Time64](time64.md) value can be added to a [Date](date.md) or [Date32](date32.md) value to produce a [DateTime64](datetime64.md) with the same scale as the `Time64`:
+A [Time64](/reference/data-types/time64) value can be added to a [Date](/reference/data-types/date) or [Date32](/reference/data-types/date32) value to produce a [DateTime64](/reference/data-types/datetime64) with the same scale as the `Time64`:
 
 ```sql
 SET use_legacy_to_time = 0;
@@ -766,20 +842,20 @@ SELECT toDate('2024-07-15') + toTime64('14:30:25.123456', 6) AS dt, toTypeName(d
 └────────────────────────────┴────────────────┘
 ```
 
-See [Date and Time Addition](../operators/index.md#date-time-addition) for details on all supported combinations and result types.
+See [Date and Time Addition](/reference/operators/index#date-time-addition) for details on all supported combinations and result types.
 
 **See Also**
 
-- [Type conversion functions](../../sql-reference/functions/type-conversion-functions.md)
-- [Functions for working with dates and times](../../sql-reference/functions/date-time-functions.md)
-- [The `date_time_input_format` setting](../../operations/settings/settings-formats.md#date_time_input_format)
-- [The `date_time_output_format` setting](../../operations/settings/settings-formats.md#date_time_output_format)
-- [The `timezone` server configuration parameter](../../operations/server-configuration-parameters/settings.md#timezone)
-- [The `session_timezone` setting](../../operations/settings/settings.md#session_timezone)
-- [Operators for working with dates and times](../../sql-reference/operators/index.md#operators-for-working-with-dates-and-times)
-- [`Date` data type](../../sql-reference/data-types/date.md)
-- [`Time` data type](../../sql-reference/data-types/time.md)
-- [`DateTime` data type](../../sql-reference/data-types/datetime.md)
+- [Type conversion functions](/reference/functions/regular-functions/type-conversion-functions)
+- [Functions for working with dates and times](/reference/functions/regular-functions/date-time-functions)
+- [The `date_time_input_format` setting](/reference/settings/formats/date-time#date_time_input_format)
+- [The `date_time_output_format` setting](/reference/settings/formats/date-time#date_time_output_format)
+- [The `timezone` server configuration parameter](/reference/settings/server-settings/settings/other#timezone)
+- [The `session_timezone` setting](/reference/settings/session-settings/other#session_timezone)
+- [Operators for working with dates and times](/reference/operators/index#operators-for-working-with-dates-and-times)
+- [`Date` data type](/reference/data-types/date)
+- [`Time` data type](/reference/data-types/time)
+- [`DateTime` data type](/reference/data-types/datetime)
 )DOCS_MD",
             .syntax = "Time64(precision)",
             .related = {"Time"},

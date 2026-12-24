@@ -26,7 +26,7 @@ public:
         return std::make_shared<ProjectionIndexCommitOrder>();
     }
 
-    String getName() const override { return name; }
+    [[nodiscard]] String getName() const override { return name; }
 
     void fillProjectionDescription(
         ProjectionDescription & result,
@@ -40,6 +40,7 @@ public:
         const ProjectionDescription & projection_desc,
         const Block & block,
         UInt64 starting_offset,
+        const StorageInMemoryMetadata & table_metadata,
         ContextPtr context,
         const IColumnPermutation * perm_ptr) const override;
 };
