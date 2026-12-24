@@ -106,4 +106,16 @@ std::unique_ptr<IPostingListBlockCodec> createPostingListBlockCodec(IPostingList
     throw Exception(ErrorCodes::LOGICAL_ERROR, "Unknown posting list codec type: {}", static_cast<int>(type));
 }
 
+void checkPostingListRowIdsOrder(std::span<const uint32_t> row_ids, uint32_t base, bool is_first_block)
+{
+    chassert(!row_ids.empty());
+
+    bool increasing = is_first_block ? row_ids[0] >= base : row_ids[0] > base;
+    for (size_t i = 1; i < row_ids.size(); ++i)
+        increasing &= row_ids[i] > row_ids[i - 1];
+
+    if (!increasing)
+        throw Exception(ErrorCodes::CORRUPTED_DATA, "Corrupted data: row ids of a posting list block do not strictly increase from {}", base);
+}
+
 }

@@ -25,6 +25,11 @@ class IFactoryWithAliases : public IHints<2>
 protected:
     using Value = ValueType;
 
+    std::unordered_map<String, String> case_insensitive_name_mapping{};
+
+public:
+    /// Resolve an alias to the name its target was registered under, or return `name`
+    /// unchanged when it is not an alias.
     String getAliasToOrName(const String & name) const
     {
         if (aliases.contains(name))
@@ -34,9 +39,6 @@ protected:
         return name;
     }
 
-    std::unordered_map<String, String> case_insensitive_name_mapping{};
-
-public:
     /// For compatibility with SQL, it's possible to specify that certain function name is case insensitive.
     enum Case
     {
@@ -111,7 +113,7 @@ public:
 
     bool hasNameOrAlias(const String & name) const
     {
-        return getMap().contains(name) || getCaseInsensitiveMap().contains(name) || isAlias(name);
+        return getMap().contains(name) || isAlias(name) || isCaseInsensitive(name);
     }
 
     /// Return the canonical name (the name used in registration) if it's different from `name`.

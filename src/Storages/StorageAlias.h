@@ -48,6 +48,12 @@ public:
     /// An empty `column_name` represents table-level access.
     bool isTargetTableGranted(ContextPtr query_context, AccessType access_type, const String & column_name) const;
 
+    /// Throws `ACCESS_DENIED` if `storage` is an `Alias` and `access_type` is not granted on its target,
+    /// since its metadata is its target's. Covers the alias's own target only, like `isTargetTableGranted`.
+    /// Does nothing for any other storage.
+    static void checkTargetGrantedIfAlias(
+        const StoragePtr & storage, const ContextPtr & query_context, AccessType access_type, const StorageID & table_id);
+
     /// Returns the database and table names of every table this alias resolves through, in order, i.e. the whole
     /// chain when the target is itself an Alias. The chain stops at a cycle or at a target that does not exist.
     std::vector<std::pair<String, String>> getTargetChain() const;

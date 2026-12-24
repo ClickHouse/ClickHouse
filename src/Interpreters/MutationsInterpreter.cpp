@@ -126,13 +126,8 @@ bool shouldUseAnalyzerForMutations(const ContextPtr & context)
 
 }
 
-/// A mutation command's predicate and `UPDATE` expressions are stored as serialized SQL text and
-/// re-parsed on execution. Re-parsing resets any set-operation nodes (`UNION`/`INTERSECT`/`EXCEPT`)
-/// to their un-normalized form (`union_mode` becomes `UNION_DEFAULT` and the `is_normalized` flag is
-/// lost), which the analyzer rejects with "UNION mode UNION_DEFAULT must be normalized". Re-run the
-/// same normalization that `executeQuery` applies to top-level queries so set operators work inside
-/// mutations. The serialized text always carries explicit modes, so the `*_default_mode` fallbacks
-/// are not reached in practice; passing the current context settings just mirrors `executeQuery`.
+/// Stored SQL text always carries explicit modes, so the `*_default_mode` fallbacks are not reached in
+/// practice; passing the current context settings just mirrors `executeQuery`.
 void normalizeSetOperations(ASTPtr & ast, const ContextPtr & context)
 {
     const auto & settings = context->getSettingsRef();
@@ -1652,6 +1647,25 @@ void MutationsInterpreter::prepare(bool dry_run)
     /// the freshly written value of the column it depends on.
     emit_materialized_recompute_stages(patch_affected_materialized);
 
+    /// A part rebuilds a broken projection and a missing commit-order projection in every mutation, so it has to read their columns.
+    /// The interpreter that applies mutations on the fly for a read does not recalculate dependencies and writes nothing.
+    if (source.isMutatingDataPart() && settings.recalculate_dependencies_of_updated_columns)
+    {
+        for (const auto & projection : projections_desc)
+        {
+            if (source.hasBrokenProjection(projection.name))
+                LOG_DEBUG(logger, "Will rebuild broken projection {}", projection.name);
+            else if (!source.hasProjection(projection.name) && (projection.with_block_number || projection.with_block_offset))
+                LOG_DEBUG(logger, "Will rebuild commit-order projection {}", projection.name);
+            else
+                continue;
+
+            for (const auto & column : projection.required_columns)
+                dependencies.emplace(column, ColumnDependency::PROJECTION);
+            materialized_projections.insert(projection.name);
+        }
+    }
+
     /// We care about affected indices and projections because we also need to rewrite them
     /// when one of index columns updated or filtered with delete.
     /// The same about columns, that are needed for calculation of TTL expressions.
@@ -1768,20 +1782,7 @@ void MutationsInterpreter::prepare(bool dry_run)
     {
         if (!source.hasProjection(projection.name))
         {
-            if (projection.with_block_number || projection.with_block_offset)
-            {
-                LOG_DEBUG(logger, "Will rebuild commit-order projection {}", projection.name);
-                materialized_projections.insert(projection.name);
-            }
-
-            continue;
-        }
-
-        /// Always rebuild broken projections.
-        if (source.hasBrokenProjection(projection.name))
-        {
-            LOG_DEBUG(logger, "Will rebuild broken projection {}", projection.name);
-            materialized_projections.insert(projection.name);
+            /// A missing commit-order projection is rebuilt above.
             continue;
         }
 

@@ -68,7 +68,7 @@ public:
         paths = {path};
         setPathForRead(path);
     }
-    const String & getRawURI() const override { return raw_url; }
+    [[nodiscard]] String getRawURI() const override { return raw_url; }
 
     bool supportsPartialPathPrefix() const override { return false; }
 

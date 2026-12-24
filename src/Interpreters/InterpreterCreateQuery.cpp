@@ -41,6 +41,7 @@
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTFunctionWithKeyValueArguments.h>
 #include <Parsers/ASTIdentifier.h>
+#include <Parsers/ASTTablesInSelectQuery.h>
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTIndexDeclaration.h>
 #include <Parsers/ASTInsertQuery.h>
@@ -109,6 +110,7 @@
 #include <Compression/CompressionFactory.h>
 
 #include <Interpreters/InterpreterDropQuery.h>
+#include <Interpreters/MutationsInterpreter.h>
 #include <Interpreters/QueryLog.h>
 #include <Interpreters/QueryMetadataCache.h>
 #include <Interpreters/FunctionNameNormalizer.h>
@@ -845,6 +847,82 @@ ConstraintsDescription InterpreterCreateQuery::getConstraintsDescription(
     return ConstraintsDescription{constraints_data};
 }
 
+namespace
+{
+
+/// A table function that cannot be persisted because of whose access rights it would be executed with (see
+/// `ITableFunction::dependsOnCurrentUserGrants`) cannot be persisted at any nesting depth: the outermost one is refused
+/// through `canBeUsedToCreateTable`, but the same function nested in an argument of another table function, e.g.
+/// `remote(..., viewExplain(...))`, would be persisted along with it. The same carrier exists in a table engine definition:
+/// the `Remote` and `RemoteSecure` engines store a table function target, so the veto is applied to the engine arguments
+/// as well.
+void throwIfTableFunctionsDependOnCurrentUserGrants(const IAST & ast, const ContextPtr & context, bool is_table_function_position);
+
+/// The arguments of a table function or of a table engine, where another table function may stand, e.g. `remote(..., f(...))`,
+/// also as the value of a named argument.
+void throwIfTableFunctionArgumentsDependOnCurrentUserGrants(const ASTFunction & function, const ContextPtr & context)
+{
+    if (!function.arguments)
+    {
+        return;
+    }
+    for (const auto & argument : function.arguments->children)
+    {
+        /// A named argument may hold a table function as well, e.g. `remote(named_collection, database = f(...))`.
+        const auto * named_argument = argument->as<ASTFunction>();
+        if (named_argument && named_argument->name == "equals" && named_argument->arguments
+            && named_argument->arguments->children.size() == 2)
+        {
+            throwIfTableFunctionsDependOnCurrentUserGrants(*named_argument->arguments->children[0], context, /* is_table_function_position = */ false);
+            throwIfTableFunctionsDependOnCurrentUserGrants(*named_argument->arguments->children[1], context, /* is_table_function_position = */ true);
+            continue;
+        }
+        throwIfTableFunctionsDependOnCurrentUserGrants(*argument, context, /* is_table_function_position = */ true);
+    }
+}
+
+/// Only a function at a position of a table function is one: in a `FROM` clause or as a table function argument of a table
+/// function. Elsewhere, e.g. in the projection of the query of `view`, a function of the same name is an ordinary function,
+/// such as a SQL UDF.
+void throwIfTableFunctionsDependOnCurrentUserGrants(const IAST & ast, const ContextPtr & context, bool is_table_function_position)
+{
+    if (const auto * function = ast.as<ASTFunction>(); function && is_table_function_position)
+    {
+        if (const auto nested_table_function = TableFunctionFactory::instance().tryGet(function->name, context))
+        {
+            if (nested_table_function->dependsOnCurrentUserGrants())
+            {
+                throw Exception(
+                    ErrorCodes::BAD_ARGUMENTS,
+                    "Table function '{}' cannot be used to create a table, neither directly nor nested in another table "
+                    "function or in a table engine argument",
+                    function->name);
+            }
+            throwIfTableFunctionArgumentsDependOnCurrentUserGrants(*function, context);
+            return;
+        }
+    }
+
+    const auto * table_expression = ast.as<ASTTableExpression>();
+    for (const auto & child : ast.children)
+    {
+        const bool is_table_function = table_expression && child.get() == table_expression->table_function.get();
+        throwIfTableFunctionsDependOnCurrentUserGrants(*child, context, is_table_function);
+    }
+}
+
+void throwIfNestedTableFunctionDependsOnCurrentUserGrants(const ASTPtr & ast, const ContextPtr & context)
+{
+    /// The outermost function, a table function or a table engine, is checked by the caller.
+    if (const auto * function = ast->as<ASTFunction>())
+    {
+        throwIfTableFunctionArgumentsDependOnCurrentUserGrants(*function, context);
+        return;
+    }
+    throwIfTableFunctionsDependOnCurrentUserGrants(*ast, context, /* is_table_function_position = */ false);
+}
+
+}
 
 namespace
 {
@@ -2136,6 +2214,11 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
         getContext()->setSetting("cast_ipv4_ipv6_default_on_conversion_error", 1);
     }
 
+    /// Both a definition supplied to this interpreter directly (RESTORE re-parses one from a backup)
+    /// and one the branch above re-parsed from stored metadata arrive un-normalized: parsing fills
+    /// only `list_of_modes`, and the analyzer rejects `union_mode == UNION_DEFAULT`.
+    normalizeSetOperations(query_ptr, getContext());
+
     /// TODO throw exception if !create.attach_short_syntax && !create.attach_from_path && !internal
     if (!create.attach_short_syntax && create.attach_as_replicated.has_value())
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
@@ -2764,6 +2847,7 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
 
         if (!table_function->canBeUsedToCreateTable())
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Table function '{}' cannot be used to create a table", table_function->getName());
+        throwIfNestedTableFunctionDependsOnCurrentUserGrants(table_function_ast, getContext());
 
         /// In case of CREATE AS table_function() query we should use global context
         /// in storage creation because there will be no query context on server startup
@@ -2778,6 +2862,12 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
     }
     else
     {
+        /// A table engine can carry a table function target of its own: `ENGINE = Remote(..., f(...))` stores `f` and
+        /// resolves it later, so the same veto that the `AS <table function>` path applies must hold here. Definitions
+        /// loaded back from metadata are not checked again, so a table that predates this check still attaches.
+        if (create.storage && create.storage->engine && !isLoadingFromExistingMetadata(mode) && !create.attach_short_syntax)
+            throwIfNestedTableFunctionDependsOnCurrentUserGrants(create.storage->engine->ptr(), getContext());
+
         res = StorageFactory::instance().get(create,
             data_path,
             getContext(),
@@ -3853,10 +3943,10 @@ BlockIO InterpreterCreateQuery::execute()
         if (is_create_database || on_cluster_version < DDLLogEntry::NORMALIZE_CREATE_ON_INITIATOR_VERSION)
         {
             /// Authorize here: this is the last point that still runs as the real user, and worker legs
-            /// run with no user by default.
+            /// run with no user by default. The hosts get the authorized chain in the query and read only it.
             if (is_create_database && create.storage && create.storage->engine
                 && create.storage->engine->name == "Backup" && create.storage->engine->arguments)
-                DatabaseBackup::parseAndAuthorizeLocator(create.storage->engine->arguments->children, getContext());
+                DatabaseBackup::pinBackupChain(*create.storage, DatabaseBackup::parseAndAuthorizeLocator(*create.storage, getContext()));
 
             if (!is_create_database)
                 checkDictionaryEngineAccess(create);

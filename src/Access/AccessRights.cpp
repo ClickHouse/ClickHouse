@@ -114,14 +114,16 @@ namespace
                 size_t count_elements_with_diff_columns = sorted.countElementsWithDifferenceInColumnOnly(i);
                 if (count_elements_with_diff_columns == 1)
                 {
-                    const auto & element = sorted[i];
+                    auto element = sorted[i];
+                    /// Not written: deprecated source privileges parse back as `READ, WRITE`, and `READ, WRITE ON *` implies them.
+                    const AccessFlags deprecated_source_flags = AccessFlags::allDeprecatedSourceFlags();
+                    element.access_flags -= deprecated_source_flags;
                     if (element.access_flags)
                     {
                         /// Keep `ALL` as one element: every version parses it, unlike a list of this version's access types.
-                        const bool all_granted = element.access_flags.contains(AccessFlags::allFlags());
-                        if (all_granted)
+                        if (element.access_flags.contains(AccessFlags::allFlags() - deprecated_source_flags))
                         {
-                            /// Easy case: one Element is converted to one AccessRightsElement.
+                            element.access_flags = AccessFlags::allFlags();
                             res.emplace_back(element.getResult());
                         }
                         else

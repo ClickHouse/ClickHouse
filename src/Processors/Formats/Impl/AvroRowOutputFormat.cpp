@@ -34,6 +34,7 @@
 #include <NodeImpl.hh>
 #include <Schema.hh>
 #include <Common/re2.h>
+#include <Common/checkStackSize.h>
 
 namespace DB
 {
@@ -112,6 +113,8 @@ AvroSerializer::SchemaWithSerializeFn createBigIntegerSchemaWithSerializeFn(cons
 }
 AvroSerializer::SchemaWithSerializeFn AvroSerializer::createSchemaWithSerializeFn(const DataTypePtr & data_type, size_t & type_name_increment, const String & column_name, const String & column_path)
 {
+    checkStackSize();
+
     ++type_name_increment;
 
     switch (data_type->getTypeId())

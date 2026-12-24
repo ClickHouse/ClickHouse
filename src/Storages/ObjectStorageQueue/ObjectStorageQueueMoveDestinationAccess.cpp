@@ -76,8 +76,7 @@ AccessRightsElements getMoveDestinationAccess(const SettingsChanges & changes, M
     /// Unfiltered on purpose: a move has no single destination path to match a filter against.
     /// For `after_processing`, the URL of the table is not known here either.
     /// For S3, the move writes keys built from `after_processing_move_prefix` and the source keys, and uses only
-    /// the bucket of the URI, not its key. For Azure, the `azureBlobStorage` function matches source filters against
-    /// the blob path (`StorageAzureConfiguration::getRawURI` returns `blob_path.path`).
+    /// the bucket of the URI, not its key.
     const auto source = getAccessSource(table_kind);
     AccessRightsElements res;
     res.emplace_back(AccessType::WRITE, AccessTypeObjects::toStringSource(source));
