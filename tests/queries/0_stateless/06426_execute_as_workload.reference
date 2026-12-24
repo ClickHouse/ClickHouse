@@ -1,0 +1,6 @@
+--- the default workload
+query slot: 0, cpu: 0
+--- the workload in the SETTINGS clause of the statement
+query slot: 1, cpu: 1
+--- the workload in the settings profile of the target user
+query slot: 1, cpu: 1

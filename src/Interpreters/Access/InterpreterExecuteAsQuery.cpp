@@ -1,18 +1,25 @@
 #include <Interpreters/Access/InterpreterExecuteAsQuery.h>
 
 #include <Access/AccessControl.h>
+#include <Access/ContextAccess.h>
 #include <Access/User.h>
 #include <Core/Settings.h>
 #include <Parsers/Access/ASTExecuteAsQuery.h>
 #include <Parsers/Access/ASTUserNameWithHost.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/InterpreterFactory.h>
+#include <Interpreters/InterpreterSetQuery.h>
 #include <Interpreters/QueryFlags.h>
 #include <Interpreters/executeQuery.h>
 
 
 namespace DB
 {
+
+namespace Setting
+{
+    extern const SettingsString workload;
+}
 
 namespace ErrorCodes
 {
@@ -107,6 +114,27 @@ namespace
         if (!database.empty() && database != context->getCurrentDatabase())
             context->setCurrentDatabase(database);
     }
+}
+
+
+std::optional<String> InterpreterExecuteAsQuery::getImpersonatedWorkload(const ASTExecuteAsQuery & query, ContextPtr outer_context)
+{
+    if (!query.subquery || !outer_context->getAccessControl().isImpersonateUserAllowed())
+        return {};
+
+    String target_user_name = query.target_user->as<const ASTUserNameWithHost &>().toString();
+    if (!outer_context->getAccessControl().find<User>(target_user_name) || !outer_context->getAccess()->isGranted(AccessType::IMPERSONATE, target_user_name))
+        return {};
+
+    /// The same context as in `execute`, with the settings that `executeQuery` applies from the statement.
+    /// A clone, because applying the settings of `CREATE` moves them out of the AST.
+    auto subquery_context = impersonateQueryContext(outer_context, target_user_name);
+    InterpreterSetQuery::applySettingsFromQuery(query.subquery->clone(), subquery_context);
+    String workload = subquery_context->getSettingsRef()[Setting::workload].value;
+
+    if (workload == outer_context->getSettingsRef()[Setting::workload].value)
+        return {};
+    return workload;
 }
 
 

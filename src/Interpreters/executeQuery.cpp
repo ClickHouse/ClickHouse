@@ -53,6 +53,7 @@
 #include <Parsers/ASTTransactionControl.h>
 #include <Parsers/ASTExplainQuery.h>
 #include <Parsers/Access/ASTExecuteAsQuery.h>
+#include <Interpreters/Access/InterpreterExecuteAsQuery.h>
 #include <Parsers/ASTAsterisk.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTSubquery.h>
@@ -3556,6 +3557,10 @@ static BlockIO executeQueryImpl(
             /// Before the workload classifier is acquired in insert: metadata queries are exempt from workload scheduling.
             if (out_ast && isMetadataQuery(*out_ast))
                 context->setMetadataQuery();
+            /// The statement of `EXECUTE AS` runs in the threads of this query, so the query takes its workload.
+            if (const auto * execute_as = out_ast ? out_ast->as<ASTExecuteAsQuery>() : nullptr; execute_as && !internal)
+                if (auto workload = InterpreterExecuteAsQuery::getImpersonatedWorkload(*execute_as, context))
+                    context->setSetting("workload", Field(*workload));
             /// processlist also has query masked now, to avoid secrets leaks though SHOW PROCESSLIST by other users.
             process_list_entry = context->getProcessList().insert(query_for_logging, normalized_query_hash, out_ast.get(), context, start_watch.getStart(), internal);
             context->setProcessListElement(process_list_entry->getQueryStatus());
