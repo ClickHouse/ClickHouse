@@ -1,6 +1,7 @@
-#include <Core/ProtocolDefines.h>
+#include <Core/QueryPlanProtocolDefines.h>
 #include <Core/Settings.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Core/SettingsQuirks.h>
 #include <DataTypes/TypeTree.h>
 #include <IO/Operators.h>
@@ -288,6 +289,37 @@ VectorWithMemoryTracking<IQueryPlanStep::ColumnsToSubcolumns> SortingStep::getNe
     auto needed_of_input = needed;
     std::erase_if(needed_of_input, [&](const auto & column) { return read.contains(output_header->getByPosition(column.first).name); });
     return {needed_of_input};
+}
+
+IQueryPlanStep::UnneededInputPositions SortingStep::getUnneededColumns(const VectorWithMemoryTracking<size_t> & unneeded_output_positions) const
+{
+    /// the sort finds its columns by name, so the first column of each name stays
+    const auto & header = *input_headers.front();
+    UnorderedSetWithMemoryTracking<size_t> read_positions;
+    for (const auto & name : limit_by_columns)
+        read_positions.insert(header.getPositionByName(name));
+    for (const auto * description : {&prefix_description, &result_description, &partition_by_description})
+        for (const auto & column : *description)
+            read_positions.insert(header.getPositionByName(column.column_name));
+
+    auto unneeded = unneeded_output_positions;
+    std::erase_if(unneeded, [&](size_t position) { return read_positions.contains(position); });
+    return {std::move(unneeded)};
+}
+
+IQueryPlanStep::RemoveUnusedColumnsResult
+SortingStep::removeUnusedColumns(const VectorWithMemoryTracking<size_t> & /*unneeded_output_positions*/, const VectorWithMemoryTracking<PrunedInput> & inputs)
+{
+    const auto & pruned = inputs.at(0);
+
+    RemoveUnusedColumnsResult result;
+    result.dropped_output_positions = pruned.dropped_positions;
+    result.step_changed = !blocksHaveEqualStructure(*input_headers.front(), *pruned.header);
+
+    if (result.step_changed)
+        updateInputHeader(pruned.header, 0);
+
+    return result;
 }
 
 void SortingStep::updateLimitByHint(

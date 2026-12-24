@@ -132,6 +132,7 @@ namespace DB
     PAUSEABLE(distributed_cache_temp_pause_before_read) \
     PAUSEABLE(distributed_cache_temp_pause_before_renewal_batch) \
     PAUSEABLE(distributed_cache_pause_after_request_header) \
+    PAUSEABLE(distributed_cache_server_pause_drop_cache) \
     REGULAR(distributed_cache_temp_renewal_due_soon) \
     ONCE(distributed_cache_fail_continue_read_request) \
     ONCE(distributed_cache_fail_choose_server) \
@@ -220,6 +221,7 @@ namespace DB
     ONCE(delta_lake_commit_fail_before_log_write) \
     ONCE(delta_lake_write_throw_before_commit) \
     PAUSEABLE_ONCE(query_metric_log_pause_before_finish) \
+    PAUSEABLE_ONCE(detach_permanently_pause_before_remove_dependencies) \
     PAUSEABLE_ONCE(replicated_table_remove_zk_before_get_children) \
     PAUSEABLE_ONCE(replicated_table_remove_zk_before_final_multi) \
     PAUSEABLE_ONCE(rmt_restore_replica_pause_before_metadata_version_raise) \
@@ -252,6 +254,7 @@ namespace DB
     ONCE(framing_pump_logs_throw) \
     ONCE(framing_exception_packet_throw) \
     ONCE(framing_throw_after_final_progress) \
+    ONCE(local_connection_receive_packet_throw) \
     ONCE(write_buffer_valid_utf8_finalize_throw) \
     ONCE(http_output_finalize_throw) \
     ONCE(http_push_delayed_results_throw) \
@@ -379,6 +382,8 @@ namespace DB
     ONCE(backup_from_snapshot_fail_before_progress_cleanup) \
     ONCE(backup_fail_writing_file) \
     ONCE(backup_fail_before_writing_metadata) \
+    ONCE(backup_fail_while_finalizing_archive) \
+    ONCE(backup_fail_before_removing_lock_file) \
     ONCE(backup_fail_after_writing_encryption_config) \
     ONCE(backup_fail_lock_file_check_after_creation) \
     ONCE(backup_fail_lock_file_removal) \
@@ -445,6 +450,7 @@ namespace DB
     PAUSEABLE_ONCE(mt_move_partition_pause_before_commit) \
     PAUSEABLE_ONCE(mt_drop_partition_pause_after_merges_stopped) \
     PAUSEABLE(mt_merge_selecting_task_pause_after_selection) \
+    PAUSEABLE_ONCE(mt_merge_selecting_task_pause_before_mutate_task) \
     PAUSEABLE_ONCE(mt_merge_task_pause_before_transaction_commit) \
     PAUSEABLE_ONCE(mt_pause_before_loading_outdated_part) \
     PAUSEABLE(mt_pause_before_loading_queued_outdated_part) \
@@ -542,6 +548,8 @@ namespace DB
     PAUSEABLE(transaction_rollback_pause_after_mark) \
     PAUSEABLE(version_metadata_store_pause_before_rename) \
     REGULAR(transaction_slow_resolve_removal_csn) \
+    PAUSEABLE(transaction_commit_pause_before_csn_cas) \
+    PAUSEABLE(kill_mutation_pause_after_transaction_resolve) \
     PAUSEABLE_ONCE(smt_merge_commit_pause_after_state_swap) \
     PAUSEABLE_ONCE(smt_metadata_update_pause_before_apply) \
     PAUSEABLE(mt_pause_before_register_mutation) \
@@ -612,6 +620,8 @@ namespace DB
     PAUSEABLE_ONCE(limit_by_transform_after_loop_pause) \
     PAUSEABLE_ONCE(limit_by_sorted_stream_transform_mid_loop_pause) \
     PAUSEABLE_ONCE(limit_by_transform_mid_loop_pause) \
+    PAUSEABLE(merge_sorting_transform_remerge_pause) \
+    PAUSEABLE(merge_sorter_cancel_pause) \
     PAUSEABLE_ONCE(totals_having_transform_pause) \
     PAUSEABLE_ONCE(totals_having_transform_drop_cancelled_chunk) \
     PAUSEABLE_ONCE(storage_url_pause_before_empty_file_probe) \

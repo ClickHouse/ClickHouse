@@ -18,7 +18,6 @@
 #include <Interpreters/ITokenizer.h>
 #include <Interpreters/TokenizerFactory.h>
 
-#include <absl/container/flat_hash_map.h>
 #include <boost/dynamic_bitset.hpp>
 
 namespace DB
