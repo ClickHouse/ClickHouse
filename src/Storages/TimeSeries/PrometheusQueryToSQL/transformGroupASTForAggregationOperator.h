@@ -17,4 +17,7 @@ ASTPtr transformGroupASTForAggregationOperator(
     MetricNameCount & metric_name_count,
     bool drop_metric_name);
 
+/// Whether transformGroupASTForAggregationOperator() keeps the metric name in the new group: only if `by` lists it.
+bool aggregationOperatorKeepsMetricName(const PrometheusQueryTree::AggregationOperator * operator_node);
+
 }
