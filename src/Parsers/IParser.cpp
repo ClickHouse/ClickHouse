@@ -1,6 +1,8 @@
 #include <Parsers/IParser.h>
 #include <cstring>
 #include <iostream>
+#include <Common/SetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
@@ -18,6 +20,7 @@ IParser::Pos & IParser::Pos::operator=(const IParser::Pos & rhs)
     max_depth = rhs.max_depth;
     backtracks = std::max(backtracks, rhs.backtracks);
     max_backtracks = rhs.max_backtracks;
+    in_column_named_from_lookahead = rhs.in_column_named_from_lookahead;
 
     if (rhs < *this)
     {
@@ -42,28 +45,31 @@ static bool intersects(T a_begin, T a_end, T b_begin, T b_end)
 }
 
 
-std::vector<HighlightedRange> expandHighlights(const std::set<HighlightedRange> & highlights)
+VectorWithMemoryTracking<HighlightedRange> expandHighlights(const SetWithMemoryTracking<HighlightedRange> & highlights)
 {
-    std::vector<HighlightedRange> result;
+    VectorWithMemoryTracking<HighlightedRange> result;
     result.reserve(highlights.size());
 
     for (const auto & range : highlights)
     {
         if (range.highlight != Highlight::string
             && range.highlight != Highlight::string_like
+            && range.highlight != Highlight::string_similar_to
             && range.highlight != Highlight::string_regexp)
         {
             result.push_back(range);
             continue;
         }
 
-        /// Split string/string_like/string_regexp into character-level sub-ranges.
+        /// Split string/string_like/string_similar_to/string_regexp into character-level sub-ranges.
         /// Backslash escape characters are highlighted in all string types.
-        /// Metacharacters are highlighted in string_like (%_) and string_regexp (|()^$.[]?*+{:-).
-        /// The logic matches Client/ClientBaseHelpers.cpp highlight().
+        /// Metacharacters are highlighted in string_like (%_), string_similar_to (%_|()[]?*+{}:-)
+        /// and string_regexp (|()^$.[]?*+{:-).
         const char * metacharacters = "";
         if (range.highlight == Highlight::string_like)
             metacharacters = "%_";
+        else if (range.highlight == Highlight::string_similar_to)
+            metacharacters = "%_|()[]?*+{}:-"; /// excluding regex's ^, $, and .
         else if (range.highlight == Highlight::string_regexp)
             metacharacters = "|()^$.[]?*+{:-";
 

@@ -1,9 +1,3 @@
-#if __has_include(<mysql.h>)
-#include <mysql.h>
-#else
-#include <mysql/mysql.h>
-#endif
-
 #include <mysqlxx/Connection.h>
 #include <mysqlxx/ResultBase.h>
 
@@ -11,20 +5,24 @@
 namespace mysqlxx
 {
 
-ResultBase::ResultBase(MYSQL_RES * res_, Connection * conn_, const Query * query_) : res(res_), conn(conn_), query(query_)
+ResultBase::ResultBase(Connection * conn_, const Query * query_) : conn(conn_), query(query_), fields(conn_->getFields())
 {
-    fields = mysql_fetch_fields(res);
-    num_fields = mysql_num_fields(res);
+}
+
+ResultBase::ResultBase(ResultBase && other) noexcept : conn(other.conn), query(other.query), fields(std::move(other.fields))
+{
+    other.conn = nullptr;
 }
 
 ResultBase::~ResultBase()
 {
-    mysql_free_result(res);
+    if (conn)
+        conn->skipResult();
 }
 
-MYSQL_FIELD & ResultBase::getField(size_t n) const
+const Field & ResultBase::getField(size_t n) const
 {
-    if (num_fields <= n)
+    if (fields.size() <= n)
         throw Exception(std::string("Unknown column position ") + std::to_string(n));
 
     return fields[n];
@@ -32,10 +30,7 @@ MYSQL_FIELD & ResultBase::getField(size_t n) const
 
 std::string ResultBase::getFieldName(size_t n) const
 {
-    if (num_fields <= n)
-        throw Exception(std::string("Unknown column position ") + std::to_string(n));
-
-    return fields[n].name;
+    return getField(n).name;
 }
 
 }

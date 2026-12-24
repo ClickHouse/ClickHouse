@@ -22,15 +22,15 @@ ColumnsDescription StorageSystemSettingsProfiles::getColumnsDescription()
 {
     return ColumnsDescription
     {
-        {"name", std::make_shared<DataTypeString>(), "Setting profile name."},
-        {"id", std::make_shared<DataTypeUUID>(), "Setting profile ID."},
-        {"storage", std::make_shared<DataTypeString>(), "Path to the storage of setting profiles. Configured in the `access_control_path` parameter."},
-        {"num_elements", std::make_shared<DataTypeUInt64>(), "Number of elements for this profile in the `system.settings_profile_elements` table."},
-        {"apply_to_all", std::make_shared<DataTypeUInt8>(), "Shows that the settings profile set for all roles and/or users."},
-        {"apply_to_list", std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()),
+        {"name", make_intrusive<DataTypeString>(), "Setting profile name."},
+        {"id", make_intrusive<DataTypeUUID>(), "Setting profile ID."},
+        {"storage", make_intrusive<DataTypeString>(), "Path to the storage of setting profiles. Configured in the `access_control_path` parameter."},
+        {"num_elements", make_intrusive<DataTypeUInt64>(), "Number of elements for this profile in the `system.settings_profile_elements` table."},
+        {"apply_to_all", make_intrusive<DataTypeUInt8>(), "Shows that the settings profile set for all roles and/or users."},
+        {"apply_to_list", make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()),
             "List of the roles and/or users to which the setting profile is applied."
         },
-        {"apply_to_except", std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()),
+        {"apply_to_except", make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()),
             "The setting profile is applied to all roles and/or users excepting of the listed ones."
         },
     };
@@ -71,12 +71,14 @@ void StorageSystemSettingsProfiles::fillData(MutableColumns & res_columns, Conte
         auto apply_to_ast = apply_to.toASTWithNames(access_control);
         column_apply_to_all.push_back(apply_to_ast->all);
 
-        for (const auto & role_name : apply_to_ast->names)
-            column_apply_to_list.insertData(role_name.data(), role_name.length());
+        if (apply_to_ast->names)
+            for (const auto & role_name : apply_to_ast->names->toStrings())
+                column_apply_to_list.insertData(role_name.data(), role_name.length());
         column_apply_to_list_offsets.push_back(column_apply_to_list.size());
 
-        for (const auto & role_name : apply_to_ast->except_names)
-            column_apply_to_except.insertData(role_name.data(), role_name.length());
+        if (apply_to_ast->except_names)
+            for (const auto & role_name : apply_to_ast->except_names->toStrings())
+                column_apply_to_except.insertData(role_name.data(), role_name.length());
         column_apply_to_except_offsets.push_back(column_apply_to_except.size());
     };
 
