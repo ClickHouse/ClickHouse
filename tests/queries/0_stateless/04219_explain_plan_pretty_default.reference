@@ -24,6 +24,5 @@ Expression (Project names)
       Expression ((Before ORDER BY + Projection))
         Filter (HAVING)
           Aggregating
-            Expression (Before GROUP BY)
-              Filter ((WHERE + Change column names to column identifiers))
-                ReadFromMergeTree (default.t_explain_default)
+            Filter ((WHERE + Change column names to column identifiers))
+              ReadFromMergeTree (default.t_explain_default)

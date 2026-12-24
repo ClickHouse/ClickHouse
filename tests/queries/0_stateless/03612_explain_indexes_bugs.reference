@@ -1,4 +1,4 @@
-Expression ((Project names + Projection))
+Expression (Project names)
   Filter ((WHERE + Change column names to column identifiers))
     ReadFromMergeTree (default.points)
     Indexes:
@@ -11,7 +11,7 @@ Expression ((Project names + Projection))
         Granules: 1/1
         Search Algorithm: generic exclusion search
       Ranges: 1
-Expression (((Project names + Projection) + (WHERE + Change column names to column identifiers)))
+Expression ((Project names + (WHERE + Change column names to column identifiers)))
   ReadFromMergeTree (default.points)
   Indexes:
     PrimaryKey
@@ -22,7 +22,7 @@ Expression (((Project names + Projection) + (WHERE + Change column names to colu
       Granules: 0/1
       Search Algorithm: generic exclusion search
     Ranges: 0
-Expression ((Project names + Projection))
+Expression (Project names)
   Filter ((WHERE + Change column names to column identifiers))
     ReadFromMergeTree (default.points)
     Indexes:
@@ -35,7 +35,7 @@ Expression ((Project names + Projection))
         Granules: 0/1
         Search Algorithm: generic exclusion search
       Ranges: 0
-Expression (((Project names + Projection) + (WHERE + Change column names to column identifiers)))
+Expression ((Project names + (WHERE + Change column names to column identifiers)))
   ReadFromMergeTree (default.points)
   Indexes:
     PrimaryKey
@@ -46,7 +46,7 @@ Expression (((Project names + Projection) + (WHERE + Change column names to colu
       Granules: 0/1
       Search Algorithm: generic exclusion search
     Ranges: 0
-Expression (((Project names + Projection) + (WHERE + Change column names to column identifiers)))
+Expression ((Project names + (WHERE + Change column names to column identifiers)))
   ReadFromMergeTree (default.morton)
   Indexes:
     PrimaryKey

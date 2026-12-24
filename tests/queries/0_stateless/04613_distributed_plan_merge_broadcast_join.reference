@@ -1,5 +1,5 @@
 GatherExchange
-  Expression ((Project names + (Projection + (Change column names to column identifiers + (Convert VIEW subquery result to VIEW table structure + (Project names + (Projection + (Change column names to column identifiers + (Project names + Projection)))))))))
+  Expression ((Project names + (Change column names to column identifiers + (Project names + (Change column names to column identifiers + Project names)))))
     JoinLogical
       Expression (Change column names to column identifiers)
         ReadFromMergeTree (default.big04613)

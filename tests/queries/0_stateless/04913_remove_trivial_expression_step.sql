@@ -11,10 +11,11 @@ INSERT INTO t_trivial_expr VALUES (1, 'a'), (2, 'b');
 SELECT * FROM t_trivial_expr ORDER BY id;
 
 -- The identity "Before ORDER BY" Expression should be gone.
+-- `compact = 0` shows every step: the compact EXPLAIN hides `Expression` steps anyway.
 -- Match the step description, not a generic ORDER BY line (e.g. "Sorting for ORDER BY").
 SELECT count() FROM
 (
-    EXPLAIN PLAN SELECT * FROM t_trivial_expr ORDER BY id
+    EXPLAIN PLAN compact = 0, pretty = 0 SELECT * FROM t_trivial_expr ORDER BY id
 )
 WHERE explain LIKE '%Before ORDER BY%';
 
@@ -22,8 +23,13 @@ WHERE explain LIKE '%Before ORDER BY%';
 -- a leftover "Project names" Expression cannot satisfy this on its own.
 SELECT count() > 0 FROM
 (
-    EXPLAIN PLAN actions = 1 SELECT id + 1 AS x FROM t_trivial_expr ORDER BY x
+    EXPLAIN PLAN compact = 0, pretty = 0, actions = 1 SELECT id + 1 AS x FROM t_trivial_expr ORDER BY x
 )
 WHERE explain LIKE '%plus%';
+
+-- Without the identity Expression, the aggregation reads directly from the table.
+-- The aggregate projection analysis and the redundant DISTINCT removal must handle this.
+SELECT count() FROM t_trivial_expr;
+SELECT DISTINCT count() FROM t_trivial_expr WHERE s = materialize('a');
 
 DROP TABLE t_trivial_expr;

@@ -1,4 +1,4 @@
-Expression ((Project names + (Projection + Change column names to column identifiers)))
+Expression ((Project names + Change column names to column identifiers))
 Header: id UInt64
         value String
 Actions: INPUT : 0 -> id UInt64 : 0
