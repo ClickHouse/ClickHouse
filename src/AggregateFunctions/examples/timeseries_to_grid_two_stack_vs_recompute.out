@@ -46,52 +46,6 @@ buckets_per_window   recompute(ns)  two_stacks(ns)  ratio (recompute / two_stack
 AVG_POPULATED_BPW_TO_ENABLE_TWO_STACKS (two-stacks first wins)   = 6
 BPW_TO_FORCE_TWO_STACKS (two-stacks > 2x faster)                 = 18
 
-timeSeriesMaxToGrid: two-stacks vs recompute, ns per grid point (32 series x 8000 buckets).
-
-buckets_per_window   recompute(ns)  two_stacks(ns)  ratio (recompute / two_stacks)      winner
-                 2            6.43            7.96                            0.81   recompute
-                 4            8.36            8.09                            1.03  two-stacks
-                 6            9.88            8.65                            1.14  two-stacks
-                 8           11.44            8.80                            1.30  two-stacks
-                10           13.01            9.08                            1.43  two-stacks
-                12           14.75            9.09                            1.62  two-stacks
-                14           16.29            9.17                            1.78  two-stacks
-                16           17.44            9.21                            1.89  two-stacks
-                18           19.11            9.13                            2.09  two-stacks
-                20           20.32            9.17                            2.22  two-stacks
-                22           22.43            9.25                            2.43  two-stacks
-                24           25.30            9.28                            2.73  two-stacks
-                28           32.79            9.17                            3.58  two-stacks
-                32           41.63            9.15                            4.55  two-stacks
-                36           44.27            9.05                            4.89  two-stacks
-                40           50.11            8.99                            5.58  two-stacks
-
-AVG_POPULATED_BPW_TO_ENABLE_TWO_STACKS (two-stacks first wins)   = 4
-BPW_TO_FORCE_TWO_STACKS (two-stacks > 2x faster)                 = 18
-
-timeSeriesMinToGrid: two-stacks vs recompute, ns per grid point (32 series x 8000 buckets).
-
-buckets_per_window   recompute(ns)  two_stacks(ns)  ratio (recompute / two_stacks)      winner
-                 2            6.30            7.90                            0.80   recompute
-                 4            7.99            7.97                            1.00  two-stacks
-                 6            9.67            8.28                            1.17  two-stacks
-                 8           11.22            8.52                            1.32  two-stacks
-                10           13.28            8.66                            1.53  two-stacks
-                12           15.10            8.66                            1.74  two-stacks
-                14           14.88            8.78                            1.70  two-stacks
-                16           16.87            8.96                            1.88  two-stacks
-                18           18.26            8.94                            2.04  two-stacks
-                20           20.39            8.93                            2.28  two-stacks
-                22           22.13            9.07                            2.44  two-stacks
-                24           23.81            9.01                            2.64  two-stacks
-                28           30.21            8.98                            3.36  two-stacks
-                32           36.70            8.98                            4.09  two-stacks
-                36           39.50            9.04                            4.37  two-stacks
-                40           44.64            8.85                            5.04  two-stacks
-
-AVG_POPULATED_BPW_TO_ENABLE_TWO_STACKS (two-stacks first wins)   = 4
-BPW_TO_FORCE_TWO_STACKS (two-stacks > 2x faster)                 = 18
-
 timeSeriesStdvarToGrid: two-stacks vs recompute, measured on 2026-09-24.
 
 timeSeriesStdvarToGrid: two-stacks vs recompute, ns per grid point (32 series x 8000 buckets).

@@ -19,11 +19,14 @@
 #include <IO/LocalSourceReader.h>
 #include <IO/ObjectStorageSourceReader.h>
 #include <IO/FileEncryptionCommon.h>
+#include <Interpreters/Cache/EncryptionHeaderCache.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/FileCache/FileCache.h>
 #include <Interpreters/FileCache/FileCacheKey.h>
 #include <Common/CurrentThread.h>
 #include <Common/Exception.h>
+
+#include <algorithm>
 
 #if ENABLE_DISTRIBUTED_CACHE
 #include <DistributedCache/Utils.h>
@@ -233,8 +236,6 @@ std::unique_ptr<ReadBufferFromFileBase> ReadPipeline::tryBuildReaderExecutor() c
         return nullptr;
     }
 
-    const std::string query_id(CurrentThread::getQueryId());
-
     /// Only local files and object storage are supported; other sources fall back.
     std::shared_ptr<IFileBasedSourceReader> source_reader;
     /// Read-through cache chain (front = fastest); populated below, once the source is chosen.
@@ -322,7 +323,7 @@ std::unique_ptr<ReadBufferFromFileBase> ReadPipeline::tryBuildReaderExecutor() c
     {
         chassert(it->cache);
         cache_chain.push_back(std::make_shared<DiskCacheProvider>(
-            it->cache, it->cache_settings, query_id, settings.local_throttler,
+            it->cache, it->cache_settings, settings.local_throttler,
             it->custom_cache_key, it->custom_origin));
     }
 
@@ -388,6 +389,11 @@ std::unique_ptr<ReadBufferFromFileBase> ReadPipeline::buildGatherStage(
         };
     }
 
+    /// The links `readObject` gives to the readers of the source.
+    IOSchedulingSettings cache_io_scheduling;
+    if (!filesystem_caches.empty())
+        cache_io_scheduling = obj_source ? obj_source->storage->patchSettings(settings).io_scheduling : settings.io_scheduling;
+
     /// Step 2: Wrap each filesystem cache layer around the source (innermost first).
     /// With stacked CachedObjectStorage (cache-on-cache), each layer calls needFilesystemCache
     /// in inner-to-outer order. The resulting per-object chain is:
@@ -399,6 +405,7 @@ std::unique_ptr<ReadBufferFromFileBase> ReadPipeline::buildGatherStage(
             [prev_creator = std::move(gather_creator),
              captured_settings = settings,
              fs_cache_settings,
+             cache_io_scheduling,
              cache = dc.cache,
              cache_log = dc.cache_log,
              custom_key = dc.custom_cache_key,
@@ -435,7 +442,8 @@ std::unique_ptr<ReadBufferFromFileBase> ReadPipeline::buildGatherStage(
                 /* use_external_buffer */ true,
                 /* read_until_position */ std::nullopt,
                 cache_log,
-                captured_settings.local_throttler);
+                captured_settings.local_throttler,
+                cache_io_scheduling);
         };
     }
 
@@ -600,8 +608,12 @@ std::unique_ptr<ReadBufferFromFileBase> ReadPipeline::buildSingleObjectStage(con
         /// Build innermost impl_creator (source reader).
         CachedOnDiskReadBufferFromFile::ImplementationBufferCreator impl_creator;
 
+        /// The links `readObject` gives to the readers of the source.
+        IOSchedulingSettings cache_io_scheduling = settings.io_scheduling;
+
         if (const auto * obj_src = std::get_if<ObjectStorageSource>(&source->source))
         {
+            cache_io_scheduling = obj_src->storage->patchSettings(settings).io_scheduling;
             impl_creator = [storage = obj_src->storage, read_hint = obj_src->read_hint,
                             captured_object = object, captured_settings = settings]()
                 -> std::unique_ptr<ReadBufferFromFileBase>
@@ -644,6 +656,7 @@ std::unique_ptr<ReadBufferFromFileBase> ReadPipeline::buildSingleObjectStage(con
                 object_size = object.bytes_size,
                 cache_log = dc.cache_log,
                 throttler = settings.local_throttler,
+                cache_io_scheduling,
                 query_id
             ]() mutable -> std::unique_ptr<ReadBufferFromFileBase>
             {
@@ -660,7 +673,7 @@ std::unique_ptr<ReadBufferFromFileBase> ReadPipeline::buildSingleObjectStage(con
                     /* allow_seeks_after_first_read */ true,
                     /* use_external_buffer */ true,
                     /* read_until_position */ std::nullopt,
-                    cache_log, throttler);
+                    cache_log, throttler, cache_io_scheduling);
             };
         }
 
@@ -686,7 +699,8 @@ std::unique_ptr<ReadBufferFromFileBase> ReadPipeline::buildSingleObjectStage(con
             use_ext_buf,
             /* read_until_position */ std::nullopt,
             outermost.cache_log,
-            settings.local_throttler);
+            settings.local_throttler,
+            cache_io_scheduling);
     }
 
     /// -- Stage 1 only: Source (no cache, no DC, no gather) --
@@ -821,21 +835,72 @@ std::unique_ptr<ReadBufferFromFileBase> ReadPipeline::wrapDecryption(std::unique
 {
     /// -- Stage 6: Decryption (may have multiple layers for double encryption) --
 #if USE_SSL
+    const size_t layers = std::ranges::count_if(decryption_stages, [](const auto & dec) { return dec.key_finder != nullptr; });
+
+    /// Bound the source before reading the headers. Every encryption layer adds a header in front of the data it wraps.
+    /// Bounding the header reads to the headers keeps a filesystem cache below from creating a segment for the header
+    /// read that spans the caller's range (it aligns segments outward to its boundary). Without such a cache the bound
+    /// would only change which bytes a request covers, not the caching, and a view's reads of one file share no stream:
+    /// a per-read header bound would make each read start at the file's beginning. So split the header read off only
+    /// when a filesystem cache is below; without one, leave the header read as the plain case does.
+    const bool cache_below = !filesystem_caches.empty();
+    ReadBufferFromFileBase * bounded_source = nullptr;
+    if (layers && bound_encryption_header_read && cache_below)
+    {
+        const size_t headers_size = layers * FileEncryption::Header::kSize;
+        impl->setReadUntilPosition(headers_size);
+        impl->setReadBounds(0, headers_size);
+        bounded_source = impl.get();
+    }
+    else if (layers && initial_read_until_position)
+    {
+        impl->setReadUntilPosition(*initial_read_until_position + layers * FileEncryption::Header::kSize);
+    }
+
+    /// The header of a file never changes: the cache is only set for disks where every write creates a new blob, so it is
+    /// keyed by the blob path. With a cached header the source is not read here, and `ReadBufferFromEncryptedFile` moves it
+    /// past the header before its first read. Only for a single layer, whose header is at the front of the first blob, and
+    /// for a blob known to hold a header.
+    const String * header_cache_key = nullptr;
+    if (encryption_header_cache && layers == 1 && source && !source->objects.empty())
+    {
+        const auto & blob = source->objects.front();
+        if (!blob.remote_path.empty() && blob.bytes_size != StoredObject::UnknownSize && blob.bytes_size >= FileEncryption::Header::kSize)
+            header_cache_key = &blob.remote_path;
+    }
+
     for (const auto & dec : decryption_stages)
     {
         if (!dec.key_finder)
             continue;
 
-        if (impl->eof())
+        FileEncryption::Header header;
+        if (header_cache_key)
+        {
+            /// Concurrent readers of a file wait for one of them to read its header, which is checked before it is cached.
+            String header_bytes = encryption_header_cache->getOrSet(*header_cache_key, [&]
+            {
+                String bytes(FileEncryption::Header::kSize, '\0');
+                impl->readStrict(bytes.data(), bytes.size());
+                ReadBufferFromString in(bytes);
+                header.read(in);
+                return bytes;
+            });
+            ReadBufferFromString in(header_bytes);
+            header.read(in);
+        }
+        else if (impl->eof())
         {
             /// Empty encrypted file — no header, return empty buffer.
             return std::make_unique<ReadBufferFromFileDecorator>(
                 std::make_unique<ReadBufferFromString>(std::string_view{}), dec.path);
         }
+        else
+        {
+            header.read(*impl);
+        }
 
-        FileEncryption::Header header;
-        header.read(*impl);
-        String key = dec.key_finder(header.key_fingerprint, dec.path);
+        auto key = dec.key_finder(header.key_fingerprint, dec.path);
 
         impl = std::make_unique<ReadBufferFromEncryptedFile>(
             dec.path,
@@ -844,6 +909,11 @@ std::unique_ptr<ReadBufferFromFileBase> ReadPipeline::wrapDecryption(std::unique
             key,
             header);
     }
+
+    /// The header bounds would otherwise stay for the buffer's lifetime and cut the cache's segments of later reads at
+    /// their ends. Bounds of the whole file act as none, and a caller sets its own later.
+    if (bounded_source)
+        bounded_source->setReadBounds(0, bounded_source->getFileSize());
 #endif
     return impl;
 }

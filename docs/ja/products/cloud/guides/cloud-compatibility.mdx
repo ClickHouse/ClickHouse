@@ -74,6 +74,8 @@ ClickHouse Cloud は、HTTPS、ネイティブインターフェイス、[MySQL 
 
 Dictionaries は、ClickHouse におけるルックアップを高速化する一般的な方法です。ClickHouse Cloud は現在、PostgreSQL、MySQL、リモートおよびローカルの ClickHouse サーバー、Redis、MongoDB、HTTP ソースの Dictionaries をサポートしています。
 
+ClickHouse テーブルからデータを読み取る Dictionary を作成する場合は、`SOURCE` 句に専用ユーザーのユーザー名とパスワードを指定してください。このユーザーには、ソーステーブルに対する `SELECT` のアクセス許可が必要です。詳しくは、[ClickHouse Dictionary ソースの例](/ja/reference/statements/create/dictionary/sources/clickhouse)を参照してください。
+
 ### フェデレーテッドクエリ {#federated-queries}
 
 クラウド内でのクラスター間通信、および外部のセルフマネージド ClickHouse クラスターとの通信向けに、フェデレーテッド ClickHouse クエリをサポートしています。現在、ClickHouse Cloud では、以下のインテグレーションエンジンを使用したフェデレーテッドクエリをサポートしています。
@@ -115,7 +117,9 @@ SQL ユーザー定義関数と実行可能ユーザー定義関数は、ClickHo
 
 ### 名前付きコレクション {#named-collections}
 
-DDL で作成された[名前付きコレクション](/ja/concepts/features/configuration/server-config/named-collections)は、一部の ClickHouse Cloud サービスで有効にできます。利用可否についてはサポートにお問い合わせください。ClickHouse Cloud ではユーザーがサーバー設定ファイルを変更できないため、設定ファイルで定義された名前付きコレクションは利用できません。
+DDL で作成された[名前付きコレクション](/ja/concepts/features/configuration/server-config/named-collections)は、ClickHouse Cloud でプライベートプレビューとして提供されています。サービスで有効にするには、サポートにお問い合わせください。ClickHouse Cloud ではユーザーがサーバー設定ファイルを変更できないため、設定ファイルで定義された名前付きコレクションは利用できません。
+
+バックアップは現時点で名前付きコレクションに対応していないため、名前付きコレクションを使用するテーブルやDictionaryを含むバックアップは復元に失敗します。サービスで名前付きコレクションが使用されているかどうかを確認するには、すべての名前付きコレクションを参照できるユーザー (例: 管理者) として `SELECT name FROM system.named_collections` を実行してください。クエリが行を返した場合は、バックアップを復元する前にサポートにお問い合わせください。スコープが限定された `SHOW NAMED COLLECTIONS` 権限によって 1 つ以上のコレクションが非表示になっている場合は、結果が空でも名前付きコレクションが使用されていないとは断定できません。この問題は ClickHouse 26.12 で解決される予定です。
 
 ## 運用上のデフォルト設定と考慮事項 {#operational-defaults-and-considerations}
 

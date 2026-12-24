@@ -1,9 +1,10 @@
 #pragma once
 
-#include <base/demangle.h>
 #include <base/TypeList.h>
-#include <Common/Exception.h>
-#include <typeinfo>
+
+#include <cstddef>
+#include <tuple>
+#include <type_traits>
 
 /* Generic utils which are intended for visitor pattern implementation.
  * The original purpose is to provide possibility to get concrete template specialisation for type in list.
@@ -13,7 +14,7 @@
  *      class MyVisitor : public Visitor<T_1, ..., T_N> {};
  *  2. Declare visitor implementation base class using VisitorImpl:
  *      template <typename Derived>
- *      class MyVisitorImpl : public VisitorImpl<Derived, MyVisitor> {};
+ *      using MyVisitorImpl = VisitorImpl<Derived, MyVisitor>;
  *  3. Add virtual function 'accept' to common base of T_1, ..., T_N:
  *      class T_Base
  *      {
@@ -47,115 +48,93 @@
  *      T_Base * base;
  *      base->accept(visitor); /// call MyConcreteVisitor::visitImpl(T & t)
  *
+ * The visitor has a single virtual method, which gets the number of the type in the list, and the implementation
+ * calls `visitImpl` through a table of functions. A virtual method per type would need a base class per type
+ * for every implementation (a class can not declare a method for every type of a list), and every such class
+ * has type information with the name that contains the whole list of the types.
+ *
  *  TODO: Add ConstVisitor with 'visit(const Type &)' function in order to implement 'accept(...) const'.
  */
 
 namespace DB
 {
 
-namespace ErrorCodes
-{
-    extern const int LOGICAL_ERROR;
-}
-
 template <typename ... Types>
-class Visitor;
-
-template <>
-class Visitor<>
+class Visitor
 {
 public:
-    using List = TypeList<>;
+    using List = TypeList<Types ...>;
 
-protected:
-    ~Visitor() = default;
-};
-
-template <typename Type>
-class Visitor<Type> : public Visitor<>
-{
-public:
-    using List = TypeList<Type>;
-
-    virtual void visit(Type &) = 0;
-
-protected:
-    ~Visitor() = default;
-};
-
-template <typename Type, typename ... Types>
-class Visitor<Type, Types ...> : public Visitor<Types ...>
-{
-public:
-    using List = TypeList<Type, Types ...>;
-    using Visitor<Types ...>::visit;
-
-    virtual void visit(Type &) = 0;
-
-protected:
-    ~Visitor() = default;
-};
-
-
-template <typename Derived, typename VisitorBase, typename ... Types>
-class VisitorImplHelper;
-
-template <typename Derived, typename VisitorBase>
-class VisitorImplHelper<Derived, VisitorBase> : public VisitorBase
-{
-protected:
-    ~VisitorImplHelper() = default;
-};
-
-template <typename Derived, typename VisitorBase, typename Type>
-class VisitorImplHelper<Derived, VisitorBase, Type> : public VisitorBase
-{
-public:
-    using VisitorBase::visit;
-    void visit(Type & value) override { static_cast<Derived *>(this)->visitImpl(value); }
-
-protected:
-    template <typename T>
-    void visitImpl(Type &)
+    /// The number of the type in the list as which a value of the type `Type` is visited:
+    /// `Type` itself or, if it is not in the list, the only base class of it that is in the list.
+    /// The number of the types in the list, if there is no such type.
+    template <typename Type>
+    static consteval size_t indexOfVisited()
     {
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "visitImpl({} &) is not implemented for class{}",
-                        demangle(typeid(T).name()), demangle(typeid(Derived).name()));
+        const bool is_same[]{std::is_same_v<Types, Type> ..., false};
+        const bool is_base[]{std::is_base_of_v<Types, Type> ..., false};
+
+        size_t index = sizeof...(Types);
+        size_t bases = 0;
+        for (size_t i = 0; i < sizeof...(Types); ++i)
+        {
+            if (is_same[i])
+                return i;
+
+            if (is_base[i])
+            {
+                index = i;
+                ++bases;
+            }
+        }
+
+        return bases == 1 ? index : sizeof...(Types);
     }
 
-    ~VisitorImplHelper() = default;
-};
-
-template <typename Derived, typename VisitorBase, typename Type, typename ... Types>
-class VisitorImplHelper<Derived, VisitorBase, Type, Types ...>
-        : public VisitorImplHelper<Derived, VisitorBase, Types ...>
-{
-public:
-    using VisitorImplHelper<Derived, VisitorBase, Types ...>::visit;
-    void visit(Type & value) override { static_cast<Derived *>(this)->visitImpl(value); }
-
-protected:
-    template <typename T>
-    void visitImpl(Type &)
+    template <typename Type>
+    void visit(Type & value)
     {
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "visitImpl({} &) is not implemented for class{}",
-                        demangle(typeid(T).name()), demangle(typeid(Derived).name()));
+        static constexpr size_t index = indexOfVisited<Type>();
+        static_assert(index < sizeof...(Types),
+            "The type is not in the list of the types of the visitor, and it does not have exactly one base class in the list");
+
+        using Visited = std::tuple_element_t<index, std::tuple<Types ...>>;
+        Visited & visited = value;
+        visitByIndex(index, &visited);
     }
 
-    ~VisitorImplHelper() = default;
+protected:
+    ~Visitor() = default;
+
+    /// `value` points to an object of the type number `index` of the list.
+    virtual void visitByIndex(size_t index, void * value) = 0;
 };
 
+
+/// The base class of the implementation `Derived` of the visitor `VisitorBase`.
 template <typename Derived, typename VisitorBase>
-class VisitorImpl : public
-    TypeListChangeRoot<
-        VisitorImplHelper,
-        TypeListConcat<
-            TypeList<Derived, VisitorBase>,
-            typename VisitorBase::List
-        >
-    >
+class VisitorImpl : public VisitorBase
 {
 protected:
     ~VisitorImpl() = default;
+
+    void visitByIndex(size_t index, void * value) final
+    {
+        visitByIndexImpl(index, value, static_cast<typename VisitorBase::List *>(nullptr));
+    }
+
+private:
+    template <typename ... Types>
+    void visitByIndexImpl(size_t index, void * value, TypeList<Types ...> *)
+    {
+        using Function = void (*)(Derived &, void *);
+        static constexpr Function functions[]
+        {
+            [](Derived & derived, void * visited) { derived.visitImpl(*static_cast<Types *>(visited)); } ...
+        };
+
+        functions[index](static_cast<Derived &>(*this), value);
+    }
 };
 
 template <typename Derived, typename Base, typename Visitor>
