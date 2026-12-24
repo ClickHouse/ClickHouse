@@ -22,8 +22,8 @@ void AggregateFunctionForEach::addRowFromCopies(AggregateDataPtr __restrict plac
 
     AggregateFunctionForEachData & state = ensureAggregateData(place, size, *arena);
 
-    absl::InlinedVector<ColumnPtr, 5> copies(num_arguments);
-    absl::InlinedVector<const IColumn *, 5> nested(num_arguments);
+    InlinedVectorWithMemoryTracking<ColumnPtr, 5> copies(num_arguments);
+    InlinedVectorWithMemoryTracking<const IColumn *, 5> nested(num_arguments);
     for (size_t i = 0; i < num_arguments; ++i)
     {
         const ColumnArray & array_column = assert_cast<const ColumnArray &>(*columns[i]);

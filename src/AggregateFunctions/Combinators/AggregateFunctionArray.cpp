@@ -4,7 +4,7 @@
 #include <DataTypes/DataTypeArray.h>
 #include <Common/typeid_cast.h>
 
-#include <absl/container/inlined_vector.h>
+#include <Common/InlinedVectorWithMemoryTracking.h>
 
 namespace DB
 {
@@ -23,8 +23,8 @@ void AggregateFunctionArray::addRowFromCopies(AggregateDataPtr __restrict place,
     if (size == 0)
         return;
 
-    absl::InlinedVector<ColumnPtr, 5> copies(num_arguments);
-    absl::InlinedVector<const IColumn *, 5> nested(num_arguments);
+    InlinedVectorWithMemoryTracking<ColumnPtr, 5> copies(num_arguments);
+    InlinedVectorWithMemoryTracking<const IColumn *, 5> nested(num_arguments);
     for (size_t i = 0; i < num_arguments; ++i)
     {
         const ColumnArray & array_column = assert_cast<const ColumnArray &>(*columns[i]);

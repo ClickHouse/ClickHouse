@@ -20,7 +20,6 @@
 #include <Common/filesystemHelpers.h>
 #include <Common/formatReadable.h>
 #include <Common/logger_useful.h>
-#include <Common/maskURIPassword.h>
 
 #include <algorithm>
 #include <atomic>
@@ -138,20 +137,14 @@ Exception::MessageMasked::MessageMasked(const std::string & msg_, std::string fo
     : msg(msg_)
     , format_string(std::move(format_string_))
 {
-    /// The configured rules first: they may match text that the built-in masking would change.
-    if (auto masker = SensitiveDataMasker::getInstance())
-        masker->wipeSensitiveData(msg);
-    maskSecretsInText(msg);
+    maskMessageText(msg);
 }
 
 Exception::MessageMasked::MessageMasked(std::string && msg_, std::string format_string_)
     : msg(std::move(msg_))
     , format_string(std::move(format_string_))
 {
-    /// The configured rules first: they may match text that the built-in masking would change.
-    if (auto masker = SensitiveDataMasker::getInstance())
-        masker->wipeSensitiveData(msg);
-    maskSecretsInText(msg);
+    maskMessageText(msg);
 }
 
 const Exception::ThreadFramePointersBase Exception::dummy_frame_pointers = {};
@@ -187,9 +180,7 @@ void Exception::recordToSystemErrors()
 /// A message that did not come through `MessageMasked`, masked the same way.
 static String maskedForeignMessage(String message)
 {
-    if (auto masker = SensitiveDataMasker::getInstance())
-        masker->wipeSensitiveData(message);
-    maskSecretsInText(message);
+    maskMessageText(message);
     return message;
 }
 
@@ -267,7 +258,7 @@ std::string getExceptionStackTraceString(std::exception_ptr e)
 {
     try
     {
-        std::rethrow_exception(e);
+        std::rethrow_exception(std::move(e));
     }
     catch (const std::exception & exception)
     {
@@ -648,7 +639,7 @@ int getExceptionErrorCode(std::exception_ptr e)
 {
     try
     {
-        std::rethrow_exception(e);
+        std::rethrow_exception(std::move(e));
     }
     catch (const Exception & exception)
     {
@@ -695,7 +686,7 @@ void tryLogException(std::exception_ptr e, LoggerPtr logger, const std::string &
 
 void tryLogException(std::exception_ptr e, const AtomicLogger & logger, const std::string & start_of_message)
 {
-    tryLogException(e, logger.load(), start_of_message);
+    tryLogException(std::move(e), logger.load(), start_of_message);
 }
 
 std::string getExceptionMessage(const Exception & e, bool with_stacktrace, bool check_embedded_stacktrace)
@@ -806,7 +797,7 @@ std::exception_ptr copyMutableException(std::exception_ptr ptr)
 {
     try
     {
-        std::rethrow_exception(ptr);
+        std::rethrow_exception(std::move(ptr));
     }
     catch (Poco::Exception & e)
     {
