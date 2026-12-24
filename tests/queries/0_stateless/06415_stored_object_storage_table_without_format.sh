@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest
+# Tags: no-fasttest, no-replicated-database
 # Tag no-fasttest: S3 and AzureBlobStorage are not in the fast test build
+# Tag no-replicated-database: named collections created by SQL are not replicated, so the other replicas cannot create the tables
 
 # A stored S3 or AzureBlobStorage table whose format is `auto` loads although the format cannot be detected,
 # and its reads and writes detect it again. A definition the user writes still fails at once.
