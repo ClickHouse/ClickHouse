@@ -28,7 +28,7 @@ Block makeHeader(size_t num_columns)
 {
     ColumnsWithTypeAndName columns;
     for (size_t i = 0; i < num_columns; ++i)
-        columns.emplace_back(ColumnUInt8::create(), std::make_shared<DataTypeUInt8>(), fmt::format("c{}", i));
+        columns.emplace_back(ColumnUInt8::create(), DB::make_intrusive<DataTypeUInt8>(), fmt::format("c{}", i));
     return Block(std::move(columns));
 }
 
