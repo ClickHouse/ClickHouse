@@ -29,6 +29,12 @@ DROP TABLE IF EXISTS t_transfer_dst;
 DROP TABLE IF EXISTS t_transfer_plain_src;
 DROP TABLE IF EXISTS t_transfer_plain_dst;
 DROP TABLE IF EXISTS t_plain_subcolumn_key;
+DROP TABLE IF EXISTS t_map_key;
+DROP TABLE IF EXISTS t_map_tuple_key;
+DROP TABLE IF EXISTS t_map_array_key;
+DROP TABLE IF EXISTS t_map_values_key;
+DROP TABLE IF EXISTS t_map_transfer_src;
+DROP TABLE IF EXISTS t_map_transfer_dst;
 
 CREATE TABLE t_sorting_key (id UInt64, dt DateTime('UTC')) ENGINE = MergeTree ORDER BY toHour(dt);
 INSERT INTO t_sorting_key SELECT number, toDateTime('2026-01-01 00:00:00', 'UTC') + INTERVAL number HOUR FROM numbers(24);
@@ -135,6 +141,30 @@ CREATE TABLE t_not_in_key (id UInt64, dt DateTime('UTC')) ENGINE = MergeTree ORD
 ALTER TABLE t_not_in_key MODIFY COLUMN dt DateTime('Asia/Tokyo');
 SELECT type FROM system.columns WHERE database = currentDatabase() AND table = 't_not_in_key' AND name = 'dt';
 
+-- The key in the name of a subcolumn of a `Map` is parsed with the key type of the map: in another time zone the subcolumn
+-- reads another key, while its own type, the value type, stays the same.
+CREATE TABLE t_map_key (id UInt64, m Map(DateTime('UTC'), UInt64)) ENGINE = MergeTree PARTITION BY m.`key_2026-01-01 00:00:00` + 0 ORDER BY id;
+INSERT INTO t_map_key VALUES (1, {'2026-01-01 00:00:00': 7});
+ALTER TABLE t_map_key MODIFY COLUMN m Map(DateTime('Asia/Tokyo'), UInt64); -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+OPTIMIZE TABLE t_map_key FINAL;
+SELECT 'map key', count() FROM t_map_key WHERE m.`key_2026-01-01 00:00:00` + 0 = 7;
+
+CREATE TABLE t_map_tuple_key (id UInt64, t Tuple(a UInt8, m Map(DateTime('UTC'), UInt64))) ENGINE = MergeTree ORDER BY t.m.`key_2026-01-01 00:00:00` + 0;
+ALTER TABLE t_map_tuple_key MODIFY COLUMN t Tuple(a UInt8, m Map(DateTime('Asia/Tokyo'), UInt64)); -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+
+CREATE TABLE t_map_array_key (id UInt64, a Array(Map(DateTime('UTC'), UInt64))) ENGINE = MergeTree ORDER BY arraySum(a.`key_2026-01-01 00:00:00`);
+ALTER TABLE t_map_array_key MODIFY COLUMN a Array(Map(DateTime('Asia/Tokyo'), UInt64)); -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+
+-- The values of a map do not depend on the time zone of its keys.
+CREATE TABLE t_map_values_key (id UInt64, m Map(DateTime('UTC'), UInt64)) ENGINE = MergeTree ORDER BY arraySum(m.values);
+ALTER TABLE t_map_values_key MODIFY COLUMN m Map(DateTime('Asia/Tokyo'), UInt64);
+SELECT 'map values', type FROM system.columns WHERE database = currentDatabase() AND table = 't_map_values_key' AND name = 'm';
+
+CREATE TABLE t_map_transfer_src (id UInt64, m Map(DateTime('UTC'), UInt64)) ENGINE = MergeTree PARTITION BY m.`key_2026-01-01 00:00:00` + 0 ORDER BY id;
+CREATE TABLE t_map_transfer_dst (id UInt64, m Map(DateTime('Asia/Tokyo'), UInt64)) ENGINE = MergeTree PARTITION BY m.`key_2026-01-01 00:00:00` + 0 ORDER BY id;
+INSERT INTO t_map_transfer_src VALUES (1, {'2026-01-01 00:00:00': 7});
+ALTER TABLE t_map_transfer_dst ATTACH PARTITION 7 FROM t_map_transfer_src; -- { serverError INCOMPATIBLE_COLUMNS }
+
 DROP TABLE t_sorting_key;
 DROP TABLE t_partition_key;
 DROP TABLE t_nullable_key;
@@ -162,3 +192,9 @@ DROP TABLE t_lambda_quoted;
 DROP TABLE t_lambda_quoted_src;
 DROP TABLE t_lambda_quoted_dst;
 DROP TABLE t_lambda_element;
+DROP TABLE t_map_key;
+DROP TABLE t_map_tuple_key;
+DROP TABLE t_map_array_key;
+DROP TABLE t_map_values_key;
+DROP TABLE t_map_transfer_src;
+DROP TABLE t_map_transfer_dst;

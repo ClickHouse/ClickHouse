@@ -7050,6 +7050,49 @@ bool changesTimeZone(const DataTypePtr & from, const DataTypePtr & to)
     return false;
 }
 
+/// Whether a type change moves to another time zone a `DateTime` that the values of the subcolumn `subcolumn_name` depend on:
+/// one of the subcolumn's type, or one of the key type of a `Map` on the path of the subcolumn, also inside an `Array`, whose key
+/// subcolumn is next on the path, such as `m.key_2026-01-01 00:00:00`: the key in the name is parsed with the key type of the map,
+/// so in another time zone the subcolumn reads the values of another key, while its own type, the value type, stays the same.
+bool changesTimeZoneOfSubcolumn(const DataTypePtr & from, const DataTypePtr & to, std::string_view subcolumn_name)
+{
+    const auto from_subcolumn = from->tryGetSubcolumnType(subcolumn_name);
+    const auto to_subcolumn = to->tryGetSubcolumnType(subcolumn_name);
+    if (from_subcolumn && to_subcolumn && changesTimeZone(from_subcolumn, to_subcolumn))
+        return true;
+
+    auto get_map = [](DataTypePtr type) -> const DataTypeMap *
+    {
+        while (type)
+        {
+            if (const auto * array = typeid_cast<const DataTypeArray *>(type.get()))
+                type = array->getNestedType();
+            else
+                return typeid_cast<const DataTypeMap *>(type.get());
+        }
+        return nullptr;
+    };
+
+    /// The text of a key can have dots, so every dot of the name can end the path to a map.
+    for (size_t rest = 0;;)
+    {
+        const auto rest_of_name = subcolumn_name.substr(rest);
+        if (rest_of_name.starts_with(DataTypeMap::KEY_SUBCOLUMN_PREFIX))
+        {
+            const auto prefix = rest == 0 ? std::string_view{} : subcolumn_name.substr(0, rest - 1);
+            const auto * from_map = get_map(prefix.empty() ? from : from->tryGetSubcolumnType(prefix));
+            const auto * to_map = get_map(prefix.empty() ? to : to->tryGetSubcolumnType(prefix));
+            if (from_map && to_map && changesTimeZone(from_map->getKeyType(), to_map->getKeyType()))
+                return true;
+        }
+
+        const size_t dot = subcolumn_name.find('.', rest);
+        if (dot == std::string_view::npos)
+            return false;
+        rest = dot + 1;
+    }
+}
+
 /// Adds the identifiers of `ast` that refer to columns, not to the parameters of an enclosing lambda, such as `dt` of
 /// `arrayMap(dt -> toHour(dt), arr)`, nor to their elements, such as `dt.a`. The first part of the identifier tells it: a quoted
 /// `dt.a` is one part and names a column.
@@ -8310,7 +8353,7 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
 
         const auto & old_type = old_metadata.getColumns().getPhysical(command.column_name).type;
 
-        /// A key expression can also use a subcolumn of the column, such as `toHour(t.dt)` of a `Tuple`.
+        /// A key expression can also use a subcolumn of the column, such as `toHour(t.dt)` of a `Tuple` or `m.key_<key>` of a `Map`.
         bool changes_time_zone_in_key = false;
         for (const auto & name : columns_in_key_expressions)
         {
@@ -8321,9 +8364,7 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
             else if (name.starts_with(command.column_name + "."))
             {
                 const auto subcolumn_name = std::string_view(name).substr(command.column_name.size() + 1);
-                const auto old_subcolumn_type = old_type->tryGetSubcolumnType(subcolumn_name);
-                const auto new_subcolumn_type = command.data_type->tryGetSubcolumnType(subcolumn_name);
-                changes_time_zone_in_key = old_subcolumn_type && new_subcolumn_type && changesTimeZone(old_subcolumn_type, new_subcolumn_type);
+                changes_time_zone_in_key = changesTimeZoneOfSubcolumn(old_type, command.data_type, subcolumn_name);
             }
             if (changes_time_zone_in_key)
                 break;
@@ -16172,11 +16213,19 @@ MergeTreeData & MergeTreeData::checkStructureAndGetMergeTreeData(
         {
             auto my_column = my_snapshot->getColumns().tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, name);
             auto src_column = src_snapshot->getColumns().tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, name);
-            if (my_column && src_column && changesTimeZone(src_column->type, my_column->type))
+            if (!my_column || !src_column)
+                continue;
+
+            /// The values of a subcolumn, such as `m.key_<key>` of a `Map`, can depend on the time zone of its column.
+            const bool is_subcolumn = my_column->isSubcolumn() && src_column->isSubcolumn()
+                && my_column->getNameInStorage() == src_column->getNameInStorage();
+            const auto & src_type = is_subcolumn ? src_column->getTypeInStorage() : src_column->type;
+            const auto & my_type = is_subcolumn ? my_column->getTypeInStorage() : my_column->type;
+            if (is_subcolumn ? changesTimeZoneOfSubcolumn(src_type, my_type, my_column->getSubcolumnName()) : changesTimeZone(src_type, my_type))
                 throw Exception(ErrorCodes::INCOMPATIBLE_COLUMNS,
                     "Column {} is used in a key expression, and its time zone differs between the tables: {} in the source table, "
                     "{} in the destination table",
-                    backQuoteIfNeed(name), src_column->type->getName(), my_column->type->getName());
+                    backQuoteIfNeed(is_subcolumn ? my_column->getNameInStorage() : name), src_type->getName(), my_type->getName());
         }
     }
 

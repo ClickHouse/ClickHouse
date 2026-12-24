@@ -11,3 +11,5 @@ lambda element	DateTime(\'Asia/Tokyo\')
 Tuple(a UInt8, dt DateTime(\'Asia/Tokyo\'))
 11	1
 DateTime(\'Asia/Tokyo\')
+map key	1
+map values	Map(DateTime(\'Asia/Tokyo\'), UInt64)
