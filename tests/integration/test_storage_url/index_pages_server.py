@@ -112,11 +112,11 @@ class RequestHandler(BaseHTTPRequestHandler):
 
     def _s3_redirect_hold(self):
         # An S3 client follows only `307`, to an absolute `Location`. When armed, the first request is answered
-        # only after the release file appears.
+        # after the release file appears, or after 20 s, before the client's 30 s request timeout.
         if os.path.exists(S3_REDIRECT_HOLD_ARMED):
             os.remove(S3_REDIRECT_HOLD_ARMED)
             open(S3_REDIRECT_HOLD_ARRIVED, "w").close()
-            for _ in range(1200):
+            for _ in range(400):
                 if os.path.exists(S3_REDIRECT_HOLD_RELEASE):
                     break
                 time.sleep(0.05)

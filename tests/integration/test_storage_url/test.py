@@ -1721,6 +1721,10 @@ def test_stored_s3_tables_with_forbidden_header_after_reload():
             node1.query(f"DROP TABLE IF EXISTS {name} SYNC")
 
 
+def s3_read_redirects():
+    return int(node1.query("SELECT sum(value) FROM system.events WHERE event = 'S3ReadRequestsRedirects'"))
+
+
 def test_s3_redirect_with_forbidden_authorization():
     # The header is forbidden while an S3 request waits for its `307`, so the redirect target must not be requested.
     resolver_id = cluster.get_container_id("resolver")
@@ -1737,6 +1741,7 @@ def test_s3_redirect_with_forbidden_authorization():
         assert authorization_requests(8088) > 0
 
         reset_index_page_server_stats(8088)
+        redirects = s3_read_redirects()
         cluster.exec_in_container(resolver_id, ["touch", markers[0]])
         request = node1.get_query_request(query)
         # The mock on 8087 serves nothing else, its stats included, until it is released.
@@ -1747,6 +1752,8 @@ def test_s3_redirect_with_forbidden_authorization():
         with forbidden_header("Authorization"):
             cluster.exec_in_container(resolver_id, ["touch", markers[2]])
             assert_header_forbidden(request.get_error(), query)
+        # The refused request is the `307` hop, not a retry after a timeout.
+        assert s3_read_redirects() > redirects
         assert get_index_page_server_stats(8088) == {}
     finally:
         cluster.exec_in_container(resolver_id, ["rm", "-f", markers[0]])
