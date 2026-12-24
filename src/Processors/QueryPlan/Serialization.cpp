@@ -371,6 +371,11 @@ QueryPlanAndSets QueryPlan::deserialize(ReadBuffer & in, const ContextPtr & cont
         stack.pop();
     }
 
+    /// Only a task of a distributed query plan, which is trusted, ends with a step without an output, e.g. `GatherSend`.
+    if (flags.header_mismatch_error_code == ErrorCodes::INCORRECT_DATA && plan.isCompleted())
+        throw Exception(ErrorCodes::INCORRECT_DATA,
+            "Deserialized query plan has no output stream, its root step is {}", plan.root->step->getName());
+
     return deserializeSets(std::move(plan), sets_registry, in, flags, context, max_type_complexity);
 }
 
