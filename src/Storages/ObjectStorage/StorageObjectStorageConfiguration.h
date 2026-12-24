@@ -152,6 +152,9 @@ public:
 
     [[nodiscard]] virtual String getDataSourceDescriptionForNamespace(const String &) const { return getDataSourceDescription(); }
 
+    /// The path Hive partition columns are read from, for the path of an object (as `_path` shows it).
+    [[nodiscard]] virtual String getHivePartitioningPath(const String & path) const { return path; }
+
     [[nodiscard]] virtual StorageObjectStorageQuerySettings getQuerySettings(const ContextPtr &) const = 0;
 
     /// Add/replace structure and format arguments in the AST arguments if they have 'auto' values.

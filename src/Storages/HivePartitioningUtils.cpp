@@ -326,7 +326,7 @@ HivePartitionColumnsWithFileColumnsPair setupHivePartitioningForObjectStorage(
     {
         hive_partition_columns_to_read_from_file_path = extractPartitionColumnsFromPathAndEnrichStorageColumns(
             columns,
-            sample_path,
+            configuration->getHivePartitioningPath(sample_path),
             inferred_schema,
             std::move(format_settings),
             context);

@@ -325,6 +325,7 @@ static void addPathAndFileToVirtualColumns(
     MutableColumns & columns,
     const NamesAndTypesList & partition_columns,
     const String & path,
+    const String & hive_path,
     const FormatSettings & format_settings,
     const String * file_name = nullptr)
 {
@@ -354,11 +355,11 @@ static void addPathAndFileToVirtualColumns(
     for (const auto & column : partition_columns)
     {
         if (!keys_and_values)
-            keys_and_values = HivePartitioningUtils::parseHivePartitioningKeysAndValues(path);
+            keys_and_values = HivePartitioningUtils::parseHivePartitioningKeysAndValues(hive_path);
 
-        const auto value = HivePartitioningUtils::getPartitionValueFromPath(*keys_and_values, column.getNameInStorage(), path);
+        const auto value = HivePartitioningUtils::getPartitionValueFromPath(*keys_and_values, column.getNameInStorage(), hive_path);
         columns[block.getPositionByName(column.name)]->insert(
-            HivePartitioningUtils::convertPartitionValueToType(value, *column.type, column.getNameInStorage(), path, format_settings));
+            HivePartitioningUtils::convertPartitionValueToType(value, *column.type, column.getNameInStorage(), hive_path, format_settings));
     }
 }
 
@@ -397,10 +398,13 @@ ColumnPtr getFilterByPathAndFileIndexes(
     const NamesAndTypesList & hive_columns,
     const ContextPtr & context,
     const std::optional<FormatSettings> & format_settings,
-    const std::vector<String> * file_names)
+    const std::vector<String> * file_names,
+    const std::vector<String> * hive_paths)
 {
     if (file_names && file_names->size() != paths.size())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Sizes of paths and file names do not match: {} != {}", paths.size(), file_names->size());
+    if (hive_paths && hive_paths->size() != paths.size())
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Sizes of paths and Hive paths do not match: {} != {}", paths.size(), hive_paths->size());
 
     /// Only the columns the filter reads: a path may lack a Hive column the filter does not use.
     const NameSet required = actions->getRequiredColumnsWithTypes().getNameSet();
@@ -442,6 +446,7 @@ ColumnPtr getFilterByPathAndFileIndexes(
             columns,
             partition_columns,
             paths[i],
+            hive_paths ? (*hive_paths)[i] : paths[i],
             hive_format_settings,
             file_names ? &(*file_names)[i] : nullptr);
     }

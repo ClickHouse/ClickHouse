@@ -468,7 +468,7 @@ VirtualColumnsDescription StorageObjectStorage::createVirtualColumns(
         context,
         format_settings,
         configuration->partition_strategy_type,
-        sample_path);
+        configuration->getHivePartitioningPath(sample_path));
 
     if (configuration->getType() == ObjectStorageType::Web && !columns.has("_headers"))
     {

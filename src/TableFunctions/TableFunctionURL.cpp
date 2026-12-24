@@ -477,6 +477,8 @@ ColumnsDescription TableFunctionURL::getActualTableStructure(ContextPtr context,
                 columns = StorageObjectStorage::resolveSchemaFromData(
                     object_storage, object_storage_configuration, std::nullopt, sample_path, context);
             }
+            /// The schema is resolved from a listed object, whose path keeps its URI escaping.
+            sample_path = object_storage_configuration->getHivePartitioningPath(sample_path);
         }
         else if (format == "auto")
         {

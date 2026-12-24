@@ -1788,6 +1788,7 @@ Chunk StorageObjectStorageSource::generate()
             chassert(object_metadata);
 
             const auto path = getUniqueStoragePathIdentifier(*configuration, *object_info, false);
+            const auto hive_partitioning_path = configuration->getHivePartitioningPath(path);
 
             ColumnPtr materialized_row_ids;
             ColumnPtr materialized_last_updated_sequence_numbers;
@@ -1822,7 +1823,7 @@ Chunk StorageObjectStorageSource::generate()
                 HivePartitioningUtils::addPartitionColumnsToChunk(
                     chunk,
                     read_from_format_info.hive_partition_columns_to_read_from_file_path,
-                    path,
+                    hive_partitioning_path,
                     format_settings,
                     read_context);
             }
@@ -1876,6 +1877,7 @@ Chunk StorageObjectStorageSource::generate()
                     .materialized_row_ids = materialized_row_ids,
                     .materialized_last_updated_sequence_numbers = materialized_last_updated_sequence_numbers,
                     .http_response_headers = http_response_headers ? &*http_response_headers : nullptr,
+                    .hive_partitioning_path = &hive_partitioning_path,
                 },
                 read_context,
                 format_settings);
@@ -3438,7 +3440,8 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
         {
             auto hive_columns = HivePartitioningUtils::makePartitionColumnsForDefaults(
                 read_from_format_info.hive_partition_columns_read_by_defaults,
-                getUniqueStoragePathIdentifier(*configuration, *object_info, false), format_settings, context_);
+                configuration->getHivePartitioningPath(getUniqueStoragePathIdentifier(*configuration, *object_info, false)),
+                format_settings, context_);
             builder.addSimpleTransform(
                 [&](const SharedHeader & header)
                 {
@@ -4228,16 +4231,24 @@ ObjectInfoPtr StorageObjectStorageSource::GlobIterator::nextUnlocked(size_t /* p
                 /// otherwise a predicate written against the visible values could drop a file before it is read.
                 /// For web paths the two diverge: `_path` keeps the URL query/fragment while `_file` strips it,
                 /// so the file names are passed to the filter separately instead of being derived from the path.
+                /// The Hive partition columns are read from the path without the URI escaping of a web path.
                 std::vector<String> paths;
                 std::vector<String> file_names;
+                std::vector<String> hive_paths;
                 paths.reserve(new_batch.size());
                 if (match_web_paths_only)
+                {
                     file_names.reserve(new_batch.size());
+                    hive_paths.reserve(new_batch.size());
+                }
                 for (const auto & object_info : new_batch)
                 {
                     paths.push_back(getUniqueStoragePathIdentifier(*configuration, *object_info, false));
                     if (match_web_paths_only)
+                    {
                         file_names.push_back(object_info->getFileName());
+                        hive_paths.push_back(configuration->getHivePartitioningPath(paths.back()));
+                    }
                 }
 
                 VirtualColumnUtils::filterSourcesByIndexes(
@@ -4245,7 +4256,8 @@ ObjectInfoPtr StorageObjectStorageSource::GlobIterator::nextUnlocked(size_t /* p
                     VirtualColumnUtils::getFilterByPathAndFileIndexes(
                         paths, filter_expr, virtual_columns, hive_columns, local_context,
                         format_settings,
-                        match_web_paths_only ? &file_names : nullptr));
+                        match_web_paths_only ? &file_names : nullptr,
+                        match_web_paths_only ? &hive_paths : nullptr));
             }
 
             after_filter = new_batch.size();

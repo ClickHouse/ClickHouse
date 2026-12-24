@@ -208,7 +208,7 @@ StorageObjectStorageCluster::StorageObjectStorageCluster(
         context_,
         /* format_settings */std::nullopt,
         configuration->partition_strategy_type,
-        sample_path));
+        configuration->getHivePartitioningPath(sample_path)));
 
     setInMemoryMetadata(metadata);
 }
