@@ -10,6 +10,7 @@
 #include <Storages/StorageMergeTree.h>
 #include <Storages/StorageSnapshot.h>
 #include <Common/CurrentThread.h>
+#include <Common/ThreadStatus.h>
 #include <Common/tests/gtest_global_context.h>
 #include <Common/tests/gtest_global_register.h>
 
@@ -48,7 +49,7 @@ TEST(SupportsTrivialCountOptimization, NullMutationsSnapshot)
     StorageInMemoryMetadata metadata;
 
     ColumnsDescription columns;
-    columns.add(ColumnDescription("a", std::make_shared<DataTypeUInt64>()));
+    columns.add(ColumnDescription("a", make_intrusive<DataTypeUInt64>()));
     metadata.setColumns(columns);
 
     /// ORDER BY tuple() — empty sorting key.
@@ -63,7 +64,7 @@ TEST(SupportsTrivialCountOptimization, NullMutationsSnapshot)
     auto minmax_columns = metadata.getColumnsRequiredForPartitionKey();
     auto partition_key = metadata.partition_key.expression_list_ast->clone();
     metadata.minmax_count_projection.emplace(
-        ProjectionDescription::getMinMaxCountProjection(columns, partition_key, minmax_columns, metadata.primary_key, &metadata.partition_key, context));
+        ProjectionDescription::getMinMaxCountProjection(columns, partition_key, minmax_columns, metadata.primary_key, metadata.sorting_key, &metadata.partition_key, context));
 
     auto storage_settings = std::make_unique<MergeTreeSettings>(context->getMergeTreeSettings());
 

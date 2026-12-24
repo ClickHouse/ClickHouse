@@ -1,10 +1,13 @@
 #include <Common/PageCache.h>
 
+#if !defined(OS_WINDOWS)
 #include <sys/mman.h>
+#endif
 #include <Common/Allocator.h>
 #include <Common/JemallocCacheAllocator.h>
 #include <Common/MemoryTracker.h>
 #include <Common/MemoryTrackerBlockerInThread.h>
+#include <Common/ServerOwnedMemory.h>
 #include <Common/formatReadable.h>
 #include <Common/ProfileEvents.h>
 #include <Common/SipHash.h>
@@ -63,7 +66,7 @@ PageCache::PageCache(
     , free_memory_ratio(free_memory_ratio_)
     , history_window(history_window_)
 {
-    num_shards = std::max(num_shards, 1ul);
+    num_shards = std::max(num_shards, 1uz);
     size_t bytes_per_shard = (min_size_in_bytes + num_shards - 1) / num_shards;
     for (size_t i = 0; i < num_shards; ++i)
     {
@@ -176,7 +179,7 @@ bool PageCache::autoResize(Int64 memory_usage_signed, size_t memory_limit)
     size_t cache_size = sizeInBytes();
     size_t memory_usage = size_t(std::max(memory_usage_signed, Int64(0)));
 
-    size_t peak;
+    size_t peak = 0;
     {
         std::lock_guard lock(mutex);
         size_t usage_excluding_cache = memory_usage - std::min(cache_size, memory_usage);
@@ -187,7 +190,7 @@ bool PageCache::autoResize(Int64 memory_usage_signed, size_t memory_limit)
         }
         else
         {
-            int64_t now = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+            int64_t now = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
             int64_t bucket = now / history_window.count();
             if (bucket > cur_bucket + 1)
                 peak_memory_buckets = {0, 0};
@@ -232,6 +235,13 @@ size_t PageCache::sizeInBytes() const
     return sum;
 }
 
+size_t PageCache::releasableSizeInBytes() const
+{
+    MemoryTrackerBlockerInThread blocker(VariableContext::Global);
+    size_t size = sizeInBytes();
+    return size - std::min(size, min_size_in_bytes);
+}
+
 size_t PageCache::count() const
 {
     MemoryTrackerBlockerInThread blocker(VariableContext::Global);
@@ -253,7 +263,7 @@ size_t PageCache::maxSizeInBytes() const
 PageCacheCell::PageCacheCell(PageCacheFile file_, PageCacheByteRange range_, bool temporary) : file(std::move(file_)), range(range_), m_size(range.size), m_temporary(temporary)
 {
     /// Don't attribute page cache memory to the query that happened to allocate it.
-    std::optional<MemoryTrackerBlockerInThread> blocker;
+    std::optional<ServerOwnedMemoryScope> blocker;
     if (!m_temporary)
         blocker.emplace();
 
@@ -263,7 +273,7 @@ PageCacheCell::PageCacheCell(PageCacheFile file_, PageCacheByteRange range_, boo
 
 PageCacheCell::~PageCacheCell()
 {
-    std::optional<MemoryTrackerBlockerInThread> blocker;
+    std::optional<ServerOwnedMemoryScope> blocker;
     if (!m_temporary)
         blocker.emplace();
     JemallocCacheAllocator().free(m_data, m_size, DEFAULT_AIO_FILE_BLOCK_SIZE);

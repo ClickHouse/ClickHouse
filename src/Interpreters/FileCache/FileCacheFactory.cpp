@@ -1,9 +1,8 @@
+#include <base/pathToString.h>
 #include <Interpreters/FileCache/FileCacheFactory.h>
 #include <Interpreters/FileCache/FileCache.h>
 #include <Poco/Util/AbstractConfiguration.h>
 #include <Interpreters/Context.h>
-
-namespace fs = std::filesystem;
 
 namespace DB
 {
@@ -87,7 +86,7 @@ FileCachePtr FileCacheFactory::getOrCreate(
     {
         auto cache = std::make_shared<FileCache>(cache_name, file_cache_settings);
 
-        bool inserted;
+        bool inserted = false;
         std::tie(it, inserted) = caches_by_name.emplace(
             cache_name, std::make_unique<FileCacheData>(cache, file_cache_settings, config_path));
 
@@ -273,7 +272,7 @@ std::string getPathPrefixForRelativeCachePath(ContextPtr context)
     if (!config_fs_caches_dir.empty())
         return config_fs_caches_dir;
 
-    return fs::path(context->getPath()) / "caches";
+    return pathToGenericString(pathFromString(context->getPath()) / "caches");
 }
 
 }

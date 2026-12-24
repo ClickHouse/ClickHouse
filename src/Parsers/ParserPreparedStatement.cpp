@@ -1,5 +1,7 @@
 #include <Parsers/ParserPreparedStatement.h>
 
+#include <Common/Exception.h>
+#include <Common/FieldVisitorToString.h>
 #include <Parsers/CommonParsers.h>
 #include <Parsers/IParserBase.h>
 #include <Parsers/ExpressionElementParsers.h>
@@ -11,6 +13,11 @@
 
 namespace DB
 {
+
+namespace ErrorCodes
+{
+    extern const int BAD_ARGUMENTS;
+}
 
 ASTPtr ASTPreparedStatement::clone() const
 {
@@ -33,11 +40,26 @@ ASTPtr ASTDeallocate::clone() const
     return res;
 }
 
+namespace
+{
+
+/// `ALL` is not a name, as in PostgreSQL, because `DEALLOCATE ALL` removes all statements. The quoted `"ALL"` is a name.
+bool parseStatementName(IParser::Pos & pos, String & name, Expected & expected)
+{
+    ASTPtr ast_ident;
+    if (ParserKeyword(Keyword::ALL).checkWithoutMoving(pos, expected) || !ParserIdentifier().parse(pos, ast_ident, expected))
+        return false;
+
+    name = ast_ident->as<ASTIdentifier>()->full_name;
+    return true;
+}
+
+}
+
 bool ParserPrepare::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
 {
     ParserKeyword s_prepare(Keyword::PREPARE);
     ParserKeyword s_as(Keyword::AS);
-    ParserIdentifier s_ident;
 
     auto result = make_intrusive<ASTPreparedStatement>();
     node = result;
@@ -45,11 +67,8 @@ bool ParserPrepare::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
     if (!s_prepare.ignore(pos, expected))
         return false;
 
-    ASTPtr ast_ident;
-    if (!s_ident.parse(pos, ast_ident, expected))
+    if (!parseStatementName(pos, result->function_name, expected))
         return false;
-
-    result->function_name = ast_ident->as<ASTIdentifier>()->full_name;
 
     if (!s_as.ignore(pos, expected))
         return false;
@@ -67,7 +86,6 @@ bool ParserExecute::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
     ParserToken open_bracket(TokenType::OpeningRoundBracket);
     ParserToken close_bracket(TokenType::ClosingRoundBracket);
     ParserKeyword s_execute(Keyword::EXECUTE);
-    ParserIdentifier s_ident;
 
     auto result = make_intrusive<ASTExecute>();
     node = result;
@@ -75,46 +93,57 @@ bool ParserExecute::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
     if (!s_execute.ignore(pos, expected))
         return false;
 
-    ASTPtr ast_ident;
-    if (!s_ident.parse(pos, ast_ident, expected))
+    if (!parseStatementName(pos, result->function_name, expected))
         return false;
 
-    result->function_name = ast_ident->as<ASTIdentifier>()->full_name;
-
-    if (!open_bracket.ignore(pos, expected))
-        return false;
-
-    ASTPtr ast_args;
-    if (!exp_args.parse(pos, ast_args, expected))
-        return false;
-
-    for (size_t i = 0; i < ast_args->children.size(); ++i)
+    /// Accept both forms of a zero-parameter statement: `EXECUTE s` and `EXECUTE s()`.
+    if (open_bracket.ignore(pos, expected) && !close_bracket.ignore(pos, expected))
     {
-        result->arguments.push_back(fieldToString(ast_args->children[i]->as<ASTLiteral>()->value));
+        ASTPtr ast_args;
+        if (!exp_args.parse(pos, ast_args, expected))
+            return false;
+
+        for (const auto & child : ast_args->children)
+        {
+            /// Expressions cannot be substituted as one parameter value without changing semantics.
+            const auto * literal = child->as<ASTLiteral>();
+            if (!literal)
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                    "EXECUTE argument must be a literal value, not an expression: {}",
+                    child->formatWithSecretsOneLine());
+            /// `FieldVisitorToString` quotes and escapes string literals.
+            result->arguments.push_back(applyVisitor(FieldVisitorToString(), literal->value));
+        }
+
+        if (!close_bracket.ignore(pos, expected))
+            return false;
     }
-    if (!close_bracket.ignore(pos, expected))
-        return false;
 
     return true;
 }
 
 bool ParserDeallocate::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
 {
-    ParserKeyword s_execute(Keyword::DEALLOCATE);
-    ParserIdentifier s_ident;
+    ParserKeyword s_deallocate(Keyword::DEALLOCATE);
 
     auto result = make_intrusive<ASTDeallocate>();
     node = result;
 
-    if (!s_execute.ignore(pos, expected))
+    if (!s_deallocate.ignore(pos, expected))
         return false;
 
-    ASTPtr ast_ident;
-    if (!s_ident.parse(pos, ast_ident, expected))
-        return false;
+    /// `PREPARE` is optional and not reserved: if nothing follows it, it is the name of the statement.
+    const auto name_pos = pos;
+    if (ParserKeyword(Keyword::PREPARE).ignore(pos, expected) && (!pos.isValid() || pos->type == TokenType::Semicolon))
+        pos = name_pos;
 
-    result->function_name = ast_ident->as<ASTIdentifier>()->full_name;
-    return true;
+    if (ParserKeyword(Keyword::ALL).ignore(pos, expected))
+    {
+        result->all = true;
+        return true;
+    }
+
+    return parseStatementName(pos, result->function_name, expected);
 }
 
 

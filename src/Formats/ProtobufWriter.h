@@ -1,6 +1,8 @@
 #pragma once
 
 #include "config.h"
+#include <base/sanitizer_defs.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 #if USE_PROTOBUF
 #   include <Core/Types.h>
@@ -23,6 +25,7 @@ public:
     void endMessage(bool with_length_delimiter);
 
     void startNestedMessage();
+    NO_SANITIZE_UNSIGNED_OVERFLOW
     void endNestedMessage(int field_number, bool is_group, bool skip_if_empty);
 
     void writeInt(int field_number, Int64 value);
@@ -56,10 +59,10 @@ private:
 
     WriteBuffer & out;
     PODArray<UInt8> buffer;
-    std::vector<Piece> pieces;
+    VectorWithMemoryTracking<Piece> pieces;
     size_t current_piece_start = 0;
     size_t num_bytes_skipped = 0;
-    std::vector<NestedInfo> nested_infos;
+    VectorWithMemoryTracking<NestedInfo> nested_infos;
     bool in_repeated_pack = false;
 };
 

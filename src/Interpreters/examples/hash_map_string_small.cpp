@@ -8,10 +8,12 @@
 #include <sparsehash/sparse_hash_map>
 
 #include <Common/Stopwatch.h>
+#include <Examples/clickhouse_examples.h>
 
 //#define DBMS_HASH_MAP_COUNT_COLLISIONS
 #define DBMS_HASH_MAP_DEBUG_RESIZES
 
+#include <base/simd.h>
 #include <base/types.h>
 #include <IO/ReadBufferFromFile.h>
 #include <IO/ReadHelpers.h>
@@ -29,13 +31,13 @@ struct SmallStringView
 
     union
     {
-        const char * data_big;
+        const char * data_big{};
         char data_small[12];
     };
 
-    bool isSmall() const { return size <= 12; }
+    [[nodiscard]] bool isSmall() const { return size <= 12; }
 
-    const char * data() const
+    [[nodiscard]] const char * data() const
     {
         return isSmall() ? data_small : data_big;
     }
@@ -52,9 +54,9 @@ struct SmallStringView
 
     [[maybe_unused]] SmallStringView(const unsigned char * data_, size_t size_) : SmallStringView(reinterpret_cast<const char *>(data_), size_) {}
     [[maybe_unused]] explicit SmallStringView(const std::string & s) : SmallStringView(s.data(), s.size()) {}
-    SmallStringView() = default;
+    SmallStringView() = default; // NOLINT(hicpp-member-init)
 
-    [[maybe_unused]] std::string toString() const { return std::string(data(), size); }
+    [[nodiscard]] [[maybe_unused]] std::string toString() const { return std::string(data(), size); }
 };
 
 
@@ -66,7 +68,7 @@ inline bool operator==(SmallStringView lhs, SmallStringView rhs)
     if (lhs.size == 0)
         return true;
 
-#if defined(__SSE2__) || (defined(__aarch64__) && defined(__ARM_NEON))
+#if defined(__SSE2__) || CH_SIMD_ARM
     return memequalWide(lhs.data(), rhs.data(), lhs.size);
 #else
     return 0 == memcmp(lhs.data(), rhs.data(), lhs.size);
@@ -143,8 +145,8 @@ int mainEntryExampleHashMapStringSmall(int argc, char ** argv)
         using Map = HashMapWithSavedHash<std::string_view, Value>;
 
         Map map;
-        Map::LookupResult it;
-        bool inserted;
+        Map::LookupResult it = {};
+        bool inserted = {};
 
         for (size_t i = 0; i < n; ++i)
         {
@@ -172,8 +174,8 @@ int mainEntryExampleHashMapStringSmall(int argc, char ** argv)
         using Map = HashMapWithSavedHash<SmallStringView, Value>;
 
         Map map;
-        Map::LookupResult it;
-        bool inserted;
+        Map::LookupResult it = {};
+        bool inserted = {};
 
         for (size_t i = 0; i < n; ++i)
         {

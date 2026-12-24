@@ -4,6 +4,7 @@
 #include <Poco/UTF8Encoding.h>
 #include <Poco/NumberParser.h>
 #include <base/JSON.h>
+#include <base/arithmeticOverflow.h>
 #include <base/find_symbols.h>
 #include <base/preciseExp10.h>
 
@@ -92,7 +93,7 @@ static Int64 readIntText(const char * buf, const char * end)
         ++buf;
     }
 
-    return negative ? -x : x;
+    return negative ? common::negateIgnoreOverflow(x) : x;
 }
 
 
@@ -606,7 +607,7 @@ std::string JSON::getString() const
                         checkPos(s + 4);
                         std::string hex(s, 4);
                         s += 3;
-                        int unicode;
+                        int unicode = {};
                         try
                         {
                             unicode = Poco::NumberParser::parseHex(hex);

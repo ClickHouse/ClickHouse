@@ -1,6 +1,5 @@
 #include <Functions/UserDefined/UserDefinedSQLObjectsZooKeeperStorage.h>
 
-#include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
 #include <Functions/UserDefined/UserDefinedSQLObjectType.h>
 #include <Interpreters/Context.h>
 #include <Parsers/ParserCreateFunctionQuery.h>
@@ -10,6 +9,7 @@
 #include <Common/ZooKeeper/IKeeper.h>
 #include <Common/ZooKeeper/KeeperException.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
+#include <Common/ZooKeeper/ZooKeeperPathUtils.h>
 #include <Common/ZooKeeper/ZooKeeperRetries.h>
 #include <Common/escapeForFileName.h>
 #include <Common/logger_useful.h>
@@ -18,6 +18,11 @@
 #include <Common/setThreadName.h>
 #include <Core/Settings.h>
 #include <IO/WriteHelpers.h>
+
+namespace ProfileEvents
+{
+    extern const Event ZooKeeperWatchTriggeredUserDefinedSQLObjects;
+}
 
 namespace DB
 {
@@ -72,15 +77,9 @@ UserDefinedSQLObjectsZooKeeperStorage::UserDefinedSQLObjectsZooKeeperStorage(
     , watch_queue{std::make_shared<ConcurrentBoundedQueue<std::pair<UserDefinedSQLObjectType, String>>>(std::numeric_limits<size_t>::max())}
     , log{getLogger("UserDefinedSQLObjectsLoaderFromZooKeeper")}
 {
+    zookeeper_path = zkutil::normalizeZooKeeperPath(zookeeper_path_, /* check_starts_with_slash */ false);
     if (zookeeper_path.empty())
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "ZooKeeper path must be non-empty");
-
-    if (zookeeper_path.back() == '/')
-        zookeeper_path.resize(zookeeper_path.size() - 1);
-
-    /// If zookeeper chroot prefix is used, path should start with '/', because chroot concatenates without it.
-    if (zookeeper_path.front() != '/')
-        zookeeper_path = "/" + zookeeper_path;
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "ZooKeeper path must not be empty or '/', got '{}'", zookeeper_path_);
 }
 
 UserDefinedSQLObjectsZooKeeperStorage::~UserDefinedSQLObjectsZooKeeperStorage()
@@ -321,6 +320,7 @@ bool UserDefinedSQLObjectsZooKeeperStorage::getObjectDataAndSetWatch(
             /// Event::DELETED is processed as child event by getChildren watch
         };
     });
+    object_watcher.setTriggeredEvent(ProfileEvents::ZooKeeperWatchTriggeredUserDefinedSQLObjects);
 
     Coordination::Stat entity_stat;
     return zookeeper->tryGetWatch(path, data, &entity_stat, object_watcher);
@@ -395,6 +395,7 @@ Strings UserDefinedSQLObjectsZooKeeperStorage::getObjectNamesAndSetWatch(
             /// `inserted` can be false if `watch_queue` was already finalized (which happens when stopWatching() is called).
         };
     });
+    object_list_watcher.setTriggeredEvent(ProfileEvents::ZooKeeperWatchTriggeredUserDefinedSQLObjects);
 
     Coordination::Stat stat;
     const auto node_names = zookeeper->getChildrenWatch(zookeeper_path, &stat, object_list_watcher);
@@ -439,7 +440,7 @@ void UserDefinedSQLObjectsZooKeeperStorage::refreshObjects(const zkutil::ZooKeep
     static constexpr UInt64 initial_backoff_ms = 200;
     static constexpr UInt64 max_backoff_ms = 5000;
 
-    std::vector<std::pair<String, ASTPtr>> function_names_and_asts;
+    VectorWithMemoryTracking<std::pair<String, ASTPtr>> function_names_and_asts;
     zkutil::ZooKeeperPtr current_zookeeper = zookeeper;
 
     ZooKeeperRetriesControl retries_ctl(
@@ -480,7 +481,7 @@ void UserDefinedSQLObjectsZooKeeperStorage::syncObjects(const zkutil::ZooKeeperP
     /// Read & parse only new SQL objects from ZooKeeper
     for (const auto & function_name : object_names)
     {
-        if (!UserDefinedSQLFunctionFactory::instance().has(function_name))
+        if (!has(function_name))
             refreshObject(zookeeper, UserDefinedSQLObjectType::Function, function_name);
     }
 

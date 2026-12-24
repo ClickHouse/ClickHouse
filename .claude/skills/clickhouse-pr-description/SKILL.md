@@ -14,8 +14,11 @@ Generate a good PR description and apply it, with optional confirmation based on
 
 Plain description of what changed. No prefix conventions like `fix():` or `feat():`.
 
+**Exception — `.claude/` changes:** when the PR only touches files under `.claude/` (settings, tools, skills, instructions, etc.), prefix the title with `claude: `. Example: `claude: add fetch_ci_report.js to allowed commands`.
+
 - Good: `Change default stderr_reaction to log_last for executable UDFs`
 - Good: `Fix exception when inserting NULL into non-nullable column via CAST`
+- Good: `claude: allow fetch_ci_report.js and grep in Claude Code settings`
 - Bad: `fix(udf): Change default stderr_reaction` — conventional commits, ClickHouse doesn't use them
 - Bad: `Fuzzer fixes` — too vague, tells the reviewer nothing
 - Bad: `Improve error handling and enrich exit code exceptions with stderr context` — too vague, doesn't say what was actually changed
@@ -76,7 +79,7 @@ Note: extra context after `---` is fine — reviewers see it, but only the chang
 
 The entry is what ends up in the published CHANGELOG. Write it for a user who is upgrading and scanning for what affects them. The PR link and author attribution are appended automatically by tooling — do not include them.
 
-**Format:** the changelog script (`tests/ci/changelog.py`) collects all lines after the `### Changelog entry:` header up to the first blank line, then joins them with spaces into a single string. This means:
+**Format:** the changelog script (`ci/tools/changelog.py`) collects all lines after the `### Changelog entry:` header up to the first blank line, then joins them with spaces into a single string. This means:
 - The entry can span multiple lines in the template — they become one paragraph
 - A blank line terminates collection — anything after it is ignored
 - Write it as a single paragraph (no bullet lists, no blank lines within)

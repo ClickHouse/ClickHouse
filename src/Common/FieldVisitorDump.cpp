@@ -1,4 +1,5 @@
 #include <Common/FieldVisitorDump.h>
+#include <Common/checkStackSize.h>
 
 #include <IO/WriteHelpers.h>
 #include <IO/Operators.h>
@@ -32,10 +33,13 @@ String FieldVisitorDump::operator() (const DecimalField<Decimal32> & x) const { 
 String FieldVisitorDump::operator() (const DecimalField<Decimal64> & x) const { return formatQuotedWithPrefix(x, "Decimal64_"); }
 String FieldVisitorDump::operator() (const DecimalField<Decimal128> & x) const { return formatQuotedWithPrefix(x, "Decimal128_"); }
 String FieldVisitorDump::operator() (const DecimalField<Decimal256> & x) const { return formatQuotedWithPrefix(x, "Decimal256_"); }
+String FieldVisitorDump::operator() (const DecimalField<Decimal512> & x) const { return formatQuotedWithPrefix(x, "Decimal512_"); }
 String FieldVisitorDump::operator() (const UInt128 & x) const { return formatQuotedWithPrefix(x, "UInt128_"); }
 String FieldVisitorDump::operator() (const UInt256 & x) const { return formatQuotedWithPrefix(x, "UInt256_"); }
+String FieldVisitorDump::operator() (const UInt512 & x) const { return formatQuotedWithPrefix(x, "UInt512_"); }
 String FieldVisitorDump::operator() (const Int128 & x) const { return formatQuotedWithPrefix(x, "Int128_"); }
 String FieldVisitorDump::operator() (const Int256 & x) const { return formatQuotedWithPrefix(x, "Int256_"); }
+String FieldVisitorDump::operator() (const Int512 & x) const { return formatQuotedWithPrefix(x, "Int512_"); }
 String FieldVisitorDump::operator() (const UUID & x) const { return formatQuotedWithPrefix(x, "UUID_"); }
 String FieldVisitorDump::operator() (const IPv4 & x) const { return formatQuotedWithPrefix(x, "IPv4_"); }
 String FieldVisitorDump::operator() (const IPv6 & x) const { return formatQuotedWithPrefix(x, "IPv6_"); }
@@ -51,6 +55,7 @@ String FieldVisitorDump::operator() (const String & x) const
 
 String FieldVisitorDump::operator() (const Array & x) const
 {
+    checkStackSize();
     WriteBufferFromOwnString wb;
 
     wb << "Array_[";
@@ -67,6 +72,7 @@ String FieldVisitorDump::operator() (const Array & x) const
 
 String FieldVisitorDump::operator() (const Tuple & x) const
 {
+    checkStackSize();
     WriteBufferFromOwnString wb;
 
     wb << "Tuple_(";
@@ -83,6 +89,7 @@ String FieldVisitorDump::operator() (const Tuple & x) const
 
 String FieldVisitorDump::operator() (const Map & x) const
 {
+    checkStackSize();
     WriteBufferFromOwnString wb;
 
     wb << "Map_(";
@@ -99,6 +106,7 @@ String FieldVisitorDump::operator() (const Map & x) const
 
 String FieldVisitorDump::operator() (const Object & x) const
 {
+    checkStackSize();
     WriteBufferFromOwnString wb;
 
     wb << "Object_(";
@@ -123,6 +131,11 @@ String FieldVisitorDump::operator() (const AggregateFunctionStateData & x) const
     writeQuoted(x.data, wb);
     wb << ')';
     return wb.str();
+}
+
+String FieldVisitorDump::operator() (const NumberLiteral & x) const
+{
+    return "Number_" + x.value;
 }
 
 String FieldVisitorDump::operator() (const CustomType & x) const
