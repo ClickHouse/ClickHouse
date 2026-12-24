@@ -4391,9 +4391,13 @@ bool IMergeTreeDataPart::hasStaleProjection(const ProjectionDescription & projec
     /// A table column that this part lacks too was added later, and the default fill is correct for it.
     return std::ranges::any_of(projection.metadata->getColumns().getAllPhysical(), [&](const auto & column)
     {
-        return !it->second->tryGetColumnForTable(column.name, table_columns)
-            && (tryGetColumnForTable(column.name, table_columns)
-                || !table_columns.hasColumnOrSubcolumn(GetColumnsOptions::AllPhysical, column.name));
+if (it->second->tryGetColumnForTable(column.name, table_columns))
+    return false;   /// the projection part has it
+if (tryGetColumnForTable(column.name, table_columns))
+    return true;    /// the parent part has it, the projection part does not
+if (table_columns.hasColumnOrSubcolumn(GetColumnsOptions::AllPhysical, column.name))
+    return false;   /// late `ADD COLUMN`: both parts lack it, the table default fills it
+return true;        /// not a table column, e.g. `sum(plus(d, 1))`
     });
 }
 
