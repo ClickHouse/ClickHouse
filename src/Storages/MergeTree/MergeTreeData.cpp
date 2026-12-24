@@ -156,6 +156,7 @@
 #include <Storages/MergeTree/Streaming/Subscription/MergeTreeBoundsSubscription.h>
 #include <Storages/MergeTree/Streaming/Subscription/SubscriptionEnrichment.h>
 #include <Storages/MergeTree/DataPartStorageOnDiskFull.h>
+#include <Storages/MergeTree/DataPartStorageOnDiskPacked.h>
 #include <Storages/MergeTree/DeferredPartsSync.h>
 #include <Storages/MergeTree/FutureMergedMutatedPart.h>
 #include <Storages/MergeTree/LoadedMergeTreeDataPartInfoForReader.h>
@@ -490,6 +491,7 @@ namespace FailPoints
 namespace ErrorCodes
 {
     extern const int NO_SUCH_DATA_PART;
+    extern const int DATA_PART_CHANGED_ON_SHARED_STORAGE;
     extern const int NOT_IMPLEMENTED;
     extern const int DIRECTORY_ALREADY_EXISTS;
     extern const int TOO_MANY_UNEXPECTED_DATA_PARTS;
@@ -556,6 +558,14 @@ namespace FailPoints
     extern const char merge_tree_refresh_parts_commit_throw_once[];
     /// Pauses a commit after the covering parts are durable and before the covered parts get their removal TID.
     extern const char merge_tree_commit_pause_before_removing_covered_parts[];
+    extern const char merge_tree_leader_election_stale_lease_before_commit[];
+
+    /// Deterministically simulates a leadership lease that goes stale in the MIDDLE of removing
+    /// a batch of outdated parts from the filesystem: the first part is removed and the per-part
+    /// freshness re-check rejects the rest, so they are rolled back to the Outdated state.
+    extern const char merge_tree_leader_election_stale_lease_mid_cleanup[];
+
+    extern const char merge_tree_grab_old_parts_skip[];
     /// Throws a retryable error (`MEMORY_LIMIT_EXCEEDED`) while loading every outdated part in the
     /// background. Used to test that the loading is retried later instead of terminating the server.
     extern const char merge_tree_load_outdated_parts_retryable_error[];
@@ -3606,7 +3616,8 @@ MergeTreeData::LoadPartResult MergeTreeData::loadDataPart(
     const PartLoadingTree::NodePtr & part_loading_node,
     MergeTreeDataPartState to_state,
     DB::SharedMutex & part_loading_mutex,
-    bool is_last_attempt)
+    bool is_last_attempt,
+    const std::optional<String> * expected_shared_storage_incarnation)
 {
     auto component_guard = Coordination::setCurrentComponent("MergeTreeData::loadDataPart");
     LOG_TRACE(log, "Loading {} part {} from disk {}", magic_enum::enum_name(to_state), part_name, part_disk_ptr->getName());
@@ -3664,15 +3675,61 @@ MergeTreeData::LoadPartResult MergeTreeData::loadDataPart(
             || (!is_last_attempt && to_state == DataPartState::Active && isObjectStorageNotFoundException(exception_ptr));
     };
 
+    /// The directory can be removed or replaced while it is being loaded: a follower does not protect the
+    /// leader's `Outdated` source parts, so the leader may clean one up, and the next disk refresh of the follower
+    /// drops its mapping, at any point below, starting with the builder, which reads the archive of a `Packed`
+    /// part. Any failure of a load that was queued with an identity is then checked against the current identity
+    /// of the directory: if it changed (or the directory is gone), the request is stale, like a directory replaced
+    /// before the load, instead of a broken part or a fatal error. A directory with an unchanged identity keeps the
+    /// usual handling of the failure. The identity is read by the disk and path, so that the check works before a
+    /// part object has been constructed.
+    auto is_stale_request = [&]
+    {
+        if (!expected_shared_storage_incarnation)
+            return false;
+
+        if (getPartDirectorySharedStorageIncarnation(part_disk_ptr->getName(), part_path) == *expected_shared_storage_incarnation)
+            return false;
+
+        LOG_INFO(log, "Part {} in directory {} was removed or replaced by another directory with the same name while it "
+            "was loading, skipping it. Error: {}", part_name, fs::path(getFullPathOnDisk(part_disk_ptr)) / part_name,
+            getCurrentExceptionMessage(/*with_stacktrace=*/ false));
+        res.is_replaced_directory = true;
+        return true;
+    };
+
+    /// The identity of the directory is taken before anything is read from it, so that it is never newer than the
+    /// data: the builder below already looks at the files of the directory to tell the format of the part, and reads
+    /// the index of the archive of a `Packed` part. The part is bound to this identity as soon as it is built, and
+    /// the check that follows proves that the builder read the same directory, because an identity never comes back
+    /// to a name. Taking the identity after the builder could bind the part to a directory that replaced the one
+    /// the builder read, and then every later check would compare the replacement with itself.
+    const bool record_shared_storage_incarnation = (*getSettings())[MergeTreeSetting::leader_election];
+    std::optional<String> shared_storage_incarnation;
+    if (record_shared_storage_incarnation)
+        shared_storage_incarnation = getPartDirectorySharedStorageIncarnation(part_disk_ptr->getName(), part_path);
+
     try
     {
         res.part = getDataPartBuilder(part_name, single_disk_volume, part_name, getReadSettings(), PartDirIntent::OpenExisting)
             .withPartInfo(part_info)
             .withPartFormatFromDisk()
             .build();
+
+        if (record_shared_storage_incarnation)
+        {
+            res.part->setSharedStorageIncarnation(shared_storage_incarnation);
+            res.part->getDataPartStorage().assertSharedStorageIdentityUnchanged();
+        }
     }
     catch (...)
     {
+        if (is_stale_request())
+        {
+            res.part.reset();
+            return res;
+        }
+
         /// Don't count the part as broken if there was a retryalbe error
         /// during loading, such as "not enough memory" or network error.
         if (should_rethrow(std::current_exception()))
@@ -3680,6 +3737,17 @@ MergeTreeData::LoadPartResult MergeTreeData::loadDataPart(
 
         LOG_DEBUG(log, "Failed to load data part {} with exception: {}", part_name, getExceptionMessage(std::current_exception(), false));
         mark_broken();
+        return res;
+    }
+
+    /// The request described another directory with the same name, which was replaced since then (the block
+    /// numbers are reused after the table becomes empty and restarts). The replacement is not this request's to
+    /// install or retire: the follower refresh or the takeover scan loads it as a newly appeared part.
+    if (expected_shared_storage_incarnation && res.part->shared_storage_incarnation != *expected_shared_storage_incarnation)
+    {
+        LOG_INFO(log, "Part {} in directory {} was replaced by another directory with the same name after it was queued "
+            "for loading, skipping it", part_name, res.part->getDataPartStorage().getFullPath());
+        res.is_replaced_directory = true;
         return res;
     }
 
@@ -3692,9 +3760,25 @@ MergeTreeData::LoadPartResult MergeTreeData::loadDataPart(
         /// A UNIQUE KEY part is checked on a read-only disk too: loaded without a delete bitmap that its `checksums.txt`
         /// lists, it would return the rows that bitmap deleted.
         res.part->loadColumnsChecksumsIndexes(require_part_metadata, !part_disk_ptr->isReadOnly() || hasUniqueKey());
+
+        /// Every file was opened through the storage bound to the directory by `setSharedStorageIncarnation` above,
+        /// and the storages of the projections were bound to the directories found under its name. Checking the
+        /// directory once more, after all of that, proves that the projections belong to it.
+        res.part->getDataPartStorage().assertSharedStorageIdentityUnchanged();
+
+        /// Every directory that has a file has an identity. A part that was loaded without one found no files
+        /// when it was opened and found them afterwards, so the directory appeared under its name in between.
+        /// Such a part must not be used unbound: the load is retried, and then it sees the files from the start.
+        if ((*getSettings())[MergeTreeSetting::leader_election]
+            && res.part->getDataPartStorage().isStoredOnRemoteDisk() && !res.part->shared_storage_incarnation)
+            throw Exception(ErrorCodes::DATA_PART_CHANGED_ON_SHARED_STORAGE,
+                "The directory of part {} on the shared storage had no files when the part was opened, and has them now", part_name);
     }
     catch (...)
     {
+        if (is_stale_request())
+            return res;
+
         /// Don't count the part as broken if there was a retryalbe error
         /// during loading, such as "not enough memory" or network error.
         if (should_rethrow(std::current_exception()))
@@ -3704,8 +3788,17 @@ MergeTreeData::LoadPartResult MergeTreeData::loadDataPart(
         return res;
     }
 
-    res.part->modification_time = part_disk_ptr->getLastModified(pathToGenericString(fs::path(relative_data_path) / part_name)).epochTime();
-    res.part->version->loadAndUpdateMetadata();
+    try
+    {
+        res.part->modification_time = part_disk_ptr->getLastModified(pathToGenericString(fs::path(relative_data_path) / part_name)).epochTime();
+        res.part->version->loadAndUpdateMetadata();
+    }
+    catch (...)
+    {
+        if (is_stale_request())
+            return res;
+        throw;
+    }
 
     if (res.part->wasInvolvedInTransaction())
     {
@@ -3725,6 +3818,9 @@ MergeTreeData::LoadPartResult MergeTreeData::loadDataPart(
     }
     catch (...)
     {
+        if (is_stale_request())
+            return res;
+
         if (should_rethrow(std::current_exception()))
             throw;
 
@@ -3809,7 +3905,8 @@ MergeTreeData::LoadPartResult MergeTreeData::loadDataPartWithRetries(
     DB::SharedMutex & part_loading_mutex,
     size_t initial_backoff_ms,
     size_t max_backoff_ms,
-    size_t max_tries)
+    size_t max_tries,
+    const std::optional<String> * expected_shared_storage_incarnation)
 {
     auto handle_exception = [&, this](const std::exception_ptr & exception_ptr, size_t try_no)
     {
@@ -3830,7 +3927,7 @@ MergeTreeData::LoadPartResult MergeTreeData::loadDataPartWithRetries(
         {
             return loadDataPart(
                 part_info, part_name, part_disk_ptr, part_loading_node, to_state, part_loading_mutex,
-                /*is_last_attempt=*/ try_no + 1 == max_tries);
+                /*is_last_attempt=*/ try_no + 1 == max_tries, expected_shared_storage_incarnation);
         }
         catch (...)
         {
@@ -4038,6 +4135,15 @@ void MergeTreeData::loadDataParts(bool skip_sanity_checks, std::optional<std::un
     std::vector<PartLoadingTree::PartLoadingInfos> parts_to_load_by_disk(disks.size());
     std::vector<PartLoadingTree::PartLoadingInfos> unexpected_parts_to_load_by_disk(disks.size());
 
+    /// Under `leader_election`, the identity of every listed directory (see `getPartDirectorySharedStorageIncarnation`),
+    /// recorded right when the directory is listed, i.e. from the same view of the shared storage that establishes
+    /// which parts cover which. The parts that end up queued for the asynchronous loading of outdated parts get the
+    /// identity from here: looking it up only when they are queued, after the covering parts were loaded, could record
+    /// the identity of a replacement written with the same name in the meantime (another table sharing the disk can
+    /// refresh the disk-wide metadata), and the queued load would then retire that replacement as an old covered part.
+    const bool record_shared_storage_incarnation = (*settings)[MergeTreeSetting::leader_election];
+    std::vector<std::unordered_map<String, std::optional<String>>> listed_shared_storage_incarnations_by_disk(disks.size());
+
     ThreadPoolCallbackRunnerLocal<void> runner(getActivePartsLoadingThreadPool().get(), ThreadName::MERGETREE_LOAD_ACTIVE_PARTS);
 
     bool all_disks_are_readonly = true;
@@ -4051,12 +4157,15 @@ void MergeTreeData::loadDataParts(bool skip_sanity_checks, std::optional<std::un
 
         auto & disk_parts = parts_to_load_by_disk[i];
         auto & unexpected_disk_parts = unexpected_parts_to_load_by_disk[i];
+        auto & disk_listed_incarnations = listed_shared_storage_incarnations_by_disk[i];
 
         /// Capturing by references here is ok:
         /// expected_parts outlives runner
         /// unexpected_disk_parts references unexpected_parts_to_load_by_disk which outlives runner
         /// disk_parts references parts_to_load_by_disk which outlives runner
-        runner.enqueueAndKeepTrack([&expected_parts, &unexpected_disk_parts, &disk_parts, this, disk_ptr, component_name = Coordination::getCurrentComponent()]()
+        /// disk_listed_incarnations references listed_shared_storage_incarnations_by_disk which outlives runner
+        runner.enqueueAndKeepTrack([&expected_parts, &unexpected_disk_parts, &disk_parts, &disk_listed_incarnations,
+            record_shared_storage_incarnation, this, disk_ptr, component_name = Coordination::getCurrentComponent()]()
         {
             auto local_component_guard = Coordination::setCurrentComponent(component_name);
             for (auto it = disk_ptr->iterateDirectory(relative_data_path); it->isValid(); it->next())
@@ -4073,6 +4182,10 @@ void MergeTreeData::loadDataParts(bool skip_sanity_checks, std::optional<std::un
                         unexpected_disk_parts.emplace_back(*part_info, it->name(), disk_ptr);
                     else
                         disk_parts.emplace_back(*part_info, it->name(), disk_ptr);
+
+                    if (record_shared_storage_incarnation)
+                        disk_listed_incarnations[it->name()] = getPartDirectorySharedStorageIncarnation(
+                            disk_ptr->getName(), pathToGenericString(pathFromString(relative_data_path) / pathFromString(it->name())));
                 }
             }
         }, Priority{0});
@@ -4331,10 +4444,29 @@ void MergeTreeData::loadDataParts(bool skip_sanity_checks, std::optional<std::un
             });
     }
 
+    std::unordered_map<String, size_t> disk_index_by_name;
+    for (size_t i = 0; i < disks.size(); ++i)
+        disk_index_by_name.emplace(disks[i]->getName(), i);
+
     loading_tree.traverse(/*recursive=*/ true, [&](const auto & node)
     {
         if (!node->is_loaded)
+        {
+            /// See `PartLoadingTree::Node::queued_shared_storage_incarnation` and
+            /// `listed_shared_storage_incarnations_by_disk`. Every node of the tree comes from the listing.
+            if (record_shared_storage_incarnation)
+            {
+                const auto & disk_listed_incarnations = listed_shared_storage_incarnations_by_disk.at(disk_index_by_name.at(node->disk->getName()));
+                auto it = disk_listed_incarnations.find(node->name);
+                if (it == disk_listed_incarnations.end())
+                    throw Exception(ErrorCodes::LOGICAL_ERROR,
+                        "The identity of the directory of part {} on disk {} was not recorded when it was listed",
+                        node->name, node->disk->getName());
+                node->queued_shared_storage_incarnation = it->second;
+                node->has_queued_shared_storage_incarnation = true;
+            }
             unloaded_parts.push_back(node);
+        }
     });
 
     /// Retain outdated parts for a read-only table: its loading task starts when it becomes writable.
@@ -4441,6 +4573,90 @@ void MergeTreeData::forgetRetiredParts(const DataPartsVector & retired_parts, Da
     }
 }
 
+std::optional<String> MergeTreeData::getPartSharedStorageIncarnation(const IMergeTreeDataPart & part) const
+{
+    const auto & part_storage = part.getDataPartStorage();
+    if (!part_storage.isStoredOnRemoteDisk())
+        return std::nullopt;
+
+    return getPartDirectorySharedStorageIncarnation(part_storage.getDiskName(), part_storage.getRelativePath());
+}
+
+std::optional<String> MergeTreeData::getPartDirectorySharedStorageIncarnation(const String & disk_name, const String & directory) const
+{
+    auto disk = getStoragePolicy()->tryGetDiskByName(disk_name);
+    if (!disk)
+        return std::nullopt;
+
+    return DataPartStorageOnDiskBase::getSharedStorageIdentity(*disk, directory);
+}
+
+size_t MergeTreeData::retirePartsReplacedOnStorage(
+    const PartDirectoriesByDisk & part_directories_by_disk, bool may_retire_parts)
+{
+    /// A part name is not assigned twice as long as the lease of the table records the block numbers
+    /// (see `MergeTreeLeaderElection::setBlockNumberCounter`). When the lease is lost or damaged,
+    /// the block counter is reconstructed from the remaining parts, so after a
+    /// leader truncated the table, cleaned up all of its parts and restarted, it reuses the same block
+    /// numbers, and with them the same part names, for different data. A replica that missed the empty
+    /// interval between two refreshes still sees the name it knows, so the other passes of the scan
+    /// keep its cached part (rows, checksums, indexes of the old data) and skip loading the
+    /// replacement, which has the same part info. The directory itself is new, though: on
+    /// `plain_rewritable` every directory has its own remote prefix, which ends up in the object key of
+    /// every file in it. Comparing that key with the one recorded when the part was loaded tells the
+    /// two apart. Forgetting the stale part BEFORE the newly appeared parts are seeded lets the same
+    /// scan load the replacement.
+    ///
+    /// `Outdated` parts are reconciled too: the seeding treats any indexed part with the same part info
+    /// as already known, so a cached `Outdated` part (e.g. covered by the leader's `TRUNCATE` before the
+    /// name was reused) would otherwise suppress loading the replacement forever.
+    if (!may_retire_parts)
+        return 0;
+
+    DataPartsVector replaced_parts;
+
+    {
+        auto parts_lock = lockParts();
+
+        auto is_replaced_on_storage = [&](const DataPartPtr & part)
+        {
+            if (!part->shared_storage_incarnation)
+                return false;
+
+            /// A part that vanished is handled by the other pass.
+            auto directories_on_disk = part_directories_by_disk.find(part->getDataPartStorage().getDiskName());
+            if (directories_on_disk == part_directories_by_disk.end()
+                || !directories_on_disk->second.contains(part->getDataPartStorage().getPartDirectory()))
+                return false;
+
+            auto current_incarnation = getPartSharedStorageIncarnation(*part);
+            return current_incarnation && *current_incarnation != *part->shared_storage_incarnation;
+        };
+
+        /// A part in another state (`PreActive`, `Deleting`) is held by an operation that started before this scan,
+        /// which still refers to it, so it is not forgotten here. See `loadNewlyAppearedParts`, which refuses a
+        /// takeover that would leave a listed directory unloaded because of such a part.
+        DataPartsVector candidates;
+        for (auto state : {DataPartState::Active, DataPartState::Outdated})
+            for (const auto & part : getDataPartsStateRange(state))
+                candidates.push_back(part);
+
+        for (const auto & part : candidates)
+        {
+            if (!is_replaced_on_storage(part))
+                continue;
+
+            LOG_INFO(log, "Retiring {} part {}: its directory on the shared storage was replaced by another one with the same name",
+                part->stateString(), part->name);
+            replaced_parts.push_back(part);
+        }
+
+        forgetRetiredParts(replaced_parts, parts_lock);
+    }
+
+    return replaced_parts.size();
+}
+
 size_t MergeTreeData::retirePartsVanishedFromStorage(
     const PartDirectoriesByDisk & part_directories_by_disk, bool may_retire_parts,
     const std::function<bool(const DataPartPtr &)> & should_keep_active_part)
@@ -4458,6 +4674,19 @@ size_t MergeTreeData::retirePartsVanishedFromStorage(
     /// writes are enabled) does this: a writing leader can have just published a part that a
     /// cached listing does not show yet.
     ///
+    /// Both part kinds are reconciled, not just `DataPartKind::Regular`. A patch part lives in the
+    /// table's data directory under a regular part name (its partition id carries the `patch-`
+    /// prefix), so the scan above lists it and the add path already loads it like any other part —
+    /// and the leader deletes patch parts from the shared storage on its own schedule, through
+    /// `clearUnusedPatchParts`, without publishing any covering part. Skipping `Patch` here would
+    /// therefore keep a patch whose directory is already gone active in memory forever, leaving
+    /// `hasPatchParts`, `getPatchPartsVectorForInternalUsage` and `total_uncompressed_bytes_in_patches`
+    /// non-empty after a failover: that needlessly disables the projection, statistics and top-k
+    /// fast paths, and can reject a later lightweight `UPDATE` with `TOO_LARGE_LIGHTWEIGHT_UPDATES`
+    /// on the strength of bytes that no longer exist. `forgetRetiredParts` already inverts the
+    /// patch-byte accounting (`removePartContributionToUncompressedBytesInPatches`), exactly as the
+    /// commit path adds it, so the two converge together.
+    ///
     /// `Outdated` parts are forgotten the same way. A replica that does not write never removes them
     /// itself: on a follower the cleanup thread does not run, so once the leader has deleted their
     /// directories the in-memory record is the only thing left of them, and keeping it would grow the
@@ -4467,8 +4696,9 @@ size_t MergeTreeData::retirePartsVanishedFromStorage(
     /// one of the listed parts (`should_keep_active_part`): it is left for the commit of that covering
     /// part, which replaces it without a window in which neither is visible to reads. Every other
     /// vanished active part has to be forgotten before the seeding: an active part covering a listed
-    /// part with the same block range (a name reused after an empty-table restart) would otherwise
-    /// make the commit of the listed part mark it `Outdated` right away.
+    /// part with the same block range (a name reused after an empty-table restart, see
+    /// `retirePartsReplacedOnStorage`) would otherwise make the commit of the listed part mark it
+    /// `Outdated` right away.
     if (!may_retire_parts)
         return 0;
 
@@ -4514,7 +4744,7 @@ size_t MergeTreeData::retirePartsVanishedFromStorage(
     return vanished_parts.size();
 }
 
-size_t MergeTreeData::loadNewlyAppearedParts(bool strict_takeover)
+size_t MergeTreeData::loadNewlyAppearedParts(bool strict_takeover, NameSet * stale_active_parts)
 {
     Stopwatch watch;
     LOG_DEBUG(log, "Refreshing data parts");
@@ -4525,7 +4755,8 @@ size_t MergeTreeData::loadNewlyAppearedParts(bool strict_takeover)
     /// A read-only table follows the listing of its disks: it forgets the parts that are not listed anymore and replaces a part by
     /// its copy on another disk (`forget_unlisted_parts` and the commit of a duplicate below). Under `leader_election` the
     /// `retireParts*` passes forget the parts instead, and only where the listing can be trusted (`mayRetirePartsFromMemory`):
-    /// a leader that writes can have a part that a cached listing does not show yet.
+    /// a leader that writes can have a part that a cached listing does not show yet, and a part is told from another one
+    /// written later under its name by the identity of its directory.
     const bool is_leader_election = (*settings)[MergeTreeSetting::leader_election];
 
     /// It is decided once for the whole scan. A server that is not the leader can get the lease in the middle of its
@@ -4533,11 +4764,56 @@ size_t MergeTreeData::loadNewlyAppearedParts(bool strict_takeover)
     /// that stopped forgetting the parts halfway would load the listed parts under the stale parts that cover them.
     const bool may_retire_parts = mayRetirePartsFromMemory(strict_takeover);
 
+    /// Under `leader_election` a `PreActive` part belongs here to a write that was admitted while this server was the
+    /// leader in an earlier leadership epoch: a server that is not the writable leader admits no write, and the parts
+    /// that a scan loads itself are committed one by one, each before the next one is looked at. Such a write has put
+    /// the part into the index and has not committed it. It may have published the directory of the part already (a
+    /// merge publishes it in `Transaction::renameParts`, and takes the lock of the parts to commit only after that),
+    /// and then another leader may have loaded that directory and removed the parts that it covers. The commit of the
+    /// write is rejected by the leadership epoch, and for that very reason it leaves the published directory on the
+    /// storage (see `Transaction::undoPublishedRenames`). But until then the part is in the index, so this scan would
+    /// not load the directory listed under its name, while it would forget the covered parts that are gone from the
+    /// storage: the server would serve the table without the rows of that directory, and after a takeover it would
+    /// write to it. So the scan is refused before it changes anything, like on any other failure of it: a takeover is
+    /// retried on a later heartbeat, and a server that is not the leader keeps the set of parts of its previous
+    /// refresh, which is the one it has reported to the leader. The write waits for nothing that the scan holds, so it
+    /// goes on, fails and erases the part from the index, and the next scan loads the directory as any other one.
+    ///
+    /// A takeover makes this check after the leadership epoch was incremented, and under the lock of the parts. So a
+    /// write of an earlier epoch that puts a part into the index after the check publishes nothing: a write either
+    /// checks the epoch after it has indexed the part and before each rename (`Transaction::renameParts`), or holds the
+    /// lock of the parts from its check of the epoch to the commit (`INSERT`, a mutation). And a directory that such a
+    /// write published and gave up before the check is in the listing, which a takeover reads only after the check.
+    ///
+    /// Only the name of the part is read: a write renames the directory of a `PreActive` part without the lock of the parts.
+    if (is_leader_election)
+    {
+        size_t held_parts = 0;
+        String held_part_name;
+        {
+            auto parts_lock = lockParts();
+            for (const auto & part : getDataPartsStateRange(DataPartState::PreActive))
+            {
+                if (held_parts == 0)
+                    held_part_name = part->name;
+                ++held_parts;
+            }
+        }
+
+        if (held_parts != 0)
+            throw Exception(ErrorCodes::TABLE_IS_READ_ONLY,
+                "Cannot synchronize the parts with the shared storage: part {} ({} such parts in total) is still held by a write "
+                "that was admitted in an earlier leadership epoch and has not committed it; {} until the write gives the part up "
+                "(leader_election)",
+                held_part_name, held_parts,
+                strict_takeover ? "refusing to enable writes" : "keeping the current set of parts");
+    }
+
     /// The periodic refresh (`refreshDataParts`) refreshes the metadata of the disks before this call, in a rate-limited
-    /// way. A takeover needs the listing as of now, so it is loaded again
+    /// way. A takeover needs the listing as of now, and it must be read after the check above, so it is loaded again
     /// here. A full listing, not `disk->refresh(0)`: an incremental refresh reuses the cached file list of a
     /// directory whose `prefix.path` did not change, but adding a file to a directory in the implicit form does not
-    /// rewrite it.
+    /// rewrite it. The state that a takeover loads after the parts reads such long-lived directories.
     if (strict_takeover)
         for (const auto & disk : disks)
             disk->getMetadataStorage()->dropCache();
@@ -4583,6 +4859,11 @@ size_t MergeTreeData::loadNewlyAppearedParts(bool strict_takeover)
         listed_parts[part.info].insert(part.disk->getName());
         std::ignore = top_listed_parts.tryAdd(part.name);
     }
+
+    /// A part whose directory was replaced by another one with the same name is forgotten before deciding what
+    /// is "newly appeared": the replacement carries the same part info, so it can be loaded only once the stale part is
+    /// gone.
+    size_t replaced_parts = retirePartsReplacedOnStorage(part_directories_by_disk, may_retire_parts);
 
     size_t retired_parts = retirePartsVanishedFromStorage(part_directories_by_disk, may_retire_parts, [&](const DataPartPtr & part)
     {
@@ -4663,6 +4944,48 @@ size_t MergeTreeData::loadNewlyAppearedParts(bool strict_takeover)
 
     PartLoadingTreeNodes parts_to_add;
 
+    /// A takeover may leave a listed directory unloaded only for a part that was loaded from that very directory: the leader
+    /// does not refresh its parts once it is writable, so a directory skipped here stays unknown to it. Its rows would not be
+    /// served, and a merge of the neighbouring parts would cover its block numbers. The `retireParts*` passes above have
+    /// forgotten every `Active` and `Outdated` part whose directory is no longer the listed one. A part in another state is
+    /// held by an operation that started before this scan, or by a write of an earlier leadership epoch: `Deleting` by a
+    /// cleanup that selected it, `PreActive` by a write that has not committed it. Such a part cannot be forgotten, because
+    /// its operation still refers to it.
+    /// A `PreActive` part is not committed by its write: the scan has started without such parts (see the beginning of the
+    /// function), so the write has put the part into the index after that, and it is rejected by the leadership epoch before
+    /// it publishes the directory of the part. So whatever directory is listed under the name of the part, it is not the
+    /// one that this part would make active, and it is not loaded while the part is in the index.
+    /// For a `Deleting` part the directory listed under its name is another one if it replaced the directory of
+    /// the part (a name reused after an empty-table restart).
+    /// The operation is fenced by the leadership epoch, so it gives the part up as soon as it goes on. Until then the
+    /// takeover is refused, like on any other failure of this scan, and it is retried on a later heartbeat, when the part
+    /// is either gone or `Outdated` and is reconciled by the passes above.
+    /// Must be called with the parts lock held, with a part that is indexed under the part info of a listed directory.
+    auto refuse_takeover_if_held_part_hides_listed_directory = [&](const DataPartPtr & part)
+    {
+        if (part->getState() == DataPartState::Active || part->getState() == DataPartState::Outdated)
+            return;
+
+        /// The directory of a `PreActive` part is not read: its write renames it without the lock of the parts.
+        if (part->getState() == DataPartState::PreActive)
+            throw Exception(ErrorCodes::TABLE_IS_READ_ONLY,
+                "Part {} is held by a write that was admitted in an earlier leadership epoch and has not committed it, "
+                "while a directory with the same name is listed on the shared storage and is not loaded because of it; "
+                "refusing to enable writes until the write gives the part up (leader_election)",
+                part->getNameWithState());
+
+        if (!part->shared_storage_incarnation)
+            return;
+
+        auto current_incarnation = getPartSharedStorageIncarnation(*part);
+        if (current_incarnation && *current_incarnation != *part->shared_storage_incarnation)
+            throw Exception(ErrorCodes::TABLE_IS_READ_ONLY,
+                "Part {} is still held by an operation that started before this leadership takeover, and its "
+                "directory on the shared storage was replaced by another one with the same name; "
+                "refusing to enable writes until the operation gives the part up (leader_election)",
+                part->getNameWithState());
+    };
+
     /// Only an already-indexed active part shadows its subtree, unless it is listed only on another disk (moved there).
     /// Must be called with the parts lock held.
     std::function<void(const PartLoadingTree::NodePtr &)> seed = [&](const auto & node)
@@ -4673,6 +4996,8 @@ size_t MergeTreeData::loadNewlyAppearedParts(bool strict_takeover)
             parts_to_add.emplace_back(node);
             return;
         }
+        if (strict_takeover)
+            refuse_takeover_if_held_part_hides_listed_directory(*it);
         if ((*it)->getState() != DataPartState::Active)
             for (const auto & [_, child] : node->children)
                 seed(child);
@@ -4686,7 +5011,7 @@ size_t MergeTreeData::loadNewlyAppearedParts(bool strict_takeover)
     size_t suspicious_broken_parts = 0;
     UInt64 suspicious_broken_parts_bytes = 0;
 
-    /// The listed parts that were not loaded, so the parts they cover stay in place.
+    /// The listed parts that were not loaded, so the parts they cover stay in place. See `stale_active_parts`.
     std::vector<MergeTreePartInfo> not_loaded_parts;
 
     /// The strict takeover scan runs on the heartbeat thread, which cannot renew the lease
@@ -4694,8 +5019,8 @@ size_t MergeTreeData::loadNewlyAppearedParts(bool strict_takeover)
     /// most of `leader_election_session_timeout`, after which another node may legitimately
     /// take over. Replaying a skipped detach/remove on shared storage as a stale leader
     /// would violate the single-writer contract, so re-check lease freshness immediately
-    /// before EACH replayed detach/remove and abort the takeover once it flips false.
-    /// The exception propagates
+    /// before EACH replayed detach/remove and abort the takeover once it flips false
+    /// (mirroring the per-write lease rechecks in `loadMutations`). The exception propagates
     /// to the takeover callback, which relinquishes leadership locally and retries on a
     /// later heartbeat.
     auto assert_lease_fresh_before_cleanup = [this](const String & part_name, std::string_view action)
@@ -4930,6 +5255,22 @@ size_t MergeTreeData::loadNewlyAppearedParts(bool strict_takeover)
             && std::ranges::any_of(not_loaded_parts, [&](const MergeTreePartInfo & not_loaded_part) { return not_loaded_part.contains(part->info); });
     });
 
+    if (stale_active_parts && !not_loaded_parts.empty())
+    {
+        auto parts_lock = lockParts();
+        for (const auto & part : getDataPartsStateRange(DataPartState::Active))
+        {
+            for (const auto & not_loaded_part : not_loaded_parts)
+            {
+                if (not_loaded_part != part->info && not_loaded_part.contains(part->info))
+                {
+                    stale_active_parts->insert(part->name);
+                    break;
+                }
+            }
+        }
+    }
+
     /// The rest are covered by a listed part. Forgotten only after it is committed, so their rows stay visible meanwhile.
     forget_unlisted_parts([](const IMergeTreeDataPart &) { return true; });
 
@@ -4960,8 +5301,8 @@ size_t MergeTreeData::loadNewlyAppearedParts(bool strict_takeover)
         removed_parts = grabOldParts(true).size();
 
     watch.stop();
-    LOG_DEBUG(log, "Refreshing data parts (added {} items, retired {} items, removed {} items) took {:.3f} seconds",
-        parts_to_add.size(), retired_parts, removed_parts, watch.elapsedSeconds());
+    LOG_DEBUG(log, "Refreshing data parts (added {} items, replaced {} items, retired {} items, removed {} items) took {:.3f} seconds",
+        parts_to_add.size(), replaced_parts, retired_parts, removed_parts, watch.elapsedSeconds());
 
     ProfileEvents::increment(ProfileEvents::LoadedDataParts, parts_to_add.size());
     ProfileEvents::increment(ProfileEvents::LoadedDataPartsMicroseconds, watch.elapsedMicroseconds());
@@ -4985,7 +5326,54 @@ void MergeTreeData::refreshDataPartsOnce(UInt64 interval_milliseconds)
     for (auto & disk : getStoragePolicy()->getDisks())
         disk->refresh(interval_milliseconds);
 
-    loadNewlyAppearedParts();
+    if (!hasLeaderElection())
+    {
+        loadNewlyAppearedParts();
+        return;
+    }
+
+    /// Under `leader_election` the leader has to know how recent the set of parts of this server is: it removes
+    /// an outdated part only after every other server has refreshed its parts past the replacement of that part
+    /// (see `MergeTreeLeaderElection`). The age of the set is the age of the oldest listing its disks were loaded
+    /// from. A `refresh` above may have been skipped, or the listing may be newer by the time the parts are read
+    /// from it below, so the time is taken from the disks, before the parts are read: it can only be too early.
+    std::optional<std::chrono::steady_clock::time_point> view_time;
+    for (const auto & disk : getStoragePolicy()->getDisks())
+    {
+        const auto disk_time = disk->getMetadataStorage()->getListedStateTime();
+        if (!disk_time)
+        {
+            view_time.reset();
+            break;
+        }
+        view_time = view_time ? std::min(*view_time, *disk_time) : *disk_time;
+    }
+
+    NameSet stale_active_parts;
+    loadNewlyAppearedParts(/* strict_takeover = */ false, &stale_active_parts);
+
+    /// Without a known age the leader is told nothing new, and keeps what it was asked to keep before.
+    if (view_time)
+        onPartsRefreshedFromSharedStorage(*view_time, collectPartsToKeepOnSharedStorage(stale_active_parts));
+}
+
+Names MergeTreeData::collectPartsToKeepOnSharedStorage(const NameSet & stale_active_parts)
+{
+    Names parts_to_keep(stale_active_parts.begin(), stale_active_parts.end());
+
+    auto parts_lock = lockParts();
+
+    /// Under the lock of the parts no query can take a part, and a query never takes an outdated one, so an
+    /// outdated part that nothing holds now will not be held later either.
+    for (const auto & part : getDataPartsStateRange(DataPartState::Outdated))
+        if (!isSharedPtrUnique(part))
+            parts_to_keep.push_back(part->name);
+
+    for (const auto & part : getDataPartsStateRange(DataPartState::Active))
+        if (part->info.isPatch() && !stale_active_parts.contains(part->name) && (!stale_active_parts.empty() || !isSharedPtrUnique(part)))
+            parts_to_keep.push_back(part->name);
+
+    return parts_to_keep;
 }
 
 void MergeTreeData::refreshDataParts(UInt64 interval_milliseconds)
@@ -5111,13 +5499,18 @@ try
             if (!areBackgroundWorkersEnabled())
                 return;
 
+            /// Under `leader_election`, detaching renames on shared object storage: only the leader may do it, and
+            /// only if it has finished the takeover of its leadership epoch before the part was read and is the
+            /// leader in the same epoch after that (see `may_change_loaded_part_on_storage` in
+            /// `loadOutdatedDataParts`). Otherwise the broken part is left in place.
+            const UInt64 load_epoch = currentLeadershipEpoch();
+            const bool is_writable_leader_before_load = isWritableLeaderAtEpoch(load_epoch);
+
             auto local_component_guard = Coordination::setCurrentComponent(component_name);
             loadUnexpectedDataPart(load_state);
 
             chassert(load_state.part);
-            /// Under `leader_election`, detaching renames on shared object storage; only the
-            /// lease-holding leader may do it. A follower leaves the broken part in place.
-            if (load_state.is_broken && mayMutateSharedStorage())
+            if (load_state.is_broken && is_writable_leader_before_load && isWritableLeaderAtEpoch(load_epoch))
                 load_state.part->renameToDetached("broken-on-start", /*ignore_error=*/ replicated); /// detached parts must not have '_' in prefixes
         }, Priority{});
     }
@@ -5303,6 +5696,27 @@ try
 
             auto blocker_for_runner_thread = CannotAllocateThreadFaultInjector::blockFaultInjections();
 
+            /// Under `leader_election` a broken or a duplicate part is detached or removed below by its name, so the
+            /// name must still refer to the directory that this load reads. The leadership epoch is sampled before
+            /// the load: holding the lease in the same epoch afterwards means that this server was the only writer
+            /// all the time in between. A fresh lease alone does not: this server can load the part without the
+            /// lease or in an earlier epoch, another leader can then remove the directory and reuse its name for new
+            /// data (the block numbers restart when a table starts empty), and this server can take the lease again
+            /// before the result of the load is handled. Without `leader_election` the epoch is always zero.
+            ///
+            /// And the server must have finished the takeover of that epoch before the load, not only hold the lease:
+            /// between the acquisition of the lease and the end of the takeover it still has the directories as it
+            /// has listed them without the lease, so a part that is read then is not known to be the one that is on
+            /// the storage now, and only the takeover itself changes the storage (it detaches the broken parts and
+            /// removes the duplicate ones that it loads from its own listing). A load that has started earlier leaves
+            /// the part in place, as on a server that is not the leader.
+            const UInt64 load_epoch = currentLeadershipEpoch();
+            const bool is_writable_leader_before_load = isWritableLeaderAtEpoch(load_epoch);
+            auto may_change_loaded_part_on_storage = [this, load_epoch, is_writable_leader_before_load]
+            {
+                return is_writable_leader_before_load && isWritableLeaderAtEpoch(load_epoch);
+            };
+
             LoadPartResult res;
             try
             {
@@ -5316,7 +5730,8 @@ try
                 res = loadDataPartWithRetries(
                     my_part->info, my_part->name, my_part->disk, my_part,
                     DataPartState::Outdated, data_parts_mutex, loading_parts_initial_backoff_ms,
-                    loading_parts_max_backoff_ms, loading_parts_max_tries);
+                    loading_parts_max_backoff_ms, loading_parts_max_tries,
+                    my_part->has_queued_shared_storage_incarnation ? &my_part->queued_shared_storage_incarnation : nullptr);
             }
             catch (...)
             {
@@ -5332,15 +5747,21 @@ try
                 return;
             }
 
+            /// The directory was replaced by another one with the same name after the part was queued: the request is
+            /// stale, and the replacement is left to the follower refresh or the takeover scan.
+            if (res.is_replaced_directory)
+                return;
+
             ++num_loaded_parts;
             /// Under `leader_election`, detaching/removing parts mutates shared object storage,
-            /// which only the lease-holding leader may do. A follower loads the parts read-only
-            /// and leaves broken/duplicate parts in place (mayMutateSharedStorage). The normal
+            /// which only the leader may do, and only in the leadership epoch whose takeover it had
+            /// finished before the part was loaded (see `may_change_loaded_part_on_storage`). Otherwise the parts are
+            /// loaded read-only and the broken/duplicate ones are left in place. The normal
             /// `preparePartForRemoval` path is itself read-only on a follower — it sets the
             /// removal TID in memory but does not persist it (see the function).
             if (res.is_broken)
             {
-                if (mayMutateSharedStorage())
+                if (may_change_loaded_part_on_storage())
                 {
                     forcefullyRemoveBrokenOutdatedPartFromZooKeeperBeforeDetaching(res.part->name);
                     res.part->renameToDetached("broken-on-start", /*ignore_error=*/ replicated); /// detached parts must not have '_' in prefixes
@@ -5348,7 +5769,7 @@ try
             }
             else if (res.part->is_duplicate)
             {
-                if (mayMutateSharedStorage() && !res.is_duplicate_of_own_directory)
+                if (!res.is_duplicate_of_own_directory && may_change_loaded_part_on_storage())
                     res.part->remove();
             }
             else
@@ -5843,6 +6264,10 @@ size_t MergeTreeData::clearOldTemporaryDirectories(const String & root_path, siz
     if (!lock.try_lock())
         return 0;
 
+    /// The leadership epoch of this sweep under `leader_election`, sampled before the directories are listed:
+    /// see the check before the removal below. It is always zero without `leader_election`.
+    const UInt64 cleanup_epoch = currentLeadershipEpoch();
+
     time_t current_time = time(nullptr);
     ssize_t deadline = current_time - custom_directories_lifetime_seconds;
 
@@ -5900,6 +6325,22 @@ size_t MergeTreeData::clearOldTemporaryDirectories(const String & root_path, siz
                         continue;
                     }
 
+                    /// Under `leader_election` the sweep can be suspended for longer than the lease lasts: the listing,
+                    /// the check of the age and every removal are requests to the object storage. The directory that
+                    /// was found old above can by now be another one with the same name, which the next leader has
+                    /// created: the hold above coordinates only the threads of this server.
+                    /// So a directory is removed only while this node still holds the
+                    /// lease in the epoch in which the sweep has listed it and has checked its age, as a part is in
+                    /// `clearPartsFromFilesystemImplMaybeInParallel`. The other directories are left to the leader.
+                    /// Without `leader_election` the cleanup is always allowed, and the epoch does not change.
+                    if (!canRunDestructiveCleanup() || currentLeadershipEpoch() != cleanup_epoch)
+                    {
+                        LOG_INFO(log, "Not removing temporary directory {} and stopping the cleanup of temporary directories: "
+                            "the leadership lease went stale, or the leadership epoch has changed since the cleanup started "
+                            "(leader_election)", full_path);
+                        return cleared_count;
+                    }
+
                     LOG_WARNING(log, "Removing temporary directory {}", full_path);
 
                     removeSharedTemporaryDirectory(disk, it->path());
@@ -5921,10 +6362,91 @@ size_t MergeTreeData::clearOldTemporaryDirectories(const String & root_path, siz
     return cleared_count;
 }
 
+size_t MergeTreeData::renameTemporaryDirectoriesOfEarlierLeaders()
+{
+    static constexpr std::string_view takeover_suffix = "_takeover";
+
+    /// The new names have the name of the leadership epoch, not its number: the number is a counter of this server,
+    /// so a directory that another server has renamed could already have the name with it.
+    const String epoch_name = getLeadershipEpochName(currentLeadershipEpoch());
+    size_t renamed_count = 0;
+
+    /// The temporary directories of this server have its token in their names (see `getPostfixForTempPartName`).
+    const String own_token = getPostfixForTempPartName();
+    const String own_token_in_name = own_token.empty() ? String() : fmt::format("_{}_", own_token);
+
+    for (const auto & disk : getDisks())
+    {
+        if (disk->isBroken() || disk->isReadOnly() || disk->isWriteOnce())
+            continue;
+
+        /// The directories are collected first: a rename changes the directory that is being listed.
+        VectorWithMemoryTracking<std::pair<String, String>> renames;
+        /// No operation of this server takes one of these names while its directory is renamed.
+        VectorWithMemoryTracking<scope_guard> holds;
+
+        if (disk->existsDirectory(relative_data_path))
+        {
+            for (auto it = disk->iterateDirectory(relative_data_path); it->isValid(); it->next())
+            {
+                /// The same names that the scan of the parts skips as temporary (see `loadNewlyAppearedParts`).
+                /// The files with such names (a `tmp_mutation_*.txt`) are not what a part is published from.
+                const String name = it->name();
+                if (!name.starts_with("tmp") || !disk->existsDirectory(it->path()))
+                    continue;
+
+                auto hold = temporary_parts.tryHoldForCleanup(name);
+                if (!hold && !own_token_in_name.empty() && name.contains(own_token_in_name))
+                {
+                    /// An operation of this server that was admitted in an earlier leadership epoch still works in
+                    /// the directory. It is not a publication that can arrive late: the operation checks the epoch
+                    /// before every rename, under `takeover_publication_mutex`, which the takeover holds since before
+                    /// its listing: a rename whose check has passed was finished before the listing, and a later one
+                    /// is refused. The token tells that the directory is the one of that operation: a name without
+                    /// it can be a directory of another server.
+                    LOG_DEBUG(log, "Leaving the temporary directory {}: an operation of this server works in it", fullPath(disk, it->path()));
+                    continue;
+                }
+                if (hold)
+                    holds.push_back(std::move(hold));
+
+                renames.emplace_back(
+                    it->path(),
+                    pathToGenericString(fs::path(relative_data_path) / fmt::format("delete_tmp_{}{}{}", name, takeover_suffix, epoch_name)));
+            }
+        }
+
+        for (const auto & [path_from, path_to] : renames)
+        {
+            /// As for the detach of a broken part in `loadNewlyAppearedParts`: this runs on the thread that renews the
+            /// lease, so the lease can expire meanwhile.
+            if (!mayMutateSharedStorage())
+                throw Exception(ErrorCodes::TABLE_IS_READ_ONLY,
+                    "The leader lease was not renewed within the session timeout during leadership takeover; "
+                    "refusing to rename the directory {} of an earlier leader as a possibly stale leader",
+                    fullPath(disk, path_from));
+
+            LOG_INFO(log, "Renaming the directory {} of an earlier leader to {}, so that it cannot be published as a part any more",
+                fullPath(disk, path_from), fullPath(disk, path_to));
+
+            disk->moveDirectory(path_from, path_to);
+            ++renamed_count;
+        }
+    }
+
+    return renamed_count;
+}
+
 scope_guard MergeTreeData::getTemporaryPartDirectoryHolder(const String & part_dir_name) const
 {
     temporary_parts.add(part_dir_name);
     return [this, part_dir_name]() { temporary_parts.remove(part_dir_name); };
+}
+
+bool MergeTreeData::holdsLeaseOfEpoch(UInt64 epoch) const
+{
+    /// The state first, the epoch second: a lease that was lost and taken again gives another epoch.
+    return mayMutateSharedStorage() && currentLeadershipEpoch() == epoch;
 }
 
 void MergeTreeData::removeSharedTemporaryDirectory(const DiskPtr & disk, const String & relative_path) const
@@ -5992,9 +6514,15 @@ MergeTreeData::MutableDataPartPtr MergeTreeData::asMutableDeletingPart(const Dat
     return std::const_pointer_cast<IMergeTreeDataPart>(part);
 }
 
-MergeTreeData::DataPartsVector MergeTreeData::grabOldParts(bool force)
+MergeTreeData::DataPartsVector MergeTreeData::grabOldParts(bool force, const OutdatedPartPredicate & may_be_used_by_other_servers)
 {
     DataPartsVector res;
+
+    /// Test hook: simulate a cleanup round that cannot remove any outdated part yet (for
+    /// example, every part is still held by a long-running reader, or a delete rolled back
+    /// after an I/O failure). Used to check that dependent cleanup steps such as
+    /// `clearEmptyParts` do not act as if the outdated parts were gone.
+    fiu_do_on(FailPoints::merge_tree_grab_old_parts_skip, { return res; });
 
     /// If the method is already called from another thread, then we don't need to do anything.
     std::unique_lock lock(grab_old_parts_mutex, std::defer_lock);
@@ -6075,6 +6603,15 @@ MergeTreeData::DataPartsVector MergeTreeData::grabOldParts(bool force)
                 continue;
             }
 
+            /// Above the `force` branch below: a forced round must not remove a part from under a query of another
+            /// server either.
+            if (may_be_used_by_other_servers && may_be_used_by_other_servers(part))
+            {
+                part->removal_state.store(DataPartRemovalState::MAY_BE_USED_BY_OTHER_SERVERS, std::memory_order_relaxed);
+                skipped_parts.push_back(part->info);
+                continue;
+            }
+
             /// Above the `force` branch below: a forced round must not drop another part's kills either.
             if (isPinnedByDeleteBitmap(*part, parts_lock))
             {
@@ -6087,7 +6624,7 @@ MergeTreeData::DataPartsVector MergeTreeData::grabOldParts(bool force)
             /// Avoids resurrection of old parts for MergeTree and issues with unexpected parts for Replicated
             /// The covered parts that are not loaded yet are not known, so wait for the outdated parts to be loaded.
             if (part->rows_count == 0
-                && (!outdated_data_parts_loading_finished.load() || !getCoveredOutdatedParts(part, parts_lock).empty()))
+                && (!outdated_data_parts_loading_finished.load() || hasCoveredRetiredParts(part, parts_lock)))
             {
                 part->removal_state.store(DataPartRemovalState::EMPTY_PART_COVERS_OTHER_PARTS, std::memory_order_relaxed);
                 skipped_parts.push_back(part->info);
@@ -6227,7 +6764,8 @@ catch (...)
 }
 
 
-void MergeTreeData::clearPartsFromFilesystemImpl(const DataPartsVector & parts, bool throw_on_error, NameSet * parts_failed_to_delete)
+void MergeTreeData::clearPartsFromFilesystemImpl(
+    const DataPartsVector & parts, bool throw_on_error, NameSet * parts_failed_to_delete, std::optional<UInt64> cleanup_epoch)
 {
     NameSet part_names_succeed;
 
@@ -6248,34 +6786,77 @@ void MergeTreeData::clearPartsFromFilesystemImpl(const DataPartsVector & parts, 
 
     try
     {
-        clearPartsFromFilesystemImplMaybeInParallel(parts, &part_names_succeed);
+        clearPartsFromFilesystemImplMaybeInParallel(parts, &part_names_succeed, cleanup_epoch);
         get_failed_parts();
     }
     catch (...)
     {
         get_failed_parts();
 
-        LOG_DEBUG(log, "Failed to remove all parts, all count {}, removed {}", parts.size(), part_names_succeed.size());
+        /// Include the reason: when the error is not rethrown it would be lost entirely otherwise,
+        /// and the removal of a batch stops on the first failure, so it is the decisive one.
+        LOG_DEBUG(log, "Failed to remove all parts, all count {}, removed {}: {}",
+            parts.size(), part_names_succeed.size(), getCurrentExceptionMessage(false));
 
         if (throw_on_error)
             throw;
     }
 }
 
-void MergeTreeData::clearPartsFromFilesystemImplMaybeInParallel(const DataPartsVector & parts_to_remove, NameSet * part_names_succeed)
+void MergeTreeData::clearPartsFromFilesystemImplMaybeInParallel(
+    const DataPartsVector & parts_to_remove, NameSet * part_names_succeed, std::optional<UInt64> cleanup_epoch)
 {
     if (parts_to_remove.empty())
         return;
 
     const auto settings = getSettings();
 
-    auto remove_single_thread = [this, &parts_to_remove, part_names_succeed]()
+    /// Removing a batch can take long (each removal on a remote disk is a network round-trip),
+    /// so under `leader_election` the lease can go stale in the middle of it. Re-check freshness
+    /// before each removal: a stale leader must not keep deleting parts the new leader still
+    /// serves. Parts whose removal is rejected here are reported as failed, and the caller
+    /// (`clearPartsFromFilesystemAndRollbackIfError`) rolls them back to the Outdated state so a
+    /// later pass — as the leader — can retry. For every engine without `leader_election` the
+    /// check is a no-op returning true. `removed_in_this_call` gates the test hook so that the
+    /// simulated staleness fires only after the first part of the batch was actually removed.
+    auto removed_in_this_call = std::make_shared<std::atomic<size_t>>(0);
+    const bool is_leader_election = (*settings)[MergeTreeSetting::leader_election];
+    auto assert_cleanup_still_allowed = [this, removed_in_this_call, is_leader_election, cleanup_epoch]()
+    {
+        /// The failpoint is global, but must only fire for the table under test.
+        if (is_leader_election && removed_in_this_call->load(std::memory_order_relaxed) > 0)
+        {
+            fiu_do_on(FailPoints::merge_tree_leader_election_stale_lease_mid_cleanup,
+            {
+                throw Exception(ErrorCodes::TABLE_IS_READ_ONLY,
+                    "Simulated leadership loss in the middle of removing a batch of old parts (leader_election)");
+            });
+        }
+
+        if (!canRunDestructiveCleanup())
+            throw Exception(ErrorCodes::TABLE_IS_READ_ONLY,
+                "The leadership lease went stale in the middle of removing a batch of old parts; "
+                "the remaining parts are left to the current leader (leader_election)");
+
+        /// A fresh lease is not enough: after a lose-and-reacquire cycle the parts selected in the earlier epoch
+        /// may name directories that the intermediate leader removed and then reused for new data (the block numbers
+        /// are reconstructed from the remaining parts when a table restarts empty).
+        if (cleanup_epoch && currentLeadershipEpoch() != *cleanup_epoch)
+            throw Exception(ErrorCodes::TABLE_IS_READ_ONLY,
+                "The leadership epoch changed ({} -> {}) since the old parts were selected for removal; "
+                "the remaining parts are left to the next cleanup (leader_election)",
+                *cleanup_epoch, currentLeadershipEpoch());
+    };
+
+    auto remove_single_thread = [this, &parts_to_remove, part_names_succeed, &assert_cleanup_still_allowed, removed_in_this_call]()
     {
         LOG_DEBUG(
             log, "Removing {} parts from filesystem (serially): Parts: [{}]", parts_to_remove.size(), fmt::join(parts_to_remove, ", "));
         for (const DataPartPtr & part : parts_to_remove)
         {
+            assert_cleanup_still_allowed();
             asMutableDeletingPart(part)->remove();
+            removed_in_this_call->fetch_add(1, std::memory_order_relaxed);
             if (part_names_succeed)
                 part_names_succeed->insert(part->name);
         }
@@ -6324,9 +6905,11 @@ void MergeTreeData::clearPartsFromFilesystemImplMaybeInParallel(const DataPartsV
             /// Passing by reference here is safe:
             /// part is part of parts_to_remove which outlives runner
             /// part_names_mutex is created before runner and outlives it
-            runner.enqueueAndKeepTrack([&part, &part_names_mutex, part_names_succeed, thread_group = CurrentThread::getGroup()]
+            runner.enqueueAndKeepTrack([&part, &part_names_mutex, part_names_succeed, &assert_cleanup_still_allowed, removed_in_this_call, thread_group = CurrentThread::getGroup()]
             {
+                assert_cleanup_still_allowed();
                 asMutableDeletingPart(part)->remove();
+                removed_in_this_call->fetch_add(1, std::memory_order_relaxed);
                 if (part_names_succeed)
                 {
                     std::lock_guard lock(part_names_mutex);
@@ -6408,19 +6991,21 @@ void MergeTreeData::clearPartsFromFilesystemImplMaybeInParallel(const DataPartsV
 
     ThreadPoolCallbackRunnerLocal<void> runner(getPartsCleaningThreadPool().get(), ThreadName::MERGETREE_PARTS_CLEANUP);
 
-    auto schedule_parts_removal = [this, &runner, &part_names_mutex, part_names_succeed](
+    auto schedule_parts_removal = [this, &runner, &part_names_mutex, part_names_succeed, &assert_cleanup_still_allowed, removed_in_this_call](
         const MergeTreePartInfo & range, DataPartsVector && parts_in_range)
     {
         /// Below, range should be captured by copy to avoid use-after-scope on exception from pool
         /// part_names_mutex is fine since it's created before runner and outlives it
         runner.enqueueAndKeepTrack(
-            [this, range, &part_names_mutex, part_names_succeed, batch = std::move(parts_in_range)]
+            [this, range, &part_names_mutex, part_names_succeed, &assert_cleanup_still_allowed, removed_in_this_call, batch = std::move(parts_in_range)]
         {
             LOG_TRACE(log, "Removing {} parts in blocks range {}", batch.size(), range.getPartNameForLogs());
 
             for (const auto & part : batch)
             {
+                assert_cleanup_still_allowed();
                 asMutableDeletingPart(part)->remove();
+                removed_in_this_call->fetch_add(1, std::memory_order_relaxed);
                 if (part_names_succeed)
                 {
                     std::lock_guard lock(part_names_mutex);
@@ -6509,10 +7094,11 @@ void MergeTreeData::clearPartsFromFilesystemImplMaybeInParallel(const DataPartsV
                         "({} != {} + {}), it's a bug", parts_to_remove.size(), sum_of_ranges, excluded_parts.size());
 }
 
-size_t MergeTreeData::clearPartsFromFilesystemAndRollbackIfError(const DataPartsVector & parts_to_delete, const String & parts_type)
+size_t MergeTreeData::clearPartsFromFilesystemAndRollbackIfError(
+    const DataPartsVector & parts_to_delete, const String & parts_type, std::optional<UInt64> cleanup_epoch)
 {
     NameSet parts_failed_to_delete;
-    clearPartsFromFilesystemImpl(parts_to_delete, false, &parts_failed_to_delete);
+    clearPartsFromFilesystemImpl(parts_to_delete, false, &parts_failed_to_delete, cleanup_epoch);
 
     DataPartsVector finally_remove_parts;
     if (!parts_failed_to_delete.empty())
@@ -6677,9 +7263,14 @@ size_t MergeTreeData::clearEmptyParts()
     if (!(*settings)[MergeTreeSetting::remove_empty_parts])
         return 0;
 
+    /// Sampled before the parts are selected: after a lose-and-reacquire cycle the name of a selected part may
+    /// resolve to a non-empty part with the same name, written by the intermediate leader after it reused the
+    /// block numbers. The parts themselves are passed on, not their names, for the same reason.
+    const UInt64 cleanup_epoch = currentLeadershipEpoch();
+
     const Int64 lifetime = (*settings)[MergeTreeSetting::empty_parts_lifetime].totalSeconds();
     const time_t now = time(nullptr);
-    std::vector<std::string> parts_names_to_drop;
+    DataPartsVector parts_to_drop;
 
     {
         /// Need to destroy parts vector before clearing them from filesystem.
@@ -6699,21 +7290,38 @@ size_t MergeTreeData::clearEmptyParts()
             if (isPinnedByDeleteBitmap(*part))
                 continue;
 
-            parts_names_to_drop.emplace_back(part->name);
+            parts_to_drop.emplace_back(part);
         }
     }
 
-    for (const auto & name : parts_names_to_drop)
-        LOG_TRACE(log, "Will drop empty part {}", name);
-    dropPartsNoWaitNoThrow(parts_names_to_drop);
+    for (const auto & part : parts_to_drop)
+        LOG_TRACE(log, "Will drop empty part {}", part->name);
 
-    return parts_names_to_drop.size();
+    return dropPartsSelectedByCleanup(std::move(parts_to_drop), cleanup_epoch, /*only_empty=*/ true);
+}
+
+size_t MergeTreeData::dropPartsSelectedByCleanup(DataPartsVector && parts, UInt64 /*cleanup_epoch*/, bool /*only_empty*/)
+{
+    Strings part_names;
+    part_names.reserve(parts.size());
+    for (const auto & part : parts)
+        part_names.push_back(part->name);
+
+    /// The parts are dropped by name. They are released first: the cleanup of the outdated parts
+    /// does not remove a part that somebody else holds.
+    parts.clear();
+
+    dropPartsNoWaitNoThrow(part_names);
+    return part_names.size();
 }
 
 size_t MergeTreeData::clearUnusedPatchParts()
 {
     if (!supportsPatchParts() || !(*getSettings())[MergeTreeSetting::remove_unused_patch_parts])
         return 0;
+
+    /// Sampled before the parts are selected, as in `clearEmptyParts`.
+    const UInt64 cleanup_epoch = currentLeadershipEpoch();
 
     auto patch_parts = getPatchPartsVectorForInternalUsage();
     if (patch_parts.empty())
@@ -6741,7 +7349,7 @@ size_t MergeTreeData::clearUnusedPatchParts()
             update_min_data_version(info);
     }
 
-    Names patch_names_to_drop;
+    DataPartsVector patches_to_drop;
 
     for (const auto & patch : patch_parts)
     {
@@ -6750,14 +7358,13 @@ size_t MergeTreeData::clearUnusedPatchParts()
 
         auto it = min_data_version_by_partition.find(partition_id);
         if (it == min_data_version_by_partition.end() || max_data_version <= it->second)
-            patch_names_to_drop.push_back(patch->name);
+            patches_to_drop.push_back(patch);
     }
 
-    for (const auto & name : patch_names_to_drop)
-        LOG_INFO(log, "Will drop unused patch part {}", name);
-    dropPartsNoWaitNoThrow(patch_names_to_drop);
+    for (const auto & patch : patches_to_drop)
+        LOG_INFO(log, "Will drop unused patch part {}", patch->name);
 
-    return patch_names_to_drop.size();
+    return dropPartsSelectedByCleanup(std::move(patches_to_drop), cleanup_epoch, /*only_empty=*/ false);
 }
 
 void MergeTreeData::rename(const String & new_table_path, const StorageID & new_table_id)
@@ -9717,6 +10324,22 @@ MergeTreeData::DataPartsVector MergeTreeData::getCoveredOutdatedParts(
     return hierarchy.covered_parts;
 }
 
+bool MergeTreeData::hasCoveredRetiredParts(const DataPartPtr & part, DataPartsLock & data_parts_lock) const
+{
+    if (!getCoveredOutdatedParts(part, data_parts_lock).empty())
+        return true;
+
+    /// Under `leader_election` the parts grabbed by a cleanup round (`Deleting`) still count: the round may
+    /// pause after `grabOldParts` and then lose the lease, and its freshness check keeps their files on the
+    /// shared storage. If the covering empty part were removed in the meantime, the next leader would load
+    /// them again. Without `leader_election` such parts are removed or rolled back to `Outdated` by the
+    /// same round, as before.
+    if (!(*getSettings())[MergeTreeSetting::leader_election])
+        return false;
+
+    return !getPartHierarchy(part->info, DataPartState::Deleting, data_parts_lock).covered_parts.empty();
+}
+
 MergeTreeData::DataPartsVector MergeTreeData::getActivePartsToReplace(
     const MergeTreePartInfo & new_part_info,
     const String & new_part_name,
@@ -9765,8 +10388,37 @@ void MergeTreeData::checkPartDuplicate(MutableDataPartPtr & part, Transaction & 
     }
 }
 
+/// See `MergeTreeData::takeover_publication_mutex`: the lock under which a part is published in the leadership
+/// epoch `epoch`. Throws if this server is taking over the lease, or is not the writable leader of that epoch.
+static std::shared_lock<SharedMutex> lockPublicationAtEpoch(const MergeTreeData & data, UInt64 epoch, const String & part_name)
+{
+    std::shared_lock publication_lock(data.takeover_publication_mutex, std::try_to_lock);
+    if (!publication_lock.owns_lock())
+        throw Exception(ErrorCodes::TABLE_IS_READ_ONLY,
+            "Cannot publish part {}: this instance is taking over the leader lease, "
+            "and the operation was admitted in an earlier leadership epoch",
+            part_name);
+
+    data.assertWritableLeaderAtEpoch(epoch);
+    return publication_lock;
+}
+
 void MergeTreeData::preparePartForCommit(MutableDataPartPtr & part, Transaction & out_transaction, DataPartsLock &, bool need_rename, bool rename_in_transaction)
 {
+    /// A part that is renamed right here is published like the ones of `Transaction::renameParts`: the epoch is
+    /// checked and the directory is renamed under one lock. Before anything of the part is changed, so that
+    /// a refused publication leaves a temporary part.
+    std::shared_lock<SharedMutex> publication_lock;
+    if (need_rename && !rename_in_transaction && out_transaction.publish_fence_epoch)
+        publication_lock = lockPublicationAtEpoch(*this, *out_transaction.publish_fence_epoch, part->name);
+
+    /// Record the identity of the directory of the part that becomes active (a rename does not change it).
+    /// A part loaded from the shared storage keeps the identity recorded by `loadDataPart` before its
+    /// metadata was read: looking it up again here could label the loaded metadata with the identity of a
+    /// same-name replacement that appeared on the storage in the meantime, and then it would never be reloaded.
+    if ((*getSettings())[MergeTreeSetting::leader_election] && !part->shared_storage_incarnation)
+        part->setSharedStorageIncarnation(getPartSharedStorageIncarnation(*part));
+
     part->is_temp = false;
     part->setState(DataPartState::PreActive);
 
@@ -9779,7 +10431,28 @@ void MergeTreeData::preparePartForCommit(MutableDataPartPtr & part, Transaction 
     chassert(!(!need_rename && rename_in_transaction));
 
     if (need_rename && !rename_in_transaction)
-        part->renameTo(part->name, true);
+    {
+        /// When the publish fence is armed (`leader_election`), remember the temporary directory
+        /// the part came from BEFORE the rename publishes it, so that a fence failure at
+        /// `Transaction::commit` can rename the part back (`undoPublishedRenames`). Otherwise an
+        /// insert that loses the lease between this rename and its commit would return an
+        /// exception to the client yet leave the part on shared storage, where the next leader
+        /// would load and activate it. The result of a merge or of a mutation is journaled too,
+        /// but it is not renamed back: the journal then tells which part was left published.
+        if (out_transaction.publish_fence_epoch)
+            out_transaction.published_parts_pending_commit.emplace_back(part, part->getDataPartStorage().getPartDirectory());
+
+        const UInt64 abandoned_storage_rollbacks_before = out_transaction.publish_fence_epoch ? getAbandonedStorageRollbacks() : 0;
+        try
+        {
+            part->renameTo(part->name, true);
+        }
+        catch (...)
+        {
+            out_transaction.onPublishingRenameFailed(abandoned_storage_rollbacks_before);
+            throw;
+        }
+    }
 
     LOG_TEST(log, "preparePartForCommit: inserting {} into data_parts_indexes", part->getNameWithState());
     data_parts_indexes.insert(part);
@@ -9876,6 +10549,13 @@ bool MergeTreeData::renameTempPartAndReplaceImpl(
     if (part->hasLightweightDelete())
         has_lightweight_delete_parts.store(true);
 
+    /// Under `leader_election` the publish of a part with data that replaces other parts (the result of a merge
+    /// or of a mutation) is final, and so is the publish of an empty result of a merge or of a mutation:
+    /// see `Transaction::undoPublishedRenames`.
+    if (out_transaction.publish_fence_epoch && !hierarchy.covered_parts.empty()
+        && (part->rows_count != 0 || out_transaction.publishes_result_of_replaced_parts))
+        out_transaction.publish_replaces_parts = true;
+
     /// All checks are passed. Now we can rename the part on disk.
     /// So, we maintain invariant: if a non-temporary part in filesystem then it is in data_parts
     preparePartForCommit(part, out_transaction, lock, /* need_rename= */ true, rename_in_transaction);
@@ -9934,8 +10614,12 @@ bool MergeTreeData::renameTempPartAndAdd(
         return false;
 
     if (!covered_parts.empty())
+    {
+        /// An added part must not replace anything, so its publish is taken back like that of any other added part.
+        out_transaction.publish_replaces_parts = false;
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Added part {} covers {} existing part(s) (including {})",
             part->name, covered_parts.size(), covered_parts[0]->name);
+    }
 
     return true;
 }
@@ -14304,10 +14988,11 @@ void MergeTreeData::optimizeDryRun(
     ContextPtr local_context)
 {
     /// DRY RUN PARTS executes a real merge task, bypassing StorageMergeTree::optimize's guard.
-    /// `InterpreterOptimizeQuery` calls this directly, so the `assertNotReadonly` of a regular
-    /// `OPTIMIZE` does not run. The merge writes a temporary part on
+    /// `InterpreterOptimizeQuery` calls this directly, so neither `assertNotReadonly` nor the
+    /// admission-epoch fence of a regular `OPTIMIZE` runs. The merge writes a temporary part on
     /// the table's disks and commits its storage transaction there — for a `leader_election`
-    /// table those disks are shared, so a follower would write into shared storage. There is no
+    /// table those disks are shared, so a follower (or a leader that lost and reacquired the
+    /// lease mid-command) would write into shared storage outside the admitted epoch. There is no
     /// node-local scratch path for it yet, so fail closed and reject the command outright.
     if ((*getSettings())[MergeTreeSetting::leader_election])
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
@@ -15093,6 +15778,7 @@ void MergeTreeData::Transaction::rollbackPartsToTemporaryState()
             DataPartsVector(precommitted_parts.begin(), precommitted_parts.end()));
     }
 
+    endLeadershipAfterAbandonedPublish();
     clear();
 }
 
@@ -15124,6 +15810,24 @@ MergeTreeData::Transaction::~Transaction()
 
 void MergeTreeData::Transaction::rollback(DataPartsLock * acquired_lock)
 {
+    /// A publish that is not followed by a commit must not survive (with the exceptions described in
+    /// `undoPublishedRenames`, which leaves some parts published). By the time a transaction with
+    /// `publish_fence_epoch` set can be rolled back, `renameParts` may already have made its parts
+    /// visible under their persistent names on the (possibly shared) storage, and the storage
+    /// listing is all the next leader has to go by: it would load the parts of a statement that
+    /// returned an exception. `validateCommitPreconditions` undoes the renames when its own fence
+    /// rejects the commit, but that is not the only throw point after the publish -- `commit` can
+    /// still fail in `commitTransaction`, in `getActivePartsToReplace`, or with the
+    /// `SERIALIZATION_ERROR` of `NonTransactionalRemovalLocks::lock`, and a caller can fail between
+    /// its own `renameParts` and `commit`. Undoing here covers all of them: the journal stays armed
+    /// until `commit` clears it, so this is a no-op for a transaction that went through. Runs before
+    /// the parts lock is taken.
+    /// If a rename back fails, the rest of the journal is abandoned and the exception is rethrown at
+    /// the end, after the parts are taken out of the working set: otherwise they would stay
+    /// `PreActive` until the restart, because nothing retries the rollback. The abandoned parts are
+    /// taken out of the working set below without removing their directories (`isAbandonedPublishedPart`).
+    const auto undo_exception = undoPublishedRenamesForRollback();
+
     if (!isEmpty())
     {
         /// The rollback of a cancelled merge or mutation must not be interrupted by its own cancellation:
@@ -15132,7 +15836,8 @@ void MergeTreeData::Transaction::rollback(DataPartsLock * acquired_lock)
         ThreadStatus::QueryCancellationBlocker cancellation_blocker;
 
         for (const auto & part : precommitted_parts)
-            part->version->setAndStoreCreationCSN(Tx::RolledBackCSN);
+            if (!isAbandonedPublishedPart(part))
+                part->version->setAndStoreCreationCSN(Tx::RolledBackCSN);
 
         auto non_detached_precommitted_parts = precommitted_parts;
 
@@ -15145,7 +15850,9 @@ void MergeTreeData::Transaction::rollback(DataPartsLock * acquired_lock)
         for (auto it = non_detached_precommitted_parts.begin(); it != non_detached_precommitted_parts.end();)
         {
             const auto & part = *it;
-            if (part->getDataPartStorage().getParentDirectory() == DETACHED_DIR_NAME)
+            /// An abandoned published part may be active on another leader: take it out of the
+            /// working set without scheduling the removal of its directory.
+            if (part->getDataPartStorage().getParentDirectory() == DETACHED_DIR_NAME || isAbandonedPublishedPart(part))
             {
                 detached_precommitted_parts.push_back(part);
                 it = non_detached_precommitted_parts.erase(it);
@@ -15195,9 +15902,13 @@ void MergeTreeData::Transaction::rollback(DataPartsLock * acquired_lock)
         }
     }
 
+    endLeadershipAfterAbandonedPublish();
     clear();
 
     data.preactive_parts_cv.notify_all();
+
+    if (undo_exception)
+        std::rethrow_exception(undo_exception);
 }
 
 void MergeTreeData::Transaction::clear()
@@ -15205,16 +15916,285 @@ void MergeTreeData::Transaction::clear()
     chassert(precommitted_parts.size() >= precommitted_parts_need_rename.size());
     precommitted_parts.clear();
     precommitted_parts_need_rename.clear();
+    published_parts_pending_commit.clear();
+    published_renames_abandoned = false;
+    publish_outcome_unknown = false;
+    publish_replaces_parts = false;
 }
 
 void MergeTreeData::Transaction::renameParts()
 {
     for (const auto & part_need_rename : precommitted_parts_need_rename)
     {
+        /// Held from the check of the epoch until the rename below is done, see `takeover_publication_mutex`.
+        std::shared_lock<SharedMutex> publication_lock;
+
+        if (publish_fence_epoch)
+        {
+            /// Publishing a batch is not atomic: the lease can expire between two renames, and
+            /// everything renamed so far is already visible under its persistent name. Re-check
+            /// the fence before each rename, and undo the renames already done if it fails.
+            try
+            {
+                publication_lock = lockPublicationAtEpoch(data, *publish_fence_epoch, part_need_rename->name);
+            }
+            catch (...)
+            {
+                undoPublishedRenames();
+                throw;
+            }
+
+            /// `getPartDirectory` is already relative to the table root and keeps the parent
+            /// directory of a part staged from the detached namespace (`detached/attaching_…` for
+            /// `ATTACH PARTITION`), which is exactly what `renameTo` expects. The journal entry is
+            /// kept until `commit` (not just for this call), so that a two-table operation whose
+            /// OTHER side fails after this batch fully published can still undo it
+            /// (see `undoPublishedRenames`).
+            published_parts_pending_commit.emplace_back(part_need_rename, part_need_rename->getDataPartStorage().getPartDirectory());
+        }
+
         LOG_TEST(data.log, "Renaming part to {}", part_need_rename->name);
-        part_need_rename->renameTo(part_need_rename->name, true);
+        const UInt64 abandoned_storage_rollbacks_before = publish_fence_epoch ? data.getAbandonedStorageRollbacks() : 0;
+        try
+        {
+            part_need_rename->renameTo(part_need_rename->name, true);
+        }
+        catch (...)
+        {
+            onPublishingRenameFailed(abandoned_storage_rollbacks_before);
+            throw;
+        }
     }
     precommitted_parts_need_rename.clear();
+}
+
+/// Abandons the parts that are still in the journal of published parts: they stay under their persistent names.
+/// The decision is recorded first, by an assignment, and nothing is moved or allocated for it, so it cannot fail and
+/// cannot be lost: the rollback of the transaction calls the undo again, also after an exception, and with a healthy
+/// lease the undo of a journal that was not marked would rename back exactly the parts that had to stay.
+///
+/// The parts stay on the shared storage, and the rollback takes them out of the memory of this node. If the node
+/// went on as the leader of the same epoch (the lease may be healthy: it is when the other side of a two-table
+/// operation could not retract, when the part is never renamed back, and after a late heartbeat renews it), it would
+/// write next to parts that it does not know: a merge of the parts that such a part replaces would then give a part
+/// that intersects it. So the leadership of the epoch of the publish ends here, and the takeover that follows, by
+/// this node or by another one, reads the parts from the storage as after any other change of the leader.
+void MergeTreeData::Transaction::onPublishingRenameFailed(UInt64 abandoned_storage_rollbacks_before) noexcept
+{
+    if (publish_fence_epoch && data.getAbandonedStorageRollbacks() != abandoned_storage_rollbacks_before)
+        publish_outcome_unknown = true;
+}
+
+void MergeTreeData::Transaction::endLeadershipAfterAbandonedPublish() noexcept
+{
+    if (!publish_fence_epoch)
+        return;
+
+    if (publish_outcome_unknown || (published_renames_abandoned && !published_parts_pending_commit.empty()))
+        data.stepDownFromLeadershipEpoch(data.currentLeadershipEpoch());
+}
+
+void MergeTreeData::Transaction::abandonPublishedParts(std::string_view reason) noexcept
+{
+    published_renames_abandoned = true;
+
+    if (publish_fence_epoch && !published_parts_pending_commit.empty())
+        data.stepDownFromLeadershipEpoch(*publish_fence_epoch);
+
+    try
+    {
+        for (const auto & entry : published_parts_pending_commit)
+            LOG_WARNING(data.log, "Leaving published part {} in place: {}", entry.first->name, reason);
+    }
+    catch (...)
+    {
+        tryLogCurrentException(data.log, "While reporting the published parts that are left in place");
+    }
+}
+
+void MergeTreeData::Transaction::undoPublishedRenames()
+{
+    /// Rename the published parts back to the temporary directories they came from. The command
+    /// is aborted, so nothing of it may stay visible under a persistent name: otherwise the
+    /// next leader would load parts of a DDL that failed. The temporary names are process-scoped
+    /// under `leader_election` (`getPostfixForTempPartName`), so restoring them cannot collide
+    /// with the new leader's own work. A rollback failure is a command failure too: swallowing it
+    /// would claim the command was rejected while leaving a persistent part for the next leader.
+    ///
+    /// Each entry is consumed as soon as it is handled, and not earlier: an exception thrown while an
+    /// entry is being handled (the paths below allocate) leaves it in the journal. Only the entries
+    /// whose undo failed stay in the journal for a retry (e.g. by the transaction rollback after
+    /// `validateCommitPreconditions` rethrows). A retry must not see an entry that was already
+    /// restored: its part would then be at its recorded source, and `renameTo` with
+    /// `remove_new_dir_if_exists` removes the destination before moving, i.e. it would delete the
+    /// restored part (for `ATTACH PARTITION`, the detached input of the command). For the same reason
+    /// an entry whose part is already at its recorded source is dropped without renaming: entries are
+    /// journaled before the publishing rename, which can fail without moving the part.
+    ///
+    /// The undo is itself a write to shared storage, so it is done only while this node still holds
+    /// the lease in the epoch of the publish. Otherwise another leader may already have taken over
+    /// and adopted the published parts: for example, a merged part published before a stall, after
+    /// which the new leader removed the covered source parts. Renaming it away would then lose the
+    /// data. The parts are left in place instead, exactly as if this node had crashed right after
+    /// the publish, which the next leader has to handle anyway.
+    ///
+    /// Ownership is rechecked before every entry, not only once: each undo is a remote rename that
+    /// can stall long enough for the lease to expire, and a successor can then adopt the remaining
+    /// published parts. Once ownership is lost, the rest of the journal is abandoned.
+    ///
+    /// A check before a rename does not tell when the rename reaches the storage: the request can stall on its
+    /// way for longer than the lease lasts, and then it renames away a part that another leader has adopted.
+    /// The rows of a part that replaces nothing (a rejected `INSERT` or `ATTACH`) were never acknowledged, and an
+    /// empty part has no rows. But a part with data that replaces other parts, the result of a merge or of a
+    /// mutation, is the only copy of acknowledged rows once the leader that adopted it has removed the parts that
+    /// it replaces, and a late rename would take that copy away. No check on this node can exclude it, so such a
+    /// part is never renamed back, whatever the state of the lease is. It holds the rows of the parts that it
+    /// replaces (with the mutation applied, if it is one), so leaving it published is correct, and this node reads
+    /// it from the storage like any other leader would (see `abandonPublishedParts`).
+    ///
+    /// An empty result of a merge (all the rows have expired or cancelled each other) or of a mutation (it has
+    /// deleted all the rows) is not renamed back either.
+    /// It has no rows to lose, but it is what keeps the rows of the parts that it replaces removed: the leader
+    /// that adopted it may have removed only some of those parts when a late rename takes the empty part away,
+    /// and the rest of them would be loaded as active again.
+    ///
+    /// The disk keeps the same rule for the reversal that it makes on its own. When the transaction that renames
+    /// a part to its final name fails in the middle (the request may have reached the storage although it has
+    /// reported a failure), the disk neither takes the rename back nor removes the blobs of the part, whatever the
+    /// state of the lease is, and it ends the leadership of the epoch (see `UndoFence`, and
+    /// `LeaseHolderAsSharedPathWriter` in `StorageMergeTree.cpp`). So a publish that has failed may still be on the
+    /// storage, like a publish that was abandoned here.
+    ///
+    /// An abandoned journal is never undone, whoever abandoned it and whatever the state of the lease is now.
+    if (published_renames_abandoned)
+        return;
+
+    auto owns_publish_epoch = [&]
+    {
+        return !publish_fence_epoch || data.holdsLeaseOfEpoch(*publish_fence_epoch);
+    };
+
+    /// Compare whole paths: the recorded source is relative to the table root (`detached/attaching_...`),
+    /// while after a rename `getPartDirectory` holds only the last component.
+    auto is_at_recorded_source = [&](const auto & entry)
+    {
+        const auto current_path = fs::path(entry.first->getDataPartStorage().getRelativePath()).lexically_normal();
+        const auto source_path = (fs::path(data.relative_data_path) / entry.second / "").lexically_normal();
+        return current_path == source_path;
+    };
+
+    if (publish_fence_epoch && publish_replaces_parts)
+    {
+        /// Unless nothing was published: an entry is journaled before its publishing rename, which can fail
+        /// without moving the part. It can also fail after the storage has moved the part, when the disk could
+        /// not take the rename back, and the part object does not tell these apart: then `publish_outcome_unknown`
+        /// is set, and the leadership ends when the parts of the transaction are out of the working set.
+        if (std::ranges::all_of(published_parts_pending_commit, is_at_recorded_source))
+            published_parts_pending_commit.clear();
+        else
+            abandonPublishedParts("the result of a merge or of a mutation, or a part with data that replaces other parts, is not renamed back once it is published");
+        return;
+    }
+
+    std::exception_ptr first_exception;
+
+    /// The journal is walked backwards. The entries before `num_unvisited` are not visited yet, and the ones
+    /// after them are the entries whose undo failed: they stay where they are, so the journal keeps its order.
+    size_t num_unvisited = published_parts_pending_commit.size();
+    while (num_unvisited > 0)
+    {
+        if (!owns_publish_epoch())
+        {
+            /// The entries whose undo failed earlier are not retried by anyone else either.
+            abandonPublishedParts("this node no longer holds the leader lease in the epoch of the publish");
+            first_exception = nullptr;
+            break;
+        }
+
+        const size_t index = num_unvisited - 1;
+        auto & entry = published_parts_pending_commit[index];
+
+        if (!is_at_recorded_source(entry))
+        {
+            try
+            {
+                LOG_DEBUG(data.log, "Renaming part {} back to {}: the batch was aborted", entry.first->name, entry.second);
+                entry.first->renameTo(entry.second, true);
+            }
+            catch (...)
+            {
+                tryLogCurrentException(data.log, "Cannot rename part " + entry.first->name + " back to " + entry.second);
+
+                if (!first_exception)
+                    first_exception = std::current_exception();
+
+                /// The entry stays in the journal.
+                --num_unvisited;
+                continue;
+            }
+        }
+
+        /// The part is at its recorded source. Erasing moves the entries after this one, which does not throw.
+        published_parts_pending_commit.erase(published_parts_pending_commit.begin() + static_cast<std::ptrdiff_t>(index));
+        --num_unvisited;
+    }
+
+    if (first_exception)
+        std::rethrow_exception(first_exception);
+}
+
+std::exception_ptr MergeTreeData::Transaction::undoPublishedRenamesForRollback() noexcept
+{
+    try
+    {
+        undoPublishedRenames();
+        return nullptr;
+    }
+    catch (...)
+    {
+        auto exception = std::current_exception();
+        abandonPublishedParts("cannot rename the part back while rolling back the transaction");
+        return exception;
+    }
+}
+
+bool MergeTreeData::Transaction::isAbandonedPublishedPart(const MutableDataPartPtr & part) const
+{
+    return published_renames_abandoned
+        && std::ranges::any_of(published_parts_pending_commit, [&](const auto & entry) { return entry.first == part; });
+}
+
+void MergeTreeData::Transaction::validateCommitPreconditions()
+{
+    if (publish_fence_epoch)
+    {
+        /// The parts of this transaction were published under the leadership epoch that
+        /// admitted the operation. A plain leadership check would let a node that lost and
+        /// reacquired the lease commit parts prepared under the previous epoch, racing the
+        /// writes the interim leader may have made. And when the check fails, the published
+        /// renames must be undone: everything this transaction renamed is already visible
+        /// under a persistent name on shared storage, where the next leader would load it
+        /// even though the client gets an exception.
+        try
+        {
+            /// Test hook: deterministically simulate a leadership loss between the publishing
+            /// rename(s) and the commit, which is exactly the window this fence closes.
+            fiu_do_on(FailPoints::merge_tree_leader_election_stale_lease_before_commit,
+            {
+                throw Exception(ErrorCodes::TABLE_IS_READ_ONLY,
+                    "Simulated leadership loss between the publishing renames and the commit (leader_election)");
+            });
+
+            data.assertWritableLeaderAtEpoch(*publish_fence_epoch);
+        }
+        catch (...)
+        {
+            undoPublishedRenames();
+            throw;
+        }
+    }
+    else
+        data.assertCanCommitTransaction();
 }
 
 MergeTreeData::DataPartsVector MergeTreeData::Transaction::commit(bool is_refresh)
@@ -15230,7 +16210,7 @@ MergeTreeData::DataPartsVector MergeTreeData::Transaction::commit(DataPartsLock 
     /// under `leader_election` must be able to run this path to keep their part view fresh,
     /// so the leadership assertion is skipped in that case.
     if (!is_refresh)
-        data.assertCanCommitTransaction();
+        validateCommitPreconditions();
 
     DataPartsVector total_covered_parts;
 
@@ -18687,7 +19667,13 @@ std::pair<MergeTreeData::MutableDataPartPtr, scope_guard> MergeTreeData::createE
 
     /// A leftover is possible here: the covering operation (DROP/DETACH/MOVE/REPLACE PARTITION) that
     /// creates this empty part can be interrupted after the directory but before the rename.
-    String tmp_part_dir_name = EMPTY_PART_TMP_PREFIX + new_part_name;
+    /// Scope the temporary directory name to this server process: under `leader_election`,
+    /// several processes share the data path and empty covering parts for the same partition
+    /// could otherwise collide by name. See `getPostfixForTempPartName`.
+    String tmp_part_dir_name = EMPTY_PART_TMP_PREFIX;
+    if (const auto temp_postfix = getPostfixForTempPartName(); !temp_postfix.empty())
+        tmp_part_dir_name += temp_postfix + "_";
+    tmp_part_dir_name += new_part_name;
     auto tmp_dir_holder = claimTemporaryPartDirectory(data_part_volume->getDisk(), tmp_part_dir_name);
 
     auto new_data_part = getDataPartBuilder(new_part_name, data_part_volume, tmp_part_dir_name, getReadSettings(), PartDirIntent::CreateFresh)

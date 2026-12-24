@@ -95,6 +95,13 @@ namespace DB
     ONCE(smt_lightweight_update_sleep_after_block_allocation) \
     PAUSEABLE_ONCE(mt_lightweight_update_pause_after_block_allocation) \
     ONCE(smt_merge_task_sleep_in_prepare) \
+    REGULAR(merge_tree_leader_election_stale_epoch_before_commit) \
+    REGULAR(merge_tree_leader_election_stale_lease_before_commit) \
+    REGULAR(merge_tree_leader_election_stale_lease_mid_cleanup) \
+    REGULAR(merge_tree_leader_election_stale_lease_mid_clear_empty_parts) \
+    REGULAR(merge_tree_leader_election_stale_lease_mid_clear_old_mutations) \
+    REGULAR(merge_tree_grab_old_parts_skip) \
+    ONCE(merge_tree_leader_election_no_lease_renewal_after_mutation_published) \
     ONCE(rmt_lightweight_update_sleep_after_block_allocation) \
     ONCE(rmt_merge_task_sleep_in_prepare) \
     ONCE(merge_tree_refresh_parts_throw_once) \
@@ -314,11 +321,14 @@ namespace DB
     REGULAR(zero_copy_lock_zk_fail_after_op) \
     REGULAR(plain_object_storage_write_fail_on_directory_create) \
     REGULAR(plain_object_storage_write_fail_on_directory_move) \
+    REGULAR(plain_object_storage_write_fail_on_shared_directory_move_after_first) \
     PAUSEABLE(plain_object_storage_pause_before_unlink_file_finalize) \
     PAUSEABLE(plain_object_storage_pause_before_remove_recursive_finalize) \
     PAUSEABLE(plain_object_storage_pause_before_remove_recursive_metadata) \
+    PAUSEABLE(plain_object_storage_pause_before_conditional_file_list_write) \
     REGULAR(plain_object_storage_fail_on_finalize) \
     ONCE(plain_object_storage_fail_after_copy_on_file_move) \
+    ONCE(plain_object_storage_fail_after_shared_directory_rename) \
     REGULAR(zero_copy_unlock_zk_fail_before_op) \
     REGULAR(zero_copy_unlock_zk_fail_after_op) \
     REGULAR(plain_rewritable_object_storage_azure_not_found_on_init) \
@@ -430,6 +440,7 @@ namespace DB
     REGULAR(mutate_task_random_sleep_in_prepare) \
     PAUSEABLE(merge_task_projection_stage_pause) \
     PAUSEABLE(merge_task_pause_after_temporary_directory_created) \
+    PAUSEABLE_ONCE(merge_tree_readers_chain_pause_before_next_reader) \
     PAUSEABLE_ONCE(merge_text_indexes_task_pause_before_reading_headers) \
     PAUSEABLE(merge_mutate_task_pause_after_part_handoff) \
     REGULAR(merge_task_throw_while_preparing_next_column) \

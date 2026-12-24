@@ -3,8 +3,10 @@
 #include <Core/ServerUUID.h>
 #include <Core/UUID.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/StoredObject.h>
+#include <Formats/FormatSettings.h>
 #include <IO/WriteBufferFromFileBase.h>
 #include <IO/WriteBufferFromString.h>
+#include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
 #include <Interpreters/Context.h>
 #include <Storages/IStorage.h>
@@ -12,11 +14,14 @@
 #include <Common/ErrorCodes.h>
 #include <Common/Exception.h>
 #include <Common/ProfileEvents.h>
+#include <Common/escapeForFileName.h>
 #include <Common/logger_useful.h>
 
 #include <base/JSON.h>
 #include <base/defines.h>
 #include <base/getFQDNOrHostName.h>
+
+#include <unordered_set>
 
 
 namespace ProfileEvents
@@ -50,6 +55,13 @@ namespace ErrorCodes
 
 static constexpr size_t MAX_LEASE_FILE_SIZE = 4096;
 
+/// A reader file lists the parts that the queries of a node still hold, so it is not bounded like the lease.
+/// A larger file is not read: its node keeps everything.
+static constexpr size_t MAX_READER_FILE_SIZE = 64 * 1024 * 1024;
+
+/// How many writes of the lease a node remembers until it publishes a view of the parts that is newer than them.
+static constexpr size_t MAX_OBSERVED_LEASE_WRITES = 1024;
+
 MergeTreeLeaderElection::MergeTreeLeaderElection(
     const StorageID & storage_id_,
     ObjectStoragePtr object_storage_,
@@ -65,6 +77,9 @@ MergeTreeLeaderElection::MergeTreeLeaderElection(
     , session_timeout_ms(session_timeout_ms_)
     , leader_id(generateLeaderId())
     , incarnation(toString(UUIDHelpers::generateV4()))
+    , readers_path_prefix(lease_path + "_readers/")
+    , own_readers_path_prefix(readers_path_prefix + escapeForFileName(leader_id) + "_")
+    , reader_path(own_readers_path_prefix + incarnation)
     , log(getLogger("MergeTreeLeaderElection"))
 {
     /// Every participating table starts as a follower. `stop` always brings the
@@ -89,6 +104,7 @@ void MergeTreeLeaderElection::start()
 void MergeTreeLeaderElection::stop()
 {
     stopped.store(true, std::memory_order_release);
+    wakeWaitersForLeaseRecords();
 
     if (task)
         task->deactivate();
@@ -121,6 +137,41 @@ void MergeTreeLeaderElection::stop()
     }
 }
 
+void MergeTreeLeaderElection::stepDownFromEpoch(UInt64 epoch) noexcept
+{
+    /// The newest epoch is kept: a late request of an operation of an earlier epoch must not replace it.
+    UInt64 requested = step_down_epoch.load(std::memory_order_acquire);
+    while (requested < epoch)
+    {
+        if (step_down_epoch.compare_exchange_weak(requested, epoch, std::memory_order_acq_rel))
+            break;
+    }
+
+    /// Writes are refused from this moment (see `isLeader`). The transition itself waits for the background
+    /// operations of the table, so it is left to the heartbeat task: run it now instead of at the next heartbeat.
+    try
+    {
+        if (task)
+            task->schedule();
+    }
+    catch (...)
+    {
+        tryLogCurrentException(log, "Cannot schedule the heartbeat task for a requested step-down");
+    }
+}
+
+void MergeTreeLeaderElection::onStorageRollbackAbandoned(UInt64 epoch) noexcept
+{
+    abandoned_storage_rollbacks.fetch_add(1, std::memory_order_acq_rel);
+    stepDownFromEpoch(epoch);
+}
+
+bool MergeTreeLeaderElection::isStepDownRequested() const
+{
+    const UInt64 requested = step_down_epoch.load(std::memory_order_acquire);
+    return requested != 0 && requested == leadership_epoch.load(std::memory_order_acquire);
+}
+
 void MergeTreeLeaderElection::demoteToFollower(std::string_view reason)
 {
     std::lock_guard lock(leadership_change_mutex);
@@ -128,6 +179,8 @@ void MergeTreeLeaderElection::demoteToFollower(std::string_view reason)
     bool was_leader = leadership_state.exchange(LeadershipState::Follower, std::memory_order_acq_rel) != LeadershipState::Follower;
     if (!was_leader)
         return;
+
+    wakeWaitersForLeaseRecords();
 
     LOG_WARNING(log, "Relinquishing leadership for lease at '{}' {}", lease_path, reason);
     ProfileEvents::increment(ProfileEvents::MergeTreeLeaderElectionLost);
@@ -150,6 +203,11 @@ void MergeTreeLeaderElection::demoteToFollower(std::string_view reason)
 bool MergeTreeLeaderElection::isLeader() const
 {
     if (leadership_state.load(std::memory_order_acquire) == LeadershipState::Follower)
+        return false;
+
+    /// This leadership epoch was asked to end (`stepDownFromEpoch`). The heartbeat task publishes `Follower`,
+    /// but nothing may be written from the moment of the request.
+    if (isStepDownRequested())
         return false;
 
     /// Protect against stalled heartbeat thread: if the last successful renewal
@@ -262,6 +320,12 @@ void MergeTreeLeaderElection::run()
 
     try
     {
+        /// See `stepDownFromEpoch`. The lease still carries the id of this node, and it is not renewed below
+        /// once the node is a follower: it expires, and the takeover that follows, by this node or by another
+        /// one, reads the parts from the shared storage again.
+        if (isStepDownRequested())
+            demoteToFollower("because a failed operation left its published parts on the shared storage");
+
         bool became_leader = false;
         /// Whether the successful write (if any) was a renewal of an already-held lease
         /// or a takeover of a missing/expired lease. Used to attribute the operation
@@ -333,6 +397,11 @@ void MergeTreeLeaderElection::run()
                 observed_etag_since = steady_now;
             }
 
+            /// For the reader file of this node: a set of parts listed from the storage after this moment is not
+            /// older than this write of the lease (see `publishReaderView`).
+            if (parsed.status == LeaseParseStatus::Ok)
+                observeLeaseWrite(parsed, steady_now);
+
             /// A foreign lease is valid for as long as its writer may keep passing its own `isLeader`
             /// check, which is bounded by the writer's `session_timeout`, not ours: nodes may run the
             /// same table with different timing settings. So wait for the longer of the two. A lease
@@ -398,6 +467,12 @@ void MergeTreeLeaderElection::run()
                 LOG_INFO(log, "Leader lease at '{}' expired or corrupted (leader_id: {}, timestamp: {}), trying to claim",
                     lease_path, parsed.leader_id, parsed.timestamp);
                 demoteBeforeTakeover();
+                /// The write below replaces exactly the lease that was read here (`if_match`), so the highest
+                /// version of a mutation that the lease records does not decrease. A lease that cannot be parsed
+                /// records nothing: the versions of the mutations that are on the storage are announced when the
+                /// takeover loads them.
+                if (parsed.status == LeaseParseStatus::Ok)
+                    announceMutationVersion(parsed.max_mutation_version);
                 became_leader = tryWriteLease(/* if_match= */ etag, /* if_none_match= */ "", parsed.block_number_reservation, /* is_renewal= */ false);
             }
             else
@@ -443,18 +518,26 @@ void MergeTreeLeaderElection::run()
         if (!became_leader)
         {
             leadership_state.store(LeadershipState::Follower, std::memory_order_release);
+            wakeWaitersForLeaseRecords();
         }
         else if (!was_leader)
         {
             /// New leadership epoch. Incremented before the leadership is published (`isLeader` is true for
-            /// `LeaderSyncing` already) and before the takeover callback, so that `isLeaderAndWritable` never sees
-            /// the lease of this acquisition together with the previous epoch.
+            /// `LeaderSyncing` already) and before the takeover callback, so any write or cleanup admitted under
+            /// a previous lease observes a different epoch at commit time and is rejected (see `leadershipEpoch`).
+            /// The order matters for a check that reads `isLeader` and then the epoch: if the leadership were
+            /// published first, such a check could see the lease of this acquisition with the previous epoch.
             leadership_epoch.fetch_add(1, std::memory_order_acq_rel);
             leadership_state.store(LeadershipState::LeaderSyncing, std::memory_order_release);
         }
 
         if (became_leader && !was_leader)
         {
+            /// What this node published as a reader describes the set of parts it had as a follower. If the
+            /// takeover fails, or when leadership is lost later, its reader file must keep everything until
+            /// the next refresh as a follower publishes a new view.
+            resetReaderView();
+
             LOG_INFO(log, "Acquired leadership for lease at '{}'", lease_path);
             ProfileEvents::increment(ProfileEvents::MergeTreeLeaderElectionAcquired);
             CurrentMetrics::sub(CurrentMetrics::MergeTreeLeaderElectionFollower);
@@ -479,6 +562,12 @@ void MergeTreeLeaderElection::run()
             }
             leadership_state.store(LeadershipState::LeaderWritable, std::memory_order_release);
             synced_after_takeover = true;
+
+            /// The leader holds its parts by itself: its queries are seen by its own cleanup, which skips the reader
+            /// file of this instance. The file is not removed here: a removal is a request like any other, and one
+            /// that reaches the object storage late (after a timeout and a retry) would remove the file that this
+            /// node has written after it lost the leadership again. The file stays as it is, the next leader
+            /// ignores it once it has expired, and the first heartbeat after the leadership is lost rewrites it.
         }
         else if (!became_leader && was_leader)
         {
@@ -514,6 +603,7 @@ void MergeTreeLeaderElection::run()
         /// A single state exchange closes the user-write gate, including when the
         /// exception was raised by a takeover-sync callback.
         bool was_leader = leadership_state.exchange(LeadershipState::Follower, std::memory_order_acq_rel) != LeadershipState::Follower;
+        wakeWaitersForLeaseRecords();
         if (was_leader)
         {
             LOG_WARNING(log, "Lost leadership due to exception for lease at '{}'", lease_path);
@@ -538,6 +628,21 @@ void MergeTreeLeaderElection::run()
         }
 
         tryLogCurrentException(log, "Error in leader election heartbeat");
+    }
+
+    /// Every node that is not the leader keeps its reader file fresh, see the description of the class.
+    /// A failure is not fatal for the node: the leader ignores the file once it has expired, and then a query
+    /// of this node may find its parts removed.
+    if (!stopped.load(std::memory_order_acquire) && leadership_state.load(std::memory_order_acquire) == LeadershipState::Follower)
+    {
+        try
+        {
+            writeReaderFile();
+        }
+        catch (...)
+        {
+            tryLogCurrentException(log, fmt::format("Cannot write the reader file at '{}'", reader_path));
+        }
     }
 
     if (!stopped.load(std::memory_order_acquire))
@@ -566,8 +671,8 @@ void MergeTreeLeaderElection::demoteBeforeTakeover()
     /// was taken over by another node and expired again, or disappeared - all unnoticed, typically
     /// because this heartbeat was stalled past `session_timeout`. Another node may have written into
     /// the table in between, so continuing as the same leader after re-taking the lease would keep
-    /// serving with a part set and block-number counter that predate its writes.
-    /// Publish `Follower` BEFORE the write:
+    /// serving with a part set and block-number counter that predate its writes,
+    /// and would let writes admitted under the old lease commit. Publish `Follower` BEFORE the write:
     /// `tryWriteLease` refreshes the lease freshness anchor, and a fresh lease must never be observed
     /// together with the stale leader state. The successful write is then a regular acquisition -
     /// new epoch, takeover sync - in `run`.
@@ -598,7 +703,13 @@ bool MergeTreeLeaderElection::tryWriteLease(const String & if_match, const Strin
         /// the end of the write would not have that property. Capturing the monotonic anchor here
         /// can only make us fail closed slightly sooner, which is the safe direction.
         const auto renewal_anchor = std::chrono::steady_clock::now();
-        String content = buildLeaseContent(reservation);
+
+        /// See `max_mutation_version`. Read once: a version that is announced later waits for the next write.
+        const UInt64 max_mutation_version_to_record = max_mutation_version.load(std::memory_order_acquire);
+        /// See `waitForLeaseRenewalStartedAfterNow`. Read before the write starts, like the number above.
+        const UInt64 lease_renewal_requests_to_serve = lease_renewal_requests.load(std::memory_order_acquire);
+
+        String content = buildLeaseContent(reservation, max_mutation_version_to_record);
 
         auto write_settings = context->getWriteSettings();
         write_settings.object_storage_write_if_match = if_match;
@@ -625,6 +736,16 @@ bool MergeTreeLeaderElection::tryWriteLease(const String & if_match, const Strin
         /// without providing any value to subsequent renewals.
         last_renewal_time.store(renewal_anchor, std::memory_order_release);
 
+        /// The files of the mutations whose versions were announced before this write may be published or removed now.
+        {
+            std::lock_guard lock(lease_records_mutex);
+            max_mutation_version_in_lease = max_mutation_version_to_record;
+            /// A write that acquires the lease says nothing about the time before it.
+            if (is_renewal)
+                lease_renewal_requests_served = lease_renewal_requests_to_serve;
+        }
+        lease_record_written.notify_all();
+
         {
             std::lock_guard lock(block_numbers_mutex);
             if (!is_renewal)
@@ -649,11 +770,11 @@ bool MergeTreeLeaderElection::tryWriteLease(const String & if_match, const Strin
     }
 }
 
-String MergeTreeLeaderElection::buildLeaseContent(UInt64 reservation)
+String MergeTreeLeaderElection::buildLeaseContent(UInt64 reservation, UInt64 max_mutation_version_to_record)
 {
-    /// `sequence` and `incarnation` are not read back: they only make the content, and thus the
-    /// ETag, of every write unique (see `lease_write_sequence` and `incarnation`). Older binaries
-    /// ignore unknown fields of version 1.
+    /// `sequence` and `incarnation` make the content, and thus the ETag, of every write unique (see
+    /// `lease_write_sequence` and `incarnation`). The other nodes also read them back as the logical clock
+    /// of the leader, which they name in their reader files. Older binaries ignore unknown fields of version 1.
     WriteBufferFromOwnString out;
     writeString(R"({"version":1,"leader_id":")", out);
     writeString(leader_id, out);
@@ -668,11 +789,22 @@ String MergeTreeLeaderElection::buildLeaseContent(UInt64 reservation)
     /// than this, even if their own `session_timeout` is shorter (see `run`).
     writeString(R"(,"session_timeout_ms":)", out);
     writeIntText(session_timeout_ms, out);
+    /// What a node that acquires the lease counts the block numbers from, so that the name of the file of a
+    /// mutation is not given to another mutation (see "Versions of mutations" in the description of the class).
+    writeString(R"(,"max_mutation_version":)", out);
+    writeIntText(max_mutation_version_to_record, out);
     /// See `setBlockNumberCounter`.
     writeString(R"(,"block_number_reservation":)", out);
     writeIntText(reservation, out);
     writeChar('}', out);
     return out.str();
+}
+
+String MergeTreeLeaderElection::getLeadershipEpochName(UInt64 epoch) const
+{
+    String instance = incarnation;
+    std::erase(instance, '-');
+    return fmt::format("{}_{}", epoch, instance);
 }
 
 MergeTreeLeaderElection::ParsedLease MergeTreeLeaderElection::parseLeaseContent(const String & content)
@@ -702,6 +834,13 @@ MergeTreeLeaderElection::ParsedLease MergeTreeLeaderElection::parseLeaseContent(
         result.timestamp = json["timestamp"].getInt();
         if (json.has("session_timeout_ms"))
             result.writer_session_timeout_ms = json["session_timeout_ms"].getUInt();
+        if (json.has("sequence") && json.has("incarnation"))
+        {
+            result.sequence = json["sequence"].getUInt();
+            result.incarnation = json["incarnation"].getString();
+        }
+        if (json.has("max_mutation_version"))
+            result.max_mutation_version = json["max_mutation_version"].getUInt();
         if (json.has("block_number_reservation"))
             result.block_number_reservation = json["block_number_reservation"].getUInt();
         result.status = LeaseParseStatus::Ok;
@@ -725,6 +864,444 @@ MergeTreeLeaderElection::ParsedLease MergeTreeLeaderElection::parseLeaseContent(
 String MergeTreeLeaderElection::generateLeaderId()
 {
     return getFQDNOrHostName() + ":" + toString(ServerUUID::get());
+}
+
+void MergeTreeLeaderElection::observeLeaseWrite(const ParsedLease & lease, std::chrono::steady_clock::time_point observed_at)
+{
+    /// A lease that does not record the number of its write cannot be named in a reader file.
+    if (lease.incarnation.empty())
+        return;
+
+    std::lock_guard lock(reader_mutex);
+
+    /// One entry per write, with the time it was first seen: the earlier, the more views it applies to.
+    if (!observed_lease_writes.empty()
+        && observed_lease_writes.back().incarnation == lease.incarnation
+        && observed_lease_writes.back().sequence == lease.sequence)
+        return;
+
+    observed_lease_writes.push_back(ObservedLeaseWrite{lease.incarnation, lease.sequence, observed_at});
+
+    /// The entries are dropped once a newer view is published. If no view is published for long (the refresh of
+    /// the parts fails), dropping the oldest ones can only make the node name an older write than it could, or none.
+    if (observed_lease_writes.size() > MAX_OBSERVED_LEASE_WRITES)
+        observed_lease_writes.pop_front();
+}
+
+void MergeTreeLeaderElection::announceMutationVersion(UInt64 version)
+{
+    UInt64 announced = max_mutation_version.load(std::memory_order_acquire);
+    while (announced < version && !max_mutation_version.compare_exchange_weak(announced, version, std::memory_order_acq_rel))
+    {
+    }
+}
+
+UInt64 MergeTreeLeaderElection::getMaxMutationVersionInLease() const
+{
+    std::lock_guard lock(lease_records_mutex);
+    return max_mutation_version_in_lease;
+}
+
+bool MergeTreeLeaderElection::waitForMutationVersionInLease(UInt64 version, UInt64 epoch)
+{
+    announceMutationVersion(version);
+
+    {
+        std::lock_guard lock(lease_records_mutex);
+        if (max_mutation_version_in_lease >= version)
+            return true;
+    }
+
+    /// The lease is renewed now instead of at the next heartbeat, as in `stepDownFromEpoch`: the
+    /// caller is a query that starts or kills a mutation, and `heartbeat_interval` can be long.
+    try
+    {
+        if (task)
+            task->schedule();
+    }
+    catch (...)
+    {
+        tryLogCurrentException(log, "Cannot schedule the heartbeat task to record the version of a mutation");
+    }
+
+    std::unique_lock lock(lease_records_mutex);
+
+    /// It waits only while this node is the writable leader of `epoch`. Such a node writes the lease again within
+    /// `heartbeat_interval`, or stops being the leader, and the heartbeat task notifies after both. It is the
+    /// heartbeat task that runs the takeover of the next leadership epoch, and the takeover takes the locks of the
+    /// table that the caller may hold: a caller that was admitted in an earlier epoch must not wait for it.
+    auto must_stop_waiting = [&]
+    {
+        return max_mutation_version_in_lease >= version
+            || stopped.load(std::memory_order_acquire)
+            || leadership_epoch.load(std::memory_order_acquire) != epoch
+            || !isLeaderAndWritable();
+    };
+
+    /// If the heartbeat task is stalled, nothing notifies. The lease of this node is then valid for two heartbeat
+    /// intervals after its last write (`isLeader`), and the wait ends when it is not: the caller fails like any
+    /// other write of a node with such a lease.
+    while (!must_stop_waiting())
+        lease_record_written.wait_until(lock, leaseValidUntil());
+
+    return max_mutation_version_in_lease >= version;
+}
+
+bool MergeTreeLeaderElection::waitForLeaseRenewalStartedAfterNow(UInt64 epoch)
+{
+    const UInt64 request = lease_renewal_requests.fetch_add(1, std::memory_order_acq_rel) + 1;
+
+    /// The lease is renewed now instead of at the next heartbeat, as in `waitForMutationVersionInLease`.
+    try
+    {
+        if (task)
+            task->schedule();
+    }
+    catch (...)
+    {
+        tryLogCurrentException(log, "Cannot schedule the heartbeat task to renew the lease");
+    }
+
+    std::unique_lock lock(lease_records_mutex);
+
+    /// The same rules as in `waitForMutationVersionInLease`.
+    auto must_stop_waiting = [&]
+    {
+        return lease_renewal_requests_served >= request
+            || stopped.load(std::memory_order_acquire)
+            || leadership_epoch.load(std::memory_order_acquire) != epoch
+            || !isLeaderAndWritable();
+    };
+
+    while (!must_stop_waiting())
+        lease_record_written.wait_until(lock, leaseValidUntil());
+
+    /// A renewal in a later leadership epoch does not count: this node has lost the lease in between.
+    return lease_renewal_requests_served >= request && leadership_epoch.load(std::memory_order_acquire) == epoch;
+}
+
+void MergeTreeLeaderElection::wakeWaitersForLeaseRecords()
+{
+    /// The mutex is taken and released so that a waiter that has checked the state and has not started to wait yet
+    /// is not missed.
+    {
+        std::lock_guard lock(lease_records_mutex);
+    }
+    lease_record_written.notify_all();
+}
+
+void MergeTreeLeaderElection::resetReaderView()
+{
+    std::lock_guard lock(reader_mutex);
+    reader_view_lease_incarnation.clear();
+    reader_view_lease_sequence = 0;
+    reader_pinned_parts.clear();
+}
+
+void MergeTreeLeaderElection::publishReaderView(std::chrono::steady_clock::time_point view_time, Names pinned_parts)
+{
+    std::lock_guard lock(reader_mutex);
+
+    /// Only a follower has a set of parts built from a listing. The state is read under the mutex: `run` publishes
+    /// the new state before it calls `resetReaderView`, so a refresh that was still running when this node acquired
+    /// leadership either is undone by that reset or sees the new state here.
+    if (leadership_state.load(std::memory_order_acquire) != LeadershipState::Follower)
+        return;
+
+    /// The newest write of the lease that this node had read before the listing started: the listing shows
+    /// everything that the leader had committed before it started that write. If there is none, the previous
+    /// value stays: a newer listing shows at least what an older one showed.
+    for (size_t end = observed_lease_writes.size(); end > 0; --end)
+    {
+        const size_t i = end - 1;
+        if (observed_lease_writes[i].observed_at <= view_time)
+        {
+            reader_view_lease_incarnation = observed_lease_writes[i].incarnation;
+            reader_view_lease_sequence = observed_lease_writes[i].sequence;
+            /// The older writes are not needed anymore. This one is kept for a later view that finds no newer one.
+            observed_lease_writes.erase(observed_lease_writes.begin(), observed_lease_writes.begin() + static_cast<std::ptrdiff_t>(i));
+            break;
+        }
+    }
+
+    reader_pinned_parts = std::move(pinned_parts);
+}
+
+String MergeTreeLeaderElection::buildReaderFileContent()
+{
+    std::lock_guard lock(reader_mutex);
+
+    /// `sequence` and `incarnation` make the content, and thus the ETag, of every write unique, like in the lease:
+    /// the leader tells a live reader from a dead one by the ETag of its file.
+    const FormatSettings format_settings;
+    WriteBufferFromOwnString out;
+    writeString(R"({"version":1,"reader_id":)", out);
+    writeJSONString(leader_id, out, format_settings);
+    writeString(R"(,"incarnation":)", out);
+    writeJSONString(incarnation, out, format_settings);
+    writeString(R"(,"sequence":)", out);
+    writeIntText(++reader_write_sequence, out);
+    /// The leader must not consider this file expired sooner than this, even if its own `session_timeout` is shorter.
+    writeString(R"(,"session_timeout_ms":)", out);
+    writeIntText(session_timeout_ms, out);
+    /// Empty and zero until the first view is published: the file then keeps everything.
+    writeString(R"(,"lease_incarnation":)", out);
+    writeJSONString(reader_view_lease_incarnation, out, format_settings);
+    writeString(R"(,"lease_sequence":)", out);
+    writeIntText(reader_view_lease_sequence, out);
+    writeString(R"(,"pinned_parts":[)", out);
+    for (size_t i = 0; i < reader_pinned_parts.size(); ++i)
+    {
+        if (i)
+            writeChar(',', out);
+        writeJSONString(reader_pinned_parts[i], out, format_settings);
+    }
+    writeString("]}", out);
+    return out.str();
+}
+
+void MergeTreeLeaderElection::writeReaderFile()
+{
+    String content = buildReaderFileContent();
+
+    auto write_settings = context->getWriteSettings();
+    /// As for the lease: a tiny object that is rewritten all the time must not go through the filesystem cache.
+    write_settings.enable_filesystem_cache_on_write_operations = false;
+
+    auto buffer = object_storage->writeObject(
+        StoredObject(reader_path),
+        WriteMode::Rewrite,
+        /* attributes= */ std::nullopt,
+        DBMS_DEFAULT_BUFFER_SIZE,
+        write_settings);
+
+    buffer->write(content.data(), content.size());
+    buffer->finalize();
+}
+
+void MergeTreeLeaderElection::registerReader()
+{
+    writeReaderFile();
+    removeReaderFilesOfPreviousInstancesNoThrow();
+}
+
+void MergeTreeLeaderElection::unregisterReader() const
+{
+    try
+    {
+        object_storage->removeObjectIfExists(StoredObject(reader_path));
+    }
+    catch (...)
+    {
+        /// The leader ignores the file once it has expired.
+        tryLogCurrentException(log, fmt::format("Cannot remove the reader file at '{}'", reader_path));
+    }
+}
+
+void MergeTreeLeaderElection::removeReaderFilesOfPreviousInstancesNoThrow() const
+{
+    try
+    {
+        RelativePathsWithMetadata files;
+        object_storage->listObjects(readers_path_prefix, files, /* max_keys= */ 0);
+
+        for (const auto & file : files)
+        {
+            const String & key = file->relative_path;
+            if (!key.starts_with(own_readers_path_prefix) || key == reader_path)
+                continue;
+
+            LOG_DEBUG(log, "Removing the reader file '{}' of a previous instance of the table on this node", key);
+            object_storage->removeObjectIfExists(StoredObject(key));
+        }
+    }
+    catch (...)
+    {
+        /// The leader ignores a file once it has expired, and the next instance tries to remove the files again.
+        tryLogCurrentException(log, fmt::format("Cannot remove the reader files of the previous instances at '{}'", own_readers_path_prefix));
+    }
+}
+
+MergeTreeLeaderElection::ObservedReaderFile MergeTreeLeaderElection::parseReaderFile(const String & reader_key, const String & content) const
+{
+    ObservedReaderFile observed;
+    observed.reader.id = reader_key;
+
+    try
+    {
+        JSON json(content);
+
+        /// A newer binary may keep parts in a way this one does not understand, so its file keeps everything.
+        Int64 version = json["version"].getInt();
+        if (version != 1)
+        {
+            LOG_WARNING(log, "Reader file '{}' has unknown version {}; no outdated part is removed while it is fresh", reader_key, version);
+            observed.reader.keeps_everything = true;
+            return observed;
+        }
+
+        if (json.has("session_timeout_ms"))
+            observed.session_timeout_ms = json["session_timeout_ms"].getUInt();
+
+        if (json.has("incarnation") && json.has("sequence"))
+        {
+            observed.writer_incarnation = json["incarnation"].getString();
+            observed.write_sequence = json["sequence"].getUInt();
+        }
+
+        const String lease_incarnation = json["lease_incarnation"].getString();
+        observed.reader.names_own_lease = !lease_incarnation.empty() && lease_incarnation == incarnation;
+        observed.reader.lease_sequence = json["lease_sequence"].getUInt();
+
+        const JSON pinned_parts = json["pinned_parts"];
+        for (auto && pinned_part : pinned_parts)
+            observed.reader.pinned_parts.insert(pinned_part.getString());
+    }
+    catch (...)
+    {
+        /// The node keeps rewriting its file, so this is not permanent unless the node is broken; and the file
+        /// of a node that is gone expires.
+        tryLogCurrentException(log, fmt::format("Cannot parse the reader file '{}'; no outdated part is removed while it is fresh", reader_key));
+        observed.reader.keeps_everything = true;
+        observed.reader.pinned_parts.clear();
+        observed.writer_incarnation.clear();
+        observed.write_sequence = 0;
+    }
+
+    return observed;
+}
+
+MergeTreeLeaderElection::ReadersSnapshot MergeTreeLeaderElection::scanReaders()
+{
+    std::lock_guard lock(readers_scan_mutex);
+
+    RelativePathsWithMetadata files;
+    object_storage->listObjects(readers_path_prefix, files, /* max_keys= */ 0);
+
+    /// Sampled after the listing returned, like the observation time of the lease in `run`: a reader file is
+    /// considered expired only after its ETag stayed unchanged for the session timeout of our own steady time,
+    /// counted from when we first saw that ETag, which is after its writer anchored its own freshness.
+    const auto steady_now = std::chrono::steady_clock::now();
+
+    auto read_settings = context->getReadSettings();
+    read_settings.enable_filesystem_cache = false;
+
+    ReadersSnapshot snapshot;
+    std::unordered_set<String> listed_keys;
+    size_t expired_readers = 0;
+
+    for (const auto & file : files)
+    {
+        const String & key = file->relative_path;
+
+        /// The file of this instance from the time it was not the leader: the leader holds its parts by itself.
+        /// A file that a previous instance of the table on this node has left is not skipped: the queries that
+        /// still run on that instance are not seen by the cleanup of this one, so it expires like the file of
+        /// another node.
+        if (key == reader_path)
+            continue;
+
+        listed_keys.insert(key);
+
+        /// The token that changes with every write of the file. An object storage that does not report an ETag
+        /// in the listing gets the content itself, which is unique for every write.
+        String version_token = file->metadata ? file->metadata->etag : String();
+        std::optional<String> content;
+        const bool too_large = file->metadata && file->metadata->is_size_known && file->metadata->size_bytes > MAX_READER_FILE_SIZE;
+        if (version_token.empty() && !too_large)
+        {
+            content = object_storage->readSmallObjectAndGetObjectMetadata(StoredObject(key), read_settings, MAX_READER_FILE_SIZE).data;
+            version_token = *content;
+        }
+
+        auto it = observed_reader_files.find(key);
+        if (it == observed_reader_files.end() || it->second.etag != version_token)
+        {
+            ObservedReaderFile observed;
+            if (too_large)
+            {
+                LOG_WARNING(log, "Reader file '{}' is {} bytes, larger than the maximum of {} bytes; no outdated part is removed while it is fresh",
+                    key, file->metadata->size_bytes, MAX_READER_FILE_SIZE);
+                observed.reader.id = key;
+                observed.reader.keeps_everything = true;
+            }
+            else
+            {
+                if (!content)
+                    content = object_storage->readSmallObjectAndGetObjectMetadata(StoredObject(key), read_settings, MAX_READER_FILE_SIZE).data;
+                observed = parseReaderFile(key, *content);
+            }
+
+            /// A write of the file that is older than the one seen before: a request of its writer that was sent
+            /// again by the transport, or that was delayed, landed after a newer one. Its pinned parts are not what
+            /// the reader keeps now, so the newer registration stays. The time of the newer write stays as well: a
+            /// late write does not say that the reader is alive. Only the ETag is updated, so the file is not read
+            /// again on every scan.
+            if (it != observed_reader_files.end()
+                && !observed.writer_incarnation.empty()
+                && observed.writer_incarnation == it->second.writer_incarnation
+                && observed.write_sequence < it->second.write_sequence)
+            {
+                LOG_DEBUG(log, "Reader file '{}' went back from write {} to write {}; the newer one is kept",
+                    key, it->second.write_sequence, observed.write_sequence);
+                it->second.etag = std::move(version_token);
+            }
+            else
+            {
+                /// The content may be of a later write than the listed ETag. The next scan then sees another ETag and
+                /// reads the file again; meanwhile a newer content only says more precisely what the reader keeps now.
+                observed.etag = std::move(version_token);
+                observed.etag_since = steady_now;
+                it = observed_reader_files.insert_or_assign(key, std::move(observed)).first;
+            }
+        }
+
+        const auto & reader_file = it->second;
+        const auto timeout = std::chrono::milliseconds(std::max(session_timeout_ms, reader_file.session_timeout_ms));
+        const auto unchanged_for = steady_now - reader_file.etag_since;
+        if (unchanged_for >= timeout)
+        {
+            /// Its node did not rewrite it for the whole session timeout: the node is gone or stalled, and, like a
+            /// leader in that state, it cannot rely on its registration anymore.
+            ///
+            /// The file is only ignored, never removed from here: the removal cannot be made conditional on the
+            /// version that was observed, so it could remove the registration of a node that has just come back
+            /// from a stall. A node removes its own file when the table is dropped on it, and the files of
+            /// the previous instances of the table when it starts.
+            ++expired_readers;
+            continue;
+        }
+
+        snapshot.readers.push_back(reader_file.reader);
+    }
+
+    std::erase_if(observed_reader_files, [&](const auto & entry) { return !listed_keys.contains(entry.first); });
+
+    LOG_TRACE(log, "Found {} reader files at '{}': {} fresh, {} expired",
+        listed_keys.size(), readers_path_prefix, snapshot.readers.size(), expired_readers);
+
+    return snapshot;
+}
+
+bool MergeTreeLeaderElection::ReadersSnapshot::allowsRemoval(const String & part_name, UInt64 removal_sequence) const
+{
+    for (const auto & reader : readers)
+    {
+        if (reader.keeps_everything)
+            return false;
+
+        /// The reader has not listed the storage since this leader instance started to write the lease, or it
+        /// listed it before the write that followed `removal_sequence` started. The part may still be active for it,
+        /// and then any of its queries may take the part.
+        if (!reader.names_own_lease || reader.lease_sequence <= removal_sequence)
+            return false;
+
+        /// The part is not active for the reader, but its queries still hold it, or it could not load the replacement.
+        if (reader.pinned_parts.contains(part_name))
+            return false;
+    }
+
+    return true;
 }
 
 }
