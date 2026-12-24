@@ -84,7 +84,7 @@ CachedOnDiskReadBufferFromFile::ReadInfo::ReadInfo(
     ThrottlerPtr local_throttler_)
     : cache_key(cache_key_)
     , source_file_path(source_file_path_)
-    , implementation_buffer_creator(impl_creator_)
+    , implementation_buffer_creator(std::move(impl_creator_))
     , use_external_buffer(use_external_buffer_)
     , cache_settings(cache_settings_)
     , local_fs_buffer_size(local_fs_buffer_size_)
@@ -138,7 +138,7 @@ CachedOnDiskReadBufferFromFile::CachedOnDiskReadBufferFromFile(
     , info(
         cache_key_,
         source_file_path_,
-        implementation_buffer_creator_,
+        std::move(implementation_buffer_creator_),
         use_external_buffer_,
         cache_settings_,
         local_fs_buffer_size_,
@@ -1302,7 +1302,7 @@ bool CachedOnDiskReadBufferFromFile::writeCache(
     catch (ErrnoException & e)
     {
         int code = e.getErrno();
-        if (code == /* No space left on device */28 || code == /* Quota exceeded */122)
+        if (isNoSpaceLeftOnDevice(code))
         {
             LOG_INFO(log, "Insert into cache is skipped due to insufficient disk space. ({})", e.displayText());
             chassert(file_segment.state() == FileSegment::State::PARTIALLY_DOWNLOADED_NO_CONTINUATION);
@@ -1853,9 +1853,17 @@ size_t CachedOnDiskReadBufferFromFile::readBigAt(
     size_t range_begin,
     const std::function<bool(size_t)> & progress_callback) const
 {
+    /// The cache does not accept empty ranges or ranges past the end of the file.
+    if (n == 0)
+        return 0;
+
     /// Use the mutex-protected getter, not the lazily initialized file_size member:
     /// readBigAt may run concurrently with the sequential read path.
     const size_t object_size = const_cast<CachedOnDiskReadBufferFromFile &>(*this).getFileSize();
+
+    if (range_begin >= object_size)
+        return 0;
+    n = std::min(n, object_size - range_begin);
 
     ReadInfo current_info(
         info.cache_key, info.source_file_path, info.implementation_buffer_creator,
@@ -1893,7 +1901,8 @@ size_t CachedOnDiskReadBufferFromFile::readBigAt(
             object_size,
             create_settings,
             /* batch_size */0,
-            origin);
+            origin,
+            info.cache_settings.boundary_alignment);
         current_info.file_segments->setIOSchedulingSettings(current_info.io_scheduling);
     }
 

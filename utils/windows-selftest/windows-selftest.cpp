@@ -18,6 +18,7 @@
 #include <base/alignedAlloc.h>
 #include <base/getMemoryAmount.h>
 #include <base/lgamma_r.h>
+#include <base/sleep.h>
 
 #include <IO/PlatformFileIO.h>
 
@@ -27,6 +28,7 @@
 #include <Poco/UnWindows.h>
 
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -360,6 +362,28 @@ void alignedAllocationsRejectSizesThatOverflowTheOverhead()
     DB::alignedFree(ptr);
 }
 
+/// `sleepForNanoseconds` returned at once on Windows: it called `clock_nanosleep` of winpthreads with the
+/// monotonic clock, which fails there. No query noticed, and every loop that waits with it did not wait.
+///
+/// The lower bounds are below the time that is asked for, because the clock of the timer and the clock of this
+/// measurement are not the same one. Without a sleep both measurements are about zero.
+void sleepSleeps()
+{
+    auto elapsed_ms = [](auto && function)
+    {
+        const auto start = std::chrono::steady_clock::now();
+        function();
+        return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
+    };
+
+    auto ms = elapsed_ms([] { sleepForMilliseconds(300); });
+    check(ms >= 250 && ms < 30000, "`sleepForMilliseconds(300)` sleeps for about 300 ms (" + std::to_string(ms) + " ms)");
+
+    /// A sleep that is shorter than what the system can wait for is still a wait.
+    ms = elapsed_ms([] { for (int i = 0; i < 100; ++i) sleepForMicroseconds(100); });
+    check(ms >= 8 && ms < 30000, "100 calls of `sleepForMicroseconds(100)` sleep for at least 10 ms (" + std::to_string(ms) + " ms)");
+}
+
 /// mingw-w64's `signgam` is a process-global variable, so a `lgamma_r` built on `lgamma` races on it.
 /// Threads computing arguments of both signs at once, including one that overflows, must each get
 /// their own sign back, and `signgam` itself must not be touched.
@@ -567,6 +591,7 @@ int main(int, char **)
     passphrasePromptDecisions();
     passphraseLineLeavesTheRestOfTheInputUnread();
     lgammaRIsReentrant();
+    sleepSleeps();
     alignedAllocationsOfZeroBytesSucceedAndReportTheirSize();
     alignedAllocationsRejectSizesThatOverflowTheOverhead();
     positionalReadLeavesTheDescriptorPositionAlone();

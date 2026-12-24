@@ -135,9 +135,7 @@ CompressionMethod chooseHTTPCompressionMethod(const std::string & list)
         {"gzip", CompressionMethod::Gzip},
         {"deflate", CompressionMethod::Zlib},
         {"xz", CompressionMethod::Xz},
-#if USE_BZIP2
         {"bz2", CompressionMethod::Bzip2},
-#endif
     };
 
     /// `*` is the wildcard: matches every content-coding not explicitly listed (RFC 9110 §12.5.3).
@@ -271,6 +269,16 @@ bool isCompressionMethodHintAuto(const std::string & hint)
     return hint.empty() || boost::algorithm::iequals(hint, "auto");
 }
 
+bool isKnownCompressionMethodHint(const std::string & hint)
+{
+    if (isCompressionMethodHintAuto(hint) || boost::algorithm::iequals(hint, "none"))
+        return true;
+
+    const std::string hint_lower = boost::algorithm::to_lower_copy(hint);
+    return std::ranges::any_of(
+        compressing_methods, [&](auto method) { return std::ranges::contains(getFileSuffixesForCompressionMethod(method), hint_lower); });
+}
+
 CompressionMethod chooseCompressionMethod(const std::string & path, const std::string & hint)
 {
     /// Both the autodetection gate below and the uncompressed fallback must agree on the spelling.
@@ -338,10 +346,8 @@ static std::unique_ptr<CompressedReadBufferWrapper> createCompressedWrapper(
         return std::make_unique<ZstdInflatingReadBuffer>(std::move(nested), buf_size, existing_memory, alignment, zstd_window_log_max);
     if (method == CompressionMethod::Lz4)
         return std::make_unique<Lz4InflatingReadBuffer>(std::move(nested), buf_size, existing_memory, alignment);
-#if USE_BZIP2
     if (method == CompressionMethod::Bzip2)
         return std::make_unique<Bzip2ReadBuffer>(std::move(nested), buf_size, existing_memory, alignment);
-#endif
 #if USE_SNAPPY
     if (method == CompressionMethod::Snappy)
     {
@@ -397,10 +403,8 @@ std::unique_ptr<WriteBuffer> createWriteCompressedWrapper(
     if (method == CompressionMethod::Lz4)
         return std::make_unique<Lz4DeflatingWriteBuffer>(std::forward<WriteBufferT>(nested), level, buf_size, existing_memory, alignment, compress_empty);
 
-#if USE_BZIP2
     if (method == CompressionMethod::Bzip2)
         return std::make_unique<Bzip2WriteBuffer>(std::forward<WriteBufferT>(nested), level, buf_size, existing_memory, alignment, compress_empty);
-#endif
 #if USE_SNAPPY
     if (method == CompressionMethod::Snappy)
     {
