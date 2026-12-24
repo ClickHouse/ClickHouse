@@ -326,8 +326,27 @@ def test_disable_schema_check(started_cluster):
     )
     instance.query("SELECT * FROM t0")
     instance.query("DROP TABLE t0")
-    instance.query(
-        f"SELECT * FROM ytsaurus('{yt_uri_helper.uri}', '//tmp/table', '{yt_uri_helper.token}', 'a String, b String') SETTINGS ytsaurus_check_table_schema = 0"
+    yt.remove_table(table_path)
+
+
+def test_table_function_disable_schema_check(started_cluster):
+    table_path = "//tmp/table"
+    yt = YTsaurusCLI(started_cluster, instance, yt_uri_helper.host, yt_uri_helper.port)
+    # A strict schema, so that the schema check actually compares the column types.
+    yt.create_table(
+        table_path,
+        '{"a":1,"b":2}\n{"a":2,"b":4}',
+        schema={"a": "int32", "b": "int32"},
+    )
+    query = f"SELECT * FROM ytsaurus('{yt_uri_helper.uri}', '{table_path}', '{yt_uri_helper.token}', 'a String, b String')"
+
+    assert "doesn't match with yt table" in instance.query_and_get_error(query)
+    assert "doesn't match with yt table" in instance.query_and_get_error(
+        query + " SETTINGS ytsaurus_check_table_schema = 1"
+    )
+    assert (
+        instance.query(query + " SETTINGS ytsaurus_check_table_schema = 0")
+        == "1\t2\n2\t4\n"
     )
 
     yt.remove_table(table_path)
