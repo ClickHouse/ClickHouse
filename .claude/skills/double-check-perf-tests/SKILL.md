@@ -74,11 +74,12 @@ skill:
   Must match the layout of `ci/tmp/perf_wd/db0`. If omitted, the script
   probes `ci/tmp/perf_wd/db0`.
 - `--pr N`, `--reference-sha SHA`: override auto-detection.
-- `--reference-build auto|performance|official`: which master build is the
-  baseline. `auto` (default) takes the performance reference build and falls
-  back to the official one, as the CI does. The CI records only the reference
-  SHA, so if it fell back because the performance reference was not uploaded
-  yet, pass `official` to rerun against the same build.
+- `--reference-build auto|performance|official` selects the master baseline.
+  `auto` (default) prefers the performance reference build and falls back to
+  the official build if the performance reference is missing. The metrics
+  record only the reference SHA. If the CI job log shows that CI fell back
+  before the performance reference was uploaded, pass `--reference-build official`
+  to reproduce that run. Both explicit choices disable fallback.
 - `--runs N`: minimum measurements per query. Unset by default, as in CI —
   `perf.py`'s adaptive policy decides the counts from its `--min-runs` /
   `--tau` precision stop. Passing a value only widens that policy and
@@ -165,10 +166,9 @@ Working directory defaults to `tmp/double_check_perf/` in the cwd (per
 `CLAUDE.md`: don't use `/tmp`). It contains:
 
 - `left/clickhouse`, `right/clickhouse` — downloaded binaries, each with
-  a `.identity` file recording the SHA it was built from. The work dir is
-  shared across runs, so a cached binary is reused only when it is the one
-  the current invocation asked for; a different commit or
-  `--reference-sha` re-downloads.
+  a `.identity` file recording the SHA and build type. A matching cached
+  binary is reused without checking S3. In `auto` mode, the helper checks
+  for a performance reference before reusing a cached official build.
 - `left/db/`, `right/db/` — hardlinked dataset copies
 - `left/server.log`, `right/server.log` — server logs
 - `raw/<test>-raw.tsv` — `perf.py` output per test

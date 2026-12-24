@@ -1232,8 +1232,12 @@ def download_binaries(
         t: f"{BUILDS_BUCKET_MASTER}/REFs/master/{ref_sha}/{MASTER_WORKFLOW_SEGMENT}/{t}/clickhouse"
         for t in left_build_types
     }
+    # Check the cache in preference order. A cached official build must
+    # still give way to a newly available performance reference in auto mode.
+    cached_left = cached_identity(left_bin)
     for left_build_type, left_url in candidate_left_urls.items():
-        if http_head_ok(left_url):
+        left_identity = f"{ref_sha} {left_build_type}"
+        if cached_left == left_identity or http_head_ok(left_url):
             break
     else:
         die(
@@ -1249,8 +1253,7 @@ def download_binaries(
             "took the official build because the performance reference was not "
             "uploaded yet, pass --reference-build official to match it."
         )
-    left_identity = f"{ref_sha} {left_build_type}"
-    if cached_identity(left_bin) == left_identity:
+    if cached_left == left_identity:
         log(f"reusing cached reference binary for {ref_sha[:12]}")
     else:
         download(left_url, left_bin)
