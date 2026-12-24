@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tags: no-parallel
+# Tags: no-fasttest, no-parallel
+# Tag no-fasttest: uses a failpoint, so the test runs alone and is kept out of the fast test.
 # Tag no-parallel: the failpoint is global and pauses the epilogue of any output format.
 
 # A query killed while its output format writes the epilogue must fail. The parallel formatting drops the rows that
