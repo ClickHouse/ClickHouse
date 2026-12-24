@@ -79,8 +79,16 @@ SELECT id, k, sum(v) AS sv FROM t_rollup_filter GROUP BY CUBE(id, k) HAVING sv >
 SELECT k, count() AS c FROM (SELECT if(number < 2, 1, 2) AS k FROM numbers(3)) GROUP BY ROLLUP(k) HAVING c = 1 AND intDiv(10, toInt64(k) - 1) > 0 ORDER BY ALL;
 SELECT k, count() AS c FROM (SELECT if(number < 2, 1, 2) AS k FROM numbers(3)) GROUP BY CUBE(k) HAVING c = 1 AND intDiv(10, toInt64(k) - 1) > 0 ORDER BY ALL;
 
+SELECT 'not pushed: the filter step can throw on the new subtotals';
+-- a copy changes the subtotal from (0, 2) to (0, 1), and 0 + 1 - 1 is a zero divisor
+SELECT number + 1 AS k, count() AS c FROM numbers(2) GROUP BY ROLLUP(k) HAVING intDiv(10, k + c - 1) > 0 AND (k = 1 OR k > 3) ORDER BY ALL;
+SELECT number + 1 AS k, count() AS c FROM numbers(2) GROUP BY CUBE(k) HAVING intDiv(10, k + c - 1) > 0 AND (k = 1 OR k > 3) ORDER BY ALL;
+-- the same division as a column of the filter step
+SELECT * FROM (SELECT number + 1 AS k, count() AS c, intDiv(10, k + c - 1) AS d FROM numbers(2) GROUP BY ROLLUP(k)) WHERE k = 1 OR k > 3 ORDER BY ALL SETTINGS query_plan_split_filter = 0;
+SELECT * FROM (SELECT number + 1 AS k, count() AS c, intDiv(10, k + c - 1) AS d FROM numbers(2) GROUP BY CUBE(k)) WHERE k = 1 OR k > 3 ORDER BY ALL SETTINGS query_plan_split_filter = 0;
+
 SELECT 'not pushed: a condition that can throw on a constant key';
--- below the aggregation the key is a constant, and the constant folding of a copy does not short-circuit
+-- below the aggregation the key is a constant, and its folding does not short-circuit
 SELECT k, count() AS c FROM (SELECT toInt64(1) AS k FROM numbers(10)) GROUP BY ROLLUP(k) HAVING k != 1 AND intDiv(10, k - 1) > 0 ORDER BY ALL;
 SELECT k, count() AS c FROM (SELECT toInt64(1) AS k FROM numbers(10)) GROUP BY CUBE(k) HAVING k != 1 AND intDiv(10, k - 1) > 0 ORDER BY ALL;
 SELECT k, count() AS c FROM (SELECT toInt64(1) AS k FROM numbers(10)) GROUP BY ROLLUP(k) HAVING if(k != 1, intDiv(10, k - 1), 0) > 0 ORDER BY ALL;
@@ -96,7 +104,7 @@ SELECT trimLeft(explain) FROM (EXPLAIN indexes = 1 SELECT id, k, sum(v) FROM t_r
 -- a copy below the step sleeps 4 seconds in one block and throws
 SELECT k, count() FROM (SELECT toUInt64(1) AS k FROM numbers(40)) GROUP BY ROLLUP(k) HAVING k = 1 AND k + sleepEachRow(0.1) = 1 ORDER BY ALL SETTINGS max_threads = 1, max_block_size = 1000;
 SELECT k, count() FROM (SELECT toUInt64(1) AS k FROM numbers(40)) GROUP BY CUBE(k) HAVING k = 1 AND k + sleepEachRow(0.1) = 1 ORDER BY ALL SETTINGS max_threads = 1, max_block_size = 1000;
--- the filter sleeps 4 seconds in the block of 40 groups and throws; a copy of `k = 1` below the step leaves 1 group
+-- the filter sleeps 4 seconds for 40 groups and throws, a copy of k = 1 leaves 1 group
 SELECT k, count() FROM (SELECT number + 1 AS k FROM numbers(40)) GROUP BY ROLLUP(k) HAVING k + sleepEachRow(0.1) > 0 AND k = 1 ORDER BY ALL SETTINGS max_threads = 1, max_block_size = 1000, function_sleep_max_microseconds_per_block = 3000000; -- { serverError TOO_SLOW }
 SELECT k, count() FROM (SELECT number + 1 AS k FROM numbers(40)) GROUP BY CUBE(k) HAVING k + sleepEachRow(0.1) > 0 AND k = 1 ORDER BY ALL SETTINGS max_threads = 1, max_block_size = 1000, function_sleep_max_microseconds_per_block = 3000000; -- { serverError TOO_SLOW }
 

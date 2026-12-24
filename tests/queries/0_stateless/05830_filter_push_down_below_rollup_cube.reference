@@ -97,11 +97,16 @@ only the conditions that cannot throw, the whole filter is on the keys
 Condition: and((k not in [1, 1]), (id in [4, 4]))
 4	2	58
 not pushed: a condition that can throw after a condition on an aggregate
-Condition: (id in [4, 4])
+Condition: true
 4	2	58
 4	2	58
 2	1
 2	1
+not pushed: the filter step can throw on the new subtotals
+1	1
+1	1
+1	1	10
+1	1	10
 not pushed: a condition that can throw on a constant key
 not pushed: a filter with side effects
 Condition: true
