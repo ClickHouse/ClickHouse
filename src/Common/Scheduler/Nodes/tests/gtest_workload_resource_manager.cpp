@@ -96,6 +96,7 @@ namespace CurrentMetrics
     extern const Metric QueryPipelineExecutorThreadsScheduled;
     extern const Metric ConcurrencyControlAcquired;
     extern const Metric ConcurrencyControlPreempted;
+    extern const Metric MemoryReservationActual;
 }
 
 
@@ -3092,18 +3093,21 @@ TEST(SchedulerWorkloadResourceManager, ServerMemoryResourceReplacement)
     });
     pending.assertIncreaseEnqueued();
 
-    /// The new resource has no reservations yet. The running query is now outside its budget.
-    t.query("CREATE RESOURCE replacement (MEMORY RESERVATION)");
-    t.manager->reportMemoryUsage(600);
-    Int64 unattributed = 0;
-    t.manager->forEachNode([&](const String & name, const String & path, ISchedulerNode * node)
-    {
-        if (name == "replacement" && path == "/limit")
-            unattributed = dynamic_cast<AllocationLimit &>(*node).getUnattributed();
-    });
-    EXPECT_EQ(unattributed, 600);
     /// The old resource receives no more samples. Its last sample must not block admission forever.
+    t.query("CREATE RESOURCE replacement (MEMORY RESERVATION)");
     pending.waitSync();
+
+    /// The metric includes queries still running on the old resource and excludes unused reservations.
+    {
+        auto replacement = t.manager->acquire("queries");
+        MemoryReservation other(replacement->get("replacement"), "other", 300, 1);
+        MemoryTracker other_tracker;
+        other_tracker.adjustWithUntrackedMemory(50);
+        other.syncWithMemoryTracker(&other_tracker);
+        EXPECT_EQ(CurrentMetrics::get(CurrentMetrics::MemoryReservationActual), 150);
+        other_tracker.adjustWithUntrackedMemory(-50);
+    }
+    EXPECT_EQ(CurrentMetrics::get(CurrentMetrics::MemoryReservationActual), 100);
     tracker.adjustWithUntrackedMemory(-100);
 }
 

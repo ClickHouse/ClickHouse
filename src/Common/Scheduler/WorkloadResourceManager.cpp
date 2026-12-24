@@ -7,6 +7,7 @@
 #include <Common/Scheduler/Nodes/TimeShared/TimeSharedScheduler.h>
 #include <Common/Scheduler/Nodes/WorkloadNode.h>
 #include <Common/Scheduler/Debug.h>
+#include <Common/CurrentMetrics.h>
 
 #include <Common/logger_useful.h>
 #include <Common/Exception.h>
@@ -20,6 +21,11 @@
 #include <mutex>
 #include <unordered_map>
 
+
+namespace CurrentMetrics
+{
+    extern const Metric MemoryReservationActual;
+}
 
 namespace DB
 {
@@ -494,8 +500,6 @@ void WorkloadResourceManager::Classifier::attach(const ResourcePtr & resource, c
     chassert(!attachments.contains(resource->getName()));
     ResourceLink link = node.getLink();
     link.unit = resource->getUnit();
-    if (link.unit == CostUnit::MemoryByte)
-        link.allocation_queue->bindTrackedMemory(resource->tracked_memory);
     attachments[resource->getName()] = Attachment{.resource = resource, .version = version, .link = link, .settings = node.getSettings()};
 }
 
@@ -607,7 +611,7 @@ void WorkloadResourceManager::Resource::reportMemoryUsage(Int64 total_usage)
 {
     /// Sample query trackers alongside the server total. Subtracting approved reservations would
     /// give away their unused portions to other queries. A later approval must not change this sample.
-    const auto queries = tracked_memory.load(std::memory_order_relaxed);
+    const auto queries = CurrentMetrics::get(CurrentMetrics::MemoryReservationActual);
     const auto other = total_usage - std::min(total_usage, queries);
     const auto system_usage = MemoryConsumer::system().getUsage();
     updateMemoryConsumption(other, system_usage);
