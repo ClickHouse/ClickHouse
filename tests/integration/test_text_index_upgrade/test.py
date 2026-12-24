@@ -431,12 +431,12 @@ def test_downgrade_after_writing_on_new_version(started_cluster):
         # New binary reads the old-format parts unchanged.
         assert run_search_queries(node, table) == expected_results()
 
-        # Force the new binary to keep writing the old on-disk format. The default
-        # 'pfor' codec would take precedence over the version preference and bump
-        # the parts to 'v1_with_codec', so the codec has to be pinned to 'none' too.
+        # The old server needs both the string column and its text index in formats it can read.
+        # The default `pfor` codec would override `v0_initial` and write `v1_with_codec`, so use `none` too.
         node.query(
             f"ALTER TABLE {table} MODIFY SETTING "
-            f"text_index_serialization_version = 'v0_initial', text_index_posting_list_codec = 'none'"
+            "string_serialization_version = 'with_size_stream', "
+            "text_index_serialization_version = 'v0_initial', text_index_posting_list_codec = 'none'"
         )
 
         # This part and the merged part below are written by the *new* binary, but in
@@ -484,6 +484,11 @@ def test_downgrade_after_writing_pfor(started_cluster):
     new_version_active = True
     try:
         assert run_search_queries(node, table) == expected_results()
+
+        # The old server must be able to read the string column to reach the posting list codec check.
+        node.query(
+            f"ALTER TABLE {table} MODIFY SETTING string_serialization_version = 'with_size_stream'"
+        )
 
         # The table now mixes the original parts with parts naming an unknown codec.
         insert_new_part(node, table)

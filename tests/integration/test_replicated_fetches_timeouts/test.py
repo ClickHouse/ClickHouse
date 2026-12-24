@@ -1,7 +1,5 @@
 #!/usr/bin/env python3
 
-import random
-import string
 import time
 
 import pytest
@@ -42,12 +40,6 @@ def started_cluster():
         cluster.shutdown()
 
 
-def get_random_string(length):
-    return "".join(
-        random.choice(string.ascii_uppercase + string.digits) for _ in range(length)
-    )
-
-
 def test_no_stall(started_cluster):
     for instance in started_cluster.instances.values():
         instance.query(
@@ -61,12 +53,8 @@ def test_no_stall(started_cluster):
     # Pause node3 until the test setup is prepared
     node2.query("SYSTEM STOP FETCHES t")
 
-    node1.query(
-        f"INSERT INTO t SELECT 1, '{get_random_string(104857)}' FROM numbers(500)"
-    )
-    node1.query(
-        f"INSERT INTO t SELECT 2, '{get_random_string(104857)}' FROM numbers(500)"
-    )
+    for key in (1, 2):
+        node1.query(f"INSERT INTO t SELECT {key}, randomString(104857) FROM numbers(500)")
 
     with PartitionManager() as pm:
         pm.add_network_delay(node1, 2000)

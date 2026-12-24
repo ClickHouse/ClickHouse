@@ -106,7 +106,7 @@ def test_jbod_load_balancing_least_used_next_disk(start_cluster):
             """
             CREATE TABLE data_least_used_next_disk
             (
-                s String CODEC(NONE)
+                s FixedString(100) CODEC(NONE)
             )
             ENGINE = MergeTree
             ORDER BY tuple()
@@ -114,7 +114,7 @@ def test_jbod_load_balancing_least_used_next_disk(start_cluster):
 
             SYSTEM STOP MERGES data_least_used_next_disk;
 
-            -- 100MiB each part, 3 parts in total.
+            -- Each full block occupies 100 MiB even when all rows contain the same value.
             -- max_insert_threads = 1 keeps the parts written one after another: with
             -- concurrent writers a reserve can observe another part mid-write, and
             -- which disk is least used at that moment is interleaving dependent.

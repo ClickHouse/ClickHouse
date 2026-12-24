@@ -5,7 +5,8 @@
 
 DROP TABLE IF EXISTS t_exact_count_normal_projection;
 
-CREATE TABLE t_exact_count_normal_projection (d UInt8, s UInt8, pad String, PROJECTION p (SELECT d, s ORDER BY d, s))
+-- Fixed-width padding keeps the merged part large enough for several fully matching granules.
+CREATE TABLE t_exact_count_normal_projection (d UInt8, s UInt8, pad FixedString(100), PROJECTION p (SELECT d, s ORDER BY d, s))
 ENGINE = MergeTree ORDER BY (d, s) SETTINGS index_granularity = 8192, index_granularity_bytes = 10000;
 
 -- Keep the two parts apart: only the first one has exactly counted granules.
