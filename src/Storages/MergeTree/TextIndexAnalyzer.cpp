@@ -1,5 +1,9 @@
 #include <Storages/MergeTree/TextIndexAnalyzer.h>
+#include <Storages/MergeTree/PostingListBlockCodec.h>
+#include <Columns/ColumnString.h>
 #include <Common/ProfileEvents.h>
+#include <Common/StringUtils.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/typeid_cast.h>
 #include <algorithm>
 #include <cmath>
@@ -48,6 +52,17 @@ std::optional<RowsRange> TextIndexAnalyzer::ReadableRows::clipRowsRange(const Ro
     }
 
     return clipped;
+}
+
+size_t TextIndexAnalyzer::ReadableRows::countRowsInRange(const RowsRange & rows_range) const
+{
+    size_t num_rows = 0;
+    for (const auto & range : ranges)
+    {
+        if (auto intersection = range.intersectWith(rows_range))
+            num_rows += intersection->end - intersection->begin + 1;
+    }
+    return num_rows;
 }
 
 PostingList TextIndexAnalyzer::ReadableRows::clipPostings(const PostingList & postings)
@@ -105,13 +120,18 @@ void TextIndexAnalyzer::QueryBuilder::addMissingToken(std::string_view token)
     }
 }
 
-void TextIndexAnalyzer::QueryBuilder::addTokenInfo(std::string_view token, TokenPostingsInfoPtr token_info, RowsRange token_rows_range)
+void TextIndexAnalyzer::QueryBuilder::addTokenInfo(
+    std::string_view token, TokenPostingsInfoPtr token_info, RowsRange token_rows_range, const PostingList * embedded_postings)
 {
+    /// A pattern scan delivers known tokens again, so embedded postings are added only with a new token.
     if (is_failed || tokens.contains(token))
         return;
 
     tokens[token] = token_info;
     addRowsRange(token_rows_range);
+
+    if (embedded_postings)
+        addPostings(*embedded_postings);
 }
 
 void TextIndexAnalyzer::QueryBuilder::addRowsRange(RowsRange token_rows_range)
@@ -156,9 +176,25 @@ void TextIndexAnalyzer::QueryBuilder::addPostings(const PostingList & token_post
         markFailed();
 }
 
+PaddedPODArrayPtr TextIndexAnalyzer::QueryBuilder::getFlatPostings() const
+{
+    chassert(postings);
+
+    std::call_once(flat_postings_once, [&]
+    {
+        auto flat = std::make_shared<PaddedPODArray<UInt32>>(postings->cardinality());
+        postings->toUint32Array(flat->data());
+        flat_postings = std::move(flat);
+    });
+
+    return flat_postings;
+}
+
 TextIndexAnalyzer::TextIndexAnalyzer(const MergeTreeIndexConditionText & condition_text)
 {
     global_search_mode = condition_text.getGlobalSearchMode();
+    bool all_patterns_have_automata = true;
+    bool has_general_pattern = false;
 
     for (const auto & [hash, query] : condition_text.getAllSearchQueries())
     {
@@ -172,8 +208,42 @@ TextIndexAnalyzer::TextIndexAnalyzer(const MergeTreeIndexConditionText & conditi
         }
 
         for (const auto & pattern : query->getPatterns())
+        {
             queries_by_pattern[&pattern].insert(hash);
+            has_general_pattern |= pattern.getMatchKind() == RegexpMatchKind::General;
+        }
+        for (const auto & automaton : query->getPatternAutomata())
+        {
+            if (automaton)
+                pattern_cursors.emplace_back(*automaton);
+            else
+                all_patterns_have_automata = false;
+        }
     }
+
+    /// Prefix and exact literals already have a cheaper contiguous block-range scan.
+    /// Infix patterns without a rejecting prefix retain the SIMD literal filter.
+    if (!all_patterns_have_automata || !has_general_pattern)
+        pattern_cursors.clear();
+}
+
+TextIndexDictionaryDFA::Cursor::Result TextIndexAnalyzer::nextPatternToken(std::string_view token, String & lower_bound)
+{
+    using Result = TextIndexDictionaryDFA::Cursor::Result;
+    bool found = false;
+    String candidate;
+    for (auto & cursor : pattern_cursors)
+    {
+        auto result = cursor.next(token, candidate);
+        if (result == Result::Match)
+            return Result::Match;
+        if (result == Result::Seek && (!found || candidate < lower_bound))
+        {
+            lower_bound = candidate;
+            found = true;
+        }
+    }
+    return found ? Result::Seek : Result::Exhausted;
 }
 
 const TextIndexAnalyzer::QueryBuilder & TextIndexAnalyzer::getQueryBuilder(const TextSearchQuery & query) const
@@ -223,16 +293,33 @@ void TextIndexAnalyzer::addTokenInfo(std::string_view token, TokenPostingsInfoPt
         token_rows_range = *clipped_range;
     }
 
-    processTokenOperation(token, [&](QueryBuilder & query_builder)
-    {
-        query_builder.addTokenInfo(token, token_info, token_rows_range);
-    });
-
+    /// Clip the embedded postings to the readable rows once.
+    std::optional<PostingList> embedded_postings;
     if (!token_info->embedded_postings.empty())
     {
-        PostingList embedded(token_info->embedded_postings.size(), token_info->embedded_postings.data());
-        addPostings(token, embedded);
+        tokens_with_postings.emplace(token);
         ProfileEvents::increment(ProfileEvents::TextIndexUsedEmbeddedPostings);
+
+        embedded_postings.emplace(token_info->embedded_postings.size(), token_info->embedded_postings.data());
+        if (readable_rows)
+            embedded_postings = readable_rows->clipPostings(*embedded_postings);
+    }
+
+    const bool no_readable_postings = embedded_postings && embedded_postings->isEmpty();
+    processTokenOperation(token, [&](QueryBuilder & query_builder)
+    {
+        query_builder.addTokenInfo(token, token_info, token_rows_range, embedded_postings && !no_readable_postings ? &*embedded_postings : nullptr);
+    });
+
+    /// Same as in `addPostings`: a token without readable postings is missing.
+    if (no_readable_postings)
+    {
+        processTokenOperation(token, [&](QueryBuilder & query_builder)
+        {
+            query_builder.addMissingToken(token);
+        });
+
+        queries_by_token.erase(token);
     }
 }
 
@@ -268,6 +355,69 @@ void TextIndexAnalyzer::addPostings(std::string_view token, const PostingList & 
     });
 }
 
+std::optional<PostingsBlockFilter> TextIndexAnalyzer::getPostingsBlockFilter(std::string_view token, const TokenPostingsInfo & token_info) const
+{
+    auto it = queries_by_token.find(token);
+    if (it == queries_by_token.end())
+        return std::nullopt;
+
+    /// The rows of a block outside the folded postings of an `All` query are dropped by the intersection,
+    /// so the block can be skipped if every query that takes the postings (see `processTokenOperation`) is such a query.
+    VectorWithMemoryTracking<const PostingList *> folded_postings;
+    UInt64 num_folded_rows = 0;
+    for (const auto & query_hash : it->second)
+    {
+        const auto & query_builder = query_builders.at(query_hash);
+        if (query_builder.is_failed || query_builder.is_bypassed)
+            continue;
+
+        auto search_mode = query_builder.query->getSearchMode();
+        bool need_all_tokens = search_mode == TextSearchMode::All || search_mode == TextSearchMode::Phrase;
+
+        if (!need_all_tokens || !query_builder.postings)
+        {
+            folded_postings.clear();
+            break;
+        }
+
+        folded_postings.push_back(&*query_builder.postings);
+        num_folded_rows += query_builder.postings->cardinality();
+    }
+
+    /// Decoding a part of the list pays off only if it skips at least half of the blocks: a token read again
+    /// is decoded in whole from the cached segment (see `MergeTreeIndexGranuleText::readPostingsForAnalysis`).
+    const UInt64 num_blocks = (token_info.cardinality + IPostingListBlockCodec::BLOCK_SIZE - 1) / IPostingListBlockCodec::BLOCK_SIZE;
+
+    /// The folded postings are clipped to the readable rows already. A folded row selects at most one block.
+    if (!folded_postings.empty() && num_folded_rows * 2 <= num_blocks)
+    {
+        PostingList united_postings;
+        const PostingList * rows_postings = folded_postings.front();
+        if (folded_postings.size() > 1)
+        {
+            for (const auto * postings : folded_postings)
+                united_postings |= *postings;
+            rows_postings = &united_postings;
+        }
+
+        PaddedPODArray<UInt32> rows(rows_postings->cardinality());
+        rows_postings->toUint32Array(rows.data());
+        return PostingsBlockFilter({}, std::move(rows));
+    }
+
+    if (readable_rows)
+    {
+        chassert(!token_info.ranges.empty());
+        RowsRange token_rows_range(token_info.ranges.front().begin, token_info.ranges.back().end);
+
+        /// The share of the readable rows estimates the share of the blocks to decode.
+        if (readable_rows->countRowsInRange(token_rows_range) * 2 <= token_rows_range.end - token_rows_range.begin + 1)
+            return PostingsBlockFilter(readable_rows->getRanges(), std::nullopt);
+    }
+
+    return std::nullopt;
+}
+
 void TextIndexAnalyzer::setReadableRows(std::vector<RowsRange> readable_ranges)
 {
     readable_rows.reset();
@@ -294,6 +444,91 @@ bool TextIndexAnalyzer::addTokenToPatterns(std::string_view token)
     return added;
 }
 
+std::optional<std::vector<TextIndexAnalyzer::TokenKeyRange>> TextIndexAnalyzer::getPatternTokenKeyRanges() const
+{
+    if (queries_by_pattern.empty())
+        return std::nullopt;
+
+    std::vector<TokenKeyRange> key_ranges;
+    key_ranges.reserve(queries_by_pattern.size());
+
+    for (const auto & [pattern, _] : queries_by_pattern)
+    {
+        String literal(pattern->getRequiredSubstring());
+        if (literal.empty())
+            return std::nullopt;
+
+        /// An anchored kind compares bytes: the constructor demotes a case-insensitive one to `General`.
+        /// That is the order the dictionary is sorted in, so such a pattern matches inside one key range.
+        switch (pattern->getMatchKind())
+        {
+            case RegexpMatchKind::Prefix:
+                key_ranges.emplace_back(literal, firstStringThatIsGreaterThanAllStringsWithPrefix(literal));
+                break;
+            case RegexpMatchKind::Exact:
+                key_ranges.emplace_back(literal, literal);
+                break;
+            case RegexpMatchKind::Suffix:
+            case RegexpMatchKind::Substring:
+            case RegexpMatchKind::General:
+                return std::nullopt;
+        }
+    }
+
+    return key_ranges;
+}
+
+bool TextIndexAnalyzer::canFilterTokensByLiterals() const
+{
+    if (queries_by_pattern.empty())
+        return false;
+
+    return std::ranges::all_of(queries_by_pattern, [](const auto & entry) { return !entry.first->getRequiredSubstring().empty(); });
+}
+
+void TextIndexAnalyzer::markPatternCandidateTokens(
+    const OptimizedRegularExpression & pattern, const ColumnString & tokens, PaddedPODArray<UInt8> & candidate_marks)
+{
+    const auto & chars = tokens.getChars();
+    const auto & offsets = tokens.getOffsets();
+    const size_t literal_size = pattern.getRequiredSubstring().size();
+
+    const UInt8 * const begin = chars.data();
+    const UInt8 * const end = begin + chars.size();
+    const UInt8 * pos = begin;
+    size_t token_idx = 0;
+
+    while (pos < end && end != (pos = pattern.searchRequiredSubstring(pos, end - pos)))
+    {
+        while (begin + offsets[token_idx] <= pos)
+            ++token_idx;
+
+        /// Tokens are stored back to back and are not zero-terminated, so an occurrence may straddle two of
+        /// them. One that leaves the token cannot be followed by one inside it, which would start earlier.
+        if (pos + literal_size <= begin + offsets[token_idx])
+            candidate_marks[token_idx] = 1;
+
+        pos = begin + offsets[token_idx];
+        ++token_idx;
+    }
+}
+
+void TextIndexAnalyzer::matchTokensByLiterals(
+    const ColumnString & tokens, PaddedPODArray<UInt8> & candidate_marks, std::vector<size_t> & matched_indices)
+{
+    const size_t num_tokens = tokens.size();
+    candidate_marks.assign(num_tokens, static_cast<UInt8>(0));
+
+    for (const auto & [pattern, _] : queries_by_pattern)
+        markPatternCandidateTokens(*pattern, tokens, candidate_marks);
+
+    for (size_t token_idx = 0; token_idx < num_tokens; ++token_idx)
+    {
+        if (candidate_marks[token_idx] && addTokenToPatterns(tokens.getDataAt(token_idx)))
+            matched_indices.push_back(token_idx);
+    }
+}
+
 bool TextIndexAnalyzer::isTokenNeeded(std::string_view token) const
 {
     auto it = queries_by_token.find(token);
@@ -303,6 +538,17 @@ bool TextIndexAnalyzer::isTokenNeeded(std::string_view token) const
 bool TextIndexAnalyzer::hasReadPostings(std::string_view token) const
 {
     return tokens_with_postings.contains(token);
+}
+
+size_t TextIndexAnalyzer::getNumPatternQueries() const
+{
+    QueryHashes all_pattern_queries;
+    for (const auto & [_, query_hashes] : queries_by_pattern)
+    {
+        for (const auto & query_hash : query_hashes)
+            all_pattern_queries.insert(query_hash);
+    }
+    return all_pattern_queries.size();
 }
 
 void TextIndexAnalyzer::bypassPatternQueries()
