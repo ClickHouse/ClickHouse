@@ -18,6 +18,7 @@ import json
 import logging
 import os
 import re
+import shlex
 import subprocess
 import zipfile
 from pathlib import Path
@@ -108,7 +109,8 @@ def get_run_command(
         '-e S3_URL="https://s3.amazonaws.com"',
     ]
 
-    envs += [f"-e {e}" for e in additional_envs]
+    # `FUZZER_TARGETS` is made of downloaded file names, and the command is run by a shell.
+    envs += [f"-e {shlex.quote(e)}" for e in additional_envs]
 
     env_str = " ".join(envs)
     uid = os.getuid()
@@ -393,7 +395,7 @@ def process_error(output_log: Path, fuzzer_result_dir: Path) -> list:
     trace_file = ""
     stack_trace = []
     TEST_UNIT_LINE = (
-        r"^artifact_prefix='.*\/'; Test unit written to ((?:(?!slow-unit-).)+)$"
+        r"^artifact_prefix='.*'; Test unit written to ((?:(?!slow-unit-).)+)$"
     )
     error_info = []  # [(error_source, error_reason, test_unit, trace_file), ...]
     is_error = False
@@ -408,7 +410,8 @@ def process_error(output_log: Path, fuzzer_result_dir: Path) -> list:
                 trace_file = f"{test_unit}.trace"
                 trace_path = f"{fuzzer_result_dir}/{trace_file}"
 
-                if not is_error and len(stack_trace) > 0:
+                # libFuzzer writes a timeout unit before its own report, so a finished report is not its stack.
+                if not is_error and len(stack_trace) > 0 and not test_unit.startswith(("timeout-", "mini-timeout-")):
                     with open(trace_path, "w", encoding="utf-8") as tracef:
                         tracef.write("\n".join(stack_trace))
                     error_info.append(
@@ -662,6 +665,8 @@ def process_results(result_path: Path):
 
             if file_path_out_mini.exists():
                 err = process_error(file_path_out_mini, fuzzer_result_dir)
+                # A merge restarts its inner process after a crash, so a unit can be reported once per attempt.
+                err = list({e[2]: e for e in err}.values())
                 if len(err):
                     raw_logs.append(
                         "Possible regressions:"
@@ -684,6 +689,8 @@ def process_results(result_path: Path):
             for file in list(fuzzer_result_dir.glob("mini-timeout-*")):
                 log_files.append(str(file))
             for file in list(fuzzer_result_dir.glob("mini-slow-unit-*")):
+                log_files.append(str(file))
+            for file in list(fuzzer_result_dir.glob("mini-oom-*")):
                 log_files.append(str(file))
 
             result.set_info("\n".join(raw_logs))

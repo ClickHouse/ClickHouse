@@ -2079,7 +2079,7 @@ void DatabaseReplicated::recoverLostReplica(const ZooKeeperPtr & current_zookeep
     /// 1) RENAME TABLE. There could be multiple pairs of tables (e.g. RENAME b TO c, a TO b, c TO d)
     /// But it is equal to multiple subsequent RENAMEs each of which operates only with two tables
     /// 2) EXCHANGE TABLE. This query swaps two names atomically and could not be represented with two separate RENAMEs
-    auto rename_table = [&](String from, String to)
+    auto rename_table = [&](const String & from, const String & to)
     {
         LOG_DEBUG(log, "Will RENAME TABLE {} TO {}", backQuoteIfNeed(from), backQuoteIfNeed(to));
         DDLGuardPtr table_guard = DatabaseCatalog::instance().getDDLGuard(db_name, std::min(from, to), this);
@@ -2772,7 +2772,13 @@ void DatabaseReplicated::drop(ContextPtr context_)
     waitDatabaseStarted();
 
     auto current_zookeeper = getZooKeeper();
-    current_zookeeper->set(replica_path, DROPPED_MARK, -1);
+    /// The replica can be gone after a failed earlier attempt of this drop or SYSTEM DROP DATABASE REPLICA, and its path may belong to another database by then
+    if (current_zookeeper->trySet(replica_path, DROPPED_MARK, -1) == Coordination::Error::ZNONODE)
+    {
+        LOG_WARNING(log, "Replica {} of database {} does not exist in Keeper, dropping the database only locally", replica_path, getDatabaseName());
+        DatabaseAtomic::drop(context_);
+        return;
+    }
     createEmptyLogEntry(current_zookeeper);
 
     DatabaseAtomic::drop(context_);

@@ -70,7 +70,7 @@ struct QueryPlanOptimizationSettings
     QueryPlanOptimizationSettings(
         const Settings & from,
         UInt64 max_entries_for_hash_table_stats_,
-        String initial_query_id_,
+        const String & initial_query_id_,
         ExpressionActionsSettings actions_settings_,
         PreparedSetsCachePtr prepared_sets_cache_);
 
@@ -218,6 +218,7 @@ struct QueryPlanOptimizationSettings
     ContextWeakPtr distributed_plan_query_context;
     bool serialize_query_plan = false;
     bool distributed_plan_execute_locally = false;  /// Run all distributed plan tasks locally (debugging)
+    UInt64 distributed_execution_formats_version = 0;
     bool distributed_plan_single_stage = false;  /// For debugging purposes: force distributed plan to be single-stage
     bool distributed_plan_fallback_to_local_execution
         = true; /// Fall back to local execution instead of throwing when the plan cannot be distributed
