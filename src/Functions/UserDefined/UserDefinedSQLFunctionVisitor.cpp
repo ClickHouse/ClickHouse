@@ -28,6 +28,7 @@
 #include <Parsers/ASTSelectWithUnionQuery.h>
 #include <Parsers/ASTSubquery.h>
 #include <Parsers/ASTTTLElement.h>
+#include <Analyzer/Resolve/FunctionCompositionRewrite.h>
 #include <Core/Settings.h>
 #include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
 #include <Interpreters/Context.h>
@@ -68,12 +69,12 @@ void UserDefinedSQLFunctionVisitor::visit(ASTPtr & ast, ContextPtr context_)
         ast->checkDepth(max_depth);
 }
 
-bool UserDefinedSQLFunctionVisitor::visit(ASTPtr & ast, ContextPtr context_, ExpandedASTBudget & budget)
+bool UserDefinedSQLFunctionVisitor::visit(ASTPtr & ast, ContextPtr context_, ExpandedASTBudget & budget, bool keep_root)
 {
-    /// A dictionary attribute `EXPRESSION` is kept as written: it is text for the dictionary source,
-    /// where a string literal is SQL text.
-    if (ast->as<ASTDictionaryAttributeDeclaration>())
-        return false;
+    /// The root of a dictionary attribute `EXPRESSION` is kept as written: it is text for the dictionary source,
+    /// where a string literal at the root is SQL text.
+    if (auto * attribute = ast->as<ASTDictionaryAttributeDeclaration>())
+        return attribute->expression && visit(attribute->expression, context_, budget, /*keep_root=*/ true);
 
     /// The codec of `TTL ... RECOMPRESS` is not an expression, and a codec might have the same name as a function.
     const auto * ttl_element = ast->template as<ASTTTLElement>();
@@ -98,7 +99,10 @@ bool UserDefinedSQLFunctionVisitor::visit(ASTPtr & ast, ContextPtr context_, Exp
             ast->updatePointerToChild(old_ptr, new_ptr);
     }
 
-    if (const auto * function = ast->template as<ASTFunction>())
+    if (keep_root)
+        return has_replacement;
+
+    if (const auto * function = ast->template as<ASTFunction>(); function && canBeUserDefinedSQLFunctionCall(*function))
     {
         UnorderedSetWithMemoryTracking<std::string> udf_in_replace_process;
         auto replace_result = tryToReplaceFunction(*function, udf_in_replace_process, context_, budget);
@@ -201,9 +205,10 @@ void collectNames(const IAST & tree, NamesInTree & names)
             if (!identifier->name_parts.empty() && !identifier->name_parts.front().empty())
                 names.identifiers.insert(identifier->name_parts.front());
         }
-        else if (const auto * function = node->as<ASTFunction>())
+        else if (const auto * function = node->as<ASTFunction>(); function && canBeUserDefinedSQLFunctionCall(*function))
         {
-            names.functions.insert(function->name);
+            if (!isFunctionComposition(*function))
+                names.functions.insert(function->name);
         }
 
         if (auto alias = node->tryGetAlias(); !alias.empty())
@@ -646,6 +651,10 @@ ASTPtr UserDefinedSQLFunctionVisitor::tryToReplaceFunction(
     ExpandedASTBudget & budget,
     const Scope * outer_scope)
 {
+    /// The `f | g` operator is not a call of a SQL function named `__compose`.
+    if (isFunctionComposition(function))
+        return nullptr;
+
     if (udf_in_replace_process.contains(function.name))
         throw Exception(ErrorCodes::UNSUPPORTED_METHOD,
             "Recursive function call detected during function call {}",
@@ -938,7 +947,7 @@ void UserDefinedSQLFunctionVisitor::replaceInChildren(
             auto lambda_arguments_inside = getLambdaArgumentsInside(*child, lambda_arguments, scope.substitution);
 
             if (const auto * inner_function = child->as<ASTFunction>();
-                inner_function && UserDefinedSQLFunctionFactory::instance().has(inner_function->name))
+                inner_function && canBeUserDefinedSQLFunctionCall(*inner_function) && UserDefinedSQLFunctionFactory::instance().has(inner_function->name))
             {
                 /// A call of another SQL function: its body is put instead of the call, with the arguments
                 /// of the call, which are a part of this body, replaced before that.

@@ -58,13 +58,13 @@ namespace
         ASTs keys;
         if (result.store_method == StoreMethod::VECTOR_GRID && (aggregation->by || aggregation->without))
         {
-            bool metric_name_dropped = result.metric_name_dropped;
+            MetricNameCount metric_name_count = result.metric_name_count;
             /// Group ids follow read order, so order by the bucket tags.
             ASTPtr bucket_group = transformGroupASTForAggregationOperator(
                 aggregation,
                 make_intrusive<ASTIdentifier>(ColumnNames::Group),
-                /*drop_metric_name=*/true,
-                metric_name_dropped);
+                metric_name_count,
+                /*drop_metric_name=*/ true);
             keys.emplace_back(makeASTFunction("timeSeriesGroupToTags", std::move(bucket_group)));
         }
         keys.emplace_back(make_intrusive<ASTIdentifier>(ColumnNames::Value));

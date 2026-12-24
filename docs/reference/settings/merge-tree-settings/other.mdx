@@ -34,11 +34,19 @@ Sets the initial size, in bytes, of each adaptive write buffer used when writing
 
 Adaptive write buffers are only used in wide parts, as controlled by [`min_columns_to_activate_adaptive_write_buffer`](/reference/settings/merge-tree-settings/min#min_columns_to_activate_adaptive_write_buffer) and [`use_adaptive_write_buffer_for_dynamic_subcolumns`](/reference/settings/merge-tree-settings/use#use_adaptive_write_buffer_for_dynamic_subcolumns).
 
-## add_implicit_sign_column_constraint_for_collapsing_engine {#add_implicit_sign_column_constraint_for_collapsing_engine}
-<SettingsInfoBlock type="Bool" default_value="0" />
+## add_implicit_is_deleted_column_constraint_for_replacing_engine {#add_implicit_is_deleted_column_constraint_for_replacing_engine}
+<SettingsInfoBlock type="Bool" default_value="1" />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "1"},{"label": "New setting to reject invalid values of the is_deleted column on insert, also with `optimize_on_insert = 0`."}]}]}/>
 
-If true, adds an implicit constraint for the `sign` column of a CollapsingMergeTree
-or VersionedCollapsingMergeTree table to allow only valid values (`1` and `-1`).
+If true, inserts into a ReplacingMergeTree table reject rows whose `is_deleted`
+column is not `0` or `1`. A part with another value cannot be merged.
+
+## add_implicit_sign_column_constraint_for_collapsing_engine {#add_implicit_sign_column_constraint_for_collapsing_engine}
+<SettingsInfoBlock type="Bool" default_value="1" />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "1"},{"label": "Reject invalid values of the sign column on insert by default, also with `optimize_on_insert = 0` and for VersionedCollapsingMergeTree. The check fails with `INCORRECT_DATA`, like the insert-time merge, instead of `VIOLATED_CONSTRAINT`."}]}]}/>
+
+If true, inserts into a CollapsingMergeTree or VersionedCollapsingMergeTree table
+reject rows whose `sign` column is not `1` or `-1`.
 
 ## alter_column_secondary_index_mode {#alter_column_secondary_index_mode}
 <SettingsInfoBlock type="AlterColumnSecondaryIndexMode" default_value="rebuild" />
@@ -387,8 +395,11 @@ Only version `v3` supports changing the shared data serialization version.
 
 Serialization version of the typed shared data inside JSON data type: the structure that stores the typed paths declared `SHARED` in a part together, in a constant number of files, instead of a separate set of files per path.
 
+Applies to Wide parts, and to Compact parts that do not store their `SHARED` paths separately (see `max_shared_typed_paths_to_store_separately_in_compact_parts`).
+
 Possible values:
 - `v1` - for each granule the data of every `SHARED` path in path order, with the start of every path's data recorded in a marks stream, so that a read of some paths decodes only them.
+- `v2` - `v1`, and in Wide parts also the regions: the data of each substream of every `SHARED` path stored apart for the whole part, with its own marks, so that a read of some paths reads only their bytes. The regions are written at the end of the part write; the data is buffered until then in memory up to `serialization_spill_max_bytes_to_buffer` and spilled to temporary files beyond it. Compact parts are written as `v1`.
 
 ## old_parts_lifetime {#old_parts_lifetime}
 <SettingsInfoBlock type="Seconds" default_value="480" />

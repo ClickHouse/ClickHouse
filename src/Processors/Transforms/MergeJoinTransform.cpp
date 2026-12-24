@@ -532,7 +532,7 @@ void FullMergeJoinCursor::setChunk(Chunk && chunk)
         ColumnPtr null_map = nullptr;
         if (const auto * column_nullable = checkAndGetColumn<ColumnNullable>(column.get()))
         {
-            null_map = column_nullable->getNullMapColumnPtr();
+            null_map = column_nullable->tryGetNullMapColumnPtr();
             column = column_nullable->getNestedColumnPtr();
         }
         null_maps.push_back(std::move(null_map));
@@ -1521,7 +1521,7 @@ MergeJoinTransform::MergeJoinTransform(
         UInt64 limit_hint_)
     : IMergingTransform<MergeJoinAlgorithm>(
         input_headers,
-        output_header,
+        std::move(output_header),
         /* have_all_inputs_= */ true,
         limit_hint_,
         /* always_read_till_end_= */ false,
@@ -1540,7 +1540,7 @@ MergeJoinTransform::MergeJoinTransform(
         UInt64 limit_hint_)
     : IMergingTransform<MergeJoinAlgorithm>(
         input_headers,
-        output_header,
+        std::move(output_header),
         /* have_all_inputs_= */ true,
         limit_hint_,
         /* always_read_till_end_= */ false,
