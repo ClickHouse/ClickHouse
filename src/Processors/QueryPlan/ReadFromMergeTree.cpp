@@ -6780,10 +6780,11 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
         reader_settings.use_query_condition_cache = false;
     }
 
-    /// When trivial_limit is set, reduce block_size and num_streams so the source
-    /// reads about LIMIT + OFFSET rows. Lightweight deletes mask physical rows, so
-    /// that reduction can return fewer live rows than requested. Parts are final
-    /// here, including a distributed worker's bucket, so the check matches the read.
+    /// When `trivial_limit` is set, reduce the block size so that the source reads about
+    /// LIMIT + OFFSET rows. The planner defers this reduction to here for `MergeTree` (#70212):
+    /// lightweight deletes mask physical rows, so with tiny blocks the source could read the
+    /// whole table block by block before it finds enough live rows. Parts are final here,
+    /// including a distributed worker's bucket, so the check matches the read.
     if (query_info.trivial_limit > 0)
     {
         bool has_parts_with_lwd = false;
@@ -6814,7 +6815,6 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
         {
             /// No LWD parts: safe to apply the reduction the planner deferred.
             block_size.max_block_size_rows = std::max<UInt64>(1, query_info.trivial_limit);
-            requested_num_streams = 1;
         }
     }
 

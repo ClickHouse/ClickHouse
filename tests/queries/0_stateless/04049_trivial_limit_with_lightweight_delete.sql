@@ -1,62 +1,39 @@
 -- Tags: no-replicated-database, no-shared-catalog
 -- Regression test for https://github.com/ClickHouse/ClickHouse/issues/70212
--- Trivial limit optimization must not reduce the number of rows scanned
--- when parts contain lightweight deletes, because masked rows reduce
--- the effective row count below the physical row count.
+-- The trivial LIMIT optimization reads blocks of `LIMIT + OFFSET` rows. When the parts have
+-- lightweight deletes, the masked rows do not count towards the LIMIT, so with one-row blocks
+-- `SELECT ... LIMIT 1` scanned a large deleted prefix row by row, taking tens of seconds here.
+-- `ReadFromMergeTree` skips the block size reduction for such parts, and the query takes milliseconds.
+
+SET max_insert_block_size = 20000000, min_insert_block_size_rows = 20000000, min_insert_block_size_bytes = 0, max_insert_threads = 1;
 
 DROP TABLE IF EXISTS t_trivial_limit_lwd;
 DROP TABLE IF EXISTS t_trivial_limit_lwd_on_fly;
 
-CREATE TABLE t_trivial_limit_lwd (id UInt64, v String)
-ENGINE = MergeTree ORDER BY id
-SETTINGS index_granularity = 128;
+CREATE TABLE t_trivial_limit_lwd (x UInt32)
+ENGINE = MergeTree ORDER BY x
+SETTINGS index_granularity = 8192, index_granularity_bytes = '10Mi';
 
--- Insert enough rows so that the trivial limit optimization would kick in
--- (limit + offset < max_block_size).
-INSERT INTO t_trivial_limit_lwd SELECT number, toString(number) FROM numbers(1000);
+-- One large part, almost entirely deleted.
+INSERT INTO t_trivial_limit_lwd SELECT 1 FROM numbers(10000000);
+INSERT INTO t_trivial_limit_lwd SELECT 2 FROM numbers(3);
+DELETE FROM t_trivial_limit_lwd WHERE x = 1 SETTINGS lightweight_deletes_sync = 2;
 
--- Delete roughly half the rows via lightweight delete.
-DELETE FROM t_trivial_limit_lwd WHERE id % 2 = 0;
-
--- Without the fix, the trivial limit optimization reduces block_size to 10
--- and num_streams to 1, reading only 10 physical rows. After filtering out
--- deleted rows, fewer than 10 live rows remain — the query returns too few.
-SELECT count() FROM (SELECT * FROM t_trivial_limit_lwd LIMIT 10);
-
--- Verify exact row content is correct (all returned rows must be odd).
-SELECT id FROM t_trivial_limit_lwd ORDER BY id LIMIT 10;
-
--- Also test with OFFSET.
-SELECT count() FROM (SELECT * FROM t_trivial_limit_lwd LIMIT 5 OFFSET 5);
-
--- After OPTIMIZE (which physically removes deleted rows), trivial limit
--- should work normally again.
-OPTIMIZE TABLE t_trivial_limit_lwd FINAL SETTINGS mutations_sync = 2;
-SELECT count() FROM (SELECT * FROM t_trivial_limit_lwd LIMIT 10);
+SELECT x FROM t_trivial_limit_lwd LIMIT 1 SETTINGS enable_analyzer = 1, max_execution_time = 5, timeout_overflow_mode = 'throw';
+SELECT x FROM t_trivial_limit_lwd LIMIT 1 SETTINGS enable_analyzer = 0, max_execution_time = 5, timeout_overflow_mode = 'throw';
+SELECT count(), min(x) FROM (SELECT x FROM t_trivial_limit_lwd LIMIT 1 OFFSET 1 SETTINGS max_execution_time = 5, timeout_overflow_mode = 'throw');
 
 DROP TABLE t_trivial_limit_lwd;
 
-SET apply_mutations_on_fly = 1;
-SET mutations_sync = 0;
-
-CREATE TABLE t_trivial_limit_lwd_on_fly (id UInt64, v String)
-ENGINE = MergeTree ORDER BY id
-SETTINGS index_granularity = 128;
+-- A lightweight delete that is visible only through on-fly mutations.
+CREATE TABLE t_trivial_limit_lwd_on_fly (id UInt64)
+ENGINE = MergeTree ORDER BY id;
 
 SYSTEM STOP MERGES t_trivial_limit_lwd_on_fly;
+INSERT INTO t_trivial_limit_lwd_on_fly SELECT number FROM numbers(100000);
+DELETE FROM t_trivial_limit_lwd_on_fly WHERE id % 2 = 0 SETTINGS lightweight_deletes_sync = 0;
 
-INSERT INTO t_trivial_limit_lwd_on_fly SELECT number, toString(number) FROM numbers(1000);
-DELETE FROM t_trivial_limit_lwd_on_fly WHERE id % 2 = 0;
+SELECT id % 2 FROM t_trivial_limit_lwd_on_fly LIMIT 3 SETTINGS apply_mutations_on_fly = 1;
+SELECT count() FROM (SELECT * FROM t_trivial_limit_lwd_on_fly LIMIT 5 OFFSET 5 SETTINGS apply_mutations_on_fly = 1);
 
--- The lightweight delete is only visible through on-fly mutations here,
--- so `ReadFromMergeTree` must also check `AlterConversions`.
-SELECT count() FROM (SELECT * FROM t_trivial_limit_lwd_on_fly LIMIT 10);
-SELECT id FROM t_trivial_limit_lwd_on_fly ORDER BY id LIMIT 10;
-SELECT count() FROM (SELECT * FROM t_trivial_limit_lwd_on_fly LIMIT 5 OFFSET 5);
-
-SET mutations_sync = 2;
-OPTIMIZE TABLE t_trivial_limit_lwd_on_fly FINAL;
-SELECT count() FROM (SELECT * FROM t_trivial_limit_lwd_on_fly LIMIT 10);
-
-SYSTEM START MERGES t_trivial_limit_lwd_on_fly;
 DROP TABLE t_trivial_limit_lwd_on_fly;
