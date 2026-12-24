@@ -61,6 +61,12 @@ Id	V
 0	10
 -- names of one table that differ only in case are ambiguous
 1	2
+-- the side that a SEMI or ANTI join hides cannot make a name ambiguous
+10
+0	10
+10
+10
+10	20
 -- a constant GROUP BY key is not Nullable in the argument of an aggregate function in APPLY
 0	0
 UInt8	UInt8

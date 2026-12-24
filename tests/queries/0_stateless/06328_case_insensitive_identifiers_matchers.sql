@@ -121,6 +121,15 @@ SELECT * REPLACE (0 AS id) FROM both; -- { serverError AMBIGUOUS_IDENTIFIER }
 SELECT * EXCEPT (arr) FROM aj_both ARRAY JOIN Arr AS q; -- { serverError AMBIGUOUS_IDENTIFIER }
 SELECT * EXCEPT (w) FROM both;
 
+SELECT '-- the side that a SEMI or ANTI join hides cannot make a name ambiguous';
+SELECT * EXCEPT (id) FROM m LEFT SEMI JOIN both ON m.V = both.w + 7 SETTINGS semi_join_include_columns_from_both_sides = 0;
+SELECT * REPLACE (0 AS id) FROM m LEFT SEMI JOIN both ON m.V = both.w + 7 SETTINGS semi_join_include_columns_from_both_sides = 0;
+SELECT * EXCEPT (id) FROM both RIGHT SEMI JOIN m ON m.V = both.w + 7 SETTINGS semi_join_include_columns_from_both_sides = 0;
+SELECT * EXCEPT (id) FROM m LEFT ANTI JOIN both ON m.V = both.w SETTINGS anti_join_include_columns_from_both_sides = 0;
+SELECT * EXCEPT (id) FROM m LEFT SEMI JOIN both ON m.V = both.w + 7 INNER JOIN m2 ON m2.Z = m.V + 10 SETTINGS semi_join_include_columns_from_both_sides = 0;
+SELECT * EXCEPT (id) FROM both LEFT SEMI JOIN m ON m.V = both.w + 7 SETTINGS semi_join_include_columns_from_both_sides = 0; -- { serverError AMBIGUOUS_IDENTIFIER }
+SELECT * EXCEPT (id) FROM m LEFT SEMI JOIN both ON m.V = both.w + 7 SETTINGS semi_join_include_columns_from_both_sides = 1; -- { serverError AMBIGUOUS_IDENTIFIER }
+
 SELECT '-- a constant GROUP BY key is not Nullable in the argument of an aggregate function in APPLY';
 WITH (1, 2) AS k SELECT k.* APPLY anyLast FROM numbers(0) GROUP BY GROUPING SETS ((number, k.1), ()) SETTINGS group_by_use_nulls = 1;
 WITH (1, 2) AS k SELECT k.* APPLY (x -> toTypeName(anyLast(x))) FROM numbers(0) GROUP BY GROUPING SETS ((number, k.1), ()) SETTINGS group_by_use_nulls = 1;

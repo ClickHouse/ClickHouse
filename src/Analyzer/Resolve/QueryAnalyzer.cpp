@@ -2420,7 +2420,10 @@ QueryAnalyzer::QueryTreeNodesWithNames QueryAnalyzer::getMatchedColumnNodesWithN
         matched_column_nodes_with_names.emplace_back(std::move(matched_column_node), std::move(column_name));
     }
 
-    checkNamesListedInMatcherAreUnambiguous(matcher_node_typed, matched_column_nodes_with_names, scope);
+    /// Columns of a table that a SEMI/ANTI JOIN hides are not returned, so they cannot make a name ambiguous.
+    if (!IdentifierResolver::isTableExpressionHiddenBySemiAntiJoin(table_expression_node.get(), scope))
+        checkNamesListedInMatcherAreUnambiguous(matcher_node_typed, matched_column_nodes_with_names, scope);
+
     return matched_column_nodes_with_names;
 }
 
