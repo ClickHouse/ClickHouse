@@ -4161,7 +4161,8 @@ static void skipNullKeysBeforeThrowingAtoms(ActionsDAG & filter, const NameSet &
 
     ActionsDAG::NodeRawConstPtrs atoms;
     std::unordered_set<const ActionsDAG::Node *> checked_keys;
-    for (const auto * atom : ActionsDAG::extractConjunctionAtomsInWrittenOrder(predicate))
+    /// `extractConjunctionAtoms` yields the atoms right to left
+    for (const auto * atom : ActionsDAG::extractConjunctionAtoms(predicate) | std::views::reverse)
     {
         if (anyReachableNode({atom}, can_throw))
         {
