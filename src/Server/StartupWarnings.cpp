@@ -22,7 +22,6 @@
 
 #include <fmt/ranges.h>
 
-#include <cerrno>
 #include <filesystem>
 #include <memory>
 #include <optional>
@@ -612,27 +611,13 @@ void addEnvironmentWarnings(ContextPtr context, const Poco::Logger & logger, con
 
         std::unique_ptr<FILE, int (*)(FILE *)> mounts_file(setmntent("/proc/self/mounts", "r"), endmntent);
 
-        /// `getmntent_r` decodes the escapes of the mount table (`\040` for a space and so on).
-        mntent fs_info{};
-        constexpr size_t buf_size = 4096;
-        std::vector<char> buf(buf_size);
-        while (mounts_file)
+        String device;
+        String mount_point;
+        String fs_type;
+        /// `readMountTableEntry` decodes the mount-table escapes and reads an entry of any length, so
+        /// a long Docker overlay option no longer hides the mounts after it (the data volume included).
+        while (mounts_file && readMountTableEntry(mounts_file.get(), device, mount_point, fs_type))
         {
-            /// musl's `getmntent_r` returns NULL with ERANGE for an entry that does not fit the buffer,
-            /// after it has already skipped the rest of that line. Skip this entry and keep scanning:
-            /// treating ERANGE as EOF hides every mount after one long Docker overlay option (the data
-            /// volume included), silently suppressing its filesystem warning.
-            errno = 0;
-            if (!getmntent_r(mounts_file.get(), &fs_info, buf.data(), buf_size))
-            {
-                if (errno == ERANGE)
-                    continue;
-                break;
-            }
-            const String device = fs_info.mnt_fsname;
-            const String mount_point = fs_info.mnt_dir;
-            const String fs_type = fs_info.mnt_type;
-
             bool contains_data_path = canonical_data_path == mount_point
                 || (canonical_data_path.starts_with(mount_point)
                     && (mount_point == "/" || canonical_data_path[mount_point.size()] == '/'));

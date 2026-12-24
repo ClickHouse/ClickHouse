@@ -4,6 +4,7 @@
 #include <Common/Exception.h>
 #include <Common/Logger.h>
 
+#include <cstdio>
 #include <filesystem>
 #include <memory>
 #include <string>
@@ -63,6 +64,10 @@ UInt64 getBlockDeviceReadAheadBytes([[maybe_unused]] const String & device_id);
 
 /// Returns mount point of filesystem where absolute_path (must exist) is located
 std::filesystem::path getMountPoint(std::filesystem::path absolute_path);
+
+/// Reads the next mount-table entry from `file` (any option length), decoding the kernel's field
+/// escapes; false at end of file, skipping blank, comment and malformed lines.
+bool readMountTableEntry(FILE * file, String & device, String & mount_point, String & fs_type);
 
 /// Returns name of filesystem mounted to mount_point
 #if !defined(OS_LINUX)

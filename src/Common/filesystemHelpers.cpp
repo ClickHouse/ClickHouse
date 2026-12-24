@@ -252,6 +252,92 @@ std::filesystem::path getMountPoint(std::filesystem::path absolute_path)
     return absolute_path;
 }
 
+/// Decodes one mount-table field the way `getmntent_r` does: `\\` is a backslash and `\NNN` (up to
+/// three octal digits) is that character, so `/data\040disk` reads as `/data disk`.
+static String unescapeMountField(const char * begin, size_t size)
+{
+    String result;
+    result.reserve(size);
+    for (size_t i = 0; i < size; ++i)
+    {
+        if (begin[i] != '\\')
+        {
+            result.push_back(begin[i]);
+            continue;
+        }
+        if (i + 1 < size && begin[i + 1] == '\\')
+        {
+            result.push_back('\\');
+            ++i;
+            continue;
+        }
+        unsigned value = 0;
+        size_t digits = i + 1;
+        int count = 0;
+        while (count < 3 && digits < size && begin[digits] >= '0' && begin[digits] <= '7')
+        {
+            value = value * 8 + static_cast<unsigned>(begin[digits] - '0');
+            ++digits;
+            ++count;
+        }
+        if (value != 0)
+        {
+            result.push_back(static_cast<char>(value));
+            i = digits - 1;
+        }
+        else
+        {
+            result.push_back('\\');
+        }
+    }
+    return result;
+}
+
+bool readMountTableEntry(FILE * file, String & device, String & mount_point, String & fs_type)
+{
+    String line;
+    for (;;)
+    {
+        line.clear();
+        int symbol;
+        bool read_any = false;
+        while ((symbol = fgetc(file)) != EOF)
+        {
+            read_any = true;
+            if (symbol == '\n')
+                break;
+            line.push_back(static_cast<char>(symbol));
+        }
+        if (!read_any)
+            return false;
+
+        size_t pos = 0;
+        while (pos < line.size() && (line[pos] == ' ' || line[pos] == '\t'))
+            ++pos;
+        if (pos == line.size() || line[pos] == '#')
+            continue;
+
+        String fields[3];
+        size_t field_count = 0;
+        while (pos < line.size() && field_count < 3)
+        {
+            size_t begin = pos;
+            while (pos < line.size() && line[pos] != ' ' && line[pos] != '\t')
+                ++pos;
+            fields[field_count++] = unescapeMountField(line.data() + begin, pos - begin);
+            while (pos < line.size() && (line[pos] == ' ' || line[pos] == '\t'))
+                ++pos;
+        }
+        if (field_count < 3)
+            continue;
+
+        device = std::move(fields[0]);
+        mount_point = std::move(fields[1]);
+        fs_type = std::move(fields[2]);
+        return true;
+    }
+}
+
 /// Returns name of filesystem mounted to mount_point
 #if !defined(OS_LINUX)
 [[noreturn]]
@@ -262,29 +348,24 @@ String getFilesystemName([[maybe_unused]] const String & mount_point)
     FILE * mounted_filesystems = setmntent("/etc/mtab", "r");
     if (!mounted_filesystems)
         throw DB::Exception(ErrorCodes::SYSTEM_ERROR, "Cannot open /etc/mtab to get name of filesystem");
-    mntent fs_info{};
-    constexpr size_t buf_size = 4096;     /// The same as buffer used for getmntent in glibc. It can happen that it's not enough
-    std::vector<char> buf(buf_size);
-    for (;;)
+    String device;
+    String entry_mount_point;
+    String fs_type;
+    bool found = false;
+    /// `readMountTableEntry` reads an entry of any length, so a long entry preceding the target
+    /// mount no longer hides it.
+    while (readMountTableEntry(mounted_filesystems, device, entry_mount_point, fs_type))
     {
-        /// musl's `getmntent_r` returns NULL with ERANGE for an entry that does not fit the buffer,
-        /// after it has already skipped the rest of that line. Skip this entry and keep searching:
-        /// treating ERANGE as "not found" makes a long entry preceding the target mount report the
-        /// mount point as missing even though it is present further down the table.
-        errno = 0;
-        if (!getmntent_r(mounted_filesystems, &fs_info, buf.data(), buf_size))
+        if (entry_mount_point == mount_point)
         {
-            if (errno == ERANGE)
-                continue;
+            found = true;
             break;
         }
-        if (fs_info.mnt_dir == mount_point)
-            break;
     }
     endmntent(mounted_filesystems);
-    if (fs_info.mnt_dir != mount_point)
+    if (!found)
         throw DB::Exception(ErrorCodes::SYSTEM_ERROR, "Cannot find name of filesystem by mount point {}", mount_point);
-    return fs_info.mnt_fsname;
+    return device;
 #else
     throw DB::Exception(ErrorCodes::NOT_IMPLEMENTED, "The function getFilesystemName is supported on Linux only");
 #endif
@@ -302,32 +383,21 @@ String getDirectoryFilesystemType([[maybe_unused]] const std::string & directory
     if (!mounts_file)
         return {};
 
-    /// `getmntent_r` decodes the escapes of the mount table (`\040` for a space and so on),
-    /// so that an ancestor mount does not win over a child mounted at a path that has them.
-    mntent fs_info{};
-    constexpr size_t buf_size = 4096;
-    std::vector<char> buf(buf_size);
-    while (true)
+    String device;
+    String mount_point;
+    String fs_type;
+    /// `readMountTableEntry` decodes the mount-table escapes and reads an entry of any length, so an
+    /// ancestor mount does not win over a child mounted at an escaped path, and a long covering
+    /// mount is no longer skipped and misclassified as its ancestor.
+    while (readMountTableEntry(mounts_file, device, mount_point, fs_type))
     {
-        /// musl's `getmntent_r` returns NULL with ERANGE for an entry that does not fit the buffer,
-        /// after it has already skipped the rest of that line. Skip this entry and keep scanning:
-        /// treating ERANGE as EOF keeps the previously matched ancestor type, so an ext4 child mounted
-        /// after a long entry is misclassified as its xfs parent and the corruption warning is lost.
-        errno = 0;
-        if (!getmntent_r(mounts_file, &fs_info, buf.data(), buf_size))
-        {
-            if (errno == ERANGE)
-                continue;
-            break;
-        }
-        const String mount_point = fs_info.mnt_dir;
         const bool contains_directory = canonical_directory == mount_point
             || (canonical_directory.starts_with(mount_point)
                 && (mount_point == "/" || canonical_directory[mount_point.size()] == '/'));
         if (contains_directory && mount_point.size() >= longest_mount_point_match)
         {
             longest_mount_point_match = mount_point.size();
-            filesystem_type_of_directory = fs_info.mnt_type;
+            filesystem_type_of_directory = fs_type;
         }
     }
     endmntent(mounts_file);
