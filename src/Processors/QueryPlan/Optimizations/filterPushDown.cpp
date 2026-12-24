@@ -64,7 +64,6 @@
 #include <array>
 #include <string_view>
 
-#include <algorithm>
 #include <concepts>
 #include <iterator>
 #include <ranges>
