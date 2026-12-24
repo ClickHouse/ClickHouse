@@ -5848,11 +5848,19 @@ static ColumnConst::Ptr deserializeConstant(
     return ColumnConst::create(std::move(column), 0);
 }
 
+/// The nodes in the order of the serialized form: each node after its children.
+static std::vector<const ActionsDAG::Node *> getNodesInSerializedOrder(const ActionsDAG & dag)
+{
+    std::vector<const ActionsDAG::Node *> ordered_nodes;
+    visitNodesPostOrder(dag.getNodesPointers(), [&](const ActionsDAG::Node * node) { ordered_nodes.push_back(node); });
+    return ordered_nodes;
+}
+
 UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, size_t> ActionsDAG::getNodeToIdMap() const
 {
     UnorderedMapWithMemoryTracking<const Node *, size_t> node_to_id;
-    for (const auto & node : nodes)
-        node_to_id.emplace(&node, node_to_id.size());
+    for (const auto * node : getNodesInSerializedOrder(*this))
+        node_to_id.emplace(node, node_to_id.size());
 
     if (nodes.size() != node_to_id.size())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Duplicate nodes in ActionsDAG");
@@ -5889,8 +5897,7 @@ void ActionsDAG::serializeNodes(
     writeVarUInt(nodes_size, out);
 
     /// Reorder nodes so that children are serialized before parents. Otherwise deserialization will be more complicated.
-    std::vector<const Node *> reordered_nodes;
-    visitNodesPostOrder(getNodesPointers(), [&](const Node * node) { reordered_nodes.push_back(node); });
+    const auto reordered_nodes = getNodesInSerializedOrder(*this);
 
     UnorderedMapWithMemoryTracking<const Node *, size_t> node_to_id;
     for (const auto * node : reordered_nodes)

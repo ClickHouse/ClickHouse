@@ -4,6 +4,7 @@
 #include <Core/Block.h>
 #include <Core/Settings.h>
 #include <DataTypes/DataTypesNumber.h>
+#include <Interpreters/ConstantJoin.h>
 #include <Interpreters/HashJoin/HashJoin.h>
 #include <Interpreters/MergeJoin.h>
 #include <Interpreters/TableJoin.h>
@@ -147,6 +148,25 @@ TEST(JoinStepClone, ClonedJoinHasIndependentState)
     EXPECT_EQ(execute(cloned_step), expected_rows);
     EXPECT_EQ(typeid_cast<const HashJoin &>(*step->getJoin()).getTotalRowCount(), 0u);
     EXPECT_EQ(execute(*step), expected_rows);
+}
+
+TEST(JoinStepClone, ClonedConstantJoinKeepsPredicateValue)
+{
+    /// `FULL JOIN ... ON 0` and `FULL JOIN ... ON 1` differ only in the folded value of the predicate.
+    for (bool predicate_value : {false, true})
+    {
+        Settings settings;
+        auto table_join = std::make_shared<TableJoin>(settings, JoinAnalyzeMode::None, nullptr, nullptr);
+        table_join->setJoinOperator(JoinOperator(JoinKind::Full, JoinStrictness::All));
+        table_join->setInputColumns(left_header->getNamesAndTypesList(), right_header->getNamesAndTypesList());
+        table_join->setUsedColumns({"lk", "rk"});
+
+        auto step = makeJoinStep(
+            std::make_shared<ConstantJoin>(table_join, right_header, predicate_value, /*any_take_last_row_=*/ false));
+        auto cloned = step->clone();
+        const auto & cloned_join = typeid_cast<const ConstantJoin &>(*typeid_cast<JoinStep &>(*cloned).getJoin());
+        EXPECT_EQ(cloned_join.getPredicateValue(), predicate_value);
+    }
 }
 
 TEST(JoinStepClone, UnsupportedAlgorithmIsNotCloned)

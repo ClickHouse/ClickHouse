@@ -152,6 +152,9 @@ Block materializeColumnsFromRightBlock(Block block, const Block & sample_block);
 void checkTypesOfMasks(const Block & block_left, const String & condition_name_left,
                        const Block & block_right, const String & condition_name_right);
 
+/// The type that the algorithms compare a key by: two keys match when they differ only in `Nullable` and `LowCardinality`.
+DataTypePtr getComparisonTypeOfKey(const DataTypePtr & type);
+
 /// Throw an exception if blocks have different types of key columns. Compare up to Nullability.
 void checkTypesOfKeys(const Block & block_left, const Names & key_names_left,
                       const Block & block_right, const Names & key_names_right);

@@ -213,7 +213,11 @@ public:
     [[nodiscard]] std::string dumpNames() const;
     [[nodiscard]] std::string dumpDAG() const;
 
+    /// The nodes by their index in the node list. For a DAG that `deserialize` returned, the index of a node
+    /// is its id in the serialized form.
     [[nodiscard]] std::vector<const Node *> getIdToNode() const;
+    /// The id of each node in the serialized form. `serialize` writes each node after its children, so the id
+    /// can differ from the index in the node list.
     [[nodiscard]] UnorderedMapWithMemoryTracking<const Node *, size_t> getNodeToIdMap() const;
 
     /// The version 0 means unversioned: the version is not written. Other versions are written at the start of the stream.

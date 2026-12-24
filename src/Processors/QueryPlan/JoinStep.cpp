@@ -4,14 +4,17 @@
 #include <IO/Operators.h>
 #include <IO/WriteHelpers.h>
 #include <Interpreters/IJoin.h>
+#include <Interpreters/JoinSpec.h>
 #include <Interpreters/QueryExecutionCounters.h>
 #include <Interpreters/TableJoin.h>
+#include <Interpreters/ConstantJoin.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/FullSortingMergeJoin.h>
 #include <Interpreters/HashJoin/HashJoin.h>
 #include <Interpreters/HashJoin/MatchedRowsStats.h>
 #include <Processors/QueryPlan/JoinStep.h>
 #include <Interpreters/PasteJoin.h>
+#include <Processors/QueryPlan/BoundActions.h>
 #include <Processors/QueryPlan/Optimizations/RuntimeDataflowStatistics.h>
 #include <Processors/Transforms/JoiningTransform.h>
 #include <Processors/Transforms/MergeJoinTransform.h>
@@ -76,8 +79,9 @@ VectorWithMemoryTracking<std::pair<String, String>> describeJoinActions(const Jo
     description.emplace_back("Strictness", strictness);
     description.emplace_back("Algorithm", join->getName());
 
-    if (const auto join_expression_value = table_join.getJoinExpressionValue())
-        description.emplace_back("Constant expression value", *join_expression_value ? "true" : "false");
+    /// A cartesian join has no `ON`, so only a folded `ON` has a value to show.
+    if (const auto * constant_join = typeid_cast<const ConstantJoin *>(join.get()); constant_join && !isCrossOrComma(table_join.kind()))
+        description.emplace_back("Constant expression value", constant_join->getPredicateValue() ? "true" : "false");
 
     if (table_join.strictness() == JoinStrictness::Asof)
         description.emplace_back("ASOF inequality", toString(table_join.getAsofInequality()));
@@ -138,8 +142,10 @@ JoinStep::JoinStep(
     size_t min_block_size_bytes_,
     size_t max_streams_,
     NameSet required_output_,
-    bool use_join_disjunctions_push_down_)
+    bool use_join_disjunctions_push_down_,
+    JoinSpecPtr join_spec_)
     : join(std::move(join_))
+    , join_spec(std::move(join_spec_))
     , max_block_size(max_block_size_)
     , min_block_size_rows(min_block_size_rows_)
     , min_block_size_bytes(min_block_size_bytes_)
@@ -582,7 +588,7 @@ void JoinStep::describeActions(JSONBuilder::JSONMap & map) const
     }
 }
 
-void JoinStep::setJoin(JoinPtr join_)
+void JoinStep::setJoin(JoinPtr join_, JoinSpecPtr join_spec_)
 {
     if (left_pipeline_order == LeftPipelineOrder::KeepOrder)
     {
@@ -597,6 +603,7 @@ void JoinStep::setJoin(JoinPtr join_)
 
     join_algorithm_header.reset();
     join = std::move(join_);
+    join_spec = std::move(join_spec_);
     updateOutputHeader();
 }
 
@@ -659,6 +666,13 @@ void JoinStep::setLogicalJoinInfo(LogicalJoinInfo && logical_join_info)
 
 void JoinStep::updateOutputHeader()
 {
+    /// The positions of the specification are positions in the input headers of the step.
+    if (join_spec)
+    {
+        checkHeaderLayout(*input_headers[0], *join_spec->left_header, "the left input of JoinStep");
+        checkHeaderLayout(*input_headers[1], *join_spec->right_header, "the right input of JoinStep");
+    }
+
     if (join_algorithm_header && !join_algorithm_header->empty())
         return;
 

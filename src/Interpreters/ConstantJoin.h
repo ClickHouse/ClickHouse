@@ -25,13 +25,15 @@ class TableJoin;
 class ConstantJoin final : public IJoin
 {
 public:
-    ConstantJoin(std::shared_ptr<TableJoin> table_join_, SharedHeader right_sample_block_, bool any_take_last_row_ = false);
+    /// `predicate_value_` is the value of the constant `JOIN ON`. A cartesian join matches every pair, so it takes `true`.
+    ConstantJoin(std::shared_ptr<TableJoin> table_join_, SharedHeader right_sample_block_, bool predicate_value_, bool any_take_last_row_);
 
     std::string getName() const override { return "ConstantJoin"; }
 
     std::string getAlgorithm() const override { return "CONSTANT"; }
     const TableJoin & getTableJoin() const override { return *table_join; }
     bool anyTakeLastRow() const override { return any_take_last_row; }
+    bool getPredicateValue() const { return constant_predicate_value; }
 
     /// Every result class walks the probe block by ascending row index.
     bool preservesLeftBlockOrder() const override { return true; }
@@ -46,7 +48,7 @@ public:
         SharedHeader,
         SharedHeader right_sample_block_) const override
     {
-        return std::make_shared<ConstantJoin>(table_join_, right_sample_block_, any_take_last_row);
+        return std::make_shared<ConstantJoin>(table_join_, right_sample_block_, constant_predicate_value, any_take_last_row);
     }
 
     bool addBlockToJoin(const Block & source_block, size_t num_rows, JoinBuildContext context) override;

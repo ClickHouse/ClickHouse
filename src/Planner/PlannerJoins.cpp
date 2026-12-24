@@ -26,7 +26,6 @@
 #include <Dictionaries/IDictionary.h>
 #include <Interpreters/ArrayJoinAction.h>
 #include <Interpreters/Context.h>
-#include <Interpreters/ConstantJoin.h>
 #include <Interpreters/DirectJoin.h>
 #include <Interpreters/FullSortingMergeJoin.h>
 #include <Interpreters/GraceHashJoin.h>
@@ -35,7 +34,6 @@
 #include <Interpreters/IKeyValueEntity.h>
 #include <Interpreters/JoinSwitcher.h>
 #include <Interpreters/MergeJoin.h>
-#include <Interpreters/PasteJoin.h>
 #include <Interpreters/SpillingHashJoin.h>
 
 #include <Planner/Utils.h>
@@ -340,8 +338,6 @@ static std::shared_ptr<IJoin> tryCreateJoin(
         && table_join->preferParallelHashLayout(HashJoinLayout::PARALLEL, params.rhs_size_estimation, params.parallel_hash_join_threshold))
         build_layout = build_layout.withProbeStreamsCutoff(params.probe_streams_cutoff);
 
-    if (table_join->kind() == JoinKind::Paste)
-        return std::make_shared<PasteJoin>(table_join, right_table_expression_header);
     /// Direct JOIN with special storages that support key value access. For example JOIN with Dictionary
     if (algorithm == JoinAlgorithm::DIRECT || algorithm == JoinAlgorithm::DEFAULT)
     {
@@ -547,12 +543,8 @@ std::shared_ptr<IJoin> chooseJoinAlgorithm(
         return storage->getJoinLocked(table_join, params.initial_query_id, params.lock_acquire_timeout, storage_columns);
     }
 
-    /** We have only one way to execute a CROSS JOIN and joins with constant predicate - with `ConstantJoin`.
-      * Therefore, for a query with an explicit CROSS JOIN or constant predicate, it should not fail because
-      * of the `join_algorithm` setting.
-      */
-    if (isCrossOrComma(table_join->kind()) || table_join->isJoinWithConstant())
-        return std::make_shared<ConstantJoin>(table_join, right_table_expression_header, params.join_any_take_last_row);
+    if (table_join->getClauses().empty())
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot choose the algorithm of a {} JOIN without keys", toString(table_join->kind()));
 
     if (!table_join->oneDisjunct() && !table_join->isEnabledAlgorithm(JoinAlgorithm::HASH) && !table_join->isEnabledAlgorithm(JoinAlgorithm::AUTO))
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Only `hash` join supports multiple ORs for keys in JOIN ON section");

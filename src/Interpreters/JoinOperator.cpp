@@ -446,9 +446,8 @@ static VectorWithMemoryTracking<JoinActionRef> deserializeNodeList(ReadBuffer & 
 
     size_t max_node_id = id_to_node.size();
 
+    /// The count is not checked, so the list grows with the data that was read.
     VectorWithMemoryTracking<JoinActionRef> result;
-    result.reserve(num_nodes);
-
     for (size_t i = 0; i < num_nodes; ++i)
     {
         size_t node_id = 0;

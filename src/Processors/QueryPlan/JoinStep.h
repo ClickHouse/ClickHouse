@@ -13,6 +13,9 @@ namespace DB
 class IJoin;
 using JoinPtr = std::shared_ptr<IJoin>;
 
+struct JoinSpec;
+using JoinSpecPtr = std::shared_ptr<const JoinSpec>;
+
 struct LogicalJoinInfo
 {
     String readable_relation_name;
@@ -44,7 +47,8 @@ public:
         size_t min_block_size_bytes_,
         size_t max_streams_,
         NameSet required_output_,
-        bool use_join_disjunctions_push_down_ = false);
+        bool use_join_disjunctions_push_down_ = false,
+        JoinSpecPtr join_spec_ = nullptr);
 
     [[nodiscard]] String getName() const override { return "Join"; }
 
@@ -64,7 +68,9 @@ public:
     [[nodiscard]] QueryPlanStepPtr clone() const override;
 
     [[nodiscard]] const JoinPtr & getJoin() const { return join; }
-    void setJoin(JoinPtr join_);
+    [[nodiscard]] const JoinSpecPtr & getJoinSpec() const { return join_spec; }
+    /// `join_spec_` describes `join_`, as in the constructor.
+    void setJoin(JoinPtr join_, JoinSpecPtr join_spec_);
     void setLogicalJoinInfo(LogicalJoinInfo && logical_join_info);
     [[nodiscard]] bool allowPushDownToRight() const;
 
@@ -127,6 +133,9 @@ private:
     String join_readable_relation_name;
 
     JoinPtr join;
+    /// The positions that the join reads in the input headers. Empty for a join with a prepared storage, and for a
+    /// step that the lowering of a logical join did not build.
+    JoinSpecPtr join_spec;
     JoinEstimation estimation;
     UInt64 cluster_id = 0;
     size_t max_block_size;

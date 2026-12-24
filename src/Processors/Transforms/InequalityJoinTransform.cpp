@@ -144,7 +144,7 @@ const char * toString(InequalityJoinKind kind)
 InequalityJoinAlgorithm::InequalityJoinAlgorithm(
     InequalityJoinKind kind_,
     const InequalityJoinConditions & conditions_,
-    std::optional<InequalityJoinResidualCondition> residual_,
+    std::optional<BoundJoinPredicate> residual_,
     bool inputs_sorted_by_first_key_,
     const SharedHeaders & input_headers_,
     const SizeLimits & size_limits_,
@@ -189,33 +189,17 @@ InequalityJoinAlgorithm::InequalityJoinAlgorithm(
 
     if (residual)
     {
+        residual->validate(*input_headers[0], *input_headers[1]);
         set_spillables.add(residual->actions->getActionsDAG());
-        const auto & sample = residual->actions->getSampleBlock();
-        if (sample.columns() != 1 || !sample.getByPosition(0).type->canBeUsedInBooleanContext())
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "InequalityJoin residual condition must have a single boolean output, got {}",
-                sample.dumpStructure());
 
-        const auto & required_columns = residual->actions->getRequiredColumnsWithTypes();
-        if (residual->inputs.size() != required_columns.size())
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "InequalityJoin residual condition requires {} columns, {} sources given",
-                required_columns.size(), residual->inputs.size());
-
-        size_t i = 0;
-        for (const auto & required_column : required_columns)
+        /// The residual gets its inputs in the order of its required columns.
+        ActionsDAG::InputPositions identity_positions;
+        for (const auto & required_column : residual->actions->getRequiredColumnsWithTypes())
         {
-            const auto & source = residual->inputs[i++];
-            if (source.side >= 2 || source.position >= input_headers[source.side]->columns())
-                throw Exception(ErrorCodes::LOGICAL_ERROR, "InequalityJoin residual condition source ({}, {}) is out of range",
-                    source.side, source.position);
-
-            const auto & input_column = input_headers[source.side]->getByPosition(source.position);
-            if (!input_column.type->equals(*required_column.type))
-                throw Exception(ErrorCodes::LOGICAL_ERROR, "InequalityJoin residual condition input {} has type {}, expected {}",
-                    required_column.name, input_column.type->getName(), required_column.type->getName());
-
+            identity_positions.emplace_back(residual_input_header.columns());
             residual_input_header.insert(ColumnWithTypeAndName(nullptr, required_column.type, required_column.name));
         }
-        residual_input_positions = residual->actions->getInputPositions(residual_input_header);
+        residual_input_positions = residual->actions->getInputPositions(residual_input_header, identity_positions);
     }
 }
 
@@ -1172,7 +1156,8 @@ IColumn::Filter InequalityJoinAlgorithm::evaluateResidualMask(const ColumnUInt64
     Columns expression_columns;
     expression_columns.reserve(residual->inputs.size());
     for (const auto & source : residual->inputs)
-        expression_columns.push_back(side_columns[source.side][source.position]->index(source.side == 0 ? left_rows : right_rows, 0));
+        expression_columns.push_back(
+            side_columns[source.inputIndex()][source.position]->index(source.side == JoinTableSide::Left ? left_rows : right_rows, 0));
 
     /// The mask is indexed by candidate pair, so the residual must return one row per pair.
     /// `executeOnColumns` reports the count its actions produced through the same reference, so
@@ -1322,7 +1307,7 @@ IMergingAlgorithm::MergedStats InequalityJoinAlgorithm::getMergedStats() const
 InequalityJoinTransform::InequalityJoinTransform(
     InequalityJoinKind kind,
     const InequalityJoinConditions & conditions,
-    std::optional<InequalityJoinResidualCondition> residual,
+    std::optional<BoundJoinPredicate> residual,
     bool inputs_sorted_by_first_key,
     SharedHeaders & input_headers,
     SharedHeader output_header,

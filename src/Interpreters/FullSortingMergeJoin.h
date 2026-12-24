@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Interpreters/IJoin.h>
+#include <Interpreters/JoinUtils.h>
 #include <Interpreters/TableJoin.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeLowCardinality.h>
@@ -116,8 +117,7 @@ public:
             /// `FullMergeJoinCursor` strips `LowCardinality` and moves a `Nullable` into a separate null map, so keys differing
             /// only in those wrappers compare correctly; any other difference should have been converted by an earlier pipeline
             /// step.
-            bool type_equals = removeNullable(recursiveRemoveLowCardinality(left_type))
-                ->equals(*removeNullable(recursiveRemoveLowCardinality(right_type)));
+            bool type_equals = JoinCommon::getComparisonTypeOfKey(left_type)->equals(*JoinCommon::getComparisonTypeOfKey(right_type));
 
             if (!type_equals)
             {

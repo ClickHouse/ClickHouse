@@ -452,6 +452,11 @@ void JoinExpressionActions::addSourceAssignments(NodeToSourceMapping assignments
     data->source_cache.clear();
 }
 
+const JoinExpressionActions::NodeToSourceMapping & JoinExpressionActions::getSourceAssignments() const
+{
+    return data->explicit_sources;
+}
+
 JoinActionRef::JoinActionRef(NodeRawPtr node_, std::weak_ptr<JoinExpressionActions::Data> data_)
     : node_ptr(node_)
     , data(std::move(data_))
