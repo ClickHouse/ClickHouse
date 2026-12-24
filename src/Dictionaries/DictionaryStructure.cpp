@@ -9,7 +9,7 @@
 
 #include <Formats/FormatSettings.h>
 #include <Columns/IColumn.h>
-#include <DataTypes/DataTypeFactory.h>
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypesNumber.h>
@@ -38,7 +38,7 @@ DictionaryTypedSpecialAttribute makeDictionaryTypedSpecialAttribute(
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Element {}.name is empty", config_prefix);
 
     const auto type_name = config.getString(config_prefix + ".type", default_type);
-    return DictionaryTypedSpecialAttribute{std::move(name), std::move(expression), DataTypeFactory::instance().get(type_name)};
+    return DictionaryTypedSpecialAttribute{std::move(name), std::move(expression), getStoredDataType(type_name)};
 }
 
 std::optional<AttributeUnderlyingType> tryGetAttributeUnderlyingType(TypeIndex index)
@@ -121,7 +121,7 @@ DictionaryStructure::DictionaryStructure(const Poco::Util::AbstractConfiguration
 DataTypes DictionaryStructure::getKeyTypes() const
 {
     if (id)
-        return {std::make_shared<DataTypeUInt64>()};
+        return {make_intrusive<DataTypeUInt64>()};
 
     const auto & key_attributes = *key;
     size_t key_attributes_size = key_attributes.size();
@@ -302,7 +302,7 @@ VectorWithMemoryTracking<DictionaryAttribute> DictionaryStructure::getAttributes
                 name);
 
         const auto type_string = config.getString(prefix + "type");
-        const auto initial_type = DataTypeFactory::instance().get(type_string);
+        const auto initial_type = getStoredDataType(type_string);
         const auto initial_type_serialization = initial_type->getDefaultSerialization();
         bool is_nullable = initial_type->isNullable();
 

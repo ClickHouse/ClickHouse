@@ -1,0 +1,5 @@
+distributes	1
+local	10
+workers	10
+force_enable	10
+persisted	10

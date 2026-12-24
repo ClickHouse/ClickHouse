@@ -30,6 +30,9 @@ class ReadBufferFromFileBase;
 struct FileCacheReserveStat;
 class FileSegmentEfficiency;
 
+/// Whether an `errno` value means that the filesystem has no room for the data: it is full, or a quota is used up.
+bool isNoSpaceLeftOnDevice(int err);
+
 /// Reserve-ahead state of one reader/writer: the first reservation is exact, then the reserve-ahead
 /// doubles up to `max_reserve_granularity` (the cache's `reserve_granularity`). Reset on a failed reservation.
 struct FileCacheReserveAhead

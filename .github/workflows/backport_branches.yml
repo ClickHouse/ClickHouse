@@ -57,7 +57,7 @@ jobs:
           PYTHONUNBUFFERED=1 python3 -m praktika run 'Config Workflow' --workflow "BackportPR" --ci --timestamp
 
   dockers_build_amd:
-    runs-on: [self-hosted, amd-tiny]
+    runs-on: [self-hosted, amd-small-ci-service]
     needs:
     - config_workflow
     if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'RG9ja2VycyBCdWlsZCAoYW1kKQ==') }}
@@ -92,7 +92,7 @@ jobs:
           PYTHONUNBUFFERED=1 python3 -m praktika run 'Dockers Build (amd)' --workflow "BackportPR" --ci --timestamp
 
   dockers_build_arm:
-    runs-on: [self-hosted, arm-tiny]
+    runs-on: [self-hosted, arm-small-ci-service]
     needs:
     - config_workflow
     if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'RG9ja2VycyBCdWlsZCAoYXJtKQ==') }}
@@ -349,7 +349,7 @@ jobs:
           PYTHONUNBUFFERED=1 python3 -m praktika run 'Build (arm_tsan)' --workflow "BackportPR" --ci --timestamp
 
   build_amd_release:
-    runs-on: [self-hosted, arm-large]
+    runs-on: [self-hosted, amd-large]
     needs:
     - config_workflow
     - dockers_build_amd
@@ -608,7 +608,7 @@ jobs:
           PYTHONUNBUFFERED=1 python3 -m praktika run 'Build (amd_compat)' --workflow "BackportPR" --ci --timestamp
 
   docker_server_image:
-    runs-on: [self-hosted, amd-tiny]
+    runs-on: [self-hosted, amd-small-ci-service]
     needs:
     - build_amd_release
     - build_arm_release
@@ -647,7 +647,7 @@ jobs:
           PYTHONUNBUFFERED=1 python3 -m praktika run 'Docker server image' --workflow "BackportPR" --ci --timestamp
 
   docker_keeper_image:
-    runs-on: [self-hosted, amd-tiny]
+    runs-on: [self-hosted, amd-small-ci-service]
     needs:
     - build_amd_release
     - build_arm_release

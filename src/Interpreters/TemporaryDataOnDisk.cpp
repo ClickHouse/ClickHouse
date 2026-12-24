@@ -73,6 +73,7 @@ namespace ErrorCodes
     extern const int INVALID_STATE;
     extern const int LOGICAL_ERROR;
     extern const int NOT_ENOUGH_SPACE;
+    extern const int NOT_IMPLEMENTED;
     extern const int TOO_MANY_ROWS_OR_BYTES;
 }
 
@@ -368,15 +369,8 @@ public:
             /// thread of a cancelled query, and nothing removes the file later until the server restarts.
             ThreadStatus::QueryCancellationBlocker cancellation_blocker;
 
-            if (disk->existsFile(path_to_file))
-            {
-                LOG_TRACE(getLogger("TemporaryFileOnLocalDisk"), "Removing temporary file '{}'", path_to_file);
-                disk->removeFile(path_to_file);
-            }
-            else
-            {
-                LOG_WARNING(getLogger("TemporaryFileOnLocalDisk"), "Temporary path '{}' does not exist in '{}' on disk {}", path_to_file, disk->getPath(), disk->getName());
-            }
+            LOG_TRACE(getLogger("TemporaryFileOnLocalDisk"), "Removing temporary file '{}'", path_to_file);
+            disk->removeFileIfExists(path_to_file);
         }
         catch (...)
         {
@@ -708,7 +702,20 @@ TemporaryFileProvider createTemporaryFileProvider(DistributedCacheTag)
 }
 #endif
 
-TemporaryDataOnDiskScopePtr TemporaryDataOnDiskScope::childScope(TemporaryDataMetrics metrics_, UInt64 buffer_size_, String compression_codec_)
+TemporaryFileProvider createTemporaryFileProvider(NoTemporaryFiles no_files)
+{
+    return [reason = std::move(no_files.reason)](const TemporaryDataOnDiskSettings & settings, size_t /*max_size*/) -> std::unique_ptr<TemporaryFileHolder>
+    {
+        const auto & spilling_operator = settings.metrics.spilled_to_disk_operator;
+        throw Exception(
+            ErrorCodes::NOT_IMPLEMENTED,
+            "Cannot write temporary data{} to disk: {}",
+            spilling_operator.empty() ? "" : fmt::format(" of `{}`", spilling_operator),
+            reason);
+    };
+}
+
+TemporaryDataOnDiskScopePtr TemporaryDataOnDiskScope::childScope(TemporaryDataMetrics metrics_, UInt64 buffer_size_, const String & compression_codec_)
 {
     TemporaryDataOnDiskSettings child_settings = settings;
     child_settings.metrics = metrics_;
@@ -840,7 +847,8 @@ size_t TemporaryDataBuffer::startNewBlock()
 
 std::unique_ptr<ReadBuffer> TemporaryDataBuffer::readFromPosition(size_t position, size_t until_position)
 {
-    auto in = readRaw();
+    /// Keep the buffer no larger than the part to read, to avoid memory overhead for a large amount of small parts.
+    auto in = readRaw(until_position ? std::min<size_t>(until_position - position, DBMS_DEFAULT_BUFFER_SIZE) : DBMS_DEFAULT_BUFFER_SIZE);
     if (until_position)
         in->setReadUntilPosition(until_position);
     in->seek(position, SEEK_SET);
