@@ -123,13 +123,14 @@ SQLQueryPiece applySimpleFunction(
                 }
 
                 res.store_method = StoreMethod::VECTOR_GRID;
-                res.metric_name_dropped = argument.metric_name_dropped;
+                res.metric_name_count = argument.metric_name_count;
 
                 break;
             }
 
             case StoreMethod::CONST_STRING:
-            case StoreMethod::RAW_DATA:
+            case StoreMethod::SAMPLES:
+            case StoreMethod::TIMESTAMP_AND_VALUE:
             {
                 throw Exception(ErrorCodes::LOGICAL_ERROR,
                                 "applySimpleFunction: Can't handle argument {} because of its store method {}",

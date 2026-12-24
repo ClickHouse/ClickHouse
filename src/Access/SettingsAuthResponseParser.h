@@ -1,7 +1,7 @@
 #pragma once
 #include <Common/SettingsChanges.h>
 
-#include <istream>
+#include <exception>
 
 namespace Poco::Net
 {
@@ -10,6 +10,9 @@ class HTTPResponse;
 
 namespace DB
 {
+
+class ReadBuffer;
+
 /// Class for parsing authentication response containing session settings
 class SettingsAuthResponseParser
 {
@@ -20,9 +23,11 @@ public:
     {
         bool is_ok = false;
         SettingsChanges settings;
+        /// Rejects the login. Not thrown by `parse`, because `HTTPAuthClient` retries a request that throws.
+        std::exception_ptr settings_error;
     };
 
-    Result parse(const Poco::Net::HTTPResponse & response, std::istream * body_stream) const;
+    Result parse(const Poco::Net::HTTPResponse & response, ReadBuffer * body) const;
 };
 
 }
