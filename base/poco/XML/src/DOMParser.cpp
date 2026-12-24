@@ -17,14 +17,13 @@
 #include "Poco/SAX/WhitespaceFilter.h"
 #include "Poco/SAX/InputSource.h"
 #include "Poco/XML/NamePool.h"
-#include <sstream>
 
 
 namespace Poco {
 namespace XML {
 
 
-const XMLString DOMParser::FEATURE_FILTER_WHITESPACE = toXMLString("http://www.appinf.com/features/no-whitespace-in-element-content");
+[[clang::no_destroy]] const XMLString DOMParser::FEATURE_FILTER_WHITESPACE = toXMLString("http://www.appinf.com/features/no-whitespace-in-element-content");
 
 
 DOMParser::DOMParser(NamePool* pNamePool):
@@ -49,24 +48,6 @@ DOMParser::DOMParser(unsigned long namePoolSize):
 DOMParser::~DOMParser()
 {
 	if (_pNamePool) _pNamePool->release();
-}
-
-
-void DOMParser::setEncoding(const XMLString& encoding)
-{
-	_saxParser.setEncoding(encoding);
-}
-
-
-const XMLString& DOMParser::getEncoding() const
-{
-	return _saxParser.getEncoding();
-}
-
-
-void DOMParser::addEncoding(const XMLString& name, Poco::TextEncoding* pEncoding)
-{
-	_saxParser.addEncoding(name, pEncoding);
 }
 
 

@@ -26,12 +26,15 @@ void TTLDeleteAlgorithm::execute(Block & block)
     /// algorithm runs on every merge of a value-combining mode, where the common case is that
     /// nothing expires - and then the block is handed on untouched.
     const size_t rows = block.rows();
+    PaddedPODArray<Int64> timestamps;
+    extractTimestamps(ttl_column.get(), timestamps);
+
     IColumn::Filter filter(rows);
     size_t removed = 0;
 
     for (size_t i = 0; i < rows; ++i)
     {
-        Int64 cur_ttl = getTimestampByIndex(ttl_column.get(), i);
+        Int64 cur_ttl = timestamps[i];
         bool where_filter_passed = !where_column || where_column->getBool(i);
         bool remove = isTTLExpired(cur_ttl) && where_filter_passed;
 
@@ -45,7 +48,10 @@ void TTLDeleteAlgorithm::execute(Block & block)
         {
             /// Update ttl info only if row passes the filter.
             /// Rows that don't pass the filter should not affect TTL.
-            new_ttl_info.update(cur_ttl);
+            if (ttl_expressions.where_expression)
+                new_ttl_info.update(cur_ttl);
+            else
+                new_ttl_info.updateZeroAsNever(cur_ttl);
         }
     }
 
