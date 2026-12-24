@@ -22,9 +22,15 @@ ${CLICKHOUSE_LOCAL} -q "
         number % 5 = 3, ('{\"a\": \"' || toString(number) || '\", \"b\": 10}')::JSON(a String, b Int8)::Dynamic,
         ('{\"a\": ' || toString(number) || '.5, \"b\": \"x\", \"p\": 1234567.25, \"t\": \"2020-01-01 00:00:00.123456\"}')::JSON(a Float64, b String, p Decimal(9, 2), t DateTime64(6, 'UTC'))::Dynamic) AS v
     FROM numbers(10);
-    INSERT INTO FUNCTION file('${DIR}/v.avro', Avro) SELECT n, v FROM file('${DIR}/v.parquet', Parquet, 'n UInt64, v Tuple(metadata String, value String)')
+    -- The Avro and ORC files copy the binary \`metadata\` and \`value\` of the rows. The Parquet writer shreds the object
+    -- fields into \`typed_value\`, so the rows are written once more next to string rows that are not copied: then the
+    -- shredded type is \`String\` and every object is kept whole in \`value\`.
+    INSERT INTO FUNCTION file('${DIR}/unshredded.parquet', Parquet)
+    SELECT n, v FROM file('${DIR}/v.parquet', Parquet, 'n UInt64, v Dynamic')
+    UNION ALL SELECT 10 + number, toString(number)::Dynamic FROM numbers(20);
+    INSERT INTO FUNCTION file('${DIR}/v.avro', Avro) SELECT n, v FROM file('${DIR}/unshredded.parquet', Parquet, 'n UInt64, v Tuple(metadata String, value String)') WHERE n < 10
         SETTINGS output_format_avro_string_column_pattern = '^never\$';
-    INSERT INTO FUNCTION file('${DIR}/v.orc', ORC) SELECT n, v FROM file('${DIR}/v.parquet', Parquet, 'n UInt64, v Tuple(metadata String, value String)')
+    INSERT INTO FUNCTION file('${DIR}/v.orc', ORC) SELECT n, v FROM file('${DIR}/unshredded.parquet', Parquet, 'n UInt64, v Tuple(metadata String, value String)') WHERE n < 10
         SETTINGS output_format_orc_string_as_string = 0;
     INSERT INTO FUNCTION file('${DIR}/arr.parquet', Parquet)
     SELECT number AS n, if(number % 2 = 0, ('{\"arr\": [' || toString(number) || ', 1]}')::JSON(arr Array(Int8))::Dynamic, ('{\"arr\": \"[' || toString(number) || ', 2]\"}')::JSON(arr String)::Dynamic) AS v

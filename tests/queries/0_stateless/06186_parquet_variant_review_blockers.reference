@@ -1,0 +1,24 @@
+-- Variant members of a temporal or decimal type are read back into their own arm
+2024-01-02	Date
+2024-01-02 03:04:05	DateTime(\'UTC\')
+1.25	Decimal(9, 2)
+x	String
+-- A declared path with an empty key
+1
+-- A named tuple of unnamed tuples in the residual value
+{"a":1,"t":{"x":[2]}}
+1	((2))
+-- A time outside of the time of day is not a VARIANT time
+-- Scalars without a valid shredded representation stay in the residual value
+x	String
+d.metadata	BYTE_ARRAY
+d.value	BYTE_ARRAY
+2024-01-01 00:00:00.000000	DateTime64(6, \'UTC\')
+2024-01-02 00:00:00.000000	DateTime64(6, \'UTC\')
+d.metadata	BYTE_ARRAY
+d.value	BYTE_ARRAY
+{"a":"2024-01-01 00:00:00.000000","b":"x","c":1}
+j.metadata	BYTE_ARRAY
+j.typed_value.c.typed_value	INT64
+j.typed_value.c.value	BYTE_ARRAY
+j.value	BYTE_ARRAY

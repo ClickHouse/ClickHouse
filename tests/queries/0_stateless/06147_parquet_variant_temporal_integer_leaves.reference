@@ -1,0 +1,16 @@
+-- An integer next to a Date leaf
+1970-01-02	1
+1970-01-03	1
+42	0
+-- A date next to an integer leaf
+1	Int64
+2	Int64
+2024-01-01	Date32
+-- A DateTime next to an integer leaf
+1	Int64
+2	Int64
+2024-01-01 00:00:00.000000	DateTime64(6, \'UTC\')
+-- An integer next to a nested Date leaf
+{"x":"1970-01-02"}
+{"x":"1970-01-03"}
+{"x":42}

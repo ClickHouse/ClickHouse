@@ -1,0 +1,12 @@
+-- Inferred shredding
+{"":{"":{"":42}}}
+{"":{"d":3}}
+{"a":{"":1}}
+{"b":{"":{"c":2}}}
+{"x":"y"}
+-- One shredded path with an empty key
+{"a":{"":1}}
+{"a":{"":2}}
+-- Shared data next to a declared typed path
+{"":{"":{"":42}},"a":1}
+{"a":2,"b":{"":3}}
