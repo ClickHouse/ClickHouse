@@ -11,6 +11,7 @@
 #include <QueryPipeline/BlockIO.h>
 #include <base/coverage.h>
 
+#include <ctime>
 #include <string>
 #include <vector>
 
@@ -26,8 +27,7 @@ void collectAndInsertCoverage(
 {
     if (name_refs.empty())
     {
-        auto msg = fmt::format("CoverageCollection: No covered counters for test '{}', skipping", test_name);
-        LOG_INFO(getLogger("CoverageCollection"), "{}", msg);
+        LOG_INFO(getLogger("CoverageCollection"), "No covered counters for test '{}', skipping", test_name);
         return;
     }
 
@@ -54,11 +54,15 @@ void collectAndInsertCoverage(
         "INSERT INTO system.coverage_log"
         " (time, test_name, file, line_start, line_end, min_depth, branch_flag)"
         " VALUES ", query_buf);
+    /// The query runs without a user, so its data may contain only literals.
+    const time_t now = time(nullptr);
     for (size_t i = 0; i < files.size(); ++i)
     {
         if (i > 0)
             writeChar(',', query_buf);
-        writeString("(now(),", query_buf);
+        writeChar('(', query_buf);
+        writeIntText(static_cast<UInt64>(now), query_buf);
+        writeChar(',', query_buf);
         writeQuotedString(test_name, query_buf);
         writeChar(',', query_buf);
         writeQuotedString(files[i], query_buf);
