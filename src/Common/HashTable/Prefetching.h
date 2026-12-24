@@ -42,6 +42,8 @@ public:
 
     static constexpr size_t getInitialLookAheadValue() { return min_look_ahead_value; }
 
+    static constexpr size_t getMaxLookAheadValue() { return max_look_ahead_value; }
+
     static constexpr size_t iterationsToMeasure() { return iterations_to_measure; }
 
 private:
@@ -51,6 +53,16 @@ private:
 
     Stopwatch watch;
 };
+
+/// On aarch64 the address is kept in a register: otherwise clang folds a part of the index scaling into the prefetch
+/// (`prfm pldl1keep, [x9, x8, lsl #3]`), and on Neoverse V1 that form is slower than no prefetch at all.
+ALWAYS_INLINE inline void prefetchAddress(const void * address)
+{
+#if defined(__aarch64__)
+    __asm__("" : "+r"(address));
+#endif
+    __builtin_prefetch(address);
+}
 
 /// `min_bytes_for_prefetch` marks where a hash table whose cells carry an aggregate-state pointer
 /// stops fitting in caches. What decides how many lookups miss is the number of cells - one random
@@ -73,6 +85,20 @@ size_t minBytesForPrefetch(size_t min_bytes_for_prefetch)
 
         return min_bytes_for_prefetch * sizeof(Cell) / mapped_cell_size;
     }
+}
+
+/// The size compared with `minBytesForPrefetch`. A two-level table allocates all its buckets up front, so until one
+/// grows its buffer is a constant; count its keys instead, as the smallest table that holds them at load factor 1/2.
+template <typename Table>
+size_t bytesForPrefetch(const Table & table)
+{
+    const size_t buffer_bytes = table.getBufferSizeInBytes();
+    if constexpr (requires { Table::NUM_BUCKETS; Table::Impl::initial_buffer_bytes; })
+    {
+        if (buffer_bytes == Table::NUM_BUCKETS * Table::Impl::initial_buffer_bytes)
+            return std::min(buffer_bytes, 2 * table.size() * sizeof(typename Table::cell_type));
+    }
+    return buffer_bytes;
 }
 
 }
