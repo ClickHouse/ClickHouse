@@ -22,7 +22,12 @@
 #include <csetjmp>
 #endif
 
-#if !defined(CLICKHOUSE_PARSER_MINIMAL_BUILD)
+/// Windows has neither `ucontext_t` nor `siginfo_t`: it reports faults through Structured
+/// Exception Handling rather than signals, so the parts of this interface that take a signal
+/// context are declared only where signals exist. Capturing the *current* stack is portable and
+/// stays available - only the "reconstruct the stack of a faulting thread from its signal
+/// context" entry points are gone.
+#if !defined(OS_WINDOWS) && !defined(CLICKHOUSE_PARSER_MINIMAL_BUILD)
 #ifdef OS_DARWIN
 // ucontext is not available without _XOPEN_SOURCE
 #   pragma clang diagnostic ignored "-Wreserved-id-macro"
@@ -98,9 +103,9 @@ public:
     /// NO_INLINE to get correct line of StackTrace() caller in captured stack trace
     NO_INLINE StackTrace();
 
+#if !defined(OS_WINDOWS) && !defined(CLICKHOUSE_PARSER_MINIMAL_BUILD)
     /// Tries to capture stack trace. Fallbacks on parsing caller address from
     /// signal context if no stack trace could be captured
-#if !defined(CLICKHOUSE_PARSER_MINIMAL_BUILD)
     explicit StackTrace(const ucontext_t & signal_context);
 #endif
 
@@ -141,10 +146,10 @@ public:
         SuspendedThread(const SuspendedThread &) = delete;
         SuspendedThread & operator=(const SuspendedThread &) = delete;
 
-        bool isSuspended() const { return suspended; }
+        [[nodiscard]] bool isSuspended() const { return suspended; }
 
         /// Frame-pointer walk from the stopped thread's registers. Empty if the registers cannot be read.
-        StackTrace captureStackTrace() const;
+        [[nodiscard]] StackTrace captureStackTrace() const;
 
     private:
         ThreadHandle handle;
@@ -152,10 +157,10 @@ public:
     };
 #endif
 
-    constexpr size_t getSize() const { return size; }
-    constexpr size_t getOffset() const { return offset; }
-    const FramePointers & getFramePointers() const { return frame_pointers; }
-    std::string toString() const;
+    [[nodiscard]] constexpr size_t getSize() const { return size; }
+    [[nodiscard]] constexpr size_t getOffset() const { return offset; }
+    [[nodiscard]] const FramePointers & getFramePointers() const { return frame_pointers; }
+    [[nodiscard]] std::string toString() const;
 
     static std::string toString(void * const * frame_pointers, size_t offset, size_t size);
     static void dropCache();
@@ -227,7 +232,7 @@ protected:
     FramePointers frame_pointers{};
 };
 
-#if !defined(CLICKHOUSE_PARSER_MINIMAL_BUILD)
+#if !defined(OS_WINDOWS) && !defined(CLICKHOUSE_PARSER_MINIMAL_BUILD)
 std::string signalToErrorMessage(int sig, const siginfo_t & info, const ucontext_t & context);
 
 std::optional<UInt64> getFaultAddress(int sig, const siginfo_t & info);
@@ -237,7 +242,10 @@ std::string getSignalCodeDescription(int sig, int si_code);
 
 /// Special handling for errors during asynchronous stack unwinding,
 /// Which is used in Query Profiler
+/// The recovery path for a fault taken *while* unwinding: the signal handler
+/// `siglongjmp`s back here. Both halves are POSIX-signal machinery, and their only users -
+/// `QueryProfiler` and `SignalHandlers` - are not built on Windows either.
+#if !defined(OS_WINDOWS) && !defined(CLICKHOUSE_PARSER_MINIMAL_BUILD)
 extern thread_local bool asynchronous_stack_unwinding;
-#if !defined(CLICKHOUSE_PARSER_MINIMAL_BUILD)
 extern thread_local sigjmp_buf asynchronous_stack_unwinding_signal_jump_buffer;
 #endif

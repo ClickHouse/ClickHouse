@@ -76,6 +76,8 @@ ALTER TABLE system.session_log_1
 * `certificate_issuer` ([LowCardinality(String)](/ja/reference/data-types/lowcardinality)) — TLS クライアント証明書の発行者。証明書が提示されていない場合は空です。
 * `certificate_not_before` ([Nullable(DateTime64(0, &#39;UTC&#39;))](/ja/reference/data-types/nullable)) — TLS クライアント証明書が有効になる時刻。証明書が提示されていない場合は NULL です。
 * `certificate_not_after` ([Nullable(DateTime64(0, &#39;UTC&#39;))](/ja/reference/data-types/nullable)) — TLS クライアント証明書の有効期限が切れる時刻。証明書が提示されていない場合は NULL です。
+* `tls_sni` ([LowCardinality(String)](/ja/reference/data-types/lowcardinality)) — TLS ハンドシェイクの Server Name Indication (SNI) 拡張でクライアントが要求したサーバー名。クライアントがサーバーへの接続先としてどのホスト名を指定したかを示します。接続がセキュアでない場合、またはクライアントが SNI を送信しなかった場合は空です。
+* `http_host` ([LowCardinality(String)](/ja/reference/data-types/lowcardinality)) — ログインに使用された HTTPリクエストの HTTP ヘッダー `Host`。クライアントがサーバーへの接続先としてどのホスト名 (および場合によってはポート) を指定したかを示します。HTTP 経由のログインでない場合は空です。
 
 ## 例 {#example}
 

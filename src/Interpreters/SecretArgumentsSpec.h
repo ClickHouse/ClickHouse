@@ -27,6 +27,8 @@ struct SecretArgumentsSpec
     /// Keys of a dictionary `SOURCE(...)` whose value is only partly secret, with the masker that rewrites the
     /// formatted value in place and returns whether anything was masked.
     std::unordered_map<String, std::function<bool(String &)>> partial = {};
+    /// Keys of a dictionary `SOURCE(...)` whose value is secret, for a family of keys that `secret_keys` cannot list.
+    std::function<bool(const String &)> is_secret_source_key = {};
     /// Settings of the engine's `SETTINGS` clause whose value is secret, with the SQL text that hides the value
     /// (`nullopt`: nothing to hide in it).
     std::unordered_map<String, std::function<std::optional<String>(const Field &)>> secret_settings = {};
@@ -39,6 +41,12 @@ struct SecretArgumentsSpec
     /// `custom` reads interleaved named and positional arguments itself (`bigquery`), so the generic rules are
     /// not applied: a positional after a named argument and the value of a key that is not a literal are hidden.
     bool custom_reads_named_arguments = false;
+    /// Keys of a named collection that choose where its stored credentials are sent. Supplying one requires
+    /// `SHOW NAMED COLLECTIONS SECRETS` on the collection, even if the collection does not store it.
+    std::vector<String> destination_keys = {};
+    /// SQL added to a dictionary source over a collection that stores one of these keys requires `SHOW NAMED COLLECTIONS SECRETS`.
+    std::vector<String> data_keys = {};
+    bool applies_dictionary_settings = false;
 
     bool hasArgumentSecrets() const
     {
