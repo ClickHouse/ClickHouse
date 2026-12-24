@@ -44,9 +44,8 @@
 #include <Analyzer/Passes/OptimizeDateOrDateTimeConverterWithPreimagePass.h>
 #include <Analyzer/Passes/OptimizeGroupByFunctionKeysPass.h>
 #include <Analyzer/Passes/OptimizeGroupByInjectiveFunctionsPass.h>
-#include <Analyzer/Passes/OptimizeLimitByFunctionKeysPass.h>
+#include <Analyzer/Passes/OptimizeLimitAndOrderByFunctionKeysPass.h>
 #include <Analyzer/Passes/OptimizeRedundantFunctionsInOrderByPass.h>
-#include <Analyzer/Passes/OrderByLimitByDuplicateEliminationPass.h>
 #include <Analyzer/Passes/OrderByTupleEliminationPass.h>
 #include <Analyzer/Passes/PruneArrayJoinColumnsPass.h>
 #include <Analyzer/Passes/QueryAnalysisPass.h>
@@ -358,9 +357,7 @@ void addQueryTreePasses(
 
     manager.addPass(std::make_unique<OrderByTupleEliminationPass>());
 
-    manager.addPass(std::make_unique<OptimizeLimitByFunctionKeysPass>());
-
-    manager.addPass(std::make_unique<OrderByLimitByDuplicateEliminationPass>());
+    manager.addPass(std::make_unique<OptimizeLimitAndOrderByFunctionKeysPass>());
 
     manager.addPass(std::make_unique<TruncateOrderByAfterGroupByKeysPass>());
 
