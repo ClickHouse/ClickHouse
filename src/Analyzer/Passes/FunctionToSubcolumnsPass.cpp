@@ -1796,15 +1796,17 @@ private:
         }
     }
 
+    /// WHERE, PREWHERE, HAVING, QUALIFY and JOIN ON of an outer query can be pushed down to this query.
     /// A view body is analyzed apart from the query that reads it, so its outer filter is unknown here.
-    bool isBelowOuterFilter() const
+    [[nodiscard]] bool isBelowOuterFilter() const
     {
         if (getContext()->isViewInnerQuery())
             return true;
         for (size_t i = 0; i + 1 < query_nodes.size(); ++i)
         {
             const auto & outer_query = query_nodes[i]->as<const QueryNode &>();
-            if (outer_query.hasWhere() || outer_query.hasPrewhere())
+            if (outer_query.hasWhere() || outer_query.hasPrewhere() || outer_query.hasHaving() || outer_query.hasQualify()
+                || outer_query.getJoinTree().getNodeType() == QueryTreeNodeType::JOIN)
                 return true;
         }
         return false;

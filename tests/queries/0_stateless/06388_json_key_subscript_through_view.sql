@@ -24,6 +24,9 @@ SELECT count() FROM v_json_key_subscript WHERE k = 42 SETTINGS force_primary_key
 SELECT count() FROM (SELECT j['k'] AS k FROM t_json_key_subscript) WHERE k = 42 SETTINGS force_primary_key = 1;
 WITH s AS (SELECT j['k'] AS k FROM t_json_key_subscript) SELECT count() FROM s WHERE k = 42 SETTINGS force_primary_key = 1;
 SELECT count() FROM (SELECT k, count() FROM (SELECT j['k'] AS k FROM t_json_key_subscript) GROUP BY k) WHERE k = 42 SETTINGS force_primary_key = 1;
+SELECT k FROM (SELECT j['k'] AS k FROM t_json_key_subscript) HAVING k = 42 SETTINGS force_primary_key = 1;
+SELECT k FROM (SELECT j['k'] AS k FROM t_json_key_subscript) QUALIFY k = 42 SETTINGS force_primary_key = 1;
+SELECT count() FROM (SELECT j['k'] AS k FROM t_json_key_subscript) AS a INNER JOIN numbers(100) AS b ON a.k = b.number AND a.k = 42 SETTINGS force_primary_key = 1;
 SELECT count() FROM v_json_key_subscript WHERE i = 42 SETTINGS force_data_skipping_indices = 'idx_i';
 SELECT count() FROM v_json_key_subscript WHERE p = 3 SETTINGS force_index_by_date = 1;
 
@@ -41,6 +44,6 @@ INSERT INTO t_json_key_subscript_output SELECT number, concat('{"k":', toString(
 -- A key path used only for output, with no outer filter, still reads its subcolumn and not the whole JSON
 SELECT sum(j['k']) FROM t_json_key_subscript_output SETTINGS max_bytes_to_read = 100000;
 SELECT sum(k) FROM (SELECT j['k'] AS k FROM t_json_key_subscript_output) SETTINGS max_bytes_to_read = 100000;
-SELECT sum(k) FROM (SELECT id, j['k'] AS k FROM t_json_key_subscript_output) AS a INNER JOIN numbers(10) AS b ON a.id = b.number SETTINGS max_bytes_to_read = 100000;
+SELECT sum(k) FROM (SELECT j['k'] AS k FROM t_json_key_subscript_output) ARRAY JOIN range(k % 3 + 1) AS n SETTINGS max_bytes_to_read = 100000;
 
 DROP TABLE t_json_key_subscript_output;
