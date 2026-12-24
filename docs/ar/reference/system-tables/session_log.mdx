@@ -4,7 +4,7 @@ description: 'جدول نظامي يتضمن معلومات عن جميع أحد
 keywords: ['جدول نظامي', 'session_log']
 slug: /operations/system-tables/session_log
 title: 'system.session_log'
-doc_type: 'مرجع'
+doc_type: 'reference'
 ---
 
 import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
@@ -76,6 +76,8 @@ ALTER TABLE system.session_log_1
 * `certificate_issuer` ([LowCardinality(String)](/ar/reference/data-types/lowcardinality)) — الجهة المُصدِرة لشهادة عميل TLS. تكون فارغة إذا لم تُقدَّم أي شهادة.
 * `certificate_not_before` ([Nullable(DateTime64(0, &#39;UTC&#39;))](/ar/reference/data-types/nullable)) — الوقت الذي تبدأ منه صلاحية شهادة عميل TLS. تكون NULL إذا لم تُقدَّم أي شهادة.
 * `certificate_not_after` ([Nullable(DateTime64(0, &#39;UTC&#39;))](/ar/reference/data-types/nullable)) — الوقت الذي تنتهي بعده صلاحية شهادة عميل TLS. تكون NULL إذا لم تُقدَّم أي شهادة.
+* `tls_sni` ([LowCardinality(String)](/ar/reference/data-types/lowcardinality)) — اسم الخادم الذي طلبه العميل في إضافة Server Name Indication (SNI) ضمن مصافحة TLS، ويوضّح اسم المضيف الذي استخدمه العميل لمخاطبة الخادم. يكون فارغًا إذا لم يكن الاتصال آمنًا أو لم يرسل العميل SNI.
+* `http_host` ([LowCardinality(String)](/ar/reference/data-types/lowcardinality)) — ترويسة HTTP `Host` في طلب HTTP الذي سُجِّل الدخول عبره، وتوضّح اسم المضيف (وربما المنفذ) الذي استخدمه العميل لمخاطبة الخادم. تكون فارغة إذا لم يُسجَّل الدخول عبر HTTP.
 
 ## مثال {#example}
 
