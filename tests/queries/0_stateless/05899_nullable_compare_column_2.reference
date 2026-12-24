@@ -1,0 +1,30 @@
+sort f ASC NULLS FIRST	1
+sort f ASC NULLS FIRST, number	1
+sort f ASC NULLS LAST	1
+sort f ASC NULLS LAST, number	1
+sort f DESC NULLS FIRST	1
+sort f DESC NULLS FIRST, number	1
+sort f DESC NULLS LAST	1
+sort f DESC NULLS LAST, number	1
+sort null threshold	1
+sort null threshold, number	1
+sort s ASC NULLS FIRST	1
+sort s ASC NULLS FIRST, number	1
+sort s ASC NULLS LAST	1
+sort s ASC NULLS LAST, number	1
+sort s DESC NULLS FIRST	1
+sort s DESC NULLS FIRST, number	1
+sort s DESC NULLS LAST	1
+sort s DESC NULLS LAST, number	1
+sort u ASC NULLS FIRST	1
+sort u ASC NULLS FIRST, number	1
+sort u ASC NULLS LAST	1
+sort u ASC NULLS LAST, number	1
+sort u DESC NULLS FIRST	1
+sort u DESC NULLS FIRST, number	1
+sort u DESC NULLS LAST	1
+sort u DESC NULLS LAST, number	1
+sort u number % 8 = 7, ASC NULLS FIRST	1
+sort u number % 8 = 7, ASC NULLS LAST	1
+sort u number % 8 = 7, DESC NULLS FIRST	1
+sort u number % 8 = 7, DESC NULLS LAST	1
