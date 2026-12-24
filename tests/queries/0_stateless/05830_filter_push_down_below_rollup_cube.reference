@@ -116,6 +116,9 @@ not pushed: a key from a function that can throw below a join
 not pushed: a float key
 0	2
 0	2
+not pushed: a function below the aggregation that depends on its block
+3	2
+3	2
 not pushed: a condition that can throw on a constant key
 not pushed: a filter with side effects
 Condition: true

@@ -105,6 +105,11 @@ SELECT k, count() FROM t_rollup_filter_zero GROUP BY ROLLUP(k) HAVING 1 / k > 0 
 SELECT k, count() FROM t_rollup_filter_zero GROUP BY CUBE(k) HAVING 1 / k > 0 ORDER BY ALL;
 DROP TABLE t_rollup_filter_zero;
 
+SELECT 'not pushed: a function below the aggregation that depends on its block';
+-- a copy leaves 1 row in the block, and blockSize() - 1 is a zero divisor
+SELECT number + 1 AS k, sum(intDiv(10, blockSize() - 1)) FROM numbers(5) GROUP BY ROLLUP(k) HAVING k = 3 ORDER BY ALL SETTINGS max_threads = 1;
+SELECT number + 1 AS k, sum(intDiv(10, blockSize() - 1)) FROM numbers(5) GROUP BY CUBE(k) HAVING k = 3 ORDER BY ALL SETTINGS max_threads = 1;
+
 SELECT 'not pushed: a condition that can throw on a constant key';
 -- below the aggregation the key is a constant, and its folding does not short-circuit
 SELECT k, count() AS c FROM (SELECT toInt64(1) AS k FROM numbers(10)) GROUP BY ROLLUP(k) HAVING k != 1 AND intDiv(10, k - 1) > 0 ORDER BY ALL;
