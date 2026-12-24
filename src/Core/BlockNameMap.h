@@ -1,14 +1,16 @@
 #pragma once
 
-#include <base/StringViewHash.h>
-#include <sparsehash/dense_hash_map>
+#include <string_view>
+
+#include <Common/AbslFlatHashMap.h>
 
 namespace DB
 {
 
 class Block;
 
-using BlockNameMap = ::google::dense_hash_map<std::string_view, size_t, StringViewHash>;
+/// The positions of the columns by their names. The names are not owned by the map.
+using BlockNameMap = AbslFlatHashMap<std::string_view, size_t>;
 
 BlockNameMap getNamesToIndexesMap(const Block & block);
 
