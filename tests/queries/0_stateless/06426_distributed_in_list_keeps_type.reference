@@ -10,6 +10,7 @@
 6	6
 6	6
 10	2
+10	2
 6	6
 6	6
 6
@@ -43,3 +44,6 @@ WHERE __table1.i32 NOT IN _CAST((1, 2, -1), \'Tuple(Int32, Int32, Int32)\')
 WHERE __table1.i64 IN (0, 255, 256, 65535, 65536, 4294967295, 4294967296, 18446744073709551615, -1, -128, -129, -32768, -32769, -2147483648, -2147483649, -9223372036854775808, 1.5, true, NULL)
 WHERE (__table1.i64, __table1.lc) IN ((1, \'a\'), (-300, \'b\'))
 WHERE __table1.e IN (\'b\', \'c\')
+WHERE __table1.e IN (\'a\', \'b\', \'d\')
+WHERE __table1.e NOT IN (\'a\', \'b\', \'d\')
+WHERE toString(__table1.e) IN (\'a\', \'b\', \'d\')

@@ -1550,6 +1550,17 @@ static AddComparisonFilterResult addComparisonFilter(
 using IndexedNode = std::pair<size_t, QueryTreeNodePtr>;
 using IndexedNodes = std::vector<IndexedNode>;
 
+/// The type of an `Enum` is its whole definition, so its value goes to a list by name.
+static std::pair<Field, DataTypePtr> getListElement(const ConstantNode & constant, const DataTypePtr & expression_type)
+{
+    const auto expression = removeNullable(removeLowCardinality(expression_type));
+    const auto constant_type = removeNullable(removeLowCardinality(constant.getResultType()));
+    const auto * enum_type = dynamic_cast<const IDataTypeEnum *>(constant_type.get());
+    if (enum_type && (isStringOrFixedString(expression) || expression->equals(*constant_type)))
+        return {enum_type->castToName(constant.getValue()), make_intrusive<DataTypeString>()};
+    return {constant.getValue(), constant.getResultType()};
+}
+
 /// Convert surviving notEquals chains to NOT IN when the chain is long enough.
 /// Output is appended to `output` with original indices for deterministic sorting.
 static void convertNotEqualsChainToNotIn(
@@ -1607,13 +1618,17 @@ static void convertNotEqualsChainToNotIn(
                 chassert(literal);
             }
 
-            args.push_back(literal->getValue());
-            tuple_element_types.push_back(literal->getResultType());
-
             /// The set converts each element to the expression's type, while the comparison it
             /// replaces is evaluated in the wider of the two: a lossy conversion makes them disagree.
             if (!tryConvertToColumnType(literal, expr_type, context))
                 all_constants_convert_losslessly = false;
+
+            if (all_constants_convert_losslessly)
+            {
+                auto [value, type] = getListElement(*literal, expr_type);
+                args.push_back(std::move(value));
+                tuple_element_types.push_back(std::move(type));
+            }
         }
 
         if (!all_constants_convert_losslessly)
@@ -3903,9 +3918,6 @@ private:
                     chassert(literal);
                 }
 
-                args.push_back(literal->getValue());
-                tuple_element_types.push_back(literal->getResultType());
-
                 /// The set converts each element to the expression's type, while the comparison it
                 /// replaces is evaluated in the wider of the two: a lossy conversion makes them disagree.
                 /// A NULL constant is excluded above, so it never reaches this check.
@@ -3914,6 +3926,13 @@ private:
 
                 if (anyInTypeTree(*literal->getResultType(), loses_type_in_field))
                     all_constants_convert_losslessly = false;
+
+                if (all_constants_convert_losslessly)
+                {
+                    auto [value, type] = getListElement(*literal, expr_type);
+                    args.push_back(std::move(value));
+                    tuple_element_types.push_back(std::move(type));
+                }
             }
 
             if (!all_constants_convert_losslessly)
