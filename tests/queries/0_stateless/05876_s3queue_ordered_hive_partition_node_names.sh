@@ -242,4 +242,26 @@ upload "${P}/b/a.csv" 83
 flush qh 'b/a.csv'
 show qh
 
-$CLICKHOUSE_CLIENT -q "DROP TABLE dst_qa; DROP TABLE dst_qb; DROP TABLE dst_qc; DROP TABLE dst_qd; DROP TABLE dst_qe; DROP TABLE dst_qf; DROP TABLE dst_qg; DROP TABLE dst_qh;"
+# In `z"/p=a` older versions found no hive part, in `a/p=a` they found `p=a`: these are two partitions.
+echo "A double quote before the hive part"
+P="${CLICKHOUSE_DATABASE}_05876_qi"
+KI="/clickhouse/${CLICKHOUSE_DATABASE}/05876_qi"
+create_queue qi
+$CLICKHOUSE_CLIENT -q "
+    INSERT INTO system.zookeeper (path, name, value) SELECT '${KI}', 'processed',
+        format('{{\"file_path\":{},\"last_processed_timestamp\":0,\"last_exception\":\"\",\"retries\":0,\"processor_id\":\"\"}}',
+            toJSONString('${P}/z\"/p=a/a.csv'));
+"
+upload "${P}/z\"/p=a/a.csv" 90
+flush qi 'z"/p=a/a.csv'
+create_mv qi
+upload "${P}/a/p=a/a.csv" 91
+flush qi 'a/p=a/a.csv'
+$CLICKHOUSE_CLIENT -q "DROP TABLE mv_qi SYNC; DETACH TABLE qi SYNC; ATTACH TABLE qi;"
+create_mv qi
+flush qi 'z"/p=a/a.csv'
+upload "${P}/a/p=a/b.csv" 92
+flush qi 'a/p=a/b.csv'
+show qi
+
+$CLICKHOUSE_CLIENT -q "DROP TABLE dst_qa; DROP TABLE dst_qb; DROP TABLE dst_qc; DROP TABLE dst_qd; DROP TABLE dst_qe; DROP TABLE dst_qf; DROP TABLE dst_qg; DROP TABLE dst_qh; DROP TABLE dst_qi;"

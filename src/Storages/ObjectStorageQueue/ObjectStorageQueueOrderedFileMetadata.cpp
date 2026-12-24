@@ -163,11 +163,11 @@ namespace
 
     bool isSameHivePartition(const std::string & file_path, const std::string & stored_path)
     {
-        return !stored_path.empty() && findLiteralHivePart(stored_path) == findLiteralHivePart(file_path);
+        return !stored_path.empty() && getHivePartNodeName(stored_path) == getHivePartNodeName(file_path);
     }
 
-    /// Re-keys partition node values by the hive part they belong to, keeping a value only if its own partition's node holds it.
-    std::unordered_map<std::string, std::string> getMaxProcessedFileByHivePart(
+    /// Re-keys partition node values by the node name of their partition, keeping a value only if its own partition's node holds it.
+    std::unordered_map<std::string, std::string> getMaxProcessedFileByHivePartition(
         const std::unordered_map<std::string, std::string> & max_processed_file_by_node_name)
     {
         std::unordered_map<std::string, std::string> result;
@@ -175,9 +175,10 @@ namespace
         {
             if (file_path.empty())
                 continue;
-            if (node_name != getHivePart(file_path) && node_name != getHivePartNodeName(file_path))
+            auto own_node_name = getHivePartNodeName(file_path);
+            if (node_name != own_node_name && node_name != getHivePart(file_path))
                 continue;
-            auto & max_processed_file = result[std::string(findLiteralHivePart(file_path))];
+            auto & max_processed_file = result[std::move(own_node_name)];
             if (max_processed_file < file_path)
                 max_processed_file = file_path;
         }
@@ -1343,7 +1344,7 @@ void ObjectStorageQueueOrderedFileMetadata::filterOutProcessedAndFailed(
         relevant_buckets.insert(0);
     }
 
-    /// When partitioning is not used, consider PartitionKey an empty string; in HIVE mode it is the literal hive part.
+    /// When partitioning is not used, consider PartitionKey an empty string.
     using PartitionKey = std::string;
     std::map<Bucket, std::unordered_map<PartitionKey, std::string>> last_processed_file_map;
 
@@ -1359,7 +1360,7 @@ void ObjectStorageQueueOrderedFileMetadata::filterOutProcessedAndFailed(
             if (getMaxProcessedFilesByPartition(max_processed_files, processed_node_path, log_, zookeeper_name_))
             {
                 if (partitioning_mode == ObjectStorageQueuePartitioningMode::HIVE)
-                    max_processed_files = getMaxProcessedFileByHivePart(max_processed_files);
+                    max_processed_files = getMaxProcessedFileByHivePartition(max_processed_files);
                 last_processed_file_map[bucket] = std::move(max_processed_files);
             }
         }
@@ -1387,9 +1388,7 @@ void ObjectStorageQueueOrderedFileMetadata::filterOutProcessedAndFailed(
         {
             if (hasPartitioningMode(partitioning_mode))
             {
-                auto partition_key = partitioning_mode == ObjectStorageQueuePartitioningMode::HIVE
-                    ? std::string(findLiteralHivePart(path))
-                    : getPartitionKey(path, partitioning_mode, parser);
+                auto partition_key = getPartitionNodeName(path, partitioning_mode, parser);
                 auto max_processed_file = last_processed_file_map[bucket].find(partition_key);
                 if (max_processed_file != last_processed_file_map[bucket].end()
                     && path <= max_processed_file->second)

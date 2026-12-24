@@ -49,3 +49,7 @@ bucket node	a=1/a.csv
 ___82229df4576ce808332ad449f84d46db	p=a"1/a.csv
 ___faa08ee8974537bfe4591e239e1cbc72	p=b"2/a.csv
 a=1	a=1/a.csv
+A double quote before the hive part
+[91,92]
+___f556855f6fff14aace6034e3ddbc68bb	z"/p=a/a.csv
+p=a	a/p=a/b.csv
