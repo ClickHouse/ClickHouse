@@ -34,9 +34,6 @@
 [submodule "contrib/thrift"]
 	path = contrib/thrift
 	url = https://github.com/ClickHouse/thrift
-[submodule "contrib/libxml2"]
-	path = contrib/libxml2
-	url = https://github.com/GNOME/libxml2
 [submodule "contrib/snappy"]
 	path = contrib/snappy
 	url = https://github.com/ClickHouse/snappy
@@ -122,9 +119,6 @@
 [submodule "contrib/s2geometry"]
 	path = contrib/s2geometry
 	url = https://github.com/ClickHouse/s2geometry
-[submodule "contrib/bzip2"]
-	path = contrib/bzip2
-	url = https://github.com/ClickHouse/bzip2
 [submodule "contrib/magic_enum"]
 	path = contrib/magic_enum
 	url = https://github.com/Neargye/magic_enum
@@ -228,9 +222,6 @@
 [submodule "contrib/SimSIMD"]
 	path = contrib/SimSIMD
 	url = https://github.com/ClickHouse/SimSIMD.git
-[submodule "contrib/FP16"]
-	path = contrib/FP16
-	url = https://github.com/Maratyszcza/FP16.git
 [submodule "contrib/pocketfft"]
 	path = contrib/pocketfft
 	url = https://github.com/mreineck/pocketfft.git

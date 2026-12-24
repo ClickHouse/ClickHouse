@@ -5,6 +5,7 @@
 #include <Core/Block.h>
 #include <Core/Field.h>
 #include <Core/ProtocolDefines.h>
+#include <Core/QueryPlanProtocolDefines.h>
 #include <DataTypes/DataTypeDate32.h>
 #include <DataTypes/DataTypeInterval.h>
 #include <DataTypes/DataTypeNullable.h>
@@ -60,7 +61,7 @@ static ITransformingStep::Traits getTraits(bool preserves_sorting)
 }
 
 static Block addWindowFunctionResultColumns(const Block & block,
-    VectorWithMemoryTracking<WindowFunctionDescription> window_functions)
+    const VectorWithMemoryTracking<WindowFunctionDescription> & window_functions)
 {
     auto result = block;
 

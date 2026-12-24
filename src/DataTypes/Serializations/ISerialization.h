@@ -264,6 +264,8 @@ public:
         double map_buckets_coefficient = 1.0;
         /// Minimum average map size to apply bucketing; if avg size is below this, a single bucket is used.
         size_t map_buckets_min_avg_size = 0;
+        /// In Compact parts, the SHARED typed paths of Object are stored separately if there are at most this many.
+        size_t max_shared_typed_paths_to_store_separately_in_compact_parts = 0;
         /// Type of MergeTree data part we serialize/deserialize data from if any.
         MergeTreeDataPartType data_part_type = MergeTreeDataPartType::Unknown;
 
@@ -328,6 +330,8 @@ public:
         size_t object_shared_data_buckets = 1;
         /// Target number of rows per chunk in ADVANCED_CHUNKED Object shared data serialization.
         size_t object_shared_data_target_chunk_rows = 8192;
+        /// The maximum number of shared data paths in the written statistics of Object, a default if not set.
+        std::optional<size_t> object_shared_data_max_paths_in_statistics;
         /// The maximum number of buckets that can be used for Map type with "with_buckets" serialization.
         size_t max_buckets_in_map = 1;
         /// Strategy for choosing the number of buckets in Map type with "with_buckets" serialization.
@@ -363,6 +367,8 @@ public:
         /// Serialization version of the typed shared data of Object. 0 is reserved, so the field is not value-initialized.
         MergeTreeObjectTypedSharedDataSerializationVersion object_typed_shared_data_serialization_version
             = MergeTreeObjectTypedSharedDataSerializationVersion::V1;
+        /// In Compact parts, the SHARED typed paths of Object are stored separately if there are at most this many.
+        size_t max_shared_typed_paths_to_store_separately_in_compact_parts = 0;
 
         /// Type of MergeTree data part we serialize data from if any.
         /// Some serializations may differ from type part for more optimal deserialization.
@@ -382,8 +388,16 @@ public:
         bool native_format = false;
         const FormatSettings * format_settings{};
 
-        /// Whether the stream contains statistics for `Dynamic`, `JSON`, and `Map`.
-        bool read_statistics = false;
+        /// Statistics of `Dynamic`, `JSON`, and `Map`.
+        enum class StatisticsMode
+        {
+            NONE, /// The stream contains no statistics.
+            SKIP, /// The stream contains statistics, but they are not needed.
+            READ, /// Read the statistics and attach them to the column.
+        };
+        StatisticsMode read_statistics = StatisticsMode::NONE;
+        /// The maximum number of shared data paths in the statistics of Object that the reader's table uses, a default if not set.
+        std::optional<size_t> object_shared_data_max_paths_in_statistics;
 
         /// Callback that should be called when new dynamic subcolumns are discovered during prefix deserialization.
         StreamCallback dynamic_subcolumns_callback;
@@ -539,9 +553,19 @@ public:
     virtual void serializeForHashCalculation(const IColumn & column, size_t row_num, WriteBuffer & ostr) const;
 
     /// `serializeForHashCalculation` of the rows from `begin` to `end`, stopping after the row that takes `ostr.count` to
-    /// `max_bytes` or past. Appends `ostr.count` after each row to `row_ends` and returns the row after the last one written.
+    /// `max_bytes` or past. Before each row, writes zero bytes until `ostr.count` is a multiple of `row_alignment`.
+    /// Appends `ostr.count` after each row to `row_ends` and returns the row after the last one written.
     [[nodiscard]] virtual size_t serializeRangeForHashCalculation(
-        const IColumn & column, size_t begin, size_t end, WriteBuffer & ostr, size_t max_bytes, PaddedPODArray<UInt64> & row_ends) const;
+        const IColumn & column,
+        size_t begin,
+        size_t end,
+        WriteBuffer & ostr,
+        size_t max_bytes,
+        size_t row_alignment,
+        PaddedPODArray<UInt64> & row_ends) const;
+
+    /// Writes zero bytes until `ostr.count` is a multiple of `row_alignment`, a power of two of at most 8.
+    static void alignRowForHashCalculation(WriteBuffer & ostr, size_t row_alignment);
 
     /** Text serialization with escaping but without quoting.
       */
@@ -621,6 +645,9 @@ public:
 
     static String getFileNameForStream(const NameAndTypePair & column, const SubstreamPath & path, const StreamFileNameSettings & settings);
     static String getFileNameForStream(const String & name_in_storage, const SubstreamPath & path, const StreamFileNameSettings & settings);
+
+    /// Whether the stream is the array sizes of a column of a `Nested`, which its columns share (named after the `Nested`).
+    static bool isPossibleOffsetsOfNested(const SubstreamPath & path);
 
     /// The part of a stream file name that depends on the column only. A part writer asks for the streams of
     /// one column for every granule, and makes this part once.
@@ -731,7 +758,7 @@ protected:
     /// the object.  The creator is invoked at most once and only on miss.
     static SerializationPtr pooled(UInt128 hash, absl::FunctionRef<ISerialization *()> creator);
 
-    void addSubstreamAndCallCallback(SubstreamPath & path, const StreamCallback & callback, Substream substream) const;
+    void addSubstreamAndCallCallback(SubstreamPath & path, const StreamCallback & callback, const Substream & substream) const;
 
     template <typename State, typename StatePtr>
     State * checkAndGetState(const StatePtr & state) const;

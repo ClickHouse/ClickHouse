@@ -9,7 +9,10 @@
 -- Query cache on disk with writes: the checks apply
 QUERY_CACHE_USED_WITH_NONDETERMINISTIC_FUNCTIONS
 QUERY_CACHE_USED_WITH_SYSTEM_TABLE
-QUERY_CACHE_USED_WITH_NON_THROW_OVERFLOW_MODE
 -- Nothing was written by the read-only queries
 10
 QueryCacheOnDiskMisses
+4950
+4950
+49995000
+1

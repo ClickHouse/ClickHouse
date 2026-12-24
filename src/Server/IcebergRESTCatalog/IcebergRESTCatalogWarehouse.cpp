@@ -146,7 +146,7 @@ WarehouseStorage createStorageImpl(ContextPtr context, const IcebergRESTCatalogW
     /// the request throttlers, then the per-endpoint `<s3><endpoint>` overrides.
     auto s3_settings = std::make_unique<S3Settings>();
     s3_settings->loadFromConfigForObjectStorage(
-        context->getConfigRef(), "s3", context->getSettingsRef(), url.uri.getScheme(), context->getSettingsRef()[Setting::s3_validate_request_settings]);
+        context->getConfigRefSlow(), "s3", context->getSettingsRef(), url.uri.getScheme(), context->getSettingsRef()[Setting::s3_validate_request_settings]);
     if (auto endpoint_settings = context->getStorageS3Settings().getSettings(url.uri.toString(), context->getUserName()))
     {
         s3_settings->auth_settings.updateIfChanged(endpoint_settings->auth_settings);

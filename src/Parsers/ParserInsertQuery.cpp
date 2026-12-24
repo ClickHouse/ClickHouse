@@ -59,7 +59,7 @@ bool ParserInsertQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
     ParserKeyword s_returning(Keyword::RETURNING);
     ParserToken s_lparen(TokenType::OpeningRoundBracket);
     ParserToken s_rparen(TokenType::ClosingRoundBracket);
-    ParserIdentifier name_p(true);
+    ParserIdentifier format_p;
     ParserList columns_p(std::make_unique<ParserInsertElement>(), std::make_unique<ParserToken>(TokenType::Comma), false);
     ParserFunction table_function_p{false, true};
     ParserStringLiteral infile_name_p;
@@ -159,15 +159,18 @@ bool ParserInsertQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
             return false;
     }
 
-    /// Check if file is a source of data.
+    /// Check if file is a source of data. Without a file name, `FROM infile ...` is a SELECT from a table named `infile`.
+    Pos before_from_infile = pos;
     if (s_from_infile.ignore(pos, expected))
     {
         /// Read file name to process it later
         if (!infile_name_p.parse(pos, infile, expected))
-            return false;
-
+        {
+            infile.reset();
+            pos = before_from_infile;
+        }
         /// Check for 'COMPRESSION' parameter (optional)
-        if (s_compression.ignore(pos, expected))
+        else if (s_compression.ignore(pos, expected))
         {
             /// Read compression name. Create parser for this purpose.
             ParserStringLiteral compression_p;
@@ -202,7 +205,7 @@ bool ParserInsertQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
     else if (s_format.ignore(pos, expected))
     {
         /// If FORMAT is defined, read format name
-        if (!name_p.parse(pos, format, expected))
+        if (!format_p.parse(pos, format, expected))
             return false;
 
         tryGetIdentifierNameInto(format, format_str);
@@ -248,7 +251,7 @@ bool ParserInsertQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
         }
 
         /// FORMAT section is expected if we have input() in SELECT part
-        if (s_format.ignore(pos, expected) && !name_p.parse(pos, format, expected))
+        if (s_format.ignore(pos, expected) && !format_p.parse(pos, format, expected))
             return false;
 
         tryGetIdentifierNameInto(format, format_str);
