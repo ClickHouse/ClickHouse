@@ -1,5 +1,6 @@
 #include <Interpreters/ExpressionContainsArrayJoin.h>
 
+#include <Analyzer/Resolve/FunctionCompositionRewrite.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
 #include <Parsers/ASTColumnsTransformers.h>
@@ -18,10 +19,13 @@ namespace
 
 bool expressionContainsArrayJoinImpl(const IAST & ast, UnorderedSetWithMemoryTracking<String> & visited_udfs);
 
-bool nameIsOrHidesArrayJoin(const String & name, UnorderedSetWithMemoryTracking<String> & visited_udfs)
+bool nameIsOrHidesArrayJoin(const String & name, bool can_be_udf, UnorderedSetWithMemoryTracking<String> & visited_udfs)
 {
     if (getFunctionCanonicalNameIfAny(name) == "arrayJoin")
         return true;
+
+    if (!can_be_udf)
+        return false;
 
     /// Each body is walked at most once, so that a cycle among them cannot make this recurse forever.
     auto udf_body = UserDefinedSQLFunctionFactory::instance().tryGet(name);
@@ -32,7 +36,9 @@ bool expressionContainsArrayJoinImpl(const IAST & ast, UnorderedSetWithMemoryTra
 {
     if (const auto * function = ast.as<ASTFunction>())
     {
-        if (nameIsOrHidesArrayJoin(function->name, visited_udfs))
+        /// A node written with operator syntax (such as the `f | g` composition) is never a call of a SQL UDF.
+        bool can_be_udf = canBeUserDefinedSQLFunctionCall(*function) && !isFunctionComposition(*function);
+        if (nameIsOrHidesArrayJoin(function->name, can_be_udf, visited_udfs))
             return true;
     }
 
@@ -40,7 +46,7 @@ bool expressionContainsArrayJoinImpl(const IAST & ast, UnorderedSetWithMemoryTra
     /// outside `children`, so a call written inside an `APPLY` is not reached by the walk below.
     if (const auto * apply = ast.as<ASTColumnsApplyTransformer>())
     {
-        if (!apply->func_name.empty() && nameIsOrHidesArrayJoin(apply->func_name, visited_udfs))
+        if (!apply->func_name.empty() && nameIsOrHidesArrayJoin(apply->func_name, /* can_be_udf = */ true, visited_udfs))
             return true;
         if (apply->lambda && expressionContainsArrayJoinImpl(*apply->lambda, visited_udfs))
             return true;

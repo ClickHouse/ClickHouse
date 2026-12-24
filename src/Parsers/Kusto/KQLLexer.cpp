@@ -2,11 +2,12 @@
 
 #include <Common/StringUtils.h>
 #include <base/arithmeticOverflow.h>
-#include <base/hex.h>
+#include <Common/Hex.h>
 
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <Common/VectorWithMemoryTracking.h>
 
 
 namespace DB
@@ -83,7 +84,7 @@ std::optional<Int64> kqlParseTimespanText(std::string_view text)
         text.remove_prefix(1);
     }
 
-    std::vector<std::string_view> parts;
+    VectorWithMemoryTracking<std::string_view> parts;
     size_t start = 0;
     for (size_t i = 0; i <= text.size(); ++i)
     {
@@ -210,9 +211,9 @@ const char * getKQLTokenName(KQLTokenType type)
     return "unknown token";
 }
 
-std::vector<KQLToken> KQLLexer::tokenize()
+VectorWithMemoryTracking<KQLToken> KQLLexer::tokenize()
 {
-    std::vector<KQLToken> tokens;
+    VectorWithMemoryTracking<KQLToken> tokens;
     while (true)
     {
         KQLToken token = nextToken();
@@ -657,7 +658,7 @@ KQLToken KQLLexer::lexString(const char * token_begin, char quote, bool verbatim
                 case 'u':
                 {
                     /// `\uXXXX`, encoded as UTF-8.
-                    if (pos + 4 > end)
+                    if (end - pos < 4)
                         return makeError(token_begin, "incomplete \\u escape in a string literal");
                     UInt32 code_point = 0;
                     for (int i = 0; i < 4; ++i)
