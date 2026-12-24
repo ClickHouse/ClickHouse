@@ -40,9 +40,13 @@ TEST(EnumReflection, NameOrDecimalValue)
     expectText(Code::Known, "Known");
     expectText(Poco::Net::HTTPResponse::HTTP_BAD_REQUEST, "400");
     expectText(Code::TransportFailure, "-195");
+
+    /// Intentionally use unnamed enum values to test the numeric fallback.
+    // NOLINTBEGIN(clang-analyzer-optin.core.EnumCastOutOfRange)
     expectText(static_cast<Code>(2), "2");
     expectText(static_cast<WideCode>(std::numeric_limits<uint64_t>::max()), "18446744073709551615");
     expectText(static_cast<ByteCode>(65), "65");
+    // NOLINTEND(clang-analyzer-optin.core.EnumCastOutOfRange)
 }
 
 TEST(EnumReflection, StringAlignment)
