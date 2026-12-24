@@ -169,6 +169,18 @@ def test_mysql_client(started_cluster):
     logging.debug(f"test_mysql_client code:{code} stdout:{stdout}, stderr:{stderr}")
     assert stdout.decode() == "\n".join(["1", "1", ""])
 
+    # A client that starts with another plugin is switched to `sha256_password`, whatever the user.
+    code, (stdout, stderr) = started_cluster.mysql_client_container.exec_run(
+        """
+        mysql --protocol tcp -h {host} -P {port} default -u user_with_double_sha1 --password=abacaba
+        --default-auth=caching_sha2_password -e "SELECT 1;"
+    """.format(
+            host=started_cluster.get_instance_ip("node"), port=server_port
+        ),
+        demux=True,
+    )
+    assert stdout.decode() == "\n".join(["1", "1", ""]), stderr
+
     code, (stdout, stderr) = started_cluster.mysql_client_container.exec_run(
         """
         mysql --protocol tcp -h {host} -P {port} default -u default --password=123
@@ -1298,9 +1310,11 @@ def test_mysqljs_client(started_cluster, nodejs_container):
         demux=True,
     )
     assert code == 1, stderr
-    # An uncaught error anywhere in the client also exits 1, so the exit code alone
-    # does not tell a refused password from a client that never reached the server.
-    assert b"Authentication failed" in (stderr or b""), stderr
+    # A wrong answer gets the same switch to `sha256_password` as an unknown user, and this client does not support it.
+    assert (
+        "MySQL is requesting the sha256_password authentication method, which is not supported."
+        in stderr.decode()
+    )
 
 
 def test_java_client_text(started_cluster, java_container):
