@@ -36,8 +36,8 @@ namespace DB::TimeSeriesTagsFunctionHelpers
 
 namespace
 {
-    /// Checks that the column's type is Array(Tuple(String, String)).
-    void checkTypeOfTagsArrayArgument(std::string_view function_name, const DataTypePtr & type, size_t argument_index)
+    /// Checks if a type is Array(Tuple(String, String)) or Map(String, String).
+    bool isTypeOfTagsArray(const DataTypePtr & type)
     {
         auto nested_type = removeNullableOrLowCardinalityNullable(type);
 
@@ -53,15 +53,21 @@ namespace
                     auto first_type = removeNullableOrLowCardinalityNullable(tuple_type->getElements()[0]);
                     auto second_type = removeNullableOrLowCardinalityNullable(tuple_type->getElements()[1]);
                     if (isStringOrFixedString(first_type) && isStringOrFixedString(second_type))
-                        return;
+                        return true;
                 }
             }
 
             if (isNothing(array_type->getNestedType()))
-                return;
+                return true;
         }
 
-        if (isNothing(nested_type))
+        return isNothing(nested_type);
+    }
+
+    /// Checks that the type is Array(Tuple(String, String)) or Map(String, String).
+    void checkTypeOfTagsArrayArgument(std::string_view function_name, const DataTypePtr & type, size_t argument_index)
+    {
+        if (isTypeOfTagsArray(type))
             return;
 
         throw Exception(
@@ -131,7 +137,7 @@ namespace
             {
                 const IColumn & tag_names = tuple_column->getColumn(0);
                 const IColumn & tag_values = tuple_column->getColumn(1);
-                const IColumn::Offsets & offsets = array_column->getOffsets();
+                IColumn::OffsetsView offsets = array_column->getOffsets();
                 bool tag_names_are_fixed_strings = isFixedStringColumn(tag_names);
                 bool tag_values_are_fixed_strings = isFixedStringColumn(tag_values);
                 for (size_t i = 0; i != num_rows; ++i)
@@ -242,10 +248,6 @@ namespace
     /// The function also removes tags with empty values.
     void sortTagsAndRemoveDuplicates(std::string_view function_name, VectorWithMemoryTracking<TagNamesAndValues> & tags_vector)
     {
-        auto less_by_tag_name = [](const std::pair<String, String> & left, const std::pair<String, String> & right)
-        {
-            return left.first < right.first;
-        };
         auto equal_by_tag_name = [](const std::pair<String, String> & left, const std::pair<String, String> & right)
         {
             return left.first == right.first;
@@ -263,7 +265,7 @@ namespace
             if (std::find_if(tags.begin(), tags.end(), is_tag_name_empty) != tags.end())
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "Function {} must not be called with an empty tag name", function_name);
 
-            std::sort(tags.begin(), tags.end(), less_by_tag_name);
+            std::sort(tags.begin(), tags.end());
             tags.erase(std::unique(tags.begin(), tags.end()), tags.end());
 
             /// A tag with an empty value means the tag is absent, so drop such tags before checking for
@@ -409,6 +411,52 @@ VectorWithMemoryTracking<Group> extractGroupFromArgument(std::string_view functi
     chassert(argument_index < arguments.size());
     const auto & column = *arguments[argument_index].column;
     return extractGroupFromColumn(function_name, argument_index, column, return_single_element_if_const_column);
+}
+
+
+void checkArgumentTypeForTagsArrayOrGroup(std::string_view function_name, const ColumnsWithTypeAndName & arguments, size_t argument_index)
+{
+    if (argument_index >= arguments.size())
+        throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH, "Function {} can't be called with {} arguments", function_name, arguments.size());
+
+    auto type = arguments[argument_index].type;
+
+    if (isUInt64(removeLowCardinality(type)) || isTypeOfTagsArray(type))
+        return;
+
+    throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Argument #{} of function {} has wrong type {}, it must be {}",
+                    argument_index + 1, function_name, type, "UInt64, Map(String, String) or Array(Tuple(String, String))");
+}
+
+
+void checkArgumentTypesForTagsArrayOrGroup(std::string_view function_name, const ColumnsWithTypeAndName & arguments, size_t first_argument_index, size_t second_argument_index)
+{
+    checkArgumentTypeForTagsArrayOrGroup(function_name, arguments, first_argument_index);
+    checkArgumentTypeForTagsArrayOrGroup(function_name, arguments, second_argument_index);
+
+    bool is_first_group = isUInt64(removeLowCardinality(arguments[first_argument_index].type));
+    bool is_second_group = isUInt64(removeLowCardinality(arguments[second_argument_index].type));
+    if (is_first_group == is_second_group)
+        return;
+
+    throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
+                    "Arguments #{} and #{} of function {} have types {} and {}, they must be either both groups or both sets of tags",
+                    first_argument_index + 1, second_argument_index + 1, function_name,
+                    arguments[first_argument_index].type, arguments[second_argument_index].type);
+}
+
+
+VectorWithMemoryTracking<TagNamesAndValuesPtr> extractTagsArrayFromArgument(std::string_view function_name, const ColumnsWithTypeAndName & arguments, size_t argument_index)
+{
+    chassert(argument_index < arguments.size());
+    const auto & column_tags_array = *arguments[argument_index].column;
+
+    VectorWithMemoryTracking<TagNamesAndValues> tags_vector;
+    tags_vector.resize(column_tags_array.size());
+    extractTagsArrayFromColumn(function_name, argument_index, column_tags_array, tags_vector, /* num_extra_tags = */ 0);
+
+    sortTagsAndRemoveDuplicates(function_name, tags_vector);
+    return makeTagsPtrVector(std::move(tags_vector));
 }
 
 

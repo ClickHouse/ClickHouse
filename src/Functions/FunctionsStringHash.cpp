@@ -12,25 +12,13 @@
 #include <functional>
 #include <tuple>
 #include <vector>
+#include <base/crc32c.h>
 #include <base/unaligned.h>
 
 #include <city.h>
 
-#if (defined(__PPC64__) || defined(__powerpc64__)) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
-#include <vec_crc32.h>
-#endif
-
-#if defined(__s390x__) && __BYTE_ORDER__==__ORDER_BIG_ENDIAN__
-#include <crc32-s390x.h>
-#endif
-
 namespace DB
 {
-
-namespace ErrorCodes
-{
-    extern const int NOT_IMPLEMENTED;
-}
 
 struct BytesRef
 {
@@ -40,66 +28,6 @@ struct BytesRef
 
 struct Hash
 {
-    static UInt64 crc32u64(UInt64 crc [[maybe_unused]], UInt64 val [[maybe_unused]])
-    {
-#ifdef __SSE4_2__
-        return _mm_crc32_u64(crc, val);
-#elif defined(__aarch64__) && defined(__ARM_FEATURE_CRC32)
-        return __crc32cd(static_cast<UInt32>(crc), val);
-#elif (defined(__PPC64__) || defined(__powerpc64__)) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
-        return crc32_ppc(crc, reinterpret_cast<const unsigned char *>(&val), sizeof(val));
-#elif defined(__s390x__) && __BYTE_ORDER__==__ORDER_BIG_ENDIAN__
-        return crc32c_le(static_cast<UInt32>(crc), reinterpret_cast<unsigned char *>(&val), sizeof(val));
-#else
-        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "String hash is not implemented without sse4.2 support");
-#endif
-    }
-
-    static UInt64 crc32u32(UInt32 crc [[maybe_unused]], UInt32 val [[maybe_unused]])
-    {
-#ifdef __SSE4_2__
-        return _mm_crc32_u32(crc, val);
-#elif defined(__aarch64__) && defined(__ARM_FEATURE_CRC32)
-        return __crc32cw(crc, val);
-#elif (defined(__PPC64__) || defined(__powerpc64__)) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
-        return crc32_ppc(crc, reinterpret_cast<const unsigned char *>(&val), sizeof(val));
-#elif defined(__s390x__) && __BYTE_ORDER__==__ORDER_BIG_ENDIAN__
-        return crc32c_le(static_cast<UInt32>(crc), reinterpret_cast<unsigned char *>(&val), sizeof(val));
-#else
-        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "String hash is not implemented without sse4.2 support");
-#endif
-    }
-
-    static UInt64 crc32u16(UInt32 crc [[maybe_unused]], UInt16 val [[maybe_unused]])
-    {
-#ifdef __SSE4_2__
-        return _mm_crc32_u16(crc, val);
-#elif defined(__aarch64__) && defined(__ARM_FEATURE_CRC32)
-        return __crc32ch(crc, val);
-#elif (defined(__PPC64__) || defined(__powerpc64__)) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
-        return crc32_ppc(crc, reinterpret_cast<const unsigned char *>(&val), sizeof(val));
-#elif defined(__s390x__) && __BYTE_ORDER__==__ORDER_BIG_ENDIAN__
-        return crc32c_le(static_cast<UInt32>(crc), reinterpret_cast<unsigned char *>(&val), sizeof(val));
-#else
-        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "String hash is not implemented without sse4.2 support");
-#endif
-    }
-
-    static UInt64 crc32u8(UInt32 crc [[maybe_unused]], UInt8 val [[maybe_unused]])
-    {
-#ifdef __SSE4_2__
-        return _mm_crc32_u8(crc, val);
-#elif defined(__aarch64__) && defined(__ARM_FEATURE_CRC32)
-        return __crc32cb(crc, val);
-#elif (defined(__PPC64__) || defined(__powerpc64__)) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
-        return crc32_ppc(crc, reinterpret_cast<const unsigned char *>(&val), sizeof(val));
-#elif defined(__s390x__) && __BYTE_ORDER__==__ORDER_BIG_ENDIAN__
-        return crc32c_le(static_cast<UInt32>(crc), reinterpret_cast<unsigned char *>(&val), sizeof(val));
-#else
-        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "String hash is not implemented without sse4.2 support");
-#endif
-    }
-
     template <bool CaseInsensitive>
     static ALWAYS_INLINE inline UInt64 shingleHash(UInt64 crc, const UInt8 * start, size_t size)
     {
@@ -110,43 +38,43 @@ struct Hash
             if constexpr (CaseInsensitive)
                 x |= 0x20u; /// see toLowerIfAlphaASCII from StringUtils.h
 
-            crc = crc32u8(static_cast<UInt32>(crc), x);
+            crc = crc32cStep(static_cast<UInt32>(crc), x);
             --size;
             ++start;
         }
 
         if (size & 2)
         {
-            UInt16 x = unalignedLoad<UInt16>(start);
+            UInt16 x = unalignedLoadLittleEndian<UInt16>(start);
 
             if constexpr (CaseInsensitive)
                 x |= 0x2020u;
 
-            crc = crc32u16(static_cast<UInt32>(crc), x);
+            crc = crc32cStep(static_cast<UInt32>(crc), x);
             size -= 2;
             start += 2;
         }
 
         if (size & 4)
         {
-            UInt32 x = unalignedLoad<UInt32>(start);
+            UInt32 x = unalignedLoadLittleEndian<UInt32>(start);
 
             if constexpr (CaseInsensitive)
                 x |= 0x20202020u;
 
-            crc = crc32u32(static_cast<UInt32>(crc), x);
+            crc = crc32cStep(static_cast<UInt32>(crc), x);
             size -= 4;
             start += 4;
         }
 
         while (size)
         {
-            UInt64 x = unalignedLoad<UInt64>(start);
+            UInt64 x = unalignedLoadLittleEndian<UInt64>(start);
 
             if constexpr (CaseInsensitive)
                 x |= 0x2020202020202020u;
 
-            crc = crc32u64(crc, x);
+            crc = crc32cStep(crc, x);
             size -= 8;
             start += 8;
         }
@@ -317,7 +245,7 @@ struct SimHashImpl
         return getSimHash(finger_vec);
     }
 
-    static void apply(const ColumnString::Chars & data, const ColumnString::Offsets & offsets, size_t shingle_size, PaddedPODArray<UInt64> & res, size_t input_rows_count)
+    static void apply(ColumnString::CharsView data, ColumnString::OffsetsView offsets, size_t shingle_size, PaddedPODArray<UInt64> & res, size_t input_rows_count)
     {
         for (size_t i = 0; i < input_rows_count; ++i)
         {
@@ -538,8 +466,8 @@ struct MinHashImpl
     }
 
     static void apply(
-        const ColumnString::Chars & data,
-        const ColumnString::Offsets & offsets,
+        ColumnString::CharsView data,
+        ColumnString::OffsetsView offsets,
         size_t shingle_size,
         size_t heap_size,
         PaddedPODArray<UInt64> * res1,

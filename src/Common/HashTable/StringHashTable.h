@@ -49,86 +49,27 @@ inline std::string_view ALWAYS_INLINE toStringView(const StringKey24 & n)
 
 struct StringHashTableHash
 {
-#if defined(__SSE4_2__)
     size_t ALWAYS_INLINE operator()(StringKey8 key) const
     {
-        size_t res = ~0ULL;
-        res = _mm_crc32_u64(res, key);
-        return res;
+        if constexpr (CRC32C_STRING_HASH)
+            return crc32cStep(~0ULL, key);
+        else
+            return CityHash_v1_0_2::CityHash64(reinterpret_cast<const char *>(&key), 8);
     }
     size_t ALWAYS_INLINE operator()(StringKey16 key) const
     {
-        size_t res = ~0ULL;
-        res = _mm_crc32_u64(res, key.items[0]);
-        res = _mm_crc32_u64(res, key.items[1]);
-        return res;
+        if constexpr (CRC32C_STRING_HASH)
+            return crc32cStep(crc32cStep(~0ULL, key.items[UInt128::_impl::little(0)]), key.items[UInt128::_impl::little(1)]);
+        else
+            return CityHash_v1_0_2::CityHash64(reinterpret_cast<const char *>(&key), 16);
     }
     size_t ALWAYS_INLINE operator()(StringKey24 key) const
     {
-        size_t res = ~0ULL;
-        res = _mm_crc32_u64(res, key.a);
-        res = _mm_crc32_u64(res, key.b);
-        res = _mm_crc32_u64(res, key.c);
-        return res;
+        if constexpr (CRC32C_STRING_HASH)
+            return crc32cStep(crc32cStep(crc32cStep(~0ULL, key.a), key.b), key.c);
+        else
+            return CityHash_v1_0_2::CityHash64(reinterpret_cast<const char *>(&key), 24);
     }
-#elif defined(__aarch64__) && defined(__ARM_FEATURE_CRC32)
-    size_t ALWAYS_INLINE operator()(StringKey8 key) const
-    {
-        size_t res = ~0ULL;
-        res = __crc32cd(static_cast<UInt32>(res), key);
-        return res;
-    }
-    size_t ALWAYS_INLINE operator()(StringKey16 key) const
-    {
-        size_t res = ~0ULL;
-        res = __crc32cd(static_cast<UInt32>(res), key.items[0]);
-        res = __crc32cd(static_cast<UInt32>(res), key.items[1]);
-        return res;
-    }
-    size_t ALWAYS_INLINE operator()(StringKey24 key) const
-    {
-        size_t res = ~0ULL;
-        res = __crc32cd(static_cast<UInt32>(res), key.a);
-        res = __crc32cd(static_cast<UInt32>(res), key.b);
-        res = __crc32cd(static_cast<UInt32>(res), key.c);
-        return res;
-    }
-#elif defined(__s390x__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
-    size_t ALWAYS_INLINE operator()(StringKey8 key) const
-    {
-        size_t res = ~0ULL;
-        res = s390x_crc32c(res, key);
-        return res;
-    }
-    size_t ALWAYS_INLINE operator()(StringKey16 key) const
-    {
-        size_t res = ~0ULL;
-        res = s390x_crc32c(res, key.items[UInt128::_impl::little(0)]);
-        res = s390x_crc32c(res, key.items[UInt128::_impl::little(1)]);
-        return res;
-    }
-    size_t ALWAYS_INLINE operator()(StringKey24 key) const
-    {
-        size_t res = ~0ULL;
-        res = s390x_crc32c(res, key.a);
-        res = s390x_crc32c(res, key.b);
-        res = s390x_crc32c(res, key.c);
-        return res;
-    }
-#else
-    size_t ALWAYS_INLINE operator()(StringKey8 key) const
-    {
-        return CityHash_v1_0_2::CityHash64(reinterpret_cast<const char *>(&key), 8);
-    }
-    size_t ALWAYS_INLINE operator()(StringKey16 key) const
-    {
-        return CityHash_v1_0_2::CityHash64(reinterpret_cast<const char *>(&key), 16);
-    }
-    size_t ALWAYS_INLINE operator()(StringKey24 key) const
-    {
-        return CityHash_v1_0_2::CityHash64(reinterpret_cast<const char *>(&key), 24);
-    }
-#endif
     size_t ALWAYS_INLINE operator()(std::string_view key) const
     {
         return StringViewHash()(key);
@@ -756,6 +697,21 @@ public:
     {
         return m0.getBufferSizeInBytes() + m1.getBufferSizeInBytes() + m2.getBufferSizeInBytes() + m3.getBufferSizeInBytes()
             + ms.getBufferSizeInBytes();
+    }
+
+    /// Bounds the peak additional memory of inserting `additional_keys` new keys. Their size classes are
+    /// unknown, so every submap is assumed to receive all of them; the submap of the empty key never grows.
+    /// Saturates at the maximum of `size_t`.
+    [[nodiscard]] size_t estimateGrowthMemory(size_t additional_keys) const noexcept
+    {
+        size_t total = 0;
+        for (const size_t growth : {m1.estimateGrowthMemory(additional_keys), m2.estimateGrowthMemory(additional_keys),
+                 m3.estimateGrowthMemory(additional_keys), ms.estimateGrowthMemory(additional_keys)})
+        {
+            if (common::addOverflow(total, growth, total))
+                return std::numeric_limits<size_t>::max();
+        }
+        return total;
     }
 
     void clear()

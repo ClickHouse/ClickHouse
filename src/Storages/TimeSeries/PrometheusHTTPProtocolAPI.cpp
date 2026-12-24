@@ -24,7 +24,7 @@
 #include <Parsers/ASTTablesInSelectQuery.h>
 #include <Parsers/Prometheus/PrometheusQueryTree.h>
 #include <Parsers/Prometheus/PrometheusQueryResultType.h>
-#include <Parsers/Prometheus/parseTimeSeriesTypes.h>
+#include <Storages/TimeSeries/parseTimeSeriesTypes.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/Converter.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/SelectQueryBuilder.h>
 #include <Storages/TimeSeries/TimeSeriesColumnNames.h>
@@ -553,10 +553,7 @@ ASTPtr PrometheusHTTPProtocolAPI::makeSeriesIDsQuery(
     auto tags_table_id = tags_table->getStorageID();
 
     /// Each `match[]` value must be an instant selector; the result is the union of the series matched by each selector.
-    auto union_query = make_intrusive<ASTSelectWithUnionQuery>();
-    union_query->union_mode = SelectUnionMode::UNION_ALL;
-    auto list_of_selects = make_intrusive<ASTExpressionList>();
-
+    ASTs selects;
     for (const auto & match_param : match_params)
     {
         PrometheusQueryTree selector;
@@ -575,15 +572,11 @@ ASTPtr PrometheusHTTPProtocolAPI::makeSeriesIDsQuery(
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "The value {} of the 'match[]' parameter must contain at least one matcher",
                             quoteString(match_param));
 
-        auto select_ids_query = StorageTimeSeriesSelector::makeSelectIDsQuery(
-            *time_series_storage, tags_table_id, *time_series_settings, table_timestamp_type, table_id_type, matchers, min_time, max_time, time_scale, getContext());
-        const auto & select_ids = typeid_cast<const ASTSelectWithUnionQuery &>(*select_ids_query);
-        list_of_selects->children.push_back(select_ids.list_of_selects->children.at(0));
+        selects.push_back(StorageTimeSeriesSelector::makeSelectIDsQuery(
+            *time_series_storage, tags_table_id, *time_series_settings, table_timestamp_type, table_id_type, matchers, min_time, max_time, time_scale, getContext()));
     }
 
-    union_query->children.push_back(std::move(list_of_selects));
-    union_query->list_of_selects = union_query->children.back();
-    return union_query;
+    return makeASTUnionAll(std::move(selects));
 }
 
 
