@@ -8,6 +8,7 @@
 #include <Common/ProfileEvents.h>
 #include <Common/StringAggregateBounds.h>
 #include <Common/StringRangeFilter.h>
+#include <Common/memcpySmall.h>
 #include <Compression/PFor/bitpack.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
@@ -1212,10 +1213,59 @@ struct ReadState final : ISerialization::DeserializeBinaryBulkState
             strings.insertManyFrom(dictionary, header.base_id, count);
         else
         {
-            const auto & ids = rowIds();
-            for (size_t row = offset; row < offset + count; ++row)
-                strings.insertFrom(dictionary, ids[row]);
+            const std::span ids(rowIds().data() + offset, count);
+            const size_t keys = header.usesDictionary() ? header.key_count : 0;
+
+            /// Maps often repeat the same ordered keys in every row. For IDs [2, 0, 1, 2, 0, 1],
+            /// the reader gathers three strings once after verifying the pattern across the range.
+            const bool repeats = keys && count >= 2 * keys && std::equal(ids.begin() + keys, ids.end(), ids.begin());
+            appendIndexedStrings(strings, dictionary, ids, repeats ? keys : count);
         }
+    }
+
+    /// Sizes both buffers once per range. A filter can replace rejected keys with empty strings,
+    /// so the decoded dictionary determines the actual number of bytes to append.
+    static void appendIndexedStrings(
+        ColumnString & strings, const ColumnString & dictionary, std::span<const UInt32> ids, size_t period)
+    {
+        const size_t count = ids.size();
+        auto & chars = strings.getChars();
+        auto & offsets = strings.getOffsets();
+        const size_t start = offsets.size();
+        offsets.reserve(start + count);
+        auto * dest = offsets.data() + start;
+        const size_t base = chars.size();
+        UInt64 end = base;
+        for (size_t i = 0; i < period; ++i)
+        {
+            end += dictionary.getDataAt(ids[i]).size();
+            dest[i] = end;
+        }
+
+        /// Doubling the initialized prefix also handles a partial last period, such as [A, B, A, B, A].
+        for (size_t filled = period; filled < count; filled *= 2)
+        {
+            const size_t bytes = dest[filled - 1] - base;
+            const size_t rows = std::min(filled, count - filled);
+            for (size_t i = 0; i < rows; ++i)
+                dest[filled + i] = dest[i] + bytes;
+        }
+
+        /// The expanded bytes of one granule fit in `UInt64`. Adding the preceding rows
+        /// can still wrap the last offset, so check both bounds before publishing the rows.
+        const size_t total = dest[count - 1];
+        check(total >= base && total <= MAX_TOTAL_STRING_SIZE, "dictionary offsets");
+        chars.resize(total);
+        offsets.resize_assume_reserved(start + count);
+        size_t pos = base;
+        for (size_t i = 0; i < period; ++i)
+        {
+            const auto value = dictionary.getDataAt(ids[i]);
+            memcpySmallAllowReadWriteOverflow15(chars.data() + pos, value.data(), value.size());
+            pos += value.size();
+        }
+        for (size_t filled = end - base; filled && filled < chars.size() - base; filled *= 2)
+            memcpy(chars.data() + base + filled, chars.data() + base, std::min(filled, chars.size() - base - filled));
     }
 
     void appendLengths(ColumnUInt64 & sizes, size_t count) const
