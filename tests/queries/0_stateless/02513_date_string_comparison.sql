@@ -20,9 +20,9 @@ INSERT INTO datetime_date_table VALUES ('2020-04-05', '2020-04-05 00:10:45', '20
 SELECT 'Date';
 SELECT count() FROM datetime_date_table WHERE col_date > '2020-03-04';
 SELECT count() FROM datetime_date_table WHERE col_date > '2020-03-04'::Date;
-SELECT count() FROM datetime_date_table WHERE col_date > '2020-03-04 10:20:45'; -- { serverError TYPE_MISMATCH }
+SELECT count() FROM datetime_date_table WHERE col_date > '2020-03-04 10:20:45';
 SELECT count() FROM datetime_date_table WHERE col_date > '2020-03-04 10:20:45'::DateTime;
-SELECT count() FROM datetime_date_table WHERE col_date > '2020-03-04 10:20:45.100'; -- { serverError TYPE_MISMATCH }
+SELECT count() FROM datetime_date_table WHERE col_date > '2020-03-04 10:20:45.100';
 SELECT count() FROM datetime_date_table WHERE col_date > '2020-03-04 10:20:45.100'::DateTime64(3);
 
 SELECT 'DateTime';

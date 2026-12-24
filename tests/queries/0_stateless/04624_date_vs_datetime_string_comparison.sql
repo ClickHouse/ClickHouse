@@ -67,3 +67,6 @@ SELECT 'Invalid strings still throw';
 SELECT toDate('2026-01-01') = 'garbage'; -- { serverError CANNOT_PARSE_DATE }
 SELECT toDate32('2026-01-01') = 'garbage'; -- { serverError CANNOT_PARSE_DATE }
 SELECT toDate('2026-01-01') < '2026-01-01 12:00:00 garbage'; -- { serverError TYPE_MISMATCH }
+-- A string without a date part is not reinterpreted as a Unix timestamp.
+SELECT toDate('2026-01-01') = '11'; -- { serverError CANNOT_PARSE_DATE }
+SELECT toDate('2026-01-01') >= '07-08-2019 10:00:00'; -- { serverError CANNOT_PARSE_DATE }
