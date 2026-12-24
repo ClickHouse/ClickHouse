@@ -1,0 +1,29 @@
+parts of a	['all_1_1_0']
+parts of b	['all_1_1_0']
+--- created again over another locator
+[0,1,2,3]
+45	16147520666042407460
+apple	10
+banana	0
+[1000,1001,1002,1003]
+1499500	13159118086914746494
+apple	0
+banana	1000
+--- created again over the same named collection, re-pointed
+[0,1,2,3]
+45	16147520666042407460
+apple	10
+banana	0
+[1000,1001,1002,1003]
+1499500	13159118086914746494
+apple	0
+banana	1000
+--- created again with the url of the named collection overridden
+[0,1,2,3]
+45	16147520666042407460
+apple	10
+banana	0
+[1000,1001,1002,1003]
+1499500	13159118086914746494
+apple	0
+banana	1000

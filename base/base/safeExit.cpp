@@ -1,6 +1,7 @@
 #if defined(OS_LINUX)
 #    include <sys/syscall.h>
 #endif
+#include <atomic>
 #include <cstdlib>
 #include <unistd.h>
 #include <base/safeExit.h>
@@ -10,8 +11,21 @@
 #    include <sanitizer/lsan_interface.h>
 #endif
 
+namespace
+{
+std::atomic<void (*)()> safe_exit_callback = nullptr;
+}
+
+void setSafeExitCallback(void (*callback)())
+{
+    safe_exit_callback.store(callback);
+}
+
 [[noreturn]] void safeExit(int code, [[maybe_unused]] LeakCheck leak_check)
 {
+    if (auto * callback = safe_exit_callback.load())
+        callback();
+
 #if defined(THREAD_SANITIZER) && defined(OS_LINUX)
     /// Thread sanitizer tries to do something on exit that we don't need if we want to exit immediately,
     /// while connection handling threads are still run.

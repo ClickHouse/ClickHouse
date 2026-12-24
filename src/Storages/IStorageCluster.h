@@ -84,8 +84,8 @@ public:
     /// `INSERT ... SELECT` keeps the arguments as written: every node inserts on its own, and with an omitted or
     /// `'auto'` structure it takes the structure from the insertion table
     /// (`use_structure_from_insertion_table_in_table_functions`), which carries the `DEFAULT` expressions for the
-    /// fields missing in the files. The structure of the storage has names and types only, so adding it would make
-    /// the nodes fill those fields with the default values of their types.
+    /// fields missing in the files. The structure added for a `SELECT` carries only the `DEFAULT`s a node can evaluate
+    /// from it, so adding it would make the nodes fill the other fields with the default values of their types.
     virtual void updateQueryToSendIfNeeded(
         ASTPtr & /*query*/,
         const StorageSnapshotPtr & /*storage_snapshot*/,
@@ -94,6 +94,10 @@ public:
         bool /*add_structure_and_format*/) {}
 
 protected:
+    /// Without a cluster secret the workers record the rows their input formats skip (`input_format_record_errors_file_path`)
+    /// as the cluster's configured user, so the user who asks for it must be allowed to write on this node.
+    static void checkWriteAccessIfErrorsAreRecorded(const ContextPtr & context);
+
     virtual void updateBeforeRead(const ContextPtr &) {}
 
     virtual void updateConfigurationIfNeeded(ContextPtr /* context */) {}
@@ -107,7 +111,7 @@ private:
 class ReadFromCluster : public SourceStepWithFilter
 {
 public:
-    std::string getName() const override { return "ReadFromCluster"; }
+    [[nodiscard]] std::string getName() const override { return "ReadFromCluster"; }
     void initializePipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &) override;
     void applyFilters(ActionDAGNodes added_filter_nodes) override;
 
@@ -139,6 +143,7 @@ public:
 private:
     std::shared_ptr<IStorageCluster> storage;
     ASTPtr query_to_send;
+    String pushed_down_filter;
     QueryProcessingStage::Enum processed_stage;
     ClusterPtr cluster;
     LoggerPtr log;
