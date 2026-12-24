@@ -229,6 +229,11 @@ private:
                 if (filter->getExpression().hasStatefulFunctions())
                     return false;
             }
+            else if (typeid_cast<const UnionStep *>(step))
+            {
+                /// UNION keeps the order inside each input block, so stateful functions above it still depend on it
+                continue;
+            }
             else
             {
                 const auto * trans = dynamic_cast<const ITransformingStep *>(step);
