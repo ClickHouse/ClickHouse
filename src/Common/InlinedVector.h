@@ -106,10 +106,10 @@ public:
 
     [[nodiscard]] T & operator[](size_t i) { chassert(i < size()); return data()[i]; }
     [[nodiscard]] const T & operator[](size_t i) const { chassert(i < size()); return data()[i]; }
-    [[nodiscard]] T & front() { return (*this)[0]; }
-    [[nodiscard]] const T & front() const { return (*this)[0]; }
-    [[nodiscard]] T & back() { return (*this)[size() - 1]; }
-    [[nodiscard]] const T & back() const { return (*this)[size() - 1]; }
+    [[nodiscard]] T & front() { checkNotEmpty(); return data()[0]; }
+    [[nodiscard]] const T & front() const { checkNotEmpty(); return data()[0]; }
+    [[nodiscard]] T & back() { checkNotEmpty(); return data()[size() - 1]; }
+    [[nodiscard]] const T & back() const { checkNotEmpty(); return data()[size() - 1]; }
 
     template <typename... Args>
     T & emplace_back(Args &&... args) /// NOLINT(readability-identifier-naming)
@@ -139,7 +139,6 @@ public:
 
     void pop_back() /// NOLINT(readability-identifier-naming)
     {
-        chassert(!empty());
         std::destroy_at(std::addressof(back()));
         metadata -= 2;
     }
@@ -147,6 +146,7 @@ public:
     /// Like `std::vector::erase`.
     T * erase(const T * first, const T * last)
     {
+        chassert(begin() <= first && first <= last && last <= end());
         T * const begin = data();
         T * const pos = begin + (first - begin);
         if (first == last)
@@ -180,6 +180,8 @@ public:
     template <std::forward_iterator It>
     void assign(It first, It last)
     {
+        if constexpr (std::is_same_v<It, T *> || std::is_same_v<It, const T *>)
+            chassert(first == last || last <= begin() || end() <= first);
         const auto n = static_cast<size_t>(std::ranges::distance(first, last));
         if (n <= capacity())
         {
@@ -221,7 +223,8 @@ private:
     union Storage
     {
         Allocated allocated;
-        alignas(T) unsigned char inlined[std::max<size_t>(inline_capacity * sizeof(T), 1)];
+        /// At least one byte, because `inline_capacity` can be zero and there are no arrays of zero length.
+        alignas(T) std::byte inlined[std::max<size_t>(inline_capacity * sizeof(T), 1)];
     };
 
     /// Relocation by `memcpy` needs only a trivial move constructor and destructor, unlike `std::is_trivially_copyable`,
@@ -248,7 +251,18 @@ private:
     Storage storage;
 
     [[nodiscard]] bool isAllocated() const { return metadata & 1; }
-    void setSize(size_t n) { metadata = (n << 1) | (metadata & 1); }
+    void setSize(size_t n)
+    {
+        chassert(n <= capacity());
+        metadata = (n << 1) | (metadata & 1);
+    }
+
+    /// Checked in release too, like `std::vector` with the hardening of libc++.
+    void checkNotEmpty() const
+    {
+        if (empty()) [[unlikely]]
+            __builtin_trap();
+    }
 
     /// The empty `asm` cannot be speculated, so `data` stays a predicted branch: a `cmov` between the two pointers puts the
     /// load of the metadata on the dependency chain of every element access, which made a push and pop loop 1.4x slower.
@@ -328,6 +342,7 @@ private:
     /// The elements are already relocated or destroyed.
     void replaceStorage(T * new_data, size_t new_capacity, size_t new_size) noexcept
     {
+        chassert(new_size <= new_capacity);
         if (isAllocated())
             deallocate(storage.allocated.data, storage.allocated.capacity);
         storage.allocated = {new_data, new_capacity};
@@ -345,6 +360,7 @@ private:
     /// Requires this vector to be empty and not allocated.
     void takeFrom(InlinedVector & other) noexcept
     {
+        chassert(metadata == 0);
         if (trivially_relocatable || other.isAllocated())
             storage = other.storage;
         else
