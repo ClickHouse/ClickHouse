@@ -1232,6 +1232,11 @@ static QueryTreeNodePtr getChainToInExpression(const QueryTreeNodePtr & expressi
     if (!uint8_type)
         return expression_node;
 
+    /// A tuple comparison is NULL where a `Nullable` element is NULL, while `IN` gives 0 there, so `NOT` makes them differ.
+    if (const auto nested_type = removeNullable(type);
+        isTuple(nested_type) && anyInTypeTree(*nested_type, [](const IDataType & element_type) { return element_type.isNullable(); }))
+        return nullptr;
+
     return createCastFunction(expression_node, uint8_type, context);
 }
 

@@ -52,3 +52,8 @@ SELECT countIf(explain LIKE '%function_name: notIn,%') FROM (EXPLAIN QUERY TREE
 WITH materialize((toUInt8(1), true)) AS t SELECT t != (1, true) AND t != (2, false) AND t != (3, true));
 SELECT countIf(explain LIKE '%function_name: notIn,%') FROM (EXPLAIN QUERY TREE
 WITH materialize((toUInt8(1), toUInt8(1))) AS t SELECT t != (1, true) AND t != (2, false) AND t != (3, true));
+
+-- A tuple comparison is NULL where a `Nullable` element is NULL, so the chain on such a tuple is kept.
+SET optimize_min_equality_disjunction_chain_length = 3, optimize_min_inequality_conjunction_chain_length = 3;
+WITH materialize(CAST((NULL, 1), 'Tuple(Nullable(Bool), UInt8)')) AS t
+SELECT NOT (t = (0, 1) OR t = (1, 1) OR t = (2, 1)), t != (0, 1) AND t != (1, 1) AND t != (2, 1);
