@@ -33,7 +33,7 @@ public:
 
     [[nodiscard]] DataTypePtr getReturnTypeImpl(const DataTypes & /*arguments*/) const override
     {
-        return std::make_shared<DataTypeString>();
+        return make_intrusive<DataTypeString>();
     }
 
     [[nodiscard]] bool isDeterministic() const override { return false; }
@@ -53,8 +53,9 @@ public:
 REGISTER_FUNCTION(CurrentRequestURL)
 {
     FunctionDocumentation::Description description = R"(
-Returns the HTTP request URL (path and query string) that invoked the query.
+Returns the HTTP request URL (path and query string) that invoked the query, as the client sent it.
 Returns an empty string if the query was not invoked through HTTP.
+Credentials passed in the URL, such as the `password` parameter, are returned as well.
 
 Useful, in combination with SQL-defined HTTP handlers (`CREATE HANDLER`), to extract parameters
 embedded in the request path.

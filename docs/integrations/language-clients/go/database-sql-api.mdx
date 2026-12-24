@@ -20,6 +20,8 @@ Additionally, this client supports using HTTP as the transport layer - data will
 
 Connection can be achieved either via a DSN string with the format `clickhouse://<host>:<port>?<query_option>=<value>` and `Open` method or via the `clickhouse.OpenDB` method. The latter isn't part of the `database/sql` specification but returns a `sql.DB` instance. This method provides functionality such as profiling, for which there are no obvious means of exposing through the `database/sql` specification.
 
+These examples connect in plain text to a local server. For a remote server, use TLS: see [TLS](/integrations/language-clients/go/configuration#using-tls).
+
 ```go
 func Connect() error {
         env, err := GetStdTestEnvironment()
@@ -72,9 +74,11 @@ Most configuration options are shared with the ClickHouse API. See [Configuratio
   - `deflate` - `-2` (Best Speed) to `9` (Best Compression)
   - `br` - `0` (Best Speed) to `11` (Best Compression)
   - `zstd`, `lz4` - ignored
-* `secure` - establish secure SSL connection (default is `false`)
-* `skip_verify` - skip certificate verification (default is `false`)
+* `secure` - establish secure SSL connection (default is `false`: plain text, with no encryption and no key exchange). Set `secure=true` for a server that isn't on your machine. See [TLS](/integrations/language-clients/go/configuration#using-tls).
+* `skip_verify` - skip certificate verification (default is `false`). Needs `secure=true`. Without it, the client ignores `skip_verify` and connects in plain text. For local tests only.
 * `block_buffer_size` - allows you to control the block buffer size. See [`BlockBufferSize`](/integrations/language-clients/go/configuration#connection-settings). (default is `2`)
+
+This example connects in plain text to a local server. For a remote server, use TLS: see [TLS](/integrations/language-clients/go/configuration#using-tls).
 
 ```go
 func ConnectSettings() error {
@@ -94,6 +98,8 @@ func ConnectSettings() error {
 ### Connecting over HTTP {#connecting-over-http}
 
 By default, connections are established over the native protocol. For users needing HTTP, this can be enabled by either modifying the DSN to include the HTTP protocol or by specifying the Protocol in the connection options.
+
+These examples connect in plain text to a local server. For a remote server, use TLS: see [TLS](/integrations/language-clients/go/configuration#using-tls).
 
 ```go
 func ConnectHTTP() error {

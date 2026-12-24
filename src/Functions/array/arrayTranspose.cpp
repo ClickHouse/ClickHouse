@@ -192,8 +192,18 @@ private:
 
         auto * res_nullable = typeid_cast<ColumnNullable *>(&res_data);
 
+        const ColumnUInt8 * src_null_map = src_nullable->tryGetNullMapColumn();
+        if (!src_null_map && !res_nullable->hasNullMap())
+        {
+            execute(src_nullable->getNestedColumn(), outer_offsets, inner_offsets, res_nullable->getNestedColumnNoMaterialize(), input_rows_count);
+            return true;
+        }
+
         execute(src_nullable->getNestedColumn(), outer_offsets, inner_offsets, res_nullable->getNestedColumn(), input_rows_count);
-        executeNumber<UInt8>(src_nullable->getNullMapColumn(), outer_offsets, inner_offsets, res_nullable->getNullMapColumn(), input_rows_count);
+        if (src_null_map)
+            executeNumber<UInt8>(*src_null_map, outer_offsets, inner_offsets, res_nullable->getNullMapColumn(), input_rows_count);
+        else
+            res_nullable->getNullMapData().resize_fill(res_nullable->getNestedColumn().size(), 0);
 
         return true;
     }
@@ -211,6 +221,10 @@ private:
             return false;
 
         auto * res_tuple = typeid_cast<ColumnTuple *>(&res_data);
+
+        /// An empty tuple has no components to carry its size; a transpose keeps the number of elements.
+        if (src_tuple->tupleSize() == 0)
+            res_tuple->addSize(src_tuple->size());
 
         for (size_t i = 0; i < src_tuple->tupleSize(); ++i)
             execute(src_tuple->getColumn(i), outer_offsets, inner_offsets, res_tuple->getColumn(i), input_rows_count);

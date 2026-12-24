@@ -5,6 +5,7 @@
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Core/Names.h>
 #include <Core/SortDescription.h>
+#include <Core/QueryPlanSerializationCapabilities.h>
 #include <Core/Field.h>
 #include <QueryPipeline/SizeLimits.h>
 #include <Interpreters/Context_fwd.h>
@@ -13,6 +14,7 @@
 #include <QueryPipeline/QueryPlanResourceHolder.h>
 #include <Processors/QueryPlan/ExchangeLookup.h>
 #include <Processors/QueryPlan/RuntimeFilterGeometry.h>
+#include <Processors/QueryPlan/WorkerPayload.h>
 #include <Parsers/IAST_fwd.h>
 #include <Common/ListWithMemoryTracking.h>
 
@@ -27,6 +29,11 @@
 
 namespace DB
 {
+
+namespace ErrorCodes
+{
+    extern const int LOGICAL_ERROR;
+}
 
 class AnalyzeStepsStats;
 struct ExplainFormatSettings;
@@ -94,6 +101,9 @@ struct ExplainPlanOptions
     /// Draw a plan executed by stateless workers as boxes: one box per step, a frame per query fragment, and the
     /// exchanges as edges between the fragments. Not sent to remote shards by `toSettingsChanges`, like `fragments`.
     bool tree = false;
+    /// Set by `EXPLAIN` when the user may not see secrets: the text it cuts or wraps is masked first, because the masking
+    /// of the whole output does not find a cut or wrapped secret.
+    bool mask_secrets = false;
     /// Add input headers to step.
     bool input_headers = false;
     /// Print structure of columns instead of just their names and types.
@@ -153,20 +163,28 @@ public:
     bool isCompleted() const; /// Tree is not empty and root hasOutputStream()
     const SharedHeader & getCurrentHeader() const; /// Checks that (isInitialized() && !isCompleted())
 
-    void serialize(WriteBuffer & out, size_t max_supported_version) const;
+    /// Writes the plan with the version and the format of `choice`. Use `chooseQueryPlanSerialization` to choose them for a
+    /// peer.
+    void serialize(WriteBuffer & out, QueryPlanSerializationChoice choice = {}) const;
     /// Serialization for a distributed-plan worker task: every subquery set ships as its built
     /// values (a `TupleValues` record bounded by `sets_transfer_limits`), and a set without
     /// complete values is an error, because a `SubqueryPlan` record would make every task re-run
     /// the subquery.
-    void serializeForDistributedTask(WriteBuffer & out, size_t max_supported_version, const SizeLimits & sets_transfer_limits) const;
-    static QueryPlanAndSets deserialize(ReadBuffer & in, const ContextPtr & context, size_t max_type_complexity, bool skip_data = false);
+    void serializeForDistributedTask(WriteBuffer & out, QueryPlanSerializationVersion version, const SizeLimits & sets_transfer_limits) const;
+    /// `external_data`: the plan is from an untrusted source, e.g. a client, so a step header mismatch is `INCORRECT_DATA`,
+    /// not `LOGICAL_ERROR`.
+    static QueryPlanAndSets deserialize(
+        ReadBuffer & in, const ContextPtr & context, size_t max_type_complexity, bool skip_data = false, bool external_data = false);
     static QueryPlan makeSets(QueryPlanAndSets plan_and_sets, const ContextPtr & context);
 
     static void serializeReadySets(SerializedSetsRegistry & registry, WriteBuffer & out);
     static void deserializeAndMakeSets(DeserializedSetsRegistry & registry, ReadBuffer & in, const ContextPtr & context);
 
     /// Serializes the query plan and store the result
-    void ensureSerialized(size_t max_supported_version) const;
+    void ensureSerialized(QueryPlanSerializationChoice choice = {}) const;
+
+    /// The version and the format of the data that `ensureSerialized` stored.
+    QueryPlanSerializationChoice getSerializedChoice() const;
 
     /// Get cached serialized data
     std::string_view getSerializedData() const;
@@ -311,14 +329,26 @@ public:
     /// Same as above, preserving the execution limits and resources from the plan that owns the subtree.
     static QueryPlan cloneSubtree(Node * subplan_root, const QueryPlan & source_plan);
 
-    static void cloneSubplanAndReplace(Node * node_to_replace, Node * subplan_root, Nodes & nodes);
+    /// A copy of the subtree that is only serialized, never optimized or executed: a plan of an `IN` subquery that
+    /// a parallel replicas fragment ships after the plan itself was consumed to build the set. It leaves out the
+    /// steps that serialization skips, `DelayedCreatingSetsStep` and `DelayedMaterializingCTEsStep`: their sets
+    /// and CTEs can be built only once, by the plan that owns them.
+    static QueryPlan cloneSubtreeForShipping(Node * subplan_root, const QueryPlan & source_plan);
+
+    /// `skip_node_predicate`: the clone leaves out a node with one child for which it returns true, and takes its child instead.
+    static void cloneSubplanAndReplace(
+        Node * node_to_replace, Node * subplan_root, Nodes & nodes, const std::function<bool(const Node &)> & skip_node_predicate = {});
 
 private:
     struct SerializationFlags
     {
         /// Query-plan serialization version of the stream, set on deserialize from the leading version field.
-        UInt64 version = 0;
+        QueryPlanSerializationVersion version;
+        /// The plan format of the stream, set on deserialize from the field after the version.
+        QueryPlanSerializationFormat format = QueryPlanSerializationFormat::Binary;
         bool skip_data = false;
+        /// The error code of a step header mismatch, `INCORRECT_DATA` for a plan from an untrusted source.
+        int header_mismatch_error_code = ErrorCodes::LOGICAL_ERROR;
         /// See `serializeForDistributedTask`.
         bool sets_must_be_ready = false;
         SizeLimits sets_transfer_limits = {};
@@ -346,6 +376,7 @@ private:
     /// Cached serialized representation
     /// FIXME: temporary measure to avoid changing many methods to bypass serialized plan
     mutable std::unique_ptr<WriteBufferFromOwnString> serialized_plan;
+    mutable QueryPlanSerializationChoice serialized_plan_choice;
 
     enum class DistributedPlanDecision
     {
@@ -478,6 +509,10 @@ struct DistributedQueryStage
     /// The stage only merges and sends a runtime filter (an `rf_merge_*` stage); it produces no
     /// query data. See `waitsForFilterOnlyStages` for whether an executor waits for it.
     bool filter_only = false;
+
+    /// Build the data that the tasks of the stage share on each worker, when the tasks are dispatched.
+    /// Not sent to workers: they get what the builders build.
+    VectorWithMemoryTracking<WorkerPayloadBuilderPtr> worker_payload_builders;
 };
 
 /// A stage that another stage reads from, and the exchange between them.

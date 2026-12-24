@@ -6,7 +6,6 @@
 
 #include <base/getThreadId.h>
 #include <base/range.h>
-#include <Common/SipHash.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <algorithm>
 #include <utility>
@@ -108,9 +107,6 @@ void MergeTreeReaderStream::init()
         return pipeline.build();
     };
 
-    /// The same for every part of the table, so that the read streams of a column share decoder statistics.
-    const UInt64 statistics_hint = sipHash64((fs::path(data_part_storage->getFullRootPath()) / (path_prefix + data_file_extension)).string()) | 1;
-
     /// Initialize the objects that shall be used to perform read operations.
     if (!settings.is_compressed)
     {
@@ -150,7 +146,6 @@ void MergeTreeReaderStream::init()
 
         if (!settings.checksum_on_read)
             buffer->disableChecksumming();
-        buffer->setStatisticsHint(statistics_hint);
 
         read_buffer_holder = std::move(buffer);
         data_buffer = read_buffer_holder.get();
@@ -166,7 +161,6 @@ void MergeTreeReaderStream::init()
 
         if (!settings.checksum_on_read)
             buffer->disableChecksumming();
-        buffer->setStatisticsHint(statistics_hint);
 
         read_buffer_holder = std::move(buffer);
         data_buffer = read_buffer_holder.get();
@@ -365,7 +359,7 @@ void MergeTreeReaderStream::adjustRightMark(size_t right_mark)
     }
 }
 
-ReadBuffer * MergeTreeReaderStream::getDataBuffer()
+void MergeTreeReaderStream::initAndSeek()
 {
     init();
     if (deferred_seek)
@@ -374,7 +368,37 @@ ReadBuffer * MergeTreeReaderStream::getDataBuffer()
         deferred_seek.reset();
         seekToMarkAndColumn(row_index, column_position);
     }
+}
+
+ReadBuffer * MergeTreeReaderStream::getDataBuffer()
+{
+    initAndSeek();
     return data_buffer;
+}
+
+MarkInCompressedFile MergeTreeReaderStream::getMark(size_t row_index, size_t column_position)
+{
+    /// All marks of an empty file point to its beginning, so don't load them.
+    if (file_size == 0)
+        return MarkInCompressedFile{0, 0};
+
+    loadMarks();
+    return marks_getter->getMark(row_index, column_position);
+}
+
+std::optional<CompressedReadBufferBase::CompressedBlock> MergeTreeReaderStream::readCompressedBlock()
+{
+    /// A seek to a mark before the first read is deferred, and the first block is the one at the mark.
+    initAndSeek();
+
+    /// The cached buffer gives decompressed blocks of the cache, and has no compressed block to give.
+    if (!compressed_data_buffer || uncompressed_cache)
+        throw Exception(
+            ErrorCodes::LOGICAL_ERROR,
+            "Compressed blocks are read from stream {} that is not compressed or is read through the uncompressed cache",
+            path_prefix);
+
+    return compressed_data_buffer->readCompressedBlock();
 }
 
 ReadRangesRegistry::ReadRangesRegistry(std::shared_ptr<RuntimeDataflowStatisticsBlock> block_, bool duplicated_)
