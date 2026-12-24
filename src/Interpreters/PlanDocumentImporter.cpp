@@ -297,10 +297,12 @@ public:
         }
     }
 
-    QueryPlan import()
+    QueryPlan import(const String & result_filter)
     {
         auto plan = importNode(document.result);
         checkPlacementOfExchanges(plan, document.nodes[document.result]);
+        if (!result_filter.empty())
+            plan = addResultFilter(std::move(plan), result_filter);
         addSetsStep(plan, std::move(sets_of_current_plan));
         return plan;
     }
@@ -886,7 +888,7 @@ private:
         input_names.insert(input_names.end(), right_names.begin(), right_names.end());
 
         String join_keywords = Poco::toUpper(node.join_kind);
-        if (node.join_strictness != "all")
+        if (!is_cross)
             join_keywords += " " + Poco::toUpper(node.join_strictness);
 
         auto select = fmt::format("SELECT {} FROM {} {} JOIN {}",
@@ -895,6 +897,8 @@ private:
             select += fmt::format(" ON {}", checkedExpression(node.condition, node, "the `on` expression"));
 
         auto node_context = Context::createCopy(context);
+        /// The document names the strictness. With this setting an `any` join would become another join.
+        node_context->setSetting("any_join_distinct_right_table_keys", false);
         if (!node.join_algorithm.empty())
             node_context->setSetting("join_algorithm", node.join_algorithm);
 
@@ -1608,8 +1612,28 @@ private:
         size_t index, const String & select, VectorWithMemoryTracking<QueryPlan> inputs, const ContextMutablePtr & node_context)
     {
         const auto & node = document.nodes[index];
+        return planSelect(node, select, std::move(inputs), importSets(node), node_context);
+    }
+
+    /// The result is on one node, so the filter is too. The planner adds it to the query that reads the result.
+    QueryPlan addResultFilter(QueryPlan plan, const String & result_filter)
+    {
+        Node node;
+        node.id = "additional_result_filter";
+        auto node_context = Context::createCopy(context);
+        node_context->setSetting("additional_result_filter", result_filter);
+        const auto select = fmt::format("SELECT {} FROM {}", backQuotedColumns(plan.getCurrentHeader()->getNames()), inputTableName(0));
+        return planSelect(node, select, makeInputs(std::move(plan)), /*sets=*/ {}, node_context);
+    }
+
+    QueryPlan planSelect(
+        const Node & node,
+        const String & select,
+        VectorWithMemoryTracking<QueryPlan> inputs,
+        VectorWithMemoryTracking<SetOfNode> sets,
+        const ContextMutablePtr & node_context)
+    {
         const auto & settings = context->getSettingsRef();
-        auto sets = importSets(node);
 
         /// An input gives whole columns. With this setting the analyzer would read a part of a column, such as an
         /// element of a tuple, from the input table as its own column, which the plan of the input does not have.
@@ -1945,9 +1969,9 @@ String planDocumentScalarName(const String & id)
     return "__plan_document_scalar_" + id;
 }
 
-QueryPlan importPlanDocument(const PlanDocument & document, const ContextPtr & context)
+QueryPlan importPlanDocument(const PlanDocument & document, const ContextPtr & context, const String & result_filter)
 {
-    return PlanDocumentImporter(document, context).import();
+    return PlanDocumentImporter(document, context).import(result_filter);
 }
 
 }

@@ -621,6 +621,7 @@ public:
 
     PlanDocument run(const QueryPlan & plan)
     {
+        checkHasOneScopeOfSettings(plan);
         checkAllStepsHaveForm(*plan.getRootNode());
         collectStepsThatSaveRows(*plan.getRootNode());
         reserveNamesOfColumns(plan);
@@ -681,6 +682,17 @@ private:
             ++steps[plan_node.step->getName()];
         for (const auto * child : plan_node.children)
             collectStepsWithoutForm(*child, steps);
+    }
+
+    /// A document runs with the settings of one query. A function can take its behaviour from a setting, so with the
+    /// value of another scope the same text can give other rows. The plan has the context of each query that it is made of.
+    static void checkHasOneScopeOfSettings(const QueryPlan & plan)
+    {
+        for (const auto & context : plan.getInterpretersContexts())
+            if (context->settingsDifferFromEnclosingScope())
+                throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                    "Plan document: a `SETTINGS` clause of a subquery or a view changes the value of a setting, which has no "
+                    "form in a plan document. Set the value for the whole query");
     }
 
     /// Names all kinds of such steps at once: a reader then sees everything that the plan needs.
@@ -955,6 +967,7 @@ private:
             throw Exception(ErrorCodes::NOT_IMPLEMENTED,
                 "Plan document: the set of an `IN` does not have its plan any more, so it has no form in a plan document");
 
+        checkHasOneScopeOfSettings(*plan);
         checkAllStepsHaveForm(*plan->getRootNode());
         collectStepsThatSaveRows(*plan->getRootNode());
         const auto relation = withNamesOfResult(exportStep(*plan->getRootNode()), *plan->getCurrentHeader());

@@ -37,6 +37,7 @@ namespace ErrorCodes
 
 namespace Setting
 {
+    extern const SettingsString additional_result_filter;
     extern const SettingsBool allow_experimental_query_plan_document;
     extern const SettingsUInt64 interactive_delay;
     extern const SettingsBool use_concurrency_control;
@@ -80,6 +81,8 @@ ContextMutablePtr makePlanningContext(const ContextPtr & query_context)
     /// A `join` node is a join, and an `aggregate` node reads its input.
     planning_context->setSetting("rewrite_in_to_join", Field(false));
     planning_context->setSetting("optimize_trivial_count_query", Field(false));
+    /// It is for the rows of the result, and not for the rows of each node.
+    planning_context->setSetting("additional_result_filter", Field(""));
     return planning_context;
 }
 
@@ -193,7 +196,8 @@ Block pullScalar(QueryPipeline & pipeline, const String & scalar_id, const Conte
     return value;
 }
 
-PlanDocumentQueryPlan buildPlanOf(const PlanDocument & document, const String & root_id, const ContextMutablePtr & query_context);
+PlanDocumentQueryPlan buildPlanOf(
+    const PlanDocument & document, const String & root_id, const String & result_filter, const ContextMutablePtr & query_context);
 
 /// Runs the plan of each scalar that the nodes of `plan` name and gives its value to the query, before these nodes are
 /// planned. The server does the same for the scalar subqueries of a query in SQL while it analyzes the query.
@@ -211,7 +215,7 @@ void evaluateScalars(const PlanDocument & document, const PlanDocument & plan, c
 
             /// The plan of a scalar chooses for itself how it runs: on one node or as a distributed plan.
             const auto scalar_context = Context::createCopy(query_context);
-            auto scalar_plan = buildPlanOf(document, scalar_id, scalar_context);
+            auto scalar_plan = buildPlanOf(document, scalar_id, /*result_filter=*/ "", scalar_context);
             auto pipeline = buildPipeline(scalar_plan, scalar_context);
             context_with_values->addScalar(name, pullScalar(pipeline, scalar_id, scalar_context));
         }
@@ -219,7 +223,8 @@ void evaluateScalars(const PlanDocument & document, const PlanDocument & plan, c
 }
 
 /// Builds the plan with the root node `root_id`: the plan of the result of the document, or the plan of a scalar.
-PlanDocumentQueryPlan buildPlanOf(const PlanDocument & document, const String & root_id, const ContextMutablePtr & query_context)
+PlanDocumentQueryPlan buildPlanOf(
+    const PlanDocument & document, const String & root_id, const String & result_filter, const ContextMutablePtr & query_context)
 {
     const auto plan_document = document.planOf(root_id);
     evaluateScalars(document, plan_document, query_context);
@@ -230,7 +235,7 @@ PlanDocumentQueryPlan buildPlanOf(const PlanDocument & document, const String & 
     query_context->setSetting("make_distributed_plan", Field(is_distributed));
 
     PlanDocumentQueryPlan result{
-        .plan = importPlanDocument(plan_document, makePlanningContext(query_context)),
+        .plan = importPlanDocument(plan_document, makePlanningContext(query_context), result_filter),
         .optimization_settings = is_distributed ? QueryPlanOptimizationSettings(query_context) : settingsThatKeepOperators(query_context),
         .is_distributed = is_distributed};
     /// A run on one node would not be the plan of the document.
@@ -257,7 +262,8 @@ PlanDocumentQueryPlan InterpreterRunPlanQuery::buildPlan(const ASTRunPlanQuery &
             "The `RUN PLAN` query is experimental. Set `allow_experimental_query_plan_document` to use it");
 
     const auto document = PlanDocument::parse(query.getPlanDocument());
-    return buildPlanOf(document, document.nodes[document.result].id, query_context);
+    const String result_filter = query_context->getSettingsRef()[Setting::additional_result_filter];
+    return buildPlanOf(document, document.nodes[document.result].id, result_filter, query_context);
 }
 
 BlockIO InterpreterRunPlanQuery::execute()

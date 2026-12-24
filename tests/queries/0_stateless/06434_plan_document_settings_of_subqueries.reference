@@ -1,0 +1,14 @@
+-- The same value as in the query
+{"version": 1, "result": "project_2", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.numbers_or_null", "columns": ["v"]},
+  {"id": "project_2", "op": "project", "input": "read_1", "columns": ["least(v, 2) AS l"]}]}
+-- The value of the whole query: the document runs with the same value
+{"version": 1, "result": "project_4", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.numbers_or_null", "columns": ["v"]},
+  {"id": "project_2", "op": "project", "input": "read_1", "columns": ["least(v, 2) AS least_1"]},
+  {"id": "sort_3", "op": "sort", "input": "project_2", "by": ["least_1 ASC"]},
+  {"id": "project_4", "op": "project", "input": "sort_3", "columns": ["least_1 AS l"]}]}
+1
+\N
+1
+\N

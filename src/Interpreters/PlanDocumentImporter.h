@@ -17,7 +17,10 @@ struct PlanDocument;
 ///
 /// The document is one plan, see `PlanDocument::planOf`. The query must have the value of each scalar that the nodes
 /// name, under the name that `planDocumentScalarName` gives for the id of the scalar.
-QueryPlan importPlanDocument(const PlanDocument & document, const ContextPtr & context);
+///
+/// `result_filter` is a condition for the rows of the result, as in the setting `additional_result_filter`. The setting
+/// itself must be empty in `context`: the planner would apply it to the rows of each node.
+QueryPlan importPlanDocument(const PlanDocument & document, const ContextPtr & context, const String & result_filter);
 
 /// The name under which the query has the value of a scalar of its plan document. A query has one document, so the
 /// id of the root node of the plan of the scalar is enough to tell the value apart.

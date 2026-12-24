@@ -147,14 +147,6 @@ RUN PLAN '{"version": 1, "result": "r", "nodes": [{"id": "o", "op": "read", "tab
   {"id": "j", "op": "join", "inputs": ["xo", "c"], "strictness": "asof", "on": "o_cust = q_cust AND o_id >= q_id"},
   {"id": "g", "op": "exchange", "kind": "gather", "input": "j"},
   {"id": "r", "op": "aggregate", "aggregates": ["count() AS c"], "input": "g"}]}'; -- { serverError BAD_ARGUMENTS }
--- The same for a `right any` join when it takes one row of the right input for each left row
-SET any_join_distinct_right_table_keys = 1;
-RUN PLAN '{"version": 1, "result": "r", "nodes": [{"id": "c", "op": "read", "table": "customers", "columns": ["c_id"]},
-  {"id": "xc", "op": "exchange", "kind": "broadcast", "input": "c"},
-  {"id": "o", "op": "read", "table": "orders", "columns": ["o_cust"], "mode": "parallel"},
-  {"id": "j", "op": "join", "inputs": ["xc", "o"], "kind": "right", "strictness": "any", "on": "c_id = o_cust"},
-  {"id": "g", "op": "exchange", "kind": "gather", "input": "j"},
-  {"id": "r", "op": "aggregate", "aggregates": ["count() AS c"], "input": "g"}]}'; -- { serverError BAD_ARGUMENTS }
 
 DROP TABLE orders;
 DROP TABLE customers;
