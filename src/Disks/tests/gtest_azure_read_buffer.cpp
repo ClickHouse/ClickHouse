@@ -15,6 +15,7 @@
 #include <Disks/IO/ReadBufferFromAzureBlobStorage.h>
 #include <IO/ReadHelpers.h>
 #include <Common/Exception.h>
+#include <Common/ProfileEvents.h>
 
 #include <azure/core/http/raw_response.hpp>
 #include <azure/core/http/transport.hpp>
@@ -27,6 +28,11 @@ namespace DB::ErrorCodes
 {
     extern const int AZURE_OBJECT_CHANGED_DURING_READ;
     extern const int UNEXPECTED_END_OF_FILE;
+}
+
+namespace ProfileEvents
+{
+    extern const Event ReadBufferFromAzureRequestsFailed;
 }
 
 namespace
@@ -1002,11 +1008,13 @@ TEST(AzureReadBigAt, RejectsReplacedBlobThroughIfMatch)
         /* container_for_logging */ "",
         listed_etag);
 
+    const auto failed_before = ProfileEvents::global_counters[ProfileEvents::ReadBufferFromAzureRequestsFailed];
     std::array<char, 64> out{};
     assertRejectsReplacedBlob([&] { buffer.readBigAt(out.data(), out.size(), /* range_begin */ 100, nullptr); });
 
     /// A replaced blob stays replaced, so the rejection is not retried.
     ASSERT_EQ(transport->getDownloadCount(), static_cast<size_t>(1));
+    EXPECT_EQ(ProfileEvents::global_counters[ProfileEvents::ReadBufferFromAzureRequestsFailed] - failed_before, 1);
 }
 
 #endif

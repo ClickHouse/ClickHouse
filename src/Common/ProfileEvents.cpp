@@ -1081,7 +1081,7 @@ The server successfully detected this situation and will download merged part fr
     M(ReadBufferFromGCSMicroseconds, "Time spent on reading from GCS.", ValueType::Microseconds) \
     M(ReadBufferFromGCSInitMicroseconds, "Time spent opening a GCS object read stream, which includes connecting.", ValueType::Microseconds) \
     M(ReadBufferFromGCSBytes, "Bytes read from GCS.", ValueType::Bytes) \
-    M(ReadBufferFromGCSRequestsErrors, "Number of exceptions while reading from GCS.", ValueType::Number) \
+    M(ReadBufferFromGCSRequestsErrors, "Number of failed reads reported by the native GCS client. Errors that the client resolves by retrying are excluded.", ValueType::Number) \
     \
     M(WriteBufferFromGCSMicroseconds, "Time spent on writing to GCS.", ValueType::Microseconds) \
     M(WriteBufferFromGCSBytes, "Bytes written to GCS.", ValueType::Bytes) \
@@ -1118,7 +1118,8 @@ The server successfully detected this situation and will download merged part fr
     M(ReadBufferFromAzureMicroseconds, "Time spent on reading from Azure.", ValueType::Microseconds) \
     M(ReadBufferFromAzureInitMicroseconds, "Time spent initializing connection to Azure.", ValueType::Microseconds) \
     M(ReadBufferFromAzureBytes, "Bytes read from Azure.", ValueType::Bytes) \
-    M(ReadBufferFromAzureRequestsErrors, "Number of exceptions while reading from Azure", ValueType::Number) \
+    M(ReadBufferFromAzureRequestsErrors, "Number of errors while reading from Azure, including those followed by a successful retry.", ValueType::Number) \
+    M(ReadBufferFromAzureRequestsFailed, "Number of Azure read requests that failed because the error was not retryable or all attempts failed.", ValueType::Number) \
     \
     M(WriteBufferFromAzureBytes, "Bytes written to Azure.", ValueType::Bytes) \
     \
