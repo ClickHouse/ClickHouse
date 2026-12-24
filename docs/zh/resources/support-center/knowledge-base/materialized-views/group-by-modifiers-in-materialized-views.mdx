@@ -1,0 +1,116 @@
+---
+title: '能否在 物化视图 中使用 CUBE、ROLLUP 或 GROUPING SETS？'
+sidebarTitle: '物化视图 中的 CUBE、ROLLUP 和 GROUPING SETS'
+slug: /resources/support-center/knowledge-base/materialized-views/group-by-modifiers-in-materialized-views
+description: 'GROUP BY 修饰符可用于增量物化视图。在 target table 中存储一个 GROUPING 列，可避免小计行与真实的空键或零值键混淆。'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Data Modelling', 'Best Practices']
+keywords: ['物化视图', 'CUBE', 'ROLLUP', 'GROUPING SETS', 'GROUPING', 'subtotals', 'AggregatingMergeTree', 'group_by_use_nulls']
+---
+
+可以。`WITH CUBE`、`WITH ROLLUP` 和 `GROUPING SETS` 均可用于增量物化视图 的 `SELECT` 中。该视图会针对每个插入块计算小计，并将小计行与明细行一同写入 target table。要让结果真正可用，需要具备两个条件：一是 target table 能够合并不同插入操作写入的行；二是有一列专门存储分组级别，以免小计行与明细行混淆。
+
+## 示例 {#example}
+
+target table 是一张 [`AggregatingMergeTree`](/zh/reference/engines/table-engines/mergetree-family/aggregatingmergetree) 表，并且 [`GROUPING`](/zh/reference/functions/aggregate-functions/grouping_function) 函数的结果是其 sorting key 的第一列：
+
+```sql
+CREATE TABLE visits
+(
+    country LowCardinality(String),
+    device LowCardinality(String),
+    hits UInt64
+)
+ENGINE = MergeTree
+ORDER BY (country, device);
+
+CREATE TABLE visits_cube
+(
+    grouping_id UInt64,
+    country LowCardinality(String),
+    device LowCardinality(String),
+    hits SimpleAggregateFunction(sum, UInt64)
+)
+ENGINE = AggregatingMergeTree
+ORDER BY (grouping_id, country, device);
+
+CREATE MATERIALIZED VIEW visits_cube_mv TO visits_cube AS
+SELECT
+    grouping(country, device) AS grouping_id,
+    country,
+    device,
+    sum(hits) AS hits
+FROM visits
+GROUP BY
+    country,
+    device
+    WITH CUBE;
+
+INSERT INTO visits VALUES
+    ('DE', 'desktop', 10),
+    ('DE', 'mobile', 20),
+    ('FR', 'desktop', 30),
+    ('', 'mobile', 100);
+
+INSERT INTO visits VALUES ('DE', 'mobile', 5);
+```
+
+该视图会对每次 `INSERT` 分别进行聚合，因此在后台合并将这些行合并之前，target table 中会存在多个键相同的行。读取时需要再次聚合：
+
+```sql
+SELECT
+    grouping_id,
+    country,
+    device,
+    sum(hits) AS hits
+FROM visits_cube
+GROUP BY
+    grouping_id,
+    country,
+    device
+ORDER BY
+    grouping_id,
+    country,
+    device;
+```
+
+```text
+    ┌─grouping_id─┬─country─┬─device──┬─hits─┐
+ 1. │           0 │         │ mobile  │  100 │
+ 2. │           0 │ DE      │ desktop │   10 │
+ 3. │           0 │ DE      │ mobile  │   25 │
+ 4. │           0 │ FR      │ desktop │   30 │
+ 5. │           1 │         │         │  100 │
+ 6. │           1 │ DE      │         │   35 │
+ 7. │           1 │ FR      │         │   30 │
+ 8. │           2 │         │ desktop │   40 │
+ 9. │           2 │         │ mobile  │  125 │
+10. │           3 │         │         │  165 │
+    └─────────────┴─────────┴─────────┴──────┘
+```
+
+`grouping(country, device)` 返回一个位掩码，每个参数对应一个比特，当对应的键被聚合掉时，该比特置为 1：`0` 表示明细行，`1` 表示按国家的汇总，`2` 表示按设备的汇总，`3` 表示总计。如需查看某一级别，按该值过滤即可，例如使用 `WHERE grouping_id = 1` 获取按国家的汇总。
+
+## 为什么需要分组列 {#why-the-grouping-column-is-needed}
+
+在小计行中，不属于聚合键集合的键会取其类型的默认值：此处为空字符串，数值类型则为 `0`。因此，小计行与键本身就为空或为零的明细行看起来完全相同。本示例中就有这样一行：一条 `country` 为空的访问记录。
+
+如果没有 `grouping_id`，结果中第 1 行和第 9 行的键相同，均为 `('', 'mobile')`，第 5 行和第 10 行也是如此。`AggregatingMergeTree` 会将 sorting key 相同的行累加，因此仅按 `(country, device)` 排序的 target table 会为 `('', 'mobile')` 返回 `225` 次 hits，为 `('', '')` 返回 `265` 次 hits。这两个数字既不是明细值，也不是小计值。
+
+## 减少存储的聚合层级 {#store-fewer-levels}
+
+`CUBE` 会计算所有键的全部组合，因此每增加一个键，每次插入时需要计算并存储的分组集数量就会翻倍。若要减少存储的聚合层级，可将 `WITH CUBE` 替换为 `WITH ROLLUP`，或者只列出所需的层级，例如 `GROUP BY GROUPING SETS ((country, device), (device), ())`。
+
+## 替代方案：在小计行中使用 NULL {#alternative-null-in-subtotal-rows}
+
+启用设置 [`group_by_use_nulls`](/zh/reference/settings/session-settings/group-by#group_by_use_nulls) 后，小计行的键将为 `NULL`，而非默认值。要在 materialized view 中使用该设置：
+
+* 在视图的 `SELECT` 末尾添加 `SETTINGS group_by_use_nulls = 1`；
+* 将 target table 的键列声明为 `Nullable`，例如 `LowCardinality(Nullable(String))`；
+* 创建 target table 时启用 `MergeTree` 设置 [`allow_nullable_key = 1`](/zh/reference/settings/merge-tree-settings/allow#allow_nullable_key)，因为此时其 sorting key 中包含 `Nullable` 列。
+
+## 相关页面 {#related-pages}
+
+* [`GROUP BY` 修饰符：`ROLLUP`、`CUBE`、`GROUPING SETS`](/zh/reference/statements/select/group-by#rollup-modifier)
+* [增量物化视图](/zh/concepts/features/materialized-views/incremental-materialized-view)
