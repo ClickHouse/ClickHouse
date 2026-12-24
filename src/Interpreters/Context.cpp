@@ -577,6 +577,10 @@ MergeTreeSettings mergeTreeSettingsFromCompatibility(const String & compatibilit
 }
 }
 
+/// The names of granted roles are a per-query snapshot: `ALTER ROLE ... RENAME` during the query is not seen by
+/// connections opened later. They are only sent as the granted roles to the shards, which use them only when the
+/// current roles are not sent (an old receiver or `remote` with another user). The current roles are always taken
+/// from `EnabledRolesInfo`, which follows role changes.
 struct RoleNamesCache
 {
     std::mutex mutex;
