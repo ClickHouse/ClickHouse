@@ -169,6 +169,17 @@ SELECT (SELECT count(), sum(cityHash64(l.id, r.v)) FROM g_l l LEFT JOIN g_r r ON
 
 DROP TABLE g_l;
 DROP TABLE g_r;
+-- A NULL correlation value keeps the rows the subquery produces for it, on both sides.
+SELECT 'nullable correlation';
+SELECT l.id, r.id FROM values('id Nullable(Int32)', (NULL), (2)) l LEFT JOIN values('id Int32', (40)) r
+ON EXISTS (SELECT 1 FROM values('pid Nullable(Int32)', (NULL), (2)) p WHERE isNull(l.id)) ORDER BY ALL;
+SELECT l.id, r.id FROM values('id Nullable(Int32)', (NULL), (2)) l LEFT JOIN values('id Int32', (40)) r
+ON r.id = 40 AND (SELECT count() FROM values('pid Nullable(Int32)', (NULL), (2)) p WHERE isNotDistinctFrom(p.pid, l.id)) = 1 ORDER BY ALL;
+SELECT l.id, r.id FROM values('id Int32', (40)) l RIGHT JOIN values('id Nullable(Int32)', (NULL), (2)) r
+ON EXISTS (SELECT 1 FROM values('pid Nullable(Int32)', (NULL), (2)) p WHERE isNull(r.id)) ORDER BY ALL;
+SELECT l.id, r.id FROM values('id Int32', (40)) l RIGHT JOIN values('id Nullable(Int32)', (NULL), (2)) r
+ON (SELECT count() FROM values('pid Nullable(Int32)', (NULL), (2)) p WHERE isNotDistinctFrom(p.pid, r.id)) = 1 ORDER BY ALL;
+
 DROP TABLE g_p;
 DROP TABLE t_rj;
 DROP TABLE t_l;

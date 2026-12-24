@@ -184,3 +184,12 @@ right	1
 full	1
 generated data, exists
 1
+nullable correlation
+2	0
+\N	40
+2	40
+\N	40
+0	2
+40	\N
+40	2
+40	\N
