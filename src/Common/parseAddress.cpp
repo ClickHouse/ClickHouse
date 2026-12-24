@@ -4,10 +4,10 @@
 #include <IO/ReadHelpers.h>
 #include <base/find_symbols.h>
 
+#include <Poco/Net/IPAddress.h>
 #include <Poco/Util/AbstractConfiguration.h>
 
 #include <algorithm>
-#include <arpa/inet.h>
 
 
 namespace DB
@@ -71,13 +71,13 @@ std::string getHostFromConfig(const Poco::Util::AbstractConfiguration & config, 
     std::string host = config.getString(key);
 
     const char * reason = nullptr;
-    in_addr ipv4{};
+    Poco::Net::IPAddress ipv4;
     if (host.empty())
         reason = "it is empty";
     else if (std::ranges::any_of(host, [](char c) { return isWhitespaceASCII(c) || isControlASCII(c) || c == '\x7f'; }))
         reason = "it contains whitespace or a control character";
-    /// `DNSResolver` takes such a value for an IPv4 address through `inet_aton` too, so the short forms (`127.1`) stay valid.
-    else if (host.find_first_not_of("0123456789.") == std::string::npos && !inet_aton(host.c_str(), &ipv4))
+    /// Parsed as `DNSResolver` does (`inet_aton` on Unix), so the short forms (`127.1`) stay valid.
+    else if (host.find_first_not_of("0123456789.") == std::string::npos && !Poco::Net::IPAddress::tryParse(host, ipv4))
         reason = "it is not a valid IPv4 address";
 
     if (reason)
