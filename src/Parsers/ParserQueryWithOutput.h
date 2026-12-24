@@ -3,6 +3,7 @@
 #include <Parsers/IParserBase.h>
 #include <Parsers/CommonParsers.h>
 #include <Parsers/ASTQueryWithOutput.h>
+#include <Common/MapWithMemoryTracking.h>
 
 namespace DB
 {
@@ -14,7 +15,7 @@ protected:
     const char * end;
     bool allow_settings_after_format_in_insert;
 
-    const char * getName() const override { return "Query with output"; }
+    [[nodiscard]] const char * getName() const override { return "Query with output"; }
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override;
 
 public:
@@ -22,6 +23,8 @@ public:
         : end(end_)
         , allow_settings_after_format_in_insert(allow_settings_after_format_in_insert_)
     {}
+
+    [[nodiscard]] MapWithMemoryTracking<String, Documentation> getDocumentation() const override;
 };
 
 }

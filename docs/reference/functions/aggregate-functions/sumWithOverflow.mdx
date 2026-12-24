@@ -2,7 +2,6 @@
 description: 'Computes the sum of the numbers, using the same data type for the result
   as for the input parameters. If the sum exceeds the maximum value for this data
   type, it is calculated with overflow.'
-slug: /sql-reference/aggregate-functions/reference/sumwithoverflow
 title: 'sumWithOverflow'
 doc_type: 'reference'
 ---
@@ -24,11 +23,11 @@ sumWithOverflow(num)
 
 **Arguments**
 
-- `num` — Column of numeric values. [`(U)Int*`](/reference/data-types/int-uint) or [`Float*`](/reference/data-types/float) or [`Decimal*`](/reference/data-types/decimal)
+- `num` — Column of numeric values or of intervals. [`(U)Int*`](/reference/data-types/int-uint) or [`Float*`](/reference/data-types/float) or [`Decimal*`](/reference/data-types/decimal) or [`Interval`](/reference/data-types/special-data-types/interval)
 
 **Returned value**
 
-The sum of the values. [`(U)Int*`](/reference/data-types/int-uint) or [`Float*`](/reference/data-types/float) or [`Decimal*`](/reference/data-types/decimal)
+The sum of the values. [`(U)Int*`](/reference/data-types/int-uint) or [`Float*`](/reference/data-types/float) or [`Decimal*`](/reference/data-types/decimal) or [`Interval`](/reference/data-types/special-data-types/interval)
 
 **Examples**
 

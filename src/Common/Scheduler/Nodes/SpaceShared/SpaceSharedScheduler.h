@@ -2,6 +2,7 @@
 
 #include <base/defines.h>
 
+#include <Common/LockMemoryExceptionInThread.h>
 #include <Common/Stopwatch.h>
 #include <Common/ThreadPool.h>
 #include <Common/setThreadName.h>
@@ -42,11 +43,14 @@ public:
     {
         if (scheduler.joinable())
         {
-            stop_flag.store(true);
+            stop_flag.store(true, std::memory_order_relaxed);
             events.enqueue([]{}); // just to wake up thread
             scheduler.join();
             if (graceful)
             {
+                // Callbacks run in this thread, which must not throw either
+                LockMemoryExceptionInThread lock_memory_exception(VariableContext::Global);
+
                 // Do the same cycle as schedulerThread() but never block or wait postponed events
                 while (true)
                 {
@@ -64,12 +68,6 @@ public:
     }
 
     std::string_view getTypeName() const override { return "scheduler"; }
-
-    bool equals(ISchedulerNode *) override
-    {
-        chassert(false);
-        return false;
-    }
 
     void attachChild(const std::shared_ptr<ISchedulerNode> & child_) override
     {
@@ -136,6 +134,13 @@ public:
         return nullptr;
     }
 
+    ResourceAllocation * selectAllocationToSpill(ResourceCost, String &) override
+    {
+        // Spill selection is initiated by `AllocationLimit`, never at the root.
+        chassert(false);
+        return nullptr;
+    }
+
     void updateMinMaxAllocated(ResourceCost new_value) override
     {
         min_max_allocated = new_value;
@@ -144,11 +149,14 @@ public:
     }
 
 private:
-    void schedulerThread(ThreadName name)
+    /// An exception would leave every waiter hanging, so it terminates the server. MemoryTracker does not throw here.
+    void schedulerThread(ThreadName name) noexcept
     {
+        LockMemoryExceptionInThread lock_memory_exception(VariableContext::Global);
         setThreadName(name);
         EventQueue::SchedulerThread scheduler_thread(&events);
-        while (!stop_flag.load())
+
+        while (!stop_flag.load(std::memory_order_relaxed))
         {
             if (events.tryProcess()) // Priority 0: process events
                 continue;

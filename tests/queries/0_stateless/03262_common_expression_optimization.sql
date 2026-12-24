@@ -1,5 +1,7 @@
-SET enable_analyzer = 1;
+-- Result row order depends on primary key direction which affects SELECT without explicit ORDER BY
+SET force_primary_key_reverse_order = 0;
 SET optimize_extract_common_expressions = 1;
+SET query_plan_read_in_order_through_join = 0;
 
 DROP TABLE IF EXISTS x;
 CREATE TABLE x (x Int64, A UInt8, B UInt8, C UInt8, D UInt8, E UInt8, F UInt8) ENGINE = MergeTree ORDER BY x;

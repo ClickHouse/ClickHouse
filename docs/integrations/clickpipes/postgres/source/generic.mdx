@@ -1,7 +1,6 @@
 ---
 sidebarTitle: 'Generic Postgres'
 description: 'Set up any Postgres instance as a source for ClickPipes'
-slug: /integrations/clickpipes/postgres/source/generic
 title: 'Generic Postgres source setup guide'
 doc_type: 'guide'
 keywords: ['postgres', 'clickpipes', 'logical replication', 'pg_hba.conf', 'wal level']
@@ -19,20 +18,24 @@ ClickPipes supports Postgres version 12 and later.
 
 ## Enable logical replication {#enable-logical-replication}
 
-1. To enable replication on your Postgres instance, we need to make sure that the following settings are set:
+1. Logical replication must be available on your Postgres instance. The required `wal_level` depends on the Postgres version:
 
-    ```sql
-    wal_level = logical
-    ```
-   To check the same, you can run the following SQL command:
+   - **Postgres 19 and later**: the default `wal_level = replica` is enough. Postgres enables logical decoding by itself when ClickPipes creates its replication slot, so you don't need to change the setting or restart. `wal_level = logical` also works. `wal_level = minimal` isn't supported.
+   - **Postgres 18 and earlier**: `wal_level` must be `logical`.
+
+   To check the current value, run the following SQL command:
     ```sql
     SHOW wal_level;
     ```
 
-   The output should be `logical`. If not, run:
+   If you need to change it, run:
     ```sql
     ALTER SYSTEM SET wal_level = logical;
     ```
+
+<Note>
+   If your source is a read replica (standby) on Postgres 19 or later, logical decoding must be active on the primary: `SHOW effective_wal_level;` on the replica must return `logical`. We recommend setting `wal_level = logical` on the primary in this case. With `wal_level = replica`, the primary only keeps logical decoding active while it has a logical replication slot of its own.
+</Note>
 
 2. Additionally, the following settings are recommended to be set on the Postgres instance:
     ```sql
@@ -94,7 +97,7 @@ Connect to your Postgres instance as an admin user and execute the following com
       CREATE PUBLICATION clickpipes FOR TABLES IN SCHEMA "public";
       ```
 
-   The `clickpipes` publication will contain the set of change events generated from the specified tables, and will later be used to ingest the replication stream.
+   The `clickpipes` publication defines the set of tables whose change events will be streamed to ClickPipes. We recommend against using `FOR ALL TABLES` unless you intend to replicate every table, as including unnecessary tables increases WAL traffic from Postgres to ClickPipes and reduces overall replication efficiency.
 
 ## Enabling connections in pg_hba.conf to the ClickPipes User {#enabling-connections-in-pg_hbaconf-to-the-clickpipes-user}
 
