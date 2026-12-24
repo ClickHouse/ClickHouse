@@ -7,7 +7,7 @@ SET force_primary_key_reverse_order = 0;
 -- CI may inject `query_plan_push_down_limit_below_limit_by = 0`, which takes the outer limit out of the per-stream `LIMIT BY` below.
 SET query_plan_push_down_limit_below_limit_by = 1;
 -- the plan reads the sizes of an array that ARRAY JOIN does not output
-SET query_plan_remove_unused_columns = 1;
+SET query_plan_remove_unused_columns = 1, query_plan_remove_unused_subcolumns = 1;
 
 DROP TABLE IF EXISTS t_aj_explain;
 
