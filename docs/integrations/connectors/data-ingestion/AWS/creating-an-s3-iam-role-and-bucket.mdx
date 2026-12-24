@@ -320,7 +320,7 @@ The table below lists the minimum S3 IAM actions required by each ClickHouse fea
 | ClickHouse feature | Required IAM actions | Resource scope |
 |---|---|---|
 | Reading data (`s3` table function, `S3` table engine — read-only) | `s3:GetObject` | Bucket objects (`/*`) |
-| Reading data with wildcards or prefix listing | `s3:ListBucket` | Bucket |
+| Reading data with wildcards or prefix listing | `s3:ListBucket` on the bucket; `s3:GetObject` on objects | Bucket and bucket objects (`/*`) |
 | Writing data (`s3` table function, `S3` table engine — write) | `s3:PutObject`, `s3:AbortMultipartUpload` (plus `s3:GetObject` and `s3:ListBucket` if reading or checking existing objects) | Bucket objects (`/*`); bucket for `s3:ListBucket` |
 | S3-backed `MergeTree` disks and `BACKUP` / `RESTORE` | `s3:ListBucket` on the bucket; `s3:GetObject`, `s3:PutObject`, `s3:DeleteObject`, `s3:AbortMultipartUpload` on objects | Bucket and bucket objects (`/*`) |
 | Object tagging (optional — `_tags` virtual column or object tagging on S3 disks) | `s3:GetObjectTagging`, `s3:PutObjectTagging` | Bucket objects (`/*`) |
