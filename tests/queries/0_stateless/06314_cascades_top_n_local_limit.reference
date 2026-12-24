@@ -1,0 +1,70 @@
+-- the local limit is below the gather and keeps limit + offset rows
+Output: a, payload
+
+Limit (preliminary LIMIT)
+│  Limit 5
+│  Offset 25
+└──Limit (TopN merge Sorting for ORDER BY)
+   │  Limit 30
+   │  Offset 0
+   └──GatherExchange
+      └──Limit (local top-N)
+         │  Limit 30
+         │  Offset 0
+         └──Sorting
+            │  Sort description: b ASC, a ASC
+            │  Limit 30
+            └──ReadFromMergeTree (ParallelRead default.t_cascades_local_top_n)
+                  Read type: Default
+                  Parts: 2 | Granules: 196
+                  Output: a, payload, b
+-- exact_rows_before_limit: one sort on one node, no local limit
+Output: a, payload
+
+Limit (preliminary LIMIT)
+│  Limit 5
+│  Offset 25
+│  , Reads all data
+└──Sorting
+   │  Sort description: b ASC, a ASC
+   │  Limit 30
+   └──ReadFromMergeTree (default.t_cascades_local_top_n)
+         Read type: Default
+         Parts: 2 | Granules: 196
+         Output: a, payload, b
+-- the same rows as the plan on one node
+110007	10007	qqqq
+10008	10008	pppp
+110008	10008	qqqq
+10009	10009	pppp
+110009	10009	qqqq
+110007	10007	qqqq
+10008	10008	pppp
+110008	10008	qqqq
+10009	10009	pppp
+110009	10009	qqqq
+119078	qqqq
+116345	qqqq
+34369	pppp
+48252	pppp
+119078	qqqq
+116345	qqqq
+34369	pppp
+48252	pppp
+Row 1:
+──────
+lazy_materialization_reads_less: 1
+top_n_filter_reads_less:         1
+-- a minmax index on the sort column: the same rows as the plan on one node
+11	row 199999
+12	row 199998
+13	row 199997
+11	row 199999
+12	row 199998
+13	row 199997
+200010	row 0
+200009	row 1
+200010	row 0
+200009	row 1
+-- a part that appears between the plan and the read
+1

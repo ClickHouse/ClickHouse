@@ -1,10 +1,12 @@
 #pragma once
 #include <QueryPipeline/SizeLimits.h>
 #include <QueryPipeline/ExecutionSpeedLimits.h>
-#include <list>
+#include <Common/ListWithMemoryTracking.h>
 
 namespace DB
 {
+
+struct Settings;
 
 /** What limitations and quotas should be checked.
   * LIMITS_CURRENT - checks amount of data returned by current stream only (BlockStreamProfileInfo is used for check).
@@ -29,6 +31,10 @@ struct StreamLocalLimits
     ExecutionSpeedLimits speed_limits;
 
     OverflowMode timeout_overflow_mode = OverflowMode::THROW;
+
+    /// Result-size limits (max_result_rows / max_result_bytes / result_overflow_mode)
+    /// applied to the final stream of a query. Used by executeQuery and EXPLAIN ANALYZE.
+    static StreamLocalLimits forQueryResult(const Settings & settings);
 };
 
 struct StorageLimits
@@ -37,6 +43,6 @@ struct StorageLimits
     SizeLimits leaf_limits;
 };
 
-using StorageLimitsList = std::list<StorageLimits>; // STYLE_CHECK_ALLOW_STD_CONTAINERS
+using StorageLimitsList = ListWithMemoryTracking<StorageLimits>;
 
 }

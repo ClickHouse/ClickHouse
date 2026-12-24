@@ -1,6 +1,5 @@
 #include <Functions/FunctionBase64Conversion.h>
 
-#if USE_BASE64
 #include <Functions/FunctionFactory.h>
 
 namespace DB
@@ -43,5 +42,3 @@ Like [`base64URLDecode`](#base64URLDecode), but returns an empty string in case 
     factory.registerFunction<FunctionBase64Decode>(documentation);
 }
 }
-
-#endif
