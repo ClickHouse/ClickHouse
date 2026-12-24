@@ -314,17 +314,16 @@ def report(broken):
 def check_pr():
     """Check the links added by the PR. Returns "" on success or an error message.
 
-    Reads the diff from the file the `pr_change_diff_hook` host pre-hook wrote, so this
-    check needs no `gh`/token (nor AWS access) inside the container that runs fork PR
-    code. See `JobConfigs.style_check`."""
+    Reads the diff from the kv data the `pr_change_diff_hook` host pre-hook stored, so
+    this check needs no `gh`/token (nor AWS access) inside the container that runs fork
+    PR code. See `JobConfigs.style_check`."""
 
-    diff_file = Path("./ci/tmp/pr_change.diff")
-    if not diff_file.exists():
+    from ci.praktika.info import Info
+
+    diff = Info().get_kv_data("pr_change_diff")
+    if not diff or not diff.strip():
         # The host pre-hook did not run (e.g. a local run); the stdin entry point covers that.
-        print(f"No PR diff at {diff_file}; skipping the added-links check")
-        return ""
-    diff = diff_file.read_text(encoding="utf8")
-    if not diff.strip():
+        print("No PR change diff in kv data; skipping the added-links check")
         return ""
     urls = collect_urls(added_lines_from_unified_diff(diff))
     print(f"Checking {len(urls)} added links")
