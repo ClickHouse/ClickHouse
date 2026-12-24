@@ -6,6 +6,7 @@
 
 #include <functional>
 #include <map>
+#include <string_view>
 #include <boost/smart_ptr/intrusive_ptr.hpp>
 
 
@@ -13,6 +14,7 @@ namespace DB
 {
 class ASTCreateQuery;
 class IAST;
+struct MergeTreeSettings;
 struct Settings;
 
 /// The parameters of the normalization of a TimeSeries table definition (see `normalizeTimeSeriesDefinitionImpl`).
@@ -48,6 +50,9 @@ struct NormalizeTimeSeriesDefinitionParams
     /// The query-level settings (the `default_table_engine` setting chooses the engines of the inner tables).
     /// Required for a new table.
     const Settings * query_settings = nullptr;
+
+    /// Returns the server-level MergeTree settings for the given inner table engine name.
+    std::function<const MergeTreeSettings &(std::string_view engine_name)> get_merge_tree_settings;
 };
 
 /// Normalizes a TimeSeries table definition using only the definition and `params`, without access to the database catalog.

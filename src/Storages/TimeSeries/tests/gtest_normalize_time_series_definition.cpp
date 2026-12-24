@@ -12,6 +12,7 @@
 #include <Parsers/Prometheus/TimeSeriesVersion.h>
 #include <Parsers/parseQuery.h>
 #include <Storages/ColumnsDescription.h>
+#include <Storages/MergeTree/MergeTreeSettings.h>
 
 #include <gtest/gtest.h>
 
@@ -25,6 +26,12 @@ using namespace DB;
 namespace DB::Setting
 {
     extern const SettingsDefaultTableEngine default_table_engine;
+}
+
+namespace DB::MergeTreeSetting
+{
+    extern const MergeTreeSettingsBool min_age_to_force_merge_on_partition_only;
+    extern const MergeTreeSettingsUInt64 min_age_to_force_merge_seconds;
 }
 
 namespace DB::ErrorCodes
@@ -1733,4 +1740,82 @@ TEST_F(NormalizeTimeSeriesDefinitionTest, InnerMergeTreeDefaults)
     EXPECT_EQ(extractInnerEngine(upgraded, "TAGS"),
         "ReplacingMergeTree PARTITION BY toYYYYMM(toDateTime64(bucket, 0, 'UTC') - 1) PRIMARY KEY (bucket, metric_name) ORDER BY (bucket, metric_name, id) "
         "SETTINGS prewarm_mark_cache = 0, index_granularity = 8192, min_partition_age_to_force_merge_seconds = 1800");
+}
+
+
+TEST_F(NormalizeTimeSeriesDefinitionTest, InnerMergeTreeDefaultsInheritedForceMerge)
+{
+    const MergeTreeSettings default_mt_settings;
+    MergeTreeSettings whole_partition_force_merge;
+    whole_partition_force_merge[MergeTreeSetting::min_age_to_force_merge_seconds] = 60;
+    whole_partition_force_merge[MergeTreeSetting::min_age_to_force_merge_on_partition_only] = true;
+
+    auto make_params = [](const MergeTreeSettings & mt_settings)
+    {
+        NormalizeTimeSeriesDefinitionParams params;
+        params.get_merge_tree_settings = [&mt_settings](std::string_view) -> const MergeTreeSettings & { return mt_settings; };
+        return params;
+    };
+
+    /// Inherited `<merge_tree>` whole-partition force-merge omits `min_partition_age_to_force_merge_seconds`
+    /// while keeping the other v16+ defaults.
+    const auto inherited_params = make_params(whole_partition_force_merge);
+    const String inherited = normalizeNewTable("CREATE TABLE db.ts ENGINE = TimeSeries", inherited_params);
+    for (const String & target : {"SAMPLES", "RECENT SAMPLES", "TAGS"})
+        EXPECT_FALSE(extractInnerEngine(inherited, target).contains("min_partition_age_to_force_merge_seconds")) << target << ": " << inherited;
+    EXPECT_TRUE(extractInnerEngine(inherited, "SAMPLES").contains("merge_selector_base = 10")) << inherited;
+    EXPECT_TRUE(extractInnerEngine(inherited, "RECENT SAMPLES").contains("prewarm_primary_key_cache = 1")) << inherited;
+    EXPECT_TRUE(extractInnerEngine(inherited, "TAGS").contains("prewarm_mark_cache = 1")) << inherited;
+
+    /// Inherited `<replicated_merge_tree>` applies only to Replicated* inner engines.
+    NormalizeTimeSeriesDefinitionParams replicated_params;
+    replicated_params.get_merge_tree_settings = [&](std::string_view engine_name) -> const MergeTreeSettings &
+    {
+        return engine_name.starts_with("Replicated") ? whole_partition_force_merge : default_mt_settings;
+    };
+    EXPECT_TRUE(extractInnerEngine(normalizeNewTable("CREATE TABLE db.ts ENGINE = TimeSeries", replicated_params), "SAMPLES")
+        .contains("min_partition_age_to_force_merge_seconds = 3600"));
+
+    Settings replicated_query_settings;
+    replicated_query_settings[Setting::default_table_engine] = DefaultTableEngine::ReplicatedMergeTree;
+    replicated_params.query_settings = &replicated_query_settings;
+    const String replicated = normalizeNewTable("CREATE TABLE db.ts ENGINE = TimeSeries", replicated_params);
+    for (const String & target : {"SAMPLES", "RECENT SAMPLES", "TAGS"})
+        EXPECT_FALSE(extractInnerEngine(replicated, target).contains("min_partition_age_to_force_merge_seconds")) << target << ": " << replicated;
+
+    /// Mixed server config and AST enables whole-partition force-merge and omits `min_partition_age_to_force_merge_seconds`.
+    MergeTreeSettings seconds_only;
+    seconds_only[MergeTreeSetting::min_age_to_force_merge_seconds] = 60;
+    const String mixed_on_partition = normalizeNewTable(
+        "CREATE TABLE db.ts ENGINE = TimeSeries SAMPLES INNER SETTINGS min_age_to_force_merge_on_partition_only = 1",
+        make_params(seconds_only));
+    EXPECT_FALSE(extractInnerEngine(mixed_on_partition, "SAMPLES").contains("min_partition_age_to_force_merge_seconds")) << mixed_on_partition;
+    EXPECT_TRUE(extractInnerEngine(mixed_on_partition, "TAGS").contains("min_partition_age_to_force_merge_seconds = 1800")) << mixed_on_partition;
+
+    MergeTreeSettings partition_only;
+    partition_only[MergeTreeSetting::min_age_to_force_merge_on_partition_only] = true;
+    const String mixed_seconds = normalizeNewTable(
+        "CREATE TABLE db.ts ENGINE = TimeSeries TAGS INNER SETTINGS min_age_to_force_merge_seconds = 60",
+        make_params(partition_only));
+    EXPECT_FALSE(extractInnerEngine(mixed_seconds, "TAGS").contains("min_partition_age_to_force_merge_seconds")) << mixed_seconds;
+    EXPECT_TRUE(extractInnerEngine(mixed_seconds, "SAMPLES").contains("min_partition_age_to_force_merge_seconds = 3600")) << mixed_seconds;
+
+    /// AST overriding either inherited setting to `0` or `false` still injects `min_partition_age_to_force_merge_seconds`.
+    const String disabled_inherited = normalizeNewTable(
+        "CREATE TABLE db.ts ENGINE = TimeSeries "
+        "SAMPLES INNER SETTINGS min_age_to_force_merge_seconds = 0 "
+        "RECENT SAMPLES INNER SETTINGS min_age_to_force_merge_on_partition_only = 0 "
+        "TAGS INNER SETTINGS min_age_to_force_merge_on_partition_only = false",
+        inherited_params);
+    EXPECT_TRUE(extractInnerEngine(disabled_inherited, "SAMPLES").contains("min_partition_age_to_force_merge_seconds = 3600")) << disabled_inherited;
+    EXPECT_TRUE(extractInnerEngine(disabled_inherited, "RECENT SAMPLES").contains("min_partition_age_to_force_merge_seconds = 900")) << disabled_inherited;
+    EXPECT_TRUE(extractInnerEngine(disabled_inherited, "TAGS").contains("min_partition_age_to_force_merge_seconds = 1800")) << disabled_inherited;
+
+    /// Pure AST settings with either value disabled still inject `min_partition_age_to_force_merge_seconds`.
+    const String pure_ast_disabled = normalizeNewTable(
+        "CREATE TABLE db.ts ENGINE = TimeSeries "
+        "SAMPLES INNER SETTINGS min_age_to_force_merge_seconds = 0, min_age_to_force_merge_on_partition_only = 1 "
+        "TAGS INNER SETTINGS min_age_to_force_merge_seconds = 60, min_age_to_force_merge_on_partition_only = 0");
+    EXPECT_TRUE(extractInnerEngine(pure_ast_disabled, "SAMPLES").contains("min_partition_age_to_force_merge_seconds = 3600")) << pure_ast_disabled;
+    EXPECT_TRUE(extractInnerEngine(pure_ast_disabled, "TAGS").contains("min_partition_age_to_force_merge_seconds = 1800")) << pure_ast_disabled;
 }

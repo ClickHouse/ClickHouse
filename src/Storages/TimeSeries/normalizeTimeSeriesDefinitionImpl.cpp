@@ -39,6 +39,7 @@
 #include <DataTypes/TimeSeries/TimeSeriesHistogramsColumns.h>
 #include <Parsers/Prometheus/CreateQueryTimeSeriesSettings.h>
 #include <Parsers/Prometheus/TimeSeriesVersion.h>
+#include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Storages/TimeSeries/TimeSeriesDownsamplingPeriods.h>
 #include <Storages/TimeSeries/TimeSeriesSettings.h>
 #include <Storages/TimeSeries/TimeSeriesID.h>
@@ -84,6 +85,12 @@ namespace TimeSeriesSetting
 namespace Setting
 {
     extern const SettingsDefaultTableEngine default_table_engine;
+}
+
+namespace MergeTreeSetting
+{
+    extern const MergeTreeSettingsBool min_age_to_force_merge_on_partition_only;
+    extern const MergeTreeSettingsUInt64 min_age_to_force_merge_seconds;
 }
 
 namespace ErrorCodes
@@ -2259,7 +2266,8 @@ namespace
         const ResolvedTimeSeriesTypes & resolved_types,
         const StorageID & table_id,
         const Settings & query_settings,
-        bool is_replayed_definition)
+        bool is_replayed_definition,
+        const std::function<const MergeTreeSettings &(std::string_view)> & get_merge_tree_settings)
     {
         bool changed = false;
 
@@ -2543,14 +2551,44 @@ namespace
         if (!is_replayed_definition && is_merge_tree()
             && (settings[TimeSeriesSetting::version] >= TimeSeriesVersion::MIN_WITH_SAMPLES_DOWNSAMPLING))
         {
-            const bool skip_partition_age_force_merge = has_engine_setting("min_age_to_force_merge_seconds")
-                && has_engine_setting("min_age_to_force_merge_on_partition_only");
-            for (const auto & [name, value] : getDefaultInnerMergeTreeSettings(inner_table_kind))
+            const auto default_settings = getDefaultInnerMergeTreeSettings(inner_table_kind);
+            if (!default_settings.empty())
             {
-                if (skip_partition_age_force_merge && name == "min_partition_age_to_force_merge_seconds")
-                    continue;
-                if (!has_engine_setting(name))
-                    set_engine_setting(name, value);
+                bool skip_partition_age_force_merge = false;
+                if (!has_engine_setting("min_partition_age_to_force_merge_seconds"))
+                {
+                    SettingsChanges force_merge_changes;
+                    if (inner_engine.settings)
+                    {
+                        for (const auto & change : inner_engine.settings->changes)
+                            if (change.name == "min_age_to_force_merge_seconds"
+                                || change.name == "min_age_to_force_merge_on_partition_only")
+                                force_merge_changes.push_back(change);
+                    }
+
+                    const MergeTreeSettings * effective_settings = get_merge_tree_settings
+                        ? &get_merge_tree_settings(inner_engine.engine->name)
+                        : nullptr;
+                    std::optional<MergeTreeSettings> overridden_settings;
+                    if (!force_merge_changes.empty())
+                    {
+                        overridden_settings.emplace(effective_settings ? *effective_settings : MergeTreeSettings{});
+                        overridden_settings->applyChangesLeavingDiskUnresolved(force_merge_changes);
+                        effective_settings = &*overridden_settings;
+                    }
+
+                    skip_partition_age_force_merge = effective_settings
+                        && (*effective_settings)[MergeTreeSetting::min_age_to_force_merge_seconds]
+                        && (*effective_settings)[MergeTreeSetting::min_age_to_force_merge_on_partition_only];
+                }
+
+                for (const auto & [name, value] : default_settings)
+                {
+                    if (skip_partition_age_force_merge && name == "min_partition_age_to_force_merge_seconds")
+                        continue;
+                    if (!has_engine_setting(name))
+                        set_engine_setting(name, value);
+                }
             }
         }
 
@@ -3308,7 +3346,9 @@ void normalizeTimeSeriesDefinitionImpl(ASTCreateQuery & create_query, const Norm
                 auto inner_engine = create_query.getTargetInnerEngine(kind)
                     ? boost::static_pointer_cast<ASTStorage>(create_query.getTargetInnerEngine(kind)->clone())
                     : make_intrusive<ASTStorage>();
-                if (normalizeInnerEngine(*inner_engine, kind, settings, resolved_types, table_id, *params.query_settings, params.is_replayed_definition))
+                if (normalizeInnerEngine(
+                        *inner_engine, kind, settings, resolved_types, table_id, *params.query_settings,
+                        params.is_replayed_definition, params.get_merge_tree_settings))
                     create_query.setTargetInnerEngine(kind, inner_engine);
 
                 if (settings[TimeSeriesSetting::version] >= TimeSeriesVersion::MIN_WITH_TAGS_TEXT_INDEX

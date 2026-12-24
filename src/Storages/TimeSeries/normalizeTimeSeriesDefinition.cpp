@@ -75,6 +75,12 @@ void normalizeTimeSeriesDefinition(ASTCreateQuery & create_query, const ContextP
     if (params.isNewTable())
     {
         params.query_settings = &context->getSettingsRef();
+        params.get_merge_tree_settings = [&](std::string_view engine_name) -> const MergeTreeSettings &
+        {
+            return engine_name.starts_with("Replicated")
+                ? context->getReplicatedMergeTreeSettings()
+                : context->getMergeTreeSettings();
+        };
         params.external_target_columns = readExternalTargetColumns(create_query, context);
 
         if (!create_query.as_table.empty())
