@@ -572,7 +572,7 @@ void RefreshTask::drop(ContextPtr context, bool is_shared_db)
         zkutil::KeeperMultiException::check(code, ops, responses);
 }
 
-void RefreshTask::rename(StorageID new_id, StorageID new_inner_table_id)
+void RefreshTask::rename(const StorageID & new_id, StorageID new_inner_table_id)
 {
     ContextPtr context;
     StorageID old_id = StorageID::createEmpty();
@@ -1669,7 +1669,7 @@ void RefreshTask::executeRefresh()
     scheduling_task->schedule();
 }
 
-std::optional<UUID> RefreshTask::executeRefreshUnlocked(int32_t root_znode_version, std::vector<StorageID> deps, const String & log_comment, String & out_error_message, CursorTreeNodePtr & out_cursor)
+std::optional<UUID> RefreshTask::executeRefreshUnlocked(int32_t root_znode_version, const std::vector<StorageID> & deps, const String & log_comment, String & out_error_message, CursorTreeNodePtr & out_cursor)
 {
     execution.progress.reset();
 
@@ -2514,6 +2514,9 @@ std::tuple<StoragePtr, TableLockHolder> RefreshTask::getAndLockTargetTable(const
                     LOG_DEBUG(getLogger(), "Retrying after exception when syncing replica: {}", e.message());
                     exception = std::current_exception();
                     prev_table_dropped_locally = false;
+                    /// Otherwise getTable() keeps returning X from this query's storage cache, and we never see Y.
+                    if (context->hasQueryContext())
+                        context->getQueryContext()->dropStorageCacheEntry(storage_id);
                     continue;
                 }
 

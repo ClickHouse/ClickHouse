@@ -7,6 +7,7 @@
 #include <Core/Settings.h>
 
 #include <Core/ParallelReplicasMode.h>
+#include <Core/Streaming/StreamColumns.h>
 #include <Common/quoteString.h>
 #include <Common/scope_guard_safe.h>
 #include <Common/Arena.h>
@@ -62,7 +63,6 @@
 #include <Analyzer/ArrayJoinNode.h>
 #include <Analyzer/ListNode.h>
 #include <Analyzer/SortNode.h>
-#include <Analyzer/StreamColumnsUtils.h>
 #include <Analyzer/Utils.h>
 #include <Analyzer/AggregationUtils.h>
 
@@ -547,16 +547,7 @@ NameAndTypePair chooseSmallestColumnToReadFromStorage(
         throw Exception(ErrorCodes::UNSUPPORTED_METHOD,
             "Cannot read from table expression with no columns");
 
-    /// Skip the columns the storage cannot read with this query, unless none is left: then `read` reports why.
-    if (const auto unreadable = storage->getUnreadableColumns(query_context); !unreadable.empty())
-    {
-        NamesAndTypesList readable;
-        for (const auto & column : column_names_and_types)
-            if (!unreadable.contains(column.getNameInStorage()))
-                readable.push_back(column);
-        if (!readable.empty())
-            column_names_and_types = std::move(readable);
-    }
+    column_names_and_types = storage->removeUnreadableColumns(std::move(column_names_and_types), query_context);
 
     return ExpressionActions::getCheapestColumnToRead(
         column_names_and_types, storage->getColumnSizes(), /*skip_subcolumns=*/ !filtered_by_allowed_columns);
@@ -3524,11 +3515,7 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
             {
                 /// Create step which reads from empty source if storage has no data.
                 const auto & column_names = table_expression_data.getColumnNames();
-                auto source_header = storage_snapshot->getSampleBlockForColumns(column_names);
-                if (const auto time_attribute = tryGetStreamColumnSource(table_expression, StreamColumn::TimeAttribute))
-                    source_header.insert({time_attribute->type->createColumn(), time_attribute->type, getStreamColumnName(StreamColumn::TimeAttribute)});
-
-                auto read_nothing = std::make_unique<ReadNothingStep>(std::make_shared<const Block>(std::move(source_header)));
+                auto read_nothing = ReadNothingStep::create(storage_snapshot, column_names, table_expression_query_info.table_expression_modifiers);
                 read_nothing->setStepDescription("Read from NullSource");
                 query_plan.addStep(std::move(read_nothing));
                 query_plan.setMaxThreads(max_threads_execute_query);
@@ -3551,7 +3538,7 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
             for (auto & projection_column : projection_columns)
                 source_header.insert(ColumnWithTypeAndName(projection_column.type, projection_column.name));
 
-            auto read_nothing = std::make_unique<ReadNothingStep>(std::make_shared<const Block>(source_header));
+            auto read_nothing = ReadNothingStep::create(std::make_shared<const Block>(source_header));
             read_nothing->setStepDescription("Read from NullSource");
             query_plan.addStep(std::move(read_nothing));
         }

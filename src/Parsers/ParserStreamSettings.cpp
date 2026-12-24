@@ -107,6 +107,22 @@ std::optional<Map> parseCursorClause(IParser::Pos & pos, Expected & expected)
     return flat;
 }
 
+bool parseInterval(IParser::Pos & pos, Expected & expected, UInt64 & count, IntervalKind & kind)
+{
+    ParserKeyword{Keyword::INTERVAL}.ignore(pos, expected);
+
+    ASTPtr count_ast;
+    if (!ParserUnsignedInteger{}.parse(pos, count_ast, expected))
+        return false;
+
+    if (!parseIntervalKind(pos, expected, kind))
+        return false;
+
+    count = count_ast->as<ASTLiteral &>().value.safeGet<UInt64>();
+
+    return true;
+}
+
 std::optional<WatermarkSettings> parseWatermarkClause(IParser::Pos & pos, Expected & expected)
 {
     ParserKeyword s_for{Keyword::FOR};
@@ -134,18 +150,11 @@ std::optional<WatermarkSettings> parseWatermarkClause(IParser::Pos & pos, Expect
     ParserKeyword s_idle_timeout{Keyword::IDLE_TIMEOUT};
     if (s_idle_timeout.ignore(pos, expected))
     {
-        if (!ParserKeyword{Keyword::INTERVAL}.ignore(pos, expected))
-            return std::nullopt;
-
-        ASTPtr num_intervals_ast;
-        if (!ParserUnsignedInteger{}.parse(pos, num_intervals_ast, expected))
-            return std::nullopt;
-
+        UInt64 num_intervals = 0;
         IntervalKind interval_kind;
-        if (!parseIntervalKind(pos, expected, interval_kind))
+        if (!parseInterval(pos, expected, num_intervals, interval_kind))
             return std::nullopt;
 
-        const auto num_intervals = num_intervals_ast->as<ASTLiteral &>().value.safeGet<UInt64>();
         Int64 idle_timeout_ms = 0;
         if (num_intervals > static_cast<UInt64>(std::numeric_limits<Int64>::max())
             || common::mulOverflow(static_cast<Int64>(num_intervals), interval_kind.toAvgMilliseconds(), idle_timeout_ms))
@@ -156,27 +165,10 @@ std::optional<WatermarkSettings> parseWatermarkClause(IParser::Pos & pos, Expect
     return watermark;
 }
 
-bool parseWindowInterval(IParser::Pos & pos, Expected & expected, UInt64 & count, IntervalKind & kind)
-{
-    if (!ParserKeyword{Keyword::INTERVAL}.ignore(pos, expected))
-        return false;
-
-    ASTPtr count_ast;
-    if (!ParserUnsignedInteger{}.parse(pos, count_ast, expected))
-        return false;
-
-    if (!parseIntervalKind(pos, expected, kind))
-        return false;
-
-    count = count_ast->as<ASTLiteral &>().value.safeGet<UInt64>();
-
-    return true;
-}
-
 std::optional<WindowSettings> parseTumbleClause(IParser::Pos & pos, Expected & expected)
 {
     WindowSettings window;
-    if (!parseWindowInterval(pos, expected, window.size, window.size_kind))
+    if (!parseInterval(pos, expected, window.size, window.size_kind))
         return std::nullopt;
 
     window.slide = window.size;
@@ -188,13 +180,13 @@ std::optional<WindowSettings> parseTumbleClause(IParser::Pos & pos, Expected & e
 std::optional<WindowSettings> parseHopClause(IParser::Pos & pos, Expected & expected)
 {
     WindowSettings window;
-    if (!parseWindowInterval(pos, expected, window.size, window.size_kind))
+    if (!parseInterval(pos, expected, window.size, window.size_kind))
         return std::nullopt;
 
     if (!ParserKeyword{Keyword::EVERY}.ignore(pos, expected))
         return std::nullopt;
 
-    if (!parseWindowInterval(pos, expected, window.slide, window.slide_kind))
+    if (!parseInterval(pos, expected, window.slide, window.slide_kind))
         return std::nullopt;
 
     return window;
