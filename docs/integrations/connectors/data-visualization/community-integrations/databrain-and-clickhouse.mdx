@@ -1,8 +1,8 @@
 ---
 sidebarTitle: 'Databrain'
 slug: /integrations/databrain
-keywords: ['clickhouse', 'Databrain', 'connect', 'integrate', 'ui', 'analytics', 'embedded', 'dashboard', 'visualization']
-description: 'Databrain is an embedded analytics platform that integrates seamlessly with ClickHouse for building customer facing dashboards, metrics, and data visualizations.'
+keywords: ['clickhouse', 'Databrain', 'connect', 'integrate', 'ui', 'analytics', 'embedded', 'dashboard', 'visualization', 'mcp', 'semantic layer']
+description: 'Connect Databrain to ClickHouse Cloud or self-managed ClickHouse to build metrics and dashboards and embed them in your own product.'
 title: 'Connecting Databrain to ClickHouse'
 doc_type: 'guide'
 ---
@@ -13,13 +13,13 @@ import { CommunityMaintainedBadge } from "/snippets/components/CommunityMaintain
 
 <CommunityMaintainedBadge/>
 
-[Databrain](https://usedatabrain.com) is an embedded analytics platform that enables you to build and share interactive dashboards, metrics, and data visualizations with your customers. Databrain connects to ClickHouse using the HTTPS interface, making it easy to visualize and analyze your ClickHouse data with a modern, user-friendly interface.
+[Databrain](https://www.usedatabrain.com) is an embedded analytics platform. You use it to build metrics and dashboards on your ClickHouse data, then share them with your team or embed them in your own product. Databrain connects to ClickHouse over the HTTP(S) interface and runs its queries in ClickHouse.
 
 <div className="ch-image-md">
 
 <Frame>
 
-![Databrain dashboard interface showing ClickHouse data visualization](/images/integrations/data-visualization/databrain_01.webp)
+![Databrain dashboard with KPI cards and line, pie, bar and stacked bar charts built on ClickHouse data](/images/integrations/data-visualization/databrain_01.webp)
 
 </Frame>
 
@@ -27,13 +27,14 @@ import { CommunityMaintainedBadge } from "/snippets/components/CommunityMaintain
 
 <br/>
 
-This guide will walk you through the steps to connect Databrain with your ClickHouse instance.
+This guide shows how to connect Databrain to ClickHouse and build a first dashboard. The screenshots use the public [UK property prices dataset](/get-started/sample-datasets/uk-price-paid).
 
 ## Pre-requisites {#pre-requisites}
 
-- A ClickHouse database either hosted on your own infrastructure or on [ClickHouse Cloud](https://clickhouse.com/).
-- A [Databrain account](https://app.usedatabrain.com/users/sign-up).
-- A Databrain workspace to connect your data source.
+- A ClickHouse Cloud service. This is the quickest way to start: [sign up for ClickHouse Cloud](https://clickhouse.cloud/signUp?loc=docs-integrations-databrain), then follow the [Cloud quick start](/get-started/setup/cloud) to create a service.
+- A [Databrain account](https://us.usedatabrain.com/users/sign-up).
+
+[Self-managed ClickHouse](/get-started/setup/install) also works, as long as Databrain can reach its HTTP(S) port.
 
 ## Steps to connect Databrain to ClickHouse {#steps-to-connect-databrain-to-clickhouse}
 
@@ -45,178 +46,181 @@ This guide will walk you through the steps to connect Databrain with your ClickH
 </Step>
 <Step title="Allow Databrain IP addresses (if required)" id="2-allow-databrain-ip-addresses">
 
-If your ClickHouse instance has IP filtering enabled, you'll need to whitelist Databrain's IP addresses. 
+If your ClickHouse service only accepts traffic from listed IP addresses, add Databrain's outbound IP address. Databrain shows it in the **Setup guide** next to the connection form, and in its [IP address documentation](https://docs.usedatabrain.com/guides/datasources/allow-access-to-our-ip).
 
-For ClickHouse Cloud users:
-1. Navigate to your service in the ClickHouse Cloud console
-2. Go to **Settings** → **Security**
-3. Add Databrain's IP addresses to the allow list
+In ClickHouse Cloud:
 
-<Tip>
-Refer to [Databrain's IP whitelisting documentation](https://docs.usedatabrain.com/guides/datasources/allow-access-to-our-ip) for the current list of IP addresses to whitelist.
-</Tip>
+1. Open your service in the ClickHouse Cloud console.
+2. Go to **Settings** and find the IP access list in the **Security** section.
+3. Click **Add IPs** and enter Databrain's IP address.
 
-</Step>
-<Step title="Add ClickHouse as a data source in Databrain" id="3-add-clickhouse-as-a-data-source">
-
-1. Log in to your Databrain account and navigate to the workspace where you want to add the data source.
-
-2. Click on **Data Sources** in the navigation menu.
-
-<div className="ch-image-md">
-
-<Frame>
-
-![Databrain data sources menu](/images/integrations/data-visualization/databrain_02.webp)
-
-</Frame>
-
-</div>
-
-3. Click **Add a Data Source** or **Connect Data Source**.
-
-4. Select **ClickHouse** from the list of available connectors.
-
-<div className="ch-image-md">
-
-<Frame>
-
-![Databrain connector selection showing ClickHouse option](/images/integrations/data-visualization/databrain_03.webp)
-
-</Frame>
-
-</div>
-
-5. Fill in the connection details:
-   - **Destination Name**: Enter a descriptive name for this connection (e.g., "Production ClickHouse" or "Analytics DB")
-   - **Host**: Enter your ClickHouse host URL (e.g., `https://your-instance.region.aws.clickhouse.cloud`)
-   - **Port**: Enter `8443` (default HTTPS port for ClickHouse)
-   - **Username**: Enter your ClickHouse username
-   - **Password**: Enter your ClickHouse password
-
-<div className="ch-image-md">
-
-<Frame>
-
-![Databrain ClickHouse connection form with configuration fields](/images/integrations/data-visualization/databrain_04.webp)
-
-</Frame>
-
-</div>
-
-6. Click **Test Connection** to verify that Databrain can connect to your ClickHouse instance.
-
-7. Once the connection is successful, click **Save** or **Connect** to add the data source.
+See [Setting IP filters](/products/cloud/guides/security/connectivity/setting-ip-filters) for details.
 
 </Step>
 <Step title="Configure user permissions" id="4-configure-user-permissions">
 
-Ensure the ClickHouse user you're connecting with has the necessary permissions:
+Create a read-only user for Databrain. It needs `SELECT` on the data you want to chart, and on `information_schema` so that Databrain can list your tables and columns:
 
 ```sql
--- Grant permissions to read schema information
-GRANT SELECT ON information_schema.* TO your_databrain_user;
+CREATE USER databrain_reader IDENTIFIED BY '<password>';
 
--- Grant read access to your database and tables
-GRANT SELECT ON your_database.* TO your_databrain_user;
+-- Read your data
+GRANT SELECT ON <database>.* TO databrain_reader;
+
+-- Read table and column names
+GRANT SELECT ON information_schema.* TO databrain_reader;
 ```
 
-Replace `your_databrain_user` and `your_database` with your actual username and database name.
+In ClickHouse Cloud, you can run these statements in the SQL console.
+
+</Step>
+<Step title="Add ClickHouse as a data source in Databrain" id="3-add-clickhouse-as-a-data-source">
+
+1. In Databrain, go to **Data Studio** > **Datasources** and click **Connect data source**.
+
+<div className="ch-image-md">
+
+<Frame>
+
+![Databrain Datasources page with the Connect data source button and a connected ClickHouse datasource](/images/integrations/data-visualization/databrain_02.webp)
+
+</Frame>
+
+</div>
+
+2. On the **Add datasource** page, select **ClickHouse**.
+
+<div className="ch-image-md">
+
+<Frame>
+
+![Databrain Add datasource page with the ClickHouse connector under Warehouses](/images/integrations/data-visualization/databrain_03.webp)
+
+</Frame>
+
+</div>
+
+3. Fill in the connection details:
+   - **Datasource name**: the name you see in Databrain, for example `Production ClickHouse`
+   - **Host**: your ClickHouse URL, including `https://`, for example `https://<your-service>.<region>.aws.clickhouse.cloud`
+   - **Username**: the user you created, for example `databrain_reader`
+   - **Port**: `8443` for HTTPS, or `8123` for HTTP
+   - **Password**: the password for that user
+   - **SSH Tunnel**: leave it on `disable` for ClickHouse Cloud. Select `enable` to reach a self-managed server through a bastion host.
+
+<div className="ch-image-md">
+
+<Frame>
+
+![Databrain Connect ClickHouse form with the host, username, port, password and SSH tunnel fields](/images/integrations/data-visualization/databrain_04.webp)
+
+</Frame>
+
+</div>
+
+4. Click **Connect datasource**. Databrain saves the datasource, checks the connection, and reads your schema.
 
 </Step>
 </Steps>
 
 ## Using Databrain with ClickHouse {#using-databrain-with-clickhouse}
 
+Metrics and dashboards live in a workspace. If you don't have one yet, click **Create workspace** on the **Home** page and select your ClickHouse datasource.
+
 ### Explore your data {#explore-your-data}
 
-1. After connecting, navigate to your workspace in Databrain.
+1. Open your workspace from the **Home** page and click **Explore data**.
 
-2. You'll see your ClickHouse tables listed in the data explorer.
+2. Select a table to see its columns and rows.
 
 <div className="ch-image-md">
 
 <Frame>
 
-![Databrain data explorer showing ClickHouse tables](/images/integrations/data-visualization/databrain_05.webp)
+![Databrain Explore data page showing the rows of a ClickHouse table](/images/integrations/data-visualization/databrain_05.webp)
 
 </Frame>
 
 </div>
-
-3. Click on a table to explore its schema and preview the data.
 
 ### Create metrics and visualizations {#create-metrics-and-visualizations}
 
-1. Click **Create Metric** to start building visualizations from your ClickHouse data.
+1. In your workspace, click **New metric**.
 
-2. Select your ClickHouse data source and choose the table you want to visualize.
+2. On the **Schema** tab, find your table and add columns to **Dimensions** and **Measures**. To write the query yourself, use the **SQL** tab.
 
-3. Use Databrain's intuitive interface to:
-   - Select dimensions and measures
-   - Apply filters and aggregations
-   - Choose visualization types (bar charts, line charts, pie charts, tables, etc.)
-   - Add custom SQL queries for advanced analysis
-
-4. Save your metric to reuse it across dashboards.
-
-### Build dashboards {#build-dashboards}
-
-1. Click **Create Dashboard** to start building a dashboard.
-
-2. Add metrics to your dashboard by dragging and dropping saved metrics.
-
-3. Customize the layout and appearance of your dashboard.
+3. Add filters, sorting, or joins, and pick a chart type.
 
 <div className="ch-image-md">
 
 <Frame>
 
-![Databrain dashboard with multiple ClickHouse visualizations](/images/integrations/data-visualization/databrain_06.webp)
+![Databrain metric builder with a bar chart that sums a ClickHouse column by category](/images/integrations/data-visualization/databrain_07.webp)
 
 </Frame>
 
 </div>
 
-4. Share your dashboard with your team or embed it in your application.
+4. Click **Save metric** and select the dashboard to add it to, or create a new one.
+
+<Tip>
+If the builder only offers count aggregations for a numeric column, such as a `UInt32` column, write the `sum` or `avg` in the **SQL** tab.
+</Tip>
+
+### Build dashboards {#build-dashboards}
+
+1. Open a dashboard from your workspace, or click **New dashboard**.
+
+2. Click **Create metric** to add more charts, and **Add filter** to add dashboard filters.
+
+3. Click **Edit layout** to move and resize the charts.
+
+4. Click **Embed and share** to share a preview link or get the code to embed the dashboard in your application.
+
+<div className="ch-image-md">
+
+<Frame>
+
+![Databrain dashboard with the Embed and share panel open, showing the embed code](/images/integrations/data-visualization/databrain_06.webp)
+
+</Frame>
+
+</div>
 
 ### Advanced features {#advanced-features}
 
-Databrain offers several advanced features when working with ClickHouse:
+These features work with your ClickHouse data. Some of them depend on your Databrain plan.
 
-- **Custom SQL Console**: Write and execute custom SQL queries directly against your ClickHouse database
-- **Multi-tenancy and single-tenancy**: Connect your ClickHouse database, with both single-tenant and multi-tenant architectures
-- **Report Scheduling**: Schedule automated reports and email them to stakeholders
-- **AI-powered Insights**: Use AI to generate summaries and insights from your data
-- **Embedded Analytics**: Embed dashboards and metrics directly into your applications
-- **Semantic Layer**: Create reusable data models and business logic
+- **[Embedded analytics](https://docs.usedatabrain.com/developer-docs/how-to-embed)**: Show dashboards and metrics in your application with the `<dbn-dashboard>` and `<dbn-metric>` web components. Your backend creates a guest token for each customer session.
+- **[Multi-tenancy](https://docs.usedatabrain.com/developer-docs/tenancy-model)**: Limit each guest token to one customer's data, for example by a tenant column in shared tables.
+- **[Semantic models](https://docs.usedatabrain.com/guides/datasources/semantic-models)**: Define tables, joins, and metrics once, and reuse them across the workspace.
+- **[Ask Bryn](https://docs.usedatabrain.com/guides/dashboards/bryn-on-dashboards)**: Ask the Databrain AI assistant questions about a dashboard and its data in plain language. Questions about the data use your published semantic model.
+- **[MCP server](https://docs.usedatabrain.com/developer-docs/mcp-server/overview)**: Connect Claude, ChatGPT, Cursor, and other AI apps to Databrain to ask questions about your data, and to create metrics, dashboards, and embeds. The hosted connector uses your own Databrain sign-in and role.
+- **[Custom charts](https://docs.usedatabrain.com/developer-docs/helpers/custom-charts-in-embeds)**: Build your own chart types and use them in dashboards and embeds.
+- **[Scheduled reports](https://docs.usedatabrain.com/guides/dashboards/report-scheduler)**: Email a dashboard as a PDF on a schedule.
 
 ## Troubleshooting {#troubleshooting}
 
 ### Connection fails {#connection-fails}
 
-If you're unable to connect to ClickHouse:
+If the check fails, the datasource stays on the form with the status **Needs credentials**. Fix the field that the message names and click **Connect datasource** again.
 
-1. **Verify credentials**: Double-check your username, password, and host URL
-2. **Check port**: Ensure you're using port `8443` for HTTPS (or `8123` for HTTP if not using SSL)
-3. **IP whitelisting**: Confirm that Databrain's IP addresses are whitelisted in your ClickHouse firewall/security settings
-4. **SSL/TLS**: Ensure SSL/TLS is properly configured if you're using HTTPS
-5. **User permissions**: Verify the user has SELECT permissions on `information_schema` and your target databases
+1. **No answer in time**: Check that Databrain's IP address is on your IP access list, and that the host and port are correct.
+2. **Credentials rejected**: Check the username and password, and that the user can sign in from a remote host.
+3. **Connected, but the schema can't be read**: Run the `GRANT` statements from [Configure user permissions](#4-configure-user-permissions).
+4. **Wrong protocol**: Use an `https://` host with port `8443`, or an `http://` host with port `8123`.
 
 ### Slow query performance {#slow-query-performance}
 
-If queries are running slowly:
+If charts load slowly:
 
-1. **Optimize your queries**: Use filters and aggregations efficiently
-2. **Create materialized views**: For frequently accessed aggregations, consider creating materialized views in ClickHouse
-3. **Use appropriate data types**: Ensure your ClickHouse schema uses optimal data types
-4. **Index optimization**: Leverage ClickHouse's primary keys and skipping indices
+1. **Filter on the sorting key**: Filters on the columns in the table's `ORDER BY` let ClickHouse skip data.
+2. **Pre-aggregate**: For aggregations that many charts use, create a [materialized view](/concepts/features/materialized-views/index) in ClickHouse and chart its target table.
+3. **Use appropriate data types**: For example, use `LowCardinality(String)` for columns with few distinct values.
 
 ## Learn more {#learn-more}
 
-For more information about Databrain features and how to build powerful analytics:
-
-- [Databrain Documentation](https://docs.usedatabrain.com/)
-- [ClickHouse Integration Guide](https://docs.usedatabrain.com/guides/datasources/connecting-data-sources-to-databrain/clickhouse)
-- [Creating Dashboards](https://docs.usedatabrain.com/getting-started/core-concepts/dashboards)
-- [Building Metrics](https://docs.usedatabrain.com/getting-started/core-concepts/metrics)
+- [Databrain documentation](https://docs.usedatabrain.com/)
+- [Connect ClickHouse to Databrain](https://docs.usedatabrain.com/guides/datasources/connecting-data-sources-to-databrain/clickhouse)
+- [Databrain dashboards](https://docs.usedatabrain.com/getting-started/core-concepts/dashboards)
+- [Databrain metrics](https://docs.usedatabrain.com/getting-started/core-concepts/metrics)

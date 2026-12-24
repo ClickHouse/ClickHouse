@@ -21,15 +21,15 @@ L’interface standard `database/sql` doit prendre en charge les mêmes types qu
 
 ### Date/DateTime {#datedatetime}
 
-Le client Go de ClickHouse prend en charge les types de date/date-heure `Date`, `Date32`, `DateTime` et `DateTime64`. Les dates peuvent être insérées sous forme de chaîne au format `2006-01-02`, ou à l’aide des types Go natifs `time.Time{}` ou `sql.NullTime`. Les types DateTime prennent également en charge ces derniers, mais les chaînes doivent alors être transmises au format `2006-01-02 15:04:05`, avec un décalage de fuseau horaire facultatif, par exemple `2006-01-02 15:04:05 +08:00`. `time.Time{}` et `sql.NullTime` sont également pris en charge à la lecture, ainsi que toute implémentation de l’interface `sql.Scanner`.
+Le client Go de ClickHouse prend en charge les types de date/date-heure `Date`, `Date32`, `DateTime` et `DateTime64`. Les dates peuvent être insérées sous forme de string au format `2006-01-02`, ou à l’aide des types Go natifs `time.Time{}` ou `sql.NullTime`. Les types DateTime prennent également en charge ces derniers, mais les strings doivent alors être transmis au format `2006-01-02 15:04:05`, avec un décalage de fuseau horaire facultatif, par exemple `2006-01-02 15:04:05 +08:00`. `time.Time{}` et `sql.NullTime` sont également pris en charge à la lecture, ainsi que toute implémentation de l’interface `sql.Scanner`.
 
-La gestion des informations de fuseau horaire dépend du type ClickHouse et du fait que la valeur soit insérée ou lue :
+La gestion des informations de fuseau horaire dépend du type ClickHouse et du fait que la valeur soit insérée ou lue :
 
 * **DateTime/DateTime64**
   * À l’**insertion**, la valeur est envoyée à ClickHouse au format de timestamp Unix. Si aucun fuseau horaire n’est fourni, le client utilisera par défaut son fuseau horaire local. `time.Time{}` ou `sql.NullTime` seront convertis en époque Unix en conséquence.
   * À la **lecture**, le fuseau horaire de la colonne sera utilisé s’il est défini lors du renvoi d’une valeur `time.Time`. Sinon, le fuseau horaire du serveur sera utilisé.
 * **Date/Date32**
-  * À l’**insertion**, le fuseau horaire de toute date est pris en compte lors de la conversion de la date en timestamp Unix, c’est-à-dire qu’un décalage correspondant au fuseau horaire est appliqué avant le stockage sous forme de date, car les types Date n’ont pas de paramètre régional dans ClickHouse. Si ce fuseau n’est pas indiqué dans une valeur chaîne, le fuseau horaire local sera utilisé.
+  * À l’**insertion**, le fuseau horaire de toute date est pris en compte lors de la conversion de la date en timestamp Unix, c’est-à-dire qu’un décalage correspondant au fuseau horaire est appliqué avant le stockage sous forme de date, car les types Date n’ont pas de paramètre régional dans ClickHouse. Si ce fuseau n’est pas indiqué dans une valeur string, le fuseau horaire local sera utilisé.
   * À la **lecture**, les dates lues dans des instances `time.Time{}` ou `sql.NullTime{}` seront renvoyées sans information de fuseau horaire.
 
 ### Types Time/Time64 {#timetime64-types}
@@ -785,6 +785,12 @@ fmt.Printf("Col1: %v, Col2: %v\n", col1, col2)
 ```
 
 [Exemple complet](https://github.com/ClickHouse/clickhouse-go/blob/main/examples/clickhouse_api/bfloat16.go)
+
+### JSON et Dynamic {#json-dynamic}
+
+Avec l’ancien format Native V1 (legacy), le driver renvoie une erreur de décodage si des chemins `JSON` dépassent `max_dynamic_paths` et utilisent le stockage partagé, ou si une valeur `Dynamic` utilise le stockage `SharedVariant`. Cela vaut également pour les valeurs `Dynamic` contenues dans des colonnes `JSON`. L’erreur peut survenir aussi bien avec le transport Native qu’avec le transport HTTP.
+
+À partir de ClickHouse 25.6, définissez `output_format_native_use_flattened_dynamic_and_json_serialization=1` dans `Options.Settings` ou au niveau de la requête pour pouvoir lire ces valeurs. Pour un utilisateur `readonly=1`, un administrateur peut activer ce paramètre dans le settings profile de l’utilisateur. Sur les serveurs plus anciens, utilisez `CAST(json_column AS String)` pour lire `JSON` sous forme de `string` Go, ou convertissez les valeurs `Dynamic` en un type concret dans la requête. À partir de la version 24.10, ClickHouse prend également en charge `output_format_native_write_json_as_string=1` pour les colonnes `JSON`.
 
 ### QBit {#qbit}
 

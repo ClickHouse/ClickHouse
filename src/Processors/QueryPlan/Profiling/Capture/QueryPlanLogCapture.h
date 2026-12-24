@@ -21,6 +21,8 @@ public:
     {
     }
 
+    ~QueryPlanLogCapture();
+
     /// Whether this query should have its plan captured. `query` is the text of the query as the
     /// client sent it, before `query_masking_rules` were applied.
     static bool canCapturePlan(const ContextPtr & context, const ASTPtr & ast, std::string_view query, bool internal);
@@ -30,6 +32,9 @@ public:
 
     /// Reports why a query that asked for its plan is not going to get one.
     static void declineCapture(const ContextPtr & context, const char * reason);
+
+    /// Hashes the plan. Called before the pipeline is built, which moves the `ActionsDAG` out of the steps.
+    void captureShapeHash(const QueryPlan & plan);
 
     /// Records the shape of the plan as values. Called once the pipeline has been built, which is
     /// both the first moment the index analysis and the lazily built child plans exist, and the
@@ -41,7 +46,7 @@ public:
 
     /// Forgets the captured plan, so that a query whose profiling could not be set up logs no
     /// plan at all rather than one that can never be given its statistics.
-    void dropCapturedPlan() { captured.reset(); }
+    void dropCapturedPlan();
 
     /// Records what the pipeline measured. Does not keep the pipeline object, but extracts
     /// the statistics out of it.
@@ -60,5 +65,8 @@ private:
     /// The plan, as values. Taken when the structure is captured and valid from then on, so the
     /// plan itself is not kept: it belongs to the interpreter and dies whenever that does.
     std::optional<CapturedPlan> captured;
+
+    /// Set by `captureShapeHash`, copied into `captured`.
+    std::optional<UInt64> shape_hash;
 };
 }

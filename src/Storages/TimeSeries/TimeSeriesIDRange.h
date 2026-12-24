@@ -14,7 +14,7 @@ namespace DB
 
 /// The range of the primary key `id` of the samples table and of the time ranges table covering all the time series of one metric.
 /// If the identifiers are two-component tuples `Tuple(F, S)` and the id generator computes the first component from the metric name
-/// alone (as the default generator does, see `TimeSeriesIDGenerator::getDefault`), the identifiers of the time series of one metric
+/// alone (as the default generator does, see `TimeSeriesID::getDefaultExpression`), the identifiers of the time series of one metric
 /// occupy one continuous range: tuple(hash(metric_name), min_S) <= id <= tuple(hash(metric_name), max_S).
 struct TimeSeriesIDRange
 {

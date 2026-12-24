@@ -5,7 +5,6 @@
 #include <string_view>
 #include <span>
 #include <cstring>
-#include <cstddef>
 #include <cstdint>
 #include <type_traits>
 
@@ -172,24 +171,6 @@ inline bool isPrintableASCII(char c)
     return uc >= 32 && uc <= 126;   /// 127 is ASCII DEL.
 }
 
-inline bool isCSIParameterByte(char c)
-{
-    uint8_t uc = c;
-    return uc >= 0x30 && uc <= 0x3F; /// ASCII 0–9:;<=>?
-}
-
-inline bool isCSIIntermediateByte(char c)
-{
-    uint8_t uc = c;
-    return uc >= 0x20 && uc <= 0x2F; /// ASCII !"#$%&'()*+,-./
-}
-
-inline bool isCSIFinalByte(char c)
-{
-    uint8_t uc = c;
-    return uc >= 0x40 && uc <= 0x7E; /// ASCII @A–Z[\]^_`a–z{|}~
-}
-
 inline bool isPunctuationASCII(char c)
 {
     uint8_t uc = c;
@@ -224,7 +205,7 @@ inline char toUpperIfAlphaASCII(char c)
     return c & (~0x20);
 }
 
-inline char alternateCaseIfAlphaASCII(char c)
+constexpr char alternateCaseIfAlphaASCII(char c)
 {
     return c ^ 0x20;
 }
@@ -292,12 +273,12 @@ inline const char * skipWhitespacesUTF8(const char * pos, const char * end)
     return pos;
 }
 
-inline bool equalsCaseInsensitive(char a, char b)
+constexpr bool equalsCaseInsensitive(const char a, const char b)
 {
     return a == b || (isAlphaASCII(a) && alternateCaseIfAlphaASCII(a) == b);
 }
 
-inline bool equalsCaseInsensitive(std::string_view a, std::string_view b)
+constexpr bool equalsCaseInsensitive(std::string_view a, std::string_view b)
 {
     return a.size() == b.size()
         && std::equal(a.begin(), a.end(), b.begin(), [](char x, char y) { return equalsCaseInsensitive(x, y); });
