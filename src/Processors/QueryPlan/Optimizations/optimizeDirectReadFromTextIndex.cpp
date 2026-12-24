@@ -1,4 +1,5 @@
 #include <Access/ContextAccess.h>
+#include <Common/AbslFlatHashMap.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
@@ -65,7 +66,7 @@ namespace DB::QueryPlanOptimizations
 namespace
 {
 
-using NodesReplacementMap = absl::flat_hash_map<const ActionsDAG::Node *, const ActionsDAG::Node *>;
+using NodesReplacementMap = AbslFlatHashMap<const ActionsDAG::Node *, const ActionsDAG::Node *>;
 
 struct TextIndexReadInfo
 {
@@ -77,35 +78,33 @@ struct TextIndexReadInfo
     bool is_fully_materialized = false;
 };
 
-using TextIndexReadInfos = absl::flat_hash_map<String, TextIndexReadInfo>;
+using TextIndexReadInfos = AbslFlatHashMap<String, TextIndexReadInfo>;
 
-const ActionsDAG::Node * replaceNodes(ActionsDAG & dag, const ActionsDAG::Node * node, const NodesReplacementMap & replacements)
+/// A rebuilt node keeps its name, because the steps above look it up by name.
+const ActionsDAG::Node * replaceNodes(ActionsDAG & dag, const ActionsDAG::Node * node, NodesReplacementMap & replacements)
 {
     if (auto it = replacements.find(node); it != replacements.end())
-    {
         return it->second;
-    }
-    else if (node->type == ActionsDAG::ActionType::ALIAS)
-    {
-        const auto * old_child = node->children[0];
-        const auto * new_child = replaceNodes(dag, old_child, replacements);
 
-        if (old_child != new_child)
-            return &dag.addAlias(*new_child, node->result_name);
+    const ActionsDAG::Node * result = node;
+    if (node->type == ActionsDAG::ActionType::ALIAS)
+    {
+        const auto * new_child = replaceNodes(dag, node->children[0], replacements);
+        if (new_child != node->children[0])
+            result = &dag.addAlias(*new_child, node->result_name);
     }
     else if (node->type == ActionsDAG::ActionType::FUNCTION)
     {
-        auto old_children = node->children;
         ActionsDAG::NodeRawConstPtrs new_children;
-
-        for (const auto & child : old_children)
+        for (const auto * child : node->children)
             new_children.push_back(replaceNodes(dag, child, replacements));
 
-        if (new_children != old_children)
-            return &dag.addFunction(node->function_base, new_children, "");
+        if (new_children != node->children)
+            result = &dag.addFunction(node->function_base, std::move(new_children), node->result_name);
     }
 
-    return node;
+    replacements.emplace(node, result);
+    return result;
 }
 
 /// Returns the inputs that the outputs depend on. Expects the unused actions to be removed.

@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 # Tags: no-parallel-replicas
+# Random settings limits: index_granularity=(8192, 8192); index_granularity_bytes=(10485760, None)
+# Granules of 8192 rows: the index skips a granule with no row of the 101 phrases, and the two queries would read different rows.
 
 # The direct read of a text index evaluates the original predicate for each virtual column that falls back,
 # and must not keep the results of all these columns in memory at the same time.

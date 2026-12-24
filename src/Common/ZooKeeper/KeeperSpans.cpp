@@ -2,6 +2,8 @@
 #include <Coordination/KeeperDispatcher.h>
 #include <Interpreters/Context.h>
 
+#include <fmt/format.h>
+
 namespace DB
 {
 
@@ -40,49 +42,61 @@ void ZooKeeperOpentelemetrySpans::maybeInitialize(
     const OpenTelemetry::TracingContext * parent_context,
     UInt64 start_time_us)
 {
-    auto & maybe_span = maybe_spans[operation];
-
-    chassert(maybe_span.start_time_us == 0);
-    chassert(maybe_span.span == nullptr);
-
-    maybe_span.start_time_us = start_time_us;
+    chassert(start_time_us < (1ULL << 56));
+    current_operation_and_start_time = (start_time_us << 8) | operation;
 
     if (!parent_context)
+    {
+        current_span.reset();
         return;
+    }
 
+    current_span = makeSpan(operation, *parent_context, start_time_us);
+}
+
+void ZooKeeperOpentelemetrySpans::onFinalizeNotOpen([[maybe_unused]] KeeperSpan::Operation operation)
+{
+    chassert(false, fmt::format("Keeper span operation {} is finished, but it is not open", getSpanDescriptor(operation).operation_name));
+}
+
+std::unique_ptr<OpenTelemetry::Span> ZooKeeperOpentelemetrySpans::makeSpan(
+    KeeperSpan::Operation operation,
+    const OpenTelemetry::TracingContext & parent_context,
+    UInt64 start_time_us)
+{
     const auto & span_descriptor = getSpanDescriptor(operation);
-    maybe_span.span = std::make_unique<OpenTelemetry::Span>(OpenTelemetry::Span{
-        .trace_id = parent_context->trace_id,
+    return std::make_unique<OpenTelemetry::Span>(OpenTelemetry::Span{
+        .trace_id = parent_context.trace_id,
         .span_id = thread_local_rng(),
-        .parent_span_id = parent_context->span_id,
+        .parent_span_id = parent_context.span_id,
         .operation_name = String(span_descriptor.operation_name),
         .start_time_us = start_time_us,
         .kind = span_descriptor.kind,
     });
 }
 
-void ZooKeeperOpentelemetrySpans::maybeFinalizeImpl(
-    MaybeSpan & maybe_span,
+void ZooKeeperOpentelemetrySpans::finalizeSpan(
+    std::unique_ptr<OpenTelemetry::Span> & span,
     std::vector<OpenTelemetry::SpanAttribute> attributes,
     OpenTelemetry::SpanStatus status,
     const String & error_message,
     UInt64 finish_time_us)
 {
-    chassert(maybe_span.span != nullptr);
-    chassert(maybe_span.span->start_time_us != 0);
-    chassert(maybe_span.span->span_id != 0);
-    chassert(maybe_span.span->trace_id != UUID());
+    chassert(span != nullptr);
+    chassert(span->start_time_us != 0);
+    chassert(span->span_id != 0);
+    chassert(span->trace_id != UUID());
 
     const auto span_log = getSpanLog();
     if (!span_log)
     {
-        maybe_span.span.reset();
+        span.reset();
         return;
     }
 
-    maybe_span.span->finish_time_us = finish_time_us;
-    maybe_span.span->status_code = status;
-    maybe_span.span->status_message = error_message;
+    span->finish_time_us = finish_time_us;
+    span->status_code = status;
+    span->status_message = error_message;
 
 #if USE_NURAFT
     const auto keeper_dispatcher = getKeeperDispatcher();
@@ -90,13 +104,13 @@ void ZooKeeperOpentelemetrySpans::maybeFinalizeImpl(
         attributes.emplace_back("raft.role", keeper_dispatcher->getRoleString());
 #endif
 
-    maybe_span.span->attributes = std::move(attributes);
+    span->attributes = std::move(attributes);
 
     span_log->add([&](OpenTelemetrySpanLogElement & element)
     {
-        element.span = *maybe_span.span;
+        element.span = *span;
     });
-    maybe_span.span.reset();
+    span.reset();
 }
 
 }
