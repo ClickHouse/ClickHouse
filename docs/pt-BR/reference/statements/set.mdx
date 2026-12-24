@@ -12,7 +12,7 @@ doc_type: 'reference'
 SET param = value
 ```
 
-Atribui `value` à [configuração](/pt-BR/concepts/features/configuration/settings/overview) `param` da [sessão] atual. Você não pode alterar as [configurações do servidor](/pt-BR/reference/settings/server-settings/settings) dessa forma.
+Atribui `value` à [configuração](/pt-BR/concepts/features/configuration/settings/overview) `param` da sessão atual. Você não pode alterar as [configurações do servidor](/pt-BR/reference/settings/server-settings/settings) dessa forma.
 
 Você também pode definir, em uma única consulta, todos os valores do perfil de configurações especificado.
 
@@ -28,9 +28,15 @@ SET force_index_by_date = 1
 SET force_index_by_date
 ```
 
-<div id="set-time-zone">
-  ## SET TIME ZONE
-</div>
+O valor de uma configuração do tipo `Map`, como [additional&#95;table&#95;filters](/pt-BR/reference/settings/session-settings/additional#additional_table_filters), é escrito entre chaves ou como uma chamada à função [map](/pt-BR/reference/functions/regular-functions/tuple-map-functions#map). Em ambas as formas, as chaves e os valores são literais de string.
+
+```sql
+-- These are equivalent:
+SET additional_table_filters = {'table_1': 'x != 2'}
+SET additional_table_filters = map('table_1', 'x != 2')
+```
+
+## SET TIME ZONE {#set-time-zone}
 
 ```sql
 SET TIME ZONE [=] 'timezone'
@@ -49,13 +55,11 @@ SET TIME ZONE 'America/New_York';
 SELECT getSetting('session_timezone');
 ```
 
-O valor de timezone deve ser um nome válido no [IANA Time Zone Database](https://www.iana.org/time-zones). Um nome de timezone inválido resultará em erro.
+O valor do fuso horário deve ser um nome listado em `system.time_zones` — do [IANA Time Zone Database](https://www.iana.org/time-zones) distribuído com o servidor — ou um deslocamento fixo no formato `Fixed/UTC±HH:MM:SS`. Qualquer outro valor, inclusive um nome presente apenas no banco de dados de fusos horários do sistema operacional, resulta em erro.
 
 Para mais informações sobre a configuração `session_timezone`, consulte [session&#95;timezone](/pt-BR/reference/settings/session-settings/other#session_timezone).
 
-<div id="setting-query-parameters">
-  ## Definindo parâmetros de consulta
-</div>
+## Definindo parâmetros de consulta {#setting-query-parameters}
 
 A instrução `SET` também pode ser usada para definir parâmetros de consulta, prefixando o nome do parâmetro com `param_`.
 Os parâmetros de consulta permitem escrever consultas genéricas com placeholders que são substituídos pelos valores reais no momento da execução.

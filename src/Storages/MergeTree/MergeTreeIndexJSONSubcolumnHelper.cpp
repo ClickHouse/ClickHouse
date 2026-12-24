@@ -1,12 +1,72 @@
 #include <Storages/MergeTree/MergeTreeIndexJSONSubcolumnHelper.h>
 #include <Storages/MergeTree/RPNBuilder.h>
 
+#include <Columns/ColumnConst.h>
+#include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeObject.h>
-#include <Interpreters/convertFieldToType.h>
+#include <DataTypes/TypeTree.h>
+#include <Functions/FunctionFactory.h>
+#include <Interpreters/ActionsDAG.h>
+#include <Interpreters/ExpressionActions.h>
 
 namespace DB
 {
+
+JSONIndexArgumentTypes collectJSONIndexArgumentTypes(const ExpressionActions & index_expression)
+{
+    JSONIndexArgumentTypes result;
+
+    const auto & outputs = index_expression.getActionsDAG().getOutputs();
+    for (size_t position = 0; position < outputs.size(); ++position)
+    {
+        const auto * node = outputs[position];
+        if (!node || node->type != ActionsDAG::ActionType::FUNCTION || node->children.empty())
+            continue;
+
+        const auto & argument_type = node->children.front()->result_type;
+        if (!argument_type)
+            continue;
+
+        /// `JSONAllPaths` and `JSONAllValues` accept a `Nullable(JSON)` argument through the default
+        /// adapter for `NULL`, and its subcolumns resolve like those of a plain `JSON` column.
+        auto object_type = removeLowCardinalityAndNullable(argument_type);
+        if (typeid_cast<const DataTypeObject *>(object_type.get()))
+            result.emplace(position, object_type);
+    }
+
+    return result;
+}
+
+/// A typed path of a `JSON` type is reported by `JSONAllPaths` and `JSONAllValues` verbatim, and
+/// their contents are never recursed into: a `JSON(a JSON)` column holding `{"a":{"b":42}}` yields
+/// the granule path set `['a']`, and a `JSON(a Tuple(b Int64))` column yields the same. A subcolumn
+/// that reaches inside a typed path (`json.a.b`, whose path is `a.b`) is therefore absent from every
+/// granule, while reading it returns the value that lives inside the typed path's own column - so
+/// matching such a subcolumn to the index would prune every granule and silently lose rows.
+///
+/// Typed paths may overlap: `JSON(a Array(JSON), a.b Int64)` declares both `a` and `a.b`, and the
+/// subcolumn `json.a.b` reads the typed path `a.b` itself, not something inside `a`. A path that is
+/// a declared typed path is reported by the index verbatim, so it keeps using it regardless of any
+/// shorter typed path it extends.
+static bool pathIsInsideTypedPath(const DataTypePtr & json_type, const String & path)
+{
+    const auto * object_type = typeid_cast<const DataTypeObject *>(json_type.get());
+    if (!object_type)
+        return false;
+
+    const auto & typed_paths = object_type->getTypedPaths();
+    if (typed_paths.contains(path))
+        return false;
+
+    for (const auto & [typed_path, _] : typed_paths)
+    {
+        if (path.size() > typed_path.size() && path.starts_with(typed_path) && path[typed_path.size()] == '.')
+            return true;
+    }
+
+    return false;
+}
 
 /// Extract the JSON path from a subcolumn name, stripping any `.:\`Type\`` suffix.
 /// For example:
@@ -34,15 +94,19 @@ static bool isPrefixedSubcolumn(std::string_view subcolumn_name, char prefix)
 std::optional<JSONSubcolumnIndexInfo> tryMatchJSONSubcolumnToIndex(
     const String & column_name,
     const Block & header,
-    const String & json_function_name)
+    const String & json_function_name,
+    const JSONIndexArgumentTypes & json_argument_types,
+    const IsShadowingJSONSubcolumn & is_shadowing_subcolumn)
 {
-    return tryMatchJSONSubcolumnToIndex(column_name, header.getNames(), json_function_name);
+    return tryMatchJSONSubcolumnToIndex(column_name, header.getNames(), json_function_name, json_argument_types, is_shadowing_subcolumn);
 }
 
 std::optional<JSONSubcolumnIndexInfo> tryMatchJSONSubcolumnToIndex(
     const String & column_name,
     const Names & index_columns,
-    const String & json_function_name)
+    const String & json_function_name,
+    const JSONIndexArgumentTypes & json_argument_types,
+    const IsShadowingJSONSubcolumn & is_shadowing_subcolumn)
 {
     /// Scan the index columns, not the dot positions of the name: the name can embed a folded
     /// constant, so its length is unbounded while `index_columns` is not.
@@ -79,7 +143,7 @@ std::optional<JSONSubcolumnIndexInfo> tryMatchJSONSubcolumnToIndex(
         matched = true;
     }
 
-    if (!matched)
+    if (!matched || (is_shadowing_subcolumn && is_shadowing_subcolumn(name, matched_json_column)))
         return std::nullopt;
 
     /// Sub-object (^) and combined literal+sub-object (@) access cannot use the index: such
@@ -93,6 +157,10 @@ std::optional<JSONSubcolumnIndexInfo> tryMatchJSONSubcolumnToIndex(
     if (path.empty())
         return std::nullopt;
 
+    /// The index knows nothing about what is stored inside a declared typed path.
+    if (auto it = json_argument_types.find(matched_position); it != json_argument_types.end() && pathIsInsideTypedPath(it->second, path))
+        return std::nullopt;
+
     return JSONSubcolumnIndexInfo{
         .json_column_name = String(matched_json_column),
         .path = std::move(path),
@@ -103,17 +171,21 @@ std::optional<JSONSubcolumnIndexInfo> tryMatchJSONSubcolumnToIndex(
 std::optional<JSONSubcolumnIndexInfo> tryMatchNodeToJSONIndex(
     const RPNBuilderTreeNode & node,
     const Block & header,
-    const String & json_function_name)
+    const String & json_function_name,
+    const JSONIndexArgumentTypes & json_argument_types,
+    const IsShadowingJSONSubcolumn & is_shadowing_subcolumn)
 {
-    return tryMatchNodeToJSONIndex(node, header.getNames(), json_function_name);
+    return tryMatchNodeToJSONIndex(node, header.getNames(), json_function_name, json_argument_types, is_shadowing_subcolumn);
 }
 
 std::optional<JSONSubcolumnIndexInfo> tryMatchNodeToJSONIndex(
     const RPNBuilderTreeNode & node,
     const Names & index_columns,
-    const String & json_function_name)
+    const String & json_function_name,
+    const JSONIndexArgumentTypes & json_argument_types,
+    const IsShadowingJSONSubcolumn & is_shadowing_subcolumn)
 {
-    auto json_info = tryMatchJSONSubcolumnToIndex(node.getColumnName(), index_columns, json_function_name);
+    auto json_info = tryMatchJSONSubcolumnToIndex(node.getColumnName(), index_columns, json_function_name, json_argument_types, is_shadowing_subcolumn);
 
     /// Try CAST unwrapping: CAST(json.path, 'Type') or _CAST(json.path, 'Type')
     if (!json_info && node.isFunction())
@@ -122,29 +194,96 @@ std::optional<JSONSubcolumnIndexInfo> tryMatchNodeToJSONIndex(
         auto fname = func.getFunctionName();
         if ((fname == "CAST" || fname == "_CAST") && func.getArgumentsSize() == 2)
             json_info = tryMatchJSONSubcolumnToIndex(
-                func.getArgumentAt(0).getColumnName(), index_columns, json_function_name);
+                func.getArgumentAt(0).getColumnName(), index_columns, json_function_name, json_argument_types, is_shadowing_subcolumn);
     }
 
     return json_info;
 }
 
-bool isJSONPathFilterSafe(
-    const DataTypePtr & key_expression_type,
-    const Field & value_field)
+static ColumnPtr createDefaultColumn(const DataTypePtr & type)
 {
-    /// Types that can contain NULL (Dynamic, Nullable, LowCardinality(Nullable), Variant)
-    /// store NULL for missing paths — always safe to skip.
-    if (canContainNull(*key_expression_type))
-        return true;
+    auto column = type->createColumn();
+    type->insertDefaultInto(*column);
+    return column;
+}
 
-    /// Non-nullable type: missing path produces the type's default value.
-    /// If comparing to the default, we cannot safely skip the granule.
-    /// Convert value_field to the key expression type before comparing.
-    auto converted = convertFieldToType(value_field, *key_expression_type);
-    if (converted == key_expression_type->getDefault())
+ColumnPtr createMissingJSONPathColumn(const RPNBuilderTreeNode & key_node)
+{
+    const auto & key_type = key_node.getDAGNode()->getWithoutAlias()->result_type;
+
+    if (auto function = key_node.toFunctionNodeOrNull())
+    {
+        const auto function_name = function->getFunctionName();
+        if ((function_name == "CAST" || function_name == "_CAST") && function->getArgumentsSize() == 2)
+        {
+            /// A typed subcolumn that cannot be NULL, e.g. `json.a.:Array(T)`, reads the default of its type.
+            const auto source_type = function->getArgumentAt(0).getDAGNode()->getWithoutAlias()->result_type;
+            const auto target = function->getArgumentAt(1);
+            if (!canContainNull(*source_type))
+            {
+                if (!target.isConstant())
+                    return nullptr;
+
+                ColumnsWithTypeAndName arguments{{createDefaultColumn(source_type), source_type, ""}, target.getConstantColumn()};
+                try
+                {
+                    return function->getDAGNode()->function_base->execute(arguments, key_type, 1, /*dry_run=*/ false)
+                        ->convertToFullColumnIfConst();
+                }
+                catch (const Exception &)
+                {
+                    /// The value is unknown when the `CAST` throws on that default.
+                    return nullptr;
+                }
+            }
+        }
+    }
+
+    /// Otherwise the key is the subcolumn, or a `CAST` of a subcolumn that reads NULL: NULL where the key type can hold it,
+    /// else the default of the key type.
+    if (canContainNull(*key_type))
+        return key_type->createColumnConstWithDefaultValue(1)->convertToFullColumnIfConst();
+
+    return createDefaultColumn(key_type);
+}
+
+bool isJSONPathFilterSafe(
+    const RPNBuilderTreeNode & key_node,
+    const Field & value_field,
+    const DataTypePtr & value_type)
+{
+    const auto missing_path_column = createMissingJSONPathColumn(key_node);
+    if (!missing_path_column)
         return false;
 
-    return true;
+    /// A comparison with NULL does not hold.
+    if (missing_path_column->isNullAt(0))
+        return true;
+
+    if (!value_type)
+        return false;
+
+    /// A `Variant` or `Dynamic` constant reaches index analysis as a bare `Field` that no longer names
+    /// the alternative it came from, so its value cannot be put back into that type to be compared.
+    const auto unwrapped_value_type = removeLowCardinalityAndNullable(value_type);
+    const bool alternative_not_recoverable = anyInTypeTree(*unwrapped_value_type, [](const IDataType & type)
+    {
+        const WhichDataType which(type);
+        return which.isVariant() || which.isDynamic();
+    });
+    if (alternative_not_recoverable)
+        return false;
+
+    /// The granule may be skipped only when the comparison does not hold on what a missing path reads.
+    const auto & key_type = key_node.getDAGNode()->getWithoutAlias()->result_type;
+    ColumnsWithTypeAndName arguments{
+        {missing_path_column, key_type, "key"},
+        {value_type->createColumnConst(1, value_field), value_type, "value"}};
+
+    auto equals = FunctionFactory::instance().get("equals", key_node.getContext())->build(arguments);
+    auto result = equals->execute(arguments, equals->getResultType(), 1, /*dry_run=*/false);
+
+    return !result->getBool(0);
 }
 
 }
