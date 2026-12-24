@@ -1,5 +1,4 @@
 #include <Dictionaries/HTTPDictionarySource.h>
-#include <Common/maskSensitiveQueryParameters.h>
 #include <Common/maskURIPassword.h>
 #include <Common/HTTPHeaderFilter.h>
 #include <Core/ServerSettings.h>
@@ -39,30 +38,19 @@ namespace Setting
 
 static const UInt64 max_block_size = 8192;
 
-/// Hides the credentials a url can carry: the `user:password@` userinfo and sensitive query parameters
-/// (`access_token`, `sig`, ...). Returns whether anything was masked.
-static bool maskURLCredentials(String & url)
-{
-    bool masked = maskURIPassword(&url);
-    String without_parameters = maskSensitiveQueryParametersInURI(url);
-    masked |= without_parameters != url;
-    url = std::move(without_parameters);
-    return masked;
-}
-
-/// The same for a url given as an SQL string literal in a dictionary `SOURCE`, keeping its quotes.
+/// `maskURICredentials` for a url given as an SQL string literal in a dictionary `SOURCE`, keeping its quotes.
 static bool maskQuotedURLCredentials(String & literal)
 {
     if (literal.size() < 2 || literal.front() != '\'' || literal.back() != '\'')
-        return maskURLCredentials(literal);
+        return maskURICredentials(literal);
     String url = literal.substr(1, literal.size() - 2);
-    if (!maskURLCredentials(url))
+    if (!maskURICredentials(url))
         return false;
     literal = "'" + url + "'";
     return true;
 }
 
-static const std::unordered_set<std::string_view> optional_configuration_keys = { // STYLE_CHECK_ALLOW_STD_CONTAINERS
+[[clang::no_destroy]] static const std::unordered_set<std::string_view> optional_configuration_keys = { // STYLE_CHECK_ALLOW_STD_CONTAINERS
     "url",
     "endpoint",
     "user",
@@ -81,7 +69,6 @@ static const std::unordered_set<std::string_view> optional_configuration_keys = 
 HTTPDictionarySource::HTTPDictionarySource(
     const DictionaryStructure & dict_struct_,
     const Configuration & configuration_,
-    const Poco::Net::HTTPBasicCredentials & credentials_,
     Block & sample_block_,
     ContextPtr context_)
     : log(getLogger("HTTPDictionarySource"))
@@ -92,8 +79,6 @@ HTTPDictionarySource::HTTPDictionarySource(
     , context(context_)
     , timeouts(ConnectionTimeouts::getHTTPTimeouts(context->getSettingsRef(), context->getServerSettings()))
 {
-    credentials.setUsername(credentials_.getUsername());
-    credentials.setPassword(credentials_.getPassword());
 }
 
 HTTPDictionarySource::HTTPDictionarySource(const HTTPDictionarySource & other)
@@ -105,8 +90,6 @@ HTTPDictionarySource::HTTPDictionarySource(const HTTPDictionarySource & other)
     , context(Context::createCopy(other.context))
     , timeouts(ConnectionTimeouts::getHTTPTimeouts(context->getSettingsRef(), context->getServerSettings()))
 {
-    credentials.setUsername(other.credentials.getUsername());
-    credentials.setPassword(other.credentials.getPassword());
 }
 
 QueryPipeline HTTPDictionarySource::createWrappedBuffer(std::unique_ptr<ReadWriteBufferFromHTTP> http_buffer_ptr)
@@ -157,9 +140,22 @@ void HTTPDictionarySource::getUpdateFieldAndDate(Poco::URI & uri)
     }
 }
 
+void HTTPDictionarySource::checkForbiddenHeaders() const
+{
+    /// Per request: a loaded source is kept and cloned across updates, and <http_forbid_headers> can change meanwhile.
+    if (configuration.created_from_ddl)
+    {
+        context->getHTTPHeaderFilter().checkHeaders(configuration.header_entries);
+        Poco::Net::HTTPBasicCredentials credentials;
+        credentials.setUsername(configuration.user);
+        context->getHTTPHeaderFilter().checkBasicCredentials(credentials);
+    }
+}
+
 BlockIO HTTPDictionarySource::loadAll()
 {
     LOG_TRACE(log, "loadAll {}", toString());
+    checkForbiddenHeaders();
 
     Poco::URI uri(configuration.url);
 
@@ -171,7 +167,7 @@ BlockIO HTTPDictionarySource::loadAll()
                    .withRedirects(context->getSettingsRef()[Setting::max_http_get_redirects])
                    .withHeaders(configuration.header_entries)
                    .withDelayInit(false)
-                   .create(credentials);
+                   .createWithBasicCredentials(configuration.user, configuration.password);
     BlockIO io;
     io.pipeline = createWrappedBuffer(std::move(buf));
     return io;
@@ -179,10 +175,11 @@ BlockIO HTTPDictionarySource::loadAll()
 
 BlockIO HTTPDictionarySource::loadUpdatedAll()
 {
+    checkForbiddenHeaders();
     Poco::URI uri(configuration.url);
     getUpdateFieldAndDate(uri);
     String masked_uri = uri.toString();
-    maskURLCredentials(masked_uri);
+    maskURICredentials(masked_uri);
     LOG_TRACE(log, "loadUpdatedAll {}", masked_uri);
 
     auto buf = BuilderRWBufferFromHTTP(uri)
@@ -193,7 +190,7 @@ BlockIO HTTPDictionarySource::loadUpdatedAll()
                    .withRedirects(context->getSettingsRef()[Setting::max_http_get_redirects])
                    .withHeaders(configuration.header_entries)
                    .withDelayInit(false)
-                   .create(credentials);
+                   .createWithBasicCredentials(configuration.user, configuration.password);
 
     BlockIO io;
     io.pipeline = createWrappedBuffer(std::move(buf));
@@ -203,6 +200,7 @@ BlockIO HTTPDictionarySource::loadUpdatedAll()
 BlockIO HTTPDictionarySource::loadIds(const VectorWithMemoryTracking<UInt64> & ids)
 {
     LOG_TRACE(log, "loadIds {} size = {}", toString(), ids.size());
+    checkForbiddenHeaders();
 
     auto block = blockForIds(dict_struct, ids);
 
@@ -224,7 +222,7 @@ BlockIO HTTPDictionarySource::loadIds(const VectorWithMemoryTracking<UInt64> & i
                    .withHeaders(configuration.header_entries)
                    .withOutCallback(std::move(out_stream_callback))
                    .withDelayInit(false)
-                   .create(credentials);
+                   .createWithBasicCredentials(configuration.user, configuration.password);
 
     BlockIO io;
     io.pipeline = createWrappedBuffer(std::move(buf));
@@ -234,6 +232,7 @@ BlockIO HTTPDictionarySource::loadIds(const VectorWithMemoryTracking<UInt64> & i
 BlockIO HTTPDictionarySource::loadKeys(const Columns & key_columns, const VectorWithMemoryTracking<size_t> & requested_rows)
 {
     LOG_TRACE(log, "loadKeys {} size = {}", toString(), requested_rows.size());
+    checkForbiddenHeaders();
 
     auto block = blockForKeys(dict_struct, key_columns, requested_rows);
 
@@ -255,7 +254,7 @@ BlockIO HTTPDictionarySource::loadKeys(const Columns & key_columns, const Vector
                    .withHeaders(configuration.header_entries)
                    .withOutCallback(std::move(out_stream_callback))
                    .withDelayInit(false)
-                   .create(credentials);
+                   .createWithBasicCredentials(configuration.user, configuration.password);
 
     BlockIO io;
     io.pipeline = createWrappedBuffer(std::move(buf));
@@ -286,7 +285,7 @@ std::string HTTPDictionarySource::toString() const
 {
     /// Shown in `system.dictionaries` and in the logs.
     String uri = Poco::URI(configuration.url).toString();
-    maskURLCredentials(uri);
+    maskURICredentials(uri);
     return uri;
 }
 
@@ -305,7 +304,8 @@ void registerDictionarySourceHTTP(DictionarySourceFactory & factory)
             throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "Dictionary source of type `http` does not support attribute expressions");
 
         auto settings_config_prefix = config_prefix + ".http";
-        Poco::Net::HTTPBasicCredentials credentials;
+        String user;
+        SecretString password;
         HTTPHeaderEntries header_entries;
         String url;
         String endpoint;
@@ -314,26 +314,18 @@ void registerDictionarySourceHTTP(DictionarySourceFactory & factory)
         auto named_collection = created_from_ddl ? tryGetNamedCollectionWithOverrides(config, settings_config_prefix, global_context) : nullptr;
         if (named_collection)
         {
-            /// Headers in config file will have structure "headers.header.name" and "headers.header.value".
-            /// But Poco::AbstractConfiguration converts them into "header", "header[1]", "header[2]".
-            static const std::vector<std::shared_ptr<re2::RE2>> optional_regex_keys // STYLE_CHECK_ALLOW_STD_CONTAINERS
-            {
-                std::make_shared<re2::RE2>(R"(headers.header\[[0-9]*\].name)"),
-                std::make_shared<re2::RE2>(R"(headers.header\[[0-9]*\].value)"),
-            };
-
             validateNamedCollection(
                 *named_collection,
                 /* required_keys */ {},
                 /* optional_keys */ optional_configuration_keys,
-                optional_regex_keys);
+                isNamedCollectionHeaderKey);
 
             url = named_collection->getOrDefault<String>("url", "");
             endpoint = named_collection->getOrDefault<String>("endpoint", "");
             format = named_collection->getOrDefault<String>("format", "");
 
-            credentials.setUsername(named_collection->getAnyOrDefault<String>({"user", "credentials.user"}, ""));
-            credentials.setPassword(named_collection->getAnyOrDefault<String>({"password", "credentials.password"}, ""));
+            user = named_collection->getAnyOrDefault<String>({"user", "credentials.user"}, "");
+            password = named_collection->getAnyOrDefault<SecretString>({"password", "credentials.password"}, {});
 
             header_entries = getHeadersFromNamedCollection(*named_collection);
         }
@@ -343,8 +335,8 @@ void registerDictionarySourceHTTP(DictionarySourceFactory & factory)
 
             if (config.has(credentials_prefix))
             {
-                credentials.setUsername(config.getString(credentials_prefix + ".user", ""));
-                credentials.setPassword(config.getString(credentials_prefix + ".password", ""));
+                user = config.getString(credentials_prefix + ".user", "");
+                password = config.getString(credentials_prefix + ".password", "");
             }
 
             const auto & headers_prefix = settings_config_prefix + ".headers";
@@ -392,11 +384,13 @@ void registerDictionarySourceHTTP(DictionarySourceFactory & factory)
             .format = format,
             .update_field = config.getString(settings_config_prefix + ".update_field", ""),
             .update_lag = config.getUInt64(settings_config_prefix + ".update_lag", 1),
+            .user = user,
+            .password = password,
             .header_entries = std::move(header_entries),
             .created_from_ddl = created_from_ddl
         };
 
-        return std::make_unique<HTTPDictionarySource>(dict_struct, configuration, credentials, sample_block, context);
+        return std::make_unique<HTTPDictionarySource>(dict_struct, configuration, sample_block, context);
     };
     /// The `url` and `endpoint` can carry credentials in the userinfo and in the query parameters.
     factory.registerSource(
@@ -408,6 +402,9 @@ void registerDictionarySourceHTTP(DictionarySourceFactory & factory)
                 {"url", maskQuotedURLCredentials},
                 {"endpoint", maskQuotedURLCredentials},
             },
+            .is_secret_source_key = isNamedCollectionHeaderValueKey,
+            /// A `Host` header chooses the virtual host that receives the stored credentials.
+            .destination_keys = {"url", "endpoint", "headers"},
         },
         Documentation{
         .description = R"DOCS_MD(
@@ -473,7 +470,7 @@ Setting fields:
 
 When creating a dictionary using the DDL command (`CREATE DICTIONARY ...`) remote hosts for HTTP dictionaries are checked against the contents of `remote_url_allow_hosts` section from config to prevent database users to access arbitrary HTTP server.
 
-The headers, including their names, are shown as `HEADERS ('[HIDDEN]')` in the output of `SHOW CREATE DICTIONARY`, in `system.tables` and in the query logs, the same way as the password. As with the password, a query that cannot be parsed is logged as is, with only [`query_masking_rules`](/reference/settings/server-settings/settings/query#query_masking_rules) applied. To display the headers in `SHOW CREATE DICTIONARY` and `system.tables`, enable the server setting [`display_secrets_in_show_and_select`](/reference/settings/server-settings/settings/other#display_secrets_in_show_and_select) and the format setting [`format_display_secrets_in_show_and_select`](/reference/settings/formats/format#format_display_secrets_in_show_and_select); the user also needs the `displaySecretsInShowAndSelect` privilege. These settings do not affect the query logs.
+The headers, including their names, are shown as `HEADERS ('[HIDDEN]')` in the output of `SHOW CREATE DICTIONARY`, in `system.tables` and in the query logs, the same way as the password. As with the password, in a query with a syntax error they are hidden the same way in the part before the error, and every string literal is hidden in the rest of the query. To display the headers in `SHOW CREATE DICTIONARY` and `system.tables`, enable the server setting [`display_secrets_in_show_and_select`](/reference/settings/server-settings/settings/other#display_secrets_in_show_and_select) and the format setting [`format_display_secrets_in_show_and_select`](/reference/settings/formats/format#format_display_secrets_in_show_and_select); the user also needs the `displaySecretsInShowAndSelect` privilege. These settings do not affect the query logs.
 )DOCS_MD",
         .syntax = "SOURCE(HTTP(url 'https://host/path' format 'CSV'))",
         .related = {"file"}});

@@ -84,6 +84,12 @@
         FORMAT Null
     </query>
 
+    <query>
+        SELECT dictHas('default.complex_key_{layout_suffix}_dictionary_l0_{load_factor}', (number, toString(number)))
+        FROM numbers(2_000_000)
+        FORMAT Null
+    </query>
+
     <drop_query>DROP DICTIONARY simple_key_{layout_suffix}_dictionary_l0_{load_factor}</drop_query>
     <drop_query>DROP DICTIONARY complex_key_{layout_suffix}_dictionary_l0_{load_factor}</drop_query>
 
