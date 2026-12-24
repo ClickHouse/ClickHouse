@@ -35,6 +35,8 @@ t_columns	4
 run DETACH TABLE
 (CANNOT_DETECT_FORMAT)
 run DETACH TABLE
+(CANNOT_DETECT_FORMAT)
+run DETACH TABLE
 t_engine	3
 t_engine	4
 (CANNOT_DETECT_FORMAT)
@@ -43,6 +45,7 @@ run DETACH TABLE
 run DETACH TABLE
 t_function	3
 t_function	4
+t_engine delegated: 1
 inserted	5
 -- AzureBlobStorage: the endpoint is down when the table is loaded
 t_azure	1

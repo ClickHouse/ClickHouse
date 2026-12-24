@@ -88,6 +88,11 @@ echo "-- S3: the object exists now"
 ${client} --query "INSERT INTO FUNCTION s3('${s3}/later', 'test', 'testtest', 'TSV', 'x UInt64') VALUES (3), (4)"
 ${client} --query "SELECT 't_lazy', * FROM t_lazy ORDER BY ALL"
 ${client} --query "SELECT 't_columns', * FROM t_columns ORDER BY ALL"
+# A table whose format is unresolved reads itself, also with parallel replicas: building the plan reports why.
+pr_settings="enable_parallel_replicas = 1, max_parallel_replicas = 3, automatic_parallel_replicas_mode = 0, parallel_replicas_mode = 'read_tasks',
+    cluster_for_parallel_replicas = 'test_cluster_one_shard_three_replicas_localhost', parallel_replicas_for_cluster_engines = 1,
+    parallel_replicas_for_object_storage_tables = 1, allow_correlated_subqueries = 1"
+expect_error "EXPLAIN SELECT * FROM t_engine SETTINGS ${pr_settings}" "run DETACH TABLE"
 for table in t_engine t_function; do
     expect_error "SELECT * FROM ${table}" "run DETACH TABLE"
     expect_error "INSERT INTO ${table} VALUES (5)" "run DETACH TABLE"
@@ -95,6 +100,8 @@ for table in t_engine t_function; do
     ${client} --query "ATTACH TABLE ${table}"
     ${client} --query "SELECT '${table}', * FROM ${table} ORDER BY ALL"
 done
+# The same settings hand the read of a resolved table to the replicas.
+echo "t_engine delegated: $(${client} --query "EXPLAIN SELECT * FROM t_engine SETTINGS ${pr_settings}" | grep -c ReadFromCluster)"
 ${client} --query "INSERT INTO t_engine SETTINGS s3_truncate_on_insert = 1 VALUES (5)"
 ${client} --query "SELECT 'inserted', * FROM t_function ORDER BY ALL"
 
