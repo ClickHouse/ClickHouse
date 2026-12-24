@@ -28,7 +28,9 @@
 #include "Poco/Format.h"
 #include "Poco/String.h"
 #include <algorithm>
+#include <cctype>
 #include <cerrno>
+#include <string_view>
 #include <openssl/x509v3.h>
 #include <openssl/err.h>
 
@@ -64,12 +66,22 @@ namespace Net {
 
 namespace
 {
-	/// True if `name` is a DNS name under `parent`, e.g. `a.sticky.host` under `host`.
-	/// An IP address, bracketed or not, has no names under it.
+	/// The last label of an IPv4 address is a number in a form that `inet_aton` accepts, e.g. `1`, `0177` or `0x7f`.
+	bool endsInNumber(std::string_view host)
+	{
+		if (host.ends_with('.'))
+			host.remove_suffix(1);
+		if (size_t dot = host.rfind('.'); dot != std::string_view::npos)
+			host.remove_prefix(dot + 1);
+		if (host.starts_with("0x") || host.starts_with("0X"))
+			return std::all_of(host.begin() + 2, host.end(), [](unsigned char c) { return std::isxdigit(c); });
+		return !host.empty() && std::all_of(host.begin(), host.end(), [](unsigned char c) { return std::isdigit(c); });
+	}
+
+	/// True if `name` is a DNS name under `parent`, e.g. `a.sticky.host` under `host`. An IP address has no names under it.
 	bool isNameUnder(const std::string & name, const std::string & parent)
 	{
-		IPAddress ip;
-		if (parent.empty() || parent.find_first_of("[]:") != std::string::npos || IPAddress::tryParse(parent, ip)
+		if (parent.empty() || parent.find_first_of("[]:") != std::string::npos || endsInNumber(parent)
 			|| name.size() <= parent.size() + 1)
 			return false;
 		const size_t dot = name.size() - parent.size() - 1;
