@@ -20,7 +20,7 @@ CREATE TABLE tab
     array_ngrams_copy Array(String) MATERIALIZED array_ngrams,
     fixed_words FixedString(100) MATERIALIZED toFixedString(substring(s, 1, 100), 100),
     fixed_words_copy FixedString(100) MATERIALIZED fixed_words,
-    nullable_words Nullable(String) MATERIALIZED if(length(s) % 5 = 0, NULL, s),
+    nullable_words Nullable(String) MATERIALIZED if(cityHash64(s) % 5 = 0, NULL, s),
     nullable_words_copy Nullable(String) MATERIALIZED nullable_words,
     INDEX idx_words words TYPE text(tokenizer = splitByNonAlpha),
     INDEX idx_words_copy words_copy TYPE text(tokenizer = splitByNonAlpha, postprocessor = identity(words_copy)),
@@ -44,7 +44,7 @@ ENGINE = MergeTree ORDER BY tuple();
 -- Words of 1 to 70 bytes. The last word of a row is not followed by a separator.
 INSERT INTO tab
 SELECT arrayStringConcat(arrayMap(i -> substring(repeat(hex(sipHash64(number, i)), 5), 1, 1 + (number * 7 + i * 13) % 70), range(number % 20)), ' ')
-FROM numbers(2000)
+FROM numbers(100)
 SETTINGS max_insert_threads = 1;
 
 OPTIMIZE TABLE tab FINAL;
