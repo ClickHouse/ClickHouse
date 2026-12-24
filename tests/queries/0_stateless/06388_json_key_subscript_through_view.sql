@@ -43,5 +43,6 @@ SELECT sum(k) FROM (SELECT j['k'] AS k FROM t_json_key_subscript_output) SETTING
 
 -- An outer filter does not reach a key path inside an aggregate function
 SELECT s FROM (SELECT sum(j['k']) AS s FROM t_json_key_subscript_output) WHERE s > 0 SETTINGS max_bytes_to_read = 100000;
+SELECT s FROM (SELECT sum(k) AS s FROM (SELECT j['k'] AS k FROM t_json_key_subscript_output)) WHERE s > 0 SETTINGS max_bytes_to_read = 100000;
 
 DROP TABLE t_json_key_subscript_output;

@@ -1725,10 +1725,13 @@ private:
         if (query_nodes.empty() || !in_join_tree_stack.back())
             return false;
 
-        if (outer_filter_reaches_stack.back())
+        const auto & outer_query = query_nodes.back()->as<const QueryNode &>();
+
+        /// An outer filter is not pushed down below an aggregation without `GROUP BY`.
+        if (outer_filter_reaches_stack.back()
+            && (outer_query.hasGroupBy() || !hasAggregateFunctionNodes(outer_query.getProjectionNode())))
             return true;
 
-        const auto & outer_query = query_nodes.back()->as<const QueryNode &>();
         const auto & join_tree = outer_query.getJoinTreeNode();
         return outer_query.hasWhere() || outer_query.hasPrewhere() || outer_query.hasHaving() || outer_query.hasQualify()
             || join_tree->as<JoinNode>() || join_tree->as<CrossJoinNode>() || join_tree->as<ArrayJoinNode>();
