@@ -115,7 +115,8 @@ namespace
 
         location.uri = removeURLUserInfo(location.uri);
         location.uri_with_archive = location.uri;
-        if (hasRegisteredArchiveFileExtension(location.uri))
+        /// A query string that `S3::URI` does not recognize is a part of the key.
+        if (hasRegisteredArchiveFileExtension(S3::URI(location.uri).key))
             location.archive_name = removeFileNameFromURL(location.uri);
         return location;
     }
