@@ -2,3 +2,7 @@
 (2,NULL,NULL,NULL,NULL,NULL,NULL,0,'')
 (3,-42,42,'abc','abc',-1.5,'second',-42,'xyz')
 (4,42,-42,NULL,'',1.5,NULL,42,'')
+1	42
+\N	99
+1	a
+\N	b

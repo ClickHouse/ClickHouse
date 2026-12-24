@@ -4175,6 +4175,19 @@ namespace
                     throw_incompatible_oneof(oneof_name);
             };
 
+            /// A column which names a field of this message is that field's data, never a `oneof` presence column.
+            /// Otherwise a synthetic `oneof` of a proto3 `optional` field, e.g. `_fooBar` for the field `fooBar`,
+            /// could claim a real column such as `_FOObar` (the field `_foobar`), because names are compared case-insensitively.
+            auto column_names_a_field = [&](std::string_view column_name_)
+            {
+                for (int i : collections::range(message_descriptor.field_count()))
+                {
+                    if (columnNameEqualsToFieldName(column_name_, *message_descriptor.field(i)))
+                        return true;
+                }
+                return false;
+            };
+
             /// presence_column_idx is the position of the presence column among the columns the wrapper receives.
             auto maybe_add_oneof_wrapper = [&](std::unique_ptr<ProtobufSerializer> & serializer_ptr_ref,
                                                const OneofDescriptor * oneof_descriptor,
@@ -4194,7 +4207,7 @@ namespace
                         auto name = column_names_[idx];
                         auto data_type_id = data_types_[idx]->getTypeId();
 
-                        if (ColumnNameWithProtobufFieldNameComparator::equals(name, expected_name))
+                        if (ColumnNameWithProtobufFieldNameComparator::equals(name, expected_name) && !column_names_a_field(name))
                         {
                             bool strict_oneof_presence_check = (serializer_ptr_ref != nullptr);
                             int oneof_presence_value = field_tag;

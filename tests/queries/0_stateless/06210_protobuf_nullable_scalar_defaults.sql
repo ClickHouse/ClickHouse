@@ -24,3 +24,25 @@ INSERT INTO protobuf_nullable_defaults VALUES
 SELECT (id, i32, i64, s, lc, f, e, n, t) FROM protobuf_nullable_defaults ORDER BY id;
 
 DROP TEMPORARY TABLE protobuf_nullable_defaults;
+
+-- The synthetic `oneof` `_fooBar` of the optional field `fooBar` must not claim the real column `_FOObar`
+-- as its presence column with `input_format_protobuf_oneof_presence`.
+CREATE TEMPORARY TABLE protobuf_presence_collision
+(
+    fooBar Nullable(Int32),
+    _FOObar UInt32
+) ENGINE = File(Protobuf) SETTINGS input_format_protobuf_oneof_presence = 1;
+
+INSERT INTO protobuf_presence_collision VALUES (1, 42), (NULL, 99);
+SELECT * FROM protobuf_presence_collision;
+DROP TEMPORARY TABLE protobuf_presence_collision;
+
+CREATE TEMPORARY TABLE protobuf_presence_collision_string
+(
+    fooBar Nullable(Int32),
+    _FOObar String
+) ENGINE = File(Protobuf) SETTINGS input_format_protobuf_oneof_presence = 1;
+
+INSERT INTO protobuf_presence_collision_string VALUES (1, 'a'), (NULL, 'b');
+SELECT * FROM protobuf_presence_collision_string;
+DROP TEMPORARY TABLE protobuf_presence_collision_string;
