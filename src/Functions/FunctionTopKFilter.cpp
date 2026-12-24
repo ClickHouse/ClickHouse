@@ -64,9 +64,11 @@ class FunctionTopKFilter final : public IFunction
 public:
     static constexpr auto name = "__topKFilter";
 
-    FunctionTopKFilter(TopKThresholdTrackerPtr threshold_tracker_, std::shared_ptr<std::atomic<bool>> rows_equal_to_threshold_dropped_)
+    FunctionTopKFilter(
+        TopKThresholdTrackerPtr threshold_tracker_, std::shared_ptr<std::atomic<bool>> rows_equal_to_threshold_dropped_, size_t seed_limit_ = 0)
         : threshold_tracker(threshold_tracker_)
         , rows_equal_to_threshold_dropped(std::move(rows_equal_to_threshold_dropped_))
+        , seed_limit(seed_limit_)
     {
         if (!threshold_tracker_)
             throw Exception(ErrorCodes::LOGICAL_ERROR, "FunctionTopKFilter got NULL threshold_tracker");
@@ -97,6 +99,8 @@ public:
     [[nodiscard]] bool isInjective(const ColumnsWithTypeAndName &) const override { return false; }
     [[nodiscard]] bool isSuitableForConstantFolding() const override { return false; }
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
+    /// a threshold from the input must see only the rows that passed the filters below
+    [[nodiscard]] bool isStateful() const override { return seed_limit != 0; }
     [[nodiscard]] bool isDeterministic() const override { return false; }
     [[nodiscard]] bool isDeterministicInScopeOfQuery() const override { return false; }
     [[nodiscard]] bool useDefaultImplementationForNulls() const override { return false; }
@@ -119,7 +123,18 @@ public:
         if (input_rows_count == 0)
             return ColumnUInt8::create();
 
-        if (!threshold_tracker || !threshold_tracker->isSet())
+        /// the best rows of one block fill the limit, so a row worse than them is not needed
+        if (seed_limit && input_rows_count > seed_limit && !threshold_tracker->isSet() && !arguments.front().column->hasEqualValues())
+        {
+            const auto & column = *arguments.front().column;
+            IColumn::Permutation permutation;
+            column.getPermutation(
+                direction > 0 ? IColumn::PermutationSortDirection::Ascending : IColumn::PermutationSortDirection::Descending,
+                IColumn::PermutationSortStability::Unstable, seed_limit, nulls_direction, permutation);
+            threshold_tracker->testAndSet(column[permutation[seed_limit - 1]]);
+        }
+
+        if (!threshold_tracker->isSet())
             return DataTypeUInt8().createColumnConst(input_rows_count, true);
 
         /// Read before the value, so that a concurrent update can only make `last_checked_version` stale.
@@ -277,6 +292,8 @@ private:
     FunctionOverloadResolverPtr equals_function;
 
     std::shared_ptr<std::atomic<bool>> rows_equal_to_threshold_dropped;
+    /// not zero: take the threshold from the first input block with more rows than this
+    size_t seed_limit;
     /// The tracker version of the last threshold whose ties were counted.
     mutable std::atomic<UInt64> last_checked_version{std::numeric_limits<UInt64>::max()};
 
@@ -290,6 +307,12 @@ FunctionOverloadResolverPtr createInternalFunctionTopKFilterResolver(
 {
     return std::make_shared<FunctionToOverloadResolverAdaptor>(
         std::make_shared<FunctionTopKFilter>(threshold_tracker_, std::move(rows_equal_to_threshold_dropped)));
+}
+
+FunctionOverloadResolverPtr createTopKFilterBelowJoinResolver(TopKThresholdTrackerPtr threshold_tracker, size_t limit)
+{
+    return std::make_shared<FunctionToOverloadResolverAdaptor>(
+        std::make_shared<FunctionTopKFilter>(std::move(threshold_tracker), nullptr, limit));
 }
 
 }
