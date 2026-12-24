@@ -2628,7 +2628,7 @@ void MergeTreeData::checkTTLGroupBySetOfNestedArrays(const StorageInMemoryMetada
 {
     /// ((position of the rule in `group_by_ttl`, Nested structure), (an assigned array, an array that is not assigned)).
     /// An ALTER without `MODIFY TTL` keeps the rules and their order.
-    using Violations = std::vector<std::pair<std::pair<size_t, String>, std::pair<String, String>>>;
+    using Violations = VectorWithMemoryTracking<std::pair<std::pair<size_t, String>, std::pair<String, String>>>;
     auto get_violations = [](const StorageInMemoryMetadata & metadata)
     {
         Violations violations;
@@ -2637,7 +2637,7 @@ void MergeTreeData::checkTTLGroupBySetOfNestedArrays(const StorageInMemoryMetada
             return violations;
 
         /// A member that a `GROUP BY ... SET` does not assign gets the value of a row of the group, not the computed one.
-        std::map<String, Names> arrays_by_nested;
+        MapWithMemoryTracking<String, VectorWithMemoryTracking<String>> arrays_by_nested;
         for (const auto & column : metadata.columns.getAllPhysical())
             if (const String nested_name = Nested::extractTableName(column.name); nested_name != column.name && isArray(column.type))
                 arrays_by_nested[nested_name].push_back(column.name);
