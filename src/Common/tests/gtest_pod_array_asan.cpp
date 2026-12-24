@@ -6,7 +6,6 @@
 
 #include <gtest/gtest.h>
 #include <new>
-#include <sanitizer/asan_interface.h>
 #include <sanitizer/common_interface_defs.h>
 
 using namespace DB;
@@ -14,7 +13,8 @@ using namespace DB;
 namespace
 {
 
-/// Check that exactly `[data - element, end + pad_right)` of the storage is accessible.
+/// Check that exactly `[data - element, end + pad_right)` of the storage is accessible, or `[data, end + pad_right)`
+/// without left padding.
 template <typename Array>
 void checkAnnotations(const Array & arr)
 {
@@ -23,16 +23,12 @@ void checkAnnotations(const Array & arr)
 
     using T = typename Array::value_type;
     const char * begin = reinterpret_cast<const char *>(arr.data());
-    const char * mid = begin + arr.size() * sizeof(T) + Array::pad_right;
-    const char * end = begin + arr.capacity() * sizeof(T) + Array::pad_right;
-    EXPECT_EQ(__sanitizer_contiguous_container_find_bad_address(begin, mid, end), nullptr)
+    const char * storage_begin = begin - Array::pad_left;
+    const char * used_begin = Array::pad_left ? begin - sizeof(T) : begin;
+    const char * used_end = begin + arr.size() * sizeof(T) + Array::pad_right;
+    const char * storage_end = begin + arr.capacity() * sizeof(T) + Array::pad_right;
+    EXPECT_EQ(__sanitizer_double_ended_contiguous_container_find_bad_address(storage_begin, used_begin, used_end, storage_end), nullptr)
         << "size " << arr.size() << ", capacity " << arr.capacity();
-
-    if constexpr (Array::pad_left > sizeof(T))
-    {
-        EXPECT_EQ(__asan_region_is_poisoned(const_cast<char *>(begin - sizeof(T)), sizeof(T)), nullptr);
-        EXPECT_TRUE(__asan_address_is_poisoned(begin - Array::pad_left));
-    }
 }
 
 template <typename Array>
@@ -198,7 +194,7 @@ TEST(PODArrayASanDeathTest, ReadBeforeElementMinusOne)
             volatile UInt64 value = arr.data()[-2];
             (void)value;
         },
-        "use-after-poison");
+        "container-overflow");
 }
 
 TEST(PODArrayASanDeathTest, WritePastSize)

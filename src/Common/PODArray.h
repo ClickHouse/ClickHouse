@@ -18,7 +18,6 @@
 #endif
 
 #if defined(ADDRESS_SANITIZER)
-#include <sanitizer/asan_interface.h>
 #include <sanitizer/common_interface_defs.h>
 #endif
 
@@ -188,17 +187,32 @@ protected:
         poisonStorage();
     }
 
-    /// Under ASan, the unused capacity is poisoned like in `std::vector`, so that an access to it is reported
-    /// as a container overflow: `[c_start, c_end + pad_right)` is accessible, the rest of the storage is not.
+    /// Under ASan, the storage is annotated as a double-ended container, so that an access outside of its used part
+    /// is reported as a container overflow: `[c_start - ELEMENT_SIZE, c_end + pad_right)` is accessible, the rest
+    /// of the storage is not. The element -1 is accessible when there is left padding, because it is zero and may be
+    /// read, such as the offset before the first row. ASan cannot poison a part of its 8-byte granules that is followed
+    /// by accessible bytes, so the bytes that share a granule with the element -1 stay accessible as well.
     /// The right padding past `c_end` stays accessible, because reading and writing it is allowed by design.
     /// Every change of `c_end` goes through `setEnd`, and the storage is unpoisoned as a whole before it is
     /// given back to the allocator, which may copy or reuse it.
-    void annotateEnd(const char * old_end [[maybe_unused]], const char * new_end [[maybe_unused]]) const
+    void annotate(
+        const char * old_begin [[maybe_unused]],
+        const char * old_end [[maybe_unused]],
+        const char * new_begin [[maybe_unused]],
+        const char * new_end [[maybe_unused]]) const
     {
 #if defined(ADDRESS_SANITIZER)
-        if (old_end != new_end)
-            __sanitizer_annotate_contiguous_container(c_start, c_end_of_storage + pad_right, old_end + pad_right, new_end + pad_right);
+        __sanitizer_annotate_double_ended_contiguous_container(
+            c_start - pad_left, c_end_of_storage + pad_right, old_begin, old_end, new_begin, new_end);
 #endif
+    }
+
+    [[nodiscard]] const char * usedBegin() const { return pad_left ? c_start - ELEMENT_SIZE : c_start; }
+
+    void annotateEnd(const char * old_end, const char * new_end) const
+    {
+        if (old_end != new_end)
+            annotate(usedBegin(), old_end + pad_right, usedBegin(), new_end + pad_right);
     }
 
     /// Set `c_end`. Call it before writing the new elements: they are not accessible until then.
@@ -208,52 +222,13 @@ protected:
         c_end = new_end;
     }
 
-    /// For storage that is accessible as a whole, such as just allocated.
+    /// For storage whose capacity is accessible, keeping the left padding as it is.
     void poisonUnusedCapacity() const { annotateEnd(c_end_of_storage, c_end); }
     void unpoisonUnusedCapacity() const { annotateEnd(c_end, c_end_of_storage); }
 
-    /// Under ASan, the left padding is poisoned too, except the element -1, which is zero and may be read,
-    /// such as the offset before the first row. The start is rounded up to the 8-byte granule of ASan,
-    /// so that the poisoning does not reach memory before the allocation.
-    void poisonLeftPadding() const
-    {
-#if defined(ADDRESS_SANITIZER)
-        if constexpr (pad_left > ELEMENT_SIZE)
-        {
-            const char * begin = leftPaddingPoisonBegin();
-            ASAN_POISON_MEMORY_REGION(begin, c_start - ELEMENT_SIZE - begin);
-        }
-#endif
-    }
-
-    void unpoisonLeftPadding() const
-    {
-#if defined(ADDRESS_SANITIZER)
-        if constexpr (pad_left > ELEMENT_SIZE)
-        {
-            const char * begin = leftPaddingPoisonBegin();
-            ASAN_UNPOISON_MEMORY_REGION(begin, c_start - ELEMENT_SIZE - begin);
-        }
-#endif
-    }
-
-    [[nodiscard]] const char * leftPaddingPoisonBegin() const
-    {
-        return reinterpret_cast<const char *>((reinterpret_cast<uintptr_t>(c_start - pad_left) + 7) / 8 * 8);
-    }
-
     /// For storage that is accessible as a whole, such as just allocated, and before it is given back to the allocator.
-    void poisonStorage() const
-    {
-        poisonLeftPadding();
-        poisonUnusedCapacity();
-    }
-
-    void unpoisonStorage() const
-    {
-        unpoisonLeftPadding();
-        unpoisonUnusedCapacity();
-    }
+    void poisonStorage() const { annotate(c_start - pad_left, c_end_of_storage + pad_right, usedBegin(), c_end + pad_right); }
+    void unpoisonStorage() const { annotate(usedBegin(), c_end + pad_right, c_start - pad_left, c_end_of_storage + pad_right); }
 
     [[nodiscard]] bool isInitialized() const
     {
