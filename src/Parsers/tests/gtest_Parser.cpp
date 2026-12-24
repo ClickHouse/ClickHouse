@@ -72,6 +72,7 @@ TEST(ParserCopyQuery, FormattingPreservesTableCopy)
 
     const std::vector<TestCase> test_cases = {
         {"COPY t TO STDOUT", "COPY t TO STDOUT"},
+        {"COPY t TO STDOUT;", "COPY t TO STDOUT"},
         {"COPY t FROM STDIN", "COPY t FROM STDIN"},
         {"COPY db.t (a, b) TO STDOUT", "COPY db.t (a, b) TO STDOUT"},
         {"COPY db.t (a, b) FROM STDIN", "COPY db.t (a, b) FROM STDIN"},
@@ -80,11 +81,28 @@ TEST(ParserCopyQuery, FormattingPreservesTableCopy)
             "COPY `db name`.`table name` (`first col`, second) TO STDOUT",
         },
         {"COPY t TO STDOUT WITH (FORMAT csv)", "COPY t TO STDOUT WITH (FORMAT CSV)"},
+        {"COPY t TO STDOUT WITH FORMAT csv", "COPY t TO STDOUT WITH (FORMAT CSV)"},
+        {"COPY t TO STDOUT (FORMAT csv)", "COPY t TO STDOUT WITH (FORMAT CSV)"},
+        {"COPY t TO STDOUT (FORMAT csv);", "COPY t TO STDOUT WITH (FORMAT CSV)"},
         {"COPY t TO STDOUT WITH (FORMAT csv, HEADER)", "COPY t TO STDOUT WITH (FORMAT CSV, HEADER)"},
+        {"COPY t FROM STDIN (FORMAT csv, HEADER)", "COPY t FROM STDIN WITH (FORMAT CSV, HEADER)"},
+        {"COPY t FROM STDIN (FORMAT csv, HEADER);", "COPY t FROM STDIN WITH (FORMAT CSV, HEADER)"},
         {"COPY t FROM STDIN WITH (HEADER)", "COPY t FROM STDIN WITH (HEADER)"},
         {"COPY t TO STDOUT WITH (FORMAT binary)", "COPY t TO STDOUT WITH (FORMAT Binary)"},
+        {"COPY t TO STDOUT (FORMAT binary)", "COPY t TO STDOUT WITH (FORMAT Binary)"},
         {"COPY t TO STDOUT WITH (FORMAT text)", "COPY t TO STDOUT"},
+        {"COPY t FROM STDIN (FORMAT text)", "COPY t FROM STDIN"},
         {"COPY t TO STDOUT WITH CSV HEADER", "COPY t TO STDOUT WITH (FORMAT CSV, HEADER)"},
+        {"COPY t TO STDOUT CSV", "COPY t TO STDOUT WITH (FORMAT CSV)"},
+        {"COPY t TO STDOUT CSV HEADER", "COPY t TO STDOUT WITH (FORMAT CSV, HEADER)"},
+        {"COPY t TO STDOUT CSV HEADER;", "COPY t TO STDOUT WITH (FORMAT CSV, HEADER)"},
+        {"COPY t FROM STDIN CSV HEADER", "COPY t FROM STDIN WITH (FORMAT CSV, HEADER)"},
+        {"COPY t FROM STDIN CSV HEADER;", "COPY t FROM STDIN WITH (FORMAT CSV, HEADER)"},
+        {"copy t from stdin csv header", "COPY t FROM STDIN WITH (FORMAT CSV, HEADER)"},
+        {"COPY t TO STDOUT CSV HEADER false", "COPY t TO STDOUT WITH (FORMAT CSV)"},
+        {"COPY t TO STDOUT BINARY", "COPY t TO STDOUT WITH (FORMAT Binary)"},
+        {"COPY t FROM STDIN BINARY", "COPY t FROM STDIN WITH (FORMAT Binary)"},
+        {"COPY t TO STDOUT CSV DELIMITER AS ','", "COPY t TO STDOUT WITH (FORMAT CSV)"},
     };
 
     for (const auto & test_case : test_cases)
@@ -111,6 +129,30 @@ TEST(ParserCopyQuery, FormattingPreservesTableCopy)
         EXPECT_EQ(before->column_names, after->column_names) << "query: " << test_case.query;
         EXPECT_EQ(before->format, after->format) << "query: " << test_case.query;
         EXPECT_EQ(before->header, after->header) << "query: " << test_case.query;
+    }
+}
+
+/// The parser does not throw for options it cannot serve: it records the reason in `unsupported_option`,
+/// and the PostgreSQL handler answers with an `ErrorResponse`. This holds without `WITH` as well.
+TEST(ParserCopyQuery, RecordsUnsupportedOptionsWithoutWith)
+{
+    const std::vector<String> queries = {
+        "COPY t TO STDOUT (FORMAT csv, HEADER csv)",
+        "COPY t TO STDOUT CSV DELIMITER ';'",
+        "COPY t FROM STDIN CSV QUOTE '|'",
+        "COPY t TO STDOUT CSV ENCODING 'UTF8'",
+        "COPY t TO STDOUT (FORMAT csv, ENCODING 'UTF8')",
+        "COPY t TO STDOUT (FORMAT parquet)",
+    };
+
+    for (const auto & query : queries)
+    {
+        ParserQuery parser(query.data() + query.size());
+        ASTPtr ast = parseQuery(parser, query, "", 0, 0, 0);
+        ASSERT_NE(nullptr, ast) << "query: " << query;
+        const auto * copy_query = ast->as<ASTCopyQuery>();
+        ASSERT_NE(nullptr, copy_query) << "query: " << query;
+        EXPECT_FALSE(copy_query->unsupported_option.empty()) << "query: " << query;
     }
 }
 
