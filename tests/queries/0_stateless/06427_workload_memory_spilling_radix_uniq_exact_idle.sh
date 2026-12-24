@@ -11,10 +11,11 @@ table=result_$CLICKHOUSE_TEST_UNIQUE_NAME
 fifo=$CLICKHOUSE_TMP/$CLICKHOUSE_TEST_UNIQUE_NAME.fifo
 block=$CLICKHOUSE_TMP/$CLICKHOUSE_TEST_UNIQUE_NAME.native
 query_id=
+fifo_fd=
 
 function cleanup()
 {
-  exec 3>&- 2>/dev/null
+  [[ -n $fifo_fd ]] && exec {fifo_fd}>&-
   [[ -n $query_id ]] && $CLICKHOUSE_CLIENT -q "KILL QUERY WHERE query_id = '$query_id' SYNC FORMAT Null" >& /dev/null
   $CLICKHOUSE_CLIENT -nm -q "DROP WORKLOAD IF EXISTS $workload; DROP TABLE IF EXISTS $table" >& /dev/null || :
   $CLICKHOUSE_CLIENT -q "DROP RESOURCE IF EXISTS memory" >& /dev/null || :
@@ -50,8 +51,9 @@ function run_case()
     --max_bytes_ratio_before_external_group_by 0 "$@" \
     --max_insert_block_size "$rows" --min_insert_block_size_rows 0 --min_insert_block_size_bytes 0 --input_format_parallel_parsing 0 \
     -q "INSERT INTO $table SELECT uniqExact(number) FROM input('number UInt64') UNION ALL SELECT toUInt64(0) FORMAT Native" < "$fifo" &
-  exec 3>"$fifo"
-  cat "$block" >&3
+  # Not a fixed descriptor: `clickhouse-test --trace` writes the bash trace to descriptor 3.
+  exec {fifo_fd}>"$fifo"
+  cat "$block" >&"$fifo_fd"
 
   for _ in {1..600}; do
     [[ $(metric MemoryReservationReclaimableBytes) -gt 1048576 ]] && break
@@ -76,7 +78,8 @@ function run_case()
   done
   echo "spilling stopped: $([[ $current == "$stable" ]] && echo 1 || echo 0)"
 
-  exec 3>&-
+  exec {fifo_fd}>&-
+  fifo_fd=
   wait
   query_id=
   $CLICKHOUSE_CLIENT -q "SELECT n FROM $table ORDER BY n"

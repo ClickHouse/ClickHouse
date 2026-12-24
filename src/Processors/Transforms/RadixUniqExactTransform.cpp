@@ -996,12 +996,26 @@ public:
         /// A spill moves the keys of the local set to the buffers, deduplicates each buffer in a scratch set, which grows
         /// with the largest one, and writes through the buffers of the temporary file.
         size_t largest_bucket = 0;
-        for (const auto & buffer : stream.local_buffers)
-            largest_bucket = std::max<size_t>(largest_bucket, buffer.size);
-        largest_bucket += moved_keys / num_buckets + 1;
+        for (size_t bucket = 0; bucket < stream.local_buffers.size(); ++bucket)
+        {
+            /// The keys of the head block are counted in `size` only by `syncBuffer`.
+            const auto & buffer = stream.local_buffers[bucket];
+            const size_t head_keys = buffer.head ? static_cast<size_t>(stream.local_cursors[bucket].pos - buffer.head->keys()) : 0;
+            largest_bucket = std::max(largest_bucket, buffer.size + head_keys);
+        }
+        size_t moved_bytes = 0;
+        if (moved_keys)
+        {
+            /// The last block of a bucket may be almost empty, and so may the last chunk of the arena.
+            const size_t bucket_keys = moved_keys / num_buckets + 1;
+            const size_t bucket_capacity = std::min(2 * bucket_keys + MIN_BLOCK_SIZE, bucket_keys + (MIN_BLOCK_SIZE << MAX_BLOCK_CLASS));
+            moved_bytes = num_buckets * bucket_capacity * sizeof(Key);
+            moved_bytes += std::min(moved_bytes, ARENA_LINEAR_GROWTH_THRESHOLD);
+            largest_bucket += bucket_keys;
+        }
         const size_t scratch_set_bytes = std::bit_ceil(2 * largest_bucket) * sizeof(Key);
         res.need_reserved_memory_bytes = static_cast<Int64>(
-            moved_keys * sizeof(Key) + scratch_set_bytes + getTemporaryFileWriteBuffersSize(spill_scope->getSettings().buffer_size));
+            moved_bytes + scratch_set_bytes + getTemporaryFileWriteBuffersSize(spill_scope->getSettings().buffer_size));
         return res;
     }
 
