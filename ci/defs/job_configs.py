@@ -2840,9 +2840,6 @@ class JobConfigs:
         ),
         timeout=1800,
         enable_gh_auth=True,
-        # Posts the build-profile PR comment from inside the container; the only
-        # job that still does so (grandfathered). New jobs must post from a host hook.
-        mount_gh_auth_in_container=True,
     )
     llvm_coverage_job = Job.Config(
         name=JobNames.LLVM_COVERAGE,

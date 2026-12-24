@@ -753,10 +753,8 @@ class Runner:
                     raise RuntimeError(
                         f"Failed to remove stopped container '{container_name}'"
                     )
-            if job.mount_gh_auth_in_container:
-                # pass gh auth seamlessly into the docker container; off by
-                # default so a container running fork PR code cannot read the
-                # token - such jobs use gh from a host pre/post-hook instead
+            if job.enable_gh_auth:
+                # pass gh auth seamlessly into the docker container
                 gh_mount = "--volume ~/.config/gh:/ghconfig -e GH_CONFIG_DIR=/ghconfig"
             else:
                 gh_mount = ""
