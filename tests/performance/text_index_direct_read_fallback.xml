@@ -1,0 +1,59 @@
+<test>
+  <settings>
+      <query_plan_direct_read_from_text_index>1</query_plan_direct_read_from_text_index>
+      <use_query_condition_cache>0</use_query_condition_cache>
+      <use_text_index_like_evaluation_by_dictionary_scan>1</use_text_index_like_evaluation_by_dictionary_scan>
+      <!-- Abandon the dictionary scan of every pattern, so that the pattern is evaluated on the column. -->
+      <text_index_like_max_postings_to_read>0</text_index_like_max_postings_to_read>
+      <use_text_index_pattern_bypass_cache>0</use_text_index_pattern_bypass_cache>
+  </settings>
+
+  <!--
+      `tag = 'hot'` selects 1% of the granules, `s LIKE '%rare%'` selects other 1% of them.
+      On disk `tag` takes about 4 bytes per row, `s` 20 bytes and `body` 55 bytes.
+  -->
+  <create_query>
+      CREATE TABLE t_bypass (id UInt64, tag String, s String, body String, INDEX idx s TYPE text(tokenizer = splitByNonAlpha))
+      ENGINE = MergeTree ORDER BY id
+  </create_query>
+  <!-- The text index is built only in the second half of the parts. -->
+  <create_query>
+      CREATE TABLE t_partial (id UInt64, tag String, s String)
+      ENGINE = MergeTree ORDER BY id SETTINGS max_bytes_to_merge_at_max_space_in_pool = 1
+  </create_query>
+
+  <fill_query>
+      INSERT INTO t_bypass
+      SELECT
+          number,
+          if(intDiv(number, 8192) % 100 = 0, 'hot', substring(hex(cityHash64(number)), 1, 8)),
+          concat('tok', toString(number % 1000), if(intDiv(number, 8192) % 100 = 50, ' rare ', ' word '), hex(sipHash128(number % 100003))),
+          concat(toString(number), ' body ', hex(sipHash128(number)), hex(sipHash128(number, 1)), hex(sipHash128(number, 2)))
+      FROM numbers(4000000)
+  </fill_query>
+  <fill_query>OPTIMIZE TABLE t_bypass FINAL</fill_query>
+
+  <fill_query>INSERT INTO t_partial SELECT number, if(intDiv(number, 8192) % 100 = 0, 'hot', substring(hex(cityHash64(number)), 1, 8)), concat('tok', toString(number % 1000), ' ', hex(sipHash128(number % 100003))) FROM numbers(4000000)</fill_query>
+  <fill_query>ALTER TABLE t_partial ADD INDEX idx s TYPE text(tokenizer = splitByNonAlpha)</fill_query>
+  <fill_query>INSERT INTO t_partial SELECT number + 4000000, if(intDiv(number, 8192) % 100 = 0, 'hot', substring(hex(cityHash64(number)), 1, 8)), concat('tok', toString(number % 1000), ' ', hex(sipHash128(number % 100003))) FROM numbers(4000000)</fill_query>
+
+  <!-- The pattern is evaluated from `s` after the condition on `tag`, and `s` is read once. -->
+  <query>SELECT count() FROM t_bypass WHERE s LIKE '%tok12%' AND tag = 'hot'</query>
+  <query>SELECT s FROM t_bypass WHERE s LIKE '%tok12%' AND tag = 'hot' FORMAT Null</query>
+  <query>SELECT s FROM t_bypass PREWHERE s LIKE '%tok12%' FORMAT Null</query>
+  <!-- The pattern is evaluated before the condition on the larger column. -->
+  <query>SELECT count() FROM t_bypass WHERE body LIKE '%99 body%' AND s LIKE '%rare%'</query>
+  <!-- Nothing to reorder. -->
+  <query>SELECT count() FROM t_bypass WHERE s LIKE '%tok12%'</query>
+
+  <!-- The parts without the index evaluate the condition from `s` after the condition on `tag`. -->
+  <query>SELECT count() FROM t_partial WHERE hasToken(s, 'tok123') AND tag = 'hot'</query>
+  <query>SELECT s FROM t_partial WHERE hasToken(s, 'tok123') AND tag = 'hot' FORMAT Null</query>
+
+  <!-- The index answers the condition. -->
+  <query>SELECT count() FROM t_bypass WHERE hasToken(s, 'tok123') AND tag = 'hot'</query>
+  <query>SELECT s FROM t_bypass WHERE hasToken(s, 'tok123') AND tag = 'hot' FORMAT Null</query>
+
+  <drop_query>DROP TABLE IF EXISTS t_bypass</drop_query>
+  <drop_query>DROP TABLE IF EXISTS t_partial</drop_query>
+</test>

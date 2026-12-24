@@ -9,6 +9,7 @@
 #include <Storages/MergeTree/MergeTreeIndexReadResultPool.h>
 #include <Storages/MergeTree/MergeTreeSelectProcessor.h>
 #include <Storages/MergeTree/MergeTreeVirtualColumns.h>
+#include <Storages/MergeTree/PartPrewhere.h>
 #include <Storages/MergeTree/PatchParts/MergeTreePatchReader.h>
 #include <Common/Exception.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
@@ -124,13 +125,18 @@ MergeTreeReadTask::MergeTreeReadTask(
     , size_predictor(std::move(size_predictor_))
     , updater(std::move(updater_))
 {
-    if (updater)
-    {
-        const auto & registry = updater->getReadRangesRegistry();
-        readers.main->setReadRangesRegistry(registry);
-        for (auto & reader : readers.prewhere)
-            reader->setReadRangesRegistry(registry);
-    }
+    setReadRangesRegistry();
+}
+
+void MergeTreeReadTask::setReadRangesRegistry()
+{
+    if (!updater)
+        return;
+
+    const auto & registry = updater->getReadRangesRegistry();
+    readers.main->setReadRangesRegistry(registry);
+    for (auto & reader : readers.prewhere)
+        reader->setReadRangesRegistry(registry);
 }
 
 /// Returns pointer to the index if all columns in the read step belongs to the read step for that index.
@@ -186,18 +192,47 @@ static const IndexReadTask * getIndexReadTaskForReadStep(const IndexReadTasks & 
     return &index_task;
 }
 
+MergeTreeReaderPtr MergeTreeReadTask::ReusableReaders::tryTake(const NamesAndTypesList & columns, bool is_index_reader)
+{
+    if (!is_index_reader && readers.main && info.task_columns.columns == columns)
+        return std::move(readers.main);
+
+    for (size_t i = 0; i < readers.prewhere.size(); ++i)
+    {
+        auto & reader = readers.prewhere[i];
+        if (reader && info.task_columns.pre_columns[i] == columns
+            && is_index_reader == (dynamic_cast<const MergeTreeReaderTextIndex *>(reader.get()) != nullptr))
+            return std::move(reader);
+    }
+    return nullptr;
+}
+
 MergeTreeReadTask::Readers MergeTreeReadTask::createReaders(
     const MergeTreeReadTaskInfoPtr & read_info,
     const Extras & extras,
     const MarkRanges & ranges,
     const std::vector<MarkRanges> & patches_ranges,
     const MarkRangesPtr & read_request_map,
-    const std::vector<MarkRangesPtr> & patch_read_request_maps)
+    const std::vector<MarkRangesPtr> & patch_read_request_maps,
+    ReusableReaders * reusable_readers)
 {
     Readers new_readers;
 
+    auto reader_settings = extras.reader_settings;
+    if (read_info->part_prewhere)
+        reader_settings.string_value_filters = read_info->part_prewhere->string_value_filters;
+
     auto create_reader = [&](const NamesAndTypesList & columns_to_read, bool is_prewhere)
     {
+        if (reusable_readers)
+        {
+            if (auto reader = reusable_readers->tryTake(columns_to_read, /*is_index_reader=*/ false))
+            {
+                reader->setStringValueFilters(reader_settings.string_value_filters);
+                return reader;
+            }
+        }
+
         return createMergeTreeReader(
             read_info->data_part_info,
             columns_to_read,
@@ -209,7 +244,7 @@ MergeTreeReadTask::Readers MergeTreeReadTask::createReaders(
             extras.columns_cache,
             extras.mark_cache,
             is_prewhere ? nullptr : read_info->deserialization_prefixes_cache.get(),
-            extras.reader_settings,
+            reader_settings,
             extras.value_size_map,
             extras.profile_callback);
     };
@@ -230,11 +265,14 @@ MergeTreeReadTask::Readers MergeTreeReadTask::createReaders(
 
         if (index_read_task)
         {
-            new_readers.prewhere.push_back(createMergeTreeReaderIndex(
-                new_readers.main.get(),
-                *index_read_task,
-                pre_columns_per_step,
-                read_info->read_hints.index_granules));
+            auto reader = reusable_readers ? reusable_readers->tryTake(pre_columns_per_step, /*is_index_reader=*/ true) : nullptr;
+            if (!reader)
+                reader = createMergeTreeReaderIndex(
+                    new_readers.main.get(),
+                    *index_read_task,
+                    pre_columns_per_step,
+                    read_info->read_hints.index_granules);
+            new_readers.prewhere.push_back(std::move(reader));
         }
         else
         {
@@ -353,55 +391,15 @@ MergeTreeReadersChain MergeTreeReadTask::createReadersChain(
     return MergeTreeReadersChain{std::move(range_readers), task_readers.patches};
 }
 
-void MergeTreeReadTask::initializeReadersChain(
-    const PrewhereExprInfo & prewhere_actions,
-    MergeTreeIndexBuildContextPtr index_build_context,
-    LazyMaterializingRowsPtr lazy_materializing_rows,
-    const ReadStepsPerformanceCounters & read_steps_performance_counters,
-    bool collect_predicate_statistics)
+MergeTreeIndexReadResultPtr MergeTreeReadTask::readIndexes(const MergeTreeIndexBuildContextPtr & index_build_context)
 {
-    if (readers_chain.isInitialized())
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Range readers chain is already initialized");
+    if (!index_build_context)
+        return nullptr;
 
-    PrewhereExprInfo all_prewhere_actions;
+    if (index_build_context->evaluate_skip_indexes_per_task && !readers.skip_index_readers)
+        readers.skip_index_readers = std::make_shared<SkipIndexReadersOfPart>();
 
-    if (index_build_context || lazy_materializing_rows || info->delete_bitmap)
-        initializeIndexReader(index_build_context, lazy_materializing_rows);
-
-    for (const auto & step : info->mutation_steps)
-        all_prewhere_actions.steps.push_back(step);
-
-    for (const auto & step : prewhere_actions.steps)
-        all_prewhere_actions.steps.push_back(step);
-
-    readers_chain = createReadersChain(
-        readers, all_prewhere_actions, read_steps_performance_counters,
-        collect_predicate_statistics);
-}
-
-void MergeTreeReadTask::initializeIndexReader(const MergeTreeIndexBuildContextPtr & index_build_context, const LazyMaterializingRowsPtr & lazy_materializing_rows)
-{
-    /// Optionally initialize the index filter for the current read task. If the build context exists and contains
-    /// relevant read ranges for the current part, retrieve or construct index filter for all involved skip indexes.
-    /// This filter will later be used to filter granules during the first reading step.
-    /// A task of the same part inherits the readers of the previous task (`releaseReaders`), the index reader with the
-    /// result of that task among them. Evaluated per task, that result covers only the marks of the previous task, and
-    /// once the query is cancelled the evaluation returns no result to replace it, so it must not stay.
-    readers.prepared_index.reset();
-
-    MergeTreeIndexReadResultPtr index_read_result;
-    if (index_build_context)
-    {
-        if (index_build_context->evaluate_skip_indexes_per_task && !readers.skip_index_readers)
-            readers.skip_index_readers = std::make_shared<SkipIndexReadersOfPart>();
-        index_read_result = index_build_context->getPreparedIndexReadResult(*this);
-    }
-
-    const PaddedPODArray<UInt64> * part_rows = nullptr;
-    if (lazy_materializing_rows)
-    {
-        part_rows = &lazy_materializing_rows->rows_in_parts[getInfo().part_index_in_query];
-    }
+    auto index_read_result = index_build_context->getPreparedIndexReadResult(*this);
 
     /// Pass pre-computed text index granules to prewhere readers.
     /// The granules were captured during filterMarksUsingIndex in MergeTreeSkipIndexReader::read.
@@ -415,12 +413,88 @@ void MergeTreeReadTask::initializeIndexReader(const MergeTreeIndexBuildContextPt
         }
     }
 
+    return index_read_result;
+}
+
+NameSet MergeTreeReadTask::getTextIndexColumnsToCompute(const MergeTreeIndexReadResultPtr & index_read_result)
+{
+    /// Nothing is read from the part, so do not analyze an index that the index analysis did not reach.
+    if (index_read_result && index_read_result->skip_index_read_result
+        && std::ranges::none_of(index_read_result->skip_index_read_result->granules_selected, std::identity{}))
+        return {};
+
+    NameSet result;
+    for (auto & reader : readers.prewhere)
+        if (auto * text_reader = dynamic_cast<MergeTreeReaderTextIndex *>(reader.get()))
+            result.merge(text_reader->getColumnsToCompute());
+    return result;
+}
+
+void MergeTreeReadTask::changeInfo(MergeTreeReadTaskInfoPtr new_info, Extras extras)
+{
+    if (readers_chain.isInitialized())
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot change the info of a read task that is being read");
+
+    IndexGranulesMap index_granules;
+    for (const auto & reader : readers.prewhere)
+        if (const auto * text_reader = dynamic_cast<const MergeTreeReaderTextIndex *>(reader.get()))
+            index_granules.emplace(text_reader->getIndexName(), text_reader->getGranule());
+
+    extras.value_size_map = readers.main->getAvgValueSizeHints();
+    const auto read_request_map = readers.main->getReadRequestMap();
+
+    ReusableReaders reusable_readers{*info, readers};
+    auto new_readers = createReaders(new_info, extras, mark_ranges, patches_mark_ranges, read_request_map, {}, &reusable_readers);
+    new_readers.skip_index_readers = std::move(readers.skip_index_readers);
+
+    for (auto & reader : new_readers.prewhere)
+        if (auto * text_reader = dynamic_cast<MergeTreeReaderTextIndex *>(reader.get()))
+            text_reader->setPrecomputedGranule(index_granules);
+
+    info = std::move(new_info);
+    readers = std::move(new_readers);
+    size_predictor = info->shared_size_predictor ? std::make_unique<MergeTreeBlockSizePredictor>(*info->shared_size_predictor) : nullptr;
+    setReadRangesRegistry();
+}
+
+void MergeTreeReadTask::initializeReadersChain(
+    const PrewhereExprInfo & prewhere_actions,
+    MergeTreeIndexReadResultPtr index_read_result,
+    LazyMaterializingRowsPtr lazy_materializing_rows,
+    const ReadStepsPerformanceCounters & read_steps_performance_counters,
+    bool collect_predicate_statistics)
+{
+    if (readers_chain.isInitialized())
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Range readers chain is already initialized");
+
+    /// A task of the same part inherits the readers of the previous task (`releaseReaders`), the index reader with the
+    /// result of that task among them. Evaluated per task, that result covers only the marks of the previous task, and
+    /// once the query is cancelled the evaluation returns no result to replace it, so it must not stay.
+    readers.prepared_index.reset();
+
+    /// This filter will later be used to filter granules during the first reading step.
     if (index_read_result || lazy_materializing_rows || info->delete_bitmap)
     {
+        const PaddedPODArray<UInt64> * part_rows = nullptr;
+        if (lazy_materializing_rows)
+            part_rows = &lazy_materializing_rows->rows_in_parts[getInfo().part_index_in_query];
+
         readers.prepared_index = std::make_unique<MergeTreeReaderIndex>(
             readers.main.get(), std::move(index_read_result), part_rows, info->delete_bitmap);
     }
 
+    PrewhereExprInfo all_prewhere_actions;
+
+    for (const auto & step : info->mutation_steps)
+        all_prewhere_actions.steps.push_back(step);
+
+    for (const auto & step : info->part_prewhere ? info->part_prewhere->steps->steps : prewhere_actions.steps)
+        all_prewhere_actions.steps.push_back(step);
+
+    /// The counters are per step of the query's PREWHERE, which the part's own steps do not match.
+    readers_chain = createReadersChain(
+        readers, all_prewhere_actions, read_steps_performance_counters,
+        collect_predicate_statistics && !info->part_prewhere);
 }
 
 UInt64 MergeTreeReadTask::estimateNumRows() const

@@ -3,13 +3,13 @@
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Core/SettingsEnums.h>
 #include <DataTypes/IDataType.h>
-#include <Functions/IFunction.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Storages/MergeTree/AlterConversions.h>
 #include <Storages/MergeTree/IMergeTreeDataPart.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/MergeTree/MergeTreeIndices.h>
 #include <Storages/MergeTree/MergeTreePartMinMaxIndex.h>
+#include <Storages/MergeTree/PartPrewhere.h>
 #include <Storages/Statistics/StatisticsPartPruner.h>
 #include <Storages/StorageInMemoryMetadata.h>
 
@@ -19,22 +19,6 @@ namespace DB
 
 namespace
 {
-
-bool isAndFunction(const ActionsDAG::Node & node)
-{
-    return node.type == ActionsDAG::ActionType::FUNCTION && node.function_base && node.function_base->getName() == "and";
-}
-
-void flattenConjunction(const ActionsDAG::Node & node, ActionsDAG::NodeRawConstPtrs & out)
-{
-    for (const auto * child : node.children)
-    {
-        if (isAndFunction(*child))
-            flattenConjunction(*child, out);
-        else
-            out.push_back(child);
-    }
-}
 
 void collectInputs(const ActionsDAG::Node & node, NameSet & inputs, UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> & visited)
 {
@@ -54,16 +38,8 @@ AlwaysTrueConditionsAnalyzer::AlwaysTrueConditionsAnalyzer(
     const MergeTreeSettingsPtr & data_settings,
     const ContextPtr & context,
     bool use_statistics)
+    : conjuncts(getPrewhereConjuncts(predicate))
 {
-    const auto * root = &predicate;
-    while (root->type == ActionsDAG::ActionType::ALIAS)
-        root = root->children.front();
-
-    if (isAndFunction(*root))
-        flattenConjunction(*root, conjuncts);
-    else
-        conjuncts.push_back(&predicate);
-
     NameSet all_inputs;
     conjunct_inputs.reserve(conjuncts.size());
     for (const auto * conjunct : conjuncts)

@@ -1,0 +1,60 @@
+pattern
+1300	19494100
+1300	19494100
+1300	19494100
+1300	19494100
+only the pattern is left
+2700	40478300
+2700	40478300
+2700	40478300
+2700	40478300
+token
+300	4487100
+300	4487100
+300	4487100
+300	4487100
+same column
+3300	49200
+3300	49200
+3300	49200
+3300	49200
+pattern after PREWHERE
+2700	40478300
+2700	40478300
+2700	40478300
+2700	40478300
+returned columns
+1	UInt8	2700	2025-03-24	40300
+1	UInt8	2700	2025-03-24	40300
+1	UInt8	2700	2025-03-24	40300
+1	UInt8	2700	2025-03-24	40300
+events
+after 0 off	3	0
+after 0 on	3	2
+after 1 off	3	0
+after 1 on	3	2
+left 0 off	3	0
+left 0 on	3	2
+left 1 off	3	0
+left 1 on	3	2
+pattern 0 off	3	0
+pattern 0 on	3	2
+pattern 1 off	3	0
+pattern 1 on	3	2
+returned 0 off	3	0
+returned 0 on	3	2
+returned 1 off	3	0
+returned 1 on	3	2
+same 0 off	3	0
+same 0 on	3	3
+same 1 off	3	0
+same 1 on	3	3
+token 0 off	1	0
+token 0 on	1	2
+token 1 off	1	0
+token 1 on	1	2
+bytes of the removed column
+after 0	40000
+after 1	40000
+left 0	40000
+left 1	40000

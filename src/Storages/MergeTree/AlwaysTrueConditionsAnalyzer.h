@@ -35,9 +35,7 @@ public:
         const ContextPtr & context,
         bool use_statistics);
 
-    /// The conjuncts of the `and` at the root (through aliases, nested `and`s flattened), or the root itself.
-    /// The nodes are valid as long as the DAG of `predicate` is.
-    const ActionsDAG::NodeRawConstPtrs & getConjuncts() const { return conjuncts; }
+    /// The conjuncts are numbered as in `getPrewhereConjuncts` of the predicate.
     Mask getCandidates() const { return candidates; }
     bool hasCandidates() const { return candidates != 0; }
 

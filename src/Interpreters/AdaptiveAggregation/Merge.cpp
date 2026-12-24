@@ -1456,27 +1456,44 @@ size_t Aggregator::collectAdaptiveTableStatistics(
         std::array<Group, adaptive_table_group_batch> batch{};
         std::array<UInt64, adaptive_table_group_batch> ranks{};
         size_t batch_size = 0;
+        /// A rank that is a finalized result is finalized for the whole batch at once.
+        PaddedPODArray<AggregateDataPtr> batch_places;
+        PaddedPODArray<UInt64> batch_keys;
         const auto read_batch = [&]
         {
             if (ranks_groups)
             {
+                std::span<const UInt64> batch_ranks;
+                if (scratch)
+                {
+                    batch_places.resize(batch_size);
+                    for (size_t i = 0; i < batch_size; ++i)
+                        batch_places[i] = batch[i].mapped;
+                    batch_ranks = finalizeBucketTopKRanks(batch_places, *scratch, batch_keys, arena);
+                }
+                else
+                {
+                    for (size_t i = 0; i < batch_size; ++i)
+                        ranks[i] = bucketTopKRank(batch[i].mapped, nullptr, arena);
+                    batch_ranks = {ranks.data(), batch_size};
+                }
+
                 for (size_t i = 0; i < batch_size; ++i)
                 {
-                    ranks[i] = bucketTopKRank(batch[i].mapped, scratch.get(), arena);
                     if (extremum_bins)
-                        bins->addExtreme(batch[i].hash, ranks[i]);
+                        bins->addExtreme(batch[i].hash, batch_ranks[i]);
                     else if (bins)
-                        bins->add(batch[i].hash, ranks[i]);
+                        bins->add(batch[i].hash, batch_ranks[i]);
                     if (max_rank_per_bucket)
                     {
                         UInt64 & maximum = (*max_rank_per_bucket)[adaptiveCountBin(batch[i].hash) / adaptive_count_bins_per_bucket];
-                        maximum = std::max(maximum, ranks[i]);
+                        maximum = std::max(maximum, batch_ranks[i]);
                     }
                 }
 
                 /// The threshold takes its lock for every offer, so it gets the ranks of a batch at once.
                 if (table_threshold)
-                    table_threshold->offer({ranks.data(), batch_size});
+                    table_threshold->offer(batch_ranks);
             }
             for (size_t aggregate : adaptive_parallel_merge_indices)
                 for (size_t i = 0; i < batch_size; ++i)
@@ -1652,7 +1669,7 @@ Aggregator::AggregatedChunks Aggregator::convertAdaptiveUnit(
     {
         const auto & chunk = chunks.front().chunk;
         PaddedPODArray<UInt64> rank_keys;
-        auto ranks = bucketTopKRanks(chunk, rank_keys);
+        auto ranks = bucketTopKRanks(*chunk.getColumns()[params.keys_size + params.bucket_top_k_rank_index], rank_keys);
         if (may_output_null_key && !ranks.empty() && chunk.getColumns()[0]->isNullAt(0)
             && session.top_k_null_key.replaceOffer(*threshold, ranks.front()))
             ranks = ranks.subspan(1);

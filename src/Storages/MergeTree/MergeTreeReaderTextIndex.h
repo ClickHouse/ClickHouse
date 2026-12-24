@@ -9,16 +9,17 @@
 #include <Storages/MergeTree/TextIndexBlockedPositionsCodec.h>
 #include <Storages/MergeTree/TextIndexCache.h>
 #include <Storages/MergeTree/TextIndexPhraseSearch.h>
-#include <Interpreters/ExpressionActions.h>
 
 #include <Common/AbslFlatHashMap.h>
 #include <Common/AbslBTreeMap.h>
 #include <roaring/roaring.hh>
+#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
 
 class TextIndexAnalyzer;
+enum class TextIndexColumnSource : uint8_t;
 class MergeTreeIndexConditionText;
 
 using PostingsBlocksMap = AbslFlatHashMap<std::string_view, AbslBTreeMap<size_t, PostingListPtr>>;
@@ -49,32 +50,25 @@ public:
     /// by absolute row number, so a read may start or stop inside a mark.
     [[nodiscard]] bool canReadIncompleteGranules() const override { return can_read_incomplete_granules; }
 
-    /// Only the columns `fallback_reader` reads: the posting lists are not counted.
-    void registerReadRanges() override
-    {
-        if (fallback_reader)
-            fallback_reader->registerReadRanges();
-    }
-
-    void setReadRangesRegistry(ReadRangesRegistryPtr registry) override
-    {
-        if (fallback_reader)
-            fallback_reader->setReadRangesRegistry(registry);
-        IMergeTreeReader::setReadRangesRegistry(std::move(registry));
-    }
+    /// The posting lists are not counted.
+    void registerReadRanges() override {}
 
     void updateAllMarkRanges(const MarkRanges & ranges) override;
-    void updateReadRequestMap(MarkRangesPtr request_map) override;
 
     /// Sets a pre-computed granule from the skip index reader (Path 2: use_skip_indexes_on_data_read = 1).
     /// Looks up its own index name in the map. A read task also calls it for a reader that it took over from
     /// the previous task: the granule that the reader already holds leaves the state of the reader as it is.
     void setPrecomputedGranule(const IndexGranulesMap & granules);
 
+    /// The columns that this reader cannot fill, because the index does not answer their queries in the part.
+    /// They have to be removed from the reader before reading. Reads the granule if it is not set and can be needed for that.
+    NameSet getColumnsToCompute();
+
+    [[nodiscard]] const String & getIndexName() const { return index_read_task.index.index->index.name; }
+    [[nodiscard]] MergeTreeIndexGranulePtr getGranule() const { return std::const_pointer_cast<MergeTreeIndexGranuleText>(granule); }
+
 private:
     void setIndexGranule(MergeTreeIndexGranulePtr index_granule);
-    /// Builds the fallback path on the first call, when a virtual column first needs it.
-    void initializeFallbackReader();
     void createEmptyColumns(MutableColumns & columns, size_t max_rows_to_read) const;
     /// Opens the postings stream of one token, with the buffer sized to the token's largest segment.
     [[nodiscard]] std::unique_ptr<MergeTreeReaderStream> makePostingsStream(const TokenPostingsInfo & token_info) const;
@@ -98,8 +92,6 @@ private:
     [[nodiscard]] MergeTreeDataPartPtr getDataPart() const;
 
     void readGranule();
-    /// Sets per-column flags from the analyzer's verdict.
-    void classifyVirtualColumns();
     void fillColumn(IColumn & column, const PostingList & postings, size_t row_offset, size_t num_rows);
     /// Returns the postings folded by the index analysis for the query of the column, if they answer it
     /// completely (no postings of the query are read per mark) and lazy mode is off, and nullptr otherwise.
@@ -119,11 +111,6 @@ private:
     /// Also creates the cursors of the column in `lazy_cursors`.
     ResolvedSearch resolveSearch(size_t column_idx);
 
-    /// Evaluates a virtual column for an abandoned pattern query from the virtual column's
-    /// default expression (the original search predicate) on the physical columns, for all rows of the block.
-    /// Used when the dictionary scan was cut short and pattern tokens are incomplete.
-    ColumnPtr evaluateFallback(const String & column_name, const Block & physical_block) const;
-
     PostingListCursorPtr makeLazyCursor(std::string_view token, const TokenPostingsInfo & token_info);
 
     /// Fills a phrase virtual column from positional data (.pos), matching only the rows of the window.
@@ -142,22 +129,6 @@ private:
     TextIndexGranulePtr granule;
     PostingsBlocksMap postings_blocks;
 
-    /// Fallback reader for the physical columns required by the fallback expressions.
-    /// Used when the pattern dictionary scan is cut short.
-    MergeTreeReaderPtr fallback_reader;
-    bool fallback_initialized = false;
-    /// Caches of the main reader, which `fallback_reader` reads through.
-    UncompressedCache * main_uncompressed_cache = nullptr;
-    ColumnsCache * main_columns_cache = nullptr;
-    MarkCache * main_mark_cache = nullptr;
-    /// Physical columns that fallback_reader reads (union across all fallback expressions).
-    NamesAndTypesList fallback_columns_list;
-    /// Per-virtual-column compiled expression of the original search predicate.
-    /// Executed on the physical columns when use_fallback[i] is true.
-    AbslFlatHashMap<String, ExpressionActionsPtr> fallback_expressions;
-    /// Per-virtual-column flag: true if this column's query was abandoned during the scan
-    /// and the predicate must be evaluated directly via fallback_expressions.
-    std::vector<bool> use_fallback;
     /// A separate stream is created for each token to read postings blocks continuously without additional seeks.
     AbslFlatHashMap<std::string_view, std::unique_ptr<MergeTreeReaderStream>> postings_streams;
 
@@ -171,8 +142,8 @@ private:
     const PostingList empty_postings;
 
     bool is_initialized = false;
-    /// Virtual columns that are always true.
-    std::vector<bool> is_always_true;
+    /// Set together with `granule`.
+    VectorWithMemoryTracking<TextIndexColumnSource> column_sources;
     std::unique_ptr<MergeTreeIndexDeserializationState> deserialization_state;
     std::optional<PostingsSerialization> postings_serialization;
 

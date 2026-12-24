@@ -703,6 +703,52 @@ void TextIndexAnalyzer::detachQueryFromTokens(const UInt128 & query_hash, const 
         queries_by_token[query_token].erase(query_hash);
 }
 
+TextIndexColumnSource TextIndexAnalyzer::getColumnSource(const TextSearchQuery & query, size_t num_rows_in_part, double hint_max_selectivity) const
+{
+    if (query.getTokens().empty() && query.getPatterns().empty())
+    {
+        /// Token and phrase searches with no search tokens never match (row-level returns 0, e.g. when a
+        /// postprocessor maps every needle token to empty). Encode this as an explicit no-match so direct
+        /// read agrees with the row-scan path; otherwise an always-true virtual column would wrongly keep
+        /// all rows once granule pruning cannot mask it (e.g. under OR).
+        if (query.getFunctionName() == "hasAnyTokens" || query.getFunctionName() == "hasAllTokens"
+            || query.getSearchMode() == TextSearchMode::Phrase)
+            return TextIndexColumnSource::AlwaysFalse;
+
+        /// Always return true for empty needles.
+        return TextIndexColumnSource::AlwaysTrue;
+    }
+
+    const auto & query_builder = getQueryBuilder(query);
+
+    /// Query is definitely false (e.g. a required token in All mode is missing).
+    if (query_builder.is_failed)
+        return TextIndexColumnSource::AlwaysFalse;
+
+    if (query_builder.is_bypassed)
+        return query.getDirectReadMode() == TextIndexDirectReadMode::Hint ? TextIndexColumnSource::AlwaysTrue : TextIndexColumnSource::Predicate;
+
+    if (query.getSearchMode() != TextSearchMode::Phrase || query.getDirectReadMode() != TextIndexDirectReadMode::Exact || num_rows_in_part == 0)
+        return TextIndexColumnSource::Postings;
+
+    /// Reading large position lists for common phrases is slower than evaluating `hasPhrase` on the column.
+    /// Estimate the phrase cardinality as the intersection of its tokens, taken as independent.
+    /// Cardinalities (granule) and `num_rows_in_part` (part) share scale - a text index has whole-part granularity.
+    double log_cardinality = 0.0;
+    for (const auto & token : query.getTokens())
+    {
+        auto it = all_token_infos.find(token);
+        if (it == all_token_infos.end())
+            return TextIndexColumnSource::Postings;
+        log_cardinality += std::log(static_cast<double>(it->second->cardinality));
+    }
+
+    log_cardinality -= static_cast<double>(query.getTokens().size() - 1) * std::log(static_cast<double>(num_rows_in_part));
+    return std::exp(log_cardinality) > static_cast<double>(num_rows_in_part) * hint_max_selectivity
+        ? TextIndexColumnSource::Predicate
+        : TextIndexColumnSource::Postings;
+}
+
 void TextIndexAnalyzer::markAllQueriesFailed()
 {
     always_false = true;

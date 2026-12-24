@@ -5,9 +5,13 @@
 #include <Storages/MergeTree/IMergeTreeDataPart.h>
 #include <Storages/MergeTree/IMergeTreeDataPartInfoForReader.h>
 #include <Storages/MergeTree/ColumnsCache.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 
 namespace DB
 {
+
+class ExpressionActions;
+using ExpressionActionsPtr = std::shared_ptr<ExpressionActions>;
 
 using VirtualFields = std::unordered_map<String, Field>;
 using ValueSizeMap = std::map<std::string, double>;
@@ -83,7 +87,7 @@ public:
         Columns & res_columns, bool & should_evaluate_missing_defaults, size_t num_rows,
         const NameSet & previous_step_columns = {}) const;
     /// Evaluate defaulted columns if necessary.
-    void evaluateMissingDefaults(Block additional_columns, Columns & res_columns) const;
+    void evaluateMissingDefaults(Block additional_columns, Columns & res_columns, size_t num_rows) const;
 
     /// Whether `fillMissingColumns` may leave a requested column to `evaluateMissingDefaults`.
     bool mayEvaluateMissingDefaults() const;
@@ -120,6 +124,8 @@ public:
         columns_cache_reads_possible = false;
     }
 
+    [[nodiscard]] const MarkRangesPtr & getReadRequestMap() const { return read_request_map; }
+
     [[nodiscard]] size_t getFirstMarkToRead() const { return all_mark_ranges.front().begin; }
 
     MergeTreeDataPartInfoForReaderPtr data_part_info_for_read;
@@ -127,6 +133,9 @@ public:
     virtual void prefetchBeginOfRange(Priority) {}
 
     MergeTreeReaderSettings & getMergeTreeReaderSettings() { return settings; }
+
+    /// Replaces `MergeTreeReaderSettings::string_value_filters`. Must be called before the reader starts to read.
+    void setStringValueFilters(StringValueFiltersPtr filters);
 
     virtual bool canSkipMark(size_t) { return false; }
 
@@ -170,6 +179,10 @@ protected:
     /// columns that carry a default expression. Required by evaluateMissingDefaults so that it can
     /// resolve default expressions for virtual columns.
     [[nodiscard]] ColumnsDescription buildCombinedColumnsForDefaultExpressions() const;
+
+    /// The expressions that compute the missing `requested_columns` from `input`, null if there is nothing to compute.
+    /// They are analyzed once for all blocks of the same structure.
+    [[nodiscard]] ExpressionActionsPtr getMissingDefaultsActions(const Block & input, const NamesAndTypesList & requested_columns) const;
 
     /// Returns true if requested column is a subcolumn with offsets of Array which is part of Nested column.
     /// Throws if a column of that Nested takes the name of the offsets.
@@ -241,6 +254,9 @@ protected:
 
     /// Per-reader read hints (see setReadHints/getReadHints above).
     RangesInDataPartReadHints read_hints;
+
+    /// Results of `getMissingDefaultsActions` by the names and types of the columns.
+    mutable UnorderedMapWithMemoryTracking<String, ExpressionActionsPtr> missing_defaults_actions;
 
     /// Column, serialization and level (of nesting) of column
     /// which is used for reading offsets for missing nested column.
