@@ -31,7 +31,6 @@
 #include <aws/core/auth/signer/AWSAuthV4Signer.h>
 
 #include <mutex>
-#include <sstream>
 
 namespace DB::ErrorCodes
 {
@@ -247,7 +246,7 @@ void S3TablesCatalog::dropTable(const String & namespace_name, const String & ta
 
     const auto state_snapshot = state.get();
     const std::string endpoint
-        = (base_url / state_snapshot->config.prefix / "namespaces" / namespace_name / "tables" / table_name).string()
+        = (getBaseURL(*state_snapshot) / state_snapshot->config.prefix / "namespaces" / namespace_name / "tables" / table_name).string()
         + "?purgeRequested=true";
 
     Poco::JSON::Object::Ptr request_body = nullptr;
@@ -296,8 +295,8 @@ DB::HTTPHeaderEntries extractSigV4AuthHeaders(DB::HTTPHeaderEntries && all_signe
 
 }
 
-DB::ReadWriteBufferFromHTTPPtr S3TablesCatalog::createReadBuffer(
-    const CatalogState & /* catalog_state */,
+std::unique_ptr<DB::ReadBuffer> S3TablesCatalog::createReadBuffer(
+    const CatalogState & catalog_state,
     const std::string & endpoint,
     const Poco::URI::QueryParameters & params,
     const DB::HTTPHeaderEntries & headers,
@@ -306,7 +305,7 @@ DB::ReadWriteBufferFromHTTPPtr S3TablesCatalog::createReadBuffer(
     const auto & context = getContext();
 
     /// enable_url_encoding=false to allow using tables with encoded sequences in names like 'foo%2Fbar'
-    Poco::URI url = DB::parseURI(base_url / endpoint, /* enable_url_encoding */ false);
+    Poco::URI url = DB::parseURI(getBaseURL(catalog_state) / endpoint, /* enable_url_encoding */ false);
     if (!params.empty())
         url.setQueryParameters(params);
 
@@ -342,10 +341,7 @@ String S3TablesCatalog::sendRequest(
     bool ignore_result,
     bool allow_retries) const
 {
-    std::ostringstream oss;  // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-    if (request_body)
-        request_body->stringify(oss);
-    const std::string body_str = DB::removeEscapedSlashes(oss.str());
+    const std::string body_str = request_body ? DB::removeEscapedSlashes(request_body->stringify()) : std::string{};
 
     const auto & context = getContext();
 

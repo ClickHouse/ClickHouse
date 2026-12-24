@@ -261,6 +261,26 @@ std::vector<uint8_t> dumpFieldToBytes(const Field & field, DataTypePtr type)
     }
 }
 
+bool canWritePartitionValue(const Field & value)
+{
+    /// Must agree with `make_value_datum` in `Iceberg::ManifestEntry::serialize`.
+    switch (value.getType())
+    {
+        case Field::Types::Null:
+        case Field::Types::Int64:
+        case Field::Types::UInt64:
+        case Field::Types::String:
+        case Field::Types::Float64:
+        case Field::Types::Decimal32:
+        case Field::Types::Decimal64:
+        case Field::Types::Decimal128:
+        case Field::Types::Decimal256:
+            return true;
+        default:
+            return false;
+    }
+}
+
 namespace
 {
 
@@ -490,7 +510,7 @@ void ManifestEntry::serialize(avro::GenericRecord & record, const Manifest & man
         for (size_t i = 0; i < field_ids.size(); ++i)
             field_id_to_column_index[field_ids[i]] = i;
 
-        auto dump_fields = [&](size_t field_id, Field value)
+        auto dump_fields = [&](size_t field_id, const Field & value)
         { return dumpFieldToBytes(value, sample_block->getDataTypes()[field_id_to_column_index.at(field_id)]); };
 
         auto lower_statistics

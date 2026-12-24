@@ -168,6 +168,7 @@ private:
     const bool allow_dynamic_type_in_join_keys = false;
     const bool enable_lazy_columns_replication = false;
     const bool enable_software_prefetch_in_join = false;
+    const HashJoinAmacMode enable_amac_in_hash_join = HashJoinAmacMode::AUTO;
     /// Old behaviour of `max_rows_in_join` / `max_bytes_in_join`: they spill instead of capping the right side.
     const bool legacy_join_size_limits_trigger_spilling = false;
     const size_t max_bytes_before_external_join = 0;
@@ -179,9 +180,6 @@ private:
     const bool join_runtime_filter_from_fixed_hash_table = false;
     /// The planner turns it off for a join that is faster with exact keys, see `shouldPackStringJoinKeys` in `PlannerJoins.cpp`.
     bool enable_packed_string_keys_in_hash_join = false;
-
-    /// Value if setting max_memory_usage for query, can be used when max_bytes_in_join is not specified.
-    size_t max_memory_usage = 0;
 
     /// Decision by the planner whether to enable row store tranformation or not.
     NameSet row_store_candidate_columns;
@@ -298,7 +296,6 @@ public:
     JoinStrictness strictness() const;
     bool sameStrictnessAndKind(JoinStrictness, JoinKind) const;
     const SizeLimits & sizeLimits() const { return size_limits; }
-    size_t getMaxMemoryUsage() const;
 
     VolumePtr getGlobalTemporaryVolume() { return tmp_volume; }
 
@@ -358,6 +355,7 @@ public:
     bool needStreamWithNonJoinedRows() const;
     bool enableColumnsLazyReplication() const { return enable_lazy_columns_replication; }
     bool enableSoftwarePrefetchInJoin() const { return enable_software_prefetch_in_join; }
+    HashJoinAmacMode hashJoinAmacMode() const { return enable_amac_in_hash_join; }
     bool legacyJoinSizeLimitsTriggerSpilling() const { return legacy_join_size_limits_trigger_spilling; }
     size_t maxBytesBeforeExternalJoin() const { return max_bytes_before_external_join; }
     HashJoinLayout hashJoinLayout() const { return hash_join_layout; }

@@ -225,22 +225,35 @@ ${CLICKHOUSE_CLIENT} -q "DROP TABLE test_04633_quota"
 # 'break'. That is not asserted here, since it depends on machine speed.
 ${CLICKHOUSE_CLIENT} -q "DROP TABLE IF EXISTS test_04633_break"
 ${CLICKHOUSE_CLIENT} -q "CREATE TABLE test_04633_break (n UInt64) ENGINE = MergeTree ORDER BY n"
-BREAK_ID="test_04633_break_$RANDOM"
-${CLICKHOUSE_CLIENT} --query_id="$BREAK_ID" -q "
-    INSERT INTO test_04633_break SELECT number FROM numbers(3)
-    SETTINGS async_insert = 1, wait_for_async_insert = 1,
-             async_insert_use_adaptive_busy_timeout = 0,
-             async_insert_busy_timeout_min_ms = 2000, async_insert_busy_timeout_max_ms = 2000,
-             max_execution_time = 1, timeout_overflow_mode = 'break',
-             $PINNED_SETTINGS_SQL
-"
-wait_for_log_rows query_log 1 "
-    SELECT count()
-    FROM system.query_log
-    WHERE event_date >= yesterday() AND event_time >= now() - 600
-      AND current_database = currentDatabase() AND type = 'QueryFinish'
-      AND query_id = '$BREAK_ID'
-"
+# A slow start can let the limit cut the query short before its block is queued, leaving no wait to
+# check. Retry such a run; any other unqueued run is asserted below.
+BREAK_PREFIX="test_04633_break_$RANDOM"
+for attempt in 1 2 3 4 5; do
+    BREAK_ID="${BREAK_PREFIX}_${attempt}"
+    ${CLICKHOUSE_CLIENT} --query_id="$BREAK_ID" -q "
+        INSERT INTO test_04633_break SELECT number FROM numbers(3)
+        SETTINGS async_insert = 1, wait_for_async_insert = 1,
+                 async_insert_use_adaptive_busy_timeout = 0,
+                 async_insert_busy_timeout_min_ms = 2000, async_insert_busy_timeout_max_ms = 2000,
+                 max_execution_time = 1, timeout_overflow_mode = 'break',
+                 $PINNED_SETTINGS_SQL
+    "
+    wait_for_log_rows query_log 1 "
+        SELECT count()
+        FROM system.query_log
+        WHERE event_date >= yesterday() AND event_time >= now() - 600
+          AND current_database = currentDatabase() AND type = 'QueryFinish'
+          AND query_id = '$BREAK_ID'
+    "
+    BREAK_STARTED_LATE=$(${CLICKHOUSE_CLIENT} -q "
+        SELECT ProfileEvents['AsyncInsertQuery'] = 0 AND ProfileEvents['OverflowBreak'] > 0
+        FROM system.query_log
+        WHERE event_date >= yesterday() AND event_time >= now() - 600
+          AND current_database = currentDatabase() AND type = 'QueryFinish'
+          AND query_id = '$BREAK_ID'
+    ")
+    [ "$BREAK_STARTED_LATE" = 1 ] || break
+done
 # Lower bound only, so a slow machine can't fail this: breaking out at 1000 ms ends the query
 # around there, while waiting for the flush can't end it before the 2000 ms busy timeout.
 ${CLICKHOUSE_CLIENT} -q "
