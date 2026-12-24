@@ -3,6 +3,7 @@
 #include <Core/Block.h>
 #include <Core/Names.h>
 #include <Common/PODArray.h>
+#include <Common/PaddedSpan.h>
 
 #include <map>
 
@@ -17,7 +18,7 @@ using ExpressionActionsPtr = std::shared_ptr<ExpressionActions>;
 
 class DataTypeArray;
 class ColumnArray;
-std::shared_ptr<const DataTypeArray> getArrayJoinDataType(DataTypePtr type);
+boost::intrusive_ptr<const DataTypeArray> getArrayJoinDataType(DataTypePtr type);
 const ColumnArray * getArrayJoinColumnRawPtr(const ColumnPtr & column);
 
 /// If input array join column has map type, convert it to array type.
@@ -31,6 +32,7 @@ class ArrayJoinAction
 {
 public:
     NameSet columns;
+    NameSet only_sizes_columns;
     bool is_left = false;
     bool is_unaligned = false;
     size_t max_block_size = DEFAULT_BLOCK_SIZE;
@@ -63,7 +65,7 @@ public:
     ~ArrayJoinResultIterator() = default;
 
     Block next();
-    bool hasNext() const;
+    [[nodiscard]] bool hasNext() const;
 
 private:
     /// Element-space filtered variant of next(): runs the element filter over one window (row columns
@@ -71,10 +73,10 @@ private:
     Block nextWithElementFilter();
 
     void initAnyArray();
-    const PaddedPODArray<UInt64> & anyOffsets() const;
-    ColumnPtr cutAnyArray(size_t start, size_t length) const;
+    [[nodiscard]] PaddedSpan<const UInt64> anyOffsets() const;
+    [[nodiscard]] ColumnPtr cutAnyArray(size_t start, size_t length) const;
     /// Window of the joined column `name` as a full ColumnArray, padded for aligned LEFT ARRAY JOIN.
-    ColumnPtr cutArrayJoinColumn(const String & name, const ColumnPtr & column, const ColumnPtr & cut_any_col, size_t window_rows) const;
+    [[nodiscard]] ColumnPtr cutArrayJoinColumn(const String & name, const ColumnPtr & column, const ColumnPtr & cut_any_col, size_t window_rows) const;
 
     const ArrayJoinAction * array_join;
     Block block;
