@@ -3,6 +3,7 @@
 #include <Backups/BackupFactory.h>
 #include <Backups/BackupFileInfo.h>
 #include <Backups/BackupMetadataHandler.h>
+#include <Backups/BackupUtils.h>
 #include <Backups/BackupIO.h>
 #include <Backups/IBackupEntry.h>
 #include <Backups/BackupIO_S3.h>
@@ -18,6 +19,7 @@
 #include <Common/StackTrace.h>
 #include <Common/StringUtils.h>
 #include <Common/Hex.h>
+#include <Common/LockMemoryExceptionInThread.h>
 #include <base/pathToString.h>
 #include <Common/logger_useful.h>
 #include <Common/quoteString.h>
@@ -1123,6 +1125,10 @@ void BackupImpl::readBackupMetadata()
             ++num_entries;
             size_of_entries += info.size - info.base_size;
         }
+
+        /// UNLOCK keeps no state per data part (see below) and releases the locks of a snapshot, so it is not refused at the memory limit.
+        if (open_mode != OpenMode::UNLOCK)
+            BackupUtils::checkMemoryLimitPeriodically(num_files);
 
         if (!info.object_key.empty())
         {
@@ -2488,6 +2494,10 @@ bool BackupImpl::tryRemoveAllFiles() noexcept
 {
     try
     {
+        /// The cleanup must not be interrupted by the memory limit: it runs after a failure, often on that limit,
+        /// and an interrupted cleanup leaves the files of the backup behind, its lock file included.
+        LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Global);
+
         std::lock_guard lock{mutex};
         if (!corrupted)
         {
