@@ -256,13 +256,6 @@ private:
         const IdentifierLookup & identifier_lookup,
         IdentifierResolveScope & scope);
 
-    /// A `USING` key from one side of JOIN. Sets `real_name` if the column is named differently from the key (`enable_case_insensitive_syntax`).
-    QueryTreeNodePtr tryResolveJoinUsingKey(
-        const IdentifierLookup & identifier_lookup,
-        const TableExpressionNodePtr & join_side,
-        IdentifierResolveScope & scope,
-        std::optional<String> & real_name);
-
     IdentifierResolveResult tryResolveIdentifierInParentScopes(const IdentifierLookup & identifier_lookup, IdentifierResolveScope & scope, IdentifierResolveContext identifier_resolve_context);
 
     IdentifierResolveResult tryResolveIdentifier(const IdentifierLookup & identifier_lookup,

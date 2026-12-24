@@ -147,10 +147,10 @@ SELECT J.Abc + 1 AS x, X + 1 FROM t_ord_types WHERE J.Abc = 1 AND J.abc = 2 AND 
 SELECT J AS jj, JJ.Abc, jj.abc, arrayMap(X -> X.Abc, [J]) FROM t_ord_types;
 SELECT dy.string FROM t_ord_types; -- { serverError UNKNOWN_IDENTIFIER }
 
-SELECT '-- USING reports an unknown key before keys that differ in case';
+SELECT '-- USING reports an unknown key';
 SELECT L FROM t_ord_left JOIN t_ord_right USING (missing); -- { serverError UNKNOWN_IDENTIFIER }
 SELECT L FROM t_ord_left JOIN t_ord_right USING (l); -- { serverError UNKNOWN_IDENTIFIER }
-SELECT L FROM t_ord_left JOIN t_ord_right USING (id); -- { serverError NOT_IMPLEMENTED }
+SELECT L FROM t_ord_left JOIN t_ord_right USING (id);
 
 SELECT '-- INTERPOLATE';
 SET enable_case_insensitive_syntax = 0;

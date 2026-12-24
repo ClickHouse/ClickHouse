@@ -55,7 +55,11 @@ key	l	r
 key	l	r
 1	l1	r1
 3		r3
--- JOIN USING where the real key names differ in case between the sides is rejected
+-- JOIN USING where the real key names differ in case between the sides
+Id	L	R
+1	left	right
+id	l	r
+1	left	right
 -- qualifier binds to a real table name differing only in case
 7
 Id	Val

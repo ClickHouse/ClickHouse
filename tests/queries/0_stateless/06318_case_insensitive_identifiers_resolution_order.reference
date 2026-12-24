@@ -102,7 +102,8 @@ j.Abc	j.abc	j.^`Up`	j.^`up`	dy.String
 1	2	{"Lo":3}	{}	str
 2	3
 {"Abc":1,"Typed":7,"Up":{"Lo":3},"abc":2}	1	2	[1]
--- USING reports an unknown key before keys that differ in case
+-- USING reports an unknown key
+left
 -- INTERPOLATE
 100	1
 101	2

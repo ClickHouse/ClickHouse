@@ -1845,24 +1845,6 @@ IdentifierResolveResult QueryAnalyzer::tryResolveIdentifierFromCTE(
     return { .resolved_identifier = cte_node, .resolve_place = IdentifierResolvePlace::CTE };
 }
 
-QueryTreeNodePtr QueryAnalyzer::tryResolveJoinUsingKey(
-    const IdentifierLookup & identifier_lookup,
-    const TableExpressionNodePtr & join_side,
-    IdentifierResolveScope & scope,
-    std::optional<String> & real_name)
-{
-    auto resolved_identifier = identifier_resolver.tryResolveIdentifierFromJoinTreeNode(identifier_lookup, join_side, scope).resolved_identifier;
-    if (!resolved_identifier)
-        return resolved_identifier;
-
-    /// The names are compared first, so that the setting is not looked at for a key that is spelled as its column.
-    if (const auto * column_node = resolved_identifier->as<ColumnNode>();
-        column_node && column_node->getColumnName() != identifier_lookup.identifier.getFullName()
-        && scope.isCaseInsensitiveSyntaxEnabled())
-        real_name = column_node->getColumnName();
-    return resolved_identifier;
-}
-
 /** Try to resolve identifier recursively in parent scopes.
   *
   * If identifier is resolved to expression it must be resolved in the context of the current scope.
@@ -2542,18 +2524,19 @@ void QueryAnalyzer::updateMatchedColumnsFromJoinUsing(
 
         const auto & join_using_list = join_node->getJoinExpression()->as<ListNode &>();
         const auto & join_using_nodes = join_using_list.getNodes();
+        String matched_name_key_buffer;
+        String using_name_key_buffer;
 
         for (auto & [matched_column_node, _] : result_matched_column_nodes_with_names)
         {
             auto & matched_column_node_typed = matched_column_node->as<ColumnNode &>();
-            const auto & matched_column_name = matched_column_node_typed.getColumnName();
+            const auto & matched_name_key = CaseInsensitiveResolution::getNameKey(matched_column_node_typed.getColumnName(), scope, matched_name_key_buffer);
 
             for (const auto & join_using_node : join_using_nodes)
             {
                 auto & join_using_column_node = join_using_node->as<ColumnNode &>();
-                const auto & join_using_column_name = join_using_column_node.getColumnName();
 
-                if (matched_column_name != join_using_column_name)
+                if (matched_name_key != CaseInsensitiveResolution::getNameKey(join_using_column_node.getColumnName(), scope, using_name_key_buffer))
                     continue;
 
                 const auto & join_using_column_nodes_list = join_using_column_node.getExpressionOrThrow()->as<ListNode &>();
@@ -3011,6 +2994,7 @@ QueryAnalyzer::QueryTreeNodesWithNames QueryAnalyzer::resolveUnqualifiedMatcher(
             table_expressions_column_nodes_with_names_stack.pop_back();
 
             table_expression_column_names_to_skip.clear();
+            String name_key_buffer;
 
             QueryTreeNodesWithNames matched_expression_nodes_with_column_names;
 
@@ -3035,7 +3019,6 @@ QueryAnalyzer::QueryTreeNodesWithNames QueryAnalyzer::resolveUnqualifiedMatcher(
             if (nearest_query_scope->allow_resolve_from_using && !table_expression_in_resolve_process && join_node->isUsingJoinExpression())
             {
                 auto & join_using_list = join_node->getJoinExpression()->as<ListNode &>();
-                String name_key_buffer;
 
                 for (auto & join_using_node : join_using_list.getNodes())
                 {
@@ -3085,7 +3068,7 @@ QueryAnalyzer::QueryTreeNodesWithNames QueryAnalyzer::resolveUnqualifiedMatcher(
                         join_using_column_node, join_node->getKind(), *nearest_query_scope, semi_anti_star_checker.preservedSideOrNone());
                     matched_column_node->setAlias(join_using_column_name);
 
-                    table_expression_column_names_to_skip.insert(join_using_column_name);
+                    table_expression_column_names_to_skip.insert(name_key);
                     matched_expression_nodes_with_column_names.emplace_back(std::move(matched_column_node), join_using_column_name);
                 }
             }
@@ -3094,7 +3077,8 @@ QueryAnalyzer::QueryTreeNodesWithNames QueryAnalyzer::resolveUnqualifiedMatcher(
             {
                 for (auto && left_table_column_with_name : left_table_expression_columns)
                 {
-                    if (table_expression_column_names_to_skip.contains(left_table_column_with_name.second))
+                    if (table_expression_column_names_to_skip.contains(
+                            CaseInsensitiveResolution::getNameKey(left_table_column_with_name.second, scope, name_key_buffer)))
                         continue;
 
                     matched_expression_nodes_with_column_names.push_back(std::move(left_table_column_with_name));
@@ -3105,7 +3089,8 @@ QueryAnalyzer::QueryTreeNodesWithNames QueryAnalyzer::resolveUnqualifiedMatcher(
             {
                 for (auto && right_table_column_with_name : right_table_expression_columns)
                 {
-                    if (table_expression_column_names_to_skip.contains(right_table_column_with_name.second))
+                    if (table_expression_column_names_to_skip.contains(
+                            CaseInsensitiveResolution::getNameKey(right_table_column_with_name.second, scope, name_key_buffer)))
                         continue;
 
                     matched_expression_nodes_with_column_names.push_back(std::move(right_table_column_with_name));
@@ -7915,16 +7900,11 @@ void QueryAnalyzer::resolveJoin(QueryTreeNodePtr & join_node, IdentifierResolveS
                         identifier_full_name);
             }
 
-            /// Set if the real name of the key differs from the written one in case.
-            std::optional<String> left_real_name;
             if (!result_left_table_expression)
             {
                 IdentifierLookup identifier_lookup{identifier_node->getIdentifier(), IdentifierLookupContext::EXPRESSION};
-                result_left_table_expression = tryResolveJoinUsingKey(identifier_lookup, join_node_typed.getLeftTableExpressionNodeTyped(), scope, left_real_name);
+                result_left_table_expression = identifier_resolver.tryResolveIdentifierFromJoinTreeNode(identifier_lookup, join_node_typed.getLeftTableExpressionNodeTyped(), scope).resolved_identifier;
             }
-
-            /// The `USING` column is named after the real left column: `USING` is name-based.
-            const String & join_using_column_name = left_real_name ? *left_real_name : identifier_full_name;
 
             if (!result_left_table_expression)
             {
@@ -7978,26 +7958,13 @@ void QueryAnalyzer::resolveJoin(QueryTreeNodePtr & join_node, IdentifierResolveS
             /// Here we allow syntax 'USING (a AS b)' which means that 'a' is taken from left and 'b' is taken from right.
             /// See 03449_join_using_allow_alias.sql and the comment in JoinNode.cpp
             const auto & right_name = identifier_node->hasAlias() ? identifier_node->getAlias() : identifier_full_name;
-            std::optional<String> right_real_name;
             IdentifierLookup identifier_lookup{Identifier(right_name), IdentifierLookupContext::EXPRESSION};
-            auto result_right_table_expression = tryResolveJoinUsingKey(identifier_lookup, join_node_typed.getRightTableExpressionNodeTyped(), scope, right_real_name);
-
+            auto result_right_table_expression = identifier_resolver.tryResolveIdentifierFromJoinTreeNode(identifier_lookup, join_node_typed.getRightTableExpressionNodeTyped(), scope).resolved_identifier;
             if (!result_right_table_expression)
                 throw Exception(ErrorCodes::UNKNOWN_IDENTIFIER,
                     "JOIN {} using identifier '{}' cannot be resolved from right table expression. In scope {}",
                     join_node_typed.formatASTForErrorMessage(),
                     right_name,
-                    scope.scope_node->formatASTForErrorMessage());
-
-            /// `USING` is name-based and has no single name for keys whose real names differ only in case.
-            if ((left_real_name || right_real_name) && !identifier_node->hasAlias()
-                && join_using_column_name != (right_real_name ? *right_real_name : right_name))
-                throw Exception(ErrorCodes::NOT_IMPLEMENTED,
-                    "JOIN USING key '{}' resolves to columns '{}' on the left and '{}' on the right, which differ "
-                    "only in case; use JOIN ... ON instead. In scope {}",
-                    identifier_full_name,
-                    join_using_column_name,
-                    right_real_name ? *right_real_name : right_name,
                     scope.scope_node->formatASTForErrorMessage());
 
             if (result_right_table_expression->getNodeType() != QueryTreeNodeType::COLUMN)
@@ -8048,7 +8015,11 @@ void QueryAnalyzer::resolveJoin(QueryTreeNodePtr & join_node, IdentifierResolveS
 
             result_table_expressions.push_back(result_right_table_expression);
 
-            NameAndTypePair join_using_column(join_using_column_name, common_type);
+            /// The identifier can be lower-cased: name the key as its left column.
+            String name_key_buffer;
+            const auto & left_column_name = result_table_expressions.front()->as<ColumnNode &>().getColumnName();
+            const bool is_left_column_name = CaseInsensitiveResolution::getNameKey(left_column_name, scope, name_key_buffer) == identifier_full_name;
+            NameAndTypePair join_using_column(is_left_column_name ? left_column_name : identifier_full_name, common_type);
             ListNodePtr join_using_expression = std::make_shared<ListNode>(result_table_expressions);
             auto join_using_column_node = std::make_shared<ColumnNode>(std::move(join_using_column), std::move(join_using_expression), static_pointer_cast<ITableExpressionNode>(join_node));
             join_using_node = std::move(join_using_column_node);

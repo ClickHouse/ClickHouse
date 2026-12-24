@@ -1,0 +1,82 @@
+-- the merged key has the values of both sides and their common type
+key	totypename(key)	l	r
+1	UInt32	l1	r1
+2	UInt32	l2	
+3	UInt32		r3
+key	toTypeName(key)	l	r
+1	UInt32	l1	r1
+2	UInt32	l2	
+3	UInt32		r3
+1
+1
+-- a matcher returns it once, under the real name of the left column
+Key	L	R
+1	l1	r1
+2	l2	
+3		r3
+key	l	r
+1	l1	r1
+2	l2	
+3		r3
+Key
+1
+2
+3
+key
+1
+2
+3
+L	R
+	r3
+l1	r1
+l2	
+l	r
+	r3
+l1	r1
+l2	
+-- a chain of joins
+Key	L	R	Q
+1	l1	r1	q1
+2	l2		
+3		r3	
+4			q4
+key	l	r	q
+1	l1	r1	q1
+2	l2		
+3		r3	
+4			q4
+Key	L	R	Q
+1	l1	r1	q1
+key	l	r	q
+1	l1	r1	q1
+-- a column of one side stays qualified
+mixed_l.key	l	r
+0		r3
+1	l1	r1
+lower_l.key	l	r
+0		r3
+1	l1	r1
+-- a key with an alias, an ARRAY JOIN key, a key of a subquery
+1	l1	r1
+2	l2	
+3		r3
+1	l1	r1
+2	l2	
+3		r3
+1	r1
+3	r3
+1	r1
+3	r3
+1	l1	1
+2	l2	0
+3		1
+1	l1	1
+2	l2	0
+3		1
+-- the key of a NATURAL JOIN
+1	l1	q1
+2	l2	
+4		q4
+1	l1	q1
+2	l2	
+4		q4

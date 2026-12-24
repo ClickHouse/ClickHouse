@@ -1758,7 +1758,7 @@ static QueryTreeNodePtr getUnaliasedSubqueryOrTableFunctionTableExpression(const
   *
   * Example: SELECT k FROM (SELECT 1 AS k) INNER JOIN (SELECT 1 AS k) AS r USING (k), (SELECT 2 AS k) AS o;
   */
-static bool isJoinUsingKeyColumn(const IQueryTreeNode * join_tree_node, const ColumnNode & column_node)
+static bool isJoinUsingKeyColumn(const IQueryTreeNode * join_tree_node, const ColumnNode & column_node, const IdentifierResolveScope & scope)
 {
     if (!join_tree_node)
         return false;
@@ -1767,10 +1767,14 @@ static bool isJoinUsingKeyColumn(const IQueryTreeNode * join_tree_node, const Co
     {
         if (join_node->isUsingJoinExpression())
         {
+            String name_key_buffer;
+            const auto & name_key = CaseInsensitiveResolution::getNameKey(column_node.getColumnName(), scope, name_key_buffer);
+            String using_name_key_buffer;
+
             for (const auto & using_node : join_node->getJoinExpression()->as<const ListNode &>().getNodes())
             {
                 const auto * using_column_node = using_node->as<ColumnNode>();
-                if (!using_column_node || using_column_node->getColumnName() != column_node.getColumnName())
+                if (!using_column_node || CaseInsensitiveResolution::getNameKey(using_column_node->getColumnName(), scope, using_name_key_buffer) != name_key)
                     continue;
 
                 const auto & using_expression = using_column_node->getExpression();
@@ -1788,20 +1792,20 @@ static bool isJoinUsingKeyColumn(const IQueryTreeNode * join_tree_node, const Co
             }
         }
 
-        return isJoinUsingKeyColumn(join_node->getLeftTableExpressionNode().get(), column_node)
-            || isJoinUsingKeyColumn(join_node->getRightTableExpressionNode().get(), column_node);
+        return isJoinUsingKeyColumn(join_node->getLeftTableExpressionNode().get(), column_node, scope)
+            || isJoinUsingKeyColumn(join_node->getRightTableExpressionNode().get(), column_node, scope);
     }
 
     if (const auto * cross_join_node = join_tree_node->as<CrossJoinNode>())
     {
         for (const auto & table_expression : cross_join_node->getTableExpressions())
-            if (isJoinUsingKeyColumn(table_expression.get(), column_node))
+            if (isJoinUsingKeyColumn(table_expression.get(), column_node, scope))
                 return true;
         return false;
     }
 
     if (const auto * array_join_node = join_tree_node->as<ArrayJoinNode>())
-        return isJoinUsingKeyColumn(array_join_node->getTableExpressionNode().get(), column_node);
+        return isJoinUsingKeyColumn(array_join_node->getTableExpressionNode().get(), column_node, scope);
 
     return false;
 }
@@ -1812,7 +1816,7 @@ QueryTreeNodePtr IdentifierResolver::getUnaliasedSubqueryOrTableFunctionSource(c
     {
         const auto * nearest_query_scope = scope.getNearestQueryScope();
         const auto * nearest_query_node = nearest_query_scope ? nearest_query_scope->scope_node->as<QueryNode>() : nullptr;
-        if (nearest_query_node && isJoinUsingKeyColumn(nearest_query_node->getJoinTreeNode().get(), *column_node))
+        if (nearest_query_node && isJoinUsingKeyColumn(nearest_query_node->getJoinTreeNode().get(), *column_node, *nearest_query_scope))
             return nullptr;
 
         return getUnaliasedSubqueryOrTableFunctionTableExpression(column_node->getColumnSourceOrNull(), scope);
@@ -2508,7 +2512,9 @@ IdentifierResolveResult IdentifierResolver::tryResolveIdentifierFromJoin(const I
     JoinStrictness join_strictness = from_join_node.getStrictness();
 
     bool join_node_in_resolve_process = scope.table_expressions_in_resolve_process.contains(table_expression_node.get());
+    /// The names are compared as `CaseInsensitiveResolution::getNameKey` returns them.
     std::unordered_map<std::string, ColumnNodePtr> join_using_column_name_to_column_node;
+    String name_key_buffer;
 
     if (scope.allow_resolve_from_using && !join_node_in_resolve_process && from_join_node.isUsingJoinExpression())
     {
@@ -2516,7 +2522,8 @@ IdentifierResolveResult IdentifierResolver::tryResolveIdentifierFromJoin(const I
         for (auto & join_using_node : join_using_list.getNodes())
         {
             auto & column_node = join_using_node->as<ColumnNode &>();
-            join_using_column_name_to_column_node.emplace(column_node.getColumnName(), std::static_pointer_cast<ColumnNode>(join_using_node));
+            join_using_column_name_to_column_node.emplace(
+                CaseInsensitiveResolution::getNameKey(column_node.getColumnName(), scope, name_key_buffer), std::static_pointer_cast<ColumnNode>(join_using_node));
         }
     }
 
@@ -2644,7 +2651,7 @@ IdentifierResolveResult IdentifierResolver::tryResolveIdentifierFromJoin(const I
             };
     }
 
-    auto check_nested_column_not_in_using = [&join_using_column_name_to_column_node, &identifier_lookup](const QueryTreeNodePtr & node)
+    auto check_nested_column_not_in_using = [&](const QueryTreeNodePtr & node)
     {
         /** tldr: When an identifier is resolved into the function `nested` or `getSubcolumn`, and
           * some column in its argument is in the USING list and its type has to be updated, we throw an error to avoid overcomplication.
@@ -2690,7 +2697,7 @@ IdentifierResolveResult IdentifierResolver::tryResolveIdentifierFromJoin(const I
             if (argument_node->getNodeType() == QueryTreeNodeType::COLUMN)
             {
                 const auto & column_name = argument_node->as<ColumnNode &>().getColumnName();
-                if (join_using_column_name_to_column_node.contains(column_name))
+                if (join_using_column_name_to_column_node.contains(CaseInsensitiveResolution::getNameKey(column_name, scope, name_key_buffer)))
                     throw Exception(ErrorCodes::AMBIGUOUS_IDENTIFIER,
                         "Cannot select subcolumn for identifier '{}' while joining using column '{}'",
                             identifier_lookup.identifier, column_name);
@@ -2710,7 +2717,7 @@ IdentifierResolveResult IdentifierResolver::tryResolveIdentifierFromJoin(const I
     std::optional<JoinTableSide> resolved_side;
     QueryTreeNodePtr resolved_identifier;
 
-    auto convert_resolved_result_type_if_needed = [](
+    auto convert_resolved_result_type_if_needed = [&name_key_buffer](
         const QueryTreeNodePtr & resolved_identifier_candidate,
         const std::unordered_map<std::string, ColumnNodePtr> & using_column_name_to_column_node,
         QueryTreeNodePtr & resolve_result,
@@ -2718,7 +2725,8 @@ IdentifierResolveResult IdentifierResolver::tryResolveIdentifierFromJoin(const I
         std::unordered_map<QueryTreeNodePtr, ProjectionName> & projection_name_mapping)
     {
         auto & resolved_column = resolved_identifier_candidate->as<ColumnNode &>();
-        auto using_column_node_it = using_column_name_to_column_node.find(resolved_column.getColumnName());
+        auto using_column_node_it = using_column_name_to_column_node.find(
+            CaseInsensitiveResolution::getNameKey(resolved_column.getColumnName(), current_scope, name_key_buffer));
         if (using_column_node_it == using_column_name_to_column_node.end())
             return;
 
@@ -2767,8 +2775,10 @@ IdentifierResolveResult IdentifierResolver::tryResolveIdentifierFromJoin(const I
         {
             auto & left_resolved_column = left_resolved_identifier->as<ColumnNode &>();
             auto & right_resolved_column = right_resolved_identifier->as<ColumnNode &>();
-            if (left_resolved_column.getColumnName() == right_resolved_column.getColumnName())
-                using_column_node_it = join_using_column_name_to_column_node.find(left_resolved_column.getColumnName());
+            const auto & left_name_key = CaseInsensitiveResolution::getNameKey(left_resolved_column.getColumnName(), scope, name_key_buffer);
+            String right_name_key_buffer;
+            if (left_name_key == CaseInsensitiveResolution::getNameKey(right_resolved_column.getColumnName(), scope, right_name_key_buffer))
+                using_column_node_it = join_using_column_name_to_column_node.find(left_name_key);
         }
         else
         {
@@ -2778,7 +2788,8 @@ IdentifierResolveResult IdentifierResolver::tryResolveIdentifierFromJoin(const I
                 check_nested_column_not_in_using(right_resolved_identifier);
 
             if (left_resolved_identifier->hasAlias())
-                using_column_node_it = join_using_column_name_to_column_node.find(left_resolved_identifier->getAlias());
+                using_column_node_it = join_using_column_name_to_column_node.find(
+                    CaseInsensitiveResolution::getNameKey(left_resolved_identifier->getAlias(), scope, name_key_buffer));
 
         }
 

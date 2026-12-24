@@ -145,9 +145,9 @@ SELECT KEY, L, M, R FROM t_ci_u1 JOIN t_ci_u3 USING (key) JOIN t_ci_u2 USING (KE
 SELECT KEY, L, R FROM t_ci_uf1 FULL JOIN t_ci_uf2 USING (Key) ORDER BY KEY FORMAT TSVWithNames;
 SELECT KEY, L, R FROM t_ci_uf1 RIGHT JOIN t_ci_uf2 USING (kEy) ORDER BY KEY FORMAT TSVWithNames;
 
-SELECT '-- JOIN USING where the real key names differ in case between the sides is rejected';
-SELECT L, R FROM t_ci_left JOIN t_ci_right USING (id); -- { serverError NOT_IMPLEMENTED }
-SELECT L, R FROM t_ci_left JOIN t_ci_right USING (ID); -- { serverError NOT_IMPLEMENTED }
+SELECT '-- JOIN USING where the real key names differ in case between the sides';
+SELECT * FROM t_ci_left JOIN t_ci_right USING (id) FORMAT TSVWithNames;
+SELECT ID, L, R FROM t_ci_left JOIN t_ci_right USING (ID) FORMAT TSVWithNames;
 
 SELECT '-- qualifier binds to a real table name differing only in case';
 SELECT MIXEDtab.id FROM mixedtab;
