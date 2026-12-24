@@ -1287,6 +1287,21 @@ def copy_detached_part(source_path, table, name):
     bash(node1, f"cp -a {shlex.quote(source_path.rstrip('/'))} {shlex.quote(detached + name)}")
 
 
+def check_copy_is_refused(source, target, target_share_nested_offsets, part_settings):
+    # A copy of the only part of `source`, without columns_substreams.txt, is refused by a table with
+    # the other layout and stays in its `detached`.
+    create_nested_table(target, target_share_nested_offsets, part_settings)
+    node1.query(f"TRUNCATE TABLE {target}")
+    _, path = detach_single_part(source)
+    remove_columns_substreams(path)
+    copy_detached_part(path, target, "all_100_100_0")
+    error = node1.query_and_get_error(f"ALTER TABLE {target} ATTACH PART 'all_100_100_0'")
+    written = "false" if target_share_nested_offsets else "true"
+    assert "BAD_ARGUMENTS" in error and f"was written with share_nested_offsets = {written}" in error, error
+    assert node1.query(f"SELECT name FROM system.detached_parts WHERE database = 'default' AND table = '{target}'") == "all_100_100_0\n"
+    node1.query(f"DROP TABLE {target} SYNC")
+
+
 def test_attach_part_without_columns_substreams_share_nested_offsets(started_cluster):
     # ATTACH PART checks that a part has the share_nested_offsets layout of the table. A part
     # without a usable columns_substreams.txt (written before 25.8, or the file was discarded or
@@ -1302,18 +1317,11 @@ def test_attach_part_without_columns_substreams_share_nested_offsets(started_clu
     node1.query(f"ALTER TABLE {shared} ATTACH PART '{name}'")
     assert node1.query(NESTED_DIGEST.format(shared)) == "1000\t333\t999\n"
 
-    create_nested_table(unshared, 0, WIDE_PART_SETTINGS)
-    node1.query(f"TRUNCATE TABLE {unshared}")
-    name, path = detach_single_part(shared)
-    remove_columns_substreams(path)
-    copy_detached_part(path, unshared, "all_100_100_0")
-    error = node1.query_and_get_error(f"ALTER TABLE {unshared} ATTACH PART 'all_100_100_0'")
-    assert "BAD_ARGUMENTS" in error and "was written with share_nested_offsets = true" in error, error
-    assert node1.query(f"SELECT name FROM system.detached_parts WHERE database = 'default' AND table = '{unshared}'") == "all_100_100_0\n"
+    check_copy_is_refused(shared, unshared, 0, WIDE_PART_SETTINGS)
     node1.query(f"DROP TABLE {shared} SYNC")
-    node1.query(f"DROP TABLE {unshared} SYNC")
 
-    # Wide, own sizes, the file discarded as corrupted and then absent: attaches back.
+    # Wide, own sizes, the file discarded as corrupted and then absent: attaches back; a copy into a
+    # table that shares the sizes is refused.
     create_nested_table(unshared, 0, WIDE_PART_SETTINGS)
     name, path = detach_single_part(unshared)
     bash(node1, f"sed -i '0,/^\\t/s/^\\t.*/\\tnot_a_valid_prefix/' {shlex.quote(path + 'columns_substreams.txt')}")
@@ -1325,6 +1333,8 @@ def test_attach_part_without_columns_substreams_share_nested_offsets(started_clu
     remove_columns_substreams(path)
     node1.query(f"ALTER TABLE {unshared} ATTACH PART '{name}'")
     assert node1.query(NESTED_DIGEST.format(unshared)) == "1000\t333\t999\n"
+
+    check_copy_is_refused(unshared, shared, 1, WIDE_PART_SETTINGS)
     node1.query(f"DROP TABLE {unshared} SYNC")
 
     # Compact, shared sizes, no file or an empty one: attaches back; a copy into a table with own
@@ -1341,13 +1351,5 @@ def test_attach_part_without_columns_substreams_share_nested_offsets(started_clu
     node1.query(f"ALTER TABLE {shared} ATTACH PART '{name}'")
     assert node1.query(NESTED_DIGEST.format(shared)) == "1000\t333\t999\n"
 
-    create_nested_table(unshared, 0, COMPACT_PART_SETTINGS)
-    node1.query(f"TRUNCATE TABLE {unshared}")
-    name, path = detach_single_part(shared)
-    remove_columns_substreams(path)
-    copy_detached_part(path, unshared, "all_100_100_0")
-    error = node1.query_and_get_error(f"ALTER TABLE {unshared} ATTACH PART 'all_100_100_0'")
-    assert "BAD_ARGUMENTS" in error and "was written with share_nested_offsets = true" in error, error
-    assert node1.query(f"SELECT name FROM system.detached_parts WHERE database = 'default' AND table = '{unshared}'") == "all_100_100_0\n"
+    check_copy_is_refused(shared, unshared, 0, COMPACT_PART_SETTINGS)
     node1.query(f"DROP TABLE {shared} SYNC")
-    node1.query(f"DROP TABLE {unshared} SYNC")
