@@ -1958,9 +1958,11 @@ void TCPHandler::processTablesStatusRequest()
     for (const QualifiedTableName & table_name: request.tables)
     {
         auto resolved_id = context_to_resolve_table_names->tryResolveStorageID({table_name.database, table_name.table});
+        /// `ContextAccess::isGranted` would add every requested name to the session's `QueryPrivilegesInfo`,
+        /// which is shared between all sessions and queries, so check the access rights directly.
         if (!is_interserver_mode
             && (!resolved_id || !resolved_id.hasDatabase()
-                || !context_to_resolve_table_names->getAccess()->isGranted(
+                || !context_to_resolve_table_names->getAccess()->getAccessRightsWithImplicit()->isGranted(
                 AccessType::SHOW_TABLES, resolved_id.getDatabaseName(), resolved_id.getTableName())))
             continue;
 
