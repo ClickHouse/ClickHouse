@@ -197,5 +197,6 @@ SELECT id, v FROM remote('127.0.0.2', currentDatabase(), r_d, 'strict_${CLICKHOU
 SETTINGS serialize_query_plan = 1, prefer_localhost_replica = 0, allow_push_predicate_ast_for_distributed_subqueries = 0;
 " 2>&1 | grep -c 'INCORRECT_QUERY'
 
+${CLICKHOUSE_CLIENT} --query "DROP TABLE mv_definer, mv_none, mv_src, m_my, m_pg, m_s, r_d, r_s, t_my, t_pg, t_q, t_s, t_l"
 ${CLICKHOUSE_CLIENT} --query "DROP USER IF EXISTS pg_self_${CLICKHOUSE_DATABASE}"
 ${CLICKHOUSE_CLIENT} --query "DROP USER IF EXISTS strict_${CLICKHOUSE_DATABASE}"
