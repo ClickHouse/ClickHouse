@@ -11,6 +11,7 @@
 #include <IO/WriteHelpers.h>
 #include <Interpreters/castColumn.h>
 #include <base/types.h>
+#include <base/sanitizer_defs.h>
 #include <Common/Exception.h>
 #include <Core/ColumnWithTypeAndName.h>
 #include <Core/ColumnsWithTypeAndName.h>
@@ -60,9 +61,9 @@ public:
             /// Bool storage (Bool, SimpleAggregateFunction over Bool) prints as 'true'/'false'; convert the stored value.
             DataTypePtr number_type = arguments[0].type;
             if (isUInt8(number_type) && number_type->getCustomSerialization())
-                number_type = std::make_shared<DataTypeUInt8>();
+                number_type = make_intrusive<DataTypeUInt8>();
             ColumnWithTypeAndName string_arg = {number_column, number_type, arguments[0].name};
-            number_column = castColumn(string_arg, std::make_shared<DataTypeString>());
+            number_column = castColumn(string_arg, make_intrusive<DataTypeString>());
         }
         const auto * number_col = checkAndGetColumn<ColumnString>(number_column.get());
         const auto * number_const_col = checkAndGetColumnConst<ColumnString>(number_column.get());
@@ -122,6 +123,7 @@ private:
         return result;
     }
 
+    NO_SANITIZE_UNSIGNED_OVERFLOW
     static std::string convertNumber(const std::string & number, const Int64 from_base, const Int64 to_base)
     {
         if (from_base < 2 || from_base > 36 || to_base < 2 || to_base > 36)

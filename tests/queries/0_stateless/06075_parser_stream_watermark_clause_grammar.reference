@@ -1,0 +1,9 @@
+no FOR	1
+time attribute is a literal	1
+no AS	1
+AS without an expression	1
+IDLE TIMEOUT without INTERVAL	1
+negative number of interval units	1
+unknown interval kind	1
+SELECT * FROM t STREAM WATERMARK FOR ts AS ts - toIntervalSecond(5)
+SELECT * FROM t STREAM WATERMARK FOR ts AS ts IDLE TIMEOUT INTERVAL 1000 MILLISECOND

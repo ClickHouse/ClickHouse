@@ -1,0 +1,5 @@
+concurrent create: failures 0
+concurrent rename and create: failures 0
+name-preserving move and create: failures 0
+1	value
+value
