@@ -35,7 +35,6 @@
 #include <Interpreters/convertFieldToType.h>
 
 #include <Analyzer/AggregationUtils.h>
-#include <Analyzer/ArrayJoinNode.h>
 #include <Analyzer/ColumnNode.h>
 #include <Analyzer/ConstantNode.h>
 #include <Analyzer/FunctionNode.h>
@@ -1498,22 +1497,26 @@ public:
 
     void enterImpl(const QueryTreeNodePtr & node)
     {
-        /// Push a placeholder for every query level, also one that disables the optimization;
-        /// needChildVisit will update it to true when we descend into WHERE or PREWHERE.
+        /// Push the entries of every query level; `needChildVisit` updates the clause flags when we descend into a child.
         if (node->as<QueryNode>())
         {
-            outer_filter_reaches_stack.push_back(canOuterFilterReachSubquery(node->as<const QueryNode &>()));
+            reached_columns_stack.push_back(getReachedColumns(node));
             in_where_prewhere_stack.push_back(false);
             in_prewhere_stack.push_back(false);
             in_projection_stack.push_back(false);
+            projection_column_stack.emplace_back();
             in_join_tree_stack.push_back(false);
-            aggregate_function_depth_stack.push_back(0);
+            aggregate_or_window_depth_stack.push_back(0);
             query_nodes.push_back(node);
         }
-        else if (isAggregationCall(node) && !aggregate_function_depth_stack.empty())
+        else if (node->as<UnionNode>())
         {
-            /// Count aggregate functions per query level, see `isOutputOnlyUse`.
-            ++aggregate_function_depth_stack.back();
+            union_reached_columns_stack.push_back(getUnionReachedColumns(node));
+        }
+        else if (isAggregationOrWindowCall(node) && !aggregate_or_window_depth_stack.empty())
+        {
+            /// Count aggregate and window functions per query level, see `isOutputOnlyUse`.
+            ++aggregate_or_window_depth_stack.back();
         }
 
         if (!getSettings()[Setting::optimize_functions_to_subcolumns])
@@ -1593,17 +1596,22 @@ public:
     {
         if (node->as<QueryNode>())
         {
+            reached_columns_stack.pop_back();
             in_where_prewhere_stack.pop_back();
             in_prewhere_stack.pop_back();
             in_projection_stack.pop_back();
+            projection_column_stack.pop_back();
             in_join_tree_stack.pop_back();
-            outer_filter_reaches_stack.pop_back();
-            aggregate_function_depth_stack.pop_back();
+            aggregate_or_window_depth_stack.pop_back();
             query_nodes.pop_back();
         }
-        else if (isAggregationCall(node) && !aggregate_function_depth_stack.empty())
+        else if (node->as<UnionNode>())
         {
-            --aggregate_function_depth_stack.back();
+            union_reached_columns_stack.pop_back();
+        }
+        else if (isAggregationOrWindowCall(node) && !aggregate_or_window_depth_stack.empty())
+        {
+            --aggregate_or_window_depth_stack.back();
         }
 
         if (!getSettings()[Setting::optimize_functions_to_subcolumns])
@@ -1631,6 +1639,24 @@ public:
                 in_prewhere_stack.back() = is_prewhere;
                 in_projection_stack.back() = child.get() == query_node->getProjectionNode().get();
                 in_join_tree_stack.back() = child.get() == query_node->getJoinTreeNode().get();
+            }
+        }
+        else if (!query_nodes.empty())
+        {
+            /// Remember which column of the projection we are in, see `isOutputOnlyUse`.
+            const auto & query_node = query_nodes.back()->as<const QueryNode &>();
+            if (parent.get() == query_node.getProjectionNode().get())
+            {
+                const auto & projection_nodes = query_node.getProjection().getNodes();
+                const auto & projection_columns = query_node.getProjectionColumns();
+                for (size_t i = 0; i < projection_nodes.size() && i < projection_columns.size(); ++i)
+                {
+                    if (projection_nodes[i].get() == child.get())
+                    {
+                        projection_column_stack.back() = projection_columns[i].name;
+                        break;
+                    }
+                }
             }
         }
         return true;
@@ -1719,57 +1745,142 @@ private:
         return false;
     }
 
-    /// The query plan pushes a filter or a join condition of a query down only into the subqueries of its join tree.
-    /// Called on entering a subquery, before its own entries are pushed.
-    [[nodiscard]] bool canOuterFilterReachSubquery(const QueryNode & subquery) const
-    {
-        if (query_nodes.empty() || !in_join_tree_stack.back())
-            return false;
-
-        /// A filter is not pushed down below a `LIMIT`.
-        if (subquery.hasLimit() || subquery.hasOffset()
-            || subquery.hasLimitAfter() || subquery.hasLimitUntil())
-            return false;
-
-        const auto & outer_query = query_nodes.back()->as<const QueryNode &>();
-
-        const auto & join_tree = outer_query.getJoinTreeNode();
-        if (outer_query.hasWhere() || outer_query.hasPrewhere()
-            || join_tree->as<JoinNode>() || join_tree->as<CrossJoinNode>() || join_tree->as<ArrayJoinNode>())
-            return true;
-
-        /// `HAVING`, `QUALIFY` and an outer filter run after the aggregation or window functions, so they are treated as
-        /// not pushed down below them. A filter on a `GROUP BY` or `PARTITION BY` key can still be pushed down, and then
-        /// it does not use the index of the key path.
-        bool has_aggregation_or_window = outer_query.hasGroupBy() || hasAggregateFunctionNodes(query_nodes.back())
-            || hasWindowFunctionNodes(query_nodes.back());
-        if (has_aggregation_or_window)
-            return false;
-
-        return outer_filter_reaches_stack.back() || outer_query.hasHaving() || outer_query.hasQualify();
-    }
-
-    [[nodiscard]] static bool isAggregationCall(const QueryTreeNodePtr & node)
+    [[nodiscard]] static bool isAggregationOrWindowCall(const QueryTreeNodePtr & node)
     {
         const auto * function_node = node->as<FunctionNode>();
-        return function_node && function_node->isAggregationCall();
+        return function_node && (function_node->isAggregationCall() || function_node->isWindowCall());
     }
 
-    /// A key path in the projection is read only for output, unless an outer filter can be pushed down to it.
-    /// A filter cannot be pushed down below an aggregate function, so a key path in its arguments is always read only for output.
+    /// Columns of a subquery that an outer filter can be pushed down to, so a key path read into them must keep its index.
+    /// `all` means every column.
+    struct ReachedColumns
+    {
+        bool all = false;
+        NameSet names;
+
+        [[nodiscard]] bool contains(const String & name) const { return all || names.contains(name); }
+    };
+
+    /// The reached columns of a union by position, to be matched with the columns of each of its members.
+    struct UnionReachedColumns
+    {
+        bool all = false;
+        std::unordered_set<size_t> positions;
+        /// The number of queries that enclose the union.
+        size_t query_depth = 0;
+    };
+
+    /// Collects the columns of `source` that `node` reads. With `skip_aggregates_and_windows`, the arguments of aggregate
+    /// and window functions are skipped: a filter on their result is not pushed down below them.
+    static void collectColumnsOfSource(
+        const QueryTreeNodePtr & node, const IQueryTreeNode * source, bool skip_aggregates_and_windows, NameSet & names)
+    {
+        if (!node || node->as<QueryNode>() || node->as<UnionNode>())
+            return;
+
+        if (const auto * column_node = node->as<ColumnNode>())
+        {
+            if (column_node->getColumnSourceOrNull().get() == source)
+                names.insert(column_node->getColumnName());
+        }
+        else if (skip_aggregates_and_windows && isAggregationOrWindowCall(node))
+        {
+            return;
+        }
+
+        for (const auto & child : node->getChildren())
+            collectColumnsOfSource(child, source, skip_aggregates_and_windows, names);
+    }
+
+    /// Called on entering a subquery or a union, before its own entries are pushed.
+    [[nodiscard]] ReachedColumns getReachedColumns(const QueryTreeNodePtr & subquery) const
+    {
+        ReachedColumns reached;
+
+        /// The query plan does not push a filter down below `LIMIT` or window functions.
+        if (const auto * subquery_node = subquery->as<QueryNode>())
+        {
+            if (subquery_node->hasLimit() || subquery_node->hasOffset() || subquery_node->hasLimitAfter() || subquery_node->hasLimitUntil()
+                || hasWindowFunctionNodes(subquery))
+                return reached;
+        }
+
+        /// A member of a union is reached in the columns at the positions where the union is.
+        if (!union_reached_columns_stack.empty() && union_reached_columns_stack.back().query_depth == query_nodes.size())
+        {
+            const auto & union_reached = union_reached_columns_stack.back();
+            reached.all = union_reached.all;
+            const auto columns = getProjectionColumns(subquery);
+            for (size_t position : union_reached.positions)
+                if (position < columns.size())
+                    reached.names.insert(columns[position].name);
+            return reached;
+        }
+
+        /// A top-level query has no outer filters. The body of a view is analyzed apart from the query that reads the view,
+        /// so its outer filters are unknown here.
+        if (query_nodes.empty())
+        {
+            reached.all = getContext()->isViewInnerQuery();
+            return reached;
+        }
+
+        /// The query plan pushes a filter down only into the subqueries of the join tree.
+        if (!in_join_tree_stack.back())
+            return reached;
+
+        const auto & outer_query = query_nodes.back()->as<const QueryNode &>();
+        const auto * source = subquery.get();
+        collectColumnsOfSource(outer_query.getWhere(), source, /*skip_aggregates_and_windows=*/ false, reached.names);
+        collectColumnsOfSource(outer_query.getPrewhere(), source, /*skip_aggregates_and_windows=*/ false, reached.names);
+        collectColumnsOfSource(outer_query.getJoinTreeNode(), source, /*skip_aggregates_and_windows=*/ false, reached.names);
+
+        /// `HAVING`, `QUALIFY` and the filters of the outer queries run above the window functions, if there are any.
+        if (hasWindowFunctionNodes(query_nodes.back()))
+            return reached;
+
+        collectColumnsOfSource(outer_query.getHaving(), source, /*skip_aggregates_and_windows=*/ true, reached.names);
+        collectColumnsOfSource(outer_query.getQualify(), source, /*skip_aggregates_and_windows=*/ true, reached.names);
+
+        const auto & outer_reached = reached_columns_stack.back();
+        const auto & projection_nodes = outer_query.getProjection().getNodes();
+        const auto & projection_columns = outer_query.getProjectionColumns();
+        for (size_t i = 0; i < projection_nodes.size() && i < projection_columns.size(); ++i)
+            if (outer_reached.contains(projection_columns[i].name))
+                collectColumnsOfSource(projection_nodes[i], source, /*skip_aggregates_and_windows=*/ true, reached.names);
+
+        return reached;
+    }
+
+    [[nodiscard]] static NamesAndTypes getProjectionColumns(const QueryTreeNodePtr & subquery)
+    {
+        if (const auto * union_node = subquery->as<UnionNode>())
+            return union_node->computeProjectionColumns();
+        return subquery->as<const QueryNode &>().getProjectionColumns();
+    }
+
+    [[nodiscard]] UnionReachedColumns getUnionReachedColumns(const QueryTreeNodePtr & union_node) const
+    {
+        auto reached = getReachedColumns(union_node);
+        UnionReachedColumns union_reached{.all = reached.all, .positions = {}, .query_depth = query_nodes.size()};
+        const auto columns = getProjectionColumns(union_node);
+        for (size_t i = 0; i < columns.size(); ++i)
+            if (reached.names.contains(columns[i].name))
+                union_reached.positions.insert(i);
+        return union_reached;
+    }
+
+    /// A key path in the projection is read only for output, unless an outer filter can be pushed down to its column.
+    /// A filter is not pushed down below an aggregate or window function, so a key path in its arguments is read only for output.
     [[nodiscard]] bool isOutputOnlyUse() const
     {
         if (in_projection_stack.empty() || !in_projection_stack.back())
             return false;
 
-        if (aggregate_function_depth_stack.back() > 0)
+        if (aggregate_or_window_depth_stack.back() > 0)
             return true;
 
-        if (outer_filter_reaches_stack.back())
-            return false;
-
-        /// A view body is analyzed apart from the query that reads it, so its outer filters are unknown here.
-        return !getContext()->isViewInnerQuery();
+        return !reached_columns_stack.back().contains(projection_column_stack.back());
     }
 
     ColumnInSourceSet columns_in_prewhere;
@@ -1795,10 +1906,14 @@ private:
     std::vector<bool> in_projection_stack;
     /// One entry per `QueryNode` depth; true means we are inside the join tree.
     std::vector<bool> in_join_tree_stack;
-    /// One entry per `QueryNode` depth; true means a filter of an outer query can be pushed down into this query.
-    std::vector<bool> outer_filter_reaches_stack;
-    /// One entry per `QueryNode` depth; the number of aggregate functions we are inside.
-    std::vector<size_t> aggregate_function_depth_stack;
+    /// One entry per `QueryNode` depth; the name of the projection column we are inside.
+    std::vector<String> projection_column_stack;
+    /// One entry per `QueryNode` depth; the columns of the query that a filter of an outer query can be pushed down to.
+    std::vector<ReachedColumns> reached_columns_stack;
+    /// One entry per `UnionNode` depth.
+    std::vector<UnionReachedColumns> union_reached_columns_stack;
+    /// One entry per `QueryNode` depth; the number of aggregate and window functions we are inside.
+    std::vector<size_t> aggregate_or_window_depth_stack;
     std::vector<QueryTreeNodePtr> query_nodes;
 
     CorrelatedColumnsStack correlated_columns;
