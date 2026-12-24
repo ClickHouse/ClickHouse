@@ -375,10 +375,12 @@ bool subqueryReferencesIdentifier(const QueryTreeNodePtr & node, const String & 
             const auto & identifier = node->as<IdentifierNode &>().getIdentifier();
             if (identifier.at(0) != name)
                 return false;
-            if (bound_names.expressions.contains(name))
-                return false;
-            /// A table alias or a CTE name binds `x.a` but not a bare `x`.
-            return !(identifier.isCompound() && bound_names.qualifiers.contains(name));
+            /// A table alias or a CTE name binds `x.a` but not a bare `x`. An expression binding
+            /// does not settle `x.a`: when the local `x` has no member `a`, the analyzer goes on to
+            /// the outer scopes, e.g. with `FROM (SELECT 5 AS z) AS s(x)`, so it stays a reference.
+            if (identifier.isCompound())
+                return !bound_names.qualifiers.contains(name);
+            return !bound_names.expressions.contains(name);
         }
         case QueryTreeNodeType::LAMBDA:
         {
@@ -397,8 +399,6 @@ bool subqueryReferencesIdentifier(const QueryTreeNodePtr & node, const String & 
                 return true;
 
             collectNamesBoundAtQueryLevel(node, bound_names, true /*is_root*/);
-            if (bound_names.expressions.contains(name))
-                return false;
             break;
         }
         default:
