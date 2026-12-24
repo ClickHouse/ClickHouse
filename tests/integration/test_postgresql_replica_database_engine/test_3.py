@@ -503,6 +503,56 @@ def test_replica_identity_full(started_cluster):
     pg_manager.drop_materialized_db()
 
 
+def test_replica_identity_full_with_order_by_override(started_cluster):
+    table = "test_replica_identity_full_order_by_override"
+    pg_manager.create_postgres_table(
+        table,
+        "",
+        """CREATE TABLE "{}" (k integer NOT NULL, v text)""",
+    )
+    pg_manager.execute(f"CREATE UNIQUE INDEX {table}_idx ON {table} (k)")
+    pg_manager.execute(f"ALTER TABLE {table} REPLICA IDENTITY USING INDEX {table}_idx")
+    pg_manager.execute(
+        f"INSERT INTO {table} SELECT i, 'initial' FROM generate_series(1, 5) AS i"
+    )
+    # The sorting key of the nested table is an expression, so it cannot identify
+    # the rows of `REPLICA IDENTITY FULL`: the replica identity index must be used.
+    pg_manager.create_materialized_db(
+        ip=started_cluster.postgres_ip,
+        port=started_cluster.postgres_port,
+        settings=[
+            f"materialized_postgresql_tables_list = '{table}'",
+            "materialized_postgresql_backoff_min_ms = 100",
+            "materialized_postgresql_backoff_max_ms = 100",
+        ],
+        table_overrides=f" TABLE OVERRIDE {table} (ORDER BY toString(k))",
+    )
+    check_tables_are_synchronized(
+        instance,
+        table,
+        postgres_database=pg_manager.get_default_database(),
+        order_by="k",
+    )
+
+    pg_manager.execute(f"ALTER TABLE {table} REPLICA IDENTITY FULL")
+    pg_manager.execute(f"UPDATE {table} SET v = 'updated' WHERE k = 1")
+    pg_manager.execute(f"DELETE FROM {table} WHERE k = 2")
+    pg_manager.execute(f"INSERT INTO {table} VALUES (6, 'inserted')")
+    check_tables_are_synchronized(
+        instance,
+        table,
+        postgres_database=pg_manager.get_default_database(),
+        order_by="k",
+    )
+    assert instance.query(
+        f"SELECT k, v FROM test_database.{table} ORDER BY k"
+    ) == ("1\tupdated\n3\tinitial\n4\tinitial\n5\tinitial\n6\tinserted\n")
+
+    assert not instance.contains_in_log(f"Table {table} is skipped from replication stream")
+
+    pg_manager.drop_materialized_db()
+
+
 def test_toast_in_replica_identity(started_cluster):
     table = "test_toast_in_replica_identity"
     other_table = "test_toast_in_replica_identity_other"
