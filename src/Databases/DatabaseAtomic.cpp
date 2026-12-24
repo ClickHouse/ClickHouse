@@ -557,13 +557,26 @@ void DatabaseAtomic::commitCreateTable(const ASTCreateQuery & query, const Stora
     {
         if (!table_metadata_tmp_path.empty())
             db_disk->removeFileIfExists(table_metadata_tmp_path);
-        // Cleanup table data from disk for CREATE TABLE. For ATTACH TABLE, we
-        // should not perform this cleanup as the table data directory may contain
-        // actual data for a table which was detached previously (this can happen,
-        // for instance, with the "ATTACH TABLE ... UUID <previously detached table uuid> ..."
-        // query).
-        if (!query.attach)
-            DatabaseCatalog::instance().removeTableDataFromDisk(table->getStorageID(), table);
+        /// Cleanup table data from disk for CREATE TABLE. For ATTACH TABLE, we
+        /// should not perform this cleanup as the table data directory may contain
+        /// actual data for a table which was detached previously (this can happen,
+        /// for instance, with the "ATTACH TABLE ... UUID <previously detached table uuid> ..."
+        /// query). Storages that manage their data externally (see
+        /// `IStorage::dropSkipsDataDirectoryCleanup`) are skipped as well.
+        /// The loading strictness level is not available here; any form of `ATTACH` may
+        /// find existing data, so checking the flag of the query is the conservative choice.
+        if (!query.attach && !table->dropSkipsDataDirectoryCleanup()) // STYLE_CHECK_ALLOW_ATTACH_FLAG
+        {
+            /// Do not let a cleanup failure replace the original exception.
+            try
+            {
+                DatabaseCatalog::instance().removeTableDataFromDisk(table->getStorageID(), table);
+            }
+            catch (...)
+            {
+                tryLogCurrentException(log, fmt::format("Cannot remove data of table {} after failed CREATE", table->getStorageID().getNameForLogs()));
+            }
+        }
         throw;
     }
     if (table->storesDataOnDisk())
