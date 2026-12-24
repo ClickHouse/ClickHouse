@@ -44,6 +44,7 @@ namespace
 
         /// If set, the PromQL argument at this index is a source label.
         size_t src_label_index = static_cast<size_t>(-1);
+        size_t regex_index = static_cast<size_t>(-1);
     };
 
     const ImplInfo * getImplInfo(std::string_view function_name)
@@ -57,6 +58,7 @@ namespace
                     .max_arguments = 5,
                     .dest_label_index = 1,
                     .src_label_index = 3,
+                    .regex_index = 4,
                 },
             },
             {
@@ -176,6 +178,10 @@ namespace
                 if ((i == impl_info->src_label_index)
                     && !UTF8::isValidUTF8(reinterpret_cast<const UInt8 *>(string_argument.data()), string_argument.size()))
                     string_argument.clear();
+
+                /// Prometheus lets `.` match newlines by default in `label_replace`.
+                if (i == impl_info->regex_index)
+                    string_argument.insert(0, "(?s)");
 
                 string_arguments.push_back(std::move(string_argument));
             }
