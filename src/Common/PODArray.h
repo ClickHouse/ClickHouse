@@ -18,7 +18,6 @@
 #endif
 
 #if defined(ADDRESS_SANITIZER)
-#include <sanitizer/asan_interface.h>
 #include <sanitizer/common_interface_defs.h>
 #endif
 
@@ -273,21 +272,34 @@ protected:
         poisonStorage();
     }
 
-    /// Under ASan, the unused capacity is poisoned like in `std::vector`, so that an access to it is reported
-    /// as a container overflow: `[c_start, c_end + pad_right)` is accessible, the rest of the storage is not,
-    /// which includes the right guard. The right padding past `c_end` stays accessible, because reading and
-    /// writing it is allowed by design. Every change of `c_end` goes through `setEnd`, and the storage is
-    /// unpoisoned as a whole before it is given back to the allocator, which may copy or reuse it.
-    /// The arguments are the old and the new end of the accessible part.
-    void annotateAccessibleEnd(const char * old_end [[maybe_unused]], const char * new_end [[maybe_unused]]) const
+    /// Under ASan, the storage is annotated as a double-ended container, so that an access outside of its used part
+    /// is reported as a container overflow: `[c_start - left_zero_size, c_end + pad_right)` is accessible, the rest
+    /// of the storage is not, which includes both guards. The element -1 is accessible when there is left padding,
+    /// because it is zero and may be read, such as the offset before the first row. ASan cannot poison a part of its
+    /// 8-byte granules that is followed by accessible bytes, so the bytes that share a granule with the element -1
+    /// stay accessible as well. The right padding past `c_end` stays accessible, because reading and writing it is
+    /// allowed by design. Every change of `c_end` goes through `setEnd`, and the storage is unpoisoned as a whole
+    /// before its guards are checked and before it is given back to the allocator, which may copy or reuse it.
+    void annotate(
+        const char * old_begin [[maybe_unused]],
+        const char * old_end [[maybe_unused]],
+        const char * new_begin [[maybe_unused]],
+        const char * new_end [[maybe_unused]]) const
     {
 #if defined(ADDRESS_SANITIZER)
-        if (old_end != new_end)
-            __sanitizer_annotate_contiguous_container(c_start, storageEnd(), old_end, new_end);
+        __sanitizer_annotate_double_ended_contiguous_container(
+            c_start - pad_left, storageEnd(), old_begin, old_end, new_begin, new_end);
 #endif
     }
 
     [[nodiscard]] const char * storageEnd() const { return c_end_of_storage + right_reserved_size; }
+
+    /// The arguments are the old and the new end of the accessible part.
+    void annotateAccessibleEnd(const char * old_end, const char * new_end) const
+    {
+        if (old_end != new_end)
+            annotate(c_start - left_zero_size, old_end, c_start - left_zero_size, new_end);
+    }
 
     /// Set `c_end`. Call it before writing the new elements: they are not accessible until then.
     void setEnd(char * new_end)
@@ -297,52 +309,13 @@ protected:
         c_end = new_end;
     }
 
-    /// For storage that is accessible as a whole, such as just allocated.
+    /// For storage whose capacity is accessible, keeping the left padding as it is.
     void poisonUnusedCapacity() const { annotateAccessibleEnd(storageEnd(), c_end + pad_right); }
     void unpoisonUnusedCapacity() const { annotateAccessibleEnd(c_end + pad_right, storageEnd()); }
 
-    /// Under ASan, the left padding is poisoned too, which includes the left guard, except the element -1:
-    /// it is zero and may be read, such as the offset before the first row. The start is rounded up to
-    /// the 8-byte granule of ASan, so that the poisoning does not reach memory before the allocation.
-    void poisonLeftPadding() const
-    {
-#if defined(ADDRESS_SANITIZER)
-        if constexpr (pad_left > left_zero_size)
-        {
-            const char * begin = leftPaddingPoisonBegin();
-            ASAN_POISON_MEMORY_REGION(begin, c_start - left_zero_size - begin);
-        }
-#endif
-    }
-
-    void unpoisonLeftPadding() const
-    {
-#if defined(ADDRESS_SANITIZER)
-        if constexpr (pad_left > left_zero_size)
-        {
-            const char * begin = leftPaddingPoisonBegin();
-            ASAN_UNPOISON_MEMORY_REGION(begin, c_start - left_zero_size - begin);
-        }
-#endif
-    }
-
-    [[nodiscard]] const char * leftPaddingPoisonBegin() const
-    {
-        return reinterpret_cast<const char *>((reinterpret_cast<uintptr_t>(c_start - pad_left) + 7) / 8 * 8);
-    }
-
     /// For storage that is accessible as a whole, such as just allocated, and before it is given back to the allocator.
-    void poisonStorage() const
-    {
-        poisonLeftPadding();
-        poisonUnusedCapacity();
-    }
-
-    void unpoisonStorage() const
-    {
-        unpoisonLeftPadding();
-        unpoisonUnusedCapacity();
-    }
+    void poisonStorage() const { annotate(c_start - pad_left, storageEnd(), c_start - left_zero_size, c_end + pad_right); }
+    void unpoisonStorage() const { annotate(c_start - left_zero_size, c_end + pad_right, c_start - pad_left, storageEnd()); }
 
     [[nodiscard]] bool isInitialized() const
     {

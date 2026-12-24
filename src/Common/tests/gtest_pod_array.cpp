@@ -799,7 +799,7 @@ TEST(CommonDeathTest, PODArrayLeftGuard)
 
     /// The guard of an array of words is a whole granule of ASan, which reports the write itself.
 #if defined(ADDRESS_SANITIZER)
-    const char * message = "use-after-poison";
+    const char * message = "container-overflow";
 #else
     const char * message = "the guard before the beginning of a PODArray is damaged";
 #endif
@@ -864,7 +864,7 @@ TEST(CommonDeathTest, PODArrayGuardsOfInlineArray)
     using Array = PODArray<UInt64, 256, AllocatorWithStackMemory<Allocator<false>, 256, alignof(UInt64)>, PADDING_FOR_SIMD - 1, PADDING_FOR_SIMD>;
 
 #if defined(ADDRESS_SANITIZER)
-    const char * left_message = "use-after-poison";
+    const char * left_message = "container-overflow";
     const char * right_message = "container-overflow";
 #else
     const char * left_message = "the guard before the beginning of a PODArray is damaged";
