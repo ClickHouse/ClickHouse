@@ -115,6 +115,9 @@ namespace DataLake
 
 static constexpr auto CONFIG_ENDPOINT = "config";
 static constexpr auto NAMESPACES_ENDPOINT = "namespaces";
+static constexpr char NAMESPACE_SEPARATOR = '\x1F';
+/// With these reserved, `Poco::URI::encode` escapes every byte outside the RFC 3986 unreserved set.
+static constexpr std::string_view PATH_SEGMENT_RESERVED = "#&+/:;=?@";
 /// A token without a known expiration is reported to consumers as expiring this soon,
 /// so that they ask for a fresh one on the next request.
 static constexpr auto UNKNOWN_EXPIRATION_TOKEN_LIFETIME = std::chrono::minutes(1);
@@ -130,6 +133,74 @@ DB::HTTPHeaderEntry parseAuthHeader(std::string_view auth_header)
         throw DB::Exception(DB::ErrorCodes::BAD_ARGUMENTS, "Unexpected format of auth header");
 
     return DB::HTTPHeaderEntry(auth_header.substr(0, pos), auth_header.substr(pos + 1));
+}
+
+/// Percent-encodes every byte of a level outside the RFC 3986 unreserved set and joins the levels with `%1F`.
+String encodeNamespaceForURI(const String & namespace_name)
+{
+    /// The byte that separates the levels on the wire would name another namespace.
+    if (namespace_name.contains(NAMESPACE_SEPARATOR))
+        throw DB::Exception(DB::ErrorCodes::BAD_ARGUMENTS, "Namespace {} contains the unit separator byte", namespace_name);
+
+    String encoded;
+    for (const auto & ch : namespace_name)
+    {
+        if (ch == '.')
+            encoded += "%1F";
+        else
+            Poco::URI::encode(std::string_view(&ch, 1), PATH_SEGMENT_RESERVED, encoded);
+    }
+    return encoded;
+}
+
+/// The spelling of a table name of the catalog in `getTables`: `foo/bar` is listed as `foo%2Fbar`.
+static String encodeListedTableName(const String & table_name)
+{
+    String encoded;
+    Poco::URI::encode(table_name, "/?#", encoded);
+    return encoded;
+}
+
+/// Accepts only the spelling that `getTables` lists, so that a table has one name and the name is one path segment.
+std::optional<String> tryDecodeTableName(const String & table_name)
+{
+    String decoded;
+    try
+    {
+        Poco::URI::decode(table_name, decoded);
+    }
+    catch (const Poco::URISyntaxException &)
+    {
+        return std::nullopt;
+    }
+
+    if (decoded.empty() || decoded == "." || decoded == "..")
+        return std::nullopt;
+
+    if (encodeListedTableName(decoded) != table_name)
+        return std::nullopt;
+
+    return decoded;
+}
+
+String decodeTableName(const String & table_name)
+{
+    auto decoded = tryDecodeTableName(table_name);
+    if (!decoded)
+        throw DB::Exception(
+            DB::ErrorCodes::BAD_ARGUMENTS,
+            "Table name {} is not a name the catalog lists: `/`, `?`, `#`, `%` and non-printable bytes must be percent-encoded, "
+            "and nothing else can be",
+            table_name);
+    return *decoded;
+}
+
+String encodeTableNameForURI(const String & table_name)
+{
+    /// Every byte outside the RFC 3986 unreserved set is encoded, so that `;` does not start a path parameter.
+    String encoded;
+    Poco::URI::encode(decodeTableName(table_name), PATH_SEGMENT_RESERVED, encoded);
+    return encoded;
 }
 
 namespace
@@ -186,20 +257,6 @@ std::string correctAPIURI(const std::string & uri)
     if (uri.ends_with("v1"))
         return uri;
     return pathToGenericString(std::filesystem::path(uri) / "v1");
-}
-
-/// Percent-encodes every byte of a level outside the RFC 3986 unreserved set and joins the levels with `%1F`.
-String encodeNamespaceForURI(const String & namespace_name)
-{
-    String encoded;
-    for (const auto & ch : namespace_name)
-    {
-        if (ch == '.')
-            encoded += "%1F";
-        else
-            Poco::URI::encode(String(1, ch), "#&+/:;=?@", encoded);
-    }
-    return encoded;
 }
 
 /// The levels that `parseNamespaces` joins with a dot. The last one can be empty: `a.` is `["a", ""]`.
@@ -1816,14 +1873,8 @@ DB::Names RestCatalog::parseTables(DB::ReadBuffer & buf, const std::string & bas
         for (size_t i = 0; i < identifiers_object->size(); ++i)
         {
             const auto current_table_json = identifiers_object->get(static_cast<int>(i)).extract<Poco::JSON::Object::Ptr>();
-            /// If table has encoded sequence (like 'foo%2Fbar')
-            /// catalog returns decoded character instead of sequence ('foo/bar')
-            /// Here name encoded back to 'foo%2Fbar' format
             const auto table_name_raw = current_table_json->get("name").extract<String>();
-            std::string table_name;
-            Poco::URI::encode(table_name_raw, "/?#", table_name);
-
-            tables.push_back(base_namespace + "." + table_name);
+            tables.push_back(base_namespace + "." + encodeListedTableName(table_name_raw));
             if (limit && tables.size() >= limit)
                 break;
         }
@@ -1853,6 +1904,10 @@ bool RestCatalog::tryGetTableMetadata(
     const std::string & table_name,
     TableMetadata & result) const
 {
+    /// The catalog lists no table under such a name.
+    if (namespace_name.contains(NAMESPACE_SEPARATOR) || !tryDecodeTableName(table_name))
+        return false;
+
     try
     {
         return getTableMetadataImpl(namespace_name, table_name, result);
@@ -1901,7 +1956,7 @@ bool RestCatalog::getTableMetadataImpl(
     }
 
     const auto state_snapshot = state.get();
-    const std::string endpoint = pathToGenericString(std::filesystem::path(NAMESPACES_ENDPOINT) / encodeNamespaceForURI(namespace_name) / "tables" / table_name);
+    const std::string endpoint = pathToGenericString(std::filesystem::path(NAMESPACES_ENDPOINT) / encodeNamespaceForURI(namespace_name) / "tables" / encodeTableNameForURI(table_name));
     auto buf = createReadBuffer(*state_snapshot, pathToGenericString(state_snapshot->config.prefix / endpoint), getLoadTableParams(state_snapshot->config), headers, /* auth_headers */ std::nullopt);
 
     if (buf->eof())
@@ -2156,7 +2211,7 @@ Poco::JSON::Object::Ptr RestCatalog::buildCreateTableRequestBody(
     const String & table_name, const std::optional<String> & location, Poco::JSON::Object::Ptr metadata_content) const
 {
     Poco::JSON::Object::Ptr request_body = new Poco::JSON::Object;
-    request_body->set("name", table_name);
+    request_body->set("name", decodeTableName(table_name));
     if (location)
         request_body->set("location", *location);
     {
@@ -2286,12 +2341,12 @@ bool RestCatalog::isSnapshotCommitted(const CatalogState & catalog_state, const 
 bool RestCatalog::updateMetadata(const String & namespace_name, const String & table_name, const String & /*new_metadata_path*/, const String & /*base_catalog_metadata_location*/, Poco::JSON::Object::Ptr new_snapshot, Poco::JSON::Object::Ptr /*new_metadata*/) const
 {
     const auto state_snapshot = state.get();
-    const std::string endpoint = (getBaseURL(*state_snapshot) / state_snapshot->config.prefix / NAMESPACES_ENDPOINT / encodeNamespaceForURI(namespace_name) / "tables" / table_name).generic_string();
+    const std::string endpoint = (getBaseURL(*state_snapshot) / state_snapshot->config.prefix / NAMESPACES_ENDPOINT / encodeNamespaceForURI(namespace_name) / "tables" / encodeTableNameForURI(table_name)).generic_string();
 
     Poco::JSON::Object::Ptr request_body = new Poco::JSON::Object;
     {
         Poco::JSON::Object::Ptr identifier = new Poco::JSON::Object;
-        identifier->set("name", table_name);
+        identifier->set("name", decodeTableName(table_name));
         identifier->set("namespace", namespaceToJSON(namespace_name));
 
         request_body->set("identifier", identifier);
@@ -2445,12 +2500,12 @@ Poco::JSON::Object::Ptr RestCatalog::removeSnapshots(
     const std::vector<String> & ref_names) const
 {
     const auto state_snapshot = state.get();
-    const std::string endpoint = (getBaseURL(*state_snapshot) / state_snapshot->config.prefix / NAMESPACES_ENDPOINT / encodeNamespaceForURI(namespace_name) / "tables" / table_name).generic_string();
+    const std::string endpoint = (getBaseURL(*state_snapshot) / state_snapshot->config.prefix / NAMESPACES_ENDPOINT / encodeNamespaceForURI(namespace_name) / "tables" / encodeTableNameForURI(table_name)).generic_string();
 
     Poco::JSON::Object::Ptr request_body = new Poco::JSON::Object;
     {
         Poco::JSON::Object::Ptr identifier = new Poco::JSON::Object;
-        identifier->set("name", table_name);
+        identifier->set("name", decodeTableName(table_name));
         identifier->set("namespace", namespaceToJSON(namespace_name));
 
         request_body->set("identifier", identifier);
@@ -2563,12 +2618,12 @@ bool RestCatalog::updateSchema(
     Int32 previous_schema_id) const
 {
     const auto state_snapshot = state.get();
-    const std::string endpoint = (getBaseURL(*state_snapshot) / state_snapshot->config.prefix / NAMESPACES_ENDPOINT / encodeNamespaceForURI(namespace_name) / "tables" / table_name).generic_string();
+    const std::string endpoint = (getBaseURL(*state_snapshot) / state_snapshot->config.prefix / NAMESPACES_ENDPOINT / encodeNamespaceForURI(namespace_name) / "tables" / encodeTableNameForURI(table_name)).generic_string();
 
     Poco::JSON::Object::Ptr request_body = new Poco::JSON::Object;
     {
         Poco::JSON::Object::Ptr identifier = new Poco::JSON::Object;
-        identifier->set("name", table_name);
+        identifier->set("name", decodeTableName(table_name));
         identifier->set("namespace", namespaceToJSON(namespace_name));
 
         request_body->set("identifier", identifier);
@@ -2643,7 +2698,7 @@ void RestCatalog::dropTable(const String & namespace_name, const String & table_
 {
     const auto state_snapshot = state.get();
     const std::string endpoint
-        = (getBaseURL(*state_snapshot) / state_snapshot->config.prefix / NAMESPACES_ENDPOINT / encodeNamespaceForURI(namespace_name) / "tables" / table_name).generic_string()
+        = (getBaseURL(*state_snapshot) / state_snapshot->config.prefix / NAMESPACES_ENDPOINT / encodeNamespaceForURI(namespace_name) / "tables" / encodeTableNameForURI(table_name)).generic_string()
         + "?purgeRequested=" + (delete_data ? "true" : "false");
 
     Poco::JSON::Object::Ptr request_body = nullptr;
@@ -2741,7 +2796,7 @@ ICatalog::CredentialsRefreshCallback RestCatalog::getCredentialsConfigurationCal
         const auto state_snapshot = state.get();
         const auto & table = storage_id.getTableName();
         auto [namespace_name, table_name] = DataLake::parseTableName(table);
-        const std::string endpoint = pathToGenericString(std::filesystem::path(NAMESPACES_ENDPOINT) / encodeNamespaceForURI(namespace_name) / "tables" / table_name);
+        const std::string endpoint = pathToGenericString(std::filesystem::path(NAMESPACES_ENDPOINT) / encodeNamespaceForURI(namespace_name) / "tables" / encodeTableNameForURI(table_name));
         auto buf = createReadBuffer(*state_snapshot, pathToGenericString(state_snapshot->config.prefix / endpoint), getLoadTableParams(state_snapshot->config), headers, /* auth_headers */ std::nullopt);
 
         if (buf->eof())
