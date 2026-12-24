@@ -494,7 +494,7 @@ private:
             return false;
         for (UInt32 i = 0; i < count; ++i)
         {
-            Float64 coord[4];
+            Float64 coord[4] = {};
             for (size_t j = 0; j < num_values; ++j)
                 read(pos, end, little_endian, coord[j]);
             /// For XYM, the third value is M.
