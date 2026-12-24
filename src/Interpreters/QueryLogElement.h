@@ -7,7 +7,7 @@
 #include <Parsers/IAST.h>
 #include <Storages/ColumnsDescription.h>
 #include <Common/FlatStringMap.h>
-#include <Common/ProfileEvents.h>
+#include <Common/ProfileEventsNonZeroCounters.h>
 #include <Common/TransactionID.h>
 
 #include <map>
@@ -123,7 +123,7 @@ struct QueryLogElement
     /// Self-contained snapshots (owning): the profile events, changed settings, and async-read counters as
     /// the name->value forms they are dumped to. Kept as values (not a shared Settings/counter) so the
     /// element owns all its memory - see SystemLog::add.
-    std::optional<ProfileEvents::Counters::Snapshot> profile_counters;
+    std::optional<ProfileEvents::NonZeroCounters> profile_counters;
     std::map<String, UInt64> async_read_counters;
     /// Unset when the settings were not dumped, which is not the same as a query that changed none.
     std::optional<FlatStringMap> query_settings;

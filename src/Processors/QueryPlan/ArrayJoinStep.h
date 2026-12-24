@@ -68,11 +68,11 @@ public:
     [[nodiscard]] UnneededInputPositions getUnneededColumns(const VectorWithMemoryTracking<size_t> & unneeded_output_positions) const override;
     RemoveUnusedColumnsResult removeUnusedColumns(const VectorWithMemoryTracking<size_t> & unneeded_output_positions, const VectorWithMemoryTracking<PrunedInput> & inputs) override;
 
-private:
-    void updateOutputHeader() override;
-
     /// The columns of the input the step reads: the array joined ones, and the ones the filter of the elements reads.
     [[nodiscard]] NameSet getReadColumns() const;
+
+private:
+    void updateOutputHeader() override;
 
     ArrayJoin array_join;
     bool is_unaligned = false;

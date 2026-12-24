@@ -70,6 +70,8 @@ public:
         UnorderedMapWithMemoryTracking<String, UInt8> variant_name_to_discriminator;
         /// Global discriminator of the shared variant to not look it up by name every time.
         ColumnVariant::Discriminator shared_variant_discriminator = ColumnVariant::NULL_DISCRIMINATOR;
+        /// Default serializations of the variants, by global discriminator.
+        VectorWithMemoryTracking<SerializationPtr> variant_serializations;
     };
 
 private:
@@ -594,7 +596,7 @@ private:
 
 struct DynamicColumnCheckpoint : public ColumnCheckpoint
 {
-    DynamicColumnCheckpoint(size_t size_, UnorderedMapWithMemoryTracking<String, ColumnCheckpointPtr> variants_checkpoints_) : ColumnCheckpoint(size_), variants_checkpoints(variants_checkpoints_)
+    DynamicColumnCheckpoint(size_t size_, UnorderedMapWithMemoryTracking<String, ColumnCheckpointPtr> variants_checkpoints_) : ColumnCheckpoint(size_), variants_checkpoints(std::move(variants_checkpoints_))
     {
     }
 

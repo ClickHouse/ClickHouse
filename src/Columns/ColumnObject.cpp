@@ -2473,6 +2473,12 @@ void ColumnObject::takeExactDynamicStructureFrom(const IColumn & source)
 
 void ColumnObject::fixDynamicStructure()
 {
+    /// The paths have a dynamic structure of their own (for example, the variants of a Dynamic path), so fix it as well.
+    for (auto & [_, column] : typed_paths)
+        column->fixDynamicStructure();
+    for (auto & [_, column] : dynamic_paths)
+        column->fixDynamicStructure();
+
     if (dynamic_structure_id)
         return;
 

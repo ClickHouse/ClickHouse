@@ -235,6 +235,71 @@ void readRuntimeFilterDescriptors(VectorWithMemoryTracking<RuntimeFilterReceiveD
 
 }
 
+namespace
+{
+
+/// Limits against a corrupt batch; real ones are far below them.
+constexpr size_t max_worker_payloads = 1000;
+constexpr size_t max_worker_payload_blobs = 10000000;
+
+void writeWorkerPayloads(const WorkerPayloadsPtr & payloads, WriteBuffer & out)
+{
+    if (!payloads)
+    {
+        writeVarUInt(0, out);
+        return;
+    }
+    writeVarUInt(payloads->size(), out);
+    for (const auto & payload : *payloads)
+    {
+        writeStringBinary(payload.name, out);
+        writeVarUInt(payload.blobs.size(), out);
+        for (const auto & blob : payload.blobs)
+        {
+            chassert(blob);
+            writeStringBinary(*blob, out);
+        }
+    }
+}
+
+WorkerPayloadsPtr readWorkerPayloads(ReadBuffer & in, size_t & batch_blobs)
+{
+    size_t payloads_size = 0;
+    readVarUInt(payloads_size, in);
+    if (payloads_size == 0)
+        return nullptr;
+    if (payloads_size > max_worker_payloads)
+        throw Exception(ErrorCodes::INCORRECT_DATA, "A stage of a task batch has {} worker payloads, more than {}",
+            payloads_size, max_worker_payloads);
+
+    auto payloads = std::make_shared<WorkerPayloads>(payloads_size);
+    for (size_t i = 0; i < payloads_size; ++i)
+    {
+        auto & payload = (*payloads)[i];
+        readStringBinary(payload.name, in);
+        /// A consumer finds its payload by name, so a second one of the same name would be ignored.
+        for (size_t j = 0; j < i; ++j)
+            if ((*payloads)[j].name == payload.name)
+                throw Exception(ErrorCodes::INCORRECT_DATA, "A stage of a task batch has two worker payloads named {}", payload.name);
+        size_t blobs_size = 0;
+        readVarUInt(blobs_size, in);
+        if (blobs_size > max_worker_payload_blobs - batch_blobs)
+            throw Exception(ErrorCodes::INCORRECT_DATA, "A task batch has more than {} blobs in its worker payloads",
+                max_worker_payload_blobs);
+        batch_blobs += blobs_size;
+        /// Not reserved: the count is not trusted, and each blob is read from the batch before it is added.
+        for (size_t blob_index = 0; blob_index < blobs_size; ++blob_index)
+        {
+            String blob;
+            readStringBinary(blob, in);
+            payload.blobs.push_back(std::make_shared<const String>(std::move(blob)));
+        }
+    }
+    return payloads;
+}
+
+}
+
 void serializeTaskBatch(const DistributedQueryTaskBatch & batch, WriteBuffer & out)
 {
     const UInt64 version = batch.serialization_version;
@@ -261,6 +326,11 @@ void serializeTaskBatch(const DistributedQueryTaskBatch & batch, WriteBuffer & o
             writeStreamSources(stream_sources, out);
             writeRuntimeFilterDescriptors(task.runtime_filter_descriptors, out);
         }
+        if (version >= DBMS_MIN_DISTRIBUTED_TASK_SERIALIZATION_VERSION_WITH_WORKER_PAYLOADS)
+            writeWorkerPayloads(stage.worker_payloads, out);
+        else if (stage.worker_payloads && !stage.worker_payloads->empty())
+            throw Exception(ErrorCodes::LOGICAL_ERROR,
+                "Distributed task serialization version {} cannot carry the worker payloads of stage {}", version, stage.name);
     }
 }
 
@@ -290,6 +360,7 @@ void deserializeTaskBatch(DistributedQueryTaskBatch & batch, ReadBuffer & in)
     batch.stages.resize(stages_size);
 
     size_t batch_tasks = 0;
+    size_t batch_blobs = 0;
     for (auto & stage : batch.stages)
     {
         readStringBinary(stage.name, in);
@@ -312,6 +383,8 @@ void deserializeTaskBatch(DistributedQueryTaskBatch & batch, ReadBuffer & in)
             readStreamSources(stream_sources, in);
             readRuntimeFilterDescriptors(task.runtime_filter_descriptors, in);
         }
+        if (version >= DBMS_MIN_DISTRIBUTED_TASK_SERIALIZATION_VERSION_WITH_WORKER_PAYLOADS)
+            stage.worker_payloads = readWorkerPayloads(in, batch_blobs);
     }
 }
 

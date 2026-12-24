@@ -101,7 +101,8 @@ ColumnWithTypeAndName prepareForCast(
         /// A column without a null map has no NULLs.
         std::optional<NullMapView> null_map = from_null_column.tryGetNullMapData();
         const bool has_nulls = null_map && !memoryIsZero(null_map->data(), 0, null_map->size());
-        const bool strip_nullable = !to_can_be_null
+        /// `Dynamic` and `Variant` hold NULL themselves, so their NULL rows stay NULL whatever `null_as_default` is.
+        const bool strip_nullable = !canContainNull(*to)
             && (settings.null_as_default || (settings.null_tuple_as_default && isTuple(nested.type) && isTuple(to)));
         if (has_nulls && strip_nullable && settings.null_as_default && block_missing_values)
             block_missing_values->setBitsFromNullMap(column_i, *null_map);
