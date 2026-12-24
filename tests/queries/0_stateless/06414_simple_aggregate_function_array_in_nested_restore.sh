@@ -2,7 +2,8 @@
 set -e
 
 # A table whose `Nested` structure has a `SimpleAggregateFunction` array with other sizes than the other arrays cannot be
-# created, but a table created by an older version stays restorable and accepts an `ALTER` that does not touch the structure.
+# created or attached with a full definition, but a table created by an older version stays restorable and accepts an `ALTER`
+# that does not touch the structure.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -42,6 +43,9 @@ ALTER TABLE d.t ADD COLUMN x UInt8;
 SELECT * FROM d.t;
 ALTER TABLE d.t ADD COLUMN \`n.c\` SimpleAggregateFunction(any, Array(UInt64)); -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
 CREATE TABLE d.t_copy AS d.t; -- { serverError BAD_ARGUMENTS }
+ATTACH TABLE d.t_full UUID '00000000-0000-0000-0000-000000006414'
+(k UInt32, \`n.a\` SimpleAggregateFunction(max, Array(UInt64)), \`n.b\` SimpleAggregateFunction(any, Array(UInt64)))
+ENGINE = AggregatingMergeTree ORDER BY k; -- { serverError BAD_ARGUMENTS }
 ALTER TABLE d.t DROP COLUMN \`n.b\`;
 SELECT name, type FROM system.columns WHERE database = 'd' AND table = 't' ORDER BY position;
 "

@@ -2872,8 +2872,8 @@ void MergeTreeData::checkSimpleAggregateFunctionArraysInNested(
         throw Exception(old_columns ? ErrorCodes::ALTER_OF_COLUMN_IS_FORBIDDEN : ErrorCodes::BAD_ARGUMENTS,
             "Column {} of type {} cannot be an array of the Nested structure {} together with {}: merges of this table aggregate "
             "a SimpleAggregateFunction column on its own, while the arrays of a Nested structure share their sizes. "
-            "Use the same function for all arrays of the structure ('any', 'anyLast', or 'groupArrayArray' if their elements "
-            "cannot be NULL), one column of type SimpleAggregateFunction(f, Nested(...)) for the whole structure, "
+            "Use the same function with the same parameters for all arrays of the structure ('any', 'anyLast', or 'groupArrayArray' "
+            "if their elements cannot be NULL), one column of type SimpleAggregateFunction(f, Nested(...)) for the whole structure, "
             "a name outside the structure, or create the table with setting 'share_nested_offsets = 0'",
             backQuoteIfNeed(simple.name), simple.type->getName(), backQuoteIfNeed(nested_name), backQuoteIfNeed(other.name));
     }
