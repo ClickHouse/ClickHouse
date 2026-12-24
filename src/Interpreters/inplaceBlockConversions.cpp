@@ -516,22 +516,23 @@ void addDefaultRequiredExpressionsRecursively(
             if (expression_aliases.contains(name))
                 continue;
 
+            /// Every reference is bound by a lambda (`v -> (t AS x, x.a)`), so the subcolumn is not read.
+            if (!hasFreeReference(column_default_expr, name, {}))
+                continue;
+
             /// The function `getSubcolumn` of the replacement must not call a callable alias with its name
             /// outside of the lambdas, see `collectLambdaBodyLambdaAliases`.
-            if (hasFreeReference(column_default_expr, name, {}))
+            NameSet callable_aliases;
+            collectLambdaBodyLambdaAliases(column_default_expr, callable_aliases);
+            if (callable_aliases.contains("getSubcolumn"))
             {
-                NameSet callable_aliases;
-                collectLambdaBodyLambdaAliases(column_default_expr, callable_aliases);
-                if (callable_aliases.contains("getSubcolumn"))
-                {
-                    NameSet used_names;
-                    collectIdentifierNames(column_default_expr, used_names);
-                    String new_name = "__alias_getSubcolumn";
-                    while (used_names.contains(new_name))
-                        new_name += "_";
-                    renameLambdaParameterReferences(column_default_expr, "getSubcolumn", new_name, {}, /*rename_calls=*/ true, callable_aliases);
-                    renameLambdaBodyAliases(column_default_expr, "getSubcolumn", new_name);
-                }
+                NameSet used_names;
+                collectIdentifierNames(column_default_expr, used_names);
+                String new_name = "__alias_getSubcolumn";
+                while (used_names.contains(new_name))
+                    new_name += "_";
+                renameLambdaParameterReferences(column_default_expr, "getSubcolumn", new_name, {}, /*rename_calls=*/ true, callable_aliases);
+                renameLambdaBodyAliases(column_default_expr, "getSubcolumn", new_name);
             }
 
             NameSet callable_names;
