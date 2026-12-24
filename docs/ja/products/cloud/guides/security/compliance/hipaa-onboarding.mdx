@@ -10,8 +10,6 @@ keywords: ['HIPAA', 'コンプライアンス', '医療', 'セキュリティ', 
 import { BetaBadge } from "/snippets/ja/components/BetaBadge/BetaBadge.jsx";
 import { EnterprisePlanFeatureBadge } from "/snippets/ja/components/EnterprisePlanFeatureBadge/EnterprisePlanFeatureBadge.jsx";
 
-import { Image } from "/snippets/ja/components/Image.jsx";
-
 <EnterprisePlanFeatureBadge feature="HIPAA" />
 
 ClickHouse は、1996 年の Health Insurance Portability and Accountability Act (HIPAA) の Security Rule に準拠したサービスを提供しています。お客様は、Business Associate Agreement (BAA) を締結し、準拠リージョンにサービスをデプロイした後、これらのサービス内で保護対象保健情報 (PHI) を処理できます。
@@ -20,9 +18,7 @@ ClickHouse のコンプライアンスプログラムおよび第三者監査レ
 
 このページでは、ClickHouse Cloud で HIPAA 準拠サービスのデプロイを有効にする手順について説明します。
 
-<div id="enable-hipaa-compliant-services">
-  ## HIPAA 準拠サービスを有効にしてデプロイする
-</div>
+## HIPAA 準拠サービスを有効にしてデプロイする {#enable-hipaa-compliant-services}
 
 <Steps>
   <Step title="Enterprise サービスに登録する" id="sign-up-for-enterprise">
@@ -40,7 +36,13 @@ ClickHouse のコンプライアンスプログラムおよび第三者監査レ
 
     <br />
 
-    <Image img="/images/cloud/security/compliance/hipaa_1.webp" size="md" alt="HIPAA の有効化をリクエスト" background="black" />
+    <div className="ch-image-md">
+      <Frame>
+        <img className="block dark:hidden" src="/images/cloud/security/compliance/hipaa_1-light.webp" alt="HIPAA の有効化をリクエスト（ライトモード）" />
+
+        <img className="hidden dark:block" src="/images/cloud/security/compliance/hipaa_1.webp" alt="HIPAA の有効化をリクエスト（ダークモード）" />
+      </Frame>
+    </div>
 
     <br />
 
@@ -48,7 +50,13 @@ ClickHouse のコンプライアンスプログラムおよび第三者監査レ
 
     <br />
 
-    <Image img="/images/cloud/security/compliance/hipaa_2.webp" size="md" alt="BAA リクエストを送信" background="black" />
+    <div className="ch-image-md">
+      <Frame>
+        <img className="block dark:hidden" src="/images/cloud/security/compliance/hipaa_2-light.webp" alt="BAA リクエストを送信（ライトモード）" />
+
+        <img className="hidden dark:block" src="/images/cloud/security/compliance/hipaa_2.webp" alt="BAA リクエストを送信（ダークモード）" />
+      </Frame>
+    </div>
 
     <br />
 
@@ -56,29 +64,42 @@ ClickHouse のコンプライアンスプログラムおよび第三者監査レ
 
     <br />
 
-    <Image img="/images/cloud/security/compliance/hipaa_3.webp" size="md" alt="HIPAA が有効化済み" background="black" />
+    <div className="ch-image-md">
+      <Frame>
+        <img className="block dark:hidden" src="/images/cloud/security/compliance/hipaa_3-light.webp" alt="HIPAA が有効化済み（ライトモード）" />
+
+        <img className="hidden dark:block" src="/images/cloud/security/compliance/hipaa_3.webp" alt="HIPAA が有効化済み（ダークモード）" />
+      </Frame>
+    </div>
 
     <br />
   </Step>
 
   <Step title="HIPAA 準拠リージョンにサービスをデプロイする" id="deploy-hipaa-services">
-    1. コンソールのホーム画面左上で **New service** を選択します
-    2. **Region type** を **HIPAA 準拠** に変更します
+    1. コンソールのホーム画面左上で **New service** を選択します。
+    2. HIPAA に対応したクラウドプロバイダーとリージョンを選択します。リージョン一覧の **コンプライアンス availability** 欄で、各リージョンが対応しているコンプライアンスの種類を確認できます。
+    3. **コンプライアンス** で **HIPAA** を選択します。
 
     <br />
 
-    <Image img="/images/cloud/security/compliance/hipaa_4.webp" size="md" alt="HIPAA リージョンにデプロイ" background="black" />
+    <div className="ch-image-md">
+      <Frame>
+        <img className="block dark:hidden" src="/images/cloud/security/compliance/hipaa_4-light.webp" alt="HIPAA リージョンにデプロイ（ライトモード）" />
+
+        <img className="hidden dark:block" src="/images/cloud/security/compliance/hipaa_4.webp" alt="HIPAA リージョンにデプロイ（ダークモード）" />
+      </Frame>
+    </div>
 
     <br />
 
-    3. サービス名と残りの情報を入力します
+    4. サービス名と残りの情報を入力します。
 
     HIPAA 準拠のクラウドプロバイダーとサービスの一覧については、[サポートされているクラウドリージョン](/ja/products/cloud/reference/supported-regions) ページを参照してください。
   </Step>
 </Steps>
 
 <div id="migrate-to-hipaa">
-  ## 既存のサービスを移行する
+  ## 既存のサービスを移行する {#migrate-to-hipaa}
 </div>
 
 必要に応じて、サービスは準拠環境にデプロイすることを強く推奨します。サービスを標準リージョンから HIPAA 準拠リージョンに移行する場合は、バックアップから復元する必要があり、一定時間のダウンタイムが発生する可能性があります。
@@ -86,14 +107,24 @@ ClickHouse のコンプライアンスプログラムおよび第三者監査レ
 標準リージョンから HIPAA 準拠リージョンへの移行が必要な場合は、以下の手順に従ってセルフサービスで移行してください。
 
 1. 移行するサービスを選択します。
-2. 左側の **Backups** をクリックします。
-3. 復元するバックアップの左側にある三点メニューを選択します。
-4. バックアップの復元先として HIPAA 準拠リージョンを選ぶには、**Region type** を選択します。
-5. 復元が完了したら、いくつかのクエリを実行して、スキーマとレコード件数が想定どおりであることを確認します。
-6. 古いサービスを削除します。
+2. 左側の **バックアップ** をクリックします。
+3. まずテストを行います。バックアップを作成して HIPAA 準拠リージョンの使い捨てのサービスに復元し、それぞれにかかる時間を記録します。これが想定されるダウンタイムになります。
+4. ClickPipes、インジェストジョブ、アプリケーションのライターなど、サービスへのすべての挿入処理を停止します (ここからダウンタイムが始まります) 。
+5. バックアップを実行し、完了するまで待ちます。
+6. 新しいバックアップで、左側の3つのドットを選択します。
+7. **リージョンの種類** を選択し、バックアップを HIPAA 準拠リージョンに復元します。
+8. 復元が完了したら、いくつかのクエリを実行して、スキーマとレコード件数が想定どおりであることを確認します。あわせて、ユーザー、権限、Dictionary、ClickPipes も確認してください。
+9. アプリケーションとインジェストの接続先を新しいサービスに切り替え、挿入処理を再開します (ここでダウンタイムが終了します) 。
+10. 古いサービスはすぐには削除せず、1～7日後に削除してください。サービスの終了は元に戻せず、そのバックアップも併せて削除されます。
 
 <Info>
   **制限事項**
 
   サービスは同じクラウドプロバイダーおよび同じ地理的リージョン内に維持する必要があります。このプロセスでは、同じクラウドプロバイダーおよびリージョン内の準拠環境にサービスを移行します。
 </Info>
+
+## HIPAA 準拠サービスのバックアップ {#backups}
+
+ClickHouse が管理するバックアップは、HIPAA 準拠サービスでも他のサービスと同様に機能します。バックアップはサービスと同じクラウドプロバイダーおよびリージョンに保存され、Enterpriseプランのお客様はバックアップの頻度と保持期間を設定できます。バックアップは、同一リージョン内の新しいサービス (別の HIPAA 準拠サービスを含む) に復元できます。
+
+HIPAA 準拠サービスでは、お客様自身のクラウドアカウントへのバックアップのエクスポートはご利用いただけません。規制対象の環境では環境外のストレージへの書き込みが許可されていないため、コンソールの **Set up external backup** オプションは無効化されており、これらのサービスには `BACKUP` 権限も付与されません。
