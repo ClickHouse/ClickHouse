@@ -21,6 +21,15 @@ namespace ErrorCodes
 /// Bound number of columns in header so user cannot reserve() arbitrarily large amount of memory
 static constexpr auto TOO_MANY_COLUMNS_MESSAGE = "Suspiciously many columns in RowBinary header: {}";
 
+/// A new serialization of the type of a skipped column, also stored in `cached` if the type has no subtypes and no dynamic subcolumns.
+[[nodiscard]] static NO_INLINE SerializationPtr createSkipSerialization(const IDataType & type, SerializationPtr & cached)
+{
+    auto serialization = type.getDefaultSerialization();
+    if (!type.haveSubtypes() && !type.hasDynamicSubcolumnsData())
+        cached = serialization;
+    return serialization;
+}
+
 template <bool with_defaults>
 BinaryRowInputFormat<with_defaults>::BinaryRowInputFormat(ReadBuffer & in_, SharedHeader header, const IRowInputFormat::Params & params_, bool with_names_, bool with_types_, const FormatSettings & format_settings_)
     : RowInputFormatWithNamesAndTypes<BinaryFormatReader<with_defaults>>(
@@ -93,6 +102,7 @@ VectorWithMemoryTracking<String> BinaryFormatReader<with_defaults>::readHeaderRo
 template <bool with_defaults>
 VectorWithMemoryTracking<String> BinaryFormatReader<with_defaults>::readNames()
 {
+    read_serializations.clear();
     readVarUInt(read_columns, *in);
     if (read_columns > DEFAULT_NATIVE_BINARY_MAX_NUM_COLUMNS)
         throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE, TOO_MANY_COLUMNS_MESSAGE, read_columns);
@@ -103,6 +113,7 @@ template <bool with_defaults>
 VectorWithMemoryTracking<String> BinaryFormatReader<with_defaults>::readTypes()
 {
     read_data_types.clear();
+    read_serializations.clear();
     read_data_types.reserve(read_columns);
     VectorWithMemoryTracking<String> type_names;
     if (format_settings.binary.decode_types_in_binary_format)
@@ -121,6 +132,7 @@ VectorWithMemoryTracking<String> BinaryFormatReader<with_defaults>::readTypes()
             read_data_types.push_back(getStoredDataType(type_name));
     }
 
+    read_serializations.assign(read_data_types.size(), nullptr);
     return type_names;
 }
 
@@ -184,7 +196,7 @@ void BinaryFormatReader<with_defaults>::skipTypes()
 template <bool with_defaults>
 void BinaryFormatReader<with_defaults>::skipField(size_t file_column)
 {
-    if (file_column >= read_data_types.size())
+    if (file_column >= read_serializations.size())
         throw Exception(ErrorCodes::CANNOT_SKIP_UNKNOWN_FIELD,
                         "Cannot skip unknown field in RowBinary format, because its type is unknown");
 
@@ -197,7 +209,11 @@ void BinaryFormatReader<with_defaults>::skipField(size_t file_column)
     }
 
     Field field;
-    read_data_types[file_column]->getDefaultSerialization()->deserializeBinary(field, *in, format_settings);
+    auto & serialization = read_serializations[file_column];
+    if (serialization)
+        serialization->deserializeBinary(field, *in, format_settings);
+    else
+        createSkipSerialization(*read_data_types[file_column], serialization)->deserializeBinary(field, *in, format_settings);
 }
 
 BinaryWithNamesAndTypesSchemaReader::BinaryWithNamesAndTypesSchemaReader(ReadBuffer & in_, const FormatSettings & format_settings_)

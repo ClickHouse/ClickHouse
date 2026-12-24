@@ -3,6 +3,7 @@
 #include <Columns/ColumnArray.h>
 #include <Common/assert_cast.h>
 #include <Common/Arena.h>
+#include <Common/InlinedVectorWithMemoryTracking.h>
 #include <Common/memory.h>
 #include <base/arithmeticOverflow.h>
 #include <DataTypes/DataTypeArray.h>
@@ -12,8 +13,6 @@
 #include <IO/ReadBuffer.h>
 #include <IO/WriteHelpers.h>
 #include <IO/ReadHelpers.h>
-
-#include <absl/container/inlined_vector.h>
 
 
 namespace DB
@@ -212,7 +211,7 @@ public:
 
     void add(AggregateDataPtr __restrict place, const IColumn ** columns, size_t row_num, Arena * arena) const override
     {
-        absl::InlinedVector<const IColumn *, 5> nested(num_arguments);
+        InlinedVectorWithMemoryTracking<const IColumn *, 5> nested(num_arguments);
 
         for (size_t i = 0; i < num_arguments; ++i)
             nested[i] = &assert_cast<const ColumnArray &>(*columns[i]).getData();
@@ -247,16 +246,16 @@ public:
 
     /// The row-at-a-time `add` rejects a row whose array arguments do not share boundaries. The
     /// batch paths take the boundaries from the first argument alone, so they make the same check.
-    absl::InlinedVector<IColumn::OffsetsView, 5> collectTrailingOffsets(const IColumn ** columns) const
+    InlinedVectorWithMemoryTracking<IColumn::OffsetsView, 5> collectTrailingOffsets(const IColumn ** columns) const
     {
-        absl::InlinedVector<IColumn::OffsetsView, 5> trailing_offsets;
+        InlinedVectorWithMemoryTracking<IColumn::OffsetsView, 5> trailing_offsets;
         for (size_t i = 1; i < num_arguments; ++i)
             trailing_offsets.push_back(assert_cast<const ColumnArray &>(*columns[i]).getOffsets());
         return trailing_offsets;
     }
 
     void assertArraySizesMatch(
-        const absl::InlinedVector<IColumn::OffsetsView, 5> & trailing_offsets,
+        const InlinedVectorWithMemoryTracking<IColumn::OffsetsView, 5> & trailing_offsets,
         size_t row,
         size_t begin,
         size_t end) const
@@ -273,7 +272,7 @@ public:
         AggregateDataPtr __restrict place,
         const IColumn ** nested,
         IColumn::OffsetsView offsets,
-        const absl::InlinedVector<IColumn::OffsetsView, 5> & trailing_offsets,
+        const InlinedVectorWithMemoryTracking<IColumn::OffsetsView, 5> & trailing_offsets,
         size_t row,
         Arena * arena) const
     {
@@ -301,7 +300,7 @@ public:
         Arena * arena,
         ssize_t if_argument_pos = -1) const override
     {
-        absl::InlinedVector<const IColumn *, 5> nested(num_arguments);
+        InlinedVectorWithMemoryTracking<const IColumn *, 5> nested(num_arguments);
         for (size_t i = 0; i < num_arguments; ++i)
             nested[i] = &assert_cast<const ColumnArray &>(*columns[i]).getData();
 
@@ -336,7 +335,7 @@ public:
         Arena * arena,
         ssize_t if_argument_pos = -1) const override
     {
-        absl::InlinedVector<const IColumn *, 5> nested(num_arguments);
+        InlinedVectorWithMemoryTracking<const IColumn *, 5> nested(num_arguments);
         for (size_t i = 0; i < num_arguments; ++i)
             nested[i] = &assert_cast<const ColumnArray &>(*columns[i]).getData();
 
@@ -369,7 +368,7 @@ public:
         Arena * arena,
         ssize_t if_argument_pos = -1) const override
     {
-        absl::InlinedVector<const IColumn *, 5> nested(num_arguments);
+        InlinedVectorWithMemoryTracking<const IColumn *, 5> nested(num_arguments);
         for (size_t i = 0; i < num_arguments; ++i)
             nested[i] = &assert_cast<const ColumnArray &>(*columns[i]).getData();
 
