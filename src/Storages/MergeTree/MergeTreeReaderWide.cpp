@@ -1717,7 +1717,7 @@ void MergeTreeReaderWide::addStreamsWithDeserializedPrefixes(size_t num_columns)
 
     for (size_t pos = 0; pos < num_columns; ++pos)
     {
-        if (isColumnDroppedByPendingMutation(pos) || isSystemColumnInvalidated(pos))
+        if (isColumnDroppedByPendingMutation(pos) || isSystemColumnInvalidated(pos) || only_defaults_next_row[pos])
             continue;
 
         const auto & name_and_type = columns_to_read[pos];
