@@ -90,3 +90,49 @@ SELECT 'QBit, other sign of zero, no projection';
 SELECT count() FROM (SELECT cityHash64(x % 10, CAST([1., -0.], 'QBit(Float64, 2)')) AS h, count() FROM t_qbit GROUP BY h) SETTINGS force_optimize_projection = 1; -- { serverError PROJECTION_NOT_USED }
 
 DROP TABLE t_qbit;
+
+-- The paths of `JSON` are compared one by one, so the order of the properties of nested objects does not matter.
+DROP TABLE IF EXISTS t_nested_json;
+DROP TABLE IF EXISTS t_shared_json;
+DROP TABLE IF EXISTS t_shared_tz;
+
+CREATE TABLE t_nested_json
+(
+    x UInt64,
+    PROJECTION p (SELECT cityHash64(x % 10, '{"a":[{"b":1,"c":2}]}'::JSON) AS h, count() GROUP BY h)
+)
+ENGINE = MergeTree ORDER BY x;
+INSERT INTO t_nested_json SELECT number FROM numbers(1000);
+
+SELECT 'nested JSON, other order', sum(c) FROM (SELECT cityHash64(x % 10, '{"a":[{"c":2,"b":1}]}'::JSON) AS h, count() AS c FROM t_nested_json GROUP BY h) SETTINGS force_optimize_projection = 1;
+SELECT 'nested JSON, other value, no projection';
+SELECT count() FROM (SELECT cityHash64(x % 10, '{"a":[{"b":2,"c":1}]}'::JSON) AS h, count() FROM t_nested_json GROUP BY h) SETTINGS force_optimize_projection = 1; -- { serverError PROJECTION_NOT_USED }
+
+CREATE TABLE t_shared_json
+(
+    x UInt64,
+    PROJECTION p (SELECT cityHash64(x % 10, CAST('{"b":1,"c":2}'::JSON, 'Dynamic(max_types=0)')) AS h, count() GROUP BY h)
+)
+ENGINE = MergeTree ORDER BY x;
+INSERT INTO t_shared_json SELECT number FROM numbers(1000);
+
+SELECT 'JSON in shared Dynamic, other order', sum(c) FROM (SELECT cityHash64(x % 10, CAST('{"c":2,"b":1}'::JSON, 'Dynamic(max_types=0)')) AS h, count() AS c FROM t_shared_json GROUP BY h) SETTINGS force_optimize_projection = 1;
+
+-- The binary form of the shared variant has no time zone of `DateTime`: the value of the projection was written in another
+-- time zone, so the result must be the same as without the projection.
+CREATE TABLE t_shared_tz
+(
+    x UInt64,
+    PROJECTION p (SELECT toString(tuple(x % 10, CAST(toDateTime(0), 'Dynamic(max_types=0)'))) AS s, count() GROUP BY s)
+)
+ENGINE = MergeTree ORDER BY x
+SETTINGS session_timezone = 'UTC';
+INSERT INTO t_shared_tz SELECT number FROM numbers(1000) SETTINGS session_timezone = 'UTC';
+
+SELECT 'DateTime in shared Dynamic, other session_timezone',
+    (SELECT groupArraySorted(10)(s) FROM (SELECT toString(tuple(x % 10, CAST(toDateTime(0), 'Dynamic(max_types=0)'))) AS s, count() FROM t_shared_tz GROUP BY s) SETTINGS session_timezone = 'Asia/Kolkata', optimize_use_projections = 1)
+    = (SELECT groupArraySorted(10)(s) FROM (SELECT toString(tuple(x % 10, CAST(toDateTime(0), 'Dynamic(max_types=0)'))) AS s, count() FROM t_shared_tz GROUP BY s) SETTINGS session_timezone = 'Asia/Kolkata', optimize_use_projections = 0);
+
+DROP TABLE t_nested_json;
+DROP TABLE t_shared_json;
+DROP TABLE t_shared_tz;

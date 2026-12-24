@@ -10,3 +10,7 @@ shared Dynamic, same value	1000
 shared Dynamic, other sign of zero, no projection
 QBit, same value	1000
 QBit, other sign of zero, no projection
+nested JSON, other order	1000
+nested JSON, other value, no projection
+JSON in shared Dynamic, other order	1000
+DateTime in shared Dynamic, other session_timezone	1
