@@ -282,7 +282,7 @@ The following authentication types are supported inside `<auth_methods>`:
 - `<auth_methods>` must contain at least one authentication method.
 - Each wrapper element inside `<auth_methods>` must contain exactly one authentication type (with the exception of `<ssh_keys>`, which can contain multiple, for backwards compatibility).
 - TOTP (`<time_based_one_time_password>`) is specified at the user level (outside `<auth_methods>`) and applies to all password-based methods in the list. At least one password-based method is required when TOTP is enabled.
-- `<valid_until>` can be placed inside an individual method wrapper to set that method's expiry, or at the user level (alongside `<auth_methods>`) to set the same expiry for all methods. If both are present, the user-level value overwrites any per-method values. See [`user_name/valid_until`](#user-namevalid-until).
+- `<valid_until>` can be placed inside an individual method wrapper to set that method's expiry, or at the user level (alongside `<auth_methods>`) to set the expiry of every method that has no `<valid_until>` of its own. A per-method value, including `infinity`, takes precedence over the user-level one, as with `VALID UNTIL` in `CREATE USER`. See [`user_name/valid_until`](#user-namevalid-until).
 
 **Example: `auth_methods` with TOTP**
 

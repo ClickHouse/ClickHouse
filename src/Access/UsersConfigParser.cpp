@@ -532,6 +532,13 @@ namespace
             otp_secret.emplace(otp_secret_key, OneTimePasswordParams(num_digits, period, algorithm_name));
         }
 
+        /// A user-level `valid_until` applies to every method under `auth_methods` that has no `valid_until` of its own,
+        /// as the user-level `VALID UNTIL` of `CREATE USER` does. Without `auth_methods`, the single method is read
+        /// from the user itself, so `parseUserAuthMethod` picks it up directly.
+        std::optional<time_t> user_valid_until;
+        if (config.has(user_config + ".valid_until"))
+            user_valid_until = parseValidUntilFromConfig(config.getString(user_config + ".valid_until"));
+
         std::vector<AuthenticationData> authentication_methods;
         if (has_auth_methods)
         {
@@ -546,7 +553,9 @@ namespace
                     throw Exception(ErrorCodes::BAD_ARGUMENTS,
                         "'time_based_one_time_password' cannot be specified inside an individual authentication method for user {}. "
                         "It must be configured at the user level, outside of 'auth_methods'.", user_name);
-                authentication_methods.emplace_back(parseUserAuthMethod(config, user_name, auth_method_path, otp_secret));
+                auto & authentication_method = authentication_methods.emplace_back(parseUserAuthMethod(config, user_name, auth_method_path, otp_secret));
+                if (user_valid_until && !config.has(auth_method_path + ".valid_until"))
+                    authentication_method.setValidUntil(*user_valid_until);
             }
 
             if (authentication_methods.empty())
@@ -582,13 +591,6 @@ namespace
         user->setName(getNameFromConfigKey(user_name));
 
         user->authentication_methods = parseUserAuthMethods(config, user_name, user_config, allow_no_password, allow_plaintext_password);
-
-        if (config.has(user_config + ".valid_until"))
-        {
-            time_t valid_until = parseValidUntilFromConfig(config.getString(user_config + ".valid_until"));
-            for (auto & auth_method : user->authentication_methods)
-                auth_method.setValidUntil(valid_until);
-        }
 
         const auto profile_name_config = user_config + ".profile";
         if (config.has(profile_name_config))

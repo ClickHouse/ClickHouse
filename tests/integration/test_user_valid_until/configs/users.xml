@@ -52,20 +52,24 @@
             <profile>default</profile>
         </xml_per_method>
 
-        <!-- User-level <valid_until> replaces per-method values for every method. -->
-        <xml_user_level_replaces>
+        <!-- User-level <valid_until> applies only to methods without their own <valid_until>. -->
+        <xml_user_level_default>
             <auth_methods>
                 <method_a>
                     <password>a</password>
-                    <valid_until>2099-01-01 00:00:00</valid_until>
+                    <valid_until>2010-01-01 00:00:00</valid_until>
                 </method_a>
                 <method_b>
                     <password>b</password>
                 </method_b>
+                <method_c>
+                    <password>c</password>
+                    <valid_until>infinity</valid_until>
+                </method_c>
             </auth_methods>
-            <valid_until>2010-01-01 00:00:00</valid_until>
+            <valid_until>2099-01-01 00:00:00</valid_until>
             <networks><ip>::/0</ip></networks>
             <profile>default</profile>
-        </xml_user_level_replaces>
+        </xml_user_level_default>
     </users>
 </clickhouse>

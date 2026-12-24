@@ -435,16 +435,22 @@ def test_multiple_authentication_methods(started_cluster):
         == "['2099-01-01 00:00:00','2010-01-01 00:00:00']\n"
     )
 
-    # XML form: user-level <valid_until> unconditionally replaces every per-method value
+    # XML form: user-level <valid_until> applies only to methods without their own one;
+    # an explicit per-method value (an expired deadline or 'infinity') takes precedence.
     assert error in node.query_and_get_error(
-        "SELECT 1", user="xml_user_level_replaces", password="a"
+        "SELECT 1", user="xml_user_level_default", password="a"
     )
-    assert error in node.query_and_get_error(
-        "SELECT 1", user="xml_user_level_replaces", password="b"
+    assert (
+        node.query("SELECT currentUser()", user="xml_user_level_default", password="b")
+        == "xml_user_level_default\n"
+    )
+    assert (
+        node.query("SELECT currentUser()", user="xml_user_level_default", password="c")
+        == "xml_user_level_default\n"
     )
     assert (
         node.query(
-            "SELECT valid_until FROM system.users WHERE name = 'xml_user_level_replaces'"
+            "SELECT valid_until FROM system.users WHERE name = 'xml_user_level_default'"
         )
-        == "['2010-01-01 00:00:00','2010-01-01 00:00:00']\n"
+        == "['2010-01-01 00:00:00','2099-01-01 00:00:00','1970-01-01 00:00:00']\n"
     )
