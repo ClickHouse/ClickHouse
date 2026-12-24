@@ -80,3 +80,8 @@ $CLICKHOUSE_CLIENT -q "
     ORDER BY kind"
 
 $CLICKHOUSE_CLIENT -q "SELECT count() FROM system.tables WHERE database = currentDatabase() AND startsWith(name, 't_restored_')"
+
+for name in t t_restored_{0,1}_{1..3} t_restored_native_{1..3}
+do
+    $CLICKHOUSE_CLIENT -q "DROP TABLE $name"
+done
