@@ -158,6 +158,12 @@ const std::string& SecureStreamSocket::getPeerHostName() const
 }
 
 
+std::string SecureStreamSocket::getServerNameIndication() const
+{
+	return static_cast<SecureStreamSocketImpl*>(impl())->getServerNameIndication();
+}
+
+
 SecureStreamSocket SecureStreamSocket::attach(const StreamSocket& streamSocket)
 {
 	SecureStreamSocketImpl* pImpl = new SecureStreamSocketImpl(static_cast<StreamSocketImpl*>(streamSocket.impl()), SSLManager::instance().defaultClientContext());
