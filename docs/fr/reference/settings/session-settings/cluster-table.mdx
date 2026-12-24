@@ -43,12 +43,13 @@ Tous les serveurs du cluster doivent prendre en charge cette fonctionnalité : u
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "25.11"},{"label": "file"},{"label": "Nouveau paramètre."}]}]} />
 
-Contrôle la façon dont les données sont réparties en tâches lors de l’exécution d’une FONCTION DE TABLE DE CLUSTER.
+Contrôle la façon dont les données sont réparties en tasks lors de l’exécution d’une fonction de table cluster.
 
-Ce paramètre définit la granularité de la répartition du travail au sein du cluster :
+Ce paramètre définit la granularité de la répartition du travail au sein du cluster :
 
-* `file` — chaque tâche traite un fichier entier.
-* `bucket` — des tâches sont créées pour chaque bloc de données interne d’un fichier (par exemple, les groupes de lignes Parquet).
+* `file` — chaque task traite un fichier entier.
+* `bucket` — des tasks sont créées pour chaque bloc de données interne d’un fichier (par exemple, les groupes de lignes Parquet).
+  Les formats sans blocs internes, comme `CSV`, conservent une task par fichier.
 
 Choisir une granularité plus fine (comme `bucket`) peut améliorer le parallélisme lorsque vous travaillez avec un petit nombre de fichiers volumineux.
 Par exemple, si un fichier Parquet contient plusieurs groupes de lignes, activer la granularité `bucket` permet de traiter chaque groupe indépendamment par différents workers.

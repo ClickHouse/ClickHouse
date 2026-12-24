@@ -29,14 +29,15 @@ in memory	5	Int64	('')
 7	7	(7)	\N	[7,8]	2	[14]	\N	s7	\N	0
 UInt64	Tuple(\n    c UInt64)	Dynamic	Array(UInt64)	UInt64	Array(UInt64)	Nullable(UInt64)	Nullable(String)	UInt64
 equal to the plain type	1
--- keys of the readers: a sub-subcolumn named like another path, a path named like the whole-column range key
-103	0	(0)	203	{"^":{"":203},"a":{"b":0},"a":{"b":103}}
-0	103
-203	{"^":{"":203},"a":{"b":0},"a":{"b":103}}
-103	0	(0)	203	{"^":{"":203},"a":{"b":0},"a":{"b":103}}
-0	103
-103	0	(0)	203	{"^":{"":203},"a":{"b":0},"a":{"b":103}}
-0	103
+-- a sub-subcolumn named like another path: the streams of the paths stored separately collide, as for ordinary typed paths
+-- keys of the readers: a path named like the whole-column range key
+103	103	(103)	203	{"^":{"":203},"a":{"b":103}}
+103	103
+203	{"^":{"":203},"a":{"b":103}}
+103	103	(103)	203	{"^":{"":203},"a":{"b":103}}
+103	103
+103	103	(103)	203	{"^":{"":203},"a":{"b":103}}
+103	103
 -- a subcolumn of a path named like another path: the path wins, the subcolumn is reached through the hint
 	2	[1,2]
 s	0	[]

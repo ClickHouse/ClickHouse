@@ -1,20 +1,24 @@
 ---
-description: '用户自定义函数 (UDFs) 文档'
+description: '用户定义函数 (UDFs) 文档'
 sidebarTitle: 'UDF'
 slug: /sql-reference/functions/udf
-title: '用户自定义函数 (UDFs)'
+title: '用户定义函数 (UDFs)'
 doc_type: 'reference'
 ---
 
 import { CloudNotSupportedBadge } from "/snippets/zh/components/CloudNotSupportedBadge/CloudNotSupportedBadge.jsx";
 import { ExperimentalBadge } from "/snippets/zh/components/ExperimentalBadge/ExperimentalBadge.jsx";
 
-ClickHouse 支持多种类型的用户自定义函数 (UDFs) ：
+ClickHouse 支持多种类型的用户定义函数 (UDFs) ：
 
 * [可执行用户定义函数](#executable-user-defined-functions) 会启动外部程序或脚本 (Python、Bash 等) ，并通过 STDIN / STDOUT 以流式方式向其传输数据块。可用于在无需重新编译 ClickHouse 的情况下集成现有代码或工具。与进程内方案相比，它们的单次调用开销更高，因此更适合较重的逻辑，或需要不同运行时的场景。
 * [SQL UDFs](#sql-user-defined-functions) 使用 `CREATE FUNCTION` 通过纯 SQL 定义。它们会被内联/展开到查询计划中 (不存在进程边界) ，因此开销较低，非常适合复用表达式逻辑或简化复杂的计算列。
-* [Experimental WebAssembly UDFs](#webassembly-user-defined-functions) 会在服务器进程内的沙箱中运行编译为 WebAssembly 的代码。与外部可执行程序相比，它们的单次调用开销更低；与原生扩展相比，又具备更好的隔离性，因此适合用可编译为 WASM 的语言 (如 C/C++/Rust) 编写自定义算法。
+* [Experimental WebAssembly 用户定义函数](#webassembly-user-defined-functions) 会在服务器进程内的沙箱中运行编译为 WebAssembly 的代码。与外部可执行程序相比，它们的单次调用开销更低；与原生扩展相比，又具备更好的隔离性，因此适合用可编译为 WASM 的语言 (如 C/C++/Rust) 编写自定义算法。
 * [Experimental 基于 驱动程序 的可执行用户定义函数](#driver-based-executable-user-defined-functions) 允许由运维人员提供的 &quot;驱动程序&quot; 在函数创建时，将 `CREATE FUNCTION ... ENGINE = DriverName(...) AS '...'` 中提供的代码片段转换为可执行用户定义函数 (例如通过编译) 。它们构建在可执行用户定义函数之上，并且需要服务器端 驱动程序 配置。
+
+<Note>
+  使用软件包安装的配置时，服务器会将自身与主机的文件系统隔离 (参见 [`filesystem_isolation`](/zh/reference/settings/server-settings/settings/other#filesystem_isolation)) ，且默认的 Docker 镜像不包含 命令行环境 或解释器。运行脚本的可执行用户定义函数以及基于驱动程序的 UDF 需要额外配置。参见[启用文件系统隔离时的可执行用户定义函数](#filesystem-isolation)。
+</Note>
 
 ## 可执行用户定义函数 {#executable-user-defined-functions}
 
@@ -417,6 +421,104 @@ SELECT test_shell(number) FROM numbers(10);
     └────────────────────┘
 ```
 
+## 启用文件系统隔离时的可执行用户定义函数 {#filesystem-isolation}
+
+[`filesystem_isolation`](/zh/reference/settings/server-settings/settings/other#filesystem_isolation) 服务器设置会让服务器在启动时将自身与主机的文件系统隔离开来，仅保留服务器所需的路径对其可见。软件包安装的 `config.xml` 将该设置设为 `best_effort`，因此只要内核支持，就会启用隔离。
+
+由服务器启动的程序也运行在同一个隔离的文件系统中，包括可执行用户定义函数、[`executable`](/zh/reference/functions/table-functions/executable) 表函数、[`Executable` 和 `ExecutablePool`](/zh/reference/engines/table-engines/special/executable) 表引擎，以及 [`executable`](/zh/reference/statements/create/dictionary/sources/executable-file) 和 [`executable_pool`](/zh/reference/statements/create/dictionary/sources/executable-pool) 字典源。对于这些程序：
+
+* [`user_scripts_path`](/zh/reference/settings/server-settings/settings/user#user_scripts_path) 目录可见、只读且可执行。该目录整体挂载，因此服务器启动后在主机上新增或修改的脚本同样可见，但服务器自身无法修改这些脚本。
+* 服务器可写入的其他所有路径均以 `noexec` 方式挂载，放在这些路径中的程序无法启动。
+* 除服务器自身所用的之外，没有任何 命令行环境、解释器或共享库。因此，带有 `#!/usr/bin/python3` 或 `#!/bin/bash` 的脚本无法启动；`execute_direct` = `0` 的命令也无法启动，因为它需要通过 `/bin/sh -c` 运行。
+* `/tmp` 是一个私有的空目录。
+* 程序在可见路径之外读取的文件 (例如模型、参考数据集、虚拟环境或 `/etc` 中的配置文件) 均不可见。
+
+当程序无法启动时，查询会失败并返回类似如下的错误，其中返回码 `88` 表示程序启动失败：
+
+```text
+Code: 754. DB::Exception: User defined function 'test_function_python' failed. Command: 'test_function.py', Arguments: [].
+Original error: Code: 302. DB::Exception: Child process was exited with return code 88. (CHILD_WAS_NOT_EXITED_NORMALLY),. (UDF_EXECUTION_FAILED)
+```
+
+要确认隔离是否已生效，请运行以下查询。`disabled` 表示服务器当前未启用隔离：
+
+```sql
+SELECT value FROM system.server_settings WHERE name = 'filesystem_isolation'
+```
+
+服务器还会在启动时将可见路径列表写入日志，相应的日志消息以 `Isolated the filesystem of this process` 开头。
+
+### 让解释器和数据可见 {#filesystem-isolation-paths}
+
+在服务器配置的 [`filesystem_isolation_paths`](/zh/reference/settings/server-settings/settings/other#filesystem_isolation) 部分中，将脚本的解释器、解释器所需的库以及脚本要读取的文件设为可见。例如，在 Debian 或 Ubuntu 上运行 Python 和 shell 脚本时：
+
+```xml title="/etc/clickhouse-server/config.d/udf_isolation.xml"
+<clickhouse>
+    <filesystem_isolation_paths>
+        <!-- The interpreters (`/bin/sh`, `/bin/bash`, `/usr/bin/python3`, `/usr/bin/env`) and the programs the scripts run. -->
+        <read_only>/bin</read_only>
+        <read_only>/usr/bin</read_only>
+        <!-- The dynamic loader and the shared libraries, and the standard library and packages of Python. -->
+        <read_only>/lib</read_only>
+        <read_only>/lib64</read_only>
+        <read_only>/usr/lib</read_only>
+        <!-- The Python packages installed with `pip`. -->
+        <read_only>/usr/local/lib</read_only>
+        <!-- Data that the scripts read. -->
+        <read_only>/opt/models</read_only>
+        <!-- A directory that the scripts write to. -->
+        <read_write>/mnt/exchange</read_write>
+    </filesystem_isolation_paths>
+</clickhouse>
+```
+
+* 不存在的路径 (例如 AArch64 上的 `/lib64`) 会被跳过。
+* 路径途经的符号链接 (例如 `/bin -> usr/bin`) 会在隔离环境内重新创建，其目标也会一并变为可见。
+* `<read_write>` 路径与其他可写路径一样，以 `noexec` 方式挂载。请将程序放在 `user_scripts_path` 或 `<read_only>` 路径中。
+* 隔离仅在启动时应用一次。对 `filesystem_isolation_paths` 的更改需重启服务器后才会生效。
+
+每个可见路径同样会对设法在服务器内部运行代码的攻击者开放访问。请仅列出满足运行需要的最小范围路径。例如，应列出单个虚拟环境的目录，而不是 `/usr` 或 `/opt`。
+
+静态链接的程序 (例如用 Go 编写的程序、以 `musl` 为目标编译的 Rust 程序，或使用 `-static` 链接的 C 程序) 既不需要解释器，也不需要共享库。此类程序无需额外路径即可在 `user_scripts_path` 中运行，也能在不含命令行环境的 [Docker 镜像](#executable-udfs-in-docker)中运行。[WebAssembly 用户定义函数](#webassembly-user-defined-functions)在服务器进程内部运行，因此完全不受隔离影响。
+
+如果以上方式均不可行，请禁用隔离。此时服务器将失去 [`filesystem_isolation`](/zh/reference/settings/server-settings/settings/other#filesystem_isolation) 中所述的保护：
+
+```xml title="/etc/clickhouse-server/config.d/filesystem_isolation.xml"
+<clickhouse>
+    <filesystem_isolation>disabled</filesystem_isolation>
+</clickhouse>
+```
+
+### Docker 中的可执行用户定义函数 {#executable-udfs-in-docker}
+
+默认的 `clickhouse/clickhouse-server` 镜像 (即不带后缀的标签) 基于 `FROM scratch` 构建，仅包含静态链接的 `clickhouse` 二进制文件、其配置以及少量系统文件。镜像中没有命令行环境、C 库、Python 或任何其他程序，因此无论是否启用隔离，脚本都无法在该镜像中运行。
+
+该镜像使用与软件包相同的 `config.xml`，其中 `filesystem_isolation` 设置为 `best_effort`。Docker 等容器运行时只允许拥有 `CAP_SYS_ADMIN` 的进程创建用户命名空间。因此，默认情况下，容器中的服务器会在不启用隔离的情况下运行，并记录一条说明原因的警告。如果容器拥有 `CAP_SYS_ADMIN` (`--cap-add=SYS_ADMIN`) ，且其安全 profile 允许创建命名空间和挂载文件系统，服务器就会启用隔离，此时程序同样需要上一节中列出的路径。
+
+要在容器中运行可执行用户定义函数，可选择以下任一方式：
+
+* 使用静态链接的程序，这类程序可直接在默认镜像中运行。将它们挂载到 `user_scripts_path` (在该镜像中为 `/var/lib/clickhouse/user_scripts/`) ，并将函数配置挂载到 `/etc/clickhouse-server/`。配置文件名必须匹配 [`user_defined_executable_functions_config`](/zh/reference/settings/server-settings/settings/user-defined#user_defined_executable_functions_config) 的 `*_function.*ml` 模式：
+
+  ```bash
+  docker run -d --name clickhouse-server \
+      -v "$PWD/user_scripts:/var/lib/clickhouse/user_scripts:ro" \
+      -v "$PWD/my_function.xml:/etc/clickhouse-server/my_function.xml:ro" \
+      --ulimit nofile=262144:262144 clickhouse/clickhouse-server
+  ```
+
+* 如需运行脚本，可基于带 `-ubuntu` 后缀的镜像 (包含命令行环境) 构建新镜像，并安装脚本所需的解释器：
+
+  ```dockerfile
+  FROM clickhouse/clickhouse-server:latest-ubuntu
+  RUN apt-get update \
+      && apt-get install --yes --no-install-recommends python3 \
+      && rm -rf /var/lib/apt/lists/*
+  ```
+
+  然后使用与上文相同的 `-v` 选项运行该镜像。
+
+* 如果脚本只需要 `/bin/sh` 及其内置命令，可通过 `-v /bin/busybox:/bin/sh:ro` 将静态链接的 命令行环境 (例如 Debian 和 Ubuntu 的 `busybox-static` 软件包中的 `busybox`) 挂载到默认镜像中。
+
 ## 错误处理 {#error-handling}
 
 如果数据无效，某些函数可能会抛出异常。
@@ -533,6 +635,40 @@ SELECT my_function(10, 20);
 
 驱动程序 registry 会在服务器启动时加载，并在执行 `SYSTEM RELOAD CONFIG` 时刷新，因此无需重启服务器即可添加、更改或移除驱动程序。
 
+### 驱动程序与文件系统隔离 {#drivers-and-filesystem-isolation}
+
+驱动程序会在函数的工作目录中生成该函数的程序，该工作目录位于 [`dynamic_user_defined_executable_functions_path`](/zh/reference/settings/server-settings/settings/other#dynamic_user_defined_executable_functions_path) 下。启用 [`filesystem_isolation`](/zh/reference/settings/server-settings/settings/other#filesystem_isolation) 后，服务器写入的所有路径都会以 `noexec` 方式挂载，因此默认情况下该程序根本无法启动。在动态目录不可执行的情况下：
+
+* `CREATE FUNCTION ... ENGINE = DriverName(...)` 会失败，并报 `SUPPORT_IS_DISABLED` 错误。
+* 启动时，如果某个已持久化的 `ATTACH FUNCTION` 所生成的配置缺失，则无法重新创建该配置，因为这需要运行驱动程序。
+* 启用隔离之前创建的函数仍会从其生成的配置中加载，但调用时会失败，因为其程序无法启动。
+
+如需在启用隔离的情况下使用驱动程序，请在 `filesystem_isolation_paths` 中通过 `<read_write_executable>` 将动态目录声明为可写且可执行，并确保驱动程序的运行时可见。驱动程序通过 `/usr/bin/env` 启动，而以 shell 脚本编写的驱动程序还需要 `/bin/sh`：
+
+```xml title="/etc/clickhouse-server/config.d/udf_drivers_isolation.xml"
+<clickhouse>
+    <filesystem_isolation_paths>
+        <read_write_executable>/var/lib/clickhouse/dynamic_user_defined_executable_functions</read_write_executable>
+        <!-- The runtime of the drivers and of the programs they generate. -->
+        <read_only>/bin</read_only>
+        <read_only>/usr/bin</read_only>
+        <read_only>/lib</read_only>
+        <read_only>/lib64</read_only>
+        <read_only>/usr/lib</read_only>
+    </filesystem_isolation_paths>
+</clickhouse>
+```
+
+该路径必须与 `dynamic_user_defined_executable_functions_path` 中配置的路径一致，且更改需重启后才能生效。将路径声明为 `<read_write_executable>` 后，服务器便可运行其写入该路径的文件，否则隔离机制会阻止这一操作。请仅以这种方式声明动态目录，不要声明范围更大的路径。如需在不进行此配置的情况下使用驱动程序，请改为禁用隔离机制：
+
+```xml title="/etc/clickhouse-server/config.d/filesystem_isolation.xml"
+<clickhouse>
+    <filesystem_isolation>disabled</filesystem_isolation>
+</clickhouse>
+```
+
+驱动程序本身也是程序，需要运行时才能执行。[示例 C 驱动程序](#example-c-drivers)是运行 `docker`、`runsc` 或 `cc` 的 shell 脚本和 Python 3 脚本。默认 Docker 镜像基于 `FROM scratch` 构建，不包含上述任何工具。如需在容器中使用驱动程序，请以带有 `-ubuntu` 后缀的镜像为基础构建新镜像，并安装驱动程序所需的工具 (参见 [Docker 中的可执行 UDF](#executable-udfs-in-docker)) 。
+
 ### 驱动程序配置 {#driver-configuration}
 
 驱动程序由一个以 `<driver>` 为顶层元素的 XML (或 YAML) 文件定义。支持以下字段：
@@ -603,8 +739,9 @@ DROP FUNCTION [IF EXISTS] name [ON CLUSTER cluster]
 ### 限制 {#driver-limitations}
 
 * 该功能为 Experimental，受 `allow_experimental_executable_udf_drivers` 控制。
-* 基于 driver 的函数不支持复制型用户自定义函数存储 (`ON CLUSTER` 和 `<user_defined_zookeeper_path>`) ，因为被复制的只有发起查询，不包括生成的制品。
-* 对已备份的基于 driver 的函数执行 `RESTORE` 时，会保留查询，但不会重新运行 driver；生成的 configuration 会在重启恢复期间稍后物化。
+* 启用 [`filesystem_isolation`](/zh/reference/settings/server-settings/settings/other#filesystem_isolation) 时 (软件包自带的 `config.xml` 默认启用该设置) ，驱动程序 需要将 `dynamic_user_defined_executable_functions_path` 声明为 `<read_write_executable>`。参见 [驱动程序 与文件系统隔离](#drivers-and-filesystem-isolation)。
+* 基于 驱动程序 的函数不支持复制型用户自定义函数存储 (`ON CLUSTER` 和 `<user_defined_zookeeper_path>`) ，因为被复制的只有发起查询，不包括生成的制品。
+* 对已备份的基于 驱动程序 的函数执行 `RESTORE` 时，会保留查询，但不会重新运行 驱动程序；生成的 配置 会在重启恢复期间稍后物化。
 
 ### C 驱动程序示例 {#example-c-drivers}
 

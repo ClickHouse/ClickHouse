@@ -9,6 +9,8 @@
 #include <Common/Exception.h>
 #include "delta_kernel_ffi.hpp"
 
+#include <exception>
+
 namespace DB
 {
 class Block;
@@ -47,9 +49,12 @@ namespace KernelUtils
     /// DeltaKernel would use these functions to do the allocations.
     /// We would be responsible for deallocations as well, not the library.
     void * allocateString(::KernelStringSlice slice);
-    ::EngineError * allocateError(::KernelError etype, ::KernelStringSlice message);
+    ::EngineError * allocateError(::FFIKernelError etype, ::KernelStringSlice message);
 
     [[noreturn]] void throwError(::EngineError * error, const std::string & from);
+
+    std::string rememberCallbackException(const void * owner, std::exception_ptr exception);
+    void forgetCallbackExceptions(const void * owner);
 
     /// Process DeltaKernel result in cases is is ::ExternResult,
     /// which means that it would either contain the result of type `T` or the error.
@@ -79,6 +84,14 @@ std::optional<std::string> tryGetPhysicalName(const std::string & name, const DB
 /// Keys of the physical names map: field names from the table column down, joined with dots. A dot or a backslash
 /// inside a name is escaped with a backslash, so a column `a.b` and the field `b` of a column `a` have different keys.
 std::string appendToLogicalPath(const std::string & logical_path, const std::string & field_name);
+
+/// Replaces the logical names of the fields of the structs inside `type` (of a column with the logical path
+/// `parent_logical_name` and the physical name `parent_physical_name`) with their physical names.
+DB::DataTypePtr replaceTypeNamesToPhysicalRecursively(
+    const DB::DataTypePtr & type,
+    const std::string & parent_logical_name,
+    const std::string & parent_physical_name,
+    const DB::NameToNameMap & physical_names_map);
 
 }
 
