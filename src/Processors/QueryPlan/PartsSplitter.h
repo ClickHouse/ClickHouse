@@ -68,20 +68,31 @@ SplitPartsWithRangesByPrimaryKeyResult splitPartsWithRangesByPrimaryKey(
   * If setting use_skip_indexes_if_final_exact_mode=1, then we need to expand
   * the initial set of granules returned from the skip index by
   * looking for that initial set of PK ranges across all other newer parts.
+  * If within_partition is true (all versions of a row are in one partition), granules are only added back from parts of the same partition.
   */
 RangesInDataParts findPKRangesForFinalAfterSkipIndex(
     const KeyDescription & primary_key,
     const KeyDescription & sorting_key,
     RangesInDataParts & ranges_in_data_parts,
+    bool within_partition,
     const LoggerPtr & logger);
 
 struct SplitPartsByRanges
 {
     using Values = VectorWithMemoryTracking<Field>;
 
+    /// With no `borders`, the layers are disjoint by construction (groups of whole partitions, see
+    /// `optimizeJoinByPartitions`) and are read without a range filter.
     VectorWithMemoryTracking<RangesInDataParts> layers;
     VectorWithMemoryTracking<Values> borders;
     bool in_reverse_order = false;
+
+    /// The number of streams which read each layer, which is also the number of its output ports.
+    /// Empty: one stream for every layer. Only for the layers without `borders`.
+    VectorWithMemoryTracking<size_t> streams;
+
+    /// The number of the output ports of the read.
+    [[nodiscard]] size_t numStreams() const;
 };
 
 SplitPartsByRanges splitIntersectingPartsRangesIntoLayers(
@@ -90,6 +101,11 @@ SplitPartsByRanges splitIntersectingPartsRangesIntoLayers(
     size_t max_columns_in_index,
     bool in_reverse_order,
     const LoggerPtr & logger);
+
+/// Whether `splitIntersectingPartsRangesIntoLayers` would likely read the parts like the streams of a plain read in order:
+/// parts overlap by at most a granule, and the key changes at the layer borders and between most neighbouring marks.
+bool canSplitIntoLayersLikeStreams(
+    const RangesInDataParts & ranges_in_data_parts, size_t max_layers, size_t max_columns_in_index, bool in_reverse_order);
 
 Pipes readByLayers(
     SplitPartsByRanges split_ranges,
