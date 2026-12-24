@@ -2456,7 +2456,8 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
     NameSet insert_time_default_columns;
     /// New `DEFAULT` and `MATERIALIZED` expressions of a `MergeTree` table, also computed in the background for existing parts.
     ASTPtr background_default_expr_list = make_intrusive<ASTExpressionList>();
-    /// Columns whose default the query sets or removes, with the new expression (null when removed)
+    /// Columns whose default the query sets or removes, with the new expression (null when removed), both renamed by the
+    /// later `RENAME COLUMN` commands of the query as `apply` renames them
     UnorderedMapWithMemoryTracking<String, ASTPtr> new_default_expressions;
     bool defaults_evaluated_at_insert_time = true;
     if (const auto * mv = dynamic_cast<const StorageMaterializedView *>(table.get()))
@@ -2873,6 +2874,19 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
             {
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot rename column from nested struct to normal column and vice versa");
             }
+
+            /// Rename the column in the defaults as `apply` does, so the cycle check below sees the defaults as they are
+            /// after the query: with `RENAME COLUMN b TO d`, the default `c DEFAULT b` reads `d`.
+            RenameColumnData rename_data{command.column_name, command.rename_to};
+            renameColumnInColumnDefaults(all_columns, rename_data, /*check=*/ false);
+            for (auto & [name, expression] : new_default_expressions)
+                if (expression)
+                    RenameColumnVisitor(rename_data).visit(expression);
+            if (auto node = new_default_expressions.extract(command.column_name))
+            {
+                node.key() = command.rename_to;
+                new_default_expressions.insert(std::move(node));
+            }
         }
         else if (command.type == AlterCommand::REMOVE_TTL && !metadata->hasAnyTableTTL())
         {
@@ -2887,7 +2901,7 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
         if (command.type == AlterCommand::MODIFY_COLUMN || command.type == AlterCommand::ADD_COLUMN)
         {
             if (command.default_expression)
-                new_default_expressions[column_name] = command.default_expression;
+                new_default_expressions[column_name] = command.default_expression->clone();
             else if (command.to_remove == AlterCommand::RemoveProperty::DEFAULT
                      || command.to_remove == AlterCommand::RemoveProperty::MATERIALIZED
                      || command.to_remove == AlterCommand::RemoveProperty::ALIAS)

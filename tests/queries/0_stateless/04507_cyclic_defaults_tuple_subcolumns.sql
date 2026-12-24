@@ -67,3 +67,21 @@ ALTER TABLE table_with_cyclic_defaults_tuple_subcolumns MODIFY COLUMN a Tuple(x 
 ALTER TABLE table_with_cyclic_defaults_tuple_subcolumns ADD COLUMN d Int32 DEFAULT b.x;
 
 DROP TABLE table_with_cyclic_defaults_tuple_subcolumns;
+
+-- The cycle check sees the defaults as they are after the `RENAME COLUMN` commands of the same `ALTER`.
+-- `c DEFAULT b` reads `d` after the rename, so the new `b DEFAULT c` makes the chain `b -> c -> d -> a`, with no cycle.
+CREATE TABLE table_with_cyclic_defaults_tuple_subcolumns (a UInt32, b UInt32 DEFAULT a, c UInt32 DEFAULT b) ENGINE = Memory;
+ALTER TABLE table_with_cyclic_defaults_tuple_subcolumns RENAME COLUMN b TO d, ADD COLUMN b UInt32 DEFAULT c;
+INSERT INTO table_with_cyclic_defaults_tuple_subcolumns (a) VALUES (7);
+SELECT a, d, c, b FROM table_with_cyclic_defaults_tuple_subcolumns;
+DROP TABLE table_with_cyclic_defaults_tuple_subcolumns;
+
+-- `c DEFAULT x` reads `y` after the rename, so the new `a DEFAULT c` closes the cycle `a -> c -> y -> a`.
+CREATE TABLE table_with_cyclic_defaults_tuple_subcolumns (x UInt32 DEFAULT a, a UInt32, c UInt32 DEFAULT x) ENGINE = Memory;
+ALTER TABLE table_with_cyclic_defaults_tuple_subcolumns RENAME COLUMN x TO y, MODIFY COLUMN a DEFAULT c; -- {serverError CYCLIC_ALIASES}
+DROP TABLE table_with_cyclic_defaults_tuple_subcolumns;
+
+-- A column added and then renamed by the same `ALTER` keeps its new default under the new name: `f DEFAULT c`.
+CREATE TABLE table_with_cyclic_defaults_tuple_subcolumns (c UInt32) ENGINE = Memory;
+ALTER TABLE table_with_cyclic_defaults_tuple_subcolumns ADD COLUMN e UInt32 DEFAULT c, RENAME COLUMN e TO f, MODIFY COLUMN c DEFAULT f; -- {serverError CYCLIC_ALIASES}
+DROP TABLE table_with_cyclic_defaults_tuple_subcolumns;
