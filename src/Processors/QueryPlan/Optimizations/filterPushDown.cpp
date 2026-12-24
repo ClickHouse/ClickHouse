@@ -1795,6 +1795,10 @@ static bool isColumnSafeOnMoreRows(const QueryPlan::Node * node, const String & 
 
         if (dag)
         {
+            /// the filter can merge into the step, and then e.g. blockSize sees fewer rows
+            if (isSensitiveToEvaluationCount(*dag))
+                return false;
+
             NameSet inputs;
             for (const auto & name : names)
             {
