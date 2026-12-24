@@ -15,3 +15,6 @@ same files
 -- a new part of the writer appears
 first
 second
+-- a table created again in the same place reuses the paths of the files in its root, so they are not cached
+mutation_2.txt	(UPDATE s = \'short\' WHERE 1)
+mutation_2.txt	(UPDATE s = \'longer_value\' WHERE 1)

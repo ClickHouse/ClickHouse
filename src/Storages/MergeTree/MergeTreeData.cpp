@@ -795,7 +795,7 @@ void MergeTreeData::initializeDirectoriesAndFormatVersion(const std::string & re
             disk->createDirectories(pathToGenericString(fs::path(relative_data_path) / DETACHED_DIR_NAME));
         }
 
-        if (auto buf = disk->readFileIfExists(pathToGenericString(format_version_path), getReadSettings()))
+        if (auto buf = disk->readFileIfExists(pathToGenericString(format_version_path), getReadSettingsForMetadata()))
         {
             UInt32 current_format_version{0};
             readIntText(current_format_version, *buf);
@@ -9355,7 +9355,7 @@ void MergeTreeData::validateFormatVersion(const DiskPtr & disk) const
     if (!disk->existsFile(format_version_path))
         throw Exception(ErrorCodes::CORRUPTED_DATA, "Bad version file: {}", fullPath(disk, format_version_path));
 
-    auto buf = disk->readFileIfExists(format_version_path, getReadSettings());
+    auto buf = disk->readFileIfExists(format_version_path, getReadSettingsForMetadata());
     if (buf)
     {
         UInt32 current_format_version{0};

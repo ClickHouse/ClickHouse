@@ -171,7 +171,9 @@ MergeTreeMutationEntry::MergeTreeMutationEntry(DiskPtr disk_, const String & pat
     , is_registered(true)
 {
     block_number = parseFileName(file_name);
-    auto buf = disk->readFile(path_prefix + file_name, getReadSettings());
+    /// Without the filesystem cache: on `plain_rewritable` metadata the blob path is reused when the table is created again in the same place,
+    /// and the cache of another server that reads the table is not invalidated.
+    auto buf = disk->readFile(path_prefix + file_name, getReadSettingsForMetadata());
 
     *buf >> "format version: 1\n";
 

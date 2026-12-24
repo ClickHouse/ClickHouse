@@ -12,6 +12,8 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 # The fuzzer would run copies of the queries on the same disks.
 CLICKHOUSE_CLIENT="${CLICKHOUSE_CLIENT} --ast_fuzzer_any_query=0 --ignore_drop_queries_probability=0"
+# Reads fill the cache, also those of a CREATE and an ATTACH.
+CLICKHOUSE_CLIENT="${CLICKHOUSE_CLIENT} --enable_filesystem_cache=1 --read_from_filesystem_cache_if_exists_otherwise_bypass_cache=0"
 
 name="${CLICKHOUSE_TEST_UNIQUE_NAME}"
 disk_path="${CLICKHOUSE_DISKS_FILES}/${name}/"
@@ -27,6 +29,12 @@ function cache_disk()
     echo "disk(name = '${name}_$1', type = cache, path = 'filesystem_caches/${name}_$1/', max_size = '100Mi', disk = $2)"
 }
 
+function create_writer()
+{
+    ${CLICKHOUSE_CLIENT} --query "CREATE TABLE writer (s String) ORDER BY ()
+        SETTINGS table_disk = true, disk = $(storage_disk writer 'metadata_snapshot_enabled = false,')"
+}
+
 function create_reader()
 {
     ${CLICKHOUSE_CLIENT} --query "CREATE TABLE $1 (s String) ORDER BY ()
@@ -35,13 +43,11 @@ function create_reader()
 
 function read_table()
 {
-    ${CLICKHOUSE_CLIENT} --query_id="$2" --enable_filesystem_cache=1 --read_from_filesystem_cache_if_exists_otherwise_bypass_cache=0 \
-        --use_uncompressed_cache=0 --use_columns_cache=0 --use_query_cache=0 --enable_parallel_replicas=0 --query "SELECT s FROM $1 ORDER BY s"
+    ${CLICKHOUSE_CLIENT} --query_id="$2" --use_uncompressed_cache=0 --use_columns_cache=0 --use_query_cache=0 --enable_parallel_replicas=0 --query "SELECT s FROM $1 ORDER BY s"
 }
 
 # The writer publishes no metadata snapshot and runs no merges, so nothing but a reader could change the files below.
-${CLICKHOUSE_CLIENT} --query "CREATE TABLE writer (s String) ORDER BY ()
-    SETTINGS table_disk = true, disk = $(storage_disk writer 'metadata_snapshot_enabled = false,')"
+create_writer
 ${CLICKHOUSE_CLIENT} --query "SYSTEM STOP MERGES writer"
 ${CLICKHOUSE_CLIENT} --query "INSERT INTO writer VALUES ('first')"
 
@@ -86,5 +92,30 @@ done
 read_table reader "${name}_3"
 
 ${CLICKHOUSE_CLIENT} --query "DROP TABLE reader2 SYNC"
+${CLICKHOUSE_CLIENT} --query "DROP TABLE reader SYNC"
+${CLICKHOUSE_CLIENT} --query "DROP TABLE writer SYNC"
+
+echo '-- a table created again in the same place reuses the paths of the files in its root, so they are not cached'
+function recreate_writer()
+{
+    create_writer
+    ${CLICKHOUSE_CLIENT} --query "INSERT INTO writer VALUES ('x')"
+    ${CLICKHOUSE_CLIENT} --query "ALTER TABLE writer UPDATE s = '$1' WHERE 1 SETTINGS mutations_sync = 1"
+}
+
+function show_mutation()
+{
+    ${CLICKHOUSE_CLIENT} --query "SELECT mutation_id, command FROM system.mutations WHERE database = currentDatabase() AND table = 'reader'"
+}
+
+recreate_writer short
+create_reader reader "$(cache_disk cached "$(storage_disk ro 'read_only = true,')")"
+show_mutation
+${CLICKHOUSE_CLIENT} --query "DETACH TABLE reader SYNC"
+${CLICKHOUSE_CLIENT} --query "DROP TABLE writer SYNC"
+recreate_writer longer_value
+${CLICKHOUSE_CLIENT} --query "ATTACH TABLE reader"
+show_mutation
+
 ${CLICKHOUSE_CLIENT} --query "DROP TABLE reader SYNC"
 ${CLICKHOUSE_CLIENT} --query "DROP TABLE writer SYNC"
