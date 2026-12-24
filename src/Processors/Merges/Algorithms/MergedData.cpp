@@ -73,7 +73,25 @@ void MergedData::initialize(const Block & header, const IMergingAlgorithm::Input
         /// merged from all source columns before the merge starts.
         /// Must be called after `chooseDynamicStructureForMerge` for columns that have both.
         if (columns[i]->hasStatistics())
-            columns[i]->takeOrCalculateStatisticsFrom(source_columns[i]);
+            columns[i]->takeOrCalculateStatisticsFrom(source_columns[i], {});
+    }
+
+    immediate_columns.clear();
+    deferred_columns.clear();
+    for (size_t i = 0; i != columns.size(); ++i)
+    {
+        size_t bytes = 0;
+        size_t rows = 0;
+        for (const auto & column : source_columns[i])
+        {
+            bytes += column->byteSize();
+            rows += column->size();
+        }
+
+        if (rows && bytes > rows * max_deferred_bytes_per_row)
+            immediate_columns.push_back(i);
+        else
+            deferred_columns.push_back(i);
     }
 }
 
@@ -149,21 +167,48 @@ void MergedData::insertRowsDeferred(const ColumnRawPtrs & raw_columns, size_t st
         return;
     }
 
+    if (!immediate_columns.empty())
+    {
+        insertRowsDeferredSlow(raw_columns, start_index, length, block_size);
+        return;
+    }
+
+    deferRows(raw_columns, start_index, length, block_size);
+}
+
+ALWAYS_INLINE void MergedData::deferRows(const ColumnRawPtrs & raw_columns, size_t start_index, size_t length, size_t block_size)
+{
     deferred_ranges[num_deferred_ranges++] = {.columns = &raw_columns, .start = start_index, .length = length};
     if (num_deferred_ranges == max_deferred_ranges)
-        flushRows();
+        flushDeferredRows();
 
     total_merged_rows += length;
     merged_rows += length;
     sum_blocks_granularity += block_size * length;
 }
 
-void MergedData::flushRows()
+NO_INLINE void MergedData::insertRowsDeferredSlow(const ColumnRawPtrs & raw_columns, size_t start_index, size_t length, size_t block_size)
 {
-    if (num_deferred_ranges == 0)
+    if (deferred_columns.empty())
+    {
+        insertRows(raw_columns, start_index, length, block_size);
         return;
+    }
 
-    for (size_t i = 0; i < columns.size(); ++i)
+    for (size_t i : immediate_columns)
+    {
+        if (length == 1)
+            columns[i]->insertFrom(*raw_columns[i], start_index);
+        else
+            columns[i]->insertRangeFrom(*raw_columns[i], start_index, length);
+    }
+
+    deferRows(raw_columns, start_index, length, block_size);
+}
+
+void MergedData::flushDeferredRows()
+{
+    for (size_t i : deferred_columns)
     {
         for (size_t j = 0; j < num_deferred_ranges; ++j)
         {
@@ -258,7 +303,7 @@ void MergedData::insertChunk(Chunk && chunk, size_t rows_size)
             if (columns[i]->getPtr()->isReplicated() && !chunk_columns[i]->isReplicated())
                 chunk_columns[i] = ColumnReplicated::create(std::move(chunk_columns[i]));
 
-            chunk_columns[i]->takeOrCalculateStatisticsFrom({columns[i]->getPtr()});
+            chunk_columns[i]->takeOrCalculateStatisticsFrom({columns[i]->getPtr()}, {});
             columns[i] = std::move(chunk_columns[i]);
         }
         else if (columns[i]->isReplicated())

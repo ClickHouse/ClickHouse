@@ -2,6 +2,7 @@
 
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/ReadFromPreparedSource.h>
+#include <Processors/QueryPlan/ReadNothingStep.h>
 #include <Processors/QueryPlan/SourceStepWithFilter.h>
 
 #include <Common/VectorWithMemoryTracking.h>
@@ -9,6 +10,11 @@
 
 namespace DB
 {
+
+static bool isUnboundedStream(const std::optional<TableExpressionModifiers> & modifiers)
+{
+    return modifiers && modifiers->hasStream() && modifiers->getStreamSettings()->subscribe_for_updates;
+}
 
 bool hasUnboundedStream(const QueryPlan & query_plan)
 {
@@ -29,8 +35,12 @@ bool hasUnboundedStream(const QueryPlan & query_plan)
 
         if (query_info)
         {
-            const auto & modifiers = query_info->table_expression_modifiers;
-            if (modifiers && modifiers->hasStream() && modifiers->getStreamSettings()->subscribe_for_updates)
+            if (isUnboundedStream(query_info->table_expression_modifiers))
+                return true;
+        }
+        else if (const auto * read_nothing = typeid_cast<const ReadNothingStep *>(node->step.get()))
+        {
+            if (isUnboundedStream(read_nothing->getTableExpressionModifiers()))
                 return true;
         }
 
