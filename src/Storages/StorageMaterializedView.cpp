@@ -591,6 +591,8 @@ void StorageMaterializedView::readImpl(
 {
     auto view_metadata = getInMemoryMetadataPtr(local_context, false);
     auto context = view_metadata->getSQLSecurityOverriddenContext(local_context);
+    /// The target read is a part of the outer plan, whose fallback decision reads the outer query's record.
+    context->shareDistributedPlanLocalObject(*local_context);
 
     StoragePtr storage;
     TableLockHolder lock;
@@ -947,6 +949,7 @@ StorageMaterializedView::prepareRefresh(RefreshMode mode, ContextMutablePtr refr
         refresh_context->setSetting("max_partition_size_to_drop", Field(UInt64{0}));
         /// The temporary table repeats the stored definition of the existing target.
         refresh_context->setSetting("allow_reserved_column_names", Field(UInt64{1}));
+        refresh_context->setSetting("allow_nondeterministic_engine_arguments", Field(UInt64{1}));
 
         InterpreterCreateQuery create_interpreter(create_query, refresh_context);
         create_interpreter.setInternal(true);
@@ -1014,7 +1017,7 @@ std::optional<StorageID> StorageMaterializedView::exchangeTargetTable(StorageID 
     return exchange ? std::make_optional(fresh_table) : std::nullopt;
 }
 
-void StorageMaterializedView::dropTempTable(StorageID table_id, ContextMutablePtr refresh_context, String & out_exception)
+void StorageMaterializedView::dropTempTable(const StorageID & table_id, ContextMutablePtr refresh_context, String & out_exception)
 {
     /// Don't apply dropped table size limits to tables produced by refreshable materialized views.
     /// Set the settings on refresh_context itself rather than on a copy: createCopy does not preserve
