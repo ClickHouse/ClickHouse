@@ -1602,7 +1602,6 @@ void LocalServer::updateLoggerLevel(const String & logs_level)
 void LocalServer::processConfig()
 {
     auto component_guard = Coordination::setCurrentComponent("LocalServer::processConfig");
-
     pager = getClientConfiguration().getString("pager", "");
     checkPagerIsSupported(pager);
 
