@@ -87,7 +87,8 @@ public:
         is_system_log_table = is_system_log_table_;
     }
 
-    static DataTypePtr getColumnType(const ASTColumnDeclaration & col_decl, bool make_columns_nullable, bool pin_current_state_version);
+    static DataTypePtr getColumnType(
+        const ASTColumnDeclaration & col_decl, bool make_columns_nullable, bool pin_current_state_version, bool stored_definition = false);
 
     /// Obtain information about columns, their types, default values and column comments,
     ///  for case when columns in CREATE query is specified explicitly.
@@ -168,6 +169,8 @@ private:
     void validateTableStructure(const ASTCreateQuery & create, const TableProperties & properties, LoadingStrictnessLevel mode) const;
     /// Analyzes the query of a materialized view as the user. Throws without the rights for a table that it reads.
     [[nodiscard]] SharedHeader getMaterializedViewSampleBlock(const ASTCreateQuery & create) const;
+    /// Checks the rights for the tables that the query of a materialized view reads, also when the query cannot be analyzed.
+    void checkAccessForTablesOfMaterializedView(const ASTCreateQuery & create) const;
     void validateMaterializedViewColumnsAndEngine(const ASTCreateQuery & create, const TableProperties & properties);
     void setEngine(ASTCreateQuery & create) const;
     void rewriteTableFunctionToTableEngine(ASTCreateQuery & create, TableProperties & properties, LoadingStrictnessLevel mode) const;
