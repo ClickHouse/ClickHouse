@@ -2246,6 +2246,10 @@ DECLARE(Bool, merge_tree_prefetch_json_shared_data_substreams, true, R"(
 Enables prefetching of JSON shared data substreams in Wide parts that are read by seeking to a mark, the data substream of the `SHARED` typed paths included. Such a prefetch reads from the beginning of the granule, which is usually not the position the substream is read from, so it can be wasted. Disable to skip these prefetches.
 )", 0, \
         {"26.8", true, true, "New setting to control prefetching of JSON shared data substreams that are read by seeking to a mark in Wide parts."}) \
+    DECLARE(UInt64, object_shared_data_max_sub_object_paths_to_read_separately, 32, R"(
+The maximum number of `SHARED` typed paths under one sub-object of a JSON column that are read each from its own region of a Wide part written with `object_typed_shared_data_serialization_version = 'v2'`. A sub-object with more paths is read from the granule-major layout instead.
+)", 0, \
+        {"27.1", 32, 32, "New setting."}) \
     DECLARE(Bool, do_not_merge_across_partitions_select_final, false, R"(
 Improve FINAL queries by avoiding merges across different partitions.
 
@@ -12714,6 +12718,16 @@ The largest body of one packet of the streaming exchange between the tasks of a 
 Versions without this setting accept at most the default, so use a larger value only when all servers that run the tasks of the query have this setting.
 )", EXPERIMENTAL, \
         {"27.1", 268435456, 268435456, "New setting for the largest packet of the streaming exchange of a distributed query plan; it was a fixed limit before."}) \
+    DECLARE(UInt64, distributed_execution_formats_version, 0, R"(
+The version of the formats of the data that the tasks of a distributed query plan exchange: the `Native` revision of the exchanged blocks, of their temporary files and of runtime filter sets, and the version of the marks of the read buckets. The initiator sends the version with every task, and its workers write and read the data in its formats.
+
+Possible values:
+
+- `0` — the newest version this server knows.
+- A positive integer — that version, for example to go back to the formats of an older release when a newer format has a bug. An unknown version throws an exception.
+)", EXPERIMENTAL, \
+        {"27.1", 0, 0, "New setting for the version of the formats of the data that the tasks of a distributed query plan exchange."}, \
+        {"26.12", 0, 0, "New setting for the version of the formats of the data that the tasks of a distributed query plan exchange."}) \
     DECLARE(UInt64, distributed_plan_exchange_max_held_state_packet_bytes, 65536, R"(
 The streaming exchange of a distributed query plan keeps the small packets of the buckets of aggregation states and sends them together, so one write to the socket can send many packets. A stream sends its kept packets when they reach this many bytes or when its input ends; the packet that reaches the limit is included. A packet that alone has this many bytes is not kept: the stream sends it on its own, after the kept packets.
 
