@@ -55,6 +55,7 @@ MergeTreeReadTaskColumns getReadTaskColumns(
     const StorageSnapshotPtr & storage_snapshot,
     const Names & required_columns,
     const PrewhereExprSteps & mutation_steps,
+    const IndexReadTasks & index_read_tasks,
     const PrewhereExprInfo & prewhere_actions,
     bool with_subcolumns);
 

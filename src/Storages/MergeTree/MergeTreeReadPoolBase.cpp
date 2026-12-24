@@ -525,6 +525,7 @@ MergeTreeReadPoolBase::buildReadTaskInfo(const RangesInDataPart & part_with_rang
         storage_snapshot,
         column_names,
         read_task_info.mutation_steps,
+        index_read_tasks,
         prewhere_actions,
         /*with_subcolumns=*/ true);
 
