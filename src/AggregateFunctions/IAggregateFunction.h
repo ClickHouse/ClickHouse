@@ -1088,6 +1088,11 @@ public:
             derived.insertMergeResultInto(places[i], to, arena);
     }
 
+    void destroyUpToState(AggregateDataPtr __restrict place) const noexcept override
+    {
+        static_cast<const Derived &>(*this).destroy(place);
+    }
+
     void NO_INLINE insertResultIntoBatchWithoutDestroying(
         size_t row_begin,
         size_t row_end,
@@ -1113,7 +1118,7 @@ public:
 
         /// The default `destroyUpToState` just calls `destroy`. With a trivial destructor the same
         /// loop can insert the results with or without transferring ownership.
-        if constexpr (std::is_same_v<decltype(&Derived::destroyUpToState), decltype(&IAggregateFunction::destroyUpToState)>)
+        if constexpr (std::is_same_v<decltype(&Derived::destroyUpToState), decltype(&IAggregateFunctionHelper::destroyUpToState)>)
         {
             if (derived.hasTrivialDestructor())
                 return derived.insertResultIntoBatchWithoutDestroying(row_begin, row_end, places, place_offset, to, arena);
