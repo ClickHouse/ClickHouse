@@ -1,0 +1,14 @@
+the error of one view is ignored
+1	1	0
+the old behavior
+the errors of other views still fail the INSERT
+a view cannot make an INSERT strict that ignores errors
+an error while writing, and a missing target table
+10	10	0
+20	20
+the views below it are covered too
+1	1	0
+but not if a view that does not ignore errors leads to them as well
+the block sizes of the write
+src	1	10000
+dst_blocks	10	10000

@@ -1,0 +1,14 @@
+a limit in the view applies to its write
+0
+the old behavior
+10
+20
+only the write of that view is affected
+10	10	10
+the view wins over the INSERT, but not for the source table
+1	3
+a view can turn deduplication off, also for the views below it
+2	1	2	2
+2	2	2
+the deduplication token follows the INSERT
+2	2	2
