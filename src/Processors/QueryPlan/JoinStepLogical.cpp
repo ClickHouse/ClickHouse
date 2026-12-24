@@ -18,7 +18,7 @@
 #include <Core/ColumnWithTypeAndName.h>
 
 #include <Core/Joins.h>
-#include <Core/ProtocolDefines.h>
+#include <Core/QueryPlanProtocolDefines.h>
 #include <Core/Settings.h>
 
 #include <DataTypes/DataTypesNumber.h>
@@ -191,7 +191,7 @@ JoinStepLogical::JoinStepLogical(
         optimized = true;
     }
     addToNullableIfNeeded(expression_actions, join_operator.kind, use_nulls_, required_output_columns_, actions_after_join, changed_types);
-    updateInputHeaders({left_header_, right_header_});
+    updateInputHeaders({std::move(left_header_), std::move(right_header_)});
 }
 
 JoinStepLogical::JoinStepLogical(
@@ -1857,7 +1857,7 @@ static void constructPhysicalStep(
     ActionsDAG left_pre_join_actions,
     ActionsDAG right_after_join_actions,
     ActionsDAG post_join_actions,
-    std::pair<String, bool> residual_filter_condition,
+    const std::pair<String, bool> & residual_filter_condition,
     JoinPtr join_ptr,
     const JoinSettings & join_settings,
     QueryPlan::Nodes & nodes,
@@ -1891,7 +1891,7 @@ static void constructPhysicalStep(
     ActionsDAG left_pre_join_actions,
     ActionsDAG right_pre_join_actions,
     ActionsDAG post_join_actions,
-    std::pair<String, bool> residual_filter_condition,
+    const std::pair<String, bool> & residual_filter_condition,
     JoinPtr join_ptr,
     const QueryPlanOptimizationSettings & optimization_settings,
     const JoinSettings & join_settings,
@@ -1948,7 +1948,7 @@ static void constructInequalityJoinStep(
     ActionsDAG left_pre_join_actions,
     ActionsDAG right_pre_join_actions,
     ActionsDAG post_join_actions,
-    std::pair<String, bool> residual_filter_condition,
+    const std::pair<String, bool> & residual_filter_condition,
     InequalityJoinPlanDescription description,
     ExpressionActionsPtr residual_condition,
     JoinKind kind,
@@ -2023,7 +2023,7 @@ static void constructBlockNestedLoopJoinStep(
     ActionsDAG left_pre_join_actions,
     ActionsDAG right_pre_join_actions,
     ActionsDAG post_join_actions,
-    std::pair<String, bool> residual_filter_condition,
+    const std::pair<String, bool> & residual_filter_condition,
     ExpressionActionsPtr predicate,
     JoinKind kind,
     JoinStrictness strictness,
@@ -2123,7 +2123,7 @@ static QueryPlanNode buildPhysicalJoinImpl(
     JoinExpressionActions expression_actions,
     JoinSettings join_settings,
     JoinAlgorithmParams join_algorithm_params,
-    SortingStep::Settings sorting_settings,
+    const SortingStep::Settings & sorting_settings,
     ActionsDAG::NodeRawConstPtrs actions_after_join,
     const QueryPlanOptimizationSettings & optimization_settings,
     QueryPlan::Nodes & nodes,
@@ -3196,7 +3196,7 @@ VectorWithMemoryTracking<JoinActionRef> JoinStepLogical::getOutputActions() cons
 
 void JoinStepLogical::serializeSettings(QueryPlanSerializationSettings & settings, UInt64 version) const
 {
-    join_settings.updatePlanSettings(settings, version, join_operator);
+    join_settings.updatePlanSettings(settings, version);
     sorting_settings.updatePlanSettings(settings, version);
 }
 
@@ -3233,7 +3233,7 @@ void JoinStepLogical::serialize(Serialization & ctx) const
 
     writeVarUInt(1, ctx.out);
     auto actions_dag = expression_actions.getActionsDAG();
-    actions_dag->serialize(ctx.out, ctx.registry);
+    actions_dag->serialize(ctx.out, ctx.actions_dag_version, ctx.registry);
 
     /// Inputs of both sides can share a name (`__join_result_dummy`), so the side cannot be inferred from it.
     if (ctx.step_version >= 2)
@@ -3266,7 +3266,7 @@ void JoinStepLogical::serialize(Serialization & ctx) const
     /// optimizer or from its read of the right side, decides from it and ignores the bit. The byte
     /// is left out of a plan cache key because it differs between the single-node and the
     /// parallel-replicas plan build, and those two builds have to hash alike.
-    if (ctx.version >= DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_JOIN_DECISIONS && !ctx.for_cache_key)
+    if (!ctx.for_cache_key)
     {
         UInt8 optimizer_flags = 0;
         if (optimized)
@@ -3327,7 +3327,7 @@ QueryPlanStepPtr JoinStepLogical::deserialize(Deserialization & ctx)
         if (num_dags != 1)
             throw Exception(ErrorCodes::INCORRECT_DATA, "JoinStepLogical deserialization expect 3 DAGs, got {}", num_dags);
 
-        actions_dag = ActionsDAG::deserialize(ctx.in, ctx.registry, ctx.context, ctx.max_type_complexity);
+        actions_dag = ActionsDAG::deserialize(ctx.in, ctx.actions_dag_version, ctx.registry, ctx.context, ctx.max_type_complexity);
     }
     auto id_to_node = actions_dag.getIdToNode();
 
@@ -3380,19 +3380,16 @@ QueryPlanStepPtr JoinStepLogical::deserialize(Deserialization & ctx)
     /// the disjunction push-down runs a second time there and duplicates a predicate the read already
     /// applies through PREWHERE.
     step->setDisjunctionsOptimizationApplied(flags & JOIN_LOGICAL_FLAG_DISJUNCTIONS_OPTIMIZATION_APPLIED);
-    if (ctx.version >= DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_JOIN_DECISIONS)
-    {
-        UInt8 optimizer_flags = 0;
-        readIntBinary(optimizer_flags, ctx.in);
+    UInt8 optimizer_flags = 0;
+    readIntBinary(optimizer_flags, ctx.in);
 
-        step->optimized = bool(optimizer_flags & 1);
-        step->runtime_filter_declined_small_probe = bool(optimizer_flags & 2);
-        if (optimizer_flags & 4)
-            step->planned_algorithm = JoinAlgorithm::FULL_SORTING_MERGE;
-        step->sender_estimated_small_right_side = bool(optimizer_flags & 8);
-        step->has_runtime_filters = bool(optimizer_flags & 16);
-        step->inputs_sorted_by_key = bool(optimizer_flags & 32);
-    }
+    step->optimized = bool(optimizer_flags & 1);
+    step->runtime_filter_declined_small_probe = bool(optimizer_flags & 2);
+    if (optimizer_flags & 4)
+        step->planned_algorithm = JoinAlgorithm::FULL_SORTING_MERGE;
+    step->sender_estimated_small_right_side = bool(optimizer_flags & 8);
+    step->has_runtime_filters = bool(optimizer_flags & 16);
+    step->inputs_sorted_by_key = bool(optimizer_flags & 32);
     return step;
 }
 
@@ -3444,6 +3441,7 @@ QueryPlanStepPtr JoinStepLogical::clone() const
     result_step->estimated_selectivity = estimated_selectivity;
     result_step->cluster_id = cluster_id;
     result_step->imprecise_estimate = imprecise_estimate;
+    result_step->estimate_assumes_unique_key = estimate_assumes_unique_key;
     result_step->result_column_stats = result_column_stats;
     result_step->right_hash_table_cache_key = right_hash_table_cache_key;
     result_step->join_output_cache_key = join_output_cache_key;

@@ -33,4 +33,5 @@ DESC format(CapnProto, ''); -- { serverError CANNOT_PARSE_CAPN_PROTO_SCHEMA, TOO
 SET format_schema = '@0x844f048b15c12dab; struct Message { v @0 :UInt8; next @1 :Message; }';
 SELECT 'a struct inside itself';
 SELECT * FROM format(CapnProto, 'v UInt8, next Tuple(v UInt8, next Tuple(v UInt8))', unhex('000000000200000000000000010000002A00000000000000'));
-DESC format(CapnProto, ''); -- { serverError CANNOT_PARSE_CAPN_PROTO_SCHEMA, TOO_DEEP_RECURSION }
+-- Schema inference reports such a struct as a type it does not support.
+DESC format(CapnProto, ''); -- { serverError CAPN_PROTO_BAD_TYPE }

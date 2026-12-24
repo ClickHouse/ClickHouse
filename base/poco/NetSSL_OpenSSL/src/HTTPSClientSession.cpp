@@ -134,7 +134,7 @@ X509 * HTTPSClientSession::serverCertificate()
 
 void HTTPSClientSession::proxyAuthenticate(HTTPRequest& request)
 {
-	/// `sendRequest` calls this for every request when a proxy is configured, including requests
+	/// `sendRequestHeaders` calls this for every request when a proxy is configured, including requests
 	/// sent inside a `CONNECT` tunnel. In the tunnel the credentials were already sent with `CONNECT`
 	/// (see `proxyConnect`), and the request goes over TLS to the target, so adding
 	/// `Proxy-Authorization` here would leak the proxy credentials to the target server.

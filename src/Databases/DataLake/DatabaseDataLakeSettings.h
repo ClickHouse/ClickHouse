@@ -85,6 +85,10 @@ struct DatabaseDataLakeSettings
 
     [[nodiscard]] SettingsChanges allChanged() const;
 
+    /// The changed settings that the tables of the database take. Without the old names of the static S3 credentials,
+    /// which only the database uses, and the deprecated catalog settings, which the table engines reject.
+    [[nodiscard]] SettingsChanges getTableSettingsChanges() const;
+
     /// Name of the setting referenced by its `DatabaseDataLakeSetting::*` index,
     /// so catalog code can match `SettingsChanges` entries without magic strings.
     static const String & getSettingName(DatabaseDataLakeSettingsString setting);

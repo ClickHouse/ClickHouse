@@ -58,7 +58,6 @@ It is safe to truncate or drop this table at any time.
 - `mutation_ids` ([Array(String)](/reference/data-types/array)) — An array of mutation IDs applied to the source part (merged_from) for the event with type MUTATE_PART_START and MUTATE_PART.
 - `ProfileEvents` ([Map(LowCardinality(String), UInt64)](/reference/data-types/map)) — All the profile events captured during this operation.
 - `projections_duration_ms` ([Map(LowCardinality(String), UInt64)](/reference/data-types/map)) — Per-projection merge/rebuild duration in milliseconds.
-- `data_skipping_indices_stats` ([Map(LowCardinality(String), Tuple(mode Enum8('Calculated' = 1, 'Merged' = 2, 'Copied' = 3), rows UInt64, bytes UInt64, temporary_bytes UInt64, build_us UInt64, merge_us UInt64))](/reference/data-types/map)) — The cost of writing each data skipping index into the new part, by the name of the index. `mode` is `Calculated` if the index was calculated from the rows of the part, `Merged` if it was merged from the indexes of the source parts and `Copied` if a mutation copied it without a change into a new packed archive (`skp_idx.packed`) because it calculated another index of the archive. `rows` is the number of rows the index was calculated from, `bytes` is the size of the index files in the part, `temporary_bytes` is the size of the temporary files written and removed by the operation, such as the temporary segments of a text index, `build_us` and `merge_us` are the times to calculate the index and to merge its data in microseconds.
 
 **Aliases:**
 

@@ -67,7 +67,8 @@ const char * toString(QueryTreeNodeType type)
     }
 }
 
-IQueryTreeNode::IQueryTreeNode(size_t children_size)
+IQueryTreeNode::IQueryTreeNode(QueryTreeNodeType node_type, size_t children_size)
+    : QueryTreeNodeBase(node_type)
 {
     children.resize(children_size);
 }

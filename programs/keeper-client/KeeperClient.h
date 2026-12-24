@@ -4,15 +4,14 @@
 #include <Poco/Util/Application.h>
 #include <Common/ZooKeeper/KeeperClientCLI/KeeperClient.h>
 
-#include <iostream>
-
 namespace DB
 {
 
 class KeeperClient: public Poco::Util::Application, public KeeperClientBase
 {
 public:
-    KeeperClient() : KeeperClientBase(std::cout, std::cerr) {}
+    /// The buffers are for the standard output and the standard error stream.
+    KeeperClient(WriteBuffer & cout_, WriteBuffer & cerr_) : KeeperClientBase(cout_, cerr_) {}
 
     void initialize(Poco::Util::Application & self) override;
 
