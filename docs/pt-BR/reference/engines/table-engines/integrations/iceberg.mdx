@@ -15,7 +15,7 @@ doc_type: 'reference'
   O motor de tabela Iceberg está disponível, mas pode ter limitações. O ClickHouse não foi originalmente projetado para oferecer suporte a tabelas com esquemas alterados externamente, o que pode afetar a funcionalidade do motor de tabela Iceberg. Como resultado, alguns recursos que funcionam com tabelas comuns podem não estar disponíveis ou podem não funcionar corretamente, especialmente ao usar o analisador antigo.
 </Warning>
 
-Este motor oferece uma integração de *dados* com tabelas Apache [Iceberg](https://iceberg.apache.org/) no Amazon S3, Azure, HDFS e com tabelas armazenadas localmente.
+Este motor oferece uma integração de *dados* com tabelas Apache [Iceberg](https://iceberg.apache.org/) no Amazon S3, Azure, Google Cloud Storage, HDFS e com tabelas armazenadas localmente.
 
 ## Criar tabela {#create-table}
 
@@ -71,7 +71,7 @@ CREATE TABLE iceberg_table ENGINE=IcebergS3(iceberg_conf, filename = 'test_table
 
 ## Aliases {#aliases}
 
-O motor de tabela `Iceberg` detecta automaticamente o backend de armazenamento com base na configuração `disk` e encaminha para `IcebergS3`, `IcebergAzure` ou `IcebergLocal`, conforme o caso. Quando nenhum `disk` é especificado, a implementação padrão é `IcebergS3`.
+O motor de tabela `Iceberg` detecta automaticamente o backend de armazenamento com base na configuração `disk` e encaminha para `IcebergS3`, `IcebergAzure` ou `IcebergLocal`, conforme o caso. Um disco [Google Cloud Storage](/pt-BR/operations/storing-data#native-gcs-storage) nativo também é compatível, e só é acessível dessa forma: não existe um `IcebergGCS` com o nome do backend, e o `IcebergS3` usa a API XML compatível com S3. Quando nenhum `disk` é especificado, a implementação padrão é `IcebergS3`.
 
 ## Tipos de dados {#data-types}
 
@@ -139,7 +139,7 @@ O ClickHouse oferece suporte à poda de partições durante consultas SELECT em 
 
 Habilite `allow_insert_into_iceberg` para usar essa operação.
 
-A operação é compatível apenas com tabelas Iceberg com `format-version` 2 que tenham uma única especificação de partição, sem evolução. Nenhum manifesto que contenha a partição selecionada pode conter arquivos de outras partições. Se um manifesto for compartilhado entre a partição selecionada e outra partição, a operação falha sem alterar a tabela. Com `iceberg_insert_single_manifest_for_all_partitions` habilitado, cada stream de insert de um `INSERT` grava os arquivos de todas as partições que recebeu em um único manifesto (exatamente um manifesto por `INSERT` com `max_insert_threads = 1`); portanto, não é possível remover uma partição gravada pelo mesmo `INSERT` que outras partições. A operação também rejeita manifestos afetados que contenham arquivos de exclusão por igualdade (equality-delete).
+A operação é compatível apenas com tabelas Iceberg com `format-version` 2 que tenham uma única especificação de particionamento, sem evolução. Um manifesto de dados que também contenha arquivos de outras partições — por exemplo, um manifesto mesclado durante um `INSERT` ou gravado com `iceberg_insert_single_manifest_for_all_partitions` habilitado — é reescrito sem os arquivos da partição removida. Se esse manifesto não puder ser reescrito (seus arquivos de dados são criptografados com `key_metadata` por arquivo, ele contém valores de partição que o ClickHouse não consegue gravar ou seu schema não tem `schema-id` e não é um schema dos metadados da tabela), a operação falha com uma exceção `NOT_IMPLEMENTED` sem alterar a tabela. A operação também rejeita manifestos afetados que contenham arquivos de exclusão por igualdade (equality-delete), bem como manifestos de exclusão que também contenham arquivos de outras partições.
 
 O valor da partição segue as mesmas regras do `MergeTree`. Para uma partição de coluna única, passe um literal escalar; para uma partição de várias colunas, passe uma tupla de valores:
 
@@ -181,6 +181,13 @@ Isso gera um novo snapshot (uma operação `replace`) que faz referência aos me
 * `OPTIMIZE TABLE ... MANIFEST` é suportado apenas para tabelas Iceberg com format-version 2. Executá-lo em uma tabela com format-version 1 lança uma exceção, assim como executá-lo em uma tabela com format-version 3, porque os metadados `first_row_id` de row-lineage da v3 ainda não passam por round-trip na reescrita de manifesto.
 * `OPTIMIZE TABLE ... MANIFEST` não é suportado para tabelas Iceberg criptografadas cujos arquivos de dados contêm `key_metadata` por arquivo. Preservar esses metadados de criptografia em uma reescrita de manifesto ainda não foi implementado, portanto a instrução lança uma exceção `NOT_IMPLEMENTED`.
 
+### Mesclagem de arquivos de manifesto na inserção {#manifest-merge-on-insert}
+
+Cada `INSERT` adiciona novos arquivos de manifesto à tabela; portanto, sem compactação, a quantidade deles cresce com o número de inserts. Assim como outros gravadores Iceberg, o `INSERT` mescla os pequenos arquivos de manifesto do snapshot atual como parte do mesmo commit. Nenhuma configuração experimental é necessária, e nenhum snapshot separado é criado: o novo snapshot `append` lista os mesmos arquivos de dados, de modo que apenas a camada de manifestos é reorganizada. A mesclagem é feita apenas em tabelas Iceberg com format-version 2 e pode ser desativada pela configuração `iceberg_insert_merge_manifests` (habilitada por padrão). Ela ocorre em duas etapas:
+
+* O novo arquivo de manifesto de uma partição incorpora as entradas dos arquivos de manifesto mais recentes dessa mesma partição única, até o limite de `iceberg_insert_manifest_target_size_bytes` bytes, assim que houver pelo menos `iceberg_insert_manifest_min_count_to_merge` (padrão `20`) arquivos de manifesto da partição, incluindo o novo. Somente arquivos de manifesto com a mesma especificação de particionamento, o mesmo schema e o mesmo formato de arquivo do insert são mesclados dessa forma, e isso não ocorre quando `iceberg_insert_single_manifest_for_all_partitions` está habilitada.
+* Os pequenos arquivos de manifesto de dados restantes, independentemente de suas partições, especificações de particionamento e schemas, são mesclados em um número menor de arquivos maiores quando o novo snapshot passaria a ter mais deles do que o definido na propriedade de tabela `commit.manifest.min-count-to-merge` ou, caso a propriedade não esteja definida, na configuração `iceberg_manifest_min_count_to_compact` (padrão `100`). Um arquivo de manifesto mesclado dessa forma abrange várias partições e contém o máximo de entradas que couberem no tamanho definido pela propriedade de tabela `commit.manifest.target-size-bytes` (padrão 8 MiB). Um arquivo de manifesto de dados é considerado pequeno quando ocupa menos da metade desse tamanho; os maiores são mantidos como estão, assim como os arquivos de manifesto com arquivos de dados criptografados ou com valores de partição que o ClickHouse não consegue gravar. Definir a propriedade de tabela `commit.manifest-merge.enabled` como `false` desativa esta etapa.
+
 ## Processamento de tabelas com linhas excluídas {#deleted-rows}
 
 O ClickHouse oferece suporte à leitura de tabelas Iceberg que usam os seguintes métodos de exclusão:
@@ -189,8 +196,7 @@ O ClickHouse oferece suporte à leitura de tabelas Iceberg que usam os seguintes
 * [Exclusões por igualdade](https://iceberg.apache.org/spec/#equality-delete-files) (suportadas a partir da versão 25.8+)
 * [Vetores de exclusão](https://iceberg.apache.org/spec/#deletion-vectors) (introduzido na v3)
 
-O suporte a vetores de exclusão é read-only. O ClickHouse não escreve, atualiza nem compacta vetores de exclusão.
-`ALTER TABLE ... DELETE` e `ALTER TABLE ... UPDATE` não são suportados para tabelas Iceberg com format-version 3.
+`ALTER TABLE ... DELETE` e `ALTER TABLE ... UPDATE` exigem o formato de gravação `Parquet` e arquivos de dados `Parquet` no snapshot atual. Em tabelas com format-version 2, esses comandos gravam arquivos de exclusão por posição. Em tabelas com format-version 3, eles gravam vetores de exclusão, pois o format-version 3 proíbe novos arquivos de exclusão por posição. Um snapshot contém no máximo um vetor de exclusão por arquivo de dados. Assim, uma mutação em um arquivo de dados que já tem linhas excluídas grava um novo vetor de exclusão com todas essas linhas (inclusive as excluídas pelos arquivos de exclusão por posição de uma tabela que passou por upgrade a partir do format-version 2) e remove o vetor de exclusão anterior. As linhas alteradas por `ALTER TABLE ... UPDATE` mantêm seu `_row_id`. O ClickHouse não compacta vetores de exclusão.
 
 ### Uso básico {#basic-usage}
 
@@ -373,8 +379,9 @@ Depois de identificar os arquivos candidatos usando as regras acima, o sistema d
 * Caso contrário:
   * O arquivo com o maior número de versão será selecionado
   * (A versão aparece como `V` em nomes de arquivo no formato `V.metadata.json` ou `V-uuid.metadata.json`)
+  * Durante a leitura, um arquivo cujo nome não contém número de versão (um nome diferente de `v<N>.metadata.json`, `v<N>-<uuid>.metadata.json` ou `<N>-<uuid>.metadata.json`) é ignorado
 
-**Observação**: Todas as configurações mencionadas (salvo indicação explícita em contrário) são configurações no nível da engine e devem ser especificadas durante a criação da tabela, como mostrado abaixo:
+**Observação**: Todas as configurações mencionadas (salvo indicação explícita em contrário) são configurações no nível do motor e devem ser especificadas durante a criação da tabela, como mostrado abaixo:
 
 ```sql
 CREATE TABLE example_table ENGINE = Iceberg(
@@ -391,6 +398,17 @@ O motor de tabela e a função de tabela `Iceberg` oferecem suporte a cache de d
 ## Cache de metadados {#metadata-cache}
 
 O motor de tabela `Iceberg` e a função de tabela oferecem suporte a um cache de metadados que armazena informações dos arquivos de manifesto, da lista de manifestos e do JSON de metadados. O cache é armazenado em memória. Esse recurso é controlado pela configuração `use_iceberg_metadata_files_cache`, que vem habilitada por padrão.
+
+## Truncate {#truncate}
+
+O ClickHouse oferece suporte a `TRUNCATE TABLE` para tabelas Iceberg. O esquema da tabela é preservado e todas as linhas visíveis são removidas. Nenhum arquivo é excluído do armazenamento de objetos. Em vez disso, é criado um arquivo de metadados vazio que preserva o esquema da tabela. Para uma tabela gerenciada por catálogo, o novo arquivo de metadados é confirmado de forma atômica por meio do catálogo; para uma tabela lida diretamente do armazenamento de objetos, ele é gravado junto com a indicação de versão.
+
+Isso requer `allow_insert_into_iceberg = 1`. A configuração se chamava `allow_experimental_insert_into_iceberg` antes de passar para Beta na versão 26.2, e esse nome ainda funciona como alias.
+
+O `TRUNCATE` é recusado em dois casos. Em ambos, o novo arquivo de metadados não seria o resolvido pelos leitores e, portanto, o TRUNCATE não teria efeito visível:
+
+* A tabela não é gerenciada por um catálogo e fixa um arquivo de metadados com `iceberg_metadata_file_path`. Essa tabela fica congelada nesse arquivo de metadados para viagem no tempo e leituras reproduzíveis.
+* A raiz da tabela foi derivada como descendente próprio do caminho consultado, ou seja, o diretório real da tabela fica abaixo do caminho usado na criação da tabela. Nesse caso, crie a tabela apontando diretamente para o diretório da tabela.
 
 ## Pré-busca assíncrona de metadados {#async-metadata-prefetch}
 
@@ -425,9 +443,9 @@ SETTINGS iceberg_metadata_staleness_ms=120000
 As configurações armazenadas apenas na definição da tabela, e não nos metadados do Iceberg, podem ser alteradas em uma tabela existente com `ALTER TABLE ... MODIFY SETTING` e `ALTER TABLE ... RESET SETTING`:
 
 * a consulta do arquivo de metadados: `iceberg_use_version_hint`, `iceberg_recent_metadata_file_by_last_updated_ms_field` e `iceberg_metadata_async_prefetch_period_ms`;
-* a compactação em segundo plano e a limpeza posterior a ela: `allow_experimental_iceberg_compaction`, `enable_cleanup_old_data_files_compaction` (ou seu alias `allow_experimental_cleanup_old_data_files_compaction`), `iceberg_compaction_lock_lease_seconds`, `iceberg_compaction_delay_bias`, `iceberg_compaction_data_cleanup`, `iceberg_read_with_snapshot_lease`, `iceberg_snapshot_lease_seconds`, `iceberg_outdated_snapshot_lifetime_seconds`, `iceberg_compaction_commit_batch_size`, `iceberg_compaction_max_rows_in_data_file`, `iceberg_compaction_max_bytes_in_data_file`, `iceberg_max_number_datafiles_to_compact`, `iceberg_data_file_size_lower_threshold_compaction` e `iceberg_data_file_size_upper_threshold_compaction`.
+* a compactação em segundo plano e a limpeza posterior a ela: `allow_experimental_iceberg_compaction`, `enable_cleanup_old_data_files_compaction` (ou seu alias `allow_experimental_cleanup_old_data_files_compaction`), `iceberg_compaction_lock_lease_seconds`, `iceberg_compaction_delay_bias`, `iceberg_compaction_data_cleanup`, `iceberg_read_with_snapshot_lease`, `iceberg_snapshot_lease_seconds`, `iceberg_outdated_snapshot_lifetime_seconds`, `iceberg_compaction_commit_batch_size`, `iceberg_max_number_datafiles_to_compact`, `iceberg_data_file_size_lower_threshold_compaction`, `iceberg_compaction_max_bytes_to_merge` e `iceberg_compaction_max_rows_to_merge`.
 
-Os novos valores passam a valer para as consultas seguintes e são armazenados na definição da tabela. Os jobs em segundo plano da tabela são interrompidos durante a alteração das configurações e reiniciados com as novas configurações; assim, desativar `allow_experimental_iceberg_compaction` interrompe a compactação em segundo plano da tabela, e ativá-la a inicia. As demais configurações não podem ser modificadas, e uma alteração de configurações não pode ser combinada com outros comandos `ALTER` na mesma consulta. Tabelas de um banco de dados `DataLakeCatalog` não permitem a modificação de configurações.
+Os novos valores passam a valer para as consultas seguintes e são armazenados na definição da tabela. Os jobs em segundo plano da tabela são interrompidos durante a alteração das configurações e reiniciados com as novas configurações; assim, desativar `allow_experimental_iceberg_compaction` interrompe a compactação em segundo plano da tabela, e ativá-la a inicia. As demais configurações não podem ser modificadas, e uma alteração de configurações não pode ser combinada com outros comandos `ALTER` na mesma consulta. As tabelas de um banco de dados `DataLakeCatalog` não têm definições de tabela próprias; por isso, essas configurações exclusivas de tabela não podem ser modificadas. Somente as configurações que o banco de dados aplica a todas as tabelas podem ser alteradas com `ALTER DATABASE ... MODIFY SETTING`; consulte [configurações da tabela](/pt-BR/engines/database-engines/datalakecatalog#table-settings).
 
 ```sql
 ALTER TABLE example_table MODIFY SETTING iceberg_use_version_hint = 1;

@@ -1,5 +1,5 @@
 ---
-description: 'Cómo BACKUP y RESTORE gestionan las colecciones con nombre creadas mediante SQL, y los ajustes y privilegios que las controlan.'
+description: 'Cómo BACKUP y RESTORE gestionan las colecciones con nombre DDL-created, y los ajustes y privilegios que las controlan.'
 sidebarTitle: 'Colecciones con nombre'
 slug: /operations/backup/named-collections
 title: 'Copia de seguridad y restauración de colecciones con nombre'
@@ -7,7 +7,7 @@ keywords: ['backup', 'restore', 'named collections', 'backup_named_collections',
 doc_type: 'reference'
 ---
 
-Las [colecciones con nombre](/es/concepts/features/configuration/server-config/named-collections) creadas mediante SQL
+Las [colecciones con nombre](/es/concepts/features/configuration/server-config/named-collections) DDL-created
 pueden exportarse a una copia de seguridad y restaurarse desde ella a través de la tabla `system.named_collections`.
 Una colección exportada contiene sus valores, incluidos los secretos, por lo que la copia de seguridad
 y la restauración de colecciones se rigen por sus propios privilegios y ajustes, que se documentan en esta página.
