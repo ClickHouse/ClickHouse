@@ -552,6 +552,10 @@ FormatSettings getNativeWireFormatSettings(const ContextPtr & context)
     {
         format_settings.native.encode_types_in_binary_format = false;
         format_settings.native.decode_types_in_binary_format = false;
+
+        /// The initiator reparses `JSON` text with default settings and would split literal dots into nested paths.
+        if (format_settings.json.json_type_escape_dots_in_keys)
+            format_settings.native.write_json_as_string = false;
     }
     return format_settings;
 }
