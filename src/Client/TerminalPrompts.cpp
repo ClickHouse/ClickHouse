@@ -18,6 +18,7 @@
 #include <array>
 #include <cerrno>
 #include <chrono>
+#include <csignal>
 #include <cstdlib>
 #include <fcntl.h>
 
@@ -131,6 +132,63 @@ private:
 /// While it lives, the terminal passes the keys on as they are pressed and does not show them,
 /// and the keys that send signals (Ctrl+C, Ctrl+Z) are keys like the others: a signal would end
 /// the client with the terminal left in this mode.
+///
+/// Signals that terminate or hang up the process (`SIGHUP`, `SIGINT`, `SIGQUIT`, `SIGTERM`) are
+/// caught while this mode is active so that the terminal settings are restored before the
+/// previous signal action (or default action) runs.
+constexpr size_t RESTORE_SIGNAL_COUNT = 4;
+constexpr int RESTORE_ON_SIGNALS[RESTORE_SIGNAL_COUNT] = {SIGHUP, SIGINT, SIGQUIT, SIGTERM};
+
+struct TerminalSignalState
+{
+    volatile sig_atomic_t active = 0;
+    int fd = -1;
+    struct termios original{};
+    bool installed[RESTORE_SIGNAL_COUNT]{};
+    struct sigaction previous_actions[RESTORE_SIGNAL_COUNT]{};
+};
+
+TerminalSignalState terminal_signal_state;
+
+void restoreTerminalAndReraise(int signum)
+{
+    const int saved_errno = errno;
+
+    if (terminal_signal_state.active)
+    {
+        terminal_signal_state.active = 0;
+        int result = 0;
+        do
+            result = tcsetattr(terminal_signal_state.fd, TCSANOW, &terminal_signal_state.original);
+        while (result == -1 && errno == EINTR);
+    }
+
+    for (size_t i = 0; i < RESTORE_SIGNAL_COUNT; ++i)
+    {
+        if (RESTORE_ON_SIGNALS[i] == signum && terminal_signal_state.installed[i])
+        {
+            terminal_signal_state.installed[i] = false;
+            (void)sigaction(signum, &terminal_signal_state.previous_actions[i], nullptr);
+            break;
+        }
+    }
+
+    /// Re-raise the signal so the previous handler or default action takes effect with the
+    /// terminal already restored. `signum` is masked during this handler, so delivery occurs
+    /// immediately upon return.
+    (void)raise(signum);
+    errno = saved_errno;
+}
+
+sigset_t makeRestoreSignalMask()
+{
+    sigset_t mask{};
+    (void)sigemptyset(&mask);
+    for (int sig : RESTORE_ON_SIGNALS)
+        (void)sigaddset(&mask, sig);
+    return mask;
+}
+
 class KeyByKeyMode
 {
 public:
@@ -147,19 +205,112 @@ public:
         mode.c_cc[VMIN] = 1;
         mode.c_cc[VTIME] = 0;
 
+        const sigset_t block_mask = makeRestoreSignalMask();
+        sigset_t saved_mask{};
+        if (const int err = pthread_sigmask(SIG_BLOCK, &block_mask, &saved_mask); err != 0)
+        {
+            errno = err;
+            throw ErrnoException(ErrorCodes::SYSTEM_ERROR, "Cannot block terminal signals (pthread_sigmask)");
+        }
+
+        const auto restore_handlers_and_mask = [&]
+        {
+            terminal_signal_state.active = 0;
+            terminal_signal_state.fd = -1;
+            for (size_t i = 0; i < RESTORE_SIGNAL_COUNT; ++i)
+            {
+                if (terminal_signal_state.installed[i])
+                {
+                    (void)sigaction(RESTORE_ON_SIGNALS[i], &terminal_signal_state.previous_actions[i], nullptr);
+                    terminal_signal_state.installed[i] = false;
+                }
+            }
+            (void)pthread_sigmask(SIG_SETMASK, &saved_mask, nullptr);
+        };
+
+        terminal_signal_state.fd = fd;
+        terminal_signal_state.original = original;
+        for (bool & installed : terminal_signal_state.installed)
+            installed = false;
+
+        struct sigaction new_act{};
+        new_act.sa_mask = block_mask;
+        new_act.sa_flags = 0;
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdisabled-macro-expansion"
+        new_act.sa_handler = restoreTerminalAndReraise;
+#pragma clang diagnostic pop
+
+        for (size_t i = 0; i < RESTORE_SIGNAL_COUNT; ++i)
+        {
+            const int sig = RESTORE_ON_SIGNALS[i];
+            struct sigaction old_act{};
+            if (0 != sigaction(sig, nullptr, &old_act))
+            {
+                const int err = errno;
+                restore_handlers_and_mask();
+                errno = err;
+                throw ErrnoException(ErrorCodes::SYSTEM_ERROR, "Cannot query signal handler (sigaction)");
+            }
+
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdisabled-macro-expansion"
+            const bool is_ignored = !(old_act.sa_flags & SA_SIGINFO) && old_act.sa_handler == SIG_IGN;
+#pragma clang diagnostic pop
+            if (is_ignored)
+                continue;
+
+            terminal_signal_state.previous_actions[i] = old_act;
+            if (0 != sigaction(sig, &new_act, nullptr))
+            {
+                const int err = errno;
+                restore_handlers_and_mask();
+                errno = err;
+                throw ErrnoException(ErrorCodes::SYSTEM_ERROR, "Cannot install signal handler (sigaction)");
+            }
+            terminal_signal_state.installed[i] = true;
+        }
+
+        terminal_signal_state.active = 1;
+
         /// With `TCSAFLUSH`, what was typed before is discarded, and not taken for an answer.
         if (0 != tcsetattr(fd, TCSAFLUSH, &mode))
+        {
+            const int err = errno;
+            restore_handlers_and_mask();
+            errno = err;
             throw ErrnoException(ErrorCodes::SYSTEM_ERROR, "Cannot change the settings of the terminal (tcsetattr)");
+        }
+
+        (void)pthread_sigmask(SIG_SETMASK, &saved_mask, nullptr);
     }
 
     ~KeyByKeyMode()
     {
+        const sigset_t block_mask = makeRestoreSignalMask();
+        sigset_t saved_mask{};
+        const bool masked = (0 == pthread_sigmask(SIG_BLOCK, &block_mask, &saved_mask));
+
         /// With `TCSADRAIN`, what is typed ahead of the next prompt is kept. A terminal that does
         /// not take back the settings it had is gone, and there is nobody to tell about it.
         int result = 0;
         do
             result = tcsetattr(fd, TCSADRAIN, &original);
         while (result == -1 && errno == EINTR);
+
+        terminal_signal_state.active = 0;
+        terminal_signal_state.fd = -1;
+        for (size_t i = 0; i < RESTORE_SIGNAL_COUNT; ++i)
+        {
+            if (terminal_signal_state.installed[i])
+            {
+                (void)sigaction(RESTORE_ON_SIGNALS[i], &terminal_signal_state.previous_actions[i], nullptr);
+                terminal_signal_state.installed[i] = false;
+            }
+        }
+
+        if (masked)
+            (void)pthread_sigmask(SIG_SETMASK, &saved_mask, nullptr);
     }
 
     KeyByKeyMode(const KeyByKeyMode &) = delete;

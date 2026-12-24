@@ -1367,7 +1367,7 @@ int mainEntryClickHouseInstall(int argc, char ** argv)
                     break;
 
                 fmt::print("Passwords do not match. Please try again.\n");
-                std::fflush(stdout);
+                (void)std::fflush(stdout);
             }
 
             if (!password.empty())
