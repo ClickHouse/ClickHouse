@@ -209,8 +209,11 @@ protected:
         }
     }
 
+    /// Not inlined, as is `deallocNonEmpty`: with the guards they are large enough that the functions which create
+    /// or destroy an array, such as `COWHelper::create` of a column, would not be inlined either. A size passed to
+    /// such a function by reference would then escape, and the loops bounded by it would not be vectorized.
     template <typename ... TAllocatorParams>
-    void alloc(size_t bytes, TAllocatorParams &&... allocator_params)
+    NO_INLINE void alloc(size_t bytes, TAllocatorParams &&... allocator_params)
     {
         char * allocated = reinterpret_cast<char *>(TAllocator::alloc(bytes, std::forward<TAllocatorParams>(allocator_params)...));
 
@@ -224,9 +227,12 @@ protected:
 
     void dealloc()
     {
-        if (c_start == null)
-            return;
+        if (c_start != null)
+            deallocNonEmpty();
+    }
 
+    NO_INLINE void deallocNonEmpty()
+    {
         unprotect();
         unpoisonStorage();
         checkGuards();
