@@ -2976,10 +2976,14 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
     if (!is_parameterized_view && all_columns.empty())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot DROP or CLEAR all columns");
 
+    /// A replica replaying the `ALTER` of a Replicated database does not check the defaults for cycles: its initiator has
+    /// committed the query, maybe with a version that did not have the check.
+    const bool check_default_cycles = !isSecondaryDDLReplay(context);
+
     /// A cycle through a default that the query sets is rejected, with the other defaults as they are after the query.
     /// A cycle through stored defaults only is left alone: a table may hold one from before that check, and the whole
     /// resulting metadata is analysed again without it (`validateCreateQuery`).
-    if (!new_default_expressions.empty())
+    if (check_default_cycles && !new_default_expressions.empty())
     {
         auto resulting_defaults = make_intrusive<ASTExpressionList>();
         NameSet changed_columns;
@@ -2995,7 +2999,7 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
         checkNoDefaultCyclesThrough(resulting_defaults, all_columns.getAll(), changed_columns);
     }
 
-    validateColumnsDefaultsAndGetSampleBlock(default_expr_list, all_columns.getAll(), context, insert_time_default_columns);
+    validateColumnsDefaultsAndGetSampleBlock(default_expr_list, all_columns.getAll(), context, insert_time_default_columns, check_default_cycles);
 
     /// The existing defaults were checked against the settings of the query that defined them, so the aggregates in them are
     /// not checked against the codec settings of this query (`IAggregateFunction::checkAllowedBySettings`). Nor are they
