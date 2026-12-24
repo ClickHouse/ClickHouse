@@ -591,11 +591,19 @@ std::optional<DynamicValue> getDynamicValue(const ColumnDynamic & column, size_t
 /// The type of a value is a part of the value, so the caller cannot compare its time zone. The binary form has no time zone of a
 /// `DateTime` type without an explicit time zone: a decoded type has the time zone of the decoding, so the time zone of the value
 /// is not known, e.g. for `CAST(toDateTime(0), 'Dynamic(max_types=0)')`. So are the types of the values inside a decoded value.
+/// Then the values are still compared without the time zones: other values, e.g. `0.` and `-0.` in `Tuple(DateTime, Float64)`,
+/// are other values in all time zones, but the same values are not known to be the same.
 std::optional<bool> isSameDynamicValue(const DynamicValue & lhs, const DynamicValue & rhs, bool decoded)
 {
     decoded = decoded || lhs.decoded || rhs.decoded;
     if (decoded && (!getImplicitTimeZones(*lhs.type).empty() || !getImplicitTimeZones(*rhs.type).empty()))
+    {
+        if (!isSameType(*lhs.type, *rhs.type))
+            return false;
+        if (tryIsSameValueImpl(*lhs.column, *lhs.type, lhs.row, *rhs.column, *rhs.type, rhs.row, decoded) == false)
+            return false;
         return std::nullopt;
+    }
     if (!isSameTypeWithTimeZones(*lhs.type, *rhs.type))
         return false;
     return tryIsSameValueImpl(*lhs.column, *lhs.type, lhs.row, *rhs.column, *rhs.type, rhs.row, decoded);

@@ -18,8 +18,13 @@ SELECT finalizeAggregation(initializeAggregation('sumState', number + 1)) + fina
 SELECT cityHash64(number, arraySlice(CAST([toUInt8(1), 'a'], 'Array(Dynamic)'), 1, 1)) FROM numbers(1) GROUP BY cityHash64(number, CAST([toUInt8(1)], 'Array(Dynamic)'));
 SELECT tuple(number, arrayElement(CAST(['{"a":1}', '{"b":1}'], 'Array(JSON)'), 1)) FROM numbers(1) GROUP BY tuple(number, CAST('{"a":1}', 'JSON'));
 
--- `JSON` and the shared variant of `Dynamic` are compared by the binary form of the value, which has the bits of the floats.
+-- A value in the shared variant of `Dynamic` and in `JSON` is compared by its paths and values, with the bits of the floats.
 SELECT cityHash64(number, CAST(-0., 'Dynamic(max_types=0)')) FROM numbers(1) GROUP BY cityHash64(number, CAST(0., 'Dynamic(max_types=0)')); -- { serverError NOT_AN_AGGREGATE }
 SELECT cityHash64(number, CAST('{"a":-0.0}', 'JSON')) FROM numbers(1) GROUP BY cityHash64(number, CAST('{"a":0.0}', 'JSON')); -- { serverError NOT_AN_AGGREGATE }
 SELECT cityHash64(number, CAST(-0., 'Dynamic(max_types=0)')) = cityHash64(toUInt64(0), CAST(-0., 'Dynamic(max_types=0)')) FROM numbers(1) GROUP BY cityHash64(number, CAST(-0., 'Dynamic(max_types=0)'));
 SELECT cityHash64(number, CAST('{"a":-0.0}', 'JSON')) = cityHash64(toUInt64(0), CAST('{"a":-0.0}', 'JSON')) FROM numbers(1) GROUP BY cityHash64(number, CAST('{"a":-0.0}', 'JSON'));
+
+-- A decoded `DateTime` without an explicit time zone has no known time zone, but other values in the same decoded value are
+-- still other values: `0.` and `-0.` in `Tuple(DateTime, Float64)` in the shared variant of `Dynamic`.
+SELECT cityHash64(number, CAST(tuple(toDateTime(0), -0.), 'Dynamic(max_types=0)')) FROM numbers(1) GROUP BY cityHash64(number, CAST(tuple(toDateTime(0), 0.), 'Dynamic(max_types=0)')); -- { serverError NOT_AN_AGGREGATE }
+SELECT cityHash64(number, CAST(tuple(toDateTime(0), -0.), 'Dynamic(max_types=0)')) = cityHash64(toUInt64(0), CAST(tuple(toDateTime(0), -0.), 'Dynamic(max_types=0)')) FROM numbers(1) GROUP BY cityHash64(number, CAST(tuple(toDateTime(0), -0.), 'Dynamic(max_types=0)'));
