@@ -6638,12 +6638,12 @@ void KeyCondition::extractIsNullAtomForNotDistinctFrom(
 void KeyCondition::extractIsNullAtomForIfNullKey(
     const RPNBuilderTreeNode & expr, const BuildInfo & info, AtomGroup & group) const
 {
-    const String expr_name = expr.getColumnName();
-    if (!info.key_subexpr_names.contains(expr_name))
+    const auto key_subexpression = findKeySubexpression(expr, info, /*allow_modulo_legacy=*/ false);
+    if (!key_subexpression)
         return;
 
     const auto chains = collectKeyWrappingChains(
-        expr.getContext(), expr_name, info, /*first_match_only*/ !multiple_key_columns_per_condition,
+        expr.getContext(), *key_subexpression, info, /*first_match_only*/ !multiple_key_columns_per_condition,
         [](const IFunctionBase & key_func, const IDataType &, bool is_first_argument)
         { return is_first_argument && (key_func.getName() == "ifNull" || key_func.getName() == "coalesce"); });
 
