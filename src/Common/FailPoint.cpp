@@ -510,6 +510,10 @@ namespace DB
     REGULAR(datalake_get_tables_throw) \
     REGULAR(datalake_paimon_list_page_size_one) \
     REGULAR(datalake_simulate_missing_table_state) \
+    REGULAR(datalake_distributed_worker_latest_snapshot) \
+    PAUSEABLE_ONCE(lance_metadata_schema_pause) \
+    PAUSEABLE_ONCE(lance_metadata_iterate_pause) \
+    PAUSEABLE_ONCE(object_storage_after_update_external_metadata_pause) \
     PAUSEABLE_ONCE(drop_database_before_exclusive_ddl_lock) \
     ONCE(drop_table_fail_before_metadata_drop) \
     ONCE(drop_table_fail_after_metadata_drop) \
