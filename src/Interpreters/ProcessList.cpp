@@ -334,8 +334,11 @@ ProcessList::EntryPtr ProcessList::insert(
                     if (!settings[Setting::replace_running_query])
                         throw Exception(ErrorCodes::QUERY_WITH_SAME_ID_IS_ALREADY_RUNNING, "Query with id = {} is already running.", client_info.current_query_id);
 
-                    /// Ask the running query to cancel.
-                    running_query->second->cancelQuery(CancelReason::CANCELLED_BY_USER);
+                    /// Ask the running query to cancel, without the lock: a cancellation can destroy process list entries, which take it.
+                    const QueryStatusPtr query_to_replace = running_query->second;
+                    lock.unlock();
+                    sendCancelToQuery(query_to_replace);
+                    lock.lock();
 
                     const auto replace_running_query_max_wait_ms = settings[Setting::replace_running_query_max_wait_ms].totalMilliseconds();
                     if (!replace_running_query_max_wait_ms || !have_space.wait_for(lock, saturatedMilliseconds(replace_running_query_max_wait_ms),
