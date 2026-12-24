@@ -2,10 +2,11 @@
 
 #include <Core/Types.h>
 #include <Core/UUID.h>
+#include <Common/StringWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 #include <ctime>
 #include <string_view>
-#include <vector>
 
 
 namespace DB
@@ -59,9 +60,11 @@ namespace BackupStreamFormat
         ALL_FLAGS = ENCRYPTED_BY_DISK,
     };
 
+    /// The list of the files comes from another server, and it can be as long as that server wants it to be:
+    /// it is kept in the containers that refuse to grow beyond the memory limit of the query.
     struct File
     {
-        String name;
+        StringWithMemoryTracking name;
         UInt64 size = 0;
         UInt128 checksum{0};
         bool encrypted_by_disk = false;
@@ -71,7 +74,7 @@ namespace BackupStreamFormat
     {
         UUID backup_uuid = UUIDHelpers::Nil;
         time_t timestamp = 0;
-        std::vector<File> files;
+        VectorWithMemoryTracking<File> files;
     };
 
     void writeHeader(const Header & header, WriteBuffer & out);

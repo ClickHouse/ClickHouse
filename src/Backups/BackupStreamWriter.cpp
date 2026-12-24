@@ -81,7 +81,10 @@ void BackupStreamWriter::writeHeaderIfNeeded()
 
         header.files.push_back(
             BackupStreamFormat::File{
-                .name = info.file_name, .size = info.size, .checksum = info.checksum, .encrypted_by_disk = info.encrypted_by_disk});
+                .name = StringWithMemoryTracking(std::string_view(info.file_name)),
+                .size = info.size,
+                .checksum = info.checksum,
+                .encrypted_by_disk = info.encrypted_by_disk});
 
         if (info.size)
             ++num_files_with_contents_listed;

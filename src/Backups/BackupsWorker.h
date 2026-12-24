@@ -78,6 +78,7 @@ public:
     /// for a server that has stopped answering.
     /// The record of such a backup is not kept after it has ended: it is one of the many transfers of data to another
     /// server (`ALTER TABLE ... FETCH PARTITION ... FROM remote(...)`), and `system.backup_log` has it.
+    /// It is kept if the server is waiting for the operations or is canceling them, which it does by their IDs.
     BackupStatus waitForBackupToClient(const BackupOperationID & backup_id, const ContextPtr & query_context);
 
     /// Waits until all running backup and restore operations finish or stop.
@@ -226,6 +227,11 @@ private:
     /// Guarded by `infos_mutex`, so that it is read in the same critical section as the `infos`
     /// insertion it gates: once set, nothing can be added to `infos` afterwards.
     bool refuse_new_operations = false;
+
+    /// Guarded by `infos_mutex`. The number of callers that have taken the list of the unfinished operations
+    /// and are going to wait for them or to cancel them by their IDs (`waitAll`, `cancelAll`).
+    /// No record is removed from `infos` meanwhile, see `waitForBackupToClient`.
+    size_t num_holders_of_unfinished_operations = 0;
 
     std::condition_variable status_changed;
     std::atomic<size_t> num_active_backups = 0;

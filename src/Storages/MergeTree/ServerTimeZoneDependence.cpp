@@ -1,25 +1,21 @@
 #include <Storages/MergeTree/ServerTimeZoneDependence.h>
 
 #include <AggregateFunctions/AggregateFunctionFactory.h>
-#include <Columns/ColumnConst.h>
+#include <AggregateFunctions/Combinators/AggregateFunctionCombinatorFactory.h>
+#include <AggregateFunctions/Combinators/IAggregateFunctionCombinator.h>
 #include <Core/Field.h>
-#include <DataTypes/DataTypeArray.h>
-#include <DataTypes/DataTypeLowCardinality.h>
-#include <DataTypes/DataTypeMap.h>
-#include <DataTypes/DataTypeNullable.h>
-#include <DataTypes/DataTypeTuple.h>
-#include <DataTypes/TimezoneMixin.h>
-#include <Functions/IFunction.h>
-#include <Interpreters/ActionsDAG.h>
-#include <Interpreters/ExpressionActions.h>
+#include <Functions/FunctionFactory.h>
 #include <Parsers/ASTFunction.h>
+#include <Parsers/ASTIdentifier.h>
+#include <Parsers/ASTLiteral.h>
+#include <Storages/ColumnsDescription.h>
 #include <Storages/StorageInMemoryMetadata.h>
 #include <Common/DateLUT.h>
 #include <Common/DateLUTImpl.h>
 #include <Common/quoteString.h>
-#include <Common/typeid_cast.h>
 
-#include <algorithm>
+#include <string_view>
+#include <unordered_set>
 
 #include <fmt/format.h>
 
@@ -30,144 +26,150 @@ namespace DB
 namespace
 {
 
-/// A moment: a value of `DateTime` or `DateTime64`, also inside another type.
-struct MomentInType
-{
-    bool has = false;
-    /// The type does not name its time zone, so the functions take the time zone of the server for it.
-    bool without_time_zone = false;
+/// The functions that do not look at a calendar whatever the types of their arguments are. A function of a `DateTime`
+/// is here only if it takes the value as the number that it is: `toUInt32(time)`, `cityHash64(time)`, `time + 1`.
+/// A function that can make a text of a value or a value of a text is not here: `toString`, `concat`, `CAST`.
+const std::unordered_set<std::string_view> functions_without_calendar = {
+    /// Arithmetic. An interval is made by a function that is not here, so `time + INTERVAL 1 MONTH` is not accepted.
+    "plus", "minus", "multiply", "divide", "intDiv", "intDivOrZero", "modulo", "moduloLegacy", "moduloOrZero", "positiveModulo",
+    "negate", "abs", "bitAnd", "bitOr", "bitXor", "bitNot", "bitShiftLeft", "bitShiftRight",
+    /// Hash functions: of the bytes of a string and of the value of a number.
+    "cityHash64", "sipHash64", "sipHash128", "intHash32", "intHash64", "xxHash32", "xxHash64", "xxh3",
+    "murmurHash2_32", "murmurHash2_64", "murmurHash3_32", "murmurHash3_64", "murmurHash3_128", "farmHash64", "farmFingerprint64",
+    "halfMD5", "MD5", "SHA1", "SHA256", "CRC32",
+    /// Conversions to numbers: a string is read as a number, a `Date` and a `DateTime` are the numbers of days and seconds.
+    "toUInt8", "toUInt16", "toUInt32", "toUInt64", "toInt8", "toInt16", "toInt32", "toInt64", "toFloat32", "toFloat64",
+    /// Strings.
+    "lower", "upper", "lowerUTF8", "upperUTF8", "length", "lengthUTF8", "substring", "reverse", "empty", "notEmpty",
+    /// Parts of composite values.
+    "tuple", "tupleElement", "arrayElement", "mapKeys", "mapValues", "identity",
 };
 
-void findMomentInType(const DataTypePtr & type, MomentInType & res)
+/// The aggregate functions whose states keep the values as they are, or counts and sums of them.
+const std::unordered_set<std::string_view> aggregate_functions_without_calendar = {
+    "count", "sum", "sumWithOverflow", "min", "max", "avg", "any", "anyLast", "argMin", "argMax",
+    "uniq", "uniqExact", "uniqCombined", "uniqCombined64", "uniqHLL12", "groupArray", "groupUniqArray",
+    "quantile", "quantiles", "quantileExact", "quantileTDigest", "quantileTiming", "median",
+};
+
+bool isAggregateFunctionWithoutCalendar(String name)
 {
-    if (const auto * with_time_zone = dynamic_cast<const TimezoneMixin *>(type.get()))
-    {
-        res.has = true;
-        res.without_time_zone |= !with_time_zone->hasExplicitTimeZone();
-    }
-    else if (const auto * nullable = typeid_cast<const DataTypeNullable *>(type.get()))
-    {
-        findMomentInType(nullable->getNestedType(), res);
-    }
-    else if (const auto * low_cardinality = typeid_cast<const DataTypeLowCardinality *>(type.get()))
-    {
-        findMomentInType(low_cardinality->getDictionaryType(), res);
-    }
-    else if (const auto * array = typeid_cast<const DataTypeArray *>(type.get()))
-    {
-        findMomentInType(array->getNestedType(), res);
-    }
-    else if (const auto * tuple = typeid_cast<const DataTypeTuple *>(type.get()))
-    {
-        for (const auto & element : tuple->getElements())
-            findMomentInType(element, res);
-    }
-    else if (const auto * map = typeid_cast<const DataTypeMap *>(type.get()))
-    {
-        findMomentInType(map->getKeyType(), res);
-        findMomentInType(map->getValueType(), res);
-    }
-}
+    const auto & aggregate_functions = AggregateFunctionFactory::instance();
+    if (!aggregate_functions.isAggregateFunctionName(name))
+        return false;
 
-/// The functions that convert a date to a number through a moment, which is the midnight of the date
-/// in the time zone of the server: `dateDiff('hour', date1, date2)` counts the hours of a day with a clock shift.
-bool convertsDateThroughMoment(const String & function_name)
-{
-    static constexpr std::string_view names[]
-        = {"dateDiff", "age", "toRelativeHourNum", "toRelativeMinuteNum", "toRelativeSecondNum"};
-    return std::ranges::find(names, function_name) != std::end(names);
-}
-
-/** Whether a function takes the time zone of the server. The types of its arguments and of its result tell it:
-  * the function converts between a moment (`DateTime`, `DateTime64`, a number of seconds since the epoch)
-  * and a calendar date or time (`Date`, a string, the parts of a date) in one direction or in the other,
-  * and nothing names the time zone: neither the type of the moment, nor an argument of the function.
-  */
-bool functionTakesServerTimeZone(const ActionsDAG::Node & node)
-{
-    MomentInType moment_in_arguments;
-    bool has_date = false;
-    bool has_number = false;
-
-    for (const auto * argument : node.children)
+    /// `sumIf`, `uniqExactState`, `argMaxIfState`.
+    while (true)
     {
-        const auto type = removeNullable(removeLowCardinality(argument->result_type));
+        if (aggregate_functions_without_calendar.contains(aggregate_functions.getCanonicalNameIfAny(name)))
+            return true;
 
-        /// An argument that names a time zone: `toYYYYMM(time, 'America/New_York')`.
-        if (isString(type) && argument->column && DateLUTImpl::isSupportedTimeZoneName(argument->column->getField().safeGet<String>()))
+        const auto combinator = AggregateFunctionCombinatorFactory::instance().tryFindSuffix(name);
+        if (!combinator)
             return false;
-
-        findMomentInType(argument->result_type, moment_in_arguments);
-        has_date |= isDateOrDate32(type);
-        has_number |= isNumber(type);
+        name.resize(name.size() - combinator->getName().size());
     }
-
-    const String name = node.function_base ? node.function_base->getName() : String();
-
-    /// The number of seconds since the epoch of a moment is the same in every time zone,
-    /// while a date or a string becomes a moment first, in the time zone of the server.
-    if (name.starts_with("toUnixTimestamp"))
-        return !moment_in_arguments.has;
-
-    /// A function of a moment whose type does not name the time zone: `toYYYYMM(time)`, `toDate(time)`.
-    if (moment_in_arguments.without_time_zone)
-        return true;
-
-    /// A moment made of something that is not one: `toDateTime(string)`, `toStartOfDay(date)`.
-    MomentInType moment_in_result;
-    findMomentInType(node.result_type, moment_in_result);
-    if (moment_in_result.without_time_zone)
-        return true;
-
-    if (has_date && convertsDateThroughMoment(name))
-        return true;
-
-    /// A date made of a number, which is a number of seconds since the epoch if it is large: `toDate(timestamp)`.
-    return isDateOrDate32(removeNullable(removeLowCardinality(node.result_type))) && has_number && !has_date && !moment_in_arguments.has;
 }
 
-/** Whether a query of a projection has a function that is not an aggregate function. The data parts of a projection
-  * keep the values of all expressions of its query, and its rows are the ones that its `WHERE` has chosen,
-  * so every function of the query matters. The types of their arguments are not known here, so every function is taken
-  * to depend on the time zone. `tuple` is what the sorting key of the stored query is wrapped in.
-  */
-bool hasFunctionBesidesAggregate(const ASTPtr & ast)
+/// An argument that names a time zone: the function takes this one, not the one of the server.
+bool hasTimeZoneArgument(const ASTFunction & function)
 {
-    if (const auto * function = ast->as<ASTFunction>())
+    if (!function.arguments)
+        return false;
+
+    for (const auto & argument : function.arguments->children)
     {
-        if (function->name != "tuple" && !AggregateFunctionFactory::instance().isAggregateFunctionName(function->name))
+        const auto * literal = argument->as<ASTLiteral>();
+        if (literal && literal->value.getType() == Field::Types::String
+            && DateLUTImpl::isSupportedTimeZoneName(literal->value.safeGet<String>()))
             return true;
     }
-
-    return std::ranges::any_of(ast->children, [](const ASTPtr & child) { return child && hasFunctionBesidesAggregate(child); });
+    return false;
 }
 
-}
-
-bool expressionDependsOnServerTimeZone(const ActionsDAG & actions)
+bool canDependOnServerTimeZone(const ASTFunction & function)
 {
-    return std::ranges::any_of(actions.getNodes(), [](const ActionsDAG::Node & node)
+    if (hasTimeZoneArgument(function))
+        return false;
+
+    /// The name as the function is registered: `MOD` and `mod` are `modulo`.
+    const auto & functions = FunctionFactory::instance();
+    if (functions_without_calendar.contains(functions.getCanonicalNameIfAny(functions.getAliasToOrName(function.name))))
+        return false;
+
+    return !isAggregateFunctionWithoutCalendar(function.name);
+}
+
+class Finder
+{
+public:
+    explicit Finder(const ColumnsDescription & columns_) : columns(columns_) {}
+
+    std::optional<String> find(const ASTPtr & ast)
     {
-        return node.type == ActionsDAG::ActionType::FUNCTION && functionTakesServerTimeZone(node);
-    });
+        if (const auto * function = ast->as<ASTFunction>())
+        {
+            if (canDependOnServerTimeZone(*function))
+                return function->name;
+        }
+        else if (const auto * identifier = ast->as<ASTIdentifier>())
+        {
+            /// An `ALIAS` column is not in the data parts: it is the expression that stands for it.
+            const auto * column = columns.tryGet(identifier->name());
+            if (column && column->default_desc.kind == ColumnDefaultKind::Alias && column->default_desc.expression
+                && visited_aliases.emplace(column->name).second)
+            {
+                if (auto res = find(column->default_desc.expression))
+                    return res;
+            }
+        }
+
+        for (const auto & child : ast->children)
+        {
+            if (!child)
+                continue;
+            if (auto res = find(child))
+                return res;
+        }
+        return {};
+    }
+
+private:
+    const ColumnsDescription & columns;
+    std::unordered_set<String> visited_aliases;
+};
+
+}
+
+std::optional<String> findFunctionDependentOnServerTimeZone(const ASTPtr & expression, const ColumnsDescription & columns)
+{
+    if (!expression)
+        return {};
+    return Finder(columns).find(expression);
 }
 
 String findWhatDependsOnServerTimeZone(const StorageInMemoryMetadata & metadata)
 {
-    if (metadata.hasSortingKey() && expressionDependsOnServerTimeZone(metadata.getSortingKey().expression->getActionsDAG()))
-        return "The sorting key";
+    const auto & columns = metadata.getColumns();
+
+    if (const auto function = findFunctionDependentOnServerTimeZone(metadata.getSortingKeyAST(), columns))
+        return fmt::format("The sorting key has the function {}", backQuote(*function));
 
     for (const auto & index : metadata.getSecondaryIndices())
     {
-        if (index.expression && expressionDependsOnServerTimeZone(index.expression->getActionsDAG()))
-            return fmt::format("The index {}", backQuote(index.name));
+        if (const auto function = findFunctionDependentOnServerTimeZone(index.expression_list_ast, columns))
+            return fmt::format("The index {} has the function {}", backQuote(index.name), backQuote(*function));
     }
 
+    /// The data part of a projection keeps the rows that its `WHERE` has chosen and the values of all expressions
+    /// of its query, so the whole query is looked at.
     for (const auto & projection : metadata.getProjections())
     {
-        if ((projection.query_ast && hasFunctionBesidesAggregate(projection.query_ast))
-            || (projection.where_clause_ast && hasFunctionBesidesAggregate(projection.where_clause_ast)))
-            return fmt::format("The projection {}", backQuote(projection.name));
+        auto function = findFunctionDependentOnServerTimeZone(projection.query_ast, columns);
+        if (!function)
+            function = findFunctionDependentOnServerTimeZone(projection.where_clause_ast, columns);
+        if (function)
+            return fmt::format("The projection {} has the function {}", backQuote(projection.name), backQuote(*function));
     }
 
     return {};

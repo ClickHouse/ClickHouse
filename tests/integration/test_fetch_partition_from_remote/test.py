@@ -89,22 +89,52 @@ def test_partition_key_in_the_time_zone_of_the_server(start_cluster):
         "SELECT _partition_id, count() FROM events_new_york GROUP BY ALL ORDER BY ALL"
     ) == "202611\t4003\n"
 
-    # A string becomes a moment in the time zone of the server as well: the partition is the one of the destination table,
-    # and a condition on the partition key finds the row.
-    for node in (source, destination):
-        node.query(
-            "CREATE TABLE strings (s String, x UInt64) ENGINE = MergeTree PARTITION BY toUnixTimestamp(s) ORDER BY x"
-        )
-    source.query("INSERT INTO strings VALUES ('2026-11-15 12:00:00', 1)")
-    destination.query(
-        "ALTER TABLE strings FETCH PARTITION ALL FROM remote('source', default.strings)"
-    )
-    assert destination.query(
-        "SELECT _partition_id = toString(toUnixTimestamp(s)) FROM strings"
-    ) == "1\n"
-    assert destination.query(
-        "SELECT count() FROM strings WHERE toUnixTimestamp(s) = toUnixTimestamp('2026-11-15 12:00:00')"
-    ) == "1\n"
+
+def test_partition_key_with_hidden_time_zone(start_cluster):
+    """
+    A function can take the time zone of the server for an argument that is not a `DateTime`, in a constant
+    expression that is calculated when the table is defined, and inside a lambda. The data part gets the partition
+    of the destination table in all these cases, so a condition on the partition key finds its row,
+    or it is refused if its partition in the destination table cannot be found.
+    """
+    for table, column, key, value, has_partition in (
+        ("of_string", "v String", "toUnixTimestamp(v)", "'2026-11-15 12:00:00'", True),
+        ("of_number", "v UInt64", "fromUnixTimestamp(v, '%Y%m%d')", "1796086800", True),
+        (
+            "of_constant",
+            "v UInt64",
+            "intDiv(v, toUnixTimestamp('2026-11-15 12:00:00'))",
+            "8973720000",
+            True,
+        ),
+        (
+            "of_lambda",
+            "v Array(String)",
+            "arraySum(arrayMap(s -> toUnixTimestamp(s), v))",
+            "['2026-11-15 12:00:00']",
+            False,
+        ),
+    ):
+        for node in (source, destination):
+            node.query(
+                f"CREATE TABLE {table} ({column}) ENGINE = MergeTree PARTITION BY {key} ORDER BY tuple()"
+            )
+        source.query(f"INSERT INTO {table} VALUES ({value})")
+        fetch = f"ALTER TABLE {table} FETCH PARTITION ALL FROM remote('source', default.{table})"
+
+        if not has_partition:
+            assert "cannot get a partition" in destination.query_and_get_error(fetch), table
+            assert destination.query(f"SELECT count() FROM {table}") == "0\n", table
+            continue
+
+        destination.query(fetch)
+
+        # The partition key has other values on the two servers.
+        partition = f"SELECT toString({key}) FROM {table}"
+        assert destination.query(partition) != source.query(partition), table
+        assert destination.query(
+            f"SELECT count() FROM {table} WHERE toString({key}) = ({partition})"
+        ) == "1\n", table
 
 
 def test_sorting_key_in_the_time_zone_of_the_server(start_cluster):
@@ -128,7 +158,7 @@ def test_sorting_key_in_the_time_zone_of_the_server(start_cluster):
     fetch = "ALTER TABLE {table} FETCH PARTITION ALL FROM remote('source', default.{table})"
 
     error = destination.query_and_get_error(fetch.format(table="sorted_by_date"))
-    assert "The sorting key of the source table can depend on the time zone of the server" in error
+    assert "The sorting key has the function `toDate`, which can depend on the time zone of the server" in error
     assert destination.query("SELECT count() FROM sorted_by_date") == "0\n"
 
     destination.query(fetch.format(table="sorted_by_date_of_new_york"))
@@ -148,11 +178,13 @@ def test_projection_in_the_time_zone_of_the_server(start_cluster):
             "projection_with_filter",
             "SELECT x, time WHERE toDate(time) = '2026-12-01' ORDER BY x",
         ),
+        # The function is in the expression of an `ALIAS` column.
+        ("projection_of_alias", "SELECT day, sum(x) GROUP BY day"),
         ("projection_of_columns", "SELECT x, max(time) GROUP BY x"),
     ):
         for node in (source, destination):
             node.query(
-                f"CREATE TABLE {table} (time DateTime, x UInt64, PROJECTION p ({projection})) "
+                f"CREATE TABLE {table} (time DateTime, day Date ALIAS toDate(time), x UInt64, PROJECTION p ({projection})) "
                 "ENGINE = MergeTree ORDER BY tuple()"
             )
         source.query(
@@ -161,9 +193,11 @@ def test_projection_in_the_time_zone_of_the_server(start_cluster):
 
     fetch = "ALTER TABLE {table} FETCH PARTITION ALL FROM remote('source', default.{table})"
 
-    error = destination.query_and_get_error(fetch.format(table="projection_with_filter"))
-    assert "The projection `p` of the source table can depend on the time zone of the server" in error
-    assert destination.query("SELECT count() FROM projection_with_filter") == "0\n"
+    for table in ("projection_with_filter", "projection_of_alias"):
+        error = destination.query_and_get_error(fetch.format(table=table))
+        assert "The projection `p` has the function" in error, table
+        assert "which can depend on the time zone of the server" in error, table
+        assert destination.query(f"SELECT count() FROM {table}") == "0\n", table
 
     destination.query(fetch.format(table="projection_of_columns"))
     query = "SELECT x, max(time) FROM projection_of_columns GROUP BY x ORDER BY x"

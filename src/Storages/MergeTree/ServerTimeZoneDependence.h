@@ -1,6 +1,9 @@
 #pragma once
 
+#include <Parsers/IAST_fwd.h>
 #include <base/types.h>
+
+#include <optional>
 
 
 class DateLUTImpl;
@@ -8,27 +11,36 @@ class DateLUTImpl;
 namespace DB
 {
 
-class ActionsDAG;
+class ColumnsDescription;
 struct StorageInMemoryMetadata;
 
 /** The data parts of a `MergeTree` table keep values that the table calculated: the partition of a part, the order
   * of its rows, its primary and secondary indices, its projections. A function that takes the time zone of the server,
-  * such as `toYYYYMM(time)` or `toDate(time)` of a `DateTime` without a time zone, gives other values on a server with
-  * another time zone, so a table of such a server cannot use what the part keeps, although both tables are defined
-  * with the same text. This is what tells if it is the case, when a table gets the data parts of a table of another
-  * server (`ALTER TABLE ... FETCH PARTITION ... FROM remote(...)`).
+  * such as `toYYYYMM(time)` of a `DateTime` without a time zone or `toUnixTimestamp(string)`, gives other values
+  * on a server with another time zone, so a table of such a server cannot use what the part keeps, although both tables
+  * are defined with the same text. This is what tells if it can be the case, when a table gets the data parts
+  * of a table of another server (`ALTER TABLE ... FETCH PARTITION ... FROM remote(...)`).
+  *
+  * Nothing tells which functions take the time zone of the server: a function can take it for an argument of any type
+  * (`fromUnixTimestamp(number, format)`), at the time when a constant expression is calculated, and inside a lambda.
+  * So the answer is conservative, and it is made of the definition as it is written, not of the calculated expression:
+  * every function can depend on the time zone, except
+  * - the functions of a short list that do not look at a calendar whatever their arguments are (arithmetic, hash
+  *   functions, conversions to numbers, a few functions of strings), and the aggregate functions of a short list;
+  * - a function that has a constant argument that names a time zone: `toYYYYMM(time, 'America/New_York')`.
+  * The arguments of these functions are looked at as well, and so is the expression of an `ALIAS` column
+  * that the definition mentions.
   */
 
-/** Whether the values of an expression can depend on the time zone of the server. They do if the expression has
-  * a function that converts between a moment and a calendar date or time and is not told a time zone, see the rules
-  * in the definition. The answer is conservative: `true` for some expressions that do not depend on it.
-  * A column of the type `DateTime` itself does not depend on it: it is a number of seconds since the epoch.
+/** The name of a function of `expression` that can depend on the time zone of the server, if there is one.
+  * `columns` are the columns of the table: the expression can mention its `ALIAS` columns.
   */
-[[nodiscard]] bool expressionDependsOnServerTimeZone(const ActionsDAG & actions);
+[[nodiscard]] std::optional<String> findFunctionDependentOnServerTimeZone(const ASTPtr & expression, const ColumnsDescription & columns);
 
 /** What of a table with the definition `metadata`, besides the partition key, can depend on the time zone of the server:
-  * "The sorting key", "The index `name`", "The projection `name`". An empty string if nothing does.
-  * The partition key is not looked at: a data part can get a partition of another table anew.
+  * "The sorting key has the function `toDate`", also for a secondary index and a projection.
+  * An empty string if nothing does. The partition key is not looked at: a data part can get a partition
+  * of another table anew.
   */
 [[nodiscard]] String findWhatDependsOnServerTimeZone(const StorageInMemoryMetadata & metadata);
 

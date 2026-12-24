@@ -50,7 +50,7 @@ String backupPathParent(std::string_view path)
     return String(path.substr(0, pos));
 }
 
-void validateFileNameFromBackup(const String & file_name, const String & field_name, const String & backup_name_for_logging)
+void validateFileNameFromBackup(std::string_view file_name, const String & field_name, const String & backup_name_for_logging)
 {
     /// `pathFromString`, not the `fs::path` constructor: the name is UTF-8, which on Windows the
     /// constructor would decode through the active code page.

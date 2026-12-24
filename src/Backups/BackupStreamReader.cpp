@@ -89,7 +89,8 @@ BackupStreamReader::BackupStreamReader(
         /// The names come from another server, and the restore makes paths on the local disks out of them.
         validateFileNameFromBackup(file.name, "name", backup_name_for_logging);
 
-        if (!index_by_name.emplace(file.name, i).second)
+        /// The key is the name in `files`, which is not changed from now on.
+        if (!index_by_name.emplace(std::string_view(file.name), i).second)
             throw Exception(
                 ErrorCodes::BACKUP_DAMAGED, "Backup {}: The file {} is listed twice", backup_name_for_logging, quoteString(file.name));
 
@@ -173,7 +174,7 @@ Strings BackupStreamReader::listFiles(const String & directory, bool recursive) 
 
     /// The names with their first position in the stream. The names of one directory follow each other
     /// in `index_by_name`, which is how a name is found to be there already.
-    std::vector<std::pair<size_t, std::string_view>> elements;
+    VectorWithMemoryTracking<std::pair<size_t, std::string_view>> elements;
 
     for (auto it = index_by_name.lower_bound(prefix); it != index_by_name.end(); ++it)
     {
@@ -317,7 +318,7 @@ void BackupStreamReader::keepNextFileAside() const
                 quoteString(file.name),
                 file.size);
 
-        LOG_TRACE(log, "Keeping file {} of {} bytes aside in a temporary file", file.name, file.size);
+        LOG_TRACE(log, "Keeping file {} of {} bytes aside in a temporary file", std::string_view(file.name), file.size);
 
         const size_t min_free_disk_space = context->getSettingsRef()[Setting::min_free_disk_space_for_temporary_data];
         auto temporary_file = std::make_unique<TemporaryDataRawFile>(temporary_data, file.size, min_free_disk_space);
@@ -356,7 +357,7 @@ std::unique_ptr<ReadBufferFromFileBase> BackupStreamReader::readFile(const Strin
     if (!file.size)
     {
         num_read_files.fetch_add(1, std::memory_order_relaxed);
-        return std::make_unique<ReadBufferFromOutsideMemoryFile>(file.name, std::string_view{});
+        return std::make_unique<ReadBufferFromOutsideMemoryFile>(String(file.name), std::string_view{});
     }
 
     std::lock_guard lock{mutex};
@@ -388,10 +389,10 @@ std::unique_ptr<ReadBufferFromFileBase> BackupStreamReader::readFile(const Strin
     num_read_bytes.fetch_add(file.size, std::memory_order_relaxed);
 
     if (state.location == Location::IN_MEMORY)
-        return std::make_unique<ReadBufferFromOwnMemoryFile>(file.name, state.contents);
+        return std::make_unique<ReadBufferFromOwnMemoryFile>(String(file.name), std::string_view(state.contents));
 
     return std::make_unique<ReadBufferFromTemporaryFileOfBackup>(
-        state.temporary_file, state.temporary_file->read(std::min<size_t>(file.size, DBMS_DEFAULT_BUFFER_SIZE)), file.name);
+        state.temporary_file, state.temporary_file->read(std::min<size_t>(file.size, DBMS_DEFAULT_BUFFER_SIZE)), String(file.name));
 }
 
 std::unique_ptr<ReadBufferFromFileBase> BackupStreamReader::readFile(const String & file_name, const SizeAndChecksum &) const
@@ -435,7 +436,7 @@ size_t BackupStreamReader::copyFileToDiskImpl(
         throw Exception(
             ErrorCodes::CANNOT_RESTORE_TO_NONENCRYPTED_DISK,
             "File {} is encrypted in the backup, it can be restored only to an encrypted disk",
-            file.name);
+            std::string_view(file.name));
 
     std::lock_guard lock{mutex};
     auto & state = states[index];
@@ -489,7 +490,8 @@ size_t BackupStreamReader::copyFileToDiskImpl(
             break;
         }
         case Location::GIVEN_AWAY:
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected location of file {} of backup {}", file.name, backup_name_for_logging);
+            throw Exception(
+                ErrorCodes::LOGICAL_ERROR, "Unexpected location of file {} of backup {}", std::string_view(file.name), backup_name_for_logging);
     }
 
     write_buffer->finalize();

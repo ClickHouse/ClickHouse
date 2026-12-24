@@ -39,6 +39,6 @@ String backupPathParent(std::string_view path);
 /// normalized and stays inside the backup. This prevents a corrupted or tampered backup from accessing files outside
 /// the intended directories during restore. `field_name` tells in the message what the name is.
 /// Throws `INSECURE_PATH` or `BACKUP_DAMAGED`.
-void validateFileNameFromBackup(const String & file_name, const String & field_name, const String & backup_name_for_logging);
+void validateFileNameFromBackup(std::string_view file_name, const String & field_name, const String & backup_name_for_logging);
 
 }

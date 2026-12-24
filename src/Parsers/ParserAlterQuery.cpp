@@ -2274,14 +2274,18 @@ Note that:
   or into a table without a partition key. The rules are the same as for [ATTACH PARTITION FROM](#attach-partition-from).
 - A function that converts between a moment and a calendar date or time takes the time zone of the server if nothing names
   another one: `toYYYYMM(time)` or `toDate(time)` of a `DateTime` without a time zone, `toDateTime(string)`, `toUnixTimestamp(string)`,
-  `toDate(number_of_seconds)`. If the two servers have different time zones, the same definition gives different values on them:
+  `fromUnixTimestamp(number, format)`. If the two servers have different time zones, the same definition gives different values on them.
+  The query does not know which functions do so, and it takes every function to depend on the time zone, except the arithmetic
+  and hash functions, the conversions to numbers, a few functions of strings, and the functions that have an argument
+  that names a time zone, like `toYYYYMM(time, 'America/New_York')`:
   - If the partition key has such a function, the query finds the partitions of the data parts anew, by the same rules:
     a data part with rows of two partitions of the destination table is refused. To keep the partitions of the source table,
     name its time zone in the partition key of the destination table: `toYYYYMM(time, 'America/New_York')`.
-  - If the sorting key or a secondary index has such a function, the query is refused:
-    the data parts are sorted and indexed by the values of the other server. Name the time zone in the functions
-    (`toDate(time, 'America/New_York')`) or in the type of the column (`DateTime('America/New_York')`) of both tables.
-  - A projection is refused if its query has any function besides the aggregate functions.
+  - If the sorting key, a secondary index or a projection has such a function, the query is refused:
+    the data parts are sorted, indexed and aggregated by the values of the other server. Name the time zone in the functions
+    of both tables, like `toDate(time, 'America/New_York')`, or set the same time zone for both servers.
+  - The TTL expressions are not looked at: a data part keeps the times when its rows expire as the source table has calculated them,
+    until the part is merged.
 - The setting `share_nested_offsets` must have the same value for both tables.
 - The data parts are transferred as the source table has them at the moment: the mutations and the lightweight updates that it has not finished are not applied to them.
 - The query isn't replicated, but the data it adds to a replicated table is: the other replicas download it from the replica that ran the query.

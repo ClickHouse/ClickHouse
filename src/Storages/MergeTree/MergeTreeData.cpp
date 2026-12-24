@@ -12641,8 +12641,9 @@ void MergeTreeData::restorePartsFromBackup(RestorerFromBackup & restorer, const 
 
         bool another_partition_key = !hasSamePartitionKey(*my_metadata, *metadata_in_backup);
 
-        /// A function of a `DateTime` without a time zone, such as `toYYYYMM(time)`, takes the time zone of the server,
-        /// so the same definition gives other values on a server with another time zone.
+        /// A function that takes the time zone of the server, such as `toYYYYMM(time)` of a `DateTime` without a time zone,
+        /// gives other values on a server with another time zone, although the definitions are the same.
+        /// See `ServerTimeZoneDependence.h` for what is taken to be such a function.
         const String & other_time_zone = restorer.getRestoreSettings().time_zone_of_another_table;
         const auto & my_time_zone = DateLUT::serverTimezoneInstance();
         if (!other_time_zone.empty() && !isSameTimeZone(other_time_zone, my_time_zone))
@@ -12650,24 +12651,25 @@ void MergeTreeData::restorePartsFromBackup(RestorerFromBackup & restorer, const 
             /// The data parts are sorted and indexed by the values of the other server: this table cannot read them.
             if (const String what = findWhatDependsOnServerTimeZone(*metadata_in_backup); !what.empty())
                 throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                    "{} of the source table can depend on the time zone of the server, which is {} for the source table "
+                    "{}, which can depend on the time zone of the server, and the time zone is {} for the source table "
                     "and {} for table {}: the data parts cannot be read with another time zone. "
-                    "Name the time zone in the types of the columns (`DateTime('{}')`) or in the functions "
-                    "(`toDate(time, '{}')`) of both tables",
-                    what, other_time_zone, my_time_zone.getTimeZone(), getStorageID().getNameForLogs(), other_time_zone, other_time_zone);
+                    "Name the time zone in the functions of both tables, like `toDate(time, '{}')`, "
+                    "or set the same time zone for both servers",
+                    what, other_time_zone, my_time_zone.getTimeZone(), getStorageID().getNameForLogs(), other_time_zone);
 
             /// The partition key gives other partitions: `toYYYYMM(time)` puts the last hours of a month into the next
             /// month there. The data parts get the partitions of this table, as they do for a different partition key,
             /// and a part with rows of two partitions cannot be attached.
-            if (!another_partition_key && my_metadata->hasPartitionKey()
-                && expressionDependsOnServerTimeZone(my_metadata->getPartitionKey().expression->getActionsDAG()))
+            const auto function = findFunctionDependentOnServerTimeZone(my_metadata->getPartitionKeyAST(), my_metadata->getColumns());
+            if (!another_partition_key && function)
             {
                 another_partition_key = true;
                 note_about_another_partition_key = fmt::format(
-                    "The data parts need a partition of table {}, because its partition key takes the time zone of the server, "
-                    "which is {} here and {} for the source table. To attach the data with the partitions of the source table, "
-                    "name the time zone in the partition key of this table, for example `toYYYYMM(time, '{}')`",
-                    getStorageID().getNameForLogs(), my_time_zone.getTimeZone(), other_time_zone, other_time_zone);
+                    "The data parts need a partition of table {}, because its partition key has the function {}, which can "
+                    "depend on the time zone of the server, and the time zone is {} here and {} for the source table. "
+                    "To attach the data with the partitions of the source table, name the time zone in the partition key "
+                    "of this table, like `toYYYYMM(time, '{}')`",
+                    getStorageID().getNameForLogs(), backQuote(*function), my_time_zone.getTimeZone(), other_time_zone, other_time_zone);
             }
         }
 

@@ -3,13 +3,15 @@
 #include <Backups/BackupStreamFormat.h>
 #include <Backups/IBackup.h>
 #include <Common/Logger_fwd.h>
+#include <Common/MapWithMemoryTracking.h>
+#include <Common/StringWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Interpreters/Context_fwd.h>
 
 #include <atomic>
-#include <map>
 #include <mutex>
 #include <optional>
-#include <vector>
+#include <string_view>
 
 
 namespace DB
@@ -94,7 +96,7 @@ private:
     struct FileState
     {
         Location location = Location::NOT_RECEIVED;
-        String contents;
+        StringWithMemoryTracking contents;
         std::shared_ptr<const TemporaryDataRawFile> temporary_file;
     };
 
@@ -128,9 +130,12 @@ private:
     UUID uuid;
     String backup_id;
     time_t timestamp = 0;
-    std::vector<BackupStreamFormat::File> files; /// In the order of the header.
-    std::map<String, size_t> index_by_name; /// Ordered alphabetically, see `listFiles`.
-    std::map<SizeAndChecksum, size_t> index_by_size_and_checksum; /// The first of the files with such contents.
+    /// What is made of the list of the files and of their contents is in the containers that refuse to grow beyond
+    /// the memory limit of the query: the other server decides how much it sends.
+    VectorWithMemoryTracking<BackupStreamFormat::File> files; /// In the order of the header.
+    /// Ordered alphabetically, see `listFiles`. The names are the ones in `files`.
+    MapWithMemoryTracking<std::string_view, size_t> index_by_name;
+    MapWithMemoryTracking<SizeAndChecksum, size_t> index_by_size_and_checksum; /// The first of the files with such contents.
     UInt64 total_size = 0;
     size_t num_files_with_contents = 0;
 
@@ -139,7 +144,7 @@ private:
 
     mutable std::mutex mutex;
     mutable std::unique_ptr<ReadBuffer> in TSA_GUARDED_BY(mutex);
-    mutable std::vector<FileState> states TSA_GUARDED_BY(mutex);
+    mutable VectorWithMemoryTracking<FileState> states TSA_GUARDED_BY(mutex);
     /// The file whose name has been read from the stream, and whose contents have not.
     mutable std::optional<size_t> next_file_in_stream TSA_GUARDED_BY(mutex);
     mutable size_t num_files_left_in_stream TSA_GUARDED_BY(mutex) = 0;

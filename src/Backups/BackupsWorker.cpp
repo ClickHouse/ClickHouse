@@ -1915,7 +1915,9 @@ BackupStatus BackupsWorker::waitForBackupToClient(const OperationID & backup_id,
     SCOPE_EXIT(
     {
         std::lock_guard infos_lock{infos_mutex};
-        infos.erase(backup_id);
+        /// `waitAll` and `cancelAll` look for the operations by the IDs that they have taken before.
+        if (!num_holders_of_unfinished_operations)
+            infos.erase(backup_id);
     });
 
     const auto send_to_client = query_context->getClientBinaryDataCallback();
@@ -2022,7 +2024,13 @@ void BackupsWorker::waitAll()
     {
         std::lock_guard lock{infos_mutex};
         current_operations = getUnfinishedOperations();
+        ++num_holders_of_unfinished_operations;
     }
+    SCOPE_EXIT(
+    {
+        std::lock_guard lock{infos_mutex};
+        --num_holders_of_unfinished_operations;
+    });
 
     if (current_operations.empty())
         return;
@@ -2071,7 +2079,13 @@ bool BackupsWorker::cancelAll(bool wait_, std::optional<TimePoint> deadline)
     {
         std::lock_guard lock{infos_mutex};
         current_operations = getUnfinishedOperations();
+        ++num_holders_of_unfinished_operations;
     }
+    SCOPE_EXIT(
+    {
+        std::lock_guard lock{infos_mutex};
+        --num_holders_of_unfinished_operations;
+    });
 
     if (current_operations.empty())
         return true;

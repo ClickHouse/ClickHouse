@@ -2,6 +2,11 @@
 
 #include <Backups/BackupStreamFormat.h>
 #include <Backups/BackupStreamReader.h>
+#include <Common/CurrentMemoryTracker.h>
+#include <Common/CurrentThread.h>
+#include <Common/MemoryTracker.h>
+#include <Common/ThreadStatus.h>
+#include <Common/scope_guard_safe.h>
 #include <Common/tests/gtest_global_context.h>
 #include <Core/Defines.h>
 #include <Disks/DiskLocal.h>
@@ -24,6 +29,7 @@ namespace DB::ErrorCodes
     extern const int BACKUP_ENTRY_NOT_FOUND;
     extern const int BACKUP_VERSION_NOT_SUPPORTED;
     extern const int INSECURE_PATH;
+    extern const int MEMORY_LIMIT_EXCEEDED;
 }
 
 namespace
@@ -42,7 +48,8 @@ String makeStream(const std::vector<TestFile> & files, const std::vector<size_t>
     header.backup_uuid = UUIDHelpers::generateV4();
     header.timestamp = 1;
     for (const auto & file : files)
-        header.files.push_back(BackupStreamFormat::File{.name = file.name, .size = file.contents.size()});
+        header.files.push_back(
+            BackupStreamFormat::File{.name = StringWithMemoryTracking(std::string_view(file.name)), .size = file.contents.size()});
 
     WriteBufferFromOwnString out;
     BackupStreamFormat::writeHeader(header, out);
@@ -347,7 +354,10 @@ TEST_F(BackupStreamTest, SizesOfFilesAreChecked)
     {
         BackupStreamFormat::Header header;
         for (size_t i = 0; i != sizes.size(); ++i)
-            header.files.push_back(BackupStreamFormat::File{.name = "data/db/table/all_1_1_0/file" + std::to_string(i), .size = sizes[i]});
+        {
+            const String name = "data/db/table/all_1_1_0/file" + std::to_string(i);
+            header.files.push_back(BackupStreamFormat::File{.name = StringWithMemoryTracking(std::string_view(name)), .size = sizes[i]});
+        }
 
         WriteBufferFromOwnString out;
         BackupStreamFormat::writeHeader(header, out);
@@ -357,6 +367,75 @@ TEST_F(BackupStreamTest, SizesOfFilesAreChecked)
     expectError(ErrorCodes::BACKUP_DAMAGED, [&] { open(stream_with_sizes({1ULL << 63})); });
     expectError(ErrorCodes::BACKUP_DAMAGED, [&] { open(stream_with_sizes({std::numeric_limits<UInt64>::max()})); });
     expectError(ErrorCodes::BACKUP_DAMAGED, [&] { open(stream_with_sizes({1ULL << 61, 1ULL << 61, 1ULL << 61})); });
+}
+
+TEST_F(BackupStreamTest, ListOfFilesIsUnderTheMemoryLimit)
+{
+    /// The other server decides how long the list of the files is. Here it is about 10 MiB of names of empty files,
+    /// while the query is allowed 1 MiB: the reader must stop at the limit, not keep the whole list.
+    String stream;
+    {
+        BackupStreamFormat::Header header;
+        const String long_name(500, 'x');
+        for (size_t i = 0; i != 20000; ++i)
+        {
+            const String name = "data/db/table/all_1_1_0/" + std::to_string(i) + "_" + long_name;
+            header.files.push_back(BackupStreamFormat::File{.name = StringWithMemoryTracking(std::string_view(name))});
+        }
+
+        WriteBufferFromOwnString out;
+        BackupStreamFormat::writeHeader(header, out);
+        BackupStreamFormat::writeEndMarker(out);
+        stream = out.str();
+    }
+
+    /// Without the limit it is a backup like any other.
+    EXPECT_EQ(open(stream)->getNumFiles(), 20000u);
+
+    MainThreadStatus::getInstance();
+    auto & thread_tracker = CurrentThread::get().memory_tracker;
+
+    const Int64 saved_untracked_limit = CurrentThread::get().untracked_memory_limit;
+    const Int64 saved_thread_hard_limit = thread_tracker.getHardLimit();
+    const Int64 saved_total_hard_limit = total_memory_tracker.getHardLimit();
+
+    auto lift_limits = [&]
+    {
+        total_memory_tracker.setHardLimit(saved_total_hard_limit);
+        thread_tracker.setHardLimit(saved_thread_hard_limit);
+        CurrentThread::get().untracked_memory_limit = saved_untracked_limit;
+    };
+    SCOPE_EXIT_SAFE(lift_limits());
+
+    /// The buffer does not copy the stream, so nothing but the reader allocates under the limit.
+    auto in = std::make_unique<ReadBufferFromString>(stream);
+
+    CurrentThread::get().untracked_memory_limit = 0;
+    CurrentThread::flushUntrackedMemory();
+    total_memory_tracker.resetCounters();
+    thread_tracker.resetCounters();
+    total_memory_tracker.setHardLimit(1 << 20);
+    thread_tracker.setHardLimit(1 << 20);
+
+    bool thrown = false;
+    int code = 0;
+    try
+    {
+        BackupStreamReader backup("test", std::move(in), getContext().context);
+    }
+    catch (const Exception & e)
+    {
+        thrown = true;
+        code = e.code();
+    }
+
+    /// How much the reader has taken before it was stopped: the list was not read to its end.
+    const Int64 peak = thread_tracker.getPeak();
+    lift_limits();
+
+    ASSERT_TRUE(thrown) << "the list of the files was expected not to fit the memory limit";
+    EXPECT_EQ(code, ErrorCodes::MEMORY_LIMIT_EXCEEDED);
+    EXPECT_LT(peak, 4 << 20);
 }
 
 TEST_F(BackupStreamTest, NotABackup)

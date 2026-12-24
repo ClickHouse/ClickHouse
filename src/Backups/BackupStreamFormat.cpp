@@ -84,7 +84,7 @@ Header readHeader(ReadBuffer & in, const String & backup_name_for_logging)
                 ErrorCodes::BACKUP_VERSION_NOT_SUPPORTED,
                 "Backup {}: The file {} has unknown flags {} in the stream",
                 backup_name_for_logging,
-                file.name,
+                std::string_view(file.name),
                 static_cast<UInt32>(flags));
         file.encrypted_by_disk = flags & ENCRYPTED_BY_DISK;
 
