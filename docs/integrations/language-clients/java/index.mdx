@@ -230,4 +230,4 @@ Set these loggers in the logging configuration of the application. A level set e
 | `org.apache.hc.client5.http.headers`<br/>`com.clickhouse.shaded.org.apache.hc.client5.http.headers`<br/>`com.clickhouse.client.internal.org.apache.hc.client5.http.headers` | `INFO` or higher; never `DEBUG` in production | Apache HttpClient header logger, under its plain name and its names in the shaded artifacts. At `DEBUG`, it writes all request and response headers, including the credentials in `Authorization` and `X-ClickHouse-Key` (see [HTTP wire logs](#http-wire-logs)). |
 | `org.apache.hc.client5.http.wire` | No need to set it | Apache HttpClient wire logger. The client never writes to it, at any level (see [HTTP wire logs](#http-wire-logs)). |
 
-[Changelog](https://github.com/ClickHouse/clickhouse-java/blob/main/CHANGELOG.md)
+[Changelog](https://github.com/ClickHouse/clickhouse-java/releases)
