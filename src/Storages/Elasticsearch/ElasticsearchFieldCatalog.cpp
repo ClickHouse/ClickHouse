@@ -78,6 +78,7 @@ void collectMappingStructure(const Poco::JSON::Object::Ptr & mapping, MappingStr
 {
     auto type_field = mapping->optValue<String>("type", "");
 
+    /// Elasticsearch indexes `nested` objects as separate hidden documents, so a usual query does not find their fields.
     if (!prefix.empty() && type_field == "nested")
     {
         mapping_structure.excluded_prefixes.push_back(prefix);
@@ -158,6 +159,8 @@ std::optional<ElasticsearchFieldInfo> tryBuildFieldInfo(
     const String & path,
     const Poco::JSON::Object::Ptr & field_parameters)
 {
+    /// A multi-field is not in `_source`, so ClickHouse reads it as a missing field.
+    /// A runtime field hides the mapped field with the same name.
     if (mapping_structure.multi_field_names.contains(path) || mapping_structure.runtime_names.contains(path))
         return std::nullopt;
 
@@ -220,6 +223,7 @@ std::optional<ElasticsearchFieldInfo> tryBuildFieldInfo(
     if (!ignore_above.isEmpty())
     {
         auto value = ignore_above.convert<UInt64>();
+        /// The default value means that there is no limit.
         if (value != static_cast<UInt64>(std::numeric_limits<Int32>::max()))
             field_info.ignore_above = value;
     }
@@ -319,6 +323,8 @@ ElasticsearchFieldCatalog fetchElasticsearchFieldCatalog(const ElasticsearchTran
     String path_for_mapping = fmt::format("/{}/_mapping", encoded_index);
     String path_for_mapping_with_fields = fmt::format("/{}/_mapping/field/*?include_defaults=true", encoded_index);
 
+    /// We need both responses: only `_mapping` shows which objects are `nested` and which fields are runtime,
+    /// and only `_mapping/field` returns the parameters that are not set explicitly, such as `ignore_malformed`.
     auto mapping_with_fields = readElasticsearchJSONObject(*transport.sendRequest(Poco::Net::HTTPRequest::HTTP_GET, path_for_mapping_with_fields, ""));
     auto mapping = readElasticsearchJSONObject(*transport.sendRequest(Poco::Net::HTTPRequest::HTTP_GET, path_for_mapping, ""));
 

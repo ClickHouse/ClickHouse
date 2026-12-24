@@ -690,6 +690,7 @@ Poco::JSON::Object::Ptr buildValueQuery(const Predicate & predicate, const Vecto
 Poco::JSON::Object::Ptr buildDateQuery(
     const Predicate & predicate, const VectorWithMemoryTracking<Poco::Dynamic::Var> & values, const IDataType & type, const String & es_query_path)
 {
+    /// See "Date precision" in the comment to `translateFilter`.
     const Int64 unit = dateUnitMillis(type);
     const auto * comparison = std::get_if<ComparisonAtom>(&predicate);
 
@@ -778,6 +779,7 @@ TranslatedConjunct translateAtom(const ActionsDAG::Node * node, const Elasticsea
     if (!kind || (*kind == ValueKind::Date && !es_field_info.standard_date_format))
         return {.status = TranslatedConjunct::Status::NotAvailable};
 
+    /// See "Time zone" and "Date range" in the comment to `translateFilter`.
     if (*kind == ValueKind::Date && field_ref.read_from_dynamic
         && (!isUTC(DateLUT::instance()) || (!isDateTime64(field_ref.type) && !isDate32(field_ref.type))))
         return {.status = TranslatedConjunct::Status::NotAvailable};
@@ -785,6 +787,7 @@ TranslatedConjunct translateAtom(const ActionsDAG::Node * node, const Elasticsea
     Poco::JSON::Object::Ptr query;
     if (std::holds_alternative<IsNotNullAtom>(predicate))
     {
+        /// See "Missing value", "Conversion" and "Unindexed value" in the comment to `translateFilter`.
         if (field_ref.missing_is_default || !field_ref.read_without_conversion || es_field_info.ignore_above.has_value())
             return {.status = TranslatedConjunct::Status::NotAvailable};
 

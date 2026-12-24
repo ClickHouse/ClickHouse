@@ -21,6 +21,9 @@ struct ElasticsearchFieldInfo
     bool operator==(const ElasticsearchFieldInfo &) const = default;
 };
 
+/// Not all fields of an index, but only those that a filter can be translated for, by their path in `_source`.
+/// A field that is not here (`nested`, runtime, not indexed, with a normalizer, ...) is never used in a filter.
+/// If a pattern matches several indices, only the fields with the same properties in all of them are kept.
 using ElasticsearchFieldCatalog = UnorderedMapWithMemoryTracking<String, ElasticsearchFieldInfo>;
 
 ElasticsearchFieldCatalog fetchElasticsearchFieldCatalog(const ElasticsearchTransport & transport, const String & index);
