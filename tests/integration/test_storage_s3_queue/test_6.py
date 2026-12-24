@@ -325,7 +325,13 @@ def test_ordered_quoted_hive_checkpoint(started_cluster, engine_name, mode):
         table,
         "ordered",
         root,
-        additional_settings={"keeper_path": keeper, "processing_threads_num": 1, "buckets": 1},
+        additional_settings={
+            "keeper_path": keeper,
+            "processing_threads_num": 1,
+            "buckets": 1,
+            # Checkpoint partitioning alone does not populate p from the path.
+            "use_hive_partitioning": True,
+        },
         engine_name=engine_name,
         hive_partitioning_path="p=*/",
         hive_partitioning_columns="p String",
