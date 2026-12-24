@@ -1,5 +1,5 @@
 {
-  "_comment": "Registry of the Ephyra harnesses run by ci/jobs/ephyra_job.py. `server` is the harness's default server number (HTTP 18100+N, TCP 19100+N); `paths` are the source paths whose change selects the harness in a pull request when coverage data cannot (regexes matched against the changed file paths).",
+  "_comment": "Registry of the Ephyra harnesses run by ci/jobs/ephyra_job.py. `server` is the harness's default server number (HTTP 18100+N, TCP 19100+N); `paths` are the source paths whose change selects the harness in a pull request when coverage data cannot (regexes matched against the changed file paths). Optional: `extra_servers`, the other servers a multi-server harness starts (stopped by the job at the end); `cross_version: false` when the newest previous public release cannot be the harness's previous version.",
   "harnesses": [
     {"name": "p01_tlp", "server": 1, "paths": ["^src/(Analyzer|Planner|Interpreters/(ExpressionAnalyzer|TreeRewriter)|Functions/(FunctionsLogical|if|multiIf|isNull|coalesce))", "^src/Processors/QueryPlan/Optimizations/"]},
     {"name": "p02_norec", "server": 2, "paths": ["^src/Storages/MergeTree/(KeyCondition|MergeTreeIndex|MergeTreeDataSelectExecutor|PK)", "^src/Processors/QueryPlan/Optimizations/(filterPushDown|optimizePrewhere|optimizeUseProjections)", "^src/Analyzer/Passes/"]},

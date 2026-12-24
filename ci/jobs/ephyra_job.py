@@ -259,6 +259,10 @@ def run_harness(h, mode, budget, seed, base_env, binaries):
     out = OUTPUT_DIR / name
     out.mkdir(parents=True, exist_ok=True)
     env = {**base_env, "CH_SERVER": str(server)}
+    if not h.get("cross_version", True):
+        # The previous public release cannot stand in for this harness's previous version (the
+        # Cloud harnesses need a Cloud build), so its cross-version property is off.
+        env.pop("CLICKHOUSE_PREV_BIN", None)
     if mode == "coverage":
         env["CLICKHOUSE_COVERAGE_TEST_NAME"] = COVERAGE_TEST_PREFIX + name
     record = {"name": name, "server": server, "seed": seed, "out": out, "error": ""}
