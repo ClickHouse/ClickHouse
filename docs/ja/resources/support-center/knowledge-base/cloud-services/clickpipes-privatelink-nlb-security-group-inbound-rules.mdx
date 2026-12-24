@@ -1,0 +1,73 @@
+---
+title: 'NLB のターゲットが正常なのに ClickPipes が AWS PrivateLink 経由でタイムアウトする'
+sidebarTitle: 'NLB が正常なのに ClickPipes の PrivateLink 接続がタイムアウトする'
+slug: /resources/support-center/knowledge-base/cloud-services/clickpipes-privatelink-nlb-security-group-inbound-rules
+description: 'VPC エンドポイントサービスの背後にある Network Load Balancer にセキュリティグループが設定されていると、AWS のヘルスチェックがすべて正常でも ClickPipes のトラフィックが破棄されることがあります。その確認方法と対処方法を説明します。'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Managing Cloud', 'Data Ingestion', 'Troubleshooting']
+keywords: ['ClickPipes', 'AWS PrivateLink', 'Network Load Balancer', 'security group', 'VPC endpoint service', 'reverse private endpoint', 'timeout']
+---
+
+[VPC エンドポイントサービス](/ja/integrations/clickpipes/networking/aws-privatelink#vpc-endpoint-service)経由で接続する ClickPipe が Kafka ブローカーやデータベースに到達できない場合は、リバースプライベートエンドポイントが Ready 状態で、Network Load Balancer (NLB) のターゲットがすべて正常であっても、NLB にセキュリティグループがアタッチされていないか確認してください。セキュリティグループが設定されたロードバランサーは、デフォルトで AWS PrivateLink トラフィックにもインバウンドルールを適用します。しかし、通常これらのルールは ClickPipes のクライアントに一致しません。該当するロードバランサーで、PrivateLink トラフィックに対するインバウンドルールの適用を無効にしてください。
+
+この問題が該当するのは、データソースの前段に NLB を配置する VPC エンドポイントサービス方式のみです。VPC リソース方式および MSK マルチ VPC 方式では、お客様が管理するロードバランサーは使用しません。
+
+## 症状 {#symptoms}
+
+* ClickPipe のセットアップの接続ステップが、長時間待機した後にタイムアウトで失敗します。
+* ClickHouse Cloud コンソールでは、リバースプライベートエンドポイントのステータスが `Ready` と表示されています。
+* AWS 側では、エンドポイント接続が承認済みで、エンドポイントサービスも利用可能な状態であり、NLB のターゲットグループ内のすべてのターゲットが正常です。
+* 接続試行がブローカーにもデータベースにも届いていません。
+
+接続拒否や TLS エラーではなくタイムアウトになるということは、パケットが経路上のどこかで破棄されていることを示しています。
+
+## ヘルスチェックが正常のままになる理由 {#why-the-health-checks-stay-green}
+
+[Network Load Balancer のセキュリティグループ](https://docs.aws.amazon.com/elasticloadbalancing/latest/network/load-balancer-security-groups.html)について文書化されている 2 つの特性が、ここで重なり合っています。
+
+* ヘルスチェックにはセキュリティグループのアウトバウンドルールが適用されますが、インバウンドルールは適用されません。ターゲットが正常と表示されても、それはロードバランサーがターゲットに到達できることを示すにすぎず、クライアントのトラフィックが受け入れられるかどうかは何もわかりません。
+* PrivateLink トラフィックにインバウンドルールが適用される場合、ルールはエンドポイントのネットワークインターフェースではなく、クライアントのプライベートIPアドレスに対して評価されます。ClickPipes はリバースプライベートエンドポイントを自社の VPC 内に作成するため、クライアントのアドレスはお客様のアドレスではありません。そのため、お客様の VPC の範囲やお客様自身のセキュリティグループを許可するルールには一致しません。
+
+セキュリティグループは、どのルールでも許可されていないパケットを応答なしに破棄するため、クライアントはタイムアウトになるまで待ち続けることになります。
+
+## 原因を確認する {#confirm-the-cause}
+
+ロードバランサーにセキュリティグループが設定されているかどうか、また PrivateLink トラフィックにそのインバウンドルールが適用されるかどうかを確認します。
+
+```bash
+aws elbv2 describe-load-balancers \
+    --load-balancer-arns <LOAD_BALANCER_ARN> \
+    --query 'LoadBalancers[].[SecurityGroups, EnforceSecurityGroupInboundRulesOnPrivateLinkTraffic]'
+```
+
+ロードバランサーにセキュリティグループが設定されていない場合、原因は別にあります。セキュリティグループが設定されており、その適用設定が `on` の場合は、ClickPipe の接続ステップを再実行し、ロードバランサーの CloudWatch メトリクスのうち、名前が `SecurityGroupBlockedFlowCount_Inbound` で始まるものを確認してください。これらのメトリクスは、ロードバランサーのセキュリティグループのインバウンドルールによって拒否されたフローの数を示します。ブロックされたトラフィックは、ロードバランサーのその他のメトリクスには反映されません。
+
+AWS はこれらの[メトリクス](https://docs.aws.amazon.com/elasticloadbalancing/latest/network/load-balancer-cloudwatch-metrics.html)を、個々のクライアント単位ではなく、ロードバランサーおよびそのアベイラビリティゾーン単位で報告します。テスト中にロードバランサー経由で接続を確立するクライアントが ClickPipe だけであれば、値が 0 を上回っていることで原因を確定できます。他のクライアントも同じロードバランサーを使用している場合は、拒否されたフローがそれらのクライアントのものである可能性があります。そのため、値が 0 を上回っていても、それは手がかり (ヒント) にすぎず、原因の証明にはなりません。
+
+## 対処方法 {#fix}
+
+AWS コンソールまたは AWS CLI で、ロードバランサーのオプション **Enforce inbound rules on PrivateLink traffic** を無効にします。
+
+```bash
+aws elbv2 set-security-groups \
+    --load-balancer-arn <LOAD_BALANCER_ARN> \
+    --security-groups <SECURITY_GROUP_IDS> \
+    --enforce-security-group-inbound-rules-on-private-link-traffic off
+```
+
+このコマンドでは `--security-groups` の指定が必須です。既存の設定を変更しないよう、現在アタッチ済みのセキュリティグループ (最初のコマンドで表示されます) を指定してください。
+
+ロードバランサーをコードで管理している場合、同じスイッチは Terraform ではロードバランサーリソースの `enforce_security_group_inbound_rules_on_private_link_traffic` 引数、CloudFormation では `EnforceSecurityGroupInboundRulesOnPrivateLinkTraffic` プロパティに相当します。これを `off` に設定してください。
+
+その後、ClickPipe の接続ステップをもう一度実行します。それでもタイムアウトする場合は、セキュリティグループが原因ではないか、ほかにも原因があります。[関連ページ](#related-pages) に記載されているセットアップガイドの他のステップを確認してください。
+
+このオプションは個々のエンドポイント接続ではなく、ロードバランサー単位で適用されます。`off` にすると、PrivateLink 経由でこのロードバランサーに到達するトラフィックは、ClickPipes からかエンドポイントサービスの他のコンシューマーからかを問わず、一切インバウンドルールでフィルタされなくなります。ロードバランサーを他のコンシューマーと共有しており、それらのトラフィックをインバウンドルールで制御している場合は、ClickPipes 専用のロードバランサーとエンドポイントサービスを別途用意することを検討してください。
+
+PrivateLink を経由しないトラフィックには、セキュリティグループのインバウンドルールが引き続き適用されます。また、エンドポイントサービス経由のアクセスは、ClickPipes のアカウントを追加した許可されたプリンシパルによって引き続き制限されます。エンドポイントサービスで接続リクエストの承認を必須にしている場合は、その承認による制限も引き続き適用されます。
+
+## 関連ページ {#related-pages}
+
+* [ClickPipes 向け AWS PrivateLink](/ja/integrations/clickpipes/networking/aws-privatelink): サポートされている方式と、リバースプライベートエンドポイントの作成方法について説明しています。
+* [AWS PrivateLink を使用して ClickPipes 向けにプライベート RDS を公開する設定](/ja/resources/support-center/knowledge-base/cloud-services/aws-privatelink-setup-for-clickpipes) および [MSK クラスター向け AWS PrivateLink VPC エンドポイントサービス](/ja/resources/support-center/knowledge-base/cloud-services/aws-privatelink-vpc-endpoint-service-for-msk-cluster): この設定を手順の 1 つとして含むセットアップガイドです。
+* [カスタムプライベート DNS](/ja/integrations/clickpipes/networking/aws-privatelink#custom-private-dns): Kafka では、クラスターがアドバタイズするブローカーのホスト名がリバースプライベートエンドポイントに名前解決される必要があります。正しく名前解決されないホスト名がある場合、それもまた接続失敗の原因となります。
