@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # A tuple or a map as a dictionary source parameter value is refused when the definition is stated (see
 # `05313_dictionary_source_parameter_collection_value`), but a dictionary whose stored definition already holds
-# one still has to load at startup and attach: a short `ATTACH` evaluates a stored `tuple(...)` again, and a map
-# is stored as an array.
+# one still has to load at startup, attach and restore from a backup: a short `ATTACH` and a `RESTORE` evaluate a
+# stored `tuple(...)` again, and a map is stored as an array.
 #
 # `clickhouse-local` over a prepared data directory is how the stored metadata is obtained here: the dictionary
 # is created with a string, its stored definition is then edited into the form a server without this check
@@ -42,6 +42,13 @@ SELECT count() FROM system.tables WHERE database = 'db' AND name = 'd' AND posit
 DETACH DICTIONARY db.m;
 ATTACH DICTIONARY db.m;
 SELECT count() FROM system.tables WHERE database = 'db' AND name = 'm';
+"
+
+echo '--- the stored definition is restored from a backup into another database ---'
+$CLICKHOUSE_LOCAL --path "${WORKING_DIR}" -q "
+BACKUP DATABASE db TO Memory('b') FORMAT Null;
+RESTORE DATABASE db AS db_restored FROM Memory('b') FORMAT Null;
+SELECT name, position(create_table_query, 'tuple(') > 0 FROM system.tables WHERE database = 'db_restored' ORDER BY name;
 "
 
 echo '--- the same value stated in a new definition is refused ---'
