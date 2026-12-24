@@ -212,6 +212,7 @@
 #if USE_NURAFT
 #    include <Coordination/FourLetterCommand.h>
 #    include <Coordination/KeeperAsynchronousMetrics.h>
+#    include <Coordination/KeeperStateManager.h>
 #    include <Server/KeeperTCPHandlerFactory.h>
 #endif
 
@@ -2888,6 +2889,12 @@ try
             /// The same for a `remote_servers` replica host, read from the file-only config like `setClustersConfig` below:
             /// found there, it would leave neither the old clusters nor the new ones, and a retry of the same file would be skipped.
             Clusters::validateHosts(*loaded_config);
+#if USE_NURAFT
+            /// The same for a Keeper raft `hostname`, read from the config `updateKeeperConfiguration` below gets: it is not
+            /// a client host unless `keeper_server` is the selected ZooKeeper config, so `validateZooKeeperConfig` may skip it.
+            if (reload_config->has("keeper_server"))
+                KeeperStateManager::validateHosts(*reload_config);
+#endif
 
             /// Parsed BEFORE config().replace below, for the same reason as above.
             auto new_connection_config = Context::parseServerConnectionConfig(*reload_config);

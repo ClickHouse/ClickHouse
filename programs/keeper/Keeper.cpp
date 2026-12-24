@@ -39,6 +39,7 @@
 #include <Coordination/KeeperContext.h>
 #include <Coordination/FourLetterCommand.h>
 #include <Coordination/KeeperAsynchronousMetrics.h>
+#include <Coordination/KeeperStateManager.h>
 
 #include <Server/HTTP/HTTPServer.h>
 #include <Server/HTTPHandlerFactory.h>
@@ -660,6 +661,10 @@ try
         unused_event,
         [&](ConfigurationPtr loaded_config, bool /* initial_loading */)
         {
+            /// Before `config().replace`: `ConfigReloader` does not roll back, and `updateKeeperConfiguration` throws on such a host.
+            if (loaded_config->has("keeper_server"))
+                KeeperStateManager::validateHosts(*loaded_config);
+
             config().replace("default", loaded_config, PRIO_DEFAULT, true);
 
             updateLevels(config(), logger());

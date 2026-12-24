@@ -152,6 +152,16 @@ ReadAheadSettings buildReadAheadSettings(const KeeperContextPtr & keeper_context
 
 }
 
+void KeeperStateManager::validateHosts(const Poco::Util::AbstractConfiguration & config, const std::string & config_prefix)
+{
+    /// Walks the keys as `parseServersConfiguration` does; any other error is left to it.
+    Poco::Util::AbstractConfiguration::Keys keys;
+    config.keys(config_prefix + ".raft_configuration", keys);
+    for (const auto & server_key : keys)
+        if (startsWith(server_key, "server"))
+            getHostFromConfig(config, config_prefix + ".raft_configuration." + server_key + ".hostname");
+}
+
 /// this function is quite long because it contains a lot of sanity checks in config:
 /// 1. No duplicate endpoints
 /// 2. No "localhost" or "127.0.0.1" or another local addresses mixed with normal addresses
