@@ -8,7 +8,7 @@ CREATE TABLE ts ENGINE = TimeSeries;
 
 -- The tags table is much bigger than the other inner tables, which are truncated before it.
 INSERT INTO ts (metric_name, tags, samples)
-SELECT 'm', map('host', randomPrintableASCII(1000)), [(toDateTime64('2026-12-22 00:00:00', 3), 1.)]
+SELECT 'm', map('host', randomPrintableASCII(1000)), [(toDateTime64(now(), 3), 1.)]
 FROM numbers(1000);
 
 SELECT splitByChar('.', name)[3] AS inner, total_rows FROM system.tables
