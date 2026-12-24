@@ -65,7 +65,7 @@ OPTIMIZE TABLE t_ttl_nested_not_shared FINAL;
 SELECT 'not shared', * FROM t_ttl_nested_not_shared ORDER BY k, d;
 DROP TABLE t_ttl_nested_not_shared;
 
--- A member that no source part stores is not written by the merge.
+-- A member that no source part stores is read with the shared sizes, so a SET of it keeps the sizes equal.
 DROP TABLE IF EXISTS t_ttl_nested_absent;
 CREATE TABLE t_ttl_nested_absent (k UInt32, `n.a` Array(UInt64), d UInt64)
 ENGINE = MergeTree ORDER BY k

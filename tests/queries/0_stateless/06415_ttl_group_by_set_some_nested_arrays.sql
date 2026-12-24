@@ -21,6 +21,14 @@ ENGINE = MergeTree ORDER BY k
 TTL toDateTime('2000-01-01 00:00:00', 'UTC') + k GROUP BY k SET `n.a` = groupArrayArray(`n.a`), `n.b` = groupArrayArray(`n.b`)
 SETTINGS share_nested_offsets = 1, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0; -- { serverError BAD_TTL_EXPRESSION }
 
+-- Every GROUP BY rule is checked, not only the first.
+DROP TABLE IF EXISTS t_two_rules;
+CREATE TABLE t_two_rules (k UInt32, `n.a` Array(UInt64), `n.b` Array(UInt64), d UInt64)
+ENGINE = MergeTree ORDER BY k
+TTL toDateTime('2100-01-01 00:00:00', 'UTC') + k GROUP BY k SET `n.a` = groupArrayArray(`n.a`), `n.b` = groupArrayArray(`n.b`),
+    toDateTime('2100-01-01 00:00:00', 'UTC') + k + 1 GROUP BY k SET `n.a` = groupArray(d)
+SETTINGS share_nested_offsets = 1, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0; -- { serverError BAD_TTL_EXPRESSION }
+
 -- The TTL below is stated in CREATE, so a background merge may apply it before OPTIMIZE:
 -- each accepted SET gives the same row when it is applied again.
 

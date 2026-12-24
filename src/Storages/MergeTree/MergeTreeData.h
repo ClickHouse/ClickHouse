@@ -1347,7 +1347,7 @@ public:
     static void checkTTLExpressionNamesForCollision(const StorageInMemoryMetadata & new_metadata, const StorageInMemoryMetadata * old_metadata);
 
     /// Throws if a `TTL ... GROUP BY ... SET` assigns some but not all arrays of a `Nested` structure, whose arrays share their
-    /// sizes. With `old_metadata`, a structure that it already violates is skipped.
+    /// sizes. With `old_metadata`, a structure that the same rule already violates is skipped.
     static void checkTTLGroupBySetOfNestedArrays(const StorageInMemoryMetadata & new_metadata, const StorageInMemoryMetadata * old_metadata);
 
     /// Throws if a lossy codec applies to the dictionary stream of a `LowCardinality` column.
