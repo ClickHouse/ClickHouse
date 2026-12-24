@@ -29,6 +29,8 @@ check "$SOURCE" "channel_id = 2 AND schema_name = 'geometry_msgs/msg/Point' AND 
 check "$SOURCE" "topic = '/camera'"
 check "$SOURCE" "sequence = 5"
 check "$SOURCE" "topic LIKE '/po%' AND log_time < '2026-01-01 00:00:00.010'"
+check "$SOURCE" "topic IN (SELECT concat('/', 'log')) AND log_time < '2026-01-01 00:00:00.010'"
+check "$SOURCE" "channel_metadata['level'] = 'info' AND log_time IN (SELECT toDateTime64('2026-01-01 00:00:00.026', 9))"
 
 echo "=== a file of another writer ==="
 check "file('$DATA_DIR/cli_zstd.mcap', MCAP)" "message_encoding = 'cdr' AND log_time BETWEEN '2026-01-01 00:00:00.010' AND '2026-01-01 00:00:00.016'"

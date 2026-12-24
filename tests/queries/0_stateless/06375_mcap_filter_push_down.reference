@@ -34,6 +34,16 @@ chunks read	7	pruned	0
 chunks read	2	pruned	5
 [('/pose',1),('/pose',4),('/pose',7)]
 chunks read	7	pruned	0
+--- topic IN (SELECT concat('/', 'log')) AND log_time < '2026-01-01 00:00:00.010' ---
+[('/log',2),('/log',5),('/log',8)]
+chunks read	2	pruned	5
+[('/log',2),('/log',5),('/log',8)]
+chunks read	7	pruned	0
+--- channel_metadata['level'] = 'info' AND log_time IN (SELECT toDateTime64('2026-01-01 00:00:00.026', 9)) ---
+[('/log',26)]
+chunks read	1	pruned	6
+[('/log',26)]
+chunks read	7	pruned	0
 === a file of another writer ===
 --- message_encoding = 'cdr' AND log_time BETWEEN '2026-01-01 00:00:00.010' AND '2026-01-01 00:00:00.016' ---
 [('/pose',10),('/pose',13),('/pose',16)]
