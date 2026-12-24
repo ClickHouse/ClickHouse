@@ -1794,7 +1794,7 @@ private:
         add_key_columns(metadata_snapshot->getColumnsRequiredForPartitionKey());
 
         for (const auto & index : metadata_snapshot->getSecondaryIndices())
-            add_key_columns(index.expression->getRequiredColumns());
+            add_key_columns(index.getRequiredColumns());
 
         collectKeySubscriptKeys(metadata_snapshot->getPrimaryKeyAST().get(), key_subscript_keys, column_source);
         collectKeySubscriptKeys(metadata_snapshot->getSortingKeyAST().get(), key_subscript_keys, column_source);

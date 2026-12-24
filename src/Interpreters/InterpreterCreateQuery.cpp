@@ -68,6 +68,7 @@
 #include <Storages/IndicesDescription.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
+#include <Storages/MergeTree/MergeTreeVirtualColumns.h>
 #include <Storages/StorageAlias.h>
 #include <Storages/StorageDictionary.h>
 #include <Storages/StorageFactory.h>
@@ -156,6 +157,7 @@ namespace Setting
     extern const SettingsUInt64 max_expanded_ast_elements;
     extern const SettingsBool enable_xgboost;
     extern const SettingsBool enable_database_materialized_postgresql;
+    extern const SettingsBool allow_experimental_partial_skip_indexes;
     extern const SettingsBool enable_full_text_index;
     extern const SettingsBool enable_subcolumn_codecs;
     extern const SettingsBool allow_statistics;
@@ -1514,6 +1516,21 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
     TableProperties properties;
     TableLockHolder as_storage_lock;
 
+    /// MergeTree always registers the persistent virtual columns `_row_exists`, `_block_number`
+    /// and `_block_offset` (see `MergeTreeData::createVirtuals`); an index may read them.
+    auto columns_with_persistent_virtuals = [&]() -> ColumnsDescription
+    {
+        if (!create.storage || !create.storage->engine || !endsWith(create.storage->engine->name, "MergeTree"))
+            return properties.columns;
+        ColumnsDescription res = properties.columns;
+        for (const auto & pair : {std::pair{RowExistsColumn::name, RowExistsColumn::type},
+                                  std::pair{BlockNumberColumn::name, BlockNumberColumn::type},
+                                  std::pair{BlockOffsetColumn::name, BlockOffsetColumn::type}})
+            if (!res.has(pair.first))
+                res.add(ColumnDescription(pair.first, pair.second, nullptr, ""));
+        return res;
+    };
+
     /// Whether the table definition is fresh user input, as opposed to metadata read back from disk.
     /// A full-definition `ATTACH TABLE t (...) ENGINE = ...` (with or without `FROM '/path/'`) is CREATE-like
     /// user input that also runs under `LoadingStrictnessLevel::ATTACH`, so it counts as fresh too. Definitions
@@ -1561,8 +1578,10 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
             {
                 constexpr bool is_implicitly_created = false;
                 constexpr bool escape_index_filenames = true; /// We don't care about this value because it won't be used
+                if (isFreshDefinition(mode))
+                    checkPartialIndexConditionAsUser(index, columns_with_persistent_virtuals(), getContext());
                 IndexDescription index_desc = IndexDescription::getIndexFromAST(
-                    index->clone(), properties.columns, is_implicitly_created, escape_index_filenames, index_context,
+                    index->clone(), columns_with_persistent_virtuals(), is_implicitly_created, escape_index_filenames, index_context,
                     /* validate_expressions = */ is_fresh_definition);
                 if (properties.indices.has(index_desc.name))
                     throw Exception(ErrorCodes::ILLEGAL_INDEX, "Duplicated index name {} is not allowed. Please use a different index name", backQuoteIfNeed(index_desc.name));
@@ -1644,7 +1663,7 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
                 check_text_index_allowed(index);
                 if (is_fresh_definition)
                     properties.indices.push_back(IndexDescription::getIndexFromAST(
-                        index.definition_ast, properties.columns, /* is_implicitly_created = */ false, index.escape_filenames,
+                        index.definition_ast, columns_with_persistent_virtuals(), /* is_implicitly_created = */ false, index.escape_filenames,
                         getContext(), /* validate_expressions = */ true));
                 else
                     properties.indices.push_back(index);
@@ -1932,8 +1951,20 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
         properties.constraints.checkExpressionsPreserveRowCount();
         properties.constraints.checkNamesAreUnique();
 
+        /// Indices of every origin: an explicit list, and the copy made by `AS src` / `CLONE AS src`.
+        if (!getContext()->getSettingsRef()[Setting::allow_experimental_partial_skip_indexes])
+            for (const auto & index : properties.indices)
+                if (index.where_expression)
+                    throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+                        "Skip index '{}' with WHERE is experimental. Enable the setting 'allow_experimental_partial_skip_indexes' to use it",
+                        index.name);
+
         for (const auto & index : properties.indices)
+        {
             checkTextIndexPreAndPostProcessorPermissions(index, getContext());
+            if (index.where_expression)
+                checkPartialIndexConditionAsUser(index.definition_ast, columns_with_persistent_virtuals(), getContext());
+        }
     }
 
     /// An internal CREATE repeats a stored or already checked definition, e.g. the target a refreshable view re-creates.
@@ -4944,7 +4975,7 @@ BlockIO InterpreterCreateQuery::executeQueryOnCluster(ASTCreateQuery & create)
     prepareOnClusterQuery(create, getContext(), create.cluster);
     DDLQueryOnClusterParams params;
     params.access_to_check = getRequiredAccess();
-    params.additional_access_check = [captured_query_ptr = query_ptr](const String &, bool throw_if_unresolved)
+    params.additional_access_check = [captured_query_ptr = query_ptr, context = getContext()](const String &, bool throw_if_unresolved)
     {
         /// `throw_if_unresolved` means the hosts do not run the query as this user.
         if (!throw_if_unresolved)
@@ -4954,9 +4985,32 @@ BlockIO InterpreterCreateQuery::executeQueryOnCluster(ASTCreateQuery & create)
         if (!captured_create.columns_list || !captured_create.columns_list->indices)
             return;
 
+        std::optional<ColumnsDescription> columns;
         for (const auto & index : captured_create.columns_list->indices->children)
-            if (const auto * declaration = index->as<ASTIndexDeclaration>())
-                rejectTextIndexTransformWithoutInitiatorUser(*declaration);
+        {
+            const auto * declaration = index->as<ASTIndexDeclaration>();
+            if (!declaration)
+                continue;
+            rejectTextIndexTransformWithoutInitiatorUser(*declaration);
+            if (!declaration->getWhere())
+                continue;
+            /// The condition is checked as the user against the declared columns instead.
+            if (!captured_create.columns_list->columns)
+                rejectPartialIndexConditionWithoutInitiatorUser(index);
+            if (!columns)
+            {
+                columns = getColumnsDescription(*captured_create.columns_list, context, LoadingStrictnessLevel::CREATE);
+                /// MergeTree always registers the persistent virtual columns (see `MergeTreeData::createVirtuals`),
+                /// so a partial-index `WHERE` may read them even though the CREATE AST does not declare them.
+                if (captured_create.storage && captured_create.storage->engine && endsWith(captured_create.storage->engine->name, "MergeTree"))
+                    for (const auto & pair : {std::pair{RowExistsColumn::name, RowExistsColumn::type},
+                                              std::pair{BlockNumberColumn::name, BlockNumberColumn::type},
+                                              std::pair{BlockOffsetColumn::name, BlockOffsetColumn::type}})
+                        if (!columns->has(pair.first))
+                            columns->add(ColumnDescription(pair.first, pair.second, nullptr, ""));
+            }
+            checkPartialIndexConditionAsUser(index, *columns, context);
+        }
     };
     return executeDDLQueryOnCluster(query_ptr, getContext(), params);
 }

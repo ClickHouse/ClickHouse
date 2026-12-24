@@ -129,6 +129,8 @@ BlockIO createHypotheticalIndex(
     const ContextPtr & context)
 {
     const auto & index_ast = query.index_decl->as<ASTIndexDeclaration &>();
+    if (index_ast.getWhere())
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Hypothetical indexes with WHERE are not supported");
 
     /// `IF NOT EXISTS` must short-circuit before building/validating the descriptor,
     /// matching `ALTER TABLE ... ADD INDEX IF NOT EXISTS`. The name is taken if a
@@ -147,7 +149,7 @@ BlockIO createHypotheticalIndex(
 
     auto index_desc = IndexDescription::getIndexFromAST(
         expanded_index_decl,
-        metadata->getColumns(),
+        metadata->getColumnsWithVirtuals(),
         /* is_implicitly_created = */ false,
         /* escape_filenames = */ true,
         context,

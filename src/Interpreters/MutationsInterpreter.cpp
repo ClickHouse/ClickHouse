@@ -1660,24 +1660,42 @@ void MutationsInterpreter::prepare(bool dry_run)
                 auto index_all_columns = all_columns;
                 const auto index_all_column_names = all_columns.getNames();
                 NameSet index_all_columns_set(index_all_column_names.begin(), index_all_column_names.end());
-                for (const auto & column : it->column_names)
+                auto add_missing_persistent_virtual = [&](const String & column)
                 {
                     if (index_all_columns_set.contains(column))
-                        continue;
+                        return;
                     auto virtual_column = metadata_snapshot->virtuals.tryGet(
                         column, VirtualsKind::Persistent, VirtualsMaterializationPlace::Reader);
-                    if (virtual_column)
+                    if (!virtual_column)
+                        return;
+                    index_all_columns.emplace_back(virtual_column->name, virtual_column->type);
+                    index_all_columns_set.insert(column);
+                    /// Make the synthesized virtual available to the read pipeline too, so the
+                    /// recalculation stage reads it (the reader fills it) and the index is built.
+                    if (available_columns_set.emplace(column).second)
+                        available_columns.push_back(column);
+                };
+                for (const auto & column : it->column_names)
+                    add_missing_persistent_virtual(column);
+                /// The `WHERE` of a partial index may read persistent virtual columns the indexed
+                /// expression does not, e.g. `WHERE _block_number = 0` on an index over `x`.
+                if ((*it).where_ast)
+                {
+                    auto collect_where_identifiers = [&](auto && self, const ASTPtr & ast) -> void
                     {
-                        index_all_columns.emplace_back(virtual_column->name, virtual_column->type);
-                        index_all_columns_set.insert(column);
-                        /// Make the synthesized virtual available to the read pipeline too, so the
-                        /// recalculation stage reads it (the reader fills it) and the index is built.
-                        if (available_columns_set.emplace(column).second)
-                            available_columns.push_back(column);
-                    }
+                        if (!ast)
+                            return;
+                        if (const auto * identifier = ast->as<ASTIdentifier>(); identifier && !identifier->compound())
+                            add_missing_persistent_virtual(identifier->name());
+                        for (const auto & child : ast->children)
+                            self(self, child);
+                    };
+                    collect_where_identifiers(collect_where_identifiers, (*it).where_ast);
                 }
 
                 auto query = (*it).expression_list_ast->clone();
+                if ((*it).where_ast)
+                    query->children.push_back((*it).where_ast->clone());
                 auto syntax_result = TreeRewriter(context).analyze(query, index_all_columns);
                 const auto required_columns = syntax_result->requiredSourceColumns();
                 for (const auto & column : required_columns)
@@ -1917,7 +1935,7 @@ void MutationsInterpreter::prepare(bool dry_run)
 
                     for (const auto & index : metadata_snapshot->getSecondaryIndices())
                     {
-                        const auto & index_cols = index.expression->getRequiredColumns();
+                        const auto index_cols = metadata_snapshot->getColumnsRequiredForIndex(index);
                         if (std::find(index_cols.begin(), index_cols.end(), command.column_name) != index_cols.end())
                         {
                             switch (index_mode)
@@ -1962,7 +1980,7 @@ void MutationsInterpreter::prepare(bool dry_run)
             /// availability depend on whether the value had physical files.
             for (const auto & index : metadata_snapshot->getSecondaryIndices())
             {
-                const auto & index_cols = index.expression->getRequiredColumns();
+                const auto index_cols = metadata_snapshot->getColumnsRequiredForIndex(index);
                 if (std::find(index_cols.begin(), index_cols.end(), command.column_name) == index_cols.end())
                     continue;
 
@@ -2224,7 +2242,7 @@ void MutationsInterpreter::prepare(bool dry_run)
             continue;
         }
 
-        const auto & index_cols = index.expression->getRequiredColumns();
+        const auto index_cols = metadata_snapshot->getColumnsRequiredForIndex(index);
         bool changed = std::any_of(
             index_cols.begin(),
             index_cols.end(),

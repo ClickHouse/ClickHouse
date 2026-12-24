@@ -1,0 +1,10 @@
+WHERE _block_number = 0
+1
+1
+i	minmax
+WHERE _block_offset = 0
+1
+1
+0
+Inline CREATE TABLE
+i	minmax
