@@ -1,6 +1,6 @@
 ---
 description: 'curl 설치 스크립트를 사용해 ClickHouse를 빠르게 설치합니다'
-keywords: ['ClickHouse', '설치', '빠른', 'curl']
+keywords: ['ClickHouse', '설치', '빠른', 'curl', 'windows']
 sidebarTitle: '빠른 설치'
 slug: /install/quick-install
 title: '빠른 설치'
@@ -18,10 +18,19 @@ doc_type: 'guide'
     curl https://clickhouse.com/ | sh
     ```
 
-    Linux 및 macOS에서는 ClickHouse CLI인 [`clickhousectl`](/ko/get-started/setup/self-managed/clickhousectl)도
-    `~/.local/bin`에 설치되며 (`chctl` 별칭 포함), `clickhousectl`을 사용하면
-    여러 로컬 ClickHouse 버전을 설치하고 관리하고, 서버를 백그라운드에서 실행하며,
-    ClickHouse Cloud를 관리할 수 있습니다. CLI 기반 워크플로는 [clickhousectl 설치 페이지](/ko/get-started/setup/self-managed/clickhousectl)를
+    Linux 및 macOS(x86&#95;64 및 ARM64)에서는 ClickHouse CLI인 [`clickhousectl`](/ko/get-started/setup/self-managed/clickhousectl)도
+    `~/.local/bin`에 설치됩니다 (`chctl` 별칭 포함). 스크립트에서
+    `~/.local/bin`이 `PATH`에 없다고 표시되면 다음과 같이 추가하십시오:
+
+    ```bash
+    export PATH="$HOME/.local/bin:$PATH"
+    ```
+
+    `clickhousectl`을 사용하면 여러 로컬 ClickHouse 버전을 설치하고 관리하고,
+    ClickHouse 및 Postgres 서버를 백그라운드에서 실행하며, ClickHouse Cloud를 관리할 수 있습니다.
+
+    대신 `clickhousectl`이 ClickHouse 버전을 설치하고 관리하도록 하려면
+    `clickhousectl local use latest`를 실행하십시오. CLI 기반 워크플로는 [clickhousectl 설치 페이지](/ko/get-started/setup/self-managed/clickhousectl)를
     참조하십시오.
 
     `clickhousectl` 없이 `clickhouse` 바이너리만 설치하려면
@@ -31,8 +40,28 @@ doc_type: 'guide'
     curl https://clickhouse.com/ | CLICKHOUSE_ONLY=1 sh
     ```
 
+    Windows에서는 명령 프롬프트(Command Prompt) 또는 PowerShell에서 `sh` 대신 `cmd`로 스크립트를 실행하십시오:
+
+    ```powershell
+    curl.exe https://clickhouse.com/ | cmd
+    ```
+
+    `curl`이 아니라 반드시 `curl.exe`를 사용해야 합니다. Windows PowerShell에서 `curl`은 다른 명령의 별칭이기 때문입니다.
+    Git Bash, MSYS2 또는 Cygwin에서는 Linux와 마찬가지로 `curl https://clickhouse.com/ | sh`를 사용하십시오.
+    두 명령 모두 `clickhouse.exe`를 현재 디렉터리에 다운로드합니다.
+
     <Note>
       Mac 사용자: 바이너리 개발자를 확인할 수 없다는 오류가 발생하면 [여기](/ko/resources/support-center/knowledge-base/troubleshooting/fix-developer-verification-error-in-macos)를 참조하십시오.
+    </Note>
+
+    <Note>
+      Windows 사용자: `clickhouse.exe`는 Windows용 ClickHouse의 실험적 네이티브 빌드이며, 포팅 작업은 아직 완료되지 않았습니다.
+      이 빌드는 `master` 브랜치에서 빌드된 것으로, `clickhousectl`은 포함되어 있지 않으며 AVX2를 지원하는 x86-64 프로세서용입니다. ARM64 기반 Windows 11에서는 에뮬레이션으로 실행됩니다.
+      `clickhouse-local`과 `clickhouse-client`는 포함되어 있지만 서버는 포함되어 있지 않으며, 대부분의 통합 기능도 제공되지 않습니다.
+      포팅 현황은 [Build on Linux for Windows](/ko/resources/develop-contribute/build/build-cross-windows#current-state)를 참조하십시오.
+      Windows에서 ClickHouse 서버를 실행하려면
+      [Windows Subsystem for Linux (WSL)](https://learn.microsoft.com/en-us/windows/wsl/about)에서 Linux용 빌드를 사용하십시오.
+      `wsl --install`을 실행한 다음, WSL 터미널에서 `curl https://clickhouse.com/ | sh`를 실행하십시오.
     </Note>
   </Step>
 
@@ -47,6 +76,8 @@ doc_type: 'guide'
     ```bash
     ./clickhouse
     ```
+
+    Windows에서는 `.\clickhouse.exe` 명령을 사용합니다.
   </Step>
 
   <Step title="clickhouse-server 시작" id="start-clickhouse-server">
@@ -56,6 +87,9 @@ doc_type: 'guide'
     ```bash
     ./clickhouse server
     ```
+
+    Windows용 네이티브 빌드에는 서버가 포함되어 있지 않습니다. 대신 `.\clickhouse.exe client --host <host>` 명령으로
+    다른 머신의 서버에 연결할 수 있습니다.
   </Step>
 
   <Step title="clickhouse-client 시작" id="start-clickhouse-client">
@@ -88,7 +122,7 @@ doc_type: 'guide'
     이제 ClickHouse에 SQL 명령을 보낼 준비가 되었습니다!
 
     <Tip>
-      [빠른 시작](/ko/get-started/setup/install)에서는 테이블을 생성하고 데이터를 삽입하는 단계를 안내합니다.
+      [ClickHouse에서 테이블 생성하기](/ko/get-started/quickstarts/creating-tables)에서는 테이블을 생성하고 데이터를 삽입하는 과정을 안내합니다.
     </Tip>
   </Step>
 </Steps>

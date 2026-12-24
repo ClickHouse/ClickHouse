@@ -2,12 +2,10 @@
 
 #include <Functions/FunctionFactory.h>
 #include <Functions/PolygonUtils.h>
+#include <Common/Geometry/Measures.h>
+#include <Common/Geometry/Validity.h>
 #include <Functions/FunctionHelpers.h>
 
-#include <boost/geometry/core/tag.hpp>
-#include <boost/geometry/core/tags.hpp>
-#include <boost/geometry/geometries/point_xy.hpp>
-#include <boost/geometry/geometries/polygon.hpp>
 
 #include <xxhash.h>
 
@@ -62,13 +60,12 @@ namespace ErrorCodes
 namespace
 {
 
-namespace bg = boost::geometry;
-
 using CoordinateType = Float64;
-using Point = bg::model::d2::point_xy<CoordinateType>;
-using Polygon = bg::model::polygon<Point, false>;
-using MultiPolygon = bg::model::multi_polygon<Polygon>;
-using Box = bg::model::box<Point>;
+using Point = Geo::Point;
+/// The exterior rings are counterclockwise.
+using Polygon = Geo::Polygon;
+using MultiPolygon = Geo::MultiPolygon;
+using Box = Geo::Box;
 
 /// The concrete preprocessed polygon implementations used by the registered function.
 using PointInPolygonWithGridF64 = PointInPolygonWithGrid<Float64>;
@@ -170,7 +167,7 @@ void updateHashWithColumn(XXH_INLINE_XXH3_state_t & state, const IColumn & colum
 }
 
 /// Cache key for a constant polygon, computed directly from the raw constant column values
-/// instead of from the parsed boost::geometry object. Keying on the raw input lets repeated
+/// instead of from the parsed polygon object. Keying on the raw input lets repeated
 /// invocations (one per input block) hit the cache without re-parsing and re-hashing the
 /// (potentially huge) polygon every time; parsing runs only on a cache miss, inside the load
 /// function. This removes the per-block parse that the previous content hash required.
@@ -222,23 +219,24 @@ public:
             context->getSettingsRef()[Setting::validate_polygons]);
     }
 
-    String getName() const override
+    [[nodiscard]] String getName() const override
     {
         return name;
     }
 
-    bool isVariadic() const override
+    [[nodiscard]] bool isVariadic() const override
     {
         return true;
     }
 
-    size_t getNumberOfArguments() const override
+    [[nodiscard]] size_t getNumberOfArguments() const override
     {
         return 0;
     }
 
-    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
-    bool isSpatialPredicate() const override { return true; }
+    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
+    [[nodiscard]] bool isSpatialPredicate() const override { return true; }
+    [[nodiscard]] bool isBooleanValued() const override { return true; }
 
     /// `pointInPolygon((x, y), ring | rings | nested_rings...)` accepts a single
     /// point tuple followed by one or more polygon/hole arrays. The polygon
@@ -250,7 +248,7 @@ public:
     /// `Any` inner type accepts all of these; the runtime then validates the
     /// nested shape, the tuple arity (must be 2), and the element types
     /// (must be `NativeNumber`).
-    String getSignatureString() const override
+    [[nodiscard]] String getSignatureString() const override
     {
         /// This signature is documentation-only: the polygon arguments' full contract — the
         /// array nesting depth (1 to 3), the innermost tuple arity (exactly 2) and its element
@@ -274,7 +272,7 @@ public:
     /// loose) declarative signature and skips the per-shape checks, allowing malformed polygon
     /// arguments to slip through to `executeImpl`. The return type is fully determined by the
     /// argument types, so no column-level information is required here.
-    DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
+    [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
     {
         DataTypes argument_types(arguments.size());
         for (size_t i = 0; i < arguments.size(); ++i)
@@ -282,7 +280,7 @@ public:
         return getReturnTypeImpl(argument_types);
     }
 
-    DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
+    [[nodiscard]] DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
     {
         if (arguments.size() < 2)
         {
@@ -329,7 +327,7 @@ public:
         /// Validate the given first argument point (x, y) tuple.
         const auto * point_type = checkAndGetDataType<DataTypeTuple>(arguments[0].get());
         validate_tuple(0, point_type);
-        DataTypePtr result_type = std::make_shared<DataTypeUInt8>();
+        DataTypePtr result_type = make_intrusive<DataTypeUInt8>();
         if (point_type->getElements()[0]->isNullable() || point_type->getElements()[1]->isNullable())
             result_type = makeNullable(result_type);
 
@@ -384,26 +382,26 @@ public:
                 if (depth_current_argument != 2)
                     throw Exception(
                         ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
-                        "{} must be a array of arrays of tuples because an array of arrays of"
+                        "{} must be an array of arrays of tuples because an array of arrays of"
                         " tuples of first polygon indicates that it is part of MultiPolygon.",
                         getMessagePrefix(i));
             }
             else /// Polygon with holes case
             {
                 if (depth_current_argument != 1)
-                    throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "{} must be a array of tuples.", getMessagePrefix(i));
+                    throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "{} must be an array of tuples.", getMessagePrefix(i));
             }
         }
 
         return result_type;
     }
 
-    DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
+    [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
     {
-        return std::make_shared<DataTypeUInt8>();
+        return make_intrusive<DataTypeUInt8>();
     }
 
-    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
     {
         const IColumn * point_col = arguments[0].column.get();
         const auto * const_tuple_col = checkAndGetColumn<ColumnConst>(point_col);
@@ -555,11 +553,11 @@ public:
         {
             ColumnPtr multi_polygon_column_float64 = castColumn(
                 arguments[1],
-                std::make_shared<DataTypeArray>( // depth-1
-                    std::make_shared<DataTypeArray>( // depth-2
-                        std::make_shared<DataTypeArray>( // depth-3
-                            std::make_shared<DataTypeTuple>(
-                                DataTypes{std::make_shared<DataTypeFloat64>(), std::make_shared<DataTypeFloat64>()})))));
+                make_intrusive<DataTypeArray>( // depth-1
+                    make_intrusive<DataTypeArray>( // depth-2
+                        make_intrusive<DataTypeArray>( // depth-3
+                            make_intrusive<DataTypeTuple>(
+                                DataTypes{make_intrusive<DataTypeFloat64>(), make_intrusive<DataTypeFloat64>()})))));
 
             for (size_t i = 0; i < input_rows_count; ++i)
             {
@@ -581,10 +579,10 @@ public:
 
             ColumnPtr polygon_column_float64 = castColumn(
                 arguments[1],
-                std::make_shared<DataTypeArray>( // depth-1
-                  std::make_shared<DataTypeArray>( // depth-2
-                    std::make_shared<DataTypeTuple>(
-                      DataTypes{std::make_shared<DataTypeFloat64>(), std::make_shared<DataTypeFloat64>()}))));
+                make_intrusive<DataTypeArray>( // depth-1
+                  make_intrusive<DataTypeArray>( // depth-2
+                    make_intrusive<DataTypeTuple>(
+                      DataTypes{make_intrusive<DataTypeFloat64>(), make_intrusive<DataTypeFloat64>()}))));
 
             for (size_t i = 0; i < input_rows_count; ++i)
             {
@@ -602,8 +600,8 @@ public:
         {
             ColumnPtr polygon_column_float64 = castColumn(
                 arguments[1],
-                std::make_shared<DataTypeArray>(
-                    std::make_shared<DataTypeTuple>(DataTypes{std::make_shared<DataTypeFloat64>(), std::make_shared<DataTypeFloat64>()})));
+                make_intrusive<DataTypeArray>(
+                    make_intrusive<DataTypeTuple>(DataTypes{make_intrusive<DataTypeFloat64>(), make_intrusive<DataTypeFloat64>()})));
 
             for (size_t i = 0; i < input_rows_count; ++i)
             {
@@ -624,18 +622,18 @@ public:
 private:
     bool validate;
 
-    std::string getMessagePrefix(size_t i) const
+    [[nodiscard]] std::string getMessagePrefix(size_t i) const
     {
         return "Argument " + toString(i + 1) + " for function " + getName();
     }
 
-    bool isTwoDimensionalArray(const IDataType & type) const
+    [[nodiscard]] bool isTwoDimensionalArray(const IDataType & type) const
     {
         return WhichDataType(type).isArray()
             && WhichDataType(static_cast<const DataTypeArray &>(type).getNestedType()).isArray();
     }
 
-    bool isThreeDimensionalArray(const IDataType & type) const
+    [[nodiscard]] bool isThreeDimensionalArray(const IDataType & type) const
     {
         const auto * level1 = checkAndGetDataType<DataTypeArray>(&type);
         if (!level1)
@@ -686,11 +684,8 @@ private:
           * - it's unspecified whether a point of the edge is inside or outside of a polygon
           *   (looks like it's inside for "left" edges and outside for "right" edges)
           *
-          * Why not to apply the same algorithm available in boost::geometry?
-          * It will require to move data from columns to temporary containers.
-          * Despite the fact that the boost library is template based and allows arbitrary containers and points,
-          *  it's diffucult to use without data movement because
-          *  we use structure-of-arrays for coordinates instead of arrays-of-structures.
+          * It works on the coordinates the way the columns store them (structure of arrays),
+          *  so no data is moved to temporary containers of points.
           */
 
         size_t vertex1_idx = ring_begin;
@@ -700,7 +695,7 @@ private:
         while (vertex1_idx < ring_end)
         {
             /// First condition checks that the point is inside horizontal row between edge top and bottom y-coordinate.
-            /// Second condition checks for intersection with the edge.
+            /// Second condition checks that the point is left of the edge directed upwards.
 
             if ((ring_y_data[vertex1_idx] > point_y) != (ring_y_data[vertex2_idx] > point_y))
             {
@@ -710,9 +705,8 @@ private:
                     || std::abs(ring_y_data[vertex2_idx]) > max_abs_polygon_coordinate)
                     throwPolygonCoordinateIsTooLarge();
 
-                if (point_x < (ring_x_data[vertex2_idx] - ring_x_data[vertex1_idx])
-                        * (point_y - ring_y_data[vertex1_idx]) / (ring_y_data[vertex2_idx] - ring_y_data[vertex1_idx])
-                        + ring_x_data[vertex1_idx])
+                if (isLeftOfUpwardEdge(ring_x_data[vertex1_idx], ring_y_data[vertex1_idx],
+                        ring_x_data[vertex2_idx], ring_y_data[vertex2_idx], point_x, point_y))
                     res = !res;
             }
 
@@ -723,7 +717,7 @@ private:
         return res;
     }
 
-    bool isInsidePolygonWithoutHoles(
+    [[nodiscard]] bool isInsidePolygonWithoutHoles(
         Float64 point_x,
         Float64 point_y,
         const IColumn & polygon_column,
@@ -731,7 +725,7 @@ private:
     {
         const auto & array_col = static_cast<const ColumnArray &>(polygon_column);
 
-        size_t begin = array_col.getOffsets()[i - 1];
+        size_t begin = array_col.getOffsets()[static_cast<ssize_t>(i) - 1];
         size_t end = array_col.getOffsets()[i];
         size_t size = end - begin;
 
@@ -745,15 +739,18 @@ private:
         return isInsideRing(point_x, point_y, x_data, y_data, begin, end);
     }
 
-    bool isInsidePolygonWithHoles(
+    [[nodiscard]] bool isInsidePolygonWithHoles(
         Float64 point_x,
         Float64 point_y,
         const IColumn & polygon_column,
         size_t i) const
     {
         const auto & array_col = static_cast<const ColumnArray &>(polygon_column);
-        size_t rings_begin = array_col.getOffsets()[i - 1];
+        size_t rings_begin = array_col.getOffsets()[static_cast<ssize_t>(i) - 1];
         size_t rings_end = array_col.getOffsets()[i];
+
+        if (rings_begin == rings_end)
+            return false;
 
         const auto & nested_array_col = static_cast<const ColumnArray &>(array_col.getData());
         const auto & tuple_columns = static_cast<const ColumnTuple &>(nested_array_col.getData()).getColumns();
@@ -762,7 +759,7 @@ private:
 
         for (size_t j = rings_begin; j < rings_end; ++j)
         {
-            size_t begin = nested_array_col.getOffsets()[j - 1];
+            size_t begin = nested_array_col.getOffsets()[static_cast<ssize_t>(j) - 1];
             size_t end = nested_array_col.getOffsets()[j];
 
             if (j == rings_begin)
@@ -780,10 +777,10 @@ private:
         return true;
     }
 
-    bool isInsideMultiPolygon(Float64 point_x, Float64 point_y, const IColumn & multi_polygon_column, size_t i) const
+    [[nodiscard]] bool isInsideMultiPolygon(Float64 point_x, Float64 point_y, const IColumn & multi_polygon_column, size_t i) const
     {
         const auto & array_col = static_cast<const ColumnArray &>(multi_polygon_column);
-        size_t polys_begin = array_col.getOffsets()[i - 1];
+        size_t polys_begin = array_col.getOffsets()[static_cast<ssize_t>(i) - 1];
         size_t polys_end = array_col.getOffsets()[i];
 
         const auto & nested_array_col = static_cast<const ColumnArray &>(array_col.getData());
@@ -798,7 +795,7 @@ private:
     }
 
 
-    /// Implementation methods to create bg::polygon for subsequent preprocessing.
+    /// Implementation methods to create the polygon for subsequent preprocessing.
     /// They are used to optimize matching for constant polygons. Preprocessing may take significant amount of time.
 
     template <typename T>
@@ -825,20 +822,20 @@ private:
     void parseConstPolygonWithoutHolesFromSingleColumn(const IColumn & column, size_t i, Polygon & out_polygon) const
     {
         const auto & array_col = static_cast<const ColumnArray &>(column);
-        size_t begin = array_col.getOffsets()[i - 1];
+        size_t begin = array_col.getOffsets()[static_cast<ssize_t>(i) - 1];
         size_t end = array_col.getOffsets()[i];
 
         const auto & tuple_columns = static_cast<const ColumnTuple &>(array_col.getData()).getColumns();
         const auto * x_data = static_cast<const ColumnFloat64 &>(*tuple_columns[0]).getData().data();
         const auto * y_data = static_cast<const ColumnFloat64 &>(*tuple_columns[1]).getData().data();
 
-        parseRing(x_data, y_data, begin, end, out_polygon.outer());
+        parseRing(x_data, y_data, begin, end, out_polygon.outer);
     }
 
     void parseConstPolygonWithHolesFromSingleColumn(const IColumn & column, size_t i, Polygon & out_polygon) const
     {
         const auto & array_col = static_cast<const ColumnArray &>(column);
-        size_t rings_begin = array_col.getOffsets()[i - 1];
+        size_t rings_begin = array_col.getOffsets()[static_cast<ssize_t>(i) - 1];
         size_t rings_end = array_col.getOffsets()[i];
 
         const auto & nested_array_col = static_cast<const ColumnArray &>(array_col.getData());
@@ -848,17 +845,17 @@ private:
 
         for (size_t j = rings_begin; j < rings_end; ++j)
         {
-            size_t begin = nested_array_col.getOffsets()[j - 1];
+            size_t begin = nested_array_col.getOffsets()[static_cast<ssize_t>(j) - 1];
             size_t end = nested_array_col.getOffsets()[j];
 
-            if (out_polygon.outer().empty())
+            if (out_polygon.outer.empty())
             {
-                parseRing(x_data, y_data, begin, end, out_polygon.outer());
+                parseRing(x_data, y_data, begin, end, out_polygon.outer);
             }
             else
             {
-                out_polygon.inners().emplace_back();
-                parseRing(x_data, y_data, begin, end, out_polygon.inners().back());
+                out_polygon.inners.emplace_back();
+                parseRing(x_data, y_data, begin, end, out_polygon.inners.back());
             }
         }
     }
@@ -882,10 +879,10 @@ private:
             const auto & column_x = tuple_columns[0];
             const auto & column_y = tuple_columns[1];
 
-            if (!out_polygon.outer().empty())
-                out_polygon.inners().emplace_back();
+            if (!out_polygon.outer.empty())
+                out_polygon.inners.emplace_back();
 
-            auto & container = out_polygon.outer().empty() ? out_polygon.outer() : out_polygon.inners().back();
+            auto & container = out_polygon.outer.empty() ? out_polygon.outer : out_polygon.inners.back();
 
             auto size = column_x->size();
 
@@ -907,11 +904,11 @@ private:
         {
             ColumnPtr polygon_column_float64 = castColumn(
                 argument,
-                std::make_shared<DataTypeArray>(
-                    std::make_shared<DataTypeArray>(
-                        std::make_shared<DataTypeTuple>(DataTypes{
-                            std::make_shared<DataTypeFloat64>(),
-                            std::make_shared<DataTypeFloat64>()}))));
+                make_intrusive<DataTypeArray>(
+                    make_intrusive<DataTypeArray>(
+                        make_intrusive<DataTypeTuple>(DataTypes{
+                            make_intrusive<DataTypeFloat64>(),
+                            make_intrusive<DataTypeFloat64>()}))));
 
             const ColumnConst & column_const = typeid_cast<const ColumnConst &>(*polygon_column_float64);
             const IColumn & column_const_data = column_const.getDataColumn();
@@ -922,10 +919,10 @@ private:
         {
             ColumnPtr polygon_column_float64 = castColumn(
                 argument,
-                std::make_shared<DataTypeArray>(
-                    std::make_shared<DataTypeTuple>(DataTypes{
-                        std::make_shared<DataTypeFloat64>(),
-                        std::make_shared<DataTypeFloat64>()})));
+                make_intrusive<DataTypeArray>(
+                    make_intrusive<DataTypeTuple>(DataTypes{
+                        make_intrusive<DataTypeFloat64>(),
+                        make_intrusive<DataTypeFloat64>()})));
 
             const ColumnConst & column_const = typeid_cast<const ColumnConst &>(*polygon_column_float64);
             const IColumn & column_const_data = column_const.getDataColumn();
@@ -942,28 +939,25 @@ private:
             parseConstPolygonWithHolesFromMultipleColumns(arguments, out_polygon);
 
         /// Fix orientation and close rings. It's required for subsequent processing.
-        bg::correct(out_polygon);
+        Geo::correct<Geo::Cartesian>(out_polygon, Geo::RingOrder::Counterclockwise);
 
-#if !defined(__clang_analyzer__) /// It does not like boost.
         if (validate)
         {
             std::string failure_message;
-            auto is_valid = bg::is_valid(out_polygon, failure_message);
-            if (!is_valid)
+            if (!Geo::isValid(Geo::GeometryParts(out_polygon), Geo::RingOrder::Counterclockwise, &failure_message))
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "Polygon is not valid: {}", failure_message);
         }
-#endif
     }
 
     void parseConstMultiPolygonFromSingleColumn(const ColumnWithTypeAndName & argument, MultiPolygon & out_multi_polygon) const
     {
         ColumnPtr multi_polygon_column_float64 = castColumn(
             argument,
-            std::make_shared<DataTypeArray>(
-              std::make_shared<DataTypeArray>(
-                std::make_shared<DataTypeArray>(
-                std::make_shared<DataTypeTuple>(
-                  DataTypes{std::make_shared<DataTypeFloat64>(), std::make_shared<DataTypeFloat64>()})))));
+            make_intrusive<DataTypeArray>(
+              make_intrusive<DataTypeArray>(
+                make_intrusive<DataTypeArray>(
+                make_intrusive<DataTypeTuple>(
+                  DataTypes{make_intrusive<DataTypeFloat64>(), make_intrusive<DataTypeFloat64>()})))));
 
         const ColumnConst & column_const = typeid_cast<const ColumnConst &>(*multi_polygon_column_float64);
         const auto & array_col = static_cast<const ColumnArray &>(column_const.getDataColumn()); // depth-1 (polygons)
@@ -995,16 +989,14 @@ private:
 
 
         /// Fix orientation and close rings. It's required for subsequent processing.
-        bg::correct(out_multi_polygon);
+        Geo::correct<Geo::Cartesian>(out_multi_polygon, Geo::RingOrder::Counterclockwise);
 
-#if !defined(__clang_analyzer__)
         if (validate)
         {
             std::string failure_message;
-            if (!bg::is_valid(out_multi_polygon, failure_message))
+            if (!Geo::isValid(Geo::GeometryParts(out_multi_polygon), Geo::RingOrder::Counterclockwise, &failure_message))
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "MultiPolygon is not valid: {}", failure_message);
         }
-#endif
     }
 };
 

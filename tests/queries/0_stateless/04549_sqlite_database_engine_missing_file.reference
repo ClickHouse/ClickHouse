@@ -3,6 +3,8 @@ system.tables enumeration does not throw:
 0
 Table lookup fails closed:
 Cannot access sqlite database
+The errors of a query do not name the database file:
+yes
 SQLite database file was not created by ATTACH
 Tables after the file appeared:
 t1
