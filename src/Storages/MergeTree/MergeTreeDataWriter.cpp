@@ -426,10 +426,11 @@ MergeTreeIndices collectSkipIndicesToMaterialize(
     if (!exclude_indexes_string.empty())
         exclude_index_names = parseIdentifiersOrStringLiteralsToSet(exclude_indexes_string, settings);
 
-    /// Indices looking into virtual columns can't be correctly built at this stage.
+    /// Indices looking into virtual columns can't be correctly built at this stage. A partial index's
+    /// `WHERE` may read one too, e.g. `WHERE _block_number = 0`.
     auto is_virtual_column_index = [&metadata_snapshot](const IndexDescription & index)
     {
-        for (const auto & required_column : index.column_names)
+        for (const auto & required_column : index.getRequiredColumns())
             if (metadata_snapshot->isVirtualColumn(required_column))
                 return true;
 

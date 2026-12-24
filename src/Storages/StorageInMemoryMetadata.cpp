@@ -693,10 +693,10 @@ Block StorageInMemoryMetadata::getSampleBlockWithVirtuals(VirtualsKind kind, Vir
     return res;
 }
 
-ColumnsDescription StorageInMemoryMetadata::getColumnsWithVirtuals() const
+ColumnsDescription StorageInMemoryMetadata::getColumnsWithPersistentVirtuals() const
 {
     ColumnsDescription res = columns;
-    for (const auto & virtual_column : virtuals.toColumnsDescription(VirtualsKind::All, VirtualsMaterializationPlace::All))
+    for (const auto & virtual_column : virtuals.toColumnsDescription(VirtualsKind::Persistent, VirtualsMaterializationPlace::All))
         if (!res.has(virtual_column.name))
             res.add(virtual_column);
     return res;

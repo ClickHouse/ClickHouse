@@ -146,7 +146,7 @@ void validateCreateQuery(const ASTCreateQuery & query, const VirtualColumnsDescr
         /// Indices may read persistent virtual columns (`_block_number`, `_block_offset`), which the
         /// CREATE AST does not declare, so validate them against the columns with the virtuals merged in.
         ColumnsDescription columns_desc_with_virtuals = columns_desc;
-        for (const auto & virtual_column : virtuals.toColumnsDescription(VirtualsKind::All, VirtualsMaterializationPlace::All))
+        for (const auto & virtual_column : virtuals.toColumnsDescription(VirtualsKind::Persistent, VirtualsMaterializationPlace::All))
             if (!columns_desc_with_virtuals.has(virtual_column.name))
                 columns_desc_with_virtuals.add(virtual_column);
         for (const auto & child : columns.indices->children)

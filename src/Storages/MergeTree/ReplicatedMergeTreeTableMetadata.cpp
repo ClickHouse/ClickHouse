@@ -281,7 +281,7 @@ ReplicatedMergeTreeTableMetadata ReplicatedMergeTreeTableMetadata::parseAndNorma
     constexpr bool escape_index_filenames = true; /// Does not matter here, we re-serialize the parsed result
     /// Indices may read persistent virtual columns, which the stored column set does not declare.
     ColumnsDescription columns_with_virtuals = columns;
-    for (const auto & virtual_column : virtuals.toColumnsDescription(VirtualsKind::All, VirtualsMaterializationPlace::All))
+    for (const auto & virtual_column : virtuals.toColumnsDescription(VirtualsKind::Persistent, VirtualsMaterializationPlace::All))
         if (!columns_with_virtuals.has(virtual_column.name))
             columns_with_virtuals.add(virtual_column);
     IndicesDescription explicit_indices;
@@ -447,7 +447,7 @@ bool ReplicatedMergeTreeTableMetadata::checkEquals(
     constexpr bool escape_index_filenames = true; /// It doesn't matter here, as we compare parsed strings
     /// Indices may read persistent virtual columns, which the stored column set does not declare.
     ColumnsDescription columns_with_virtuals = columns;
-    for (const auto & virtual_column : virtuals.toColumnsDescription(VirtualsKind::All, VirtualsMaterializationPlace::All))
+    for (const auto & virtual_column : virtuals.toColumnsDescription(VirtualsKind::Persistent, VirtualsMaterializationPlace::All))
         if (!columns_with_virtuals.has(virtual_column.name))
             columns_with_virtuals.add(virtual_column);
     String parsed_zk_skip_indices = IndicesDescription::parse(from_zk.skip_indices, columns_with_virtuals, escape_index_filenames, context).allToString();
@@ -588,7 +588,7 @@ StorageInMemoryMetadata ReplicatedMergeTreeTableMetadata::Diff::getNewMetadata(c
         {
             /// Indices may read persistent virtual columns, which the stored column set does not declare.
             ColumnsDescription new_columns_with_virtuals = new_columns;
-            for (const auto & virtual_column : virtuals.toColumnsDescription(VirtualsKind::All, VirtualsMaterializationPlace::All))
+            for (const auto & virtual_column : virtuals.toColumnsDescription(VirtualsKind::Persistent, VirtualsMaterializationPlace::All))
                 if (!new_columns_with_virtuals.has(virtual_column.name))
                     new_columns_with_virtuals.add(virtual_column);
             new_metadata.secondary_indices = IndicesDescription::parse(new_skip_indices, new_columns_with_virtuals, new_metadata.escape_index_filenames, context);
@@ -662,7 +662,7 @@ StorageInMemoryMetadata ReplicatedMergeTreeTableMetadata::Diff::getNewMetadata(c
         /// Remove implicitly created indices and recalculate explicit ones. Indices may read
         /// persistent virtual columns, which the new column set does not declare.
         ColumnsDescription new_columns_with_virtuals = new_metadata.columns;
-        for (const auto & virtual_column : virtuals.toColumnsDescription(VirtualsKind::All, VirtualsMaterializationPlace::All))
+        for (const auto & virtual_column : virtuals.toColumnsDescription(VirtualsKind::Persistent, VirtualsMaterializationPlace::All))
             if (!new_columns_with_virtuals.has(virtual_column.name))
                 new_columns_with_virtuals.add(virtual_column);
         IndicesDescription new_indices;

@@ -4180,6 +4180,13 @@ ReadFromMergeTree::IndexAnalysisFilter ReadFromMergeTree::prepareIndexAnalysisFi
         filter.narrowed_source = std::make_shared<const ActionsDAG>(std::move(*graphite_final_filter));
         filter.source = filter.narrowed_source.get();
     }
+    else if (filter_without_type_hints)
+    {
+        /// The partial-index matcher reads `source` after this function returns, so the stripped filter
+        /// must outlive the local optional it points into.
+        filter.stripped_source = std::make_shared<const ActionsDAG>(std::move(*filter_without_type_hints));
+        filter.source = filter.stripped_source.get();
+    }
     else
         filter.source = filter_actions_dag_;
     return filter;

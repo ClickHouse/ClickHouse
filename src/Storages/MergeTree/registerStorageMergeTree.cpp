@@ -498,7 +498,7 @@ void checkStoredExpressions(const StorageFactory::Arguments & args, const Column
 
     /// Indices may read persistent virtual columns, which the CREATE AST does not declare.
     ColumnsDescription columns_with_virtuals = columns;
-    for (const auto & virtual_column : virtuals.toColumnsDescription(VirtualsKind::All, VirtualsMaterializationPlace::All))
+    for (const auto & virtual_column : virtuals.toColumnsDescription(VirtualsKind::Persistent, VirtualsMaterializationPlace::All))
         if (!columns_with_virtuals.has(virtual_column.name))
             columns_with_virtuals.add(virtual_column);
     for (const auto & index : expressions->indices)
@@ -1214,7 +1214,7 @@ static StoragePtr create(const StorageFactory::Arguments & args)
                 }
 
                 metadata.secondary_indices.push_back(IndexDescription::getIndexFromAST(
-                    index, metadata.getColumnsWithVirtuals(), /* is_implicitly_created */ false, metadata.escape_index_filenames, context,
+                    index, metadata.getColumnsWithPersistentVirtuals(), /* is_implicitly_created */ false, metadata.escape_index_filenames, context,
                     /* validate_expressions = */ check_aliases));
             }
         }

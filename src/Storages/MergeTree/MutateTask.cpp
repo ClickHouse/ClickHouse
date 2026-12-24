@@ -900,7 +900,9 @@ static bool storesBlockColumns(const IMergeTreeDataPart & part)
 
 static bool usesBlockColumns(const IndexDescription & index)
 {
-    return std::ranges::any_of(index.expression->getRequiredColumns(), isBlockColumn);
+    /// A partial index's `WHERE` may read the block columns the indexed expression does not, e.g.
+    /// `WHERE _block_offset = 1`: clearing them invalidates its granules just the same.
+    return std::ranges::any_of(index.getRequiredColumns(), isBlockColumn);
 }
 
 static bool usesBlockColumns(const ProjectionDescription & projection)

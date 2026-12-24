@@ -693,9 +693,11 @@ public:
     {
         std::shared_ptr<ActionsDAGWithInversionPushDown> dag;
         bool skip_constant_folding = true;
-        /// The filter `dag` was built from, null without one. `narrowed_source` owns it for `Graphite` FINAL.
+        /// The filter `dag` was built from, null without one. `narrowed_source` owns it for `Graphite` FINAL,
+        /// `stripped_source` for a filter with redundant type hints removed.
         const ActionsDAG * source = nullptr;
         std::shared_ptr<const ActionsDAG> narrowed_source{};
+        std::shared_ptr<const ActionsDAG> stripped_source{};
     };
 
     /// Builds the filter for the phases below, narrowed for `Graphite` FINAL.
