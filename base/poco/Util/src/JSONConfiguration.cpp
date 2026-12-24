@@ -20,6 +20,7 @@
 
 
 #include "Poco/FileStream.h"
+#include "Poco/StreamCopier.h"
 #include "Poco/StringTokenizer.h"
 #include "Poco/JSON/Parser.h"
 #include "Poco/JSON/Query.h"
@@ -67,8 +68,10 @@ void JSONConfiguration::load(const std::string& path)
 
 void JSONConfiguration::load(std::istream& istr)
 {
+	std::string json;
+	Poco::StreamCopier::copyToString(istr, json);
 	JSON::Parser parser;
-	parser.parse(istr);
+	parser.parse(json);
 	DynamicAny result = parser.result();
 	if ( result.type() == typeid(JSON::Object::Ptr) )
 	{
@@ -345,7 +348,7 @@ void JSONConfiguration::enumerate(const std::string& key, Keys& range) const
 
 void JSONConfiguration::save(std::ostream& ostr, unsigned int indent) const
 {
-	_object->stringify(ostr, indent);
+	ostr << _object->stringify(indent);
 }
 
 

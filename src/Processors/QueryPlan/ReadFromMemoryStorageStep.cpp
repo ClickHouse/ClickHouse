@@ -44,7 +44,6 @@
 #include <atomic>
 #include <functional>
 #include <memory>
-#include <numeric>
 #include <optional>
 #include <unordered_map>
 #include <unordered_set>
@@ -52,6 +51,7 @@
 #include <fmt/ranges.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/iota.h>
 
 namespace DB
 {
@@ -292,7 +292,7 @@ class MemorySource : public ISource
         for (const auto & name_type : virtuals)
             res.insert({name_type.type->createColumn(), name_type.type, name_type.name});
         if (with_global_row_index)
-            res.insert({ColumnUInt64::create(), std::make_shared<DataTypeUInt64>(), global_row_index_column_name});
+            res.insert({ColumnUInt64::create(), make_intrusive<DataTypeUInt64>(), global_row_index_column_name});
         return res;
     }
 
@@ -384,7 +384,7 @@ protected:
             {
                 num_rows = src.rows();
                 auto global_row_index = ColumnUInt64::create(num_rows);
-                std::iota(global_row_index->getData().begin(), global_row_index->getData().end(), (*block_start_rows)[current_index]);
+                iota(global_row_index->getData().data(), global_row_index->getData().size(), (*block_start_rows)[current_index]);
                 columns.push_back(std::move(global_row_index));
             }
 
@@ -604,7 +604,7 @@ private:
 
                     if (combined_mask.empty())
                     {
-                        combined_mask.assign(*filter_description.data);
+                        combined_mask.assign(filter_description.data->begin(), filter_description.data->end());
                     }
                     else
                     {
@@ -638,7 +638,7 @@ private:
                 if (combined_mask.empty() || combined_mask[row])
                     global_row_index_data.push_back(block_start_row + row);
             chassert(global_row_index_data.size() == num_rows);
-            block.insert({std::move(global_row_index), std::make_shared<DataTypeUInt64>(), global_row_index_column_name});
+            block.insert({std::move(global_row_index), make_intrusive<DataTypeUInt64>(), global_row_index_column_name});
         }
 
         progress(num_scanned_rows, num_read_bytes);
@@ -985,7 +985,7 @@ void ReadFromMemoryStorageStep::rebuildOutputHeader()
         query_info.prewhere_info);
 
     if (read_global_row_index)
-        header.insert({ColumnUInt64::create(), std::make_shared<DataTypeUInt64>(), global_row_index_column_name});
+        header.insert({ColumnUInt64::create(), make_intrusive<DataTypeUInt64>(), global_row_index_column_name});
 
     output_header = std::make_shared<const Block>(std::move(header));
 }
@@ -1339,11 +1339,6 @@ static Names getArraysOfRequestedNested(const NamesAndTypesList & physical_colum
 
 Pipe ReadFromMemoryStorageStep::makePipe()
 {
-    /// With lazy materialization, every column may be deferred to the lazy branch, e.g. for
-    /// `ORDER BY rowNumberInAllBlocks()`, and the main branch reads only the global row index.
-    if (!read_global_row_index || !columns_to_read.empty())
-        storage_snapshot->check(columns_to_read);
-
     auto [physical_column_names, virtual_column_names] = VirtualColumnUtils::splitPhysicalAndVirtualColumnNames(columns_to_read, storage_snapshot);
     auto physical_columns = storage_snapshot->getColumnsByNames(GetColumnsOptions(GetColumnsOptions::All).withSubcolumns(), physical_column_names);
     auto virtual_columns = storage_snapshot->getColumnsByNames(GetColumnsOptions(GetColumnsOptions::All).withVirtuals(VirtualsKind::All, VirtualsMaterializationPlace::Reader), virtual_column_names);

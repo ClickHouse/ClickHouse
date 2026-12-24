@@ -59,7 +59,7 @@ Use these settings to start using on-demand compute:
 
 | Setting | Required value | Purpose |
 |---|---|---|
-| `make_distributed_plan` | Yes | Enables the experimental distributed query plan. Required for On-Demand Compute. |
+| `make_distributed_plan` | Yes | Enables the distributed query plan. Required for On-Demand Compute. |
 | `distributed_plan_workers_num` | Yes | Number of workers to lease for this query. If this is `0` (the default), the query runs on your service, not on the worker pool. |
 | `enable_parallel_replicas` | Yes (set to `0`) | Parallel replicas are incompatible with the distributed plan. |
 | `distributed_plan_fallback_to_local_execution` | No (default to `0`) | Setting to fall back to local execution when a plan cannot be distributed (only takes effect under `make_distributed_plan`) |
@@ -292,7 +292,7 @@ These credentials are internal to how ClickHouse Cloud executes your query. They
 <AccordionGroup>
 
 <Accordion title="Is On-Demand Compute open source?">
-No. It is a ClickHouse Cloud architecture: ClickHouse server (distributed plan), data plane (worker pool and leases), and control plane. The experimental `make_distributed_plan` setting and the CBO exist in ClickHouse OSS, but the shared worker pool and stateless execution is Cloud-only.
+No. It is a ClickHouse Cloud architecture: ClickHouse server (distributed plan), data plane (worker pool and leases), and control plane. The `make_distributed_plan` setting and the CBO exist in ClickHouse OSS, but the shared worker pool and stateless execution is Cloud-only.
 </Accordion>
 
 <Accordion title="Do I need a specific version to join the private preview?">

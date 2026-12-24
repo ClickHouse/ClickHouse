@@ -19,9 +19,10 @@
 #include <Common/SipHash.h>
 #include <Common/logger_useful.h>
 #include <Core/Names.h>
-#include <absl/container/flat_hash_map.h>
+#include <Common/AbslFlatHashMap.h>
 #include <base/types.h>
 #include <algorithm>
+#include <optional>
 
 namespace ProfileEvents
 {
@@ -37,7 +38,7 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
 }
 
-const PaddedPODArray<UInt64> & getColumnUInt64Data(const Block & block, const String & column_name)
+PaddedSpan<const UInt64> getColumnUInt64Data(const Block & block, const String & column_name)
 {
     return assert_cast<const ColumnUInt64 &>(*block.getByName(column_name).column).getData();
 }
@@ -67,7 +68,7 @@ IColumn::Versions & addDataVersionForColumn(Block & block, const String & column
         return getColumnUInt64Data(block, data_version_name);
 
     ColumnWithTypeAndName column;
-    column.type = std::make_shared<DataTypeUInt64>();
+    column.type = make_intrusive<DataTypeUInt64>();
     column.column = ColumnUInt64::create(num_rows, data_version);
     column.name = data_version_name;
 
@@ -323,7 +324,7 @@ ColumnRawPtrs extractRawColumns(const Block & block, const Names & column_names)
     return out;
 }
 
-Block getBlockWithSortingKey(const Block & block, const Block & key_columns, const KeyDescription & sorting_key)
+Block getBlockWithSortingKey(const Block & block, const Block & key_columns, const KeyDescription & sorting_key, const String & part_name)
 {
     Block result;
     /// `key_columns` holds the key materialized once per main block, before any patch was applied,
@@ -338,6 +339,9 @@ Block getBlockWithSortingKey(const Block & block, const Block & key_columns, con
     /// Key comparisons require the same column class on all sides.
     for (auto & column : result)
     {
+        if (!column.column)
+            throw Exception(ErrorCodes::LOGICAL_ERROR,
+                "Column '{}' required to apply patch parts by sorting key has no data in part '{}'", column.name, part_name);
         column.column = recursiveRemoveLowCardinality(removeSpecialRepresentations(column.column->convertToFullColumnIfConst()));
         column.type = recursiveRemoveLowCardinality(column.type);
     }
@@ -365,9 +369,9 @@ struct BlockCursor
 {
     size_t num_rows = 0;
     ColumnRawPtrs sorting_key_columns;
-    const PaddedPODArray<UInt64> * block_number = nullptr;
-    const PaddedPODArray<UInt64> * block_offset = nullptr;
-    const PaddedPODArray<UInt64> * versions = nullptr;
+    PaddedSpan<const UInt64> block_number;
+    PaddedSpan<const UInt64> block_offset;
+    std::optional<PaddedSpan<const UInt64>> versions;
 
     /// Group of patch blocks with the same set of updated columns.
     size_t group_idx = 0;
@@ -383,17 +387,18 @@ struct BlockCursor
     BlockCursor(const Block & block, const KeyDescription & sorting_key)
         : num_rows(block.rows())
         , sorting_key_columns(extractRawColumns(block, sorting_key.column_names))
-        , block_number(&getColumnUInt64Data(block, BlockNumberColumn::name))
-        , block_offset(&getColumnUInt64Data(block, BlockOffsetColumn::name))
-        , versions(block.has(PartDataVersionColumn::name) ? &getColumnUInt64Data(block, PartDataVersionColumn::name) : nullptr)
+        , block_number(getColumnUInt64Data(block, BlockNumberColumn::name))
+        , block_offset(getColumnUInt64Data(block, BlockOffsetColumn::name))
     {
+        if (block.has(PartDataVersionColumn::name))
+            versions = getColumnUInt64Data(block, PartDataVersionColumn::name);
     }
 
-    [[nodiscard]] ALWAYS_INLINE size_t blockNumber() const { return (*block_number)[row]; }
-    [[nodiscard]] ALWAYS_INLINE size_t blockOffset() const { return (*block_offset)[row]; }
+    [[nodiscard]] ALWAYS_INLINE size_t blockNumber() const { return block_number[row]; }
+    [[nodiscard]] ALWAYS_INLINE size_t blockOffset() const { return block_offset[row]; }
     [[nodiscard]] ALWAYS_INLINE size_t runLength() const { return run_end - row; }
     [[nodiscard]] ALWAYS_INLINE bool isFinished() const { return row >= num_rows; }
-    [[nodiscard]] ALWAYS_INLINE UInt128 identityAt(size_t i) const { return makeBlockIdentity((*block_number)[i], (*block_offset)[i]); }
+    [[nodiscard]] ALWAYS_INLINE UInt128 identityAt(size_t i) const { return makeBlockIdentity(block_number[i], block_offset[i]); }
 
     [[nodiscard]] ALWAYS_INLINE int compare(const BlockCursor & other, const std::vector<bool> & reverse_flags) const
     {
@@ -443,7 +448,7 @@ struct RunEntry
 struct EqualRunScratch
 {
     /// Identities need a mixing hash: absl takes the control tag from the top bits of the hash.
-    absl::flat_hash_map<UInt128, UInt32, UInt128Hash> run_map;
+    AbslFlatHashMap<UInt128, UInt32, UInt128Hash> run_map;
     PaddedPODArray<RunEntry> run_entries;
     /// Rows [first, second) of each cursor in the run that may match a main row.
     VectorWithMemoryTracking<std::pair<size_t, size_t>> patch_ranges;
@@ -772,7 +777,8 @@ void updateHashWithColumn(SipHash & hash, const ColumnWithTypeAndName & column)
     hash.update(type_name.data(), type_name.size());
 }
 
-std::vector<PatchIndicesPtr> applyPatchesMergeOnKey(const Block & result_block, const Block & key_columns, const MergeOnKeyGroup & group)
+std::vector<PatchIndicesPtr> applyPatchesMergeOnKey(
+    const Block & result_block, const Block & key_columns, const MergeOnKeyGroup & group, const String & part_name)
 {
     ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::ApplyPatchMergeOnKeyMicroseconds);
     size_t main_rows = result_block.rows();
@@ -782,11 +788,11 @@ std::vector<PatchIndicesPtr> applyPatchesMergeOnKey(const Block & result_block, 
 
     const auto & sorting_key = *group.sorting_key;
     const auto & reverse_flags = sorting_key.reverse_flags;
-    auto sorting_key_block = getBlockWithSortingKey(result_block, key_columns, sorting_key);
+    auto sorting_key_block = getBlockWithSortingKey(result_block, key_columns, sorting_key, part_name);
     BlockCursor result_cursor(sorting_key_block, sorting_key);
 
     PatchIndicesGroups indices_groups;
-    absl::flat_hash_map<UInt128, size_t, UInt128TrivialHash> group_index_by_columns;
+    AbslFlatHashMap<UInt128, size_t, UInt128TrivialHash> group_index_by_columns;
     std::vector<Block> patch_blocks; // Keeps columns referenced by cursors alive.
     std::vector<BlockCursor> cursors;
 
@@ -863,7 +869,8 @@ void applyPatchesToBlock(
     Block & versions_block,
     const Block & key_columns,
     const std::vector<PatchReadResultToApply> & patch_read_results,
-    UInt64 source_data_version)
+    UInt64 source_data_version,
+    const String & part_name)
 {
     applyPatchesToBlockLegacy(result_block, versions_block, patch_read_results, source_data_version);
     std::vector<MergeOnKeyGroup> merge_on_key_groups;
@@ -896,7 +903,7 @@ void applyPatchesToBlock(
     /// and is applied directly, without combining with other patches.
     for (const auto & group : merge_on_key_groups)
     {
-        auto merge_on_key_patches = applyPatchesMergeOnKey(result_block, key_columns, group);
+        auto merge_on_key_patches = applyPatchesMergeOnKey(result_block, key_columns, group, part_name);
 
         for (auto & patch_indices : merge_on_key_patches)
         {

@@ -63,4 +63,9 @@ bool hasRuntimeTypedType(const DataTypePtr & type)
     return anyInTypeTree(*type, [](const IDataType & node) { return isObject(node) || isVariant(node) || isDynamic(node); });
 }
 
+bool hasMeaningfulFieldExtremes(const IDataType & type)
+{
+    return !anyInTypeTree(type, [](const IDataType & subtype) { return isDynamic(subtype) || isVariant(subtype); });
+}
+
 }

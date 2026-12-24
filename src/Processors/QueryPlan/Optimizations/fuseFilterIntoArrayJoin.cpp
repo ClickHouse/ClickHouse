@@ -26,7 +26,7 @@ size_t tryFuseFilterIntoArrayJoin(QueryPlan::Node * parent_node, QueryPlan::Node
 
     auto * child_node = parent_node->children.front();
     auto * array_join = typeid_cast<ArrayJoinStep *>(child_node->step.get());
-    if (!array_join || array_join->hasElementFilter())
+    if (!array_join || !array_join->canFuseElementFilter())
         return 0;
 
     auto & expression = filter->getExpression();
@@ -80,6 +80,13 @@ size_t tryFuseFilterIntoArrayJoin(QueryPlan::Node * parent_node, QueryPlan::Node
     if (!fully_fused
         && (!std::ranges::all_of(expression.getNodes(), [&](const auto & node) { return allNodeFunctions(node, ignores_row_count); })
             || !std::ranges::all_of(ActionsDAG::extractConjunctionAtoms(filter_node), canBeMovedToTheFrontOfAndChain)))
+        return 0;
+
+    /// The expression of the filter computes its other outputs on all the rows, before they are filtered. After the fusion,
+    /// the residual computes them on the rows that pass the filter: a stateful function such as `rowNumberInAllBlocks`
+    /// would count only those.
+    auto is_stateless = [](const IFunctionBase & function) { return !function.isStateful(); };
+    if (fully_fused && !std::ranges::all_of(expression.getNodes(), [&](const auto & node) { return allNodeFunctions(node, is_stateless); }))
         return 0;
 
     /// With short-circuit off, a FilterStep still masks a throwing atom by splitting the AND into sequential

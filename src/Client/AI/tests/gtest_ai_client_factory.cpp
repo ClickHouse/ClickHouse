@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 #include "config.h"
+#include <base/clickhouseGetEnv.h>
 
 #if USE_CLIENT_AI
 
@@ -11,6 +12,7 @@
 #include <Client/AI/AIProviderSetup.h>
 #include <Common/Exception.h>
 #include <Common/tests/gtest_global_context.h>
+#include <Common/tests/gtest_unset_environment_variable.h>
 #include <Poco/Util/XMLConfiguration.h>
 #include <Poco/AutoPtr.h>
 #include <Poco/Environment.h>
@@ -37,7 +39,7 @@ public:
     ScopedEnvironment(const std::string & name_, const std::optional<std::string> & value)
         : name(name_)
     {
-        if (const char * old = std::getenv(name.c_str())) // NOLINT(concurrency-mt-unsafe)
+        if (const char * old = clickhouseGetEnv(name.c_str()))
             saved = old;
         apply(value);
     }
@@ -53,7 +55,7 @@ private:
         if (value)
             setenv(name.c_str(), value->c_str(), 1); // NOLINT(concurrency-mt-unsafe)
         else
-            unsetenv(name.c_str()); // NOLINT(concurrency-mt-unsafe)
+            unsetEnvironmentVariable(name.c_str());
     }
 
     std::string name;
