@@ -1,7 +1,6 @@
 ---
 title: 'Working with JSON in ClickHouse'
 sidebarTitle: 'Working with JSON'
-slug: /integrations/clickpipes/mongodb/quickstart
 description: 'Common patterns for working with JSON data replicated from MongoDB to ClickHouse via ClickPipes'
 doc_type: 'guide'
 keywords: ['clickpipes', 'mongodb', 'cdc', 'data ingestion', 'real-time sync']
@@ -151,7 +150,7 @@ SELECT dynamicType(doc.customer_id) AS type FROM t1;
 └───────┘
 ```
 
-[Regular functions](/reference/functions/regular-functions/regular-functions-index) work for dynamic type just like they do for regular columns:
+[Regular functions](/reference/functions/regular-functions/overview) work for dynamic type just like they do for regular columns:
 
 **Example 1: Date parsing**
 

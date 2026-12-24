@@ -1,8 +1,10 @@
 #include <Common/SipHash.h>
+#include <Formats/FormatSettings.h>
 #include <DataTypes/Serializations/SerializationBool.h>
 
 #include <Columns/ColumnsNumber.h>
 #include <Common/Exception.h>
+#include <Common/assert_cast.h>
 #include <IO/WriteBuffer.h>
 #include <IO/ReadBuffer.h>
 #include <IO/ReadHelpers.h>
@@ -223,7 +225,7 @@ ReturnType deserializeImpl(
             "Cannot parse boolean value here: '{}', should be '{}' or '{}' controlled by setting bool_true_representation and "
             "bool_false_representation or one of "
             "True/False/T/F/Y/N/Yes/No/On/Off/Enable/Disable/Enabled/Disabled/1/0",
-            String(buf.position(), std::min(10lu, buf.available())),
+            String(buf.position(), std::min(10uz, buf.available())),
             settings.bool_true_representation, settings.bool_false_representation);
 
     return ReturnType(false);
@@ -238,9 +240,27 @@ void SerializationBool::deserializeBinary(DB::Field & field, DB::ReadBuffer & is
         field = bool(field.safeGet<bool>());
 }
 
+void SerializationBool::deserializeBinary(IColumn & column, ReadBuffer & istr, const FormatSettings & settings) const
+{
+    nested_serialization->deserializeBinary(column, istr, settings);
+    if (settings.binary.read_nonzero_bool_as_true)
+    {
+        auto & value = assert_cast<ColumnUInt8 &>(column).getData().back();
+        value = value != 0;
+    }
+}
+
 SerializationBool::SerializationBool(const SerializationPtr &nested_)
         : SerializationWrapper(nested_)
 {
+}
+
+void SerializationBool::serializeTextHive(const IColumn & column, size_t row_num, WriteBuffer & ostr, const FormatSettings & settings) const
+{
+    /// Hive's LazySimpleSerDe boolean parser only accepts the fixed words `true`/`false`, so write them
+    /// unconditionally rather than delegating to serializeCustom, which honors bool_true_representation /
+    /// bool_false_representation and could emit tokens Hive reads as null/invalid.
+    serializeSimple(column, row_num, ostr, settings);
 }
 
 void SerializationBool::serializeText(const IColumn & column, size_t row_num, WriteBuffer &ostr, const FormatSettings & settings) const
@@ -393,6 +413,13 @@ ReturnType deserializeTextQuotedImpl(IColumn & column, ReadBuffer & istr, const 
     auto * col = checkAndGetDeserializeColumnType(column);
 
     char symbol = toLowerIfAlphaASCII(*istr.position());
+    if ((symbol == '1' || symbol == '0') && !settings.allow_special_bool_values)
+    {
+        if constexpr (throw_exception)
+            throw Exception(ErrorCodes::CANNOT_PARSE_BOOL, "Cannot parse boolean value here: '{}', numeric 1/0 is not allowed", symbol);
+        return ReturnType(false);
+    }
+
     switch (symbol)
     {
         case 't':
@@ -439,7 +466,7 @@ ReturnType deserializeTextQuotedImpl(IColumn & column, ReadBuffer & istr, const 
                     ErrorCodes::CANNOT_PARSE_BOOL,
                     "Cannot parse boolean value here: '{}', should be true/false, 1/0 or on of "
                     "True/False/T/F/Y/N/Yes/No/On/Off/Enable/Disable/Enabled/Disabled/1/0 in quotes",
-                    String(istr.position(), std::min(10ul, istr.available())));
+                    String(istr.position(), std::min(10uz, istr.available())));
             return ReturnType(false);
         }
     }

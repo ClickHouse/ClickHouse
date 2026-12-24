@@ -11,14 +11,17 @@
 #include <IO/AzureBlobStorage/isRetryableAzureException.h>
 #include <Common/logger_useful.h>
 #include <Common/Stopwatch.h>
+#include <Common/HTTPConnectionInfo.h>
 
 #include <azure/core/io/body_stream.hpp>
+#include <azure/storage/common/storage_credential.hpp>
 #include <azure/storage/files/datalake/datalake_options.hpp>
 
 
 namespace ProfileEvents
 {
     extern const Event AzureUpload;
+    extern const Event WriteBufferFromAzureBytes;
 }
 
 namespace DB
@@ -52,17 +55,20 @@ String prefixedBlobPath(const AzureBlobStorage::Endpoint & endpoint, const Strin
 
 }
 
+String getAdlsGen2WriteHost(const String & host)
+{
+    /// OneLake serves reads from the Blob host but writes only from the DFS host.
+    const String blob_suffix = ".blob.fabric.microsoft.com";
+    const String dfs_suffix = ".dfs.fabric.microsoft.com";
+    if (host.ends_with(blob_suffix))
+        return host.substr(0, host.size() - blob_suffix.size()) + dfs_suffix;
+    return host;
+}
+
 String buildAdlsGen2FileUrl(const AzureBlobStorage::Endpoint & endpoint, const String & blob_path_)
 {
     Poco::URI uri(endpoint.getContainerEndpoint());
-
-    /// OneLake serves reads from the Blob host but writes only from the DFS host,
-    /// so retarget the Fabric Blob host to DFS for the write client.
-    const String blob_suffix = ".blob.fabric.microsoft.com";
-    const String dfs_suffix = ".dfs.fabric.microsoft.com";
-    String host = uri.getHost();
-    if (host.ends_with(blob_suffix))
-        uri.setHost(host.substr(0, host.size() - blob_suffix.size()) + dfs_suffix);
+    uri.setHost(getAdlsGen2WriteHost(uri.getHost()));
 
     String path = uri.getPath();
     if (!path.empty() && path.back() != '/')
@@ -84,13 +90,14 @@ bool isAdlsGen2Endpoint(const AzureBlobStorage::Endpoint & endpoint)
 Azure::Storage::Files::DataLake::DataLakeFileClient makeAdlsGen2FileClient(
     const AzureBlobStorage::Endpoint & endpoint,
     const AzureBlobStorage::AuthMethod & auth_method,
+    bool drop_credentials,
     const Azure::Storage::Blobs::BlobClientOptions & blob_client_options,
     const String & blob_path)
 {
     using namespace Azure::Storage::Files::DataLake;
     auto datalake_options = toDataLakeOptions(blob_client_options);
 
-    if (!endpoint.sas_auth.empty() || !endpoint.additional_params.empty())
+    if (!endpoint.sas_auth.empty() || !endpoint.additional_params.empty() || drop_credentials)
         return DataLakeFileClient(buildAdlsGen2FileUrl(endpoint, blob_path), datalake_options);
 
     return std::visit(
@@ -112,24 +119,35 @@ Azure::Storage::Files::DataLake::DataLakeFileClient makeAdlsGen2FileClient(
         auth_method);
 }
 
+String getAdlsGen2Url(const AzureBlobStorage::Endpoint & endpoint, const AzureBlobStorage::AuthMethod & auth_method)
+{
+    const auto * connection_string = std::get_if<AzureBlobStorage::ConnectionString>(&auth_method);
+    if (connection_string && endpoint.sas_auth.empty() && endpoint.additional_params.empty())
+        return Azure::Storage::_internal::ParseConnectionString(connection_string->toUnderType()).DataLakeServiceUrl.GetAbsoluteUrl();
+    return buildAdlsGen2FileUrl(endpoint, /*blob_path=*/ "");
+}
+
 WriteBufferFromAzureDataLakeStorage::WriteBufferFromAzureDataLakeStorage(
     const AzureBlobStorage::Endpoint & endpoint_,
     const AzureBlobStorage::AuthMethod & auth_method_,
+    bool drop_credentials_,
     const Azure::Storage::Blobs::BlobClientOptions & blob_client_options_,
     const String & blob_path_,
     size_t buf_size_,
     const WriteSettings & write_settings_,
     std::shared_ptr<const AzureBlobStorage::RequestSettings> settings_,
     const String & container_for_logging_,
-    BlobStorageLogWriterPtr blob_log_)
+    BlobStorageLogWriterPtr blob_log_,
+    Azure::Storage::Metadata metadata_)
     : WriteBufferFromFileBase(buf_size_, nullptr, 0)
     , log(getLogger("WriteBufferFromAzureDataLakeStorage"))
-    , file_client(makeAdlsGen2FileClient(endpoint_, auth_method_, blob_client_options_, blob_path_))
+    , file_client(makeAdlsGen2FileClient(endpoint_, auth_method_, drop_credentials_, blob_client_options_, blob_path_))
     , blob_path(blob_path_)
     , write_settings(write_settings_)
     , max_unexpected_write_error_retries(settings_->max_unexpected_write_error_retries)
     , container_for_logging(container_for_logging_)
     , blob_log(std::move(blob_log_))
+    , metadata(std::move(metadata_))
 {
 }
 
@@ -165,6 +183,10 @@ void WriteBufferFromAzureDataLakeStorage::runWithRetries(
                 error_message);
     };
 
+    /// One row is written for the whole retry sequence, so when the operation is retried the
+    /// connection columns of that row report zeroes: its elapsed time covers every attempt, and no
+    /// single socket describes it.
+    HTTPConnectionInfoScope connection_info_scope(blob_log != nullptr);
     Stopwatch watch;
     size_t backoff_ms = 100;
     for (size_t attempt = 1; attempt < ADLFS_MAX_RETRIES; ++attempt)
@@ -179,7 +201,7 @@ void WriteBufferFromAzureDataLakeStorage::runWithRetries(
         }
         catch (const Azure::Core::RequestFailedException & e)
         {
-            const bool retryable = isRetryableAzureException(e, write_settings.is_initial_access_check);
+            const bool retryable = isRetryableAzureException(e);
             if (!retryable || attempt >= max_unexpected_write_error_retries)
             {
                 log_event(static_cast<Int32>(e.StatusCode), e.Message, watch.elapsedMicroseconds());
@@ -213,6 +235,7 @@ void WriteBufferFromAzureDataLakeStorage::ensureCreated()
         return;
 
     Azure::Storage::Files::DataLake::CreateFileOptions create_options;
+    create_options.Metadata = metadata;
     if (!write_settings.object_storage_write_if_none_match.empty())
         create_options.AccessConditions.IfNoneMatch = Azure::ETag(write_settings.object_storage_write_if_none_match);
     if (!write_settings.object_storage_write_if_match.empty())
@@ -240,6 +263,7 @@ void WriteBufferFromAzureDataLakeStorage::appendBufferedData()
     const int64_t offset_for_append = bytes_appended;
 
     ProfileEvents::increment(ProfileEvents::AzureUpload);
+    ProfileEvents::increment(ProfileEvents::WriteBufferFromAzureBytes, to_append);
 
     LOG_TRACE(log, "Entering Append for `{}`: offset={}, len={}", blob_path, offset_for_append, to_append);
     runWithRetries(

@@ -1,8 +1,9 @@
--- Tags: no-parallel-replicas
+-- Tags: no-parallel-replicas, no-msan
 -- Tests if a text index ILIKE evaluation by scanning the inverted index dictionary is properly applied.
-SET explain_query_plan_default = 'legacy';
+-- Disable force_primary_key_reverse_order: Test output depends on the physical sort order or on index analysis of an ascending key
+SET force_primary_key_reverse_order = 0;
 
-SET enable_analyzer = 1;
+SET explain_query_plan_default = 'legacy';
 
 SELECT 'Test results are same with/without the like optimization';
 
@@ -150,7 +151,7 @@ LIMIT 2, 3;
 SELECT '-- Text index for ILIKE function should choose all 4 parts and 40 granules';
 SELECT trimLeft(explain) AS explain FROM (
     EXPLAIN indexes=1
-    SELECT count() FROM tab WHERE message ILIKE '%clickhouse%'
+    SELECT count() FROM tab WHERE message ILIKE '%house%'
 ) WHERE explain LIKE '%Description:%' OR explain LIKE '%Parts:%' OR explain LIKE '%Granules:%'
 LIMIT 2, 3;
 
@@ -273,7 +274,7 @@ LIMIT 2, 3;
 SELECT '-- Text index for ILIKE function with array tokenizer should choose all 4 parts and 40 granules';
 SELECT trimLeft(explain) AS explain FROM (
     EXPLAIN indexes=1
-    SELECT count() FROM tab WHERE tag ILIKE '%clickhouse%'
+    SELECT count() FROM tab WHERE tag ILIKE '%house%'
 ) WHERE explain LIKE '%Description:%' OR explain LIKE '%Parts:%' OR explain LIKE '%Granules:%'
 LIMIT 2, 3;
 

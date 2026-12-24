@@ -17,7 +17,6 @@ CREATE TABLE rf_build (a UInt64) ENGINE = MergeTree ORDER BY a SETTINGS index_gr
 INSERT INTO rf_probe SELECT number FROM numbers(300_000);
 INSERT INTO rf_build SELECT number FROM numbers(10_000);   -- 10000 of the 300000 probe keys match
 
-SET enable_analyzer = 1;
 SET enable_parallel_replicas = 1;
 SET max_parallel_replicas = 3;
 SET cluster_for_parallel_replicas = 'test_cluster_one_shard_three_replicas_localhost';
@@ -34,6 +33,11 @@ SET query_plan_optimize_join_order_randomize = 0;
 -- Keep the filter on the row-level path: with index analysis the pruning happens at granule level instead,
 -- so the rows never reach `__applyFilter` and the row counters asserted below stop being comparable.
 SET enable_join_runtime_filters_index_analysis = 0;
+-- Never let the filter disable itself: `rf_build` holds the first 10000 probe keys and `rf_probe` is ordered
+-- by the same one, so a first block of at most 10000 rows passes every row and trips the pass-ratio
+-- heuristic. A skipped block is counted as `RuntimeFilterRowsSkipped` only, so it lands on neither side of
+-- the `Passed < Checked` assertion below, which then depends on the randomized block size.
+SET join_runtime_filter_blocks_to_skip_before_reenabling = 0;
 
 -- RIGHT JOIN: the build side is the coordinated side, so this is the shape whose split has to be lifted
 -- through `BuildRuntimeFilterStep` for the join to ship at all.
@@ -49,16 +53,17 @@ SYSTEM FLUSH LOGS query_log;
 SELECT 'remote queries', countIf(is_initial_query = 0) >= 1,
        'filter built on worker', sumIf(ProfileEvents['RuntimeFiltersCreated'], is_initial_query = 0) > 0,
        'filter applied on worker', sumIf(ProfileEvents['RuntimeFilterRowsPassed'], is_initial_query = 0)
-                                       < sumIf(ProfileEvents['RuntimeFilterRowsChecked'], is_initial_query = 0)
+                                       < sumIf(ProfileEvents['RuntimeFilterRowsChecked'], is_initial_query = 0),
+       'filter never disabled', sumIf(ProfileEvents['RuntimeFilterRowsSkipped'], is_initial_query = 0) = 0
 FROM system.query_log
 WHERE initial_query_id = (
     SELECT query_id FROM system.query_log
     WHERE type = 'QueryFinish' AND is_initial_query = 1 AND current_database = currentDatabase()
       AND has(tables, currentDatabase() || '.rf_probe')
       AND Settings['enable_join_runtime_filters'] = '1'
-      AND event_date >= yesterday() AND event_time > now() - INTERVAL 1 HOUR
+      AND event_date >= yesterday() AND event_time > now() - INTERVAL 10 MINUTE
     ORDER BY event_time DESC LIMIT 1)
-  AND type = 'QueryFinish' AND event_date >= yesterday() AND event_time > now() - INTERVAL 1 HOUR;
+  AND type = 'QueryFinish' AND event_date >= yesterday() AND event_time > now() - INTERVAL 10 MINUTE;
 
 SELECT 'no filter built', sumIf(ProfileEvents['RuntimeFiltersCreated'], is_initial_query = 0) = 0
 FROM system.query_log
@@ -67,9 +72,9 @@ WHERE initial_query_id = (
     WHERE type = 'QueryFinish' AND is_initial_query = 1 AND current_database = currentDatabase()
       AND has(tables, currentDatabase() || '.rf_probe')
       AND Settings['enable_join_runtime_filters'] = '0'
-      AND event_date >= yesterday() AND event_time > now() - INTERVAL 1 HOUR
+      AND event_date >= yesterday() AND event_time > now() - INTERVAL 10 MINUTE
     ORDER BY event_time DESC LIMIT 1)
-  AND type = 'QueryFinish' AND event_date >= yesterday() AND event_time > now() - INTERVAL 1 HOUR;
+  AND type = 'QueryFinish' AND event_date >= yesterday() AND event_time > now() - INTERVAL 10 MINUTE;
 
 DROP TABLE rf_probe SYNC;
 DROP TABLE rf_build SYNC;

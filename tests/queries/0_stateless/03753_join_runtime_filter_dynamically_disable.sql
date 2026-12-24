@@ -13,7 +13,6 @@ INSERT INTO customer SELECT number, 7, 7 FROM numbers(1000);
 INSERT INTO customer SELECT number, 100, 100 FROM numbers(10);
 
 set use_statistics=1;
-SET enable_analyzer=1;
 SET enable_join_runtime_filters=1;
 SET enable_parallel_replicas=0;
 SET join_algorithm = 'hash,parallel_hash';
@@ -21,10 +20,10 @@ SET query_plan_optimize_join_order_algorithm='greedy';
 SET query_plan_optimize_join_order_limit=1;
 SET query_plan_join_swap_table=0;
 SET optimize_move_to_prewhere=1;
-SET query_plan_optimize_prewhere=1;
 SET enable_multiple_prewhere_read_steps=1;
 SET join_runtime_filter_min_probe_rows=0;
 SET join_runtime_filter_size_from_hash_table_stats=0;
+SET join_runtime_filter_from_fixed_hash_table=0;
 
 -- 1 row in filter
 SELECT count()
@@ -44,7 +43,7 @@ SELECT
 FROM system.query_log
 WHERE event_date >= yesterday() AND event_time >= now() - 600 AND
    type = 'QueryFinish' AND log_comment='Q1'
-   AND current_database = currentDatabase() AND event_time > now() - INTERVAL 30 MINUTE;
+   AND current_database = currentDatabase() AND event_time > now() - INTERVAL 10 MINUTE;
 
 
 -- 2 rows in exact set
@@ -66,7 +65,7 @@ SELECT
 FROM system.query_log
 WHERE event_date >= yesterday() AND event_time >= now() - 600 AND
    type = 'QueryFinish' AND log_comment='Q2'
-   AND current_database = currentDatabase() AND event_time > now() - INTERVAL 30 MINUTE;
+   AND current_database = currentDatabase() AND event_time > now() - INTERVAL 10 MINUTE;
 
 
 -- 3 rows in bloom filter
@@ -88,7 +87,7 @@ SELECT
 FROM system.query_log
 WHERE event_date >= yesterday() AND event_time >= now() - 600 AND
    type = 'QueryFinish' AND log_comment='Q3'
-   AND current_database = currentDatabase() AND event_time > now() - INTERVAL 30 MINUTE;
+   AND current_database = currentDatabase() AND event_time > now() - INTERVAL 10 MINUTE;
 
 
 -- Too many rows in bloom filter
@@ -108,7 +107,7 @@ SELECT
 FROM system.query_log
 WHERE event_date >= yesterday() AND event_time >= now() - 600 AND
    type = 'QueryFinish' AND log_comment='Q4'
-   AND current_database = currentDatabase() AND event_time > now() - INTERVAL 30 MINUTE;
+   AND current_database = currentDatabase() AND event_time > now() - INTERVAL 10 MINUTE;
 
 
 -- ANTI JOIN with 1 row
@@ -128,7 +127,7 @@ SELECT
 FROM system.query_log
 WHERE event_date >= yesterday() AND event_time >= now() - 600 AND
    type = 'QueryFinish' AND log_comment='Q5'
-   AND current_database = currentDatabase() AND event_time > now() - INTERVAL 30 MINUTE;
+   AND current_database = currentDatabase() AND event_time > now() - INTERVAL 10 MINUTE;
 
 
 -- ANTI JOIN with exact set
@@ -148,7 +147,7 @@ SELECT
 FROM system.query_log
 WHERE event_date >= yesterday() AND event_time >= now() - 600 AND
    type = 'QueryFinish' AND log_comment='Q6'
-   AND current_database = currentDatabase() AND event_time > now() - INTERVAL 30 MINUTE;
+   AND current_database = currentDatabase() AND event_time > now() - INTERVAL 10 MINUTE;
 
 
 -- Change pass ratio to >1 to turn of auto-disabling
@@ -170,4 +169,4 @@ SELECT
 FROM system.query_log
 WHERE event_date >= yesterday() AND event_time >= now() - 600 AND
    type = 'QueryFinish' AND log_comment='Q7'
-   AND current_database = currentDatabase() AND event_time > now() - INTERVAL 30 MINUTE;
+   AND current_database = currentDatabase() AND event_time > now() - INTERVAL 10 MINUTE;

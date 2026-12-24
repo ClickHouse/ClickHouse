@@ -1,5 +1,6 @@
 #include <memory>
 #include <Databases/IDatabase.h>
+#include <Databases/RenderedCreateQuery.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/TableNameHints.h>
@@ -192,6 +193,16 @@ void IDatabase::dropTable( /// NOLINT
     throw Exception(ErrorCodes::NOT_IMPLEMENTED, "There is no DROP TABLE query for Database{}", getEngineName());
 }
 
+void IDatabase::dropTableFailedToLoad(ContextPtr /*context*/, const String & /*name*/, bool /*sync*/)
+{
+    throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Cannot drop a table that failed to load in Database{}", getEngineName());
+}
+
+void IDatabase::detachTableFailedToLoad(ContextPtr /*context*/, const String & /*name*/, bool /*permanently*/)
+{
+    throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Cannot detach a table that failed to load in Database{}", getEngineName());
+}
+
 void IDatabase::attachTable(ContextPtr /* context */, const String & /*name*/, const StoragePtr & /*table*/, [[maybe_unused]] const String & relative_table_path) /// NOLINT
 {
     throw Exception(ErrorCodes::NOT_IMPLEMENTED, "There is no ATTACH TABLE query for Database{}", getEngineName());
@@ -259,6 +270,18 @@ ASTPtr IDatabase::getCreateTableQueryImpl(const String & /*name*/, ContextPtr /*
     if (throw_on_error)
         throw Exception(ErrorCodes::CANNOT_GET_CREATE_TABLE_QUERY, "There is no SHOW CREATE TABLE query for Database{}", getEngineName());
     return nullptr;
+}
+
+RenderedCreateQueryPtr
+IDatabase::getRenderedCreateTableQuery(const String & name, ContextPtr context, const RenderedCreateQueryFields & fields) const
+{
+    return getRenderedCreateTableQueryImpl(name, context, resolveRenderOptions(context), fields);
+}
+
+RenderedCreateQueryPtr IDatabase::getRenderedCreateTableQueryImpl(
+    const String & name, ContextPtr context, const RenderOptions & options, const RenderedCreateQueryFields & fields) const
+{
+    return renderCreateQuery(tryGetCreateTableQuery(name, context), options, fields);
 }
 
 DiskPtr IDatabase::getDisk() const
