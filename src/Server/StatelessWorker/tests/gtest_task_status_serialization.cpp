@@ -12,6 +12,7 @@
 #include <IO/ReadBufferFromString.h>
 #include <IO/WriteHelpers.h>
 #include <IO/ReadHelpers.h>
+#include <Core/DistributedExecutionFormats.h>
 #include <Core/ProtocolDefines.h>
 #include <Core/Field.h>
 #include <Core/Settings.h>
@@ -92,7 +93,7 @@ void writeFixedBody(const DistributedQueryTaskStatus & s, WriteBuffer & out)
 String serialize(const DistributedQueryTaskStatus & s)
 {
     WriteBufferFromOwnString wb;
-    s.write(wb);
+    s.write(wb, DistributedExecutionFormatsVersion::max);
     wb.finalize();
     return wb.str();
 }
@@ -101,7 +102,7 @@ DistributedQueryTaskStatus deserialize(const String & bytes)
 {
     ReadBufferFromString rb(bytes);
     DistributedQueryTaskStatus out;
-    out.read(rb, DBMS_MIN_PROTOCOL_VERSION_WITH_SERVER_QUERY_TIME_IN_PROGRESS);
+    out.read(rb, DistributedExecutionFormatsVersion::max);
     EXPECT_TRUE(rb.eof()) << "reader left bytes unread";
     return out;
 }
@@ -164,6 +165,47 @@ TEST(TaskStatusSerialization, WithoutLogsTheStatusEndsWithTheEndTag)
     EXPECT_EQ(out.error_code, in.error_code);
     expectProgressEq(out.progress, in.progress);
     EXPECT_FALSE(out.logs.has_value());
+}
+
+/// A status is written and read for the initiator's formats version: the same bytes for every version it can send today, and a
+/// version this server does not know is refused by the writer and the reader.
+TEST(TaskStatusSerialization, StatusFollowsTheInitiatorsFormatsVersion)
+{
+    auto in = makeStatus();
+    WriteBufferFromOwnString expected;
+    writeFixedBody(in, expected);
+    writeVarUInt(TASK_STATUS_PAYLOAD_END, expected);
+    expected.finalize();
+
+    for (UInt64 version = 1; version <= DistributedExecutionFormatsVersion::max; ++version)
+    {
+        SCOPED_TRACE(version);
+        DistributedQueryTaskStatuses statuses;
+        /// `makeStatus` again: a status holds a `Progress`, which is not copyable.
+        statuses.entries.push_back({.task_id = "task", .status = makeStatus()});
+        WriteBufferFromOwnString written;
+        statuses.write(written, version);
+        written.finalize();
+        EXPECT_TRUE(written.str().ends_with(expected.str()));
+
+        ReadBufferFromString read_back(written.str());
+        DistributedQueryTaskStatuses out;
+        out.read(read_back, version);
+        ASSERT_EQ(out.entries.size(), 1u);
+        EXPECT_EQ(out.entries[0].status.status, in.status);
+        EXPECT_TRUE(read_back.eof());
+    }
+
+    for (const UInt64 version : {UInt64{0}, DistributedExecutionFormatsVersion::max + 1})
+    {
+        SCOPED_TRACE(version);
+        WriteBufferFromOwnString written;
+        EXPECT_THROW(in.write(written, version), Exception);
+        written.finalize();
+        ReadBufferFromString read_back(expected.str());
+        DistributedQueryTaskStatus out;
+        EXPECT_THROW(out.read(read_back, version), Exception);
+    }
 }
 
 TEST(TaskStatusSerialization, LogsPayloadRoundTrip)

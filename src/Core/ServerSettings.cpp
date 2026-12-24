@@ -815,6 +815,7 @@ In ClickHouse Cloud, the maximum cache size depends on the pod size. The exact s
 )", 0) \
     DECLARE(UInt64, vector_similarity_index_cache_max_entries, DEFAULT_VECTOR_SIMILARITY_INDEX_CACHE_MAX_ENTRIES, "Size of cache for vector similarity index in entries. Zero means disabled.", 0) \
     DECLARE(Double, vector_similarity_index_cache_size_ratio, DEFAULT_VECTOR_SIMILARITY_INDEX_CACHE_SIZE_RATIO, "The size of the protected queue (in case of SLRU policy) in the vector similarity index cache relative to the cache's total size.", 0) \
+    DECLARE(Double, vector_similarity_index_cache_prewarm_ratio, 0.95, "Fraction of the vector similarity index cache to fill during prewarming. Loads already in progress may exceed this threshold.", 0) \
     DECLARE(String, text_index_tokens_cache_policy, DEFAULT_TEXT_INDEX_TOKENS_CACHE_POLICY, "Text index tokens cache eviction policy name. Possible values: `LRU`, `SLRU`, `SIEVE`.", 0) \
     DECLARE(UInt64, text_index_tokens_cache_size, DEFAULT_TEXT_INDEX_TOKENS_CACHE_MAX_SIZE, R"(Size of cache for text index tokens. Zero means disabled.
 
@@ -1324,6 +1325,13 @@ Possible values:
 
 - `0` — Disabled.
 - `1` — Enabled.
+)", 0) \
+    DECLARE(Seconds, http_shutdown_poll_interval, 1, R"(
+How often, in seconds, an idle HTTP connection checks whether the server is shutting down
+while waiting for the first or next request. Smaller intervals let the server stop sooner
+at the cost of more frequent wakeups. This does not change the request or keep-alive timeout.
+
+Set to `0` to disable periodic checks and wait for socket activity or the full timeout.
 )", 0) \
     DECLARE(Seconds, keep_alive_timeout, DEFAULT_HTTP_KEEP_ALIVE_TIMEOUT, R"(
 The number of seconds that ClickHouse waits for incoming requests for HTTP protocol before closing the connection.

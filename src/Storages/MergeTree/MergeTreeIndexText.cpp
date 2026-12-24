@@ -14,6 +14,7 @@
 #include <Common/Logger.h>
 #include <Common/formatReadable.h>
 #include <Common/logger_useful.h>
+#include <Common/quoteString.h>
 #include <Common/typeid_cast.h>
 #include <Core/ColumnWithTypeAndName.h>
 #include <Core/Settings.h>
@@ -74,6 +75,8 @@ namespace ProfileEvents
     extern const Event TextIndexTokensCacheNegativeMisses;
     extern const Event TextIndexDiscardPatternScan;
     extern const Event TextIndexPatternBypassCacheHits;
+    extern const Event TextIndexAnalysisPackedBlocksDecoded;
+    extern const Event TextIndexAnalysisPackedBlocksSkipped;
 }
 
 namespace DB
@@ -461,6 +464,11 @@ PostingListPtr PostingsSerialization::deserializeToBitmap(ReadBuffer & istr, con
 
     info.checkSegmentRowRange(segment_idx, postings->cardinality(), postings->minimum(), postings->maximum());
     return postings;
+}
+
+bool PostingsSerialization::hasBlockIndex(const TokenPostingsInfo & info)
+{
+    return (info.header & IsCompressed) && (info.header & HasBlockIndex);
 }
 
 void PostingsSerialization::deserializeToArray(ReadBuffer & istr, const TokenPostingsInfo & info, size_t segment_idx, PaddedPODArray<UInt32> & row_ids, PaddedPODArray<UInt32> * weights)
@@ -1426,13 +1434,77 @@ void MergeTreeIndexGranuleText::analyzePostings(PostingsSerialization & postings
         /// discarded by the analyzer after reading postings for previous tokens.
         if (analyzer->isTokenNeeded(token))
         {
-            auto block = readPostingsBlock(*stream, state, *token_info, 0, postings_serialization, index_id_for_caches);
-            analyzer->addPostings(token, *block);
+            auto postings = readPostingsForAnalysis(token, *token_info, *stream, state, postings_serialization);
+            analyzer->addPostings(token, *postings);
         }
 
         if (analyzer->alwaysFalse())
             break;
     }
+}
+
+PostingListPtr MergeTreeIndexGranuleText::readPostingsForAnalysis(
+    std::string_view token,
+    const TokenPostingsInfo & token_info,
+    MergeTreeIndexReaderStream & stream,
+    MergeTreeIndexDeserializationState & state,
+    PostingsSerialization & postings_serialization)
+{
+    chassert(token_info.offsets.size() == 1);
+
+    std::optional<PostingsBlockFilter> block_filter;
+    if (PostingsSerialization::hasBlockIndex(token_info))
+        block_filter = analyzer->getPostingsBlockFilter(token, token_info);
+
+    if (!block_filter)
+        return readPostingsBlock(stream, state, token_info, 0, postings_serialization, index_id_for_caches);
+
+    const auto & condition_text = assert_cast<const MergeTreeIndexConditionText &>(*state.condition);
+    const auto postings_cache = condition_text.postingsCache();
+    const UInt64 segment_offset = token_info.offsets[0];
+    const auto bitmap_key = TextIndexPostingsCache::hash(index_id_for_caches, segment_offset, static_cast<UInt8>(TextIndexPostingsCacheKind::Roaring));
+
+    /// The whole posting list from the cache is cheaper than decoding the selected blocks.
+    /// The cached postings may have been built by another token, so they are checked against the range of this one.
+    if (auto cell = postings_cache->get(bitmap_key))
+    {
+        auto postings = std::get<PostingListPtr>(cell->value);
+        token_info.checkSegmentRowRange(0, postings->cardinality(), postings->minimum(), postings->maximum());
+        return postings;
+    }
+
+    /// The compressed segment does not depend on the query, so it is cached under the same key as in `PostingListCursor::prepareSegment`.
+    /// If it is cached, the token is read again, so the whole list is decoded once and cached for the next reads.
+    const auto segment_key = TextIndexPostingsCache::hash(index_id_for_caches, segment_offset, static_cast<UInt8>(TextIndexPostingsCacheKind::Segment));
+    if (auto segment_cell = postings_cache->get(segment_key))
+    {
+        /// The weights are not a part of the cached segment, so the codec decodes only the row ids.
+        auto postings = std::make_shared<PostingList>();
+        SegmentedPostingListCodec codec(TextIndexScoringKind::None);
+        codec.decodeAllBlocks(*std::get<PostingListSegmentPtr>(segment_cell->value), *postings);
+        token_info.checkSegmentRowRange(0, postings->cardinality(), postings->minimum(), postings->maximum());
+        postings_cache->set(bitmap_key, std::make_shared<TextIndexPostingsCacheCell>(postings));
+        return postings;
+    }
+
+    ProfileEvents::increment(ProfileEvents::TextIndexReadPostings);
+    stream.seekToMark({segment_offset, 0});
+    const auto postings_scoring = PostingsSerialization::getScoring(token_info.header, scoring);
+    auto segment = std::make_shared<const PostingListSegment>(readPostingListSegment(*stream.getDataBuffer(), token_info, 0, postings_scoring));
+    token_info.checkSegmentRowRange(0, segment->doc_count, segment->first_row_id, segment->block_last_row_ids.back());
+    postings_cache->set(segment_key, std::make_shared<TextIndexPostingsCacheCell>(segment));
+
+    auto postings = std::make_shared<PostingList>();
+    SegmentedPostingListCodec::decodeSelectedBlocks(*segment, *block_filter, *postings);
+
+    ProfileEvents::increment(ProfileEvents::TextIndexAnalysisPackedBlocksDecoded, block_filter->getNumSelectedBlocks());
+    ProfileEvents::increment(ProfileEvents::TextIndexAnalysisPackedBlocksSkipped, block_filter->getNumSkippedBlocks());
+
+    /// With no skipped blocks the posting list is whole, the same as `readPostingsBlock` caches.
+    if (block_filter->getNumSkippedBlocks() == 0)
+        postings_cache->set(bitmap_key, std::make_shared<TextIndexPostingsCacheCell>(postings));
+
+    return postings;
 }
 
 size_t MergeTreeIndexGranuleText::memoryUsageBytes() const
@@ -3529,31 +3601,57 @@ void textIndexValidator(const IndexDescription & index, bool is_stored_definitio
     MergeTreeIndexTextPostprocessor postprocessor(postprocessor_ast, index);
 }
 
-static TextIndexScoringKind getTextIndexScoringKind(const IndexDescription & index)
+namespace
 {
-    if (index.type != TEXT_INDEX_NAME)
-        return TextIndexScoringKind::None;
 
+/// Whether the posting lists of a text index with positions are written without a codec, so without the block index of phrase search.
+bool hasPositionsWithoutPostingListCodec(const IndexDescription & index, const MergeTreeSettings & settings)
+{
+    auto options = convertArgumentsToOptionsMap(index.arguments);
+    if (!extractFieldOption<UInt64>(options, ARGUMENT_POSITIONS).value_or(DEFAULT_POSITIONS))
+        return false;
+
+    String posting_list_codec_name = extractFieldOption<String>(options, ARGUMENT_POSTING_LIST_CODEC)
+        .value_or(settings[MergeTreeSetting::text_index_posting_list_codec].toString());
+    return PostingListCodecFactory::createPostingListCodec(posting_list_codec_name, index.name)->getType() == IPostingListCodec::Type::None;
+}
+
+TextIndexScoringKind getTextIndexScoringKind(const IndexDescription & index)
+{
     auto options = convertArgumentsToOptionsMap(index.arguments);
     return parseTextIndexScoringKind(extractFieldOption<String>(options, ARGUMENT_SCORING).value_or("none"));
 }
 
-void textIndexCheckScoringAllowed(const IndexDescription & index, const IndexDescription * old_index, const MergeTreeSettings & settings)
+}
+
+void textIndexCheckProperties(
+    const IndexDescription & index, const MergeTreeSettings & settings, const IndexDescription * old_index, const MergeTreeSettings & old_settings)
 {
-    if (settings[MergeTreeSetting::allow_experimental_text_index_scoring])
+    if (index.type != TEXT_INDEX_NAME)
         return;
+
+    /// Nothing is inherited from an index of another type.
+    if (old_index && old_index->type != TEXT_INDEX_NAME)
+        old_index = nullptr;
+
+    if (hasPositionsWithoutPostingListCodec(index, settings)
+        && !(old_index && hasPositionsWithoutPostingListCodec(*old_index, old_settings)))
+    {
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "Text index {} with argument '{}' requires a posting list codec, but its codec is 'none'. "
+            "Set the index argument '{}' or the table setting `text_index_posting_list_codec` to 'pfor' or 'bitpacking'",
+            backQuote(index.name), ARGUMENT_POSITIONS, ARGUMENT_POSTING_LIST_CODEC);
+    }
 
     const auto scoring = getTextIndexScoringKind(index);
-    if (scoring == TextIndexScoringKind::None)
-        return;
-
-    /// An index inherited from the old metadata stays usable after the setting is turned off.
-    if (old_index && getTextIndexScoringKind(*old_index) != TextIndexScoringKind::None)
-        return;
-
-    throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
-        "Text index scoring '{}' is experimental. Enable it with the MergeTree setting "
-        "`allow_experimental_text_index_scoring = 1`.", toString(scoring));
+    if (scoring != TextIndexScoringKind::None
+        && !settings[MergeTreeSetting::allow_experimental_text_index_scoring]
+        && !(old_index && getTextIndexScoringKind(*old_index) != TextIndexScoringKind::None))
+    {
+        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+            "Text index scoring '{}' is experimental. Enable it with the MergeTree setting "
+            "`allow_experimental_text_index_scoring = 1`.", toString(scoring));
+    }
 }
 
 }
