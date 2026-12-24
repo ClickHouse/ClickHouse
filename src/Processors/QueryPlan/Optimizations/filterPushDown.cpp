@@ -51,7 +51,6 @@
 #include <Processors/QueryPlan/UnionStep.h>
 #include <Processors/Transforms/ExpressionTransform.h>
 
-#include <Storages/MergeTree/MergeTreeSplitPrewhereIntoReadSteps.h>
 #include <Storages/StorageLog.h>
 #include <Storages/StorageMerge.h>
 
@@ -1774,64 +1773,78 @@ static bool mayFixColumn(const ActionsDAG::Node * conjunct)
 template <typename Step>
 concept RollupOrCubeStep = std::same_as<Step, RollupStep> || std::same_as<Step, CubeStep>;
 
-/// true if no row with the default value in `column` passes the filter
+/// true if no row with the default value in the column passes the filter
 static bool rejectsDefaultOf(const ColumnWithTypeAndName & column, const FilterStep & filter)
 {
     return filterResultForNotMatchedRows(filter.getExpression(), filter.getFilterColumnName(), Block{column}, /*allow_unknown_function_arguments=*/ true)
         == FilterResult::FALSE;
 }
 
-/// the keys that the filter rejects at the default value; a subtotal row has this value in each key that its level removes
+/// a subtotal row has the default value in each key that its level removes
 static Names keysWithRejectedSubtotals(const RollupOrCubeStep auto & step, const FilterStep & filter)
 {
     const auto & input_header = *step.getInputHeaders().front();
     const auto & output_header = *step.getOutputHeader();
 
+    NameSet hint_inputs;
+    const auto read = findIdentifiersOfNode(&filter.getExpression().findInOutputs(filter.getFilterColumnName()), hint_inputs);
+
     auto has_rejected_subtotals = [&](const String & key)
     {
         const auto & column = output_header.getByName(key);
-        /// `group_by_use_nulls` changes the type of a key
-        return column.type->equals(*input_header.getByName(key).type) && rejectsDefaultOf(column, filter);
+        /// group_by_use_nulls changes the type of a key
+        return read.contains(key) && column.type->equals(*input_header.getByName(key).type) && rejectsDefaultOf(column, filter);
     };
 
     return step.getParams().keys | std::views::filter(has_rejected_subtotals) | std::ranges::to<Names>();
 }
 
-/// `and` and `or` do not throw, but they do not describe it in `canThrowIfKnown`
-static bool cannotThrow(const ActionsDAG::Node * condition)
+/// and/or cannot throw, but canThrowIfKnown does not say it
+static bool isSafeOnOtherRows(const ActionsDAG::Node * node)
 {
-    const bool is_logical = condition->type == ActionsDAG::ActionType::FUNCTION
-        && (condition->function_base->getName() == "and" || condition->function_base->getName() == "or");
-    if (is_logical)
-        return std::ranges::all_of(condition->children, cannotThrow);
-    return prewhereConditionCannotThrow(condition);
+    const bool is_logical = node->type == ActionsDAG::ActionType::FUNCTION
+        && (node->function_base->getName() == "and" || node->function_base->getName() == "or");
+    return is_logical ? std::ranges::all_of(node->children, isSafeOnOtherRows) : canBeMovedToTheFrontOfAndChain(node);
 }
 
-/// the conditions of the filter on `keys` that do not have a copy below the step; the optimizer visits the same filter again
+/// a copy below the step changes the aggregates of the subtotals that the filter rejects
+static bool canThrowOnOtherSubtotals(const ActionsDAG & dag, const AggregateDescriptions & aggregates)
+{
+    auto is_aggregate = [&](const ActionsDAG::Node * node)
+    {
+        return node->type == ActionsDAG::ActionType::INPUT && std::ranges::contains(aggregates, node->result_name, &AggregateDescription::column_name);
+    };
+
+    return std::ranges::any_of(dag.getOutputs(), [&](const auto * output) { return anyReachableNode({output}, is_aggregate) && !isSafeOnOtherRows(output); });
+}
+
+/// the optimizer visits a filter again, so take only the conditions without a copy
 static std::optional<ActionsDAG::ActionsForFilterPushDown> takeNewConditionsOn(const Names & keys, const FilterStep & filter, RollupOrCubeStep auto & step)
 {
     if (keys.empty())
         return {};
 
-    auto conditions = tryToExtractPartialPredicate(filter.getExpression(), filter.getFilterColumnName(), keys);
+    /// a copy also runs for the rows that the other conditions reject
+    auto conditions = tryToExtractPartialPredicate(
+        filter.getExpression(), filter.getFilterColumnName(), keys, /*only_conditions_safe_on_more_rows=*/ true);
     if (!conditions)
         return {};
 
     ActionsDAG::NodeRawConstPtrs new_conditions;
     std::ranges::copy_if(
-        ActionsDAG::extractConjunctionAtoms(conditions->getOutputs().front()) | std::views::reverse, /// back to the order of the filter
+        ActionsDAG::extractConjunctionAtomsInWrittenOrder(conditions->getOutputs().front()),
         std::back_inserter(new_conditions),
         [&](const ActionsDAG::Node * condition)
         {
-            /// below the step a copy runs for each row, also for the rows that the other conditions reject, and folds a constant key without short-circuit
-            return cannotThrow(condition) && ActionsDAG::getInputsReadByRepresentation(*condition).empty()
+            /// below the aggregation a key can be a constant
+            return ActionsDAG::getInputsReadByRepresentation(*condition).empty()
                 && step.getConditionsCopiedBelow().insert(condition->result_name).second;
         });
 
     return ActionsDAG::createActionsForConjunction(new_conditions, step.getInputHeaders().front()->getColumnsWithTypeAndName());
 }
 
-/// a row that passes the filter has all these keys, so the conditions on them also apply below the step; the filter stays to reject the subtotals
+/// a row that passes the filter has these keys, so their conditions hold below the step
 template <RollupOrCubeStep Step>
 static size_t tryCopyKeyConditionsBelow(QueryPlan::Node * filter_node, QueryPlan::Nodes & nodes)
 {
@@ -1842,8 +1855,8 @@ static size_t tryCopyKeyConditionsBelow(QueryPlan::Node * filter_node, QueryPlan
         return 0;
 
     const auto & filter = assert_cast<const FilterStep &>(*filter_node->step);
-    /// with a copy below the step the filter runs on fewer rows
-    if (isSensitiveToEvaluationCount(filter.getExpression()))
+    /// the filter stays above the step, on fewer rows and on other subtotals
+    if (isSensitiveToEvaluationCount(filter.getExpression()) || canThrowOnOtherSubtotals(filter.getExpression(), step->getParams().aggregates))
         return 0;
 
     auto key_conditions = takeNewConditionsOn(keysWithRejectedSubtotals(*step, filter), filter, *step);
