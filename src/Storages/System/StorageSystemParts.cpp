@@ -241,15 +241,21 @@ void StorageSystemParts::processPart(
         columns[res_index++]->insert(get_columns_size().data_uncompressed);
     if (columns_mask[src_index++])
     {
-        auto index_size_on_disk = [](const auto & data_part) -> UInt64
-        {
-            auto index_size = data_part->getIndexSizeFromFile();
-            return index_size.data_compressed > 0 ? index_size.data_compressed : index_size.data_uncompressed;
-        };
-        /// Include primary keys of projections stored inside this part.
-        UInt64 primary_key_size = index_size_on_disk(part);
+        auto index_size = part->getIndexSizeFromFile();
+        UInt64 primary_key_size = index_size.data_compressed > 0 ? index_size.data_compressed : index_size.data_uncompressed;
+
+        /// Include primary keys of projections stored inside this part. They are taken from the checksums directly,
+        /// not via `getIndexSizeFromFile`, because a part may still contain a projection that was already dropped
+        /// from the table metadata (e.g. written by an `INSERT` that started before `DROP PROJECTION`).
         for (const auto & [_, projection_part] : part->getProjectionParts())
-            primary_key_size += index_size_on_disk(projection_part);
+        {
+            const auto & files = projection_part->checksums.files;
+            auto it = files.find("primary" + getIndexExtension(true));
+            if (it == files.end())
+                it = files.find("primary" + getIndexExtension(false));
+            if (it != files.end())
+                primary_key_size += it->second.file_size;
+        }
         columns[res_index++]->insert(primary_key_size);
     }
     if (columns_mask[src_index++])
