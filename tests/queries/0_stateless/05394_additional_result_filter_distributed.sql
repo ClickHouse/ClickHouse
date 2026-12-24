@@ -20,6 +20,7 @@ SELECT number FROM remote('127.0.0.1', numbers(10)) ORDER BY number SETTINGS add
 SELECT number FROM remote('127.0.0.1', numbers(10)) ORDER BY number SETTINGS additional_result_filter = 'number < 3', prefer_localhost_replica = 1;
 SELECT count() AS c FROM remote('127.0.0.1', numbers(10)) SETTINGS additional_result_filter = 'c > 100';
 SELECT number FROM t_d1 ORDER BY number SETTINGS additional_result_filter = 'number < 3';
+SELECT number FROM remote('127.0.0.1', numbers(10)) ORDER BY number LIMIT 4 SETTINGS additional_result_filter = 'number > 1';
 
 -- Two shards without ORDER BY: each shard processes the whole query.
 SELECT number FROM remote('127.0.0.{1,2}', numbers(10)) SETTINGS additional_result_filter = 'number = 2';
@@ -28,7 +29,7 @@ SELECT number FROM t_d2 SETTINGS additional_result_filter = 'number = 2', distri
 -- Two shards with ORDER BY / LIMIT: the initiator finishes the query.
 SELECT number FROM remote('127.0.0.{1,2}', numbers(10)) ORDER BY number SETTINGS additional_result_filter = 'number < 3';
 SELECT number * 10 AS x FROM remote('127.0.0.{1,2}', numbers(10)) ORDER BY x SETTINGS additional_result_filter = 'x < 30';
-SELECT number FROM remote('127.0.0.{1,2}', numbers(10)) ORDER BY number LIMIT 4 SETTINGS additional_result_filter = 'number = 1';
+SELECT number FROM remote('127.0.0.{1,2}', numbers(10)) ORDER BY number LIMIT 4 SETTINGS additional_result_filter = 'number > 0';
 SELECT number FROM t_d2 ORDER BY number SETTINGS additional_result_filter = 'number < 3';
 
 -- Two shards with aggregation: worked before, must keep working.
