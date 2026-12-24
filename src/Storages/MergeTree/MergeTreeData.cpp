@@ -30,6 +30,8 @@
 #include <Interpreters/SharedDatabaseCatalog.h>
 #endif
 #include <AggregateFunctions/AggregateFunctionCount.h>
+#include <Analyzer/IdentifierNode.h>
+#include <Analyzer/MatcherNode.h>
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/QueryTreeBuilder.h>
 #include <Analyzer/Resolve/QueryAnalyzer.h>
@@ -160,7 +162,9 @@
 #include <Storages/MergeTree/MergeTreeDataMergerMutator.h>
 #include <Storages/MergeTree/MergeTreeDataPartBuilder.h>
 #include <Storages/MergeTree/MergeTreeDataPartCompact.h>
+#include <Storages/MergeTree/MergeTreeIOSettings.h>
 #include <Storages/MergeTree/MergeTreeIndexGranularityAdaptive.h>
+#include <Storages/MergeTree/MergeTreeIndexReader.h>
 #include <Storages/MergeTree/MergeTreeSelectProcessor.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Storages/MergeTree/MergeTreeVirtualColumns.h>
@@ -173,6 +177,7 @@
 #include <Storages/MergeTree/UniqueKey/UniqueKeyTxn.h>
 #include <Storages/MergeTree/UniqueKey/DeleteBitmapStore.h>
 #include <Storages/MergeTree/UniqueKey/DeleteBitmapCache.h>
+#include <Storages/MergeTree/UniqueKey/DeleteBitmapSnapshot.h>
 #include <Storages/MergeTree/checkDataPart.h>
 #include <Storages/MergeTree/PartitionPruner.h>
 #include <Storages/MutationCommands.h>
@@ -465,6 +470,7 @@ namespace ServerSetting
     extern const ServerSettingsDouble primary_index_cache_prewarm_ratio;
     extern const ServerSettingsDouble statistics_cache_prewarm_ratio;
     extern const ServerSettingsDouble index_mark_cache_prewarm_ratio;
+    extern const ServerSettingsDouble vector_similarity_index_cache_prewarm_ratio;
 }
 
 namespace FailPoints
@@ -1907,7 +1913,7 @@ void MergeTreeData::checkProperties(
                                 old_index = &candidate;
 
                     bloomFilterIndexTextCheckTotalSize(index, old_index);
-                    textIndexCheckScoringAllowed(index, old_index, effective_settings);
+                    textIndexCheckProperties(index, effective_settings, old_index, *getSettings());
                 }
 
                 /// An index the server generates from a setting is not the user's declaration, so it
@@ -5606,6 +5612,17 @@ MergeTreeData::CachesToPrewarm MergeTreeData::getCachesToPrewarm(size_t part_unc
     return result;
 }
 
+static MergeTreeData::DataPartsVector getDataPartsForPrewarming(const MergeTreeData & storage)
+{
+    auto parts = storage.getDataPartsVectorForInternalUsage();
+    /// Prefer recent partitions, then recently modified parts.
+    std::ranges::sort(parts, std::greater{}, [](const auto & part)
+    {
+        return std::make_tuple(part->getMinMaxDate().second, part->getMinMaxTime().second, part->modification_time);
+    });
+    return parts;
+}
+
 void MergeTreeData::prewarmCaches(ThreadPool & pool, const CachesToPrewarm & caches)
 {
     if (!caches.hasAny())
@@ -5614,20 +5631,7 @@ void MergeTreeData::prewarmCaches(ThreadPool & pool, const CachesToPrewarm & cac
     Stopwatch watch;
     LOG_TRACE(log, "Prewarming caches");
 
-    auto data_parts = getDataPartsVectorForInternalUsage();
-
-    /// Prewarm caches firstly for the most fresh parts according
-    /// to time columns in partition key (if exists) and by modification time.
-
-    auto to_tuple = [](const auto & part)
-    {
-        return std::make_tuple(part->getMinMaxDate().second, part->getMinMaxTime().second, part->modification_time);
-    };
-
-    std::sort(data_parts.begin(), data_parts.end(), [&to_tuple](const auto & lhs, const auto & rhs)
-    {
-        return to_tuple(lhs) > to_tuple(rhs);
-    });
+    auto data_parts = getDataPartsForPrewarming(*this);
 
     double index_ratio_to_prewarm = getContext()->getServerSettings()[ServerSetting::primary_index_cache_prewarm_ratio];
     double marks_ratio_to_prewarm = getContext()->getServerSettings()[ServerSetting::mark_cache_prewarm_ratio];
@@ -5716,6 +5720,89 @@ void MergeTreeData::prewarmCaches(ThreadPool & pool, const CachesToPrewarm & cac
 
     runner.waitForAllToFinishAndRethrowFirstError();
     LOG_TRACE(log, "Prewarmed caches in {:.3f} seconds", watch.elapsedSeconds());
+}
+
+void MergeTreeData::prewarmVectorSimilarityIndexCache(ThreadPool & pool, const ContextPtr & query_context, const String & index_name)
+{
+    const auto cache = query_context->getVectorSimilarityIndexCache();
+    if (!cache)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Vector similarity index cache is not configured");
+
+    const auto metadata = getInMemoryMetadataPtr(query_context, false);
+    const auto & indices = metadata->getSecondaryIndices();
+    MergeTreeIndices vector_indices;
+    for (const auto & desc : indices)
+    {
+        if (!index_name.empty() && desc.name != index_name)
+            continue;
+        if (desc.type == "vector_similarity")
+            vector_indices.push_back(MergeTreeIndexFactory::instance().get(metadata, desc, *getSettings()));
+        else if (!index_name.empty())
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Index {} has type {}, expected vector_similarity", backQuote(index_name), desc.type);
+    }
+
+    if (vector_indices.empty())
+    {
+        if (index_name.empty())
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Table {} has no vector similarity index", getStorageID().getNameForLogs());
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Table {} has no index {}{}",
+            getStorageID().getNameForLogs(), backQuote(index_name), indices.getHintsMessage(index_name));
+    }
+
+    const auto query_status = query_context->getProcessListElementSafe();
+    const double ratio = query_context->getServerSettings()[ServerSetting::vector_similarity_index_cache_prewarm_ratio];
+    const auto should_stop = [&, generation = cache->getGeneration()]
+    {
+        if (query_status && !query_status->checkTimeLimit())
+            return true;
+
+        const size_t max_entries = cache->maxCount();
+        return (max_entries && cache->count() >= max_entries)
+            || static_cast<double>(cache->sizeInBytes()) >= static_cast<double>(cache->maxSizeInBytes()) * ratio
+            || cache->getGeneration() != generation;
+    };
+
+    if (should_stop())
+        return;
+
+    const auto reader_settings = MergeTreeReaderSettings::createFromContext(query_context);
+    const auto mark_cache = query_context->getIndexMarkCache();
+    const auto uncompressed_cache = query_context->getIndexUncompressedCache();
+    const auto prewarm = [&, component = Coordination::getCurrentComponent()](const DataPartPtr & part, const MergeTreeIndexPtr & index)
+    {
+        auto component_guard = Coordination::setCurrentComponent(component);
+        if (should_stop() || !index->getDeserializedFormat(*part, index->getFileName()))
+            return;
+
+        const size_t marks = part->index_granularity->getMarksCountForSkipIndex(index->getGranularity());
+        if (!marks)
+            return;
+
+        auto part_info = std::make_shared<LoadedMergeTreeDataPartInfoForReader>(part, std::make_shared<AlterConversions>());
+        MergeTreeIndexReader reader(
+            index, part_info, marks, MarkRanges{{0, marks}}, mark_cache.get(), uncompressed_cache.get(),
+            cache.get(), reader_settings, /*interruptible_marks_read=*/ true);
+
+        for (size_t mark = 0; mark < marks; ++mark)
+        {
+            if (should_stop() || part->getState() != DataPartState::Active)
+                break;
+
+            MergeTreeIndexGranulePtr granule;
+            reader.read(mark, /*condition=*/ nullptr, granule, /*readable_ranges=*/ nullptr, /*index_read_task=*/ nullptr);
+        }
+    };
+
+    ThreadPoolCallbackRunnerLocal<void> runner(pool, ThreadName::MERGETREE_PREWARM_CACHE);
+    for (const auto & part : getDataPartsForPrewarming(*this))
+    {
+        if (should_stop())
+            break;
+
+        for (const auto & index : vector_indices)
+            runner.enqueueAndKeepTrack([&prewarm, part, index] { prewarm(part, index); });
+    }
+    runner.waitForAllToFinishAndRethrowFirstError();
 }
 
 /// Is the part directory old.
@@ -6562,7 +6649,8 @@ void MergeTreeData::loadUniqueKeyBitmaps(const DataPartPtr & part)
     if (!unique_key_txn_manager)
         return;
 
-    uniqueKeyTxnManager().deleteBitmapStore().loadPart(part->info, part->getDataPartStorage());
+    DeleteBitmapFileOps::checkPack(*part);
+    uniqueKeyTxnManager().deleteBitmapStore().loadPart(*part);
 }
 
 void MergeTreeData::dropUniqueKeyBitmaps(const DataPartsVector & parts)
@@ -6575,7 +6663,7 @@ void MergeTreeData::dropUniqueKeyBitmaps(const DataPartsVector & parts)
 
 void MergeTreeData::dropUniqueKeyBitmaps(const DataPartsVector & parts, const DataPartsAnyLock & lock)
 {
-    if (!unique_key_txn_manager)
+    if (parts.empty() || !unique_key_txn_manager)
         return;
 
     uniqueKeyTxnManager().deleteBitmapStore().dropParts(parts, lock);
@@ -6772,6 +6860,7 @@ void MergeTreeData::dropAllData()
 
         LOG_TRACE(log, "dropAllData: removing all data parts from memory.");
         data_parts_indexes.clear();
+        dropUniqueKeyBitmaps(all_parts, lock);
 
         /// Invalidate every deferred columns-cache write and reclaim part
         /// generation tombstones left by the per-part cleanup above. This is
@@ -6800,6 +6889,7 @@ void MergeTreeData::dropAllData()
                 removed_parts.push_back(part);
             }
         }
+        dropUniqueKeyBitmaps(all_parts, lock);
         writePartRemovalLog(removed_parts);
 
         throw;
@@ -7088,7 +7178,7 @@ void MergeTreeData::checkAlterIsPossible(const AlterCommands & commands, Context
                 throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "Schema-changing ALTER is rejected while a streaming query holds a subscription on this table.");
     }
 
-    checkAlterEligibility(commands, local_context);
+    checkAlterEligibility(commands, local_context, /*check_unfinished_mutation_reads=*/ true);
 }
 
 static NameSet getUniqueKeyDependencies(const StorageInMemoryMetadata & metadata)
@@ -7184,7 +7274,7 @@ static void checkUniqueKeyMutationCommands(const MutationCommands & commands, co
     }
 }
 
-void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, ContextPtr local_context) const
+void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, ContextPtr local_context, bool check_unfinished_mutation_reads) const
 {
     /// Check that needed transformations can be applied to the list of columns without considering type conversions.
     auto storage_metadata_snapshot = getInMemoryMetadataPtr(local_context, false);
@@ -7463,6 +7553,34 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
     if (local_context->getClientInfo().is_shared_catalog_internal && !SharedDatabaseCatalog::isInitialQuery(local_context))
         is_initial_alter = false;
 #endif
+
+    /// All stored arrays of a `Nested` structure share one stream of sizes. Converting a stored column into one of them
+    /// writes its sizes into that stream, and the stored arrays of the other members would be read with them.
+    if (share_nested_offsets && is_initial_alter)
+    {
+        const auto new_physical_columns = new_metadata.columns.getAllPhysical();
+        for (const auto & command : commands)
+        {
+            if (command.ignore || command.type != AlterCommand::MODIFY_COLUMN || !command.data_type)
+                continue;
+
+            const String nested_name = Nested::extractTableName(command.column_name);
+            const auto old_column = old_columns.tryGetPhysical(command.column_name);
+            const auto new_column = new_metadata.columns.tryGetPhysical(command.column_name);
+            if (nested_name == command.column_name || !old_column || !new_column || isArray(old_column->type) || !isArray(new_column->type))
+                continue;
+
+            for (const auto & other : new_physical_columns)
+            {
+                if (other.name != command.column_name && isArray(other.type) && Nested::extractTableName(other.name) == nested_name)
+                    throw Exception(ErrorCodes::ALTER_OF_COLUMN_IS_FORBIDDEN,
+                        "Cannot modify column {} from {} to {}: it would become an array of the Nested structure {}, "
+                        "whose arrays share their sizes, and its values may have other sizes than {}",
+                        backQuoteIfNeed(command.column_name), old_column->type->getName(), new_column->type->getName(),
+                        backQuoteIfNeed(nested_name), backQuoteIfNeed(other.name));
+            }
+        }
+    }
 
     /// `CLEAR COLUMN` of `_block_number` / `_block_offset` changes the values by which patch parts find their rows.
     /// The mutation applies the patches that precede it, but a patch written for a part whose values of these columns
@@ -8666,6 +8784,9 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
     check_special_subcolumn_is_kept("sign", sign_column);
     check_special_subcolumn_is_kept("version", version_column);
     check_special_subcolumn_is_kept("is_deleted", is_deleted_column);
+
+    if (check_unfinished_mutation_reads)
+        checkAlterDoesntReorderInProgressMutationReads(commands, unfinished_mutations, old_metadata, new_metadata, local_context);
 
     checkColumnFilenamesForCollision(new_metadata, /*throw_on_error=*/ true);
 
@@ -17003,29 +17124,80 @@ bool MergeTreeData::canUsePolymorphicParts() const
 }
 
 
+namespace
+{
+
+[[noreturn]] void throwAffectedByUnfinishedMutation(
+    const std::string & mutation_name,
+    const std::string & action_name,
+    const std::string & entity_name,
+    const std::string & identifier_name)
+{
+    throw Exception(
+        ErrorCodes::BAD_ARGUMENTS,
+        "Cannot {} {} {} because it's affected by mutation with ID '{}' which is not finished yet. "
+        "Wait this mutation, or KILL it with command "
+        "\"KILL MUTATION WHERE mutation_id = '{}'\"",
+        action_name,
+        entity_name,
+        backQuoteIfNeed(identifier_name),
+        mutation_name,
+        mutation_name);
+}
+
+/// A subquery may alias the table, so every suffix of a compound identifier in it is a possible column name.
+void collectReadNames(const QueryTreeNodePtr & node, bool in_subquery, const ColumnsDescription & columns, NameSet & names)
+{
+    if (!node)
+        return;
+
+    auto add_identifier = [&](Identifier identifier)
+    {
+        names.insert(identifier.getFullName());
+        while (in_subquery && identifier.getPartsSize() > 1)
+        {
+            identifier.popFirst();
+            names.insert(identifier.getFullName());
+        }
+    };
+
+    if (const auto * identifier_node = node->as<IdentifierNode>())
+    {
+        add_identifier(identifier_node->getIdentifier());
+    }
+    else if (auto * matcher_node = node->as<MatcherNode>())
+    {
+        /// The qualifier can be a compound column, as in `tp.COLUMNS('^x$')`.
+        if (matcher_node->isQualified())
+            add_identifier(matcher_node->getQualifiedIdentifier());
+
+        if (matcher_node->getMatcherType() == MatcherNodeType::COLUMNS_LIST)
+        {
+            for (const auto & identifier : matcher_node->getColumnsIdentifiers())
+                add_identifier(identifier);
+        }
+        else
+        {
+            for (const auto & column : columns)
+                if (matcher_node->isMatchingColumn(column.name))
+                    names.insert(column.name);
+        }
+    }
+
+    in_subquery = in_subquery || node->getNodeType() == QueryTreeNodeType::QUERY || node->getNodeType() == QueryTreeNodeType::UNION;
+    for (const auto & child : node->getChildren())
+        collectReadNames(child, in_subquery, columns, names);
+}
+
+}
+
 void MergeTreeData::checkDropOrRenameCommandDoesntAffectInProgressMutations(
     const AlterCommand & command, const std::map<std::string, MutationCommands> & unfinished_mutations, ContextPtr local_context) const
 {
     if (!command.isDropOrRename() || unfinished_mutations.empty())
         return;
 
-    auto throw_exception = [] (
-        const std::string & mutation_name,
-        const std::string & action_name,
-        const std::string & entity_name,
-        const std::string & identifier_name)
-    {
-        throw Exception(
-            ErrorCodes::BAD_ARGUMENTS,
-            "Cannot {} {} {} because it's affected by mutation with ID '{}' which is not finished yet. "
-            "Wait this mutation, or KILL it with command "
-            "\"KILL MUTATION WHERE mutation_id = '{}'\"",
-            action_name,
-            entity_name,
-            backQuoteIfNeed(identifier_name),
-            mutation_name,
-            mutation_name);
-    };
+    const auto throw_exception = throwAffectedByUnfinishedMutation;
 
     for (const auto & [mutation_name, commands] : unfinished_mutations)
     {
@@ -17088,6 +17260,345 @@ void MergeTreeData::checkDropOrRenameCommandDoesntAffectInProgressMutations(
                     for (const auto & stats_col2 : mutation_command.statistics_columns)
                         if (stats_col1 == stats_col2)
                             throw_exception(mutation_name, "drop", "statistics", stats_col1);
+            }
+        }
+    }
+}
+
+NameSet MergeTreeData::getColumnsReadByMutationCommand(
+    const MutationCommand & command, const StorageInMemoryMetadata & metadata,
+    std::unordered_map<String, NameSet> & default_sources, const NameSet & recalculated_columns, ContextPtr local_context) const
+{
+    const auto & columns = metadata.getColumns();
+    const auto table_id = getStorageID();
+
+    auto to_storage_name = [&](const String & name) -> String
+    {
+        auto storage_name_of = [&](const String & column_name) -> std::optional<String>
+        {
+            if (auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, column_name))
+                return column->getNameInStorage();
+            return std::nullopt;
+        };
+
+        if (auto storage_name = storage_name_of(name))
+            return *storage_name;
+
+        for (const auto & qualifier : {table_id.table_name + ".", table_id.database_name + "." + table_id.table_name + "."})
+            if (name.starts_with(qualifier))
+                if (auto storage_name = storage_name_of(name.substr(qualifier.size())))
+                    return *storage_name;
+
+        /// A dynamic subcolumn, such as `json.a.b`, is not in the description.
+        auto dot = name.find('.');
+        if (dot != String::npos && columns.hasPhysical(name.substr(0, dot)))
+            return name.substr(0, dot);
+
+        return name;
+    };
+
+    auto default_sources_of = [&](const String & column_name, const ASTPtr & expression) -> const NameSet &
+    {
+        auto it = default_sources.find(column_name);
+        if (it == default_sources.end())
+        {
+            NameSet sources;
+            for (const auto & name : expressionSourceColumns(expression->clone(), columns, local_context))
+                sources.insert(to_storage_name(name));
+            it = default_sources.emplace(column_name, std::move(sources)).first;
+        }
+        return it->second;
+    };
+
+    NameSet read;
+    NameSet updated;
+
+    auto add_identifiers = [&](ASTPtr expression)
+    {
+        normalizeSetOperations(expression, local_context);
+        collectReadNames(buildQueryTree(expression, local_context), /*in_subquery=*/ false, columns, read);
+    };
+
+    /// The mutation writes the column from its default. A recalculated column is overwritten afterwards.
+    auto add_defaulted = [&](const String & name)
+    {
+        auto storage_name = to_storage_name(name);
+        if (recalculated_columns.contains(storage_name))
+            return;
+        auto default_desc = columns.getDefault(storage_name);
+        if (default_desc && default_desc->expression
+            && (default_desc->kind == ColumnDefaultKind::Default || default_desc->kind == ColumnDefaultKind::Materialized))
+            read.insert(storage_name);
+    };
+
+    auto alter = command.ast();
+    if (alter && alter->predicate)
+        add_identifiers(ASTPtr(alter->predicate));
+
+    if (alter && alter->update_assignments)
+    {
+        for (const auto & child : alter->update_assignments->children)
+        {
+            const auto & assignment = child->as<ASTAssignment &>();
+            read.insert(assignment.column_name);
+            updated.insert(assignment.column_name);
+            add_identifiers(assignment.expression());
+        }
+    }
+
+    if (command.type == MutationCommand::MATERIALIZE_COLUMN)
+        read.insert(command.column_name);
+    else if (command.type == MutationCommand::DROP_COLUMN && command.clear)
+        updated.insert(command.column_name);
+    else if (command.type == MutationCommand::APPLY_PATCHES)
+        for (const auto & column : columns.getAllPhysical())
+            updated.insert(column.name);
+    /// Materializing an index or a projection on a compact part also writes their columns the part does not store.
+    else if (command.type == MutationCommand::MATERIALIZE_INDEX)
+    {
+        for (const auto & index : metadata.getSecondaryIndices())
+            if (index.name == command.index_name)
+                for (const auto & column : index.expression->getRequiredColumns())
+                    read.insert(column);
+    }
+    else if (command.type == MutationCommand::MATERIALIZE_PROJECTION)
+    {
+        for (const auto & projection : metadata.getProjections())
+            if (projection.name == command.projection_name)
+                read.insert(projection.required_columns.begin(), projection.required_columns.end());
+    }
+
+    /// A mutation of a compact part stores the index and projection columns the part lacks, computed from their defaults.
+    for (const auto & index : metadata.getSecondaryIndices())
+        for (const auto & column : index.expression->getRequiredColumns())
+            add_defaulted(column);
+    for (const auto & projection : metadata.getProjections())
+        for (const auto & column : projection.required_columns)
+            add_defaulted(column);
+
+    bool executes_ttl = command.type == MutationCommand::MATERIALIZE_TTL;
+
+    /// The mutation recomputes the MATERIALIZED columns and TTLs that depend on the columns it changes.
+    if (!updated.empty())
+    {
+        const auto any_dependency = [](const String &, ColumnDependency::Kind) { return true; };
+
+        std::vector<std::pair<String, NameSet>> materialized_sources;
+        for (const auto & column : columns)
+            if (column.default_desc.kind == ColumnDefaultKind::Materialized && column.default_desc.expression)
+                materialized_sources.emplace_back(column.name, default_sources_of(column.name, column.default_desc.expression));
+
+        NameSet recomputed;
+        for (bool changed = true; changed;)
+        {
+            changed = false;
+            for (const auto & [name, sources] : materialized_sources)
+            {
+                if (!recomputed.contains(name) && std::ranges::any_of(sources, [&](const String & source) { return updated.contains(source); }))
+                {
+                    recomputed.insert(name);
+                    updated.insert(name);
+                    changed = true;
+                }
+            }
+
+            for (const auto & dependency : metadata.getColumnDependencies(updated, /*include_ttl_target=*/ true, any_dependency))
+            {
+                if (dependency.kind != ColumnDependency::TTL_TARGET)
+                    continue;
+                executes_ttl = true;
+                if (updated.insert(dependency.column_name).second)
+                    changed = true;
+            }
+        }
+
+        for (const auto & [name, sources] : materialized_sources)
+            if (recomputed.contains(name))
+                read.insert(sources.begin(), sources.end());
+
+        for (const auto & dependency : metadata.getColumnDependencies(updated, /*include_ttl_target=*/ true, any_dependency))
+            if (dependency.kind == ColumnDependency::TTL_EXPRESSION)
+                read.insert(dependency.column_name);
+    }
+
+    /// A pass that executes TTL evaluates every TTL, also the ones that do not depend on the columns it changes.
+    if (executes_ttl)
+    {
+        auto add_ttl = [&](const TTLDescription & ttl)
+        {
+            for (const auto & column : ttl.expression_source_columns)
+                read.insert(column.name);
+            for (const auto & column : ttl.where_expression_source_columns)
+                read.insert(column.name);
+        };
+
+        if (metadata.hasRowsTTL())
+            add_ttl(metadata.getRowsTTL());
+        for (const auto & ttl : metadata.getRowsWhereTTLs())
+            add_ttl(ttl);
+        for (const auto & ttl : metadata.getGroupByTTLs())
+            add_ttl(ttl);
+        for (const auto & ttl : metadata.getMoveTTLs())
+            add_ttl(ttl);
+        for (const auto & ttl : metadata.getRecompressionTTLs())
+            add_ttl(ttl);
+        for (const auto & [_, ttl] : metadata.getColumnTTLs())
+            add_ttl(ttl);
+    }
+
+    /// A pass that executes TTL runs every `GROUP BY` TTL, which aggregates every column.
+    if (executes_ttl && metadata.hasAnyGroupByTTL())
+        for (const auto & column : columns.getAllPhysical())
+            read.insert(column.name);
+
+    /// A pass that rewrites every column writes a column the part does not store from its default.
+    if (command.affectsAllColumns() || executes_ttl)
+        for (const auto & column : columns)
+            add_defaulted(column.name);
+
+    NameSet result;
+    std::vector<String> to_expand;
+    for (const auto & name : read)
+        to_expand.push_back(to_storage_name(name));
+
+    while (!to_expand.empty())
+    {
+        String name = std::move(to_expand.back());
+        to_expand.pop_back();
+        if (!result.insert(name).second)
+            continue;
+
+        auto default_desc = columns.getDefault(name);
+        if (default_desc && default_desc->expression)
+            for (const auto & source : default_sources_of(name, default_desc->expression))
+                if (!result.contains(source))
+                    to_expand.push_back(source);
+    }
+
+    return result;
+}
+
+void MergeTreeData::checkAlterDoesntReorderInProgressMutationReads(
+    const AlterCommands & commands,
+    const std::map<std::string, MutationCommands> & unfinished_mutations,
+    const StorageInMemoryMetadata & old_metadata,
+    const StorageInMemoryMetadata & new_metadata,
+    ContextPtr local_context) const
+{
+    if (unfinished_mutations.empty())
+        return;
+
+    NameSet dropped_columns;
+    NameSet cleared_columns;
+    const AlterCommand * read_set_change = nullptr;
+    for (const AlterCommand & command : commands)
+    {
+        if (command.type == AlterCommand::DROP_COLUMN)
+        {
+            dropped_columns.insert(command.column_name);
+            if (command.clear)
+                cleared_columns.insert(command.column_name);
+        }
+        else if (!read_set_change
+                 && (command.type == AlterCommand::ADD_COLUMN || command.type == AlterCommand::MODIFY_COLUMN
+                     || command.type == AlterCommand::MODIFY_TTL || command.type == AlterCommand::ADD_INDEX
+                     || command.type == AlterCommand::ADD_PROJECTION))
+            read_set_change = &command;
+    }
+
+    NameSet pending_cleared_columns;
+    if (read_set_change)
+        for (const auto & [_, mutation_commands] : unfinished_mutations)
+            for (const MutationCommand & mutation_command : mutation_commands)
+                if (mutation_command.type == MutationCommand::DROP_COLUMN && mutation_command.clear)
+                    pending_cleared_columns.insert(mutation_command.column_name);
+
+    if (dropped_columns.empty() && pending_cleared_columns.empty())
+        return;
+
+    const bool share_nested_offsets = (*getSettings())[MergeTreeSetting::share_nested_offsets];
+    auto affects = [&](const String & read_column, const String & column)
+    {
+        if (read_column == column)
+            return true;
+
+        /// Dropping a `Nested` group drops its members, as in `AlterConversions::isColumnDropped`.
+        auto dot = read_column.find('.');
+        return share_nested_offsets && dot != String::npos && std::string_view(read_column).substr(0, dot) == column;
+    };
+
+    auto recalculated_by = [&](const StorageInMemoryMetadata & metadata, const NameSet & cleared)
+    {
+        NameSet result;
+        if (cleared.empty())
+            return result;
+        MaterializedColumnDependencies dependencies(metadata.getColumns(), local_context);
+        for (const auto & column : metadata.getColumns())
+            if (!dependencies.findColumnsToRecalculate(column.name, cleared).empty())
+                result.insert(column.name);
+        return result;
+    };
+
+    /// The CLEAR runs after every unfinished mutation and recalculates these from the cleared values.
+    const NameSet recalculated_columns = recalculated_by(new_metadata, cleared_columns);
+
+    /// What the pending CLEARs recalculate. With the new metadata, only what they recalculate both before and after the ALTER.
+    const NameSet old_pending_recalculated = recalculated_by(old_metadata, pending_cleared_columns);
+    NameSet new_pending_recalculated;
+    for (const auto & column : recalculated_by(new_metadata, pending_cleared_columns))
+        if (old_pending_recalculated.contains(column))
+            new_pending_recalculated.insert(column);
+
+    std::unordered_map<String, NameSet> old_default_sources;
+    std::unordered_map<String, NameSet> new_default_sources;
+    for (const auto & [mutation_name, mutation_commands] : unfinished_mutations)
+    {
+        for (const MutationCommand & mutation_command : mutation_commands)
+        {
+            if (!dropped_columns.empty())
+            {
+                auto old_read = getColumnsReadByMutationCommand(
+                    mutation_command, old_metadata, old_default_sources, recalculated_columns, local_context);
+                auto new_read = getColumnsReadByMutationCommand(
+                    mutation_command, new_metadata, new_default_sources, recalculated_columns, local_context);
+
+                for (const auto & column : dropped_columns)
+                    for (const auto * read : {&old_read, &new_read})
+                        for (const auto & read_column : *read)
+                            if (affects(read_column, column))
+                                throwAffectedByUnfinishedMutation(mutation_name, "drop", "column", column);
+            }
+
+            if (pending_cleared_columns.empty())
+                continue;
+
+            auto old_read = getColumnsReadByMutationCommand(
+                mutation_command, old_metadata, old_default_sources, old_pending_recalculated, local_context);
+            auto new_read = getColumnsReadByMutationCommand(
+                mutation_command, new_metadata, new_default_sources, new_pending_recalculated, local_context);
+
+            for (const auto & read_column : new_read)
+            {
+                if (old_read.contains(read_column))
+                    continue;
+
+                for (const auto & cleared_column : pending_cleared_columns)
+                {
+                    const bool is_own_column = mutation_command.type == MutationCommand::DROP_COLUMN && mutation_command.clear
+                        && mutation_command.column_name == cleared_column;
+                    if (is_own_column || !affects(read_column, cleared_column))
+                        continue;
+
+                    if (read_set_change->type == AlterCommand::MODIFY_TTL)
+                        throwAffectedByUnfinishedMutation(mutation_name, "modify", "table", "TTL");
+                    if (read_set_change->type == AlterCommand::ADD_INDEX)
+                        throwAffectedByUnfinishedMutation(mutation_name, "add", "index", read_set_change->index_name);
+                    if (read_set_change->type == AlterCommand::ADD_PROJECTION)
+                        throwAffectedByUnfinishedMutation(mutation_name, "add", "projection", read_set_change->projection_name);
+                    throwAffectedByUnfinishedMutation(
+                        mutation_name, read_set_change->type == AlterCommand::ADD_COLUMN ? "add" : "modify", "column",
+                        read_set_change->column_name);
+                }
             }
         }
     }
