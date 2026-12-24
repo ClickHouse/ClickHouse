@@ -29,7 +29,7 @@ All AI functions share a common infrastructure that provides:
 - **Quota enforcement**: Per-query limits on tokens ([`ai_function_max_input_tokens_per_query`](/reference/settings/session-settings/ai-function#ai_function_max_input_tokens_per_query), [`ai_function_max_output_tokens_per_query`](/reference/settings/session-settings/ai-function#ai_function_max_output_tokens_per_query)) and API calls ([`ai_function_max_api_calls_per_query`](/reference/settings/session-settings/ai-function#ai_function_max_api_calls_per_query)).
 - **Retry with backoff**: Transient failures are retried ([`ai_function_max_retries`](/reference/settings/session-settings/ai-function#ai_function_max_retries)) with exponential backoff ([`ai_function_retry_initial_delay_ms`](/reference/settings/session-settings/ai-function#ai_function_retry_initial_delay_ms)).
 - **Concurrent requests**: Requests are issued from a server-wide thread pool, several at a time (controlled by [`ai_function_max_concurrent_requests_per_thread`](/reference/settings/session-settings/ai-function#ai_function_max_concurrent_requests_per_thread)).
-- **Whitespace trimming**: `aiClassify`, `aiExtract` and `aiFilter` request structured output and strip leading and trailing whitespace from the model reply, so a reply like `\n\nbug` becomes `bug`.
+- **Whitespace trimming**: `aiClassify`, `aiExtract` and `aiFilter` strip leading and trailing whitespace from the model reply, so a reply like `\n\nbug` becomes `bug`.
 - **Result cache**: A request that the server already sent reuses the response received for it instead of being sent again (see [AI call result cache](#ai-call-result-cache)).
 
 ## Background operations {#background-operations}
@@ -103,6 +103,7 @@ CREATE SETTINGS PROFILE no_ai SETTINGS allow_ai_functions = 0 CONST TO ai_restri
 | `model` | String | — | Model name (e.g. `'gpt-4o-mini'`). Used by the text functions; the embedding functions (`aiEmbed`, `aiSimilarity`) require `model` as a positional argument and error if `model` is specified in the named collection. |
 | `api_key` | String | — | Authentication key for the provider. Optional: when omitted, the auth header is not sent, which allows targeting OpenAI-compatible servers that do not require authentication. |
 | `max_tokens` | UInt64 | `1024` | Maximum number of output tokens per API call. |
+| `structured_output` | Bool | `1` | Whether `aiClassify`, `aiExtract` and `aiFilter` constrain the reply with a JSON schema. Set to `0` for models that do not support structured outputs; the reply is then not guaranteed to have the requested format. |
 | `api_version` | String | — | API version string. Used by Anthropic (`'2023-06-01'`). |
 | `headers.<label>.name` | String | — | Custom HTTP header name. Use a distinct label for each header. |
 | `headers.<label>.value` | String | — | Value of the corresponding custom HTTP header. |
@@ -169,7 +170,7 @@ WHERE aiFilter(body, 'the customer is angry about shipping');
 
 ### Parameter map {#parameter-map}
 
-Each function accepts an optional trailing `Map(String, String)` of parameters. All values are strings (quote numbers, e.g. `'0.2'`). Unknown keys are rejected. A key that is present overrides the corresponding named-collection value; a key that is absent falls back to the named collection (for `model`/`max_tokens`) or the built-in default. The exception is the embedding functions (`aiEmbed`, `aiSimilarity`), which take `model` as a required positional argument (e.g. `aiEmbed(text, model[, params])`, `aiSimilarity(text1, text2, model[, params])`) and error if it is instead set in the parameter map or named collection. This is in order to enforce reproducible embeddings.
+Each function accepts an optional trailing `Map(String, String)` of parameters. All values are strings (quote numbers, e.g. `'0.2'`). Unknown keys are rejected. A key that is present overrides the corresponding named-collection value; a key that is absent falls back to the named collection (for `model`/`max_tokens`/`structured_output`) or the built-in default. The exception is the embedding functions (`aiEmbed`, `aiSimilarity`), which take `model` as a required positional argument (e.g. `aiEmbed(text, model[, params])`, `aiSimilarity(text1, text2, model[, params])`) and error if it is instead set in the parameter map or named collection. This is in order to enforce reproducible embeddings.
 
 The following parameters are common to all the AI functions:
 
@@ -178,7 +179,7 @@ The following parameters are common to all the AI functions:
 | `credentials` | Named collection to use (see above). |
 | `model` | Overrides the collection's `model` (text functions only; the embedding functions (`aiEmbed`, `aiSimilarity`) take `model` as a required positional argument, not a map key). |
 
-Individual functions accept additional, function-specific parameters (such as `max_tokens`, `temperature`, `system_prompt`, `instructions`, and `dimensions`). See each function's reference below for the parameters it accepts and their defaults.
+Individual functions accept additional, function-specific parameters (`max_tokens`, `temperature`, etc.). See each function's reference below for the parameters it accepts and their defaults.
 
 ```sql
 SELECT aiGenerate(body, map('temperature', '0.2', 'system_prompt', 'You are terse.')) FROM articles;

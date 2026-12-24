@@ -1,0 +1,15 @@
+-- enabled by default
+-- disabled in the parameter map
+bug
+1
+0
+value
+{"a": "b"}
+bug
+-- nothing found
+1
+-- disabled in the named collection
+bug
+-- ignored in the named collection by other functions
+hi
+-- invalid arguments

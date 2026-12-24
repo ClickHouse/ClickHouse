@@ -32,6 +32,7 @@ enum class AIParamKind
     String,
     Float,
     UInt,
+    Bool,
 };
 
 /// Declarative description of one parameter an AI function accepts in its trailing
@@ -125,6 +126,7 @@ public:
         [[nodiscard]] String getString(std::string_view key) const;
         [[nodiscard]] Float64 getFloat(std::string_view key) const;
         [[nodiscard]] UInt64 getUInt(std::string_view key) const;
+        [[nodiscard]] bool getBool(std::string_view key) const;
     };
 
     /// Type validator for the optional trailing parameter argument: a `Map(String, String)`.
@@ -144,6 +146,10 @@ public:
 
     /// Parameters common to every AI function. Function-specific params are appended by `functionParams`.
     static AIParamSpecs commonParams();
+
+    /// The `structured_output` parameter of the functions that override `buildResponseFormat`. When it is false,
+    /// the request is sent without the response format, for models that do not support structured outputs.
+    static AIParamSpec structuredOutputParam();
 
     /// Read the `ai_function_*` settings that govern how one provider request runs. The same policy
     /// applies to every request the query issues.

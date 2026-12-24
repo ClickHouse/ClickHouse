@@ -62,7 +62,7 @@ private:
 
     [[nodiscard]] AIParamSpecs functionParams() const override
     {
-        return {{"temperature", AIParamKind::Float, Field(static_cast<Float64>(default_temp))}};
+        return {{"temperature", AIParamKind::Float, Field(static_cast<Float64>(default_temp))}, structuredOutputParam()};
     }
 
     static bool isJSONSchema(const String & instruction)
@@ -76,12 +76,17 @@ private:
         return String(arguments[instruction_arg_index].column->getDataAt(0));
     }
 
-    [[nodiscard]] String buildSystemPrompt(const ColumnsWithTypeAndName & arguments, const AIParams &) const override
+    [[nodiscard]] String buildSystemPrompt(const ColumnsWithTypeAndName & arguments, const AIParams & params) const override
     {
         auto instruction = getInstruction(arguments);
         if (isJSONSchema(instruction))
-            return "Extract the following fields from the given text. Return a JSON object matching the requested schema exactly. "
-                   "For any field not found in the text, use null. Field descriptions:" + instruction;
+        {
+            String prompt = "Extract the following fields from the given text. Return a JSON object matching the requested schema exactly. "
+                            "For any field not found in the text, use null. Field descriptions:" + instruction;
+            if (!params.getBool("structured_output"))
+                prompt += ". Respond with ONLY the JSON object, without Markdown formatting.";
+            return prompt;
+        }
         else
             return "Extract the following information from the given text: " + instruction
                 + ". Return only the extracted value, nothing else. If not found, return null.";
@@ -196,13 +201,17 @@ private:
         return root;
     }
 
-    /// In instruction mode the reply is constrained to `{"result": "..."}`: return the value, or an empty string for `null`.
+    /// In instruction mode with `structured_output`, the reply is constrained to `{"result": "..."}`: return the value, or an empty string for `null`.
     /// In schema mode, return the JSON object as is.
     /// Parse errors are swallowed on purpose — the user will see the output anyway.
     [[nodiscard]] String postProcessResponse(const ColumnsWithTypeAndName & arguments, const String & raw) const override
     {
         if (isJSONSchema(getInstruction(arguments)))
             return raw;
+
+        /// Return an empty string for a bare `null`, which the system prompt asks for when nothing is found.
+        if (raw == "null")
+            return {};
 
         if (raw.empty() || raw.front() != '{')
             return raw;
@@ -249,7 +258,7 @@ are taken from the `credentials` key of the optional parameter map, or from the
         .arguments = {
             {"text", "Text to extract information from.", {"String"}},
             {"instruction_or_schema", "Free-form extraction instruction, or a constant JSON object describing the fields to extract.", {"const String"}},
-            {"params", "Optional constant `Map(String, String)` of parameters. Function-specific keys: `temperature` (sampling temperature controlling randomness; default `0.0`), `max_tokens` (maximum output tokens per call; default `1024`). The common parameters `credentials` and `model` also apply (see [AI Functions](/reference/functions/regular-functions/ai-functions)).", {"Map(String, String)"}},
+            {"params", "Optional constant `Map(String, String)` of parameters. Function-specific keys: `temperature` (sampling temperature controlling randomness; default `0.0`), `max_tokens` (maximum output tokens per call; default `1024`), `structured_output` (whether to constrain the reply with a JSON schema; set to `0` for models that do not support structured outputs, the reply is then not guaranteed to have the requested format; default `1`). The common parameters `credentials` and `model` also apply (see [AI Functions](/reference/functions/regular-functions/ai-functions)).", {"Map(String, String)"}},
         },
         .returned_value = {"A single extracted value (instruction mode) or a JSON object string (schema mode). Returns the default value for the column type (empty string) if the request failed and `ai_function_throw_on_error` is disabled.", {"String"}},
         .examples = {

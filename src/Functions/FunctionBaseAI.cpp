@@ -140,6 +140,13 @@ Field parseAIParamValue(AIParamKind kind, const String & raw, std::string_view n
             checkUIntFitsInt64(value, name);
             return Field(value);
         }
+        case AIParamKind::Bool:
+            if (raw == "1" || raw == "true")
+                return Field(true);
+            if (raw == "0" || raw == "false")
+                return Field(false);
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "AI function parameter '{}' must be one of '0', '1', 'false', 'true', got '{}'", name, raw);
     }
     std::unreachable();
 }
@@ -160,6 +167,8 @@ Field readAIParamFromCollection(AIParamKind kind, const NamedCollectionPtr & col
             checkUIntFitsInt64(value, name);
             return Field(value);
         }
+        case AIParamKind::Bool:
+            return Field(collection->get<bool>(key));
     }
     std::unreachable();
 }
@@ -181,6 +190,11 @@ AIParamSpecs FunctionBaseAI::commonParams()
         {"model", AIParamKind::String, std::nullopt, /*inherit_from_collection=*/ true},
         {"max_tokens", AIParamKind::UInt, Field(DEFAULT_AI_MAX_TOKENS), /*inherit_from_collection=*/ true},
     };
+}
+
+AIParamSpec FunctionBaseAI::structuredOutputParam()
+{
+    return {"structured_output", AIParamKind::Bool, Field(true), /*inherit_from_collection=*/ true};
 }
 
 AIParamSpecs FunctionBaseAI::allParams() const
@@ -243,6 +257,11 @@ Float64 FunctionBaseAI::AIParams::getFloat(std::string_view key) const
 UInt64 FunctionBaseAI::AIParams::getUInt(std::string_view key) const
 {
     return getResolvedAIParam(values, key).safeGet<UInt64>();
+}
+
+bool FunctionBaseAI::AIParams::getBool(std::string_view key) const
+{
+    return getResolvedAIParam(values, key).safeGet<bool>();
 }
 
 FunctionBaseAI::AIParams FunctionBaseAI::resolveAIParams(
@@ -760,7 +779,12 @@ ColumnPtr FunctionBaseAI::executeImpl(const ColumnsWithTypeAndName & arguments, 
     /// arguments fail consistently regardless of source size.
     checkSanityBeforeExecuteImpl(arguments, result_type, input_rows_count);
     String system_prompt = sanitizeForModel(buildSystemPrompt(arguments, params));
+
+    /// Build the response format even if it is not sent: this validates the constant arguments.
     auto response_format = buildResponseFormat(arguments);
+    const bool trim_response = static_cast<bool>(response_format);
+    if (params.has("structured_output") && !params.getBool("structured_output"))
+        response_format.reset();
 
     /// Shared with the submitted requests so each one is self-contained and nothing dangles even
     /// if this call stops waiting for a future it handed out.
@@ -974,7 +998,7 @@ ColumnPtr FunctionBaseAI::executeImpl(const ColumnsWithTypeAndName & arguments, 
             }
 
             String & response = ai_response->result;
-            if (response_format) /// Some models output whitespace around a structured reply
+            if (trim_response) /// Some models output whitespace around the reply
                 response = String(trimWhitespace(response));
             String processed = postProcessResponse(arguments, response);
             insertProcessedResult(*result_col, processed);

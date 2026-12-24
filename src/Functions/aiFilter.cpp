@@ -59,7 +59,7 @@ private:
 
     [[nodiscard]] AIParamSpecs functionParams() const override
     {
-        return {{"temperature", AIParamKind::Float, Field(static_cast<Float64>(default_temp))}};
+        return {{"temperature", AIParamKind::Float, Field(static_cast<Float64>(default_temp))}, structuredOutputParam()};
     }
 
     void checkSanityBeforeExecuteImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & /*result_type*/, size_t /*input_rows_count*/) const override
@@ -124,7 +124,7 @@ private:
         return root;
     }
 
-    /// The provider is instructed to return `{"match": <bool>}` via the JSON-schema response format, so in
+    /// With `structured_output`, the provider is instructed to return `{"match": <bool>}` via the JSON-schema response format, so in
     /// practice the response parses as an object with a boolean `match` key. Convert it to the canonical
     /// `"true"`/`"false"` string that `parseFilterMatch` expects. Anything else (model ignored the schema,
     /// returned bare text, or returned truncated/invalid JSON) falls through to `raw_response` unchanged, so
@@ -198,7 +198,7 @@ Note: using `aiFilter` in `JOIN ... ON` evaluates the LLM once per candidate pai
         .arguments = {
             {"text", "Text to evaluate.", {"String"}},
             {"condition", "Constant natural-language condition the text must satisfy.", {"String"}},
-            {"params", "Optional constant `Map(String, String)` of parameters. Function-specific keys: `temperature` (sampling temperature controlling randomness; default `0.0`), `max_tokens` (maximum output tokens per call; default `1024`). The common parameters `credentials` and `model` also apply (see [AI Functions](/reference/functions/regular-functions/ai-functions)).", {"Map(String, String)"}},
+            {"params", "Optional constant `Map(String, String)` of parameters. Function-specific keys: `temperature` (sampling temperature controlling randomness; default `0.0`), `max_tokens` (maximum output tokens per call; default `1024`), `structured_output` (whether to constrain the reply with a JSON schema; set to `0` for models that do not support structured outputs, the reply is then not guaranteed to have the requested format; default `1`). The common parameters `credentials` and `model` also apply (see [AI Functions](/reference/functions/regular-functions/ai-functions)).", {"Map(String, String)"}},
         },
         .returned_value = {"`1` if the text matches the condition, `0` otherwise. Returns the default value (`0`) if the request failed and `ai_function_throw_on_error` is disabled.", {"UInt8"}},
         .examples = {
