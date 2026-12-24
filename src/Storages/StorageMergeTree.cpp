@@ -2688,6 +2688,7 @@ MergeTreeMutationEntry StorageMergeTree::loadMutationEntry(const DiskPtr & disk,
         /// so wait until the reloaded metadata no longer lists the entry: a new construction of the table then loads a newer state.
         static constexpr UInt64 max_wait_ms = 30000;
         bool still_listed = true;
+        bool cache_dropped = false;
         Stopwatch watch;
         for (size_t backoff_ms = 100;; backoff_ms = std::min<size_t>(backoff_ms * 2, 1000))
         {
@@ -2695,6 +2696,15 @@ MergeTreeMutationEntry StorageMergeTree::loadMutationEntry(const DiskPtr & disk,
             {
                 disk->refresh(/*not_sooner_than_milliseconds=*/ 0);
                 still_listed = disk->existsFile(path);
+
+                /// An incremental refresh reuses the cached file list of a directory whose `prefix.path` did not change, but
+                /// removing a file from a directory in the implicit form does not rewrite it. So load the full listing, once.
+                if (still_listed && !cache_dropped)
+                {
+                    cache_dropped = true;
+                    disk->getMetadataStorage()->dropCache();
+                    still_listed = disk->existsFile(path);
+                }
             }
             catch (...)
             {
