@@ -2456,9 +2456,6 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
     NameSet insert_time_default_columns;
     /// New `DEFAULT` and `MATERIALIZED` expressions of a `MergeTree` table, also computed in the background for existing parts.
     ASTPtr background_default_expr_list = make_intrusive<ASTExpressionList>();
-    /// Columns whose default the query sets or removes, with the new expression (null when removed), both renamed by the
-    /// later `RENAME COLUMN` commands of the query as `apply` renames them
-    UnorderedMapWithMemoryTracking<String, ASTPtr> new_default_expressions;
     bool defaults_evaluated_at_insert_time = true;
     if (const auto * mv = dynamic_cast<const StorageMaterializedView *>(table.get()))
         defaults_evaluated_at_insert_time = mv->hasInnerTable();
@@ -2874,19 +2871,6 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
             {
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot rename column from nested struct to normal column and vice versa");
             }
-
-            /// Rename the column in the defaults as `apply` does, so the cycle check below sees the defaults as they are
-            /// after the query: with `RENAME COLUMN b TO d`, the default `c DEFAULT b` reads `d`.
-            RenameColumnData rename_data{command.column_name, command.rename_to};
-            renameColumnInColumnDefaults(all_columns, rename_data, /*check=*/ false);
-            for (auto & [name, expression] : new_default_expressions)
-                if (expression)
-                    RenameColumnVisitor(rename_data).visit(expression);
-            if (auto node = new_default_expressions.extract(command.column_name))
-            {
-                node.key() = command.rename_to;
-                new_default_expressions.insert(std::move(node));
-            }
         }
         else if (command.type == AlterCommand::REMOVE_TTL && !metadata->hasAnyTableTTL())
         {
@@ -2900,13 +2884,6 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
         /// Collect default expressions for MODIFY and ADD commands
         if (command.type == AlterCommand::MODIFY_COLUMN || command.type == AlterCommand::ADD_COLUMN)
         {
-            if (command.default_expression)
-                new_default_expressions[column_name] = command.default_expression->clone();
-            else if (command.to_remove == AlterCommand::RemoveProperty::DEFAULT
-                     || command.to_remove == AlterCommand::RemoveProperty::MATERIALIZED
-                     || command.to_remove == AlterCommand::RemoveProperty::ALIAS)
-                new_default_expressions[column_name] = nullptr;
-
             /// A column TTL resets the column to its existing default in merges.
             if (command.ttl && !command.default_expression && all_columns.has(column_name))
             {
@@ -3002,24 +2979,62 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
         validateColumnsDefaultsAndGetSampleBlock(background_default_expr_list, all_columns.getAll(), background_context, {});
     }
 
-    /// A cycle through a default that the query sets is rejected, with the other defaults as they are after the query.
-    /// A cycle through stored defaults only is left alone: a table may hold one from before that check, and the whole
-    /// resulting metadata is analysed again without it (`validateCreateQuery`). It is checked last, as that analysis
-    /// checked it before, so the other errors of the query come first.
-    if (check_default_cycles && !new_default_expressions.empty())
+    /// A cycle through a default that the query sets is rejected. A cycle through stored defaults only is left alone: a table
+    /// may hold one from before that check, and the whole resulting metadata is analysed again without it (`validateCreateQuery`).
+    /// It is checked last, as that analysis checked it before, so the other errors of the query come first.
+    const bool sets_defaults = std::ranges::any_of(*this, [](const AlterCommand & command)
     {
-        auto resulting_defaults = make_intrusive<ASTExpressionList>();
-        NameSet changed_columns;
-        for (const auto & [name, expression] : new_default_expressions)
+        return (command.type == AlterCommand::ADD_COLUMN || command.type == AlterCommand::MODIFY_COLUMN) && command.default_expression;
+    });
+    if (check_default_cycles && sets_defaults)
+    {
+        /// The defaults after the query, from the column commands applied as `apply` applies them (renames, a column dropped
+        /// and added again), to a copy of the columns. The commands get their own expressions: `apply` renames in place.
+        AlterCommands commands = *this;
+        for (auto & command : commands)
         {
-            changed_columns.insert(name);
-            if (expression)
-                resulting_defaults->children.emplace_back(setAlias(expression->clone(), name));
+            if (command.default_expression)
+                command.default_expression = command.default_expression->clone();
+            if (command.ttl)
+                command.ttl = command.ttl->clone();
         }
-        for (const auto & column : all_columns)
-            if (column.default_desc.expression && !new_default_expressions.contains(column.name))
+        commands.prepare(*metadata, share_nested);
+
+        StorageInMemoryMetadata resulting_metadata;
+        resulting_metadata.columns = metadata->columns;
+        /// The columns whose default the query sets, by their name after the query
+        NameSet columns_with_new_default;
+        for (const auto & command : commands)
+        {
+            if (command.ignore
+                || (command.type != AlterCommand::ADD_COLUMN && command.type != AlterCommand::DROP_COLUMN
+                    && command.type != AlterCommand::MODIFY_COLUMN && command.type != AlterCommand::RENAME_COLUMN))
+                continue;
+
+            const bool column_existed = resulting_metadata.columns.has(command.column_name);
+            command.apply(resulting_metadata, context, share_nested, &metadata->columns);
+
+            if (command.type == AlterCommand::RENAME_COLUMN)
+            {
+                if (columns_with_new_default.erase(command.column_name))
+                    columns_with_new_default.insert(command.rename_to);
+            }
+            else if (command.type == AlterCommand::DROP_COLUMN)
+            {
+                if (!resulting_metadata.columns.has(command.column_name))
+                    columns_with_new_default.erase(command.column_name);
+            }
+            else if (command.default_expression && (command.type == AlterCommand::MODIFY_COLUMN || !column_existed))
+            {
+                columns_with_new_default.insert(command.column_name);
+            }
+        }
+
+        auto resulting_defaults = make_intrusive<ASTExpressionList>();
+        for (const auto & column : resulting_metadata.columns)
+            if (column.default_desc.expression)
                 resulting_defaults->children.emplace_back(setAlias(column.default_desc.expression->clone(), column.name));
-        checkNoDefaultCyclesThrough(resulting_defaults, all_columns.getAll(), changed_columns);
+        checkNoDefaultCyclesThrough(resulting_defaults, resulting_metadata.columns.getAll(), columns_with_new_default);
     }
 }
 
