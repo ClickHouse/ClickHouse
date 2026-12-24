@@ -34,6 +34,7 @@
 #include <Access/AccessControl.h>
 #include <Access/MemoryAccessStorage.h>
 #include <AggregateFunctions/registerAggregateFunctions.h>
+#include <WindowFunctions/registerWindowFunctions.h>
 #include <Core/ServerSettings.h>
 #include <Databases/DatabaseMemory.h>
 #include <Databases/registerDatabases.h>
@@ -303,6 +304,10 @@ void StorageMemoryProfiler::initializeContext()
     APPLY_FOR_STATIC_THREAD_POOLS(INITIALIZE_STATIC_THREAD_POOL)
 #undef INITIALIZE_STATIC_THREAD_POOL
 
+    /// `setQueueSize` reserves the job queue, which otherwise grows whenever a backlog is longer than any before.
+    auto & global_thread_pool = GlobalThreadPool::instance();
+    global_thread_pool.setQueueSize(global_thread_pool.getQueueSize());
+
     /// Set up path
     if (!data_path.empty())
     {
@@ -373,6 +378,7 @@ void StorageMemoryProfiler::registerComponents()
     registerInterpreters();
     registerFunctions();
     registerAggregateFunctions();
+    registerWindowFunctions();
     registerTableFunctions();
     registerDatabases();
     registerStorages();
@@ -396,6 +402,8 @@ void StorageMemoryProfiler::setupDatabase()
     session_context = Context::createCopy(global_context);
     session_context->makeSessionContext();
     session_context->setClientInterface(ClientInfo::Interface::LOCAL);
+    /// The queries are the operator's own, from the SQL files given to the tool.
+    session_context->allowExpressionsInInputData();
 
     /// Attach system tables if needed
     if (!no_system_tables)

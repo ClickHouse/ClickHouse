@@ -1,6 +1,4 @@
 -- Tags: no-parallel-replicas
--- (the two-stage codes rewrite is deliberately disabled under parallel replicas, so the plan-shape assertions below
---  cannot hold there.)
 -- The `Quantized(...)` codec on `Array(Int8)` and `Array(UInt8)` columns. Methods `int8` and `prefix` with format `int8`
 -- are rejected for them. For `rabitq` and `turboquant`, the elements of an `Array(UInt8)` column and of the reference
 -- vector are shifted by -128 before encoding.
@@ -29,6 +27,7 @@ CREATE TABLE qc_tmp (vec Array(Int8) CODEC(Quantized('int8', 64))) ENGINE = Merg
 CREATE TABLE qc_tmp (vec Array(UInt8) CODEC(Quantized('int8', 64))) ENGINE = MergeTree ORDER BY tuple(); -- { serverError ILLEGAL_COLUMN }
 CREATE TABLE qc_tmp (vec Array(UInt8) CODEC(Quantized('prefix', 64, 16, 'int8'))) ENGINE = MergeTree ORDER BY tuple(); -- { serverError ILLEGAL_COLUMN }
 CREATE TABLE qc_tmp (vec Array(UInt32) CODEC(Quantized('rabitq', 64))) ENGINE = MergeTree ORDER BY tuple(); -- { serverError ILLEGAL_COLUMN }
+CREATE TABLE qc_tmp (vec Array(Bool) CODEC(Quantized('rabitq', 64))) ENGINE = MergeTree ORDER BY tuple(); -- { serverError ILLEGAL_COLUMN }
 
 CREATE TABLE qc_i8 (id UInt32, vec Array(Int8) CODEC(Quantized('rabitq', 64))) ENGINE = MergeTree ORDER BY id;
 CREATE TABLE qc_u8 (id UInt32, vec Array(UInt8) CODEC(Quantized('rabitq', 64))) ENGINE = MergeTree ORDER BY id;
