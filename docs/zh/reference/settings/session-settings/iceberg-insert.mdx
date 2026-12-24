@@ -104,12 +104,18 @@ Iceberg 表引擎单次插入操作允许的最大分区数。
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "新增设置。"}]}]} />
 
-向格式版本为 2 的 Iceberg 表执行 `INSERT` 时，会将新生成的 manifest 文件与上一个快照中的小型 manifest 文件合并 (与 Iceberg Java 中 `MergeAppend` 的做法相同) ，而不是仅添加新的 manifest 文件。这样可以限制大量小规模插入操作遗留下来的
-manifest 文件数量；否则，manifest 文件数量会随每次插入不断增长，并持续拖慢读取速度，直到运行 `OPTIMIZE TABLE ... MANIFEST` 为止。
+向格式版本为 2 的 Iceberg 表执行 `INSERT` 时，会将新生成的清单文件与上一个快照中的小型清单文件合并 (与 Iceberg Java 中 `MergeAppend` 的做法相同) ，而不是仅添加新的清单文件。这样可以限制大量小规模插入操作遗留下来的
+清单文件数量；否则，清单文件数量会随每次插入不断增长，并持续拖慢读取速度，直到运行 `OPTIMIZE TABLE ... MANIFEST` 为止。
 
-当 manifest 文件数量 (含新 manifest 文件) 达到 [iceberg&#95;insert&#95;manifest&#95;min&#95;count&#95;to&#95;merge](/zh/reference/settings/session-settings/iceberg-insert#iceberg_insert_manifest_min_count_to_merge) 个及以上时，某个分区的新 manifest 文件会接管上一个快照中属于同一单一分区的最新 manifest 文件的条目，接管总量最多为 [iceberg&#95;insert&#95;manifest&#95;target&#95;size&#95;bytes](/zh/reference/settings/session-settings/iceberg-insert#iceberg_insert_manifest_target_size_bytes) 字节。
-只有分区规范、schema 和文件格式均与本次插入一致的 manifest 文件才会被合并，并且仅限单一分区，以确保 `ALTER TABLE ... DROP PARTITION` 仍可正常使用。启用 [iceberg&#95;insert&#95;single&#95;manifest&#95;for&#95;all&#95;partitions](/zh/reference/settings/session-settings/iceberg-insert#iceberg_insert_single_manifest_for_all_partitions) 时，
-不会执行任何合并。
+当清单文件数量 (含新清单文件) 达到 [iceberg&#95;insert&#95;manifest&#95;min&#95;count&#95;to&#95;merge](/zh/reference/settings/session-settings/iceberg-insert#iceberg_insert_manifest_min_count_to_merge) 个及以上时，某个分区的新清单文件会接管上一个快照中属于同一单一分区的最新清单文件的条目，接管总量最多为 [iceberg&#95;insert&#95;manifest&#95;target&#95;size&#95;bytes](/zh/reference/settings/session-settings/iceberg-insert#iceberg_insert_manifest_target_size_bytes) 字节。
+只有分区规范、schema 和文件格式均与本次插入一致的清单文件才会以这种方式合并，并且仅限单一分区；启用
+[iceberg&#95;insert&#95;single&#95;manifest&#95;for&#95;all&#95;partitions](/zh/reference/settings/session-settings/iceberg-insert#iceberg_insert_single_manifest_for_all_partitions) 时则不会执行此合并。
+
+随后，对于上一个快照中剩余的小型数据清单文件 (无论其分区、分区规范和 schema 如何) ，如果新快照中这类文件的数量超过
+[iceberg&#95;manifest&#95;min&#95;count&#95;to&#95;compact](/zh/reference/settings/session-settings/iceberg#iceberg_manifest_min_count_to_compact)，或超过 Iceberg 表属性
+`commit.manifest.min-count-to-merge` (如已设置) ，则会将它们合并为数量更少的文件。以这种方式合并的清单文件可以列出多个
+分区的数据文件，`ALTER TABLE ... DROP PARTITION` 会重写该文件，并移除已删除分区的文件。将 Iceberg
+表属性 `commit.manifest-merge.enabled` 设置为 `false` 仅会禁用第二种合并。
 
 ## iceberg_insert_single_manifest_for_all_partitions {#iceberg_insert_single_manifest_for_all_partitions}
 
@@ -121,7 +127,7 @@ manifest 文件数量；否则，manifest 文件数量会随每次插入不断�
 和 PyIceberg 的做法一致) ，而不是每个分区各写入一个 manifest 文件。各插入流会一起提交，因此 `INSERT` 提交的每个
 快照对应一个 manifest，参见 `iceberg_insert_snapshot_interval_minutes`。
 此外，`OPTIMIZE TABLE ... MANIFEST` 也会将不同分区的 manifest 合并为一个。
-如果某个分区的 manifest 与其他分区共享，则无法通过 `ALTER TABLE ... DROP PARTITION` 删除该分区。
+`ALTER TABLE ... DROP PARTITION` 会重写此类 manifest，使其不再包含已删除分区的文件。
 
 ## iceberg_insert_snapshot_interval_minutes {#iceberg_insert_snapshot_interval_minutes}
 

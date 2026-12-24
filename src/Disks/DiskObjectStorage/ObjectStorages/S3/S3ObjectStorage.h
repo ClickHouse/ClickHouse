@@ -42,7 +42,7 @@ private:
         bool for_disk_s3_ = true,
         const S3CredentialsRefreshCallback & credentials_refresh_callback_ = {},
         bool client_restricts_server_credentials_ = true)
-        : uri(uri_)
+        : uri(std::move(uri_))
         , disk_name(disk_name_)
         , client(std::move(client_))
         , client_restricts_server_credentials(client_restricts_server_credentials_)
@@ -212,6 +212,12 @@ public:
 
     S3::URI getURI() const { return uri; }
     S3Settings getS3Settings() const { return *s3_settings.get(); }
+    const S3Capabilities & getS3Capabilities() const { return s3_capabilities; }
+
+    /// Return S3 request settings + S3 auth settings
+    /// S3 auth settings contain temporary credentials from ClickHouse client, not the
+    /// original Auth settings.
+    std::unique_ptr<S3Settings> getS3SettingsForExternalClients() const;
 
     ObjectStoragePtr cloneImpl() const override;
 
