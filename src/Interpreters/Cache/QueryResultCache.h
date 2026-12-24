@@ -9,9 +9,11 @@
 #include <Processors/Chunk.h>
 #include <Processors/Sources/SourceFromChunks.h>
 #include <QueryPipeline/Pipe.h>
+#include <QueryPipeline/StreamLocalLimits.h>
 #include <Parsers/IAST_fwd.h>
 #include <base/UUID.h>
 
+#include <functional>
 #include <optional>
 #include <set>
 
@@ -64,13 +66,9 @@ public:
         /// ----------------------------------------------------
         /// The actual key (data which gets hashed):
 
-        /// The hash of the query AST.
+        /// The hash of the query AST, database, settings and inherited storage limits.
         /// Unlike the query string, the AST is agnostic to lower/upper case (SELECT vs. select).
         IASTHash ast_hash;
-
-        /// Note: For a transactionally consistent cache, we would need to include the system settings in the cache key or invalidate the
-        /// cache whenever the settings change. This is because certain settings (e.g. "additional_table_filters") can affect the query
-        /// result.
 
         /// ----------------------------------------------------
         /// Additional stuff data stored in the key, not hashed:
@@ -127,7 +125,9 @@ public:
         /// interpreter, so it takes the decision from here and keeps the exemption of a query served from the cache.
         bool ignore_quota = false;
 
-        /// Ctor to construct a Key for writing into query result cache.
+        /// For both constructors, pass the enclosing queries' storage limits for a subquery (even if
+        /// the list is empty). A top-level query has no enclosing query and passes `nullptr`.
+        /// This overload constructs a key for writing.
         Key(ASTPtr ast_,
             const String & current_database,
             const Settings & settings,
@@ -138,15 +138,15 @@ public:
             std::chrono::time_point<std::chrono::system_clock> created_at_,
             std::chrono::time_point<std::chrono::system_clock> expires_at_,
             bool is_compressed,
-            bool is_subquery_);
+            const StorageLimitsList * subquery_limits = nullptr);
 
-        /// Ctor to construct a Key for reading from query result cache (this operation only needs the AST + user name).
+        /// Construct a key for a lookup without result metadata.
         Key(ASTPtr ast_,
             const String & current_database,
             const Settings & settings,
             const String & query_id_,
             std::optional<UUID> user_id_, const std::vector<UUID> & current_user_roles_,
-            bool is_subquery_);
+            const StorageLimitsList * subquery_limits = nullptr);
 
         bool operator==(const Key & other) const;
     };
@@ -277,8 +277,11 @@ public:
     };
     void buffer(Chunk && chunk, ChunkType chunk_type);
 
-    /// Remember the access info of the query inside the entry being written.
-    void setAccessInfo(QueryResultCache::AccessInfo access_info_);
+    /// Returns the access info (databases, tables, columns, etc.) of the query which computes the result.
+    using AccessInfoSource = std::function<QueryResultCache::AccessInfo()>;
+    /// Must be called before the pipeline runs. The source is called in `finalizeWrite`, because some query shapes (e.g. recursive
+    /// CTEs) plan parts of the query, and so collect their access info, only while the pipeline executes.
+    void setAccessInfoSource(AccessInfoSource access_info_source_);
     /// Called when a consumer stopped reading the query result before the end, so only a prefix of it was buffered.
     /// finalizeWrite() then does not insert anything.
     void markResultIncomplete();
@@ -298,6 +301,7 @@ private:
     const size_t max_block_size;
     const bool write_to_memory_cache; /// if false, the result is written only to the on-disk cache
     const QueryResultCacheOnDiskPtr on_disk_cache; /// nullptr if the result is not written to the on-disk cache
+    AccessInfoSource access_info_source; /// (set before the pipeline runs, then accessed only in finalizeWrite)
     Cache::MappedPtr query_result TSA_GUARDED_BY(mutex) = std::make_shared<QueryResultCache::Entry>();
     bool skip_memory_insert = false; /// (set in the ctor, then accessed only in finalizeWrite)
     bool skip_disk_insert = false; /// (set in the ctor, then accessed only in finalizeWrite)
@@ -359,7 +363,7 @@ public:
     std::unique_ptr<SourceFromChunks> getSourceTotals();
 
     /// Must only be called if hasCacheEntryForKey is true
-    const QueryResultCache::AccessInfo & getAccessInfo() const { return access_info; }
+    [[nodiscard]] const QueryResultCache::AccessInfo & getAccessInfo() const { return access_info; }
 
 private:
     QueryResultCacheReader(Cache & cache_, const Cache::Key & key, const std::lock_guard<std::mutex> &);

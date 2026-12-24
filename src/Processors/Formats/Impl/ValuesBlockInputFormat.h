@@ -102,6 +102,7 @@ private:
 
     const DataTypes types;
     Serializations serializations;
+    VectorWithMemoryTracking<UInt8> null_as_default_for_column;
 
     BlockMissingValues block_missing_values;
     size_t approx_bytes_read_for_chunk = 0;
