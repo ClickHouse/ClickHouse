@@ -24,4 +24,17 @@ INSERT INTO t_aj_lift SELECT range(8000);
 SELECT count() FROM t_aj_lift ARRAY JOIN items AS item
 WHERE NOT (has(items, toUInt64(1)) AND item = 1)
 SETTINGS max_memory_usage = '100Mi', query_plan_fuse_filter_into_array_join = 1, query_plan_lift_up_array_join = 1;
+SELECT count() FROM t_aj_lift ARRAY JOIN items AS item
+WHERE NOT (indexOf(items, toUInt64(1)) > 0 AND item = 1)
+SETTINGS max_memory_usage = '100Mi', query_plan_fuse_filter_into_array_join = 1, query_plan_lift_up_array_join = 1;
+SELECT count() FROM t_aj_lift ARRAY JOIN items AS item
+WHERE NOT (arraySum(items) > 0 AND item = 1)
+SETTINGS max_memory_usage = '100Mi', query_plan_fuse_filter_into_array_join = 1, query_plan_lift_up_array_join = 1;
+DROP TABLE t_aj_lift;
+
+CREATE TABLE t_aj_lift (items Array(Nullable(UInt64))) ENGINE = Memory;
+INSERT INTO t_aj_lift SELECT range(8000);
+SELECT count() FROM t_aj_lift ARRAY JOIN items AS item
+WHERE NOT (has(items, toUInt64(1)) AND item = 1)
+SETTINGS max_memory_usage = '100Mi', query_plan_fuse_filter_into_array_join = 1, query_plan_lift_up_array_join = 1;
 DROP TABLE t_aj_lift;

@@ -81,6 +81,13 @@ public:
 
     [[nodiscard]] bool isVariadic() const override { return true; }
     [[nodiscard]] size_t getNumberOfArguments() const override { return 0; }
+    [[nodiscard]] std::optional<bool> canThrowIfKnown(const DataTypesWithConstInfo & arguments) const override
+    {
+        if constexpr (requires { Impl::canThrowIfKnown(arguments); })
+            return Impl::canThrowIfKnown(arguments);
+        return {};
+    }
+
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
     [[nodiscard]] bool isHigherOrderFunction() const override { return true; }
     [[nodiscard]] bool isBooleanValued() const override
