@@ -33,6 +33,13 @@
         SETTINGS index_granularity = 8192, index_granularity_bytes = 0, min_bytes_for_wide_part = 0,
                  min_rows_for_wide_part = 0
     </create_query>
+    <create_query>
+        CREATE TABLE string_mixed_payload (s String)
+        ENGINE = MergeTree ORDER BY tuple()
+        SETTINGS index_granularity = 8192, index_granularity_bytes = 0, min_bytes_for_wide_part = 0,
+                 min_rows_for_wide_part = 0
+    </create_query>
+
     <!-- Independent dictionaries last two or four granules. Only a four-granule
          prefix fills half the requested block, allowing a split at the boundary. -->
     <fill_query>
@@ -48,6 +55,16 @@
         SETTINGS min_insert_block_size_rows = 4194304, min_insert_block_size_bytes = 0
     </fill_query>
 
+    <!-- A block starts with short dictionary keys followed by seven granules of long plain strings.
+         Expanding the keys before reading the remaining bytes avoids copying the whole block. -->
+    <fill_query>
+        INSERT INTO string_mixed_payload
+        SELECT if(number DIV 8192 % 8 = 0, toString(number % 127),
+                  concat(toString(number), repeat('x', 768 + number % 32)))
+        FROM numbers(524288)
+        SETTINGS min_insert_block_size_rows = 524288, min_insert_block_size_bytes = 0
+    </fill_query>
+
     <query>SELECT sum(cityHash64({column})) FROM string_mixed</query>
     <query>SELECT sum(cityHash64({column})) FROM string_mixed PREWHERE intHash32(i) % 1000 = 0</query>
     <query>SELECT sum(cityHash64(mostly_shared)) FROM string_mixed SETTINGS enable_lazy_columns_replication = 0</query>
@@ -57,5 +74,7 @@
     <query>SELECT sum(cityHash64(plain_prefix)) FROM string_mixed SETTINGS max_block_size = 131072</query>
     <query>SELECT short_runs, count() AS n FROM string_mixed GROUP BY 1 ORDER BY n DESC, 1 LIMIT 20</query>
     <query>SELECT long_runs, count() AS n FROM string_mixed GROUP BY 1 ORDER BY n DESC, 1 LIMIT 20</query>
+    <query>SELECT sum(cityHash64(s)) FROM string_mixed_payload</query>
     <drop_query>DROP TABLE IF EXISTS string_mixed</drop_query>
+    <drop_query>DROP TABLE IF EXISTS string_mixed_payload</drop_query>
 </test>

@@ -590,6 +590,11 @@ private:
 
 struct Input
 {
+    Input(ReadSettings & settings_, ReadBuffer & layout_, const ReadOptions & options_)
+        : settings(settings_), layout(layout_), options(options_)
+    {
+    }
+
     ReadSettings & settings;
     ReadBuffer & layout;
     const ReadOptions & options;
@@ -597,9 +602,15 @@ struct Input
     ReadBuffer * data = nullptr;
 
     /// In a `Wide` part, consecutive plain granules occupy one range of the character stream.
-    /// Append and validate their offsets per mark, then allocate and read the characters once.
-    ColumnString * pending_strings = nullptr;
-    size_t first_row = 0;
+    /// The reader validates offsets per mark, then allocates and reads the characters once.
+    void deferPlain(ColumnString & strings, size_t first)
+    {
+        if (!pending_strings)
+        {
+            pending_strings = &strings;
+            first_row = first;
+        }
+    }
 
     void finishPlain()
     {
@@ -608,6 +619,33 @@ struct Input
             readStringBytes(*pending_strings, *data, first_row, settings.string_value_filter.get());
             pending_strings = nullptr;
         }
+    }
+
+    /// A block can start with indexed rows and end with plain strings. If only the offsets
+    /// of the plain strings have been read, inserting the prefix now lets the reader write
+    /// the remaining bytes directly to their final positions.
+    bool tryFinishPlainWithPrefix(const ColumnString & prefix)
+    {
+        if (!pending_strings || first_row)
+            return false;
+
+        auto & offsets = pending_strings->getOffsets();
+        auto & chars = pending_strings->getChars();
+        const size_t bytes = prefix.getChars().size();
+        check(bytes <= MAX_TOTAL_STRING_SIZE - offsets.back(), "mixed string size");
+        first_row = prefix.size();
+        const size_t rows = offsets.size();
+        offsets.resize(rows + first_row);
+        for (size_t i = rows; i; --i)
+            offsets[first_row + i - 1] = offsets[i - 1] + bytes;
+        std::copy_n(prefix.getOffsets().data(), first_row, offsets.data());
+
+        /// A selective `PREWHERE` grows the buffer only for strings that pass the filter.
+        if (!settings.string_value_filter)
+            chars.reserve_exact(offsets.back());
+        chars.insert(prefix.getChars().begin(), prefix.getChars().end());
+        finishPlain();
+        return true;
     }
 
     [[nodiscard]] bool compact() const { return settings.data_part_type == MergeTreeDataPartType::Compact; }
@@ -642,6 +680,10 @@ struct Input
             settings.path.pop_back();
         }
     }
+
+private:
+    ColumnString * pending_strings = nullptr;
+    size_t first_row = 0;
 };
 
 /// Readers taking different mark ranges of one part clone the same prefix state. Each reader
@@ -1458,11 +1500,7 @@ struct ReadState final : ISerialization::DeserializeBinaryBulkState
         }
         check(longest <= SerializationString::MAX_STRING_SIZE && end <= MAX_TOTAL_STRING_SIZE, "length");
         consumePlainBytes(end - base, offset + count == header.rows);
-        if (!input.pending_strings)
-        {
-            input.pending_strings = &strings;
-            input.first_row = first;
-        }
+        input.deferPlain(strings, first);
     }
 
     void consumePlainBytes(unsigned __int128 bytes, bool final_range)
@@ -1668,7 +1706,7 @@ public:
         return true;
     }
 
-    void finish(ColumnString * strings)
+    void finish(ColumnString * strings, Input & input)
     {
         if (constant_id && !combined && strings->empty())
         {
@@ -1678,17 +1716,16 @@ public:
         }
         finishConstantPrefix();
         finishCombination();
+        if (indexes && !strings->empty() && !savesSpace(*last, strings->size(), indexed_rows, expanded_chars))
+        {
+            expandInto(*strings, input);
+            return;
+        }
+        input.finishPlain();
         if (!indexes)
             return;
         if (!strings->empty())
-        {
-            if (!savesSpace(*last, strings->size(), indexed_rows, expanded_chars))
-            {
-                expandInto(*strings);
-                return;
-            }
             combineWith(*strings);
-        }
         *result = ColumnReplicated::create(last, std::move(*indexes));
     }
 
@@ -1807,9 +1844,13 @@ private:
         append_until({indexed_rows, direct_rows});
     }
 
-    void expandInto(ColumnString & strings) const
+    void expandInto(ColumnString & strings, Input & input) const
     {
         auto expanded = last->index(*indexes->getIndexes(), 0);
+        if (runs.empty() && input.tryFinishPlainWithPrefix(assert_cast<const ColumnString &>(*expanded)))
+            return;
+
+        input.finishPlain();
         if (runs.size() == 1 && !runs.front().indexed && runs.front().direct == strings.size())
         {
             strings.insertRangeFrom(*expanded, 0, indexed_rows);
@@ -2015,8 +2056,7 @@ void read(
         read_rows += count;
     }
 
-    input.finishPlain();
-    indexed.finish(strings);
+    indexed.finish(strings, input);
     if (comparison)
     {
         /// The plan proved that only this comparison observes the lengths. For `s.size > 5`
