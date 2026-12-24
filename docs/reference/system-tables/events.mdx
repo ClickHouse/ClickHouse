@@ -1812,6 +1812,10 @@ Distributed Cache client event. Total number of received data packets received f
 
 Distributed Cache client event. The number of bytes in Data packets received from distributed cache
 
+### DistrCacheReceivedDropCacheProgressPackets {#distrcachereceiveddropcacheprogresspackets}
+
+Distributed Cache client event. Total number of received DropCacheProgress packets received from distributed cache
+
 ### DistrCacheReceivedErrorPackets {#distrcachereceivederrorpackets}
 
 Distributed Cache client event. Total number of received Error packets received from distributed cache
@@ -2316,6 +2320,14 @@ Number of `cleanup_query` requests a distributed query sent to the stateless wor
 
 Number of stateless workers a distributed query was opened on (`open_query`), before its first `start_tasks` there.
 
+### DistributedPlanReadStepFileMappingsMicroseconds {#distributedplanreadstepfilemappingsmicroseconds}
+
+Part of `DistributedPlanReadStepSerializeMicroseconds` spent looking up the remote paths and sizes of the files of every selected part.
+
+### DistributedPlanReadStepSerializeMicroseconds {#distributedplanreadstepserializemicroseconds}
+
+Time the coordinator of a distributed query plan spent serializing its worker read steps (`ReadFromMergeTreeAtWorker`).
+
 ### DistributedPlanRemoteTasks {#distributedplanremotetasks}
 
 Number of tasks queued for remote workers, which are sent in `start_tasks` batches, when executing a query with make_distributed_plan. A non-zero value means the query was actually executed distributedly.
@@ -2332,6 +2344,10 @@ Number of `start_tasks` batches of a query that stateless workers accepted, each
 
 Number of `get_statuses` requests a distributed query sent to stateless workers, each polling the query's tasks on one worker.
 
+### DistributedPlanWorkerDiskStateDeserializeMicroseconds {#distributedplanworkerdiskstatedeserializemicroseconds}
+
+Part of `DistributedPlanWorkerReadStepDeserializeMicroseconds` spent rebuilding the disk from the file mappings of the parts.
+
 ### DistributedPlanWorkerPartsPruned {#distributedplanworkerpartspruned}
 
 Number of the assigned data parts the worker's own index analysis pruned, so the worker does not read them. The coordinator selects parts without that analysis, so it can assign a part no row of the query can match. `DistributedPlanWorkerPartsReceived` is the sum of this and `DistributedPlanWorkerPartsScanned`.
@@ -2343,6 +2359,10 @@ Number of data parts the coordinator assigned to a worker of a distributed query
 ### DistributedPlanWorkerPartsScanned {#distributedplanworkerpartsscanned}
 
 Number of the assigned data parts the worker keeps to read.
+
+### DistributedPlanWorkerReadStepDeserializeMicroseconds {#distributedplanworkerreadstepdeserializemicroseconds}
+
+Time a worker of a distributed query plan spent deserializing its read steps (`ReadFromMergeTreeAtWorker`), with the metadata of every part of the read, also those its bucket does not read.
 
 ### DistributedQueryTemporaryFilesNotRemovedAtShutdown {#distributedquerytemporaryfilesnotremovedatshutdown}
 
@@ -4003,6 +4023,14 @@ Number of multi read requests
 ### KeeperMultiRequest {#keepermultirequest}
 
 Number of multi requests
+
+### KeeperNodesIndexLookupLockWaitMicroseconds {#keepernodesindexlookuplockwaitmicroseconds}
+
+Time Keeper's request preprocessing spent waiting for the index lock of the committed nodes (shared), which a mutation of the committed nodes holds or waits for. Available since version 27.1.
+
+### KeeperNodesIndexWriteLockWaitMicroseconds {#keepernodesindexwritelockwaitmicroseconds}
+
+Time mutations of Keeper's committed nodes (commits, snapshot load, the release of a snapshot's read view) spent waiting for the index lock of the committed nodes (exclusive). Available since version 27.1.
 
 ### KeeperNodesStorageCommitLockWaitMicroseconds {#keepernodesstoragecommitlockwaitmicroseconds}
 
@@ -7995,6 +8023,18 @@ Number of top-level WHERE conjuncts that could not be translated for a Vortex sc
 ### VortexFilterPushdownConjunctsPushed {#vortexfilterpushdownconjunctspushed}
 
 Number of top-level WHERE conjuncts translated and pushed into a Vortex scan
+
+### VortexMetadataCacheHits {#vortexmetadatacachehits}
+
+Number of times the footer of a Vortex file has been found in the cache.
+
+### VortexMetadataCacheMisses {#vortexmetadatacachemisses}
+
+Number of times the footer of a Vortex file has not been found in the cache and had to be read from the file.
+
+### VortexMetadataCacheWeightLost {#vortexmetadatacacheweightlost}
+
+Approximate number of bytes evicted from the cache of Vortex file footers.
 
 ### VortexPrewhereConjunctsPushed {#vortexprewhereconjunctspushed}
 

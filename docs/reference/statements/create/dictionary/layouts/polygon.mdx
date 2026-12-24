@@ -89,7 +89,7 @@ There are 3 types of [in-memory storage](/reference/statements/create/dictionary
 | Layout | Description |
 |---|---|
 | `POLYGON_SIMPLE` | Naive implementation. A linear pass through all polygons is made for each query, checking membership without additional indexes. |
-| `POLYGON_INDEX_EACH` | A separate index is built for each polygon, allowing fast membership checks in most cases (optimized for geographical regions). A grid is superimposed on the area, recursively dividing cells into 16 equal parts. Division stops when recursion depth reaches `MAX_DEPTH` or a cell crosses no more than `MIN_INTERSECTIONS` polygons. |
+| `POLYGON_INDEX_EACH` | A separate index is built for each polygon, allowing fast membership checks in most cases (optimized for geographical regions). A grid is superimposed on the area, recursively dividing cells into 16 equal parts. Division stops when recursion depth reaches `MAX_DEPTH` or a cell crosses no more than `MIN_INTERSECTIONS` polygons. Since version 27.1, a grid that would take more than 64 times the memory of the polygons is built with the deepest smaller `MAX_DEPTH` that fits, or with `MAX_DEPTH 0` (a single cell) when none does. |
 | `POLYGON_INDEX_CELL` | Also creates the grid described above with the same options. For each leaf cell, an index is built on all polygon pieces that fall into it, allowing fast query responses. |
 | `POLYGON` | Synonym for `POLYGON_INDEX_CELL`. |
 

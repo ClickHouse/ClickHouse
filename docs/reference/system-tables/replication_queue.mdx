@@ -13,6 +13,8 @@ doc_type: 'reference'
 
 Contains information about tasks from replication queues stored in ClickHouse Keeper, or ZooKeeper, for tables in the `ReplicatedMergeTree` family.
 
+`last_exception` is empty without the `SELECT` privilege on the table, or when a row policy or a masking policy restricts the table for you, because an exception message can contain the table's values. Before version 27.1, `SHOW TABLES` was enough.
+
 ## Columns {#columns}
 
 - `database` ([String](/reference/data-types/string)) — Name of the database.
@@ -29,7 +31,7 @@ Contains information about tasks from replication queues stored in ClickHouse Ke
 - `is_detach` ([UInt8](/reference/data-types/int-uint)) — The flag indicates whether the DETACH_PARTS task is in the queue.
 - `is_currently_executing` ([UInt8](/reference/data-types/int-uint)) — The flag indicates whether a specific task is being performed right now.
 - `num_tries` ([UInt32](/reference/data-types/int-uint)) — The number of failed attempts to complete the task.
-- `last_exception` ([String](/reference/data-types/string)) — Text message about the last error that occurred (if any).
+- `last_exception` ([String](/reference/data-types/string)) — Text message about the last error that occurred (if any). Empty without the `SELECT` privilege on the table, or when a row policy or masking policy restricts the table for the user, because the message can contain the table's values.
 - `last_exception_time` ([DateTime](/reference/data-types/datetime)) — Date and time when the last error occurred.
 - `last_attempt_time` ([DateTime](/reference/data-types/datetime)) — Date and time when the task was last attempted.
 - `num_postponed` ([UInt32](/reference/data-types/int-uint)) — The number of times the action was postponed.
