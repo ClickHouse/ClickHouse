@@ -123,3 +123,29 @@ SETTINGS input_format_null_as_default = 1,
 "
 
 rm -f "$G" "$GL" "$X" "$N" "$T" "$U" "$V" "$W" "$A" "$AN"
+
+S="${CLICKHOUSE_TMP}/${CLICKHOUSE_TEST_UNIQUE_NAME}_s.parquet"
+P="${CLICKHOUSE_TMP}/${CLICKHOUSE_TEST_UNIQUE_NAME}_p.parquet"
+L="${CLICKHOUSE_TMP}/${CLICKHOUSE_TEST_UNIQUE_NAME}_l.parquet"
+PA="${CLICKHOUSE_TMP}/${CLICKHOUSE_TEST_UNIQUE_NAME}_pa.parquet"
+LA="${CLICKHOUSE_TMP}/${CLICKHOUSE_TEST_UNIQUE_NAME}_la.parquet"
+
+echo "=== many pages: a NULL struct after pages without NULL, setting 0"
+# An OPTIONAL struct with an OPTIONAL WKB leaf: no NULL in $P and $PA; in $L and $LA only a struct of the last row is NULL.
+# The queries read the whole tuple: `t.g` alone accepts a NULL struct.
+$CLICKHOUSE_LOCAL -q "
+SET engine_file_truncate_on_insert = 1, allow_experimental_nullable_tuple_type = 1;
+SET output_format_parquet_data_page_row_limit = 10000, output_format_parquet_batch_size = 1000;
+INSERT INTO FUNCTION file('$S', Parquet) SELECT number AS id, CAST((toFloat64(number), 1.)::Point, 'Geometry') AS g FROM numbers(100000);
+INSERT INTO FUNCTION file('$P', Parquet) SELECT CAST(tuple(g), 'Nullable(Tuple(g Nullable(String)))') AS t FROM file('$S', Parquet, 'id UInt64, g String') ORDER BY id;
+INSERT INTO FUNCTION file('$L', Parquet) SELECT if(id = 99999, NULL, CAST(tuple(g), 'Nullable(Tuple(g Nullable(String)))')) AS t FROM file('$S', Parquet, 'id UInt64, g String') ORDER BY id;
+INSERT INTO FUNCTION file('$PA', Parquet) SELECT CAST([tuple(g), tuple(g)], 'Array(Nullable(Tuple(g Nullable(String))))') AS a FROM file('$S', Parquet, 'id UInt64, g String') ORDER BY id;
+INSERT INTO FUNCTION file('$LA', Parquet) SELECT CAST([if(id = 99999, NULL, tuple(g)), tuple(g)], 'Array(Nullable(Tuple(g Nullable(String))))') AS a FROM file('$S', Parquet, 'id UInt64, g String') ORDER BY id;
+"
+$CLICKHOUSE_LOCAL -q "SELECT count(), countIf(toString(t) = '(NULL)') FROM file('$P', Parquet, 't Tuple(g Geometry)') SETTINGS input_format_null_as_default = 0"
+$CLICKHOUSE_LOCAL -q "SELECT count(), countIf(toString(t) = '(NULL)') FROM file('$L', Parquet, 't Tuple(g Geometry)') SETTINGS input_format_null_as_default = 0" 2>&1 | grep -o 'CANNOT_INSERT_NULL_IN_ORDINARY_COLUMN' | head -1
+$CLICKHOUSE_LOCAL -q "SELECT count(), countIf(toString(t) = '(NULL)') FROM file('$L', Parquet, 't Tuple(g Geometry)') SETTINGS input_format_null_as_default = 1"
+$CLICKHOUSE_LOCAL -q "SELECT count(), sum(length(a)) FROM file('$PA', Parquet, 'a Array(Tuple(g Geometry))') SETTINGS input_format_null_as_default = 0"
+$CLICKHOUSE_LOCAL -q "SELECT count(), sum(length(a)) FROM file('$LA', Parquet, 'a Array(Tuple(g Geometry))') SETTINGS input_format_null_as_default = 0" 2>&1 | grep -o 'CANNOT_INSERT_NULL_IN_ORDINARY_COLUMN' | head -1
+
+rm -f "$S" "$P" "$L" "$PA" "$LA"

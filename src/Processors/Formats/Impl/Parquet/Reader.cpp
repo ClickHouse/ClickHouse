@@ -5260,19 +5260,9 @@ void Reader::readRowsInPage(size_t end_row_idx, ColumnSubchunk & subchunk, Colum
         }
     }
 
-    /// Inside a requested tuple, the leaf keeps its own NULL (one definition level below the maximum), but a NULL of an
-    /// enclosing struct is still rejected.
-    if (column_info.output_holds_null && !column_info.is_requested_column && !options.format.null_as_default && !page.def.empty())
-    {
-        const UInt8 leaf_null_def = column_info.levels.back().def - 1;
-        if (leaf_null_def > column_info.max_array_def)
-            for (size_t i = prev_value_idx; i < page.value_idx; ++i)
-                if (page.def[i] >= column_info.max_array_def && page.def[i] < leaf_null_def)
-                    throw Exception(ErrorCodes::CANNOT_INSERT_NULL_IN_ORDINARY_COLUMN, "Cannot convert NULL value to non-Nullable type for column {}", column_info.name);
-    }
-
     /// Populate null map and find how many encoded values to read.
     size_t encoded_values_to_read = 0;
+    const size_t prev_null_map_size = subchunk.null_map ? subchunk.null_map->size() : 0;
     if (single_array_level)
     {
         auto & offsets = assert_cast<ColumnArray::ColumnOffsets &>(*subchunk.arrays_offsets.at(0)).getData();
@@ -5317,6 +5307,19 @@ void Reader::readRowsInPage(size_t end_row_idx, ColumnSubchunk & subchunk, Colum
             else
                 X(false, false, nullptr);
         }
+    }
+
+    /// Inside a requested tuple, the leaf keeps its own NULL (one definition level below the maximum), but a NULL of an
+    /// enclosing struct is still rejected. The null map has one entry per element, so if it grew by the number of encoded
+    /// values, there is no NULL to look for.
+    if (column_info.output_holds_null && !column_info.is_requested_column && !options.format.null_as_default && !page.def.empty()
+        && (!subchunk.null_map || encoded_values_to_read != subchunk.null_map->size() - prev_null_map_size))
+    {
+        const UInt8 leaf_null_def = column_info.levels.back().def - 1;
+        if (leaf_null_def > column_info.max_array_def)
+            for (size_t i = prev_value_idx; i < page.value_idx; ++i)
+                if (page.def[i] >= column_info.max_array_def && page.def[i] < leaf_null_def)
+                    throw Exception(ErrorCodes::CANNOT_INSERT_NULL_IN_ORDINARY_COLUMN, "Cannot convert NULL value to non-Nullable type for column {}", column_info.name);
     }
 
     /// Decode values.

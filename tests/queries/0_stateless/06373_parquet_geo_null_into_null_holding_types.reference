@@ -104,3 +104,9 @@ CANNOT_INSERT_NULL_IN_ORDINARY_COLUMN
 === https://github.com/ClickHouse/ClickHouse/issues/145462
 1
 \N	None
+=== many pages: a NULL struct after pages without NULL, setting 0
+100000	0
+CANNOT_INSERT_NULL_IN_ORDINARY_COLUMN
+100000	1
+100000	200000
+CANNOT_INSERT_NULL_IN_ORDINARY_COLUMN
