@@ -2852,8 +2852,8 @@ static DataTypePtr getComparisonTypeOfConstant(const DataTypePtr & input_type, c
         DataTypes elements;
         for (size_t i = 0; i < constant_tuple->getElements().size(); ++i)
             elements.push_back(getComparisonTypeOfConstant(input_tuple->getElements()[i], constant_tuple->getElements()[i]));
-        result = constant_tuple->hasExplicitNames() ? std::make_shared<DataTypeTuple>(elements, constant_tuple->getElementNames())
-                                                    : std::make_shared<DataTypeTuple>(elements);
+        result = constant_tuple->hasExplicitNames() ? make_intrusive<DataTypeTuple>(elements, constant_tuple->getElementNames())
+                                                    : make_intrusive<DataTypeTuple>(elements);
     }
     else if (isDateOrDate32OrDateTimeOrDateTime64(input) && isDateOrDate32OrDateTimeOrDateTime64(constant))
     {
