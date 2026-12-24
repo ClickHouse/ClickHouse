@@ -3310,6 +3310,21 @@ void IMergeTreeDataPart::loadColumns(bool require, bool load_metadata_version)
                 "Empty columns.txt in part {}, expected path {} on disk {}, and no {} to rebuild it from",
                 name, path, getDataPartStorage().getDiskName(), COLUMNS_SUBSTREAMS_FILE_NAME);
 
+        /// `getFirstFileNameForColumn` renders the stream names with the naming scheme of the part, which is recorded
+        /// in its serialization infos. `setColumns` replaces them with the complete ones.
+        if (auto serialization_file = readFileIfExists(SERIALIZATION_FILE_NAME))
+        {
+            try
+            {
+                serialization_infos = SerializationInfoByName(SerializationInfoByName::readSettingsJSON(*serialization_file));
+            }
+            catch (Exception & e)
+            {
+                e.addMessage("While reading {} of part {}", SERIALIZATION_FILE_NAME, name);
+                throw;
+            }
+        }
+
         NameSet loaded_column_names;
         for (const auto & column : metadata_snapshot->getColumns().getAllPhysical())
         {
