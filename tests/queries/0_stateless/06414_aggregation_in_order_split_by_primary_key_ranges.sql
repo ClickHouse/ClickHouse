@@ -94,6 +94,13 @@ SELECT count(), sum(c), sum(s) FROM (SELECT k, ts, count() AS c, sum(v) AS s FRO
 SELECT count(), sum(c) FROM (SELECT k, count() AS c FROM t_agg_ranges WHERE k BETWEEN 200 AND 700 GROUP BY k);
 SELECT count() FROM (SELECT k, count() AS c FROM t_agg_ranges WHERE k > 1000 GROUP BY k);
 
+SELECT '-- several parts: a condition with a subquery keeps the split';
+SELECT countIf(explain LIKE '%FilterSortedStreamByRange%') AS ranges,
+       countIf(explain LIKE '%FinishAggregatingInOrderTransform%') AS merging
+FROM (EXPLAIN PIPELINE SELECT k, sum(v), count() FROM t_agg_ranges WHERE k IN (SELECT number * 3 FROM numbers(300)) GROUP BY k);
+SELECT count(), sum(c), sum(s) FROM (SELECT k, count() AS c, sum(v) AS s FROM t_agg_ranges WHERE k IN (SELECT number * 3 FROM numbers(300)) GROUP BY k);
+SELECT count(), sum(c), sum(s) FROM (SELECT k, count() AS c, sum(v) AS s FROM t_agg_ranges WHERE k IN (SELECT number * 3 FROM numbers(300)) GROUP BY k) SETTINGS optimize_aggregation_in_order = 0;
+
 SELECT '-- several parts: the results do not depend on the split';
 SELECT (SELECT groupArray((k, s, c)) FROM (SELECT k, sum(v) AS s, count() AS c FROM t_agg_ranges GROUP BY k ORDER BY k))
      = (SELECT groupArray((k, s, c)) FROM (SELECT k, sum(v) AS s, count() AS c FROM t_agg_ranges GROUP BY k ORDER BY k) SETTINGS aggregation_in_order_split_by_primary_key_ranges = 0);

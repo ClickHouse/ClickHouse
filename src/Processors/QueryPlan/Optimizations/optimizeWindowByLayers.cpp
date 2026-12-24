@@ -4,6 +4,7 @@
 #include <Interpreters/ActionsDAG.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Processors/QueryPlan/ArrayJoinStep.h>
+#include <Processors/QueryPlan/CreatingSetsStep.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/Optimizations/useDataParallelAggregation.h>
@@ -25,6 +26,10 @@ ReadFromMergeTree * findReading(QueryPlan::Node & node, std::optional<ActionsDAG
         dag.emplace(reading->getOutputHeader()->getColumnsWithTypeAndName());
         return reading;
     }
+
+    /// The rows come from the first child, the other ones only fill the sets of `IN (subquery)`.
+    if (typeid_cast<const CreatingSetsStep *>(step) || typeid_cast<const DelayedCreatingSetsStep *>(step))
+        return findReading(*node.children.front(), dag);
 
     if (node.children.size() != 1)
         return nullptr;

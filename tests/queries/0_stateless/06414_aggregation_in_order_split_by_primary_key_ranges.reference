@@ -36,6 +36,10 @@
 300000	300000	12499850000
 501	150300
 0
+-- several parts: a condition with a subquery keeps the split
+4	0
+300	90000	3746215000
+300	90000	3746215000
 -- several parts: the results do not depend on the split
 1
 1
