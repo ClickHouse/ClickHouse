@@ -145,6 +145,8 @@ using ConstantColumns = UnorderedMapWithMemoryTracking<const QueryPlan::Node *, 
 /// the `ReadFromMergeTree` at the end of a chain of single-child steps, or nullptr
 const ReadFromMergeTree * findMergeTreeRead(const QueryPlan::Node * node);
 
+ReadFromMergeTree * findMergeTreeReadBelowExpressionsAndFilters(QueryPlan::Node * node);
+
 struct NoOp
 {
 };
