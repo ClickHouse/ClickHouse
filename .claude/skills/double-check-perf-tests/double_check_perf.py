@@ -48,7 +48,7 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
 from threading import Thread
-from typing import Optional
+from typing import NoReturn, Optional
 
 REPO = "ClickHouse/ClickHouse"
 
@@ -124,7 +124,7 @@ def log(msg: str) -> None:
     print(f"[double-check] {msg}", flush=True)
 
 
-def die(msg: str, code: int = 1) -> None:
+def die(msg: str, code: int = 1) -> NoReturn:
     print(f"[double-check] ERROR: {msg}", file=sys.stderr, flush=True)
     sys.exit(code)
 
@@ -176,11 +176,18 @@ def http_head_ok(url: str) -> bool:
     try:
         req = urllib.request.Request(url, method="HEAD")
         with urllib.request.urlopen(req, timeout=30) as resp:
-            return resp.status == 200
-    except urllib.error.HTTPError:
-        return False
-    except Exception:
-        return False
+            status = resp.status
+    except urllib.error.HTTPError as e:
+        status = e.code
+        e.close()
+    except OSError as e:
+        die(f"could not check {url}: {e}")
+
+    # Public S3 buckets can return 403 for a missing key. A transient
+    # failure must not make us switch to a binary with different flags.
+    if status not in (200, 403, 404):
+        die(f"could not check {url}: HTTP {status}")
+    return status == 200
 
 
 def download(url: str, dest: Path) -> None:
