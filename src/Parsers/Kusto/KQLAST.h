@@ -4,7 +4,9 @@
 #include <base/types.h>
 
 #include <memory>
+#include <utility>
 #include <vector>
+#include <Common/VectorWithMemoryTracking.h>
 
 
 namespace DB
@@ -59,12 +61,12 @@ struct KQLSource
     String table;
 
     /// Print
-    std::vector<KQLNamedExpression> projections;
+    VectorWithMemoryTracking<KQLNamedExpression> projections;
 
     /// DataTable: `column_names[i]` has type `column_types[i]`; `values` is row-major.
-    std::vector<String> column_names;
-    std::vector<String> column_types;
-    std::vector<ASTPtr> values;
+    VectorWithMemoryTracking<String> column_names;
+    VectorWithMemoryTracking<String> column_types;
+    VectorWithMemoryTracking<ASTPtr> values;
 
     /// Range
     String range_column;
@@ -73,7 +75,7 @@ struct KQLSource
     ASTPtr range_step;
 
     /// Subquery / Union
-    std::vector<KQLTabularExpressionPtr> inputs;
+    VectorWithMemoryTracking<KQLTabularExpressionPtr> inputs;
 };
 using KQLSourcePtr = std::shared_ptr<KQLSource>;
 
@@ -122,19 +124,19 @@ struct KQLOperator
     ASTPtr predicate;
 
     /// Extend / Project / Summarize aggregations / Distinct / MvExpand
-    std::vector<KQLNamedExpression> expressions;
+    VectorWithMemoryTracking<KQLNamedExpression> expressions;
 
     /// Summarize
-    std::vector<KQLNamedExpression> by_expressions;
+    VectorWithMemoryTracking<KQLNamedExpression> by_expressions;
 
     /// ProjectAway / ProjectKeep: column names, possibly with `*` wildcards.
-    std::vector<String> column_patterns;
+    VectorWithMemoryTracking<String> column_patterns;
 
     /// ProjectRename: `new_name = old_name`.
-    std::vector<std::pair<String, String>> renames;
+    VectorWithMemoryTracking<std::pair<String, String>> renames;
 
     /// Sort / Top
-    std::vector<KQLSortItem> sort_items;
+    VectorWithMemoryTracking<KQLSortItem> sort_items;
 
     /// Take / Top
     ASTPtr limit;
@@ -144,9 +146,9 @@ struct KQLOperator
 
     /// Join / Union
     KQLJoinKind join_kind = KQLJoinKind::InnerUnique;
-    std::vector<KQLTabularExpressionPtr> inputs;
+    VectorWithMemoryTracking<KQLTabularExpressionPtr> inputs;
     /// Equi-join keys. `on x` means both sides use `x`; `on $left.a == $right.b` names them.
-    std::vector<std::pair<String, String>> join_keys;
+    VectorWithMemoryTracking<std::pair<String, String>> join_keys;
     /// `union` may be given `kind=outer`, which we accept only in its default form.
     bool union_kind_outer = false;
 };
@@ -156,7 +158,58 @@ using KQLOperatorPtr = std::shared_ptr<KQLOperator>;
 struct KQLTabularExpression
 {
     KQLSourcePtr source;
-    std::vector<KQLOperatorPtr> operators;
+    VectorWithMemoryTracking<KQLOperatorPtr> operators;
+
+    KQLTabularExpression() = default;
+    KQLTabularExpression(const KQLTabularExpression &) = default;
+    ~KQLTabularExpression();
+
+private:
+    /// Links the expressions that the destructor is about to release.
+    KQLTabularExpressionPtr next_to_release;
 };
+
+/// Releases the nested expressions in a loop and without allocating, because a chain of `let`
+/// bindings nests them deeper than a recursive destructor can go.
+inline KQLTabularExpression::~KQLTabularExpression()
+{
+    KQLTabularExpressionPtr head;
+
+    /// Queues the inputs that have no other owner and drops the reference to the rest,
+    /// so that the node holding them releases nothing on its own.
+    const auto detach = [&head](VectorWithMemoryTracking<KQLTabularExpressionPtr> & inputs)
+    {
+        for (auto & input : inputs)
+        {
+            if (input.use_count() == 1)
+            {
+                input->next_to_release = std::move(head);
+                head = std::move(input);
+            }
+            else
+            {
+                input.reset();
+            }
+        }
+    };
+
+    /// A source or an operator that another expression shares stays intact for that owner.
+    const auto detach_inputs = [&detach](KQLTabularExpression & expression)
+    {
+        if (expression.source.use_count() == 1)
+            detach(expression.source->inputs);
+        for (auto & op : expression.operators)
+            if (op.use_count() == 1)
+                detach(op->inputs);
+    };
+
+    detach_inputs(*this);
+    while (head)
+    {
+        KQLTabularExpressionPtr current = std::move(head);
+        head = std::move(current->next_to_release);
+        detach_inputs(*current);
+    }
+}
 
 }

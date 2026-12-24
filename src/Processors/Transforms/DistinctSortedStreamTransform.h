@@ -54,6 +54,8 @@ private:
     template <typename Method>
     size_t buildFilterForRange(Method & method, IColumnFilter & filter, size_t range_begin, size_t range_end);
 
+    bool fillFilterRangeWithPolling(IColumnFilter & filter, size_t begin, size_t end);
+
 
     ClearableSetVariants data;
     const size_t limit_hint;
@@ -70,6 +72,8 @@ private:
     ColumnNumbers other_columns_pos;
     Sizes other_columns_sizes;
     ColumnRawPtrs other_columns; // used during processing
+    Columns other_columns_holder; // owns the columns in `other_columns` with negative zeros replaced
+    ColumnNumbers materialized_columns_pos;
 
     MutableColumns prev_chunk_latest_key;
 };
