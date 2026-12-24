@@ -1033,7 +1033,7 @@ private:
     {
         size_t length = UTF8::seqLength(*pos);
 
-        if (pos + length > end)
+        if (static_cast<size_t>(end - pos) < length)
             length = end - pos;
         length = std::min(length, sizeof(CodePoint));
 
@@ -1051,7 +1051,7 @@ private:
             : (code & 0xFFFFFF00) ? 2
             : 1;
 
-        if (pos + length > end)
+        if (static_cast<size_t>(end - pos) < length)
             return false;
 
         memcpy(pos, &code, length);
