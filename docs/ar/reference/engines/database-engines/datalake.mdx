@@ -13,9 +13,7 @@ doc_type: 'reference'
 الحاجة إلى تكرار البيانات. ويحوّل ذلك ClickHouse إلى محرك استعلامات قوي يعمل
 بسلاسة مع البنية التحتية القائمة لبحيرة البيانات لديك.
 
-<div id="supported-catalogs">
-  ## الكتالوجات المدعومة
-</div>
+## الكتالوجات المدعومة {#supported-catalogs}
 
 يدعم محرك `DataLakeCatalog` كتالوجات البيانات التالية:
 
@@ -24,21 +22,16 @@ doc_type: 'reference'
 * **Hive Metastore** - كتالوج نظام Hadoop التقليدي
 * **REST Catalogs** - أي كتالوج يدعم مواصفة Iceberg REST
 
-<div id="creating-a-database">
-  ## إنشاء قاعدة بيانات
-</div>
+## إنشاء قاعدة بيانات {#creating-a-database}
 
-ستحتاج إلى تمكين الإعدادات التالية لاستخدام محرك `DataLakeCatalog`:
+كتالوجات Iceberg وUnity وGlue مفعّلة افتراضيًا، أما كتالوجات Hive Metastore وPaimon REST فهي تجريبية:
 
 ```sql
-SET allow_experimental_database_iceberg = 1;
-SET allow_experimental_database_unity_catalog = 1;
-SET allow_experimental_database_glue_catalog = 1;
-SET allow_experimental_database_hms_catalog = 1;
-SET allow_experimental_database_paimon_rest_catalog = 1;
+SET enable_database_hms_catalog = 1;
+SET enable_database_paimon_rest_catalog = 1;
 ```
 
-يمكن إنشاء قواعد بيانات باستخدام المحرك `DataLakeCatalog` وفق الصيغة التالية:
+يمكن إنشاء قواعد البيانات التي تستخدم محرك `DataLakeCatalog` باستخدام الصيغة التالية:
 
 ```sql
 CREATE DATABASE database_name
@@ -50,33 +43,156 @@ catalog_type,
 
 الإعدادات التالية مدعومة:
 
-| الإعداد                 | الوصف                                                                                                                                                                                                                                                                                                                                     |
-| ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `catalog_type`          | نوع الكتالوج: `glue`، `unity` (Delta)، `rest` (Iceberg)، `hive`، `onelake` (Iceberg)، `delta_sharing` (Iceberg، مساحات أسماء مسطحة)                                                                                                                                                                                                       |
-| `warehouse`             | اسم الـwarehouse/قاعدة البيانات المراد استخدامها في الكتالوج.                                                                                                                                                                                                                                                                             |
-| `catalog_credential`    | بيانات اعتماد المصادقة الخاصة بالكتالوج (مثل مفتاح API أو رمز وصول)                                                                                                                                                                                                                                                                       |
-| `auth_header`           | رأس HTTP مخصص للمصادقة مع خدمة الكتالوج                                                                                                                                                                                                                                                                                                   |
-| `auth_scope`            | نطاق OAuth2 للمصادقة (إذا كنت تستخدم OAuth)                                                                                                                                                                                                                                                                                               |
-| `storage_endpoint`      | URL نقطة النهاية للتخزين الأساسي                                                                                                                                                                                                                                                                                                          |
-| `oauth_server_uri`      | URI لخادم تخويل OAuth2 للمصادقة                                                                                                                                                                                                                                                                                                           |
-| `vended_credentials`    | قيمة منطقية تشير إلى ما إذا كان يجب استخدام بيانات الاعتماد التي يوفّرها الكتالوج (يدعم AWS S3 وAzure ADLS Gen2)                                                                                                                                                                                                                          |
-| `aws_access_key_id`     | معرّف مفتاح الوصول في AWS للوصول إلى S3/Glue (إذا لم تكن تستخدم بيانات الاعتماد التي يوفّرها الكتالوج)                                                                                                                                                                                                                                    |
-| `aws_secret_access_key` | مفتاح الوصول السري في AWS للوصول إلى S3/Glue (إذا لم تكن تستخدم بيانات الاعتماد التي يوفّرها الكتالوج)                                                                                                                                                                                                                                    |
-| `region`                | منطقة AWS الخاصة بالخدمة (مثل `us-east-1`)                                                                                                                                                                                                                                                                                                |
-| `dlf_access_key_id`     | معرّف مفتاح الوصول للوصول إلى DLF                                                                                                                                                                                                                                                                                                         |
-| `dlf_access_key_secret` | مفتاح الوصول السري للوصول إلى DLF                                                                                                                                                                                                                                                                                                         |
-| `force_add_bucket`      | عند إنشاء عناوين URL لتخزين الكائنات من موقع الجدول الذي يوفّره الكتالوج و`storage_endpoint`، أضِف اسم الـbucket/Container في البداية حتى إذا كانت نقطة النهاية تتضمنه بالفعل. القيمة الافتراضية: `false`. اضبطها على `true` للكتالوجات التي تعيد مسارات من دون الـbucket وتتطلب إضافته في خطوة إنشاء عنوان URL (مسارات على نمط Polaris). |
+| الإعداد                 | الوصف                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `catalog_type`          | نوع الكتالوج: `glue`، `unity` (Delta، أو Delta وIceberg مع `use_unity_catalog_v2`)، `rest` (Iceberg)، `hive`، `onelake` (Iceberg)، `delta_sharing` (Iceberg، مساحات أسماء مسطحة)، `horizon` (Snowflake Horizon Iceberg REST)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `warehouse`             | اسم الـwarehouse/قاعدة البيانات المراد استخدامها في الكتالوج.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `catalog_credential`    | بيانات اعتماد المصادقة الخاصة بالكتالوج (مثل مفتاح API أو رمز وصول)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| `use_unity_catalog_v2`  | عند استخدام `catalog_type = 'unity'`: استخدم التنفيذ الجديد الذي يدعم جداول Delta Lake وIceberg. القيمة الافتراضية: `true`. اضبطه عند تنفيذ `CREATE`، أو غيّره لقاعدة بيانات موجودة باستخدام `ALTER DATABASE ... MODIFY SETTING`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `auth_header`           | رأس HTTP مخصص للمصادقة مع خدمة الكتالوج                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `auth_scope`            | نطاق OAuth2 للمصادقة (إذا كنت تستخدم OAuth)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `storage_endpoint`      | URL نقطة النهاية للتخزين الأساسي                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `oauth_server_uri`      | URI لخادم تخويل OAuth2 للمصادقة                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `vended_credentials`    | قيمة منطقية تشير إلى ما إذا كان يجب استخدام بيانات الاعتماد التي يوفّرها الكتالوج (يدعم AWS S3 وAzure ADLS Gen2)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `aws_access_key_id`     | معرّف مفتاح الوصول في AWS للوصول إلى S3/Glue (إذا لم تكن تستخدم بيانات الاعتماد التي يوفّرها الكتالوج)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `aws_secret_access_key` | مفتاح الوصول السري في AWS للوصول إلى S3/Glue (إذا لم تكن تستخدم بيانات الاعتماد التي يوفّرها الكتالوج)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `aws_role_arn`          | ARN الخاص بدور IAM المطلوب تولّيه للوصول إلى AWS/Glue. عند تعيينه، يستخدم ClickHouse خدمة AWS STS مع `AssumeRole` وبيانات الاعتماد الأساسية من `aws_access_key_id` و`aws_secret_access_key` عند توفيرهما معًا، أو من سلسلة بيانات اعتماد AWS الافتراضية بخلاف ذلك (يجب أن يثق الدور بالهوية التي يعمل الخادم بموجبها).                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `aws_role_session_name` | اسم الجلسة المستخدم لاستدعاء AWS STS `AssumeRole`. اختياري؛ والقيمة الافتراضية هي `ClickHouseSession`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `aws_external_id`       | المعرّف الخارجي الذي يُمرَّر إلى AWS STS `AssumeRole`، بما يتطابق مع شرط `sts:ExternalId` في سياسة الثقة الخاصة بالدور. استخدم هذا عندما يكون الدور مملوكًا لجهة خارجية، مثل ClickHouse Cloud.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `region`                | منطقة AWS الخاصة بالخدمة (مثل `us-east-1`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `dlf_access_key_id`     | معرّف مفتاح الوصول للوصول إلى DLF                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `dlf_access_key_secret` | مفتاح الوصول السري للوصول إلى DLF                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `force_add_bucket`      | عند إنشاء عناوين URL لتخزين الكائنات من موقع الجدول الذي يوفّره الكتالوج و`storage_endpoint`، أضِف اسم الـbucket/Container في البداية حتى إذا كانت نقطة النهاية تتضمنه بالفعل. القيمة الافتراضية: `false`. اضبطها على `true` للكتالوجات التي تعيد مسارات من دون الـbucket وتتطلب إضافته في خطوة إنشاء عنوان URL (مسارات على نمط Polaris).                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `snapshot_loading_mode` | للكتالوجات المستندة إلى Iceberg REST: مَعلمة الاستعلام `snapshots` في طلب تحميل الجدول. تحمّل القيمة `all` جميع لقطات الجدول، بينما تحمّل `refs` اللقطات التي تشير إليها الفروع والوسوم فقط. أما `auto` (القيمة الافتراضية) فتستخدم قيمة `snapshot-loading-mode` التي يُعلنها الكتالوج في تهيئته، أو `all` إن لم يُعلن أي قيمة. تُستخدم قيمة `snapshot-loading-mode` الواردة في `overrides` الخاصة بالكتالوج حتى عند ضبط هذا الإعداد. يقرأ ClickHouse اللقطات من ملف البيانات الوصفية للجدول، لذا فإن كل ما تفعله `refs` هو تقليص حجم استجابة الكتالوج، وهو ما يُحدث فرقًا في الجداول ذات سجل اللقطات الطويل. يتطلب ذلك دعمًا من الكتالوج: إذ ترفض بعض الكتالوجات `refs` للجداول التي تحتوي على ملفات إحصاءات، أو تُسقط `metadata-location` من الاستجابة. |
 
-<div id="examples">
-  ## أمثلة
-</div>
+## إعدادات الجدول {#table-settings}
+
+لا يخزّن الكتالوج إعدادات ClickHouse، لذا لا يمكن تعيينها لجدول بعينه، باستثناء `iceberg_format_version` في `CREATE TABLE`.
+لكن يمكن بدلاً من ذلك تعيين بعض إعدادات [محرك جداول Iceberg](/ar/engines/table-engines/integrations/iceberg) على مستوى قاعدة البيانات،
+فتُطبَّق على جميع جداول Iceberg فيها. ويمكن تغييرها باستخدام `ALTER DATABASE ... MODIFY SETTING` أيًّا كان نوع الكتالوج:
+
+| الإعداد                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | الوصف                                                                                                                                                                                            |
+| ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `iceberg_timezone_for_timestamptz`                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | المنطقة الزمنية لنوع `DateTime64` الذي تُربط به أعمدة Iceberg من النوع `timestamptz` و`timestamptz_ns` في جداول قاعدة البيانات. القيمة الافتراضية: `UTC`.                                        |
+| `iceberg_format_version`                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | إصدار التنسيق للجداول الجديدة، ما لم يُحدَّد في `CREATE TABLE`. القيمة الافتراضية: `2`.                                                                                                          |
+| `allow_experimental_iceberg_compaction`, `enable_cleanup_old_data_files_compaction`, `iceberg_compaction_lock_lease_seconds`, `iceberg_compaction_delay_bias`, `iceberg_compaction_data_cleanup`, `iceberg_read_with_snapshot_lease`, `iceberg_snapshot_lease_seconds`, `iceberg_outdated_snapshot_lifetime_seconds`, `iceberg_max_number_datafiles_to_compact`, `iceberg_data_file_size_lower_threshold_compaction`, `iceberg_compaction_max_bytes_to_merge`, `iceberg_compaction_max_rows_to_merge` | تتحكم في الدمج في الخلفية للجداول والتنظيف الذي يليه، كما هو الحال في جدول Iceberg. يؤدي تغييرها إلى إيقاف الدمج في الخلفية للجداول، ثم يعيد الاستعلام التالي على أي جدول تشغيله بالقيم الجديدة. |
+
+لا يمكن تعيين الإعدادات الأخرى لمحركات جداول Iceberg وPaimon على مستوى قاعدة البيانات، باستثناء `disk` وإعدادات
+الصيغة؛ إذ إنها إما تحدد موقع ملف البيانات الوصفية للجدول، وهو ما يتولاه الكتالوج بدلاً منها، أو تهيّئ كتالوجاً خاصاً بالجدول
+نفسه، أو لا معنى لها إلا لجدول واحد، مثل `paimon_keeper_path`.
+
+## الإشارة إلى الجداول في مساحات الأسماء {#referencing-tables-in-namespaces}
+
+<Note>
+  تحليل الأسماء المراعي لمساحات الأسماء ميزة تجريبية، وهي معطّلة افتراضيًا. ويمكن تمكينها
+  باستخدام `SET enable_table_namespaces = 1`. يُعدّ المسار المفصول بالنقاط مثل
+  `catalog_name.namespace.table` اختصارًا للصيغة المحاطة بعلامات اقتباس
+  `` catalog_name.`namespace.table` ``، ويتطلب هذا الإعداد في أي استعلام يقرأ منه؛ ومن دون
+  هذا الإعداد يُرفض الاستعلام ويتعيّن استخدام الصيغة المحاطة بعلامات اقتباس. أما العبارات التي تُسمّي جدولها الهدف
+  (`INSERT` و`CREATE` و`DROP` و`ALTER` و`DESCRIBE` وما شابهها) فتقبل المسار بصرف النظر عن
+  الإعداد. ويُفحص التعريف المخزَّن، مثل استعلام العرض أو العرض المُجسَّد، كما يُفحص
+  أي استعلام في كل مرة يُحلَّل فيها، بدءًا من عبارة `CREATE`؛ انظر أدناه.
+</Note>
+
+تنظّم كتالوجات بحيرات البيانات الجداول ضمن مساحات أسماء يمكن أن تتداخل على
+عدة مستويات. ولذلك يكون الاسم المؤهَّل بالكامل للجدول داخل الكتالوج هو
+`namespace.table` (أو `namespace1.namespace2.table` في حالة مساحة أسماء متداخلة)،
+ويمكن دائمًا الإشارة إليه بإحاطة هذا الاسم بعلامات اقتباس بوصفه معرّفًا واحدًا:
+
+```sql
+SELECT * FROM catalog_name.`namespace.table`;
+```
+
+يمكنك أيضًا كتابة كل جزء صراحةً مع الفصل بين الأجزاء بالنقاط:
+
+* يتطلب الاسم `db.ns.table` (المكوّن من ثلاثة أجزاء أو أكثر) في تعبير جدول تفعيل `enable_table_namespaces`،
+  ويُقرأ على أنه مسار الجدول `ns.table` داخل قاعدة البيانات `db`؛ ثم
+  يخضع لقاعدة الجزأين نفسها المطبّقة على `a.b` أدناه، حيث `a` = `db`.
+* عند تفعيل `enable_table_namespaces`، يُحلّ الاسم المكوّن من جزأين `a.b` في
+  تعبير جدول على أنه الجدول `b` في قاعدة البيانات `a`، وكذلك على أنه الجدول
+  `a.b` في قاعدة البيانات الحالية إذا كانت تدعم مساحات أسماء الجداول
+  (كتالوج بحيرة البيانات) ولم يكن `a` هو `system`. يُشار إلى مساحة الأسماء التي تحمل الاسم
+  `system` في الكتالوج بالصيغة `` `system.t` `` أو `catalog_name.system.t`.
+  يجب أن تكون قاعدة البيانات `a` موجودة؛ فإذا وُجد أحد الجدولين فقط استُخدم،
+  وإذا وُجد كلاهما وكان بإمكان المستخدم الوصول إليهما معًا، فشل الاستعلام بالخطأ
+  `AMBIGUOUS_IDENTIFIER`؛ أما إذا كان بإمكانه الوصول إلى أحدهما فقط، فيُستخدم ذلك الجدول. أما
+  العبارات الأخرى (`EXISTS` و`DESCRIBE` و`INSERT` و`SHOW CREATE TABLE` وDDL)
+  فتقرأ `a.b` دائمًا على أنه قاعدة البيانات `a` والجدول `b`.
+* تقرأ تعليمات SQL المخزَّنة في التعريفات (متون العروض والعروض المُجسَّدة، وشروط سياسات الصفوف،
+  والتعديلات (mutations)، وتعبيرات الأعمدة `DEFAULT` / `MATERIALIZED` / `ALIAS`،
+  واستعلامات مصدر القاموس `ClickHouse` المنفَّذة على الخادم
+  نفسه، ومتون دوال SQL، واستعلامات الإدخال لجدول `Executable` أو
+  `ExecutablePool`، ووسيطة الاستعلام لدالة الجدول عند قراءة جدول
+  أُنشئ باستخدام `CREATE TABLE ... AS f(...)`) الاسمَ `a.b` دائمًا على أنه
+  قاعدة البيانات `a` والجدول `b`؛ بينما تبقى قاعدة الجزأين سارية على وسيطة الاستعلام لدالات الجداول `view`
+  و`viewIfPermitted` و`eval` و`obfuscate` و`explain` و`executable` التي تستدعيها تعليمات
+  SQL هذه. في التعريف المخزَّن، أشر إلى جدول الكتالوج بالصيغة
+  ``catalog_name.`ns.t` ``. تتطلب صيغة المسار `catalog_name.ns.t` تفعيل
+  `enable_table_namespaces` في كل مرة يُحلَّل فيها التعريف، وفق الإعدادات السارية
+  حينها: أي إعدادات المستخدم الذي ينشئ العرض، أو يقرؤه، أو يُدرج بيانات في الجدول المصدر
+  لعرض مُجسَّد. يُحلَّل إعداد `TTL` للجدول بإعدادات الخادم، ولا يُحدَّث العرض المُجسَّد
+  القابل للتحديث بإعدادات الـ session التي أنشأته، لذا لا ينطبق عليهما إعداد
+  الـ session. لجعل التعريف مستقلًا عن هذه الإعدادات، استخدم الاسم المحاط بعلامات اقتباس
+  أو أضف `SETTINGS enable_table_namespaces = 1` إلى الاستعلام داخله؛ علمًا بأن هذه العبارة تُتجاهل
+  للمستخدم الذي لديه `readonly = 1`، بينما يعمل الاسم المحاط بعلامات اقتباس مع الجميع. يُكتب التعريف
+  على القرص بالاسم المحاط بعلامات اقتباس، لذا بعد إعادة التشغيل أو تنفيذ `ATTACH` لا يعود المسار الوارد في تعبير جدول
+  ضمنه بحاجة إلى الإعداد، في حين أن المسار الوارد معاملًا أيمن لـ `IN`
+  (`x IN catalog_name.ns.t`) أو مؤهِّلًا للعمود (`catalog_name.ns.t.x`) يُخزَّن كما كُتب
+  ويظل بحاجة إليه. يُحتفَظ باستعلام القاموس `QUERY` نصًا، ويُنفَّذ في سياق القاموس نفسه، ويحتاج إلى
+  الإعداد ضمن عبارة `SETTINGS` الخاصة بالاستعلام ذاته. في متون العروض وتعبيرات الأعمدة، يعمل `` `ns.t` ``
+  أيضًا إذا كان الكتالوج هو قاعدة البيانات الحالية وقت الإنشاء: إذ يُؤهَّل
+  حينها ويُخزَّن بالصيغة ``catalog_name.`ns.t` ``.
+
+```sql
+-- Equivalent to catalog_name.`namespace.table`
+SELECT * FROM catalog_name.namespace.table;
+
+-- Equivalent to catalog_name.`namespace1.namespace2.table`
+SELECT * FROM catalog_name.namespace1.namespace2.table;
+```
+
+تقبل صيغةَ المسار كلُّ عبارة تحلّل اسم الجدول وفق
+القواعد النحوية المشتركة لأسماء الجداول: `SELECT` و`INSERT` و`CREATE TABLE` و`DROP TABLE` و
+`ALTER TABLE` و`RENAME TABLE` و`OPTIMIZE TABLE` و`CHECK TABLE` وأوامر `SYSTEM` و
+`EXISTS TABLE` و`DESCRIBE` و`SHOW CREATE TABLE` و`SHOW COLUMNS` و`SHOW INDEXES`.
+ولا تُقبل في قوائم الجداول ضمن `BACKUP` / `RESTORE`، ولا في عبارات access-control
+(`GRANT`، وسياسات الصفوف وسياسات إخفاء البيانات)، ولا بوصفها وسيطة الجدول لدالة الجدول `remote`؛
+لذا استخدم الصيغة المحاطة بعلامات اقتباس في هذه الحالات. وعند تفعيل هذا الإعداد، يمكن كتابة مسار الجدول
+في مؤهِّل العمود بالطريقة نفسها: `SELECT namespace.table.column FROM catalog_name.namespace.table`.
+
+يُعبّر المكوّن المحاط بعلامات اقتباس مائلة والذي يحتوي على نقطة عن المسار نفسه الذي تعبّر عنه
+الأجزاء المنفصلة، تمامًا كما هو الحال مع أسماء الأعمدة؛ إذ تشير ``catalog_name.`a.b`.table``
+و`catalog_name.a.b.table` و`` catalog_name.`a.b.table` `` جميعها إلى
+الجدول نفسه. ولا يمكن التمييز بين كائنات الكتالوج التي تحتوي أسماؤها الأصلية على نقاط حرفية
+والمسارات المتداخلة، لأن الكتالوجات نفسها تستخدم النقاط في كتابة مساحات الأسماء
+المتداخلة.
+
+## أمثلة {#examples}
 
 راجع الأقسام التالية للاطلاع على أمثلة لاستخدام محرك `DataLakeCatalog`:
 
-* [Unity Catalog](/ar/guides/use-cases/data-warehousing/unity-catalog)
-* [Glue Catalog](/ar/guides/use-cases/data-warehousing/glue-catalog)
-* OneLake Catalog
-  يمكن استخدامه عند تمكين `allow_experimental_database_iceberg` أو `allow_database_iceberg`.
+* [كتالوج Unity](/ar/guides/use-cases/data-warehousing/unity-catalog)
+* كتالوج Unity مع جداول Delta Lake وIceberg
+  عند ضبط `use_unity_catalog_v2 = 1`، يدعم الكتالوج `unity` جداول Delta Lake وIceberg معًا،
+  ويكتشف صيغة كل جدول.
+
+```sql
+CREATE DATABASE database_name
+ENGINE = DataLakeCatalog('https://<workspace>.cloud.databricks.com/api/2.1/unity-catalog')
+SETTINGS
+    catalog_type = 'unity',
+    use_unity_catalog_v2 = 1,
+    warehouse = 'my_catalog',
+    catalog_credential = '<client_id>:<client_secret>';
+SHOW TABLES FROM database_name;
+SELECT count() FROM database_name.`schema_name.table_name`;
+```
+
+يقبل `catalog_credential` كيان خدمة يستخدم OAuth بالصيغة `<client_id>:<client_secret>`،
+أو رمز وصول شخصيًا (`dapi...`)، أو رمز OAuth تم الحصول عليه مسبقًا.
+
+* [كتالوج Glue](/ar/guides/use-cases/data-warehousing/glue-catalog)
+* كتالوج OneLake
 
 ```sql
 CREATE DATABASE database_name
@@ -95,7 +211,7 @@ SELECT count() from database_name.table_name;
 
 للمصادقة من دون مشاركة السر الخاص بالعميل، اضبط `onelake_bearer_token` على رمز Bearer تم الحصول عليه مسبقًا
 (ضمن النطاق https://storage.azure.com) بدلًا من
-`onelake_client_id`/`onelake_client_secret`. لا يُجدِّد ClickHouse هذا الرمز، لذا يجب إعادة إنشاء
+`onelake_client_id`/`onelake_client_secret`. لا يُجدِّد ClickHouse هذا الرمز، لذا يجب إعادة إنشاء
 قاعدة البيانات بعد انتهاء صلاحيته.
 
 {/*AUTOGENERATED_END*/}
