@@ -120,8 +120,9 @@ std::optional<Coordination::ListRequestType> getListWithDataFilter(const Coordin
             break;
         }
         case Coordination::OpNum::ListWithOptions:
+        case Coordination::OpNum::ListWithOptionsV2:
         {
-            const auto & list_request = static_cast<const Coordination::ZooKeeperListWithOptionsRequest &>(request);
+            const auto & list_request = dynamic_cast<const Coordination::ListWithOptionsRequest &>(request);
             with_stat = list_request.options.with_stat;
             with_data = list_request.options.with_data;
             filter = list_request.options.filter;
@@ -1297,7 +1298,8 @@ void KeeperStorage::updateWatches(
                 Coordination::OpNum::SimpleList,
                 Coordination::OpNum::FilteredList,
                 Coordination::OpNum::FilteredListWithStatsAndData,
-                Coordination::OpNum::ListWithOptions};
+                Coordination::OpNum::ListWithOptions,
+                Coordination::OpNum::ListWithOptionsV2};
 
             std::optional<Coordination::ListRequestType> list_with_data_filter;
             auto watch_type = WatchType::WATCH;

@@ -85,6 +85,7 @@ DB::DataTypePtr SystemTablesDataTypes::operationEnum()
             {"ListRecursive",               static_cast<Int16>(OpNum::ListRecursive)},
             {"ListWithOptions",             static_cast<Int16>(OpNum::ListWithOptions)},
             {"EnablePipelinedRequests",     static_cast<Int16>(OpNum::EnablePipelinedRequests)},
+            {"ListWithOptionsV2",           static_cast<Int16>(OpNum::ListWithOptionsV2)},
         });
     return result;
 }
