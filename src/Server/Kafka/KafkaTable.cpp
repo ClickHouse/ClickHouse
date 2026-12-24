@@ -1,4 +1,3 @@
-#if !defined(OS_WINDOWS)
 #include <Access/Common/RowPolicyDefs.h>
 #include <Access/ContextAccess.h>
 #include <Columns/ColumnConst.h>
@@ -12,7 +11,7 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/executeQuery.h>
-#include <Server/KafkaTable.h>
+#include <Server/Kafka/KafkaTable.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/MergeTree/MergeTreePartition.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
@@ -277,7 +276,7 @@ KafkaKeeper getKafkaKeeper(const ContextPtr & context, const KafkaEndpoint & end
     auto table = castStorage<StorageReplicatedMergeTree>(storage, DeferredTable::Load);
     if (!table)
         throw Exception(ErrorCodes::INCORRECT_DATA, "Kafka requires a ReplicatedMergeTree table");
-    return {table->getSessionForWrite(), table->getZooKeeperPath(), table->getStorageID().uuid};
+    return {table->getZooKeeperAndAssertNotReadonly(), table->getZooKeeperPath(), table->getStorageID().uuid};
 }
 
 bool isKafkaTableWritable(const ContextPtr & context, const KafkaEndpoint & endpoint)
@@ -414,4 +413,3 @@ KafkaLogStart findKafkaLogStart(
     return {.block = last + 1, .part = {}};
 }
 }
-#endif

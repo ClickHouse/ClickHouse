@@ -1,4 +1,3 @@
-#if !defined(OS_WINDOWS)
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnDecimal.h>
 #include <Columns/ColumnNullable.h>
@@ -16,8 +15,8 @@
 #include <Processors/Sources/SourceFromSingleChunk.h>
 #include <QueryPipeline/BlockIO.h>
 #include <QueryPipeline/Pipe.h>
-#include <Server/KafkaLog.h>
-#include <Server/KafkaWriter.h>
+#include <Server/Kafka/KafkaLog.h>
+#include <Server/Kafka/KafkaWriter.h>
 #include <Storages/Kafka/Clients/Protocol/BrokerError.h>
 #include <Storages/MergeTree/InsertCommitParticipant.h>
 #include <Storages/MergeTree/MergeTreePartInfo.h>
@@ -579,4 +578,3 @@ bool KafkaWriter::tryInsert(
     return true;
 }
 }
-#endif

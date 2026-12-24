@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Storages/MergeTree/Streaming/Subscription/MergeTreeBoundsSubscription.h>
 #include <Access/Common/AccessType.h>
 #include <Common/MapWithMemoryTracking.h>
 #include <Common/PODArray.h>
@@ -30,7 +31,8 @@ struct KafkaBrokerAddress
 
 struct KafkaEndpoint
 {
-    String user;
+    /// Of the clients that do not log in. Without it, all have to.
+    std::optional<String> default_user;
     StorageID table;
     VectorWithMemoryTracking<String> topics;
     Int32 partitions;
@@ -117,7 +119,7 @@ PODArray<char> executeKafkaQuery(ContextMutablePtr query_context, const String &
 MapWithMemoryTracking<String, Int64> getKafkaBeginnings(const ContextPtr & context, const KafkaEndpoint & endpoint);
 
 /// First to last block. They neither overlap nor touch.
-using BlockRanges = std::map<Int64, Int64>;
+using BlockRanges = MergeTreeBoundsSubscription::BlockRanges;
 void addBlockRange(BlockRanges & ranges, Int64 first, Int64 last);
 
 struct KafkaPin

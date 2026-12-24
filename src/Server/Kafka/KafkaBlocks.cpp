@@ -1,5 +1,4 @@
-#if !defined(OS_WINDOWS)
-#include <Server/KafkaBlocks.h>
+#include <Server/Kafka/KafkaBlocks.h>
 
 #include <algorithm>
 
@@ -102,4 +101,3 @@ bool KafkaBlocks::addGap(const String & name, Int64 first, Int64 last)
     return true;
 }
 }
-#endif

@@ -1,4 +1,3 @@
-#if !defined(OS_WINDOWS)
 #include <Access/Common/AccessFlags.h>
 #include <Access/Common/RowPolicyDefs.h>
 #include <Access/ContextAccess.h>
@@ -7,9 +6,10 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/Session.h>
-#include <Server/KafkaBlocks.h>
-#include <Server/KafkaLog.h>
+#include <Server/Kafka/KafkaBlocks.h>
+#include <Server/Kafka/KafkaLog.h>
 
+#include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/CurrentMemoryTracker.h>
 #include <Storages/Kafka/Clients/Protocol/Records.h>
 #include <Storages/MergeTree/MergeTreeData.h>
@@ -374,6 +374,9 @@ Int64 KafkaLog::addBucket(const String & name, Int64 beginning, const BlockRange
 
 KafkaLog::Partition & KafkaLog::getPartition(const KafkaKey & key, const String & bucket)
 {
+    /// A client can ask for any number of partitions.
+    if (partitions.size() > max_idle_partitions && !partitions.contains(key))
+        forgetIdlePartitions();
     auto & partition = partitions[key];
     if (partition.bucket.empty())
     {
@@ -385,13 +388,11 @@ KafkaLog::Partition & KafkaLog::getPartition(const KafkaKey & key, const String 
     return partition;
 }
 
-void KafkaLog::forgetIdlePartitions(size_t count)
+void KafkaLog::forgetIdlePartitions()
 {
-    /// Waiters and buffered batches keep their partitions, so this is a bound for all others.
-    if (partitions.size() <= max_idle_partitions)
-        return;
+    /// For each new one, so the idle ones become fewer until most of the others have a waiter or batches in the buffer.
     auto it = partitions.lower_bound(next_to_forget);
-    for (; count && it != partitions.end(); --count)
+    for (size_t count = 8; count && it != partitions.end(); --count)
     {
         if (it->second.batches.empty() && it->second.waiters.empty())
             it = partitions.erase(it);
@@ -404,7 +405,6 @@ void KafkaLog::forgetIdlePartitions(size_t count)
 void KafkaLog::append(const String & bucket, Int64 done, KeyedBatches batches)
 {
     std::lock_guard lock(mutex);
-    forgetIdlePartitions(2 * batches.size() + 1024);
     for (auto & [key, batch] : batches)
     {
         /// If it is new, it starts before these blocks.
@@ -428,8 +428,10 @@ void KafkaLog::append(const String & bucket, Int64 done, KeyedBatches batches)
         auto & partition = partitions.at(eviction_order.front());
         const auto & batch = partition.batches.front();
         partition.history_end = batch.last + 1;
-        /// Other batches of this block can still be here. Their partitions have their own `history_end`.
-        buckets.at(partition.bucket).buffered_from = (batch.last / kafka_offsets_per_block + 1) * kafka_offsets_per_block;
+        /// Other batches of this block can still be here. Their partitions have their own `history_end`. The batches that came
+        /// together are ordered by partition and not by block, so an earlier block can follow a later one.
+        auto & buffered_from = buckets.at(partition.bucket).buffered_from;
+        buffered_from = std::max(buffered_from, (batch.last / kafka_offsets_per_block + 1) * kafka_offsets_per_block);
         buffer_bytes -= batch.bytes->size();
         partition.batches.pop_front();
         eviction_order.pop_front();
@@ -600,6 +602,10 @@ Int64 KafkaLog::highestBlock(const String & bucket, Clock::time_point since)
         }
     }
     const auto now = Clock::now();
+    /// This Keeper can be behind the one that has confirmed the insert.
+    auto component_guard = Coordination::setCurrentComponent("KafkaLog::highestBlock");
+    const auto keeper = getKafkaKeeper(global_context, endpoint);
+    keeper.client->sync(keeper.table_path);
     auto blocks = KafkaPromoters(global_context, endpoint).highestBlocks();
     const auto it = blocks.find(bucket);
     const Int64 result = it == blocks.end() ? -1 : it->second;
@@ -740,6 +746,29 @@ KafkaLog::Bounds KafkaLog::bounds(Session & session, const KafkaKey & key, Clock
     return bounds(session, key, since);
 }
 
+Int64 KafkaLog::currentStart(Session & session, const KafkaKey & key, Clock::time_point since)
+{
+    const auto expected = checkReadable(session);
+    const auto bucket = bucketOf(key);
+    for (bool is_checked = false;; is_checked = true)
+    {
+        {
+            std::lock_guard lock(mutex);
+            checkGeneration(expected);
+            const auto it = buckets.find(bucket);
+            if (it == buckets.end())
+                break;
+            if (is_checked)
+                it->second.start_checked = Clock::now();
+            if (it->second.start_checked >= since)
+                return it->second.first * kafka_offsets_per_block;
+        }
+        advanceStart(expected, bucket);
+    }
+    /// There are no records, or this replica has not fetched any.
+    return bounds(session, key, since).first;
+}
+
 Int64 KafkaLog::currentEnd(Session & session, const KafkaKey & key)
 {
     const auto expected = checkReadable(session);
@@ -792,13 +821,17 @@ KafkaLog::readHistory(Session & session, const VectorWithMemoryTracking<Position
     auto history = std::make_shared<History>();
     {
         /// The usual case is that all consumers are at the end. It has to stay cheap, so look before the checks.
-        std::lock_guard lock(mutex);
-        const auto needs_history = [&](const Position & position)
+        size_t count = 0;
+        for (size_t begin = 0; begin < positions.size() && count < 2; begin += max_keys_per_lock)
         {
-            const auto it = partitions.find(position.key);
-            return it == partitions.end() || position.offset < it->second.history_end;
-        };
-        if (std::ranges::count_if(positions, needs_history) < 2)
+            std::lock_guard lock(mutex);
+            for (const auto & position : std::span(positions).subspan(begin, std::min(max_keys_per_lock, positions.size() - begin)))
+            {
+                const auto it = partitions.find(position.key);
+                count += it == partitions.end() || position.offset < it->second.history_end;
+            }
+        }
+        if (count < 2)
             return history;
     }
     history->generation = checkReadable(session);
@@ -807,10 +840,11 @@ KafkaLog::readHistory(Session & session, const VectorWithMemoryTracking<Position
     names.reserve(positions.size());
     for (const auto & position : positions)
         names.push_back(bucketOf(position.key));
+    for (size_t begin = 0; begin < positions.size(); begin += max_keys_per_lock)
     {
         std::lock_guard lock(mutex);
         checkGeneration(history->generation);
-        for (size_t i = 0; i < positions.size(); ++i)
+        for (size_t i = begin; i < std::min(begin + max_keys_per_lock, positions.size()); ++i)
         {
             const auto & [key, offset, partition_budget] = positions[i];
             /// Everything unusual is left to `read`.
@@ -826,11 +860,15 @@ KafkaLog::readHistory(Session & session, const VectorWithMemoryTracking<Position
             if (is_new)
                 by_bucket[names[i]].second.push_back(&it->second);
         }
-        if (history->searches.size() < 2)
-        {
-            history->searches.clear();
-            return history;
-        }
+    }
+    if (history->searches.size() < 2)
+    {
+        history->searches.clear();
+        return history;
+    }
+    {
+        std::lock_guard lock(mutex);
+        checkGeneration(history->generation);
         for (auto & [name, item] : by_bucket)
             item.first = gapsOf(name);
     }
@@ -1222,4 +1260,3 @@ KafkaLog::KeyedBatches KafkaLog::readBatches(
     return result;
 }
 }
-#endif

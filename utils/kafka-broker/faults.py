@@ -163,6 +163,14 @@ def writer_loses_its_session(make, slow):
             while c.a.query("SELECT count() FROM system.processes WHERE query_kind = 'Insert'") != "0":
                 assert time.monotonic() < deadline, "The inserts do not end"
             c.b.query("SYSTEM SYNC REPLICA kafka_log LIGHTWEIGHT")
+            # Its consumers get the backlog now. The end of the log is only known once everything before it can be read.
+            from wire import Client
+            client = Client(c.a.host, timeout=60)
+            for partition in range(8):
+                while client.offsets(partition)[0]:
+                    assert time.monotonic() < deadline, "The frozen server does not catch up"
+                    time.sleep(0.1)
+            time.sleep(2)
         result = load.stop(max_delay=25)
         assert result["reconnects"] >= 8
         return result
@@ -196,9 +204,10 @@ def keeper_down(make, slow):
     from wire import Client
     with make(partitions=4, session_timeout_ms=10000) as c:
         load = Load(c, slow)
-        client = Client(c.b.host)
-        while (first := client.offsets(timestamp=-2))[0]:
-            time.sleep(0.1)
+        for replica in c.replicas:  # Both must know their position before the outage.
+            client = Client(replica.host)
+            while (first := client.offsets(timestamp=-2))[0]:
+                time.sleep(0.1)
         first = first[1]
         for keeper in c.keepers[:2]:
             keeper.stop(kill=True)

@@ -20,6 +20,7 @@ COLUMNS = """topic String, partition_id Int32, batch_id UUID, ordinal UInt32, ti
 ORDER = "(topic, partition_id, inserted_at, batch_id, ordinal)"
 # The offset of a record, and the position of its block.
 BLOCK = f"(toInt64(toUInt16(toDate(inserted_at))) * {1 << 27} + _block_number)"
+SCRATCHES, SUBNETS = [], set()  # Of all clusters of this process.
 OFFSET = f"({BLOCK} * {1 << 20} + ordinal)"
 SETTINGS = (
     "assign_kafka_offsets = 1, enable_block_number_column = 1, enable_block_offset_column = 1, add_minmax_index_for_block_number_column = 1, "
@@ -152,7 +153,7 @@ class Cluster:
     """`load_cpus` keeps the load generator away from the servers in timed runs."""
 
     def __init__(self, binary, subnet=0, replicas=2, partitions=1, topics="orders,payments", buckets=0, endpoint="", keepers=3, session_timeout_ms=10000,
-                 timed=False, table_settings="", server_config="", profile="", connect_to=None, delay_keeper=False,
+                 timed=False, table_settings="", server_config="", protocols="", default_user="default", profile="", connect_to=None, delay_keeper=False,
                  network=None, enter=lambda name: []):
         """`network` is the first three numbers of the addresses. `enter` returns the command that runs a process in its network namespace."""
         network = network or f"127.0.{subnet}"
@@ -161,6 +162,8 @@ class Cluster:
         runs = ROOT / "tmp/kafka-broker"
         runs.mkdir(parents=True, exist_ok=True)
         self.scratch = Path(tempfile.mkdtemp(prefix="cluster_", dir=runs))
+        SCRATCHES.append(self.scratch)
+        SUBNETS.add(subnet)
         self.keep = False
         self.loads = []
         half = CPUS // 4
@@ -187,6 +190,8 @@ class Cluster:
             return "<zookeeper_load_balancing>in_order</zookeeper_load_balancing>" + "".join(
                 f"<node><host>{network}.{10 + i}</host><port>{first_port if i == first else KEEPER}</port></node>" for i in order)
 
+        port = f"<port>{KAFKA}</port>"
+        listen = "" if port in protocols else port  # Another layer, such as TLS, can have it.
         brokers = ",".join(f"{i}@{network}.{i}:{KAFKA}" for i in range(1, replicas + 1))
         self.keepers = [
             Process(f"keeper{i}", f"{network}.{10 + i}", self.binary, "keeper", f"""<clickhouse>
@@ -212,16 +217,18 @@ class Cluster:
     <zookeeper>{keeper_nodes(i)}<session_timeout_ms>{session_timeout_ms}</session_timeout_ms></zookeeper>
     <macros><replica>r{i}</replica></macros>
     <enforce_keeper_component_tracking>1</enforce_keeper_component_tracking>
+    <enable_kafka_protocol>1</enable_kafka_protocol>
+    <skip_check_for_incorrect_settings>1</skip_check_for_incorrect_settings>
     <user_directories><users_xml><path>@ROOT@/config.xml</path></users_xml><local_directory><path>@ROOT@/access/</path></local_directory></user_directories>
     <query_log><database>system</database><table>query_log</table></query_log>
     <profiles><default>{profile}</default></profiles><quotas><default/></quotas>
     <users><default><password/><networks><ip>127.0.0.0/8</ip><ip>10.0.0.0/8</ip></networks><profile>default</profile><quota>default</quota>
         <access_management>1</access_management></default></users>
     <protocols><kafka>
-        <type>kafka</type><port>{KAFKA}</port><default_session_user>default</default_session_user>
+        <type>kafka</type>{listen}<default_session_user>{default_user}</default_session_user>
         <database>default</database><table>kafka_log</table><topics>{topics}</topics><partitions>{partitions}</partitions>
         <broker_id>{i}</broker_id><brokers>{brokers}</brokers>{endpoint}
-    </kafka></protocols>{server_config}
+    </kafka>{protocols}</protocols>{server_config}
 </clickhouse>""", self.scratch, TCP, self.server_cpus, enter)
             for i in range(1, replicas + 1)]
         self.a, self.b = self.replicas[0], self.replicas[1 % replicas]
@@ -314,6 +321,11 @@ class Cluster:
         return [*(["taskset", "-c", self.load_cpus] if self.load_cpus else []), str(ROOT / "tmp/kafka-broker/load"), *flags,
                 *(str(x) for k, v in options.items() for x in ("--" + k.replace("_", "-"), v))]
 
+    def start_chat(self, mode, host, **options):
+        command = [*(["taskset", "-c", self.load_cpus] if self.load_cpus else []), str(ROOT / "tmp/kafka-broker/chat"), mode, host]
+        self.loads.append(subprocess.Popen([*command, *(f"{k}={v}" for k, v in options.items())], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True))
+        return self.loads[-1]
+
     def start_load(self, **options):
         self.loads.append(subprocess.Popen(self.load_command(**options), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True))
         return self.loads[-1]
@@ -329,6 +341,34 @@ class Cluster:
         result["cores"] = round((sum(r.cpu() for r in self.replicas) - cpu) / (time.monotonic() - start), 2)
         result["rss_mb"] = target.rss_mb()
         return result
+
+
+def running(*markers):
+    """The command lines of all processes that contain one of the markers."""
+    found = []
+    for path in Path("/proc").glob("[0-9]*/cmdline"):
+        try:
+            command = path.read_bytes().replace(b"\0", b" ").decode(errors="replace").strip()
+        except OSError:
+            continue
+        if int(path.parent.name) != os.getpid() and any(marker in command for marker in markers):
+            found.append(f"{path.parent.name}: {command[:200]}")
+    return found
+
+
+def busy_cores(seconds=2):
+    def used():
+        values = [int(x) for x in Path("/proc/stat").read_text().splitlines()[0].split()[1:9]]
+        return sum(values) - values[3] - values[4]
+    before = used()
+    time.sleep(seconds)
+    return (used() - before) / os.sysconf("SC_CLK_TCK") / seconds
+
+
+def build_chat():
+    source, binary = Path(__file__).with_name("chat.cpp"), ROOT / "tmp/kafka-broker/chat"
+    if not binary.exists() or binary.stat().st_mtime < source.stat().st_mtime:
+        subprocess.run(["clang++", "-std=c++20", "-O2", "-march=native", "-pthread", str(source), "-o", str(binary)], check=True)
 
 
 def build_load():

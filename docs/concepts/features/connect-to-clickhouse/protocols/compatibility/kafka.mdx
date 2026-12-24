@@ -9,7 +9,7 @@ doc_type: 'guide'
 ClickHouse can act as a Kafka broker for a `ReplicatedMergeTree` table. Producers append records to the table and consumers follow it, while the same records are available to SQL.
 This is not the [`Kafka` table engine](/reference/engines/table-engines/integrations/kafka), which reads from and writes to an external Kafka cluster.
 
-The interface is experimental. Read the [limitations](#limitations) before you use it.
+The interface is experimental, and servers only start it with the setting `enable_kafka_protocol`. Read the [limitations](#limitations) before you use it.
 
 ## Set up the interface {#set-up}
 
@@ -52,10 +52,10 @@ The replicas agree on the current day in ClickHouse Keeper, and it never goes ba
 The partition key can also have integer expressions of `topic` and `partition_id` after the day, for example `PARTITION BY (toDate(inserted_at), cityHash64(topic, partition_id) % 4)`.
 The parts of such a table are written and followed independently of each other, but every insert creates a part in each partition that it writes to, and all replicas have to fetch it. Start without it, and add it only if one partition per day cannot keep up.
 
-Create a user for the clients. It must not have a password, because the interface cannot ask for one. Without a password, anyone who reaches the HTTP or native port of the server can also use this account, so restrict the addresses that it can connect from:
+Create a user for the clients. Consumers need `SELECT` on the table, and producers need `INSERT` as well:
 
 ```sql
-CREATE USER kafka IDENTIFIED WITH no_password HOST IP '10.0.0.0/8';
+CREATE USER kafka IDENTIFIED BY 'a strong password';
 GRANT SELECT, INSERT ON default.kafka_log TO kafka;
 ```
 
@@ -63,11 +63,11 @@ Then add an endpoint to the configuration of every server. Only `broker_id` diff
 
 ```xml
 <clickhouse>
+    <enable_kafka_protocol>1</enable_kafka_protocol>
     <protocols>
         <kafka>
             <type>kafka</type>
             <port>9092</port>
-            <default_session_user>kafka</default_session_user>
             <database>default</database>
             <table>kafka_log</table>
             <topics>orders,payments</topics>
@@ -81,7 +81,7 @@ Then add an endpoint to the configuration of every server. Only `broker_id` diff
 
 | Parameter | Description | Default |
 |---|---|---|
-| `default_session_user` | All clients act as this user. It needs `SELECT` and `INSERT` on the table, and no password | Required |
+| `default_session_user` | Clients that do not log in act as this user, which must not have a password. Without it, [every client has to log in](#authentication) | Empty |
 | `database`, `table` | The table | Required |
 | `topics` | Comma-separated names of the topics. A name that ends with `*`, such as `guild-*`, stands for all topics that begin like that. They exist without being created, but clients have to know their names, because they are not listed | Required |
 | `partitions` | Number of partitions of every topic, from 1 to 1048576 | Required |
@@ -91,6 +91,30 @@ Then add an endpoint to the configuration of every server. Only `broker_id` diff
 | `max_connections` | Further connections are refused | `1024` |
 | `producer_expiration_seconds` | How long the state of an idle producer is kept in ClickHouse Keeper | `604800` (7 days) |
 | `offset_expiration_seconds` | How long the committed offsets of a consumer group are kept after its last member has left | `604800` (7 days) |
+
+## Log in and encrypt connections {#authentication}
+
+Clients log in as a ClickHouse user with the SASL mechanism `PLAIN`. For example, for the Java client:
+
+```properties
+security.protocol=SASL_PLAINTEXT
+sasl.mechanism=PLAIN
+sasl.jaas.config=org.apache.kafka.common.security.plain.PlainLoginModule required username="kafka" password="a strong password";
+```
+
+`PLAIN` sends the password as it is, so encrypt the connections unless the network is trusted. Remove `port` from the endpoint and add a `tls` layer with this port. It uses the certificate from the `openSSL` section of the server configuration:
+
+```xml
+<protocols>
+    <kafka_tls>
+        <type>tls</type>
+        <impl>kafka</impl>
+        <port>9092</port>
+    </kafka_tls>
+</protocols>
+```
+
+Clients use `security.protocol=SASL_SSL` then. The addresses in `brokers` must have the port of the `tls` layer, because clients connect to them in the same way.
 
 ## Guarantees {#guarantees}
 
@@ -223,18 +247,21 @@ Do not drop the current day or use `TRUNCATE` for retention. They also remove th
 | `KafkaBrokerFollowerResets` | The server had to find its position in the table again. An increase while the server runs needs attention, see the server log |
 | `KafkaBrokerRemovedRanges` | Consumers skipped records, because they were removed while older ones still existed |
 | `KafkaBrokerExpiredProducers` | Removed states of idle producers |
+| `InterfaceKafkaReceiveBytes`, `InterfaceKafkaSendBytes` | Traffic of the interface |
+
+The metric `KafkaConnection` in [`system.metrics`](/reference/system-tables/metrics) is the number of connected clients.
 
 ## Limitations {#limitations}
 
-- There is no authentication and no encryption. Every client that reaches the port acts as `default_session_user`. Only expose the port to a trusted network.
+- `PLAIN` is the only SASL mechanism.
 - Consumer groups only have the classic protocol. Consumers with `group.protocol=consumer` cannot join a group. The default of the clients is `classic`.
 - Offsets are not consecutive, so the consumer lag that clients and Kafka tools compute from them is too high.
 - Transactions and topic administration are not supported.
 - A batch can have at most 1 MiB, compressed or not, and a request 8 MiB.
 - Offsets cannot be looked up by timestamp.
 - Do not use `ALTER TABLE ... FORGET PARTITION`. After it, consumers that wait at the start of an empty partition can get `OFFSET_OUT_OF_RANGE`.
-- `ATTACH PARTITION`, `REPLACE PARTITION`, `MOVE PARTITION TO TABLE` and `RESTORE` do not assign offsets. Do not use them to add records to the table, use `INSERT SELECT`.
-- A server only remembers in memory that a consumer has read everything. If all records before the position of a consumer are removed while it is disconnected, or the servers restart after that, the consumer can get `OFFSET_OUT_OF_RANGE` although it has not missed anything. This can happen in a partition without new records for longer than the `TTL`. Prefer `auto.offset.reset=earliest`.
+- `ATTACH PARTITION`, `REPLACE PARTITION`, `MOVE PARTITION TO TABLE` and lightweight updates are refused for the table, because consumers would miss the records. Use `INSERT SELECT` to add records. `RESTORE` does not assign offsets either. Restore into another table, and copy the records with `INSERT SELECT`.
+- A server only remembers in memory that a consumer has read everything, for up to 262144 partitions without connected consumers. If all records before the position of a consumer are removed while it is disconnected, or the servers restart after that, the consumer can get `OFFSET_OUT_OF_RANGE` although it has not missed anything. This can happen in a partition without new records for longer than the `TTL`. Prefer `auto.offset.reset=earliest`.
 - After a `TRUNCATE`, do not restart all servers before there are new records. Otherwise a consumer with an old position gets `OFFSET_OUT_OF_RANGE`, and with `auto.offset.reset=latest` it can miss the records that arrive before it has asked for the new position.
 - Row policies on the table are not supported.
 - Do not use mutations, lightweight deletes or a row-level `TTL` on the table. They change or remove records that consumers may already have.

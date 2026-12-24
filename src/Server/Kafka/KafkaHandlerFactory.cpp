@@ -1,16 +1,19 @@
-#include <Server/KafkaHandlerFactory.h>
+#include <Server/Kafka/KafkaHandlerFactory.h>
 
-#if !defined(OS_WINDOWS)
 #include <Access/Common/AccessFlags.h>
 #include <IO/ReadBufferFromPocoSocket.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteBufferFromPocoSocket.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/Session.h>
+#include <Core/ServerSettings.h>
+#include <Common/CurrentMetrics.h>
+#include <Common/ProfileEvents.h>
 #include <Server/IServer.h>
-#include <Server/KafkaBroker.h>
+#include <Server/Kafka/KafkaLogin.h>
+#include <Server/Kafka/KafkaBroker.h>
 #include <Common/StringWithMemoryTracking.h>
-#include <Server/KafkaMemory.h>
+#include <Server/Kafka/KafkaMemory.h>
 #include <Storages/Kafka/Clients/Protocol/Compression.h>
 #include <Server/TCPServer.h>
 #include <Poco/Net/TCPServerConnection.h>
@@ -24,10 +27,27 @@
 
 #include <algorithm>
 
+namespace ProfileEvents
+{
+    extern const Event InterfaceKafkaReceiveBytes;
+    extern const Event InterfaceKafkaSendBytes;
+}
+
+namespace CurrentMetrics
+{
+    extern const Metric KafkaConnection;
+}
+
 namespace DB
 {
+namespace ServerSetting
+{
+    extern const ServerSettingsBool enable_kafka_protocol;
+}
+
 namespace ErrorCodes
 {
+    extern const int SUPPORT_IS_DISABLED;
     extern const int INVALID_CONFIG_PARAMETER;
     extern const int INCORRECT_DATA;
 }
@@ -37,12 +57,24 @@ namespace
 /// Requests and responses of all connections, each. Smaller requests are not counted.
 constexpr size_t max_memory_bytes = 512 << 20;
 constexpr size_t small_frame_bytes = 64 << 10;
+constexpr size_t max_frame_bytes = 8 << 20;
+/// Of a request from a client that is not authenticated yet, except that the first one of a client without a login can be a batch.
+constexpr size_t max_login_bytes = 2 << 20;
 /// Of one connection. Clients have 5 by default.
 constexpr size_t max_requests_in_flight = 100;
 constexpr std::chrono::milliseconds max_wait_for_memory{10000};
 constexpr std::chrono::seconds max_wait_for_client{30};
 /// The default of Kafka. Clients connect again when they need to.
 constexpr double max_idle_seconds = 600;
+
+size_t readFrameSize(ReadBuffer & in, size_t max_size)
+{
+    Int32 size;
+    readBinaryBigEndian(size, in);
+    if (size < 8 || static_cast<size_t>(size) > max_size)
+        throw Exception(ErrorCodes::INCORRECT_DATA, "Invalid Kafka frame size {}", size);
+    return size;
+}
 
 class KafkaHandler final : public Poco::Net::TCPServerConnection
 {
@@ -73,19 +105,31 @@ public:
     {
         try
         {
-            Session session(server.context(), ClientInfo::Interface::TCP);
-            session.authenticate(endpoint.user, "", socket().peerAddress());
+            /// Who stops in the middle of a request or a response must not keep its memory.
+            socket().setReceiveTimeout(Poco::Timespan(max_wait_for_client.count(), 0));
+            socket().setSendTimeout(Poco::Timespan(max_wait_for_client.count(), 0));
+            ReadBufferFromPocoSocket in(socket(), ProfileEvents::InterfaceKafkaReceiveBytes);
+            AutoCanceledWriteBuffer<WriteBufferFromPocoSocket> out(socket(), ProfileEvents::InterfaceKafkaSendBytes);
+
+            Session session(server.context(), ClientInfo::Interface::KAFKA, socket().secure());
+            auto first_frame = logInToKafka(session, socket().peerAddress(), endpoint.default_user, groups,
+                [&]
+                {
+                    StringWithMemoryTracking frame(readFrameSize(in, max_login_bytes), '\0');
+                    in.readStrict(frame.data(), frame.size());
+                    return frame;
+                },
+                [&](const String & response)
+                {
+                    out.write(response.data(), response.size());
+                    out.next();
+                });
             auto context = session.makeSessionContext();
             const auto address = socket().address();
             KafkaBroker broker{session, endpoint, address.host().toString(), address.port(), log, writer, groups, requests, responses};
             context->checkAccess(AccessType::SELECT, endpoint.table);
             validateKafkaTable(context, endpoint);
             log.start();
-            /// Who stops in the middle of a request or a response must not keep its memory.
-            socket().setReceiveTimeout(Poco::Timespan(max_wait_for_client.count(), 0));
-            socket().setSendTimeout(Poco::Timespan(max_wait_for_client.count(), 0));
-            ReadBufferFromPocoSocket in(socket());
-            AutoCanceledWriteBuffer<WriteBufferFromPocoSocket> out(socket());
             Stopwatch idle;
 
             /// Clients send the next batches before the previous ones are confirmed. Start them all, so that they share inserts.
@@ -114,6 +158,21 @@ public:
                 out.next();
             };
 
+            const auto process = [&](StringWithMemoryTracking && frame, std::optional<KafkaMemory::Lease> && lease)
+            {
+                if (KafkaBroker::isProduce(frame))
+                {
+                    in_flight.emplace_back(broker, std::move(frame), std::move(lease));
+                    return;
+                }
+                finish_all();
+                send(broker.handle(frame));
+                out.next();
+                broker.response_memory.reset();
+            };
+            if (first_frame)
+                process(std::move(*first_frame), {});
+
             while (tcp.isOpen())
             {
                 if (!in_flight.empty())
@@ -136,10 +195,7 @@ public:
                 if (in.eof())
                     break;
 
-                Int32 size;
-                readBinaryBigEndian(size, in);
-                if (size < 8 || size > (8 << 20))
-                    throw Exception(ErrorCodes::INCORRECT_DATA, "Invalid Kafka frame size {}", size);
+                const size_t size = readFrameSize(in, max_frame_bytes);
                 /// The announced size, before any of it has arrived.
                 std::optional<KafkaMemory::Lease> lease;
                 if (!in_flight.empty())
@@ -149,19 +205,11 @@ public:
                     else
                         finish_all();
                 }
-                if (!lease && static_cast<size_t>(size) > small_frame_bytes)
+                if (!lease && size > small_frame_bytes)
                     lease.emplace(requests.reserve(size, max_wait_for_memory));
                 StringWithMemoryTracking frame(size, '\0');
                 in.readStrict(frame.data(), frame.size());
-                if (KafkaBroker::isProduce(frame))
-                {
-                    in_flight.emplace_back(broker, std::move(frame), std::move(lease));
-                    continue;
-                }
-                finish_all();
-                send(broker.handle(frame));
-                out.next();
-                broker.response_memory.reset();
+                process(std::move(frame), std::move(lease));
             }
             finish_all();
             out.finalize();
@@ -181,6 +229,7 @@ private:
     KafkaGroups * groups;
     KafkaMemory & requests;
     KafkaMemory & responses;
+    CurrentMetrics::Increment connection{CurrentMetrics::KafkaConnection};
 };
 
 class KafkaHandlerFactory final : public TCPServerConnectionFactory
@@ -239,12 +288,18 @@ static Kafka::Protocol::CompressionType parseCompression(const String & name)
 
 TCPServerConnectionFactory::Ptr createKafkaHandlerFactory(IServer & server, const String & path, const std::optional<String> & user)
 {
+    if (!server.context()->getServerSettings()[ServerSetting::enable_kafka_protocol])
+        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "The Kafka interface is experimental. Set `enable_kafka_protocol` to 1 in the server configuration to use it");
     const auto & config = server.config();
     const auto partitions = config.getInt(path + ".partitions");
     Poco::StringTokenizer topics(
         config.getString(path + ".topics"), ",", Poco::StringTokenizer::TOK_TRIM | Poco::StringTokenizer::TOK_IGNORE_EMPTY);
-    if (!user || user->empty() || topics.count() == 0 || partitions < 1 || partitions > (1 << 20))
-        throw Exception(ErrorCodes::INVALID_CONFIG_PARAMETER, "Kafka requires default_session_user, topics and 1 to 1048576 partitions");
+    if (topics.count() == 0 || partitions < 1 || partitions > (1 << 20))
+        throw Exception(ErrorCodes::INVALID_CONFIG_PARAMETER, "Kafka requires topics and 1 to 1048576 partitions");
+    /// A client can ask for all topics that have a name.
+    const auto listed = std::ranges::count_if(topics, [](const String & name) { return !name.ends_with('*'); });
+    if (listed * partitions > (1 << 20))
+        throw Exception(ErrorCodes::INVALID_CONFIG_PARAMETER, "Kafka topics have {} partitions together, but the limit is 1048576. Use a pattern", listed * partitions);
     StorageID table(config.getString(path + ".database"), config.getString(path + ".table"));
 
     /// For example `1@first.example.com:9092,2@second.example.com:9092`.
@@ -273,8 +328,7 @@ TCPServerConnectionFactory::Ptr createKafkaHandlerFactory(IServer & server, cons
         throw Exception(ErrorCodes::INVALID_CONFIG_PARAMETER, "Kafka broker_id {} is not among the brokers", broker_id);
     return new KafkaHandlerFactory(
         server,
-        {*user, std::move(table), {topics.begin(), topics.end()}, partitions, broker_id, std::move(brokers), producer_expiration, offset_expiration, parseCompression(config.getString(path + ".compression", "none"))},
+        {user && !user->empty() ? user : std::nullopt, std::move(table), {topics.begin(), topics.end()}, partitions, broker_id, std::move(brokers), producer_expiration, offset_expiration, parseCompression(config.getString(path + ".compression", "none"))},
         max_connections);
 }
 }
-#endif

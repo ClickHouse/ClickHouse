@@ -3,7 +3,7 @@
 #include <IO/ReadHelpers.h>
 #include <IO/WriteBufferFromString.h>
 #include <IO/WriteHelpers.h>
-#include <Server/KafkaProducerState.h>
+#include <Server/Kafka/KafkaProducerState.h>
 #include <Storages/Kafka/Clients/Protocol/BrokerError.h>
 
 namespace DB

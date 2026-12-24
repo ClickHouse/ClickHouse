@@ -1,5 +1,4 @@
-#if !defined(OS_WINDOWS)
-#include <Server/KafkaBroker.h>
+#include <Server/Kafka/KafkaBroker.h>
 
 #include <Core/UUID.h>
 
@@ -12,6 +11,7 @@
 #include <Storages/Kafka/Clients/Protocol/Messages/Fetch.h>
 #include <Storages/Kafka/Clients/Protocol/Messages/ListOffsets.h>
 #include <Storages/Kafka/Clients/Protocol/Messages/Metadata.h>
+#include <Storages/Kafka/Clients/Protocol/Messages/SASL.h>
 #include <Storages/Kafka/Clients/Protocol/Messages/Produce.h>
 #include <Storages/Kafka/Clients/Protocol/RequestHeader.h>
 #include <base/arithmeticOverflow.h>
@@ -43,8 +43,10 @@ namespace
 /// Of a response, also if others use up the memory.
 constexpr size_t min_fetch_bytes = 256 << 10;
 constexpr size_t max_fetch_bytes = 64 * 1024 * 1024;
-/// The exact end of a partition can take a query. For more partitions than this, a later position has to do.
-constexpr size_t max_exact_ends = 100;
+/// The exact bounds of a partition can take a query. For more partitions than this, a position before or after them has to do.
+constexpr size_t max_exact_bounds = 100;
+/// Of a fetch session, or of a response to `Metadata`.
+constexpr size_t max_partitions_together = 1 << 20;
 constexpr Int32 max_fetch_wait_ms = 5000;
 /// Older clients cannot read it (KIP-110).
 constexpr Int16 fetch_zstd_min_version = 10;
@@ -64,10 +66,10 @@ constexpr APIVersionRange supported_apis[] = {
     {toWire(APIKey::InitProducerId), 0, 1},
 };
 
-VectorWithMemoryTracking<APIVersionRange> supportedAPIs(const KafkaBroker & broker)
+VectorWithMemoryTracking<APIVersionRange> supportedAPIs(const KafkaGroups * groups)
 {
     VectorWithMemoryTracking<APIVersionRange> result(std::begin(supported_apis), std::end(supported_apis));
-    if (broker.groups)
+    if (groups)
         result.insert(result.end(), KafkaGroups::supportedAPIs().begin(), KafkaGroups::supportedAPIs().end());
     return result;
 }
@@ -109,7 +111,7 @@ template <typename Topics, typename CountFn>
 size_t checkFanout(const KafkaBroker & broker, const Topics & topics, CountFn && count_fn)
 {
     const bool has_pattern = std::ranges::any_of(broker.endpoint.topics, [](const String & name) { return name.ends_with('*'); });
-    const size_t max_partitions = has_pattern ? 1 << 20 : broker.endpoint.topics.size() * broker.endpoint.partitions;
+    const size_t max_partitions = has_pattern ? max_partitions_together : broker.endpoint.topics.size() * broker.endpoint.partitions;
     if (topics.size() > max_partitions)
         throwProtocol(fmt::format("Too many topics: {} (max {})", topics.size(), max_partitions));
     size_t total = 0;
@@ -147,9 +149,14 @@ Int16 decodeBatch(
     {
         auto lease = broker.request_memory.tryReserve(bytes + std::max(count, 0) * sizeof(BatchRecord));
         if (!lease)
-            throw Exception(ErrorCodes::TOO_MANY_SIMULTANEOUS_QUERIES, "Not enough memory to decompress a batch from a Kafka client");
+            throw Exception(ErrorCodes::TOO_MANY_SIMULTANEOUS_QUERIES, "Not enough memory for a batch from a Kafka client");
         memory.emplace(std::move(*lease));
     };
+
+    /// A small record takes many times its size. `decode` rejects a larger count than the bytes can have.
+    constexpr size_t min_record_size = 7;
+    if (compression == CompressionType::None && count > 0 && static_cast<size_t>(count) <= part.records->size() / min_record_size)
+        reserve(0);
 
     try
     {
@@ -230,7 +237,7 @@ MetadataTopic makeMetadataTopic(const KafkaBroker & broker, const String & name,
 
 void checkSupported(const KafkaBroker & broker, const RequestHeader & header)
 {
-    const auto apis = supportedAPIs(broker);
+    const auto apis = supportedAPIs(broker.groups);
     const auto api = std::ranges::find(apis, header.api_key, &APIVersionRange::api_key);
     if (api == apis.end())
         throwProtocol(fmt::format("Unsupported Kafka API {}", header.api_key));
@@ -252,7 +259,6 @@ String handleMetadata(KafkaBroker & broker, Reader & r, const RequestHeader & he
         response.brokers.push_back({id, host, port, std::nullopt});
     if (response.brokers.empty())
         response.brokers.push_back({broker.endpoint.broker_id, broker.host, static_cast<Int32>(broker.port), std::nullopt});
-    response.cluster_id = "kafkahouse";
     response.controller_id = broker.endpoint.broker_id;
     const Int32 leader = chooseLeader(broker);
     if (!request.topics)
@@ -267,8 +273,17 @@ String handleMetadata(KafkaBroker & broker, Reader & r, const RequestHeader & he
         constexpr size_t max_metadata_topics = 1024;
         if (request.topics->size() > max_metadata_topics)
             throwProtocol(fmt::format("Too many topics in Metadata: {}", request.topics->size()));
+        SetWithMemoryTracking<String> names;
+        size_t partitions = 0;
         for (const auto & t : *request.topics)
+        {
+            if (!names.insert(t.name.value_or("")).second)
+                continue;
             response.topics.push_back(makeMetadataTopic(broker, t.name.value_or(""), leader));
+            partitions += response.topics.back().partitions.size();
+            if (partitions > max_partitions_together)
+                throwProtocol(fmt::format("Too many partitions in Metadata (max {}), ask for fewer topics", max_partitions_together));
+        }
     }
     return encodeResponse(header, response);
 }
@@ -341,6 +356,8 @@ Int16 updateFetchSession(KafkaBroker & broker, const FetchRequest & request, con
             added.push_back(item.key);
         session->active.insert(item.key);
     }
+    if (session->positions.size() > max_partitions_together)
+        throwProtocol(fmt::format("Too many partitions in a fetch session (max {})", max_partitions_together));
     /// Before the first read, to not miss anything.
     session->waiter.add(added);
 
@@ -544,9 +561,11 @@ String handleListOffsets(KafkaBroker & broker, Reader & r, const RequestHeader &
                     /// A client that reads up to the end must not miss a record that another server has confirmed.
                     if (part.timestamp == list_offsets_latest)
                         broker.log.waitForConfirmed(broker.session, {topic.name, part.partition_index}, start);
-                    if (part.timestamp == list_offsets_latest && total_parts > max_exact_ends)
+                    if (total_parts > max_exact_bounds)
                     {
-                        partition_response.offset = broker.log.currentEnd(broker.session, {topic.name, part.partition_index});
+                        const KafkaKey key{topic.name, part.partition_index};
+                        partition_response.offset = part.timestamp == list_offsets_latest ? broker.log.currentEnd(broker.session, key)
+                                                                                          : broker.log.currentStart(broker.session, key, start);
                         continue;
                     }
                     const auto [earliest, latest] = broker.log.bounds(broker.session, {topic.name, part.partition_index}, start);
@@ -596,8 +615,7 @@ KafkaProduce::KafkaProduce(KafkaBroker & broker, StringWithMemoryTracking frame_
                 partition_response.error_code = BrokerError::UNKNOWN_TOPIC_OR_PARTITION;
             else
             {
-                auto & item = pending.emplace_back(
-                    Pending{response.responses.size() - 1, topic_response.partition_responses.size() - 1, {}, {}, {}});
+                auto & item = pending.emplace_back(response.responses.size() - 1, topic_response.partition_responses.size() - 1);
                 try
                 {
                     partition_response.error_code = decodeBatch(broker, part, header.api_version, item.batch, item.memory);
@@ -616,11 +634,10 @@ KafkaProduce::KafkaProduce(KafkaBroker & broker, StringWithMemoryTracking frame_
     }
 }
 
-KafkaProduce::~KafkaProduce()
+KafkaProduce::Pending::~Pending()
 {
-    for (auto & item : pending)
-        if (item.result.valid())
-            item.result.wait();
+    if (result.valid())
+        result.wait();
 }
 
 bool KafkaProduce::isReady() const
@@ -664,27 +681,33 @@ String KafkaProduce::finish()
     return encodeResponse(header, response);
 }
 
+String handleKafkaAPIVersions(std::string_view frame, const KafkaGroups * groups)
+{
+    const auto version = Reader(frame.substr(sizeof(Int16))).readInt16();
+    Reader reader(frame);
+    auto header = RequestHeader::decode(reader, APIVersionsRequest::flexible(version));
+    APIVersionsResponse response;
+    response.api_keys = supportedAPIs(groups);
+    response.api_keys.push_back({toWire(APIKey::SASLHandshake), SASLHandshakeRequest::min_version, SASLHandshakeRequest::max_version});
+    response.api_keys.push_back({toWire(APIKey::SASLAuthenticate), SASLAuthenticateRequest::min_version, SASLAuthenticateRequest::max_version});
+    if (version > APIVersionsRequest::max_version)
+    {
+        response.error_code = BrokerError::UNSUPPORTED_VERSION;
+        header.api_version = 0;
+    }
+    else
+        decodeRequest<APIVersionsRequest>(reader, version);
+    return encodeResponse(header, response);
+}
+
 String KafkaBroker::handle(std::string_view frame)
 {
-    Reader peek(frame);
-    const auto key = peek.readInt16();
-    const auto version = peek.readInt16();
-    Reader reader(frame);
-    auto header = RequestHeader::decode(reader, key == toWire(APIKey::APIVersions) && APIVersionsRequest::flexible(version));
+    const auto key = Reader(frame).readInt16();
     if (key == toWire(APIKey::APIVersions))
-    {
-        APIVersionsResponse response;
-        response.api_keys = supportedAPIs(*this);
-        if (version > APIVersionsRequest::max_version)
-        {
-            response.error_code = BrokerError::UNSUPPORTED_VERSION;
-            header.api_version = 0;
-        }
-        else
-            decodeRequest<APIVersionsRequest>(reader, version);
-        return encodeResponse(header, response);
-    }
+        return handleKafkaAPIVersions(frame, groups);
 
+    Reader reader(frame);
+    const auto header = RequestHeader::decode(reader, false);
     checkSupported(*this, header);
     switch (static_cast<APIKey>(key))
     {
@@ -701,4 +724,3 @@ String KafkaBroker::handle(std::string_view frame)
     }
 }
 }
-#endif

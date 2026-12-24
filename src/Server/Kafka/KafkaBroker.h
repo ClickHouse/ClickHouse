@@ -1,10 +1,10 @@
 #pragma once
 
 #include <Common/StringWithMemoryTracking.h>
-#include <Server/KafkaGroups.h>
-#include <Server/KafkaMemory.h>
-#include <Server/KafkaLog.h>
-#include <Server/KafkaWriter.h>
+#include <Server/Kafka/KafkaGroups.h>
+#include <Server/Kafka/KafkaMemory.h>
+#include <Server/Kafka/KafkaLog.h>
+#include <Server/Kafka/KafkaWriter.h>
 
 #include <Storages/Kafka/Clients/Protocol/Messages/Produce.h>
 #include <Storages/Kafka/Clients/Protocol/RequestHeader.h>
@@ -36,6 +36,9 @@ struct KafkaFetchSession
     /// If a response is full, the next one goes on after it.
     KafkaKey last_key;
 };
+
+/// Also before a login.
+String handleKafkaAPIVersions(std::string_view frame, const KafkaGroups * groups);
 
 /// Serves the Kafka protocol for one connection.
 struct KafkaBroker
@@ -70,8 +73,6 @@ class KafkaProduce : boost::noncopyable
 {
 public:
     KafkaProduce(KafkaBroker & broker, StringWithMemoryTracking frame_, std::optional<KafkaMemory::Lease> memory_);
-    /// Waits for the batches.
-    ~KafkaProduce();
 
     /// Whether `finish` returns at once.
     bool isReady() const;
@@ -79,12 +80,16 @@ public:
     String finish();
 
 private:
-    struct Pending
+    struct Pending : boost::noncopyable
     {
-        size_t topic;
-        size_t partition;
+        Pending(size_t topic_, size_t partition_) : topic(topic_), partition(partition_) { }
+        /// Waits for the batch, because the writer refers to it. Also if the constructor of `KafkaProduce` throws.
+        ~Pending();
+
+        const size_t topic;
+        const size_t partition;
         Kafka::Protocol::RecordBatch batch;
-        /// Of a compressed batch, which can be much larger than its frame.
+        /// Of the records, which can be much larger than the frame.
         std::optional<KafkaMemory::Lease> memory;
         std::future<KafkaWriter::Result> result;
     };

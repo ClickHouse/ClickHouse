@@ -192,8 +192,10 @@ def decode_batches(data, whole=False):
 
 
 class Client:
-    def __init__(self, host, port=19092, timeout=30):
+    def __init__(self, host, port=19092, timeout=30, tls=None):
         self.socket = socket.create_connection((host, port), timeout=timeout)
+        if tls:
+            self.socket = tls.wrap_socket(self.socket)
         self.file = self.socket.makefile("rb")
 
     def close(self):
@@ -216,6 +218,15 @@ class Client:
     def request(self, key, version, body):
         self.socket.sendall(self.frame(key, version, body))
         return self.response()[1]
+
+    def log_in(self, user, password, mechanism="PLAIN", version=1, identity=""):
+        """The error of the handshake, or else the one of the login."""
+        name = mechanism.encode()
+        error = struct.unpack_from(">h", self.request(17, 1, struct.pack(">h", len(name)) + name))[0]
+        if error:
+            return error
+        token = b"\0".join(x.encode() for x in (identity, user, password))
+        return struct.unpack_from(">h", self.request(36, version, struct.pack(">i", len(token)) + token))[0]
 
     def init_producer_id(self):
         """error, producer id, epoch"""

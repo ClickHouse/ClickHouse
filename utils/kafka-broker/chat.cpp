@@ -117,7 +117,7 @@ static void sender(const Str & host)
                 {
                     i64 left = more && head - tail < opt.in_flight ? std::max<i64>(1000, due - now()) : i64(1e10);
                     timeval tv{left / 1000000000, left % 1000000000 / 1000}; setsockopt(c.fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv)); char x;
-                    if (recv(c.fd, &x, 1, MSG_PEEK) > 0)
+                    if (recv(c.fd, &x, 1, MSG_PEEK) >= 0) /// If the server has closed the connection, `receive` reports it.
                     {
                         timeval none{}; setsockopt(c.fd, SOL_SOCKET, SO_RCVTIMEO, &none, sizeof(none));
                         In in = c.receive(buffer); in.be<i32>(); in.skip(in.be<i16>()); in.be<i32>(); in.be<i32>(); if (in.be<i16>()) ++errors;
@@ -157,7 +157,7 @@ static void follower(const Str & host)
         }
     }
     const double offsets_ms = double(now() - t) / 1e6; double first_ms = 0;
-    std::vector<float> latency; std::vector<i64> changed; i64 requests = 0, received = 0, request_bytes = 0, response_bytes = 0; i32 session = 0, epoch = 0;
+    std::vector<float> latency; std::vector<i64> changed; i64 requests = 0, received = 0, request_bytes = 0, response_bytes = 0; i32 session = 0, epoch = 0; i64 caught_up = 0;
     const i64 begin = now(), end = begin + i64(opt.seconds * 1e9);
     while (now() < end)
     {
@@ -182,14 +182,16 @@ static void follower(const Str & host)
                     const i64 base = b.be<i64>(); i32 length = b.be<i32>(); In v{b.p, b.p + length}; b.skip(length); v.skip(45);
                     for (i32 k = v.be<i32>(); k; --k) { v.varint(); v.skip(1); v.varint(); i64 offset = base + v.varint(); v.skip(std::max<i64>(0, v.varint())); i64 len = v.varint(); In m = v; v.skip(len); v.varint();
                         if (offset < next) continue;
-                        next = offset + 1; ++received; if (arrived - begin >= opt.warm * 1'000'000'000) latency.push_back(float(double(arrived - m.be<i64>()) / 1e6)); }
+                        const i64 created = m.be<i64>(); next = offset + 1; ++received;
+                        if (created < begin) caught_up = arrived;
+                        if (arrived - begin >= opt.warm * 1'000'000'000) latency.push_back(float(double(arrived - created) / 1e6)); }
                 }
             }
         }
     }
     const double requests_later = double(std::max<i64>(1, requests - 1));
-    printf("{\"channels\": %zu, \"offsets_ms\": %.0f, \"first_fetch_ms\": %.0f, \"fetches\": %ld, \"received\": %ld, \"e2e_ms\": %s, \"request_kb\": %.1f, \"response_kb\": %.1f}\n",
-        channels.size(), offsets_ms, first_ms, long(requests), long(received), quantiles(latency).c_str(), double(request_bytes) / requests_later / 1e3, double(response_bytes) / requests_later / 1e3);
+    printf("{\"channels\": %zu, \"offsets_ms\": %.0f, \"first_fetch_ms\": %.0f, \"caught_up_ms\": %.0f, \"fetches\": %ld, \"received\": %ld, \"e2e_ms\": %s, \"request_kb\": %.1f, \"response_kb\": %.1f}\n",
+        channels.size(), offsets_ms, first_ms, caught_up ? double(caught_up - begin) / 1e6 : 0, long(requests), long(received), quantiles(latency).c_str(), double(request_bytes) / requests_later / 1e3, double(response_bytes) / requests_later / 1e3);
 }
 
 int main(int argc, char ** argv)

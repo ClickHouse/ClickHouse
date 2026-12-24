@@ -5,8 +5,10 @@ Every function gets a running cluster with its tables empty. Most share one clus
 import glob
 import os
 import socket
+import ssl
 import struct
 import time
+from pathlib import Path
 
 from cluster import BLOCK, KAFKA, OFFSET
 from wire import GZIP, LZ4, OUT_OF_RANGE, SNAPPY, STORAGE_ERROR, ZSTD, Client, codecs, encode_batch, snappy_block, varint
@@ -1612,3 +1614,132 @@ def wide_request_from_positions_far_apart(c):
     s = Session(c.a.host, starts, max_bytes=1 << 20)
     eventually(lambda: (s.poll(), sum(map(len, s.found.values())) >= sum(map(len, expected.values())))[1], "all records", 60)
     assert s.found == expected
+
+
+@test(partitions=1000, topics="guild-*")
+def forgotten_partition_with_evicted_records(c):
+    """Several blocks arrive at once and overflow the buffer. What was evicted has to be read from the table, also if the partition was forgotten."""
+    filler = "INSERT INTO kafka_log (topic, partition_id, value) SELECT concat('guild-', toString(1 + intDiv(number, 1000))), number % 1000, 'x' FROM numbers(300000)"
+    b = Client(c.b.host, timeout=120)
+    b.offsets(0, topic="guild-0")  # From now on it follows the table.
+
+    def follow():
+        """`ListOffsets` waits until the server has everything in its buffer."""
+        c.sync()
+        assert b.offsets(0, topic="guild-1")[0] == 0
+
+    c.a.query(filler)
+    follow()
+    c.b.query("SYSTEM STOP FETCHES kafka_log")
+    for i in range(10):
+        c.a.query(f"INSERT INTO kafka_log (topic, partition_id, value) SELECT 'guild-0', number, repeat(repeat('{i}', 1000), if(number = 0, 1000, 4500)) FROM numbers(2)")
+    c.a.query("OPTIMIZE TABLE kafka_log FINAL", optimize_throw_if_noop=1)
+    c.b.query("SYSTEM START FETCHES kafka_log")
+    follow()
+    for _ in range(2):  # The first one evicts these records of the first partition and some of the second one, the next one forgets the first.
+        c.a.query(filler)
+        follow()
+    c.a.query("INSERT INTO kafka_log (topic, partition_id, value) VALUES ('guild-0', 0, 'last')")
+    follow()
+    start = b.offsets(0, topic="guild-0", timestamp=-2)[1]
+    found = b.read(start, 11, topic="guild-0", max_bytes=1000)  # One record at a time.
+    assert [v[:4] for _, v in found] == [str(i).encode() * 4 for i in range(10)] + [b"last"], [(o, v[:4]) for o, v in found]
+
+
+@test(partitions=2)
+def metadata_names_a_topic_once(c):
+    a = Client(c.a.host)
+    once = a.request(3, 4, struct.pack(">ih", 1, 6) + b"orders" + b"\0")
+    assert a.request(3, 4, struct.pack(">i", 1000) + (struct.pack(">h", 6) + b"orders") * 1000 + b"\0")[4:] == once[4:]
+
+
+def closes(client, action):
+    try:
+        action()
+    except (ConnectionError, OSError):
+        return True
+    return False
+
+
+TLS_PORT = 19094
+KEYS = Path(__file__).resolve().parents[2] / "tests/config"
+
+
+@test(default_user="", protocols=f"<kafka_tls><type>tls</type><impl>kafka</impl><port>{TLS_PORT}</port></kafka_tls>",
+      server_config=f"<openSSL><server><certificateFile>{KEYS}/server-cert.pem</certificateFile><privateKeyFile>{KEYS}/server-key.pem</privateKeyFile>"
+                    "<verificationMode>none</verificationMode></server></openSSL>")
+def clients_log_in(c):
+    for user in ("writer", "reader", "stranger"):
+        c.a.query(f"CREATE USER {user} IDENTIFIED BY 'secret'")
+    c.a.query("GRANT SELECT, INSERT ON kafka_log TO writer")
+    c.a.query("GRANT SELECT ON kafka_log TO reader")
+    host = c.a.host
+    for version in (0, 1):
+        w = Client(host)
+        assert w.request(18, 0, b"")[:2] == b"\0\0", "The versions are known before the login"
+        assert w.log_in("writer", "secret", version=version) == 0
+        assert w.produce({0: encode_batch([b"x"])})[0][0] == 0
+    assert Client(host).log_in("writer", "secret", identity="writer") == 0
+
+    for user, password, options in (("writer", "wrong", {}), ("nobody", "secret", {}), ("", "", {}), ("writer", "secret", {"identity": "reader"}),
+                                    ("writer", "secret\0more", {})):
+        client = Client(host)
+        assert client.log_in(user, password, **options) == 58, user
+        assert closes(client, lambda: client.offsets()), "A failed login must end the connection"
+    client = Client(host)
+    assert client.log_in("writer", "secret", mechanism="SCRAM-SHA-256") == 33
+    assert client.log_in("writer", "secret") == 0, "Clients can choose another mechanism"
+
+    client = Client(host)
+    assert closes(client, lambda: client.offsets()), "A login is required"
+    client = Client(host)
+    assert closes(client, lambda: client.request(36, 1, struct.pack(">i", 14) + b"\0writer\0secret")), "The handshake comes first"
+    before = int(c.a.query("SELECT count() FROM kafka_log"))
+    client = Client(host)
+    assert closes(client, lambda: client.produce({0: encode_batch([b"x"])}))
+    stranger = Client(host)
+    assert stranger.log_in("stranger", "secret") == 0
+    assert closes(stranger, lambda: stranger.offsets()), "The user cannot read the table"
+    reader = Client(host)
+    assert reader.log_in("reader", "secret") == 0
+    assert closes(reader, lambda: reader.produce({0: encode_batch([b"x"])})) or int(c.a.query("SELECT count() FROM kafka_log")) == before
+    assert int(c.a.query("SELECT count() FROM kafka_log")) == before, "Only the writer can insert"
+
+    trust = ssl._create_unverified_context()
+    secure = Client(host, port=TLS_PORT, tls=trust)
+    assert secure.log_in("writer", "secret") == 0
+    assert secure.produce({0: encode_batch([b"tls"])})[0][0] == 0
+    end = secure.offsets()[1]
+    assert secure.read(end - 1, 1)[0][1] == b"tls", "TLS"
+    assert int(c.a.query("SELECT value FROM system.metrics WHERE metric = 'KafkaConnection'")) >= 2
+
+
+@test(replicas=1)
+def the_default_user_can_be_replaced(c):
+    c.a.query("CREATE USER writer IDENTIFIED BY 'secret'")
+    c.a.query("GRANT SELECT, INSERT ON kafka_log TO writer")
+    client = Client(c.a.host)
+    assert client.produce({0: encode_batch([b"x"])})[0][0] == 0, "Without a login"
+    client = Client(c.a.host)
+    assert client.log_in("writer", "wrong") == 58, "Whoever tries to log in is not the default user"
+    assert closes(client, lambda: client.offsets())
+    client = Client(c.a.host)
+    assert client.log_in("writer", "secret") == 0 and client.offsets()[0] == 0
+
+
+@test(partitions=300)
+def earliest_offsets_of_many_partitions(c):
+    """They take no query for each partition, and lead to the first record."""
+    a = Client(c.a.host)
+    first = {p: o for p, (_, o) in a.produce({p: encode_batch([b"first"]) for p in range(300)}).items()}
+    c.a.restart()
+    a = Client(c.a.host)
+    eventually(lambda: a.offsets()[0] == 0, "the replica to be ready", 60)
+    queries = lambda: int(c.a.query("SELECT sum(value) FROM system.events WHERE event = 'SelectQuery'"))
+    before = queries()
+    data = a.request(2, 1, struct.pack(">iih", -1, 1, 6) + b"orders" + struct.pack(">i", 300) + b"".join(struct.pack(">iq", p, -2) for p in range(300)))
+    offsets = {p: o for p, e, _, o in (struct.unpack_from(">ihqq", data, 16 + 22 * i) for i in range(300)) if e == 0}
+    assert queries() - before < 20
+    assert all(offsets[p] <= first[p] for p in range(300))
+    found = a.fetch_many(offsets, wait_ms=0, max_bytes=8 << 20)
+    assert all(found[p][0] == 0 and found[p][3] == [(first[p], b"first")] for p in range(300))

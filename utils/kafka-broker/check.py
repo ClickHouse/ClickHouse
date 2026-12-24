@@ -65,6 +65,14 @@ def run(name, function, binary, subnet, reports):
     reports.append(result)
 
 
+def left_behind():
+    """Processes that outlived their test. They would distort whatever runs next."""
+    result = cluster.running(*(str(x) for x in cluster.SCRATCHES), *(f"127.0.{x}." for x in cluster.SUBNETS))
+    if result:
+        print(json.dumps({"left_behind": result}), flush=True)
+    return result
+
+
 def contract_test(function):
     def call(make):
         with make(**function.cluster_options) as c:
@@ -84,9 +92,14 @@ def main():
     parser.add_argument("--subnet", type=int, default=160)
     args = parser.parse_args()
     cluster.build_load()
+    cluster.build_chat()
     faults.IDEMPOTENT = not args.plain
     if args.tier == "perf":
-        return perf.compare(cluster.Cluster, args.baseline, args.binary, args.subnet, args.only.split(",") if args.only else ())
+        busy = cluster.busy_cores()
+        if busy > 1.5:
+            sys.exit(f"Other processes use {busy:.1f} cores, so the numbers would mean nothing. Look at `top`.")
+        code = perf.compare(cluster.Cluster, args.baseline, args.binary, args.subnet, args.only.split(",") if args.only else ())
+        return 1 if left_behind() else code
     if args.tier == "contract":
         tests = {f.__name__: contract_test(f) for f in contract.TESTS}
     else:
@@ -100,7 +113,7 @@ def main():
             pool.submit(run, name, function, args.binary, args.subnet + i, reports)
     failed = [r["test"] for r in reports if not r["ok"]]
     print(json.dumps({"passed": len(reports) - len(failed), "failed": failed}))
-    return 1 if failed or len(reports) != len(selected) else 0
+    return 1 if left_behind() or failed or len(reports) != len(selected) else 0
 
 
 if __name__ == "__main__":

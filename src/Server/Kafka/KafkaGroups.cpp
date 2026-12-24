@@ -1,5 +1,4 @@
-#if !defined(OS_WINDOWS)
-#include <Server/KafkaGroups.h>
+#include <Server/Kafka/KafkaGroups.h>
 
 #include <Core/BackgroundSchedulePool.h>
 #include <Core/ServerUUID.h>
@@ -7,6 +6,7 @@
 #include <IO/ReadBufferFromString.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
+#include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/Session.h>
 #include <Storages/Kafka/Clients/Error.h>
@@ -20,6 +20,7 @@
 #include <Common/SipHash.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/escapeForFileName.h>
+#include <base/scope_guard.h>
 #include <Common/logger_useful.h>
 
 #include <algorithm>
@@ -229,6 +230,14 @@ struct KafkaGroups::Access
     Int16 wait(const KafkaGroups & parent, const String & id, F && done)
     {
         ++group->members.at(id).waiting;
+        SCOPE_EXIT({
+            if (const auto it = group->members.find(id); it != group->members.end())
+            {
+                /// The member can have left and joined again meanwhile.
+                it->second.waiting -= it->second.waiting != 0;
+                it->second.deadline = Clock::now() + it->second.session_timeout;
+            }
+        });
         auto member = group->members.end();
         while (true)
         {
@@ -240,12 +249,6 @@ struct KafkaGroups::Access
             const auto now = Clock::now();
             const auto next = group->join_not_before > now ? group->join_not_before : std::max(now, group->join_deadline);
             group->changed.wait_until(lock, group->state == Group::Joining ? std::min(next, now + maintenance_interval) : now + maintenance_interval);
-        }
-        if (member != group->members.end())
-        {
-            /// The member can have left and joined again meanwhile.
-            member->second.waiting -= member->second.waiting != 0;
-            member->second.deadline = Clock::now() + member->second.session_timeout;
         }
         if (!group->session)
             return BrokerError::NOT_COORDINATOR;
@@ -433,16 +436,26 @@ Int16 KafkaGroups::claim(Group & group, const KafkaKeeper & keeper, bool create)
         throw Coordination::Exception::fromPath(code, path);
     }
 
-    /// After a short loss of the connection nobody else was the coordinator, so the members can go on.
-    if (group.version != stat.version)
+    try
+    {
+        /// After a short loss of the connection nobody else was the coordinator, so the members can go on.
+        if (group.version != stat.version)
+            group.reset();
+        for (auto & [_, member] : group.members)
+            member.deadline = Clock::now() + member.session_timeout;
+        group.version = stat.version + 1;
+        group.empty_since = parse<Int64>(data);
+        const auto nodes = client.getChildren(offsets);
+        group.offset_nodes = {nodes.begin(), nodes.end()};
+        group.session = session;
+    }
+    catch (...)
+    {
+        /// Otherwise nobody could become the coordinator until the session ends.
         group.reset();
-    for (auto & [_, member] : group.members)
-        member.deadline = Clock::now() + member.session_timeout;
-    group.version = stat.version + 1;
-    group.empty_since = parse<Int64>(data);
-    const auto nodes = client.getChildren(offsets);
-    group.offset_nodes = {nodes.begin(), nodes.end()};
-    group.session = session;
+        client.tryRemove(owner);
+        throw;
+    }
     LOG_DEBUG(getLogger("KafkaGroups"), "Became the coordinator of group {}, epoch {}", group.name, group.version);
     return BrokerError::NONE;
 }
@@ -704,6 +717,7 @@ Int16 KafkaGroups::process(const OffsetCommitRequest & request, const Call & cal
 
     /// The session keeps the order, so commits of the members can overlap.
     auto future = client.asyncTryMultiNoThrow(ops);
+    const auto version = group.version;
     access.lock.unlock();
     const auto code = future.get().error;
     if (code == Coordination::Error::ZOK)
@@ -712,7 +726,9 @@ Int16 KafkaGroups::process(const OffsetCommitRequest & request, const Call & cal
         throw Coordination::Exception::fromPath(code, path);
     /// Another server has taken over, or the group was deleted.
     access.lock.lock();
-    release(group, access.keeper);
+    /// This server can be the coordinator again already.
+    if (group.version == version)
+        release(group, access.keeper);
     return BrokerError::NOT_COORDINATOR;
 }
 
@@ -728,14 +744,17 @@ Int16 KafkaGroups::process(const OffsetFetchRequest & request, const Call & call
 
     if (!requested.topics && !access.error)
     {
-        for (const auto & topic : call.endpoint.topics)
+        /// They are sorted by the topic.
+        for (const auto & node : access.group->offset_nodes)
         {
-            OffsetFetchTopicResponse item{topic, {}};
-            for (Int32 partition = 0; partition < call.endpoint.partitions; ++partition)
-                if (access.group->offset_nodes.contains(offsetNode(topic, partition)))
-                    item.partitions.push_back({partition, -1, -1, "", BrokerError::NONE});
-            if (!item.partitions.empty())
-                result.topics.push_back(std::move(item));
+            const auto separator = node.rfind(':');
+            const auto topic = unescapeForFileName(node.substr(0, separator));
+            const auto partition = parse<Int32>(node.substr(separator + 1));
+            if (!call.endpoint.hasTopic(topic) || partition >= call.endpoint.partitions)
+                continue;
+            if (result.topics.empty() || result.topics.back().name != topic)
+                result.topics.push_back({topic, {}});
+            result.topics.back().partitions.push_back({partition, -1, -1, "", BrokerError::NONE});
         }
     }
     if (access.error)
@@ -987,6 +1006,9 @@ void KafkaGroups::handle(Session & session, const KafkaEndpoint & endpoint, cons
 void KafkaGroups::maintain()
 {
     auto component_guard = Coordination::setCurrentComponent("KafkaGroups::maintain");
+    /// The table can be created later.
+    if (!DatabaseCatalog::instance().isTableExist(own.table, global_context))
+        return;
     const auto keeper = getKeeper();
     auto & client = *keeper.client;
     const auto root = join(keeper.table_path, "kafka_groups");
@@ -1104,4 +1126,3 @@ void KafkaGroups::maintain(Group & group, const KafkaKeeper & keeper) const
         remove(group, keeper);
 }
 }
-#endif

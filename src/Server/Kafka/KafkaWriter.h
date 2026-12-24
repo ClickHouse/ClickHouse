@@ -3,8 +3,8 @@
 #include <Common/DequeWithMemoryTracking.h>
 #include <Common/ThreadPool.h>
 #include <Core/BackgroundSchedulePoolTaskHolder.h>
-#include <Server/KafkaProducerState.h>
-#include <Server/KafkaTable.h>
+#include <Server/Kafka/KafkaProducerState.h>
+#include <Server/Kafka/KafkaTable.h>
 #include <Storages/Kafka/Clients/Protocol/Records.h>
 
 #include <chrono>

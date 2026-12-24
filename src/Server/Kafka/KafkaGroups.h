@@ -2,7 +2,7 @@
 
 #include <Common/MapWithMemoryTracking.h>
 #include <Core/BackgroundSchedulePoolTaskHolder.h>
-#include <Server/KafkaTable.h>
+#include <Server/Kafka/KafkaTable.h>
 #include <Storages/Kafka/Clients/Protocol/Messages/APIVersions.h>
 #include <Storages/Kafka/Clients/Protocol/RequestHeader.h>
 

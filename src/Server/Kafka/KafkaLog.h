@@ -4,7 +4,7 @@
 #include <Common/SetWithMemoryTracking.h>
 #include <Common/StringWithMemoryTracking.h>
 #include <Common/ThreadPool.h>
-#include <Server/KafkaTable.h>
+#include <Server/Kafka/KafkaTable.h>
 
 #include <boost/noncopyable.hpp>
 
@@ -102,6 +102,8 @@ public:
 
     /// Exact bounds. Reads the history of the partition on the first call.
     Bounds bounds(Session & session, const KafkaKey & key, Clock::time_point since);
+    /// A position before all records that were not removed before `since`. Not the exact one of this partition, but it takes no query.
+    Int64 currentStart(Session & session, const KafkaKey & key, Clock::time_point since);
     /// A position after all records that this replica has, and before all later ones. Does not read the history, so it can be higher
     /// than the end of the bounds.
     Int64 currentEnd(Session & session, const KafkaKey & key);
@@ -178,10 +180,11 @@ private:
     /// Where the next record of an empty bucket goes at the earliest. Requires the mutex.
     Int64 nextBlock(const String & bucket) const;
     /// Requires the mutex. Looks at a limited number of partitions.
-    void forgetIdlePartitions(size_t count);
+    void forgetIdlePartitions();
     void append(const String & bucket, Int64 done, KeyedBatches batches);
     void reset();
     void wakeAll();
+    /// The reference is valid until the next call.
     Partition & getPartition(const KafkaKey & key, const String & bucket);
     /// Returns the generation of the state.
     UInt64 checkReadable(Session & session);

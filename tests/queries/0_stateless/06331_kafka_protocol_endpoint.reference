@@ -1,0 +1,8 @@
+from a client and from SQL
+client	1000	1000	0	999
+sql	1000	1000	1000	1999
+every offset once	1
+the same records in the table	2000
+a wrong password
+Authentication failed
+0

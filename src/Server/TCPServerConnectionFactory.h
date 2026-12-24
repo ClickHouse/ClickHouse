@@ -28,6 +28,7 @@ public:
 
     /// The server does not accept connections anymore, the existing ones may still be running. The factory must finish its own
     /// background work here, because the tables can be shut down before the factory is destroyed.
+    /// It must not throw.
     virtual void onServerStop() {}
 
     Poco::Net::TCPServerConnection * createConnection(const Poco::Net::StreamSocket & socket, TCPServer & tcp_server)

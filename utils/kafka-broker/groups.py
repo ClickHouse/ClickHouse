@@ -197,6 +197,13 @@ def committed_offsets_survive_everything(c):
         assert eventually(lambda: Member(owner(c, "g", r.host).host, "g").committed() == expected, "the offsets", timeout=30)
 
 
+@test(partitions=1000, topics="guild-*,orders")
+def all_offsets_of_a_group_include_topics_of_a_pattern(c):
+    m = Member(owner(c, "g").host, "g")
+    assert m.commit({5: 50, 999: 9}, topic="guild-7:x") == {5: 0, 999: 0} and m.commit({1: 10}) == {1: 0}
+    assert m.committed(topic="guild-7:x") == {5: (50, ""), 999: (9, "")} and m.committed() == {1: (10, "")}
+
+
 @test()
 def members_share_the_work(c):
     leader, follower = pair(c, "g")
