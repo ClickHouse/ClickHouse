@@ -169,6 +169,7 @@ namespace Net
         void setSendCheck(std::function<void()> check);
         /// Sets a check that HTTPClientSession::sendRequestHeaders calls right before
         /// the request is written. An exception from it refuses the request.
+        /// If the write fails, the session does not resend the request over a new connection.
 
         const std::function<void()> & getSendCheck() const;
         /// Returns the check set by setSendCheck(), empty if none.

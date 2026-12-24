@@ -313,7 +313,11 @@ HTTPClientSession::BodyInfo HTTPClientSession::sendRequestHeaders(HTTPRequest& r
 		first_byte_watch.restart();
 
 		if (const auto & check = request.getSendCheck())
+		{
 			check();
+			/// `write` would resend the header over a new connection without the check: the caller retries instead.
+			_reconnect = false;
+		}
 
 		std::string header;
 		request.write(header);
