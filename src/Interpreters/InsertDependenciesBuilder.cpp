@@ -22,6 +22,7 @@
 #include <Storages/StorageProxy.h>
 #include <Storages/StorageValues.h>
 
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeEnum.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <Interpreters/ProcessList.h>
@@ -34,7 +35,7 @@
 #include <Interpreters/QueryViewsLog.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/InsertDeduplication.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <Interpreters/StorageIDMaybeEmpty.h>
 #include <Interpreters/Context.h>
 #include <Processors/Sinks/SinkToStorage.h>
@@ -52,9 +53,6 @@
 #include <Processors/Chunk.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTInsertQuery.h>
-#include <Parsers/ASTConstraintDeclaration.h>
-#include <Parsers/ASTLiteral.h>
-#include <Parsers/ASTIdentifier.h>
 #include <Formats/FormatFactory.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
 #include <QueryPipeline/QueryPlanResourceHolder.h>
@@ -126,6 +124,7 @@ namespace Setting
     extern const SettingsBool use_concurrency_control;
     extern const SettingsMilliseconds log_queries_min_query_duration_ms;
     extern const SettingsLogQueriesType log_queries_min_type;
+    extern const SettingsBool log_query_settings;
     extern const SettingsBool log_query_views;
     extern const SettingsBool log_queries;
     extern const SettingsUInt64 log_queries_cut_to_length;
@@ -139,7 +138,6 @@ namespace Setting
 
 namespace MergeTreeSetting
 {
-    extern const MergeTreeSettingsBool add_implicit_sign_column_constraint_for_collapsing_engine;
     extern const MergeTreeSettingsBool share_nested_offsets;
     extern const MergeTreeSettingsUInt64 non_replicated_deduplication_window;
     extern const MergeTreeSettingsUInt64 replicated_deduplication_window;
@@ -217,7 +215,7 @@ class ViewErrorsRegistry
             if (is_set.test_and_set())
                 return false;
 
-            value = value_;
+            value = std::move(value_);
             return true;
         }
         [[nodiscard]] bool isSet() const
@@ -515,37 +513,6 @@ private:
 };
 
 
-static DB::ConstraintsDescription buildConstraints(StorageMetadataPtr metadata, StoragePtr storage)
-{
-    auto constraints = metadata->getConstraints();
-
-    auto storage_merge_tree = castStorage<MergeTreeData>(storage, DeferredTable::Load);
-    if (storage_merge_tree
-        && (storage_merge_tree->merging_params.mode == MergeTreeData::MergingParams::Collapsing
-            || storage_merge_tree->merging_params.mode == MergeTreeData::MergingParams::VersionedCollapsing)
-        && (*storage_merge_tree->getSettings())[MergeTreeSetting::add_implicit_sign_column_constraint_for_collapsing_engine])
-    {
-        auto sign_column_check_constraint = make_intrusive<ASTConstraintDeclaration>();
-        sign_column_check_constraint->name = "_implicit_sign_column_constraint";
-        sign_column_check_constraint->type = ASTConstraintDeclaration::Type::CHECK;
-
-        Array valid_values_array;
-        valid_values_array.emplace_back(-1);
-        valid_values_array.emplace_back(1);
-
-        auto valid_values_ast = make_intrusive<ASTLiteral>(std::move(valid_values_array));
-        auto sign_column_ast = make_intrusive<ASTIdentifier>(storage_merge_tree->merging_params.sign_column);
-        sign_column_check_constraint->set(sign_column_check_constraint->expr, makeASTOperator("in", std::move(sign_column_ast), std::move(valid_values_ast)));
-
-        auto constraints_ast = constraints.getConstraints();
-        constraints_ast.push_back(std::move(sign_column_check_constraint));
-        constraints = ConstraintsDescription(constraints_ast);
-    }
-
-    return constraints;
-}
-
-
 /// Returns the names from `supplied` that `target` stores. The other ones are dropped silently by the conversion in
 /// front of the target (see `allow_materialized_view_with_bad_select`), and an ALIAS column has no storage.
 static Names columnsStoredBy(const ColumnsDescription & target, const Names & supplied)
@@ -573,15 +540,15 @@ public:
         ContextMutablePtr query_context_,
         bool async_insert_,
         bool deduplicate_blocks_in_view_)
-        : ExceptionKeepingTransform(input_header, output_header)
+        : ExceptionKeepingTransform(std::move(input_header), std::move(output_header))
         , select_query(select_query_)
-        , source_id(source_id_)
+        , source_id(std::move(source_id_))
         , source_metadata(source_metadata_)
         , source_storage(source_storage_)
-        , view_id(view_id_)
+        , view_id(std::move(view_id_))
         , view_metadata(view_metadata_)
         , view_storage(view_storage_)
-        , inner_id(inner_id_)
+        , inner_id(std::move(inner_id_))
         , inner_metadata(inner_metadata_)
         , inner_storage(inner_storage_)
         , context(context_)
@@ -1175,7 +1142,7 @@ InsertDependenciesBuilder::InsertDependenciesBuilder(
 
     /// An `Alias` reports only its target's `supportsParallelInsert`, but each of its sinks runs a separate
     /// nested `INSERT` that also writes the target's dependent views, so check the destinations hidden there.
-    auto all_sinks_support_parallel_insert = std::ranges::all_of(storages, [&] (auto storage)
+    auto all_sinks_support_parallel_insert = std::ranges::all_of(storages, [&] (const auto & storage)
     {
         return isView(storage.first)
             || (storage.second->supportsParallelInsert()
@@ -1598,6 +1565,10 @@ std::pair<ContextPtr, ContextPtr> InsertDependenciesBuilder::createSelectInsertC
 
     auto insert_context = Context::createCopy(select_context);
     insert_context->setQueryAccessInfo(parent_select_context->getQueryAccessInfoPtr());
+    if (dynamic_cast<StorageMaterializedView *>(storages.at(current).get()))
+        insert_context->setInsertSource(InsertSource::MaterializedView);
+    else
+        insert_context->setInsertSource(std::nullopt);
     if (!deduplicate_blocks_in_dependent_materialized_views)
         insert_context->setSetting("insert_deduplicate", Field{false});
 
@@ -1617,7 +1588,7 @@ String InsertDependenciesBuilder::debugTree() const
     WriteBufferFromOwnString output_buffer;
 
     DependencyPath path;
-    std::function<void(StorageIDMaybeEmpty)> visit = [&](StorageIDMaybeEmpty id)
+    std::function<void(StorageIDMaybeEmpty)> visit = [&](const StorageIDMaybeEmpty & id)
     {
         path.pushBack(id);
         SCOPE_EXIT({
@@ -1691,7 +1662,13 @@ bool InsertDependenciesBuilder::observePath(const DependencyPath & path)
     const auto & parent = path.parent(1);
     const auto & current = path.current();
 
-    auto storage = current == init_table_id ? init_storage : resolveStorageProxyLoading(DatabaseCatalog::instance().tryGetTable(current, init_context));
+    /// The target of a view is resolved by the same identity as the `INSERT` check on it below: the definer
+    /// of a `SQL SECURITY DEFINER` view, and nobody (no check) for `NONE` and for a view without `SQL SECURITY`.
+    ContextPtr resolve_context = init_context;
+    if (current != init_table_id && isView(parent))
+        resolve_context = metadata_snapshots.at(parent)->sql_security_type ? insert_contexts.at(parent) : init_context->getGlobalContext();
+
+    auto storage = current == init_table_id ? init_storage : resolveStorageProxyLoading(DatabaseCatalog::instance().tryGetTable(current, resolve_context));
     auto lock = storage ? storage->tryLockForShare(init_context->getInitialQueryId(), init_context->getSettingsRef()[Setting::lock_acquire_timeout]) : nullptr;
     if (!lock)
     {
@@ -1730,8 +1707,9 @@ bool InsertDependenciesBuilder::observePath(const DependencyPath & path)
     if (current != init_table_id && !storage->isView() && !metadata_snapshots.contains(current))
         storage->updateExternalDynamicMetadataIfExists(insert_contexts.at(parent));
 
-    auto metadata = storage->getInMemoryMetadataPtr(init_context, false);
     auto * materialized_view = dynamic_cast<StorageMaterializedView *>(storage.get());
+    /// The override of a materialized view also looks up its target, with no access check, only to copy its virtual columns.
+    auto metadata = materialized_view ? storage->IStorage::getInMemoryMetadataPtr(init_context, false) : storage->getInMemoryMetadataPtr(init_context, false);
 
     if (materialized_view && current != init_table_id)
     {
@@ -1891,7 +1869,7 @@ void InsertDependenciesBuilder::collectAllDependencies()
 {
     DependencyPath path;
 
-    std::function<void(StorageIDMaybeEmpty)> expand = [&] (StorageIDMaybeEmpty id)
+    std::function<void(StorageIDMaybeEmpty)> expand = [&] (const StorageIDMaybeEmpty & id)
     {
         path.pushBack(id);
         SCOPE_EXIT({
@@ -1955,7 +1933,7 @@ void InsertDependenciesBuilder::collectAllDependencies()
 }
 
 
-Chain InsertDependenciesBuilder::createSelect(StorageIDMaybeEmpty view_id) const
+Chain InsertDependenciesBuilder::createSelect(const StorageIDMaybeEmpty & view_id) const
 {
     chassert(view_id != init_table_id);
 
@@ -1975,7 +1953,11 @@ Chain InsertDependenciesBuilder::createSelect(StorageIDMaybeEmpty view_id) const
     }
 
 
-    auto counting = std::make_shared<CountingTransform>(output_header, insert_context->getQuota(), insert_context->getNormalizedQueryHash());
+    auto counting = std::make_shared<CountingTransform>(
+        output_header,
+        insert_context->getInsertSource(),
+        insert_context->getQuota(),
+        insert_context->getNormalizedQueryHash());
     counting->setProcessListElement(insert_context->getProcessListElement());
     counting->setProgressCallback(insert_context->getProgressCallback());
     counting->setRuntimeData(thread_groups.at(view_id));
@@ -2026,7 +2008,7 @@ Chain InsertDependenciesBuilder::createSelect(StorageIDMaybeEmpty view_id) const
 }
 
 
-Chain InsertDependenciesBuilder::createPreSink(StorageIDMaybeEmpty view_id) const
+Chain InsertDependenciesBuilder::createPreSink(const StorageIDMaybeEmpty & view_id) const
 {
     chassert(!skip_destination_table);
     chassert(view_id == root_view);
@@ -2066,7 +2048,8 @@ Chain InsertDependenciesBuilder::createPreSink(StorageIDMaybeEmpty view_id) cons
         auto type = description->type;
         if (isNullableOrLowCardinalityNullable(column.type) && !isNullableOrLowCardinalityNullable(type))
         {
-            type = makeNullableOrLowCardinalityNullableSafe(type);
+            /// `SimpleAggregateFunction` cannot be inside `Nullable`, so the NULL-carrying type uses its storage type.
+            type = makeNullableOrLowCardinalityNullableSafe(removeSimpleAggregateFunction(type, column.type));
             nulls_from_source_only[i] = true;
         }
         column = ColumnWithTypeAndName(type, column.name);
@@ -2134,7 +2117,7 @@ Chain InsertDependenciesBuilder::createPreSink(StorageIDMaybeEmpty view_id) cons
 }
 
 
-Chain InsertDependenciesBuilder::createSink(StorageIDMaybeEmpty view_id) const
+Chain InsertDependenciesBuilder::createSink(const StorageIDMaybeEmpty & view_id) const
 {
     /// view_id is empty for a direct INSERT into the table, non-empty when the table is a materialized
     /// view target. In the latter case the plain storage error names only the target, so add the view.
@@ -2154,7 +2137,7 @@ Chain InsertDependenciesBuilder::createSink(StorageIDMaybeEmpty view_id) const
 }
 
 
-Chain InsertDependenciesBuilder::createSinkImpl(StorageIDMaybeEmpty view_id) const
+Chain InsertDependenciesBuilder::createSinkImpl(const StorageIDMaybeEmpty & view_id) const
 {
     const auto & inner_table_id = inner_tables.at(view_id);
     const auto & inner_storage = storages.at(inner_table_id);
@@ -2184,7 +2167,7 @@ Chain InsertDependenciesBuilder::createSinkImpl(StorageIDMaybeEmpty view_id) con
     if (!inner_storage->supportsSparseSerialization())
         result.addSink(std::make_shared<RemovingSparseTransform>(header));
 
-    auto constraints = buildConstraints(inner_metadata, inner_storage);
+    auto constraints = inner_metadata->getConstraints();
     if (!constraints.empty())
         result.addSink(std::make_shared<CheckConstraintsTransform>(inner_table_id, header, constraints, insert_context));
 
@@ -2216,7 +2199,7 @@ Chain InsertDependenciesBuilder::createSinkImpl(StorageIDMaybeEmpty view_id) con
 }
 
 
-Chain InsertDependenciesBuilder::createPostSink(StorageIDMaybeEmpty view_id) const
+Chain InsertDependenciesBuilder::createPostSink(const StorageIDMaybeEmpty & view_id) const
 {
     const auto & dependent_views_ids = dependent_views.at(view_id);
     if (dependent_views_ids.empty())
@@ -2279,7 +2262,7 @@ Chain InsertDependenciesBuilder::createPostSink(StorageIDMaybeEmpty view_id) con
 }
 
 
-static String getCleanQueryAst(const ASTPtr q, ContextPtr context)
+static String getCleanQueryAst(const ASTPtr & q, ContextPtr context)
 {
     if (!q)
         return {};
@@ -2297,7 +2280,7 @@ static String getCleanQueryAst(const ASTPtr q, ContextPtr context)
 
 /// A half-built view can reach the log with its query stored but not its context. The context
 /// only supplies the log cut-off, so the init one stands in for a missing one.
-String InsertDependenciesBuilder::getViewQueryForLog(StorageID view_id) const
+String InsertDependenciesBuilder::getViewQueryForLog(const StorageID & view_id) const
 {
     auto query_it = select_queries.find(view_id);
     if (query_it == select_queries.end())
@@ -2367,7 +2350,13 @@ void InsertDependenciesBuilder::logQueryView(StorageID view_id, std::exception_p
             element.written_bytes = profile_counters[ProfileEvents::InsertedBytes];
 
             if (settings[Setting::log_profile_events] != 0)
-                element.profile_counters = std::move(profile_counters);
+                element.profile_counters.emplace(profile_counters);
+
+            if (settings[Setting::log_query_settings])
+            {
+                if (auto it = insert_contexts.find(view_id); it != insert_contexts.end())
+                    element.view_settings = it->second->getSettingsRef().changedToPackedString();
+            }
 
             element.status = event_status;
             element.exception_code = 0;
@@ -2411,7 +2400,7 @@ String InsertDependenciesBuilder::DependencyPath::debugInfo() const
 }
 
 
-QueryViewsLogElement::ViewStatus InsertDependenciesBuilder::getQueryViewStatus(std::exception_ptr exception, bool before_start)
+QueryViewsLogElement::ViewStatus InsertDependenciesBuilder::getQueryViewStatus(const std::exception_ptr & exception, bool before_start)
 {
     if (before_start)
         return QueryViewsLogElement::ViewStatus::EXCEPTION_BEFORE_START;
@@ -2450,7 +2439,7 @@ StorageIDMaybeEmpty InsertDependenciesBuilder::DependencyPath::parent(size_t inh
 }
 
 
-bool InsertDependenciesBuilder::isView(StorageIDMaybeEmpty id) const
+bool InsertDependenciesBuilder::isView(const StorageIDMaybeEmpty & id) const
 {
     return inner_tables.contains(id);
 }

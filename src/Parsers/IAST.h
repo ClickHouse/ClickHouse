@@ -11,6 +11,7 @@
 #include <base/types.h>
 
 #include <atomic>
+#include <bit>
 #include <set>
 #include <string_view>
 #include <Common/SetWithMemoryTracking.h>
@@ -21,6 +22,8 @@ namespace Poco::JSON { class Object; }
 
 namespace DB
 {
+
+class HiddenSecretsCollector;
 
 namespace ErrorCodes
 {
@@ -55,9 +58,10 @@ private:
 
 public:
 
-    /// Bit 31 of `flags_storage` is reserved for the `parenthesized` flag — see accessors below.
+    /// Bit 31 (bit 0 on big endian) of `flags_storage` is reserved for the `parenthesized` flag — see accessors below.
     /// Derived `BitfieldStruct` definitions must keep `RESERVED_BITS <= 31`.
-    static constexpr UInt32 PARENTHESIZED_BIT_MASK = UInt32{1} << 31;
+    static constexpr UInt32 PARENTHESIZED_BIT_NUM = std::endian::native == std::endian::big ? 0 : 31;
+    static constexpr UInt32 PARENTHESIZED_BIT_MASK = UInt32{1} << PARENTHESIZED_BIT_NUM;
 
     /// If the element has extra parentheses around it, e.g., in "a + (b)", b has extra parentheses.
     bool isParenthesized() const { return (flags_storage & PARENTHESIZED_BIT_MASK) != 0; }
@@ -136,6 +140,10 @@ public:
 
     /** Get the alias, if any, or an empty string if it does not exist, or if the element does not support aliases. */
     virtual String tryGetAlias() const { return String(); }
+
+    /// Whether the node carries an alias in any form, including one given as a query parameter
+    /// (`AS {name:Identifier}`), which `tryGetAlias` cannot report until the parameter is resolved.
+    virtual bool hasAlias() const { return !tryGetAlias().empty(); }
 
     /** Set the alias. */
     virtual void setAlias(const String & to)
@@ -374,6 +382,8 @@ public:
         /// (the `parenthesized` flag), so that `(a)` and `a` produce the same text. Used to store
         /// and to compare table definition expressions - see `formatIgnoringRedundantParentheses`.
         bool ignore_redundant_parentheses = false;
+        /// With `show_secrets` off, the values that are hidden are recorded there.
+        HiddenSecretsCollector * hidden_secrets = nullptr;
 
         explicit FormatSettings(
             bool one_line_,
@@ -418,7 +428,6 @@ public:
         const IAST * current_function = nullptr;  /// Pointer to the function whose arguments are being formatted
         bool parent_has_trailing_settings = false; /// A parent ASTQueryWithOutput will append SETTINGS after this node's output.
         bool has_trailing_output_options = false; /// A parent ASTQueryWithOutput has trailing output options (SETTINGS, FORMAT, INTO OUTFILE).
-        bool disable_from_first_syntax = false; /// Disable FROM-first syntax for SELECTs inside INSERT (to avoid parsing ambiguity).
         /// Set by a parent formatter that has explicitly emitted `(` around this child to indicate
         /// that the child should not emit its own `parenthesized` parens (which would duplicate the parent's).
         /// Consumed (cleared) by `IAST::format` so it only applies one level deep.
