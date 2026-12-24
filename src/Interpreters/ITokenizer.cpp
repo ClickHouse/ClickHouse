@@ -16,9 +16,7 @@
 #include <limits>
 
 #if USE_ICU
-#  include <unicode/ubrk.h>
-#  include <unicode/utext.h>
-#  include <unicode/utypes.h>
+#  include <Common/ICUBreakIterator.h>
 
 /// ICU renames its entry points via self-referential macros (e.g. `u_errorName` expands to
 /// `U_ICU_ENTRY_POINT_RENAME(u_errorName)`), which trips `-Wdisabled-macro-expansion`.
@@ -1245,60 +1243,6 @@ void ChineseTokenizer::substringToTokens(const char *, size_t, VectorWithMemoryT
 
 
 #if USE_ICU
-namespace
-{
-
-using UBreakIteratorPtr = std::unique_ptr<UBreakIterator, decltype(&ubrk_close)>;
-
-/// A word break iterator is stateful and not thread-safe, while tokenizers are shared as `const`
-/// pointers across threads. Keeping one iterator per (thread, locale) makes the tokenizer itself
-/// stateless (it only stores the locale) and avoids re-creating the iterator for every string.
-UBreakIterator * getThreadLocalIcuWordIterator(const String & locale)
-{
-    static constexpr size_t max_cached_iterators = 32;
-    thread_local std::unordered_map<String, UBreakIteratorPtr> iterators;
-
-    auto it = iterators.find(locale);
-    if (it == iterators.end())
-    {
-        /// Coarse bound: the locale comes from user SQL, so cap per-thread state. Cleared entries are
-        /// lazily re-created on their next use.
-        if (iterators.size() >= max_cached_iterators)
-            iterators.clear();
-
-        UErrorCode status = U_ZERO_ERROR;
-        UBreakIteratorPtr iterator(ubrk_open(UBRK_WORD, locale.c_str(), nullptr, 0, &status), &ubrk_close);
-
-        if (U_FAILURE(status))
-            throw Exception(
-                ErrorCodes::BAD_ARGUMENTS,
-                "Cannot create ICU word break iterator for locale '{}': {}",
-                locale, u_errorName(status));
-
-        it = iterators.emplace(locale, std::move(iterator)).first;
-    }
-
-    return it->second.get();
-}
-
-/// Holds the UTF-8 `UText` currently bound to the thread-local break iterator.
-struct IcuTextBinding
-{
-    UText * utext = nullptr;
-    const char * data = nullptr;
-    const UBreakIterator * iterator = nullptr;
-
-    ~IcuTextBinding()
-    {
-        if (utext)
-            utext_close(utext);
-    }
-};
-
-}
-#endif
-
-#if USE_ICU
 String IcuTokenizer::getDescription() const
 {
     return fmt::format("icu({})", quoteString(locale));
@@ -1311,40 +1255,18 @@ bool IcuTokenizer::nextInString(
     size_t & __restrict token_start,
     size_t & __restrict token_length) const
 {
-    /// ICU break iteration exposes only 32-bit offsets, so a value past INT32_MAX would silently
-    /// stop tokenizing at 2 GiB. Reject it explicitly instead of returning truncated results.
-    if (length > static_cast<size_t>(std::numeric_limits<int32_t>::max()))
-        throw Exception(
-            ErrorCodes::TOO_LARGE_STRING_SIZE,
-            "The 'icu' tokenizer cannot process values larger than {} bytes",
-            std::numeric_limits<int32_t>::max());
+    auto & iterator = ICUBreakIterator::get(UBRK_WORD, locale);
 
-    UBreakIterator * iterator = getThreadLocalIcuWordIterator(locale);
-
-    /// The iterator's text is (re)bound at the start of each new string (`pos == 0`); afterwards
-    /// `nextInString` is called repeatedly with an increasing `pos` until the string is exhausted.
-    thread_local IcuTextBinding binding;
-
-    if (pos == 0 || data != binding.data || iterator != binding.iterator)
-    {
-        UErrorCode status = U_ZERO_ERROR;
-        binding.utext = utext_openUTF8(binding.utext, data, static_cast<int64_t>(length), &status);
-        if (U_FAILURE(status))
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot open ICU UTF-8 text: {}", u_errorName(status));
-
-        ubrk_setUText(iterator, binding.utext, &status);
-        if (U_FAILURE(status))
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot set ICU break iterator text: {}", u_errorName(status));
-
-        binding.data = data;
-        binding.iterator = iterator;
-    }
+    /// The text is bound at the start of each string (`pos == 0`); afterwards `nextInString` is called with an
+    /// increasing `pos` until the string is exhausted.
+    if (pos == 0 || !iterator.hasText(data))
+        iterator.setText(data, length);
 
     auto start = static_cast<int32_t>(pos);
     int32_t end = 0;
-    while ((end = ubrk_following(iterator, start)) != UBRK_DONE)
+    while ((end = iterator.following(start)) != UBRK_DONE)
     {
-        if (ubrk_getRuleStatus(iterator) >= UBRK_WORD_NONE_LIMIT)
+        if (iterator.ruleStatus() >= UBRK_WORD_NONE_LIMIT)
         {
             token_start = static_cast<size_t>(start);
             token_length = static_cast<size_t>(end - start);

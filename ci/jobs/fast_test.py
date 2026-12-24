@@ -84,6 +84,10 @@ def clone_submodules():
         "contrib/flatbuffers",
         "contrib/snappy",
         "contrib/crc32c",
+        # The widths of characters in terminals (`visibleWidth`, the `Pretty` formats) come from the Unicode
+        # properties of ICU.
+        "contrib/icu",
+        "contrib/icudata",
     ]
 
     res = Shell.check("git submodule sync", verbose=True, strict=True)
@@ -320,7 +324,7 @@ def main():
                 -DBUILD_STRIPPED_BINARY=1 \
                 -DENABLE_CLICKHOUSE_SELF_EXTRACTING=1 \
                 -DENABLE_JEMALLOC=1 -DENABLE_LIBURING=1 -DENABLE_SILK=0 -DENABLE_YAML_CPP=1 -DENABLE_RUST=1 \
-                -DENABLE_PARQUET=1 -DENABLE_EMBEDDED_CA_CERTIFICATES=0 \
+                -DENABLE_PARQUET=1 -DENABLE_ICU=1 -DENABLE_EMBEDDED_CA_CERTIFICATES=0 \
                 -B {build_dir_normalized}",
                 workdir=repo_path_normalized,
             )

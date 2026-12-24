@@ -2,14 +2,38 @@
 #include <Common/StringUtils.h>
 #include <Poco/UTF8Encoding.h>
 
-#include <widechar_width.h>
+#include "config.h"
+
+#if USE_ICU
+#    include <Common/Exception.h>
+#    include <Common/ICUBreakIterator.h>
+#    include <Common/ServerOwnedMemory.h>
+#    include <Common/VectorWithMemoryTracking.h>
+#    include <unicode/uchar.h>
+#    include <unicode/ucptrie.h>
+#    include <unicode/umutablecptrie.h>
+#    include <unicode/uset.h>
+#    include <unicode/utf8.h>
+#endif
+
 #include <algorithm>
 #include <bit>
 #include <cstring>
+#include <optional>
 #include <type_traits>
+#include <utility>
 
 namespace DB
 {
+
+#if USE_ICU
+namespace ErrorCodes
+{
+    extern const int CANNOT_ALLOCATE_MEMORY;
+    extern const int LOGICAL_ERROR;
+}
+#endif
+
 namespace UTF8
 {
 
@@ -78,95 +102,261 @@ struct UTF8Decoder
 namespace
 {
 
-/// The terminal columns of a `widechar_wcwidth` result, as in terminals with Unicode 9 or newer widths: most emoji take two.
-size_t terminalWidth(int width)
+constexpr UInt32 variation_selector_16 = 0xFE0F;
+
+/// A code point that the variation selector 16 makes a keycap emoji.
+bool isKeycapBase(UInt32 code_point)
 {
-    switch (width)
-    {
-        case widechar_nonprint:
-        case widechar_combining:
-        case widechar_unassigned:
-        case widechar_non_character:
-            return 0;
-        case widechar_ambiguous:
-        case widechar_private_use:
-            return 1;
-        case widechar_widened_in_9:
-            return 2;
-        default:
-            return static_cast<size_t>(width);
-    }
+    return code_point == '#' || code_point == '*' || (code_point >= '0' && code_point <= '9');
 }
 
-/// The width of a code point and the interval of code points around it that have the same width,
-/// so that the next code point of the same script usually needs no binary search over the tables.
-struct CodePointWidthCache
-{
-    UInt32 lo = 1;
-    UInt32 hi = 0;
-    size_t width = 0;
+#if USE_ICU
 
-    size_t get(UInt32 code_point)
+/// The properties of a code point, one byte of a table built from ICU at the first use.
+constexpr UInt8 WIDTH = 3;
+constexpr UInt8 JOINS_NOTHING = 4;      /// `Grapheme_Cluster_Break=Other`: joins no code point before or after it.
+constexpr UInt8 BREAKS_BEFORE = 8;      /// `Grapheme_Cluster_Break=Control`, `CR` or `LF`: a character always ends before it.
+constexpr UInt8 PICTOGRAPHIC = 16;
+constexpr UInt8 REGIONAL_INDICATOR = 32;
+constexpr UInt8 PRIVATE_USE = 64;
+
+/// The width is that of `widechar_wcwidth` of https://github.com/ridiculousfish/widecharwidth with Unicode 9 widths
+/// (most emoji take two columns), except that a regional indicator takes one, as a half of a flag.
+UInt8 computeProperties(UChar32 code_point)
+{
+    UInt8 width = 1;
+    const auto category = u_charType(code_point);
+    const auto hangul = u_getIntPropertyValue(code_point, UCHAR_HANGUL_SYLLABLE_TYPE);
+    const auto east_asian_width = u_getIntPropertyValue(code_point, UCHAR_EAST_ASIAN_WIDTH);
+    if (category == U_PRIVATE_USE_CHAR)
+        width = 1;
+    else if (category == U_CONTROL_CHAR || category == U_FORMAT_CHAR || category == U_LINE_SEPARATOR || category == U_PARAGRAPH_SEPARATOR
+        || category == U_SURROGATE || category == U_NON_SPACING_MARK || category == U_ENCLOSING_MARK
+        || category == U_COMBINING_SPACING_MARK || u_hasBinaryProperty(code_point, UCHAR_NONCHARACTER_CODE_POINT)
+        || hangul == U_HST_VOWEL_JAMO || hangul == U_HST_TRAILING_JAMO)
+        width = 0;
+    else if (east_asian_width == U_EA_WIDE || east_asian_width == U_EA_FULLWIDTH)
+        width = 2;
+    else if (category == U_UNASSIGNED)
+        width = 0;
+    else if (u_hasBinaryProperty(code_point, UCHAR_EMOJI_PRESENTATION) && !u_hasBinaryProperty(code_point, UCHAR_REGIONAL_INDICATOR))
+        width = 2;
+
+    const auto grapheme = u_getIntPropertyValue(code_point, UCHAR_GRAPHEME_CLUSTER_BREAK);
+    UInt8 bits = width;
+    if (grapheme == U_GCB_OTHER)
+        bits |= JOINS_NOTHING;
+    if (grapheme == U_GCB_CONTROL || grapheme == U_GCB_CR || grapheme == U_GCB_LF)
+        bits |= BREAKS_BEFORE;
+    if (u_hasBinaryProperty(code_point, UCHAR_EXTENDED_PICTOGRAPHIC))
+        bits |= PICTOGRAPHIC;
+    if (u_hasBinaryProperty(code_point, UCHAR_REGIONAL_INDICATOR))
+        bits |= REGIONAL_INDICATOR;
+    if (category == U_PRIVATE_USE_CHAR)
+        bits |= PRIVATE_USE;
+    return bits;
+}
+
+/// `computeProperties` of every code point, computed once per range where all the properties that it reads are the same.
+const UCPTrie * buildPropertiesTrie()
+{
+    static constexpr UProperty enumerated_properties[]
+        = {UCHAR_GENERAL_CATEGORY, UCHAR_EAST_ASIAN_WIDTH, UCHAR_HANGUL_SYLLABLE_TYPE, UCHAR_GRAPHEME_CLUSTER_BREAK};
+    static constexpr UProperty binary_properties[]
+        = {UCHAR_NONCHARACTER_CODE_POINT, UCHAR_EMOJI_PRESENTATION, UCHAR_REGIONAL_INDICATOR, UCHAR_EXTENDED_PICTOGRAPHIC};
+
+    UErrorCode status = U_ZERO_ERROR;
+    VectorWithMemoryTracking<UChar32> boundaries{0};
+    for (const UProperty property : enumerated_properties)
     {
-        if (code_point < lo || code_point > hi)
-            lookUp(code_point);
-        return width;
+        const UCPMap * map = u_getIntPropertyMap(property, &status);
+        for (UChar32 start = 0; U_SUCCESS(status) && start <= UCHAR_MAX_VALUE;)
+            boundaries.push_back(start = ucpmap_getRange(map, start, UCPMAP_RANGE_NORMAL, 0, nullptr, nullptr, nullptr) + 1);
+    }
+    for (const UProperty property : binary_properties)
+    {
+        const USet * set = u_getBinaryPropertySet(property, &status);
+        for (int32_t i = 0; U_SUCCESS(status) && i < uset_getRangeCount(set); ++i)
+        {
+            UChar32 first = 0;
+            UChar32 last = 0;
+            uset_getItem(set, i, &first, &last, nullptr, 0, &status);
+            boundaries.push_back(first);
+            boundaries.push_back(last + 1);
+        }
+    }
+    std::ranges::sort(boundaries);
+    boundaries.erase(std::unique(boundaries.begin(), boundaries.end()), boundaries.end());
+
+    UMutableCPTrie * builder = umutablecptrie_open(0, 0, &status);
+    for (size_t i = 0; U_SUCCESS(status) && i + 1 < boundaries.size(); ++i)
+        umutablecptrie_setRange(builder, boundaries[i], boundaries[i + 1] - 1, computeProperties(boundaries[i]), &status);
+    const UCPTrie * trie = umutablecptrie_buildImmutable(builder, UCPTRIE_TYPE_FAST, UCPTRIE_VALUE_BITS_8, &status);
+    umutablecptrie_close(builder);
+    if (U_FAILURE(status))
+        throw Exception(
+            status == U_MEMORY_ALLOCATION_ERROR ? ErrorCodes::CANNOT_ALLOCATE_MEMORY : ErrorCodes::LOGICAL_ERROR,
+            "Cannot build the table of the properties of code points: {}", u_errorName(status));
+    return trie;
+}
+
+ALWAYS_INLINE UInt8 getProperties(UInt32 code_point)
+{
+    static const UCPTrie * const trie = []
+    {
+        /// Lives as long as the process, not the query that first needs it.
+        ServerOwnedMemoryScope not_charged_to_the_query;
+        return buildPropertiesTrie();
+    }();
+    return UCPTRIE_FAST_GET(trie, UCPTRIE_8, static_cast<UChar32>(code_point));
+}
+
+size_t widthOfCodePoint(UInt32 code_point) { return getProperties(code_point) & WIDTH; }
+bool isPrivateUse(UInt32 code_point) { return getProperties(code_point) & PRIVATE_USE; }
+bool isPictographic(UInt32 code_point) { return getProperties(code_point) & PICTOGRAPHIC; }
+bool isRegionalIndicator(UInt32 code_point) { return getProperties(code_point) & REGIONAL_INDICATOR; }
+
+size_t widthOfCharacter(const UInt8 * begin, const UInt8 * end);
+
+/// The characters (extended grapheme clusters of UAX #29) of a text.
+class CharacterBreaks
+{
+public:
+    CharacterBreaks(const UInt8 * data_, size_t size_) : data(data_), size(size_) {}
+
+    /// The end of the character that starts at `pos`, and its columns.
+    ALWAYS_INLINE size_t next(size_t pos, size_t & width)
+    {
+        /// Most text is of code points that join no other, so a character ends without ICU. The code point after it is
+        /// kept for the next call.
+        const CodePoint current = pos == lookahead.begin ? lookahead : decode(pos);
+        /// A control is a character of its own, except CR LF.
+        if ((current.properties & BREAKS_BEFORE) && !(current.code_point == '\r' && current.end < size && data[current.end] == '\n'))
+        {
+            width = current.properties & WIDTH;
+            return current.end;
+        }
+        if (current.properties & JOINS_NOTHING)
+        {
+            lookahead = current.end < size ? decode(current.end) : CodePoint{};
+            if (current.end == size || (lookahead.properties & (JOINS_NOTHING | BREAKS_BEFORE)))
+            {
+                width = current.properties & WIDTH;
+                return current.end;
+            }
+        }
+
+        if (!iterator)
+        {
+            iterator = &ICUBreakIterator::get(UBRK_CHARACTER, "");
+            iterator->setText(reinterpret_cast<const char *>(data), size);
+        }
+        const size_t end = iterator->following(pos);
+        width = widthOfCharacter(data + pos, data + end);
+        return end;
     }
 
 private:
-    /// Like `widechar_in_table`, and narrows the interval to the range or the gap around `code_point`.
-    template <typename Table>
-    bool inTable(const Table & table, UInt32 code_point)
+    struct CodePoint
     {
-        const auto * where = std::lower_bound(std::begin(table), std::end(table), code_point,
-            [](widechar_range range, UInt32 value) { return range.hi < value; });
-        if (where != std::end(table) && where->lo <= code_point)
-        {
-            lo = std::max(lo, where->lo);
-            hi = std::min(hi, where->hi);
-            return true;
-        }
-        if (where != std::begin(table))
-            lo = std::max(lo, std::prev(where)->hi + 1);
-        if (where != std::end(table))
-            hi = std::min(hi, where->lo - 1);
-        return false;
+        size_t begin = std::numeric_limits<size_t>::max();
+        size_t end = 0;
+        UChar32 code_point = -1;
+        UInt8 properties = 0;
+    };
+
+    ALWAYS_INLINE CodePoint decode(size_t pos) const
+    {
+        CodePoint result{.begin = pos};
+        int32_t length = 0;
+        U8_NEXT(data + pos, length, static_cast<int32_t>(std::min<size_t>(size - pos, 4)), result.code_point);
+        result.end = pos + length;
+        if (result.code_point >= 0)
+            result.properties = getProperties(result.code_point);
+        return result;
     }
 
-    /// The same checks in the same order as `widechar_wcwidth`: every code point of the interval
-    /// is in the same table and in none of the tables checked before it.
-    void lookUp(UInt32 code_point)
-    {
-        lo = 0;
-        hi = 0x10FFFF;
-        int res = 1;
-        if (inTable(widechar_ascii_table, code_point))
-            res = 1;
-        else if (inTable(widechar_private_table, code_point))
-            res = widechar_private_use;
-        else if (inTable(widechar_nonprint_table, code_point))
-            res = widechar_nonprint;
-        else if (inTable(widechar_nonchar_table, code_point))
-            res = widechar_non_character;
-        else if (inTable(widechar_combining_table, code_point) || inTable(widechar_combiningletters_table, code_point))
-            res = widechar_combining;
-        else if (inTable(widechar_doublewide_table, code_point))
-            res = 2;
-        else if (inTable(widechar_ambiguous_table, code_point))
-            res = widechar_ambiguous;
-        else if (inTable(widechar_unassigned_table, code_point))
-            res = widechar_unassigned;
-        else if (inTable(widechar_widened_table, code_point))
-            res = widechar_widened_in_9;
-        width = terminalWidth(res);
-    }
+    const UInt8 * data;
+    size_t size;
+    CodePoint lookahead;
+    ICUBreakIterator * iterator = nullptr;
 };
 
+#else
+
+/// Without ICU, every code point but a control takes one column and is a character of its own.
+size_t widthOfCodePoint(UInt32 code_point)
+{
+    return code_point < 0x20 || (code_point >= 0x7F && code_point < 0xA0) ? 0 : 1;
+}
+
+bool isPrivateUse(UInt32) { return false; }
+bool isPictographic(UInt32) { return false; }
+bool isRegionalIndicator(UInt32) { return false; }
+
+size_t widthOfCharacter(const UInt8 * begin, const UInt8 * end);
+
+class CharacterBreaks
+{
+public:
+    CharacterBreaks(const UInt8 * data_, size_t size_) : data(data_), size(size_) {}
+
+    size_t next(size_t pos, size_t & width) const
+    {
+        size_t end = pos + 1;
+        while (end < size && isContinuationOctet(data[end]))
+            ++end;
+        width = widthOfCharacter(data + pos, data + end);
+        return end;
+    }
+
+private:
+    const UInt8 * data;
+    size_t size;
+};
+
+#endif
+
+/// The columns of a character. An emoji, a sequence that starts with a pictograph or a regional indicator, is as wide as
+/// its widest code point; other text, e.g. a letter with marks or a conjunct, takes the columns of its code points. The
+/// variation selector 16 after a pictograph or a keycap base and a pair of regional indicators (a flag) take two columns.
+/// Invalid UTF-8 takes no columns.
+size_t widthOfCharacter(const UInt8 * begin, const UInt8 * end)
+{
+    UTF8Decoder decoder;
+    size_t width = 0;
+    size_t regional_indicators = 0;
+    bool first = true;
+    bool emoji = false;
+    bool emoji_base = false;
+    bool wide_emoji = false;
+    for (const UInt8 * pos = begin; pos < end; ++pos)
+    {
+        const auto state = decoder.decode(*pos);
+        if (state == UTF8Decoder::REJECT)
+            decoder.reset();
+        if (state != UTF8Decoder::ACCEPT)
+            continue;
+        const UInt32 code_point = decoder.codepoint;
+        if (first)
+        {
+            emoji = isPictographic(code_point) || isRegionalIndicator(code_point);
+            emoji_base = emoji || isKeycapBase(code_point);
+            first = false;
+        }
+        regional_indicators += isRegionalIndicator(code_point);
+        wide_emoji |= (code_point == variation_selector_16 && emoji_base) || regional_indicators == 2;
+        const size_t code_point_width = widthOfCodePoint(code_point);
+        width = emoji ? std::max(width, code_point_width) : width + code_point_width;
+    }
+    return wide_emoji ? std::max<size_t>(width, 2) : width;
+}
 
 enum ComputeWidthMode
 {
     Width,              /// Calculate and return visible width
-    BytesBeforeLimit    /// Calculate and return the maximum number of bytes when substring fits in visible width.
+    BytesBeforeLimit,   /// Calculate and return the maximum number of bytes when substring fits in visible width.
+    CharacterSize,      /// Calculate and return the number of bytes of the first character.
 };
 
 /// One bit per byte of a block of `block_size` bytes that is not printable ASCII (32 to 126), lowest bit first.
@@ -184,102 +374,74 @@ ALWAYS_INLINE UInt32 nonPrintableASCIIMask(const UInt8 * data)
 }
 
 template <ComputeWidthMode mode>
-size_t computeWidthImpl(const UInt8 * data, size_t size, size_t prefix, size_t limit) noexcept
+size_t computeWidthImpl(const UInt8 * data, size_t size, size_t prefix, size_t limit)
 {
-    UTF8Decoder decoder;
-    CodePointWidthCache width_cache;
+    CharacterBreaks breaks(data, size);
     size_t width = 0;
-    size_t rollback = 0;
-    for (size_t i = 0; i < size; ++i)
+    size_t i = 0;
+    while (i < size)
     {
         /// Quickly skip regular ASCII
-        if constexpr (std::endian::native == std::endian::little)
+        if constexpr (mode != CharacterSize)
         {
-            /// At a byte that is not printable ASCII, e.g. every byte of a multi-byte character, the blocks
-            /// cannot skip anything, and the mask is expensive to build on ARM, which has no `movemask`.
             if (isPrintableASCII(data[i]))
             {
-                /// Advance by whole blocks until one has a byte to stop at, so that the next load does not
-                /// wait for the position of that byte.
-                UInt32 non_printable = 0;
-                for (; i + 32 <= size; i += 32, width += 32)
-                    if ((non_printable = nonPrintableASCIIMask<32>(&data[i])))
-                        break;
-
-                if (!non_printable && i + 16 <= size)
+                const size_t run_begin = i;
+                if constexpr (std::endian::native == std::endian::little)
                 {
-                    non_printable = nonPrintableASCIIMask<16>(&data[i]);
-                    if (!non_printable)
+                    /// Advance by whole blocks until one has a byte to stop at, so that the next load does not
+                    /// wait for the position of that byte.
+                    UInt32 non_printable = 0;
+                    for (; i + 32 <= size; i += 32)
+                        if ((non_printable = nonPrintableASCIIMask<32>(&data[i])))
+                            break;
+
+                    if (!non_printable && i + 16 <= size)
                     {
-                        i += 16;
-                        width += 16;
+                        non_printable = nonPrintableASCIIMask<16>(&data[i]);
+                        if (!non_printable)
+                            i += 16;
                     }
+
+                    if (non_printable)
+                        i += std::countr_zero(non_printable);
                 }
 
-                if (non_printable)
-                {
-                    const size_t printable = std::countr_zero(non_printable);
-                    i += printable;
-                    width += printable;
-                }
+                while (i < size && isPrintableASCII(data[i]))
+                    ++i;
+
+                /// The last ASCII character can start a character with the code points after it, e.g. combining marks.
+                if (i < size && !isASCII(data[i]))
+                    --i;
+                width += i - run_begin;
+
+                if (mode == BytesBeforeLimit && width > limit)
+                    return i - (width - limit);
+                if (i == size)
+                    break;
             }
         }
 
-        while (i < size && isPrintableASCII(data[i]))
-        {
-            ++width;
-            ++i;
-        }
+        size_t character_end = i + 1;
+        size_t character_width = 0;
+        size_t sgr_size = 0;
+        if (data[i] == '\x1b' && matchSGRSequence(data + i, size - i, sgr_size) == SGRSequence::Complete)
+            character_end = i + sgr_size;
+        else if (data[i] == '\t')
+            character_width = 8 - (prefix + width) % 8;
+        else
+            character_end = breaks.next(i, character_width);
 
-        /// Now i points to position in bytes after regular ASCII sequence
-        /// and if width > limit, then (width - limit) is the number of extra ASCII characters after width limit.
-
-        if (mode == BytesBeforeLimit && width > limit)
-            return i - (width - limit);
-
-        if (i < size)
-        {
-            switch (decoder.decode(data[i]))
-            {
-                case UTF8Decoder::REJECT:
-                {
-                    decoder.reset();
-                    // invalid sequences seem to have zero width in modern terminals
-                    // tested in libvte-based, alacritty, urxvt and xterm
-                    i -= rollback;
-                    rollback = 0;
-                    break;
-                }
-                case UTF8Decoder::ACCEPT:
-                {
-                    // TODO: multiline support for '\n'
-
-                    // special treatment for '\t' and for an SGR sequence
-                    size_t next_width = width;
-                    size_t sgr_size = 0;
-                    if (decoder.codepoint == '\x1b' && matchSGRSequence(data + i, size - i, sgr_size) == SGRSequence::Complete)
-                        i += sgr_size - 1;
-                    else if (decoder.codepoint == '\t')
-                        next_width += 8 - (prefix + width) % 8;
-                    else
-                        next_width += width_cache.get(decoder.codepoint);
-
-                    if (mode == BytesBeforeLimit && next_width > limit)
-                        return i - rollback;
-                    width = next_width;
-
-                    rollback = 0;
-                    break;
-                }
-                // continue if we meet other values here
-                default:
-                    ++rollback;
-            }
-        }
+        if constexpr (mode == BytesBeforeLimit)
+            if (width + character_width > limit)
+                return i;
+        if constexpr (mode == CharacterSize)
+            return character_end;
+        width += character_width;
+        i = character_end;
     }
 
-    // no need to handle trailing sequence as they have zero width
-    return (mode == BytesBeforeLimit) ? size : width;
+    return (mode == Width) ? width : size;
 }
 
 }
@@ -307,21 +469,37 @@ SGRSequence matchSGRSequence(const UInt8 * data, size_t size, size_t & sequence_
     return size < max_sgr_sequence_size ? SGRSequence::Incomplete : SGRSequence::None;
 }
 
-size_t computeWidth(const UInt8 * data, size_t size, size_t prefix) noexcept
+size_t computeWidth(const UInt8 * data, size_t size, size_t prefix)
 {
     return computeWidthImpl<Width>(data, size, prefix, 0);
 }
 
-size_t codePointWidth(UInt32 code_point) noexcept
+size_t codePointWidth(UInt32 code_point)
 {
-    /// A text is usually in one script, so the code point is most often in the interval of the previous one.
-    static thread_local CodePointWidthCache width_cache;
-    return width_cache.get(code_point);
+    return widthOfCodePoint(code_point);
 }
 
-size_t computeBytesBeforeWidth(const UInt8 * data, size_t size, size_t prefix, size_t limit) noexcept
+bool isVisibleCodePoint(UInt32 code_point)
+{
+    return widthOfCodePoint(code_point) != 0 && !isPrivateUse(code_point);
+}
+
+size_t computeBytesBeforeWidth(const UInt8 * data, size_t size, size_t prefix, size_t limit)
 {
     return computeWidthImpl<BytesBeforeLimit>(data, size, prefix, limit);
+}
+
+size_t computeCharacterSize(const UInt8 * data, size_t size)
+{
+    return computeWidthImpl<CharacterSize>(data, size, 0, 0);
+}
+
+size_t computeBytesToWidth(const UInt8 * data, size_t size, size_t prefix, size_t limit)
+{
+    size_t bytes = computeBytesBeforeWidth(data, size, prefix, limit);
+    if (bytes < size && computeWidth(data, bytes, prefix) < limit)
+        bytes += computeCharacterSize(data + bytes, size - bytes);
+    return bytes;
 }
 
 
