@@ -40,7 +40,7 @@ struct BytesRef
 
 struct Hash
 {
-    static UInt64 crc32u64(UInt64 crc [[maybe_unused]], UInt64 val [[maybe_unused]])
+    static UInt64 crc32u64(UInt64 crc, UInt64 val)
     {
 #ifdef __SSE4_2__
         return _mm_crc32_u64(crc, val);
@@ -51,11 +51,12 @@ struct Hash
 #elif defined(__s390x__) && __BYTE_ORDER__==__ORDER_BIG_ENDIAN__
         return crc32c_le(static_cast<UInt32>(crc), reinterpret_cast<unsigned char *>(&val), sizeof(val));
 #else
+        UNUSED(crc, val);
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "String hash is not implemented without sse4.2 support");
 #endif
     }
 
-    static UInt64 crc32u32(UInt32 crc [[maybe_unused]], UInt32 val [[maybe_unused]])
+    static UInt64 crc32u32(UInt32 crc, UInt32 val)
     {
 #ifdef __SSE4_2__
         return _mm_crc32_u32(crc, val);
@@ -66,11 +67,12 @@ struct Hash
 #elif defined(__s390x__) && __BYTE_ORDER__==__ORDER_BIG_ENDIAN__
         return crc32c_le(static_cast<UInt32>(crc), reinterpret_cast<unsigned char *>(&val), sizeof(val));
 #else
+        UNUSED(crc, val);
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "String hash is not implemented without sse4.2 support");
 #endif
     }
 
-    static UInt64 crc32u16(UInt32 crc [[maybe_unused]], UInt16 val [[maybe_unused]])
+    static UInt64 crc32u16(UInt32 crc, UInt16 val)
     {
 #ifdef __SSE4_2__
         return _mm_crc32_u16(crc, val);
@@ -81,11 +83,12 @@ struct Hash
 #elif defined(__s390x__) && __BYTE_ORDER__==__ORDER_BIG_ENDIAN__
         return crc32c_le(static_cast<UInt32>(crc), reinterpret_cast<unsigned char *>(&val), sizeof(val));
 #else
+        UNUSED(crc, val);
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "String hash is not implemented without sse4.2 support");
 #endif
     }
 
-    static UInt64 crc32u8(UInt32 crc [[maybe_unused]], UInt8 val [[maybe_unused]])
+    static UInt64 crc32u8(UInt32 crc, UInt8 val)
     {
 #ifdef __SSE4_2__
         return _mm_crc32_u8(crc, val);
@@ -96,6 +99,7 @@ struct Hash
 #elif defined(__s390x__) && __BYTE_ORDER__==__ORDER_BIG_ENDIAN__
         return crc32c_le(static_cast<UInt32>(crc), reinterpret_cast<unsigned char *>(&val), sizeof(val));
 #else
+        UNUSED(crc, val);
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "String hash is not implemented without sse4.2 support");
 #endif
     }
