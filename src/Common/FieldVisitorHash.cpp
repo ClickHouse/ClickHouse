@@ -154,6 +154,13 @@ void FieldVisitorHash::operator() (const DecimalField<Decimal256> & x) const
     hash.update(x.getValue().value);
 }
 
+void FieldVisitorHash::operator() (const DecimalField<Decimal512> & x) const
+{
+    UInt8 type = Field::Types::Decimal512;
+    hash.update(type);
+    hash.update(x.getValue().value);
+}
+
 void FieldVisitorHash::operator() (const AggregateFunctionStateData & x) const
 {
     UInt8 type = Field::Types::AggregateFunctionState;
@@ -178,11 +185,33 @@ void FieldVisitorHash::operator() (const Int256 & x) const
     hash.update(x);
 }
 
+void FieldVisitorHash::operator() (const UInt512 & x) const
+{
+    UInt8 type = Field::Types::UInt512;
+    hash.update(type);
+    hash.update(x);
+}
+
+void FieldVisitorHash::operator() (const Int512 & x) const
+{
+    UInt8 type = Field::Types::Int512;
+    hash.update(type);
+    hash.update(x);
+}
+
 void FieldVisitorHash::operator() (const bool & x) const
 {
     UInt8 type = Field::Types::Bool;
     hash.update(type);
     hash.update(x);
+}
+
+void FieldVisitorHash::operator() (const NumberLiteral & x) const
+{
+    UInt8 type = Field::Types::Number;
+    hash.update(type);
+    hash.update(x.value.size());
+    hash.update(x.value.data(), x.value.size());
 }
 
 void FieldVisitorHash::operator() (const CustomType & x) const

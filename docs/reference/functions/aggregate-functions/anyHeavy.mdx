@@ -2,7 +2,6 @@
 description: 'Selects a frequently occurring value using the heavy hitters algorithm.
   If there is a value that occurs more than in half the cases in each of the query
   execution threads, this value is returned. Normally, the result is nondeterministic.'
-slug: /sql-reference/aggregate-functions/reference/anyheavy
 title: 'anyHeavy'
 doc_type: 'reference'
 ---
@@ -36,6 +35,12 @@ Returns a frequently occurring value. The result is nondeterministic. [`Any`](/r
 **Usage example**
 
 ```sql title=Query
+CREATE TABLE ontime (AirlineID UInt32) ENGINE = Memory;
+
+-- Three quarters of the flights belong to one airline, so it occurs in more than half of the
+-- rows seen by every thread and the result is the same on every run.
+INSERT INTO ontime SELECT if(number % 4 = 0, 19393, 19690) FROM numbers(1000);
+
 SELECT anyHeavy(AirlineID) AS res
 FROM ontime;
 ```

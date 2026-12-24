@@ -29,6 +29,15 @@ node2 = cluster.add_instance(
     stay_alive=True,
 )
 
+# A node in a different time zone; used only by `test_valid_for_replicated_mixed_timezone`
+# and deliberately kept out of `all_nodes`.
+node3 = cluster.add_instance(
+    "node3",
+    main_configs=["configs/config.xml", "configs/timezone.xml"],
+    with_zookeeper=True,
+    stay_alive=True,
+)
+
 all_nodes = [node1, node2]
 
 
@@ -160,28 +169,36 @@ def test_grant_revoke_replicated(started_cluster, use_on_cluster: bool):
     node1.query("SYSTEM RELOAD CONFIG")
     on_cluster = "ON CLUSTER default" if use_on_cluster else ""
 
-    node1.query(f"CREATE USER theuser2 {on_cluster}")
+    try:
+        node1.query(f"CREATE USER theuser2 {on_cluster}")
 
-    assert node1.query(f"GRANT {on_cluster} SELECT ON *.* to theuser2") == ""
+        assert node1.query(f"GRANT {on_cluster} SELECT ON *.* to theuser2") == ""
 
-    assert node2.query("SHOW GRANTS FOR theuser2") == "GRANT SELECT ON *.* TO theuser2\n"
+        # The grant is replicated to node2 asynchronously, so read it back with a
+        # retry: a bare read here races the replication and can observe empty grants.
+        assert_eq_with_retry(
+            node2, "SHOW GRANTS FOR theuser2", "GRANT SELECT ON *.* TO theuser2"
+        )
 
-    assert node1.query(f"REVOKE {on_cluster} SELECT ON *.* from theuser2") == ""
-    node1.query(f"DROP USER theuser2 {on_cluster}")
+        assert node1.query(f"REVOKE {on_cluster} SELECT ON *.* from theuser2") == ""
+    finally:
+        # Always drop theuser2 and restore the default profile, even if an assert
+        # above fails, so the leftover user/config cannot leak into later tests.
+        node1.query(f"DROP USER IF EXISTS theuser2 {on_cluster}")
 
-    node1.replace_config(
-        "/etc/clickhouse-server/users.d/users.xml",
-        inspect.cleandoc(
-            """
-            <clickhouse>
-                <profiles>
-                    <default/>
-                </profiles>
-            </clickhouse>
-            """
-        ),
-    )
-    node1.query("SYSTEM RELOAD CONFIG")
+        node1.replace_config(
+            "/etc/clickhouse-server/users.d/users.xml",
+            inspect.cleandoc(
+                """
+                <clickhouse>
+                    <profiles>
+                        <default/>
+                    </profiles>
+                </clickhouse>
+                """
+            ),
+        )
+        node1.query("SYSTEM RELOAD CONFIG")
 
 
 
@@ -204,7 +221,79 @@ def test_rename_replicated(started_cluster, entity):
 
 
 # ReplicatedAccessStorage must be able to continue working after reloading ZooKeeper.
-def test_reload_zookeeper(started_cluster):
+def test_valid_for_replicated_mixed_timezone(started_cluster):
+    # `node3` runs in a different time zone than `node1`/`node2`. A deadline coming from
+    # `VALID FOR <interval>` (or `VALID UNTIL`) must denote the same instant on every replica:
+    # the entity is replicated through ZooKeeper as an `ATTACH USER ... VALID UNTIL '...'` string,
+    # which serializes the deadline as a Unix timestamp, so a replica in another time zone parses
+    # it back to the same epoch instead of reinterpreting a bare local-time string in its own zone.
+    assert node3.query("SELECT timezone()") != node1.query("SELECT timezone()")
+
+    # Use the mode from the report: `ON CLUSTER` is stripped by
+    # `ignore_on_cluster_for_replicated_access_entities_queries`, the query executes locally and
+    # the entity propagates through the replicated access storage.
+    node3.replace_config(
+        "/etc/clickhouse-server/users.d/users.xml",
+        inspect.cleandoc(
+            """
+            <clickhouse>
+                <profiles>
+                    <default>
+                        <ignore_on_cluster_for_replicated_access_entities_queries>true</ignore_on_cluster_for_replicated_access_entities_queries>
+                    </default>
+                </profiles>
+            </clickhouse>
+            """
+        ),
+    )
+    node3.query("SYSTEM RELOAD CONFIG")
+
+    try:
+        node3.query("DROP USER IF EXISTS user_valid_for_tz")
+        node3.query(
+            "CREATE USER user_valid_for_tz ON CLUSTER default VALID FOR INTERVAL 30 DAY"
+        )
+
+        epoch_query = "SELECT toUInt32(valid_until[1]) FROM system.users WHERE name = 'user_valid_for_tz'"
+        expected = node3.query(epoch_query).strip()
+        assert expected != "0"
+        assert_eq_with_retry(node1, epoch_query, expected)
+        assert_eq_with_retry(node2, epoch_query, expected)
+
+        # `ALTER` takes the same replicated serialization path.
+        node3.query("ALTER USER user_valid_for_tz VALID FOR INTERVAL 60 DAY")
+        expected = node3.query(epoch_query).strip()
+        assert_eq_with_retry(node1, epoch_query, expected)
+        assert_eq_with_retry(node2, epoch_query, expected)
+    finally:
+        node3.query("DROP USER IF EXISTS user_valid_for_tz")
+        node3.replace_config(
+            "/etc/clickhouse-server/users.d/users.xml",
+            inspect.cleandoc(
+                """
+                <clickhouse>
+                    <profiles>
+                        <default/>
+                    </profiles>
+                </clickhouse>
+                """
+            ),
+        )
+        node3.query("SYSTEM RELOAD CONFIG")
+
+
+@pytest.fixture
+def restore_zookeeper(started_cluster):
+    yield
+    # This also runs if the test fails halfway: otherwise the tests after it are left
+    # without ZooKeeper and fail as well.
+    cluster.start_zookeeper_nodes(["zoo1", "zoo2", "zoo3"])
+    cluster.wait_zookeeper_nodes_to_start(["zoo1", "zoo2", "zoo3"])
+    reset_zookeeper_config((node1, node2), default_zk_config)
+    node1.query("DROP USER IF EXISTS u1, u2, u3")
+
+
+def test_reload_zookeeper(started_cluster, restore_zookeeper):
     node1.query("CREATE USER u1")
     assert_eq_with_retry(
         node2, "SELECT name FROM system.users WHERE name ='u1'", "u1\n"
@@ -282,11 +371,7 @@ def test_reload_zookeeper(started_cluster):
         len(active_zk_connections) == 1
     ), "Total connections to ZooKeeper not equal to 1, {}".format(active_zk_connections)
 
-    # Restore the test state
-    node1.query("DROP USER u1, u2, u3")
-    cluster.start_zookeeper_nodes(["zoo1", "zoo2", "zoo3"])
-    cluster.wait_zookeeper_nodes_to_start(["zoo1", "zoo2", "zoo3"])
-    reset_zookeeper_config((node1, node2), default_zk_config)
+    # The test state is restored by the `restore_zookeeper` fixture.
 
 
 # Stress parameters for the UNKNOWN_ROLE race regression test below.
@@ -374,16 +459,17 @@ churn() {
 # variable" before the loop even starts.
 victim() {
     local w=$1
+    local role="race_role_$w"
     local name="race_$w" out
     while [ "$(date +%s)" -lt "$END" ] && [ ! -e "$FOUND" ]; do
         if out=$($CLIENT --multiquery -q "
             DROP SETTINGS PROFILE IF EXISTS $name;
             DROP QUOTA IF EXISTS $name;
             DROP USER IF EXISTS $name;
-            DROP ROLE IF EXISTS $name;
+            DROP ROLE IF EXISTS $role;
             CREATE SETTINGS PROFILE $name SETTINGS max_execution_time=60;
-            CREATE ROLE $name SETTINGS PROFILE $name;
-            CREATE USER $name IDENTIFIED BY 'p' DEFAULT ROLE $name;
+            CREATE ROLE $role SETTINGS PROFILE $name;
+            CREATE USER $name IDENTIFIED BY 'p' DEFAULT ROLE $role;
             CREATE QUOTA $name KEYED BY user_name FOR INTERVAL 1 hour NO LIMITS TO $name;
         " 2>&1); then
             continue
@@ -434,7 +520,7 @@ def _race_cleanup(node):
         stmts += [
             f"DROP QUOTA IF EXISTS race_{w + 1}",
             f"DROP USER IF EXISTS race_{w + 1}",
-            f"DROP ROLE IF EXISTS race_{w + 1}",
+            f"DROP ROLE IF EXISTS race_role_{w + 1}",
             f"DROP SETTINGS PROFILE IF EXISTS race_{w + 1}",
         ]
     node.query(";\n".join(stmts))
@@ -470,3 +556,34 @@ def test_create_role_then_reference_it_no_unknown_role(started_cluster):
         assert "NO_RACE" in result, result
     finally:
         _race_cleanup(node)
+
+
+# A table with a user-chosen Keeper path can create nodes next to the access entities.
+# The name of the second node is another spelling of the id of the user.
+def test_foreign_nodes_among_entities(started_cluster):
+    node1.query("CREATE USER u_foreign")
+    user_id = node1.query("SELECT id FROM system.users WHERE name = 'u_foreign'").strip()
+    count_users = "SELECT count() FROM system.users WHERE name = 'u_foreign'"
+    try:
+        for table, name in (("q1", "evil"), ("q2", user_id.replace("-", ""))):
+            node1.query(
+                f"CREATE TABLE {table} (x UInt64) ENGINE = S3Queue('http://localhost:1/bucket/*', NOSIGN, 'CSV') "
+                f"SETTINGS mode = 'unordered', keeper_path = '/clickhouse/access/uuid/{name}'"
+            )
+
+        # The change of the list of nodes is delivered to `node2` by a watch.
+        node1.query("CREATE ROLE r_foreign")
+        assert_eq_with_retry(
+            node2, "SELECT count() FROM system.roles WHERE name = 'r_foreign'", "1\n"
+        )
+
+        node1.query("SYSTEM RELOAD USERS")
+        assert node1.query(count_users) == "1\n"
+
+        node1.restart_clickhouse()
+        assert node1.query(count_users) == "1\n"
+    finally:
+        node1.query("DROP TABLE IF EXISTS q1 SYNC")
+        node1.query("DROP TABLE IF EXISTS q2 SYNC")
+        node1.query("DROP ROLE IF EXISTS r_foreign")
+        node1.query("DROP USER IF EXISTS u_foreign")
