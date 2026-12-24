@@ -1849,7 +1849,14 @@ static Names keysWithRejectedSubtotals(const RollupOrCubeStep auto & step, const
     {
         const auto & column = output_header.getByName(key);
         /// group_by_use_nulls changes the type of a key
-        return read.contains(key) && column.type->equals(*input_header.getByName(key).type) && rejectsDefaultOf(column, filter);
+        if (!read.contains(key) || !column.type->equals(*input_header.getByName(key).type))
+            return false;
+
+        /// the aggregation turns a float -0 into 0, and a condition like 1 / k > 0 tells them apart
+        if (anyInTypeTree(*column.type, [](const IDataType & type) { return isFloat(type); }))
+            return false;
+
+        return rejectsDefaultOf(column, filter);
     };
 
     return step.getParams().keys | std::views::filter(has_rejected_subtotals) | std::ranges::to<Names>();
