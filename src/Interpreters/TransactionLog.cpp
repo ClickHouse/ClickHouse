@@ -278,7 +278,7 @@ void TransactionLog::cleanupOrphanStampZnodes(const zkutil::ZooKeeperPtr & zooke
             continue;
 
         stamp_orphans.push_back({
-            fs::path(zookeeper_path_tables_stamp) / child,
+            zkutil::joinZooKeeperPath(zookeeper_path_tables_stamp, child),
             stamp_list.stats[i].version,
             stamp_cross_replica_id,
             parsed.zk_path,
@@ -681,7 +681,7 @@ void TransactionLog::pruneInMemoryEntriesRemovedFromLog(const zkutil::ZooKeeperP
     auto csns = getLoadedCSNs();
     if (csns.empty())
         return;
-    auto log_path = [&](CSN csn) { return String(fs::path(zookeeper_path_log) / Tx::serializeCSN(csn)); };
+    auto log_path = [&](CSN csn) { return zkutil::joinZooKeeperPath(zookeeper_path_log, Tx::serializeCSN(csn)); };
     const CSN min_loaded = *std::min_element(csns.begin(), csns.end());
     if (zookeeper->exists(log_path(min_loaded)))
     {
@@ -937,7 +937,7 @@ CSN TransactionLog::readLogForward(const zkutil::ZooKeeperPtr & zookeeper, CSN f
         std::vector<std::string> paths;
         paths.reserve(load_batch_size);
         for (size_t i = 0; i < load_batch_size; ++i)
-            paths.push_back(fs::path(zookeeper_path_log) / Tx::serializeCSN(next + i));
+            paths.push_back(zkutil::joinZooKeeperPath(zookeeper_path_log, Tx::serializeCSN(next + i)));
         auto responses = zookeeper->tryGet(paths);
         size_t found = 0;
         for (; found < paths.size() && responses[found].error == Coordination::Error::ZOK; ++found)
@@ -963,7 +963,7 @@ std::optional<CSN> TransactionLog::loadNewEntries(const zkutil::ZooKeeperPtr & z
     const CSN next = readLogForward(zookeeper, TSA_READ_ONE_THREAD(last_loaded_csn) + 1, names, data);
 
     /// Watch the next entry; if it already exists, wake at once.
-    if (zookeeper->exists(fs::path(zookeeper_path_log) / Tx::serializeCSN(next), nullptr, log_updated_event))
+    if (zookeeper->exists(zkutil::joinZooKeeperPath(zookeeper_path_log, Tx::serializeCSN(next)), nullptr, log_updated_event))
         log_updated_event->set();
 
     /// Last: a Keeper error after this would lose the loaded entries.

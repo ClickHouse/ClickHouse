@@ -35,6 +35,7 @@
 #include <Common/ZooKeeper/Types.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/ZooKeeper/ZooKeeperRetries.h>
+#include <Common/ZooKeeper/ZooKeeperPathUtils.h>
 #include <Common/logger_useful.h>
 #include <Common/noexcept_scope.h>
 #include <Common/threadPoolCallbackRunner.h>
@@ -689,7 +690,7 @@ CSN TransactionManager::commitTransaction(const MergeTreeTransactionPtr & txn, b
 
             /// Wake parts discovery: it reads this TID and advances `table_stamp_csns`.
             if (!at.added_part_names.empty() || !at.removed_part_names.empty())
-                requests.push_back(zkutil::makeSetRequest(fs::path(at.zk_path) / "virtual_parts", "", -1));
+                requests.push_back(zkutil::makeSetRequest(zkutil::joinZooKeeperPath(at.zk_path, "virtual_parts"), "", -1));
         }
 
         /// CSN log entry — MUST be the last request: `res.back()` below is read
