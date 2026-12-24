@@ -1,7 +1,5 @@
 #include <Processors/Formats/Impl/PNGOutputFormat.h>
 
-#if USE_SIMDUTF
-
 #include <Formats/FormatFactory.h>
 #include <Formats/FormatSettings.h>
 #include <Formats/PNGSerializer.h>
@@ -348,16 +346,3 @@ SETTINGS output_format_image_width = 10, output_format_image_height = 10, output
 }
 
 }
-
-#else
-
-namespace DB
-{
-class FormatFactory;
-void registerOutputFormatPNG(FormatFactory &);
-void registerOutputFormatPNG(FormatFactory &)
-{
-}
-}
-
-#endif

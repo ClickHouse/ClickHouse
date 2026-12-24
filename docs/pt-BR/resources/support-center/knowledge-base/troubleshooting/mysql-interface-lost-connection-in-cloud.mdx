@@ -1,0 +1,93 @@
+---
+title: 'Solução de problemas do erro "Lost connection to MySQL server" com a Interface MySQL do ClickHouse Cloud'
+sidebarTitle: 'Interface MySQL: Lost connection to MySQL server'
+slug: /resources/support-center/knowledge-base/troubleshooting/mysql-interface-lost-connection-in-cloud
+description: 'Quatro pontos a verificar quando um cliente MySQL falha com ERROR 2013 "Lost connection to MySQL server" ao se conectar ao ClickHouse Cloud: o interruptor da interface, o nome de usuário, a Lista de Acesso por IP e o tipo de senha.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Errors and Exceptions', 'Native Clients and Interfaces', 'Managing Cloud']
+keywords: ['MySQL interface', 'ERROR 2013', 'Lost connection to MySQL server', 'reading authorization packet', 'double_sha1_password', 'IP access list', 'mysql4']
+---
+
+Quando um cliente MySQL não consegue concluir o handshake com um serviço do ClickHouse Cloud, ele não exibe uma mensagem de erro do ClickHouse. Em vez disso, informa que a conexão foi perdida:
+
+```text
+ERROR 2013 (HY000): Lost connection to MySQL server at 'reading authorization packet', system error: 54
+```
+
+A mensagem não informa o motivo. Verifique quatro pontos: se a Interface MySQL está habilitada para o serviço, se o nome de usuário começa com `mysql4` seguido do subdomínio do serviço, se o seu endereço IP está na Lista de Acesso por IP e se a senha do usuário está armazenada como `double_sha1_password`.
+
+## Como interpretar a mensagem {#how-to-read-the-message}
+
+* O texto entre aspas indica a etapa do handshake em que o cliente perdeu a conexão. Tanto `'reading authorization packet'` quanto `'reading final connect information'` indicam que a conexão foi encerrada antes da conclusão do login.
+* O número após `system error` é um código de erro do sistema operacional do cliente, portanto varia de uma plataforma para outra. Uma conexão redefinida pelo peer corresponde a `54` no MacOS e a `104` no Linux.
+* O cliente MariaDB descreve o mesmo erro como `Lost connection to server at ...`.
+
+Para comparação, veja abaixo uma conexão bem-sucedida com um serviço cujo nome do host é `foobar.us-east1.aws.clickhouse.cloud`:
+
+```bash
+mysql -h foobar.us-east1.aws.clickhouse.cloud -P 3306 -u mysql4foobar --password
+```
+
+## 1. A Interface MySQL está habilitada? {#is-the-mysql-interface-enabled}
+
+A Interface MySQL fica desativada até que você a habilite para o serviço. No console do ClickHouse Cloud, abra **Conectar**, selecione `MySQL` na lista **Connect with** e ative o interruptor. Isso expõe a porta `3306` para o serviço, e a caixa de diálogo exibe o nome do usuário MySQL que deve ser usado. Consulte [Habilitando a Interface MySQL no ClickHouse Cloud](/pt-BR/concepts/features/connect-to-clickhouse/protocols/compatibility/mysql#enabling-the-mysql-interface-on-clickhouse-cloud).
+
+## 2. O nome de usuário tem o prefixo `mysql4`? {#does-the-user-name-have-the-mysql4-prefix}
+
+Todo serviço tem um usuário integrado `mysql4<subdomain>` com a mesma senha do usuário `default`, em que `<subdomain>` é a primeira parte do nome do host do serviço. Usuários adicionais para a Interface MySQL seguem o padrão `mysql4<subdomain>_<name>`. Para o nome do host acima, esses usuários são `mysql4foobar` e, por exemplo, `mysql4foobar_team1`.
+
+O prefixo indica ao ClickHouse Cloud a qual serviço uma conexão pertence quando o cliente não envia informações de SNI no handshake TLS, como é o caso do cliente de console `mysql`. Um nome de usuário que não segue esse formato gera o erro acima, mesmo que o mesmo usuário funcione com o `clickhouse-client`. Consulte [Criando vários usuários MySQL no ClickHouse Cloud](/pt-BR/concepts/features/connect-to-clickhouse/protocols/compatibility/mysql#creating-multiple-mysql-users-in-clickhouse-cloud).
+
+## 3. Seu endereço IP está na lista de acesso por IP? {#is-your-ip-address-in-the-ip-access-list}
+
+A [lista de acesso por IP](/pt-BR/products/cloud/guides/security/connectivity/setting-ip-filters) do serviço também filtra as conexões da interface MySQL. Conexões vindas de endereços que não constam na lista são encerradas.
+
+Para fazer a verificação a partir da máquina que executa o cliente MySQL, use o teste disponível na página da lista de acesso por IP:
+
+```bash
+curl https://foobar.us-east1.aws.clickhouse.cloud:8443
+```
+
+O comando exibe `Ok.` se o endereço for permitido e um erro de conexão redefinida (connection reset) se não for. Adicione o endereço público do cliente à lista. No caso de uma ferramenta de BI hospedada, adicione os endereços divulgados pelo fornecedor.
+
+## 4. A senha está armazenada como `double_sha1_password`? {#is-the-password-stored-as-double-sha1-password}
+
+A senha de um usuário da interface MySQL deve estar no formato SHA1 duplo. Com outro tipo, como `sha256_password`, o mesmo usuário e a mesma senha funcionam no `clickhouse-client`, mas o cliente MySQL falha, normalmente uma etapa mais adiante no handshake:
+
+```text
+ERROR 2013 (HY000): Lost connection to MySQL server at 'reading final connect information', system error: 0
+```
+
+Verifique como a senha está armazenada:
+
+```sql
+SELECT name, auth_type
+FROM system.users
+WHERE name LIKE 'mysql4%';
+```
+
+```text
+   ┌─name───────────────┬─auth_type───────────┐
+1. │ mysql4foobar_team1 │ ['sha256_password'] │
+   └────────────────────┴─────────────────────┘
+```
+
+Defina a senha novamente com o tipo correto. Substitua `<password>` por uma senha de sua escolha:
+
+```sql
+ALTER USER mysql4foobar_team1 IDENTIFIED WITH double_sha1_password BY '<password>';
+```
+
+`IDENTIFIED WITH` sem `ADD` substitui todos os métodos de autenticação do usuário; veja os exemplos de [`ALTER USER`](/pt-BR/reference/statements/alter/user#examples). Após essa instrução, o usuário só poderá fazer login com essa senha, em qualquer interface. Se outras aplicações usarem o mesmo usuário com uma senha ou um método de autenticação diferente, atualize-as ao mesmo tempo ou mantenha esse usuário inalterado e [crie um usuário separado](/pt-BR/concepts/features/connect-to-clickhouse/protocols/compatibility/mysql#creating-multiple-mysql-users-in-clickhouse-cloud) para a Interface MySQL.
+
+## Se a conexão ainda falhar {#if-the-connection-still-fails}
+
+* Verifique se o serviço está em execução e se a sua rede permite conexões de saída para a porta `3306`.
+* Conecte-se a partir da mesma máquina usando `clickhouse-client` ou `curl` para verificar se o problema é específico da interface MySQL.
+* Entre em contato com o [suporte do ClickHouse](https://clickhouse.com/support/program).
+
+## Páginas relacionadas {#related-pages}
+
+* [Interface MySQL](/pt-BR/concepts/features/connect-to-clickhouse/protocols/compatibility/mysql)
+* [Não consigo acessar um Serviço do ClickHouse Cloud](/pt-BR/resources/support-center/knowledge-base/cloud-services/unable-to-access-cloud-service)

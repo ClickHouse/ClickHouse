@@ -32,3 +32,7 @@ the inner tables are renamed together with the table and keep the version-specif
 v3
 latest
 0
+--- a table of version 0 is printed with its version and the METRICS keyword, so SHOW CREATE TABLE creates the same table ---
+version = 0
+METRICS INNER COLUMNS
+time_series

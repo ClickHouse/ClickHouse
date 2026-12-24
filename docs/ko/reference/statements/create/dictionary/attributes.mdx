@@ -53,7 +53,7 @@ PRIMARY KEY Id
 * `AttrName AttrType` — 데이터 컬럼. 속성은 여러 개일 수 있습니다.
 
 <div id="key">
-  ## 키
+  ## 키 {#key}
 </div>
 
 ClickHouse는 다음과 같은 키 타입을 지원합니다:
@@ -68,7 +68,7 @@ XML 구조에는 `<id>` 또는 `<key>` 중 하나만 포함할 수 있습니다.
 </Note>
 
 <div id="numeric-key">
-  ### 숫자 키
+  ### 숫자 키 {#numeric-key}
 </div>
 
 유형: `UInt64`.
@@ -98,11 +98,9 @@ PRIMARY KEY Id
 
 * `PRIMARY KEY` – 키를 포함하는 컬럼의 이름입니다.
 
-<div id="composite-key">
-  ### 복합 키
-</div>
+### 복합 키 {#composite-key}
 
-키는 어떤 타입의 필드로 구성된 `tuple`일 수 있습니다. 이 경우 [레이아웃](/ko/reference/statements/create/dictionary/layouts/overview)은 `complex_key_hashed` 또는 `complex_key_cache`여야 합니다.
+키는 어떤 타입의 필드로 구성된 `tuple`일 수 있습니다. 일반적인 복합 키에는 `complex_key_*` [레이아웃(layout)](/ko/reference/statements/create/dictionary/layouts/overview)을 선택하세요.
 
 <Tip>
   복합 키는 단일 요소로만 구성될 수도 있습니다. 예를 들어 문자열을 키로 사용할 수 있습니다.
@@ -143,8 +141,14 @@ PRIMARY KEY field1, field2
 
 복합 키가 단일 속성 하나로 이루어진 경우에는 `tuple`로 감싸지 않고 키 값을 직접 전달할 수 있습니다. 예를 들어 `dictGetString('dict_name', 'attr_name', 'key')`와 `dictGetString('dict_name', 'attr_name', tuple('key'))`는 모두 유효합니다.
 
+복합 키는 SQL의 floating-point 동등 비교가 아니라 직렬화된 바이트를 기준으로 일치 여부를 판단합니다. `Float32` 및 `Float64` 키 구성 요소에서는 양의 0과 음의 0이 서로 다른 키이며, 비트 패턴이 다른 NaN도 서로 다른 키로 취급됩니다. 예를 들어 딕셔너리에 `0.0`만 저장되어 있으면 `tuple(-0.0)`에 대한 `dictHas`는 `0`을 반환하고, `dictGetOrDefault`는 지정된 기본값을 반환합니다. 이는 `complex_key_direct`를 포함한 모든 `complex_key_*` 레이아웃(layout)에 적용됩니다.
+
+`direct` 알고리즘을 사용하는 조인은 딕셔너리와 동일한 방식으로 키를 매칭합니다. 오른쪽 테이블(right table)이 딕셔너리이고 해당 딕셔너리의 키로 조인하는 경우, 기본 [`join_algorithm`](/ko/reference/settings/session-settings/join#join_algorithm)은 이 알고리즘을 가장 먼저 선택합니다. 다른 조인 알고리즘은 딕셔너리 전체를 읽은 뒤 자체 규칙에 따라 floating-point 키를 매칭합니다. 예를 들어 해시 기반 알고리즘은 `0.0`과 `-0.0`을 같은 키로 취급합니다.
+
+이러한 구분을 원하지 않는다면 딕셔너리 소스와 조회(lookup) 표현식 양쪽에서 키를 일관되게 정규화하거나, floating-point가 아닌 키를 사용하십시오. `direct` 및 `cache` 레이아웃(layout)에서는 소스 측의 비교와 변환도 가져올 수 있는 행에 영향을 줍니다.
+
 <div id="attributes">
-  ## 속성
+  ## 속성 {#attributes}
 </div>
 
 구성 예시:
