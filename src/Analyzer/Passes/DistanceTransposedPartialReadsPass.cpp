@@ -154,6 +154,16 @@ public:
         if (is_quantized && is_nullable)
             return;
 
+        /// The unoptimized function skips the NULL rows of a Nullable(QBit) column before it casts the reference vector, while the
+        /// `_CAST` added below runs on every row. A cast from anything but an Array of numbers (e.g. Array(String) or
+        /// Array(Nullable(Float32))) can throw on the reference of a NULL row, so leave such a call unoptimized.
+        if (is_nullable)
+        {
+            const auto * ref_array = checkAndGetDataType<DataTypeArray>(ref_vec_type.get());
+            if (!ref_array || !isNumber(ref_array->getNestedType()))
+                return;
+        }
+
         size_t data_width = qbit->getElementSize();
         UInt64 precision = precision_node->getValue().safeGet<UInt64>();
 
