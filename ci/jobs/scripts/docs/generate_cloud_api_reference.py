@@ -703,8 +703,9 @@ def main() -> int:
     # injected as `x-mint.content` — Mintlify appends it as page body content,
     # which is the only visible place for it given that the page-header
     # description is hidden site-wide by `_site/styles.css`. Swagger-only
-    # anchors are rewritten to the per-endpoint pages here as well, in every
+    # anchors are rewritten to the per-endpoint pages first, in every
     # description of the spec (parameters and component schemas included).
+    rewrite_description_links(spec, op_slugs)
     for path, path_item in spec.get("paths", {}).items():
         for method, operation in path_item.items():
             if method not in HTTP_METHODS or not isinstance(operation, dict):
@@ -720,13 +721,12 @@ def main() -> int:
             blocks = []
             description = operation.get("description")
             if description:
-                blocks.append(mdx_escape(rewrite_spec_links(description, op_slugs)))
+                blocks.append(mdx_escape(description))
             permissions = permission_blocks.get((method, path), "")
             if permissions:
                 blocks.append(permissions)
             if blocks:
                 operation.setdefault("x-mint", {})["content"] = "\n\n".join(blocks)
-    rewrite_description_links(spec, op_slugs)
     # Defuse secret-shaped example values: the spec illustrates Slack webhook
     # fields with placeholder URLs (`T00000000/B00000000/XXXX...`) that still
     # match GitHub's secret-scanning pattern and block every push containing
