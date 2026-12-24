@@ -17,13 +17,9 @@
 # The shape has to come from the user's own query: the fuzzer builds an `APPLY` only out of a fixed
 # three-function list and never rewrites a lambda it finds, so it cannot invent this one.
 #
-# The queries below are still CHECKED, on purpose, so their probes read the mismatch counter and not
-# the check counter: one oracle rewrites only the `WHERE` predicate and leaves the select list alone,
-# so both sides multiply the rows identically and it stays safe to run on a row-multiplying query.
-# Do not "repair" such a probe into a "not checked" assertion - it would be a false claim. Dropping
-# the `WHERE`, so that that oracle bails out, is not a way around it either: every assertion here is
-# a property of the query the server FUZZED, and the fuzzer adds a `WHERE` to roughly one mutant in
-# sixty, after which that oracle legitimately runs and the check counter legitimately moves.
+# The probes read the mismatch counter and not the check counter, because every assertion here is a
+# property of the query the server FUZZED: a mutation can drop the element carrying the call, after
+# which an oracle legitimately checks the query and the check counter legitimately moves.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
