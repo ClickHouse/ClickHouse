@@ -1427,8 +1427,9 @@ Pipe ReadFromMergeTree::readInOrder(
     /// that don't belong to the given split. This is only relevant for InOrder reading,
     /// because the Default reading mode doesn't split the table into multiple streams.
     /// With the ranges the initiator selected: a follower which skips the index analysis reads whole parts, and the
-    /// coordinator assigns it only these ranges, so they also bound the virtual rows.
-    std::optional<MapWithMemoryTracking<std::pair<MergeTreePartInfo, String>, MarkRanges>> initiator_selected_parts;
+    /// coordinator assigns it only these ranges, so they also bound the virtual rows. They point into `response`.
+    std::optional<InitialAllRangesAnnouncementResponse> response;
+    std::optional<MapWithMemoryTracking<std::pair<MergeTreePartInfo, String>, const MarkRanges *>> initiator_selected_parts;
 
     if (is_parallel_reading_from_replicas)
     {
@@ -1495,7 +1496,7 @@ Pipe ReadFromMergeTree::readInOrder(
         /// Ordered modes always get the response; the flag only says what this replica uses it for.
         const bool wants_analyzed_ranges
             = index_build_context && index_build_context->needs_analyzed_ranges && !all_parts_evaluated_per_task;
-        auto response = extension.sendInitialRequest(
+        response = extension.sendInitialRequest(
             mode,
             in_order_pool->buildAnnouncementDescriptions(),
             /*mark_segment_size=*/0,
@@ -1506,7 +1507,7 @@ Pipe ReadFromMergeTree::readInOrder(
         {
             initiator_selected_parts.emplace();
             for (const auto & part : response->parts)
-                initiator_selected_parts->emplace(std::pair{part.info, part.projection_name}, part.ranges);
+                initiator_selected_parts->emplace(std::pair{part.info, part.projection_name}, &part.ranges);
 
             if (wants_analyzed_ranges)
                 setAnalyzedSkipIndexReadRanges(*index_build_context, parts_with_ranges, response->parts);
@@ -1568,7 +1569,7 @@ Pipe ReadFromMergeTree::readInOrder(
             const auto it = initiator_selected_parts->find({part_info_for_check, projection_name_for_check});
             if (it == initiator_selected_parts->end())
                 continue;
-            selected_ranges = &it->second;
+            selected_ranges = it->second;
         }
 
         UInt64 total_rows = part_with_ranges.getRowsCount();
