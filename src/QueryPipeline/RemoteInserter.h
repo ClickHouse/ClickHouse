@@ -37,7 +37,7 @@ public:
         return header;
     }
 
-    void write(Block block);
+    void write(const Block & block);
     void onFinish();
 
     /// Send pre-serialized and possibly pre-compressed block of data, that will be read from 'input'.
@@ -45,8 +45,8 @@ public:
 
     ~RemoteInserter();
 
-    const Block & getHeader() const { return header; }
-    UInt64 getServerRevision() const { return server_revision; }
+    [[nodiscard]] const Block & getHeader() const { return header; }
+    [[nodiscard]] UInt64 getServerRevision() const { return server_revision; }
 
 private:
     /// Accounts the `ProfileEvents` packet of the remote server for the quotas over profile events of
