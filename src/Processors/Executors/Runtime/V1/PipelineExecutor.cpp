@@ -707,7 +707,10 @@ void PipelineExecutor::initializeExecution(size_t num_threads, bool concurrency_
     Queue async_queue;
     graph->initializeExecution(queue, async_queue, num_threads, process_list_element ? process_list_element->getContext() : nullptr, step_profiler.get());
 
-    if (read_progress_callback)
+    /// A secondary query sends its progress to the initiator, which counts every total it receives for its limits.
+    const bool is_secondary_query = process_list_element
+        && process_list_element->getContext()->getClientInfo().query_kind == ClientInfo::QueryKind::SECONDARY_QUERY;
+    if (read_progress_callback && !is_secondary_query)
         graph->publishTotalsBeforeExecution(*read_progress_callback);
 
     /// use_threads should reflect number of thread spawned and can grow with tasks.upscale(...).

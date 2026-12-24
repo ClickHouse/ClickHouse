@@ -28,6 +28,12 @@ SETTINGS max_rows_to_read = 2000, optimize_read_in_order = 1, read_in_order_use_
 SELECT count() FROM (SELECT * FROM (SELECT k FROM t_one UNION ALL SELECT k FROM t_parts) LIMIT 1)
 SETTINGS max_rows_to_read = 6000, max_threads = 1;
 
+-- The same through `remote`: the initiator counts every total the shard sends for its own limits.
+SELECT count() FROM remote('127.0.0.1', view(
+    SELECT * FROM (SELECT k FROM {CLICKHOUSE_DATABASE:Identifier}.t_one UNION ALL SELECT k FROM {CLICKHOUSE_DATABASE:Identifier}.t_parts) LIMIT 1
+    SETTINGS max_rows_to_read = 0, max_threads = 1))
+SETTINGS max_rows_to_read = 6000, max_threads = 1, prefer_localhost_replica = 0;
+
 -- A read that runs counts its whole total, so the estimate rejects the query before it reads that much.
 SELECT k FROM t_single WHERE v != 'z' ORDER BY k LIMIT 3
 SETTINGS max_rows_to_read = 2000, optimize_read_in_order = 1, read_in_order_use_virtual_row = 1,
