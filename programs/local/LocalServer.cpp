@@ -1530,6 +1530,9 @@ try
     if (is_interactive)
     {
         clearTerminal();
+        /// Started through the `chdb` symlink.
+        if (argv0 && pathFromString(argv0).stem() == "chdb")
+            output_stream << "chDB: ";
         showClientVersion();
         error_stream << "\n" << flush;
     }

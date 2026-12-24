@@ -19,7 +19,7 @@ mkdir -p "${bin_dir}"
 ln -s "${binary_real}" "${bin_dir}/chdb"
 
 ${bin_dir}/chdb --query "SELECT engine FROM system.databases WHERE name = currentDatabase()"
-${bin_dir}/chdb --version | grep -o 'ClickHouse local version'
+${bin_dir}/chdb --version | grep -o '^ClickHouse local version'
 
 # Unlike `ch`, `chdb` stays local with `--host`, which `clickhouse-local` does not accept.
 ${bin_dir}/chdb --host ${CLICKHOUSE_HOST} --port ${CLICKHOUSE_PORT_TCP} --query "SELECT 1" 2>&1 | grep -o 'UNRECOGNIZED_ARGUMENTS'
