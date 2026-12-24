@@ -166,6 +166,10 @@ private:
         const NameAndTypePair & name_and_type,
         const ISerialization::SubstreamPath & substream_path);
 
+    /// A Dynamic/Variant/JSON column (or subcolumn) can read zero rows by design when its
+    /// variant/path has no values in the part and the files still match checksums.txt.
+    bool isEmptyColumnReadByDesign(const NameAndTypePair & column, const ResolvedSubstreams & substreams) const;
+
     /// The slot of the average value size hint of `resolved`, or nullptr when the part has no file for it.
     /// Called on the reading thread only, see the body.
     double * avgValueSizeHintSlot(const ResolvedSubstream & resolved);

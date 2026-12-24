@@ -1,0 +1,38 @@
+Case A: column k emptied
+  CHECK TABLE:                all_1_1_0 0 error BAD_SIZE_OF_FILE_IN_DATA_PART
+  SELECT:                     error CANNOT_READ_ALL_DATA
+  SELECT max_threads=1:       error CANNOT_READ_ALL_DATA
+  SELECT max_block_size=8192: error CANNOT_READ_ALL_DATA
+  OPTIMIZE FINAL:             error CANNOT_READ_ALL_DATA
+  after merge:                error CANNOT_READ_ALL_DATA
+  part after merge:           all_1_1_0
+  CHECK after merge:          all_1_1_0 0 error BAD_SIZE_OF_FILE_IN_DATA_PART
+Case B: column s cut after 6 compressed blocks
+  CHECK TABLE:                all_1_1_0 0 error BAD_SIZE_OF_FILE_IN_DATA_PART
+  SELECT:                     error CANNOT_READ_ALL_DATA
+  SELECT max_threads=1:       error CANNOT_READ_ALL_DATA
+  SELECT max_block_size=8192: error CANNOT_READ_ALL_DATA
+  OPTIMIZE FINAL:             error CANNOT_READ_ALL_DATA
+  after merge:                error CANNOT_READ_ALL_DATA
+  part after merge:           all_1_1_0
+  CHECK after merge:          all_1_1_0 0 error BAD_SIZE_OF_FILE_IN_DATA_PART
+  undamaged row k='4', s=50005: 1 via primary key, error CANNOT_READ_ALL_DATA by full scan
+Case C: column s cut 10 bytes into the 7th compressed block
+  CHECK TABLE:                all_1_1_0 0 error CANNOT_READ_ALL_DATA
+  SELECT:                     error CANNOT_READ_ALL_DATA
+  SELECT max_threads=1:       error CANNOT_READ_ALL_DATA
+  SELECT max_block_size=8192: error CANNOT_READ_ALL_DATA
+  OPTIMIZE FINAL:             error CANNOT_READ_ALL_DATA
+  after merge:                error CANNOT_READ_ALL_DATA
+  part after merge:           all_1_1_0
+  CHECK after merge:          all_1_1_0 0 error CANNOT_READ_ALL_DATA
+Healthy, Nested and Variant tables
+  healthy SELECT:             1000 0
+  healthy OPTIMIZE FINAL:     ok
+  healthy after merge:        1000 0
+  nested SELECT:              1000 1000000 2000
+  nested OPTIMIZE FINAL:      ok
+  nested after merge:         1000 1000000 2000
+  variant SELECT:             1000 0 1000
+  variant OPTIMIZE FINAL:     ok
+  variant after merge:        1000 0 1000
