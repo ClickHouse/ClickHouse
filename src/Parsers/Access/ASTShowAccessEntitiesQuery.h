@@ -32,7 +32,13 @@ public:
     bool case_insensitive_like = false;
 
     String getID(char) const override;
-    ASTPtr clone() const override { return make_intrusive<ASTShowAccessEntitiesQuery>(*this); }
+    ASTPtr clone() const override
+    {
+        auto res = make_intrusive<ASTShowAccessEntitiesQuery>(*this);
+        res->children.clear();
+        cloneOutputOptions(*res);
+        return res;
+    }
 
     void replaceEmptyDatabase(const String & current_database);
 
