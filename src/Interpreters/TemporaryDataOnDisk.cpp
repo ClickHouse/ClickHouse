@@ -938,9 +938,10 @@ void TemporaryDataOnDiskScope::deltaAllocAndCheck(ssize_t compressed_delta, ssiz
     }
 
     size_t new_consumption = applySizeDelta(stat.compressed_size, compressed_delta);
-    if (compressed_delta > 0 && settings.max_size_on_disk && new_consumption > settings.max_size_on_disk)
+    const size_t limit = getMaxSizeOnDisk();
+    if (compressed_delta > 0 && limit && new_consumption > limit)
         throw Exception(ErrorCodes::TOO_MANY_ROWS_OR_BYTES,
-            "Limit for temporary files size exceeded (would consume {} / {} bytes)", new_consumption, settings.max_size_on_disk);
+            "Limit for temporary files size exceeded (would consume {} / {} bytes)", new_consumption, limit);
 
     if (parent)
         parent->deltaAllocAndCheck(compressed_delta, uncompressed_delta);

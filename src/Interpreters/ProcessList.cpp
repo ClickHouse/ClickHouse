@@ -409,6 +409,16 @@ ProcessList::EntryPtr ProcessList::insert(
             }
             if (user_process_list.user_temp_data_on_disk)
             {
+                /// The scope of the user is created with the settings of the global context, so take the limit
+                /// for the user from the settings of the query: they include the settings of the user and its profile.
+                /// The same as for the memory limit above, the limit is set when a new period starts, and only raised
+                /// by the queries that run concurrently (0 means unlimited).
+                const size_t max_temporary_data_for_user = settings[Setting::max_temporary_data_on_disk_size_for_user];
+                const size_t current_max_temporary_data_for_user = user_process_list.user_temp_data_on_disk->getMaxSizeOnDisk();
+                if (starts_a_new_period || max_temporary_data_for_user == 0
+                    || (current_max_temporary_data_for_user != 0 && current_max_temporary_data_for_user < max_temporary_data_for_user))
+                    user_process_list.user_temp_data_on_disk->setMaxSizeOnDisk(max_temporary_data_for_user);
+
                 TemporaryDataOnDiskSettings temporary_data_on_disk_settings
                 {
                     .max_size_on_disk = settings[Setting::max_temporary_data_on_disk_size_for_query],

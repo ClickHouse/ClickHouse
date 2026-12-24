@@ -118,6 +118,7 @@ public:
     explicit TemporaryDataOnDiskScope(TemporaryDataOnDiskSettings settings_, Args &&... storage_args)
         : file_provider(createTemporaryFileProvider(std::forward<Args>(storage_args)...))
         , settings(std::move(settings_))
+        , max_size_on_disk(settings.max_size_on_disk)
     {}
 
 
@@ -125,11 +126,17 @@ public:
         : parent(std::move(parent_))
         , file_provider(parent->file_provider)
         , settings(std::move(settings_))
+        , max_size_on_disk(settings.max_size_on_disk)
     {}
 
     TemporaryDataOnDiskScopePtr childScope(TemporaryDataMetrics metrics_, UInt64 buffer_size_ = 0, const String & compression_codec_ = {});
 
     const TemporaryDataOnDiskSettings & getSettings() const { return settings; }
+
+    /// The limit for the size of temporary data in this scope (0 - unlimited). It starts as `max_size_on_disk` of
+    /// the settings and can be changed later, e.g. the scope of a user takes it from the settings of the user's queries.
+    size_t getMaxSizeOnDisk() const { return max_size_on_disk.load(std::memory_order_relaxed); }
+    void setMaxSizeOnDisk(size_t value) { max_size_on_disk.store(value, std::memory_order_relaxed); }
 
     /// Currently used amount of temporary data on disk in bytes (compressed) for this scope.
     size_t currentCompressedSize() const { return stat.compressed_size.load(std::memory_order_relaxed); }
@@ -149,6 +156,7 @@ protected:
     StatAtomic stat;
     std::atomic<size_t> spilled_bytes{0};
     const TemporaryDataOnDiskSettings settings;
+    std::atomic<size_t> max_size_on_disk;
 };
 
 /** Used to hold the wrapper and wrapped object together.
