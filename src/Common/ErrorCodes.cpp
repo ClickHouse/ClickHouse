@@ -718,6 +718,7 @@
     M(1024, BUZZHOUSE_ORACLE) \
     M(1028, ICEBERG_COMMIT_REJECTED) \
     M(1029, ICEBERG_COMMIT_STATE_UNKNOWN) \
+    M(1031, BACKUP_METADATA_MISMATCH) \
     /* Error codes do not have to be contiguous, they only have to be unique - this is checked by a `static_assert` below. */
 
 #ifdef APPLY_FOR_EXTERNAL_ERROR_CODES

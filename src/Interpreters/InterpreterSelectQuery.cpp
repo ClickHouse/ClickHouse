@@ -145,7 +145,6 @@ namespace Setting
     extern const SettingsUInt64 aggregation_in_order_max_block_bytes;
     extern const SettingsUInt64 aggregation_memory_efficient_merge_threads;
     extern const SettingsUInt64 allow_experimental_parallel_reading_from_replicas;
-    extern const SettingsUInt64 automatic_parallel_replicas_mode;
     extern const SettingsBool async_socket_for_remote;
     extern const SettingsBool collect_hash_table_stats_during_aggregation;
     extern const SettingsBool compile_sort_description;
@@ -445,10 +444,15 @@ void checkAccessRightsForSelect(
         /// which is probably not the same column as the column the current user has access to.
         auto access = context->getAccess();
         const auto * alias = storage ? storage->as<StorageAlias>() : nullptr;
-        for (const auto & column : table_metadata->getColumns())
+        const auto & columns = table_metadata->getColumns();
+        for (const auto & column : columns)
         {
             /// An `Alias` also requires access to the same column of its target table.
-            if (access->isGranted(AccessType::SELECT, table_id.database_name, table_id.table_name, column.name)
+            if (access->isGranted(
+                    AccessType::SELECT,
+                    table_id.database_name,
+                    table_id.table_name,
+                    columns.getColumnNamesForSelectAccessCheck({column.name}, context, table_id).front())
                 && (!alias || alias->isTargetTableGranted(context, AccessType::SELECT, column.name)))
                 return;
         }
@@ -460,7 +464,14 @@ void checkAccessRightsForSelect(
     }
 
     /// General check.
-    context->checkAccess(AccessType::SELECT, table_id, syntax_analyzer_result.requiredSourceColumnsForAccessCheck());
+    if (table_metadata)
+        context->checkAccess(
+            AccessType::SELECT,
+            table_id,
+            table_metadata->getColumns().getColumnNamesForSelectAccessCheck(
+                syntax_analyzer_result.requiredSourceColumnsForAccessCheck(), context, table_id));
+    else
+        context->checkAccess(AccessType::SELECT, table_id, syntax_analyzer_result.requiredSourceColumnsForAccessCheck());
 }
 
 /// Settings-provided filters are user-controlled expressions over table columns and need the same check as the query.
@@ -611,7 +622,7 @@ InterpreterSelectQuery::InterpreterSelectQuery(
     const Settings & settings = context->getSettingsRef();
     if (settings[Setting::allow_experimental_parallel_reading_from_replicas] > 0
         && settings[Setting::parallel_replicas_mode] == ParallelReplicasMode::READ_TASKS
-        && Context::getAutomaticParallelReplicasMode(settings) != 0)
+        && context->getAutomaticParallelReplicasMode() != 0)
     {
         LOG_DEBUG(
             log,
