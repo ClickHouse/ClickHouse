@@ -94,6 +94,7 @@ ExpireSnapshotsOptions buildOptions(const ExecuteCommandArgs::Result & parsed)
         ReadBufferFromString buf(ts);
         time_t expire_time = 0;
         readDateTimeText(expire_time, buf);
+        assertEOF(buf); // reject trailing characters, e.g. '2024 April 4'
         Int64 expire_before_ms = 0;
         if (common::mulOverflow(static_cast<Int64>(expire_time), Int64(1000), expire_before_ms))
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "expire_snapshots 'expire_before' is out of range: {}", ts);
