@@ -423,9 +423,21 @@ static bool hasAggregateFunctions(const IAST * ast)
         if (AggregateUtils::isAggregateFunction(*func))
             return true;
 
+    /// A table function can have the name of an aggregate function, e.g. `merge`: only its arguments are looked at.
+    const auto * table_expression = typeid_cast<const ASTTableExpression *>(ast);
     for (const auto & child : ast->children)
+    {
+        if (table_expression && child == table_expression->table_function)
+        {
+            if (const auto * function = child->as<ASTFunction>(); function && function->arguments
+                && hasAggregateFunctions(function->arguments.get()))
+                return true;
+            continue;
+        }
+
         if (hasAggregateFunctions(child.get()))
             return true;
+    }
 
     return false;
 }
