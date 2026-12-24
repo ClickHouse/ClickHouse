@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <limits>
 #include <optional>
 #include <string_view>
 
@@ -17,8 +18,12 @@
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionHelpers.h>
 #include <Functions/IFunction.h>
+#include <Common/BitHelpers.h>
+#include <Common/PODArray.h>
 #include <Common/StringUtils.h>
 #include <Interpreters/Context.h>
+
+#include <base/StringViewHash.h>
 
 #include <libstemmer.h>
 
@@ -43,6 +48,16 @@ namespace
 /// So a word has to be much shorter than `INT_MAX` bytes. This limit leaves a lot of headroom for the growth
 /// and is far above the length of any real word.
 constexpr size_t max_word_size = 64 * 1024 * 1024;
+
+/// Bounds the table of repeated words in `Stemmer::stemColumn` to 256 KiB, so that it stays in the L2 cache.
+constexpr size_t max_word_slots = 32768;
+
+/// The last row with a given hash of the word. The full hash avoids reading the previous word on most of the collisions.
+struct WordSlot
+{
+    UInt32 row_plus_one = 0; /// Zero means empty.
+    UInt32 hash = 0;
+};
 
 /// RAII wrapper around sb_stemmer. Constructed from a language code; throws
 /// ILLEGAL_TYPE_OF_ARGUMENT in the constructor if the language is unsupported.
@@ -123,6 +138,22 @@ public:
         res_offsets.resize(input_rows_count);
 
         size_t data_size = 0;
+        auto allocate_result = [&](size_t size)
+        {
+            /// Stemming can lengthen the word, grow the output buffer.
+            if (data_size + size > res_data.size())
+                res_data.resize(data_size + size);
+
+            auto * result = res_data.data() + data_size;
+            data_size += size;
+            return result;
+        };
+
+        /// Words repeat a lot in natural text, and copying the stem of a previous row is much cheaper than stemming again.
+        /// Collisions just replace the slot.
+        const size_t num_slots = std::min(roundUpToPowerOfTwoOrZero(input_rows_count), max_word_slots);
+        PaddedPODArray<WordSlot> slots(num_slots, WordSlot{});
+
         for (size_t i = 0; i < input_rows_count; ++i)
         {
             if (null_map && (*null_map)[i])
@@ -132,16 +163,31 @@ public:
             }
 
             std::string_view word = col.getDataAt(i);
-            if (is_fixed_string)
-                trimRight(word, '\0');
-            std::string_view stemmed = stem(word);
+            const auto hash = static_cast<UInt32>(StringViewHash{}(word));
+            auto & slot = slots[hash & (num_slots - 1)];
+            const size_t last_row = slot.row_plus_one;
 
-            /// Stemming can lengthen the word, grow the output buffer.
-            if (data_size + stemmed.size() > res_data.size())
-                res_data.resize(data_size + stemmed.size());
+            if (last_row != 0 && slot.hash == hash && col.getDataAt(last_row - 1) == word)
+            {
+                const size_t stem_begin = res_offsets[static_cast<ssize_t>(last_row) - 2];
+                const size_t stem_size = res_offsets[last_row - 1] - stem_begin;
 
-            memcpy(res_data.data() + data_size, stemmed.data(), stemmed.size());
-            data_size += stemmed.size();
+                /// Allocate first, it can move `res_data`.
+                auto * result = allocate_result(stem_size);
+                memcpy(result, res_data.data() + stem_begin, stem_size);
+            }
+            else
+            {
+                if (is_fixed_string)
+                    trimRight(word, '\0');
+
+                std::string_view stemmed = stem(word);
+                memcpy(allocate_result(stemmed.size()), stemmed.data(), stemmed.size());
+            }
+
+            if (i < std::numeric_limits<UInt32>::max())
+                slot = {static_cast<UInt32>(i + 1), hash};
+
             res_offsets[i] = data_size;
         }
         res_data.resize(data_size);
