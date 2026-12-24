@@ -151,11 +151,15 @@ run("MergeRuntimeFilters", node("MergeRuntimeFilters", sb("f") + U8 + sb("in") +
 run("BuildRuntimeFilter", node("BuildRuntimeFilter", sb("dummy") + U8 + sb("f") + b"\x01" + b"\x01" + sb("ex")
                                + vec(["0"]) + vu(1) + sb("k"), [("dummy", U8)], [ONE], GEOMETRY, version=1))
 
-# The same plans with `make_distributed_plan`, which sends the plan to a stateless worker as a task.
+# The same plans with `make_distributed_plan`, which sends the plan to a stateless worker as a task. Without the
+# fallback, a plan that the decision declines would give `SUPPORT_IS_DISABLED`. The rows below run without the
+# parallel replicas that the parallel replicas jobs of CI turn on in the profile.
+NO_PR = dict(enable_parallel_replicas=0, automatic_parallel_replicas_mode=0)
 for label, root in SENT[1:]:
-    run("make_distributed_plan " + label, root, st(make_distributed_plan=1))
-run("make_distributed_plan without fallback GatherReceive", SENT[1][1],
-    st(make_distributed_plan=1, distributed_plan_fallback_to_local_execution=0))
+    run("make_distributed_plan " + label, root,
+        st(make_distributed_plan=1, distributed_plan_fallback_to_local_execution=0, **NO_PR))
+run("make_distributed_plan with fallback GatherReceive", SENT[1][1],
+    st(make_distributed_plan=1, distributed_plan_fallback_to_local_execution=1, **NO_PR))
 
 # Step version 1: database, table, the column, max_block_size, num_streams, no flags, the number of buckets, no
 # read in order, and the task parameter of a bucketed read.
@@ -163,8 +167,9 @@ def read(buckets):
     return node("ReadFromMergeTree", sb(DATABASE) + sb("t_06156") + vec(["x"]) + vu(65536) + vu(1) + NUL
                 + vu(buckets) + vu(0) + (sb("p") if buckets else b""), [("x", U8)], version=1)
 
-run("ReadFromMergeTree", read(0), st(make_distributed_plan=0))
-run("make_distributed_plan bucketed ReadFromMergeTree", read(2), st(make_distributed_plan=1))
+run("ReadFromMergeTree", read(0), st(make_distributed_plan=0, **NO_PR))
+run("make_distributed_plan bucketed ReadFromMergeTree", read(2),
+    st(make_distributed_plan=1, distributed_plan_fallback_to_local_execution=0, **NO_PR))
 PYEOF
 
 # The server has to be serving after each refusal.

@@ -15,7 +15,7 @@ make_distributed_plan BroadcastSend INCORRECT_DATA
 make_distributed_plan ShuffleSend INCORRECT_DATA
 make_distributed_plan MergeRuntimeFilters INCORRECT_DATA
 make_distributed_plan BuildRuntimeFilter INCORRECT_DATA
-make_distributed_plan without fallback GatherReceive INCORRECT_DATA
+make_distributed_plan with fallback GatherReceive INCORRECT_DATA
 ReadFromMergeTree executed 3
 make_distributed_plan bucketed ReadFromMergeTree INCORRECT_DATA
 5
