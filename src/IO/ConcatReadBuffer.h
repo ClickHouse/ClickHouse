@@ -43,6 +43,20 @@ public:
         current = buffers.begin();
     }
 
+    bool poll(size_t timeout_microseconds) override
+    {
+        if (hasPendingData())
+            return true;
+
+        if (buffers.end() == current)
+            return true;
+
+        if (!working_buffer.empty())
+            (*current)->position() = position();
+
+        return (*current)->poll(timeout_microseconds);
+    }
+
 protected:
     Buffers buffers;
     Buffers::iterator current;
@@ -57,7 +71,7 @@ protected:
         {
             if ((*current)->hasPendingData())
             {
-                working_buffer = Buffer((*current)->position(), (*current)->buffer().end());
+                working_buffer = (*current)->buffer().subrange((*current)->position(), (*current)->buffer().end());
                 return true;
             }
         }
@@ -79,7 +93,7 @@ protected:
             }
         }
 
-        working_buffer = Buffer((*current)->position(), (*current)->buffer().end());
+        working_buffer = (*current)->buffer().subrange((*current)->position(), (*current)->buffer().end());
         return true;
     }
 };

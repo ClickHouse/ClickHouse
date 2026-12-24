@@ -5,6 +5,7 @@
 #include <Access/AccessChangesNotifier.h>
 #include <Common/setThreadName.h>
 #include <Common/ZooKeeper/KeeperException.h>
+#include <Common/ZooKeeper/ZooKeeperPathUtils.h>
 #include <Common/escapeForFileName.h>
 #include <Common/logger_useful.h>
 #include <Common/ThreadPool.h>
@@ -24,6 +25,14 @@ String makeWatchIdFromId(const DB::UUID & id)
     return "ZooKeeperReplicator::" + toString(id);
 }
 
+/// The first change of a batch waits for the reads of the whole batch before it is sent.
+constexpr size_t MAX_REFRESH_BATCH_READS = 1000;
+
+}
+
+namespace ProfileEvents
+{
+    extern const Event ZooKeeperWatchTriggeredReplicatedAccessControl;
 }
 
 namespace DB
@@ -57,7 +66,7 @@ ZooKeeperReplicator::ZooKeeperReplicator(
     bool throw_on_invalid_entities_)
     : storage_name(storage_name_)
     , zookeeper_path(zookeeper_path_)
-    , get_zookeeper(get_zookeeper_)
+    , get_zookeeper(std::move(get_zookeeper_))
     , watched_queue(std::make_shared<ConcurrentBoundedQueue<UUID>>(std::numeric_limits<size_t>::max()))
     , watch_entities_list(std::make_shared<Coordination::WatchCallback>([my_watched_queue = watched_queue](const Coordination::WatchResponse &)
       {
@@ -68,15 +77,9 @@ ZooKeeperReplicator::ZooKeeperReplicator(
     , throw_on_invalid_entities(throw_on_invalid_entities_)
 {
     auto component_guard = Coordination::setCurrentComponent("ZooKeeperReplicator::ZooKeeperReplicator");
+    zookeeper_path = zkutil::normalizeZooKeeperPath(zookeeper_path_, /* check_starts_with_slash */ false);
     if (zookeeper_path.empty())
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "ZooKeeper path must be non-empty");
-
-    if (zookeeper_path.back() == '/')
-        zookeeper_path.resize(zookeeper_path.size() - 1);
-
-    /// If zookeeper chroot prefix is used, path should start with '/', because chroot concatenates without it.
-    if (zookeeper_path.front() != '/')
-        zookeeper_path = "/" + zookeeper_path;
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "ZooKeeper path must not be empty or '/', got '{}'", zookeeper_path_);
 
     initZooKeeperWithRetries(/* max_retries= */ 2);
 }
@@ -305,6 +308,7 @@ bool ZooKeeperReplicator::removeEntity(const UUID & id, bool throw_if_not_exists
     if (!ok)
         return false;
 
+    std::lock_guard refresh_lock{refresh_mutex};
     std::lock_guard lock{mutex};
     removeEntityNoLock(id);
     return true;
@@ -428,6 +432,7 @@ void ZooKeeperReplicator::runWatchingThread()
     while (watching)
     {
         bool refreshed = false;
+        bool failed = false;
         try
         {
             initZooKeeperIfNeeded();
@@ -437,11 +442,11 @@ void ZooKeeperReplicator::runWatchingThread()
         {
             tryLogCurrentException(&Poco::Logger::get(storage_name), "Will try to restart watching thread after error");
             resetAfterError();
-            sleepForSeconds(5);
-            continue;
+            failed = true;
         }
 
-        if (refreshed)
+        /// A failed refresh may have applied a part of its batch.
+        if (refreshed || failed)
         {
             try
             {
@@ -452,6 +457,9 @@ void ZooKeeperReplicator::runWatchingThread()
                 tryLogCurrentException(&Poco::Logger::get(storage_name), "Error while sending notifications");
             }
         }
+
+        if (failed)
+            sleepForSeconds(5);
     }
 }
 
@@ -552,17 +560,35 @@ bool ZooKeeperReplicator::refresh()
 
     auto zookeeper = getZooKeeper();
 
-    if (id == UUIDHelpers::Nil)
-        refreshEntities(zookeeper, /* all= */ false);
-    else
-        refreshEntity(zookeeper, id);
+    /// Also refresh the changes queued meanwhile, so the caller sends them as one batch of notifications.
+    size_t num_reads = 0;
+    do
+    {
+        if (id == UUIDHelpers::Nil)
+        {
+            num_reads += refreshEntities(zookeeper, /* all= */ false);
+        }
+        else
+        {
+            refreshEntity(zookeeper, id);
+            ++num_reads;
+        }
+    }
+    while (watching && num_reads < MAX_REFRESH_BATCH_READS && watched_queue->tryPop(id));
 
     return true;
 }
 
-void ZooKeeperReplicator::refreshEntities(const zkutil::ZooKeeperPtr & zookeeper, bool all)
+size_t ZooKeeperReplicator::refreshEntities(const zkutil::ZooKeeperPtr & zookeeper, bool all)
 {
     LOG_DEBUG(&Poco::Logger::get(storage_name), "Refreshing entities list");
+
+    /// Reading from ZooKeeper is one synchronous round trip per entity and must not happen under
+    /// `mutex`: findEntity (authentication, Context::getAccess) blocks on it, so holding it across
+    /// a slow refresh stalls every query on the server. `refresh_mutex` keeps the reads and the
+    /// publication of their results atomic with respect to other read->publish sequences, so this
+    /// snapshot can never overwrite the result of a newer read.
+    std::lock_guard refresh_lock{refresh_mutex};
 
     if (all)
     {
@@ -572,14 +598,23 @@ void ZooKeeperReplicator::refreshEntities(const zkutil::ZooKeeperPtr & zookeeper
 
     const String zookeeper_uuids_path = zookeeper_path + "/uuid";
     Coordination::Stat stat;
-    const auto entity_uuid_strs = zookeeper->getChildrenWatch(zookeeper_uuids_path, &stat, watch_entities_list);
+    const auto entity_uuid_strs = zookeeper->getChildrenWatch(
+        zookeeper_uuids_path,
+        &stat,
+        Coordination::WatchCallbackPtrOrEventPtr{watch_entities_list, ProfileEvents::ZooKeeperWatchTriggeredReplicatedAccessControl});
+    size_t num_reads = 1;
 
     std::vector<UUID> entity_uuids;
     entity_uuids.reserve(entity_uuid_strs.size());
     for (const String & entity_uuid_str : entity_uuid_strs)
-        entity_uuids.emplace_back(parseUUID(entity_uuid_str));
-
-    std::lock_guard lock{mutex};
+    {
+        UUID uuid;
+        if (tryParse(uuid, entity_uuid_str) && toString(uuid) == entity_uuid_str)
+            entity_uuids.emplace_back(uuid);
+        else
+            LOG_WARNING(&Poco::Logger::get(storage_name), "Ignoring node {}/{}: its name is not the id of an access entity",
+                zookeeper_uuids_path, entity_uuid_str);
+    }
 
     if (all)
     {
@@ -590,23 +625,40 @@ void ZooKeeperReplicator::refreshEntities(const zkutil::ZooKeeperPtr & zookeeper
             if (auto entity = tryReadEntityFromZooKeeper(zookeeper, uuid))
                 entities.emplace_back(uuid, entity);
         }
+        num_reads += entity_uuids.size();
+
+        std::lock_guard lock{mutex};
         memory_storage.setAll(entities);
     }
     else
     {
         /// all=false means we read & parse only new access entities from ZooKeeper.
-        memory_storage.removeAllExcept(entity_uuids);
-        for (const auto & uuid : entity_uuids)
+        std::vector<UUID> new_uuids;
         {
-            if (!memory_storage.exists(uuid))
-                refreshEntityNoLock(zookeeper, uuid);
+            std::lock_guard lock{mutex};
+            memory_storage.removeAllExcept(entity_uuids);
+            for (const auto & uuid : entity_uuids)
+            {
+                if (!memory_storage.exists(uuid))
+                    new_uuids.push_back(uuid);
+            }
         }
+        for (const auto & uuid : new_uuids)
+            refreshEntityImpl(zookeeper, uuid);
+        num_reads += new_uuids.size();
     }
 
     LOG_DEBUG(&Poco::Logger::get(storage_name), "Refreshing entities list finished");
+    return num_reads;
 }
 
 void ZooKeeperReplicator::refreshEntity(const zkutil::ZooKeeperPtr & zookeeper, const UUID & id)
+{
+    std::lock_guard refresh_lock{refresh_mutex};
+    refreshEntityImpl(zookeeper, id);
+}
+
+void ZooKeeperReplicator::refreshEntityImpl(const zkutil::ZooKeeperPtr & zookeeper, const UUID & id)
 {
     LOG_DEBUG(&Poco::Logger::get(storage_name), "Refreshing entity {}", toString(id));
 
@@ -614,17 +666,6 @@ void ZooKeeperReplicator::refreshEntity(const zkutil::ZooKeeperPtr & zookeeper, 
 
     std::lock_guard lock{mutex};
 
-    if (entity)
-        setEntityNoLock(id, entity);
-    else
-        removeEntityNoLock(id);
-}
-
-void ZooKeeperReplicator::refreshEntityNoLock(const zkutil::ZooKeeperPtr & zookeeper, const UUID & id)
-{
-    LOG_DEBUG(&Poco::Logger::get(storage_name), "Refreshing entity {}", toString(id));
-
-    auto entity = tryReadEntityFromZooKeeper(zookeeper, id);
     if (entity)
         setEntityNoLock(id, entity);
     else
@@ -641,6 +682,7 @@ AccessEntityPtr ZooKeeperReplicator::tryReadEntityFromZooKeeper(const zkutil::Zo
                 [[maybe_unused]] bool push_result = my_watched_queue->push(id);
         };
     });
+    watch.setTriggeredEvent(ProfileEvents::ZooKeeperWatchTriggeredReplicatedAccessControl);
 
     Coordination::Stat entity_stat;
     const String entity_path = zookeeper_path + "/uuid/" + toString(id);
@@ -672,7 +714,7 @@ void ZooKeeperReplicator::setEntityNoLock(const UUID & id, const AccessEntityPtr
 void ZooKeeperReplicator::removeEntityNoLock(const UUID & id)
 {
     LOG_DEBUG(&Poco::Logger::get(storage_name), "Removing entity with id {}", toString(id));
-    memory_storage.remove(id, /* throw_if_not_exists= */ false);
+    memory_storage.removeImpl(id, /* throw_if_not_exists= */ false);
 }
 
 std::optional<UUID> ZooKeeperReplicator::findEntity(AccessEntityType type, const String & name) const

@@ -1,9 +1,12 @@
 #include <Processors/QueryPlan/TotalsHavingStep.h>
+#include <Formats/FormatSettings.h>
+#include <Processors/QueryPlan/Optimizations/actionsDAGUtils.h>
 #include <Processors/QueryPlan/QueryPlanFormat.h>
 #include <Processors/QueryPlan/QueryPlanStepRegistry.h>
 #include <Processors/QueryPlan/QueryPlanSerializationSettings.h>
 #include <Processors/QueryPlan/Serialization.h>
 #include <Processors/Transforms/DistinctTransform.h>
+#include <Processors/Transforms/ExpressionTransform.h>
 #include <Processors/Transforms/TotalsHavingTransform.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
 #include <Interpreters/ExpressionActions.h>
@@ -92,6 +95,24 @@ void TotalsHavingStep::transformPipeline(QueryPipelineBuilder & pipeline, const 
 
     pipeline.addTotalsHavingTransform(std::move(totals_having));
 
+    if (expression_actions && !blocksHaveEqualStructure(pipeline.getHeader(), *output_header))
+    {
+        auto columns_contain_compiled_function = getColumnsContainCompiledFunction(expression_actions->getActionsDAG());
+        auto convert_actions_dag = ActionsDAG::makeConvertingActions(
+            pipeline.getHeader().getColumnsWithTypeAndName(),
+            output_header->getColumnsWithTypeAndName(),
+            ActionsDAG::MatchColumnsMode::Name,
+            nullptr, false, false, nullptr,
+            &columns_contain_compiled_function);
+        auto convert_actions = std::make_shared<ExpressionActions>(std::move(convert_actions_dag), settings.getActionsSettings());
+
+        auto converted_header = std::make_shared<const Block>(ExpressionTransform::transformHeader(pipeline.getHeader(), convert_actions->getActionsDAG()));
+        pipeline.addSimpleTransform([&](const SharedHeader & header)
+        {
+            return std::make_shared<ExpressionTransform>(header, converted_header, convert_actions);
+        });
+    }
+
     /// Pipeline is resized to single stream before TotalsHavingTransform. So, we need to resize it back to "default" number of streams after transform.
     pipeline.resize(settings.max_threads);
 }
@@ -165,7 +186,7 @@ void TotalsHavingStep::updateOutputHeader()
             getAggregatesMask(*input_headers.front(), aggregates)));
 }
 
-void TotalsHavingStep::serializeSettings(QueryPlanSerializationSettings & settings) const
+void TotalsHavingStep::serializeSettings(QueryPlanSerializationSettings & settings, UInt64 /*version*/) const
 {
     settings[QueryPlanSerializationSetting::totals_mode] = totals_mode;
     settings[QueryPlanSerializationSetting::totals_auto_threshold] = auto_include_threshold;
@@ -185,12 +206,12 @@ void TotalsHavingStep::serialize(Serialization & ctx) const
 
     writeIntBinary(flags, ctx.out);
 
-    serializeAggregateDescriptions(aggregates, ctx.out);
+    serializeAggregateDescriptions(aggregates, ctx.out, ctx.data_type_encoding_version, ctx.for_cache_key, ctx.input_header);
 
     if (actions_dag)
     {
-        writeStringBinary(filter_column_name, ctx.out);
-        actions_dag->serialize(ctx.out, ctx.registry);
+        ctx.writeColumnName(filter_column_name);
+        actions_dag->serialize(ctx.out, ctx.actions_dag_version, ctx.registry, ctx.input_header);
     }
 }
 
@@ -208,7 +229,8 @@ QueryPlanStepPtr TotalsHavingStep::deserialize(Deserialization & ctx)
     bool remove_filter_column = bool(flags & 8);
 
     AggregateDescriptions aggregates;
-    deserializeAggregateDescriptions(aggregates, ctx.in);
+    deserializeAggregateDescriptions(aggregates, ctx.in, ctx.max_type_complexity);
+    checkDeserializedFinalizedAggregates(aggregates, *ctx.input_headers.front());
 
     std::optional<ActionsDAG> actions_dag;
     String filter_column_name;
@@ -216,7 +238,7 @@ QueryPlanStepPtr TotalsHavingStep::deserialize(Deserialization & ctx)
     {
         readStringBinary(filter_column_name, ctx.in);
 
-        actions_dag = ActionsDAG::deserialize(ctx.in, ctx.registry, ctx.context);
+        actions_dag = ActionsDAG::deserialize(ctx.in, ctx.actions_dag_version, ctx.registry, ctx.context, ctx.max_type_complexity);
     }
 
     return std::make_unique<TotalsHavingStep>(
@@ -229,6 +251,11 @@ QueryPlanStepPtr TotalsHavingStep::deserialize(Deserialization & ctx)
         ctx.settings[QueryPlanSerializationSetting::totals_mode],
         ctx.settings[QueryPlanSerializationSetting::totals_auto_threshold],
         final);
+}
+
+QueryPlanStepPtr TotalsHavingStep::clone() const
+{
+    return std::make_unique<TotalsHavingStep>(*this);
 }
 
 void registerTotalsHavingStep(QueryPlanStepRegistry & registry);

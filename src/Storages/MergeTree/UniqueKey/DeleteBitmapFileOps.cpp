@@ -2,101 +2,155 @@
 
 #include <Disks/IDisk.h>
 #include <Storages/MergeTree/IDataPartStorage.h>
+#include <Storages/MergeTree/IMergeTreeDataPart.h>
 
 #include <IO/ReadSettings.h>
+#include <IO/HashingReadBuffer.h>
+#include <IO/HashingWriteBuffer.h>
+#include <IO/PackedFilesReader.h>
+#include <IO/PackedFilesWriter.h>
+#include <IO/ReadHelpers.h>
 #include <IO/WriteBufferFromFileBase.h>
 #include <IO/WriteSettings.h>
 
 #include <Common/Exception.h>
 
 #include <algorithm>
+#include <tuple>
 
 namespace DB
 {
 
 namespace ErrorCodes
 {
-    extern const int FILE_DOESNT_EXIST;
+    extern const int CORRUPTED_DATA;
+    extern const int LOGICAL_ERROR;
 }
 
 namespace DeleteBitmapFileOps
 {
 
-std::vector<std::pair<UInt64, std::string>> enumerateFiles(const IDataPartStorage & storage)
+namespace
 {
-    std::vector<std::pair<UInt64, std::string>> result;
-    for (auto it = storage.iterate(); it->isValid(); it->next())
+
+/// The digits up to the first `_` are the version, the rest is the target.
+BitmapFile parseMemberName(const String & member)
+{
+    BitmapFile file;
+    const auto separator = member.find('_');
+    if (separator == String::npos || separator + 1 == member.size() || !tryParse(file.version, member.data(), separator))
+        throw Exception(ErrorCodes::CORRUPTED_DATA, "{} has a member '{}' that is not a delete bitmap", PACKED_FILE_NAME, member);
+
+    file.target = member.substr(separator + 1);
+    return file;
+}
+
+}
+
+std::string BitmapFile::memberName() const
+{
+    return fmt::format("{}_{}", version, target);
+}
+
+std::string BitmapFile::toString() const
+{
+    return isCarried() ? fmt::format("{}_for_{}", version, target) : fmt::format("for_{}", target);
+}
+
+void sortByVersion(std::vector<BitmapFile> & files)
+{
+    std::sort(files.begin(), files.end(), [](const BitmapFile & l, const BitmapFile & r)
     {
-        const auto & file_name = it->name();
-        if (DeleteBitmap::isDeleteBitmapFile(file_name))
-            result.emplace_back(DeleteBitmap::parseBlockNumberFromFileName(file_name), file_name);
-    }
+        /// One part can hold several versions of one target: its own, and any it carried in.
+        return std::tie(l.target, l.version) < std::tie(r.target, r.version);
+    });
+}
+
+std::vector<BitmapFile> enumerateFiles(const PackedFilesReader * pack)
+{
+    std::vector<BitmapFile> result;
+    if (pack)
+        for (const auto & [member, _] : pack->getIndex())
+            result.push_back(parseMemberName(member));
     return result;
 }
 
-std::optional<std::pair<UInt64, std::string>> pickHighest(
-    const std::vector<std::pair<UInt64, std::string>> & files)
+void checkPack(const IMergeTreeDataPart & part)
 {
-    if (files.empty())
-        return std::nullopt;
+    const auto & storage = part.getDataPartStorage();
+    if (!storage.existsFile(PACKED_FILE_NAME))
+        return;
 
-    auto it = std::max_element(
-        files.begin(), files.end(),
-        [](const auto & a, const auto & b) { return a.first < b.first; });
-    return *it;
+    auto in = storage.readFile(PACKED_FILE_NAME, ReadSettings{}, /*read_hint=*/{});
+    HashingReadBuffer hashing(*in);
+    hashing.ignoreAll();
+    const auto listed = part.checksums.files.find(PACKED_FILE_NAME);
+    if (listed == part.checksums.files.end() || listed->second.file_size != hashing.count()
+        || listed->second.file_hash != hashing.getHash())
+        throw Exception(ErrorCodes::CORRUPTED_DATA, "{} of part {} does not match its entry in checksums.txt", PACKED_FILE_NAME, part.name);
 }
 
-void writeBitmapToStorage(
-    IDataPartStorage & storage,
-    UInt64 version,
-    const DeleteBitmap & bitmap,
-    const String & /*diag_part_name*/)
+void addBitmap(PackedFilesWriter & pack, const BitmapFile & file, const DeleteBitmap & bitmap)
 {
-    const String final_name = DeleteBitmap::fileNameForBlockNumber(version);
-    const String tmp_name = final_name + ".tmp";
+    auto out = pack.writeFile(file.memberName());
+    bitmap.serialize(*out);
+    out->finalize();
+}
 
-    /// Clear any stale `.tmp` from a previous failed attempt.
-    storage.removeFileIfExists(tmp_name);
+/// The file goes straight to its final name: it is written into a part nothing can see before `publish`, and
+/// at most once, so a crash leaves a torn file only in a temporary part.
+MergeTreeDataPartChecksum writePack(IDataPartStorage & holder, const PackedFilesWriter & pack, bool sync)
+{
+    /// A pack hardlinked from another part would be truncated in place, damaging that part too.
+    if (holder.existsFile(PACKED_FILE_NAME))
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Part {} already has {}", holder.getPartDirectory(), PACKED_FILE_NAME);
+
+    /// Syncs the directory on scope exit, after the file is written and synced.
+    auto sync_guard = sync ? holder.getDirectorySyncGuard() : nullptr;
+    WriteSettings write_settings;
+    auto buf = holder.writeFile(PACKED_FILE_NAME, /*buf_size=*/4096, WriteMode::Rewrite, write_settings);
+    HashingWriteBuffer hashing(*buf);
+    pack.finalize(hashing, /*files_order_hint=*/{}, PackedFilesIO::VERSION_WITHOUT_UNCOMPRESSED_SIZE);
+    hashing.finalize();
+    const MergeTreeDataPartChecksum checksum{hashing.count(), hashing.getHash()};
+    if (sync)
+        buf->sync();
+    buf->finalize();
+
+    return checksum;
+}
+
+DeleteBitmapPtr tryReadBitmap(const IDataPartStorage & holder, const PackedFilesReader * pack, const BitmapFile & file)
+{
+    const auto name = file.memberName();
+    if (!pack || !pack->exists(name))
+        return nullptr;
+
+    const auto member = pack->getFileOffsetAndSize(name);
+    /// The buffer is no larger than what is read, as `PackedFilesReader` bounds it.
+    auto in = holder.readFile(
+        PACKED_FILE_NAME, PackedFilesReader::disableDirectIOAndMmap(ReadSettings{}).adjustBufferSize(member.size), {});
+    return DeleteBitmap::deserialize(*PackedFilesReader::viewMember(std::move(in), name, member.offset, member.size));
+}
+
+void removeClonedBitmaps(IMergeTreeDataPart & clone, bool sync)
+{
+    auto & storage = clone.getDataPartStorage();
+    if (!storage.existsFile(PACKED_FILE_NAME))
+        return;
+
+    storage.removeFile(PACKED_FILE_NAME);
+    clone.checksums.remove(PACKED_FILE_NAME);
 
     {
-        WriteSettings write_settings;
-        auto buf = storage.writeFile(tmp_name, /*buf_size=*/4096, WriteMode::Rewrite, write_settings);
-        bitmap.serialize(*buf);
-        /// fsync the tmp file before rename: a power loss after rename but before flush would otherwise resurrect deleted rows.
-        buf->sync();
-        buf->finalize();
+        auto out = storage.writeFile("checksums.txt", /*buf_size=*/4096, WriteSettings{});
+        clone.checksums.write(*out);
+        if (sync)
+            out->sync();
+        out->finalize();
     }
 
-    /// Dir-sync guard makes the rename itself durable.
-    auto sync_guard = storage.getDirectorySyncGuard();
-    storage.replaceFile(tmp_name, final_name);
-}
-
-std::shared_ptr<DeleteBitmap> readBitmapFromStorage(
-    const IDataPartStorage & storage,
-    UInt64 version,
-    const String & diag_part_name)
-{
-    const String file_name = DeleteBitmap::fileNameForBlockNumber(version);
-    if (!storage.existsFile(file_name))
-        throw Exception(ErrorCodes::FILE_DOESNT_EXIST,
-            "Delete bitmap file '{}' does not exist in part '{}'",
-            file_name, diag_part_name);
-
-    ReadSettings read_settings;
-    auto buf = storage.readFile(file_name, read_settings, /*read_hint=*/{});
-    auto deserialized = DeleteBitmap::deserialize(*buf);
-    return std::shared_ptr<DeleteBitmap>(deserialized.release());
-}
-
-UInt64 getCurrentVersionFromStorage(const IDataPartStorage & storage)
-{
-    auto files = enumerateFiles(storage);
-    auto highest = pickHighest(files);
-    if (!highest)
-        return 0;
-    /// Block number from filename == version of the bitmap on disk.
-    return highest->first;
+    clone.setBytesOnDisk(clone.checksums.getTotalSizeOnDisk());
 }
 
 }

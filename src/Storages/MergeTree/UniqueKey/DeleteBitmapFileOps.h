@@ -1,49 +1,71 @@
 #pragma once
 
+#include <Storages/MergeTree/MergeTreeDataPartChecksum.h>
 #include <Storages/MergeTree/UniqueKey/DeleteBitmap.h>
 #include <base/types.h>
 
-#include <memory>
-#include <optional>
 #include <string>
-#include <utility>
 #include <vector>
 
 namespace DB
 {
 
 class IDataPartStorage;
+class IMergeTreeDataPart;
+class PackedFilesReader;
+class PackedFilesWriter;
 
-/// UNIQUE KEY — primitive file-I/O helpers for `delete_bitmap_{N}.rbm`
-/// sidecar files. The on-disk filename encodes a `block_number`; the
-/// public write/read API speaks a caller-provided `version`, materialised
-/// one-to-one as `delete_bitmap_{version}.rbm`.
+/// Primitive file-I/O helpers for a part's delete bitmap pack
 namespace DeleteBitmapFileOps
 {
-    /// Every `delete_bitmap_{N}.rbm` file in the part directory parsed to
-    /// (block_number, name). Filesystem iteration order.
-    std::vector<std::pair<UInt64, std::string>> enumerateFiles(const IDataPartStorage & storage);
+    /// Holds all of a part's bitmaps, each as a member named by `BitmapFile::memberName`
+    constexpr auto PACKED_FILE_NAME = "delete_bitmaps.packed";
 
-    /// Entry with the highest block number, or std::nullopt if empty.
-    std::optional<std::pair<UInt64, std::string>> pickHighest(
-        const std::vector<std::pair<UInt64, std::string>> & files);
+    /// One bitmap: which part it kills into, and at which version. A carried one records its
+    /// version; a staged one records 0 and takes its holder's. This type is what knows the
+    /// difference, so the member name, the `system.parts` string and the sort order all come from here.
+    struct BitmapFile
+    {
+        BitmapVersion version = 0;
+        std::string target;
 
-    /// Atomic write: tmp-file + fsync + dir-sync rename. Not internally
-    /// synchronised — caller serialises concurrent writers to the same target.
-    void writeBitmapToStorage(
-        IDataPartStorage & storage,
-        UInt64 version,
-        const DeleteBitmap & bitmap,
-        const String & diag_part_name = "");
+        /// No committed transaction has csn 0, so a recorded version can only be an inherited one.
+        [[nodiscard]] bool isCarried() const { return version != 0; }
 
-    /// Read `delete_bitmap_{version}.rbm`. Throws `FILE_DOESNT_EXIST` if missing.
-    std::shared_ptr<DeleteBitmap> readBitmapFromStorage(
-        const IDataPartStorage & storage,
-        UInt64 version,
-        const String & diag_part_name = "");
+        /// `<version>_<target>`, e.g. `0_all_1234_1234_0`, short enough to stay inside a `String` in the pack's index.
+        /// The version leads because a part name ends in a number: `all_1_5_1_19` could be target `all_1_5_1` at 19.
+        [[nodiscard]] std::string memberName() const;
 
-    /// Highest version on disk, or 0 if none.
-    UInt64 getCurrentVersionFromStorage(const IDataPartStorage & storage);
+        /// The `system.parts` form: `for_<target>`, with `<version>_` in front for a carried one.
+        [[nodiscard]] std::string toString() const;
+
+        bool operator==(const BitmapFile & other) const = default;
+    };
+
+    /// Every bitmap in the part's pack (`IMergeTreeDataPart::getDeleteBitmapsPackReader`); none without one.
+    std::vector<BitmapFile> enumerateFiles(const PackedFilesReader * pack);
+
+    /// A pack names its bitmaps inside it, out of `checksums.txt`'s sight, so at load the whole file must match its
+    /// entry there. Throws `CORRUPTED_DATA` if it does not, or has none.
+    void checkPack(const IMergeTreeDataPart & part);
+
+    /// By target, then by version -- numerically, so a listing does not start putting
+    /// `10_for_x` before `9_for_x` once a table crosses csn 10.
+    void sortByVersion(std::vector<BitmapFile> & files);
+
+    /// Add `bitmap` to `pack` as the member for `file`
+    void addBitmap(PackedFilesWriter & pack, const BitmapFile & file, const DeleteBitmap & bitmap);
+
+    /// Write `pack` into `holder` as `PACKED_FILE_NAME` and return its checksum
+    MergeTreeDataPartChecksum writePack(IDataPartStorage & holder, const PackedFilesWriter & pack, bool sync);
+
+    /// Null when the part's pack (`IMergeTreeDataPart::getDeleteBitmapsPackReader`) does not have it -- the one
+    /// outcome a caller interprets rather than treats as a failure.
+    DeleteBitmapPtr tryReadBitmap(const IDataPartStorage & holder, const PackedFilesReader * pack, const BitmapFile & file);
+
+    /// Remove the pack a mutation's clone took from its source, and its entry in `checksums.txt`.
+    void removeClonedBitmaps(IMergeTreeDataPart & clone, bool sync);
+
 }
 
 }
