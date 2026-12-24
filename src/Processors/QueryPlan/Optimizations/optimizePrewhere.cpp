@@ -122,24 +122,29 @@ static NameSet getColumnsUsedByEstimate(const StorageMetadataPtr & metadata, con
     return columns;
 }
 
-/// A copy of `filter_dag` where the virtual columns of text indexes are computed by the predicates which they replaced,
-/// and `queried_columns` for it. Returns nullopt if `filter_dag` does not use such columns.
-static std::optional<ActionsDAG> replaceTextIndexColumnsInFilter(
-    const ActionsDAG & filter_dag, const IndexReadTasks & index_read_tasks, Names & queried_columns)
+/// `columns` where the virtual columns of text indexes are replaced by the columns of the predicates which they replaced.
+static Names replaceTextIndexColumns(Names columns, const IndexReadTasks & index_read_tasks)
+{
+    const auto predicates = getTextIndexPredicates(index_read_tasks);
+    std::erase_if(columns, [&](const String & name) { return predicates.contains(name); });
+    for (const auto & [_, predicate] : predicates)
+        for (const auto & column : predicate->getRequiredColumnsNames())
+            if (!std::ranges::contains(columns, column))
+                columns.push_back(column);
+    return columns;
+}
+
+/// A copy of `filter_dag` where the virtual columns of text indexes are computed by the predicates which they replaced.
+/// Returns nullopt if `filter_dag` does not use such columns.
+static std::optional<ActionsDAG> replaceTextIndexColumnsInFilter(const ActionsDAG & filter_dag, const IndexReadTasks & index_read_tasks)
 {
     const auto predicates = getTextIndexPredicates(index_read_tasks);
     if (std::ranges::none_of(filter_dag.getInputs(), [&](const auto * input) { return predicates.contains(input->result_name); }))
         return {};
 
     auto result = filter_dag.clone();
-    std::erase_if(queried_columns, [&](const String & name) { return predicates.contains(name); });
     for (const auto & [name, predicate] : predicates)
-    {
         replaceInput(result, name, *predicate);
-        for (const auto & column : predicate->getRequiredColumnsNames())
-            if (!std::ranges::contains(queried_columns, column))
-                queried_columns.push_back(column);
-    }
     return result;
 }
 
@@ -531,10 +536,17 @@ bool optimizePrewhere(
     if (use_pruned_parts)
         prewhere_parts = read_from_merge_tree_step->getPartsForPrewhere(statistics_columns.empty() ? nullptr : &statistics_columns);
 
+    /// What is read from the parts where the virtual columns of text indexes are computed by their predicates.
+    const Names queried_columns_without_text_index = read_from_merge_tree_step
+        ? replaceTextIndexColumns(queried_columns, read_from_merge_tree_step->getIndexReadTasks())
+        : queried_columns;
+
     /// Only the parts left after pruning are read, and building the default of a part that is not read may need privileges.
     if (read_from_merge_tree_step
         && hasStatefulDefaultOfMissingColumns(
-            *read_from_merge_tree_step, use_pruned_parts ? prewhere_parts.parts : read_from_merge_tree_step->getParts(), queried_columns))
+            *read_from_merge_tree_step,
+            use_pruned_parts ? prewhere_parts.parts : read_from_merge_tree_step->getParts(),
+            queried_columns_without_text_index))
         return false;
     if (!read_from_merge_tree_step && hasStatefulDefaultOfColumns(*source_step_with_filter, queried_columns))
         return false;
@@ -655,8 +667,8 @@ bool optimizePrewhere(
     /// Order the conditions once more for the parts where the virtual columns of text indexes are computed by their predicates.
     if (use_pruned_parts && optimize_result.prewhere_nodes.size() > 1 && settings[Setting::allow_reorder_prewhere_conditions])
     {
-        Names columns = queried_columns;
-        if (auto filter_dag = replaceTextIndexColumnsInFilter(filter_step->getExpression(), read_from_merge_tree_step->getIndexReadTasks(), columns))
+        const auto & columns = queried_columns_without_text_index;
+        if (auto filter_dag = replaceTextIndexColumnsInFilter(filter_step->getExpression(), read_from_merge_tree_step->getIndexReadTasks()))
         {
             UnorderedMapWithMemoryTracking<std::string, UInt64> sizes;
             for (const auto & [name, size] : read_from_merge_tree_step->getColumnSizesForPrewhere(columns, prewhere_parts.parts))
