@@ -1,6 +1,7 @@
 #include <Storages/System/StorageSystemDistributedBucketMaps.h>
 
 #include <Access/ContextAccess.h>
+#include <Common/MakeIntrusive.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeTuple.h>
@@ -21,29 +22,29 @@ ColumnsDescription StorageSystemDistributedBucketMaps::getColumnsDescription()
 {
     return ColumnsDescription
     {
-        {"database", std::make_shared<DataTypeString>(), "Name of the database."},
-        {"table", std::make_shared<DataTypeString>(), "Name of the table."},
-        {"zookeeper_path", std::make_shared<DataTypeString>(), "Path of the bucket map in ZooKeeper (the `bucket_map_zookeeper_path` setting)."},
-        {"version", std::make_shared<DataTypeInt32>(), "Version of the ZooKeeper node of the loaded map, or -1 if the map has not been loaded."},
-        {"buckets", std::make_shared<DataTypeUInt64>(), "Number of buckets of the loaded map."},
-        {"ranges", std::make_shared<DataTypeArray>(std::make_shared<DataTypeTuple>(
+        {"database", make_intrusive<DataTypeString>(), "Name of the database."},
+        {"table", make_intrusive<DataTypeString>(), "Name of the table."},
+        {"zookeeper_path", make_intrusive<DataTypeString>(), "Path of the bucket map in ZooKeeper (the `bucket_map_zookeeper_path` setting)."},
+        {"version", make_intrusive<DataTypeInt32>(), "Version of the ZooKeeper node of the loaded map, or -1 if the map has not been loaded."},
+        {"buckets", make_intrusive<DataTypeUInt64>(), "Number of buckets of the loaded map."},
+        {"ranges", make_intrusive<DataTypeArray>(make_intrusive<DataTypeTuple>(
             DataTypes{
-                std::make_shared<DataTypeUInt64>(),
-                std::make_shared<DataTypeUInt64>(),
-                std::make_shared<DataTypeUInt32>(),
-                std::make_shared<DataTypeArray>(std::make_shared<DataTypeUInt32>())},
+                make_intrusive<DataTypeUInt64>(),
+                make_intrusive<DataTypeUInt64>(),
+                make_intrusive<DataTypeUInt32>(),
+                make_intrusive<DataTypeArray>(make_intrusive<DataTypeUInt32>())},
             Names{"first", "last", "shard_num", "previous_shard_nums"})),
             "Ranges of buckets of the loaded map: the first and the last bucket of every range, the shard number it is assigned to, "
             "and the shard numbers it was assigned to before, which queries that skip shards read too."},
-        {"last_exception", std::make_shared<DataTypeString>(), "Error of the last attempt to load the map, or an empty string if it succeeded."},
+        {"last_exception", make_intrusive<DataTypeString>(), "Error of the last attempt to load the map, or an empty string if it succeeded."},
     };
 }
 
 Block StorageSystemDistributedBucketMaps::getFilterSampleBlock() const
 {
     return {
-        { {}, std::make_shared<DataTypeString>(), "database" },
-        { {}, std::make_shared<DataTypeString>(), "table" },
+        { {}, make_intrusive<DataTypeString>(), "database" },
+        { {}, make_intrusive<DataTypeString>(), "table" },
     };
 }
 
