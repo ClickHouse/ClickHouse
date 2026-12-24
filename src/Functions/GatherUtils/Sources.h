@@ -651,7 +651,7 @@ public:
 
     [[nodiscard]] ALWAYS_INLINE Slice getSliceFromRight(size_t offset, size_t length) const
     {
-        /// The walks below are offset - length and length code points, both shorter than offset.
+        /// At most offset code points are traversed in total.
         if (offset >= ascii_word_size)
             return getSliceFromRightNoInline(offset, length);
 
