@@ -11435,9 +11435,8 @@ bool MergeTreeData::checkPartCanBeRemoved(const String & part_name)
 namespace
 {
 
-/// `share_nested_offsets` decides the name of the array sizes of a dotted `Array` or `Map` column: `n.size0`, shared by
-/// the columns of `n`, or `n%2Ea.size0`. A part records the names in `columns_substreams.txt`, a Wide part also has them
-/// as file names. A part written before the file existed (25.8) has shared sizes: the setting exists since 26.4.
+/// `share_nested_offsets` decides the name of the array sizes stream of a dotted `Array` or `Map` column: `n.size0`,
+/// shared by the columns of `n`, or `n%2Ea.size0`. A part records its stream names in `columns_substreams.txt`.
 void checkNestedOffsetsLayoutOfPart(const IMergeTreeDataPart & part, const MergeTreeSettings & table_settings, const String & part_description)
 {
     const bool table_shares = table_settings[MergeTreeSetting::share_nested_offsets];
@@ -11462,7 +11461,6 @@ void checkNestedOffsetsLayoutOfPart(const IMergeTreeDataPart & part, const Merge
         std::optional<bool> part_shares;
         if (!substreams.empty())
         {
-            /// The record of the part.
             if (const auto * column_substreams = substreams.tryGetColumnSubstreams(column.name))
             {
                 if (std::ranges::find(*column_substreams, own_name) != column_substreams->end())
@@ -11473,7 +11471,7 @@ void checkNestedOffsetsLayoutOfPart(const IMergeTreeDataPart & part, const Merge
         }
         else if (part.getType() == MergeTreeDataPartType::Wide)
         {
-            /// The record was discarded on load or not written by a partial mutation of such a part.
+            /// A record discarded on load is not written again by a partial mutation of the part.
             if (IMergeTreeDataPart::getStreamNameOrHash(own_name, IMergeTreeDataPart::DATA_FILE_EXTENSION, part.checksums))
                 part_shares = false;
             else if (IMergeTreeDataPart::getStreamNameOrHash(shared_name, IMergeTreeDataPart::DATA_FILE_EXTENSION, part.checksums))
@@ -11481,7 +11479,7 @@ void checkNestedOffsetsLayoutOfPart(const IMergeTreeDataPart & part, const Merge
         }
         else
         {
-            /// A Compact part without the record.
+            /// Parts older than the record (25.8) share the sizes: the setting exists since 26.4.
             part_shares = true;
         }
 
