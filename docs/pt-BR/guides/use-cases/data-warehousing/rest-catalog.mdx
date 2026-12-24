@@ -9,10 +9,6 @@ show_related_blogs: true
 doc_type: 'guide'
 ---
 
-import { BetaBadge } from "/snippets/pt-BR/components/BetaBadge/BetaBadge.jsx";
-
-<BetaBadge />
-
 <Note>
   A integração com o catálogo REST funciona apenas com tabelas Iceberg.
   Esta integração oferece suporte tanto ao S3 da AWS quanto a outros provedores de armazenamento em nuvem.
@@ -22,12 +18,12 @@ O ClickHouse oferece suporte à integração com vários catálogos (Unity, Glue
 
 O catálogo REST é uma especificação padronizada de API para catálogos Iceberg, compatível com várias plataformas, incluindo:
 
-* **Ambientes locais de desenvolvimento** (usando configurações com docker-compose)
+* **Ambientes locais de desenvolvimento** (usando configurações do docker-compose)
 * **Serviços gerenciados** como o Tabular.io
 * Implementações **self-hosted** de catálogo REST
 
 <Note>
-  Como este recurso está em beta, você precisará habilitá-lo com:
+  Este catálogo vem habilitado por padrão a partir da versão 26.12. Em versões anteriores, ou quando a configuração `compatibility` estiver definida para uma versão anterior à 26.12, habilite-o com:
   `SET allow_database_iceberg = 1;`
 
   Em versões anteriores à 25.8, nas quais o recurso ainda é experimental, use `SET allow_experimental_database_iceberg = 1;` em vez disso. O SQL abaixo usa esse nome porque a configuração Docker deste guia fixa o ClickHouse na versão 25.5.6.

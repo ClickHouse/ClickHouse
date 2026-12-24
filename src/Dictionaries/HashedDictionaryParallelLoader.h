@@ -212,7 +212,7 @@ private:
     }
 
     /// Split block to shards smaller block, using 'selector'.
-    Blocks splitBlock(const IColumn::Selector & selector, const Block & block)
+    Blocks splitBlock(IColumn::SelectorView selector, const Block & block)
     {
         Blocks out_blocks(shards);
         for (size_t shard = 0; shard < shards; ++shard)
