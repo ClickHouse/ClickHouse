@@ -74,6 +74,7 @@ def test_rabbitmq_drop_mv(rabbitmq_cluster, db, unique):
         CREATE TABLE {db}.drop_mv (key UInt64, value UInt64)
             ENGINE = RabbitMQ
             SETTINGS rabbitmq_host_port = 'rabbitmq1:5672',
+                     rabbitmq_username = 'root', rabbitmq_password = 'clickhouse',
                      rabbitmq_exchange_name = '{unique}_mv',
                      rabbitmq_format = 'JSONEachRow',
                      rabbitmq_flush_interval_ms=1000,
@@ -170,6 +171,7 @@ def test_rabbitmq_flush_by_time(rabbitmq_cluster, db, unique):
         CREATE TABLE {db}.rabbitmq (key UInt64, value UInt64)
             ENGINE = RabbitMQ
             SETTINGS rabbitmq_host_port = 'rabbitmq1:5672',
+                     rabbitmq_username = 'root', rabbitmq_password = 'clickhouse',
                      rabbitmq_exchange_name = '{unique}_flush_by_time',
                      rabbitmq_queue_base = '{unique}_flush_by_time',
                      rabbitmq_max_block_size = 100,
@@ -266,6 +268,7 @@ def test_rabbitmq_handle_error_mode_stream(rabbitmq_cluster, db, unique):
         CREATE TABLE {db}.rabbit (key UInt64, value UInt64)
             ENGINE = RabbitMQ
             SETTINGS rabbitmq_host_port = '{rabbitmq_cluster.rabbitmq_host}:5672',
+                     rabbitmq_username = 'root', rabbitmq_password = 'clickhouse',
                      rabbitmq_exchange_name = '{unique}_select',
                      rabbitmq_commit_on_select = 1,
                      rabbitmq_format = 'JSONEachRow',
@@ -358,6 +361,7 @@ def test_rabbitmq_nack_failed_insert(rabbitmq_cluster, db, unique):
         CREATE TABLE {db}.{table_name} (key UInt64, value UInt64)
             ENGINE = RabbitMQ
             SETTINGS rabbitmq_host_port = '{rabbitmq_cluster.rabbitmq_host}:5672',
+                     rabbitmq_username = 'root', rabbitmq_password = 'clickhouse',
                      rabbitmq_flush_interval_ms=1000,
                      rabbitmq_exchange_name = '{exchange}',
                      rabbitmq_format = 'JSONEachRow',
@@ -461,6 +465,7 @@ def rabbitmq_reject_broken_messages(
         CREATE TABLE {db}.rabbit (key UInt64, value UInt64)
             ENGINE = RabbitMQ
             SETTINGS rabbitmq_host_port = '{rabbitmq_cluster.rabbitmq_host}:5672',
+                     rabbitmq_username = 'root', rabbitmq_password = 'clickhouse',
                      rabbitmq_exchange_name = '{exchange}',
                      rabbitmq_commit_on_select = 1,
                      rabbitmq_format = 'JSONEachRow',
@@ -586,6 +591,7 @@ def test_disable_message_queue_insertion(rabbitmq_cluster, db, unique, setting_n
             CREATE TABLE {db}.rabbitmq (key UInt64, value UInt64)
                 ENGINE = RabbitMQ
                 SETTINGS rabbitmq_host_port = 'rabbitmq1:5672',
+                         rabbitmq_username = 'root', rabbitmq_password = 'clickhouse',
                          rabbitmq_exchange_name = '{exchange}',
                          rabbitmq_format = 'JSONEachRow',
                          rabbitmq_flush_interval_ms = 1000,
@@ -686,6 +692,7 @@ def test_rabbitmq_reconnect_drops_stale_deliveries(rabbitmq_cluster, db, unique)
         CREATE TABLE {db}.rabbitmq (key UInt64)
             ENGINE = RabbitMQ
             SETTINGS rabbitmq_host_port = 'rabbitmq1:5672',
+                     rabbitmq_username = 'root', rabbitmq_password = 'clickhouse',
                      rabbitmq_exchange_name = '{unique}',
                      rabbitmq_queue_base = '{unique}',
                      rabbitmq_format = 'JSONEachRow',
@@ -795,6 +802,7 @@ def test_rabbitmq_block_ends_when_prefetch_is_used_up(rabbitmq_cluster, db, uniq
         CREATE TABLE {db}.rabbitmq (key UInt64)
             ENGINE = RabbitMQ
             SETTINGS rabbitmq_host_port = 'rabbitmq1:5672',
+                     rabbitmq_username = 'root', rabbitmq_password = 'clickhouse',
                      rabbitmq_queue_consume = 1,
                      rabbitmq_queue_base = '{unique}',
                      rabbitmq_format = 'JSONEachRow',
@@ -846,6 +854,7 @@ def test_rabbitmq_view_acks_messages_a_select_left_unacked(rabbitmq_cluster, db,
         CREATE TABLE {db}.rabbitmq (key UInt64)
             ENGINE = RabbitMQ
             SETTINGS rabbitmq_host_port = 'rabbitmq1:5672',
+                     rabbitmq_username = 'root', rabbitmq_password = 'clickhouse',
                      rabbitmq_queue_consume = 1,
                      rabbitmq_queue_base = '{unique}',
                      rabbitmq_format = 'JSONEachRow',
@@ -877,6 +886,7 @@ def test_rabbitmq_view_acks_a_window_selects_left_unacked(rabbitmq_cluster, db, 
         CREATE TABLE {db}.rabbitmq (key UInt64)
             ENGINE = RabbitMQ
             SETTINGS rabbitmq_host_port = 'rabbitmq1:5672',
+                     rabbitmq_username = 'root', rabbitmq_password = 'clickhouse',
                      rabbitmq_queue_consume = 1,
                      rabbitmq_queue_base = '{unique}',
                      rabbitmq_format = 'JSONEachRow',
@@ -903,6 +913,7 @@ def test_rabbitmq_rejected_messages_do_not_use_up_the_prefetch_window(rabbitmq_c
         CREATE TABLE {db}.rabbitmq (key UInt64)
             ENGINE = RabbitMQ
             SETTINGS rabbitmq_host_port = 'rabbitmq1:5672',
+                     rabbitmq_username = 'root', rabbitmq_password = 'clickhouse',
                      rabbitmq_queue_consume = 1,
                      rabbitmq_queue_base = '{unique}',
                      rabbitmq_format = 'JSONEachRow',

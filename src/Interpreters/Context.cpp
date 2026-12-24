@@ -75,6 +75,7 @@
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergMetadataFilesCache.h>
 #include <Storages/ObjectStorage/DataLakes/Paimon/PaimonMetadataFilesCache.h>
 #include <Processors/Formats/Impl/ParquetMetadataCache.h>
+#include <Processors/Formats/Impl/Vortex/VortexMetadataCache.h>
 #include <Storages/StreamingStorageRegistry.h>
 #include <Storages/StorageProxy.h>
 #include <Storages/MergeTree/VectorSimilarityIndexCache.h>
@@ -723,6 +724,11 @@ struct ContextSharedPart : boost::noncopyable
     /// Child scopes for more fine-grained accounting are created per user/query/etc.
     /// Initialized once during server startup.
     TemporaryDataOnDiskScopePtr root_temp_data_on_disk TSA_GUARDED_BY(mutex);
+    /// The total size of the temporary storage, when its backend tells it.
+    std::optional<UInt64> temporary_storage_total_size TSA_GUARDED_BY(mutex);
+    /// The temporary-data scope under which every part write creates the scope of its serialization spills; its limit is
+    /// the server's limit of all those spills together. A child of `root_temp_data_on_disk`.
+    TemporaryDataOnDiskScopePtr serialization_spills_parent_scope TSA_GUARDED_BY(mutex);
     /// TODO: remove, use only root_temp_data_on_disk
     VolumePtr temporary_volume_legacy;
 
@@ -820,6 +826,9 @@ struct ContextSharedPart : boost::noncopyable
 #endif
 #if USE_PARQUET
     mutable ParquetMetadataCachePtr parquet_metadata_cache TSA_GUARDED_BY(mutex);   /// Cache of deserialized parquet metadata files.
+#endif
+#if USE_VORTEX
+    mutable Vortex::VortexMetadataCachePtr vortex_metadata_cache TSA_GUARDED_BY(mutex);   /// Cache of parsed footers of Vortex files.
 #endif
     AsynchronousMetrics * asynchronous_metrics TSA_GUARDED_BY(mutex) = nullptr;       /// Points to asynchronous metrics
     mutable PageCachePtr page_cache TSA_GUARDED_BY(mutex);                            /// Userspace page cache.
@@ -2120,6 +2129,38 @@ TemporaryDataOnDiskScopePtr Context::getSharedTempDataOnDisk() const
     return shared->root_temp_data_on_disk;
 }
 
+TemporaryDataOnDiskScopePtr Context::getSerializationSpillsParentScope() const
+{
+    SharedLockGuard lock(shared->mutex);
+    if (shared->serialization_spills_parent_scope)
+        return shared->serialization_spills_parent_scope;
+    return shared->root_temp_data_on_disk;
+}
+
+void Context::setSerializationSpillsLimit(size_t max_size, double max_size_ratio)
+{
+    if (max_size_ratio < 0 || max_size_ratio > 1)
+        throw Exception(ErrorCodes::INVALID_SETTING_VALUE,
+            "The ratio of the temporary storage for serialization spills must be in [0, 1], got {}", max_size_ratio);
+
+    std::lock_guard lock(shared->mutex);
+    if (!shared->root_temp_data_on_disk)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Temporary storage is not set");
+    if (shared->serialization_spills_parent_scope)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "The limit of the temporary data of serialization spills is already set");
+
+    auto settings = shared->root_temp_data_on_disk->getSettings();
+    const size_t root_max_size = settings.max_size_on_disk;
+    if (!max_size && max_size_ratio > 0 && !root_max_size && !shared->temporary_storage_total_size)
+        LOG_WARNING(shared->log, "The total size of the temporary storage is unknown, so the serialization spills of part writes have no limit of their own");
+
+    settings.max_size_on_disk = getTemporaryDataLimit(max_size, max_size_ratio, root_max_size, shared->temporary_storage_total_size);
+    if (settings.max_size_on_disk)
+        LOG_DEBUG(shared->log, "The serialization spills of part writes are limited to {} of the temporary storage",
+            ReadableSize(settings.max_size_on_disk));
+    shared->serialization_spills_parent_scope = std::make_shared<TemporaryDataOnDiskScope>(shared->root_temp_data_on_disk, std::move(settings));
+}
+
 void Context::setTempDataOnDisk(TemporaryDataOnDiskScopePtr temp_data_on_disk_)
 {
     /// It's set from `ProcessList::insert` in `executeQueryImpl` before query execution
@@ -2203,6 +2244,25 @@ static VolumePtr createLocalSingleDiskVolume(const std::string & path, const Poc
     return volume;
 }
 
+namespace
+{
+
+/// The total space of the disks of a volume; unknown when any disk does not tell.
+std::optional<UInt64> getVolumeTotalSpace(const VolumePtr & volume)
+{
+    UInt64 total = 0;
+    for (const auto & disk : volume->getDisks())
+    {
+        auto space = disk->getTotalSpace();
+        if (!space)
+            return std::nullopt;
+        total += *space;
+    }
+    return total;
+}
+
+}
+
 void Context::setTemporaryStoragePath(const String & path, size_t max_size)
 {
     std::lock_guard lock(shared->mutex);
@@ -2222,6 +2282,7 @@ void Context::setTemporaryStoragePath(const String & path, size_t max_size)
     TemporaryDataOnDiskSettings temporary_data_on_disk_settings;
     temporary_data_on_disk_settings.max_size_on_disk = max_size;
     shared->root_temp_data_on_disk = std::make_shared<TemporaryDataOnDiskScope>(std::move(temporary_data_on_disk_settings), volume);
+    shared->temporary_storage_total_size = getVolumeTotalSpace(volume);
     shared->temporary_volume_legacy = volume;
 }
 
@@ -2269,6 +2330,7 @@ void Context::setTemporaryStoragePolicy(const String & policy_name, size_t max_s
     TemporaryDataOnDiskSettings temporary_data_on_disk_settings;
     temporary_data_on_disk_settings.max_size_on_disk = max_size;
     shared->root_temp_data_on_disk = std::make_shared<TemporaryDataOnDiskScope>(std::move(temporary_data_on_disk_settings), volume);
+    shared->temporary_storage_total_size = getVolumeTotalSpace(volume);
     shared->temporary_volume_legacy = volume;
 }
 
@@ -2329,6 +2391,7 @@ void Context::setTemporaryStorageInCache(const String & cache_disk_name, size_t 
     {
         shared->root_temp_data_on_disk = std::make_shared<TemporaryDataOnDiskScope>(std::move(temporary_data_on_disk_settings), file_cache.get());
     }
+    shared->temporary_storage_total_size = file_cache->getMaxCacheSize();
     shared->temporary_volume_legacy = volume;
 }
 
@@ -3381,6 +3444,27 @@ HypotheticalObjectStore & Context::getHypotheticalObjectStore() const
     if (!hypothetical_object_store)
         hypothetical_object_store = std::make_shared<HypotheticalObjectStore>();
     return *hypothetical_object_store;
+}
+
+bool Context::tryAddHypotheticalObjectInValidation(const String & object) const
+{
+    std::lock_guard lock(mutex);
+    if (std::ranges::contains(hypothetical_objects_in_validation, object))
+        return false;
+    hypothetical_objects_in_validation.push_back(object);
+    return true;
+}
+
+void Context::removeHypotheticalObjectInValidation(const String & object) const
+{
+    std::lock_guard lock(mutex);
+    std::erase(hypothetical_objects_in_validation, object);
+}
+
+std::vector<String> Context::getHypotheticalObjectsInValidation() const
+{
+    std::lock_guard lock(mutex);
+    return hypothetical_objects_in_validation;
 }
 
 
@@ -6504,6 +6588,49 @@ void Context::clearParquetMetadataCache() const
 
     /// Clear the cache without holding context mutex to avoid blocking context for a long time
     if (cache)
+        cache->clear();
+}
+#endif
+
+#if USE_VORTEX
+void Context::setVortexMetadataCache(size_t max_size_in_bytes, size_t max_entries)
+{
+    std::lock_guard lock(shared->mutex);
+
+    if (shared->vortex_metadata_cache)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Vortex metadata cache has been already created.");
+
+    shared->vortex_metadata_cache = std::make_shared<Vortex::VortexMetadataCache>(max_size_in_bytes, max_entries);
+}
+
+void Context::updateVortexMetadataCacheConfiguration(const Poco::Util::AbstractConfiguration & config, size_t max_cache_size)
+{
+    std::lock_guard lock(shared->mutex);
+
+    if (!shared->vortex_metadata_cache)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Vortex metadata cache was not created yet.");
+
+    size_t size = config.getUInt64("vortex_metadata_cache_size", DEFAULT_VORTEX_METADATA_CACHE_MAX_SIZE);
+    size_t max_entries = config.getUInt64("vortex_metadata_cache_max_entries", DEFAULT_VORTEX_METADATA_CACHE_MAX_ENTRIES);
+    if (size > max_cache_size)
+    {
+        size = max_cache_size;
+        LOG_DEBUG(shared->log, "Lowered Vortex metadata cache size to {} because the system has limited RAM", formatReadableSizeWithBinarySuffix(size));
+    }
+    shared->vortex_metadata_cache->setMaxSizeInBytes(size);
+    shared->vortex_metadata_cache->setMaxCount(max_entries);
+}
+
+std::shared_ptr<Vortex::VortexMetadataCache> Context::tryGetVortexMetadataCache() const
+{
+    SharedLockGuard lock(shared->mutex);
+    return shared->vortex_metadata_cache;
+}
+
+void Context::clearVortexMetadataCache() const
+{
+    /// Clear the cache without holding context mutex to avoid blocking context for a long time
+    if (auto cache = tryGetVortexMetadataCache())
         cache->clear();
 }
 #endif
@@ -10175,7 +10302,7 @@ std::optional<UUID> Context::getParentTable() const
 void Context::setDDLQueryCancellation(StopToken cancel)
 {
     chassert(!ddl_query_cancellation.stop_possible());
-    ddl_query_cancellation = cancel;
+    ddl_query_cancellation = std::move(cancel);
 }
 
 StopToken Context::getDDLQueryCancellation() const
@@ -10185,7 +10312,7 @@ StopToken Context::getDDLQueryCancellation() const
 
 void Context::setDDLAdditionalChecksOnEnqueue(Coordination::Requests requests)
 {
-    ddl_additional_checks_on_enqueue = requests;
+    ddl_additional_checks_on_enqueue = std::move(requests);
 }
 
 Coordination::Requests Context::getDDLAdditionalChecksOnEnqueue() const
