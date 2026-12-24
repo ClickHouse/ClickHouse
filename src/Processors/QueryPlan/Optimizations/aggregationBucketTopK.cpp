@@ -57,28 +57,35 @@ bool isNarrowIntegerType(const DataTypePtr & type)
 }
 
 /// The positive-sum rank of `function` (see `Aggregator::Params::bucket_top_k_positive_sum`): a `sum` of an integer of up
-/// to 32 bits, a `countIf` of a `UInt8` condition, or a `sumIf` of both, with no argument that can hold NULL.
-Aggregator::Params::BucketTopKPositiveSum positiveSumRankOf(const IAggregateFunction & function)
+/// to 32 bits, a `countIf` of a `UInt8` condition, or a `sumIf` of both, where an argument can be `Nullable`. A row of
+/// such an integer adds at most 2^32 to the sum, which keeps the bins of the rows below their counters' limit. A NULL
+/// result, of a group whose values are all NULL, ranks last only with `NULLS LAST` (`nulls_last`).
+Aggregator::Params::BucketTopKPositiveSum positiveSumRankOf(const IAggregateFunction & function, bool nulls_last)
 {
     using PositiveSum = Aggregator::Params::BucketTopKPositiveSum;
     const auto & arguments = function.getArgumentTypes();
-    if (std::ranges::any_of(arguments, [](const DataTypePtr & type) { return canContainNull(*type); }))
+    if (std::ranges::any_of(arguments, [](const DataTypePtr & type) { return canContainNull(*type) && !type->isNullable(); }))
+        return PositiveSum::None;
+    if (function.getResultType()->isNullable() && !nulls_last)
         return PositiveSum::None;
 
     const String name = function.getName();
-    if (name == "sum")
-        return arguments.size() == 1 && !function.getNestedFunction() && isNarrowIntegerType(arguments.front()) ? PositiveSum::Sum
-                                                                                                                  : PositiveSum::None;
     const bool count_if = name == "countIf";
-    if (!count_if && name != "sumIf")
+    if (name != "sum" && !count_if && name != "sumIf")
         return PositiveSum::None;
-    const auto nested = function.getNestedFunction();
+    /// The `Null` combinator of a `Nullable` argument wraps the function, and the `If` combinator the `sum` or `count`.
+    auto nested = function.getNestedFunction();
+    if (nested && nested->getName() == name)
+        nested = nested->getNestedFunction();
+    if (name == "sum")
+        return arguments.size() == 1 && !nested && isNarrowIntegerType(removeNullable(arguments.front())) ? PositiveSum::Sum
+                                                                                                           : PositiveSum::None;
     if (!nested || nested->getNestedFunction() || nested->getName() != (count_if ? "count" : "sum")
-        || arguments.size() != (count_if ? 1 : 2) || !WhichDataType(arguments.back()).isUInt8())
+        || arguments.size() != (count_if ? 1 : 2) || !WhichDataType(removeNullable(arguments.back())).isUInt8())
         return PositiveSum::None;
     if (count_if)
         return PositiveSum::CountIf;
-    return isNarrowIntegerType(arguments.front()) ? PositiveSum::SumIf : PositiveSum::None;
+    return isNarrowIntegerType(removeNullable(arguments.front())) ? PositiveSum::SumIf : PositiveSum::None;
 }
 
 }
@@ -235,11 +242,13 @@ size_t tryPushBucketTopKIntoAggregation(QueryPlan::Node * parent_node, QueryPlan
             /// A `sum`, `countIf` or `sumIf` descending is ranked by the order-preserving key of its value too.
             if (!ascending && aggregate.parameters.empty() && !description.front().collator && !settings.make_distributed_plan)
             {
-                if (const auto positive_sum = positiveSumRankOf(function); positive_sum != Aggregator::Params::BucketTopKPositiveSum::None)
+                const auto & sort_column = description.front();
+                const bool nulls_last = sort_column.nulls_direction == sort_column.direction;
+                if (const auto positive_sum = positiveSumRankOf(function, nulls_last);
+                    positive_sum != Aggregator::Params::BucketTopKPositiveSum::None)
                 {
                     aggregating->enableBucketTopK(n, /*ascending=*/false, i, Aggregator::Params::BucketTopKExtremum::None, positive_sum);
                     /// A bucket converted without the threshold of the adaptive merge is selected by the result.
-                    const auto & sort_column = description.front();
                     aggregating->enableResultBucketTopK(n, sort_column.direction, sort_column.nulls_direction, i);
                     return 0;
                 }

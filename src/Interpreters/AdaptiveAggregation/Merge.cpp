@@ -1467,7 +1467,7 @@ size_t Aggregator::collectAdaptiveTableStatistics(
                 for (size_t i = 0; i < batch_size; ++i)
                 {
                     ranks[i] = bucketTopKRank(batch[i].mapped, scratch.get(), arena);
-                    const UInt64 bound = positive_sum ? adaptiveSumMagnitudeOfKey(ranks[i], bucket_top_k_positive_sum_signed) : ranks[i];
+                    const UInt64 bound = positive_sum ? positiveSumMagnitude(ranks[i], *scratch) : ranks[i];
                     if (extremum_bins)
                         bins->addExtreme(batch[i].hash, ranks[i]);
                     else if (bins && positive_sum)
@@ -1557,7 +1557,7 @@ void NO_INLINE Aggregator::addMergeCountedTablesToBounds(
                     if (extremum)
                         AdaptiveTopKPruning::raiseBound(bounds, hash, rank);
                     else if (pruning.isPositiveSum())
-                        AdaptiveTopKPruning::addToBounds(bounds, hash, pruning.magnitudeOfKey(rank));
+                        AdaptiveTopKPruning::addToBounds(bounds, hash, positiveSumMagnitude(rank, *scratch));
                     else
                         AdaptiveTopKPruning::addToBounds(bounds, hash, rank);
                 });

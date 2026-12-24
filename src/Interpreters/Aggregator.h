@@ -206,6 +206,7 @@ public:
         };
         BucketTopKExtremum bucket_top_k_extremum = BucketTopKExtremum::None;
         /// The rank of `bucket_top_k` is a `sum`, `countIf` or `sumIf` descending, read like an extremum rank as the key of its result.
+        /// An argument can be `Nullable`, and a `Nullable` result is ordered `NULLS LAST`.
         enum class BucketTopKPositiveSum : UInt8
         {
             None,
@@ -992,11 +993,24 @@ private:
     TypeIndex bucket_top_k_extremum_type = TypeIndex::Nothing;
     bool bucket_top_k_extremum_inverted = false;
 
-    /// Of a `PositiveSum` rank: its kind, whether its result is `Int64`, and the types of its value and condition arguments.
+    /// Of a `PositiveSum` rank: its kind, whether its result is `Int64`, the types of its value and condition arguments
+    /// without `Nullable`, and whether its result is `Nullable`. A NULL result, of a group whose values are all NULL, has
+    /// the key 0, like the smallest value, which ranks before it (`NULLS LAST`), and no magnitude.
     Params::BucketTopKPositiveSum bucket_top_k_positive_sum = Params::BucketTopKPositiveSum::None;
     bool bucket_top_k_positive_sum_signed = false;
     TypeIndex bucket_top_k_positive_sum_value_type = TypeIndex::Nothing;
     TypeIndex bucket_top_k_positive_sum_condition_type = TypeIndex::Nothing;
+    bool bucket_top_k_positive_sum_nullable = false;
+
+    /// The magnitude of the partial sum with the `PositiveSum` key `rank`, which `finalizeBucketTopKRank` has just read
+    /// into `scratch`.
+    UInt64 positiveSumMagnitude(UInt64 rank, const IColumn & scratch) const;
+
+    /// Whether `finalizeBucketTopKRank` has just read the NULL result of a `PositiveSum` rank into `scratch`.
+    bool isNullPositiveSum(UInt64 rank, const IColumn & scratch) const
+    {
+        return bucket_top_k_positive_sum_nullable && rank == 0 && scratch.isNullAt(0);
+    }
 
     /// The `Extremum` key of a value with the ordered image `image` (see `fillOrderedImages`): larger for a better group.
     ALWAYS_INLINE UInt64 extremumRankKey(Int64 image) const

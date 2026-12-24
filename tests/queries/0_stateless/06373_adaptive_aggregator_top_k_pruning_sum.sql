@@ -165,6 +165,50 @@ SELECT 'LowCardinality(Nullable) key, countIf',
 FROM (SELECT k, countIf(c) AS s FROM (SELECT toLowCardinality(if(number % 4 = 1, NULL, toNullable(toString(if(number % 4 = 0, intDiv(number % 400, 4), number + 1000000))))) AS k, number % 4 != 3 AS c, number FROM numbers_mt(131072)) GROUP BY k ORDER BY s DESC LIMIT 10)
 SETTINGS log_comment = '06373/LowCardinality(Nullable) key, countIf', max_block_size = 1024, adaptive_aggregator_freeze_threshold = 512, adaptive_aggregator_disable_thaw = 1;
 
+-- The top: the four keys 100..103, then the six sums of 0, which rank before the NULL sums of the groups whose values are
+-- all NULL, the NULL key among them.
+WITH (SELECT groupArray((k, s)) FROM (SELECT k, sum(v) AS s FROM (SELECT if(number >= 100 AND number < 200, NULL, toNullable(toUInt64(if(number < 32768, number + 1000000, 100 + intDiv(number - 32768, 8192))))) AS k, multiIf(number < 6, toNullable(toUInt32(0)), number < 32768, NULL, k < 104, toNullable(toUInt32(1000 + k)), NULL) AS v, number FROM numbers_mt(131072)) GROUP BY k SETTINGS enable_adaptive_aggregator = 0, query_plan_aggregation_bucket_top_k = 0, max_threads = 1)) AS full
+SELECT 'Nullable sum UInt32, sums of 0 and NULL',
+    arraySort(groupArray(s)) = arraySort(arrayMap(x -> x.2, arraySlice(arrayReverseSort(x -> x.2, full), 1, 10))),
+    hasAll(arrayFilter(x -> x.2 >= min(s), full), groupArray((k, s)))
+FROM (SELECT k, sum(v) AS s FROM (SELECT if(number >= 100 AND number < 200, NULL, toNullable(toUInt64(if(number < 32768, number + 1000000, 100 + intDiv(number - 32768, 8192))))) AS k, multiIf(number < 6, toNullable(toUInt32(0)), number < 32768, NULL, k < 104, toNullable(toUInt32(1000 + k)), NULL) AS v, number FROM numbers_mt(131072)) GROUP BY k ORDER BY s DESC LIMIT 10)
+SETTINGS log_comment = '06373/Nullable sum UInt32, sums of 0 and NULL', max_block_size = 1024, adaptive_aggregator_freeze_threshold = 512, adaptive_aggregator_disable_thaw = 1;
+
+WITH (SELECT groupArray((k, s)) FROM (SELECT k, sum(v) AS s FROM (SELECT toUInt64(if(number < 32768, number + 1000000, 100 + intDiv(number - 32768, 4096))) AS k, if(number % 7 = 3 OR k = 105, NULL, toNullable(toInt32(multiIf(number < 32768, toInt64(number % 1000) - 500, k < 112, 100000 + toInt64(k), if(number % 2 = 0, 1000000, -1000000))))) AS v, number FROM numbers(131072)) GROUP BY k SETTINGS enable_adaptive_aggregator = 0, query_plan_aggregation_bucket_top_k = 0, max_threads = 1)) AS full
+SELECT 'Nullable sum Int32, staged',
+    arraySort(groupArray(s)) = arraySort(arrayMap(x -> x.2, arraySlice(arrayReverseSort(x -> x.2, full), 1, 10))),
+    hasAll(arrayFilter(x -> x.2 >= min(s), full), groupArray((k, s)))
+FROM (SELECT k, sum(v) AS s FROM (SELECT toUInt64(if(number < 32768, number + 1000000, 100 + intDiv(number - 32768, 4096))) AS k, if(number % 7 = 3 OR k = 105, NULL, toNullable(toInt32(multiIf(number < 32768, toInt64(number % 1000) - 500, k < 112, 100000 + toInt64(k), if(number % 2 = 0, 1000000, -1000000))))) AS v, number FROM numbers(131072)) GROUP BY k ORDER BY s DESC LIMIT 10)
+SETTINGS log_comment = '06373/Nullable sum Int32, staged', max_threads = 1, max_block_size = 1024, adaptive_aggregator_freeze_threshold = 512, adaptive_aggregator_disable_thaw = 1;
+
+WITH (SELECT groupArray((k, s)) FROM (SELECT k, countIf(c) AS s FROM (SELECT toUInt64(if(number < 32768, number + 1000000, 100 + intDiv(number - 32768, 8192))) AS k, if(number % 5 = 0, NULL, toNullable(number >= 32768 AND number % 3 != 0 OR number < 32768 AND number % 2 = 0)) AS c, number FROM numbers_mt(131072)) GROUP BY k SETTINGS enable_adaptive_aggregator = 0, query_plan_aggregation_bucket_top_k = 0, max_threads = 1)) AS full
+SELECT 'countIf of a Nullable condition, staged on four threads',
+    arraySort(groupArray(s)) = arraySort(arrayMap(x -> x.2, arraySlice(arrayReverseSort(x -> x.2, full), 1, 10))),
+    hasAll(arrayFilter(x -> x.2 >= min(s), full), groupArray((k, s)))
+FROM (SELECT k, countIf(c) AS s FROM (SELECT toUInt64(if(number < 32768, number + 1000000, 100 + intDiv(number - 32768, 8192))) AS k, if(number % 5 = 0, NULL, toNullable(number >= 32768 AND number % 3 != 0 OR number < 32768 AND number % 2 = 0)) AS c, number FROM numbers_mt(131072)) GROUP BY k ORDER BY s DESC LIMIT 10)
+SETTINGS log_comment = '06373/countIf of a Nullable condition, staged on four threads', max_block_size = 1024, adaptive_aggregator_freeze_threshold = 512, adaptive_aggregator_disable_thaw = 1;
+
+WITH (SELECT groupArray((k, s)) FROM (SELECT k, sumIf(v, c) AS s FROM (SELECT toUInt64(if(number < 32768, number + 1000000, 100 + intDiv(number - 32768, 8192))) AS k, if(number % 7 = 3 OR k = 105, NULL, toNullable(toInt32(if(number < 32768, toInt64(number % 1000) - 500, 100000 + toInt64(k))))) AS v, number % 3 != 0 AS c, number FROM numbers_mt(131072)) GROUP BY k SETTINGS enable_adaptive_aggregator = 0, query_plan_aggregation_bucket_top_k = 0, max_threads = 1)) AS full
+SELECT 'sumIf of a Nullable value',
+    arraySort(groupArray(s)) = arraySort(arrayMap(x -> x.2, arraySlice(arrayReverseSort(x -> x.2, full), 1, 10))),
+    hasAll(arrayFilter(x -> x.2 >= min(s), full), groupArray((k, s)))
+FROM (SELECT k, sumIf(v, c) AS s FROM (SELECT toUInt64(if(number < 32768, number + 1000000, 100 + intDiv(number - 32768, 8192))) AS k, if(number % 7 = 3 OR k = 105, NULL, toNullable(toInt32(if(number < 32768, toInt64(number % 1000) - 500, 100000 + toInt64(k))))) AS v, number % 3 != 0 AS c, number FROM numbers_mt(131072)) GROUP BY k ORDER BY s DESC LIMIT 10)
+SETTINGS log_comment = '06373/sumIf of a Nullable value', max_block_size = 1024, adaptive_aggregator_freeze_threshold = 512, adaptive_aggregator_disable_thaw = 1;
+
+WITH (SELECT groupArray((k, s)) FROM (SELECT k, sumIf(v, c) AS s FROM (SELECT toUInt64(if(number < 32768, number + 1000000, 100 + intDiv(number - 32768, 8192))) AS k, toUInt16(if(number < 32768, number % 100, 60000 - k)) AS v, if(number % 4 = 2, NULL, toNullable(number % 5 != 1)) AS c, number FROM numbers_mt(131072)) GROUP BY k SETTINGS enable_adaptive_aggregator = 0, query_plan_aggregation_bucket_top_k = 0, max_threads = 1)) AS full
+SELECT 'sumIf of a Nullable condition',
+    arraySort(groupArray(s)) = arraySort(arrayMap(x -> x.2, arraySlice(arrayReverseSort(x -> x.2, full), 1, 10))),
+    hasAll(arrayFilter(x -> x.2 >= min(s), full), groupArray((k, s)))
+FROM (SELECT k, sumIf(v, c) AS s FROM (SELECT toUInt64(if(number < 32768, number + 1000000, 100 + intDiv(number - 32768, 8192))) AS k, toUInt16(if(number < 32768, number % 100, 60000 - k)) AS v, if(number % 4 = 2, NULL, toNullable(number % 5 != 1)) AS c, number FROM numbers_mt(131072)) GROUP BY k ORDER BY s DESC LIMIT 10)
+SETTINGS log_comment = '06373/sumIf of a Nullable condition', max_block_size = 1024, adaptive_aggregator_freeze_threshold = 512, adaptive_aggregator_disable_thaw = 1;
+
+WITH (SELECT groupArray((k, s)) FROM (SELECT k, sum(v) AS s FROM (SELECT toUInt64(if(number < 32768, number + 1000000, 100 + intDiv(number - 32768, 8192))) AS k, toLowCardinality(if(number % 7 = 3, NULL, toNullable(toInt32(if(number < 32768, toInt64(number % 1000) - 500, 100000 + toInt64(k)))))) AS v, number FROM numbers_mt(131072)) GROUP BY k SETTINGS enable_adaptive_aggregator = 0, query_plan_aggregation_bucket_top_k = 0, max_threads = 1)) AS full
+SELECT 'sum of a LowCardinality(Nullable) value',
+    arraySort(groupArray(s)) = arraySort(arrayMap(x -> x.2, arraySlice(arrayReverseSort(x -> x.2, full), 1, 10))),
+    hasAll(arrayFilter(x -> x.2 >= min(s), full), groupArray((k, s)))
+FROM (SELECT k, sum(v) AS s FROM (SELECT toUInt64(if(number < 32768, number + 1000000, 100 + intDiv(number - 32768, 8192))) AS k, toLowCardinality(if(number % 7 = 3, NULL, toNullable(toInt32(if(number < 32768, toInt64(number % 1000) - 500, 100000 + toInt64(k)))))) AS v, number FROM numbers_mt(131072)) GROUP BY k ORDER BY s DESC LIMIT 10)
+SETTINGS log_comment = '06373/sum of a LowCardinality(Nullable) value', max_block_size = 1024, adaptive_aggregator_freeze_threshold = 512, adaptive_aggregator_disable_thaw = 1;
+
 WITH (SELECT groupArray((k, s, u)) FROM (SELECT k, sum(v) AS s, uniqExact(number % 97) AS u FROM (SELECT if(number % 4 = 0, intDiv(number % 400, 4), number + 1000000) AS k, toInt32(if(number % 4 = 0, 100000 - toInt64(number), toInt64(number % 1000) - 500)) AS v, number FROM numbers_mt(60000)) GROUP BY k SETTINGS enable_adaptive_aggregator = 0, query_plan_aggregation_bucket_top_k = 0, max_threads = 1)) AS full
 SELECT 'streams that never froze',
     arraySort(groupArray((s, u))) = arraySort(arrayMap(x -> (x.2, x.3), arraySlice(arrayReverseSort(x -> x.2, full), 1, 10))),
@@ -218,6 +262,8 @@ SELECT 'EXPLAIN sum UInt32 ASC', arrayStringConcat(groupArray(extract(explain, '
 SELECT 'EXPLAIN countIf ASC', arrayStringConcat(groupArray(extract(explain, 'Bucket top-K.*')), '; ') FROM (EXPLAIN actions = 1 SELECT k, countIf(number > 5) AS s FROM (SELECT toUInt64(number % 1000) AS k, number FROM numbers(10)) GROUP BY k ORDER BY s ASC LIMIT 10) WHERE explain LIKE '%Bucket top-K%';
 SELECT 'EXPLAIN sumIf Nullable DESC', arrayStringConcat(groupArray(extract(explain, 'Bucket top-K.*')), '; ') FROM (EXPLAIN actions = 1 SELECT k, sumIf(toNullable(toInt32(number)), number > 5) AS s FROM (SELECT toUInt64(number % 1000) AS k, number FROM numbers(10)) GROUP BY k ORDER BY s DESC LIMIT 10) WHERE explain LIKE '%Bucket top-K%';
 SELECT 'EXPLAIN countIf Nullable condition DESC', arrayStringConcat(groupArray(extract(explain, 'Bucket top-K.*')), '; ') FROM (EXPLAIN actions = 1 SELECT k, countIf(toNullable(number > 5)) AS s FROM (SELECT toUInt64(number % 1000) AS k, number FROM numbers(10)) GROUP BY k ORDER BY s DESC LIMIT 10) WHERE explain LIKE '%Bucket top-K%';
+SELECT 'EXPLAIN sum Nullable DESC NULLS FIRST', arrayStringConcat(groupArray(extract(explain, 'Bucket top-K.*')), '; ') FROM (EXPLAIN actions = 1 SELECT k, sum(toNullable(toInt32(number))) AS s FROM (SELECT toUInt64(number % 1000) AS k, number FROM numbers(10)) GROUP BY k ORDER BY s DESC NULLS FIRST LIMIT 10) WHERE explain LIKE '%Bucket top-K%';
+SELECT 'EXPLAIN sum LowCardinality(Nullable) DESC', arrayStringConcat(groupArray(extract(explain, 'Bucket top-K.*')), '; ') FROM (EXPLAIN actions = 1 SELECT k, sum(toLowCardinality(toNullable(toInt32(number)))) AS s FROM (SELECT toUInt64(number % 1000) AS k, number FROM numbers(10)) GROUP BY k ORDER BY s DESC LIMIT 10) WHERE explain LIKE '%Bucket top-K%';
 SELECT 'EXPLAIN sumIf UInt64 DESC', arrayStringConcat(groupArray(extract(explain, 'Bucket top-K.*')), '; ') FROM (EXPLAIN actions = 1 SELECT k, sumIf(number, number > 5) AS s FROM (SELECT toUInt64(number % 1000) AS k, number FROM numbers(10)) GROUP BY k ORDER BY s DESC LIMIT 10) WHERE explain LIKE '%Bucket top-K%';
 SELECT 'EXPLAIN sum Float64 DESC', arrayStringConcat(groupArray(extract(explain, 'Bucket top-K.*')), '; ') FROM (EXPLAIN actions = 1 SELECT k, sum(toFloat64(number)) AS s FROM (SELECT toUInt64(number % 1000) AS k, number FROM numbers(10)) GROUP BY k ORDER BY s DESC LIMIT 10) WHERE explain LIKE '%Bucket top-K%';
 SELECT 'EXPLAIN sum Decimal32 DESC', arrayStringConcat(groupArray(extract(explain, 'Bucket top-K.*')), '; ') FROM (EXPLAIN actions = 1 SELECT k, sum(toDecimal32(number, 2)) AS s FROM (SELECT toUInt64(number % 1000) AS k, number FROM numbers(10)) GROUP BY k ORDER BY s DESC LIMIT 10) WHERE explain LIKE '%Bucket top-K%';

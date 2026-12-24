@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <optional>
 
+#include <Columns/ColumnNullable.h>
 #include <Common/MemoryTrackerSwitcher.h>
 #include <Common/ProfileEvents.h>
 #include <Common/SipHash.h>
@@ -98,6 +99,24 @@ void Aggregator::addExtremumRanksToBins(const Columns & columns, AdaptiveAggrega
         adaptive.count_bins.addExtreme(hashes[i], extremumRankKey(images[i]));
 }
 
+namespace
+{
+
+/// `fillOrderedImages` of an argument that can be `Nullable`, with the image 0 at its NULL rows: a NULL value adds nothing
+/// to a sum, and a NULL condition is false.
+void fillImagesOfNullable(TypeIndex type, const IColumn & column, const UInt32 * rows, size_t size, Int64 * images)
+{
+    const ColumnPtr full = column.convertToFullIfWrapped()->convertToFullColumnIfLowCardinality();
+    const auto * nullable = typeid_cast<const ColumnNullable *>(full.get());
+    fillOrderedImages(type, nullable ? nullable->getNestedColumn() : *full, rows, size, images);
+    if (const auto * is_null = nullable ? nullable->tryGetNullMapColumn() : nullptr)
+        for (size_t i = 0; i < size; ++i)
+            if (is_null->getData()[rows ? rows[i] : i])
+                images[i] = 0;
+}
+
+}
+
 void Aggregator::addPositiveSumsToBins(const Columns & columns, AdaptiveAggregationProducer & adaptive) const
 {
     auto & bins = adaptive.count_bins;
@@ -115,13 +134,13 @@ void Aggregator::addPositiveSumsToBins(const Columns & columns, AdaptiveAggregat
     if (kind != Params::BucketTopKPositiveSum::CountIf)
     {
         values.resize(total);
-        fillOrderedImages(bucket_top_k_positive_sum_value_type, *columns[positions.front()], rows, total, values.data());
+        fillImagesOfNullable(bucket_top_k_positive_sum_value_type, *columns[positions.front()], rows, total, values.data());
     }
     auto & conditions = adaptive.condition_images;
     if (kind != Params::BucketTopKPositiveSum::Sum)
     {
         conditions.resize(total);
-        fillOrderedImages(bucket_top_k_positive_sum_condition_type, *columns[positions.back()], rows, total, conditions.data());
+        fillImagesOfNullable(bucket_top_k_positive_sum_condition_type, *columns[positions.back()], rows, total, conditions.data());
     }
 
     const auto add = [&](size_t i, Int64 value)
@@ -514,9 +533,7 @@ void Aggregator::accountAdaptiveTable(
             const UInt64 rank = bucketTopKRank(key->state, scratch.get(), table.aggregates_pool);
             /// The NULL key of a `sum` or a `sumIf` adds the magnitudes of its partial sums (see
             /// `AdaptiveTopKNullKey::setRanksBoundOnly`).
-            adaptive.null_key_ranks.add(
-                sum_keys ? adaptiveSumMagnitudeOfKey(rank, bucket_top_k_positive_sum_signed) : rank,
-                bucket_top_k_rank == BucketTopKRank::Extremum);
+            adaptive.null_key_ranks.add(sum_keys ? positiveSumMagnitude(rank, *scratch) : rank, bucket_top_k_rank == BucketTopKRank::Extremum);
             if (table_threshold)
                 table_threshold->offer({&rank, 1});
         }

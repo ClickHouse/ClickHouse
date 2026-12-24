@@ -916,13 +916,15 @@ Aggregator::Aggregator(const Block & header_, const Params & params_)
         {
             bucket_top_k_rank = BucketTopKRank::PositiveSum;
             bucket_top_k_positive_sum = params.bucket_top_k_positive_sum;
-            bucket_top_k_extremum_type = rank_function.getResultType()->getTypeId();
+            const DataTypePtr & result_type = rank_function.getResultType();
+            bucket_top_k_positive_sum_nullable = result_type->isNullable();
+            bucket_top_k_extremum_type = removeNullable(result_type)->getTypeId();
             bucket_top_k_positive_sum_signed = bucket_top_k_extremum_type == TypeIndex::Int64;
             const auto & arguments = rank_function.getArgumentTypes();
             if (bucket_top_k_positive_sum != Params::BucketTopKPositiveSum::CountIf)
-                bucket_top_k_positive_sum_value_type = arguments.front()->getTypeId();
+                bucket_top_k_positive_sum_value_type = removeNullable(arguments.front())->getTypeId();
             if (bucket_top_k_positive_sum != Params::BucketTopKPositiveSum::Sum)
-                bucket_top_k_positive_sum_condition_type = arguments.back()->getTypeId();
+                bucket_top_k_positive_sum_condition_type = removeNullable(arguments.back())->getTypeId();
         }
         else if (is_simple_count)
             bucket_top_k_rank = BucketTopKRank::InlineCount;
@@ -4146,6 +4148,19 @@ Aggregator::AggregatedChunk Aggregator::convertOneBucketToChunkTopKImpl(
         }
     };
 
+    /// A NULL `PositiveSum` result ties by its key with the smallest value, which ranks before it, so its cells are offered
+    /// after every other one. Only `bucket_top_k` of them can be kept.
+    std::vector<Candidate> null_results;
+    [[maybe_unused]] const auto offer_finalized = [&](UInt64 value, const IColumn & scratch, const TableKey & key, AggregateDataPtr * mapped)
+    {
+        if (!isNullPositiveSum(value, scratch))
+            offer(value, key, mapped);
+        else if (null_results.size() < params.bucket_top_k)
+            null_results.push_back({value, key, mapped});
+        else
+            discard(mapped);
+    };
+
     /// The NULL key of a method that keeps it in a slot of its own is a group outside the cells, held by the
     /// table of bucket 0 (see `AggregationDataWithNullKeyTwoLevel`). It competes for the top by its rank like
     /// a cell, and it is offered first, so it stays on boundary ties.
@@ -4157,7 +4172,12 @@ Aggregator::AggregatedChunk Aggregator::convertOneBucketToChunkTopKImpl(
             null_key_place = &data.getNullKeyData();
             if (key_bytes_meter)
                 key_bytes_meter->addDefaultKey();
-            offer(bucketTopKRank(*null_key_place, createBucketTopKRankScratch().get(), arena), TableKey{}, null_key_place);
+            auto scratch = createBucketTopKRankScratch();
+            const UInt64 value = bucketTopKRank(*null_key_place, scratch.get(), arena);
+            if constexpr (finalized_rank)
+                offer_finalized(value, *scratch, TableKey{}, null_key_place);
+            else
+                offer(value, TableKey{}, null_key_place);
         }
     }
 
@@ -4200,7 +4220,7 @@ Aggregator::AggregatedChunk Aggregator::convertOneBucketToChunkTopKImpl(
         const auto offer_pending = [&](const PendingCell & cell)
         {
             if constexpr (finalized_rank)
-                offer(finalizeBucketTopKRank(*cell.mapped, *scratch, arena), cell.key, cell.mapped);
+                offer_finalized(finalizeBucketTopKRank(*cell.mapped, *scratch, arena), *scratch, cell.key, cell.mapped);
             else
                 offer(getCountState(*cell.mapped + rank_offset), cell.key, cell.mapped);
         };
@@ -4219,6 +4239,8 @@ Aggregator::AggregatedChunk Aggregator::convertOneBucketToChunkTopKImpl(
         for (size_t i = scanned - std::min(scanned, state_prefetch_distance); i < scanned; ++i)
             offer_pending(pending[i % state_prefetch_distance]);
     }
+    for (const auto & candidate : null_results)
+        offer(candidate.value, candidate.key, candidate.mapped);
 
     if (untruncated_keys)
     {
@@ -4463,16 +4485,30 @@ UInt64 Aggregator::finalizeBucketTopKRank(AggregateDataPtr place, IColumn & scra
     const size_t rank = params.bucket_top_k_rank_index;
     if (keyedBucketTopKRank())
     {
-        /// The result of a `max`, `min` or `sum` of a group with rows always has a value.
+        /// The result of a `max` or `min` of a group with rows always has a value, and that of a `sum` unless it is NULL.
         if (!scratch.empty())
             scratch.popBack(scratch.size());
         aggregate_functions[rank]->insertResultInto(place + offsets_of_aggregate_states[rank], scratch, arena);
+        if (bucket_top_k_positive_sum_nullable)
+        {
+            const auto & result = assert_cast<const ColumnNullable &>(scratch);
+            if (result.isNullAt(0))
+                return 0;
+            return extremumRankKey(orderedImageAt(bucket_top_k_extremum_type, result.getNestedColumn(), 0));
+        }
         return extremumRankKey(orderedImageAt(bucket_top_k_extremum_type, scratch, 0));
     }
     auto & counts = assert_cast<ColumnUInt64 &>(scratch).getData();
     counts.clear();
     aggregate_functions[rank]->insertResultInto(place + offsets_of_aggregate_states[rank], scratch, arena);
     return counts.back();
+}
+
+UInt64 Aggregator::positiveSumMagnitude(UInt64 rank, const IColumn & scratch) const
+{
+    if (isNullPositiveSum(rank, scratch))
+        return 0;
+    return adaptiveSumMagnitudeOfKey(rank, bucket_top_k_positive_sum_signed);
 }
 
 MutableColumnPtr Aggregator::createBucketTopKRankScratch() const
@@ -4487,10 +4523,20 @@ std::span<const UInt64> Aggregator::bucketTopKRanks(const Chunk & chunk, PaddedP
     const IColumn & column = *chunk.getColumns()[params.keys_size + params.bucket_top_k_rank_index];
     if (keyedBucketTopKRank())
     {
+        const auto * nullable = bucket_top_k_positive_sum_nullable ? &assert_cast<const ColumnNullable &>(column) : nullptr;
         keys.resize(column.size());
-        fillOrderedImages(bucket_top_k_extremum_type, column, nullptr, keys.size(), reinterpret_cast<Int64 *>(keys.data()));
+        fillOrderedImages(
+            bucket_top_k_extremum_type,
+            nullable ? nullable->getNestedColumn() : column,
+            nullptr,
+            keys.size(),
+            reinterpret_cast<Int64 *>(keys.data()));
         for (auto & key : keys)
             key = extremumRankKey(static_cast<Int64>(key));
+        if (const auto * is_null = nullable ? nullable->tryGetNullMapColumn() : nullptr)
+            for (size_t i = 0; i < keys.size(); ++i)
+                if (is_null->getData()[i])
+                    keys[i] = 0;
         return {keys.data(), keys.size()};
     }
     return assert_cast<const ColumnUInt64 &>(column).getData();
