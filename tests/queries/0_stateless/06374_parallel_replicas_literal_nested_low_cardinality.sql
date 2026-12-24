@@ -25,6 +25,13 @@ SELECT k, v FROM t_literal_nested_lc WHERE k IN (SELECT k FROM f_plain) ORDER BY
 SELECT k, v FROM t_literal_nested_lc WHERE k GLOBAL IN (SELECT k FROM f_plain) ORDER BY k DESC FORMAT Null;
 SELECT k, v FROM t_literal_nested_lc WHERE k IN (SELECT k FROM f_nested_lc) ORDER BY k DESC FORMAT Null;
 SELECT k, v FROM t_literal_nested_lc WHERE k GLOBAL IN (SELECT k FROM f_nested_lc) ORDER BY k DESC FORMAT Null;
+
+-- The nested `LowCardinality` can also be on the set side only.
+CREATE TABLE t_plain (k Array(String), v UInt64) ENGINE = MergeTree ORDER BY k SETTINGS index_granularity = 64;
+INSERT INTO t_plain SELECT k, v FROM t_literal_nested_lc SETTINGS enable_parallel_replicas = 0;
+SELECT v, k FROM t_plain WHERE k IN (SELECT k FROM f_nested_lc) ORDER BY k DESC NULLS LAST FORMAT Null;
+SELECT v, k FROM t_plain WHERE k GLOBAL IN (SELECT k FROM f_nested_lc) ORDER BY k DESC FORMAT Null;
+DROP TABLE t_plain;
 DROP TABLE f_nested_lc;
 DROP TABLE f_plain;
 
@@ -41,6 +48,15 @@ WHERE explain LIKE '%Read type%';
 
 DROP TABLE t_literal_nested_lc_two;
 DROP TABLE t_literal_nested_lc;
+
+-- Without primary key analysis the tuple set has no explicit elements yet.
+CREATE TABLE t_float (k Array(Float64), v UInt64) ENGINE = MergeTree ORDER BY (k, v);
+INSERT INTO t_float SELECT [1.5], number FROM numbers(30000);
+SELECT trimBoth(explain) FROM (EXPLAIN actions = 1
+    SELECT v FROM t_float WHERE k IN ([1.5]) ORDER BY v
+    SETTINGS enable_parallel_replicas = 0, use_primary_key = 0)
+WHERE explain LIKE '%Read type%';
+DROP TABLE t_float;
 
 -- A shipped singleton matches both signs of zero, so it cannot fix the sign-sensitive second sort key.
 SET enable_parallel_replicas = 0, make_distributed_plan = 1, distributed_plan_execute_locally = 1,

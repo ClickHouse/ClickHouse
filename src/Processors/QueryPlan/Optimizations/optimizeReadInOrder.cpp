@@ -377,16 +377,11 @@ bool isSingleElementSetForProbe(const ActionsDAG::Node & set_node, const Actions
         return false;
 
     const auto & future_set = column_set->getData();
-    if (!typeid_cast<const FutureSetFromTuple *>(future_set.get()))
+    const auto * tuple_set = typeid_cast<const FutureSetFromTuple *>(future_set.get());
+    if (!tuple_set)
     {
-        /// A replica receives a materialized subquery as a tuple set. Apply the same decision
-        /// on the initiator for probes affected by stripping nested LowCardinality.
         const auto * subquery = typeid_cast<const FutureSetFromSubquery *>(future_set.get());
         if (!subquery || !subquery->isShippedAsValues())
-            return false;
-
-        const auto nested = removeLowCardinalityAndNullable(probe.result_type);
-        if (nested->equals(*recursiveRemoveLowCardinality(nested)))
             return false;
     }
 
@@ -400,6 +395,15 @@ bool isSingleElementSetForProbe(const ActionsDAG::Node & set_node, const Actions
     if (set_types.size() != 1)
         return false;
 
+    /// A worker receives the subquery as a tuple set without nested `LowCardinality`.
+    /// The wrapper can be on the probe, on the original set column, or on both.
+    if (!tuple_set && set->getDataTypes().front()->equals(*set_types.front()))
+    {
+        const auto nested = removeLowCardinalityAndNullable(probe.result_type);
+        if (nested->equals(*recursiveRemoveLowCardinality(nested)))
+            return false;
+    }
+
     /// LowCardinality at any level changes no value, and getElementsTypes has none.
     auto probe_type = removeNullable(recursiveRemoveLowCardinality(probe.result_type));
     auto set_type = removeLowCardinalityAndNullable(set_types.front());
@@ -411,7 +415,8 @@ bool isSingleElementSetForProbe(const ActionsDAG::Node & set_node, const Actions
     if (!hasTypeThatCanContainFloat(probe_type))
         return true;
 
-    const auto elements = set->getSetElements();
+    /// A literal set may not have materialized its elements yet, e.g. with `use_primary_key = 0`.
+    const auto elements = tuple_set ? tuple_set->getKeyColumns() : set->getSetElements();
     return elements.size() == 1 && elements.front()->size() == 1 && !anyFieldSatisfies((*elements.front())[0], isFloatZeroField);
 }
 
