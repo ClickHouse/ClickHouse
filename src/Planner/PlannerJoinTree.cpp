@@ -3906,7 +3906,7 @@ bool decorrelateJoinExpressionSubqueries(
 
     /// The same visitor as `appendExpression` in `buildJoinStepLogical`, so the subquery names match.
     ActionsDAG scratch_dag;
-    ColumnNodePtrWithHashSet empty_correlated_columns_set;
+    ColumnNodePtrWithLocalHashSet empty_correlated_columns_set;
     PlannerActionsVisitor visitor(planner_context, empty_correlated_columns_set);
     auto correlated_subtrees = visitor.visit(scratch_dag, join_node.getJoinExpression()).second;
 
