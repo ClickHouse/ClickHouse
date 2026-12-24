@@ -6,6 +6,9 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 # `FINAL` reads the marks of a merged part between two other parts inside its key range without merging.
 
+# The expected mark ranges depend on the key direction.
+CLICKHOUSE_CLIENT="${CLICKHOUSE_CLIENT} --force_primary_key_reverse_order=0"
+
 CLICKHOUSE_CLIENT_TEST_LOGS=$(echo ${CLICKHOUSE_CLIENT} | sed 's/'"--send_logs_level=${CLICKHOUSE_CLIENT_SERVER_LOGS_LEVEL}"'/--send_logs_level=test/g')
 
 SETTINGS="split_parts_ranges_into_intersecting_and_non_intersecting_final = 1, merge_tree_read_split_ranges_into_intersecting_and_non_intersecting_injection_probability = 0"
