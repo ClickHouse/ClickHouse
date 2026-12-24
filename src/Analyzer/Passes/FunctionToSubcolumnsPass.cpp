@@ -7,6 +7,7 @@
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeDateTime64.h>
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeVariant.h>
 #include <DataTypes/DataTypeQBit.h>
@@ -54,6 +55,7 @@
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Core/Settings.h>
+#include <IO/ReadBufferFromString.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
 
@@ -415,8 +417,26 @@ void optimizeFunctionArrayElementForMap(QueryTreeNodePtr & node, FunctionNode & 
     /// Serialize the key to its text representation to construct the subcolumn name,
     /// e.g. the string key "foo" becomes the subcolumn suffix "key_foo".
     WriteBufferFromOwnString buf;
-    key_type->getDefaultSerialization()->serializeText(*tmp_key_column, 0, buf, getDefaultFormatSettings());
-    String subcolumn_name = String(DataTypeMap::KEY_SUBCOLUMN_PREFIX) + buf.str();
+    const auto key_serialization = key_type->getDefaultSerialization();
+    key_serialization->serializeText(*tmp_key_column, 0, buf, getDefaultFormatSettings());
+    String key_text = buf.str();
+
+    if (const auto * date_time = typeid_cast<const DataTypeDateTime64 *>(key_type.get()))
+    {
+        /// During a clock rollback two instants have the same local time. If the subcolumn
+        /// would read the other instant, use Unix seconds with the original fractional precision.
+        auto parsed = key_type->createColumn();
+        ReadBufferFromString in(key_text);
+        if (!key_serialization->tryDeserializeWholeText(*parsed, in, getDefaultFormatSettings())
+            || parsed->getInt(0) != tmp_key_column->getInt(0))
+        {
+            WriteBufferFromOwnString timestamp;
+            writeDateTimeUnixTimestamp(DateTime64(tmp_key_column->getInt(0)), date_time->getScale(), timestamp);
+            key_text = timestamp.str();
+        }
+    }
+
+    String subcolumn_name = String(DataTypeMap::KEY_SUBCOLUMN_PREFIX) + key_text;
 
     /// The resulting subcolumn has the map's value type, e.g. `m.key_foo : V` for `Map(K, V)`.
     NameAndTypePair column{ctx.column.name + "." + subcolumn_name, data_type_map.getValueType()};
