@@ -33,6 +33,7 @@ join_settings="join_algorithm = 'hash', max_bytes_before_external_join = 0, max_
 # In order:
 # - without a MEMORY RESERVATION resource the static threshold applies;
 # - with it the workload decides: the static threshold does not apply, even though it is set explicitly;
+# - a query that is not part of any workload keeps the static threshold;
 # - with `enable_workload_memory_spilling = 0` the static threshold applies;
 # - without a static threshold a hash join is still spillable by the workload: it reports reclaimable memory.
 $CLICKHOUSE_CLIENT -nm "${settings[@]}" -q "
@@ -40,6 +41,7 @@ CREATE OR REPLACE WORKLOAD $workload SETTINGS max_memory = '4Gi';
 $aggregation SETTINGS enable_workload_memory_spilling = 1;
 CREATE OR REPLACE RESOURCE memory (MEMORY RESERVATION);
 $aggregation SETTINGS enable_workload_memory_spilling = 1;
+$aggregation SETTINGS enable_workload_memory_spilling = 1, workload = 'no_such_$workload';
 $aggregation SETTINGS enable_workload_memory_spilling = 0;
 $join SETTINGS enable_workload_memory_spilling = 1, $join_settings;
 $join SETTINGS enable_workload_memory_spilling = 0, $join_settings;
