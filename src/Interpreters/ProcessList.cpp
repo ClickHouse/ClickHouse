@@ -58,7 +58,7 @@ namespace Setting
     extern const SettingsUInt64 max_concurrent_queries_for_all_users;
     extern const SettingsUInt64 max_concurrent_queries_for_user;
     extern const SettingsUInt64 max_concurrent_queries_for_normalized_query_hash;
-    extern const SettingsUInt64 queue_max_wait_ms_for_normalized_query_hash;
+    extern const SettingsMilliseconds queue_max_wait_ms_for_normalized_query_hash;
     extern const SettingsSeconds max_execution_time;
     extern const SettingsUInt64 max_memory_usage;
     extern const SettingsUInt64 max_memory_usage_for_user;
@@ -259,6 +259,31 @@ ProcessList::EntryPtr ProcessList::insert(
                                 max_size);
         }
 
+        /// Limit the number of concurrent structurally identical queries. Secondary queries are not limited, because a distributed
+        /// query may send several identical queries to one server (e.g. `remote('127.0.0.{1,2}', ...)`).
+        /// The wait releases the lock, so it also waits for the `max_concurrent_queries` limit checked above.
+        const bool limit_by_normalized_query_hash = !is_unlimited_query && client_info.query_kind == ClientInfo::QueryKind::INITIAL_QUERY;
+        if (const UInt64 max_for_hash = settings[Setting::max_concurrent_queries_for_normalized_query_hash]; limit_by_normalized_query_hash && max_for_hash)
+        {
+            auto count_for_hash = [&]() -> size_t
+            {
+                auto it = queries_per_normalized_hash.find(normalized_query_hash);
+                return it == queries_per_normalized_hash.end() ? 0 : it->second;
+            };
+
+            if (count_for_hash() >= max_for_hash)
+            {
+                const auto wait_ms = settings[Setting::queue_max_wait_ms_for_normalized_query_hash].totalMilliseconds();
+                if (wait_ms)
+                    LOG_WARNING(getLogger("ProcessList"), "Too many simultaneous queries with the same normalized query hash, will wait {} ms.", wait_ms);
+                if (!wait_ms || !have_space.wait_for(lock, saturatedMilliseconds(wait_ms),
+                        [&]{ return count_for_hash() < max_for_hash && (!max_size || non_internal_processes < max_size); }))
+                    throw Exception(ErrorCodes::TOO_MANY_SIMULTANEOUS_QUERIES,
+                                    "Too many simultaneous queries with the same normalized query hash {}. Current: {}, maximum: {}",
+                                    normalized_query_hash, count_for_hash(), max_for_hash);
+            }
+        }
+
         if (!is_unlimited_query)
         {
             QueryAmount amount = getQueryKindAmount(query_kind);
@@ -354,34 +379,6 @@ ProcessList::EntryPtr ProcessList::insert(
                                         client_info.current_query_id);
                     }
                 }
-            }
-        }
-
-        /// Limit concurrent queries with the same normalized query hash
-        if (!is_unlimited_query && settings[Setting::max_concurrent_queries_for_normalized_query_hash])
-        {
-            UInt64 max_for_hash = settings[Setting::max_concurrent_queries_for_normalized_query_hash];
-            UInt64 wait_ms = settings[Setting::queue_max_wait_ms_for_normalized_query_hash];
-            auto it = queries_per_normalized_hash.find(normalized_query_hash);
-            size_t current_count = (it != queries_per_normalized_hash.end()) ? it->second : 0;
-
-            if (current_count >= max_for_hash)
-            {
-                if (wait_ms)
-                    LOG_WARNING(getLogger("ProcessList"),
-                        "Too many simultaneous queries with the same structure, will wait {} ms.", wait_ms);
-                if (!wait_ms || !have_space.wait_for(lock, std::chrono::milliseconds(wait_ms),
-                    [&]
-                    {
-                        auto it2 = queries_per_normalized_hash.find(normalized_query_hash);
-                        return it2 == queries_per_normalized_hash.end() || it2->second < max_for_hash;
-                    }))
-                    throw Exception(
-                        ErrorCodes::TOO_MANY_SIMULTANEOUS_QUERIES,
-                        "Too many simultaneous queries with the same query structure. "
-                        "Current: {}, maximum: {}",
-                        current_count,
-                        max_for_hash);
             }
         }
 
@@ -499,6 +496,10 @@ ProcessList::EntryPtr ProcessList::insert(
             watch_start_nanoseconds,
             is_internal);
 
+        /// Allocate before the query is registered, so that a refused allocation does not leave the query registered.
+        if (limit_by_normalized_query_hash)
+            queries_per_normalized_hash.try_emplace(normalized_query_hash, 0);
+
         auto process_it = processes.emplace(
             processes.end(),
             query);
@@ -508,7 +509,12 @@ ProcessList::EntryPtr ProcessList::insert(
         {
             ++non_internal_processes;
             increaseQueryKindAmount(query_kind);
-            ++queries_per_normalized_hash[normalized_query_hash];
+        }
+
+        if (limit_by_normalized_query_hash)
+        {
+            ++queries_per_normalized_hash.at(normalized_query_hash);
+            query->counted_by_normalized_query_hash = true;
         }
 
         bool registered_in_cancellation_checker = CancellationChecker::getInstance().appendTask(query, query_context->getSettingsRef()[Setting::max_execution_time].totalMicroseconds(), query_context->getSettingsRef()[Setting::timeout_overflow_mode]);
@@ -566,6 +572,8 @@ ProcessListEntry::~ProcessListEntry()
     const String query_id = (*it)->getClientInfo().current_query_id;
     const IAST::QueryKind query_kind = (*it)->query_kind;
     const bool is_internal = (*it)->isInternal();
+    const UInt64 normalized_query_hash = (*it)->normalized_query_hash;
+    const bool counted_by_normalized_query_hash = (*it)->counted_by_normalized_query_hash;
 
     const QueryStatusPtr process_list_element_ptr = *it;
 
@@ -606,7 +614,12 @@ ProcessListEntry::~ProcessListEntry()
     {
         --parent.non_internal_processes;
         parent.decreaseQueryKindAmount(query_kind);
-        auto hash_it = parent.queries_per_normalized_hash.find((*it)->normalized_query_hash);
+    }
+
+    if (counted_by_normalized_query_hash)
+    {
+        auto hash_it = parent.queries_per_normalized_hash.find(normalized_query_hash);
+        chassert(hash_it != parent.queries_per_normalized_hash.end() && hash_it->second > 0);
         if (hash_it != parent.queries_per_normalized_hash.end())
         {
             if (hash_it->second <= 1)

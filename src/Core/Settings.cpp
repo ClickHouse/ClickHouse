@@ -3160,19 +3160,24 @@ Possible values:
 ```
 )", 0) \
     DECLARE(UInt64, max_concurrent_queries_for_normalized_query_hash, 0, R"(
-The maximum number of simultaneously processed queries with the same normalized query hash (i.e. structurally identical queries).
+The maximum number of simultaneously processed initial queries with the same normalized query hash (i.e. structurally identical queries, see `normalizedQueryHash`), counted for all users together.
+Secondary queries of distributed queries are not limited and not counted.
+
+If the limit is reached, a new query waits up to `queue_max_wait_ms_for_normalized_query_hash` and then throws the `TOO_MANY_SIMULTANEOUS_QUERIES` exception.
 
 Possible values:
 - Positive integer.
 - 0 — No limit.
-)", 0) \
-    DECLARE(UInt64, queue_max_wait_ms_for_normalized_query_hash, 0, R"(
-Wait time in milliseconds for a query to start executing when max_concurrent_queries_for_normalized_query_hash limit is reached.
+)", 0, \
+        {"27.1", 0, 0, "New setting to limit the number of concurrent structurally identical queries."}) \
+    DECLARE(Milliseconds, queue_max_wait_ms_for_normalized_query_hash, 0, R"(
+The wait time for a query to start executing when the `max_concurrent_queries_for_normalized_query_hash` limit is reached.
 
 Possible values:
 - Positive integer.
 - 0 — Throw immediately without waiting.
-)", 0) \
+)", 0, \
+        {"27.1", 0, 0, "New setting to limit the number of concurrent structurally identical queries."}) \
     DECLARE(DeduplicateInsertMode, deduplicate_insert, DeduplicateInsertMode::ENABLE, R"(
 Enables or disables block deduplication of  `INSERT INTO` (for Replicated\* tables).
 The setting applies to both synchronous and asynchronous inserts, and it supersedes the `insert_deduplicate` and `async_insert_deduplicate` settings.

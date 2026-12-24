@@ -16,6 +16,7 @@
 #include <Parsers/IAST.h>
 #include <Common/CurrentMetrics.h>
 #include <Common/UniqueLock.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/MemoryPressureMonitor.h>
 #include <Common/MemoryTracker.h>
 #include <Common/ProfileEvents.h>
@@ -117,6 +118,8 @@ protected:
 
     String query;
     UInt64 normalized_query_hash;
+    /// Whether the query is counted in `ProcessList::queries_per_normalized_hash`. Protected by `ProcessList::mutex`.
+    bool counted_by_normalized_query_hash = false;
     ClientInfo client_info;
 
     /// The principal this query runs as; empty when its context has no bound user, as for a query the
@@ -504,9 +507,10 @@ protected:
     mutable std::condition_variable cancelled_cv;
 
     size_t max_size = 0;        /// 0 means no limit. Otherwise, when limit exceeded, an exception is thrown.
-    
-    /// Count of currently running queries per normalized query hash
-    std::unordered_map<UInt64, size_t> queries_per_normalized_hash;
+
+    /// The number of currently running non-internal initial queries per normalized query hash,
+    /// for `max_concurrent_queries_for_normalized_query_hash`. An entry is erased when its last query finishes.
+    UnorderedMapWithMemoryTracking<UInt64, size_t> queries_per_normalized_hash;
 
     /// Stores per-user info: queries, statistics and limits
     UserToQueries user_to_queries;
