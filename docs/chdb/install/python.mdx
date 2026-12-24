@@ -1,7 +1,6 @@
 ---
 title: 'Installing chDB for Python'
 sidebarTitle: 'Python'
-slug: /chdb/install/python
 description: 'How to install chDB for Python'
 keywords: ['chdb', 'embedded', 'clickhouse-lite', 'python', 'install']
 doc_type: 'guide'
@@ -54,7 +53,7 @@ For better resource management and performance:
 ```python
 import chdb
 
-# Create connection (in-memory by default)
+# Create connection (":memory:" is a temporary, non-persistent database)
 conn = chdb.connect(":memory:")
 # Or use file-based: conn = chdb.connect("mydata.db")
 

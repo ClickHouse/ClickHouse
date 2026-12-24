@@ -2,7 +2,6 @@
 title: 'Basic operations - time-series'
 sidebarTitle: 'Basic operations'
 description: 'Basic time-series operations in ClickHouse.'
-slug: /use-cases/time-series/basic-operations
 keywords: ['time-series', 'basic operations', 'data ingestion', 'querying', 'filtering', 'grouping', 'aggregation']
 show_related_blogs: true
 doc_type: 'guide'
@@ -34,7 +33,7 @@ Let's populate this table with 1 billion records:
 ```sql
 INSERT INTO wikistat 
 SELECT *
-FROM s3('https://ClickHouse-public-datasets.s3.amazonaws.com/wikistat/partitioned/wikistat*.native.zst') 
+FROM s3('https://ClickHouse-public-datasets.s3.amazonaws.com/wikistat/partitioned/wikistat*.native.zst', NOSIGN)
 LIMIT 1e9;
 ```
 
