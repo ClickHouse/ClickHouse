@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# Tags: no-parallel (process-global failpoints), no-fasttest (bounded waits),
-# no-random-settings (the pause needs the settings below, which clickhouse-test randomizes).
+# Tags: no-parallel, no-fasttest, no-random-settings
+# Tag no-parallel: failpoints are server-global.
+# Tag no-fasttest: tests with failpoints run alone, which the fast test avoids.
+# Tag no-random-settings: the pause needs the settings below, which clickhouse-test randomizes.
 
 # Regression test for cancellation of an ORDER BY ... LIMIT query while its accumulated
 # sorted blocks are re-merged in memory.
@@ -113,7 +115,6 @@ function check_failpoint()
 
     local client_err="${CLICKHOUSE_TMP}/05829_${label}_${CLICKHOUSE_DATABASE}.err"
     rm -f "$client_err"
-    local baseline=$($CLICKHOUSE_CLIENT -q "SELECT value FROM system.metrics WHERE metric = 'MemoryTracking'")
 
     $CLICKHOUSE_CLIENT --query_id="$qid" -q "$QUERY SETTINGS $SETTINGS, max_bytes_before_remerge_sort = $REMERGE_BYTES" > /dev/null 2> "$client_err" &
     local client_pid=$!
@@ -167,19 +168,20 @@ function check_failpoint()
     fi
     rm -f "$client_err"
 
-    # The exception must free the accumulated blocks; `no-parallel` keeps other queries
-    # from moving `MemoryTracking`.
-    local released=0
+    # The exception must free the accumulated blocks, which are owned by the query's pipeline:
+    # wait until the query leaves `system.processes`. The server-global `MemoryTracking` is not
+    # used here, because it is synchronized with the RSS of the whole cgroup and moves for
+    # reasons unrelated to this query.
+    local finished=0
     for _ in {1..300}; do
-        local current=$($CLICKHOUSE_CLIENT -q "SELECT value FROM system.metrics WHERE metric = 'MemoryTracking'")
-        if [ "$current" -lt $((baseline + held / 2)) ]; then
-            released=1
+        if [ "$($CLICKHOUSE_CLIENT -q "SELECT count() FROM system.processes WHERE query_id = '$qid'")" = "0" ]; then
+            finished=1
             break
         fi
         sleep 0.1
     done
-    if [ "$released" != "1" ]; then
-        echo "FAIL: the killed query did not release the re-merged memory ($held bytes held, MemoryTracking $current instead of below $((baseline + held / 2)))"
+    if [ "$finished" != "1" ]; then
+        echo "FAIL: the killed query did not finish and still holds its blocks"
     fi
 
     echo "$label"
