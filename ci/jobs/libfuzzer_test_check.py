@@ -484,24 +484,29 @@ def read_stats(stats_path: Path) -> dict:
 
 # `contrib/CMakeLists.txt` compiles only the third-party libraries to recover from UBSan reports.
 THIRD_PARTY_LOCATION = re.compile(r"(?:^|/)contrib/")
+UBSAN_STATE_SUFFIXES = {
+    "interrupted": " (interrupted by another error)",
+    "fatal": " (stopped the process)",
+}
 
 
 def ubsan_report_lines(tsv_path: Path, stopped: str):
-    """Report lines for the UBSan reports that `runner.py` collected, and whether one of them is in ClickHouse code."""
+    """Report lines for the UBSan reports that `runner.py` collected, and `(location, state)` of those in ClickHouse code."""
     recovered = 0
     interrupted = 0
     lines = []
+    own_code = []
     with open(tsv_path, "r", encoding="utf-8") as file:
         next(file)
         for row in file:
             location, state, _, message, _ = row.rstrip("\n").split("\t")
             if THIRD_PARTY_LOCATION.search(location):
+                # A `fatal` one is already listed as a finding.
                 recovered += state == "recovered"
                 interrupted += state == "interrupted"
             else:
-                suffix = " (interrupted by another error)" if state == "interrupted" else ""
-                lines.append(f"UBSan report in ClickHouse code{suffix}: {location}: {message}")
-    own_code = bool(lines)
+                own_code.append((location, state))
+                lines.append(f"UBSan report in ClickHouse code{UBSAN_STATE_SUFFIXES.get(state, '')}: {location}: {message}")
     if interrupted:
         lines.insert(0, f"UBSan reports in third-party code interrupted by another error before their summary: {interrupted} locations, see {tsv_path.name}")
     if recovered:
@@ -768,11 +773,14 @@ def process_results(result_path: Path):
                         "No stack traces found - this is unusual - check output files"
                     )
 
-        # UBSan reports that did not stop the fuzzer, collected by `runner.py` (`ubsan_reports.tsv`, with a count per location).
+        # UBSan reports collected by `runner.py` (`ubsan_reports.tsv`, with a count per location).
         file_path_ubsan = fuzzer_result_dir / "ubsan_reports.tsv"
         if file_path_ubsan.exists():
             lines, own_code = ubsan_report_lines(file_path_ubsan, "fuzzer")
             raw_logs += lines
+            # Without the line number, which moves between nights. A fatal report has a trace with its own fingerprint.
+            for path in sorted({location.rsplit(":", 2)[0] for location, state in own_code if state != "fatal"}):
+                raw_logs.append(f"{FINGERPRINT_PREFIX}{fuzzer}: UBSan report in {path}")
             log_files.append(str(file_path_ubsan))
             if own_code and result.status == Result.Status.OK:
                 result.set_status(Result.Status.FAIL)

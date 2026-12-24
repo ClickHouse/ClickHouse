@@ -41,9 +41,9 @@ INPUT_TIMEOUT = 0 # for debugging, set 0 when not debugging
 # of `<target>.options` and the `UBSAN_OPTIONS` of the environment are appended and override these.
 DEFAULT_UBSAN_OPTIONS = "print_stacktrace=1:report_error_type=1:halt_on_error=0"
 
-# A UBSan report starts with "<file>:<line>:<column>: runtime error: <message>". The reports that the fuzzer
-# continues after are collected into this file of the results directory of the target: the output of a target
-# that did not fail is truncated (`truncate_output`), so they could not be found in it later.
+# A UBSan report starts with "<file>:<line>:<column>: runtime error: <message>". All of them are collected into
+# this file of the results directory of the target: the output of a target that did not fail is truncated
+# (`truncate_output`), so the reports that the fuzzer continues after could not be found in it later.
 UBSAN_REPORTS_FILE = "ubsan_reports.tsv"
 # The same for the corpus minimization, which replays the whole corpus with the same binary.
 UBSAN_REPORTS_MINI_FILE = "ubsan_reports_mini.tsv"
@@ -118,9 +118,10 @@ def parse_libfuzzer_output(output_log: Path):
 
 
 def collect_ubsan_reports(output_log: Path, reports_path: Path):
-    """Count the UBSan reports that did not stop the fuzzer by location, state, check and message, and write them as TSV.
+    """Count all UBSan reports by location, state, check and message, and write them as TSV.
 
-    The state is `interrupted` for a report that another error (a timeout) cut before its summary, else `recovered`.
+    The state is `interrupted` for a report that another error (a timeout) cut before its summary, `fatal` for a report
+    that stopped the process (the input that libFuzzer saved follows it), else `recovered`.
     """
     reports = {}
     last_report = None
@@ -151,9 +152,10 @@ def collect_ubsan_reports(output_log: Path, reports_path: Path):
                     add((last_report[0], last_report[1], last_report[2], "interrupted"), 1)
                 last_report = None
                 continue
-            # The report that stopped the fuzzer is followed by the input that libFuzzer saved; it is a finding of the run.
+            # The report that stopped the process is followed by the input that libFuzzer saved.
             if UBSAN_FATAL_TEST_UNIT.match(line) and last_report:
                 add(last_report, -1)
+                add((last_report[0], last_report[1], last_report[2], "fatal"), 1)
                 last_report = None
 
     if not reports:
@@ -695,9 +697,11 @@ def run_fuzzer(fuzzer: str, timeout: int):
                 try:
                     wait_watching(process, timeout, watch)
                 except subprocess.TimeoutExpired:
-                    # A timeout unit saved shortly before the end of the run: its report is not waited for.
-                    watch.check(delay=0)
-                    process.kill()
+                    try:
+                        # A timeout unit saved shortly before the end of the run: its report is not waited for.
+                        watch.check(delay=0)
+                    finally:
+                        process.kill()
                     process.wait()
                     if not watch.killed:
                         raise
