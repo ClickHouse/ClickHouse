@@ -2019,19 +2019,19 @@ private:
     }
 
     /// In the document the expressions and the filters between a window step and its sort are below the `window`
-    /// node, which sorts, so they get the rows before the sort. A function with a state, e.g. `rowNumberInBlock`,
-    /// would return other values there.
+    /// node, which sorts, so they get the rows before the sort. A function whose value is not a function of the
+    /// values of the row, e.g. `rowNumberInBlock` or `blockSize`, would return other values there.
     static void checkStepsAboveSortOfWindow(const QueryPlan::Node & node_of_window)
     {
         for (const auto * node = node_of_window.children.front(); !isSortOfWindow(*node->step); node = node->children.front())
         {
             const auto * expression = typeid_cast<const ExpressionStep *>(node->step.get());
             const auto & actions = expression ? expression->getExpression() : typeid_cast<const FilterStep &>(*node->step).getExpression();
-            if (actions.hasStatefulFunctions())
+            if (actions.hasNonDeterministicOrStatefulFunctions())
                 throw Exception(ErrorCodes::NOT_IMPLEMENTED,
-                    "Plan document: the plan runs a function with a state between the sort of the rows for a window and the "
-                    "window step, which has no form in a plan document: a `window` node sorts its input, so the function "
-                    "would get the rows before the sort");
+                    "Plan document: the plan runs a function with a state or a function that is not deterministic between "
+                    "the sort of the rows for a window and the window step, which has no form in a plan document: a `window` "
+                    "node sorts its input, so the function would get the rows before the sort");
         }
     }
 

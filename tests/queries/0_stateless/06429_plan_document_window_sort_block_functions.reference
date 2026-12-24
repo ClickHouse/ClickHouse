@@ -1,0 +1,8 @@
+-- the plan runs blockSize above the sort for the window
+-- the plan runs blockSerializedSize above the sort for the window
+-- the document of the first query when the plan runs blockSize below the sort
+{"version": 1, "result": "project_4", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_window_blocks", "columns": ["v"]},
+  {"id": "project_2", "op": "project", "input": "read_1", "columns": ["blockSize() AS blockSize_1", "v"]},
+  {"id": "window_3", "op": "window", "input": "project_2", "order_by": ["v ASC"], "functions": ["sum(blockSize_1) AS sum_1"]},
+  {"id": "project_4", "op": "project", "input": "window_3", "columns": ["v", "sum_1 AS s"]}]}
