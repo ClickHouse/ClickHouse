@@ -868,11 +868,12 @@ BlockIO InterpreterDropQuery::executeToDatabaseImpl(const ASTDropQuery & query, 
             if (!table)
                 continue;
 
-            checkStorageSupportsTransactionsIfNeeded(table, table_context);
             auto table_id = table->getStorageID();
             auto access = table->isView() ? AccessType::DROP_VIEW
                 : table->isDictionary() ? AccessType::DROP_DICTIONARY : AccessType::DROP_TABLE;
+            /// Check access first, as `executeToTableImpl` does, so storage checks do not run for tables the caller cannot drop.
             table_context->checkAccess(access, table_id);
+            checkStorageSupportsTransactionsIfNeeded(table, table_context);
             if (drop_tables)
             {
                 DatabaseCatalog::instance().checkTableCanBeRemovedOrRenamed(
