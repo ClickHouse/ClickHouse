@@ -25,8 +25,9 @@ namespace DB
 
 class QueryPlan;
 
-/// True if any step of `plan` holds a correlated `PLACEHOLDER` expression. Such a plan cannot be
-/// optimized or executed standalone: it has to be decorrelated first.
+/// True if any step of `plan` - including the nested plans it has already built (`getBuiltChildPlans`) -
+/// holds a correlated `PLACEHOLDER` expression. Such a plan cannot be optimized or executed standalone:
+/// it has to be decorrelated first.
 bool planHasCorrelatedExpressions(const QueryPlan & plan);
 
 class Set;

@@ -36,7 +36,10 @@ namespace
 
 /// Check if any step in the query plan tree contains correlated expressions (PLACEHOLDER nodes).
 /// Such plans cannot be executed standalone — they require decorrelation first.
-/// Like `buildCorrelatedPlanStepMap`, this visits plan nodes only, not the plans owned through `getChildPlans`.
+/// Nested plans are visited through `getBuiltChildPlans`, not `getChildPlans`: some steps (`ReadFromMerge`)
+/// build their child plans on demand, and building them here, before the filters of the subquery are pushed
+/// into the step, would make the children lose their primary key and partition key analysis. A child plan
+/// that is not built yet cannot hold a correlated expression that would be executed standalone.
 bool hasCorrelatedExpressions(QueryPlan::Node * node)
 {
     if (!node)
@@ -47,6 +50,10 @@ bool hasCorrelatedExpressions(QueryPlan::Node * node)
 
     for (auto * child : node->children)
         if (hasCorrelatedExpressions(child))
+            return true;
+
+    for (auto * child_plan : node->step->getBuiltChildPlans())
+        if (child_plan && hasCorrelatedExpressions(child_plan->getRootNode()))
             return true;
 
     return false;
