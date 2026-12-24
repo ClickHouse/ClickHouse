@@ -372,9 +372,9 @@ struct AdaptiveMergeTask
 };
 
 /// Whether `Method` keeps the NULL key in a slot of its own outside the cells of its table (see
-/// `AggregationDataWithNullKey`), as the methods of a single `Nullable` or `LowCardinality` key do.
+/// `AggregationDataWithNullKey`), as the methods of a single `Nullable` key do.
 template <typename Method>
-constexpr bool keeps_null_key_slot = Method::low_cardinality_optimization || Method::one_key_nullable_optimization;
+constexpr bool keeps_null_key_slot = Method::one_key_nullable_optimization;
 
 /// How the frozen local table took the rows of a block: the hits, and the rows of the NULL key, which go to
 /// the key's slot without a lookup (see `AdaptiveAggregationProducer::FrozenState`). The other rows are

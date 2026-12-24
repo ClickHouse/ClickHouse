@@ -121,11 +121,8 @@ AdaptiveStagedBytes NO_INLINE Aggregator::appendDelayedRecords(
             return 0;
     };
 
-    /// The tails of an aggregation whose records combine learn where the records of their descriptors went
-    /// (see `AdaptivePartitionTails::recordsWritten`), while they are open: closed tails take no positions
-    /// (see `AdaptivePartitionTails::startBatch`). The loops below are compiled with and without the
-    /// positions: the appends wait on memory, so every instruction that a record does not need shortens how
-    /// many records' cache misses overlap.
+    /// Open partition tails need the address of each record. Key-only and count records skip the
+    /// store when the tails are closed. Argument records always need the addresses for the gather.
     auto * tails = adaptive.tryGetTails<RecordKey>();
     char ** const record_positions = tails ? tails->startBatch(misses) : nullptr;
 
@@ -295,7 +292,7 @@ AdaptiveStagedBytes NO_INLINE Aggregator::appendDelayedRecords(
         }
     };
 
-    const auto append_argument_records = [&]<typename Record, bool with_positions>(const Record & format, std::bool_constant<with_positions>) ALWAYS_INLINE
+    const auto append_argument_records = [&]<typename Record>(const Record & format) ALWAYS_INLINE
     {
         const auto & argument_layout = *adaptive_argument_layout;
         /// The multiplicities of the batch, or null when every record of the batch stands for one row (see
@@ -322,10 +319,12 @@ AdaptiveStagedBytes NO_INLINE Aggregator::appendDelayedRecords(
         std::array<char *, adaptive_argument_staging_batch_rows> slot_field_rows{};
         std::array<UInt32, adaptive_argument_staging_batch_rows> diverged_records{};
 
-        std::array<char *, adaptive_argument_staging_batch_rows> argument_rows{};
-        for (size_t batch_begin = 0; batch_begin < total; batch_begin += argument_rows.size())
+        /// The gather can use the tails' array directly. Without it, keep only one batch of addresses.
+        std::array<char *, adaptive_argument_staging_batch_rows> batch_positions{};
+        for (size_t batch_begin = 0; batch_begin < total; batch_begin += batch_positions.size())
         {
-            const size_t batch_end = std::min(total, batch_begin + argument_rows.size());
+            char ** const positions = record_positions ? record_positions + batch_begin : batch_positions.data();
+            const size_t batch_end = std::min(total, batch_begin + batch_positions.size());
             size_t batch_diverged = 0;
             for (size_t i = batch_begin; i < batch_end; ++i)
             {
@@ -344,9 +343,7 @@ AdaptiveStagedBytes NO_INLINE Aggregator::appendDelayedRecords(
                 const size_t fixed_slot_bytes = format.slots.fixedFieldBytes(record_mask);
                 const size_t bytes = format.bytesFor(key_size, variable_values.bytes()) + fixed_slot_bytes;
                 char * record = partitions.append(partition, bytes);
-                argument_rows[i - batch_begin] = record;
-                if constexpr (with_positions)
-                    record_positions[i] = record;
+                positions[i - batch_begin] = record;
                 format.slots.writeMask(record, record_mask);
                 if (record_mask)
                 {
@@ -384,7 +381,7 @@ AdaptiveStagedBytes NO_INLINE Aggregator::appendDelayedRecords(
                 const auto & [column, rows] = arguments[field.position];
                 column->gatherSelectedIntoRows(
                     {rows + batch_begin, batch_rows},
-                    {argument_rows.data(), batch_rows},
+                    {positions, batch_rows},
                     field.offset,
                     /*null_map=*/ nullptr);
             }
@@ -409,20 +406,15 @@ AdaptiveStagedBytes NO_INLINE Aggregator::appendDelayedRecords(
         has_nullable_keys,
         [&]<typename Record>(const Record & format) ALWAYS_INLINE
         {
-            const auto append = [&]<bool with_positions>(std::bool_constant<with_positions> positions) ALWAYS_INLINE
-            {
-                if constexpr (Record::with_arguments)
-                    append_argument_records(format, positions);
-                else
-                    append_key_records(format, positions);
-            };
-            if (record_positions)
-            {
-                append(std::true_type{});
-                tails->recordsWritten(format);
-            }
+            if constexpr (Record::with_arguments)
+                append_argument_records(format);
+            else if (record_positions)
+                append_key_records(format, std::true_type{});
             else
-                append(std::false_type{});
+                append_key_records(format, std::false_type{});
+
+            if (record_positions)
+                tails->recordsWritten(format);
         });
     /// The kernel and the writer decide on keeping the key bytes from the same state, and every kept byte belongs to
     /// exactly one record, or to all the records of a constant key.
@@ -441,7 +433,7 @@ AdaptiveStagedBytes NO_INLINE Aggregator::appendDelayedRecords(
         typename std::decay_t<decltype(*std::declval<AggregatedDataVariants &>().NAME)>::StateNoCache &, \
         Arena &) const;
 
-APPLY_FOR_VARIANTS_CONVERTIBLE_TO_TWO_LEVEL(M)
+APPLY_FOR_ADAPTIVE_VARIANTS(M)
 #undef M
 
 /// `executeFrozen` also instantiates the variants whose `ChunkedState` differs from `StateNoCache`.

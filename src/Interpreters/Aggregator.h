@@ -1450,6 +1450,18 @@ private:
         const EmplaceNullKey & emplace_null_key,
         const StageMisses & stage_misses) const;
 
+    /// Collects a block whose constant key missed the frozen table. After the one lookup, combining
+    /// the rows depends only on the stored key and the row selection, so all methods that read the
+    /// same key can share the loop.
+    template <typename RecordKey, typename KeepKeyBytes>
+    void collectConstantKeyMisses(
+        AdaptiveAggregationProducer & adaptive,
+        KeepKeyBytes keep_key_bytes,
+        UInt64 hash,
+        const RecordKey & key,
+        size_t row_begin,
+        size_t row_end) const;
+
     /// Appends the producer's batch of misses to its partitions in the format that `visitStagedRecordFormat`
     /// selects for `Method`, the two-level twin of the producer's table. Each record carries a key and either
     /// a multiplicity (an aggregation by a lone `count`), no payload (no aggregates), or the row's aggregate
@@ -1523,19 +1535,17 @@ private:
     /// hash `filter` takes: a record adds the rows it stands for to the count its group keeps in the mapped
     /// value, as a lone `count()` keeps it, and builds no state. A record stands for one row, or for the rows
     /// that a row selection combined into it (see `AdaptiveRowSelection`).
-    /// `update_candidates(count, key, hash, copy_key)` then takes the grown count by reference, so a tracker
-    /// of the best groups can keep its metadata in the count's high bits. String-like keys point into the
-    /// records, unless `copy_keys`: records read back from a spill go before the counting ends, so the
-    /// counting table copies its new keys into `arena`, and the tracker keeps copies of its own, which
-    /// `copy_key` asks for. Returns how many records it skipped.
-    template <typename Method, bool copy_keys, typename Table, typename Filter, typename UpdateCandidates>
+    /// When present, `top_k` tracks the best groups in the high bits of their counts. With `copy_keys`,
+    /// the table and the tracker each copy string-like keys because the next spill block overwrites
+    /// the records. Returns the number of skipped records.
+    template <typename Method, bool copy_keys, typename Table, typename Filter, typename TopK>
     requires MapAggregationMethod<Method>
     size_t countPartitionGroups(
         Table & counting_table,
         Arena * arena,
         const AdaptiveRecordRanges & ranges,
         const Filter & filter,
-        const UpdateCandidates & update_candidates) const;
+        TopK * top_k) const;
 
     /// Whether the states of a source cell have destructors to run. Where they have none, the cells of a unit that
     /// goes unread need no visit.

@@ -340,7 +340,9 @@ struct AggregatedDataVariants : private boost::noncopyable
         M(low_cardinality_key_string_two_level, true) \
         M(low_cardinality_key_fixed_string_two_level, true) \
 
-    #define APPLY_FOR_VARIANTS_CONVERTIBLE_TO_TWO_LEVEL(M) \
+    /// Only these variants need the adaptive producer and merge kernels. The planner requires a two-level
+    /// form and rejects `LowCardinality` keys (see `AggregatingStep::adaptiveAggregatorRejectionReason`).
+    #define APPLY_FOR_ADAPTIVE_VARIANTS(M) \
         M(key32)            \
         M(key64)            \
         M(key32_void)       \
@@ -379,7 +381,10 @@ struct AggregatedDataVariants : private boost::noncopyable
         M(nullable_keys128) \
         M(nullable_keys256) \
         M(nullable_keys128_void) \
-        M(nullable_keys256_void) \
+        M(nullable_keys256_void)
+
+    #define APPLY_FOR_VARIANTS_CONVERTIBLE_TO_TWO_LEVEL(M) \
+        APPLY_FOR_ADAPTIVE_VARIANTS(M) \
         M(low_cardinality_key32) \
         M(low_cardinality_key64) \
         M(low_cardinality_keys128) \
@@ -466,8 +471,9 @@ struct AggregatedDataVariants : private boost::noncopyable
         M(keys64_packed_string) \
         M(keys128_packed_string) \
 
+    /// The two-level forms of `APPLY_FOR_ADAPTIVE_VARIANTS`.
     /// NOLINTNEXTLINE
-    #define APPLY_FOR_VARIANTS_TWO_LEVEL(M) \
+    #define APPLY_FOR_ADAPTIVE_VARIANTS_TWO_LEVEL(M) \
         M(key32_two_level)            \
         M(key64_two_level)            \
         M(key32_void_two_level)       \
@@ -506,7 +512,10 @@ struct AggregatedDataVariants : private boost::noncopyable
         M(nullable_keys128_two_level) \
         M(nullable_keys256_two_level) \
         M(nullable_keys128_void_two_level) \
-        M(nullable_keys256_void_two_level) \
+        M(nullable_keys256_void_two_level)
+
+    #define APPLY_FOR_VARIANTS_TWO_LEVEL(M) \
+        APPLY_FOR_ADAPTIVE_VARIANTS_TWO_LEVEL(M) \
         M(low_cardinality_key32_two_level) \
         M(low_cardinality_key64_two_level) \
         M(low_cardinality_keys128_two_level) \

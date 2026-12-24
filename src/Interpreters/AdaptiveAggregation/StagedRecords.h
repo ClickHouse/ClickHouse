@@ -27,6 +27,7 @@
 #include <Core/ColumnNumbers.h>
 #include <DataTypes/IDataType.h>
 #include <IO/ReadBufferFromMemory.h>
+#include <Interpreters/AggregatedDataVariants.h>
 #include <Interpreters/AggregationCommon.h>
 
 /// The representation of the records the adaptive aggregation stages for its merge: their formats, the layout of
@@ -1608,6 +1609,20 @@ struct StagedByteKeyGeneralArgumentRecord : StagedRecordMultiplicity<multiplicit
     const size_t size_offset;
 };
 
+/// A key-only record and a record of a lone `count` store the key in the same format.
+template <typename Method, bool with_count>
+ALWAYS_INLINE auto stagedKeyRecordFormat(size_t packed_key_bytes, bool has_nullable_keys)
+{
+    using Key = AdaptiveRecordKey<Method>;
+    if constexpr (is_keys_and_packed_string<Key>)
+        return StagedKeysAndPackedStringRecord<AdaptiveBucketTable<Method>, with_count>(
+            stagedFixedKeyBytes<Method>(packed_key_bytes, has_nullable_keys));
+    else if constexpr (adaptive_key_stages_bytes<Key>)
+        return StagedByteKeyRecord<Key, AdaptiveStagedHash<Method>, with_count>{};
+    else
+        return StagedFixedKeyRecord<Key, with_count>(stagedFixedKeyBytes<Method>(packed_key_bytes, has_nullable_keys));
+}
+
 /// The argument formats of `visitStagedRecordFormat` with the slots `Slots`, which hold the multiplicity of
 /// their records as `multiplicity` says.
 template <typename Method, StagedMultiplicity multiplicity, typename Slots, typename F>
@@ -1666,48 +1681,32 @@ ALWAYS_INLINE decltype(auto) visitStagedArgumentRecordFormat(
 /// argument formats of a layout without sharing slots with `NoStagedRecordSlots`, which know at compile time
 /// that no record carries slot fields: the writer tests no divergence byte, and a walk finds the end of a
 /// record without reading it. `packed_key_bytes` and `has_nullable_keys` describe the keys (see
-/// `stagedFixedKeyBytes`). The writer and every reader of the
-/// records dispatch through it, so they agree on the format. It is inlined with `f` into the caller, so the
-/// caller's loops keep their state in registers.
+/// `stagedFixedKeyBytes`). The count-first pass only reads argument records, so it calls
+/// `visitStagedArgumentRecordFormat` directly.
 template <typename Method, bool multiplicity_from_layout = false, typename F>
 ALWAYS_INLINE decltype(auto) visitStagedRecordFormat(
     const AdaptiveArgumentLayout * layout, bool is_simple_count, size_t packed_key_bytes, bool has_nullable_keys, F && f)
 {
-    using Key = AdaptiveRecordKey<Method>;
-    if constexpr (is_keys_and_packed_string<Key>)
-    {
-        /// A key of fixed-width values and a string has formats of its own, which store its packed values and
-        /// their null flags in `key_bytes`, and its 32-bit hash only with a non-empty string.
-        using Table = AdaptiveBucketTable<Method>;
-        const size_t key_bytes = stagedFixedKeyBytes<Method>(packed_key_bytes, has_nullable_keys);
-        if (is_simple_count)
-            return f(StagedKeysAndPackedStringRecord<Table, /*with_count_=*/true>(key_bytes));
-        if (!layout)
-            return f(StagedKeysAndPackedStringRecord<Table, /*with_count_=*/false>(key_bytes));
-    }
-    else if constexpr (adaptive_key_stages_bytes<Key>)
-    {
-        using Hash = AdaptiveStagedHash<Method>;
-        if (is_simple_count)
-            return f(StagedByteKeyRecord<Key, Hash, /*with_count_=*/true>{});
-        if (!layout)
-            return f(StagedByteKeyRecord<Key, Hash, /*with_count_=*/false>{});
-    }
+    /// A set stores only keys. A map with a key-only twin always has aggregates because
+    /// `Aggregator` selects the twin when there are none.
+    if constexpr (SetAggregationMethod<Method>)
+        return f(stagedKeyRecordFormat<Method, /*with_count=*/false>(packed_key_bytes, has_nullable_keys));
     else
     {
-        const size_t key_bytes = stagedFixedKeyBytes<Method>(packed_key_bytes, has_nullable_keys);
         if (is_simple_count)
-            return f(StagedFixedKeyRecord<Key, /*with_count_=*/true>(key_bytes));
-        if (!layout)
-            return f(StagedFixedKeyRecord<Key, /*with_count_=*/false>(key_bytes));
-    }
-    if constexpr (multiplicity_from_layout)
-        return visitStagedArgumentRecordFormat<Method, StagedMultiplicity::from_layout>(*layout, packed_key_bytes, has_nullable_keys, f);
-    else
-    {
-        if (layout->multiplicity_offset)
-            return visitStagedArgumentRecordFormat<Method, StagedMultiplicity::every_record>(*layout, packed_key_bytes, has_nullable_keys, f);
-        return visitStagedArgumentRecordFormat<Method, StagedMultiplicity::none>(*layout, packed_key_bytes, has_nullable_keys, f);
+            return f(stagedKeyRecordFormat<Method, /*with_count=*/true>(packed_key_bytes, has_nullable_keys));
+        if constexpr (!AggregationMethodWithKeyOnlyTwin<Method>)
+            if (!layout)
+                return f(stagedKeyRecordFormat<Method, /*with_count=*/false>(packed_key_bytes, has_nullable_keys));
+
+        if constexpr (multiplicity_from_layout)
+            return visitStagedArgumentRecordFormat<Method, StagedMultiplicity::from_layout>(*layout, packed_key_bytes, has_nullable_keys, f);
+        else
+        {
+            if (layout->multiplicity_offset)
+                return visitStagedArgumentRecordFormat<Method, StagedMultiplicity::every_record>(*layout, packed_key_bytes, has_nullable_keys, f);
+            return visitStagedArgumentRecordFormat<Method, StagedMultiplicity::none>(*layout, packed_key_bytes, has_nullable_keys, f);
+        }
     }
 }
 

@@ -1057,7 +1057,7 @@ Aggregator::Aggregator(const Block & header_, const Params & params_)
                 = !adaptive_key_stages_bytes<AdaptiveRecordKey<decltype(AggregatedDataVariants::NAME##_two_level)::element_type>>;
 
         if (false) {} // NOLINT
-        APPLY_FOR_VARIANTS_CONVERTIBLE_TO_TWO_LEVEL(M)
+        APPLY_FOR_ADAPTIVE_VARIANTS(M)
 #undef M
         adaptive_argument_layout = AdaptiveArgumentLayout::build(
             header_,
@@ -1677,7 +1677,7 @@ size_t Aggregator::executeImplUntilAdaptiveFreeze(
             return dispatch(*result.NAME, result.consecutive_keys_cache_stats);
 
     if (false) {} // NOLINT
-    APPLY_FOR_VARIANTS_CONVERTIBLE_TO_TWO_LEVEL(M)
+    APPLY_FOR_ADAPTIVE_VARIANTS(M)
     #undef M
 
     throw Exception(ErrorCodes::UNKNOWN_AGGREGATED_DATA_VARIANT, "Unknown aggregated data variant.");
