@@ -336,18 +336,21 @@ Field getFieldFromColumnForASTLiteral(const ColumnPtr & column, size_t row, cons
 /// True if a value of this type needs the exact serialization provided by `columnConstantToExactLiteralAST`:
 /// it may contain a decimal-backed leaf (`Decimal`/`Time64`, or a `Dynamic` that can hold one), a
 /// `Variant`, whose literal does not keep the active member type, or a `QBit`, whose `Field` is its
-/// internal tuple of bit planes.
+/// internal tuple of bit planes. Escaped `JSON` paths also need the column serializer to restore nested keys.
 bool typeNeedsExactLiteralSerialization(const IDataType & type);
+bool typeNeedsExactLiteralSerialization(const IDataType & type, bool escape_dots_in_keys);
 
 /// Build a literal AST for a constant column value, serializing decimal-backed leaves (Decimal,
 /// DateTime64, Time64, including those nested in Array/Tuple/Map/Variant/Dynamic) exactly so they
 /// round-trip across distributed / serialized-plan boundaries without going through Float64 or the
-/// `DateTime` text-parsing heuristics. Values with none of those types and no `Variant`, `Dynamic` or `QBit` use the
-/// same representation as `getFieldFromColumnForASTLiteral`. `date_time_as_numbers` is forwarded to it.
+/// `DateTime` text-parsing heuristics. Subtrees for which `typeNeedsExactLiteralSerialization` is false
+/// use `getFieldFromColumnForASTLiteral` with the same `date_time_as_numbers` flag.
 /// The active member of a `Variant`, and of a `Dynamic` when `date_time_as_numbers` is set, reached through
 /// `Nullable`/`Array`/`Tuple`/`Map`/`Variant`/`Dynamic` is named by its own type; under any other wrapper, and
 /// below an `Object` whose JSON text carries no discriminator, it is not.
 ASTPtr columnConstantToExactLiteralAST(const ColumnPtr & column, size_t row, const DataTypePtr & type, bool date_time_as_numbers);
+ASTPtr columnConstantToExactLiteralAST(
+    const ColumnPtr & column, size_t row, const DataTypePtr & type, bool date_time_as_numbers, bool escape_dots_in_keys);
 
 /// Wrap `value` in `_CAST(value, type_name)`, but skip the wrapping when `value` is already a
 /// `_CAST(..., type_name)` to the same type (e.g. the exact carrier produced for a scalar

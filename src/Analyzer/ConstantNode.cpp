@@ -461,10 +461,10 @@ ASTPtr ConstantNode::toASTImpl(const ConvertToASTOptions & options) const
     /// (e.g. the RHS of `IN`/`notIn`, where casts are suppressed): a bare decimal in the set would be parsed
     /// as `Float64` on the shard and round, so an `OR`-to-`IN` rewrite over high-scale `Decimal` values could
     /// filter on rounded constants.
-    if (typeNeedsExactLiteralSerialization(*constant_value_type))
+    if (typeNeedsExactLiteralSerialization(*constant_value_type, options.json_type_escape_dots_in_keys))
     {
         auto exact_ast = columnConstantToExactLiteralAST(
-            getColumn(), 0, constant_value_type, options.date_time_constants_as_numbers);
+            getColumn(), 0, constant_value_type, options.date_time_constants_as_numbers, options.json_type_escape_dots_in_keys);
         if (!options.add_cast_for_constants)
             return exact_ast;
         /// columnConstantToExactLiteralAST already casts a scalar Decimal/DateTime64/Time64 value to its

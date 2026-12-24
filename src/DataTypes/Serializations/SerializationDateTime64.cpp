@@ -213,9 +213,23 @@ bool SerializationDateTime64::tryDeserializeTextQuoted(IColumn & column, ReadBuf
 
 void SerializationDateTime64::serializeTextJSON(const IColumn & column, size_t row_num, WriteBuffer & ostr, const FormatSettings & settings) const
 {
-    /// A Unix timestamp is a JSON number, which is read back as the same timestamp.
     if (settings.date_time_output_format == FormatSettings::DateTimeOutputFormat::UnixTimestamp)
     {
+        if (settings.json.preserve_literal_types && scale > 0)
+        {
+            /// A JSON number with more than 15 significant digits may round through
+            /// `Float64`. Quote only large values, since the date parser can interpret
+            /// a quoted four-digit Unix timestamp as a calendar year.
+            const auto ticks = assert_cast<const ColumnType &>(column).getData()[row_num].value;
+            constexpr Int64 limit = 1'000'000'000'000'000;
+            if (ticks >= limit || ticks <= -limit)
+            {
+                writeChar('"', ostr);
+                serializeText(column, row_num, ostr, settings);
+                writeChar('"', ostr);
+                return;
+            }
+        }
         serializeText(column, row_num, ostr, settings);
         return;
     }

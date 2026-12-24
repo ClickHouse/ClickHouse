@@ -101,6 +101,8 @@ struct JSONFormatSettings
     bool write_map_as_array_of_tuples = false;
     bool read_map_as_array_of_tuples = false;
     bool json_type_escape_dots_in_keys = false;
+    /// Preserve floating-point and timestamp types when reconstructing a typed SQL literal.
+    bool preserve_literal_types = false;
     size_t max_row_size_for_json_each_row = 0;
 };
 
@@ -699,6 +701,32 @@ struct FormatSettings : FormatSettingsEnums
     } geojson{};
 
 };
+
+/// A declared timestamp round-trips as a number even during a DST overlap.
+/// Inferred members need a string so that a number is not mistaken for an integer.
+inline const FormatSettings & getJSONLiteralSettings(bool inferred)
+{
+    static const FormatSettings inferred_settings = []
+    {
+        FormatSettings settings;
+        settings.json.json_type_escape_dots_in_keys = true;
+        settings.json.preserve_literal_types = true;
+        return settings;
+    }();
+    static const FormatSettings typed_settings = []
+    {
+        auto settings = inferred_settings;
+        settings.json.quote_decimals = true;
+        settings.date_time_output_format = FormatSettings::DateTimeOutputFormat::UnixTimestamp;
+        return settings;
+    }();
+    return inferred ? inferred_settings : typed_settings;
+}
+
+inline const FormatSettings & getInferredJSONSettings(const FormatSettings & settings)
+{
+    return settings.json.preserve_literal_types ? getJSONLiteralSettings(/*inferred=*/true) : settings;
+}
 
 /// Constructing `FormatSettings` is not cheap, so callers without settings share this default-constructed instance.
 [[nodiscard]] inline const FormatSettings & getDefaultFormatSettings()

@@ -1267,7 +1267,7 @@ void SerializationDynamic::serializeTextJSON(const IColumn & column, size_t row_
 {
     auto nested_serialize = [&settings](const ISerialization & serialization, const IColumn & col, size_t row, WriteBuffer & buf)
     {
-        serialization.serializeTextJSON(col, row, buf, settings);
+        serialization.serializeTextJSON(col, row, buf, getInferredJSONSettings(settings));
     };
 
     auto serialize_null = [](WriteBuffer & buf)
@@ -1302,7 +1302,7 @@ void SerializationDynamic::serializeBinaryEncodedValueTextJSON(std::string_view 
             { serialization.serializeTextJSONPretty(col, row, buf, settings, indent); }, serialize_null);
     else
         serializeBinaryEncodedValue(value, ostr, [&](const ISerialization & serialization, const IColumn & col, size_t row, WriteBuffer & buf)
-            { serialization.serializeTextJSON(col, row, buf, settings); }, serialize_null);
+            { serialization.serializeTextJSON(col, row, buf, getInferredJSONSettings(settings)); }, serialize_null);
 }
 
 void SerializationDynamic::deserializeTextJSON(IColumn & column, ReadBuffer & istr, const FormatSettings & settings) const

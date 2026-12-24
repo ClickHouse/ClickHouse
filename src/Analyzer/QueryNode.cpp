@@ -9,6 +9,7 @@
 #include <Common/quoteString.h>
 
 #include <Core/NamesAndTypes.h>
+#include <Core/Settings.h>
 
 #include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeNullable.h>
@@ -38,6 +39,11 @@
 
 namespace DB
 {
+
+namespace Setting
+{
+    extern const SettingsBool json_type_escape_dots_in_keys;
+}
 
 namespace ErrorCodes
 {
@@ -526,8 +532,12 @@ QueryTreeNodePtr QueryNode::cloneImpl() const
     return result_query_node;
 }
 
-ASTPtr QueryNode::toASTImpl(const ConvertToASTOptions & options) const
+ASTPtr QueryNode::toASTImpl(const ConvertToASTOptions & parent_options) const
 {
+    auto options = parent_options;
+    if (context)
+        options.json_type_escape_dots_in_keys = context->getSettingsRef()[Setting::json_type_escape_dots_in_keys];
+
     auto select_query = make_intrusive<ASTSelectQuery>();
     /// Preserve the parser invariant `recursive_with -> with() != nullptr`.
     select_query->recursive_with = is_recursive_with && hasWith();

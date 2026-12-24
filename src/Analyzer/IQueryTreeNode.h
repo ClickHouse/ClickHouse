@@ -92,6 +92,9 @@ struct ConvertToASTOptions
 
     /// Set CTE name in ASTSubquery field.
     bool set_subquery_cte_name = true;
+
+    /// Restore escaped `JSON` path components before the receiving server parses the literal.
+    bool json_type_escape_dots_in_keys = false;
 };
 
 /** The part of a query tree node that is the same for all node types: the type, the children, the aliases and the
