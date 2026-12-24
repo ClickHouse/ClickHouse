@@ -1266,8 +1266,8 @@ Pipe ReadFromMergeTree::readFromPool(
 
             if (i == 0)
             {
-                if (const size_t rows_to_report = takeTotalRowsApprox(total_rows))
-                    transform->addTotalRowsApprox(rows_to_report);
+                transform->addTotalRowsApprox(total_rows);
+                transform->setClientTotalRowsApprox(takeTotalRowsApprox(total_rows));
             }
 
             connect(*(seal_output_it++), transform->getSealInput());
@@ -1303,8 +1303,8 @@ Pipe ReadFromMergeTree::readFromPool(
 
         if (i == 0)
         {
-            if (const size_t rows_to_report = takeTotalRowsApprox(total_rows))
-                source->addTotalRowsApprox(rows_to_report);
+            source->addTotalRowsApprox(total_rows);
+            source->setClientTotalRowsApprox(takeTotalRowsApprox(total_rows));
         }
 
         pipes.emplace_back(std::move(source));
@@ -1576,16 +1576,16 @@ Pipe ReadFromMergeTree::readInOrder(
                 continue;
         }
 
-        UInt64 part_rows_approx = part_with_ranges.getRowsCount();
-        if (query_info.trivial_limit > 0 && query_info.trivial_limit < part_rows_approx)
-            part_rows_approx = query_info.trivial_limit;
-        else if (in_order_limit > 0 && in_order_limit < part_rows_approx)
-            part_rows_approx = in_order_limit;
+        UInt64 total_rows = part_with_ranges.getRowsCount();
+        if (query_info.trivial_limit > 0 && query_info.trivial_limit < total_rows)
+            total_rows = query_info.trivial_limit;
+        else if (in_order_limit > 0 && in_order_limit < total_rows)
+            total_rows = in_order_limit;
 
         LOG_TRACE(log, "Reading {} ranges in{}order from part {}, approx. {} rows starting from {}",
             part_with_ranges.ranges.size(),
             read_type == ReadType::InReverseOrder ? " reverse " : " ",
-            part_with_ranges.data_part->name, part_rows_approx,
+            part_with_ranges.data_part->name, total_rows,
             part_with_ranges.data_part->index_granularity->getMarkStartingRow(part_with_ranges.ranges.front().begin));
 
         MergeTreeSelectAlgorithmPtr algorithm;
@@ -1621,8 +1621,8 @@ Pipe ReadFromMergeTree::readInOrder(
             auto gated_source = std::make_shared<SealGatedReadTransform>(header, std::move(processor), seal_gate_refiner, data.getLogName());
             if (set_total_rows_approx)
             {
-                if (const size_t rows_to_report = takeTotalRowsApprox(part_with_ranges.getRowsCount()))
-                    gated_source->addTotalRowsApprox(rows_to_report);
+                gated_source->addTotalRowsApprox(total_rows);
+                gated_source->setClientTotalRowsApprox(takeTotalRowsApprox(part_with_ranges.getRowsCount()));
             }
 
             InputPort * pending_seal_input = &gated_source->getSealInput();
@@ -1635,8 +1635,8 @@ Pipe ReadFromMergeTree::readInOrder(
             auto source = std::make_shared<MergeTreeSource>(std::move(processor), data.getLogName());
             if (set_total_rows_approx)
             {
-                if (const size_t rows_to_report = takeTotalRowsApprox(part_with_ranges.getRowsCount()))
-                    source->addTotalRowsApprox(rows_to_report);
+                source->addTotalRowsApprox(total_rows);
+                source->setClientTotalRowsApprox(takeTotalRowsApprox(part_with_ranges.getRowsCount()));
             }
 
             pipe = Pipe(std::move(source));

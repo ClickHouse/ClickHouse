@@ -814,9 +814,11 @@ void ExecutingGraph::publishTotalsBeforeExecution(ReadProgressCallback & read_pr
     {
         if (auto read_progress = node.processor()->getReadProgress())
         {
-            node.total_rows_approx_before_execution = read_progress->counters.total_rows_approx;
-            node.total_bytes_before_execution = read_progress->counters.total_bytes;
-            read_progress_callback.addTotalsBeforeExecution(read_progress->counters.total_rows_approx, read_progress->counters.total_bytes);
+            const auto & counters = read_progress->counters;
+            node.total_rows_approx_before_execution = counters.total_rows_approx;
+            node.total_bytes_before_execution = counters.total_bytes;
+            read_progress_callback.addTotalsBeforeExecution(
+                counters.client_total_rows_approx.value_or(counters.total_rows_approx), counters.total_bytes);
         }
     }
 

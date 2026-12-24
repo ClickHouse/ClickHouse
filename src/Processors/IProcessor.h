@@ -373,6 +373,8 @@ public:
         uint64_t read_bytes = 0;
         uint64_t total_rows_approx = 0;
         uint64_t total_bytes = 0;
+        /// Shown to the client before the execution instead of `total_rows_approx`, which the limits count.
+        std::optional<uint64_t> client_total_rows_approx;
     };
 
     struct ReadProgress
