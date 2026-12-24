@@ -722,7 +722,7 @@ void StorageObjectStorage::checkHeadersAndFormat(const ContextPtr & context) con
     if (!format_unresolved)
         return;
 
-    /// Throws the reason why the detection failed when the table was loaded.
+    /// Throws the reason if the format still cannot be detected.
     std::string sample_path;
     resolveFormatFromData(object_storage, configuration, format_settings, sample_path, context);
     throw Exception(
