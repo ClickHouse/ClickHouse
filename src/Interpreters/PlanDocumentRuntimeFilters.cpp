@@ -209,6 +209,8 @@ private:
                 return namesAboveArrayJoin(node, names, place);
             case NodeKind::Window:
                 throwCannotPass(node, place, "A window function returns other values when rows of its input are dropped");
+            case NodeKind::Fill:
+                throwCannotPass(node, place, "A node that adds rows returns other rows when rows of its input are dropped");
             case NodeKind::Union:
                 throwCannotPass(node, place, "A runtime filter below a union has no form in a plan document");
             case NodeKind::Intersect:

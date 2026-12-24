@@ -151,12 +151,13 @@ RUN PLAN $plan${"version": 1, "result": "j", "nodes": [
   {"id": "c", "op": "read", "table": "t_doc_customers", "columns": ["c_id"]},
   {"id": "j", "op": "join", "inputs": ["po", "c"], "on": "o_cust = c_id",
    "build_runtime_filters": [{"id": "rf", "key": "c_id"}]}]}$plan$; -- { serverError BAD_ARGUMENTS }
--- `WITH FILL` adds rows between the rows that the sort gets.
+-- A `fill` node adds rows between the rows that it gets.
 RUN PLAN $plan${"version": 1, "result": "j", "nodes": [
   {"id": "o", "op": "read", "table": "t_doc_orders", "columns": ["o_cust"], "apply_runtime_filters": [{"id": "rf", "key": "o_cust"}]},
-  {"id": "so", "op": "sort", "input": "o", "by": ["o_cust ASC WITH FILL"]},
+  {"id": "so", "op": "sort", "input": "o", "by": ["o_cust ASC"]},
+  {"id": "fo", "op": "fill", "input": "so", "by": ["o_cust ASC WITH FILL"]},
   {"id": "c", "op": "read", "table": "t_doc_customers", "columns": ["c_id"]},
-  {"id": "j", "op": "join", "inputs": ["so", "c"], "on": "o_cust = c_id",
+  {"id": "j", "op": "join", "inputs": ["fo", "c"], "on": "o_cust = c_id",
    "build_runtime_filters": [{"id": "rf", "key": "c_id"}]}]}$plan$; -- { serverError BAD_ARGUMENTS }
 -- A left join returns rows in which its two columns are not equal, so it does not pass the key values on.
 RUN PLAN $plan${"version": 1, "result": "j2", "nodes": [

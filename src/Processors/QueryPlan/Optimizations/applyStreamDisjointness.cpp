@@ -102,8 +102,10 @@ static void coalescePreliminaryDistinctOutput(QueryPlan::Node & node)
         preliminary->coalesceOutput();
 }
 
+/// Without `settings` it only finds the property and changes no step. A step that keeps the streams disjoint
+/// only after a change then ends the property.
 static std::optional<StreamDisjointnessProperty> applyStreamDisjointness(
-    QueryPlan::Node & node, std::optional<StreamDisjointnessProperty> property, const QueryPlanOptimizationSettings & settings)
+    QueryPlan::Node & node, std::optional<StreamDisjointnessProperty> property, const QueryPlanOptimizationSettings * settings)
 {
     IQueryPlanStep & step = *node.step;
 
@@ -128,6 +130,9 @@ static std::optional<StreamDisjointnessProperty> applyStreamDisjointness(
         if (distinct->isPreliminary())
             return property;
 
+        if (!settings)
+            return {};
+
         /// An input-order requirement keeps the final `DISTINCT` on one merged stream: neither a skipped merge
         /// nor hash partitioning may reorder its rows.
         if (distinct->preservesInputOrder())
@@ -135,7 +140,7 @@ static std::optional<StreamDisjointnessProperty> applyStreamDisjointness(
 
         /// Without parallel hash deduplication, the final step merges its inputs into a single stream.
         const bool can_scatter
-            = settings.parallel_distinct && distinct->getSortDescription().empty() && !isPreliminaryDistinctInOrder(node);
+            = settings->parallel_distinct && distinct->getSortDescription().empty() && !isPreliminaryDistinctInOrder(node);
 
         /// An empty list of `DISTINCT` columns means all columns of the input.
         const auto & header = *distinct->getInputHeaders().front();
@@ -147,9 +152,9 @@ static std::optional<StreamDisjointnessProperty> applyStreamDisjointness(
         /// parallel hash scatter, it can cap processing at a smaller stream count or retain the partition
         /// skew, so it must pass the `DISTINCT` cost heuristic even when another step requested
         /// per-partition reading, as for window functions.
-        if (property && settings.distinct_partitions_independently
+        if (property && settings->distinct_partitions_independently
             && partitionDeterminedByKeys(*property, keys)
-            && (!can_scatter || !property->reading || settings.force_distinct_partitions_independently
+            && (!can_scatter || !property->reading || settings->force_distinct_partitions_independently
                 || property->reading->isPartitionIndependentProcessingProfitable(ReadFromMergeTree::ProcessorKind::Distinct)))
         {
             distinct->skipStreamMerging();
@@ -187,9 +192,9 @@ static std::optional<StreamDisjointnessProperty> applyStreamDisjointness(
         /// at a smaller stream count or retain their skew, so it must pass the window's cost heuristic even
         /// when another step requested per-partition reading. Hash scatters choose their stream counts
         /// independently of the table partitions and do not need this reading-specific check.
-        if (property && settings.window_partitions_independently && !sorting->getSettings().size_limits.hasLimits()
+        if (settings && property && settings->window_partitions_independently && !sorting->getSettings().size_limits.hasLimits()
             && partitionDeterminedByKeys(*property, partition_by_names)
-            && (!property->reading || settings.force_window_partitions_independently
+            && (!property->reading || settings->force_window_partitions_independently
                 || property->reading->isPartitionIndependentProcessingProfitable(ReadFromMergeTree::ProcessorKind::Window)))
         {
             sorting->skipScatterByPartition();
@@ -245,9 +250,12 @@ static std::optional<StreamDisjointnessProperty> applyStreamDisjointness(
         return property;
     }
 
+    if (!settings)
+        return {};
+
     if (auto * limit_by = typeid_cast<LimitByStep *>(&step))
     {
-        if (settings.limit_by_partitions_independently && partitionDeterminedByKeys(*property, limit_by->getColumns()))
+        if (settings->limit_by_partitions_independently && partitionDeterminedByKeys(*property, limit_by->getColumns()))
         {
             limit_by->skipStreamMerging();
             return property;
@@ -263,7 +271,7 @@ static std::optional<StreamDisjointnessProperty> applyStreamDisjointness(
         /// streams, independent per-stream deduplication can remove all duplicates before the single set
         /// fill, leaving it only unique rows to hash. This preliminary pass is best-effort: it can abandon
         /// deduplication on mostly-unique input because the set fill always deduplicates its input.
-        if (settings.creating_set_partitions_independently && !creating_set->usesExternalTable()
+        if (settings->creating_set_partitions_independently && !creating_set->usesExternalTable()
             && partitionDeterminedByKeys(*property, creating_set->getInputHeaders().front()->getNames()))
         {
             creating_set->enablePreliminaryDistinct();
@@ -281,7 +289,7 @@ static std::optional<StreamDisjointnessProperty> applyStreamDisjointness(
         /// partition key, such as the scatter of a window `PARTITION BY 'c'`, is determined by no keys,
         /// so the empty key set must be rejected explicitly.
         const auto & keys = aggregating->getParams().keys;
-        if (settings.aggregate_partitions_independently && !aggregating->isGroupingSets() && !keys.empty()
+        if (settings->aggregate_partitions_independently && !aggregating->isGroupingSets() && !keys.empty()
             && aggregating->getParams().max_rows_to_group_by == 0 && partitionDeterminedByKeys(*property, keys))
         {
             aggregating->skipMerging();
@@ -291,7 +299,9 @@ static std::optional<StreamDisjointnessProperty> applyStreamDisjointness(
     return {};
 }
 
-void applyStreamDisjointness(const QueryPlanOptimizationSettings & optimization_settings, QueryPlan::Node & root)
+/// Returns the property of `root`.
+static std::optional<StreamDisjointnessProperty> applyStreamDisjointnessToPlan(
+    QueryPlan::Node & root, const QueryPlanOptimizationSettings * optimization_settings)
 {
     /// An absent property means that the streams are not known to be disjoint.
     std::optional<StreamDisjointnessProperty> property;
@@ -308,6 +318,18 @@ void applyStreamDisjointness(const QueryPlanOptimizationSettings & optimization_
     Stack stack;
     /// Visit children first so a unary step receives the property computed for its input.
     traverseQueryPlan(stack, root, NoOp{}, propagate);
+    return property;
+}
+
+void applyStreamDisjointness(const QueryPlanOptimizationSettings & optimization_settings, QueryPlan::Node & root)
+{
+    applyStreamDisjointnessToPlan(root, &optimization_settings);
+}
+
+bool hasWholeGroupsInEachStream(QueryPlan::Node & root, const Names & keys)
+{
+    const auto property = applyStreamDisjointnessToPlan(root, nullptr);
+    return property && partitionDeterminedByKeys(*property, keys);
 }
 
 }

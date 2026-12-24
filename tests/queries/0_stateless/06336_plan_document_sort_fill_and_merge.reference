@@ -1,4 +1,4 @@
--- a sort element with `WITH FILL`, then the same query
+-- a fill node above a sort node, then the same query
 0	0
 2	0
 3	10
@@ -16,10 +16,12 @@
 9	30
 10	0
 -- the document of a query with `WITH FILL`
-{"version": 1, "result": "sort_3", "nodes": [
+{"version": 1, "result": "fill_4", "nodes": [
   {"id": "read_1", "op": "read", "table": "default.t_doc_points", "columns": ["p_x", "p_value"]},
   {"id": "project_2", "op": "project", "input": "read_1", "columns": ["materialize(p_x) AS p_x", "p_value"]},
-  {"id": "sort_3", "op": "sort", "input": "project_2", "by": ["p_x ASC WITH FILL FROM 0 TO 12 STEP 2"]}]}
+  {"id": "sort_3", "op": "sort", "input": "project_2", "by": ["p_x ASC"]},
+  {"id": "fill_4", "op": "fill", "input": "sort_3", "by": ["p_x ASC WITH FILL FROM 0 TO 12 STEP 2"]}]}
+-- fill nodes that are not correct
 -- `INTERPOLATE` has no form in a document
 -- each node sorts its rows, a gather merges them, then the same query
 7	307

@@ -47,7 +47,6 @@
 #include <Processors/QueryPlan/LimitStep.h>
 #include <Processors/QueryPlan/MergingAggregatedStep.h>
 #include <Processors/QueryPlan/OffsetStep.h>
-#include <Processors/QueryPlan/Optimizations/optimizePrewhere.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/ReadFromCommonBufferStep.h>
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
@@ -837,23 +836,11 @@ private:
         if (typeid_cast<const JoinStepLogical *>(&step))
             collectStepsThatMakeRuntimeFilters(plan_node);
 
-        /// The sort of the rows for a window is a part of the `window` node above it: that node sorts its input.
-        if (isSortOfWindow(step))
-            return exportStep(*plan_node.children.front());
-
         if (const auto * window = typeid_cast<const WindowStep *>(&step))
         {
-            const auto & input_node = *plan_node.children.front();
-            const bool has_sort_below = hasSortOfWindowBelow(plan_node);
-            if (has_sort_below)
-                checkStepsAboveSortOfWindow(plan_node);
-            auto relation = exportWindow(*window, exportStep(input_node), has_sort_below);
+            auto relation = exportWindow(*window, exportStep(*plan_node.children.front()));
             return withColumnsOf(std::move(relation), *step.getOutputHeader());
         }
-
-        if (const auto * filling = typeid_cast<const FillingStep *>(&step))
-            if (const auto * expression_node = tryGetExpressionBetweenFillAndSort(plan_node))
-                return exportFillingAboveExpression(*filling, *expression_node);
 
         if (const auto * filter = typeid_cast<const FilterStep *>(&step))
             if (const auto * read = typeid_cast<const ReadFromMergeTree *>(plan_node.children.front()->step.get()))
@@ -950,7 +937,8 @@ private:
         auto position = input_node;
         const auto returns_all_columns_of_input = [](NodeKind kind)
         {
-            return kind == NodeKind::Filter || kind == NodeKind::Sort || kind == NodeKind::Limit || kind == NodeKind::Exchange;
+            return kind == NodeKind::Filter || kind == NodeKind::Sort || kind == NodeKind::Fill || kind == NodeKind::Limit
+                || kind == NodeKind::Exchange;
         };
         while (position && returns_all_columns_of_input(document.nodes[*position].kind))
             position = document.nodes[*position].inputs.front();
@@ -1869,12 +1857,23 @@ private:
             throw Exception(ErrorCodes::NOT_IMPLEMENTED,
                 "Plan document: a sort of each partition on its own has no form in a plan document");
 
+        /// The sort for a merge join gives the rows to a fixed number of threads, the same for the two inputs of the join.
+        if (sorting.hasPartitions() && (sorting.isSortingForMergeJoin() || sorting.getScatterPartitions() != 0))
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                "Plan document: a sort that gives the rows to threads by the keys of a merge join has no form in a plan document");
+
         Names sort_by;
         for (const auto & element : sorting.getSortDescription())
             sort_by.push_back(sortElementText(element, input));
 
+        Names partition_by;
+        for (const auto & element : sorting.getPartitionByDescription())
+            partition_by.push_back(identifierText(names.get(element.column_name)));
+
         auto & node = addNode(NodeKind::Sort, "sort", {input.node});
         node.sort_by = std::move(sort_by);
+        node.keys = std::move(partition_by);
+        node.for_window = sorting.isWindowSorting();
         if (sorting.getLimit() > 0)
             node.limit = sorting.getLimit();
 
@@ -1919,62 +1918,19 @@ private:
         return text;
     }
 
-    /// The plan node of the expression step between a step that fills and the sort below it. The server moves the
-    /// expressions of the query above the sort, and they stay below the step that fills.
-    static const QueryPlan::Node * tryGetExpressionBetweenFillAndSort(const QueryPlan::Node & node_of_filling)
-    {
-        const auto * expression_node = node_of_filling.children.front();
-        if (!typeid_cast<const ExpressionStep *>(expression_node->step.get()))
-            return nullptr;
-        const bool is_above_sort = typeid_cast<const SortingStep *>(expression_node->children.front()->step.get()) != nullptr;
-        return is_above_sort ? expression_node : nullptr;
-    }
-
-    /// In the document the sort and the fill are one node, so the expressions between the two steps go below that node.
-    /// A sort returns the same rows in the same order with these expressions below it, when their values do not
-    /// depend on the other rows.
-    Relation exportFillingAboveExpression(const FillingStep & filling, const QueryPlan::Node & expression_node)
-    {
-        const auto & expression = typeid_cast<const ExpressionStep &>(*expression_node.step);
-        const auto & node_of_sorting = *expression_node.children.front();
-        const auto & sorting = typeid_cast<const SortingStep &>(*node_of_sorting.step);
-        if (QueryPlanOptimizations::hasRowDependentFunctions(expression.getExpression()))
-            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
-                "Plan document: `WITH FILL` above expressions whose values depend on the order of the rows has no form in "
-                "a plan document");
-
-        const auto & expression_header = *expression.getOutputHeader();
-        auto rows_to_sort = exportStep(*node_of_sorting.children.front());
-        auto expressions = exportColumns(expression.getExpression(), expression_header, std::move(rows_to_sort));
-        auto sorted = exportSorting(sorting, withColumnsOf(std::move(expressions), expression_header));
-        return withColumnsOf(exportFilling(filling, std::move(sorted)), *filling.getOutputHeader());
-    }
-
-    /// The step adds rows between the rows of the sort below it. In the document it is the `WITH FILL` clauses of the
-    /// elements of that `sort` node.
+    /// The step adds rows between the rows of its input, which come in the order of the elements of the step.
     Relation exportFilling(const FillingStep & filling, Relation input)
     {
         if (filling.getInterpolateDescription())
             throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Plan document: `INTERPOLATE` has no form in a plan document");
 
-        const auto & elements = filling.getSortDescription();
         Names sort_by;
-        Names sort_by_with_fill;
-        for (const auto & element : elements)
-        {
-            sort_by.push_back(sortElementText(element, input));
-            sort_by_with_fill.push_back(sort_by.back() + (element.with_fill ? fillClauseText(element) : ""));
-        }
+        for (const auto & element : filling.getSortDescription())
+            sort_by.push_back(sortElementText(element, input) + (element.with_fill ? fillClauseText(element) : ""));
 
-        auto & sort_node = document.nodes[input.node];
-        if (sort_node.kind != NodeKind::Sort || sort_node.phase != PlanDocument::Phase::Single || sort_node.sort_by != sort_by
-            || hasSeveralUses(input.node))
-            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
-                "Plan document: `WITH FILL` has a form in a plan document only when its step is directly above the step "
-                "that sorts by the same elements, in one phase");
-
-        sort_node.sort_by = std::move(sort_by_with_fill);
-        return input;
+        auto & node = addNode(NodeKind::Fill, "fill", {input.node});
+        node.sort_by = std::move(sort_by);
+        return Relation{.node = document.nodes.size() - 1, .columns = input.columns};
     }
 
     /// The call of a window function without `OVER`: the `window` node has the window of all its functions.
@@ -2002,40 +1958,7 @@ private:
         return fmt::format("{} AS {}", formatExpression(function), identifierText(names.get(window_function.column_name)));
     }
 
-    static bool isSortOfWindow(const IQueryPlanStep & step)
-    {
-        const auto * sorting = typeid_cast<const SortingStep *>(&step);
-        return sorting && sorting->isWindowSorting() && sorting->getLimit() == 0;
-    }
-
-    /// The plan has the sort of the rows for the window step. The optimizer can put it below the expressions and the
-    /// filters that are below the window step: they keep the order of the rows.
-    static bool hasSortOfWindowBelow(const QueryPlan::Node & node_of_window)
-    {
-        const auto * node = node_of_window.children.front();
-        while (typeid_cast<const ExpressionStep *>(node->step.get()) || typeid_cast<const FilterStep *>(node->step.get()))
-            node = node->children.front();
-        return isSortOfWindow(*node->step);
-    }
-
-    /// In the document the expressions and the filters between a window step and its sort are below the `window`
-    /// node, which sorts, so they get the rows before the sort. A function whose value is not a function of the
-    /// values of the row, e.g. `rowNumberInBlock` or `blockSize`, would return other values there.
-    static void checkStepsAboveSortOfWindow(const QueryPlan::Node & node_of_window)
-    {
-        for (const auto * node = node_of_window.children.front(); !isSortOfWindow(*node->step); node = node->children.front())
-        {
-            const auto * expression = typeid_cast<const ExpressionStep *>(node->step.get());
-            const auto & actions = expression ? expression->getExpression() : typeid_cast<const FilterStep &>(*node->step).getExpression();
-            if (actions.hasNonDeterministicOrStatefulFunctions())
-                throw Exception(ErrorCodes::NOT_IMPLEMENTED,
-                    "Plan document: the plan runs a function with a state or a function that is not deterministic between "
-                    "the sort of the rows for a window and the window step, which has no form in a plan document: a `window` "
-                    "node sorts its input, so the function would get the rows before the sort");
-        }
-    }
-
-    Relation exportWindow(const WindowStep & window, Relation input, bool has_sort_below)
+    Relation exportWindow(const WindowStep & window, Relation input)
     {
         const auto & description = window.getWindowDescription();
 
@@ -2067,8 +1990,7 @@ private:
         if (!description.frame.is_default)
             node.frame = description.frame.toString();
         node.aggregates = std::move(functions);
-        /// The plan has no sort for this window: the rows come in its order from the step below.
-        node.sorted_input = !has_sort_below && !description.full_sort_description.empty();
+        node.fan_out = window.hasStreamsFanOut();
         return Relation{.node = document.nodes.size() - 1, .columns = std::move(result_columns)};
     }
 

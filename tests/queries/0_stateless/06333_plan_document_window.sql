@@ -1,5 +1,5 @@
--- A `window` node of a plan document sorts its input by the partition keys and then by the order elements, and adds
--- one column for each window function.
+-- A `window` node of a plan document adds one column for each window function. It does not sort: a `sort` node below
+-- gives the rows in the order of the partition keys and then of the order elements.
 
 DROP TABLE IF EXISTS t_doc_sales;
 
@@ -14,7 +14,9 @@ SET enable_parallel_replicas = 0, automatic_parallel_replicas_mode = 0;
 SELECT '-- a partition, an order and a frame, then the same query';
 RUN PLAN $plan${"version": 1, "result": "s", "nodes": [
   {"id": "r", "op": "read", "table": "t_doc_sales", "columns": ["s_city", "s_day", "s_total"]},
-  {"id": "w", "op": "window", "input": "r", "partition_by": ["s_city"], "order_by": ["s_day ASC", "s_total ASC"],
+  {"id": "o", "op": "sort", "input": "r", "by": ["s_city ASC", "s_day ASC", "s_total ASC"], "partition_by": ["s_city"],
+   "for_window": true},
+  {"id": "w", "op": "window", "input": "o", "partition_by": ["s_city"], "order_by": ["s_day ASC", "s_total ASC"],
    "frame": "ROWS BETWEEN 1 PRECEDING AND CURRENT ROW", "functions": ["sum(s_total) AS two_rows", "max(s_total) AS largest"]},
   {"id": "s", "op": "sort", "input": "w", "by": ["s_city ASC", "s_day ASC", "s_total ASC"], "limit": 6}]}$plan$;
 SELECT s_city, s_day, s_total, sum(s_total) OVER w, max(s_total) OVER w FROM t_doc_sales
@@ -27,20 +29,21 @@ RUN PLAN $plan${"version": 1, "result": "s", "nodes": [
   {"id": "w", "op": "window", "input": "r", "functions": ["sum(s_total) AS total", "count() AS rows_of_window"]},
   {"id": "s", "op": "sort", "input": "w", "by": ["s_id ASC"]}]}$plan$;
 
-SELECT '-- a window node with sorted_input above a window node with the same order does not sort again';
+SELECT '-- two window nodes with the same order above one sort node: the plan has one sort';
 EXPLAIN actions = 0, compact = 0 RUN PLAN $plan${"version": 1, "result": "w2", "nodes": [
   {"id": "r", "op": "read", "table": "t_doc_sales", "columns": ["s_city", "s_day", "s_total"]},
-  {"id": "w1", "op": "window", "input": "r", "partition_by": ["s_city"], "order_by": ["s_day ASC"],
+  {"id": "o", "op": "sort", "input": "r", "by": ["s_city ASC", "s_day ASC"], "partition_by": ["s_city"], "for_window": true},
+  {"id": "w1", "op": "window", "input": "o", "partition_by": ["s_city"], "order_by": ["s_day ASC"],
    "functions": ["sum(s_total) AS running"]},
   {"id": "w2", "op": "window", "input": "w1", "partition_by": ["s_city"], "order_by": ["s_day ASC"],
-   "frame": "ROWS BETWEEN 1 PRECEDING AND CURRENT ROW", "functions": ["avg(s_total) AS average"],
-   "sorted_input": true}]}$plan$;
+   "frame": "ROWS BETWEEN 1 PRECEDING AND CURRENT ROW", "functions": ["avg(s_total) AS average"]}]}$plan$;
 
 SELECT '-- the document of a query with a window function';
 EXPLAIN plan_document = 1
 SELECT s_city, s_day, rank() OVER (PARTITION BY s_city ORDER BY s_total DESC) AS position FROM t_doc_sales
 SETTINGS query_plan_merge_expressions = 1, query_plan_remove_unused_columns = 1, optimize_read_in_order = 0,
-    query_plan_reuse_storage_ordering_for_window_functions = 0;
+    query_plan_reuse_storage_ordering_for_window_functions = 0,
+    query_plan_enable_multithreading_after_window_functions = 1;
 
 SELECT '-- a window without functions';
 RUN PLAN $plan${"version": 1, "result": "w", "nodes": [
@@ -51,11 +54,13 @@ RUN PLAN $plan${"version": 1, "result": "w", "nodes": [
 SET distributed_plan_execute_locally = 1;
 SET param__internal_cascades_cluster_node_count = 4;
 
-SELECT '-- the rows of one partition go to one node, each node computes its windows, then the same query';
+SELECT '-- the rows of one partition go to one node, each node sorts them and computes its windows, then the same query';
 RUN PLAN $plan${"version": 1, "result": "s", "nodes": [
   {"id": "r", "op": "read", "table": "t_doc_sales", "columns": ["s_city", "s_day", "s_total"], "mode": "parallel"},
   {"id": "sh", "op": "exchange", "input": "r", "kind": "shuffle", "keys": ["s_city"]},
-  {"id": "w", "op": "window", "input": "sh", "partition_by": ["s_city"], "order_by": ["s_day ASC", "s_total ASC"],
+  {"id": "o", "op": "sort", "input": "sh", "by": ["s_city ASC", "s_day ASC", "s_total ASC"], "partition_by": ["s_city"],
+   "for_window": true},
+  {"id": "w", "op": "window", "input": "o", "partition_by": ["s_city"], "order_by": ["s_day ASC", "s_total ASC"],
    "functions": ["sum(s_total) AS running"]},
   {"id": "g", "op": "exchange", "input": "w", "kind": "gather"},
   {"id": "s", "op": "sort", "input": "g", "by": ["s_city ASC", "s_day ASC", "s_total ASC"], "limit": 6}]}$plan$;
@@ -65,7 +70,9 @@ ORDER BY s_city, s_day, s_total LIMIT 6;
 EXPLAIN actions = 0, compact = 0 RUN PLAN $plan${"version": 1, "result": "g", "nodes": [
   {"id": "r", "op": "read", "table": "t_doc_sales", "columns": ["s_city", "s_day", "s_total"], "mode": "parallel"},
   {"id": "sh", "op": "exchange", "input": "r", "kind": "shuffle", "keys": ["s_city"]},
-  {"id": "w", "op": "window", "input": "sh", "partition_by": ["s_city"], "order_by": ["s_day ASC", "s_total ASC"],
+  {"id": "o", "op": "sort", "input": "sh", "by": ["s_city ASC", "s_day ASC", "s_total ASC"], "partition_by": ["s_city"],
+   "for_window": true},
+  {"id": "w", "op": "window", "input": "o", "partition_by": ["s_city"], "order_by": ["s_day ASC", "s_total ASC"],
    "functions": ["sum(s_total) AS running"]},
   {"id": "g", "op": "exchange", "input": "w", "kind": "gather"}]}$plan$;
 
@@ -73,7 +80,9 @@ SELECT '-- the document of a plan from a document has the same operators and exc
 EXPLAIN plan_document = 1 RUN PLAN $plan${"version": 1, "result": "g", "nodes": [
   {"id": "r", "op": "read", "table": "t_doc_sales", "columns": ["s_city", "s_day", "s_total"], "mode": "parallel"},
   {"id": "sh", "op": "exchange", "input": "r", "kind": "shuffle", "keys": ["s_city"]},
-  {"id": "w", "op": "window", "input": "sh", "partition_by": ["s_city"], "order_by": ["s_day ASC", "s_total ASC"],
+  {"id": "o", "op": "sort", "input": "sh", "by": ["s_city ASC", "s_day ASC", "s_total ASC"], "partition_by": ["s_city"],
+   "for_window": true},
+  {"id": "w", "op": "window", "input": "o", "partition_by": ["s_city"], "order_by": ["s_day ASC", "s_total ASC"],
    "functions": ["sum(s_total) AS running"]},
   {"id": "g", "op": "exchange", "input": "w", "kind": "gather"}]}$plan$;
 

@@ -73,13 +73,27 @@ namespace DB
 ///   {"id": "j", "op": "join", "inputs": ["o", "c"], "kind": "left", "strictness": "anti", "on": "o_cust = c_id",
 ///    "build_runtime_filters": [{"id": "rf", "key": "c_id", "excludes": true}]}
 ///
-/// A `window` node sorts its input by the partition keys and then by the order elements, and adds one column for
-/// each function. With `"sorted_input": true` it does not sort: the document says that the rows come in this order
-/// already. The server checks that: the input must be a `window` node that sorts by the same columns first and has no
-/// more partition keys than this node, and the keys and the order elements of this node must be columns.
+/// A `window` node adds one column for each function. It does not sort: the rows of its input must come sorted by
+/// the partition keys and then by the order elements, with all rows of a partition in one stream. A `sort` node
+/// below gives that. With `partition_by` the `sort` node gives each thread all rows of some groups of these columns,
+/// which are the first columns of `by`, and sorts the rows of each thread on its own. With `"for_window": true` the
+/// sort is the sort of a window in a query: the server then reads a table in the order of the sort only by the
+/// columns of the table. With `"fan_out": true` the `window` node gives its rows to all threads in turn, so they
+/// leave the node without an order.
 ///
+///   {"id": "s", "op": "sort", "input": "r", "by": ["city ASC", "day ASC"], "partition_by": ["city"], "for_window": true},
 ///   {"id": "w", "op": "window", "input": "s", "partition_by": ["city"], "order_by": ["day ASC"],
 ///    "frame": "ROWS BETWEEN 6 PRECEDING AND CURRENT ROW", "functions": ["avg(total) AS week_avg"]}
+///
+/// A `fill` node is the `WITH FILL` of `ORDER BY`: it adds rows between the rows of its input. `by` has the elements
+/// of `ORDER BY` with their `WITH FILL` clauses. The node does not sort: the rows of its input must come in the order
+/// of `by` in one stream.
+///
+///   {"id": "f", "op": "fill", "input": "s", "by": ["day ASC WITH FILL STEP 2"]}
+///
+/// The server finds the order of the rows of each node with the rules that it has for the plan of a query. It
+/// refuses a document when these rules do not show the order that a `window` node, a `fill` node or a `limit` node
+/// with `with_ties` needs.
 ///
 /// An `aggregate` node with `"grouping": "rollup"` or `"grouping": "cube"` also returns the rows of the subtotals, as
 /// `GROUP BY ... WITH ROLLUP` and `WITH CUBE` do. Its field `aggregates` can then have calls of `grouping` over its keys.
@@ -104,7 +118,7 @@ namespace DB
 ///
 /// A `distinct` node removes the equal rows of its input, by all columns. With `"phase": "partial"` it only removes a
 /// part of them, in each stream of rows on its own, so that less rows come to a sort, a union or an exchange above it.
-/// A `distinct` node above must then remove the rest. With `"phase": "final"` the node is only the step that removes
+/// A `distinct` node above removes the rest. With `"phase": "final"` the node is only the step that removes
 /// all equal rows; without a phase the server also adds the partial step below it. With `"keeps_order": true` the rows
 /// leave the node in the order of its input.
 ///
@@ -115,15 +129,13 @@ namespace DB
 /// input and returns the next `limit` rows. `sorted_by` gives the order that the rows of its input have. The node
 /// then returns its rows in this order also when it saves rows on disk; without the order such a node can return
 /// other rows of a group. In a plan for one node the server finds the order of a `sort` node below by itself.
-/// The server does not compare `sorted_by` with the order that the rows really have. If they are different, the
-/// node can return other rows of a group and in another order, as a node without `sorted_by` can.
+/// When the server finds an order for the rows of the input, `sorted_by` must start with that order.
 ///
 ///   {"id": "l", "op": "limit_by", "input": "s", "by": ["city"], "limit": 2, "sorted_by": ["score DESC"]}
 ///
 /// A `limit` node with `"with_ties": true` is `LIMIT ... WITH TIES`: after its last row it also returns the next rows
-/// of its input that are equal to that row in the columns of `sorted_by`. `sorted_by` gives the order that the rows of
-/// its input have, and the server does not compare it with the order that the rows really have, as for `limit_by`.
-/// A `sort` node below then only keeps the rows that the limit can return.
+/// of its input that are equal to that row in the columns of `sorted_by`. The rows of its input must come in the
+/// order of `sorted_by` in one stream. A `sort` node below then only keeps the rows that the limit can return.
 ///
 ///   {"id": "l", "op": "limit", "input": "s", "limit": 3, "with_ties": true, "sorted_by": ["score DESC"]}
 ///
@@ -149,6 +161,7 @@ struct PlanDocument
         ArrayJoin,
         Distinct,
         Window,
+        Fill,
         Union,
         Intersect,
         Except,
@@ -238,7 +251,8 @@ struct PlanDocument
         String join_algorithm;
 
         /// `aggregate`: expressions of the keys. `exchange`: names of the key columns. `window`: names of the columns
-        /// of `PARTITION BY`. `limit_by`: names of the columns of `BY`.
+        /// of `PARTITION BY`. `limit_by`: names of the columns of `BY`. `sort`: names of the columns by which the node
+        /// gives the rows to the threads.
         Names keys;
         /// `aggregate`: aggregate function calls with optional aliases. `window`: the calls of the window functions,
         /// without `OVER`, with aliases.
@@ -253,12 +267,15 @@ struct PlanDocument
         bool use_nulls = false;
         /// `distinct`: the rows leave the node in the order of its input.
         bool keeps_order = false;
-        /// `window`: the rows of the input come in the order of the node, so the node does not sort them.
-        bool sorted_input = false;
+        /// `sort`: the sort is for a `window` node above.
+        bool for_window = false;
+        /// `window`: the node gives its rows to all threads in turn.
+        bool fan_out = false;
         /// `intersect` and `except`: the result has no equal rows.
         bool is_distinct = false;
 
-        /// `sort`: the elements of `ORDER BY`. `window`: the elements of `ORDER BY` of the window. A gather `exchange`:
+        /// `sort`: the elements of `ORDER BY`. `fill`: the elements of `ORDER BY` with their `WITH FILL` clauses.
+        /// `window`: the elements of `ORDER BY` of the window. A gather `exchange`:
         /// the order that the rows of each node of the cluster have and that the exchange keeps, when it has one.
         /// `limit_by`: the order of the rows of its input, which the node keeps. `limit` with `with_ties`: the order of
         /// the rows of its input.

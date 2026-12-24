@@ -223,7 +223,7 @@ PlanDocument::Node parseNode(FieldReader & reader, const String & what, NodeRefe
         {{"read", NodeKind::Read}, {"filter", NodeKind::Filter}, {"project", NodeKind::Project}, {"join", NodeKind::Join},
          {"aggregate", NodeKind::Aggregate}, {"sort", NodeKind::Sort}, {"limit", NodeKind::Limit}, {"limit_by", NodeKind::LimitBy},
          {"array_join", NodeKind::ArrayJoin}, {"distinct", NodeKind::Distinct}, {"window", NodeKind::Window},
-         {"union", NodeKind::Union}, {"intersect", NodeKind::Intersect}, {"except", NodeKind::Except},
+         {"fill", NodeKind::Fill}, {"union", NodeKind::Union}, {"intersect", NodeKind::Intersect}, {"except", NodeKind::Except},
          {"exchange", NodeKind::Exchange}},
         "op", what);
 
@@ -286,6 +286,8 @@ PlanDocument::Node parseNode(FieldReader & reader, const String & what, NodeRefe
             if (reader.has("offset"))
                 node.offset = reader.getUInt64("offset");
             node.phase = parsePhase(reader, what);
+            node.keys = reader.getStringsOrEmpty("partition_by");
+            node.for_window = reader.getBoolOr("for_window", false);
             break;
         case NodeKind::Limit:
             if (reader.has("limit"))
@@ -315,7 +317,10 @@ PlanDocument::Node parseNode(FieldReader & reader, const String & what, NodeRefe
             node.sort_by = reader.getStringsOrEmpty("order_by");
             node.frame = reader.getStringOr("frame", "");
             node.aggregates = reader.getStrings("functions");
-            node.sorted_input = reader.getBoolOr("sorted_input", false);
+            node.fan_out = reader.getBoolOr("fan_out", false);
+            break;
+        case NodeKind::Fill:
+            node.sort_by = reader.getStrings("by");
             break;
         case NodeKind::Union:
             break;
@@ -409,8 +414,15 @@ void checkNodeFields(const PlanDocument::Node & node)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Plan document: the limit_by node '{}' has no columns in the field 'by'", node.id);
     if (node.kind == NodeKind::ArrayJoin && node.columns.empty())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Plan document: the array_join node '{}' has no columns", node.id);
-    if (node.kind == NodeKind::Sort && node.sort_by.empty())
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Plan document: the sort node '{}' has no sort elements", node.id);
+    if ((node.kind == NodeKind::Sort || node.kind == NodeKind::Fill) && node.sort_by.empty())
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Plan document: the {} node '{}' has no sort elements",
+            nodeKindName(node.kind), node.id);
+    /// The sort of a window returns all rows, and with `partition_by` in more than one stream.
+    if (node.kind == NodeKind::Sort && (node.for_window || !node.keys.empty())
+        && (node.limit || node.phase != PlanDocument::Phase::Single))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "Plan document: the sort node '{}' has the field 'partition_by' or 'for_window', so it cannot have a limit or a phase",
+            node.id);
     /// Without a limit, each node of the cluster would send all its rows, and the two phases would save nothing.
     if (node.kind == NodeKind::Sort && node.phase != PlanDocument::Phase::Single && !node.limit)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Plan document: the sort node '{}' has a phase, so it must have a limit", node.id);
@@ -687,6 +699,7 @@ const char * nodeKindName(PlanDocument::NodeKind kind)
         case PlanDocument::NodeKind::ArrayJoin: return "array_join";
         case PlanDocument::NodeKind::Distinct: return "distinct";
         case PlanDocument::NodeKind::Window: return "window";
+        case PlanDocument::NodeKind::Fill: return "fill";
         case PlanDocument::NodeKind::Union: return "union";
         case PlanDocument::NodeKind::Intersect: return "intersect";
         case PlanDocument::NodeKind::Except: return "except";
@@ -792,6 +805,10 @@ void writeNode(const PlanDocument & document, const PlanDocument::Node & node, W
             if (node.offset != 0)
                 writer.field("offset", node.offset);
             writePhase(writer, node.phase);
+            if (!node.keys.empty())
+                writer.field("partition_by", node.keys);
+            if (node.for_window)
+                writer.flag("for_window");
             break;
         case NodeKind::Limit:
             if (node.limit)
@@ -830,8 +847,11 @@ void writeNode(const PlanDocument & document, const PlanDocument::Node & node, W
             if (!node.frame.empty())
                 writer.field("frame", node.frame);
             writer.field("functions", node.aggregates);
-            if (node.sorted_input)
-                writer.flag("sorted_input");
+            if (node.fan_out)
+                writer.flag("fan_out");
+            break;
+        case NodeKind::Fill:
+            writer.field("by", node.sort_by);
             break;
         case NodeKind::Union:
             break;

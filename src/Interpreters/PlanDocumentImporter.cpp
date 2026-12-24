@@ -52,7 +52,7 @@
 #include <Processors/QueryPlan/JoinStepLogical.h>
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
 #include <Processors/QueryPlan/Optimizations/Utils.h>
-#include <Processors/QueryPlan/Optimizations/optimizePrewhere.h>
+#include <Processors/QueryPlan/Optimizations/keyTypeBreaksHashSharding.h>
 #include <Processors/QueryPlan/RollupStep.h>
 #include <Processors/QueryPlan/SortingStep.h>
 #include <Processors/QueryPlan/WindowStep.h>
@@ -352,8 +352,8 @@ const char * findUseOfOtherRows(const IQueryPlanStep & step)
     else if (const auto * join = typeid_cast<const JoinStepLogical *>(&step))
         dag = &join->getActionsDAG();
 
-    if (dag && QueryPlanOptimizations::hasRowDependentFunctions(*dag))
-        return "calls a function whose result depends on the other rows that the function gets";
+    if (dag && dag->hasNonDeterministicOrStatefulFunctions())
+        return "calls a function whose result is not a function of the values of one row";
     return nullptr;
 }
 
@@ -485,10 +485,8 @@ private:
                         shape_node.kind = PlanShape::NodeKind::PartialSort;
                     else if (node.phase == PlanDocument::Phase::Final)
                         shape_node.kind = PlanShape::NodeKind::FinalSort;
-                    break;
-                case NodeKind::Window:
-                    shape_node.kind = PlanShape::NodeKind::Window;
-                    shape_node.takes_order_of_input = takesOrderOfInput(node);
+                    else
+                        shape_node.kind = PlanShape::NodeKind::Sort;
                     break;
                 case NodeKind::Exchange:
                     shape_node.kind = PlanShape::NodeKind::Exchange;
@@ -747,6 +745,8 @@ private:
                 return importDistinct(index);
             case NodeKind::Window:
                 return importWindow(index);
+            case NodeKind::Fill:
+                return importFill(index);
             case NodeKind::Union:
             case NodeKind::Intersect:
             case NodeKind::Except:
@@ -1241,6 +1241,12 @@ private:
         for (const auto & text : node.sort_by)
         {
             ParserOrderByElement parser;
+            /// With the clause in another node, the planner would add a step that the document does not have.
+            const bool adds_rows = parsedText(parser, text, node, "a sort element")->as<ASTOrderByElement &>().with_fill;
+            if (adds_rows && node.kind != NodeKind::Fill)
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                    "Plan document: the sort element '{}' of the node '{}' has `WITH FILL`, which only a `fill` node can have",
+                    text, node.id);
             sort_elements.push_back(checkedText(parser, text, node, "a sort element"));
         }
         return sort_elements;
@@ -1286,7 +1292,94 @@ private:
         if (node.offset != 0)
             select += fmt::format(" OFFSET {}", node.offset);
 
-        return planSelect(index, select, makeInputs(std::move(input)), Context::createCopy(context), input_owner_index);
+        auto plan = planSelect(index, select, makeInputs(std::move(input)), Context::createCopy(context), input_owner_index);
+        if (node.for_window || !node.keys.empty())
+            setSortOfWindow(plan, index);
+        return plan;
+    }
+
+    /// The plan node of the step of the type `Step` that the planner made for the document node `index`, from the root
+    /// of `plan` down. Nothing when the document node has no such step.
+    template <typename Step>
+    [[nodiscard]] QueryPlan::Node * findStepOfNode(QueryPlan & plan, size_t index) const
+    {
+        for (auto * plan_node = plan.getRootNode(); plan_node;
+             plan_node = plan_node->children.size() == 1 ? plan_node->children.front() : nullptr)
+        {
+            const auto owner = shape->owner_of_step.find(plan_node->step.get());
+            if (owner == shape->owner_of_step.end() || owner->second != index)
+                return nullptr;
+            if (typeid_cast<const Step *>(plan_node->step.get()))
+                return plan_node;
+        }
+        return nullptr;
+    }
+
+    /// Makes the sort step of the node the sort that the planner makes for a window. With `partition_by` the step
+    /// gives each thread all rows of some groups of these columns and sorts the rows of each thread on its own.
+    void setSortOfWindow(QueryPlan & plan, size_t index) const
+    {
+        const auto & node = document.nodes[index];
+        auto * plan_node = findStepOfNode<SortingStep>(plan, index);
+        auto * sorting = plan_node ? typeid_cast<SortingStep *>(plan_node->step.get()) : nullptr;
+        /// The planner removes a sort element that cannot change the order, so the elements of the step would not
+        /// be the elements of the node.
+        if (!sorting || sorting->getSortDescription().size() != node.sort_by.size())
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "Plan document: the sort node '{}' has the field 'partition_by' or 'for_window', and the server removed a "
+                "part of its sort elements, which do not change the order of the rows", node.id);
+
+        const auto & description = sorting->getSortDescription();
+        const auto & header = *sorting->getInputHeaders().front();
+        SortDescription partition_by;
+        for (size_t position = 0; position < node.keys.size(); ++position)
+        {
+            ParserOrderByElement parser;
+            const auto * column = position < node.sort_by.size()
+                ? parsedText(parser, node.sort_by[position], node, "a sort element")->children.front()->as<ASTIdentifier>()
+                : nullptr;
+            if (!column || column->name() != node.keys[position])
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                    "Plan document: the columns of 'partition_by' of the sort node '{}' must be the first columns of 'by', "
+                    "in the same order", node.id);
+
+            /// The hash of such a type can be different for two values that are equal, e.g. `-0.` and `0.`, so the
+            /// rows of one group would go to more than one thread.
+            const auto & element = description[position];
+            if (QueryPlanOptimizations::keyTypeBreaksHashSharding(*header.getByName(element.column_name).type))
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                    "Plan document: the column '{}' of 'partition_by' of the sort node '{}' has the type {}, by which the "
+                    "rows cannot be given to threads", node.keys[position], node.id,
+                    header.getByName(element.column_name).type->getName());
+            partition_by.push_back(element);
+        }
+
+        sorting->setPartitionByDescription(std::move(partition_by));
+        if (node.for_window)
+            sorting->setWindowSorting();
+    }
+
+    /// The rows of `input` must come sorted by `order`: in one stream, or, with `partition_columns`, with all rows
+    /// of a group of these columns in one stream. The answer comes from the rules that the optimizer has for the
+    /// plan of a query, so that the importer has no rules of its own about the order of rows.
+    void checkOrderOfInput(
+        QueryPlan::Node & input, const SortDescription & order, const Names * partition_columns, const Node & node,
+        std::string_view needed_order) const
+    {
+        using Scope = QueryPlanOptimizations::SortingProperty::SortScope;
+        const auto property = QueryPlanOptimizations::getSortingProperty(input);
+        const bool is_sorted = property.sort_description.hasPrefix(order);
+        const bool is_one_stream = property.sort_scope == Scope::Global;
+        const bool keeps_groups_together = is_one_stream
+            || (partition_columns && QueryPlanOptimizations::hasWholeGroupsInEachStream(input, *partition_columns));
+        if (is_sorted && keeps_groups_together)
+            return;
+
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "Plan document: the node '{}' needs the rows of its input '{}' {}. The server cannot show that the rows "
+            "come so: {}. A `sort` node below the node gives the order",
+            node.id, document.nodes[node.inputs.front()].id, needed_order,
+            is_sorted ? "they can be in more than one stream" : "it does not find this order for them");
     }
 
     /// `DISTINCT` by all columns of the input. The two steps of the plan are the same as the planner makes for
@@ -1383,88 +1476,21 @@ private:
         return functions;
     }
 
-    /// The sort that a window node needs from its input: the partition keys, then the order elements.
-    [[nodiscard]] Names sortOfWindow(const Node & node) const
+    /// The planner puts a sort below a step that needs an order, because it does not know the order of its input. In
+    /// a document the order comes from the nodes below, so the plan of the node does not have that sort.
+    void removeSortBelow(QueryPlan::Node & plan_node, size_t index) const
     {
-        Names elements;
-        for (const auto & key : checkedExpressions(node.keys, node, "a partition key"))
-            elements.push_back(key + " ASC");
-        const auto order = checkedSortElements(node);
-        elements.insert(elements.end(), order.begin(), order.end());
-        return elements;
-    }
-
-    /// True when each partition key and each order element of the window node is a column. An expression can have
-    /// other values above the input of the node than below it, e.g. `rowNumberInBlock`, so an equal text of two
-    /// nodes does not show an equal order.
-    [[nodiscard]] bool sortsByColumns(const Node & node) const
-    {
-        for (const auto & text : node.keys)
-        {
-            ParserExpression parser;
-            if (!parsedText(parser, text, node, "a partition key")->as<ASTIdentifier>())
-                return false;
-        }
-        for (const auto & text : node.sort_by)
-        {
-            ParserOrderByElement parser;
-            if (!parsedText(parser, text, node, "a sort element")->children.front()->as<ASTIdentifier>())
-                return false;
-        }
-        return true;
-    }
-
-    /// True when the document says that the input of the window node gives the rows in the order of the node. This is
-    /// correct when the input is a window node whose sort starts with the sort of this node, and no other node reads
-    /// its rows: the rows then go from one window to the next, as in the plan of a query. Each thread gets whole
-    /// partitions of the lower window. They are whole partitions of this node too only when the lower window has no
-    /// more partition keys than this node: its keys are then the first keys of this node.
-    [[nodiscard]] bool takesOrderOfInput(const Node & node) const
-    {
-        if (!node.sorted_input)
-            return false;
-
-        const size_t input_index = node.inputs.front();
-        const auto & input = document.nodes[input_index];
-        const auto sort = sortOfWindow(node);
-        const auto sort_of_input = input.kind == NodeKind::Window ? sortOfWindow(input) : Names{};
-        const bool input_gives_order = input.kind == NodeKind::Window && uses_as_input[input_index] == 1
-            && input.keys.size() <= node.keys.size() && !sort.empty() && sort.size() <= sort_of_input.size()
-            && std::equal(sort.begin(), sort.end(), sort_of_input.begin()) && sortsByColumns(node);
-        if (!input_gives_order)
-            throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                "Plan document: the window node '{}' has 'sorted_input', but its input '{}' does not give the rows in the "
-                "order of the node. The input must be a window node that only this node reads, that sorts by the same "
-                "columns first and that has no more partition keys than this node. The partition keys and the order "
-                "elements of the node must be columns", node.id, input.id);
-        return true;
-    }
-
-    [[nodiscard]] bool givesOrderToWindowAbove(size_t index) const
-    {
-        return std::ranges::any_of(document.nodes, [&](const Node & upper)
-        {
-            return upper.kind == NodeKind::Window && upper.inputs.front() == index && takesOrderOfInput(upper);
-        });
-    }
-
-    /// The planner puts a sort below each window step, because it does not know the order of the input.
-    void removeSortOfWindow(QueryPlan & plan, const Node & node) const
-    {
-        auto * window = plan.getRootNode();
-        while (!typeid_cast<const WindowStep *>(window->step.get()) && window->children.size() == 1)
-            window = window->children.front();
-
-        auto * sort = window->children.size() == 1 ? window->children.front() : nullptr;
-        if (!typeid_cast<const WindowStep *>(window->step.get()) || !sort || !typeid_cast<const SortingStep *>(sort->step.get()))
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "The plan of the window node '{}' has no sort below its window step", node.id);
+        auto * sort = plan_node.children.size() == 1 ? plan_node.children.front() : nullptr;
+        if (!sort || !typeid_cast<const SortingStep *>(sort->step.get()))
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "The plan of the node '{}' has no sort below the step '{}'",
+                document.nodes[index].id, plan_node.step->getName());
 
         shape->owner_of_step.erase(sort->step.get());
-        window->children.front() = sort->children.at(0);
+        plan_node.children.front() = sort->children.at(0);
     }
 
-    /// The node returns the columns of its input and one column for each function. The planner makes the sort of the
-    /// input and the window step from the `OVER` clause.
+    /// The node returns the columns of its input and one column for each function. The planner makes the window step
+    /// from the `OVER` clause.
     QueryPlan importWindow(size_t index)
     {
         const auto & node = document.nodes[index];
@@ -1477,15 +1503,52 @@ private:
         select_list.insert(select_list.end(), functions.begin(), functions.end());
 
         auto node_context = Context::createCopy(context);
-        /// With this setting the window step would give its rows to all threads in turn, and the rows of a thread
-        /// would not be in the order of the window.
-        if (givesOrderToWindowAbove(index))
-            node_context->setSetting("query_plan_enable_multithreading_after_window_functions", false);
+        /// With this setting the last window step of a query gives its rows to all threads in turn. The step of the
+        /// node is the only one of its query.
+        node_context->setSetting("query_plan_enable_multithreading_after_window_functions", node.fan_out);
 
         const auto select = fmt::format("SELECT {} FROM {}", commaSeparated(select_list), inputTableName(0));
         auto plan = planSelect(index, select, makeInputs(std::move(input)), node_context);
-        if (takesOrderOfInput(node))
-            removeSortOfWindow(plan, node);
+
+        auto * window_node = findStepOfNode<WindowStep>(plan, index);
+        if (!window_node)
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "The plan of the window node '{}' has no window step", node.id);
+
+        /// A window without partition keys and without an order takes the rows as they come, and the planner makes no
+        /// sort for it.
+        const auto & window = typeid_cast<const WindowStep &>(*window_node->step).getWindowDescription();
+        if (window.full_sort_description.empty())
+            return plan;
+
+        removeSortBelow(*window_node, index);
+        Names partition_columns;
+        for (const auto & element : window.partition_by)
+            partition_columns.push_back(element.column_name);
+        checkOrderOfInput(
+            *window_node->children.front(), window.full_sort_description, &partition_columns, node,
+            "sorted by its partition keys and then by its order elements, with all rows of a partition in one stream");
+        return plan;
+    }
+
+    /// The planner makes the sort of `ORDER BY` and the step that adds the rows from the elements of the node.
+    QueryPlan importFill(size_t index)
+    {
+        const auto & node = document.nodes[index];
+        auto input = importNode(node.inputs.front());
+
+        const String select = fmt::format("SELECT {} FROM {} ORDER BY {}",
+            backQuotedColumns(input.getCurrentHeader()->getNames()), inputTableName(0), commaSeparated(checkedSortElements(node)));
+        auto plan = planSelect(index, select, makeInputs(std::move(input)), Context::createCopy(context));
+
+        auto * filling_node = findStepOfNode<FillingStep>(plan, index);
+        if (!filling_node)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "Plan document: no element of 'by' of the fill node '{}' has `WITH FILL`", node.id);
+        removeSortBelow(*filling_node, index);
+
+        const auto & filling = typeid_cast<const FillingStep &>(*filling_node->step);
+        checkOrderOfInput(
+            *filling_node->children.front(), filling.getSortDescription(), nullptr, node, "in the order of 'by', in one stream");
         return plan;
     }
 
@@ -1566,6 +1629,8 @@ private:
             header, *node.limit, node.offset, /*always_read_till_end_=*/ false, /*with_ties_=*/ true, std::move(order));
         const auto & limit = *step;
         shape->owner_of_step.emplace(step.get(), index);
+        checkOrderOfInput(
+            *plan.getRootNode(), limit.getTiesDescription(), nullptr, node, "in the order of 'sorted_by', in one stream");
         plan.addStep(std::move(step));
 
         auto order_below = limit.getTiesDescription();
@@ -1592,11 +1657,32 @@ private:
         auto step = std::make_unique<LimitByStep>(
             header, LimitByStep::Settings(context->getSettingsRef()), node.limit.value_or(0), node.offset, node.keys);
         if (!node.sort_by.empty())
-            step->preserveInputOrder(orderOfSortedBy(node));
+        {
+            auto order = orderOfSortedBy(node);
+            checkSortedByOfLimitBy(*plan.getRootNode(), order, node);
+            step->preserveInputOrder(std::move(order));
+        }
 
         shape->owner_of_step.emplace(step.get(), index);
         plan.addStep(std::move(step));
         return plan;
+    }
+
+    /// The step puts the rows in the order of `sorted_by` again after it saved rows on disk, when its input has all
+    /// columns of that order. Without this check, an order that the rows do not have would then replace the order
+    /// that the server finds for them and that the nodes above can need.
+    void checkSortedByOfLimitBy(QueryPlan::Node & input, const SortDescription & sorted_by, const Node & node) const
+    {
+        using Scope = QueryPlanOptimizations::SortingProperty::SortScope;
+        const auto & header = *input.step->getOutputHeader();
+        const bool has_all_columns = std::ranges::all_of(
+            sorted_by, [&](const auto & element) { return header.has(element.column_name); });
+
+        const auto property = QueryPlanOptimizations::getSortingProperty(input);
+        if (has_all_columns && property.sort_scope == Scope::Global && !sorted_by.hasPrefix(property.sort_description))
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "Plan document: 'sorted_by' of the limit_by node '{}' does not start with the order that the server finds "
+                "for the rows of its input '{}'", node.id, document.nodes[node.inputs.front()].id);
     }
 
     /// In the `SELECT` of the node the name of a column with arrays is the name of their elements, as in

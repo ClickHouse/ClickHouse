@@ -1,5 +1,6 @@
--- Two forms of a sort in a plan document. An element of a `sort` node can have `WITH FILL`. On a cluster, a `sort` node
--- without a limit sorts the rows of each node, and a gather `exchange` with `sorted_by` merges them in this order.
+-- A `fill` node of a plan document is the `WITH FILL` of `ORDER BY`: it adds rows between the rows of a `sort` node
+-- below. On a cluster, a `sort` node without a limit sorts the rows of each node, and a gather `exchange` with
+-- `sorted_by` merges them in this order.
 
 DROP TABLE IF EXISTS t_doc_points;
 
@@ -11,15 +12,35 @@ INSERT INTO t_doc_points SELECT number, number * 3, number * 10 FROM numbers(4);
 SET allow_experimental_query_plan_document = 1;
 SET enable_parallel_replicas = 0, automatic_parallel_replicas_mode = 0;
 
-SELECT '-- a sort element with `WITH FILL`, then the same query';
-RUN PLAN $plan${"version": 1, "result": "s", "nodes": [
+SELECT '-- a fill node above a sort node, then the same query';
+RUN PLAN $plan${"version": 1, "result": "f", "nodes": [
   {"id": "r", "op": "read", "table": "t_doc_points", "columns": ["p_x", "p_value"]},
-  {"id": "s", "op": "sort", "input": "r", "by": ["p_x ASC WITH FILL FROM 0 TO 12 STEP 2", "p_value DESC"]}]}$plan$;
+  {"id": "s", "op": "sort", "input": "r", "by": ["p_x ASC", "p_value DESC"]},
+  {"id": "f", "op": "fill", "input": "s", "by": ["p_x ASC WITH FILL FROM 0 TO 12 STEP 2", "p_value DESC"]}]}$plan$;
 SELECT p_x, p_value FROM t_doc_points ORDER BY p_x WITH FILL FROM 0 TO 12 STEP 2, p_value DESC;
 
 SELECT '-- the document of a query with `WITH FILL`';
 EXPLAIN plan_document = 1 SELECT p_x, p_value FROM t_doc_points ORDER BY p_x WITH FILL FROM 0 TO 12 STEP 2
 SETTINGS optimize_read_in_order = 0, query_plan_merge_expressions = 1, query_plan_remove_unused_columns = 1;
+
+SELECT '-- fill nodes that are not correct';
+-- The rows of the input do not come in the order of the node.
+RUN PLAN $plan${"version": 1, "result": "f", "nodes": [
+  {"id": "r", "op": "read", "table": "t_doc_points", "columns": ["p_x", "p_value"]},
+  {"id": "f", "op": "fill", "input": "r", "by": ["p_x ASC WITH FILL STEP 2"]}]}$plan$; -- { serverError BAD_ARGUMENTS }
+RUN PLAN $plan${"version": 1, "result": "f", "nodes": [
+  {"id": "r", "op": "read", "table": "t_doc_points", "columns": ["p_x", "p_value"]},
+  {"id": "s", "op": "sort", "input": "r", "by": ["p_value ASC"]},
+  {"id": "f", "op": "fill", "input": "s", "by": ["p_x ASC WITH FILL STEP 2"]}]}$plan$; -- { serverError BAD_ARGUMENTS }
+-- No element adds rows.
+RUN PLAN $plan${"version": 1, "result": "f", "nodes": [
+  {"id": "r", "op": "read", "table": "t_doc_points", "columns": ["p_x", "p_value"]},
+  {"id": "s", "op": "sort", "input": "r", "by": ["p_x ASC"]},
+  {"id": "f", "op": "fill", "input": "s", "by": ["p_x ASC"]}]}$plan$; -- { serverError BAD_ARGUMENTS }
+-- Only a fill node adds rows.
+RUN PLAN $plan${"version": 1, "result": "s", "nodes": [
+  {"id": "r", "op": "read", "table": "t_doc_points", "columns": ["p_x", "p_value"]},
+  {"id": "s", "op": "sort", "input": "r", "by": ["p_x ASC WITH FILL STEP 2"]}]}$plan$; -- { serverError BAD_ARGUMENTS }
 
 SELECT '-- `INTERPOLATE` has no form in a document';
 EXPLAIN plan_document = 1

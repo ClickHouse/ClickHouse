@@ -1,13 +1,29 @@
--- the plan runs rowNumberInBlock above the sort for the window: in a document it would run below the sort
+-- the plan runs rowNumberInBlock above the sort for the window: the document has a project node there
+{"version": 1, "result": "project_5", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_window_sort", "columns": ["v"]},
+  {"id": "sort_2", "op": "sort", "input": "read_1", "by": ["v ASC"], "for_window": true},
+  {"id": "project_3", "op": "project", "input": "sort_2", "columns": ["rowNumberInBlock() AS rowNumberInBlock_1", "v"]},
+  {"id": "window_4", "op": "window", "input": "project_3", "order_by": ["v ASC"], "functions": ["sum(rowNumberInBlock_1) AS sum_1"], "fan_out": true},
+  {"id": "project_5", "op": "project", "input": "window_4", "columns": ["v", "sum_1 AS s"]}]}
+-- the rows of that document, then of the query
+1	0
+2	1
+3	3
+4	6
+5	10
+1	0
+2	1
+3	3
+4	6
+5	10
 -- the document of the same query when the plan runs the function below the sort
-{"version": 1, "result": "project_4", "nodes": [
+{"version": 1, "result": "project_5", "nodes": [
   {"id": "read_1", "op": "read", "table": "default.t_window_sort", "columns": ["v"]},
   {"id": "project_2", "op": "project", "input": "read_1", "columns": ["rowNumberInBlock() AS rowNumberInBlock_1", "v"]},
-  {"id": "window_3", "op": "window", "input": "project_2", "order_by": ["v ASC"], "functions": ["sum(rowNumberInBlock_1) AS sum_1"]},
-  {"id": "project_4", "op": "project", "input": "window_3", "columns": ["v", "sum_1 AS s"]}]}
--- sorted_input on a node that sorts by an expression: the expression has other values above the lower node
--- sorted_input on a node whose partition key is an expression
--- a project node makes a column of the expression: the upper node takes the order, then the same query
+  {"id": "sort_3", "op": "sort", "input": "project_2", "by": ["v ASC"], "for_window": true},
+  {"id": "window_4", "op": "window", "input": "sort_3", "order_by": ["v ASC"], "functions": ["sum(rowNumberInBlock_1) AS sum_1"], "fan_out": true},
+  {"id": "project_5", "op": "project", "input": "window_4", "columns": ["v", "sum_1 AS s"]}]}
+-- a partition key that is an expression is a column of a project node below the sort node, then the same query
 1	1	1	1
 2	0	1	1
 3	1	2	2
@@ -18,3 +34,15 @@
 3	1	2	2
 4	0	2	2
 5	1	3	3
+-- sort nodes for a window that are not correct
+-- a partition key of the type Float64: one stream has all rows, then the same query
+1	2	1
+2	1	1
+3	1	2
+4	-0	1
+5	0	2
+1	2	1
+2	1	1
+3	1	2
+4	-0	1
+5	0	2

@@ -1,13 +1,14 @@
--- the upper node takes the order of the lower node: the plan has one sort
+-- two window nodes with different partition keys take the order of one sort node
 Output: v_city, v_day, v_total, sum(v_total) OVER (PARTITION BY v_city ORDER BY v_day ASC, v_total ASC), row_number() OVER (PARTITION BY v_city, v_day ORDER BY v_total ASC)
 
 Expression ((Project names + Projection))
 └──Window
    └──Expression ((Before WINDOW + (Change column names to column identifiers + (Project names + Projection))))
       └──Window
-         └──Sorting
-            └──Expression ((Before WINDOW + (Change column names to column identifiers + (Project names + (Projection + Change column names to column identifiers)))))
-               └──ReadFromMergeTree (default.t_doc_visits)
+         └──Expression ((Before WINDOW + (Change column names to column identifiers + Project names)))
+            └──Sorting (Sorting for ORDER BY)
+               └──Expression ((Before ORDER BY + (Projection + (Change column names to column identifiers + (Project names + (Projection + Change column names to column identifiers))))))
+                  └──ReadFromMergeTree (default.t_doc_visits)
 -- its rows, then the same query
 c0	0	0	0	1
 c0	0	150	150	2
@@ -25,35 +26,53 @@ c0	2	60	420	1
 c0	2	210	630	2
 c0	3	90	720	1
 c0	3	240	960	2
--- without the field each node sorts
-Output: v_city, v_day, v_total, sum(v_total) OVER (PARTITION BY v_city ORDER BY v_day ASC, v_total ASC), row_number() OVER (PARTITION BY v_city, v_day ORDER BY v_total ASC)
-
-Expression ((Project names + Projection))
-└──Window
-   └──Sorting
-      └──Expression ((Before WINDOW + (Change column names to column identifiers + (Project names + Projection))))
-         └──Window
-            └──Sorting
-               └──Expression ((Before WINDOW + (Change column names to column identifiers + (Project names + (Projection + Change column names to column identifiers)))))
-                  └──ReadFromMergeTree (default.t_doc_visits)
--- the lower node has more partition keys, so a thread can have a part of a partition of the upper node
--- the lower node sorts by other columns
--- the input is not a window node
--- the document of a query whose second window has no sort in the plan
-{"version": 1, "result": "project_4", "nodes": [
+-- the order goes through project nodes that give the columns other names, then the same query
+c0	0	0	0	300
+c0	0	150	300	300
+c0	1	30	360	720
+c0	1	180	720	720
+c0	0	0	0	300
+c0	0	150	300	300
+c0	1	30	360	720
+c0	1	180	720	720
+-- the input of the window node has no order
+-- the sort node sorts by other columns
+-- the sort node gives the rows to threads by more keys, so a thread can have a part of a partition
+-- a project node between them computes a sort column again
+-- the lower window node gives its rows to all threads, so they have no order
+-- a limit with ties: the order of sorted_by comes from the sort node, then the same query
+4
+4
+4
+4
+4
+4
+4
+4
+4
+4
+4
+4
+-- a limit with ties above rows that do not have the order of sorted_by
+-- sorted_by of a limit_by node that is not the order of the sort node below
+-- the document of a query with two windows and one sort in the plan
+{"version": 1, "result": "project_5", "nodes": [
   {"id": "read_1", "op": "read", "table": "default.t_doc_visits", "columns": ["v_total", "v_day", "v_city"]},
-  {"id": "window_2", "op": "window", "input": "read_1", "partition_by": ["v_city"], "order_by": ["v_day ASC", "v_total ASC"], "functions": ["sum(v_total) AS sum_1"]},
-  {"id": "window_3", "op": "window", "input": "window_2", "partition_by": ["v_city"], "order_by": ["v_day ASC"], "functions": ["count() AS count_1"], "sorted_input": true},
-  {"id": "project_4", "op": "project", "input": "window_3", "columns": ["v_total", "sum_1 AS running", "count_1 AS visits"]}]}
--- the plan of a query can have an expression between a window step and its sort: the node still sorts
-{"version": 1, "result": "project_6", "nodes": [
+  {"id": "sort_2", "op": "sort", "input": "read_1", "by": ["v_city ASC", "v_day ASC", "v_total ASC"], "partition_by": ["v_city"], "for_window": true},
+  {"id": "window_3", "op": "window", "input": "sort_2", "partition_by": ["v_city"], "order_by": ["v_day ASC", "v_total ASC"], "functions": ["sum(v_total) AS sum_1"]},
+  {"id": "window_4", "op": "window", "input": "window_3", "partition_by": ["v_city"], "order_by": ["v_day ASC"], "functions": ["count() AS count_1"], "fan_out": true},
+  {"id": "project_5", "op": "project", "input": "window_4", "columns": ["v_total", "sum_1 AS running", "count_1 AS visits"]}]}
+-- the plan of a query can have an expression between a window step and its sort: the document has it there too
+{"version": 1, "result": "project_8", "nodes": [
   {"id": "read_1", "op": "read", "table": "default.t_doc_visits", "columns": ["v_total"]},
   {"id": "project_2", "op": "project", "input": "read_1", "columns": ["v_total", "v_total % 4 AS modulo_1"]},
-  {"id": "project_3", "op": "project", "input": "project_2", "columns": ["v_total % 7 AS modulo_2", "modulo_1"]},
-  {"id": "window_4", "op": "window", "input": "project_3", "order_by": ["modulo_1 ASC"], "functions": ["rank() AS rank_1"]},
-  {"id": "window_5", "op": "window", "input": "window_4", "order_by": ["modulo_2 ASC"], "functions": ["rank() AS rank_2"]},
-  {"id": "project_6", "op": "project", "input": "window_5", "columns": ["rank_2 AS by_seven", "rank_1 AS by_four"]}]}
--- in a plan for a cluster the upper node also takes the order of the lower node
+  {"id": "sort_3", "op": "sort", "input": "project_2", "by": ["modulo_1 ASC"], "for_window": true},
+  {"id": "project_4", "op": "project", "input": "sort_3", "columns": ["v_total % 7 AS modulo_2", "modulo_1"]},
+  {"id": "window_5", "op": "window", "input": "project_4", "order_by": ["modulo_1 ASC"], "functions": ["rank() AS rank_1"]},
+  {"id": "sort_6", "op": "sort", "input": "window_5", "by": ["modulo_2 ASC"], "for_window": true},
+  {"id": "window_7", "op": "window", "input": "sort_6", "order_by": ["modulo_2 ASC"], "functions": ["rank() AS rank_2"], "fan_out": true},
+  {"id": "project_8", "op": "project", "input": "window_7", "columns": ["rank_2 AS by_seven", "rank_1 AS by_four"]}]}
+-- in a plan for a cluster the two window nodes also take the order of one sort node
 Output: v_city, v_day, v_total, sum(v_total) OVER (PARTITION BY v_city ORDER BY v_day ASC, v_total ASC), row_number() OVER (PARTITION BY v_city, v_day ORDER BY v_total ASC)
 
 Expression (Project names)
@@ -64,14 +83,18 @@ Expression (Project names)
             └──Expression (Project names)
                └──Expression (Projection)
                   └──Window
-                     └──Sorting
-                        └──Expression (Before WINDOW)
-                           └──Expression (Change column names to column identifiers)
-                              └──GatherExchange
-                                 └──Expression (Project names)
+                     └──Expression (Before WINDOW)
+                        └──Expression (Change column names to column identifiers)
+                           └──Expression (Project names)
+                              └──Sorting
+                                 └──Expression (Before ORDER BY)
                                     └──Expression (Projection)
                                        └──Expression (Change column names to column identifiers)
-                                          └──ReadFromMergeTree (ParallelRead default.t_doc_visits)
+                                          └──GatherExchange
+                                             └──Expression (Project names)
+                                                └──Expression (Projection)
+                                                   └──Expression (Change column names to column identifiers)
+                                                      └──ReadFromMergeTree (ParallelRead default.t_doc_visits)
 -- its rows
 c0	0	0	0	1
 c0	0	150	150	2
@@ -81,3 +104,4 @@ c0	2	60	420	1
 c0	2	210	630	2
 c0	3	90	720	1
 c0	3	240	960	2
+-- in a plan for a cluster a window node above rows that have no order

@@ -1,8 +1,62 @@
--- the plan runs blockSize above the sort for the window
--- the plan runs blockSerializedSize above the sort for the window
--- the document of the first query when the plan runs blockSize below the sort
-{"version": 1, "result": "project_4", "nodes": [
+-- the plan runs blockSize above the sort for the window: the document has a project node there
+{"version": 1, "result": "project_5", "nodes": [
   {"id": "read_1", "op": "read", "table": "default.t_window_blocks", "columns": ["v"]},
-  {"id": "project_2", "op": "project", "input": "read_1", "columns": ["blockSize() AS blockSize_1", "v"]},
-  {"id": "window_3", "op": "window", "input": "project_2", "order_by": ["v ASC"], "functions": ["sum(blockSize_1) AS sum_1"]},
-  {"id": "project_4", "op": "project", "input": "window_3", "columns": ["v", "sum_1 AS s"]}]}
+  {"id": "sort_2", "op": "sort", "input": "read_1", "by": ["v ASC"], "for_window": true},
+  {"id": "project_3", "op": "project", "input": "sort_2", "columns": ["blockSize() AS blockSize_1", "v"]},
+  {"id": "window_4", "op": "window", "input": "project_3", "order_by": ["v ASC"], "functions": ["sum(blockSize_1) AS sum_1"], "fan_out": true},
+  {"id": "project_5", "op": "project", "input": "window_4", "columns": ["v", "sum_1 AS s"]}]}
+-- the rows of that document, then of the query: the sort returns one block of 6 rows
+0	6
+1	12
+2	18
+3	24
+4	30
+5	36
+0	6
+1	12
+2	18
+3	24
+4	30
+5	36
+-- the same with blockSize below the sort: the function gets the blocks of one row of the table, then the query
+0	1
+1	2
+2	3
+3	4
+4	5
+5	6
+0	1
+1	2
+2	3
+3	4
+4	5
+5	6
+-- the plan runs blockSerializedSize above the sort for the window
+{"version": 1, "result": "project_5", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_window_blocks", "columns": ["v"]},
+  {"id": "sort_2", "op": "sort", "input": "read_1", "by": ["v ASC"], "for_window": true},
+  {"id": "project_3", "op": "project", "input": "sort_2", "columns": ["blockSerializedSize(v) AS blockSerializedSize_1", "v"]},
+  {"id": "window_4", "op": "window", "input": "project_3", "order_by": ["v ASC"], "functions": ["sum(blockSerializedSize_1) AS sum_1"], "fan_out": true},
+  {"id": "project_5", "op": "project", "input": "window_4", "columns": ["v", "sum_1 AS s"]}]}
+-- the plan runs blockSize between the sort and the step of WITH FILL
+{"version": 1, "result": "project_6", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_window_blocks", "columns": ["v"]},
+  {"id": "project_2", "op": "project", "input": "read_1", "columns": ["materialize(v) AS v"]},
+  {"id": "sort_3", "op": "sort", "input": "project_2", "by": ["v DESC"]},
+  {"id": "project_4", "op": "project", "input": "sort_3", "columns": ["v", "blockSize() AS blockSize_1"]},
+  {"id": "fill_5", "op": "fill", "input": "project_4", "by": ["v DESC WITH FILL"]},
+  {"id": "project_6", "op": "project", "input": "fill_5", "columns": ["v", "blockSize_1 AS b"]}]}
+-- the rows of that document, then of the query: the sort returns blocks of 4 rows
+5	4
+4	4
+3	4
+2	4
+1	2
+0	2
+5	4
+4	4
+3	4
+2	4
+1	2
+0	2
+-- a runtime filter below blockSize would make smaller blocks, so the document cannot have it there
