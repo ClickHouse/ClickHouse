@@ -1,5 +1,6 @@
 #include <Storages/MergeTree/WhatIf/WhatIfProjectionEstimator.h>
 
+#include <Access/Common/AccessFlags.h>
 #include <Access/ContextAccess.h>
 #include <AggregateFunctions/AggregateFunctionFactory.h>
 #include <AggregateFunctions/IAggregateFunction.h>
@@ -16,7 +17,6 @@
 #include <Interpreters/sortBlock.h>
 #include <Processors/Executors/PullingPipelineExecutor.h>
 #include <Processors/IProcessor.h>
-#include <Processors/QueryPlan/Optimizations/projectionsCommon.h>
 #include <QueryPipeline/QueryPipeline.h>
 #include <QueryPipeline/SizeLimits.h>
 #include <Storages/MergeTree/AlterConversions.h>
@@ -893,17 +893,16 @@ bool planScan(
     const RangesInDataParts & baseline_parts,
     bool filters_on_offsets,
     UInt64 projection_scan_budget_rows,
-    const WhatIfScanBudget & budget,
     const Settings & query_settings)
 {
-    const UInt64 read_limit = query_settings[Setting::max_rows_to_read];
     UInt64 rows_to_scan = 0;
     for (const auto & part_with_ranges : baseline_parts)
     {
         rows_to_scan += part_with_ranges.data_part->rows_count;
         plan.marks_to_scan += part_with_ranges.data_part->index_granularity->getMarksCountWithoutFinal();
     }
-    plan.sample_step = samplingStep(rows_to_scan, plan.marks_to_scan, projection_scan_budget_rows, budget.rowsShare(read_limit));
+    plan.sample_step
+        = samplingStep(rows_to_scan, plan.marks_to_scan, projection_scan_budget_rows, query_settings[Setting::max_rows_to_read]);
 
     /// a sample's row offsets are not the part's, so an offset filter can't be applied to it
     if (plan.sample_step > 1 && filters_on_offsets)
@@ -922,9 +921,13 @@ bool planScan(
         plan.ranges.push_back(marksToScan(part_with_ranges.data_part, plan.sample_step));
         rows_planned += part_with_ranges.data_part->index_granularity->getRowsCountInRanges(plan.ranges.back());
     }
-    if (const UInt64 share = budget.rowsShare(read_limit); share != 0 && rows_planned > share)
+    if (const UInt64 read_limit = query_settings[Setting::max_rows_to_read]; read_limit != 0 && rows_planned > read_limit)
     {
-        result.empirical_unsupported_reason = budget.overShareReason(rows_planned, read_limit, "granules");
+        result.empirical_unsupported_reason = fmt::format(
+            "The estimate would read {} rows, over max_rows_to_read = {} (a sample keeps at least ~{} granules and one per part)",
+            rows_planned,
+            read_limit,
+            min_sampled_units);
         return false;
     }
     return true;
@@ -967,7 +970,6 @@ bool buildScenarios(
     const ScanPlan & plan,
     ReadFromMergeTree * read_step,
     const RangesInDataParts & baseline_parts,
-    WhatIfScanBudget & budget,
     const ContextPtr & context)
 {
     const auto & data = read_step->getMergeTreeData();
@@ -979,15 +981,8 @@ bool buildScenarios(
     /// check read limits by hand
     const SizeLimits read_limits(
         query_settings[Setting::max_rows_to_read], query_settings[Setting::max_bytes_to_read], query_settings[Setting::read_overflow_mode]);
-    UInt64 & total_rows_read = budget.rows_read;
-    UInt64 & total_bytes_read = budget.bytes_read;
-
-    if (budget.reachedLimit(read_limits.max_rows, read_limits.max_bytes))
-    {
-        result.empirical_unsupported_reason = "The statement already reached the read limit of the query "
-            "(max_rows_to_read / max_bytes_to_read), so the projection is not scanned";
-        return false;
-    }
+    UInt64 total_rows_read = 0;
+    UInt64 total_bytes_read = 0;
 
     for (auto & scenario : out.scenarios)
         scenario = std::make_shared<HypotheticalProjection>(projection.clone());
@@ -1162,10 +1157,11 @@ void setVerdict(
             return parent_marks;
         return marks > deferred->above ? deferred->marks_after : deferred->marks_before;
     };
-    /// the rule of the optimizer against the base table, where a served ORDER BY or aggregated rows win a tie
+    /// the rule against the base table: fewer marks, or the same marks and a served ORDER BY or aggregated rows
     auto beats_base = [&](UInt64 marks)
     {
-        return QueryPlanOptimizations::projectionBeatsParent(marks, base_marks(marks), outcome.serves_order || aggregated);
+        const UInt64 base = base_marks(marks);
+        return marks < base || (marks == base && (outcome.serves_order || aggregated));
     };
     if (chosen_in == weighed && outcome.forced)
     {
@@ -1251,13 +1247,12 @@ bool tryEstimateProjection(
     ReadFromMergeTree * read_step,
     const RangesInDataParts & baseline_parts,
     UInt64 projection_scan_budget_rows,
-    WhatIfScanBudget & budget,
     const WeighHypotheticalProjection & weigh)
 {
     /// the scan obeys the read limits of the scope that reads the table
     const auto context = read_step->getContext();
     ScanPlan plan;
-    if (!planScan(result, plan, baseline_parts, filters_on_offsets, projection_scan_budget_rows, budget, context->getSettingsRef()))
+    if (!planScan(result, plan, baseline_parts, filters_on_offsets, projection_scan_budget_rows, context->getSettingsRef()))
         return false;
     /// the groups of a sample do not scale to the groups of the part
     if (projection.type == ProjectionDescription::Type::Aggregate && plan.sample_step > 1)
@@ -1266,15 +1261,10 @@ bool tryEstimateProjection(
                                               "cannot show the number of groups of a part (see projection_scan_budget_rows)";
         return false;
     }
-    if (budget.count_only)
-    {
-        ++budget.scans;
-        return false;
-    }
 
     Stopwatch watch;
     Scenarios built;
-    if (!buildScenarios(result, built, projection, plan, read_step, baseline_parts, budget, context))
+    if (!buildScenarios(result, built, projection, plan, read_step, baseline_parts, context))
         return false;
 
     const size_t weighed = built.layouts_differ ? 1 + built.layouts : 1;
@@ -1350,6 +1340,37 @@ bool tryEstimateProjection(
 
 }
 
+std::optional<ProjectionDescription> refreshHypotheticalProjection(
+    const HypotheticalObjectStore::ProjectionEntry & hypothetical,
+    const MergeTreeData & data,
+    const StorageMetadataPtr & metadata,
+    const ContextPtr & context,
+    String & reason)
+{
+    if (!hypothetical.projection.required_columns.empty())
+        context->checkAccess(
+            AccessType::SELECT,
+            data.getStorageID(),
+            metadata->getColumns().getColumnNamesForSelectAccessCheck(hypothetical.projection.required_columns, context, data.getStorageID()));
+    context->checkAccess(AccessType::ALTER_ADD_PROJECTION, data.getStorageID());
+
+    /// the binding does not cover names, and the parts of a real projection would be read with this definition
+    if (metadata->projections.has(hypothetical.projection.name))
+    {
+        reason = "Hypothetical projection can no longer be added to this table: projection with this name already exists. "
+                 "Drop the real projection or use another name";
+        return std::nullopt;
+    }
+
+    const auto change = hypothetical.binding.changeIn(*metadata, context, data.getStorageID());
+    if (!change.empty())
+    {
+        reason = "Hypothetical projection no longer matches the table: " + change + ". Run CREATE HYPOTHETICAL PROJECTION again";
+        return std::nullopt;
+    }
+    return hypothetical.projection.clone();
+}
+
 WhatIfCandidateResult evaluateProjection(
     const HypotheticalObjectStore::ProjectionEntry & hypothetical,
     ReadFromMergeTree * read_step,
@@ -1357,7 +1378,6 @@ WhatIfCandidateResult evaluateProjection(
     const RangesInDataParts & baseline_parts,
     const WhatIfSettings & settings,
     const WeighHypotheticalProjection & weigh,
-    WhatIfScanBudget & budget,
     ContextPtr context)
 {
     const auto & data = read_step->getMergeTreeData();
@@ -1370,7 +1390,7 @@ WhatIfCandidateResult evaluateProjection(
     result.total_parts = data.getActivePartsCount();
     result.total_marks = data.getTotalMarksCount();
 
-    /// a projection-served read carries that projection's metadata
+    /// before the refresh: a projection-served read carries that projection's metadata
     if (analysis.readFromProjection() && !baseline_parts.empty())
     {
         result.not_applicable_reason = "The query is already served from projection '" + baseline_parts.front().data_part->name
@@ -1379,8 +1399,10 @@ WhatIfCandidateResult evaluateProjection(
     }
 
     auto metadata = read_step->getStorageMetadata();
-    const auto & projection = hypothetical.projection;
-    const bool aggregate = projection.type == ProjectionDescription::Type::Aggregate;
+    auto projection = refreshHypotheticalProjection(hypothetical, data, metadata, context, result.not_applicable_reason);
+    if (!projection)
+        return result;
+    const bool aggregate = projection->type == ProjectionDescription::Type::Aggregate;
 
     /// Same as for indexes: building the projection reads every row, including the rows a row policy hides
     if (getEffectiveRowPolicyFilter(data, context))
@@ -1395,7 +1417,7 @@ WhatIfCandidateResult evaluateProjection(
         return result;
     }
 
-    if (!projection.metadata->getSecondaryIndices().empty())
+    if (!projection->metadata->getSecondaryIndices().empty())
     {
         result.not_applicable_reason = "EXPLAIN WHATIF does not estimate projections with their own skip indexes yet";
         return result;
@@ -1404,7 +1426,7 @@ WhatIfCandidateResult evaluateProjection(
     /// the optimization of aggregate projections matches the aggregation of the query, not the columns that the query reads
     for (const auto & column_name : aggregate ? Names{} : read_step->getAllColumnNames())
     {
-        if (!projection.providesColumn(column_name, metadata->getColumns()))
+        if (!projection->sample_block.findColumnOrSubcolumnByName(column_name) && !projection->metadata->virtuals.has(column_name))
         {
             result.not_applicable_reason = fmt::format(
                 "Projection does not contain column {} required by the query, so it could only filter the base table's "
@@ -1414,7 +1436,7 @@ WhatIfCandidateResult evaluateProjection(
         }
     }
 
-    const auto & proj_key = projection.metadata->getSortingKey();
+    const auto & proj_key = projection->metadata->getSortingKey();
     if (proj_key.column_names.empty())
     {
         result.not_applicable_reason = aggregate
@@ -1435,7 +1457,7 @@ WhatIfCandidateResult evaluateProjection(
             return result;
         }
         /// the key of an aggregate projection is over its own `GROUP BY` columns
-        const auto & stored = aggregate ? projection.metadata : metadata;
+        const auto & stored = aggregate ? projection->metadata : metadata;
         if (!stored->getColumns().hasColumnOrSubcolumn(GetColumnsOptions::AllPhysical, required))
         {
             result.not_applicable_reason = fmt::format(
@@ -1446,7 +1468,7 @@ WhatIfCandidateResult evaluateProjection(
     }
 
     /// the writer builds these only on merge, so fresh parts have none
-    if (projection.with_block_number)
+    if (projection->with_block_number)
     {
         result.not_applicable_reason = fmt::format(
             "Projection stores {}, so it is built only when a part is merged, which EXPLAIN WHATIF does not estimate yet",
@@ -1461,10 +1483,10 @@ WhatIfCandidateResult evaluateProjection(
         const auto predicate_dag = std::make_shared<ActionsDAGWithInversionPushDown>(
             filter_dag->getOutputs().front(), context, /* boolean_context */ true);
         const bool skip_folding = !context->getSettingsRef()[Setting::use_constant_folding_in_index_analysis];
-        const auto & proj_columns = projection.metadata->getColumns();
-        if (!projection.with_parent_part_offset && !proj_columns.has("_part_offset"))
+        const auto & proj_columns = projection->metadata->getColumns();
+        if (!projection->with_parent_part_offset && !proj_columns.has("_part_offset"))
         {
-            const auto & proj_metadata = projection.metadata;
+            const auto & proj_metadata = projection->metadata;
             filters_on_offsets
                 = (!proj_columns.has("_part")
                    && MergeTreeDataSelectExecutor::buildKeyConditionFromPartOffset(predicate_dag, proj_metadata, skip_folding, context))
@@ -1479,7 +1501,7 @@ WhatIfCandidateResult evaluateProjection(
         : read_settings[Setting::prefer_optimize_projection] ? "prefer_optimize_projection" : "";
 
     /// with no parts, the optimizer still rejects a projection that the query cannot use, and WHATIF reads no data
-    auto probe = std::make_shared<HypotheticalProjection>(projection.clone());
+    auto probe = std::make_shared<HypotheticalProjection>(projection->clone());
     weigh(probe);
 
     /// neither the baseline nor the read of the optimizer has parts: the optimizer finds no projection parts to read, whatever the settings
@@ -1509,9 +1531,8 @@ WhatIfCandidateResult evaluateProjection(
         /// the optimizer weighs a projection on its own read: an exact count and deferred skip indexes remove parts only from the baseline
         const auto & parts_to_scan = probe->outcome.parent_read;
         if (tryEstimateProjection(
-                result, projection, filters_on_offsets, relaxing_setting, read_step, parts_to_scan,
-                settings.projection_scan_budget_rows, budget, weigh)
-            || budget.count_only)
+                result, *projection, filters_on_offsets, relaxing_setting, read_step, parts_to_scan,
+                settings.projection_scan_budget_rows, weigh))
             return result;
         result.empirical_status = WhatIfCandidateResult::Unsupported;
     }

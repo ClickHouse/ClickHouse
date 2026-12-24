@@ -300,7 +300,6 @@ private:
     std::optional<String> connection_name;
 
     bool round_robin;
-    bool comparison_mode = false;
     /// Empty in the closed-loop mode. Otherwise the arrival rates (queries per second) to run one after another.
     std::vector<double> arrival_rates;
     UInt64 seed;
@@ -575,10 +574,6 @@ private:
             std::lock_guard lock(queries_per_connection_mutex);
             queries_per_connection.resize(connections.size(), 0);
         }
-
-        /// Student's T-test compares exactly two distributions, so enable the comparison
-        /// report only for two non-round-robin endpoints.
-        comparison_mode = !round_robin && connections.size() == 2;
     }
 
     void readQueries()
@@ -1279,8 +1274,7 @@ private:
         total_stats[info_index]->add(duration, progress.read_rows, progress.read_bytes, info.rows, info.bytes, cpu_seconds);
         if (per_query)
             per_query_stats[task.query_index]->add(duration, progress.read_rows, progress.read_bytes, info.rows, info.bytes, cpu_seconds);
-        if (comparison_mode)
-            t_test.add(info_index, duration);
+        t_test.add(info_index, duration);
     }
 
     void addFailedQueryCPU(
@@ -1360,11 +1354,7 @@ private:
             if (0 == info->finished_queries)
             {
                 if (arrival_rates.empty())
-                {
-                    if (comparison_mode)
-                        return;
-                    continue;
-                }
+                    return;
                 if (!info->errors && info->cpu_queries == 0)
                     continue;
             }
@@ -1421,8 +1411,6 @@ private:
             log << percent << "%\t\t";
             for (const auto & info : infos)
             {
-                if (0 == info->finished_queries)
-                    continue;
                 log << fmt::format("{:.3f}", info->sampler.quantileNearest(percent / 100.0)) << " sec.\t";
             }
             log << "\n";
@@ -1436,8 +1424,7 @@ private:
         print_percentile(99.9);
         print_percentile(99.99);
 
-        if (comparison_mode)
-            log << "\n" << t_test.compareAndReport(confidence).second << "\n";
+        log << "\n" << t_test.compareAndReport(confidence).second << "\n";
 
         log.next();
     }

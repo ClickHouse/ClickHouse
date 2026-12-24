@@ -44,7 +44,6 @@ struct StreamSettings
 {
     bool subscribe_for_updates = true;
     bool unordered = false;
-    bool tail = false;
     CursorTreeNodePtr cursor;
     WatermarkSettingsPtr watermark;
     WindowSettingsPtr window;

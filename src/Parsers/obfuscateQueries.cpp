@@ -136,7 +136,7 @@ const UnorderedSetWithMemoryTracking<std::string> & getObfuscateKeywords()
 
 /// The list of nouns collected from here: http://www.desiquintans.com/nounlist, Public domain.
 /// Removed nouns with spaces, words with non-ascii chars and keywords
-const char nouns[][18]
+std::initializer_list<std::string_view> nouns
 {
 "aardvark", "abacus", "abbey", "abbreviation", "abdomen", "ability", "abnormality", "abolishment", "abortion",
 "abrogation", "absence", "abundance", "abuse", "academics", "academy", "accelerant", "accelerator", "accent", "acceptance",
@@ -687,7 +687,7 @@ const char nouns[][18]
 std::string_view obfuscateWord(std::string_view src, WordMap & obfuscate_map, WordSet & used_nouns, SipHash hash_func)
 {
     /// Prevent using too many nouns
-    if (obfuscate_map.size() * 2 > std::size(nouns))
+    if (obfuscate_map.size() * 2 > nouns.size())
         throw Exception(ErrorCodes::TOO_MANY_TEMPORARY_COLUMNS, "Too many unique identifiers in queries");
 
     std::string_view & mapped = obfuscate_map[src];
@@ -695,13 +695,13 @@ std::string_view obfuscateWord(std::string_view src, WordMap & obfuscate_map, Wo
         return mapped;
 
     hash_func.update(src.data(), src.size());
-    std::string_view noun = nouns[hash_func.get64() % std::size(nouns)];
+    std::string_view noun = nouns.begin()[hash_func.get64() % nouns.size()];
 
     /// Prevent collisions
     while (!used_nouns.insert(noun).second)
     {
         hash_func.update('\0');
-        noun = nouns[hash_func.get64() % std::size(nouns)];
+        noun = nouns.begin()[hash_func.get64() % nouns.size()];
     }
 
     mapped = noun;
@@ -785,7 +785,7 @@ void obfuscateLiteral(
     const char * src_end = src_pos + src.size();
 
     /// Preserve hex (0x/0X) and binary (0b/0B) number prefixes and structure.
-    if (src_end - src_pos >= 2
+    if (src_pos + 2 <= src_end
         && src_pos[0] == '0'
         && (src_pos[1] == 'x' || src_pos[1] == 'X' || src_pos[1] == 'b' || src_pos[1] == 'B'))
     {
@@ -866,7 +866,7 @@ void obfuscateLiteral(
     while (src_pos < src_end)
     {
         /// UUID: xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx (8-4-4-4-12 hex digits with dashes).
-        if (src_end - src_pos >= 36
+        if (src_pos + 36 <= src_end
             && isHexRange(src_pos, src_pos + 8)
             && src_pos[8] == '-'
             && isHexRange(src_pos + 9, src_pos + 13)
@@ -902,7 +902,7 @@ void obfuscateLiteral(
             src_pos += 36;
         }
         /// Date
-        else if (static_cast<size_t>(src_end - src_pos) >= strlen("0000-00-00")
+        else if (src_pos + strlen("0000-00-00") <= src_end
             && isNumericASCII(src_pos[0])
             && isNumericASCII(src_pos[1])
             && isNumericASCII(src_pos[2])
@@ -929,7 +929,7 @@ void obfuscateLiteral(
             src_pos += strlen("0000-00-00");
 
             /// DateTime
-            if (static_cast<size_t>(src_end - src_pos) >= strlen(" 00:00:00")
+            if (src_pos + strlen(" 00:00:00") <= src_end
                 && isNumericASCII(src_pos[1])
                 && isNumericASCII(src_pos[2])
                 && src_pos[3] == ':'
@@ -1071,7 +1071,7 @@ void obfuscateLiteral(
         }
         else if (src_pos + 1 < src_end
             && (src_pos[0] == 'e' || src_pos[0] == 'E')
-            && (isNumericASCII(src_pos[1]) || (src_pos[1] == '-' && src_end - src_pos > 2 && isNumericASCII(src_pos[2]))))
+            && (isNumericASCII(src_pos[1]) || (src_pos[1] == '-' && src_pos + 2 < src_end && isNumericASCII(src_pos[2]))))
         {
             /// Something like an exponent of floating point number. Keep it as is.
             /// But if it looks like a large number, overflow it into 16 bit.

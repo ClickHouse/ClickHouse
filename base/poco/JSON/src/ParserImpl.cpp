@@ -18,10 +18,12 @@
 #include "Poco/Token.h"
 #include "Poco/UTF8Encoding.h"
 #include "Poco/String.h"
+#include "Poco/StreamCopier.h"
 #undef min
 #undef max
 #include <limits>
 #include <clocale>
+#include <istream>
 #include "pdjson.h"
 
 
@@ -91,6 +93,14 @@ Dynamic::Var ParserImpl::parseImpl(const std::string& json)
 	else handle(json);
 
 	return asVarImpl();
+}
+
+
+Dynamic::Var ParserImpl::parseImpl(std::istream& in)
+{
+	std::ostringstream os;
+	StreamCopier::copyStream(in, os);
+	return parseImpl(os.str());
 }
 
 

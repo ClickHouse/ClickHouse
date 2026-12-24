@@ -3,7 +3,7 @@
 #include <Common/Exception.h>
 #include <Common/tests/gtest_global_context.h>
 #include <Core/Block.h>
-#include <Core/QueryPlanProtocolDefines.h>
+#include <Core/ProtocolDefines.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/VarInt.h>

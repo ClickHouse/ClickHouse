@@ -21,17 +21,13 @@ class ColumnObject final : public COWHelper<IColumnHelper<ColumnObject>, ColumnO
 public:
     struct Statistics
     {
-        using SharedDataPathsStatistics = UnorderedMapWithMemoryTracking<String, size_t, StringHashForHeterogeneousLookup, StringHashForHeterogeneousLookup::transparent_key_equal>;
-
-        /// The limit of `shared_data_paths_statistics` when nothing sets one.
-        static constexpr size_t DEFAULT_MAX_SHARED_DATA_PATHS = 10000;
-
         /// Statistics for dynamic paths: (path) -> (total number of not-null values).
         UnorderedMapWithMemoryTracking<String, size_t> dynamic_paths_statistics;
-        /// Statistics for the most frequent paths in shared data: (path) -> (total number of not-null values).
-        SharedDataPathsStatistics shared_data_paths_statistics;
-        /// The limit on the number of paths in `shared_data_paths_statistics` these statistics were built under.
-        size_t max_shared_data_paths = DEFAULT_MAX_SHARED_DATA_PATHS;
+        /// Statistics for paths in shared data: (path) -> (total number of not-null values).
+        /// We don't store statistics for all paths in shared data but only for some subset of them
+        /// (is 10000 a good limit? It should not be expensive to store 10000 paths per part)
+        static const size_t MAX_SHARED_DATA_STATISTICS_SIZE = 10000;
+        UnorderedMapWithMemoryTracking<String, size_t, StringHashForHeterogeneousLookup, StringHashForHeterogeneousLookup::transparent_key_equal> shared_data_paths_statistics;
     };
 
     using StatisticsPtr = std::shared_ptr<const Statistics>;
@@ -64,8 +60,7 @@ private:
         size_t max_dynamic_paths_upper_bound_,
         size_t global_max_dynamic_paths_,
         size_t max_dynamic_types_,
-        const StatisticsPtr & statistics_ = {},
-        UInt64 dynamic_structure_id_ = 0);
+        const StatisticsPtr & statistics_ = {});
 
     ColumnObject(const ColumnObject & other);
 
@@ -86,8 +81,7 @@ public:
         size_t max_dynamic_paths_upper_bound_,
         size_t global_max_dynamic_paths_,
         size_t max_dynamic_types_,
-        const StatisticsPtr & statistics_ = {},
-        UInt64 dynamic_structure_id_ = 0);
+        const StatisticsPtr & statistics_ = {});
 
     static MutablePtr create(
         UnorderedMapWithMemoryTracking<String, MutableColumnPtr> typed_paths_,
@@ -97,8 +91,7 @@ public:
         size_t max_dynamic_paths_upper_bound_,
         size_t global_max_dynamic_paths_,
         size_t max_dynamic_types_,
-        const StatisticsPtr & statistics_ = {},
-        UInt64 dynamic_structure_id_ = 0);
+        const StatisticsPtr & statistics_ = {});
 
     static MutablePtr create(UnorderedMapWithMemoryTracking<String, MutableColumnPtr> typed_paths_, size_t max_dynamic_paths_, size_t max_dynamic_types_);
 
@@ -219,10 +212,6 @@ public:
     void chooseDynamicStructureForMerge(const VectorWithMemoryTracking<ColumnPtr> & source_columns, std::optional<size_t> max_dynamic_subcolumns) override;
     void fixDynamicStructure() override;
 
-    /// Non-zero if the dynamic structure is fixed: dynamic paths cannot be added or removed while the column has data.
-    /// Copies and clones keep the id, so columns with the same id have the same set of dynamic paths.
-    UInt64 getDynamicStructureId() const { return dynamic_structure_id; }
-
     const PathToColumnMap & getTypedPaths() const { return typed_paths; }
     PathToColumnMap & getTypedPaths() { return typed_paths; }
 
@@ -240,12 +229,9 @@ public:
     const SetWithMemoryTracking<std::string_view> & getSortedDynamicPaths() const { return sorted_dynamic_paths; }
 
     const StatisticsPtr & getStatistics() const { return statistics; }
-    /// Calculated statistics keep at most `max_shared_data_paths` shared data paths, `DEFAULT_MAX_SHARED_DATA_PATHS` if not set.
-    StatisticsPtr getOrCalculateStatistics(std::optional<size_t> max_shared_data_paths = {}) const;
-    /// Whether the statistics have shared data paths, without calculating them.
-    bool hasSharedDataPathsStatistics() const;
+    StatisticsPtr getOrCalculateStatistics() const;
     bool hasStatistics() const override { return true; }
-    void takeOrCalculateStatisticsFrom(const VectorWithMemoryTracking<ColumnPtr> & source_columns, const CalculateStatisticsSettings & settings) override;
+    void takeOrCalculateStatisticsFrom(const VectorWithMemoryTracking<ColumnPtr> & source_columns) override;
 
     const ColumnPtr & getSharedDataPtr() const { return shared_data; }
     ColumnPtr & getSharedDataPtr() { return shared_data; }
@@ -402,41 +388,8 @@ public:
     };
 
 private:
-    using SortedDynamicPathColumns = VectorWithMemoryTracking<std::pair<std::string_view, ColumnDynamic *>>;
 
-    /// Correspondence between the dynamic paths of a source column and of this column, both with fixed dynamic structure.
-    /// Holds positions in `sorted_dynamic_path_columns`, so it depends only on the two dynamic structures.
-    struct InsertFromMapping
-    {
-        /// Pairs (source position, our position) of the common dynamic paths.
-        VectorWithMemoryTracking<std::pair<size_t, size_t>> common_dynamic_paths;
-        /// Positions of the source dynamic paths we don't have, they go to our shared data.
-        VectorWithMemoryTracking<size_t> src_dynamic_paths_for_shared_data;
-        /// Positions of our dynamic paths the source doesn't have.
-        VectorWithMemoryTracking<size_t> dynamic_paths_missing_in_src;
-
-        [[nodiscard]] bool sameDynamicPaths() const { return src_dynamic_paths_for_shared_data.empty() && dynamic_paths_missing_in_src.empty(); }
-        bool operator==(const InsertFromMapping &) const = default;
-    };
-
-    const InsertFromMapping & getInsertFromMapping(const ColumnObject & src_object_column);
-    InsertFromMapping buildInsertFromMapping(const ColumnObject & src_object_column) const;
-    /// Inserts dynamic paths and shared data when both columns have fixed dynamic structure.
-    void insertDynamicPathsAndSharedDataFromFixedStructure(const ColumnObject & src_object_column, size_t start, size_t length);
-
-    void unfixDynamicStructure();
-    void rebuildSortedDynamicPathColumns();
-
-    /// `src_dynamic_paths_for_shared_data` - sorted source dynamic paths that go to our shared data, indexable, elements are
-    /// pairs (path, column). `for_each_dynamic_path_to_fill` - calls its argument for each our dynamic path that may still
-    /// lack the inserted rows and must be filled with defaults.
-    template <typename SrcDynamicPathsForSharedData, typename ForEachDynamicPathToFill>
-    void insertFromSharedDataAndFillRemainingDynamicPaths(
-        const ColumnObject & src_object_column,
-        const SrcDynamicPathsForSharedData & src_dynamic_paths_for_shared_data,
-        ForEachDynamicPathToFill && for_each_dynamic_path_to_fill,
-        size_t start,
-        size_t length);
+    void insertFromSharedDataAndFillRemainingDynamicPaths(const ColumnObject & src_object_column, VectorWithMemoryTracking<std::string_view> && src_dynamic_paths_for_shared_data, size_t start, size_t length);
     void serializePathAndValueIntoArena(Arena & arena, const char *& begin, std::string_view path, std::string_view value, std::string_view & res) const;
     void serializeDynamicPathsAndSharedDataIntoArena(size_t n, Arena & arena, const char *& begin, std::string_view & res) const;
     void deserializeDynamicPathsAndSharedDataFromArena(ReadBuffer & in);
@@ -487,13 +440,6 @@ private:
     /// Statistics on the number of non-null values for each dynamic path and for some shared data paths in the MergeTree data part.
     /// Calculated during serializing of data part in MergeTree. Used to determine the set of dynamic paths for the merged part.
     StatisticsPtr statistics;
-
-    /// See `getDynamicStructureId`. If it's non-zero, max_dynamic_paths == dynamic_paths.size().
-    UInt64 dynamic_structure_id = 0;
-    /// Dynamic paths and their columns in sorted order. Filled only while the dynamic structure is fixed.
-    SortedDynamicPathColumns sorted_dynamic_path_columns;
-    /// Mappings for inserts while both columns have fixed dynamic structure: (source dynamic structure id) -> mapping.
-    UnorderedMapWithMemoryTracking<UInt64, InsertFromMapping> insert_from_mappings;
 };
 
 }

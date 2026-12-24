@@ -68,8 +68,7 @@ DeduplicationHash DeduplicationHash::createUnifiedHash(UInt128 hash, std::string
 
 std::string DeduplicationHash::getBlockId() const
 {
-    /// The halves in numeric order, so that a block id does not depend on the byte order.
-    return fmt::format("{}_{}_{}", partition_id, hash.items[UInt128::_impl::little(0)], hash.items[UInt128::_impl::little(1)]);
+    return fmt::format("{}_{}_{}", partition_id, hash.items[0], hash.items[1]);
 }
 
 
@@ -122,7 +121,7 @@ std::vector<std::string> getDeduplicationBlockIds(const std::vector<Deduplicatio
 }
 
 
-std::vector<std::string> getDeduplicationPaths(const std::string & storage_path, const std::vector<DeduplicationHash> & deduplication_hashes)
+std::vector<std::string> getDeduplicationPaths(std::string storage_path, const std::vector<DeduplicationHash> & deduplication_hashes)
 {
     std::vector<std::string> result;
     result.reserve(deduplication_hashes.size());
@@ -469,7 +468,7 @@ DeduplicationHash DeduplicationInfo::getBlockUnifiedHash(size_t offset, const st
     else
     {
         auto data_hash = getDataHash(offset);
-        extension = fmt::format("{}_{}", data_hash.items[UInt128::_impl::little(0)], data_hash.items[UInt128::_impl::little(1)]);
+        extension = fmt::format("{}_{}", data_hash.items[0], data_hash.items[1]);
     }
 
     // for other token sources addition parts are appended

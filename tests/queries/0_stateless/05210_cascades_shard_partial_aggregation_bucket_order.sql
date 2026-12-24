@@ -14,13 +14,10 @@ SET explain_query_plan_default = 'legacy';
 SET max_rows_to_group_by = 0;
 
 DROP TABLE IF EXISTS t_cascades_bucket_order;
--- The shards plan with the default cost model: a cost config of the query does not reach them. The key is a
--- string of 320 characters, so the read is large for the cost model with few rows to aggregate. The split of
--- the aggregation starts to win between 50000 and 60000 rows, so 200000 rows give it a large margin.
-CREATE TABLE t_cascades_bucket_order (k String, v UInt64) ENGINE = MergeTree ORDER BY tuple()
+CREATE TABLE t_cascades_bucket_order (k UInt64, v UInt64) ENGINE = MergeTree ORDER BY tuple()
     SETTINGS index_granularity = 256, auto_statistics_types = 'uniq';
 -- The statistics of the inserted part give the planner the group count (see `use_statistics` below).
-INSERT INTO t_cascades_bucket_order SELECT leftPad(toString(number % 2000), 320, '0'), number FROM numbers(200000)
+INSERT INTO t_cascades_bucket_order SELECT number % 2000, number FROM numbers(200000)
     SETTINGS materialize_statistics_on_insert = 1;
 
 SET make_distributed_plan = 1;
@@ -102,8 +99,8 @@ SELECT k, sum(v) FROM remote('127.0.0.{2,3}', currentDatabase(), t_cascades_buck
 -- sums complete. Both shards read the same table, hence twice the sum of the inserted values.
 SELECT count(), sum(s) = 2 * (SELECT sum(number) FROM numbers(200000))
     FROM (SELECT k, sum(v) AS s FROM remote('127.0.0.{2,3}', currentDatabase(), t_cascades_bucket_order) GROUP BY k);
-SELECT toUInt64(k), sum(v) FROM remote('127.0.0.{2,3}', currentDatabase(), t_cascades_bucket_order) GROUP BY k HAVING toUInt64(k) = 7;
-SELECT toUInt64(k), sum(v) FROM remote('127.0.0.{2,3}', currentDatabase(), t_cascades_bucket_order) GROUP BY k HAVING toUInt64(k) = 7
+SELECT k, sum(v) FROM remote('127.0.0.{2,3}', currentDatabase(), t_cascades_bucket_order) GROUP BY k HAVING k = 7;
+SELECT k, sum(v) FROM remote('127.0.0.{2,3}', currentDatabase(), t_cascades_bucket_order) GROUP BY k HAVING k = 7
     SETTINGS make_distributed_plan = 0, enable_cascades_optimizer = 0;
 
 DROP TABLE t_cascades_bucket_order;

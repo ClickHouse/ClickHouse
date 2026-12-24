@@ -8,7 +8,6 @@ from pathlib import Path
 
 from ci.defs.job_configs import JobConfigs
 from ci.jobs.scripts.clickhouse_version import CHVersion
-from ci.jobs.scripts.find_tests import Targeting
 from ci.jobs.scripts.settings_history import (
     SETTINGS_DECLARATION_FILES,
     parse_declaration_changes,
@@ -47,8 +46,6 @@ def new_stateless_test_files(statuses):
 # chain it has instead of failing the whole hook.
 MASTER_TRACK_COMMITS = 50
 MASTER_TRACK_MAX_PAGES = 10
-# How many ancestors of a merge queue commit to record; `THINLTO_CACHE_ANCESTORS` in build_clickhouse.py reads as many.
-THINLTO_CACHE_COMMITS = 10
 
 
 def _list_master_commits_page(anchor_sha):
@@ -297,15 +294,6 @@ if __name__ == "__main__":
             new_stateless_test_files(GH.get_changed_file_statuses()),
         )
 
-    # The merge-queue stateless targeted check also reruns the tests `master`
-    # added or changed after the PR's last CI run that no coverage export has
-    # recorded yet. Computed here, because only this job has the commit history.
-    # Fail-close: that job requires this key.
-    if info.is_merge_queue_event:
-        info.store_kv_data(
-            "merge_queue_master_tests", Targeting.get_merge_queue_master_tests()
-        )
-
     # For the settings-history style check (check_style.py): when a settings declaration file
     # changed in a PR or merge-queue run, record which history records and declarations the
     # change touches. On success only setting names and versions are stored (never the raw
@@ -355,15 +343,6 @@ if __name__ == "__main__":
             commits.pop(0)
 
         info.store_kv_data("master_track_commits_sha", commits)
-
-    if info.is_merge_queue_event:
-        # Read by `download_thinlto_cache` in build_clickhouse.py: the queue entries ahead of this one, then master.
-        info.store_kv_data(
-            "thinlto_cache_commits_sha",
-            Shell.get_output(
-                f"git rev-list --first-parent --max-count={THINLTO_CACHE_COMMITS} {info.sha}^1", verbose=True
-            ).split(),
-        )
 
     if info.pr_number > 0:
         # Store how many lines of product code the PR changes: `filter_job.py` skips

@@ -282,18 +282,7 @@ def test_valid_for_replicated_mixed_timezone(started_cluster):
         node3.query("SYSTEM RELOAD CONFIG")
 
 
-@pytest.fixture
-def restore_zookeeper(started_cluster):
-    yield
-    # This also runs if the test fails halfway: otherwise the tests after it are left
-    # without ZooKeeper and fail as well.
-    cluster.start_zookeeper_nodes(["zoo1", "zoo2", "zoo3"])
-    cluster.wait_zookeeper_nodes_to_start(["zoo1", "zoo2", "zoo3"])
-    reset_zookeeper_config((node1, node2), default_zk_config)
-    node1.query("DROP USER IF EXISTS u1, u2, u3")
-
-
-def test_reload_zookeeper(started_cluster, restore_zookeeper):
+def test_reload_zookeeper(started_cluster):
     node1.query("CREATE USER u1")
     assert_eq_with_retry(
         node2, "SELECT name FROM system.users WHERE name ='u1'", "u1\n"
@@ -371,7 +360,11 @@ def test_reload_zookeeper(started_cluster, restore_zookeeper):
         len(active_zk_connections) == 1
     ), "Total connections to ZooKeeper not equal to 1, {}".format(active_zk_connections)
 
-    # The test state is restored by the `restore_zookeeper` fixture.
+    # Restore the test state
+    node1.query("DROP USER u1, u2, u3")
+    cluster.start_zookeeper_nodes(["zoo1", "zoo2", "zoo3"])
+    cluster.wait_zookeeper_nodes_to_start(["zoo1", "zoo2", "zoo3"])
+    reset_zookeeper_config((node1, node2), default_zk_config)
 
 
 # Stress parameters for the UNKNOWN_ROLE race regression test below.
@@ -459,17 +452,16 @@ churn() {
 # variable" before the loop even starts.
 victim() {
     local w=$1
-    local role="race_role_$w"
     local name="race_$w" out
     while [ "$(date +%s)" -lt "$END" ] && [ ! -e "$FOUND" ]; do
         if out=$($CLIENT --multiquery -q "
             DROP SETTINGS PROFILE IF EXISTS $name;
             DROP QUOTA IF EXISTS $name;
             DROP USER IF EXISTS $name;
-            DROP ROLE IF EXISTS $role;
+            DROP ROLE IF EXISTS $name;
             CREATE SETTINGS PROFILE $name SETTINGS max_execution_time=60;
-            CREATE ROLE $role SETTINGS PROFILE $name;
-            CREATE USER $name IDENTIFIED BY 'p' DEFAULT ROLE $role;
+            CREATE ROLE $name SETTINGS PROFILE $name;
+            CREATE USER $name IDENTIFIED BY 'p' DEFAULT ROLE $name;
             CREATE QUOTA $name KEYED BY user_name FOR INTERVAL 1 hour NO LIMITS TO $name;
         " 2>&1); then
             continue
@@ -520,7 +512,7 @@ def _race_cleanup(node):
         stmts += [
             f"DROP QUOTA IF EXISTS race_{w + 1}",
             f"DROP USER IF EXISTS race_{w + 1}",
-            f"DROP ROLE IF EXISTS race_role_{w + 1}",
+            f"DROP ROLE IF EXISTS race_{w + 1}",
             f"DROP SETTINGS PROFILE IF EXISTS race_{w + 1}",
         ]
     node.query(";\n".join(stmts))

@@ -1,7 +1,6 @@
 #include <Storages/MergeTree/UniqueKey/UniqueKeyDenseIndexOps.h>
 
 #include <Core/Settings.h>
-#include <IO/copyData.h>
 #include <Interpreters/Context.h>
 #include <Parsers/ASTSelectQuery.h>
 #include <Processors/Executors/PullingPipelineExecutor.h>
@@ -24,6 +23,7 @@
 #include <Common/logger_useful.h>
 
 #if USE_ROCKSDB
+#include <rocksdb/status.h>
 #include <rocksdb/table_properties.h>
 #endif
 
@@ -63,17 +63,16 @@ namespace
 /// Outcome of validating an existing `unique_key_index.sst`.
 enum class DenseIndexSSTStatus
 {
-    Valid,      /// opens, entry count matches the part → trust it
-    Corrupt,    /// damage found by the open, or a stale index → remove + rebuild
+    Valid,      /// opens, checksums verify, entry count matches the part → trust it
+    Corrupt,    /// damage that survives the size check (bad block / stale index) → remove + rebuild
     Transient,  /// could not determine (I/O error / exception) → leave file, fail the load
 };
 
 /// Validate an existing `unique_key_index.sst`. Presence is not trust.
 /// A missing or wrongly-sized file never reaches here: the SST is recorded in
 /// `checksums.txt`, so `checkConsistencyBase` rejects the part first. What is
-/// left for this function is damage that keeps the size intact, or a stale index.
-/// The open verifies the footer, index and properties blocks. A damaged data block
-/// fails the INSERT or merge that reads it; a damaged bloom filter only costs reads.
+/// left for this function is damage that keeps the size intact - flipped bytes
+/// inside a block, or a stale index that still checksum-verifies.
 /// `num_entries == rows_count` holds because `SSTIndexWriter` does one `Put` per
 /// row and rejects Nullable UK columns, so an entry-count mismatch flags exactly
 /// that stale case.
@@ -84,7 +83,15 @@ DenseIndexSSTStatus classifyDenseIndexSST(const DataPartStoragePtr & storage, UI
     {
         auto reader = openSSTReaderFromStorage(storage, SSTIndexWriter::FILE_NAME);
 
-        /// Table properties are read during `Open`.
+        auto verify_status = reader->verifyChecksum();
+        if (!verify_status.ok())
+        {
+            reason = "checksum verify failed: " + verify_status.ToString();
+            return verify_status.IsCorruption() ? DenseIndexSSTStatus::Corrupt : DenseIndexSSTStatus::Transient;
+        }
+
+        /// Table properties are read during `Open`; after a successful open +
+        /// verify they are populated without an extra read.
         auto props = reader->getProperties();
         if (!props)
         {
@@ -139,6 +146,21 @@ void UniqueKeyDenseIndexOps::ensureValidDenseIndex(MutableDataPartPtr & part, bo
     if (storage.existsFile(SSTIndexWriter::FILE_NAME))
     {
 #if USE_ROCKSDB
+        /// An existing SST is not trusted on presence alone: validate the RocksDB
+        /// block checksums and the entry count, then branch on the outcome.
+        ///
+        /// The SST is recorded in `checksums.txt`, so a missing or wrongly-sized
+        /// file has already failed `checkConsistencyBase` and the part was
+        /// detached as broken before reaching this point. Only size-preserving
+        /// damage is left to detect here.
+        ///
+        /// Cost: `classifyDenseIndexSST` runs `VerifyChecksum`, which re-reads
+        /// every block, so this is O(index-size) per part on every load / ATTACH
+        /// - the inherent price of the corruption guarantee for this experimental
+        /// feature.
+        /// TODO(unique-key): skip re-verification for a known-good SST via a
+        /// validity/generation marker written alongside it, so an unchanged file
+        /// loads without a full re-read.
         String reason;
         switch (classifyDenseIndexSST(part->getDataPartStoragePtr(), part->rows_count, reason))
         {
@@ -203,12 +225,11 @@ void UniqueKeyDenseIndexOps::ensureValidDenseIndex(MutableDataPartPtr & part, bo
 #if USE_ROCKSDB
         Stopwatch rebuild_watch;
         Block accumulated = readUniqueKeyColumns(data, part, metadata_snapshot, uk_names);
-        /// A merge checks each source's entry count against `rows_count`, so the index must hold every row.
-        if (accumulated.rows() != part->rows_count)
+        if (accumulated.rows() == 0)
             throw Exception(ErrorCodes::CORRUPTED_DATA,
-                "ensureValidDenseIndex: part {} has rows_count={} but sequential read yielded {} rows; "
+                "ensureValidDenseIndex: part {} has rows_count={} but sequential read yielded 0 rows; "
                 "cannot rebuild dense index",
-                part->name, part->rows_count, accumulated.rows());
+                part->name, part->rows_count);
 
         const UInt64 rows = accumulated.rows();
         /// Densify the accumulated UK columns: chunk columns are densified in
@@ -271,16 +292,6 @@ void UniqueKeyDenseIndexOps::ensureValidDenseIndex(MutableDataPartPtr & part, bo
 }
 
 
-void UniqueKeyDenseIndexOps::copyDenseIndex(const IDataPartStorage & source, IDataPartStorage & destination, bool fsync)
-{
-    auto in = source.readFile(SSTIndexWriter::FILE_NAME, getReadSettings(), std::nullopt);
-    auto out = destination.writeFile(SSTIndexWriter::FILE_NAME, DBMS_DEFAULT_BUFFER_SIZE, {});
-    copyData(*in, *out);
-    out->finalize();
-    if (fsync)
-        out->sync();
-}
-
 void UniqueKeyDenseIndexOps::onPartAttach(MutableDataPartPtr & part) const
 {
     if (!part)
@@ -304,12 +315,6 @@ Block UniqueKeyDenseIndexOps::readUniqueKeyColumns(
     /// lightweight-delete filter out (deadness is tracked by the DeleteBitmap).
     auto context = Context::createCopy(data.getContext());
     context->setSetting("apply_deleted_mask", false);
-    /// The rebuild reads the whole part, so the profile's read limits and index requirements must not apply.
-    context->setSetting("force_index_by_date", false);
-    context->setSetting("force_primary_key", false);
-    for (const auto * name : {"max_rows_to_read", "max_bytes_to_read", "max_rows_to_read_leaf", "max_bytes_to_read_leaf"})
-        context->setSetting(name, Field(UInt64(0)));
-    context->resetSettingsToDefaultValue({"force_data_skipping_indices", "force_optimize_projection", "force_optimize_projection_name"});
     auto mutations_snapshot = data.getMutationsSnapshot({});
     auto storage_from_part = std::make_shared<StorageFromMergeTreeDataPart>(
         std::const_pointer_cast<const IMergeTreeDataPart>(part), mutations_snapshot);

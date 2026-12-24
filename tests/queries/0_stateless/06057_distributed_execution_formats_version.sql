@@ -62,5 +62,3 @@ WHERE event_date >= yesterday() AND event_time >= now() - INTERVAL 10 MINUTE
             )
     )
 FORMAT TSVWithNames;
-
-DROP TABLE t;
