@@ -92,8 +92,9 @@ thread_local wchar_t console_high_surrogate = 0;
 class KeyByKeyMode
 {
 public:
-    explicit KeyByKeyMode(int fd)
-        : handle(toConsoleHandle(fd))
+    explicit KeyByKeyMode(int fd_)
+        : fd(fd_)
+        , handle(toConsoleHandle(fd_))
     {
         if (!GetConsoleMode(handle, &original))
             throw Exception(ErrorCodes::SYSTEM_ERROR, "Cannot get the mode of the console (GetConsoleMode)");
@@ -122,7 +123,10 @@ public:
     KeyByKeyMode(const KeyByKeyMode &) = delete;
     KeyByKeyMode & operator=(const KeyByKeyMode &) = delete;
 
+    [[nodiscard]] int getFd() const { return fd; }
+
 private:
+    const int fd;
     HANDLE handle;
     DWORD original = 0;
 };
@@ -189,6 +193,46 @@ sigset_t makeRestoreSignalMask()
     return mask;
 }
 
+#if defined(OS_LINUX)
+struct termios makeCanonicalReadMode(const struct termios & key_by_key_mode)
+{
+    struct termios mode = key_by_key_mode;
+    mode.c_lflag |= ICANON;
+    mode.c_lflag &= ~static_cast<tcflag_t>(ECHO | ECHONL);
+    /// Disable canonical line-editing and special characters so bytes that arrive during the
+    /// short read window are delivered verbatim instead of editing or signalling.
+    static constexpr cc_t disabled = _POSIX_VDISABLE;
+#ifdef VEOF
+    mode.c_cc[VEOF] = disabled;
+#endif
+#ifdef VEOL
+    mode.c_cc[VEOL] = disabled;
+#endif
+#ifdef VEOL2
+    mode.c_cc[VEOL2] = disabled;
+#endif
+#ifdef VERASE
+    mode.c_cc[VERASE] = disabled;
+#endif
+#ifdef VKILL
+    mode.c_cc[VKILL] = disabled;
+#endif
+#ifdef VWERASE
+    mode.c_cc[VWERASE] = disabled;
+#endif
+#ifdef VREPRINT
+    mode.c_cc[VREPRINT] = disabled;
+#endif
+#ifdef VLNEXT
+    mode.c_cc[VLNEXT] = disabled;
+#endif
+#ifdef VDISCARD
+    mode.c_cc[VDISCARD] = disabled;
+#endif
+    return mode;
+}
+#endif
+
 class KeyByKeyMode
 {
 public:
@@ -198,12 +242,15 @@ public:
         if (0 != tcgetattr(fd, &original))
             throw ErrnoException(ErrorCodes::SYSTEM_ERROR, "Cannot get the settings of the terminal (tcgetattr)");
 
-        struct termios mode = original;
+        key_by_key_mode = original;
         /// Disable software flow control so Ctrl+S and Ctrl+Q reach `readKey` (e.g. after Ctrl+V).
-        mode.c_iflag &= ~static_cast<tcflag_t>(IXON);
-        mode.c_lflag &= ~static_cast<tcflag_t>(ICANON | ECHO | ECHONL | ISIG | IEXTEN);
-        mode.c_cc[VMIN] = 1;
-        mode.c_cc[VTIME] = 0;
+        key_by_key_mode.c_iflag &= ~static_cast<tcflag_t>(IXON);
+        key_by_key_mode.c_lflag &= ~static_cast<tcflag_t>(ICANON | ECHO | ECHONL | ISIG | IEXTEN);
+        key_by_key_mode.c_cc[VMIN] = 1;
+        key_by_key_mode.c_cc[VTIME] = 0;
+#if defined(OS_LINUX)
+        canonical_read_mode = makeCanonicalReadMode(key_by_key_mode);
+#endif
 
         const sigset_t block_mask = makeRestoreSignalMask();
         sigset_t saved_mask{};
@@ -274,7 +321,7 @@ public:
         terminal_signal_state.active = 1;
 
         /// With `TCSAFLUSH`, what was typed before is discarded, and not taken for an answer.
-        if (0 != tcsetattr(fd, TCSAFLUSH, &mode))
+        if (0 != tcsetattr(fd, TCSAFLUSH, &key_by_key_mode))
         {
             const int err = errno;
             restore_handlers_and_mask();
@@ -316,10 +363,100 @@ public:
     KeyByKeyMode(const KeyByKeyMode &) = delete;
     KeyByKeyMode & operator=(const KeyByKeyMode &) = delete;
 
+    [[nodiscard]] int getFd() const { return fd; }
+    [[nodiscard]] bool isActive() const { return terminal_signal_state.active != 0; }
+
+#if defined(OS_LINUX)
+    bool enterCanonicalReadMode()
+    {
+        return switchMode(canonical_read_mode, /*throw_on_error=*/ true);
+    }
+
+    void leaveCanonicalReadMode(bool throw_on_error)
+    {
+        (void)switchMode(key_by_key_mode, throw_on_error);
+    }
+#endif
+
 private:
+#if defined(OS_LINUX)
+    [[nodiscard]] bool switchMode(const struct termios & target_mode, bool throw_on_error) const
+    {
+        const sigset_t block_mask = makeRestoreSignalMask();
+        sigset_t saved_mask{};
+        const bool masked = (0 == pthread_sigmask(SIG_BLOCK, &block_mask, &saved_mask));
+
+        if (!terminal_signal_state.active)
+        {
+            if (masked)
+                (void)pthread_sigmask(SIG_SETMASK, &saved_mask, nullptr);
+            return false;
+        }
+
+        int result = 0;
+        do
+            result = tcsetattr(fd, TCSANOW, &target_mode);
+        while (result == -1 && errno == EINTR);
+
+        const int err = errno;
+        if (masked)
+            (void)pthread_sigmask(SIG_SETMASK, &saved_mask, nullptr);
+
+        if (result != 0 && throw_on_error)
+        {
+            errno = err;
+            throw ErrnoException(ErrorCodes::SYSTEM_ERROR, "Cannot change the settings of the terminal (tcsetattr)");
+        }
+        return true;
+    }
+#endif
+
     const int fd;
     struct termios original{};
+    struct termios key_by_key_mode{};
+#if defined(OS_LINUX)
+    struct termios canonical_read_mode{};
+#endif
 };
+
+#if defined(OS_LINUX)
+class CanonicalReadGuard
+{
+public:
+    explicit CanonicalReadGuard(KeyByKeyMode & mode_)
+        : mode(mode_)
+        , engaged(mode.enterCanonicalReadMode())
+    {
+    }
+
+    [[nodiscard]] bool isEngaged() const { return engaged; }
+
+    void release()
+    {
+        if (engaged)
+        {
+            engaged = false;
+            mode.leaveCanonicalReadMode(/*throw_on_error=*/ true);
+        }
+    }
+
+    ~CanonicalReadGuard()
+    {
+        if (engaged)
+        {
+            engaged = false;
+            mode.leaveCanonicalReadMode(/*throw_on_error=*/ false);
+        }
+    }
+
+    CanonicalReadGuard(const CanonicalReadGuard &) = delete;
+    CanonicalReadGuard & operator=(const CanonicalReadGuard &) = delete;
+
+private:
+    KeyByKeyMode & mode;
+    bool engaged = false;
+};
+#endif
 
 #endif
 
@@ -397,9 +534,9 @@ void appendUTF8(String & to, uint32_t code_point)
 /// focus changes, window resizes, mouse movement - so a plain `ReadFile` could block on them
 /// after the console was signalled. The records are taken one by one until a key press with a
 /// character comes.
-ReadStatus readByte(int fd, int timeout_milliseconds, unsigned char & byte)
+ReadStatus readByte(KeyByKeyMode & mode, int timeout_milliseconds, unsigned char & byte)
 {
-    auto * handle = toConsoleHandle(fd);
+    auto * handle = toConsoleHandle(mode.getFd());
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(std::max(timeout_milliseconds, 0));
 
     while (console_pending_bytes.empty())
@@ -457,8 +594,102 @@ ReadStatus readByte(int fd, int timeout_milliseconds, unsigned char & byte)
 #else
 
 /// Read a byte of the input. Waits for it without a limit if `timeout_milliseconds` is negative.
-ReadStatus readByte(int fd, int timeout_milliseconds, unsigned char & byte)
+ReadStatus readByte(KeyByKeyMode & mode, int timeout_milliseconds, unsigned char & byte)
 {
+    const int fd = mode.getFd();
+#if defined(OS_LINUX)
+    const auto deadline = timeout_milliseconds >= 0
+        ? std::optional(std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_milliseconds))
+        : std::nullopt;
+
+    while (true)
+    {
+        int remaining_ms = -1;
+        if (deadline)
+        {
+            const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(*deadline - std::chrono::steady_clock::now()).count();
+            remaining_ms = static_cast<int>(std::max<int64_t>(left, 0));
+        }
+
+        struct pollfd descriptor{.fd = fd, .events = POLLIN, .revents = 0};
+        while (true)
+        {
+            const int ready = poll(&descriptor, 1, remaining_ms);
+            if (ready > 0)
+                break;
+            if (ready == 0)
+                return ReadStatus::Timeout;
+            if (errno != EINTR)
+                throw ErrnoException(ErrorCodes::CANNOT_POLL, "Cannot poll the terminal");
+            if (!mode.isActive())
+                return ReadStatus::InputEnded;
+            if (deadline)
+            {
+                const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(*deadline - std::chrono::steady_clock::now()).count();
+                remaining_ms = static_cast<int>(std::max<int64_t>(left, 0));
+            }
+        }
+
+        if (!mode.isActive())
+            return ReadStatus::InputEnded;
+
+        /// Linux's TTY audit subsystem (`tty_audit_add_data`) skips input only when `ICANON` is set
+        /// and `ECHO` is clear at the time `read` runs. Wait for input in key-by-key mode, then
+        /// switch to `ICANON` (with `ECHO` off and line-editing characters disabled) solely for the
+        /// one-byte `read`, and switch back immediately afterwards.
+        CanonicalReadGuard canonical_guard(mode);
+        if (!canonical_guard.isEngaged())
+            return ReadStatus::InputEnded;
+
+        struct pollfd ready_descriptor{.fd = fd, .events = POLLIN, .revents = 0};
+        int ready_now = 0;
+        while (true)
+        {
+            ready_now = poll(&ready_descriptor, 1, 0);
+            if (ready_now >= 0)
+                break;
+            if (errno != EINTR)
+                throw ErrnoException(ErrorCodes::CANNOT_POLL, "Cannot poll the terminal");
+            if (!mode.isActive())
+                return ReadStatus::InputEnded;
+        }
+
+        if (ready_now == 0)
+        {
+            canonical_guard.release();
+            continue;
+        }
+
+        ssize_t bytes_read = 0;
+        while (true)
+        {
+            bytes_read = ::read(fd, &byte, 1);
+            if (bytes_read == 1)
+            {
+                canonical_guard.release();
+                return ReadStatus::Byte;
+            }
+            if (bytes_read == 0)
+            {
+                canonical_guard.release();
+                /// In canonical mode a lone NUL (`Ctrl+@`) makes `read` return 0 and consumes it;
+                /// ignore it unless `poll` reported a hangup or error.
+                if ((ready_descriptor.revents & (POLLHUP | POLLERR | POLLNVAL)) != 0)
+                    return ReadStatus::InputEnded;
+                break;
+            }
+            if (errno == EIO)
+            {
+                canonical_guard.release();
+                return ReadStatus::InputEnded;
+            }
+            if (errno != EINTR)
+                throw ErrnoException(ErrorCodes::CANNOT_READ_FROM_FILE_DESCRIPTOR, "Cannot read from the terminal");
+            if (!mode.isActive())
+                return ReadStatus::InputEnded;
+        }
+    }
+#else
     if (timeout_milliseconds >= 0)
     {
         struct pollfd descriptor{.fd = fd, .events = POLLIN, .revents = 0};
@@ -485,6 +716,7 @@ ReadStatus readByte(int fd, int timeout_milliseconds, unsigned char & byte)
         if (errno != EINTR)
             throw ErrnoException(ErrorCodes::CANNOT_READ_FROM_FILE_DESCRIPTOR, "Cannot read from the terminal");
     }
+#endif
 }
 
 #endif
@@ -522,10 +754,10 @@ Key keyOfControlSequence(std::string_view parameters, unsigned char final_byte)
 /// What follows an Esc byte: the rest of the sequence of a key, or nothing if it is the Esc key.
 /// A sequence is read to its end even when the key means nothing here, so that its bytes are not
 /// taken for typed characters.
-Key readKeyAfterEscape(int fd)
+Key readKeyAfterEscape(KeyByKeyMode & mode)
 {
     unsigned char byte = 0;
-    const auto next = [&] { return readByte(fd, ESCAPE_SEQUENCE_TIMEOUT_MILLISECONDS, byte); };
+    const auto next = [&] { return readByte(mode, ESCAPE_SEQUENCE_TIMEOUT_MILLISECONDS, byte); };
 
     switch (next())
     {
@@ -562,10 +794,10 @@ Key readKeyAfterEscape(int fd)
     return Key::Other;
 }
 
-KeyPress readKey(int fd)
+KeyPress readKey(KeyByKeyMode & mode)
 {
     unsigned char byte = 0;
-    if (readByte(fd, -1, byte) == ReadStatus::InputEnded)
+    if (readByte(mode, -1, byte) == ReadStatus::InputEnded)
         return {.key = Key::InputEnded};
 
     switch (byte)
@@ -590,7 +822,7 @@ KeyPress readKey(int fd)
         case 0x16:
             return {.key = Key::LiteralNext};
         case 0x1B:
-            return {.key = readKeyAfterEscape(fd)};
+            return {.key = readKeyAfterEscape(mode)};
         default:
             break;
     }
@@ -703,8 +935,9 @@ bool terminalShowsBulletInOneColumn()
 class MenuScreen
 {
 public:
-    MenuScreen(int in_fd_, WriteBuffer & out_, const TerminalMenu & menu_)
-        : in_fd(in_fd_)
+    MenuScreen(KeyByKeyMode & mode_, WriteBuffer & out_, const TerminalMenu & menu_)
+        : mode(mode_)
+        , in_fd(mode_.getFd())
         , out(out_)
         , menu(menu_)
         , unicode(terminalSupportsUTF8())
@@ -721,7 +954,7 @@ public:
         {
             draw();
 
-            const auto press = readKey(in_fd);
+            const auto press = readKey(mode);
             switch (press.key)
             {
                 case Key::Enter:
@@ -940,6 +1173,7 @@ private:
         out.next();
     }
 
+    KeyByKeyMode & mode;
     const int in_fd;
     WriteBuffer & out;
     const TerminalMenu & menu;
@@ -962,7 +1196,7 @@ std::optional<String> readSecretInTerminalImpl(int in_fd, WriteBuffer & out, int
 {
     const std::string_view bullet = terminalShowsBulletInOneColumn() ? "●" : "*";
 
-    const KeyByKeyMode mode(in_fd);
+    KeyByKeyMode mode(in_fd);
     writeString(prompt, out);
     out.next();
 
@@ -1034,7 +1268,7 @@ std::optional<String> readSecretInTerminalImpl(int in_fd, WriteBuffer & out, int
 
     while (true)
     {
-        const auto press = readKey(in_fd);
+        const auto press = readKey(mode);
         switch (press.key)
         {
             case Key::Enter:
@@ -1064,7 +1298,7 @@ std::optional<String> readSecretInTerminalImpl(int in_fd, WriteBuffer & out, int
             case Key::LiteralNext:
             {
                 unsigned char byte = 0;
-                if (readByte(in_fd, -1, byte) == ReadStatus::InputEnded)
+                if (readByte(mode, -1, byte) == ReadStatus::InputEnded)
                 {
                     end_line();
                     return {};
@@ -1108,8 +1342,8 @@ std::optional<size_t> chooseInTerminal(int in_fd, WriteBuffer & out, const Termi
     if (menu.items.empty())
         return {};
 
-    const KeyByKeyMode mode(in_fd);
-    MenuScreen screen(in_fd, out, menu);
+    KeyByKeyMode mode(in_fd);
+    MenuScreen screen(mode, out, menu);
     try
     {
         return screen.run();
@@ -1215,7 +1449,9 @@ std::optional<String> readPassword(std::string_view prompt, bool * used_terminal
         if (used_terminal)
             *used_terminal = true;
         WriteBufferFromFileDescriptor out(out_fd);
-        return readSecretInTerminalImpl(in_fd, out, out_fd, prompt);
+        auto result = readSecretInTerminalImpl(in_fd, out, out_fd, prompt);
+        out.finalize();
+        return result;
     }
 #else
     const int tty_fd = ::open("/dev/tty", O_RDWR | O_CLOEXEC);
@@ -1232,7 +1468,9 @@ std::optional<String> readPassword(std::string_view prompt, bool * used_terminal
             if (used_terminal)
                 *used_terminal = true;
             WriteBufferFromFileDescriptor out(tty_fd);
-            return readSecretInTerminalImpl(tty_fd, out, tty_fd, prompt);
+            auto result = readSecretInTerminalImpl(tty_fd, out, tty_fd, prompt);
+            out.finalize();
+            return result;
         }
     }
     else if (::isatty(STDIN_FILENO))
@@ -1241,7 +1479,9 @@ std::optional<String> readPassword(std::string_view prompt, bool * used_terminal
             *used_terminal = true;
         const int out_fd = ::isatty(STDERR_FILENO) ? STDERR_FILENO : STDIN_FILENO;
         WriteBufferFromFileDescriptor out(out_fd);
-        return readSecretInTerminalImpl(STDIN_FILENO, out, out_fd, prompt);
+        auto result = readSecretInTerminalImpl(STDIN_FILENO, out, out_fd, prompt);
+        out.finalize();
+        return result;
     }
 #endif
 
