@@ -122,9 +122,9 @@ public:
         multi_if_function->getArguments().getNodes() = std::move(multi_if_arguments);
         multi_if_function->resolveAsFunction(multi_if_function_ptr->build(multi_if_function->getArgumentColumns()));
 
-        /// Ignore if returned type changed.
+        /// Ignore if returned type changed. Compare names, because `equals` ignores the time zone of `DateTime` and `DateTime64`.
         /// Example : SELECT now64(if(Null, NULL, if(Null, nan, toFloat64(number))), Null) FROM numbers(2)
-        if (!multi_if_function->getResultType()->equals(*function_node->getFunctionOrThrow()->getResultType()))
+        if (multi_if_function->getResultType()->getName() != function_node->getFunctionOrThrow()->getResultType()->getName())
             return;
 
         /// A `group_by_use_nulls` copy of a GROUP BY key is the key made Nullable: rewrite it like the key and keep it Nullable.
