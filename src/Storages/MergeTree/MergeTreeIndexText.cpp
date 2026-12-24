@@ -14,6 +14,7 @@
 #include <Common/Logger.h>
 #include <Common/formatReadable.h>
 #include <Common/logger_useful.h>
+#include <Common/quoteString.h>
 #include <Common/typeid_cast.h>
 #include <Core/ColumnWithTypeAndName.h>
 #include <Core/Settings.h>
@@ -2971,6 +2972,43 @@ void textIndexValidator(const IndexDescription & index, bool /*is_stored_definit
     /// Create the postprocessor for validation.
     /// This validates the token transformation expression (always String -> String).
     MergeTreeIndexTextPostprocessor postprocessor(postprocessor_ast, index);
+}
+
+namespace
+{
+
+/// Whether the posting lists of a text index with positions are written without a codec, so without the block index of phrase search.
+bool hasPositionsWithoutPostingListCodec(const IndexDescription & index, const MergeTreeSettings & settings)
+{
+    auto options = convertArgumentsToOptionsMap(index.arguments);
+    if (!extractFieldOption<UInt64>(options, ARGUMENT_POSITIONS).value_or(DEFAULT_POSITIONS))
+        return false;
+
+    String posting_list_codec_name = extractFieldOption<String>(options, ARGUMENT_POSTING_LIST_CODEC)
+        .value_or(settings[MergeTreeSetting::text_index_posting_list_codec].toString());
+    return PostingListCodecFactory::createPostingListCodec(posting_list_codec_name, index.name)->getType() == IPostingListCodec::Type::None;
+}
+
+}
+
+void textIndexCheckProperties(
+    const IndexDescription & index, const MergeTreeSettings & settings, const IndexDescription * old_index, const MergeTreeSettings & old_settings)
+{
+    if (index.type != TEXT_INDEX_NAME)
+        return;
+
+    /// Nothing is inherited from an index of another type.
+    if (old_index && old_index->type != TEXT_INDEX_NAME)
+        old_index = nullptr;
+
+    if (hasPositionsWithoutPostingListCodec(index, settings)
+        && !(old_index && hasPositionsWithoutPostingListCodec(*old_index, old_settings)))
+    {
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "Text index {} with argument '{}' requires a posting list codec, but its codec is 'none'. "
+            "Set the index argument '{}' or the table setting `text_index_posting_list_codec` to 'pfor' or 'bitpacking'",
+            backQuote(index.name), ARGUMENT_POSITIONS, ARGUMENT_POSTING_LIST_CODEC);
+    }
 }
 
 }
