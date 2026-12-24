@@ -1,10 +1,14 @@
 #pragma once
 
 #include <Common/DequeWithMemoryTracking.h>
+#include <Common/SetWithMemoryTracking.h>
 #include <Common/StringWithMemoryTracking.h>
 #include <Common/ThreadPool.h>
 #include <Server/KafkaTable.h>
 
+#include <boost/noncopyable.hpp>
+
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <memory>
@@ -43,6 +47,8 @@ public:
     {
         /// The offset is below the first block or above the last one of all replicas.
         bool out_of_range = false;
+        /// There is nothing from the offset on. A `Waiter` learns about the next record.
+        bool at_end = false;
         Bounds bounds;
         StringWithMemoryTracking records;
     };
@@ -57,21 +63,30 @@ public:
     /// Older records of several partitions, for the calls of `read` that follow.
     class History;
 
-    /// Learns about records of the given keys that appear after its creation.
-    class Waiter
+    /// Learns about records of its keys that appear after it got them.
+    class Waiter : boost::noncopyable
     {
     public:
-        Waiter(KafkaLog & log_, VectorWithMemoryTracking<KafkaKey> keys_);
+        explicit Waiter(KafkaLog & log_) : log(log_) { }
         ~Waiter();
+        void add(const VectorWithMemoryTracking<KafkaKey> & added);
+        void remove(const KafkaKey & key);
         /// Returns false on timeout.
         bool wait(Clock::time_point deadline);
+        /// The keys with new records since the last call, some of them repeatedly. Nothing if it can be any key.
+        std::optional<VectorWithMemoryTracking<KafkaKey>> takeChanged();
 
     private:
         friend class KafkaLog;
+        /// Requires the mutex.
+        void signal(const KafkaKey * key);
+
         KafkaLog & log;
-        const VectorWithMemoryTracking<KafkaKey> keys;
-        std::condition_variable changed;
+        SetWithMemoryTracking<KafkaKey> keys;
+        std::condition_variable condition;
         bool signaled = false;
+        bool any_changed = false;
+        VectorWithMemoryTracking<KafkaKey> changed;
     };
 
     KafkaLog(ContextPtr global_context_, const KafkaEndpoint & endpoint_);
@@ -87,6 +102,9 @@ public:
 
     /// Exact bounds. Reads the history of the partition on the first call.
     Bounds bounds(Session & session, const KafkaKey & key, Clock::time_point since);
+    /// A position after all records that this replica has, and before all later ones. Does not read the history, so it can be higher
+    /// than the end of the bounds.
+    Int64 currentEnd(Session & session, const KafkaKey & key);
     /// After this the end of the bounds covers everything that any server has confirmed before `since`. Throws if this replica is too far behind.
     void waitForConfirmed(Session & session, const KafkaKey & key, Clock::time_point since);
     /// Whole record batches from the one that contains `offset`. The first one may exceed the budget if `allow_oversized`.
@@ -114,14 +132,17 @@ private:
         /// The part that has it.
         String first_part;
         Clock::time_point start_checked;
-        /// Later blocks go through the buffer.
-        Int64 start = -1;
         Int64 done = -1;
+        /// The buffer has all records from this offset on. So a partition without any batches there has no records after it.
+        Int64 buffered_from = 0;
     };
 
+    /// The state of partitions that nobody waits for and that have nothing in the buffer can be forgotten at any time.
     struct Partition
     {
         String bucket;
+        /// All records up to this block were in the table when this was created.
+        Int64 start = -1;
         /// The batches have every record from here on, so a consumer at this position or a later one has not missed any.
         Int64 history_end = 0;
         DequeWithMemoryTracking<Batch> batches;
@@ -131,7 +152,7 @@ private:
         std::pair<Int64, Int64> searched{-1, -1};
         /// Of the records that went through the buffer.
         std::optional<Bounds> followed;
-        /// Of the records in blocks up to `Bucket::start`. An empty range if there are none.
+        /// Of the records in blocks up to `start`. An empty range if there are none.
         std::optional<Bounds> stored;
         VectorWithMemoryTracking<Waiter *> waiters;
     };
@@ -142,8 +163,12 @@ private:
     using KeyedBatches = VectorWithMemoryTracking<std::pair<KafkaKey, Batch>>;
 
     static constexpr size_t max_buffer_bytes = 64 << 20;
+    /// Of partitions that can be forgotten. A table can have many more partitions, almost all of them idle.
+    static constexpr size_t max_idle_partitions = 1 << 18;
     static constexpr size_t max_read_bytes = 64 << 20;
     static constexpr size_t max_history_rows = 16384;
+    /// A query has a condition for each topic, or a common one for all if there are more.
+    static constexpr size_t max_history_topics = 16;
     static constexpr std::ptrdiff_t max_history_reads = 16;
 
     void run();
@@ -152,6 +177,8 @@ private:
     Int64 addBucket(const String & name, Int64 beginning, const BlockRanges & gaps, Int64 safe_block);
     /// Where the next record of an empty bucket goes at the earliest. Requires the mutex.
     Int64 nextBlock(const String & bucket) const;
+    /// Requires the mutex. Looks at a limited number of partitions.
+    void forgetIdlePartitions(size_t count);
     void append(const String & bucket, Int64 done, KeyedBatches batches);
     void reset();
     void wakeAll();
@@ -186,6 +213,9 @@ private:
     const ContextPtr global_context;
     const KafkaEndpoint & endpoint;
 
+    /// The table is only partitioned by day, so all partitions have the same bucket.
+    std::atomic<bool> has_single_bucket = false;
+
     std::mutex mutex;
     /// The state became ready, or the listener stops.
     std::condition_variable state_changed;
@@ -202,6 +232,8 @@ private:
     MapWithMemoryTracking<String, Bucket> buckets;
     MapWithMemoryTracking<KafkaKey, String> bucket_names;
     MapWithMemoryTracking<KafkaKey, Partition> partitions;
+    /// Where `forgetIdlePartitions` goes on.
+    KafkaKey next_to_forget;
     /// Partitions of the buffered batches, oldest first.
     DequeWithMemoryTracking<KafkaKey> eviction_order;
     size_t buffer_bytes = 0;

@@ -276,7 +276,7 @@ class Client:
         at, result = 4 + 4 + 2 + len(topic) + 4, {}
         if version >= 7:
             error, assigned = struct.unpack_from(">hi", data, 4)
-            assert assigned == 0, "There are no sessions"
+            assert assigned == 0, "No session was asked for"
             if error:
                 return error
             at += 6
@@ -286,6 +286,30 @@ class Client:
             result[partition] = (error, high, start, data[at:at + max(size, 0)] if raw else [r for r in decode_batches(data[at:at + max(size, 0)], whole) if r[0] >= offsets[partition]])
             at += max(size, 0)
         return result
+
+    def fetch_session(self, session, epoch, offsets, forget=(), wait_ms=300, max_bytes=1 << 20):
+        """`offsets`: {(topic, partition): offset}, only what changed. Returns (error, session, {(topic, partition): (error, [(offset, value)])})."""
+        body = struct.pack(">iiiibii", -1, wait_ms, 1, max_bytes, 0, session, epoch) + struct.pack(">i", len(offsets))
+        for (topic, partition), offset in offsets.items():
+            body += struct.pack(">h", len(topic)) + topic.encode() + struct.pack(">iiiqqi", 1, partition, -1, offset, -1, max_bytes)
+        body += struct.pack(">i", len(forget))
+        for topic, partition in forget:
+            body += struct.pack(">h", len(topic)) + topic.encode() + struct.pack(">ii", 1, partition)
+        data = self.request(1, 10, body)
+        error, session, topics = struct.unpack_from(">hii", data, 4)
+        at, result = 14, {}
+        for _ in range(topics):
+            size = struct.unpack_from(">h", data, at)[0]
+            topic = data[at + 2:at + 2 + size].decode()
+            count = struct.unpack_from(">i", data, at + 2 + size)[0]
+            at += 6 + size
+            for _ in range(count):
+                partition, code, _, _, _, aborted, size = struct.unpack_from(">ihqqqii", data, at)
+                at += 38 + 16 * max(aborted, 0)
+                assert (topic, partition) not in result
+                result[topic, partition] = (code, decode_batches(data[at:at + max(size, 0)], False))
+                at += max(size, 0)
+        return error, session, result
 
     def fetch(self, offset, partition=0, **options):
         return self.fetch_many({partition: offset}, **options)[partition]

@@ -34,6 +34,9 @@ struct KafkaEndpoint
     StorageID table;
     VectorWithMemoryTracking<String> topics;
     Int32 partitions;
+
+    /// A name that ends with `*` stands for all topics that begin like that. They exist without being created, and are not listed.
+    bool hasTopic(std::string_view topic) const;
     Int32 broker_id;
     /// All replicas that serve this table, so that clients can continue with another one. If empty, clients see only this one,
     /// at the address that they have connected to.

@@ -243,8 +243,8 @@ TCPServerConnectionFactory::Ptr createKafkaHandlerFactory(IServer & server, cons
     const auto partitions = config.getInt(path + ".partitions");
     Poco::StringTokenizer topics(
         config.getString(path + ".topics"), ",", Poco::StringTokenizer::TOK_TRIM | Poco::StringTokenizer::TOK_IGNORE_EMPTY);
-    if (!user || user->empty() || topics.count() == 0 || partitions < 1 || partitions > 1024)
-        throw Exception(ErrorCodes::INVALID_CONFIG_PARAMETER, "Kafka requires default_session_user, topics and 1 to 1024 partitions");
+    if (!user || user->empty() || topics.count() == 0 || partitions < 1 || partitions > (1 << 20))
+        throw Exception(ErrorCodes::INVALID_CONFIG_PARAMETER, "Kafka requires default_session_user, topics and 1 to 1048576 partitions");
     StorageID table(config.getString(path + ".database"), config.getString(path + ".table"));
 
     /// For example `1@first.example.com:9092,2@second.example.com:9092`.

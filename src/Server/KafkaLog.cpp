@@ -22,6 +22,7 @@
 
 #include <algorithm>
 #include <ranges>
+#include <span>
 #include <poll.h>
 
 namespace ProfileEvents
@@ -80,40 +81,73 @@ void reportSkipped(const String & bucket, Int64 block)
 }
 }
 
-KafkaLog::Waiter::Waiter(KafkaLog & log_, VectorWithMemoryTracking<KafkaKey> keys_)
-    : log(log_)
-    , keys(std::move(keys_))
+namespace
 {
-    VectorWithMemoryTracking<String> names;
-    for (const auto & key : keys)
-        names.push_back(log.bucketOf(key));
-    std::lock_guard lock(log.mutex);
-    try
-    {
-        for (size_t i = 0; i < keys.size(); ++i)
-            log.getPartition(keys[i], names[i]).waiters.push_back(this);
-    }
-    catch (...)
-    {
-        /// There will be no destructor call.
-        for (auto & [_, partition] : log.partitions)
-            std::erase(partition.waiters, this);
-        throw;
-    }
+/// Consumers of many partitions must not hold up the others.
+constexpr size_t max_keys_per_lock = 256;
 }
 
 KafkaLog::Waiter::~Waiter()
 {
+    for (auto it = keys.begin(); it != keys.end();)
+    {
+        std::lock_guard lock(log.mutex);
+        for (size_t i = 0; i < max_keys_per_lock && it != keys.end(); ++i, ++it)
+            if (const auto partition = log.partitions.find(*it); partition != log.partitions.end())
+                std::erase(partition->second.waiters, this);
+    }
+}
+
+void KafkaLog::Waiter::add(const VectorWithMemoryTracking<KafkaKey> & added)
+{
+    for (size_t begin = 0; begin < added.size(); begin += max_keys_per_lock)
+    {
+        const auto part = std::span(added).subspan(begin, std::min(max_keys_per_lock, added.size() - begin));
+        VectorWithMemoryTracking<String> names;
+        for (const auto & key : part)
+            names.push_back(log.bucketOf(key));
+        std::lock_guard lock(log.mutex);
+        for (size_t i = 0; i < part.size(); ++i)
+            if (keys.insert(part[i]).second)
+                log.getPartition(part[i], names[i]).waiters.push_back(this);
+    }
+}
+
+void KafkaLog::Waiter::remove(const KafkaKey & key)
+{
     std::lock_guard lock(log.mutex);
-    for (const auto & key : keys)
+    if (keys.erase(key))
         std::erase(log.partitions.at(key).waiters, this);
+}
+
+void KafkaLog::Waiter::signal(const KafkaKey * key)
+{
+    if (!key || changed.size() > keys.size())
+    {
+        any_changed = true;
+        changed.clear();
+    }
+    else if (!any_changed)
+        changed.push_back(*key);
+    if (!std::exchange(signaled, true))
+        condition.notify_one();
 }
 
 bool KafkaLog::Waiter::wait(Clock::time_point deadline)
 {
     std::unique_lock lock(log.mutex);
-    const bool result = changed.wait_until(lock, deadline, [&] { return signaled || log.stopped; });
+    const bool result = condition.wait_until(lock, deadline, [&] { return signaled || log.stopped; });
     signaled = false;
+    return result;
+}
+
+std::optional<VectorWithMemoryTracking<KafkaKey>> KafkaLog::Waiter::takeChanged()
+{
+    std::lock_guard lock(log.mutex);
+    signaled = false;
+    auto result = std::exchange(changed, {});
+    if (std::exchange(any_changed, false))
+        return {};
     return result;
 }
 
@@ -151,10 +185,7 @@ void KafkaLog::wakeAll()
 {
     for (auto & [_, partition] : partitions)
         for (auto * waiter : partition.waiters)
-        {
-            waiter->signaled = true;
-            waiter->changed.notify_one();
-        }
+            waiter->signal(nullptr);
 }
 
 void KafkaLog::run()
@@ -210,6 +241,9 @@ void KafkaLog::follow()
         auto storage = resolve();
         auto tree = castStorage<MergeTreeData>(storage, DeferredTable::Load);
         uuid = storage->getStorageID().uuid;
+        /// The first column is the day, see `validateKafkaTable`. The partition key of a table never changes.
+        const auto metadata = tree->getInMemoryMetadataPtr(global_context, false);
+        has_single_bucket = metadata->getPartitionKey().column_names.size() == 1;
         {
             std::lock_guard lock(mutex);
             if (table_uuid != uuid)
@@ -319,15 +353,19 @@ Int64 KafkaLog::addBucket(const String & name, Int64 beginning, const BlockRange
         /// Or its only part was broken and has been fetched again, then the previous records are still there.
         if (next > 0 && (!gaps.contains(0) || gaps.at(0) < next - 1))
             throw Exception(ErrorCodes::TABLE_IS_BEING_RESTARTED, "Records of {} were missing on this replica for some time", name);
-        buckets[name] = {.beginning = beginning, .first = next, .first_part = {}, .start_checked = {}, .start = next - 1, .done = next - 1};
+        buckets[name] = {.beginning = beginning, .first = next, .first_part = {}, .start_checked = {}, .done = next - 1, .buffered_from = next * kafka_offsets_per_block};
+        for (auto & [_, partition] : partitions)
+            if (partition.bucket == name)
+                partition.start = next - 1;
         return next - 1;
     }
 
-    buckets[name] = {.beginning = beginning, .first = gaps.contains(0) ? gaps.at(0) + 1 : 0, .first_part = {}, .start_checked = {}, .start = safe_block, .done = safe_block};
+    buckets[name] = {.beginning = beginning, .first = gaps.contains(0) ? gaps.at(0) + 1 : 0, .first_part = {}, .start_checked = {}, .done = safe_block, .buffered_from = (safe_block + 1) * kafka_offsets_per_block};
     seen_blocks[name] = std::max(nextBlock(name) - 1, safe_block);
     for (auto & [_, partition] : partitions)
         if (partition.bucket == name)
         {
+            partition.start = safe_block;
             partition.history_end = (safe_block + 1) * kafka_offsets_per_block;
             partition.stored.reset();
         }
@@ -341,19 +379,35 @@ KafkaLog::Partition & KafkaLog::getPartition(const KafkaKey & key, const String 
     {
         partition.bucket = bucket;
         const auto it = buckets.find(bucket);
-        partition.history_end = (it == buckets.end() ? nextBlock(bucket) : it->second.start + 1) * kafka_offsets_per_block;
+        partition.start = it == buckets.end() ? nextBlock(bucket) - 1 : it->second.done;
+        partition.history_end = it == buckets.end() ? (partition.start + 1) * kafka_offsets_per_block : it->second.buffered_from;
     }
     return partition;
+}
+
+void KafkaLog::forgetIdlePartitions(size_t count)
+{
+    /// Waiters and buffered batches keep their partitions, so this is a bound for all others.
+    if (partitions.size() <= max_idle_partitions)
+        return;
+    auto it = partitions.lower_bound(next_to_forget);
+    for (; count && it != partitions.end(); --count)
+    {
+        if (it->second.batches.empty() && it->second.waiters.empty())
+            it = partitions.erase(it);
+        else
+            ++it;
+    }
+    next_to_forget = it == partitions.end() ? KafkaKey{} : it->first;
 }
 
 void KafkaLog::append(const String & bucket, Int64 done, KeyedBatches batches)
 {
     std::lock_guard lock(mutex);
-    buckets.at(bucket).done = done;
-    state_changed.notify_all();
-    seen_blocks[bucket] = std::max(nextBlock(bucket) - 1, done);
+    forgetIdlePartitions(2 * batches.size() + 1024);
     for (auto & [key, batch] : batches)
     {
+        /// If it is new, it starts before these blocks.
         auto & partition = getPartition(key, bucket);
         const Int64 end = batch.last + 1;
         if (partition.followed)
@@ -364,14 +418,18 @@ void KafkaLog::append(const String & bucket, Int64 done, KeyedBatches batches)
         eviction_order.push_back(key);
         partition.batches.push_back(std::move(batch));
         for (auto * waiter : partition.waiters)
-            if (!std::exchange(waiter->signaled, true))
-                waiter->changed.notify_one();
+            waiter->signal(&key);
     }
+    buckets.at(bucket).done = done;
+    seen_blocks[bucket] = std::max(nextBlock(bucket) - 1, done);
+    state_changed.notify_all();
     while (buffer_bytes > max_buffer_bytes)
     {
         auto & partition = partitions.at(eviction_order.front());
         const auto & batch = partition.batches.front();
         partition.history_end = batch.last + 1;
+        /// Other batches of this block can still be here. Their partitions have their own `history_end`.
+        buckets.at(partition.bucket).buffered_from = (batch.last / kafka_offsets_per_block + 1) * kafka_offsets_per_block;
         buffer_bytes -= batch.bytes->size();
         partition.batches.pop_front();
         eviction_order.pop_front();
@@ -380,6 +438,8 @@ void KafkaLog::append(const String & bucket, Int64 done, KeyedBatches batches)
 
 String KafkaLog::bucketOf(const KafkaKey & key)
 {
+    if (has_single_bucket.load(std::memory_order_relaxed))
+        return "all";
     {
         std::lock_guard lock(mutex);
         if (auto it = bucket_names.find(key); it != bucket_names.end())
@@ -388,6 +448,8 @@ String KafkaLog::bucketOf(const KafkaKey & key)
     auto name = getKafkaBucket(global_context, endpoint, key);
     std::lock_guard lock(mutex);
     /// The state may describe another table by now, then `reset` follows.
+    if (bucket_names.size() >= max_idle_partitions)
+        bucket_names.clear();
     if (subscription)
         bucket_names.emplace(key, name);
     return name;
@@ -602,7 +664,7 @@ KafkaLog::Bounds KafkaLog::bounds(Session & session, const KafkaKey & key, Clock
         empty_position = nextBlock(bucket) * kafka_offsets_per_block;
         if (has_bucket)
         {
-            start = it->second.start;
+            start = partition.start;
             first_block = it->second.first;
             gaps = gapsOf(bucket);
             if (first_block > start)
@@ -667,7 +729,7 @@ KafkaLog::Bounds KafkaLog::bounds(Session & session, const KafkaKey & key, Clock
         checkGeneration(expected);
         auto & partition = getPartition(key, bucket);
         const auto it = buckets.find(bucket);
-        if (it != buckets.end() && it->second.first == first_block)
+        if (it != buckets.end() && it->second.first == first_block && partition.start == start)
         {
             partition.stored = stored;
             /// Unless an eviction has moved it.
@@ -676,6 +738,16 @@ KafkaLog::Bounds KafkaLog::bounds(Session & session, const KafkaKey & key, Clock
         }
     }
     return bounds(session, key, since);
+}
+
+Int64 KafkaLog::currentEnd(Session & session, const KafkaKey & key)
+{
+    const auto expected = checkReadable(session);
+    const auto bucket = bucketOf(key);
+    std::lock_guard lock(mutex);
+    checkGeneration(expected);
+    const auto it = buckets.find(bucket);
+    return (it == buckets.end() ? nextBlock(bucket) : it->second.done + 1) * kafka_offsets_per_block;
 }
 
 bool KafkaLog::isRemoved(const Partition & partition, const Bucket & position, Int64 offset)
@@ -819,11 +891,30 @@ void KafkaLog::searchBucket(
                 starts += fmt::format("{}{}", separator, std::max(search->next - day_begin, Int64{0}));
             }
             String condition;
-            for (const auto & [topic, lists] : by_topic)
-                condition += fmt::format(
-                    "{}(topic = {} AND partition_id IN ({}) AND toInt64(_block_number) * {} + ordinal >= transform(partition_id, [{}], CAST([{}], 'Array(Int64)'), toInt64(0)))",
-                    condition.empty() ? "(" : " OR ", quoteString(topic), lists.first, kafka_offsets_per_block, lists.first, lists.second);
-            condition += ")";
+            if (by_topic.size() <= max_history_topics)
+            {
+                for (const auto & [topic, lists] : by_topic)
+                    condition += fmt::format(
+                        "{}(topic = {} AND partition_id IN ({}) AND toInt64(_block_number) * {} + ordinal >= transform(partition_id, [{}], CAST([{}], 'Array(Int64)'), toInt64(0)))",
+                        condition.empty() ? "(" : " OR ", quoteString(topic), lists.first, kafka_offsets_per_block, lists.first, lists.second);
+                condition += ")";
+            }
+            else
+            {
+                String keys;
+                String names;
+                String starts;
+                for (const auto & [key, search] : covered)
+                {
+                    const std::string_view separator = keys.empty() ? "" : ", ";
+                    keys += fmt::format("{}({}, {})", separator, quoteString(key.first), key.second);
+                    names += fmt::format("{}{}", separator, quoteString(fmt::format("{}:{}", key.first, key.second)));
+                    starts += fmt::format("{}{}", separator, std::max(search->next - day_begin, Int64{0}));
+                }
+                condition = fmt::format(
+                    "((topic, partition_id) IN ({}) AND toInt64(_block_number) * {} + ordinal >= transform(concat(topic, ':', toString(partition_id)), [{}], CAST([{}], 'Array(Int64)'), toInt64(0)))",
+                    keys, kafka_offsets_per_block, names, starts);
+            }
 
             /// The same share for each. Another round gives the rest to those that have more.
             const double affordable = static_cast<double>(budget - total_bytes) / std::max(1.0, pin.bytes_per_row) / static_cast<double>(covered.size());
@@ -923,6 +1014,7 @@ KafkaLog::Slice KafkaLog::read(
                 position->second.start_checked = Clock::now();
                 check_start = true;
             }
+            slice.at_end = batch == partition.batches.end();
             while (!check_start && batch != partition.batches.end() && take(*batch))
                 ++batch;
         }

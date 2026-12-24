@@ -44,6 +44,14 @@ namespace MergeTreeSetting
     extern const MergeTreeSettingsBool enable_block_offset_column;
 }
 
+bool KafkaEndpoint::hasTopic(std::string_view topic) const
+{
+    return std::ranges::any_of(topics, [&](std::string_view name)
+    {
+        return name.ends_with('*') ? topic.starts_with(name.substr(0, name.size() - 1)) : topic == name;
+    });
+}
+
 UUID checkKafkaAccess(const ContextPtr & context, const KafkaEndpoint & endpoint, AccessType access)
 {
     context->checkAccess(access, endpoint.table);
@@ -258,6 +266,8 @@ ContextMutablePtr makeKafkaReadContext(const ContextPtr & global_context)
         result->setSetting(name, Field(UInt64{0}));
     /// A query can list all partitions of an endpoint.
     result->setSetting("max_query_size", Field(UInt64{1} << 30));
+    for (const auto * name : {"max_ast_elements", "max_expanded_ast_elements"})
+        result->setSetting(name, Field(UInt64{1} << 30));
     return result;
 }
 

@@ -83,8 +83,8 @@ Then add an endpoint to the configuration of every server. Only `broker_id` diff
 |---|---|---|
 | `default_session_user` | All clients act as this user. It needs `SELECT` and `INSERT` on the table, and no password | Required |
 | `database`, `table` | The table | Required |
-| `topics` | Comma-separated names of the topics | Required |
-| `partitions` | Number of partitions of every topic, from 1 to 1024 | Required |
+| `topics` | Comma-separated names of the topics. A name that ends with `*`, such as `guild-*`, stands for all topics that begin like that. They exist without being created, but clients have to know their names, because they are not listed | Required |
+| `partitions` | Number of partitions of every topic, from 1 to 1048576 | Required |
 | `broker_id` | Identifies this server in `brokers`. It must be different on every server | `1` |
 | `brokers` | Addresses of all servers, as clients reach them. Without it, clients only know the server that they are connected to, cannot move to another one, and cannot use [consumer groups](#consumer-groups) | Empty |
 | `compression` | How the server compresses batches for consumers: `none`, `gzip`, `snappy`, `lz4` or `zstd`. See [compression](#compression) | `none` |

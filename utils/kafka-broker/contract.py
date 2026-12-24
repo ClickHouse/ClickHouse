@@ -1297,7 +1297,6 @@ def bad_compressed_batches_are_rejected(c):
         assert error(encode_batch(good, codec=codec, payload=b"x")) == UNSUPPORTED
     assert error(encode_batch(good, codec=ZSTD), version=6) == UNSUPPORTED
     assert error(encode_batch(good, codec=LZ4), version=3) == 0
-    assert a.fetch_many({0: 0}, version=10, session=5) == UNKNOWN_SESSION
     assert c.a.query("SELECT count() FROM kafka_log") == "3"
 
 
@@ -1459,3 +1458,157 @@ def sql_insert_does_not_go_to_the_previous_day(c):
     for client in (a, b):
         log = client.read(first[0][0], 2)
         assert [v for _, v in log] == [b"first0", b"repeated"] and log[1][0] >> 47 == (first[0][0] >> 47) + 1, log
+
+
+# --- many channels ---
+
+UNKNOWN_TOPIC, BAD_EPOCH = 3, 71
+
+
+class Session:
+    """Follows partitions like a client with a fetch session: it only sends what changed."""
+
+    def __init__(self, host, positions, **options):
+        self.client, self.positions, self.options = Client(host), dict(positions), options
+        self.found = {key: [] for key in positions}
+        error, self.id, result = self.client.fetch_session(0, 0, self.positions, **options)
+        assert error == 0 and self.id > 0 and set(result) == set(positions), (error, result.keys())
+        self.epoch, self.changed = 1, {}
+        self.take(result)
+
+    def take(self, result):
+        for key, (error, records) in result.items():
+            assert error == 0, (key, error)
+            records = [r for r in records if r[0] >= self.positions[key]]
+            self.found[key] += records
+            if records:
+                self.positions[key] = self.changed[key] = records[-1][0] + 1
+
+    def poll(self, forget=()):
+        changed, self.changed = self.changed, {}
+        error, session, result = self.client.fetch_session(self.id, self.epoch, changed, forget, **self.options)
+        assert error == 0 and session == self.id, error
+        self.epoch += 1
+        self.take(result)
+        return result
+
+
+@test(partitions=50)
+def fetch_sessions_only_return_changes(c):
+    a = Client(c.a.host)
+    first = {("orders", p): put(a, [b"first"], p)[0][0] for p in range(50)}
+    s = Session(c.b.host, first)
+    eventually(lambda: (s.poll(), all(s.found.values()))[1], "the first records")
+    assert s.poll() == {}
+    more = put(a, values("more", 3), 7)
+    eventually(lambda: (lambda r: r and (r.keys(), s.found["orders", 7][1:]) == ({("orders", 7)}, more))(s.poll()), "the change")
+    # What the session forgets is not returned, what it adds is.
+    s.poll(forget=[("orders", 7)])
+    put(a, [b"unseen"], 7)
+    seen = put(a, [b"seen"], 8)
+    eventually(lambda: s.poll().keys() == {("orders", 8)}, "the other partition")
+    assert s.found["orders", 8][1:] == seen and s.found["orders", 7][1:] == more
+    s.positions["orders", 7] = s.changed["orders", 7] = more[0][0]
+    eventually(lambda: s.poll().keys() == {("orders", 7)}, "the partition that was added again")
+    # Errors do not change the session. Each connection has its own.
+    assert s.client.fetch_session(s.id, s.epoch + 1, {})[0] == BAD_EPOCH
+    assert s.client.fetch_session(s.id + 1, s.epoch, {})[0] == UNKNOWN_SESSION
+    assert Client(c.b.host).fetch_session(s.id, s.epoch, {})[0] == UNKNOWN_SESSION
+    s.poll()
+    # Without a session, everything is returned, and the previous session has ended.
+    assert set(s.client.fetch_many({p: first["orders", p] for p in range(5)}, version=10)) == set(range(5))
+    assert s.client.fetch_session(s.id, s.epoch, {})[0] == UNKNOWN_SESSION
+
+
+@test(partitions=30)
+def fetch_sessions_miss_nothing(c):
+    """Small responses, while records arrive through both servers. A busy partition must not starve the others."""
+    import threading
+    a = Client(c.a.host)
+    start = {("orders", p): put(a, [b"start"], p)[0][0] for p in range(30)}
+    logs, failed = [{}, {}], []
+
+    def write(i):
+        try:
+            client = Client(c.replicas[i].host)
+            for step in range(60):
+                for p in (0, 1 + (step * 7 + i) % 29):
+                    logs[i].setdefault(("orders", p), []).extend(put(client, [f"{i}-{step}-{n}".encode() + b"x" * 300 for n in range(10 if p == 0 else 1)], p))
+        except Exception as e:
+            failed.append(e)
+
+    threads = [threading.Thread(target=write, args=(i,)) for i in (0, 1)]
+    sessions = [Session(r.host, start, max_bytes=4000, wait_ms=100) for r in c.replicas]
+    for t in threads:
+        t.start()
+    while any(t.is_alive() for t in threads):
+        for s in sessions:
+            s.poll()
+    assert not failed, failed
+    expected = {key: sorted(logs[0].get(key, []) + logs[1].get(key, [])) for key in start}
+    for s in sessions:
+        eventually(lambda: (s.poll(), sum(map(len, s.found.values())) >= 30 + sum(map(len, expected.values())))[1], "all records", 60)
+        assert {key: found[1:] for key, found in s.found.items()} == expected
+
+
+@test(partitions=1000, topics="guild-*,orders")
+def topics_of_a_pattern_exist(c):
+    """There are too many to list them."""
+    a = Client(c.a.host)
+    records = a.produce({5: encode_batch([b"hello"])}, topic="guild-123456")
+    assert records[5][0] == 0
+    assert a.fetch_many({5: records[5][1]}, topic="guild-123456")[5][3] == [(records[5][1], b"hello")]
+    assert a.produce({1: encode_batch([b"x"])}, topic="guil")[1][0] == UNKNOWN_TOPIC
+    assert a.produce({1000: encode_batch([b"x"])}, topic="guild-1")[1000][0] == UNKNOWN_TOPIC
+    everything = a.request(3, 4, struct.pack(">ib", -1, 0))
+    assert b"orders" in everything and b"guild" not in everything
+    assert b"guild-77" in a.request(3, 4, struct.pack(">ih", 1, 8) + b"guild-77" + b"\0")
+
+
+@test(partitions=1000, topics="guild-*")
+def idle_partitions_are_forgotten(c):
+    """More partitions than the servers keep in memory. Consumers and offsets must not notice."""
+    a = Client(c.a.host, timeout=120)
+    key = lambda n: (f"guild-{n // 1000}", n % 1000)
+    channels = [0, 999, 123456, 262144, 399999]
+    starts = {}
+    for n in channels:
+        error, offset = a.produce({n % 1000: encode_batch([b"start"])}, topic=key(n)[0])[n % 1000]
+        assert error == 0
+        starts[key(n)] = offset
+    waiting = [Session(r.host, starts) for r in c.replicas]
+    for step in range(3):
+        c.a.query(f"INSERT INTO kafka_log (topic, partition_id, value) SELECT concat('guild-', toString(intDiv(number, 1000))), number % 1000, 'step{step}' FROM numbers(400000)", timeout=120)
+    c.sync()
+    expected = [b"start", b"step0", b"step1", b"step2"]
+    for i, r in enumerate(c.replicas):
+        # A consumer that waited all the time, and one that comes now.
+        for s in (waiting[i], Session(r.host, starts)):
+            eventually(lambda: (s.poll(), all(len(x) >= 4 for x in s.found.values()))[1], "all records", 60)
+            assert all([v for _, v in x] == expected for x in s.found.values()), s.found
+        client = Client(r.host, timeout=120)
+        for topic, p in starts:
+            end = client.offsets(p, topic=topic)[1]
+            assert end == s.found[topic, p][-1][0] + 1
+            assert client.offsets(p, topic=topic, timestamp=-2) == (0, starts[topic, p])
+
+
+@test(partitions=1000, topics="guild-*", replicas=1)
+def wide_request_from_positions_far_apart(c):
+    """Thousands of topics. Some consumers are deep in a large block, others at its start, after it or before a day without records."""
+    c.a.query("INSERT INTO kafka_log (topic, partition_id, value) SELECT concat('guild-', toString(number % 3000)), 1, toString(number) FROM numbers(3000)")
+    c.a.query("INSERT INTO kafka_log (topic, partition_id, value) SELECT concat('guild-', toString(if(number < 200000, 7, number % 3000))), 1, toString(number) FROM numbers(230000)")
+    c.start_day(1)
+    c.a.query("INSERT INTO kafka_log (topic, partition_id, value) SELECT concat('guild-', toString(number % 3000)), 1, 'last' FROM numbers(3000)")
+    rows = c.a.query(f"SELECT topic, {OFFSET} AS offset, value FROM kafka_log ORDER BY topic, offset").splitlines()
+    logs = {}
+    for topic, offset, value in (row.split("\t") for row in rows):
+        logs.setdefault((topic, 1), []).append((int(offset), value.encode()))
+    c.a.restart()
+    eventually(lambda: Client(c.a.host).offsets(1, topic="guild-7")[0] == 0, "the replica to be ready", 60)
+    starts = {key: log[(i * 5) % len(log)][0] for i, (key, log) in enumerate(logs.items())}
+    starts["guild-7", 1] = logs["guild-7", 1][199_000][0]
+    expected = {key: [r for r in log if r[0] >= starts[key]] for key, log in logs.items()}
+    s = Session(c.a.host, starts, max_bytes=1 << 20)
+    eventually(lambda: (s.poll(), sum(map(len, s.found.values())) >= sum(map(len, expected.values())))[1], "all records", 60)
+    assert s.found == expected

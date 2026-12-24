@@ -151,7 +151,7 @@ class Replica(Process):
 class Cluster:
     """`load_cpus` keeps the load generator away from the servers in timed runs."""
 
-    def __init__(self, binary, subnet=0, replicas=2, partitions=1, buckets=0, endpoint="", keepers=3, session_timeout_ms=10000,
+    def __init__(self, binary, subnet=0, replicas=2, partitions=1, topics="orders,payments", buckets=0, endpoint="", keepers=3, session_timeout_ms=10000,
                  timed=False, table_settings="", server_config="", profile="", connect_to=None, delay_keeper=False,
                  network=None, enter=lambda name: []):
         """`network` is the first three numbers of the addresses. `enter` returns the command that runs a process in its network namespace."""
@@ -219,7 +219,7 @@ class Cluster:
         <access_management>1</access_management></default></users>
     <protocols><kafka>
         <type>kafka</type><port>{KAFKA}</port><default_session_user>default</default_session_user>
-        <database>default</database><table>kafka_log</table><topics>orders,payments</topics><partitions>{partitions}</partitions>
+        <database>default</database><table>kafka_log</table><topics>{topics}</topics><partitions>{partitions}</partitions>
         <broker_id>{i}</broker_id><brokers>{brokers}</brokers>{endpoint}
     </kafka></protocols>{server_config}
 </clickhouse>""", self.scratch, TCP, self.server_cpus, enter)

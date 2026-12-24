@@ -43,6 +43,8 @@ namespace
 /// Of a response, also if others use up the memory.
 constexpr size_t min_fetch_bytes = 256 << 10;
 constexpr size_t max_fetch_bytes = 64 * 1024 * 1024;
+/// The exact end of a partition can take a query. For more partitions than this, a later position has to do.
+constexpr size_t max_exact_ends = 100;
 constexpr Int32 max_fetch_wait_ms = 5000;
 /// Older clients cannot read it (KIP-110).
 constexpr Int16 fetch_zstd_min_version = 10;
@@ -93,7 +95,7 @@ Req decodeRequest(Reader & r, Int16 version)
 
 bool validTopic(const KafkaBroker & broker, std::string_view topic)
 {
-    return std::ranges::contains(broker.endpoint.topics, topic);
+    return broker.endpoint.hasTopic(topic);
 }
 
 bool validPartition(const KafkaBroker & broker, Int32 partition)
@@ -106,7 +108,8 @@ bool validPartition(const KafkaBroker & broker, Int32 partition)
 template <typename Topics, typename CountFn>
 size_t checkFanout(const KafkaBroker & broker, const Topics & topics, CountFn && count_fn)
 {
-    const size_t max_partitions = broker.endpoint.topics.size() * broker.endpoint.partitions;
+    const bool has_pattern = std::ranges::any_of(broker.endpoint.topics, [](const String & name) { return name.ends_with('*'); });
+    const size_t max_partitions = has_pattern ? 1 << 20 : broker.endpoint.topics.size() * broker.endpoint.partitions;
     if (topics.size() > max_partitions)
         throwProtocol(fmt::format("Too many topics: {} (max {})", topics.size(), max_partitions));
     size_t total = 0;
@@ -255,7 +258,8 @@ String handleMetadata(KafkaBroker & broker, Reader & r, const RequestHeader & he
     if (!request.topics)
     {
         for (const auto & name : broker.endpoint.topics)
-            response.topics.push_back(makeMetadataTopic(broker, name, leader));
+            if (!name.ends_with('*'))
+                response.topics.push_back(makeMetadataTopic(broker, name, leader));
     }
     else
     {
@@ -302,17 +306,102 @@ String handleInitProducerId(Reader & r, const RequestHeader & header)
     return encodeResponse(header, response);
 }
 
+struct FetchItem
+{
+    KafkaKey key;
+    Int64 offset;
+    Int32 max_bytes;
+};
+
+/// Applies the request to the session of the connection. Returns an error for the whole request.
+Int16 updateFetchSession(KafkaBroker & broker, const FetchRequest & request, const VectorWithMemoryTracking<FetchItem> & items)
+{
+    auto & session = broker.fetch_session;
+    if (request.session_epoch <= 0)
+    {
+        /// Of the previous session, if there is one.
+        session.reset();
+        if (request.session_epoch < 0)
+            return BrokerError::NONE;
+        static std::atomic<UInt32> counter = 0;
+        session = std::make_unique<KafkaFetchSession>(broker.log, static_cast<Int32>((counter++ & 0x3fffffff) + 1));
+    }
+    else if (!session || session->id != request.session_id)
+        return BrokerError::FETCH_SESSION_ID_NOT_FOUND;
+    else if (session->next_epoch != request.session_epoch)
+        return BrokerError::INVALID_FETCH_SESSION_EPOCH;
+    else
+        session->next_epoch = session->next_epoch == std::numeric_limits<Int32>::max() ? 1 : session->next_epoch + 1;
+
+    VectorWithMemoryTracking<KafkaKey> added;
+    for (const auto & item : items)
+    {
+        if (session->positions.insert_or_assign(item.key, KafkaFetchSession::Position{item.offset, item.max_bytes}).second
+            && validTopic(broker, item.key.first) && validPartition(broker, item.key.second))
+            added.push_back(item.key);
+        session->active.insert(item.key);
+    }
+    /// Before the first read, to not miss anything.
+    session->waiter.add(added);
+
+    /// Last, like Apache Kafka: a partition that is also in the request is forgotten.
+    for (const auto & topic : request.forgotten_topics_data)
+        for (const auto partition : topic.partitions)
+        {
+            const KafkaKey key{topic.name, partition};
+            session->waiter.remove(key);
+            session->positions.erase(key);
+            session->active.erase(key);
+        }
+    return BrokerError::NONE;
+}
+
+/// What the session has to read now.
+VectorWithMemoryTracking<FetchItem> activeItems(KafkaFetchSession & session)
+{
+    if (const auto changed = session.waiter.takeChanged())
+    {
+        for (const auto & key : *changed)
+            if (session.positions.contains(key))
+                session.active.insert(key);
+    }
+    else
+        for (const auto & [key, _] : session.positions)
+            session.active.insert(key);
+
+    VectorWithMemoryTracking<FetchItem> result;
+    result.reserve(session.active.size());
+    const auto add = [&](auto begin, auto end)
+    {
+        for (auto it = begin; it != end; ++it)
+        {
+            const auto & position = session.positions.at(*it);
+            result.push_back({*it, position.offset, position.max_bytes});
+        }
+    };
+    const auto middle = session.active.upper_bound(session.last_key);
+    add(middle, session.active.end());
+    add(session.active.begin(), middle);
+    return result;
+}
+
 String handleFetch(KafkaBroker & broker, Reader & r, const RequestHeader & header)
 {
     const auto request = decodeRequest<FetchRequest>(r, header.api_version);
-    const size_t total_parts = checkFanout(broker, request.topics, [](const FetchTopic & t) { return t.partitions.size(); });
-    if (request.session_id != 0)
+    checkFanout(broker, request.topics, [](const FetchTopic & t) { return t.partitions.size(); });
+    VectorWithMemoryTracking<FetchItem> items;
+    for (const auto & topic : request.topics)
+        for (const auto & part : topic.partitions)
+            items.push_back({{topic.name, part.partition}, part.fetch_offset, part.partition_max_bytes});
+    if (const auto error = updateFetchSession(broker, request, items); error != BrokerError::NONE)
     {
-        /// Every response says that there is no session, so that all requests have all partitions.
         FetchResponse response;
-        response.error_code = BrokerError::FETCH_SESSION_ID_NOT_FOUND;
+        response.error_code = error;
         return encodeResponse(header, response);
     }
+    auto * session = broker.fetch_session.get();
+    /// The first response of a session has all partitions.
+    const bool is_full = !session || request.session_epoch == 0;
     const bool can_read = broker.endpoint.compression != CompressionType::Zstd || header.api_version >= fetch_zstd_min_version;
     const auto wait = std::chrono::milliseconds(request.min_bytes > 0 ? std::clamp(request.max_wait_ms, 0, max_fetch_wait_ms) : 0);
     const auto deadline = KafkaLog::Clock::now() + wait;
@@ -324,18 +413,20 @@ String handleFetch(KafkaBroker & broker, Reader & r, const RequestHeader & heade
         broker.response_memory.emplace(broker.memory.reserveUpTo(
             request.max_bytes > 0 ? std::min(static_cast<size_t>(request.max_bytes), max_fetch_bytes) : 0, min_fetch_bytes));
         size_t remaining = request.max_bytes > 0 ? std::min(static_cast<size_t>(request.max_bytes), broker.response_memory->size()) : 0;
+        if (session)
+            items = activeItems(*session);
         bool has_error = false;
+        bool has_logged = false;
         VectorWithMemoryTracking<StringWithMemoryTracking> payloads;
-        payloads.reserve(total_parts); /// Keep the views in `FetchPartitionResponse` valid until encoding.
+        payloads.reserve(items.size()); /// Keep the views in `FetchPartitionResponse` valid until encoding.
         std::shared_ptr<KafkaLog::History> history;
         std::optional<Int16> history_error;
-        if (total_parts > 1 && remaining && can_read)
+        if (items.size() > 1 && remaining && can_read)
         {
             VectorWithMemoryTracking<KafkaLog::Position> positions;
-            for (const auto & topic : request.topics)
-                for (const auto & part : topic.partitions)
-                    if (validTopic(broker, topic.name) && validPartition(broker, part.partition) && part.fetch_offset >= 0 && part.partition_max_bytes > 0)
-                        positions.push_back({{topic.name, part.partition}, part.fetch_offset, static_cast<size_t>(part.partition_max_bytes)});
+            for (const auto & [key, offset, max_bytes] : items)
+                if (validTopic(broker, key.first) && validPartition(broker, key.second) && offset >= 0 && max_bytes > 0)
+                    positions.push_back({key, offset, static_cast<size_t>(max_bytes)});
             try
             {
                 history = broker.log.readHistory(broker.session, positions, remaining);
@@ -347,43 +438,34 @@ String handleFetch(KafkaBroker & broker, Reader & r, const RequestHeader & heade
             }
         }
         FetchResponse response;
-        for (const auto & topic : request.topics)
+        response.session_id = session ? session->id : 0;
+        for (const auto & [key, offset, max_bytes] : items)
         {
-            auto & topic_response = response.responses.emplace_back();
-            topic_response.name = topic.name;
-            const bool known_topic = validTopic(broker, topic.name);
-            for (const auto & part : topic.partitions)
+            FetchPartitionResponse partition_response;
+            partition_response.partition_index = key.second;
+            partition_response.records = std::string_view{};
+            bool at_end = false;
+            if (!validTopic(broker, key.first) || !validPartition(broker, key.second))
+                partition_response.error_code = BrokerError::UNKNOWN_TOPIC_OR_PARTITION;
+            else if (!can_read)
+                partition_response.error_code = BrokerError::UNSUPPORTED_COMPRESSION_TYPE;
+            else if (max_bytes < 0)
+                partition_response.error_code = BrokerError::INVALID_FETCH_SIZE;
+            else if (offset < 0)
+                partition_response.error_code = BrokerError::OFFSET_OUT_OF_RANGE;
+            else if (history_error)
+                partition_response.error_code = *history_error;
+            else
             {
-                auto & partition_response = topic_response.partitions.emplace_back();
-                partition_response.partition_index = part.partition;
-                partition_response.records = std::string_view{};
-                auto set_error = [&](Int16 code)
+                try
                 {
-                    partition_response.error_code = code;
-                    has_error = true;
-                };
-                if (!known_topic || !validPartition(broker, part.partition))
-                    set_error(BrokerError::UNKNOWN_TOPIC_OR_PARTITION);
-                else if (!can_read)
-                    set_error(BrokerError::UNSUPPORTED_COMPRESSION_TYPE);
-                else if (part.partition_max_bytes < 0)
-                    set_error(BrokerError::INVALID_FETCH_SIZE);
-                else if (part.fetch_offset < 0)
-                    set_error(BrokerError::OFFSET_OUT_OF_RANGE);
-                else if (history_error)
-                    set_error(*history_error);
-                else
-                {
-                    try
+                    const size_t budget = std::min(remaining, static_cast<size_t>(max_bytes));
+                    auto slice = broker.log.read(broker.session, key, offset, budget, payloads.empty() && budget > 0, pass_start, history.get());
+                    if (slice.out_of_range)
+                        partition_response.error_code = BrokerError::OFFSET_OUT_OF_RANGE;
+                    else
                     {
-                        const size_t budget = std::min(remaining, static_cast<size_t>(part.partition_max_bytes));
-                        auto slice = broker.log.read(
-                            broker.session, {topic.name, part.partition}, part.fetch_offset, budget, payloads.empty() && budget > 0, pass_start, history.get());
-                        if (slice.out_of_range)
-                        {
-                            set_error(BrokerError::OFFSET_OUT_OF_RANGE);
-                            continue;
-                        }
+                        at_end = slice.at_end;
                         partition_response.high_watermark = partition_response.last_stable_offset = slice.bounds.end;
                         partition_response.log_start_offset = slice.bounds.first;
                         if (!slice.records.empty())
@@ -391,41 +473,55 @@ String handleFetch(KafkaBroker & broker, Reader & r, const RequestHeader & heade
                             remaining -= std::min(remaining, slice.records.size());
                             payloads.push_back(std::move(slice.records));
                             partition_response.records = payloads.back();
+                            if (session)
+                                session->last_key = key;
                         }
                     }
-                    catch (...)
-                    {
-                        tryLogCurrentException(logger(), fmt::format("Fetch failed for {}[{}]", topic.name, part.partition));
-                        set_error(currentErrorCode());
-                    }
+                }
+                catch (...)
+                {
+                    /// Often all partitions have the same reason.
+                    if (!std::exchange(has_logged, true))
+                        tryLogCurrentException(logger(), fmt::format("Fetch failed for {}[{}]", key.first, key.second));
+                    partition_response.error_code = currentErrorCode();
                 }
             }
+            has_error |= partition_response.error_code != BrokerError::NONE;
+            if (session && at_end)
+                session->active.erase(key);
+            if (!is_full && partition_response.error_code == BrokerError::NONE && partition_response.records->empty())
+                continue;
+            if (response.responses.empty() || response.responses.back().name != key.first)
+                response.responses.emplace_back().name = key.first;
+            response.responses.back().partitions.push_back(std::move(partition_response));
         }
-        if (!payloads.empty() || has_error || KafkaLog::Clock::now() >= deadline)
+        /// A client learns at once that it has a session.
+        if (!payloads.empty() || has_error || (session && is_full) || KafkaLog::Clock::now() >= deadline)
         {
             auto result = encodeResponse(header, response);
             broker.response_memory->shrink(result.size());
             return result;
         }
         broker.response_memory.reset();
-        if (waiter)
-        {
+        if (session)
+            session->waiter.wait(deadline);
+        else if (waiter)
             waiter->wait(deadline);
-            continue;
+        else
+        {
+            /// Read once more after the registration to not miss anything.
+            VectorWithMemoryTracking<KafkaKey> keys;
+            for (const auto & item : items)
+                keys.push_back(item.key);
+            waiter.emplace(broker.log).add(keys);
         }
-        /// Read once more after the registration to not miss anything.
-        VectorWithMemoryTracking<KafkaKey> keys;
-        for (const auto & topic : request.topics)
-            for (const auto & part : topic.partitions)
-                keys.emplace_back(topic.name, part.partition);
-        waiter.emplace(broker.log, std::move(keys));
     }
 }
 
 String handleListOffsets(KafkaBroker & broker, Reader & r, const RequestHeader & header)
 {
     const auto request = decodeRequest<ListOffsetsRequest>(r, header.api_version);
-    checkFanout(broker, request.topics, [](const ListOffsetsTopic & t) { return t.partitions.size(); });
+    const size_t total_parts = checkFanout(broker, request.topics, [](const ListOffsetsTopic & t) { return t.partitions.size(); });
     ListOffsetsResponse response;
     const auto start = KafkaLog::Clock::now();
     for (const auto & topic : request.topics)
@@ -448,6 +544,11 @@ String handleListOffsets(KafkaBroker & broker, Reader & r, const RequestHeader &
                     /// A client that reads up to the end must not miss a record that another server has confirmed.
                     if (part.timestamp == list_offsets_latest)
                         broker.log.waitForConfirmed(broker.session, {topic.name, part.partition_index}, start);
+                    if (part.timestamp == list_offsets_latest && total_parts > max_exact_ends)
+                    {
+                        partition_response.offset = broker.log.currentEnd(broker.session, {topic.name, part.partition_index});
+                        continue;
+                    }
                     const auto [earliest, latest] = broker.log.bounds(broker.session, {topic.name, part.partition_index}, start);
                     partition_response.offset = part.timestamp == list_offsets_latest ? latest : earliest;
                 }

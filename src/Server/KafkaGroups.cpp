@@ -684,7 +684,7 @@ Int16 KafkaGroups::process(const OffsetCommitRequest & request, const Call & cal
             const auto & partition = topic.partitions[p];
             auto & error = response.topics[t].partitions[p].error_code;
             const auto metadata = partition.committed_metadata.value_or("");
-            if (!std::ranges::contains(call.endpoint.topics, topic.name) || partition.partition_index < 0 || partition.partition_index >= call.endpoint.partitions)
+            if (!call.endpoint.hasTopic(topic.name) || partition.partition_index < 0 || partition.partition_index >= call.endpoint.partitions)
                 error = BrokerError::UNKNOWN_TOPIC_OR_PARTITION;
             else if (metadata.size() > max_metadata_bytes)
                 error = BrokerError::OFFSET_METADATA_TOO_LARGE;

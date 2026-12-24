@@ -15,6 +15,28 @@
 
 namespace DB
 {
+/// Remembers what a consumer reads, so that requests and responses only have the partitions that changed (KIP-227). A gateway can
+/// follow 100000 partitions like that. It belongs to the connection: after a new one, clients begin a new session.
+struct KafkaFetchSession
+{
+    struct Position
+    {
+        Int64 offset;
+        Int32 max_bytes;
+    };
+
+    explicit KafkaFetchSession(KafkaLog & log, Int32 id_) : id(id_), waiter(log) { }
+
+    const Int32 id;
+    Int32 next_epoch = 1;
+    KafkaLog::Waiter waiter;
+    MapWithMemoryTracking<KafkaKey, Position> positions;
+    /// These can have records. All others are at the end.
+    SetWithMemoryTracking<KafkaKey> active;
+    /// If a response is full, the next one goes on after it.
+    KafkaKey last_key;
+};
+
 /// Serves the Kafka protocol for one connection.
 struct KafkaBroker
 {
@@ -34,6 +56,7 @@ struct KafkaBroker
     KafkaMemory & memory;
     /// Until the response is sent.
     std::optional<KafkaMemory::Lease> response_memory = {};
+    std::unique_ptr<KafkaFetchSession> fetch_session = {};
 
     static bool isProduce(std::string_view frame);
 
