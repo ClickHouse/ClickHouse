@@ -7,7 +7,11 @@
 #include <memory>
 #include <string>
 
+#include <Common/Config/ConfigHelper.h>
+#include <Poco/Util/XMLConfiguration.h>
 #include <Common/OpenTelemetryTraceContext.h>
+#include <Common/tests/gtest_global_context.h>
+#include <base/scope_guard.h>
 #include <Common/RemoteHostFilter.h>
 #include <IO/AzureBlobStorage/PocoHTTPClient.h>
 #include <IO/S3/tests/TestPocoHTTPServer.h>
@@ -159,6 +163,44 @@ TEST(IOTestAzureHTTPClient, SkipsInvalidOpenTelemetryTracestate)
         const auto & headers = http.getLastRequestHeader();
         ASSERT_TRUE(headers.has("traceparent"));
         EXPECT_EQ(headers.get("traceparent"), expected_traceparent);
+        EXPECT_FALSE(headers.has("tracestate"));
+    }
+}
+
+TEST(IOTestAzureHTTPClient, DoesNotSendForbiddenOpenTelemetryTraceHeaders)
+{
+    auto global_context = getContext().context;
+    global_context->setHTTPHeaderFilter(*DB::ConfigHelper::createFromXMLString(
+        "<clickhouse><http_forbid_headers><header>tracestate</header><header_regexp>^TRACEPARENT$</header_regexp></http_forbid_headers></clickhouse>"));
+    SCOPE_EXIT({ global_context->setHTTPHeaderFilter(*DB::ConfigHelper::createFromXMLString("<clickhouse></clickhouse>")); });
+
+    TestPocoHTTPServer http;
+
+    DB::RemoteHostFilter remote_host_filter;
+    DB::PocoAzureHTTPClientConfiguration configuration{
+        .remote_host_filter = remote_host_filter,
+        .max_redirects = 0,
+        .for_disk_azure = false,
+        .request_throttler = {},
+        .extra_headers = {},
+    };
+    DB::PocoAzureHTTPClient client(configuration);
+
+    DB::OpenTelemetry::TracingContext tracing_context;
+    String error;
+    ASSERT_TRUE(tracing_context.parseTraceparentHeader("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01", error)) << error;
+    tracing_context.tracestate = "vendor=value";
+
+    {
+        DB::OpenTelemetry::TracingContextHolder tracing_context_holder(
+            "IOTestAzureHTTPClient::DoesNotSendForbiddenOpenTelemetryTraceHeaders",
+            tracing_context,
+            std::weak_ptr<DB::OpenTelemetrySpanLog>{});
+
+        ASSERT_EQ(sendAzureRequest(client, http.getUrl()), Azure::Core::Http::HttpStatusCode::Ok);
+
+        const auto & headers = http.getLastRequestHeader();
+        EXPECT_FALSE(headers.has("traceparent"));
         EXPECT_FALSE(headers.has("tracestate"));
     }
 }

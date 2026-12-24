@@ -38,7 +38,9 @@
 
 #include <boost/algorithm/string/split.hpp>
 
+#include <Common/Config/ConfigHelper.h>
 #include <Common/OpenTelemetryTraceContext.h>
+#include <Common/tests/gtest_global_context.h>
 #include <Poco/Event.h>
 #include <Poco/Net/HTTPResponse.h>
 #include <Poco/URI.h>
@@ -185,48 +187,37 @@ static void doWriteRequest(std::shared_ptr<const DB::S3::Client> client, const D
     write_buffer.finalize();
 }
 
-static std::shared_ptr<DB::S3::Client> createTestS3Client(const DB::S3::URI & uri, DB::HTTPHeaderEntries headers = {})
+static std::shared_ptr<DB::S3::Client> createTestS3ClientWithHeaders(const DB::S3::URI & uri, const DB::HTTPHeaderEntries & headers = {})
 {
-    static DB::RemoteHostFilter remote_host_filter;
-    unsigned int s3_max_redirects = 100;
-    unsigned int s3_retry_attempts = 0;
-    bool s3_slow_all_threads_after_network_error = true;
-    bool s3_slow_all_threads_after_retryable_error = true;
-    String access_key_id = "ACCESS_KEY_ID";
-    String secret_access_key = "SECRET_ACCESS_KEY";
-    String region = "us-east-1";
-    bool enable_s3_requests_logging = false;
-
+    static const DB::RemoteHostFilter remote_host_filter;
     DB::S3::PocoHTTPClientConfiguration client_configuration = DB::S3::ClientFactory::instance().createClientConfiguration(
-        region,
+        "us-east-1",
         remote_host_filter,
-        s3_max_redirects,
-        DB::S3::PocoHTTPClientConfiguration::RetryStrategy{.max_retries = s3_retry_attempts},
-        s3_slow_all_threads_after_network_error,
-        s3_slow_all_threads_after_retryable_error,
-        enable_s3_requests_logging,
-        /* for_disk_s3 = */ false,
-        /* opt_disk_name = */ {},
-        /* request_throttler = */ {},
+        /* s3_max_redirects= */ 100,
+        DB::S3::PocoHTTPClientConfiguration::RetryStrategy{.max_retries = 0},
+        /* s3_slow_all_threads_after_network_error= */ true,
+        /* s3_slow_all_threads_after_retryable_error= */ true,
+        /* enable_s3_requests_logging= */ false,
+        /* group= */ DB::HTTPConnectionGroupType::STORAGE,
+        /* opt_disk_name= */ {},
+        /* request_throttler= */ {},
         uri.uri.getScheme());
-
     client_configuration.endpointOverride = uri.endpoint;
 
     DB::S3::ClientSettings client_settings{
         .use_virtual_addressing = uri.is_virtual_hosted_style,
-        .disable_checksum = false,
         .gcs_issue_compose_request = false,
+        .is_s3express_bucket = false,
     };
-
     return DB::S3::ClientFactory::instance().create(
         client_configuration,
         client_settings,
-        access_key_id,
-        secret_access_key,
-        /* server_side_encryption_customer_key_base64 = */ "",
+        "ACCESS_KEY_ID",
+        "SECRET_ACCESS_KEY",
+        /* server_side_encryption_customer_key_base64= */ "",
         {},
-        headers,
-        DB::S3::CredentialsConfiguration{});
+        DB::NormalizedHTTPHeaderEntries(headers),
+        DB::S3::CredentialsConfiguration{.use_environment_credentials = false, .use_insecure_imds_request = false});
 }
 
 using RequestFn = std::function<void(std::shared_ptr<const DB::S3::Client>, const DB::S3::URI &)>;
@@ -465,7 +456,7 @@ TEST(IOTestAwsS3Client, PropagatesOpenTelemetryTraceContext)
 {
     TestPocoHTTPServer http;
     DB::S3::URI uri(http.getUrl() + "/IOTestAwsS3ClientOpenTelemetryTraceContext/test.txt");
-    auto client = createTestS3Client(uri);
+    auto client = createTestS3ClientWithHeaders(uri);
     ASSERT_TRUE(client);
 
     DB::OpenTelemetry::TracingContext tracing_context;
@@ -494,7 +485,7 @@ TEST(IOTestAwsS3Client, DoesNotPropagateOpenTelemetryTraceContextWithoutCurrentC
 {
     TestPocoHTTPServer http;
     DB::S3::URI uri(http.getUrl() + "/IOTestAwsS3ClientOpenTelemetryTraceContext/test.txt");
-    auto client = createTestS3Client(uri);
+    auto client = createTestS3ClientWithHeaders(uri);
     ASSERT_TRUE(client);
 
     ASSERT_FALSE(DB::OpenTelemetry::CurrentContext().isTraceEnabled());
@@ -509,7 +500,7 @@ TEST(IOTestAwsS3Client, OpenTelemetryTraceContextOverridesExistingTraceHeaders)
 {
     TestPocoHTTPServer http;
     DB::S3::URI uri(http.getUrl() + "/IOTestAwsS3ClientOpenTelemetryTraceContext/test.txt");
-    auto client = createTestS3Client(
+    auto client = createTestS3ClientWithHeaders(
         uri,
         {
             {"traceparent", "00-00000000000000000000000000000001-0000000000000001-01"},
@@ -541,7 +532,7 @@ TEST(IOTestAwsS3Client, SkipsInvalidOpenTelemetryTracestate)
 {
     TestPocoHTTPServer http;
     DB::S3::URI uri(http.getUrl() + "/IOTestAwsS3ClientOpenTelemetryTraceContext/test.txt");
-    auto client = createTestS3Client(
+    auto client = createTestS3ClientWithHeaders(
         uri,
         {
             {"tracestate", "stale=value"},
@@ -565,6 +556,37 @@ TEST(IOTestAwsS3Client, SkipsInvalidOpenTelemetryTracestate)
         const auto & headers = http.getLastRequestHeader();
         ASSERT_TRUE(headers.has("traceparent"));
         EXPECT_EQ(headers.get("traceparent"), expected_traceparent);
+        EXPECT_FALSE(headers.has("tracestate"));
+    }
+}
+
+TEST(IOTestAwsS3Client, DoesNotSendForbiddenOpenTelemetryTraceHeaders)
+{
+    auto global_context = getContext().context;
+    global_context->setHTTPHeaderFilter(*DB::ConfigHelper::createFromXMLString(
+        "<clickhouse><http_forbid_headers><header>tracestate</header><header_regexp>^TRACEPARENT$</header_regexp></http_forbid_headers></clickhouse>"));
+    SCOPE_EXIT({ global_context->setHTTPHeaderFilter(*DB::ConfigHelper::createFromXMLString("<clickhouse></clickhouse>")); });
+
+    TestPocoHTTPServer http;
+    DB::S3::URI uri(http.getUrl() + "/IOTestAwsS3ClientOpenTelemetryTraceContext/test.txt");
+    auto client = createTestS3ClientWithHeaders(uri);
+    ASSERT_TRUE(client);
+
+    DB::OpenTelemetry::TracingContext tracing_context;
+    String error;
+    ASSERT_TRUE(tracing_context.parseTraceparentHeader("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01", error)) << error;
+    tracing_context.tracestate = "vendor=value";
+
+    {
+        DB::OpenTelemetry::TracingContextHolder tracing_context_holder(
+            "IOTestAwsS3Client::DoesNotSendForbiddenOpenTelemetryTraceHeaders",
+            tracing_context,
+            std::weak_ptr<DB::OpenTelemetrySpanLog>{});
+
+        doReadRequest(client, uri);
+
+        const auto & headers = http.getLastRequestHeader();
+        EXPECT_FALSE(headers.has("traceparent"));
         EXPECT_FALSE(headers.has("tracestate"));
     }
 }

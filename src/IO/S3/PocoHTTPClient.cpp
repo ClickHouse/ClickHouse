@@ -134,14 +134,26 @@ void addOpenTelemetryTraceContextHeaders(Poco::Net::HTTPRequest & request)
     if (!current_trace_context.isTraceEnabled())
         return;
 
-    request.set("traceparent", current_trace_context.composeTraceparentHeader());
+    /// Trace propagation is optional: a header forbidden by `http_forbid_headers` is not sent, the request still is.
+    const auto global_context = Context::getGlobalContextInstance();
+    const auto is_forbidden = [&](const String & name)
+    {
+        return global_context && global_context->getHTTPHeaderFilter().isForbidden(name);
+    };
+
+    if (is_forbidden("traceparent"))
+        request.erase("traceparent");
+    else
+        request.set("traceparent", current_trace_context.composeTraceparentHeader());
 
     /// Client-provided tracestate may be kept for internal span logging even if
     /// it is not safe as an HTTP header.
-    if (!current_trace_context.tracestate.empty()
-        && current_trace_context.tracestate.find('\r') == String::npos
-        && current_trace_context.tracestate.find('\n') == String::npos)
-        request.set("tracestate", current_trace_context.tracestate);
+    const auto & tracestate = current_trace_context.tracestate;
+    if (!tracestate.empty()
+        && !tracestate.contains('\r')
+        && !tracestate.contains('\n')
+        && !is_forbidden("tracestate"))
+        request.set("tracestate", tracestate);
     else
         request.erase("tracestate");
 }
