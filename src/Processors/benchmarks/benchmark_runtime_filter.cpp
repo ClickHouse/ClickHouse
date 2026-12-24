@@ -197,7 +197,7 @@ ColumnPtr makeStringColumn(size_t rows, size_t key_count, HitRatio hit_ratio, Va
 
 ColumnPtr makeLowCardinalityStringColumn(size_t rows, size_t key_count, HitRatio hit_ratio, ValuePattern pattern)
 {
-    auto type = std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>());
+    auto type = DB::make_intrusive<DataTypeLowCardinality>(DB::make_intrusive<DataTypeString>());
     auto column = type->createColumn();
     column->reserve(rows);
     for (size_t row = 0; row < rows; ++row)
@@ -232,27 +232,27 @@ ColumnPtr makeNullableUInt64Column(size_t rows, size_t key_count, HitRatio hit_r
 
 DataTypePtr uint64Type()
 {
-    return std::make_shared<DataTypeUInt64>();
+    return DB::make_intrusive<DataTypeUInt64>();
 }
 
 DataTypePtr uint32Type()
 {
-    return std::make_shared<DataTypeUInt32>();
+    return DB::make_intrusive<DataTypeUInt32>();
 }
 
 DataTypePtr nullableUInt64Type()
 {
-    return std::make_shared<DataTypeNullable>(uint64Type());
+    return DB::make_intrusive<DataTypeNullable>(uint64Type());
 }
 
 DataTypePtr stringType()
 {
-    return std::make_shared<DataTypeString>();
+    return DB::make_intrusive<DataTypeString>();
 }
 
 DataTypePtr lowCardinalityStringType()
 {
-    return std::make_shared<DataTypeLowCardinality>(stringType());
+    return DB::make_intrusive<DataTypeLowCardinality>(stringType());
 }
 
 UniqueRuntimeFilterPtr buildAdaptiveRuntimeFilter(
@@ -377,7 +377,7 @@ static void BM_ApproximateSetRuntimeFilterFindUInt64(benchmark::State & state)
     benchmarkFind(state, filter, type, probe_column);
 }
 
-/// Reference only: production uses `ExactSetRuntimeFilter` for nullable join keys.
+/// Production uses it for a nullable join key past the exact values limit.
 static void BM_ApproximateSetRuntimeFilterFindNullableUInt64(benchmark::State & state)
 {
     const auto key_count = static_cast<size_t>(state.range(0));
@@ -839,7 +839,7 @@ static void gridFindArguments(benchmark::internal::Benchmark * benchmark)
             for (const int64_t bytes : {512 * 1024, 4 * 1024 * 1024})
                 for (const auto hit_ratio : {HitRatio::Zero, HitRatio::One, HitRatio::Half, HitRatio::All})
                     benchmark->Args({static_cast<int64_t>(key_type), key_count, bytes, static_cast<int64_t>(hit_ratio)});
-    /// Reference only: production uses `ExactSetRuntimeFilter` for nullable join keys.
+    /// Production uses the Bloom filter for a nullable join key past the exact values limit.
     for (const int64_t bytes : {512 * 1024, 4 * 1024 * 1024})
         benchmark->Args({static_cast<int64_t>(GridKeyType::NullableUInt64), 1024 * 1024, bytes, static_cast<int64_t>(HitRatio::One)});
 }

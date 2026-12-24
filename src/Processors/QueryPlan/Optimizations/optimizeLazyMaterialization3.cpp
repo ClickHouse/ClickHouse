@@ -1464,6 +1464,226 @@ bool mayDeferOverJoins(const QueryPlan::Node & chain_top, const QueryPlanOptimiz
     return has_join && has_lazy_source;
 }
 
+/// The inputs of the DAG that `nodes` are computed from.
+NodeSet collectInputs(const ActionsDAG::NodeRawConstPtrs & nodes)
+{
+    NodeSet inputs;
+    NodeSet visited;
+    ActionsDAG::NodeRawConstPtrs stack = nodes;
+    while (!stack.empty())
+    {
+        const auto * node = stack.back();
+        stack.pop_back();
+        if (!visited.insert(node).second)
+            continue;
+
+        if (node->type == ActionsDAG::ActionType::INPUT)
+            inputs.insert(node);
+        stack.insert(stack.end(), node->children.begin(), node->children.end());
+    }
+    return inputs;
+}
+
+using OutputsByName = UnorderedMapWithMemoryTracking<std::string_view, const ActionsDAG::Node *>;
+
+/// The outputs of `dag` by name. For a repeated name, the first output is kept, as `ActionsDAG::tryFindInOutputs` finds it.
+OutputsByName outputsByName(const ActionsDAG & dag)
+{
+    OutputsByName outputs;
+    for (const auto * output : dag.getOutputs())
+        outputs.emplace(output->result_name, output);
+    return outputs;
+}
+
+/// The columns that a filter pushed into a read computes the columns `names` from, with `outputs`, the outputs of its actions
+/// by name. A name that is not an output is a column the read reads after the filter, and stays as it is.
+NameSet columnsBeforeFilter(const OutputsByName & outputs, NameSet names)
+{
+    ActionsDAG::NodeRawConstPtrs nodes;
+    for (auto it = names.begin(); it != names.end();)
+    {
+        if (const auto output = outputs.find(*it); output != outputs.end())
+        {
+            nodes.push_back(output->second);
+            it = names.erase(it);
+        }
+        else
+            ++it;
+    }
+
+    for (const auto * input : collectInputs(nodes))
+        names.insert(input->result_name);
+    return names;
+}
+
+/// Flags of DAG nodes for `sortingStaysFull`. The flags of a node are the union of the flags of the inputs it is computed from.
+enum NodeFlag : UInt8
+{
+    FLAG_INPUT = 1, /// The node is computed from an input, and is not a constant.
+    FLAG_KEY = 2, /// A read in order can match the node with a column of a sorting key.
+    FLAG_FIXED = 4, /// A filter can fix the node to one value.
+};
+using NodeFlags = UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, UInt8>;
+
+/// The flags of `root`. `flags` has the flags of some inputs, and keeps the flags of every node it computes, so that the calls
+/// for all nodes of a DAG are linear in its size together. An input that `flags` does not have gets only `FLAG_INPUT`.
+UInt8 nodeFlags(const ActionsDAG::Node * root, NodeFlags & flags)
+{
+    VectorWithMemoryTracking<std::pair<const ActionsDAG::Node *, bool>> stack{{root, false}};
+    while (!stack.empty())
+    {
+        const auto [node, expanded] = stack.back();
+        if (flags.contains(node))
+        {
+            stack.pop_back();
+        }
+        else if (!expanded)
+        {
+            stack.back().second = true;
+            for (const auto * child : node->children)
+                if (!flags.contains(child))
+                    stack.emplace_back(child, false);
+        }
+        else
+        {
+            UInt8 result = node->type == ActionsDAG::ActionType::INPUT ? FLAG_INPUT : 0;
+            for (const auto * child : node->children)
+                result |= flags.at(child);
+            flags.emplace(node, result);
+            stack.pop_back();
+        }
+    }
+    return flags.at(root);
+}
+
+using FlagsByName = UnorderedMapWithMemoryTracking<std::string_view, UInt8>;
+
+/// The flags of the outputs of `dag` by name, with `input_flags`, the flags of an input by its name.
+template <typename InputFlags>
+FlagsByName outputFlags(const ActionsDAG & dag, const InputFlags & input_flags)
+{
+    NodeFlags flags;
+    for (const auto * input : dag.getInputs())
+        flags.emplace(input, input_flags(input->result_name) | FLAG_INPUT);
+
+    FlagsByName outputs;
+    for (const auto * output : dag.getOutputs())
+        if (!outputs.contains(output->result_name))
+            outputs.emplace(output->result_name, nodeFlags(output, flags));
+    return outputs;
+}
+
+/// Whether the logical join can become a `FullSortingMergeJoin`, which outputs its rows sorted by its keys.
+bool mayBeMergeJoin(const JoinStepLogical & join)
+{
+    const auto is_merge_join = [](JoinAlgorithm algorithm)
+    {
+        return algorithm == JoinAlgorithm::FULL_SORTING_MERGE || algorithm == JoinAlgorithm::PARALLEL_FULL_SORTING_MERGE;
+    };
+    if (const auto planned = join.getPlannedAlgorithm())
+        return is_merge_join(*planned);
+    return std::ranges::any_of(join.getJoinSettings().join_algorithms, is_merge_join);
+}
+
+/// Whether the full sort by `description` above the subtree of `merged` surely stays a full sort, which keeps all its input
+/// rows. This pass runs before the joins are physical, and so before `optimizeReadInOrder` can go through them, and before
+/// `applyOrder`. Either can make the sort stream rows in the order its input already has: by the sorting key of a read in
+/// order, or by the keys of a merge join. The check is cheap and conservative, and refuses whatever they could match.
+///
+/// A read in order matches the sort description with the sorting key of a source in order. It skips a sort column that
+/// is a constant or that a filter fixes to one value, and it stops at the first one that it neither matches nor skips.
+/// Then the read does not stream: the sorting still sorts all the rows after the skipped columns. A sort column can match
+/// a key column only if it is computed from a column of the sorting key. If every sort column is skipped, the input is
+/// sorted already, and the sort streams.
+bool sortingStaysFull(const MergedPlanDAG & merged, const SortDescription & description)
+{
+    for (const auto & step_output : merged.step_outputs)
+        if (const auto * join = typeid_cast<const JoinStepLogical *>(step_output.first->step.get()); join && mayBeMergeJoin(*join))
+            return false;
+
+    /// The flags of the inputs of the merged DAG. `nodeFlags` computes the flags of the other nodes from them.
+    NodeFlags flags;
+    for (const auto * input : collectInputs(merged.filter_nodes))
+        flags.emplace(input, FLAG_INPUT | FLAG_FIXED);
+
+    for (const auto & source : merged.sources)
+    {
+        const auto * step = source.plan_node->step.get();
+        const auto & header = *step->getOutputHeader();
+        if (const auto * merge_tree = typeid_cast<const ReadFromMergeTree *>(step))
+        {
+            const auto key_columns = merge_tree->getStorageMetadata()->getColumnsRequiredForSortingKey();
+            const NameSet key(key_columns.begin(), key_columns.end());
+
+            /// A filter pushed into the read can fix a column as well. The row-level filter runs before `PREWHERE`, so a
+            /// column of the table goes through the row-level filter, then through `PREWHERE`, to the header of the read.
+            const auto prewhere = merge_tree->getPrewhereInfo();
+            const auto row_level_filter = merge_tree->getRowLevelFilter();
+            const auto row_level_filter_outputs = row_level_filter ? outputsByName(row_level_filter->actions) : OutputsByName{};
+
+            NameSet fixed_columns;
+            if (row_level_filter)
+                fixed_columns = columnsBeforeFilter(row_level_filter_outputs, NameSet{row_level_filter->column_name});
+            if (prewhere)
+            {
+                NameSet prewhere_filter_inputs;
+                for (const auto * input : collectInputs({&prewhere->prewhere_actions.findInOutputs(prewhere->prewhere_column_name)}))
+                    prewhere_filter_inputs.insert(input->result_name);
+                fixed_columns.merge(columnsBeforeFilter(row_level_filter_outputs, std::move(prewhere_filter_inputs)));
+            }
+
+            /// The flags of a column by its name: of the table, after the row-level filter, and after `PREWHERE`. Without
+            /// a filter, its map of flags is empty, and a column keeps the flags it has before the filter.
+            const auto table_flags = [&](const String & name) -> UInt8
+            {
+                return (key.contains(name) ? FLAG_KEY : 0) | (fixed_columns.contains(name) ? FLAG_FIXED : 0);
+            };
+            const auto row_level_filter_flags = row_level_filter ? outputFlags(row_level_filter->actions, table_flags) : FlagsByName{};
+            const auto after_row_level_filter = [&](const String & name) -> UInt8
+            {
+                const auto it = row_level_filter_flags.find(name);
+                return it != row_level_filter_flags.end() ? it->second : table_flags(name);
+            };
+            const auto prewhere_flags = prewhere ? outputFlags(prewhere->prewhere_actions, after_row_level_filter) : FlagsByName{};
+            const auto after_prewhere = [&](const String & name) -> UInt8
+            {
+                const auto it = prewhere_flags.find(name);
+                return it != prewhere_flags.end() ? it->second : after_row_level_filter(name);
+            };
+
+            for (size_t position = 0; position < source.inputs.size(); ++position)
+                flags[source.inputs[position]] |= FLAG_INPUT | after_prewhere(header.getByPosition(position).name);
+            continue;
+        }
+
+        /// A read of object storage reads in order only by a sorting key, and it has no filter a read in order looks at.
+        /// Any other source, a read of `Merge` or a step that this pass does not go into, such as an aggregation, can have an
+        /// order of its own.
+        const auto * object_storage = typeid_cast<const ReadFromObjectStorageStep *>(step);
+        const bool unordered = object_storage && object_storage->getStorageMetadata()->getSortingKey().column_names.empty();
+        for (const auto * input : source.inputs)
+            flags[input] |= unordered ? FLAG_INPUT : FLAG_INPUT | FLAG_KEY;
+    }
+
+    const auto outputs = outputsByName(merged.getDAG());
+    for (const auto & column : description)
+    {
+        const auto it = outputs.find(column.column_name);
+        if (it == outputs.end())
+            return false;
+
+        const auto column_flags = nodeFlags(it->second, flags);
+        if (column_flags & FLAG_KEY)
+            return false;
+
+        if (!(column_flags & FLAG_INPUT) || (column_flags & FLAG_FIXED))
+            continue;
+
+        return true;
+    }
+    return false;
+}
+
 }
 
 bool optimizeLazyMaterialization3(
@@ -1475,11 +1695,6 @@ bool optimizeLazyMaterialization3(
 
     auto * limit_step = typeid_cast<LimitStep *>(root.step.get());
     if (!limit_step)
-        return false;
-
-    /// It is not known how many rows LIMIT WITH TIES reads, so there is no telling what a second read
-    /// would have to fetch.
-    if (limit_step->withTies())
         return false;
 
     const auto limit = limit_step->getLimit();
@@ -1502,6 +1717,18 @@ bool optimizeLazyMaterialization3(
         sorting_step = sorting;
     }
 
+    /// `LIMIT WITH TIES` compares rows by the sort keys, which stay below the `LIMIT`, see `sort_key_positions`.
+    if (limit_step->withTies())
+    {
+        if (!settings.lazy_materialization_with_ties || !sorting_step)
+            return false;
+
+        const auto & sort_description = sorting_step->getSortDescription();
+        for (const auto & column : limit_step->getTiesDescription())
+            if (!std::ranges::contains(sort_description, column.column_name, &SortColumnDescription::column_name))
+                return false;
+    }
+
     auto * chain_top = sorting_node ? sorting_node->children.front() : root.children.front();
     if (!mayDeferOverJoins(*chain_top, settings))
         return false;
@@ -1511,6 +1738,12 @@ bool optimizeLazyMaterialization3(
     /// A subtree reading one source is what `optimizeLazyMaterialization2` handles. A join is the only step with more than
     /// one child the merged DAG goes through, so more sources than one mean a join.
     if (merged.sources.size() < 2)
+        return false;
+
+    /// `LIMIT WITH TIES` can let through more rows than the limit, with no bound, and `LazyMaterializingTransform` keeps
+    /// all of them before the lazy reads. That is no worse than a full sort, which keeps all its input rows. A sort that
+    /// streams keeps one block, and the lazy reads would keep a group of ties of any size.
+    if (limit_step->withTies() && !sortingStaysFull(merged, sorting_step->getSortDescription()))
         return false;
 
     VectorWithMemoryTracking<bool> lazy_sources(merged.sources.size(), false);

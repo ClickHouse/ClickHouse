@@ -780,13 +780,12 @@ AvroDeserializer::DeserializeFn AvroDeserializer::createDeserializeFn(const avro
             break;
         }
         case avro::AVRO_NULL:
-            if (target.isNullable())
+            if (canContainNull(*target_type))
             {
                 return [](IColumn & column, avro::Decoder & decoder)
                 {
-                    ColumnNullable & col = assert_cast<ColumnNullable &>(column);
                     decoder.decodeNull();
-                    col.insertDefault();
+                    column.insertDefault();
                     return true;
                 };
             }
@@ -960,11 +959,12 @@ AvroDeserializer::DeserializeFn AvroDeserializer::createDeserializeFn(const avro
                 const auto & values_type = map_type.getValueType();
                 auto keys_source_type = root_node->leafAt(0);
                 auto values_source_type = root_node->leafAt(1);
-                auto keys_deserializer = [keys_type, this](IColumn & column, avro::Decoder & decoder)
+                auto keys_serialization = keys_type->getDefaultSerialization();
+                auto keys_deserializer = [keys_serialization, this](IColumn & column, avro::Decoder & decoder)
                 {
                     String key = decoder.decodeString();
                     ReadBufferFromString buf(key);
-                    keys_type->getDefaultSerialization()->deserializeWholeText(column, buf, settings);
+                    keys_serialization->deserializeWholeText(column, buf, settings);
                     return true;
                 };
 
@@ -1153,8 +1153,17 @@ void AvroDeserializer::Action::deserializeNested(MutableColumns & columns, avro:
         total += n;
         for (size_t i = 0; i < n; ++i)
         {
-            for (size_t j = 0; j != nested_deserializers.size(); ++j)
-                ext.read_columns[nested_column_indexes[j]] = nested_deserializers[j](*nested_columns[j], decoder);
+            size_t read_index = 0;
+            for (const auto & field_action : nested_field_actions)
+            {
+                if (const auto * deserialize = std::get_if<DeserializeFn>(&field_action))
+                {
+                    ext.read_columns[nested_column_indexes[read_index]] = (*deserialize)(*nested_columns[read_index], decoder);
+                    ++read_index;
+                }
+                else
+                    std::get<SkipFn>(field_action)(decoder);
+            }
         }
     }
 
@@ -1260,23 +1269,30 @@ AvroDeserializer::Action AvroDeserializer::createAction(const Block & header, co
             nested_types[Nested::splitName(name).second] = assert_cast<const DataTypeArray *>(type.get())->getNestedType();
         }
 
-        /// Create nested deserializer for each nested column.
-        VectorWithMemoryTracking<DeserializeFn> nested_deserializers;
+        /// Read or skip every field in Avro schema order to keep the decoder at the next record boundary.
+        VectorWithMemoryTracking<Action::NestedFieldAction> nested_field_actions;
+        nested_field_actions.reserve(nested_avro_node->leaves());
         VectorWithMemoryTracking<size_t> nested_indexes;
+        nested_indexes.reserve(nested_types.size());
         for (int i = 0; i != static_cast<int>(nested_avro_node->leaves()); ++i)
         {
             const auto & name = nested_avro_node->nameAt(i);
-            if (!nested_types.contains(name))
-                return AvroDeserializer::Action(createSkipFn(node));
-            size_t nested_column_index = header.getPositionByName(Nested::concatenateName(current_path, name));
-            column_found[nested_column_index] = true;
+            const auto & field = nested_avro_node->leafAt(i);
+            const auto type = nested_types.find(name);
+            if (type == nested_types.end())
+            {
+                nested_field_actions.emplace_back(createSkipFn(field));
+                continue;
+            }
+
             current_column_name = Nested::concatenateName(current_path, name);
-            auto nested_deserializer = createDeserializeFn(nested_avro_node->leafAt(i), nested_types[name]);
-            nested_deserializers.emplace_back(nested_deserializer);
+            const size_t nested_column_index = header.getPositionByName(current_column_name);
+            nested_field_actions.emplace_back(createDeserializeFn(field, type->second));
             nested_indexes.push_back(nested_column_index);
+            column_found[nested_column_index] = true;
         }
 
-        return AvroDeserializer::Action(nested_indexes, nested_deserializers);
+        return AvroDeserializer::Action(std::move(nested_indexes), std::move(nested_field_actions));
     }
     else
     {
@@ -1284,7 +1300,7 @@ AvroDeserializer::Action AvroDeserializer::createAction(const Block & header, co
     }
 }
 
-AvroDeserializer::AvroDeserializer(DataTypePtr data_type, const std::string & column_name, avro::ValidSchema schema, bool allow_missing_fields, bool null_as_default_, const FormatSettings & settings_)
+AvroDeserializer::AvroDeserializer(DataTypePtr data_type, const std::string & column_name, const avro::ValidSchema & schema, bool allow_missing_fields, bool null_as_default_, const FormatSettings & settings_)
     : null_as_default(null_as_default_), settings(settings_)
 {
     const auto & schema_root = schema.root();
@@ -1311,7 +1327,7 @@ AvroDeserializer::AvroDeserializer(DataTypePtr data_type, const std::string & co
 
 AvroDeserializer::AvroDeserializer(
     const Block & header,
-    avro::ValidSchema schema,
+    const avro::ValidSchema & schema,
     bool allow_missing_fields,
     bool null_as_default_,
     const FormatSettings & settings_,
@@ -1376,7 +1392,7 @@ void AvroDeserializer::deserializeRow(MutableColumns & columns, avro::Decoder & 
 }
 
 AvroRowInputFormat::AvroRowInputFormat(SharedHeader header_, ReadBuffer & in_, Params params_, const FormatSettings & format_settings_)
-    : IRowInputFormat(header_, in_, params_), format_settings(format_settings_)
+    : IRowInputFormat(std::move(header_), in_, std::move(params_)), format_settings(format_settings_)
 {
 }
 
@@ -1644,7 +1660,7 @@ static uint32_t readConfluentSchemaId(ReadBuffer & in)
 
 AvroConfluentRowInputFormat::AvroConfluentRowInputFormat(
     SharedHeader header_, ReadBuffer & in_, Params params_, const FormatSettings & format_settings_)
-    : IRowInputFormat(header_, in_, params_)
+    : IRowInputFormat(std::move(header_), in_, std::move(params_))
     , schema_registry(getConfluentSchemaRegistry(format_settings_))
     , format_settings(format_settings_)
 
@@ -1745,53 +1761,53 @@ DataTypePtr AvroSchemaReader::avroNodeToDataTypeImpl(const avro::NodePtr & node,
         case avro::Type::AVRO_INT:
         {
             if (node->logicalType().type() == avro::LogicalType::DATE)
-                return {std::make_shared<DataTypeDate32>()};
+                return {make_intrusive<DataTypeDate32>()};
 
-            return {std::make_shared<DataTypeInt32>()};
+            return {make_intrusive<DataTypeInt32>()};
         }
         case avro::Type::AVRO_LONG:
         {
             auto logical_type = node->logicalType();
             if (logical_type.type() == avro::LogicalType::TIMESTAMP_MILLIS)
-                return {std::make_shared<DataTypeDateTime64>(3)};
+                return {make_intrusive<DataTypeDateTime64>(3)};
             if (logical_type.type() == avro::LogicalType::TIMESTAMP_MICROS)
-                return {std::make_shared<DataTypeDateTime64>(6)};
+                return {make_intrusive<DataTypeDateTime64>(6)};
 
-            return std::make_shared<DataTypeInt64>();
+            return make_intrusive<DataTypeInt64>();
         }
         case avro::Type::AVRO_BOOL:
             return DataTypeFactory::instance().get("Bool");
         case avro::Type::AVRO_FLOAT:
-            return std::make_shared<DataTypeFloat32>();
+            return make_intrusive<DataTypeFloat32>();
         case avro::Type::AVRO_DOUBLE:
-            return std::make_shared<DataTypeFloat64>();
+            return make_intrusive<DataTypeFloat64>();
         case avro::Type::AVRO_STRING: [[fallthrough]];
         case avro::Type::AVRO_BYTES:
         {
             auto logical_type = node->logicalType();
             if (logical_type.type() == avro::LogicalType::UUID)
-                return std::make_shared<DataTypeUUID>();
+                return make_intrusive<DataTypeUUID>();
 
             if (logical_type.type() == avro::LogicalType::DECIMAL)
                 return createDecimal<DataTypeDecimal>(logical_type.precision(), logical_type.scale());
 
-            return std::make_shared<DataTypeString>();
+            return make_intrusive<DataTypeString>();
         }
         case avro::Type::AVRO_ENUM:
         {
-            if (node->names() < 128)
+            if (node->names() <= 128)
             {
                 EnumValues<Int8>::Values values;
                 for (int i = 0; i != static_cast<int>(node->names()); ++i)
                     values.emplace_back(node->nameAt(i), i);
-                return std::make_shared<DataTypeEnum8>(std::move(values));
+                return make_intrusive<DataTypeEnum8>(std::move(values));
             }
-            if (node->names() < 32768)
+            if (node->names() <= 32768)
             {
                 EnumValues<Int16>::Values values;
                 for (int i = 0; i != static_cast<int>(node->names()); ++i)
                     values.emplace_back(node->nameAt(i), i);
-                return std::make_shared<DataTypeEnum16>(std::move(values));
+                return make_intrusive<DataTypeEnum16>(std::move(values));
             }
 
             throw Exception(ErrorCodes::ILLEGAL_COLUMN, "ClickHouse supports only 8 and 16-bit Enum.");
@@ -1800,17 +1816,17 @@ DataTypePtr AvroSchemaReader::avroNodeToDataTypeImpl(const avro::NodePtr & node,
         {
             auto logical_type = node->logicalType();
             if (logical_type.type() == avro::LogicalType::UUID)
-                return std::make_shared<DataTypeUUID>();
+                return make_intrusive<DataTypeUUID>();
 
             if (logical_type.type() == avro::LogicalType::DECIMAL)
                 return createDecimal<DataTypeDecimal>(logical_type.precision(), logical_type.scale());
 
-            return std::make_shared<DataTypeFixedString>(node->fixedSize());
+            return make_intrusive<DataTypeFixedString>(node->fixedSize());
         }
         case avro::Type::AVRO_ARRAY:
-            return std::make_shared<DataTypeArray>(avroNodeToDataTypeImpl(node->leafAt(0), seen_names, allow_nullable_tuple_type));
+            return make_intrusive<DataTypeArray>(avroNodeToDataTypeImpl(node->leafAt(0), seen_names, allow_nullable_tuple_type));
         case avro::Type::AVRO_NULL:
-            return std::make_shared<DataTypeNothing>();
+            return make_intrusive<DataTypeNothing>();
         case avro::Type::AVRO_UNION:
         {
             // Treat union[T] as just T
@@ -1845,7 +1861,7 @@ DataTypePtr AvroSchemaReader::avroNodeToDataTypeImpl(const avro::NodePtr & node,
                 const auto & avro_node = node->leafAt(i);
                 nested_types.push_back(avroNodeToDataTypeImpl(avro_node, seen_names, allow_nullable_tuple_type));
             }
-            return std::make_shared<DataTypeVariant>(nested_types);
+            return make_intrusive<DataTypeVariant>(nested_types);
         }
         case avro::Type::AVRO_SYMBOLIC:
         {
@@ -1870,10 +1886,10 @@ DataTypePtr AvroSchemaReader::avroNodeToDataTypeImpl(const avro::NodePtr & node,
             }
 
             seen_names.erase(name);
-            return std::make_shared<DataTypeTuple>(nested_types, nested_names);
+            return make_intrusive<DataTypeTuple>(nested_types, nested_names);
         }
         case avro::Type::AVRO_MAP:
-            return std::make_shared<DataTypeMap>(avroNodeToDataTypeImpl(node->leafAt(0), seen_names, allow_nullable_tuple_type), avroNodeToDataTypeImpl(node->leafAt(1), seen_names, allow_nullable_tuple_type));
+            return make_intrusive<DataTypeMap>(avroNodeToDataTypeImpl(node->leafAt(0), seen_names, allow_nullable_tuple_type), avroNodeToDataTypeImpl(node->leafAt(1), seen_names, allow_nullable_tuple_type));
         default:
             throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Avro column {} is not supported for inserting.", nodeName(node));
     }
@@ -2103,7 +2119,7 @@ import DataTypeMapping from '/snippets/data-types-matching.mdx';
 | Setting                                     | Description                                                                                         | Default |
 |---------------------------------------------|-----------------------------------------------------------------------------------------------------|---------|
 | `input_format_avro_allow_missing_fields`    | Whether to use a default value instead of throwing an error when a field is not found in the schema. | `0`     |
-| `input_format_avro_null_as_default`         | Whether to use a default value instead of throwing an error when inserting a `null` value into a non-nullable column. |   `0`   |
+| `input_format_null_as_default`              | Whether to use a default value instead of throwing an error when inserting a `null` value into a column that cannot store `NULL`. |   `1`   |
 | `output_format_avro_codec`                  | Compression algorithm for Avro output files. Possible values: `null`, `deflate`, `snappy`, `zstd`, `bzip2`, `xz`.|         |
 | `output_format_avro_sync_interval`          | Sync marker frequency in Avro files (in bytes). | `16384` |
 | `output_format_avro_string_column_pattern`  | Regular expression to identify `String` columns for Avro string type mapping. By default, ClickHouse `String` columns are written as Avro `bytes` type.                                 |         |
@@ -2202,7 +2218,7 @@ Each message uses the Confluent wire format: a magic byte (`0x00`) followed by a
 | Setting                                              | Description                                                                                         | Default |
 |------------------------------------------------------|-----------------------------------------------------------------------------------------------------|---------|
 | `input_format_avro_allow_missing_fields`             | Whether to use a default value instead of throwing an error when a field is not found in the schema. | `0`     |
-| `input_format_avro_null_as_default`                  | Whether to use a default value instead of throwing an error when inserting a `null` value into a non-nullable column. |   `0`   |
+| `input_format_null_as_default`                       | Whether to use a default value instead of throwing an error when inserting a `null` value into a column that cannot store `NULL`. |   `1`   |
 | `format_avro_schema_registry_url`                    | The Confluent Schema Registry URL. For basic authentication, URL-encoded credentials can be included directly in the URL path. |         |
 | `format_avro_schema_registry_connection_timeout`     | Connection timeout in seconds for the Schema Registry HTTP client (used for both schema fetch and registration). Must be greater than 0; a value of 600 (10 minutes) or more is reduced to 599. | `1`     |
 | `format_avro_schema_registry_send_timeout`           | Send timeout in seconds for the Schema Registry HTTP client. Must be greater than 0; a value of 600 (10 minutes) or more is reduced to 599. | `1`     |

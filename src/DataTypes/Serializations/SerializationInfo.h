@@ -93,7 +93,7 @@ public:
     /// Only parses the object and does not check the kind stacks. To read a stored info, use `SerializationInfoByName::readJSON`.
     virtual void fromJSON(const Poco::JSON::Object & object);
 
-    void setKindStack(ISerialization::KindStack kind_stack_) { kind_stack = kind_stack_; }
+    void setKindStack(ISerialization::KindStack kind_stack_) { kind_stack = std::move(kind_stack_); }
     void appendToKindStack(ISerialization::Kind kind) { kind_stack.push_back(kind); }
     [[nodiscard]] const SerializationInfoSettings & getSettings() const { return settings; }
     [[nodiscard]] const Data & getData() const { return data; }

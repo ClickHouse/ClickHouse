@@ -36,8 +36,9 @@ struct AggregateFunctionTimeseriesQuantileToGridTraits
 
     using Samples = AggregateFunctionTimeseriesSamples<TimestampType, ValueType>;
 
-    /// The bucket stores raw samples: the timestamps are needed to collapse duplicate timestamps into one sample.
-    using Bucket = Samples;
+    /// The state keeps raw samples: the timestamps are needed to collapse duplicate timestamps into one sample.
+    using Bucket = typename Samples::Bucket;
+    using Sample = typename Samples::Sample;
 
     /// The sorted values of the window, so every quantile is read from them without sorting.
     using Summary = AggregateFunctionTimeseriesSortedValues<ValueType>;
@@ -61,12 +62,14 @@ struct AggregateFunctionTimeseriesQuantileToGridTraits
         {
         }
 
-        void add(const Samples & samples, GridScaleTimestampType bucket_end_timestamp)
+        void add(const Bucket & bucket, GridScaleTimestampType bucket_end_timestamp)
         {
             VectorWithMemoryTracking<ValueType> values;
-            samples.forEachSample([&values](TimestampType /*timestamp*/, ValueType value)
+            values.reserve(bucket.size());
+            bucket.forEachChunk([&values](std::span<const Sample> samples)
             {
-                values.push_back(value);
+                for (const auto & sample : samples)
+                    values.push_back(sample.second);
             });
 
             if (values.empty())
@@ -104,7 +107,7 @@ struct AggregateFunctionTimeseriesQuantileToGridTraits
         }
     };
 
-    static constexpr UInt16 FORMAT_VERSION = 2;
+    static constexpr UInt16 FORMAT_VERSION = 3;
 };
 
 /// Aggregate function that computes the phi-quantile of time series values on a regular time grid.
