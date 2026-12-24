@@ -13,3 +13,5 @@ The short answer is "yes". However, we recommend keeping latency between all reg
 Configuration-wise there's no difference compared to single-region replication, simply use hosts that are located in different locations for replicas.
 
 For more information, see [full article on data replication](/reference/engines/table-engines/mergetree-family/replication).
+
+This guidance applies to self-managed ClickHouse. For ClickHouse Cloud, [cross-region replication](/products/cloud/features/infrastructure/cross-region-replication) is in private preview on AWS and provides a managed active-passive service topology.
