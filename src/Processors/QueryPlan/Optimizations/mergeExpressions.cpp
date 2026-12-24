@@ -70,8 +70,8 @@ size_t tryMergeExpressions(QueryPlan::Node * parent_node, QueryPlan::Nodes &, co
             && (parent_actions.hasStatefulFunctions() || dagContainsNonDeterministicFunction(parent_actions)))
             return 0;
 
-        /// The merged step returns what the parent returned, unless the plan below the parent was rebuilt or a header
-        /// computed from these DAGs can be stale. Checked before the merge, which can remove the nodes that show it.
+        /// The merged step returns what the parent returned, unless the plan below the parent was rebuilt or its header is stale.
+        /// Only the DAGs before the merge show the latter: the merge can remove the nodes that make a header stale.
         const bool reuse_parent_header = parent_expr->getInputHeaders().front() == child_expr->getOutputHeader()
             && !ExpressionStep::headerCanChange(child_actions) && !ExpressionStep::headerCanChange(parent_actions)
             && !hasNodesToFold(child_actions) && !hasNodesToFold(parent_actions);
