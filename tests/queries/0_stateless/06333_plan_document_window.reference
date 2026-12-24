@@ -1,0 +1,76 @@
+-- a partition, an order and a frame, then the same query
+c0	0	0	0	0
+c0	1	60	60	60
+c0	2	120	180	120
+c0	3	30	150	120
+c0	4	90	120	90
+c1	0	100	100	100
+c0	0	0	0	0
+c0	1	60	60	60
+c0	2	120	180	120
+c0	3	30	150	120
+c0	4	90	120	90
+c1	0	100	100	100
+-- no partition and no order: one window with all rows
+0	0	60	4
+1	10	60	4
+2	20	60	4
+3	30	60	4
+-- two window nodes with the same order above one sort node: the plan has one sort
+Output: s_city, s_day, s_total, sum(s_total) OVER (PARTITION BY s_city ORDER BY s_day ASC), avg(s_total) OVER (PARTITION BY s_city ORDER BY s_day ASC ROWS BETWEEN 1 PRECEDING AND CURRENT ROW)
+
+Expression (Project names)
+└──Expression (Projection)
+   └──Window
+      └──Expression (Before WINDOW)
+         └──Expression (Change column names to column identifiers)
+            └──Expression (Project names)
+               └──Expression (Projection)
+                  └──Window
+                     └──Expression (Before WINDOW)
+                        └──Expression (Change column names to column identifiers)
+                           └──Sorting (o)
+                              └──Expression (Project names)
+                                 └──Expression (Projection)
+                                    └──Expression (Change column names to column identifiers)
+                                       └──ReadFromMergeTree (default.t_doc_sales)
+-- the document of a query with a window function
+{"version": 1, "result": "project_4", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_doc_sales", "columns": ["s_city", "s_day", "s_total"]},
+  {"id": "sort_2", "op": "sort", "input": "read_1", "by": ["s_city ASC", "s_total DESC"], "partition_by": ["s_city"]},
+  {"id": "window_3", "op": "window", "input": "sort_2", "partition_by": ["s_city"], "order_by": ["s_total DESC"], "functions": ["rank() AS rank_1"]},
+  {"id": "project_4", "op": "project", "input": "window_3", "columns": ["s_city", "s_day", "rank_1 AS position"]}]}
+-- a window without functions
+-- the rows of one partition go to one node, each node sorts them and computes its windows, then the same query
+c0	0	0	0
+c0	1	60	60
+c0	2	120	180
+c0	3	30	210
+c0	4	90	300
+c1	0	100	100
+c0	0	0	0
+c0	1	60	60
+c0	2	120	180
+c0	3	30	210
+c0	4	90	300
+c1	0	100	100
+Output: s_city, s_day, s_total, sum(s_total) OVER (PARTITION BY s_city ORDER BY s_day ASC, s_total ASC)
+
+GatherExchange (g)
+└──Expression (Project names)
+   └──Expression (Projection)
+      └──Window
+         └──Expression (Before WINDOW)
+            └──Expression (Change column names to column identifiers)
+               └──Sorting (o)
+                  └──ShuffleExchange (sh)
+                     └──Expression
+                        └──ReadFromMergeTree (default.t_doc_sales)
+-- the document of a plan from a document has the same operators and exchanges
+{"version": 1, "result": "exchange_6", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_doc_sales", "columns": ["s_city", "s_day", "s_total"], "mode": "parallel"},
+  {"id": "exchange_2", "op": "exchange", "input": "read_1", "kind": "shuffle", "keys": ["s_city"]},
+  {"id": "sort_3", "op": "sort", "input": "exchange_2", "by": ["s_city ASC", "s_day ASC", "s_total ASC"], "partition_by": ["s_city"]},
+  {"id": "window_4", "op": "window", "input": "sort_3", "partition_by": ["s_city"], "order_by": ["s_day ASC", "s_total ASC"], "functions": ["sum(s_total) AS sum_1"]},
+  {"id": "project_5", "op": "project", "input": "window_4", "columns": ["s_city", "s_day", "s_total", "sum_1 AS running"]},
+  {"id": "exchange_6", "op": "exchange", "input": "project_5", "kind": "gather"}]}

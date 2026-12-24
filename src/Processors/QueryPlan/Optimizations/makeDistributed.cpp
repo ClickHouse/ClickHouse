@@ -36,6 +36,7 @@
 #include <Processors/QueryPlan/Optimizations/RelationStatisticsEstimator.h>
 #include <Processors/QueryPlan/Optimizations/RuntimeFilterExchangeWiring.h>
 #include <Processors/QueryPlan/Optimizations/Utils.h>
+#include <Processors/QueryPlan/Optimizations/checkExchangePlacement.h>
 #include <Processors/QueryPlan/Optimizations/keyTypeBreaksHashSharding.h>
 #include <Processors/QueryPlan/ReadFromDictionaryStep.h>
 #include <Processors/QueryPlan/ReadFromObjectStorageStep.h>
@@ -1621,6 +1622,9 @@ DistributedQueryPlan makeDistributedPlan(QueryPlan::Nodes /*nodes*/, QueryPlan::
     /// The cap can be raised once the planner sizes bucket counts from statistics, available nodes
     /// and memory (see the TODO at the bucket_count reads) instead of using the raw setting value.
     validateDistributedPlanBucketCounts(optimization_settings);
+
+    if (const auto problem = findWrongExchangePlacement(*root))
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "The distributed plan would return wrong rows. {}", *problem);
 
     if (optimization_settings.distributed_plan_join_runtime_filters)
     {

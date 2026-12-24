@@ -1,0 +1,51 @@
+-- one node: the set of a read node, then the same query
+2000	997000
+2000	997000
+-- the set of a filter node, whose plan uses another set
+60	310
+60	310
+-- a set with two columns, and two sets in one node
+32	155017
+32	155017
+-- the document of a query with IN (subquery)
+{"version": 1, "result": "project_4", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_doc_orders", "columns": ["o_cust"], "filter": "o_cust IN (read_2)", "sets": ["read_2"]},
+  {"id": "read_2", "op": "read", "table": "default.t_doc_customers", "columns": ["c_id"], "filter": "c_region = \'r1\'"},
+  {"id": "aggregate_3", "op": "aggregate", "input": "read_1", "aggregates": ["count() AS count_1"]},
+  {"id": "project_4", "op": "project", "input": "aggregate_3", "columns": ["count_1 AS `count()`"]}]}
+-- the same with the condition in PREWHERE: the optimization of the plan fills the set
+{"version": 1, "result": "project_4", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_doc_orders", "columns": ["o_cust"], "filter": "o_cust IN (read_2)", "sets": ["read_2"]},
+  {"id": "read_2", "op": "read", "table": "default.t_doc_customers", "columns": ["c_id"], "filter": "c_region = \'r1\'"},
+  {"id": "aggregate_3", "op": "aggregate", "input": "read_1", "aggregates": ["count() AS count_1"]},
+  {"id": "project_4", "op": "project", "input": "aggregate_3", "columns": ["count_1 AS `count()`"]}]}
+-- the document of a document
+{"version": 1, "result": "project_9", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_doc_orders", "columns": ["o_total"], "filter": "o_cust NOT IN (project_7)", "sets": ["project_7"]},
+  {"id": "read_2", "op": "read", "table": "default.t_doc_customers", "columns": ["c_id"], "filter": "c_region IN (project_5)", "sets": ["project_5"]},
+  {"id": "read_3", "op": "read", "table": "default.t_doc_regions", "columns": ["r_name"], "filter": "r_active = 1"},
+  {"id": "project_4", "op": "project", "input": "read_3", "columns": ["r_name AS r_name_2"]},
+  {"id": "project_5", "op": "project", "input": "project_4", "columns": ["r_name_2 AS r_name"]},
+  {"id": "project_6", "op": "project", "input": "read_2", "columns": ["c_id AS c_id_2"]},
+  {"id": "project_7", "op": "project", "input": "project_6", "columns": ["c_id_2 AS c_id"]},
+  {"id": "aggregate_8", "op": "aggregate", "input": "read_1", "aggregates": ["count() AS count_1", "sum(o_total) AS sum_1"]},
+  {"id": "project_9", "op": "project", "input": "aggregate_8", "columns": ["count_1 AS orders", "sum_1 AS total"]}]}
+-- a cluster: the plan of the set has its own exchanges
+2000	997000
+Output: o_total
+
+DelayedCreatingSets
+└──GatherExchange (g)
+   └──Expression
+      └──ReadFromMergeTree (default.t_doc_orders)
+-- a cluster: a set whose plan uses another set, and a result node that is an exchange
+1
+-- the document of a document for a cluster
+{"version": 1, "result": "exchange_6", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_doc_orders", "columns": ["o_id"], "filter": "(o_cust IN (project_5)) AND (o_id < 7)", "mode": "parallel", "sets": ["project_5"]},
+  {"id": "read_2", "op": "read", "table": "default.t_doc_customers", "columns": ["c_id"], "filter": "c_region = \'r1\'", "mode": "parallel"},
+  {"id": "exchange_3", "op": "exchange", "input": "read_2", "kind": "gather"},
+  {"id": "project_4", "op": "project", "input": "exchange_3", "columns": ["c_id AS c_id_2"]},
+  {"id": "project_5", "op": "project", "input": "project_4", "columns": ["c_id_2 AS c_id"]},
+  {"id": "exchange_6", "op": "exchange", "input": "read_1", "kind": "gather"}]}
+-- sets that are not correct

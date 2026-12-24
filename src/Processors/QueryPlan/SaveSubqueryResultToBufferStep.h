@@ -30,6 +30,9 @@ public:
 
     [[nodiscard]] String getName() const override { return "SaveSubqueryResultToBuffer"; }
 
+    /// The steps that save and read the same rows have the same buffer.
+    [[nodiscard]] const ChunkBufferPtr & getChunkBuffer() const { return chunk_buffer; }
+
     void transformPipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings & settings) override;
 
     void updateOutputHeader() override

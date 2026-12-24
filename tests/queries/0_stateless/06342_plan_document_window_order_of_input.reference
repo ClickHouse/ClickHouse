@@ -1,0 +1,167 @@
+-- two window nodes with different partition keys take the order of one sort node
+Output: v_city, v_day, v_total, sum(v_total) OVER (PARTITION BY v_city ORDER BY v_day ASC, v_total ASC), row_number() OVER (PARTITION BY v_city, v_day ORDER BY v_total ASC)
+
+Expression (Project names)
+└──Expression (Projection)
+   └──Window
+      └──Expression (Before WINDOW)
+         └──Expression (Change column names to column identifiers)
+            └──Expression (Project names)
+               └──Expression (Projection)
+                  └──Window
+                     └──Expression (Before WINDOW)
+                        └──Expression (Change column names to column identifiers)
+                           └──Sorting (o)
+                              └──Expression (Project names)
+                                 └──Expression (Projection)
+                                    └──Expression (Change column names to column identifiers)
+                                       └──ReadFromMergeTree (default.t_doc_visits)
+-- its rows, then the same query
+c0	0	0	0	1
+c0	0	150	150	2
+c0	1	30	180	1
+c0	1	180	360	2
+c0	2	60	420	1
+c0	2	210	630	2
+c0	3	90	720	1
+c0	3	240	960	2
+c0	0	0	0	1
+c0	0	150	150	2
+c0	1	30	180	1
+c0	1	180	360	2
+c0	2	60	420	1
+c0	2	210	630	2
+c0	3	90	720	1
+c0	3	240	960	2
+-- the order goes through project nodes that give the columns other names, then the same query
+c0	0	0	0	300
+c0	0	150	300	300
+c0	1	30	360	720
+c0	1	180	720	720
+c0	0	0	0	300
+c0	0	150	300	300
+c0	1	30	360	720
+c0	1	180	720	720
+-- the input of the window node has no order
+-- the sort node sorts by other columns
+-- the sort node gives the rows to threads by more keys, so a thread can have a part of a partition
+-- a project node between them computes a sort column again
+-- the upper window node also takes the order when both nodes have the same partition keys, then the same query
+c0	0	0	0	1
+c0	0	150	150	2
+c0	1	30	180	3
+c0	1	180	360	4
+c0	2	60	420	5
+c0	2	210	630	6
+c0	3	90	720	7
+c0	3	240	960	8
+c0	4	120	1080	9
+c0	4	270	1350	10
+c1	0	10	10	1
+c1	0	160	170	2
+c1	1	40	210	3
+c1	1	190	400	4
+c1	2	70	470	5
+c1	2	220	690	6
+c1	3	100	790	7
+c1	3	250	1040	8
+c1	4	130	1170	9
+c1	4	280	1450	10
+c2	0	20	20	1
+c2	0	170	190	2
+c2	1	50	240	3
+c2	1	200	440	4
+c2	2	80	520	5
+c2	2	230	750	6
+c2	3	110	860	7
+c2	3	260	1120	8
+c2	4	140	1260	9
+c2	4	290	1550	10
+c0	0	0	0	1
+c0	0	150	150	2
+c0	1	30	180	3
+c0	1	180	360	4
+c0	2	60	420	5
+c0	2	210	630	6
+c0	3	90	720	7
+c0	3	240	960	8
+c0	4	120	1080	9
+c0	4	270	1350	10
+c1	0	10	10	1
+c1	0	160	170	2
+c1	1	40	210	3
+c1	1	190	400	4
+c1	2	70	470	5
+c1	2	220	690	6
+c1	3	100	790	7
+c1	3	250	1040	8
+c1	4	130	1170	9
+c1	4	280	1450	10
+c2	0	20	20	1
+c2	0	170	190	2
+c2	1	50	240	3
+c2	1	200	440	4
+c2	2	80	520	5
+c2	2	230	750	6
+c2	3	110	860	7
+c2	3	260	1120	8
+c2	4	140	1260	9
+c2	4	290	1550	10
+-- a limit with ties: the order of sorted_by comes from the sort node, then the same query
+4
+4
+4
+4
+4
+4
+4
+4
+4
+4
+4
+4
+-- a limit with ties above rows that do not have the order of sorted_by
+-- the document of a query with two windows and one sort in the plan
+{"version": 1, "result": "project_5", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_doc_visits", "columns": ["v_total", "v_day", "v_city"]},
+  {"id": "sort_2", "op": "sort", "input": "read_1", "by": ["v_city ASC", "v_day ASC", "v_total ASC"], "partition_by": ["v_city"]},
+  {"id": "window_3", "op": "window", "input": "sort_2", "partition_by": ["v_city"], "order_by": ["v_day ASC", "v_total ASC"], "functions": ["sum(v_total) AS sum_1"]},
+  {"id": "window_4", "op": "window", "input": "window_3", "partition_by": ["v_city"], "order_by": ["v_day ASC"], "functions": ["count() AS count_1"]},
+  {"id": "project_5", "op": "project", "input": "window_4", "columns": ["v_total", "sum_1 AS running", "count_1 AS visits"]}]}
+-- the plan of a query can have an expression between a window step and its sort: the document has it there too
+{"version": 1, "result": "project_8", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_doc_visits", "columns": ["v_total"]},
+  {"id": "project_2", "op": "project", "input": "read_1", "columns": ["v_total", "v_total % 4 AS modulo_1"]},
+  {"id": "sort_3", "op": "sort", "input": "project_2", "by": ["modulo_1 ASC"]},
+  {"id": "project_4", "op": "project", "input": "sort_3", "columns": ["v_total % 7 AS modulo_2", "modulo_1"]},
+  {"id": "window_5", "op": "window", "input": "project_4", "order_by": ["modulo_1 ASC"], "functions": ["rank() AS rank_1"]},
+  {"id": "sort_6", "op": "sort", "input": "window_5", "by": ["modulo_2 ASC"]},
+  {"id": "window_7", "op": "window", "input": "sort_6", "order_by": ["modulo_2 ASC"], "functions": ["rank() AS rank_2"]},
+  {"id": "project_8", "op": "project", "input": "window_7", "columns": ["rank_2 AS by_seven", "rank_1 AS by_four"]}]}
+-- in a plan for a cluster the two window nodes also take the order of one sort node
+Output: v_city, v_day, v_total, sum(v_total) OVER (PARTITION BY v_city ORDER BY v_day ASC, v_total ASC), row_number() OVER (PARTITION BY v_city, v_day ORDER BY v_total ASC)
+
+Expression (Project names)
+└──Expression (Projection)
+   └──Window
+      └──Expression (Before WINDOW)
+         └──Expression (Change column names to column identifiers)
+            └──Expression (Project names)
+               └──Expression (Projection)
+                  └──Window
+                     └──Expression (Before WINDOW)
+                        └──Expression (Change column names to column identifiers)
+                           └──Sorting (o)
+                              └──GatherExchange (g)
+                                 └──Expression
+                                    └──ReadFromMergeTree (default.t_doc_visits)
+-- its rows
+c0	0	0	0	1
+c0	0	150	150	2
+c0	1	30	180	1
+c0	1	180	360	2
+c0	2	60	420	1
+c0	2	210	630	2
+c0	3	90	720	1
+c0	3	240	960	2
+-- in a plan for a cluster a window node above rows that have no order

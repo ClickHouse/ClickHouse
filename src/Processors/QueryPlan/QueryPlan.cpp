@@ -974,6 +974,7 @@ makeDistributedPlan(QueryPlan::Nodes nodes, QueryPlan::Node * root, const QueryP
 std::optional<PreformattedMessage>
 getReasonPlanCannotBeDistributed(QueryPlan::Node & root, const QueryPlanOptimizationSettings & optimization_settings);
 void validateDistributedPlanBucketCounts(const QueryPlanOptimizationSettings & optimization_settings);
+void materializeConstantsForSetOperationBranches(QueryPlan::Node & root, QueryPlan::Nodes & nodes);
 }
 
 
@@ -1077,6 +1078,16 @@ void QueryPlan::takeContextsFrom(const QueryPlan & kept_aside_plan)
 bool QueryPlan::tryMoveRootFilterToPrewhere()
 {
     return QueryPlanOptimizations::tryMoveFilterToPrewhere(*root, nodes);
+}
+
+void QueryPlan::materializeConstantsOfSetOperations()
+{
+    QueryPlanOptimizations::materializeConstantsForSetOperationBranches(*root, nodes);
+}
+
+void QueryPlan::addJoinRuntimeFiltersBelowExchanges(const QueryPlanOptimizationSettings & optimization_settings)
+{
+    QueryPlanOptimizations::addJoinRuntimeFiltersBelowExchanges(optimization_settings, *root, nodes, *this);
 }
 
 void QueryPlan::optimize(const QueryPlanOptimizationSettings & optimization_settings)

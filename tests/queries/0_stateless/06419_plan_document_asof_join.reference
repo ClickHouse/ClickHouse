@@ -1,0 +1,36 @@
+-- the last quote at or before each trade, then the same query
+2446	712015	161050
+2446	712015	161050
+-- a `left` join also returns the trades without a quote: the first quote after each trade, then the same query
+3000	655633	2497623
+3000	655633	2497623
+-- the join makes a runtime filter from the symbols of the quotes, then the same query
+735	212929	49170
+735	212929	49170
+-- the filter of a join above goes through the join to its input 0, then the same query
+734	214347	48068
+734	214347	48068
+-- the document of a query
+{"version": 1, "result": "project_4", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_asof_trades", "columns": ["qty", "t_sym", "t_time"]},
+  {"id": "read_2", "op": "read", "table": "default.t_asof_quotes", "columns": ["price", "q_sym", "q_time"]},
+  {"id": "join_3", "op": "join", "inputs": ["read_1", "read_2"], "kind": "left", "strictness": "asof", "on": "(t_sym = q_sym) AND (t_time >= q_time)", "columns": ["qty", "price"]},
+  {"id": "project_4", "op": "project", "input": "join_3", "columns": ["price", "qty"]}]}
+-- the kind of such a join is `inner` or `left`
+-- a plan for a cluster: the two inputs are shuffled by the equal keys
+2446	712015	161050
+-- a plan for a cluster: each node gets all quotes
+2446	712015	161050
+-- the document of that plan
+{"version": 1, "result": "project_10", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_asof_trades", "columns": ["t_sym", "t_time", "qty"], "mode": "parallel"},
+  {"id": "read_2", "op": "read", "table": "default.t_asof_quotes", "columns": ["q_sym", "q_time", "price"]},
+  {"id": "exchange_3", "op": "exchange", "input": "read_2", "kind": "broadcast"},
+  {"id": "join_4", "op": "join", "inputs": ["read_1", "exchange_3"], "strictness": "asof", "on": "(t_sym = q_sym) AND (t_time >= q_time)"},
+  {"id": "exchange_5", "op": "exchange", "input": "join_4", "kind": "gather"},
+  {"id": "project_6", "op": "project", "input": "exchange_5", "columns": ["price", "qty", "t_time", "q_time"]},
+  {"id": "project_7", "op": "project", "input": "project_6", "columns": ["price AS price_2", "qty", "t_time", "q_time AS q_time_2"]},
+  {"id": "project_8", "op": "project", "input": "project_7", "columns": ["price_2 * qty AS multiply_1", "t_time - q_time_2 AS minus_1"]},
+  {"id": "aggregate_9", "op": "aggregate", "input": "project_8", "aggregates": ["count() AS count_1", "sum(multiply_1) AS sum_1", "sum(minus_1) AS sum_2"]},
+  {"id": "project_10", "op": "project", "input": "aggregate_9", "columns": ["count_1 AS trades", "sum_1 AS total", "sum_2 AS age"]}]}
+-- with all trades on each node, each node would return the row of a trade

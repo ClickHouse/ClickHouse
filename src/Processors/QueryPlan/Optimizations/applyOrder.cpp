@@ -32,19 +32,6 @@ namespace ErrorCodes
 namespace QueryPlanOptimizations
 {
 
-struct SortingProperty
-{
-    /// Sorting scope.
-    enum class SortScope : uint8_t
-    {
-        Stream = 0, /// Each data steam is sorted
-        Global = 1, /// Data is globally sorted
-    };
-
-    SortDescription sort_description = {};
-    SortScope sort_scope = SortScope::Stream;
-};
-
 /// A full sorting merge join emits its result in the order of one of its sorted inputs: `MergeJoinAlgorithm`
 /// walks both inputs with cursors that only move forward, so for an INNER or LEFT join the output rows follow
 /// the left input (an INNER join emits a subsequence of it, a LEFT join emits every left row, repeated for
@@ -154,7 +141,9 @@ static SortingProperty applyOrderToJoin(const JoinStep & join_step, const Sortin
     return {std::move(sort_description), SortingProperty::SortScope::Stream};
 }
 
-static SortingProperty applyOrder(QueryPlan::Node * parent, SortingProperty * properties, const QueryPlanOptimizationSettings & optimization_settings)
+/// Without `optimization_settings` it only finds the property and changes no step.
+static SortingProperty applyOrder(
+    QueryPlan::Node * parent, SortingProperty * properties, const QueryPlanOptimizationSettings * optimization_settings)
 {
     if (const auto * source_step = dynamic_cast<const ISourceStep*>(parent->step.get()))
         return {source_step->getSortDescription(), SortingProperty::SortScope::Stream};
@@ -170,7 +159,8 @@ static SortingProperty applyOrder(QueryPlan::Node * parent, SortingProperty * pr
 
     if (auto * mergine_aggeregated = typeid_cast<MergingAggregatedStep *>(parent->step.get()))
     {
-        enableMemoryBoundMerging(*parent);
+        if (optimization_settings)
+            enableMemoryBoundMerging(*parent);
 
         auto sort_description = mergine_aggeregated->getSortDescription();
         if (!sort_description.empty())
@@ -182,7 +172,7 @@ static SortingProperty applyOrder(QueryPlan::Node * parent, SortingProperty * pr
         /// Do not apply distinct-in-order second time.
         /// Also, prefer sorting from propertires against Distinct sorting description,
         /// cause the last one might be shorter, or may haver additional monotonic functions.
-        if (optimization_settings.distinct_in_order && distinct_step->getSortDescription().empty() &&
+        if (optimization_settings && optimization_settings->distinct_in_order && distinct_step->getSortDescription().empty() &&
             (properties->sort_scope == SortingProperty::SortScope::Global
             || (distinct_step->isPreliminary() && properties->sort_scope == SortingProperty::SortScope::Stream)))
         {
@@ -196,7 +186,7 @@ static SortingProperty applyOrder(QueryPlan::Node * parent, SortingProperty * pr
         /// description carries no order to preserve.
         if (properties->sort_scope == SortingProperty::SortScope::Global)
         {
-            if (!distinct_step->isPreliminary() && !properties->sort_description.empty())
+            if (optimization_settings && !distinct_step->isPreliminary() && !properties->sort_description.empty())
                 distinct_step->preserveInputOrder();
             return *properties;
         }
@@ -232,7 +222,7 @@ static SortingProperty applyOrder(QueryPlan::Node * parent, SortingProperty * pr
 
     if (auto * sorting_step = typeid_cast<SortingStep *>(parent->step.get()))
     {
-        if (optimization_settings.optimize_sorting_by_input_stream_properties
+        if (optimization_settings && optimization_settings->optimize_sorting_by_input_stream_properties
             && !sorting_step->hasPartitions() && sorting_step->getType() == SortingStep::Type::Full)
         {
             /// Convert Sorting to FinishSorting based on plan's sorting properties.
@@ -261,7 +251,7 @@ static SortingProperty applyOrder(QueryPlan::Node * parent, SortingProperty * pr
 
         auto prefix = getCollationAwareSortPrefixInColumns(
             properties->sort_description, limit_by_step->getColumns(), *limit_by_step->getInputHeaders().front());
-        if (prefix.size() == limit_by_step->getColumns().size())
+        if (optimization_settings && prefix.size() == limit_by_step->getColumns().size())
             limit_by_step->applyOrder(prefix);
 
         /// `LIMIT BY` never breaks global order: the steps above may rely on it, so a spilling `LIMIT BY` has to
@@ -269,7 +259,7 @@ static SortingProperty applyOrder(QueryPlan::Node * parent, SortingProperty * pr
         /// carries no order to preserve. An order that the planner recorded for the `ORDER BY` of the query
         /// is kept: this description lacks the columns that the steps below drop, so restoring by it alone
         /// could break the requested order, while restoring the recorded order also keeps this one.
-        if (!properties->sort_description.empty() && !limit_by_step->preservesInputOrder())
+        if (optimization_settings && !properties->sort_description.empty() && !limit_by_step->preservesInputOrder())
             limit_by_step->preserveInputOrder(properties->sort_description);
 
         return std::move(*properties);
@@ -282,7 +272,7 @@ static SortingProperty applyOrder(QueryPlan::Node * parent, SortingProperty * pr
 
         auto prefix = getCollationAwareSortPrefixInColumns(
             properties->sort_description, negative_limit_by_step->getColumns(), *negative_limit_by_step->getInputHeaders().front());
-        if (prefix.size() == negative_limit_by_step->getColumns().size())
+        if (optimization_settings && prefix.size() == negative_limit_by_step->getColumns().size())
             negative_limit_by_step->applyOrder(prefix);
 
         return std::move(*properties);
@@ -339,7 +329,8 @@ static SortingProperty applyOrder(QueryPlan::Node * parent, SortingProperty * pr
             /// (which may convert Sorting to FinishSorting or enable DISTINCT-in-order).
             /// Narrowing the union pipeline would concatenate sorted streams and silently
             /// invalidate this property, so forbid it.
-            union_step->disableNarrowing();
+            if (optimization_settings)
+                union_step->disableNarrowing();
 
             /// `UnionStep` concatenates child pipelines without a sorted merge, so with multiple
             /// children each stream stays sorted by the common prefix.
@@ -351,7 +342,8 @@ static SortingProperty applyOrder(QueryPlan::Node * parent, SortingProperty * pr
     return {};
 }
 
-void applyOrder(const QueryPlanOptimizationSettings & optimization_settings, QueryPlan::Node & root)
+/// Returns the property of `root`.
+static SortingProperty applyOrderToPlan(QueryPlan::Node & root, const QueryPlanOptimizationSettings * optimization_settings)
 {
     Stack stack;
     stack.push_back({.node = &root});
@@ -380,6 +372,18 @@ void applyOrder(const QueryPlanOptimizationSettings & optimization_settings, Que
         properties.erase(it, properties.end());
         properties.push_back(std::move(property));
     }
+
+    return std::move(properties.back());
+}
+
+void applyOrder(const QueryPlanOptimizationSettings & optimization_settings, QueryPlan::Node & root)
+{
+    applyOrderToPlan(root, &optimization_settings);
+}
+
+SortingProperty getSortingProperty(QueryPlan::Node & root)
+{
+    return applyOrderToPlan(root, nullptr);
 }
 
 }

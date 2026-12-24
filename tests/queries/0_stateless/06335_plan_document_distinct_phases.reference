@@ -1,0 +1,68 @@
+-- a node without a phase is two steps
+Output: e_kind
+
+Distinct (DISTINCT)
+└──Distinct (Preliminary DISTINCT)
+   └──Expression (Project names)
+      └──Expression (Projection)
+         └──Expression (Change column names to column identifiers)
+            └──ReadFromMergeTree (default.t_doc_events)
+-- a final node is one step
+Output: e_kind
+
+Distinct (DISTINCT)
+└──Distinct (Preliminary DISTINCT)
+   └──Expression (Project names)
+      └──Expression (Projection)
+         └──Expression (Change column names to column identifiers)
+            └──ReadFromMergeTree (default.t_doc_events)
+k0
+k1
+k2
+-- partial nodes below a union, one final node above it: the plan of `UNION DISTINCT`
+k0
+k1
+k2
+{"version": 1, "result": "distinct_10", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_doc_events", "columns": ["e_kind"], "filter": "e_id < 5000"},
+  {"id": "distinct_2", "op": "distinct", "input": "read_1", "phase": "partial"},
+  {"id": "project_3", "op": "project", "input": "distinct_2", "columns": ["e_kind AS e_kind_2"]},
+  {"id": "project_4", "op": "project", "input": "project_3", "columns": ["e_kind_2 AS e_kind"]},
+  {"id": "read_5", "op": "read", "table": "default.t_doc_events", "columns": ["e_kind"], "filter": "e_id >= 5000"},
+  {"id": "distinct_6", "op": "distinct", "input": "read_5", "phase": "partial"},
+  {"id": "project_7", "op": "project", "input": "distinct_6", "columns": ["e_kind AS e_kind_3"]},
+  {"id": "project_8", "op": "project", "input": "project_7", "columns": ["e_kind_3 AS e_kind"]},
+  {"id": "union_9", "op": "union", "inputs": ["project_4", "project_8"]},
+  {"id": "distinct_10", "op": "distinct", "input": "union_9"}]}
+-- a partial node below a sort, a final node that keeps the order above it: the plan of `SELECT DISTINCT ... ORDER BY`
+6	k0
+6	k1
+6	k2
+5	k0
+6	k0
+6	k1
+6	k2
+5	k0
+-- the document of a query with `DISTINCT` and `ORDER BY`
+{"version": 1, "result": "distinct_4", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_doc_events", "columns": ["e_user", "e_kind"]},
+  {"id": "distinct_2", "op": "distinct", "input": "read_1", "phase": "partial"},
+  {"id": "sort_3", "op": "sort", "input": "distinct_2", "by": ["e_user DESC", "e_kind ASC"]},
+  {"id": "distinct_4", "op": "distinct", "input": "sort_3"}]}
+-- only a final node, above a gather
+k0
+k1
+k2
+-- a node without a phase on every node of the cluster, after a shuffle by a key
+0	k0
+0	k1
+0	k2
+1	k0
+Output: e_user, e_kind
+
+GatherExchange (g)
+└──Distinct (DISTINCT)
+   └──Distinct (Preliminary DISTINCT)
+      └──ShuffleExchange (sh)
+         └──Expression
+            └──ReadFromMergeTree (default.t_doc_events)

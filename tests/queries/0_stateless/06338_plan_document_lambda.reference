@@ -1,0 +1,19 @@
+-- a lambda in a project node and in a filter, then the same query
+1	[11,12,13]
+2	[24,25]
+1	[11,12,13]
+2	[24,25]
+-- the document of a query: a lambda without a column of the table, with one, and a lambda in a lambda
+{"version": 1, "result": "project_2", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_doc_arrays", "columns": ["a_values", "x"]},
+  {"id": "project_2", "op": "project", "input": "read_1", "columns": ["arrayMap(v -> toString(v), a_values) AS texts", "arrayMap(v -> (v + x), a_values) AS shifted", "arrayMap(v -> arraySum(arrayMap(w -> ((w * v) + x), a_values)), a_values) AS sums"]}]}
+-- the body uses the argument `x` and the column `x` of the table: the argument gets another name in the document
+{"version": 1, "result": "project_2", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_doc_arrays", "columns": ["x", "a_values"]},
+  {"id": "project_2", "op": "project", "input": "read_1", "columns": ["arrayMap(x_2 -> (x_2 + x), a_values) AS shifted"]}]}
+1	[11,12,13]
+2	[24,25]
+3	[]
+1	[11,12,13]
+2	[24,25]
+3	[]

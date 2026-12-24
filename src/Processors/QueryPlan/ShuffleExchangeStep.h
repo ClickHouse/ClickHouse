@@ -40,6 +40,11 @@ public:
         return key_names;
     }
 
+    [[nodiscard]] const DataTypes & getHashCastTypes() const
+    {
+        return hash_cast_types;
+    }
+
     [[nodiscard]] size_t getSourceBucketCount() const override
     {
         return source_bucket_count;

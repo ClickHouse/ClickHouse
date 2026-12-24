@@ -1,0 +1,97 @@
+-- two reads name one set, then the same query
+1425	7100000	5414
+1425	7100000	5414
+-- a read and a filter name one set, then the same query
+3575	0	9581
+3575	0	9581
+-- the shared set is the second set of the read and the first set of the filter, then the same query
+220	587
+220	587
+-- the rows of the set are made one time: its plan reads the 5000 lines, and each read reads its table one time
+5000	24975000	14995
+11000
+-- the plan has the plan of the set one time
+Output: o_id, o_total, l_order, l_qty
+
+CreatingSets (Create sets before main query execution)
+├──Expression (Project names)
+│  └──Expression (Projection)
+│     └──Expression (Post Join Actions)
+│        └──Join (JOIN FillRightFirst)
+│           ├──Expression (Left Pre Join Actions)
+│           │  └──Expression (Change column names to column identifiers)
+│           │     └──Expression (Project names)
+│           │        └──Expression (Projection)
+│           │           └──Filter (WHERE)
+│           │              └──Expression (Change column names to column identifiers)
+│           │                 └──ReadFromMergeTree (default.t_set_orders)
+│           └──Expression (Right Pre Join Actions)
+│              └──Expression (Change column names to column identifiers)
+│                 └──Expression (Project names)
+│                    └──Expression (Projection)
+│                       └──Filter (WHERE)
+│                          └──Expression (Change column names to column identifiers)
+│                             └──ReadFromMergeTree (default.t_set_lines)
+└──CreatingSet (Create set for subquery)
+   └──Expression (Project names)
+      └──Expression (Projection)
+         └──Expression (Change column names to column identifiers)
+            └──Expression (Project names)
+               └──Expression (Projection)
+                  └──Expression (Change column names to column identifiers)
+                     └──Expression
+                        └──Expression (Project names)
+                           └──Expression (Projection)
+                              └──Filter (WHERE)
+                                 └──Expression (Change column names to column identifiers)
+                                    └──Expression (Project names)
+                                       └──Expression (Projection)
+                                          └──Aggregating
+                                             └──Expression (Before GROUP BY)
+                                                └──Expression (Change column names to column identifiers)
+                                                   └──Expression (Project names)
+                                                      └──Expression (Projection)
+                                                         └──Expression (Change column names to column identifiers)
+                                                            └──ReadFromMergeTree (default.t_set_lines)
+-- the document of that plan
+{"version": 1, "result": "project_10", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_set_orders", "columns": ["o_id", "o_total"], "filter": "o_group IN (project_6)", "sets": ["project_6"]},
+  {"id": "read_2", "op": "read", "table": "default.t_set_lines", "columns": ["l_group", "l_qty"]},
+  {"id": "aggregate_3", "op": "aggregate", "input": "read_2", "keys": ["l_group"], "aggregates": ["sum(l_qty) AS sum_1"]},
+  {"id": "project_4", "op": "project", "input": "aggregate_3", "columns": ["l_group", "sum_1 AS qty"]},
+  {"id": "filter_5", "op": "filter", "input": "project_4", "condition": "qty > 300", "columns": ["l_group"]},
+  {"id": "project_6", "op": "project", "input": "filter_5", "columns": ["l_group AS set_group"]},
+  {"id": "read_7", "op": "read", "table": "default.t_set_lines", "columns": ["l_order", "l_qty"], "filter": "l_group IN (project_6)", "sets": ["project_6"]},
+  {"id": "project_8", "op": "project", "input": "read_7", "columns": ["l_order AS l_order_2", "l_qty AS l_qty_2"]},
+  {"id": "join_9", "op": "join", "inputs": ["read_1", "project_8"], "on": "o_id = l_order_2"},
+  {"id": "project_10", "op": "project", "input": "join_9", "columns": ["o_id", "o_total", "l_order_2 AS l_order", "l_qty_2 AS l_qty"]}]}
+-- the document of a query: the server copies the condition with the `IN` to the read of the lines
+{"version": 1, "result": "project_8", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_set_orders", "columns": ["o_total", "o_id"], "filter": "o_id IN (filter_4)", "sets": ["filter_4"]},
+  {"id": "read_2", "op": "read", "table": "default.t_set_lines", "columns": ["l_order", "l_qty"]},
+  {"id": "aggregate_3", "op": "aggregate", "input": "read_2", "keys": ["l_order"], "aggregates": ["sum(l_qty) AS sum_1"]},
+  {"id": "filter_4", "op": "filter", "input": "aggregate_3", "condition": "sum_1 > 17", "columns": ["l_order"]},
+  {"id": "read_5", "op": "read", "table": "default.t_set_lines", "columns": ["l_qty", "l_order"], "filter": "l_order IN (filter_4)", "sets": ["filter_4"]},
+  {"id": "project_6", "op": "project", "input": "read_5", "columns": ["l_qty AS l_qty_2", "l_order AS l_order_2"]},
+  {"id": "join_7", "op": "join", "inputs": ["read_1", "project_6"], "on": "o_id = l_order_2", "columns": ["o_total", "l_qty_2"]},
+  {"id": "project_8", "op": "project", "input": "join_7", "columns": ["o_total", "l_qty_2 AS l_qty"]}]}
+-- the nodes that name a set must be in one plan
+-- a plan for a cluster: the reads of two stages name one set
+1425	7100000	5414
+-- the document of that plan
+{"version": 1, "result": "exchange_15", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_set_orders", "columns": ["o_id", "o_total"], "filter": "o_id IN (exchange_8)", "mode": "parallel", "sets": ["exchange_8"]},
+  {"id": "read_2", "op": "read", "table": "default.t_set_lines", "columns": ["l_order", "l_qty"], "mode": "parallel"},
+  {"id": "exchange_3", "op": "exchange", "input": "read_2", "kind": "shuffle", "keys": ["l_order"]},
+  {"id": "aggregate_4", "op": "aggregate", "input": "exchange_3", "keys": ["l_order"], "aggregates": ["sum(l_qty) AS sum_1"]},
+  {"id": "project_5", "op": "project", "input": "aggregate_4", "columns": ["l_order", "sum_1 AS qty"]},
+  {"id": "filter_6", "op": "filter", "input": "project_5", "condition": "qty > 17", "columns": ["l_order"]},
+  {"id": "project_7", "op": "project", "input": "filter_6", "columns": ["l_order AS big_order"]},
+  {"id": "exchange_8", "op": "exchange", "input": "project_7", "kind": "gather"},
+  {"id": "exchange_9", "op": "exchange", "input": "read_1", "kind": "shuffle", "keys": ["o_id"]},
+  {"id": "read_10", "op": "read", "table": "default.t_set_lines", "columns": ["l_order", "l_qty"], "filter": "l_order IN (exchange_8)", "mode": "parallel", "sets": ["exchange_8"]},
+  {"id": "exchange_11", "op": "exchange", "input": "read_10", "kind": "shuffle", "keys": ["l_order"]},
+  {"id": "project_12", "op": "project", "input": "exchange_11", "columns": ["l_order AS l_order_2", "l_qty AS l_qty_2"]},
+  {"id": "join_13", "op": "join", "inputs": ["exchange_9", "project_12"], "on": "o_id = l_order_2"},
+  {"id": "project_14", "op": "project", "input": "join_13", "columns": ["o_id", "o_total", "l_order_2 AS l_order", "l_qty_2 AS l_qty"]},
+  {"id": "exchange_15", "op": "exchange", "input": "project_14", "kind": "gather"}]}

@@ -1,0 +1,10 @@
+-- one node: `IN` the first set and `NOT IN` the second set, then the same query
+3
+3
+-- a cluster: `IN` the first set and `NOT IN` the second set
+3
+-- a cluster: `IN` the first set and `IN` the second set, then the same query
+4
+4
+-- a cluster: the first set is in the read node, the second set is in the filter node above it
+3

@@ -35,6 +35,7 @@
 #include <Processors/QueryPlan/JoinStep.h>
 #include <Processors/QueryPlan/JoinStepLogical.h>
 #include <Processors/QueryPlan/LimitByStep.h>
+#include <Processors/QueryPlan/LogicalExchangeStep.h>
 #include <Processors/QueryPlan/MergingAggregatedStep.h>
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
 #include <Processors/QueryPlan/Optimizations/Utils.h>
@@ -2024,6 +2025,13 @@ size_t tryPushDownFilter(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes
 
     if (auto updated_steps = simplePushDownOverStep<BuildRuntimeFilterStep>(parent_node, true, nodes, child))
         return updated_steps;
+
+    /// An exchange only moves rows between tasks, so a filter that looks at one row at a time can run before it.
+    if (dynamic_cast<const LogicalExchangeStep *>(child.get()) && !dependsOnItsBlock(filter->getExpression()))
+    {
+        if (auto updated_steps = tryAddNewFilterStep(parent_node, true, nodes, child->getOutputHeader()->getNames()))
+            return updated_steps;
+    }
 
     if (auto updated_steps = tryPushDownOverJoinStep(parent_node, nodes, child_node))
         return updated_steps;

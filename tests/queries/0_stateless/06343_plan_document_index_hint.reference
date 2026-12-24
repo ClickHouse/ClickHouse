@@ -1,0 +1,5 @@
+-- the hint keeps the first 100 rows of the table
+10
+-- the query has no document
+-- a document can have the hint in the text of a filter
+10

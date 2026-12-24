@@ -75,6 +75,7 @@ public:
 #if CLICKHOUSE_CLOUD
     /// In distributed query plan, this step will be executed in a distributed manner - shards will be read in parallel.
     void setDistributedRead(size_t bucket_count);
+    size_t getDistributedReadBucketCount() const { return distributed_read_bucket_count; }
     Strings getShardsForDistributedRead() const;
 
     bool isSerializable() const override { return true; }

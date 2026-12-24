@@ -9,6 +9,8 @@
 #include <Processors/Sources/SourceFromSingleChunk.h>
 #include <DataTypes/DataTypeString.h>
 #include <Parsers/InDepthNodeVisitor.h>
+#include <Interpreters/InterpreterRunPlanQuery.h>
+#include <Interpreters/PlanDocumentExporter.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
 #include <Interpreters/InterpreterSetQuery.h>
 #include <Interpreters/InterpreterInsertQuery.h>
@@ -22,6 +24,7 @@
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTSelectQuery.h>
+#include <Parsers/ASTRunPlanQuery.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
 #include <Parsers/ASTSetQuery.h>
 #include <Parsers/ASTSubquery.h>
@@ -47,6 +50,8 @@
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
 #include <Processors/QueryPlan/BuildQueryPipelineSettings.h>
 #include <Processors/QueryPlan/ArrayJoinStep.h>
+#include <Processors/QueryPlan/CreatingSetsStep.h>
+#include <Processors/QueryPlan/DistributedPlanSets.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/FillingStep.h>
 #include <Processors/QueryPlan/FilterStep.h>
@@ -107,6 +112,7 @@ namespace DB
 {
 namespace Setting
 {
+    extern const SettingsBool allow_experimental_query_plan_document;
     extern const SettingsBool enable_substrait;
     extern const SettingsBool explain_syntax_single_record;
     extern const SettingsBool use_skip_indexes_on_data_read;
@@ -662,6 +668,8 @@ struct QueryPlanSettings
     bool optimize = true;
     bool keep_logical_steps = false;
     bool json = false;
+    /// Prints the optimized plan as a plan document, which `RUN PLAN` takes.
+    bool plan_document = false;
 
     constexpr static char name[] = "PLAN";
 
@@ -680,6 +688,7 @@ struct QueryPlanSettings
             {"fragments", query_plan_options.fragments},
             {"tree", query_plan_options.tree},
             {"keep_logical_steps", keep_logical_steps},
+            {"plan_document", plan_document},
             {"input_headers", query_plan_options.input_headers},
             {"column_structure", query_plan_options.column_structure},
             {"compact", query_plan_options.compact},
@@ -952,6 +961,43 @@ bool explainQueryTree(
     return true;
 }
 
+/// Copies the plans of the sets of `IN` that `plan` has, and of the sets that those plans have. The optimization of
+/// a plan fills the sets that a read uses in `PREWHERE` or for an index, and a filled set does not have its plan any
+/// more. So the copies are made before `plan` is optimized.
+PlansOfSets copyPlansOfSets(const QueryPlan & plan)
+{
+    PlansOfSets copies;
+    forEachSubquerySet(&plan, [&](FutureSetFromSubquery & set)
+    {
+        const auto * plan_of_set = set.getQueryPlan();
+        const auto * state = set.getSetAndKey().get();
+        if (!plan_of_set || copies.contains(state))
+            return false;
+
+        /// The copy does not have the step with the sets that the plan of the set uses: those sets get their own copies.
+        copies.emplace(state, QueryPlan::cloneSubtreeForShipping(plan_of_set->getRootNode(), *plan_of_set));
+        return true;
+    });
+    return copies;
+}
+
+/// Optimizes the copied plans as the query optimizes the plans of its sets. In a distributed plan the plan of a set
+/// gets the step that removes equal rows on the workers.
+void optimizeCopiedPlansOfSets(
+    PlansOfSets & plans_of_sets, const QueryPlanOptimizationSettings & optimization_settings, const ContextPtr & context)
+{
+    for (auto & [set, plan_of_set] : plans_of_sets)
+    {
+        auto settings_of_set = optimization_settings;
+        if (!optimization_settings.make_distributed_plan)
+            plan_of_set.optimize(settings_of_set);
+        else if (!optimizeSetSourceForDistributedPlan(plan_of_set, context, settings_of_set))
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                "Plan document: the set of an `IN` whose plan does not run as a distributed plan has no form in the "
+                "plan document of a distributed plan");
+    }
+}
+
 }
 
 static void formatHeaderExplainAnalyze(
@@ -1222,8 +1268,9 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
         }
         case ASTExplainQuery::QueryPlan:
         {
-            if (!dynamic_cast<const ASTSelectWithUnionQuery *>(ast.getExplainedQuery().get()))
-                throw Exception(ErrorCodes::INCORRECT_QUERY, "Only SELECT is supported for EXPLAIN query");
+            const auto * run_plan_query = ast.getExplainedQuery()->as<ASTRunPlanQuery>();
+            if (!run_plan_query && !dynamic_cast<const ASTSelectWithUnionQuery *>(ast.getExplainedQuery().get()))
+                throw Exception(ErrorCodes::INCORRECT_QUERY, "Only SELECT and RUN PLAN are supported for EXPLAIN query");
 
             bool pretty_version = query_context->getSettingsRef()[Setting::explain_query_plan_default] == ExplainQueryPlanDefault::PRETTY;
 
@@ -1261,6 +1308,19 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
                     throw Exception(ErrorCodes::BAD_ARGUMENTS, "Option 'fragments' requires option 'optimize'");
             }
 
+            if (settings.plan_document)
+            {
+                if (!query_context->getSettingsRef()[Setting::allow_experimental_query_plan_document])
+                    throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+                        "Option 'plan_document' is experimental. Set `allow_experimental_query_plan_document` to enable it");
+                if (!settings.optimize)
+                    throw Exception(ErrorCodes::BAD_ARGUMENTS, "Option 'plan_document' requires option 'optimize'");
+                if (settings.json || settings.query_plan_options.fragments || settings.query_plan_options.tree
+                    || settings.query_plan_options.distributed)
+                    throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                        "Option 'plan_document' is not supported with the options 'json', 'fragments', 'tree' and 'distributed'");
+            }
+
             /// The `json = 1` document: a one-element array holding `element`, written as one record. `fragments = 1`
             /// writes its keys in camelCase, the keys of the steps too, so a reader of it sees one style.
             const auto write_json = [&](std::unique_ptr<JSONBuilder::JSONMap> element, bool camel_case_keys)
@@ -1284,9 +1344,38 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
             QueryPlan plan;
 
             ContextPtr context;
+            /// The plan of a document has its own settings of the passes, see `PlanDocumentQueryPlan`.
+            std::optional<QueryPlanOptimizationSettings> settings_of_document;
+            bool needs_optimization = settings.optimize;
 
+            if (run_plan_query)
             {
-                InterpreterSelectQueryAnalyzer interpreter(ast.getExplainedQuery(), query_context, options);
+                auto document_context = Context::createCopy(query_context);
+                if (settings.plan_document)
+                {
+                    disablePlanningWithoutPlanDocumentForm(document_context);
+                    /// Otherwise a read could fill the set of an `IN` for its index or its `PREWHERE`, and the plan of the
+                    /// set would be missing in the new document.
+                    document_context->setSetting("use_index_for_in_with_subqueries", false);
+                    document_context->setSetting("optimize_move_to_prewhere", false);
+                }
+                auto document_plan = InterpreterRunPlanQuery::buildPlan(*run_plan_query, document_context);
+                plan = std::move(document_plan.plan);
+                /// A new document of a document has the plan as the first one has it.
+                needs_optimization = settings.optimize && !document_plan.is_distributed && !settings.plan_document;
+                settings_of_document = std::move(document_plan.optimization_settings);
+                context = document_context;
+            }
+            else
+            {
+                ContextPtr planning_context = query_context;
+                if (settings.plan_document)
+                {
+                    auto document_context = Context::createCopy(query_context);
+                    disablePlanningWithoutPlanDocumentForm(document_context);
+                    planning_context = document_context;
+                }
+                InterpreterSelectQueryAnalyzer interpreter(ast.getExplainedQuery(), planning_context, options);
                 /// Decide the distributed-to-local fallback the same way execution does, so the
                 /// explained plan and the interpreter context match a real run. Skipped without
                 /// `optimize`: the raw plan is shown and no distributed decision is ever made.
@@ -1296,14 +1385,24 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
                 plan = std::move(interpreter).extractQueryPlan();
             }
 
-            if (settings.optimize)
+            PlansOfSets plans_of_sets;
+            if (needs_optimization)
             {
-                auto optimization_settings = QueryPlanOptimizationSettings(context);
-                optimization_settings.keep_logical_steps = settings.keep_logical_steps;
+                auto optimization_settings = settings_of_document ? *settings_of_document : QueryPlanOptimizationSettings(context);
+                /// A plan document has the join as the optimizer chose it, before it becomes the steps of one algorithm.
+                optimization_settings.keep_logical_steps = settings.keep_logical_steps || settings.plan_document;
+                if (settings.plan_document)
+                {
+                    /// A plan document has the plan of each set on its own, and not as steps of the plan.
+                    optimization_settings.build_sets = false;
+                    plans_of_sets = copyPlansOfSets(plan);
+                }
                 optimization_settings.is_explain = true;
                 optimization_settings.use_skip_indexes_on_data_read_at_execution = getContext()->getSettingsRef()[Setting::use_skip_indexes_on_data_read];
                 optimization_settings.max_step_description_length = query_context->getSettingsRef()[Setting::query_plan_max_step_description_length];
                 plan.optimize(optimization_settings);
+                if (settings.plan_document)
+                    optimizeCopiedPlansOfSets(plans_of_sets, optimization_settings, context);
 
                 if (settings.query_plan_options.fragments || settings.query_plan_options.tree)
                 {
@@ -1335,6 +1434,20 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
                     }
                     break;
                 }
+            }
+
+            if (settings.plan_document)
+            {
+                const auto document = exportPlanDocument(plan, plans_of_sets, canDisplaySecrets(query_context)).toJSON();
+                /// The server runs a plan document as it is, so a document with a hidden value would be another plan.
+                const auto masked = hideSecretsInExplainOutput(document, query_context);
+                if (masked && *masked != document)
+                    throw Exception(
+                        ErrorCodes::ACCESS_DENIED,
+                        "EXPLAIN plan_document cannot return this plan because it holds a value that the server hides, "
+                        "like credentials in a URL. Enable `format_display_secrets_in_show_and_select` to get it");
+                buf << document;
+                break;
             }
 
             if (settings.json)

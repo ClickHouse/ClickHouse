@@ -1,0 +1,90 @@
+-- union: all rows of three inputs, the column types become one type
+20	37	UInt64
+-- intersect: a row is in the result as many times as both inputs have it
+1
+2
+2
+-- intersect with distinct
+1
+2
+-- except: the rows of the first input that are left after one row is taken for each equal row of the second
+0
+0
+0
+0
+1
+1
+1
+2
+2
+-- except with distinct
+0
+-- the document of a plan from a document has the same nodes
+{"version": 1, "result": "except_24", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_doc_left", "columns": ["l_kind"]},
+  {"id": "project_2", "op": "project", "input": "read_1", "columns": ["l_kind AS l_kind_2"]},
+  {"id": "project_3", "op": "project", "input": "project_2", "columns": ["l_kind_2 AS l_kind"]},
+  {"id": "project_4", "op": "project", "input": "project_3", "columns": ["_CAST(l_kind, \'UInt16\') AS l_kind"]},
+  {"id": "read_5", "op": "read", "table": "default.t_doc_right", "columns": ["r_kind"]},
+  {"id": "project_6", "op": "project", "input": "read_5", "columns": ["r_kind AS r_kind_2"]},
+  {"id": "project_7", "op": "project", "input": "project_6", "columns": ["r_kind_2 AS r_kind"]},
+  {"id": "project_8", "op": "project", "input": "project_7", "columns": ["r_kind AS l_kind"]},
+  {"id": "union_9", "op": "union", "inputs": ["project_4", "project_8"]},
+  {"id": "project_10", "op": "project", "input": "union_9", "columns": ["l_kind AS l_kind_2"]},
+  {"id": "project_11", "op": "project", "input": "project_10", "columns": ["l_kind_2 AS l_kind"]},
+  {"id": "project_12", "op": "project", "input": "project_11", "columns": ["_CAST(l_kind, \'UInt64\') AS l_kind"]},
+  {"id": "read_13", "op": "read", "table": "default.t_doc_right", "columns": ["r_id"]},
+  {"id": "project_14", "op": "project", "input": "read_13", "columns": ["r_id AS r_id_2"]},
+  {"id": "project_15", "op": "project", "input": "project_14", "columns": ["r_id_2 AS r_id"]},
+  {"id": "project_16", "op": "project", "input": "project_15", "columns": ["r_id AS l_kind"]},
+  {"id": "intersect_17", "op": "intersect", "inputs": ["project_12", "project_16"], "distinct": true},
+  {"id": "project_18", "op": "project", "input": "intersect_17", "columns": ["l_kind AS l_kind_2"]},
+  {"id": "project_19", "op": "project", "input": "project_18", "columns": ["l_kind_2 AS l_kind"]},
+  {"id": "read_20", "op": "read", "table": "default.t_doc_right", "columns": ["r_kind"], "filter": "r_id > 4"},
+  {"id": "project_21", "op": "project", "input": "read_20", "columns": ["r_kind AS r_kind_2"]},
+  {"id": "project_22", "op": "project", "input": "project_21", "columns": ["r_kind_2 AS r_kind"]},
+  {"id": "project_23", "op": "project", "input": "project_22", "columns": ["_CAST(r_kind, \'UInt64\') AS l_kind"]},
+  {"id": "except_24", "op": "except", "inputs": ["project_19", "project_23"]}]}
+-- the documents of queries: `INTERSECT DISTINCT` is a join in the plan of a query, `EXCEPT ALL` is its own step
+{"version": 1, "result": "project_6", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_doc_left", "columns": ["l_kind"]},
+  {"id": "project_2", "op": "project", "input": "read_1", "columns": ["_CAST(l_kind, \'UInt16\') AS __set_operation_0_0"]},
+  {"id": "read_3", "op": "read", "table": "default.t_doc_right", "columns": ["r_kind"]},
+  {"id": "project_4", "op": "project", "input": "read_3", "columns": ["r_kind AS __set_operation_1_0"]},
+  {"id": "join_5", "op": "join", "inputs": ["project_2", "project_4"], "strictness": "any", "algorithm": "hash", "on": "isNotDistinctFrom(__set_operation_0_0, __set_operation_1_0)", "columns": ["__set_operation_0_0"]},
+  {"id": "project_6", "op": "project", "input": "join_5", "columns": ["__set_operation_0_0 AS l_kind"]}]}
+{"version": 1, "result": "except_5", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_doc_left", "columns": ["l_kind"]},
+  {"id": "project_2", "op": "project", "input": "read_1", "columns": ["_CAST(l_kind, \'UInt16\') AS l_kind"]},
+  {"id": "read_3", "op": "read", "table": "default.t_doc_right", "columns": ["r_kind"]},
+  {"id": "project_4", "op": "project", "input": "read_3", "columns": ["r_kind AS l_kind"]},
+  {"id": "except_5", "op": "except", "inputs": ["project_2", "project_4"]}]}
+-- nodes that are not correct
+-- a union of the rows that all nodes of the cluster read
+18	26
+Output: CAST(r_kind AS UInt16)
+
+GatherExchange (g)
+└──Union
+   ├──Expression (Conversion before UNION)
+   │  └──Expression (Project names)
+   │     └──Expression (Projection)
+   │        └──Expression (Change column names to column identifiers)
+   │           └──Expression
+   │              └──ReadFromMergeTree (default.t_doc_left)
+   └──Expression (Conversion before UNION)
+      └──Expression (Project names)
+         └──Expression (Projection)
+            └──Expression (Change column names to column identifiers)
+               └──Expression
+                  └──ReadFromMergeTree (default.t_doc_right)
+-- an except on one node, after a gather of each input
+0
+0
+0
+0
+1
+1
+1
+2
+2
