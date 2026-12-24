@@ -764,6 +764,10 @@ static VectorWithMemoryTracking<StatisticsAggregate> getStatisticsAggregates(
         if (column->type->lowCardinality())
             return {};
 
+        /// `Variant` and `Dynamic` hold NULLs without being `Nullable`, and the statistics do not count them.
+        if (isVariant(column->type) || isDynamic(column->type))
+            return {};
+
         /// Only `basic` statistics record the NULL count that the aggregates over a `Nullable` column need.
         const bool is_nullable = column->type->isNullable();
         if (is_nullable && !column->statistics.types_to_desc.contains(StatisticsType::Basic))
