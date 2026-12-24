@@ -495,6 +495,17 @@ public:
         return res;
     }
 
+    [[nodiscard]] String getVersionOfFile(const String & path) const override
+    {
+        auto [directory, name] = splitKey(getKey(path));
+        ListingPtr listing = getListing(directory);
+        auto file = listing->files.find(name);
+        /// The file is read as the object with this tag (see `SharedFile::createBuffer`), so the tag is the content.
+        if (file == listing->files.end() || !file->second.isEtagUsableAsCacheKey())
+            return {};
+        return file->second.etag;
+    }
+
     [[nodiscard]] bool isLocal() const override { return false; }
 
 private:

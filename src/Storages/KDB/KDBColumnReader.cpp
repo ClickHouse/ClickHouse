@@ -516,6 +516,13 @@ ColumnPtr ColumnReader::readEnum(UInt64 offset, UInt64 count)
     return makeEnumColumn(count, "row", offset);
 }
 
+std::optional<String> ColumnReader::getPathOfSymbolsList() const
+{
+    if (info.layout != ColumnLayout::Enum)
+        return {};
+    return pathToString(pathFromString(root) / info.enum_domain);
+}
+
 void ColumnReader::loadSymbols()
 {
     if (info.layout == ColumnLayout::AnyMap)
@@ -532,7 +539,7 @@ void ColumnReader::loadSymbols()
         return;
 
     /// The lists of symbols of a database are in its directory, which is local also when its partitions are not.
-    domain = domains.get(getLocalFiles(), pathToString(pathFromString(root) / info.enum_domain));
+    domain = domains.get(getLocalFiles(), *getPathOfSymbolsList());
 }
 
 ColumnPtr ColumnReader::makeEnumColumn(UInt64 count, std::string_view what, UInt64 first)

@@ -61,25 +61,6 @@ bool isNull(const IColumn & column, size_t row)
     return false;
 }
 
-RowRanges intersect(const RowRanges & left, const RowRanges & right)
-{
-    RowRanges res;
-    size_t i = 0;
-    size_t j = 0;
-    while (i < left.size() && j < right.size())
-    {
-        UInt64 begin = std::max(left[i].begin, right[j].begin);
-        UInt64 end = std::min(left[i].end, right[j].end);
-        if (begin < end)
-            res.push_back({begin, end});
-        if (left[i].end < right[j].end)
-            ++i;
-        else
-            ++j;
-    }
-    return res;
-}
-
 void addRange(RowRanges & ranges, UInt64 begin, UInt64 end)
 {
     if (!ranges.empty() && ranges.back().end == begin)
@@ -587,7 +568,7 @@ RowRanges RowSelector::select(
                 const KeyCondition & condition = *key_conditions[key.size() - 1];
                 RowRanges selected;
                 OrderSearch(condition, std::move(key), table_path, std::move(what)).run(0, rows, selected);
-                ranges = intersect(ranges, selected);
+                ranges = intersectRowRanges(ranges, selected);
                 first_key_column_is_done = true;
             }
         }
@@ -624,7 +605,7 @@ RowRanges RowSelector::select(
                     for (size_t group : groups)
                         addRange(selected, index->starts[group], index->starts[group + 1]);
                 }
-                ranges = intersect(ranges, selected);
+                ranges = intersectRowRanges(ranges, selected);
                 first_key_column_is_done = true;
             }
         }
@@ -652,7 +633,7 @@ RowRanges RowSelector::select(
             String what = fmt::format("the column {}, which has the attribute `s#`", condition.name);
             RowRanges selected;
             OrderSearch(*condition.sorted, std::move(column), table_path, std::move(what)).run(0, rows, selected);
-            ranges = intersect(ranges, selected);
+            ranges = intersectRowRanges(ranges, selected);
         }
         else if (attribute == Attribute::Parted)
         {
@@ -661,7 +642,7 @@ RowRanges RowSelector::select(
                 RowRanges selected;
                 for (size_t group : select_groups(*index, *reader, condition.name, condition.type))
                     addRange(selected, index->starts[group], index->starts[group + 1]);
-                ranges = intersect(ranges, selected);
+                ranges = intersectRowRanges(ranges, selected);
             }
         }
     }
@@ -692,6 +673,25 @@ VectorWithMemoryTracking<size_t> selectValuesByAnalysis(
         return all;
     }
     return selectValuesByAnalysis(condition, type, values);
+}
+
+RowRanges intersectRowRanges(const RowRanges & left, const RowRanges & right)
+{
+    RowRanges res;
+    size_t i = 0;
+    size_t j = 0;
+    while (i < left.size() && j < right.size())
+    {
+        UInt64 begin = std::max(left[i].begin, right[j].begin);
+        UInt64 end = std::min(left[i].end, right[j].end);
+        if (begin < end)
+            res.push_back({begin, end});
+        if (left[i].end < right[j].end)
+            ++i;
+        else
+            ++j;
+    }
+    return res;
 }
 
 }

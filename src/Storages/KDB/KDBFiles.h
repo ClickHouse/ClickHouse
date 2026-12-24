@@ -72,6 +72,13 @@ public:
     /// that does not tell all of it, and for the local files: the file system tells its directories apart.
     [[nodiscard]] virtual String getIdentityOfDirectory(const String & /*path*/) const { return {}; }
 
+    /// What tells the content of the file at `path` from another content of it, without reading the file: for the entries
+    /// of a cache that are about the content. For a local file it is its modification time, device, inode and size
+    /// (`computeFileCacheVersionToken`), and only if the file was not changed in the last seconds: a file that is being
+    /// written can be changed once more with all of them the same. For an object of a storage it is its tag, if the tag
+    /// tells the content. Nothing if there is no such file, or if nothing tells its content.
+    [[nodiscard]] virtual String getVersionOfFile(const String & /*path*/) const { return {}; }
+
     /// True for the local file system. The files of another place are only read, and looking at one of them
     /// is a request to that place: what is asked about every partition of a table is asked there
     /// only for the partitions that a query reads.

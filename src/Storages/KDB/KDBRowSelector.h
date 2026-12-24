@@ -32,6 +32,9 @@ struct RowRange
 /// In the order of the table, and apart from each other.
 using RowRanges = VectorWithMemoryTracking<RowRange>;
 
+/// The rows that are in ranges of both lists.
+RowRanges intersectRowRanges(const RowRanges & left, const RowRanges & right);
+
 /// The rows between two ranges of rows to read are read as well if they are not more than this many:
 /// to start reading at another place of every file takes as long as reading this many rows.
 constexpr UInt64 max_rows_between_ranges = 512;

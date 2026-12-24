@@ -9,11 +9,13 @@
 #include <Common/Exception.h>
 #include <Common/FailPoint.h>
 #include <Common/SetWithMemoryTracking.h>
+#include <Common/SipHash.h>
 #include <Common/assert_cast.h>
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypesNumber.h>
+#include <Interpreters/Cache/QueryConditionCache.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/evaluateConstantExpression.h>
@@ -58,6 +60,7 @@ namespace Setting
     extern const SettingsBool enable_multiple_prewhere_read_steps;
     extern const SettingsUInt64Auto schema_inference_make_columns_nullable;
     extern const SettingsBool use_kdb_sort_order;
+    extern const SettingsBool use_query_condition_cache;
 }
 
 namespace KDBSetting
@@ -75,6 +78,7 @@ namespace ErrorCodes
     extern const int FAULT_INJECTED;
     extern const int FILE_DOESNT_EXIST;
     extern const int INCORRECT_DATA;
+    extern const int LOGICAL_ERROR;
     extern const int NOT_IMPLEMENTED;
     extern const int NO_SUCH_COLUMN_IN_TABLE;
     extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
@@ -178,9 +182,48 @@ Columns getColumnsOfHeader(const Block & block, const Block & header)
     return columns;
 }
 
+/// The rows of a part of a table are taken in granules of this many rows for the query condition cache: an entry
+/// of the cache tells the granules of a part where no row satisfies a condition, and a query with the same condition
+/// does not read them. The files of a table have no marks, so the size of a granule is free. With smaller granules
+/// fewer rows are read around the rows that satisfy a condition, and a granule is more rows than `max_rows_between_ranges`,
+/// so not reading one is worth reading the files at another place.
+constexpr UInt64 query_condition_cache_granule_rows = 1024;
+
+/// How the sources of a query use the query condition cache.
+///
+/// The condition is the one of `PREWHERE`, which the sources calculate themselves: the conditions of `WHERE` are moved
+/// to it by default (`optimize_move_to_prewhere`). The granules that the cache tells to have no rows for the condition
+/// are not read. A source tells the cache the granules that it has calculated the condition for all rows of, with no row
+/// passing. This is what `MergeTree` and `Memory` tables do with the condition of `PREWHERE`, under the same hash.
+///
+/// An entry is about the content of the files that the condition takes: see `ReadState::makeCacheKey`.
+struct QueryConditionCacheUse
+{
+    QueryConditionCachePtr cache;
+    UUID table_id;
+    UInt64 condition_hash = 0;
+    /// The condition as a text, for `system.query_condition_cache`.
+    String condition;
+    /// The columns of the table that the condition takes, in the order of their names.
+    NamesAndTypesList columns;
+    /// A hash of the columns of the table as they are declared: the values of the files are read as these types.
+    UInt64 columns_hash = 0;
+    /// False if the sources remove rows before they calculate the condition, as the filter of a row policy does:
+    /// then a granule with no row passing can have rows that satisfy the condition, so the granules are only skipped.
+    bool write = false;
+};
+
 /// What the sources of a query that reads a splayed or a partitioned table share.
 struct ReadState
 {
+    /// What the entries of the query condition cache about a part of the table are found by.
+    struct CacheKey
+    {
+        String part_name;
+        size_t num_granules = 0;
+    };
+    using CacheKeyPtr = std::shared_ptr<const CacheKey>;
+
     /// The rows of a block: they are of one part, and they are not always next to each other.
     struct Task
     {
@@ -189,6 +232,8 @@ struct ReadState
         UInt64 part_rows = 0;
         RowRanges ranges;
         UInt64 rows = 0;
+        /// Set if the source tells the query condition cache what it finds in these rows.
+        CacheKeyPtr cache_key;
     };
 
     ReadState(
@@ -198,12 +243,14 @@ struct ReadState
         SourceFilter filter_,
         size_t max_block_size_,
         UInt64 max_repeated_objects_size_,
-        std::shared_ptr<const RowSelector> row_selector_)
+        std::shared_ptr<const RowSelector> row_selector_,
+        std::optional<QueryConditionCacheUse> cache_use_)
         : location(std::move(location_))
         , header(header_)
         , filter(std::move(filter_))
         , max_block_size(std::max<size_t>(max_block_size_, 1))
         , max_repeated_objects_size(max_repeated_objects_size_)
+        , cache_use(std::move(cache_use_))
         , row_selector(std::move(row_selector_))
     {
         for (const auto & column : source_header)
@@ -243,10 +290,26 @@ struct ReadState
                 Task task;
                 task.part = opened.part;
                 task.part_rows = opened.rows;
+                /// A source tells the query condition cache about the granules that it has all rows of.
+                /// So a block ends where a granule ends, if it has room for a granule.
+                bool ends_with_granule = cache_use && cache_use->write && opened.cache_key;
+                if (ends_with_granule)
+                    task.cache_key = opened.cache_key;
                 while (task.rows < max_block_size && opened.next_range < opened.ranges.size())
                 {
                     RowRange & range = opened.ranges[opened.next_range];
                     UInt64 rows = std::min<UInt64>(max_block_size - task.rows, range.end - range.begin);
+                    if (ends_with_granule && rows < range.end - range.begin)
+                    {
+                        /// The range goes on after the block: the block takes its rows up to the last granule that ends there.
+                        /// If no granule ends there, the rows are for the next block, unless this block has no rows yet.
+                        UInt64 end = range.begin + rows;
+                        UInt64 end_of_granule = end - end % query_condition_cache_granule_rows;
+                        if (end_of_granule > range.begin)
+                            rows = end_of_granule - range.begin;
+                        else if (task.rows)
+                            break;
+                    }
                     if (rows)
                         task.ranges.push_back({range.begin, range.begin + rows});
                     task.rows += rows;
@@ -301,6 +364,7 @@ struct ReadState
     NamesAndTypesList output_columns;
     const size_t max_block_size;
     const UInt64 max_repeated_objects_size;
+    const std::optional<QueryConditionCacheUse> cache_use;
     SymbolDomainCache domains;
 
 private:
@@ -311,7 +375,98 @@ private:
         UInt64 rows = 0;
         RowRanges ranges;
         size_t next_range = 0;
+        /// Nothing if the query condition cache is not used for the part.
+        CacheKeyPtr cache_key;
     };
+
+    /// What the entries of the query condition cache about a part are found by: the directory of the part, and what tells
+    /// the content that the condition is calculated for. The content is the rows of the files of the columns
+    /// that the condition takes, read as the table declares the columns, and for a column of symbols also the list
+    /// of the symbols of the database, which has their names. So the name has the number of the rows of the part,
+    /// a hash of the columns of the table, and the versions of these files (see `IFiles::getVersionOfFile`): when rows
+    /// are appended to the part, or a file is replaced, or a symbol is added to the list, the entries are other ones.
+    /// Nothing if something does not tell the content: the cache is not used for the part then.
+    [[nodiscard]] CacheKeyPtr makeCacheKey(const TablePart & part, UInt64 rows)
+    {
+        String version = fmt::format("{}_{:016x}", rows, cache_use->columns_hash);
+        for (const auto & column : cache_use->columns)
+        {
+            /// The partition is not a file: it is the name of the directory, which is in the path of the part.
+            if (location.form == TableForm::Partitioned && column.name == partitionColumnName(location.partition_kind))
+                continue;
+
+            /// A column that the part does not have fails the query when a source opens it.
+            String path = joinPath(part.path, column.name);
+            if (!part.files->isFile(path))
+                return {};
+
+            /// A column that is one serialized object is loaded as a whole to tell what it holds.
+            {
+                FileReader file(*part.files, path);
+                if (readColumnFileInfo(file).layout == ColumnLayout::Serialized)
+                    return {};
+            }
+
+            ColumnReader reader(part.files, path, location.root, domains, tryGetKindForDataType(column.type));
+            if (reader.getKind().type == TypeCode::Symbol)
+            {
+                /// The symbols of a column of lists can be in the lists of symbols that the lists themselves refer to.
+                auto path_of_symbols = reader.getPathOfSymbolsList();
+                if (!path_of_symbols)
+                    return {};
+                String version_of_symbols = getLocalFiles()->getVersionOfFile(*path_of_symbols);
+                if (version_of_symbols.empty())
+                    return {};
+                version += fmt::format("/{}={}", *path_of_symbols, version_of_symbols);
+            }
+
+            /// The file of the column, and the files of its lists and of their symbols, if it has them.
+            for (std::string_view suffix : {"", "#", "##"})
+            {
+                String path_of_file = path + String(suffix);
+                if (!suffix.empty() && !part.files->isFile(path_of_file))
+                    continue;
+                String version_of_file = part.files->getVersionOfFile(path_of_file);
+                if (version_of_file.empty())
+                    return {};
+                version += fmt::format("/{}{}={}", column.name, suffix, version_of_file);
+            }
+        }
+
+        auto key = std::make_shared<CacheKey>();
+        key->part_name = QueryConditionCache::makeFilePartName(part.path, version);
+        key->num_granules = (rows + query_condition_cache_granule_rows - 1) / query_condition_cache_granule_rows;
+        return key;
+    }
+
+    /// The rows of the granules of a part that the query condition cache does not tell to skip.
+    /// Nothing if the cache has no entry about the part.
+    [[nodiscard]] std::optional<RowRanges> readQueryConditionCache(const TablePart & part, const CacheKey & key, UInt64 rows) const
+    {
+        auto entry = cache_use->cache->read(cache_use->table_id, key.part_name, cache_use->condition_hash);
+        if (!entry)
+            return {};
+
+        /// The number of the rows is in the name of the part.
+        if (entry->size() != key.num_granules)
+            throw Exception(ErrorCodes::LOGICAL_ERROR,
+                "The entry of the query condition cache for the part {} of a kdb+ table has {} granules instead of {}",
+                part.path, entry->size(), key.num_granules);
+
+        RowRanges res;
+        for (size_t granule = 0; granule < key.num_granules; ++granule)
+        {
+            if (!(*entry)[granule])
+                continue;
+            UInt64 begin = granule * query_condition_cache_granule_rows;
+            UInt64 end = std::min(begin + query_condition_cache_granule_rows, rows);
+            if (!res.empty() && res.back().end == begin)
+                res.back().end = end;
+            else
+                res.push_back({begin, end});
+        }
+        return res;
+    }
 
     OpenedPart openPart(size_t part_index)
     {
@@ -326,6 +481,7 @@ private:
 
         /// The files of a part in an object storage are read by requests: the first column, which tells the number
         /// of the rows, and the columns of the query are asked for at the same time, and what is brought is for all sources.
+        Names columns_to_read;
         if (!part.files->isLocal())
         {
             Names part_columns = readColumnNames(*part.files, part.path, column_of_partitions);
@@ -337,12 +493,12 @@ private:
 
             /// The rows of the columns that the first step of the filter takes are read whatever the filter leaves,
             /// and so are the rows of all columns if there is no filter.
-            Names columns_to_read;
             for (const auto & column : filter.steps.empty() ? source_columns : filter.steps.front().input_columns)
                 if (names_of_part_columns.contains(column.name))
                     columns_to_read.push_back(column.name);
 
-            prefetchColumnFiles(*part.files, part.path, columns_to_open, columns_to_read);
+            /// The query condition cache can tell that no rows of the part are needed: the rows are asked for after it.
+            prefetchColumnFiles(*part.files, part.path, columns_to_open, cache_use ? Names{} : columns_to_read);
         }
 
         res.rows = countSplayedTableRows(*part.files, part.path, column_of_partitions);
@@ -375,10 +531,28 @@ private:
             }
         }
 
+        /// The granules that the query condition cache tells to have no rows for the condition of the query are not read.
+        /// If these are all granules of the part, nothing else of the part is looked at.
+        std::optional<RowRanges> rows_of_granules_to_read;
+        if (cache_use && res.rows)
+        {
+            res.cache_key = makeCacheKey(part, res.rows);
+            if (res.cache_key)
+                rows_of_granules_to_read = readQueryConditionCache(part, *res.cache_key, res.rows);
+            if (rows_of_granules_to_read && rows_of_granules_to_read->empty())
+                return res;
+        }
+
+        if (cache_use && !part.files->isLocal())
+            prefetchColumnFiles(*part.files, part.path, {}, columns_to_read);
+
         if (row_selector)
             res.ranges = row_selector->select(part.files, part.path, column_of_partitions, location.root, domains, res.rows);
         else if (res.rows)
             res.ranges.push_back({0, res.rows});
+
+        if (rows_of_granules_to_read)
+            res.ranges = intersectRowRanges(res.ranges, *rows_of_granules_to_read);
         return res;
     }
 
@@ -541,6 +715,9 @@ protected:
         bool has_rows = executeSourceFilter(state->filter, block, num_rows, read_columns,
             [&](IColumnFilterView passed, size_t num_passed_rows) { selection.leave(passed, num_passed_rows); });
 
+        if (task->cache_key)
+            writeToQueryConditionCache(*task, has_rows, selection);
+
         if (has_rows)
             read_columns(state->output_columns);
 
@@ -554,6 +731,54 @@ protected:
     }
 
 private:
+    /// Tells the query condition cache the granules of a block where no row satisfies the condition of the query.
+    /// These are the granules that the block has all rows of, so that the condition was calculated for every row of them,
+    /// and that the filter has left no row of. A granule that the order of the rows of the table has left only a part of
+    /// is not such a granule: nothing is known about its other rows.
+    void writeToQueryConditionCache(const ReadState::Task & task, bool has_rows, const RowSelection & selection) const
+    {
+        constexpr UInt64 granule_rows = query_condition_cache_granule_rows;
+        const auto & cache_use = *state->cache_use;
+
+        /// The granules that have a row which is left.
+        UInt64 first_granule = task.ranges.front().begin / granule_rows;
+        UInt64 last_granule = (task.ranges.back().end - 1) / granule_rows;
+        PODArray<UInt8> granules_with_rows(last_granule - first_granule + 1, 0);
+        if (has_rows)
+        {
+            size_t pos = 0;
+            for (const auto & range : selection.ranges)
+            {
+                for (UInt64 row = range.begin; row < range.end; ++row, ++pos)
+                    if (selection.mask.empty() || selection.mask[pos])
+                        granules_with_rows[row / granule_rows - first_granule] = 1;
+            }
+        }
+
+        MarkRanges granules_without_matches;
+        for (const auto & range : task.ranges)
+        {
+            for (UInt64 granule = (range.begin + granule_rows - 1) / granule_rows;; ++granule)
+            {
+                UInt64 begin = granule * granule_rows;
+                UInt64 end = std::min(begin + granule_rows, task.part_rows);
+                if (begin >= range.end || end > range.end)
+                    break;
+                if (granules_with_rows[granule - first_granule])
+                    continue;
+                if (!granules_without_matches.empty() && granules_without_matches.back().end == granule)
+                    ++granules_without_matches.back().end;
+                else
+                    granules_without_matches.emplace_back(granule, granule + 1);
+            }
+        }
+
+        if (!granules_without_matches.empty())
+            cache_use.cache->write(
+                cache_use.table_id, task.cache_key->part_name, cache_use.condition_hash, cache_use.condition,
+                granules_without_matches, task.cache_key->num_granules, /*has_final_mark=*/ false);
+    }
+
     /// The rows of a column that are left, as the query reads them.
     [[nodiscard]] bool isPartitionColumn(const String & name) const
     {
@@ -820,7 +1045,7 @@ public:
             /// unless the table is one directory that all sources read.
             auto state = std::make_shared<ReadState>(
                 std::move(*location), source_header, header, std::move(filter), max_block_size,
-                configuration.max_repeated_objects_size, row_selector);
+                configuration.max_repeated_objects_size, row_selector, makeQueryConditionCacheUse(source_header));
             location.reset();
 
             Pipes pipes;
@@ -895,6 +1120,50 @@ private:
                 if (required_names.contains(column.name))
                     step.input_columns.emplace_back(column.name, column.type);
         }
+        return res;
+    }
+
+    /// How the sources use the query condition cache, if they do: see `QueryConditionCacheUse`.
+    [[nodiscard]] std::optional<QueryConditionCacheUse> makeQueryConditionCacheUse(const Block & source_header) const
+    {
+        const auto & settings = context->getSettingsRef();
+        if (!settings[Setting::use_query_condition_cache] || !query_info.prewhere_info)
+            return {};
+
+        /// The granules that the cache tells to skip are not given to the filter of a row policy and to `PREWHERE`,
+        /// so they must not depend on the rows that they are calculated together with (`rowNumberInBlock`).
+        const auto & prewhere_info = *query_info.prewhere_info;
+        if (prewhere_info.prewhere_actions.hasNonDeterministicOrStatefulFunctions()
+            || (query_info.row_level_filter && query_info.row_level_filter->actions.hasNonDeterministicOrStatefulFunctions()))
+            return {};
+
+        /// The hash of the condition is the one that `MergeTree` and `Memory` tables make of their `PREWHERE`.
+        const auto * prewhere_node = prewhere_info.prewhere_actions.tryFindInOutputs(prewhere_info.prewhere_column_name);
+        if (!prewhere_node || !VirtualColumnUtils::isDeterministic(prewhere_node))
+            return {};
+
+        auto cache = context->getQueryConditionCache();
+        if (!cache)
+            return {};
+
+        const auto & columns = storage_snapshot->metadata->getColumns();
+
+        QueryConditionCacheUse res;
+        res.cache = std::move(cache);
+        /// The table of a table function has no UUID: its entries are told from the entries of the other tables
+        /// by the columns that it has, and from each other by the files, which are in the names of their parts.
+        res.table_id = QueryConditionCache::getTableIdForFileEntries(
+            storage_snapshot->storage.getStorageID().uuid, "KDB", "", columns, nullptr, nullptr);
+        res.condition_hash = queryConditionCacheHash(prewhere_node->getHash(), queryConditionCacheSettingsSalt(settings));
+        res.condition = prewhere_info.prewhere_column_name;
+        res.columns_hash = sipHash64(columns.toString(/*include_comments=*/ false));
+        res.write = !query_info.row_level_filter;
+
+        Names required_columns = prewhere_info.prewhere_actions.getRequiredColumnsNames();
+        std::sort(required_columns.begin(), required_columns.end());
+        for (const auto & name : required_columns)
+            if (const auto * column = source_header.findByName(name))
+                res.columns.emplace_back(column->name, column->type);
         return res;
     }
 
@@ -1755,6 +2024,7 @@ An `INSERT` appends rows to the files of the columns, and creates the table, the
 - `count()` over the whole table, without conditions, reads no column: the number of the rows of a table is told by the file of its first column, in every partition (the setting [optimize_trivial_count_query](/reference/settings/session-settings/optimize-trivial#optimize_trivial_count_query)). A table in one file is loaded for it, and a table with partitions in an object storage is read for it: see [Segments in an object storage](#segments-in-object-storage). The column of the partitions is not a file either, so a query that takes only this column, such as the number of the rows of every partition, reads no file of a column. Another query that takes no column of the table, such as a query that selects only constants, reads one column to count the rows: the column of the partitions in a partitioned table, and the column of the smallest type in another one.
 - If a column has the attribute `s#` or `p#`, or the table has a key, only the rows that the conditions of the query can hold for are read: see [Sorted tables](#sorted-tables).
 - `PREWHERE` is supported, and the conditions of `WHERE` are moved to it as for a `MergeTree` table (the setting [optimize_move_to_prewhere](/reference/settings/session-settings/optimize-move-to-prewhere#optimize_move_to_prewhere)). The columns of a condition are read first, and the other columns of the query are read only for the rows that the condition holds for: if a few rows of a block of the table are left, only the pieces of the files with these rows are read, and if none is left, the other columns of the block are not read at all. The files of all columns of a query are still opened in every part of the table that is read: a file that is not there, is not a column, or has less rows than the table, and a list of symbols that is not there, fail the query whatever rows are left, so if a query fails does not depend on where its conditions are calculated. What is wrong with the rows that are not read is not found: a row that refers to a symbol that the list of symbols does not have, or a row of another type in a column of lists. The conditions on the columns that take less are calculated first, each for the rows that the previous ones left (the setting [enable_multiple_prewhere_read_steps](/reference/settings/session-settings/enable#enable_multiple_prewhere_read_steps)). A file does not tell what a column takes without being read, so the types tell it: a number takes its size, a symbol takes 8 bytes, a string or a list is taken for 64 bytes. The filter of a row policy is calculated the same way, before `PREWHERE`. The conditions of a query are not calculated for the rows that a row policy hides. A partition, and a group of a column with the attribute `p#`, can have only such rows, so when a query has a row policy, the partitions and the groups are chosen by the analysis of its conditions, as the parts of a `MergeTree` table are, and not by calculating the conditions for the values of the partitions and of the groups. A condition that the analysis tells nothing about, such as `sym LIKE '%A%'`, does not choose them then.
+- The [query condition cache](/concepts/features/performance/caches/query-condition-cache) is used for the condition of `PREWHERE`, as it is for a `MergeTree` table (the setting [use_query_condition_cache](/reference/settings/session-settings/use-query#use_query_condition_cache), enabled by default), by the `KDB` engine and by the `kdb` table function. The rows of a splayed table, or of every partition of a table, are taken in granules of 1024 rows. A query remembers the granules where no row satisfies its condition, and a later query with the same condition does not read them; if these are all granules of a partition, nothing else of the partition is looked at. An entry of the cache is about the content of the files of the columns that the condition takes. It is found by the path of the directory of the table, the number of its rows, and the modification time, the inode and the size of every such file (the tag of an object in an object storage); for a column of symbols, also by the same of the list of symbols, which has their names. So when rows are appended to a table, a file of it is replaced or a symbol is added to the list, the entries about the table are not found any more: they are for the content as it was, and the cache drops them when it needs the room. A local file that was changed in the last few seconds can still be changed with the same modification time and size, so the cache is not used for it yet. What is not remembered: a granule that the order of the rows of the table left only a part of (see [Sorted tables](#sorted-tables)), a condition on a column of lists of symbols or on a column that is stored as one serialized object, a condition that stays in `WHERE`, and what a query with a row policy finds: the filter of the policy is calculated first, so its granules without rows can have rows that satisfy the condition. Such a query still does not read the granules that the queries without the policy have remembered.
 - A table is read by several threads, and the rows of different parts of it come in any order. Use `ORDER BY`, or [max_threads](/reference/settings/session-settings/max-threads#max_threads) `= 1` to get the rows in the order of the table.
 - A list of symbols is loaded as a whole, once for a query, whatever number of threads reads the table: the list of the database, such as `sym`, for a column of symbols, and the file with the names of the symbols of a column of lists of symbols (the name of the column with `##` appended), if the query takes such a column. Besides the list, a thread takes memory for a column of symbols by the rows that it reads at once, not by the size of the list.
 - kdb+ appends to a list in a file without changing the number of the items in the header of the file: the lists of symbols and the logs of a tickerplant are such files. So in a file with a serialized list, what follows the items of the list is more items of it, and they are read. What follows an object of another kind, such as a table in one file, is not a part of it: the file is incorrect, and the query fails.

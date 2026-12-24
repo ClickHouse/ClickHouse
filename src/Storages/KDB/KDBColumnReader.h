@@ -109,6 +109,9 @@ public:
     /// calls this for every column that the query takes: a list of symbols that is not there, or a file that is not
     /// a list of symbols, fails the query whatever rows it reads.
     void loadSymbols();
+    /// The path of the list of symbols that the rows of an enumeration refer to, which is a local file in the directory
+    /// of the database: what the rows are read as depends on its content. Nothing for a column that is not an enumeration.
+    [[nodiscard]] std::optional<String> getPathOfSymbolsList() const;
     /// False if the content of the column does not tell the kind: it is a column of lists, and all of them are empty.
     [[nodiscard]] bool isKindTold() const { return kind_is_told; }
     /// The type of the columns that `read` returns.

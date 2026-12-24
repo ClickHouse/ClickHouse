@@ -9,6 +9,10 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
+# This test tells what the queries read (`max_rows_to_read` and the like). The query condition cache leaves less to read
+# for a condition that a query before has calculated, once the files of a table are not new: it has a test of its own.
+CLICKHOUSE_CLIENT="$CLICKHOUSE_CLIENT --use_query_condition_cache 0"
+
 DIR="${CLICKHOUSE_USER_FILES_UNIQUE:?}"
 rm -rf "$DIR"
 mkdir -p "$DIR"

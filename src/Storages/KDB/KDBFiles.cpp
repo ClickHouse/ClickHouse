@@ -4,6 +4,7 @@
 
 #include <Common/ErrnoException.h>
 #include <Common/Exception.h>
+#include <Common/filesystemHelpers.h>
 #include <IO/PlatformFileIO.h>
 
 #include <base/pathToString.h>
@@ -117,6 +118,14 @@ public:
                 res.push_back(pathToString(entry.path().filename()));
         }
         return res;
+    }
+
+    [[nodiscard]] String getVersionOfFile(const String & path) const override
+    {
+        PlatformFileVersion version;
+        if (0 != platformFileVersion(path, version) || !version.is_regular_file || !isFileCacheVersionTokenSettled(version.mtime_sec))
+            return {};
+        return computeFileCacheVersionToken(version);
     }
 
     [[nodiscard]] bool isLocal() const override { return true; }
