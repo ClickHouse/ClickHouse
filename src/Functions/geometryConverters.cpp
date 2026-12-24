@@ -13,7 +13,6 @@ namespace DB
 
 namespace ErrorCodes
 {
-    extern const int BAD_ARGUMENTS;
     extern const int ILLEGAL_TYPE_OF_ARGUMENT;
     extern const int LOGICAL_ERROR;
 }
@@ -50,23 +49,40 @@ GeometryKind getGeometryKind(const DataTypePtr & type)
     if (factory.get("MultiPolygon")->equals(*type))
         return GeometryKind::MultiPolygon;
 
-    throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unknown geometry type {}", type->getName());
+    throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Unknown geometry type {}", type->getName());
 }
 
-void checkGeometryArgumentsAreAreal(GeometryKind left, GeometryKind right, const String & function_name)
+void checkGeometryArgumentIsGeometry(const DataTypePtr & type)
 {
-    for (const auto & [kind, name] : {std::pair{GeometryKind::Point, "Point"}, std::pair{GeometryKind::LineString, "LineString"},
+    getGeometryKind(type);
+}
+
+void checkGeometryArgumentIsAreal(GeometryKind kind, const String & function_name)
+{
+    for (const auto & [rejected, name] : {std::pair{GeometryKind::Point, "Point"}, std::pair{GeometryKind::LineString, "LineString"},
              std::pair{GeometryKind::MultiLineString, "MultiLineString"}, std::pair{GeometryKind::MultiPoint, "MultiPoint"}})
     {
-        if (left == kind || right == kind)
+        if (kind == rejected)
             throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Any argument of function {} must not be {}", function_name, name);
     }
 }
 
+void checkGeometryArgumentsAreAreal(GeometryKind left, GeometryKind right, const String & function_name)
+{
+    checkGeometryArgumentIsAreal(left, function_name);
+    checkGeometryArgumentIsAreal(right, function_name);
+}
+
+void checkGeometryArgumentIsNotPoint(GeometryKind kind, const String & function_name)
+{
+    if (kind == GeometryKind::Point)
+        throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Any argument of function {} must not be Point", function_name);
+}
+
 void checkGeometryArgumentsAreNotPoints(GeometryKind left, GeometryKind right, const String & function_name)
 {
-    if (left == GeometryKind::Point || right == GeometryKind::Point)
-        throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Any argument of function {} must not be Point", function_name);
+    checkGeometryArgumentIsNotPoint(left, function_name);
+    checkGeometryArgumentIsNotPoint(right, function_name);
 }
 
 namespace

@@ -120,17 +120,6 @@ DataTypePtr DataTypeFactory::tryGet(const String & full_name) const
 template <bool nullptr_on_error>
 DataTypePtr DataTypeFactory::getImpl(const String & full_name) const
 {
-    /// Data type parser can be invoked from coroutines with small stack.
-    /// Value 315 is known to cause stack overflow in some test configurations (debug build, sanitizers)
-    /// let's make the threshold significantly lower.
-    /// It is impractical for user to have complex data types with this depth.
-
-#if defined(SANITIZER) || !defined(NDEBUG)
-    static constexpr size_t data_type_max_parse_depth = 150;
-#else
-    static constexpr size_t data_type_max_parse_depth = 300;
-#endif
-
     ParserDataType parser;
     ASTPtr ast;
     if constexpr (nullptr_on_error)

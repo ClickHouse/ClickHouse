@@ -48,6 +48,38 @@ local_query "CREATE TABLE t_promote (id Int64, n Int32) ENGINE = IcebergLocal('$
     INSERT INTO t_promote SELECT number + 1000, number % 7 FROM numbers(1000);"
 stats t_promote "id n"
 
+# $1: table. Removes the schema-id of its snapshots, as a writer that omits it does.
+strip_schema_id()
+{
+    python3 - "$(find "${WORK_DIR}/$1/metadata/" -name '*.metadata.json' | sort -V | tail -n 1)" <<'PYEOF'
+import json, sys
+path = sys.argv[1]
+metadata = json.load(open(path))
+for snapshot in metadata['snapshots']:
+    snapshot.pop('schema-id', None)
+json.dump(metadata, open(path, 'w'))
+PYEOF
+}
+
+echo "a parent snapshot without a schema-id is not unioned: its columns may have been promoted since"
+local_query "CREATE TABLE t_no_schema_id (id Int64, n Int32) ENGINE = IcebergLocal('${WORK_DIR}/t_no_schema_id/');
+    INSERT INTO t_no_schema_id SELECT number, number % 7 FROM numbers(1000);"
+strip_schema_id t_no_schema_id
+local_query "CREATE TABLE t_no_schema_id ENGINE = IcebergLocal('${WORK_DIR}/t_no_schema_id/');
+    ALTER TABLE t_no_schema_id MODIFY COLUMN n Int64;
+    INSERT INTO t_no_schema_id SELECT number + 1000, number % 7 FROM numbers(1000);"
+stats t_no_schema_id "id n"
+
+echo "nor carried by a delete into a snapshot that has one"
+local_query "CREATE TABLE t_no_schema_id_delete (id Int64, n Int32) ENGINE = IcebergLocal('${WORK_DIR}/t_no_schema_id_delete/');
+    INSERT INTO t_no_schema_id_delete SELECT number, number % 7 FROM numbers(1000);"
+strip_schema_id t_no_schema_id_delete
+local_query "CREATE TABLE t_no_schema_id_delete ENGINE = IcebergLocal('${WORK_DIR}/t_no_schema_id_delete/');
+    ALTER TABLE t_no_schema_id_delete MODIFY COLUMN n Int64;
+    ALTER TABLE t_no_schema_id_delete DELETE WHERE id < 10;
+    INSERT INTO t_no_schema_id_delete SELECT number + 1000, number % 7 FROM numbers(1000);"
+stats t_no_schema_id_delete "id n"
+
 echo "array, tuple and map columns get no sketch, the primitive columns beside them do"
 local_query "CREATE TABLE t_nested (id Int64, a Array(Int32), t Tuple(x Int32, y String), m Map(String, Int32), s String)
     ENGINE = IcebergLocal('${WORK_DIR}/t_nested/');
