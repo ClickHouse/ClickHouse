@@ -97,6 +97,27 @@ SELECT '{{ command }} of the only stored member, after it materialized', id, `n.
 DROP TABLE t_sizes_last;
 {% endfor %}
 
+-- A subcolumn that a stored column lacks takes the sizes of that column, whatever its type, and the two read every shared
+-- stream once: the part is read in several blocks, and with a prefetch.
+DROP TABLE IF EXISTS t_sizes_subcolumn;
+CREATE TABLE t_sizes_subcolumn (id UInt64, t Tuple(x Array(Tuple(y UInt32))), v Variant(UInt64))
+ENGINE = MergeTree ORDER BY id SETTINGS {{ part_settings }}, share_nested_offsets = 1;
+
+INSERT INTO t_sizes_subcolumn SELECT number, tuple(arrayMap(i -> tuple(number * 10 + i), range(number % 3))), number * 100 FROM numbers(6);
+
+SYSTEM STOP MERGES t_sizes_subcolumn;
+ALTER TABLE t_sizes_subcolumn MODIFY COLUMN t Tuple(x Array(Tuple(y UInt32, z UInt32))) SETTINGS mutations_sync = 0, alter_sync = 0, allow_metadata_only_named_tuple_alter = 0;
+ALTER TABLE t_sizes_subcolumn MODIFY COLUMN v Variant(UInt64, String) SETTINGS mutations_sync = 0, alter_sync = 0;
+
+{% for prefetch in [0, 1] %}
+SELECT 'subcolumn of a stored tuple, prefetch = {{ prefetch }}', id, t.x.z, t FROM t_sizes_subcolumn ORDER BY id
+SETTINGS max_block_size = 2, max_threads = 1, local_filesystem_read_prefetch = {{ prefetch }}, remote_filesystem_read_prefetch = {{ prefetch }};
+SELECT 'subcolumn of a stored variant, prefetch = {{ prefetch }}', id, v.String, v FROM t_sizes_subcolumn ORDER BY id
+SETTINGS max_block_size = 2, max_threads = 1, local_filesystem_read_prefetch = {{ prefetch }}, remote_filesystem_read_prefetch = {{ prefetch }};
+{% endfor %}
+
+DROP TABLE t_sizes_subcolumn;
+
 {% endfor %}
 
 -- Compact parts written without marks for substreams (all of them before 25.8) read the column that gives the sizes as a

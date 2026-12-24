@@ -380,7 +380,7 @@ private:
         SerializationPtr serialization;
         bool frozen = false; /// absent from the part, with a marker of the type whose default the values are
         bool in_place_of_dropped = false; /// absent from the part because a pending mutation drops its column
-        bool missing = false; /// absent from the part
+        bool storage_column_missing = false; /// absent from the part together with its column in storage
     };
 
     /// Resolves both at once: they share the lookup of the column in the part and, for a subcolumn, the

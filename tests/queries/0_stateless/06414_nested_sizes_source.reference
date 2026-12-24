@@ -34,6 +34,30 @@ DROP of the only stored member, pending	1	[]	0	0
 DROP of the only stored member, pending	2	[]	0	0
 DROP of the only stored member, after it materialized	1	[]	0	0
 DROP of the only stored member, after it materialized	2	[]	0	0
+subcolumn of a stored tuple, prefetch = 0	0	[]	([])
+subcolumn of a stored tuple, prefetch = 0	1	[0]	([(10,0)])
+subcolumn of a stored tuple, prefetch = 0	2	[0,0]	([(20,0),(21,0)])
+subcolumn of a stored tuple, prefetch = 0	3	[]	([])
+subcolumn of a stored tuple, prefetch = 0	4	[0]	([(40,0)])
+subcolumn of a stored tuple, prefetch = 0	5	[0,0]	([(50,0),(51,0)])
+subcolumn of a stored variant, prefetch = 0	0	\N	0
+subcolumn of a stored variant, prefetch = 0	1	\N	100
+subcolumn of a stored variant, prefetch = 0	2	\N	200
+subcolumn of a stored variant, prefetch = 0	3	\N	300
+subcolumn of a stored variant, prefetch = 0	4	\N	400
+subcolumn of a stored variant, prefetch = 0	5	\N	500
+subcolumn of a stored tuple, prefetch = 1	0	[]	([])
+subcolumn of a stored tuple, prefetch = 1	1	[0]	([(10,0)])
+subcolumn of a stored tuple, prefetch = 1	2	[0,0]	([(20,0),(21,0)])
+subcolumn of a stored tuple, prefetch = 1	3	[]	([])
+subcolumn of a stored tuple, prefetch = 1	4	[0]	([(40,0)])
+subcolumn of a stored tuple, prefetch = 1	5	[0,0]	([(50,0),(51,0)])
+subcolumn of a stored variant, prefetch = 1	0	\N	0
+subcolumn of a stored variant, prefetch = 1	1	\N	100
+subcolumn of a stored variant, prefetch = 1	2	\N	200
+subcolumn of a stored variant, prefetch = 1	3	\N	300
+subcolumn of a stored variant, prefetch = 1	4	\N	400
+subcolumn of a stored variant, prefetch = 1	5	\N	500
 Compact parts
 converted, pending	1	[]
 converted, pending	2	[]
@@ -70,6 +94,30 @@ DROP of the only stored member, pending	1	[]	0	0
 DROP of the only stored member, pending	2	[]	0	0
 DROP of the only stored member, after it materialized	1	[]	0	0
 DROP of the only stored member, after it materialized	2	[]	0	0
+subcolumn of a stored tuple, prefetch = 0	0	[]	([])
+subcolumn of a stored tuple, prefetch = 0	1	[0]	([(10,0)])
+subcolumn of a stored tuple, prefetch = 0	2	[0,0]	([(20,0),(21,0)])
+subcolumn of a stored tuple, prefetch = 0	3	[]	([])
+subcolumn of a stored tuple, prefetch = 0	4	[0]	([(40,0)])
+subcolumn of a stored tuple, prefetch = 0	5	[0,0]	([(50,0),(51,0)])
+subcolumn of a stored variant, prefetch = 0	0	\N	0
+subcolumn of a stored variant, prefetch = 0	1	\N	100
+subcolumn of a stored variant, prefetch = 0	2	\N	200
+subcolumn of a stored variant, prefetch = 0	3	\N	300
+subcolumn of a stored variant, prefetch = 0	4	\N	400
+subcolumn of a stored variant, prefetch = 0	5	\N	500
+subcolumn of a stored tuple, prefetch = 1	0	[]	([])
+subcolumn of a stored tuple, prefetch = 1	1	[0]	([(10,0)])
+subcolumn of a stored tuple, prefetch = 1	2	[0,0]	([(20,0),(21,0)])
+subcolumn of a stored tuple, prefetch = 1	3	[]	([])
+subcolumn of a stored tuple, prefetch = 1	4	[0]	([(40,0)])
+subcolumn of a stored tuple, prefetch = 1	5	[0,0]	([(50,0),(51,0)])
+subcolumn of a stored variant, prefetch = 1	0	\N	0
+subcolumn of a stored variant, prefetch = 1	1	\N	100
+subcolumn of a stored variant, prefetch = 1	2	\N	200
+subcolumn of a stored variant, prefetch = 1	3	\N	300
+subcolumn of a stored variant, prefetch = 1	4	\N	400
+subcolumn of a stored variant, prefetch = 1	5	\N	500
 Compact parts, write_marks_for_substreams_in_compact_parts = 0
 other element type, size subcolumn	0	0
 other element type, size subcolumn	1	1

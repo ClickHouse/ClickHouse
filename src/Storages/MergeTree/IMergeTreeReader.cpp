@@ -172,7 +172,7 @@ IMergeTreeReader::IMergeTreeReader(
         if (share_nested_offsets_setting)
         {
             auto nested_name = Nested::extractTableName(column.getNameInStorage());
-            if ((column_and_serialization_in_part.missing
+            if ((column_and_serialization_in_part.storage_column_missing
                     || (column_to_read.getNameInStorage() == nested_name && isSubcolumnOffsetsOfNested(column.getNameInStorage(), column)))
                 && !tryGetNestedSizesSourcesInPart(nested_name))
                 columns_without_sizes_source.insert(column_to_read.name);
@@ -906,8 +906,10 @@ IMergeTreeReader::ColumnAndSerializationInPart IMergeTreeReader::getColumnAndSer
 
     if (!column_in_part)
     {
-        const bool in_place_of_dropped = stored_columns_without_dropped
-            && isColumnDroppedByPendingMutation(nested_leaf_in_part ? *nested_leaf_in_part : name_pair.first);
+        const auto & storage_name_in_part = nested_leaf_in_part ? *nested_leaf_in_part : name_pair.first;
+        const bool in_place_of_dropped = stored_columns_without_dropped && isColumnDroppedByPendingMutation(storage_name_in_part);
+        /// A subcolumn that a stored column lacks still reads the streams of that column, its sizes too.
+        const bool storage_column_missing = !getStoredColumns().hasPhysical(storage_name_in_part);
 
         /// A column `a.x` requested as the subcolumn `x` of a `Nested` column `a` is missing from a part that has another
         /// kind of column `a`, such as a `JSON` column. The streams of the `Nested` column, like its shared sizes `a.size0`,
@@ -918,7 +920,7 @@ IMergeTreeReader::ColumnAndSerializationInPart IMergeTreeReader::getColumnAndSer
             if (parent_in_part && !isNested(parent_in_part->type))
             {
                 NameAndTypePair missed_column{Nested::concatenateName(name_pair.first, name_pair.second), required_column.type};
-                return {missed_column, IDataType::getSerialization(missed_column), false, in_place_of_dropped, true};
+                return {missed_column, IDataType::getSerialization(missed_column), false, in_place_of_dropped, storage_column_missing};
             }
         }
 
@@ -950,7 +952,7 @@ IMergeTreeReader::ColumnAndSerializationInPart IMergeTreeReader::getColumnAndSer
         }
 
         NameAndTypePair missed_column{name_pair.first, name_pair.second, type_in_part, requested_type_in_part};
-        return {missed_column, IDataType::getSerialization(missed_column), frozen, in_place_of_dropped, true};
+        return {missed_column, IDataType::getSerialization(missed_column), frozen, in_place_of_dropped, storage_column_missing};
     }
 
     /// The `Quantize` codec attaches a custom serialization that exposes companion subcolumns (`quantized`,
