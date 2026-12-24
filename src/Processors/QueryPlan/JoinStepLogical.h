@@ -287,7 +287,7 @@ protected:
         /// The DAG outputs that go away, as positions in `getOutputs()`, sorted:
         /// the unneeded ones, except an existing dummy column.
         /// A dropped output is also erased from `actions_after_join`, the nodes computed on the joined block,
-        /// unless another output is the same node, so that the list does not point to a node removed from the DAG.
+        /// unless an output that stays is the same node, so that the list does not point to a node removed from the DAG.
         /// The dummy column, when one is added, is appended after the outputs that remain.
         VectorWithMemoryTracking<size_t> dropped_output_positions;
         /// Nodes that have to survive pruning besides the kept outputs: the join conditions, and one

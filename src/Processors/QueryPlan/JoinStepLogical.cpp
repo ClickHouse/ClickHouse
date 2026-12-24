@@ -617,8 +617,8 @@ JoinStepLogical::removeUnusedColumns(const VectorWithMemoryTracking<size_t> & un
     auto & actions_dag = *expression_actions.getActionsDAG();
     auto & dag_outputs = actions_dag.getOutputs();
 
-    /// A dropped output goes away, and is erased from `actions_after_join` as well, unless another output is the same
-    /// node. The dropped positions are sorted, so one walk over the outputs finds them.
+    /// A dropped output goes away, and is erased from `actions_after_join` as well, unless an output that stays is the
+    /// same node. The dropped positions are sorted, so one walk over the outputs finds them.
     const auto & dropped_positions = plan.dropped_output_positions;
     ActionsDAG::NodeRawConstPtrs new_actions_after_join = actions_after_join;
     ActionsDAG::NodeRawConstPtrs new_outputs;
