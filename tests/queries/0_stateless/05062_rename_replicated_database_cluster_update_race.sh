@@ -1,7 +1,5 @@
 #!/usr/bin/env bash
-# Tags: zookeeper, no-fasttest, no-parallel
-# no-fasttest: the fast test builds without SSL, and the interserver secret handshake
-# (`Connection::sendClusterNameAndSalt` / `TCPHandler::receiveHello`) is compiled out there.
+# Tags: zookeeper, no-parallel
 # no-parallel: uses a global pauseable failpoint; a cluster update of an unrelated `Replicated`
 # database from a concurrent test could pause on it.
 

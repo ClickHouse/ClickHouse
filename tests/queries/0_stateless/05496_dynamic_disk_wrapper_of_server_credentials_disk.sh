@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Tags: no-fasttest
-# Tag no-fasttest: needs the `encrypted` disk, which requires SSL, and the `s3` disk type.
+# Tag no-fasttest: needs the `s3` disk type.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
