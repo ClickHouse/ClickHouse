@@ -54,9 +54,15 @@ bool StreamSubscriptionManager::isEmpty() const
     return true;
 }
 
-bool StreamSubscriptionManager::hasSome() const
+bool StreamSubscriptionManager::pinsSchema() const
 {
-    return !isEmpty();
+    auto lock = lockShared();
+
+    for (const auto & weak : subscriptions)
+        if (auto subscription = weak.lock(); subscription && subscription->pinsSchema())
+            return true;
+
+    return false;
 }
 
 void StreamSubscriptionManager::clean()

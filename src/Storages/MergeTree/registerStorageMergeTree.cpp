@@ -77,6 +77,7 @@ namespace MergeTreeSetting
     extern const MergeTreeSettingsDeduplicateMergeProjectionMode deduplicate_merge_projection_mode;
     extern const MergeTreeSettingsUInt64 index_granularity;
     extern const MergeTreeSettingsBool leader_election;
+    extern const MergeTreeSettingsBool assign_kafka_offsets;
     extern const MergeTreeSettingsBool add_minmax_index_for_numeric_columns;
     extern const MergeTreeSettingsBool add_minmax_index_for_string_columns;
     extern const MergeTreeSettingsBool add_minmax_index_for_temporal_columns;
@@ -1165,6 +1166,9 @@ static StoragePtr create(const StorageFactory::Arguments & args)
             validate_codec_setting("primary_key_compression_codec", (*storage_settings)[MergeTreeSetting::primary_key_compression_codec].value);
             validate_codec_setting("default_compression_codec", (*storage_settings)[MergeTreeSetting::default_compression_codec].value);
         }
+
+        if ((*storage_settings)[MergeTreeSetting::assign_kafka_offsets] && !replicated && is_fresh_definition)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "The setting `assign_kafka_offsets` requires a ReplicatedMergeTree table");
 
         metadata.add_minmax_index_for_numeric_columns = (*storage_settings)[MergeTreeSetting::add_minmax_index_for_numeric_columns];
         metadata.add_minmax_index_for_string_columns = (*storage_settings)[MergeTreeSetting::add_minmax_index_for_string_columns];

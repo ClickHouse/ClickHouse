@@ -40,6 +40,7 @@ struct ReplicatedMergeTreeTableMetadata
     String constraints;
     String ttl_table;
     UInt64 index_granularity_bytes{};
+    bool assign_kafka_offsets = false;
 
     ReplicatedMergeTreeTableMetadata() = default;
     explicit ReplicatedMergeTreeTableMetadata(const MergeTreeData & data, const StorageMetadataPtr & metadata_snapshot);

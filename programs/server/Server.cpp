@@ -161,6 +161,7 @@
 #include <Server/HTTP/HTTPServer.h>
 #include <Server/HTTP/HTTPServerConnectionFactory.h>
 #include <Server/StatelessWorker/StatelessWorkerEndpoint.h>
+#include <Server/Kafka/KafkaHandlerFactory.h>
 #include <Server/MySQLHandlerFactory.h>
 #include <Server/PostgreSQLHandlerFactory.h>
 #include <Server/ProtocolServerAdapter.h>
@@ -4673,6 +4674,10 @@ std::unique_ptr<TCPProtocolStackFactory> Server::buildProtocolStackFromConfig(
 
         if (type == "proxy1")
             return TCPServerConnectionFactory::Ptr(new ProxyV1HandlerFactory(*this, conf_name));
+#if !defined(OS_WINDOWS)
+        if (type == "kafka")
+            return createKafkaHandlerFactory(*this, conf_name, default_session_user);
+#endif
         if (type == "mysql")
             return TCPServerConnectionFactory::Ptr(new MySQLHandlerFactory(*this, server_settings[ServerSetting::mysql_require_secure_transport], ProfileEvents::InterfaceMySQLReceiveBytes, ProfileEvents::InterfaceMySQLSendBytes, default_session_user));
         if (type == "postgres")
@@ -5431,6 +5436,7 @@ void Server::updateServers(
             bool is_prometheus = false;
             bool default_session_user_changed = false;
             bool protocol_stack_changed = false;
+            bool kafka_endpoint_changed = false;
             String handlers_key = "http_handlers";
             String previous_handlers_key = handlers_key;
             if (port_name.starts_with("protocols."))
@@ -5477,8 +5483,11 @@ void Server::updateServers(
                             consumes_default_session_user = true;
                             break;
                         }
-                        if (type == "tcp" || type == "mysql" || type == "postgres")
+                        if (type == "tcp" || type == "mysql" || type == "postgres" || type == "kafka")
                             consumes_default_session_user = true;
+                        /// The table, the topics and the brokers are fixed in the handler factory.
+                        if (type == "kafka" && !isSameConfiguration(previous_config, config, conf_name))
+                            kafka_endpoint_changed = true;
                         /// The running listener still serves the handler set of the *previous*
                         /// configuration (the shared `prometheus.handlers` section), so consider the
                         /// setting consumed when either the old or the new set consumes it. A change
@@ -5612,6 +5621,11 @@ void Server::updateServers(
             {
                 force_restart = true;
                 LOG_TRACE(log, "<default_session_user> had been changed, will reload {}", server->getDescription());
+            }
+            if (kafka_endpoint_changed)
+            {
+                force_restart = true;
+                LOG_TRACE(log, "The Kafka endpoint had been changed, will reload {}", server->getDescription());
             }
             if (protocol_stack_changed)
             {

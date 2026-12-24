@@ -1,0 +1,17 @@
+<clickhouse>
+    <!-- Keep idle interserver HTTP connections from delaying cluster shutdown. -->
+    <keep_alive_timeout>1</keep_alive_timeout>
+    <enable_kafka_protocol>1</enable_kafka_protocol>
+    <protocols>
+        <kh>
+            <type>kafka</type>
+            <port>19092</port>
+            <default_session_user>default</default_session_user>
+            <database>default</database>
+            <table>kafka_log</table>
+            <topics>orders,payments</topics>
+            <partitions>2</partitions>
+            <compression>zstd</compression>
+        </kh>
+    </protocols>
+</clickhouse>

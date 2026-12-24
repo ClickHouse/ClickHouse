@@ -77,6 +77,7 @@
 #include <Storages/MergeTree/ReplicatedMergeTreePartHeader.h>
 #include <Storages/MergeTree/ReplicatedMergeTreeQuorumAddedParts.h>
 #include <Storages/MergeTree/ReplicatedMergeTreeQuorumEntry.h>
+#include <Storages/MergeTree/KafkaTableSink.h>
 #include <Storages/MergeTree/ReplicatedMergeTreeSink.h>
 #include <Storages/MergeTree/ReplicatedMergeTreeTableMetadata.h>
 #include <Storages/MergeTree/ZeroCopyLock.h>
@@ -222,6 +223,7 @@ namespace Setting
 
 namespace MergeTreeSetting
 {
+    extern const MergeTreeSettingsBool assign_kafka_offsets;
     extern const MergeTreeSettingsBool allow_experimental_replacing_merge_with_cleanup;
     extern const MergeTreeSettingsBool allow_remote_fs_zero_copy_replication;
     extern const MergeTreeSettingsBool always_fetch_mutated_part;
@@ -407,6 +409,49 @@ zkutil::ZooKeeperPtr StorageReplicatedMergeTree::getZooKeeperAndAssertNotStaticS
     auto res = getZooKeeper();
     assertNotStaticStorage();
     return res;
+}
+
+void StorageReplicatedMergeTree::addPartWithUnknownCommit(const String & part_name)
+{
+    std::set<String> known;
+    {
+        std::lock_guard lock(parts_with_unknown_commit_mutex);
+        known = parts_with_unknown_commit;
+    }
+    /// Only streaming reads look at them, so without any the set would grow.
+    std::erase_if(known, [&](const String & name) { return getPartIfExists(name, {DataPartState::PreActive, DataPartState::Active}) != nullptr; });
+    std::lock_guard lock(parts_with_unknown_commit_mutex);
+    for (const auto & name : known)
+        parts_with_unknown_commit.erase(name);
+    parts_with_unknown_commit.insert(part_name);
+}
+
+std::set<String> StorageReplicatedMergeTree::getPartsWithUnknownCommit(const zkutil::ZooKeeperPtr & zookeeper)
+{
+    std::set<String> result;
+    {
+        std::lock_guard lock(parts_with_unknown_commit_mutex);
+        result = parts_with_unknown_commit;
+    }
+    Strings resolved;
+    std::erase_if(result, [&](const String & part_name)
+    {
+        const bool committed = zookeeper->exists(zkutil::joinZooKeeperPath(replica_path, "parts", part_name));
+        /// If the part is gone, still report it this time: the caller can have an older list of parts.
+        if (committed || !getPartIfExists(part_name, {DataPartState::PreActive, DataPartState::Active}))
+            resolved.push_back(part_name);
+        return committed;
+    });
+    std::lock_guard lock(parts_with_unknown_commit_mutex);
+    for (const auto & part_name : resolved)
+        parts_with_unknown_commit.erase(part_name);
+    return result;
+}
+
+std::map<String, WithdrawableBlocks> StorageReplicatedMergeTree::getWithdrawableBlocks()
+{
+    auto zookeeper = getZooKeeper();
+    return queue.getWithdrawableBlocks(zookeeper);
 }
 
 CursorPromotersMap StorageReplicatedMergeTree::buildPromoters()
@@ -2844,7 +2889,10 @@ bool StorageReplicatedMergeTree::executeLogEntry(LogEntry & entry)
     if (entry.quorum && getZooKeeper()->exists(zkutil::joinZooKeeperPath(zookeeper_path, "quorum", "failed_parts", entry.new_part_name)))
     {
         LOG_DEBUG(log, "Skipping action for part {} because quorum for that part was failed.", entry.new_part_name);
-        return true;    /// NOTE Deletion from `virtual_parts` is not done, but it is only necessary for merge.
+        /// The part will never appear. Merges and streaming reads must not wait for it.
+        queue.removeFailedQuorumPart(MergeTreePartInfo::fromPartName(entry.new_part_name, format_version));
+        triggerStreamingSubscriptionEnrichment();
+        return true;
     }
 
     switch (entry.type)
@@ -2934,8 +2982,12 @@ bool StorageReplicatedMergeTree::executeFetch(LogEntry & entry, bool need_to_che
                 String covering_replica;
                 if (replica.empty() && zookeeper->exists(zkutil::joinZooKeeperPath(zookeeper_path, "quorum", "parallel", entry.new_part_name)))
                     covering_replica = findReplicaHavingStrictlyCoveringPart(entry.new_part_name, zookeeper);
+                /// An entry without a source was created for a part that another replica had (see `cloneReplica`), and not by the insert.
+                /// The insert can have ended long ago, so there is no hurry: the replica that has the part can come back.
+                if (replica.empty() && covering_replica.empty() && entry.source_replica.empty())
+                    covering_replica = findReplicaHavingPart(entry.new_part_name, /*active=*/ false);
                 if (!covering_replica.empty())
-                    LOG_DEBUG(log, "Replica {} has a part covering {}, will not mark its quorum as failed", covering_replica, entry.new_part_name);
+                    LOG_DEBUG(log, "Inactive replica {} has part {} or a part covering it, will not mark its quorum as failed", covering_replica, entry.new_part_name);
 
                 if (replica.empty() && covering_replica.empty())
                 {
@@ -2969,6 +3021,9 @@ bool StorageReplicatedMergeTree::executeFetch(LogEntry & entry, bool need_to_che
                             zkutil::CreateMode::Persistent));
 
                         /// Deleting from `blocks`.
+                        /// An entry that was created for a part of another replica (see `cloneReplica`) does not know the ids.
+                        if (entry.deduplication_block_ids.empty())
+                            getClearBlocksInPartitionOps(ops, *zookeeper, part_info.getPartitionId(), part_info.min_block, part_info.max_block);
                         for (const auto & block_hash : entry.deduplication_block_ids)
                         {
                             if (zookeeper->exists(zkutil::joinZooKeeperPath(zookeeper_path, "blocks", block_hash)))
@@ -3207,6 +3262,7 @@ void StorageReplicatedMergeTree::executeDropRange(const LogEntry & entry)
     {
         auto pause_checking_parts = part_check_thread.temporaryPause();
         queue.removePartProducingOpsInRange(getZooKeeper(), drop_range_info, entry);
+        failPendingQuorumsInRange(*getZooKeeper(), drop_range_info);
         part_check_thread.cancelRemovedPartsCheck(drop_range_info);
     }
 
@@ -3281,6 +3337,7 @@ bool StorageReplicatedMergeTree::executeReplaceRange(LogEntry & entry)
         getContext()->getMergeList().cancelInPartition(getStorageID(), drop_range.getPartitionId(), drop_range.max_block);
         auto pause_checking_parts = part_check_thread.temporaryPause();
         queue.removePartProducingOpsInRange(getZooKeeper(), drop_range, entry);
+        failPendingQuorumsInRange(*getZooKeeper(), drop_range);
         part_check_thread.cancelRemovedPartsCheck(drop_range);
     }
     else
@@ -4122,6 +4179,9 @@ void StorageReplicatedMergeTree::cloneReplica(const String & source_replica, Coo
             LOG_INFO(log, "Queued {}/{} parts", created_get_parts.size(), active_parts.size());
     };
 
+    /// Read them after the active parts, which appear together with their quorum.
+    const auto pending_quorums = getPendingQuorums(*zookeeper, [](const String &) { return true; });
+
     for (const String & name : active_parts)
     {
         if (should_ignore_log_entry(created_get_parts, name, "Not fetching"))
@@ -4156,6 +4216,9 @@ void StorageReplicatedMergeTree::cloneReplica(const String & source_replica, Coo
         else
         {
             log_entry.type = LogEntry::GET_PART;
+            /// Our copy counts, and if there is no other one, the quorum fails.
+            if (auto it = pending_quorums.find(name); it != pending_quorums.end())
+                log_entry.quorum = it->second;
         }
 
         log_entry.source_replica = "";
@@ -5255,6 +5318,7 @@ void StorageReplicatedMergeTree::removePartAndEnqueueFetch(const String & part_n
         log_entry->create_time = part_create_time;
         log_entry->source_replica = "";
         log_entry->new_part_name = part_name;
+        log_entry->quorum = getPendingQuorum(*zookeeper, part_name);
 
         ops.emplace_back(zkutil::makeCreateRequest(
             zkutil::joinZooKeeperPath(replica_path, "queue/queue-"), log_entry->toString(),
@@ -6036,6 +6100,10 @@ bool StorageReplicatedMergeTree::fetchPart(
                         updateQuorum(quorum_part, true);
                 }
             }
+
+            /// Streaming reads could not see the part while its quorum was pending.
+            if (quorum)
+                triggerStreamingSubscriptionEnrichment();
 
             merge_selecting_task->schedule();
 
@@ -6846,16 +6914,22 @@ SinkToStoragePtr StorageReplicatedMergeTree::write(const ASTPtr & /*query*/, con
     const auto storage_settings_ptr = getSettings();
     const Settings & query_settings = local_context->getSettingsRef();
 
-    return std::make_shared<ReplicatedMergeTreeSink>(
-        /* async_insert */ async_insert,
-        *this,
-        metadata_snapshot,
-        query_settings[Setting::insert_quorum].valueOr(0),
-        query_settings[Setting::insert_quorum_timeout].totalMilliseconds(),
-        query_settings[Setting::max_partitions_per_insert_block],
-        query_settings[Setting::insert_quorum_parallel],
-        query_settings[Setting::insert_quorum].is_auto,
-        local_context);
+    const auto create_sink = [&]<typename Sink>() -> SinkToStoragePtr
+    {
+        return std::make_shared<Sink>(
+            /* async_insert */ async_insert,
+            *this,
+            metadata_snapshot,
+            query_settings[Setting::insert_quorum].valueOr(0),
+            query_settings[Setting::insert_quorum_timeout].totalMilliseconds(),
+            query_settings[Setting::max_partitions_per_insert_block],
+            query_settings[Setting::insert_quorum_parallel],
+            query_settings[Setting::insert_quorum].is_auto,
+            local_context);
+    };
+    if ((*storage_settings_ptr)[MergeTreeSetting::assign_kafka_offsets])
+        return create_sink.operator()<KafkaTableSink>();
+    return create_sink.operator()<ReplicatedMergeTreeSink>();
 }
 
 
@@ -11047,6 +11121,9 @@ void StorageReplicatedMergeTree::movePartitionToShard(
     if (!move_part)
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "MOVE PARTITION TO SHARD is not supported, use MOVE PART instead");
 
+    /// The other table has the same setting.
+    checkPartsCanBeAdded();
+
     if (zkutil::normalizeZooKeeperPath(zookeeper_path, /* check_starts_with_slash */ true) == zkutil::normalizeZooKeeperPath(to, /* check_starts_with_slash */ true))
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Source and destination are the same");
 
@@ -12687,11 +12764,118 @@ bool StorageReplicatedMergeTree::checkIfDetachedPartitionExists(const String & p
 }
 
 
+std::unordered_map<String, size_t> StorageReplicatedMergeTree::getPendingQuorums(
+    zkutil::ZooKeeper & zookeeper, const std::function<bool(const String &)> & filter) const
+{
+    const String parallel_path = zkutil::joinZooKeeperPath(zookeeper_path, "quorum", "parallel");
+    Strings paths;
+    zookeeper.tryGetChildren(parallel_path, paths);
+    std::erase_if(paths, [&](const auto & part_name) { return !filter(part_name); });
+    for (auto & path : paths)
+        path = zkutil::joinZooKeeperPath(parallel_path, path);
+    paths.push_back(zkutil::joinZooKeeperPath(zookeeper_path, "quorum", "status"));
+
+    std::unordered_map<String, size_t> result;
+    auto nodes = zookeeper.tryGet(paths);
+    for (size_t i = 0; i < paths.size(); ++i)
+    {
+        if (nodes[i].error != Coordination::Error::ZOK)
+            continue;
+        const ReplicatedMergeTreeQuorumEntry entry(nodes[i].data);
+        if (filter(entry.part_name))
+            result.emplace(entry.part_name, entry.required_number_of_replicas);
+    }
+    return result;
+}
+
+size_t StorageReplicatedMergeTree::getPendingQuorum(zkutil::ZooKeeper & zookeeper, const String & part_name) const
+{
+    for (const auto & path : {zkutil::joinZooKeeperPath(zookeeper_path, "quorum", "parallel", part_name),
+                              zkutil::joinZooKeeperPath(zookeeper_path, "quorum", "status")})
+    {
+        String data;
+        if (!zookeeper.tryGet(path, data))
+            continue;
+        if (const ReplicatedMergeTreeQuorumEntry entry(data); entry.part_name == part_name)
+            return entry.required_number_of_replicas;
+    }
+    return 0;
+}
+
+bool StorageReplicatedMergeTree::tryFailPendingQuorum(
+    zkutil::ZooKeeper & zookeeper, const String & part_name, const Coordination::Requests & other_ops) const
+{
+    for (const auto & path : {zkutil::joinZooKeeperPath(zookeeper_path, "quorum", "parallel", part_name),
+                              zkutil::joinZooKeeperPath(zookeeper_path, "quorum", "status")})
+    {
+        String data;
+        Coordination::Stat stat;
+        if (!zookeeper.tryGet(path, data, &stat) || ReplicatedMergeTreeQuorumEntry(data).part_name != part_name)
+            continue;
+        auto ops = other_ops;
+        ops.emplace_back(zkutil::makeRemoveRequest(path, stat.version));
+        ops.emplace_back(zkutil::makeCreateRequest(
+            zkutil::joinZooKeeperPath(zookeeper_path, "quorum", "failed_parts", part_name), "", zkutil::CreateMode::Persistent));
+        Coordination::Responses responses;
+        const auto code = zookeeper.tryMulti(ops, responses);
+        if (code == Coordination::Error::ZOK)
+            return true;
+        /// Another replica has changed or removed the node, or one of the other operations does not apply anymore.
+        if (code != Coordination::Error::ZBADVERSION && code != Coordination::Error::ZNONODE
+            && (other_ops.empty() || code != Coordination::Error::ZNODEEXISTS))
+            zkutil::KeeperMultiException::check(code, ops, responses);
+        return false;
+    }
+    return false;
+}
+
+void StorageReplicatedMergeTree::failPendingQuorumsInRange(zkutil::ZooKeeper & zookeeper, const MergeTreePartInfo & drop_range) const
+{
+    const auto is_dropped = [&](const String & part_name)
+    {
+        const auto part_info = MergeTreePartInfo::tryParsePartName(part_name, format_version);
+        return part_info && drop_range.contains(*part_info);
+    };
+    for (const auto & [part_name, _] : getPendingQuorums(zookeeper, is_dropped))
+    {
+        LOG_DEBUG(log, "Part {} was dropped before it reached its quorum", part_name);
+        /// Otherwise the insert would report success. `MOVE PARTITION` drops the range too, and does not move parts
+        /// that its replica has not fetched, so the rows can be lost.
+        while (getPendingQuorum(zookeeper, part_name))
+            tryFailPendingQuorum(zookeeper, part_name, {});
+    }
+}
+
 bool StorageReplicatedMergeTree::createEmptyPartInsteadOfLost(zkutil::ZooKeeperPtr zookeeper, const String & lost_part_name)
 {
     if (is_readonly)
     {
         LOG_WARNING(log, "Cannot replace lost part {} with empty part because replica is readonly", lost_part_name);
+        return false;
+    }
+
+    /// If others fetched the empty part, that would complete the quorum, although the inserted rows are lost.
+    /// Usually a replica that has the log entry of the insert marks the quorum as failed (see `executeFetch`), but entries from
+    /// older versions do not know about the quorum. So it is done here. If a replica gets the part meanwhile, the part is checked again later.
+    if (getPendingQuorum(*zookeeper, lost_part_name))
+    {
+        LOG_WARNING(log, "Will not replace lost part {} with empty part yet, because it still waits for its quorum. Marking the quorum as failed", lost_part_name);
+        Coordination::Requests ops;
+        Coordination::Stat replicas_stat;
+        const auto replicas_path = zkutil::joinZooKeeperPath(zookeeper_path, "replicas");
+        const Strings replicas = zookeeper->getChildren(replicas_path, &replicas_stat);
+        ops.emplace_back(zkutil::makeCheckRequest(replicas_path, replicas_stat.version));
+        for (const String & replica : replicas)
+        {
+            const auto part_path = zkutil::joinZooKeeperPath(replicas_path, replica, "parts", lost_part_name);
+            if (zookeeper->exists(part_path))
+                return false;
+            zkutil::addCheckNotExistsRequest(ops, *zookeeper, part_path);
+        }
+        /// Otherwise the insert would be a duplicate of the lost part when the client repeats it.
+        const auto part_info = MergeTreePartInfo::fromPartName(lost_part_name, format_version);
+        getClearBlocksInPartitionOps(ops, *zookeeper, part_info.getPartitionId(), part_info.min_block, part_info.max_block);
+        tryFailPendingQuorum(*zookeeper, lost_part_name, ops);
         return false;
     }
 
@@ -13247,7 +13431,8 @@ void StorageReplicatedMergeTree::restoreDataFromBackup(RestorerFromBackup & rest
         return;
     }
 
-    if (!restorer.isNonEmptyTableAllowed())
+    /// Consumers would miss the rows of parts that are added to existing ones, see `checkPartsCanBeAdded`.
+    if (!restorer.isNonEmptyTableAllowed() || (*getSettings())[MergeTreeSetting::assign_kafka_offsets])
     {
         bool empty = !getTotalActiveSizeInBytes();
         if (empty)

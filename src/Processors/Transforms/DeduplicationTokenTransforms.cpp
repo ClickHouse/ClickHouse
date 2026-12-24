@@ -75,6 +75,9 @@ void SelectPartitionTransform::transform(Chunk & chunk)
 
     auto block = getInputPort().getHeader().cloneWithColumns(chunk.detachColumns());
 
+    if (auto info = chunk.getChunkInfos().get<DeduplicationInfo>())
+        info->prepareRows(block);
+
     size_t max_parts = 0; // do not limit here part count
     BlocksWithPartition part_blocks = MergeTreeDataWriter::splitBlockIntoParts(std::move(block), max_parts, metadata_snapshot, context);
 

@@ -2429,6 +2429,46 @@ std::shared_ptr<ReplicatedMergeTreeZooKeeperMergePredicate> ReplicatedMergeTreeQ
     return std::make_shared<ReplicatedMergeTreeZooKeeperMergePredicate>(*this, zookeeper, std::move(partition_ids_hint));
 }
 
+std::map<String, WithdrawableBlocks> ReplicatedMergeTreeQueue::getWithdrawableBlocks(zkutil::ZooKeeperPtr & zookeeper)
+{
+    auto component_guard = Coordination::setCurrentComponent("ReplicatedMergeTreeQueue::getWithdrawableBlocks");
+    /// Read pending before failed quorums: a part moves from the first to the second.
+    std::map<String, WithdrawableBlocks> withdrawable;
+    const auto quorum_path = zkutil::joinZooKeeperPath(zookeeper_path, "quorum");
+    auto parallel_quorums = zookeeper->asyncTryGetChildren(zkutil::joinZooKeeperPath(quorum_path, "parallel"));
+    auto sequential_quorum = zookeeper->asyncTryGet(zkutil::joinZooKeeperPath(quorum_path, "status"));
+    auto failed_quorums = zookeeper->asyncTryGetChildren(zkutil::joinZooKeeperPath(quorum_path, "failed_parts"));
+    const auto check_optional = [&](Coordination::Error error)
+    {
+        if (error != Coordination::Error::ZOK && error != Coordination::Error::ZNONODE)
+            throw Coordination::Exception::fromPath(error, quorum_path);
+    };
+    const auto add_block = [&](const String & part_name, std::set<Int64> WithdrawableBlocks::* blocks)
+    {
+        const auto info = MergeTreePartInfo::fromPartName(part_name, format_version);
+        (withdrawable[info.getPartitionId()].*blocks).insert(info.min_block);
+    };
+    const auto parallel_response = parallel_quorums.get();
+    check_optional(parallel_response.error);
+    for (const auto & part_name : parallel_response.names)
+        add_block(part_name, &WithdrawableBlocks::pending_quorum);
+    const auto sequential_response = sequential_quorum.get();
+    check_optional(sequential_response.error);
+    if (!sequential_response.data.empty())
+    {
+        ReplicatedMergeTreeQuorumEntry quorum_entry;
+        quorum_entry.fromString(sequential_response.data);
+        add_block(quorum_entry.part_name, &WithdrawableBlocks::pending_quorum);
+    }
+    const auto failed_response = failed_quorums.get();
+    check_optional(failed_response.error);
+    for (const auto & part_name : failed_response.names)
+        add_block(part_name, &WithdrawableBlocks::uncommitted);
+    for (const auto & part_name : storage.getPartsWithUnknownCommit(zookeeper))
+        add_block(part_name, &WithdrawableBlocks::uncommitted);
+    return withdrawable;
+}
+
 CursorPromotersMap ReplicatedMergeTreeQueue::buildPromoters(zkutil::ZooKeeperPtr & zookeeper)
 {
     auto component_guard = Coordination::setCurrentComponent("ReplicatedMergeTreeQueue::buildPromoters");
@@ -2458,6 +2498,8 @@ CursorPromotersMap ReplicatedMergeTreeQueue::buildPromoters(zkutil::ZooKeeperPtr
         }
     }
 
+    auto withdrawable = getWithdrawableBlocks(zookeeper);
+
     /// Flush the local queue so `virtual_parts` is up to date and include committing blocks changes.
     pullLogsToQueue(zookeeper, {}, ReplicatedMergeTreeQueue::OTHER);
     std::vector<MergeTreePartInfo> virtual_infos;
@@ -2470,7 +2512,7 @@ CursorPromotersMap ReplicatedMergeTreeQueue::buildPromoters(zkutil::ZooKeeperPtr
     for (const auto & info : virtual_infos)
         partition_ranges[info.getPartitionId()].addPart(info.min_block, info.max_block);
 
-    return constructPromoters(std::move(committing_block_numbers), std::move(partition_ranges));
+    return constructPromoters(std::move(committing_block_numbers), std::move(partition_ranges), std::move(withdrawable));
 }
 
 ReplicatedMergeTreeQueue::MutationsSnapshot::MutationsSnapshot(Params params_, MutationCounters counters_, MutationsByPartititon mutations_by_partition_, DataPartsVector patches_)

@@ -1375,6 +1375,12 @@ The server successfully detected this situation and will download merged part fr
     M(KafkaMessagesPolled, "Number of Kafka messages polled from the brokers to ClickHouse", ValueType::Number) \
     M(KafkaMessagesRead, "Number of Kafka messages already processed by ClickHouse", ValueType::Number) \
     M(KafkaMessagesFailed, "Number of Kafka messages ClickHouse failed to parse", ValueType::Number) \
+    M(KafkaProtocolRequests, "Number of requests from clients to the Kafka endpoint", ValueType::Number) \
+    M(KafkaProtocolFailures, "Number of partitions in requests to the Kafka endpoint that failed with an exception. The server log has the reasons", ValueType::Number) \
+    M(KafkaProtocolDuplicateBatches, "Number of batches that producers sent again to the Kafka endpoint, and that were not stored again", ValueType::Number) \
+    M(KafkaProtocolFollowerResets, "Number of times when the Kafka endpoint had to establish its position in the table again", ValueType::Number) \
+    M(KafkaProtocolRemovedRanges, "Number of times when consumers of the Kafka endpoint skipped records, because they were removed while older ones still exist", ValueType::Number) \
+    M(KafkaProtocolExpiredProducers, "Number of states of idle Kafka producers that were removed from Keeper", ValueType::Number) \
     M(KafkaRowsRead, "Number of rows parsed from Kafka messages", ValueType::Number) \
     M(KafkaRowsRejected, "Number of parsed rows which were later rejected (due to rebalances / errors or similar reasons). Those rows will be consumed again after the rebalance.", ValueType::Number) \
     M(KafkaDirectReads, "Number of direct selects from Kafka tables since server start", ValueType::Number) \
@@ -1742,6 +1748,8 @@ The server successfully detected this situation and will download merged part fr
     M(InterfaceMySQLReceiveBytes, "Number of bytes received through MySQL interfaces", ValueType::Bytes) \
     M(InterfacePostgreSQLSendBytes, "Number of bytes sent through PostgreSQL interfaces", ValueType::Bytes) \
     M(InterfacePostgreSQLReceiveBytes, "Number of bytes received through PostgreSQL interfaces", ValueType::Bytes) \
+    M(InterfaceKafkaSendBytes, "Number of bytes sent through Kafka interfaces", ValueType::Bytes) \
+    M(InterfaceKafkaReceiveBytes, "Number of bytes received through Kafka interfaces", ValueType::Bytes) \
     \
     M(ParallelReplicasUsedCount, "Number of replicas used to execute a query with task-based parallel replicas", ValueType::Number) \
     M(ParallelReplicasAvailableCount, "Number of replicas available to execute a query with task-based parallel replicas", ValueType::Number) \

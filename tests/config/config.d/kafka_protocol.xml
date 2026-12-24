@@ -1,0 +1,15 @@
+<clickhouse>
+    <enable_kafka_protocol>1</enable_kafka_protocol>
+    <protocols>
+        <kafka_protocol>
+            <type>kafka</type>
+            <port>9192</port>
+            <database>kafka_protocol</database>
+            <table>log</table>
+            <topics>*</topics>
+            <partitions>4</partitions>
+            <broker_id>1</broker_id>
+            <brokers>1@127.0.0.1:9192</brokers>
+        </kafka_protocol>
+    </protocols>
+</clickhouse>

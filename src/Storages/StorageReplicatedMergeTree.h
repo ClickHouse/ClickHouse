@@ -155,6 +155,12 @@ public:
     bool supportsStreaming() const override { return true; }
 
     CursorPromotersMap buildPromoters() override;
+    std::map<String, WithdrawableBlocks> getWithdrawableBlocks() override;
+
+    /// An insert keeps its part when it cannot find out whether Keeper has committed it. Call this before the part becomes active.
+    void addPartWithUnknownCommit(const String & part_name);
+    /// Those of them that Keeper still does not have. Asks Keeper only if there are any.
+    std::set<String> getPartsWithUnknownCommit(const zkutil::ZooKeeperPtr & zookeeper);
 
     void read(
         QueryPlan & query_plan,
@@ -349,9 +355,19 @@ public:
 
     bool createEmptyPartInsteadOfLost(zkutil::ZooKeeperPtr zookeeper, const String & lost_part_name);
 
+    /// Parts whose quorum is neither reached nor failed, with the required number of replicas. Only those that pass the filter.
+    std::unordered_map<String, size_t> getPendingQuorums(zkutil::ZooKeeper & zookeeper, const std::function<bool(const String &)> & filter) const;
+    /// The same for one part. 0 if it does not wait for a quorum.
+    size_t getPendingQuorum(zkutil::ZooKeeper & zookeeper, const String & part_name) const;
+    /// Then the insert reports that its part was not stored. Returns `false` if something has changed meanwhile.
+    bool tryFailPendingQuorum(zkutil::ZooKeeper & zookeeper, const String & part_name, const Coordination::Requests & other_ops) const;
+    /// Nobody waits for more replicas of parts that were dropped.
+    void failPendingQuorumsInRange(zkutil::ZooKeeper & zookeeper, const MergeTreePartInfo & drop_range) const;
+
     // Return default or custom zookeeper name for table
     const String & getZooKeeperName() const { return zookeeper_info.zookeeper_name; }
     const String & getZooKeeperPath() const { return zookeeper_info.path; }
+    zkutil::ZooKeeperPtr getZooKeeperAndAssertNotReadonly() const;
     const String & getFullZooKeeperPath() const { return zookeeper_info.full_path; }
 
     // Return table id, common for different replicas
@@ -382,6 +398,9 @@ public:
     void waitForUniquePartsToBeFetchedByOtherReplicas(ShutdownDeadline shutdown_deadline);
 
 private:
+    std::mutex parts_with_unknown_commit_mutex;
+    /// Not a container that can refuse memory: the part would be lost.
+    std::set<String> parts_with_unknown_commit;
     std::atomic_bool are_restoring_replica {false};
 
     /// Delete old parts from disk and from ZooKeeper. Returns the number of removed parts
@@ -423,7 +442,6 @@ private:
     /// which guarantees that we have only one connected object
     /// for table.
     zkutil::ZooKeeperPtr getZooKeeperIfTableShutDown() const;
-    zkutil::ZooKeeperPtr getZooKeeperAndAssertNotReadonly() const;
     zkutil::ZooKeeperPtr getZooKeeperAndAssertNotStaticStorage() const;
     void setZooKeeper();
     String getEndpointName() const;

@@ -260,6 +260,7 @@ DeduplicationInfo::Ptr DeduplicationInfo::cloneSelfFilterImpl() const
     new_instance->insert_dependencies = insert_dependencies;
     new_instance->retried_view_id = retried_view_id;
     new_instance->original_block_view_id = original_block_view_id;
+    new_instance->prepare_rows = prepare_rows;
     return new_instance;
 }
 
@@ -706,6 +707,7 @@ DeduplicationInfo::DeduplicationInfo(const DeduplicationInfo & other)
     , original_block_view_id(other.original_block_view_id)
     , visited_views(other.visited_views)
     , retried_view_id(other.retried_view_id)
+    , prepare_rows(other.prepare_rows)
 {
     if (!disabled)
         LOG_TEST(logger, "Clone DeduplicationInfo {} from {}", instance_id, other.debug());
@@ -957,6 +959,24 @@ DeduplicationInfo::FilterResult DeduplicationInfo::deduplicateBlock(
 const std::vector<StorageIDMaybeEmpty> & DeduplicationInfo::getVisitedViews() const
 {
     return visited_views;
+}
+
+
+void DeduplicationInfo::ignoreDataHashes()
+{
+    if (disabled)
+        return;
+
+    if (std::ranges::all_of(tokens, [](const auto & token) { return token.by_user.empty(); }))
+    {
+        disabled = true;
+        original_block.reset();
+        return;
+    }
+
+    for (auto & token : tokens)
+        if (token.by_user.empty())
+            token.by_user = toString(UUIDHelpers::generateV4());
 }
 
 

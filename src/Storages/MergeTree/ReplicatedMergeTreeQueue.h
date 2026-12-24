@@ -497,6 +497,7 @@ public:
 
     /// Build the per-partition cursor promoter map for streaming reads.
     CursorPromotersMap buildPromoters(zkutil::ZooKeeperPtr & zookeeper);
+    std::map<String, WithdrawableBlocks> getWithdrawableBlocks(zkutil::ZooKeeperPtr & zookeeper);
 
     MutationCommands getMutationCommands(const MergeTreeData::DataPartPtr & part, Int64 desired_mutation_version,
                                          Strings & mutation_ids) const;

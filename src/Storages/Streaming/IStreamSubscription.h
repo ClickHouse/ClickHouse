@@ -9,6 +9,9 @@ class IStreamSubscription : public TypePromotion<IStreamSubscription>
 {
 public:
     virtual ~IStreamSubscription() = default;
+
+    /// Whether the reader depends on the schema that the table had when it subscribed.
+    virtual bool pinsSchema() const { return true; }
 };
 
 using StreamSubscriptionPtr = std::shared_ptr<IStreamSubscription>;

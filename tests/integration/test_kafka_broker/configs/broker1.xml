@@ -1,0 +1,7 @@
+<clickhouse>
+    <protocols>
+        <kh_cluster>
+            <broker_id>1</broker_id>
+        </kh_cluster>
+    </protocols>
+</clickhouse>

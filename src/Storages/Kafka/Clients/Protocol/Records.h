@@ -24,6 +24,7 @@
 #include <Storages/Kafka/Clients/Protocol/Wire.h>
 #include <Storages/Kafka/Clients/Types.h>
 
+#include <functional>
 #include <optional>
 #include <string_view>
 #include <vector>
@@ -60,6 +61,23 @@ struct BatchRecord
     VectorWithMemoryTracking<RecordHeader> headers;
 
     bool operator==(const BatchRecord &) const = default;
+};
+
+/// For batches from clients that are not trusted.
+struct RecordBatchLimits
+{
+    /// Of the records of a compressed batch. `DecompressedSizeException` if there is more.
+    size_t max_decompressed_size;
+    /// Of all records together. A header of 2 bytes takes more than fifty in memory. `TooManyHeadersException` if there are more.
+    size_t max_headers;
+    /// Called with the size of the records of a compressed batch before they are created.
+    std::function<void(size_t)> on_decompressed;
+};
+
+class TooManyHeadersException : public Exception
+{
+public:
+    explicit TooManyHeadersException(size_t max_headers);
 };
 
 struct RecordBatch
@@ -103,6 +121,7 @@ struct RecordBatch
     /// Decode one batch. Verifies CRC32C, rejects non-v2 magic, decompresses
     /// compressed record sections (NotSupported for codecs the build lacks).
     static RecordBatch decode(Reader & r);
+    static RecordBatch decode(Reader & r, const RecordBatchLimits & limits);
 };
 
 struct DecodedBatches

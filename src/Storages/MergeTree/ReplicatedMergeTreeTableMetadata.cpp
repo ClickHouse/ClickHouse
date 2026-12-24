@@ -24,6 +24,7 @@ namespace DB
 
 namespace MergeTreeSetting
 {
+    extern const MergeTreeSettingsBool assign_kafka_offsets;
     extern const MergeTreeSettingsBool escape_index_filenames;
     extern const MergeTreeSettingsUInt64 index_granularity;
     extern const MergeTreeSettingsUInt64 index_granularity_bytes;
@@ -59,6 +60,7 @@ ReplicatedMergeTreeTableMetadata::ReplicatedMergeTreeTableMetadata(const MergeTr
     }
 
     const auto data_settings = data.getSettings();
+    assign_kafka_offsets = (*data_settings)[MergeTreeSetting::assign_kafka_offsets];
     sampling_expression = formattedASTNormalized(metadata_snapshot->getSamplingKeyAST());
     index_granularity = (*data_settings)[MergeTreeSetting::index_granularity];
     merging_params_mode = static_cast<int>(data.merging_params.mode);
@@ -179,6 +181,9 @@ void ReplicatedMergeTreeTableMetadata::write(WriteBuffer & out) const
         if (!graphite_params_hash.empty())
             out << "graphite hash: " << graphite_params_hash << "\n";
     }
+
+    if (assign_kafka_offsets)
+        out << "kafka offsets: 1\n";
 }
 
 String ReplicatedMergeTreeTableMetadata::toString() const
@@ -248,6 +253,9 @@ void ReplicatedMergeTreeTableMetadata::read(ReadBuffer & in)
         if (checkString("graphite hash: ", in))
             in >> graphite_params_hash >> "\n";
     }
+
+    if (checkString("kafka offsets: 1\n", in))
+        assign_kafka_offsets = true;
 }
 
 ReplicatedMergeTreeTableMetadata ReplicatedMergeTreeTableMetadata::parseRaw(const String & s)
@@ -350,6 +358,11 @@ void ReplicatedMergeTreeTableMetadata::checkImmutableFieldsEquals(
     ContextPtr context,
     bool check_index_granularity) const
 {
+    /// A replica without the setting would insert rows without offsets.
+    if (assign_kafka_offsets != from_zk.assign_kafka_offsets)
+        throw Exception(ErrorCodes::METADATA_MISMATCH, "Existing table metadata in ZooKeeper differs in the setting `assign_kafka_offsets` for table {}. "
+            "Stored in ZooKeeper: {}, local: {}", table_name_for_error_message, from_zk.assign_kafka_offsets, assign_kafka_offsets);
+
 
     if (data_format_version < MERGE_TREE_DATA_MIN_FORMAT_VERSION_WITH_CUSTOM_PARTITIONING)
     {

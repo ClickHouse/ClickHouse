@@ -56,3 +56,18 @@ TEST(CursorPromoter, CanNotPromotePastCoveringMergeTarget)
     auto promoter = makePromoter({}, {{1, 10}});
     ASSERT_FALSE(promoter.canPromote(5, 11));
 }
+
+TEST(CursorPromoter, WithdrawablePartsAreNotCommitted)
+{
+    WithdrawableBlocks withdrawable;
+    withdrawable.pending_quorum = {5};
+    withdrawable.uncommitted = {7, 10};
+    MergeTreeCursorPromoter promoter({}, {}, withdrawable);
+
+    ASSERT_TRUE(promoter.isCommitted(1, 4));
+    ASSERT_FALSE(promoter.isCommitted(5, 5));
+    ASSERT_FALSE(promoter.isCommitted(3, 6));
+    ASSERT_FALSE(promoter.isCommitted(10, 10));
+    /// The range of a merge can include an uncommitted block without its rows.
+    ASSERT_TRUE(promoter.isCommitted(6, 9));
+}

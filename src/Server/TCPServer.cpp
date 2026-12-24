@@ -116,6 +116,8 @@ void TCPServer::stop()
         // to get fast connection refusal instead of timeouts, we also need to close
         // the listening socket.
         socket.close();
+
+        factory->onServerStop();
     });
 
     // FIXME: On Darwin, illumos and Windows, shutdown(SHUT_RD) on a listening socket
