@@ -6,18 +6,18 @@ QUERY id: 0
     avg(multiply(log(2), number)) Float64
   PROJECTION
     LIST id: 1, nodes: 1
-      FUNCTION id: 2, function_name: multiply, function_type: ordinary, result_type: Float64
+      FUNCTION id: 2, function_name: avg, function_type: aggregate, result_type: Float64
         ARGUMENTS
-          LIST id: 3, nodes: 2
-            CONSTANT id: 4, constant_value: Float64_0.6931471805599453, constant_value_type: Float64
-              EXPRESSION
-                FUNCTION id: 5, function_name: log, function_type: ordinary, result_type: Float64
-                  ARGUMENTS
-                    LIST id: 6, nodes: 1
-                      CONSTANT id: 7, constant_value: UInt64_2, constant_value_type: UInt8
-            FUNCTION id: 8, function_name: avg, function_type: aggregate, result_type: Float64
+          LIST id: 3, nodes: 1
+            FUNCTION id: 4, function_name: multiply, function_type: ordinary, result_type: Float64
               ARGUMENTS
-                LIST id: 9, nodes: 1
+                LIST id: 5, nodes: 2
+                  CONSTANT id: 6, constant_value: Float64_0.6931471805599453, constant_value_type: Float64
+                    EXPRESSION
+                      FUNCTION id: 7, function_name: log, function_type: ordinary, result_type: Float64
+                        ARGUMENTS
+                          LIST id: 8, nodes: 1
+                            CONSTANT id: 9, constant_value: UInt64_2, constant_value_type: UInt8
                   COLUMN id: 10, column_name: number, result_type: UInt64, source_id: 11
   JOIN TREE
     TABLE_FUNCTION id: 11, alias: __table1, table_function_name: numbers
@@ -30,19 +30,19 @@ QUERY id: 0
     avg(multiply(number, log(2))) Float64
   PROJECTION
     LIST id: 1, nodes: 1
-      FUNCTION id: 2, function_name: multiply, function_type: ordinary, result_type: Float64
+      FUNCTION id: 2, function_name: avg, function_type: aggregate, result_type: Float64
         ARGUMENTS
-          LIST id: 3, nodes: 2
-            FUNCTION id: 4, function_name: avg, function_type: aggregate, result_type: Float64
+          LIST id: 3, nodes: 1
+            FUNCTION id: 4, function_name: multiply, function_type: ordinary, result_type: Float64
               ARGUMENTS
-                LIST id: 5, nodes: 1
+                LIST id: 5, nodes: 2
                   COLUMN id: 6, column_name: number, result_type: UInt64, source_id: 7
-            CONSTANT id: 8, constant_value: Float64_0.6931471805599453, constant_value_type: Float64
-              EXPRESSION
-                FUNCTION id: 9, function_name: log, function_type: ordinary, result_type: Float64
-                  ARGUMENTS
-                    LIST id: 10, nodes: 1
-                      CONSTANT id: 11, constant_value: UInt64_2, constant_value_type: UInt8
+                  CONSTANT id: 8, constant_value: Float64_0.6931471805599453, constant_value_type: Float64
+                    EXPRESSION
+                      FUNCTION id: 9, function_name: log, function_type: ordinary, result_type: Float64
+                        ARGUMENTS
+                          LIST id: 10, nodes: 1
+                            CONSTANT id: 11, constant_value: UInt64_2, constant_value_type: UInt8
   JOIN TREE
     TABLE_FUNCTION id: 7, alias: __table1, table_function_name: numbers
       ARGUMENTS

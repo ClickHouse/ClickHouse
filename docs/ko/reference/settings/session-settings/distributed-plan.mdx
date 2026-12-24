@@ -59,6 +59,23 @@ import { PrivatePreviewBadge } from "/snippets/ko/components/PrivatePreviewBadge
 * `LZ4HC` — LZ4HC 코덱을 기본 수준인 9로 사용합니다. `LZ4`보다 압축 속도가 몇 배 느립니다.
 * `ZSTD` — [distributed&#95;plan&#95;exchange&#95;zstd&#95;compression&#95;level](/ko/reference/settings/session-settings/distributed-plan#distributed_plan_exchange_zstd_compression_level)에 지정된 수준으로 ZSTD 코덱을 사용합니다.
 
+## distributed_plan_exchange_max_held_state_packet_bytes {#distributed_plan_exchange_max_held_state_packet_bytes}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="UInt64" default_value="65536" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "65536"},{"label": "새로운 설정: 계획의 스트리밍 exchange가 집계 상태의 작은 패킷을 모아서 함께 전송합니다. 이전 버전에서는 각 패킷을 즉시 전송했습니다."}]}]} />
+
+계획(query plan)의 스트리밍 exchange는 집계 상태(aggregation states) 버킷의 작은 패킷을 보관해 두었다가 한꺼번에 전송합니다. 따라서 소켓에 한 번 쓰기(write)를 수행하여 여러 패킷을 전송할 수 있습니다. 스트림은 보관된 패킷의 크기가 이 바이트 수에 도달하거나 입력이 끝나면 보관된 패킷을 전송하며, 이때 제한에 도달하게 만든 패킷도 함께 전송됩니다. 단독으로 이 바이트 수 이상인 패킷은 보관되지 않으며, 스트림은 보관된 패킷을 먼저 전송한 후 해당 패킷을 별도로 전송합니다.
+
+집계 상태 컬럼이 있는 스트림만 패킷을 보관하며, 그중에서도 버킷 번호가 있는 청크의 패킷만 보관됩니다. 부분 집계는 모든 입력을 읽은 후에 이러한 청크를 연달아 생성하므로, 보관된 패킷에는 시간 제한이 없습니다. 수신기는 보관된 패킷을 더 늦게 받으므로, 결과(result)를 버킷 단위로 생성하는 머지(`distributed_aggregation_memory_efficient` 참조)는 첫 번째 행(First row)도 더 늦게 생성합니다. 최종 결과 자체에 상태 컬럼이 있는 경우(`-State` 조합자(Combinator)를 사용한 집계 함수)에도 같은 방식으로 보관됩니다. 즉, 결과가 버킷 단위로 전달되면 보관된 패킷은 다음 버킷이 올 때까지 대기합니다.
+
+가능한 값:
+
+* 0 - 각 패킷을 즉시 전송합니다.
+* 양의 정수 - 스트림이 보관된 패킷을 전송하는 기준 바이트 수입니다.
+
 ## distributed_plan_exchange_zstd_compression_level {#distributed_plan_exchange_zstd_compression_level}
 
 <ExperimentalBadge />
