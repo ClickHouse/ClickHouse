@@ -88,7 +88,9 @@ void TableFunctionMySQL::parseArguments(const ASTPtr & ast_function, ContextPtr 
     if (!args_func.arguments)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Table function 'mysql' must have arguments.");
 
-    auto & args = args_func.arguments->children;
+    /// A copy, since `CREATE TABLE ... AS mysql(...)` stores this call as the definition of the table, which must keep the
+    /// SETTINGS argument removed below.
+    ASTs args = args_func.arguments->children;
 
     MySQLSettings mysql_settings;
 
@@ -386,7 +388,7 @@ WHERE id > (SELECT max(id) FROM mysql_copy);
 - [mysql_map_fixed_string_to_text_in_show_columns](/reference/settings/session-settings/mysql-map#mysql_map_fixed_string_to_text_in_show_columns)
 - [mysql_map_string_to_text_in_show_columns](/reference/settings/session-settings/mysql-map#mysql_map_string_to_text_in_show_columns)
 - [mysql_max_rows_to_insert](/reference/settings/session-settings/mysql#mysql_max_rows_to_insert)
-)DOCS_MD", .category = FunctionDocumentation::Category::TableFunction}, mysqlPostgreSQLSecretArguments(4));
+)DOCS_MD", .category = FunctionDocumentation::Category::TableFunction}, mysqlPostgreSQLSecretArguments(4), {.named_collection_argument = 0});
 }
 
 }

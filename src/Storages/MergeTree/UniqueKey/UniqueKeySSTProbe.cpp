@@ -52,6 +52,16 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
 }
 
+/// `SSTIndexWriter` always emits exactly 4 bytes, so any other size is a corrupt or incompatible
+/// sidecar: fail closed rather than decode a prefix.
+UInt64 decodeRowNumberBE(const char * data, size_t size)
+{
+    if (size != sizeof(UInt32))
+        throw Exception(ErrorCodes::CORRUPTED_DATA,
+            "UNIQUE KEY SST value has {} bytes, expected exactly 4", size);
+    return unalignedLoadBigEndian<UInt32>(data);
+}
+
 /// Declares a `rocksdb::FileSystem` method override that unconditionally
 /// returns `NotSupported`. `ReadBufferFileSystem` implements only the read-only,
 /// random-access operations the SST reader needs; everything else is
@@ -61,18 +71,6 @@ namespace ErrorCodes
 
 namespace
 {
-    /// Decode the 4-byte big-endian row number written by `SSTIndexWriter`
-    /// (`encodeRowNumberBE`), widened to UInt64 (== `_part_offset`). The writer
-    /// always emits exactly 4 bytes; any other size is a corrupt or
-    /// incompatible sidecar, so fail closed rather than decode a prefix.
-    UInt64 decodeRowNumberBE(const char * data, size_t size)
-    {
-        if (size != sizeof(UInt32))
-            throw Exception(ErrorCodes::CORRUPTED_DATA,
-                "UNIQUE KEY SST value has {} bytes, expected exactly 4", size);
-        return unalignedLoadBigEndian<UInt32>(data);
-    }
-
     /// `readBigAt` needs plain `pread`, without direct IO, reader executor or distributed cache.
     ReadSettings adjustReadSettings(ReadSettings settings)
     {
@@ -84,9 +82,9 @@ namespace
     }
 
     std::unique_ptr<SeekableReadBuffer> openPositionalBuffer(
-        const IDataPartStorage & storage, const String & file_name, size_t read_size)
+        const IDataPartStorage & storage, const String & file_name, size_t read_size, const ReadSettings & read_settings)
     {
-        auto settings = adjustReadSettings(getReadSettings()).adjustBufferSize(read_size);
+        auto settings = adjustReadSettings(read_settings).adjustBufferSize(read_size);
         auto buffer = storage.readFile(file_name, settings, read_size);
         if (!buffer->supportsReadAt())
             throw Exception(ErrorCodes::NOT_IMPLEMENTED,
@@ -97,13 +95,16 @@ namespace
     }
 
     /// Scopes the read buffer of one `SSTFileReader` call on the calling thread. The outermost scope opens the buffer
-    /// at its first read, with the reading query's settings, and frees it on exit; nested scopes read through it.
+    /// at its first read, with the reading query's settings unless it is given others, and frees it on exit; nested
+    /// scopes read through it.
     /// A buffer keeps that query's throttlers, IO scheduling links and S3 request settings, so it must not outlive
     /// the call. A scope reads one file; a read of another throws.
     class SSTReadScope
     {
     public:
-        SSTReadScope()
+        /// `read_settings_` must outlive the scope.
+        explicit SSTReadScope(const ReadSettings * read_settings_ = nullptr)
+            : read_settings(read_settings_)
         {
             if (!current)
                 current = this;
@@ -132,7 +133,8 @@ namespace
             if (!current->buffer)
             {
                 current->opened_under = MemoryTrackerBlockerInThread::getLevel();
-                current->buffer = openPositionalBuffer(storage, file_name, read_size);
+                current->buffer = openPositionalBuffer(
+                    storage, file_name, read_size, current->read_settings ? *current->read_settings : getReadSettings());
                 current->opened_for = &file;
             }
             else if (current->opened_for != &file)
@@ -144,12 +146,39 @@ namespace
     private:
         static thread_local SSTReadScope * current;
 
+        const ReadSettings * read_settings = nullptr;
         std::unique_ptr<SeekableReadBuffer> buffer;
         const rocksdb::FSRandomAccessFile * opened_for = nullptr;
         VariableContext opened_under = VariableContext::Max;
     };
 
     thread_local SSTReadScope * SSTReadScope::current = nullptr;
+
+    /// An iterator outlives the call that creates it, so each of its moves reads in an `SSTReadScope` of its own.
+    class ScopedReadIterator : public rocksdb::Iterator
+    {
+    public:
+        ScopedReadIterator(std::unique_ptr<rocksdb::Iterator> iterator_, const ReadSettings & read_settings_)
+            : iterator(std::move(iterator_))
+            , read_settings(read_settings_)
+        {
+        }
+
+        [[nodiscard]] bool Valid() const override { return iterator->Valid(); }
+        void SeekToFirst() override { SSTReadScope read_scope(&read_settings); iterator->SeekToFirst(); }
+        void SeekToLast() override { SSTReadScope read_scope(&read_settings); iterator->SeekToLast(); }
+        void Seek(const rocksdb::Slice & target) override { SSTReadScope read_scope(&read_settings); iterator->Seek(target); }
+        void SeekForPrev(const rocksdb::Slice & target) override { SSTReadScope read_scope(&read_settings); iterator->SeekForPrev(target); }
+        void Next() override { SSTReadScope read_scope(&read_settings); iterator->Next(); }
+        void Prev() override { SSTReadScope read_scope(&read_settings); iterator->Prev(); }
+        [[nodiscard]] rocksdb::Slice key() const override { return iterator->key(); }
+        [[nodiscard]] rocksdb::Slice value() const override { return iterator->value(); }
+        [[nodiscard]] rocksdb::Status status() const override { return iterator->status(); }
+
+    private:
+        const std::unique_ptr<rocksdb::Iterator> iterator;
+        const ReadSettings read_settings;
+    };
 
     /// `FSRandomAccessFile` that reads through the buffer of the thread's `SSTReadScope`.
     class ReadBufferBasedRandomAccessFile : public rocksdb::FSRandomAccessFile
@@ -401,6 +430,13 @@ void SSTFileReader::mayMatch(const std::vector<rocksdb::Slice> & keys, bool * re
 std::shared_ptr<const rocksdb::TableProperties> SSTFileReader::getProperties() const
 {
     return index_reader->GetTableProperties();
+}
+
+std::unique_ptr<rocksdb::Iterator> SSTFileReader::newIterator(const ReadSettings & read_settings) const
+{
+    rocksdb::ReadOptions options;
+    options.fill_cache = false;
+    return std::make_unique<ScopedReadIterator>(std::unique_ptr<rocksdb::Iterator>(index_reader->NewIterator(options)), read_settings);
 }
 
 rocksdb::Status SSTFileReader::verifyChecksum() const
