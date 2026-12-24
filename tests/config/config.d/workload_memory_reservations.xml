@@ -1,0 +1,7 @@
+<clickhouse>
+    <!-- Queries reserve memory from the server-wide workload budget, with an implicit `default` workload.
+         No server-wide spill threshold, so the budget never asks a query to spill. -->
+    <implicit_default_workload>true</implicit_default_workload>
+    <workloads_respect_server_memory_limit>true</workloads_respect_server_memory_limit>
+    <workloads_server_memory_to_spill_ratio>0</workloads_server_memory_to_spill_ratio>
+</clickhouse>

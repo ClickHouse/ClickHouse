@@ -16,8 +16,7 @@ INSERT INTO t_distinct_float VALUES (1, 0., 1), (2, -0., 1), (3, reinterpretAsFl
 SET query_plan_remove_redundant_sorting = 0;
 -- One stream, so pipeline processor names come without the "x N" suffix.
 SET max_threads = 1;
--- The test checks which DISTINCT variant runs; keep the final one a plain `DistinctTransform` rather than
--- `ExternalDistinctTransform`, which is the same hash variant with spilling to disk.
+-- No static thresholds of external DISTINCT.
 SET max_bytes_before_external_distinct = 0, max_bytes_ratio_before_external_distinct = 0;
 
 SELECT '-- hash DISTINCT keeps binary identity, except that the zeros are one key: three rows survive';
@@ -27,7 +26,9 @@ SELECT count(), arraySort(groupArray(if(f = 0, 0, reinterpretAsUInt64(f)))) FROM
 SET optimize_distinct_in_order = 1;
 
 SELECT '-- a Float column keeps the sorted variant out of the plan: both distincts are hash ones';
-SELECT arraySort(groupArray(trimLeft(explain))) FROM (EXPLAIN PIPELINE SELECT DISTINCT f, b FROM t_distinct_float ORDER BY f SETTINGS enable_parallel_replicas = 0) WHERE trimLeft(explain) IN ('DistinctSortedStreamTransform', 'DistinctTransform');
+-- `ExternalDistinctTransform` is the same hash variant with spilling to disk (a query under a workload memory
+-- reservation gets it), so it counts as `DistinctTransform`.
+SELECT arraySort(groupArray(replaceOne(trimLeft(explain), 'External', ''))) FROM (EXPLAIN PIPELINE SELECT DISTINCT f, b FROM t_distinct_float ORDER BY f SETTINGS enable_parallel_replicas = 0) WHERE trimLeft(explain) IN ('DistinctSortedStreamTransform', 'DistinctTransform', 'ExternalDistinctTransform');
 
 SELECT '-- the in-order plan keeps binary identity too: one zero and both NaN payloads survive';
 -- Which value of a class is printed first depends on the order the equal values leave the sort, so

@@ -62,11 +62,13 @@ CREATE WORKLOAD 06018_w12 IN 06018_all SETTINGS max_memory = 9223372036854775806
 CREATE WORKLOAD 06018_w13 IN 06018_all SETTINGS max_memory = 100, max_memory_to_spill_ratio = 0.001;
 CREATE WORKLOAD 06018_w14 IN 06018_all SETTINGS max_memory = 1000, max_memory_before_spill = 18446744073709551615;
 
--- The resolved limits. 9223372036854775807 is the unlimited value.
+-- The resolved limits. 9223372036854775807 is the unlimited value. The root workload (empty name) is skipped:
+-- its limits come from the server configuration.
 SELECT splitByChar('/', path)[-2] AS workload, resource, type, max_requests, max_cost, max_speed, max_burst, soft_limit
 FROM system.scheduler
 WHERE resource IN ('06018_io', '06018_cpu', '06018_q', '06018_mem')
   AND (type IN ('inflight_limit', 'allocation_limit', 'allocation_rate_limit') OR (type = 'bandwidth_limit' AND resource != '06018_cpu'))
+  AND workload != ''
 ORDER BY workload, resource;
 
 -- The core count is not visible from SQL, so the share-derived CPU limits are reported as a share of
