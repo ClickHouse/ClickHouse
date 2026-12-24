@@ -1,0 +1,20 @@
+no columns added	1
+added b	1	\N
+added b	2	2
+added c, asynchronous	1	\N	\N
+added c, asynchronous	2	2	\N
+added c, asynchronous	3	3	3
+added d, through Alias	1	\N	\N	\N
+added d, through Alias	2	2	\N	\N
+added d, through Alias	3	3	3	\N
+added d, through Alias	4	4	4	4
+dropped b	1	\N	\N
+dropped b	2	\N	\N
+dropped b	3	3	\N
+dropped b	4	4	4
+dropped b	5	5	5
+no grants on the table to write: ACCESS_DENIED
+all grants: the refresh fails
+lazy	TableProxy
+lazy, added b	1	1
+lazy, no grant on the added column: ACCESS_DENIED when queued
