@@ -29,6 +29,7 @@ enum class PlanIndexType : uint8_t
     PrimaryKeyExpand,
     Statistics,
     NonIntersectingSplit,
+    Projection,
 };
 
 /// What one replica contributed, when the analysis was distributed.
@@ -43,14 +44,14 @@ struct PlanDistributedIndexStat
 
 struct PlanIndexStat
 {
-    PlanIndexType type;
+    PlanIndexType type = PlanIndexType::None;
     std::string name = {};
     std::string part_name = {};
     std::string description = {};
     std::string condition = {};
     std::vector<std::string> used_keys = {}; // STYLE_CHECK_ALLOW_STD_CONTAINERS -- filled from `KeyCondition::Description::used_keys` and `StatisticsPartPruner::getUsedColumns`
-    size_t num_parts_after;
-    size_t num_granules_after;
+    size_t num_parts_after = 0;
+    size_t num_granules_after = 0;
     MarkRanges::SearchAlgorithm search_algorithm = {MarkRanges::SearchAlgorithm::Unknown};
 
     VectorWithMemoryTracking<PlanDistributedIndexStat> distributed = {};
@@ -81,7 +82,8 @@ std::string_view toString(MarkRanges::SearchAlgorithm search_algorithm);
 /// so a caller can skip the key entirely.
 /// `with_addresses` is false for the plan stored in `system.query_log.query_plan`, which keeps
 /// what each replica contributed but not which replica it was.
-JSONBuilder::ItemPtr indexStatsToJSON(const PlanIndexStats & index_stats, bool with_addresses = true);
+JSONBuilder::ItemPtr indexStatsToJSON(
+    const PlanIndexStats & index_stats, bool with_addresses = true, const PlanIndexStats & part_level_stats = {});
 JSONBuilder::ItemPtr projectionStatsToJSON(const PlanProjectionStats & projection_stats);
 
 }

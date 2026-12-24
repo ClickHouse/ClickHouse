@@ -27,6 +27,8 @@ const char * toString(PlanIndexType type)
             return "PrimaryKeyExpand";
         case PlanIndexType::NonIntersectingSplit:
             return "NonIntersectingSplit";
+        case PlanIndexType::Projection:
+            return "Projection";
     }
 }
 
@@ -43,22 +45,19 @@ std::string_view toString(MarkRanges::SearchAlgorithm search_algorithm)
     }
 }
 
-JSONBuilder::ItemPtr indexStatsToJSON(const PlanIndexStats & index_stats, bool with_addresses)
+JSONBuilder::ItemPtr indexStatsToJSON(
+    const PlanIndexStats & index_stats, bool with_addresses, const PlanIndexStats & part_level_stats)
 {
-    if (index_stats.empty())
-        return nullptr;
-
-    /// Nothing was applied, so there is nothing to show.
-    if (index_stats.size() == 1 && index_stats.front().type == PlanIndexType::None)
+    const bool only_placeholder = index_stats.size() == 1 && index_stats.front().type == PlanIndexType::None;
+    if ((index_stats.empty() || only_placeholder) && part_level_stats.empty())
         return nullptr;
 
     auto indexes_array = std::make_unique<JSONBuilder::JSONArray>();
 
-    for (size_t i = 0; i < index_stats.size(); ++i)
+    auto write_stat = [&](const PlanIndexStat & stat, const PlanIndexStat * previous)
     {
-        const auto & stat = index_stats[i];
         if (stat.type == PlanIndexType::None)
-            continue;
+            return;
 
         auto index_map = std::make_unique<JSONBuilder::JSONMap>();
 
@@ -88,12 +87,12 @@ JSONBuilder::ItemPtr indexStatsToJSON(const PlanIndexStats & index_stats, bool w
             index_map->add(PlanJSONKeys::search_algorithm, search_algorithm);
 
         /// What the index started from is what the one before it left, so the first has no "initial".
-        if (i)
-            index_map->add(PlanJSONKeys::initial_parts, index_stats[i - 1].num_parts_after);
+        if (previous)
+            index_map->add(PlanJSONKeys::initial_parts, previous->num_parts_after);
         index_map->add(PlanJSONKeys::selected_parts, stat.num_parts_after);
 
-        if (i)
-            index_map->add(PlanJSONKeys::initial_granules, index_stats[i - 1].num_granules_after);
+        if (previous)
+            index_map->add(PlanJSONKeys::initial_granules, previous->num_granules_after);
         index_map->add(PlanJSONKeys::selected_granules, stat.num_granules_after);
 
         if (!stat.distributed.empty())
@@ -116,7 +115,14 @@ JSONBuilder::ItemPtr indexStatsToJSON(const PlanIndexStats & index_stats, bool w
         }
 
         indexes_array->add(std::move(index_map));
-    }
+    };
+
+    for (size_t i = 0; i < index_stats.size(); ++i)
+        write_stat(index_stats[i], i ? &index_stats[i - 1] : nullptr);
+
+    /// The counts from the replaced parent do not belong to this read's sequence of indexes.
+    for (const auto & stat : part_level_stats)
+        write_stat(stat, nullptr);
 
     return indexes_array;
 }
