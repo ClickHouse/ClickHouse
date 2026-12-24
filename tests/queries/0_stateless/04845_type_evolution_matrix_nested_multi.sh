@@ -45,10 +45,8 @@ function pending_check()
 # metadata says `Array(Nullable(String))`), `s` is missing from the part (dropped and
 # re-added), `i` is untouched.
 #
-# Note the part-kind asymmetry for `s`, pinned deliberately: while the DROP's mutation is
-# blocked, a Wide part still has the column's files and per-file presence resurfaces the old
-# values (`['s1','s2']`), while a Compact part treats the re-added column as absent and
-# synthesizes defaults onto the group's shared offsets (`['','']`).
+# While the DROP's mutation is blocked, the re-added `s` is read as defaults (`['','']`) in both part kinds,
+# synthesized onto the group's shared offsets.
 #
 # `flatten_nested = 1` is pinned because the per-member ALTERs only exist in the flattened
 # representation. All cells are accumulated into one `clickhouse-client` invocation: client
