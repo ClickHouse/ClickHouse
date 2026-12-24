@@ -21,3 +21,4 @@ part loading did not reach the enumeration checkpoint
 cancelled: structure inference stopped between source tables
 the cancelled DESCRIBE failed with QUERY_WAS_CANCELLED
 an unreadable source table is indistinguishable from an absent one
+a visible source table reaches the checkpoint

@@ -50,6 +50,28 @@ function cleanup()
 }
 trap cleanup EXIT
 
+# Gives the walk 3 seconds to pause at failpoint $1 again, counted from the moment the waiting query runs on
+# the server, so a slow client start cannot pass for "no pause". Returns 0 if it paused, 124 if it did not,
+# and the client's status if the wait itself failed.
+function wait_for_pause_again()
+{
+    local qid="merge_structure_wait_${CLICKHOUSE_DATABASE}_$$_${RANDOM}"
+    $CLICKHOUSE_CLIENT --query_id="${qid}" --query "SYSTEM WAIT FAILPOINT $1 PAUSE" > /dev/null 2>&1 &
+    local pid=$!
+    local deadline=$((SECONDS + 60))
+    while kill -0 "${pid}" 2>/dev/null && [ "${SECONDS}" -lt "${deadline}" ]; do
+        [ "$($CLICKHOUSE_CLIENT --query "SELECT count() FROM system.processes WHERE query_id = '${qid}'")" = "1" ] && break
+        sleep 0.1
+    done
+    sleep 3
+    if kill -0 "${pid}" 2>/dev/null; then
+        kill "${pid}" 2>/dev/null
+        wait "${pid}" 2>/dev/null
+        return 124
+    fi
+    wait "${pid}"
+}
+
 # ---- KILL QUERY has to land inside one column's walk ----
 # Structure inference reads metadata only, so these tables deliberately hold no data: one row of the
 # branching type writes 1277 streams in a wide part and would cover nothing extra. The count() is a
@@ -85,7 +107,7 @@ fi
 # so 3 seconds is a wide margin. Only status 124 means the wait timed out, the expected outcome.
 # Status 0 means the walk kept going, and any other status means the wait itself failed.
 kill_wait_rc=0
-timeout 3 $CLICKHOUSE_CLIENT --query "SYSTEM WAIT FAILPOINT ${FP} PAUSE" > /dev/null 2>&1 || kill_wait_rc=$?
+wait_for_pause_again "${FP}" || kill_wait_rc=$?
 if [ "$kill_wait_rc" -eq 0 ]; then
     echo "FAIL: the enumeration polled again after the query was cancelled"
 elif [ "$kill_wait_rc" -eq 124 ]; then
@@ -142,7 +164,7 @@ if ! timeout 30 $CLICKHOUSE_CLIENT --query "
 fi
 
 json_wait_rc=0
-timeout 3 $CLICKHOUSE_CLIENT --query "SYSTEM WAIT FAILPOINT ${FP} PAUSE" > /dev/null 2>&1 || json_wait_rc=$?
+wait_for_pause_again "${FP}" || json_wait_rc=$?
 if [ "$json_wait_rc" -eq 0 ]; then
     echo "FAIL: the typed path walks polled again after the query was cancelled"
 elif [ "$json_wait_rc" -eq 124 ]; then
@@ -192,7 +214,7 @@ sleep 4
 $CLICKHOUSE_CLIENT --query "SYSTEM NOTIFY FAILPOINT ${FP}"
 
 break_wait_rc=0
-timeout 3 $CLICKHOUSE_CLIENT --query "SYSTEM WAIT FAILPOINT ${FP} PAUSE" > /dev/null 2>&1 || break_wait_rc=$?
+wait_for_pause_again "${FP}" || break_wait_rc=$?
 if [ "$break_wait_rc" -eq 0 ]; then
     echo "FAIL: the enumeration polled again in 'break' overflow mode"
 elif [ "$break_wait_rc" -eq 124 ]; then
@@ -282,7 +304,7 @@ fi
 # same1 is one iteration away, so a traversal that ignores the cancellation pauses again within
 # microseconds of the resume. Only status 124 means it stopped, the expected outcome.
 table_wait_rc=0
-timeout 3 $CLICKHOUSE_CLIENT --query "SYSTEM WAIT FAILPOINT ${FP_TABLE} PAUSE" > /dev/null 2>&1 || table_wait_rc=$?
+wait_for_pause_again "${FP_TABLE}" || table_wait_rc=$?
 if [ "$table_wait_rc" -eq 0 ]; then
     echo "FAIL: the traversal reached the next source table after the query was cancelled"
 elif [ "$table_wait_rc" -eq 124 ]; then
@@ -318,6 +340,7 @@ $CLICKHOUSE_CLIENT --query "
     CREATE TABLE ${HIDDEN_DB}.hidden0 (k UInt32) ENGINE = MergeTree ORDER BY k;
     CREATE TABLE ${HIDDEN_DB}.hidden1 (k UInt32) ENGINE = MergeTree ORDER BY k;
     CREATE TABLE ${HIDDEN_DB}.hidden2 (k UInt32) ENGINE = MergeTree ORDER BY k;
+    CREATE TABLE ${DEST_DB}.seen0 (k UInt32) ENGINE = MergeTree ORDER BY k;
     DROP USER IF EXISTS ${BLIND_USER};
     CREATE USER ${BLIND_USER} IDENTIFIED WITH plaintext_password BY 'blind';
     GRANT TABLE ENGINE ON Merge TO ${BLIND_USER};
@@ -341,16 +364,23 @@ fi
 function blind_merge_code()
 {
     $CLICKHOUSE_CLIENT --user "${BLIND_USER}" --password blind --query "
-        CREATE TABLE ${DEST_DB}.$1 ENGINE = Merge(${HIDDEN_DB}, '$2')
+        CREATE TABLE ${DEST_DB}.$1 ENGINE = Merge($2, '$3')
         SETTINGS max_execution_time = 0.000001
     " 2>&1 | grep -oE 'Code: [0-9]+' | head -1 ||:
 }
-hidden_code=$(blind_merge_code probe_exists '^hidden')
-absent_code=$(blind_merge_code probe_absent '^matches_no_table')
-if [ -z "${hidden_code}" ] || [ -z "${absent_code}" ]; then
-    echo "FAIL: a Merge over unreadable sources was created (hidden='${hidden_code}' absent='${absent_code}')"
-elif [ "${hidden_code}" = "${absent_code}" ]; then
+# 636 is CANNOT_EXTRACT_TABLE_STRUCTURE, the outcome of a pattern that matches no table the user may see.
+hidden_code=$(blind_merge_code probe_exists "${HIDDEN_DB}" '^hidden')
+absent_code=$(blind_merge_code probe_absent "${HIDDEN_DB}" '^matches_no_table')
+if [ "${hidden_code}" = "Code: 636" ] && [ "${absent_code}" = "Code: 636" ]; then
     echo "an unreadable source table is indistinguishable from an absent one"
 else
-    echo "FAIL: existing unreadable sources gave ${hidden_code} but an absent one gave ${absent_code}"
+    echo "FAIL: existing unreadable sources gave '${hidden_code}', an absent one '${absent_code}'"
+fi
+# Control: the CREATE TABLE grant makes seen0 visible, so the checkpoint is reached and hits the deadline.
+# 159 is TIMEOUT_EXCEEDED.
+seen_code=$(blind_merge_code probe_seen "${DEST_DB}" '^seen')
+if [ "${seen_code}" = "Code: 159" ]; then
+    echo "a visible source table reaches the checkpoint"
+else
+    echo "FAIL: a visible source table gave '${seen_code}'"
 fi
