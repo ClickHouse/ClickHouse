@@ -197,6 +197,7 @@ public:
         size_t bucket_top_k_rank_index = 0;
         /// The rank of `bucket_top_k` is a `max` descending or a `min` ascending, read as an order-preserving `UInt64` key of
         /// its value, inverted for `min` so that the top-K is descending either way (`bucket_top_k_ascending` is false).
+        /// The argument may be `Nullable`, ordered `NULLS LAST`: a NULL result has the key 0, the worst.
         /// Without the threshold of the adaptive merge, only the buckets where `valueSelectionPays` are selected.
         enum class BucketTopKExtremum : UInt8
         {
@@ -992,6 +993,7 @@ private:
 
     TypeIndex bucket_top_k_extremum_type = TypeIndex::Nothing;
     bool bucket_top_k_extremum_inverted = false;
+    bool bucket_top_k_extremum_nullable = false;
 
     /// Of a `PositiveSum` rank: its kind, whether its result is `Int64`, the types of its value and condition arguments
     /// without `Nullable`, and whether its result is `Nullable`. A NULL result, of a group whose values are all NULL, has
@@ -1002,14 +1004,18 @@ private:
     TypeIndex bucket_top_k_positive_sum_condition_type = TypeIndex::Nothing;
     bool bucket_top_k_positive_sum_nullable = false;
 
-    /// The magnitude of the partial sum with the `PositiveSum` key `rank`, which `finalizeBucketTopKRank` has just read
-    /// into `scratch`.
-    UInt64 positiveSumMagnitude(UInt64 rank, const IColumn & scratch) const;
+    /// Whether the result of a keyed rank (see `keyedBucketTopKRank`) is `Nullable`.
+    bool keyedBucketTopKRankNullable() const { return bucket_top_k_extremum_nullable || bucket_top_k_positive_sum_nullable; }
 
-    /// Whether `finalizeBucketTopKRank` has just read the NULL result of a `PositiveSum` rank into `scratch`.
-    bool isNullPositiveSum(UInt64 rank, const IColumn & scratch) const
+    /// The magnitude of the partial sum with the `PositiveSum` key `rank`, which `finalizeBucketTopKRank` has just read
+    /// into `scratch`, or `finalizeBucketTopKRanks` into its row `row`.
+    UInt64 positiveSumMagnitude(UInt64 rank, const IColumn & scratch, size_t row = 0) const;
+
+    /// Whether `finalizeBucketTopKRank` has just read the NULL result of a `PositiveSum` rank into `scratch`, or
+    /// `finalizeBucketTopKRanks` into its row `row`.
+    bool isNullPositiveSum(UInt64 rank, const IColumn & scratch, size_t row = 0) const
     {
-        return bucket_top_k_positive_sum_nullable && rank == 0 && scratch.isNullAt(0);
+        return bucket_top_k_positive_sum_nullable && rank == 0 && scratch.isNullAt(row);
     }
 
     /// The `Extremum` key of a value with the ordered image `image` (see `fillOrderedImages`): larger for a better group.
@@ -1018,6 +1024,10 @@ private:
         const UInt64 key = static_cast<UInt64>(image) ^ (1ULL << 63);
         return bucket_top_k_extremum_inverted ? ~key : key;
     }
+
+    /// Fills `keys[i]` with the `Extremum` or `PositiveSum` key of `column` at `rows[i]`, or at `i` when `rows` is null. A NULL
+    /// has the key 0.
+    void fillExtremumRankKeys(const IColumn & column, const UInt32 * rows, size_t size, UInt64 * keys) const;
 
     bool bucketTopKRankNeedsFinalization() const
     {
@@ -2130,15 +2140,20 @@ private:
     /// `insertResultInto` leaves the state valid for the merge and the conversion that follow.
     UInt64 finalizeBucketTopKRank(AggregateDataPtr place, IColumn & scratch, Arena * arena) const;
 
+    /// The ranks of the groups with states `places`, as `finalizeBucketTopKRank` reads them, mapped like `bucketTopKRanks`:
+    /// the results are finalized into `scratch`, emptied first, whose row `i` is the result of `places[i]`.
+    [[nodiscard]] std::span<const UInt64> finalizeBucketTopKRanks(
+        const PaddedPODArray<AggregateDataPtr> & places, IColumn & scratch, PaddedPODArray<UInt64> & keys, Arena * arena) const;
+
     /// The rank of the group with the aggregate states at `mapped` when `Params::bucket_top_k` is set: its
     /// count, kept in the cell for a lone `count`, or the distinct count of its `uniqExact` or `uniqExactIf`
     /// rank or the rank key of its `max` or `min`, finalized into `scratch`.
     UInt64 bucketTopKRank(AggregateDataPtr & mapped, IColumn * scratch, Arena * arena) const;
 
-    /// The ranks of the groups in a chunk of the final conversion when `Params::bucket_top_k` is set: the
-    /// result column of the aggregate `Params::bucket_top_k_rank_index`, which is `UInt64` for a count rank. An
-    /// `Extremum` or `PositiveSum` rank is mapped to its keys in `keys`, which the span then refers to.
-    [[nodiscard]] std::span<const UInt64> bucketTopKRanks(const Chunk & chunk, PaddedPODArray<UInt64> & keys) const;
+    /// The ranks in `column`, a result column of the aggregate `Params::bucket_top_k_rank_index` when `Params::bucket_top_k`
+    /// is set, which is `UInt64` for a count rank. An `Extremum` or `PositiveSum` rank is mapped to its keys in `keys`, which
+    /// the span then refers to.
+    [[nodiscard]] std::span<const UInt64> bucketTopKRanks(const IColumn & column, PaddedPODArray<UInt64> & keys) const;
 
     /// `merged_group_count`, when non-null, receives the number of groups merged for the bucket:
     /// every group of the bucket (see `convertOneBucketToChunk`), or, with the top-K threshold
@@ -2423,6 +2438,7 @@ inline ALWAYS_INLINE UInt64 Aggregator::bucketTopKRank(AggregateDataPtr & mapped
         case BucketTopKRank::FinalizedResult:
         case BucketTopKRank::Extremum:
         case BucketTopKRank::PositiveSum:
+            chassert(scratch);
             return finalizeBucketTopKRank(mapped, *scratch, arena);
     }
 }

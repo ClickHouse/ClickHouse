@@ -585,7 +585,8 @@ struct AdaptiveAggregationProducer
     }
 
     AdaptiveTopKCountBins count_bins;
-    PaddedPODArray<Int64> extremum_images;
+    PaddedPODArray<UInt64> extremum_keys;
+    PaddedPODArray<Int64> value_images;
     PaddedPODArray<Int64> condition_images;
 };
 
