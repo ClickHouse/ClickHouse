@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # The frame of a `Window` step read from a `QueryPlan` packet must not start at UNBOUNDED FOLLOWING or end at
 # UNBOUNDED PRECEDING, which the parser forbids: such a plan is refused with `INCORRECT_DATA`, the server keeps
-# serving, and the same plan with valid frames is executed.
+# serving, and the same plan with valid frames is executed. A client may declare its query as secondary, so both
+# query kinds are sent.
 # The raw protocol client is the one of 06155_system_one_plan_deserialization_header.sh.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -89,7 +90,7 @@ def last_packet(f):
         else:
             return packet, rows
 
-def run(label, step, payload, columns, children=()):
+def run(label, query_kind, step, payload, columns, children=()):
     # A plan of a single step whose `children`, each `(step, payload, columns)`, have none, then the empty block that
     # ends the external tables of the query, so that the server executes the plan if it accepts it.
     plan_children = vu(len(children)) + b"".join(
@@ -99,7 +100,7 @@ def run(label, step, payload, columns, children=()):
             + sb(step) + vu(0) + sb("") + header(columns) + vu(0)          # name, per-step version, description, header, settings
             + payload + vu(0))                                             # the step itself, no sets
     qid = os.urandom(16).hex()
-    info = (b"\x01" + sb(USER) + sb(qid) + sb("127.0.0.1:9000") + bytes(8) + b"\x01"
+    info = (bytes([query_kind]) + sb(USER) + sb(qid) + sb("127.0.0.1:9000") + bytes(8) + b"\x01"
             + sb("os_user") + sb("host") + sb(CLIENT) + vu(24) + vu(9) + vu(REVISION) + sb("")
             + vu(0) + vu(1) + bytes(7))   # depth, patch, no tracing/replicas/script/jwt
     with socket.socket() as s:
@@ -132,15 +133,16 @@ def window(frame_flags, begin_type, end_type, offsets=b"\x00" * 2):
             + bytes([frame_flags, 0, begin_type, end_type]) + offsets
             + vu(1) + sb("c") + vu(0) + sb("count") + vu(0))          # one function: name, no arguments, count, no parameters
 
-for label, frame_flags, begin_type, end_type, offsets in (
-        ("ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW", 2, 0, 1, b"\x00" * 2),
-        ("ROWS BETWEEN UNBOUNDED FOLLOWING AND CURRENT ROW", 0, 0, 1, b"\x00" * 2),
-        ("ROWS BETWEEN CURRENT ROW AND UNBOUNDED PRECEDING", 6, 1, 0, b"\x00" * 2),
-        ("ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING", 2, 0, 0, b"\x00" * 2),
-        ("ROWS BETWEEN 1 FOLLOWING AND 2 FOLLOWING", 0, 2, 2, b"\x01\x01" + b"\x01\x02"),
-        ("ROWS BETWEEN 2 PRECEDING AND 1 PRECEDING", 6, 2, 2, b"\x01\x02" + b"\x01\x01")):
-    run(label, "Window", window(frame_flags, begin_type, end_type, offsets), [("a", U8), ("c", U64)],
-        [("ReadNothing", b"", [("a", U8)])])
+for query_kind, kind_name in ((1, "INITIAL_QUERY"), (2, "SECONDARY_QUERY")):
+    for label, frame_flags, begin_type, end_type, offsets in (
+            ("ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW", 2, 0, 1, b"\x00" * 2),
+            ("ROWS BETWEEN UNBOUNDED FOLLOWING AND CURRENT ROW", 0, 0, 1, b"\x00" * 2),
+            ("ROWS BETWEEN CURRENT ROW AND UNBOUNDED PRECEDING", 6, 1, 0, b"\x00" * 2),
+            ("ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING", 2, 0, 0, b"\x00" * 2),
+            ("ROWS BETWEEN 1 FOLLOWING AND 2 FOLLOWING", 0, 2, 2, b"\x01\x01" + b"\x01\x02"),
+            ("ROWS BETWEEN 2 PRECEDING AND 1 PRECEDING", 6, 2, 2, b"\x01\x02" + b"\x01\x01")):
+        run(f"{kind_name} {label}", query_kind, "Window", window(frame_flags, begin_type, end_type, offsets),
+            [("a", U8), ("c", U64)], [("ReadNothing", b"", [("a", U8)])])
 PYEOF
 
 ${CLICKHOUSE_CLIENT} --query "SELECT 'server alive', 1"
