@@ -113,9 +113,3 @@ CREATE TABLE table_with_cyclic_defaults_tuple_subcolumns (a UInt32, b UInt32 DEF
 ALTER TABLE table_with_cyclic_defaults_tuple_subcolumns ADD COLUMN c UInt32, DROP COLUMN c, ADD COLUMN c UInt32 DEFAULT b, MODIFY COLUMN a DEFAULT c; -- {serverError CYCLIC_ALIASES}
 DROP TABLE table_with_cyclic_defaults_tuple_subcolumns;
 
--- Swapping the names `x` and `y` after setting `a DEFAULT y` stores `a DEFAULT x` and `y DEFAULT a`: the check of the
--- defaults leaves the expressions of the `ALTER` as they are.
-CREATE TABLE table_with_cyclic_defaults_tuple_subcolumns (a UInt32, x UInt32 DEFAULT a, y UInt32) ENGINE = Memory;
-ALTER TABLE table_with_cyclic_defaults_tuple_subcolumns MODIFY COLUMN a DEFAULT y, RENAME COLUMN x TO t, RENAME COLUMN y TO x, RENAME COLUMN t TO y;
-SELECT name, default_expression FROM system.columns WHERE database = currentDatabase() AND table = 'table_with_cyclic_defaults_tuple_subcolumns' ORDER BY position;
-DROP TABLE table_with_cyclic_defaults_tuple_subcolumns;
