@@ -19,7 +19,7 @@ CREATE TABLE t_text_bf
 )
 ENGINE = MergeTree
 ORDER BY n
-SETTINGS index_granularity = 4, index_granularity_bytes = 0;
+SETTINGS index_granularity = 4, index_granularity_bytes = '10Mi';
 
 INSERT INTO t_text_bf
 SELECT number, concat('word', toString(number)), [concat('tok', toString(number)), 'common']
