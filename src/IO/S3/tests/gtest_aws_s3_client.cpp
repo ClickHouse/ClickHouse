@@ -61,6 +61,7 @@
 #include <IO/ReadSettings.h>
 #include <IO/WriteBufferFromS3.h>
 #include <IO/S3Common.h>
+#include <IO/S3NoSlowDownRetryScope.h>
 #include <IO/S3/Client.h>
 #include <IO/S3/Requests.h>
 #include <IO/S3/S3Capabilities.h>
@@ -1042,7 +1043,7 @@ struct FailingRequestResult
 
 /// Sends one `GetObject` or `PutObject` request without read or write buffers, so only the retries of the SDK are counted.
 FailingRequestResult sendRequestToFailingServer(
-    bool is_write, Poco::Net::HTTPResponse::HTTPStatus status, const String & code, size_t failures)
+    bool is_write, Poco::Net::HTTPResponse::HTTPStatus status, const String & code, size_t failures, bool in_no_slow_down_retry_scope = false)
 {
     FailingStubServer server(status, code, failures);
     DB::S3::URI uri(server.getUrl() + "/bucket/key");
@@ -1062,6 +1063,10 @@ FailingRequestResult sendRequestToFailingServer(
         if (!result.success)
             result.response_code = outcome.GetError().GetResponseCode();
     };
+
+    std::optional<DB::S3NoSlowDownRetryScope> no_slow_down_retry_scope;
+    if (in_no_slow_down_retry_scope)
+        no_slow_down_retry_scope.emplace();
 
     if (is_write)
     {
@@ -1117,6 +1122,35 @@ TEST(IOTestAwsS3Client, UnknownErrorCodeWithRetryableStatusIsRetried)
         EXPECT_FALSE(result.success);
         EXPECT_EQ(result.response_code, Aws::Http::HttpResponseCode::SERVICE_UNAVAILABLE);
         EXPECT_EQ(result.request_count, 1u);
+    }
+}
+
+TEST(IOTestAwsS3Client, UnknownErrorCodeWithThrottlingStatusIsNotRetriedInNoSlowDownRetryScope)
+{
+    using Poco::Net::HTTPResponse;
+
+    {
+        auto result = sendRequestToFailingServer(
+            /*is_write=*/ false, HTTPResponse::HTTP_SERVICE_UNAVAILABLE, "GetQosTokenException", 2, /*in_no_slow_down_retry_scope=*/ true);
+        EXPECT_FALSE(result.success);
+        EXPECT_EQ(result.response_code, Aws::Http::HttpResponseCode::SERVICE_UNAVAILABLE);
+        EXPECT_EQ(result.request_count, 1u);
+    }
+
+    {
+        auto result = sendRequestToFailingServer(
+            /*is_write=*/ false, HTTPResponse::HTTP_TOO_MANY_REQUESTS, "GetQosTokenException", 2, /*in_no_slow_down_retry_scope=*/ true);
+        EXPECT_FALSE(result.success);
+        EXPECT_EQ(result.response_code, Aws::Http::HttpResponseCode::TOO_MANY_REQUESTS);
+        EXPECT_EQ(result.request_count, 1u);
+    }
+
+    /// A status that is not a throttling one is still retried in the scope.
+    {
+        auto result = sendRequestToFailingServer(
+            /*is_write=*/ false, HTTPResponse::HTTP_INTERNAL_SERVER_ERROR, "GetQosTokenException", 2, /*in_no_slow_down_retry_scope=*/ true);
+        EXPECT_TRUE(result.success);
+        EXPECT_EQ(result.request_count, 3u);
     }
 }
 
