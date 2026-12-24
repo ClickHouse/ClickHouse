@@ -355,17 +355,17 @@ public:
 
     bool createEmptyPartInsteadOfLost(zkutil::ZooKeeperPtr zookeeper, const String & lost_part_name);
 
-    /// The insert of this part has neither reached its quorum nor failed.
-    /// Parts whose quorum is not reached yet, with the required number of replicas.
+    /// Parts whose quorum is neither reached nor failed, with the required number of replicas.
     std::unordered_map<String, size_t> getPendingQuorums(zkutil::ZooKeeper & zookeeper) const;
+    /// The same for one part. 0 if it does not wait for a quorum.
+    size_t getPendingQuorum(zkutil::ZooKeeper & zookeeper, const String & part_name) const;
     /// Nobody waits for more replicas of parts that were dropped.
     void removePendingQuorumsInRange(zkutil::ZooKeeper & zookeeper, const MergeTreePartInfo & drop_range) const;
 
     // Return default or custom zookeeper name for table
     const String & getZooKeeperName() const { return zookeeper_info.zookeeper_name; }
     const String & getZooKeeperPath() const { return zookeeper_info.path; }
-    /// The session of the table, for nodes next to it. Throws if the table is read-only.
-    zkutil::ZooKeeperPtr getSessionForWrite() const { return getZooKeeperAndAssertNotReadonly(); }
+    zkutil::ZooKeeperPtr getZooKeeperAndAssertNotReadonly() const;
     const String & getFullZooKeeperPath() const { return zookeeper_info.full_path; }
 
     // Return table id, common for different replicas
@@ -440,7 +440,6 @@ private:
     /// which guarantees that we have only one connected object
     /// for table.
     zkutil::ZooKeeperPtr getZooKeeperIfTableShutDown() const;
-    zkutil::ZooKeeperPtr getZooKeeperAndAssertNotReadonly() const;
     zkutil::ZooKeeperPtr getZooKeeperAndAssertNotStaticStorage() const;
     void setZooKeeper();
     String getEndpointName() const;

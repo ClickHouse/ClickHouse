@@ -1,15 +1,15 @@
 #include <Storages/MergeTree/Streaming/Subscription/MergeTreeBoundsSubscription.h>
 
-#include <algorithm>
 #include <utility>
 
 namespace DB
 {
 
-MergeTreeBoundsSubscription::MergeTreeBoundsSubscription(size_t query_subscriptions_count_, size_t current_subscription_index_, bool pins_schema_)
+MergeTreeBoundsSubscription::MergeTreeBoundsSubscription(size_t query_subscriptions_count_, size_t current_subscription_index_, bool pins_schema_, bool tracks_gaps_)
     : query_subscriptions_count(query_subscriptions_count_)
     , current_subscription_index(current_subscription_index_)
     , pins_schema(pins_schema_)
+    , tracks_gaps(tracks_gaps_)
 {
 }
 
@@ -25,8 +25,9 @@ bool MergeTreeBoundsSubscription::update(std::map<std::string, int64_t> promited
         for (const auto & [partition_id, new_cursor] : promited_partitions)
             safe_block_numbers[partition_id] = new_cursor;
 
-        for (auto & [partition_id, gaps] : new_permanent_gaps)
-            permanent_gaps[partition_id].merge(gaps);
+        if (tracks_gaps)
+            for (auto & [partition_id, gaps] : new_permanent_gaps)
+                permanent_gaps[partition_id].merge(gaps);
 
         for (const auto & partition_id : removed_partitions)
         {
@@ -58,18 +59,10 @@ MergeTreeBoundsSubscription::BlockRanges MergeTreeBoundsSubscription::permanentG
     return it == permanent_gaps.end() ? BlockRanges{} : it->second;
 }
 
-bool MergeTreeBoundsSubscription::addPermanentGap(const std::string & partition_id, Int64 first, Int64 last)
-{
-    std::lock_guard guard(mutex);
-    if (!safe_block_numbers.contains(partition_id))
-        return false;
-    auto & end = permanent_gaps[partition_id][first];
-    end = std::max(end, last);
-    return true;
-}
-
 void MergeTreeBoundsSubscription::forgetGaps(const std::string & partition_id, Int64 first, Int64 last)
 {
+    if (!tracks_gaps)
+        return;
     std::lock_guard guard(mutex);
     auto it = permanent_gaps.find(partition_id);
     if (it == permanent_gaps.end())

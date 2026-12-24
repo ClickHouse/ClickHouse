@@ -411,7 +411,16 @@ zkutil::ZooKeeperPtr StorageReplicatedMergeTree::getZooKeeperAndAssertNotStaticS
 
 void StorageReplicatedMergeTree::addPartWithUnknownCommit(const String & part_name)
 {
+    std::set<String> known;
+    {
+        std::lock_guard lock(parts_with_unknown_commit_mutex);
+        known = parts_with_unknown_commit;
+    }
+    /// Only streaming reads look at them, so without any the set would grow.
+    std::erase_if(known, [&](const String & name) { return getPartIfExists(name, {DataPartState::PreActive, DataPartState::Active}) != nullptr; });
     std::lock_guard lock(parts_with_unknown_commit_mutex);
+    for (const auto & name : known)
+        parts_with_unknown_commit.erase(name);
     parts_with_unknown_commit.insert(part_name);
 }
 
@@ -5302,9 +5311,7 @@ void StorageReplicatedMergeTree::removePartAndEnqueueFetch(const String & part_n
         log_entry->create_time = part_create_time;
         log_entry->source_replica = "";
         log_entry->new_part_name = part_name;
-        const auto pending_quorums = getPendingQuorums(*zookeeper);
-        if (auto it = pending_quorums.find(part_name); it != pending_quorums.end())
-            log_entry->quorum = it->second;
+        log_entry->quorum = getPendingQuorum(*zookeeper, part_name);
 
         ops.emplace_back(zkutil::makeCreateRequest(
             zkutil::joinZooKeeperPath(replica_path, "queue/queue-"), log_entry->toString(),
@@ -12723,23 +12730,37 @@ bool StorageReplicatedMergeTree::checkIfDetachedPartitionExists(const String & p
 
 std::unordered_map<String, size_t> StorageReplicatedMergeTree::getPendingQuorums(zkutil::ZooKeeper & zookeeper) const
 {
+    const String parallel_path = zkutil::joinZooKeeperPath(zookeeper_path, "quorum", "parallel");
+    Strings paths;
+    zookeeper.tryGetChildren(parallel_path, paths);
+    for (auto & path : paths)
+        path = zkutil::joinZooKeeperPath(parallel_path, path);
+    paths.push_back(zkutil::joinZooKeeperPath(zookeeper_path, "quorum", "status"));
+
     std::unordered_map<String, size_t> result;
-    auto add = [&](const String & path)
+    auto nodes = zookeeper.tryGet(paths);
+    for (size_t i = 0; i < paths.size(); ++i)
+    {
+        if (nodes[i].error != Coordination::Error::ZOK)
+            continue;
+        const ReplicatedMergeTreeQuorumEntry entry(nodes[i].data);
+        result.emplace(entry.part_name, entry.required_number_of_replicas);
+    }
+    return result;
+}
+
+size_t StorageReplicatedMergeTree::getPendingQuorum(zkutil::ZooKeeper & zookeeper, const String & part_name) const
+{
+    for (const auto & path : {zkutil::joinZooKeeperPath(zookeeper_path, "quorum", "parallel", part_name),
+                              zkutil::joinZooKeeperPath(zookeeper_path, "quorum", "status")})
     {
         String data;
         if (!zookeeper.tryGet(path, data))
-            return;
-        const ReplicatedMergeTreeQuorumEntry entry(data);
-        result.emplace(entry.part_name, entry.required_number_of_replicas);
-    };
-
-    const String parallel_path = zkutil::joinZooKeeperPath(zookeeper_path, "quorum", "parallel");
-    Strings names;
-    zookeeper.tryGetChildren(parallel_path, names);
-    for (const auto & name : names)
-        add(zkutil::joinZooKeeperPath(parallel_path, name));
-    add(zkutil::joinZooKeeperPath(zookeeper_path, "quorum", "status"));
-    return result;
+            continue;
+        if (const ReplicatedMergeTreeQuorumEntry entry(data); entry.part_name == part_name)
+            return entry.required_number_of_replicas;
+    }
+    return 0;
 }
 
 void StorageReplicatedMergeTree::removePendingQuorumsInRange(zkutil::ZooKeeper & zookeeper, const MergeTreePartInfo & drop_range) const
@@ -12786,7 +12807,7 @@ bool StorageReplicatedMergeTree::createEmptyPartInsteadOfLost(zkutil::ZooKeeperP
 
     /// If others fetched the empty part, that would complete the quorum, although the inserted rows are lost.
     /// Instead, a replica that has the log entry of the insert marks the quorum as failed (see `executeFetch`).
-    if (getPendingQuorums(*zookeeper).contains(lost_part_name))
+    if (getPendingQuorum(*zookeeper, lost_part_name))
     {
         LOG_WARNING(log, "Will not replace lost part {} with empty part, because it still waits for its quorum", lost_part_name);
         return false;
