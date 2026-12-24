@@ -2,6 +2,8 @@
 
 Rust harnesses built with [Ephyra](https://github.com/datadog-labs/ephyra), a property-based testing library: a harness generates typed cases for one family of properties, checks them against a ClickHouse server, and shrinks every failure to a self-contained `case.sql`. The properties are fixed per harness; the generators are meant to be extended (by people or coding agents) toward the code that the nightly coverage shows they do not reach yet.
 
+The library is copied into `vendor/` (`ephyra` and `ephyra-macros`, MIT license) from the `master` branch of the upstream repository, at the commit named in their `Cargo.toml`. To update it, run `cargo package --no-verify -p ephyra-macros -p ephyra` in an upstream checkout, unpack both `.crate` files over `vendor/`, keep the header comment and the `path` of the `ephyra-macros` dependency, drop the `[dev-dependencies]`, and run `cargo build --release` to update `Cargo.lock`.
+
 | Harness | Server | Properties |
 |---|---|---|
 | `p01_tlp` | 1 | Ternary Logic Partitioning: `Q` equals the union of `Q WHERE p`, `Q WHERE NOT p`, `Q WHERE p IS NULL`, for WHERE, HAVING, aggregates and DISTINCT |

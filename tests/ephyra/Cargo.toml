@@ -1,9 +1,9 @@
 [workspace]
 resolver = "2"
-members = ["chdriver", "p*"]
+members = ["chdriver", "p*", "vendor/*"]
 
 [workspace.dependencies]
-ephyra = "0.0.1"
+ephyra = { path = "vendor/ephyra" }
 ureq = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

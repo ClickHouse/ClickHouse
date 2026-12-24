@@ -1,0 +1,45 @@
+# Copied from https://github.com/datadog-labs/ephyra (MIT license) at master commit 3f40a09c0144d358b0f6481e9b126be200c56d43, as `cargo package` normalizes it. Dev-dependencies and tests are dropped, and ephyra-macros is a path dependency.
+[package]
+edition = "2024"
+rust-version = "1.88"
+name = "ephyra-macros"
+version = "0.0.1"
+authors = ["Alperen Keleş <alp.keles@datadoghq.com>"]
+build = false
+include = [
+    "src/**",
+    "Cargo.toml",
+    "LICENSE",
+]
+autolib = false
+autobins = false
+autoexamples = false
+autotests = false
+autobenches = false
+description = "Derive and attribute macros for ephyra (use through the `ephyra` crate)"
+readme = false
+license = "MIT"
+repository = "https://github.com/datadog-labs/ephyra"
+resolver = "2"
+
+[lib]
+name = "ephyra_macros"
+path = "src/lib.rs"
+proc-macro = true
+
+[dependencies.proc-macro2]
+version = "1.0"
+
+[dependencies.quote]
+version = "1.0"
+
+[dependencies.syn]
+version = "3.0"
+features = [
+    "full",
+    "visit",
+    "visit-mut",
+]
+
+[lints.rust]
+missing_docs = "warn"
