@@ -10,11 +10,10 @@
 #include <Core/Block.h>
 #include <Core/SortDescription.h>
 #include <Functions/FunctionHelpers.h>
+#include <Common/BitHelpers.h>
+#include <Common/PODArray.h>
 #include <Common/iota.h>
-
-#ifdef __SSE2__
-    #include <emmintrin.h>
-#endif
+#include <base/arithmeticOverflow.h>
 
 namespace DB
 {
@@ -54,7 +53,7 @@ struct PartialSortingLessImpl
 
     explicit PartialSortingLessImpl(const ColumnsWithSortDescriptions & columns_) : columns(columns_) { }
 
-    ALWAYS_INLINE int compare(size_t lhs, size_t rhs) const
+    [[nodiscard]] ALWAYS_INLINE int compare(size_t lhs, size_t rhs) const
     {
         int res = 0;
 
@@ -128,18 +127,20 @@ ColumnsWithSortDescriptions getColumnsWithSortDescription(const Block & block, c
 
 /// `equal_ranges`, when requested, receives the ranges (of two or more positions of the permutation) whose
 /// rows compare equal on the whole description; only supported for a full sort (no limit).
-void getBlockSortPermutationImpl(
+/// returns the limit, with ties it is moved to the end of the rows equal to the last row within it
+UInt64 getBlockSortPermutationImpl(
     const Block & block,
     const SortDescription & description,
     IColumn::PermutationSortStability stability,
     UInt64 limit,
     IColumn::Permutation & permutation,
-    EqualRanges * equal_ranges = nullptr)
+    EqualRanges * equal_ranges = nullptr,
+    bool with_ties = false)
 {
     chassert(!equal_ranges || limit == 0);
 
     if (block.empty())
-        return;
+        return limit;
 
     ColumnsWithSortDescriptions columns_with_sort_descriptions = getColumnsWithSortDescription(block, description);
 
@@ -154,10 +155,11 @@ void getBlockSortPermutationImpl(
     }
 
     if (unlikely(all_const))
-        return;
+        return limit;
 
     /// If only one column to sort by
-    if (columns_with_sort_descriptions.size() == 1)
+    /// with ties, the ranges of equal rows come only from the path below
+    if (columns_with_sort_descriptions.size() == 1 && !with_ties)
     {
         auto & column_with_sort_description = columns_with_sort_descriptions[0];
 
@@ -236,62 +238,63 @@ void getBlockSortPermutationImpl(
 #endif
         }
 
+        /// the range of the last row within the limit can end after it, and ranges of nulls can follow it
+        if (with_ties)
+        {
+            while (!ranges.empty() && limit <= ranges.back().from)
+                ranges.pop_back();
+
+            if (!ranges.empty())
+                limit = std::max<UInt64>(limit, ranges.back().to);
+        }
+
         if (equal_ranges)
             *equal_ranges = std::move(ranges);
     }
+
+    return limit;
 }
 
 }
 
-bool isIdentityPermutation(const IColumn::Permutation & permutation, size_t limit)
+bool isIdentityPermutation(IColumn::PermutationView permutation, size_t limit)
 {
     static_assert(sizeof(permutation[0]) == sizeof(UInt64), "Invalid permutation value size");
 
-    size_t permutation_size = permutation.size();
-    size_t size = limit == 0 ? permutation_size : std::min(limit, permutation_size);
-    if (size == 0)
-        return true;
+    const size_t permutation_size = permutation.size();
+    const size_t size = limit == 0 ? permutation_size : std::min(limit, permutation_size);
 
-    if (permutation[0] != 0)
+    /// The identity holds exactly when every element equals its own index. A block is folded into
+    /// a single value, so the loop is branchless and vectorizes, and one check per block keeps the
+    /// early exit. Elements are compared against the first element of the block rather than their
+    /// absolute index, which keeps the vector of offsets loop invariant: with the absolute index
+    /// the compiler rebuilds that vector on every block, and on AArch64 that costs more than the
+    /// comparison itself.
+    static constexpr size_t block_size = 64;
+
+    /// Checked on its own, so a permutation that does not start at zero costs one load.
+    if (size != 0 && permutation[0] != 0)
         return false;
 
     size_t i = 0;
-
-#if defined(__SSE2__)
-    if (size >= 8)
+    for (; i + block_size <= size; i += block_size)
     {
-        static constexpr UInt64 compare_all_elements_equal_mask = (1UL << 16) - 1;
+        const UInt64 base = permutation[i];
+        UInt64 different = base ^ i;
 
-        __m128i permutation_add_vector = { 8, 8 };
-        __m128i permutation_compare_values_vectors[4] { { 0, 1 }, { 2, 3 }, { 4, 5 }, { 6, 7 } };
+        for (size_t j = 0; j < block_size; ++j)
+            /// A value below `base` wraps, which is what makes `different` non-zero for it.
+            different |= common::subIgnoreOverflow(permutation[i + j], base) ^ j;
 
-        const size_t * permutation_data = permutation.data();
-
-        static constexpr size_t unroll_count = 8;
-        size_t size_unrolled = (size / unroll_count) * unroll_count;
-
-        for (; i < size_unrolled; i += 8)
-        {
-            UInt64 permutation_equals_vector_mask = compare_all_elements_equal_mask;
-
-            for (size_t j = 0; j < 4; ++j)
-            {
-                __m128i permutation_data_vector = _mm_loadu_si128(reinterpret_cast<const __m128i *>(permutation_data + i + j * 2));
-                __m128i permutation_equals_vector = _mm_cmpeq_epi8(permutation_data_vector, permutation_compare_values_vectors[j]);
-                permutation_compare_values_vectors[j] = _mm_add_epi64(permutation_compare_values_vectors[j], permutation_add_vector);
-                permutation_equals_vector_mask &= _mm_movemask_epi8(permutation_equals_vector);
-            }
-
-            if (permutation_equals_vector_mask != compare_all_elements_equal_mask)
-                return false;
-        }
-    }
-#endif
-
-    i = std::max(i, static_cast<size_t>(1));
-    for (; i < size; ++i)
-        if (permutation[i] != (permutation[i - 1] + 1))
+        if (different)
             return false;
+    }
+
+    for (; i < size; ++i)
+    {
+        if (permutation[i] != i)
+            return false;
+    }
 
     return true;
 }
@@ -327,7 +330,7 @@ bool isAlreadySortedImpl(size_t rows, Comparator compare)
 
 #ifndef NDEBUG
 template <typename Comparator>
-void checkSortedWithPermutationImpl(size_t rows, Comparator compare, UInt64 limit, const IColumn::Permutation & permutation)
+void checkSortedWithPermutationImpl(size_t rows, Comparator compare, UInt64 limit, IColumn::PermutationView permutation)
 {
     if (limit && limit < rows)
         rows = limit;
@@ -345,7 +348,7 @@ void checkSortedWithPermutationImpl(size_t rows, Comparator compare, UInt64 limi
     }
 }
 
-void checkSortedWithPermutation(const Block & block, const SortDescription & description, UInt64 limit, const IColumn::Permutation & permutation)
+void checkSortedWithPermutation(const Block & block, const SortDescription & description, UInt64 limit, IColumn::PermutationView permutation)
 {
     if (block.empty())
         return;
@@ -381,14 +384,30 @@ void checkSortedWithPermutation(const Block & block, const SortDescription & des
 
 }
 
-void sortBlock(Block & block, const SortDescription & description, UInt64 limit, IColumn::PermutationSortStability stability)
+size_t estimateSortingWorkspace(size_t rows)
+{
+    /// A sorting permutation stores each row's original index. Include array padding and the
+    /// power-of-two capacity rounding, rather than counting only the indices themselves.
+    using Permutation = IColumn::Permutation;
+    const size_t permutation_bytes = roundUpToPowerOfTwoOrZero(PODArrayDetails::minimum_memory_for_elements(
+        rows, sizeof(Permutation::value_type), Permutation::pad_left, Permutation::pad_right));
+
+    /// Numeric radix sorting holds two value-index arrays alongside the permutation. Each pair can
+    /// occupy twice an index's size, and the histograms need up to 8 KiB. This allowance also covers
+    /// the equal-key ranges used by comparison sorting and duplicate removal.
+    return 5 * permutation_bytes + (8 << 10);
+}
+
+void sortBlock(
+    Block & block, const SortDescription & description, UInt64 limit, IColumn::PermutationSortStability stability, bool with_ties)
 {
     IColumn::Permutation permutation;
 
 #ifndef NDEBUG
     block.checkNumberOfRows();
 #endif
-    getBlockSortPermutationImpl(block, description, stability, limit, permutation);
+    limit = getBlockSortPermutationImpl(
+        block, description, stability, limit, permutation, nullptr, with_ties && limit && limit < block.rows());
 
 #ifndef NDEBUG
     checkSortedWithPermutation(block, description, limit, permutation);
@@ -409,11 +428,20 @@ void sortBlock(Block & block, const SortDescription & description, UInt64 limit,
     block.setColumns(columns);
 }
 
-void sortBlockAndDeduplicate(Block & block, const SortDescription & description, IColumn::PermutationSortStability stability)
+void sortBlockAndLimitGroupRows(
+    Block & block, const SortDescription & description, size_t group_limit, IColumn::PermutationSortStability stability)
 {
+    chassert(group_limit > 0);
 #ifndef NDEBUG
     block.checkNumberOfRows();
 #endif
+    /// No group can hold more rows than the whole block, so no equal ranges are needed.
+    if (group_limit >= block.rows())
+    {
+        sortBlock(block, description, /*limit=*/ 0, stability);
+        return;
+    }
+
     IColumn::Permutation permutation;
     EqualRanges equal_ranges;
     getBlockSortPermutationImpl(block, description, stability, /*limit=*/ 0, permutation, &equal_ranges);
@@ -427,23 +455,26 @@ void sortBlockAndDeduplicate(Block & block, const SortDescription & description,
     /// No non-constant sort column: every row is equal to the first one.
     if (permutation.empty())
     {
-        if (block.rows() > 1)
+        if (block.rows() > group_limit)
         {
-            transformColumnsWithSharedIndex(columns, [](const ColumnPtr & col) { return col->cut(0, 1); });
+            transformColumnsWithSharedIndex(columns, [group_limit](const ColumnPtr & col) { return col->cut(0, group_limit); });
             block.setColumns(columns);
         }
         return;
     }
 
-    if (!equal_ranges.empty())
+    /// Keep the first `group_limit` positions of each equal range. The write position never passes the read
+    /// position, so retained entries can be compacted in the existing permutation. Without a range longer
+    /// than `group_limit`, every row stays, and only the order may change.
+    auto is_longer_than_limit = [group_limit](const EqualRange & range) { return range.size() > group_limit; };
+    if (std::ranges::any_of(equal_ranges, is_longer_than_limit))
     {
-        /// Keep the first position of each equal range. The write position never passes the read
-        /// position, so retained entries can be compacted in the existing permutation.
         size_t read_pos = 0;
         size_t write_pos = 0;
         for (const auto & range : equal_ranges)
         {
-            while (read_pos <= range.from)
+            const size_t kept_end = range.from + std::min(range.size(), group_limit);
+            while (read_pos < kept_end)
                 permutation[write_pos++] = permutation[read_pos++];
             read_pos = range.to;
         }

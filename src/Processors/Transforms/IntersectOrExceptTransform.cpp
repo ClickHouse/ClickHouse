@@ -1,3 +1,4 @@
+#include <Columns/replaceNegativeZeros.h>
 #include <Processors/Port.h>
 #include <Processors/Transforms/IntersectOrExceptTransform.h>
 
@@ -275,6 +276,10 @@ void IntersectOrExceptTransform::accumulate(Chunk chunk)
         column_ptrs.emplace_back(column.get());
     }
 
+    /// Hash tables compare floating point keys bitwise, but `-0.` is equal to `0.`.
+    Columns normalized_columns;
+    replaceNegativeZeros(column_ptrs, normalized_columns);
+
     if (isAllOperator())
     {
         /// For ALL variants, track right-side occurrence counts keyed on the real row value.
@@ -284,17 +289,7 @@ void IntersectOrExceptTransform::accumulate(Chunk chunk)
             counts_data->init(CountingSetVariants::chooseMethod(column_ptrs, key_sizes));
 
         auto & variants = *counts_data;
-        switch (variants.type)
-        {
-            case CountingSetVariants::Type::EMPTY:
-                break;
-#define M(NAME) \
-    case CountingSetVariants::Type::NAME: \
-        addToCounts(*variants.NAME, column_ptrs, num_rows, variants); \
-        break;
-            APPLY_FOR_SET_VARIANTS(M)
-#undef M
-        }
+        variants.callOnMethod([&](auto & method) { addToCounts(method, column_ptrs, num_rows, variants); });
 
         return;
     }
@@ -306,17 +301,7 @@ void IntersectOrExceptTransform::accumulate(Chunk chunk)
         data->init(SetVariants::chooseMethod(column_ptrs, key_sizes));
 
     auto & data_set = *data;
-    switch (data->type)
-    {
-        case SetVariants::Type::EMPTY:
-            break;
-#define M(NAME) \
-    case SetVariants::Type::NAME: \
-        addToSet(*data_set.NAME, column_ptrs, num_rows, data_set); \
-        break;
-            APPLY_FOR_SET_VARIANTS(M)
-#undef M
-    }
+    data_set.callOnMethod([&](auto & method) { addToSet(method, column_ptrs, num_rows, data_set); });
 }
 
 
@@ -337,6 +322,10 @@ void IntersectOrExceptTransform::filter(Chunk & chunk)
         column_ptrs.emplace_back(column.get());
     }
 
+    /// Hash tables compare floating point keys bitwise, but `-0.` is equal to `0.`.
+    Columns normalized_columns;
+    replaceNegativeZeros(column_ptrs, normalized_columns);
+
     size_t new_rows_num = 0;
     IColumn::Filter row_filter(num_rows);
 
@@ -348,17 +337,8 @@ void IntersectOrExceptTransform::filter(Chunk & chunk)
             counts_data->init(CountingSetVariants::chooseMethod(column_ptrs, key_sizes));
 
         auto & variants = *counts_data;
-        switch (variants.type)
-        {
-            case CountingSetVariants::Type::EMPTY:
-                break;
-#define M(NAME) \
-    case CountingSetVariants::Type::NAME: \
-        new_rows_num = filterWithCounts(*variants.NAME, column_ptrs, row_filter, num_rows, variants); \
-        break;
-            APPLY_FOR_SET_VARIANTS(M)
-#undef M
-        }
+        new_rows_num = variants.callOnMethod(
+            [&](auto & method) { return filterWithCounts(method, column_ptrs, row_filter, num_rows, variants); });
     }
     else
     {
@@ -369,18 +349,8 @@ void IntersectOrExceptTransform::filter(Chunk & chunk)
             data->init(SetVariants::chooseMethod(column_ptrs, key_sizes));
 
         auto & data_set = *data;
-
-        switch (data->type)
-        {
-            case SetVariants::Type::EMPTY:
-                break;
-#define M(NAME) \
-    case SetVariants::Type::NAME: \
-        new_rows_num = buildFilter(*data_set.NAME, column_ptrs, row_filter, num_rows, data_set); \
-        break;
-                APPLY_FOR_SET_VARIANTS(M)
-#undef M
-        }
+        new_rows_num = data_set.callOnMethod(
+            [&](auto & method) { return buildFilter(method, column_ptrs, row_filter, num_rows, data_set); });
     }
 
     if (!new_rows_num)

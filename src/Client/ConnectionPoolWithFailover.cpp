@@ -139,7 +139,7 @@ std::vector<IConnectionPool::Entry> ConnectionPoolWithFailover::getMany(
     TryGetEntryFunc try_get_entry = [&](const NestedPoolPtr & pool, std::string & fail_message)
     { return tryGetEntry(pool, timeouts, fail_message, settings, nullptr, async_callback); };
 
-    std::vector<TryResult> results = getManyImpl(settings, pool_mode, try_get_entry, skip_unavailable_endpoints, priority_func);
+    std::vector<TryResult> results = getManyImpl(settings, pool_mode, try_get_entry, skip_unavailable_endpoints, std::move(priority_func));
 
     std::vector<Entry> entries;
     entries.reserve(results.size());
@@ -173,7 +173,7 @@ std::vector<ConnectionPoolWithFailover::TryResult> ConnectionPoolWithFailover::g
     TryGetEntryFunc try_get_entry = [&](const NestedPoolPtr & pool, std::string & fail_message)
     { return tryGetEntry(pool, timeouts, fail_message, settings, &table_to_check, async_callback); };
 
-    return getManyImpl(settings, pool_mode, try_get_entry, skip_unavailable_endpoints, priority_func);
+    return getManyImpl(settings, pool_mode, try_get_entry, skip_unavailable_endpoints, std::move(priority_func));
 }
 
 std::vector<ConnectionPoolWithFailover::TryResult> ConnectionPoolWithFailover::getManyCheckedForInsert(
@@ -258,7 +258,7 @@ ConnectionPoolWithFailover::tryGetEntry(
         const QualifiedTableName * table_to_check,
         [[maybe_unused]] AsyncCallback async_callback)
 {
-#if defined(OS_LINUX)
+#if defined(OS_LINUX) || defined(OS_DARWIN)
     if (async_callback)
     {
         ConnectionEstablisherAsync connection_establisher_async(pool, &timeouts, settings, log, table_to_check);
@@ -274,7 +274,7 @@ ConnectionPoolWithFailover::tryGetEntry(
                 0,
                 AsyncEventTimeoutType::NONE,
                 "Connection establisher file descriptor",
-                AsyncTaskExecutor::Event::READ | AsyncTaskExecutor::Event::ERROR);
+                AsyncEvent::READ | AsyncEvent::ERROR);
         }
 
         fail_message = connection_establisher_async.getFailMessage();
