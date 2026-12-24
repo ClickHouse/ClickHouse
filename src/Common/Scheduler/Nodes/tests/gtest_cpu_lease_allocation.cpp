@@ -1,7 +1,6 @@
 #include <gtest/gtest.h>
 
 #include <Common/Scheduler/CPULeaseAllocation.h>
-#include <Common/Scheduler/CPUSlotsAllocation.h>
 #include <Common/Scheduler/Nodes/TimeShared/RequestQueue.h>
 #include <Common/Scheduler/Nodes/TimeShared/SemaphoreConstraint.h>
 #include <Common/Scheduler/Nodes/TimeShared/TimeSharedScheduler.h>
@@ -9,7 +8,6 @@
 #include <Common/setThreadName.h>
 
 #include <chrono>
-#include <cstdlib>
 #include <future>
 #include <thread>
 
@@ -194,13 +192,14 @@ TEST(SchedulerCPULeaseAllocation, GrantResumesPreemptedThreadWhileOtherIsParked)
     auto master_thread = std::async(std::launch::async, [&]
     {
         master->startConsumption();
-        while (!other_freed)
+        bool renewed = true;
+        while (renewed && !other_freed)
         {
             burnCPU(settings.report_ns);
-            if (!master->renew()) // Blocks once the master is preempted
-                return false;
+            renewed = master->renew(); // Blocks once the master is preempted
         }
-        return true;
+        master_slot.reset(); // The last report reads the CPU clock of the thread that releases the lease
+        return renewed;
     });
 
     // The master consumes its last quantum, waits for the next one and is preempted
@@ -218,55 +217,8 @@ TEST(SchedulerCPULeaseAllocation, GrantResumesPreemptedThreadWhileOtherIsParked)
     EXPECT_EQ(master_thread.get(), resumed);
 
     worker->unpark();
-    master_slot.reset();
     worker_slot.reset();
     allocation->free();
-    scheduler.stop();
-}
-
-/// Same as above for `CPUSlotsAllocation`
-TEST(SchedulerCPUSlotsAllocation, GrantFailsAllocationIfNextQueueIsPurged)
-{
-    TimeSharedScheduler scheduler;
-    auto master_queue = std::make_shared<RequestQueue>(scheduler.event_queue, SchedulerNodeInfo{});
-    master_queue->basename = "master";
-    scheduler.attachChild(master_queue);
-    RequestQueue worker_queue(scheduler.event_queue, SchedulerNodeInfo{});
-    worker_queue.purgeQueue();
-    scheduler.start(ThreadName::TEST_SCHEDULER);
-
-    ResourceLink master_link;
-    master_link.queue = master_queue.get();
-    ResourceLink worker_link;
-    worker_link.queue = &worker_queue;
-    auto allocation = std::make_shared<CPUSlotsAllocation>(/*master_slots=*/ 1, /*worker_slots=*/ 1, master_link, worker_link);
-
-    // The granted master slot may be acquired before the allocation fails
-    std::vector<AcquiredSlotPtr> slots;
-    auto acquire = std::async(std::launch::async, [&]
-    {
-        try
-        {
-            while (true)
-                slots.push_back(allocation->acquire());
-        }
-        catch (const Exception & e)
-        {
-            return e.code();
-        }
-    });
-    if (acquire.wait_for(std::chrono::seconds(30)) != std::future_status::ready)
-    {
-        // The allocation is stranded: the waiting thread and the destructor of the allocation would wait forever
-        ADD_FAILURE() << "The allocation neither failed nor granted all slots";
-        std::abort();
-    }
-    EXPECT_EQ(acquire.get(), ErrorCodes::RESOURCE_ACCESS_DENIED);
-    EXPECT_LE(slots.size(), 1u);
-    EXPECT_TRUE(schedulerIsAlive(scheduler));
-
-    slots.clear();
-    allocation.reset();
     scheduler.stop();
 }
 
@@ -306,6 +258,84 @@ TEST(SchedulerCPULeaseAllocation, ParkGivesSlotBackToScheduler)
 
     worker->unpark();
     master_slot.reset();
+    worker_slot.reset();
+    other->free();
+    allocation->free();
+    scheduler.stop();
+}
+
+/// Master and worker threads share one resource, which is the mode with parking. The worker parks and unparks many
+/// times without consuming CPU: each park gives a slot back, each unpark asks for one again. The query must still give a
+/// slot to another query after about one quantum of CPU, not after a quantum per park. Then a park cancels the pending
+/// renewal, and the cancelled request must not count as CPU time granted to the query.
+TEST(SchedulerCPULeaseAllocation, ParkingDoesNotExtendSlotLease)
+{
+    TimeSharedScheduler scheduler;
+    auto semaphore = std::make_shared<SemaphoreConstraint>(scheduler.event_queue, SchedulerNodeInfo{}, /*max_requests=*/ 2);
+    auto queue = std::make_shared<RequestQueue>(scheduler.event_queue, SchedulerNodeInfo{});
+    queue->basename = "queue";
+    semaphore->attachChild(queue);
+    scheduler.attachChild(semaphore);
+    scheduler.start(ThreadName::TEST_SCHEDULER);
+
+    constexpr ResourceCost quantum_ns = 10'000'000;
+    CPULeaseSettings settings;
+    settings.quantum_ns = quantum_ns;
+    settings.report_ns = quantum_ns / 10;
+    settings.parking_enabled = true;
+    ResourceLink link;
+    link.queue = queue.get();
+    auto allocation = std::make_shared<CPULeaseAllocation>(/*max_threads=*/ 2, link, link, settings);
+
+    // Both requests of the query are granted
+    while (semaphore->getInflights().first != 2)
+        std::this_thread::yield();
+    auto master_slot = allocation->acquire();
+    auto worker_slot = allocation->acquire();
+    auto * master = dynamic_cast<ISlotLease *>(master_slot.get());
+    auto * worker = dynamic_cast<ISlotLease *>(worker_slot.get());
+
+    const UInt64 requests_before = queue->dequeued_requests;
+    const ResourceCost cost_before = queue->dequeued_cost;
+    for (size_t i = 0; i < 20; ++i)
+    {
+        ASSERT_TRUE(worker->park());
+        worker->unpark();
+        ASSERT_TRUE(waitUntil([&] { return !allocation->isRequesting(); }));
+    }
+    // Nothing was consumed, so the unparks reuse the budget instead of asking for a quantum each
+    EXPECT_EQ(queue->dequeued_requests - requests_before, 20u);
+    EXPECT_LT(queue->dequeued_cost - cost_before, quantum_ns) << "each unpark asks for a new quantum";
+
+    // Another query waits for a slot, while the master consumes CPU
+    auto other = std::make_shared<CPULeaseAllocation>(/*max_threads=*/ 1, link, link, settings);
+    ASSERT_TRUE(waitUntil([&] { return queue->getQueueLengthAndCost().first == 1; }));
+    auto master_thread = std::async(std::launch::async, [&]
+    {
+        master->startConsumption();
+        ResourceCost burned_ns = 0;
+        while (other->isRequesting() && burned_ns < 15 * quantum_ns)
+        {
+            burnCPU(settings.report_ns);
+            burned_ns += settings.report_ns;
+            master->renew();
+        }
+        master_slot.reset(); // The last report reads the CPU clock of the thread that releases the lease
+        return burned_ns;
+    });
+    bool finished = master_thread.wait_for(std::chrono::seconds(30)) == std::future_status::ready;
+    if (!finished)
+        allocation->free(); // Wakes the master thread, so the test fails instead of hanging
+    ASSERT_TRUE(finished);
+    EXPECT_LT(master_thread.get(), 5 * quantum_ns) << "the query keeps its slot for a quantum per park";
+
+    // The renewal of the master waits behind the other query. A park cancels it, the unpark asks for the same CPU time.
+    const auto [queued, queued_cost] = queue->getQueueLengthAndCost();
+    EXPECT_EQ(queued, 1u);
+    ASSERT_TRUE(worker->park());
+    worker->unpark();
+    EXPECT_EQ(queue->getQueueLengthAndCost().second, queued_cost) << "the cancelled request is counted as granted CPU time";
+
     worker_slot.reset();
     other->free();
     allocation->free();

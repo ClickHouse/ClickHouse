@@ -1,0 +1,13 @@
+-- a filter that does not mention tags keeps both series, each with its own env
+dev
+prod
+-- a constant key: the filter is applied to the real value of a tag the query never reads
+prod
+-- a non-constant key naming a tag the query never reads: filtered on the real value
+prod
+-- a table-qualified lookup of a tag the query never reads: filtered on the real value
+dev
+-- an arrayElement that is not a tags lookup leaves the result unchanged
+dev
+prod
+-- the key of the tags map is a String, a number is rejected

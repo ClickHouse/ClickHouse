@@ -57,12 +57,14 @@ void getRoundingScales(const IColumn & scale_column, PaddedPODArray<Scale> & sca
         || tryGetRoundingScales<UInt64>(scale_column, scales)
         || tryGetRoundingScales<UInt128>(scale_column, scales)
         || tryGetRoundingScales<UInt256>(scale_column, scales)
+        || tryGetRoundingScales<UInt512>(scale_column, scales)
         || tryGetRoundingScales<Int8>(scale_column, scales)
         || tryGetRoundingScales<Int16>(scale_column, scales)
         || tryGetRoundingScales<Int32>(scale_column, scales)
         || tryGetRoundingScales<Int64>(scale_column, scales)
         || tryGetRoundingScales<Int128>(scale_column, scales)
-        || tryGetRoundingScales<Int256>(scale_column, scales))
+        || tryGetRoundingScales<Int256>(scale_column, scales)
+        || tryGetRoundingScales<Int512>(scale_column, scales))
         return;
 
     throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Illegal column {} of the scale argument of a rounding function", scale_column.getName());

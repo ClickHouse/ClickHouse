@@ -15,7 +15,7 @@ doc_type: 'reference'
   Iceberg テーブルエンジンも利用できますが、いくつかの制限がある可能性があります。ClickHouse は、外部でスキーマが変更されるテーブルをサポートするようにはもともと設計されていないため、そのことが Iceberg テーブルエンジンの動作に影響する場合があります。その結果、通常のテーブルでは利用できる一部の機能が使えなかったり、正しく動作しなかったりすることがあります。特に、古いアナライザを使用している場合はその傾向が顕著です。
 </Warning>
 
-このエンジンは、Amazon S3、Azure、HDFS、およびローカルに保存された Apache [Iceberg](https://iceberg.apache.org/) テーブルに対する*データ*インテグレーションを提供します。
+このエンジンは、Amazon S3、Azure、Google Cloud ストレージ、HDFS、およびローカルに保存された Apache [Iceberg](https://iceberg.apache.org/) テーブルに対する*データ*インテグレーションを提供します。
 
 ## テーブルの作成 {#create-table}
 
@@ -71,7 +71,7 @@ CREATE TABLE iceberg_table ENGINE=IcebergS3(iceberg_conf, filename = 'test_table
 
 ## 別名 {#aliases}
 
-`Iceberg` テーブルエンジンは、`disk` 設定からストレージバックエンドを自動検出し、それに応じて `IcebergS3`、`IcebergAzure`、または `IcebergLocal` を使い分けます。`disk` が指定されていない場合は、デフォルトで `IcebergS3` 実装が使用されます。
+`Iceberg` テーブルエンジンは、`disk` 設定からストレージバックエンドを自動検出し、それに応じて `IcebergS3`、`IcebergAzure`、または `IcebergLocal` を使い分けます。ネイティブの [Google Cloud ストレージ](/ja/operations/storing-data#native-gcs-storage) ディスクもサポートされていますが、接続できるのはこの方法のみです。バックエンド名を冠した `IcebergGCS` は存在せず、`IcebergS3` は代わりに S3 互換の XML API を使用します。`disk` が指定されていない場合は、デフォルトで `IcebergS3` 実装が使用されます。
 
 ## データ型 {#data-types}
 
@@ -139,7 +139,7 @@ ClickHouse は、Iceberg テーブルに対する SELECT クエリでパーテ�
 
 この操作を使用するには、`allow_insert_into_iceberg` を有効にしてください。
 
-この操作がサポートされるのは、Iceberg `format-version` 2 のテーブルで、パーティション仕様が 1 つだけかつ進化 (evolve) していない場合に限られます。選択したパーティションを含む各マニフェストには、他のパーティションのファイルが含まれていてはなりません。選択したパーティションと他のパーティションでマニフェストが共有されている場合、この操作はテーブルを変更せずに失敗します。`iceberg_insert_single_manifest_for_all_partitions` が有効な場合、`INSERT` の各挿入ストリームは、受け取ったすべてのパーティションのファイルを 1 つのマニフェストにまとめて書き込みます (`max_insert_threads = 1` の場合、マニフェストは `INSERT` ごとに厳密に 1 つになります)。そのため、他のパーティションと同じ `INSERT` で書き込まれたパーティションは削除できません。また、対象のマニフェストに等価削除ファイル (equality-delete file) が含まれている場合も、この操作は拒否されます。
+この操作がサポートされるのは、Iceberg `format-version` 2 のテーブルで、パーティション仕様が 1 つだけかつ進化 (evolve) していない場合に限られます。他のパーティションのファイルも含むデータマニフェスト (たとえば `INSERT` 時にマージされたマニフェストや、`iceberg_insert_single_manifest_for_all_partitions` を有効にして書き込まれたマニフェスト) は、削除対象のパーティションのファイルを除いた形で書き換えられます。このようなマニフェストを書き換えられない場合 (データファイルがファイルごとの `key_metadata` で暗号化されている、ClickHouse が書き込めないパーティション値を保持している、またはスキーマに `schema-id` がなくテーブルメタデータのスキーマでもない場合)、この操作はテーブルを変更せずに `NOT_IMPLEMENTED` 例外で失敗します。また、対象のマニフェストに等価削除ファイル (equality-delete file) が含まれている場合や、他のパーティションのファイルも含む削除マニフェストがある場合も、この操作は拒否されます。
 
 パーティションの値は `MergeTree` と同じ規則に従います。単一カラムのパーティションではスカラーリテラルを、複数カラムのパーティションでは値のタプルを指定します。
 
@@ -181,6 +181,13 @@ OPTIMIZE TABLE example_table MANIFEST SETTINGS allow_experimental_iceberg_compac
 * `OPTIMIZE TABLE ... MANIFEST` は Iceberg format-version 2 の table でのみサポートされています。これを format-version 1 の table に対して実行すると例外をスローし、format-version 3 の table に対して実行した場合も同様です。これは、v3 の row-lineage `first_row_id` メタデータが manifest rewrite を通じてまだ往復変換されないためです。
 * `OPTIMIZE TABLE ... MANIFEST` は、データファイル にファイルごとの `key_metadata` を含む暗号化された Iceberg テーブル ではサポートされていません。manifest rewrite の過程でこの暗号化メタデータを保持する機能はまだ実装されていないため、このステートメントは `NOT_IMPLEMENTED` 例外をスローします。
 
+### INSERT 時のマニフェストファイルのマージ {#manifest-merge-on-insert}
+
+`INSERT` を実行するたびにテーブルには新しいマニフェストファイルが追加されるため、コンパクションを行わないと、その数は挿入処理の回数に応じて増え続けます。他の Iceberg ライターと同様に、`INSERT` は同じコミット内で、現在のスナップショットの小さなマニフェストファイルをマージします。実験的な設定は不要で、別のスナップショットも作成されません。新しい `append` スナップショットは同じデータファイルを参照するため、組み替えられるのはマニフェストのレイヤーのみです。このマージは Iceberg の format-version 2 のテーブルでのみ実行され、`iceberg_insert_merge_manifests` 設定 (デフォルトで有効) で無効化できます。マージは次の 2 つの処理ステップで構成されます。
+
+* 新しいマニフェストファイルを含めて、あるパーティションのマニフェストファイルが `iceberg_insert_manifest_min_count_to_merge` (デフォルト `20`) 個以上になると、そのパーティションの新しいマニフェストファイルは、同じ単一パーティションの最新のマニフェストファイルのエントリを、合計 `iceberg_insert_manifest_target_size_bytes` バイトまで引き継ぎます。この方法でマージされるのは、挿入時と同じパーティション仕様、スキーマ、ファイルフォーマットを持つマニフェストファイルのみです。また、`iceberg_insert_single_manifest_for_all_partitions` が有効な場合は、このマージは行われません。
+* 残った小さなデータマニフェストファイルは、パーティション、パーティション仕様、スキーマにかかわらず、新しいスナップショットに含まれるその数がテーブルプロパティ `commit.manifest.min-count-to-merge` (このプロパティが未設定の場合は `iceberg_manifest_min_count_to_compact` 設定 (デフォルト `100`)) を超えると、より少数の大きなファイルにマージされます。この方法でマージされたマニフェストファイルは複数のパーティションにまたがり、テーブルプロパティ `commit.manifest.target-size-bytes` (デフォルト 8 MiB) に収まる数までエントリを保持します。データマニフェストファイルは、そのサイズの半分未満であれば小さいとみなされます。それより大きいファイルはそのまま残されます。暗号化されたデータファイルを含むマニフェストファイルや、ClickHouse が書き込めないパーティション値を含むマニフェストファイルも同様です。テーブルプロパティ `commit.manifest-merge.enabled` を `false` に設定すると、この処理ステップは無効になります。
+
 ## 削除された行があるテーブルの処理 {#deleted-rows}
 
 ClickHouse は、以下の削除方式を使用する Iceberg テーブルの読み取りをサポートしています。
@@ -189,8 +196,7 @@ ClickHouse は、以下の削除方式を使用する Iceberg テーブルの読
 * [等価削除](https://iceberg.apache.org/spec/#equality-delete-files) (バージョン 25.8+ でサポート)
 * [削除ベクター](https://iceberg.apache.org/spec/#deletion-vectors) (v3 で導入)
 
-削除ベクターのサポートは読み取り専用です。ClickHouse は削除ベクターの書き込み、更新、コンパクションを行いません。
-Iceberg フォーマットバージョン 3 のテーブルでは、`ALTER TABLE ... DELETE` および `ALTER TABLE ... UPDATE` はサポートされていません。
+`ALTER TABLE ... DELETE` および `ALTER TABLE ... UPDATE` を使用するには、書き込みフォーマットが `Parquet` であり、かつ現在のスナップショット内のデータファイルが `Parquet` である必要があります。format-version 2 のテーブルでは、これらの操作により position delete ファイルが書き込まれます。format-version 3 では新たな position delete ファイルの作成が禁止されているため、format-version 3 のテーブルでは代わりに削除ベクターが書き込まれます。1 つのスナップショットが保持できる削除ベクターはデータファイルごとに最大 1 つです。そのため、すでに削除済みの行があるデータファイルに対してミューテーションを実行すると、それらの行をすべて含む新しい削除ベクターが書き込まれ、以前の削除ベクターは削除されます。この新しい削除ベクターには、format-version 2 からアップグレードされたテーブルにおいて position delete ファイルで削除された行も含まれます。`ALTER TABLE ... UPDATE` によって変更された行の `_row_id` は維持されます。ClickHouse は削除ベクターのコンパクションを行いません。
 
 ### 基本的な使い方 {#basic-usage}
 
@@ -373,8 +379,9 @@ ClickHouse で `Iceberg` テーブルエンジンを使用する場合、シス�
 * それ以外の場合:
   * バージョン番号が最も大きいファイルが選択されます
   * (バージョンは、`V.metadata.json` または `V-uuid.metadata.json` 形式のファイル名では `V` として表されます)
+  * 読み取り時には、名前にバージョン番号を含まないファイル(`v<N>.metadata.json`、`v<N>-<uuid>.metadata.json`、`<N>-<uuid>.metadata.json` のいずれにも該当しない名前のファイル)はスキップされます
 
-**注**: 特に明記されていない限り、ここで言及している設定はすべて engine レベルの設定であり、以下のように table の作成時に指定する必要があります。
+**注**: 特に明記されていない限り、ここで言及している設定はすべて エンジン レベルの設定であり、以下のように テーブル の作成時に指定する必要があります。
 
 ```sql
 CREATE TABLE example_table ENGINE = Iceberg(
@@ -391,6 +398,17 @@ CREATE TABLE example_table ENGINE = Iceberg(
 ## メタデータキャッシュ {#metadata-cache}
 
 `Iceberg` テーブルエンジンとテーブル関数は、マニフェストファイル、マニフェストリスト、metadata JSON の情報を保存するメタデータキャッシュをサポートしています。キャッシュはメモリ上に保存されます。この機能は設定 `use_iceberg_metadata_files_cache` で制御されており、デフォルトで有効です。
+
+## Truncate {#truncate}
+
+ClickHouse は Iceberg テーブルに対する `TRUNCATE TABLE` をサポートしています。テーブルスキーマはそのまま保持され、参照可能なすべての行がクリアされます。オブジェクトストレージからファイルが削除されることはなく、代わりにテーブルスキーマを保持した空のメタデータファイルが作成されます。カタログ連携のテーブルでは、新しいメタデータファイルはカタログを通じてアトミックにコミットされます。オブジェクトストレージから直接読み取るテーブルでは、新しいメタデータファイルはバージョンヒントとともに書き込まれます。
+
+この機能を使用するには `allow_insert_into_iceberg = 1` が必要です。この設定は 26.2 でベータに移行する前は `allow_experimental_insert_into_iceberg` という名前でしたが、この旧名も別名として引き続き使用できます。
+
+次の 2 つのケースでは `TRUNCATE` は拒否されます。いずれの場合も、新しいメタデータファイルはリーダーが解決するファイルにならず、切り詰めが反映されないためです。
+
+* テーブルがカタログに連携しておらず、`iceberg_metadata_file_path` でメタデータファイルを固定している場合。このようなテーブルは、タイムトラベルや再現可能な読み取りのために、そのメタデータファイルの時点で凍結状態になっています。
+* テーブルのルートが、クエリ対象のパスの真の子孫として導出された場合。つまり、実際のテーブルディレクトリが、テーブル作成時に指定したパスより下の階層にある場合です。この場合は、テーブルディレクトリそのものを指定してテーブルを作成してください。
 
 ## 非同期メタデータプリフェッチ {#async-metadata-prefetch}
 
@@ -425,9 +443,9 @@ SETTINGS iceberg_metadata_staleness_ms=120000
 Iceberg のメタデータには保存されず、テーブル定義にのみ保存される設定は、既存のテーブルに対して `ALTER TABLE ... MODIFY SETTING` および `ALTER TABLE ... RESET SETTING` で変更できます。
 
 * メタデータファイルのルックアップ: `iceberg_use_version_hint`、`iceberg_recent_metadata_file_by_last_updated_ms_field`、`iceberg_metadata_async_prefetch_period_ms`
-* バックグラウンドでのコンパクションとその後のクリーンアップ: `allow_experimental_iceberg_compaction`、`enable_cleanup_old_data_files_compaction` (またはその別名 `allow_experimental_cleanup_old_data_files_compaction`)、`iceberg_compaction_lock_lease_seconds`、`iceberg_compaction_delay_bias`、`iceberg_compaction_data_cleanup`、`iceberg_read_with_snapshot_lease`、`iceberg_snapshot_lease_seconds`、`iceberg_outdated_snapshot_lifetime_seconds`、`iceberg_compaction_commit_batch_size`、`iceberg_compaction_max_rows_in_data_file`、`iceberg_compaction_max_bytes_in_data_file`、`iceberg_max_number_datafiles_to_compact`、`iceberg_data_file_size_lower_threshold_compaction`、`iceberg_data_file_size_upper_threshold_compaction`
+* バックグラウンドでのコンパクションとその後のクリーンアップ: `allow_experimental_iceberg_compaction`、`enable_cleanup_old_data_files_compaction` (またはその別名 `allow_experimental_cleanup_old_data_files_compaction`)、`iceberg_compaction_lock_lease_seconds`、`iceberg_compaction_delay_bias`、`iceberg_compaction_data_cleanup`、`iceberg_read_with_snapshot_lease`、`iceberg_snapshot_lease_seconds`、`iceberg_outdated_snapshot_lifetime_seconds`、`iceberg_compaction_commit_batch_size`、`iceberg_max_number_datafiles_to_compact`、`iceberg_data_file_size_lower_threshold_compaction`、`iceberg_compaction_max_bytes_to_merge`、`iceberg_compaction_max_rows_to_merge`
 
-新しい値は以降のクエリから適用され、テーブル定義に保存されます。設定の変更中はテーブルのバックグラウンドジョブがいったん停止し、新しい設定で再開されます。したがって、`allow_experimental_iceberg_compaction` を無効にするとテーブルのバックグラウンドコンパクションが停止し、有効にすると開始されます。上記以外の設定は変更できません。また、設定の変更を他の `ALTER` コマンドと同じクエリ内で組み合わせることもできません。`DataLakeCatalog` データベースのテーブルでは、設定の変更はサポートされていません。
+新しい値は以降のクエリから適用され、テーブル定義に保存されます。設定の変更中はテーブルのバックグラウンドジョブがいったん停止し、新しい設定で再開されます。したがって、`allow_experimental_iceberg_compaction` を無効にするとテーブルのバックグラウンドコンパクションが停止し、有効にすると開始されます。上記以外の設定は変更できません。また、設定の変更を他の `ALTER` コマンドと同じクエリ内で組み合わせることもできません。`DataLakeCatalog` データベースのテーブルには個別のテーブル定義がないため、これらのテーブル専用の設定は変更できません。`ALTER DATABASE ... MODIFY SETTING` で変更できるのは、データベースがすべてのテーブルに適用する設定のみです。詳しくは[テーブル設定](/ja/engines/database-engines/datalakecatalog#table-settings)を参照してください。
 
 ```sql
 ALTER TABLE example_table MODIFY SETTING iceberg_use_version_hint = 1;

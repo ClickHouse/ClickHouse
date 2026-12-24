@@ -12,30 +12,34 @@ import SettingsInfoBlock from "/snippets/pt-BR/components/SettingsInfoBlock/Sett
 
 Estas configurações são usadas para configurar o servidor ClickHouse e são geradas automaticamente a partir do código-fonte do ClickHouse.
 
-<div id="temporary_data_in_cache">
-  ## temporary_data_in_cache
-</div>
+## temporary_data_in_cache {#temporary_data_in_cache}
 
 <SettingsInfoBlock type="String" default_value="" changeable_without_restart="No" />
 
 Com esta opção, os dados temporários serão armazenados no cache do disco em questão.
-Nesta seção, você deve especificar o nome do disco com o tipo `cache`.
-Nesse caso, o cache e os dados temporários compartilharão o mesmo espaço, e o cache do disco poderá ser removido para criar espaço para os dados temporários.
+Nesta seção, especifique o nome do disco do tipo `cache`. O disco usado pelo cache deve ser um disco de armazenamento de objetos, por exemplo, `local_blob_storage`.
+Nesse caso, o cache e os dados temporários compartilharão o mesmo espaço, e os dados do cache de disco poderão ser removidos para liberar espaço para dados temporários.
 
 <Note>
-  Apenas uma opção pode ser usada para configurar o armazenamento de dados temporários: `tmp_path` ,`tmp_policy`, `temporary_data_in_cache`.
+  `tmp_path` não é usado se `temporary_data_in_cache` estiver definido.
 </Note>
+
+Se o cache não tiver espaço para os dados temporários de uma consulta, a consulta falhará com o erro `NOT_ENOUGH_SPACE`.
+Para evitar isso, defina também [`tmp_policy`](/pt-BR/reference/settings/server-settings/settings/tmp#tmp_policy), por exemplo, com um disco em armazenamento de objetos.
+Um arquivo temporário será então gravado no cache enquanto houver espaço tanto no cache quanto no sistema de arquivos que o abriga, e o restante do arquivo será gravado no volume da política.
+O espaço do cache destinado a dados temporários é limitado pelo `max_size` do cache. Por isso, [`min_free_disk_space_for_temporary_data`](/pt-BR/reference/settings/session-settings/min-free#min_free_disk_space_for_temporary_data) é verificado apenas no volume da política, quando uma parte do arquivo começa a ser gravada nesse volume.
+Os eventos de criação de perfil `ExternalProcessingFilesFallbackFromCache` e `ExternalProcessingCompressedBytesFallbackFromCache` mostram a quantidade de dados temporários que não coube no cache.
 
 **Exemplo**
 
-Tanto o cache de `local_disk` quanto os dados temporários serão armazenados em `/tiny_local_cache` no sistema de arquivos, gerenciado por `tiny_local_cache`.
+Tanto o cache de `local_disk` quanto os dados temporários serão armazenados em `/tiny_local_cache` no sistema de arquivos, sob o gerenciamento de `tiny_local_cache`.
 
 ```xml highlight={9-16,20}
 <clickhouse>
 <storage_configuration>
 <disks>
 <local_disk>
-<type>local</type>
+<type>local_blob_storage</type>
 <path>/local_disk/</path>
 </local_disk>
 
@@ -54,9 +58,51 @@ Tanto o cache de `local_disk` quanto os dados temporários serão armazenados em
 </clickhouse>
 ```
 
-<div id="temporary_data_in_distributed_cache">
-  ## temporary_data_in_distributed_cache
-</div>
+**Exemplo**
+
+Os dados temporários são armazenados no cache `tiny_local_cache`, e os que não cabem no cache são armazenados no armazenamento de objetos de `s3_tmp`.
+
+```xml highlight={16-21,24-32,35-36}
+<clickhouse>
+<storage_configuration>
+<disks>
+<local_disk>
+<type>local_blob_storage</type>
+<path>/local_disk/</path>
+</local_disk>
+
+<tiny_local_cache>
+<type>cache</type>
+<disk>local_disk</disk>
+<path>/tiny_local_cache/</path>
+<max_size>10G</max_size>
+</tiny_local_cache>
+
+<s3_tmp>
+<type>s3_plain</type>
+<endpoint>https://s3.eu-west-1.amazonaws.com/bucket/tmp/server1/</endpoint>
+<access_key_id>...</access_key_id>
+<secret_access_key>...</secret_access_key>
+</s3_tmp>
+</disks>
+
+<policies>
+<tmp_in_s3>
+<volumes>
+<main>
+<disk>s3_tmp</disk>
+</main>
+</volumes>
+</tmp_in_s3>
+</policies>
+</storage_configuration>
+
+<temporary_data_in_cache>tiny_local_cache</temporary_data_in_cache>
+<tmp_policy>tmp_in_s3</tmp_policy>
+</clickhouse>
+```
+
+## temporary_data_in_distributed_cache {#temporary_data_in_distributed_cache}
 
 <SettingsInfoBlock type="Bool" default_value="0" changeable_without_restart="No" />Armazena dados temporários em distributed cache.
 
