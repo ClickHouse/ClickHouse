@@ -1,0 +1,10 @@
+-- without SELECT
+ACCESS_DENIED
+-- without SELECT on a column
+ACCESS_DENIED
+-- with SELECT
+OK
+-- SELECT and ALTER DELETE
+OK
+src	[3]
+dst	[1,2]
