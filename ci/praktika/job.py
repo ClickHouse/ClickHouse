@@ -98,6 +98,14 @@ class Job:
 
         enable_gh_auth: bool = False
 
+        # Only for a dockerized job: also mount the host `gh` config (token
+        # included) into the container, so the job command can use `gh` from
+        # inside. The job command of a pull request runs fork code, so this
+        # hands that code the token; keep it off and do the token-using action
+        # (status/comment/upload) in a host pre/post-hook instead. Requires
+        # `enable_gh_auth` (which authenticates `gh` on the host).
+        mount_gh_auth_in_container: bool = False
+
         # If set, `GHAuth` mints this job's GitHub token by invoking this AWS
         # Lambda, overriding both `Workflow.Config.gh_auth_lambda_name` and the
         # global `Settings.GH_AUTH_LAMBDA_NAME`. Lets a single job opt into a
@@ -149,6 +157,12 @@ class Job:
                 f"pre-authenticating gh before the job starts; mint a token "
                 f"with an explicit GHAuth.auth(...) call after the untrusted "
                 f"phase instead"
+            )
+            # The container mount copies the host `gh` config into the
+            # container, so there must be a host `gh` config to copy.
+            assert self.enable_gh_auth or not self.mount_gh_auth_in_container, (
+                f"Job [{self.name}]: mount_gh_auth_in_container=True needs "
+                f"enable_gh_auth=True to authenticate gh on the host first"
             )
 
         def parametrize(self, *param_sets: "Job.ParamSet"):

@@ -418,6 +418,25 @@ assert not _JOBS_WITH_NETWORK, (
     f"{_JOBS_WITH_NETWORK}"
 )
 
+# A PR job's command runs fork PR code, so mounting the GitHub App token into its
+# container (mount_gh_auth_in_container) hands that token to the fork code. A job that
+# needs GitHub access must do the token-using action (status/comment/upload) in a host
+# pre/post-hook instead, and read any inputs it needs from `Info`. Only `Build profile
+# diff` still posts from inside its container (grandfathered); no new job may join it.
+_GH_AUTH_IN_CONTAINER_GRANDFATHERED = {
+    JobNames.BUILD_PROFILE_DIFF,
+}
+_JOBS_MOUNTING_GH_AUTH = [
+    job.name
+    for job in workflow.jobs
+    if job.mount_gh_auth_in_container
+    and job.name not in _GH_AUTH_IN_CONTAINER_GRANDFATHERED
+]
+assert not _JOBS_MOUNTING_GH_AUTH, (
+    f"PR jobs must not set mount_gh_auth_in_container; do the GitHub access in a host "
+    f"pre/post-hook and read inputs from Info instead: {_JOBS_MOUNTING_GH_AUTH}"
+)
+
 WORKFLOWS = [
     workflow,
 ]
