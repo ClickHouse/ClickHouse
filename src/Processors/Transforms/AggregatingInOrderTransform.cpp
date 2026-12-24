@@ -19,6 +19,12 @@ namespace DB
 namespace FailPoints
 {
 extern const char aggregating_in_order_transform_cancel_mid_loop[];
+extern const char aggregating_in_order_transform_throw_after_first_key_states[];
+}
+
+namespace ErrorCodes
+{
+extern const int FAULT_INJECTED;
 }
 
 AggregatingInOrderTransform::AggregatingInOrderTransform(
@@ -112,7 +118,6 @@ static Int64 getCurrentMemoryUsage()
 void AggregatingInOrderTransform::consume(Chunk chunk)
 {
     const Columns & columns = chunk.getColumns();
-    Int64 initial_memory_usage = getCurrentMemoryUsage();
 
     size_t rows = chunk.getNumRows();
     if (rows == 0)
@@ -151,12 +156,25 @@ void AggregatingInOrderTransform::consume(Chunk chunk)
             columns, aggregate_columns, materialized_columns, aggregate_function_instructions, nested_columns_holder);
     }
 
+    Aggregator::AggregateColumnsConstData aggregate_columns_data;
+    if (params->params.only_merge)
+    {
+        aggregate_columns_data.reserve(params->params.aggregates_size);
+        for (size_t i = 0; i < columns.size(); ++i)
+        {
+            if (!aggregates_mask[i])
+                continue;
+            aggregate_columns_data.push_back(typeid_cast<const ColumnAggregateFunction &>(*columns[i]).getData());
+        }
+    }
+
     size_t key_end = 0;
     size_t key_begin = 0;
 
-    /// Allocated before the states of the first key are created below, which nothing destroys if an exception is thrown
-    /// before the result columns own them.
     SortedKeyRuns key_runs(group_by_description.size());
+
+    /// After this call's scratch (the materialized input, the pointers into it and the key runs), which is freed when it returns.
+    Int64 initial_memory_usage = getCurrentMemoryUsage();
 
     /// If we don't have a block we create it and fill with first key
     if (!cur_block_size)
@@ -166,9 +184,16 @@ void AggregatingInOrderTransform::consume(Chunk chunk)
             res_key_columns[i] = res_header.safeGetByPosition(i).type->createColumn();
 
         if (group_by_key)
+        {
             params->aggregator.fillKeyColumnsWithSingleKey(key_columns, key_begin, res_key_columns);
+        }
         else
+        {
             params->aggregator.createStatesAndFillKeyColumnsWithSingleKey(variants, key_columns, key_begin, res_key_columns);
+            fiu_do_on(FailPoints::aggregating_in_order_transform_throw_after_first_key_states, {
+                throw Exception(ErrorCodes::FAULT_INJECTED, "Injected fault after the states of the first key were created");
+            });
+        }
 
         if (!group_by_key)
         {
@@ -182,18 +207,6 @@ void AggregatingInOrderTransform::consume(Chunk chunk)
     }
 
     Int64 current_memory_usage = 0;
-
-    Aggregator::AggregateColumnsConstData aggregate_columns_data;
-    if (params->params.only_merge)
-    {
-        aggregate_columns_data.reserve(params->params.aggregates_size);
-        for (size_t i = 0; i < columns.size(); ++i)
-        {
-            if (!aggregates_mask[i])
-                continue;
-            aggregate_columns_data.push_back(typeid_cast<const ColumnAggregateFunction &>(*columns[i]).getData());
-        }
-    }
 
     size_t interval_index = 0;
 

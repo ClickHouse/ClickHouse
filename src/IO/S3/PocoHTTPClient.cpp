@@ -17,7 +17,9 @@
 #include <Common/logger_useful.h>
 #include <Common/FailPoint.h>
 #include <Common/HTTPConnectionInfo.h>
+#include <Common/HTTPHeaderFilter.h>
 #include <Common/Stopwatch.h>
+#include <Common/StringUtils.h>
 #include <Common/Throttler.h>
 #include <Common/re2.h>
 #include <Common/Silk/FiberScheduler.h>
@@ -205,7 +207,7 @@ PocoHTTPClientConfiguration::PocoHTTPClientConfiguration(
     , s3_slow_all_threads_after_retryable_error(s3_slow_all_threads_after_retryable_error_)
     , enable_s3_requests_logging(enable_s3_requests_logging_)
     , group(group_)
-    , opt_disk_name(opt_disk_name_)
+    , opt_disk_name(std::move(opt_disk_name_))
     , request_throttler(request_throttler_)
     , s3_use_adaptive_timeouts(s3_use_adaptive_timeouts_)
     , error_report(error_report_)
@@ -314,6 +316,8 @@ PocoHTTPClient::PocoHTTPClient(const PocoHTTPClientConfiguration & client_config
     , publish_connection_info(client_configuration.publish_connection_info)
     , request_throttler(client_configuration.request_throttler)
     , extra_headers(client_configuration.extra_headers)
+    , http_header_filter(client_configuration.http_header_filter)
+    , headers_to_check(client_configuration.headers_to_check)
 {
 }
 
@@ -379,6 +383,9 @@ std::shared_ptr<Aws::Http::HttpResponse> PocoHTTPClient::MakeRequest(
 {
     try
     {
+        if (http_header_filter)
+            http_header_filter->checkHeaders(headers_to_check);
+
         auto response = Aws::MakeShared<PocoHTTPResponse>("PocoHTTPClient", request);
         makeRequestInternal(*request, response, readLimiter, writeLimiter);
         return response;
@@ -867,10 +874,17 @@ void PocoHTTPClient::makeRequestInternalImpl(
 
             /// GCS answers in its own spelling and the SDK parses only the `x-amz-` one, so add
             /// that alongside for the headers the request side renames. The original is kept too.
+            /// The marker of decompressive transcoding (see below) is set only by this client. The same name in
+            /// the user-defined metadata of an object must not reach the SDK, or it would be taken for the marker.
+            const String transcoding_marker_header = "x-amz-meta-" + String(DECOMPRESSIVE_TRANSCODING_METADATA_KEY);
             const auto add_response_header = [&](const std::string & name, const std::string & value)
             {
+                auto amz_name = translateHeaderNameFromGCS(name);
+                if (equalsCaseInsensitive(name, transcoding_marker_header)
+                    || (amz_name && equalsCaseInsensitive(*amz_name, transcoding_marker_header)))
+                    return;
                 response->AddHeader(Aws::String(name), Aws::String(value));
-                if (auto amz_name = translateHeaderNameFromGCS(name))
+                if (amz_name)
                     response->AddHeader(Aws::String(*amz_name), Aws::String(value));
             };
 
@@ -888,6 +902,19 @@ void PocoHTTPClient::makeRequestInternalImpl(
             {
                 for (const auto & [header_name, header_value] : poco_response)
                     add_response_header(header_name, header_value);
+            }
+
+            /// The SDK does not parse the headers of GCS decompressive transcoding, so pass the fact to
+            /// `getObjectInfo` in the user-defined metadata of the `HEAD` response.
+            if (request.GetMethod() == Aws::Http::HttpMethod::HTTP_HEAD
+                && isDecompressiveTranscodingResponse(
+                    poco_response.has("x-goog-stored-content-encoding")
+                        ? std::make_optional(poco_response.get("x-goog-stored-content-encoding"))
+                        : std::nullopt,
+                    poco_response.has("Content-Encoding"),
+                    poco_response.has("Content-Length")))
+            {
+                response->AddHeader(Aws::String(transcoding_marker_header), Aws::String("true"));
             }
 
             /// Request is successful but for some special requests we can have actual error message in body
