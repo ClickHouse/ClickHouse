@@ -1611,7 +1611,7 @@ The following [comparison operators](/reference/operators/index#comparison-opera
 | `a BETWEEN SYMMETRIC b AND c` | `(a >= b AND a <= c) OR (a >= c AND a <= b)` | Range check independent of endpoint order | `price BETWEEN SYMMETRIC 500 AND 100` |
 | `a NOT BETWEEN SYMMETRIC b AND c` | `(a < b OR a > c) AND (a < c OR a > b)` | Outside range check independent of endpoint order | `price NOT BETWEEN SYMMETRIC 500 AND 100` |
 
-When `SYMMETRIC` or `ASYMMETRIC` immediately follows `BETWEEN` or `NOT BETWEEN`, ClickHouse parses it as a range qualifier. To use a column with this name as the lower bound, quote the identifier, for example ``price BETWEEN `symmetric` AND 500``.
+When `SYMMETRIC` or `ASYMMETRIC` immediately follows `BETWEEN` or `NOT BETWEEN`, ClickHouse parses it as a range qualifier, unless an infix operator such as `AND`, `+`, `-`, `.` or `[` follows it: then it is a column name that starts the lower bound, so `price BETWEEN symmetric AND 500` keeps comparing `price` with the column `symmetric`. For the same reason, a negative lower bound after the qualifier must be put in parentheses: `price BETWEEN SYMMETRIC (-100) AND 500`.
 
 ## Pattern matching and conditional expressions {#pattern-matching-and-conditional-expressions}
 

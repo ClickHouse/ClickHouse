@@ -3800,6 +3800,36 @@ static bool isEscapeSupportingPredicate(std::string_view function_name)
         || function_name == "similarTo" || function_name == "notSimilarTo";
 }
 
+/// `SYMMETRIC` and `ASYMMETRIC` are not reserved words, so a column with such a name can be the lower
+/// bound of `BETWEEN`: `x BETWEEN symmetric AND y`. After `BETWEEN SYMMETRIC` (and the other qualified
+/// forms) has been matched, the word is read as a column instead of the qualifier when an infix operator
+/// or an explicit alias follows it, because then it is the start of the lower bound expression:
+/// `AND`, `+`, `-`, `.`, `[`, `AS` and so on. `pos` points to the token after the word.
+/// A negative lower bound after the qualifier has to be put into parentheses for the same reason:
+/// `x BETWEEN SYMMETRIC (-1) AND 1`, because `x BETWEEN symmetric - 1 AND y` keeps its meaning.
+static bool betweenQualifierIsColumnName(IParser::Pos pos)
+{
+    Expected expected;
+    if (ParserKeyword(Keyword::AS).checkWithoutMoving(pos, expected))
+        return true;
+
+    for (const auto & [lexeme, unused_operator] : ParserExpressionImpl::operators_table)
+    {
+        auto operator_pos = pos;
+        if (parseOperator(operator_pos, lexeme, expected))
+            return true;
+    }
+    return false;
+}
+
+static bool isQualifiedBetween(std::string_view lexeme)
+{
+    return lexeme == toStringView(Keyword::BETWEEN_SYMMETRIC)
+        || lexeme == toStringView(Keyword::BETWEEN_ASYMMETRIC)
+        || lexeme == toStringView(Keyword::NOT_BETWEEN_SYMMETRIC)
+        || lexeme == toStringView(Keyword::NOT_BETWEEN_ASYMMETRIC);
+}
+
 /// See the declaration for the ambiguity this resolves. The word is read as a column only when an
 /// operator follows it, because otherwise it is the clause keyword in front of a table expression and
 /// the subquery reading is the only one: `(FROM t)`, `(FROM numbers(10) |> LIMIT 1)`,
@@ -4309,7 +4339,15 @@ Action ParserExpressionImpl::tryParseOperator(Layers & layers, IParser::Pos & po
     for (; cur_op != operators_table.end(); ++cur_op)
     {
         if (parseOperator(pos, cur_op->first, expected))
+        {
+            /// The word after `BETWEEN` is a column name, so fall through to the plain `BETWEEN`.
+            if (isQualifiedBetween(cur_op->first) && betweenQualifierIsColumnName(pos))
+            {
+                pos = saved_pos;
+                continue;
+            }
             break;
+        }
     }
 
     if (cur_op == operators_table.end())
