@@ -51,6 +51,7 @@ namespace ErrorCodes
     extern const int ILLEGAL_COLUMN;
     extern const int DELTA_KERNEL_ERROR;
     extern const int DATALAKE_DATABASE_ERROR;
+    extern const int INCORRECT_DATA;
 }
 
 namespace FailPoints
@@ -701,6 +702,13 @@ ReadFromFormatInfo DeltaLakeMetadataDeltaKernel::prepareReadingFromFormat(
     auto readable_columns_with_subcolumns = read_columns_desc.get(GetColumnsOptions(GetColumnsOptions::All).withSubcolumns());
     auto readable_columns = read_columns_desc.get(GetColumnsOptions(GetColumnsOptions::All));
 
+    /// Unlike the read schema, the table schema contains partition columns, whose values are
+    /// stored in the data file paths rather than in the data files themselves.
+    /// Subcolumns are expanded because a name in storage can be a path into a Tuple
+    /// (`SELECT c1.c2.size0` asks for `c1.c2`), which the table schema itself does not list.
+    const auto table_columns_with_subcolumns = ColumnsDescription(delta_schema)
+        .get(GetColumnsOptions(GetColumnsOptions::All).withSubcolumns());
+
     /// We include partition columns in requested_columns (and not in format_header),
     /// because we will insert partition columns into chunk right after it is read from data file,
     /// so we want it to be verified that chunk contains all the requested columns.
@@ -713,6 +721,20 @@ ReadFromFormatInfo DeltaLakeMetadataDeltaKernel::prepareReadingFromFormat(
             storage_columns,
             delta_schema,
             log);
+
+        /// The columns of the change data feed (`_commit_version`, ...) are not in the table schema:
+        /// they are added by the schema transform of each data file, see above.
+        const auto name_in_storage = name_and_type.getNameInStorage();
+        const bool is_change_data_feed_column = change_data_feed_version_range.has_value()
+            && DeltaLake::TableChanges::isChangeDataFeedColumn(name_in_storage);
+
+        if (!is_change_data_feed_column && !table_columns_with_subcolumns.tryGetByName(name_in_storage))
+            throw Exception(
+                ErrorCodes::INCORRECT_DATA,
+                "Column {} is not present in the DeltaLake table schema. There are only columns: {}. "
+                "The column may have been renamed or dropped in the Delta table",
+                name_in_storage, fmt::join(delta_schema.getNames(), ", "));
+
         if (result_name_and_type.name != name_and_type.name)
             info.columns_read_under_other_names.insert(name_and_type.name);
         name_and_type = result_name_and_type;

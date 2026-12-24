@@ -25,21 +25,7 @@ Open Source and BYOC deployments use your ClickStack instance's built-in MCP end
 ### Prerequisites {#oss-prerequisites}
 
 - A running ClickStack instance (see [Deployment](/clickstack/deployment/oss) for setup options)
-- A **Personal API Access Key** — find yours in ClickStack UI under **Team Settings → API Keys → Personal API Access Key**
-
-<div className="ch-image-md">
-
-<Frame>
-
-![Personal API Access Key in Team Settings](/images/clickstack/api-key-personal.webp)
-
-</Frame>
-
-</div>
-
-<Note>
-The Personal API Access Key is different from the **Ingestion API Key** found in Team Settings, which is used to authenticate telemetry data sent to the OpenTelemetry collector.
-</Note>
+- A **Personal access key** from **Team settings → API keys**. For a shared client on ClickStack Open Source, you can instead [create an organization API key](/clickstack/api-reference#create-organization-api-key) with **MCP server** access.
 
 ### Endpoint {#oss-endpoint}
 
@@ -53,7 +39,7 @@ The MCP server uses the **Streamable HTTP** transport with **Bearer token** auth
 
 ### Connecting an MCP client {#oss-connecting-a-client}
 
-Replace `<YOUR_CLICKSTACK_URL>` with your instance URL (for example, `http://localhost:8080`) and `<YOUR_API_KEY>` with your Personal API Access Key.
+Replace `<YOUR_CLICKSTACK_URL>` with your instance URL (for example, `http://localhost:8080`) and `<YOUR_API_KEY>` with your personal or organization API key.
 
 <Tabs>
 <Tab title="Claude Code">
@@ -174,7 +160,8 @@ Use the team listing tool from your MCP client to discover which teams you have 
 ## Troubleshooting {#troubleshooting}
 
 <Accordion title="I'm getting a 403 authentication error">
-- Verify that you're using the **Personal API Access Key** (not the Ingestion API Key).
+- If you're using an organization API key, check that it allows **MCP server** access. A key limited to **External API** returns `403` on MCP requests.
+- Use a personal or organization API key, not the ingestion API key.
 - Confirm the key is included as a `Bearer` token in the `Authorization` header.
 - Check that your ClickStack instance is running and reachable at the URL you configured.
 </Accordion>
