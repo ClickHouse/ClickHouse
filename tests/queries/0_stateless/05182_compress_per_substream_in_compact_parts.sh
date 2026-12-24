@@ -31,7 +31,8 @@ read_bytes()
 {
     local comment="${CLICKHOUSE_DATABASE}_$1_$3"
     # Read on this node: another parallel replica's ProfileEvents never reach the initiator's query_log row.
-    $CLICKHOUSE_CLIENT -q "SELECT $2 FROM $1 FORMAT Null SETTINGS log_comment = '$comment', enable_parallel_replicas = 0"
+    # No data cache: a concurrent query reading this table could fill one, and a hit decompresses nothing.
+    $CLICKHOUSE_CLIENT -q "SELECT $2 FROM $1 FORMAT Null SETTINGS log_comment = '$comment', enable_parallel_replicas = 0, use_uncompressed_cache = 0, use_columns_cache = 0"
     $CLICKHOUSE_CLIENT -q "SYSTEM FLUSH LOGS query_log"
     $CLICKHOUSE_CLIENT -q "
     SELECT ProfileEvents['CompressedReadBufferBytes'] FROM system.query_log
@@ -65,7 +66,9 @@ create_and_fill percol0_on "$BIG_COLUMNS" 1 65536 "$BIG_ROW" 0
 create_and_fill percol0_off "$BIG_COLUMNS" 0 65536 "$BIG_ROW" 0
 p_on=$(read_bytes percol0_on "sum(length(t.small))" percol0_on)
 p_off=$(read_bytes percol0_off "sum(length(t.small))" percol0_off)
-[ "$p_on" -eq "$p_off" ] && echo "per_column_optout OK" || echo "per_column_optout FAIL (on=$p_on off=$p_off)"
+# Within 1%: a read finds the marks in the mark cache when another query has read the table, then decompresses no marks file.
+[ $((p_on * 100)) -ge $((p_off * 99)) ] && [ $((p_off * 100)) -ge $((p_on * 99)) ] && echo "per_column_optout OK" \
+    || echo "per_column_optout FAIL (on=$p_on off=$p_off)"
 
 # Many small substreams must keep sharing a block: cutting at every boundary (min_compress_block_size = 1)
 # makes the same read touch a much smaller block and costs storage.

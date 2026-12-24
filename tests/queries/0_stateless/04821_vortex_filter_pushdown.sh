@@ -22,6 +22,7 @@ $CLICKHOUSE_LOCAL -q "
     FORMAT Vortex" > "$DATA_FILE"
 
 # A wide payload column nobody selects: if the predicate reaches the scan, its bytes stay unread.
+# The condition stays in WHERE: PREWHERE is applied by the reader with or without the pushdown.
 PUSHDOWN_DATA_FILE=$CUR_DIR/pushdown_$CLICKHOUSE_TEST_UNIQUE_NAME.vortex
 $CLICKHOUSE_LOCAL -q "
     SELECT
@@ -39,7 +40,7 @@ get_read_bytes() {
         SELECT sum(length(payload))
         FROM file('$PUSHDOWN_DATA_FILE', 'Vortex')
         WHERE $predicate
-        SETTINGS input_format_vortex_filter_push_down = $push_down
+        SETTINGS input_format_vortex_filter_push_down = $push_down, optimize_move_to_prewhere = 0
         FORMAT JSON" | jq -r '.statistics.bytes_read'
 }
 
