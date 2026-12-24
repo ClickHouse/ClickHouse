@@ -51,11 +51,13 @@ ${client} --query "
     CREATE TABLE t_engine (x UInt64) ENGINE = S3(${nc_s3});
     CREATE TABLE t_function AS s3(${nc_s3}, structure = 'x UInt64');
     CREATE TABLE t_lazy AS s3(${nc_s3});
+    CREATE TABLE t_columns (x Nullable(UInt64)) AS s3(${nc_s3}, structure = 'x UInt64');
     CREATE TABLE t_azure (x UInt64) ENGINE = AzureBlobStorage(${nc_az});
     SELECT 'created', * FROM t_engine ORDER BY ALL;
     SELECT 'created', * FROM t_function ORDER BY ALL;
     SELECT 'created', * FROM t_azure ORDER BY ALL;
     SELECT 'created', * FROM t_lazy ORDER BY ALL;
+    SELECT 'created', * FROM t_columns ORDER BY ALL;
 "
 
 echo "-- S3: the object is missing when the table is loaded"
@@ -73,6 +75,10 @@ ${client} --query "DETACH TABLE t_lazy"
 ${client} --query "ATTACH TABLE t_lazy"
 check_loaded t_lazy
 expect_error "SELECT * FROM t_lazy"
+${client} --query "DETACH TABLE t_columns"
+${client} --query "ATTACH TABLE t_columns"
+check_loaded t_columns
+expect_error "SELECT * FROM t_columns"
 
 echo "-- S3: a definition the user writes is refused"
 expect_error "CREATE TABLE t_fresh (x UInt64) ENGINE = S3(${nc_s3})"
@@ -81,6 +87,7 @@ expect_error "ATTACH TABLE t_fresh UUID '$(${client} --query "SELECT generateUUI
 echo "-- S3: the object exists now"
 ${client} --query "INSERT INTO FUNCTION s3('${s3}/later', 'test', 'testtest', 'TSV', 'x UInt64') VALUES (3), (4)"
 ${client} --query "SELECT 't_lazy', * FROM t_lazy ORDER BY ALL"
+${client} --query "SELECT 't_columns', * FROM t_columns ORDER BY ALL"
 for table in t_engine t_function; do
     expect_error "SELECT * FROM ${table}" "run DETACH TABLE"
     expect_error "INSERT INTO ${table} VALUES (5)" "run DETACH TABLE"
@@ -115,6 +122,7 @@ ${client} --query "
     DROP TABLE t_engine;
     DROP TABLE t_function;
     DROP TABLE t_lazy;
+    DROP TABLE t_columns;
     DROP TABLE t_azure;
     DROP NAMED COLLECTION ${nc_s3};
     DROP NAMED COLLECTION ${nc_az};

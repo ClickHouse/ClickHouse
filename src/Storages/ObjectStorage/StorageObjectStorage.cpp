@@ -247,9 +247,8 @@ StorageObjectStorage::StorageObjectStorage(
         && (!columns_in_table_or_function_definition.empty() || columnless_catalog_create);
 
     const bool is_stored_definition = configuration->is_replayed_definition || configuration->arguments_from_stored_definition;
-    /// A stored table function without `structure` is built on first use by `StorageTableFunctionProxy`, which retries a failed build.
-    const bool may_keep_format_unresolved = configuration->is_replayed_definition
-        || (configuration->arguments_from_stored_definition && configuration->structure != "auto");
+    /// A stored table function built on first use by `StorageTableFunctionProxy` keeps throwing: the proxy retries a failed build.
+    const bool may_keep_format_unresolved = configuration->is_replayed_definition || configuration->built_at_load;
     const bool need_resolve_columns_or_format = columns_in_table_or_function_definition.empty() || (configuration->format == "auto");
     const bool need_resolve_sample_path = context->getSettingsRef()[Setting::use_hive_partitioning]
         && !configuration->partition_strategy
@@ -846,6 +845,10 @@ std::optional<UInt64> StorageObjectStorage::totalBytes(ContextPtr query_context)
 StoragePtr StorageObjectStorage::getStorageForParallelReplicasRead(const StorageSnapshotPtr & storage_snapshot, const ContextPtr & context) const
 {
     if (!has_cluster_variant || is_table_function || distributed_processing)
+        return nullptr;
+
+    /// The table's own `read` reports why its format is unresolved.
+    if (format_unresolved)
         return nullptr;
 
     if (context->getClientInfo().query_kind == ClientInfo::QueryKind::SECONDARY_QUERY)

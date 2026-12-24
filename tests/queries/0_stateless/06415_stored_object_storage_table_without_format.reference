@@ -6,6 +6,8 @@ created	1
 created	2
 created	1
 created	2
+created	1
+created	2
 -- S3: the object is missing when the table is loaded
 t_engine	1
 (S3_ERROR)
@@ -19,12 +21,16 @@ t_function	1
 (S3_ERROR)
 t_lazy	1
 (S3_ERROR)
+t_columns	1
+(S3_ERROR)
 -- S3: a definition the user writes is refused
 (S3_ERROR)
 (S3_ERROR)
 -- S3: the object exists now
 t_lazy	3
 t_lazy	4
+t_columns	3
+t_columns	4
 (CANNOT_DETECT_FORMAT)
 run DETACH TABLE
 (CANNOT_DETECT_FORMAT)

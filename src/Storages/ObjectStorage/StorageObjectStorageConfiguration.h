@@ -479,6 +479,10 @@ public:
     /// the load. Unlike `is_replayed_definition`, it exempts no other check.
     bool arguments_from_stored_definition = false;
 
+    /// Set by the table function when it builds the storage of a stored definition when the table is loaded, not on first use by
+    /// `StorageTableFunctionProxy` (see `ITableFunction::execute`): only such a storage loads with its format unresolved.
+    bool built_at_load = false;
+
     /// Set by `initialize` to the named collection the arguments come from.
     String named_collection_name;
     /// The named collection, with the overrides of the engine arguments.
