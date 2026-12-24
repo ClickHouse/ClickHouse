@@ -7,7 +7,13 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 DIR="${CLICKHOUSE_TMP}/${CLICKHOUSE_TEST_UNIQUE_NAME}_$$"
 mkdir -p "$DIR"
-trap 'rm -rf "$DIR"' EXIT
+SERVER_PID=""
+function cleanup()
+{
+    [ -n "$SERVER_PID" ] && { kill "$SERVER_PID"; wait "$SERVER_PID"; } 2>/dev/null
+    rm -rf "$DIR"
+}
+trap cleanup EXIT
 
 # Trust exactly the self-signed certificate (CN=localhost) the server presents. The strict mode turns off the
 # loopback exemption, so every connection below is accepted only by a certificate name match.
@@ -51,3 +57,37 @@ function probe()
 probe --tls-sni-override a.b.localhost --log-level=trace -q "$SNI_QUERY" | grep -o -e '^a\.b\.localhost$' -e 'Reusing the connection'
 # Without the server name on the reused socket, the certificate for the host would be accepted.
 probe --tls-sni-override a.b.example.com -q "SELECT 1" | grep -o -m1 'server name a.b.example.com'
+
+# A TLS endpoint of the test's own, with a certificate that names neither `localhost` nor the server names below.
+openssl req -x509 -newkey rsa:2048 -nodes -keyout "$DIR/other.key" -out "$DIR/other.crt" -days 1 \
+    -subj "/CN=other.test" -addext "subjectAltName=DNS:other.test,DNS:0" 2>/dev/null >/dev/null
+openssl s_server -accept 0 -cert "$DIR/other.crt" -key "$DIR/other.key" -www > "$DIR/s_server.log" 2>&1 &
+SERVER_PID=$!
+for _ in {1..40}; do
+    PORT=$(grep -oE 'ACCEPT .*:[0-9]+' "$DIR/s_server.log" | grep -oE '[0-9]+$' | head -1)
+    [ -n "$PORT" ] && break
+    sleep 0.5
+done
+
+cat > "$DIR/other.xml" <<XML
+<clickhouse>
+    <openSSL>
+        <client>
+            <caConfig>$DIR/other.crt</caConfig>
+            <loadDefaultCAFile>false</loadDefaultCAFile>
+            <verificationMode>strict</verificationMode>
+        </client>
+    </openSSL>
+</clickhouse>
+XML
+
+function other()
+{
+    ${CLICKHOUSE_CLIENT_BINARY} --config-file="$DIR/other.xml" --port "$PORT" --secure --connect_timeout 5 --handshake_timeout_ms 5000 --receive_timeout 5 --send_timeout 5 "$@" -q "SELECT 1" 2>&1 \
+        | grep -o -m1 'Unacceptable certificate from [^:]*'
+}
+
+# The server name is under the host, but the certificate names neither of them.
+other --host localhost --tls-sni-override a.localhost
+# `0` is the IP address 0.0.0.0, which has no names under it, although the certificate names `0`.
+other --host 0 --tls-sni-override x.0
