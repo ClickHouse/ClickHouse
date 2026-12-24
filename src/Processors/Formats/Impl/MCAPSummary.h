@@ -76,6 +76,9 @@ struct MCAPSummary
 /// Returns the input if it supports seek and has a known size, which goes to `file_size`.
 SeekableReadBuffer * tryGetSeekableMCAPInput(ReadBuffer & in, const FormatSettings & format_settings, size_t & file_size);
 
+/// Makes `in` read from `begin` and, for a remote storage, request nothing after `end`.
+void seekToMCAPRange(SeekableReadBuffer & in, UInt64 begin, UInt64 end);
+
 /// Reads the Footer record and the summary section. It usually takes one read of the end of the file.
 /// The Chunk Index records are most of the summary section of a long recording. Without `with_chunk_indexes`
 /// they are not read from the storage, if the file has the offsets of the groups of its summary section.

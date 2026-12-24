@@ -423,6 +423,7 @@ struct FormatSettings : FormatSettingsEnums
 
     struct MCAP
     {
+        String topic;
         UInt64 max_block_size = DEFAULT_BLOCK_SIZE;
         size_t prefer_block_bytes = DEFAULT_BLOCK_SIZE * 256;
         bool verify_checksums = true;

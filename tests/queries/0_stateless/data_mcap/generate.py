@@ -72,6 +72,8 @@ write("attachments.mcap", chunk_size=256, compression=CompressionType.ZSTD, atta
 
 write("empty.mcap", messages=0)
 write("large_messages.mcap", messages=0, large_messages=20, chunk_size=1 << 20, compression=CompressionType.ZSTD)
+# 80 chunks of 1 MiB, which several threads read. The file itself is small, because the messages compress well.
+write("many_chunks.mcap", messages=0, large_messages=1280, chunk_size=1 << 20, compression=CompressionType.ZSTD)
 
 # The writer of rosbag2 counts in the statistics only the schemas and the channels that have messages.
 write("unused_channel.mcap", chunk_size=256, compression=CompressionType.ZSTD, unused_channel=True)
@@ -127,7 +129,7 @@ struct.pack_into("<I", data, len(data) - 12, zlib.crc32(data[summary_start : len
 
 
 # The files for the `message` column. They need the reference encoders: pip install mcap-ros2-support mcap-protobuf-support
-from google.protobuf import descriptor_pb2, descriptor_pool, message_factory
+from google.protobuf import descriptor_pb2, descriptor_pool, message_factory, timestamp_pb2
 from mcap_protobuf.writer import Writer as ProtobufWriter
 from mcap_ros2.writer import Writer as ROS2Writer
 
@@ -242,6 +244,46 @@ with open(out / "other_encodings.mcap", "wb") as f:
         writer.add_message(writer.register_channel(topic, encoding, schema), START + i, data, START + i, 0)
     writer.finish()
 
+# JSON messages for the columns that are made by the schema of a topic.
+STATE_SCHEMA = {
+    "type": "object",
+    "definitions": {"point": {"type": "object", "properties": {"x": {"type": "number"}, "y": {"type": "number"}}, "required": ["x", "y"]}},
+    "properties": {
+        "id": {"type": "integer"},
+        "name": {"type": "string"},
+        "active": {"type": "boolean"},
+        "speed": {"type": ["number", "null"]},
+        "position": {"$ref": "#/definitions/point"},
+        "target": {"$ref": "#/definitions/point"},
+        "path": {"type": "array", "items": {"$ref": "#/definitions/point"}},
+        "tags": {"type": "array", "items": {"type": "string"}},
+        "extra": {"type": "object"},
+        "limit.max": {"type": "number"},
+    },
+    "required": ["id", "name", "active", "position", "path", "tags"],
+}
+
+with open(out / "typed_json.mcap", "wb") as f:
+    writer = Writer(f)
+    writer.start(profile="", library="clickhouse-test")
+    state = writer.register_channel("/state", "json", writer.register_schema("State", "jsonschema", json.dumps(STATE_SCHEMA).encode()))
+    # The other topic has a part of the fields and no schema.
+    short = writer.register_channel("/short", "json", 0)
+    # Two channels of one topic with different schemas.
+    first = writer.register_channel("/mixed", "json", writer.register_schema("A", "jsonschema", IMU_SCHEMA))
+    second = writer.register_channel("/mixed", "cdr", writer.register_schema("geometry_msgs/msg/Point", "ros2msg", POINT_SCHEMA))
+    states = [
+        {"id": 1, "name": "one", "active": True, "speed": 1.5, "position": {"x": 1, "y": 2.5}, "target": {"x": 3, "y": 4},
+         "path": [{"x": 0, "y": 0}, {"x": 0.5, "y": -1}], "tags": ["a", "b"], "extra": {"k": [1, None]}, "limit.max": 10},
+        {"id": 2, "name": "two", "active": False, "speed": None, "position": {"y": 7, "x": 6, "z": 8}, "path": [], "tags": []},
+    ]
+    for i, message in enumerate(states):
+        writer.add_message(state, START + 10 * i, json.dumps(message).encode(), START, i)
+        writer.add_message(short, START + 10 * i + 1, json.dumps({"id": 10 + i, "position": {"x": 0.25}}).encode(), START, i)
+    writer.add_message(first, START + 30, b'{"x": 1, "y": 2}', START, 0)
+    writer.add_message(second, START + 31, b"\x00\x01\x00\x00" + struct.pack("<3d", 3, 4, 5), START, 0)
+    writer.finish()
+
 # The message ends in the middle of a value.
 with open(out / "damaged_message.mcap", "wb") as f:
     writer = Writer(f)
@@ -312,6 +354,63 @@ with open(out / "protobuf.mcap", "wb") as f:
         elif i == 2:
             message.code = 5
         writer.write_message("/sample", message, log_time=START + i * 1_000_000, publish_time=START + i * 1_000_000, sequence=i)
+    writer.finish()
+
+# Protobuf messages for the columns that are made by the schema of a topic: times, messages that can be absent, a type inside of itself.
+proto = descriptor_pb2.FileDescriptorProto(name="test/typed.proto", package="typed", syntax="proto3", dependency=["google/protobuf/timestamp.proto"])
+level = proto.enum_type.add(name="Level")
+level.value.add(name="LOW", number=0)
+level.value.add(name="HIGH", number=1)
+pose = proto.message_type.add(name="Pose")
+add_field(pose, "x", 1, F.TYPE_DOUBLE)
+add_field(pose, "level", 2, F.TYPE_ENUM, type_name=".typed.Level")
+node = proto.message_type.add(name="Node")
+add_field(node, "name", 1, F.TYPE_STRING)
+add_field(node, "child", 2, F.TYPE_MESSAGE, type_name=".typed.Node")
+state = proto.message_type.add(name="State")
+add_field(state, "stamp", 1, F.TYPE_MESSAGE, type_name=".google.protobuf.Timestamp")
+add_field(state, "times", 2, F.TYPE_MESSAGE, F.LABEL_REPEATED, ".google.protobuf.Timestamp")
+add_field(state, "id", 3, F.TYPE_INT32)
+add_field(state, "note", 4, F.TYPE_STRING, proto3_optional=True, oneof_index=0)
+add_field(state, "level", 5, F.TYPE_ENUM, type_name=".typed.Level")
+add_field(state, "pose", 6, F.TYPE_MESSAGE, type_name=".typed.Pose")
+add_field(state, "poses", 7, F.TYPE_MESSAGE, F.LABEL_REPEATED, ".typed.Pose")
+add_field(state, "named", 8, F.TYPE_MESSAGE, F.LABEL_REPEATED, ".typed.State.NamedEntry")
+add_field(state, "node", 9, F.TYPE_MESSAGE, type_name=".typed.Node")
+add_field(state, "raw", 10, F.TYPE_BYTES)
+state.oneof_decl.add(name="_note")
+entry = state.nested_type.add(name="NamedEntry")
+entry.options.map_entry = True
+add_field(entry, "key", 1, F.TYPE_STRING)
+add_field(entry, "value", 2, F.TYPE_MESSAGE, type_name=".typed.Pose")
+
+timestamp = descriptor_pb2.FileDescriptorProto()
+timestamp_pb2.DESCRIPTOR.CopyToProto(timestamp)
+pool = descriptor_pool.DescriptorPool()
+pool.Add(timestamp)
+pool.Add(proto)
+State = message_factory.GetMessageClass(pool.FindMessageTypeByName("typed.State"))
+full = State(id=1, note="", level=1, raw=b"\x00\xff")
+full.stamp.seconds = START // 10**9
+full.stamp.nanos = 5
+full.times.add(seconds=1)
+full.times.add(nanos=7)
+full.pose.level = 1
+full.poses.add(x=0.5)
+full.poses.add(x=1.5, level=1)
+full.named["a"].x = 2.5
+full.node.name = "root"
+full.node.child.name = "leaf"
+# The schema does not name this value of the enum.
+unknown = State.FromString(State(id=3).SerializeToString() + b"\x28\x09")
+
+with open(out / "typed_protobuf.mcap", "wb") as f:
+    writer = Writer(f)
+    writer.start(profile="", library="clickhouse-test")
+    schema = writer.register_schema("typed.State", "protobuf", descriptor_pb2.FileDescriptorSet(file=[timestamp, proto]).SerializeToString())
+    channel = writer.register_channel("/state", "protobuf", schema)
+    for i, message in enumerate([full, State(id=2), unknown]):
+        writer.add_message(channel, START + i, message.SerializeToString(deterministic=True), START + i, i)
     writer.finish()
 
 # A chain of message types through maps. The message is empty.

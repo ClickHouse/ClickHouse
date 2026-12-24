@@ -47,9 +47,19 @@ because the tests do not have that library.
 - `other_encodings.mcap` — one message in each of the channels that the format
   does not decode (`wstring`, `ros2idl`, XCDR2, ROS 1, a JSON array), a CDR
   message in big endian and a JSON object.
+- `typed_json.mcap` — JSON messages for the columns that are made by the schema
+  of a topic. The JSON Schema of `/state` has references, required fields and a
+  field that can be null. `/short` has a part of these fields and no schema.
+  `/mixed` has two channels with different schemas.
+- `typed_protobuf.mcap` — three Protobuf messages for the same: with all the
+  fields, with one field, and with an enum number that the schema does not name.
+  The type has times, messages that can be absent, a map and a message type
+  inside of itself.
 - `damaged_message.mcap` — a CDR message that ends in the middle of a value.
 - `empty.mcap` — the channels and no messages.
 - `large_messages.mcap` — 20 messages of 64 KiB each.
+- `many_chunks.mcap` — 1280 messages of 64 KiB each in 80 chunks of 1 MiB, so
+  that several threads read the file. The messages compress to 72 KB.
 - `bad_crc.mcap` — `uncompressed.mcap` with one byte of a message changed, so
   the checksum of its chunk does not match.
 - `bad_summary_offset.mcap` — `uncompressed.mcap` whose Summary Offset record

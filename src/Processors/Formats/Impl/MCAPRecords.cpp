@@ -83,12 +83,9 @@ bool tryReadMCAPMagic(ReadBuffer & in, std::string_view place)
     return true;
 }
 
-MCAPRecordHeader parseMCAPRecordHeader(std::string_view bytes)
+void throwZeroMCAPOpcode()
 {
-    chassert(bytes.size() == mcap_record_header_size);
-    if (bytes[0] == 0)
-        throw Exception(ErrorCodes::INCORRECT_DATA, "MCAP record has the opcode 0, which is not valid");
-    return {static_cast<MCAPOpcode>(bytes[0]), unalignedLoadLittleEndian<UInt64>(bytes.data() + sizeof(UInt8))};
+    throw Exception(ErrorCodes::INCORRECT_DATA, "MCAP record has the opcode 0, which is not valid");
 }
 
 MCAPRecordHeader readMCAPRecordHeader(ReadBuffer & in)

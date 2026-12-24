@@ -4,7 +4,7 @@ log_time	DateTime64(9)
 publish_time	DateTime64(9)
 sequence	UInt32
 data	String
-message	JSON
+message	Nullable(JSON)
 message_omitted_paths	Array(String)
 message_encoding	LowCardinality(String)
 schema_name	LowCardinality(String)
@@ -110,9 +110,9 @@ example	2	1	010203	Example	{'foo':'bar'}
 THERE_IS_NO_COLUMN
 CHECKSUM_DOESNT_MATCH
 30
-CANNOT_READ_ALL_DATA
-CANNOT_READ_ALL_DATA
-CANNOT_READ_ALL_DATA
-CANNOT_READ_ALL_DATA
+INCORRECT_DATA
+INCORRECT_DATA
+INCORRECT_DATA
+INCORRECT_DATA
 INCORRECT_DATA
 INCORRECT_DATA

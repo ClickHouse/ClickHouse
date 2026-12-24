@@ -148,8 +148,7 @@ void readRecords(ReadBuffer & in, UInt64 size, UInt32 opcodes, AddRecord && add_
 /// The summary of a file that ends before its Footer record. Such a file still starts as an MCAP file.
 MCAPSummary readTruncatedMCAPSummary(SeekableReadBuffer & in, size_t file_size)
 {
-    in.setReadUntilPosition(std::min(file_size, mcap_magic.size()));
-    in.seek(0, SEEK_SET);
+    seekToMCAPRange(in, 0, std::min(file_size, mcap_magic.size()));
     readMCAPMagic(in, "start");
     in.setReadUntilEnd();
 
@@ -172,6 +171,14 @@ SeekableReadBuffer * tryGetSeekableMCAPInput(ReadBuffer & in, const FormatSettin
 
     file_size = *size;
     return seekable;
+}
+
+void seekToMCAPRange(SeekableReadBuffer & in, UInt64 begin, UInt64 end)
+{
+    /// The input can be after `end`, and then a new end of the reads is an error before the seek.
+    in.setReadUntilEnd();
+    in.seek(begin, SEEK_SET);
+    in.setReadUntilPosition(end);
 }
 
 MCAPSummary readMCAPSummary(SeekableReadBuffer & in, size_t file_size, bool with_chunk_indexes, bool allow_truncated_file)
@@ -227,8 +234,7 @@ MCAPSummary readMCAPSummary(SeekableReadBuffer & in, size_t file_size, bool with
                 return;
             }
 
-            in.setReadUntilPosition(offset + size);
-            in.seek(offset, SEEK_SET);
+            seekToMCAPRange(in, offset, offset + size);
             readRecords(in, size, opcodes, add_record);
         };
 

@@ -52,7 +52,7 @@ value	['Float64']
 /json_object	json		 {"a": {"b": [1, 2]}, "c": "d"}
 === the structure of the format has the column ===
 data	String
-message	JSON
+message	Nullable(JSON)
 topic:                 /text
 message:               {
 schema_name:           std_msgs/msg/String

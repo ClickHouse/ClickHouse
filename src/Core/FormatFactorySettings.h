@@ -445,10 +445,14 @@ The maximum number of packets (rows) in one block produced by the `PCAP` input f
 The `PCAP` input format stops filling a block once the packet bytes it stores reach this amount, even if the block has fewer than `input_format_pcap_max_block_size` rows. The count includes the captured bytes of every packet when the `raw` column is read and the payload bytes copied into the `payload` column when it is read, so it bounds the string data of one block for captures with large packets. Reads of other columns only are not limited by bytes. 0 means no byte limit.
 )", 0, \
         {"26.12", DEFAULT_BLOCK_SIZE * 256, DEFAULT_BLOCK_SIZE * 256, "New setting: the `PCAP` input format stops filling a block once the packet bytes it stores (`raw` and the copied `payload`) reach this amount."}) \
-    DECLARE(UInt64, input_format_mcap_prefer_block_bytes, DEFAULT_BLOCK_SIZE * 256, R"(
-The `MCAP` input format stops filling a block once the bytes of its rows reach this amount, even if the block has fewer than `input_format_mcap_max_block_size` rows. The count has the bytes of the `data` column and of the channel and schema columns whose type is not `LowCardinality`, because such a column stores the value of the channel in every row. 0 means no byte limit.
+    DECLARE(String, input_format_mcap_topic, "", R"(
+The `MCAP` input format reads only the messages of this topic. The schema inference then takes the type of the `message` column from the schema of the topic, so the fields of the messages have their own types instead of the type `JSON`. An empty string means all the topics.
 )", 0, \
-        {"27.1", DEFAULT_BLOCK_SIZE * 256, DEFAULT_BLOCK_SIZE * 256, "New setting: the `MCAP` input format stops filling a block once the bytes of its rows reach this amount."}) \
+        {"27.1", "", "", "New setting: the topic whose messages the `MCAP` input format reads."}) \
+    DECLARE(UInt64, input_format_mcap_prefer_block_bytes, DEFAULT_BLOCK_SIZE * 256, R"(
+The `MCAP` input format stops filling a block once its messages have this many bytes, even if the block has fewer than `input_format_mcap_max_block_size` rows. The bytes of a message count for each of the columns that are made from it, and four times for its text as JSON. The columns of a channel whose type is not `LowCardinality` count too, because such a column stores the value of the channel in every row. 0 means no byte limit.
+)", 0, \
+        {"27.1", DEFAULT_BLOCK_SIZE * 256, DEFAULT_BLOCK_SIZE * 256, "New setting: the `MCAP` input format stops filling a block once its messages have this many bytes."}) \
     DECLARE(Bool, input_format_mcap_verify_checksums, true, R"(
 Verify the checksums of chunks when reading `MCAP` files.
 )", 0, \
@@ -462,9 +466,9 @@ When reading `MCAP` files, use the `WHERE` condition to read less: skip the chun
 )", 0, \
         {"27.1", true, true, "New setting: skip the chunks and the messages of an `MCAP` file that cannot match the `WHERE` condition."}) \
     DECLARE(Bool, input_format_mcap_use_message_index, true, R"(
-When a query needs only the `log_time` column and the columns of a channel from local `MCAP` files, read the message indexes of a file instead of its chunks, if the file has them for all its messages and they take fewer bytes than the chunks. The chunks are then not read and not decompressed, and the rows are the same. A file in a remote storage is read by its chunks.
+When a query needs only the `log_time` column and the columns of a channel, read the message indexes of an `MCAP` file instead of its chunks, if the file has them for all its messages and it is less work. The chunks are then not read and not decompressed, and the rows are the same.
 )", 0, \
-        {"27.1", true, true, "New setting: read the message indexes of a local `MCAP` file instead of its chunks when a query needs only the time and the channel of the messages."}) \
+        {"27.1", true, true, "New setting: read the message indexes of an `MCAP` file instead of its chunks when a query needs only the time and the channel of the messages."}) \
     DECLARE(Bool, input_format_mcap_allow_truncated_file, false, R"(
 Read an `MCAP` file that ends before its Footer record, such as the recording of a process that was stopped. The `MCAP` input format returns the messages before the place where the file ends, without the messages of a chunk that is not whole. The `MCAPMetadata` input format returns `NULL` for the counts and the times of such a file. Without the setting such a file gives an exception.
 )", 0, \

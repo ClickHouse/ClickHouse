@@ -118,8 +118,29 @@ private:
 MCAPSchema readMCAPSchema(std::string_view record);
 MCAPChannel readMCAPChannel(std::string_view record);
 
+[[noreturn]] void throwZeroMCAPOpcode();
+
+inline MCAPRecordHeader parseMCAPRecordHeader(std::string_view bytes)
+{
+    chassert(bytes.size() == mcap_record_header_size);
+    if (bytes[0] == 0) [[unlikely]]
+        throwZeroMCAPOpcode();
+    return {static_cast<MCAPOpcode>(bytes[0]), unalignedLoadLittleEndian<UInt64>(bytes.data() + sizeof(UInt8))};
+}
+
+/// Calls `f` with the opcode and the content of each record. `name` is what holds the records, for the messages of exceptions.
+template <typename F>
+void forEachMCAPRecord(std::string_view records, std::string_view name, F && f)
+{
+    MCAPRecordFields fields(records, name);
+    while (!fields.empty())
+    {
+        const MCAPRecordHeader header = parseMCAPRecordHeader(fields.take(mcap_record_header_size));
+        f(header.opcode, fields.take(header.size));
+    }
+}
+
 void readMCAPMagic(ReadBuffer & in, std::string_view place);
-MCAPRecordHeader parseMCAPRecordHeader(std::string_view bytes);
 MCAPRecordHeader readMCAPRecordHeader(ReadBuffer & in);
 void skipMCAPRecord(ReadBuffer & in, UInt64 size);
 /// Returns the record in place if the working buffer of `in` has it all, otherwise in `buffer`.

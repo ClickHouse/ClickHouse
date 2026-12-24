@@ -193,8 +193,7 @@ Chunk MCAPMetadataInputFormat::read()
         if (offset >= summary.tail_offset && offset + size <= summary.tail_offset + summary.tail.size())
             return {summary.tail.data() + (offset - summary.tail_offset), size};
 
-        seekable->setReadUntilPosition(std::min<UInt64>(file_size, offset + size));
-        seekable->seek(offset, SEEK_SET);
+        seekToMCAPRange(*seekable, offset, std::min<UInt64>(file_size, offset + size));
         return readMCAPRecord(*in, size, buffer);
     };
 
@@ -203,8 +202,7 @@ Chunk MCAPMetadataInputFormat::read()
     if (need[COL_PROFILE] || need[COL_LIBRARY])
     {
         head.resize(std::min(file_size, header_read_size));
-        seekable->setReadUntilPosition(head.size());
-        seekable->seek(0, SEEK_SET);
+        seekToMCAPRange(*seekable, 0, head.size());
         in->readStrict(head.data(), head.size());
 
         ReadBufferFromMemory head_in(head.data(), head.size());
@@ -391,15 +389,17 @@ depend on the size of the file. The last 256 KiB of a file usually hold the
 whole section, and then it takes one read.
 
 This makes it possible to keep a catalog of the files of an object storage in
-a table and to find the files, and the chunks in them, that have the data of a
-topic for a time range.
+a table, and to find the files that have the messages of a topic for a time
+range without a request to every file, see [Example usage](#example-usage).
 
-The index of the chunks is most of the summary section of a long recording:
-it takes tens of megabytes for a recording of tens of thousands of chunks. A
-query that does not use the `chunks` column does not read it, if the file has
+A catalog does not need the `chunks` column. The [MCAP](/reference/formats/MCAP)
+format finds the chunks of a file by itself, from its summary section. The column
+shows how a file is written, for example the sizes of its chunks and their
+compression. The index of the chunks is most of the summary section of a long
+recording: it takes tens of megabytes for a recording of tens of thousands of
+chunks. A query that does not use the column does not read it, if the file has
 the offsets of the groups of its summary section, as the files of the common
-writers do. So a catalog of files can leave the chunks out, and a query can
-get them from a file when it needs them.
+writers do.
 
 <Note>
 The summary section and every part of it are optional. The format returns only
@@ -535,39 +535,56 @@ message_end_time:   2026-01-01 00:00:00.029000000
 metadata:           [('robot',{'name':'r2','site':'lab'})]
 ```
 
-Keep a catalog of files in a table and find the files that have the messages
-of a topic for a time range:
+Keep a catalog of files in a table, with a row for each topic of a file:
 
 ```sql title="Query"
 CREATE TABLE recordings
 (
     path String,
+    size UInt64,
     topic LowCardinality(String),
     start_time DateTime64(9),
     end_time DateTime64(9),
-    num_messages UInt64
+    num_messages Nullable(UInt64)
 )
 ENGINE = MergeTree
 ORDER BY (topic, start_time);
 
 INSERT INTO recordings
-SELECT _path, channel.topic, message_start_time, message_end_time, channel.num_messages
+SELECT _path, _size, channel.topic, message_start_time, message_end_time, channel.num_messages
 FROM
 (
-    SELECT _path, message_start_time, message_end_time, arrayJoin(channels) AS channel
+    SELECT _path, _size, message_start_time, message_end_time, channels
     FROM file('recordings/*.mcap', MCAPMetadata)
-);
+)
+LEFT ARRAY JOIN channels AS channel
+SETTINGS input_format_mcap_allow_truncated_file = 1;
+```
 
-SELECT path
-FROM recordings
-WHERE topic = '/log' AND num_messages > 0
-    AND start_time < '2026-01-01 00:00:01' AND end_time >= '2026-01-01 00:00:00.020'
+`LEFT ARRAY JOIN` keeps the files without channels in their summary section, such
+as a recording that was interrupted. Such a file has one row with an empty topic,
+and its `num_messages` is `NULL`.
+
+Read the messages of a topic for a time range from the files that have them.
+Only these files are opened:
+
+```sql title="Query"
+SELECT log_time, message
+FROM file('recordings/*.mcap', MCAP)
+WHERE topic = '/log' AND log_time >= '2026-01-01 00:00:00.020' AND log_time < '2026-01-01 00:00:00.025'
+    AND _path IN
+    (
+        SELECT path
+        FROM recordings
+        WHERE topic = '/log' AND start_time < '2026-01-01 00:00:00.025' AND end_time >= '2026-01-01 00:00:00.020'
+    )
 ```
 
 ```text title="Response"
-┌─path─────────────────┐
-│ recordings/run1.mcap │
-└──────────────────────┘
+┌──────────────────────log_time─┬─message───────────┐
+│ 2026-01-01 00:00:00.020000000 │ {"msg":"step 20"} │
+│ 2026-01-01 00:00:00.023000000 │ {"msg":"step 23"} │
+└───────────────────────────────┴───────────────────┘
 ```
 
 Keep the catalog up to date. A table of the `S3Queue` engine finds the new
@@ -582,17 +599,18 @@ CREATE TABLE recordings_queue
     channels Array(Tuple(topic String, num_messages Nullable(UInt64)))
 )
 ENGINE = S3Queue('https://bucket.s3.amazonaws.com/recordings/**/*.mcap', 'MCAPMetadata')
-SETTINGS mode = 'unordered';
+SETTINGS mode = 'unordered', input_format_mcap_allow_truncated_file = 1;
 
 CREATE MATERIALIZED VIEW recordings_view TO recordings AS
 SELECT
     _path AS path,
+    _size AS size,
     channel.topic AS topic,
     message_start_time AS start_time,
     message_end_time AS end_time,
     channel.num_messages AS num_messages
 FROM recordings_queue
-ARRAY JOIN channels AS channel;
+LEFT ARRAY JOIN channels AS channel;
 ```
 )DOCS_MD"});
 }
