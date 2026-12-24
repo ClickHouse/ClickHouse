@@ -1678,10 +1678,13 @@ int mainImpl(int argc, char ** argv)
     if (!error_log_path.empty())
         error_log_dir = fs::path(error_log_path).parent_path().string();
 
-    auto disk_paths = extractConfigValues(config_file, "storage_configuration.disks.*.path");
-    auto disk_metadata_paths = extractConfigValues(config_file, "storage_configuration.disks.*.metadata_path");
-
-    /// A `filesystem_caches` entry is not a `storage_configuration` disk, so the paths above do not cover it,
+    /// `storage_configuration` disk paths are deliberately not prepared: they are often external mounts, and
+    /// creating a missing one (as root, then chowned) would place an empty directory on the container's
+    /// ephemeral filesystem, which the server would then silently fill with data that disappears with the
+    /// container. The server creates local disk directories itself when it has permission, and otherwise
+    /// fails loudly instead of losing data.
+    ///
+    /// A `filesystem_caches` entry holds re-fillable cache data, not primary data, so preparing it is safe,
     /// and `FileCache::initialize` cannot create one under a directory the server does not own.
     /// Absolute entries only: those are used verbatim, while a relative one is resolved by the server against
     /// a prefix (`filesystem_caches_path`, or `<path>/caches` when unset), and preparing it as written would
@@ -1700,12 +1703,6 @@ int mainImpl(int argc, char ** argv)
         if (!dir.empty() && !createDirectoryAndChown(dir, run_uid, run_gid, do_chown))
             return 1;
     }
-    for (const auto & dir : disk_paths)
-        if (!createDirectoryAndChown(dir, run_uid, run_gid, do_chown))
-            return 1;
-    for (const auto & dir : disk_metadata_paths)
-        if (!createDirectoryAndChown(dir, run_uid, run_gid, do_chown))
-            return 1;
     for (const auto & dir : filesystem_caches_paths)
         if (!createDirectoryAndChown(dir, run_uid, run_gid, do_chown))
             return 1;

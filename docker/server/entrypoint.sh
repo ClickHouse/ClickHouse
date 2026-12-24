@@ -38,8 +38,9 @@ ERROR_LOG_DIR=""
 if [ -n "$ERROR_LOG_PATH" ]; then ERROR_LOG_DIR="$(dirname "$ERROR_LOG_PATH")"; fi
 FORMAT_SCHEMA_PATH="$(clickhouse extract-from-config --config-file "$CLICKHOUSE_CONFIG" --key=format_schema_path || true)"
 
-# A `filesystem_caches` entry is not a `storage_configuration` disk, so the paths above do not cover
-# it, and `FileCache::initialize` cannot create one under a directory the server does not own.
+# A `filesystem_caches` entry holds re-fillable cache data, so it is prepared here (unlike
+# `storage_configuration` disk paths, see `manage_clickhouse_directories`), because
+# `FileCache::initialize` cannot create one under a directory the server does not own.
 # Absolute entries only: those are used verbatim, while a relative one is resolved by the server
 # against a prefix (`filesystem_caches_path`, or `<path>/caches` when unset) that this script cannot
 # reconstruct, so preparing it as written would create a directory nothing opens.
