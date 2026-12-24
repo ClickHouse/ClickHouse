@@ -67,7 +67,7 @@ ${CLICKHOUSE_CLIENT} -q "SYSTEM FLUSH LOGS query_log"
 ${CLICKHOUSE_CLIENT} -q "
 SELECT countIf(query LIKE '%$password%') AS with_password, countIf(query LIKE '%[HIDDEN]%') > 0 AS with_hidden
 FROM system.query_log
-WHERE current_database = '$db' AND event_date >= yesterday() AND query LIKE '%FETCH PARTITION%fetch\\_access\\_src%' AND query NOT LIKE '%system.query_log%'
+WHERE current_database = currentDatabase() AND event_date >= yesterday() AND query LIKE '%FETCH PARTITION%fetch\\_access\\_src%' AND query NOT LIKE '%system.query_log%'
 "
 
 ${CLICKHOUSE_CLIENT} -q "DROP USER $remote_user, $local_user"

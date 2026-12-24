@@ -112,6 +112,8 @@ To allow concurrent backups and restores, set both server settings to `true` and
 
 The server reads these settings only once, so `SYSTEM RELOAD CONFIG` does not apply a change.
 
+The limit does not apply to the backups that are sent `TO Client` and to the restores of [`ALTER TABLE ... FETCH PARTITION ... FROM remote(...)`](/reference/statements/alter/partition#fetch-partition-from-remote): they transfer data between servers and are not counted as backups and restores.
+
 ## Compressed vs uncompressed backups {#compressed-vs-uncompressed}
 
 ClickHouse backups support compression through the `compression_method` and `compression_level` settings.

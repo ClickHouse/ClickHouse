@@ -12385,8 +12385,10 @@ void MergeTreeData::restoreDataFromBackup(RestorerFromBackup & restorer, const S
             "Table is in readonly mode: RESTORE adds data to a table with `table_readonly` only if it creates the table, "
             "with the setting `create_table = 'create'`");
 
+    /// The data parts of another table are checked to fit this one also when there are none of them:
+    /// whether the tables are alike does not depend on the data (see `restorePartsFromBackup`).
     auto backup = restorer.getBackup();
-    if (!backup->hasFiles(data_path_in_backup))
+    if (!backup->hasFiles(data_path_in_backup) && !restorer.getRestoreSettings().adopt_data_of_another_table)
         return;
 
     /// TODO(unique-key): support RESTORE.

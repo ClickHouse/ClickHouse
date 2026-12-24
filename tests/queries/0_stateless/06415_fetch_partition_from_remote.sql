@@ -63,7 +63,12 @@ CREATE TABLE fetch_other_order (d Date, k UInt64, s String) ENGINE = MergeTree P
 ALTER TABLE fetch_other_order FETCH PARTITION 202611 FROM remote('127.0.0.1', currentDatabase(), fetch_src); -- { serverError BAD_ARGUMENTS }
 SELECT count() FROM fetch_other_order;
 
+-- Also when the partition has no data.
+ALTER TABLE fetch_other_columns FETCH PARTITION 202501 FROM remote('127.0.0.1', currentDatabase(), fetch_src); -- { serverError INCOMPATIBLE_COLUMNS }
+ALTER TABLE fetch_other_order FETCH PARTITION 202501 FROM remote('127.0.0.1', currentDatabase(), fetch_src); -- { serverError BAD_ARGUMENTS }
+
 CREATE TABLE fetch_log (d Date, k UInt64, s String) ENGINE = Log;
+ALTER TABLE fetch_dst FETCH PARTITION ALL FROM remote('127.0.0.1', currentDatabase(), fetch_log); -- { serverError NOT_IMPLEMENTED }
 INSERT INTO fetch_log VALUES ('2026-11-01', 1, 'a');
 ALTER TABLE fetch_dst FETCH PARTITION ALL FROM remote('127.0.0.1', currentDatabase(), fetch_log); -- { serverError NOT_IMPLEMENTED }
 

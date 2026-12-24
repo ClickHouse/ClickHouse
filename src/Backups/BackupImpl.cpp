@@ -22,7 +22,6 @@
 #include <Common/StringUtils.h>
 #include <Common/Hex.h>
 #include <Common/LockMemoryExceptionInThread.h>
-#include <base/pathToString.h>
 #include <Common/logger_useful.h>
 #include <Common/quoteString.h>
 #include <Common/SetWithMemoryTracking.h>
@@ -56,7 +55,6 @@
 #include <city.h>
 
 #include <charconv>
-#include <filesystem>
 #include <optional>
 #include <set>
 
@@ -119,8 +117,6 @@ namespace ErrorCodes
     extern const int TOO_MANY_ROWS_OR_BYTES;
     extern const int NOT_ENOUGH_SPACE;
 }
-
-namespace fs = std::filesystem;
 
 namespace
 {

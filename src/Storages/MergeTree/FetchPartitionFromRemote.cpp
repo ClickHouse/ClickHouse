@@ -71,7 +71,7 @@ struct RemoteTable
     String password;
 
     /// Without the user and the password.
-    String getDescription() const
+    [[nodiscard]] String getDescription() const
     {
         return fmt::format(
             "{}('{}:{}', {}.{})", secure ? "remoteSecure" : "remote", host, port, backQuoteIfNeed(database), backQuoteIfNeed(table));

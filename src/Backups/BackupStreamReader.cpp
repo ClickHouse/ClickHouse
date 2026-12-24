@@ -365,28 +365,21 @@ std::unique_ptr<ReadBufferFromFileBase> BackupStreamReader::readFile(const Strin
         }
     }
 
+    if (state.location != Location::IN_MEMORY && state.location != Location::IN_TEMPORARY_FILE)
+        throw Exception(
+            ErrorCodes::BACKUP_ENTRY_NOT_FOUND,
+            "Backup {}: The file {} has been read from the stream already, and the stream gives a file only once",
+            backup_name_for_logging,
+            quoteString(file.name));
+
     num_read_files.fetch_add(1, std::memory_order_relaxed);
     num_read_bytes.fetch_add(file.size, std::memory_order_relaxed);
 
-    switch (state.location)
-    {
-        case Location::IN_MEMORY:
-            return std::make_unique<ReadBufferFromOwnMemoryFile>(file.name, state.contents);
+    if (state.location == Location::IN_MEMORY)
+        return std::make_unique<ReadBufferFromOwnMemoryFile>(file.name, state.contents);
 
-        case Location::IN_TEMPORARY_FILE:
-            return std::make_unique<ReadBufferFromTemporaryFileOfBackup>(
-                state.temporary_file, state.temporary_file->read(std::min<size_t>(file.size, DBMS_DEFAULT_BUFFER_SIZE)), file.name);
-
-        case Location::NOT_RECEIVED:
-        case Location::GIVEN_AWAY:
-            break;
-    }
-
-    throw Exception(
-        ErrorCodes::BACKUP_ENTRY_NOT_FOUND,
-        "Backup {}: The file {} has been read from the stream already, and the stream gives a file only once",
-        backup_name_for_logging,
-        quoteString(file.name));
+    return std::make_unique<ReadBufferFromTemporaryFileOfBackup>(
+        state.temporary_file, state.temporary_file->read(std::min<size_t>(file.size, DBMS_DEFAULT_BUFFER_SIZE)), file.name);
 }
 
 std::unique_ptr<ReadBufferFromFileBase> BackupStreamReader::readFile(const String & file_name, const SizeAndChecksum &) const
