@@ -14,7 +14,15 @@ namespace DB
 class ReadBufferFromFileView : public ReadBufferFromFileBase
 {
 public:
-    ReadBufferFromFileView(std::unique_ptr<ReadBufferFromFileBase> impl_, const String & file_name_, off_t left_bound_, off_t right_bound_);
+    /// With `bound_cache_reads`, a cache below keeps its file segments within the view (`setReadBounds`): for a narrow
+    /// slice of a big file shared with other readers. Without it the cache aligns them as for any read, so that a small
+    /// file of a packed part also caches its neighbours for their reads.
+    ReadBufferFromFileView(
+        std::unique_ptr<ReadBufferFromFileBase> impl_,
+        const String & file_name_,
+        off_t left_bound_,
+        off_t right_bound_,
+        bool bound_cache_reads = false);
 
     bool supportsRightBoundedReads() const override { return true; }
 
@@ -25,14 +33,25 @@ public:
     void prefetch(Priority priority) override;
     void setReadUntilPosition(size_t position) override;
     void setReadUntilEnd() override;
+    void setRequestMap(ByteRangeSet ranges) override;
+    void setReadBounds(size_t left, size_t right) override;
 
     bool nextImpl() override;
     off_t seek(off_t off, int whence) override;
 
     off_t getPosition() override;
 
+    /// `nextImpl` swaps state into `impl` and calls `impl->next()`, but `impl` may still have its
+    /// own pending data, tripping `ReadBuffer::next`'s `chassert(!hasPendingData)` under
+    /// set()+next(). Force the `read(dest, n)` fallback, which drains via `eof() -> next()` at the
+    /// outer level and never bypasses `impl`.
+    bool supportsExternalBufferMode() const override { return false; }
+
 private:
     size_t getRightBound() const;
+
+    /// Clips the map to the view's slice and moves it into the archive.
+    ByteRangeSet toArchiveRanges(const ByteRangeSet & ranges) const;
 
     /// Resizes working buffer if it exceeds the right bound.
     void resizeWorkingBuffer();
@@ -50,8 +69,10 @@ private:
     /// file offsets and there may be logic that requires these
     /// offsets and the size of buffer to be consistent
     /// (e.g. optimizations of seeks).
-    Buffer original_working_buffer;
+    WorkingBuffer original_working_buffer;
 
+    /// Executes `op` on @impl with the original buffer, then takes the end of the buffer from @impl
+    /// and clamps the buffer to the right bound again. Every operation with @impl must go through it.
     template <typename Op>
     void executeWithOriginalBuffer(Op && op);
 };

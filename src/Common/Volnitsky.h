@@ -4,6 +4,7 @@
 #include <vector>
 #include <stdint.h>
 #include <string.h>
+#include <base/simd.h>
 #include <base/types.h>
 #include <Poco/Unicode.h>
 #include <Common/StringSearcher.h>
@@ -11,13 +12,10 @@
 #include <Common/UTF8Helpers.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <base/unaligned.h>
-
-#ifdef __SSE4_1__
-    #include <smmintrin.h>
-#endif
+#include <base/sanitizer_defs.h>
 
 /** Search for a substring in a string by Volnitsky's algorithm
-  * http://volnitsky.com/project/str_search/
+  * https://web.archive.org/web/20190930141145/volnitsky.com/project/str_search
   *
   * `haystack` and `needle` can contain zero bytes.
   *
@@ -171,8 +169,8 @@ namespace VolnitskyTraits
                 }
                 else
                 {
-                    int l_u32 = Poco::Unicode::toLower(*u32);
-                    int u_u32 = Poco::Unicode::toUpper(*u32);
+                    int l_u32 = utf8CaseFold(*u32);
+                    int u_u32 = utf8CaseUpper(*u32);
 
                     /// symbol is case-independent
                     if (l_u32 == u_u32)
@@ -225,8 +223,8 @@ namespace VolnitskyTraits
 
                 if (first_u32)
                 {
-                    first_l_u32 = Poco::Unicode::toLower(*first_u32);
-                    first_u_u32 = Poco::Unicode::toUpper(*first_u32);
+                    first_l_u32 = utf8CaseFold(*first_u32);
+                    first_u_u32 = utf8CaseUpper(*first_u32);
                 }
 
                 /// second sequence always start immediately after u_pos
@@ -238,8 +236,8 @@ namespace VolnitskyTraits
 
                 if (second_u32)
                 {
-                    second_l_u32 = Poco::Unicode::toLower(*second_u32);
-                    second_u_u32 = Poco::Unicode::toUpper(*second_u32);
+                    second_l_u32 = utf8CaseFold(*second_u32);
+                    second_u_u32 = utf8CaseUpper(*second_u32);
                 }
 
                 /// both symbols are case-independent
@@ -383,7 +381,9 @@ protected:
     size_t needle_size;
     const UInt8 * needle_end = needle + needle_size;
     /// For how long we move, if the n-gram from haystack is not found in the hash table.
-    size_t step = needle_size - sizeof(VolnitskyTraits::Ngram) + 1;
+    const size_t step = needle_size >= sizeof(VolnitskyTraits::Ngram)
+        ? needle_size - sizeof(VolnitskyTraits::Ngram) + 1
+        : 0;
 
     /** max needle length is 255, max distinct ngrams for case-sensitive is (255 - 1), case-insensitive is 4 * (255 - 1)
       *  storage of 64K ngrams (n = 2, 128 KB) should be large enough for both cases */
@@ -392,6 +392,23 @@ protected:
     bool fallback; /// Do we need to use the fallback algorithm.
 
     FallbackSearcher fallback_searcher;
+
+    /// Whether search() bypasses Volnitsky's n-gram hash and uses the fallback searcher directly.
+    /// Case-sensitive search uses StringZilla `sz_find`, which beats the hash on every SIMD target (x86 SSE+
+    /// and ARM NEON). Case-insensitive uses a cache searcher that only beats the hash with the AVX2 kernel;
+    /// on ARM NEON and SSE-only the hash wins for selective needles, so it is kept there. AVX2 availability
+    /// is what matters, independent of multitarget dispatch (which is off at non-v3 baselines).
+#if USE_X86_64_MULTITARGET_CODE || defined(__SSE4_1__) || CH_SIMD_ARM
+    static constexpr bool case_sensitive_can_bypass = true;
+#else
+    static constexpr bool case_sensitive_can_bypass = false;
+#endif
+#if defined(__AVX2__)
+    static constexpr bool case_insensitive_can_bypass = true;
+#else
+    static constexpr bool case_insensitive_can_bypass = false;
+#endif
+    static constexpr bool use_fallback_searcher = CaseSensitive ? case_sensitive_can_bypass : case_insensitive_can_bypass;
 
 public:
     /** haystack_size_hint - the expected total size of the haystack for `search` calls. Optional (zero means unspecified).
@@ -404,27 +421,30 @@ public:
         , fallback{VolnitskyTraits::isFallbackNeedle(needle_size, haystack_size_hint)}
         , fallback_searcher{needle, needle_size}
     {
-        if (fallback || fallback_searcher.getForceFallback())
-            return;
-
-        hash = std::make_unique<VolnitskyTraits::Offset[]>(VolnitskyTraits::hash_size);
-
-        auto callback = [this](const VolnitskyTraits::Ngram ngram, const int offset) { return this->putNGramBase(ngram, offset); };
-        /// ssize_t is used here because unsigned can't be used with condition like `i >= 0`, unsigned always >= 0
-        /// And also adding from the end guarantees that we will find first occurrence because we will lookup bigger offsets first.
-        for (auto i = static_cast<ssize_t>(needle_size - sizeof(VolnitskyTraits::Ngram)); i >= 0; --i)
+        if constexpr (!use_fallback_searcher)
         {
-            bool ok = VolnitskyTraits::putNGram<CaseSensitive, ASCII>(needle + i, static_cast<int>(i + 1), needle, needle_size, callback);
-
-            /** `putNGramUTF8CaseInsensitive` does not work if characters with lower and upper cases
-              * are represented by different number of bytes or code points.
-              * So, use fallback if error occurred.
-              */
-            if (!ok)
-            {
-                fallback_searcher.setForceFallback(true);
-                hash = nullptr;
+            if (fallback)
                 return;
+
+            hash = std::make_unique<VolnitskyTraits::Offset[]>(VolnitskyTraits::hash_size);
+
+            auto callback = [this](const VolnitskyTraits::Ngram ngram, const int offset) { return this->putNGramBase(ngram, offset); };
+            /// ssize_t is used here because unsigned can't be used with condition like `i >= 0`, unsigned always >= 0
+            /// And also adding from the end guarantees that we will find first occurrence because we will lookup bigger offsets first.
+            for (auto i = static_cast<ssize_t>(needle_size - sizeof(VolnitskyTraits::Ngram)); i >= 0; --i)
+            {
+                bool ok = VolnitskyTraits::putNGram<CaseSensitive, ASCII>(needle + i, static_cast<int>(i + 1), needle, needle_size, callback);
+
+                /** `putNGramUTF8CaseInsensitive` does not work if characters with lower and upper cases
+                  * are represented by different number of bytes or code points.
+                  * So, use fallback if error occurred.
+                  */
+                if (!ok)
+                {
+                    fallback = true;
+                    hash = nullptr;
+                    return;
+                }
             }
         }
     }
@@ -438,37 +458,41 @@ public:
 
         const auto * haystack_end = haystack + haystack_size;
 
-#ifdef __SSE4_1__
-        return fallback_searcher.search(haystack, haystack_end);
-#endif
-
-        if (fallback || haystack_size <= needle_size || fallback_searcher.getForceFallback())
+        if constexpr (use_fallback_searcher)
             return fallback_searcher.search(haystack, haystack_end);
-
-        /// Let's "apply" the needle to the haystack and compare the n-gram from the end of the needle.
-        const auto * pos = haystack + needle_size - sizeof(VolnitskyTraits::Ngram);
-        for (; pos <= haystack_end - needle_size; pos += step)
+        else
         {
-            /// We look at all the cells of the hash table that can correspond to the n-gram from haystack.
-            for (size_t cell_num = VolnitskyTraits::toNGram(pos) % VolnitskyTraits::hash_size; hash[cell_num];
-                 cell_num = (cell_num + 1) % VolnitskyTraits::hash_size)
+            if (fallback || haystack_size <= needle_size)
+                return fallback_searcher.search(haystack, haystack_end);
+
+            /// Let's "apply" the needle to the haystack and compare the n-gram from the end of the needle.
+            const auto * pos = haystack + needle_size - sizeof(VolnitskyTraits::Ngram);
+            for (; pos <= haystack_end - needle_size; pos += step)
             {
-                /// When found - compare bytewise, using the offset from the hash table.
-                const auto * res = pos - (hash[cell_num] - 1);
+                /// We look at all the cells of the hash table that can correspond to the n-gram from haystack.
+                for (size_t cell_num = VolnitskyTraits::toNGram(pos) % VolnitskyTraits::hash_size; hash[cell_num];
+                     cell_num = (cell_num + 1) % VolnitskyTraits::hash_size)
+                {
+                    /// When found - compare bytewise, using the offset from the hash table.
+                    const auto * res = pos - (hash[cell_num] - 1);
 
-                /// pointer in the code is always padded array so we can use pagesafe semantics
-                if (fallback_searcher.compare(haystack, haystack_end, res))
-                    return res;
+                    /// pointer in the code is always padded array so we can use pagesafe semantics
+                    if (fallback_searcher.compare(haystack, haystack_end, res))
+                        return res;
+                }
             }
-        }
 
-        return fallback_searcher.search(pos - step + 1, haystack_end);
+            return fallback_searcher.search(pos - step + 1, haystack_end);
+        }
     }
 
     const char * search(const char * haystack, size_t haystack_size) const
     {
         return reinterpret_cast<const char *>(search(haystack, haystack + haystack_size));
     }
+
+    /// Returns the end of the match that `search` found at `pos`, or `nullptr` if it does not fit before `haystack_end`.
+    const UInt8 * matchEnd(const UInt8 * pos, const UInt8 * haystack_end) const { return fallback_searcher.matchEnd(pos, haystack_end); }
 
 protected:
     void putNGramBase(const VolnitskyTraits::Ngram ngram, const int offset)
@@ -605,7 +629,7 @@ public:
     {
         const size_t fallback_size = fallback_needles.size();
         for (size_t i = 0; i < fallback_size; ++i)
-            if (fallback_searchers[fallback_needles[i]].search(haystack, haystack_end) != haystack_end)
+            if (searchFallback(fallback_needles[i], haystack, haystack_end))
                 return true;
 
         /// check if we have one non empty volnitsky searcher
@@ -614,7 +638,7 @@ public:
             const auto * pos = haystack + step - sizeof(VolnitskyTraits::Ngram);
             for (; pos <= haystack_end - sizeof(VolnitskyTraits::Ngram); pos += step)
             {
-                for (size_t cell_num = VolnitskyTraits::toNGram(pos) % VolnitskyTraits::hash_size; hash[cell_num].off;
+                for (size_t cell_num = initialCell(VolnitskyTraits::toNGram(pos)); hash[cell_num].off;
                      cell_num = (cell_num + 1) % VolnitskyTraits::hash_size)
                 {
                     if (pos >= haystack + hash[cell_num].off - 1)
@@ -630,6 +654,7 @@ public:
         return false;
     }
 
+    NO_SANITIZE_UNSIGNED_OVERFLOW
     size_t searchOneFirstIndex(const UInt8 * haystack, const UInt8 * haystack_end) const
     {
         const size_t fallback_size = fallback_needles.size();
@@ -637,7 +662,7 @@ public:
         size_t answer = std::numeric_limits<size_t>::max();
 
         for (size_t i = 0; i < fallback_size; ++i)
-            if (fallback_searchers[fallback_needles[i]].search(haystack, haystack_end) != haystack_end)
+            if (searchFallback(fallback_needles[i], haystack, haystack_end))
                 answer = std::min(answer, fallback_needles[i]);
 
         /// check if we have one non empty volnitsky searcher
@@ -646,7 +671,7 @@ public:
             const auto * pos = haystack + step - sizeof(VolnitskyTraits::Ngram);
             for (; pos <= haystack_end - sizeof(VolnitskyTraits::Ngram); pos += step)
             {
-                for (size_t cell_num = VolnitskyTraits::toNGram(pos) % VolnitskyTraits::hash_size; hash[cell_num].off;
+                for (size_t cell_num = initialCell(VolnitskyTraits::toNGram(pos)); hash[cell_num].off;
                      cell_num = (cell_num + 1) % VolnitskyTraits::hash_size)
                 {
                     if (pos >= haystack + hash[cell_num].off - 1)
@@ -675,7 +700,7 @@ public:
         UInt64 answer = std::numeric_limits<UInt64>::max();
 
         for (size_t i = 0; i < fallback_size; ++i)
-            if (auto pos = fallback_searchers[fallback_needles[i]].search(haystack, haystack_end); pos != haystack_end)
+            if (const auto * pos = searchFallback(fallback_needles[i], haystack, haystack_end))
                 answer = std::min<UInt64>(answer, pos - haystack);
 
         /// check if we have one non empty volnitsky searcher
@@ -684,7 +709,7 @@ public:
             const auto * pos = haystack + step - sizeof(VolnitskyTraits::Ngram);
             for (; pos <= haystack_end - sizeof(VolnitskyTraits::Ngram); pos += step)
             {
-                for (size_t cell_num = VolnitskyTraits::toNGram(pos) % VolnitskyTraits::hash_size; hash[cell_num].off;
+                for (size_t cell_num = initialCell(VolnitskyTraits::toNGram(pos)); hash[cell_num].off;
                      cell_num = (cell_num + 1) % VolnitskyTraits::hash_size)
                 {
                     if (pos >= haystack + hash[cell_num].off - 1)
@@ -707,11 +732,8 @@ public:
     {
         const size_t fallback_size = fallback_needles.size();
         for (size_t i = 0; i < fallback_size; ++i)
-        {
-            const UInt8 * ptr = fallback_searchers[fallback_needles[i]].search(haystack, haystack_end);
-            if (ptr != haystack_end)
+            if (const UInt8 * ptr = searchFallback(fallback_needles[i], haystack, haystack_end))
                 answer[fallback_needles[i]] = count_chars(haystack, ptr);
-        }
 
         /// check if we have one non empty volnitsky searcher
         if (step != std::numeric_limits<size_t>::max())
@@ -719,7 +741,7 @@ public:
             const auto * pos = haystack + step - sizeof(VolnitskyTraits::Ngram);
             for (; pos <= haystack_end - sizeof(VolnitskyTraits::Ngram); pos += step)
             {
-                for (size_t cell_num = VolnitskyTraits::toNGram(pos) % VolnitskyTraits::hash_size; hash[cell_num].off;
+                for (size_t cell_num = initialCell(VolnitskyTraits::toNGram(pos)); hash[cell_num].off;
                      cell_num = (cell_num + 1) % VolnitskyTraits::hash_size)
                 {
                     if (pos >= haystack + hash[cell_num].off - 1)
@@ -736,6 +758,13 @@ public:
         }
     }
 
+    /// Spread consecutive bigrams over the table to avoid long probe chains for small alphabets.
+    /// The odd multiplier permutes all 16-bit values modulo 2^16.
+    static constexpr size_t initialCell(VolnitskyTraits::Ngram ngram)
+    {
+        return (ngram * 40503U) % VolnitskyTraits::hash_size;
+    }
+
     /** Inserts an n-gram into the open-addressing hash table for the needle identified by `num`.
       * `inserted_cells` accumulates the indices of all cells written by this insertion so that
       * the caller can roll the inserts back if some later n-gram for the same needle fails to
@@ -743,7 +772,7 @@ public:
       */
     void putNGramBase(const VolnitskyTraits::Ngram ngram, const int offset, const size_t num, VectorWithMemoryTracking<size_t> & inserted_cells)
     {
-        size_t cell_num = ngram % VolnitskyTraits::hash_size;
+        size_t cell_num = initialCell(ngram);
 
         while (hash[cell_num].off)
             cell_num = (cell_num + 1) % VolnitskyTraits::hash_size;
@@ -752,16 +781,24 @@ public:
 
         hash[cell_num] = {static_cast<VolnitskyTraits::Id>(num), static_cast<VolnitskyTraits::Offset>(offset)};
     }
+
+private:
+    /// Where the fallback needle `ind` occurs, or nullptr. An empty needle occurs at the start, `haystack_end` in an empty haystack.
+    const UInt8 * searchFallback(size_t ind, const UInt8 * haystack, const UInt8 * haystack_end) const
+    {
+        const UInt8 * pos = fallback_searchers[ind].search(haystack, haystack_end);
+        return pos != haystack_end || needles[ind].empty() ? pos : nullptr;
+    }
 };
 
 
-using Volnitsky = VolnitskyBase<true, true, ASCIICaseSensitiveStringSearcher>;
-using VolnitskyUTF8 = VolnitskyBase<true, false, UTF8CaseSensitiveStringSearcher>;
+using Volnitsky = VolnitskyBase<true, true, CaseSensitiveStringSearcher>;
+using VolnitskyUTF8 = VolnitskyBase<true, false, CaseSensitiveStringSearcher>;
 using VolnitskyCaseInsensitive = VolnitskyBase<false, true, ASCIICaseInsensitiveStringSearcher>; /// ignores non-ASCII bytes
 using VolnitskyCaseInsensitiveUTF8 = VolnitskyBase<false, false, UTF8CaseInsensitiveStringSearcher>;
 
-using MultiVolnitsky = MultiVolnitskyBase<true, true, ASCIICaseSensitiveStringSearcher>;
-using MultiVolnitskyUTF8 = MultiVolnitskyBase<true, false, UTF8CaseSensitiveStringSearcher>;
+using MultiVolnitsky = MultiVolnitskyBase<true, true, CaseSensitiveStringSearcher>;
+using MultiVolnitskyUTF8 = MultiVolnitskyBase<true, false, CaseSensitiveStringSearcher>;
 using MultiVolnitskyCaseInsensitive = MultiVolnitskyBase<false, true, ASCIICaseInsensitiveStringSearcher>;
 using MultiVolnitskyCaseInsensitiveUTF8 = MultiVolnitskyBase<false, false, UTF8CaseInsensitiveStringSearcher>;
 

@@ -29,26 +29,39 @@ public:
     using Entry = PoolBase<Connection>::Entry;
 
     IConnectionPool() = default;
-    IConnectionPool(String host_, UInt16 port_, Priority config_priority_);
+    IConnectionPool(String host_, UInt16 port_, String default_database_, Priority config_priority_);
 
     virtual ~IConnectionPool() = default;
 
     /// Selects the connection to work.
     virtual Entry get(const ConnectionTimeouts & timeouts) = 0;
-    /// If force_connected is false, the client must manually ensure that returned connection is good.
+    /// The returned connection is established. It is not pinged: a pooled connection that the
+    /// server has closed while it was idle (or that is out of sync with the protocol) is detected
+    /// with a zero-timeout poll and recovered by reconnecting (see Connection::forceConnected);
+    /// a failure the poll cannot see is detected and recovered when the connection is first used.
     virtual Entry get(const ConnectionTimeouts & timeouts, /// NOLINT
-                      const Settings & settings,
-                      bool force_connected = true) = 0;
+                      const Settings & settings) = 0;
+    /// Selects a connection to work without checking that it is usable: it can be not yet
+    /// connected, or a stale pooled connection. The caller must establish or validate it
+    /// (see Connection::forceConnected). ConnectionEstablisher uses this to establish the
+    /// connection itself, under its async callback: a slow connect or handshake can then be
+    /// preempted (e.g. by hedged connections switching to another replica), and the connection
+    /// being established stays visible to the caller's timeout handling.
+    /// For ConnectionPoolWithFailover, selecting a replica means establishing a connection to it,
+    /// so the returned connection is established and checked anyway.
+    virtual Entry getUnchecked(const ConnectionTimeouts & timeouts, const Settings & settings) = 0;
 
-    const std::string & getHost() const { return host; }
-    UInt16 getPort() const { return port; }
-    const String & getAddress() const { return address; }
-    Priority getConfigPriority() const { return config_priority; }
+    [[nodiscard]] const std::string & getHost() const { return host; }
+    [[nodiscard]] UInt16 getPort() const { return port; }
+    [[nodiscard]] const String & getAddress() const { return address; }
+    [[nodiscard]] const String & getDefaultDatabase() const { return default_database; }
+    [[nodiscard]] Priority getConfigPriority() const { return config_priority; }
 
 protected:
     const String host;
     const UInt16 port = 0;
     const String address;
+    const String default_database;
     const Priority config_priority;
 };
 
@@ -70,17 +83,18 @@ public:
         UInt16 port_,
         const String & default_database_,
         const String & user_,
-        const String & password_,
+        std::string_view password_,
         const String & proto_send_chunked_,
         const String & proto_recv_chunked_,
         const String & quota_key_,
         const String & cluster_,
-        const String & cluster_secret_,
+        std::string_view cluster_secret_,
         const String & client_name_,
         Protocol::Compression compression_,
         Protocol::Secure secure_,
         const String & bind_host_,
-        Priority config_priority_ = Priority{1});
+        Priority config_priority_ = Priority{1},
+        Connection::SocketFactory socket_factory_ = &Connection::defaultSocketFactory);
 
     Entry get(const ConnectionTimeouts & timeouts) override
     {
@@ -90,12 +104,15 @@ public:
     }
 
     Entry get(const ConnectionTimeouts & timeouts, /// NOLINT
-              const Settings & settings,
-              bool force_connected) override;
+              const Settings & settings) override;
+
+    Entry getUnchecked(const ConnectionTimeouts & timeouts, const Settings & settings) override;
 
     std::string getDescription() const;
 
 protected:
+    void releaseObject(Connection & connection) noexcept override { connection.releaseQueryBuffers(); }
+
     /** Creates a new object to put in the pool. */
     ConnectionPtr allocObject() override
     {
@@ -105,25 +122,29 @@ protected:
             proto_send_chunked, proto_recv_chunked,
             SSHKey(), /*jwt*/ "", quota_key,
             cluster, cluster_secret,
-            client_name, compression, secure, "", bind_host);
+            client_name, compression, secure, "", bind_host,
+#if USE_JWT_CPP && USE_SSL
+            /*jwt_provider*/ nullptr,
+#endif
+            socket_factory);
     }
 
 private:
-    String default_database;
     String user;
-    String password;
+    SecretString password;
     String proto_send_chunked;
     String proto_recv_chunked;
     String quota_key;
 
     /// For inter-server authorization
     String cluster;
-    String cluster_secret;
+    SecretString cluster_secret;
 
     String client_name;
     Protocol::Compression compression; /// Whether to compress data when interacting with the server.
     Protocol::Secure secure;           /// Whether to encrypt data when interacting with the server.
     String bind_host;
+    Connection::SocketFactory socket_factory;
 };
 
 /**
@@ -139,12 +160,12 @@ public:
         UInt16 port;
         String default_database;
         String user;
-        String password;
+        SecretString password;
         String proto_send_chunked;
         String proto_recv_chunked;
         String quota_key;
         String cluster;
-        String cluster_secret;
+        SecretString cluster_secret;
         String client_name;
         Protocol::Compression compression;
         Protocol::Secure secure;
@@ -161,20 +182,20 @@ public:
 
     ConnectionPoolPtr
     get(unsigned max_connections,
-        String host,
+        const String & host,
         UInt16 port,
-        String default_database,
-        String user,
-        String password,
-        String proto_send_chunked,
-        String proto_recv_chunked,
-        String quota_key,
-        String cluster,
-        String cluster_secret,
-        String client_name,
+        const String & default_database,
+        const String & user,
+        std::string_view password,
+        const String & proto_send_chunked,
+        const String & proto_recv_chunked,
+        const String & quota_key,
+        const String & cluster,
+        std::string_view cluster_secret,
+        const String & client_name,
         Protocol::Compression compression,
         Protocol::Secure secure,
-        String bind_host,
+        const String & bind_host,
         Priority priority);
 private:
     mutable std::mutex mutex;

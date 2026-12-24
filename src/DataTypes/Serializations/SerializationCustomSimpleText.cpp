@@ -1,5 +1,8 @@
 #include <DataTypes/Serializations/SerializationCustomSimpleText.h>
+#include <Formats/FormatSettings.h>
 
+#include <Columns/IColumn.h>
+#include <Formats/ParseError.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteBufferFromString.h>
@@ -42,6 +45,7 @@ SerializationCustomSimpleText::SerializationCustomSimpleText(const Serialization
 
 bool SerializationCustomSimpleText::tryDeserializeText(DB::IColumn & column, DB::ReadBuffer & istr, const DB::FormatSettings & settings, bool whole) const
 {
+    size_t prev_size = column.size();
     try
     {
         deserializeText(column, istr, settings, whole);
@@ -49,6 +53,11 @@ bool SerializationCustomSimpleText::tryDeserializeText(DB::IColumn & column, DB:
     }
     catch (...) // Ok: tryDeserializeText is a try-pattern
     {
+        /// A failed parse must leave the column as it was: deserializeText may have inserted before throwing.
+        if (column.size() > prev_size)
+            column.popBack(column.size() - prev_size);
+        /// Other errors (e.g. MEMORY_LIMIT_EXCEEDED) must propagate, not be reported as a failed parse.
+        rethrowIfNotParseError();
         return false;
     }
 }
@@ -89,7 +98,9 @@ bool SerializationCustomSimpleText::tryDeserializeTextEscaped(IColumn & column, 
 void SerializationCustomSimpleText::serializeTextQuoted(const IColumn & column, size_t row_num, WriteBuffer & ostr, const FormatSettings & settings) const
 {
     auto str = serializeToString(*this, column, row_num, settings);
-    if (settings.values.escape_quote_with_quote)
+    if (settings.values.mysql_string_literals)
+        writeQuotedStringMySQL(str, ostr);
+    else if (settings.values.escape_quote_with_quote)
         writeQuotedStringPostgreSQL(str, ostr);
     else
         writeQuotedString(str, ostr);

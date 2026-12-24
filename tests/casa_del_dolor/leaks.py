@@ -11,9 +11,9 @@ import time
 from datetime import datetime
 from typing import Dict, List, Optional
 from dataclasses import dataclass
-from typing import Optional
-from integration.helpers.client import Client, CommandRequest
-from integration.helpers.cluster import ClickHouseCluster, ClickHouseInstance
+from tests.integration.helpers.client import Client, CommandRequest
+from tests.integration.helpers.cluster import ClickHouseCluster, ClickHouseInstance
+from oracles import NO_AST_FUZZER
 
 
 @dataclass
@@ -47,7 +47,9 @@ class ElOracloDeLeaks:
                 SELECT metric, value
                 FROM system.asynchronous_metrics
                 WHERE metric = 'MemoryResident';
-                """)
+                """,
+                settings=NO_AST_FUZZER,
+            )
             if not isinstance(metrics_str, str) or metrics_str == "":
                 self.logger.warning(
                     f"No tables found to fetch on node {next_node.name}"
@@ -74,7 +76,7 @@ class ElOracloDeLeaks:
         self.snapshots.clear()
         baseline = self._get_memory_snapshot("baseline", cluster)
         if baseline is None:
-            self.logger.error(f"Could not get baseline capture")
+            self.logger.error("Could not get baseline capture")
             return
         self.snapshots.append(baseline)
         self._print_snapshot(baseline)
@@ -115,7 +117,7 @@ class ElOracloDeLeaks:
         """
         # Check baseline
         if len(self.snapshots) == 0:
-            self.logger.error(f"No previous captures exist")
+            self.logger.error("No previous captures exist")
             return
         leak_detected = False
         try:
@@ -158,24 +160,28 @@ class ElOracloDeLeaks:
                 host=next_node.ip_address, port=9000, command=cluster.client_bin_path
             )
             for c in ["MERGES", "MUTATIONS", "FETCHES", "MOVES", "TTL MERGES"]:
-                client.query(f"SYSTEM {cmd} {c};")
+                client.query(f"SYSTEM {cmd} {c};", settings=NO_AST_FUZZER)
             if cmd == "START":
                 active_merges = 0
                 active_mutations = 0
 
                 # Restore everything
                 client.query(
-                    f"RESTORE ALL FROM File('/var/lib/clickhouse/user_files/leaks{backupn}');"
+                    f"RESTORE ALL FROM File('/var/lib/clickhouse/user_files/leaks{backupn}');",
+                    settings=NO_AST_FUZZER,
                 )
             else:
-                start_time = time.time()
+                start_time = time.monotonic()
                 while (
                     active_merges != 0 or active_mutations != 0
-                ) and time.time() - start_time < timeout:
+                ) and time.monotonic() - start_time < timeout:
                     # Check for active merges and mutations
-                    result1 = client.query("SELECT count() FROM system.merges;")
+                    result1 = client.query(
+                        "SELECT count() FROM system.merges;", settings=NO_AST_FUZZER
+                    )
                     result2 = client.query(
-                        "SELECT count() FROM system.mutations WHERE is_done = 0;"
+                        "SELECT count() FROM system.mutations WHERE is_done = 0;",
+                        settings=NO_AST_FUZZER,
                     )
                     if (
                         not isinstance(result1, str)
@@ -184,28 +190,32 @@ class ElOracloDeLeaks:
                         or result2 == ""
                     ):
                         self.logger.warning(
-                            f"Could not fetch number of merges or mutations"
+                            "Could not fetch number of merges or mutations"
                         )
                         return False
 
                     active_merges = int(result1)
                     active_mutations = int(result2)
                 for c in ["MARK CACHE", "UNCOMPRESSED CACHE"]:
-                    client.query(f"SYSTEM CLEAR {c};")
+                    client.query(f"SYSTEM CLEAR {c};", settings=NO_AST_FUZZER)
 
                 # Backup then drop all databases
                 client.query(
-                    f"BACKUP ALL TO File('/var/lib/clickhouse/user_files/leaks{backupn}');"
+                    f"BACKUP ALL TO File('/var/lib/clickhouse/user_files/leaks{backupn}');",
+                    settings=NO_AST_FUZZER,
                 )
                 dbs_str = client.query(
-                    "SELECT name FROM system.databases WHERE name NOT IN ('system', 'information_schema', 'INFORMATION_SCHEMA');"
+                    "SELECT name FROM system.databases WHERE name NOT IN ('system', 'information_schema', 'INFORMATION_SCHEMA');",
+                    settings=NO_AST_FUZZER,
                 )
                 if not isinstance(dbs_str, str) or dbs_str == "":
-                    self.logger.warning(f"Could not fetch databases")
+                    self.logger.warning("Could not fetch databases")
                     return False
                 fetched_dbs: list[str] = [line for line in dbs_str.split("\n") if line]
                 for db_name in fetched_dbs:
-                    client.query(f"DROP DATABASE IF EXISTS {db_name};")
+                    client.query(
+                        f"DROP DATABASE IF EXISTS {db_name};", settings=NO_AST_FUZZER
+                    )
 
             return active_merges == 0 and active_mutations == 0
         except Exception as ex:

@@ -16,12 +16,13 @@ struct NameGCD { static constexpr auto name = "gcd"; };
 template <typename A, typename B>
 struct GCDImpl : public GCDLCMImpl<A, B, GCDImpl<A, B>, NameGCD>
 {
-    using ResultType = typename GCDLCMImpl<A, B, GCDImpl, NameGCD>::ResultType;
+    using Base = GCDLCMImpl<A, B, GCDImpl, NameGCD>;
+    using ResultType = typename Base::ResultType;
 
     static ResultType applyImpl(A a, B b)
     {
-        using Int = typename NumberTraits::ToInteger<ResultType>::Type;
-        return boost::integer::gcd(Int(a), Int(b)); // NOLINT(clang-analyzer-core.UndefinedBinaryOperatorResult)
+        /// Fits into a signed `ResultType`: not larger than the absolute value of the nonzero signed argument.
+        return static_cast<ResultType>(boost::integer::gcd(Base::absoluteValue(a), Base::absoluteValue(b))); // NOLINT(clang-analyzer-core.UndefinedBinaryOperatorResult)
     }
 };
 
@@ -32,10 +33,10 @@ using FunctionGCD = BinaryArithmeticOverloadResolver<GCDImpl, NameGCD, false, fa
 REGISTER_FUNCTION(GCD)
 {
     FunctionDocumentation::Description description = R"(
-    Returns the greatest common divisor of two values a and b.
+Returns the greatest common divisor of two values a and b.
 
-    An exception is thrown when dividing by zero or when dividing a minimal
-    negative number by minus one.
+An exception is thrown when dividing by zero or when dividing a minimal
+negative number by minus one.
     )";
     FunctionDocumentation::Syntax syntax = "gcd(x, y)";
     FunctionDocumentation::Argument argument1 = {"x", "First integer"};
