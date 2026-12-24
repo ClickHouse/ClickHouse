@@ -72,7 +72,7 @@ namespace
 
 inline bool startsWith(const char * s, const char * end, const std::string_view prefix)
 {
-    return s + prefix.length() < end && 0 == memcmp(s, prefix.data(), prefix.length());
+    return static_cast<size_t>(end - s) > prefix.length() && 0 == memcmp(s, prefix.data(), prefix.length());
 }
 
 inline bool checkAndSkip(const char * __restrict & s, const char * end, const std::string_view prefix)
@@ -96,7 +96,7 @@ bool processComment(const char * __restrict & src, const char * end)
         if (gt >= end)
             break;
 
-        if (gt > src + strlen("--") && gt[-1] == '-' && gt[-2] == '-')
+        if (static_cast<size_t>(gt - src) > strlen("--") && gt[-1] == '-' && gt[-2] == '-')
         {
             src = gt + 1;
             break;
@@ -171,7 +171,7 @@ bool processElementAndSkipContent(const char * __restrict & src, const char * en
     {
         const char * lt = find_first_symbols<'<'>(src, end);
         src = lt;
-        if (src + 1 >= end)
+        if (end - src <= 1)
             break;
 
         ++src;

@@ -640,7 +640,7 @@ CSN TransactionManager::finalizeCommittedTransaction(MergeTreeTransaction * txn,
     return allocated_csn;
 }
 
-void TransactionManager::rollbackTransaction(const MergeTreeTransactionPtr & txn) noexcept
+void TransactionManager::rollbackTransaction(const MergeTreeTransactionPtr & txn, bool already_claimed) noexcept
 {
     auto component_guard = Coordination::setCurrentComponent("TransactionManager::rollbackTransaction");
     LockMemoryExceptionInThread memory_tracker_lock(VariableContext::Global);
@@ -651,7 +651,7 @@ void TransactionManager::rollbackTransaction(const MergeTreeTransactionPtr & txn
               : std::current_exception() ? fmt::format(" due to uncaught exception (code: {})", getCurrentExceptionCode())
                                          : " due to uncaught exception");
 
-    const auto rollback_result = txn->rollback();
+    const auto rollback_result = txn->rollback(already_claimed);
     if (rollback_result == MergeTreeTransaction::RollbackResult::NotNeeded)
     {
         /// Transaction was cancelled or committed concurrently
@@ -797,7 +797,17 @@ CSN TransactionManager::getCSNImpl(const TransactionID & tid)
     if (session.isInvalidated(tid_hash))
         return Tx::RolledBackCSN;
 
-    /// Miss in both. Read the TID from the Keeper `/log` tail instead of calling `sync()`:
+    /// A RUNNING transaction of this server has written no `csn-*` znode, so its CSN is unknown. A COMMITTING one may
+    /// already have a durable znode that only the Keeper read below sees. `running_list` is keyed by hash, so compare the
+    /// full TID: a TID of another server with the same hash must not be answered from our list.
+    {
+        std::lock_guard lock{running_list_mutex};
+        auto it = running_list.find(tid_hash);
+        if (it != running_list.end() && it->second->tid == tid && it->second->getState() == MergeTreeTransaction::RUNNING)
+            return Tx::UnknownCSN;
+    }
+
+    /// Every local lookup missed. Read the TID from the Keeper `/log` tail instead of calling `sync()`:
     /// `sync()` waits for `runUpdatingThread`, which may itself be waiting for a data-parts
     /// lock the caller holds — the deadlock we are avoiding. A returned UnknownCSN is
     /// authoritative (the TID is not in the log up to the tip we read).
