@@ -412,6 +412,11 @@ void optimizeFunctionArrayElementForMap(QueryTreeNodePtr & node, FunctionNode & 
     if (!tmp_key_column->tryInsert(key_value))
         return;
 
+    /// `tryInsert` can round a `Float64` to a different `Float32` key, including zero or infinity.
+    /// Only read a key subcolumn if the stored value still matches the subscript.
+    if (key_value.getType() == Field::Types::Float64 && (*tmp_key_column)[0] != key_value)
+        return;
+
     /// Serialize the key to its text representation to construct the subcolumn name,
     /// e.g. the string key "foo" becomes the subcolumn suffix "key_foo".
     WriteBufferFromOwnString buf;
