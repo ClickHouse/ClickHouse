@@ -858,3 +858,36 @@ Features:
 The desktop app, database client included, is free. Opening the same connections in a browser through Termalin's web cabinet needs a paid plan.
 
 </Accordion>
+
+<Accordion title="ZephyrQL">
+
+[ZephyrQL](https://zephyrql.com/clickhouse-gui-client/) is a native desktop SQL client for Windows, with a Linux preview. It supports ClickHouse alongside PostgreSQL, MySQL, MariaDB, SQL Server, Firebird, and SQLite.
+
+Features:
+
+- Connects over the HTTP interface, with HTTPS, a CA file, and a client certificate.
+- Shows the engine, sorting, primary, partition, and sampling keys, sizes, and the `CREATE` statement of a table in one view.
+- Lists parts by partition, and detaches, attaches, and drops partitions with the statements shown first.
+- Edits rows of `MergeTree` tables in a grid. Cell edits use lightweight `UPDATE` and need two table settings.
+- Sends `KILL QUERY` when a query is stopped.
+- Copies tables or query results between ClickHouse and the other databases, with a preview of every column type.
+- Optional MCP server for AI assistants, off by default and set per connection. Read-only access runs with `readonly=1`.
+
+SSH tunnels and macOS are not supported yet. A free 7-day trial is available, followed by a yearly license.
+
+</Accordion>
+
+<Accordion title="DbSchema">
+
+[DbSchema](https://dbschema.com/databases/clickhouse/) is a desktop database design tool and SQL client for Windows, macOS, and Linux with ClickHouse support, alongside many other SQL and NoSQL databases.
+
+Features:
+
+- Connects over JDBC using the HTTP interface, and to ClickHouse Cloud through its HTTPS endpoint. The ClickHouse JDBC driver downloads itself on the first connection.
+- Reverse-engineers tables and materialized views into an ER diagram.
+- SQL editor with syntax highlighting and results in a grid.
+- Query Builder that generates ClickHouse-compatible SQL.
+
+A free Community Edition is available, with paid editions for additional features such as schema synchronization and documentation generation. All features can be tried for 15 days.
+
+</Accordion>

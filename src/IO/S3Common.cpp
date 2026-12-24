@@ -44,6 +44,19 @@ bool S3Exception::isAccessTokenExpiredError() const
     return code == Aws::S3::S3Errors::INVALID_ACCESS_KEY_ID || code == Aws::S3::S3Errors::ACCESS_DENIED || code == Aws::S3::S3Errors::INVALID_SIGNATURE || code == Aws::S3::S3Errors::UNKNOWN;
 }
 
+bool isSlowDownError(Aws::S3::S3Errors code)
+{
+    switch (code)
+    {
+        case Aws::S3::S3Errors::SLOW_DOWN:
+        case Aws::S3::S3Errors::THROTTLING:
+        case Aws::S3::S3Errors::SERVICE_UNAVAILABLE:
+            return true;
+        default:
+            return false;
+    }
+}
+
 bool isTransientCompleteMultipartUploadError(const Aws::S3::S3Error & error)
 {
     return error.GetErrorType() == Aws::S3::S3Errors::NO_SUCH_KEY
