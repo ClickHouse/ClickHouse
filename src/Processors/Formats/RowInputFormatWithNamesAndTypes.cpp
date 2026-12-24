@@ -741,6 +741,16 @@ VectorWithMemoryTracking<String> FormatWithNamesAndTypesSchemaReader::readNamesF
     auto escaping_rule = format_reader->getEscapingRule();
     for (const auto & field : fields)
     {
+        /// The reader has already split CSV fields using the actual delimiters. Only quoted fields need decoding.
+        /// Parsing an unquoted field again with `format_csv_delimiter` can truncate a `CustomSeparated` name or type.
+        if (escaping_rule == FormatSettings::EscapingRule::CSV
+            && !(format_settings.csv.allow_double_quotes && field.starts_with('"'))
+            && !(format_settings.csv.allow_single_quotes && field.starts_with('\'')))
+        {
+            names.emplace_back(field);
+            continue;
+        }
+
         ReadBufferFromString field_buf(field);
         names.emplace_back(readStringOrFieldByEscapingRule(field_buf, escaping_rule, format_settings));
     }
