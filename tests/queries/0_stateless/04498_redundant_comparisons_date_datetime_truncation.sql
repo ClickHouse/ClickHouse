@@ -76,3 +76,17 @@ SETTINGS optimize_redundant_comparisons = 1;
 
 DROP TABLE 04498_date;
 DROP TABLE 04498_date32;
+
+-- A Date converted to midnight and the same DateTime literal have different Field types.
+-- Both orders of the bounds must find the excluded instant in the notEquals map.
+SET optimize_redundant_comparisons = 1;
+DROP TABLE IF EXISTS dt_bounds;
+CREATE TABLE dt_bounds (x DateTime('UTC')) ENGINE = Memory;
+INSERT INTO dt_bounds VALUES ('2024-01-01 00:00:00'), ('2024-01-01 00:00:01');
+
+SELECT count() FROM dt_bounds WHERE x != toDateTime('2024-01-01 00:00:00', 'UTC') AND x = toDate('2024-01-01');
+SELECT count() FROM dt_bounds WHERE x != toDate('2024-01-01') AND x = toDateTime('2024-01-01 00:00:00', 'UTC');
+SELECT count() FROM dt_bounds WHERE x != toDateTime('2024-01-01 00:00:00', 'UTC') AND x >= toDate('2024-01-01');
+SELECT count() FROM dt_bounds WHERE x != toDate('2024-01-01') AND x <= toDateTime('2024-01-01 00:00:00', 'UTC');
+
+DROP TABLE dt_bounds;

@@ -592,12 +592,18 @@ struct ComparisonFilterInfo
     bool modified = false;
 };
 
-/// A `Bool` column constant may be stored as `Types::Bool` (strict conversion) or as an integer
-/// Field (boundary folding); unify so that map lookups agree with `accurateEquals`/`accurateLess`.
-static Field canonicalizeNotEqualsKey(const Field & value)
+/// Use a single `Field` type per expression so map lookups agree with `accurateEquals` and `accurateLess`.
+static Field canonicalizeNotEqualsKey(const Field & value, const DataTypePtr & expr_type)
 {
+    /// A `Bool` constant may come from strict conversion or integer boundary folding.
     if (value.getType() == Field::Types::Bool)
         return Field(static_cast<UInt64>(value.safeGet<bool>()));
+
+    /// A `DateTime` literal stores unsigned seconds, while converting a `Date` to midnight gives
+    /// signed seconds. All `DateTime` values fit in `Int64`, which also preserves pre-epoch bounds.
+    if (value.getType() == Field::Types::UInt64 && isDateTime(removeNullable(expr_type)))
+        return Field(static_cast<Int64>(value.safeGet<UInt64>()));
+
     return value;
 }
 
@@ -1478,7 +1484,7 @@ static AddComparisonFilterResult addComparisonFilter(
     }
 
     auto & not_equals_filters = filters.not_equals_filters;
-    Field key = canonicalizeNotEqualsKey(*new_filter.converted_value);
+    Field key = canonicalizeNotEqualsKey(*new_filter.converted_value, expr_type);
     auto erase_not_equals = [&](auto first, auto last)
     {
         for (auto it = first; it != last; ++it)
