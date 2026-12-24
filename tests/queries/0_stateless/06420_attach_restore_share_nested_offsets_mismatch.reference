@@ -1,6 +1,10 @@
 wide unshared -> shared	0
 still detached	1
 compact shared -> unshared	0
+compact source	Compact
+compact unshared -> shared	0
+compact unshared -> unshared	0	[1,2]	['p','q']
+compact unshared -> unshared	1	[3]	['r']
 unshared -> unshared	0	[1,2]	['p','q']
 unshared -> unshared	1	[3]	['r']
 restore unshared -> shared	0

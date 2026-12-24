@@ -42,6 +42,21 @@ ALTER TABLE dst_unshared ATTACH PARTITION tuple(); -- { serverError BAD_ARGUMENT
 SELECT 'compact shared -> unshared', count() FROM dst_unshared;
 "
 
+# Compact parts with own sizes: refused by a table that shares them, attached by a table with own sizes.
+$CLICKHOUSE_CLIENT -m -q "
+CREATE TABLE src_compact_unshared ($columns) ENGINE = ReplicatedMergeTree('/clickhouse/tables/${CLICKHOUSE_TEST_ZOOKEEPER_PREFIX}/src_compact_unshared', 'r1') ORDER BY id SETTINGS share_nested_offsets = 0, $compact;
+CREATE TABLE dst_compact_shared ($columns) ENGINE = ReplicatedMergeTree('/clickhouse/tables/${CLICKHOUSE_TEST_ZOOKEEPER_PREFIX}/dst_compact_shared', 'r1') ORDER BY id SETTINGS share_nested_offsets = 1, $compact;
+CREATE TABLE dst_compact_unshared_2 ($columns) ENGINE = ReplicatedMergeTree('/clickhouse/tables/${CLICKHOUSE_TEST_ZOOKEEPER_PREFIX}/dst_compact_unshared_2', 'r1') ORDER BY id SETTINGS share_nested_offsets = 0, $compact;
+INSERT INTO src_compact_unshared VALUES (0, [1, 2], ['p', 'q']), (1, [3], ['r']);
+SELECT 'compact source', part_type FROM system.parts WHERE database = currentDatabase() AND table = 'src_compact_unshared' AND active;
+ALTER TABLE dst_compact_shared FETCH PARTITION tuple() FROM '$zk/src_compact_unshared';
+ALTER TABLE dst_compact_shared ATTACH PARTITION tuple(); -- { serverError BAD_ARGUMENTS }
+SELECT 'compact unshared -> shared', count() FROM dst_compact_shared;
+ALTER TABLE dst_compact_unshared_2 FETCH PARTITION tuple() FROM '$zk/src_compact_unshared';
+ALTER TABLE dst_compact_unshared_2 ATTACH PARTITION tuple();
+SELECT 'compact unshared -> unshared', id, n.a, n.c FROM dst_compact_unshared_2 ORDER BY id;
+"
+
 # The same layout attaches.
 $CLICKHOUSE_CLIENT -m -q "
 CREATE TABLE dst_unshared_2 ($columns) ENGINE = ReplicatedMergeTree('/clickhouse/tables/${CLICKHOUSE_TEST_ZOOKEEPER_PREFIX}/dst_unshared_2', 'r1') ORDER BY id SETTINGS share_nested_offsets = 0, $wide;
