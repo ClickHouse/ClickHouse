@@ -18,3 +18,16 @@ date=2025-01-01____city=x	date=2025-01-01/_/city=x/a.csv
 [21,22,23]
 ___70f3f2fe98491f2f76f3989e1c655218	date=2025-01-01/_/city=x/b.csv
 date=2025-01-01____city=x	a/b/date=2025-01-01__city=x/a.csv
+Double quotes
+[31,32,41,42,43]
+___06721c1d7765ed8b2b657758a050728a	p="a"d/a.csv
+___1ecaad4128f593ab1006f1fc5fb60848	p="a"b/a.csv
+___6c5cc4713a1d7178628ccb985c7b53ad	p="a"c/a.csv
+___82229df4576ce808332ad449f84d46db	p=a"1/a.csv
+___faa08ee8974537bfe4591e239e1cbc72	p=b"2/a.csv
+p="a	p="a"d/a.csv
+Double quotes, Keeper nodes left by an older version
+[51,53]
+___1ecaad4128f593ab1006f1fc5fb60848	p="a"b/b.csv
+___82229df4576ce808332ad449f84d46db	p=a"1/b.csv
+p="a	p="a"b/b.csv

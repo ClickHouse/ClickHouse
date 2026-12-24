@@ -2,6 +2,7 @@
 #include <Storages/ObjectStorageQueue/ObjectStorageQueueOrderedFileMetadata.h>
 #include <Storages/ObjectStorageQueue/ObjectStorageQueueMetadata.h>
 #include <Storages/VirtualColumnUtils.h>
+#include <Functions/extractKeyValuePairs.h>
 #include <Common/ZooKeeper/ZooKeeperWithFaultInjection.h>
 #include <Common/SipHash.h>
 #include <Common/ProfileEvents.h>
@@ -63,32 +64,57 @@ namespace
         return hive_part;
     }
 
-    bool keepsOldHivePartNodeName(std::string_view hive_part)
+    /// The hive part with `"` read literally, as in a directory name, while `findHivePartitioningInPath` treats it as quoting.
+    std::string_view findLiteralHivePart(const std::string & file_path)
     {
-        return !hive_part.contains("_/") && !hive_part.contains("/_") && !hive_part.contains("//");
+        static const KeyValuePairExtractor extractor({.key_value_delimiter = '=', .pair_delimiters = "/", .quoting_character = '\0'});
+        const auto last_slash_pos = file_path.find_last_of('/');
+        if (last_slash_pos == std::string::npos)
+            return {};
+        const char * begin = nullptr;
+        const char * end = nullptr;
+        extractor.forEachPair(std::string_view(file_path.data(), last_slash_pos), [&](std::string_view key, std::string_view value)
+        {
+            if (!begin)
+                begin = key.data();
+            end = value.data() + value.size();
+        });
+        return begin ? std::string_view(begin, end - begin) : std::string_view();
+    }
+
+    bool keepsOldHivePartNodeName(const std::string & file_path)
+    {
+        const auto hive_part = findLiteralHivePart(file_path);
+        return hive_part == VirtualColumnUtils::findHivePartitioningInPath(file_path)
+            && !hive_part.contains("_/") && !hive_part.contains("/_") && !hive_part.contains("//");
     }
 
     /// A kept old name decodes back to its hive part and never equals a `___<hash>` name (its underscore runs are 1 or even).
-    std::string getHivePartNodeName(std::string_view hive_part)
+    std::string getHivePartNodeName(const std::string & file_path)
     {
-        if (!keepsOldHivePartNodeName(hive_part))
-            return "___" + sipHash128String(hive_part.data(), hive_part.size());
-        std::string node_name(hive_part);
-        normalizeHivePart(node_name);
-        return node_name;
+        if (keepsOldHivePartNodeName(file_path))
+            return getHivePart(file_path);
+        const auto hive_part = findLiteralHivePart(file_path);
+        return "___" + sipHash128String(hive_part.data(), hive_part.size());
     }
 
-    /// Whether some kept hive part may have this node name.
-    bool isKeptHivePartNodeName(std::string_view node_name)
+    /// Whether some kept hive part may have the old node name of this file.
+    bool mayKeptHivePartOwnOldNode(const std::string & file_path)
     {
-        for (size_t begin = node_name.find('_'); begin != std::string_view::npos; begin = node_name.find('_', begin))
+        const std::string node_name = getHivePart(file_path);
+        for (size_t begin = node_name.find('_'); begin != std::string::npos; begin = node_name.find('_', begin))
         {
             const size_t end = std::min(node_name.find_first_not_of('_', begin), node_name.size());
             if (end - begin > 1 && (end - begin) % 2 == 1)
                 return false;
             begin = end;
         }
-        return true;
+        /// A kept hive part with `"` reads the same with `"` as quoting and as a literal.
+        const auto hive_part = VirtualColumnUtils::findHivePartitioningInPath(file_path);
+        if (!hive_part.contains('"') || hive_part.contains("//"))
+            return true;
+        const std::string kept_path = std::string(hive_part) + "/";
+        return findLiteralHivePart(kept_path) == hive_part && VirtualColumnUtils::findHivePartitioningInPath(kept_path) == hive_part;
     }
 
     /// Utility function to extract partition key from file path
@@ -120,25 +146,24 @@ namespace
         const ObjectStorageQueueFilenameParser * parser)
     {
         if (partitioning_mode == ObjectStorageQueuePartitioningMode::HIVE)
-            return getHivePartNodeName(VirtualColumnUtils::findHivePartitioningInPath(file_path));
+            return getHivePartNodeName(file_path);
         return getPartitionKey(file_path, partitioning_mode, parser);
     }
 
     /// Partition node name used by older versions, if it differs from `getPartitionNodeName`.
+    /// It is empty if they found no hive part, then they used the bucket node.
     std::optional<std::string> getOldPartitionNodeName(
         const std::string & file_path,
         ObjectStorageQueuePartitioningMode partitioning_mode)
     {
-        if (partitioning_mode != ObjectStorageQueuePartitioningMode::HIVE
-            || keepsOldHivePartNodeName(VirtualColumnUtils::findHivePartitioningInPath(file_path)))
+        if (partitioning_mode != ObjectStorageQueuePartitioningMode::HIVE || keepsOldHivePartNodeName(file_path))
             return std::nullopt;
         return getHivePart(file_path);
     }
 
     bool isSameHivePartition(const std::string & file_path, const std::string & stored_path)
     {
-        return !stored_path.empty()
-            && VirtualColumnUtils::findHivePartitioningInPath(stored_path) == VirtualColumnUtils::findHivePartitioningInPath(file_path);
+        return !stored_path.empty() && findLiteralHivePart(stored_path) == findLiteralHivePart(file_path);
     }
 
     /// Re-keys partition node values by the hive part they belong to, keeping a value only if its own partition's node holds it.
@@ -150,12 +175,9 @@ namespace
         {
             if (file_path.empty())
                 continue;
-            const auto hive_part = VirtualColumnUtils::findHivePartitioningInPath(file_path);
-            std::string old_node_name(hive_part);
-            normalizeHivePart(old_node_name);
-            if (node_name != old_node_name && node_name != getHivePartNodeName(hive_part))
+            if (node_name != getHivePart(file_path) && node_name != getHivePartNodeName(file_path))
                 continue;
-            auto & max_processed_file = result[std::string(hive_part)];
+            auto & max_processed_file = result[std::string(findLiteralHivePart(file_path))];
             if (max_processed_file < file_path)
                 max_processed_file = file_path;
         }
@@ -625,7 +647,8 @@ ObjectStorageQueueOrderedFileMetadata::getProcessingStateFromKeeper(
     if (partition_node_path.has_value())
         paths.push_back(*partition_node_path);
 
-    if (partition_node_path.has_value() && old_partition_node_path.has_value())
+    const bool old_node_is_bucket_node = old_partition_node_path == processed_bucket_path;
+    if (partition_node_path.has_value() && old_partition_node_path.has_value() && !old_node_is_bucket_node)
         paths.push_back(*old_partition_node_path);
 
     zkutil::ZooKeeper::MultiTryGetResponse responses;
@@ -665,12 +688,15 @@ ObjectStorageQueueOrderedFileMetadata::getProcessingStateFromKeeper(
     std::string last_processed_path;
     if (partition_node_path.has_value() && check_hive_partition)
     {
-        for (size_t i = partition_index; i < paths.size(); ++i)
+        auto add_stored_path = [&](const std::string & stored_path)
         {
-            const auto & stored_path = responses[i].data;
             if (isSameHivePartition(file_path, stored_path) && last_processed_path < stored_path)
                 last_processed_path = stored_path;
-        }
+        };
+        for (size_t i = partition_index; i < paths.size(); ++i)
+            add_stored_path(responses[i].data);
+        if (old_node_is_bucket_node)
+            add_stored_path(result.file_path);
     }
     else if (partition_node_path.has_value())
         last_processed_path = responses[partition_index].data;
@@ -1039,8 +1065,7 @@ void ObjectStorageQueueOrderedFileMetadata::preparePartitionProcessedMap(Partiti
         return;
 
     /// In REGEX mode the regex might not match; skip partition tracking in that case.
-    const auto partition_key = getPartitionKey(path, partitioning_mode, parser);
-    if (partition_key.empty())
+    if (getPartitionNodeName(path, partitioning_mode, parser).empty())
     {
         LOG_TEST(log, "Partition key is empty for '{}', skipping per-partition tracking", path);
         return;
@@ -1071,7 +1096,7 @@ void ObjectStorageQueueOrderedFileMetadata::preparePartitionProcessedMap(Partiti
             /// A partition's own node holds only its files; an old node that a kept part may own is left to that part.
             if (!is_old_node)
                 last_processed_path.clear();
-            else if (isKeptHivePartNodeName(getHivePart(path)))
+            else if (mayKeptHivePartOwnOldNode(path))
                 return;
         }
         if (last_processed_path < node_metadata.file_path)
@@ -1079,8 +1104,8 @@ void ObjectStorageQueueOrderedFileMetadata::preparePartitionProcessedMap(Partiti
     };
 
     add_node(partition_processed_path, /* is_old_node */false);
-    /// Older versions read only the old node, so it is advanced too.
-    if (old_processed_node_path)
+    /// Older versions read only the old node, so it is advanced too. The bucket node is written anyway.
+    if (old_processed_node_path && *old_processed_node_path != processed_bucket_path)
         add_node(*old_processed_node_path, /* is_old_node */true);
 }
 
@@ -1274,7 +1299,7 @@ void ObjectStorageQueueOrderedFileMetadata::filterOutProcessedAndFailed(
         relevant_buckets.insert(0);
     }
 
-    /// When partitioning is not used, consider PartitionKey an empty string; in HIVE mode it is the raw hive part.
+    /// When partitioning is not used, consider PartitionKey an empty string; in HIVE mode it is the literal hive part.
     using PartitionKey = std::string;
     std::map<Bucket, std::unordered_map<PartitionKey, std::string>> last_processed_file_map;
 
@@ -1319,7 +1344,7 @@ void ObjectStorageQueueOrderedFileMetadata::filterOutProcessedAndFailed(
             if (hasPartitioningMode(partitioning_mode))
             {
                 auto partition_key = partitioning_mode == ObjectStorageQueuePartitioningMode::HIVE
-                    ? std::string(VirtualColumnUtils::findHivePartitioningInPath(path))
+                    ? std::string(findLiteralHivePart(path))
                     : getPartitionKey(path, partitioning_mode, parser);
                 auto max_processed_file = last_processed_file_map[bucket].find(partition_key);
                 if (max_processed_file != last_processed_file_map[bucket].end()

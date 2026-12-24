@@ -122,4 +122,44 @@ upload "${P}/date=2025-01-01/_/city=x/b.csv" 23
 flush qc "date=2025-01-01/_/city=x/b.csv"
 show qc
 
-$CLICKHOUSE_CLIENT -q "DROP TABLE dst_qa; DROP TABLE dst_qb; DROP TABLE dst_qc;"
+# A `"` in a directory name is literal: `p=a"1` and `p=b"2` are two partitions, older versions found no hive part in them
+# and used the bucket node. `p="a"b`, `p="a"c` and `p="a"d` are three partitions too, older versions named them `p="a`,
+# which is not the node of a kept part, so it is advanced.
+echo "Double quotes"
+P="${CLICKHOUSE_DATABASE}_05876_qd"
+upload "${P}/p=b\"2/a.csv" 32
+upload "${P}/p=\"a\"c/a.csv" 42
+create_queue qd '*/*.csv'
+create_mv qd
+flush qd 'p=b"2/a.csv'
+flush qd 'p="a"c/a.csv'
+upload "${P}/p=a\"1/a.csv" 31
+upload "${P}/p=\"a\"b/a.csv" 41
+flush qd 'p=a"1/a.csv'
+flush qd 'p="a"b/a.csv'
+upload "${P}/p=\"a\"d/a.csv" 43
+flush qd 'p="a"d/a.csv'
+show qd
+
+echo "Double quotes, Keeper nodes left by an older version"
+P="${CLICKHOUSE_DATABASE}_05876_qe"
+KE="/clickhouse/${CLICKHOUSE_DATABASE}/05876_qe"
+create_queue qe '*/*.csv'
+$CLICKHOUSE_CLIENT -q "
+    INSERT INTO system.zookeeper (path, name, value) SELECT '${KE}', 'processed',
+        format('{{\"file_path\":{},\"last_processed_timestamp\":0,\"last_exception\":\"\",\"retries\":0,\"processor_id\":\"\"}}',
+            toJSONString('${P}/p=a\"1/a.csv'));
+    INSERT INTO system.zookeeper (path, name, value) SELECT '${KE}/processed', 'p=\"a', '${P}/p=\"a\"b/a.csv';
+"
+upload "${P}/p=a\"1/a.csv" 50
+upload "${P}/p=a\"1/b.csv" 51
+upload "${P}/p=\"a\"b/a.csv" 52
+upload "${P}/p=\"a\"b/b.csv" 53
+flush qe 'p=a"1/a.csv'
+flush qe 'p="a"b/a.csv'
+create_mv qe
+flush qe 'p=a"1/b.csv'
+flush qe 'p="a"b/b.csv'
+show qe
+
+$CLICKHOUSE_CLIENT -q "DROP TABLE dst_qa; DROP TABLE dst_qb; DROP TABLE dst_qc; DROP TABLE dst_qd; DROP TABLE dst_qe;"
