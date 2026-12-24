@@ -1650,6 +1650,23 @@ Allow suspicious `PRIMARY KEY`/`ORDER BY` for MergeTree (i.e. SimpleAggregateFun
 Allow a column of a `MergeTree`-family table to have the name of one of the table's virtual columns (for example `_part`, `_part_offset` or `_table`) in `CREATE TABLE`, `ATTACH TABLE` with a full definition, and `ALTER TABLE ... ADD COLUMN` and `RENAME COLUMN`. Such a column hides the virtual column. Tables that already have such a column are loaded regardless of this setting. Names of persistent virtual columns are always rejected. A column of a `MergeTree` table cannot be renamed to `_part`, `_part_offset` or `_part_data_version`.
 )", FEATURE_GATE, \
         {"26.11", true, false, "Reject columns named like a virtual column of a MergeTree table"}) \
+    DECLARE(Bool, allow_nondeterministic_engine_arguments, false, R"(
+Allows non-deterministic functions, such as `getSetting`, `getMacro`, `getServerSetting`, `now` or `dictGet`, and
+subqueries in the arguments of the engine of a new table or database, and of the table function of
+`CREATE TABLE ... AS <table function>(...)`. `currentDatabase` is always allowed.
+
+Such a value can differ each time the definition is loaded, for example after a restart. Or the engine stores the
+value it had at creation in the definition, so a secret read with `getMacro` is written to the metadata file and to
+backups. Use a named collection for secrets.
+
+The check applies to `CREATE`, `RESTORE` and an `ATTACH` with a full definition. Tables and databases that already
+exist keep loading. Arguments that are expressions or queries by design are not checked, such as the sharding key of
+the `Distributed` engine, the input queries of the `Executable` engine and the query of the `view` table function.
+
+Since version 27.1, the setting is disabled by default. Set `compatibility` to an earlier version to allow such
+arguments.
+)", FEATURE_GATE, \
+        {"27.1", true, false, "New setting to reject a non-deterministic function or a subquery in the engine arguments of a new table or database. `compatibility` with an earlier version allows them, as before."}) \
     DECLARE(Bool, allow_suspicious_types_in_group_by, false, R"(
 Allows or restricts using [Variant](/reference/data-types/variant) and [Dynamic](/reference/data-types/dynamic) types in GROUP BY keys.
 )", FEATURE_GATE, \
@@ -2246,6 +2263,10 @@ DECLARE(Bool, merge_tree_prefetch_json_shared_data_substreams, true, R"(
 Enables prefetching of JSON shared data substreams in Wide parts that are read by seeking to a mark, the data substream of the `SHARED` typed paths included. Such a prefetch reads from the beginning of the granule, which is usually not the position the substream is read from, so it can be wasted. Disable to skip these prefetches.
 )", 0, \
         {"26.8", true, true, "New setting to control prefetching of JSON shared data substreams that are read by seeking to a mark in Wide parts."}) \
+    DECLARE(UInt64, object_shared_data_max_sub_object_paths_to_read_separately, 32, R"(
+The maximum number of `SHARED` typed paths under one sub-object of a JSON column that are read each from its own region of a Wide part written with `object_typed_shared_data_serialization_version = 'v2'`. A sub-object with more paths is read from the granule-major layout instead.
+)", 0, \
+        {"27.1", 32, 32, "New setting."}) \
     DECLARE(Bool, do_not_merge_across_partitions_select_final, false, R"(
 Improve FINAL queries by avoiding merges across different partitions.
 
