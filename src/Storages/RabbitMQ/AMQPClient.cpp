@@ -4,11 +4,12 @@
 #include <Common/Exception.h>
 #include <Common/StringUtils.h>
 #include <Common/logger_useful.h>
+#include <Formats/FormatSettings.h>
+#include <IO/WriteBufferFromString.h>
+#include <IO/WriteHelpers.h>
 #include <base/unaligned.h>
 
 #include "config.h"
-
-#include <Poco/URI.h>
 
 #if USE_SSL
 #include <Poco/Net/Context.h>
@@ -22,6 +23,8 @@
 #endif
 
 #include <algorithm>
+#include <bit>
+#include <cmath>
 #include <cstring>
 
 #include <netinet/in.h>
@@ -227,9 +230,11 @@ public:
     UInt32 readLong() { return unalignedLoadBigEndian<UInt32>(take(4).data()); }
     UInt64 readLongLong() { return unalignedLoadBigEndian<UInt64>(take(8).data()); }
     String readShortString() { return String(take(readOctet())); }
-    String readLongString() { return String(take(readLong())); }
+    String readLongString() { return String(readLongStringView()); }
+    std::string_view readLongStringView() { return take(readLong()); }
     void skipShortString() { take(readOctet()); }
     void skipLongString() { take(readLong()); }
+    [[nodiscard]] bool atEnd() const { return pos == data.size(); }
 
 private:
     std::string_view take(size_t size)
@@ -341,6 +346,136 @@ String formatReply(Reader & reader)
     return fmt::format("{} {}", code, text);
 }
 
+template <typename T>
+void writeFloatValue(T value, WriteBuffer & out, bool json)
+{
+    if (json && !std::isfinite(value))
+        writeCString("null", out);
+    else
+        writeFloatText(value, out);
+}
+
+/// The value is `integer * 10^-scale`: exactly `scale` fractional digits.
+void writeDecimalValue(UInt8 scale, Int32 integer, WriteBuffer & out)
+{
+    if (integer < 0)
+        writeChar('-', out);
+    String digits = toString(static_cast<UInt64>(integer < 0 ? -static_cast<Int64>(integer) : integer));
+    if (digits.size() <= scale)
+        digits.insert(0, scale + 1 - digits.size(), '0');
+    const size_t whole = digits.size() - scale;
+    out.write(digits.data(), whole);
+    if (scale)
+    {
+        writeChar('.', out);
+        out.write(digits.data() + whole, scale);
+    }
+}
+
+const FormatSettings & jsonSettings()
+{
+    static const FormatSettings settings;
+    return settings;
+}
+
+/// Writes a value that is not a table or an array, as text, or as JSON inside a table or an array.
+/// The value types of RabbitMQ: https://www.rabbitmq.com/amqp-0-9-1-errata#section_3
+void writeScalarValue(char type, Reader & reader, std::string_view field_name, WriteBuffer & out, bool json)
+{
+    switch (type)
+    {
+        case 't': writeString(reader.readOctet() ? "true" : "false", out); break;
+        case 'b': writeIntText(static_cast<Int8>(reader.readOctet()), out); break;
+        case 'B': writeIntText(reader.readOctet(), out); break;
+        case 's': writeIntText(static_cast<Int16>(reader.readShort()), out); break;
+        case 'u': writeIntText(reader.readShort(), out); break;
+        case 'I': writeIntText(static_cast<Int32>(reader.readLong()), out); break;
+        case 'i': writeIntText(reader.readLong(), out); break;
+        /// RabbitMQ also accepts `L`, the tag of the AMQP 0-9-1 specification for a signed 64-bit integer.
+        case 'l':
+        case 'L': writeIntText(static_cast<Int64>(reader.readLongLong()), out); break;
+        case 'T': writeIntText(reader.readLongLong(), out); break;
+        case 'f': writeFloatValue(std::bit_cast<Float32>(reader.readLong()), out, json); break;
+        case 'd': writeFloatValue(std::bit_cast<Float64>(reader.readLongLong()), out, json); break;
+        case 'D':
+        {
+            const UInt8 scale = reader.readOctet();
+            writeDecimalValue(scale, static_cast<Int32>(reader.readLong()), out);
+            break;
+        }
+        case 'S':
+        case 'x':
+        {
+            const auto value = reader.readLongStringView();
+            if (json)
+                writeJSONString(value, out, jsonSettings());
+            else
+                writeString(value, out);
+            break;
+        }
+        case 'V':
+            if (json)
+                writeCString("null", out);
+            break;
+        default:
+            throw Exception(ErrorCodes::INCORRECT_DATA, "Unknown type '{}' of the field {} in an AMQP field table from RabbitMQ",
+                type, field_name);
+    }
+}
+
+/// Writes a table (`F`) or an array (`A`) as JSON. Iterative: a header can nest as deeply as a frame allows.
+void writeNestedValue(char type, std::string_view data, std::string_view field_name, WriteBuffer & out)
+{
+    struct Level
+    {
+        Reader reader;
+        bool is_table;
+        bool first = true;
+    };
+
+    VectorWithMemoryTracking<Level> levels;
+    levels.push_back(Level{Reader(data), type == 'F'});
+    writeChar(type == 'F' ? '{' : '[', out);
+    while (!levels.empty())
+    {
+        Level & level = levels.back();
+        if (level.reader.atEnd())
+        {
+            writeChar(level.is_table ? '}' : ']', out);
+            levels.pop_back();
+            continue;
+        }
+        if (!level.first)
+            writeChar(',', out);
+        level.first = false;
+        if (level.is_table)
+        {
+            writeJSONString(level.reader.readShortString(), out, jsonSettings());
+            writeChar(':', out);
+        }
+        const char value_type = static_cast<char>(level.reader.readOctet());
+        if (value_type == 'F' || value_type == 'A')
+        {
+            /// `level` is invalidated by `push_back`.
+            Reader nested(level.reader.readLongStringView());
+            writeChar(value_type == 'F' ? '{' : '[', out);
+            levels.push_back(Level{nested, value_type == 'F'});
+        }
+        else
+            writeScalarValue(value_type, level.reader, field_name, out, true);
+    }
+}
+
+/// Writes the next value of a field table as text: a table or an array as JSON.
+void writeFieldValue(Reader & reader, std::string_view field_name, WriteBuffer & out)
+{
+    const char type = static_cast<char>(reader.readOctet());
+    if (type == 'F' || type == 'A')
+        writeNestedValue(type, reader.readLongStringView(), field_name, out);
+    else
+        writeScalarValue(type, reader, field_name, out, false);
+}
+
 }
 
 
@@ -363,21 +498,6 @@ void validateTLSSettings([[maybe_unused]] const TLSSettings & tls)
 
 Address Address::parse(std::string_view uri)
 {
-    /// The user, the password and the virtual host are percent-encoded, as in any URI (e.g. `p%40ss`, `%2Fprod`).
-    auto decode = [](std::string_view encoded)
-    {
-        String decoded;
-        try
-        {
-            Poco::URI::decode(encoded, decoded);
-        }
-        catch (const Poco::Exception &)
-        {
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Invalid percent-encoding in the RabbitMQ address");
-        }
-        return decoded;
-    };
-
     Address address;
     if (uri.starts_with("amqps://"))
     {
@@ -397,9 +517,9 @@ Address Address::parse(std::string_view uri)
         /// `user@host` means an empty password.
         const std::string_view login = uri.substr(0, at);
         const auto colon = login.find(':');
-        address.user = decode(login.substr(0, colon));
+        address.user = String(login.substr(0, colon));
         if (colon != std::string_view::npos)
-            address.password = SecretString(decode(login.substr(colon + 1)));
+            address.password = SecretString(login.substr(colon + 1));
         uri.remove_prefix(at + 1);
     }
     else
@@ -416,7 +536,7 @@ Address Address::parse(std::string_view uri)
         std::string_view vhost = uri.substr(slash + 1);
         vhost = vhost.substr(0, vhost.find('?'));
         if (!vhost.empty())
-            address.vhost = decode(vhost);
+            address.vhost = String(vhost);
     }
     else
     {
@@ -479,6 +599,21 @@ std::string_view exchangeTypeName(ExchangeType type)
         case ExchangeType::ConsistentHash: return "x-consistent-hash";
     }
     UNREACHABLE();
+}
+
+
+VectorWithMemoryTracking<std::pair<String, String>> decodeFieldTable(std::string_view table)
+{
+    VectorWithMemoryTracking<std::pair<String, String>> fields;
+    Reader reader(table);
+    while (!reader.atEnd())
+    {
+        String name = reader.readShortString();
+        WriteBufferFromOwnString value;
+        writeFieldValue(reader, name, value);
+        fields.emplace_back(std::move(name), std::move(value.str()));
+    }
+    return fields;
 }
 
 
@@ -690,10 +825,10 @@ void Connection::flushOutput()
             continue;
         }
 
-        /// Would block. TLS may need to read before it can write (renegotiation).
+        /// Would block. TLS may need to read before it can write (renegotiation); a plain socket returns -1 for `EAGAIN`.
         int mode = Poco::Net::Socket::SELECT_WRITE;
 #if USE_SSL
-        if (rc == Poco::Net::SecureStreamSocket::ERR_SSL_WANT_READ)
+        if (socket->secure() && rc == Poco::Net::SecureStreamSocket::ERR_SSL_WANT_READ)
             mode = Poco::Net::Socket::SELECT_READ;
 #endif
         const auto remaining = std::chrono::duration_cast<std::chrono::microseconds>(deadline - Clock::now()).count();
@@ -819,7 +954,7 @@ void Connection::readDeliveryContent(Delivery & delivery)
     if (flags & Property::CONTENT_ENCODING)
         reader.skipShortString();
     if (flags & Property::HEADERS)
-        reader.skipLongString();
+        delivery.headers = reader.readLongString();
     if (flags & Property::DELIVERY_MODE)
         reader.readOctet();
     if (flags & Property::PRIORITY)
@@ -1344,7 +1479,7 @@ void Connection::receiveAvailable(size_t max_deliveries, size_t max_bytes)
     {
         size_t bytes = 0;
         for (const auto & delivery : deliveries)
-            bytes += delivery.body.size();
+            bytes += delivery.body.size() + delivery.headers.size();
 
         /// Bounded by frames as well: frames other than deliveries (e.g. heartbeats) do not count as deliveries.
         size_t frames = 0;
@@ -1356,7 +1491,7 @@ void Connection::receiveAvailable(size_t max_deliveries, size_t max_bytes)
             if (auto method = processFrame(receiveFrameOrThrow()))
                 fail(fmt::format("unexpected method {}.{}", method->class_id, method->method_id));
             if (deliveries.size() > num_deliveries)
-                bytes += deliveries.back().body.size();
+                bytes += deliveries.back().body.size() + deliveries.back().headers.size();
         }
     }
     catch (...)

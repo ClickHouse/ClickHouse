@@ -73,6 +73,16 @@ static bool hasSupportedMetadataMutation(const MutationCommands & commands)
     return false;
 }
 
+/// A mutation applies the patch parts of its partition that are newer than its source part and older than its result part.
+static bool isPatchPartAppliedByMutation(
+    const MergeTreePartInfo & patch_info, const MergeTreePartInfo & source_part_info, const MergeTreePartInfo & mutated_part_info)
+{
+    return patch_info.isPatch()
+        && patch_info.getOriginalPartitionId() == mutated_part_info.getPartitionId()
+        && patch_info.getDataVersion() > source_part_info.getDataVersion()
+        && patch_info.getDataVersion() < mutated_part_info.getDataVersion();
+}
+
 
 ReplicatedMergeTreeQueue::ReplicatedMergeTreeQueue(StorageReplicatedMergeTree & storage_, ReplicatedMergeTreeMergeStrategyPicker & merge_strategy_picker_)
     : storage(storage_)
@@ -146,6 +156,16 @@ bool ReplicatedMergeTreeQueue::isGoingToBeDropped(const MergeTreePartInfo & part
 {
     std::lock_guard lock(state_mutex);
     return isGoingToBeDroppedImpl(part_info, out_drop_range_info);
+}
+
+std::vector<MergeTreePartInfo> ReplicatedMergeTreeQueue::getCurrentAndQueuedPartInfos() const
+{
+    std::shared_lock lock(state_mutex);
+    auto infos = current_parts.getPartInfos();
+    for (const auto & entry : queue)
+        for (const auto & part_name : entry->getVirtualPartNames(format_version))
+            infos.push_back(MergeTreePartInfo::fromPartName(part_name, format_version));
+    return infos;
 }
 
 bool ReplicatedMergeTreeQueue::isGoingToBeDroppedImpl(const MergeTreePartInfo & part_info, MergeTreePartInfo * out_drop_range_info) const
@@ -395,6 +415,7 @@ bool ReplicatedMergeTreeQueue::havePendingPatchPartsForMutation(
         return false;
 
     auto new_part_info = MergeTreePartInfo::fromPartName(entry.new_part_name, format_version);
+    auto source_part_info = MergeTreePartInfo::fromPartName(entry.source_parts.at(0), format_version);
     auto data_version = new_part_info.getDataVersion();
 
     auto it = committing_blocks.find(new_part_info.getPartitionId());
@@ -421,15 +442,44 @@ bool ReplicatedMergeTreeQueue::havePendingPatchPartsForMutation(
             continue;
 
         auto fetch_part_info = MergeTreePartInfo::fromPartName(fetch_entry->new_part_name, format_version);
-        if (fetch_part_info.isPatch() && fetch_part_info.getDataVersion() < data_version)
-        {
-            constexpr auto fmt_string = "Not executing log entry {} for part {} because at least one patch part {} is not fetched yet";
-            LOG_DEBUG(LogToStr(out_reason, log), fmt_string, entry.znode_name, entry.new_part_name, fetch_part_info.getPartNameForLogs());
-            return true;
-        }
+        if (!isPatchPartAppliedByMutation(fetch_part_info, source_part_info, new_part_info))
+            continue;
+
+        /// The fetch waits for a DROP_PART that waits for this mutation, so the mutated part is fetched instead.
+        String drop_reason;
+        if (drop_parts.isAffectedByDropPart(*fetch_entry, drop_reason))
+            continue;
+
+        constexpr auto fmt_string = "Not executing log entry {} for part {} because at least one patch part {} is not fetched yet";
+        LOG_DEBUG(LogToStr(out_reason, log), fmt_string, entry.znode_name, entry.new_part_name, fetch_part_info.getPartNameForLogs());
+        return true;
     }
 
     return false;
+}
+
+String ReplicatedMergeTreeQueue::getPatchPartBlockedByDropPart(const LogEntry & entry) const
+{
+    if (entry.type != LogEntry::MUTATE_PART || !storage.supportsPatchParts())
+        return {};
+
+    auto new_part_info = MergeTreePartInfo::fromPartName(entry.new_part_name, format_version);
+    auto source_part_info = MergeTreePartInfo::fromPartName(entry.source_parts.at(0), format_version);
+    std::shared_lock lock(state_mutex);
+
+    for (const auto & fetch_entry : queue)
+    {
+        if (fetch_entry->type != LogEntry::GET_PART)
+            continue;
+
+        auto fetch_part_info = MergeTreePartInfo::fromPartName(fetch_entry->new_part_name, format_version);
+        String drop_reason;
+        if (isPatchPartAppliedByMutation(fetch_part_info, source_part_info, new_part_info)
+            && drop_parts.isAffectedByDropPart(*fetch_entry, drop_reason))
+            return fetch_entry->new_part_name;
+    }
+
+    return {};
 }
 
 void ReplicatedMergeTreeQueue::insertUnlocked(
@@ -860,17 +910,17 @@ std::pair<int32_t, int32_t> ReplicatedMergeTreeQueue::pullLogsToQueue(zkutil::Zo
     if (pull_log_blocker.isCancelled())
         throw Exception(ErrorCodes::ABORTED, "Log pulling is cancelled");
 
-    String index_str = zookeeper->get(zkutil::joinZooKeeperPath(replica_path, "log_pointer"));
-    UInt64 index = 0;
+    auto log_pointer_future = zookeeper->asyncGet(zkutil::joinZooKeeperPath(replica_path, "log_pointer"));
 
     /// The version of "/log" is modified when new entries to merge/mutate/drop appear.
     Coordination::Stat stat;
-    zookeeper->get(zkutil::joinZooKeeperPath(zookeeper_path, "log"), &stat);
-
     Strings log_entries = zookeeper->getChildrenWatch(
         zkutil::joinZooKeeperPath(zookeeper_path, "log"),
-        nullptr,
+        &stat,
         Coordination::WatchCallbackPtrOrEventPtr{watch_callback, ProfileEvents::ZooKeeperWatchTriggeredReplicatedMergeTreeLog});
+
+    String index_str = log_pointer_future.get().data;
+    UInt64 index = 0;
 
     /// We update mutations after we have loaded the list of log entries, but before we insert them
     /// in the queue.
@@ -2121,7 +2171,7 @@ Int64 ReplicatedMergeTreeQueue::getNextMutationVersion(
 
 ReplicatedMergeTreeQueue::CurrentlyExecuting::CurrentlyExecuting(
     const ReplicatedMergeTreeQueue::LogEntryPtr & entry_, ReplicatedMergeTreeQueue & queue_, std::unique_lock<SharedMutex> & /* state_lock */)
-    : entry(entry_), queue(queue_)
+    : entry(entry_), queue(queue_), previous_last_attempt_time(entry_->last_attempt_time)
 {
     if (auto drop_range = entry->getDropRange(queue.format_version))
     {
@@ -2222,6 +2272,17 @@ ReplicatedMergeTreeQueue::CurrentlyExecuting::~CurrentlyExecuting()
         erase_and_check(actual_part);
 
     entry->replace_range_actual_new_part_names.clear();
+}
+
+
+void ReplicatedMergeTreeQueue::rollbackAttemptForRejectedEntry(const SelectedEntryPtr & selected_entry)
+{
+    std::lock_guard lock(state_mutex);
+
+    auto & entry = *selected_entry->log_entry;
+    chassert(entry.num_tries > 0);
+    --entry.num_tries;
+    entry.last_attempt_time = selected_entry->currently_executing_holder->previous_last_attempt_time;
 }
 
 
@@ -3052,7 +3113,7 @@ ReplicatedMergeTreeQueue::QueueLocks ReplicatedMergeTreeQueue::lockQueue() TSA_N
 ReplicatedMergeTreeQueue::SubscriberHandler
 ReplicatedMergeTreeQueue::addSubscriber(ReplicatedMergeTreeQueue::SubscriberCallBack && callback,
                                         std::unordered_set<String> & out_entry_names, SyncReplicaMode sync_mode,
-                                        std::unordered_set<String> src_replicas)
+                                        const std::unordered_set<String> & src_replicas)
 {
     std::lock_guard<SharedMutex> lock(state_mutex);
     std::lock_guard lock_subscribers(subscribers_mutex);

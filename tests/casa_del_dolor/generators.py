@@ -291,7 +291,9 @@ class BuzzHouseGenerator(Generator):
             f"{server.ip_address}",
             "--port",
             "9000",
-            "--max_memory_usage_in_client=1000000000",
+            # The client keeps a table of about 2.4 MB for each time zone it uses, for as long as it runs, and BuzzHouse uses all
+            # of the ~600 zones: about 1.4 GB of this limit is for them.
+            "--max_memory_usage_in_client=2500000000",
             f"--buzz-house-config={self.temp_name}",
         ]
 
