@@ -7,6 +7,7 @@
 #include <Common/ListWithMemoryTracking.h>
 #include <Processors/Port.h>
 #include <Processors/IProcessor.h>
+#include <Interpreters/Context_fwd.h>
 #include <absl/container/inlined_vector.h>
 #include <Common/SharedMutex.h>
 #include <atomic>
@@ -19,6 +20,7 @@ namespace DB
 {
 
 struct MemoryReservation;
+class StepProfiler;
 
 namespace Runtime::V1
 {
@@ -92,6 +94,9 @@ public:
 
         /// Stable, monotonically-assigned id. Never reused. Used only for diagnostics (logs, system.processors_profile_log).
         uint64_t processors_id = 0;
+
+        /// Node whose `updatePipeline` added this one.
+        Node * expanded_from = nullptr;
 
         [[nodiscard]] IProcessor * processor() const { return processor_ptr; }
 
@@ -169,8 +174,7 @@ public:
     void scheduleSpills(Queue & queue, size_t thread_num);
 
     /// Traverse graph the first time to update all the childless nodes.
-    /// `num_threads` is the maximum number of threads that will update the graph.
-    void initializeExecution(Queue & queue, Queue & async_queue, size_t num_threads);
+    void initializeExecution(Queue & queue, Queue & async_queue, size_t num_threads, ContextPtr query_context_, StepProfiler * step_profiler_);
 
     enum class UpdateNodeStatus
     {
@@ -263,6 +267,8 @@ private:
     /// Shared with QueryPipeline.
     std::shared_ptr<Processors> processors;
     std::mutex processors_mutex;
+    ContextPtr query_context;
+    StepProfiler * step_profiler = nullptr;
 
     struct PendingRemovalGroup
     {

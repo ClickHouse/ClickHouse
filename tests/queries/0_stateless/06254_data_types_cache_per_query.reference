@@ -1,0 +1,4 @@
+AggregateFunction(timeSeriesLastTwoSamples, UInt64, Float64)
+Array(Int128)
+Array(Int128)
+1

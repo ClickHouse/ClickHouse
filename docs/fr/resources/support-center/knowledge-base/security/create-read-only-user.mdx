@@ -1,0 +1,121 @@
+---
+title: 'Comment créer un utilisateur ou un rôle en lecture seule ?'
+sidebarTitle: 'Créer un utilisateur ou un rôle en lecture seule'
+slug: /resources/support-center/knowledge-base/security/create-read-only-user
+description: "Créez un rôle disposant uniquement du privilège SELECT et attribuez-le à un utilisateur. Vous pouvez également ajouter le paramètre readonly pour que les écritures soient refusées, quels que soient les privilèges accordés par la suite."
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Security and Authentication', 'Settings']
+keywords: ['read-only user', 'readonly', 'GRANT SELECT', 'role', 'access control']
+---
+
+Un utilisateur ne peut effectuer que les actions qui lui ont été accordées : un utilisateur en lecture seule est donc simplement un utilisateur dont le seul privilège est `SELECT`. Créez un rôle disposant du privilège `SELECT` sur les données accessibles en lecture, puis attribuez ce rôle à l’utilisateur. Si les écritures doivent être refusées quels que soient les privilèges que l’utilisateur recevra par la suite, ajoutez également le paramètre `readonly` à l’utilisateur.
+
+## Créer un rôle et un utilisateur en lecture seule {#create-a-read-only-role-and-user}
+
+Cet exemple utilise la table suivante :
+
+```sql
+CREATE DATABASE db1;
+
+CREATE TABLE db1.table_a
+(
+    id UInt32,
+    name String
+)
+ENGINE = MergeTree
+ORDER BY id;
+
+INSERT INTO db1.table_a VALUES (1, 'one'), (2, 'two');
+```
+
+Créez le rôle, accordez-lui le privilège `SELECT`, puis attribuez ce rôle à un nouvel utilisateur :
+
+```sql
+CREATE ROLE read_only;
+GRANT SELECT ON db1.* TO read_only;
+
+CREATE USER reader IDENTIFIED WITH sha256_password BY '<password>';
+GRANT read_only TO reader;
+```
+
+Une fois connecté en tant que `reader`, vous pouvez interroger les tables de `db1` :
+
+```sql
+SELECT * FROM db1.table_a ORDER BY id;
+```
+
+```text
+   ┌─id─┬─name─┐
+1. │  1 │ one  │
+2. │  2 │ two  │
+   └────┴──────┘
+```
+
+Les statements qui nécessitent un autre privilège sont refusés. C&#39;est le cas de `INSERT`, `ALTER`, `CREATE`, `DROP` et `TRUNCATE`, ainsi que de toute requête portant sur des tables situées en dehors de `db1` :
+
+```sql
+INSERT INTO db1.table_a VALUES (3, 'three');
+```
+
+```text
+Code: 497. DB::Exception: reader: Not enough privileges. To execute this query, it's necessary to have the grant INSERT(id, name) ON db1.table_a. (ACCESS_DENIED)
+```
+
+## Choisir la portée du grant {#choose-the-scope-of-the-grant}
+
+| Clause `ON`      | Ce que le rôle peut lire                                                                        |
+| ---------------- | ----------------------------------------------------------------------------------------------- |
+| `ON db1.table_a` | Une seule table                                                                                 |
+| `ON db1.*`       | Toutes les tables de la base de données `db1`, y compris celles créées ultérieurement           |
+| `ON *.*`         | Toutes les tables de toutes les bases de données                                                |
+| `ON *`           | Toutes les tables de la base de données courante de la session qui exécute le statement `GRANT` |
+
+`ON *` ne désigne pas toutes les bases de données, et `ON default.*` ne couvre que la base de données nommée `default`. Pour autoriser le rôle à lire plusieurs bases de données, répétez le grant pour chacune d&#39;elles ou utilisez `*.*`. Notez que `*.*` inclut la base de données `system`, qui contient des tables telles que `system.query_log` où figurent les requêtes de tous les utilisateurs.
+
+L&#39;utilisateur n&#39;a pas besoin d&#39;un grant `SHOW` distinct : un utilisateur disposant de `SELECT` sur une table voit également cette table et sa base de données dans `SHOW TABLES` et `SHOW DATABASES`.
+
+## Ajouter le paramètre `readonly` {#add-the-readonly-setting}
+
+Le paramètre [`readonly`](/fr/concepts/features/configuration/settings/permissions-for-queries#readonly) restreint une session aux requêtes de lecture, quels que soient les privilèges dont dispose l&#39;utilisateur :
+
+```sql
+ALTER USER reader SETTINGS readonly = 1;
+```
+
+| Valeur | Effet                                                                                                                            |
+| ------ | -------------------------------------------------------------------------------------------------------------------------------- |
+| `0`    | Aucune restriction (valeur par défaut)                                                                                           |
+| `1`    | Seules les requêtes de lecture sont autorisées et les paramètres ne peuvent pas être modifiés                                    |
+| `2`    | Seules les requêtes de lecture sont autorisées et les paramètres peuvent être modifiés, à l&#39;exception de `readonly` lui-même |
+
+Lorsque `readonly` vaut `1` ou `2`, toute écriture est refusée, même si l&#39;utilisateur dispose du privilège correspondant :
+
+```text
+Code: 164. DB::Exception: reader: Cannot execute query in readonly mode. (READONLY)
+```
+
+Avec `readonly = 1`, un statement tel que `SET max_threads = 2`, ou une requête comportant une clause `SETTINGS`, échoue avec l’erreur `Cannot modify 'max_threads' setting in readonly mode`. Les clients et outils qui transmettent des paramètres avec leurs requêtes nécessitent donc `readonly = 2`, ou bien `readonly = 1` combiné à une [contrainte](/fr/concepts/features/configuration/settings/constraints-on-settings) qui autorise les paramètres qu’ils modifient :
+
+```sql
+ALTER USER reader SETTINGS readonly = 1, max_execution_time CHANGEABLE_IN_READONLY;
+```
+
+Utilisez ce paramètre conjointement avec le rôle, et non à sa place. `readonly` n&#39;accorde aucun privilège à lui seul, et la [référence](/fr/concepts/features/configuration/settings/permissions-for-queries#readonly) répertorie les statements qu&#39;il ne restreint pas.
+
+Vous pouvez également rattacher le paramètre au rôle (`ALTER ROLE read_only SETTINGS readonly = 1`). Les paramètres d&#39;un rôle s&#39;appliquent lorsqu&#39;un utilisateur se connecte avec ce rôle parmi ses rôles par défaut.
+
+<Note>
+  La modification des paramètres de session avec `SET` ne nécessite aucun privilège. Le privilège `ALTER SETTINGS`, sans rapport avec ce point, autorise `ALTER TABLE ... MODIFY SETTING` et n&#39;a pas sa place dans un rôle en lecture seule.
+</Note>
+
+## ClickHouse Cloud {#clickhouse-cloud}
+
+Dans ClickHouse Cloud, les utilisateurs de base de données et les rôles se créent avec les mêmes statements ; consultez [Gérer les utilisateurs de base de données](/fr/products/cloud/guides/security/cloud-access-management/manage-database-users) pour connaître les exigences relatives aux mots de passe. Pour les personnes qui travaillent dans la console SQL, affectez-leur le rôle [SQL console read only](/fr/products/cloud/reference/security/console-roles#sql-console-roles) plutôt que de créer un utilisateur de base de données.
+
+## Documentation associée {#related-documentation}
+
+* [`GRANT`](/fr/reference/statements/grant)
+* [`CREATE USER`](/fr/reference/statements/create/user) et [`CREATE ROLE`](/fr/reference/statements/create/role)
+* [Autorisations pour les requêtes](/fr/concepts/features/configuration/settings/permissions-for-queries)
+* [Contrôle d’accès et gestion des comptes](/fr/concepts/features/security/access-rights)

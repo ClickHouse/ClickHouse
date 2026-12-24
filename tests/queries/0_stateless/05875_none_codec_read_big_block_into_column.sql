@@ -120,9 +120,11 @@ SETTINGS local_filesystem_read_method = 'pread_threadpool', max_read_buffer_size
     use_uncompressed_cache = 0, use_columns_cache = 0, use_page_cache_for_local_disks = 0, min_bytes_to_use_direct_io = 1, min_bytes_to_use_mmap_io = 0, local_filesystem_read_prefetch = 0;
 
 SELECT 'log 4097', (SELECT (sum(cityHash64(v)), sum(cityHash64(f))) FROM t_log) = (SELECT (h.1, h.2) FROM t_expected WHERE shape = 'full')
-SETTINGS max_read_buffer_size_local_fs = 4097, max_read_buffer_size = 4097, local_filesystem_read_prefetch = 0;
+SETTINGS local_filesystem_read_method = 'pread_threadpool', max_read_buffer_size_local_fs = 4097, max_read_buffer_size = 4097,
+    use_page_cache_for_local_disks = 0, min_bytes_to_use_direct_io = 0, min_bytes_to_use_mmap_io = 0, local_filesystem_read_prefetch = 0;
 SELECT 'log 1048576', (SELECT (sum(cityHash64(v)), sum(cityHash64(f))) FROM t_log) = (SELECT (h.1, h.2) FROM t_expected WHERE shape = 'full')
-SETTINGS max_read_buffer_size_local_fs = 1048576, max_read_buffer_size = 1048576, local_filesystem_read_prefetch = 0;
+SETTINGS local_filesystem_read_method = 'pread_threadpool', max_read_buffer_size_local_fs = 1048576, max_read_buffer_size = 1048576,
+    use_page_cache_for_local_disks = 0, min_bytes_to_use_direct_io = 0, min_bytes_to_use_mmap_io = 0, local_filesystem_read_prefetch = 0;
 
 DROP TABLE t_none;
 DROP TABLE t_log;

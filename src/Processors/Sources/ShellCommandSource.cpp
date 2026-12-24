@@ -1,3 +1,43 @@
+/// Reads a child process's stdout and stderr and writes its stdin, multiplexing the three with
+/// `poll`. Windows has no `poll` for pipes - the nearest thing is `WaitForMultipleObjects` on
+/// handles - and, more to the point, `ShellCommand` cannot start a child there at all, so nothing
+/// can reach this. The two out-of-line members are defined so that the executable table function
+/// and dictionaries, which do get built, still link.
+#if defined(OS_WINDOWS)
+
+#include <Processors/Sources/ShellCommandSource.h>
+
+#include <Common/Exception.h>
+
+namespace DB
+{
+
+namespace ErrorCodes
+{
+    extern const int NOT_IMPLEMENTED;
+}
+
+ShellCommandSourceCoordinator::ShellCommandSourceCoordinator(const Configuration & configuration_)
+    : configuration(configuration_)
+{
+}
+
+Pipe ShellCommandSourceCoordinator::createPipe(
+    const std::string & command,
+    const VectorWithMemoryTracking<std::string> & arguments,
+    Pipes && input_pipes,
+    Block sample_block,
+    ContextPtr context,
+    const ShellCommandSourceConfiguration & source_configuration)
+{
+    UNUSED(arguments, input_pipes, sample_block, context, source_configuration);
+    throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Running external commands is not implemented on Windows (command: {})", command);
+}
+
+}
+
+#else
+
 #include <Processors/Sources/ShellCommandSource.h>
 
 #include <poll.h>
@@ -17,6 +57,7 @@
 #include <IO/WriteHelpers.h>
 #include <IO/ReadHelpers.h>
 
+#include <Formats/FormatFactory.h>
 #include <Interpreters/Context.h>
 #include <Processors/Executors/CompletedPipelineExecutor.h>
 #include <Processors/Formats/IOutputFormat.h>
@@ -977,7 +1018,12 @@ Pipe ShellCommandSourceCoordinator::createPipe(
 
         input_pipes[i].resize(1);
 
-        auto out = context->getOutputFormat(configuration.format, *timeout_write_buffer, materializeBlock(input_pipes[i].getHeader()));
+        /// A process gets no input for an empty input query, as before: the block without rows that the `Native` format writes
+        /// for an empty result would not pass through `SendingChunkHeaderTransform`, so it would come without its row count.
+        auto format_settings = getFormatSettings(context);
+        format_settings.native.write_header_for_empty_result = false;
+        auto out = context->getOutputFormat(
+            configuration.format, *timeout_write_buffer, materializeBlock(input_pipes[i].getHeader()), format_settings);
         out->setAutoFlush();
 
         if (configuration.send_chunk_header)
@@ -1026,3 +1072,5 @@ Pipe ShellCommandSourceCoordinator::createPipe(
 }
 
 }
+
+#endif

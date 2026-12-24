@@ -1,0 +1,22 @@
+<clickhouse>
+  <users>
+    <!-- Any of the methods lets the user in, and the second one is the hash of an empty password. -->
+    <default replace="replace">
+      <auth_methods>
+        <with_password>
+          <!-- SHA-256 of `listen_test_password` -->
+          <password_sha256_hex>caf4b905c455829ea6142019edca1be4e69a9e63396c7bf562a5cbc6edc4ac97</password_sha256_hex>
+        </with_password>
+        <without_password>
+          <!-- SHA-256 of an empty password -->
+          <password_sha256_hex>e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855</password_sha256_hex>
+        </without_password>
+      </auth_methods>
+      <networks>
+        <ip>::/0</ip>
+      </networks>
+      <profile>default</profile>
+      <quota>default</quota>
+    </default>
+  </users>
+</clickhouse>

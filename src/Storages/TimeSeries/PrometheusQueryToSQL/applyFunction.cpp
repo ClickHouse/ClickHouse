@@ -4,6 +4,8 @@
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyClampFunction.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyDateTimeFunction.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyFunctionAbsent.h>
+#include <Storages/TimeSeries/PrometheusQueryToSQL/applyFunctionDoubleExponentialSmoothing.h>
+#include <Storages/TimeSeries/PrometheusQueryToSQL/applyFunctionIntegral.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyFunctionOverRange.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyFunctionPredictLinear.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyFunctionQuantileOverTime.h>
@@ -12,7 +14,6 @@
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyFunctionTimestamp.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyFunctionVector.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyHistogramQuantile.h>
-#include <Storages/TimeSeries/PrometheusQueryToSQL/applyLabelManipulationFunction.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyMinMaxOfFunction.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyOneArgumentMathFunction.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyRoundFunction.h>
@@ -68,8 +69,8 @@ SQLQueryPiece applyFunction(
     if (isFunctionPi(function_name))
         return fromFunctionPi(function_node, std::move(arguments), context);
 
-    if (isLabelManipulationFunction(function_name))
-        return applyLabelManipulationFunction(function_node, std::move(arguments), context);
+    /// The functions `label_replace` and `label_join` aren't handled here: the converter applies a chain of such functions
+    /// at once by calling `applyLabelManipulationFunction`.
 
     if (isFunctionPredictLinear(function_name))
         return applyFunctionPredictLinear(function_node, std::move(arguments), context);
@@ -85,6 +86,12 @@ SQLQueryPiece applyFunction(
 
     if (isHistogramQuantile(function_name))
         return applyHistogramQuantile(function_node, std::move(arguments), context);
+
+    if (isFunctionDoubleExponentialSmoothing(function_name))
+        return applyFunctionDoubleExponentialSmoothing(function_node, std::move(arguments), context);
+
+    if (isFunctionIntegral(function_name))
+        return applyFunctionIntegral(function_node, std::move(arguments), context);
 
     if (isFunctionSort(function_name))
         return applyFunctionSort(function_node, std::move(arguments), context);
