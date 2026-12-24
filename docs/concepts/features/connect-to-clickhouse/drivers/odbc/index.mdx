@@ -63,6 +63,55 @@ $reader.Close()
 $conn.Close()
 ```
 
+## Installation on Linux {#installation-on-linux}
+
+Each release at
+[https://github.com/ClickHouse/clickhouse-odbc/releases/latest](https://github.com/ClickHouse/clickhouse-odbc/releases/latest)
+includes a prebuilt driver for x86_64 Linux, `clickhouse-odbc-linux-Clang-UnixODBC-Release.zip`. The driver is used
+through the [unixODBC](https://www.unixodbc.org/) driver manager, so install unixODBC first, for example with
+`sudo apt install unixodbc` on Debian and Ubuntu.
+
+Download the archive and extract the driver, for example to `/opt/clickhouse-odbc`:
+
+```bash
+curl -LO https://github.com/ClickHouse/clickhouse-odbc/releases/latest/download/clickhouse-odbc-linux-Clang-UnixODBC-Release.zip
+unzip clickhouse-odbc-linux-Clang-UnixODBC-Release.zip
+sudo mkdir -p /opt/clickhouse-odbc
+sudo tar -xzf clickhouse-odbc-*-Linux.tar.gz -C /opt/clickhouse-odbc --strip-components=1
+```
+
+The archive contains the ANSI driver `lib/libclickhouseodbc.so`, the Unicode driver `lib/libclickhouseodbcw.so`, and
+sample configuration files in `share/doc/clickhouse-odbc/config`.
+
+Register the drivers by adding the following to `/etc/odbcinst.ini`:
+
+```ini
+[ClickHouse ODBC Driver (ANSI)]
+Description = ODBC Driver (ANSI) for ClickHouse
+Driver      = /opt/clickhouse-odbc/lib/libclickhouseodbc.so
+
+[ClickHouse ODBC Driver (Unicode)]
+Description = ODBC Driver (Unicode) for ClickHouse
+Driver      = /opt/clickhouse-odbc/lib/libclickhouseodbcw.so
+```
+
+Then define a data source in `~/.odbc.ini`, setting your URL, user, and password:
+
+```ini
+[ClickHouse]
+Driver   = ClickHouse ODBC Driver (Unicode)
+Url      = http://127.0.0.1:8123/
+Username = default
+Password =
+```
+
+To test the driver, run a query with the `isql` tool that comes with unixODBC. It should show your ClickHouse server
+version:
+
+```bash
+echo "select version()" | isql -b ClickHouse
+```
+
 ## Configuration parameters {#configuration-parameters}
 
 The parameters below represent the most commonly used settings for establishing a connection with the ClickHouse ODBC
@@ -98,6 +147,62 @@ Driver={ClickHouse ODBC Driver (Unicode)};Url=http://localhost:8123/;Username=de
 ```plaintext
 Driver={ClickHouse ODBC Driver (Unicode)};Url=https://you-instance-url.gcp.clickhouse.cloud:8443/;Username=default;Password=your-password
 ```
+
+## Post-quantum TLS {#post-quantum-tls}
+
+The driver has no setting for the TLS key exchange. Its TLS library sets the key exchange groups that the driver offers,
+and the server selects one of them. A post-quantum key exchange is possible only for HTTPS connections, with TLS 1.3.
+With their default configuration, ClickHouse 25.11 and later, and the 25.8 LTS release from 25.8.23, select the hybrid
+group `X25519MLKEM768` when the client offers it. If a proxy or a load balancer terminates TLS, the driver negotiates
+the group with that component, not with ClickHouse. For the server side, and for how to check what a server endpoint
+negotiates, see
+[Does ClickHouse use post-quantum cryptography?](/resources/support-center/knowledge-base/general-faqs/post-quantum-cryptography).
+
+- **Linux:** The driver includes its own OpenSSL, linked statically, so the OpenSSL version of the system does not
+  matter. From version 1.6.0, this is OpenSSL 3.5. Earlier versions include an older OpenSSL with no post-quantum
+  groups. If the `OPENSSL_CONF` environment variable is set, the driver reads the OpenSSL configuration file that it
+  names. If not, the driver reads `/etc/ssl/openssl.cnf`. If that file has no `Groups` setting, the driver offers
+  `X25519MLKEM768` first. With a server that supports a classical group but not `X25519MLKEM768`, it uses that
+  classical group. Of the hybrid groups, the driver offers only `X25519MLKEM768` by default. With a server that
+  supports only another hybrid group, for example `SecP256r1MLKEM768` or `SecP384r1MLKEM1024`, the TLS handshake
+  fails.
+
+  A `Groups` setting replaces the groups that the driver offers. The file of a Linux distribution can set it: for
+  example, on Rocky Linux 9.9 the default crypto policy sets only classical groups. The file in
+  [How to require it](/resources/support-center/knowledge-base/general-faqs/post-quantum-cryptography#how-to-require-it)
+  shows where the setting goes. In a `Groups` setting, `DEFAULT` is the list of groups that the driver offers with no
+  `Groups` setting. With `Groups = DEFAULT`, the driver offers `X25519MLKEM768` and the default classical groups. To
+  add a group, put it after `DEFAULT`. For example, for a server that supports only `SecP384r1MLKEM1024`, set
+  `Groups = DEFAULT:SecP384r1MLKEM1024`. For the post-quantum key exchange with a ClickHouse server in its default
+  configuration, a list without `DEFAULT` must include `X25519MLKEM768`. To also connect to a server with only
+  classical groups, the list must include one of them, for example `X25519`, `P-256` or `P-384`. With the list
+  `X25519MLKEM768:X25519`, a server that supports TLS 1.3 and only `P-256` or `P-384` refuses the connection. If a
+  `Groups` setting names a group that the bundled OpenSSL does not know, the driver ignores the setting and gives no
+  error. It then offers its default groups. So, with a misspelled group name in the file of "How to require it", the
+  driver can connect with a classical group.
+
+  When `OPENSSL_CONF` names the file in
+  [How to require it](/resources/support-center/knowledge-base/general-faqs/post-quantum-cryptography#how-to-require-it),
+  the driver offers no group other than `X25519MLKEM768`. A connection to a server that supports TLS 1.3 but not
+  `X25519MLKEM768` then fails with SQLSTATE `HY000` and the message `TLS connect error: ... handshake failure`. The
+  driver ignores the `MinProtocol` line of the file and also accepts TLS 1.2. With a server that supports only
+  TLS 1.2, it can then connect with an RSA or DHE key exchange, which is not post-quantum. `OPENSSL_CONF` also applies
+  to the other OpenSSL libraries in the application, not only to the driver.
+
+  By default, `SQLConnect` and `SQLDriverConnect` do not open a connection to the server. The first call that sends a
+  query returns the TLS error. Examples are `SQLExecDirect`, `SQLExecute`, `SQLNumResultCols` after `SQLPrepare`,
+  `SQLTables`, `SQLColumns`, and `SQLGetInfo` with `SQL_DBMS_VER`. If the DSN or the connection string sets
+  `VerifyConnectionEarly=on`, `SQLConnect` or `SQLDriverConnect` returns the error.
+- **macOS:** The driver uses the same bundled OpenSSL as on Linux, not the TLS stack of macOS. The text for Linux
+  applies.
+- **Windows:** The driver uses the TLS stack of Windows (Schannel), so the configuration of Windows sets the groups.
+  Schannel supports hybrid groups only from the Windows 11 and Windows Server 2025 Insider Preview builds that
+  Microsoft lists. The Windows name of `X25519MLKEM768` is `x25519_mlkem768`. The hybrid groups work with TLS 1.3 only,
+  and they are off by default. The administrator of the machine turns them on with Group Policy or with the TLS
+  PowerShell cmdlets. See
+  [TLS supported groups in Windows](https://learn.microsoft.com/windows/win32/secauthn/tls-supported-groups-in-windows-11-24h2-and-later).
+  Keep the classical groups in the list. Windows uses only the groups in the list, and a server without the hybrid
+  group needs a classical group.
 
 ## Microsoft Power BI Integration {#powerbi-integration}
 

@@ -20,7 +20,6 @@
 #include <Parsers/Lexer.h>
 #include <Parsers/ParserPreparedStatement.h>
 #include <Poco/RandomStream.h>
-#include <Poco/SHA1Engine.h>
 #include <Access/Credentials.h>
 #include <algorithm>
 #include <array>
@@ -299,6 +298,12 @@ public:
     void flush()
     {
         out->next();
+    }
+
+    /// A failed write cancels the output buffer. After that no message can be sent to the client.
+    [[nodiscard]] bool isOutputCanceled() const
+    {
+        return out->isCanceled();
     }
 };
 
@@ -764,8 +769,8 @@ private:
 
 public:
     ParameterStatus(String name_, String value_)
-    : name(name_)
-    , value(value_)
+    : name(std::move(name_))
+    , value(std::move(value_))
     {}
 
     void serialize(WriteBuffer & out) const override
@@ -1201,7 +1206,7 @@ class StringField : public ISerializable
 private:
     String str;
 public:
-    explicit StringField(String str_) : str(str_) {}
+    explicit StringField(String str_) : str(std::move(str_)) {}
 
     void serialize(WriteBuffer & out) const override
     {
@@ -1411,7 +1416,7 @@ class CopyOutData : public BackendMessage
     VectorWithMemoryTracking<char> data;
 public:
     explicit CopyOutData(VectorWithMemoryTracking<char> data_)
-        : data(data_)
+        : data(std::move(data_))
     {
     }
 
@@ -1723,6 +1728,39 @@ public:
     }
 };
 
+/// The position after the first occurrence of `pattern` (an attribute name with `=`, such as `r=`) in a SCRAM message
+/// of the client. Throws if there is none.
+inline size_t findScramAttributePosition(const String & key, const String & pattern)
+{
+    size_t pos = key.size();
+    for (size_t i = 0; i + 1 < key.size(); ++i)
+    {
+        if (key.substr(i, 2) == pattern)
+        {
+            pos = i + 2;
+            break;
+        }
+    }
+    if (pos == key.size())
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Client response should contain nonce");
+
+    return pos;
+}
+
+/// The value of the attribute `pattern` in a SCRAM message of the client: the bytes up to the next comma.
+inline String parseScramAttribute(const String & key, const String & pattern)
+{
+    String result;
+    auto pos = findScramAttributePosition(key, pattern);
+
+    while (pos < key.size() && key[pos] != ',')
+    {
+        result.push_back(key[pos]);
+        ++pos;
+    }
+    return result;
+}
+
 class ScrambleSHA256Auth : public AuthenticationMethod
 {
     /// Both SASL messages of the SCRAM exchange are sent with the `PasswordMessage` type byte.
@@ -1866,54 +1904,24 @@ class ScrambleSHA256Auth : public AuthenticationMethod
         return result;
     }
 
-    static size_t findPatternPosition(const String & key, const String & pattern)
-    {
-        size_t pos = key.size();
-        for (size_t i = 0; i + 1 < key.size(); ++i)
-        {
-            if (key.substr(i, 2) == pattern)
-            {
-                pos = i + 2;
-                break;
-            }
-        }
-        if (pos == key.size())
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Client response should contain nonce");
-
-        return pos;
-    }
-
-    static String parseResponse(const String & key, const String & pattern)
-    {
-        String result;
-        auto pos = findPatternPosition(key, pattern);
-
-        while (pos < key.size() && key[pos] != ',')
-        {
-            result.push_back(key[pos]);
-            ++pos;
-        }
-        return result;
-    }
-
     static String parseClientNonce(const String & key)
     {
-        return parseResponse(key, "r=");
+        return parseScramAttribute(key, "r=");
     }
 
     static String parseProof(const String & key)
     {
-        return parseResponse(key, "p=");
+        return parseScramAttribute(key, "p=");
     }
 
     static String parseUsername(const String & key)
     {
-        return parseResponse(key, "n=");
+        return parseScramAttribute(key, "n=");
     }
 
     static size_t findProofPosition(const String & key)
     {
-        return findPatternPosition(key, "p=");
+        return findScramAttributePosition(key, "p=");
     }
 
 public:
@@ -1928,7 +1936,7 @@ public:
 
         /// Neither an expired verifier nor a configuration that the protocol cannot represent can lead to a successful
         /// login. Select SCRAM in these cases only if nothing else can succeed either, so that an expired verifier is
-        /// reported as invalid credentials and an unsupported configuration is reported as such, instead of shadowing
+        /// reported as invalid credentials and an unsupported configuration is logged as such, instead of shadowing
         /// a method that would have worked.
         return !scram_salt.has_live_alternative;
     }
@@ -2060,23 +2068,22 @@ public:
                     return;
                 }
             }
-        }
-        catch (const Exception & e)
-        {
-            const bool unsupported_authentication_configuration = e.code() == ErrorCodes::NOT_IMPLEMENTED;
-            mt.send(Messaging::ErrorOrNoticeResponse(
-                Messaging::ErrorOrNoticeResponse::ERROR,
-                unsupported_authentication_configuration ? "0A000" : "28P01",
-                unsupported_authentication_configuration ? "Authentication configuration is not supported by the PostgreSQL protocol" : "Invalid user or password"),
-                true);
 
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "None of the authentication methods registered for the user are supported");
+        }
+        catch (const Exception &)
+        {
+            /// A failed write to the client (it went away in the middle of the authentication) cancels the
+            /// output buffer, and nothing can be written into a canceled buffer any more. There is nobody
+            /// to deliver `ErrorResponse` to, so rethrow the exception being handled and let the
+            /// connection be torn down. See `PostgreSQLHandler::sendErrorResponseOrRethrow`.
+            if (mt.isOutputCanceled())
+                throw;
+
+            /// The same reply for every failure, so that it reveals neither whether the user exists nor how it authenticates.
+            mt.send(Messaging::ErrorOrNoticeResponse(Messaging::ErrorOrNoticeResponse::ERROR, "28P01", "Invalid user or password"), true);
             throw;
         }
-
-        mt.send(Messaging::ErrorOrNoticeResponse(Messaging::ErrorOrNoticeResponse::ERROR, "0A000", "Authentication method is not supported"),
-                true);
-
-        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "None of the authentication methods registered for the user are supported");
     }
 };
 }

@@ -1,0 +1,39 @@
+<test>
+    <!-- Two-level GROUP BY on serialized keys: the prefetch by precomputed hashes must be on with 10000 keys and off with 13. -->
+    <!-- `max_block_size` keeps the keys of a block batch-serialized on x86 hosts with 1 MiB of L2 cache as well. -->
+    <settings>
+        <max_threads>8</max_threads>
+        <group_by_two_level_threshold_bytes>1</group_by_two_level_threshold_bytes>
+        <max_block_size>32768</max_block_size>
+    </settings>
+
+    <create_query>
+        CREATE TABLE group_by_serialized_keys_prefetch
+        (
+            a Int32,
+            lc LowCardinality(Nullable(String)),
+            a13 Int32,
+            lc13 LowCardinality(Nullable(String))
+        )
+        ENGINE = MergeTree ORDER BY tuple()
+    </create_query>
+    <fill_query>
+        INSERT INTO group_by_serialized_keys_prefetch
+        SELECT
+            toInt32(k % 97),
+            if(k % 50 = 7, NULL, concat('category_value_', toString(intDiv(k, 97)), '_', repeat('d', 40))),
+            toInt32(k13 % 97),
+            if(k13 % 50 = 7, NULL, concat('category_value_', toString(intDiv(k13, 97)), '_', repeat('d', 40)))
+        FROM
+        (
+            SELECT intHash32(number) % 10000 AS k, intHash32(number) % 13 AS k13
+            FROM numbers_mt(100000000)
+        )
+    </fill_query>
+    <fill_query>OPTIMIZE TABLE group_by_serialized_keys_prefetch FINAL</fill_query>
+
+    <query>SELECT a, lc, count() FROM group_by_serialized_keys_prefetch GROUP BY a, lc FORMAT Null</query>
+    <query>SELECT a13, lc13, count() FROM group_by_serialized_keys_prefetch GROUP BY a13, lc13 FORMAT Null</query>
+
+    <drop_query>DROP TABLE IF EXISTS group_by_serialized_keys_prefetch</drop_query>
+</test>
