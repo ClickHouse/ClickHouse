@@ -628,14 +628,17 @@ def read_only_replica_does_not_keep_its_producers(c):
 def expired_records_are_out_of_range(c):
     """A `TTL` puts an empty part in the place of the removed ones, so no blocks are missing."""
     clients = [Client(r.host) for r in c.replicas]
+    for client in clients:
+        client.leader()  # A server follows the table from the first request on.
     old = put(clients[0], values("old", 3), timestamp=int(time.time() * 1000) - 3600_000)
     quiet = put(clients[0], values("quiet", 1), 1, timestamp=int(time.time() * 1000) - 3600_000)
     new = put(clients[0], values("new", 2))
     c.sync()
     for client in clients:
         # 0 also means the beginning, until this replica has seen the first block.
-        error, earliest = client.offsets(timestamp=-2)
-        assert error == 0 and earliest in (0, old[0][0]), (error, earliest, old[0][0])
+        result = eventually(lambda: (r := client.offsets(timestamp=-2))[0] == 0 and r, "the server to know its position")
+        earliest = result[1]
+        assert earliest in (0, old[0][0]), (earliest, old[0][0])
         assert client.read(earliest, 5) == old + new
         assert client.read(quiet[0][0], 1, 1) == quiet
         assert client.read(old[0][0], 5) == old + new
