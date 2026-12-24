@@ -24,6 +24,7 @@
 #include <Interpreters/Cluster.h>
 
 
+#include <algorithm>
 #include <condition_variable>
 #include <mutex>
 #include <optional>
@@ -50,6 +51,17 @@ namespace ErrorCodes
     extern const int ACCESS_DENIED;
 }
 
+
+/// Removes the roles which the authentication does not allow to enable by default from the current roles of the context.
+static void disableDefaultRoles(Context & context, const std::vector<UUID> & roles_disabled_by_default)
+{
+    if (roles_disabled_by_default.empty())
+        return;
+
+    auto current_roles = context.getCurrentRoles();
+    std::erase_if(current_roles, [&](const UUID & role_id) { return std::ranges::contains(roles_disabled_by_default, role_id); });
+    context.setCurrentRoles(current_roles, /* check_grants= */ false);
+}
 
 class NamedSessionsStorage;
 
@@ -408,6 +420,7 @@ void Session::authenticate(const Credentials & credentials_, const Poco::Net::So
         user_id = auth_result.user_id;
         user_authenticated_with = auth_result.authentication_data;
         settings_from_auth_server = auth_result.settings;
+        roles_disabled_by_default = auth_result.roles_disabled_by_default;
         LOG_DEBUG(log, "{} Authenticated with global context as user {}",
                 toString(auth_id), toString(*user_id));
 
@@ -640,6 +653,7 @@ ContextMutablePtr Session::makeSessionContext()
 
     /// Set user information for the new context: current profiles, roles, access rights.
     new_session_context->setUser(*user_id, external_roles, getAuthenticationGrants(), getAuthenticationValidUntil());
+    disableDefaultRoles(*new_session_context, roles_disabled_by_default);
 
     /// Session context is ready.
     session_context = new_session_context;
@@ -709,6 +723,8 @@ ContextMutablePtr Session::makeSessionContext(const String & session_name_, std:
             session_user_id == *user_id ? external_roles : std::vector<UUID>{},
             getAuthenticationGrants(),
             getAuthenticationValidUntil());
+        if (session_user_id == *user_id)
+            disableDefaultRoles(*new_session_context, roles_disabled_by_default);
         max_sessions_for_user = new_session_context->getSettingsRef()[Setting::max_sessions_for_user];
     }
     else
@@ -873,6 +889,8 @@ ContextMutablePtr Session::makeQueryContextImpl(const ClientInfo * client_info_t
             context_user_id == *user_id ? effective_external_roles : std::vector<UUID>{},
             getAuthenticationGrants(),
             getAuthenticationValidUntil());
+        if (context_user_id == *user_id)
+            disableDefaultRoles(*query_context, roles_disabled_by_default);
     }
 
     if (apply_initiator_roles && user_id)

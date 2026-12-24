@@ -595,6 +595,7 @@ std::optional<AuthResult> LDAPAccessStorage::authenticateImpl(
             return {};
     }
 
+    std::vector<UUID> roles_disabled_by_default;
     if (new_user)
     {
         // TODO: if these were AlwaysAllowCredentials, then mapped external roles are not available here,
@@ -603,17 +604,38 @@ std::optional<AuthResult> LDAPAccessStorage::authenticateImpl(
         assignRolesNoLock(*new_user, external_roles);
         id = memory_storage.insert(new_user);
     }
+    else if (typeid_cast<const AlwaysAllowCredentials *>(&credentials))
+    {
+        // The trusted (interserver) authentication does not contact LDAP, so it has no information about the mapped roles.
+        // The user is shared with the other sessions of this user, and updating it with the empty list of external roles
+        // would revoke the mapped roles from the sessions which are already open. So the user is not updated,
+        // but the mapped roles granted by the last authentication with a password are not enabled for this authentication:
+        // they can be outdated, and the initiator pushes the roles which it has enabled.
+        std::unordered_set<UUID> common_role_ids;
+        for (const auto & role_name : common_role_names)
+        {
+            if (const auto it = granted_role_ids.find(role_name); it != granted_role_ids.end())
+                common_role_ids.insert(it->second);
+        }
+
+        for (const auto & role_id : user->granted_roles.getGranted())
+        {
+            if (!common_role_ids.contains(role_id))
+                roles_disabled_by_default.push_back(role_id);
+        }
+    }
     else
     {
-        // Don't update roles when authenticating via AlwaysAllowCredentials (interserver path),
-        // because we didn't contact LDAP and have no role information — updating with an empty
-        // set would wipe the user's existing mapped roles.
-        if (!typeid_cast<const AlwaysAllowCredentials *>(&credentials))
-            updateAssignedRolesNoLock(*id, user->getName(), external_roles);
+        // Just in case external_roles are changed. This will be no-op if they are not.
+        updateAssignedRolesNoLock(*id, user->getName(), external_roles);
     }
 
     if (id)
-        return AuthResult{ .user_id = *id, .authentication_data = AuthenticationData(AuthenticationType::LDAP), .user_name = credentials.getUserName() };
+        return AuthResult{
+            .user_id = *id,
+            .authentication_data = AuthenticationData(AuthenticationType::LDAP),
+            .user_name = credentials.getUserName(),
+            .roles_disabled_by_default = std::move(roles_disabled_by_default)};
     return std::nullopt;
 }
 
