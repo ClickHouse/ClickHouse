@@ -340,8 +340,7 @@ private:
     /// an argument of an aggregate or `grouping` function, or a part of the argument, with the original keys.
     static void restoreNullableGroupByKeysInAggregateFunctionArgument(QueryTreeNodePtr & node, IdentifierResolveScope & scope);
 
-    void resolveInterpolateColumnsNodeList(
-        QueryTreeNodePtr & interpolate_node_list, const NamesAndTypes & projection_columns, IdentifierResolveScope & scope);
+    void resolveInterpolateColumnsNodeList(QueryTreeNodePtr & interpolate_node_list, IdentifierResolveScope & scope);
 
     void resolveWindowNodeList(QueryTreeNodePtr & window_node_list, IdentifierResolveScope & scope);
 

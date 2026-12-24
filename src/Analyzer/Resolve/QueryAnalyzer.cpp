@@ -6011,8 +6011,7 @@ void QueryAnalyzer::validateGroupByKeyType(const DataTypePtr & group_by_key_type
 
 /** Resolve interpolate columns nodes list.
   */
-void QueryAnalyzer::resolveInterpolateColumnsNodeList(
-    QueryTreeNodePtr & interpolate_node_list, const NamesAndTypes & projection_columns, IdentifierResolveScope & scope)
+void QueryAnalyzer::resolveInterpolateColumnsNodeList(QueryTreeNodePtr & interpolate_node_list, IdentifierResolveScope & scope)
 {
     auto & interpolate_node_list_typed = interpolate_node_list->as<ListNode &>();
 
@@ -6030,17 +6029,7 @@ void QueryAnalyzer::resolveInterpolateColumnsNodeList(
     {
         auto & interpolate_node_typed = interpolate_node->as<InterpolateNode &>();
 
-        /// As written: the name of the argument of the interpolation expression.
-        auto argument_name = interpolate_node_typed.getExpressionName();
-
-        /// The target is a projection column, which from `*` has its real name, and the identifier is lower-cased.
-        if (scope.isCaseInsensitiveSyntaxEnabled())
-        {
-            if (auto projection_name = CaseInsensitiveResolution::findUniqueNameIgnoringCase(argument_name, projection_columns, scope, &NameAndTypePair::name))
-                interpolate_node_typed.setExpressionName(*projection_name);
-        }
-
-        const auto & column_to_interpolate_name = interpolate_node_typed.getExpressionName();
+        auto column_to_interpolate_name = interpolate_node_typed.getExpressionName();
 
         if (!interpolate_column_names.emplace(column_to_interpolate_name).second)
             throw Exception(ErrorCodes::INVALID_WITH_FILL_EXPRESSION,
@@ -6054,7 +6043,7 @@ void QueryAnalyzer::resolveInterpolateColumnsNodeList(
         IdentifierResolveScope & interpolate_scope = createIdentifierResolveScope(interpolation_to_resolve, &scope /*parent_scope*/);
 
         auto fake_column_node = std::make_shared<ColumnNode>(NameAndTypePair(column_to_interpolate_name, interpolate_node_typed.getExpression()->getResultType()), static_pointer_cast<ITableExpressionNode>(interpolate_node));
-        interpolate_scope.expression_argument_name_to_node.emplace(argument_name, fake_column_node);
+        interpolate_scope.expression_argument_name_to_node.emplace(column_to_interpolate_name, fake_column_node);
 
         resolveExpressionNode(interpolation_to_resolve, interpolate_scope, false /*allow_lambda_expression*/, false /*allow_table_expression*/);
 
@@ -8973,7 +8962,7 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
 
     if (query_node_typed.hasInterpolate())
     {
-        resolveInterpolateColumnsNodeList(query_node_typed.getInterpolate(), projection_columns, scope);
+        resolveInterpolateColumnsNodeList(query_node_typed.getInterpolate(), scope);
 
         /// A column of `ORDER BY ... WITH FILL` must not also be an `INTERPOLATE` output: the fill
         /// rows would overwrite the very column they are ordered by. The filling transform checks
@@ -9003,6 +8992,10 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
                     auto sort_expression_it = resolved_expressions.find(sort_node_typed.getExpression());
                     if (sort_expression_it != resolved_expressions.end() && sort_expression_it->second.size() == 1)
                         fill_column_name = sort_expression_it->second.front();
+
+                    /// A projection column of `*` keeps its real name.
+                    if (scope.isCaseInsensitiveSyntaxEnabled())
+                        fill_column_name = toLowerCopyASCII(fill_column_name);
                 }
 
                 if (fill_column_name.empty())
