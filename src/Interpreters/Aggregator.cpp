@@ -3533,7 +3533,8 @@ bool Aggregator::executeOnBlock(Columns columns,
     /// The table of a producer that stays on the adaptive path does not convert: a learning table stays within its
     /// freeze bounds, a frozen one takes no new keys, and the producer indexes the cells of its table for the merges
     /// when it finishes.
-    bool worth_convert_to_two_level = !stays_adaptive && params.reachesTwoLevelThreshold(result_size, result_size_bytes);
+    bool worth_convert_to_two_level = !stays_adaptive
+        && params.reachesTwoLevelThreshold(result_size, static_cast<size_t>(std::max<Int64>(result_size_bytes, 0)));
 
     /** Converting to a two-level data structure.
       * It allows you to make, in the subsequent, an effective merge - either economical from memory or parallel.
@@ -7626,7 +7627,8 @@ bool Aggregator::mergeOnBlock(const Columns & columns, size_t rows, bool is_over
     /// Here all the results in the sum are taken into account, from different threads.
     auto result_size_bytes = current_memory_usage - memory_usage_before_aggregation;
 
-    bool worth_convert_to_two_level = params.reachesTwoLevelThreshold(result_size, result_size_bytes);
+    bool worth_convert_to_two_level
+        = params.reachesTwoLevelThreshold(result_size, static_cast<size_t>(std::max<Int64>(result_size_bytes, 0)));
 
     /** Converting to a two-level data structure.
       * It allows you to make, in the subsequent, an effective merge - either economical from memory or parallel.

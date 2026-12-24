@@ -240,10 +240,10 @@ public:
 
         /// Whether a hash table of this size becomes a two-level one. Both thresholds are zero when the aggregation has
         /// only one thread (see `AggregatingStep::transformPipeline`).
-        [[nodiscard]] bool reachesTwoLevelThreshold(size_t groups, Int64 bytes) const
+        [[nodiscard]] bool reachesTwoLevelThreshold(size_t groups, size_t bytes) const
         {
             return (group_by_two_level_threshold && groups >= group_by_two_level_threshold)
-                || (group_by_two_level_threshold_bytes && bytes >= static_cast<Int64>(group_by_two_level_threshold_bytes));
+                || (group_by_two_level_threshold_bytes && bytes >= group_by_two_level_threshold_bytes);
         }
 
         /// The bins bound ranks from above, so the merge can prune only when larger ranks win (see
