@@ -21,10 +21,19 @@ reload_config()
 
 cleanup()
 {
-    rm -f "$config"
+    rm -f "$config" "${config}.tmp"
     reload_config
 }
 trap cleanup EXIT
+
+# The periodic config reloader may read the file at any moment. `cat > file` first truncates it,
+# and an empty file is skipped, so a reload in that window would publish the defaults (0).
+# Write a file with an extension the server does not read and rename it into place atomically.
+write_config()
+{
+    cat > "${config}.tmp"
+    mv -f "${config}.tmp" "$config"
+}
 
 # `system.server_settings` and `getServerSetting` must both report the sizes published for the next
 # exchange socket. Those are the values `applySocketBufferSizes` reads, including 0 (kernel autotuning).
@@ -46,7 +55,7 @@ show_settings()
 echo "default"
 show_settings
 
-cat > "$config" <<EOF
+write_config <<EOF
 <clickhouse>
     <streaming_exchange_sndbuf>65536</streaming_exchange_sndbuf>
     <streaming_exchange_rcvbuf>131072</streaming_exchange_rcvbuf>
@@ -58,7 +67,7 @@ echo "explicit"
 show_settings
 
 # Above INT_MAX. The reload must fail before publishing, so the explicit values stay.
-cat > "$config" <<EOF
+write_config <<EOF
 <clickhouse>
     <streaming_exchange_sndbuf>4294967296</streaming_exchange_sndbuf>
     <streaming_exchange_rcvbuf>131072</streaming_exchange_rcvbuf>
