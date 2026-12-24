@@ -219,6 +219,11 @@ public:
 
     bool on_local_group = false; /// for `MODIFY SETTING ... ON LOCAL GROUP`
 
+    /// To distinguish REPLACE and ATTACH PARTITION partition FROM db.table.
+    /// It is here, next to the other flags, so that it takes no space of its own: the size of this class
+    /// is at the edge of an allocation size class.
+    bool replace = true;
+
     DataDestinationType move_destination_type{}; /// option for MOVE PART/PARTITION
 
     String move_destination_name;             /// option for MOVE PART/PARTITION
@@ -237,8 +242,6 @@ public:
     /// REPLACE(ATTACH) PARTITION partition FROM db.table
     String from_database;
     String from_table;
-    /// To distinguish REPLACE and ATTACH PARTITION partition FROM db.table
-    bool replace = true;
     /// MOVE PARTITION partition TO TABLE db.table
     String to_database;
     String to_table;
