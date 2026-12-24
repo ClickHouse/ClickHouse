@@ -97,10 +97,13 @@ namespace
             selector_function->arguments->children.push_back(make_intrusive<ASTIdentifier>(remote_storage_id.getTableName()));
         }
         selector_function->arguments->children.push_back(make_intrusive<ASTLiteral>(shard_selector.instant_selector_text));
-        selector_function->arguments->children.push_back(timeSeriesTimestampToAST(shard_selector.min_time, context.result_timestamp_type));
-        selector_function->arguments->children.push_back(timeSeriesTimestampToAST(shard_selector.max_time, context.result_timestamp_type));
+        /// Upstream allows at most 3 positional args (database, table, selector); the rest are named-only.
+        selector_function->arguments->children.push_back(makeASTFunction("equals", make_intrusive<ASTIdentifier>("min_time"), timeSeriesTimestampToAST(shard_selector.min_time, context.result_timestamp_type)));
+        selector_function->arguments->children.push_back(makeASTFunction("equals", make_intrusive<ASTIdentifier>("max_time"), timeSeriesTimestampToAST(shard_selector.max_time, context.result_timestamp_type)));
         /// One sample per row, whatever a shard's table stores. An older shard refuses this value, instead of skipping the source policy.
-        selector_function->arguments->children.push_back(make_intrusive<ASTLiteral>(String{"timestamp_and_value_checked"}));
+        selector_function->arguments->children.push_back(makeASTFunction("equals", make_intrusive<ASTIdentifier>("return_columns"), make_intrusive<ASTLiteral>(String{"timestamp_and_value_checked"})));
+        /// Shard queries select tags; upstream gates the tags collector on store_tags_in_context (opt-in), so enable it.
+        selector_function->arguments->children.push_back(makeASTFunction("equals", make_intrusive<ASTIdentifier>("store_tags_in_context"), make_intrusive<ASTLiteral>(Field{true})));
         shard_builder.from_table_function = std::move(selector_function);
 
         /// Filtered on each shard, as on the local path, see fromRangeSelector().

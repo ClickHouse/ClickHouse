@@ -27,5 +27,4 @@ timestamp	DateTime64(3)
 value	Float64					
 -- the argument is optional and must be one of the values
 2
-
 3
