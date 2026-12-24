@@ -812,6 +812,7 @@ UseProjectionsResult optimizeUseNormalProjections(
 
             MergeTreeDataSelectExecutor::IndexAnalysisContext filter_context
             {
+                .data = reading->getMergeTreeData(),
                 .metadata_snapshot = reading->getStorageMetadata(),
                 .mutations_snapshot = reading->getMutationsSnapshot(),
                 .query_info = query_info,

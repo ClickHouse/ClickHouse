@@ -41,6 +41,7 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/MaterializedColumnDependencies.h>
 #include <Interpreters/ProcessList.h>
+#include <Interpreters/WhatIf/HypotheticalObjectStore.h>
 #include <Interpreters/Cache/QueryConditionCache.h>
 #include <Interpreters/Cache/QueryConditionCacheTimeConditions.h>
 #include <Processors/QueryPlan/QueryPlan.h>
@@ -1441,8 +1442,10 @@ static bool partHasStaleTopKIndex(
     return false;
 }
 
-void MergeTreeDataSelectExecutor::checkForcedSkipIndexes(const UsefulSkipIndexes & skip_indexes, const Settings & settings)
+void MergeTreeDataSelectExecutor::checkForcedSkipIndexes(
+    const UsefulSkipIndexes & skip_indexes, const MergeTreeData & data, const ContextPtr & context)
 {
+    const auto & settings = context->getSettingsRef();
     if (!settings[Setting::force_data_skipping_indexes].changed)
         return;
 
@@ -1455,6 +1458,9 @@ void MergeTreeDataSelectExecutor::checkForcedSkipIndexes(const UsefulSkipIndexes
     std::unordered_set<std::string> useful_indices_names;
     for (const auto & useful_index : skip_indexes.useful_indices)
         useful_indices_names.insert(useful_index.index->index.name);
+    if (context->skipsForcedHypotheticalIndexCheck())
+        for (const auto & hypothetical : context->getHypotheticalObjectStore().getForTable(data.getStorageID()))
+            useful_indices_names.insert(hypothetical.name());
 
     for (const auto & index_name : forced_indices)
     {
@@ -1760,7 +1766,7 @@ RangesInDataParts MergeTreeDataSelectExecutor::filterPartsByPrimaryKeyAndSkipInd
     const Settings & settings = context->getSettingsRef();
 
     if (use_skip_indexes)
-        checkForcedSkipIndexes(skip_indexes, settings);
+        checkForcedSkipIndexes(skip_indexes, filter_context.data, context);
 
     size_t stat_size = skip_indexes.useful_indices.size();
     if (settings[Setting::per_part_index_stats])

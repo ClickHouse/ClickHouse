@@ -127,25 +127,31 @@ void optimizeSharingSets(QueryPlan & plan, const ContextPtr & context, const Bui
             built_sets->sets.emplace(hash, set_and_key);
 }
 
-/// the one `MergeTree` table in the `FROM` clauses of the query, as the plan has one read step
-std::shared_ptr<MergeTreeData> tryResolveSingleMergeTree(const QueryTreeNodePtr & query_tree)
+/// the one `MergeTree` table in the `FROM` clauses of the query, as the plan has one read step, and the context of its SELECT
+std::pair<std::shared_ptr<MergeTreeData>, ContextPtr> tryResolveSingleMergeTree(const QueryTreeNodePtr & query_tree)
 {
-    std::shared_ptr<MergeTreeData> result;
+    std::pair<std::shared_ptr<MergeTreeData>, ContextPtr> result;
     const auto root = std::static_pointer_cast<ITableExpressionNode>(query_tree);
-    for (const auto & node : extractTableExpressions(root, /* add_array_join = */ false, /* recursive = */ true))
+    for (const auto & query : extractTableExpressions(root, /* add_array_join = */ false, /* recursive = */ true))
     {
-        StoragePtr storage;
-        if (const auto * table = node->as<TableNode>())
-            storage = table->getStorage();
-        else if (const auto * table_function = node->as<TableFunctionNode>())
-            storage = table_function->getStorage();
-
-        auto data = castStorage<MergeTreeData>(storage, DeferredTable::Load);
-        if (!data)
+        auto * query_node = query->as<QueryNode>();
+        if (!query_node)
             continue;
-        if (result)
-            return nullptr;
-        result = std::move(data);
+        for (const auto & node : extractTableExpressions(query_node->getJoinTreeNodeTyped()))
+        {
+            StoragePtr storage;
+            if (const auto * table = node->as<TableNode>())
+                storage = table->getStorage();
+            else if (const auto * table_function = node->as<TableFunctionNode>())
+                storage = table_function->getStorage();
+
+            auto data = castStorage<MergeTreeData>(storage, DeferredTable::Load);
+            if (!data)
+                continue;
+            if (result.first)
+                return {};
+            result = {std::move(data), query_node->getContext()};
+        }
     }
     return result;
 }
@@ -164,16 +170,24 @@ ContextMutablePtr withSkipIndexesInIndexAnalysis(const ContextPtr & context)
     return result;
 }
 
+/// a projection does not have the skip indexes of its table, so the plan that weighs one must not check the forced indexes
+ContextMutablePtr withoutForcedIndexes(const ContextPtr & context)
+{
+    auto result = Context::createCopy(context);
+    result->resetSettingsToDefaultValue({"force_data_skipping_indices"});
+    return result;
+}
+
 /// the planner takes the settings of a read from the context of its query node
-QueryTreeNodePtr withSkipIndexesInIndexAnalysis(const QueryTreeNodePtr & query_tree)
+QueryTreeNodePtr withContexts(const QueryTreeNodePtr & query_tree, ContextMutablePtr (*change)(const ContextPtr &))
 {
     auto result = query_tree->clone();
-    traverseQueryTree(result, [](const auto &, const auto &) { return true; }, [](const QueryTreeNodePtr & node)
+    traverseQueryTree(result, [](const auto &, const auto &) { return true; }, [&](const QueryTreeNodePtr & node)
     {
         if (auto * query_node = node->as<QueryNode>())
-            query_node->getMutableContext() = withSkipIndexesInIndexAnalysis(query_node->getContext());
+            query_node->getMutableContext() = change(query_node->getContext());
         else if (auto * union_node = node->as<UnionNode>())
-            union_node->getMutableContext() = withSkipIndexesInIndexAnalysis(union_node->getContext());
+            union_node->getMutableContext() = change(union_node->getContext());
     });
     return result;
 }
@@ -322,8 +336,7 @@ WhatIfResult buildResultWithoutScan(const MergeTreeData & data, const Hypothetic
 }
 
 /// Drop the inner-SELECT settings we pin for a deterministic local baseline
-/// `force_data_skipping_indices` is collected into `removed_force` so we can re-check it later
-void stripWhatIfControlledSettings(IAST * node, std::vector<String> & removed_force)
+void stripWhatIfControlledSettings(IAST * node)
 {
     if (!node)
         return;
@@ -333,13 +346,8 @@ void stripWhatIfControlledSettings(IAST * node, std::vector<String> & removed_fo
         if (auto settings_ast = select->settings())
         {
             if (auto * set_query = settings_ast->as<ASTSetQuery>())
-                std::erase_if(set_query->changes, [&](const auto & change)
+                std::erase_if(set_query->changes, [](const auto & change)
                 {
-                    if (change.name == "force_data_skipping_indexes" || change.name == "force_data_skipping_indices")
-                    {
-                        removed_force.push_back(change.value.template safeGet<String>());
-                        return true;
-                    }
                     /// keep the estimate local
                     return change.name == "force_optimize_projection_name"
                         || change.name == "preferred_optimize_projection_name"
@@ -350,7 +358,7 @@ void stripWhatIfControlledSettings(IAST * node, std::vector<String> & removed_fo
     }
 
     for (const auto & child : node->children)
-        stripWhatIfControlledSettings(child.get(), removed_force);
+        stripWhatIfControlledSettings(child.get());
 }
 
 /// Check applicability, then try empirical → statistical → applicability_only
@@ -372,8 +380,9 @@ WhatIfCandidateResult evaluateIndex(
     result.total_parts = data.getActivePartsCount();
     result.total_marks = data.getTotalMarksCount();
 
-    /// `context` already has the inner-SELECT settings applied, so these checks match a real read
-    if (!context->getSettingsRef()[Setting::use_skip_indexes])
+    /// the SELECT of the read can have other settings than the query around it
+    const auto & read_settings = read_step->getContext()->getSettingsRef();
+    if (!read_settings[Setting::use_skip_indexes])
     {
         result.status = WhatIfCandidateResult::NotApplicable;
         result.not_applicable_reason = "Skip indexes are disabled by `use_skip_indexes = 0`";
@@ -383,11 +392,10 @@ WhatIfCandidateResult evaluateIndex(
     /// parse ignore_data_skipping_indices when changed (an empty value throws
     /// CANNOT_PARSE_TEXT) and skip the candidate if it's named
     {
-        const auto & user_settings = context->getSettingsRef();
-        if (user_settings[Setting::ignore_data_skipping_indexes].changed)
+        if (read_settings[Setting::ignore_data_skipping_indexes].changed)
         {
             auto ignored_names = parseIdentifiersOrStringLiteralsToSet(
-                user_settings[Setting::ignore_data_skipping_indexes].toString(), user_settings);
+                read_settings[Setting::ignore_data_skipping_indexes].toString(), read_settings);
             if (ignored_names.contains(hypothetical.index.name))
             {
                 result.status = WhatIfCandidateResult::NotApplicable;
@@ -438,7 +446,7 @@ WhatIfCandidateResult evaluateIndex(
     if (!condition || condition->alwaysUnknownOrTrue())
     {
         result.status = WhatIfCandidateResult::NotApplicable;
-        if (predicate && context->getSettingsRef()[Setting::use_skip_indexes_for_disjunctions])
+        if (predicate && read_settings[Setting::use_skip_indexes_for_disjunctions])
         {
             NameSet index_columns_set;
             for (const auto & col : index_helper->getColumnsRequiredForIndexCalc())
@@ -501,21 +509,18 @@ WhatIfResult estimateHypotheticalObjects(
     /// Lock down inner `SETTINGS` so baseline stays deterministic
     auto local_context = Context::createCopy(context);
     local_context->setSetting("enable_parallel_replicas", Field{UInt64{0}});
-    /// Grab the forced index names, drop them for baseline planning, re-check them at the end
-    local_context->resetSettingsToDefaultValue(
-        {"force_data_skipping_indices",
-         "force_optimize_projection_name",
-         "preferred_optimize_projection_name"});
+    local_context->resetSettingsToDefaultValue({"force_optimize_projection_name", "preferred_optimize_projection_name"});
 
     auto select_query_copy = select_query->clone();
-    std::vector<String> forced_strings;
-    stripWhatIfControlledSettings(select_query_copy.get(), forced_strings);
+    stripWhatIfControlledSettings(select_query_copy.get());
 
     /// the plans of the statement cannot see hypothetical projections, so a forced projection must not fail them
     local_context->setSkipForcedProjectionCheck();
 
-    if (forced_strings.empty() && context->getSettingsRef()[Setting::force_data_skipping_indexes].changed)
-        forced_strings.push_back(context->getSettingsRef()[Setting::force_data_skipping_indexes]);
+    /// each read of the query checks its own forced indexes, except the hypothetical ones, which are checked at the end
+    auto analysis_context = Context::createCopy(local_context);
+    analysis_context->setSkipForcedHypotheticalIndexCheck();
+    local_context->resetSettingsToDefaultValue({"force_data_skipping_indices"});
 
     SelectQueryOptions query_options;
     query_options.setExplain();
@@ -523,10 +528,10 @@ WhatIfResult estimateHypotheticalObjects(
     ContextPtr plan_context = local_context;
 
     /// every plan of the statement starts from this analysis, so all see the same constants, `randConstant` too
-    const auto analyzed_query = InterpreterSelectQueryAnalyzer(select_query_copy, local_context, query_options).getQueryTree();
+    const auto analyzed_query = InterpreterSelectQueryAnalyzer(select_query_copy, analysis_context, query_options).getQueryTree();
     {
         InterpreterSelectQueryAnalyzer interpreter(
-            withSkipIndexesInIndexAnalysis(analyzed_query), withSkipIndexesInIndexAnalysis(local_context), query_options);
+            withContexts(analyzed_query, withSkipIndexesInIndexAnalysis), withSkipIndexesInIndexAnalysis(local_context), query_options);
         interpreter.applyDistributedPlanFallbackIfNeeded();
         plan_context = interpreter.getContext();
         plan = std::move(interpreter).extractQueryPlan();
@@ -547,7 +552,7 @@ WhatIfResult estimateHypotheticalObjects(
             throw Exception(ErrorCodes::NOT_IMPLEMENTED,
                 "EXPLAIN WHATIF does not support a recursive CTE in a query whose plan reads no MergeTree family table");
 
-        if (const auto mt = tryResolveSingleMergeTree(analyzed_query))
+        if (const auto [mt, select_context] = tryResolveSingleMergeTree(analyzed_query); mt)
         {
             const auto objects = validateHypotheticalObjects(
                 context->getHypotheticalObjectStore(), *mt, getCurrentMetadata(*mt, context), local_context);
@@ -562,18 +567,16 @@ WhatIfResult estimateHypotheticalObjects(
             /// a forced name can never be satisfied here, so throw like a real read would, but
             /// only when skip indexes are on, matching the scanning path below. FINAL always keeps
             /// its read step, so use_skip_indexes_if_final cannot apply on this path
-            const auto & effective_settings = plan_context->getSettingsRef();
-            if (effective_settings[Setting::use_skip_indexes])
+            const auto & select_settings = select_context->getSettingsRef();
+            if (select_settings[Setting::use_skip_indexes] && select_settings[Setting::force_data_skipping_indexes].changed)
             {
-                for (const auto & forced_string : forced_strings)
-                {
-                    auto forced = parseIdentifiersOrStringLiteralsToSet(forced_string, effective_settings);
-                    if (!forced.empty())
-                        throw Exception(
-                            ErrorCodes::INDEX_NOT_USED,
-                            "Index {} is not used and setting 'force_data_skipping_indices' contains it",
-                            backQuoteIfNeed(*forced.begin()));
-                }
+                auto forced = parseIdentifiersOrStringLiteralsToSet(
+                    select_settings[Setting::force_data_skipping_indexes].toString(), select_settings);
+                if (!forced.empty())
+                    throw Exception(
+                        ErrorCodes::INDEX_NOT_USED,
+                        "Index {} is not used and setting 'force_data_skipping_indices' contains it",
+                        backQuoteIfNeed(*forced.begin()));
             }
 
             return buildResultWithoutScan(
@@ -603,19 +606,15 @@ WhatIfResult estimateHypotheticalObjects(
     const bool query_with_final = read_step->isQueryWithFinal();
 
     /// Mirror a real read's skip-index state, use_skip_indexes, off under FINAL unless use_skip_indexes_if_final
-    const auto & effective_settings = plan_context->getSettingsRef();
+    const auto & effective_settings = read_step->getContext()->getSettingsRef();
     const bool effective_use_skip_indexes = effective_settings[Setting::use_skip_indexes]
         && !(query_with_final && !effective_settings[Setting::use_skip_indexes_if_final]);
 
     /// force_data_skipping_indices only matters when skip indexes are actually on
     NameSet forced_indices;
-    if (effective_use_skip_indexes)
-    {
-        /// Parse every changed value, incl. "": a bad list throws CANNOT_PARSE_TEXT, same as a real read
-        for (const auto & forced_string : forced_strings)
-            for (const auto & name : parseIdentifiersOrStringLiteralsToSet(forced_string, effective_settings))
-                forced_indices.insert(name);
-    }
+    if (effective_use_skip_indexes && effective_settings[Setting::force_data_skipping_indexes].changed)
+        forced_indices = parseIdentifiersOrStringLiteralsToSet(
+            effective_settings[Setting::force_data_skipping_indexes].toString(), effective_settings);
 
     auto analysis_ptr = read_step->getAnalyzedResult();
     if (!analysis_ptr)
@@ -719,7 +718,7 @@ WhatIfResult estimateHypotheticalObjects(
     {
         const ProgressValues read_before = process_list_elem ? process_list_elem->getProgressIn() : ProgressValues{};
         /// the optimizer weighs the projection with the settings of the query, not with the ones of the baseline
-        InterpreterSelectQueryAnalyzer interpreter(analyzed_query->clone(), local_context, query_options);
+        InterpreterSelectQueryAnalyzer interpreter(withContexts(analyzed_query, withoutForcedIndexes), local_context, query_options);
         interpreter.applyDistributedPlanFallbackIfNeeded();
         auto weigh_context = interpreter.getContext();
         auto weigh_plan = std::move(interpreter).extractQueryPlan();

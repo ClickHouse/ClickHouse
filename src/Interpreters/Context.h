@@ -709,6 +709,8 @@ protected:
     bool is_analyzing_background_expressions = false;
     /// `EXPLAIN WHATIF` plans the query without the projections that it weighs, so its plans skip the forced projection check
     bool skip_forced_projection_check = false;
+    /// `EXPLAIN WHATIF` plans the query without the hypothetical indexes, so a read does not fail if one of its table is forced
+    bool skip_forced_hypothetical_index_check = false;
     /// The hypothetical objects that `EXPLAIN WHATIF` validates in this query, outermost first. Used in the query context only
     mutable std::vector<String> hypothetical_objects_in_validation;
     /// True when this context belongs to the inner query of an expanded view.
@@ -2284,6 +2286,8 @@ public:
 
     bool skipsForcedProjectionCheck() const { return skip_forced_projection_check; }
     void setSkipForcedProjectionCheck() { skip_forced_projection_check = true; }
+    bool skipsForcedHypotheticalIndexCheck() const { return skip_forced_hypothetical_index_check; }
+    void setSkipForcedHypotheticalIndexCheck() { skip_forced_hypothetical_index_check = true; }
     /// A scalar subquery of a hypothetical object can run `EXPLAIN WHATIF`, whose table function runs with the query context.
     /// Returns false when the object is in validation already.
     bool tryAddHypotheticalObjectInValidation(const String & object) const;

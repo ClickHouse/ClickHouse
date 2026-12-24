@@ -28,3 +28,29 @@ With p_c (normal projection, hypothetical):
   status:       not_applicable
   reason:       The query reads some parts of the table from projection \'p_b\' and the other parts from the base table. EXPLAIN WHATIF does not estimate a split read
 
+Baseline (after PK + partition + existing indexes):
+  table:       default.t5
+  parts:       2
+  marks:       102
+  rows:        1020
+
+With i5 (minmax, hypothetical):
+  status:       not_applicable
+  reason:       The query reads some parts of the table from projection \'p\' and the other parts from the base table. EXPLAIN WHATIF does not estimate a split read
+
+Baseline (after PK + partition + existing indexes):
+  table:       default.t5
+  parts:       2
+  marks:       102
+  rows:        1020
+
+With i5 (minmax, hypothetical):
+  status:       not_applicable
+  reason:       The query reads some parts of the table from projection \'p\' and the other parts from the base table. EXPLAIN WHATIF does not estimate a split read
+
+  status:       applicable
+  status:       not_applicable
+  reason:       Skip indexes are disabled by `use_skip_indexes = 0`
+  status:       not_applicable
+  reason:       The query is answered without reading the table\'s parts, so an index on them would not be read
+  status:       applicable

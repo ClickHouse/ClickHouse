@@ -69,6 +69,34 @@ ALTER TABLE t5 ADD PROJECTION p (SELECT * ORDER BY b);
 INSERT INTO t5 SELECT number, number % 100, number FROM numbers(1000, 1000);
 EXPLAIN WHATIF SELECT * FROM t5 WHERE b = 42 AND c > 5 SETTINGS force_data_skipping_indices = 'ic'; -- { serverError INDEX_NOT_USED }
 
+-- a read has the settings of its own SELECT, not the ones of the query around it
+CREATE HYPOTHETICAL INDEX i5 ON t5 (a) TYPE minmax GRANULARITY 1;
+EXPLAIN WHATIF SELECT * FROM (SELECT * FROM t5 WHERE b = 42 AND c > 5 SETTINGS use_skip_indexes = 1, force_data_skipping_indices = 'ic') SETTINGS use_skip_indexes = 0; -- { serverError INDEX_NOT_USED }
+EXPLAIN WHATIF SELECT * FROM (SELECT * FROM t5 WHERE b = 42 AND c > 5 SETTINGS use_skip_indexes = 0, force_data_skipping_indices = 'ic') SETTINGS use_skip_indexes = 1;
+
+-- only the read of the `IN` subquery has the forced index: the first subquery uses it, the second one does not
+DROP TABLE IF EXISTS t6;
+CREATE TABLE t6 (a UInt64, b UInt64, c UInt64, INDEX ic c TYPE minmax GRANULARITY 1) ENGINE = MergeTree ORDER BY a
+SETTINGS index_granularity = 10, index_granularity_bytes = 0, add_minmax_index_for_numeric_columns = 0;
+INSERT INTO t6 SELECT number, number % 100, number FROM numbers(1000);
+EXPLAIN WHATIF SELECT * FROM t5 WHERE b = 42 AND c > 5 AND b IN (SELECT a FROM t6 WHERE a < 500 AND c > 1 SETTINGS force_data_skipping_indices = 'ic');
+EXPLAIN WHATIF SELECT * FROM t5 WHERE b = 42 AND c > 5 AND b IN (SELECT a FROM t6 WHERE a < 500 SETTINGS force_data_skipping_indices = 'ic'); -- { serverError INDEX_NOT_USED }
+-- the hypothetical index of another table
+EXPLAIN WHATIF SELECT * FROM t5 WHERE b = 42 AND c > 5 AND b IN (SELECT a FROM t6 WHERE a < 500 SETTINGS force_data_skipping_indices = 'i5'); -- { serverError INDEX_NOT_USED }
+
+-- the same for the read of a table without a projection
+CREATE HYPOTHETICAL INDEX i6 ON t6 (b) TYPE minmax GRANULARITY 1;
+SELECT explain FROM (EXPLAIN WHATIF SELECT * FROM (SELECT * FROM t6 WHERE b = 42 SETTINGS use_skip_indexes = 1, force_data_skipping_indices = 'i6') SETTINGS use_skip_indexes = 0) WHERE explain LIKE '  status:%';
+SELECT explain FROM (EXPLAIN WHATIF SELECT * FROM (SELECT * FROM t6 WHERE b = 42 SETTINGS use_skip_indexes = 0, force_data_skipping_indices = 'i6') SETTINGS use_skip_indexes = 1) WHERE explain LIKE '  status:%' OR explain LIKE '  reason:%';
+EXPLAIN WHATIF SELECT * FROM (SELECT * FROM t6 WHERE c > 5 SETTINGS force_data_skipping_indices = 'i6'); -- { serverError INDEX_NOT_USED }
+-- a query that reads no part has no read step
+SELECT explain FROM (EXPLAIN WHATIF SELECT * FROM (SELECT count() FROM t6 SETTINGS use_skip_indexes = 0, force_data_skipping_indices = 'ic') SETTINGS use_skip_indexes = 1, optimize_trivial_count_query = 1) WHERE explain LIKE '  status:%' OR explain LIKE '  reason:%';
+DROP HYPOTHETICAL INDEX i6 ON t6;
+-- the forced index of the table does not fail the plan that weighs a hypothetical projection
+CREATE HYPOTHETICAL PROJECTION p6 ON t6 (SELECT * ORDER BY b);
+SELECT explain FROM (EXPLAIN WHATIF SELECT * FROM t6 WHERE b = 42 AND c > 5 SETTINGS force_data_skipping_indices = 'ic') WHERE explain LIKE '  status:%';
+
+DROP TABLE t6;
 DROP TABLE t5;
 DROP TABLE t4;
 DROP TABLE ts;
