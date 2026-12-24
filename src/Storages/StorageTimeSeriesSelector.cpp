@@ -141,7 +141,6 @@ DateTime64 convertToScale(DateTime64 timestamp, UInt32 timestamp_scale, UInt32 t
 
 /// Parses the value of the argument `return_columns` of the table function, the names of the returned columns:
 /// 'samples', 'histograms', 'samples_and_histograms', 'timestamp_and_value' or 'tags'.
-
 /// The distributed read sends 'timestamp_and_value_checked', the same columns as 'timestamp_and_value': a shard without the source policy check refuses it.
 StorageTimeSeriesSelector::Configuration::ReturnColumns parseReturnColumns(std::string_view str, std::string_view function_name)
 {
