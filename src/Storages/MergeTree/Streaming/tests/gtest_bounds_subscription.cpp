@@ -11,7 +11,7 @@ using namespace DB;
 
 TEST(MergeTreeBoundsSubscription, UpdateMonotonic)
 {
-    MergeTreeBoundsSubscription sub(1, 0, std::make_shared<const WakeupFd>());
+    MergeTreeBoundsSubscription sub(1, 0, std::make_shared<WakeupFd>());
 
     sub.update({{"p1", 5}}, {});
     sub.update({{"p1", 10}}, {});
@@ -23,7 +23,7 @@ TEST(MergeTreeBoundsSubscription, UpdateMonotonic)
 
 TEST(MergeTreeBoundsSubscription, NewPartitionInsertedFromAbsent)
 {
-    MergeTreeBoundsSubscription sub(1, 0, std::make_shared<const WakeupFd>());
+    MergeTreeBoundsSubscription sub(1, 0, std::make_shared<WakeupFd>());
 
     sub.update({{"p1", 3}, {"p2", 7}}, {});
 
@@ -35,7 +35,7 @@ TEST(MergeTreeBoundsSubscription, NewPartitionInsertedFromAbsent)
 
 TEST(MergeTreeBoundsSubscription, UpdateRemovesPartitions)
 {
-    MergeTreeBoundsSubscription sub(1, 0, std::make_shared<const WakeupFd>());
+    MergeTreeBoundsSubscription sub(1, 0, std::make_shared<WakeupFd>());
 
     sub.update({{"p1", 3}, {"p2", 7}}, {});
     sub.update({}, {"p1"});
@@ -47,7 +47,7 @@ TEST(MergeTreeBoundsSubscription, UpdateRemovesPartitions)
 
 TEST(MergeTreeBoundsSubscription, DisablePreventsUpdate)
 {
-    MergeTreeBoundsSubscription sub(1, 0, std::make_shared<const WakeupFd>());
+    MergeTreeBoundsSubscription sub(1, 0, std::make_shared<WakeupFd>());
     sub.update({{"p1", 5}}, {});
 
     sub.disable();
@@ -62,7 +62,7 @@ TEST(MergeTreeBoundsSubscription, DisablePreventsUpdate)
 
 TEST(MergeTreeBoundsSubscription, UpdateWithChangesWakesFd)
 {
-    const auto wake = std::make_shared<const WakeupFd>();
+    const auto wake = std::make_shared<WakeupFd>();
     MergeTreeBoundsSubscription sub(1, 0, wake);
 
     /// Before any update, fd is not readable.
@@ -88,7 +88,7 @@ TEST(MergeTreeBoundsSubscription, UpdateWithChangesWakesFd)
 
 TEST(MergeTreeBoundsSubscription, FdReadableAfterDisable)
 {
-    const auto wake = std::make_shared<const WakeupFd>();
+    const auto wake = std::make_shared<WakeupFd>();
     MergeTreeBoundsSubscription sub(1, 0, wake);
     sub.disable();
 
@@ -99,7 +99,7 @@ TEST(MergeTreeBoundsSubscription, FdReadableAfterDisable)
 
 TEST(MergeTreeBoundsSubscription, EmptyUpdateWakesOnlyFirstTime)
 {
-    const auto wake = std::make_shared<const WakeupFd>();
+    const auto wake = std::make_shared<WakeupFd>();
     MergeTreeBoundsSubscription sub(1, 0, wake);
     ASSERT_FALSE(sub.snapshot().was_updated);
 
@@ -119,7 +119,7 @@ TEST(MergeTreeBoundsSubscription, EmptyUpdateWakesOnlyFirstTime)
 
 TEST(MergeTreeBoundsSubscription, UpdateIsNoOpAfterDisable)
 {
-    const auto wake = std::make_shared<const WakeupFd>();
+    const auto wake = std::make_shared<WakeupFd>();
     MergeTreeBoundsSubscription sub(1, 0, wake);
     sub.disable();
     wake->drain();
