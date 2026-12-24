@@ -42,15 +42,11 @@ bool expressionContainsArrayJoinImpl(const IAST & ast, UnorderedSetWithMemoryTra
             return true;
     }
 
-    /// `ASTColumnsApplyTransformer` keeps its lambda, its parameters and a bare function name
-    /// outside `children`, so a call written inside an `APPLY` is not reached by the walk below.
-    if (const auto * apply = ast.as<ASTColumnsApplyTransformer>())
+    /// `* APPLY f` keeps the function name outside of `children` (its lambda and parameters are children,
+    /// so the walk below reaches them).
+    if (const auto * apply = ast.as<ASTColumnsApplyTransformer>(); apply && !apply->func_name.empty())
     {
-        if (!apply->func_name.empty() && nameIsOrHidesArrayJoin(apply->func_name, /* can_be_udf = */ true, visited_udfs))
-            return true;
-        if (apply->lambda && expressionContainsArrayJoinImpl(*apply->lambda, visited_udfs))
-            return true;
-        if (apply->parameters && expressionContainsArrayJoinImpl(*apply->parameters, visited_udfs))
+        if (nameIsOrHidesArrayJoin(apply->func_name, /* can_be_udf = */ true, visited_udfs))
             return true;
     }
 

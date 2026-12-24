@@ -11,8 +11,8 @@
 # call that was missed: `SELECT * APPLY (x -> arrayJoin([x, x + 1])) FROM t WHERE i > 1` multiplies
 # the rows of every expanded column, the query was checked anyway, and the client was handed a false
 # `AST_FUZZER_ORACLE_MISMATCH` - a count of 8 against a count of 2 - for a query that answers
-# correctly. The transformer keeps its lambda, its parameters and a bare function name outside the
-# node's children, which is why walking the children alone does not find the call.
+# correctly. The transformer keeps a bare function name (`* APPLY f`) outside the node's children,
+# which is why walking the children alone does not find a call hidden behind that name.
 #
 # The shape has to come from the user's own query: the fuzzer builds an `APPLY` only out of a fixed
 # three-function list and never rewrites a lambda it finds, so it cannot invent this one.
@@ -174,8 +174,7 @@ not_checked()
 }
 
 # Positive control: the query IS checked, so a refusal widened into "skip anything carrying an APPLY"
-# - or into "skip anything mentioning arrayJoin anywhere, subqueries included" - reddens here instead
-# of silently deleting oracle coverage. Retried until the counter moves, because a single mutation can
+# reddens here instead of silently deleting oracle coverage. Retried until the counter moves, because a single mutation can
 # occasionally break oracle eligibility for an unrelated reason. The budget is far below the point
 # where the loop alone could exhaust the per-test time limit.
 still_checked()
@@ -223,9 +222,8 @@ still_checked "transformer without arrayJoin" \
     "SELECT * APPLY (x -> x + 1) FROM oracle_apply_array_join WHERE i > 1"
 
 # An `arrayJoin` inside a subquery in the lambda has a scope of its own and does not multiply the
-# outer rows, so the query stays checkable - and it agrees.
-still_checked "arrayJoin scoped inside a subquery" \
-    "SELECT * APPLY (x -> x + (SELECT sum(arrayJoin([1, 2])) FROM oracle_apply_array_join)) FROM oracle_apply_array_join WHERE i > 1"
+# outer rows. The oracles' screen for non-deterministic functions refuses it anyway, so only the
+# absence of a mismatch is asserted, not that the query is checked.
 no_mismatch "arrayJoin scoped inside a subquery" \
     "SELECT * APPLY (x -> x + (SELECT sum(arrayJoin([1, 2])) FROM oracle_apply_array_join)) FROM oracle_apply_array_join WHERE i > 1"
 
