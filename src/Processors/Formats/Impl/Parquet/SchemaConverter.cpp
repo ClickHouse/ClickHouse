@@ -1956,7 +1956,8 @@ std::optional<size_t> SchemaConverter::addLevelsOnlyPrimitive(
     for (const auto & primitive : primitive_columns)
         read_column_idxs.insert(primitive.column_idx);
 
-    /// The cheapest leaf that can be decoded: of fixed width, without arrays of its own, not read for another column.
+    /// The cheapest leaf that can be decoded: of fixed width, without arrays of its own, not read for another column,
+    /// and for a group null map in a file whose levels are not trusted, one that adds no level under the group.
     std::optional<size_t> best;
     UInt8 best_cost = 0;
     PageDecoderInfo decoder;
@@ -1966,7 +1967,8 @@ std::optional<size_t> SchemaConverter::addLevelsOnlyPrimitive(
         const LeafInArray & leaf = leaves_in_arrays[i];
         const parq::SchemaElement & element = file_metadata.schema[leaf.schema_idx];
         const UInt8 cost = (element.type == parq::Type::BYTE_ARRAY ? 4 : 0) + (leaf.levels.back().rep > arrays ? 2 : 0)
-            + (read_column_idxs.contains(leaf.column_idx) ? 1 : 0);
+            + (read_column_idxs.contains(leaf.column_idx) ? 1 : 0)
+            + (group_nulls && !nullable_group_levels_trusted && leaf.levels.back().def != levels.back().def ? 8 : 0);
         PageDecoderInfo leaf_decoder;
         DataTypePtr leaf_type;
         if ((best && cost >= best_cost) || !setPhysicalValuesDecoder(element, leaf_decoder, leaf_type))

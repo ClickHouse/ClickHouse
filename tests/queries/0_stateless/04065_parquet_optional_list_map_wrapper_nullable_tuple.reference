@@ -24,6 +24,10 @@
 (2,3)
 -- affected file, only the non-clean element read: refused, not answered with a present struct
 TYPE_MISMATCH
+-- affected file, no requested element in the file: the null map is read from the clean leaf
+(0)
+\N
+(0)
 -- affected file with no clean element at all: refused
 TYPE_MISMATCH
 -- affected file: DESC still names Nullable(Tuple(...))

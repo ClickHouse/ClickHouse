@@ -68,6 +68,9 @@ $CLICKHOUSE_LOCAL $opts --input_format_null_as_default=0 -q "SELECT p FROM file(
 echo "-- affected file, only the non-clean element read: refused, not answered with a present struct"
 $CLICKHOUSE_LOCAL $opts -q "SELECT p FROM file('$DATA/04065_clickhouse_written_ambiguous_nullable_tuple_levels.parquet', 'Parquet', 'p Nullable(Tuple(a Nullable(Int32)))')" 2>&1 | grep -o "TYPE_MISMATCH" | head -1
 
+echo "-- affected file, no requested element in the file: the null map is read from the clean leaf"
+$CLICKHOUSE_LOCAL $opts -q "SELECT p FROM file('$DATA/04065_clickhouse_written_ambiguous_nullable_tuple_levels.parquet', 'Parquet', 'p Nullable(Tuple(z Int32))') SETTINGS input_format_parquet_allow_missing_columns = 1"
+
 # Same, with both elements nullable, so no request has a clean leaf.
 echo "-- affected file with no clean element at all: refused"
 $CLICKHOUSE_LOCAL $opts -q "SELECT p FROM file('$DATA/04065_clickhouse_written_ambiguous_all_nullable.parquet', 'Parquet', 'p Nullable(Tuple(a Nullable(Int32), b Nullable(Int32)))')" 2>&1 | grep -o "TYPE_MISMATCH" | head -1

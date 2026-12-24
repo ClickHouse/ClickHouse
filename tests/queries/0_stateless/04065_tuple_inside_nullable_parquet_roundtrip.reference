@@ -286,14 +286,24 @@ SELECT c0 FROM file(currentDatabase() || '_04065_all_missing_arr.parquet', 'Parq
 [(''),NULL]
 SELECT c0 FROM file(currentDatabase() || '_04065_all_missing_arr.parquet', 'Parquet', 'c0 Array(Tuple(z String))') SETTINGS input_format_null_as_default = 0; -- { serverError CANNOT_INSERT_NULL_IN_ORDINARY_COLUMN }
 DROP TABLE test_nullable_tuple_all_missing;
--- Same refusal for a REQUIRED inner group requested as Nullable(Tuple) (case 2) with every element
--- requested inside it missing: the refusal is per group, so it fires for the inner group even though
--- the outer one keeps a physical leaf in b.
+-- A REQUIRED inner group requested as Nullable(Tuple) (case 2) with every element requested inside it
+-- missing: its null map is read from one of its leaves (inner.a), so it is NULL where the outer struct is.
 DROP TABLE IF EXISTS test_nullable_tuple_req_inner_all_missing;
 CREATE TABLE test_nullable_tuple_req_inner_all_missing (c0 Nullable(Tuple(inner Tuple(a UInt32), b UInt32))) ENGINE = Memory;
 INSERT INTO test_nullable_tuple_req_inner_all_missing VALUES (((1,), 10)), (NULL), (((3,), 30));
 INSERT INTO TABLE FUNCTION file(currentDatabase() || '_04065_req_inner_all_missing.parquet', 'Parquet') SELECT c0 FROM test_nullable_tuple_req_inner_all_missing;
-SELECT c0 FROM file(currentDatabase() || '_04065_req_inner_all_missing.parquet', 'Parquet', 'c0 Nullable(Tuple(inner Nullable(Tuple(z UInt32)), b UInt32))') SETTINGS input_format_parquet_allow_missing_columns = 1; -- { serverError TYPE_MISMATCH }
+SELECT c0, assumeNotNull(c0).inner IS NULL FROM file(currentDatabase() || '_04065_req_inner_all_missing.parquet', 'Parquet', 'c0 Nullable(Tuple(inner Nullable(Tuple(z UInt32)), b UInt32))') SETTINGS input_format_parquet_allow_missing_columns = 1;
+((0),10)	0
+\N	1
+((0),30)	0
+-- The leaf it is read from holds a NULL that is the element's own, not the group's: with
+-- input_format_null_as_default = 0 that leaf is not read as a value, so it does not throw.
+INSERT INTO TABLE FUNCTION file(currentDatabase() || '_04065_req_inner_all_missing_null.parquet', 'Parquet', 'c0 Nullable(Tuple(inner Tuple(a Nullable(UInt32)), b UInt32))')
+    SELECT * FROM values('c0 Nullable(Tuple(inner Tuple(a Nullable(UInt32)), b UInt32))', ((tuple(NULL), 10)), (NULL), ((tuple(3), 30)));
+SELECT c0 FROM file(currentDatabase() || '_04065_req_inner_all_missing_null.parquet', 'Parquet', 'c0 Nullable(Tuple(inner Nullable(Tuple(z UInt32)), b UInt32))') SETTINGS input_format_parquet_allow_missing_columns = 1, input_format_null_as_default = 0;
+((0),10)
+\N
+((0),30)
 -- Leaving the inner group as a plain Tuple reads: a REQUIRED group is never null on its own, so
 -- nothing is dropped by not reporting it as Nullable, and the outer nulls still come from b.
 SELECT c0 FROM file(currentDatabase() || '_04065_req_inner_all_missing.parquet', 'Parquet', 'c0 Nullable(Tuple(inner Tuple(z UInt32), b UInt32))') SETTINGS input_format_parquet_allow_missing_columns = 1;
