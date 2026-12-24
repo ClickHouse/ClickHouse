@@ -163,6 +163,9 @@ class GroupArrayNumericImpl final
     bool respect_nulls;
 
 public:
+    /// Inlining the merge and destruction matters when each group contains only a few values.
+    static constexpr bool use_specialized_batch_merge = true;
+
     explicit GroupArrayNumericImpl(
         const DataTypePtr & data_type_, const Array & parameters_, UInt64 max_elems_, std::optional<UInt64> seed_, bool respect_nulls_ = false)
         : IAggregateFunctionDataHelper<GroupArrayNumericData<T, Trait::sampler != Sampler::NONE>, GroupArrayNumericImpl<T, Trait>>(
@@ -581,6 +584,9 @@ class GroupArrayGeneralImpl final
     bool respect_nulls;
 
 public:
+    /// Inlining the merge and destruction matters when each group contains only a few values.
+    static constexpr bool use_specialized_batch_merge = true;
+
     GroupArrayGeneralImpl(
         const DataTypePtr & data_type_, const Array & parameters_, UInt64 max_elems_, std::optional<UInt64> seed_, bool respect_nulls_ = false)
         : IAggregateFunctionDataHelper<GroupArrayGeneralData<Node, Trait::sampler != Sampler::NONE>, GroupArrayGeneralImpl<Node, Trait>>(

@@ -45,6 +45,11 @@ using DataTypes = VectorWithMemoryTracking<DataTypePtr>;
 
 struct AggregateFunctionProperties;
 
+/// Keeps rows where the argument is non-NULL and the `-If` condition is true.
+/// Both inputs start at row zero. The returned flags start at `row_begin`.
+std::unique_ptr<UInt8[]>
+mergeIfAndNullFlags(const UInt8 * __restrict null_map, const UInt8 * __restrict if_flags, size_t row_begin, size_t row_end);
+
 /** Aggregate functions interface.
   * Instances of classes with this interface do not contain the data itself for aggregation,
   *  but contain only metadata (description) of the aggregate function,
@@ -284,10 +289,16 @@ public:
         std::atomic<bool> & /*is_cancelled*/,
         Arena * /*arena*/) const;
 
-    /// Merges states (on which src places points to) with other states (on which dst places points to) of current aggregation function
-    /// then destroy states (on which src places points to).
-    /// If it throws, every source state of the batch has been destroyed.
-    virtual void mergeAndDestroyBatch(AggregateDataPtr * dst_places, AggregateDataPtr * src_places, size_t size, size_t offset, ThreadPool & thread_pool, std::atomic<bool> & is_cancelled, Arena * arena) const = 0;
+    /// Merges each source state into its destination and destroys it. If a merge throws, the
+    /// function also destroys the source of the failed merge and all remaining sources.
+    virtual void mergeAndDestroyBatch(
+        AggregateDataPtr * dst_places,
+        AggregateDataPtr * rhs_places,
+        size_t size,
+        size_t offset,
+        ThreadPool & thread_pool,
+        std::atomic<bool> & is_cancelled,
+        Arena * arena) const;
 
     /// Same as `mergeAndDestroyBatch`, but pairs of states that are too large to merge serially on this
     /// thread are skipped and appended (with `offset` already applied) to `deferred_dst`/`deferred_src`.
@@ -342,8 +353,16 @@ public:
     /// Deserializes state. This function is called only for empty (just created) states.
     virtual void deserialize(AggregateDataPtr __restrict place, ReadBuffer & buf, std::optional<size_t> version = std::nullopt, Arena * arena = nullptr) const = 0; /// NOLINT
 
-    /// Devirtualize create and deserialize calls. Used in deserialization of ColumnAggregateFunction.
-    virtual void createAndDeserializeBatch(PaddedPODArray<AggregateDataPtr> & data, AggregateDataPtr __restrict place, size_t total_size_of_state, size_t limit, ReadBuffer & buf, std::optional<size_t> version, Arena * arena) const = 0;
+    /// Appends up to `limit` states to `data`. The column owns each state once appended.
+    /// If deserialization or the append throws, the function destroys the current state.
+    void createAndDeserializeBatch(
+        PaddedPODArray<AggregateDataPtr> & data,
+        AggregateDataPtr __restrict place,
+        size_t total_size_of_state,
+        size_t limit,
+        ReadBuffer & buf,
+        std::optional<size_t> version,
+        Arena * arena) const;
 
     /// Sets a just-created state to what it would be after aggregating `count` rows whose values add up to `sum`, for
     /// callers that already know both (e.g. the aggregation from column statistics). Implemented by `sum`, `avg`,
@@ -565,9 +584,9 @@ public:
         AggregateDataPtr * places,
         size_t place_offset,
         IColumn & to,
-        Arena * arena) const = 0;
+        Arena * arena) const;
 
-    /** The same devirtualized loop, but the states stay usable afterwards (`insertResultInto`
+    /** Inserts the results and keeps the states usable afterwards (`insertResultInto`
       * guarantees it) - for peeking the values of live states, e.g. by the top-K threshold
       * merge, which ranks partial states by value before deciding which ones to merge.
       */
@@ -579,13 +598,12 @@ public:
         IColumn & to,
         Arena * arena) const = 0;
 
-    /** Destroy batch of aggregate places.
-      */
-    virtual void destroyBatch(
+    /// Destroys the states in `[row_begin, row_end)` unless they have a trivial destructor.
+    void destroyBatch(
         size_t row_begin,
         size_t row_end,
         AggregateDataPtr * places,
-        size_t place_offset) const noexcept = 0;
+        size_t place_offset) const noexcept;
 
     /** By default all NULLs are skipped during aggregation.
      *  If it returns nullptr, the default one will be used.
@@ -664,6 +682,57 @@ protected:
 
     /// Throws if the failpoint `aggregator_merge_batch_throw` is enabled.
     static void injectMergeBatchFault();
+
+    /// Functions with cheap merges of nontrivial states can opt into the typed loop.
+    static constexpr bool use_specialized_batch_merge = false;
+
+    template <bool destroy_sources, typename Function>
+    static void ALWAYS_INLINE mergeAndDestroyBatchImpl(
+        const Function & function,
+        AggregateDataPtr * dst_places,
+        AggregateDataPtr * rhs_places,
+        size_t size,
+        size_t offset,
+        ThreadPool & thread_pool,
+        std::atomic<bool> & is_cancelled,
+        Arena * arena)
+    {
+        size_t i = 0;
+        const auto merge_rows = [&]() ALWAYS_INLINE
+        {
+            for (; i < size; ++i)
+            {
+                if (unlikely(i == 1))
+                    injectMergeBatchFault();
+
+                AggregateDataPtr dst = dst_places[i] + offset;
+                AggregateDataPtr src = rhs_places[i] + offset;
+                chassert(!function.isSelfMerge(dst, src),
+                         "IAggregateFunction::mergeAndDestroyBatch called with the same source and destination state");
+                if constexpr (Function::parallelizeMergeWithKey())
+                    function.mergeImpl(dst, src, thread_pool, is_cancelled, arena);
+                else
+                    function.mergeImpl(dst, src, arena);
+
+                if constexpr (destroy_sources)
+                    function.destroy(src);
+            }
+        };
+
+        if constexpr (!destroy_sources)
+            return merge_rows();
+
+        try
+        {
+            merge_rows();
+        }
+        catch (...)
+        {
+            /// `destroy` cannot throw, so `i` is the first source that still needs destruction.
+            function.destroyBatch(i, size, rhs_places, offset);
+            throw;
+        }
+    }
 
     DataTypes argument_types;
     Array parameters;
@@ -813,41 +882,6 @@ public:
             derived->serialize(places[i], buf, version);
     }
 
-    void createAndDeserializeBatch(
-        PaddedPODArray<AggregateDataPtr> & data,
-        AggregateDataPtr __restrict place,
-        size_t total_size_of_state,
-        size_t limit,
-        ReadBuffer & buf,
-        std::optional<size_t> version,
-        Arena * arena) const final
-    {
-        const auto & derived = static_cast<const Derived &>(*this);
-        for (size_t i = 0; i < limit; ++i)
-        {
-            if (buf.eof())
-                break;
-
-            derived.create(place);
-
-            try
-            {
-                derived.deserialize(place, buf, version, arena);
-
-                /// Appending the pointer allocates, so it can throw as well, and then the state
-                /// would be neither destroyed here nor owned by the column.
-                data.push_back(place);
-            }
-            catch (...)
-            {
-                derived.destroy(place);
-                throw;
-            }
-
-            place += total_size_of_state;
-        }
-    }
-
     void addBatchSparse(
         size_t row_begin,
         size_t row_end,
@@ -914,33 +948,27 @@ public:
         }
     }
 
-    void mergeAndDestroyBatch(AggregateDataPtr * dst_places, AggregateDataPtr * rhs_places, size_t size, size_t offset, ThreadPool & thread_pool, std::atomic<bool> & is_cancelled, Arena * arena) const override
+    void mergeAndDestroyBatch(
+        AggregateDataPtr * dst_places,
+        AggregateDataPtr * rhs_places,
+        size_t size,
+        size_t offset,
+        ThreadPool & thread_pool,
+        std::atomic<bool> & is_cancelled,
+        Arena * arena) const override
     {
         const auto & derived = static_cast<const Derived &>(*this);
-        size_t i = 0;
-        try
-        {
-            for (; i < size; ++i)
-            {
-                if (unlikely(i == 1))
-                    injectMergeBatchFault();
 
-                chassert(!this->isSelfMerge(dst_places[i] + offset, rhs_places[i] + offset),
-                         "IAggregateFunction::mergeAndDestroyBatch called with the same source and destination state");
-                if constexpr (Derived::parallelizeMergeWithKey())
-                    derived.mergeImpl(dst_places[i] + offset, rhs_places[i] + offset, thread_pool, is_cancelled, arena);
-                else
-                    derived.mergeImpl(dst_places[i] + offset, rhs_places[i] + offset, arena);
-
-                derived.destroy(rhs_places[i] + offset);
-            }
-        }
-        catch (...)
+        /// The shared loop handles nontrivial states unless the function needs a typed merge.
+        /// Trivial states keep their direct merge calls and need no cleanup, even on an exception.
+        constexpr bool specialized = Derived::parallelizeMergeWithKey() || Derived::use_specialized_batch_merge;
+        if constexpr (!specialized)
         {
-            /// `destroy` does not throw, so the sources from `i` on are not destroyed yet.
-            destroyBatch(i, size, rhs_places, offset);
-            throw;
+            if (!derived.hasTrivialDestructor())
+                return IAggregateFunction::mergeAndDestroyBatch(dst_places, rhs_places, size, offset, thread_pool, is_cancelled, arena);
         }
+        mergeAndDestroyBatchImpl</*destroy_sources=*/specialized>(
+            derived, dst_places, rhs_places, size, offset, thread_pool, is_cancelled, arena);
     }
 
     void addBatchSinglePlace( /// NOLINT
@@ -1049,10 +1077,9 @@ public:
         const auto & derived = static_cast<const Derived &>(*this);
         if constexpr (std::is_same_v<decltype(&Derived::insertMergeResultInto), decltype(&IAggregateFunction::insertMergeResultInto)>)
         {
-            if (!this->isState())
+            if (!derived.isState())
             {
-                for (size_t i = 0; i < size; ++i)
-                    derived.insertResultInto(places[i], to, arena);
+                derived.insertResultIntoBatchWithoutDestroying(0, size, places, 0, to, arena);
                 return;
             }
         }
@@ -1061,7 +1088,7 @@ public:
             derived.insertMergeResultInto(places[i], to, arena);
     }
 
-    void insertResultIntoBatchWithoutDestroying(
+    void NO_INLINE insertResultIntoBatchWithoutDestroying(
         size_t row_begin,
         size_t row_end,
         const AggregateDataPtr * places,
@@ -1083,38 +1110,16 @@ public:
         Arena * arena) const override
     {
         const auto & derived = static_cast<const Derived &>(*this);
-        size_t batch_index = row_begin;
 
-        try
+        /// The default `destroyUpToState` just calls `destroy`. With a trivial destructor the same
+        /// loop can insert the results with or without transferring ownership.
+        if constexpr (std::is_same_v<decltype(&Derived::destroyUpToState), decltype(&IAggregateFunction::destroyUpToState)>)
         {
-            for (; batch_index < row_end; ++batch_index)
-            {
-                derived.insertResultInto(places[batch_index] + place_offset, to, arena);
-                /// For State AggregateFunction ownership of aggregate place is passed to result column after insert,
-                /// so we need to destroy all states up to state of -State combinator.
-                derived.destroyUpToState(places[batch_index] + place_offset);
-            }
+            if (derived.hasTrivialDestructor())
+                return derived.insertResultIntoBatchWithoutDestroying(row_begin, row_end, places, place_offset, to, arena);
         }
-        catch (...)
-        {
-            for (size_t destroy_index = batch_index; destroy_index < row_end; ++destroy_index)
-                derived.destroy(places[destroy_index] + place_offset);
 
-            throw;
-        }
-    }
-
-    void destroyBatch(
-        size_t row_begin,
-        size_t row_end,
-        AggregateDataPtr * places,
-        size_t place_offset) const noexcept final
-    {
-        const auto & derived = static_cast<const Derived &>(*this);
-        for (size_t i = row_begin; i < row_end; ++i)
-        {
-            derived.destroy(places[i] + place_offset);
-        }
+        IAggregateFunction::insertResultIntoBatch(row_begin, row_end, places, place_offset, to, arena);
     }
 };
 

@@ -274,10 +274,8 @@ public:
             const size_t count = row_end - row_begin;
             if (if_argument_pos >= 0)
             {
-                const auto * if_flags = assert_cast<const ColumnUInt8 &>(*columns[if_argument_pos]).getData().data() + row_begin;
-                auto keep = std::make_unique_for_overwrite<UInt8[]>(count);
-                for (size_t i = 0; i < count; ++i)
-                    keep[i] = !null_map[row_begin + i] & !!if_flags[i];
+                const auto * if_flags = assert_cast<const ColumnUInt8 &>(*columns[if_argument_pos]).getData().data();
+                auto keep = mergeIfAndNullFlags(null_map, if_flags, row_begin, row_end);
                 this->data(place).template addManyFiltered<true>(values, count, keep.get());
             }
             else
