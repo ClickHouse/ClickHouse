@@ -39,4 +39,7 @@
 [nan]
 -- a median interpolated between -Inf and +Inf is NaN, and so is the result
 [nan]
+[5e-324]
+[5e-324,5e-324]
+[0]
 -- invalid arguments
