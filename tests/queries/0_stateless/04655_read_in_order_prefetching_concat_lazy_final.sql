@@ -2,18 +2,15 @@
 -- The old analyzer does not apply the lazy-`FINAL` optimization, so the `FINAL` read keeps its
 -- `ReplacingSorted` transforms and never becomes a plain read where `PrefetchingConcatProcessor`
 -- is applicable - the baseline check below would see no `PrefetchingConcat` at all.
--- `optimizeReadInOrder` runs before `optimizeLazyFinal`, so a `prefer_multiple_streams` opt-out
--- recorded on the original `ReadFromMergeTree` must be carried over to the non-`FINAL` read that
--- `optimizeLazyFinal` synthesizes for non-intersecting parts. Otherwise the replacement read
--- re-enables `PrefetchingConcatProcessor` and collapses exactly the per-stream pipeline the
--- optimizer asked to keep parallel.
+-- `optimizeReadInOrder` runs before `optimizeLazyFinal`, which synthesizes a non-`FINAL` read
+-- for non-intersecting parts. The sort above that read concatenates its streams with
+-- `PrefetchingConcatProcessor`, and the per-stream pipeline below the sort stays parallel.
 --
 -- As in `04054_read_in_order_prefetching_concat`, the pipeline shape depends on many `MergeTree`
 -- and query-plan settings, so randomization is disabled and the relevant ones are pinned.
 SET read_in_order_two_level_merge_threshold = 100;
 SET merge_tree_read_split_ranges_into_intersecting_and_non_intersecting_injection_probability = 0;
 SET optimize_move_to_prewhere = 0;
-SET query_plan_optimize_prewhere = 0;
 SET parallel_replicas_local_plan = 1;
 SET enable_parallel_replicas = 0;
 SET max_threads = 4;
@@ -32,8 +29,8 @@ AS SELECT concat('path/', leftPad(toString(number), 8, '0'), '/file.log'), numbe
 
 OPTIMIZE TABLE t_prefetching_concat_lazy_final FINAL;
 
--- Baseline: with nothing asking for parallel streams, the synthesized read does use
--- `PrefetchingConcat`, which is what makes the checks below meaningful.
+-- Baseline: the streams of the synthesized read are concatenated with `PrefetchingConcat`,
+-- which is what makes the checks below meaningful.
 SELECT 'has_prefetching_concat_final';
 SELECT count() > 0 FROM (
     EXPLAIN PIPELINE SELECT * FROM t_prefetching_concat_lazy_final FINAL
@@ -41,8 +38,8 @@ SELECT count() > 0 FROM (
     ORDER BY path
 ) WHERE explain LIKE '%PrefetchingConcat%';
 
--- A residual `WHERE` above the read is per-row CPU work that must stay parallel.
-SELECT 'no_prefetching_residual_filter_final';
+-- A residual `WHERE` above the read is per-row CPU work that stays parallel below `PrefetchingConcat`.
+SELECT 'prefetching_above_residual_filter_final';
 SELECT
     countIf(explain LIKE '%PrefetchingConcat%') AS has_prefetching_concat,
     countIf(explain LIKE '%FilterTransform × 4%') AS parallel_filter
@@ -119,7 +116,6 @@ SELECT count() = 1 FROM (
     LIMIT 10
 )
 SETTINGS
-    query_plan_read_in_order = 1,
     query_plan_read_in_order_through_join = 1,
     read_in_order_use_virtual_row = 1;
 

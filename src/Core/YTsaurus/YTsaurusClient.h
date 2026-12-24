@@ -71,11 +71,32 @@ public:
 
     ReadBufferPtr lookupRows(const String & cypress_path, const Block & lookup_block_input, ThrottlerPtr lookup_throttler = nullptr);
 
-    ReadBufferPtr selectRows(const String & cypress_path, const String& column_names_str);
+    ReadBufferPtr selectRows(const String & cypress_path, const String & column_names_str, const YTsaurusSelectRowsOptions & options);
 
-    ReadBufferPtr selectRows(const String & cypress_path, const ColumnsWithTypeAndName& columns);
+    ReadBufferPtr selectRows(const String & cypress_path, const ColumnsWithTypeAndName & columns, const YTsaurusSelectRowsOptions & options);
 
     YTsaurusNodeType getNodeType(const String & cypress_path);
+
+    Poco::Dynamic::Var getNodeAttribute(const String & cypress_path, const String & attribute_name);
+
+    struct PaginationInfo
+    {
+        struct Tablet
+        {
+            String id;
+            UInt64 begin;
+            UInt64 end;
+        };
+
+        YTsaurusNodeType type = YTsaurusNodeType::ANOTHER;
+        String id;
+        Names column_names;
+        Names key_columns;
+        std::optional<UInt64> timestamp;
+        VectorWithMemoryTracking<Tablet> tablets;
+    };
+
+    PaginationInfo getPaginationInfo(const String & path);
 
     String startTx(size_t timeout_ms);
 
@@ -99,18 +120,20 @@ public:
 private:
     Poco::JSON::Object::Ptr getNodeMetadata(const String & cypress_path);
 
-    Poco::Dynamic::Var getNodeAttribute(const String & cypress_path, const String & attribute_name);
-
     YTsaurusNodeType getNodeTypeFromAttributes(const Poco::JSON::Object::Ptr & json_ptr);
 
     Poco::Dynamic::Var getMetadata(const String & path);
 
 
-    ReadBufferPtr createQueryRWBuffer(const URI & uri, const ReadWriteBufferFromHTTP::OutStreamCallback & out_callback, const std::string & http_method);
+    ReadBufferPtr createQueryRWBuffer(
+        const URI & uri,
+        ReadWriteBufferFromHTTP::OutStreamCallback out_callback,
+        const std::string & http_method,
+        std::string_view yson_parameters = {});
     /// `request_throttler` (if set) is consumed once per actual HTTP attempt, i.e. also for every retry against
     /// another http proxy, so a configured requests-per-second limit holds under proxy failover as well.
     ReadBufferPtr executeQuery(
-        YTsaurusQueryPtr query, const ReadWriteBufferFromHTTP::OutStreamCallback && out_callback = nullptr, const ThrottlerPtr & request_throttler = nullptr);
+        const YTsaurusQueryPtr & query, const ReadWriteBufferFromHTTP::OutStreamCallback && out_callback = nullptr, const ThrottlerPtr & request_throttler = nullptr);
 
     URI getHeavyProxyURI(const URI& uri);
 
