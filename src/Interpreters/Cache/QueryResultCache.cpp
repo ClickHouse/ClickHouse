@@ -754,19 +754,15 @@ bool QueryResultCache::IsAccessible::operator()(const Key & key, const Key & ent
 }
 
 QueryResultCacheWriter::QueryResultCacheWriter(
-    Cache & cache_,
+    QueryResultCache & query_result_cache_,
     const QueryResultCache::Key & key_,
-    size_t max_entry_size_in_bytes_,
-    size_t max_entry_size_in_rows_,
     std::chrono::milliseconds min_query_runtime_,
     bool squash_partial_results_,
     size_t max_block_size_,
     bool write_to_memory_cache_,
     QueryResultCacheOnDiskPtr on_disk_cache_)
-    : cache(cache_)
+    : query_result_cache(query_result_cache_)
     , key(key_)
-    , max_entry_size_in_bytes(max_entry_size_in_bytes_)
-    , max_entry_size_in_rows(max_entry_size_in_rows_)
     , min_query_runtime(min_query_runtime_)
     , squash_partial_results(squash_partial_results_)
     , max_block_size(max_block_size_)
@@ -775,7 +771,7 @@ QueryResultCacheWriter::QueryResultCacheWriter(
 {
     if (!write_to_memory_cache)
         skip_memory_insert = true;
-    else if (auto entry = cache.getWithKey(key); entry.has_value() && !QueryResultCache::IsStale()(entry->key))
+    else if (auto entry = query_result_cache.cache.getWithKey(key); entry.has_value() && !QueryResultCache::IsStale()(entry->key))
     {
         skip_memory_insert = true; /// Key already contained in cache and did not expire yet --> don't replace it
         LOG_TRACE(logger, "Skipped insert because the cache contains a non-stale query result for query {}", doubleQuoteString(key.query_string));
@@ -789,10 +785,8 @@ QueryResultCacheWriter::QueryResultCacheWriter(
 }
 
 QueryResultCacheWriter::QueryResultCacheWriter(const QueryResultCacheWriter & other)
-    : cache(other.cache)
+    : query_result_cache(other.query_result_cache)
     , key(other.key)
-    , max_entry_size_in_bytes(other.max_entry_size_in_bytes)
-    , max_entry_size_in_rows(other.max_entry_size_in_rows)
     /// The copy keeps the original's notion of when the query started, so `min_query_runtime` is still
     /// measured from the construction of the first writer. A copy is made when the plan holding the writer
     /// is cloned - e.g. by `FutureSetFromSubquery::buildOrderedSetInplace`, where the copy is the only
@@ -900,7 +894,7 @@ void QueryResultCacheWriter::finalizeWrite()
 
     if (!skip_memory_insert)
     {
-        if (auto entry = cache.getWithKey(key); entry.has_value() && !QueryResultCache::IsStale()(entry->key))
+        if (auto entry = query_result_cache.cache.getWithKey(key); entry.has_value() && !QueryResultCache::IsStale()(entry->key))
         {
             /// Same check as in ctor because a parallel Writer could have inserted the current key in the meantime.
             /// The corresponding re-check for the on-disk cache happens inside QueryResultCacheOnDisk::write.
@@ -973,19 +967,20 @@ void QueryResultCacheWriter::finalizeWrite()
         /// A limit of 0 means that nothing may be cached, same as for the in-memory backend. The writer is normally not created then
         /// (see `canWriteToQueryResultCacheOnDisk`), but the limits may have been reconfigured since.
         const size_t entry_size_in_rows = count_rows_in_chunks(*query_result);
-        if (max_entry_size_in_bytes == 0 || max_entry_size_in_rows == 0)
+        auto [cur_max_entry_size_in_bytes, cur_max_entry_size_in_rows] = query_result_cache.getEntrySizeLimits();
+        if (cur_max_entry_size_in_bytes == 0 || cur_max_entry_size_in_rows == 0)
         {
             LOG_TRACE(logger, "Skipped insert into the on-disk query result cache because the maximum entry size is 0, query: {}",
                     doubleQuoteString(key.query_string));
         }
-        else if (entry_size_in_rows > max_entry_size_in_rows)
+        else if (entry_size_in_rows > cur_max_entry_size_in_rows)
         {
             LOG_TRACE(logger, "Skipped insert into the on-disk query result cache because the query result is too big, query result size in rows: {} (maximum size: {}), query: {}",
-                    entry_size_in_rows, max_entry_size_in_rows, doubleQuoteString(key.query_string));
+                    entry_size_in_rows, cur_max_entry_size_in_rows, doubleQuoteString(key.query_string));
         }
         else
         {
-            on_disk_cache->write(key, *query_result, max_entry_size_in_bytes); /// best-effort, logs instead of throwing
+            on_disk_cache->write(key, *query_result, cur_max_entry_size_in_bytes); /// best-effort, logs instead of throwing
         }
     }
 
@@ -1018,16 +1013,7 @@ void QueryResultCacheWriter::finalizeWrite()
     size_t new_entry_size_in_bytes = QueryResultCache::EntryWeight()(*query_result);
     size_t new_entry_size_in_rows = count_rows_in_chunks(*query_result);
 
-    if ((new_entry_size_in_bytes > max_entry_size_in_bytes) || (new_entry_size_in_rows > max_entry_size_in_rows))
-    {
-        LOG_TRACE(logger, "Skipped insert because the query result is too big, query result size: {} (maximum size: {}), query result size in rows: {} (maximum size: {}), query: {}",
-                formatReadableSizeWithBinarySuffix(new_entry_size_in_bytes, 0), formatReadableSizeWithBinarySuffix(max_entry_size_in_bytes, 0), new_entry_size_in_rows, max_entry_size_in_rows, doubleQuoteString(key.query_string));
-        return;
-    }
-
-    cache.set(key, query_result);
-
-    LOG_TRACE(logger, "Stored query result of query {}", doubleQuoteString(key.query_string));
+    query_result_cache.tryInsert(key, query_result, new_entry_size_in_bytes, new_entry_size_in_rows, logger);
 }
 
 /// Creates a source processor which serves result chunks stored in the query result cache, and separate sources for optional totals/extremes.
@@ -1285,16 +1271,8 @@ QueryResultCacheWriter QueryResultCache::createWriter(
     if (key.user_id.has_value())
         cache.setQuotaForUser(*key.user_id, max_query_result_cache_size_in_bytes_quota, max_query_result_cache_entries_quota);
 
-    size_t max_entry_size_in_bytes_copy = 0;
-    size_t max_entry_size_in_rows_copy = 0;
-    {
-        /// Don't construct the writer under the mutex: the writer ctor may probe the on-disk cache (i.e. do disk IO).
-        std::lock_guard lock(mutex);
-        max_entry_size_in_bytes_copy = max_entry_size_in_bytes;
-        max_entry_size_in_rows_copy = max_entry_size_in_rows;
-    }
     return QueryResultCacheWriter(
-        cache, key, max_entry_size_in_bytes_copy, max_entry_size_in_rows_copy, min_query_runtime, squash_partial_results, max_block_size,
+        *this, key, min_query_runtime, squash_partial_results, max_block_size,
         write_to_memory_cache, on_disk_cache);
 }
 
@@ -1339,6 +1317,41 @@ size_t QueryResultCache::maxEntrySizeInBytes() const
 {
     std::lock_guard lock(mutex);
     return max_entry_size_in_bytes;
+}
+
+std::pair<size_t, size_t> QueryResultCache::getEntrySizeLimits() const
+{
+    std::lock_guard lock(mutex);
+    return {max_entry_size_in_bytes, max_entry_size_in_rows};
+}
+
+void QueryResultCache::tryInsert(
+    const Key & key,
+    const Cache::MappedPtr & entry,
+    size_t entry_size_in_bytes,
+    size_t entry_size_in_rows,
+    LoggerPtr logger)
+{
+    std::lock_guard lock(mutex);
+
+    if (max_entry_size_in_bytes == 0
+        || max_entry_size_in_rows == 0
+        || cache.maxSizeInBytes() == 0
+        || cache.maxCount() == 0)
+    {
+        LOG_TRACE(logger, "Skipped insert because the query result cache is disabled by zero limits, query: {}", doubleQuoteString(key.query_string));
+        return;
+    }
+
+    if (entry_size_in_bytes > max_entry_size_in_bytes || entry_size_in_rows > max_entry_size_in_rows)
+    {
+        LOG_TRACE(logger, "Skipped insert because the query result is too big, query result size: {} (maximum size: {}), query result size in rows: {} (maximum size: {}), query: {}",
+                formatReadableSizeWithBinarySuffix(entry_size_in_bytes, 0), formatReadableSizeWithBinarySuffix(max_entry_size_in_bytes, 0), entry_size_in_rows, max_entry_size_in_rows, doubleQuoteString(key.query_string));
+        return;
+    }
+
+    cache.set(key, entry);
+    LOG_TRACE(logger, "Stored query result of query {}", doubleQuoteString(key.query_string));
 }
 
 size_t QueryResultCache::sizeInBytes() const
