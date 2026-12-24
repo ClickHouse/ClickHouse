@@ -21,6 +21,8 @@ These settings are available in [system.settings](/reference/system-tables/setti
 
 If statistics are build and materialized for newly inserted parts. Even if disabled, statistics are still be build and stored during merges or by explicit MATERIALIZE STATISTICS. Only tables whose current size plus the size of the block being written, does not exceed `materialize_statistics_on_insert_max_table_size` are affected.
 
+See also [exclude_materialize_statistics_on_insert](/reference/settings/session-settings/other#exclude_materialize_statistics_on_insert).
+
 ## materialize_statistics_on_insert_max_table_size {#materialize_statistics_on_insert_max_table_size}
 
 <SettingsInfoBlock type="UInt64" default_value="26843545600" />

@@ -126,13 +126,6 @@ size_t LazyOutput::buildOutput(
     return 0;
 }
 
-std::pair<const IColumn *, size_t> getBlockColumnAndRow(const StoredBlock * block, size_t row_num, size_t column_index)
-{
-    if (const auto * replicated_column_from_block = block->replicated_columns[column_index])
-        return {replicated_column_from_block->getNestedColumn().get(), replicated_column_from_block->getIndexes().getIndexAt(row_num)};
-    return {block->columns[column_index].get(), row_num};
-}
-
 void LazyOutput::buildJoinGetOutput(size_t size_to_reserve, MutableColumns & columns, const UInt64 * row_refs_begin, const UInt64 * row_refs_end) const
 {
     for (size_t dst_idx = 0; dst_idx < output_access_indexes.size(); ++dst_idx)
