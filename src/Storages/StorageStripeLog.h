@@ -100,7 +100,7 @@ private:
     void updateTotalRows(const WriteLock &);
 
     /// Restores the data of this table from backup.
-    void restoreDataImpl(const BackupPtr & backup, const String & data_path_in_backup, std::chrono::seconds lock_timeout);
+    void restoreDataImpl(const BackupPtr & backup, const String & data_path_in_backup, std::chrono::seconds lock_timeout, bool check_columns);
 
     const DiskPtr disk;
     String table_path;
