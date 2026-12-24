@@ -29,6 +29,17 @@ namespace
 /// falls through here.
 bool constantEqualsTypeDefault(const Field & value, const DataTypePtr & value_type, const DataTypePtr & column_type)
 {
+    /// A comparison of an integer column with a constant string reads the string as a value of
+    /// the type of the column (`FunctionComparison::executeWithConstString`), so `n = '0'` is
+    /// `n = 0`. There is no supertype to compare in, so the string is read here the same way.
+    /// A string that is not such a value is left to the comparison, which rejects it or answers
+    /// by its own rules for a value outside of the range of the type.
+    if (const WhichDataType which_column(*column_type); isString(value_type) && (which_column.isInt() || which_column.isUInt()))
+    {
+        Field converted = tryConvertFieldToType(value, *column_type, value_type.get());
+        return !converted.isNull() && converted == column_type->getDefault();
+    }
+
     auto common_type = tryGetLeastSupertype(DataTypes{value_type, column_type});
     if (!common_type)
         return false;
