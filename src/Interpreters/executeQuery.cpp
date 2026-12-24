@@ -228,7 +228,6 @@ namespace Setting
     extern const SettingsUInt64 output_format_compression_level;
     extern const SettingsMaxThreads max_generic_compression_threads;
     extern const SettingsSnappyMode snappy_mode;
-    extern const SettingsBool parameterize_view_by_alias_parameter;
     extern const SettingsString polyglot_dialect;
     extern const SettingsBool enable_logsql_dialect;
     extern const SettingsString logsql_database;
@@ -3206,43 +3205,9 @@ static BlockIO executeQueryImpl(
         bool probably_has_params = find_first_symbols<'{'>(begin, end) != end;
         if (out_ast && probably_has_params)
         {
-            /// The query's own `SETTINGS` reach `context` only after the substitution, see `applySettingsFromQuery` below,
-            /// and those of a statement of `PARALLEL WITH` only when that statement is executed.
-            auto alias_parameterizes_view = [&](const ASTPtr & statement) -> bool
-            {
-                const auto * create = statement->as<ASTCreateQuery>();
-                if (!create || !create->is_ordinary_view || !create->select)
-                    return settings[Setting::parameterize_view_by_alias_parameter];
-
-                /// Setting values can be placeholders bound by the statement's own `param_*` settings: substitute a copy first.
-                ASTPtr settings_ast = statement->clone();
-                ReplaceQueryParameterVisitor(context->getQueryParameters()).visit(settings_ast);
-                auto query_settings_context = Context::createCopy(context);
-                InterpreterSetQuery::applySettingsFromQuery(settings_ast, query_settings_context);
-                return query_settings_context->getSettingsRef()[Setting::parameterize_view_by_alias_parameter];
-            };
-
-            size_t num_replaced_parameters = 0;
-            std::function<void(ASTPtr &)> replace_query_parameters = [&](ASTPtr & statement)
-            {
-                if (statement->as<ASTParallelWithQuery>())
-                {
-                    for (auto & child : statement->children)
-                        replace_query_parameters(child);
-                    return;
-                }
-
-                /// The statement of `EXECUTE AS` is substituted again when it runs, with the target user's settings.
-                const auto * execute_as = statement->as<ASTExecuteAsQuery>();
-                const bool alias_parameters_decided_later = execute_as && execute_as->subquery;
-                ReplaceQueryParameterVisitor visitor(
-                    context->getQueryParameters(), alias_parameters_decided_later || alias_parameterizes_view(statement));
-                visitor.visit(statement);
-                num_replaced_parameters += visitor.getNumberOfReplacedParameters();
-            };
-            replace_query_parameters(out_ast);
-
-            if (num_replaced_parameters)
+            ReplaceQueryParameterVisitor visitor(context->getQueryParameters());
+            visitor.visit(out_ast);
+            if (visitor.getNumberOfReplacedParameters())
                 query = out_ast->formatWithSecretsOneLine();
             else
                 query.assign(begin, query_end);

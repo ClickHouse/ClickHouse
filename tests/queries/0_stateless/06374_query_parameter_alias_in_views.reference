@@ -1,0 +1,16 @@
+revenue
+0
+1
+c	revenue
+1	0
+2	1
+c	revenue
+1	0
+2	1
+CREATE VIEW (`c` UInt64, `revenue` UInt64) AS SELECT (number AS revenue) + 1 AS c, revenue FROM numbers(2)
+CREATE VIEW (`revenue` UInt64) AS SELECT number AS revenue FROM numbers(2)
+revenue
+7
+0
+1
+2	1

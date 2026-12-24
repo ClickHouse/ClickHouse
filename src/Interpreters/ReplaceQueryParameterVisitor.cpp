@@ -23,7 +23,6 @@
 #include <Parsers/ASTSetQuery.h>
 #include <Parsers/ASTViewTargets.h>
 #include <Parsers/FieldFromAST.h>
-#include <Parsers/QueryParameterVisitor.h>
 #include <Parsers/TablePropertiesQueriesASTs.h>
 #include <Analyzer/Utils.h>
 #include <Common/SettingsChanges.h>
@@ -39,6 +38,18 @@ namespace ErrorCodes
 {
     extern const int UNKNOWN_QUERY_PARAMETER;
     extern const int BAD_QUERY_PARAMETER;
+    extern const int NOT_IMPLEMENTED;
+}
+
+static bool hasParametrisedAlias(const IAST & ast)
+{
+    checkStackSize();
+    if (const auto * with_alias = dynamic_cast<const ASTWithAlias *>(&ast); with_alias && with_alias->parametrised_alias)
+        return true;
+    for (const auto & child : ast.children)
+        if (hasParametrisedAlias(*child))
+            return true;
+    return false;
 }
 
 /// It is important to keep in mind that in the case of ASTIdentifier, we are changing the shared object itself,
@@ -106,7 +117,7 @@ void ReplaceQueryParameterVisitor::visit(ASTPtr & ast)
             for (const auto & [name, value] : settings->query_parameters)
                 scoped_parameters.insert_or_assign(name, value);
 
-        ReplaceQueryParameterVisitor scoped_visitor(scoped_parameters, alias_parameterizes_view);
+        ReplaceQueryParameterVisitor scoped_visitor(scoped_parameters);
         scoped_visitor.visitChildren(ast);
         num_replaced_parameters += scoped_visitor.getNumberOfReplacedParameters();
     }
@@ -122,13 +133,13 @@ void ReplaceQueryParameterVisitor::visit(ASTPtr & ast)
         }
         else if (auto * create_query = dynamic_cast<ASTCreateQuery *>(ast.get()))
         {
-            /// Checked before `isParameterizedView`, which memoizes its answer: the substitution makes it false.
-            const bool ordinary_view_with_alias_parameters = !alias_parameterizes_view && create_query->is_ordinary_view
-                && create_query->select
-                && analyzeReceiveQueryParams(create_query->select, /*include_deferred_expressions=*/ true, /*include_parametrised_aliases=*/ false).empty();
-
-            if (!ordinary_view_with_alias_parameters && create_query->isParameterizedView())
+            if (create_query->isParameterizedView())
             {
+                /// Reject a query parameter alias, `expr AS {name:Identifier}`, in the query of a parameterized view.
+                if (hasParametrisedAlias(*create_query->select))
+                    throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                        "A query parameter as an alias (`expr AS {{name:Identifier}}`) is not supported in a parameterized view");
+
                 /// For a parameterized view the SELECT body contains query parameters that
                 /// form the view's parameterizable interface; they are substituted at
                 /// view-call time and must be preserved here. Other parts of the query
