@@ -6,7 +6,9 @@
 #include <Processors/Transforms/BufferingFileTransforms.h>
 #include <Processors/Merges/GroupLimitSortedTransform.h>
 #include <Processors/Merges/MergingSortedTransform.h>
+#include <Common/CurrentThread.h>
 #include <Common/Exception.h>
+#include <Common/FailPoint.h>
 #include <Common/MemoryTrackerUtils.h>
 #include <Common/ProfileEvents.h>
 #include <Common/formatReadable.h>
@@ -29,6 +31,11 @@ constexpr size_t MIN_BLOCKS_IN_SPILLED_RUN = 8;
 
 }
 
+namespace FailPoints
+{
+    extern const char merge_sorting_transform_remerge_pause[];
+}
+
 MergeSortingTransform::MergeSortingTransform(
     SharedHeader header,
     const SortDescription & description_,
@@ -47,7 +54,7 @@ MergeSortingTransform::MergeSortingTransform(
     TopKThresholdTrackerPtr threshold_tracker_,
     MergeSorter::Mode merge_mode_,
     ProfileEvents::Event external_merge_event_)
-    : SortingTransform(header, description_, max_merged_block_size_, limit_, increase_sort_description_compile_attempts)
+    : SortingTransform(std::move(header), description_, max_merged_block_size_, limit_, increase_sort_description_compile_attempts)
     , max_bytes_before_remerge(max_bytes_before_remerge_)
     , remerge_lowered_memory_bytes_ratio(remerge_lowered_memory_bytes_ratio_)
     , max_bytes_in_block_before_external_sort(max_bytes_in_block_before_external_sort_)
@@ -392,8 +399,22 @@ void MergeSortingTransform::remerge()
     size_t new_sum_rows_in_blocks = 0;
     size_t new_sum_bytes_in_blocks = 0;
 
-    while (auto chunk = remerge_sorter.read())
+    while (true)
     {
+        /// A pass merges every accumulated block, so it is not bounded by one output block, and
+        /// the `read` below would start another one; poll before each read, so a cancelled query
+        /// stops at the next block instead of finishing the pass. The check is
+        /// `CurrentThread::checkIfNotCancelled` and not `IProcessor::isCancelled`: the executor
+        /// also sets the processor flag for `CancelReason::CancelledByTimeout`
+        /// (`timeout_overflow_mode = 'break'`) and for `PartialResult`, where the query must still
+        /// return the rows it has.
+        FailPointInjection::pauseFailPoint(FailPoints::merge_sorting_transform_remerge_pause);
+        CurrentThread::checkIfNotCancelled();
+
+        auto chunk = remerge_sorter.read();
+        if (!chunk)
+            break;
+
         new_sum_rows_in_blocks += chunk.getNumRows();
         new_sum_bytes_in_blocks += chunk.allocatedBytes();
         new_chunks.emplace_back(std::move(chunk));

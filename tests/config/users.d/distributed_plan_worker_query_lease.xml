@@ -1,0 +1,9 @@
+<clickhouse>
+    <profiles>
+        <default>
+            <!-- In the tests one server is the coordinator and all its stateless workers, so a stall of that process
+                 is both a silent worker and a missed lease renewal. 60 s, like http_receive_timeout. -->
+            <distributed_plan_worker_query_lease_ms>60000</distributed_plan_worker_query_lease_ms>
+        </default>
+    </profiles>
+</clickhouse>

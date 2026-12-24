@@ -1,6 +1,6 @@
 -- Tags: no-ordinary-database, no-async-insert, no-fasttest
 -- UNIQUE KEY: which mutations run on the table and which are rejected.
---   1. ALTER DELETE, ALTER UPDATE of a key column or of `_row_exists`, a forced lightweight UPDATE, a mutation in a transaction: rejected
+--   1. ALTER DELETE, ALTER UPDATE of a key column or of `_row_exists`, a forced lightweight UPDATE, a mutation or TRUNCATE in a transaction: rejected
 --   2. MATERIALIZE COLUMN: rejected for a key column; CLEAR COLUMN runs, a Nested group included unless it holds a key column (DROP too); CLEAR IF EXISTS of a missing one is a no-op
 --   2a. part rewrites: APPLY DELETED MASK / PATCHES, MATERIALIZE PROJECTION are rejected
 --   2b. CLEAR / MATERIALIZE / RENAME / MODIFY COLUMN, ALTER UPDATE: rejected for a column a MATERIALIZED key column reads, directly, through an ALIAS or as part of a Nested group; CLEAR under a DEFAULT key column runs; a lambda parameter is not a read of the column it is named after
@@ -37,6 +37,11 @@ SETTINGS alter_update_mode = 'lightweight_force', enable_lightweight_update = 1;
 SELECT 'mutation_in_transaction_uk' AS step;
 ALTER TABLE uk_mut_guard UPDATE d = 'z' WHERE 1 SETTINGS implicit_transaction = 1; -- { serverError SUPPORT_IS_DISABLED, NOT_IMPLEMENTED }
 SELECT count() FROM system.mutations WHERE database = currentDatabase() AND table = 'uk_mut_guard' AND NOT is_done;
+
+-- Red if TRUNCATE runs in a transaction: it would remove the parts with no covering part to carry their delete
+-- bitmaps. Tells only where transactions are on; elsewhere any transaction fails with NOT_IMPLEMENTED.
+SELECT 'truncate_in_transaction_uk' AS step;
+TRUNCATE TABLE uk_mut_guard SETTINGS implicit_transaction = 1; -- { serverError SUPPORT_IS_DISABLED, NOT_IMPLEMENTED }
 
 -- 2. MATERIALIZE / CLEAR COLUMN: red if the mutation guard admits MATERIALIZE COLUMN of a key column
 -- or rejects CLEAR COLUMN.
