@@ -37,7 +37,9 @@ def test_check_part_with_cache(start_cluster):
             data String
         ) ENGINE=MergeTree()
         ORDER BY id
-        SETTINGS storage_policy='s3_cache'
+        -- min_bytes_for_full_part_storage=0: the test corrupts the cache of `data.bin`, and on object
+        -- storage a small part is in packed storage by default, with no separate `data.bin` object.
+        SETTINGS storage_policy='s3_cache', min_bytes_for_full_part_storage=0
         """
     )
 
