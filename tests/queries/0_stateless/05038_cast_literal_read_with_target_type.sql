@@ -81,8 +81,10 @@ SELECT 0x10::UInt8, 0b101::UInt8, 1_000::UInt16, [0xFF]::Array(UInt8);
 -- A round bracket holding a single number or string is a parenthesized expression, not a one-element
 -- tuple; the `::` operator used to take its text and hand it to a type that does not read tuples.
 SELECT (1)::UInt8, (0.1)::Decimal32(2), ('a')::String;
--- Anything else a round bracket can hold is a tuple, and its text is still read as one.
-SELECT (1, 2)::Tuple(UInt8, UInt8), ()::Tuple(Dynamic), (())::Tuple(Tuple(Dynamic));
+-- A round bracket holding a comma, or nothing at all, is a tuple, and its text is still read as one.
+SELECT (1, 2)::Tuple(UInt8, UInt8), ()::Tuple(Dynamic), ((), ())::Tuple(Tuple(Dynamic), Tuple(Dynamic));
+-- A round bracket holding a single collection is a parenthesized expression as well: `(())` is `()`.
+SELECT ([0.1])::Array(Decimal32(2)), (())::Tuple();
 SELECT [0.1]::Array(Decimal32(2)), (1 + 2)::UInt32;
 
 EXPLAIN SYNTAX SELECT CAST(0.1 AS Decimal256(76));
