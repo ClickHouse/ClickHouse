@@ -366,6 +366,23 @@ INSERT INTO TABLE FUNCTION file(currentDatabase() || '_04065_i2b.parquet', 'Parq
 
 SELECT c0 FROM file(currentDatabase() || '_04065_i2b.parquet', 'Parquet', 'c0 Nullable(Tuple(a Int32, b Int32))') SETTINGS input_format_null_as_default = 0;
 
+-- The same for a nested struct read as a plain Tuple: a NULL of its own is refused at null_as_default = 0,
+-- as without the Nullable outer struct, while a NULL of the outer struct is not its own.
+INSERT INTO TABLE FUNCTION file(currentDatabase() || '_04065_inner_null.parquet', 'Parquet', 'c0 Nullable(Tuple(inner Nullable(Tuple(a Int32)), b Int32))')
+    SELECT CAST(tuple(NULL, 1), 'Nullable(Tuple(inner Nullable(Tuple(a Int32)), b Int32))');
+INSERT INTO TABLE FUNCTION file(currentDatabase() || '_04065_outer_null.parquet', 'Parquet', 'c0 Nullable(Tuple(inner Nullable(Tuple(a Int32)), b Int32))')
+    SELECT if(number = 1, NULL, tuple(tuple(toInt32(number)), toInt32(number))) FROM numbers(3);
+INSERT INTO TABLE FUNCTION file(currentDatabase() || '_04065_inner_null_arr.parquet', 'Parquet', 'c0 Nullable(Tuple(arr Array(Nullable(Tuple(a Int32)))))')
+    SELECT CAST(tuple([tuple(1), NULL]), 'Nullable(Tuple(arr Array(Nullable(Tuple(a Int32)))))');
+
+SELECT c0 FROM file(currentDatabase() || '_04065_inner_null.parquet', 'Parquet', 'c0 Tuple(inner Tuple(a Nullable(Int32)), b Int32)') SETTINGS input_format_null_as_default = 0; -- { serverError CANNOT_INSERT_NULL_IN_ORDINARY_COLUMN }
+SELECT c0 FROM file(currentDatabase() || '_04065_inner_null.parquet', 'Parquet', 'c0 Nullable(Tuple(inner Tuple(a Nullable(Int32)), b Int32))') SETTINGS input_format_null_as_default = 0; -- { serverError CANNOT_INSERT_NULL_IN_ORDINARY_COLUMN }
+SELECT c0 FROM file(currentDatabase() || '_04065_inner_null.parquet', 'Parquet', 'c0 Nullable(Tuple(inner Tuple(z Nullable(Int32)), b Int32))') SETTINGS input_format_null_as_default = 0, input_format_parquet_allow_missing_columns = 1; -- { serverError CANNOT_INSERT_NULL_IN_ORDINARY_COLUMN }
+SELECT c0 FROM file(currentDatabase() || '_04065_inner_null.parquet', 'Parquet', 'c0 Nullable(Tuple(inner Tuple(a Nullable(Int32)), b Int32))');
+SELECT c0 FROM file(currentDatabase() || '_04065_outer_null.parquet', 'Parquet', 'c0 Nullable(Tuple(inner Tuple(a Nullable(Int32)), b Int32))') SETTINGS input_format_null_as_default = 0;
+SELECT c0 FROM file(currentDatabase() || '_04065_inner_null_arr.parquet', 'Parquet', 'c0 Nullable(Tuple(arr Array(Tuple(a Nullable(Int32)))))') SETTINGS input_format_null_as_default = 0; -- { serverError CANNOT_INSERT_NULL_IN_ORDINARY_COLUMN }
+SELECT c0 FROM file(currentDatabase() || '_04065_inner_null_arr.parquet', 'Parquet', 'c0 Nullable(Tuple(arr Array(Tuple(a Nullable(Int32)))))');
+
 -- An array between two nullable groups: the outer group's map is keyed on its own level, so a NULL
 -- struct stays distinct from a struct holding an empty array.
 INSERT INTO TABLE FUNCTION file(currentDatabase() || '_04065_between.parquet', 'Parquet', 'c0 Nullable(Tuple(b Array(Nullable(Tuple(c UInt32)))))')

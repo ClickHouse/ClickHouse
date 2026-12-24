@@ -60,6 +60,8 @@ struct SchemaConverter
     bool nullable_group_levels_trusted = true;
     /// >0 while recursing a requested group whose null map may have to be read from one of its leaves.
     size_t group_null_map_leaves_depth = 0;
+    /// The definition level of the innermost such group: a group below it at this level is NULL only where that one is.
+    UInt8 group_null_map_leaves_def = 0;
     /// Two requested columns have names that are equal case-insensitively, and there is no column_mapper.
     bool requested_case_variants = false;
 

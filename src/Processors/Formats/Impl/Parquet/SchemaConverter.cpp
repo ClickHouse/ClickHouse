@@ -1516,13 +1516,21 @@ void SchemaConverter::processSubtreeTuple(TraversalNode & node)
     SCOPE_EXIT({ if (track_group) nullable_group_defs.pop_back(); });
 
     /// In an all-REQUIRED subtree each leaf's definition levels are the null map of its root group, a parent's NULL included.
-    /// A Tuple read with input_format_null_as_default = 0 needs it where it can be NULL, unless an enclosing group reads it.
+    /// A Tuple read with input_format_null_as_default = 0 needs it where it can be NULL, unless an enclosing group reads one at its level.
     const bool group_null_map_from_leaf = sample_block && node.requested
         && (nullable_group
-            || (!options.format.null_as_default && group_null_map_leaves_depth == 0 && levels.size() > 1 && !levels.back().is_array
+            || (!options.format.null_as_default && group_null_map_leaves_def < group_def && !levels.back().is_array
                 && tupleSubtreeIsAllRequired(file_metadata.schema, tuple_schema_idx)));
-    group_null_map_leaves_depth += group_null_map_from_leaf ? 1 : 0;
-    SCOPE_EXIT({ group_null_map_leaves_depth -= group_null_map_from_leaf ? 1 : 0; });
+    const UInt8 enclosing_group_null_map_leaves_def = group_null_map_leaves_def;
+    if (group_null_map_from_leaf)
+    {
+        group_null_map_leaves_depth += 1;
+        group_null_map_leaves_def = group_def;
+    }
+    SCOPE_EXIT({
+        group_null_map_leaves_depth -= group_null_map_from_leaf ? 1 : 0;
+        group_null_map_leaves_def = enclosing_group_null_map_leaves_def;
+    });
 
     const DataTypeTuple * tuple_type_hint = typeid_cast<const DataTypeTuple *>(node.type_hint.get());
     if (node.type_hint && !tuple_type_hint && !typeid_cast<const DataTypeObject *>(node.type_hint.get()))
@@ -1958,7 +1966,9 @@ std::optional<size_t> SchemaConverter::addLevelsOnlyPrimitive(
     primitive.column_idx = leaf.column_idx;
     primitive.schema_idx = leaf.schema_idx;
     primitive.name = name;
-    primitive.output_nullable = (!group_nulls || !nullable_group_defs.empty()) && !leaf.levels.back().is_array;
+    /// A non-Nullable group's NULLs are checked like those of its other leaves.
+    const bool nulls_are_values = !group_nulls || (!nullable_group_defs.empty() && nullable_group_defs.back() == levels.back().def);
+    primitive.output_nullable = nulls_are_values && !leaf.levels.back().is_array;
     if (group_nulls)
         primitive.nullable_group_defs = nullable_group_defs;
     primitive.decoder = std::move(decoder);
