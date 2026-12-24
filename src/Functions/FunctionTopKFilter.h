@@ -17,7 +17,7 @@ using TopKThresholdTrackerPtr = std::shared_ptr<ITopKThresholdTracker>;
 FunctionOverloadResolverPtr createInternalFunctionTopKFilterResolver(
     TopKThresholdTrackerPtr threshold_tracker_, std::shared_ptr<std::atomic<bool>> rows_equal_to_threshold_dropped = nullptr);
 
-/// the threshold comes from an input block with more than limit rows, equal rows stay
+/// the threshold is the worst of the best limit keys of the input, equal rows stay
 FunctionOverloadResolverPtr createTopKFilterBelowJoinResolver(TopKThresholdTrackerPtr threshold_tracker, size_t limit);
 
 }

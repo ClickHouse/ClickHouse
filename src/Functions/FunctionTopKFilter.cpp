@@ -85,7 +85,7 @@ public:
                 comparator = "greaterOrEquals";
             auto context = Context::getGlobalContextInstance();
             compare_function = FunctionFactory::instance().get(comparator, context);
-            if (rows_equal_to_threshold_dropped)
+            if (rows_equal_to_threshold_dropped || seed_limit)
             {
                 better_function = FunctionFactory::instance().get(direction == -1 ? "greater" : "less", context);
                 equals_function = FunctionFactory::instance().get("equals", context);
@@ -123,16 +123,8 @@ public:
         if (input_rows_count == 0)
             return ColumnUInt8::create();
 
-        /// the best rows of one block fill the limit, so a row worse than them is not needed
-        if (seed_limit && input_rows_count > seed_limit && !threshold_tracker->isSet() && !arguments.front().column->hasEqualValues())
-        {
-            const auto & column = *arguments.front().column;
-            IColumn::Permutation permutation;
-            column.getPermutation(
-                direction > 0 ? IColumn::PermutationSortDirection::Ascending : IColumn::PermutationSortDirection::Descending,
-                IColumn::PermutationSortStability::Unstable, seed_limit, nulls_direction, permutation);
-            threshold_tracker->testAndSet(column[permutation[seed_limit - 1]]);
-        }
+        if (seed_limit)
+            lowerThreshold(arguments[0], input_rows_count);
 
         if (!threshold_tracker->isSet())
             return DataTypeUInt8().createColumnConst(input_rows_count, true);
@@ -176,6 +168,40 @@ private:
         Better,
         Equal,
     };
+
+    /// the best seed_limit rows seen fill the limit, so their worst key is the threshold
+    void lowerThreshold(const ColumnWithTypeAndName & argument, size_t input_rows_count) const
+    {
+        auto column = argument.column->convertToFullColumnIfSparse();
+        if (threshold_tracker->isSet())
+        {
+            const auto better = compare(argument, threshold_tracker->getValue(), input_rows_count, Mode::Better);
+            const auto & better_data = assert_cast<const ColumnUInt8 &>(*better).getData();
+            if (!countBytesInFilter(better_data))
+                return;
+            column = column->filter(better_data, -1);
+        }
+
+        const auto order = direction > 0 ? IColumn::PermutationSortDirection::Ascending : IColumn::PermutationSortDirection::Descending;
+        IColumn::Permutation permutation;
+        /// only the best rows of a block can be among the best rows of all blocks
+        if (column->size() > seed_limit)
+        {
+            column->getPermutation(order, IColumn::PermutationSortStability::Unstable, seed_limit, nulls_direction, permutation);
+            column = column->permute(permutation, seed_limit);
+        }
+
+        std::lock_guard lock(best_keys_mutex);
+        if (!best_keys)
+            best_keys = column->cloneEmpty();
+        best_keys->insertRangeFrom(*column, 0, column->size());
+        if (best_keys->size() < seed_limit)
+            return;
+
+        best_keys->getPermutation(order, IColumn::PermutationSortStability::Unstable, seed_limit, nulls_direction, permutation);
+        best_keys = IColumn::mutate(best_keys->permute(permutation, seed_limit));
+        threshold_tracker->testAndSet((*best_keys)[seed_limit - 1]);
+    }
 
     ColumnPtr compare(const ColumnWithTypeAndName & argument, const Field & current_threshold, size_t input_rows_count, Mode mode) const
     {
@@ -292,8 +318,10 @@ private:
     FunctionOverloadResolverPtr equals_function;
 
     std::shared_ptr<std::atomic<bool>> rows_equal_to_threshold_dropped;
-    /// not zero: take the threshold from the first input block with more rows than this
+    /// not zero: take the threshold from the best rows of the input, this many
     size_t seed_limit;
+    mutable std::mutex best_keys_mutex;
+    mutable MutableColumnPtr best_keys;
     /// The tracker version of the last threshold whose ties were counted.
     mutable std::atomic<UInt64> last_checked_version{std::numeric_limits<UInt64>::max()};
 
