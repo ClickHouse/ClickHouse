@@ -20,6 +20,7 @@ ObjectStorageQueueUnorderedFileMetadata::ObjectStorageQueueUnorderedFileMetadata
     size_t max_loading_retries_,
     std::atomic<size_t> & metadata_ref_count_,
     bool use_persistent_processing_nodes_,
+    const ObjectStorageQueueServerLockOwner & lock_owner_,
     const std::atomic<size_t> & processing_state_cache_ttl_seconds_,
     const std::string & zookeeper_name_,
     LoggerPtr log_)
@@ -33,6 +34,7 @@ ObjectStorageQueueUnorderedFileMetadata::ObjectStorageQueueUnorderedFileMetadata
         max_loading_retries_,
         metadata_ref_count_,
         use_persistent_processing_nodes_,
+        lock_owner_,
         processing_state_cache_ttl_seconds_,
         log_)
 {
@@ -48,7 +50,7 @@ ObjectStorageQueueUnorderedFileMetadata::prepareProcessingRequestsImpl(
     const std::string & processing_id)
 {
     auto zk_client = ObjectStorageQueueMetadata::getZooKeeper(log, zookeeper_name);
-    processor_info = getProcessorInfo(processing_id);
+    processor_info = getProcessorInfo(processing_id, lock_owner.getID());
 
     SetProcessingResponseIndexes result;
 
@@ -75,6 +77,7 @@ std::pair<bool, ObjectStorageQueueIFileMetadata::FileStatus::State> ObjectStorag
 {
     Coordination::Requests requests;
     auto result = prepareProcessingRequestsImpl(requests, generateProcessingID());
+    lock_owner.addOwnerCheckRequest(requests);
 
     Coordination::Responses responses;
     Coordination::Error code = {};
@@ -118,6 +121,9 @@ std::pair<bool, ObjectStorageQueueIFileMetadata::FileStatus::State> ObjectStorag
     if (has_request_failed(result.create_processing_node_idx))
         return {false, FileStatus::State::Processing};
 
+    if (lock_owner.isOwnerCheckFailed(code, requests, responses))
+        throwLockOwnerIsDead();
+
     throw Exception(
         ErrorCodes::LOGICAL_ERROR,
         "Failed to set file processing, last error: {}", code);
@@ -127,7 +133,7 @@ void ObjectStorageQueueUnorderedFileMetadata::prepareProcessedRequestsImpl(
     Coordination::Requests & requests,
     LastProcessedFileInfoMapPtr /* created_nodes */)
 {
-    requests.push_back(zkutil::makeRemoveRequest(processing_node_path, -1));
+    addProcessingNodeRemovalRequest(requests);
     requests.push_back(
         zkutil::makeCreateRequest(
             processed_node_path, node_metadata.toString(), zkutil::CreateMode::Persistent));

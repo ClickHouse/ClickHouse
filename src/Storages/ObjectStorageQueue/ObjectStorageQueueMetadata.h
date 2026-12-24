@@ -9,6 +9,7 @@
 #include <Core/Types.h>
 #include <Storages/ObjectStorage/StorageObjectStorage.h>
 #include <Storages/ObjectStorageQueue/ObjectStorageQueueIFileMetadata.h>
+#include <Storages/ObjectStorageQueue/ObjectStorageQueueServerLockOwner.h>
 #include <Storages/ObjectStorageQueue/ObjectStorageQueueOrderedFileMetadata.h>
 #include <Storages/ObjectStorageQueue/ObjectStorageQueueTableMetadata.h>
 #include <Storages/ObjectStorageQueue/ObjectStorageQueueFilenameParser.h>
@@ -82,6 +83,7 @@ public:
         size_t cleanup_interval_max_ms_,
         bool use_persistent_processing_nodes_,
         size_t persistent_processing_nodes_ttl_seconds_,
+        size_t server_lock_owner_timeout_seconds_,
         size_t processing_state_cache_ttl_seconds_,
         size_t keeper_multiread_batch_size_,
         size_t metadata_cache_size_bytes_,
@@ -134,9 +136,12 @@ public:
     /// for the requested file.
     /// ObjectStorageQueueIFileMetadata (either Ordered or Unordered implementation)
     /// allows to manage metadata of a concrete file.
+    /// `lock_owner` is the owner of the processing node which the object creates,
+    /// see `getServerLockOwner`. Empty for an object which does not take the file for processing.
     FileMetadataPtr getFileMetadata(
         const std::string & path,
-        ObjectStorageQueueOrderedFileMetadata::BucketInfoPtr bucket_info = {});
+        ObjectStorageQueueOrderedFileMetadata::BucketInfoPtr bucket_info = {},
+        const ObjectStorageQueueServerLockOwner & lock_owner = {});
 
     bool tryAcquireExclusiveProcessing(const std::string & path);
     void releaseExclusiveProcessing(const std::string & path);
@@ -182,7 +187,8 @@ public:
         ObjectStorageQueuePartitioningMode partitioning_mode,
         const ObjectStorageQueueFilenameParser * parser);
     /// Acquire (take unique ownership of) bucket for processing.
-    ObjectStorageQueueOrderedFileMetadata::BucketHolderPtr tryAcquireBucket(const Bucket & bucket);
+    ObjectStorageQueueOrderedFileMetadata::BucketHolderPtr tryAcquireBucket(
+        const Bucket & bucket, const ObjectStorageQueueServerLockOwner & lock_owner);
 
     const String & getZooKeeperName() const { return zookeeper_name; }
     std::shared_ptr<ZooKeeperWithFaultInjection> getZooKeeper() const { return getZooKeeper(log, zookeeper_name); }
@@ -204,6 +210,15 @@ public:
 
     bool usePersistentProcessingNode() const { return use_persistent_processing_nodes; }
     size_t getPersistentProcessingNodeTTLSeconds() const { return persistent_processing_node_ttl_seconds; }
+
+    /// The owner of the persistent locks which this server process takes,
+    /// see `ObjectStorageQueueServerLockOwnerHolder`. Creates its node if needed.
+    ObjectStorageQueueServerLockOwner getServerLockOwner() { return server_lock_owner.get(); }
+    /// Update the owner node and find out if the owner was lost.
+    void updateServerLockOwner() { server_lock_owner.update(); }
+    /// False if this process found out that `owner` was removed, so everything taken under it is lost.
+    bool isCurrentServerLockOwner(const ObjectStorageQueueServerLockOwner & owner) const { return server_lock_owner.isCurrentOwner(owner); }
+    size_t getServerLockOwnerTimeoutSeconds() const { return server_lock_owner.getTimeoutSeconds(); }
     size_t getProcessingStateCacheTTLSeconds() const { return processing_state_cache_ttl_seconds; }
 
     size_t getKeeperMultireadBatchSize() const { return keeper_multiread_batch_size; }
@@ -223,7 +238,14 @@ public:
 private:
     void cleanupThreadFunc();
     void cleanupThreadFuncImpl();
-    void cleanupPersistentProcessingNodes();
+    /// `cleanup_session` is the keeper session which holds the cleanup lock, and
+    /// `cleanup_lock_stat` is the stat of that lock. The session is used without retries:
+    /// a new session does not hold the lock, so any keeper error ends the cleanup pass.
+    void cleanupPersistentProcessingNodes(
+        const zkutil::ZooKeeper::Ptr & cleanup_session,
+        const Coordination::Stat & cleanup_lock_stat);
+    /// Called when this process finds out that its lock owner was removed.
+    void onServerLockOwnerLost();
     void cleanupTrackedNodes(const std::string & nodes_path, std::string_view description);
 
     void migrateToBucketsInKeeper(size_t value);
@@ -278,6 +300,8 @@ private:
     BackgroundSchedulePoolTaskHolder cleanup_task;
 
     FileStatusesCache local_file_statuses;
+    /// After `local_file_statuses`, which its callback uses.
+    ObjectStorageQueueServerLockOwnerHolder server_lock_owner;
     std::mutex exclusive_processing_paths_mutex;
     std::unordered_set<UInt128, UInt128TrivialHash> exclusive_processing_paths TSA_GUARDED_BY(exclusive_processing_paths_mutex);
 
