@@ -30,7 +30,6 @@ SELECT count() FROM v_json_key_subscript WHERE p = 3 SETTINGS force_index_by_dat
 DROP VIEW v_json_key_subscript;
 DROP TABLE t_json_key_subscript;
 
-DROP VIEW IF EXISTS v_json_key_subscript_output;
 DROP TABLE IF EXISTS t_json_key_subscript_output;
 
 CREATE TABLE t_json_key_subscript_output (id UInt64, j JSON(k UInt64, payload String))
@@ -39,23 +38,9 @@ SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, index_granular
 
 INSERT INTO t_json_key_subscript_output SELECT number, concat('{"k":', toString(number), ',"payload":"', repeat('x', 1024), '"}')::JSON FROM numbers(1000);
 
-CREATE VIEW v_json_key_subscript_output AS SELECT j['k'] AS k FROM t_json_key_subscript_output;
-
--- A key path used only for output still reads its subcolumn and not the whole JSON
+-- A key path used only for output, with no outer filter, still reads its subcolumn and not the whole JSON
 SELECT sum(j['k']) FROM t_json_key_subscript_output SETTINGS max_bytes_to_read = 100000;
 SELECT sum(k) FROM (SELECT j['k'] AS k FROM t_json_key_subscript_output) SETTINGS max_bytes_to_read = 100000;
 SELECT sum(k) FROM (SELECT id, j['k'] AS k FROM t_json_key_subscript_output) AS a INNER JOIN numbers(10) AS b ON a.id = b.number SETTINGS max_bytes_to_read = 100000;
-SELECT sum(k) FROM v_json_key_subscript_output SETTINGS analyzer_inline_views = 1, max_bytes_to_read = 100000;
 
--- A filter above an aggregation, window function or `LIMIT` does not reach a key path in its input
-SELECT s FROM (SELECT sum(j['k']) AS s FROM t_json_key_subscript_output) WHERE s > 0 SETTINGS max_bytes_to_read = 100000;
-SELECT s FROM (SELECT sum(k) AS s FROM (SELECT j['k'] AS k FROM t_json_key_subscript_output)) WHERE s > 0 SETTINGS max_bytes_to_read = 100000;
-SELECT sum(k) AS s FROM (SELECT j['k'] AS k FROM t_json_key_subscript_output) HAVING s > 0 SETTINGS max_bytes_to_read = 100000;
-SELECT sum(s) FROM (SELECT k % 2 AS g, sum(k) AS s FROM (SELECT j['k'] AS k FROM t_json_key_subscript_output) GROUP BY g) WHERE s > 0 SETTINGS max_bytes_to_read = 100000;
-SELECT sum(s) FROM (SELECT sum(j['k']) OVER () AS s FROM t_json_key_subscript_output) WHERE s > 0 SETTINGS max_bytes_to_read = 100000;
-SELECT sum(s) FROM (SELECT sum(k) OVER () AS s FROM (SELECT j['k'] AS k FROM t_json_key_subscript_output)) WHERE s > 0 SETTINGS max_bytes_to_read = 100000;
-SELECT k FROM (SELECT j['k'] AS k FROM t_json_key_subscript_output) QUALIFY row_number() OVER (ORDER BY k) = 1 SETTINGS max_bytes_to_read = 100000;
-SELECT count() FROM (SELECT j['k'] AS k FROM t_json_key_subscript_output LIMIT 10) WHERE k < 1000 SETTINGS max_bytes_to_read = 100000;
-
-DROP VIEW v_json_key_subscript_output;
 DROP TABLE t_json_key_subscript_output;
