@@ -78,10 +78,15 @@ public:
     void setImplied(bool implied_) { implied = implied_; }
     [[nodiscard]] bool isImplied() const { return implied; }
 
+    void setRebound(bool rebound_) { rebound = rebound_; }
+    [[nodiscard]] bool isRebound() const { return rebound; }
+
 private:
     ActionsDAG actions;
     /// The condition follows from the other conjuncts of the `and` that holds the hint.
     bool implied = false;
+    /// The actions read the inputs of the DAG that holds the hint, not column identifiers.
+    bool rebound = false;
 };
 
 }

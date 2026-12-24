@@ -691,7 +691,8 @@ public:
       * and children of this node will be filter nodes.
       *
       * If single_output_condition_node = false, result dag has multiple output nodes.
-      * If index_hint_node_name_to_input_node_column is set, it replaces node_name_to_input_node_column for `indexHint` arguments.
+      * If index_hint_node_name_to_input_node_column is set, it replaces node_name_to_input_node_column for `indexHint` arguments
+      * that are not rebound (`FunctionIndexHint::isRebound`).
       */
     static std::optional<ActionsDAG> buildFilterActionsDAG(
         const NodeRawConstPtrs & filter_nodes,

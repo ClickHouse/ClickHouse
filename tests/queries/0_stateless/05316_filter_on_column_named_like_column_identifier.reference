@@ -11,8 +11,13 @@
 2	3997
 8128	247872
 8128
+1	1999
+1	1999
+2	1
+2	1
 2	3997
 ReadType: FullScan
 ReadType: GetKeys
-2
-1
+2	3
+05316_qcc_reader	0	1
+05316_qcc_writer_again	1	0

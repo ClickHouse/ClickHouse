@@ -1,5 +1,6 @@
 -- Tags: no-fasttest, no-parallel, use-rocksdb, no-parallel-replicas
--- Tag no-parallel: another test's SYSTEM CLEAR QUERY CONDITION CACHE would remove the entry the repeated JOIN must hit.
+-- Tag no-parallel: another test's SYSTEM CLEAR QUERY CONDITION CACHE would remove the entry the repeated query must hit.
+-- Random settings limits: force_primary_key_reverse_order=(0, 0)
 -- A filter on a column named like another column's qualified name (`__table1.k` next to `k`) must use that column in
 -- primary key, partition, skip index, PREWHERE, row policy, query condition cache and storage key analysis.
 
@@ -51,6 +52,17 @@ INSERT INTO t_hint SELECT number, 2000 - number FROM numbers(2000);
 SELECT sum(k), sum(`__table1.k`) FROM t_hint WHERE indexHint(k IN (1, 2));
 SELECT sum(k) FROM t_hint WHERE indexHint(k IN (1, 2));
 
+DROP TABLE IF EXISTS t_chain;
+CREATE TABLE t_chain (k UInt64, `__table1.k` UInt64, v UInt64) ENGINE = MergeTree ORDER BY k SETTINGS index_granularity = 128, add_minmax_index_for_numeric_columns = 0;
+INSERT INTO t_chain SELECT number, 2000 - number, 2 FROM numbers(2000);
+-- The comparison chain implies `__table1.k < 3`, which must not prune by `k`.
+SELECT count(), sum(k) FROM t_chain WHERE `__table1.k` < v AND v < 3 SETTINGS optimize_and_compare_chain = 1;
+SELECT count(), sum(k) FROM t_chain WHERE `__table1.k` < v AND v < 3 SETTINGS optimize_and_compare_chain = 0;
+SELECT count(), sum(k) FROM t_chain WHERE `__table1.k` < v AND v < 3 SETTINGS optimize_and_compare_chain = 1, force_primary_key = 1; -- { serverError INDEX_NOT_USED }
+-- The implied `k < 3` still prunes by `k`, in WHERE and in PREWHERE.
+SELECT count(), sum(k) FROM t_chain WHERE k < v AND v < 3 AND `__table1.k` > 0 SETTINGS optimize_and_compare_chain = 1, force_primary_key = 1;
+SELECT count(), sum(k) FROM t_chain PREWHERE k < v AND v < 3 AND `__table1.k` > 0 SETTINGS optimize_and_compare_chain = 1, force_primary_key = 1;
+
 DROP TABLE IF EXISTS t_rocksdb;
 CREATE TABLE t_rocksdb (k UInt64, `__table1.k` UInt64) ENGINE = EmbeddedRocksDB PRIMARY KEY k;
 INSERT INTO t_rocksdb SELECT number, 2000 - number FROM numbers(2000);
@@ -60,18 +72,16 @@ SELECT trimLeft(explain) FROM (EXPLAIN actions = 1 SELECT count(), sum(k) FROM t
 SELECT trimLeft(explain) FROM (EXPLAIN actions = 1 SELECT count(), sum(k) FROM t_rocksdb WHERE k IN (1, 2)) WHERE explain LIKE '%ReadType%';
 
 DROP TABLE IF EXISTS t_qcc;
-DROP TABLE IF EXISTS t_qcc_build;
 CREATE TABLE t_qcc (k UInt64, `__table1.k` UInt64, pad String) ENGINE = MergeTree ORDER BY tuple() SETTINGS index_granularity = 128, add_minmax_index_for_numeric_columns = 0;
-INSERT INTO t_qcc SELECT number, 20000 - number, repeat('x', 16) FROM numbers(20000);
-CREATE TABLE t_qcc_build (k UInt64) ENGINE = Memory;
-INSERT INTO t_qcc_build VALUES (1), (2), (19998), (19999);
--- A JOIN filter on `__table1.k` must not write a query condition cache entry that a later filter on `k` reads.
-SELECT count() FROM t_qcc AS a INNER JOIN t_qcc_build AS b ON a.k = b.k WHERE a.`__table1.k` IN (1, 2) AND b.k IN (1, 2) SETTINGS use_query_condition_cache = 1, enable_join_runtime_filters = 0, optimize_move_to_prewhere = 0, query_plan_optimize_prewhere = 0, join_algorithm = 'hash', query_plan_join_swap_table = 0, enable_parallel_replicas = 0 FORMAT Null;
--- The same JOIN again finds that entry, so the cache is in use.
-SELECT count() FROM t_qcc AS a INNER JOIN t_qcc_build AS b ON a.k = b.k WHERE a.`__table1.k` IN (1, 2) AND b.k IN (1, 2) SETTINGS use_query_condition_cache = 1, enable_join_runtime_filters = 0, optimize_move_to_prewhere = 0, query_plan_optimize_prewhere = 0, join_algorithm = 'hash', query_plan_join_swap_table = 0, enable_parallel_replicas = 0, log_comment = '05316_qcc_writer_again' FORMAT Null;
-SELECT count() FROM t_qcc WHERE k IN (1, 2) AND k IN (1, 2) SETTINGS use_query_condition_cache = 1, enable_join_runtime_filters = 1, join_runtime_filter_min_probe_rows = 0, enable_join_runtime_filters_index_analysis = 0, optimize_move_to_prewhere = 1, query_plan_optimize_prewhere = 1, enable_multiple_prewhere_read_steps = 1, join_algorithm = 'hash', query_plan_join_swap_table = 0, enable_parallel_replicas = 0;
+INSERT INTO t_qcc SELECT number, 20000 - number, repeat('x', 16) FROM numbers(20000) SETTINGS max_insert_threads = 1;
+-- A filter on `__table1.k` must not write a query condition cache entry that a later filter on `k` reads.
+SELECT count(), sum(k) FROM t_qcc WHERE `__table1.k` IN (1, 2) SETTINGS use_query_condition_cache = 1, max_block_size = 128, max_threads = 1, optimize_move_to_prewhere = 0, query_plan_optimize_prewhere = 0 FORMAT Null;
+-- The same query again finds that entry, so the cache is in use.
+SELECT count(), sum(k) FROM t_qcc WHERE `__table1.k` IN (1, 2) SETTINGS use_query_condition_cache = 1, max_block_size = 128, max_threads = 1, optimize_move_to_prewhere = 0, query_plan_optimize_prewhere = 0, log_comment = '05316_qcc_writer_again' FORMAT Null;
+-- The filter on `k` looks the cache up and finds no entry.
+SELECT count(), sum(k) FROM t_qcc WHERE k IN (1, 2) SETTINGS use_query_condition_cache = 1, max_block_size = 128, max_threads = 1, optimize_move_to_prewhere = 0, query_plan_optimize_prewhere = 0, log_comment = '05316_qcc_reader';
 SYSTEM FLUSH LOGS query_log;
-SELECT ProfileEvents['QueryConditionCacheHits'] > 0 FROM system.query_log WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = '05316_qcc_writer_again';
+SELECT log_comment, ProfileEvents['QueryConditionCacheHits'] > 0, ProfileEvents['QueryConditionCacheMisses'] > 0 FROM system.query_log WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment IN ('05316_qcc_writer_again', '05316_qcc_reader') ORDER BY log_comment;
 
 DROP TABLE t_dotted;
 DROP TABLE t_part;
@@ -79,6 +89,6 @@ DROP TABLE t_skip;
 DROP TABLE t_final;
 DROP TABLE t_tuple;
 DROP TABLE t_hint;
+DROP TABLE t_chain;
 DROP TABLE t_rocksdb;
 DROP TABLE t_qcc;
-DROP TABLE t_qcc_build;

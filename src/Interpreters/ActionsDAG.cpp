@@ -3261,6 +3261,7 @@ void ActionsDAG::mergeInplace(ActionsDAG && second, UnorderedMapWithMemoryTracki
             auto rebound = std::make_shared<FunctionIndexHint>();
             rebound->setActions(std::move(rebound_actions));
             rebound->setImplied(true);
+            rebound->setRebound(true);
             node.function_base = FunctionToOverloadResolverAdaptor(std::move(rebound)).build({});
             node.function = node.function_base->prepare({});
         }
@@ -4937,7 +4938,12 @@ std::optional<ActionsDAG> buildFilterActionsDAGImpl(
                             ActionsDAG index_hint_filter_dag;
                             const auto & index_hint_args = index_hint->getActions().getOutputs();
 
-                            if (!index_hint_args.empty())
+                            if (!index_hint_args.empty() && index_hint->isRebound())
+                                index_hint_filter_dag = *buildFilterActionsDAGImpl(index_hint_args,
+                                    replacement_lookup,
+                                    index_hint_replacement_lookup,
+                                    false /*single_output_condition_node*/);
+                            else if (!index_hint_args.empty())
                                 index_hint_filter_dag = *buildFilterActionsDAGImpl(index_hint_args,
                                     index_hint_replacement_lookup,
                                     index_hint_replacement_lookup,
@@ -4946,6 +4952,7 @@ std::optional<ActionsDAG> buildFilterActionsDAGImpl(
                             auto index_hint_function_clone = std::make_shared<FunctionIndexHint>();
                             index_hint_function_clone->setActions(std::move(index_hint_filter_dag));
                             index_hint_function_clone->setImplied(index_hint->isImplied());
+                            index_hint_function_clone->setRebound(index_hint->isRebound());
                             function_overload_resolver = std::make_shared<FunctionToOverloadResolverAdaptor>(std::move(index_hint_function_clone));
                             /// Keep the unique name like "indexHint(foo)" instead of replacing it
                             /// with "indexHint()". Otherwise index analysis (which does look at
