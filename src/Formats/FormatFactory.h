@@ -207,8 +207,8 @@ private:
 
     using PrewhereSupportChecker = std::function<bool(const FormatSettings & settings)>;
 
-    /// The number of rows read from the same data can depend on the column names of the read
-    /// (e.g. a header row is detected by matching them).
+    /// The number of rows read from the same data can depend on the column names and types of the read
+    /// (e.g. a header row is detected by matching the names, a binary row is read with the types).
     using NumRowsDependOnColumnNamesChecker = std::function<bool(const FormatSettings & settings)>;
 
     struct Creators

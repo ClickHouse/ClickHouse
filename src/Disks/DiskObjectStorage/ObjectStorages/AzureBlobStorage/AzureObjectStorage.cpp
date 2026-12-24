@@ -151,12 +151,14 @@ AzureObjectStorage::AzureObjectStorage(
     const AzureBlobStorage::ConnectionParams & connection_params_,
     const String & object_namespace_,
     const String & description_,
-    const String & common_key_prefix_)
+    const String & common_key_prefix_,
+    const String & blob_version_id_)
     : name(name_)
     , client(std::move(client_))
     , settings(std::move(settings_))
     , objects_location(std::make_unique<ObjectsLocation>(ObjectsLocation{.objects_namespace = object_namespace_, .description = description_}))
     , common_key_prefix(common_key_prefix_)
+    , blob_version_id(blob_version_id_)
     , connection_params(std::make_unique<AzureBlobStorage::ConnectionParams>(connection_params_))
     , log(getLogger("AzureObjectStorage"))
 {
@@ -195,7 +197,8 @@ ObjectStoragePtr AzureObjectStorage::cloneImpl() const
         *connection_params.get(),
         location->objects_namespace,
         location->description,
-        common_key_prefix);
+        common_key_prefix,
+        blob_version_id);
 
     /// The copy is not shared with anyone yet; its mutex is taken to satisfy the thread safety analysis.
     std::lock_guard copy_lock(copy->client_inputs_mutex);
@@ -218,7 +221,7 @@ bool AzureObjectStorage::exists(const StoredObject & object) const
 
     try
     {
-        auto blob_client = client_ptr->GetBlobClient(object.remote_path);
+        auto blob_client = client_ptr->GetBlobClient(object.remote_path, blob_version_id);
         blob_client.GetProperties();
         return true;
     }
@@ -348,7 +351,8 @@ std::unique_ptr<ReadBufferFromFileBase> AzureObjectStorage::readObject( /// NOLI
         /// that sizes itself by `getFileSize` (`CachedInMemoryReadBufferFromFile` does, and treats
         /// an earlier end of the file as corruption) sees the bound the read has, and not the size
         /// of whatever generation a live `GetProperties` request would meet.
-        /* file_size */ known_size);
+        /* file_size */ known_size,
+        blob_version_id);
 }
 
 SmallObjectDataWithMetadata AzureObjectStorage::readSmallObjectAndGetObjectMetadata( /// NOLINT
@@ -422,6 +426,14 @@ AzureObjectStorage::buildDataLakeFileClient(const String & blob_path) const
             blob_path));
 }
 
+void AzureObjectStorage::throwIfReadsBlobVersion(std::string_view operation) const
+{
+    if (!blob_version_id.empty())
+        throw Exception(
+            ErrorCodes::UNSUPPORTED_METHOD,
+            "Cannot {} a blob with the `version_id` argument: a version of a blob can only be read", operation);
+}
+
 std::unique_ptr<WriteBufferFromFileBase> AzureObjectStorage::writeObject( /// NOLINT
     const StoredObject & object,
     WriteMode mode,
@@ -429,6 +441,8 @@ std::unique_ptr<WriteBufferFromFileBase> AzureObjectStorage::writeObject( /// NO
     size_t buf_size,
     const WriteSettings & write_settings)
 {
+    throwIfReadsBlobVersion("write");
+
     if (mode != WriteMode::Rewrite)
         throw Exception(ErrorCodes::UNSUPPORTED_METHOD, "Azure storage doesn't support append");
 
@@ -584,6 +598,7 @@ void AzureObjectStorage::removeObjectImpl(
 
 void AzureObjectStorage::removeObjectIfExists(const StoredObject & object)
 {
+    throwIfReadsBlobVersion("remove");
     auto blob_storage_log = BlobStorageLogWriter::create(name);
     removeObjectImpl(object, client.get(), true, std::move(blob_storage_log));
 }
@@ -703,6 +718,8 @@ void AzureObjectStorage::removeObjectsIfExist( /// NOLINT
     if (objects.empty())
         return;
 
+    throwIfReadsBlobVersion("remove");
+
     auto client_ptr = client.get();
     auto blob_storage_log = BlobStorageLogWriter::create(name);
 
@@ -755,6 +772,8 @@ void AzureObjectStorage::tagObjects( /// NOLINT
     const std::string & tag_value,
     StoredObjects * successful_objects)
 {
+    throwIfReadsBlobVersion("tag");
+
     auto client_ptr = client.get();
     setAzureBlobTag(client_ptr, objects, tag_key, tag_value, successful_objects);
 }
@@ -778,7 +797,9 @@ ObjectMetadata AzureObjectStorage::getObjectMetadataOfListedGeneration(const Sto
 ObjectMetadata AzureObjectStorage::getObjectMetadata(const std::string & path, bool) const
 {
     auto client_ptr = client.get();
-    auto blob_client = client_ptr->GetBlobClient(path);
+    /// The metadata must describe the version that `readObject` reads, not the current one:
+    /// the size bounds the read, and the current version can be absent (a deleted blob).
+    auto blob_client = client_ptr->GetBlobClient(path, blob_version_id);
     auto properties = blob_client.GetProperties().Value;
 
     ProfileEvents::increment(ProfileEvents::AzureGetProperties);
@@ -817,6 +838,8 @@ void AzureObjectStorage::copyObject( /// NOLINT
     const WriteSettings &,
     std::optional<ObjectAttributes> object_to_attributes)
 {
+    throwIfReadsBlobVersion("copy");
+
     auto settings_ptr = settings.get();
     auto client_ptr = client.get();
     auto object_metadata = getObjectMetadata(object_from.remote_path, false);
