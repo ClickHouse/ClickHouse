@@ -30,10 +30,12 @@ class Handler(SimpleHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
-    # The default index page escapes `=` in its links, which the wildcard expansion does not match.
+    # The default index page escapes `=` in its links, which the wildcard expansion does not match, and its links are
+    # relative, which resolve without one escaping layer under a directory with `%` in its name: absolute links instead.
     def list_directory(self, path):
+        base = f"http://{self.headers['Host']}{self.path}"
         links = "".join(
-            f'<a href="{urllib.parse.quote(name, safe="=")}{"/" if os.path.isdir(os.path.join(path, name)) else ""}">{name}</a>\n'
+            f'<a href="{base}{urllib.parse.quote(name, safe="=")}{"/" if os.path.isdir(os.path.join(path, name)) else ""}">{name}</a>\n'
             for name in sorted(os.listdir(path)))
         body = links.encode()
         self.send_response(200)
@@ -57,7 +59,8 @@ rm -f "$PORT_FILE"
 
 for enable_url_encoding in 0 1; do
     echo "--- enable_url_encoding = ${enable_url_encoding}"
-    $CLICKHOUSE_CLIENT --query "
+    # The wildcard reads ask for a range, which the server ignores, and warn about it.
+    $CLICKHOUSE_CLIENT --send_logs_level=error --query "
         SET use_hive_partitioning = 1, enable_url_encoding = ${enable_url_encoding}, schema_inference_use_cache_for_url = 0, allow_url_wildcard_from_index_pages = 1;
         SELECT 'schema', p FROM url('${BASE}/p=a%2520b/data.jsonl', JSONEachRow, 'rid UInt64, p String');
         SELECT 'virtual', p FROM url('${BASE}/p=a%2520b/data.jsonl', JSONEachRow, 'rid UInt64');
