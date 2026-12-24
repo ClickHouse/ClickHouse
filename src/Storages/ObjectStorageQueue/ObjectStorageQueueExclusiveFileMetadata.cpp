@@ -59,30 +59,40 @@ void ObjectStorageQueueExclusiveFileMetadata::prepareFailedRequestsImpl(Coordina
 {
     if (retriable)
     {
-        auto tries = file_status->retries.fetch_add(1, std::memory_order_relaxed);
-        LOG_TRACE(log, "File {} failed at try {}/{}", path, tries + 1, max_loading_retries);
+        /// The number of retries already done, the same as `node_metadata.retries`
+        /// in `ObjectStorageQueueIFileMetadata::prepareFailedRequestsImpl`: it is counted
+        /// in `setProcessingImpl` when a failed file is taken again. So the file gets
+        /// one initial attempt plus `max_loading_retries` retries.
+        const auto tries = file_status->retries.load(std::memory_order_relaxed);
+        LOG_TRACE(log, "File {} failed at try {}/{}", path, tries, max_loading_retries);
 
-        if (tries + 1 <= max_loading_retries)
+        if (tries < max_loading_retries)
         {
             releaseProcessingGuard();
             return;
         }
     }
+
+    permanently_failed = true;
+
     // Nothing is changed in zookeeper.
     LOG_TRACE(log, "File {} failed to process and will not be retried.", path);
 }
 
 std::pair<bool, ObjectStorageQueueIFileMetadata::FileStatus::State> ObjectStorageQueueExclusiveFileMetadata::setProcessingImpl()
 {
-    if (file_status->state.load() == ObjectStorageQueueIFileMetadata::FileStatus::State::Failed &&
-        (!file_status->retries || file_status->retries >= max_loading_retries))
-    {
+    /// A file which failed is retried while not all `max_loading_retries` retries are done.
+    /// With `max_loading_retries = 0` the failure was not retriable at all.
+    const bool is_retry = file_status->state.load() == ObjectStorageQueueIFileMetadata::FileStatus::State::Failed;
+    if (is_retry && file_status->retries >= max_loading_retries)
         return std::pair{false, ObjectStorageQueueIFileMetadata::FileStatus::State::Failed};
-    }
 
     if (!metadata.tryAcquireExclusiveProcessing(path))
         return std::pair{false, ObjectStorageQueueIFileMetadata::FileStatus::State::Processing};
     holds_processing_guard = true;
+
+    if (is_retry)
+        file_status->retries.fetch_add(1, std::memory_order_relaxed);
 
     processor_info = getProcessorInfo(generateProcessingID());
 

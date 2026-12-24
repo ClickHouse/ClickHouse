@@ -1,0 +1,4 @@
+mode = exclusive, loading_retries = 1: 2 failed attempts
+mode = exclusive, loading_retries = 2: 3 failed attempts
+mode = unordered, loading_retries = 1: 2 failed attempts
+mode = unordered, loading_retries = 2: 3 failed attempts
