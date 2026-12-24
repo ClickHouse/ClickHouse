@@ -1,0 +1,78 @@
+---
+slug: /integrations/clouddm
+sidebarTitle: 'CloudDM'
+description: 'Connect CloudDM to a self-hosted ClickHouse server over HTTP and run a read-only query.'
+title: 'Connect CloudDM to ClickHouse'
+doc_type: 'guide'
+integration:
+  - support_level: 'community'
+  - category: 'sql_client'
+keywords: ['CloudDM', 'ClickHouse', 'SQL client', 'database management']
+---
+
+import { CommunityMaintainedBadge } from "/snippets/components/CommunityMaintainedBadge/CommunityMaintainedBadge.jsx";
+
+<CommunityMaintainedBadge/>
+
+[CloudDM](https://github.com/ClouGence/open-cdm) is an open-source, web-based SQL client.
+You can use it to browse databases and tables on a self-hosted ClickHouse server and run queries.
+
+<Warning>
+**ClickHouse has not tested this third-party software.** CloudDM can access the credentials
+you enter and the data your ClickHouse account can read. Evaluate it in an isolated environment
+with non-sensitive data and a dedicated read-only account.
+
+In CloudDM 4.9.0 and 4.9.1, the [ClickHouse connector](https://github.com/ClouGence/open-cdm/blob/v4.9.1/backend/clouddm-plugins/clouddm-ds/ds-clickhouse/src/main/java/com/clougence/clouddm/ds/clickhouse/dsconf/ChConfigSpi.java#L63-L76)
+offers only SSH tunneling under **SSH/SSL**. You can't enable TLS (SSL) there.
+A direct HTTP connection sends credentials, queries, and results without
+encryption. Don't use it over an untrusted network. This setup doesn't work with ClickHouse Cloud
+or other endpoints that require TLS. Don't disable TLS on your server to use this client.
+</Warning>
+
+<Note>
+The CloudDM source code is available under the [Apache License 2.0](https://github.com/ClouGence/open-cdm/blob/v4.9.1/LICENSE.txt).
+The vendor's [Terms of Use](https://www.cdmgr.com/en/docs/protocol/terms_of_use/) also describe
+restrictions on modification, redistribution, and certain commercial uses that appear inconsistent with
+that license. Review which terms apply to the distribution and services you plan to use.
+</Note>
+
+## Prerequisites {#prerequisites}
+
+- Follow the [CloudDM installation instructions](https://github.com/ClouGence/open-cdm#quick-start) and sign in.
+- Make sure the CloudDM server can reach the [ClickHouse HTTP interface](/concepts/features/connect-to-clickhouse/protocols/http) on a trusted network.
+- Have the hostname, HTTP port, and credentials for your read-only account ready.
+
+## Connect to ClickHouse and run a query {#connect-and-query}
+
+<Steps>
+<Step title="Add a ClickHouse data source" id="add-clickhouse">
+
+In the CloudDM workspace, select **Instances** → **New** → **Self-managed**.
+Choose **ClickHouse** and select **Submit**.
+
+![ClickHouse selected in the CloudDM data source dialog](/images/integrations/sql-clients/clouddm1-en.png)
+
+Under **General**, name the data source and choose an environment. Select **ClickHouse JDBC**
+as the driver. Enter the server hostname in **Address** and the HTTP port in **Port**
+(default `8123`). Choose **Account and Password** and enter the read-only account's credentials.
+
+Select **Test Connection**. If the test succeeds, select **Add DataSource**.
+
+</Step>
+<Step title="Run a read-only query" id="open-query-editor">
+
+Select **SQL Query**. In the sidebar, expand the environment and the new data source.
+Double-click a database to open a query tab.
+
+Paste this query and select **Run**. The `numbers` table function generates the integers
+from 0 through 99 without reading any of your tables.
+
+```sql
+SELECT count() AS row_count, sum(number) AS total
+FROM numbers(100)
+```
+
+The result should contain one row with `row_count` equal to `100` and `total` equal to `4950`.
+
+</Step>
+</Steps>
