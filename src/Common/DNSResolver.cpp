@@ -18,6 +18,9 @@
 #include <Common/MultiVersion.h>
 #include <unordered_set>
 #include <Common/DNSPTRResolverProvider.h>
+#include <Common/Silk/FiberScheduler.h>
+
+#include "config.h"
 
 namespace ProfileEvents
 {
@@ -123,6 +126,7 @@ DNSResolver::IPAddresses hostByName(const std::string & host)
 
         try
         {
+            Silk::ThreadModeScope thread_mode;
             addresses = Poco::Net::DNS::hostByName(host, flags).addresses();
         }
         catch (const Poco::Net::DNSException & e)
@@ -157,8 +161,7 @@ DNSResolver::IPAddresses resolveIPAddressImpl(const std::string & host)
     /// - Poco::Net::IPAddress::tryParse() expect hex string for IPv6 (without brackets)
     if (host.starts_with('['))
     {
-        chassert(host.ends_with(']'));
-        if (Poco::Net::IPAddress::tryParse(host.substr(1, host.size() - 2), ip))
+        if (host.size() >= 2 && host.ends_with(']') && Poco::Net::IPAddress::tryParse(host.substr(1, host.size() - 2), ip))
             return DNSResolver::IPAddresses(1, ip);
     }
     else
@@ -185,6 +188,12 @@ std::unordered_set<String> reverseResolveImpl(const Poco::Net::IPAddress & addre
     {
         if (address.family() == Poco::Net::IPAddress::Family::IPv4)
             ptr_records = ptr_resolver->resolve(address.toString());
+        else if (address.isIPv4Mapped())
+        {
+            /// An IPv4-mapped address is an IPv4 peer of a dual-stack socket, so its PTR record is the IPv4 one.
+            Poco::Net::IPAddress ipv4(reinterpret_cast<const char *>(address.addr()) + 12, 4);
+            ptr_records = ptr_resolver->resolve(ipv4.toString());
+        }
         else
             ptr_records = ptr_resolver->resolve_v6(address.toString());
     }
@@ -409,11 +418,11 @@ std::unordered_set<String> DNSResolver::reverseResolve(const Poco::Net::IPAddres
 
 void DNSResolver::dropCache()
 {
-    impl->cache_host.clear();
-    impl->cache_address.clear();
-
+    /// Under `update_mutex`, so that an update in progress cannot put the entries back.
     std::scoped_lock lock(impl->update_mutex, impl->drop_mutex);
 
+    impl->cache_host.clear();
+    impl->cache_address.clear();
     impl->known_hosts.clear();
     impl->known_addresses.clear();
     impl->new_hosts.clear();
