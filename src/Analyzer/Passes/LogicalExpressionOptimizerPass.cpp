@@ -11,6 +11,7 @@
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/SortNode.h>
 #include <Analyzer/Utils.h>
+#include <Common/DateLUT.h>
 #include <Common/FieldAccurateComparison.h>
 #include <Common/NaNUtils.h>
 #include <Common/SetWithMemoryTracking.h>
@@ -20,6 +21,7 @@
 #include <Core/AccurateComparison.h>
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeDateTime.h>
 #include <DataTypes/DataTypeDateTime64.h>
 #include <DataTypes/DataTypeDynamic.h>
 #include <DataTypes/DataTypeLowCardinality.h>
@@ -37,6 +39,7 @@
 #include <Interpreters/convertFieldToType.h>
 
 #include <algorithm>
+#include <utility>
 #include <base/sanitizer_defs.h>
 
 
@@ -1145,11 +1148,27 @@ static std::optional<InListOperand> tryGetInListOfEqualsChain(const FunctionNode
         else if (!result.expression->isEqualLocal(*expression))
             return {};
 
-        auto converted = constant->getValue().isNull() || !isConstantComparedInTypeOfExpression(expression->getResultType(), constant->getResultType())
+        const auto expression_type = removeLowCardinality(expression->getResultType());
+        auto converted = constant->getValue().isNull() || !isConstantComparedInTypeOfExpression(expression_type, constant->getResultType())
             ? std::nullopt
-            : tryConvertToColumnType(constant, removeLowCardinality(expression->getResultType()), context);
+            : tryConvertToColumnType(constant, expression_type, context);
         if (!converted)
             return {};
+
+        /// Converting a `Date` or `Date32` to midnight gives signed seconds. A `DateTime` element
+        /// of the rebuilt `IN` tuple needs an unsigned field. Keep out-of-range comparisons intact.
+        if (isDateTime(expression_type) && converted->getType() == Field::Types::Int64)
+        {
+            /// `Date32` comparisons use midnight in the session time zone, which can be a different instant.
+            if (isDate32(removeLowCardinalityAndNullable(constant->getResultType()))
+                && &assert_cast<const DataTypeDateTime &>(*expression_type).getTimeZone() != &DateLUT::instance())
+                return {};
+
+            const auto seconds = converted->safeGet<Int64>();
+            if (!std::in_range<UInt32>(seconds))
+                return {};
+            *converted = static_cast<UInt64>(seconds);
+        }
         result.values.push_back(std::move(*converted));
     }
     removeRepeatedValuesOfList(result.values);
