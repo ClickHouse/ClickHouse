@@ -162,4 +162,51 @@ flush qe 'p=a"1/b.csv'
 flush qe 'p="a"b/b.csv'
 show qe
 
-$CLICKHOUSE_CLIENT -q "DROP TABLE dst_qa; DROP TABLE dst_qb; DROP TABLE dst_qc; DROP TABLE dst_qd; DROP TABLE dst_qe;"
+# Other partitions replace the bucket node and `p="a"`, the only records of `p=a"1` and `p="a"b`: after a reattach
+# their files must still be processed.
+echo "Double quotes, Keeper nodes left by an older version and replaced by other partitions"
+P="${CLICKHOUSE_DATABASE}_05876_qf"
+KF="/clickhouse/${CLICKHOUSE_DATABASE}/05876_qf"
+create_queue qf '*/*.csv'
+$CLICKHOUSE_CLIENT -q "
+    INSERT INTO system.zookeeper (path, name, value) SELECT '${KF}', 'processed',
+        format('{{\"file_path\":{},\"last_processed_timestamp\":0,\"last_exception\":\"\",\"retries\":0,\"processor_id\":\"\"}}',
+            toJSONString('${P}/p=a\"1/a.csv'));
+    INSERT INTO system.zookeeper (path, name, value) SELECT '${KF}/processed', 'p=\"a', '${P}/p=\"a\"b/a.csv';
+"
+upload "${P}/p=a\"1/a.csv" 60
+upload "${P}/p=\"a\"b/a.csv" 61
+upload "${P}/p=b\"2/a.csv" 62
+upload "${P}/p=\"a\"c/a.csv" 63
+flush qf 'p=a"1/a.csv'
+flush qf 'p="a"b/a.csv'
+create_mv qf
+flush qf 'p="a"c/a.csv'
+flush qf 'p=b"2/a.csv'
+$CLICKHOUSE_CLIENT -q "DROP TABLE mv_qf SYNC; DETACH TABLE qf SYNC; ATTACH TABLE qf;"
+create_mv qf
+flush qf 'p=a"1/a.csv'
+flush qf 'p="a"b/a.csv'
+show qf
+
+# Older versions kept `date=2025-01-01/_/city=x` in `date=2025-01-01____city=x`, the own node of `a/b/date=2025-01-01__city=x`.
+echo "An underscore-only directory, Keeper nodes left by an older version and replaced by another partition"
+P="${CLICKHOUSE_DATABASE}_05876_qg"
+KG="/clickhouse/${CLICKHOUSE_DATABASE}/05876_qg"
+create_queue qg '*/*/*/*.csv'
+$CLICKHOUSE_CLIENT -q "
+    INSERT INTO system.zookeeper (path, name, value) SELECT '${KG}', 'processed',
+        '{\"file_path\":\"${P}/date=2025-01-01/_/city=x/a.csv\",\"last_processed_timestamp\":0,\"last_exception\":\"\",\"retries\":0,\"processor_id\":\"\"}';
+    INSERT INTO system.zookeeper (path, name, value) SELECT '${KG}/processed', 'date=2025-01-01____city=x', '${P}/date=2025-01-01/_/city=x/a.csv';
+"
+upload "${P}/date=2025-01-01/_/city=x/a.csv" 70
+upload "${P}/a/b/date=2025-01-01__city=x/a.csv" 71
+flush qg "date=2025-01-01/_/city=x/a.csv"
+create_mv qg
+flush qg "a/b/date=2025-01-01__city=x/a.csv"
+$CLICKHOUSE_CLIENT -q "DROP TABLE mv_qg SYNC; DETACH TABLE qg SYNC; ATTACH TABLE qg;"
+create_mv qg
+flush qg "date=2025-01-01/_/city=x/a.csv"
+show qg
+
+$CLICKHOUSE_CLIENT -q "DROP TABLE dst_qa; DROP TABLE dst_qb; DROP TABLE dst_qc; DROP TABLE dst_qd; DROP TABLE dst_qe; DROP TABLE dst_qf; DROP TABLE dst_qg;"

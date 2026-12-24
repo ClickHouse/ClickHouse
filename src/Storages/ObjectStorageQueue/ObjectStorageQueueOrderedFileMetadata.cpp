@@ -705,6 +705,7 @@ ObjectStorageQueueOrderedFileMetadata::getProcessingStateFromKeeper(
 
     ProcessingStateFromKeeper state(file_path, last_processed_path, is_failed);
     state.processed_bucket_version = responses[0].stat.version;
+    state.processed_bucket_file_path = result.file_path;
     if (is_failed && !responses[1].data.empty())
         state.failure_message = NodeMetadata::fromString(responses[1].data).last_exception;
     return state;
@@ -979,6 +980,8 @@ void ObjectStorageQueueOrderedFileMetadata::doPrepareProcessedRequests(
     LastProcessedFileInfoMapPtr created_nodes)
 {
     auto state = getProcessingStateFromKeeper(/* check_failed */false, log);
+    if (partitioning_mode == ObjectStorageQueuePartitioningMode::HIVE && processed_node_path_ == processed_bucket_path)
+        replaced_bucket_file_path = state.processed_bucket_file_path;
 
     if (state.last_processed_path.has_value())
     {
@@ -1064,6 +1067,46 @@ void ObjectStorageQueueOrderedFileMetadata::preparePartitionProcessedMap(Partiti
     if (!hasPartitioningMode(partitioning_mode))
         return;
 
+    const bool is_hive = partitioning_mode == ObjectStorageQueuePartitioningMode::HIVE;
+    auto read_node = [&](const std::string & node_path, std::string & stored_path)
+    {
+        bool exists = false;
+        auto zk_retry = ObjectStorageQueueMetadata::getKeeperRetriesControl(log);
+        zk_retry.retryLoop([&]
+        {
+            auto zookeeper = ObjectStorageQueueMetadata::getZooKeeper(log, zookeeper_name);
+            exists = is_hive ? zookeeper->tryGet(node_path, stored_path) : zookeeper->exists(node_path);
+        });
+        return exists;
+    };
+
+    /// Before this commit replaces `stored_path` in a node that older versions used for its partition,
+    /// it is copied to the partition's own node, which may not exist yet.
+    auto keep_replaced_partition = [&](const std::string & node_path, const std::string & stored_path)
+    {
+        if (!is_hive || stored_path.empty() || isSameHivePartition(path, stored_path))
+            return;
+        const auto old_node_name = getOldPartitionNodeName(stored_path, partitioning_mode);
+        if (!old_node_name || zkutil::joinZooKeeperPath(processed_bucket_path, *old_node_name) != node_path)
+            return;
+        const auto own_node_path = zkutil::joinZooKeeperPath(processed_bucket_path, getHivePartNodeName(stored_path));
+        auto it = last_processed_file_per_partition.find(own_node_path);
+        if (it == last_processed_file_per_partition.end())
+        {
+            std::string own_stored_path;
+            const bool exists = read_node(own_node_path, own_stored_path);
+            if (exists && stored_path <= own_stored_path)
+                return;
+            it = last_processed_file_per_partition.emplace(
+                own_node_path, PartitionLastProcessedFileInfo({exists, std::move(own_stored_path)})).first;
+        }
+        if (it->second.file_path < stored_path)
+            it->second.file_path = stored_path;
+    };
+
+    if (auto bucket_file_path = std::exchange(replaced_bucket_file_path, std::nullopt))
+        keep_replaced_partition(processed_bucket_path, *bucket_file_path);
+
     /// In REGEX mode the regex might not match; skip partition tracking in that case.
     if (getPartitionNodeName(path, partitioning_mode, parser).empty())
     {
@@ -1075,23 +1118,15 @@ void ObjectStorageQueueOrderedFileMetadata::preparePartitionProcessedMap(Partiti
 
     auto add_node = [&](const std::string & node_path, bool is_old_node)
     {
-        auto it = last_processed_file_per_partition.find(node_path);
-        if (it == last_processed_file_per_partition.end())
+        if (!last_processed_file_per_partition.contains(node_path))
         {
-            auto zk_retry = ObjectStorageQueueMetadata::getKeeperRetriesControl(log);
-            zk_retry.retryLoop([&]
-            {
-                auto zookeeper = ObjectStorageQueueMetadata::getZooKeeper(log, zookeeper_name);
-                std::string stored_path;
-                bool processed_path_exists
-                    = is_old_node ? zookeeper->tryGet(node_path, stored_path) : zookeeper->exists(node_path);
-                it = last_processed_file_per_partition.emplace(
-                    node_path, PartitionLastProcessedFileInfo({processed_path_exists, std::move(stored_path)})).first;
-            });
+            std::string stored_path;
+            const bool exists = read_node(node_path, stored_path);
+            keep_replaced_partition(node_path, stored_path);
+            last_processed_file_per_partition.emplace(node_path, PartitionLastProcessedFileInfo({exists, std::move(stored_path)}));
         }
-        auto & last_processed_path = it->second.file_path;
-        if (partitioning_mode == ObjectStorageQueuePartitioningMode::HIVE && !last_processed_path.empty()
-            && !isSameHivePartition(path, last_processed_path))
+        auto & last_processed_path = last_processed_file_per_partition.at(node_path).file_path;
+        if (is_hive && !last_processed_path.empty() && !isSameHivePartition(path, last_processed_path))
         {
             /// A partition's own node holds only its files; an old node that a kept part may own is left to that part.
             if (!is_old_node)

@@ -96,6 +96,8 @@ public:
         std::string failure_message;
         /// Version of the bucket-level processed pointer node (`processed_bucket_path`).
         std::optional<int32_t> processed_bucket_version;
+        /// File stored in the bucket-level processed pointer node.
+        std::string processed_bucket_file_path;
     };
 
     /// Removes from `paths` the files that are already processed or failed.
@@ -123,6 +125,8 @@ private:
     const std::string processed_bucket_path;
     /// HIVE mode: the partition node older versions used, if its name changed.
     const std::optional<std::string> old_processed_node_path;
+    /// HIVE mode: the file that the commit of this file replaces in the bucket-level processed pointer node.
+    std::optional<std::string> replaced_bucket_file_path;
 
     std::pair<bool, FileStatus::State> setProcessingImpl() override;
 
