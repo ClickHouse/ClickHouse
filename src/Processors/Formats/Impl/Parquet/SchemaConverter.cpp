@@ -64,8 +64,6 @@ SchemaConverter::SchemaConverter(
         }
     }
 
-    /// Fails open for other producers on purpose: pyarrow, Spark and the rest encode a null group at
-    /// the group's own definition level, so a marker only ClickHouse writes must not exclude them.
     /// The older `ClickHouse v...` spelling needs no match: no writer that emitted it had OPTIONAL groups.
     if (std::string_view(file_metadata.created_by).starts_with("ClickHouse version "))
     {
@@ -915,9 +913,6 @@ bool SchemaConverter::processSubtreePrimitive(TraversalNode & node)
     primitive.name = node.name;
     primitive.levels = levels;
     primitive.output_nullable = output_nullable || (output_nullable_if_not_json && !typeid_cast<const DataTypeObject *>(inferred_type.get()));
-    /// Levels of the enclosing groups read as Nullable(Tuple(...)). Each gets a null map derived
-    /// from this leaf's definition levels, which wraps that group's ColumnTuple in
-    /// Reader::formOutputColumn.
     primitive.nullable_group_defs = nullable_group_defs;
     primitive.decoder = std::move(decoder);
     primitive.decoded_type = decoded_type;
@@ -1480,18 +1475,9 @@ void SchemaConverter::processSubtreeTuple(TraversalNode & node)
     /// The requested type may wrap the tuple in Nullable (e.g. `Nullable(Tuple(...))` is a legal
     /// type). Unwrap it, match elements against the inner Tuple, and restore the wrapper below.
     ///
-    /// Where the group's nulls come from, by repetition type:
-    ///  1. OPTIONAL: physically nullable struct. The group is NULL exactly where a definition level
-    ///     is below the group's own level, so any leaf below can produce the group null map. The
-    ///     leaves and the output are marked so the assembled ColumnTuple is wrapped in
-    ///     ColumnNullable using it (see OutputColumnInfo::nullable_group_def).
-    ///  2. REQUIRED, innermost enclosing level is a Nullable level: the group is defined exactly
-    ///     where that ancestor struct is, so reporting the tuple as NULL where the ancestor is NULL
-    ///     is the faithful answer. This is how a subcolumn of a nullable struct reads.
-    ///  3. REQUIRED with an array (or the root) as the innermost enclosing level, or REPEATED: always
-    ///     defined, so the Nullable is always-non-null and is restored by outer_type_hint (needs_cast).
-    /// processSubtree has already pushed the own level of an OPTIONAL group (case 1) and of a REPEATED
-    /// one (an array level), so levels.back() is the enclosing level only for a REQUIRED group.
+    /// Where its nulls come from: 1. REPEATED, or REQUIRED below an array or the root: never NULL, restored by outer_type_hint.
+    /// 2. OPTIONAL: NULL where a definition level is below the group's own, which processSubtree pushed as levels.back().
+    /// 3. REQUIRED inside a nullable struct (as a subcolumn of one reads): NULL where that struct is, at levels.back().
     const bool group_is_optional = node.element->repetition_type == parq::FieldRepetitionType::OPTIONAL;
     const UInt8 group_def = levels.back().def;
     bool nullable_group = false;
@@ -1510,11 +1496,9 @@ void SchemaConverter::processSubtreeTuple(TraversalNode & node)
             nullable_group = !levels.back().is_array;
         }
     }
-    /// Case 1 in schema inference mode (sample_block is null only there), where only the type is
+    /// Case 2 in schema inference mode (sample_block is null only there), where only the type is
     /// named: the read gets that type as its hint and re-derives nullable_group above. Excluded: a
     /// Map key_value tuple (DataTypeMap requires Tuple(keys, values)) and a Map key (never Nullable).
-    /// Case 2 is excluded too: a REQUIRED group is not nullable in the file, and its nullable
-    /// ancestor is reported through that ancestor's own inferred Nullable(Tuple(...)).
     const bool infer_nullable_group =
         !sample_block
         && !node.type_hint
@@ -1525,9 +1509,7 @@ void SchemaConverter::processSubtreeTuple(TraversalNode & node)
         && options.format.schema_inference_allow_nullable_tuple_type
         && !options.schema_inference_force_not_nullable;
 
-    /// Mark leaves recursed below as belonging to a nullable group. Def levels do not decrease while
-    /// descending, so an equal level means an enclosing group already tracks it (a REQUIRED group
-    /// directly inside an OPTIONAL one, case 2) and one map serves both.
+    /// An equal level means an enclosing group already tracks it (case 3 directly inside case 2): one map serves both.
     const bool track_group = nullable_group && (nullable_group_defs.empty() || nullable_group_defs.back() != group_def);
     if (track_group)
         nullable_group_defs.push_back(group_def);
@@ -1799,16 +1781,16 @@ void SchemaConverter::processSubtreeTuple(TraversalNode & node)
     else
     {
         output_type = make_intrusive<DataTypeTuple>(types, names);
-        /// The group null map is derived from a physical leaf's definition levels, so a group
+        /// The group null map is reconstructed from a physical leaf's definition levels, so a group
         /// with no leaf below it cannot be Nullable(Tuple(...)) and stays a plain Tuple.
         if (infer_nullable_group && primitive_start != primitive_columns.size())
             output_type = makeNullable(output_type);
     }
 
-    /// Nullable group (cases 1 and 2 above): the assembled ColumnTuple must be wrapped in
-    /// ColumnNullable using the group null map. Make input_type Nullable(Tuple(...)) so the outer
-    /// restore in processSubtree sees no type change (needs_cast stays off); the wrapping is done in
-    /// Reader::formOutputColumn keyed by OutputColumnInfo::nullable_group_def.
+    /// Nullable group (cases 2 and 3 above): the assembled ColumnTuple must be
+    /// wrapped in ColumnNullable using the group null map. Make input_type Nullable(Tuple(...)) so
+    /// the outer restore in processSubtree sees no type change (needs_cast stays off); the wrapping
+    /// is done in Reader::formOutputColumn keyed by OutputColumnInfo::nullable_group_def.
     /// Read a leaf for the group null map when no requested element is in the file or no element read rejects group NULLs.
     bool no_leaf_rejects_group_nulls = !nullable_group && tuple_type_hint;
     for (size_t i = primitive_start; i < primitive_columns.size() && no_leaf_rejects_group_nulls; ++i)
@@ -1834,10 +1816,6 @@ void SchemaConverter::processSubtreeTuple(TraversalNode & node)
     output.nullable_group_def = nullable_group ? group_def : 0;
     if (nullable_group)
     {
-        /// A leaf whose path under the group adds no definition level cannot represent an element
-        /// null, so a level below the group on it can only mean the group. Any other leaf is only as
-        /// trustworthy as the writer's encoding of the group's own level, so prefer a clean one; the
-        /// requested element order is the user's, so the first leaf is an arbitrary choice.
         output.nullable_group_source = primitive_start;
         bool source_is_clean = false;
         for (size_t i = primitive_start; i < primitive_columns.size(); ++i)
@@ -1850,11 +1828,6 @@ void SchemaConverter::processSubtreeTuple(TraversalNode & node)
             }
         }
 
-        /// Nothing can recover the group's null map from a file that recorded a null group as a
-        /// present group with a null element, and reading it as a present group would silently
-        /// replace the user's NULL with a tuple of element defaults, so refuse it. Throwing here is
-        /// safe: the converter publishes nothing until the whole traversal finishes, so the leaf
-        /// state built above is discarded with it.
         if (!source_is_clean && !nullable_group_levels_trusted)
             throw Exception(ErrorCodes::TYPE_MISMATCH,
                 "Requested type of column {} doesn't match parquet schema: parquet type is Tuple, requested type is {}. "
@@ -1866,9 +1839,6 @@ void SchemaConverter::processSubtreeTuple(TraversalNode & node)
 
 void SchemaConverter::planGroupNullMapDerivation()
 {
-    /// One map per output that wraps a group, on the leaf that supplies it. Two outputs can name the
-    /// same leaf and level (a REQUIRED group directly inside an OPTIONAL one shares its level), and
-    /// forming an output moves its map out, so each output needs an entry of its own.
     for (OutputColumnInfo & output : output_columns)
     {
         if (output.nullable_group_def == 0)
@@ -1881,9 +1851,6 @@ void SchemaConverter::planGroupNullMapDerivation()
     if (options.format.null_as_default)
         return;
 
-    /// Plus, per leaf read as non-Nullable, the group that tells the leaf's own nulls from its
-    /// enclosing group's: the innermost one, since definition levels increase inward. Inner groups'
-    /// outputs come first, so the first output to claim a leaf is the innermost group around it.
     for (OutputColumnInfo & output : output_columns)
     {
         if (output.nullable_group_def == 0)
@@ -1895,9 +1862,7 @@ void SchemaConverter::planGroupNullMapDerivation()
                 || primitive.nullable_group_defs.empty()
                 || primitive.nullable_group_defs.back() != output.nullable_group_def)
                 continue;
-            /// With an array between the group and the leaf, a NULL group produces no value in the
-            /// leaf at all, so the group's map is not aligned with the leaf's values and answers
-            /// nothing: every null the leaf sees there is the element's own.
+            /// Below an array a NULL group leaves no value in the leaf, so every null the leaf has there is the element's own.
             if (primitive.max_array_def > output.nullable_group_def)
                 continue;
             primitive.element_nulls_checked_by_group = true;
@@ -1956,8 +1921,7 @@ std::optional<size_t> SchemaConverter::addLevelsOnlyPrimitive(
     for (const auto & primitive : primitive_columns)
         read_column_idxs.insert(primitive.column_idx);
 
-    /// The cheapest leaf that can be decoded: of fixed width, without arrays of its own, not read for another column,
-    /// and for a group null map in a file whose levels are not trusted, one that adds no level under the group.
+    /// The cheapest leaf that can be decoded: of fixed width, without arrays of its own, not read for another column.
     std::optional<size_t> best;
     UInt8 best_cost = 0;
     PageDecoderInfo decoder;

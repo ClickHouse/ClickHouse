@@ -1920,13 +1920,7 @@ void Reader::prefilterAndInitRowGroups(const RowGroupSelection & row_group_selec
                 column.meta->meta_data.statistics.null_count == 0;
             column.need_null_map = is_nullable && !null_count_is_known_to_be_zero;
 
-            /// Same shortcut for the null maps of the enclosing Nullable(Tuple(...)) groups this leaf
-            /// derives, but it only applies while a NULL group shows up as a null in this leaf's own
-            /// values, i.e. while no array level sits below the outermost of them. With an array
-            /// below, a NULL group is an absent list element, which the writer need not count as a
-            /// null, so the statistics say nothing about the group and the levels must be walked.
-            /// The outermost of them is the one at the lowest level; the entries are one per consumer,
-            /// in no particular order.
+            /// Same for the group null maps, unless an array is under the outermost group: then null_count need not count a NULL group.
             const auto & group_defs = primitive_columns[column_idx].derive_group_defs;
             column.need_group_null_map = !group_defs.empty()
                 && (primitive_columns[column_idx].max_array_def > *std::min_element(group_defs.begin(), group_defs.end())
@@ -4292,9 +4286,6 @@ double Reader::estimateColumnMemoryBytesPerRow(const ColumnChunk & column, const
     if (column_info.levels.back().rep > 1)
         res += (column_info.levels.back().rep - 1) * 8. * static_cast<double>(column.meta->meta_data.num_values) / static_cast<double>(row_group.meta->num_rows);
 
-    /// One byte per instance of each Nullable(Tuple(...)) group this leaf derives a null map for.
-    /// A group below an array has one instance per element of it rather than one per row. The maps
-    /// are allocated under the same condition, so a leaf whose statistics ruled them out costs zero.
     if (column.need_group_null_map)
         for (UInt8 group_def : column_info.derive_group_defs)
             res += column_info.levels[group_def].rep == 0
@@ -4418,8 +4409,7 @@ void Reader::decodePrimitiveColumn(ColumnChunk & column, const PrimitiveColumnIn
     /// those reset handles. Only use this optimization when reading the whole column chunk
     /// sequentially (no offset index, i.e. data_pages is empty).
     ///
-    /// Also disabled whenever a null map is produced from the levels (need_null_map,
-    /// need_group_null_map): the filter-in-decoder path processes
+    /// Also disabled for nullable columns (need_null_map): the filter-in-decoder path processes
     /// ALL rows (passing + non-passing) through processDefLevelsForInnermostColumn, so the
     /// null_map ends up with entries for all rows rather than just filtered rows. Additionally,
     /// the decoder applies the filter at consecutive encoded-value indices, but with nulls the
@@ -4552,10 +4542,9 @@ void Reader::decodePrimitiveColumn(ColumnChunk & column, const PrimitiveColumnIn
     if (subchunk.null_map && !column_info.output_nullable && !options.format.null_as_default
         && !column_info.element_nulls_checked_by_group)
     {
-        /// No enclosing group can account for a null here (see
-        /// OutputColumnInfo::element_null_check_leaves), so each one is the element's own NULL going
-        /// into a non-Nullable column. null_map convention: 1 = NULL, 0 = NOT NULL.
         const auto & null_map = assert_cast<const ColumnUInt8 &>(*subchunk.null_map).getData();
+        /// null_map uses standard ClickHouse convention: 1 = NULL, 0 = NOT NULL.
+        /// Check if any values are null — those can't be inserted into a non-Nullable column.
         if (memchr(null_map.data(), 1, null_map.size()) != nullptr)
             throw Exception(ErrorCodes::CANNOT_INSERT_NULL_IN_ORDINARY_COLUMN, "Cannot convert NULL value to non-Nullable type for column {}", column_info.name);
         subchunk.null_map = nullptr;
@@ -4564,7 +4553,6 @@ void Reader::decodePrimitiveColumn(ColumnChunk & column, const PrimitiveColumnIn
     if (subchunk.null_map && !coalesced_runs)
     {
         const auto & null_map = assert_cast<const ColumnUInt8 &>(*subchunk.null_map).getData();
-        /// Fill defaults at null rows so the column reaches full size.
         subchunk.column->expand(null_map, /*inverted*/ true);
     }
 
@@ -5163,16 +5151,8 @@ static void processDefLevelsForInnermostColumn(
     out_num_encoded_values = num_encoded_values;
 }
 
-/// Produces the null map of a Tuple group read as Nullable(Tuple(...)), i.e. one entry per instance
-/// of that group rather than per value of the leaf these levels belong to.
-///
-/// The group is at `group_def`, so it is NULL exactly where `def[i] < group_def`; that is a different
-/// threshold from the leaf's own null map at max_def, which is why one leaf answers both questions.
-/// Two kinds of value produce no entry:
-///  * `def[i] < ancestor_array_def`: the innermost array above the group is empty or absent, so the
-///    group has no instance here.
-///  * `rep[i] > group_rep`: a continuation of an array nested below the group, i.e. another value of
-///    the group instance already emitted.
+/// Null map of a group read as Nullable(Tuple(...)), one entry per group instance: NULL where `def[i] < group_def`. No entry where
+/// `def[i] < ancestor_array_def` (the array above is empty or NULL) or `rep[i] > group_rep` (a later value of the same instance).
 static void processDefLevelsForNullableGroup(
     size_t num_values, const UInt8 * def, const UInt8 * rep, UInt8 group_def, UInt8 group_rep,
     UInt8 ancestor_array_def, ColumnUInt8::Container & out_null_map)
@@ -5385,9 +5365,6 @@ void Reader::readRowsInPage(size_t end_row_idx, ColumnSubchunk & subchunk, Colum
 #undef X
     }
 
-    /// Null map of each enclosing Nullable(Tuple(...)) group this leaf derives. `page.def` is
-    /// empty only when max_def is 0 and a tracked group sits above 0, so the maps are either
-    /// populated for the whole column chunk or (statistics ruled them out) never allocated.
     for (size_t i = 0; i < subchunk.group_null_maps.size() && !page.def.empty(); ++i)
     {
         const UInt8 group_def = column_info.derive_group_defs[i];
@@ -5502,10 +5479,8 @@ void Reader::checkElementNullsUnderNullableGroup(
     {
         const ColumnSubchunk & subchunk = row_subgroup.columns.at(primitive_idx);
         if (!subchunk.null_map)
-            continue; // no null was decoded for this leaf
+            continue;
         const auto & null_map = assert_cast<const ColumnUInt8 &>(*subchunk.null_map).getData();
-        /// One entry per instance of the group in both maps, since no array sits between the group
-        /// and the leaf; without assertions, reject the null rather than read out of bounds.
         chassert(null_map.size() == group_nulls.size());
         for (size_t i = 0; i < null_map.size(); ++i)
             if (null_map[i] && (i >= group_nulls.size() || !group_nulls[i]))
@@ -5552,10 +5527,7 @@ MutableColumnPtr Reader::formOutputColumn(RowSubgroup & row_subgroup, size_t out
         && *output_info.idx_in_output_block < row_subgroup.block_missing_values.getNumColumns())
         row_subgroup.block_missing_values.setBits(*output_info.idx_in_output_block, num_rows);
 
-    /// Nullable group read as Nullable(Tuple(...)). input_type is Nullable(Tuple), but we assemble
-    /// the inner ColumnTuple from the leaves and then wrap it in ColumnNullable using the group's
-    /// null map, derived from the definition levels of the one leaf designated to supply it (see
-    /// OutputColumnInfo::nullable_group_source). Dispatch on the unwrapped type.
+    /// Taken before the elements are formed: checking them reads the leaves' null maps, which forming them consumes.
     MutableColumnPtr nullable_group_null_map;
     if (output_info.nullable_group_def != 0)
     {
@@ -5566,7 +5538,6 @@ MutableColumnPtr Reader::formOutputColumn(RowSubgroup & row_subgroup, size_t out
             nullable_group_null_map = std::move(source.group_null_maps[output_info.nullable_group_map_idx]);
         }
         else
-            /// need_group_null_map was false: the statistics proved no instance of this group is null.
             nullable_group_null_map = ColumnUInt8::create(num_rows, UInt8(0));
 
         checkElementNullsUnderNullableGroup(row_subgroup, output_info, *nullable_group_null_map);
@@ -5648,7 +5619,6 @@ MutableColumnPtr Reader::formOutputColumn(RowSubgroup & row_subgroup, size_t out
 
     if (output_info.nullable_group_def != 0)
     {
-        /// Wrap the assembled ColumnTuple in ColumnNullable using the derived group null map.
         chassert(nullable_group_null_map->size() == res->size());
         res = ColumnNullable::create(std::move(res), std::move(nullable_group_null_map));
     }

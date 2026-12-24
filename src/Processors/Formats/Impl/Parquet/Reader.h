@@ -161,18 +161,10 @@ struct Reader
         DataTypePtr decoded_type; // what decoder outputs, not Nullable
         DataTypePtr output_type; // maybe Nullable
         bool output_nullable = false;
-        /// Definition levels of the enclosing Tuple groups that are read as Nullable(Tuple(...)),
-        /// outermost first. A group is NULL exactly where `def[i] < group_def`, a different threshold
-        /// from this leaf's own null map at max_def, so one leaf's levels answer both questions.
-        /// See OutputColumnInfo::nullable_group_def.
+        /// Definition levels of the enclosing groups read as Nullable(Tuple(...)), outermost first.
         VectorWithMemoryTracking<UInt8> nullable_group_defs;
-        /// Levels of the groups whose null maps this leaf derives, one per consumer (an output's
-        /// nullable_group_map_idx below), so entries may repeat.
-        /// ColumnSubchunk::group_null_maps is parallel to this.
+        /// Levels of the group null maps this leaf derives, one per consuming output, so entries may repeat.
         VectorWithMemoryTracking<UInt8> derive_group_defs;
-        /// Whether an enclosing group tells apart the nulls of this leaf that are the group's from
-        /// the ones the element itself carries (OutputColumnInfo::element_null_check_leaves). If not,
-        /// a null in this leaf is rejected as soon as it is decoded.
         bool element_nulls_checked_by_group = false;
         /// TODO [parquet]: Consider also adding output_low_cardinality to allow producing LowCardinality
         ///       column directly from parquet dictionary+indices. This is not straightforward
@@ -264,27 +256,11 @@ struct Reader
         bool report_as_missing = false;
         bool needs_cast = false; // if output_type is different from input_type
 
-        /// If nonzero, the assembled column (a ColumnTuple) is wrapped in ColumnNullable using the
-        /// null map derived at this definition level, which reads a physically nullable parquet
-        /// struct (OPTIONAL group) as Nullable(Tuple(...)). The value identifies the group among the
-        /// nullable groups enclosing its leaves, so nesting works at any depth. Zero is never a
-        /// nullable group's level: the root level is level 0 and is always defined.
-        /// `needs_cast` (if any) is applied after wrapping.
+        /// If nonzero, the ColumnTuple is wrapped in ColumnNullable with the null map at this definition level (0 is always defined).
         UInt8 nullable_group_def = 0;
-        /// Index in primitive_columns of the leaf that supplies the above null map. Preference goes
-        /// to a leaf whose path under the group adds no definition level, i.e. whose max_def equals
-        /// nullable_group_def: for such a leaf a level below the group can only mean the group
-        /// itself, whereas a leaf with a nullable or repeated path under the group needs the writer
-        /// to have encoded the group's own level correctly. Element order in the requested type is
-        /// the user's, so the first leaf is not a sound choice.
         size_t nullable_group_source = 0;
-        /// Index in that leaf's derive_group_defs, hence in ColumnSubchunk::group_null_maps, of this
-        /// group's map. One entry per consumer: forming the output moves the map out.
         size_t nullable_group_map_idx = 0;
-        /// Leaves inside this group read as non-Nullable, whose nulls this group's null map tells
-        /// apart: a null where the group is NULL is the group's, any other is the element's own and
-        /// cannot go into a non-Nullable column. Checked here, not on the leaf, because the map comes
-        /// from nullable_group_source, whose levels may disagree with the leaf that saw the null.
+        /// Non-Nullable leaves in this group: a null where the group is not NULL is the element's own and is rejected.
         VectorWithMemoryTracking<size_t> element_null_check_leaves;
 
         /// If type is Array, this is the repetition level of that array.
@@ -464,10 +440,7 @@ struct Reader
 
         MutableColumnPtr null_map;
 
-        /// Null maps of the enclosing Tuple groups read as Nullable(Tuple(...)) that this leaf
-        /// derives, parallel to PrimitiveColumnInfo::derive_group_defs. Each holds one entry per
-        /// instance of its group, so it is independent of `null_map` (which answers the leaf's own
-        /// nullness) and survives the leaf being materialized as Nullable(...).
+        /// Null maps of the groups in PrimitiveColumnInfo::derive_group_defs, one entry per group instance.
         MutableColumns group_null_maps;
 
         /// If set, `column` is a `ColumnUInt32` of indexes into these values.
@@ -1012,8 +985,6 @@ struct Reader
     /// e.g. because of `LIMIT`. Called when the reading is finished or abandoned.
     void withdrawColumnsCacheWrites();
 
-    /// Throws CANNOT_INSERT_NULL_IN_ORDINARY_COLUMN for a null that `group_null_map` does not
-    /// attribute to the group being NULL (see OutputColumnInfo::element_null_check_leaves).
     void checkElementNullsUnderNullableGroup(
         const RowSubgroup & row_subgroup, const OutputColumnInfo & output_info, const IColumn & group_null_map) const;
 

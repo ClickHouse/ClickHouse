@@ -53,18 +53,10 @@ struct SchemaConverter
     /// Actual recursion depth of processSubtree. Tracked unconditionally because the def-level
     /// counter only advances for OPTIONAL/REPEATED nodes, so REQUIRED-group nesting would bypass it.
     size_t recursion_depth = 0;
-    /// Definition levels of the Tuple groups currently being recursed into that are read as
-    /// Nullable(Tuple(...)), outermost first. Copied onto every leaf below
-    /// (PrimitiveColumnInfo::nullable_group_defs), which is what lets the reader derive one null map
-    /// per group from that leaf's definition levels.
     VectorWithMemoryTracking<UInt8> nullable_group_defs;
 
-    /// Whether a null Nullable(Tuple(...)) group in this file can be trusted to be encoded at the
-    /// group's own definition level. True for any producer other than ClickHouse, and for ClickHouse
-    /// files carrying the `clickhouse.nullable_group_def_levels` key. False for older ClickHouse
-    /// files, whose leaves with a nullable or repeated path under the group recorded a null group as
-    /// a present group with a null element; such a group is only readable through a leaf whose path
-    /// under it adds no definition level, and is refused when none is read.
+    /// False for a ClickHouse file without `clickhouse.nullable_group_def_levels`: older versions wrote a NULL group as a present
+    /// group with a NULL element on leaves with a nullable or repeated path under it. Other writers encode the group's own level.
     bool nullable_group_levels_trusted = true;
     /// >0 while recursing a requested group whose null map may have to be read from one of its leaves.
     size_t group_null_map_leaves_depth = 0;
@@ -318,8 +310,6 @@ private:
     void processSubtreeTuple(TraversalNode & node);
     bool processSubtreeDynamic(TraversalNode & node);
 
-    /// Fills PrimitiveColumnInfo::derive_group_defs once the whole traversal is done and every
-    /// group's null-map source leaf is known.
     void planGroupNullMapDerivation();
 
     /// The sizes of an array are stored only in the leaves under it. Adds a primitive column with

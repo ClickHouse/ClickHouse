@@ -119,8 +119,7 @@ void updateRepDefLevelsAndFilterColumnForNullable(ColumnChunkWriteState & s, Nul
         return;
     }
 
-    /// General case: something below this Nullable already added a definition level, which is what
-    /// Nullable(Tuple(...)) with a nullable, array or map element looks like.
+    /// General case: something below this Nullable already added a definition level, e.g. Nullable(Tuple) with a Nullable element.
 
     IColumn::Filter filter;
     size_t row_idx = static_cast<size_t>(-1);
@@ -134,9 +133,7 @@ void updateRepDefLevelsAndFilterColumnForNullable(ColumnChunkWriteState & s, Nul
 
         if (null_map[row_idx])
         {
-            /// A null occupies exactly one entry at the enclosing level: everything below this
-            /// Nullable is absent, so the row's entries collapse into that one. Levels are built
-            /// bottom-up, so the enclosing level is 0 here and every ancestor increments it later.
+            /// A null is one entry with nothing below it, so the row's entries collapse into one; ancestors later increment this 0.
             if (!row_start)
                 continue;
             s.def[out] = 0;
