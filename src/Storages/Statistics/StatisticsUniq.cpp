@@ -11,13 +11,24 @@
 namespace DB
 {
 
+namespace ErrorCodes
+{
+    extern const int LOGICAL_ERROR;
+}
+
 StatisticsUniq::StatisticsUniq(const SingleStatisticsDescription & description, const DataTypePtr & data_type)
     : IStatistics(description)
 {
-    arena = std::make_unique<Arena>();
     AggregateFunctionProperties properties;
     collector = AggregateFunctionFactory::instance().get("uniq", NullsAction::IGNORE_NULLS, {data_type}, Array(), properties);
-    data = arena->alignedAlloc(collector->sizeOfData(), collector->alignOfData());
+    if (collector->allocatesMemoryInArena())
+        throw Exception(
+            ErrorCodes::LOGICAL_ERROR,
+            "Aggregate function {} for {} statistics allocates memory in arena",
+            collector->getName(), "uniq");
+
+    state.reset(collector->sizeOfData(), collector->alignOfData());
+    data = state.data();
     collector->create(data);
 }
 
@@ -53,19 +64,19 @@ void StatisticsUniq::build(const ColumnPtr & column)
 void StatisticsUniq::merge(const StatisticsPtr & other_stats)
 {
     const StatisticsUniq * other = typeid_cast<const StatisticsUniq *>(other_stats.get());
-    collector->merge(data, other->data, arena.get());
+    collector->merge(data, other->data, nullptr);
 }
 
 size_t StatisticsUniq::allocatedBytes() const
 {
-    /// The aggregate function state keeps its hash table or HyperLogLog counters on the heap, outside of the arena,
+    /// The aggregate function state keeps its hash table or HyperLogLog counters on the heap,
     /// and there is no interface to get their size. A hash table is kept between a quarter and a half full, so its
     /// buffer is up to four times larger than the serialized elements; the HyperLogLog counters take about as much
     /// memory as their serialized form. Take the upper bound, so the cache does not grow over its limit.
     NullWriteBuffer serialized;
     collector->serialize(data, serialized);
     serialized.finalize();
-    return sizeof(*this) + sizeof(Arena) + arena->allocatedBytes() + 4 * serialized.count();
+    return sizeof(*this) + collector->sizeOfData() + 4 * serialized.count();
 }
 
 bool StatisticsUniq::isCompatibleWith(const IStatistics & other) const
