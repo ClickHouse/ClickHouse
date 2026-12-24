@@ -3,7 +3,7 @@
 
 DROP TABLE IF EXISTS t_proj_mask;
 CREATE TABLE t_proj_mask (k UInt64, v UInt64, s String, PROJECTION p (SELECT * ORDER BY v))
-ENGINE = MergeTree ORDER BY k SETTINGS lightweight_mutation_projection_mode = 'rebuild';
+ENGINE = MergeTree ORDER BY k SETTINGS lightweight_mutation_projection_mode = 'rebuild', index_granularity = 8;
 INSERT INTO t_proj_mask SELECT number, number % 10, 'a' FROM numbers(1000);
 
 -- Hold the mutations so that both are applied to the part in one batch.
