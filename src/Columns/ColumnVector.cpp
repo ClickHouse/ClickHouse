@@ -429,7 +429,8 @@ void ColumnVector<T>::getPermutation(IColumn::PermutationSortDirection direction
                 index = findExtremeMaxIndex(data.data(), 0, data.size());
             if (index)
             {
-                res.data()[0] = *index;
+                /// Swap rather than overwrite, so that `res` stays a permutation.
+                std::swap(res.data()[0], res.data()[*index]);
                 return;
             }
         }
