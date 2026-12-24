@@ -1287,6 +1287,18 @@ void throwIfEngineIsUnknownAndNotGranted(
 namespace
 {
 
+/// The table and, if it is an `Alias`, all tables behind it. A table of an `Overlay` database is an `Alias` too.
+/// The default is computed without the user, so a target that the user cannot see is found as well.
+std::vector<StorageID> getTablesBehindName(const String & database, const String & table, const ContextPtr & context)
+{
+    std::vector<StorageID> tables{{database, table}};
+    const auto storage = database.empty() ? nullptr : DatabaseCatalog::instance().tryGetTable(tables.front(), context->getGlobalContext());
+    if (const auto * alias = storage ? storage->as<StorageAlias>() : nullptr)
+        for (const auto & [target_database, target_table] : alias->getTargetChain())
+            tables.emplace_back(target_database, target_table);
+    return tables;
+}
+
 /// The columns of an existing table that `IN` reads, or that `joinGet` reads when its arguments are passed.
 /// Empty if they are not known, for example for a table that does not exist.
 Names getColumnsOfTableInExpression(const String & database, const String & table, const ASTs * join_get_arguments, const ContextPtr & context)
@@ -1314,18 +1326,21 @@ Names getColumnsOfTableInExpression(const String & database, const String & tabl
 /// A table is read in full when a default is computed, so a row policy of the user would not be applied.
 void checkNoRowPolicyForTableInExpression(const String & database, const String & table, const ContextPtr & context)
 {
-    const auto row_policy_filter = context->getRowPolicyFilter(database, table, RowPolicyFilterType::SELECT_FILTER);
-    if (row_policy_filter && !row_policy_filter->isAlwaysTrue())
-        throw Exception(ErrorCodes::ACCESS_DENIED,
-            "Cannot read table {}.{} in the default expression of a column, because a row policy is applied on it",
-            backQuoteIfNeed(database), backQuoteIfNeed(table));
+    for (const auto & table_id : getTablesBehindName(database, table, context))
+    {
+        const auto row_policy_filter = context->getRowPolicyFilter(table_id.database_name, table_id.table_name, RowPolicyFilterType::SELECT_FILTER);
+        if (row_policy_filter && !row_policy_filter->isAlwaysTrue())
+            throw Exception(ErrorCodes::ACCESS_DENIED,
+                "Cannot read table {}.{} in the default expression of a column, because a row policy is applied on it or on the table that it points to",
+                backQuoteIfNeed(database), backQuoteIfNeed(table));
+    }
 }
 
 void checkNoRowPolicyForAnyTable(const ContextPtr & context)
 {
     if (context->hasRestrictingRowPolicyFilter(RowPolicyFilterType::SELECT_FILTER))
         throw Exception(ErrorCodes::ACCESS_DENIED,
-            "Cannot read a table whose name is not a string literal in the default expression of a column, because a row policy is applied to the user");
+            "Cannot read a table that is not known in advance in the default expression of a column, because a row policy is applied to the user");
 }
 
 void checkAccessForTableInExpression(const String & database, const String & table, const ASTs * join_get_arguments, const ContextPtr & context)
@@ -1340,10 +1355,18 @@ void checkAccessForTableInExpression(const String & database, const String & tab
         return;
     }
 
-    /// The error names only the table, so that it does not reveal the columns of a table that the user cannot see.
-    const auto columns = getColumnsOfTableInExpression(database, table, join_get_arguments, context);
-    if (columns.empty() || !context->getAccess()->isGranted(AccessType::SELECT, database, table, columns))
-        context->checkAccess(AccessType::SELECT, database, table);
+    const auto tables = getTablesBehindName(database, table, context);
+    const auto columns = getColumnsOfTableInExpression(tables.back().database_name, tables.back().table_name, join_get_arguments, context);
+    for (const auto & table_id : tables)
+    {
+        if (!columns.empty() && context->getAccess()->isGranted(AccessType::SELECT, table_id.database_name, table_id.table_name, columns))
+            continue;
+        /// The errors do not reveal the columns or the target of a table that the user cannot see.
+        if (table_id == tables.front())
+            context->checkAccess(AccessType::SELECT, database, table);
+        else if (!context->getAccess()->isGranted(AccessType::SELECT, table_id.database_name, table_id.table_name))
+            throw Exception(ErrorCodes::ACCESS_DENIED, "Not enough privileges to read the table that {} points to", tables.front().getNameForLogs());
+    }
 
     checkNoRowPolicyForTableInExpression(database, table, context);
 }
@@ -1364,9 +1387,9 @@ void checkAccessForHasColumnInTable(const ASTs & arguments, const ContextPtr & c
     context->checkAccess(AccessType::SHOW_COLUMNS, table_id);
 
     /// An `Alias` reports the columns of its target, so seeing them takes the privilege on the target.
-    const auto storage = DatabaseCatalog::instance().tryGetTable(table_id, context);
-    if (const auto * alias = storage ? storage->as<StorageAlias>() : nullptr; alias && !alias->isTargetTableGranted(context, AccessType::SHOW_COLUMNS, {}))
-        throw Exception(ErrorCodes::ACCESS_DENIED, "Not enough privileges to check metadata exposed by {}", table_id.getNameForLogs());
+    for (const auto & target_id : getTablesBehindName(table_id.database_name, table_id.table_name, context))
+        if (!context->getAccess()->isGranted(AccessType::SHOW_COLUMNS, target_id.database_name, target_id.table_name))
+            throw Exception(ErrorCodes::ACCESS_DENIED, "Not enough privileges to check metadata exposed by {}", table_id.getNameForLogs());
 }
 
 bool hasIdentifiers(const ASTPtr & ast)
@@ -1546,6 +1569,7 @@ void checkAccessForUnknownFunction(const String & name, const ContextPtr & conte
         context->checkAccess(AccessType::dictGet);
         context->checkAccess(AccessType::SELECT);
         context->checkAccess(AccessType::SHOW_COLUMNS);
+        checkNoRowPolicyForAnyTable(context);
 
         for (const auto & existing_name : FunctionFactory::instance().getAllRegisteredNames())
         {

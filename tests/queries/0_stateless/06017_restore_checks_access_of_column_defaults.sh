@@ -35,6 +35,8 @@ CREATE TABLE $db.t_has_column (id UInt64, v UInt8 DEFAULT hasColumnInTable(curre
 CREATE TABLE $db.t_unqualified (id UInt64, v String DEFAULT joinGet('j', 'value', id)) ENGINE = MergeTree ORDER BY id;
 CREATE TABLE $db.ids (id UInt64) ENGINE = Set;
 CREATE TABLE $db.t_in (id UInt64, v UInt8 DEFAULT id IN $db.ids) ENGINE = MergeTree ORDER BY id;
+CREATE TABLE $db.ids_alias ENGINE = Alias('$db', 'ids');
+CREATE TABLE $db.t_in_alias (id UInt64, v UInt8 DEFAULT id IN $db.ids_alias) ENGINE = MergeTree ORDER BY id;
 CREATE TABLE $db.ids_mt (id UInt64, m UInt64 MATERIALIZED id + 1) ENGINE = MergeTree ORDER BY id;
 CREATE TABLE $db.t_in_mt (id UInt64, v UInt8 DEFAULT id IN $db.ids_mt) ENGINE = MergeTree ORDER BY id;
 CREATE TABLE $db.t_in_column (id UInt64, n Nested(v UInt64), v UInt8 DEFAULT id IN n.v) ENGINE = MergeTree ORDER BY id;
@@ -56,7 +58,7 @@ CREATE TABLE $db.t_macro_udf (x UInt64, y Array(String) DEFAULT arrayMap($udf, [
 CREATE TABLE $db.t_macro_compose (x UInt64, y Array(String) DEFAULT if(length(arrayMap(getMacro -> 1, [1])) = 1, arrayMap((a -> 'test') | getMacro, [x]), [])) ENGINE = MergeTree ORDER BY x;
 CREATE TABLE $db.t_macro (x UInt64, y String DEFAULT getMacro('test')) ENGINE = MergeTree ORDER BY x;
 CREATE TABLE $db.t_macro_public (x UInt64, y String DEFAULT getMacro('replica')) ENGINE = MergeTree ORDER BY x;
-BACKUP TABLE $db.t_join_alias, TABLE $db.t_lambda_builtin, TABLE $db.t_lambda_hidden, TABLE $db.t_centroids_alias, TABLE $db.t_lambda_nested, TABLE $db.t_by_name, TABLE $db.t_macro_udf, TABLE $db.t_macro_compose, TABLE $db.t_lambda, TABLE $db.t_centroids, TABLE $db.t_macro, TABLE $db.t_macro_public, TABLE $db.t_dict, TABLE $db.t_dict_identifier, TABLE $db.t_dict_existing, TABLE $db.t_time_series, TABLE $db.t_compose, TABLE $db.t_join, TABLE $db.t_unqualified, TABLE $db.t_in, TABLE $db.t_in_mt, TABLE $db.t_in_column, TABLE $db.t_bayes, TABLE $db.t_ai, TABLE $db.t_join_folded, TABLE $db.t_has_column, TABLE $db.t_plain TO $backup FORMAT Null;
+BACKUP TABLE $db.t_join_alias, TABLE $db.t_lambda_builtin, TABLE $db.t_lambda_hidden, TABLE $db.t_centroids_alias, TABLE $db.t_lambda_nested, TABLE $db.t_by_name, TABLE $db.t_macro_udf, TABLE $db.t_macro_compose, TABLE $db.t_lambda, TABLE $db.t_centroids, TABLE $db.t_macro, TABLE $db.t_macro_public, TABLE $db.t_dict, TABLE $db.t_dict_identifier, TABLE $db.t_dict_existing, TABLE $db.t_time_series, TABLE $db.t_compose, TABLE $db.t_join, TABLE $db.t_unqualified, TABLE $db.t_in, TABLE $db.t_in_alias, TABLE $db.t_in_mt, TABLE $db.t_in_column, TABLE $db.t_bayes, TABLE $db.t_ai, TABLE $db.t_join_folded, TABLE $db.t_has_column, TABLE $db.t_plain TO $backup FORMAT Null;
 CREATE USER $user;
 GRANT CREATE TABLE, SHOW TABLES, SHOW COLUMNS, INSERT ON $db.* TO $user;
 GRANT TABLE ENGINE ON * TO $user;
@@ -126,6 +128,15 @@ ${CLICKHOUSE_CLIENT} -q "GRANT SELECT(value) ON $db.j TO $user"
 ${CLICKHOUSE_CLIENT} -q "GRANT SELECT(id) ON $db.ids TO $user"
 restore t_join join_2
 restore t_in in_2
+# The target of an `Alias` is read too.
+${CLICKHOUSE_CLIENT} -q "REVOKE SELECT ON $db.ids FROM $user"
+${CLICKHOUSE_CLIENT} -q "GRANT SELECT(id) ON $db.ids_alias TO $user"
+restore t_in_alias in_alias_2
+${CLICKHOUSE_CLIENT} -q "GRANT SELECT(id) ON $db.ids TO $user"
+restore t_in_alias in_alias_2
+${CLICKHOUSE_CLIENT} -q "CREATE ROW POLICY $policy ON $db.ids USING id = 0 TO $user"
+restore t_in_alias in_alias_3
+${CLICKHOUSE_CLIENT} -q "DROP ROW POLICY $policy ON $db.ids"
 # `IN` does not read the materialized columns of a table that is not a `Set`.
 ${CLICKHOUSE_CLIENT} -q "GRANT SELECT(id) ON $db.ids_mt TO $user"
 restore t_in_mt in_mt_2
@@ -240,5 +251,23 @@ restore_edited restored_subquery
 
 edit_default 'functionCreatedLater(x)'
 restore_edited restored_limited --users_config="${dir}/limited.xml"
+# It can also read a table without its row policy.
+$CLICKHOUSE_LOCAL -q "CREATE TABLE other (id UInt64) ENGINE = MergeTree ORDER BY id; CREATE ROW POLICY policy ON other USING id = 0 TO default" "${local_args[@]}"
+restore_edited restored_policy
+$CLICKHOUSE_LOCAL -q "DROP ROW POLICY policy ON other" "${local_args[@]}"
 restore_edited restored_all
 $CLICKHOUSE_LOCAL -q "SELECT x FROM restored_all" "${local_args[@]}"
+
+# A table of an `Overlay` database is an alias of a table that can be hidden from the user.
+echo "--- overlay"
+sed 's/dictGet, SELECT, SHOW COLUMNS ON \*\.\*/SELECT, SHOW COLUMNS ON overlay.*/' "${dir}/limited.xml" > "${dir}/overlay.xml"
+$CLICKHOUSE_LOCAL -q "
+    CREATE DATABASE hidden;
+    CREATE TABLE hidden.ids (id UInt64) ENGINE = Set;
+    CREATE DATABASE overlay ENGINE = Overlay('hidden');
+    " "${local_args[@]}"
+edit_default 'x IN (overlay.ids)'
+restore_edited restored_overlay --users_config="${dir}/overlay.xml"
+edit_default "hasColumnInTable('overlay', 'ids', 'id')"
+restore_edited restored_overlay --users_config="${dir}/overlay.xml"
+restore_edited restored_overlay_all
