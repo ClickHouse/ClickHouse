@@ -1,7 +1,6 @@
 ---
 sidebarTitle: 'Timescale'
 description: 'Set up Postgres with the TimescaleDB extension as a source for ClickPipes'
-slug: /integrations/clickpipes/postgres/source/timescale
 title: 'Postgres with TimescaleDB source setup guide'
 keywords: ['TimescaleDB']
 doc_type: 'guide'
@@ -10,7 +9,7 @@ integration:
   - category: 'clickpipes'
 ---
 
-import BetaBadge from "/snippets/components/BetaBadge/BetaBadge.jsx";
+import { BetaBadge } from "/snippets/components/BetaBadge/BetaBadge.jsx";
 
 <BetaBadge/>
 
@@ -106,6 +105,6 @@ After these steps, you should be able to proceed with [creating a ClickPipe](/in
 
 ## Configure network access {#configure-network-access}
 
-If you want to restrict traffic to your Timescale instance, please allowlist the [documented static NAT IPs](/integrations/clickpipes/home#list-of-static-ips).
+If you want to restrict traffic to your Timescale instance, please allowlist the [documented static NAT IPs](/integrations/clickpipes/networking/static-ips).
 Instructions to do this will vary across providers, please consult the sidebar if your provider is listed or raise a 
 ticket with them.

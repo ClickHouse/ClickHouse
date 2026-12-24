@@ -11,7 +11,7 @@ Uma estrutura de dados aninhada é como uma tabela dentro de uma célula. Os par
 <Tip>
   **Evite usar pontos em nomes de colunas**
 
-  Nomes de colunas que contêm pontos, colunas que compartilham o mesmo prefixo com ponto e colunas do tipo `Array` podem ser interpretados como parte de uma estrutura Nested achatada quando `flatten_nested = 1` (o padrão). Isso pode causar validação inesperada do tamanho dos arrays durante inserts e restrições de renomeação.
+  Nomes de colunas que contêm pontos, colunas que compartilham o mesmo prefixo com ponto e colunas do tipo `Array` podem ser interpretados como parte de uma estrutura Nested achatada, independentemente do valor da configuração `flatten_nested`. Isso pode causar validação inesperada do comprimento dos arrays durante inserts e restrições de renomeação. Em tabelas `MergeTree`, a única forma de desabilitar essa interpretação é criar a tabela com a configuração `share_nested_offsets = 0`.
 
   Evite usar pontos em nomes de colunas, se possível.
   Use sublinhados (`_`) ou outro separador em vez de pontos nos nomes das colunas, a menos que você realmente precise da semântica de `Nested`.
@@ -57,7 +57,7 @@ VALUES
 A instrução DDL `CREATE TABLE` acima declara a estrutura de dados aninhada `Goals`, que contém dados sobre conversões, ou metas alcançadas.
 Cada linha na tabela &#39;visits&#39; corresponde a zero ou mais conversões.
 
-Quando a configuração [`flatten_nested`](/pt-BR/reference/settings/session-settings#flatten_nested) é definida como `0` (`flatten_nested=1` por padrão), níveis arbitrários de aninhamento são suportados.
+Quando a configuração [`flatten_nested`](/pt-BR/reference/settings/session-settings/other#flatten_nested) é definida como `0` (`flatten_nested=1` por padrão), níveis arbitrários de aninhamento são suportados.
 
 Na maioria dos casos, ao trabalhar com uma estrutura de dados aninhada, suas colunas são especificadas com nomes de colunas separados por ponto.
 Essas colunas formam um array de tipos correspondentes.
@@ -105,9 +105,7 @@ LIMIT 10
   É mais fácil pensar em uma estrutura de dados aninhada como um conjunto de vários arrays de colunas com o mesmo comprimento.
 </Tip>
 
-<div id="filtering-nested-columns-in-where">
-  ### Filtrando colunas Nested em WHERE
-</div>
+### Filtrando colunas Nested em WHERE {#filtering-nested-columns-in-where}
 
 Como cada coluna de uma estrutura `Nested` é armazenada como um `Array`, referenciá-la em uma cláusula `WHERE` retorna o array inteiro para cada linha, e não um elemento individual. Não é possível comparar diretamente uma coluna aninhada com um valor escalar, portanto você deve usar [funções de array](/pt-BR/reference/functions/regular-functions/array-functions).
 
@@ -199,9 +197,7 @@ LIMIT 10
 
 Você não pode executar `SELECT` em uma estrutura de dados aninhada inteira. Só é possível listar explicitamente as colunas individuais que fazem parte dela.
 
-<div id="inserting-data">
-  ### Inserção de dados
-</div>
+### Inserção de dados {#inserting-data}
 
 Para uma consulta `INSERT`, você deve passar separadamente todos os arrays das colunas componentes de uma estrutura de dados aninhada (como se fossem arrays de colunas individuais). Durante a inserção, o sistema verifica se eles têm o mesmo tamanho.
 
@@ -237,9 +233,7 @@ VALUES
 
 Para uma consulta `DESCRIBE`, as colunas em uma estrutura de dados aninhada são listadas separadamente da mesma forma.
 
-<div id="alter-limitations">
-  ### Limitações do ALTER
-</div>
+### Limitações do ALTER {#alter-limitations}
 
 As consultas `ALTER` em estruturas de dados aninhadas têm as seguintes limitações:
 
