@@ -28,6 +28,12 @@ CRASH_CONSEQUENCE_RESULT_NAMES = frozenset(
     }
 )
 
+# Results of the data-loss detectors in `check_logs_for_critical_errors` (stress_tests.lib).
+DATA_LOSS_RESULT_PREFIXES = (
+    "S3_ERROR No such key thrown",
+    "Lost forever for SharedMergeTree",
+)
+
 # Written by `kill_server` (stress_tests.lib). Its kill leaves no `<Fatal>` record, but the killed server
 # may have hung while reporting a failure that only the server logs name.
 SERVER_KILLED_RESULT_NAME = "Server killed by the harness"
@@ -600,7 +606,12 @@ def run_stress_test(upgrade_check: bool = False) -> None:
         status=Result.Status.OK if not failed_results else "",
         stopwatch=stopwatch,
     )
-    if not r.is_ok() and is_oom and not sanitizer_report:
+    # A kernel OOM does not explain lost data, so the data-loss detectors stay red even
+    # when the run also hit an OOM.
+    data_loss_report = any(
+        result.name.startswith(DATA_LOSS_RESULT_PREFIXES) for result in failed_results
+    )
+    if not r.is_ok() and is_oom and not sanitizer_report and not data_loss_report:
         r.set_status(Result.Status.OK)
         r.set_info("OOM error (allowed in stress tests)")
 
