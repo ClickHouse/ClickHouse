@@ -61,8 +61,13 @@ public:
 
     /** Return array of table function arguments indexes for which query tree analysis must be skipped.
       * It is important for table functions that take subqueries, because otherwise analyzer will resolve them.
+      * The indexes are positions in the arguments as written, so they must be chosen by the syntax of the arguments.
       */
     virtual VectorWithMemoryTracking<size_t> skipAnalysisForArguments(const QueryTreeNodePtr & /*query_node_table_function*/, ContextPtr /*context*/) const { return {}; }
+
+    /// Return true if query tree analysis must be skipped for the argument at `position` of the analyzed arguments,
+    /// where an argument such as `untuple(...)` is already expanded into several arguments.
+    virtual bool skipAnalysisForArgumentAtPosition(size_t /*position*/) const { return false; }
 
     /// Evaluates the arguments, with the context of the query that names the function. `executeImpl` may get the
     /// global context instead, which has no user (`CREATE TABLE ... AS f(...)`, see `execute`).

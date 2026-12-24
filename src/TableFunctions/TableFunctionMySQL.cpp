@@ -62,7 +62,7 @@ public:
 
     /// The 3rd argument may be a query passed to MySQL as is - a subquery `(SELECT ...)` or `query('SELECT ...')`.
     /// Such an argument must not be analyzed as an ordinary expression.
-    VectorWithMemoryTracking<size_t> skipAnalysisForArguments(const QueryTreeNodePtr &, ContextPtr) const override { return {2}; }
+    bool skipAnalysisForArgumentAtPosition(size_t position) const override { return position == 2; }
 
 private:
     StoragePtr executeImpl(const ASTPtr & ast_function, ContextPtr context, const std::string & table_name, ColumnsDescription cached_columns, bool is_insert_query) const override;

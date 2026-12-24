@@ -6717,7 +6717,7 @@ void QueryAnalyzer::resolveTableFunction(QueryTreeNodePtr & table_function_node,
 
     QueryTreeNodes result_table_function_arguments;
 
-    auto arguments_indexes_to_skip = table_function_ptr->skipAnalysisForArguments(table_function_node, scope_context);
+    const auto arguments_indexes_to_skip = table_function_ptr->skipAnalysisForArguments(table_function_node, scope_context);
     /// Positions in result_table_function_arguments, which differ from the argument indexes once an argument expands into a list.
     VectorWithMemoryTracking<size_t> skip_analysis_arguments_indexes;
 
@@ -6733,10 +6733,8 @@ void QueryAnalyzer::resolveTableFunction(QueryTreeNodePtr & table_function_node,
         auto & table_function_argument = table_function_arguments[table_function_argument_index];
         const size_t argument_position = result_table_function_arguments.size();
 
-        auto skip_argument_index_it = std::find(arguments_indexes_to_skip.begin(),
-            arguments_indexes_to_skip.end(),
-            argument_position);
-        if (skip_argument_index_it != arguments_indexes_to_skip.end())
+        if (std::ranges::find(arguments_indexes_to_skip, table_function_argument_index) != arguments_indexes_to_skip.end()
+            || table_function_ptr->skipAnalysisForArgumentAtPosition(argument_position))
         {
             try
             {
@@ -6869,14 +6867,6 @@ void QueryAnalyzer::resolveTableFunction(QueryTreeNodePtr & table_function_node,
 
             for (auto & expression_list_node : expression_list->getNodes())
                 result_table_function_arguments.push_back(expression_list_node);
-
-            /// The next arguments moved, so ask again which of them to skip, at their new positions.
-            auto expanded_table_function_node = std::make_shared<TableFunctionNode>(table_function_name);
-            auto & expanded_arguments = expanded_table_function_node->getArguments().getNodes();
-            expanded_arguments = result_table_function_arguments;
-            expanded_arguments.insert(expanded_arguments.end(),
-                table_function_arguments.begin() + table_function_argument_index + 1, table_function_arguments.end());
-            arguments_indexes_to_skip = table_function_ptr->skipAnalysisForArguments(expanded_table_function_node, scope_context);
         }
         else
         {

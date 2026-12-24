@@ -39,7 +39,7 @@ public:
 
     /// The 2nd argument may be a query passed to SQLite as is - a subquery `(SELECT ...)` or `query('SELECT ...')`.
     /// Such an argument must not be analyzed as an ordinary expression.
-    VectorWithMemoryTracking<size_t> skipAnalysisForArguments(const QueryTreeNodePtr &, ContextPtr) const override { return {1}; }
+    bool skipAnalysisForArgumentAtPosition(size_t position) const override { return position == 1; }
 
 private:
     StoragePtr executeImpl(
