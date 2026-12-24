@@ -142,6 +142,19 @@ bool AllocationQueue::applyReclaimable(const ResourceAllocation & allocation, Re
     return delta != 0;
 }
 
+void AllocationQueue::setConsumed(ResourceCost bytes)
+{
+    chassert(bytes >= 0);
+    if (bytes == consumed)
+        return;
+
+    Update update;
+    update.consumed_delta = bytes - consumed;
+    apply(update);
+    if (parent)
+        propagate(std::move(update));
+}
+
 void AllocationQueue::setReclaimable(ResourceAllocation & allocation, ResourceCost reclaimable_total)
 {
     std::lock_guard lock(mutex);
@@ -295,6 +308,7 @@ void AllocationQueue::purgeQueue()
     increase = nullptr;
     decrease = nullptr;
     allocated = 0;
+    consumed = 0;
     allocations = 0;
     reclaimable = 0;
     reclaiming = 0;

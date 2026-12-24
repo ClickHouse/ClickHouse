@@ -936,6 +936,33 @@ TEST(SchedulerSpaceShared, SoftLimitFailCloseThenSpill)
 }
 
 
+TEST(SchedulerSpaceShared, ConsumptionTriggersSpillWithoutAdmission)
+{
+    SpaceSharedTest t;
+    SpaceSharedResourceHolder r(t);
+    auto * limit = r.addLimit("/", 10000);
+    auto * fair = r.addFair("/fair", limit);
+    auto * queries = r.addQueueUnder("/fair/queries", fair);
+    auto * caches = r.addQueueUnder("/fair/caches", fair);
+    r.registerResource();
+    r.setSoftLimit(limit, 5000);
+
+    SpillableAllocation query(queries, "query", 4000);
+    query.reportReclaimable(3000);
+    r.execute([&]
+    {
+        caches->setConsumed(2000);
+        caches->setConsumed(2000);
+        EXPECT_EQ(limit->allocated, 4000);
+        EXPECT_EQ(limit->getUsage(), 6000);
+        EXPECT_EQ(limit->allocations, 1);
+        fair->removeChild(caches);
+        EXPECT_EQ(limit->getUsage(), 4000);
+    });
+    query.waitSpills(1);
+    EXPECT_EQ(query.lastSpillAtLeast(), 1000);
+}
+
 TEST(SchedulerSpaceShared, SoftLimitSpillsByFairKey)
 {
     SpaceSharedTest t;

@@ -36,6 +36,9 @@ public:
     /// `decrease_size` must be positive.
     virtual void decreaseAllocation(ResourceAllocation & allocation, ResourceCost decrease_size) = 0;
 
+    /// Scheduler thread only. Replace the total usage of consumers that do not request admission.
+    virtual void setConsumed(ResourceCost bytes) = 0;
+
     /// Reports the amount of this allocation's size that can be spilled or discarded on request.
     /// `reclaimable_total` is an absolute total (not a delta), including bytes already requested for spilling.
     /// Availability is computed by clamping it to the current size, subtracting outstanding requests, and clamping at zero.

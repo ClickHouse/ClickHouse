@@ -44,6 +44,8 @@ public:
     {}
 
     ResourceCost allocated = 0; /// Currently allocated amount of resource under this node.
+    ResourceCost consumed = 0; /// Usage reported without admission. It counts against limits but cannot be killed.
+    [[nodiscard]] ResourceCost getUsage() const { return allocated + consumed; }
     size_t allocations = 0; /// Number of currently running allocations under this node.
     ResourceCost reclaimable = 0; /// Sum of uncommitted capacity available for new spill requests (advisory).
     ResourceCost reclaiming = 0; /// Bytes requested for spilling but not yet settled, including requests not yet executing.
@@ -68,12 +70,13 @@ public:
         ISpaceSharedNode * detached = nullptr; /// Detached node (may be not an immediate child) or nullptr if no node detached
         std::optional<IncreaseRequest *> increase; /// New increase request or nullptr if no more increase requests, null_opt means no change
         std::optional<DecreaseRequest *> decrease; /// New decrease request or nullptr if no more decrease requests, null_opt means no change
+        ResourceCost consumed_delta = 0;
         ResourceCost reclaimable_delta = 0; /// Change to `reclaimable` to add on every node on the path to the root.
         ResourceCost reclaiming_delta = 0; /// Positive on issuance, negative on settlement.
 
         explicit operator bool() const
         {
-            return attached || detached || increase || decrease || reclaimable_delta != 0 || reclaiming_delta != 0;
+            return attached || detached || increase || decrease || consumed_delta != 0 || reclaimable_delta != 0 || reclaiming_delta != 0;
         }
 
         Update & setAttached(ISpaceSharedNode * new_attached) & noexcept { attached = new_attached; return *this; }
@@ -102,11 +105,12 @@ public:
         // For debugging purposes only
         [[nodiscard]] String toString() const
         {
-            return fmt::format("{{ attached={}, detached={}, increase={}, decrease={}, reclaimable_delta={}, reclaiming_delta={} }}",
+            return fmt::format("{{ attached={}, detached={}, increase={}, decrease={}, consumed_delta={}, reclaimable_delta={}, reclaiming_delta={} }}",
                 attached ? attached->getPath() : "nullptr",
                 detached ? detached->getPath() : "nullptr",
                 increase ? (*increase ? (*increase)->allocation.id : "nullptr") : "no_change",
                 decrease ? (*decrease ? (*decrease)->allocation.id : "nullptr") : "no_change",
+                consumed_delta,
                 reclaimable_delta,
                 reclaiming_delta);
         }
@@ -166,6 +170,7 @@ public:
         if (update.attached)
         {
             allocated += update.attached->allocated;
+            consumed += update.attached->consumed;
             allocations += update.attached->allocations;
             reclaimable += update.attached->reclaimable;
             reclaiming += update.attached->reclaiming;
@@ -173,10 +178,13 @@ public:
         if (update.detached)
         {
             allocated -= update.detached->allocated;
+            consumed -= update.detached->consumed;
             allocations -= update.detached->allocations;
             reclaimable -= update.detached->reclaimable;
             reclaiming -= update.detached->reclaiming;
         }
+        consumed += update.consumed_delta;
+        chassert(consumed >= 0);
         reclaimable += update.reclaimable_delta;
         reclaiming += update.reclaiming_delta;
         chassert(reclaiming >= 0 && reclaimable >= 0);
