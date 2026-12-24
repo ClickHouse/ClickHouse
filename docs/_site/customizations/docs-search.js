@@ -1,16 +1,24 @@
 (function () {
   'use strict';
 
+  if (customElements.get('ch-docs-search')) return;
   const entry = '#search-bar-entry, #search-bar-entry-mobile, #home-search-entry';
   // Match the search API's origin allowlist for the experiment.
   if (location.origin !== 'https://clickhouse.com' &&
       location.origin !== 'https://private-7c7dfe99-docs-stream-search.mintlify.site') {
+    customElements.define('ch-docs-search', class extends HTMLElement {
+      connectedCallback() {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.textContent = this.getAttribute('placeholder');
+        this.replaceChildren(button);
+      }
+    });
     document.addEventListener('click', event => {
-      if (event.target.closest('#home-search-entry')) document.querySelector('#search-bar-entry')?.click();
+      if (event.target.closest('#home-search-entry, ch-docs-search')) document.querySelector('#search-bar-entry')?.click();
     });
     return;
   }
-  if (document.getElementById('ch-search')) return;
 
   // Mintlify opens its own dialog before this script runs for `?search=`. Load the
   // equivalent `?q=` URL so the two dialogs don't compete for focus.
@@ -29,30 +37,7 @@
   preconnect.href = new URL(api).origin;
   preconnect.crossOrigin = 'anonymous';
   const locale = /^\/(?:docs\/)?(ar|es|fr|ja|ko|pt-BR|ru|zh)(?:\/|$)/;
-  const dialog = document.createElement('dialog');
-  dialog.id = 'ch-search';
-  dialog.setAttribute('aria-label', 'Search ClickHouse documentation');
-  dialog.innerHTML = `
-    <div class="ch-search-bar">
-      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-        <circle cx="10.5" cy="10.5" r="7.5"/><path d="m16 16 5 5" stroke-linecap="round"/>
-      </svg>
-      <input type="search" placeholder="Search ClickHouse docs…" aria-label="Search ClickHouse docs"
-             maxlength="240" autocomplete="off" spellcheck="false" autofocus>
-      <button type="button" aria-label="Close search">Esc</button>
-    </div>
-    <div class="ch-search-body"></div>
-    <div class="ch-search-footer">
-      <a href="https://clickhouse.com/docs/search">Search all resources ↗</a>
-      <span role="status"></span>
-      <span class="ch-search-keys"><kbd>↑</kbd> <kbd>↓</kbd> Navigate &nbsp; <kbd>↵</kbd> Open</span>
-    </div>`;
-  document.body.append(dialog);
-  const input = dialog.querySelector('input');
-  const body = dialog.querySelector('.ch-search-body');
-  const status = dialog.querySelector('[role=status]');
-  const resources = dialog.querySelector('a');
-  let active, timer, pending;
+  const fullPage = /^\/(?:docs\/)?search\/?$/.test(location.pathname.replace(locale, '/'));
 
   function element(tag, text, className) {
     const node = document.createElement(tag);
@@ -63,7 +48,7 @@
 
   // Excerpts can start or end in the middle of Markdown. Keep labels, inline
   // code and emphasis, without creating nested links or parsing untrusted HTML.
-  function excerpt(text) {
+  function excerpt(text, query) {
     const node = element('p');
     text = text.replace(/!?\[([^\]]*)\]\([^)]*(?:\)|$)/g, '$1')
       .replace(/```(?:\w*\n)?|^#{1,6}\s+/g, '');
@@ -77,7 +62,6 @@
       start = match.index + match[0].length;
     }
     node.append(text.slice(start));
-    const query = input.value.trim().toLowerCase();
     for (const child of node.childNodes) {
       if (child.nodeType !== Node.TEXT_NODE) continue;
       const at = child.data.toLowerCase().indexOf(query);
@@ -87,23 +71,6 @@
       break;
     }
     return node;
-  }
-
-  function resultLink(id, url) {
-    const link = element('a');
-    link.href = 'https://clickhouse.com' + url;
-    function feedback() {
-      fetch(api + '/click', {
-        method: 'POST', keepalive: true, headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id, url }),
-      }).catch(error => console.warn('Search feedback failed:', error));
-    }
-    link.addEventListener('click', event => {
-      feedback();
-      if (!event.metaKey && !event.ctrlKey && !event.shiftKey) dialog.close();
-    });
-    link.addEventListener('auxclick', event => { if (event.button === 1) feedback(); });
-    return link;
   }
 
   function clean(text) {
@@ -128,99 +95,192 @@
     return `${name} (${part || path.slice('/docs/'.length)})`;
   }
 
-  function render({ id, results, answer, done, errors }) {
-    pending = null;
-    const content = document.createDocumentFragment();
-    const valid = row => row?.url?.startsWith('/docs/');
-    if (answer?.text) {
-      const card = element('section', '', 'ch-search-answer');
-      const label = element('strong', 'Quick answer');
-      card.append(label, excerpt(answer.text));
-      for (const index of answer.sources) {
-        const row = results[index];
-        if (!valid(row)) continue;
-        const source = resultLink(id, row.url);
-        source.textContent = title(row);
-        card.append(source);
+  function mount(panel, section = '') {
+    const modal = panel === dialog;
+    panel.classList.add('ch-search', 'not-prose');
+    panel.innerHTML = `
+      <div class="ch-search-bar">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+          <circle cx="10.5" cy="10.5" r="7.5"/><path d="m16 16 5 5" stroke-linecap="round"/>
+        </svg>
+        <input type="search" placeholder="Search ClickHouse docs…" aria-label="Search ClickHouse docs"
+               maxlength="240" autocomplete="off" spellcheck="false">
+        ${modal ? '<button type="button" aria-label="Close search">Esc</button>' : '<span role="status"></span>'}
+      </div>
+      <div class="ch-search-body"></div>
+      ${modal ? `<div class="ch-search-footer">
+        <a href="https://clickhouse.com/docs/search">Open full search ↗</a>
+        <span role="status"></span>
+        <span class="ch-search-keys"><kbd>↑</kbd> <kbd>↓</kbd> Navigate &nbsp; <kbd>↵</kbd> Open</span>
+      </div>` : ''}`;
+    const input = panel.querySelector('input');
+    const body = panel.querySelector('.ch-search-body');
+    const status = panel.querySelector('[role=status]');
+    const fullSearch = panel.querySelector('.ch-search-footer a');
+    let active, timer, pending;
+
+    function resultLink(id, url) {
+      const link = element('a');
+      link.href = 'https://clickhouse.com' + url;
+      function feedback() {
+        fetch(api + '/click', {
+          method: 'POST', keepalive: true, headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id, url }),
+        }).catch(error => console.warn('Search feedback failed:', error));
       }
-      content.append(card);
+      link.addEventListener('click', event => {
+        feedback();
+        if (modal && !event.metaKey && !event.ctrlKey && !event.shiftKey) dialog.close();
+      });
+      link.addEventListener('auxclick', event => { if (event.button === 1) feedback(); });
+      return link;
     }
-    const rows = results.filter(valid);
-    for (const row of rows) {
-      const link = resultLink(id, row.url);
-      link.className = 'ch-search-result';
-      const path = row.url.split('#')[0].replace(locale, '/docs/').slice('/docs/'.length);
-      const parts = path.split('/');
-      const heading = element('strong', resultTitle(row, rows));
-      const trail = parts.slice(0, -1).map(part => part.replaceAll('-', ' ')).join(' / ');
-      link.append(element('small', trail || parts[0]), heading, excerpt(row.snippet));
-      content.append(link);
-    }
-    if (done && !content.childNodes.length) {
-      content.append(element('p', errors.length ? 'Search unavailable. Press Enter to retry.' : 'No results. Try a different term.', 'ch-search-note'));
-    }
-    body.replaceChildren(content);
-  }
 
-  function cancel() {
-    clearTimeout(timer);
-    active?.close();
-    active = pending = null;
-    status.textContent = '';
-  }
+    function render({ id, results, answer, done, errors }) {
+      pending = null;
+      const content = document.createDocumentFragment();
+      const query = input.value.trim().toLowerCase();
+      if (answer?.text) {
+        const card = element('section', '', 'ch-search-answer');
+        const label = element('strong', 'Quick answer');
+        card.append(label, excerpt(answer.text, query));
+        for (const row of answer.sources) {
+          const source = resultLink(id, row.url);
+          source.textContent = title(row);
+          card.append(source);
+        }
+        content.append(card);
+      }
+      for (const row of results) {
+        const link = resultLink(id, row.url);
+        link.className = 'ch-search-result';
+        const path = row.url.split('#')[0].replace(locale, '/docs/').slice('/docs/'.length);
+        const parts = path.split('/');
+        const heading = element('strong', resultTitle(row, results));
+        const trail = parts.slice(0, -1).map(part => part.replaceAll('-', ' ')).join(' / ');
+        link.append(element('small', trail || parts[0]), heading, excerpt(row.snippet, query));
+        content.append(link);
+      }
+      if (done && !content.childNodes.length) {
+        content.append(element('p', errors.length ? 'Search unavailable. Press Enter to retry.' : 'No results. Try a different term.', 'ch-search-note'));
+      }
+      body.replaceChildren(content);
+    }
 
-  function search(q, lang) {
-    const stream = new EventSource(`${api}/search?${new URLSearchParams({ q, lang })}`);
-    active = stream;
-    stream.onmessage = event => {
-      if (active !== stream) return;
-      const update = JSON.parse(event.data);
-      if (update.done) {
-        stream.close();
+    function cancel() {
+      clearTimeout(timer);
+      active?.close();
+      active = pending = null;
+      status.textContent = '';
+    }
+
+    function inScope(row) {
+      if (!row?.url?.startsWith('/docs/')) return false;
+      if (!section) return true;
+      const path = row.url.split('#')[0].replace(locale, '/docs/').slice('/docs'.length);
+      return path === section || path.startsWith(section + '/');
+    }
+
+    function search(q, lang) {
+      const stream = new EventSource(`${api}/search?${new URLSearchParams({ q, lang })}`);
+      active = stream;
+      stream.onmessage = event => {
+        if (active !== stream) return;
+        const update = JSON.parse(event.data);
+        if (update.done) {
+          stream.close();
+          active = null;
+        }
+        // Source indices refer to the original snapshot, before section filtering.
+        if (update.answer) {
+          const sources = update.answer.sources.map(i => update.results[i]);
+          update.answer = sources.length && sources.every(inScope) ? { text: update.answer.text, sources } : null;
+        }
+        update.results = update.results.filter(inScope);
+        const count = update.results.length;
+        status.textContent = update.done ? `${count} result${count === 1 ? '' : 's'}` : 'Searching…';
+        // The stream sends full snapshots. Keep only the latest while the
+        // reader is pointing at a link or navigating it with the keyboard.
+        pending = update;
+        release();
+      };
+      stream.onerror = () => {
+        if (active !== stream) return;
+        stream.close(); // Never reconnect a one-shot search.
         active = null;
-      }
-      const count = update.results.length;
-      status.textContent = update.done ? `${count} result${count === 1 ? '' : 's'}` : 'Searching…';
-      // The stream sends full snapshots. Keep only the latest while the
-      // reader is pointing at a link or navigating it with the keyboard.
-      pending = update;
-      release();
-    };
-    stream.onerror = () => {
-      if (active !== stream) return;
-      stream.close(); // Never reconnect a one-shot search.
-      active = null;
-      status.textContent = 'Search interrupted';
-      if (!body.querySelector('a')) {
-        body.replaceChildren(element('p', 'Search unavailable. Press Enter to retry.', 'ch-search-note'));
-      }
-    };
-  }
-
-  function edit(delay = 100) {
-    cancel();
-    body.replaceChildren();
-    body.scrollTop = 0;
-    const q = input.value.trim();
-    const lang = location.pathname.match(locale)?.[1] || 'en';
-    resources.search = q ? new URLSearchParams({ term: q }) : '';
-    if (!q) {
-      body.append(element('p', 'Try searching for', 'ch-search-note'));
-      for (const example of ['MergeTree', 'How do I optimize my queries?', 'Query log', 'JSON functions']) {
-        const button = element('button', example);
-        button.onclick = () => {
-          input.value = example;
-          input.focus();
-          edit(0);
-        };
-        body.append(button);
-      }
-      return;
+        status.textContent = 'Search interrupted';
+        if (!body.querySelector('a')) {
+          body.replaceChildren(element('p', 'Search unavailable. Press Enter to retry.', 'ch-search-note'));
+        }
+      };
     }
-    status.textContent = 'Searching…';
-    timer = setTimeout(() => search(q, lang), delay);
+
+    function edit(delay = 100) {
+      cancel();
+      body.replaceChildren();
+      body.scrollTop = 0;
+      const q = input.value.trim();
+      const lang = location.pathname.match(locale)?.[1] || 'en';
+      if (modal) {
+        const prefix = location.origin === 'https://clickhouse.com' ? '/docs' : '';
+        fullSearch.href = prefix + (lang === 'en' ? '' : '/' + lang) + '/search';
+        fullSearch.search = q ? new URLSearchParams({ term: q }) : '';
+      }
+      if (!q) {
+        if (!modal) return;
+        body.append(element('p', 'Try searching for', 'ch-search-note'));
+        for (const example of ['MergeTree', 'How do I optimize my queries?', 'Query log', 'JSON functions']) {
+          const button = element('button', example);
+          button.onclick = () => {
+            input.value = example;
+            input.focus();
+            edit(0);
+          };
+          body.append(button);
+        }
+        return;
+      }
+      status.textContent = 'Searching…';
+      timer = setTimeout(() => search(q, lang), delay);
+    }
+
+    input.addEventListener('input', event => event.isComposing ? cancel() : edit());
+    input.addEventListener('compositionend', () => edit());
+    function release() {
+      if (pending && !body.querySelector('a:hover, a:focus')) render(pending);
+    }
+    body.addEventListener('pointermove', release);
+    body.addEventListener('pointerleave', release);
+    panel.addEventListener('focusin', release);
+    panel.addEventListener('keydown', event => {
+      if (event.isComposing) return;
+      if (modal && event.key === 'Escape') {
+        event.preventDefault(); // A search input would clear the query first.
+        dialog.close();
+        return;
+      }
+      const links = [...body.querySelectorAll('.ch-search-result, button')];
+      if (event.key === 'Enter' && event.target === input) {
+        event.preventDefault();
+        if (input.value.trim() && links.length) links[0].click();
+        else if (!active) edit(0);
+      }
+      if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+        event.preventDefault();
+        const index = links.indexOf(event.target);
+        const next = event.key === 'ArrowDown' ? index + 1 : index === -1 ? links.length - 1 : index - 1;
+        (links[next] || input).focus();
+      }
+    });
+
+    return { input, edit, cancel };
   }
 
+  const dialog = document.createElement('dialog');
+  dialog.id = 'ch-search';
+  dialog.setAttribute('aria-label', 'Search ClickHouse documentation');
+  const { input, edit, cancel } = mount(dialog);
+  document.body.append(dialog);
   function open(q = '') {
     if (!dialog.open) {
       document.head.append(preconnect);
@@ -241,8 +301,6 @@
     window.visualViewport.addEventListener('resize', fitKeyboard);
   }
 
-  input.addEventListener('input', event => event.isComposing ? cancel() : edit());
-  input.addEventListener('compositionend', () => edit());
   dialog.querySelector('button').onclick = () => dialog.close();
   dialog.addEventListener('close', () => {
     // The close event is queued and may arrive after the dialog reopened.
@@ -256,30 +314,28 @@
   dialog.addEventListener('click', event => {
     if (pressedBackdrop && event.target === dialog) dialog.close();
   });
-  function release() {
-    if (pending && !body.querySelector('a:hover, a:focus')) render(pending);
-  }
-  body.addEventListener('pointermove', release);
-  body.addEventListener('pointerleave', release);
-  dialog.addEventListener('focusin', release);
-  dialog.addEventListener('keydown', event => {
-    if (event.isComposing) return;
-    if (event.key === 'Escape') {
-      event.preventDefault(); // A search input would clear the query first.
-      dialog.close();
-      return;
+
+  // Mintlify can mount inline searches before this script runs and remount
+  // them on navigation or a theme change. Each owns its stream and timer.
+  customElements.define('ch-docs-search', class extends HTMLElement {
+    connectedCallback() {
+      const section = this.getAttribute('section');
+      const panel = document.createElement('div');
+      const { input, edit, cancel } = mount(panel, section);
+      this.replaceChildren(panel);
+      this.cancel = cancel;
+      input.placeholder = this.getAttribute('placeholder');
+      input.setAttribute('aria-label', input.placeholder);
+      input.onfocus = () => document.head.append(preconnect);
+      const params = new URLSearchParams(location.search);
+      const term = params.get('term') || params.get('q');
+      if (term && !section) {
+        input.value = term.slice(0, input.maxLength);
+        edit(0);
+      }
     }
-    const links = [...body.querySelectorAll('.ch-search-result, button')];
-    if (event.key === 'Enter' && event.target === input) {
-      event.preventDefault();
-      if (input.value.trim() && links.length) links[0].click();
-      else if (!active) edit(0);
-    }
-    if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
-      event.preventDefault();
-      const index = links.indexOf(event.target);
-      const next = event.key === 'ArrowDown' ? index + 1 : index === -1 ? links.length - 1 : index - 1;
-      (links[next] || input).focus();
+    disconnectedCallback() {
+      this.cancel();
     }
   });
 
@@ -297,5 +353,5 @@
     event.stopImmediatePropagation();
     open();
   }, true);
-  if (initial) open(initial);
+  if (initial && !fullPage) open(initial);
 })();
