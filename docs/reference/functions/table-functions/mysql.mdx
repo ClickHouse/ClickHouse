@@ -2,7 +2,6 @@
 description: 'Allows `SELECT` and `INSERT` queries to be performed on data that are
   stored on a remote MySQL server.'
 sidebarTitle: 'mysql'
-slug: /sql-reference/table-functions/mysql
 title: 'mysql'
 doc_type: 'reference'
 ---
@@ -20,7 +19,7 @@ mysql({host:port, database, table, user, password[, replace_query, on_duplicate_
 
 | Argument            | Description                                                                                                                                                                                                                                                           |
 |---------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| `host:port`         | MySQL server address.                                                                                                                                                                                                                                                 |
+| `host:port`         | MySQL server address. The host must be a plain host name or IP address and is reached over TCP at the given port, also for `localhost`: Unix sockets are not supported. |
 | `database`          | Remote database name.                                                                                                                                                                                                                                                 |
 | `table`             | Remote table name, or a query passed to MySQL as is (see [Passing a query instead of a table name](#passing-a-query)).                                                                                                                                                  |
 | `user`              | MySQL user.                                                                                                                                                                                                                                                           |

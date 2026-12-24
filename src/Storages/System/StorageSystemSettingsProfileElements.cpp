@@ -15,9 +15,10 @@
 #include <Access/SettingsProfile.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/formatWithPossiblyHidingSecrets.h>
-#include <boost/range/algorithm_ext/push_back.hpp>
+#include <algorithm>
 #include <Common/SettingConstraintWritability.h>
 #include <base/range.h>
+#include <IO/WriteHelpers.h>
 
 
 namespace DB
@@ -39,16 +40,16 @@ ColumnsDescription StorageSystemSettingsProfileElements::getColumnsDescription()
 {
     return ColumnsDescription
     {
-        {"profile_name", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>()), "Setting profile name."},
-        {"user_name", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>()), "User name."},
-        {"role_name", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>()), "Role name."},
-        {"index", std::make_shared<DataTypeUInt64>(), "Sequential number of the settings profile element."},
-        {"setting_name", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>()), "Setting name."},
-        {"value", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>()), "Setting value."},
-        {"min", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>()), "The minimum value of the setting. NULL if not set."},
-        {"max", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>()), "The maximum value of the setting. NULL if not set."},
-        {"writability", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeEnum8>(getSettingConstraintWritabilityEnumValues())), "The property which shows whether a setting can be changed or not."},
-        {"inherit_profile", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>()),
+        {"profile_name", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>()), "Setting profile name."},
+        {"user_name", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>()), "User name."},
+        {"role_name", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>()), "Role name."},
+        {"index", make_intrusive<DataTypeUInt64>(), "Sequential number of the settings profile element."},
+        {"setting_name", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>()), "Setting name."},
+        {"value", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>()), "Setting value."},
+        {"min", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>()), "The minimum value of the setting. NULL if not set."},
+        {"max", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>()), "The maximum value of the setting. NULL if not set."},
+        {"writability", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeEnum8>(getSettingConstraintWritabilityEnumValues())), "The property which shows whether a setting can be changed or not."},
+        {"inherit_profile", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>()),
             "A parent profile for this setting profile. NULL if not set. "
             "Setting profile will inherit all the settings' values and constraints (min, max, readonly) from its parent profiles."
         },
@@ -66,8 +67,8 @@ void StorageSystemSettingsProfileElements::fillData(MutableColumns & res_columns
     const bool show_secrets = canDisplaySecrets(context);
 
     std::vector<UUID> ids = access_control.findAll<User>();
-    boost::range::push_back(ids, access_control.findAll<Role>());
-    boost::range::push_back(ids, access_control.findAll<SettingsProfile>());
+    ids.append_range(access_control.findAll<Role>());
+    ids.append_range(access_control.findAll<SettingsProfile>());
 
     size_t i = 0;
     auto & column_profile_name = assert_cast<ColumnString &>(assert_cast<ColumnNullable &>(*res_columns[i]).getNestedColumn());
