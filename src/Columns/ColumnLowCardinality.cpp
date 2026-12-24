@@ -369,10 +369,10 @@ void ColumnLowCardinality::doInsertRangeFrom(const IColumn & src, size_t start, 
     /// A private source dictionary can still be mutated in place, while an incompatible dictionary must be
     /// rebuilt to perform conversions such as nullable promotion.
     /// Shared floating-point dictionaries reconstructed from `MergeTree` on-disk dictionary streams can contain
-    /// separate entries for `-0.0` and `0.0`, or multiple `NaN` payloads. The on-disk reader can install such a
-    /// dictionary directly, while `insertRangeFrom` into a different dictionary has historically canonicalized
-    /// these representations through `ColumnUnique`. Sharing here would bypass that boundary and change the
-    /// existing insertion behavior.
+    /// multiple `NaN` payloads as separate entries. The on-disk reader can install such a dictionary directly,
+    /// while `insertRangeFrom` into a different dictionary canonicalizes `NaN` payloads through `ColumnUnique`
+    /// (`-0.0` and `0.0` are kept as distinct entries in both cases). Sharing here would bypass that boundary
+    /// and change the existing insertion behavior.
     /// Read the dictionary through the const overload on `*this` to avoid the non-const
     /// `WrappedPtr::operator*` -> `assumeMutableRef` path, which would trip
     /// `chassert(use_count() == 1)` when the dictionary is shared.

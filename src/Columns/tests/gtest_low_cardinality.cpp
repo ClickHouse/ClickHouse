@@ -151,12 +151,14 @@ static void testEmptyDestinationPreservesFloatingPointCanonicalization(MutableCo
     const auto & low_cardinality_destination = assert_cast<const ColumnLowCardinality &>(*destination);
     EXPECT_FALSE(low_cardinality_destination.isSharedDictionary());
     EXPECT_NE(&low_cardinality_destination.getDictionary(), &source->getDictionary());
-    ASSERT_EQ(low_cardinality_destination.getDictionary().size(), 2);
+    /// `ColumnUnique` keeps `-0.0` as a separate entry from the default `0.0`, but unifies `NaN` payloads,
+    /// so the destination dictionary is `[0.0, -0.0, NaN]`.
+    ASSERT_EQ(low_cardinality_destination.getDictionary().size(), 3);
     ASSERT_EQ(destination->size(), 3);
-    EXPECT_EQ(low_cardinality_destination.getIndexes().getUInt(0), 0);
-    EXPECT_EQ(low_cardinality_destination.getIndexes().getUInt(1), 1);
-    EXPECT_EQ(low_cardinality_destination.getIndexes().getUInt(2), 1);
-    EXPECT_FALSE(std::signbit(destination->getFloat64(0)));
+    EXPECT_EQ(low_cardinality_destination.getIndexes().getUInt(0), 1);
+    EXPECT_EQ(low_cardinality_destination.getIndexes().getUInt(1), 2);
+    EXPECT_EQ(low_cardinality_destination.getIndexes().getUInt(2), 2);
+    EXPECT_TRUE(std::signbit(destination->getFloat64(0)));
     EXPECT_TRUE(std::isnan(destination->getFloat64(1)));
     EXPECT_TRUE(std::isnan(destination->getFloat64(2)));
 }
