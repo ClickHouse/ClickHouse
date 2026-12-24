@@ -23,6 +23,21 @@ using UnavailableShardTrackerPtr = std::shared_ptr<UnavailableShardTracker>;
 class ParallelReplicasReadingCoordinator;
 using ParallelReplicasReadingCoordinatorPtr = std::shared_ptr<ParallelReplicasReadingCoordinator>;
 
+class StorageDistributed;
+
+/// Metadata about the originating `Distributed` read, attached to `ReadFromRemote` by
+/// `StorageDistributed::read` so query-plan optimizations (such as co-located `INTERSECT`
+/// pushdown) can inspect the original branch query and storage without coupling into `Planner`.
+struct DistributedReadMetadata
+{
+    std::shared_ptr<const StorageDistributed> storage;
+    StorageSnapshotPtr storage_snapshot;
+    ClusterPtr cluster;
+    QueryTreeNodePtr query_tree;
+    PlannerContextPtr planner_context;
+    ContextPtr query_context;
+};
+
 /// Reading step from remote servers.
 /// Unite query results from several shards.
 class ReadFromRemote final : public SourceStepWithFilterBase
@@ -63,6 +78,11 @@ public:
     void allowReadingShardFromSeveralReplicas(bool allow) { allow_reading_shard_from_several_replicas = allow; }
 
     const ClusterProxy::SelectStreamFactory::Shards & getShards() const { return shards; }
+    QueryProcessingStage::Enum getStage() const { return stage; }
+    const std::shared_ptr<const StorageLimitsList> & getStorageLimits() const { return storage_limits; }
+
+    void setDistributedReadMetadata(DistributedReadMetadata metadata) { distributed_read_metadata = std::move(metadata); }
+    const std::optional<DistributedReadMetadata> & getDistributedReadMetadata() const { return distributed_read_metadata; }
 
 private:
     ClusterProxy::SelectStreamFactory::Shards shards;
@@ -85,6 +105,7 @@ private:
     bool allow_reading_shard_from_several_replicas = false;
     /// Set once the shard plans are sorted for aggregation in order: a plan can be optimized more than once (a child plan of `Merge`).
     bool aggregation_in_order_enforced = false;
+    std::optional<DistributedReadMetadata> distributed_read_metadata;
 
     /// An EXPLAIN runs extra executors of its own, whose skips are not the query's: it passes no tracker.
     Pipes addPipes(

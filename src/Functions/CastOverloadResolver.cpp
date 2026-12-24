@@ -11,6 +11,7 @@
 #include <DataTypes/DataTypeTuple.h>
 #include <Columns/ColumnString.h>
 #include <Core/Settings.h>
+#include <Interpreters/castColumn.h>
 #include <Interpreters/parseColumnsListForTableFunction.h>
 #include <Interpreters/Context.h>
 #include <Common/DateLUTImpl.h>
@@ -110,6 +111,8 @@ static void validateNestedTypesForAccurateCastOrNull(const DataTypePtr & type)
 
 struct FunctionConvertSettings;
 using FunctionConvertSettingsPtr = std::shared_ptr<const FunctionConvertSettings>;
+
+ColumnPtr castColumnWithInitiatorTimeZone(ColumnWithTypeAndName source, const DataTypePtr & result_type, std::string_view time_zone);
 
 FunctionConvertSettingsPtr createFunctionConvertSettings(
     const ContextPtr & context,
@@ -377,9 +380,49 @@ FunctionBasePtr createInternalCast(
         std::move(from), std::move(to), cast_type, std::move(diagnostic), context, internal_settings, nulls_from_source_only);
 }
 
+/// Convert a shard column as `RemoteQueryExecutor::adaptBlockStructure` would on the initiator.
+class FunctionCastColumn final : public IFunction
+{
+public:
+    static constexpr auto name = "__castColumn";
+    static FunctionPtr create(ContextPtr) { return std::make_shared<FunctionCastColumn>(); }
+
+    [[nodiscard]] String getName() const override { return name; }
+    [[nodiscard]] size_t getNumberOfArguments() const override { return 3; }
+    [[nodiscard]] ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return {1, 2}; }
+    [[nodiscard]] String getSignatureString() const override { return "(Any, const t String, const tz String) -> typeFromString(t)"; }
+    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
+    [[nodiscard]] bool useDefaultImplementationForNulls() const override { return false; }
+    [[nodiscard]] bool useDefaultImplementationForNothing() const override { return false; }
+    [[nodiscard]] bool useDefaultImplementationForLowCardinalityColumns() const override { return false; }
+    [[nodiscard]] bool isNullPropagating(const DataTypePtr & result_type) const override { return isNullableOrLowCardinalityNullable(result_type); }
+    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo &) const override { return true; }
+
+    [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
+    {
+        const auto * type_name = checkAndGetColumnConst<ColumnString>(arguments[1].column.get());
+        if (!type_name || !checkAndGetColumnConst<ColumnString>(arguments[2].column.get()))
+            throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Type name and time zone for {} must be constant strings", name);
+
+        auto type = DataTypeFactory::instance().get(type_name->getValue<String>());
+        validateDataType(type, DataTypeValidationSettings{});
+        return type;
+    }
+
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t) const override
+    {
+        const auto & argument = arguments.front();
+        if (argument.type->equals(*result_type))
+            return castColumn(argument, result_type);
+
+        return castColumnWithInitiatorTimeZone(argument, result_type, arguments[2].column->getDataAt(0));
+    }
+};
+
 REGISTER_FUNCTION(CastOverloadResolvers)
 {
     factory.registerFunction("_CAST", [](ContextPtr context){ return CastOverloadResolverImpl::create(context, CastType::nonAccurate, true, {}); }, FunctionDocumentation::INTERNAL_FUNCTION_DOCS, FunctionFactory::Case::Insensitive);
+    factory.registerFunction<FunctionCastColumn>(FunctionDocumentation::INTERNAL_FUNCTION_DOCS);
     /// Note: "internal" (not affected by null preserving setting) versions of accurate cast functions are unneeded.
 
     /// CAST documentation
