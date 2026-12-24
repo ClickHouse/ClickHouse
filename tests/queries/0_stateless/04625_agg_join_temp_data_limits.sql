@@ -13,7 +13,7 @@ inner join (select number as k, toString(cityHash64(number + 1)) as v from numbe
 on t1.k = t2.k
 format Null
 settings enable_analyzer = 1, join_algorithm = 'grace_hash', grace_hash_join_initial_buckets = 4,
-         max_bytes_ratio_before_external_join = 0, query_plan_optimize_join_order_randomize = 0, max_threads = 1;
+         max_bytes_before_external_join = 10000000, max_bytes_ratio_before_external_join = 0, query_plan_optimize_join_order_randomize = 0, max_threads = 1;
 
 select count()
 from (select number as k, toString(cityHash64(number)) as v from numbers(300000)) as t1
@@ -21,7 +21,7 @@ inner join (select number as k, toString(cityHash64(number + 1)) as v from numbe
 on t1.k = t2.k
 format Null
 settings enable_analyzer = 1, join_algorithm = 'grace_hash', grace_hash_join_initial_buckets = 4,
-         max_bytes_ratio_before_external_join = 0, query_plan_optimize_join_order_randomize = 0, max_threads = 1,
+         max_bytes_before_external_join = 10000000, max_bytes_ratio_before_external_join = 0, query_plan_optimize_join_order_randomize = 0, max_threads = 1,
          max_temporary_data_on_disk_size_for_query = 100000; -- { serverError TOO_MANY_ROWS_OR_BYTES }
 
 -- The remote workers receive a serialized query plan (`serialize_query_plan`) and deserialize the partial
@@ -34,12 +34,12 @@ select 'aggregation spill on remote plan without per-query limit works';
 select toString(cityHash64(n)) as s from remote('127.0.0.{1,2}', currentDatabase(), t_04625) group by s
 format Null
 settings enable_analyzer = 1, serialize_query_plan = 1, prefer_localhost_replica = 0, enable_parallel_replicas = 0,
-         max_bytes_before_external_group_by = 10000000, max_bytes_ratio_before_external_group_by = 0, max_threads = 1;
+         max_bytes_before_external_group_by = 1000000, max_bytes_ratio_before_external_group_by = 0, max_threads = 1;
 
 select toString(cityHash64(n)) as s from remote('127.0.0.{1,2}', currentDatabase(), t_04625) group by s
 format Null
 settings enable_analyzer = 1, serialize_query_plan = 1, prefer_localhost_replica = 0, enable_parallel_replicas = 0,
-         max_bytes_before_external_group_by = 10000000, max_bytes_ratio_before_external_group_by = 0, max_threads = 1,
+         max_bytes_before_external_group_by = 1000000, max_bytes_ratio_before_external_group_by = 0, max_threads = 1,
          max_temporary_data_on_disk_size_for_query = 1000000; -- { serverError TOO_MANY_ROWS_OR_BYTES }
 
 drop table t_04625;
