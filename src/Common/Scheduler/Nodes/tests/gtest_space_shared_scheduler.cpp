@@ -2016,6 +2016,23 @@ private: // interaction with the scheduler thread
 };
 
 
+TEST(SchedulerSpaceShared, FirstIncreaseWithOnlyNonAdmittedConsumers)
+{
+    SpaceSharedTest t;
+    SpaceSharedResourceHolder r(t);
+    auto * limit = r.addLimit("/", 10000);
+    auto * fair = r.addFair("/fair", limit);
+    auto * queries = r.addQueueUnder("/fair/queries", fair);
+    auto * caches = r.addQueueUnder("/fair/caches", fair);
+    r.registerResource();
+    r.execute([&] { caches->setConsumed(8000); });
+
+    ManualAllocation query(queries, "query", 0);
+    query.increaseAsync(3000);
+    r.sync();
+    EXPECT_EQ(query.killCount(), 1);
+}
+
 /// An eviction must not be issued while a decrease is pending under the limit: `allocated` still contains
 /// memory that is about to be released, so the kill may be unnecessary. Here `b`'s decrease frees exactly
 /// the room `a`'s increase needs; both requests reach the scheduler in one activation (the scheduler

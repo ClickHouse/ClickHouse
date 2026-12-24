@@ -98,6 +98,14 @@ ResourceAllocation * AllocationLimit::selectAllocationToKill(IncreaseRequest & k
 {
     if (!child)
         return nullptr;
+    /// A query with `reserve_memory = 0` is running but not yet in its ancestors' running sets.
+    /// If only non-admitted consumers hold memory, there is no other query that can release it.
+    if (allocations == 0 && killer.kind == IncreaseRequest::Kind::Initial && child->increase == &killer)
+    {
+        details = fmt::format("The first increase for {} exceeds the limit of {} with {} already consumed.",
+            killer.size, limit, consumed);
+        return &killer.allocation;
+    }
     return child->selectAllocationToKill(killer, limit, details);
 }
 
