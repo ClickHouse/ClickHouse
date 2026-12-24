@@ -13,6 +13,10 @@ Introduit dans : v1.1.0
 
 Calcule la moyenne arithmétique.
 
+Pour les arguments de type integer, la somme est accumulée dans un integer de même nature (signé ou non signé) (`Int64` pour `Int8`..`Int64`, `UInt64` pour `UInt8`..`UInt64`, le type de l’argument pour les integers plus larges) et peut provoquer un dépassement de capacité, ce qui produit un résultat erroné, par exemple pour des valeurs `Int64` proches des limites du type.
+Pour l’éviter, convertissez l’argument vers un type plus large : avec `avg(toInt128(x))`, la somme est accumulée de manière exacte tant qu’elle tient dans un `Int128` ; avec `avg(toFloat64(x))`, elle est accumulée de manière approximative.
+Dans les deux cas, le résultat est de type `Float64` : la moyenne elle-même est donc approximative pour les valeurs supérieures à 2^53. Par exemple, `avg(toInt128(9007199254740993))` renvoie `9007199254740992`.
+
 **Syntaxe**
 
 ```sql
