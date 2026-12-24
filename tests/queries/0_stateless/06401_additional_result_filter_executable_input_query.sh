@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# `additional_result_filter` applies to the result of the query, not to the input queries of `Executable`.
+# `additional_result_filter` and `extremes` apply to the result of the query, not to the input queries of `Executable`.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -52,4 +52,6 @@ $CLICKHOUSE_LOCAL --config-file="${CONFIG_FILE}" --query "
 
     SELECT c FROM executable('count.sh', 'TSV', 'c UInt64', (SELECT number AS c FROM numbers(5)))
     SETTINGS additional_result_filter = 'c >= 2';
+
+    SELECT x FROM executable('count.sh', 'TSV', 'x UInt64', (SELECT number FROM numbers(3))) SETTINGS extremes = 1;
 "
