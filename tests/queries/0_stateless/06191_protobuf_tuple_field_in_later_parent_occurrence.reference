@@ -1,0 +1,24 @@
+-- { echo }
+
+-- p { r: 1 } / p {}, p { r: 3 }
+SELECT `p.r`, k FROM format(Protobuf, '`p.r` Tuple(a String, b String), k Int32', '\x06\x0a\x02\x08\x01\x10\x01\x08\x0a\x00\x0a\x02\x08\x03\x10\x02') ORDER BY k;
+('1','0')	1
+('3','0')	2
+-- p { r: 1 r: 2 } / p {}, p { r: 3 }
+SELECT `p.r`, k FROM format(Protobuf, '`p.r` Tuple(a String, b String), k Int32', '\x08\x0a\x04\x08\x01\x08\x02\x10\x01\x08\x0a\x00\x0a\x02\x08\x03\x10\x02') ORDER BY k;
+('1','2')	1
+('3','0')	2
+-- p { r: 1 } / p {}, p { r: 3 }, p { r: 4 }
+SELECT `p.r`, k FROM format(Protobuf, '`p.r` Tuple(a String, b String), k Int32', '\x06\x0a\x02\x08\x01\x10\x01\x0c\x0a\x00\x0a\x02\x08\x03\x0a\x02\x08\x04\x10\x02') ORDER BY k;
+('1','0')	1
+('3','4')	2
+-- p { r: 1 } / p { r: 3 }, p {}
+SELECT `p.r`, k FROM format(Protobuf, '`p.r` Tuple(a String, b String), k Int32', '\x06\x0a\x02\x08\x01\x10\x01\x08\x0a\x02\x08\x03\x0a\x00\x10\x02') ORDER BY k;
+('1','0')	1
+('3','0')	2
+-- A singular field: n { w: 7 } / n {}, n { w: 8 }
+SET format_schema = 'syntax = "proto3"; message N { int32 w = 1; } message W { N n = 1; int32 k = 2; }';
+SET format_schema_message_name = 'W';
+SELECT `n.w`, k FROM format(Protobuf, '`n.w` Tuple(Int32), k Int32', '\x06\x0a\x02\x08\x07\x10\x01\x08\x0a\x00\x0a\x02\x08\x08\x10\x02') ORDER BY k;
+(7)	1
+(8)	2

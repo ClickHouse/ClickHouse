@@ -1,0 +1,20 @@
+Int128	simple key
+['first','first','','second','','third','third']	['first','first','-','second','-','third','third']	['first','first',NULL,'second',NULL,'third','third']	[1,1,0,1,0,1,1]
+third	third
+UInt128	complex key
+['first','first','','second','second','','third']	['first','first','-','second','second','-','third']	['first','first',NULL,'second','second',NULL,'third']	[1,1,0,1,1,0,1]
+third	third
+Int256	simple key
+['first','first','','second','','third','third']	['first','first','-','second','-','third','third']	['first','first',NULL,'second',NULL,'third','third']	[1,1,0,1,0,1,1]
+third	third
+UInt256	complex key
+['first','first','','second','second','','third']	['first','first','-','second','second','-','third']	['first','first',NULL,'second','second',NULL,'third']	[1,1,0,1,1,0,1]
+third	third
+Decimal128(6)	simple key
+['first','first','','second','','third','third']	['first','first','-','second','-','third','third']	['first','first',NULL,'second',NULL,'third','third']	[1,1,0,1,0,1,1]
+third	third
+Decimal256(8)	complex key
+['first','first','','second','','third','third']	['first','first','-','second','-','third','third']	['first','first',NULL,'second',NULL,'third','third']	[1,1,0,1,0,1,1]
+third	third
+a wide argument for a narrower range
+ok	ok	ok	1

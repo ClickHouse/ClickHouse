@@ -1,0 +1,162 @@
+---
+title: 'Почему параметризованное представление с параметром DateTime возвращает не те строки, что тот же запрос к таблице?'
+sidebarTitle: 'Параметры DateTime и часовые пояса в представлениях'
+slug: /resources/support-center/knowledge-base/queries-sql/parameterized-view-datetime-parameter-time-zone
+description: 'Параметр DateTime параметризованного представления интерпретируется в часовом поясе сервера, а не в часовом поясе столбца, с которым он сравнивается. Узнайте, как добиться совпадения.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Troubleshooting', 'Settings']
+keywords: ['parameterized view', 'query parameters', 'DateTime', 'time zone', 'session_timezone', 'serverTimeZone']
+---
+
+Параметр, объявленный как `{name:DateTime}`, не имеет собственного часового пояса, поэтому его значение интерпретируется в часовом поясе сервера (или в [`session_timezone`](/ru/reference/settings/session-settings/other#session_timezone), если эта настройка задана). Строковый литерал, сравниваемый со столбцом `DateTime('Europe/Rome')`, интерпретируется в часовом поясе этого столбца. Если часовые пояса различаются, параметризованное представление и прямой запрос фильтруют данные по разным моментам времени. Чтобы результаты совпадали, объявите параметр с часовым поясом столбца: `{name:DateTime('Europe/Rome')}`.
+
+## Воспроизведение различия {#reproduce-the-difference}
+
+Приведённые ниже результаты получены на сервере с часовым поясом UTC. Часовой пояс своего сервера можно проверить запросом `SELECT serverTimeZone()`.
+
+```sql
+CREATE TABLE events
+(
+    id UInt64,
+    timestamp DateTime('Europe/Rome')
+)
+ENGINE = MergeTree
+ORDER BY id;
+
+INSERT INTO events VALUES
+    (1, '2024-01-01 12:30:00'),
+    (2, '2024-01-01 12:31:00'),
+    (3, '2024-01-01 12:31:30'),
+    (4, '2024-01-01 15:15:32');
+```
+
+Прямой запрос со строковым литералом возвращает три строки:
+
+```sql
+SELECT *
+FROM events
+WHERE timestamp <= '2024-01-01 15:00:00'
+ORDER BY id;
+```
+
+```text
+   ┌─id─┬───────────timestamp─┐
+1. │  1 │ 2024-01-01 12:30:00 │
+2. │  2 │ 2024-01-01 12:31:00 │
+3. │  3 │ 2024-01-01 12:31:30 │
+   └────┴─────────────────────┘
+```
+
+Параметризованное представление с тем же условием возвращает четыре строки:
+
+```sql
+CREATE VIEW events_until AS
+SELECT *
+FROM events
+WHERE timestamp <= {end_date:DateTime};
+
+SELECT *
+FROM events_until(end_date = '2024-01-01 15:00:00')
+ORDER BY id;
+```
+
+```text
+   ┌─id─┬───────────timestamp─┐
+1. │  1 │ 2024-01-01 12:30:00 │
+2. │  2 │ 2024-01-01 12:31:00 │
+3. │  3 │ 2024-01-01 12:31:30 │
+4. │  4 │ 2024-01-01 15:15:32 │
+   └────┴─────────────────────┘
+```
+
+## Почему это происходит {#why-this-happens}
+
+Значение `DateTime` хранится как момент времени, а часовой пояс определяет лишь то, как текст преобразуется в это значение и обратно.
+
+* В прямом запросе строка `'2024-01-01 15:00:00'` приводится к типу столбца, с которым она сравнивается, — `DateTime('Europe/Rome')`. То есть это 15:00 по римскому времени.
+* В представлении значение сначала приводится к типу параметра. `DateTime` без часового пояса использует часовой пояс сервера, поэтому на сервере с часовым поясом UTC это 15:00 UTC, то есть 16:00 по римскому времени. Строка со временем `15:15:32` по римскому времени предшествует этому моменту и проходит фильтр.
+
+```sql
+SELECT
+    toDateTime('2024-01-01 15:00:00', 'UTC') AS parameter_value,
+    toTimeZone(parameter_value, 'Europe/Rome') AS same_instant_in_rome;
+```
+
+```text
+   ┌─────parameter_value─┬─same_instant_in_rome─┐
+1. │ 2024-01-01 15:00:00 │  2024-01-01 16:00:00 │
+   └─────────────────────┴──────────────────────┘
+```
+
+Это поведение характерно не только для представлений. [Параметр запроса](/ru/reference/syntax#defining-and-using-query-parameters) типа `DateTime` в обычном запросе ведёт себя точно так же.
+
+## Решение: укажите для параметра часовой пояс столбца {#fix-give-the-parameter-the-time-zone-of-the-column}
+
+```sql
+CREATE VIEW events_until_rome AS
+SELECT *
+FROM events
+WHERE timestamp <= {end_date:DateTime('Europe/Rome')};
+
+SELECT *
+FROM events_until_rome(end_date = '2024-01-01 15:00:00')
+ORDER BY id;
+```
+
+```text
+   ┌─id─┬───────────timestamp─┐
+1. │  1 │ 2024-01-01 12:30:00 │
+2. │  2 │ 2024-01-01 12:31:00 │
+3. │  3 │ 2024-01-01 12:31:30 │
+   └────┴─────────────────────┘
+```
+
+Результат больше не зависит от часового пояса сервера или сеанса.
+
+## Альтернативы {#alternatives}
+
+Объявите параметр с типом `String`. В этом случае значение преобразуется при сравнении с учётом часового пояса столбца — точно так же, как литерал в прямом запросе:
+
+```sql
+CREATE VIEW events_until_string AS
+SELECT *
+FROM events
+WHERE timestamp <= {end_date:String};
+
+SELECT *
+FROM events_until_string(end_date = '2024-01-01 15:00:00')
+ORDER BY id;
+```
+
+```text
+   ┌─id─┬───────────timestamp─┐
+1. │  1 │ 2024-01-01 12:30:00 │
+2. │  2 │ 2024-01-01 12:31:00 │
+3. │  3 │ 2024-01-01 12:31:30 │
+   └────┴─────────────────────┘
+```
+
+Либо оставьте представление без изменений и задайте `session_timezone` для запроса или сеанса. Эта настройка меняет неявный часовой пояс не только параметра, но и любого значения `DateTime` в запросе, для которого часовой пояс не указан явно:
+
+```sql
+SELECT *
+FROM events_until(end_date = '2024-01-01 15:00:00')
+ORDER BY id
+SETTINGS session_timezone = 'Europe/Rome';
+```
+
+```text
+   ┌─id─┬───────────timestamp─┐
+1. │  1 │ 2024-01-01 12:30:00 │
+2. │  2 │ 2024-01-01 12:31:00 │
+3. │  3 │ 2024-01-01 12:31:30 │
+   └────┴─────────────────────┘
+```
+
+## Связанные страницы {#related-pages}
+
+* [Параметризованные представления](/ru/reference/statements/create/view#parameterized-view)
+* [Как использовать параметризованные представления](/ru/resources/support-center/knowledge-base/materialized-views/how-to-use-parametrised-views)
+* [Тип данных `DateTime`](/ru/reference/data-types/datetime)
+* [Настройка `session_timezone`](/ru/reference/settings/session-settings/other#session_timezone)
