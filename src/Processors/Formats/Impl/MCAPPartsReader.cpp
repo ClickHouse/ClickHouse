@@ -22,8 +22,9 @@ namespace
 
 /// A thread has the next part when it finishes one.
 constexpr size_t tasks_per_thread = 2;
-/// The blocks of the parts wait in memory for the ones before them.
 constexpr UInt64 max_bytes_in_tasks = 256 * 1024 * 1024;
+/// The blocks wait in memory for the ones before them, and a block can be much larger than its messages.
+constexpr UInt64 max_bytes_in_blocks_per_thread = 32 * 1024 * 1024;
 /// The memory of a larger part, which has a huge message, is not kept for the next parts.
 constexpr UInt64 max_kept_part_size = 32 * 1024 * 1024;
 
@@ -41,13 +42,13 @@ struct MCAPPartsReader::Task
     MCAPPart part;
     /// From the end of the previous part to the end of this one, until a block takes them.
     UInt64 num_bytes = 0;
-    /// Otherwise the thread that calls `read` makes the blocks.
-    bool is_scheduled = false;
-    /// It has the part if the task is not scheduled.
+    /// Null before the first block. It is for the job or, without a job, for the thread that calls `read`.
     PartReaderPtr reader;
 
-    /// What the job made, under `mutex`.
+    /// Under `mutex`.
     DequeWithMemoryTracking<MCAPBlock> blocks;
+    bool has_job = false;
+    /// It needs no more jobs.
     bool is_finished = false;
     std::exception_ptr exception;
 };
@@ -208,10 +209,14 @@ void MCAPPartsReader::returnReader(PartReaderPtr reader, const MCAPPart & part)
     free_readers.push_back(std::move(reader));
 }
 
+bool MCAPPartsReader::areBlocksFull() const
+{
+    return num_bytes_in_blocks >= shared_resources.getParsingThreadsPerReader() * max_bytes_in_blocks_per_thread;
+}
+
 void MCAPPartsReader::addTasks()
 {
-    auto & runner = shared_resources.parsing_runner;
-    const bool use_threads = can_read_at && runner.getMode() == ThreadPoolCallbackRunnerFast::Mode::ThreadPool;
+    const bool use_threads = can_read_at && shared_resources.parsing_runner.getMode() == ThreadPoolCallbackRunnerFast::Mode::ThreadPool;
     const size_t max_tasks = use_threads ? shared_resources.getParsingThreadsPerReader() * tasks_per_thread : 1;
 
     while (next_part < parts.size() && tasks.size() < max_tasks && (tasks.empty() || num_bytes_in_tasks < max_bytes_in_tasks))
@@ -225,38 +230,39 @@ void MCAPPartsReader::addTasks()
         position += task->num_bytes;
 
         num_bytes_in_tasks += task->part.uncompressed_size;
-        tasks.push_back(task);
+        tasks.push_back(std::move(task));
+    }
 
-        if (use_threads)
+    if (use_threads)
+        startJobs();
+}
+
+void MCAPPartsReader::startJobs()
+{
+    std::lock_guard lock(mutex);
+    for (const auto & task : tasks)
+    {
+        if (areBlocksFull())
+            break;
+        if (task->has_job || task->is_finished)
+            continue;
+
+        task->has_job = shared_resources.parsing_runner.trySchedule([this, task, shutdown_ = shutdown]
         {
-            task->is_scheduled = runner.trySchedule([this, task, shutdown_ = shutdown]
-            {
-                std::shared_lock lock(*shutdown_, std::try_to_lock);
-                if (lock.owns_lock())
-                    runTask(*task);
-            });
-        }
+            std::shared_lock shutdown_lock(*shutdown_, std::try_to_lock);
+            if (shutdown_lock.owns_lock())
+                runJob(*task);
+        });
     }
 }
 
-void MCAPPartsReader::runTask(Task & task)
+void MCAPPartsReader::runJob(Task & task)
 {
+    bool is_finished = true;
     std::exception_ptr exception;
     try
     {
-        if (!isStopped())
-        {
-            PartReaderPtr reader = takeReader();
-            reader->open(task.part);
-            MCAPBlock block;
-            while (!isStopped() && reader->read(block))
-            {
-                std::lock_guard lock(mutex);
-                task.blocks.push_back(std::move(block));
-                condvar.notify_one();
-            }
-            returnReader(std::move(reader), task.part);
-        }
+        is_finished = makeBlocks(task);
     }
     catch (...)
     {
@@ -264,25 +270,48 @@ void MCAPPartsReader::runTask(Task & task)
     }
 
     std::lock_guard lock(mutex);
+    task.has_job = false;
+    task.is_finished = is_finished;
     task.exception = exception;
-    task.is_finished = true;
     condvar.notify_one();
 }
 
-bool MCAPPartsReader::waitForBlock(Task & task, MCAPBlock & block)
+bool MCAPPartsReader::makeBlocks(Task & task)
 {
-    std::unique_lock lock(mutex);
-    condvar.wait(lock, [&] { return !task.blocks.empty() || task.is_finished; });
-    if (task.blocks.empty())
+    MCAPBlock block;
+    while (!isStopped() && makeBlock(task, block))
     {
+        std::lock_guard lock(mutex);
+        num_bytes_in_blocks += block.chunk.allocatedBytes();
+        task.blocks.push_back(std::move(block));
+        condvar.notify_one();
+        if (areBlocksFull())
+            return false;
+    }
+    return true;
+}
+
+bool MCAPPartsReader::takeBlock(Task & task, MCAPBlock & block)
+{
+    {
+        std::unique_lock lock(mutex);
+        condvar.wait(lock, [&] { return !task.blocks.empty() || !task.has_job; });
+        if (!task.blocks.empty())
+        {
+            block = std::move(task.blocks.front());
+            task.blocks.pop_front();
+            num_bytes_in_blocks -= block.chunk.allocatedBytes();
+            return true;
+        }
+
         if (task.exception)
             std::rethrow_exception(task.exception);
-        return false;
+        if (task.is_finished)
+            return false;
     }
 
-    block = std::move(task.blocks.front());
-    task.blocks.pop_front();
-    return true;
+    /// The format has no other threads, or the blocks of the next parts take all the memory.
+    return makeBlock(task, block);
 }
 
 bool MCAPPartsReader::makeBlock(Task & task, MCAPBlock & block)
@@ -306,7 +335,7 @@ bool MCAPPartsReader::read(MCAPBlock & block)
         return false;
 
     Task & task = *tasks.front();
-    const bool has_block = task.is_scheduled ? waitForBlock(task, block) : makeBlock(task, block);
+    const bool has_block = takeBlock(task, block);
     if (!has_block)
         block = {};
     block.num_bytes = std::exchange(task.num_bytes, 0);

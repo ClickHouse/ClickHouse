@@ -61,17 +61,27 @@ private:
 
     std::mutex mutex;
     std::condition_variable condvar;
+    /// Of all the tasks, under `mutex`.
+    UInt64 num_bytes_in_blocks = 0;
     VectorWithMemoryTracking<PartReaderPtr> free_readers;
 
     const std::shared_ptr<ShutdownHelper> shutdown = std::make_shared<ShutdownHelper>();
 
     [[nodiscard]] bool isStopped() const { return shutdown->shutdown_requested() || is_cancelled(); }
 
+    /// Whether the blocks that wait take all the memory for them.
+    [[nodiscard]] bool areBlocksFull() const;
+
     void addTasks();
-    /// Runs in another thread.
-    void runTask(Task & task);
+    /// A task gets a new job if the last one stopped because of the memory.
+    void startJobs();
+
+    /// Both run in another thread. `makeBlocks` returns false if the task needs one more job.
+    void runJob(Task & task);
+    bool makeBlocks(Task & task);
+
     /// Return false if the part has no more blocks.
-    bool waitForBlock(Task & task, MCAPBlock & block);
+    bool takeBlock(Task & task, MCAPBlock & block);
     bool makeBlock(Task & task, MCAPBlock & block);
 
     PartReaderPtr takeReader();
