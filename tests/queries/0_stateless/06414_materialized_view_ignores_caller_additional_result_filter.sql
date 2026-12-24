@@ -55,6 +55,14 @@ CREATE MATERIALIZED VIEW r_rmv REFRESH EVERY 1 YEAR APPEND TO r_src EMPTY
 CREATE TABLE r_read_dst (n UInt64) ENGINE = MergeTree ORDER BY n;
 CREATE MATERIALIZED VIEW r_read REFRESH EVERY 1 YEAR APPEND TO r_read_dst EMPTY AS SELECT n FROM b1;
 
+-- Without a filter, the setting stays unchanged in the query of the view.
+CREATE TABLE a9 (x UInt8) ENGINE = MergeTree ORDER BY x;
+CREATE TABLE b9 (x UInt8, c UInt8) ENGINE = MergeTree ORDER BY x;
+CREATE MATERIALIZED VIEW mv9 TO b9 AS
+    SELECT x, (SELECT changed FROM system.settings WHERE name = 'additional_result_filter') AS c FROM a9;
+
+INSERT INTO a9 VALUES (1);
+
 INSERT INTO a2 SETTINGS additional_result_filter = 'n != 2' VALUES (1), (2), (3);
 
 SET additional_result_filter = 'n != 2';
@@ -87,8 +95,9 @@ SELECT 'own filter in chain', groupArray(n) FROM (SELECT n FROM c8 ORDER BY n);
 SELECT 'refreshable', groupArray(x) FROM (SELECT x FROM r_src ORDER BY x);
 SELECT 'refreshable', groupArray(x) FROM (SELECT x FROM r_dst ORDER BY x);
 SELECT 'refreshable reading', groupArray(n) FROM (SELECT n FROM r_read_dst ORDER BY n);
+SELECT 'no filter', x, c FROM b9;
 
 DROP TABLE r_read;
 DROP TABLE r_rmv;
-DROP TABLE mv1, mv1_inner, mv2, mv3, mv4a, mv4b, mv5a, mv5b, mv6, mv7, mv8a, mv8b, r_mv;
-DROP TABLE a1, a2, a3, a4, a5, a6, a7, a8, b1, b2, b3, b4, b5, b6, b7, b8, c4, c5, c8, r_src, r_dst, r_read_dst;
+DROP TABLE mv1, mv1_inner, mv2, mv3, mv4a, mv4b, mv5a, mv5b, mv6, mv7, mv8a, mv8b, mv9, r_mv;
+DROP TABLE a1, a2, a3, a4, a5, a6, a7, a8, a9, b1, b2, b3, b4, b5, b6, b7, b8, b9, c4, c5, c8, r_src, r_dst, r_read_dst;

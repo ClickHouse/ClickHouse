@@ -136,6 +136,7 @@ namespace Setting
     extern const SettingsBool materialized_views_ignore_errors;
     extern const SettingsBool materialized_views_squash_parallel_inserts;
     extern const SettingsBool parallel_view_processing;
+    extern const SettingsString additional_result_filter;
 }
 
 namespace MergeTreeSetting
@@ -1595,7 +1596,8 @@ std::pair<ContextPtr, ContextPtr> InsertDependenciesBuilder::createSelectInsertC
     {
         select_context->setQueryAccessInfo(parent_select_context->getQueryAccessInfoPtr());
         /// An `INSERT` has no result to filter.
-        select_context->setSetting("additional_result_filter", Field{""});
+        if (!select_context->getSettingsRef()[Setting::additional_result_filter].value.empty())
+            select_context->setSetting("additional_result_filter", Field{""});
     }
     // Processing of blocks for MVs is done block by block, and there will
     // be no parallel reading after (plus it is not a costless operation)
