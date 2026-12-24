@@ -22,6 +22,7 @@ namespace ErrorCodes
 namespace FailPoints
 {
     extern const char output_format_sleep_on_progress[];
+    extern const char output_format_pause_before_epilogue[];
     extern const char framing_throw_before_totals_boundary[];
     extern const char framing_throw_before_extremes_boundary[];
 }
@@ -279,6 +280,7 @@ void IOutputFormat::onPipelineFinished()
     if (rows_before_aggregation_counter && rows_before_aggregation_counter->hasAppliedStep())
         setRowsBeforeAggregation(rows_before_aggregation_counter->get());
 
+    FailPointInjection::pauseFailPoint(FailPoints::output_format_pause_before_epilogue);
     finalize();
 }
 
