@@ -1,5 +1,6 @@
 #include <Formats/ChartSVG.h>
 
+#include <Common/SetWithMemoryTracking.h>
 #include <Formats/ChartColor.h>
 #include <IO/Operators.h>
 #include <IO/WriteBuffer.h>
@@ -24,21 +25,18 @@ constexpr size_t NUM_COLORS = 8;
 
 /// The colors are selected for each of the color schemes separately. The colors of the series are in the order
 /// that keeps the adjacent ones distinguishable with any kind of color vision, so the order matters.
+/// The first series, which is the only one of most charts, is of the yellow of ClickHouse in the dark theme, and magenta in the light theme,
+/// as on a white surface the yellow is hardly visible. Magenta is hard to tell from blue without the perception of red,
+/// so the order of the rest of the colors is different in the light theme.
 struct Theme
 {
-    const char * surface;
-    const char * primary_text;
-    const char * secondary_text;
-    const char * grid;
-    const char * axis;
-    const char * series[NUM_COLORS];
+    const char * surface = nullptr;
+    const char * primary_text = nullptr;
+    const char * secondary_text = nullptr;
+    const char * grid = nullptr;
+    const char * axis = nullptr;
+    ChartColor series[NUM_COLORS] = {};
 };
-
-/// The colors of the series of the light theme as numbers. A tile of a heatmap with several series
-/// is of a mix of their colors, which is calculated here, so it is the same in both themes.
-constexpr ChartColor SERIES_COLORS_FOR_MIX[NUM_COLORS] = {
-    {0x25, 0x7d, 0xe0}, {0xf4, 0x72, 0x30}, {0x00, 0xb8, 0x94}, {0xf2, 0xa6, 0x00},
-    {0xee, 0x7f, 0xac}, {0x00, 0x8a, 0x17}, {0x6a, 0x4c, 0xe2}, {0xec, 0x46, 0x47}};
 
 constexpr Theme LIGHT_THEME
 {
@@ -47,7 +45,9 @@ constexpr Theme LIGHT_THEME
     .secondary_text = "#666666",
     .grid = "#e7e7e7",
     .axis = "#c2c2c2",
-    .series = {"#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#6a4ce2", "#ec4647"},
+    .series = {
+        {0xff, 0x00, 0xc8}, {0x00, 0x8a, 0x17}, {0x00, 0xb8, 0x94}, {0x6a, 0x4c, 0xe2},
+        {0xf4, 0x72, 0x30}, {0x25, 0x7d, 0xe0}, {0xf2, 0xa6, 0x00}, {0xec, 0x46, 0x47}},
 };
 
 constexpr Theme DARK_THEME
@@ -57,7 +57,9 @@ constexpr Theme DARK_THEME
     .secondary_text = "#9c9c9c",
     .grid = "#303030",
     .axis = "#474747",
-    .series = {"#338ced", "#e76624", "#00a888", "#d28e05", "#e24d8b", "#0aac23", "#9887ef", "#eb6263"},
+    .series = {
+        {0xfa, 0xff, 0x69}, {0x33, 0x8c, 0xed}, {0xe7, 0x66, 0x24}, {0x00, 0xa8, 0x88},
+        {0xe2, 0x4d, 0x8b}, {0x0a, 0xac, 0x23}, {0x98, 0x87, 0xef}, {0xeb, 0x62, 0x63}},
 };
 
 constexpr Float64 FONT_SIZE = 12;
@@ -68,8 +70,13 @@ constexpr Float64 TITLE_HEIGHT = 22;
 constexpr Float64 CHARACTER_WIDTH = 7;
 constexpr Float64 KEY_SIZE = 10;
 constexpr Float64 TICK_LENGTH = 4;
-/// The radius of the rounded corners at the tip of a bar. The base of a bar is square.
-constexpr Float64 BAR_CORNER_RADIUS = 4;
+/// The width of a line whose points are far from each other, and of a line that has a point in every pixel or more.
+/// Between them, the width changes with the logarithm of the distance between the points, so that a dense line,
+/// which goes up and down at every pixel, does not become a solid stripe.
+constexpr Float64 MAX_LINE_WIDTH = 2;
+constexpr Float64 MIN_LINE_WIDTH = 1;
+/// The distance between the points from which a line has the largest width.
+constexpr Float64 POINT_SPACING_FOR_MAX_LINE_WIDTH = 4;
 /// The radius of the invisible area around a point of a line that shows its tooltip.
 constexpr Float64 HIT_RADIUS = 8;
 
@@ -78,6 +85,11 @@ constexpr Float64 TILE_SIZE = 10;
 /// The key of the colors of a heatmap: its width and the number of the steps of the color in it.
 constexpr Float64 RAMP_WIDTH = 80;
 constexpr size_t RAMP_STEPS = 16;
+
+/// Every mark of a series (a bar, a point, a line, a value next to a bar) has the class `m<series>`, and both parts of its legend item
+/// (the key and the name) have the class `k<series>`, with the number of the series itself rather than the number of its color.
+/// A document that shows the picture can find the marks of a series by them, to hide them when its legend item is clicked.
+/// The classes `s<color>` and `l<color>` are the colors.
 
 /// A coordinate, with two digits after the decimal point at most.
 void writeCoordinate(Float64 value, WriteBuffer & out)
@@ -108,6 +120,13 @@ void writeEscaped(std::string_view text, WriteBuffer & out)
     writeXMLStringForTextElementOrAttributeValue(text, out);
 }
 
+/// The six hexadecimal digits of a color.
+String toHex(ChartColor color)
+{
+    return fmt::format(
+        "{:02x}{:02x}{:02x}", static_cast<UInt32>(color.red), static_cast<UInt32>(color.green), static_cast<UInt32>(color.blue));
+}
+
 void writeThemeRules(const Theme & theme, size_t num_colors, bool has_tiles, WriteBuffer & out)
 {
     out << ".bg{fill:" << theme.surface << "}"
@@ -119,8 +138,8 @@ void writeThemeRules(const Theme & theme, size_t num_colors, bool has_tiles, Wri
     if (has_tiles)
         out << ".tiles :hover{stroke:" << theme.primary_text << "}";
     for (size_t i = 0; i < num_colors; ++i)
-        out << ".s" << i << "{fill:" << theme.series[i] << "}"
-            << ".l" << i << "{stroke:" << theme.series[i] << "}";
+        out << ".s" << i << "{fill:#" << toHex(theme.series[i]) << "}"
+            << ".l" << i << "{stroke:#" << toHex(theme.series[i]) << "}";
 }
 
 void writeTooltip(const String & tooltip, WriteBuffer & out)
@@ -132,23 +151,51 @@ void writeTooltip(const String & tooltip, WriteBuffer & out)
 
 /// A rectangle of a color of a heatmap: of the color of a series, or of a mix of them,
 /// which is the more opaque over the surface, the stronger it is. Without the end of the tag.
-void writeShade(Float64 left, Float64 top, Float64 width, Float64 height, const ChartTileColor & color, WriteBuffer & out)
+/// A mix has the color of the light theme in the attribute, and a class named after its color in the dark theme,
+/// whose rule, which is only in the dark theme, overrides the attribute (see `writeMixedTileRules`).
+void writeShade(
+    Float64 left, Float64 top, Float64 width, Float64 height, const ChartTileColor & color, ChartColor dark_color, WriteBuffer & out)
 {
     out << "<path ";
     if (color.pure)
         out << R"(class="s)" << color.series % NUM_COLORS << '"';
     else
-        out << "fill=\"#"
-            << fmt::format(
-                   "{:02x}{:02x}{:02x}",
-                   static_cast<UInt32>(color.color.red), static_cast<UInt32>(color.color.green), static_cast<UInt32>(color.color.blue))
-            << '"';
+        out << R"(class="d)" << toHex(dark_color) << R"(" fill="#)" << toHex(color.color) << '"';
 
     out << " d=\"M" << Coordinate{left} << " " << Coordinate{top}
         << "h" << Coordinate{width} << "v" << Coordinate{height} << "h" << Coordinate{-width} << R"(z")";
 
     if (color.strength < 0.995)
         out << " fill-opacity=\"" << Coordinate{color.strength} << '"';
+}
+
+ChartTileColor getTileColor(const ChartScene::Tiles & tiles, size_t row, size_t column, const Theme & theme)
+{
+    return mixChartTileColor(tiles.sharesOfTile(row, column), tiles.num_series, theme.series, NUM_COLORS);
+}
+
+/// The rules of the dark theme for the tiles that are of a mix of the colors of several series.
+void writeMixedTileRules(const ChartScene & scene, WriteBuffer & out)
+{
+    SetWithMemoryTracking<String> colors;
+    for (const auto & tiles : scene.tiles)
+    {
+        if (tiles.num_series < 2)
+            continue;
+
+        for (size_t row = 0; row < tiles.rows; ++row)
+        {
+            for (size_t column = 0; column < tiles.columns; ++column)
+            {
+                auto color = getTileColor(tiles, row, column, DARK_THEME);
+                if (color.strength > 0 && !color.pure)
+                    colors.insert(toHex(color.color));
+            }
+        }
+    }
+
+    for (const auto & color : colors)
+        out << ".d" << color << "{fill:#" << color << "}";
 }
 
 void writeTiles(const ChartScene::Tiles & tiles, WriteBuffer & out)
@@ -171,11 +218,12 @@ void writeTiles(const ChartScene::Tiles & tiles, WriteBuffer & out)
         Float64 top = tiles.top + tiles.row_pitch * static_cast<Float64>(row);
         for (size_t column = 0; column < tiles.columns; ++column)
         {
-            auto color = mixChartTileColor(tiles.sharesOfTile(row, column), tiles.num_series, SERIES_COLORS_FOR_MIX, NUM_COLORS);
+            auto color = getTileColor(tiles, row, column, LIGHT_THEME);
             if (!(color.strength > 0))
                 continue;
 
-            writeShade(tiles.left + tiles.tile_width * static_cast<Float64>(column), top, width, height, color, out);
+            auto dark_color = getTileColor(tiles, row, column, DARK_THEME).color;
+            writeShade(tiles.left + tiles.tile_width * static_cast<Float64>(column), top, width, height, color, dark_color, out);
 
             const String * tooltip = tiles.tooltips.empty() ? nullptr : &tiles.tooltips[row * tiles.columns + column];
             if (tooltip && !tooltip->empty())
@@ -201,36 +249,26 @@ void writeRamp(const ChartScene::Ramp & ramp, WriteBuffer & out)
         color.pure = true;
         color.series = ramp.series;
         color.strength = getChartTileStrength(static_cast<Float64>(i + 1) / static_cast<Float64>(RAMP_STEPS));
-        writeShade(ramp.x + step * static_cast<Float64>(i), ramp.y + (LINE_HEIGHT - KEY_SIZE) / 2, step, KEY_SIZE, color, out);
+        writeShade(ramp.x + step * static_cast<Float64>(i), ramp.y + (LINE_HEIGHT - KEY_SIZE) / 2, step, KEY_SIZE, color, color.color, out);
         out << "/>\n";
     }
     out << "</g>\n";
 }
 
-/// The outline of a bar: a rectangle from the base to the tip, with rounded corners at the tip.
+/// The outline of a bar: a rectangle from the base to the tip.
 void writeBarPath(const ChartScene::Bar & bar, WriteBuffer & out)
 {
-    Float64 begin = bar.band_begin;
-    Float64 end = bar.band_end;
-    Float64 direction = bar.tip >= bar.base ? 1 : -1;
-    Float64 radius = std::min({BAR_CORNER_RADIUS, (end - begin) / 2, std::abs(bar.tip - bar.base)});
-    Float64 shoulder = bar.tip - direction * radius;
-
     auto x = [](Float64 value) { return Coordinate{value}; };
 
     if (bar.horizontal)
-        out << "M" << x(bar.base) << " " << x(begin)
-            << "H" << x(shoulder)
-            << "Q" << x(bar.tip) << " " << x(begin) << " " << x(bar.tip) << " " << x(begin + radius)
-            << "V" << x(end - radius)
-            << "Q" << x(bar.tip) << " " << x(end) << " " << x(shoulder) << " " << x(end)
+        out << "M" << x(bar.base) << " " << x(bar.band_begin)
+            << "H" << x(bar.tip)
+            << "V" << x(bar.band_end)
             << "H" << x(bar.base) << "Z";
     else
-        out << "M" << x(begin) << " " << x(bar.base)
-            << "V" << x(shoulder)
-            << "Q" << x(begin) << " " << x(bar.tip) << " " << x(begin + radius) << " " << x(bar.tip)
-            << "H" << x(end - radius)
-            << "Q" << x(end) << " " << x(bar.tip) << " " << x(end) << " " << x(shoulder)
+        out << "M" << x(bar.band_begin) << " " << x(bar.base)
+            << "V" << x(bar.tip)
+            << "H" << x(bar.band_end)
             << "V" << x(bar.base) << "Z";
 }
 
@@ -270,11 +308,18 @@ void renderChartSVG(const ChartScene & scene, WriteBuffer & out)
         dot_ring = 1;
     }
 
+    Float64 line_width = MAX_LINE_WIDTH;
+    if (scene.line_point_spacing < POINT_SPACING_FOR_MAX_LINE_WIDTH)
+        line_width = MIN_LINE_WIDTH
+            + (MAX_LINE_WIDTH - MIN_LINE_WIDTH) * std::max(std::log2(scene.line_point_spacing), 0.0) / std::log2(POINT_SPACING_FOR_MAX_LINE_WIDTH);
+
+    /// The picture has no rounded corners: the bars and the keys of the legend are plain rectangles,
+    /// and the lines have the joins and the caps that are the default ones (`miter` and `butt`).
     out << "<style>"
         << "text{font:" << static_cast<UInt64>(FONT_SIZE) << R"(px system-ui,-apple-system,"Segoe UI",sans-serif;font-variant-numeric:tabular-nums})"
         << ".title{font-size:" << static_cast<UInt64>(TITLE_FONT_SIZE) << "px;font-weight:600}"
         << ".grid,.axis{fill:none;shape-rendering:crispEdges}"
-        << ".line{fill:none;stroke-width:2;stroke-linejoin:round;stroke-linecap:round}"
+        << ".line{fill:none;stroke-width:" << x(line_width) << "}"
         << ".dot{stroke-width:" << x(dot_ring) << "}"
         << ".hit{fill:transparent}"
         << ".bar:hover,.dot:hover{opacity:.75}";
@@ -284,6 +329,7 @@ void renderChartSVG(const ChartScene & scene, WriteBuffer & out)
     writeThemeRules(LIGHT_THEME, num_colors, has_tiles, out);
     out << "@media (prefers-color-scheme:dark){";
     writeThemeRules(DARK_THEME, num_colors, has_tiles, out);
+    writeMixedTileRules(scene, out);
     out << "}</style>\n";
 
     out << R"(<rect class="bg" width="100%" height="100%"/>)" "\n";
@@ -305,7 +351,7 @@ void renderChartSVG(const ChartScene & scene, WriteBuffer & out)
 
     for (const auto & bar : scene.bars)
     {
-        out << R"(<path class="bar s)" << bar.series % NUM_COLORS << R"(" d=")";
+        out << R"(<path class="bar s)" << bar.series % NUM_COLORS << " m" << bar.series << R"(" d=")";
         writeBarPath(bar, out);
         if (bar.tooltip.empty())
         {
@@ -321,7 +367,7 @@ void renderChartSVG(const ChartScene & scene, WriteBuffer & out)
 
     for (const auto & polyline : scene.polylines)
     {
-        out << R"(<polyline class="line l)" << polyline.series % NUM_COLORS << R"(" points=")";
+        out << R"(<polyline class="line l)" << polyline.series % NUM_COLORS << " m" << polyline.series << R"(" points=")";
         bool first = true;
         for (const auto & point : polyline.points)
         {
@@ -366,9 +412,9 @@ void renderChartSVG(const ChartScene & scene, WriteBuffer & out)
 
             out << "<circle ";
             if (visible)
-                out << R"(class="dot s)" << dot.series % NUM_COLORS << '"';
+                out << R"(class="dot s)" << dot.series % NUM_COLORS << " m" << dot.series << '"';
             else
-                out << R"(class="hit")";
+                out << R"(class="hit m)" << dot.series << '"';
             out << " cx=\"" << x(dot.x) << R"(" cy=")" << x(dot.y)
                 << R"(" r=")" << x(visible ? dot_radius + dot_ring / 2 : HIT_RADIUS) << '"';
 
@@ -389,8 +435,8 @@ void renderChartSVG(const ChartScene & scene, WriteBuffer & out)
         writeRamp(ramp, out);
 
     for (const auto & key : scene.keys)
-        out << R"(<rect class="s)" << key.series % NUM_COLORS << R"(" x=")" << x(key.x) << R"(" y=")" << x(key.y + (LINE_HEIGHT - KEY_SIZE) / 2)
-            << R"(" width=")" << x(KEY_SIZE) << R"(" height=")" << x(KEY_SIZE) << R"(" rx="2"/>)" "\n";
+        out << R"(<rect class="s)" << key.series % NUM_COLORS << " k" << key.series << R"(" x=")" << x(key.x) << R"(" y=")" << x(key.y + (LINE_HEIGHT - KEY_SIZE) / 2)
+            << R"(" width=")" << x(KEY_SIZE) << R"(" height=")" << x(KEY_SIZE) << R"("/>)" "\n";
 
     for (const auto & text : scene.texts)
     {
@@ -408,7 +454,14 @@ void renderChartSVG(const ChartScene & scene, WriteBuffer & out)
         if (is_title)
             out << " class=\"title\"";
         else if (text.role == TextRole::Value)
-            out << " class=\"value\"";
+        {
+            out << " class=\"value";
+            if (text.series)
+                out << " m" << *text.series;
+            out << '"';
+        }
+        else if (text.series)
+            out << " class=\"k" << *text.series << '"';
         out << ">";
         writeEscaped(text.text, out);
         out << "</text>\n";

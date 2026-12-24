@@ -222,7 +222,7 @@ try
 
     load_suggestions = true;
     wait_for_suggestions_to_load = true;
-    server_display_name = global_context->getConfigRef().getString("display_name", getFQDNOrHostName());
+    server_display_name = global_context->getConfigRefSlow().getString("display_name", getFQDNOrHostName());
     prompt = "{display_name}";
     query_processing_stage = QueryProcessingStage::Enum::Complete;
     pager = getClientConfiguration().getString("pager", "");
