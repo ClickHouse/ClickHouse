@@ -171,11 +171,11 @@ SELECT 'partition merged reloaded =', count(), sum(id) FROM p_merge WHERE j = '{
 
 -- EXPLAIN WHATIF evaluates a hypothetical index built in memory, never written to disk.
 CREATE TABLE w_dynamic (id UInt64, j JSON) ENGINE = MergeTree ORDER BY id
-SETTINGS index_granularity = 3, index_granularity_bytes = 0, min_bytes_for_wide_part = 0;
+SETTINGS index_granularity = 3, index_granularity_bytes = 0, min_bytes_for_wide_part = 0, allow_minmax_index_for_json = 1;
 INSERT INTO w_dynamic VALUES (1, '{"a": false}'), (2, '{"a": false}'), (3, '{"a": false}');
 INSERT INTO w_dynamic VALUES (4, '{"a": true}'), (5, '{"a": true}'), (6, '{"a": true}');
 CREATE TABLE w_bool (id UInt64, j JSON(a Bool)) ENGINE = MergeTree ORDER BY id
-SETTINGS index_granularity = 3, index_granularity_bytes = 0, min_bytes_for_wide_part = 0;
+SETTINGS index_granularity = 3, index_granularity_bytes = 0, min_bytes_for_wide_part = 0, allow_minmax_index_for_json = 1;
 INSERT INTO w_bool VALUES (1, '{"a": false}'), (2, '{"a": false}'), (3, '{"a": false}');
 INSERT INTO w_bool VALUES (4, '{"a": true}'), (5, '{"a": true}'), (6, '{"a": true}');
 CREATE HYPOTHETICAL INDEX h ON w_dynamic (j) TYPE minmax GRANULARITY 1;
