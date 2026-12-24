@@ -25,7 +25,6 @@
 #include <Common/Scheduler/IResourceManager.h>
 #include <Common/Scheduler/MemoryReservation.h>
 #include <Common/logger_useful.h>
-#include <Common/formatReadable.h>
 #include <Common/saturatedDuration.h>
 #include <Common/typeid_cast.h>
 #include <algorithm>
@@ -87,7 +86,6 @@ namespace ErrorCodes
     extern const int TOO_MANY_SIMULTANEOUS_QUERIES;
     extern const int QUERY_WITH_SAME_ID_IS_ALREADY_RUNNING;
     extern const int LOGICAL_ERROR;
-    extern const int MEMORY_LIMIT_EXCEEDED;
     extern const int QUERY_WAS_CANCELLED;
     extern const int TIMEOUT_EXCEEDED;
 }
@@ -1072,112 +1070,6 @@ void ProcessList::killAllQueries(bool except_ddl_backups_and_restores)
 
         process->cancelQuery(CancelReason::CANCELLED_BY_USER);
     }
-}
-
-ProcessList::CancelTopMemoryQueriesResult ProcessList::cancelTopMemoryQueries(
-    Int64 bytes_to_shed,
-    Int64 min_query_memory_bytes,
-    Int64 resident_bytes,
-    Int64 effective_limit_bytes)
-{
-    if (bytes_to_shed <= 0)
-        return {};
-
-    struct Candidate
-    {
-        QueryStatusPtr process;
-        QueryPriorities::Priority priority = 0;
-        bool is_select = false;
-        Int64 memory_usage = 0;
-    };
-
-    std::vector<Candidate> candidates;
-    Int64 already_cancelling_bytes = 0;
-    {
-        LockAndBlocker lock(mutex);
-        candidates.reserve(processes.size());
-        for (const auto & process : processes)
-        {
-            const auto * memory_tracker = process->getMemoryTracker();
-            if (!memory_tracker)
-                continue;
-
-            const Int64 mem = memory_tracker->get();
-
-            if (process->is_killed.load(std::memory_order_relaxed) || process->is_cancelling)
-            {
-                if (mem > 0)
-                    already_cancelling_bytes += mem;
-                continue;
-            }
-            if (process->query_kind == IAST::QueryKind::KillQuery || process->query_kind == IAST::QueryKind::System)
-                continue;
-
-            if (mem < min_query_memory_bytes)
-                continue;
-
-            candidates.push_back(Candidate{
-                .process = process,
-                .priority = process->priority_handle ? process->priority_handle->getPriority() : 0,
-                .is_select = process->query_kind == IAST::QueryKind::Select,
-                .memory_usage = mem,
-            });
-        }
-    }
-
-    CancelTopMemoryQueriesResult result;
-    result.already_cancelling_bytes = already_cancelling_bytes;
-
-    /// Queries already cancelled and unwinding are about to free their memory; subtract them from
-    /// `bytes_to_shed` so back-to-back emergency ticks do not over-kill innocent queries.
-    const Int64 remaining_to_shed = bytes_to_shed - already_cancelling_bytes;
-    if (remaining_to_shed <= 0 || candidates.empty())
-        return result;
-
-    std::sort(candidates.begin(), candidates.end(), [](const Candidate & a, const Candidate & b)
-    {
-        if (a.priority != b.priority)
-            return a.priority > b.priority;
-        if (a.is_select != b.is_select)
-            return a.is_select > b.is_select;
-        return a.memory_usage > b.memory_usage;
-    });
-
-    for (auto & candidate : candidates)
-    {
-        if (result.estimated_freed_bytes >= remaining_to_shed)
-            break;
-
-        {
-            LockAndBlocker lock(mutex);
-            if (std::find(processes.begin(), processes.end(), candidate.process) == processes.end())
-                continue;
-            if (candidate.process->is_killed.load(std::memory_order_relaxed) || candidate.process->is_cancelling)
-                continue;
-            candidate.process->is_cancelling = true;
-        }
-
-        SCOPE_EXIT({
-            DENY_ALLOCATIONS_IN_SCOPE;
-
-            Lock lock(mutex);
-            candidate.process->is_cancelling = false;
-            cancelled_cv.notify_all();
-        });
-
-        auto cancel_exception = std::make_exception_ptr(Exception(
-            ErrorCodes::MEMORY_LIMIT_EXCEEDED,
-            "Query was cancelled due to server memory pressure (resident: {}, limit: {}, query memory: {})",
-            formatReadableSizeWithBinarySuffix(resident_bytes),
-            formatReadableSizeWithBinarySuffix(effective_limit_bytes),
-            formatReadableSizeWithBinarySuffix(candidate.memory_usage)));
-
-        candidate.process->cancelQuery(CancelReason::CANCELLED_BY_USER, cancel_exception);
-        ++result.cancelled_queries;
-        result.estimated_freed_bytes += candidate.memory_usage;
-    }
-
-    return result;
 }
 
 bool QueryStatus::updateProgressIn(const Progress & value)

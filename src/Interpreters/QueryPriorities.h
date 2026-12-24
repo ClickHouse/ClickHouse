@@ -111,11 +111,6 @@ public:
         {
             parent.waitIfNeed(value.first, wait_time);
         }
-
-        [[nodiscard]] Priority getPriority() const noexcept
-        {
-            return value.first;
-        }
     };
 
     using Handle = std::shared_ptr<HandleImpl>;

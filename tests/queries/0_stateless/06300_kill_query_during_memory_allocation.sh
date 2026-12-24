@@ -76,5 +76,3 @@ $CLICKHOUSE_CLIENT --query="
             AND type = 'ExceptionWhileProcessing'
     )
 "
-
-$CLICKHOUSE_CLIENT --query="SELECT name, changeable_without_restart FROM system.server_settings WHERE name = 'memory_worker_cancel_queries_threshold_ratio'"

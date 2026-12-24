@@ -10,7 +10,6 @@
 
 #include <atomic>
 #include <filesystem>
-#include <functional>
 #include <memory>
 #include <optional>
 #include <string_view>
@@ -145,27 +144,6 @@ public:
         Jemalloc,
         OS
     };
-
-    /// Snapshot published by `MemoryWorker` on each tick to an optional pressure observer.
-    struct PressureSnapshot
-    {
-        Int64 resident_bytes = 0;
-        Int64 hard_limit_bytes = 0;
-    };
-
-    using PressureObserver = std::function<void(const PressureSnapshot &)>;
-
-    /// Register a lightweight, non-blocking observer invoked at the end of each `MemoryWorker` tick.
-    void setPressureObserver(PressureObserver observer);
-
-    /// Unregister the observer. Blocks until any in-flight invocation finishes, so the caller
-    /// can safely destroy resources referenced by the observer immediately after this returns.
-    void clearPressureObserver();
-
-    /// Request an asynchronous jemalloc dirty-page purge (no-op without jemalloc).
-    void triggerPurge();
-
-    [[nodiscard]] uint64_t getPeriodMs() const noexcept { return rss_update_period_ms; }
 
     MemoryUsageSource getSource();
 
@@ -341,13 +319,6 @@ private:
     std::mutex releasable_cache_mutex;
     std::shared_ptr<IMemoryReleasableCache> releasable_cache;
     std::shared_ptr<IMemoryReleasableCache> getReleasableCache();
-
-    /// Optional decoupled observer notified on every `MemoryWorker` tick.
-    /// Guarded by `pressure_observer_mutex` so `clearPressureObserver` guarantees no
-    /// invocation can run after it returns; `has_pressure_observer` skips locking when disabled.
-    std::atomic<bool> has_pressure_observer{false};
-    std::mutex pressure_observer_mutex;
-    PressureObserver pressure_observer;
 
 #if USE_JEMALLOC
     void purgeDirtyPagesThread();
