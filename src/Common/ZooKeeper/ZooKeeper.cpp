@@ -2257,11 +2257,19 @@ void validateZooKeeperConfig(const Poco::Util::AbstractConfiguration & config)
     if (config.has("zookeeper") && config.has("keeper"))
         throw DB::Exception(DB::ErrorCodes::EXCESSIVE_ELEMENT_IN_CONFIG, "Both ZooKeeper and Keeper are specified");
 
-    /// The client is created on first use. Build its arguments now, so that an invalid host
-    /// (or any other error in them) stops the server at startup instead of failing its first query.
+    /// The clients are created on first use. Build their arguments now, so that an invalid host
+    /// (or any other error in them) stops the server at startup instead of failing its first query,
+    /// and rejects a config reload before it replaces the live config.
     if (hasZooKeeperConfig(config))
     {
         [[maybe_unused]] ZooKeeperArgs args(config, getZooKeeperConfigName(config));
+    }
+
+    Poco::Util::AbstractConfiguration::Keys auxiliary_names;
+    config.keys("auxiliary_zookeepers", auxiliary_names);
+    for (const auto & name : auxiliary_names)
+    {
+        [[maybe_unused]] ZooKeeperArgs args(config, "auxiliary_zookeepers." + name);
     }
 }
 

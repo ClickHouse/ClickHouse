@@ -2,6 +2,7 @@
 
 #include <base/getFQDNOrHostName.h>
 #include <Common/Exception.h>
+#include <Common/ZooKeeper/ZooKeeper.h>
 #include <Common/ZooKeeper/ZooKeeperArgs.h>
 #include <Common/isLocalAddress.h>
 
@@ -213,4 +214,33 @@ TEST(ZooKeeperArgs, RejectsInvalidKeeperServerHostname)
         </raft_configuration></keeper_server></clickhouse>)",
         "keeper_server");
     EXPECT_NE(message.find("keeper_server.raft_configuration.server.hostname"), std::string::npos) << message;
+}
+
+/// `validateZooKeeperConfig` runs at startup and before a config reload replaces the live config. It must check every
+/// auxiliary ZooKeeper too: one already in use reads its arguments again only after the replacement.
+TEST(ZooKeeperArgs, ValidateZooKeeperConfigChecksAuxiliaryZooKeepers)
+{
+    auto config_with_auxiliary_host = [](const std::string & host)
+    {
+        return configFromXML(fmt::format(
+            R"(<clickhouse><zookeeper><node><host>localhost</host><port>2181</port></node></zookeeper>
+                <auxiliary_zookeepers>
+                    <first><node><host>localhost</host><port>2181</port></node></first>
+                    <second><node><host>{}</host><port>2181</port></node></second>
+                </auxiliary_zookeepers></clickhouse>)",
+            host));
+    };
+
+    zkutil::validateZooKeeperConfig(*config_with_auxiliary_host("keeper_1"));
+
+    try
+    {
+        zkutil::validateZooKeeperConfig(*config_with_auxiliary_host("127.0.0.1 "));
+        FAIL() << "an invalid auxiliary ZooKeeper host was accepted";
+    }
+    catch (const DB::Exception & e)
+    {
+        EXPECT_EQ(e.code(), DB::ErrorCodes::INVALID_CONFIG_PARAMETER) << e.message();
+        EXPECT_NE(e.message().find("auxiliary_zookeepers.second.node.host"), std::string::npos) << e.message();
+    }
 }

@@ -2884,7 +2884,8 @@ try
             }
 
             /// An invalid ZooKeeper host (or another error in its arguments) must reject the reload before `config().replace`:
-            /// after it, `system.server_settings`, which builds the arguments from the live config, would fail until the file is fixed.
+            /// after it, `system.server_settings`, which builds the arguments from the live config, would fail until the file is fixed,
+            /// and `reloadAuxiliaryZooKeepersConfigIfChanged` below would throw for an auxiliary ZooKeeper already in use.
             zkutil::validateZooKeeperConfig(*reload_config);
             /// The same for a `remote_servers` replica host, read from the file-only config like `setClustersConfig` below:
             /// found there, it would leave neither the old clusters nor the new ones, and a retry of the same file would be skipped.
