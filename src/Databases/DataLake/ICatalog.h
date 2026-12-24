@@ -5,7 +5,7 @@
 #include <Core/SettingsEnums.h>
 #include <Common/SettingsChanges.h>
 #include <Common/SecretString.h>
-#include <Parsers/StorageID.h>
+#include <Interpreters/StorageID.h>
 #include <Databases/DataLake/StorageCredentials.h>
 #include <Storages/ObjectStorage/StorageObjectStorageSettings.h>
 #include <Databases/DataLake/DatabaseDataLakeStorageType.h>
@@ -111,7 +111,6 @@ public:
     [[nodiscard]] bool requiresDataLakeSpecificProperties() const { return with_datalake_specific_metadata; }
 
     [[nodiscard]] StorageType getStorageType() const;
-    [[nodiscard]] std::optional<StorageType> tryGetStorageType() const;
     [[nodiscard]] bool isS3Location() const;
 
     /// Some catalogs (Unity or Glue) may store not only Iceberg/DeltaLake tables but other kinds of "tables"
@@ -272,9 +271,6 @@ public:
     /// Get storage type, where Iceberg tables' data is stored.
     /// E.g. one of S3, Azure, Local, HDFS.
     [[nodiscard]] virtual std::optional<StorageType> getStorageType() const = 0;
-
-    /// The S3 endpoint that the catalog sets for all its tables, empty if it sets none.
-    [[nodiscard]] virtual std::string getStorageEndpoint() const { return ""; }
 
     [[nodiscard]] virtual std::optional<std::string> getDefaultTableLocation(
         const std::string & namespace_name,

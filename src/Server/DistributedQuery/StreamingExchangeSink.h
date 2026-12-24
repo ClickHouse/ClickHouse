@@ -10,6 +10,7 @@
 #include <optional>
 #include <Common/Logger.h>
 #include <Common/WakeupFd.h>
+#include <Core/DistributedPlanFormats.h>
 #include <Core/Types.h>
 #include <Processors/ISink.h>
 #include <Processors/Port.h>
@@ -31,10 +32,13 @@ public:
     /// unexpected bytes from the receiver end the delivery without an error. The sink also takes its
     /// input before the receiver connects, so the transforms before it can finish; the sink itself
     /// still waits for the receiver.
-    StreamingExchangeSink(SharedHeader header_, FutureConnectionPtr future_connection_, String stream_name_, bool advisory_)
+    StreamingExchangeSink(
+        SharedHeader header_, FutureConnectionPtr future_connection_, String stream_name_, const DistributedPlanFormats & formats_,
+        bool advisory_)
         : ISink(std::move(header_))
         , future_connection(std::move(future_connection_))
         , stream_name(std::move(stream_name_))
+        , formats(formats_)
         , advisory(advisory_)
     {
         wait_events_epoll.add(port_update_wakeup.fd());
@@ -106,6 +110,8 @@ private:
     FutureConnectionPtr future_connection;
     std::unique_ptr<Poco::Net::StreamSocket> socket;
     const String stream_name;
+    /// The formats its task writes.
+    const DistributedPlanFormats formats;
     const bool advisory;
 
     /// Buffers in send order. The front buffer is being written to the socket, `send_position`

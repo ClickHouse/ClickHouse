@@ -71,11 +71,6 @@ class ClickHouseTypeMapper:
                 sp.LongType(),
                 it.LongType(),
             ),  # May overflow - consider DECIMAL(20,0)
-            "UInt512": (
-                "BIGINT",
-                sp.LongType(),
-                it.LongType(),
-            ),  # May overflow
             "Int8": ("TINYINT", sp.ByteType(), it.IntegerType()),  # or 'BYTE'
             "Int16": ("SMALLINT", sp.ShortType(), it.IntegerType()),  # or 'SHORT'
             "Int32": ("INT", sp.IntegerType(), it.IntegerType()),  # or 'INTEGER'
@@ -90,11 +85,6 @@ class ClickHouseTypeMapper:
                 sp.LongType(),
                 it.LongType(),
             ),  # May overflow - consider DECIMAL(20,0)
-            "Int512": (
-                "BIGINT",
-                sp.LongType(),
-                it.LongType(),
-            ),  # May overflow
             "Float32": ("FLOAT", sp.FloatType(), it.FloatType()),  # or 'REAL'
             "Float64": (
                 "DOUBLE",
@@ -450,10 +440,9 @@ class ClickHouseTypeMapper:
                 return ("BINARY", inside_nullable, module.BinaryType())
 
         # Sometimes map wide integers to DECIMAL instead of always clamping to BIGINT,
-        # so the unsigned/128/256/512-bit boundary is exercised
+        # so the unsigned/128/256-bit boundary is exercised
         if (
-            ch_type
-            in ("UInt64", "UInt128", "UInt256", "UInt512", "Int128", "Int256", "Int512")
+            ch_type in ("UInt64", "UInt128", "UInt256", "Int128", "Int256")
             and self.wide_ints_as_decimal
             and random.randint(1, 3) == 1
         ):

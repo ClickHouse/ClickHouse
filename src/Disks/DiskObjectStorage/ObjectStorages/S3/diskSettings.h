@@ -10,7 +10,7 @@
 
 #include <IO/S3/Client.h>
 #include <Databases/DataLake/StorageCredentials.h>
-#include <Parsers/StorageID.h>
+#include <Interpreters/StorageID.h>
 
 namespace DB
 {

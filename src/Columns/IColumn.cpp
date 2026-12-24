@@ -366,7 +366,7 @@ VectorWithMemoryTracking<MutableColumnPtr> IColumnHelper<Derived, Parent>::scatt
     const auto counts = countColumnsSizeInSelector(num_columns, selector);
     for (size_t i = 0; i < num_columns; ++i)
     {
-        if (counts[i] != 0)
+        if (counts[i] > 1)
             columns[i]->reserve(counts[i]);
     }
 
@@ -391,17 +391,6 @@ void IColumn::insertFromEither(
             insertFrom(src_true, src_true_is_const ? 0 : row);
         else
             insertFrom(src_false, src_false_is_const ? 0 : row);
-    }
-}
-
-void IColumn::insertRangesFrom(std::span<const SourceRange> ranges)
-{
-    for (const auto & range : ranges)
-    {
-        if (range.length == 1)
-            insertFrom(*range.column, range.start);
-        else
-            insertRangeFrom(*range.column, range.start, range.length);
     }
 }
 
@@ -469,19 +458,6 @@ void IColumnHelper<Derived, Parent>::insertFromEither(
         insertFromEitherImpl<false, true>(dst, src_true, src_false, condition);
     else
         insertFromEitherImpl<false, false>(dst, src_true, src_false, condition);
-}
-
-template <typename Derived, typename Parent>
-void IColumnHelper<Derived, Parent>::insertRangesFrom(std::span<const IColumn::SourceRange> ranges)
-{
-    auto & dst = static_cast<Derived &>(*this);
-    for (const auto & range : ranges)
-    {
-        if (range.length == 1)
-            dst.insertFrom(*range.column, range.start);
-        else
-            dst.insertRangeFrom(*range.column, range.start, range.length);
-    }
 }
 
 template <typename Derived, bool reversed>
@@ -1150,23 +1126,14 @@ template class IColumnHelper<ColumnBLOB, IColumn>;
 
 void intrusive_ptr_add_ref(const IColumn * c)
 {
-    c->incrementRefCount();
-}
-
-namespace
-{
-
-NO_INLINE void deleteColumn(const IColumn * c) noexcept
-{
-    delete c;
-}
-
+    BOOST_ASSERT(c != nullptr);
+    boost::sp_adl_block::intrusive_ptr_add_ref<IColumn, boost::thread_safe_counter>(c);
 }
 
 void intrusive_ptr_release(const IColumn * c)
 {
-    if (c->decrementRefCount())
-        deleteColumn(c);
+    BOOST_ASSERT(c != nullptr);
+    boost::sp_adl_block::intrusive_ptr_release<IColumn, boost::thread_safe_counter>(c);
 }
 
 ColumnPlanes IColumn::getPlanes() const

@@ -1691,33 +1691,7 @@ KQLNamedExpression KQLParser::parseNamedExpression()
         expect(KQLTokenType::Equals);
     }
 
-    size_t expression_start = index;
     named.expression = parseExpression();
-
-    /// Name the KQL aggregates at their call sites, so native `uniqExact` calls
-    /// keep their existing result names. Parentheses and unary `+` preserve the call.
-    if (in_aggregation && named.alias.empty())
-    {
-        const auto * function = named.expression->as<ASTFunction>();
-        if (function && (function->name == "uniqExact" || function->name == "uniqExactIf"))
-        {
-            while (tokens[expression_start].type == KQLTokenType::OpeningRoundBracket
-                   || tokens[expression_start].type == KQLTokenType::Plus)
-                ++expression_start;
-
-            const String original_name(tokens[expression_start].text());
-            const String name = Poco::toLower(original_name);
-            if (!scope.functions.contains(original_name)
-                && ((name == "count_distinct" && function->name == "uniqExact")
-                    || (name == "count_distinctif" && function->name == "uniqExactIf")))
-            {
-                named.alias = name + "_";
-                if (function->arguments && !function->arguments->children.empty())
-                    if (const auto * identifier = function->arguments->children.front()->as<ASTIdentifier>())
-                        named.alias += identifier->shortName();
-            }
-        }
-    }
     return named;
 }
 

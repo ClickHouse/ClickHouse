@@ -523,18 +523,6 @@ public:
     virtual void insertFromEither(
         const IColumn & src_true, bool src_true_is_const, const IColumn & src_false, bool src_false_is_const, FilterView condition);
 
-    /// A range of rows of a column, for `insertRangesFrom`.
-    struct SourceRange
-    {
-        const IColumn * column = nullptr;
-        size_t start = 0;
-        size_t length = 0;
-    };
-
-    /// Appends the rows of each range, in order. The columns must have the type of this column and must not be this
-    /// column. Is used in the merge of sorted streams.
-    virtual void insertRangesFrom(std::span<const SourceRange> ranges);
-
     /// Permutes elements using specified permutation. Is used in sorting.
     /// limit - if it isn't 0, puts only first limit elements in the result.
     [[nodiscard]] virtual Ptr permute(PermutationView perm, size_t limit) const = 0;
@@ -1052,17 +1040,10 @@ public:
 
     virtual bool hasStatistics() const { return false; }
 
-    /// Settings of the statistics a column takes or calculates from source columns.
-    struct CalculateStatisticsSettings
-    {
-        /// The limit on the number of shared data paths in the statistics of Object; the limits of the sources if not set.
-        std::optional<size_t> object_shared_data_max_paths;
-    };
-
     /// Merges/takes statistics from source columns. For multiple sources, computes merged statistics.
     /// For ColumnObject/ColumnDynamic, must be called AFTER `chooseDynamicStructureForMerge` or `takeExactDynamicStructureFrom`,
     /// because statistics placement depends on the dynamic structure (e.g. which paths are dynamic vs shared).
-    virtual void takeOrCalculateStatisticsFrom(const VectorWithMemoryTracking<Ptr> & /*source_columns*/, const CalculateStatisticsSettings & /*settings*/) {}
+    virtual void takeOrCalculateStatisticsFrom(const VectorWithMemoryTracking<Ptr> & /*source_columns*/) {}
 
 protected:
     template <typename Compare, typename Sort, typename PartialSort>
@@ -1188,9 +1169,6 @@ private:
         const IColumn & src_false,
         bool src_false_is_const,
         IColumn::FilterView condition) override;
-
-    /// Devirtualize insertFrom.
-    void insertRangesFrom(std::span<const IColumn::SourceRange> ranges) override;
 
     /// Devirtualize compareAt.
     void compareColumn(

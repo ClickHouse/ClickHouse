@@ -6,7 +6,6 @@
 #include <Processors/QueryPlan/IQueryPlanStep.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/QueryPlanFormat.h>
-#include <Common/SensitiveDataMasker.h>
 #include <IO/Operators.h>
 #include <IO/WriteBuffer.h>
 #include <IO/WriteBufferFromString.h>
@@ -220,12 +219,8 @@ private:
         String description(step.getStepDescription());
         if (options.pretty)
             description = QueryPlanFormat::trimColumnIdentifier(description);
-        if (max_step_description_length && description.size() > max_step_description_length)
-        {
-            maskBeforeCut(description);
-            if (description.size() > max_step_description_length)
-                description.resize(max_step_description_length);
-        }
+        if (max_step_description_length)
+            description = description.substr(0, max_step_description_length);
         if (options.description && !description.empty())
             text += fmt::format(" ({})", description);
 
@@ -241,13 +236,6 @@ private:
         if (!ids.empty())
             text += fmt::format(" ← {}", fmt::join(ids, ", "));
         return text;
-    }
-
-    /// Masks `text` that is cut or wrapped next, as the masking of the whole output does not find a cut secret.
-    void maskBeforeCut(String & text) const
-    {
-        if (options.mask_secrets)
-            maskExplainText(text);
     }
 
     /// The lines plain `EXPLAIN` prints under the step with the same options, each cut to `max_detail_width`.
@@ -266,9 +254,7 @@ private:
         explainStepDetails(step, settings, options);
 
         VectorWithMemoryTracking<String> details;
-        String all_details = out.str();
-        maskBeforeCut(all_details);
-        std::string_view text = all_details;
+        std::string_view text = out.str();
         while (!text.empty())
         {
             size_t end = text.find('\n');
@@ -286,7 +272,6 @@ private:
     {
         StepBox step_box;
         step_box.details = std::move(details);
-        maskBeforeCut(text);
         step_box.setText(std::move(text));
         step_box.fragment = fragment;
         boxes.push_back(std::move(step_box));
@@ -411,9 +396,8 @@ private:
     {
         const auto & exchange = graph.exchanges[exchange_index];
         VectorWithMemoryTracking<String> lines;
-        String label = fmt::format("{} · {}", exchange.name, prepared.formatExchangeKind(exchange));
-        maskBeforeCut(label);
-        lines.push_back(TextCanvas::cutToWidth(label, max_label_width));
+        lines.push_back(TextCanvas::cutToWidth(
+            fmt::format("{} · {}", exchange.name, prepared.formatExchangeKind(exchange)), max_label_width));
         String mode(PreparedFragmentGraph::formatExchangeMode(exchange.mode));
         /// A persisted exchange is written to storage before its consumer starts: `⛁` marks it next to the mode, which
         /// still says it in words, so a terminal without the glyph loses nothing but the mark.

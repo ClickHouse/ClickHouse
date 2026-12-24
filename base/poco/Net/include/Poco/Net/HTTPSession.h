@@ -18,7 +18,6 @@
 #define Net_HTTPSession_INCLUDED
 
 
-#include <cstddef>
 #include <ios>
 #include <memory>
 #include <functional>
@@ -62,15 +61,12 @@ namespace Net
     using HTTPSessionDataHooksPtr = std::shared_ptr<IHTTPSessionDataHooks>;
 
 
-    constexpr std::size_t HTTP_DEFAULT_BUFFER_SIZE = 8 * 1024;
-    /// The size of the buffer a session reads the headers and the framing of a message through.
-
-
     class Net_API HTTPSession
     /// HTTPSession implements basic HTTP session management
     /// for both HTTP clients and HTTP servers.
     ///
-    /// HTTPSession implements buffering for HTTP connections.
+    /// HTTPSession implements buffering for HTTP connections, as well
+    /// as specific support for the various HTTP stream classes.
     ///
     /// This class can not be instantiated. HTTPClientSession or
     /// HTTPServerSession must be used instead.
@@ -177,7 +173,7 @@ namespace Net
         /// returned by the following `readRaw`.
 
         int readRaw(char * buffer, std::streamsize length);
-        /// Reads up to `length` bytes.
+        /// Reads up to `length` bytes, bypassing the iostream layer entirely.
         ///
         /// Returns the number of bytes read, which can be less than `length`,
         /// or 0 when the peer has closed the connection. Data left over in the
@@ -185,13 +181,14 @@ namespace Net
         /// is read from the socket straight into `buffer`.
         ///
         /// Intended for clients that do their own buffering (in ClickHouse, the
-        /// `ReadBuffer` hierarchy): the data is not copied through the buffer of the session.
+        /// `ReadBuffer` hierarchy) and want neither the extra copy nor the small
+        /// buffer of `HTTPBasicStreamBuf`.
 
         int writeRaw(const char * buffer, std::streamsize length);
-        /// Writes up to `length` bytes to the socket.
+        /// Writes up to `length` bytes to the socket, bypassing the iostream layer.
         ///
         /// Returns the number of bytes written, which can be less than `length`,
-        /// so callers have to loop.
+        /// so callers have to loop. See `readRaw` for the motivation.
 
         void writeAllRaw(const char * buffer, std::streamsize length);
         /// Same as `writeRaw`, but loops until all `length` bytes are written.
@@ -350,6 +347,11 @@ namespace Net
         // Data hooks
         HTTPSessionDataHooksPtr _sendDataHooks;
         HTTPSessionDataHooksPtr _receiveDataHooks;
+
+        friend class HTTPStreamBuf;
+        friend class HTTPHeaderStreamBuf;
+        friend class HTTPFixedLengthStreamBuf;
+        friend class HTTPChunkedStreamBuf;
     };
 
 

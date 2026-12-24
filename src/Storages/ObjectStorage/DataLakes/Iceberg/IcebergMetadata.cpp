@@ -9,11 +9,8 @@
 #if USE_AVRO
 
 #include <cstddef>
-#include <map>
 #include <memory>
 #include <optional>
-#include <tuple>
-#include <utility>
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnSet.h>
 #include <Core/UUID.h>
@@ -28,8 +25,8 @@
 #include <Functions/IFunctionAdaptors.h>
 #include <Functions/tuple.h>
 #include <Processors/Formats/ISchemaReader.h>
-#include <Processors/Formats/Impl/ParquetV3BlockInputFormat.h>
 #include <Processors/Sources/SourceFromSingleChunk.h>
+#include <Processors/Formats/Impl/ParquetV3BlockInputFormat.h>
 #include <Processors/Formats/Impl/Puffin/PuffinCommon.h>
 #include <Processors/Transforms/FilterTransform.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
@@ -62,7 +59,7 @@
 #include <IO/VarInt.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/IcebergMetadataLog.h>
-#include <Parsers/StorageID.h>
+#include <Interpreters/StorageID.h>
 
 #include <Storages/ObjectStorage/DataLakes/Common/Common.h>
 #include <Storages/ObjectStorage/StorageObjectStorageSource.h>
@@ -1220,7 +1217,6 @@ Pipe IcebergMetadata::alterPartition(
             case DatabaseDataLakeCatalogType::ICEBERG_BIGLAKE:
             case DatabaseDataLakeCatalogType::ICEBERG_DELTA_SHARING:
             case DatabaseDataLakeCatalogType::ICEBERG_HORIZON:
-            case DatabaseDataLakeCatalogType::ICEBERG_CLICKHOUSE:
             case DatabaseDataLakeCatalogType::S3_TABLES:
             case DatabaseDataLakeCatalogType::UNITY:
                 break;
@@ -1527,7 +1523,7 @@ IcebergMetadata::IcebergHistory IcebergMetadata::getHistory(ContextPtr local_con
     }
 
     /// For empty table we may have no snapshots
-    if (metadata_object->has(f_current_snapshot_id) && !metadata_object->isNull(f_current_snapshot_id))
+    if (metadata_object->has(f_current_snapshot_id))
     {
         auto current_snapshot_id = metadata_object->getValue<Int64>(f_current_snapshot_id);
         /// Add current snapshot-id to ancestors list
@@ -2104,20 +2100,6 @@ IcebergMetadata::estimateRead(
             manifests_to_decode.push_back(manifest_list_entry);
     }
 
-    struct ManifestFilesPrunerCacheEntry
-    {
-        /// This must outlive the pruner, which stores a pointer to it.
-        std::shared_ptr<const DB::KeyDescription> partition_key;
-        std::unique_ptr<ManifestFilesPruner> pruner;
-    };
-
-    /// The inner map is keyed by each data file's `resolved_schema_id`, which can differ from
-    /// `manifest_schema_id`. A merged manifest can contain multiple resolved schema IDs, and
-    /// each `ManifestFilesPruner` is constructed for one resolved schema.
-    using ManifestPrunersByResolvedDataFileSchemaId = std::unordered_map<Int32, ManifestFilesPrunerCacheEntry>;
-
-    std::map<ManifestPrunerCacheKey, ManifestPrunersByResolvedDataFileSchemaId> file_pruners_by_manifest_identity;
-
     /// Read ahead on the IO thread pool as in `totalRows`, parsed in order on this thread.
     const auto query_status = context->getProcessListElement();
     Iceberg::ManifestFilesPrefetcher manifests(object_storage, persistent_components, context, log, std::move(manifests_to_decode));
@@ -2137,40 +2119,29 @@ IcebergMetadata::estimateRead(
         if (!manifest_position_deletes.empty() || !files_handle.getFilesWithoutDeleted(FileContentType::EQUALITY_DELETE).empty())
             estimate.has_delete_files = true;
 
-        const auto & manifest_data_files = files_handle.getFilesWithoutDeleted(FileContentType::DATA);
-        auto manifest_pruners_it = file_pruners_by_manifest_identity.end();
-        if (pruning_filter && !manifest_data_files.empty())
-            manifest_pruners_it
-                = file_pruners_by_manifest_identity
-                      .try_emplace(ManifestPrunerCacheKey{
-                          manifest_list_entry.partition_spec_id,
-                          files_handle.getPartitionSpecificationHeader(),
-                          files_handle.getManifestSchemaId(),
-                          files_handle.getSchemaHeader()})
-                      .first;
-        for (const auto & data_file : manifest_data_files)
+        /// The pruners refer to the partition key of this manifest, so they live as long as its handle.
+        std::unordered_map<Int32, std::unique_ptr<ManifestFilesPruner>> file_pruners_by_schema_id;
+        for (const auto & data_file : files_handle.getFilesWithoutDeleted(FileContentType::DATA))
         {
             if (pruning_filter)
             {
-                auto & pruner_cache_entry = manifest_pruners_it->second[data_file->resolved_schema_id];
-                if (!pruner_cache_entry.pruner)
-                {
-                    pruner_cache_entry.partition_key = files_handle.getSharedPartitionKeyDescription();
-                    pruner_cache_entry.pruner = std::make_unique<ManifestFilesPruner>(
+                /// Keyed by the file's schema: a pruner is bound to one schema, and a merged manifest can hold files of several.
+                auto & pruner = file_pruners_by_schema_id[data_file->resolved_schema_id];
+                if (!pruner)
+                    pruner = std::make_unique<ManifestFilesPruner>(
                         *persistent_components.schema_processor,
                         table_state_snapshot->schema_id,
                         data_file->resolved_schema_id,
                         pruning_filter,
-                        pruner_cache_entry.partition_key.get(),
+                        files_handle.getPartitionKeyDescription(),
                         *data_file->common_partition_specification,
                         data_snapshot->name_mapping.get(),
                         context,
                         /* require_ready_sets */ true);
-                }
 
-                const auto hyperrectangles = getDataFileHyperrectangles(
-                    *data_file, pruner_cache_entry.pruner->getMinMaxColumnTypes(), manifest_list_entry.manifest_file_path);
-                if (pruner_cache_entry.pruner->canBePruned(data_file, hyperrectangles) != PruningReturnStatus::NOT_PRUNED)
+                const auto hyperrectangles
+                    = getDataFileHyperrectangles(*data_file, pruner->getMinMaxColumnTypes(), manifest_list_entry.manifest_file_path);
+                if (pruner->canBePruned(data_file, hyperrectangles) != PruningReturnStatus::NOT_PRUNED)
                 {
                     estimate.pruned_data_files = true;
                     continue;
@@ -2642,9 +2613,6 @@ void IcebergMetadata::addDeleteTransformers(
     LOG_DEBUG(log, "Constructing filter transform for equality delete, there are {} delete files", delete_files.size());
     for (const EqualityDeleteObject & delete_file : delete_files)
     {
-        if (auto query_status = local_context->getProcessListElementSafe())
-            query_status->checkTimeLimit();
-
         auto simple_transform_adder = [&](const SharedHeader & header)
         {
             /// get header of delete file
@@ -2655,8 +2623,6 @@ void IcebergMetadata::addDeleteTransformers(
             auto read_settings = local_context->getReadSettings();
             read_settings.remote_fs_settings.random_access
                 = FormatFactory::instance().checkIfFormatIsRandomAccessInput(delete_file.file_format, local_context);
-            /// Columns of the delete file are bound by field id, like the columns of data files.
-            ColumnMapperPtr delete_mapper = persistent_components.schema_processor->getColumnMapperById(delete_file.schema_id);
             {
                 auto schema_read_buffer = createReadBuffer(delete_file_object, object_storage, local_context, log, read_settings);
                 /// The set below must keep the delete file's NULLs, so take nullability from the file whatever the query settings say.
@@ -2664,8 +2630,6 @@ void IcebergMetadata::addDeleteTransformers(
                 delete_schema_format_settings.schema_inference_make_columns_nullable = 3;
                 auto schema_reader = FormatFactory::instance().getSchemaReader(
                     delete_file.file_format, *schema_read_buffer, local_context, delete_schema_format_settings);
-                if (delete_mapper)
-                    schema_reader->setColumnMapper(delete_mapper);
                 auto columns_with_names = schema_reader->readSchema();
                 ColumnsWithTypeAndName initial_header_data;
                 for (const auto & elem : columns_with_names)
@@ -2676,6 +2640,9 @@ void IcebergMetadata::addDeleteTransformers(
             }
             /// with equality ids, we can know which columns should be deleted, here we calculate the indexes.
             const std::vector<Int32> & equality_ids = *(delete_file.equality_ids);
+            /// Iceberg `time` keys are read as the stored microseconds, like the data columns.
+            ColumnMapperPtr delete_mapper = persistent_components.schema_processor->getColumnMapperById(delete_file.schema_id);
+            bool has_time_equality_column = false;
             Block block_for_set;
             std::vector<size_t> equality_indexes_delete_file;
             for (Int32 col_id : equality_ids)
@@ -2683,12 +2650,12 @@ void IcebergMetadata::addDeleteTransformers(
                 NameAndTypePair name_and_type
                     = persistent_components.schema_processor->getFieldCharacteristics(delete_file.schema_id, col_id);
                 size_t position_in_delete_file = delete_file_header.getPositionByName(name_and_type.name);
-                /// Iceberg `time` keys are read as the stored microseconds, like the data columns.
                 if (delete_mapper && delete_mapper->isIcebergTimeFieldId(col_id))
                 {
                     auto & column = delete_file_header.getByPosition(position_in_delete_file);
                     DataTypePtr key_type = removeNullable(name_and_type.type);
                     column.type = column.type->isNullable() ? makeNullable(key_type) : key_type;
+                    has_time_equality_column = true;
                 }
                 /// Take the type from the delete file header rather than from the table schema:
                 /// the nullability of a column in the delete file may differ from its nullability
@@ -2708,15 +2675,14 @@ void IcebergMetadata::addDeleteTransformers(
                 local_context->getSettingsRef()[DB::Setting::max_block_size],
                 format_settings,
                 parser_shared_resources,
-                delete_mapper ? std::make_shared<FormatFilterInfo>(nullptr, local_context, delete_mapper, nullptr, nullptr) : nullptr,
+                has_time_equality_column
+                    ? std::make_shared<FormatFilterInfo>(nullptr, local_context, delete_mapper, nullptr, nullptr)
+                    : nullptr,
                 object_storage->isRemote(),
                 compression_method);
             /// only get the delete columns and construct a set by 'block_for_set'
             while (true)
             {
-                if (auto query_status = local_context->getProcessListElementSafe())
-                    query_status->checkTimeLimit();
-
                 Chunk delete_chunk = delete_format->read();
                 if (!delete_chunk)
                     break;
@@ -2897,7 +2863,7 @@ IcebergNameMappingPtr IcebergMetadata::getNameMappingOfMetadataFile(const String
     return name_mapping;
 }
 
-KeyDescription IcebergMetadata::getSortingKey(ContextPtr local_context, const TableStateSnapshot & actual_table_state_snapshot) const
+KeyDescription IcebergMetadata::getSortingKey(ContextPtr local_context, TableStateSnapshot actual_table_state_snapshot) const
 {
     auto metadata_object = getMetadataJSONObject(
         actual_table_state_snapshot.metadata_file_path,

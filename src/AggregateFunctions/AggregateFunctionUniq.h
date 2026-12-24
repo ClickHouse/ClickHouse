@@ -1,7 +1,6 @@
 #pragma once
 
 #include <atomic>
-#include <bit>
 #include <functional>
 #include <memory>
 #include <type_traits>
@@ -30,7 +29,6 @@
 #include <AggregateFunctions/UniquesHashSet.h>
 #include <Columns/ColumnFixedString.h>
 #include <Columns/ColumnString.h>
-#include <Columns/ColumnsCommon.h>
 #include <Core/ProtocolDefines.h>
 #include <Common/VectorWithMemoryTracking.h>
 
@@ -154,7 +152,11 @@ struct AggregateFunctionUniqExactData
 {
     using Key = T;
 
-    using Set = UniqExactSet<Key, HashCRC32<Key>>;
+    /// When creating, the hash table must be small.
+    static constexpr size_t initial_size_degree = 4;
+    using SingleLevelSet = HashSetWithStackMemory<Key, HashCRC32<Key>, initial_size_degree>;
+    using TwoLevelSet = TwoLevelHashSet<Key, HashCRC32<Key>>;
+    using Set = UniqExactSet<SingleLevelSet, TwoLevelSet>;
 
     Set set;
 
@@ -171,7 +173,11 @@ struct AggregateFunctionUniqExactData<std::string_view, is_able_to_parallelize_m
 {
     using Key = UInt128;
 
-    using Set = UniqExactSet<Key, UInt128TrivialHash>;
+    /// When creating, the hash table must be small.
+    static constexpr size_t initial_size_degree = 3;
+    using SingleLevelSet = HashSetWithStackMemory<Key, UInt128TrivialHash, initial_size_degree>;
+    using TwoLevelSet = TwoLevelHashSet<Key, UInt128TrivialHash>;
+    using Set = UniqExactSet<SingleLevelSet, TwoLevelSet>;
 
     Set set;
 
@@ -188,7 +194,11 @@ struct AggregateFunctionUniqExactData<IPv6, is_able_to_parallelize_merge_>
 {
     using Key = UInt128;
 
-    using Set = UniqExactSet<Key, UInt128TrivialHash>;
+    /// When creating, the hash table must be small.
+    static constexpr size_t initial_size_degree = 3;
+    using SingleLevelSet = HashSetWithStackMemory<Key, UInt128TrivialHash, initial_size_degree>;
+    using TwoLevelSet = TwoLevelHashSet<Key, UInt128TrivialHash>;
+    using Set = UniqExactSet<SingleLevelSet, TwoLevelSet>;
 
     Set set;
 
@@ -604,23 +614,11 @@ private:
         {
             const size_t chunk_size = std::min(hash_chunk_size, row_end - row);
             size_t num_keys = 0;
-            /// Test the filter and null map once per 64 rows. Sparse filters select few keys per chunk.
-            size_t i = 0;
-            for (; i + 64 <= chunk_size; i += 64)
+            for (size_t i = 0; i < chunk_size; ++i)
             {
-                UInt64 mask = flags ? bytes64MaskToBits64Mask(flags + row + i) : ~UInt64{0};
-                if (null_map)
-                    mask &= ~bytes64MaskToBits64Mask(null_map + row + i);
-                for (; mask; mask &= mask - 1)
-                    key_rows[num_keys++] = static_cast<UInt32>(i + std::countr_zero(mask));
+                key_rows[num_keys] = static_cast<UInt32>(i);
+                num_keys += (!null_map || !null_map[row + i]) & (!flags || flags[row + i]);
             }
-            for (; i < chunk_size; ++i)
-            {
-                if ((!null_map || !null_map[row + i]) && (!flags || flags[row + i]))
-                    key_rows[num_keys++] = static_cast<UInt32>(i);
-            }
-            if (!num_keys)
-                continue;
             AggregateFunctionUniqTraits<T, ColumnType>::hashExactChunk(column, row, chunk_size, key_rows.data(), num_keys, keys.data());
             insertManyKeys<hint>(data, keys.data(), num_keys);
         }
@@ -957,10 +955,7 @@ public:
 
     [[nodiscard]] bool isAbleToParallelizeMerge() const override { return is_able_to_parallelize_merge; }
     [[nodiscard]] bool canOptimizeEqualKeysRanges() const override { return !is_able_to_parallelize_merge; }
-    [[nodiscard]] AggregateFunctionRowSelection getRowSelection() const override
-    {
-        return {.kind = AggregateFunctionRowSelection::Kind::DistinctRows};
-    }
+    [[nodiscard]] bool ignoresRepeatedValues() const override { return true; }
 
     bool isLargeMergePair(ConstAggregateDataPtr __restrict place, ConstAggregateDataPtr __restrict rhs) const override
     {
@@ -1256,10 +1251,7 @@ public:
         return 0;
     }
     [[nodiscard]] bool canOptimizeEqualKeysRanges() const override { return !is_able_to_parallelize_merge; }
-    [[nodiscard]] AggregateFunctionRowSelection getRowSelection() const override
-    {
-        return {.kind = AggregateFunctionRowSelection::Kind::DistinctRows};
-    }
+    [[nodiscard]] bool ignoresRepeatedValues() const override { return true; }
 
     [[nodiscard]] bool isParallelizeMergePrepareNeeded() const override { return is_parallelize_merge_prepare_needed; }
 

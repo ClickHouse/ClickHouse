@@ -105,7 +105,7 @@ struct IMergeTreeIndexGranule
 
     /// Serialize with multiple streams.
     /// By analogy with ISerialization::serializeBinaryBulkWithMultipleStreams.
-    virtual void serializeBinaryWithMultipleStreams(MergeTreeIndexOutputStreams & streams, const MergeTreeIndexSerializationState & state) const;
+    virtual void serializeBinaryWithMultipleStreams(MergeTreeIndexOutputStreams & streams) const;
 
     /// Version of the index to deserialize:
     ///
@@ -175,7 +175,7 @@ public:
     [[nodiscard]] virtual bool alwaysUnknownOrTrue() const = 0;
 
     using UpdatePartialDisjunctionResultFn = KeyCondition::UpdatePartialDisjunctionResultFn;
-    [[nodiscard]] virtual bool mayBeTrueOnGranule(const MergeTreeIndexGranulePtr & granule, const UpdatePartialDisjunctionResultFn & update_partial_disjunction_result_fn) const = 0;
+    [[nodiscard]] virtual bool mayBeTrueOnGranule(MergeTreeIndexGranulePtr granule, const UpdatePartialDisjunctionResultFn & update_partial_disjunction_result_fn) const = 0;
 
     using FilteredGranules = std::vector<size_t>;
     [[nodiscard]] virtual FilteredGranules getPossibleGranules(const MergeTreeIndexBulkGranulesPtr &) const
@@ -367,10 +367,6 @@ struct IMergeTreeIndex
     /// tables that still reference a removed index type stay attachable. Merge and mutation must
     /// never schedule it for recalculation, otherwise those operations get wedged.
     [[nodiscard]] virtual bool isInert() const { return false; }
-
-    /// Whether the condition of this index can be useful for a filter whose leaf nodes (inputs, constants,
-    /// placeholders) have these result names, decided without building it. Conservative: true if unsure.
-    [[nodiscard]] virtual bool mayBeUsefulForFilter(const NameSet & /*filter_leaf_names*/) const { return true; }
 
     /// False when the index data usually does not compress (e.g. bloom filter bits), so a generic codec only
     /// slows down reading it. The blocks of such an index that the part's codec does not compress well

@@ -1,6 +1,5 @@
 #include <Common/SipHash.h>
 #include <DataTypes/Serializations/SerializationNullable.h>
-#include <DataTypes/Serializations/SerializationNothing.h>
 #include <DataTypes/Serializations/SerializationNumber.h>
 #include <DataTypes/Serializations/SerializationNamed.h>
 #include <DataTypes/Serializations/SerializationTuple.h>
@@ -33,51 +32,6 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
 }
 
-namespace
-{
-
-/// `Nothing` has no values, so every row of `Nullable(Nothing)` is NULL, whatever null map the data has.
-void setNullFrom(IColumn & null_map, size_t from)
-{
-    auto & data = assert_cast<ColumnUInt8 &>(null_map).getData();
-    std::fill(data.begin() + from, data.end(), static_cast<UInt8>(1));
-}
-
-/// The null map subcolumn of `Nullable(Nothing)`, read with every row NULL.
-class SerializationNothingNullMap final : public SerializationNumber<UInt8>
-{
-public:
-    static SerializationPtr create()
-    {
-        SipHash hash;
-        hash.update("NothingNullMap");
-        return ISerialization::pooled(hash.get128(), [] { return new SerializationNothingNullMap; });
-    }
-
-    void deserializeBinaryBulkWithMultipleStreams(
-        IColumn & column,
-        size_t limit,
-        DeserializeBinaryBulkSettings & settings,
-        DeserializeBinaryBulkStatePtr & /* state */,
-        SubstreamsCache * cache) const override
-    {
-        settings.path.push_back(Substream::Regular);
-        if (!insertDataFromSubstreamsCacheIfAny(cache, settings, column))
-        {
-            if (ReadBuffer * stream = settings.getter(settings.path))
-            {
-                const size_t prev_size = column.size();
-                deserializeBinaryBulk(column, *stream, limit, 0);
-                setNullFrom(column, prev_size);
-                addColumnWithNumReadRowsToSubstreamsCache(cache, settings.path, column.getPtr(), column.size() - prev_size);
-            }
-        }
-        settings.path.pop_back();
-    }
-};
-
-}
-
 UInt128 SerializationNullable::getHash(const SerializationPtr & nested_, bool use_default_null_map_)
 {
     SipHash hash;
@@ -97,11 +51,8 @@ void SerializationNullable::enumerateStreams(
 
     if (!use_default_null_map)
     {
-        auto null_map_serialization = SerializationNamed::create(
-            typeid_cast<const SerializationNothing *>(nested.get()) ? SerializationNothingNullMap::create()
-                                                                    : SerializationNumber<UInt8>::create(),
-            "null",
-            SubstreamType::NamedNullMap);
+        auto null_map_serialization
+            = SerializationNamed::create(SerializationNumber<UInt8>::create(), "null", SubstreamType::NamedNullMap);
 
         settings.path.push_back(Substream::NullMap);
         auto null_map_data = SubstreamData(null_map_serialization)
@@ -254,8 +205,6 @@ void SerializationNullable::deserializeBinaryBulkWithMultipleStreams(
             {
                 size_t prev_size = col.getNullMapColumn().size();
                 SerializationNumber<UInt8>::create()->deserializeBinaryBulk(col.getNullMapColumn(), *stream, limit, 0);
-                if (col.onlyNull())
-                    setNullFrom(col.getNullMapColumn(), prev_size);
                 size_t n = col.getNullMapColumn().size() - prev_size;
                 addColumnWithNumReadRowsToSubstreamsCache(
                     cache, settings.path, col.getNullMapColumn().getPtr(), n);
@@ -272,8 +221,6 @@ void SerializationNullable::deserializeBinaryBulkWithMultipleStreams(
             else if (auto * stream = settings.getter(settings.path))
             {
                 SerializationNumber<UInt8>::create()->deserializeBinaryBulk(*null_map, *stream, limit, 0);
-                if (col.onlyNull())
-                    setNullFrom(*null_map, 0);
                 addColumnWithNumReadRowsToSubstreamsCache(cache, settings.path, null_map->getPtr(), null_map->size());
             }
 
@@ -320,15 +267,6 @@ void SerializationNullable::deserializeBinaryBulkWithMultipleStreams(
             "column size = {})",
             null_map_size,
             nested_column.size());
-
-    /// The null map may be shared with the substreams cache, so it is not changed in place.
-    if (use_default_null_map && col.onlyNull() && nested_column.size() > prev_nested_size)
-    {
-        ColumnPtr & null_map_ptr = col.getNullMapColumnPtr();
-        auto new_null_map = IColumn::mutate(std::move(null_map_ptr));
-        setNullFrom(*new_null_map, prev_nested_size);
-        null_map_ptr = std::move(new_null_map);
-    }
 }
 
 
@@ -482,16 +420,6 @@ void SerializationNullable::serializeTextRaw(const IColumn & column, size_t row_
         serializeNullRaw(ostr, settings);
     else
         nested->serializeTextRaw(col.getNestedColumn(), row_num, ostr, settings);
-}
-
-void SerializationNullable::serializeTextMarkdown(const IColumn & column, size_t row_num, WriteBuffer & ostr, const FormatSettings & settings) const
-{
-    const ColumnNullable & col = assert_cast<const ColumnNullable &>(column);
-
-    if (col.isNullAt(row_num))
-        serializeNullEscaped(ostr, settings);
-    else
-        nested->serializeTextMarkdown(col.getNestedColumn(), row_num, ostr, settings);
 }
 
 void SerializationNullable::serializeNullRaw(DB::WriteBuffer & ostr, const DB::FormatSettings & settings)
@@ -793,12 +721,6 @@ bool SerializationNullable::tryDeserializeTextQuoted(IColumn & column, ReadBuffe
 
 bool SerializationNullable::deserializeNullAsDefaultOrNestedTextQuoted(DB::IColumn & nested_column, DB::ReadBuffer & istr, const DB::FormatSettings & settings, const DB::SerializationPtr & nested_serialization, const IDataType * nested_type)
 {
-    if (istr.eof() || (*istr.position() != 'N' && *istr.position() != 'n'))
-    {
-        nested_serialization->deserializeTextQuoted(nested_column, istr, settings);
-        return true;
-    }
-
     bool is_null = false;
     deserializeTextQuotedImpl<void>(nested_column, istr, settings, nested_serialization, is_null, nested_type);
     return !is_null;
@@ -806,9 +728,6 @@ bool SerializationNullable::deserializeNullAsDefaultOrNestedTextQuoted(DB::IColu
 
 bool SerializationNullable::tryDeserializeNullAsDefaultOrNestedTextQuoted(DB::IColumn & nested_column, DB::ReadBuffer & istr, const DB::FormatSettings & settings, const DB::SerializationPtr & nested_serialization, const IDataType * nested_type)
 {
-    if (istr.eof() || (*istr.position() != 'N' && *istr.position() != 'n'))
-        return nested_serialization->tryDeserializeTextQuoted(nested_column, istr, settings);
-
     bool is_null = false;
     return deserializeTextQuotedImpl<bool>(nested_column, istr, settings, nested_serialization, is_null, nested_type);
 }

@@ -139,11 +139,7 @@ SET param__internal_cascades_cost_config = '{
     "work_weight":1,
     "exchange_fixed_overhead":3000,
     "network_weight":1,
-    "sequential_weight":32,
-    "row_cost":1,
-    "hash_table_build_factor":2,
-    "filter_column_read_weight":0,
-    "task_start_overhead":0
+    "sequential_weight":32
 }';
 
 -- SF100 baseline cardinalities, bytes_per_row, and key column NDVs for all TPC-H tables.

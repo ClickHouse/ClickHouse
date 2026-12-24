@@ -29,17 +29,13 @@ public:
     void addProducerRank(UInt64 rank)
     {
         held = true;
-        if (!ranks_combine_by_max)
-            rank_sum += rank;
+        rank_sum += rank;
         rank_max = std::max(rank_max, rank);
     }
 
-    /// Makes the ranks combine by their largest value, as those of a `max` or `min` do. Called before any producer finishes.
-    void setRanksCombineByMax() { ranks_combine_by_max = true; }
-
     /// A rank that the NULL key does not exceed once every producer finished: the sum of its ranks in the
-    /// producers' tables, or their largest one when the ranks combine by it, 0 when no producer held it.
-    [[nodiscard]] UInt64 upperBound() const { return ranks_combine_by_max ? rank_max : rank_sum; }
+    /// producers' tables, 0 when no producer held it.
+    [[nodiscard]] UInt64 upperBound() const { return rank_sum; }
 
     /// Offers `threshold` a rank of the NULL key before the merge, so the threshold rises before any unit is
     /// converted, and a large NULL key drops more of the units that the merge tasks merge first. A descending
@@ -67,7 +63,6 @@ public:
 private:
     bool held = false;
     bool ascending = false;
-    bool ranks_combine_by_max = false;
     UInt64 rank_sum = 0;
     UInt64 rank_max = 0;
     /// The rank that `offerBeforeMerge` offered.

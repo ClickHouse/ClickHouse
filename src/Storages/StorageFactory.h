@@ -101,9 +101,6 @@ public:
         /// serialize `unique_key`, which would allow replicas to diverge silently.
         bool supports_unique_key = false;
         bool supports_sql_security = false;
-        /// The engine consumes data in the background and parses it as the `DEFINER` of the table, see `StreamingSQLSecurity`.
-        /// `StorageFactory::get` stores the `SQL SECURITY` clause in the metadata of the table. Implies `supports_sql_security`.
-        bool parses_background_data_as_definer = false;
         std::optional<AccessTypeObjects::Source> source_access_type = std::nullopt;
         /// The first argument of the engine, if it is an identifier, names a named collection.
         /// The hosts of a replay may use it, see `getNamedCollectionsOfQuery`.
@@ -120,8 +117,6 @@ public:
         /// Whether a column may have the `Quantized` codec. Checked before construction, so a table function and
         /// `Alias` (which has no columns of its own) are answered after it by IStorage::supportsQuantizedCodec().
         bool supports_quantized_codec = false;
-        /// A table of this engine that failed to load can be dropped by its metadata: its DROP involves only its data directory (opt-in).
-        bool supports_drop_without_loading = false;
     };
 
     using CreatorFn = std::function<StoragePtr(const Arguments & arguments)>;
@@ -163,7 +158,6 @@ public:
         .supports_schema_inference = false,
         .supports_unique_key = false,
         .supports_sql_security = false,
-        .parses_background_data_as_definer = false,
         .source_access_type = std::nullopt,
         .named_collection_argument = false,
         .has_builtin_setting_fn = nullptr,
@@ -172,7 +166,6 @@ public:
         .stores_data_on_disk = false,
         .supports_temporary = false,
         .supports_quantized_codec = false,
-        .supports_drop_without_loading = false,
     }, Documentation documentation = {});
 
     [[nodiscard]] const Storages & getAllStorages() const
@@ -207,10 +200,6 @@ public:
     [[nodiscard]] std::optional<AccessTypeObjects::Source> getSourceAccessObject(const String & table_engine) const;
 
     [[nodiscard]] const StorageFeatures & getStorageFeatures(const String & storage_name) const;
-
-    /// Whether `storage_name` is a registered engine with `parses_background_data_as_definer`. Unlike
-    /// `getStorageFeatures`, an unknown name is not an error: it is, for example, the storage of a view.
-    [[nodiscard]] bool parsesBackgroundDataAsDefiner(const String & storage_name) const;
 
     /// Throws if storage cannot be temporary
     void checkTemporaryTableEngine(const String & storage_name, const ContextPtr & context) const;

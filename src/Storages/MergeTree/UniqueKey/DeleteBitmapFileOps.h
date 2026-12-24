@@ -11,7 +11,6 @@ namespace DB
 {
 
 class IDataPartStorage;
-class IMergeTreeDataPart;
 
 /// Primitive file-I/O helpers for delete-bitmap files
 namespace DeleteBitmapFileOps
@@ -53,16 +52,19 @@ namespace DeleteBitmapFileOps
     MergeTreeDataPartChecksum stageBitmap(
         IDataPartStorage & holder,
         const BitmapFile & file,
-        const DeleteBitmap & bitmap,
-        bool sync);
+        const DeleteBitmap & bitmap);
+
+    /// Copy a bitmap file under a carried name. The version travels with the bytes: renumbering
+    /// it to the destination's csn would land a copy newest-by-number and stale-by-content.
+    MergeTreeDataPartChecksum carryBitmap(
+        const IDataPartStorage & from,
+        const BitmapFile & from_file,
+        IDataPartStorage & to,
+        const BitmapFile & to_file);
 
     /// Null when the file is absent -- the one outcome a caller interprets rather than treats as
     /// a failure.
     DeleteBitmapPtr tryReadBitmap(const IDataPartStorage & holder, const BitmapFile & file);
-
-    /// Remove the bitmap files a mutation's clone took from its source, and from its `checksums.txt`.
-    /// Returns the removed files.
-    std::vector<BitmapFile> removeClonedBitmaps(IMergeTreeDataPart & clone, bool sync);
 
 }
 

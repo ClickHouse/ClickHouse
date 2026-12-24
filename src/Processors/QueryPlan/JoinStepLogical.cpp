@@ -18,7 +18,7 @@
 #include <Core/ColumnWithTypeAndName.h>
 
 #include <Core/Joins.h>
-#include <Core/QueryPlanProtocolDefines.h>
+#include <Core/ProtocolDefines.h>
 #include <Core/Settings.h>
 
 #include <DataTypes/DataTypesNumber.h>
@@ -191,7 +191,7 @@ JoinStepLogical::JoinStepLogical(
         optimized = true;
     }
     addToNullableIfNeeded(expression_actions, join_operator.kind, use_nulls_, required_output_columns_, actions_after_join, changed_types);
-    updateInputHeaders({std::move(left_header_), std::move(right_header_)});
+    updateInputHeaders({left_header_, right_header_});
 }
 
 JoinStepLogical::JoinStepLogical(
@@ -1857,7 +1857,7 @@ static void constructPhysicalStep(
     ActionsDAG left_pre_join_actions,
     ActionsDAG right_after_join_actions,
     ActionsDAG post_join_actions,
-    const std::pair<String, bool> & residual_filter_condition,
+    std::pair<String, bool> residual_filter_condition,
     JoinPtr join_ptr,
     const JoinSettings & join_settings,
     QueryPlan::Nodes & nodes,
@@ -1891,7 +1891,7 @@ static void constructPhysicalStep(
     ActionsDAG left_pre_join_actions,
     ActionsDAG right_pre_join_actions,
     ActionsDAG post_join_actions,
-    const std::pair<String, bool> & residual_filter_condition,
+    std::pair<String, bool> residual_filter_condition,
     JoinPtr join_ptr,
     const QueryPlanOptimizationSettings & optimization_settings,
     const JoinSettings & join_settings,
@@ -1948,7 +1948,7 @@ static void constructInequalityJoinStep(
     ActionsDAG left_pre_join_actions,
     ActionsDAG right_pre_join_actions,
     ActionsDAG post_join_actions,
-    const std::pair<String, bool> & residual_filter_condition,
+    std::pair<String, bool> residual_filter_condition,
     InequalityJoinPlanDescription description,
     ExpressionActionsPtr residual_condition,
     JoinKind kind,
@@ -2023,7 +2023,7 @@ static void constructBlockNestedLoopJoinStep(
     ActionsDAG left_pre_join_actions,
     ActionsDAG right_pre_join_actions,
     ActionsDAG post_join_actions,
-    const std::pair<String, bool> & residual_filter_condition,
+    std::pair<String, bool> residual_filter_condition,
     ExpressionActionsPtr predicate,
     JoinKind kind,
     JoinStrictness strictness,
@@ -2123,7 +2123,7 @@ static QueryPlanNode buildPhysicalJoinImpl(
     JoinExpressionActions expression_actions,
     JoinSettings join_settings,
     JoinAlgorithmParams join_algorithm_params,
-    const SortingStep::Settings & sorting_settings,
+    SortingStep::Settings sorting_settings,
     ActionsDAG::NodeRawConstPtrs actions_after_join,
     const QueryPlanOptimizationSettings & optimization_settings,
     QueryPlan::Nodes & nodes,
@@ -3441,7 +3441,6 @@ QueryPlanStepPtr JoinStepLogical::clone() const
     result_step->estimated_selectivity = estimated_selectivity;
     result_step->cluster_id = cluster_id;
     result_step->imprecise_estimate = imprecise_estimate;
-    result_step->estimate_assumes_unique_key = estimate_assumes_unique_key;
     result_step->result_column_stats = result_column_stats;
     result_step->right_hash_table_cache_key = right_hash_table_cache_key;
     result_step->join_output_cache_key = join_output_cache_key;
