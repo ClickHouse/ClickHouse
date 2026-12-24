@@ -1242,17 +1242,15 @@ static bool scanCollectionOfLiteralsAsText(IParser::Pos & pos, LiteralAsText & l
     {
         TokenType type{};
         const char * begin = nullptr;
-        /// Where its opening bracket is written in `literal.text`.
-        size_t text_begin = 0;
-        /// Whether a comma, and a number, string, `NULL` or parenthesized expression, sit directly inside it.
+        /// Whether a comma, and a number, string or `NULL`, sit directly inside it.
         bool holds_comma = false;
         bool holds_scalar = false;
     };
 
     /// A round bracket holding a single number or string is a parenthesized expression rather than a
-    /// one-element tuple: `(1)` is the value `1`, and only a tuple type reads `(1)` as text. So is a round
-    /// bracket around such an expression: `((1))` is `1` as well. Whatever else a round bracket can hold -
-    /// a comma, nothing at all, a nested collection - is a tuple, so its text is read as one.
+    /// one-element tuple: `(1)` is the value `1`, and only a tuple type reads `(1)` as text. Whatever
+    /// else a round bracket can hold - a comma, nothing at all, a nested collection - is a tuple, so
+    /// its text is read as one.
     auto is_collection = [](const Bracket & bracket)
     {
         return bracket.type != OpeningRoundBracket || bracket.holds_comma || !bracket.holds_scalar;
@@ -1300,7 +1298,8 @@ static bool scanCollectionOfLiteralsAsText(IParser::Pos & pos, LiteralAsText & l
         {
             if (!isOneOf<OpeningSquareBracket, OpeningRoundBracket, Comma>(last_token))
                 return fail();
-            stack.push_back({.type = pos->type, .begin = pos->begin, .text_begin = literal.text.size()});
+            stack.push_back({pos->type, pos->begin});
+            literal.has_round_bracket |= pos->type == OpeningRoundBracket;
             if constexpr (build_text)
                 literal.text += tokenText(pos);
         }
@@ -1323,22 +1322,8 @@ static bool scanCollectionOfLiteralsAsText(IParser::Pos & pos, LiteralAsText & l
                 return fail();
             closed = stack.back();
             stack.pop_back();
-            if (is_collection(*closed))
-            {
-                literal.has_tuple = true;
-                if constexpr (build_text)
-                    literal.text += tokenText(pos);
-            }
-            else if (!stack.empty())
-            {
-                /// The parentheses of a nested parenthesized expression are not written: `[(1)]` is read as
-                /// `[1]`, and `((1), 2)` as `(1,2)`. An outermost one fails the scan below.
-                stack.back().holds_scalar = true;
-                if constexpr (build_text)
-                    literal.text.erase(closed->text_begin, 1);
-                if (verbatim)
-                    *verbatim = false;
-            }
+            if constexpr (build_text)
+                literal.text += tokenText(pos);
         }
         else if (pos->type == Comma)
         {

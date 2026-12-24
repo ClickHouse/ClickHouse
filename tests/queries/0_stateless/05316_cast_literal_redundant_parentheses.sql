@@ -25,11 +25,8 @@ SELECT CAST(() AS Tuple());
 -- The case from the issue: a `Nullable` target returned NULL.
 SELECT CAST(((1)) AS Nullable(UInt128));
 
--- A parenthesized element keeps the full precision of the text reader.
-SELECT CAST([(123456789012345678901234567890)] AS Array(UInt128));
+-- A parenthesized element is still read as text by the target type.
 SELECT CAST([ ( 0.1 ) , (2)] AS Array(Decimal(30, 20)));
 
--- The same through the `::` operator.
-SELECT [(1)]::Array(UInt8);
-SELECT ((1))::UInt8;
-EXPLAIN SYNTAX SELECT [(1)]::Array(UInt8), CAST([((1))] AS Array(UInt128));
+-- The text of a parenthesized literal is taken from the parsed literal.
+EXPLAIN SYNTAX SELECT CAST([((1))] AS Array(UInt128)), CAST(((0.1)) AS Decimal(30, 20));

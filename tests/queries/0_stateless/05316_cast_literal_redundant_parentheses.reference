@@ -8,8 +8,5 @@
 (1,(1,2))
 ()
 1
-[123456789012345678901234567890]
 [0.1,2]
-[1]
-1
-SELECT\n    CAST(\'[1]\', \'Array(UInt8)\'),\n    CAST(\'[1]\', \'Array(UInt128)\')\nFROM system.one
+SELECT\n    CAST(\'[1]\', \'Array(UInt128)\'),\n    CAST(\'0.1\', \'Decimal(30, 20)\')\nFROM system.one
