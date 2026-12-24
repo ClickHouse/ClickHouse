@@ -24,4 +24,17 @@ FROM t_hop_aggregation STREAM WATERMARK FOR ts AS ts HOP INTERVAL 3 SECOND EVERY
 SELECT k, windowStart(), count(), sum(x)
 FROM t_hop_aggregation STREAM WATERMARK FOR ts AS ts HOP INTERVAL 4 SECOND EVERY INTERVAL 2 SECOND GROUP BY k HAVING k = 1 LIMIT 6;
 
+-- A row that comes out of order is dropped from the windows that the watermark has already closed,
+-- and is counted in the windows that are still open. With blocks of one row every row arrives on its own.
+CREATE TABLE t_hop_aggregation_late (ts DateTime('UTC'))
+ENGINE = MergeTree ORDER BY tuple()
+SETTINGS enable_block_number_column = 1, enable_block_offset_column = 1;
+
+INSERT INTO t_hop_aggregation_late VALUES ('2020-01-01 00:00:01'), ('2020-01-01 00:00:06'), ('2020-01-01 00:00:02'), ('2020-01-01 00:00:20');
+
+SELECT windowStart(), count()
+FROM t_hop_aggregation_late STREAM WATERMARK FOR ts AS ts HOP INTERVAL 10 SECOND EVERY INTERVAL 5 SECOND LIMIT 2
+SETTINGS max_block_size = 1, max_threads = 1;
+
 DROP TABLE t_hop_aggregation;
+DROP TABLE t_hop_aggregation_late;
