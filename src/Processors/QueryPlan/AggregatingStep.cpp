@@ -1844,8 +1844,10 @@ Float64 AggregatingStep::estimateWrittenGroups(Float64 groups, Float64 bytes_per
 {
     /// `transformPipeline` turns two-level hash tables off for one stream without external aggregation.
     const bool can_have_buckets = params.max_threads != 1 || params.max_bytes_before_external_group_by != 0;
+    /// Each thread has its own hash table. In the worst case, no group is in two of them.
+    const Float64 groups_of_table = groups / Float64(std::max<size_t>(params.max_threads, 1));
     if (!final || !can_have_buckets
-        || !params.reachesTwoLevelThreshold(static_cast<size_t>(groups), static_cast<Int64>(groups * bytes_per_group)))
+        || !params.reachesTwoLevelThreshold(static_cast<size_t>(groups_of_table), static_cast<Int64>(groups * bytes_per_group)))
         return groups;
 
     constexpr Float64 buckets = 256;

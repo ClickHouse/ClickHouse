@@ -37,6 +37,10 @@ SELECT '-- all groups, because the hash table is too small for buckets: distribu
 EXPLAIN SELECT k, count() AS c FROM t_top_k_output GROUP BY k ORDER BY c DESC LIMIT 10
 SETTINGS query_plan_aggregation_bucket_top_k = 1, group_by_two_level_threshold = 5000000, group_by_two_level_threshold_bytes = 0;
 
+SELECT '-- all groups, because the hash table of each thread is too small for buckets: distributed';
+EXPLAIN SELECT k, count() AS c FROM t_top_k_output GROUP BY k ORDER BY c DESC LIMIT 10
+SETTINGS query_plan_aggregation_bucket_top_k = 1, group_by_two_level_threshold = 1500000, group_by_two_level_threshold_bytes = 0, max_threads = 4;
+
 SELECT '-- all groups, because one thread without external aggregation has no buckets: distributed';
 EXPLAIN SELECT k, count() AS c FROM t_top_k_output GROUP BY k ORDER BY c DESC LIMIT 10
 SETTINGS query_plan_aggregation_bucket_top_k = 1, group_by_two_level_threshold = 100000, max_threads = 1,
