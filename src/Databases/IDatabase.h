@@ -247,6 +247,9 @@ public:
     virtual bool isRemoteDatabase() const { return false; }
 
     /// Readers see either the old or the new table contents during replacement.
+    /// Required by non-`APPEND` refreshable materialized views. An engine that returns true must also
+    /// assign non-nil table UUIDs and support `EXCHANGE TABLES`, because a refresh replaces the target via
+    /// `CREATE OR REPLACE` of a temporary table.
     virtual bool supportsAtomicTableReplacement() const { return false; }
 
     /// False for a database that only exposes the tables of other databases, such as `Overlay`:
