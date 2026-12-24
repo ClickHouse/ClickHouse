@@ -1,0 +1,25 @@
+5
+1
+1
+0
+0
+d	k	UInt64
+d	v	SimpleAggregateFunction(min, Nullable(UInt64))
+d_copy	k	UInt64
+d_copy	v	SimpleAggregateFunction(min, Nullable(UInt64))
+t	k	UInt64
+t	v	SimpleAggregateFunction(min, Nullable(DateTime64(3)))
+t	s	SimpleAggregateFunction(max, Nullable(String))
+t	l	SimpleAggregateFunction(any, LowCardinality(String))
+t	n	SimpleAggregateFunction(sum, Nullable(UInt64))
+t	tn	Nullable(Tuple(x SimpleAggregateFunction(min, Nullable(UInt64))))
+t_copy	k	UInt64
+t_copy	v	SimpleAggregateFunction(min, Nullable(DateTime64(3)))
+t_copy	s	SimpleAggregateFunction(max, Nullable(String))
+t_copy	l	SimpleAggregateFunction(any, LowCardinality(String))
+t_copy	n	SimpleAggregateFunction(sum, Nullable(UInt64))
+t_copy	tn	Nullable(Tuple(x SimpleAggregateFunction(min, Nullable(UInt64))))
+1	2026-01-01 00:00:00.000	a	b	7	(8)
+1	5
+2	3
+5
