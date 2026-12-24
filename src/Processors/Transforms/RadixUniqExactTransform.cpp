@@ -42,6 +42,7 @@
 #include <array>
 #include <bit>
 #include <cstring>
+#include <limits>
 #include <optional>
 
 
@@ -491,11 +492,12 @@ public:
 
         /// The sets preallocated from the statistics are the memory of the state.
         RADIX_UNIQ_EXACT_TRACK_MEMORY(this);
+        const size_t max_buffered_bytes = hint ? maxBufferedBytes(spill_params) : 0;
         for (auto & stream : streams)
         {
             stream.local_set.reset(INITIAL_LOCAL_SET_CAPACITY);
             if (hint)
-                startFromHint(stream);
+                startFromHint(stream, max_buffered_bytes);
         }
     }
 
@@ -1122,9 +1124,21 @@ private:
         size_t estimated_distinct = 0;
     };
 
+    /// The memory that the keys buffered because of the statistics may take: half of what is available, as for the default
+    /// spill threshold.
+    static size_t maxBufferedBytes(const RadixUniqExactSpillParams & spill_params)
+    {
+        size_t max_bytes = std::numeric_limits<size_t>::max();
+        if (const auto available = getAvailableMemoryForSpilling())
+            max_bytes = *available / 2;
+        if (spill_params.max_bytes)
+            max_bytes = std::min(max_bytes, spill_params.max_bytes);
+        return max_bytes;
+    }
+
     /// Starts the stream in the mode and with the budget that the statistics of a previous run tell (see the statistics in
     /// `RadixUniqExactTransform.h`).
-    void startFromHint(Stream & stream)
+    void startFromHint(Stream & stream, size_t max_buffered_bytes)
     {
         /// Whether a stream ended in a set does not tell whether a set pays: a stream that started in it ends in it. With
         /// many streams, each one has few distinct keys, and a set from the start costs inserts that miss the cache, which
@@ -1143,11 +1157,13 @@ private:
             return;
 
         switchToRouting(stream);
-        /// Mostly unique keys are not deduplicated until the stream grows to twice its previous size.
-        if (hint->stream_keys <= stream_distinct * DEDUPLICATION_BUDGET_FACTOR * 2)
+        /// Keys with few repeats are not deduplicated until the stream grows to twice its previous size, if they fit into the
+        /// memory. Otherwise, the stream keeps the budget that it has without the statistics.
+        if (hint->stream_keys <= stream_distinct * DEDUPLICATION_BUDGET_FACTOR * 2
+            && hint->stream_keys * streams.size() * sizeof(Key) <= max_buffered_bytes)
+        {
             stream.deduplication_budget = std::max(INITIAL_DEDUPLICATION_BUDGET, hint->stream_keys * 2);
-        else
-            stream.deduplication_budget = std::max(INITIAL_DEDUPLICATION_BUDGET, stream_distinct * DEDUPLICATION_BUDGET_FACTOR);
+        }
     }
 
     ALWAYS_INLINE void insert(Stream & stream, Key key)
