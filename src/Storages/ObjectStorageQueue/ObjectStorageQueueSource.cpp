@@ -1154,6 +1154,31 @@ Chunk ObjectStorageQueueSource::generate()
 
 void ObjectStorageQueueSource::onFinish() { parser_shared_resources->finishStream(); }
 
+bool ObjectStorageQueueSource::failedFilesReachedCommitLimit() const
+{
+    /// A failed file is not counted as processed, so the limits which are checked
+    /// after a processed file do not end a batch of files which all fail.
+    if (commit_settings.max_processed_files_before_commit
+        && processed_files.size() >= commit_settings.max_processed_files_before_commit)
+    {
+        LOG_DEBUG(log, "Number of max files before commit reached with failed files "
+                  "(files in batch: {}, processed files: {}, time: {:.3f})",
+                  processed_files.size(), progress->processed_files.load(), progress->elapsed_time.elapsedSeconds());
+        return true;
+    }
+
+    if (commit_settings.max_processing_time_sec_before_commit
+        && progress->elapsed_time.elapsedSeconds() >= static_cast<double>(commit_settings.max_processing_time_sec_before_commit))
+    {
+        LOG_DEBUG(log, "Max processing time before commit reached with failed files "
+                  "(files in batch: {}, processed files: {}, time: {:.3f})",
+                  processed_files.size(), progress->processed_files.load(), progress->elapsed_time.elapsedSeconds());
+        return true;
+    }
+
+    return false;
+}
+
 namespace
 {
 
@@ -1339,6 +1364,10 @@ Chunk ObjectStorageQueueSource::generateImpl()
 
                 /// The same as for a read error: stop in ordered mode, to preserve the order.
                 if (mode == ObjectStorageQueueMode::ORDERED)
+                    return {};
+
+                /// Do not keep all the files which cannot be opened in one batch.
+                if (failedFilesReachedCommitLimit())
                     return {};
                 continue;
             }

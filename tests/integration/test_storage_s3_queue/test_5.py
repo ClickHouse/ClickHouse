@@ -2749,3 +2749,92 @@ def test_ordered_file_which_cannot_be_opened(started_cluster, loading_retries):
     node.query(f"DROP TABLE {table_name}_mv SYNC")
     node.query(f"DROP TABLE {table_name} SYNC")
     node.query(f"DROP TABLE {dst_table_name} SYNC")
+
+
+def test_unordered_files_which_cannot_be_opened_respect_batch_limit(started_cluster):
+    """
+    Files which cannot be opened must not all go into one batch:
+    `max_processed_files_before_commit` applies to them as well.
+    """
+    node = started_cluster.instances["instance_without_keeper_fault_injection"]
+
+    table_name = f"test_unordered_open_{generate_random_string()}"
+    dst_table_name = f"{table_name}_dst"
+    keeper_path = f"/clickhouse/test_{table_name}"
+    files_path = f"{table_name}_data"
+    files_num = 20
+    max_files = 5
+
+    # These are not gzip files, so their headers cannot be read.
+    for i in range(files_num):
+        put_s3_file_content(
+            started_cluster, f"{files_path}/file_{i:02}.json.gz", b"not gzip"
+        )
+
+    create_table(
+        started_cluster,
+        node,
+        table_name,
+        "unordered",
+        files_path,
+        format="value UInt64",
+        file_format="JSONEachRow",
+        additional_settings={
+            "keeper_path": keeper_path,
+            "s3queue_loading_retries": 0,
+            "max_processed_files_before_commit": max_files,
+            "polling_min_timeout_ms": 100,
+            "polling_max_timeout_ms": 100,
+            "polling_backoff_ms": 0,
+            "processing_threads_num": 1,
+            # With parallel parsing the header is read when the reader is created.
+            "input_format_parallel_parsing": 1,
+        },
+    )
+
+    node.query(
+        f"CREATE TABLE {dst_table_name} (value UInt64) ENGINE = MergeTree ORDER BY value"
+    )
+    node.query(
+        f"""
+        CREATE MATERIALIZED VIEW {table_name}_mv TO {dst_table_name} AS
+        SELECT value FROM {table_name}
+        """
+    )
+
+    zk = started_cluster.get_kazoo_client("zoo1")
+
+    def get_failed_nodes():
+        try:
+            return zk.get_children(f"{keeper_path}/failed")
+        except NoNodeError:
+            return []
+
+    for _ in range(100):
+        if len(get_failed_nodes()) == files_num:
+            break
+        time.sleep(0.5)
+    assert len(get_failed_nodes()) == files_num
+
+    # The files failed while they were opened, not while they were read.
+    assert node.contains_in_log(
+        f"Got an error while opening file {files_path}/file_00.json.gz"
+    )
+
+    node.query("SYSTEM FLUSH LOGS s3queue_log")
+    batch_sizes = [
+        int(size)
+        for size in node.query(
+            f"""
+            SELECT count() FROM system.s3queue_log
+            WHERE table = '{table_name}' AND status = 'Failed'
+            GROUP BY commit_id
+            """
+        ).split()
+    ]
+    assert sum(batch_sizes) == files_num, batch_sizes
+    assert max(batch_sizes) <= max_files, batch_sizes
+
+    node.query(f"DROP TABLE {table_name}_mv SYNC")
+    node.query(f"DROP TABLE {table_name} SYNC")
+    node.query(f"DROP TABLE {dst_table_name} SYNC")
