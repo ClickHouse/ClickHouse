@@ -494,7 +494,7 @@ function start_server()
             # This capture runs before the failure is recorded, so it must not be able to
             # replace the report with an error of its own.
             timeout --verbose --signal=TERM --kill-after=60 10m gdb -batch -ex 'thread apply all backtrace' \
-                -p "$(cat /var/run/clickhouse-server/clickhouse-server.pid)" | ts '%Y-%m-%d %H:%M:%S' >> /test_output/gdb.log ||:
+                -p "$(serving_server_pid)" | ts '%Y-%m-%d %H:%M:%S' >> /test_output/gdb.log ||:
             report_start_failure "a clickhouse-server process is running but did not become ready in ${waited}s after start attempt $counter completed ($probes readiness probes on port 9000; server log last written $log_age; see gdb.log)"
             return 1
         fi
