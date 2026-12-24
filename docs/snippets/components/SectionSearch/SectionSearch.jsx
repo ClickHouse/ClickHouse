@@ -11,12 +11,6 @@
  *   section     - URL path prefix results are restricted to (default '/reference/statements')
  *   label       - the (hidden) single tab name used for scoping (default 'Statements')
  *   placeholder - search input placeholder text
- *
- * The self-mounting embedded-search API lives in @inkeep/cxkit-js, a DIFFERENT
- * bundle from the site-wide modal (@inkeep/cxkit-mintlify, wired in
- * _site/customizations/inkeep-init.js). Both bundles assign window.Inkeep, so
- * this waits for the modal bundle to initialise, then traps embed.js's global
- * assignment into a private var — the site-wide modal/⌘K search is untouched.
  */
 export const SectionSearch = ({ section = '/reference/statements', label = 'Statements', placeholder = 'Search this section...' }) => {
   const ref = useRef(null);
@@ -31,12 +25,11 @@ export const SectionSearch = ({ section = '/reference/statements', label = 'Stat
     const TARGET_ID = 'inkeep-section-search-' + window.__sectionSearchSeq;
     el.id = TARGET_ID;
 
-    // Public, client-side Inkeep keys (same values as inkeep-init.js — safe to
-    // ship in the browser).
+    // Public, client-side Inkeep keys.
     const KEY_STAGING = 'd3e2792740610240ff7bcf2c2a78a33012812eb4f3e34d54';
     const KEY_LOCAL = 'b25e5cf856ec9da60d250578b59dace8417359feeedcbc6b';
     const apiKey = /\.mintlify\.(?:app|site)$/.test(window.location.hostname) ? KEY_STAGING : KEY_LOCAL;
-    // Pinned with its subresource integrity hash (see the update instructions in inkeep-init.js).
+    // Pinned with its subresource integrity hash.
     const EMBED = 'https://cdn.jsdelivr.net/npm/@inkeep/cxkit-js@0.5.119/dist/embed.js';
     const EMBED_INTEGRITY = 'sha384-+Gf6Mr27hHCxYbuIDvsYAH5kgS5v8WYmSCrsokwyFn0SDpTn0sdeq88sHj3nphi0';
     // The legacy *.mintlify.app source exposed pages at the host root, while
@@ -128,86 +121,27 @@ export const SectionSearch = ({ section = '/reference/statements', label = 'Stat
       },
     };
 
-    let cancelled = false;
-    let widget = null;
-
+    let widget;
     const mount = () => {
-      if (cancelled || el.dataset.inkeepMounted === '1') return;
-      // Prefer the trapped cxkit-js global; fall back to window.Inkeep when we
-      // didn't trap (no modal present to protect).
-      const api = window.__inkeepEmbedJs || window.Inkeep;
-      if (!api || typeof api.EmbeddedSearch !== 'function') {
-        requestAnimationFrame(mount);
-        return;
-      }
+      widget = window.Inkeep.EmbeddedSearch('#' + TARGET_ID, config);
       el.dataset.inkeepMounted = '1';
-      try { widget = api.EmbeddedSearch('#' + TARGET_ID, config); }
-      catch (e) { console.log('Inkeep section search failed:', e); }
     };
 
-    const loadEmbed = (trap) => {
-      // cxkit-js's embed.js does `window.Inkeep = ...` on load, which would
-      // clobber the site-wide modal's global (also window.Inkeep). When the
-      // modal is present, trap that assignment into __inkeepEmbedJs and keep
-      // window.Inkeep returning the modal's object, so global search is never
-      // disturbed.
-      if (trap && !window.__inkeepTrapped) {
-        const modalInkeep = window.Inkeep;
-        // A slow modal load can arrive after embed.js has already populated
-        // window.Inkeep. Preserve that usable inline-search API before the
-        // trap hides it, otherwise a later remount polls the modal forever.
-        if (!window.__inkeepEmbedJs &&
-            modalInkeep &&
-            typeof modalInkeep.EmbeddedSearch === 'function') {
-          window.__inkeepEmbedJs = modalInkeep;
-        }
-        try {
-          Object.defineProperty(window, 'Inkeep', {
-            configurable: true,
-            get: function () { return modalInkeep; },
-            set: function (v) { window.__inkeepEmbedJs = v; },
-          });
-          window.__inkeepTrapped = true;
-        } catch (e) { /* fall back to shared global */ }
-      }
-      if (!document.getElementById('inkeep-embed-js-script')) {
-        const s = document.createElement('script');
-        s.id = 'inkeep-embed-js-script';
-        s.type = 'module';
-        s.src = EMBED;
-        s.integrity = EMBED_INTEGRITY;
-        s.crossOrigin = 'anonymous';
-        s.onload = () => {
-          // Retain the embed API even if the modal bundle later replaces the
-          // shared window.Inkeep global before this component remounts.
-          const embedApi = window.__inkeepEmbedJs || window.Inkeep;
-          if (embedApi && typeof embedApi.EmbeddedSearch === 'function') {
-            window.__inkeepEmbedJs = embedApi;
-          }
-          mount();
-        };
-        document.head.appendChild(s);
-      }
-      mount();
-    };
-
-    // Wait for the modal bundle to finish first so trapping the global is safe;
-    // after ~8s with no modal (e.g. Inkeep disabled), load without a trap and
-    // just share window.Inkeep.
-    let frames = 0;
-    const waitForModal = () => {
-      if (cancelled) return;
-      if (window.__inkeepEmbedJs) { mount(); return; }
-      const modalReady = window.Inkeep && typeof window.Inkeep.ModalSearchAndChat === 'function';
-      if (modalReady) { loadEmbed(true); return; }
-      if (frames > 480) { loadEmbed(false); return; }
-      frames++;
-      requestAnimationFrame(waitForModal);
-    };
-    waitForModal();
+    let script = document.getElementById('inkeep-embed-js-script');
+    if (!script) {
+      script = document.createElement('script');
+      script.id = 'inkeep-embed-js-script';
+      script.type = 'module';
+      script.src = EMBED;
+      script.integrity = EMBED_INTEGRITY;
+      script.crossOrigin = 'anonymous';
+      document.head.appendChild(script);
+    }
+    if (window.Inkeep?.EmbeddedSearch) mount();
+    else script.addEventListener('load', mount, { once: true });
 
     return () => {
-      cancelled = true;
+      script.removeEventListener('load', mount);
       // Mintlify unmounts/remounts this component on a theme toggle. Tear the
       // widget down and clear the guard so the remount starts clean, instead
       // of orphaning a detached instance (which shows as the box disappearing).
