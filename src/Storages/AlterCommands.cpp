@@ -3011,22 +3011,33 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
                     && command.type != AlterCommand::MODIFY_COLUMN && command.type != AlterCommand::RENAME_COLUMN))
                 continue;
 
-            const bool column_existed = resulting_metadata.columns.has(command.column_name);
+            /// The columns that the command gives a default are taken from what `apply` made, not from the command: an `ADD`
+            /// of a `Nested` column with `flatten_nested` adds its fields, an `ADD ... IF NOT EXISTS` may add nothing.
+            std::optional<ColumnsDescription> columns_before;
+            if (command.default_expression)
+                columns_before = resulting_metadata.columns;
+
             command.apply(resulting_metadata, context, share_nested, &metadata->columns);
+            const auto & columns_after = resulting_metadata.columns;
 
             if (command.type == AlterCommand::RENAME_COLUMN)
             {
                 if (columns_with_new_default.erase(command.column_name))
                     columns_with_new_default.insert(command.rename_to);
+                continue;
             }
-            else if (command.type == AlterCommand::DROP_COLUMN)
+
+            std::erase_if(columns_with_new_default, [&](const String & name) { return !columns_after.has(name); });
+
+            if (!columns_before)
+                continue;
+            for (const auto & column : columns_after)
             {
-                if (!resulting_metadata.columns.has(command.column_name))
-                    columns_with_new_default.erase(command.column_name);
-            }
-            else if (command.default_expression && (command.type == AlterCommand::MODIFY_COLUMN || !column_existed))
-            {
-                columns_with_new_default.insert(command.column_name);
+                const auto * column_before = columns_before->tryGet(column.name);
+                /// A `MODIFY` that sets the default the column already has sets it too.
+                if (!column_before || column_before->default_desc != column.default_desc
+                    || (command.type == AlterCommand::MODIFY_COLUMN && column.name == command.column_name))
+                    columns_with_new_default.insert(column.name);
             }
         }
 

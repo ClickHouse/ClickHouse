@@ -113,3 +113,21 @@ CREATE TABLE table_with_cyclic_defaults_tuple_subcolumns (a UInt32, b UInt32 DEF
 ALTER TABLE table_with_cyclic_defaults_tuple_subcolumns ADD COLUMN c UInt32, DROP COLUMN c, ADD COLUMN c UInt32 DEFAULT b, MODIFY COLUMN a DEFAULT c; -- {serverError CYCLIC_ALIASES}
 DROP TABLE table_with_cyclic_defaults_tuple_subcolumns;
 
+
+-- With `flatten_nested`, `ADD COLUMN` of a `Nested` column adds its fields, each with the default: `n.x` reads itself.
+SET flatten_nested = 1;
+CREATE TABLE table_with_cyclic_defaults_tuple_subcolumns (id UInt32, a Array(UInt32)) ENGINE = Memory;
+ALTER TABLE table_with_cyclic_defaults_tuple_subcolumns ADD COLUMN n Nested(x UInt32) DEFAULT arrayResize([], length(n.x)); -- {serverError CYCLIC_ALIASES}
+ALTER TABLE table_with_cyclic_defaults_tuple_subcolumns ADD COLUMN n Nested(x UInt32, y UInt32) MATERIALIZED arrayResize([], length(n.y)) AFTER id; -- {serverError CYCLIC_ALIASES}
+ALTER TABLE table_with_cyclic_defaults_tuple_subcolumns MODIFY COLUMN a DEFAULT n.x, ADD COLUMN n Nested(x UInt32) DEFAULT a; -- {serverError CYCLIC_ALIASES}
+ALTER TABLE table_with_cyclic_defaults_tuple_subcolumns ADD COLUMN n Nested(x UInt32, y UInt32) DEFAULT a;
+ALTER TABLE table_with_cyclic_defaults_tuple_subcolumns RENAME COLUMN n.y TO n.z, MODIFY COLUMN a DEFAULT n.z; -- {serverError CYCLIC_ALIASES}
+INSERT INTO table_with_cyclic_defaults_tuple_subcolumns (id, a) VALUES (1, [7]);
+SELECT * FROM table_with_cyclic_defaults_tuple_subcolumns;
+DROP TABLE table_with_cyclic_defaults_tuple_subcolumns;
+
+-- Without `flatten_nested`, the `Nested` column `n` reads its own subcolumn `n.x`.
+SET flatten_nested = 0;
+CREATE TABLE table_with_cyclic_defaults_tuple_subcolumns (id UInt32) ENGINE = Memory;
+ALTER TABLE table_with_cyclic_defaults_tuple_subcolumns ADD COLUMN n Nested(x UInt32) DEFAULT [tuple(length(n.x))]; -- {serverError CYCLIC_ALIASES}
+DROP TABLE table_with_cyclic_defaults_tuple_subcolumns;
