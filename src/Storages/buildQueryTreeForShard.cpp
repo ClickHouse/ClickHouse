@@ -959,7 +959,7 @@ void rejectUnshippableJoinUsingKeys(const QueryTreeNodePtr & root)
 }
 
 /// The `GLOBAL IN` / `GLOBAL JOIN` nodes that shipping `query_tree` to parallel replicas would materialize.
-std::vector<QueryTreeNodePtr> predictGlobalInOrJoinNodesForParallelReplicas(const QueryTreeNodePtr & query_tree, const ContextPtr & context)
+std::vector<DistributedProductModeRewriteInJoinVisitor::InFunctionOrJoin> predictGlobalInOrJoinNodesForParallelReplicas(const QueryTreeNodePtr & query_tree, const ContextPtr & context)
 {
     /// Fixed rather than a parameter: this predicts the parallel-replicas path, and both of its
     /// `buildQueryTreeForShard` call sites - `findParallelReplicasQuery` and
@@ -979,10 +979,36 @@ std::vector<QueryTreeNodePtr> predictGlobalInOrJoinNodesForParallelReplicas(cons
     DistributedProductModeRewriteInJoinVisitor visitor(context, allow_global_join_for_right_table, /*enforce_distributed_product_mode*/ false);
     visitor.visit(query_tree_copy);
 
-    std::vector<QueryTreeNodePtr> nodes;
-    for (const auto & global_in_or_join_node : visitor.getGlobalInOrJoinNodes())
-        nodes.push_back(global_in_or_join_node.query_node);
-    return nodes;
+    return visitor.getGlobalInOrJoinNodes();
+}
+
+/// Whether `buildQueryTreeForShard` can materialize the side `table_expression` of a `GLOBAL JOIN` whose
+/// enclosing query is `parent_query_node`: `getSubqueryFromTableExpression` must support its node type, and
+/// a `PREWHERE` of the enclosing query bound to that side must be movable into the materialized subquery.
+bool canMaterializeGlobalJoinSide(const QueryTreeNodePtr & table_expression, const QueryTreeNodePtr & parent_query_node)
+{
+    /// The node types `getSubqueryFromTableExpression` can materialize.
+    const auto node_type = table_expression->getNodeType();
+    if (node_type != QueryTreeNodeType::TABLE && node_type != QueryTreeNodeType::TABLE_FUNCTION
+        && node_type != QueryTreeNodeType::QUERY && node_type != QueryTreeNodeType::UNION
+        && node_type != QueryTreeNodeType::ARRAY_JOIN)
+        return false;
+
+    const auto * parent_query = parent_query_node ? parent_query_node->as<QueryNode>() : nullptr;
+    if (!parent_query || !parent_query->hasPrewhere())
+        return true;
+
+    auto prewhere_table_expression = getPrewhereTableExpression(parent_query->getPrewhere());
+    if (!prewhere_table_expression || !isNodePartOfTree(prewhere_table_expression.get(), table_expression.get()))
+        return true;
+
+    /// `buildQueryTreeForShard` moves the `PREWHERE` into the subquery; a `TABLE`, `TABLE_FUNCTION` or
+    /// `ARRAY_JOIN` side gets a fresh subquery, while a `QUERY` side is used as is and must not have one.
+    if (node_type == QueryTreeNodeType::UNION)
+        return false;
+    if (node_type == QueryTreeNodeType::QUERY)
+        return !table_expression->as<const QueryNode &>().hasPrewhere();
+    return true;
 }
 
 }
@@ -999,25 +1025,22 @@ bool shippingQueryMaterializesSubqueries(const QueryTreeNodePtr & query_tree, co
 
 bool canShipJoinsToParallelReplicas(const QueryTreeNodePtr & query_tree, const ContextPtr & context)
 {
-    for (const auto & node : predictGlobalInOrJoinNodesForParallelReplicas(query_tree, context))
+    for (const auto & global_in_or_join_node : predictGlobalInOrJoinNodesForParallelReplicas(query_tree, context))
     {
-        auto * join_node = node->as<JoinNode>();
+        auto * join_node = global_in_or_join_node.query_node->as<JoinNode>();
         if (!join_node)
             continue;
 
-        /// The node types `getSubqueryFromTableExpression` can materialize.
-        const auto node_type = getMaterializedTableExpressionNode(*join_node, /*allow_global_join_for_right_table=*/true)->getNodeType();
-        if (node_type == QueryTreeNodeType::TABLE || node_type == QueryTreeNodeType::TABLE_FUNCTION
-            || node_type == QueryTreeNodeType::QUERY || node_type == QueryTreeNodeType::UNION
-            || node_type == QueryTreeNodeType::ARRAY_JOIN)
+        const auto & table_expression = getMaterializedTableExpressionNode(*join_node, /*allow_global_join_for_right_table=*/true);
+        if (canMaterializeGlobalJoinSide(table_expression, global_in_or_join_node.parent_query_node))
             continue;
 
         if (context->getSettingsRef()[Setting::allow_experimental_parallel_reading_from_replicas] >= 2)
             throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
-                "RIGHT JOIN whose left side is a join is not supported with parallel replicas when that side has to be sent to the replicas");
+                "GLOBAL JOIN side that cannot be materialized is not supported with parallel replicas");
 
         LOG_DEBUG(getLogger("buildQueryTreeForShard"),
-            "RIGHT JOIN whose left side is a join cannot be sent to parallel replicas. Query will be executed without parallel replicas");
+            "GLOBAL JOIN side cannot be materialized for parallel replicas. Query will be executed without parallel replicas");
         return false;
     }
 

@@ -17,6 +17,8 @@ CREATE TABLE t_merge (key UInt64) ENGINE = Merge(currentDatabase(), '^t_b$');
 
 SET enable_analyzer = 1;
 SET automatic_parallel_replicas_mode = 0;
+-- The query-tree-based implementation: it ships the query, including its `IN` subqueries, to the replicas.
+SET parallel_replicas_plan_based = 0;
 SET enable_parallel_replicas = 1,
     max_parallel_replicas = 2,
     cluster_for_parallel_replicas = 'test_cluster_one_shard_three_replicas_localhost',
