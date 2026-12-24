@@ -204,7 +204,7 @@ void RenameColumnData::visit(ASTIdentifier & identifier, ASTPtr & ast) const
             auto name_parts = identifier.name_parts;
             name_parts[0] = rename_to;
             auto renamed = make_intrusive<ASTIdentifier>(std::move(name_parts));
-            renamed->copyAliasesFrom(identifier);
+            renamed->setAlias(identifier.tryGetAlias());
             ast = std::move(renamed);
         }
         else

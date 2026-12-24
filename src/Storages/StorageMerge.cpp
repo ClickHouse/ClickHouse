@@ -2717,7 +2717,8 @@ void replaceSubcolumnsOfAliasColumnsWithGetSubcolumn(ASTPtr & ast, const Columns
         {
             auto function = makeASTFunction(
                 "getSubcolumn", make_intrusive<ASTIdentifier>(subcolumn->first), make_intrusive<ASTLiteral>(subcolumn->second));
-            function->copyAliasesFrom(*identifier);
+            if (auto alias = identifier->tryGetAlias(); !alias.empty())
+                function->setAlias(alias);
             ast = std::move(function);
         }
         return;

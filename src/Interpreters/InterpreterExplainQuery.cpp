@@ -379,7 +379,7 @@ namespace
     void hideWholeNode(ASTPtr & node)
     {
         auto hidden = make_intrusive<ASTLiteral>(Field(String(HIDDEN_SECRET)));
-        hidden->copyAliasesFrom(*node);
+        hidden->setAlias(node->tryGetAlias());
         node = std::move(hidden);
     }
 

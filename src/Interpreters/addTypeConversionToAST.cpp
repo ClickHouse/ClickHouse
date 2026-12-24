@@ -3,7 +3,6 @@
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTExpressionList.h>
-#include <Parsers/ASTQueryParameter.h>
 #include <Parsers/ASTWithAlias.h>
 #include <Storages/ColumnsDescription.h>
 #include <Interpreters/ExpressionActions.h>
@@ -23,10 +22,9 @@ ASTPtr addTypeConversionToAST(ASTPtr && ast, const String & type_name)
 
     if (ASTWithAlias * ast_with_alias = dynamic_cast<ASTWithAlias *>(ast.get()))
     {
-        func->copyAliasesFrom(*ast_with_alias);
+        func->alias = ast_with_alias->alias;
         func->setPreferAliasToColumnName(ast_with_alias->preferAliasToColumnName());
         ast_with_alias->alias.clear();
-        ast_with_alias->parametrised_alias.reset();
     }
 
     return func;

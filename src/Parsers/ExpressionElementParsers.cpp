@@ -1594,7 +1594,8 @@ ASTPtr exactCastArgument(
     /// The text is a literal only together with the type that reads it, so it is not recorded in the
     /// literal token map - it is not a literal of the query on its own.
     auto result = make_intrusive<ASTLiteral>(std::move(literal->text));
-    result->copyAliasesFrom(*argument);
+    result->setAlias(argument->tryGetAlias());
+    result->parametrised_alias = literal_ast->parametrised_alias;
     return result;
 }
 
