@@ -10,9 +10,12 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 # A readonly disk that lists the object storage (`metadata_snapshot_enabled = 0`) keeps the cached file list of a directory
 # on an incremental refresh, so it still lists a mutation entry that the live table removed after the disk loaded it.
-# Attaching the readonly table again must still succeed.
+# Attaching the readonly table again must still succeed. The table is attached by UUID, so its directory `store/<uuid>/` is in
+# the implicit form.
 
-endpoint="http://localhost:11111/test/${CLICKHOUSE_TEST_UNIQUE_NAME}_$(date +%s%N)/"
+# A readonly disk keeps the listing it loaded, so a rerun in the same database must not reuse the disk of an earlier run.
+disk_suffix="$(date +%s%N)"
+endpoint="http://localhost:11111/test/${CLICKHOUSE_TEST_UNIQUE_NAME}_${disk_suffix}/"
 disk_args="type = s3_plain_rewritable, endpoint = '${endpoint}', access_key_id = clickhouse, secret_access_key = clickhouse"
 uuid=$(${CLICKHOUSE_CLIENT} --query "SELECT generateUUIDv4()")
 writer_path="${CLICKHOUSE_TMP}/${CLICKHOUSE_TEST_UNIQUE_NAME}_writer"
@@ -20,7 +23,7 @@ rm -rf "${writer_path}"
 
 function writer()
 {
-    ${CLICKHOUSE_LOCAL} --path "${writer_path}" --multiquery --query "$1"
+    ${CLICKHOUSE_LOCAL} --path "${writer_path}" --query "$1"
 }
 
 writer "
@@ -31,9 +34,10 @@ ALTER TABLE d.t UPDATE value = toString(throwIf(key >= 0)) WHERE 1 SETTINGS muta
 "
 
 ${CLICKHOUSE_CLIENT} -m --query "
+SET ast_fuzzer_any_query = 0, ignore_drop_queries_probability = 0;
 DROP TABLE IF EXISTS reader SYNC;
 ATTACH TABLE reader UUID '${uuid}' (key Int32, value String) ENGINE = MergeTree ORDER BY key
-SETTINGS disk = disk(readonly = true, name = '${CLICKHOUSE_TEST_UNIQUE_NAME}_reader_$(date +%s%N)', ${disk_args}, metadata_snapshot_enabled = 0);
+SETTINGS disk = disk(readonly = true, name = '${CLICKHOUSE_TEST_UNIQUE_NAME}_reader_${disk_suffix}', ${disk_args}, metadata_snapshot_enabled = 0);
 SELECT count(), (SELECT count() FROM system.mutations WHERE database = currentDatabase() AND table = 'reader') FROM reader;
 DETACH TABLE reader;
 "
@@ -41,9 +45,9 @@ DETACH TABLE reader;
 writer "KILL MUTATION WHERE database = 'd' AND table = 't' SYNC FORMAT Null;"
 
 ${CLICKHOUSE_CLIENT} -m --query "
+SET ast_fuzzer_any_query = 0, ignore_drop_queries_probability = 0;
 ATTACH TABLE reader;
 SELECT count(), (SELECT count() FROM system.mutations WHERE database = currentDatabase() AND table = 'reader') FROM reader;
-SET ignore_drop_queries_probability = 0;
 DROP TABLE reader SYNC;
 "
 
