@@ -1038,6 +1038,8 @@ private:
       */
     void destroyAllAggregateStates(AggregatedDataVariants & result) const;
 
+    bool useConsecutiveKeysCache(const LastElementCacheStats & stats) const;
+
     /// `for_sub_range`: the rows are one run of a block aggregated run by run (`executeOnBlockSmall`), so the
     /// hashing state is a `ColumnsHashing::SubRangeState` built over those rows only. `distinct_key_counter`,
     /// which an adaptive producer under a throw-mode limit passes, takes every key that the table inserts, by
@@ -1143,7 +1145,8 @@ private:
         AggregateFunctionInstruction * aggregate_instructions,
         AdaptiveDistinctKeyCounter * distinct_key_counter) const;
 
-    /// Specialization for a particular value no_more_keys.
+    /// Prefetching requires a batch that can insert new keys. Inline counts require a state
+    /// that can update mapped values directly in the table.
     template <bool prefetch, bool top_k = false, typename Method, typename State>
     requires MapAggregationState<State>
     void executeImplBatch(
