@@ -26,6 +26,7 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/DDLWorker.h>
 #include <Interpreters/BackupLog.h>
+#include <Interpreters/ProcessList.h>
 #include <Interpreters/executeDDLQueryOnCluster.h>
 #include <Parsers/ASTBackupQuery.h>
 #include <Parsers/ASTSystemQuery.h>
@@ -1547,6 +1548,7 @@ void BackupsWorker::restoreTableDataFromOpenedBackup(
     const String & table_name_in_backup,
     const String & database_name,
     const String & table_name,
+    const String & time_zone_of_table_in_backup,
     const ContextMutablePtr & context)
 {
     ASTBackupQuery::Elements elements;
@@ -1564,6 +1566,7 @@ void BackupsWorker::restoreTableDataFromOpenedBackup(
     restore_settings.allow_different_database_def = true;
     restore_settings.allow_non_empty_tables = true;
     restore_settings.adopt_data_of_another_table = true;
+    restore_settings.time_zone_of_another_table = time_zone_of_table_in_backup;
     restore_settings.restore_table_data = true;
     restore_settings.restore_access_entities = false;
     restore_settings.restore_functions = false;
@@ -1902,6 +1905,63 @@ BackupStatus BackupsWorker::wait(const OperationID & backup_or_restore_id, bool 
 {
     bool reached_final_status = false;
     return waitImpl(backup_or_restore_id, rethrow_exception, /* deadline= */ {}, reached_final_status);
+}
+
+BackupStatus BackupsWorker::waitForBackupToClient(const OperationID & backup_id, const ContextPtr & query_context)
+{
+    static constexpr auto keep_alive_interval = std::chrono::seconds(10);
+
+    /// Declared before the lock below, so that it runs after the lock is released.
+    SCOPE_EXIT(
+    {
+        std::lock_guard infos_lock{infos_mutex};
+        infos.erase(backup_id);
+    });
+
+    const auto send_to_client = query_context->getClientBinaryDataCallback();
+    const auto process_list_element = query_context->getProcessListElement();
+    bool client_is_lost = false;
+
+    auto send_keep_alive = [&]
+    {
+        if (!send_to_client || client_is_lost)
+            return;
+
+        try
+        {
+            send_to_client({});
+        }
+        catch (...)
+        {
+            /// The client has gone or has canceled the query. The backup uses the connection of the query, so this thread
+            /// has to wait for the backup anyway. The query is canceled with this exception, which stops the backup,
+            /// and the wait ends with the error of the backup.
+            client_is_lost = true;
+            if (process_list_element)
+                process_list_element->cancelQuery(CancelReason::CANCELLED_BY_USER, std::current_exception());
+        }
+    };
+
+    std::unique_lock lock{infos_mutex};
+    while (true)
+    {
+        auto it = infos.find(backup_id);
+        if (it == infos.end())
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Unknown backup ID {}", backup_id);
+
+        const auto & info = it->second.info;
+        if (isFailedOrCancelled(info.status))
+            std::rethrow_exception(info.exception);
+        if (isFinalStatus(info.status))
+            return info.status;
+
+        if (status_changed.wait_for(lock, keep_alive_interval) == std::cv_status::timeout)
+        {
+            lock.unlock();
+            send_keep_alive();
+            lock.lock();
+        }
+    }
 }
 
 std::vector<BackupOperationID> BackupsWorker::getUnfinishedOperations() const

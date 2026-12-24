@@ -72,6 +72,14 @@ public:
     /// The function returns immediately if the operation is already finished.
     BackupStatus wait(const BackupOperationID & backup_or_restore_id, bool rethrow_exception = true);
 
+    /// Waits for a backup `TO Client`, which is sent through the connection of the query `query_context` while the thread
+    /// of the query waits here. The thread sends an empty chunk to the client now and then: the client gets nothing
+    /// else while the backup waits for a free thread or collects its files, and it must not take the silence
+    /// for a server that has stopped answering.
+    /// The record of such a backup is not kept after it has ended: it is one of the many transfers of data to another
+    /// server (`ALTER TABLE ... FETCH PARTITION ... FROM remote(...)`), and `system.backup_log` has it.
+    BackupStatus waitForBackupToClient(const BackupOperationID & backup_id, const ContextPtr & query_context);
+
     /// Waits until all running backup and restore operations finish or stop.
     void waitAll();
 
@@ -95,12 +103,15 @@ public:
     /// The backup can be one that gives its files only in order (`BackupStreamReader`): the restore tasks run one by one.
     /// It is a part of the query of the caller, such as `ALTER TABLE ... FETCH PARTITION ... FROM remote(...)`,
     /// not an operation of its own, so it does not appear in `system.backups`.
+    /// `time_zone_of_table_in_backup` is the time zone of the server that the table of the backup belongs to,
+    /// see `RestoreSettings::time_zone_of_another_table`.
     void restoreTableDataFromOpenedBackup(
         const BackupPtr & backup,
         const String & database_name_in_backup,
         const String & table_name_in_backup,
         const String & database_name,
         const String & table_name,
+        const String & time_zone_of_table_in_backup,
         const ContextMutablePtr & context);
 
 #if CLICKHOUSE_CLOUD

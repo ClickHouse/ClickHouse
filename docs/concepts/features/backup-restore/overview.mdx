@@ -112,7 +112,7 @@ To allow concurrent backups and restores, set both server settings to `true` and
 
 The server reads these settings only once, so `SYSTEM RELOAD CONFIG` does not apply a change.
 
-The limit does not apply to the backups that are sent `TO Client` and to the restores of [`ALTER TABLE ... FETCH PARTITION ... FROM remote(...)`](/reference/statements/alter/partition#fetch-partition-from-remote): they transfer data between servers and are not counted as backups and restores.
+The limit does not apply to the backups that are sent `TO Client` and to the restores of [`ALTER TABLE ... FETCH PARTITION ... FROM remote(...)`](/reference/statements/alter/partition#fetch-partition-from-remote): they transfer data between servers and are not counted as backups and restores. A backup `TO Client` is shown in `system.backups` only while it runs; [`system.backup_log`](/reference/system-tables/backup_log) keeps its record.
 
 ## Compressed vs uncompressed backups {#compressed-vs-uncompressed}
 

@@ -14,6 +14,8 @@
 
 #include <Poco/TemporaryFile.h>
 
+#include <limits>
+
 using namespace DB;
 
 namespace DB::ErrorCodes
@@ -125,7 +127,7 @@ protected:
         auto backup = open(stream);
         for (size_t position : read_order)
             EXPECT_EQ(copyToDisk(*backup, files[position].name), files[position].contents) << files[position].name;
-        backup->finish();
+        backup->ensureComplete();
         EXPECT_EQ(backup->getNumReadFiles(), read_order.size());
     }
 
@@ -206,6 +208,22 @@ TEST_F(BackupStreamTest, SomeFilesAreNotRead)
     checkFiles(files, makeStream(files, orderOfList(files)), {});
 }
 
+TEST_F(BackupStreamTest, FilesCanBeReadAfterTheStreamIsCheckedToBeComplete)
+{
+    const auto files = makeFiles();
+    auto backup = open(makeStream(files, orderOfList(files)));
+
+    EXPECT_EQ(copyToDisk(*backup, files[1].name), files[1].contents);
+
+    /// The rest of the stream is read to find out if it is whole, and the files which were not read yet are kept.
+    backup->ensureComplete();
+    backup->ensureComplete();
+
+    EXPECT_EQ(copyToDisk(*backup, files[5].name), files[5].contents);
+    EXPECT_EQ(copyToDisk(*backup, files[0].name), files[0].contents);
+    EXPECT_EQ(readAll(*backup->readFile(files[2].name)), files[2].contents);
+}
+
 TEST_F(BackupStreamTest, ReadFileKeepsContentsAndCopyGivesThemAway)
 {
     const auto files = makeFiles();
@@ -228,7 +246,7 @@ TEST_F(BackupStreamTest, ReadFileKeepsContentsAndCopyGivesThemAway)
     EXPECT_EQ(copyToDisk(*backup, "data/db/table/all_1_1_0/empty.txt"), "");
     EXPECT_EQ(copyToDisk(*backup, "data/db/table/all_1_1_0/empty.txt"), "");
 
-    backup->finish();
+    backup->ensureComplete();
 }
 
 TEST_F(BackupStreamTest, BackupWithoutFiles)
@@ -236,7 +254,7 @@ TEST_F(BackupStreamTest, BackupWithoutFiles)
     auto backup = open(makeStream({}, {}));
     EXPECT_EQ(backup->getNumFiles(), 0U);
     EXPECT_TRUE(backup->listFiles("", true).empty());
-    backup->finish();
+    backup->ensureComplete();
 
     const std::vector<TestFile> only_empty{{"data/db/table/all_1_1_0/empty.txt", ""}};
     checkFiles(only_empty, makeStream(only_empty, {}), {0});
@@ -256,7 +274,7 @@ TEST_F(BackupStreamTest, StreamIsCut)
             auto backup = open(stream.substr(0, size));
             for (const auto & file : files)
                 copyToDisk(*backup, file.name);
-            backup->finish();
+            backup->ensureComplete();
         }) << "the stream of " << size << " bytes";
     }
 
@@ -320,6 +338,25 @@ TEST_F(BackupStreamTest, NamesOfFilesAreChecked)
 
     /// A name is listed once.
     expectError(ErrorCodes::BACKUP_DAMAGED, [&] { open(makeStream({{"data/x.bin", "a"}, {"data/x.bin", "b"}}, {0, 1})); });
+}
+
+TEST_F(BackupStreamTest, SizesOfFilesAreChecked)
+{
+    /// The sizes come from another server too, and space on the disks is reserved by their sums.
+    auto stream_with_sizes = [](const std::vector<UInt64> & sizes)
+    {
+        BackupStreamFormat::Header header;
+        for (size_t i = 0; i != sizes.size(); ++i)
+            header.files.push_back(BackupStreamFormat::File{.name = "data/db/table/all_1_1_0/file" + std::to_string(i), .size = sizes[i]});
+
+        WriteBufferFromOwnString out;
+        BackupStreamFormat::writeHeader(header, out);
+        return out.str();
+    };
+
+    expectError(ErrorCodes::BACKUP_DAMAGED, [&] { open(stream_with_sizes({1ULL << 63})); });
+    expectError(ErrorCodes::BACKUP_DAMAGED, [&] { open(stream_with_sizes({std::numeric_limits<UInt64>::max()})); });
+    expectError(ErrorCodes::BACKUP_DAMAGED, [&] { open(stream_with_sizes({1ULL << 61, 1ULL << 61, 1ULL << 61})); });
 }
 
 TEST_F(BackupStreamTest, NotABackup)

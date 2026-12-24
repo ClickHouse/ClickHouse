@@ -976,9 +976,12 @@ void TCPHandler::runImpl()
                             {
                                 std::lock_guard lock(*callback_mutex);
 
-                                /// Nothing else looks for the `Cancel` packet while the query sends binary data.
+                                /// Nothing else looks for the `Cancel` packet while the query sends binary data,
+                                /// and the data of one file can be sent for long: look if the query is killed too.
                                 receivePacketsExpectCancel(*query_state);
                                 checkIfQueryCanceled(*query_state);
+                                if (auto process_list_element = query_state->query_context->getProcessListElementSafe())
+                                    process_list_element->checkTimeLimit();
 
                                 sendBinaryData(data);
                             }

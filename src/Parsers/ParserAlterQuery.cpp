@@ -2272,6 +2272,15 @@ Note that:
   all rows of every data part have to belong to one partition of the destination table.
   For example, the partitions of a table partitioned by day can be fetched into a table partitioned by month,
   or into a table without a partition key. The rules are the same as for [ATTACH PARTITION FROM](#attach-partition-from).
+- A function of a `DateTime` without a time zone, such as `toYYYYMM(time)` or `toDate(time)`, takes the time zone of the server.
+  If the two servers have different time zones, the same definition gives different values on them:
+  - If the partition key has such a function, the query finds the partitions of the data parts anew, by the same rules:
+    a data part with rows of two partitions of the destination table is refused. To keep the partitions of the source table,
+    name its time zone in the partition key of the destination table: `toYYYYMM(time, 'America/New_York')`.
+  - If the sorting key, a secondary index or a projection has such a function, the query is refused:
+    the data parts are sorted and indexed by the values of the other server. Name the time zone in the functions
+    (`toDate(time, 'America/New_York')`) or in the type of the column (`DateTime('America/New_York')`) of both tables.
+- The setting `share_nested_offsets` must have the same value for both tables.
 - The data parts are transferred as the source table has them at the moment: the mutations and the lightweight updates that it has not finished are not applied to them.
 - The query isn't replicated, but the data it adds to a replicated table is: the other replicas download it from the replica that ran the query.
 - The data of one partition is transferred through one connection. To transfer faster, run the queries for several partitions at once:

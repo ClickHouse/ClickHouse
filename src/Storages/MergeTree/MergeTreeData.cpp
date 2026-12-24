@@ -187,6 +187,8 @@
 #include <Storages/VirtualColumnUtils.h>
 #include <Common/Config/ConfigHelper.h>
 #include <Common/CurrentMetrics.h>
+#include <Common/DateLUT.h>
+#include <Common/DateLUTImpl.h>
 #include <Common/ErrnoException.h>
 #include <Common/FailPoint.h>
 #include <Common/Increment.h>
@@ -12412,21 +12414,32 @@ public:
         const ContextPtr & query_context_,
         const ZooKeeperRetriesInfo & zookeeper_retries_info_,
         bool reset_level_,
-        const StorageMetadataPtr & metadata_of_parts_with_another_partition_key_)
+        bool parts_of_another_table_,
+        const StorageMetadataPtr & metadata_of_parts_with_another_partition_key_,
+        const String & note_about_another_partition_key_)
         : storage(storage_)
         , backup(backup_)
         , query_context(query_context_)
         , zookeeper_retries_info(zookeeper_retries_info_)
         , reset_level(reset_level_)
+        , parts_of_another_table(parts_of_another_table_)
         , metadata_of_parts_with_another_partition_key(metadata_of_parts_with_another_partition_key_)
+        , note_about_another_partition_key(note_about_another_partition_key_)
     {
     }
 
     BackupPtr getBackup() const { return backup; }
 
+    /// Whether the data parts were made by another table, see `RestoreSettings::adopt_data_of_another_table`.
+    bool arePartsOfAnotherTable() const { return parts_of_another_table; }
+
     /// The metadata of the table of the backup if it is another table with a different partition key:
     /// its data parts have to get the partitions of this table before they are loaded. Otherwise nullptr.
     const StorageMetadataPtr & getMetadataOfPartsWithAnotherPartitionKey() const { return metadata_of_parts_with_another_partition_key; }
+
+    /// What to tell if a data part does not fit a partition of this table, when it is not a different definition
+    /// of the partition key that makes the partitions of the parts other ones. Empty otherwise.
+    const String & getNoteAboutAnotherPartitionKey() const { return note_about_another_partition_key; }
 
     void setNumParts(size_t num_parts_)
     {
@@ -12496,6 +12509,10 @@ private:
             }
         }
 
+        /// All files of the parts have been read. A backup that came as a stream from another server is whole
+        /// only if the stream ended as it should: find it out before the table gets the parts.
+        backup->ensureComplete();
+
         storage->attachRestoredParts(std::move(parts), query_context, zookeeper_retries_info);
         parts.clear();
         temp_part_dirs.clear();
@@ -12507,7 +12524,9 @@ private:
     const ContextPtr query_context;
     const ZooKeeperRetriesInfo zookeeper_retries_info;
     const bool reset_level;
+    const bool parts_of_another_table;
     const StorageMetadataPtr metadata_of_parts_with_another_partition_key;
+    const String note_about_another_partition_key;
     size_t num_parts = 0;
     size_t num_broken_parts = 0;
     size_t num_skipped_parts = 0;
@@ -12515,6 +12534,154 @@ private:
     std::map<String /* part_name*/, std::pair<std::unique_ptr<TemporaryFileOnDisk>, scope_guard>> temp_part_dirs;
     mutable std::mutex mutex;
 };
+
+namespace
+{
+
+bool isTimeWithoutTimeZone(const DataTypePtr & type)
+{
+    const auto * type_with_time_zone = dynamic_cast<const TimezoneMixin *>(removeNullable(removeLowCardinality(type)).get());
+    return type_with_time_zone && !type_with_time_zone->hasExplicitTimeZone();
+}
+
+/// Whether the values of an expression depend on the time zone of the server: it has a function of a `DateTime` or
+/// a `DateTime64` without a time zone, such as `toYYYYMM(time)` or `toDate(time)`, and the function is not told
+/// a time zone, as it is in `toYYYYMM(time, 'America/New_York')`. A value of such a type itself does not depend on it.
+bool expressionDependsOnServerTimeZone(const ActionsDAG & actions)
+{
+    for (const auto & node : actions.getNodes())
+    {
+        if (node.type != ActionsDAG::ActionType::FUNCTION)
+            continue;
+
+        /// The number of seconds since the epoch is the same in every time zone.
+        if (node.function_base && node.function_base->getName().starts_with("toUnixTimestamp"))
+            continue;
+
+        bool has_time_without_time_zone = false;
+        bool has_time_zone = false;
+        for (const auto * argument : node.children)
+        {
+            if (isTimeWithoutTimeZone(argument->result_type))
+                has_time_without_time_zone = true;
+            else if (argument->column && isColumnConst(*argument->column) && isString(argument->result_type))
+                has_time_zone |= DateLUTImpl::isSupportedTimeZoneName((*argument->column)[0].safeGet<String>());
+        }
+
+        if (has_time_without_time_zone && !has_time_zone)
+            return true;
+    }
+    return false;
+}
+
+/// Whether the time zone with the name `other_name` is the time zone `mine` for every moment that a `DateTime` can have:
+/// the midnights of all days are the same moments in both. Time zones with different names can be the same one
+/// (`UTC` and `Etc/UTC`). A name that this server does not know is another time zone.
+bool isSameTimeZone(const String & other_name, const DateLUTImpl & mine)
+{
+    if (other_name == mine.getTimeZone())
+        return true;
+    if (!DateLUTImpl::isSupportedTimeZoneName(other_name))
+        return false;
+
+    /// All days that `DateLUTImpl` has in its table.
+    const auto & other = DateLUT::instance(other_name);
+    const Int32 first_day = mine.makeDayNum(DATE_LUT_MIN_YEAR, 1, 1);
+    const Int32 last_day = mine.makeDayNum(DATE_LUT_MAX_YEAR, 12, 31);
+    for (Int32 day = first_day; day <= last_day; ++day)
+    {
+        if (other.fromDayNum(ExtendedDayNum(day)) != mine.fromDayNum(ExtendedDayNum(day)))
+            return false;
+    }
+    return true;
+}
+
+/// What of a table with the definition `metadata` depends on the time zone of the server, besides the partition key:
+/// the data parts of the table are sorted, indexed and aggregated by values that are other ones in another time zone,
+/// so a table of a server with another time zone cannot read them. Returns an empty string if nothing does.
+String findWhatDependsOnServerTimeZone(const StorageInMemoryMetadata & metadata)
+{
+    if (metadata.hasSortingKey() && expressionDependsOnServerTimeZone(metadata.getSortingKey().expression->getActionsDAG()))
+        return "The sorting key";
+
+    for (const auto & index : metadata.getSecondaryIndices())
+    {
+        if (index.expression && expressionDependsOnServerTimeZone(index.expression->getActionsDAG()))
+            return fmt::format("The index {}", backQuote(index.name));
+    }
+
+    for (const auto & projection : metadata.getProjections())
+    {
+        if (projection.metadata && projection.metadata->hasSortingKey()
+            && expressionDependsOnServerTimeZone(projection.metadata->getSortingKey().expression->getActionsDAG()))
+            return fmt::format("The projection {}", backQuote(projection.name));
+
+        /// The arguments of the aggregate functions are not among the keys: `max(toDate(time))`.
+        if (projection.type == ProjectionDescription::Type::Aggregate)
+        {
+            for (const auto & column_name : projection.required_columns)
+            {
+                const auto column = metadata.getColumns().tryGetColumn(GetColumnsOptions::All, column_name);
+                if (column && isTimeWithoutTimeZone(column->type))
+                    return fmt::format("The projection {}", backQuote(projection.name));
+            }
+        }
+    }
+
+    return {};
+}
+
+/// A data part of another table keeps the sizes of the arrays of a column of a `Nested` (`n.a`, `n.b`) in a stream
+/// which is named by the setting `share_nested_offsets` of that table: one for all columns of the `Nested`,
+/// or one for every column. The data part tells its streams, and a table with the other value of the setting looks
+/// for a stream that the part does not have. The definition of the other table shows the setting only if it was set
+/// for that table, not for all tables of its server, so the part itself is checked.
+void checkOffsetsOfNestedInAdoptedPart(const IMergeTreeDataPart & part, const MergeTreeSettingsPtr & settings, const StorageID & storage_id)
+{
+    const bool is_wide = part.getType() == MergeTreeDataPartType::Wide;
+    const auto & columns_substreams = part.getColumnsSubstreams();
+
+    ISerialization::EnumerateStreamsSettings enumerate_settings;
+    enumerate_settings.enumerate_dynamic_streams = false;
+
+    size_t column_position = 0;
+    for (const auto & column : part.getColumns())
+    {
+        /// The streams of a compact part are known only if the part tells them.
+        if (Nested::extractTableName(column.name) != column.name && (is_wide || !columns_substreams.empty()))
+        {
+            const auto serialization = part.getSerialization(column.name);
+            serialization->enumerateStreams(
+                enumerate_settings,
+                [&](const ISerialization::SubstreamPath & substream_path)
+                {
+                    if (!ISerialization::isPossibleOffsetsOfNested(substream_path))
+                        return;
+
+                    const bool found = is_wide
+                        ? IMergeTreeDataPart::getStreamNameForColumn(column, substream_path, ".bin", part.checksums, settings).has_value()
+                        : columns_substreams.tryGetSubstreamPosition(column_position, column, substream_path, settings).has_value();
+
+                    if (!found)
+                        throw Exception(
+                            ErrorCodes::BAD_ARGUMENTS,
+                            "Data part {} of the source table has no stream {} with the sizes of the arrays of column {}, "
+                            "which table {} reads: the tables have different share_nested_offsets",
+                            part.name,
+                            ISerialization::getFileNameForStream(column, substream_path, ISerialization::StreamFileNameSettings(*settings)),
+                            backQuote(column.name),
+                            storage_id.getNameForLogs());
+                },
+                ISerialization::SubstreamData(serialization).withType(column.type));
+        }
+        ++column_position;
+    }
+
+    for (const auto & [_, projection_part] : part.getProjectionParts())
+        checkOffsetsOfNestedInAdoptedPart(*projection_part, settings, storage_id);
+}
+
+}
 
 void MergeTreeData::restorePartsFromBackup(RestorerFromBackup & restorer, const String & data_path_in_backup, const std::optional<ASTs> & partitions)
 {
@@ -12538,6 +12705,7 @@ void MergeTreeData::restorePartsFromBackup(RestorerFromBackup & restorer, const 
     /// `ATTACH PARTITION ... FROM`: the columns and the keys have to be the same. Only the partition key can differ,
     /// if every data part belongs to one partition of this table: the parts get these partitions before they are loaded.
     StorageMetadataPtr metadata_of_parts_with_another_partition_key;
+    String note_about_another_partition_key;
     if (restorer.getRestoreSettings().adopt_data_of_another_table)
     {
         if (format_version < MERGE_TREE_DATA_MIN_FORMAT_VERSION_WITH_CUSTOM_PARTITIONING)
@@ -12553,7 +12721,49 @@ void MergeTreeData::restorePartsFromBackup(RestorerFromBackup & restorer, const 
         const auto my_metadata = getInMemoryMetadataPtr(getContext(), false);
         checkStructureOfAdoptedParts(nullptr, metadata_in_backup, my_metadata, /* allow_different_partition_key= */ true);
 
-        if (!hasSamePartitionKey(*my_metadata, *metadata_in_backup))
+        /// The setting names the streams with the sizes of the arrays of `Nested` columns in the files of the parts.
+        /// The definition of the other table shows it only if it was set for that table. If it was set for all tables
+        /// of the other server, the data parts tell it, see `checkOffsetsOfNestedInAdoptedPart`.
+        const auto * settings_in_backup = create_query_in_backup->as<const ASTCreateQuery &>().storage->settings;
+        if (const auto * value = settings_in_backup ? settings_in_backup->changes.tryGet("share_nested_offsets") : nullptr)
+        {
+            if ((*getSettings())[MergeTreeSetting::share_nested_offsets] != SettingFieldBool(*value).value)
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Tables have different share_nested_offsets");
+        }
+
+        bool another_partition_key = !hasSamePartitionKey(*my_metadata, *metadata_in_backup);
+
+        /// A function of a `DateTime` without a time zone, such as `toYYYYMM(time)`, takes the time zone of the server,
+        /// so the same definition gives other values on a server with another time zone.
+        const String & other_time_zone = restorer.getRestoreSettings().time_zone_of_another_table;
+        const auto & my_time_zone = DateLUT::serverTimezoneInstance();
+        if (!other_time_zone.empty() && !isSameTimeZone(other_time_zone, my_time_zone))
+        {
+            /// The data parts are sorted and indexed by the values of the other server: this table cannot read them.
+            if (const String what = findWhatDependsOnServerTimeZone(*metadata_in_backup); !what.empty())
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                    "{} of the source table depends on the time zone of the server, which is {} for the source table "
+                    "and {} for table {}: the data parts cannot be read with another time zone. "
+                    "Name the time zone in the types of the columns (`DateTime('{}')`) or in the functions "
+                    "(`toDate(time, '{}')`) of both tables",
+                    what, other_time_zone, my_time_zone.getTimeZone(), getStorageID().getNameForLogs(), other_time_zone, other_time_zone);
+
+            /// The partition key gives other partitions: `toYYYYMM(time)` puts the last hours of a month into the next
+            /// month there. The data parts get the partitions of this table, as they do for a different partition key,
+            /// and a part with rows of two partitions cannot be attached.
+            if (!another_partition_key && my_metadata->hasPartitionKey()
+                && expressionDependsOnServerTimeZone(my_metadata->getPartitionKey().expression->getActionsDAG()))
+            {
+                another_partition_key = true;
+                note_about_another_partition_key = fmt::format(
+                    "The data parts need a partition of table {}, because its partition key takes the time zone of the server, "
+                    "which is {} here and {} for the source table. To attach the data with the partitions of the source table, "
+                    "name the time zone in the partition key of this table, for example `toYYYYMM(time, '{}')`",
+                    getStorageID().getNameForLogs(), my_time_zone.getTimeZone(), other_time_zone, other_time_zone);
+            }
+        }
+
+        if (another_partition_key)
         {
             /// The filter of partitions below is calculated with the partition key of this table.
             if (partitions)
@@ -12569,7 +12779,9 @@ void MergeTreeData::restorePartsFromBackup(RestorerFromBackup & restorer, const 
         restorer.getContext(),
         restorer.getZooKeeperRetriesInfo(),
         reset_level,
-        metadata_of_parts_with_another_partition_key);
+        restorer.getRestoreSettings().adopt_data_of_another_table,
+        metadata_of_parts_with_another_partition_key,
+        note_about_another_partition_key);
 
     size_t num_parts = 0;
 
@@ -12668,7 +12880,18 @@ void MergeTreeData::restorePartFromBackup(std::shared_ptr<RestoredPartsHolder> r
 
     if (const auto & src_metadata = restored_parts_holder->getMetadataOfPartsWithAnotherPartitionKey())
     {
-        const auto adopted_part_name = adoptPartRestoredFromBackup(src_metadata, part_info, disk, pathToGenericString(temp_part_dir));
+        std::optional<String> adopted_part_name;
+        try
+        {
+            adopted_part_name = adoptPartRestoredFromBackup(src_metadata, part_info, disk, pathToGenericString(temp_part_dir));
+        }
+        catch (Exception & e)
+        {
+            if (const auto & note = restored_parts_holder->getNoteAboutAnotherPartitionKey(); !note.empty())
+                e.addMessage(note);
+            throw;
+        }
+
         if (!adopted_part_name)
         {
             restored_parts_holder->skipPart();
@@ -12678,7 +12901,11 @@ void MergeTreeData::restorePartFromBackup(std::shared_ptr<RestoredPartsHolder> r
     }
 
     if (auto part = loadPartRestoredFromBackup(part_name, disk, pathToGenericString(temp_part_dir), detach_if_broken))
+    {
+        if (restored_parts_holder->arePartsOfAnotherTable())
+            checkOffsetsOfNestedInAdoptedPart(*part, getSettings(), getStorageID());
         restored_parts_holder->addPart(part);
+    }
     else
         restored_parts_holder->increaseNumBrokenParts();
 }
@@ -12692,7 +12919,7 @@ std::optional<String> MergeTreeData::adoptPartRestoredFromBackup(
     /// The partition of a patch part is derived from the partition of the parts that it updates.
     if (part_info.isPatch())
         throw Exception(ErrorCodes::NOT_IMPLEMENTED,
-            "Patch part {} of another table cannot get a partition of table {}, which has a different partition key",
+            "Patch part {} of another table cannot get a partition of table {}",
             src_part_name, getStorageID().getNameForLogs());
 
     /// The files of the part are read and replaced through its storage: a small part can be packed into one file.
@@ -12767,7 +12994,7 @@ std::optional<String> MergeTreeData::adoptPartRestoredFromBackup(
     if (!partition)
         throw Exception(
             ErrorCodes::BAD_ARGUMENTS,
-            "Tables have different partition key, and data part {} of the source table cannot be attached to table {}: {}",
+            "Data part {} of the source table cannot get a partition of table {}: {}",
             src_part_name,
             getStorageID().getNameForLogs(),
             reason);

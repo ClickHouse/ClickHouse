@@ -37,9 +37,10 @@ public:
     BackupStreamReader(const String & backup_name_for_logging_, std::unique_ptr<ReadBuffer> in_, const ContextPtr & context_);
     ~BackupStreamReader() override;
 
-    /// Reads the stream to its end, skipping the files which nobody asked for, and checks that it ended as it should.
-    /// The stream is known to be complete only after that, or after its last file has been read.
-    void finish();
+    /// Reads the stream to its end and checks that it ended as it should: the stream is known to be complete only
+    /// after that, or after its last file has been read. The files which nobody has asked for yet are kept aside,
+    /// so they can still be read.
+    void ensureComplete() const override;
 
     const String & getNameForLogging() const override { return backup_name_for_logging; }
     OpenMode getOpenMode() const override { return OpenMode::READ; }

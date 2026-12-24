@@ -894,6 +894,8 @@ The body is never inside a compression frame, also when the query has `compressi
 
 `BinaryData` packets are interleaved with the other packets of the [Query phase](#query-phase), and the stream is complete only when the query ends with `EndOfStream`. If the query ends with an `Exception`, the stream received so far is cut and must be discarded. While it sends binary data, the server looks for a `Cancel` packet from the client between the chunks.
 
+A chunk can be empty (`size = 0`, with the checksum of no bytes): it adds nothing to the stream, and a client skips it. The server sends such a chunk every 10 seconds while the query runs, also before the first byte of the stream and between its chunks, so a client that waits for the stream can tell a server that is busy (a backup that waits for a free thread or collects its files) from one that has stopped answering.
+
 The server sends the packet only if the negotiated version allows it, the query came through the native protocol and the client waits for its result. Otherwise the query fails with `SUPPORT_IS_DISABLED` (344) before the first chunk. `clickhouse-client` does not accept the packet: it fails the query and closes the connection, which cancels the query on the server.
 
 #### Backup stream {#backup-stream}

@@ -199,6 +199,12 @@ struct RestoreSettings
     /// It is not a setting of the RESTORE query: it is set only in the code.
     bool adopt_data_of_another_table = false;
 
+    /// With `adopt_data_of_another_table`: the time zone of the server that the table of the backup belongs to,
+    /// or an empty string if it is not known. A partition key over a `DateTime` without a time zone has other values
+    /// on a server with another time zone: `toYYYYMM(time)` puts the last hours of a month into the next month there.
+    /// So a `MergeTree` table gives such data parts their partitions anew, as it does for a different partition key.
+    String time_zone_of_another_table;
+
     /// Internal, should not be specified by user.
     bool internal = false;
 

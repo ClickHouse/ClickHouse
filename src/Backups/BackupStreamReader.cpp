@@ -41,6 +41,9 @@ namespace
     /// A file up to this size is kept aside in memory, a larger one in the temporary data of the query.
     constexpr size_t MAX_SIZE_OF_FILE_KEPT_IN_MEMORY = DBMS_DEFAULT_BUFFER_SIZE;
 
+    /// The sizes of all files of a backup together are less than this, so that their sums do not overflow.
+    constexpr UInt64 MAX_TOTAL_SIZE = 1ULL << 62;
+
     String removeLeadingSlash(const String & path)
     {
         if (path.starts_with('/'))
@@ -91,6 +94,15 @@ BackupStreamReader::BackupStreamReader(
                 ErrorCodes::BACKUP_DAMAGED, "Backup {}: The file {} is listed twice", backup_name_for_logging, quoteString(file.name));
 
         index_by_size_and_checksum.emplace(SizeAndChecksum{file.size, file.checksum}, i);
+
+        /// The sizes come from another server as well: space is reserved by their sums.
+        if (file.size > MAX_TOTAL_SIZE - total_size)
+            throw Exception(
+                ErrorCodes::BACKUP_DAMAGED,
+                "Backup {}: The file {} has the size {}, which is too large to be a size of a file",
+                backup_name_for_logging,
+                quoteString(file.name),
+                file.size);
 
         total_size += file.size;
         if (file.size)
@@ -489,9 +501,12 @@ size_t BackupStreamReader::copyFileToDiskImpl(
     return file.size;
 }
 
-void BackupStreamReader::finish()
+void BackupStreamReader::ensureComplete() const
 {
     std::lock_guard lock{mutex};
+    if (stream_ended)
+        return;
+
     checkStreamIsUsable();
 
     try
@@ -499,10 +514,7 @@ void BackupStreamReader::finish()
         while (!stream_ended)
         {
             readNameOfNextFile();
-            const size_t index = *next_file_in_stream;
-            in->ignore(files[index].size);
-            states[index].location = Location::GIVEN_AWAY;
-            onNextFileRead();
+            keepNextFileAside();
         }
     }
     catch (...)

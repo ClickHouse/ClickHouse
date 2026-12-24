@@ -333,6 +333,9 @@ void fetchPartitionFromRemote(MergeTreeData & storage, const ASTPtr & partition,
         /* tls_sni_override_= */ "",
         /* bind_host_= */ "");
 
+    /// The partition key of the other table is calculated in the time zone of its server.
+    const String remote_time_zone = connection->getServerTimezone(timeouts);
+
     const UInt64 server_revision = connection->getServerRevision(timeouts);
     if (server_revision < DBMS_MIN_REVISION_WITH_BINARY_DATA_PACKET)
         throw Exception(
@@ -377,11 +380,12 @@ void fetchPartitionFromRemote(MergeTreeData & storage, const ASTPtr & partition,
         remote_table.table,
         storage_id.getDatabaseName(),
         storage_id.getTableName(),
+        remote_time_zone,
         Context::createCopy(query_context));
 
-    /// The files that the restore did not ask for are still in the stream, and the end of the stream tells
-    /// if the query has succeeded on the other server.
-    backup->finish();
+    /// The restore checks that the stream is complete before it attaches the data parts. It has not done it
+    /// if there was nothing to attach, and the end of the stream tells if the query has succeeded on the other server.
+    backup->ensureComplete();
 
     LOG_DEBUG(log, "Fetched {} files of {} bytes from {}", backup->getNumReadFiles(), backup->getNumReadBytes(), remote_table.getDescription());
 }

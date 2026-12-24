@@ -174,6 +174,12 @@ public:
     [[nodiscard]] virtual bool carriesBlobsListContainers() const { return false; }
 #endif
 
+    /// A restore calls it when it has read the data of a table and is about to add the data to the table.
+    /// A backup that is read from a stream (see `BackupStreamReader`) is known to be whole only at the end of the stream,
+    /// so it reads the stream to its end here, and throws if the stream is cut or its sender has failed:
+    /// the data of a backup that was not made successfully must not be added. The other backups have nothing to do.
+    virtual void ensureComplete() const {}
+
     /// Copies a file from the backup to a specified destination disk. Returns the number of bytes written.
     /// When `sync` is true the destination file's contents are fsynced before this call returns, so a
     /// restored part can be made as durable as an inserted one (see MergeTreeData::restorePartFromBackup).
