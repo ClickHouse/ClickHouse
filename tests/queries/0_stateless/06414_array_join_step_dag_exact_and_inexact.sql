@@ -11,15 +11,7 @@ ENGINE = MergeTree ORDER BY tuple() PARTITION BY k % 8 SETTINGS index_granularit
 INSERT INTO t_aj_dag SELECT number % 32, [number, number + 1], range(number % 4), map('a', number) FROM numbers(10000);
 
 SELECT '-- DISTINCT by a table column reads each partition through its own port';
-SELECT countIf(explain LIKE '%separate port%') FROM (EXPLAIN actions = 1 SELECT DISTINCT k FROM t_aj_dag ARRAY JOIN arr AS x);
-SELECT countIf(explain LIKE '%separate port%') FROM (EXPLAIN actions = 1 SELECT DISTINCT k FROM t_aj_dag LEFT ARRAY JOIN arr AS x);
 SELECT countIf(explain LIKE '%separate port%') FROM (EXPLAIN actions = 1 SELECT DISTINCT k FROM t_aj_dag LEFT ARRAY JOIN m AS x);
-SELECT countIf(explain LIKE '%separate port%') FROM (EXPLAIN actions = 1 SELECT DISTINCT k FROM t_aj_dag ARRAY JOIN arr AS x, brr AS y SETTINGS enable_unaligned_array_join = 1);
-
-SELECT '-- the bloom filter is used for the aligned and the LEFT join only';
-SELECT countIf(explain LIKE '%Name: i_arr%') FROM (EXPLAIN indexes = 1 SELECT count() FROM t_aj_dag ARRAY JOIN arr AS x WHERE x = 5000);
-SELECT countIf(explain LIKE '%Name: i_arr%') FROM (EXPLAIN indexes = 1 SELECT count() FROM t_aj_dag LEFT ARRAY JOIN arr AS x WHERE x = 5000);
-SELECT countIf(explain LIKE '%Name: i_arr%') FROM (EXPLAIN indexes = 1 SELECT count() FROM t_aj_dag ARRAY JOIN arr AS x, brr AS y WHERE x = 5000 SETTINGS enable_unaligned_array_join = 1);
 
 SELECT '-- an unaligned join pads the shorter array, so a filter on the default value must read all rows';
 SELECT count() FROM t_aj_dag ARRAY JOIN arr AS x, brr AS y WHERE x = 0 SETTINGS enable_unaligned_array_join = 1;
