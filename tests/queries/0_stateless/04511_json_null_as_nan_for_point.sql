@@ -47,6 +47,8 @@ SELECT * FROM format(JSONEachRow, 'a Array(Float64)', '{"a":[11,null,13]}');
 SELECT * FROM format(JSONEachRow, 'a Array(Float32)', '{"a":[11,null,13]}');
 SELECT * FROM format(JSONEachRow, 'a Array(LowCardinality(Float64))', '{"a":[11,null,13]}');
 SELECT * FROM format(JSONEachRow, 'a Map(String, Float64)', '{"a":{"x":null}}');
+SELECT * FROM format(JSONEachRow, 'a Array(BFloat16)', '{"a":[11,null,13]}');
+SELECT * FROM format(JSONEachRow, 'a Tuple(BFloat16, BFloat16)', '{"a":[11,null]}');
 
 SELECT 'non-float elements still take the element default';
 SELECT * FROM format(JSONEachRow, 'a Tuple(UInt64, UInt64)', '{"a":[11,null]}');
@@ -66,5 +68,6 @@ SELECT * FROM format(JSONEachRow, 'a Nullable(Float64)', '{"a":null}');
 SELECT 'round trip';
 SELECT CAST((11, nan), 'Point') AS a FORMAT JSONEachRow;
 
-SELECT 'null_as_default = 0 was already correct';
-SELECT * FROM format(JSONEachRow, 'a Point', '{"a":[11,null]}') SETTINGS input_format_null_as_default = 0;
+-- With input_format_null_as_default = 0 a null in a non-Nullable number is rejected.
+SELECT 'null_as_default = 0 rejects null';
+SELECT * FROM format(JSONEachRow, 'a Point', '{"a":[11,null]}') SETTINGS input_format_null_as_default = 0; -- { serverError CANNOT_INSERT_NULL_IN_ORDINARY_COLUMN }

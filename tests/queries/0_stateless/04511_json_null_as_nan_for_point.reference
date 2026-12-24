@@ -29,6 +29,8 @@ float elements of tuple, array and map
 [11,nan,13]
 [11,nan,13]
 {'x':nan}
+[11,nan,13]
+(11,nan)
 non-float elements still take the element default
 (11,0)
 [11,0]
@@ -41,5 +43,4 @@ nullable is untouched
 \N
 round trip
 {"a":[11,null]}
-null_as_default = 0 was already correct
-(11,nan)
+null_as_default = 0 rejects null
