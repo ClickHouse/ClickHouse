@@ -70,8 +70,8 @@ FROM (EXPLAIN PLAN keep_logical_steps = 1, actions = 1 SELECT * FROM rf_l l JOIN
 SELECT 'R9', 0, count(), sum(cityHash64(lid, rid)) FROM (SELECT l.id AS lid, r.id AS rid FROM rf_l l JOIN rf_r r ON l.k = r.k WHERE l.x < r.y + sleepEachRow(0) AND l.z > r.z) SETTINGS query_plan_merge_filter_into_join_condition = 0;
 SELECT 'R9', 1, count(), sum(cityHash64(lid, rid)) FROM (SELECT l.id AS lid, r.id AS rid FROM rf_l l JOIN rf_r r ON l.k = r.k WHERE l.x < r.y + sleepEachRow(0) AND l.z > r.z) SETTINGS query_plan_merge_filter_into_join_condition = 1;
 
-SELECT 'R10', countIf(explain LIKE '%Expression: %less(%arrayJoin%') = 0, countIf(explain LIKE '%Filter column: %<%arrayJoin%') > 0, countIf(explain LIKE '%Expression: %greater(%') = 0
-FROM (EXPLAIN PLAN keep_logical_steps = 1, actions = 1 SELECT * FROM rf_l l JOIN rf_r r ON l.k = r.k WHERE l.x < r.y + arrayJoin(r.arr) AND l.z > r.z SETTINGS query_plan_lower_array_join_function = 0, query_plan_optimize_join_order_limit = 1, query_plan_merge_filter_into_join_condition = 1);
+SELECT 'R10', countIf(explain LIKE '%Expression: %less(%arrayJoin%') = 0, countIf(explain LIKE '%ilter column: %less(%arrayJoin%') > 0
+FROM (EXPLAIN PLAN keep_logical_steps = 1, actions = 1 SELECT * FROM rf_l l JOIN rf_r r ON l.k = r.k WHERE l.x < r.y + arrayJoin(r.arr) AND l.z > r.z SETTINGS query_plan_optimize_join_order_limit = 1, query_plan_merge_filter_into_join_condition = 1);
 SELECT 'R10', 0, count(), sum(cityHash64(lid, rid, larr, rarr)) FROM (SELECT l.id AS lid, r.id AS rid, l.arr AS larr, r.arr AS rarr FROM rf_l l JOIN rf_r r ON l.k = r.k WHERE l.x < r.y + arrayJoin(r.arr) AND l.z > r.z) SETTINGS query_plan_merge_filter_into_join_condition = 0;
 SELECT 'R10', 1, count(), sum(cityHash64(lid, rid, larr, rarr)) FROM (SELECT l.id AS lid, r.id AS rid, l.arr AS larr, r.arr AS rarr FROM rf_l l JOIN rf_r r ON l.k = r.k WHERE l.x < r.y + arrayJoin(r.arr) AND l.z > r.z) SETTINGS query_plan_merge_filter_into_join_condition = 1;
 
@@ -80,7 +80,7 @@ SELECT 'R11', countIf(explain ILIKE '%Type: cross%') > 0 FROM (EXPLAIN PLAN acti
 SELECT 'R11', 0, count(), sum(cityHash64(lid, rid)) FROM (SELECT l.id AS lid, r.id AS rid FROM rf_l l, rf_r r WHERE l.x < r.y) SETTINGS query_plan_merge_filter_into_join_condition = 0;
 SELECT 'R11', 1, count(), sum(cityHash64(lid, rid)) FROM (SELECT l.id AS lid, r.id AS rid FROM rf_l l, rf_r r WHERE l.x < r.y) SETTINGS query_plan_merge_filter_into_join_condition = 1;
 SELECT 'R11b', countIf(explain LIKE '%Expression: %less(%') > 0, countIf(explain LIKE '%Expression: %greater(%') > 0 FROM (EXPLAIN PLAN keep_logical_steps = 1, actions = 1 SELECT * FROM rf_l l, rf_r r WHERE l.x < r.y AND l.z > r.z SETTINGS query_plan_optimize_join_order_limit = 1, query_plan_merge_filter_into_join_condition = 1);
-SELECT 'R11b', countIf(explain LIKE '%IEJoin%') > 0 FROM (EXPLAIN PLAN actions = 1 SELECT * FROM rf_l l, rf_r r WHERE l.x < r.y AND l.z > r.z SETTINGS query_plan_optimize_join_order_limit = 1, query_plan_merge_filter_into_join_condition = 1);
+SELECT 'R11b', countIf(explain LIKE '%InequalityJoin%') > 0 FROM (EXPLAIN PLAN actions = 1 SELECT * FROM rf_l l, rf_r r WHERE l.x < r.y AND l.z > r.z SETTINGS query_plan_optimize_join_order_limit = 1, query_plan_merge_filter_into_join_condition = 1);
 SELECT 'R11b', 0, count(), sum(cityHash64(lid, rid)) FROM (SELECT l.id AS lid, r.id AS rid FROM rf_l l, rf_r r WHERE l.x < r.y AND l.z > r.z) SETTINGS query_plan_merge_filter_into_join_condition = 0;
 SELECT 'R11b', 1, count(), sum(cityHash64(lid, rid)) FROM (SELECT l.id AS lid, r.id AS rid FROM rf_l l, rf_r r WHERE l.x < r.y AND l.z > r.z) SETTINGS query_plan_merge_filter_into_join_condition = 1;
 
@@ -125,13 +125,13 @@ INSERT INTO ro_c VALUES (1, 1, 15, 50), (2, 2, 25, 150), (3, 3, 5, 400);
 INSERT INTO ro_b SELECT number, number % 3 + 1, (number * 7) % 3 + 1 FROM numbers(10000);
 
 SELECT 'G1-plan', countIf(explain LIKE '%a%⋈%c%' OR explain LIKE '%c%⋈%a%') > 0, countIf(explain ILIKE '%Type: cross%') > 0
-FROM (EXPLAIN PLAN actions = 1 SELECT a.id, b.id, c.id FROM ro_a a JOIN ro_b b ON a.k = b.ak JOIN ro_c c ON b.ck = c.k WHERE a.x < c.x SETTINGS join_algorithm = 'direct,parallel_hash,hash,ie_join', query_plan_optimize_join_order_algorithm = 'dpsub', query_plan_optimize_join_order_limit = 3, allow_block_nested_loop_join = 0, use_hash_table_stats_for_join_reordering = 0, query_plan_merge_filter_into_join_condition = 1);
-SELECT 'G1-default', 0, count(), sum(cityHash64(a.id, b.id, c.id)) FROM (SELECT a.id, b.id, c.id FROM ro_a a JOIN ro_b b ON a.k = b.ak JOIN ro_c c ON b.ck = c.k WHERE a.x < c.x) SETTINGS join_algorithm = 'direct,parallel_hash,hash,ie_join', query_plan_optimize_join_order_algorithm = 'dpsub', query_plan_optimize_join_order_limit = 3, allow_block_nested_loop_join = 0, query_plan_merge_filter_into_join_condition = 0;
-SELECT 'G1-default', 1, count(), sum(cityHash64(a.id, b.id, c.id)) FROM (SELECT a.id, b.id, c.id FROM ro_a a JOIN ro_b b ON a.k = b.ak JOIN ro_c c ON b.ck = c.k WHERE a.x < c.x) SETTINGS join_algorithm = 'direct,parallel_hash,hash,ie_join', query_plan_optimize_join_order_algorithm = 'dpsub', query_plan_optimize_join_order_limit = 3, allow_block_nested_loop_join = 0, query_plan_merge_filter_into_join_condition = 1;
-SELECT 'G2-plan', countIf(explain LIKE '%a%⋈%c%' OR explain LIKE '%c%⋈%a%') > 0, countIf(explain LIKE '%IEJoin%') > 0
-FROM (EXPLAIN PLAN actions = 1 SELECT a.id, b.id, c.id FROM ro_a a JOIN ro_b b ON a.k = b.ak JOIN ro_c c ON b.ck = c.k WHERE a.x < c.x AND a.y > c.y SETTINGS join_algorithm = 'direct,parallel_hash,hash,ie_join', query_plan_optimize_join_order_algorithm = 'dpsub', query_plan_optimize_join_order_limit = 3, allow_block_nested_loop_join = 0, use_hash_table_stats_for_join_reordering = 0, query_plan_merge_filter_into_join_condition = 1);
-SELECT 'G2-default', 0, count(), sum(cityHash64(a.id, b.id, c.id)) FROM (SELECT a.id, b.id, c.id FROM ro_a a JOIN ro_b b ON a.k = b.ak JOIN ro_c c ON b.ck = c.k WHERE a.x < c.x AND a.y > c.y) SETTINGS join_algorithm = 'direct,parallel_hash,hash,ie_join', query_plan_optimize_join_order_algorithm = 'dpsub', query_plan_optimize_join_order_limit = 3, allow_block_nested_loop_join = 0, query_plan_merge_filter_into_join_condition = 0;
-SELECT 'G2-default', 1, count(), sum(cityHash64(a.id, b.id, c.id)) FROM (SELECT a.id, b.id, c.id FROM ro_a a JOIN ro_b b ON a.k = b.ak JOIN ro_c c ON b.ck = c.k WHERE a.x < c.x AND a.y > c.y) SETTINGS join_algorithm = 'direct,parallel_hash,hash,ie_join', query_plan_optimize_join_order_algorithm = 'dpsub', query_plan_optimize_join_order_limit = 3, allow_block_nested_loop_join = 0, query_plan_merge_filter_into_join_condition = 1;
+FROM (EXPLAIN PLAN actions = 1 SELECT a.id, b.id, c.id FROM ro_a a JOIN ro_b b ON a.k = b.ak JOIN ro_c c ON b.ck = c.k WHERE a.x < c.x SETTINGS join_algorithm = 'direct,parallel_hash,hash,inequality', query_plan_optimize_join_order_algorithm = 'dpsub', query_plan_optimize_join_order_limit = 3, allow_block_nested_loop_join = 0, use_hash_table_stats_for_join_reordering = 0, query_plan_merge_filter_into_join_condition = 1);
+SELECT 'G1-default', 0, count(), sum(cityHash64(a.id, b.id, c.id)) FROM (SELECT a.id, b.id, c.id FROM ro_a a JOIN ro_b b ON a.k = b.ak JOIN ro_c c ON b.ck = c.k WHERE a.x < c.x) SETTINGS join_algorithm = 'direct,parallel_hash,hash,inequality', query_plan_optimize_join_order_algorithm = 'dpsub', query_plan_optimize_join_order_limit = 3, allow_block_nested_loop_join = 0, query_plan_merge_filter_into_join_condition = 0;
+SELECT 'G1-default', 1, count(), sum(cityHash64(a.id, b.id, c.id)) FROM (SELECT a.id, b.id, c.id FROM ro_a a JOIN ro_b b ON a.k = b.ak JOIN ro_c c ON b.ck = c.k WHERE a.x < c.x) SETTINGS join_algorithm = 'direct,parallel_hash,hash,inequality', query_plan_optimize_join_order_algorithm = 'dpsub', query_plan_optimize_join_order_limit = 3, allow_block_nested_loop_join = 0, query_plan_merge_filter_into_join_condition = 1;
+SELECT 'G2-plan', countIf(explain LIKE '%a%⋈%c%' OR explain LIKE '%c%⋈%a%') > 0, countIf(explain LIKE '%InequalityJoin%') > 0
+FROM (EXPLAIN PLAN actions = 1 SELECT a.id, b.id, c.id FROM ro_a a JOIN ro_b b ON a.k = b.ak JOIN ro_c c ON b.ck = c.k WHERE a.x < c.x AND a.y > c.y SETTINGS join_algorithm = 'direct,parallel_hash,hash,inequality', query_plan_optimize_join_order_algorithm = 'dpsub', query_plan_optimize_join_order_limit = 3, allow_block_nested_loop_join = 0, use_hash_table_stats_for_join_reordering = 0, query_plan_merge_filter_into_join_condition = 1);
+SELECT 'G2-default', 0, count(), sum(cityHash64(a.id, b.id, c.id)) FROM (SELECT a.id, b.id, c.id FROM ro_a a JOIN ro_b b ON a.k = b.ak JOIN ro_c c ON b.ck = c.k WHERE a.x < c.x AND a.y > c.y) SETTINGS join_algorithm = 'direct,parallel_hash,hash,inequality', query_plan_optimize_join_order_algorithm = 'dpsub', query_plan_optimize_join_order_limit = 3, allow_block_nested_loop_join = 0, query_plan_merge_filter_into_join_condition = 0;
+SELECT 'G2-default', 1, count(), sum(cityHash64(a.id, b.id, c.id)) FROM (SELECT a.id, b.id, c.id FROM ro_a a JOIN ro_b b ON a.k = b.ak JOIN ro_c c ON b.ck = c.k WHERE a.x < c.x AND a.y > c.y) SETTINGS join_algorithm = 'direct,parallel_hash,hash,inequality', query_plan_optimize_join_order_algorithm = 'dpsub', query_plan_optimize_join_order_limit = 3, allow_block_nested_loop_join = 0, query_plan_merge_filter_into_join_condition = 1;
 
 -- A later range must not run before the conjunct that would have rejected the row.
 SELECT 'R18-short-circuit', 0, count()
@@ -233,13 +233,13 @@ FROM values('id UInt32, k Int64, x Int64, z Int64', (1, 0, 1, 3), (2, 0, 1, 3)) 
 JOIN values('id UInt32, k Int64, x Int64, z Int64', (11, 0, 2, 2), (12, 1, 2, 2)) AS r
     ON l.k + rowNumberInAllBlocks() = r.k
 WHERE l.x < r.x AND l.z > r.z
-SETTINGS join_algorithm = 'ie_join,hash', max_threads = 1, query_plan_optimize_join_order_limit = 1, query_plan_merge_filter_into_join_condition = 0;
+SETTINGS join_algorithm = 'inequality,hash', max_threads = 1, query_plan_optimize_join_order_limit = 1, query_plan_merge_filter_into_join_condition = 0;
 SELECT 'R22-stateful-on', 1, groupArraySorted(10)((l.id, r.id))
 FROM values('id UInt32, k Int64, x Int64, z Int64', (1, 0, 1, 3), (2, 0, 1, 3)) AS l
 JOIN values('id UInt32, k Int64, x Int64, z Int64', (11, 0, 2, 2), (12, 1, 2, 2)) AS r
     ON l.k + rowNumberInAllBlocks() = r.k
 WHERE l.x < r.x AND l.z > r.z
-SETTINGS join_algorithm = 'ie_join,hash', max_threads = 1, query_plan_optimize_join_order_limit = 1, query_plan_merge_filter_into_join_condition = 1;
+SETTINGS join_algorithm = 'inequality,hash', max_threads = 1, query_plan_optimize_join_order_limit = 1, query_plan_merge_filter_into_join_condition = 1;
 SELECT 'R22-plan', countIf(explain LIKE '%Expression: %less(%') = 0
 FROM (EXPLAIN PLAN keep_logical_steps = 1, actions = 1
     SELECT l.id, r.id
@@ -247,4 +247,4 @@ FROM (EXPLAIN PLAN keep_logical_steps = 1, actions = 1
     JOIN values('id UInt32, k Int64, x Int64, z Int64', (11, 0, 2, 2), (12, 1, 2, 2)) AS r
         ON l.k + rowNumberInAllBlocks() = r.k
     WHERE l.x < r.x AND l.z > r.z
-    SETTINGS join_algorithm = 'ie_join,hash', max_threads = 1, query_plan_optimize_join_order_limit = 1, query_plan_merge_filter_into_join_condition = 1);
+    SETTINGS join_algorithm = 'inequality,hash', max_threads = 1, query_plan_optimize_join_order_limit = 1, query_plan_merge_filter_into_join_condition = 1);
