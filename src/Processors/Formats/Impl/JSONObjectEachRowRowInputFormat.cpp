@@ -36,7 +36,7 @@ std::optional<size_t> getColumnIndexForJSONObjectEachRowObjectName(const Block &
 }
 
 JSONObjectEachRowInputFormat::JSONObjectEachRowInputFormat(ReadBuffer & in_, SharedHeader header_, Params params_, const FormatSettings & format_settings_)
-    : JSONEachRowRowInputFormat(in_, header_, params_, format_settings_, false), field_index_for_object_name(getColumnIndexForJSONObjectEachRowObjectName(*header_, format_settings_))
+    : JSONEachRowRowInputFormat(in_, header_, std::move(params_), format_settings_, false), field_index_for_object_name(getColumnIndexForJSONObjectEachRowObjectName(*header_, format_settings_))
 {
 }
 
@@ -92,13 +92,14 @@ NamesAndTypesList JSONObjectEachRowSchemaReader::readRowAndGetNamesAndDataTypes(
         JSONUtils::skipComma(in);
 
     JSONUtils::readFieldName(in, format_settings.json);
-    return JSONUtils::readRowAndGetNamesAndDataTypesForJSONEachRow(in, format_settings, &inference_info);
+    return JSONUtils::readRowAndGetNamesAndDataTypesForJSONEachRow(
+        in, format_settings, &inference_info, format_settings.json_object_each_row.column_for_object_name);
 }
 
 NamesAndTypesList JSONObjectEachRowSchemaReader::getStaticNamesAndTypes()
 {
     if (!format_settings.json_object_each_row.column_for_object_name.empty())
-        return {{format_settings.json_object_each_row.column_for_object_name, std::make_shared<DataTypeString>()}};
+        return {{format_settings.json_object_each_row.column_for_object_name, make_intrusive<DataTypeString>()}};
 
     return {};
 }

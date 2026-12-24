@@ -690,7 +690,11 @@ SELECT sumMapFiltered([1, 4, 8])(statusMap.status, statusMap.requests) as summap
 
 Returns a value of the next event that matched an event chain.
 
-_Experimental function, `SET allow_experimental_funnel_functions = 1` to enable it._
+_Experimental function, `SET enable_funnel_functions = 1` to enable it._
+
+<Note>
+In versions 21.7 to 26.8, enable `sequenceNextNode` with `SET allow_experimental_funnel_functions = 1;`.
+</Note>
 
 **Syntax**
 
