@@ -69,7 +69,7 @@ SELECT (SELECT count() FROM system.parts
           AND active AND partition_id = '9') < 6"
 
 # Verify batching actually bounded the number of partitions checked per run.
-${CLICKHOUSE_CLIENT} -q "SYSTEM FLUSH LOGS"
+${CLICKHOUSE_CLIENT} -q "SYSTEM FLUSH LOGS text_log"
 ${CLICKHOUSE_CLIENT} -q "
 SELECT max(toUInt64OrZero(extract(message, 'Checked (\\\d+) partitions'))) <= 2
 FROM system.text_log
