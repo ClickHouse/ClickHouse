@@ -207,8 +207,12 @@ static std::optional<ActionsDAG::ActionsForFilterPushDown> splitFilter(
     if (is_filter_column_const_before)
         original_filter_const_column = filter->getOutputHeader()->getByName(filter_column_name).column;
 
+    /// Even a predicate independent of the elements can throw on a row discarded by ARRAY JOIN.
+    /// Check each conjunct separately so the others can still reach PREWHERE.
+    const auto * array_join = typeid_cast<const ArrayJoinStep *>(child.get());
+    const bool allow_throwing_functions = !array_join || (array_join->isLeft() && !array_join->hasElementFilter());
     auto result = expression.splitActionsForFilterPushDown(
-        filter_column_name, removes_filter, available_inputs, all_inputs, allow_deterministic_functions, index_hints);
+        filter_column_name, removes_filter, available_inputs, all_inputs, allow_deterministic_functions, index_hints, allow_throwing_functions);
     if (result)
     {
         if (is_filter_column_const_before && !result->is_filter_const_after_push_down)

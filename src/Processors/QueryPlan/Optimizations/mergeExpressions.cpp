@@ -7,6 +7,7 @@
 #include <Columns/FilterDescription.h>
 #include <Functions/FunctionsLogical.h>
 #include <Functions/IFunctionAdaptors.h>
+#include <algorithm>
 
 namespace DB::QueryPlanOptimizations
 {
@@ -34,6 +35,19 @@ static void removeFromOutputs(ActionsDAG & dag, const ActionsDAG::Node & node)
     }
 }
 
+static bool canMergeExpressions(const ActionsDAG & parent, const ActionsDAG & child)
+{
+    if (!child.hasArrayJoin())
+        return true;
+
+    /// Merging can evaluate a function once per source row instead of once per expanded row.
+    if (parent.hasStatefulFunctions() || dagContainsNonDeterministicFunction(parent))
+        return false;
+
+    /// An empty array can discard a row on which the parent would throw.
+    return std::ranges::none_of(parent.getNodes(), &ActionsDAG::Node::functionCanThrow);
+}
+
 size_t tryMergeExpressions(QueryPlan::Node * parent_node, QueryPlan::Nodes &, const Optimization::ExtraSettings & settings)
 {
     if (parent_node->children.size() != 1)
@@ -53,15 +67,7 @@ size_t tryMergeExpressions(QueryPlan::Node * parent_node, QueryPlan::Nodes &, co
         auto & child_actions = child_expr->getExpression();
         auto & parent_actions = parent_expr->getExpression();
 
-        /// We cannot combine actions with arrayJoin and stateful function because we not always can reorder them.
-        /// Example: select rowNumberInBlock() from (select arrayJoin([1, 2]))
-        /// Such a query will return two zeroes if we combine actions together.
-        /// A function that is merely non-deterministic within the query (`rand64`, `generateUUIDv4`,
-        /// ...) has the same problem for the same reason: merged into the child DAG it is computed
-        /// once per source row and the value is then replicated across the rows the `arrayJoin`
-        /// expands, instead of being drawn once per output row.
-        if (child_actions.hasArrayJoin()
-            && (parent_actions.hasStatefulFunctions() || dagContainsNonDeterministicFunction(parent_actions)))
+        if (!canMergeExpressions(parent_actions, child_actions))
             return 0;
 
         /// The merged step returns what the parent returned, unless the plan below the parent was rebuilt.
@@ -84,10 +90,7 @@ size_t tryMergeExpressions(QueryPlan::Node * parent_node, QueryPlan::Nodes &, co
         auto & child_actions = child_expr->getExpression();
         auto & parent_actions = parent_filter->getExpression();
 
-        /// Same as for the expression step above: a stateful or non-deterministic filter must not be
-        /// computed before the `arrayJoin` replicates the rows it applies to.
-        if (child_actions.hasArrayJoin()
-            && (parent_actions.hasStatefulFunctions() || dagContainsNonDeterministicFunction(parent_actions)))
+        if (!canMergeExpressions(parent_actions, child_actions))
             return 0;
 
         auto merged = ActionsDAG::merge(std::move(child_actions), std::move(parent_actions));

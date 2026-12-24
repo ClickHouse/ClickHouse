@@ -21,7 +21,12 @@ FROM (EXPLAIN SELECT g, arr FROM (SELECT number AS g, range(4) AS arr FROM numbe
 SELECT arrayStringConcat(arrayFilter(x -> x IN ('Filter', 'ArrayJoin'), arrayMap(y -> extract(y, '([A-Za-z]+)'), groupArray(explain))), ' ')
 FROM (EXPLAIN SELECT g, arr FROM (SELECT g, arr FROM (SELECT number AS g, range(4) AS arr FROM numbers(100)) ARRAY JOIN arr) WHERE arrayExists(x -> rand(x) % 2 = 0, range(g)));
 
--- ... while a deterministic lambda is still moved below it.
+-- A deterministic lambda can still throw (range has a size limit) on a discarded row.
 SELECT arrayStringConcat(arrayFilter(x -> x IN ('Filter', 'ArrayJoin'), arrayMap(y -> extract(y, '([A-Za-z]+)'), groupArray(explain))), ' ')
 FROM (EXPLAIN SELECT g, arr FROM (SELECT number AS g, range(4) AS arr FROM numbers(100)) ARRAY JOIN arr WHERE arrayExists(x -> x % 2 = 0, range(g)));
+
+
+-- LEFT ARRAY JOIN preserves every row, so the deterministic predicate can still move below it.
+SELECT arrayStringConcat(arrayFilter(x -> x IN ('Filter', 'ArrayJoin'), arrayMap(y -> extract(y, '([A-Za-z]+)'), groupArray(explain))), ' ')
+FROM (EXPLAIN SELECT g, arr FROM (SELECT number AS g, range(4) AS arr FROM numbers(100)) LEFT ARRAY JOIN arr WHERE arrayExists(x -> x % 2 = 0, range(g)));
 

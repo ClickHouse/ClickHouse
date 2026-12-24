@@ -421,6 +421,24 @@ bool ActionsDAG::Node::isDeterministic() const
     return deterministic_if_func && deterministic_if_const;
 }
 
+bool ActionsDAG::Node::functionCanThrow() const
+{
+    if (type != ActionType::FUNCTION || column)
+        return false;
+
+    /// Boolean operators on UInt8 cannot throw themselves. Their arguments are checked separately.
+    const auto & name = function_base->getName();
+    if ((name == "and" || name == "or" || name == "not")
+        && std::ranges::all_of(children, [](const Node * child) { return isUInt8(child->result_type); }))
+        return false;
+
+    DataTypesWithConstInfo arguments;
+    arguments.reserve(children.size());
+    for (const auto * child : children)
+        arguments.push_back({child->result_type, child->column != nullptr, child->column.get()});
+    return function_base->canThrow(arguments);
+}
+
 const ActionsDAG::Node * ActionsDAG::Node::getWithoutAlias() const
 {
     const auto * node = this;
@@ -3772,7 +3790,8 @@ ActionsDAG::SplitResult ActionsDAG::splitActionsBeforeArrayJoin(const Names & ar
                 depend_on_array_join = true;
         }
 
-        if (!depend_on_array_join)
+        /// ARRAY JOIN can discard rows with empty arrays. Evaluating a function on those rows may throw.
+        if (!depend_on_array_join && !node->functionCanThrow())
             split_nodes.insert(node);
     });
 
@@ -3957,7 +3976,8 @@ ConjunctionNodes getConjunctionNodes(
     const ActionsDAG::NodeRawConstPtrs & inputs,
     UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> allowed_nodes,
     bool allow_non_deterministic_functions,
-    ActionsDAG::PushDownIndexHints index_hints = ActionsDAG::PushDownIndexHints::All)
+    ActionsDAG::PushDownIndexHints index_hints = ActionsDAG::PushDownIndexHints::All,
+    bool allow_throwing_functions = true)
 {
     ConjunctionNodes conjunction;
     UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> allowed;
@@ -3995,6 +4015,7 @@ ConjunctionNodes getConjunctionNodes(
             if (node->type != ActionsDAG::ActionType::ARRAY_JOIN
                 && node->type != ActionsDAG::ActionType::INPUT
                 && !is_deprecated_function
+                && (allow_throwing_functions || !node->functionCanThrow())
                 && allIndexHintsAllowed(*node, index_hints, is_index_hint_input_allowed))
                 allowed_nodes.emplace(node);
         }
@@ -4138,7 +4159,8 @@ std::optional<ActionsDAG::ActionsForFilterPushDown> ActionsDAG::splitActionsForF
     const Names & available_inputs,
     const ColumnsWithTypeAndName & all_inputs,
     bool allow_non_deterministic_functions,
-    PushDownIndexHints index_hints)
+    PushDownIndexHints index_hints,
+    bool allow_throwing_functions)
 {
     Node * predicate = const_cast<Node *>(tryFindInOutputs(filter_name));
     if (!predicate)
@@ -4171,7 +4193,7 @@ std::optional<ActionsDAG::ActionsForFilterPushDown> ActionsDAG::splitActionsForF
         }
     }
 
-    auto conjunction = getConjunctionNodes(predicate, inputs, allowed_nodes, allow_non_deterministic_functions, index_hints);
+    auto conjunction = getConjunctionNodes(predicate, inputs, allowed_nodes, allow_non_deterministic_functions, index_hints, allow_throwing_functions);
 
     if (conjunction.allowed.empty())
         return {};
@@ -4229,18 +4251,6 @@ static void skipNullKeysBeforeThrowingAtoms(ActionsDAG & filter, const NameSet &
     if (keys.empty())
         return;
 
-    auto can_throw = [](const ActionsDAG::Node * node)
-    {
-        if (node->type != ActionsDAG::ActionType::FUNCTION || node->column)
-            return false;
-
-        DataTypesWithConstInfo arguments;
-        arguments.reserve(node->children.size());
-        for (const auto * child : node->children)
-            arguments.push_back({child->result_type, child->column != nullptr, child->column.get()});
-        return node->function_base->canThrow(arguments);
-    };
-
     auto & predicate = filter.getOutputs()[0];
     auto is_not_null = FunctionFactory::instance().get("isNotNull", nullptr);
 
@@ -4248,7 +4258,7 @@ static void skipNullKeysBeforeThrowingAtoms(ActionsDAG & filter, const NameSet &
     std::unordered_set<const ActionsDAG::Node *> checked_keys;
     for (const auto * atom : ActionsDAG::extractConjunctionAtomsInWrittenOrder(predicate))
     {
-        if (anyReachableNode({atom}, can_throw))
+        if (anyReachableNode({atom}, [](const auto * node) { return node->functionCanThrow(); }))
         {
             visitReachableNodes({atom}, [&](const ActionsDAG::Node * node)
             {

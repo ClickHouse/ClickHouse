@@ -125,6 +125,8 @@ public:
 
         /// If result of this not is deterministic. Checks only this node, not a subtree.
         [[nodiscard]] bool isDeterministic() const;
+        /// Whether this function itself can throw at execution time, excluding its arguments.
+        [[nodiscard]] bool functionCanThrow() const;
         /// Follows alias nodes to the expression they name.
         [[nodiscard]] const Node * getWithoutAlias() const;
         void toTree(JSONBuilder::JSONMap & map) const;
@@ -623,7 +625,8 @@ public:
         const Names & available_inputs,
         const ColumnsWithTypeAndName & all_inputs,
         bool allow_non_deterministic_functions,
-        PushDownIndexHints index_hints = PushDownIndexHints::All);
+        PushDownIndexHints index_hints = PushDownIndexHints::All,
+        bool allow_throwing_functions = true);
 
     /// The same, for conjuncts the caller has chosen rather than those computable from some inputs. Each of
     /// `conjunctions_to_push` is one of the atoms `extractConjunctionAtoms` finds in the filter column.
