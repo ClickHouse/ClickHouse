@@ -141,7 +141,9 @@ public:
                 return problem;
             if (!keepsKnownOrder(*frame.node->step))
                 placement.sorted_by.clear();
-            removeMissingNames(placement, *frame.node->step->getOutputHeader());
+            /// A sink at the root of a plan has no output.
+            if (frame.node->step->hasOutputHeader())
+                removeMissingNames(placement, *frame.node->step->getOutputHeader());
 
             stack.pop_back();
             if (stack.empty())

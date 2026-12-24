@@ -26,6 +26,8 @@ RUN PLAN $plan${"version": 1, "result": "r", "nodes": [
 SELECT count(), sum(o_total) FROM t_scalar_orders WHERE o_total > 1.5 * (SELECT avg(o_total) FROM t_scalar_orders);
 
 SELECT '-- a filter node and a project node name one scalar, then the same query';
+-- A read of overlapping ranges would count the rows of a granule two times.
+SET merge_tree_read_split_ranges_into_intersecting_and_non_intersecting_injection_probability = 0;
 SET log_comment = '06425_scalar_of_two_nodes';
 RUN PLAN $plan${"version": 1, "result": "s", "nodes": [
   {"id": "all", "op": "read", "table": "t_scalar_orders", "columns": ["o_total"]},
