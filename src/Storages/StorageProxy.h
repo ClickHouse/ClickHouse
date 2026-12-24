@@ -190,6 +190,12 @@ public:
     void mutate(const MutationCommands & commands, ContextPtr context) override { getNested()->mutate(commands, context); }
     QueryPipeline updateLightweight(const MutationCommands & commands, ContextPtr context) override { return getNested()->updateLightweight(commands, context); }
 
+    /// `ALTER TABLE ... EXECUTE`, e.g. Iceberg maintenance commands of a table created with `CREATE TABLE ... AS icebergLocal(...)`.
+    Pipe executeCommand(const String & command_name, const ASTPtr & args, ContextPtr context) override
+    {
+        return getNested()->executeCommand(command_name, args, context);
+    }
+
     CancellationCode killMutation(const String & mutation_id) override { return getNested()->killMutation(mutation_id); }
 
     void startup() override { getNested()->startup(); }

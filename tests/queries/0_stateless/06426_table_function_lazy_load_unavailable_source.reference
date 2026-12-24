@@ -1,0 +1,9 @@
+created	hello
+loaded	Proxy
+columns	x	String
+recovered	hello
+iceberg created	IcebergLocal
+dry_run	1
+iceberg loaded	Proxy
+dry_run	1
+iceberg read	1
