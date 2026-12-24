@@ -103,7 +103,7 @@ public:
     }
 
     /// The postings of the token in the rows of `range`.
-    PostingList read(const TokenPostingsInfo & token_info, const RowsRange & range) const
+    [[nodiscard]] PostingList read(const TokenPostingsInfo & token_info, const RowsRange & range) const
     {
         const auto & embedded = token_info.embedded_postings;
         if (!embedded.empty())
@@ -131,7 +131,7 @@ public:
     }
 
     /// The candidates that are among the postings of the token.
-    PostingList intersect(const TokenPostingsInfo & token_info, const PostingList & candidates) const
+    [[nodiscard]] PostingList intersect(const TokenPostingsInfo & token_info, const PostingList & candidates) const
     {
         PostingList result;
         forEachBlockWithCandidates(token_info, candidates, [&](const PostingList & block) { result |= candidates & block; });
@@ -139,7 +139,7 @@ public:
     }
 
     /// The number of the candidates that are among the postings of the token. Nothing is copied from the postings.
-    UInt64 countIntersection(const TokenPostingsInfo & token_info, const PostingList & candidates) const
+    [[nodiscard]] UInt64 countIntersection(const TokenPostingsInfo & token_info, const PostingList & candidates) const
     {
         UInt64 count = 0;
         forEachBlockWithCandidates(token_info, candidates, [&](const PostingList & block) { count += candidates.and_cardinality(block); });
