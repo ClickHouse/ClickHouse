@@ -34,7 +34,6 @@
 #include <Functions/castTypeToEither.h>
 #include <base/TypeList.h>
 
-#include <algorithm>
 #include <bit>
 
 namespace DB
@@ -608,49 +607,44 @@ void combineResults(std::optional<bool> & result, std::optional<bool> part_resul
         result.reset();
 }
 
-/// The paths of row `n` of a `JSON` column that are not typed paths, sorted, with their values. A NULL is the same as no path.
-std::vector<std::pair<std::string_view, DynamicValue>> getObjectPaths(const ColumnObject & column, size_t n)
-{
-    std::vector<std::pair<std::string_view, DynamicValue>> result;
-    for (const auto & [path, dynamic_column] : column.getDynamicPathsPtrs())
-    {
-        if (auto value = getDynamicValue(*dynamic_column, n))
-            result.emplace_back(path, std::move(*value));
-    }
-
-    const auto [shared_paths, shared_values] = column.getSharedDataPathsAndValues();
-    const auto shared_offsets = column.getSharedDataOffsets();
-    for (size_t i = n == 0 ? 0 : shared_offsets[n - 1]; i < shared_offsets[n]; ++i)
-        result.emplace_back(shared_paths->getDataAt(i), decodeDynamicValue(shared_values->getDataAt(i)));
-
-    std::ranges::sort(result, {}, [](const auto & path_and_value) { return path_and_value.first; });
-    return result;
-}
-
-/// Row `n` of `lhs` and row `m` of `rhs`, which have the same `JSON` type `type`.
+/// Row `n` of `lhs` and row `m` of `rhs`, which have the same `JSON` type `type`. `SortedPathsIterator` gives the paths of a row in
+/// sorted order, wherever they are stored: in the typed paths, in the dynamic paths, or in the shared data. A NULL in a dynamic
+/// path is the same as no path. Unlike `ColumnObject::compareAt`, the values are compared with `tryIsSameValue`.
 std::optional<bool> isSameObject(const ColumnObject & lhs, const DataTypeObject & type, size_t n, const ColumnObject & rhs, size_t m, bool decoded)
 {
+    const auto dynamic_type = type.getDynamicType();
+    ColumnObject::SortedPathsIterator lhs_it(lhs, n);
+    ColumnObject::SortedPathsIterator rhs_it(rhs, m);
     std::optional<bool> result = true;
-    for (const auto & [path, path_type] : type.getTypedPaths())
+    for (; !lhs_it.end() && !rhs_it.end(); lhs_it.next(), rhs_it.next())
     {
-        combineResults(result, tryIsSameValueImpl(
-            *lhs.getTypedPaths().at(path), *path_type, n, *rhs.getTypedPaths().at(path), *path_type, m, decoded));
+        const auto lhs_path = lhs_it.getCurrentPathInfo();
+        const auto rhs_path = rhs_it.getCurrentPathInfo();
+        if (lhs_path.path != rhs_path.path)
+            return false;
+
+        using PathType = ColumnObject::SortedPathsIterator::PathType;
+        /// The same type has the same typed paths, and the other paths have other names.
+        chassert((lhs_path.type == PathType::TYPED) == (rhs_path.type == PathType::TYPED));
+        if (lhs_path.type == PathType::TYPED)
+        {
+            const auto & path_type = *type.getTypedPaths().at(String(lhs_path.path));
+            combineResults(result, tryIsSameValueImpl(*lhs_path.column, path_type, lhs_path.row, *rhs_path.column, path_type, rhs_path.row, decoded));
+        }
+        else
+        {
+            /// A value in the shared data is decoded into a temporary `Dynamic` column, with the type from its binary form.
+            const bool path_decoded = decoded || lhs_path.type == PathType::SHARED_DATA || rhs_path.type == PathType::SHARED_DATA;
+            combineResults(result, tryIsSameValueImpl(
+                *lhs_path.column, *dynamic_type, lhs_path.row, *rhs_path.column, *dynamic_type, rhs_path.row, path_decoded));
+        }
+
         if (result == false)
             return false;
     }
 
-    const auto lhs_paths = getObjectPaths(lhs, n);
-    const auto rhs_paths = getObjectPaths(rhs, m);
-    if (lhs_paths.size() != rhs_paths.size())
+    if (!lhs_it.end() || !rhs_it.end())
         return false;
-    for (size_t i = 0; i < lhs_paths.size(); ++i)
-    {
-        if (lhs_paths[i].first != rhs_paths[i].first)
-            return false;
-        combineResults(result, isSameDynamicValue(lhs_paths[i].second, rhs_paths[i].second, decoded));
-        if (result == false)
-            return false;
-    }
     return result;
 }
 
