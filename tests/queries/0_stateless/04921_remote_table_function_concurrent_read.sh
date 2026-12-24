@@ -56,15 +56,23 @@ $CLICKHOUSE_CLIENT -q "
 # because an instrumented client costs a few hundred megabytes and the test's process group runs
 # under a 10 GiB memory limit on sanitizer builds.
 # Each exit status is checked, because a benchmark whose every query failed still leaves the
-# assertions below unchanged and would otherwise report nothing.
+# assertions below unchanged and would otherwise report nothing. The connection timeouts are raised
+# because on slow builds under parallel load opening 64 connections at once can exceed the defaults
+# (`SOCKET_TIMEOUT`); the error text is printed if it fails anyway.
+BENCHMARK_TIMEOUTS="--connect_timeout 120 --handshake_timeout_ms 120000 --receive_timeout 600 --send_timeout 600"
 reader_pids=()
 for table in r_two_args r_one_arg; do
-    $CLICKHOUSE_BENCHMARK -c 32 -i 32 -d 0 \
-        <<< "SELECT count() FROM $table SETTINGS prefer_localhost_replica = 1" >/dev/null 2>&1 &
+    # shellcheck disable=SC2086
+    $CLICKHOUSE_BENCHMARK -c 32 -i 32 -d 0 $BENCHMARK_TIMEOUTS \
+        <<< "SELECT count() FROM $table SETTINGS prefer_localhost_replica = 1" \
+        >/dev/null 2>"${CLICKHOUSE_TMP}/04921_benchmark_${table}.err" &
     reader_pids+=("$!")
 done
 for pid in "${reader_pids[@]}"; do
-    wait "$pid" || echo "concurrent reads failed with status $?"
+    wait "$pid" || {
+        echo "concurrent reads failed with status $?"
+        grep -m1 -F 'Code:' "${CLICKHOUSE_TMP}"/04921_benchmark_*.err >&2
+    }
 done
 
 # Read on the local shard, as the concurrent phase above does. The single-argument form resolves the
@@ -98,7 +106,8 @@ $CLICKHOUSE_CLIENT -q "SELECT count() FROM t_dst"
 
 # The same statement concurrently, which is what races the shared AST on that path. The query is on one
 # line because standard input here is read as one query per line.
-$CLICKHOUSE_BENCHMARK -c 16 -i 16 -d 0 \
+# shellcheck disable=SC2086
+$CLICKHOUSE_BENCHMARK -c 16 -i 16 -d 0 $BENCHMARK_TIMEOUTS \
     <<< "INSERT INTO r_dst SELECT * FROM r_two_args SETTINGS parallel_distributed_insert_select = 2, prefer_localhost_replica = 0" \
     >/dev/null 2>&1
 
