@@ -26,4 +26,14 @@ group by k
 settings extremes = 1
 format Null;
 
+-- Extremes of several pipelines are merged by `ExtremesOnlyTransform`
+select 'union all of aggregate function states';
+select argMaxState(number, number) as st from numbers(10)
+union all
+select argMaxState(number, number) as st from numbers(20)
+union all
+select argMaxState(number, number) as st from numbers(30)
+settings extremes = 1
+format Null;
+
 select 'ok';

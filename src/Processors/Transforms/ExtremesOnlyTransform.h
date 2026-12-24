@@ -21,6 +21,7 @@ protected:
 
 private:
     MutableColumns extremes_columns;
+    std::vector<UInt8> is_comparable_column;
 };
 
 }

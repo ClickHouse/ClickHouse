@@ -9,13 +9,10 @@ namespace DB
 
 ExtremesTransform::ExtremesTransform(SharedHeader header)
     : ISimpleTransform(header, header, true)
+    , is_comparable_column(getComparableColumnsMask(*header))
 {
     /// Port for Extremes.
     outputs.emplace_back(outputs.front().getHeader(), this);
-
-    is_comparable_column.reserve(header->columns());
-    for (const auto & column : *header)
-        is_comparable_column.push_back(column.type->isComparable());
 }
 
 IProcessor::Status ExtremesTransform::prepare()
@@ -60,7 +57,16 @@ void ExtremesTransform::work()
         ISimpleTransform::work();
 }
 
-void accumulateExtremes(MutableColumns & extremes_columns, const Chunk & chunk)
+std::vector<UInt8> getComparableColumnsMask(const Block & header)
+{
+    std::vector<UInt8> result;
+    result.reserve(header.columns());
+    for (const auto & column : header)
+        result.push_back(column.type->isComparable());
+    return result;
+}
+
+void accumulateExtremes(MutableColumns & extremes_columns, const Chunk & chunk, const std::vector<UInt8> & is_comparable_column)
 {
 
     if (chunk.getNumRows() == 0)
@@ -165,7 +171,7 @@ void accumulateExtremes(MutableColumns & extremes_columns, const Chunk & chunk)
 
 void ExtremesTransform::transform(DB::Chunk & chunk)
 {
-    accumulateExtremes(extremes_columns, chunk);
+    accumulateExtremes(extremes_columns, chunk, is_comparable_column);
 }
 
 }

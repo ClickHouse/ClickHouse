@@ -14,4 +14,5 @@ multi-chunk extremes of comparable columns are still merged
 0	90
 9	99
 single-chunk result still works
+union all of aggregate function states
 ok
