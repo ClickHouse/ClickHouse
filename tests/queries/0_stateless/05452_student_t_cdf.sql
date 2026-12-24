@@ -37,3 +37,13 @@ SELECT studentTCDF(1); -- { serverError NUMBER_OF_ARGUMENTS_DOESNT_MATCH }
 SELECT studentTCDF(1, 2, 3); -- { serverError NUMBER_OF_ARGUMENTS_DOESNT_MATCH }
 SELECT studentTCDF('a', 1); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
 SELECT studentTCDF(1, 'a'); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
+
+-- With one degree of freedom the result follows the Cauchy closed form, also very close to zero.
+SELECT abs(studentTCDF(x, 1) - (0.5 + atan(x) / pi())) <= 4e-16 * abs(0.5 + atan(x) / pi())
+FROM (SELECT arrayJoin([-1e-8, -1e-9, -1e-15, 1e-9, 0.25, -3]) AS x);
+SELECT studentTCDF(-1e155, 1) / (atan(1e-155) / pi()), studentTCDF(1e155, 1);
+
+-- Far tails, where `x * x` overflows or `df / (df + x * x)` underflows.
+SELECT round(studentTCDF(-1e155, 0.01), 14), round(studentTCDF(1e155, 0.01), 14);
+SELECT round(studentTCDF(-1e200, 0.5) / (studentTCDF(-1e100, 0.5) * 1e-50), 12);
+SELECT studentTCDF(-1e200, 5), studentTCDF(1e200, 5), studentTCDF(-1e300, 1e10);
