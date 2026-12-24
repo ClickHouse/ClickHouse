@@ -14,7 +14,6 @@
 
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypeLowCardinality.h>
-#include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeUUID.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeString.h>
@@ -48,6 +47,7 @@
 #include <Common/threadPoolCallbackRunner.h>
 #include <Common/typeid_cast.h>
 #include <Common/setThreadName.h>
+#include <Common/checkStackSize.h>
 
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTFunction.h>
@@ -64,7 +64,6 @@
 #include <Analyzer/ArrayJoinNode.h>
 #include <Analyzer/ListNode.h>
 #include <Analyzer/ColumnNode.h>
-#include <Analyzer/ConstantNode.h>
 #include <Analyzer/FunctionNode.h>
 #include <Analyzer/TableNode.h>
 #include <Analyzer/TableFunctionNode.h>
@@ -93,7 +92,7 @@
 #include <Interpreters/InterpreterSelectQuery.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
 #include <Interpreters/InterpreterInsertQuery.h>
-#include <Interpreters/inplaceBlockConversions.h>
+#include <Interpreters/addMissingDefaults.h>
 #include <Interpreters/JoinedTables.h>
 #include <Interpreters/AddDefaultDatabaseVisitor.h>
 #include <Interpreters/TreeRewriter.h>
@@ -1670,31 +1669,10 @@ static std::shared_ptr<const ActionsDAG> getFilterFromQuery(const ASTPtr & ast, 
     return source->detachFilterActionsDAG();
 }
 
-/// Whether the analyzed query reads a subquery, including one the analysis folded into a constant or `__getScalar`.
-static bool hasSubqueryAfterAnalysis(const QueryTreeNodePtr & node)
-{
-    if (isQueryOrUnionNode(node))
-        return true;
-    if (const auto * function = node->as<FunctionNode>())
-    {
-        if (function->getFunctionName() == "__getScalar")
-            return true;
-        const auto & arguments = function->getArguments().getNodes();
-        if (isNameOfInFunction(function->getFunctionName()) && arguments.size() >= 2
-            && (arguments[1]->getNodeType() == QueryTreeNodeType::TABLE || arguments[1]->getNodeType() == QueryTreeNodeType::TABLE_FUNCTION))
-            return true;
-    }
-    if (const auto * constant = node->as<ConstantNode>(); constant && constant->hasSourceExpression()
-        && hasSubqueryAfterAnalysis(constant->getSourceExpression()))
-        return true;
-    for (const auto & child : node->getChildren())
-        if (child && hasSubqueryAfterAnalysis(child))
-            return true;
-    return false;
-}
-
 static bool hasStatefulFunction(const QueryTreeNodePtr & node)
 {
+    checkStackSize();
+
     if (const auto * function = node->as<FunctionNode>())
         if (auto function_base = function->getFunction(); function_base && function_base->isStateful())
             return true;
@@ -1765,26 +1743,24 @@ std::optional<QueryPipeline> StorageDistributed::distributedWriteFromClusterStor
     if (!analyzed_select || !canRunQueryOnEachReplicaShare(*analyzed_select))
         return {};
     for (const auto & child : analyzed_select->getChildren())
-        if (child && (hasSubqueryAfterAnalysis(child) || hasStatefulFunction(child)))
+        if (child && (InterpreterInsertQuery::hasSubqueryAfterAnalysis(child) || hasStatefulFunction(child)))
             return {};
     /// Each shard would also evaluate, for its own rows only, the destination defaults that this INSERT fills.
     const auto destination_metadata = getInMemoryMetadataPtr(local_context, false);
     auto insert_header = InterpreterInsertQuery::getSampleBlock(
         query, std::const_pointer_cast<IStorage>(shared_from_this()), destination_metadata, local_context,
         /*no_destination=*/false, settings[Setting::insert_allow_materialized_columns]);
-    const auto & select_columns = analyzed_select->getProjectionColumns();
-    const bool null_as_default = settings[Setting::insert_null_as_default] && select_columns.size() == insert_header.columns();
-    for (size_t i = 0; null_as_default && i < select_columns.size(); ++i)
+    const bool null_as_default = settings[Setting::insert_null_as_default];
+    if (null_as_default)
     {
-        /// As in `InterpreterInsertQuery::convertSelectToInsertSchema`, the NULLs of a Nullable SELECT column take the default.
-        auto & column = insert_header.getByPosition(i);
-        if (isNullableOrLowCardinalityNullable(select_columns[i].type) && !isVariant(column.type) && !isDynamic(column.type))
-            column.type = makeNullableOrLowCardinalityNullable(column.type);
+        ColumnsWithTypeAndName select_columns;
+        for (const auto & column : analyzed_select->getProjectionColumns())
+            select_columns.emplace_back(column.type, column.name);
+        InterpreterInsertQuery::makeColumnsNullableForNullAsDefault(insert_header, select_columns, destination_metadata->getColumns());
     }
-    if (auto defaults = resolveMissingDefaults(
+    if (addMissingDefaults(
             insert_header, destination_metadata->getSampleBlock().getNamesAndTypesList(), destination_metadata->getColumns(),
-            local_context, null_as_default);
-        defaults && hasStatefulFunction(defaults))
+            local_context, null_as_default).hasStatefulFunctions())
         return {};
 
     src_storage_cluster.updateExternalDynamicMetadataIfExists(local_context);

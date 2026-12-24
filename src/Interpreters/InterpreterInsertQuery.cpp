@@ -499,6 +499,39 @@ getLocalSelectPipelineForInserSelectWithParallelReplicas(const ASTPtr & select, 
 }
 
 
+std::vector<bool> InterpreterInsertQuery::makeColumnsNullableForNullAsDefault(
+    Block & query_sample_block, const ColumnsWithTypeAndName & input_columns, const ColumnsDescription & output_columns)
+{
+    std::vector<bool> nulls_from_source_only(query_sample_block.columns(), false);
+    const auto & query_columns = query_sample_block.getColumnsWithTypeAndName();
+
+    if (input_columns.size() == query_columns.size())
+    {
+        for (size_t col_idx = 0; col_idx < query_columns.size(); ++col_idx)
+        {
+            /// Change query sample block columns to Nullable to allow inserting nullable columns, where NULL values will be substituted with
+            /// default column values (in AddingDefaultsTransform), so all values will be cast correctly.
+            if (isNullableOrLowCardinalityNullable(input_columns[col_idx].type)
+                && !isNullableOrLowCardinalityNullable(query_columns[col_idx].type)
+                && !isVariant(query_columns[col_idx].type)
+                && !isDynamic(query_columns[col_idx].type)
+                && output_columns.has(query_columns[col_idx].name))
+            {
+                query_sample_block.setColumn(
+                    col_idx,
+                    ColumnWithTypeAndName(
+                        makeNullableOrLowCardinalityNullable(query_columns[col_idx].column),
+                        makeNullableOrLowCardinalityNullable(
+                            removeSimpleAggregateFunction(query_columns[col_idx].type, input_columns[col_idx].type)),
+                        query_columns[col_idx].name));
+                nulls_from_source_only[col_idx] = true;
+            }
+        }
+    }
+
+    return nulls_from_source_only;
+}
+
 Block InterpreterInsertQuery::convertSelectToInsertSchema(
     QueryPipelineBuilder & pipeline,
     const ASTInsertQuery & query,
@@ -516,35 +549,8 @@ Block InterpreterInsertQuery::convertSelectToInsertSchema(
 
     /// Allow to insert Nullable into non-Nullable columns, NULL values will be added as defaults values.
     if (context_->getSettingsRef()[Setting::insert_null_as_default])
-    {
-        const auto & input_columns = pipeline.getHeader().getColumnsWithTypeAndName();
-        const auto & query_columns = query_sample_block.getColumnsWithTypeAndName();
-        const auto & output_columns = metadata_snapshot->getColumns();
-
-        if (input_columns.size() == query_columns.size())
-        {
-            for (size_t col_idx = 0; col_idx < query_columns.size(); ++col_idx)
-            {
-                /// Change query sample block columns to Nullable to allow inserting nullable columns, where NULL values will be substituted with
-                /// default column values (in AddingDefaultsTransform), so all values will be cast correctly.
-                if (isNullableOrLowCardinalityNullable(input_columns[col_idx].type)
-                    && !isNullableOrLowCardinalityNullable(query_columns[col_idx].type)
-                    && !isVariant(query_columns[col_idx].type)
-                    && !isDynamic(query_columns[col_idx].type)
-                    && output_columns.has(query_columns[col_idx].name))
-                {
-                    query_sample_block.setColumn(
-                        col_idx,
-                        ColumnWithTypeAndName(
-                            makeNullableOrLowCardinalityNullable(query_columns[col_idx].column),
-                            makeNullableOrLowCardinalityNullable(
-                                removeSimpleAggregateFunction(query_columns[col_idx].type, input_columns[col_idx].type)),
-                            query_columns[col_idx].name));
-                    nulls_from_source_only[col_idx] = true;
-                }
-            }
-        }
-    }
+        nulls_from_source_only = makeColumnsNullableForNullAsDefault(
+            query_sample_block, pipeline.getHeader().getColumnsWithTypeAndName(), metadata_snapshot->getColumns());
 
     auto actions_dag = ActionsDAG::makeConvertingActions(
             pipeline.getHeader().getColumnsWithTypeAndName(),
@@ -1019,8 +1025,7 @@ static bool isInsertSelectTrivialEnoughForDistributedExecution(const ASTInsertQu
     return false;
 }
 
-/// Whether the analyzed query reads a subquery, including one the analysis folded into a constant or `__getScalar`.
-static bool hasSubqueryAfterAnalysis(const QueryTreeNodePtr & node)
+bool InterpreterInsertQuery::hasSubqueryAfterAnalysis(const QueryTreeNodePtr & node)
 {
     checkStackSize();
 

@@ -25,6 +25,9 @@ using QuerySnapshotStorePtr = std::shared_ptr<IQuerySnapshotStore>;
 class IQuerySnapshotParticipant;
 using QuerySnapshotParticipantPtr = std::shared_ptr<IQuerySnapshotParticipant>;
 
+class IQueryTreeNode;
+using QueryTreeNodePtr = std::shared_ptr<IQueryTreeNode>;
+
 /** Interprets the INSERT query.
   */
 class InterpreterInsertQuery : public IInterpreter, WithMutableContext
@@ -104,6 +107,14 @@ public:
         const ContextPtr & context_,
         bool no_destination,
         bool allow_materialized);
+
+    /// For `insert_null_as_default`: makes Nullable the columns of `query_sample_block` that are filled from a Nullable
+    /// column of `input_columns` (by position), so that their NULLs take the defaults. Returns which columns it changed.
+    static std::vector<bool> makeColumnsNullableForNullAsDefault(
+        Block & query_sample_block, const ColumnsWithTypeAndName & input_columns, const ColumnsDescription & output_columns);
+
+    /// Whether the analyzed query reads a subquery, including one the analysis folded into a constant or `__getScalar`.
+    static bool hasSubqueryAfterAnalysis(const QueryTreeNodePtr & node);
 
     static bool queryHasOrderByAll(const ASTPtr & select);
 

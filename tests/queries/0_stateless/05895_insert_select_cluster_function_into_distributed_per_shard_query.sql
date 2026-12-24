@@ -23,6 +23,10 @@ DROP TABLE IF EXISTS dist_default;
 DROP TABLE IF EXISTS loc_default;
 DROP TABLE IF EXISTS dist_unused_default;
 DROP TABLE IF EXISTS loc_unused_default;
+DROP TABLE IF EXISTS dist_tuple;
+DROP TABLE IF EXISTS loc_tuple;
+DROP TABLE IF EXISTS dist_saf;
+DROP TABLE IF EXISTS loc_saf;
 DROP TABLE IF EXISTS allow;
 CREATE TABLE loc (x UInt64) ENGINE = MergeTree ORDER BY tuple();
 CREATE TABLE dist AS loc ENGINE = Distributed(test_cluster_two_shards_localhost, currentDatabase(), loc, rand());
@@ -32,6 +36,10 @@ SET allow_deprecated_error_prone_window_functions = 1;
 CREATE TABLE loc_unused_default (x UInt64, y UInt64 DEFAULT neighbor(x, 1)) ENGINE = MergeTree ORDER BY tuple();
 CREATE TABLE dist_unused_default AS loc_unused_default ENGINE = Distributed(test_cluster_two_shards_localhost, currentDatabase(), loc_unused_default, rand());
 SET allow_deprecated_error_prone_window_functions = 0;
+CREATE TABLE loc_tuple (x UInt64, a Tuple(n UInt64), b UInt64 DEFAULT tupleElement(a, 'n')) ENGINE = MergeTree ORDER BY tuple();
+CREATE TABLE dist_tuple AS loc_tuple ENGINE = Distributed(test_cluster_two_shards_localhost, currentDatabase(), loc_tuple, rand());
+CREATE TABLE loc_saf (x SimpleAggregateFunction(sum, UInt64)) ENGINE = MergeTree ORDER BY tuple();
+CREATE TABLE dist_saf AS loc_saf ENGINE = Distributed(test_cluster_two_shards_localhost, currentDatabase(), loc_saf, rand());
 CREATE TABLE allow (x UInt64) ENGINE = MergeTree ORDER BY x;
 INSERT INTO allow SELECT number * 2 FROM numbers(300);
 
@@ -144,6 +152,13 @@ TRUNCATE TABLE loc_default;
 INSERT INTO dist_unused_default (x, y) SELECT x, x FROM fileCluster('test_cluster_two_shards_localhost', {CLICKHOUSE_DATABASE:String} || '_05895_*.tsv', 'TSV', 'x UInt64') SETTINGS log_comment = 'case_25_unused_default';
 SELECT 'unused default', count(), sum(y), min(y), max(y) FROM loc_unused_default;
 
+-- The defaults are found as the INSERT itself finds them: with the types of the omitted columns, and of the NULL-carrying ones.
+INSERT INTO dist_tuple (x) SELECT x FROM fileCluster('test_cluster_two_shards_localhost', {CLICKHOUSE_DATABASE:String} || '_05895_*.tsv', 'TSV', 'x UInt64') SETTINGS log_comment = 'case_26_omitted_named_tuple';
+SELECT 'omitted named tuple', count(), sum(x), uniqExact(a), max(b) FROM loc_tuple;
+
+INSERT INTO dist_saf SELECT toNullable(x) FROM fileCluster('test_cluster_two_shards_localhost', {CLICKHOUSE_DATABASE:String} || '_05895_*.tsv', 'TSV', 'x UInt64') SETTINGS log_comment = 'case_27_nullable_into_simple_aggregate_function_pdis_1', parallel_distributed_insert_select = 1, insert_null_as_default = 1;
+SELECT 'Nullable into SimpleAggregateFunction, parallel_distributed_insert_select = 1', count(), sum(x), min(x), max(x) FROM loc_saf;
+
 -- Which INSERTs were sent to the shards. The INSERTs `Distributed` itself sends to the shards do not name the source.
 SYSTEM FLUSH LOGS query_log;
 SELECT log_comment,
@@ -159,4 +174,8 @@ DROP TABLE dist_default;
 DROP TABLE loc_default;
 DROP TABLE dist_unused_default;
 DROP TABLE loc_unused_default;
+DROP TABLE dist_tuple;
+DROP TABLE loc_tuple;
+DROP TABLE dist_saf;
+DROP TABLE loc_saf;
 DROP TABLE allow;
