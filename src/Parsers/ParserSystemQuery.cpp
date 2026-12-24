@@ -1312,7 +1312,11 @@ SELECT name, status FROM system.dictionaries;
 
 ## SYSTEM STOP RELOAD DICTIONARIES {#stop-reload-dictionaries}
 
-Prevents any reloading or initial loading of dictionaries.
+Prevents any reloading or initial loading of dictionaries, embedded dictionaries included.
+Loaded dictionaries stay available with the data they already have.
+
+Dictionaries with the `cache`, `complex_key_cache`, `ssd_cache`, `complex_key_ssd_cache`, `direct` and `complex_key_direct` layouts keep reading their source on queries:
+fetching the keys a query needs is not a reload, so it is not paused.
 
 **Syntax**
 
