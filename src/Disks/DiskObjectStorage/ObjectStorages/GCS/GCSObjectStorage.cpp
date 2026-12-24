@@ -47,6 +47,7 @@ namespace ErrorCodes
     extern const int BAD_ARGUMENTS;
     extern const int LOGICAL_ERROR;
     extern const int S3_OBJECT_CHANGED_DURING_READ;
+    extern const int UNSUPPORTED_METHOD;
 }
 
 namespace
@@ -339,6 +340,12 @@ std::unique_ptr<WriteBufferFromFileBase> GCSObjectStorage::writeObject( /// NOLI
 {
     if (mode != WriteMode::Rewrite)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "GCS doesn't support append to files");
+
+    /// The retry policy of the SDK is set for a client (see `WriteSettings::object_storage_write_single_request`).
+    if (write_settings.object_storage_write_single_request)
+        throw Exception(
+            ErrorCodes::UNSUPPORTED_METHOD,
+            "GCS storage cannot write {} by a request that is sent at most once", object.remote_path);
 
     auto blob_storage_log = BlobStorageLogWriter::create(disk_name);
     if (blob_storage_log)

@@ -1,0 +1,8 @@
+marker exists: 1
+reader after the first insert: 100	4950
+reader that stays after the first insert: 100	4950
+reader after the second insert: 200	19900
+reader with the older snapshot without the token: 200	19900
+reader that stays with the older snapshot without the token: 200	19900
+reader after the third insert: 300	44850
+reader that stays after the third insert: 300	44850

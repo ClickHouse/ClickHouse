@@ -3299,18 +3299,33 @@ This setting is not supported for `ReplicatedMergeTree`.
 Enable leader election for non-replicated MergeTree tables on shared `S3` object storage.
 When enabled, the table uses conditional writes on the object storage to elect a single leader among
 multiple server instances sharing the same data. Only the leader can perform writes and merges.
-Mutations (`ALTER TABLE ... UPDATE`/`DELETE`) and lightweight updates are not supported: they are rejected on every node.
-Follower instances act as read-only replicas. The leader removes a part replaced by a merge
-from storage after `old_parts_lifetime` has passed, and it does not know which parts the queries on the followers
-still read: a query on a follower that still reads such a part can fail with an exception.
+Mutations (`ALTER TABLE ... UPDATE`/`DELETE`) run on the leader as well.
+Follower instances act as read-only replicas. Every follower keeps a small object next to the lease on the
+object storage and rewrites it at every heartbeat. It tells the leader how recent the follower's set of parts is
+and which outdated parts the queries on the follower still read. The leader removes a part replaced by a merge or
+a partition operation from storage only after `old_parts_lifetime` has passed, every follower has refreshed its set
+of parts past the replacement, and no follower reports a query that still reads the part, so a query on a follower
+can run longer than `old_parts_lifetime`. A follower that has not rewritten its object for
+`leader_election_session_timeout` (it was stopped, or it stalled) is ignored: a query that is still running on
+such a follower can fail with an exception after the leader has removed the parts it reads.
 Requires every disk in the storage policy to be an `S3`
 object storage disk with `metadata_type = plain_rewritable` — the only metadata layout currently
 accepted — so that after a failover the new leader sees the parts written by the previous leader.
-The storage policy must have exactly one disk: a policy with several disks is rejected at creation.
-The disks must also have the metadata snapshot disabled (`metadata_snapshot_enabled = false`, which is not the default),
-because every node that writes to the disk publishes the snapshot of the whole disk without coordination.
-The disks must also have hard links disabled (`enable_hard_links = false`, which is not the default),
-because the link counts of blobs shared between directories are not coordinated between nodes.
+The lease is kept on one of these disks, and the choice does not depend on the order of the volumes in the policy:
+it is the disk that already has the lease of the table, or, for a table without a lease, the disk whose path in the
+object storage is the least one. So the nodes of the table must have the same disks in the storage policy, while the
+priorities of its volumes may be changed.
+The disks need no other settings. Two things that such a disk keeps only in the memory of one server are handled
+for the directory of the table, because the lease does not coordinate them between the nodes.
+With `enable_hard_links` (the default), a hard link between two files of the table is a hard link: a mutation links
+the files that it does not change. The links are stored on the object storage, and only the leader changes them.
+A hard link that crosses the directory of the table (for example, to a part of another table) is made as a copy of
+the file on the object storage, because the other file is not written under the lease of the table.
+With `metadata_snapshot_enabled` (the default), a node replaces the snapshot of the disk only with a state that is
+known to be not older than the snapshot. While one node makes all the changes on the disk, it keeps the snapshot up
+to date. When several nodes change the disk at the same time (they lead different tables), the snapshot is marked as
+not up to date most of the time, and the read-only disks list the object storage, as without the snapshot.
+A node with `metadata_snapshot_enabled = false` only marks the snapshot as not up to date after its changes.
 Tables on disks with any other metadata layout, including the default per-replica
 `metadata_type = local`, are rejected at creation.
 (`Azure` object storage is implemented but not yet test-covered, so it is rejected for now.)
