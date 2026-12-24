@@ -7,6 +7,7 @@
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeVariant.h>
 #include <DataTypes/DataTypeCustom.h>
+#include <DataTypes/DataTypeCustomGeo.h>
 #include <DataTypes/DataTypeObject.h>
 #include <DataTypes/TypeTree.h>
 #include <DataTypes/getLeastSupertype.h>
@@ -159,6 +160,10 @@ void validateDataType(const DataTypePtr & type_to_check, const DataTypeValidatio
 
                         const auto * custom_name = variant_type->getCustomName();
                         if (custom_name && custom_name->getName() == "Geometry")
+                            continue;
+
+                        /// Distinct Geo types have the common supertype `Geometry`, but they are not ambiguous.
+                        if (isGeoDataType(*variants[i]) && isGeoDataType(*variants[j]))
                             continue;
 
                         if (auto supertype = tryGetLeastSupertype(DataTypes{variants[i], variants[j]}))

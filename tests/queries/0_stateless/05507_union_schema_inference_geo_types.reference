@@ -2,7 +2,11 @@ Array(Geometry)
 Geometry
 Geometry
 Geometry
-g	Geometry
-id	UInt32
+Array(Geometry)
+Array(Geometry)
+Array(Point)
+[[(0,0)]]	Variant(MultiPolygon, Polygon)
+id	UInt32					
+g	Geometry					
 1	Geometry	(1,2)
 2	Geometry	[[(0,0),(1,0),(1,1),(0,0)]]
