@@ -72,6 +72,11 @@ void ASTSystemQuery::updateTreeHashImpl(SipHash & hash_state, bool ignore_aliase
     };
 
     fold(type);
+    /// `children` omits absent identifiers. Record their roles to distinguish `FROM DATABASE a`
+    /// from `FROM TABLE a`, and `FOR TABLE a INDEX b` from `FOR TABLE a.b`.
+    fold(static_cast<bool>(database));
+    fold(static_cast<bool>(table));
+    fold(static_cast<bool>(index));
     fold(if_exists);
     fold(target_function);
     fold(replica);
