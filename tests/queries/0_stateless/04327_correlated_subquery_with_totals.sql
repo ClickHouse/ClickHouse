@@ -41,23 +41,14 @@ SELECT id FROM t_04327 WHERE id >= (SELECT 0 GROUP BY 1 WITH ROLLUP HAVING isNul
 -- The same shape without WITH TOTALS is decorrelated normally.
 SELECT id FROM t_04327 WHERE id >= (SELECT 0 GROUP BY 1 HAVING isNull(val) = 0) ORDER BY id;
 
--- H: the carrier side is recorded where the two inputs are unambiguous and re-derived after any
--- reordering, so neither the join-kind swap nor the in-memory buffer changes the result.
+-- H: the totals are dropped inside the subquery plan, so neither the join kind nor the in-memory buffer
+-- changes the result.
 SELECT id FROM t_04327 WHERE id >= (SELECT 0 GROUP BY 1 WITH TOTALS HAVING isNull(val) = 0) ORDER BY id FORMAT JSONCompact SETTINGS correlated_subqueries_default_join_kind = 'left';
 SELECT id FROM t_04327 WHERE id >= (SELECT 0 GROUP BY 1 WITH TOTALS HAVING isNull(val) = 0) ORDER BY id FORMAT JSONCompact SETTINGS correlated_subqueries_default_join_kind = 'right';
 SELECT id FROM t_04327 WHERE id >= (SELECT 0 GROUP BY 1 WITH TOTALS HAVING isNull(val) = 0) ORDER BY id FORMAT JSONCompact SETTINGS correlated_subqueries_use_in_memory_buffer = 1;
 SELECT id FROM t_04327 WHERE id >= (SELECT 0 GROUP BY 1 WITH TOTALS HAVING isNull(val) = 0) ORDER BY id FORMAT JSONCompact SETTINGS correlated_subqueries_use_in_memory_buffer = 0;
 
--- The carrier side is re-derived after join-order reconstruction, so forcing the optimizer to flip the
--- join's children must not move the result. Transporting the recorded side without re-deriving it makes
--- this row leak a totals block, because the drop is then applied to the outer input. The functional
--- runner never injects query_plan_join_swap_table = true, but the stress runner does, so pin it here.
--- The order limit is pinned too: at 0 optimizeJoinLogicalImpl returns before the flip can happen, and
--- the runner draws 0 with 5% probability, which would silently make this row a duplicate of the one above.
--- join_algorithm is pinned for the same reason: the decorrelation join is ANY OUTER, partial merge
--- supports only one of its two orientations, and any algorithm list that can still select partial merge
--- (including 'auto', which the stress runner injects) makes chooseJoinOrder cancel the flip. The join
--- kind then stays as planned and this row silently stops exercising the reversal.
+-- Forcing the optimizer to flip the join's children must not move the result either.
 SELECT id FROM t_04327 WHERE id >= (SELECT 0 GROUP BY 1 WITH TOTALS HAVING isNull(val) = 0) ORDER BY id FORMAT JSONCompact
 SETTINGS query_plan_join_swap_table = true, query_plan_optimize_join_order_limit = 10, correlated_subqueries_use_in_memory_buffer = 0,
          join_algorithm = 'hash';
@@ -96,8 +87,7 @@ SELECT countIf(explain ILIKE '%Exchange%') > 0 FROM (
     EXPLAIN SELECT id, count() FROM t_04327 WHERE id >= (SELECT max(w) FROM u_04327 WHERE u_04327.id = t_04327.id) GROUP BY id ORDER BY id);
 
 -- A warm query result cache replaces the subquery plan with a step that carries the cached totals and
--- contains no TotalsHavingStep, so a check that recognized step types could be defeated by it.
--- Dropping the carrier input's streams at the join cannot be, because it never inspects steps.
+-- contains no TotalsHavingStep: the totals it carries must be dropped as well.
 
 -- The cache below is a server-wide resource whose policy declines a write outright when the cache is
 -- full of live entries, which would make the rows that assert the warm entry and the hit fail. Only an
@@ -139,8 +129,8 @@ SETTINGS use_query_cache = 1, query_cache_for_subqueries = 1, enable_writes_to_q
          query_cache_tag = '04327_totals', enable_parallel_replicas = 0, log_comment = '04327_cache_correlated';
 
 -- The rows were restored above, so the statement returns the same main rows whether or not the
--- subquery came from the cache, and a miss would build a real TotalsHaving step that the carrier-side
--- drop handles anyway. Assert the hit directly, otherwise that row asserts nothing about cached
+-- subquery came from the cache, and a miss would build a real TotalsHaving step whose totals are
+-- dropped anyway. Assert the hit directly, otherwise that row asserts nothing about cached
 -- totals. log_comment is ignored in cache lookups, so identifying the statement with it is free.
 SYSTEM FLUSH LOGS query_log;
 SELECT ProfileEvents['QueryCacheHits'] > 0

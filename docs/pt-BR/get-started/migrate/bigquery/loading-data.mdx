@@ -13,9 +13,7 @@ Este guia mostra como migrar dados do [BigQuery](https://cloud.google.com/bigque
 
 Primeiro, exportamos uma tabela para o [armazenamento de objetos do Google (GCS)](https://cloud.google.com/storage) e, em seguida, importamos esses dados para o [ClickHouse Cloud](https://clickhouse.com/cloud). Essas etapas precisam ser repetidas para cada tabela que você quiser exportar do BigQuery para o ClickHouse.
 
-<div id="how-long-will-exporting-data-to-clickhouse-take">
-  ## Quanto tempo leva para exportar dados para o ClickHouse?
-</div>
+## Quanto tempo leva para exportar dados para o ClickHouse? {#how-long-will-exporting-data-to-clickhouse-take}
 
 O tempo de exportação de dados do BigQuery para o ClickHouse depende do tamanho do seu conjunto de dados. Como referência, leva cerca de uma hora para exportar o [conjunto de dados público do Ethereum de 4 TB](https://cloud.google.com/blog/products/data-analytics/ethereum-bigquery-public-dataset-smart-contract-analytics) do BigQuery para o ClickHouse usando este guia.
 
@@ -65,15 +63,11 @@ O tempo de exportação de dados do BigQuery para o ClickHouse depende do tamanh
   </Step>
 
   <Step title="Importando dados do GCS para o ClickHouse" id="2-importing-data-into-clickhouse-from-gcs">
-    Quando a exportação for concluída, podemos importar esses dados para uma tabela no ClickHouse. Você pode usar o [Console SQL do ClickHouse](/pt-BR/integrations/connectors/sql-clients/sql-console) ou o [`clickhouse-client`](/pt-BR/concepts/features/interfaces/cli) para executar os comandos abaixo.
+    Quando a exportação for concluída, podemos importar esses dados para uma tabela no ClickHouse. Você pode usar o [Console SQL do ClickHouse](/pt-BR/integrations/connectors/sql-clients/sql-console) ou o [`clickhouse-client`](/pt-BR/concepts/features/interfaces/client) para executar os comandos abaixo.
 
     Primeiro, você deve [criar sua tabela](/pt-BR/reference/statements/create/table) no ClickHouse:
 
     ```sql
-    -- If your BigQuery table contains a column of type STRUCT, you must enable this setting
-    -- to map that column to a ClickHouse column of type Nested
-    SET input_format_parquet_import_nested = 1;
-
     CREATE TABLE default.mytable
     (
             `timestamp` DateTime64(6),
@@ -82,6 +76,10 @@ O tempo de exportação de dados do BigQuery para o ClickHouse depende do tamanh
     ENGINE = MergeTree
     ORDER BY (timestamp);
     ```
+
+    <Note>
+      Nas versões 21.9 a 23.7, habilite o carregamento de arrays de structs, como uma coluna `ARRAY<STRUCT>` do BigQuery, em uma coluna `Nested` com `SET input_format_parquet_import_nested = 1;` antes do insert.
+    </Note>
 
     Após criar a tabela, habilite a configuração `parallel_distributed_insert_select` se houver várias réplicas do ClickHouse no cluster, para acelerar o processo de exportação. Se houver apenas um nó do ClickHouse, você pode pular esta etapa:
 
@@ -117,7 +115,7 @@ O tempo de exportação de dados do BigQuery para o ClickHouse depende do tamanh
     </Info>
   </Step>
 
-  <Step title="Testando se a exportação de dados foi bem-sucedida" id="3-testing-successful-data-export">
+  <Step title="Testando a exportação de dados" id="3-testing-successful-data-export">
     Para testar se seus dados foram inseridos corretamente, basta executar uma consulta `SELECT` na sua nova tabela:
 
     ```sql
@@ -128,9 +126,7 @@ O tempo de exportação de dados do BigQuery para o ClickHouse depende do tamanh
   </Step>
 </Steps>
 
-<div id="further-reading-and-support">
-  ## Leitura adicional e suporte
-</div>
+## Leitura adicional e suporte {#further-reading-and-support}
 
 Além deste guia, também recomendamos a leitura do nosso post no blog, que mostra [como usar o ClickHouse para acelerar o BigQuery e lidar com importações incrementais](https://clickhouse.com/blog/clickhouse-bigquery-migrating-data-for-realtime-queries).
 

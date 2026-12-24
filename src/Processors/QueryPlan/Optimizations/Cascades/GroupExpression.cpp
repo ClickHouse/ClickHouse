@@ -4,6 +4,7 @@
 #include <Processors/QueryPlan/IQueryPlanStep.h>
 #include <IO/Operators.h>
 #include <boost/functional/hash.hpp>
+#include <algorithm>
 
 namespace DB
 {
@@ -46,13 +47,28 @@ void GroupExpression::dump(WriteBuffer & out, const CostConfig & cost_config) co
     out << " '" << getDescription() << "'";
     if (strategy)
         out << " [" << strategy->getName() << "]";
-    if (enforcer_axis != EnforcerAxis::None)
-        out << " [enforcer:" << (enforcer_axis == EnforcerAxis::Sorting ? "Sorting" : "Distribution") << "]";
+    if (isEnforcer())
+    {
+        out << " [enforcer for";
+        for (const auto & enforced_properties : enforced_for)
+            out << " " << enforced_properties.dump();
+        out << "]";
+    }
     out << " inputs:";
     for (const auto & input : inputs)
         out << " #" << input.group_id;
     if (cost.has_value())
         out << " cost: " << cost->subtree_cost.total(cost_config);
+}
+
+bool GroupExpression::answers(const ExpressionProperties & required_properties) const
+{
+    if (!required_properties.isSatisfiedBy(properties))
+        return false;
+
+    return !isEnforcer()
+        || properties == required_properties
+        || std::find(enforced_for.begin(), enforced_for.end(), required_properties) != enforced_for.end();
 }
 
 String GroupExpression::dump(const CostConfig & cost_config) const
@@ -84,9 +100,9 @@ bool GroupExpression::structurallyEqualTo(const GroupExpression & other) const
     if (getName() != other.getName() || getDescription() != other.getDescription())
         return false;
 
-    const String strategy_name = strategy ? strategy->getName() : String{};
-    const String other_strategy_name = other.strategy ? other.strategy->getName() : String{};
-    return strategy_name == other_strategy_name;
+    /// Strategies are per-type singletons (`strategySingleton`), so equal pointers mean the
+    /// same strategy type.
+    return strategy == other.strategy;
 }
 
 size_t GroupExpression::fingerprint() const

@@ -6,8 +6,10 @@
 #include <Interpreters/Context_fwd.h>
 #include <base/types.h>
 #include <base/strong_typedef.h>
+#include <base/sanitizer_defs.h>
 #include <atomic>
 #include <memory>
+#include <optional>
 #include <new>
 #include <cstddef>
 
@@ -19,8 +21,10 @@
 
 namespace ProfileEvents
 {
+    /// Hidden, which makes every `extern const Event` hidden: they are defined in non-LTO `ProfileEvents.cpp` and read without the GOT.
+    struct __attribute__((__visibility__("hidden"))) EventTag;
     /// Event identifier (index in array).
-    using Event = StrongTypedef<size_t, struct EventTag>;
+    using Event = StrongTypedef<size_t, EventTag>;
     /// Not `size_t`: counters are 64-bit even on 32-bit platforms, and must match `Increment`.
     using Count = UInt64;
     using Increment = Int64;
@@ -93,12 +97,18 @@ namespace ProfileEvents
         std::atomic<Count> prev_cpu_wait_microseconds = 0;
         std::atomic<Count> prev_cpu_virtual_time_microseconds = 0;
 
-        /// Lazily allocated on first setTraceProfileEvent()
+        /// Lazily allocated on first setTraceProfileEvent().
+        /// The thread which allocates a buffer and updates the should_trace_array pointer
+        /// should synchronize-with any thread that reads the pointer and reads from the buffer.
+        /// Therefore, should_trace_array requires acquire-release.
         std::atomic<std::atomic_bool *> should_trace_array = nullptr;
         std::unique_ptr<std::atomic_bool[]> should_trace_holder;
         std::atomic_bool trace_all_profile_events = false;
 
-        Count load(Event event) const;
+        /// Sums the per-CPU shards, each of which can hold a negative count on its own, so the
+        /// accumulation is modular. The attribute has to sit on the declaration: on the out-of-line
+        /// definition alone it is silently ignored.
+        Count NO_SANITIZE_UNSIGNED_OVERFLOW load(Event event) const;
         void fetchAdd(Event event, Count amount, int32_t cpu);
 
     public:
@@ -208,13 +218,16 @@ namespace ProfileEvents
     void incrementSignalSafe(Event event, Count amount = 1);
 
     /// Get name of event by identifier. Returns statically allocated string.
-    const std::string_view & getName(Event event);
+    std::string_view getName(Event event);
 
     /// Get description of event by identifier. Returns statically allocated string.
-    const std::string_view & getDocumentation(Event event);
+    std::string_view getDocumentation(Event event);
 
     /// Get ProfileEvent by its name
     Event getByName(std::string_view name);
+
+    /// Get ProfileEvent by its name. Returns std::nullopt if there is no event with such name.
+    std::optional<Event> tryGetByName(std::string_view name);
 
     /// Get value type of event by identifier. Returns enum value.
     ValueType getValueType(Event event);
