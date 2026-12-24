@@ -3093,7 +3093,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
         {
             /// A deferred right side of `IN` needs no column: it becomes a set, unless the call is folded with a constant left side.
             if (!(is_special_function_in && function_argument_index == 1 && !all_arguments_constants
-                  && constant_node->tryGetDeferredField()))
+                  && constant_node->tryGetDeferredValues()))
                 argument_column.column = constant_node->getColumn();
             argument_column.type = constant_node->getResultType();
             argument_is_deterministic = constant_node->isDeterministic();
