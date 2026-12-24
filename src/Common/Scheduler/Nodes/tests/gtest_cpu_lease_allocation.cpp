@@ -6,7 +6,9 @@
 #include <Common/Scheduler/Nodes/TimeShared/TimeSharedScheduler.h>
 #include <Common/CurrentMetrics.h>
 #include <Common/setThreadName.h>
+#include <base/scope_guard.h>
 
+#include <atomic>
 #include <chrono>
 #include <future>
 #include <thread>
@@ -310,6 +312,8 @@ TEST(SchedulerCPULeaseAllocation, ParkingDoesNotExtendSlotLease)
     // Another query waits for a slot, while the master consumes CPU
     auto other = std::make_shared<CPULeaseAllocation>(/*max_threads=*/ 1, link, link, settings);
     ASSERT_TRUE(waitUntil([&] { return queue->getQueueLengthAndCost().first == 1; }));
+    std::promise<ResourceCost> master_burned;
+    std::atomic<bool> release_master = false;
     auto master_thread = std::async(std::launch::async, [&]
     {
         master->startConsumption();
@@ -320,22 +324,32 @@ TEST(SchedulerCPULeaseAllocation, ParkingDoesNotExtendSlotLease)
             burned_ns += settings.report_ns;
             master->renew();
         }
+        master_burned.set_value(burned_ns);
+        release_master.wait(false);
         master_slot.reset(); // The last report reads the CPU clock of the thread that releases the lease
-        return burned_ns;
     });
-    bool finished = master_thread.wait_for(std::chrono::seconds(30)) == std::future_status::ready;
+    SCOPE_EXIT({
+        release_master = true;
+        release_master.notify_one();
+    });
+    auto burned = master_burned.get_future();
+    bool finished = burned.wait_for(std::chrono::seconds(30)) == std::future_status::ready;
     if (!finished)
         allocation->free(); // Wakes the master thread, so the test fails instead of hanging
     ASSERT_TRUE(finished);
-    EXPECT_LT(master_thread.get(), 5 * quantum_ns) << "the query keeps its slot for a quantum per park";
+    EXPECT_LT(burned.get(), 5 * quantum_ns) << "the query keeps its slot for a quantum per park";
 
     // The renewal of the master waits behind the other query. A park cancels it, the unpark asks for the same CPU time.
+    // The master still holds its lease: with every thread parked, the park would also give back the query's slot.
     const auto [queued, queued_cost] = queue->getQueueLengthAndCost();
     EXPECT_EQ(queued, 1u);
     ASSERT_TRUE(worker->park());
     worker->unpark();
     EXPECT_EQ(queue->getQueueLengthAndCost().second, queued_cost) << "the cancelled request is counted as granted CPU time";
 
+    release_master = true;
+    release_master.notify_one();
+    master_thread.wait();
     worker_slot.reset();
     other->free();
     allocation->free();
