@@ -1694,6 +1694,12 @@ private:
         if (!parseLiteralAsText(pos, literal))
             return;
 
+        /// The text reads a round bracket around a single collection - `([0.1])` - as a tuple, while the expression
+        /// parser reads it as a parenthesized expression, the array `[0.1]`. None of the types that read the text
+        /// reads a tuple, so the text is taken from the parsed literal instead - see `exactCastArgument`.
+        if (literal.has_tuple)
+            return;
+
         /// An `Expected` of its own: this only looks ahead, and what it finds is not what the query
         /// is expected to hold at that position.
         Expected lookahead;

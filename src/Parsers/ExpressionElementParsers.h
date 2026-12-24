@@ -620,6 +620,8 @@ struct LiteralAsText
     bool all_non_negative = true;
     /// It holds a `NULL`, which only a `Nullable` target reads back.
     bool has_null = false;
+    /// It holds a round bracket read as a tuple.
+    bool has_tuple = false;
 };
 
 /** Reads a literal - a number, or an array or a tuple of numbers, strings and `NULL`s - as text, leaving

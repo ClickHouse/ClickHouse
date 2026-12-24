@@ -1244,17 +1244,18 @@ static bool scanCollectionOfLiteralsAsText(IParser::Pos & pos, LiteralAsText & l
         const char * begin = nullptr;
         /// Where its opening bracket is written in `literal.text`.
         size_t text_begin = 0;
-        /// Whether a comma, and an element - a number, string, `NULL` or a nested collection - sit directly inside it.
+        /// Whether a comma, and a number, string, `NULL` or parenthesized expression, sit directly inside it.
         bool holds_comma = false;
-        bool holds_element = false;
+        bool holds_scalar = false;
     };
 
-    /// A round bracket holding a single element without a comma is a parenthesized expression rather than a
-    /// one-element tuple, as everywhere else in a query: `(1)` is the value `1`, and `([1])` is the array `[1]`.
-    /// Only a round bracket holding a comma, or nothing at all, is a tuple, so its text is read as one.
+    /// A round bracket holding a single number or string is a parenthesized expression rather than a
+    /// one-element tuple: `(1)` is the value `1`, and only a tuple type reads `(1)` as text. So is a round
+    /// bracket around such an expression: `((1))` is `1` as well. Whatever else a round bracket can hold -
+    /// a comma, nothing at all, a nested collection - is a tuple, so its text is read as one.
     auto is_collection = [](const Bracket & bracket)
     {
-        return bracket.type != OpeningRoundBracket || bracket.holds_comma || !bracket.holds_element;
+        return bracket.type != OpeningRoundBracket || bracket.holds_comma || !bracket.holds_scalar;
     };
 
     TokenType last_token = OpeningSquareBracket;
@@ -1311,8 +1312,6 @@ static bool scanCollectionOfLiteralsAsText(IParser::Pos & pos, LiteralAsText & l
                 return fail();
             closed = stack.back();
             stack.pop_back();
-            if (!stack.empty())
-                stack.back().holds_element = true;
             if constexpr (build_text)
                 literal.text += tokenText(pos);
         }
@@ -1324,17 +1323,17 @@ static bool scanCollectionOfLiteralsAsText(IParser::Pos & pos, LiteralAsText & l
                 return fail();
             closed = stack.back();
             stack.pop_back();
-            if (!stack.empty())
-                stack.back().holds_element = true;
             if (is_collection(*closed))
             {
+                literal.has_tuple = true;
                 if constexpr (build_text)
                     literal.text += tokenText(pos);
             }
             else if (!stack.empty())
             {
-                /// The parentheses of a nested parenthesized expression are not written: `[(1)]` is read as `[1]`.
-                /// The outermost one fails the scan below.
+                /// The parentheses of a nested parenthesized expression are not written: `[(1)]` is read as
+                /// `[1]`, and `((1), 2)` as `(1,2)`. An outermost one fails the scan below.
+                stack.back().holds_scalar = true;
                 if constexpr (build_text)
                     literal.text.erase(closed->text_begin, 1);
                 if (verbatim)
@@ -1357,7 +1356,7 @@ static bool scanCollectionOfLiteralsAsText(IParser::Pos & pos, LiteralAsText & l
             if (!isPlainDecimalNumeral(text))
                 return fail();
             literal.all_integers &= isIntegerNumeral(text);
-            stack.back().holds_element = true;
+            stack.back().holds_scalar = true;
             if (last_token == Minus && !isIntegerZeroNumeral(text))
             {
                 literal.all_non_negative = false;
@@ -1379,7 +1378,7 @@ static bool scanCollectionOfLiteralsAsText(IParser::Pos & pos, LiteralAsText & l
             if (pos->type == StringLiteral)
             {
                 literal.all_numbers = false;
-                stack.back().holds_element = true;
+                stack.back().holds_scalar = true;
                 if constexpr (build_text)
                     literal.text += tokenText(pos);
             }
@@ -1390,7 +1389,7 @@ static bool scanCollectionOfLiteralsAsText(IParser::Pos & pos, LiteralAsText & l
             if (!isOneOf<OpeningSquareBracket, OpeningRoundBracket, Comma>(last_token))
                 return fail();
             literal.has_null = true;
-            stack.back().holds_element = true;
+            stack.back().holds_scalar = true;
             if (verbatim && tokenText(pos) != "NULL")
                 *verbatim = false;
             if constexpr (build_text)
