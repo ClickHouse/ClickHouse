@@ -1,6 +1,7 @@
 import logging
 import uuid
 
+import pymysql
 import pytest
 
 from helpers.cluster import ClickHouseCluster
@@ -18,6 +19,7 @@ instance1 = cluster.add_instance(
         "configs/memory_user_directory.xml",
         "configs/http_handler_with_user.xml",
         "configs/remote_servers.xml",
+        "configs/mysql.xml",
     ],
     user_configs=["configs/users.xml"],
     macros={"shard": 1, "replica": "instance1"},
@@ -703,3 +705,33 @@ def test_same_name_user_in_other_directory_always_allow_credentials(ldap_cluster
             user="common_user",
             password="qwerty",
         )
+
+
+def mysql_connect(user, password):
+    return pymysql.connections.Connection(host=instance1.ip_address, user=user, password=password, port=9004)
+
+
+def test_mysql_protocol(ldap_cluster):
+    # A user of the LDAP user directory exists only after its first login: use a name no other test logs in with.
+    ldap_user = f"mysql_user_{uuid.uuid4().hex[:8]}"
+    add_ldap_user(ldap_cluster, ldap_user, "qwerty")
+    users_query = f"SELECT storage FROM system.users WHERE name = '{ldap_user}'"
+    assert instance1.query(users_query, user="common_user", password="qwerty") == ""
+
+    # The first login creates the user, the second one finds it.
+    for _ in range(2):
+        conn = mysql_connect(ldap_user, "qwerty")
+        try:
+            cursor = conn.cursor()
+            cursor.execute("SELECT currentUser()")
+            assert cursor.fetchall() == ((ldap_user,),)
+        finally:
+            conn.close()
+        assert instance1.query(users_query, user="common_user", password="qwerty") == "ldap\n"
+
+    for user, password in ((ldap_user, "wrong"), ("doesnotexist", "qwerty")):
+        with pytest.raises(pymysql.err.MySQLError) as exc_info:
+            mysql_connect(user, password)
+        assert exc_info.value.args[0] == 516  # AUTHENTICATION_FAILED
+
+    delete_ldap_user(ldap_cluster, ldap_user)
