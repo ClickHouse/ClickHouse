@@ -352,7 +352,6 @@ const UnorderedMapWithMemoryTracking<String, String> & getRenames()
         {"millisecond", "toMillisecond"},
 
         /// Arrays.
-        {"flatten", "arrayFlatten"},
         {"array_distinct", "arrayDistinct"},
         {"array_intersect", "arrayIntersect"},
         {"array_union", "arrayUnion"},
@@ -479,6 +478,30 @@ const UnorderedMapWithMemoryTracking<String, Rewriter> & getRewriters()
             node = makeFunctionWithArguments("arrayMap",
                 {makeLambda({element}, result),
                  makeFunctionWithArguments("arrayZipUnaligned", {arguments[0], arguments[1]})});
+        }},
+        {"flatten", [](ASTPtr & node, ASTFunction & function, ASTs & arguments)
+        {
+            /// Trino's flatten concatenates exactly one level of nesting, while ClickHouse's
+            /// `flatten` (an alias of `arrayFlatten`) collapses all levels. The inner arrays are
+            /// concatenated with `groupArrayArray`; their elements are wrapped in one-element tuples
+            /// because `groupArray` skips `NULL` values, which Trino keeps.
+            requireArguments(function, arguments, 1, 1, "(array)");
+            const String inner = "__trino_flatten_inner";
+            const String element = "__trino_flatten_element";
+            const String wrapped = "__trino_flatten_wrapped";
+            ASTPtr wrap = makeFunctionWithArguments("arrayMap",
+                {makeLambda({inner},
+                    makeFunctionWithArguments("arrayMap",
+                        {makeLambda({element}, makeFunctionWithArguments("tuple", {make_intrusive<ASTIdentifier>(element)})),
+                         make_intrusive<ASTIdentifier>(inner)})),
+                 arguments[0]});
+            ASTPtr concatenated = makeFunctionWithArguments("arrayReduce",
+                {make_intrusive<ASTLiteral>(String("groupArrayArray")), wrap});
+            node = makeFunctionWithArguments("arrayMap",
+                {makeLambda({wrapped},
+                    makeFunctionWithArguments("tupleElement",
+                        {make_intrusive<ASTIdentifier>(wrapped), make_intrusive<ASTLiteral>(UInt64(1))})),
+                 concatenated});
         }},
         {"array_except", [](ASTPtr & node, ASTFunction & function, ASTs & arguments)
         {
