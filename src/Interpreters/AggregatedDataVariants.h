@@ -656,9 +656,10 @@ struct AggregatedDataVariants : private boost::noncopyable
     AggregationCellIndex & cellIndex() { return *cell_index; }
     /// Drops the cell index before an insertion into the table, which may move the cells it points to.
     void dropCellIndex() { cell_index.reset(); }
-    /// Replaces an empty two-level table with an empty single-level table of the same method: the reverse of
-    /// `convertToTwoLevel` for a table whose data was written to disk.
-    void resetToSingleLevel();
+    /// Replaces the table and its arenas with an empty table of the same type and a fresh arena, which frees the
+    /// memory of a table that was written to disk. The caller guarantees that the table has no states left to
+    /// destroy.
+    void replaceWithEmpty();
     bool isLowCardinality() const;
     /// Serialized hash methods; `Aggregator` passes non-nullable `LowCardinality` key columns
     /// to them without materializing full columns first.

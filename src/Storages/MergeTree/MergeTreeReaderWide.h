@@ -24,7 +24,7 @@ class MergeTreeReaderWide : public IMergeTreeReader
 public:
     MergeTreeReaderWide(
         MergeTreeDataPartInfoForReaderPtr data_part_info_for_read_,
-        NamesAndTypesList columns_,
+        const NamesAndTypesList & columns_,
         const VirtualFields & virtual_fields_,
         const StorageSnapshotPtr & storage_snapshot_,
         const MergeTreeSettingsPtr & storage_settings_,
@@ -32,9 +32,9 @@ public:
         ColumnsCache * columns_cache_,
         MarkCache * mark_cache_,
         DeserializationPrefixesCache * deserialization_prefixes_cache_,
-        MarkRanges mark_ranges_,
-        MergeTreeReaderSettings settings_,
-        ValueSizeMap avg_value_size_hints_ = {},
+        const MarkRanges & mark_ranges_,
+        const MergeTreeReaderSettings & settings_,
+        const ValueSizeMap & avg_value_size_hints_ = {},
         const ReadBufferFromFileBase::ProfileCallback & profile_callback_ = {},
         clockid_t clock_type_ = CLOCK_MONOTONIC_COARSE);
 
@@ -198,6 +198,11 @@ private:
 
     /// Only the part's own serialization tells a stream it lacks by design from a subcolumn its type lacks.
     bool isReadWithTypeInPart(const NameAndTypePair & name_and_type) const;
+
+    /// The name of the stream of the part, or nothing if the part doesn't have it. A column read in place of one that
+    /// a pending mutation drops has only the array sizes it shares with the columns of its `Nested` that stay: the
+    /// other streams named after it are the dropped column's.
+    std::optional<String> getStreamName(const NameAndTypePair & name_and_type, const ISerialization::SubstreamPath & substream_path) const;
 
     /// `resolved` is the substream of `substream_path`, see `resolveSubstream`.
     ReadBuffer * getStream(

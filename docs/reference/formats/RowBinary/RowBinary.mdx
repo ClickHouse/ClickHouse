@@ -4,7 +4,6 @@ description: 'Documentation for the RowBinary format'
 input_format: true
 keywords: ['RowBinary']
 output_format: true
-slug: /interfaces/formats/RowBinary
 title: 'RowBinary'
 doc_type: 'reference'
 ---
@@ -62,6 +61,7 @@ Boolean values are encoded as a single byte, and can be deserialized similarly t
 
 - `0` is `false`
 - `1` is `true`
+- any other value is read as `true`
 
 ### Float32, Float64 {#float32-float64}
 
