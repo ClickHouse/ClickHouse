@@ -72,3 +72,21 @@ SELECT count() FROM (SELECT cityHash64(x % 10, CAST(-0., 'Dynamic(max_types=0)')
 
 DROP TABLE t_json;
 DROP TABLE t_shared;
+
+-- `QBit` is compared by the binary form of the value, which has the bits of its floating point values.
+SET allow_experimental_qbit_type = 1;
+DROP TABLE IF EXISTS t_qbit;
+
+CREATE TABLE t_qbit
+(
+    x UInt64,
+    PROJECTION p (SELECT cityHash64(x % 10, CAST([1., 0.], 'QBit(Float64, 2)')) AS h, count() GROUP BY h)
+)
+ENGINE = MergeTree ORDER BY x;
+INSERT INTO t_qbit SELECT number FROM numbers(1000);
+
+SELECT 'QBit, same value', sum(c) FROM (SELECT cityHash64(x % 10, CAST([1., 0.], 'QBit(Float64, 2)')) AS h, count() AS c FROM t_qbit GROUP BY h) SETTINGS force_optimize_projection = 1;
+SELECT 'QBit, other sign of zero, no projection';
+SELECT count() FROM (SELECT cityHash64(x % 10, CAST([1., -0.], 'QBit(Float64, 2)')) AS h, count() FROM t_qbit GROUP BY h) SETTINGS force_optimize_projection = 1; -- { serverError PROJECTION_NOT_USED }
+
+DROP TABLE t_qbit;

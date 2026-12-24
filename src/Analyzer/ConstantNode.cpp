@@ -373,7 +373,7 @@ bool ConstantNode::isEqualImpl(const IQueryTreeNode & rhs, CompareOptions /*comp
 
     /// `compareAt` is zero also for other values: for `0.` and `-0.`, and for the values of other types in `Dynamic`, but
     /// a function can give other results for them, e.g. `cityHash64`. `tryIsSameValue` finds them, and it does not depend on
-    /// how the columns store the values, e.g. on the unused variants of `Dynamic`. When it does not know, e.g. for `QBit`,
+    /// how the columns store the values, e.g. on the unused variants of `Dynamic`. When it does not know, e.g. for `Function`,
     /// `compareAt` decides as before: a false result for equal constants makes `GROUP BY` throw.
     const auto & column = *getColumn();
     const auto & rhs_column = *rhs_typed.getColumn();

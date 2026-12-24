@@ -8,3 +8,5 @@ JSON, same value	1000
 JSON, other value, no projection
 shared Dynamic, same value	1000
 shared Dynamic, other sign of zero, no projection
+QBit, same value	1000
+QBit, other sign of zero, no projection

@@ -644,8 +644,9 @@ std::optional<bool> tryIsSameValue(const IColumn & lhs, const IDataType & lhs_ty
     }
 
     /// `compareAt` finds `0.` and `-0.` equal in a `JSON`, and the paths of a `JSON` can be stored in other ways. An aggregate
-    /// function state cannot be compared, but the same state has the same binary form.
-    if ((lhs_which.isObject() || lhs_which.isAggregateFunction()) && isSameType(lhs_type, rhs_type))
+    /// function state cannot be compared, but the same state has the same binary form. A `QBit` has the bit planes of its
+    /// floating point values, so its binary form has their bits.
+    if ((lhs_which.isObject() || lhs_which.isAggregateFunction() || lhs_which.isQBit()) && isSameType(lhs_type, rhs_type))
         return haveSameBinaryForm(lhs, n, rhs, m);
 
     /// The types that have no floating point values, and in which `compareAt` finds only the same values equal.
