@@ -105,9 +105,9 @@ WHERE metric LIKE 'jemalloc.%';
 
 The server already purges on its own. Background threads of the allocator return dirty pages within `dirty_decay_ms` milliseconds (5000 by default), and the memory worker forces a purge when the memory usage or the amount of dirty pages is high (see [`memory_worker_purge_total_memory_threshold_ratio`](/reference/settings/server-settings/settings/memory-worker#memory_worker_purge_total_memory_threshold_ratio) and the related settings). The query above shows the current value.
 
-Under sustained memory pressure, the memory worker sets `dirty_decay_ms` to `0`, so that pages are returned as soon as they are freed. It also uses `0` on machines with less than 3 GiB of memory (less than 4 GiB before version 26.12).
+Under sustained memory pressure, the memory worker sets `dirty_decay_ms` to `0`, so that pages are returned as soon as they are freed. It also uses `0` on machines with less than 3 GiB of memory (less than 4 GiB before version 27.1).
 
-Since version 26.12, on machines with 3 to 4 GiB of memory, the memory worker uses `1000` while at most one query runs and `0` while more run. It also returns the freed pages when no query runs and before a query is planned.
+Since version 27.1, on machines with 3 to 4 GiB of memory, the memory worker uses `1000` while at most one query runs and `0` while more run. It also returns the freed pages when no query runs and before a query is planned.
 
 ## Find the size classes that waste memory {#find-the-size-classes}
 
