@@ -4,6 +4,7 @@
 #include <Core/SortCursor.h>
 #include <Columns/ColumnAggregateFunction.h>
 #include <Common/CurrentThread.h>
+#include <Common/FailPoint.h>
 #include <Common/logger_useful.h>
 #include <Common/formatReadable.h>
 #include <Interpreters/sortBlock.h>
@@ -11,6 +12,16 @@
 
 namespace DB
 {
+
+namespace FailPoints
+{
+extern const char aggregating_in_order_transform_throw_after_first_key_states[];
+}
+
+namespace ErrorCodes
+{
+extern const int FAULT_INJECTED;
+}
 
 AggregatingInOrderTransform::AggregatingInOrderTransform(
     SharedHeader header,
@@ -115,7 +126,17 @@ void AggregatingInOrderTransform::consume(Chunk chunk)
         for (size_t i = 0; i < params->params.keys_size; ++i)
             res_key_columns[i] = res_header.safeGetByPosition(i).type->createColumn();
 
-        params->aggregator.createStatesAndFillKeyColumnsWithSingleKey(variants, key_columns, key_begin, res_key_columns);
+        if (group_by_key)
+        {
+            params->aggregator.fillKeyColumnsWithSingleKey(key_columns, key_begin, res_key_columns);
+        }
+        else
+        {
+            params->aggregator.createStatesAndFillKeyColumnsWithSingleKey(variants, key_columns, key_begin, res_key_columns);
+            fiu_do_on(FailPoints::aggregating_in_order_transform_throw_after_first_key_states, {
+                throw Exception(ErrorCodes::FAULT_INJECTED, "Injected fault after the states of the first key were created");
+            });
+        }
 
         if (!group_by_key)
         {
@@ -195,7 +216,11 @@ void AggregatingInOrderTransform::consume(Chunk chunk)
             }
 
             /// We create a new state for the new key and update res_key_columns
-            params->aggregator.createStatesAndFillKeyColumnsWithSingleKey(variants, key_columns, key_end, res_key_columns);
+            /// Record the new key in res_key_columns; only full-key mode also creates its state
+            if (group_by_key)
+                params->aggregator.fillKeyColumnsWithSingleKey(key_columns, key_end, res_key_columns);
+            else
+                params->aggregator.createStatesAndFillKeyColumnsWithSingleKey(variants, key_columns, key_end, res_key_columns);
             ++cur_block_size;
         }
 

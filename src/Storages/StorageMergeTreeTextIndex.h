@@ -31,8 +31,8 @@ public:
 
     String getName() const override { return "MergeTreeTextIndex"; }
 
-    /// Throws if the user may not read the tokens of the index of the table `source_storage_id`.
-    static void checkAccess(const ContextPtr & context, const StorageID & source_storage_id, const IMergeTreeIndex & index);
+    /// Throws if the user may not read the tokens of the index of the table `source_table`.
+    static void checkAccess(const ContextPtr & context, const IStorage & source_table, const IMergeTreeIndex & index);
 
 private:
     friend class ReadFromMergeTreeTextIndex;

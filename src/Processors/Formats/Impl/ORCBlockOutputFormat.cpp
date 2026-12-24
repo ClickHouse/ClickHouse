@@ -7,6 +7,7 @@
 #if USE_ORC
 
 #include <Common/assert_cast.h>
+#include <Common/checkStackSize.h>
 #include <Formats/FormatFactory.h>
 
 #include <Columns/ColumnFixedString.h>
@@ -115,6 +116,8 @@ ORCBlockOutputFormat::ORCBlockOutputFormat(WriteBuffer & out_, SharedHeader head
 
 std::unique_ptr<ORC::Type> ORCBlockOutputFormat::getORCType(const DataTypePtr & type, const String & column_path)
 {
+    checkStackSize();
+
     /// Nullable(T) maps to the same ORC node as T; only the Iceberg `required` flag differs.
     bool required = !type->isNullable();
     const DataTypePtr unwrapped = removeNullable(type);

@@ -415,8 +415,9 @@ StorageMergeTreeTextIndex::StorageMergeTreeTextIndex(
     setInMemoryMetadata(storage_metadata);
 }
 
-void StorageMergeTreeTextIndex::checkAccess(const ContextPtr & context, const StorageID & source_storage_id, const IMergeTreeIndex & index)
+void StorageMergeTreeTextIndex::checkAccess(const ContextPtr & context, const IStorage & source_table, const IMergeTreeIndex & index)
 {
+    const auto source_storage_id = source_table.getStorageID();
     /// The checks below are for the user who runs the query. A shard reached through an ordinary connection runs a
     /// distributed query as the user of that connection and does not know who initiated it; only through an
     /// interserver connection does the shard authenticate the initiating user itself.
@@ -426,7 +427,11 @@ void StorageMergeTreeTextIndex::checkAccess(const ContextPtr & context, const St
             "Table function `mergeTreeTextIndex` checks the access of the user who runs the query, so a shard of a "
             "distributed query can execute it only when the cluster uses an interserver secret");
 
-    context->checkAccess(AccessType::SELECT, source_storage_id, index.getColumnsRequiredForIndexCalc());
+    context->checkAccess(
+        AccessType::SELECT,
+        source_storage_id,
+        source_table.getInMemoryMetadataPtr()->getColumns().getColumnNamesForSelectAccessCheck(
+            index.getColumnsRequiredForIndexCalc(), context, source_storage_id));
 
     /// The index is built over all rows of a part, so it contains tokens of the rows a row policy hides,
     /// regardless of which columns the policy filters on. The policy cannot be applied to the dictionary.
@@ -450,7 +455,7 @@ void StorageMergeTreeTextIndex::read(
     size_t max_block_size,
     size_t num_streams)
 {
-    checkAccess(context, source_table->getStorageID(), *text_index);
+    checkAccess(context, *source_table, *text_index);
 
     auto sample_block = std::make_shared<const Block>(storage_snapshot->getSampleBlockForColumns(column_names));
     auto this_ptr = std::static_pointer_cast<StorageMergeTreeTextIndex>(shared_from_this());

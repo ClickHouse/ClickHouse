@@ -1,6 +1,8 @@
 #include <Parsers/ParserDataType.h>
 
 #include <boost/algorithm/string/case_conv.hpp>
+#include <string_view>
+#include <unordered_set>
 #include <Parsers/ASTDataType.h>
 #include <Parsers/ASTEnumDataType.h>
 #include <Parsers/ASTTupleDataType.h>
@@ -18,6 +20,20 @@
 
 namespace DB
 {
+
+/// Integer type names (and MySQL aliases) that accept the MySQL display-width modifier `(N)` and the
+/// SIGNED/UNSIGNED suffix. `ParserDataType` accepts them after any type name that contains "INT", which includes these
+/// names; `checkExternalDictionaryODBCQueryIsUnambiguous` uses only these, so it rejects the other names with a suffix.
+bool isIntegerTypeName(const String & type_name_upper)
+{
+    static const std::unordered_set<std::string_view> integer_type_names
+    {
+        "INT8", "INT16", "INT32", "INT64", "INT128", "INT256",
+        "UINT8", "UINT16", "UINT32", "UINT64", "UINT128", "UINT256",
+        "TINYINT", "SMALLINT", "MEDIUMINT", "INT", "INTEGER", "BIGINT", "INT1",
+    };
+    return integer_type_names.contains(type_name_upper);
+}
 
 namespace
 {
