@@ -24,6 +24,7 @@
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/setThreadName.h>
 #include <Common/threadPoolCallbackRunner.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Databases/IDatabase.h>
 #include <IO/SharedThreadPools.h>
 
@@ -70,7 +71,7 @@ private:
 /// For a `Wide` part this is one `stat` per column data file. Done serially, a table with many columns
 /// spends nearly all of the query issuing independent, latency-bound syscalls, so the columns are split
 /// into chunks that are handled in parallel on the IO thread pool, as `StorageSystemDetachedParts` does.
-void fillColumnModificationTimes(const MergeTreeData::DataPartPtr & part, std::vector<std::optional<time_t>> & times)
+void fillColumnModificationTimes(const MergeTreeData::DataPartPtr & part, VectorWithMemoryTracking<std::optional<time_t>> & times)
 {
     const auto & part_columns = part->getColumns();
     times.clear();
@@ -97,7 +98,7 @@ void fillColumnModificationTimes(const MergeTreeData::DataPartPtr & part, std::v
     const size_t num_workers = std::min(max_workers, num_tasks);
 
     /// `NamesAndTypesList` has no random access, so remember where each chunk begins.
-    std::vector<NamesAndTypesList::const_iterator> task_begins;
+    VectorWithMemoryTracking<NamesAndTypesList::const_iterator> task_begins;
     task_begins.reserve(num_tasks);
     {
         auto it = part_columns.begin();
@@ -223,7 +224,7 @@ struct StorageSystemPartsColumns::ColumnsProcessingState : StorageProcessingStat
     bool need_column_modification_time = false;
     /// `column_modification_time` of the columns of the current part, aligned with `part->getColumns`.
     /// Kept here to reuse the allocation across parts.
-    std::vector<std::optional<time_t>> column_modification_times;
+    VectorWithMemoryTracking<std::optional<time_t>> column_modification_times;
 };
 
 StorageSystemPartsBase::StorageProcessingStatePtr StorageSystemPartsColumns::prepareStorage(
