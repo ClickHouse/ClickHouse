@@ -1,3 +1,4 @@
 ArrowStream [2, 2, 1]
 Arrow [2, 2, 1]
+ArrowStream 34 batches, distinct sizes [100, 300] total 10000
 zero rejected

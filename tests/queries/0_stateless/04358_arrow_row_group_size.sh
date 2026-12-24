@@ -14,18 +14,12 @@ trap 'rm -rf "$TMP_DIR"' EXIT
 check_batches()
 {
     local format="$1"
+    local query="$2"
     local filename="$TMP_DIR/out_${format}.arrow"
 
     # CLICKHOUSE_CLIENT intentionally contains the binary plus test-runner options.
     # shellcheck disable=SC2086
-    ${CLICKHOUSE_CLIENT} --query "
-        SELECT number
-        FROM numbers(5)
-        SETTINGS
-            max_block_size = 5,
-            output_format_arrow_row_group_size = 2
-        FORMAT ${format}
-    " > "$filename"
+    ${CLICKHOUSE_CLIENT} --query "${query} FORMAT ${format}" > "$filename"
 
     python3 - "$format" "$filename" <<'PY'
 import sys
@@ -45,12 +39,34 @@ with open(path, "rb") as f:
             for i in range(reader.num_record_batches)
         ]
 
-print(fmt, batch_sizes)
+if len(batch_sizes) > 5:
+    print(fmt, len(batch_sizes), "batches, distinct sizes", sorted(set(batch_sizes)), "total", sum(batch_sizes))
+else:
+    print(fmt, batch_sizes)
 PY
 }
 
-check_batches ArrowStream
-check_batches Arrow
+NUMBERS_QUERY="
+    SELECT number
+    FROM numbers(5)
+    SETTINGS
+        max_block_size = 5,
+        output_format_arrow_row_group_size = 2"
+
+check_batches ArrowStream "$NUMBERS_QUERY"
+check_batches Arrow "$NUMBERS_QUERY"
+
+# A large block with a column whose byte size is measured by scanning the rows.
+VARIANT_QUERY="
+    SELECT CAST(number, 'Variant(UInt64, String)') AS v
+    FROM numbers(10000)
+    SETTINGS
+        max_threads = 1,
+        max_block_size = 10000,
+        output_format_arrow_row_group_size = 300,
+        output_format_arrow_variant_as_json_string = 1"
+
+check_batches ArrowStream "$VARIANT_QUERY"
 
 # CLICKHOUSE_CLIENT intentionally contains the binary plus test-runner options.
 # shellcheck disable=SC2086
