@@ -39,9 +39,9 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # bucket holds below them: the keys of the first blocks and the less frequent keys of the middle.
 #
 # The last block keeps the hash-table statistics on. A top-K run whose tables thaw records the verdict, so the
-# next run of the same query does not use the adaptive aggregator. The pruning and its limit are part of the
-# key of the statistics, so the same aggregation without the `LIMIT`, or with another limit, has a verdict of
-# its own: each of them uses the adaptive aggregator on its first run.
+# tables of the next run of the same query start thawed. The pruning and its limit are part of the key of the
+# statistics, so the same aggregation without the `LIMIT`, or with another limit, has a verdict of its own: each
+# of them freezes its tables on its first run.
 
 # Every query runs under a throw-mode `max_rows_to_group_by` far above the number of groups, as the server
 # profile of the tests sets it: the top-K pruning and the thaw both hold under such a limit.
