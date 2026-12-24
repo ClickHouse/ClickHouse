@@ -2,12 +2,10 @@
 #include <Storages/MergeTree/MergeTreeIndexText.h>
 #include <Storages/MergeTree/TextIndexCache.h>
 #include <Storages/MergeTree/MergeTreeReaderStream.h>
-#include <Storages/MergeTree/MergeTreeIndexTextPostingListCodec.h>
 #include <Storages/MergeTree/PostingListBlockCodec.h>
 #include <Formats/MarkInCompressedFile.h>
 #include <Common/ProfileEvents.h>
 #include <Columns/ColumnsNumber.h>
-#include <IO/ReadHelpers.h>
 #include <algorithm>
 #include <array>
 #include <cstring>
@@ -56,21 +54,6 @@ double computeDensity(const TokenPostingsInfo & info)
 
     double span = static_cast<double>(info.ranges.back().end) - static_cast<double>(info.ranges.front().begin) + 1.0;
     return span > 0.0 ? static_cast<double>(info.cardinality) / span : 0.0;
-}
-
-/// Narrow an on-disk UInt64 field to UInt32, throwing CORRUPTED_DATA if the value exceeds
-/// the representable range. Used only on cold per-segment paths (`prepareSegment`); the
-/// hot per-block decode path doesn't validate again.
-inline UInt32 requireUInt32(UInt64 value, std::string_view field_name)
-{
-    if (value > std::numeric_limits<UInt32>::max())
-    {
-        throw Exception(ErrorCodes::CORRUPTED_DATA,
-            "Corrupted data in lazy posting list cursor: {} value {} exceeds UInt32 max",
-            field_name, value);
-    }
-
-    return static_cast<UInt32>(value);
 }
 
 }
@@ -161,6 +144,10 @@ void PostingListCursor::prepareSegment(size_t segment_idx)
         current_segment = std::get<PostingListSegmentPtr>(cell->value);
     }
 
+    /// `advance` and the skip heuristics choose segments and blocks by the range, while `decodeBlock` uses `first_row_id`
+    /// as the delta base of the first block, so the two must agree.
+    info->checkSegmentRowRange(segment_idx, current_segment->doc_count, current_segment->first_row_id, current_segment->block_last_row_ids.back());
+
     /// A posting list is written with a single codec, so this creates the block codec once per cursor.
     if (!block_codec || block_codec->type() != current_segment->codec_type)
         block_codec = createPostingListBlockCodec(current_segment->codec_type);
@@ -176,179 +163,8 @@ PostingListSegment PostingListCursor::buildPostingSegment(size_t segment_idx)
     ProfileEvents::increment(ProfileEvents::TextIndexLazySegmentsBuilt);
 
     chassert(segment_idx < total_segments);
-    PostingListSegment segment;
-
-    UInt64 segment_file_offset = info->offsets[segment_idx];
-
-    /// Seek to segment start and read the header.
-    stream->seekToMark({segment_file_offset, 0});
-    auto * data_buffer = stream->getDataBuffer();
-
-    /// Read the segment header.
-    UInt64 codec_type = 0;
-    readVarUInt(codec_type, *data_buffer);
-
-    if (!isValidPostingListBlockCodecType(codec_type))
-        throw Exception(ErrorCodes::CORRUPTED_DATA,
-            "Corrupted data in lazy cursor: unknown posting list block codec type {}", codec_type);
-
-    segment.codec_type = static_cast<IPostingListCodec::Type>(codec_type);
-
-    UInt64 payload_bytes = 0;
-    readVarUInt(payload_bytes, *data_buffer);
-    UInt64 seg_cardinality = 0;
-    readVarUInt(seg_cardinality, *data_buffer);
-    UInt64 first_row_id = 0;
-    readVarUInt(first_row_id, *data_buffer);
-
-    segment.doc_count = requireUInt32(seg_cardinality, "seg_cardinality");
-    segment.first_row_id = requireUInt32(first_row_id, "first_row_id");
-    const bool has_weights = scoring != TextIndexScoringKind::None;
-
-    /// The weights follow the Index Section, and the cursor does not read them.
-    if (has_weights)
-    {
-        readBinaryLittleEndian(segment.min_dl_byte, *data_buffer);
-        readBinaryLittleEndian(segment.max_weight_minus_one, *data_buffer);
-        ignoreVarUInt(*data_buffer);
-    }
-
-    const auto & segment_range = info->ranges[segment_idx];
-
-    if (segment_range.begin > segment_range.end)
-    {
-        throw Exception(ErrorCodes::CORRUPTED_DATA,
-            "Corrupted data in lazy posting list cursor: segment row range has begin {} > end {} for segment {}",
-            segment_range.begin, segment_range.end, segment_idx);
-    }
-
-    const UInt64 range_span = static_cast<UInt64>(segment_range.end) - static_cast<UInt64>(segment_range.begin) + 1;
-
-    if (segment.doc_count > range_span)
-    {
-        throw Exception(ErrorCodes::CORRUPTED_DATA,
-            "Corrupted data in lazy posting list cursor: segment cardinality {} exceeds segment row range span {} for segment [{}, {}]",
-            segment.doc_count, range_span, segment_range.begin, segment_range.end);
-    }
-
-    /// The row range of a segment in the dictionary is its first and its last row id (see `checkSegmentRowRange`
-    /// on the eager path). `advance` and the skip heuristics choose segments by the range, while `decodeBlock`
-    /// uses `first_row_id` as the delta base of the first block, so the two must agree.
-    if (segment.first_row_id != segment_range.begin)
-    {
-        throw Exception(ErrorCodes::CORRUPTED_DATA,
-            "Corrupted data in lazy posting list cursor: segment {} starts at row id {} while its row range is [{}, {}]",
-            segment_idx, segment.first_row_id, segment_range.begin, segment_range.end);
-    }
-
-    /// Create the per-block codec for this segment's codec type now and reuse it for decoding (see
-    /// `decodeBlock`). It owns the codec-specific per-block worst-case size, so the cursor can bound
-    /// `payload_bytes` against corrupted metadata without naming a concrete codec.
-    if (!block_codec || block_codec->type() != segment.codec_type)
-        block_codec = createPostingListBlockCodec(segment.codec_type);
-
-    /// Cap `payload_bytes` before resizing so corrupted metadata can't force a huge allocation.
-    const UInt64 max_blocks_count = (static_cast<UInt64>(segment.doc_count) + IPostingListBlockCodec::BLOCK_SIZE - 1) / IPostingListBlockCodec::BLOCK_SIZE;
-    const UInt64 max_payload_bytes = max_blocks_count * block_codec->maxBlockBytes();
-
-    if (payload_bytes > max_payload_bytes)
-    {
-        throw Exception(ErrorCodes::CORRUPTED_DATA,
-            "Corrupted data in lazy posting list cursor: payload_bytes {} exceeds upper bound {} "
-            "for segment with {} documents",
-            payload_bytes, max_payload_bytes, segment.doc_count);
-    }
-
-    /// Bulk-read the entire payload into memory.
-    segment.payload_buffer.resize(payload_bytes);
-    data_buffer->readStrict(reinterpret_cast<char *>(segment.payload_buffer.data()), payload_bytes);
-
-    if (!(info->header & PostingsSerialization::Flags::HasBlockIndex))
-    {
-        throw Exception(ErrorCodes::CORRUPTED_DATA,
-            "Corrupted data in lazy posting list cursor: per-segment block index is missing "
-            "(HasBlockIndex flag not set in posting list header)");
-    }
-
-    /// Index Section follows immediately after the payload in the .pst stream.
-    /// No additional seek needed — just continue reading.
-    UInt64 num_blocks = 0;
-    readVarUInt(num_blocks, *data_buffer);
-
-    if (num_blocks == 0)
-    {
-        throw Exception(ErrorCodes::CORRUPTED_DATA,
-            "Posting list number of blocks is 0 for segment with {} documents",
-            segment.doc_count);
-    }
-
-    if (num_blocks != max_blocks_count)
-    {
-        throw Exception(ErrorCodes::CORRUPTED_DATA,
-            "Corrupted data in lazy posting list cursor: number of blocks {} does not match "
-            "the expected {} for segment with {} documents",
-            num_blocks, max_blocks_count, segment.doc_count);
-    }
-
-    segment.block_last_row_ids.resize(num_blocks);
-    segment.block_offsets.resize(num_blocks);
-
-    for (size_t i = 0; i < num_blocks; ++i)
-    {
-        UInt64 v = 0;
-        readVarUInt(v, *data_buffer);
-        segment.block_last_row_ids[i] = requireUInt32(v, "block_last_row_id");
-
-        if (i > 0 && segment.block_last_row_ids[i] <= segment.block_last_row_ids[i - 1])
-        {
-            throw Exception(ErrorCodes::CORRUPTED_DATA,
-                "Corrupted data in lazy posting list cursor: block_last_row_ids not strictly "
-                "monotonic at block {}: previous = {}, current = {}",
-                i, segment.block_last_row_ids[i - 1], segment.block_last_row_ids[i]);
-        }
-    }
-
-    /// The block index must end at the last row id of the segment range: `advance` and the skip heuristics
-    /// look up blocks by `block_last_row_ids`, and `decodeBlock` uses them as delta bases of the next blocks.
-    /// Together with the strict monotonicity above this keeps every block boundary inside the segment range.
-    if (segment.block_last_row_ids.front() < segment.first_row_id)
-    {
-        throw Exception(ErrorCodes::CORRUPTED_DATA,
-            "Corrupted data in lazy posting list cursor: the first block of segment {} ends at row id {} before the segment starts at row id {}",
-            segment_idx, segment.block_last_row_ids.front(), segment.first_row_id);
-    }
-
-    if (segment.block_last_row_ids.back() != segment_range.end)
-    {
-        throw Exception(ErrorCodes::CORRUPTED_DATA,
-            "Corrupted data in lazy posting list cursor: segment {} ends at row id {} while its row range is [{}, {}]",
-            segment_idx, segment.block_last_row_ids.back(), segment_range.begin, segment_range.end);
-    }
-
-    for (size_t i = 0; i < num_blocks; ++i)
-    {
-        UInt64 v = 0;
-        readVarUInt(v, *data_buffer);
-        segment.block_offsets[i] = v;
-
-        if (segment.block_offsets[i] >= payload_bytes)
-        {
-            throw Exception(ErrorCodes::CORRUPTED_DATA,
-                "Corrupted data in lazy posting list cursor: block_offsets[{}] = {} is outside payload of {} bytes",
-                i, segment.block_offsets[i], payload_bytes);
-        }
-
-        if (i > 0 && segment.block_offsets[i] <= segment.block_offsets[static_cast<ssize_t>(i) - 1])
-        {
-            throw Exception(ErrorCodes::CORRUPTED_DATA,
-                "Corrupted data in lazy posting list cursor: block_offsets not strictly monotonic at block {}: previous = {}, current = {}",
-                i, segment.block_offsets[static_cast<ssize_t>(i) - 1], segment.block_offsets[i]);
-        }
-    }
-
-    segment.block_count = num_blocks;
-    segment.tail_size = segment.doc_count % IPostingListBlockCodec::BLOCK_SIZE;
-    return segment;
+    stream->seekToMark({info->offsets[segment_idx], 0});
+    return readPostingListSegment(*stream->getDataBuffer(), *info, segment_idx, scoring);
 }
 
 void PostingListCursor::decodeBlock(size_t block_idx)
@@ -395,7 +211,8 @@ void PostingListCursor::decodeBlock(size_t block_idx)
 
     /// The block span comes from the Index Section offsets and must be consumed in full.
     const size_t expected_bytes = block_data.size();
-    const size_t consumed_bytes = block_codec->decodeBlock(block_data, count, out_span, last_decoded_doc_id);
+    /// The block codec also checks that the row ids strictly increase.
+    const size_t consumed_bytes = block_codec->decodeBlock(block_data, count, out_span, last_decoded_doc_id, /*is_first_block=*/ block_idx == 0);
 
     if (consumed_bytes != expected_bytes)
         throw Exception(ErrorCodes::CORRUPTED_DATA,

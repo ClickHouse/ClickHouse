@@ -145,7 +145,7 @@ public:
         writeVarUInt(set.size(), buf);
 
         for (const auto & elem : set)
-            writeIntBinary(elem.getValue(), buf);
+            writeBinaryLittleEndian(elem.getValue(), buf);
     }
 
     void deserialize(AggregateDataPtr __restrict place, ReadBuffer & buf, std::optional<size_t> /* version */, Arena *) const override
@@ -163,7 +163,7 @@ public:
         for (size_t i = 0; i < size; ++i)
         {
             T key{};
-            readIntBinary(key, buf);
+            readBinaryLittleEndian(key, buf);
             set.insert(key);
         }
     }
