@@ -897,10 +897,9 @@ void MySQLHandler::authenticate(const String & user_name, const String & auth_pl
     try
     {
         /// The reply to the client's first answer depends only on whether that answer logs the user in, never on the user,
-        /// so it does not reveal whether the user exists or how it is identified. The first answer is checked with the
-        /// `mysql_native_password` plugin (Native41, needed by the JavaScript MySQL client) only for a user it can verify
-        /// (see `Authentication::mysqlNative41CannotVerify`). Every other case, a failed check included, gets the
-        /// `sha256_password` exchange: it transmits the actual password, checked via the `BasicCredentials` path.
+        /// so it does not reveal whether the user exists or how it is identified. Native41 (needed by the JavaScript MySQL
+        /// client) checks it only for a user it can verify (see `Authentication::mysqlNative41CannotVerify`); every other
+        /// case, a failed check included, gets the `sha256_password` exchange, which transmits the actual password.
         /// A name that no storage has yet gets it too: an external user directory (`ldap`) can create the user on authentication.
         std::exception_ptr native41_failure;
         /// A client without `CLIENT_PLUGIN_AUTH` (the JavaScript MySQL client) names no plugin: it answers for the plugin of the Handshake.
