@@ -563,12 +563,6 @@ void PostgreSQLReplicationHandler::startSynchronization(bool throw_on_error)
     postgres::Connection replication_connection(connection_info, /* replication */true);
     pqxx::nontransaction tx(replication_connection.getRef());
 
-    /// Disable idle transaction timeouts for the snapshot holder connection.
-    /// This connection must remain idle while data is synchronized through
-    /// a separate PostgreSQL connection. If PostgreSQL terminates this
-    /// session due to idle_in_transaction_session_timeout, the exported
-    /// snapshot becomes invalid.
-    tx.exec("SET idle_in_transaction_session_timeout = 0");
     adoptLegacyReplicationIdentityIfNeeded(tx);
     createPublicationIfNeeded(tx);
 
@@ -991,6 +985,12 @@ void PostgreSQLReplicationHandler::createReplicationSlot(
 
     try
     {
+        /// `EXPORT_SNAPSHOT` keeps a transaction open in this session, and the exported snapshot lives only
+        /// as long as that transaction. The session stays idle while the tables are copied through another
+        /// connection, so PostgreSQL may terminate it due to `idle_in_transaction_session_timeout`, after which
+        /// the copy fails with "invalid snapshot identifier". Disable the timeout for this session only.
+        tx.exec("SET idle_in_transaction_session_timeout = 0");
+
         pqxx::result result{tx.exec(query_str)};
         start_lsn = result[0][1].as<std::string>();
         snapshot_name = result[0][2].as<std::string>();

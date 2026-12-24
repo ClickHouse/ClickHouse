@@ -593,6 +593,43 @@ def test_database_with_multiple_non_default_schemas_2(started_cluster):
     )
 
 
+def test_idle_in_transaction_session_timeout(started_cluster):
+    """
+    The session that exported the snapshot stays idle in transaction while the tables are copied,
+    so it must not be terminated by `idle_in_transaction_session_timeout`, otherwise the tables
+    loaded after the timeout fail with "invalid snapshot identifier".
+    https://github.com/ClickHouse/ClickHouse/issues/80724
+    """
+    big_table = "idle_timeout_big"
+    small_table = "idle_timeout_small"
+
+    pg_manager.create_postgres_table(big_table)
+    pg_manager.create_postgres_table(small_table)
+    # The first table takes longer to copy than the timeout below.
+    pg_manager.execute(
+        f'INSERT INTO "{big_table}" SELECT i, i FROM generate_series(0, 2999999) AS i'
+    )
+    pg_manager.execute(
+        f'INSERT INTO "{small_table}" SELECT i, i FROM generate_series(0, 999) AS i'
+    )
+
+    pg_manager.execute("ALTER SYSTEM SET idle_in_transaction_session_timeout = '500ms'")
+    pg_manager.execute("SELECT pg_reload_conf()")
+    try:
+        pg_manager.create_materialized_db(
+            ip=started_cluster.postgres_ip,
+            port=started_cluster.postgres_port,
+            settings=[
+                f"materialized_postgresql_tables_list = '{big_table},{small_table}'"
+            ],
+        )
+        check_tables_are_synchronized(instance, big_table)
+        check_tables_are_synchronized(instance, small_table)
+    finally:
+        pg_manager.execute("ALTER SYSTEM RESET idle_in_transaction_session_timeout")
+        pg_manager.execute("SELECT pg_reload_conf()")
+
+
 if __name__ == "__main__":
     cluster.start()
     input("Cluster created, press any key to destroy...")
