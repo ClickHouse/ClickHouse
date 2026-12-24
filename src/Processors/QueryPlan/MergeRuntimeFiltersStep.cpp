@@ -1,4 +1,5 @@
 #include <DataTypes/DataTypesBinaryEncoding.h>
+#include <Formats/FormatSettings.h>
 #include <IO/Operators.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
@@ -15,6 +16,7 @@
 #include <QueryPipeline/Pipe.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
 #include <QueryPipeline/receiveExchangeStreams.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
@@ -23,7 +25,6 @@ namespace ErrorCodes
 {
 extern const int INCORRECT_DATA;
 extern const int LOGICAL_ERROR;
-extern const int SUPPORT_IS_DISABLED;
 }
 
 MergeRuntimeFiltersStep::MergeRuntimeFiltersStep(
@@ -33,7 +34,7 @@ MergeRuntimeFiltersStep::MergeRuntimeFiltersStep(
     String input_exchange_id_,
     Strings source_buckets_,
     size_t fan_in_,
-    std::vector<Output> outputs_)
+    VectorWithMemoryTracking<Output> outputs_)
     : filter_name(std::move(filter_name_))
     , filter_column_type(filter_column_type_)
     , geometry(geometry_)
@@ -58,11 +59,11 @@ MergeRuntimeFiltersStep::inputStreams(const String & exchange_id, const Strings 
     return streams;
 }
 
-std::vector<ExchangeStreamId>
-MergeRuntimeFiltersStep::outputStreams(const std::vector<Output> & outputs, size_t bucket_index, size_t fan_in)
+VectorWithMemoryTracking<ExchangeStreamId>
+MergeRuntimeFiltersStep::outputStreams(const VectorWithMemoryTracking<Output> & outputs, size_t bucket_index, size_t fan_in)
 {
     const String bucket_id = toString(bucket_index);
-    std::vector<ExchangeStreamId> streams;
+    VectorWithMemoryTracking<ExchangeStreamId> streams;
     for (const auto & output : outputs)
     {
         if (output.destination_buckets.empty())
@@ -115,7 +116,7 @@ MergeRuntimeFiltersStep::updatePipeline(QueryPipelineBuilders pipelines, const B
     /// exchange) serves every destination and the copies share its packets.
     pipeline->addSimpleTransform([&](const SharedHeader & header) -> ProcessorPtr
     {
-        return settings.exchange_lookup->createSerializer(header, destination_streams.front().exchange_id);
+        return settings.exchange_lookup->createSerializer(header, destination_streams.front().exchange_id, /*advisory=*/ true);
     });
 
     if (destination_streams.size() > 1)
@@ -145,17 +146,8 @@ void MergeRuntimeFiltersStep::serializeSettings(QueryPlanSerializationSettings &
 
 void MergeRuntimeFiltersStep::serialize(Serialization & ctx) const
 {
-    /// A peer below this version does not know the step name.
-    if (ctx.version < DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_RUNTIME_FILTER_EXCHANGES)
-        throw Exception(
-            ErrorCodes::SUPPORT_IS_DISABLED,
-            "make_distributed_plan: cannot serialize a MergeRuntimeFiltersStep for query plan serialization version {}; "
-            "version {} or newer is required, and all nodes must run the same version",
-            ctx.version,
-            DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_RUNTIME_FILTER_EXCHANGES);
-
     writeStringBinary(filter_name, ctx.out);
-    encodeDataType(filter_column_type, ctx.out);
+    encodeDataType(filter_column_type, ctx.out, ctx.data_type_encoding_version);
     writeStringBinary(input_exchange_id, ctx.out);
     writeVectorBinary(source_buckets, ctx.out);
     writeVarUInt(fan_in, ctx.out);
@@ -169,13 +161,6 @@ void MergeRuntimeFiltersStep::serialize(Serialization & ctx) const
 
 QueryPlanStepPtr MergeRuntimeFiltersStep::deserialize(Deserialization & ctx)
 {
-    if (ctx.version < DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_RUNTIME_FILTER_EXCHANGES)
-        throw Exception(
-            ErrorCodes::INCORRECT_DATA,
-            "MergeRuntimeFiltersStep is not part of query plan serialization version {}; the first version that carries it is {}",
-            ctx.version,
-            DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_RUNTIME_FILTER_EXCHANGES);
-
     if (!ctx.input_headers.empty())
         throw Exception(ErrorCodes::INCORRECT_DATA, "MergeRuntimeFiltersStep must have no input streams");
 
@@ -190,7 +175,7 @@ QueryPlanStepPtr MergeRuntimeFiltersStep::deserialize(Deserialization & ctx)
     readVarUInt(fan_in, ctx.in);
     size_t num_outputs = 0;
     readVarUInt(num_outputs, ctx.in);
-    std::vector<Output> outputs(num_outputs);
+    VectorWithMemoryTracking<Output> outputs(num_outputs);
     size_t parent_outputs = 0;
     for (auto & output : outputs)
     {

@@ -12,17 +12,22 @@ from helpers.test_tools import assert_eq_with_retry
 
 cluster = ClickHouseCluster(__file__)
 
+# Refreshable views in a `Replicated` database need these Keeper features.
+KEEPER_FEATURE_FLAGS = ["multi_read", "create_if_not_exists"]
+
 node1 = cluster.add_instance(
     "node1",
     main_configs=["configs/remote_servers.xml"],
     macros={"shard": "1", "replica": "node1"},
     with_zookeeper=True,
+    keeper_required_feature_flags=KEEPER_FEATURE_FLAGS,
 )
 node2 = cluster.add_instance(
     "node2",
     main_configs=["configs/remote_servers.xml"],
     macros={"shard": "1", "replica": "node2"},
     with_zookeeper=True,
+    keeper_required_feature_flags=KEEPER_FEATURE_FLAGS,
     # Stopped and started again by `test_update_on_cluster_delayed_replica_does_not_reapply`,
     stay_alive=True,
 )
@@ -31,12 +36,14 @@ node3 = cluster.add_instance(
     main_configs=["configs/remote_servers.xml"],
     macros={"shard": "2", "replica": "node3"},
     with_zookeeper=True,
+    keeper_required_feature_flags=KEEPER_FEATURE_FLAGS,
 )
 node4 = cluster.add_instance(
     "node4",
     main_configs=["configs/remote_servers.xml"],
     macros={"shard": "2", "replica": "node4"},
     with_zookeeper=True,
+    keeper_required_feature_flags=KEEPER_FEATURE_FLAGS,
 )
 
 ALL_NODES = (node1, node2, node3, node4)
@@ -251,3 +258,219 @@ def test_update_on_cluster_delayed_replica_does_not_reapply():
         } == {"values": {"node1": 101, "node2": 101}, "executions": 1}, executions
     finally:
         drop_table("cluster_1x2", table)
+
+
+def create_view_on_cluster(cluster_name, view, source, engine):
+    node1.query(
+        f"CREATE TABLE {source} ON CLUSTER {cluster_name} (id UInt64, v UInt64) ENGINE = MergeTree ORDER BY id"
+    )
+    node1.query(
+        f"CREATE MATERIALIZED VIEW {view} ON CLUSTER {cluster_name} ENGINE = {engine} ORDER BY id AS SELECT id, v FROM {source}"
+    )
+
+
+def inner_table_mutations(nodes, database, view):
+    # The inner table of a view in an `Atomic` or `Replicated` database is `.inner_id.<uuid of the view>`.
+    result = {}
+    for node in nodes:
+        inner = (
+            ".inner_id."
+            + node.query(
+                f"SELECT uuid FROM system.tables WHERE database = '{database}' AND name = '{view}'"
+            ).strip()
+        )
+        result[node.name] = int(
+            node.query(
+                f"SELECT count() FROM system.mutations WHERE database = '{database}' AND table = '{inner}'"
+            )
+        )
+    return result
+
+
+def view_query_contains(nodes, database, view, text):
+    return {
+        node.name: int(
+            node.query(
+                f"SELECT position(as_select, '{text}') > 0 FROM system.tables WHERE database = '{database}' AND name = '{view}'"
+            )
+        )
+        for node in nodes
+    }
+
+
+def test_mutations_of_view_on_cluster_run_once_per_shard():
+    # The view hands the mutation to its `ReplicatedMergeTree` inner table, so the mutation has to
+    # run on one replica of the shard, as for an `ALTER` of that table.
+    source, view = unique_name("src"), unique_name("mv")
+    try:
+        create_view_on_cluster("cluster_1x2", view, source, replicated_engine(view))
+        node1.query(f"INSERT INTO {source} VALUES (1, 100)")
+        sync_replicas((node2,), view)
+
+        node1.query(
+            f"ALTER TABLE {view} ON CLUSTER cluster_1x2 UPDATE v = v + 1 WHERE id = 1 SETTINGS mutations_sync = 2"
+        )
+        sync_replicas((node1, node2), view)
+        node1.query(
+            f"ALTER TABLE {view} ON CLUSTER cluster_1x2 DELETE WHERE id = 2 SETTINGS mutations_sync = 2"
+        )
+        sync_replicas((node1, node2), view)
+
+        assert {
+            "values": values((node1, node2), view),
+            "mutations": inner_table_mutations((node1, node2), "default", view),
+        } == {
+            "values": {"node1": 101, "node2": 101},
+            "mutations": {"node1": 2, "node2": 2},
+        }
+    finally:
+        drop_table("cluster_1x2", view)
+        drop_table("cluster_1x2", source)
+
+
+def test_alter_update_of_view_with_non_replicated_inner_table_on_cluster_runs_on_every_host():
+    # A `MergeTree` inner table holds independent data on each host, so every host runs the mutation.
+    source, view = unique_name("src"), unique_name("mv")
+    try:
+        create_view_on_cluster("cluster_1x2", view, source, "MergeTree")
+        node1.query(f"INSERT INTO {source} VALUES (1, 100)")
+        node2.query(f"INSERT INTO {source} VALUES (1, 500)")
+
+        node1.query(
+            f"ALTER TABLE {view} ON CLUSTER cluster_1x2 UPDATE v = v + 1 WHERE id = 1 SETTINGS mutations_sync = 2"
+        )
+
+        assert {
+            "values": values((node1, node2), view),
+            "mutations": inner_table_mutations((node1, node2), "default", view),
+        } == {
+            "values": {"node1": 101, "node2": 501},
+            "mutations": {"node1": 1, "node2": 1},
+        }
+    finally:
+        drop_table("cluster_1x2", view)
+        drop_table("cluster_1x2", source)
+
+
+def test_metadata_alters_of_view_on_cluster_run_on_every_host():
+    # `MODIFY QUERY` changes the view's own metadata, which every host keeps.
+    source, view = unique_name("src"), unique_name("mv")
+    try:
+        create_view_on_cluster("cluster_1x2", view, source, replicated_engine(view))
+
+        node1.query(
+            f"ALTER TABLE {view} ON CLUSTER cluster_1x2 MODIFY QUERY SELECT id, v * 2 AS v FROM {source}"
+        )
+
+        assert view_query_contains((node1, node2), "default", view, "v * 2") == {
+            "node1": 1,
+            "node2": 1,
+        }
+
+        # A metadata command keeps the whole `ALTER` on every host, even with a mutation in it.
+        node1.query(
+            f"ALTER TABLE {view} ON CLUSTER cluster_1x2 MODIFY COMMENT 'mixed', UPDATE v = v + 1 WHERE 1"
+        )
+        assert {
+            node.name: node.query(
+                f"SELECT comment FROM system.tables WHERE database = 'default' AND name = '{view}'"
+            ).strip()
+            for node in (node1, node2)
+        } == {"node1": "mixed", "node2": "mixed"}
+    finally:
+        drop_table("cluster_1x2", view)
+        drop_table("cluster_1x2", source)
+
+
+def test_attach_partition_from_into_view_on_cluster_runs_on_every_host():
+    # `other` holds a different row on each host. `ATTACH PARTITION FROM` attaches each host's own `other`, so it runs
+    # on every host, and the row of each host reaches the replicated inner table.
+    source, view, other = unique_name("src"), unique_name("mv"), unique_name("other")
+    try:
+        create_view_on_cluster("cluster_1x2", view, source, replicated_engine(view))
+        node1.query(
+            f"CREATE TABLE {other} ON CLUSTER cluster_1x2 (id UInt64, v UInt64) ENGINE = MergeTree ORDER BY id"
+        )
+        node1.query(f"INSERT INTO {other} VALUES (2, 1)")
+        node2.query(f"INSERT INTO {other} VALUES (2, 2)")
+
+        node1.query(
+            f"ALTER TABLE {view} ON CLUSTER cluster_1x2 ATTACH PARTITION tuple() FROM {other}"
+        )
+        sync_replicas((node1, node2), view)
+
+        assert {
+            node.name: int(node.query(f"SELECT count() FROM {view} WHERE id = 2"))
+            for node in (node1, node2)
+        } == {"node1": 2, "node2": 2}
+    finally:
+        drop_table("cluster_1x2", other)
+        drop_table("cluster_1x2", view)
+        drop_table("cluster_1x2", source)
+
+
+def test_alter_update_of_views_in_replicated_database_runs_once():
+    # A `Replicated` database replicates the `ALTER` of a view through its own log, so every replica
+    # receives it. Ordinary, refreshable `APPEND` and refreshable full views, all with a replicated inner table.
+    database = unique_name("rdb_views")
+    nodes = (node1, node2)
+    views = ("mv", "rmv_append", "rmv_full")
+    try:
+        for node, replica in zip(nodes, ("r1", "r2")):
+            node.query(
+                f"CREATE DATABASE {database} ENGINE = Replicated('/clickhouse/databases/{database}', 's1', '{replica}')"
+            )
+        node1.query(
+            f"CREATE TABLE {database}.src (id UInt64, v UInt64) ENGINE = ReplicatedMergeTree ORDER BY id"
+        )
+        node1.query(
+            f"CREATE MATERIALIZED VIEW {database}.mv ENGINE = ReplicatedMergeTree ORDER BY id AS SELECT id, v FROM {database}.src"
+        )
+        node1.query(
+            f"CREATE MATERIALIZED VIEW {database}.rmv_append REFRESH EVERY 1 YEAR APPEND ENGINE = ReplicatedMergeTree ORDER BY id EMPTY AS SELECT id, v FROM {database}.src"
+        )
+        node1.query(
+            f"CREATE MATERIALIZED VIEW {database}.rmv_full REFRESH EVERY 1 YEAR ENGINE = ReplicatedMergeTree ORDER BY id EMPTY AS SELECT id, v FROM {database}.src"
+        )
+        node1.query(f"INSERT INTO {database}.src VALUES (1, 10)")
+        for view in ("rmv_append", "rmv_full"):
+            node1.query(f"SYSTEM REFRESH VIEW {database}.{view}")
+            for node in nodes:
+                node.query(f"SYSTEM WAIT VIEW {database}.{view}")
+
+        for view in views:
+            node1.query(
+                f"ALTER TABLE {database}.{view} UPDATE v = v + 1 WHERE 1 SETTINGS mutations_sync = 2"
+            )
+        for node in nodes:
+            node.query(f"SYSTEM SYNC DATABASE REPLICA {database}")
+        for view in views:
+            sync_replicas(nodes, f"{database}.{view}")
+
+        assert {
+            view: {
+                "values": values(nodes, f"{database}.{view}"),
+                "mutations": inner_table_mutations(nodes, database, view),
+            }
+            for view in views
+        } == {
+            view: {
+                "values": {"node1": 11, "node2": 11},
+                "mutations": {"node1": 1, "node2": 1},
+            }
+            for view in views
+        }
+
+        # The view's own metadata still changes on every replica.
+        node1.query(
+            f"ALTER TABLE {database}.mv MODIFY QUERY SELECT id, v * 2 AS v FROM {database}.src"
+        )
+        for node in nodes:
+            node.query(f"SYSTEM SYNC DATABASE REPLICA {database}")
+        assert view_query_contains(nodes, database, "mv", "v * 2") == {
+            "node1": 1,
+            "node2": 1,
+        }
+    finally:
+        for node in nodes:
+            node.query(f"DROP DATABASE IF EXISTS {database} SYNC")
