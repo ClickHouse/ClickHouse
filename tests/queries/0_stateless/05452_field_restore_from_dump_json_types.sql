@@ -45,7 +45,7 @@ SELECT formatQueryFromJSON($${"type":"SetQuery","changes":[{"name":"a","value":{
 --    of input.
 SELECT formatQueryFromJSON($${"type":"SetQuery","changes":[{"name":"a","value":{"field_type":"Array_[Int64","value":"Array_[Int64_1"}}]}$$); -- { serverError CANNOT_RESTORE_FROM_FIELD_DUMP }
 SELECT formatQueryFromJSON($${"type":"SetQuery","changes":[{"name":"a","value":{"field_type":"Tuple_(Int64","value":"Tuple_(Int64_1"}}]}$$); -- { serverError CANNOT_RESTORE_FROM_FIELD_DUMP }
-SELECT formatQueryFromJSON($${"type":"SetQuery","changes":[{"name":"a","value":{"field_type":"Map_('k', Int64","value":"Map_('k', Int64_2"}}]}$$); -- { serverError CANNOT_RESTORE_FROM_FIELD_DUMP }
+SELECT formatQueryFromJSON($${"type":"SetQuery","changes":[{"name":"a","value":{"field_type":"Map_(Tuple_('k', Int64","value":"Map_(Tuple_('k', Int64_2)"}}]}$$); -- { serverError CANNOT_RESTORE_FROM_FIELD_DUMP }
 
 -- 8. Trailing garbage after the closing bracket must not be silently ignored.
 SELECT formatQueryFromJSON($${"type":"SetQuery","changes":[{"name":"a","value":{"field_type":"Array_[Int64","value":"Array_[Int64_1] x"}}]}$$); -- { serverError CANNOT_RESTORE_FROM_FIELD_DUMP }
