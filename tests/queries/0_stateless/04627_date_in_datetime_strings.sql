@@ -24,6 +24,16 @@ SELECT toDate32('1950-06-15') IN ('1950-06-15 00:00:00');
 SELECT toDate32('1950-06-15') IN ('1950-06-15 12:00:00');
 SELECT toDate32('1950-06-15') NOT IN ('1950-06-15 00:00:00');
 
+SELECT 'Date32 outside the lookup table and at both ends of its range';
+SELECT toDate32('1899-12-31') IN ('1899-12-31 00:00:00');
+SELECT toDate32('0000-01-01') IN ('0000-01-01 00:00:00');
+SELECT toDate32('9999-12-31') IN ('9999-12-31 00:00:00');
+SELECT toDate32('9999-12-31') NOT IN ('9999-12-31 00:00:00');
+SELECT toDate32('1970-01-01') IN ('0000-01-01 00:00:00');
+
+SELECT 'T between the date and the time';
+SELECT toDate('2026-01-01') IN ('2026-01-01T00:00:00');
+
 SELECT 'Dates out of the range of the column type never match';
 SELECT toDate('2026-01-01') IN ('1950-06-15 00:00:00');
 
@@ -56,7 +66,34 @@ SELECT count() FROM t_date_in_datetime_strings WHERE d IN ('2026-01-01 00:00:00'
 SELECT count() FROM t_date_in_datetime_strings WHERE d NOT IN ('2026-01-01 00:00:00');
 DROP TABLE t_date_in_datetime_strings;
 
+SELECT 'Filtering by a Date32 key column at the ends of its range';
+DROP TABLE IF EXISTS t_date32_in_datetime_strings;
+CREATE TABLE t_date32_in_datetime_strings (d Date32) ENGINE = MergeTree ORDER BY d;
+INSERT INTO t_date32_in_datetime_strings VALUES ('0000-01-01'), ('1899-12-31'), ('2026-01-01'), ('9999-12-31');
+SELECT d FROM t_date32_in_datetime_strings WHERE d IN ('0000-01-01 00:00:00', '1899-12-31 00:00:00', '9999-12-31 00:00:00') ORDER BY d;
+SELECT count() FROM t_date32_in_datetime_strings WHERE d NOT IN ('0000-01-01 00:00:00', '9999-12-31 00:00:00');
+DROP TABLE t_date32_in_datetime_strings;
+
+SELECT 'The same dates as the comparison with DateTime64, in a time zone with a positive offset at the Unix epoch';
+SELECT toDate('1970-01-01') IN ('1970-01-02 00:00:00') SETTINGS session_timezone = 'Asia/Tokyo';
+SELECT toDate('1970-01-01') = toDateTime64('1970-01-02 00:00:00', 6) SETTINGS session_timezone = 'Asia/Tokyo';
+SELECT toDate('1970-01-01') IN ('1970-01-01 00:00:00') SETTINGS session_timezone = 'Asia/Tokyo';
+SELECT toDate('1970-01-01') = toDateTime64('1970-01-01 00:00:00', 6) SETTINGS session_timezone = 'Asia/Tokyo';
+
+SELECT 'A skipped day starts at the same time as the next day';
+SELECT toDate('2011-12-30') IN ('2011-12-31 00:00:00') SETTINGS session_timezone = 'Pacific/Apia';
+SELECT toDate('2011-12-31') IN ('2011-12-31 00:00:00') SETTINGS session_timezone = 'Pacific/Apia';
+SELECT toDate('2011-12-30') = toDateTime64('2011-12-31 00:00:00', 6) SETTINGS session_timezone = 'Pacific/Apia';
+SELECT (toDate('2011-12-30'), 1) IN (('2011-12-31 00:00:00', 1)) SETTINGS session_timezone = 'Pacific/Apia';
+SELECT (toDate('2011-12-31'), 1) IN (('2011-12-31 00:00:00', 1)) SETTINGS session_timezone = 'Pacific/Apia';
+SELECT toNullable((toDate('2011-12-30'), 1)) IN (('2011-12-31 00:00:00', 1)) SETTINGS session_timezone = 'Pacific/Apia';
+
 SELECT 'Invalid strings still throw';
+SELECT toDate('1970-01-01') IN (''); -- { serverError CANNOT_PARSE_DATE }
+SELECT toDate32('1970-01-01') IN (''); -- { serverError CANNOT_PARSE_DATE }
+SELECT toDate('1970-01-01') IN ('2026-01-01 00:00:00', ''); -- { serverError CANNOT_PARSE_DATE }
+SELECT toDate('2026-01-01') IN ('2026-02-30 00:00:00'); -- { serverError TYPE_MISMATCH }
+SELECT toDate('2026-01-01') IN ('2026-01-01 24:00:00'); -- { serverError TYPE_MISMATCH }
 SELECT toDate('2026-01-01') IN ('garbage'); -- { serverError CANNOT_PARSE_DATE }
 SELECT toDate32('2026-01-01') IN ('garbage'); -- { serverError CANNOT_PARSE_DATE }
 SELECT toDate('2026-01-01') IN ('2026-01-01 12:00:00 garbage'); -- { serverError TYPE_MISMATCH }

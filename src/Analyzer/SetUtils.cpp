@@ -9,7 +9,6 @@
 #include <Columns/ColumnsNumber.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
-#include <DataTypes/DataTypeDateTime64.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeTuple.h>
@@ -19,9 +18,10 @@
 #include <Interpreters/Set.h>
 #include <Interpreters/castColumn.h>
 #include <Interpreters/convertColumnToType.h>
-#include <Interpreters/convertFieldToType.h>
 
+#include <Common/DateLUT.h>
 #include <Common/DateLUTImpl.h>
+#include <Common/StringUtils.h>
 #include <Common/assert_cast.h>
 #include <Common/Exception.h>
 
@@ -94,63 +94,141 @@ size_t getCompoundTypeDepth(const IDataType & type)
     return depth;
 }
 
-/// A `Date`/`Date32` element of a set can also be specified as a string containing a date and time,
-/// consistently with comparison operators (see `executeWithConstString` in `FunctionsComparison.h`):
-/// `d IN ('2026-01-01 00:00:00')` behaves the same as `d = '2026-01-01 00:00:00'`.
-/// The string is parsed as `DateTime64` with the scale 6 - it is enough for fractional seconds up to microseconds,
-/// and extra digits are ignored by parsing. `DateTime64` is used instead of `DateTime` because parsing
-/// of the latter clamps values outside the [1970, 2106] years range, while `DateTime64` covers
-/// the whole range of `Date32`. The default time zone is used, as for a `DateTime64` literal.
-///
-/// The parsed value can be equal to a value of the column type only if it is exactly the midnight of a date
-/// representable in that type; then the element is converted to that date. Any other value
-/// (e.g. `'2026-01-01 12:00:00'`) is excluded from the set, like other values that do not represent
-/// any possible value of the type of the filtered column (see `convertFieldToTypeCheckEnum`).
-std::optional<Field> convertDateAndTimeStringToDate(const Field & from_value, const IDataType & from_type, const IDataType & to_type)
+/// A date and time in the format `YYYY-MM-DD hh:mm:ss[.fraction]` (or with `T` between the date and the time),
+/// with each component validated: a calendar date of a year from 0 to 9999 and a time of day.
+struct DateAndTime
 {
-    const auto datetime_type = std::make_shared<DataTypeDateTime64>(6);
-    Field converted_to_datetime = tryConvertFieldToType(from_value, *datetime_type, &from_type);
+    Int16 year = 0;
+    UInt8 month = 0;
+    UInt8 day = 0;
+    UInt8 hour = 0;
+    UInt8 minute = 0;
+    UInt8 second = 0;
+    /// Whether the fractional part of the second is not zero.
+    bool has_fraction = false;
+};
 
-    if (converted_to_datetime.isNull())
+std::optional<DateAndTime> parseDateAndTime(std::string_view text)
+{
+    static constexpr std::string_view pattern = "dddd-dd-dd dd:dd:dd";
+    if (text.size() < pattern.size())
+        return std::nullopt;
+
+    for (size_t i = 0; i < pattern.size(); ++i)
     {
-        /// The string is not a date with a time either. Repeat the conversion to `Date`/`Date32` to report the original error.
-        Field result = convertFieldToType(from_value, to_type, &from_type, {}, /*strict=*/ true);
-        if (result.isNull())
+        const char c = text[i];
+        const char expected = pattern[i];
+        const bool matches = expected == 'd' ? isNumericASCII(c) : (expected == ' ' ? (c == ' ' || c == 'T') : c == expected);
+        if (!matches)
             return std::nullopt;
-        return result;
     }
 
-    const Int64 ticks = converted_to_datetime.safeGet<DecimalField<DateTime64>>().getValue().value;
-    const Int64 ticks_per_second = datetime_type->getScaleMultiplier().value;
-
-    /// A value with a fractional second is not the midnight of any date.
-    if (ticks % ticks_per_second != 0)
-        return std::nullopt;
-
-    const Int64 seconds = ticks / ticks_per_second;
-    const DateLUTImpl & time_zone = datetime_type->getTimeZone();
-    const ExtendedDayNum day_num = time_zone.toDayNum(seconds);
-
-    /// A value inside a day (not its first time point) is not equal to any date.
-    if (time_zone.fromDayNum(day_num) != seconds)
-        return std::nullopt;
-
-    const Int32 day = day_num.toUnderType();
-
-    if (WhichDataType(to_type).isDate32())
+    auto number = [&](size_t pos, size_t length)
     {
-        /// A date outside the range of `Date32` is not equal to any value of the column.
-        if (day < -DAYNUM_OFFSET_EPOCH || day >= DATE_LUT_MAX_EXTEND_DAY_NUM)
-            return std::nullopt;
+        UInt32 res = 0;
+        for (size_t i = pos; i < pos + length; ++i)
+            res = res * 10 + (text[i] - '0');
+        return res;
+    };
 
-        return Field(static_cast<Int64>(day));
+    DateAndTime res;
+    res.year = static_cast<Int16>(number(0, 4));
+    res.month = static_cast<UInt8>(number(5, 2));
+    res.day = static_cast<UInt8>(number(8, 2));
+    res.hour = static_cast<UInt8>(number(11, 2));
+    res.minute = static_cast<UInt8>(number(14, 2));
+    res.second = static_cast<UInt8>(number(17, 2));
+
+    std::string_view rest = text.substr(pattern.size());
+    if (!rest.empty())
+    {
+        if (rest.size() < 2 || rest[0] != '.')
+            return std::nullopt;
+        for (char c : rest.substr(1))
+        {
+            if (!isNumericASCII(c))
+                return std::nullopt;
+            res.has_fraction = res.has_fraction || c != '0';
+        }
     }
 
-    /// A date outside the range of `Date` is not equal to any value of the column.
-    if (day < 0 || day > DATE_LUT_MAX_DAY_NUM)
+    if (res.month < 1 || res.month > 12 || res.day < 1 || res.hour > 23 || res.minute > 59 || res.second > 59)
         return std::nullopt;
 
-    return Field(static_cast<UInt64>(day));
+    static constexpr UInt8 days_in_month[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+    const bool is_leap_year = (res.year % 4 == 0 && res.year % 100 != 0) || res.year % 400 == 0;
+    if (res.day > days_in_month[res.month - 1] + (res.month == 2 && is_leap_year))
+        return std::nullopt;
+
+    return res;
+}
+
+/// A `Date`/`Date32` element of a set can also be specified as a string containing a date and time,
+/// consistently with the comparison of a `Date`/`Date32` with a `DateTime64` (see `compareDateOrDateTimeColumnWithConstantDateTime64`
+/// in `FunctionsComparison.h`): a date is equal to a time point if the start of the date in the time zone is that time point.
+/// The default time zone is used, as for a `DateTime64` literal.
+///
+/// Returns `std::nullopt` if `text` is not a date and time. Otherwise, returns all the values of `to_type` equal to the time point.
+/// There can be none (e.g. for `'2026-01-01 12:00:00'`), then the element is excluded from the set, like other values that do not
+/// represent any possible value of the type of the filtered column (see `convertColumnToTypeCheckEnum`). There can be more than one,
+/// because the conversion of a date to the start of the day is not injective: a day skipped in a time zone starts at the same time point
+/// as the next day, and a `Date` before the start of the Unix epoch in the time zone is saturated.
+std::optional<ColumnPtr> convertDateAndTimeStringToDates(std::string_view text, const DataTypePtr & to_type, const IDataType & to_type_not_null)
+{
+    const auto date_and_time = parseDateAndTime(text);
+    if (!date_and_time)
+        return std::nullopt;
+
+    MutableColumnPtr dates = to_type->createColumn();
+
+    /// The start of a date is always a whole second.
+    if (date_and_time->has_fraction)
+        return ColumnPtr(std::move(dates));
+
+    const DateLUTImpl & time_zone = DateLUT::instance();
+    const auto time_point = time_zone.tryToMakeDateTime(
+        date_and_time->year, date_and_time->month, date_and_time->day, date_and_time->hour, date_and_time->minute, date_and_time->second);
+    if (!time_point)
+        return ColumnPtr(std::move(dates));
+
+    const Int64 seconds = *time_point;
+
+    /// The start of a date does not decrease with the date, so the dates equal to the time point are a range.
+    /// Finds the first date in [begin, end) whose start satisfies the condition, which is false up to some date and true for the rest.
+    auto first_date_satisfying = [](Int64 begin, Int64 end, auto && condition)
+    {
+        while (begin < end)
+        {
+            const Int64 middle = begin + (end - begin) / 2;
+            if (condition(middle))
+                end = middle;
+            else
+                begin = middle + 1;
+        }
+        return begin;
+    };
+
+    auto insert_dates = [&](Int64 begin, Int64 end, auto && start_of_date)
+    {
+        const Int64 equal_begin = first_date_satisfying(begin, end, [&](Int64 date) { return start_of_date(date) >= seconds; });
+        const Int64 equal_end = first_date_satisfying(equal_begin, end, [&](Int64 date) { return start_of_date(date) > seconds; });
+        for (Int64 date = equal_begin; date < equal_end; ++date)
+            dates->insert(WhichDataType(to_type_not_null).isDate32() ? Field(date) : Field(static_cast<UInt64>(date)));
+    };
+
+    /// The same conversions of a date to the start of the day as in `ToDateTime64Transform`, both ends of the ranges are inclusive.
+    if (WhichDataType(to_type_not_null).isDate32())
+        insert_dates(DATE_LUT_MIN_EXTEND_DAY_NUM, Int64{DATE_LUT_MAX_EXTEND_DAY_NUM} + 1, [&](Int64 date)
+        {
+            return static_cast<Int64>(time_zone.fromDayNum(ExtendedDayNum(static_cast<Int32>(date))));
+        });
+    else
+        insert_dates(0, Int64{std::numeric_limits<UInt16>::max()} + 1, [&](Int64 date)
+        {
+            return static_cast<Int64>(time_zone.fromDayNum(DayNum(static_cast<UInt16>(date))));
+        });
+
+    return ColumnPtr(std::move(dates));
 }
 
 /// A single set member as a size-1 column of `type` (its value is at row 0).
@@ -167,7 +245,9 @@ using SetMembers = std::vector<SetMember>;
 /// `Decimal(9,1)` column). Returns:
 ///   - `std::nullopt` to SKIP the member: not representable (`convertColumnToTypeOrNull` returned {}),
 ///     or an unknown enum literal when `forbid_unknown_enum_values` is false;
-///   - otherwise a size-1 column of `to_type` (which may hold NULL for a genuine NULL member).
+///   - otherwise a column of `to_type` with the values equal to the member: one value, which may be NULL
+///     for a genuine NULL member, or several values for a string with a date and time converted
+///     to `Date`/`Date32` (see `convertDateAndTimeStringToDates`).
 std::optional<ColumnPtr> convertColumnToTypeCheckEnum(
     const IColumn & member, const DataTypePtr & from_type, const DataTypePtr & to_type, bool forbid_unknown_enum_values)
 {
@@ -184,13 +264,14 @@ std::optional<ColumnPtr> convertColumnToTypeCheckEnum(
                 return result;
 
             /// The string cannot be parsed as `Date`/`Date32`, e.g. it contains a date with a time: '2026-01-01 00:00:00'.
-            auto date = convertDateAndTimeStringToDate(member[0], *from_type, *to_type_not_null);
-            if (!date)
-                return std::nullopt;
+            if (auto dates = convertDateAndTimeStringToDates(member.getDataAt(0), to_type, *to_type_not_null))
+            {
+                if ((*dates)->empty())
+                    return std::nullopt;
+                return dates;
+            }
 
-            MutableColumnPtr date_column = to_type->createColumn();
-            date_column->insert(*date);
-            return ColumnPtr(std::move(date_column));
+            /// Not a date and time either: the conversion below reports the original error.
         }
     }
 
@@ -207,6 +288,32 @@ std::optional<ColumnPtr> convertColumnToTypeCheckEnum(
             return std::nullopt;
         throw;
     }
+}
+
+/// The converted elements of a tuple member (see `convertColumnToTypeCheckEnum`) can have several values each.
+/// Returns the columns of all combinations of the values, one per element, and their number.
+size_t expandCombinations(Columns & elements)
+{
+    size_t total = 1;
+    for (const auto & element : elements)
+        total *= element->size();
+
+    if (total == 1)
+        return total;
+
+    /// Each value of an element is repeated `repeat` times, then the sequence is repeated for the values of the previous elements.
+    size_t repeat = total;
+    for (auto & element : elements)
+    {
+        const size_t size = element->size();
+        repeat /= size;
+        MutableColumnPtr expanded = element->cloneEmpty();
+        expanded->reserve(total);
+        for (size_t i = 0; i < total; ++i)
+            expanded->insertFrom(*element, (i / repeat) % size);
+        element = std::move(expanded);
+    }
+    return total;
 }
 
 /// Whether a whole `source`-typed column can be converted to `lhs_type` with one accurate batch cast
@@ -404,13 +511,17 @@ ColumnsWithTypeAndName createBlockFromCollection(
                 /// `ColumnTuple::create` rejects a zero-column tuple, so an empty `Nullable(Tuple())`
                 /// element is inserted as a default (empty) tuple row directly.
                 if (converted_elements.empty())
+                {
                     nullable_column.getNestedColumn().insertDefault();
+                    nullable_column.getNullMapData().push_back(UInt8(0));
+                }
                 else
                 {
+                    const size_t num_values = expandCombinations(converted_elements);
                     auto tuple_column = ColumnTuple::create(std::move(converted_elements));
-                    nullable_column.getNestedColumn().insertRangeFrom(*tuple_column, 0, 1);
+                    nullable_column.getNestedColumn().insertRangeFrom(*tuple_column, 0, num_values);
+                    nullable_column.getNullMapData().resize_fill(nullable_column.getNullMapData().size() + num_values, UInt8(0));
                 }
-                nullable_column.getNullMapData().push_back(UInt8(0));
             }
 
             ColumnsWithTypeAndName res(1);
@@ -437,7 +548,7 @@ ColumnsWithTypeAndName createBlockFromCollection(
 
             bool need_insert_null = params.transform_null_in && canContainNull(*lhs_type);
             if (converted && (!(*converted)->isNullAt(0) || need_insert_null))
-                column->insertRangeFrom(**converted, 0, 1);
+                column->insertRangeFrom(**converted, 0, (*converted)->size());
         }
 
         ColumnsWithTypeAndName res(1);
@@ -492,8 +603,9 @@ ColumnsWithTypeAndName createBlockFromCollection(
 
         if (i == num_elements)
         {
+            const size_t num_values = expandCombinations(converted_row);
             for (i = 0; i < num_elements; ++i)
-                columns[i]->insertRangeFrom(*converted_row[i], 0, 1);
+                columns[i]->insertRangeFrom(*converted_row[i], 0, num_values);
         }
     }
 

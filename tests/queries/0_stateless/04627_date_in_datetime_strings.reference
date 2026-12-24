@@ -14,6 +14,14 @@ Date32
 1
 0
 0
+Date32 outside the lookup table and at both ends of its range
+1
+1
+1
+0
+0
+T between the date and the time
+1
 Dates out of the range of the column type never match
 0
 Mixed lists
@@ -36,4 +44,21 @@ Filtering by a Date key column
 0
 2
 2
+Filtering by a Date32 key column at the ends of its range
+0000-01-01
+1899-12-31
+9999-12-31
+2
+The same dates as the comparison with DateTime64, in a time zone with a positive offset at the Unix epoch
+1
+1
+0
+0
+A skipped day starts at the same time as the next day
+1
+1
+1
+1
+1
+1
 Invalid strings still throw
