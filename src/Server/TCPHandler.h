@@ -309,6 +309,7 @@ private:
     bool receiveProxyHeader();
     void receiveHello();
     bool receiveQueryPlan(QueryState & state);
+    void receiveDataflowStatistics(QueryState & state);
     void receiveAddendum();
     bool receivePacketsExpectQuery(std::shared_ptr<QueryState> & state);
     bool receivePacketsExpectData(QueryState & state) TSA_REQUIRES(callback_mutex);

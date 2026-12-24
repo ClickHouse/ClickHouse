@@ -138,7 +138,10 @@ namespace Protocol
                                             /// Initiator's reply to a follower's announcement,
                                             /// carrying the authoritative parts list for the stream.
 
-            MAX = MergeTreeAllRangesAnnouncementResponse,
+            DataflowStatistics = 15,        /// The statistics automatic parallel replicas chose parallel replicas on,
+                                            /// sent by the initiator to each replica along with the query.
+
+            MAX = DataflowStatistics,
         };
 
         /// See the note on Server::toString: returns the numeric value for out-of-range packets.

@@ -818,6 +818,10 @@ void RemoteQueryExecutor::sendQueryUnlocked(ClientInfo::QueryKind query_kind, As
     if (query_plan)
         connections->sendQueryPlan(*query_plan);
 
+    if (extension && extension->parallel_reading_coordinator)
+        if (const auto statistics = extension->parallel_reading_coordinator->getDataflowStatistics())
+            connections->sendDataflowStatistics(*statistics);
+
     sendExternalTables();
 }
 

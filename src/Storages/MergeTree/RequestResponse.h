@@ -98,6 +98,9 @@ struct ParallelReplicasDataflowStatistics
 {
     UInt64 key = 0;
     RuntimeDataflowStatistics statistics;
+
+    void serialize(WriteBuffer & out) const;
+    void deserialize(ReadBuffer & in);
 };
 
 /// ParallelReadResponse is used by an initiator to tell
@@ -109,8 +112,6 @@ struct ParallelReadResponse
     bool finish{false};
     RangesInDataPartsDescription description;
     String stream_id;
-    /// Since DBMS_PARALLEL_REPLICAS_MIN_VERSION_WITH_DATAFLOW_STATISTICS. Sent in the first response to each replica.
-    std::optional<ParallelReplicasDataflowStatistics> dataflow_statistics;
 
     void serialize(WriteBuffer & out, UInt64 replica_pr_protocol_version, UInt64 replica_tcp_protocol_version) const;
     [[nodiscard]] String describe() const;

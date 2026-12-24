@@ -172,13 +172,13 @@ def test_automatic_parallel_replicas_statistics_reach_replicas(start_cluster):
 
     # The first run on `node1` measures the statistics, the second decides on them.
     assert run(node1, "collect")[0] == "0\t1"
-    # The local replica can read the whole table before `node2` asks for work, and then `node2` is cancelled
-    # without a single response. Keep it waiting for its response instead, which carries the statistics.
+    # The local replica can read the whole table before the query is even sent to `node2`, and then `node2` is
+    # cancelled. Keep the query waiting for `node2` instead.
     node1.query("SYSTEM ENABLE FAILPOINT parallel_replicas_wait_for_unused_replicas")
     applied, applied_query_id = run(node1, "apply")
     assert applied == "1\t0"
 
-    # `node2` read its share of that query, and kept the statistics it was sent.
+    # `node2` was sent the statistics with its part of that query, and kept them.
     node2.query("SYSTEM FLUSH LOGS query_log")
     assert (
         node2.query(
