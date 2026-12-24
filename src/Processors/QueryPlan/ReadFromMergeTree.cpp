@@ -404,8 +404,8 @@ bool restorePrewhereInputs(FilterDAGInfo * row_level_filter, PrewhereInfo * info
 
     return added;
 }
-}
 
+}
 
 namespace ProfileEvents
 {
@@ -5121,7 +5121,7 @@ ReadFromMergeTree::AnalysisResultPtr ReadFromMergeTree::selectRangesToRead(
     size_t sum_rows = 0;
     UInt128 sum_data_compressed_bytes = 0;
     UInt128 sum_data_uncompressed_bytes = 0;
-    std::unordered_set<String> columns_for_estimation(result.column_names_to_read.begin(), result.column_names_to_read.end());
+    UnorderedSetWithMemoryTracking<String> columns_for_estimation(result.column_names_to_read.begin(), result.column_names_to_read.end());
 
     for (const auto & part : result.parts_with_ranges)
     {
