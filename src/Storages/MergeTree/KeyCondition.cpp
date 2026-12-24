@@ -4768,6 +4768,12 @@ void KeyCondition::appendSetAtoms(
     }
 }
 
+bool setCastMayReorderTupleElements(const DataTypePtr & probe_type, const Set & set)
+{
+    const auto & types = set.getDataTypes();
+    return types.size() == 1 && castMayReorderTupleElements(probe_type, types.front());
+}
+
 void KeyCondition::prepareSetAtomsForIn(
     const RPNBuilderFunctionTreeNode & func,
     const BuildInfo & info,
@@ -4800,6 +4806,9 @@ void KeyCondition::prepareSetAtomsForIn(
 
     /// The index can be prepared if the elements of the set were saved in advance.
     if (!prepared_set->hasExplicitSetElements())
+        return;
+
+    if (setCastMayReorderTupleElements(left_arg.getDAGNode()->result_type, *prepared_set))
         return;
 
     /** Try to convert set columns to primary key columns.
