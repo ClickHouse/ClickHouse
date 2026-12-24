@@ -521,18 +521,12 @@ void StorageSetOrJoinBase::restoreDataImpl(const BackupPtr & backup, const Strin
     /// numbered after the ones it already has, the same way an INSERT writes them.
     for (const auto & [file_num, name] : files_in_backup)
     {
-        String file_path_in_backup = joinBackupPath(data_path_in_backup, name);
-        if (!persistent)
-        {
-            auto in = backup->readFile(file_path_in_backup);
-            restoreFromBuffer(*in, file_path_in_backup);
-            continue;
-        }
-
         String file_name = toString(++increment) + ".bin";
         String tmp_file_path = pathToGenericString(fs::path(path) / "tmp" / file_name);
-        String file_path = pathToGenericString(fs::path(path) / file_name);
-        backup->copyFileToDisk(file_path_in_backup, disk, tmp_file_path, WriteMode::Rewrite, /* sync= */ false);
+
+        /// Copy the file to the table's disk even for a table with `persistent = 0`: a backup of an encrypted disk keeps
+        /// the file encrypted, and only an encrypted destination disk can read it.
+        backup->copyFileToDisk(joinBackupPath(data_path_in_backup, name), disk, tmp_file_path, WriteMode::Rewrite, /* sync= */ false);
 
         /// Load the file before it becomes a data file of the table, as an INSERT does:
         /// a data file that does not load would make the table fail to load at the next start.
@@ -545,7 +539,11 @@ void StorageSetOrJoinBase::restoreDataImpl(const BackupPtr & backup, const Strin
             disk->removeFileIfExists(tmp_file_path);
             throw;
         }
-        disk->replaceFile(tmp_file_path, file_path);
+
+        if (persistent)
+            disk->replaceFile(tmp_file_path, pathToGenericString(fs::path(path) / file_name));
+        else
+            disk->removeFile(tmp_file_path);
     }
 }
 
