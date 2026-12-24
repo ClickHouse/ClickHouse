@@ -168,6 +168,7 @@
 #include <Storages/MergeTree/MergeTreeVirtualColumns.h>
 #include <Storages/MergeTree/MetadataOfAdoptedParts.h>
 #include <Storages/MergeTree/PartitionOfAdoptedParts.h>
+#include <Storages/MergeTree/ServerTimeZoneDependence.h>
 #include <Storages/MergeTree/PatchParts/PatchPartsUtils.h>
 #include <Storages/MergeTree/PrimaryIndexCache.h>
 #include <Storages/MergeTree/StatisticsCache.h>
@@ -12538,99 +12539,6 @@ private:
 namespace
 {
 
-bool isTimeWithoutTimeZone(const DataTypePtr & type)
-{
-    const auto * type_with_time_zone = dynamic_cast<const TimezoneMixin *>(removeNullable(removeLowCardinality(type)).get());
-    return type_with_time_zone && !type_with_time_zone->hasExplicitTimeZone();
-}
-
-/// Whether the values of an expression depend on the time zone of the server: it has a function of a `DateTime` or
-/// a `DateTime64` without a time zone, such as `toYYYYMM(time)` or `toDate(time)`, and the function is not told
-/// a time zone, as it is in `toYYYYMM(time, 'America/New_York')`. A value of such a type itself does not depend on it.
-bool expressionDependsOnServerTimeZone(const ActionsDAG & actions)
-{
-    for (const auto & node : actions.getNodes())
-    {
-        if (node.type != ActionsDAG::ActionType::FUNCTION)
-            continue;
-
-        /// The number of seconds since the epoch is the same in every time zone.
-        if (node.function_base && node.function_base->getName().starts_with("toUnixTimestamp"))
-            continue;
-
-        bool has_time_without_time_zone = false;
-        bool has_time_zone = false;
-        for (const auto * argument : node.children)
-        {
-            if (isTimeWithoutTimeZone(argument->result_type))
-                has_time_without_time_zone = true;
-            else if (argument->column && isColumnConst(*argument->column) && isString(argument->result_type))
-                has_time_zone |= DateLUTImpl::isSupportedTimeZoneName((*argument->column)[0].safeGet<String>());
-        }
-
-        if (has_time_without_time_zone && !has_time_zone)
-            return true;
-    }
-    return false;
-}
-
-/// Whether the time zone with the name `other_name` is the time zone `mine` for every moment that a `DateTime` can have:
-/// the midnights of all days are the same moments in both. Time zones with different names can be the same one
-/// (`UTC` and `Etc/UTC`). A name that this server does not know is another time zone.
-bool isSameTimeZone(const String & other_name, const DateLUTImpl & mine)
-{
-    if (other_name == mine.getTimeZone())
-        return true;
-    if (!DateLUTImpl::isSupportedTimeZoneName(other_name))
-        return false;
-
-    /// All days that `DateLUTImpl` has in its table.
-    const auto & other = DateLUT::instance(other_name);
-    const Int32 first_day = mine.makeDayNum(DATE_LUT_MIN_YEAR, 1, 1);
-    const Int32 last_day = mine.makeDayNum(DATE_LUT_MAX_YEAR, 12, 31);
-    for (Int32 day = first_day; day <= last_day; ++day)
-    {
-        if (other.fromDayNum(ExtendedDayNum(day)) != mine.fromDayNum(ExtendedDayNum(day)))
-            return false;
-    }
-    return true;
-}
-
-/// What of a table with the definition `metadata` depends on the time zone of the server, besides the partition key:
-/// the data parts of the table are sorted, indexed and aggregated by values that are other ones in another time zone,
-/// so a table of a server with another time zone cannot read them. Returns an empty string if nothing does.
-String findWhatDependsOnServerTimeZone(const StorageInMemoryMetadata & metadata)
-{
-    if (metadata.hasSortingKey() && expressionDependsOnServerTimeZone(metadata.getSortingKey().expression->getActionsDAG()))
-        return "The sorting key";
-
-    for (const auto & index : metadata.getSecondaryIndices())
-    {
-        if (index.expression && expressionDependsOnServerTimeZone(index.expression->getActionsDAG()))
-            return fmt::format("The index {}", backQuote(index.name));
-    }
-
-    for (const auto & projection : metadata.getProjections())
-    {
-        if (projection.metadata && projection.metadata->hasSortingKey()
-            && expressionDependsOnServerTimeZone(projection.metadata->getSortingKey().expression->getActionsDAG()))
-            return fmt::format("The projection {}", backQuote(projection.name));
-
-        /// The arguments of the aggregate functions are not among the keys: `max(toDate(time))`.
-        if (projection.type == ProjectionDescription::Type::Aggregate)
-        {
-            for (const auto & column_name : projection.required_columns)
-            {
-                const auto column = metadata.getColumns().tryGetColumn(GetColumnsOptions::All, column_name);
-                if (column && isTimeWithoutTimeZone(column->type))
-                    return fmt::format("The projection {}", backQuote(projection.name));
-            }
-        }
-    }
-
-    return {};
-}
-
 /// A data part of another table keeps the sizes of the arrays of a column of a `Nested` (`n.a`, `n.b`) in a stream
 /// which is named by the setting `share_nested_offsets` of that table: one for all columns of the `Nested`,
 /// or one for every column. The data part tells its streams, and a table with the other value of the setting looks
@@ -12742,7 +12650,7 @@ void MergeTreeData::restorePartsFromBackup(RestorerFromBackup & restorer, const 
             /// The data parts are sorted and indexed by the values of the other server: this table cannot read them.
             if (const String what = findWhatDependsOnServerTimeZone(*metadata_in_backup); !what.empty())
                 throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                    "{} of the source table depends on the time zone of the server, which is {} for the source table "
+                    "{} of the source table can depend on the time zone of the server, which is {} for the source table "
                     "and {} for table {}: the data parts cannot be read with another time zone. "
                     "Name the time zone in the types of the columns (`DateTime('{}')`) or in the functions "
                     "(`toDate(time, '{}')`) of both tables",

@@ -89,6 +89,23 @@ def test_partition_key_in_the_time_zone_of_the_server(start_cluster):
         "SELECT _partition_id, count() FROM events_new_york GROUP BY ALL ORDER BY ALL"
     ) == "202611\t4003\n"
 
+    # A string becomes a moment in the time zone of the server as well: the partition is the one of the destination table,
+    # and a condition on the partition key finds the row.
+    for node in (source, destination):
+        node.query(
+            "CREATE TABLE strings (s String, x UInt64) ENGINE = MergeTree PARTITION BY toUnixTimestamp(s) ORDER BY x"
+        )
+    source.query("INSERT INTO strings VALUES ('2026-11-15 12:00:00', 1)")
+    destination.query(
+        "ALTER TABLE strings FETCH PARTITION ALL FROM remote('source', default.strings)"
+    )
+    assert destination.query(
+        "SELECT _partition_id = toString(toUnixTimestamp(s)) FROM strings"
+    ) == "1\n"
+    assert destination.query(
+        "SELECT count() FROM strings WHERE toUnixTimestamp(s) = toUnixTimestamp('2026-11-15 12:00:00')"
+    ) == "1\n"
+
 
 def test_sorting_key_in_the_time_zone_of_the_server(start_cluster):
     """
@@ -111,13 +128,48 @@ def test_sorting_key_in_the_time_zone_of_the_server(start_cluster):
     fetch = "ALTER TABLE {table} FETCH PARTITION ALL FROM remote('source', default.{table})"
 
     error = destination.query_and_get_error(fetch.format(table="sorted_by_date"))
-    assert "The sorting key of the source table depends on the time zone of the server" in error
+    assert "The sorting key of the source table can depend on the time zone of the server" in error
     assert destination.query("SELECT count() FROM sorted_by_date") == "0\n"
 
     destination.query(fetch.format(table="sorted_by_date_of_new_york"))
     query = "SELECT count(), sum(x) FROM sorted_by_date_of_new_york WHERE toDate(time, 'America/New_York') = '2026-11-30'"
     assert destination.query(query) == "12\t66\n"
     assert destination.query(query) == source.query(query)
+
+
+def test_projection_in_the_time_zone_of_the_server(start_cluster):
+    """
+    A projection keeps the rows that its `WHERE` has chosen and the values of its expressions,
+    which are other ones in another time zone: a projection with functions is refused,
+    and a projection of columns and aggregate functions is not.
+    """
+    for table, projection in (
+        (
+            "projection_with_filter",
+            "SELECT x, time WHERE toDate(time) = '2026-12-01' ORDER BY x",
+        ),
+        ("projection_of_columns", "SELECT x, max(time) GROUP BY x"),
+    ):
+        for node in (source, destination):
+            node.query(
+                f"CREATE TABLE {table} (time DateTime, x UInt64, PROJECTION p ({projection})) "
+                "ENGINE = MergeTree ORDER BY tuple()"
+            )
+        source.query(
+            f"INSERT INTO {table} VALUES ('2026-11-30 21:00:00', 1), ('2026-12-01 12:00:00', 2)"
+        )
+
+    fetch = "ALTER TABLE {table} FETCH PARTITION ALL FROM remote('source', default.{table})"
+
+    error = destination.query_and_get_error(fetch.format(table="projection_with_filter"))
+    assert "The projection `p` of the source table can depend on the time zone of the server" in error
+    assert destination.query("SELECT count() FROM projection_with_filter") == "0\n"
+
+    destination.query(fetch.format(table="projection_of_columns"))
+    query = "SELECT x, max(time) FROM projection_of_columns GROUP BY x ORDER BY x"
+    assert destination.query(
+        query + " SETTINGS force_optimize_projection = 1"
+    ) == destination.query(query + " SETTINGS optimize_use_projections = 0")
 
 
 def test_share_nested_offsets_of_the_other_server(start_cluster):

@@ -20,6 +20,7 @@
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTPartition.h>
+#include <QueryPipeline/RemoteQueryExecutor.h>
 #include <Storages/Distributed/parseRemoteFunctionArguments.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/checkAndGetLiteralArgument.h>
@@ -332,6 +333,10 @@ void fetchPartitionFromRemote(MergeTreeData & storage, const ASTPtr & partition,
         remote_table.secure ? Protocol::Secure::Enable : Protocol::Secure::Disable,
         /* tls_sni_override_= */ "",
         /* bind_host_= */ "");
+
+    /// The limits of the query and of the user for the bytes that go over the network: `max_network_bandwidth`,
+    /// `max_network_bytes`, `max_network_bandwidth_for_user`. They apply to the data of the partition.
+    connection->setThrottler(getThrottler(query_context));
 
     /// The partition key of the other table is calculated in the time zone of its server.
     const String remote_time_zone = connection->getServerTimezone(timeouts);
