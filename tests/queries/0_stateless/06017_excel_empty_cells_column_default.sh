@@ -47,4 +47,11 @@ for file in "$CUR_DIR/data_excel/sample.xlsx" "$CUR_DIR/data_excel/sample.xls"; 
         FROM file('$file', auto, 'e8 Enum8(\\'a\\' = 1, \\'b\\' = 2), e16 Enum16(\\'x\\' = -300, \\'y\\' = 300)')
         SETTINGS input_format_excel_range = 'D5:E5', input_format_excel_header = 0,
                  input_format_excel_skip_empty_rows = 0, input_format_null_as_default = 1"
+
+    # A nullable enum must keep the empty cell as NULL even when its nested type has a nonzero default.
+    $CLICKHOUSE_LOCAL -q "
+        SELECT isNull(e8), isNull(e16)
+        FROM file('$file', auto, 'e8 Nullable(Enum8(\\'a\\' = 1, \\'b\\' = 2)), e16 Nullable(Enum16(\\'x\\' = -300, \\'y\\' = 300))')
+        SETTINGS input_format_excel_range = 'D5:E5', input_format_excel_header = 0,
+                 input_format_excel_skip_empty_rows = 0, input_format_null_as_default = 1"
 done
