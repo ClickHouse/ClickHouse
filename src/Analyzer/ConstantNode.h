@@ -107,6 +107,10 @@ public:
     /// holds a non-negative `Int64`: the type of such a value is signed, and its literal comes back unsigned.
     static DataTypePtr getTypeOfFormattedLiteral(const Field & value);
 
+    /// Whether the literal of the value, formatted and parsed again, has the type of the constant:
+    /// a cast is not needed to restore it.
+    bool literalKeepsType() const;
+
     /// Check if constant is a result of _CAST function constant folding.
     bool receivedFromInitiatorServer() const;
 

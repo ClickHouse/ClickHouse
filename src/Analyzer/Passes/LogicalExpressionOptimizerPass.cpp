@@ -3147,13 +3147,23 @@ private:
             /// An integer and a string are written as the literal, the other types need the type of the expression.
             const bool is_plain_literal = isNativeInteger(expression_type) || isString(expression_type);
             /// A literal that is not negative is unsigned.
-            if (is_single_value && values.front().getType() == Field::Types::Int64 && values.front().safeGet<Int64>() >= 0)
-                values.front() = static_cast<UInt64>(values.front().safeGet<Int64>());
-            auto constant = is_single_value
-                ? (is_plain_literal ? std::make_shared<ConstantNode>(std::move(values.front()))
-                                    : std::make_shared<ConstantNode>(std::move(values.front()), expression_type))
-                : std::make_shared<ConstantNode>(
-                    Tuple(values.begin(), values.end()), make_intrusive<DataTypeTuple>(DataTypes(values.size(), expression_type)));
+            if (is_single_value || is_plain_literal)
+            {
+                for (auto & value : values)
+                {
+                    if (value.getType() == Field::Types::Int64 && value.safeGet<Int64>() >= 0)
+                        value = static_cast<UInt64>(value.safeGet<Int64>());
+                }
+            }
+            Field constant_value = is_single_value ? values.front() : Field(Tuple(values.begin(), values.end()));
+            std::shared_ptr<ConstantNode> constant;
+            if (is_plain_literal)
+                constant = std::make_shared<ConstantNode>(std::move(constant_value));
+            else if (is_single_value)
+                constant = std::make_shared<ConstantNode>(std::move(constant_value), expression_type);
+            else
+                constant = std::make_shared<ConstantNode>(
+                    std::move(constant_value), make_intrusive<DataTypeTuple>(DataTypes(values.size(), expression_type)));
 
             auto intersection = std::make_shared<FunctionNode>(function_name);
             intersection->markAsOperator();

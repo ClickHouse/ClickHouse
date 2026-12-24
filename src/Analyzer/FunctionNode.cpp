@@ -277,12 +277,13 @@ ASTPtr FunctionNode::toASTImpl(const ConvertToASTOptions & options) const
         function_ast->parameters = function_ast->children.back();
     }
 
-    /// We have to avoid cast for second argument of `IN` functions - it can be a quite big
-    /// tuple, and adding a type may significantly increase query size.
-    /// It should be safe because set type for `column IN tuple` is deduced from `column` type.
+    /// The second argument of `IN` can be a big tuple, and a type would make the query much longer, so a list
+    /// whose literal keeps its type is sent without a cast. Any other list needs it: the shard names the set
+    /// after the type of the list and converts its values from that type.
     if (isNameOfInFunction(function_name) && argument_nodes.size() > 1 && argument_nodes[1]->getNodeType() == QueryTreeNodeType::CONSTANT
         && !static_cast<const ConstantNode *>(argument_nodes[1].get())->hasSourceExpression()
-        && !isArray(argument_nodes[1]->getResultType()))
+        && !isArray(argument_nodes[1]->getResultType())
+        && static_cast<const ConstantNode *>(argument_nodes[1].get())->literalKeepsType())
     {
         auto expression_list_ast = make_intrusive<ASTExpressionList>();
 
