@@ -134,6 +134,9 @@ protected:
 
     [[noreturn]] static void throwReadAfterEOF();
 
+    /// Set by buffers whose whole input is in `working_buffer` and whose `nextImpl` always returns false.
+    bool never_refills = false;
+
 private:
     friend class ReadBuffer;
 
