@@ -16,15 +16,16 @@ CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$CURDIR"/../shell_config.sh
 
 # Merges are stopped so the part count stays fixed; the counts below are per part.
+# The implicit minmax indices of add_minmax_index_for_numeric_columns would give the plain table a skip index.
 $CLICKHOUSE_CLIENT -q "
     DROP TABLE IF EXISTS qcc_lookup_plain;
     DROP TABLE IF EXISTS qcc_lookup_indexed;
     CREATE TABLE qcc_lookup_plain (a UInt64, b UInt64)
     ENGINE = MergeTree ORDER BY a
-    SETTINGS index_granularity = 8, min_bytes_for_wide_part = 0, auto_statistics_types = '';
+    SETTINGS index_granularity = 8, min_bytes_for_wide_part = 0, auto_statistics_types = '', add_minmax_index_for_numeric_columns = 0;
     CREATE TABLE qcc_lookup_indexed (a UInt64, b UInt64, INDEX bx b TYPE minmax GRANULARITY 1)
     ENGINE = MergeTree ORDER BY a
-    SETTINGS index_granularity = 8, min_bytes_for_wide_part = 0, auto_statistics_types = '';
+    SETTINGS index_granularity = 8, min_bytes_for_wide_part = 0, auto_statistics_types = '', add_minmax_index_for_numeric_columns = 0;
     SYSTEM STOP MERGES qcc_lookup_plain;
     SYSTEM STOP MERGES qcc_lookup_indexed;
     INSERT INTO qcc_lookup_plain SELECT number, number % 100 FROM numbers(400);
@@ -36,15 +37,14 @@ $CLICKHOUSE_CLIENT -q "
 # Each setting is pinned in the query because the runner randomizes it and the wrong value would
 # make the counts describe a different path:
 #   use_query_condition_cache = 1        -- 0 never consults the cache at all
-#   optimize_move_to_prewhere = 0,
-#   query_plan_optimize_prewhere = 0     -- PREWHERE adds its own predicate, hence its own lookups
+#   optimize_move_to_prewhere = 0        -- PREWHERE adds its own predicate, hence its own lookups
 #   max_block_size = 8 (= index_granularity) -- lets the row-level writer fill the bare key too
 #   use_skip_indexes_for_disjunctions    -- part of the profiled key's salt
 #   enable_parallel_replicas = 0         -- 1 moves the lookups to the replica cluster
 # ast_fuzzer_runs = 0 keeps the stress profile's server-side fuzzer from re-running the query,
 # whose re-execution would add its own lookup lines.
 settings="use_query_condition_cache = 1, ast_fuzzer_runs = 0, optimize_move_to_prewhere = 0,
-    query_plan_optimize_prewhere = 0, max_block_size = 8,
+    max_block_size = 8,
     use_skip_indexes_for_disjunctions = 1, enable_parallel_replicas = 0"
 
 # `send_logs_level=test` makes the server evaluate the cache's TEST-level lookup logs and ship them

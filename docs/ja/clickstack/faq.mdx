@@ -70,8 +70,8 @@ keywords: ['ClickStack', 'よくある質問', 'アラート', 'ダッシュボ�
 <Accordion title="どのようなドリルダウン機能が利用できますか？">
   ClickStack は、次のドリルダウンワークフローをサポートしています。
 
-  * [ダッシュボードレベルのフィルタリング](/ja/clickstack/features/dashboards/overview#filter-dashboards): ダッシュボードレベルで適用した Lucene または SQL のフィルターと時間範囲の調整は、すべてのタイルに反映されます。
-  * カスタムダッシュボードフィルター: カスタムダッシュボードでは、データ内の値が設定される明示的なフィルターコントロールをサポートしており、ユーザーは手動でクエリを書かなくても、すべてのタイルを絞り込めます。
+  * [ダッシュボードレベルのフィルタリング](/ja/clickstack/features/dashboards/overview#filter-dashboards): ダッシュボードレベルで適用した Lucene または SQL のフィルターと時間範囲の調整は、チャートビルダーのタイルに反映されます。Raw SQL タイルでは [クエリパラメータ](/ja/clickstack/features/dashboards/sql-visualizations#query-parameters) と [マクロ](/ja/clickstack/features/dashboards/sql-visualizations#macros) を介してのみ適用されます。また、PromQL タイルでは時間範囲は適用されますが、Lucene や SQL のフィルターは適用されません。
+  * カスタムダッシュボードフィルター: カスタムダッシュボードでは、データ内の値が設定される明示的なフィルターコントロールをサポートしており、ユーザーは手動でクエリを書かなくても、対象となるタイルを絞り込めます。
   * クリックしてイベントを表示: ダッシュボードタイル内のデータをクリックして **View Events** を選択すると、ログおよびトレースデータに関連するフィルターが適用された [Search](/ja/clickstack/features/search) ページに移動します。
   * [テーブルの行クリックによるドリルダウン](/ja/clickstack/features/dashboards/row-click-drilldowns): テーブルタイルは、行をクリックすると Search ページまたは別のダッシュボードが開き、その行の値がフィルターとして引き継がれるよう設定できます。これにより、サービス一覧からサービスごとの詳細ダッシュボードにドリルダウンするといった、多段階のワークフローをサポートできます。
   * [組み込みダッシュボードのドリルダウン](/ja/clickstack/features/dashboards/overview#presets): [Services](/ja/clickstack/features/dashboards/overview#services-dashboard)、[ClickHouse](/ja/clickstack/features/dashboards/overview#clickhouse-dashboard)、[Kubernetes](/ja/clickstack/features/dashboards/overview#kubernetes-dashboard) の各ダッシュボードには、タブをまたいで移動できる、より充実した組み込みのドリルダウンナビゲーションが含まれています。
