@@ -40,3 +40,5 @@ IN a table with a database, not allowed: ReadFromURL 4
 IN a CTE of a subquery, not allowed: ReadFromURL 4
 IN a table expression, not allowed: ReadFromURL 6
 IN a table expression of a subquery, not allowed: ReadFromURL 6
+Lambda shadowing IN, not allowed: ReadFromURL 4
+IN a Set table, not allowed: ReadFromCluster 4

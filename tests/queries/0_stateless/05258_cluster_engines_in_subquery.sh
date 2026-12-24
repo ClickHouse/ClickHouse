@@ -120,3 +120,8 @@ echo "IN a CTE of a subquery, not allowed: $(run "SELECT * FROM (WITH c AS (SELE
 # `IN` the alias of a table expression builds the set from a subquery as well.
 echo "IN a table expression, not allowed: $(run "SELECT sum(n) FROM $URL AS src WHERE n IN src" "enable_parallel_replicas = 1, parallel_replicas_allow_in_with_subquery = 0")"
 echo "IN a table expression of a subquery, not allowed: $(run "SELECT * FROM (SELECT sum(n) FROM $URL AS src WHERE n IN src)" "enable_parallel_replicas = 1, parallel_replicas_allow_in_with_subquery = 0")"
+# A lambda bound to an alias has priority over a function with the same name, `IN` included.
+echo "Lambda shadowing IN, not allowed: $(run "WITH (x, s) -> x IN in_set AS globalIn SELECT sum(n) FROM $URL WHERE globalIn(n, [1])" "enable_parallel_replicas = 1, parallel_replicas_allow_in_with_subquery = 0")"
+# `IN` a `Set` table uses its set, which is not built from a subquery.
+$CLICKHOUSE_CLIENT -q "CREATE TABLE prepared_set (x UInt64) ENGINE = Set; INSERT INTO prepared_set VALUES (1), (3);" --multiquery
+echo "IN a Set table, not allowed: $(run "SELECT sum(n) FROM $URL WHERE n IN prepared_set" "enable_parallel_replicas = 1, parallel_replicas_allow_in_with_subquery = 0")"

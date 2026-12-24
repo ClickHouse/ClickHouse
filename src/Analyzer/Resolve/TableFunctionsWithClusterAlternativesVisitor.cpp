@@ -20,6 +20,8 @@
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTSubquery.h>
+#include <Storages/StorageProxy.h>
+#include <Storages/StorageSet.h>
 #include <TableFunctions/TableFunctionFactory.h>
 
 #include <set>
@@ -240,12 +242,15 @@ void TableFunctionsWithClusterAlternativesVisitor::visitImpl(const QueryTreeNode
             const auto & function_node = node->as<FunctionNode &>();
             const auto & function_name = function_node.getFunctionName();
             const auto & arguments = function_node.getArguments().getNodes();
-            if (isNameOfInFunction(function_name))
+            /// The same as `QueryAnalyzer::resolveFunction`: a lambda bound to an alias has priority over a function with the
+            /// same name, `IN` and `exists` included.
+            const bool is_lambda = visitAliasedExpression(function_name, AliasLookup::Function);
+            if (!is_lambda && isNameOfInFunction(function_name))
             {
                 if (arguments.size() == 2)
                     visitSetOfIn(arguments[1]);
             }
-            else if (function_name == "exists" && arguments.size() == 1
+            else if (!is_lambda && function_name == "exists" && arguments.size() == 1
                 && (arguments[0]->getNodeType() == QueryTreeNodeType::QUERY || arguments[0]->getNodeType() == QueryTreeNodeType::UNION))
             {
                 if (existsIsRewrittenToIn())
@@ -253,8 +258,7 @@ void TableFunctionsWithClusterAlternativesVisitor::visitImpl(const QueryTreeNode
             }
             else
             {
-                /// A lambda bound to an alias has priority over a SQL user-defined function with the same name.
-                if (!visitAliasedExpression(function_name, AliasLookup::Function))
+                if (!is_lambda)
                 {
                     /// The body of a SQL user-defined function is expanded only while resolving, so it may hide an `IN`.
                     std::unordered_set<String> functions_in_expansion;
@@ -487,9 +491,10 @@ std::optional<Identifier> TableFunctionsWithClusterAlternativesVisitor::getPossi
     return identifier;
 }
 
-/// Whether `identifier` names a CTE, a table expression or a table, the same as `IdentifierResolver::tryResolveTableIdentifier`. Only then the
-/// analyzer may resolve an identifier on the right side of `IN` as a table, or else as a column (`x IN arr`), whose values
-/// are checked row by row. The check is deferred to here, so that the database catalog is not searched for every query.
+/// Whether `identifier` names a CTE, a table expression or a table, the same as `IdentifierResolver::tryResolveTableIdentifier`,
+/// other than a `Set` table. Only then the analyzer may resolve an identifier on the right side of `IN` as a set built from
+/// a subquery, or else as a column (`x IN arr`), whose values are checked row by row. The check is deferred to here, so
+/// that the database catalog is not searched for every query.
 bool TableFunctionsWithClusterAlternativesVisitor::mayBeTable(const Identifier & identifier, const ContextPtr & identifier_context) const
 {
     /// A CTE or an alias of a table expression of any scope of the query, as the scope of `identifier` is not known here.
@@ -505,7 +510,11 @@ bool TableFunctionsWithClusterAlternativesVisitor::mayBeTable(const Identifier &
 
     StorageID storage_id = identifier.isCompound() ? StorageID(identifier[0], identifier[1]) : StorageID("", identifier[0]);
     storage_id = identifier_context->tryResolveStorageID(storage_id);
-    return DatabaseCatalog::instance().isTableExist(storage_id, identifier_context);
+    if (storage_id.empty())
+        return false;
+    /// `IN` a `Set` table uses its set, which is not built from a subquery (see `CollectSets`).
+    auto storage = DatabaseCatalog::instance().tryGetTable(storage_id, identifier_context);
+    return storage && !castStorage<StorageSet>(storage, DeferredTable::Load);
 }
 
 /// Account for `IN` and `EXISTS` with a subquery in the body of the SQL user-defined function `function_name`, which
@@ -552,17 +561,20 @@ void TableFunctionsWithClusterAlternativesVisitor::visitSQLUserDefinedFunctionBo
             return;
         }
 
-        if (isNameOfInFunction(function->name) && arguments && arguments->children.size() == 2)
+        /// A lambda bound to an alias has priority over a function with the same name, as above.
+        const bool is_lambda = visitAliasedExpression(function->name, AliasLookup::Function);
+        if (!is_lambda && isNameOfInFunction(function->name) && arguments && arguments->children.size() == 2)
         {
             visitSetOfIn(arguments->children[1], parameter_names);
         }
-        else if (function->name == "exists" && arguments && arguments->children.size() == 1 && arguments->children[0]->as<ASTSubquery>())
+        else if (!is_lambda && function->name == "exists" && arguments && arguments->children.size() == 1
+            && arguments->children[0]->as<ASTSubquery>())
         {
             has_in_with_subquery |= existsIsRewrittenToIn();
         }
         else
         {
-            if (!visitAliasedExpression(function->name, AliasLookup::Function))
+            if (!is_lambda)
                 visitSQLUserDefinedFunction(function->name, functions_in_expansion);
 
             if (arguments && function->name == function_composition_name && function->isOperator())
