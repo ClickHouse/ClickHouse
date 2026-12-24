@@ -2,7 +2,6 @@ clickhouse_add_microbenchmark(integer_hash_tables_and_hashes
     SOURCES integer_hash_tables_and_hashes.cpp
     LIBRARIES
         clickhouse_common_io
-        ch_contrib::wyhash
         ch_contrib::farmhash
         ch_contrib::xxHash)
 
@@ -33,3 +32,11 @@ clickhouse_add_microbenchmark(benchmark_sched_getcpu
 clickhouse_add_microbenchmark(benchmark_sip_hash_strings
     SOURCES sip_hash_strings.cpp
     LIBRARIES clickhouse_common_io)
+
+clickhouse_add_microbenchmark(benchmark_thread_pool
+    SOURCES thread_pool.cpp
+    LIBRARIES dbms)
+
+clickhouse_add_microbenchmark(benchmark_time_shared_scheduler
+    SOURCES time_shared_scheduler.cpp
+    LIBRARIES dbms)

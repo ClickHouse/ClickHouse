@@ -15,6 +15,8 @@
 #include <iterator>
 
 #include <pcg_random.hpp>
+#include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 
 namespace DB
@@ -29,11 +31,11 @@ namespace ErrorCodes
 namespace
 {
 
-const std::unordered_set<std::string> & getObfuscateKeywords()
+const UnorderedSetWithMemoryTracking<std::string> & getObfuscateKeywords()
 {
     auto initialize = []()
     {
-        std::unordered_set<std::string> instance = {
+        UnorderedSetWithMemoryTracking<std::string> instance = {
             "!=",
             "",
             "%",
@@ -78,7 +80,7 @@ const std::unordered_set<std::string> & getObfuscateKeywords()
 
         /// Additional words used in SYSTEM commands, dictionary definitions, special SQL
         /// constructs, and substitution syntax that are not registered as standalone keywords.
-        const std::vector<std::string> additional_keywords =
+        const VectorWithMemoryTracking<std::string> additional_keywords =
         {
             /// SYSTEM command words
             "FLUSH", "LOGS", "UNCOMPRESSED", "RELOAD", "FETCHES", "MOVES", "SENDS", "REPLICATION",
@@ -107,13 +109,13 @@ const std::unordered_set<std::string> & getObfuscateKeywords()
         return instance;
     };
 
-    static std::unordered_set<std::string> instance = initialize();
+    static UnorderedSetWithMemoryTracking<std::string> instance = initialize();
     return instance;
 };
 
 /// We want to keep some words inside quotes. For example we want to keep HOUR inside:
 /// Select now() + INTERVAL '1 HOUR'
-const std::unordered_set<std::string_view> keep_words
+[[clang::no_destroy]] const UnorderedSetWithMemoryTracking<std::string_view> keep_words
 {
     "DAY",
     "HOUR",
@@ -134,7 +136,7 @@ const std::unordered_set<std::string_view> keep_words
 
 /// The list of nouns collected from here: http://www.desiquintans.com/nounlist, Public domain.
 /// Removed nouns with spaces, words with non-ascii chars and keywords
-std::initializer_list<std::string_view> nouns
+const char nouns[][18]
 {
 "aardvark", "abacus", "abbey", "abbreviation", "abdomen", "ability", "abnormality", "abolishment", "abortion",
 "abrogation", "absence", "abundance", "abuse", "academics", "academy", "accelerant", "accelerator", "accent", "acceptance",
@@ -685,7 +687,7 @@ std::initializer_list<std::string_view> nouns
 std::string_view obfuscateWord(std::string_view src, WordMap & obfuscate_map, WordSet & used_nouns, SipHash hash_func)
 {
     /// Prevent using too many nouns
-    if (obfuscate_map.size() * 2 > nouns.size())
+    if (obfuscate_map.size() * 2 > std::size(nouns))
         throw Exception(ErrorCodes::TOO_MANY_TEMPORARY_COLUMNS, "Too many unique identifiers in queries");
 
     std::string_view & mapped = obfuscate_map[src];
@@ -693,13 +695,13 @@ std::string_view obfuscateWord(std::string_view src, WordMap & obfuscate_map, Wo
         return mapped;
 
     hash_func.update(src.data(), src.size());
-    std::string_view noun = nouns.begin()[hash_func.get64() % nouns.size()];
+    std::string_view noun = nouns[hash_func.get64() % std::size(nouns)];
 
     /// Prevent collisions
     while (!used_nouns.insert(noun).second)
     {
         hash_func.update('\0');
-        noun = nouns.begin()[hash_func.get64() % nouns.size()];
+        noun = nouns[hash_func.get64() % std::size(nouns)];
     }
 
     mapped = noun;
@@ -1141,17 +1143,23 @@ void obfuscateLiteral(
 
             if (src_pos[0] < '\xE0')
             {
-                char c = 0xC0 + hash % 32;
+                /// 0xC2..0xDF. 0xC0 and 0xC1 would encode an overlong form.
+                char c = static_cast<char>(0xC2 + hash % (0xE0 - 0xC2));
                 result.write(c);
             }
             else if (src_pos[0] < '\xF0')
             {
-                char c = 0xE0 + hash % 16;
+                /// 0xE1..0xEC and 0xEE..0xEF. 0xE0 and 0xED would impose constraints on the next byte.
+                uint64_t offset = hash % 14;
+                char c = offset < 12
+                    ? static_cast<char>(0xE1 + offset)
+                    : static_cast<char>(0xEE + offset - 12);
                 result.write(c);
             }
             else
             {
-                char c = 0xF0 + hash % 8;
+                /// 0xF1..0xF3. 0xF0 and 0xF4 would impose constraints on the next byte.
+                char c = static_cast<char>(0xF1 + hash % 3);
                 result.write(c);
             }
 
