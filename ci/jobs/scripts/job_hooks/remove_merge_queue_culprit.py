@@ -377,7 +377,13 @@ mutation($id: ID!) {
 
 def _failed_merge_group_jobs(workflow) -> List[str]:
     """Every job of the workflow that failed its merge group, read from the workflow
-    result on the filesystem. Used by the final-job sweep (the workflow post-hook)."""
+    result on the filesystem. Used by the final-job sweep (the workflow post-hook).
+
+    It reads the published results, so it misses a job whose runner died before writing
+    one: its result stays unfinished, and `_finish_workflow` reconciles it into a failure
+    only after this post-hook runs. That is a rare infrastructure loss, and GitHub still
+    removes such a pull request when its group reaches the head of the queue, so the gap
+    is left as is."""
     names = []
     for job_result in Result.from_fs(workflow.name).results:
         if job_result.name == Settings.FINISH_WORKFLOW_JOB_NAME:
