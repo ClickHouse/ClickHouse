@@ -651,8 +651,8 @@ bool oldPatchMayHaveNull(const PatchPartInfoForReader & patch, const std::deque<
         auto full = removeSpecialRepresentations(column->column->convertToFullColumnIfConst());
         if (const auto * nullable = typeid_cast<const ColumnNullable *>(full.get()))
         {
-            const auto & null_map = nullable->getNullMapData();
-            if (!memoryIsZero(null_map.data(), 0, null_map.size()))
+            const auto null_map = nullable->tryGetNullMapData();
+            if (null_map && !memoryIsZero(null_map->data(), 0, null_map->size()))
                 return true;
         }
         else if (const auto * low_cardinality = typeid_cast<const ColumnLowCardinality *>(full.get()))
@@ -883,7 +883,8 @@ void MergeTreeReadersChain::executeActionsBeforePrewhere(
                     {order}, patch_virtuals);
 
                 auto patched_parent = removeSpecialRepresentations(parent_columns.front()->convertToFullColumnIfConst());
-                parent_null_maps.emplace(parent.name, assert_cast<const ColumnNullable &>(*patched_parent).getNullMapColumnPtr());
+                auto null_map = assert_cast<const ColumnNullable &>(*patched_parent).tryGetNullMapColumnPtr();
+                parent_null_maps.emplace(parent.name, null_map ? null_map : ColumnUInt8::create(patched_parent->size(), static_cast<UInt8>(0)));
             }
 
             for (size_t j = 0; j < converted_columns[i].size(); ++j)
