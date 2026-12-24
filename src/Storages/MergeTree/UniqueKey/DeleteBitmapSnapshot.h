@@ -2,6 +2,7 @@
 
 #include <Storages/MergeTree/MergeTreePartInfo.h>
 #include <Storages/MergeTree/UniqueKey/DeleteBitmap.h>
+#include <Storages/MergeTree/UniqueKey/DeleteBitmap_fwd.h>
 
 #include <memory>
 #include <mutex>
@@ -55,8 +56,6 @@ private:
     mutable std::mutex memo_mutex;
     mutable std::unordered_map<MergeTreePartInfo, ConstDeleteBitmapPtr> memo TSA_GUARDED_BY(memo_mutex);
 };
-
-using DeleteBitmapSnapshotPtr = std::shared_ptr<const DeleteBitmapSnapshot>;
 
 /// The delete-bitmap snapshot a MergeTree storage snapshot carries; null for a table without a unique key
 /// and for a snapshot built without data.

@@ -96,7 +96,7 @@ echo "--- s3Cluster split into buckets"
 # file with the same predicate would skip it and return 0.
 ${CLICKHOUSE_CLIENT} --query "
     SELECT count() FROM s3Cluster('test_shard_localhost', 'http://localhost:11111/test/${DATA_DIR}/data.parquet', 'test', 'testtest', 'Parquet')
-    WHERE b = 850000 SETTINGS ${SETTINGS}, cluster_table_function_split_granularity = 'bucket'"
+    WHERE b = 850000 SETTINGS ${SETTINGS}, cluster_table_function_split_granularity = 'bucket', cluster_table_function_buckets_batch_size = 0"
 ${CLICKHOUSE_CLIENT} --query "
     SELECT count() FROM s3('http://localhost:11111/test/${DATA_DIR}/data.parquet', 'test', 'testtest', 'Parquet')
     WHERE b = 850000 SETTINGS ${SETTINGS}"

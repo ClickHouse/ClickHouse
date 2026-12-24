@@ -522,7 +522,9 @@ MergeTreeReadPoolBase::buildReadTaskInfo(const RangesInDataPart & part_with_rang
 
         addPatchPartsColumns(
             read_task_info.task_columns,
+            part_info,
             storage_snapshot,
+            index_read_tasks,
             options,
             read_task_info.patch_parts,
             all_read_columns,
