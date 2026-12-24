@@ -2568,6 +2568,17 @@ bool QueryOracleChecker::checkTLPAggregate(const ASTSelectQuery & select, const 
             return false;
     }
 
+    /// The partition queries define the aliases `_g_N` and `_s_N`. A reference to a column with the same name
+    /// (e.g. `max(_g_0)` over a table column `_g_0`) would be captured by them: a false mismatch.
+    {
+        std::unordered_set<String> generated_aliases;
+        for (const auto & item : inner_select.select()->children)
+            generated_aliases.insert(item->tryGetAlias());
+        for (const auto & child : inner_select.children)
+            if (referencesAnyAlias(child, generated_aliases, context->getQueryParameters()))
+                return false;
+    }
+
     /// Build three partitioned inner queries.
     auto inner1 = inner_ast->clone();
     /// inner1 keeps the original WHERE
