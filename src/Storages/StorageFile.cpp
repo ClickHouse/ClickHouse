@@ -176,6 +176,7 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
     extern const int CANNOT_APPEND_TO_FILE;
     extern const int CANNOT_OPEN_FILE;
+    extern const int CANNOT_CLOSE_FILE;
     extern const int CANNOT_EXTRACT_TABLE_STRUCTURE;
     extern const int CANNOT_DETECT_FORMAT;
     extern const int CANNOT_COMPILE_REGEXP;
@@ -4746,7 +4747,8 @@ SinkToStoragePtr StorageFile::write(
                     int fd = ::open(new_path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0666);
                     if (fd >= 0)
                     {
-                        ::close(fd);
+                        if (0 != ::close(fd))
+                            ErrnoException::throwFromPath(ErrorCodes::CANNOT_CLOSE_FILE, new_path, "Cannot close file {}", new_path);
                         break;
                     }
                     if (errno != EEXIST)
