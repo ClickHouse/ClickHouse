@@ -26,6 +26,7 @@
 #include <Storages/StorageFactory.h>
 #include <Storages/getEffectiveRowPolicyFilter.h>
 #include <Storages/SelectQueryDescription.h>
+#include <TableFunctions/TableFunctionFactory.h>
 
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnSet.h>
@@ -89,6 +90,8 @@ namespace Setting
     extern const SettingsBool parallel_replicas_plan_based;
     extern const SettingsBool enable_positional_arguments;
     extern const SettingsSQLSecurityViewIsolation sql_security_view_isolation;
+    extern const SettingsMap additional_table_filters;
+    extern const SettingsString parallel_replicas_custom_key;
 }
 
 namespace ErrorCodes
@@ -345,6 +348,44 @@ StoragePtr tryGetTrivialViewUnderlyingStorage(const ASTPtr & inner_query, Contex
     return DatabaseCatalog::instance().tryGetTable(storage_id, context);
 }
 
+bool readsTableFunctionWithSecrets(const IAST & ast)
+{
+    if (const auto * table_expression = ast.as<ASTTableExpression>(); table_expression && table_expression->table_function)
+    {
+        const auto * function = table_expression->table_function->as<ASTFunction>();
+        /// A call of a parameterized view looks like a table function whose arguments are all masked.
+        if (function && TableFunctionFactory::instance().isTableFunctionName(function->name)
+            && function->hasSecretParts())
+            return true;
+    }
+    for (const auto & child : ast.children)
+        if (child && readsTableFunctionWithSecrets(*child))
+            return true;
+    return false;
+}
+
+/// Like a `DEFINER` body, such a body reads with an identity the invoker does not have.
+void dropInvokerFiltersIfBodyReadsWithStoredCredentials(Context & view_context, const StorageInMemoryMetadata & metadata)
+{
+    if (metadata.sql_security_type == SQLSecurityType::DEFINER || metadata.sql_security_type == SQLSecurityType::NONE)
+        return;
+    const auto & settings = view_context.getSettingsRef();
+    const bool has_filters = !settings[Setting::additional_table_filters].value.empty();
+    const bool has_custom_key = view_context.canUseParallelReplicasCustomKey()
+        || !settings[Setting::parallel_replicas_custom_key].value.empty();
+    if (!has_filters && !has_custom_key)
+        return;
+    if (!StorageView::readsTableFunctionWithStoredCredentials(metadata))
+        return;
+    if (has_filters)
+        view_context.resetSettingsToDefaultValue({"additional_table_filters"});
+    if (has_custom_key)
+    {
+        view_context.setSetting("allow_experimental_parallel_reading_from_replicas", Field(0));
+        view_context.setSetting("parallel_replicas_custom_key", String{});
+    }
+}
+
 
 /** There are no limits on the maximum size of the result for the view.
   *  Since the result of the view is not the result of the entire query.
@@ -369,6 +410,9 @@ ContextPtr getViewContext(ContextPtr context, const StorageSnapshotPtr & storage
     view_settings[Setting::max_result_bytes] = 0;
     view_settings[Setting::extremes] = false;
     view_context->setSettings(view_settings);
+    /// The query of a table function such as `view` is a part of the query that calls it, not a stored definition.
+    if (view->getStorageID().database_name != ITableFunction::getDatabaseName())
+        dropInvokerFiltersIfBodyReadsWithStoredCredentials(*view_context, *storage_snapshot->metadata);
     view_context->setIsViewInnerQuery(true);
     return view_context;
 }
@@ -391,6 +435,7 @@ public:
         /// on its own, as for a child plan of `ReadFromMerge`: the outer plan cannot be distributed, because
         /// this step is not serializable, but the view's plan still can.
         optimization_settings.enable_parallel_replicas = false;
+        optimization_settings.hide_projection_reject_reasons = !show_plan;
         view_plan.applyDistributedPlanFallbackToLocal(optimization_settings);
         view_plan.optimize(optimization_settings);
     }
@@ -871,6 +916,20 @@ bool StorageView::isReadByDefiner(const StorageInMemoryMetadata & metadata, cons
     return runsAsDefiner(metadata, context) && !getEffectiveRowPolicyFilter(*this, context);
 }
 
+bool StorageView::isSealedOnlyForExplain(const StorageInMemoryMetadata & metadata, const ContextPtr & context) const
+{
+    if (!context->isExplain())
+        return false;
+
+    if (metadata.sql_security_type != SQLSecurityType::DEFINER && metadata.sql_security_type != SQLSecurityType::NONE)
+        return false;
+
+    if (isSealed(metadata, context) && !isReadByDefiner(metadata, context))
+        return false;
+
+    return !canSeeViewPlan(getStorageID(), metadata, context) && !canDisplaySecrets(context);
+}
+
 StoragePtr StorageView::tryGetUnderlyingDistributed(const StorageSnapshotPtr & snapshot, ContextPtr context) const
 {
     if (is_parameterized_view || isSealed(*snapshot->metadata, context))
@@ -907,7 +966,9 @@ void StorageView::readImpl(
 
     auto options = SelectQueryOptions(QueryProcessingStage::Complete, 0, false, query_info.settings_limit_offset_done);
 
-    const bool sealed = isSealed(*storage_snapshot->metadata, context) && !isReadByDefiner(*storage_snapshot->metadata, context);
+    const auto & metadata = *storage_snapshot->metadata;
+    const bool sealed = (isSealed(metadata, context) && !isReadByDefiner(metadata, context))
+        || isSealedOnlyForExplain(metadata, context);
     auto view_context = getViewContext(context, storage_snapshot, this, current_inner_query);
 
     /// `_table` and `_database` are the columns of the query of these names if it has them, and otherwise the names of the
@@ -999,7 +1060,7 @@ void StorageView::readImpl(
 
     if (sealed)
     {
-        const bool show_plan = canSeeViewPlan(getStorageID(), *storage_snapshot->metadata, context) || canDisplaySecrets(context);
+        const bool show_plan = canSeeViewPlan(getStorageID(), metadata, context) || canDisplaySecrets(context);
         const size_t max_threads = query_plan.getMaxThreads();
         const bool concurrency_control = query_plan.getConcurrencyControl();
 
@@ -1173,6 +1234,12 @@ Used for implementing views (for more information, see the `CREATE VIEW query`).
 )DOCS_MD",
         .syntax = "CREATE VIEW name AS SELECT ...",
         .related = {"MaterializedView"}});
+}
+
+bool StorageView::readsTableFunctionWithStoredCredentials(const StorageInMemoryMetadata & metadata)
+{
+    const auto & query = metadata.getSelectQuery().inner_query;
+    return query && readsTableFunctionWithSecrets(*query);
 }
 
 ContextPtr StorageView::getViewSubqueryContext(ContextPtr context, const StorageSnapshotPtr &storage_snapshot)

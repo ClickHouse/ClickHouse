@@ -46,7 +46,7 @@ void parseBlock(
     else
     {
         scratch.freqs.resize(docs_in_block);
-        const size_t freq_bytes = PFor::decodeBlocks<UInt32>(pos, docs_in_block, PFor::Delta::none, scratch.freqs.data(), end);
+        const size_t freq_bytes = PFor::decodeBlocks<UInt32>(pos, docs_in_block, PFor::DecodeMode::none, scratch.freqs.data(), end);
         if (freq_bytes == 0)
             throw Exception(ErrorCodes::CORRUPTED_DATA, "Corrupt text index positions: malformed frequency run");
         pos += freq_bytes;
@@ -64,7 +64,7 @@ void parseBlock(
     doc_offsets[docs_in_block] = total;
 
     scratch.values.resize(total);
-    const size_t consumed = PFor::decodeBlocks<UInt32>(pos, total, PFor::Delta::none, scratch.values.data(), end);
+    const size_t consumed = PFor::decodeBlocks<UInt32>(pos, total, PFor::DecodeMode::none, scratch.values.data(), end);
     if (consumed == 0 || pos + consumed != end)
         throw Exception(ErrorCodes::CORRUPTED_DATA,
             "Corrupt text index positions: malformed position lane ({} of {} payload bytes consumed)",

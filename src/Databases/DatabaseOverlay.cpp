@@ -653,6 +653,12 @@ namespace
 /// A missing source contributes no tables. An `Overlay` source is rejected, because it could form a cycle.
 DatabasePtr tryGetOverlaySource(const String & name)
 {
+    /// The database of temporary tables holds the temporary tables of all sessions, and everyone is granted
+    /// to see them (see `ContextAccess`), so it is never a source. It is refused when the database is created,
+    /// and a database that already has it as a source gets no tables from it.
+    if (name == DatabaseCatalog::TEMPORARY_DATABASE)
+        return nullptr;
+
     auto database = DatabaseCatalog::instance().tryGetDatabase(name);
     if (typeid_cast<const DatabaseOverlayReadOnly *>(database.get()))
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "An Overlay database cannot use another Overlay database {} as a source", backQuoteIfNeed(name));
@@ -796,7 +802,7 @@ void registerDatabaseOverlay(DatabaseFactory & factory)
         if (is_fresh_definition && !args.context->getSettingsRef()[Setting::enable_database_overlay])
             throw Exception(
                 ErrorCodes::SUPPORT_IS_DISABLED,
-                "`Overlay` is an experimental database engine. Enable the setting `enable_database_overlay` to use it");
+                "The `Overlay` database engine is disabled. Enable the setting `enable_database_overlay` to use it");
 
         Strings sources;
         for (auto & arg : args.engine_args)
@@ -814,6 +820,7 @@ void registerDatabaseOverlay(DatabaseFactory & factory)
                 /// `DatabaseCatalog::tryGetDatabase` does not accept an empty name.
                 if (source.empty())
                     throw Exception(ErrorCodes::BAD_ARGUMENTS, "Engine `Overlay` requires a non-empty source database name");
+                DatabaseCatalog::assertNotTemporaryDatabase(source);
                 if (!tryGetOverlaySource(source))
                     throw Exception(ErrorCodes::UNKNOWN_DATABASE, "Database {} doesn't exist", backQuoteIfNeed(source));
             }
@@ -824,16 +831,7 @@ void registerDatabaseOverlay(DatabaseFactory & factory)
 
     factory.registerDatabase("Overlay", create_fn, SecretArgumentsSpec{}, {.supports_arguments = true}, Documentation{
         .description = R"DOCS_MD(
-<ExperimentalBadge/>
-
 The `Overlay` database engine exposes the union of the tables of several existing databases.
-
-<Note>
-This database engine is experimental. To use it, set `enable_database_overlay` to 1 in your configuration files or by using the `SET` command:
-```sql
-SET enable_database_overlay=1
-```
-</Note>
 
 ## Creating a database {#creating-a-database}
 
@@ -860,7 +858,6 @@ A name is resolved in the first source database where the user can see a table w
         .examples = {{
             "Combining the tables of two databases",
             R"(
-SET enable_database_overlay = 1;
 CREATE DATABASE db1;
 CREATE DATABASE db2;
 CREATE TABLE db1.a (x UInt8) ENGINE = Memory;
