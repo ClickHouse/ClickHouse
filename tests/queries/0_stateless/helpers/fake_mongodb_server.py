@@ -356,6 +356,8 @@ COLLECTIONS = {
     "empty": ([], 100),
     # A number that no integer type can hold.
     "out_of_range": ([{"x": 1e300}], 100),
+    # A datetime with milliseconds, as a value and in an array.
+    "dates_ms": ([{"dt": DateTime(1704067200123), "a": [DateTime(1704067200123)]}], 100),
     # Three batches of 8 MB each. The documents share the string, so that the fixture takes no memory.
     "large_batches": ([{"x": i, "padding": PADDING} for i in range(24)], 8),
     # Numbers that only the wide integer types can hold.
