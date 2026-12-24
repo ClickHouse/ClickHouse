@@ -1,0 +1,121 @@
+---
+title: 'Как создать пользователя или роль только для чтения?'
+sidebarTitle: 'Создание пользователя или роли только для чтения'
+slug: /resources/support-center/knowledge-base/security/create-read-only-user
+description: 'Создайте роль, у которой есть только привилегии SELECT, и назначьте её пользователю. При необходимости добавьте настройку readonly, чтобы операции записи отклонялись независимо от того, какие привилегии будут выданы позже.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Security and Authentication', 'Settings']
+keywords: ['пользователь только для чтения', 'readonly', 'GRANT SELECT', 'роль', 'управление доступом']
+---
+
+Пользователь может выполнять только те действия, на которые ему выданы привилегии, поэтому пользователь только для чтения — это пользователь, у которого есть единственная привилегия `SELECT`. Создайте роль с привилегией `SELECT` на данные, которые разрешено читать, и назначьте эту роль пользователю. Если операции записи должны отклоняться независимо от того, какие привилегии пользователь получит в дальнейшем, дополнительно задайте для пользователя настройку `readonly`.
+
+## Создание роли и пользователя с доступом только для чтения {#create-a-read-only-role-and-user}
+
+В примере используется следующая таблица:
+
+```sql
+CREATE DATABASE db1;
+
+CREATE TABLE db1.table_a
+(
+    id UInt32,
+    name String
+)
+ENGINE = MergeTree
+ORDER BY id;
+
+INSERT INTO db1.table_a VALUES (1, 'one'), (2, 'two');
+```
+
+Создайте роль, выдайте ей привилегию `SELECT` и назначьте эту роль новому пользователю:
+
+```sql
+CREATE ROLE read_only;
+GRANT SELECT ON db1.* TO read_only;
+
+CREATE USER reader IDENTIFIED WITH sha256_password BY '<password>';
+GRANT read_only TO reader;
+```
+
+Подключившись как `reader`, вы можете выполнять запросы к таблицам `db1`:
+
+```sql
+SELECT * FROM db1.table_a ORDER BY id;
+```
+
+```text
+   ┌─id─┬─name─┐
+1. │  1 │ one  │
+2. │  2 │ two  │
+   └────┴──────┘
+```
+
+Операторы, для выполнения которых требуется любая другая привилегия, отклоняются. Это касается `INSERT`, `ALTER`, `CREATE`, `DROP`, `TRUNCATE`, а также обращений к таблицам за пределами `db1`:
+
+```sql
+INSERT INTO db1.table_a VALUES (3, 'three');
+```
+
+```text
+Code: 497. DB::Exception: reader: Not enough privileges. To execute this query, it's necessary to have the grant INSERT(id, name) ON db1.table_a. (ACCESS_DENIED)
+```
+
+## Выбор области действия grant {#choose-the-scope-of-the-grant}
+
+| Предложение `ON` | Что может читать роль                                                               |
+| ---------------- | ----------------------------------------------------------------------------------- |
+| `ON db1.table_a` | Одну таблицу                                                                        |
+| `ON db1.*`       | Все таблицы базы данных `db1`, включая таблицы, созданные позже                     |
+| `ON *.*`         | Все таблицы всех баз данных                                                         |
+| `ON *`           | Все таблицы текущей базы данных того сеанса, в котором выполняется оператор `GRANT` |
+
+`ON *` не означает «все базы данных», а `ON default.*` охватывает только базу данных с именем `default`. Чтобы роль могла читать несколько баз данных, повторите grant для каждой из них или используйте `*.*`. Учтите, что `*.*` включает и базу данных `system`, в которой есть такие таблицы, как `system.query_log`, содержащая запросы всех пользователей.
+
+Отдельный grant `SHOW` пользователю не нужен: пользователь с правом `SELECT` на таблицу видит эту таблицу и её базу данных в `SHOW TABLES` и `SHOW DATABASES`.
+
+## Добавление настройки `readonly` {#add-the-readonly-setting}
+
+Настройка [`readonly`](/ru/concepts/features/configuration/settings/permissions-for-queries#readonly) разрешает в сеансе только запросы на чтение, независимо от того, какие привилегии есть у пользователя:
+
+```sql
+ALTER USER reader SETTINGS readonly = 1;
+```
+
+| Значение | Действие                                                                             |
+| -------- | ------------------------------------------------------------------------------------ |
+| `0`      | Без ограничений (по умолчанию)                                                       |
+| `1`      | Разрешены только запросы на чтение, изменять настройки нельзя                        |
+| `2`      | Разрешены только запросы на чтение, настройки можно изменять, кроме самой `readonly` |
+
+Если `readonly` имеет значение `1` или `2`, запись отклоняется, даже если у пользователя есть соответствующая привилегия:
+
+```text
+Code: 164. DB::Exception: reader: Cannot execute query in readonly mode. (READONLY)
+```
+
+При `readonly = 1` оператор вида `SET max_threads = 2` или запрос с секцией `SETTINGS` завершается ошибкой `Cannot modify 'max_threads' setting in readonly mode`. Поэтому клиентам и инструментам, которые передают настройки вместе с запросами, нужен `readonly = 2` либо `readonly = 1` в сочетании с [ограничением](/ru/concepts/features/configuration/settings/constraints-on-settings), разрешающим изменять те настройки, которые они меняют:
+
+```sql
+ALTER USER reader SETTINGS readonly = 1, max_execution_time CHANGEABLE_IN_READONLY;
+```
+
+Используйте эту настройку вместе с ролью, а не вместо неё. Сама по себе `readonly` не предоставляет никаких привилегий, а в [справочнике](/ru/concepts/features/configuration/settings/permissions-for-queries#readonly) перечислены операторы, которые она не ограничивает.
+
+Настройку также можно привязать к роли (`ALTER ROLE read_only SETTINGS readonly = 1`). Настройки роли применяются при входе пользователя в систему, если эта роль входит в число его ролей по умолчанию.
+
+<Note>
+  Для изменения настроек сеанса с помощью `SET` привилегия не требуется. Привилегия `ALTER SETTINGS` здесь ни при чём: она разрешает `ALTER TABLE ... MODIFY SETTING` и не должна входить в роль только для чтения.
+</Note>
+
+## ClickHouse Cloud {#clickhouse-cloud}
+
+В ClickHouse Cloud пользователи базы данных и роли создаются теми же операторами; требования к паролю см. в разделе [Управление пользователями базы данных](/ru/products/cloud/guides/security/cloud-access-management/manage-database-users). Сотрудникам, работающим в консоли SQL, вместо создания пользователя базы данных назначьте роль [SQL console read only](/ru/products/cloud/reference/security/console-roles#sql-console-roles).
+
+## Связанная документация {#related-documentation}
+
+* [`GRANT`](/ru/reference/statements/grant)
+* [`CREATE USER`](/ru/reference/statements/create/user) и [`CREATE ROLE`](/ru/reference/statements/create/role)
+* [Разрешения для запросов](/ru/concepts/features/configuration/settings/permissions-for-queries)
+* [Управление доступом и учётными записями](/ru/concepts/features/security/access-rights)

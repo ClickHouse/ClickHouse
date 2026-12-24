@@ -1,0 +1,70 @@
+---
+title: 'Replicación cross-region'
+sidebarTitle: 'Replicación cross-region'
+slug: /cloud/features/cross-region-replication
+description: 'Replique de forma síncrona un servicio de ClickHouse Cloud en una segunda región de AWS para que pueda realizar una conmutación por error en cuestión de minutos si su región primaria deja de estar disponible'
+keywords: ['replicación cross-region', 'recuperación ante desastres', 'conmutación por error', 'conmutación por recuperación', 'RTO', 'RPO', 'alta disponibilidad', 'multirregión']
+doc_type: 'reference'
+---
+
+import { PrivatePreviewBadge } from "/snippets/es/components/PrivatePreviewBadge/PrivatePreviewBadge.jsx";
+
+<PrivatePreviewBadge />
+
+La replicación cross-region mantiene una segunda copia de los datos de un servicio de ClickHouse Cloud en otra región de AWS y realiza las escrituras en ambas copias de forma síncrona, de modo que el servicio pueda conmutar por error a esa región en cuestión de minutos si su región primaria deja de estar disponible.
+
+<Note>
+  La replicación cross-region está disponible en vista previa privada en AWS.  Para solicitar acceso, [únase a la lista de espera](https://clickhouse.com/cloud/cross-region-waitlist) e indíquenos qué regiones necesita.
+</Note>
+
+## ¿Cuándo debería usarla? {#when-should-you-use-it}
+
+Un servicio estándar de ClickHouse Cloud se ejecuta en una sola región.  Si esa región deja de funcionar, el servicio no estará disponible hasta que la región se recupere o hasta que restaure, en un nuevo servicio en otra región, una [copia de seguridad](/es/products/cloud/features/backups/overview) que se haya [exportado a esa región](/es/products/cloud/guides/backups/bring-your-own-backup/export-backups-to-own-cloud-account).  En ese caso, el punto de recuperación es la copia de seguridad más reciente (con una antigüedad de hasta 24 horas con la política predeterminada, o de 6 horas con [copias de seguridad configurables](/es/products/cloud/guides/backups/configurable-backups)), y el tiempo de recuperación aumenta con el volumen de datos que hay que restaurar: puede llegar a varias horas en los servicios más grandes. En [Resiliencia de los datos](/es/products/cloud/reference/data-resiliency) se describe este proceso en detalle.
+
+La replicación cross-region está pensada para empresas que necesitan las máximas garantías de disponibilidad: normalmente, un objetivo de tiempo de recuperación (RTO) y un objetivo de punto de recuperación (RPO) inferiores a una hora, algo que no se puede lograr con copias de seguridad y restauración.  Como los datos ya están en la región secundaria, no hay nada que restaurar.  El tiempo de recuperación se reduce a aprovisionar capacidad de cómputo en esa región (cuestión de minutos), y el punto de recuperación es la última parte escrita en el almacenamiento de objetos.
+
+Si sus objetivos de recuperación se miden en horas, las copias de seguridad son suficientes y evitan los [compromisos](#trade-offs) que conlleva una segunda región.
+
+## Cómo funciona {#how-it-works}
+
+Un servicio cross-region funciona en modo activo-pasivo. La región primaria está activa y atiende todas las lecturas y escrituras, mientras que la región secundaria conserva una copia completa de los datos y toma el relevo tras una conmutación por error.  Ambas regiones se eligen al crear el servicio y deben estar en el mismo continente (por ejemplo, `us-east-1` y `us-west-2`).
+
+<div className="ch-image-lg ch-image-background-black">
+  <Frame>
+    ![Replicación cross-region durante el funcionamiento normal: las réplicas de la región primaria escriben cada parte en el almacenamiento de objetos de ambas regiones, y un único cluster de Keeper abarca tres regiones](/images/cloud/features/infrastructure/cross-region-replication-1.png)
+  </Frame>
+</div>
+
+*Fig. 1 - Replicación cross-region durante el funcionamiento normal*
+
+La replicación es síncrona y opera a nivel de partes de datos.  Cada operación sobre una parte (creación, fusiones y eliminación) se aplica al almacenamiento de objetos en ambas regiones, y una inserción solo se confirma cuando su parte se ha escrito en las dos.
+
+Los metadatos se coordinan mediante un único cluster de [ClickHouse Keeper](/es/guides/oss/deployment-and-scaling/keeper/index) distribuido entre varias regiones, con dos nodos en la región primaria, dos en la secundaria y uno en una tercera región. La tercera región no almacena datos de tablas ni ejecuta capacidad de cómputo: su nodo de Keeper sirve para que el cluster mantenga el quorum si se pierde cualquiera de las regiones.
+
+La capacidad de cómputo se ejecuta únicamente en la región activa. Mientras está pasiva, la región secundaria no tiene réplicas (por lo que no puede atender consultas, ni siquiera las de solo lectura).  Las fusiones se ejecutan en la región primaria, y las partes fusionadas se escriben en ambas regiones como cualquier otra parte.
+
+## Conmutación por error y conmutación por recuperación {#failover-and-failback}
+
+La conmutación por error es manual (es decir, ClickHouse Cloud no la realiza por sí solo en ningún servicio).  Cuando la inicia, ClickHouse Cloud deja de escribir en la región primaria, elimina del cluster los nodos de Keeper de la región primaria, transfiere el liderazgo de Keeper a la región secundaria e inicia réplicas en ella.
+
+<div className="ch-image-lg ch-image-background-black">
+  <Frame>
+    ![El mismo servicio después de una conmutación por error: las réplicas se ejecutan en la región secundaria, los workloads se conectan al endpoint secundario y la región primaria no está disponible](/images/cloud/features/infrastructure/cross-region-replication-2.png)
+  </Frame>
+</div>
+
+*Fig. 2 - El mismo servicio después de una conmutación por error a la región secundaria*
+
+Cada región tiene su propio endpoint, por lo que, una vez completada la conmutación por error, debe apuntar sus aplicaciones al endpoint de la región secundaria.  Cuando la región primaria vuelva a estar operativa, puede realizar la conmutación por recuperación del servicio en ella del mismo modo.
+
+## Compromisos {#trade-offs}
+
+Un servicio cross-region cuesta más de operar que uno de una sola región, y sus inserciones son más lentas:
+
+| Compromiso              | Impacto                                   | Motivo                                                                  |
+| ----------------------- | ----------------------------------------- | ----------------------------------------------------------------------- |
+| Almacenamiento          | Costo de almacenamiento 2x                | Se conserva una copia completa de los datos en cada región              |
+| Tráfico de red saliente | Mayor costo de tráfico de red saliente    | Cada parte se transfiere a la región secundaria                         |
+| Latencia de inserción   | Las inserciones tardan más en confirmarse | Cada inserción espera a que su parte se escriba en la región secundaria |
+
+Las fusiones reescriben los datos en segundo plano y cada parte fusionada también se transfiere, por lo que la salida es un múltiplo del volumen que usted inserta.  La penalización en la latencia de inserción depende de la distancia entre ambas regiones y de la forma de su workload de inserción.

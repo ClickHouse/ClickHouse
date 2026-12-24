@@ -8,6 +8,11 @@
 #include <Storages/MergeTree/RequestResponse.h>
 #include <Processors/Chunk.h>
 #include <Interpreters/SetSpillable.h>
+#include <Interpreters/Cache/IQueryConditionCacheSink.h>
+
+#include <mutex>
+#include <unordered_set>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 
 namespace DB
 {
@@ -44,7 +49,8 @@ public:
         CoordinationMode mode,
         RangesInDataPartsDescription description,
         size_t mark_segment_size,
-        size_t min_marks_per_request) const;
+        size_t min_marks_per_request,
+        bool wants_analyzed_ranges) const;
 
     std::optional<ParallelReadResponse> sendReadRequest(CoordinationMode mode, size_t min_marks_per_request) const;
 
@@ -72,7 +78,7 @@ struct SkipIndexReadInput
     size_t part_starting_offset_in_query = 0;
 };
 using RangesByIndex = std::unordered_map<size_t, SkipIndexReadInput>;
-using ProjectionRangesByIndex = std::unordered_map<size_t, RangesInDataParts>;
+using ProjectionRangesByIndex = UnorderedMapWithMemoryTracking<size_t, RangesInDataParts>;
 class MergeTreeIndexReadResultPool;
 using MergeTreeIndexReadResultPoolPtr = std::shared_ptr<MergeTreeIndexReadResultPool>;
 
@@ -88,7 +94,41 @@ using PartRemainingMarks = std::unordered_map<size_t, MutableAtomicSizeT>;
 struct MergeTreeIndexBuildContext
 {
     /// For each part, stores all ranges need to be read.
-    const RangesByIndex read_ranges;
+    RangesByIndex read_ranges;
+
+    /// Set on a parallel replicas follower that skipped its own index analysis and has a read-time skip-index reader
+    /// (`use_skip_indexes_on_data_read`, the join runtime filter or the top-K primary key pruning): the reader would
+    /// evaluate over `read_ranges`, which are whole parts until `addAnalyzedReadRanges` replaces them with the ranges
+    /// analyzed on the initiator.
+    bool needs_analyzed_ranges = false;
+
+    /// Set on a read by parallel replicas: a task evaluates the skip indexes over its own ranges instead
+    /// of waiting for one thread to evaluate them over the whole part. The coordinator hands all threads of a replica
+    /// pieces of the same part, so a build per part would run the evaluation of the parts one after another. Only for
+    /// plain skip indexes and no projection index. With an index whose granule spans several marks, only in parts whose
+    /// tasks have at least `min_marks_to_evaluate_skip_indexes_per_task` marks (see `PartEvaluatedPerTask`): in a smaller
+    /// task most of the granules it reads would be read by other tasks too.
+    bool evaluate_skip_indexes_per_task = false;
+    size_t min_marks_to_evaluate_skip_indexes_per_task = 0;
+
+    /// With `min_marks_to_evaluate_skip_indexes_per_task`, for each part: whether its tasks evaluate the indexes
+    /// themselves. Otherwise the result of the part is built once, over the whole part, and every task of the part takes
+    /// it. All tasks of a part but the last ones are about the same size, so the first task of the part decides: a
+    /// decision per task would make the last ones build the result of the part in one thread, while the others wait.
+    /// A read in order starts every part with smaller tasks, so its pool decides before the read when its later tasks
+    /// are large enough (`setPartsEvaluatedPerTask`). A smaller task of a part evaluated per task evaluates its own
+    /// ranges.
+    struct PartEvaluatedPerTask
+    {
+        std::once_flag decided;
+        bool per_task = false;
+    };
+    /// By `part_index_in_query`: one entry per part of `read_ranges`, made before the read starts, so that the tasks look
+    /// up their part without locking the map.
+    UnorderedMapWithMemoryTracking<size_t, std::unique_ptr<PartEvaluatedPerTask>> parts_evaluated_per_task;
+
+    /// Parts whose `read_ranges` were replaced by `addAnalyzedReadRanges`.
+    std::unordered_set<size_t> parts_with_analyzed_ranges;
 
     /// For each part, stores a set of read ranges grouped by projection.
     const ProjectionRangesByIndex projection_read_ranges;
@@ -106,7 +146,16 @@ struct MergeTreeIndexBuildContext
         MergeTreeIndexReadResultPoolPtr index_reader_pool_,
         PartRemainingMarks part_remaining_marks_);
 
-    MergeTreeIndexReadResultPtr getPreparedIndexReadResult(const MergeTreeReadTask & task) const;
+    [[nodiscard]] MergeTreeIndexReadResultPtr getPreparedIndexReadResult(const MergeTreeReadTask & task) const;
+
+    /// Decides before the read that the tasks of `parts` evaluate the indexes over their own ranges, for the parts in
+    /// `parts_evaluated_per_task` no task has decided for yet.
+    void setPartsEvaluatedPerTask(const RangesInDataParts & parts);
+
+    /// Replaces the whole-part ranges the skip indexes of a part are evaluated over with the analyzed ones. Later calls
+    /// for the same part extend them: an in-order read splits a part between streams that share this context, and each
+    /// stream receives only its own ranges. Must be called before the first read task exists.
+    void addAnalyzedReadRanges(size_t part_index, const MarkRanges & ranges);
 };
 
 using MergeTreeIndexBuildContextPtr = std::shared_ptr<MergeTreeIndexBuildContext>;
@@ -127,8 +176,7 @@ public:
         const ExpressionActionsSettings & actions_settings_,
         const MergeTreeReaderSettings & reader_settings_,
         MergeTreeIndexBuildContextPtr merge_tree_index_build_context_ = {},
-        LazyMaterializingRowsPtr lazy_materializing_rows_ = {},
-        const ColumnsDescription * columns_ = nullptr);
+        LazyMaterializingRowsPtr lazy_materializing_rows_ = {});
 
     String getName() const;
     std::span<ISpillable * const> getSpillables() const { return set_spillables.get(); }
@@ -159,8 +207,7 @@ public:
         const ExpressionActionsSettings & actions_settings,
         bool enable_multiple_prewhere_read_steps,
         bool force_short_circuit_execution,
-        bool read_ahead_prewhere_columns,
-        const ColumnsDescription * columns = nullptr);
+        bool read_ahead_prewhere_columns);
 
     void addPartLevelToChunk(bool add_part_level_) { add_part_level = add_part_level_; }
 
@@ -170,6 +217,17 @@ public:
     void setVirtualRowConversions(ExpressionActionsPtr virtual_row_conversions_, Block pk_block_header_, bool read_in_reverse_order_);
 
     void onFinish() const;
+
+    /// Records the query condition cache entries of borrowed parts, which have no storage, into `sink` keyed by
+    /// `table_uuid`, and the granules PREWHERE filters out under `prewhere_condition` (none if empty). A stateless
+    /// worker sends them to the coordinator, which computed `prewhere_condition`.
+    void setQueryConditionCacheSink(
+        QueryConditionCacheSinkPtr sink, const UUID & table_uuid, std::optional<std::pair<UInt64, String>> prewhere_condition);
+
+    /// The key under which the granules PREWHERE filters out entirely are recorded in the query condition cache,
+    /// without the key of a runtime-filtered PREWHERE (`MergeTreeReaderSettings::query_condition_cache_key_for_runtime_filtered_prewhere`).
+    static std::optional<std::pair<UInt64, String>> getPrewhereConditionForQueryConditionCache(
+        const PrewhereInfoPtr & prewhere_info, const MergeTreeReaderSettings & reader_settings);
 
 private:
     friend class SingleProjectionIndexReader;
@@ -200,6 +258,9 @@ private:
     /// applies; then PREWHERE results are not cached.
     std::optional<std::pair<UInt64, String>> prewhere_condition_for_query_condition_cache;
 
+    /// The key above is the WHERE key of a runtime-filtered PREWHERE: record only the granules its query conjuncts empty.
+    bool prewhere_query_condition_cache_records_dropped_marks = false;
+
     /// Current task to read from.
     MergeTreeReadTaskPtr task;
     /// A result of getHeader(). A chunk which this header is returned from read().
@@ -217,6 +278,13 @@ private:
 
     StorageID storage_id = StorageID::createEmpty();
     size_t prewhere_step_offset = 0;
+
+    /// Null for the global query condition cache. See `setQueryConditionCacheSink`.
+    QueryConditionCacheSinkPtr query_condition_cache_sink;
+    UUID query_condition_cache_table_uuid = UUIDHelpers::Nil;
+
+    /// The table UUID that keys the query condition cache entries of a part; `Nil` when they are not recorded.
+    UUID getQueryConditionCacheTableUUID(const IMergeTreeDataPartInfoForReader & data_part_info) const;
 
     void logPredicateStatistics() const;
 
