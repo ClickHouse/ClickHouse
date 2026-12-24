@@ -73,7 +73,7 @@ plan with its `DelayedCreatingSets` placeholder as an ordinary step, and the
 set-building subqueries are planned separately, distributed like any other query.
 
 The feature fails closed. `make_distributed_plan` first rejects plan shapes the
-distributed pipeline cannot execute correctly (`WITH TOTALS`, `ROLLUP`, `CUBE`, extremes,
+distributed pipeline cannot execute correctly (`WITH TOTALS`, extremes,
 `PASTE JOIN`) and distributed reads a worker cannot reproduce (pinned block-number
 boundaries, `_part_index` / `_part_starting_offset`). When Cascades is active, a second
 pre-check rejects reads that cannot be cloned, `LOCAL` joins, non-full sorts, and
@@ -176,23 +176,36 @@ creates a `GatherExchange` that collects data from 4 nodes to 1.
 
 Enforcers are **self-referential**: a `GatherExchange` in Group G has its input pointing
 back to Group G itself, but with relaxed required properties (the input asks for
-`{4 nodes}` while the output provides `{1 node}`). Left unchecked this can form a real
-cycle, because a relaxed requirement acts as a wildcard: an empty required sort is
-satisfied by any sorted expression, and empty required distribution columns are satisfied
-by any keyed expression — including the enforcer itself or a sibling enforcer.
+`{4 nodes}` while the output provides `{1 node}`). A relaxed requirement is satisfied by
+more expressions than the ones it is meant for: an empty required sort is satisfied by any
+sorted expression, and empty required distribution columns are satisfied by any keyed
+expression, including the enforcer itself or a sibling enforcer.
 
-Two invariants keep enforcer self-reference acyclic:
+Two rules prevent a cycle in a plan:
 
-- Every enforcer expression carries an **enforcer axis** (`Sorting` or `Distribution`).
-  When resolving a self-referential enforcer input, an enforcer candidate that satisfies a
-  wildcard axis only by over-providing on it is not eligible (a sorted enforcer cannot
-  fill an empty-sort slot; a keyed exchange cannot fill an empty-columns slot). Productive
-  compositions stay eligible: `Sort` feeding a sorted `GatherExchange`, a `GatherExchange`
-  feeding a `Sort` or a `BroadcastExchange`.
-- Plan extraction (`buildBestPlan`) tracks the single-input expressions on the current
-  chain and resolves each input through the same eligibility rule, scanning the group's
-  costed physical expressions as a fallback when the best-implementation cache holds only
-  expressions already on the chain.
+- **An enforcer answers only the required properties that it was made for.** An enforcer adds
+  an operator to get some properties. It satisfies weaker required properties too, but the plan
+  below it is the answer to those. Each enforcer expression records the required properties that
+  enforcer rules made it for (`GroupExpression::enforced_for`), and the group selects it only
+  for these, or for required properties equal to its own properties
+  (`GroupExpression::answers`). The second case is an enforcer that was made as a step towards
+  other required properties, for example a gather below a sort. So a sort is not an answer to
+  its own unsorted input, and a keyed exchange is not an answer to its own input without
+  columns. Other expressions answer all required properties that their properties satisfy.
+- **Plan extraction excludes the expressions of the chain that it builds.** Enforcers of one
+  group can still lead to each other through different required properties: a gather takes
+  `{4 nodes}`, a scatter takes `{1 node}`. With the default costs such a pair is not cheaper
+  than the plan below it, because each exchange adds to the cost. This is not a guarantee: a
+  cost configuration can make an exchange free, and a very large cost can absorb a small
+  addition. So `buildBestPlan` tracks the single-input expressions on the current chain and
+  does not select them again. If no other answer is left, it throws an exception; it does not
+  go back to select another expression higher in the chain.
+
+The first rule does not depend on costs. The second one makes plan extraction end, with a plan
+or with an exception. A plan exists because an enforcer never removes another implementation
+from the best implementations (see the `best_implementations` section), so the implementation
+that a chain of enforcers starts from stays available. Costing does not exclude a chain: an
+enforcer is priced on the best answer to its input, which cannot be the enforcer itself.
 
 ### Two-Phase Aggregation
 
@@ -207,6 +220,70 @@ cost. Given `GROUP BY n_name` with 25 distinct values:
 
 The optimizer creates all three as alternatives and compares their costs. Two-phase
 wins when the GROUP BY has few distinct values (high aggregation factor).
+
+### Distinct Aggregation Split
+
+`count(DISTINCT x)` without `GROUP BY` is `uniqExact(x)` by default. Its two-phase plan sends
+the hash set of the distinct values of every node as one row to one node, which merges them.
+With many distinct values this serial path takes longer than the scan.
+
+With `cascades_distinct_aggregation_split`, `DistinctAggregationSplit` adds another way to
+compute the aggregation to its group:
+
+```
+Aggregating(no keys, uniqExact(x))   =>   Aggregating(no keys, count(x))
+                                            Aggregating(keys: x)
+```
+
+The aggregation by `x` also computes a state of each other aggregate of the step for each
+value of `x`, and the step above it merges these states:
+
+```
+Aggregating(no keys, uniqExact(x), sum(y))   =>   Aggregating(no keys, count(x), sumMerge(s))
+                                                    Aggregating(keys: x, sumState(y) AS s)
+```
+
+The usual rules plan the two aggregations, as for a query written as a count over
+`GROUP BY x`: usually a partial aggregation by `x`, a shuffle of the distinct values, a merge
+and a count on every node, and a sum of the counts on one node. The plans of the original
+aggregation stay in the group, and the costs select.
+
+- **Types**: the rule applies where `uniqExact` keeps the value itself: integers, `Date`,
+  `Date32`, `DateTime`, enums, `UUID`, `IPv4`, also in `Nullable` and `LowCardinality`. For
+  strings and decimals `uniqExact` keeps a 128-bit hash. Floats are excluded: an aggregation
+  in the order of its key takes `0.` and `-0.` as one value.
+- **NULL**: the count is `count(x)` for a `Nullable` argument, so the NULL group is not counted.
+  The states of the NULL group are merged as those of all other groups.
+- **Other aggregates**: `count`, `sum`, `min`, `max` and `avg`, also with `-If`. The merge of
+  their states is the state of all the rows, however the rows are grouped. The state must have
+  a fixed size and own no other memory (so not the `min` of a `String`), because the estimate
+  of the row width takes this size for a column of states. A sum or an `avg` of floats depends
+  on the order of the additions, and a `min` or `max` of floats can give the other of `0.` and
+  `-0.`: these results can differ, as between any two plans.
+- **`max_rows_to_group_by`**: the rule does not apply, because the limit would apply to the
+  distinct values.
+- **Estimates**: to compare the plans, the costs count the distinct values that the
+  `uniqExact` states of an aggregation without keys hold (bytes from
+  `IAggregateFunction::getStateBytesPerDistinctInput`):
+  - The aggregation puts them into hash sets. Its cost function estimates them from the
+    statistics of its input and prices them as hash table entries.
+  - A non-final aggregation emits the states in one row. The size of a state with its values
+    is the size of its column in the statistics (`ColumnStats::avg_bytes`, from
+    `estimateAggregateStateBytes`), so the row width has the bytes of the values, and an
+    exchange prices them as the bytes of the row. The exchange and the merge above also price
+    each value as a row: `estimateDistinctValuesInStates` converts the sizes of the state
+    columns to the count of the values. The size follows the column as each column statistic
+    does: a step that passes the column keeps it, a step that drops or finalizes the column
+    (`finalizeAggregation`, `ROLLUP`, `CUBE`) does not, and `UNION ALL` takes the average of
+    its inputs by rows. A state column of a table has its size from the parts, so an exchange
+    of its rows prices the values in the same way.
+  - A single `uniqExact` in a final aggregation has no such price. With radix partitioning
+    (on by default, and the cost model takes it as on) it keeps the values in a small set for
+    each bucket and merges nothing, and in the order of its argument it needs no set. Both take
+    much less time for each value.
+
+  These estimates do not depend on the setting: they also apply to the plans of an aggregation
+  that the rule does not change.
 
 ## Architecture Details
 
@@ -247,8 +324,8 @@ Each rule carries a static **promise** (a priority). The rules applicable to an
 expression are sorted by promise and pushed on the LIFO stack, so the highest-promise
 rule runs first. Promise does not change which plans are considered — every applicable
 rule is eventually applied — but it orders their generation, which breaks ties among
-equal-cost alternatives (the first-found best is kept and a later equal-cost candidate is
-pruned). Enforcer rules are scheduled by the Stage-3 fixed-point loop, so their promise
+equal-cost alternatives (the first-found best is kept and a later equal-cost candidate
+does not replace it). Enforcer rules are scheduled by the Stage-3 fixed-point loop, so their promise
 is not consulted.
 
 **Key files**: `Task.h/cpp`, `Optimizer.h/cpp`, `CascadesParams.h/cpp`, `OptimizerContext.h`
@@ -324,16 +401,35 @@ tree one group per step:
   operator from the global top-N — it may be implemented per node, and the split is
   not applied to it again.
 
+### Bucket Order of Aggregation States
+
+With `distributed_aggregation_memory_efficient`, the merge on one node reads the buckets of
+two-level states in ascending order from each input stream. The merge of a two-phase
+aggregation requires this from its input as a property,
+`ExpressionProperties::aggregation_buckets_in_order`:
+
+- The partial aggregation has an implementation that delivers it: each node sends its result
+  from one stream, in bucket order. It is added only for this requirement.
+- A gather keeps it, because its receiver keeps the stream of every sender apart.
+- The merge per bucket over shuffled states does not require it, so its partial aggregation
+  sends its result from all streams.
+
+A non-final aggregation that the query plan has with a promise of bucket order (a shard of a
+distributed query) made the promise to the merge of the initiator, which reads the whole
+shard as one stream. That merge has no requirement in the memo: it relies on the promise.
+Such a step runs on one node, or as a two-phase aggregation whose merge restores the order.
+
 ### Cost Model
 
 Three-component cost with `work`, `network`, and `sequential` dimensions,
 combined via configurable weights:
 
 ```
-total_cost = work * work_weight + network * network_weight + sequential * sequential_weight
+total_cost = work * work_weight + network * network_weight + sequential * sequential_weight * row_cost
 ```
 
-- `work`: rows or bytes processed, divided by parallelism (I/O + CPU combined)
+- `work`: rows or bytes processed, divided by parallelism (I/O + CPU combined). The unit is one
+  scanned byte: the row counts of hash tables and sorts are multiplied by `row_cost`
 - `network`: bytes transferred between nodes
 - `sequential`: single-threaded phases (gather/scatter funnels, merge cursors)
 
@@ -350,7 +446,9 @@ while work spreads over all of them, so one serial row costs about `threads` wor
 rows (Brent's law).
 
 In addition, every exchange adds a fixed `exchange_fixed_overhead` to `sequential`
-(connection setup and metadata), which keeps a plan over a small input local. A
+(connection setup and metadata), and `task_start_overhead` for each task of its larger
+side. This keeps a plan over a small input local, and a plan for more nodes has a larger
+fixed cost. A
 partial top-N is charged for scanning its whole input while its sorted gather carries
 up to `limit * node_count` rows.
 
@@ -359,12 +457,14 @@ key keeps (from the index analysis) times the row width, with the output estimat
 a lower bound (stat hints mark tiny stand-in tables whose physical selection says
 nothing about the pretended size). A filter off the sorting key prunes no granules,
 so the scan can exceed the output estimate by orders of magnitude; without this a
-replicated read of such a table would look almost free.
+replicated read of such a table would look almost free. The bytes of the columns that a
+read scans only for its filter are added with the weight `filter_column_read_weight`.
 
 The whole cost configuration is overridable at query time via one JSON parameter —
 the three weights, the per-exchange overhead, and the calibration constants
 (`expression_cost_per_row`, `hash_table_build_factor`, `unknown_leaf_cost`,
-`funnel_sequential_cost_per_row`, `merge_sequential_cost_per_row`):
+`funnel_sequential_cost_per_row`, `merge_sequential_cost_per_row`, `row_cost`,
+`task_start_overhead`, `filter_column_read_weight`):
 ```sql
 SET param__internal_cascades_cost_config = '{"work_weight":1,"network_weight":1,"sequential_weight":32}';
 ```
@@ -416,17 +516,23 @@ logs of one `EXPLAIN` run.
 Best implementations per group are stored in an
 `unordered_map<UInt64, vector<GroupExpressionPtr>>` keyed by distribution shape
 `(node_count, is_replicated)`. This gives O(1) bucket lookup followed by a linear scan
-of the non-dominated alternatives for that distribution shape.
+of the entries for that distribution shape.
 
 An expression whose input has no implementation for its required properties is never
-recorded (see `ExpressionCost::buildable`), so plan extraction cannot walk into a
-missing subtree.
+recorded (see `ExpressionCost::buildable`): each recorded expression had an implementation
+for each input when it got its cost.
 
-A Pareto frontier is maintained: when a new implementation is added, dominated entries
-(same or broader properties at higher cost) are removed. One exception protects plan
-extraction: an enforcer never suppresses or evicts a non-enforcer implementation with
-strictly weaker properties, so the acyclic base alternative stays reachable even when a
-cheaper enforcer covers its requirement.
+Among the expressions that are not enforcers a Pareto frontier is maintained: when a new
+implementation is added, dominated entries (same or broader properties at higher cost) are
+removed. Such an expression also removes a dominated enforcer. An enforcer does not suppress
+or evict another entry, because it answers only the required properties that it was made for,
+and the other entry can be the only answer to different ones or the only one that is not on
+the chain that plan extraction builds. So all costed enforcers that no other expression
+dominates stay in the list, and the list is longer than a frontier of all expressions would
+be. The number of optimizer tasks does not depend on it.
+
+Every buildable expression keeps its cost, also when a cheaper implementation keeps it out of
+the list.
 
 ### Rules
 
@@ -438,6 +544,9 @@ The lists below use class names; `getName` log names may omit the `Implementatio
   never `ASOF` or `INNER ANY`, and never `ANY` under `join_any_take_last_row` (the
   kept row comes from the hash-table build side, so a swap changes the result)
 - `TwoStageAggregationTransformation` — splits aggregation into partial + merge
+- `DistinctAggregationSplit` — adds a count over an aggregation by the argument as an
+  alternative to a `uniqExact` without `GROUP BY` (see "Distinct Aggregation Split"), gated by
+  `cascades_distinct_aggregation_split`
 - `TwoStageTopN` — splits a top-N sort into a per-node bounded sort, a sorted-merge
   gather, and a coordinator limit
 
@@ -478,6 +587,8 @@ The lists below use class names; `getName` log names may omit the `Implementatio
   `DistinctStep`), translating distribution
   and sort columns through the step's `ActionsDAG` and creating sorted passthrough
   variants; expressions with per-block or non-deterministic functions stay single-node
+- `UnionImplementation` — a `UnionStep` on one node, or on every node when the union comes
+  from the query (`isNarrowingAllowed`) and its inputs have no requirements of their own
 
 **Enforcer rules** (bridge property gaps):
 - `DistributionEnforcer` — adds `GatherExchange`, `BroadcastExchange`,
@@ -507,18 +618,41 @@ enforces (the keys of an inner join under the filter) are tracked as equivalence
 classes, and an equality inside such a class removes nothing. A read also carries its
 physical scan volume (see the cost model) next to the output estimate.
 
+A step that emits the rows of several inputs or several sets of groups adds them up.
+`UNION ALL` has the rows of all its inputs; the distinct count of a column is the sum over
+the inputs, which is its upper limit, and an input without a count adds its rows. `ROLLUP`,
+`CUBE` and `GROUPING SETS` have one set of groups for each of their key sets: the prefixes
+of the keys for `ROLLUP`, all the subsets for `CUBE`. A key that is absent from a set holds
+a default value or `NULL` in the rows of that set, so it has one more distinct value. A
+step with no estimate of its own (`WindowStep`, `ArrayJoinStep`, ...) takes the rows of its
+first input and keeps the statistics of the columns that it passes with the same name and
+type; a column that it adds or changes has no statistics. An expression or a filter also
+emits the input columns that its actions do not read, and these keep their statistics.
+
 Row widths drive the exchange costs, so they come from measured data, not type sizes.
 A read's per-column average widths come from the parts' column-data sizes (compact parts
 carry only a total, so type-based estimates are scaled to match it; the total deliberately
 excludes non-column files such as statistics sketches, which can dwarf a small table's
-data). A test hint overrides them: per-column `column_bytes` first, else a table-level
-`avg_row_bytes` distributed over the columns by type (a hinted table's physical parts are
-stand-ins and are not trusted). Widths follow columns through renames only while the value
-bytes are unchanged (`Nullable`/`LowCardinality` wrapping is ignored; a value-changing hop
+data). A test hint overrides them: per-column `column_bytes` first, else `avg_row_bytes`,
+the width of the rows that a read of the table emits, divided between the emitted columns
+by type (a hinted table's physical parts are stand-ins and are not trusted). A width that
+the statistics of a column have (the measured average size of a `String`) is used before
+the size from the parts. For a filter directly above a read, the width of the rows of the
+read is the sum of these sizes of all columns of the read, also of the columns that the
+filter does not emit, as for a filter above another step. Widths follow
+columns through renames only while the value bytes are unchanged (`Nullable`/`LowCardinality` wrapping is ignored; a value-changing hop
 such as `toString` drops the width to unknown, falling back to the type default — 64 bytes
-for `String`). Joins and aggregations recompute their width from their actual output
-header using the known column widths. The only floor is 1 byte per row, guarding against
-a zero-width row (a bare `count()`) making exchanges look free.
+for `String`). The row width of every step is the sum of the widths of its output columns:
+the known width of a column, else the default of its type. So a projection that drops a
+column makes the rows narrower for the exchanges above it. An expression, a filter, a
+`ROLLUP` or `CUBE` step, and a step without its own estimate make the row narrower than
+their input row only if the width of each output column is known (a width in the column
+statistics, or a type that gives the size of its values). A computed value of a variable
+size with no known width, such as the result of `concat`, can be as wide as the columns
+that it is computed from, so the row then keeps at least the width of the input row. A
+join, an aggregation and a `UNION ALL` do not have this rule: above them such a value has
+the default of its type. The last floor is 1 byte per row, guarding against a zero-width
+row (a bare `count()`) making exchanges look free.
 
 **Key files**: `Statistics.h/cpp`, `StatisticsDerivation.cpp`
 
@@ -582,27 +716,22 @@ branch-and-bound pruning as the primary bound.
 1. **Decouple statistics** from pre-Cascades code.
 2. **Convergence detection and sound branch-and-bound pruning** instead of relying on
    the fail-closed task budget alone.
-3. **Pruned expressions keep no cost**: same-group best-cost pruning drops an
-   expression before its cost is recorded, but plan extraction considers only costed
-   expressions as acyclic fallbacks for self-referential enforcers. A cheaper
-   over-providing enforcer can therefore prune the only fallback a later composition
-   needs. Recording the cost before the early return closes the gap.
 
 ### Cost Model
 
-4. **Range selectivity over aggregate results**: a `HAVING` range predicate
+3. **Range selectivity over aggregate results**: a `HAVING` range predicate
    (`sum(x) > c`) gets the same default factor as a base-column range, which can
    overestimate it by orders of magnitude; no statistics can exist for an aggregate
    output.
-5. **`arrayJoin` fan-out**: an `ExpressionStep` with `arrayJoin` grows the row count,
+4. **`arrayJoin` fan-out**: an `ExpressionStep` with `arrayJoin` grows the row count,
    which is not estimated yet.
-6. **Build-side choice of a shuffle join is a near-tie**: with the build priced as
+5. **Build-side choice of a shuffle join is a near-tie**: with the build priced as
    parallel work, the two orientations of a shuffle join differ by well under a
    percent, so the chosen build side is effectively arbitrary. Measured plans show the
    orientations perform alike, but the choice can flip between runs and builds, which
    makes plan-shape tests fragile. A size-aware hash cost (a table beyond the cache
    costs more per row) would restore a principled asymmetry.
-7. **Scan-volume refinements**: the scan estimate charges every touched column at
+6. **Scan-volume refinements**: the scan estimate charges every touched column at
    granule volume. Measured scans show three bounded deviations: a size-only string
    predicate (`s <> ''`) reads only the string sizes; a scattered point-key selection
    decompresses whole compression blocks per granule; and a lazily materialized
@@ -610,26 +739,33 @@ branch-and-bound pruning as the primary bound.
 
 ### Optimizer Features
 
-8. **`ReplicatedRead` validation and gating**: the rule assumes every worker sees the
+7. **`ReplicatedRead` validation and gating**: the rule assumes every worker sees the
    same complete table (shared storage) and has no hard size gate; an oversized
    replicated read loses only on cost.
-9. **Runtime bloom filter placement in Cascades**: the pre-Cascades pass may add
+8. **Runtime bloom filter placement in Cascades**: the pre-Cascades pass may add
    `BuildRuntimeFilterStep` and Cascades passes it through, but Cascades does not
    create or cost runtime-filter alternatives. The single biggest gap vs StarRocks.
-10. **Join ordering in Cascades**: the pre-Cascades join orderer already offers `dphyp`
+9. **Join ordering in Cascades**: the pre-Cascades join orderer already offers `dphyp`
    (inner joins) alongside `dpsub`, `dpsize`, and `greedy`; in an algorithm chain such as
    `dphyp,greedy`, unsupported cases fall through to the next algorithm. Cascades still
    receives a single fixed order; feeding the top k orders into the memo (the hybrid TOP-K
    of Gretscher & Dittrich, PVLDB 2025) is future work.
-11. **CTE / common subplan sharing**: Detect `CommonSubplanReferenceStep` and
+10. **CTE / common subplan sharing**: Detect `CommonSubplanReferenceStep` and
    map to existing groups instead of cloning.
-12. **Dependent group-by key elimination**: Remove redundant GROUP BY columns using
+11. **Dependent group-by key elimination**: Remove redundant GROUP BY columns using
    functional dependencies from MergeTree keys.
-13. **Width through same-type value-changing functions**: a deterministic `String` ->
-   `String` function (`substring`, `hex`) keeps the source column's average width even
-   though the bytes change; width preservation needs a value-pass-through rule separate
-   from the NDV rule.
-14. **Reads from remote shards**: a read from a `Distributed` table (or the `remote`/
+12. **Width of computed values**: a deterministic `String` -> `String` function
+   (`substring`, `hex`) keeps the source column's average width even though the bytes
+   change; width preservation needs a value-pass-through rule separate from the NDV rule.
+   A computed value with no known width has no estimate of its own: an expression or a
+   filter keeps the width of its input row for it, so a narrow value that is computed from
+   a wide column (`substring(url, 1, 10)`) is priced as wide, and above a join, an
+   aggregation or a `UNION ALL` it has the default of its type. The width that is kept
+   is that of the whole input row, also of input columns that the step does not emit
+   (the key of a sort with a limit). All of these need an estimated width for each
+   computed column that follows the column through all steps. The statistics have the
+   names of the columns, so two output columns with one name share one width.
+13. **Reads from remote shards**: a read from a `Distributed` table (or the `remote`/
    `cluster` table functions) with genuinely remote shards is rejected up front
    (`checkStepSupportedByCascades`); localhost shards are inlined and planned normally.
    Supporting it as a coordinator-pinned single-task source is future work.
