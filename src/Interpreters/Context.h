@@ -138,6 +138,10 @@ using QueryMaxThreadsSnapshotPtr = std::shared_ptr<QueryMaxThreadsSnapshot>;
 class IcebergMetadataFilesCache;
 class PaimonMetadataFilesCache;
 class ParquetMetadataCache;
+namespace Vortex
+{
+class VortexMetadataCache;
+}
 #if USE_GPU
 namespace GPU
 {
@@ -705,6 +709,8 @@ protected:
     bool is_analyzing_background_expressions = false;
     /// `EXPLAIN WHATIF` plans the query without the projections that it weighs, so its plans skip the forced projection check
     bool skip_forced_projection_check = false;
+    /// The hypothetical objects that `EXPLAIN WHATIF` validates in this query, outermost first. Used in the query context only
+    mutable std::vector<String> hypothetical_objects_in_validation;
     /// True when this context belongs to the inner query of an expanded view.
     bool is_view_inner_query = false;
 
@@ -1995,6 +2001,14 @@ public:
     void clearParquetMetadataCache() const;
 #endif
 
+#if USE_VORTEX
+    void setVortexMetadataCache(size_t max_size_in_bytes, size_t max_entries);
+    void updateVortexMetadataCacheConfiguration(const Poco::Util::AbstractConfiguration & config, size_t max_cache_size);
+    /// Null if the cache has not been created, as on the client side of `INSERT ... FROM INFILE`.
+    std::shared_ptr<Vortex::VortexMetadataCache> tryGetVortexMetadataCache() const;
+    void clearVortexMetadataCache() const;
+#endif
+
     void setAllowedDisksForTableEngines(std::unordered_set<String> && allowed_disks_) { allowed_disks = std::move(allowed_disks_); }
     const std::unordered_set<String> & getAllowedDisksForTableEngines() const { return allowed_disks; }
 
@@ -2270,6 +2284,11 @@ public:
 
     bool skipsForcedProjectionCheck() const { return skip_forced_projection_check; }
     void setSkipForcedProjectionCheck() { skip_forced_projection_check = true; }
+    /// A scalar subquery of a hypothetical object can run `EXPLAIN WHATIF`, whose table function runs with the query context.
+    /// Returns false when the object is in validation already.
+    bool tryAddHypotheticalObjectInValidation(const String & object) const;
+    void removeHypotheticalObjectInValidation(const String & object) const;
+    std::vector<String> getHypotheticalObjectsInValidation() const;
     void setRecoveryFromStoredMetadata(bool value) { is_recovery_from_stored_metadata = value; }
 
     bool isAnalyzingBackgroundExpressions() const { return is_analyzing_background_expressions; }
