@@ -209,8 +209,8 @@ static std::optional<ActionsDAG::ActionsForFilterPushDown> splitFilter(
 
     /// Even a predicate independent of the elements can throw on a row discarded by ARRAY JOIN.
     /// Check each conjunct separately so the others can still reach PREWHERE.
-    const auto * array_join = typeid_cast<const ArrayJoinStep *>(child.get());
-    const bool allow_throwing_functions = !array_join || (array_join->isLeft() && !array_join->hasElementFilter());
+    /// Even for `LEFT ARRAY JOIN`, an element-dependent conjunct can guard a throwing expression.
+    const bool allow_throwing_functions = !typeid_cast<const ArrayJoinStep *>(child.get());
     auto result = expression.splitActionsForFilterPushDown(
         filter_column_name, removes_filter, available_inputs, all_inputs, allow_deterministic_functions, index_hints, allow_throwing_functions);
     if (result)

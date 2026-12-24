@@ -27,3 +27,15 @@ LEFT ARRAY JOIN arr AS y SETTINGS query_plan_lift_up_array_join = 0; -- { server
 
 SELECT y, intDiv(6, x) FROM values('arr Array(Int64), x Int64', ([], 0))
 LEFT ARRAY JOIN arr AS y SETTINGS query_plan_lift_up_array_join = 1; -- { serverError ILLEGAL_DIVISION }
+
+-- The default element filters out the zero divisor before the second conjunct runs.
+SELECT y
+FROM values('arr Array(Int64), x Int64', ([], 0), ([1], 2))
+LEFT ARRAY JOIN arr AS y
+WHERE y != 0 AND intDiv(6, x) > 0
+SETTINGS query_plan_lift_up_array_join = 0, query_plan_filter_push_down = 0, short_circuit_function_evaluation = 'force_enable';
+SELECT y
+FROM values('arr Array(Int64), x Int64', ([], 0), ([1], 2))
+LEFT ARRAY JOIN arr AS y
+WHERE y != 0 AND intDiv(6, x) > 0
+SETTINGS query_plan_lift_up_array_join = 0, query_plan_filter_push_down = 1, short_circuit_function_evaluation = 'force_enable';

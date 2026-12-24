@@ -17,3 +17,11 @@ SELECT count() FROM t_aj_lift ARRAY JOIN items AS item ARRAY JOIN tags AS tag WH
 SELECT count() FROM t_aj_lift ARRAY JOIN items AS item ARRAY JOIN tags AS tag WHERE NOT (has(items, 'item-1') AND item = 'item-1') SETTINGS query_plan_fuse_filter_into_array_join = 0;
 
 DROP TABLE t_aj_lift;
+
+-- Broadcasting the numeric array into the element filter would require 8000 * 8000 * 8 bytes.
+CREATE TABLE t_aj_lift (items Array(UInt64)) ENGINE = Memory;
+INSERT INTO t_aj_lift SELECT range(8000);
+SELECT count() FROM t_aj_lift ARRAY JOIN items AS item
+WHERE NOT (has(items, toUInt64(1)) AND item = 1)
+SETTINGS max_memory_usage = '100Mi', query_plan_fuse_filter_into_array_join = 1, query_plan_lift_up_array_join = 1;
+DROP TABLE t_aj_lift;

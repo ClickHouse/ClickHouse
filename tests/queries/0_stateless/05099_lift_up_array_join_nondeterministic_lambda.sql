@@ -25,8 +25,7 @@ FROM (EXPLAIN SELECT g, arr FROM (SELECT g, arr FROM (SELECT number AS g, range(
 SELECT arrayStringConcat(arrayFilter(x -> x IN ('Filter', 'ArrayJoin'), arrayMap(y -> extract(y, '([A-Za-z]+)'), groupArray(explain))), ' ')
 FROM (EXPLAIN SELECT g, arr FROM (SELECT number AS g, range(4) AS arr FROM numbers(100)) ARRAY JOIN arr WHERE arrayExists(x -> x % 2 = 0, range(g)));
 
-
--- LEFT ARRAY JOIN preserves every row, so the deterministic predicate can still move below it.
+-- `LEFT ARRAY JOIN` also keeps potentially throwing predicates above the join.
 SELECT arrayStringConcat(arrayFilter(x -> x IN ('Filter', 'ArrayJoin'), arrayMap(y -> extract(y, '([A-Za-z]+)'), groupArray(explain))), ' ')
 FROM (EXPLAIN SELECT g, arr FROM (SELECT number AS g, range(4) AS arr FROM numbers(100)) LEFT ARRAY JOIN arr WHERE arrayExists(x -> x % 2 = 0, range(g)));
 

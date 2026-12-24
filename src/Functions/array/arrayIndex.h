@@ -644,11 +644,14 @@ public:
     {
         if constexpr (std::is_same_v<ConcreteAction, HasAction>)
         {
-            /// executeString compares bytes directly without casts. Constant arrays go through executeConst instead.
-            if (arguments.size() == 2 && !arguments[0].is_const && isString(arguments[1].type))
+            /// Nonconstant arrays use direct comparisons for strings and all native numeric pairs.
+            /// This includes a narrow integer literal searched for in a wider numeric array.
+            if (arguments.size() == 2 && !arguments[0].is_const)
             {
                 const auto * array_type = checkAndGetDataType<DataTypeArray>(arguments[0].type.get());
-                if (array_type && isString(array_type->getNestedType()))
+                if (array_type
+                    && ((isString(array_type->getNestedType()) && isString(arguments[1].type))
+                        || (isNativeNumber(array_type->getNestedType()) && isNativeNumber(arguments[1].type))))
                     return false;
             }
         }
