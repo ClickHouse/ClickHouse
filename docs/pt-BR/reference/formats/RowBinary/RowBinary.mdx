@@ -53,9 +53,9 @@ Em seguida, os dados podem ser examinados com um editor hexadecimal.
 
 Uma codificação de inteiro sem sinal, little-endian e de largura variável usada para codificar o comprimento de tipos de dados de tamanho variável, como `String`, `Array` e `Map`. Uma implementação de exemplo pode ser encontrada na [página do LEB128 na Wikipédia](https://en.wikipedia.org/wiki/LEB128#Decode_unsigned_integer).
 
-### (U)Int8, (U)Int16, (U)Int32, (U)Int64, (U)Int128, (U)Int256 {#integer-types}
+### (U)Int8, (U)Int16, (U)Int32, (U)Int64, (U)Int128, (U)Int256, (U)Int512 {#integer-types}
 
-Todos os tipos inteiros são codificados com uma quantidade apropriada de bytes em **little-endian**. Os tipos com sinal (`Int8` a `Int256`) usam a representação em **complemento de dois**. A maioria das linguagens oferece suporte à extração desses inteiros de arrays de bytes, usando ferramentas nativas ou bibliotecas amplamente conhecidas. Para `Int128`/`Int256` e `UInt128`/`UInt256`, que excedem os tamanhos de inteiros nativos da maioria das linguagens, pode ser necessária uma desserialização personalizada.
+Todos os tipos inteiros são codificados com uma quantidade apropriada de bytes em **little-endian**. Os tipos com sinal (`Int8` a `Int512`) usam a representação em **complemento de dois**. A maioria das linguagens oferece suporte à extração desses inteiros de arrays de bytes, usando ferramentas nativas ou bibliotecas amplamente conhecidas. Para `Int128`/`Int256`/`Int512` e `UInt128`/`UInt256`/`UInt512` (16, 32 e 64 bytes), que excedem os tamanhos de inteiros nativos da maioria das linguagens, pode ser necessária uma desserialização personalizada.
 
 ### Bool {#bool}
 
@@ -101,7 +101,7 @@ SELECT CAST(1.25, 'BFloat16')
 0xA0, 0x3F, // 1.25 como BFloat16
 ```
 
-### Decimal32, Decimal64, Decimal128, Decimal256 {#decimal}
+### Decimal32, Decimal64, Decimal128, Decimal256, Decimal512 {#decimal}
 
 Os tipos Decimal são representados como inteiros **little-endian** com a respectiva largura de bits.
 
@@ -109,17 +109,18 @@ Os tipos Decimal são representados como inteiros **little-endian** com a respec
 * `Decimal64` - 8 bytes, ou `Int64`.
 * `Decimal128` - 16 bytes, ou `Int128`.
 * `Decimal256` - 32 bytes, ou `Int256`.
+* `Decimal512` - 64 bytes, ou `Int512`.
 
 Ao desserializar um valor Decimal, as partes inteira e fracionária podem ser obtidas usando o pseudocódigo a seguir:
 
 ```text
 let scale_multiplier = 10 ** scale
-let whole_part = trunc(value / scale_multiplier)  // truncar em direção ao zero
+let whole_part = trunc(value / scale_multiplier)  // truncate toward zero
 let fractional_part = value % scale_multiplier
 let result = Decimal(whole_part, fractional_part)
 ```
 
-Onde `trunc` faz o truncamento em direção a zero (e não a divisão por piso, que se comporta de forma diferente para valores negativos), e `scale` é o número de dígitos após a vírgula decimal. Por exemplo, para `Decimal(10, 2)` (equivalente a `Decimal32(2)`), a escala é `2`, e o valor `12345` será representado como `(123, 45)`.
+Onde `trunc` faz o truncamento em direção a zero (e não a divisão por piso, que se comporta de forma diferente para valores negativos), e `scale` é o número de dígitos após a vírgula decimal. Por exemplo, para `Decimal(10, 2)` (equivalente a `Decimal32(2)`), o escalar é `2`, e o valor `12345` será representado como `(123, 45)`.
 
 A serialização exige a operação inversa:
 

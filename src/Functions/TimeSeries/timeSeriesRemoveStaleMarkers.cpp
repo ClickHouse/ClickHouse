@@ -57,8 +57,8 @@ public:
         /// The argument can be the `samples` column of a samples table, of type
         /// `SimpleAggregateFunction(timeSeriesGroupArray, Array(Tuple(timestamp_type, value_type)))`: the result is the array without the wrapper.
         if (tuple_type->hasExplicitNames())
-            return std::make_shared<DataTypeArray>(std::make_shared<DataTypeTuple>(tuple_type->getElements(), tuple_type->getElementNames()));
-        return std::make_shared<DataTypeArray>(std::make_shared<DataTypeTuple>(tuple_type->getElements()));
+            return make_intrusive<DataTypeArray>(make_intrusive<DataTypeTuple>(tuple_type->getElements(), tuple_type->getElementNames()));
+        return make_intrusive<DataTypeArray>(make_intrusive<DataTypeTuple>(tuple_type->getElements()));
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & /*result_type*/, size_t /*input_rows_count*/) const override
