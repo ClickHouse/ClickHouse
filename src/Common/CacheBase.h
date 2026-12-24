@@ -6,6 +6,7 @@
 #include <Common/SLRUCachePolicy.h>
 #include <Common/SIEVECachePolicy.h>
 #include <Common/CurrentMetrics.h>
+#include <Common/Scheduler/MemoryConsumer.h>
 #include <Common/ServerOwnedMemory.h>
 #include <base/scope_guard.h>
 
@@ -54,7 +55,9 @@ public:
         CurrentMetrics::Metric count_metric,
         size_t max_size_in_bytes,
         size_t max_count = NO_MAX_COUNT,
-        double size_ratio = DEFAULT_SIZE_RATIO)
+        double size_ratio = DEFAULT_SIZE_RATIO,
+        MemoryConsumerPtr memory_consumer_ = {})
+        : memory_consumer(std::move(memory_consumer_))
     {
         /// Construct the default policy directly instead of delegating to the ctor below, so that caches which never
         /// select a policy by name do not instantiate the code of the other policies.
@@ -69,7 +72,9 @@ public:
         CurrentMetrics::Metric count_metric,
         size_t max_size_in_bytes,
         size_t max_count,
-        double size_ratio)
+        double size_ratio,
+        MemoryConsumerPtr memory_consumer_ = {})
+        : memory_consumer(std::move(memory_consumer_))
     {
         auto on_remove_entry_function = makeOnRemoveEntryFunction();
 
@@ -98,9 +103,13 @@ public:
     }
 
     /// Use this ctor to provide an arbitrary cache policy.
-    explicit CacheBase(std::unique_ptr<ICachePolicy<TKey, TMapped, HashFunction, WeightFunction>> cache_policy_)
+    explicit CacheBase(std::unique_ptr<CachePolicy> cache_policy_, MemoryConsumerPtr memory_consumer_ = {})
         : cache_policy(std::move(cache_policy_))
-    {}
+        , memory_consumer(std::move(memory_consumer_))
+    {
+        if (memory_consumer)
+            memory_consumer->setUsage(cache_policy->sizeInBytes());
+    }
 
     /// The entries and the bookkeeping of the cache are the server's: setting, evicting and removing entries is done in a
     /// `ServerOwnedMemoryScope`, see `Common/ServerOwnedMemory.h`. Not for caches owned by a query.
@@ -155,6 +164,7 @@ public:
         [[maybe_unused]] auto server_owned_scope = serverOwnedScope();
         chassert(keys.size() == mapped.size());
         std::lock_guard lock(mutex);
+        auto report = reportUsageOnExit();
         for (size_t i = 0; i < keys.size(); ++i)
             cache_policy->set(keys[i], mapped[i]);
     }
@@ -179,6 +189,7 @@ public:
     {
         [[maybe_unused]] auto server_owned_scope = serverOwnedScope();
         std::lock_guard lock(mutex);
+        auto report = reportUsageOnExit();
         cache_policy->set(key, mapped);
     }
 
@@ -189,6 +200,7 @@ public:
     {
         [[maybe_unused]] auto server_owned_scope = serverOwnedScope();
         std::lock_guard lock(mutex);
+        auto report = reportUsageOnExit();
         cache_policy->set(key, mapped);
         if (!cache_policy->contains(key))
             return false;
@@ -255,6 +267,7 @@ public:
         auto token_it = insert_tokens.find(key);
         if (token_it != insert_tokens.end() && token_it->second.get() == token)
         {
+            auto report = reportUsageOnExit();
             cache_policy->set(key, token->value);
             result = true;
         }
@@ -282,6 +295,7 @@ public:
     {
         [[maybe_unused]] auto server_owned_scope = serverOwnedScope();
         std::lock_guard lock(mutex);
+        auto report = reportUsageOnExit();
         insert_tokens.clear();
         hits = 0;
         misses = 0;
@@ -292,6 +306,7 @@ public:
     {
         [[maybe_unused]] auto server_owned_scope = serverOwnedScope();
         std::lock_guard lock(mutex);
+        auto report = reportUsageOnExit();
         cache_policy->remove(key);
     }
 
@@ -299,6 +314,7 @@ public:
     {
         [[maybe_unused]] auto server_owned_scope = serverOwnedScope();
         std::lock_guard lock(mutex);
+        auto report = reportUsageOnExit();
         cache_policy->remove(predicate);
     }
 
@@ -318,6 +334,7 @@ public:
         auto value = cache_policy->get(key);
         if (!value || !predicate(value))
             return false;
+        auto report = reportUsageOnExit();
         cache_policy->remove(key);
         return true;
     }
@@ -332,6 +349,7 @@ public:
         auto value = cache_policy->get(key);
         if (!value || value != expected)
             return false;
+        auto report = reportUsageOnExit();
         cache_policy->set(key, mapped);
         return true;
     }
@@ -345,6 +363,7 @@ public:
         auto value = cache_policy->get(key);
         if (!value || !update(value))
             return false;
+        auto report = reportUsageOnExit();
         cache_policy->set(key, value);
         return true;
     }
@@ -377,6 +396,7 @@ public:
     {
         [[maybe_unused]] auto server_owned_scope = serverOwnedScope();
         std::lock_guard lock(mutex);
+        auto report = reportUsageOnExit();
         cache_policy->setMaxCount(max_count);
     }
 
@@ -384,12 +404,14 @@ public:
     {
         [[maybe_unused]] auto server_owned_scope = serverOwnedScope();
         std::lock_guard lock(mutex);
+        auto report = reportUsageOnExit();
         cache_policy->setMaxSizeInBytes(max_size_in_bytes);
     }
 
     void setQuotaForUser(const UUID & user_id, size_t max_size_in_bytes, size_t max_entries)
     {
         std::lock_guard lock(mutex);
+        auto report = reportUsageOnExit();
         cache_policy->setQuotaForUser(user_id, max_size_in_bytes, max_entries);
     }
 
@@ -408,7 +430,19 @@ protected:
 
 private:
     std::unique_ptr<CachePolicy> cache_policy TSA_GUARDED_BY(mutex);
+    MemoryConsumerPtr memory_consumer;
     bool server_owned = false;
+
+    /// Publish once per mutation under the cache lock, including partial batches and evictions
+    /// that survive a failed insertion. Only server caches with weights in bytes opt in.
+    auto reportUsageOnExit() const TSA_REQUIRES(mutex)
+    {
+        return make_scope_guard([consumer = memory_consumer.get(), policy = cache_policy.get()]
+        {
+            if (consumer)
+                consumer->setUsage(policy->sizeInBytes());
+        });
+    }
 
     std::optional<ServerOwnedMemoryScope> serverOwnedScope() const
     {
