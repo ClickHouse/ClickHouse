@@ -73,5 +73,5 @@ ${CLICKHOUSE_LOCAL} -q "
     CREATE TABLE t ENGINE = Memory AS SELECT * FROM file('$CORPUS/parquet/arrow-go-v18.4.1/nested.dpv2.small_pages.parquet')
         SETTINGS input_format_parquet_use_offset_index = 0, input_format_parquet_max_block_size = 7, max_block_size = 7;
     CREATE TABLE e AS t ENGINE = Memory;
-    INSERT INTO e SELECT * FROM file('$CORPUS/expected/deb4df4c21b50dfc.jsonl.zst', JSONEachRow);
+    INSERT INTO e SELECT * FROM file('$CORPUS/expected/bf18940177f379d8.jsonl.zst', JSONEachRow);
     SELECT 'arrow-go small pages', (SELECT count(), sum(cityHash64(tuple(*))) FROM t) = (SELECT count(), sum(cityHash64(tuple(*))) FROM e)"

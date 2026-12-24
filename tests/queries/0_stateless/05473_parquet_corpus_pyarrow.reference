@@ -2,14 +2,14 @@ parquet/pyarrow-12.0.1/all_nulls.parquet WHERE `i32` = 1	ok
 parquet/pyarrow-12.0.1/all_nulls.parquet WHERE `s` IS NULL	ok
 parquet/pyarrow-12.0.1/all_nulls.parquet content	100	ok
 parquet/pyarrow-12.0.1/all_nulls.parquet stress	ok
-parquet/pyarrow-12.0.1/all_nulls.parquet types	Nullable(Int64), Nullable(Bool), Nullable(Int8), Nullable(UInt8), Nullable(Int16), Nullable(UInt16), Nullable(Int32), Nullable(UInt32), Nullable(Int64), Nullable(UInt64), Nullable(Float32), Nullable(Float64), Nullable(String), Nullable(String), Nullable(String), Nullable(FixedString(5)), Nullable(Date32), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(Decimal(9, 2)), Nullable(Decimal(18, 4)), Nullable(Decimal(38, 10)), Array(Nullable(Int32)), Tuple(a Nullable(Int32), b Nullable(String))
+parquet/pyarrow-12.0.1/all_nulls.parquet types	Nullable(Int64), Nullable(Bool), Nullable(Int8), Nullable(UInt8), Nullable(Int16), Nullable(UInt16), Nullable(Int32), Nullable(UInt32), Nullable(Int64), Nullable(UInt64), Nullable(Float32), Nullable(Float64), Nullable(String), Nullable(String), Nullable(String), Nullable(FixedString(5)), Nullable(Date32), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(Decimal(9, 2)), Nullable(Decimal(18, 4)), Nullable(Decimal(38, 10)), Array(Nullable(Int32)), Nullable(Tuple(a Nullable(Int32), b Nullable(String)))
 parquet/pyarrow-12.0.1/decimals.parquet WHERE `id` < 30	ok
 parquet/pyarrow-12.0.1/decimals.parquet content	120	ok
 parquet/pyarrow-12.0.1/decimals.parquet stress	ok
 parquet/pyarrow-12.0.1/decimals.parquet types	Nullable(Int64), Nullable(Decimal(1, 0)), Nullable(Decimal(4, 2)), Nullable(Decimal(9, 0)), Nullable(Decimal(9, 9)), Nullable(Decimal(10, 3)), Nullable(Decimal(18, 0)), Nullable(Decimal(18, 18)), Nullable(Decimal(19, 5)), Nullable(Decimal(25, 10)), Nullable(Decimal(38, 0)), Nullable(Decimal(38, 38))
 parquet/pyarrow-12.0.1/empty.parquet content	0	ok
 parquet/pyarrow-12.0.1/empty.parquet stress	ok
-parquet/pyarrow-12.0.1/empty.parquet types	Nullable(Int64), Nullable(Bool), Nullable(Int8), Nullable(UInt8), Nullable(Int16), Nullable(UInt16), Nullable(Int32), Nullable(UInt32), Nullable(Int64), Nullable(UInt64), Nullable(Float32), Nullable(Float64), Nullable(String), Nullable(String), Nullable(String), Nullable(FixedString(5)), Nullable(Date32), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(Decimal(9, 2)), Nullable(Decimal(18, 4)), Nullable(Decimal(38, 10)), Array(Nullable(Int32)), Array(Nullable(String)), Array(Array(Nullable(Int64))), Tuple(a Nullable(Int32), b Nullable(String), c Tuple(d Nullable(Float64))), Map(String, Nullable(Int32)), Map(Int32, Array(Nullable(String))), Array(Tuple(x Nullable(Int32), y Nullable(String))), Tuple(arr Array(Nullable(Int32)), mm Map(String, Nullable(String))), Array(Map(String, Nullable(Int32)))
+parquet/pyarrow-12.0.1/empty.parquet types	Nullable(Int64), Nullable(Bool), Nullable(Int8), Nullable(UInt8), Nullable(Int16), Nullable(UInt16), Nullable(Int32), Nullable(UInt32), Nullable(Int64), Nullable(UInt64), Nullable(Float32), Nullable(Float64), Nullable(String), Nullable(String), Nullable(String), Nullable(FixedString(5)), Nullable(Date32), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(Decimal(9, 2)), Nullable(Decimal(18, 4)), Nullable(Decimal(38, 10)), Array(Nullable(Int32)), Array(Nullable(String)), Array(Array(Nullable(Int64))), Nullable(Tuple(a Nullable(Int32), b Nullable(String), c Nullable(Tuple(d Nullable(Float64))))), Map(String, Nullable(Int32)), Map(Int32, Array(Nullable(String))), Array(Nullable(Tuple(x Nullable(Int32), y Nullable(String)))), Nullable(Tuple(arr Array(Nullable(Int32)), mm Map(String, Nullable(String)))), Array(Map(String, Nullable(Int32)))
 parquet/pyarrow-12.0.1/flat.dpv2.parquet WHERE `d` >= "2000-01-01"	ok
 parquet/pyarrow-12.0.1/flat.dpv2.parquet WHERE `f64` > 0.0	ok
 parquet/pyarrow-12.0.1/flat.dpv2.parquet WHERE `i64` < 0	ok
@@ -116,7 +116,7 @@ parquet/pyarrow-12.0.1/nested.dpv2.parquet `st`.`b`	ok
 parquet/pyarrow-12.0.1/nested.dpv2.parquet `st`.`c`	ok
 parquet/pyarrow-12.0.1/nested.dpv2.parquet content	100	ok
 parquet/pyarrow-12.0.1/nested.dpv2.parquet stress	ok
-parquet/pyarrow-12.0.1/nested.dpv2.parquet types	Nullable(Int64), Array(Nullable(Int32)), Array(Nullable(String)), Array(Array(Nullable(Int64))), Tuple(a Nullable(Int32), b Nullable(String), c Tuple(d Nullable(Float64))), Map(String, Nullable(Int32)), Map(Int32, Array(Nullable(String))), Array(Tuple(x Nullable(Int32), y Nullable(String))), Tuple(arr Array(Nullable(Int32)), mm Map(String, Nullable(String))), Array(Map(String, Nullable(Int32)))
+parquet/pyarrow-12.0.1/nested.dpv2.parquet types	Nullable(Int64), Array(Nullable(Int32)), Array(Nullable(String)), Array(Array(Nullable(Int64))), Nullable(Tuple(a Nullable(Int32), b Nullable(String), c Nullable(Tuple(d Nullable(Float64))))), Map(String, Nullable(Int32)), Map(Int32, Array(Nullable(String))), Array(Nullable(Tuple(x Nullable(Int32), y Nullable(String)))), Nullable(Tuple(arr Array(Nullable(Int32)), mm Map(String, Nullable(String)))), Array(Map(String, Nullable(Int32)))
 parquet/pyarrow-12.0.1/nested.legacy_list_names.parquet WHERE `id` = 7	ok
 parquet/pyarrow-12.0.1/nested.legacy_list_names.parquet WHERE `id` >= 70	ok
 parquet/pyarrow-12.0.1/nested.legacy_list_names.parquet `id`	ok
@@ -143,7 +143,7 @@ parquet/pyarrow-12.0.1/nested.legacy_list_names.parquet `st`.`b`	ok
 parquet/pyarrow-12.0.1/nested.legacy_list_names.parquet `st`.`c`	ok
 parquet/pyarrow-12.0.1/nested.legacy_list_names.parquet content	100	ok
 parquet/pyarrow-12.0.1/nested.legacy_list_names.parquet stress	ok
-parquet/pyarrow-12.0.1/nested.legacy_list_names.parquet types	Nullable(Int64), Array(Nullable(Int32)), Array(Nullable(String)), Array(Array(Nullable(Int64))), Tuple(a Nullable(Int32), b Nullable(String), c Tuple(d Nullable(Float64))), Map(String, Nullable(Int32)), Map(Int32, Array(Nullable(String))), Array(Tuple(x Nullable(Int32), y Nullable(String))), Tuple(arr Array(Nullable(Int32)), mm Map(String, Nullable(String))), Array(Map(String, Nullable(Int32)))
+parquet/pyarrow-12.0.1/nested.legacy_list_names.parquet types	Nullable(Int64), Array(Nullable(Int32)), Array(Nullable(String)), Array(Array(Nullable(Int64))), Nullable(Tuple(a Nullable(Int32), b Nullable(String), c Nullable(Tuple(d Nullable(Float64))))), Map(String, Nullable(Int32)), Map(Int32, Array(Nullable(String))), Array(Nullable(Tuple(x Nullable(Int32), y Nullable(String)))), Nullable(Tuple(arr Array(Nullable(Int32)), mm Map(String, Nullable(String)))), Array(Map(String, Nullable(Int32)))
 parquet/pyarrow-12.0.1/nested.parquet WHERE `id` = 7	ok
 parquet/pyarrow-12.0.1/nested.parquet WHERE `id` >= 70	ok
 parquet/pyarrow-12.0.1/nested.parquet `id`	ok
@@ -170,7 +170,7 @@ parquet/pyarrow-12.0.1/nested.parquet `st`.`b`	ok
 parquet/pyarrow-12.0.1/nested.parquet `st`.`c`	ok
 parquet/pyarrow-12.0.1/nested.parquet content	100	ok
 parquet/pyarrow-12.0.1/nested.parquet stress	ok
-parquet/pyarrow-12.0.1/nested.parquet types	Nullable(Int64), Array(Nullable(Int32)), Array(Nullable(String)), Array(Array(Nullable(Int64))), Tuple(a Nullable(Int32), b Nullable(String), c Tuple(d Nullable(Float64))), Map(String, Nullable(Int32)), Map(Int32, Array(Nullable(String))), Array(Tuple(x Nullable(Int32), y Nullable(String))), Tuple(arr Array(Nullable(Int32)), mm Map(String, Nullable(String))), Array(Map(String, Nullable(Int32)))
+parquet/pyarrow-12.0.1/nested.parquet types	Nullable(Int64), Array(Nullable(Int32)), Array(Nullable(String)), Array(Array(Nullable(Int64))), Nullable(Tuple(a Nullable(Int32), b Nullable(String), c Nullable(Tuple(d Nullable(Float64))))), Map(String, Nullable(Int32)), Map(Int32, Array(Nullable(String))), Array(Nullable(Tuple(x Nullable(Int32), y Nullable(String)))), Nullable(Tuple(arr Array(Nullable(Int32)), mm Map(String, Nullable(String)))), Array(Map(String, Nullable(Int32)))
 parquet/pyarrow-12.0.1/numbers.bss.parquet WHERE `d` < "1990-01-01"	ok
 parquet/pyarrow-12.0.1/numbers.bss.parquet WHERE `f64` > 0.0	ok
 parquet/pyarrow-12.0.1/numbers.bss.parquet WHERE `i32_small` = 3	ok
@@ -213,14 +213,14 @@ parquet/pyarrow-17.0.0/all_nulls.parquet WHERE `i32` = 1	ok
 parquet/pyarrow-17.0.0/all_nulls.parquet WHERE `s` IS NULL	ok
 parquet/pyarrow-17.0.0/all_nulls.parquet content	100	ok
 parquet/pyarrow-17.0.0/all_nulls.parquet stress	ok
-parquet/pyarrow-17.0.0/all_nulls.parquet types	Nullable(Int64), Nullable(Bool), Nullable(Int8), Nullable(UInt8), Nullable(Int16), Nullable(UInt16), Nullable(Int32), Nullable(UInt32), Nullable(Int64), Nullable(UInt64), Nullable(Float32), Nullable(Float64), Nullable(String), Nullable(String), Nullable(String), Nullable(FixedString(5)), Nullable(Date32), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(Decimal(9, 2)), Nullable(Decimal(18, 4)), Nullable(Decimal(38, 10)), Array(Nullable(Int32)), Tuple(a Nullable(Int32), b Nullable(String))
+parquet/pyarrow-17.0.0/all_nulls.parquet types	Nullable(Int64), Nullable(Bool), Nullable(Int8), Nullable(UInt8), Nullable(Int16), Nullable(UInt16), Nullable(Int32), Nullable(UInt32), Nullable(Int64), Nullable(UInt64), Nullable(Float32), Nullable(Float64), Nullable(String), Nullable(String), Nullable(String), Nullable(FixedString(5)), Nullable(Date32), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(Decimal(9, 2)), Nullable(Decimal(18, 4)), Nullable(Decimal(38, 10)), Array(Nullable(Int32)), Nullable(Tuple(a Nullable(Int32), b Nullable(String)))
 parquet/pyarrow-17.0.0/decimals.parquet WHERE `id` < 30	ok
 parquet/pyarrow-17.0.0/decimals.parquet content	120	ok
 parquet/pyarrow-17.0.0/decimals.parquet stress	ok
 parquet/pyarrow-17.0.0/decimals.parquet types	Nullable(Int64), Nullable(Decimal(1, 0)), Nullable(Decimal(4, 2)), Nullable(Decimal(9, 0)), Nullable(Decimal(9, 9)), Nullable(Decimal(10, 3)), Nullable(Decimal(18, 0)), Nullable(Decimal(18, 18)), Nullable(Decimal(19, 5)), Nullable(Decimal(25, 10)), Nullable(Decimal(38, 0)), Nullable(Decimal(38, 38))
 parquet/pyarrow-17.0.0/empty.parquet content	0	ok
 parquet/pyarrow-17.0.0/empty.parquet stress	ok
-parquet/pyarrow-17.0.0/empty.parquet types	Nullable(Int64), Nullable(Bool), Nullable(Int8), Nullable(UInt8), Nullable(Int16), Nullable(UInt16), Nullable(Int32), Nullable(UInt32), Nullable(Int64), Nullable(UInt64), Nullable(Float32), Nullable(Float64), Nullable(String), Nullable(String), Nullable(String), Nullable(FixedString(5)), Nullable(Date32), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(Decimal(9, 2)), Nullable(Decimal(18, 4)), Nullable(Decimal(38, 10)), Array(Nullable(Int32)), Array(Nullable(String)), Array(Array(Nullable(Int64))), Tuple(a Nullable(Int32), b Nullable(String), c Tuple(d Nullable(Float64))), Map(String, Nullable(Int32)), Map(Int32, Array(Nullable(String))), Array(Tuple(x Nullable(Int32), y Nullable(String))), Tuple(arr Array(Nullable(Int32)), mm Map(String, Nullable(String))), Array(Map(String, Nullable(Int32)))
+parquet/pyarrow-17.0.0/empty.parquet types	Nullable(Int64), Nullable(Bool), Nullable(Int8), Nullable(UInt8), Nullable(Int16), Nullable(UInt16), Nullable(Int32), Nullable(UInt32), Nullable(Int64), Nullable(UInt64), Nullable(Float32), Nullable(Float64), Nullable(String), Nullable(String), Nullable(String), Nullable(FixedString(5)), Nullable(Date32), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(Decimal(9, 2)), Nullable(Decimal(18, 4)), Nullable(Decimal(38, 10)), Array(Nullable(Int32)), Array(Nullable(String)), Array(Array(Nullable(Int64))), Nullable(Tuple(a Nullable(Int32), b Nullable(String), c Nullable(Tuple(d Nullable(Float64))))), Map(String, Nullable(Int32)), Map(Int32, Array(Nullable(String))), Array(Nullable(Tuple(x Nullable(Int32), y Nullable(String)))), Nullable(Tuple(arr Array(Nullable(Int32)), mm Map(String, Nullable(String)))), Array(Map(String, Nullable(Int32)))
 parquet/pyarrow-17.0.0/flat.dpv2.parquet WHERE `d` >= "2000-01-01"	ok
 parquet/pyarrow-17.0.0/flat.dpv2.parquet WHERE `f64` > 0.0	ok
 parquet/pyarrow-17.0.0/flat.dpv2.parquet WHERE `i64` < 0	ok
@@ -327,7 +327,7 @@ parquet/pyarrow-17.0.0/nested.dpv2.parquet `st`.`b`	ok
 parquet/pyarrow-17.0.0/nested.dpv2.parquet `st`.`c`	ok
 parquet/pyarrow-17.0.0/nested.dpv2.parquet content	100	ok
 parquet/pyarrow-17.0.0/nested.dpv2.parquet stress	ok
-parquet/pyarrow-17.0.0/nested.dpv2.parquet types	Nullable(Int64), Array(Nullable(Int32)), Array(Nullable(String)), Array(Array(Nullable(Int64))), Tuple(a Nullable(Int32), b Nullable(String), c Tuple(d Nullable(Float64))), Map(String, Nullable(Int32)), Map(Int32, Array(Nullable(String))), Array(Tuple(x Nullable(Int32), y Nullable(String))), Tuple(arr Array(Nullable(Int32)), mm Map(String, Nullable(String))), Array(Map(String, Nullable(Int32)))
+parquet/pyarrow-17.0.0/nested.dpv2.parquet types	Nullable(Int64), Array(Nullable(Int32)), Array(Nullable(String)), Array(Array(Nullable(Int64))), Nullable(Tuple(a Nullable(Int32), b Nullable(String), c Nullable(Tuple(d Nullable(Float64))))), Map(String, Nullable(Int32)), Map(Int32, Array(Nullable(String))), Array(Nullable(Tuple(x Nullable(Int32), y Nullable(String)))), Nullable(Tuple(arr Array(Nullable(Int32)), mm Map(String, Nullable(String)))), Array(Map(String, Nullable(Int32)))
 parquet/pyarrow-17.0.0/nested.legacy_list_names.parquet WHERE `id` = 7	ok
 parquet/pyarrow-17.0.0/nested.legacy_list_names.parquet WHERE `id` >= 70	ok
 parquet/pyarrow-17.0.0/nested.legacy_list_names.parquet `id`	ok
@@ -354,7 +354,7 @@ parquet/pyarrow-17.0.0/nested.legacy_list_names.parquet `st`.`b`	ok
 parquet/pyarrow-17.0.0/nested.legacy_list_names.parquet `st`.`c`	ok
 parquet/pyarrow-17.0.0/nested.legacy_list_names.parquet content	100	ok
 parquet/pyarrow-17.0.0/nested.legacy_list_names.parquet stress	ok
-parquet/pyarrow-17.0.0/nested.legacy_list_names.parquet types	Nullable(Int64), Array(Nullable(Int32)), Array(Nullable(String)), Array(Array(Nullable(Int64))), Tuple(a Nullable(Int32), b Nullable(String), c Tuple(d Nullable(Float64))), Map(String, Nullable(Int32)), Map(Int32, Array(Nullable(String))), Array(Tuple(x Nullable(Int32), y Nullable(String))), Tuple(arr Array(Nullable(Int32)), mm Map(String, Nullable(String))), Array(Map(String, Nullable(Int32)))
+parquet/pyarrow-17.0.0/nested.legacy_list_names.parquet types	Nullable(Int64), Array(Nullable(Int32)), Array(Nullable(String)), Array(Array(Nullable(Int64))), Nullable(Tuple(a Nullable(Int32), b Nullable(String), c Nullable(Tuple(d Nullable(Float64))))), Map(String, Nullable(Int32)), Map(Int32, Array(Nullable(String))), Array(Nullable(Tuple(x Nullable(Int32), y Nullable(String)))), Nullable(Tuple(arr Array(Nullable(Int32)), mm Map(String, Nullable(String)))), Array(Map(String, Nullable(Int32)))
 parquet/pyarrow-17.0.0/nested.parquet WHERE `id` = 7	ok
 parquet/pyarrow-17.0.0/nested.parquet WHERE `id` >= 70	ok
 parquet/pyarrow-17.0.0/nested.parquet `id`	ok
@@ -381,7 +381,7 @@ parquet/pyarrow-17.0.0/nested.parquet `st`.`b`	ok
 parquet/pyarrow-17.0.0/nested.parquet `st`.`c`	ok
 parquet/pyarrow-17.0.0/nested.parquet content	100	ok
 parquet/pyarrow-17.0.0/nested.parquet stress	ok
-parquet/pyarrow-17.0.0/nested.parquet types	Nullable(Int64), Array(Nullable(Int32)), Array(Nullable(String)), Array(Array(Nullable(Int64))), Tuple(a Nullable(Int32), b Nullable(String), c Tuple(d Nullable(Float64))), Map(String, Nullable(Int32)), Map(Int32, Array(Nullable(String))), Array(Tuple(x Nullable(Int32), y Nullable(String))), Tuple(arr Array(Nullable(Int32)), mm Map(String, Nullable(String))), Array(Map(String, Nullable(Int32)))
+parquet/pyarrow-17.0.0/nested.parquet types	Nullable(Int64), Array(Nullable(Int32)), Array(Nullable(String)), Array(Array(Nullable(Int64))), Nullable(Tuple(a Nullable(Int32), b Nullable(String), c Nullable(Tuple(d Nullable(Float64))))), Map(String, Nullable(Int32)), Map(Int32, Array(Nullable(String))), Array(Nullable(Tuple(x Nullable(Int32), y Nullable(String)))), Nullable(Tuple(arr Array(Nullable(Int32)), mm Map(String, Nullable(String)))), Array(Map(String, Nullable(Int32)))
 parquet/pyarrow-17.0.0/numbers.bss.parquet WHERE `d` < "1990-01-01"	ok
 parquet/pyarrow-17.0.0/numbers.bss.parquet WHERE `f64` > 0.0	ok
 parquet/pyarrow-17.0.0/numbers.bss.parquet WHERE `i32_small` = 3	ok
@@ -424,14 +424,14 @@ parquet/pyarrow-2.0.0/all_nulls.parquet WHERE `i32` = 1	ok
 parquet/pyarrow-2.0.0/all_nulls.parquet WHERE `s` IS NULL	ok
 parquet/pyarrow-2.0.0/all_nulls.parquet content	100	ok
 parquet/pyarrow-2.0.0/all_nulls.parquet stress	ok
-parquet/pyarrow-2.0.0/all_nulls.parquet types	Nullable(Int64), Nullable(Bool), Nullable(Int8), Nullable(UInt8), Nullable(Int16), Nullable(UInt16), Nullable(Int32), Nullable(Int64), Nullable(Int64), Nullable(UInt64), Nullable(Float32), Nullable(Float64), Nullable(String), Nullable(String), Nullable(String), Nullable(FixedString(5)), Nullable(Date32), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(Decimal(9, 2)), Nullable(Decimal(18, 4)), Nullable(Decimal(38, 10)), Array(Nullable(Int32)), Tuple(a Nullable(Int32), b Nullable(String))
+parquet/pyarrow-2.0.0/all_nulls.parquet types	Nullable(Int64), Nullable(Bool), Nullable(Int8), Nullable(UInt8), Nullable(Int16), Nullable(UInt16), Nullable(Int32), Nullable(Int64), Nullable(Int64), Nullable(UInt64), Nullable(Float32), Nullable(Float64), Nullable(String), Nullable(String), Nullable(String), Nullable(FixedString(5)), Nullable(Date32), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(Decimal(9, 2)), Nullable(Decimal(18, 4)), Nullable(Decimal(38, 10)), Array(Nullable(Int32)), Nullable(Tuple(a Nullable(Int32), b Nullable(String)))
 parquet/pyarrow-2.0.0/decimals.parquet WHERE `id` < 30	ok
 parquet/pyarrow-2.0.0/decimals.parquet content	120	ok
 parquet/pyarrow-2.0.0/decimals.parquet stress	ok
 parquet/pyarrow-2.0.0/decimals.parquet types	Nullable(Int64), Nullable(Decimal(1, 0)), Nullable(Decimal(4, 2)), Nullable(Decimal(9, 0)), Nullable(Decimal(9, 9)), Nullable(Decimal(10, 3)), Nullable(Decimal(18, 0)), Nullable(Decimal(18, 18)), Nullable(Decimal(19, 5)), Nullable(Decimal(25, 10)), Nullable(Decimal(38, 0)), Nullable(Decimal(38, 38))
 parquet/pyarrow-2.0.0/empty.parquet content	0	ok
 parquet/pyarrow-2.0.0/empty.parquet stress	ok
-parquet/pyarrow-2.0.0/empty.parquet types	Nullable(Int64), Nullable(Bool), Nullable(Int8), Nullable(UInt8), Nullable(Int16), Nullable(UInt16), Nullable(Int32), Nullable(Int64), Nullable(Int64), Nullable(UInt64), Nullable(Float32), Nullable(Float64), Nullable(String), Nullable(String), Nullable(String), Nullable(FixedString(5)), Nullable(Date32), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(Decimal(9, 2)), Nullable(Decimal(18, 4)), Nullable(Decimal(38, 10)), Array(Nullable(Int32)), Array(Nullable(String)), Array(Array(Nullable(Int64))), Tuple(a Nullable(Int32), b Nullable(String), c Tuple(d Nullable(Float64))), Map(String, Nullable(Int32)), Map(Int32, Array(Nullable(String))), Array(Tuple(x Nullable(Int32), y Nullable(String))), Tuple(arr Array(Nullable(Int32)), mm Map(String, Nullable(String))), Array(Map(String, Nullable(Int32)))
+parquet/pyarrow-2.0.0/empty.parquet types	Nullable(Int64), Nullable(Bool), Nullable(Int8), Nullable(UInt8), Nullable(Int16), Nullable(UInt16), Nullable(Int32), Nullable(Int64), Nullable(Int64), Nullable(UInt64), Nullable(Float32), Nullable(Float64), Nullable(String), Nullable(String), Nullable(String), Nullable(FixedString(5)), Nullable(Date32), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(Decimal(9, 2)), Nullable(Decimal(18, 4)), Nullable(Decimal(38, 10)), Array(Nullable(Int32)), Array(Nullable(String)), Array(Array(Nullable(Int64))), Nullable(Tuple(a Nullable(Int32), b Nullable(String), c Nullable(Tuple(d Nullable(Float64))))), Map(String, Nullable(Int32)), Map(Int32, Array(Nullable(String))), Array(Nullable(Tuple(x Nullable(Int32), y Nullable(String)))), Nullable(Tuple(arr Array(Nullable(Int32)), mm Map(String, Nullable(String)))), Array(Map(String, Nullable(Int32)))
 parquet/pyarrow-2.0.0/flat.dpv2.parquet WHERE `d` >= "2000-01-01"	ok
 parquet/pyarrow-2.0.0/flat.dpv2.parquet WHERE `f64` > 0.0	ok
 parquet/pyarrow-2.0.0/flat.dpv2.parquet WHERE `i64` < 0	ok
@@ -538,7 +538,7 @@ parquet/pyarrow-2.0.0/nested.dpv2.parquet `st`.`b`	ok
 parquet/pyarrow-2.0.0/nested.dpv2.parquet `st`.`c`	ok
 parquet/pyarrow-2.0.0/nested.dpv2.parquet content	100	ok
 parquet/pyarrow-2.0.0/nested.dpv2.parquet stress	ok
-parquet/pyarrow-2.0.0/nested.dpv2.parquet types	Nullable(Int64), Array(Nullable(Int32)), Array(Nullable(String)), Array(Array(Nullable(Int64))), Tuple(a Nullable(Int32), b Nullable(String), c Tuple(d Nullable(Float64))), Map(String, Nullable(Int32)), Map(Int32, Array(Nullable(String))), Array(Tuple(x Nullable(Int32), y Nullable(String))), Tuple(arr Array(Nullable(Int32)), mm Map(String, Nullable(String))), Array(Map(String, Nullable(Int32)))
+parquet/pyarrow-2.0.0/nested.dpv2.parquet types	Nullable(Int64), Array(Nullable(Int32)), Array(Nullable(String)), Array(Array(Nullable(Int64))), Nullable(Tuple(a Nullable(Int32), b Nullable(String), c Nullable(Tuple(d Nullable(Float64))))), Map(String, Nullable(Int32)), Map(Int32, Array(Nullable(String))), Array(Nullable(Tuple(x Nullable(Int32), y Nullable(String)))), Nullable(Tuple(arr Array(Nullable(Int32)), mm Map(String, Nullable(String)))), Array(Map(String, Nullable(Int32)))
 parquet/pyarrow-2.0.0/nested.parquet WHERE `id` = 7	ok
 parquet/pyarrow-2.0.0/nested.parquet WHERE `id` >= 70	ok
 parquet/pyarrow-2.0.0/nested.parquet `id`	ok
@@ -565,7 +565,7 @@ parquet/pyarrow-2.0.0/nested.parquet `st`.`b`	ok
 parquet/pyarrow-2.0.0/nested.parquet `st`.`c`	ok
 parquet/pyarrow-2.0.0/nested.parquet content	100	ok
 parquet/pyarrow-2.0.0/nested.parquet stress	ok
-parquet/pyarrow-2.0.0/nested.parquet types	Nullable(Int64), Array(Nullable(Int32)), Array(Nullable(String)), Array(Array(Nullable(Int64))), Tuple(a Nullable(Int32), b Nullable(String), c Tuple(d Nullable(Float64))), Map(String, Nullable(Int32)), Map(Int32, Array(Nullable(String))), Array(Tuple(x Nullable(Int32), y Nullable(String))), Tuple(arr Array(Nullable(Int32)), mm Map(String, Nullable(String))), Array(Map(String, Nullable(Int32)))
+parquet/pyarrow-2.0.0/nested.parquet types	Nullable(Int64), Array(Nullable(Int32)), Array(Nullable(String)), Array(Array(Nullable(Int64))), Nullable(Tuple(a Nullable(Int32), b Nullable(String), c Nullable(Tuple(d Nullable(Float64))))), Map(String, Nullable(Int32)), Map(Int32, Array(Nullable(String))), Array(Nullable(Tuple(x Nullable(Int32), y Nullable(String)))), Nullable(Tuple(arr Array(Nullable(Int32)), mm Map(String, Nullable(String)))), Array(Map(String, Nullable(Int32)))
 parquet/pyarrow-2.0.0/numbers.bss.parquet WHERE `d` < "1990-01-01"	ok
 parquet/pyarrow-2.0.0/numbers.bss.parquet WHERE `f64` > 0.0	ok
 parquet/pyarrow-2.0.0/numbers.bss.parquet WHERE `i32_small` = 3	ok
@@ -598,7 +598,7 @@ parquet/pyarrow-26.0.0/all_nulls.dpv2.no_dict.parquet WHERE `i32` = 1	ok
 parquet/pyarrow-26.0.0/all_nulls.dpv2.no_dict.parquet WHERE `s` IS NULL	ok
 parquet/pyarrow-26.0.0/all_nulls.dpv2.no_dict.parquet content	100	ok
 parquet/pyarrow-26.0.0/all_nulls.dpv2.no_dict.parquet stress	ok
-parquet/pyarrow-26.0.0/all_nulls.dpv2.no_dict.parquet types	Nullable(Int64), Nullable(Bool), Nullable(Int8), Nullable(UInt8), Nullable(Int16), Nullable(UInt16), Nullable(Int32), Nullable(UInt32), Nullable(Int64), Nullable(UInt64), Nullable(Float32), Nullable(Float64), Nullable(String), Nullable(String), Nullable(String), Nullable(FixedString(5)), Nullable(Date32), Nullable(DateTime64(3, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(9, \'UTC\')), Nullable(Decimal(9, 2)), Nullable(Decimal(18, 4)), Nullable(Decimal(38, 10)), Array(Nullable(Int32)), Tuple(a Nullable(Int32), b Nullable(String))
+parquet/pyarrow-26.0.0/all_nulls.dpv2.no_dict.parquet types	Nullable(Int64), Nullable(Bool), Nullable(Int8), Nullable(UInt8), Nullable(Int16), Nullable(UInt16), Nullable(Int32), Nullable(UInt32), Nullable(Int64), Nullable(UInt64), Nullable(Float32), Nullable(Float64), Nullable(String), Nullable(String), Nullable(String), Nullable(FixedString(5)), Nullable(Date32), Nullable(DateTime64(3, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(9, \'UTC\')), Nullable(Decimal(9, 2)), Nullable(Decimal(18, 4)), Nullable(Decimal(38, 10)), Array(Nullable(Int32)), Nullable(Tuple(a Nullable(Int32), b Nullable(String)))
 parquet/pyarrow-26.0.0/all_nulls.parquet WHERE `i32` = 1	ok
 parquet/pyarrow-26.0.0/all_nulls.parquet WHERE `s` IS NULL	ok
 parquet/pyarrow-26.0.0/all_nulls.parquet `b`	ok
@@ -632,7 +632,7 @@ parquet/pyarrow-26.0.0/all_nulls.parquet `u64`	ok
 parquet/pyarrow-26.0.0/all_nulls.parquet `u8`	ok
 parquet/pyarrow-26.0.0/all_nulls.parquet content	100	ok
 parquet/pyarrow-26.0.0/all_nulls.parquet stress	ok
-parquet/pyarrow-26.0.0/all_nulls.parquet types	Nullable(Int64), Nullable(Bool), Nullable(Int8), Nullable(UInt8), Nullable(Int16), Nullable(UInt16), Nullable(Int32), Nullable(UInt32), Nullable(Int64), Nullable(UInt64), Nullable(Float32), Nullable(Float64), Nullable(String), Nullable(String), Nullable(String), Nullable(FixedString(5)), Nullable(Date32), Nullable(DateTime64(3, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(9, \'UTC\')), Nullable(Decimal(9, 2)), Nullable(Decimal(18, 4)), Nullable(Decimal(38, 10)), Array(Nullable(Int32)), Tuple(a Nullable(Int32), b Nullable(String))
+parquet/pyarrow-26.0.0/all_nulls.parquet types	Nullable(Int64), Nullable(Bool), Nullable(Int8), Nullable(UInt8), Nullable(Int16), Nullable(UInt16), Nullable(Int32), Nullable(UInt32), Nullable(Int64), Nullable(UInt64), Nullable(Float32), Nullable(Float64), Nullable(String), Nullable(String), Nullable(String), Nullable(FixedString(5)), Nullable(Date32), Nullable(DateTime64(3, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(9, \'UTC\')), Nullable(Decimal(9, 2)), Nullable(Decimal(18, 4)), Nullable(Decimal(38, 10)), Array(Nullable(Int32)), Nullable(Tuple(a Nullable(Int32), b Nullable(String)))
 parquet/pyarrow-26.0.0/decimals.as_int.delta.parquet WHERE `id` < 30	ok
 parquet/pyarrow-26.0.0/decimals.as_int.delta.parquet content	120	ok
 parquet/pyarrow-26.0.0/decimals.as_int.delta.parquet stress	ok
@@ -663,7 +663,7 @@ parquet/pyarrow-26.0.0/decimals.flba.parquet stress	ok
 parquet/pyarrow-26.0.0/decimals.flba.parquet types	Nullable(Int64), Nullable(Decimal(1, 0)), Nullable(Decimal(4, 2)), Nullable(Decimal(9, 0)), Nullable(Decimal(9, 9)), Nullable(Decimal(10, 3)), Nullable(Decimal(18, 0)), Nullable(Decimal(18, 18)), Nullable(Decimal(19, 5)), Nullable(Decimal(25, 10)), Nullable(Decimal(38, 0)), Nullable(Decimal(38, 38))
 parquet/pyarrow-26.0.0/empty.no_row_groups.parquet content	0	ok
 parquet/pyarrow-26.0.0/empty.no_row_groups.parquet stress	ok
-parquet/pyarrow-26.0.0/empty.no_row_groups.parquet types	Nullable(Int64), Nullable(Bool), Nullable(Int8), Nullable(UInt8), Nullable(Int16), Nullable(UInt16), Nullable(Int32), Nullable(UInt32), Nullable(Int64), Nullable(UInt64), Nullable(Float32), Nullable(Float64), Nullable(String), Nullable(String), Nullable(String), Nullable(FixedString(5)), Nullable(Date32), Nullable(DateTime64(3, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(9, \'UTC\')), Nullable(Decimal(9, 2)), Nullable(Decimal(18, 4)), Nullable(Decimal(38, 10)), Array(Nullable(Int32)), Array(Nullable(String)), Array(Array(Nullable(Int64))), Tuple(a Nullable(Int32), b Nullable(String), c Tuple(d Nullable(Float64))), Map(String, Nullable(Int32)), Map(Int32, Array(Nullable(String))), Array(Tuple(x Nullable(Int32), y Nullable(String))), Tuple(arr Array(Nullable(Int32)), mm Map(String, Nullable(String))), Array(Map(String, Nullable(Int32)))
+parquet/pyarrow-26.0.0/empty.no_row_groups.parquet types	Nullable(Int64), Nullable(Bool), Nullable(Int8), Nullable(UInt8), Nullable(Int16), Nullable(UInt16), Nullable(Int32), Nullable(UInt32), Nullable(Int64), Nullable(UInt64), Nullable(Float32), Nullable(Float64), Nullable(String), Nullable(String), Nullable(String), Nullable(FixedString(5)), Nullable(Date32), Nullable(DateTime64(3, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(9, \'UTC\')), Nullable(Decimal(9, 2)), Nullable(Decimal(18, 4)), Nullable(Decimal(38, 10)), Array(Nullable(Int32)), Array(Nullable(String)), Array(Array(Nullable(Int64))), Nullable(Tuple(a Nullable(Int32), b Nullable(String), c Nullable(Tuple(d Nullable(Float64))))), Map(String, Nullable(Int32)), Map(Int32, Array(Nullable(String))), Array(Nullable(Tuple(x Nullable(Int32), y Nullable(String)))), Nullable(Tuple(arr Array(Nullable(Int32)), mm Map(String, Nullable(String)))), Array(Map(String, Nullable(Int32)))
 parquet/pyarrow-26.0.0/empty.parquet `b`	ok
 parquet/pyarrow-26.0.0/empty.parquet `bin`	ok
 parquet/pyarrow-26.0.0/empty.parquet `d`	ok
@@ -711,7 +711,7 @@ parquet/pyarrow-26.0.0/empty.parquet `u64`	ok
 parquet/pyarrow-26.0.0/empty.parquet `u8`	ok
 parquet/pyarrow-26.0.0/empty.parquet content	0	ok
 parquet/pyarrow-26.0.0/empty.parquet stress	ok
-parquet/pyarrow-26.0.0/empty.parquet types	Nullable(Int64), Nullable(Bool), Nullable(Int8), Nullable(UInt8), Nullable(Int16), Nullable(UInt16), Nullable(Int32), Nullable(UInt32), Nullable(Int64), Nullable(UInt64), Nullable(Float32), Nullable(Float64), Nullable(String), Nullable(String), Nullable(String), Nullable(FixedString(5)), Nullable(Date32), Nullable(DateTime64(3, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(9, \'UTC\')), Nullable(Decimal(9, 2)), Nullable(Decimal(18, 4)), Nullable(Decimal(38, 10)), Array(Nullable(Int32)), Array(Nullable(String)), Array(Array(Nullable(Int64))), Tuple(a Nullable(Int32), b Nullable(String), c Tuple(d Nullable(Float64))), Map(String, Nullable(Int32)), Map(Int32, Array(Nullable(String))), Array(Tuple(x Nullable(Int32), y Nullable(String))), Tuple(arr Array(Nullable(Int32)), mm Map(String, Nullable(String))), Array(Map(String, Nullable(Int32)))
+parquet/pyarrow-26.0.0/empty.parquet types	Nullable(Int64), Nullable(Bool), Nullable(Int8), Nullable(UInt8), Nullable(Int16), Nullable(UInt16), Nullable(Int32), Nullable(UInt32), Nullable(Int64), Nullable(UInt64), Nullable(Float32), Nullable(Float64), Nullable(String), Nullable(String), Nullable(String), Nullable(FixedString(5)), Nullable(Date32), Nullable(DateTime64(3, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(9, \'UTC\')), Nullable(Decimal(9, 2)), Nullable(Decimal(18, 4)), Nullable(Decimal(38, 10)), Array(Nullable(Int32)), Array(Nullable(String)), Array(Array(Nullable(Int64))), Nullable(Tuple(a Nullable(Int32), b Nullable(String), c Nullable(Tuple(d Nullable(Float64))))), Map(String, Nullable(Int32)), Map(Int32, Array(Nullable(String))), Array(Nullable(Tuple(x Nullable(Int32), y Nullable(String)))), Nullable(Tuple(arr Array(Nullable(Int32)), mm Map(String, Nullable(String)))), Array(Map(String, Nullable(Int32)))
 parquet/pyarrow-26.0.0/flat.adjusted_utc.parquet WHERE `d` >= "2000-01-01"	ok
 parquet/pyarrow-26.0.0/flat.adjusted_utc.parquet WHERE `f64` > 0.0	ok
 parquet/pyarrow-26.0.0/flat.adjusted_utc.parquet WHERE `i64` < 0	ok
@@ -1273,7 +1273,7 @@ parquet/pyarrow-26.0.0/nested.legacy_list_names.parquet `st`.`b`	ok
 parquet/pyarrow-26.0.0/nested.legacy_list_names.parquet `st`.`c`	ok
 parquet/pyarrow-26.0.0/nested.legacy_list_names.parquet content	100	ok
 parquet/pyarrow-26.0.0/nested.legacy_list_names.parquet stress	ok
-parquet/pyarrow-26.0.0/nested.legacy_list_names.parquet types	Nullable(Int64), Array(Nullable(Int32)), Array(Nullable(String)), Array(Array(Nullable(Int64))), Tuple(a Nullable(Int32), b Nullable(String), c Tuple(d Nullable(Float64))), Map(String, Nullable(Int32)), Map(Int32, Array(Nullable(String))), Array(Tuple(x Nullable(Int32), y Nullable(String))), Tuple(arr Array(Nullable(Int32)), mm Map(String, Nullable(String))), Array(Map(String, Nullable(Int32)))
+parquet/pyarrow-26.0.0/nested.legacy_list_names.parquet types	Nullable(Int64), Array(Nullable(Int32)), Array(Nullable(String)), Array(Array(Nullable(Int64))), Nullable(Tuple(a Nullable(Int32), b Nullable(String), c Nullable(Tuple(d Nullable(Float64))))), Map(String, Nullable(Int32)), Map(Int32, Array(Nullable(String))), Array(Nullable(Tuple(x Nullable(Int32), y Nullable(String)))), Nullable(Tuple(arr Array(Nullable(Int32)), mm Map(String, Nullable(String)))), Array(Map(String, Nullable(Int32)))
 parquet/pyarrow-26.0.0/nested.no_arrow_schema.parquet WHERE `id` = 7	ok
 parquet/pyarrow-26.0.0/nested.no_arrow_schema.parquet WHERE `id` >= 70	ok
 parquet/pyarrow-26.0.0/nested.no_arrow_schema.parquet `id`	ok
@@ -1300,7 +1300,7 @@ parquet/pyarrow-26.0.0/nested.no_arrow_schema.parquet `st`.`b`	ok
 parquet/pyarrow-26.0.0/nested.no_arrow_schema.parquet `st`.`c`	ok
 parquet/pyarrow-26.0.0/nested.no_arrow_schema.parquet content	100	ok
 parquet/pyarrow-26.0.0/nested.no_arrow_schema.parquet stress	ok
-parquet/pyarrow-26.0.0/nested.no_arrow_schema.parquet types	Nullable(Int64), Array(Nullable(Int32)), Array(Nullable(String)), Array(Array(Nullable(Int64))), Tuple(a Nullable(Int32), b Nullable(String), c Tuple(d Nullable(Float64))), Map(String, Nullable(Int32)), Map(Int32, Array(Nullable(String))), Array(Tuple(x Nullable(Int32), y Nullable(String))), Tuple(arr Array(Nullable(Int32)), mm Map(String, Nullable(String))), Array(Map(String, Nullable(Int32)))
+parquet/pyarrow-26.0.0/nested.no_arrow_schema.parquet types	Nullable(Int64), Array(Nullable(Int32)), Array(Nullable(String)), Array(Array(Nullable(Int64))), Nullable(Tuple(a Nullable(Int32), b Nullable(String), c Nullable(Tuple(d Nullable(Float64))))), Map(String, Nullable(Int32)), Map(Int32, Array(Nullable(String))), Array(Nullable(Tuple(x Nullable(Int32), y Nullable(String)))), Nullable(Tuple(arr Array(Nullable(Int32)), mm Map(String, Nullable(String)))), Array(Map(String, Nullable(Int32)))
 parquet/pyarrow-26.0.0/nested.no_dict.parquet WHERE `id` = 7	ok
 parquet/pyarrow-26.0.0/nested.no_dict.parquet WHERE `id` >= 70	ok
 parquet/pyarrow-26.0.0/nested.no_dict.parquet `id`	ok
@@ -1327,7 +1327,7 @@ parquet/pyarrow-26.0.0/nested.no_dict.parquet `st`.`b`	ok
 parquet/pyarrow-26.0.0/nested.no_dict.parquet `st`.`c`	ok
 parquet/pyarrow-26.0.0/nested.no_dict.parquet content	100	ok
 parquet/pyarrow-26.0.0/nested.no_dict.parquet stress	ok
-parquet/pyarrow-26.0.0/nested.no_dict.parquet types	Nullable(Int64), Array(Nullable(Int32)), Array(Nullable(String)), Array(Array(Nullable(Int64))), Tuple(a Nullable(Int32), b Nullable(String), c Tuple(d Nullable(Float64))), Map(String, Nullable(Int32)), Map(Int32, Array(Nullable(String))), Array(Tuple(x Nullable(Int32), y Nullable(String))), Tuple(arr Array(Nullable(Int32)), mm Map(String, Nullable(String))), Array(Map(String, Nullable(Int32)))
+parquet/pyarrow-26.0.0/nested.no_dict.parquet types	Nullable(Int64), Array(Nullable(Int32)), Array(Nullable(String)), Array(Array(Nullable(Int64))), Nullable(Tuple(a Nullable(Int32), b Nullable(String), c Nullable(Tuple(d Nullable(Float64))))), Map(String, Nullable(Int32)), Map(Int32, Array(Nullable(String))), Array(Nullable(Tuple(x Nullable(Int32), y Nullable(String)))), Nullable(Tuple(arr Array(Nullable(Int32)), mm Map(String, Nullable(String)))), Array(Map(String, Nullable(Int32)))
 parquet/pyarrow-26.0.0/nested.row_group_13.parquet WHERE `id` = 7	ok
 parquet/pyarrow-26.0.0/nested.row_group_13.parquet WHERE `id` >= 70	ok
 parquet/pyarrow-26.0.0/nested.row_group_13.parquet `id`	ok
@@ -1354,7 +1354,7 @@ parquet/pyarrow-26.0.0/nested.row_group_13.parquet `st`.`b`	ok
 parquet/pyarrow-26.0.0/nested.row_group_13.parquet `st`.`c`	ok
 parquet/pyarrow-26.0.0/nested.row_group_13.parquet content	100	ok
 parquet/pyarrow-26.0.0/nested.row_group_13.parquet stress	ok
-parquet/pyarrow-26.0.0/nested.row_group_13.parquet types	Nullable(Int64), Array(Nullable(Int32)), Array(Nullable(String)), Array(Array(Nullable(Int64))), Tuple(a Nullable(Int32), b Nullable(String), c Tuple(d Nullable(Float64))), Map(String, Nullable(Int32)), Map(Int32, Array(Nullable(String))), Array(Tuple(x Nullable(Int32), y Nullable(String))), Tuple(arr Array(Nullable(Int32)), mm Map(String, Nullable(String))), Array(Map(String, Nullable(Int32)))
+parquet/pyarrow-26.0.0/nested.row_group_13.parquet types	Nullable(Int64), Array(Nullable(Int32)), Array(Nullable(String)), Array(Array(Nullable(Int64))), Nullable(Tuple(a Nullable(Int32), b Nullable(String), c Nullable(Tuple(d Nullable(Float64))))), Map(String, Nullable(Int32)), Map(Int32, Array(Nullable(String))), Array(Nullable(Tuple(x Nullable(Int32), y Nullable(String)))), Nullable(Tuple(arr Array(Nullable(Int32)), mm Map(String, Nullable(String)))), Array(Map(String, Nullable(Int32)))
 parquet/pyarrow-26.0.0/nested.rows_per_page_3.parquet WHERE `id` = 7	ok
 parquet/pyarrow-26.0.0/nested.rows_per_page_3.parquet WHERE `id` >= 70	ok
 parquet/pyarrow-26.0.0/nested.rows_per_page_3.parquet `id`	ok
@@ -1381,7 +1381,7 @@ parquet/pyarrow-26.0.0/nested.rows_per_page_3.parquet `st`.`b`	ok
 parquet/pyarrow-26.0.0/nested.rows_per_page_3.parquet `st`.`c`	ok
 parquet/pyarrow-26.0.0/nested.rows_per_page_3.parquet content	100	ok
 parquet/pyarrow-26.0.0/nested.rows_per_page_3.parquet stress	ok
-parquet/pyarrow-26.0.0/nested.rows_per_page_3.parquet types	Nullable(Int64), Array(Nullable(Int32)), Array(Nullable(String)), Array(Array(Nullable(Int64))), Tuple(a Nullable(Int32), b Nullable(String), c Tuple(d Nullable(Float64))), Map(String, Nullable(Int32)), Map(Int32, Array(Nullable(String))), Array(Tuple(x Nullable(Int32), y Nullable(String))), Tuple(arr Array(Nullable(Int32)), mm Map(String, Nullable(String))), Array(Map(String, Nullable(Int32)))
+parquet/pyarrow-26.0.0/nested.rows_per_page_3.parquet types	Nullable(Int64), Array(Nullable(Int32)), Array(Nullable(String)), Array(Array(Nullable(Int64))), Nullable(Tuple(a Nullable(Int32), b Nullable(String), c Nullable(Tuple(d Nullable(Float64))))), Map(String, Nullable(Int32)), Map(Int32, Array(Nullable(String))), Array(Nullable(Tuple(x Nullable(Int32), y Nullable(String)))), Nullable(Tuple(arr Array(Nullable(Int32)), mm Map(String, Nullable(String)))), Array(Map(String, Nullable(Int32)))
 parquet/pyarrow-26.0.0/nested.tiny_pages.dpv2.parquet WHERE `id` = 7	ok
 parquet/pyarrow-26.0.0/nested.tiny_pages.dpv2.parquet WHERE `id` >= 70	ok
 parquet/pyarrow-26.0.0/nested.tiny_pages.dpv2.parquet `id`	ok
@@ -1408,7 +1408,7 @@ parquet/pyarrow-26.0.0/nested.tiny_pages.dpv2.parquet `st`.`b`	ok
 parquet/pyarrow-26.0.0/nested.tiny_pages.dpv2.parquet `st`.`c`	ok
 parquet/pyarrow-26.0.0/nested.tiny_pages.dpv2.parquet content	100	ok
 parquet/pyarrow-26.0.0/nested.tiny_pages.dpv2.parquet stress	ok
-parquet/pyarrow-26.0.0/nested.tiny_pages.dpv2.parquet types	Nullable(Int64), Array(Nullable(Int32)), Array(Nullable(String)), Array(Array(Nullable(Int64))), Tuple(a Nullable(Int32), b Nullable(String), c Tuple(d Nullable(Float64))), Map(String, Nullable(Int32)), Map(Int32, Array(Nullable(String))), Array(Tuple(x Nullable(Int32), y Nullable(String))), Tuple(arr Array(Nullable(Int32)), mm Map(String, Nullable(String))), Array(Map(String, Nullable(Int32)))
+parquet/pyarrow-26.0.0/nested.tiny_pages.dpv2.parquet types	Nullable(Int64), Array(Nullable(Int32)), Array(Nullable(String)), Array(Array(Nullable(Int64))), Nullable(Tuple(a Nullable(Int32), b Nullable(String), c Nullable(Tuple(d Nullable(Float64))))), Map(String, Nullable(Int32)), Map(Int32, Array(Nullable(String))), Array(Nullable(Tuple(x Nullable(Int32), y Nullable(String)))), Nullable(Tuple(arr Array(Nullable(Int32)), mm Map(String, Nullable(String)))), Array(Map(String, Nullable(Int32)))
 parquet/pyarrow-26.0.0/nested.v1.0.dpv1.parquet WHERE `id` = 7	ok
 parquet/pyarrow-26.0.0/nested.v1.0.dpv1.parquet WHERE `id` >= 70	ok
 parquet/pyarrow-26.0.0/nested.v1.0.dpv1.parquet `id`	ok
@@ -1435,7 +1435,7 @@ parquet/pyarrow-26.0.0/nested.v1.0.dpv1.parquet `st`.`b`	ok
 parquet/pyarrow-26.0.0/nested.v1.0.dpv1.parquet `st`.`c`	ok
 parquet/pyarrow-26.0.0/nested.v1.0.dpv1.parquet content	100	ok
 parquet/pyarrow-26.0.0/nested.v1.0.dpv1.parquet stress	ok
-parquet/pyarrow-26.0.0/nested.v1.0.dpv1.parquet types	Nullable(Int64), Array(Nullable(Int32)), Array(Nullable(String)), Array(Array(Nullable(Int64))), Tuple(a Nullable(Int32), b Nullable(String), c Tuple(d Nullable(Float64))), Map(String, Nullable(Int32)), Map(Int32, Array(Nullable(String))), Array(Tuple(x Nullable(Int32), y Nullable(String))), Tuple(arr Array(Nullable(Int32)), mm Map(String, Nullable(String))), Array(Map(String, Nullable(Int32)))
+parquet/pyarrow-26.0.0/nested.v1.0.dpv1.parquet types	Nullable(Int64), Array(Nullable(Int32)), Array(Nullable(String)), Array(Array(Nullable(Int64))), Nullable(Tuple(a Nullable(Int32), b Nullable(String), c Nullable(Tuple(d Nullable(Float64))))), Map(String, Nullable(Int32)), Map(Int32, Array(Nullable(String))), Array(Nullable(Tuple(x Nullable(Int32), y Nullable(String)))), Nullable(Tuple(arr Array(Nullable(Int32)), mm Map(String, Nullable(String)))), Array(Map(String, Nullable(Int32)))
 parquet/pyarrow-26.0.0/nested.v1.0.dpv2.parquet WHERE `id` = 7	ok
 parquet/pyarrow-26.0.0/nested.v1.0.dpv2.parquet WHERE `id` >= 70	ok
 parquet/pyarrow-26.0.0/nested.v1.0.dpv2.parquet `id`	ok
@@ -1462,7 +1462,7 @@ parquet/pyarrow-26.0.0/nested.v1.0.dpv2.parquet `st`.`b`	ok
 parquet/pyarrow-26.0.0/nested.v1.0.dpv2.parquet `st`.`c`	ok
 parquet/pyarrow-26.0.0/nested.v1.0.dpv2.parquet content	100	ok
 parquet/pyarrow-26.0.0/nested.v1.0.dpv2.parquet stress	ok
-parquet/pyarrow-26.0.0/nested.v1.0.dpv2.parquet types	Nullable(Int64), Array(Nullable(Int32)), Array(Nullable(String)), Array(Array(Nullable(Int64))), Tuple(a Nullable(Int32), b Nullable(String), c Tuple(d Nullable(Float64))), Map(String, Nullable(Int32)), Map(Int32, Array(Nullable(String))), Array(Tuple(x Nullable(Int32), y Nullable(String))), Tuple(arr Array(Nullable(Int32)), mm Map(String, Nullable(String))), Array(Map(String, Nullable(Int32)))
+parquet/pyarrow-26.0.0/nested.v1.0.dpv2.parquet types	Nullable(Int64), Array(Nullable(Int32)), Array(Nullable(String)), Array(Array(Nullable(Int64))), Nullable(Tuple(a Nullable(Int32), b Nullable(String), c Nullable(Tuple(d Nullable(Float64))))), Map(String, Nullable(Int32)), Map(Int32, Array(Nullable(String))), Array(Nullable(Tuple(x Nullable(Int32), y Nullable(String)))), Nullable(Tuple(arr Array(Nullable(Int32)), mm Map(String, Nullable(String)))), Array(Map(String, Nullable(Int32)))
 parquet/pyarrow-26.0.0/nested.v2.4.dpv1.parquet WHERE `id` = 7	ok
 parquet/pyarrow-26.0.0/nested.v2.4.dpv1.parquet WHERE `id` >= 70	ok
 parquet/pyarrow-26.0.0/nested.v2.4.dpv1.parquet `id`	ok
@@ -1489,7 +1489,7 @@ parquet/pyarrow-26.0.0/nested.v2.4.dpv1.parquet `st`.`b`	ok
 parquet/pyarrow-26.0.0/nested.v2.4.dpv1.parquet `st`.`c`	ok
 parquet/pyarrow-26.0.0/nested.v2.4.dpv1.parquet content	100	ok
 parquet/pyarrow-26.0.0/nested.v2.4.dpv1.parquet stress	ok
-parquet/pyarrow-26.0.0/nested.v2.4.dpv1.parquet types	Nullable(Int64), Array(Nullable(Int32)), Array(Nullable(String)), Array(Array(Nullable(Int64))), Tuple(a Nullable(Int32), b Nullable(String), c Tuple(d Nullable(Float64))), Map(String, Nullable(Int32)), Map(Int32, Array(Nullable(String))), Array(Tuple(x Nullable(Int32), y Nullable(String))), Tuple(arr Array(Nullable(Int32)), mm Map(String, Nullable(String))), Array(Map(String, Nullable(Int32)))
+parquet/pyarrow-26.0.0/nested.v2.4.dpv1.parquet types	Nullable(Int64), Array(Nullable(Int32)), Array(Nullable(String)), Array(Array(Nullable(Int64))), Nullable(Tuple(a Nullable(Int32), b Nullable(String), c Nullable(Tuple(d Nullable(Float64))))), Map(String, Nullable(Int32)), Map(Int32, Array(Nullable(String))), Array(Nullable(Tuple(x Nullable(Int32), y Nullable(String)))), Nullable(Tuple(arr Array(Nullable(Int32)), mm Map(String, Nullable(String)))), Array(Map(String, Nullable(Int32)))
 parquet/pyarrow-26.0.0/nested.v2.4.dpv2.parquet WHERE `id` = 7	ok
 parquet/pyarrow-26.0.0/nested.v2.4.dpv2.parquet WHERE `id` >= 70	ok
 parquet/pyarrow-26.0.0/nested.v2.4.dpv2.parquet `id`	ok
@@ -1516,7 +1516,7 @@ parquet/pyarrow-26.0.0/nested.v2.4.dpv2.parquet `st`.`b`	ok
 parquet/pyarrow-26.0.0/nested.v2.4.dpv2.parquet `st`.`c`	ok
 parquet/pyarrow-26.0.0/nested.v2.4.dpv2.parquet content	100	ok
 parquet/pyarrow-26.0.0/nested.v2.4.dpv2.parquet stress	ok
-parquet/pyarrow-26.0.0/nested.v2.4.dpv2.parquet types	Nullable(Int64), Array(Nullable(Int32)), Array(Nullable(String)), Array(Array(Nullable(Int64))), Tuple(a Nullable(Int32), b Nullable(String), c Tuple(d Nullable(Float64))), Map(String, Nullable(Int32)), Map(Int32, Array(Nullable(String))), Array(Tuple(x Nullable(Int32), y Nullable(String))), Tuple(arr Array(Nullable(Int32)), mm Map(String, Nullable(String))), Array(Map(String, Nullable(Int32)))
+parquet/pyarrow-26.0.0/nested.v2.4.dpv2.parquet types	Nullable(Int64), Array(Nullable(Int32)), Array(Nullable(String)), Array(Array(Nullable(Int64))), Nullable(Tuple(a Nullable(Int32), b Nullable(String), c Nullable(Tuple(d Nullable(Float64))))), Map(String, Nullable(Int32)), Map(Int32, Array(Nullable(String))), Array(Nullable(Tuple(x Nullable(Int32), y Nullable(String)))), Nullable(Tuple(arr Array(Nullable(Int32)), mm Map(String, Nullable(String)))), Array(Map(String, Nullable(Int32)))
 parquet/pyarrow-26.0.0/nested.v2.6.dpv1.parquet WHERE `id` = 7	ok
 parquet/pyarrow-26.0.0/nested.v2.6.dpv1.parquet WHERE `id` >= 70	ok
 parquet/pyarrow-26.0.0/nested.v2.6.dpv1.parquet `id`	ok
@@ -1543,7 +1543,7 @@ parquet/pyarrow-26.0.0/nested.v2.6.dpv1.parquet `st`.`b`	ok
 parquet/pyarrow-26.0.0/nested.v2.6.dpv1.parquet `st`.`c`	ok
 parquet/pyarrow-26.0.0/nested.v2.6.dpv1.parquet content	100	ok
 parquet/pyarrow-26.0.0/nested.v2.6.dpv1.parquet stress	ok
-parquet/pyarrow-26.0.0/nested.v2.6.dpv1.parquet types	Nullable(Int64), Array(Nullable(Int32)), Array(Nullable(String)), Array(Array(Nullable(Int64))), Tuple(a Nullable(Int32), b Nullable(String), c Tuple(d Nullable(Float64))), Map(String, Nullable(Int32)), Map(Int32, Array(Nullable(String))), Array(Tuple(x Nullable(Int32), y Nullable(String))), Tuple(arr Array(Nullable(Int32)), mm Map(String, Nullable(String))), Array(Map(String, Nullable(Int32)))
+parquet/pyarrow-26.0.0/nested.v2.6.dpv1.parquet types	Nullable(Int64), Array(Nullable(Int32)), Array(Nullable(String)), Array(Array(Nullable(Int64))), Nullable(Tuple(a Nullable(Int32), b Nullable(String), c Nullable(Tuple(d Nullable(Float64))))), Map(String, Nullable(Int32)), Map(Int32, Array(Nullable(String))), Array(Nullable(Tuple(x Nullable(Int32), y Nullable(String)))), Nullable(Tuple(arr Array(Nullable(Int32)), mm Map(String, Nullable(String)))), Array(Map(String, Nullable(Int32)))
 parquet/pyarrow-26.0.0/nested.v2.6.dpv2.parquet WHERE `id` = 7	ok
 parquet/pyarrow-26.0.0/nested.v2.6.dpv2.parquet WHERE `id` >= 70	ok
 parquet/pyarrow-26.0.0/nested.v2.6.dpv2.parquet `id`	ok
@@ -1570,7 +1570,7 @@ parquet/pyarrow-26.0.0/nested.v2.6.dpv2.parquet `st`.`b`	ok
 parquet/pyarrow-26.0.0/nested.v2.6.dpv2.parquet `st`.`c`	ok
 parquet/pyarrow-26.0.0/nested.v2.6.dpv2.parquet content	100	ok
 parquet/pyarrow-26.0.0/nested.v2.6.dpv2.parquet stress	ok
-parquet/pyarrow-26.0.0/nested.v2.6.dpv2.parquet types	Nullable(Int64), Array(Nullable(Int32)), Array(Nullable(String)), Array(Array(Nullable(Int64))), Tuple(a Nullable(Int32), b Nullable(String), c Tuple(d Nullable(Float64))), Map(String, Nullable(Int32)), Map(Int32, Array(Nullable(String))), Array(Tuple(x Nullable(Int32), y Nullable(String))), Tuple(arr Array(Nullable(Int32)), mm Map(String, Nullable(String))), Array(Map(String, Nullable(Int32)))
+parquet/pyarrow-26.0.0/nested.v2.6.dpv2.parquet types	Nullable(Int64), Array(Nullable(Int32)), Array(Nullable(String)), Array(Array(Nullable(Int64))), Nullable(Tuple(a Nullable(Int32), b Nullable(String), c Nullable(Tuple(d Nullable(Float64))))), Map(String, Nullable(Int32)), Map(Int32, Array(Nullable(String))), Array(Nullable(Tuple(x Nullable(Int32), y Nullable(String)))), Nullable(Tuple(arr Array(Nullable(Int32)), mm Map(String, Nullable(String)))), Array(Map(String, Nullable(Int32)))
 parquet/pyarrow-26.0.0/numbers.bss.dpv1.parquet WHERE `d` < "1990-01-01"	ok
 parquet/pyarrow-26.0.0/numbers.bss.dpv1.parquet WHERE `f64` > 0.0	ok
 parquet/pyarrow-26.0.0/numbers.bss.dpv1.parquet WHERE `i32_small` = 3	ok
@@ -1789,14 +1789,14 @@ parquet/pyarrow-8.0.0/all_nulls.parquet WHERE `i32` = 1	ok
 parquet/pyarrow-8.0.0/all_nulls.parquet WHERE `s` IS NULL	ok
 parquet/pyarrow-8.0.0/all_nulls.parquet content	100	ok
 parquet/pyarrow-8.0.0/all_nulls.parquet stress	ok
-parquet/pyarrow-8.0.0/all_nulls.parquet types	Nullable(Int64), Nullable(Bool), Nullable(Int8), Nullable(UInt8), Nullable(Int16), Nullable(UInt16), Nullable(Int32), Nullable(Int64), Nullable(Int64), Nullable(UInt64), Nullable(Float32), Nullable(Float64), Nullable(String), Nullable(String), Nullable(String), Nullable(FixedString(5)), Nullable(Date32), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(Decimal(9, 2)), Nullable(Decimal(18, 4)), Nullable(Decimal(38, 10)), Array(Nullable(Int32)), Tuple(a Nullable(Int32), b Nullable(String))
+parquet/pyarrow-8.0.0/all_nulls.parquet types	Nullable(Int64), Nullable(Bool), Nullable(Int8), Nullable(UInt8), Nullable(Int16), Nullable(UInt16), Nullable(Int32), Nullable(Int64), Nullable(Int64), Nullable(UInt64), Nullable(Float32), Nullable(Float64), Nullable(String), Nullable(String), Nullable(String), Nullable(FixedString(5)), Nullable(Date32), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(Decimal(9, 2)), Nullable(Decimal(18, 4)), Nullable(Decimal(38, 10)), Array(Nullable(Int32)), Nullable(Tuple(a Nullable(Int32), b Nullable(String)))
 parquet/pyarrow-8.0.0/decimals.parquet WHERE `id` < 30	ok
 parquet/pyarrow-8.0.0/decimals.parquet content	120	ok
 parquet/pyarrow-8.0.0/decimals.parquet stress	ok
 parquet/pyarrow-8.0.0/decimals.parquet types	Nullable(Int64), Nullable(Decimal(1, 0)), Nullable(Decimal(4, 2)), Nullable(Decimal(9, 0)), Nullable(Decimal(9, 9)), Nullable(Decimal(10, 3)), Nullable(Decimal(18, 0)), Nullable(Decimal(18, 18)), Nullable(Decimal(19, 5)), Nullable(Decimal(25, 10)), Nullable(Decimal(38, 0)), Nullable(Decimal(38, 38))
 parquet/pyarrow-8.0.0/empty.parquet content	0	ok
 parquet/pyarrow-8.0.0/empty.parquet stress	ok
-parquet/pyarrow-8.0.0/empty.parquet types	Nullable(Int64), Nullable(Bool), Nullable(Int8), Nullable(UInt8), Nullable(Int16), Nullable(UInt16), Nullable(Int32), Nullable(Int64), Nullable(Int64), Nullable(UInt64), Nullable(Float32), Nullable(Float64), Nullable(String), Nullable(String), Nullable(String), Nullable(FixedString(5)), Nullable(Date32), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(Decimal(9, 2)), Nullable(Decimal(18, 4)), Nullable(Decimal(38, 10)), Array(Nullable(Int32)), Array(Nullable(String)), Array(Array(Nullable(Int64))), Tuple(a Nullable(Int32), b Nullable(String), c Tuple(d Nullable(Float64))), Map(String, Nullable(Int32)), Map(Int32, Array(Nullable(String))), Array(Tuple(x Nullable(Int32), y Nullable(String))), Tuple(arr Array(Nullable(Int32)), mm Map(String, Nullable(String))), Array(Map(String, Nullable(Int32)))
+parquet/pyarrow-8.0.0/empty.parquet types	Nullable(Int64), Nullable(Bool), Nullable(Int8), Nullable(UInt8), Nullable(Int16), Nullable(UInt16), Nullable(Int32), Nullable(Int64), Nullable(Int64), Nullable(UInt64), Nullable(Float32), Nullable(Float64), Nullable(String), Nullable(String), Nullable(String), Nullable(FixedString(5)), Nullable(Date32), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(DateTime64(6, \'UTC\')), Nullable(Decimal(9, 2)), Nullable(Decimal(18, 4)), Nullable(Decimal(38, 10)), Array(Nullable(Int32)), Array(Nullable(String)), Array(Array(Nullable(Int64))), Nullable(Tuple(a Nullable(Int32), b Nullable(String), c Nullable(Tuple(d Nullable(Float64))))), Map(String, Nullable(Int32)), Map(Int32, Array(Nullable(String))), Array(Nullable(Tuple(x Nullable(Int32), y Nullable(String)))), Nullable(Tuple(arr Array(Nullable(Int32)), mm Map(String, Nullable(String)))), Array(Map(String, Nullable(Int32)))
 parquet/pyarrow-8.0.0/flat.dpv2.parquet WHERE `d` >= "2000-01-01"	ok
 parquet/pyarrow-8.0.0/flat.dpv2.parquet WHERE `f64` > 0.0	ok
 parquet/pyarrow-8.0.0/flat.dpv2.parquet WHERE `i64` < 0	ok
@@ -1903,7 +1903,7 @@ parquet/pyarrow-8.0.0/nested.dpv2.parquet `st`.`b`	ok
 parquet/pyarrow-8.0.0/nested.dpv2.parquet `st`.`c`	ok
 parquet/pyarrow-8.0.0/nested.dpv2.parquet content	100	ok
 parquet/pyarrow-8.0.0/nested.dpv2.parquet stress	ok
-parquet/pyarrow-8.0.0/nested.dpv2.parquet types	Nullable(Int64), Array(Nullable(Int32)), Array(Nullable(String)), Array(Array(Nullable(Int64))), Tuple(a Nullable(Int32), b Nullable(String), c Tuple(d Nullable(Float64))), Map(String, Nullable(Int32)), Map(Int32, Array(Nullable(String))), Array(Tuple(x Nullable(Int32), y Nullable(String))), Tuple(arr Array(Nullable(Int32)), mm Map(String, Nullable(String))), Array(Map(String, Nullable(Int32)))
+parquet/pyarrow-8.0.0/nested.dpv2.parquet types	Nullable(Int64), Array(Nullable(Int32)), Array(Nullable(String)), Array(Array(Nullable(Int64))), Nullable(Tuple(a Nullable(Int32), b Nullable(String), c Nullable(Tuple(d Nullable(Float64))))), Map(String, Nullable(Int32)), Map(Int32, Array(Nullable(String))), Array(Nullable(Tuple(x Nullable(Int32), y Nullable(String)))), Nullable(Tuple(arr Array(Nullable(Int32)), mm Map(String, Nullable(String)))), Array(Map(String, Nullable(Int32)))
 parquet/pyarrow-8.0.0/nested.legacy_list_names.parquet WHERE `id` = 7	ok
 parquet/pyarrow-8.0.0/nested.legacy_list_names.parquet WHERE `id` >= 70	ok
 parquet/pyarrow-8.0.0/nested.legacy_list_names.parquet `id`	ok
@@ -1930,7 +1930,7 @@ parquet/pyarrow-8.0.0/nested.legacy_list_names.parquet `st`.`b`	ok
 parquet/pyarrow-8.0.0/nested.legacy_list_names.parquet `st`.`c`	ok
 parquet/pyarrow-8.0.0/nested.legacy_list_names.parquet content	100	ok
 parquet/pyarrow-8.0.0/nested.legacy_list_names.parquet stress	ok
-parquet/pyarrow-8.0.0/nested.legacy_list_names.parquet types	Nullable(Int64), Array(Nullable(Int32)), Array(Nullable(String)), Array(Array(Nullable(Int64))), Tuple(a Nullable(Int32), b Nullable(String), c Tuple(d Nullable(Float64))), Map(String, Nullable(Int32)), Map(Int32, Array(Nullable(String))), Array(Tuple(x Nullable(Int32), y Nullable(String))), Tuple(arr Array(Nullable(Int32)), mm Map(String, Nullable(String))), Array(Map(String, Nullable(Int32)))
+parquet/pyarrow-8.0.0/nested.legacy_list_names.parquet types	Nullable(Int64), Array(Nullable(Int32)), Array(Nullable(String)), Array(Array(Nullable(Int64))), Nullable(Tuple(a Nullable(Int32), b Nullable(String), c Nullable(Tuple(d Nullable(Float64))))), Map(String, Nullable(Int32)), Map(Int32, Array(Nullable(String))), Array(Nullable(Tuple(x Nullable(Int32), y Nullable(String)))), Nullable(Tuple(arr Array(Nullable(Int32)), mm Map(String, Nullable(String)))), Array(Map(String, Nullable(Int32)))
 parquet/pyarrow-8.0.0/nested.parquet WHERE `id` = 7	ok
 parquet/pyarrow-8.0.0/nested.parquet WHERE `id` >= 70	ok
 parquet/pyarrow-8.0.0/nested.parquet `id`	ok
@@ -1957,7 +1957,7 @@ parquet/pyarrow-8.0.0/nested.parquet `st`.`b`	ok
 parquet/pyarrow-8.0.0/nested.parquet `st`.`c`	ok
 parquet/pyarrow-8.0.0/nested.parquet content	100	ok
 parquet/pyarrow-8.0.0/nested.parquet stress	ok
-parquet/pyarrow-8.0.0/nested.parquet types	Nullable(Int64), Array(Nullable(Int32)), Array(Nullable(String)), Array(Array(Nullable(Int64))), Tuple(a Nullable(Int32), b Nullable(String), c Tuple(d Nullable(Float64))), Map(String, Nullable(Int32)), Map(Int32, Array(Nullable(String))), Array(Tuple(x Nullable(Int32), y Nullable(String))), Tuple(arr Array(Nullable(Int32)), mm Map(String, Nullable(String))), Array(Map(String, Nullable(Int32)))
+parquet/pyarrow-8.0.0/nested.parquet types	Nullable(Int64), Array(Nullable(Int32)), Array(Nullable(String)), Array(Array(Nullable(Int64))), Nullable(Tuple(a Nullable(Int32), b Nullable(String), c Nullable(Tuple(d Nullable(Float64))))), Map(String, Nullable(Int32)), Map(Int32, Array(Nullable(String))), Array(Nullable(Tuple(x Nullable(Int32), y Nullable(String)))), Nullable(Tuple(arr Array(Nullable(Int32)), mm Map(String, Nullable(String)))), Array(Map(String, Nullable(Int32)))
 parquet/pyarrow-8.0.0/numbers.bss.parquet WHERE `d` < "1990-01-01"	ok
 parquet/pyarrow-8.0.0/numbers.bss.parquet WHERE `f64` > 0.0	ok
 parquet/pyarrow-8.0.0/numbers.bss.parquet WHERE `i32_small` = 3	ok

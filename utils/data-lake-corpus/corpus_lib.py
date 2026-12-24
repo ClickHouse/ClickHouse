@@ -332,7 +332,8 @@ def read_ipc(path):
 # parsed into exactly those types with `JSONEachRow`. The values below are therefore what
 # the original writer stored, in a textual form that `JSONEachRow` parses unambiguously:
 #  - a null list or map becomes empty (`Array` and `Map` are not `Nullable`);
-#  - a null struct becomes a struct of nulls (`Tuple` is not `Nullable`);
+#  - a null struct stays null with `null_struct` (Parquet files, which ClickHouse reads as `Nullable(Tuple)`),
+#    and becomes a struct of nulls otherwise;
 #  - timestamps are formatted in UTC with the precision of their unit;
 #  - decimals are strings, NaN and infinities are strings.
 
@@ -374,7 +375,7 @@ def _null_of(t):
     return None
 
 
-def norm_array(arr, uuid=False):
+def norm_array(arr, uuid=False, null_struct=False):
     """Normalize a (non-chunked) Arrow array into a list of JSON-compatible values.
 
     `uuid`: the column is a UUID stored as 16-byte binary without the Arrow UUID extension type.
@@ -390,32 +391,32 @@ def norm_array(arr, uuid=False):
         arr = arr.combine_chunks() if arr.num_chunks else pa.array([], t)
         t = arr.type
     if pa.types.is_dictionary(t):
-        return norm_array(arr.dictionary_decode())
+        return norm_array(arr.dictionary_decode(), null_struct=null_struct)
     if pa.types.is_string_view(t):
-        return norm_array(arr.cast(pa.large_string()))
+        return norm_array(arr.cast(pa.large_string()), null_struct=null_struct)
     if pa.types.is_binary_view(t):
-        return norm_array(arr.cast(pa.large_binary()))
+        return norm_array(arr.cast(pa.large_binary()), null_struct=null_struct)
     if pa.types.is_list_view(t) or pa.types.is_large_list_view(t):
-        return norm_array(arr.cast(pa.large_list(t.value_type)))
+        return norm_array(arr.cast(pa.large_list(t.value_type)), null_struct=null_struct)
     if isinstance(t, pa.BaseExtensionType):
         if t.extension_name == "arrow.uuid":
             return [None if v is None else str(uuidlib.UUID(bytes=v)) for v in arr.storage.to_pylist()]
-        return norm_array(arr.storage)
+        return norm_array(arr.storage, null_struct=null_struct)
     valid = arr.is_valid().to_pylist() if len(arr) else []
     if pa.types.is_struct(t):
-        children = [norm_array(c) for c in arr.flatten()]
+        children = [norm_array(c, null_struct=null_struct) for c in arr.flatten()]
         names = [t.field(i).name for i in range(t.num_fields)]
         out = []
         for i in range(len(arr)):
             if not valid[i]:
-                out.append(_null_of(t))
+                out.append(None if null_struct else _null_of(t))
             else:
                 out.append({names[j]: children[j][i] for j in range(len(names))})
         return out
     if pa.types.is_map(t):
         offsets = arr.offsets.to_pylist()
-        keys = norm_array(arr.keys)
-        items = norm_array(arr.items)
+        keys = norm_array(arr.keys, null_struct=null_struct)
+        items = norm_array(arr.items, null_struct=null_struct)
         out = []
         for i in range(len(arr)):
             if not valid[i]:
@@ -425,11 +426,11 @@ def norm_array(arr, uuid=False):
         return out
     if pa.types.is_list(t) or pa.types.is_large_list(t):
         offsets = arr.offsets.to_pylist()
-        child = norm_array(arr.values)
+        child = norm_array(arr.values, null_struct=null_struct)
         return [child[offsets[i]:offsets[i + 1]] if valid[i] else [] for i in range(len(arr))]
     if pa.types.is_fixed_size_list(t):
         size = t.list_size
-        child = norm_array(arr.values)
+        child = norm_array(arr.values, null_struct=null_struct)
         base = arr.offset * size
         return [child[base + i * size: base + (i + 1) * size] if valid[i] else [] for i in range(len(arr))]
     if pa.types.is_timestamp(t):
@@ -459,8 +460,8 @@ def norm_array(arr, uuid=False):
     return arr.to_pylist()
 
 
-def normalize_table(table, uuid_columns=()):
-    columns = [norm_array(table.column(i), uuid=table.column_names[i] in uuid_columns) for i in range(table.num_columns)]
+def normalize_table(table, uuid_columns=(), null_struct=False):
+    columns = [norm_array(table.column(i), uuid=table.column_names[i] in uuid_columns, null_struct=null_struct) for i in range(table.num_columns)]
     names = table.column_names
     return [{names[j]: columns[j][i] for j in range(len(names))} for i in range(table.num_rows)]
 
