@@ -7,14 +7,15 @@
 namespace DB
 {
 
-/// The version of the formats of the data that the tasks of a distributed plan exchange, sent with every task. A format fix is a new
-/// version that a method tests, not a higher `nativeRevision`, which would also turn on the `Native` gates of newer releases.
+/// The version of the formats of the data that the tasks of a distributed plan exchange, sent with every task. Allocate a new
+/// version for a format change. Keep existing mappings intact and only enable the required `Native` gates.
 class DistributedExecutionFormatsVersion
 {
 public:
-    /// Version 1 is release 26.11, which sends no version. Version 2 is releases 26.12 and 27.1.
+    /// Version 1 is release 26.11, which sends no version. Version 2 added the row count for blocks without columns.
+    /// Version 3 preserves a single empty string in a `groupConcat` state.
     static constexpr UInt64 min = 1;
-    static constexpr UInt64 max = 2;
+    static constexpr UInt64 max = 3;
 
     constexpr DistributedExecutionFormatsVersion() = default;
     constexpr explicit DistributedExecutionFormatsVersion(UInt64 value_) : value(value_) {}
@@ -24,7 +25,12 @@ public:
 
     /// The `Native` revision of exchange data, its temporary files and runtime filter sets. Release 26.11 wrote at its
     /// `DBMS_TCP_PROTOCOL_VERSION`.
-    [[nodiscard]] constexpr UInt64 nativeRevision() const { return value >= 2 ? 54498 : 54497; }
+    [[nodiscard]] constexpr UInt64 nativeRevision() const
+    {
+        if (value >= 3)
+            return DBMS_MIN_REVISION_WITH_GROUP_CONCAT_EMPTY_STRING;
+        return value >= 2 ? 54498 : 54497;
+    }
     /// The version of the marks in the read buckets that the tasks carry.
     [[nodiscard]] constexpr UInt64 readBucketMarksVersion() const { return 9; }
     /// The version of the part info in those marks.
