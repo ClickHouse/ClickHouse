@@ -8,7 +8,6 @@
 
 #include <Common/Exception.h>
 #include <Common/StringUtils.h>
-#include <DataTypes/DataTypeArray.h>
 #include <DataTypes/IDataType.h>
 #include <DataTypes/NestedUtils.h>
 #include <Parsers/ASTIdentifier.h>
@@ -104,49 +103,33 @@ const Strings * CaseInsensitiveResolution::tryGetWrittenParts(const IdentifierLo
     return &written_parts;
 }
 
-std::optional<String> CaseInsensitiveResolution::respellDynamicSubcolumnPath(
-    const DataTypePtr & type, std::string_view path, std::string_view written_path, size_t * dynamic_path_size)
+std::optional<CaseInsensitiveResolution::DynamicSubcolumn> CaseInsensitiveResolution::respellDynamicSubcolumnPath(
+    const DataTypePtr & type, std::string_view path, std::string_view written_path)
 {
     if (!type->hasDynamicSubcolumns() || path.size() != written_path.size())
         return {};
 
-    size_t unused_size = 0;
-    if (!dynamic_path_size)
-        dynamic_path_size = &unused_size;
-
-    auto has_dynamic_paths = [](DataTypePtr data_type)
-    {
-        while (const auto * array_type = typeid_cast<const DataTypeArray *>(data_type.get()))
-            data_type = array_type->getNestedType();
-        WhichDataType which(data_type);
-        return which.isObject() || which.isDynamic();
-    };
-
-    if (has_dynamic_paths(type))
-    {
-        *dynamic_path_size = written_path.size();
-        return String(written_path);
-    }
+    if (type->canResolveDynamicSubcolumn(written_path))
+        return DynamicSubcolumn{.name = String(written_path), .dynamic_path_size = written_path.size()};
 
     /// The shortest static prefix wins: everything after it is a dynamic path.
     for (size_t prefix_size = path.find('.'); prefix_size != std::string_view::npos; prefix_size = path.find('.', prefix_size + 1))
     {
-        String prefix(path.substr(0, prefix_size));
-        auto prefix_type = type->tryGetSubcolumnType(prefix);
-        if (!prefix_type)
+        auto dynamic_path = written_path.substr(prefix_size + 1);
+        auto has_dynamic_path = [&](const String & prefix)
         {
-            auto prefixes = collectSubcolumnCandidates(type, prefix);
-            if (prefixes.size() != 1)
-                continue;
-            prefix = std::move(prefixes.front());
-            prefix_type = type->tryGetSubcolumnType(prefix);
-        }
+            return type->getSubcolumnType(prefix)->canResolveDynamicSubcolumn(dynamic_path);
+        };
 
-        if (prefix_type && has_dynamic_paths(prefix_type))
-        {
-            *dynamic_path_size = written_path.size() - prefix_size - 1;
-            return prefix + String(written_path.substr(prefix_size));
-        }
+        auto prefixes = collectSubcolumnCandidates(type, path.substr(0, prefix_size));
+        if (std::ranges::none_of(prefixes, has_dynamic_path))
+            continue;
+
+        /// The prefixes collide, whichever of them has the path.
+        if (prefixes.size() > 1)
+            return DynamicSubcolumn{.ambiguous_spellings = std::move(prefixes)};
+
+        return DynamicSubcolumn{.name = prefixes.front() + "." + String(dynamic_path), .dynamic_path_size = dynamic_path.size()};
     }
 
     return {};
@@ -158,7 +141,7 @@ bool CaseInsensitiveResolution::isSpelledDifferently(const IdentifierLookup & id
     return written_parts && *written_parts != identifier_lookup.identifier.getParts();
 }
 
-std::optional<String> CaseInsensitiveResolution::respellDynamicSubcolumnPath(
+std::optional<CaseInsensitiveResolution::DynamicSubcolumn> CaseInsensitiveResolution::respellDynamicSubcolumnPath(
     const IdentifierLookup & identifier_lookup, size_t bind_parts, const DataTypePtr & type)
 {
     const auto * written_parts = tryGetWrittenParts(identifier_lookup);
@@ -251,11 +234,16 @@ std::optional<CaseInsensitiveResolution::DynamicSubcolumn> CaseInsensitiveResolu
         if (column_node_it == column_node_map.end())
             continue;
 
-        size_t dynamic_path_size = 0;
         const auto & column_type = column_node_it->second->getResultType();
         auto written_subcolumn_name = std::string_view(written_name).substr(column_name.size() + 1);
-        if (auto path = respellDynamicSubcolumnPath(column_type, subcolumn_name, written_subcolumn_name, &dynamic_path_size))
-            return DynamicSubcolumn{.name = String(column_name) + "." + *path, .dynamic_path_size = dynamic_path_size};
+        if (auto subcolumn = respellDynamicSubcolumnPath(column_type, subcolumn_name, written_subcolumn_name))
+        {
+            if (subcolumn->ambiguous_spellings.empty())
+                subcolumn->name = String(column_name) + "." + subcolumn->name;
+            for (auto & spelling : subcolumn->ambiguous_spellings)
+                spelling = column_node_it->second->getColumnName() + "." + spelling;
+            return subcolumn;
+        }
 
         /// This is the column that the lookup of the subcolumn takes.
         if (column_type->tryGetSubcolumnType(subcolumn_name))

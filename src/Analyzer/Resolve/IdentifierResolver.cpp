@@ -777,21 +777,25 @@ QueryTreeNodePtr IdentifierResolver::tryResolveIdentifierFromCompoundExpression(
 
     if (scope.isCaseInsensitiveSyntaxEnabled())
     {
-        if (auto dynamic_path = CaseInsensitiveResolution::respellDynamicSubcolumnPath(identifier_lookup, identifier_bind_size, expression_type))
+        auto throw_if_ambiguous = [&](Names paths)
         {
-            nested_path_name = std::move(*dynamic_path);
+            if (paths.size() < 2)
+                return;
+            for (auto & path : paths)
+                path = compound_expression_identifier.getFullName() + "." + path;
+            CaseInsensitiveResolution::throwAmbiguousIdentifier(expression_identifier.getFullName(), std::move(paths), scope);
+        };
+
+        if (auto dynamic_subcolumn = CaseInsensitiveResolution::respellDynamicSubcolumnPath(identifier_lookup, identifier_bind_size, expression_type))
+        {
+            throw_if_ambiguous(dynamic_subcolumn->ambiguous_spellings);
+            nested_path_name = std::move(dynamic_subcolumn->name);
         }
         else
         {
             /// No exact-first shortcut: the lower-cased path collides with every static subcolumn equal to it ignoring case.
             auto nested_paths = CaseInsensitiveResolution::collectSubcolumnCandidates(expression_type, nested_path_name);
-            if (nested_paths.size() > 1)
-            {
-                for (auto & path : nested_paths)
-                    path = compound_expression_identifier.getFullName() + "." + path;
-                CaseInsensitiveResolution::throwAmbiguousIdentifier(expression_identifier.getFullName(), std::move(nested_paths), scope);
-            }
-
+            throw_if_ambiguous(nested_paths);
             if (!nested_paths.empty())
                 nested_path_name = std::move(nested_paths.front());
         }
@@ -1265,6 +1269,14 @@ IdentifierResolveResult IdentifierResolver::tryResolveIdentifierFromStorage(
     if (identifier_full_name.contains('.') && table_expression_data.lower_case_column_keys)
         dynamic_subcolumn = CaseInsensitiveResolution::tryGetDynamicSubcolumn(
             identifier_lookup, identifier_column_qualifier_parts, table_expression_data);
+
+    if (dynamic_subcolumn && !dynamic_subcolumn->ambiguous_spellings.empty())
+    {
+        if (identifier_lookup.allow_ambiguous_join_tree_identifier)
+            return IdentifierResolveResult::ambiguousInJoinTree();
+        CaseInsensitiveResolution::throwAmbiguousIdentifier(identifier.getFullName(), std::move(dynamic_subcolumn->ambiguous_spellings), scope);
+    }
+
     const auto & subcolumn_full_name = dynamic_subcolumn ? dynamic_subcolumn->name : identifier_full_name;
 
     auto column_or_subcolumn = tryGetColumnOrSubcolumn(

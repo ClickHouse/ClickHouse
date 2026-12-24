@@ -70,21 +70,23 @@ struct CaseInsensitiveResolution
     /// The query spells the identifier in another case than the lookup, so the result can depend on that spelling.
     static bool isSpelledDifferently(const IdentifierLookup & identifier_lookup);
 
-    /// If a prefix of `path` (found as written or ignoring case) has dynamic paths in `type`: the path with the rest taken from `written_path`.
-    static std::optional<String> respellDynamicSubcolumnPath(
-        const DataTypePtr & type, std::string_view path, std::string_view written_path, size_t * dynamic_path_size = nullptr);
-
-    /// The same for the path of the lookup after its first `bind_parts` parts.
-    static std::optional<String> respellDynamicSubcolumnPath(
-        const IdentifierLookup & identifier_lookup, size_t bind_parts, const DataTypePtr & type);
-
     struct DynamicSubcolumn
     {
-        /// The column with its subcolumn, where the dynamic path is as the query spells it.
-        String name;
+        /// The subcolumn, where the dynamic path is as the query spells it. Empty if its static prefix is ambiguous.
+        String name{};
         /// The size of that dynamic path at the end of `name`.
         size_t dynamic_path_size = 0;
+        /// The static prefixes that collide, if several are equal to the looked up one ignoring case.
+        Names ambiguous_spellings{};
     };
+
+    /// If a static prefix of `path` (found ignoring case) resolves the rest from the data: the path with the rest taken from `written_path`.
+    static std::optional<DynamicSubcolumn> respellDynamicSubcolumnPath(
+        const DataTypePtr & type, std::string_view path, std::string_view written_path);
+
+    /// The same for the path of the lookup after its first `bind_parts` parts.
+    static std::optional<DynamicSubcolumn> respellDynamicSubcolumnPath(
+        const IdentifierLookup & identifier_lookup, size_t bind_parts, const DataTypePtr & type);
 
     /// The subcolumn with a dynamic path that the lookup names after its first `qualifier_parts` parts, if it names one.
     static std::optional<DynamicSubcolumn> tryGetDynamicSubcolumn(
