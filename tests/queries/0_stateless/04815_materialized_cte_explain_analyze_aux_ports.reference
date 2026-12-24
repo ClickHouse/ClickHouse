@@ -43,10 +43,10 @@ select with totals
 
 0
 select with limit 0 and extremes
-1
+0
 
-1
-1
+0
+0
 select with limit 1 and extremes
 1
 

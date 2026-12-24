@@ -1,0 +1,15 @@
+unused column in a branch of if of a used column
+0	7
+unused column in a branch of if in ORDER BY
+0
+unused column in the condition of if
+1
+0	2
+0	2
+0	2
+1	1
+1	1
+1	1
+2	1
+2	1
+2	1

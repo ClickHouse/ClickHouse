@@ -16,6 +16,7 @@ public:
     ASTPtr aliases;
 
     bool is_materialized = false; /// WITH t AS MATERIALIZED (subquery)
+    bool is_not_materialized = false; /// WITH t AS NOT MATERIALIZED (subquery)
 
     /// WITH RECURSIVE t USING KEY (a, b) AS (subquery), a keyed recursive CTE:
     /// the recursion accumulates one row per key (new rows replace same-key rows)

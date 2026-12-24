@@ -1,0 +1,17 @@
+-- the totals of a view read through a Merge table are kept
+n	c	b.n	b.c
+0	2	0	2
+1	2	1	2
+
+0	4	0	4
+-- a subquery of IN inside a query to a view reading a remote table is calculated on the shards
+0
+0
+0
+-- two independent CTEs reading random values from a view are calculated separately
+0
+0
+-- the CTE is not calculated when all of its references read no rows
+0
+0
+-- the CTE is calculated when one of its references reads rows
