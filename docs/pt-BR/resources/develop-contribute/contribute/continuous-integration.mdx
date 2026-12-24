@@ -30,11 +30,15 @@ Para corrigir essa verificação, resolva o conflito conforme descrito na [docum
 
 ## Verificação de threads de revisão {#review-threads-check}
 
-Quando a CI é iniciada enquanto seu pull request tem threads de revisão não resolvidas, ela executa apenas um pipeline limitado (builds e as verificações preliminares, como o teste rápido e a verificação de estilo), e os status `Review Threads` e `Mergeable Check` permanecem vermelhos: como se espera que o código mude novamente enquanto os comentários de revisão são tratados, executar a suíte de testes completa seria um desperdício de recursos.
+Quando o CI é iniciado enquanto seu pull request tem threads de revisão bloqueantes não resolvidas, a verificação `Code Review` fica vermelha, e todas as compilações e todos os testes que dependem de uma compilação são descartados e bloqueiam a mesclagem: espera-se que o código mude novamente enquanto os comentários da revisão são tratados, portanto executar a suíte de testes completa desperdiçaria recursos. Apenas as verificações preliminares (a verificação de estilo, o Teste rápido, as compilações do clang-tidy e a verificação da documentação) e a própria revisão são executadas.
 
-Apenas threads bloqueantes são consideradas. Uma thread é informativa, e não bloqueia a verificação, quando seu primeiro comentário começa com um rótulo de severidade não bloqueante: `[Major]`, `[Minor]`, `[Nit]`, `[P2]`, `[P3]` ou `Nit:`. A revisão por IA rotula seus apontamentos em linha dessa forma; portanto, deixar seus apontamentos `[Major]` abertos não bloqueia a suíte de testes completa nem o merge. Todas as demais threads não resolvidas, incluindo as sem rótulo e os apontamentos `[Blocker]` da revisão por IA, precisam ser resolvidas.
+Somente as threads iniciadas pela revisão por IA (`clickhouse-gh`) são consideradas, exceto aquelas cujo primeiro comentário começa com um rótulo não bloqueante: `[Major]`, `[Minor]`, `[Nit]`, `[P2]`, `[P3]` ou `Nit:`. Threads iniciadas por pessoas não bloqueiam a verificação. Para bloquear uma mesclagem, envie `Request changes`.
 
-Quando a última thread de revisão bloqueante é resolvida, a CI detecta isso automaticamente: se isso acontecer enquanto a CI ainda estiver em execução, ela reavalia a condição ao terminar; caso contrário, uma verificação agendada detecta a mudança em cerca de dez minutos. Em ambos os casos, os status são atualizados e a parte ignorada da suíte de testes é executada. Se novas threads de revisão forem adicionadas após a conclusão de uma execução da CI, execute a CI novamente para atualizar os status. Se você acredita que as threads não resolvidas não deveriam bloquear os testes e o merge, um mantenedor do repositório pode adicionar o rótulo `ignore-unresolved-threads` ao pull request.
+Quando a última thread de revisão bloqueante é resolvida, o CI detecta isso automaticamente: se isso acontecer enquanto o CI ainda estiver em execução, a conclusão da execução dispara uma nova execução; caso contrário, uma verificação agendada detecta a mudança em cerca de dez minutos. Ela executa novamente os jobs que falharam na última execução de `PR`, o que executa novamente a verificação `Code Review` e as etapas que dependem dela: a verificação reavalia apenas as threads ativas (ela não revisa o código novamente) e fica verde, e os jobs de compilação e de teste descartados passam então a ser executados. Os jobs que já haviam passado são mantidos e não são executados novamente. Não é necessário enviar um novo commit para isso: basta resolver as threads, por exemplo, após responder que um apontamento não se aplica.
+
+Executar novamente a verificação `Code Review` por conta própria também é uma forma explícita de prosseguir: uma nova execução a deixa verde mesmo que ainda restem threads bloqueantes (seu status passa a exibir `… bypassed by re-run`) e libera a matriz de compilações e testes, pois o código já foi revisado. Alternativamente, um mantenedor do repositório pode adicionar o rótulo `ignore-unresolved-threads` para contornar essa condição.
+
+As novas execuções automáticas têm limites. O CI só executa novamente uma execução até 29 dias após o seu início (o GitHub permite novas execuções por 30 dias) e deixa de fazê-lo quando uma execução atinge cinco tentativas. Ultrapassados esses limites, envie um novo commit, por exemplo, mesclando o branch `master`, para iniciar uma nova execução do CI.
 
 ## Verificação da documentação (Mintlify) {#docs-check}
 
@@ -205,28 +209,27 @@ Nenhuma dependência além de Python 3 e Docker é necessária.
 
 Os nomes dos jobs de compilação são exatamente os mesmos exibidos no relatório de CI:
 
-**Builds AMD64:**
+**Compilações AMD64:**
 
-* `Build (amd_debug)` - Build de depuração com símbolos
-* `Build (amd_release)` - Build de release otimizada
-* `Build (amd_asan)` - Build com Address Sanitizer
-* `Build (amd_tsan)` - Build com Thread Sanitizer
-* `Build (amd_msan)` - Build com Memory Sanitizer
-* `Build (amd_ubsan)` - Build com Undefined Behavior Sanitizer
-* `Build (amd_binary)` - Build de release rápida sem Thin LTO
-* `Build (amd_compat)` - Build de compatibilidade para sistemas mais antigos
-* `Build (amd_musl)` - Build com musl libc
-* `Build (amd_darwin)` - Build para macOS
-* `Build (amd_freebsd)` - Build para FreeBSD
+* `Build (amd_debug)` - Compilação de depuração com símbolos
+* `Build (amd_release)` - Compilação de release otimizada
+* `Build (amd_asan)` - Compilação com Address Sanitizer
+* `Build (amd_tsan)` - Compilação com Thread Sanitizer
+* `Build (amd_msan)` - Compilação com Memory Sanitizer
+* `Build (amd_ubsan)` - Compilação com Undefined Behavior Sanitizer
+* `Build (amd_binary)` - Compilação de release rápida sem Thin LTO
+* `Build (amd_compat)` - Compilação de compatibilidade para sistemas mais antigos
+* `Build (amd_darwin)` - Compilação para macOS
+* `Build (amd_freebsd)` - Compilação para FreeBSD
 
-**Builds ARM64:**
+**Compilações ARM64:**
 
-* `Build (arm_release)` - Build de release otimizada para ARM64
-* `Build (arm_asan)` - Build ARM64 com Address Sanitizer
-* `Build (arm_coverage)` - Build ARM64 com instrumentação de cobertura
-* `Build (arm_binary)` - Build de release rápida para ARM64 sem Thin LTO
-* `Build (arm_darwin)` - Build ARM64 para macOS
-* `Build (arm_v80compat)` - Build de compatibilidade para ARMv8.0
+* `Build (arm_release)` - Compilação de release otimizada para ARM64
+* `Build (arm_asan)` - Compilação ARM64 com Address Sanitizer
+* `Build (arm_coverage)` - Compilação ARM64 com instrumentação de cobertura
+* `Build (arm_binary)` - Compilação de release rápida para ARM64 sem Thin LTO
+* `Build (arm_darwin)` - Compilação ARM64 para macOS
+* `Build (arm_v80compat)` - Compilação de compatibilidade para ARMv8.0
 
 **Outras arquiteturas:**
 
@@ -238,7 +241,7 @@ Os nomes dos jobs de compilação são exatamente os mesmos exibidos no relatór
 
 Se o job for concluído com sucesso, os resultados da compilação estarão disponíveis no diretório `<repo_root>/ci/tmp/build`.
 
-**Observação:** Para builds que não estejam na categoria &quot;Outras arquiteturas&quot; (que usam compilação cruzada), a arquitetura da sua máquina local deve corresponder ao tipo de build para gerar a compilação solicitada por `BUILD_JOB_NAME`.
+**Observação:** Para compilações que não estejam na categoria &quot;Outras arquiteturas&quot; (que usam compilação cruzada), a arquitetura da sua máquina local deve corresponder ao tipo de compilação para gerar a compilação solicitada por `BUILD_JOB_NAME`.
 
 #### Exemplo {#example-run-local}
 
@@ -302,7 +305,7 @@ Executa os [testes de integração](/pt-BR/resources/develop-contribute/contribu
 
 A cada commit, a branch master executa os testes sem estado, de integração e unitários em uma compilação com instrumentação de cobertura LLVM e publica o relatório de cobertura.
 Os pull requests só executam esses jobs quando têm o rótulo `ci-coverage` (ou quando alteram o código que coleta e reporta a cobertura); adicione-o para obter o relatório de cobertura do pull request e a cobertura das linhas alteradas.
-Sem o rótulo, os pull requests executam as mesmas configurações de testes sem estado e de integração na compilação `arm_binary`; os testes unitários são executados na compilação `amd_debug` e nas compilações com sanitizadores em todos os pull requests.
+Sem o rótulo, os pull requests executam as mesmas configurações de testes sem estado e de integração na compilação `arm_binary`; os testes unitários são executados nas compilações `arm_debug`, `arm_asan_ubsan`, `arm_tsan` e `amd_msan` em todos os pull requests.
 Os módulos de testes de integração que são ignorados automaticamente no ARM são executados nos jobs direcionados de sanitizador quando a alteração afeta o código que eles cobrem.
 Um pull request que apenas adiciona testes sem estado e precisa do relatório de cobertura pode usar, em vez disso, o rótulo `ci-llvm-coverage`: ele executa os jobs de cobertura, os jobs dos testes excluídos da cobertura, as verificações de instabilidade dos testes sem estado alterados, a verificação de estilo e a revisão de código por IA, e pula todos os demais jobs. Um pull request desse tipo pode ser mesclado com o rótulo; já um pull request que altere qualquer outra coisa, não.
 

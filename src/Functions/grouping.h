@@ -52,7 +52,7 @@ public:
 
     [[nodiscard]] DataTypePtr getReturnTypeImpl(const DataTypes & /*arguments*/) const override
     {
-        return std::make_shared<DataTypeUInt64>();
+        return make_intrusive<DataTypeUInt64>();
     }
 
     template <typename AggregationKeyChecker>
@@ -159,7 +159,7 @@ class FunctionGroupingForCube final : public FunctionGroupingBase
 public:
 
     FunctionGroupingForCube(ColumnNumbers arguments_indexes_, UInt64 aggregation_keys_number_, bool force_compatibility_)
-        : FunctionGroupingBase(arguments_indexes_, force_compatibility_)
+        : FunctionGroupingBase(std::move(arguments_indexes_), force_compatibility_)
         , aggregation_keys_number(aggregation_keys_number_)
     {}
 
