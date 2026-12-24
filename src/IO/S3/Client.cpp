@@ -131,7 +131,7 @@ bool isRetryableError(const Aws::Client::AWSError<Aws::Client::CoreErrors> & err
         || (error.GetErrorType() == Aws::Client::CoreErrors::UNKNOWN && Aws::Http::IsRetryableHttpResponseCode(error.GetResponseCode()));
 }
 
-/// The SDK gives a response without a code the type of its HTTP status, e.g. `SERVICE_UNAVAILABLE` for 503.
+/// For a response without a code the SDK takes the error type from the HTTP status, e.g. `SERVICE_UNAVAILABLE` for 503.
 Aws::S3::S3Errors getErrorTypeOrTypeOfStatus(const Aws::Client::AWSError<Aws::Client::CoreErrors> & error)
 {
     if (error.GetErrorType() != Aws::Client::CoreErrors::UNKNOWN)
