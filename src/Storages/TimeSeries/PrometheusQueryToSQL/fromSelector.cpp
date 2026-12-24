@@ -9,6 +9,7 @@
 #include <Storages/TimeSeries/PrometheusQueryToSQL/NodeEvaluationRange.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/SelectQueryBuilder.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyFunctionOverRange.h>
+#include <Storages/TimeSeries/PrometheusQueryToSQL/toVectorGrid.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/tryGetInstantSelector.h>
 #include <Storages/TimeSeries/timeSeriesTypesToAST.h>
 
@@ -167,14 +168,7 @@ namespace
         filter_builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Values));
         filter_builder.from_table = context.subqueries.back().name;
 
-        const String filter_iterator_name = "x";
-        filter_builder.where = makeASTFunction(
-            "arrayExists",
-            makeASTFunction(
-                "lambda",
-                makeASTFunction("tuple", make_intrusive<ASTIdentifier>(filter_iterator_name)),
-                makeASTFunction("isNotNull", make_intrusive<ASTIdentifier>(filter_iterator_name))),
-            make_intrusive<ASTIdentifier>(ColumnNames::Values));
+        filter_builder.where = makeGridHasValuesCondition();
 
         vector_grid.select_query = filter_builder.getSelectQuery();
         return std::move(vector_grid);

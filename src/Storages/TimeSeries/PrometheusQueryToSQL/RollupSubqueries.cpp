@@ -92,32 +92,4 @@ std::optional<SQLQueryPiece> RollupSubqueries::tryRead(const Node * node, Conver
     return piece;
 }
 
-
-ASTPtr projectRollupGrid(ASTPtr query, const Names & columns, const PrometheusQueryEvaluationSettings & settings)
-{
-    SelectQueryBuilder builder;
-    builder.with.emplace_back(0, std::move(query), SQLSubqueryType::TABLE);
-    builder.from_table = builder.with.back().name;
-    const auto type = getPromQLResultTimestampType(settings.time_scale, settings.time_zone);
-    auto step = timeSeriesDurationToAST(*settings.step, type);
-    auto aggregate = makeASTFunction(
-        "timeSeriesLastToGrid",
-        timeSeriesTimestampToAST(*settings.start_time, type),
-        timeSeriesTimestampToAST(*settings.end_time, type),
-        step, step->clone());
-    for (const auto & name : columns)
-    {
-        if (name == ColumnNames::RollupGrid)
-        {
-            auto samples = makeASTFunction("array", make_intrusive<ASTIdentifier>(ColumnNames::Samples));
-            auto values = makeASTFunction("arrayReduce", make_intrusive<ASTLiteral>(aggregate->formatWithSecretsOneLine()), std::move(samples));
-            values->setAlias(name);
-            builder.select_list.push_back(std::move(values));
-        }
-        else
-            builder.select_list.push_back(make_intrusive<ASTIdentifier>(name));
-    }
-    return builder.getSelectQuery();
-}
-
 }

@@ -1,13 +1,13 @@
 #include <Processors/Merges/Algorithms/TimeSeriesRollupMerger.h>
 
 #include <Columns/ColumnArray.h>
+#include <Columns/ColumnCacheMemory.h>
 #include <Columns/ColumnDecimal.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnTuple.h>
 #include <Columns/ColumnsNumber.h>
 #include <Common/FailPoint.h>
 #include <Common/ProfileEvents.h>
-#include <Common/ServerOwnedMemory.h>
 #include <Core/Block.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Interpreters/ExpressionActions.h>
@@ -22,7 +22,6 @@ namespace ProfileEvents
     extern const Event TimeSeriesRollupCacheWrites;
     extern const Event TimeSeriesRollupCacheReadPoints;
     extern const Event TimeSeriesRollupCacheGridPoints;
-    extern const Event TimeSeriesRollupCacheWriteOverflows;
 }
 
 namespace DB
@@ -234,57 +233,58 @@ struct TimeSeriesRollupMerger::TagRow
     size_t index;
 };
 
+/// A label may appear or disappear between segments, even within a single block.
+struct TimeSeriesRollupMerger::SegmentCursor
+{
+    const Entry * segment;
+    Int64 start;
+    size_t row = 0;
+    size_t sparse_offset = 0;
+    bool matched = false;
+
+    SegmentCursor(const Entry & entry, Int64 step) : segment(&entry), start(entry.segmentStart(step)) {}
+
+    bool hasRow() const { return row < segment->tags->size(); }
+
+    SampleSlice slice(Int64 step) const
+    {
+        const auto & array = segment->valueArray();
+        const auto values = assert_cast<const ColumnFloat64 &>(array.getData()).getData();
+        const size_t count = array.getSize(row);
+        const UInt8 * slots = count == segment->width ? nullptr : segment->slots.data() + sparse_offset;
+        return {{values.data() + array.getOffset(row), count}, nullptr, slots, start, step};
+    }
+
+    /// Several read ranges can use the same row. Consume its sparse slots only once.
+    void advance()
+    {
+        const size_t count = segment->valueArray().getSize(row);
+        if (count != segment->width)
+            sparse_offset += count;
+        ++row;
+    }
+
+    SampleSlice next(Int64 step)
+    {
+        const auto result = slice(step);
+        advance();
+        return result;
+    }
+
+    bool matches(const TagRow & other) const
+    {
+        const auto & tags = *segment->tags;
+        return &tags == other.tags || tags.compareAt(row, other.index, *other.tags, 1) == 0;
+    }
+};
+
 struct TimeSeriesRollupMerger::BlockCursor
 {
-    /// A label may appear or disappear between segments, even within a single block.
-    struct SegmentCursor
-    {
-        const Entry * segment;
-        Int64 start;
-        size_t row = 0;
-        size_t sparse_offset = 0;
-        bool matched = false;
-
-        SegmentCursor(const Entry & entry, Int64 step) : segment(&entry), start(entry.segmentStart(step)) {}
-
-        bool hasRow() const { return row < segment->tags->size(); }
-
-        SampleSlice slice(Int64 step) const
-        {
-            const auto & array = segment->valueArray();
-            const auto values = assert_cast<const ColumnFloat64 &>(array.getData()).getData();
-            const size_t count = array.getSize(row);
-            const UInt8 * slots = count == segment->width ? nullptr : segment->slots.data() + sparse_offset;
-            return {{values.data() + array.getOffset(row), count}, nullptr, slots, start, step};
-        }
-
-        /// Several read ranges can use the same row. Consume its sparse slots only once.
-        void advance()
-        {
-            const size_t count = segment->valueArray().getSize(row);
-            if (count != segment->width)
-                sparse_offset += count;
-            ++row;
-        }
-
-        SampleSlice next(Int64 step)
-        {
-            const auto result = slice(step);
-            advance();
-            return result;
-        }
-
-        bool matches(const TagRow & other) const
-        {
-            const auto & tags = *segment->tags;
-            return &tags == other.tags || tags.compareAt(row, other.index, *other.tags, 1) == 0;
-        }
-    };
-
     const Lookup & lookup;
     const Lookup::BlockRange & block_range;
     std::shared_ptr<Entry> pending;
     Int64 pending_start = 0;
+    size_t reserved_bytes = 0;
     VectorWithMemoryTracking<SegmentCursor> sources;
 
     bool hasRow() const { return std::ranges::any_of(sources, &SegmentCursor::hasRow); }
@@ -304,7 +304,6 @@ struct TimeSeriesRollupMerger::BlockCursor
 
         chassert(count <= pending->width);
         const bool sparse = count != pending->width;
-        ServerOwnedMemoryScope scope;
         auto & dest = assert_cast<ColumnArray &>(*pending->values);
         auto & data = assert_cast<ColumnFloat64 &>(dest.getData()).getData();
         const Int64 step = lookup.grid_step;
@@ -325,11 +324,8 @@ struct TimeSeriesRollupMerger::BlockCursor
         }
         dest.getOffsets().push_back(data.size());
         pending->tags->insertFrom(*row.tags, row.index);
-        if (pending->bytes() > lookup.max_entry_bytes)
-        {
-            ProfileEvents::increment(ProfileEvents::TimeSeriesRollupCacheWriteOverflows);
+        if (!lookup.accountWrite(*pending, reserved_bytes))
             pending.reset();
-        }
     }
 
     template <typename Writer>
@@ -448,6 +444,8 @@ void TimeSeriesRollupMerger::prepareWrites(const Block & input_header)
 
         cursor.pending = read->lookup.createEntry(cursor.block_range, input_header);
         cursor.pending_start = cursor.pending->segmentStart(read->lookup.grid_step);
+        if (!read->lookup.accountWrite(*cursor.pending, cursor.reserved_bytes))
+            cursor.pending.reset();
     }
 }
 
@@ -461,27 +459,44 @@ void TimeSeriesRollupMerger::recordReadPoints(size_t points) const
 /// A full hit can still require trimming or merging different label sets.
 Chunk TimeSeriesRollupMerger::readCached()
 {
-    const auto points = alignedPointCount(*reference_entry->tags);
-    if (!points || !std::ranges::all_of(cursors, [](const auto & cursor) { return cursor.block_range.isExactHit(); }))
-        return mergeRows(points);
+    if (!cached_read_initialized)
+    {
+        cached_read_initialized = true;
+        const bool exact = std::ranges::all_of(cursors, [](const auto & cursor) { return cursor.block_range.isExactHit(); });
+        if (exact && alignedPointCount(*reference_entry->tags))
+        {
+            aligned_sources.reserve(cursors.size());
+            for (auto & cursor : cursors)
+                for (auto & source : cursor.sources)
+                    aligned_sources.push_back(&source);
 
-    return readAligned(*points);
+            ProfileEvents::increment(
+                aligned_sources.size() == 1 ? ProfileEvents::TimeSeriesRollupCacheDirectHits : ProfileEvents::TimeSeriesRollupCacheAlignedHits);
+        }
+    }
+    return aligned_sources.empty() ? drain() : readAligned();
 }
 
-Chunk TimeSeriesRollupMerger::readAligned(size_t points)
+Chunk TimeSeriesRollupMerger::readAligned()
 {
-    recordReadPoints(points);
-    const size_t rows = reference_entry->tags->size();
-    if (cursors.size() == 1 && cursors.front().sources.size() == 1)
+    const size_t total_rows = reference_entry->tags->size();
+    const size_t begin = next_aligned_row;
+    const size_t rows = std::min(read->max_block_rows, total_rows - begin);
+    if (!rows)
+        return {};
+    next_aligned_row += rows;
+
+    /// A whole segment needs no slicing or rebasing of offsets.
+    if (aligned_sources.size() == 1 && rows == total_rows)
     {
-        ProfileEvents::increment(ProfileEvents::TimeSeriesRollupCacheDirectHits);
         const auto & array = reference_entry->valueArray();
+        const size_t points = array.getData().size();
         if (!grid_output)
         {
-            /// Share values and offsets, materializing only timestamps.
+            recordReadPoints(points);
             auto times = ColumnDecimal<DateTime64>::create(0, read->lookup.time_scale);
             times->reserve(points);
-            auto & source = cursors.front().sources.front();
+            auto & source = *aligned_sources.front();
             while (source.row < rows)
                 source.next(read->lookup.grid_step).appendTimes(*times);
             auto tuples = ColumnTuple::create(Columns{std::move(times), array.getDataPtr()});
@@ -489,30 +504,32 @@ Chunk TimeSeriesRollupMerger::readAligned(size_t points)
         }
         if (reference_entry->slots.empty())
         {
+            recordReadPoints(points);
             auto grid = ColumnArray::create(ColumnNullable::create(array.getDataPtr()), array.getOffsetsPtr());
             return makeOutputChunk(reference_entry->tags, std::move(grid));
         }
     }
-    else
-        ProfileEvents::increment(ProfileEvents::TimeSeriesRollupCacheAlignedHits);
 
-    /// Flatten the segment list once, outside the per-series loop.
-    VectorWithMemoryTracking<BlockCursor::SegmentCursor *> sources;
-    sources.reserve(cursors.size());
-    for (auto & cursor : cursors)
-        for (auto & source : cursor.sources)
-            sources.push_back(&source);
+    /// Only reserve and materialize the portion of each segment consumed by this chunk.
+    size_t points = 0;
+    for (const auto * source : aligned_sources)
+    {
+        const auto & array = source->segment->valueArray();
+        points += array.getOffset(next_aligned_row) - array.getOffset(begin);
+    }
+    recordReadPoints(points);
 
     auto concatenate = [&](auto writer)
     {
-        writer.reserve(rows, points);
+        writer.reserve(rows, grid_output ? rows * read->lookup.points_per_series : points);
         for (size_t row = 0; row < rows; ++row)
         {
-            for (auto * source : sources)
+            for (auto * source : aligned_sources)
                 writer.append(source->next(read->lookup.grid_step));
             writer.finishRow();
         }
-        return makeOutputChunk(reference_entry->tags, writer.finish());
+        ColumnPtr tags = rows == total_rows ? ColumnPtr(reference_entry->tags) : reference_entry->tags->cut(begin, rows);
+        return makeOutputChunk(std::move(tags), writer.finish());
     };
     if (grid_output)
         return concatenate(RollupGrid(read->lookup));
@@ -521,19 +538,14 @@ Chunk TimeSeriesRollupMerger::readAligned(size_t points)
 
 ColumnPtr TimeSeriesRollupMerger::applyScalarOperations(const ColumnPtr & samples) const
 {
-    if (read->scalar_actions.empty())
+    if (!read->scalar_actions)
         return samples;
 
     const auto & array = assert_cast<const ColumnArray &>(*samples);
     const auto & tuples = assert_cast<const ColumnTuple &>(array.getData());
-    auto values = tuples.getColumnPtr(1);
-    auto type = make_intrusive<DataTypeFloat64>();
-    for (const auto & action : read->scalar_actions)
-    {
-        Block block{{values, type, TimeSeriesColumnNames::Value}};
-        action->execute(block);
-        values = block.getByPosition(0).column->convertToFullColumnIfConst();
-    }
+    Block block{{tuples.getColumnPtr(1), make_intrusive<DataTypeFloat64>(), TimeSeriesColumnNames::Value}};
+    read->scalar_actions->execute(block);
+    auto values = block.getByPosition(0).column->convertToFullColumnIfConst();
     ColumnPtr points = ColumnTuple::create(Columns{tuples.getColumnPtr(0), std::move(values)});
     return ColumnArray::create(points, array.getOffsetsPtr());
 }
@@ -636,7 +648,7 @@ Chunk TimeSeriesRollupMerger::mergeInto(
     if (aligned)
     {
         size_t capacity = *aligned_points + (fresh_samples ? fresh_samples->getData().size() : 0);
-        const size_t rows = aligned_tags->size();
+        const size_t rows = fresh_tags ? aligned_tags->size() : std::min(aligned_tags->size(), read->max_block_rows);
         if (rows && read->lookup.points_per_series <= capacity / rows)
             capacity = rows * read->lookup.points_per_series;
         writer.reserve(rows, capacity);
@@ -669,6 +681,9 @@ Chunk TimeSeriesRollupMerger::mergeInto(
         }
         if (row.tags == driving_tags)
             ++index;
+        /// With no fresh input the segment cursors alone identify where the next chunk starts.
+        if (!fresh_tags && tags->size() >= read->max_block_rows)
+            break;
     }
     recordReadPoints(read_points);
     return makeOutputChunk(std::move(tags), writer.finish());
@@ -715,6 +730,7 @@ void TimeSeriesRollupMerger::publish(const std::atomic<bool> & cancelled)
             written |= read->lookup.tryPublish(cursor.block_range, cursor.pending);
         cursor.pending.reset();
     }
+    releaseUnusedCachedColumns();
     if (written)
         ProfileEvents::increment(ProfileEvents::TimeSeriesRollupCacheWrites);
 }

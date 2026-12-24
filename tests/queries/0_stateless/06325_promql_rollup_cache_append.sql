@@ -43,7 +43,7 @@ SELECT tags['job'], length(samples), toUInt32(samples[1].1), toUInt32(samples[-1
 FROM prometheusQueryRange(ts_append, 'sum_over_time(m[1s])', 28, 97, 1)
 ORDER BY tags SETTINGS log_comment = 'append_08';
 
--- A backfill in a shared prefix invalidates the entire block.
+-- A backfill also invalidates entries built by extending a shared prefix.
 SELECT count() FROM prometheusQueryRange(ts_append, 'sum_over_time(m[1s])', 30, 98, 1);
 INSERT INTO ts_append (metric_name, tags, samples) VALUES ('m', {'job':'a'}, [(40, 11.)]);
 SELECT arrayMap(p -> (toUInt32(p.1), p.2), samples)

@@ -8,10 +8,13 @@
 #include <Storages/TimeSeries/PrometheusQueryToSQL/stepsInTimeSeriesRange.h>
 #include <Storages/ColumnsDescription.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/checkSharedSubqueriesAreMaterialized.h>
+#include <Storages/TimeSeries/PrometheusQueryToSQL/Converter.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/ConverterContext.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/getSortOrder.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/SelectQueryBuilder.h>
+#include <Storages/TimeSeries/PrometheusQueryToSQL/toVectorGrid.h>
 #include <Storages/TimeSeries/timeSeriesTypesToAST.h>
+#include <algorithm>
 
 
 namespace DB::ErrorCodes
@@ -325,12 +328,16 @@ namespace
     }
 
 
-    /// Finalizes a SQL query returning a range vector as two columns "tags", "samples".
-    ASTPtr finalizeRangeVectorAsSQL(SQLQueryPiece && result, ConverterContext & context, bool sort_range_result)
+    /// Finalizes a range vector, optionally exposing the values on the evaluation grid.
+    ASTPtr finalizeRangeVectorAsSQL(SQLQueryPiece && result, ConverterContext & context, const ConversionOptions & options)
     {
         chassert(result.type == ResultType::RANGE_VECTOR);
 
         const auto * samples_outer_column_name = ColumnNames::getOuterSamples(context.time_series_version);
+        const bool project_grid = std::ranges::contains(options.requested_columns, ColumnNames::RollupGrid);
+        const bool project_samples = !project_grid || std::ranges::contains(options.requested_columns, samples_outer_column_name);
+        constexpr auto grid_type = "Array(Nullable(Float64))";
+        chassert(!project_grid || result.store_method == StoreMethod::VECTOR_GRID || result.store_method == StoreMethod::EMPTY);
 
         ASTPtr tags;
         ASTPtr time_series;
@@ -343,13 +350,15 @@ namespace
         {
             case StoreMethod::EMPTY:
             {
-                /// SELECT * FROM null('tags Map(String, String), samples Array(Tuple(result_timestamp_type, Float64))[, histograms <type>]')
+                /// Match the types of a non-empty range result, including the virtual grid when requested.
                 SelectQueryBuilder builder;
                 builder.select_list.push_back(make_intrusive<ASTAsterisk>());
 
-                String structure = fmt::format("{} Map(String, String), {} Array(Tuple({}, Float64))",
-                    ColumnNames::Tags,
-                    samples_outer_column_name, context.result_timestamp_type->getName());
+                String structure = fmt::format("{} Map(String, String)", ColumnNames::Tags);
+                if (project_samples)
+                    structure += fmt::format(", {} Array(Tuple({}, Float64))", samples_outer_column_name, context.result_timestamp_type->getName());
+                if (project_grid)
+                    structure += fmt::format(", {} {}", ColumnNames::RollupGrid, grid_type);
                 if (context.result_histograms_type)
                     structure += fmt::format(", {} {}", ColumnNames::Histograms, context.result_histograms_type->getName());
 
@@ -419,9 +428,12 @@ namespace
                 values = makeASTFunction(
                     "CAST",
                     make_intrusive<ASTIdentifier>(ColumnNames::Values),
-                    make_intrusive<ASTLiteral>("Array(Nullable(Float64))"));
+                    make_intrusive<ASTLiteral>(grid_type));
 
-                where = makeASTFunction("notEmpty", make_intrusive<ASTIdentifier>(samples_outer_column_name));
+                /// Without `samples`, test the original grid directly. Zeroes and NaNs are present values.
+                where = project_samples
+                    ? makeASTFunction("notEmpty", make_intrusive<ASTIdentifier>(samples_outer_column_name))
+                    : makeGridHasValuesCondition();
                 break;
             }
 
@@ -520,7 +532,7 @@ namespace
             tags->setAlias(ColumnNames::Tags);
         }
 
-        if (!time_series)
+        if (project_samples && !time_series)
         {
             /// timeSeriesFromGrid(<start_time>, <end_time>, <step>, <values>) AS samples
             chassert(values);
@@ -529,13 +541,19 @@ namespace
                     timeSeriesTimestampToAST(result.start_time, context.result_timestamp_type),
                     timeSeriesTimestampToAST(result.end_time, context.result_timestamp_type),
                     timeSeriesDurationToAST(result.step, context.result_timestamp_type),
-                    std::move(values));
+                    project_grid ? values->clone() : std::move(values));
             time_series->setAlias(samples_outer_column_name);
         }
 
         SelectQueryBuilder builder;
         builder.select_list.push_back(std::move(tags));
-        builder.select_list.push_back(std::move(time_series));
+        if (project_samples)
+            builder.select_list.push_back(std::move(time_series));
+        if (project_grid)
+        {
+            values->setAlias(ColumnNames::RollupGrid);
+            builder.select_list.push_back(std::move(values));
+        }
         /// The functions evaluate the float samples only, so no series has histograms.
         if (context.result_histograms_type)
             builder.select_list.push_back(makeDefaultValueColumn(ColumnNames::Histograms, context.result_histograms_type));
@@ -545,7 +563,7 @@ namespace
         builder.having = std::move(having);
 
         /// Data from range queries comes sorted alphabetically by tags.
-        if (sort_range_result)
+        if (options.sort_range_result)
         {
             builder.order_by.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Tags));
             builder.order_direction = 1;
@@ -564,7 +582,7 @@ namespace
 }
 
 
-ASTPtr finalizeSQL(SQLQueryPiece && result, ConverterContext & context, bool sort_range_result)
+ASTPtr finalizeSQL(SQLQueryPiece && result, ConverterContext & context, const ConversionOptions & options)
 {
     ASTPtr res;
 
@@ -580,7 +598,7 @@ ASTPtr finalizeSQL(SQLQueryPiece && result, ConverterContext & context, bool sor
             res = finalizeInstantVectorAsSQL(std::move(result), context);
             break;
         case ResultType::RANGE_VECTOR:
-            res = finalizeRangeVectorAsSQL(std::move(result), context, sort_range_result);
+            res = finalizeRangeVectorAsSQL(std::move(result), context, options);
             break;
     }
 

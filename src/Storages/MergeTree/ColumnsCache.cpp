@@ -2,12 +2,12 @@
 #include <chrono>
 #include <optional>
 
+#include <Columns/ColumnCacheMemory.h>
 #include <Common/CurrentMetrics.h>
 #include <Common/MemoryTrackerBlockerInThread.h>
 #include <Common/ServerOwnedMemory.h>
 #include <Common/MemoryTrackerUtils.h>
 #include <Common/formatReadable.h>
-#include <Common/memory.h>
 #include <Common/logger_useful.h>
 #include <Common/ProfileEvents.h>
 #include <Common/SipHash.h>
@@ -61,70 +61,6 @@ UInt128 getColumnsCacheColumnIdentity(
     return hash.get128();
 }
 
-namespace
-{
-
-/// The server-owned columns of entries that are gone while a query still holds the column: an entry
-/// served whole shares its column with the read, see `IMergeTreeReader::serveRowsFromColumnsCacheEntry`.
-/// The memory has to be released under `MemoryTrackerBlockerInThread`, and the query would release it
-/// unblocked when it drops its reference, so the column is kept here until the query is done with it.
-/// Never destroyed: an entry can outlive every static.
-struct ParkedColumns
-{
-    std::mutex mutex;
-    std::vector<ColumnPtr> columns TSA_GUARDED_BY(mutex);
-    std::atomic<size_t> count{0};
-
-    /// Both block the global tracker too, so that their own allocations cannot reach `autoResize`, which
-    /// evicts entries and so parks columns itself. A free under the blocker still reaches the global
-    /// tracker, see `MemoryTracker::free`.
-    void park(ColumnPtr column)
-    {
-        MemoryTrackerBlockerInThread not_charged_to_query_or_user(VariableContext::Global);
-        std::lock_guard lock(mutex);
-        columns.push_back(std::move(column));
-        count.store(columns.size(), std::memory_order_relaxed);
-    }
-
-    /// Release the columns nobody else holds any more. Nobody can take a new reference to a parked
-    /// column, so one whose only holder is this list stays so.
-    void releaseUnused()
-    {
-        if (count.load(std::memory_order_relaxed) == 0)
-            return;
-
-        MemoryTrackerBlockerInThread not_charged_to_query_or_user(VariableContext::Global);
-        std::vector<ColumnPtr> unused;
-        {
-            if (!mutex.try_lock())
-                return;
-            std::lock_guard lock(mutex, std::adopt_lock);
-            auto in_use_end = std::partition(columns.begin(), columns.end(), [](const ColumnPtr & column) { return column->use_count() > 1; });
-            std::move(in_use_end, columns.end(), std::back_inserter(unused));
-            columns.erase(in_use_end, columns.end());
-            count.store(columns.size(), std::memory_order_relaxed);
-        }
-    }
-};
-
-ParkedColumns & parkedColumns()
-{
-    static auto * parked = new ParkedColumns;
-    return *parked;
-}
-
-/// What the query was charged for `column`: its data, and the column objects, as `operator new` charged them.
-/// A `LowCardinality` dictionary shared by N entries is counted N times, so the query is undercounted by up to
-/// N - 1 dictionaries while it runs (its user is not). Accepted: bounded by the dictionary size.
-size_t chargedBytesOfColumn(const IColumn & column)
-{
-    size_t bytes = column.allocatedBytes() + ::Memory::getActualAllocationSize(column.sizeOfObject());
-    column.forEachSubcolumnRecursively([&](const IColumn & subcolumn) { bytes += ::Memory::getActualAllocationSize(subcolumn.sizeOfObject()); });
-    return bytes;
-}
-
-}
-
 std::shared_ptr<ColumnsCacheEntry> makeColumnsCacheEntry()
 {
     /// Storage only: the destructor decides whether the column is the server's or the query's.
@@ -145,10 +81,7 @@ ColumnsCacheEntry::~ColumnsCacheEntry()
     if (!column || !owned_by_server.load(std::memory_order_relaxed))
         return;
 
-    if (column->use_count() > 1)
-        parkedColumns().park(std::move(column));
-    else
-        column.reset();
+    releaseCachedColumn(column);
 }
 
 std::optional<UUID> getColumnsCacheTableUUIDOfExternalFile(const StorageID & storage_id)
@@ -367,7 +300,7 @@ size_t ColumnsCache::setMany(const std::vector<MappedPtr> & entries, UInt64 expe
         handOverCurrentQueryMemoryToServer(bytes_to_hand_over);
 
     /// The insertion evicts what does not fit, and the columns of entries evicted earlier may be free by now.
-    parkedColumns().releaseUnused();
+    releaseUnusedCachedColumns();
     return bytes_admitted;
 }
 
@@ -635,7 +568,7 @@ void ColumnsCache::removeEntries(const std::vector<MappedPtr> & entries)
         keys.push_back(entry->key);
     removeStaleEntries(keys, entries);
 
-    parkedColumns().releaseUnused();
+    releaseUnusedCachedColumns();
 }
 
 bool ColumnsCache::containsAll(const std::vector<Key> & keys) const
@@ -810,7 +743,7 @@ bool ColumnsCache::autoResize(Int64 memory_usage_signed, size_t memory_limit)
 
     /// Called periodically by `MemoryWorker`, so this is where the columns of evicted entries that
     /// queries no longer hold are released.
-    parkedColumns().releaseUnused();
+    releaseUnusedCachedColumns();
 
     /// One resize at a time: the periodic one and the ones from allocations that hit the limit
     /// can coincide, and a resize that finds another in progress has nothing to add to it.

@@ -1,6 +1,8 @@
 #include <Storages/TimeSeries/PrometheusQueryToSQL/buildRollupScalarActions.h>
 
 #include <DataTypes/DataTypesNumber.h>
+#include <Interpreters/ActionsDAG.h>
+#include <Interpreters/ExpressionActions.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Planner/AnalyzeExpression.h>
@@ -14,7 +16,7 @@ namespace DB::PrometheusQueryToSQL
 
 namespace
 {
-    ExpressionActionsPtr buildScalarAction(
+    ActionsDAG buildScalarAction(
         const RollupExpression::ScalarOperation & op, const NamesAndTypesList & input_columns, const ContextPtr & context)
     {
         ASTPtr left = make_intrusive<ASTIdentifier>(ColumnNames::Value);
@@ -28,20 +30,25 @@ namespace
                 std::swap(left, right);
             expression = applyMathBinaryOperatorToAST(op.operator_name, std::move(left), std::move(right));
         }
-        return analyzeExpressionToActions(expression, input_columns, context, /*add_aliases=*/ true);
+        /// `ActionsDAG::mergeInplace` binds each input to the preceding output by name.
+        expression->setAlias(ColumnNames::Value);
+        return analyzeExpressionToActionsDAG(expression, input_columns, context, /*add_aliases=*/ true);
     }
 }
 
-VectorWithMemoryTracking<ExpressionActionsPtr> buildRollupScalarActions(
+ExpressionActionsPtr buildRollupScalarActions(
     std::span<const RollupExpression::ScalarOperation> operations, const ContextPtr & context)
 {
+    chassert(!operations.empty());
     const NamesAndTypesList input_columns{{ColumnNames::Value, make_intrusive<DataTypeFloat64>()}};
-    VectorWithMemoryTracking<ExpressionActionsPtr> actions;
-    actions.reserve(operations.size());
-    /// Build one action per operator because `%` clones its operands and can duplicate the entire inner expression.
-    for (const auto & op : operations)
-        actions.push_back(buildScalarAction(op, input_columns, context));
-    return actions;
+    /// Keep each AST small because `%` clones its operands. Join the DAGs before building the executable actions.
+    auto dag = buildScalarAction(operations.front(), input_columns, context);
+    for (const auto & op : operations.subspan(1))
+        dag.mergeInplace(buildScalarAction(op, input_columns, context));
+    if (operations.size() > 1)
+        dag.removeUnusedActions(/*allow_remove_inputs=*/ false);
+
+    return std::make_shared<ExpressionActions>(std::move(dag), ExpressionActionsSettings(context), /*project_inputs=*/ true);
 }
 
 }

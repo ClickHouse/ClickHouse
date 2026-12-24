@@ -29,7 +29,7 @@ blocks_02	0	0	1	2	2	6	10	0
 blocks_03	0	0	1	1	1	2	7	0
 blocks_04	0	0	1	1	2	2	14	0
 blocks_05	0	1	0	3	0	21	0	0
-blocks_06	0	0	1	1	2	3	19	0
+blocks_06	1	0	0	0	3	0	22	0
 blocks_07	1	0	0	0	1	0	0	0
 blocks_08	1	0	0	0	1	0	0	0
 blocks_08a	0	0	1	1	1	0	1	0

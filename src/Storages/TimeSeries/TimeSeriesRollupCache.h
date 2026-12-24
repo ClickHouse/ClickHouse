@@ -2,10 +2,10 @@
 
 #include <Common/CacheBase.h>
 #include <Common/HashTable/Hash.h>
+#include <Common/MapWithMemoryTracking.h>
 #include <Interpreters/Context_fwd.h>
 #include <base/defines.h>
 #include <base/extended_types.h>
-#include <array>
 #include <atomic>
 #include <limits>
 #include <memory>
@@ -61,13 +61,21 @@ public:
     bool isActive() const { return latest_timestamp.load() != std::numeric_limits<Int64>::min(); }
     void reset(const TimeSeriesSettings & settings);
     void invalidate();
-    void invalidateIfNeeded(Int64 min_timestamp, Int64 max_timestamp) noexcept;
+    void invalidateIfNeeded(Int64 min_timestamp) noexcept;
     void shutdown();
 
 private:
     bool isExpired(const TimeSeriesRollupCacheEntry & entry) const TSA_REQUIRES(mutex);
+    void advanceGeneration() TSA_REQUIRES(mutex);
     void clearUnlocked() TSA_REQUIRES(mutex);
     void trackWritesThrough(Int64 timestamp) TSA_REQUIRES(mutex);
+
+    /// All rollup subqueries of one query share the table's write allowance. Neither the
+    /// context nor a completed query's budget is kept alive by this index.
+    struct WriteBudget;
+    using QueryOwner = std::weak_ptr<const Context>;
+    MapWithMemoryTracking<QueryOwner, std::weak_ptr<WriteBudget>, std::owner_less<>> write_budgets TSA_GUARDED_BY(mutex);
+    std::shared_ptr<WriteBudget> getWriteBudget(const ContextPtr & context);
 
     struct EntryWeight
     {
@@ -79,10 +87,9 @@ private:
     Cache blocks TSA_GUARDED_BY(mutex);
     UInt64 expiration_seconds TSA_GUARDED_BY(mutex);
     UInt64 generation TSA_GUARDED_BY(mutex) = 0;
-    /// A bounded history keeps insert completion allocation-free. Older blocks expire conservatively.
-    std::array<std::pair<Int64, Int64>, 64> backfills TSA_GUARDED_BY(mutex) = {};
     size_t mutations TSA_GUARDED_BY(mutex) = 0;
     bool stopped TSA_GUARDED_BY(mutex) = false;
+    /// Furthest evaluation timestamp tracked by a lookup in the current generation, in table units.
     std::atomic<Int64> latest_timestamp{std::numeric_limits<Int64>::min()};
 };
 

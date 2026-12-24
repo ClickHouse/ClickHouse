@@ -26,7 +26,6 @@
 #include <Storages/StorageSnapshot.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/Converter.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/NodeEvaluationRangeGetter.h>
-#include <Storages/TimeSeries/PrometheusQueryToSQL/RollupSubqueries.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/buildMissingRangesQuery.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/buildRollupScalarActions.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/tryExtractRollup.h>
@@ -57,6 +56,7 @@ namespace Setting
 {
     extern const SettingsBool enable_materialized_cte;
     extern const SettingsBool promql_push_down_label_matchers;
+    extern const SettingsUInt64 preferred_block_size_bytes;
 }
 
 namespace
@@ -245,7 +245,7 @@ void StoragePrometheusQuery::readImpl(
     SelectQueryInfo & query_info,
     ContextPtr context,
     QueryProcessingStage::Enum /* processed_stage */,
-    size_t /* max_block_size */,
+    size_t max_block_size,
     size_t /* num_streams */)
 {
     auto time_series_storage = storagePtrToTimeSeries(DatabaseCatalog::instance().getTable(config.evaluation_settings.time_series_storage_id, context));
@@ -312,6 +312,15 @@ void StoragePrometheusQuery::readImpl(
 
         auto result_header = std::make_shared<const Block>(storage_snapshot->getSampleBlockForColumns(column_names));
         auto read = std::make_shared<TimeSeriesRollupRead>(std::move(plan->lookup));
+        /// Bound the expanded result, even when the cache contains just a few samples per series.
+        read->max_block_rows = std::max<size_t>(1, max_block_size);
+        const size_t preferred_bytes = context->getSettingsRef()[Setting::preferred_block_size_bytes];
+        if (preferred_bytes)
+        {
+            const size_t point_size = sizeof(Float64) + (needs_grid ? sizeof(UInt8) : sizeof(DateTime64));
+            const size_t rows = preferred_bytes / point_size / read->lookup.points_per_series;
+            read->max_block_rows = std::min(read->max_block_rows, std::max<size_t>(1, rows));
+        }
         if (!expression->operations.empty())
         {
             read->scalar_actions = PrometheusQueryToSQL::buildRollupScalarActions(expression->operations, query_context);
@@ -329,9 +338,8 @@ void StoragePrometheusQuery::readImpl(
         return;
 
     /// A bypassed lookup or a mixed projection still needs the regular query and its access checks.
-    auto select_query = PrometheusQueryToSQL::Converter{config.promql_query, evaluation_settings}.getSQL({.rollup_subquery_cutoff = cutoff});
-    if (needs_grid)
-        select_query = PrometheusQueryToSQL::projectRollupGrid(std::move(select_query), column_names, evaluation_settings);
+    auto select_query = PrometheusQueryToSQL::Converter{config.promql_query, evaluation_settings}.getSQL(
+        {.rollup_subquery_cutoff = cutoff, .requested_columns = column_names});
     build_read_plan(select_query, column_names);
 }
 

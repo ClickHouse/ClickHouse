@@ -11,7 +11,6 @@
 #include <Storages/TimeSeries/TimeSeriesDeduplicationCache.h>
 #include <base/Decimal.h>
 
-#include <limits>
 #include <optional>
 
 
@@ -142,9 +141,7 @@ private:
     {
         std::shared_ptr<TimeSeriesRollupCache> cache;
         std::optional<Int64> min_timestamp;
-        Int64 max_timestamp = std::numeric_limits<Int64>::min();
 
-        void observe(const Block & samples_block);
         void finish() noexcept;
         ~RollupInvalidation() { finish(); }
     };

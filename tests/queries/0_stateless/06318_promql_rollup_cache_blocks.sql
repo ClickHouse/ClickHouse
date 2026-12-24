@@ -35,7 +35,7 @@ SELECT tags['job'], arrayMap(p -> (toUInt32(p.1), p.2), samples)
 FROM prometheusQueryRange(ts_blocks, 'sum_over_time(cpu[3s])', 120, 260, 1)
 ORDER BY 1 SETTINGS log_comment = 'blocks_05';
 
--- The write affects the first two blocks via the selector lookback. The third remains valid.
+-- A backfill invalidates all three cache blocks for this table, including the one outside the lookback.
 INSERT INTO ts_blocks (metric_name, tags, samples) VALUES ('cpu', {'job':'a'}, [(126, 100.)]);
 SELECT tags['job'], arrayMap(p -> (toUInt32(p.1), p.2), samples)
 FROM prometheusQueryRange(ts_blocks, 'sum_over_time(cpu[3s])', 120, 260, 1)

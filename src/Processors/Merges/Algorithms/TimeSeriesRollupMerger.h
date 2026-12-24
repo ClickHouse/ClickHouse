@@ -14,7 +14,8 @@ class ExpressionActions;
 struct TimeSeriesRollupRead
 {
     TimeSeriesRollupCache::Lookup lookup;
-    VectorWithMemoryTracking<std::shared_ptr<ExpressionActions>> scalar_actions;
+    size_t max_block_rows = 1;
+    std::shared_ptr<ExpressionActions> scalar_actions;
 };
 
 using TimeSeriesRollupReadPtr = std::shared_ptr<const TimeSeriesRollupRead>;
@@ -35,6 +36,7 @@ public:
 
 private:
     struct TagRow;
+    struct SegmentCursor;
     struct BlockCursor;
 
     void recordReadPoints(size_t points) const;
@@ -42,7 +44,7 @@ private:
     ColumnPtr samplesToGrid(const ColumnPtr & samples) const;
     Chunk makeOutputChunk(ColumnPtr tags, ColumnPtr samples);
     std::optional<size_t> alignedPointCount(const IColumn & tags) const;
-    Chunk readAligned(size_t points);
+    Chunk readAligned();
     Chunk mergeRows(std::optional<size_t> aligned_points, const IColumn * fresh_tags = nullptr, const ColumnArray * fresh_samples = nullptr);
     TagRow nextTagRow(TagRow next) const;
 
@@ -54,6 +56,10 @@ private:
     const bool grid_output;
     VectorWithMemoryTracking<BlockCursor> cursors;
     const TimeSeriesRollupCacheEntry * reference_entry = nullptr;
+
+    bool cached_read_initialized = false;
+    VectorWithMemoryTracking<SegmentCursor *> aligned_sources;
+    size_t next_aligned_row = 0;
 };
 
 }

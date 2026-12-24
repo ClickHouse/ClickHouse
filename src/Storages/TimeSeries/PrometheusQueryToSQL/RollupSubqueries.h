@@ -1,7 +1,6 @@
 #pragma once
 
 #include <Common/UnorderedMapWithMemoryTracking.h>
-#include <Core/Names.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/SQLQueryPiece.h>
 
 namespace DB::PrometheusQueryToSQL
@@ -22,8 +21,5 @@ private:
     const Int128 cutoff;
     UnorderedMapWithMemoryTracking<String, size_t> subquery_indices;
 };
-
-/// Reconstruct the virtual grid from samples when the range query bypasses the cache.
-ASTPtr projectRollupGrid(ASTPtr query, const Names & columns, const PrometheusQueryEvaluationSettings & settings);
 
 }

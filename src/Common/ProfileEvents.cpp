@@ -135,7 +135,7 @@
     M(TimeSeriesRollupCachePrefetchedSteps, "Additional stable grid timestamps planned for PromQL counter read-ahead, counted once per rollup.", ValueType::Number) \
     M(TimeSeriesRollupCacheCoalescedScans, "Number of wide PromQL range expansions evaluated in one scan instead of multiple gaps.", ValueType::Number) \
     M(TimeSeriesRollupCacheScalarQueries, "Number of PromQL queries applying scalar arithmetic after rollup cache lookup.", ValueType::Number) \
-    M(TimeSeriesRollupCacheDirectHits, "Number of exact single-segment PromQL cache hits reusing the cached label column.", ValueType::Number) \
+    M(TimeSeriesRollupCacheDirectHits, "Number of exact single-segment PromQL rollup cache hits, counted once per lookup.", ValueType::Number) \
     M(TimeSeriesRollupCacheAlignedHits, "Number of multi-block PromQL cache hits with identical label columns.", ValueType::Number) \
     M(TimeSeriesRollupCacheReadBlocks, "Number of PromQL rollup blocks serving at least one requested grid position.", ValueType::Number) \
     M(TimeSeriesRollupCacheWrittenBlocks, "Number of PromQL rollup blocks published.", ValueType::Number) \
@@ -145,7 +145,7 @@
     M(TimeSeriesRollupCacheGridPoints, "Number of cached PromQL points restored directly into a parent value grid without building intermediate timestamp-value arrays.", ValueType::Number) \
     M(TimeSeriesRollupCacheReadPoints, "Number of samples reused from cached PromQL results.", ValueType::Number) \
     M(TimeSeriesRollupCacheInvalidations, "Number of invalidations of cached PromQL results.", ValueType::Number) \
-    M(TimeSeriesRollupCacheWriteOverflows, "Number of PromQL rollup cache writes skipped because the block exceeds the size limit.", ValueType::Number) \
+    M(TimeSeriesRollupCacheWriteOverflows, "Number of PromQL rollup cache writes skipped because a block or the query's cache writes exceed the size limit.", ValueType::Number) \
     M(TimeSeriesRollupCacheRejectedWrites, "Number of PromQL rollup results invalidated or expired before publication.", ValueType::Number) \
     M(TimeSeriesTagsDeduplicationCacheHits, "Number of rows not written to the tags tables of TimeSeries tables because the deduplication cache already had them or the same insert had already written them.", ValueType::Number) \
     M(TimeSeriesTagsDeduplicationCacheMisses, "Number of rows written to the tags tables of TimeSeries tables after they were not found in the deduplication cache.", ValueType::Number) \

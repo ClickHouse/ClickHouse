@@ -14,6 +14,8 @@ namespace DB
 /// One immutable segment once published. A pending segment belongs to a single writer.
 struct TimeSeriesRollupCacheEntry
 {
+    ~TimeSeriesRollupCacheEntry();
+
     static constexpr Int64 BLOCK_POINTS = 128;
     using Coverage = std::bitset<BLOCK_POINTS>;
 
@@ -28,6 +30,7 @@ struct TimeSeriesRollupCacheEntry
     IColumn::WrappedPtr values;
     VectorWithMemoryTracking<UInt8> slots;
     size_t width;
+    bool owned_by_server = false;
 
     /// Coverage spans the block, but the columns hold only the segment after the immutable prefix.
     std::shared_ptr<const TimeSeriesRollupCacheEntry> prefix;
@@ -42,6 +45,7 @@ struct TimeSeriesRollupCacheEntry
         return prefix_bytes + sizeof(TimeSeriesRollupCacheEntry) + tag_bytes + values->allocatedBytes() + slots.capacity() * sizeof(UInt8);
     }
 
+    size_t bytesToHandOver() const;
     bool hasEqualTags(const IColumn & other) const;
 };
 
@@ -89,21 +93,21 @@ struct TimeSeriesRollupCache::Lookup
     Int64 grid_step;
     size_t points_per_series;
     UInt64 generation = 0;
-    size_t max_entry_bytes = 0;
+    size_t max_write_bytes = 0;
+    std::shared_ptr<WriteBudget> write_budget{};
     VectorWithMemoryTracking<BlockRange> block_ranges{};
     /// Read-ahead extends only the last cache block, never the output grid.
     std::optional<Int64> prefetch_end{};
 
     Int64 queryEnd() const { return block_ranges.front().start + static_cast<Int64>(points_per_series - 1) * grid_step; }
     std::optional<TimeSeriesRollupRange> recentRange() const;
+    /// Track newly allocated capacity, excluding any prefix that was already resident.
+    bool accountWrite(const Entry & entry, size_t & reserved_bytes) const;
     std::shared_ptr<Entry> createEntry(const BlockRange & block_range, const Block & header) const;
     bool tryPublish(const BlockRange & block_range, const std::shared_ptr<Entry> & entry) const;
 
     bool splitIntoBlocks(UInt128 query_key, Int64 start, Int64 stable_end);
-    bool loadCachedBlocks(Int128 deadline, Int64 window, Int64 multiplier);
-
-private:
-    bool isInvalidatedByBackfills(const Entry & entry, Int64 window, Int64 multiplier) const TSA_REQUIRES(cache->mutex);
+    bool loadCachedBlocks(Int128 deadline, Int64 multiplier);
 };
 
 /// Only `lookup` is passed to the execution pipeline.

@@ -1,11 +1,13 @@
 #include <Storages/TimeSeries/TimeSeriesRollupCache.h>
 
 #include <Columns/ColumnArray.h>
+#include <Columns/ColumnCacheMemory.h>
 #include <Columns/ColumnMap.h>
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnTuple.h>
 #include <Columns/ColumnsNumber.h>
 #include <Common/CurrentMetrics.h>
+#include <Common/MemoryTrackerUtils.h>
 #include <Common/ProfileEvents.h>
 #include <Common/ServerOwnedMemory.h>
 #include <Common/SipHash.h>
@@ -166,6 +168,95 @@ UInt128 buildQueryKey(const TimeSeriesRollupCache::Query & query, const ContextP
 }
 }
 
+struct TimeSeriesRollupCache::WriteBudget
+{
+    const std::shared_ptr<TimeSeriesRollupCache> cache;
+    const QueryOwner query;
+    std::atomic<size_t> bytes{0};
+
+    WriteBudget(std::shared_ptr<TimeSeriesRollupCache> cache_, QueryOwner query_)
+        : cache(std::move(cache_)), query(std::move(query_))
+    {
+    }
+
+    ~WriteBudget()
+    {
+        ServerOwnedMemoryScope scope;
+        std::lock_guard lock(cache->mutex);
+        auto it = cache->write_budgets.find(query);
+        /// A new writer may already have replaced the expired weak reference.
+        if (it != cache->write_budgets.end() && it->second.expired())
+            cache->write_budgets.erase(it);
+    }
+};
+
+std::shared_ptr<TimeSeriesRollupCache::WriteBudget> TimeSeriesRollupCache::getWriteBudget(const ContextPtr & context)
+{
+    const QueryOwner owner = context->hasQueryContext() ? context->getQueryContext() : context;
+    ServerOwnedMemoryScope scope;
+    std::lock_guard lock(mutex);
+    auto & weak = write_budgets[owner];
+    if (auto budget = weak.lock())
+        return budget;
+    auto budget = makeServerOwned<WriteBudget>(shared_from_this(), owner);
+    weak = budget;
+    return budget;
+}
+
+bool TimeSeriesRollupCache::Lookup::accountWrite(const Entry & entry, size_t & reserved_bytes) const
+{
+    const size_t total = entry.bytes();
+    const size_t bytes = total - entry.prefix_bytes;
+    if (total <= max_write_bytes / 4)
+    {
+        /// While building a block its column capacities only grow. Most rows need no atomic update.
+        chassert(bytes >= reserved_bytes);
+        if (bytes == reserved_bytes)
+            return true;
+
+        const size_t delta = bytes - reserved_bytes;
+        size_t used = write_budget->bytes.load(std::memory_order_relaxed);
+        while (used <= max_write_bytes - delta)
+        {
+            if (write_budget->bytes.compare_exchange_weak(used, used + delta, std::memory_order_relaxed))
+            {
+                reserved_bytes = bytes;
+                return true;
+            }
+        }
+    }
+
+    /// Discard the entire candidate. Its coverage must never describe a partial set of labels.
+    write_budget->bytes.fetch_sub(reserved_bytes, std::memory_order_relaxed);
+    ProfileEvents::increment(ProfileEvents::TimeSeriesRollupCacheWriteOverflows);
+    return false;
+}
+
+TimeSeriesRollupCacheEntry::~TimeSeriesRollupCacheEntry()
+{
+    /// The first segment owning the labels is responsible for their eventual release.
+    if (prefix && tags == prefix->tags)
+        tags = nullptr;
+    if (!owned_by_server)
+        return;
+
+    ServerOwnedMemoryScope scope;
+    if (tags)
+        releaseCachedColumn(tags);
+    /// Direct hits share the values and offsets independently, never the array itself.
+    auto & array = assert_cast<ColumnArray &>(*values);
+    releaseCachedColumn(array.getDataPtr());
+    releaseCachedColumn(array.getOffsetsPtr());
+    values = nullptr;
+    VectorWithMemoryTracking<UInt8>().swap(slots);
+}
+
+size_t TimeSeriesRollupCacheEntry::bytesToHandOver() const
+{
+    const size_t tag_bytes = prefix && tags == prefix->tags ? 0 : chargedBytesOfColumn(*tags);
+    return tag_bytes + chargedBytesOfColumn(*values) + slots.capacity() * sizeof(UInt8);
+}
+
 size_t TimeSeriesRollupCache::EntryWeight::operator()(const TimeSeriesRollupCacheEntry & entry) const
 {
     return entry.bytes();
@@ -252,23 +343,7 @@ bool TimeSeriesRollupCache::Lookup::splitIntoBlocks(UInt128 query_key, Int64 sta
     return true;
 }
 
-bool TimeSeriesRollupCache::Lookup::isInvalidatedByBackfills(const Entry & entry, Int64 window, Int64 multiplier) const
-{
-    const auto & history = cache->backfills;
-    if (generation - entry.generation > history.size())
-        return true;
-
-    /// A result at `t` depends on samples in `(t - window, t]`, including samples from earlier blocks.
-    for (UInt64 version = generation; version > entry.generation; --version)
-    {
-        const auto & [lo, hi] = history[version % history.size()];
-        if (Int128(hi) * multiplier > Int128(entry.start) - window && Int128(lo) * multiplier <= entry.end)
-            return true;
-    }
-    return false;
-}
-
-bool TimeSeriesRollupCache::Lookup::loadCachedBlocks(Int128 deadline, Int64 window, Int64 multiplier)
+bool TimeSeriesRollupCache::Lookup::loadCachedBlocks(Int128 deadline, Int64 multiplier)
 {
     std::lock_guard lock(cache->mutex);
     if (cache->mutations || cache->stopped || !cache->expiration_seconds)
@@ -276,14 +351,14 @@ bool TimeSeriesRollupCache::Lookup::loadCachedBlocks(Int128 deadline, Int64 wind
     const size_t capacity = cache->blocks.maxSizeInBytes();
     if (!capacity)
         return false;
-    max_entry_bytes = capacity / 4;
+    max_write_bytes = capacity;
     cache->trackWritesThrough(block_ranges.back().end / multiplier);
     generation = cache->generation;
     for (auto & block_range : block_ranges)
     {
         auto entry = cache->blocks.get(block_range.key);
         block_range.observed = entry;
-        if (entry && entry->end <= deadline && !cache->isExpired(*entry) && !isInvalidatedByBackfills(*entry, window, multiplier))
+        if (entry && entry->generation == generation && entry->end <= deadline && !cache->isExpired(*entry))
             block_range.cached = std::move(entry);
     }
     return true;
@@ -386,8 +461,8 @@ void TimeSeriesRollupCache::ReadPlan::planReadAhead(
 std::shared_ptr<TimeSeriesRollupCacheEntry> TimeSeriesRollupCache::Lookup::createEntry(
     const BlockRange & block_range, const Block & header) const
 {
-    ServerOwnedMemoryScope scope;
-    auto entry = makeServerOwned<Entry>();
+    /// The query owns the growing columns until the cache accepts the entry.
+    auto entry = std::allocate_shared<Entry>(ServerOwnedAllocator<Entry>{});
     entry->generation = generation;
     entry->coverage = block_range.coverage_to_write;
     entry->start = block_range.cached ? std::min(block_range.start, block_range.cached->start) : block_range.start;
@@ -411,7 +486,6 @@ bool TimeSeriesRollupCache::Lookup::tryPublish(const BlockRange & block_range, c
     /// Deduplicate tags and release spare capacity before taking the cache lock.
     if (entry->tags->size())
     {
-        ServerOwnedMemoryScope scope;
         if (entry->prefix && entry->hasEqualTags(*entry->prefix->tags))
             entry->tags = entry->prefix->tags;
         else
@@ -420,24 +494,32 @@ bool TimeSeriesRollupCache::Lookup::tryPublish(const BlockRange & block_range, c
         entry->slots.shrink_to_fit();
     }
     /// Even an empty suffix adds metadata to the shared prefix.
-    if (entry->bytes() > max_entry_bytes)
+    if (entry->bytes() > max_write_bytes / 4)
     {
         ProfileEvents::increment(ProfileEvents::TimeSeriesRollupCacheWriteOverflows);
         return false;
     }
-    std::lock_guard lock(cache->mutex);
-    if (cache->generation != generation || cache->mutations || cache->stopped || cache->isExpired(*entry))
+    const size_t hand_over = entry->bytesToHandOver();
     {
-        ProfileEvents::increment(ProfileEvents::TimeSeriesRollupCacheRejectedWrites);
-        return false;
+        std::lock_guard lock(cache->mutex);
+        if (cache->generation != generation || cache->mutations || cache->stopped || cache->isExpired(*entry))
+        {
+            ProfileEvents::increment(ProfileEvents::TimeSeriesRollupCacheRejectedWrites);
+            return false;
+        }
+        /// A concurrent extension must not be overwritten by a candidate built from an older snapshot.
+        if (auto current = cache->blocks.get(block_range.key); current && current != block_range.observed.lock())
+        {
+            ProfileEvents::increment(ProfileEvents::TimeSeriesRollupCacheRejectedWrites);
+            return false;
+        }
+        if (!cache->blocks.setAndContains(block_range.key, entry, [&] { entry->owned_by_server = true; }))
+        {
+            ProfileEvents::increment(ProfileEvents::TimeSeriesRollupCacheRejectedWrites);
+            return false;
+        }
     }
-    /// A concurrent extension must not be overwritten by a candidate built from an older snapshot.
-    if (auto current = cache->blocks.get(block_range.key); current && current != block_range.observed.lock())
-    {
-        ProfileEvents::increment(ProfileEvents::TimeSeriesRollupCacheRejectedWrites);
-        return false;
-    }
-    cache->blocks.set(block_range.key, entry);
+    handOverCurrentQueryMemoryToServer(hand_over);
     ProfileEvents::increment(ProfileEvents::TimeSeriesRollupCacheWrittenBlocks);
     const size_t points = entry->valueArray().getData().size();
     ProfileEvents::increment(ProfileEvents::TimeSeriesRollupCacheWrittenPoints, points);
@@ -498,14 +580,21 @@ void TimeSeriesRollupCache::invalidate()
     clearUnlocked();
 }
 
-void TimeSeriesRollupCache::clearUnlocked()
+void TimeSeriesRollupCache::advanceGeneration()
 {
+    /// Keep keys stable so a refresh replaces the stale entry in place. In-flight writers check the generation at publication.
     ++generation;
-    if (!isActive())
-        return;
-    blocks.clear();
     latest_timestamp.store(std::numeric_limits<Int64>::min());
     ProfileEvents::increment(ProfileEvents::TimeSeriesRollupCacheInvalidations);
+}
+
+void TimeSeriesRollupCache::clearUnlocked()
+{
+    /// A backfill may have invalidated all entries without evicting them.
+    if (!isActive() && !blocks.count())
+        return;
+    advanceGeneration();
+    blocks.clear();
 }
 
 void TimeSeriesRollupCache::trackWritesThrough(Int64 timestamp)
@@ -514,17 +603,20 @@ void TimeSeriesRollupCache::trackWritesThrough(Int64 timestamp)
         latest_timestamp.store(timestamp);
 }
 
-void TimeSeriesRollupCache::invalidateIfNeeded(Int64 min_timestamp, Int64 max_timestamp) noexcept
+void TimeSeriesRollupCache::invalidateIfNeeded(Int64 min_timestamp) noexcept
 {
-    const Int64 latest = latest_timestamp.load();
-    if (latest != std::numeric_limits<Int64>::min() && min_timestamp <= latest)
+    auto overlaps = [&]
     {
-        /// Record the range in constant time and check affected entries on lookup.
-        std::lock_guard lock(mutex);
-        ++generation;
-        backfills[generation % backfills.size()] = {min_timestamp, max_timestamp};
-        ProfileEvents::increment(ProfileEvents::TimeSeriesRollupCacheInvalidations);
-    }
+        const Int64 latest = latest_timestamp.load();
+        return latest != std::numeric_limits<Int64>::min() && min_timestamp <= latest;
+    };
+
+    /// Normal appends need no lock. Another insert might have already invalidated the observed generation.
+    if (!overlaps())
+        return;
+    std::lock_guard lock(mutex);
+    if (overlaps())
+        advanceGeneration();
 }
 
 std::optional<Int128> TimeSeriesRollupCache::getCutoff(
@@ -559,7 +651,7 @@ std::optional<TimeSeriesRollupCache::ReadPlan> TimeSeriesRollupCache::lookup(
     }};
     auto & result = plan.lookup;
     if (!result.splitIntoBlocks(key, grid.start, grid.stable_end)
-        || !result.loadCachedBlocks(grid.deadline, query.window, multiplier)
+        || !result.loadCachedBlocks(grid.deadline, multiplier)
         || !plan.collectMissingRanges())
         return {};
 
@@ -578,6 +670,9 @@ std::optional<TimeSeriesRollupCache::ReadPlan> TimeSeriesRollupCache::lookup(
                 trackWritesThrough(*ahead / multiplier);
         }
     }
+
+    if (std::ranges::any_of(result.block_ranges, &Lookup::BlockRange::needsWrite))
+        result.write_budget = getWriteBudget(context);
 
     ProfileEvents::increment(ProfileEvents::TimeSeriesRollupCacheReadBlocks, hits);
     if (!hits)

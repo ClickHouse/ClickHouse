@@ -4,6 +4,7 @@
 #include <Storages/ColumnsDescription.h>
 #include <Storages/TimeSeries/PrometheusQueryEvaluationSettings.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/ConverterDefs.h>
+#include <span>
 
 
 namespace DB::PrometheusQueryToSQL
@@ -14,6 +15,8 @@ struct ConversionOptions
     bool sort_range_result = true;
     bool drop_metric_name = false;
     std::optional<Int128> rollup_subquery_cutoff = std::nullopt;
+    /// Empty means the ordinary PromQL result. The storage can also request `_rollup_grid`.
+    std::span<const String> requested_columns{};
 };
 
 /// Converts a prometheus query to SQL.

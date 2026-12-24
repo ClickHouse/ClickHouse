@@ -70,7 +70,7 @@ ORDER BY tags SETTINGS log_comment = 'subexpr_12';
 SELECT count() FROM prometheusQueryRange(ts_subexpr, 'rate(a[5m]) / rate(b[5m])', 7560, 7680, 60)
 SETTINGS log_comment = 'subexpr_13';
 
--- A backfill in the input window invalidates affected blocks even when the parent query changes.
+-- A backfill invalidates both cached subexpressions of the table.
 INSERT INTO ts_subexpr (metric_name, tags, samples) VALUES ('a', {'job':'x'}, [(7530, 210.)]);
 SELECT tags, arrayMap(p -> round(p.2, 6), samples)
 FROM prometheusQueryRange(ts_subexpr, 'rate(a[5m]) / rate(b[5m])', 7560, 7680, 60)

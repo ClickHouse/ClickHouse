@@ -194,7 +194,7 @@ ASTPtr Converter::getSQL(ConversionOptions options) const
     if (options.drop_metric_name)
         query_piece = dropMetricName(std::move(query_piece), context);
     query_piece.type = result_type;
-    return finalizeSQL(std::move(query_piece), context, options.sort_range_result);
+    return finalizeSQL(std::move(query_piece), context, options);
 }
 
 

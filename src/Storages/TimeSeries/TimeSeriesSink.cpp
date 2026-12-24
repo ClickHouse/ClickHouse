@@ -657,7 +657,8 @@ namespace
         const DataTypePtr & timestamp_type,
         std::span<const SortedSamples<TimestampColumn>> kinds,
         Decimal64 samples_bucket_step,
-        bool end_inclusive_buckets)
+        bool end_inclusive_buckets,
+        Int64 * min_timestamp)
     {
         auto out_id = id_type->createColumn();
 
@@ -717,6 +718,8 @@ namespace
                 chassert(time_range.has_value());
                 min_time_data.push_back(toTimestamp<TimestampColumn>(time_range->first));
                 max_time_data.push_back(toTimestamp<TimestampColumn>(time_range->second));
+                if (min_timestamp)
+                    *min_timestamp = std::min(*min_timestamp, time_range->first.value);
             }
 
             ++id_index;
@@ -787,7 +790,8 @@ namespace
         const DataTypePtr & histograms_array_type,
         Decimal64 samples_bucket_step,
         std::optional<Decimal64> recent_samples_bucket_step,
-        bool end_inclusive_buckets)
+        bool end_inclusive_buckets,
+        Int64 * min_timestamp)
     {
         /// The two kinds of samples: the float samples, and the `histograms` array of every row of a table storing histogram samples
         /// (the histogram samples of the INSERT if it has them, otherwise empty arrays: an absent kind). A table without the column
@@ -812,9 +816,10 @@ namespace
         const std::span<const SortedSamples<TimestampColumn>> used_kinds = std::span(kinds.data(), histograms_array_type ? 2 : 1);
 
         ColumnPtr series_histogram_hints;
-        const auto make_block = [&](Decimal64 bucket_step)
+        const auto make_block = [&](Decimal64 bucket_step, Int64 * block_min_timestamp)
         {
-            auto block = makeSamplesBlock(filter, id_column, id_type, ts_timestamps, timestamp_type, used_kinds, bucket_step, end_inclusive_buckets);
+            auto block = makeSamplesBlock(
+                filter, id_column, id_type, ts_timestamps, timestamp_type, used_kinds, bucket_step, end_inclusive_buckets, block_min_timestamp);
             if (histograms)
             {
                 /// The writer creates fresh columns, so mutation does not copy their data. Both tables have the same flattened
@@ -841,7 +846,8 @@ namespace
         };
 
         SamplesBlocks res;
-        res.samples_block = make_block(samples_bucket_step);
+        /// Both tables contain the same samples. Track the earliest timestamp only in the main block.
+        res.samples_block = make_block(samples_bucket_step, min_timestamp);
 
         if (recent_samples_bucket_step)
         {
@@ -850,7 +856,7 @@ namespace
             if (*recent_samples_bucket_step == samples_bucket_step)
                 res.recent_samples_block = res.samples_block;
             else
-                res.recent_samples_block = make_block(*recent_samples_bucket_step);
+                res.recent_samples_block = make_block(*recent_samples_bucket_step, nullptr);
         }
 
         return res;
@@ -878,7 +884,8 @@ namespace
         const DataTypePtr & histograms_array_type,
         Decimal64 samples_bucket_step,
         std::optional<Decimal64> recent_samples_bucket_step,
-        bool end_inclusive_buckets)
+        bool end_inclusive_buckets,
+        Int64 * min_timestamp)
     {
         if (!samples_bucket_step.value)
         {
@@ -897,12 +904,12 @@ namespace
         if (const auto * decimal_timestamps = typeid_cast<const ColumnDecimal<DateTime64> *>(&ts_timestamps))
             return makeSamplesBlocksForTimestampType(
                 filter, id_column, id_type, *decimal_timestamps, timestamp_type, ts_values, value_type, ts_offsets,
-                histograms, histograms_array_type, samples_bucket_step, recent_samples_bucket_step, end_inclusive_buckets);
+                histograms, histograms_array_type, samples_bucket_step, recent_samples_bucket_step, end_inclusive_buckets, min_timestamp);
 
         if (const auto * uint32_timestamps = typeid_cast<const ColumnUInt32 *>(&ts_timestamps))
             return makeSamplesBlocksForTimestampType(
                 filter, id_column, id_type, *uint32_timestamps, timestamp_type, ts_values, value_type, ts_offsets,
-                histograms, histograms_array_type, samples_bucket_step, recent_samples_bucket_step, end_inclusive_buckets);
+                histograms, histograms_array_type, samples_bucket_step, recent_samples_bucket_step, end_inclusive_buckets, min_timestamp);
 
         throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Unexpected column {} of timestamps in the column with samples", ts_timestamps.getName());
     }
@@ -1656,13 +1663,18 @@ void TimeSeriesSink::consumeTagsAndSamples(const Block & block)
     /// visible in the TTL window and then disappear, which looks like data loss.
     if (total_samples)
     {
+        /// If the first cache lookup races an untracked insert, conservatively invalidate it on completion.
+        const bool track_min = rollup_invalidation.cache->isActive();
+        Int64 min_timestamp = rollup_invalidation.min_timestamp.value_or(std::numeric_limits<Int64>::max());
+
         /// A table storing histogram samples gets them from the `histograms` column of the INSERT, or empty arrays when the
         /// INSERT has none (`histograms_array_type` is null for a table without the `histograms` column).
         SamplesBlocks samples_blocks = makeSamplesBlocks(
             filter, *id_column, id_type, ts_timestamps, timestamp_type, ts_values, value_type, ts_offsets, total_samples,
-            histograms, histograms_array_type, samples_bucket_step, recent_samples_bucket_step, end_inclusive_buckets);
+            histograms, histograms_array_type, samples_bucket_step, recent_samples_bucket_step, end_inclusive_buckets,
+            track_min ? &min_timestamp : nullptr);
 
-        rollup_invalidation.observe(samples_blocks.samples_block);
+        rollup_invalidation.min_timestamp = track_min ? min_timestamp : std::numeric_limits<Int64>::min();
         samples_pipeline->push(std::move(samples_blocks.samples_block));
         if (samples_blocks.recent_samples_block)
             recent_samples_pipeline->push(std::move(*samples_blocks.recent_samples_block));
@@ -1735,31 +1747,11 @@ void TimeSeriesSink::consumeMetricFamilies(const Block & block)
 }
 
 
-void TimeSeriesSink::RollupInvalidation::observe(const Block & samples_block)
-{
-    if (!cache->isActive())
-    {
-        /// A first lookup might race the insert. Invalidate it at finish without scanning this block.
-        min_timestamp = std::numeric_limits<Int64>::min();
-        max_timestamp = std::numeric_limits<Int64>::max();
-        return;
-    }
-    const auto & last_times = *samples_block.getByName(TimeSeriesColumnNames::MaxTime).column;
-    const auto & times = *samples_block.getByName(TimeSeriesColumnNames::MinTime).column;
-    for (size_t row = 0; row < times.size(); ++row)
-    {
-        const auto timestamp = times.getInt(row);
-        if (!min_timestamp || timestamp < *min_timestamp)
-            min_timestamp = timestamp;
-        max_timestamp = std::max(max_timestamp, last_times.getInt(row));
-    }
-}
-
 void TimeSeriesSink::RollupInvalidation::finish() noexcept
 {
     if (min_timestamp)
     {
-        cache->invalidateIfNeeded(*min_timestamp, max_timestamp);
+        cache->invalidateIfNeeded(*min_timestamp);
         min_timestamp.reset();
     }
 }
