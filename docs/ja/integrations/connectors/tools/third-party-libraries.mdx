@@ -13,9 +13,7 @@ doc_type: 'reference'
   公式のインテグレーションについては、[インテグレーションページ](/ja/integrations/home)をご覧ください。
 </Warning>
 
-<div id="infrastructure-products">
-  ## インフラストラクチャ製品
-</div>
+## インフラストラクチャ製品 {#infrastructure-products}
 
 <Accordion title="リレーショナルデータベース管理システム">
   * [MySQL](https://www.mysql.com)
@@ -59,7 +57,9 @@ doc_type: 'reference'
 
 <Accordion title="コンテナーオーケストレーション">
   * [Kubernetes](https://kubernetes.io)
-    * [clickhouse-operator](https://github.com/Altinity/clickhouse-operator)
+    * [Altinity Kubernetes Operator for ClickHouse](https://github.com/Altinity/clickhouse-operator)
+
+  公式のオペレーターは [ClickHouse Operator](/ja/products/kubernetes-operator/overview) です。
 </Accordion>
 
 <Accordion title="構成管理">
@@ -87,6 +87,7 @@ doc_type: 'reference'
     * [clickhouse-zabbix-template](https://github.com/Altinity/clickhouse-zabbix-template)
   * [Sematext](https://sematext.com/)
     * [ClickHouse 連携](https://github.com/sematext/sematext-agent-integrations/tree/master/clickhouse)
+  * [QueryBurn](https://github.com/ofeliacode/queryburn) - `system.query_log`をスキャンし、高コストなClickHouseクエリに関するTelegramアラートを送信する読み取り専用エージェント。
 </Accordion>
 
 <Accordion title="ロギング">
@@ -101,6 +102,8 @@ doc_type: 'reference'
 <Accordion title="Geo">
   * [MaxMind](https://dev.maxmind.com/geoip/)
     * [clickhouse-maxmind-geoip](https://github.com/AlexeyKupershtokh/clickhouse-maxmind-geoip)
+  * [GridPin](https://gridpin.dev)
+    * [gridpin/integrations/clickhouse](https://github.com/gridpin/gridpin/tree/main/integrations/clickhouse) - 無料でセルフホスト可能なオープンソースのジオコーダー GridPin を使い、SQL 内で住所をジオコーディングする実行可能ユーザー定義関数 `geocode(address)`。セルフマネージドのサーバー向けです。
 </Accordion>
 
 <Accordion title="AutoML">
@@ -108,9 +111,7 @@ doc_type: 'reference'
     * [MindsDB](https://github.com/mindsdb/mindsdb) - ClickHouse と連携し、ClickHouse のデータをさまざまな AI/ML モデルから利用できるようにします。
 </Accordion>
 
-<div id="programming-language-ecosystems">
-  ## プログラミング言語のエコシステム
-</div>
+## プログラミング言語のエコシステム {#programming-language-ecosystems}
 
 <Accordion title="Python">
   * [SQLAlchemy](https://www.sqlalchemy.org)

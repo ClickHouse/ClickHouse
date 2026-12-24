@@ -24,6 +24,8 @@
 #include "Poco/Timespan.h"
 #include "Poco/Timestamp.h"
 
+#include <chrono>
+
 
 namespace Poco
 {
@@ -246,6 +248,7 @@ protected:
     void unsafeOpen();
 
 private:
+    void unsafeRotate();
     LogFile * newLogFile();
     void archiveCorrupted(const std::string & path);
     bool setNoPurge(const std::string & value);
@@ -264,6 +267,7 @@ private:
     bool _flush;
     bool _rotateOnOpen;
     LogFile * _pFile;
+    std::chrono::steady_clock::time_point _lastOpenFailure;
     RotateStrategy * _pRotateStrategy;
     ArchiveStrategy * _pArchiveStrategy;
     PurgeStrategy * _pPurgeStrategy;
