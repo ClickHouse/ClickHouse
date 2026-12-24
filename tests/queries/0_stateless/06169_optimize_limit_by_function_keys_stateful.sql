@@ -58,18 +58,22 @@ SETTINGS optimize_group_by_function_keys = 0;
 -- https://github.com/ClickHouse/ClickHouse/issues/136267
 SELECT 'ORDER BY';
 SELECT id, timeSeriesIdToTags(id)
-FROM (SELECT id FROM values('id UInt64, tags Array(Tuple(String, String))', (1, [('k', 'v')])) ORDER BY id, tags, timeSeriesStoreTags(id, tags))
+FROM values('id UInt64, tags Array(Tuple(String, String))', (1, [('k', 'v')]))
+ORDER BY id, tags, timeSeriesStoreTags(id, tags)
 SETTINGS optimize_redundant_functions_in_order_by = 1;
 SELECT id, timeSeriesIdToTags(id)
-FROM (SELECT id FROM values('id UInt64, tags Array(Tuple(String, String))', (1, [('k', 'v')])) ORDER BY id, tags, timeSeriesStoreTags(id, tags))
+FROM values('id UInt64, tags Array(Tuple(String, String))', (1, [('k', 'v')]))
+ORDER BY id, tags, timeSeriesStoreTags(id, tags)
 SETTINGS optimize_redundant_functions_in_order_by = 0;
 
 SELECT 'ORDER BY, nested';
 SELECT id, timeSeriesIdToTags(id)
-FROM (SELECT id FROM values('id UInt64, tags Array(Tuple(String, String))', (1, [('k', 'v')])) ORDER BY id, tags, hex(timeSeriesStoreTags(id, tags)))
+FROM values('id UInt64, tags Array(Tuple(String, String))', (1, [('k', 'v')]))
+ORDER BY id, tags, hex(timeSeriesStoreTags(id, tags))
 SETTINGS optimize_redundant_functions_in_order_by = 1;
 SELECT id, timeSeriesIdToTags(id)
-FROM (SELECT id FROM values('id UInt64, tags Array(Tuple(String, String))', (1, [('k', 'v')])) ORDER BY id, tags, hex(timeSeriesStoreTags(id, tags)))
+FROM values('id UInt64, tags Array(Tuple(String, String))', (1, [('k', 'v')]))
+ORDER BY id, tags, hex(timeSeriesStoreTags(id, tags))
 SETTINGS optimize_redundant_functions_in_order_by = 0;
 
 DROP TABLE t_ts;

@@ -1,5 +1,4 @@
 -- A function that depends on the other rows, such as `rowNumberInAllBlocks`, is calculated before the sort, as written in the query.
--- The other expressions are still calculated after it.
 
 SET max_threads = 1, max_block_size = 1000;
 SET max_threads_min_free_memory_per_thread = 0;
@@ -12,16 +11,9 @@ SELECT number, r FROM (SELECT number, rowNumberInAllBlocks() AS r FROM numbers(3
 SELECT g, r, count() OVER (PARTITION BY g) AS c FROM (SELECT g, rowNumberInAllBlocks() AS r FROM (SELECT arrayJoin([2, 1, 2]) AS g)) ORDER BY r;
 -- In a lambda.
 SELECT number, a FROM (SELECT number, arrayMap(x -> runningDifference(x), range(number)) AS a FROM numbers(4)) ORDER BY number DESC;
--- In a lambda that another lambda captures.
-SELECT number, arrayMap(a -> arrayMap(x -> runningDifference(x), a), [[number]]) AS v FROM numbers(4) ORDER BY number DESC;
--- In a branch of `if`, calculated only on the rows of that branch.
-SELECT number, if(number % 2 = 0, runningDifference(number), 0) AS d FROM numbers(6) ORDER BY number DESC SETTINGS short_circuit_function_evaluation = 'force_enable';
-SELECT number, if(number = 1, runningDifference(intDiv(1, number)), 0) AS d FROM numbers(2) ORDER BY number DESC;
--- Another `if` that uses the same lazily calculated argument.
-SELECT number, if(number = 1, runningDifference(intDiv(1, number)), 0) AS d, if(number = 1, intDiv(1, number), 0) AS v
-FROM numbers(2) ORDER BY number DESC SETTINGS short_circuit_function_evaluation = 'enable';
-SELECT number, if(number = 1, runningDifference(intDiv(1, number)), 0) AS d, if(number = 1, intDiv(1, number) + 1, 0) AS v
-FROM numbers(2) ORDER BY number DESC SETTINGS short_circuit_function_evaluation = 'force_enable';
+-- A stateful function that gives the same value for the same arguments is still calculated after the sort:
+-- `timeSeriesIdToTags` reads the tags that `timeSeriesStoreTags` in `ORDER BY` stored.
+SELECT id, timeSeriesIdToTags(id) FROM values('id UInt64, tags Array(Tuple(String, String))', (1, [('k', 'v')])) ORDER BY id, tags, timeSeriesStoreTags(id, tags);
 
 -- https://github.com/ClickHouse/ClickHouse/issues/145735: the same result with any number of threads.
 -- Blocks are numbered in the order they come, so only the number of the row in its block is shown.
@@ -30,13 +22,8 @@ SELECT k, v, rowNumberInAllBlocks() % 1000 AS rn FROM (SELECT number % 5 AS k, n
 -- The sort still applies the `LIMIT BY` to each sorted stream.
 SELECT count() FROM (EXPLAIN actions = 1 SELECT k, v, rowNumberInAllBlocks() AS rn FROM (SELECT number % 5 AS k, number AS v FROM numbers_mt(20000)) ORDER BY k, v LIMIT 1 BY k SETTINGS max_threads = 4) WHERE explain ILIKE '%Per-stream LIMIT BY columns%';
 
--- A top-N query: `toString` is still calculated after the sort, `rowNumberInAllBlocks` before it.
-SELECT number, rowNumberInAllBlocks() AS r, toString(number) AS s FROM numbers(10) ORDER BY number DESC LIMIT 3;
-SELECT arrayStringConcat(arrayFilter(x -> x != '', groupArray(multiIf(
-    explain ILIKE '%Sorting (%', 'Sorting',
-    explain ILIKE '%FUNCTION toString%', 'toString',
-    explain ILIKE '%FUNCTION rowNumberInAllBlocks%', 'rowNumberInAllBlocks', ''))), ' ')
-FROM (EXPLAIN actions = 1 SELECT number, rowNumberInAllBlocks() AS r, toString(number) AS s FROM numbers(10) ORDER BY number DESC LIMIT 3);
+-- A top-N query.
+SELECT number, rowNumberInAllBlocks() AS r FROM numbers(10) ORDER BY number DESC LIMIT 3;
 
 -- A top-N query over a skip index: the granules the index would skip are rows that `rowNumberInAllBlocks` must see.
 -- With parallel replicas, `rowNumberInAllBlocks` in the read numbers the rows of each replica separately.

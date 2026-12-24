@@ -273,22 +273,23 @@ static bool isRowDependentFunction(const IFunctionBase & function)
     return false;
 }
 
-static bool isRowDependentNode(const ActionsDAG::Node & node)
-{
-    return !allNodeFunctions(node, [](const IFunctionBase & function) { return !isRowDependentFunction(function); });
-}
-
-bool hasRowDependentFunctions(const ActionsDAG::Node & node)
-{
-    /// The body of a lambda runs in the function that takes it as an argument, and so does a lambda it captures.
-    return isRowDependentNode(node)
-        || std::ranges::any_of(node.children, [](const ActionsDAG::Node * child)
-            { return WhichDataType(child->result_type).isFunction() && hasRowDependentFunctions(*child); });
-}
-
 bool hasRowDependentFunctions(const ActionsDAG & dag)
 {
-    return std::ranges::any_of(dag.getNodes(), isRowDependentNode);
+    return std::ranges::any_of(dag.getNodes(), [](const ActionsDAG::Node & node)
+    {
+        return !allNodeFunctions(node, [](const IFunctionBase & function) { return !isRowDependentFunction(function); });
+    });
+}
+
+bool hasRowOrderDependentFunctions(const ActionsDAG & dag)
+{
+    return std::ranges::any_of(dag.getNodes(), [](const ActionsDAG::Node & node)
+    {
+        return !allNodeFunctions(node, [](const IFunctionBase & function)
+        {
+            return !isRowDependentFunction(function) || function.isDeterministicInScopeOfQuery();
+        });
+    });
 }
 
 /// The reader fills the default of a column that is missing in a part, or NULL in it, after PREWHERE, on the rows that passed it.
