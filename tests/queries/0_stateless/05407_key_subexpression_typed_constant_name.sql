@@ -93,3 +93,24 @@ DROP TABLE t_plain_key;
 DROP TABLE t_key_json;
 DROP TABLE t_key_variant_array;
 DROP TABLE t_key_variant_types;
+
+-- A filter constant whose name is not a literal (a one-element tuple, a long array) keeps its name,
+-- so it still matches the expression of a skip index.
+DROP TABLE IF EXISTS t_key_skip_index;
+CREATE TABLE t_key_skip_index (x UInt64,
+    INDEX idx_bloom cityHash64(x, tuple(1)) TYPE bloom_filter GRANULARITY 1,
+    INDEX idx_set cityHash64(x, tuple(2)) TYPE set(0) GRANULARITY 1,
+    INDEX idx_tuple_type concat(toString(x), tuple(0)) TYPE set(0) GRANULARITY 1,
+    INDEX idx_array cityHash64(x, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100]) TYPE bloom_filter GRANULARITY 1)
+ENGINE = MergeTree
+ORDER BY tuple()
+SETTINGS index_granularity = 1;
+INSERT INTO t_key_skip_index SELECT number FROM numbers(1000);
+
+SELECT x FROM t_key_skip_index WHERE cityHash64(x, tuple(1)) = cityHash64(toUInt64(7), tuple(1)) SETTINGS force_data_skipping_indices = 'idx_bloom';
+SELECT x FROM t_key_skip_index WHERE cityHash64(x, tuple(2)) = cityHash64(toUInt64(7), tuple(2)) SETTINGS force_data_skipping_indices = 'idx_set';
+SELECT x FROM t_key_skip_index WHERE cityHash64(x, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100]) = cityHash64(toUInt64(7), range(101)) SETTINGS force_data_skipping_indices = 'idx_array';
+-- A tuple of another type is named with its type, so it does not match the index over `tuple(0)`.
+SELECT x FROM t_key_skip_index WHERE concat(toString(x), tuple(toDate(0))) = concat('7', tuple(toDate(0)));
+
+DROP TABLE t_key_skip_index;

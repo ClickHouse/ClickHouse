@@ -89,6 +89,7 @@ AnalyzedExpressionWithSampleBlock analyzeExpressionToActionsAndSampleBlock(
 /// the spelling alone would not identify the constant - `toUInt128(1)` is printed as `'1'`, a
 /// `String` - so name it as a `_CAST` of the spelling to its type, which keeps a key subexpression
 /// over a constant of one type from matching a predicate over a constant of another type.
-String getConstantASTName(const String & spelling, const DataTypePtr & type);
+/// With `keep_non_literal_spelling`, a spelling that is not a literal (`tuple(1)`, `__array_<hash>`) is kept as is.
+String getConstantASTName(const String & spelling, const DataTypePtr & type, bool keep_non_literal_spelling = false);
 
 }

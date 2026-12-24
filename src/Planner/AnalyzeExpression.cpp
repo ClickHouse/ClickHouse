@@ -620,7 +620,7 @@ static void sortNodesByAvailableColumnsOrder(
         });
 }
 
-String getConstantASTName(const String & spelling, const DataTypePtr & type)
+String getConstantASTName(const String & spelling, const DataTypePtr & type, bool keep_non_literal_spelling)
 {
     /// The spelling of a `Dynamic`, `Variant` or `JSON` value does not tell its type: `[1, 'a']` is spelled
     /// the same for each `Array(Variant(...))`, so such a constant is always named with its type.
@@ -639,6 +639,8 @@ String getConstantASTName(const String & spelling, const DataTypePtr & type)
         if (applyVisitor(FieldToDataType<LeastSupertypeOnError::Variant>(), literal->value)->equals(*type))
             return spelling;
     }
+    else if (keep_non_literal_spelling)
+        return spelling;
 
     return "_CAST(" + spelling + ", " + quoteString(type->getName()) + ")";
 }

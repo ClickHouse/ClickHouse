@@ -9,7 +9,6 @@ UInt64, Int32 constant, without index	1004
 UInt64, UInt16 constant, by structure	5
 UInt64, UInt16 constant, without index	5
 hash, same type, by structure	1
-hash, same type, by name	1
 hash, UInt8 constant	1
 hash, UInt8 constant, without index	1
 column named like the key, by structure	1

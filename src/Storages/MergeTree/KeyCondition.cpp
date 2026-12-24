@@ -1484,8 +1484,14 @@ static const ActionsDAG::Node & cloneDAGWithInversionPushDown(
                 name = ASTLiteral(node.column->getField()).getColumnName();
                 /// A `Field` of a `Dynamic`, `Variant` or `JSON` value loses its type, so such a constant is not named by type.
                 if (node.result_type->getTypeId() != TypeIndex::Set && !typeHasValueCarriers(*node.result_type))
+                {
                     /// A `Nullable` constant keeps the name of its nested type: the matching code reconciles the `Nullable`.
-                    name = getConstantASTName(name, removeNullable(node.result_type));
+                    const auto nested_type = removeNullable(node.result_type);
+                    /// A name that is not a literal (`tuple(1)`, `__array_<hash>`) is kept if the value has the type of the
+                    /// constant: a skip index expression names such a constant the same way.
+                    const bool value_has_type = applyVisitor(FieldToDataType<LeastSupertypeOnError::Variant>(), node.column->getField())->equals(*nested_type);
+                    name = getConstantASTName(name, nested_type, /*keep_non_literal_spelling=*/ value_has_type);
+                }
             }
             else
                 name = node.result_name;
