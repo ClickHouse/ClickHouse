@@ -51,6 +51,15 @@ SELECT '-- long lists';
 SELECT countIf(i32 = -1::Int32 OR i32 = 0::Int32 OR i32 = 1::Int32 OR i32 = 2::Int32 OR i32 = 3::Int32 OR i32 = 4::Int32 OR i32 = 5::Int32 OR i32 = 6::Int32 OR i32 = 7::Int32 OR i32 = 8::Int32 OR i32 = 9::Int32 OR i32 = 10::Int32 OR i32 = 11::Int32 OR i32 = 12::Int32 OR i32 = 13::Int32 OR i32 = 14::Int32 OR i32 = 15::Int32 OR i32 = 16::Int32 OR i32 = 17::Int32 OR i32 = 18::Int32 OR i32 = 19::Int32 OR i32 = 20::Int32 OR i32 = 21::Int32 OR i32 = 22::Int32 OR i32 = 23::Int32 OR i32 = 24::Int32 OR i32 = 25::Int32 OR i32 = 26::Int32 OR i32 = 27::Int32 OR i32 = 28::Int32 OR i32 = 29::Int32 OR i32 = 30::Int32 OR i32 = 31::Int32) FROM remote('127.0.0.{1,2}', currentDatabase(), t_in_list_type);
 SELECT countIf(i32 IN range(100) AND i32 IN range(1, 150)) FROM remote('127.0.0.{1,2}', currentDatabase(), t_in_list_type);
 
+SELECT '-- the chains become lists';
+SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_in_list_type WHERE i32 = 1::Int32 OR i32 = 2::Int32 OR i32 = -1::Int32) WHERE explain LIKE 'WHERE%';
+SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_in_list_type WHERE i32 != 1::Int32 AND i32 != 2::Int32 AND i32 != -1::Int32) WHERE explain LIKE 'WHERE%';
+
+SELECT '-- a shard does not fold a cast of 1 MiB or more, so such a list is sent without its type';
+SELECT explain LIKE '% IN _CAST(%' FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_in_list_type WHERE toInt256(i32) IN range(32768) AND toInt256(i32) != 5) WHERE explain LIKE 'WHERE%';
+SELECT explain LIKE '% IN (%', explain LIKE '%_CAST%' FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_in_list_type WHERE toInt256(i32) IN range(32769) AND toInt256(i32) != 5) WHERE explain LIKE 'WHERE%';
+SELECT count() FROM remote('127.0.0.{1,2}', currentDatabase(), t_in_list_type) WHERE toInt256(i32) IN range(32769) AND toInt256(i32) != 3;
+
 SELECT '-- a list whose literal keeps its type is sent as it is written';
 SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_in_list_type WHERE i64 IN (0, 255, 256, 65535, 65536, 4294967295, 4294967296, 18446744073709551615, -1, -128, -129, -32768, -32769, -2147483648, -2147483649, -9223372036854775808, 1.5, true, NULL)) WHERE explain LIKE 'WHERE%';
 SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_in_list_type WHERE (i64, lc) IN ((1, 'a'), (-300, 'b'))) WHERE explain LIKE 'WHERE%';
