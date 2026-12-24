@@ -27,6 +27,9 @@ ENGINE = MergeTree ORDER BY a;
 INSERT INTO t_mergetree_arena_smoke
 SELECT number, toString(number), toString(number % 10) FROM numbers(1000);
 
+-- SYSTEM RELOAD ASYNCHRONOUS METRICS updates the metrics in this query's thread, so its warnings
+-- about the server's state (e.g. high CPU usage) would reach stderr.
+SET send_logs_level = 'error';
 SYSTEM RELOAD ASYNCHRONOUS METRICS;
 
 WITH

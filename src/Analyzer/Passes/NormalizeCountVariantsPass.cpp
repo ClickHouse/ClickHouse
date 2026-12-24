@@ -86,7 +86,7 @@ public:
             return;
 
         auto * function_node = node->as<FunctionNode>();
-        if (!function_node || !function_node->isAggregateFunction() || (function_node->getFunctionName() != "count" && function_node->getFunctionName() != "sum"))
+        if (!function_node || !function_node->isAggregationCall() || (function_node->getFunctionName() != "count" && function_node->getFunctionName() != "sum"))
             return;
 
         if (function_node->getArguments().getNodes().size() != 1)
@@ -99,8 +99,9 @@ public:
 
         auto & first_argument = function_node->getArguments().getNodes()[0];
         auto * first_argument_constant_node = first_argument->as<ConstantNode>();
+        /// The column, not a `Field`: a constant argument of `count` can be too large to be a `Field`.
         if (function_node->getFunctionName() == "count"
-            && ((first_argument_constant_node && !first_argument_constant_node->getValue().isNull())
+            && ((first_argument_constant_node && !first_argument_constant_node->getColumn()->isNullAt(0))
                 || isNonNullableStoredColumn(first_argument, getContext())))
         {
             function_node->getArguments().getNodes().clear();

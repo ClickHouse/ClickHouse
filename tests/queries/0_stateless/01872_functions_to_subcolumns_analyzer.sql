@@ -1,6 +1,5 @@
 DROP TABLE IF EXISTS t_func_to_subcolumns;
 
-SET enable_analyzer = 1;
 SET optimize_functions_to_subcolumns = 1;
 SET optimize_normalize_count_variants = 0;
 
