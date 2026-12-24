@@ -4,7 +4,10 @@
 
 #include <Columns/ColumnsNumber.h>
 #include <Core/Block.h>
+#include <DataTypes/DataTypeString.h>
+#include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypesNumber.h>
+#include <Functions/FunctionFactory.h>
 #include <Interpreters/ActionsDAG.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
@@ -12,6 +15,8 @@
 
 #include <fmt/ranges.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <Common/tests/gtest_global_context.h>
+#include <Common/tests/gtest_global_register.h>
 
 using namespace DB;
 
@@ -316,4 +321,31 @@ TEST(FilterStepRequiredColumns, MapsOutputsToTheInputsTheyAre)
     /// With the filter column kept, it is the first column of the output header, computed as well.
     const auto mapped_with_filter = FilterStep::mapOutputsToInputs(dag, "f", /*remove_filter_column=*/false, input_header);
     EXPECT_EQ(mapped_with_filter, (VectorWithMemoryTracking<std::optional<size_t>>{std::nullopt, std::nullopt, 1, 2}));
+}
+
+/// The child returned (u, t, t.a) and replaces `t` with `t.a`, a column that it returned already and that passed
+/// through the expression. The expression reads `t.a` now. It replaces no output, so nobody tells the step above
+/// about a change: the output header must stay (x, u, t.a).
+TEST(ExpressionStepSubcolumns, KeepsTheOutputOrderWhenItReadsAPassThroughColumn)
+{
+    tryRegisterFunctions();
+
+    const auto tuple_type = DB::make_intrusive<DataTypeTuple>(DataTypes{DB::make_intrusive<DataTypeUInt64>()}, Names{"a"});
+    const ColumnWithTypeAndName tuple{tuple_type->createColumn(), tuple_type, "t"};
+    auto input_header = std::make_shared<const Block>(Block{column("u"), tuple, column("t.a")});
+
+    ActionsDAG dag;
+    const auto & subcolumn_name = dag.addColumn(DataTypeString().createColumnConst(1, "a"), DB::make_intrusive<DataTypeString>(), "'a'");
+    const auto & subcolumn = dag.addFunction(
+        FunctionFactory::instance().get("getSubcolumn", getContext().context), {&dag.addInput(tuple), &subcolumn_name}, {});
+    dag.getOutputs() = {&dag.addAlias(subcolumn, "x")};
+    ExpressionStep step(input_header, std::move(dag));
+    ASSERT_EQ(step.getOutputHeader()->getNames(), Names({"x", "u", "t.a"}));
+
+    auto new_input_header = std::make_shared<const Block>(Block{column("u"), column("t.a")});
+    const auto replaced = step.replaceColumnsWithSubcolumns({}, {{{1, {{"a", "t.a"}}}}}, {new_input_header});
+
+    EXPECT_TRUE(replaced.empty());
+    EXPECT_EQ(step.getOutputHeader()->getNames(), Names({"x", "u", "t.a"}));
+    EXPECT_EQ(runOnOneRow(step.getExpression(), *new_input_header, {5, 7}), std::vector<UInt64>({7, 5, 7}));
 }

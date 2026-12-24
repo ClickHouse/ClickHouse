@@ -361,23 +361,12 @@ ActionsDAG makeAboveReadDAG(
 /// output comes after them.
 void appendOutputToStep(IQueryPlanStep & step, const ActionsDAG::Node & step_node, const String & name)
 {
-    ActionsDAG * dag = nullptr;
-    if (auto * expression = typeid_cast<ExpressionStep *>(&step))
-        dag = &expression->getExpression();
-    else
-        dag = &typeid_cast<FilterStep &>(step).getExpression();
-
-    const auto input_header = step.getInputHeaders().front();
     const auto former_header = step.getOutputHeader();
 
-    const auto header_columns = mapHeaderColumnsToInputs(dag->getInputs(), *input_header);
-    auto & outputs = dag->getOutputs();
-    for (size_t position = 0; position < header_columns.size(); ++position)
-        if (header_columns.passesThrough(position))
-            outputs.push_back(&dag->addInput(input_header->getByPosition(position)));
-    outputs.push_back(&dag->addAlias(step_node, name));
-
-    step.updateInputHeader(input_header);
+    if (auto * expression = typeid_cast<ExpressionStep *>(&step))
+        expression->appendOutputAfterPassThroughColumns(step_node, name);
+    else
+        typeid_cast<FilterStep &>(step).appendOutputAfterPassThroughColumns(step_node, name);
 
     /// The steps above match the columns by position.
     const auto & header = *step.getOutputHeader();
@@ -1167,9 +1156,13 @@ private:
         if (auto * join = typeid_cast<JoinStepLogical *>(step))
         {
             for (size_t side = 0; side < 2; ++side)
-                for (const auto & column : *children[side].plan.getCurrentHeader())
-                    if (isAddedColumn(column.name))
-                        join->addPassThroughColumn(column, side == 0 ? JoinTableSide::Left : JoinTableSide::Right);
+            {
+                const auto & header = *children[side].plan.getCurrentHeader();
+                for (size_t position = 0; position < header.columns(); ++position)
+                    if (isAddedColumn(header.getByPosition(position).name))
+                        join->addPassThroughColumn(
+                            header.getByPosition(position), side == 0 ? JoinTableSide::Left : JoinTableSide::Right, position);
+            }
 
             join->updateInputHeaders({children[0].plan.getCurrentHeader(), children[1].plan.getCurrentHeader()});
         }

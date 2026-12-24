@@ -757,6 +757,16 @@ bool peelPassThroughExpressions(QueryPlan::Node *& node, SortDescription & descr
     return true;
 }
 
+bool hasDuplicatedNames(const Block & header)
+{
+    UnorderedSetWithMemoryTracking<std::string_view> seen;
+    for (const auto & column : header)
+        if (!seen.insert(column.name).second)
+            return true;
+
+    return false;
+}
+
 bool canUseLazyMaterializationForReadingStep(ReadFromMergeTree * reading)
 {
     /// Allow FINAL only for ReplacingMergeTree.
