@@ -409,7 +409,7 @@ time_t MergeTreeDataPartTTLInfos::getMinimalNonFinishedGroupByMaxTTL() const
         if (!info.initialized() || info.finished())
             continue;
 
-        /// `max` stays zero when all the TTLs of the part are before 1970: then all of them have expired, as `min` has.
+        /// `max` is zero when the expiring TTLs of the part are all before 1970, so they have expired as `min` has.
         const time_t max_ttl = info.max ? info.max : info.min;
         if (!min_of_max_ttl || max_ttl < min_of_max_ttl)
             min_of_max_ttl = max_ttl;

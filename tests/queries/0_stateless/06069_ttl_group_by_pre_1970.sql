@@ -35,7 +35,7 @@ DROP TABLE IF EXISTS t_ttl_zero_pre_1970_loaded;
 CREATE TABLE t_ttl_zero_pre_1970_fresh (k UInt8, d DateTime64(0, 'UTC'), v UInt64)
 ENGINE = MergeTree ORDER BY (k, d)
 TTL d GROUP BY k SET v = sum(v)
-SETTINGS max_bytes_to_merge_at_max_space_in_pool = 1, max_bytes_to_merge_at_min_space_in_pool = 1;
+SETTINGS max_number_of_merges_with_ttl_in_pool = 0, max_bytes_to_merge_at_max_space_in_pool = 1, max_bytes_to_merge_at_min_space_in_pool = 1;
 CREATE TABLE t_ttl_zero_pre_1970_loaded AS t_ttl_zero_pre_1970_fresh;
 INSERT INTO t_ttl_zero_pre_1970_fresh VALUES (1, '1970-01-01 00:00:00', 2);
 INSERT INTO t_ttl_zero_pre_1970_loaded VALUES (1, '1970-01-01 00:00:00', 2);
@@ -48,3 +48,15 @@ OPTIMIZE TABLE t_ttl_zero_pre_1970_loaded FINAL;
 SELECT count(), uniqExact(hash_of_all_files) FROM system.parts WHERE database = currentDatabase() AND table IN ('t_ttl_zero_pre_1970_fresh', 't_ttl_zero_pre_1970_loaded') AND active;
 DROP TABLE t_ttl_zero_pre_1970_fresh;
 DROP TABLE t_ttl_zero_pre_1970_loaded;
+
+-- A zero TTL never expires, so a part with it next to pre-1970 TTLs, as older versions wrote all pre-1970 parts, is done once those are aggregated.
+DROP TABLE IF EXISTS t_ttl_zero_pre_1970_group_by;
+CREATE TABLE t_ttl_zero_pre_1970_group_by (k UInt8, d DateTime64(0, 'UTC'), v UInt64)
+ENGINE = MergeTree ORDER BY (k, d)
+TTL d GROUP BY k SET v = sum(v)
+SETTINGS merge_with_ttl_timeout = 0;
+INSERT INTO t_ttl_zero_pre_1970_group_by VALUES (1, '1960-01-01 00:00:00', 1), (1, '1961-01-01 00:00:00', 4), (1, '1970-01-01 00:00:00', 2);
+OPTIMIZE TABLE t_ttl_zero_pre_1970_group_by FINAL;
+SELECT count(), sum(v) FROM t_ttl_zero_pre_1970_group_by;
+OPTIMIZE TABLE t_ttl_zero_pre_1970_group_by SETTINGS optimize_throw_if_noop = 1; -- { serverError CANNOT_ASSIGN_OPTIMIZE }
+DROP TABLE t_ttl_zero_pre_1970_group_by;
