@@ -110,21 +110,39 @@ public:
         ///
         /// So, we revisit this subquery to make aliases stable.
         /// This should be safe cause columns from IN subquery can't be used in main query anyway.
+        /// The new visitor revisits the INs inside the right argument, so this visitor does not.
         if (node->getNodeType() == QueryTreeNodeType::FUNCTION)
         {
             auto * function_node = node->as<FunctionNode>();
             if (isNameOfInFunction(function_node->getFunctionName()))
             {
-                auto arg = function_node->getArguments().getNodes().back();
+                auto & arguments = function_node->getArguments().getNodes();
+                for (size_t i = 0; i + 1 < arguments.size(); ++i)
+                    visit(arguments[i]);
+
                 /// Avoid aliasing IN `table`
-                if (arg->getNodeType() != QueryTreeNodeType::TABLE)
-                    CreateUniqueTableAliasesVisitor(getContext()).visit(function_node->getArguments().getNodes().back());
+                bool revisit = arguments.back()->getNodeType() != QueryTreeNodeType::TABLE;
+                in_subquery_depth += revisit;
+                visit(arguments.back());
+                in_subquery_depth -= revisit;
+
+                if (revisit && in_subquery_depth == 0)
+                    CreateUniqueTableAliasesVisitor(getContext()).visit(arguments.back());
             }
         }
     }
 
+    /// leaveImpl visits the arguments of IN itself.
+    bool needChildVisit(const QueryTreeNodePtr & parent, const QueryTreeNodePtr & child)
+    {
+        if (auto * function_node = parent->as<FunctionNode>())
+            return !(isNameOfInFunction(function_node->getFunctionName()) && child == function_node->getArgumentsNode());
+        return true;
+    }
+
 private:
     size_t next_id = 0;
+    size_t in_subquery_depth = 0;
 
     // Stack of nodes which create scopes: QUERY, UNION and LAMBDA.
     QueryTreeNodes scope_nodes_stack;
@@ -153,9 +171,15 @@ public:
         if (!column_node || replaced_nodes_set.contains(node))
             return;
 
+        /// A column without a source can only be the virtual `__grouping_set` column, which is never an
+        /// `ARRAY JOIN` expression and therefore never needs to be renamed. Assert the invariant instead of
+        /// silently skipping every sourceless column, so that a genuinely broken query tree is still caught.
         auto column_source = column_node->getColumnSourceOrNull();
         if (!column_source)
+        {
+            chassert(column_node->mayHaveNoSource(), "Column node without a source: " + column_node->getColumnName());
             return;
+        }
 
         auto * array_join = column_source->as<ArrayJoinNode>();
         if (!array_join)
