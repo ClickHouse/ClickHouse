@@ -74,6 +74,9 @@ ${CLICKHOUSE_LOCAL} --path "${WORKING_DIR}" --multiquery -q "
     CREATE TABLE one_row AS t;
     INSERT INTO t SELECT number, number::UInt32::Variant(String, UInt32) FROM numbers(3);
     INSERT INTO one_row SELECT number, number::UInt32::Variant(String, UInt32) FROM numbers(1);
+    INSERT INTO FUNCTION file('${WORKING_DIR}/file_name', LineAsString)
+        SELECT filenames[indexOf(substreams, 'v.UInt32')] FROM system.parts_columns
+        WHERE database = currentDatabase() AND table = 't' AND column = 'v' AND active;
     ALTER TABLE t DETACH PARTITION ID 'all';
     ALTER TABLE one_row DETACH PARTITION ID 'all';
     INSERT INTO FUNCTION file('${WORKING_DIR}/paths', LineAsString)
@@ -81,7 +84,9 @@ ${CLICKHOUSE_LOCAL} --path "${WORKING_DIR}" --multiquery -q "
 " </dev/null
 
 { read -r one_row_path; read -r t_path; } < "${WORKING_DIR}/paths"
-cp --remove-destination "${one_row_path}"/detached/all_1_1_0/v.UInt32.bin "${t_path}"/detached/all_1_1_0/v.UInt32.bin
+# A case-insensitive disk stores the file under the hash of the stream name.
+read -r file_name < "${WORKING_DIR}/file_name"
+cp --remove-destination "${one_row_path}/detached/all_1_1_0/${file_name}.bin" "${t_path}/detached/all_1_1_0/${file_name}.bin"
 rm "${t_path}"/detached/all_1_1_0/checksums.txt
 
 ${CLICKHOUSE_LOCAL} --path "${WORKING_DIR}" -q "ALTER TABLE t ATTACH PARTITION ID 'all'" </dev/null
