@@ -353,21 +353,31 @@ int LLVMFuzzerInitialize(const int *argc, char ***argv)
             abort();
     }
 
-    int ret = std::atexit([]()
+    return 0;
+}
+
+/// `--wrap=exit` sends every call of `exit`, also the ones in libFuzzer, here.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wreserved-identifier"
+extern "C" [[noreturn]] void __real_exit(int status);
+extern "C" [[noreturn]] void __wrap_exit(int status);
+#pragma clang diagnostic pop
+
+/// Shut the server down before `exit` starts to destroy the static objects. An `atexit` handler is too late:
+/// the static objects created after its registration are destroyed first, and the server still uses them.
+extern "C" [[noreturn]] void __wrap_exit(int status)
+{
+    if (runner.has_value())
     {
         {
             std::lock_guard lock(mutex);
             state = FuzzerState::FINISHED;
         }
         cv.notify_one();
-        if (runner.has_value())
-            runner->join();
-    });
+        runner->join();
+    }
 
-    if (ret != 0)
-        abort();
-
-    return 0;
+    __real_exit(status);
 }
 
 extern "C"
