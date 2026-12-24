@@ -206,7 +206,7 @@ private:
         std::unordered_set<const IQueryTreeNode *> referenced_lambda_arguments;
         UInt64 pushed_children = 0;
     };
-    static MaxOrdinaryExpressionsResult recursivelyCollectMaxOrdinaryExpressions(QueryTreeNodePtr & node, QueryTreeNodes & into, bool has_window);
+    static MaxOrdinaryExpressionsResult recursivelyCollectMaxOrdinaryExpressions(QueryTreeNodePtr & node, QueryTreeNodes & into, bool has_stream_window);
 
     static void expandGroupByAll(QueryNode & query_tree_node_typed);
 

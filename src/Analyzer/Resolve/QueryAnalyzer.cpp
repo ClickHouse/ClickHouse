@@ -1244,7 +1244,7 @@ void QueryAnalyzer::validateTableExpressionModifiers(const QueryTreeNodePtr & ta
     }
 }
 
-QueryAnalyzer::MaxOrdinaryExpressionsResult QueryAnalyzer::recursivelyCollectMaxOrdinaryExpressions(QueryTreeNodePtr & node, QueryTreeNodes & into, bool has_window)
+QueryAnalyzer::MaxOrdinaryExpressionsResult QueryAnalyzer::recursivelyCollectMaxOrdinaryExpressions(QueryTreeNodePtr & node, QueryTreeNodes & into, bool has_stream_window)
 {
     checkStackSize();
 
@@ -1262,7 +1262,7 @@ QueryAnalyzer::MaxOrdinaryExpressionsResult QueryAnalyzer::recursivelyCollectMax
     /// A lambda is never a key itself: keys come from its body, where its own parameters are bound.
     if (auto * lambda_node = node->as<LambdaNode>())
     {
-        auto body_result = recursivelyCollectMaxOrdinaryExpressions(lambda_node->getExpression(), into, has_window);
+        auto body_result = recursivelyCollectMaxOrdinaryExpressions(lambda_node->getExpression(), into, has_stream_window);
         body_result.referenced_lambda_arguments.erase(&lambda_node->getArguments());
         return body_result;
     }
@@ -1274,7 +1274,9 @@ QueryAnalyzer::MaxOrdinaryExpressionsResult QueryAnalyzer::recursivelyCollectMax
 
     // We don't need to have GROUPING under GROUP BY ALL, so we treat GROUPING
     // as an aggregate function for GROUP BY ALL expansion
-    if (function->isAggregationCall() || function->isWindowCall() || Poco::icompare(function->getFunctionName(), "grouping") == 0 || (has_window && tryGetStreamColumnOfFunctionNode(node)))
+    /// A window aggregation writes the stream columns of its rows itself, so their accessors are not keys there.
+    if (function->isAggregationCall() || function->isWindowCall() || Poco::icompare(function->getFunctionName(), "grouping") == 0
+        || (has_stream_window && tryGetStreamColumnOfFunctionNode(node)))
         return {true, {}, 0};
 
     UInt64 pushed_children = 0;
@@ -1283,7 +1285,7 @@ QueryAnalyzer::MaxOrdinaryExpressionsResult QueryAnalyzer::recursivelyCollectMax
 
     for (auto & child : function->getArguments().getNodes())
     {
-        auto child_result = recursivelyCollectMaxOrdinaryExpressions(child, into, has_window);
+        auto child_result = recursivelyCollectMaxOrdinaryExpressions(child, into, has_stream_window);
         has_aggregate |= child_result.has_aggregate;
         pushed_children += child_result.pushed_children;
         referenced_lambda_arguments.merge(child_result.referenced_lambda_arguments);
@@ -1320,10 +1322,10 @@ void QueryAnalyzer::expandGroupByAll(QueryNode & query_tree_node_typed)
 
     auto & group_by_nodes = query_tree_node_typed.getGroupBy().getNodes();
     auto & projection_list = query_tree_node_typed.getProjection();
-    const bool has_window = tryGetWindowSettings(query_tree_node_typed.getJoinTreeNodeTyped()) != nullptr;
+    const bool has_stream_window = tryGetWindowSettings(query_tree_node_typed.getJoinTreeNodeTyped()) != nullptr;
 
     for (auto & node : projection_list.getNodes())
-        recursivelyCollectMaxOrdinaryExpressions(node, group_by_nodes, has_window);
+        recursivelyCollectMaxOrdinaryExpressions(node, group_by_nodes, has_stream_window);
     query_tree_node_typed.setIsGroupByAll(false);
 }
 
