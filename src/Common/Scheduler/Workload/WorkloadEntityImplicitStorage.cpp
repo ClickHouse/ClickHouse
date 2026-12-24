@@ -28,7 +28,7 @@ std::string_view getImplicitEntitySetting(const String & entity_name)
 {
     if (entity_name == IMPLICIT_CPU_RESOURCE_NAME)
         return "workloads_respect_server_cpu_limit";
-    if (entity_name == IMPLICIT_MEMORY_RESOURCE_NAME)
+    if (entity_name == IMPLICIT_MEMORY_RESOURCE_NAME || entity_name == SYSTEM_WORKLOAD_NAME)
         return "workloads_respect_server_memory_limit";
     return "implicit_default_workload";
 }
@@ -77,8 +77,13 @@ WorkloadEntities makeImplicitEntities(const ImplicitWorkloadEntitiesConfig & con
         entities.emplace(WorkloadEntityKey{WorkloadEntityType::Resource, String(IMPLICIT_CPU_RESOURCE_NAME)},
             makeResource(IMPLICIT_CPU_RESOURCE_NAME, {ResourceAccessMode::MasterThread, ResourceAccessMode::WorkerThread}));
     if (config.respect_memory_limit)
+    {
         entities.emplace(WorkloadEntityKey{WorkloadEntityType::Resource, String(IMPLICIT_MEMORY_RESOURCE_NAME)},
             makeResource(IMPLICIT_MEMORY_RESOURCE_NAME, {ResourceAccessMode::MemoryReservation}));
+        /// Shared caches have lower precedence than queries with the default precedence of zero.
+        entities.emplace(WorkloadEntityKey{WorkloadEntityType::Workload, String(SYSTEM_WORKLOAD_NAME)},
+            makeWorkload(SYSTEM_WORKLOAD_NAME, {{"precedence", Field(Int64(1)), ""}}));
+    }
     if (config.implicit_default_workload)
         entities.emplace(WorkloadEntityKey{WorkloadEntityType::Workload, String(DEFAULT_WORKLOAD_NAME)},
             makeWorkload(DEFAULT_WORKLOAD_NAME, {}));

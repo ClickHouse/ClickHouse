@@ -205,6 +205,7 @@ private:
 
     private:
         void updateCurrentVersion();
+        IAllocationQueue * systemMemoryQueue();
 
         /// The implicit anonymous root workload, stored in node_for_workload under the empty-string key.
         WorkloadNodePtr implicitRoot()

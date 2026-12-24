@@ -72,7 +72,7 @@ PageCache::PageCache(
     {
         shards.push_back(std::make_unique<Shard>(cache_policy,
             CurrentMetrics::PageCacheBytes, CurrentMetrics::PageCacheCells,
-            bytes_per_shard, Base::NO_MAX_COUNT, size_ratio));
+            bytes_per_shard, Base::NO_MAX_COUNT, size_ratio, MemoryConsumer::system().add()));
     }
 }
 
