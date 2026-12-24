@@ -200,7 +200,6 @@ public:
 
     void assumeUnlocked();
     void getUnlockOps(Coordination::Requests & ops) const;
-    /// Adds a check that the lock of the block number in `partition_id` still exists.
     void getCheckLockOp(const String & partition_id, Coordination::Requests & ops) const;
     [[nodiscard]] const BlockNumbersType & getBlockNumbers() const { return block_numbers; }
 

@@ -111,8 +111,7 @@ protected:
     };
 
     /// Rename temporary part and commit to ZooKeeper.
-    /// If `locked_block_numbers` is set (a lightweight update), the part is committed only while the lock of the block
-    /// number of its original partition still exists.
+    /// With `locked_block_numbers`, commits only while the lock in the original partition of the part exists.
     CommitPartResult commitPart(
         const ZooKeeperWithFaultInjectionPtr & zookeeper,
         MergeTreeData::MutableDataPartPtr & part,
