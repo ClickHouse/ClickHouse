@@ -210,6 +210,7 @@ ContextMutablePtr StorageInMemoryMetadata::getSQLSecurityOverriddenContext(Conte
     auto changed_settings = context->getSettingsRef().changes();
     /// Invoker filters must not be injected into a DEFINER/NONE body.
     changed_settings.removeSetting("additional_table_filters");
+    changed_settings.removeSetting("additional_result_filter");
     /// Nor may the invoker make a write through the view replace the data of its target.
     changed_settings.removeSetting("engine_file_truncate_on_insert");
     changed_settings.removeSetting("s3_truncate_on_insert");
