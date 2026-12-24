@@ -1,6 +1,7 @@
 #include <Common/ZooKeeper/Types.h>
 #include <Access/IAccessEntity.h>
 
+#include <Common/DateLUTImpl.h>
 #include <Common/Exception.h>
 #include <Storages/MergeTree/ReplicatedMergeTreeLogEntry.h>
 #include <Storages/MergeTree/ReplicatedMergeTreeTableMetadata.h>
