@@ -3512,9 +3512,9 @@ Pipe ReadFromMergeTree::spreadMarkRangesAmongStreamsFinal(
 
 const char * ReadFromMergeTree::differenceInAnalysisInputs(const ReadFromMergeTree & other) const
 {
-    /// The analysis lists the columns to read, but a read is handed it with its own columns (`transplantAnalysisToAllReads`):
-    /// lazy materialization can take columns out of the read of one plan only. Only for a read with no column at all the
-    /// analysis chooses one.
+    /// The transplant gives each read its own columns to read (`transplantAnalysisToAllReads`), because lazy materialization
+    /// can take columns out of the read of one plan only. A read that needs no column has no list of its own: it reads
+    /// the column the analysis picked for it, so the analysis must come from a read that needs no column either.
     if (all_column_names.empty() != other.all_column_names.empty())
         return "columns";
 
@@ -3523,7 +3523,8 @@ const char * ReadFromMergeTree::differenceInAnalysisInputs(const ReadFromMergeTr
     if (static_cast<bool>(order) != static_cast<bool>(other_order) || (order && *order != *other_order))
         return "read order";
 
-    /// Without a filter, a top-K read selects only the granules its `LIMIT` can take rows from.
+    /// For `ORDER BY ... LIMIT n` without `WHERE`, the analysis keeps only the granules whose min-max index says they can
+    /// hold the first `n` rows, so its ranges fit only a read with the same sort column, direction and `LIMIT`.
     if (top_k_filter_info != other.top_k_filter_info)
         return "top-K";
 
