@@ -77,6 +77,7 @@
 #include <Formats/FormatFactory.h>
 #include <Storages/StorageInput.h>
 #include <Storages/StorageMaterializedView.h>
+#include <Storages/StorageProxy.h>
 
 #include <Access/ContextAccess.h>
 #include <Access/EnabledQuota.h>
@@ -356,14 +357,15 @@ static bool insertChoosesTargetOnWrite(const StoragePtr & storage, const Context
         /// Only materialized views write into other tables. Those that cannot be resolved make the insert fail anyway.
         for (const auto & view_id : DatabaseCatalog::instance().getDependentViews(current->getStorageID()))
         {
+            /// A view of a database with `lazy_load_tables` can still be a `StorageTableProxy`; the insert would load it anyway.
             auto view = DatabaseCatalog::instance().tryGetTable(view_id, context);
-            if (const auto * materialized_view = view ? dynamic_cast<const StorageMaterializedView *>(view.get()) : nullptr)
+            if (const auto materialized_view = view ? castStorage<StorageMaterializedView>(view, DeferredTable::Load) : nullptr)
                 to_visit.push_back(materialized_view->tryGetTargetTable());
         }
 
         if (current->insertsThroughNestedQuery())
             to_visit.push_back(current->tryGetNestedInsertTarget());
-        else if (const auto * materialized_view = dynamic_cast<const StorageMaterializedView *>(current.get()))
+        else if (const auto materialized_view = castStorage<StorageMaterializedView>(current, DeferredTable::Load))
             to_visit.push_back(materialized_view->tryGetTargetTable());
     }
 
