@@ -200,8 +200,18 @@ static Float64 estimateWrittenGroups(const CostInputs & inputs, Float64 node_cou
     const auto * aggregating_step = typeid_cast<const AggregatingStep *>(inputs.step);
     if (!aggregating_step || !aggregating_step->getFinal() || !aggregating_step->getParams().threshold_top_k)
         return groups;
-    const auto limit = Float64(aggregating_step->getParams().threshold_top_k->k);
-    return std::min(groups, limit * buckets_of_two_level_table * node_count);
+
+    /// The aggregation writes all groups when its hash table has no buckets, and it can do so when a bucket has only a
+    /// few groups for each row of the limit.
+    const auto & params = aggregating_step->getParams();
+    const bool can_have_buckets = params.enable_adaptive_aggregator || params.group_by_two_level_threshold != 0
+        || params.group_by_two_level_threshold_bytes != 0;
+    const size_t limit = params.threshold_top_k->k;
+    const auto groups_of_bucket = static_cast<size_t>(groups / node_count / buckets_of_two_level_table);
+    if (!can_have_buckets || !Aggregator::Params::valueSelectionPays(groups_of_bucket, limit))
+        return groups;
+
+    return std::min(groups, Float64(limit) * buckets_of_two_level_table * node_count);
 }
 
 /// Hash table build + probe + output materialization, divided when each node handles 1/N.

@@ -17,7 +17,7 @@ SET param__internal_join_table_stat_hints = '{"t_top_k_output": {"cardinality": 
 
 SELECT '-- the best groups only: one node';
 EXPLAIN SELECT k, count() AS c FROM t_top_k_output GROUP BY k ORDER BY c DESC LIMIT 10
-SETTINGS query_plan_aggregation_bucket_top_k = 1;
+SETTINGS query_plan_aggregation_bucket_top_k = 1, group_by_two_level_threshold = 100000;
 
 SELECT '-- all groups, because the selection is off: distributed';
 EXPLAIN SELECT k, count() AS c FROM t_top_k_output GROUP BY k ORDER BY c DESC LIMIT 10
@@ -25,6 +25,15 @@ SETTINGS query_plan_aggregation_bucket_top_k = 0;
 
 SELECT '-- all groups, because the order is not by an aggregate: distributed';
 EXPLAIN SELECT k, count() AS c FROM t_top_k_output GROUP BY k ORDER BY length(k), k LIMIT 10
+SETTINGS query_plan_aggregation_bucket_top_k = 1;
+
+SELECT '-- all groups, because the hash table has no buckets: distributed';
+EXPLAIN SELECT k, count() AS c FROM t_top_k_output GROUP BY k ORDER BY c DESC LIMIT 10
+SETTINGS query_plan_aggregation_bucket_top_k = 1, enable_adaptive_aggregator = 0,
+    group_by_two_level_threshold = 0, group_by_two_level_threshold_bytes = 0;
+
+SELECT '-- all groups, because a bucket has less than 64 groups for each row of the limit: distributed';
+EXPLAIN SELECT k, sum(v) AS s FROM t_top_k_output GROUP BY k ORDER BY s DESC LIMIT 1000
 SETTINGS query_plan_aggregation_bucket_top_k = 1;
 
 DROP TABLE t_top_k_output;
