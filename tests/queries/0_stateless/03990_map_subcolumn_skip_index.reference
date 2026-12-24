@@ -78,3 +78,7 @@ Granules: 1/1
 Granules: 0/1
 -- JSON typed path key subcolumn: missing key, present key
 0	1
+-- Map column named like a key subcolumn: index still prunes the missing key
+Granules: 0/1
+-- Map column named like a key subcolumn: missing key, present key
+0	1

@@ -504,3 +504,29 @@ SELECT
     (SELECT count() FROM t_json_typed_map WHERE j.m.key_abc = 'x');
 
 DROP TABLE t_json_typed_map;
+
+DROP TABLE IF EXISTS t_dotted_map_column;
+
+-- In-range control: a physical Map column whose own name looks like a key subcolumn is not one,
+-- and its own index must still be used.
+CREATE TABLE t_dotted_map_column
+(
+    `m.key_x` Map(String, String),
+    INDEX idx mapKeys(`m.key_x`) TYPE ngrambf_v1(3, 512, 3, 0) GRANULARITY 1
+)
+ENGINE = MergeTree ORDER BY tuple();
+
+INSERT INTO t_dotted_map_column VALUES ({'abc':'x'});
+
+SELECT '-- Map column named like a key subcolumn: index still prunes the missing key';
+SELECT trim(explain) FROM (
+    EXPLAIN indexes = 1
+    SELECT count() FROM t_dotted_map_column WHERE has(`m.key_x`, 'zzz')
+) WHERE explain LIKE '%Granules:%';
+
+SELECT '-- Map column named like a key subcolumn: missing key, present key';
+SELECT
+    (SELECT count() FROM t_dotted_map_column WHERE has(`m.key_x`, 'zzz')),
+    (SELECT count() FROM t_dotted_map_column WHERE mapContains(`m.key_x`, 'abc'));
+
+DROP TABLE t_dotted_map_column;

@@ -767,12 +767,10 @@ bool MergeTreeConditionBloomFilterText::traverseTreeEquals(
     /// Try to parse map subcolumn reference like `map.key_<serialized_key>`.
     if (!key_index)
     {
-        if (auto parsed = tryParseMapSubcolumnName(column_name))
+        if (auto parsed = tryParseMapSubcolumnName(column_name);
+            parsed && metadata_snapshot && isKeySubcolumnOfMap(metadata_snapshot->getColumns(), column_name, parsed->first))
         {
             auto & [map_column_name, serialized_key] = *parsed;
-
-            if (!metadata_snapshot || !isKeySubcolumnOfMap(metadata_snapshot->getColumns(), column_name, map_column_name))
-                return false;
 
             /// Same as arrayElement: skip when comparing with default value because
             /// the subcolumn returns default for keys that don't exist in the map.
