@@ -188,8 +188,8 @@ private:
     UnorderedMapWithMemoryTracking<String, std::vector<Input>> inputs_by_name;
     /// The constants by the hash of their type and value. Only a constant of the same type can be in the class of a constant.
     UnorderedMapWithMemoryTracking<UInt64, std::vector<Constant>> constants_by_hash;
-    /// The calls by the hash of the function name and state, the result type without wrappers, the positions of the constants
-    /// and the classes of the other arguments. The constants are compared in `getFunctionClass`.
+    /// The calls by the hash of the function name and state, the result type without wrappers (not for a substitute function),
+    /// the positions of the constants and the classes of the other arguments. The constants are compared in `getFunctionClass`.
     UnorderedMapWithMemoryTracking<UInt128, std::vector<FunctionCall>, UInt128TrivialHash> calls_by_hash;
     UnorderedMapWithMemoryTracking<ClassId, std::vector<Lambda>> lambdas_by_body_class;
     /// The arguments of the lambdas by their depth and position.
