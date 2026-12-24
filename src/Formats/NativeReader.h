@@ -68,6 +68,10 @@ public:
     /// no columns.
     void setAllowRowsWithoutColumns(bool allow) { allow_rows_without_columns = allow; }
 
+    /// Match the columns of a block with the header by position instead of by name, for a header whose
+    /// names can repeat (the result of a query). The block must have exactly the columns of the header.
+    void setMatchColumnsByPosition(bool match) { match_columns_by_position = match; }
+
     void resetParser();
 
     Block read();
@@ -93,6 +97,7 @@ private:
     NativeReaderTypeCache * type_cache = nullptr;
     ISerialization::KindSet allowed_kinds = default_allowed_kinds;
     bool allow_rows_without_columns = false;
+    bool match_columns_by_position = false;
 
     /// After its type, each column has a marker byte and, if the marker is 1, a mask with a byte per row.
     /// The rows where the mask is not zero take the default and have no value in the column data.
