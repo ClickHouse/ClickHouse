@@ -95,6 +95,7 @@ run "ALTER ON CLUSTER ADD COLUMN with a composed function" "ALTER TABLE $db.dst 
 run "ON CLUSTER with a SQL UDF passed by name" "CREATE TABLE $db.t ON CLUSTER test_shard_localhost (s String) ENGINE = MergeTree ORDER BY arrayStringConcat(arrayMap(${db}_demangle, [s]))"
 # The arguments of a function passed by name are known only at execution: a macro name is not known to be public.
 run "ALTER ON CLUSTER UPDATE with getMacro passed by name" "ALTER TABLE $db.lw ON CLUSTER test_shard_localhost UPDATE s = arrayStringConcat(arrayMap((x -> 'test') | getMacro, [1])) WHERE 1"
+run "ALTER ON CLUSTER UPDATE with APPLY of getMacro" "ALTER TABLE $db.lw ON CLUSTER test_shard_localhost UPDATE s = (SELECT * APPLY(x -> 'test') APPLY(getMacro) FROM (SELECT 1)) WHERE 1"
 run "Unprivileged function passed by name" "ALTER TABLE $db.dst ADD COLUMN z2 String DEFAULT arrayStringConcat(arrayMap(lower, [s]))"
 # `GROUP BY` keys and `SET` assignments of a TTL are not in `children` of the AST.
 run "ON CLUSTER TTL GROUP BY SET" "CREATE TABLE $db.t_ttl ON CLUSTER test_shard_localhost (s String, d DateTime, x String) ENGINE = MergeTree ORDER BY s TTL d GROUP BY s SET x = any(demangle(x))"

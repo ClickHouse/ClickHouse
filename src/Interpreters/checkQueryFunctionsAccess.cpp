@@ -126,8 +126,14 @@ void checkExpression(const IAST * ast, const ContextPtr & context)
     if (resolver)
     {
         resolver->checkAccessOnBuild();
-        if (const auto * function = ast->as<ASTFunction>(); function && function->arguments)
-            resolver->checkArgumentsAccessOnBuild(getArgumentsForAccessCheck(*function->arguments));
+        if (const auto * function = ast->as<ASTFunction>())
+        {
+            if (function->arguments)
+                resolver->checkArgumentsAccessOnBuild(getArgumentsForAccessCheck(*function->arguments));
+        }
+        /// The arguments of the function of `APPLY(f)` are known only at execution.
+        else
+            resolver->checkArgumentsAccessOnBuild({});
     }
 
     /// Check a function passed by name: the analyzer makes a call of it from the first argument of a higher-order function,

@@ -64,6 +64,8 @@ ON CLUSTER with a SQL UDF passed by name
 ACCESS_DENIED
 ALTER ON CLUSTER UPDATE with getMacro passed by name
 ACCESS_DENIED
+ALTER ON CLUSTER UPDATE with APPLY of getMacro
+ACCESS_DENIED
 Unprivileged function passed by name
 OK
 ON CLUSTER TTL GROUP BY SET
