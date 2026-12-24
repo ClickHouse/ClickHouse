@@ -342,8 +342,7 @@ LoadablesConfigurationPtr StorageDictionary::getConfiguration() const
 
 void StorageDictionary::checkTableCanBeRenamed(const StorageID & new_name) const
 {
-    /// The full name can be taken by a dictionary of an `Ordinary` database or by a dictionary from *.xml config files.
-    /// Such a dictionary would fail to be attached with the new name at the next start, like `CREATE DICTIONARY` fails.
+    /// Same check as in `renameInMemory`, but for an `Atomic` database, where `renameInMemory` is called too late to throw.
     if (location != Location::SameDatabaseAndNameAsDictionary)
         return;
 

@@ -53,11 +53,11 @@ ${CLICKHOUSE_CLIENT} --query "
     CREATE DICTIONARY \`${atomic}\`.c (id UInt64, v String) PRIMARY KEY id SOURCE(CLICKHOUSE(DB '${CLICKHOUSE_DATABASE}' TABLE 't2')) LAYOUT(FLAT()) LIFETIME(0);
 "
 
-# Inside an `Atomic` database.
+# Inside an `Atomic` database: `r.b`.`c` has the full name of `r`.`b.c`.
 ${CLICKHOUSE_CLIENT} --query "RENAME DICTIONARY \`${atomic_dot}\`.x TO \`${atomic_dot}\`.c" 2>&1 | grep -o -m1 "DICTIONARY_ALREADY_EXISTS"
 # From an `Ordinary` database to an `Atomic` one.
 ${CLICKHOUSE_CLIENT} --query "RENAME DICTIONARY \`${ordinary_src}\`.y TO \`${atomic_dot}\`.c" 2>&1 | grep -o -m1 "DICTIONARY_ALREADY_EXISTS"
-# The whole `Atomic` database.
+# The whole `Atomic` database: `r.s`.`c` has the full name of `r`.`s.c`.
 ${CLICKHOUSE_CLIENT} --query "RENAME DATABASE \`${atomic}\` TO \`${atomic_new}\`" 2>&1 | grep -o -m1 "DICTIONARY_ALREADY_EXISTS"
 
 ${CLICKHOUSE_CLIENT} --query "
