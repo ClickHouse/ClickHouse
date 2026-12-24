@@ -95,9 +95,11 @@ SELECT count(), sum(c) FROM (SELECT k, count() AS c FROM t_agg_ranges WHERE k BE
 SELECT count() FROM (SELECT k, count() AS c FROM t_agg_ranges WHERE k > 1000 GROUP BY k);
 
 SELECT '-- several parts: a condition with a subquery keeps the split';
+-- The set of a subquery is not a deterministic constant, so the read is split only if the condition is in `PREWHERE`.
 SELECT countIf(explain LIKE '%FilterSortedStreamByRange%') AS ranges,
        countIf(explain LIKE '%FinishAggregatingInOrderTransform%') AS merging
-FROM (EXPLAIN PIPELINE SELECT k, sum(v), count() FROM t_agg_ranges WHERE k IN (SELECT number * 3 FROM numbers(300)) GROUP BY k);
+FROM (EXPLAIN PIPELINE SELECT k, sum(v), count() FROM t_agg_ranges WHERE k IN (SELECT number * 3 FROM numbers(300)) GROUP BY k
+      SETTINGS optimize_move_to_prewhere = 1);
 SELECT count(), sum(c), sum(s) FROM (SELECT k, count() AS c, sum(v) AS s FROM t_agg_ranges WHERE k IN (SELECT number * 3 FROM numbers(300)) GROUP BY k);
 SELECT count(), sum(c), sum(s) FROM (SELECT k, count() AS c, sum(v) AS s FROM t_agg_ranges WHERE k IN (SELECT number * 3 FROM numbers(300)) GROUP BY k) SETTINGS optimize_aggregation_in_order = 0;
 
