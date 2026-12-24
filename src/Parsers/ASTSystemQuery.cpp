@@ -94,6 +94,10 @@ void ASTSystemQuery::setTable(const String & name)
 
 ASTPtr ASTSystemQuery::getRewrittenASTWithoutOnCluster(const WithoutOnClusterASTRewriteParams & params) const
 {
+    /// Only `FROM TABLE` needs a database: the host's default one would narrow the other forms to it.
+    if (type == Type::DROP_REPLICA && !table)
+        return removeOnCluster<ASTSystemQuery>(clone());
+
     auto query_ptr = removeOnCluster<ASTSystemQuery>(clone(), params.default_database);
     if (type == Type::FLUSH_ASYNC_INSERT_QUEUE && !params.default_database.empty())
         for (auto & entry : query_ptr->as<ASTSystemQuery &>().tables)

@@ -20,6 +20,7 @@
 #include <Parsers/ASTQueryWithOutput.h>
 #include <Parsers/ASTSetQuery.h>
 #include <Parsers/ASTShowTablesQuery.h>
+#include <Parsers/ASTSystemQuery.h>
 #include <Parsers/stripQuerySettings.h>
 #include <Parsers/Lexer.h>
 #include <Parsers/parseQuery.h>
@@ -1849,4 +1850,29 @@ TEST(BackupSettingsDefault, OnClusterRebuildCarriesDefaultedNames)
     const auto * structure_only_change = rebuilt.changes.tryGet("structure_only");
     ASSERT_NE(nullptr, structure_only_change) << "dropped an unrelated ordinary change";
     EXPECT_TRUE(structure_only_change->safeGet<bool>());
+}
+
+/// The rewrite runs only for ON CLUSTER on a host with `default_database`, which stateless tests cannot reach.
+TEST(ParserSystemQuery, DropReplicaOnClusterPreservesTarget)
+{
+    const std::vector<std::pair<String, String>> cases = {
+        {"SYSTEM DROP REPLICA ON CLUSTER c 'r'", "SYSTEM DROP REPLICA 'r'"},
+        {"SYSTEM DROP REPLICA ON CLUSTER c 'r' FROM ZKPATH '/t'", "SYSTEM DROP REPLICA 'r' FROM ZKPATH '/t'"},
+        {"SYSTEM DROP REPLICA ON CLUSTER c 'r' FROM DATABASE db", "SYSTEM DROP REPLICA 'r' FROM DATABASE db"},
+        {"SYSTEM DROP REPLICA ON CLUSTER c 'r' FROM TABLE t", "SYSTEM DROP REPLICA 'r' FROM TABLE worker_db.t"},
+    };
+    for (const auto & [query, expected] : cases)
+    {
+        ParserQuery parser(query.data() + query.size());
+        ASTPtr ast = parseQuery(parser, query, "", 0, 0, 0);
+        ASTPtr rewritten = ast->as<ASTSystemQuery &>().getRewrittenASTWithoutOnCluster({.default_database = "worker_db", .host_id = "h"});
+        EXPECT_EQ(expected, rewritten->formatWithSecretsOneLine()) << "query: " << query;
+    }
+
+    /// The formatter prints `FROM ZKPATH` over `FROM DATABASE`, so check the AST itself.
+    const String query = "SYSTEM DROP REPLICA ON CLUSTER c 'r' FROM ZKPATH '/t'";
+    ParserQuery parser(query.data() + query.size());
+    ASTPtr ast = parseQuery(parser, query, "", 0, 0, 0);
+    ASTPtr rewritten = ast->as<ASTSystemQuery &>().getRewrittenASTWithoutOnCluster({.default_database = "worker_db", .host_id = "h"});
+    EXPECT_EQ(nullptr, rewritten->as<ASTSystemQuery &>().database);
 }
