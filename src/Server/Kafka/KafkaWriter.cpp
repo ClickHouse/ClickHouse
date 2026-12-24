@@ -254,7 +254,7 @@ KafkaWriter::Submissions KafkaWriter::takeGroup(Queue & queue)
         }
         return group;
     }
-    catch (...)
+    catch (...) /// Ok: `failAll` passes the exception to everyone who waits.
     {
         failAll(queue);
         return {};
@@ -299,7 +299,7 @@ void KafkaWriter::run(const QueueKey & queue_key)
     {
         schedule(queue_key);
     }
-    catch (...)
+    catch (...) /// Ok: `failAll` passes the exception to everyone who waits.
     {
         failAll(*queue);
     }

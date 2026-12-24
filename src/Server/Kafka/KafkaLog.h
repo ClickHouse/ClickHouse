@@ -169,6 +169,8 @@ private:
     UInt64 checkReadable(Session & session, Clock::time_point since);
     /// Throws if the state was reset since `checkReadable`. Call it after each lock, before using the state.
     void checkGeneration(UInt64 expected) const;
+    /// Reads find the table by its name. Call it after them and before using their results: throws if there is another table since `checkReadable`.
+    void checkTable(UInt64 expected);
     /// `block` is not here. If it was removed for good, remembers that in the gaps. Returns false if it can appear again.
     bool closeHole(KafkaBlocks & updates, const String & bucket, Int64 block, Int64 last);
     /// The same for a reader. Throws if the block can appear again.

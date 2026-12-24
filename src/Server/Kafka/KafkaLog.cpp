@@ -35,7 +35,6 @@ namespace DB
 {
 namespace ErrorCodes
 {
-    extern const int INCORRECT_DATA;
     extern const int TABLE_IS_BEING_RESTARTED;
     extern const int TOO_MANY_SIMULTANEOUS_QUERIES;
 }
@@ -296,10 +295,11 @@ void KafkaLog::follow()
                     LOG_WARNING(getLogger("KafkaLog"), "Block {} of {} is missing on this replica, consumers wait for it", position->second + 1, name);
                 continue;
             }
-            append(
-                name,
-                pin.last,
-                readBatches(query_context, pin, position->second + 1, "1", 0));
+            auto batches = readBatches(query_context, pin, position->second + 1, "1", 0);
+            /// The query finds the table by its name.
+            if (resolve()->getStorageID().uuid != uuid)
+                return;
+            append(name, pin.last, std::move(batches));
             position->second = pin.last;
             has_more |= pin.last < safe;
         }
@@ -463,6 +463,15 @@ void KafkaLog::checkGeneration(UInt64 expected) const
         throw Exception(ErrorCodes::TABLE_IS_BEING_RESTARTED, "The replica is establishing its position in {} again", endpoint.table.getNameForLogs());
 }
 
+void KafkaLog::checkTable(UInt64 expected)
+{
+    const auto uuid = DatabaseCatalog::instance().getTable(endpoint.table, global_context)->getStorageID().uuid;
+    std::lock_guard lock(mutex);
+    checkGeneration(expected);
+    if (table_uuid != uuid)
+        throw Exception(ErrorCodes::TABLE_IS_BEING_RESTARTED, "The table {} was replaced", endpoint.table.getNameForLogs());
+}
+
 bool KafkaLog::closeHole(KafkaBlocks & updates, const String & bucket, Int64 block, Int64 last)
 {
     const auto end = getEndOfRemovedBlocks(global_context, endpoint, bucket, block, last);
@@ -484,7 +493,9 @@ void KafkaLog::resolveHole(UInt64 expected, const String & bucket, Int64 block)
         updates = subscription;
         last = it->second.done;
     }
-    if (!closeHole(*updates, bucket, block, last))
+    const bool is_closed = closeHole(*updates, bucket, block, last);
+    checkTable(expected);
+    if (!is_closed)
         throw Exception(ErrorCodes::TABLE_IS_BEING_RESTARTED, "Block {} of {} is missing on this replica", block, bucket);
     reportSkipped(bucket, block);
 }
@@ -523,6 +534,7 @@ void KafkaLog::advanceStart(UInt64 expected, const String & bucket)
             gaps = gapsOf(bucket);
         }
         auto start = findKafkaLogStart(global_context, endpoint, bucket, gaps, first, last, part);
+        checkTable(expected);
         if (start.is_missing)
         {
             /// It may come back. Whoever needs it gets an error.
@@ -708,6 +720,7 @@ KafkaLog::Bounds KafkaLog::bounds(Session & session, const KafkaKey & key, Clock
         resolveHole(expected, bucket, *hole);
         return bounds(session, key, since);
     }
+    checkTable(expected);
     Bounds stored;
     if (!result.empty())
     {
@@ -915,6 +928,7 @@ KafkaLog::Slice KafkaLog::read(
             return read(session, key, offset, budget, allow_oversized, since);
         }
         /// Older records can have been removed before the query. Look after it, or the consumer would skip them silently.
+        /// This also notices if the query has read another table.
         advanceStart(expected, bucket);
         bool has_bucket = false;
         {
