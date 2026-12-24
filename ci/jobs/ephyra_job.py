@@ -220,8 +220,10 @@ def run_harness(h, mode, budget, seed, base_env, binaries):
     if fatal.strip():
         record["server_fatal"] = fatal
     record["server_dir"] = WORK_DIR / "srv" / str(server)
-    # The server writes the last coverage dump at exit.
+    # The server writes the last coverage dump at exit. N+50 is the previous release server of the
+    # cross-version properties, which the harness starts itself.
     srv("stop", server, env)
+    srv("stop", server + 50, env)
     if mode == "coverage":
         record["coverage_files"] = collect_coverage_files(record["server_dir"], name)
         if not record["coverage_files"]:

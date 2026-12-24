@@ -384,6 +384,56 @@ dependencies = [
 ]
 
 [[package]]
+name = "p11_access"
+version = "0.1.0"
+dependencies = [
+ "chdriver",
+ "ephyra",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "p12_backup"
+version = "0.1.0"
+dependencies = [
+ "chdriver",
+ "ephyra",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "p13_cache"
+version = "0.1.0"
+dependencies = [
+ "chdriver",
+ "ephyra",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "p14_distributed"
+version = "0.1.0"
+dependencies = [
+ "chdriver",
+ "ephyra",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "p15_mv_dict"
+version = "0.1.0"
+dependencies = [
+ "chdriver",
+ "ephyra",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "percent-encoding"
 version = "2.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
