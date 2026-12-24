@@ -3311,6 +3311,35 @@ static ActionsDAG::NodeRawConstPtrs deserializeNodeList(ReadBuffer & in, const A
     return nodes;
 }
 
+/// A join returns the nodes of `actions_after_join`, an `ALIAS` there through its argument, and computes its outputs from them.
+/// Returns the first output that reads another input, with that input.
+static std::optional<std::pair<String, String>> findOutputInputNotAfterJoin(
+    const ActionsDAG & dag, const ActionsDAG::NodeRawConstPtrs & actions_after_join)
+{
+    UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> returned;
+    for (const auto * action : actions_after_join)
+        returned.insert(action->type == ActionsDAG::ActionType::ALIAS ? action->children.at(0) : action);
+
+    UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> visited;
+    for (const auto * output : dag.getOutputs())
+    {
+        StackWithMemoryTracking<const ActionsDAG::Node *> stack;
+        stack.push(output);
+        while (!stack.empty())
+        {
+            const auto * node = stack.top();
+            stack.pop();
+            if (returned.contains(node) || !visited.insert(node).second)
+                continue;
+            if (node->type == ActionsDAG::ActionType::INPUT)
+                return std::pair{output->result_name, node->result_name};
+            for (const auto * child : node->children)
+                stack.push(child);
+        }
+    }
+    return {};
+}
+
 QueryPlanStepPtr JoinStepLogical::deserialize(Deserialization & ctx)
 {
     if (ctx.input_headers.size() != 2)
@@ -3363,11 +3392,24 @@ QueryPlanStepPtr JoinStepLogical::deserialize(Deserialization & ctx)
     }
 
     auto join_operator = JoinOperator::deserialize(ctx.in, expression_actions, ctx.step_version);
+    if (isCrossOrComma(join_operator.kind) || isPaste(join_operator.kind))
+    {
+        if (!join_operator.expression.empty())
+            throw Exception(ErrorCodes::INCORRECT_DATA, "Deserialized {} JOIN has a join condition", toString(join_operator.kind));
+        if (join_operator.strictness == JoinStrictness::Asof)
+            throw Exception(ErrorCodes::INCORRECT_DATA, "Deserialized {} JOIN has ASOF strictness", toString(join_operator.kind));
+    }
+
     auto actions_after_join = deserializeNodeList(ctx.in, id_to_node);
 
     /// The constructor checks the same, but with `LOGICAL_ERROR`.
     if (expression_actions.getActionsDAG()->getOutputs().empty())
-        throw Exception(ctx.header_mismatch_error_code, "Deserialized JoinStepLogical has no output columns");
+        throw Exception(ErrorCodes::INCORRECT_DATA, "Deserialized JoinStepLogical has no output columns");
+
+    if (auto missing = findOutputInputNotAfterJoin(*expression_actions.getActionsDAG(), actions_after_join))
+        throw Exception(ErrorCodes::INCORRECT_DATA,
+            "Output {} of a deserialized JoinStepLogical requires input {}, which is not in the actions after the join",
+            missing->first, missing->second);
 
     SortingStep::Settings sort_settings(ctx.settings);
     JoinSettings join_settings(ctx.settings, ctx.version);

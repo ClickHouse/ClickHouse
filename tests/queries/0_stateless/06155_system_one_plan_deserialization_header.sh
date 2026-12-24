@@ -6,6 +6,8 @@
 # Any other step whose declared output header differs from the header it produces is refused the same way, e.g. a
 # `Limit` over a `ReadNothing` step, and so is a `Union` or an `IntersectOrExcept` step whose two inputs differ, a `Join`
 # step whose DAG does not match its inputs or has no outputs, and a plan, or the plan of a set, whose root step has no output.
+# A `Join` step is also refused when its outputs are not computed from its actions after the join, or when a `CROSS`,
+# comma or `PASTE` join has keys or is `ASOF`, also in a plan that the client declares a secondary query.
 # The raw protocol client is the one of 05770_filling_step_interpolate_forged_types.sh.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -93,7 +95,7 @@ def last_packet(f):
         else:
             return packet, rows
 
-def run(label, step, payload, columns, children=(), step_version=0):
+def run(label, step, payload, columns, children=(), step_version=0, query_kind=1):
     # A plan of a single step whose `children`, each `(step, payload, columns)`, have none.
     plan_children = vu(len(children)) + b"".join(
         vu(0) + sb(child_step) + vu(0) + sb("") + header(child_columns) + vu(0) + child_payload
@@ -101,13 +103,13 @@ def run(label, step, payload, columns, children=(), step_version=0):
     plan = (vu(VERSION) + vu(0) + b"\x00" + plan_children                 # version, max_threads, concurrency, children
             + sb(step) + vu(step_version) + sb("") + header(columns) + vu(0)   # name, per-step version, description, header, settings
             + payload + vu(0))                                             # the step itself, no sets
-    send(label, plan)
+    send(label, plan, query_kind)
 
-def send(label, plan):
+def send(label, plan, query_kind=1):
     # A query with `plan`, then the empty block that ends the external tables of the query, so that the server executes
-    # the plan if it accepts it.
+    # the plan if it accepts it. `query_kind` 2 declares a secondary query, which any client can do.
     qid = os.urandom(16).hex()
-    info = (b"\x01" + sb(USER) + sb(qid) + sb("127.0.0.1:9000") + bytes(8) + b"\x01"
+    info = (bytes([query_kind]) + sb(USER) + sb(qid) + sb("127.0.0.1:9000") + bytes(8) + b"\x01"
             + sb("os_user") + sb("host") + sb(CLIENT) + vu(24) + vu(9) + vu(REVISION) + sb("")
             + vu(0) + vu(1) + bytes(7))   # depth, patch, no tracing/replicas/script/jwt
     with socket.socket() as s:
@@ -161,12 +163,15 @@ def dag(nodes, inputs, outputs):
     return (vu(len(nodes)) + b"".join(nodes) + vu(len(inputs)) + b"".join(map(vu, inputs))
             + vu(len(outputs)) + b"".join(map(vu, outputs)))
 
-def join(nodes, inputs, outputs, sides=None):
-    # A `CROSS` join whose actions after the join are the outputs. `sides` of the inputs is for the step version 2.
+CROSS, COMMA, PASTE, ALL, ASOF = b"\x04", b"\x05", b"\x06", b"\x03", b"\x04"   # JoinKind, JoinStrictness
+
+def join(nodes, inputs, outputs, sides=None, after=None, kind=CROSS, strictness=b"\x00", keys=()):
+    # A join whose actions after the join are `after`, by default the outputs. `sides` of the inputs is for the step version 2.
     payload = b"\x00" + vu(1) + dag(nodes, inputs, outputs) + b"".join(sides or [])   # no flags, one DAG
-    payload += vu(0) + vu(0) + b"\x04\x00\x00"   # no keys, no residual filter, Cross, default strictness and locality
+    payload += vu(len(keys)) + b"".join(map(vu, keys)) + vu(0) + kind + strictness + b"\x00"   # no residual filter, default locality
     payload += b"\x00" if sides is not None else b""   # no set operation
-    return payload + vu(len(outputs)) + b"".join(map(vu, outputs)) + b"\x00"   # actions after the join, no optimizer flags
+    after = outputs if after is None else after
+    return payload + vu(len(after)) + b"".join(map(vu, after)) + b"\x00"   # actions after the join, no optimizer flags
 
 # The inputs of the `ActionsDAG` of a `Join` step must be the columns of its two inputs, and it must have outputs.
 AB = [inp("a", U8), inp("b", U8)]
@@ -184,6 +189,24 @@ for label, nodes, outputs, left, right, sides in (
     run(f"Join {label}", "Join", join(nodes, list(range(len(nodes))), outputs, sides),
         [("a", U8), ("b", U8)] if outputs else [], [("ReadNothing", b"", left), ("ReadNothing", b"", right)],
         0 if sides is None else 2)
+
+# The outputs of a `Join` step must be computed from its actions after the join, and a join kind without a condition
+# must have no keys and must not be `ASOF`, also in a plan of a secondary query.
+def run_join(label, query_kind=1, sides=None, outputs=(0, 1), **kwargs):
+    run(f"Join {label}" + (" secondary" if query_kind == 2 else ""), "Join", join(AB, [0, 1], list(outputs), sides, **kwargs),
+        [("a", U8), ("b", U8)] if outputs else [], [("ReadNothing", b"", [("a", U8)]), ("ReadNothing", b"", [("b", U8)])],
+        0 if sides is None else 2, query_kind)
+run_join("well-formed", 2)
+run_join("no output columns", 2, outputs=())
+run_join("Comma well-formed", kind=COMMA)
+run_join("Paste well-formed", kind=PASTE, strictness=ALL)   # `PasteJoin` runs only `ALL`
+for query_kind in (1, 2):
+    for version, sides in (("", None), (" version 2", [b"\x00", b"\x01"])):
+        for after in ([], [0], [0, 0]):
+            run_join(f"actions after join [{', '.join('ab'[i] for i in after)}]{version}", query_kind, sides, after=after)
+    for name, kind in (("Cross", CROSS), ("Comma", COMMA), ("Paste", PASTE)):
+        run_join(f"{name} ASOF", query_kind, kind=kind, strictness=ASOF)
+        run_join(f"{name} with keys", query_kind, kind=kind, keys=[0])
 
 # The root step of a plan, and of the plan of a set from a subquery, must have an output, unlike `GatherSend`.
 SET_HASH = bytes(range(16))

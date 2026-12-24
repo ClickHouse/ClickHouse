@@ -32,6 +32,34 @@ Join input not in headers INCORRECT_DATA
 Join duplicate input INCORRECT_DATA
 Join duplicate input version 2 INCORRECT_DATA
 Join no output columns INCORRECT_DATA
+Join well-formed secondary executed 0
+Join no output columns secondary INCORRECT_DATA
+Join Comma well-formed executed 0
+Join Paste well-formed executed 0
+Join actions after join [] INCORRECT_DATA
+Join actions after join [a] INCORRECT_DATA
+Join actions after join [a, a] INCORRECT_DATA
+Join actions after join [] version 2 INCORRECT_DATA
+Join actions after join [a] version 2 INCORRECT_DATA
+Join actions after join [a, a] version 2 INCORRECT_DATA
+Join Cross ASOF INCORRECT_DATA
+Join Cross with keys INCORRECT_DATA
+Join Comma ASOF INCORRECT_DATA
+Join Comma with keys INCORRECT_DATA
+Join Paste ASOF INCORRECT_DATA
+Join Paste with keys INCORRECT_DATA
+Join actions after join [] secondary INCORRECT_DATA
+Join actions after join [a] secondary INCORRECT_DATA
+Join actions after join [a, a] secondary INCORRECT_DATA
+Join actions after join [] version 2 secondary INCORRECT_DATA
+Join actions after join [a] version 2 secondary INCORRECT_DATA
+Join actions after join [a, a] version 2 secondary INCORRECT_DATA
+Join Cross ASOF secondary INCORRECT_DATA
+Join Cross with keys secondary INCORRECT_DATA
+Join Comma ASOF secondary INCORRECT_DATA
+Join Comma with keys secondary INCORRECT_DATA
+Join Paste ASOF secondary INCORRECT_DATA
+Join Paste with keys secondary INCORRECT_DATA
 Set from a subquery executed 0
 GatherSend over a set from a subquery INCORRECT_DATA
 Set from a subquery with GatherSend INCORRECT_DATA

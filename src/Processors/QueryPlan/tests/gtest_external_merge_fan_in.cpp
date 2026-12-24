@@ -106,8 +106,9 @@ protected:
         auto dag = actions.getActionsDAG();
         for (const auto * input : dag->getInputs())
             dag->getOutputs().push_back(input);
+        auto actions_after_join = dag->getOutputs();
         return std::make_unique<JoinStepLogical>(
-            header, right_header, JoinOperator{}, std::move(actions), ActionsDAG::NodeRawConstPtrs{},
+            header, right_header, JoinOperator{}, std::move(actions), std::move(actions_after_join),
             JoinSettings(plan_settings, DBMS_QUERY_PLAN_SERIALIZATION_VERSION), settings);
     }
 
