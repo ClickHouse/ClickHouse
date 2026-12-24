@@ -445,7 +445,7 @@ void DPSubJoinOrderOptimizer::initDPsubScratch()
     dpsub_data.class_members.clear();
     dpsub_data.rel_to_classes.assign(num_relations, {});
     UnorderedMapWithMemoryTracking<const EquivClass *, UInt32> class_index;
-    for (const auto & [member, class_ptr] : query_graph.column_equivalences.getMemberToClassMap())
+    for (const auto & [member, class_ptr] : query_graph.column_equivalences.getMembersInOrder())
     {
         if (!class_ptr)
             continue;
