@@ -63,10 +63,10 @@ template <typename T>
 void ColumnVector<T>::deserializeAndInsertFromArena(ReadBuffer & in, const IColumn::SerializationSettings *)
 {
     T element{};
-    if constexpr (std::endian::native != std::endian::little && !EndianSerialization<ColumnVector<T>>)
-        readBinaryBigEndian<T>(element, in);
-    else
+    if constexpr (EndianSerialization<ColumnVector<T>>)
         readBinaryLittleEndian<T>(element, in);
+    else
+        readBinary<T>(element, in);
 
     data.emplace_back(std::move(element));
 }

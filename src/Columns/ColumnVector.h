@@ -395,7 +395,7 @@ concept is_col_vector = std::is_same_v<TCol, ColumnVector<typename TCol::ValueTy
 template <typename T>
 struct HasEndianSerialization<ColumnVector<T>> : std::bool_constant<(sizeof(T) > 1)> {};
 
-/// IPv6 is serialized in big endian format for historical reasons
+/// `IPv6` is already in network byte order on every platform.
 template <>
 struct HasEndianSerialization<ColumnVector<IPv6>> : std::false_type {};
 
