@@ -2094,7 +2094,7 @@ void MutationsInterpreter::prepare(bool dry_run)
             return {};
 
         for (const auto & sizes_source : getNestedSizesSources(
-                 table, metadata_snapshot->getColumns(), part->getColumnsDescription(), source.getAlterConversions().get(),
+                 {table}, metadata_snapshot->getColumns(), part->getColumnsDescription(), source.getAlterConversions().get(),
                  /*share_nested_offsets=*/ true))
         {
             if (!clear_column_names.contains(sizes_source.name))

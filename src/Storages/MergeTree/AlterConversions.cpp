@@ -761,16 +761,16 @@ void MutationCounters::assertNotNegative() const
 }
 
 std::vector<NestedSizesSource> getNestedSizesSources(
-    const String & nested_name,
+    const NameSet & nested_names,
     const ColumnsDescription & columns,
     const ColumnsDescription & part_columns,
     const AlterConversions * alter_conversions,
     bool share_nested_offsets)
 {
     std::vector<NestedSizesSource> sources;
-    for (const auto & column : columns.getAllPhysical())
+    for (const auto & column : columns)
     {
-        if (Nested::extractTableName(column.name) != nested_name || !isArray(column.type))
+        if (!isArray(column.type) || !nested_names.contains(Nested::extractTableName(column.name)) || !columns.hasPhysical(column.name))
             continue;
 
         String name_in_part = column.name;

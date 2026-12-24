@@ -160,8 +160,6 @@ IMergeTreeReader::IMergeTreeReader(
     }
 
     const bool share_nested_offsets_setting = (*storage_settings)[MergeTreeSetting::share_nested_offsets];
-    std::unordered_map<String, bool> nested_has_sizes_source;
-    std::optional<NameSet> nested_names_in_part;
     for (const auto & column : getColumns())
     {
         auto column_and_serialization_in_part = getColumnAndSerializationInPart(column);
@@ -174,29 +172,10 @@ IMergeTreeReader::IMergeTreeReader(
         if (share_nested_offsets_setting)
         {
             auto nested_name = Nested::extractTableName(column.getNameInStorage());
-            if (column_and_serialization_in_part.missing
-                || (column_to_read.getNameInStorage() == nested_name && isSubcolumnOffsetsOfNested(column.getNameInStorage(), column)))
-            {
-                auto [it, inserted] = nested_has_sizes_source.try_emplace(nested_name);
-                if (inserted)
-                {
-                    if (!nested_names_in_part)
-                    {
-                        nested_names_in_part.emplace();
-                        const bool use_renames = alter_conversions && !data_part_info_for_read->isProjectionPart();
-                        for (const auto & column_in_part : data_part_info_for_read->getColumns())
-                        {
-                            nested_names_in_part->insert(Nested::extractTableName(column_in_part.name));
-                            if (use_renames && alter_conversions->columnHasNewName(column_in_part.name))
-                                nested_names_in_part->insert(Nested::extractTableName(alter_conversions->getColumnNewName(column_in_part.name)));
-                        }
-                    }
-
-                    it->second = nested_names_in_part->contains(nested_name) && !getNestedSizesSourcesInPart(nested_name).empty();
-                }
-                if (!it->second)
-                    columns_without_sizes_source.insert(column_to_read.name);
-            }
+            if ((column_and_serialization_in_part.missing
+                    || (column_to_read.getNameInStorage() == nested_name && isSubcolumnOffsetsOfNested(column.getNameInStorage(), column)))
+                && !tryGetNestedSizesSourcesInPart(nested_name))
+                columns_without_sizes_source.insert(column_to_read.name);
         }
 
         /// DROP/CLEAR invalidates both the physical and the current name; such a column is not filled from the marker.
@@ -318,15 +297,29 @@ const ColumnsDescription & IMergeTreeReader::getStoredColumns() const
     return stored_columns_without_dropped ? *stored_columns_without_dropped : data_part_info_for_read->getColumnsDescription();
 }
 
-std::vector<NestedSizesSource> IMergeTreeReader::getNestedSizesSourcesInPart(const String & nested_name) const
+const NameSet * IMergeTreeReader::tryGetNestedSizesSourcesInPart(const String & nested_name)
 {
-    /// Projection parts take no mutations into account, see `isColumnDroppedByPendingMutation`.
-    return getNestedSizesSources(
-        nested_name,
-        storage_snapshot->metadata->getColumns(),
-        data_part_info_for_read->getColumnsDescription(),
-        data_part_info_for_read->isProjectionPart() ? nullptr : alter_conversions.get(),
-        (*storage_settings)[MergeTreeSetting::share_nested_offsets]);
+    if (!nested_sizes_sources_in_part)
+    {
+        NameSet requested_nested_names;
+        for (const auto & column : getColumns())
+            requested_nested_names.insert(Nested::extractTableName(column.getNameInStorage()));
+
+        /// Projection parts take no mutations into account, see `isColumnDroppedByPendingMutation`.
+        auto sizes_sources = getNestedSizesSources(
+            requested_nested_names,
+            storage_snapshot->metadata->getColumns(),
+            data_part_info_for_read->getColumnsDescription(),
+            data_part_info_for_read->isProjectionPart() ? nullptr : alter_conversions.get(),
+            (*storage_settings)[MergeTreeSetting::share_nested_offsets]);
+
+        nested_sizes_sources_in_part.emplace();
+        for (auto & sizes_source : sizes_sources)
+            (*nested_sizes_sources_in_part)[Nested::extractTableName(sizes_source.name)].insert(std::move(sizes_source.name_in_part));
+    }
+
+    auto it = nested_sizes_sources_in_part->find(nested_name);
+    return it == nested_sizes_sources_in_part->end() ? nullptr : &it->second;
 }
 
 bool IMergeTreeReader::isColumnDroppedByPendingMutation(const String & name_in_part) const
@@ -1294,7 +1287,7 @@ void IMergeTreeReader::updateReadRequestMap(MarkRangesPtr request_map)
 }
 
 std::optional<IMergeTreeReader::ColumnForOffsets>
-IMergeTreeReader::findColumnForOffsets(const NameAndTypePair & required_column) const
+IMergeTreeReader::findColumnForOffsets(const NameAndTypePair & required_column)
 {
     if (!(*storage_settings)[MergeTreeSetting::share_nested_offsets])
         return std::nullopt;
@@ -1316,11 +1309,11 @@ IMergeTreeReader::findColumnForOffsets(const NameAndTypePair & required_column) 
     };
 
     auto required_name_in_storage = Nested::extractTableName(required_column.getNameInStorage());
-    auto required_offsets_streams = get_offsets_streams(getSerializationInPart(required_column), required_name_in_storage);
+    const auto * sizes_sources = tryGetNestedSizesSourcesInPart(required_name_in_storage);
+    if (!sizes_sources)
+        return std::nullopt;
 
-    NameSet sizes_sources;
-    for (const auto & sizes_source : getNestedSizesSourcesInPart(required_name_in_storage))
-        sizes_sources.insert(sizes_source.name_in_part);
+    auto required_offsets_streams = get_offsets_streams(getSerializationInPart(required_column), required_name_in_storage);
 
     size_t max_matched_streams = 0;
     std::optional<ColumnForOffsets> result;
@@ -1330,7 +1323,7 @@ IMergeTreeReader::findColumnForOffsets(const NameAndTypePair & required_column) 
     for (const auto & part_column : Nested::convertToSubcolumns(getStoredColumns().getAllPhysical()))
     {
         auto name_in_storage = Nested::extractTableName(part_column.name);
-        if (name_in_storage != required_name_in_storage || !sizes_sources.contains(part_column.name))
+        if (name_in_storage != required_name_in_storage || !sizes_sources->contains(part_column.name))
             continue;
 
         auto serialization = data_part_info_for_read->getSerialization(part_column);
