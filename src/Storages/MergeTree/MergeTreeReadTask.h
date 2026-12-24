@@ -34,6 +34,9 @@ using DeserializationPrefixesCachePtr = std::shared_ptr<DeserializationPrefixesC
 class IMergedPartOffsets;
 using MergedPartOffsetsPtr = std::shared_ptr<IMergedPartOffsets>;
 
+struct PartPrewhere;
+using PartPrewherePtr = std::shared_ptr<const PartPrewhere>;
+
 struct MergeTreeIndexReadResult;
 struct SkipIndexReadersOfPart;
 using MergeTreeIndexReadResultPtr = std::shared_ptr<MergeTreeIndexReadResult>;
@@ -46,6 +49,8 @@ using LazyMaterializingRowsPtr = std::shared_ptr<LazyMaterializingRows>;
 
 class RuntimeDataflowStatisticsCacheUpdater;
 using RuntimeDataflowStatisticsCacheUpdaterPtr = std::shared_ptr<RuntimeDataflowStatisticsCacheUpdater>;
+
+class ActionsDAG;
 
 struct TextSearchQuery;
 using TextSearchQueryPtr = std::shared_ptr<TextSearchQuery>;
@@ -81,6 +86,9 @@ struct IndexReadTask
         DataTypePtr type;
         TextSearchQueryPtr search_query;
         ASTPtr default_expression;
+        /// Computes an `Exact` column from the table columns: the only output has the name and the type of the column.
+        /// Null for a hint, which is always true where the index cannot be used.
+        std::shared_ptr<const ActionsDAG> predicate;
     };
 
     std::vector<Column> columns;
@@ -121,6 +129,8 @@ struct MergeTreeReadTaskInfo
     MergeTreeDataPartInfoForReaderPtr data_part_info;
     /// Parent part of the projection part (projections are coordinator-only)
     DataPartPtr parent_part;
+    /// Position of the part in the read pool.
+    size_t part_index_in_pool{};
     /// For `part_index` virtual column
     size_t part_index_in_query{};
     /// For `part_starting_offset` virtual column
@@ -131,6 +141,8 @@ struct MergeTreeReadTaskInfo
     MergedPartOffsetsPtr merged_part_offsets;
     /// Prewhere steps that should be applied to execute on-fly mutations for part.
     PrewhereExprSteps mutation_steps;
+    /// The PREWHERE of this part, or null if it is the PREWHERE of the query.
+    PartPrewherePtr part_prewhere;
     /// Whether `mutation_steps` holds steps for on-fly mutations, as opposed to only the step that
     /// applies an already materialized lightweight-delete mask.
     bool has_on_fly_mutation_steps = false;
@@ -227,14 +239,23 @@ public:
         MergeTreeBlockSizePredictorPtr size_predictor_,
         RuntimeDataflowStatisticsCacheUpdaterPtr updater_);
 
+    /// Evaluates the skip indexes and passes the granules of text indexes to their readers. Called before `initializeReadersChain`.
+    MergeTreeIndexReadResultPtr readIndexes(const MergeTreeIndexBuildContextPtr & index_build_context);
+
+    /// The virtual columns that the text index readers of the task cannot fill, because the index does not answer their queries.
+    [[nodiscard]] NameSet getTextIndexColumnsToCompute(const MergeTreeIndexReadResultPtr & index_read_result);
+
+    /// Replaces the info by another one of the same part before `initializeReadersChain`. Keeps the readers of the same columns,
+    /// because they may have started to read.
+    void changeInfo(MergeTreeReadTaskInfoPtr new_info, Extras extras);
+
+    /// `prewhere_actions` are the steps of the PREWHERE of the query.
     void initializeReadersChain(
         const PrewhereExprInfo & prewhere_actions,
-        MergeTreeIndexBuildContextPtr index_build_context,
+        MergeTreeIndexReadResultPtr index_read_result,
         LazyMaterializingRowsPtr lazy_materializing_rows,
         const ReadStepsPerformanceCounters & read_steps_performance_counters,
         bool collect_predicate_statistics);
-
-    void initializeIndexReader(const MergeTreeIndexBuildContextPtr & index_build_context, const LazyMaterializingRowsPtr & lazy_materializing_rows);
 
     BlockAndProgress read();
     [[nodiscard]] bool isFinished() const { return mark_ranges.empty() && readers_chain.isCurrentRangeFinished(); }
@@ -267,6 +288,16 @@ public:
     [[nodiscard]] size_t getNumMarksToRead() const { return mark_ranges.getNumberOfMarks(); }
     [[nodiscard]] const MarkRanges & getMarkRanges() const { return mark_ranges; }
 
+    /// Readers created for `info`, which can be moved to another set of readers over the same ranges of the same part.
+    struct ReusableReaders
+    {
+        const MergeTreeReadTaskInfo & info;
+        Readers & readers;
+
+        /// Returns null if there is no reader of exactly these columns.
+        MergeTreeReaderPtr tryTake(const NamesAndTypesList & columns, bool is_index_reader);
+    };
+
     /// `read_request_map` narrows the part's map; `patch_read_request_maps` then holds the matching patch maps.
     static Readers createReaders(
         const MergeTreeReadTaskInfoPtr & read_info,
@@ -274,7 +305,8 @@ public:
         const MarkRanges & ranges,
         const std::vector<MarkRanges> & patches_ranges,
         const MarkRangesPtr & read_request_map = nullptr,
-        const std::vector<MarkRangesPtr> & patch_read_request_maps = {});
+        const std::vector<MarkRangesPtr> & patch_read_request_maps = {},
+        ReusableReaders * reusable_readers = nullptr);
 
     static MergeTreeReadersChain createReadersChain(
         const Readers & readers,
@@ -284,6 +316,7 @@ public:
 
 private:
     [[nodiscard]] UInt64 estimateNumRows() const;
+    void setReadRangesRegistry();
 
     /// Shared information required for reading.
     MergeTreeReadTaskInfoPtr info;

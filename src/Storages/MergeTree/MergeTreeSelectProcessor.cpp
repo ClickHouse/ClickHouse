@@ -13,6 +13,7 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/PredicateStatisticsLog.h>
+#include <Interpreters/extractStringValueFilters.h>
 #include <Processors/Chunk.h>
 #include <Processors/Merges/Algorithms/MergeTreeReadInfo.h>
 #include <Processors/QueryPlan/SourceStepWithFilter.h>
@@ -88,6 +89,7 @@ namespace DB
 
 namespace Setting
 {
+    extern const SettingsBool apply_string_filters_during_scan;
     extern const SettingsUInt64 predicate_statistics_sample_rate;
 }
 
@@ -533,13 +535,36 @@ PrewhereExprInfo MergeTreeSelectProcessor::getPrewhereActions(
     return prewhere_actions;
 }
 
+StringValueFiltersPtr MergeTreeSelectProcessor::getStringValueFilters(
+    const PrewhereInfoPtr & prewhere_info, const FilterDAGInfoPtr & row_level_filter, bool has_patch_parts, const Settings & settings)
+{
+    /// The readers check every value of the corresponding String columns and read non-matching values as empty strings.
+    /// This is allowed only when PREWHERE is guaranteed to filter out the non-matching rows (`need_filter`),
+    /// so that the replaced values can never appear in the query result.
+    if (!settings[Setting::apply_string_filters_during_scan] || !prewhere_info || !prewhere_info->need_filter)
+        return nullptr;
+
+    /// Patches are applied to the rows matched by their sorting key values, which must not be substituted.
+    if (has_patch_parts)
+        return nullptr;
+
+    return extractStringValueFilters(
+        prewhere_info->prewhere_actions, prewhere_info->prewhere_column_name, row_level_filter ? &row_level_filter->actions : nullptr);
+}
+
 ChunkAndProgress
 MergeTreeSelectProcessor::readCurrentTask(MergeTreeReadTask & current_task, IMergeTreeSelectAlgorithm & task_algorithm) const
 {
     if (!current_task.getReadersChain().isInitialized())
+    {
+        auto index_read_result = current_task.readIndexes(merge_tree_index_build_context);
+        if (auto columns = current_task.getTextIndexColumnsToCompute(index_read_result); !columns.empty())
+            pool->computeTextIndexColumnsInTask(current_task, columns);
+
         current_task.initializeReadersChain(
-            prewhere_actions, merge_tree_index_build_context, lazy_materializing_rows,
+            prewhere_actions, std::move(index_read_result), lazy_materializing_rows,
             read_steps_performance_counters, reader_settings.collect_predicate_statistics);
+    }
 
     auto res = task_algorithm.readFromTask(current_task);
 

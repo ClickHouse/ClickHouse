@@ -49,6 +49,12 @@ struct PrewhereInfo
     bool remove_prewhere_column = false;
     bool need_filter = false;
 
+    /// The order in which `MergeTreeWhereOptimizer` would run the conditions of this PREWHERE if the virtual columns of text
+    /// indexes were computed by the predicates they replace, by the name of the condition (the lower the earlier, from 1).
+    /// Used for the parts where that happens. Conditions of an unknown order are absent.
+    using ConditionRanks = UnorderedMapWithMemoryTracking<String, size_t>;
+    ConditionRanks condition_ranks_without_text_index;
+
     PrewhereInfo() = default;
     explicit PrewhereInfo(ActionsDAG prewhere_actions_, String prewhere_column_name_)
             : prewhere_actions(std::move(prewhere_actions_)), prewhere_column_name(std::move(prewhere_column_name_)) {}

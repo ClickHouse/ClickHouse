@@ -206,6 +206,14 @@ IMergeTreeReader::IMergeTreeReader(
             serializations.emplace_back(std::move(serialization));
     }
 
+    setStringValueFilters(settings.string_value_filters);
+}
+
+void IMergeTreeReader::setStringValueFilters(StringValueFiltersPtr filters)
+{
+    settings.string_value_filters = std::move(filters);
+    string_value_filters_by_part_column_name.clear();
+
     /// On-fly `UPDATE` and `DELETE` mutations are executed as steps ahead of PREWHERE, and their
     /// expressions (assignments and `WHERE` conditions) may read any column, so they would observe
     /// the substituted empty strings of the rows that PREWHERE rejects afterwards: for example,

@@ -10,17 +10,23 @@
 #include <Storages/MergeTree/DeserializationPrefixesCache.h>
 #include <Storages/MergeTree/LoadedMergeTreeDataPartInfoForReader.h>
 #include <Storages/MergeTree/MergeTreeBlockReadUtils.h>
+#include <Storages/MergeTree/MergeTreeSelectProcessor.h>
+#include <Storages/MergeTree/MergeTreeIndexConditionText.h>
+#include <Storages/MergeTree/TextIndexFallback.h>
 #include <Access/ContextAccess.h>
 #include <Storages/MergeTree/MergeTreeVirtualColumns.h>
 #include <Storages/MergeTree/PatchParts/MergeTreePatchReader.h>
 #include <Storages/MergeTree/UniqueKey/DeleteBitmapSnapshot.h>
 
 #include <span>
+#include <fmt/ranges.h>
 
 namespace ProfileEvents
 {
     extern const Event ReadPoolRangeRefinerDroppedMarks;
     extern const Event ReadPoolRangeRefinerDroppedCuts;
+    extern const Event TextIndexDirectReadFallbackColumns;
+    extern const Event TextIndexPhraseFallbacks;
 }
 
 namespace DB
@@ -35,6 +41,7 @@ namespace Setting
     extern const SettingsBool allow_calculating_subcolumns_sizes_for_merge_tree_reading;
     extern const SettingsUInt64 columns_cache_max_estimated_bytes_to_write_to_cache;
     extern const SettingsUInt64 columns_cache_max_bytes_to_write_to_cache;
+    extern const SettingsFloat text_index_hint_max_selectivity;
 }
 
 namespace ErrorCodes
@@ -419,10 +426,131 @@ calculateMinMarksPerTask(
     return {min_marks_per_task, avg_mark_bytes};
 }
 
-MergeTreeReadTaskInfo
-MergeTreeReadPoolBase::buildReadTaskInfo(const RangesInDataPart & part_with_ranges, const Settings & settings) const
+AlterConversionsPtr MergeTreeReadPoolBase::getAlterConversionsForPart(const DataPartPtr & data_part) const
+{
+    return MergeTreeData::getAlterConversionsForPart(data_part, mutations_snapshot, getContext()
+#if CLICKHOUSE_CLOUD
+        , getContext()->getAccess()->getEnabledMaskingPolicies()
+#endif
+    );
+}
+
+std::shared_ptr<PartPrewhere> MergeTreeReadPoolBase::makePartPrewhere(
+    PrewhereInfoPtr part_prewhere_info, Names part_column_names, IndexReadTasks part_index_read_tasks) const
+{
+    auto part_prewhere = std::make_shared<PartPrewhere>();
+    part_prewhere->prewhere_info = std::move(part_prewhere_info);
+    part_prewhere->column_names = std::move(part_column_names);
+    part_prewhere->index_read_tasks = std::move(part_index_read_tasks);
+
+    part_prewhere->steps = std::make_shared<const PrewhereExprInfo>(MergeTreeSelectProcessor::getPrewhereActions(
+        row_level_filter,
+        part_prewhere->prewhere_info,
+        part_prewhere->index_read_tasks,
+        actions_settings,
+        reader_settings.enable_multiple_prewhere_read_steps,
+        reader_settings.force_short_circuit_execution,
+        reader_settings.read_ahead_prewhere_columns));
+
+    part_prewhere->string_value_filters = MergeTreeSelectProcessor::getStringValueFilters(
+        part_prewhere->prewhere_info, row_level_filter, mutations_snapshot && mutations_snapshot->hasPatchParts(), getContext()->getSettingsRef());
+    return part_prewhere;
+}
+
+std::shared_ptr<PartPrewhere> MergeTreeReadPoolBase::buildPartPrewhere(PartPrewhereRewriter && rewriter, IndexReadTasks part_index_read_tasks) const
+{
+    auto rewritten = std::move(rewriter).build(getContext());
+    if (!rewritten)
+        return nullptr;
+
+    Names part_column_names;
+    for (const auto & name : column_names)
+        if (!rewritten->removed_inputs.contains(name))
+            part_column_names.push_back(name);
+
+    for (auto & name : rewritten->added_inputs)
+        if (!std::ranges::contains(part_column_names, name))
+            part_column_names.push_back(std::move(name));
+
+    return makePartPrewhere(std::move(rewritten->prewhere_info), std::move(part_column_names), std::move(part_index_read_tasks));
+}
+
+PartPrewherePtr MergeTreeReadPoolBase::getPartPrewhereWithTextIndexPredicates(const NameSet & columns)
+{
+    if (columns.empty())
+        return nullptr;
+
+    Names key(columns.begin(), columns.end());
+    std::ranges::sort(key);
+
+    std::lock_guard lock(text_index_predicates_mutex);
+    auto it = part_prewheres_with_text_index_predicates.find(key);
+    if (it == part_prewheres_with_text_index_predicates.end())
+    {
+        auto part_prewhere = buildPartPrewhereWithTextIndexPredicates(columns);
+        part_prewhere->computed_text_index_columns = columns;
+        it = part_prewheres_with_text_index_predicates.emplace(std::move(key), std::move(part_prewhere)).first;
+    }
+    return it->second;
+}
+
+std::shared_ptr<PartPrewhere> MergeTreeReadPoolBase::buildPartPrewhereWithTextIndexPredicates(const NameSet & columns) const
+{
+    auto part_index_read_tasks = removeColumnsFromIndexReadTasks(index_read_tasks, columns);
+    auto is_computed = [&](const ActionsDAG::Node * input) { return columns.contains(input->result_name); };
+
+    /// Columns used only after the PREWHERE are computed by their default expressions, like the columns missing in the part.
+    if (!prewhere_info || std::ranges::none_of(prewhere_info->prewhere_actions.getInputs(), is_computed))
+        return makePartPrewhere(prewhere_info, column_names, std::move(part_index_read_tasks));
+
+    PartPrewhereRewriter rewriter(*prewhere_info);
+    replaceTextIndexColumnsByPredicates(rewriter, index_read_tasks, columns, prewhere_info->condition_ranks_without_text_index);
+
+    /// The PREWHERE passes on only its outputs, so it has to return the inputs of the predicates that the query needs as well.
+    NameSet query_inputs;
+    for (const auto * input : prewhere_info->prewhere_actions.getInputs())
+        query_inputs.insert(input->result_name);
+
+    auto & actions = rewriter.getActionsDAG();
+    for (const auto * input : actions.getInputs())
+        if (!query_inputs.contains(input->result_name) && std::ranges::contains(column_names, input->result_name))
+            actions.getOutputs().push_back(input);
+
+    auto part_prewhere = buildPartPrewhere(std::move(rewriter), std::move(part_index_read_tasks));
+    if (!part_prewhere)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot replace the virtual columns of text indexes in PREWHERE: {}", prewhere_info->dump());
+    return part_prewhere;
+}
+
+void MergeTreeReadPoolBase::reportTextIndexPredicates(const IMergeTreeDataPartInfoForReader & part_info, const NameSet & columns) const
+{
+    if (columns.empty())
+        return;
+
+    ProfileEvents::increment(ProfileEvents::TextIndexDirectReadFallbackColumns, columns.size());
+    for (const auto & [_, index_task] : index_read_tasks)
+        for (const auto & column : index_task.columns)
+            if (columns.contains(column.name) && column.search_query->getSearchMode() == TextSearchMode::Phrase
+                && canReadTextIndexInPart(*index_task.index.index, part_info))
+                ProfileEvents::increment(ProfileEvents::TextIndexPhraseFallbacks);
+
+    LOG_TRACE(
+        getLogger("MergeTreeReadPoolBase"),
+        "Part {} is read without the text index for the predicates of virtual columns: {}",
+        part_info.getPartName(), fmt::join(columns, ", "));
+}
+
+MergeTreeReadTaskInfo MergeTreeReadPoolBase::buildReadTaskInfo(
+    const RangesInDataPart & part_with_ranges,
+    const Settings & settings,
+    AlterConversionsPtr alter_conversions,
+    PartPrewherePtr part_prewhere) const
 {
     MergeTreeReadTaskInfo read_task_info;
+    const auto & part_column_names = part_prewhere ? part_prewhere->column_names : column_names;
+    const auto & part_prewhere_info = part_prewhere ? part_prewhere->prewhere_info : prewhere_info;
+    const auto & part_index_read_tasks = part_prewhere ? part_prewhere->index_read_tasks : index_read_tasks;
+    read_task_info.part_prewhere = part_prewhere;
 
     const auto & data_part = part_with_ranges.data_part;
     read_task_info.parent_part = part_with_ranges.parent_part;
@@ -441,11 +569,7 @@ MergeTreeReadPoolBase::buildReadTaskInfo(const RangesInDataPart & part_with_rang
     /// Only the reader executor uses maps.
     if (reader_settings.read_settings.reader_executor.enabled)
         read_task_info.read_request_map = std::make_shared<const MarkRanges>(part_with_ranges.ranges);
-    read_task_info.alter_conversions = MergeTreeData::getAlterConversionsForPart(data_part, mutations_snapshot, getContext()
-#if CLICKHOUSE_CLOUD
-        , getContext()->getAccess()->getEnabledMaskingPolicies()
-#endif
-    );
+    read_task_info.alter_conversions = alter_conversions ? std::move(alter_conversions) : getAlterConversionsForPart(data_part);
     read_task_info.read_hints = part_with_ranges.read_hints;
     if (const auto * uk_read_snapshot = tryGetDeleteBitmapSnapshot(*storage_snapshot))
     {
@@ -465,7 +589,7 @@ MergeTreeReadPoolBase::buildReadTaskInfo(const RangesInDataPart & part_with_rang
 
     if (reader_settings.apply_deleted_mask && has_lightweight_delete)
     {
-        bool remove_filter_column = std::ranges::find(column_names, RowExistsColumn::name) == column_names.end();
+        bool remove_filter_column = std::ranges::find(part_column_names, RowExistsColumn::name) == part_column_names.end();
         read_task_info.mutation_steps.push_back(createLightweightDeleteStep(remove_filter_column));
     }
 
@@ -490,10 +614,17 @@ MergeTreeReadPoolBase::buildReadTaskInfo(const RangesInDataPart & part_with_rang
                 columns_produced_by_index_reader.insert(column.name);
 
         Names mutation_column_names;
-        mutation_column_names.reserve(column_names.size());
-        for (const auto & column_name : column_names)
+        mutation_column_names.reserve(part_column_names.size());
+        for (const auto & column_name : part_column_names)
             if (!columns_produced_by_index_reader.contains(column_name))
                 mutation_column_names.push_back(column_name);
+
+        /// The columns computed by their default expressions after the PREWHERE have to see the mutated values too.
+        if (part_prewhere)
+            for (const auto & [_, predicate] : getTextIndexPredicates(index_read_tasks, &part_prewhere->computed_text_index_columns))
+                for (const auto & column_name : predicate->getRequiredColumnsNames())
+                    if (!std::ranges::contains(mutation_column_names, column_name))
+                        mutation_column_names.push_back(column_name);
 
         auto columns_list = storage_snapshot->getColumnsByNames(options, mutation_column_names);
         auto mutation_steps
@@ -505,11 +636,11 @@ MergeTreeReadPoolBase::buildReadTaskInfo(const RangesInDataPart & part_with_rang
     read_task_info.task_columns = getReadTaskColumns(
         part_info,
         storage_snapshot,
-        column_names,
+        part_column_names,
         row_level_filter,
-        prewhere_info,
+        part_prewhere_info,
         read_task_info.mutation_steps,
-        index_read_tasks,
+        part_index_read_tasks,
         actions_settings,
         reader_settings,
         /*with_subcolumns=*/ true);
@@ -524,14 +655,14 @@ MergeTreeReadPoolBase::buildReadTaskInfo(const RangesInDataPart & part_with_rang
             read_task_info.task_columns,
             part_info,
             storage_snapshot,
-            index_read_tasks,
+            part_index_read_tasks,
             options,
             read_task_info.patch_parts,
             all_read_columns,
             has_lightweight_delete);
     }
 
-    read_task_info.index_read_tasks = index_read_tasks;
+    read_task_info.index_read_tasks = part_index_read_tasks;
     read_task_info.const_virtual_fields = shared_virtual_fields;
     read_task_info.const_virtual_fields.emplace("_part_index", read_task_info.part_index_in_query);
     read_task_info.const_virtual_fields.emplace("_part_starting_offset", read_task_info.part_starting_offset_in_query);
@@ -567,7 +698,7 @@ MergeTreeReadPoolBase::buildReadTaskInfo(const RangesInDataPart & part_with_rang
     std::tie(read_task_info.min_marks_per_task, read_task_info.approx_size_of_mark)
         = calculateMinMarksPerTask(
             part_with_ranges,
-            column_names,
+            part_column_names,
             read_task_info.task_columns.pre_columns,
             storage_snapshot->metadata->getColumns(),
             pool_settings,
@@ -575,19 +706,19 @@ MergeTreeReadPoolBase::buildReadTaskInfo(const RangesInDataPart & part_with_rang
     return read_task_info;
 }
 
-void MergeTreeReadPoolBase::stageColumnsCacheWriteEstimate(
-    const RangesInDataPart & part_with_ranges, const MergeTreeReadTaskInfo & read_task_info, const Settings & settings)
+size_t MergeTreeReadPoolBase::estimateColumnsCacheWriteBytes(
+    const RangesInDataPart & part_with_ranges, const MergeTreeReadTaskInfo & read_task_info, const Settings & settings) const
 {
     if (!reader_settings.enable_columns_cache_writes || !owned_columns_cache)
-        return;
+        return 0;
 
     const auto budget = getContext()->getColumnsCacheWriteBudget();
     if (!budget || budget->writes_disabled.load(std::memory_order_relaxed))
-        return;
+        return 0;
 
     const size_t selected_marks = part_with_ranges.ranges.getNumberOfMarks();
     if (selected_marks == 0)
-        return;
+        return 0;
 
     /// Eligibility is a property of every part a reader is created for, not of the task:
     /// the base part and each patch part get their own reader and can have different
@@ -611,7 +742,7 @@ void MergeTreeReadPoolBase::stageColumnsCacheWriteEstimate(
         /// Don't apply the estimate gate when there are no columns (e.g. some
         /// projection paths build the column list later).
         if (all_read_columns.empty())
-            return;
+            return 0;
 
         bytes_per_mark += estimateUncompressedColumnsSizePerMark(*part_with_ranges.data_part, all_read_columns, table_columns, settings);
     }
@@ -644,7 +775,7 @@ void MergeTreeReadPoolBase::stageColumnsCacheWriteEstimate(
             /// size its columns. Fail closed: stop caching for the rest of the query
             /// rather than under-counting the write budget.
             budget->writes_disabled.store(true, std::memory_order_relaxed);
-            return;
+            return 0;
         }
 
         const auto & patch_part = *patch_part_info->getDataPart();
@@ -661,14 +792,20 @@ void MergeTreeReadPoolBase::stageColumnsCacheWriteEstimate(
     /// budget for it would let a large uncacheable scan latch `writes_disabled` and suppress
     /// cache writes for later eligible parts of a mixed-format or mixed-database query.
     if (bytes_per_mark <= 0)
-        return;
+        return 0;
 
     /// The whole selected range of the part is accounted for before anything is read. Charging
     /// the marks task by task, as the tasks were handed out, let a query that is far over the
     /// budget write the first tasks' worth of data anyway; with data many times the size of
     /// the cache, that was enough to evict everything useful and to pay for copying data that
     /// could not stay in the cache.
-    const auto part_estimated_bytes = static_cast<size_t>(bytes_per_mark * static_cast<double>(selected_marks));
+    return static_cast<size_t>(bytes_per_mark * static_cast<double>(selected_marks));
+}
+
+void MergeTreeReadPoolBase::stageColumnsCacheWriteEstimate(
+    const RangesInDataPart & part_with_ranges, const MergeTreeReadTaskInfo & read_task_info, const Settings & settings)
+{
+    const auto part_estimated_bytes = estimateColumnsCacheWriteBytes(part_with_ranges, read_task_info, settings);
     if (part_estimated_bytes == 0)
         return;
 
@@ -681,12 +818,15 @@ void MergeTreeReadPoolBase::stageColumnsCacheWriteEstimate(
 
 void MergeTreeReadPoolBase::commitColumnsCacheWriteEstimate() const
 {
-    std::call_once(columns_cache_estimate_committed, [this] { chargeStagedColumnsCacheWriteEstimate(); });
+    std::call_once(columns_cache_estimate_committed, [this]
+    {
+        chargeColumnsCacheWriteEstimate(staged_columns_cache_estimate_bytes, columns_cache_estimate_budget);
+    });
 }
 
-void MergeTreeReadPoolBase::chargeStagedColumnsCacheWriteEstimate() const
+void MergeTreeReadPoolBase::chargeColumnsCacheWriteEstimate(size_t estimated_bytes, size_t estimate_budget) const
 {
-    if (staged_columns_cache_estimate_bytes == 0)
+    if (estimated_bytes == 0)
         return;
 
     /// A read ranges refiner drops marks of the selected ranges right before a task is cut from
@@ -708,14 +848,11 @@ void MergeTreeReadPoolBase::chargeStagedColumnsCacheWriteEstimate() const
     /// `MergeTreeReaderSettings::columns_cache_writes_disabled`, which they consult at write
     /// time, so a pool that commits after another pool's task was handed out still suppresses
     /// that pool's writes.
-    const size_t query_total
-        = budget->estimated_bytes.fetch_add(staged_columns_cache_estimate_bytes, std::memory_order_relaxed)
-        + staged_columns_cache_estimate_bytes;
+    const size_t query_total = budget->estimated_bytes.fetch_add(estimated_bytes, std::memory_order_relaxed) + estimated_bytes;
     /// 0 is resolved against the size limit the cache has now, which `autoResize` may have
     /// lowered since the pool staged its estimate.
-    const size_t estimate_budget = columns_cache_estimate_budget != 0
-        ? columns_cache_estimate_budget
-        : owned_columns_cache->maxSizeInBytes() / 2;
+    if (estimate_budget == 0)
+        estimate_budget = owned_columns_cache->maxSizeInBytes() / 2;
     if (query_total > estimate_budget)
         budget->writes_disabled.store(true, std::memory_order_relaxed);
 }
@@ -731,7 +868,21 @@ void MergeTreeReadPoolBase::fillPerPartInfos(const Settings & settings)
 #ifndef NDEBUG
         assertSortedAndNonIntersecting(part_with_ranges.ranges);
 #endif
-        MergeTreeReadTaskInfo read_task_info = buildReadTaskInfo(part_with_ranges, settings);
+        auto alter_conversions = getAlterConversionsForPart(part_with_ranges.data_part);
+        PartPrewherePtr part_prewhere;
+        if (!index_read_tasks.empty())
+        {
+            const LoadedMergeTreeDataPartInfoForReader part_info(part_with_ranges.data_part, alter_conversions);
+            const auto columns = getTextIndexColumnsToCompute(
+                index_read_tasks, part_info, part_with_ranges.read_hints.index_granules,
+                static_cast<double>(settings[Setting::text_index_hint_max_selectivity]));
+            part_prewhere = getPartPrewhereWithTextIndexPredicates(columns);
+            reportTextIndexPredicates(part_info, columns);
+        }
+
+        MergeTreeReadTaskInfo read_task_info
+            = buildReadTaskInfo(part_with_ranges, settings, std::move(alter_conversions), std::move(part_prewhere));
+        read_task_info.part_index_in_pool = infos.size();
         stageColumnsCacheWriteEstimate(part_with_ranges, read_task_info, settings);
         if (!read_task_info.patch_parts.empty())
             ranges_in_patch_parts.addPart(part_with_ranges.data_part, read_task_info.patch_parts, part_with_ranges.ranges);
@@ -841,12 +992,14 @@ MergeTreeReadTaskPtr MergeTreeReadPoolBase::createTask(
 
     const auto map = getActualReadRequestMap(*read_info, read_request_map);
     const auto patch_maps = getActualPatchReadRequestMaps(*read_info, map);
+    read_info = getActualInfo(read_info);
 
     if (!previous_task)
     {
         task_readers = MergeTreeReadTask::createReaders(read_info, extras, ranges, patches_ranges, map, patch_maps);
     }
-    else if (get_part_name(previous_task->getInfo()) != get_part_name(*read_info))
+    else if (get_part_name(previous_task->getInfo()) != get_part_name(*read_info)
+        || previous_task->getInfo().part_prewhere != read_info->part_prewhere)
     {
         extras.value_size_map = previous_task->getMainReader().getAvgValueSizeHints();
         task_readers = MergeTreeReadTask::createReaders(read_info, extras, ranges, patches_ranges, map, patch_maps);
@@ -872,6 +1025,57 @@ MergeTreeReadTaskPtr MergeTreeReadPoolBase::createTask(
     /// Patches are coordinator-only; the concrete part is present whenever patch_parts is non-empty.
     auto patches_ranges = ranges_in_patch_parts.getRanges(read_info->data_part_info->getDataPart(), read_info->patch_parts, ranges);
     return createTask(std::move(read_info), std::move(ranges), std::move(patches_ranges), previous_task, updater, read_request_map);
+}
+
+MergeTreeReadTaskInfoPtr MergeTreeReadPoolBase::getActualInfo(const MergeTreeReadTaskInfoPtr & read_info) const
+{
+    if (index_read_tasks.empty())
+        return read_info;
+
+    std::lock_guard lock(text_index_predicates_mutex);
+    auto it = infos_with_text_index_predicates.find(read_info->part_index_in_pool);
+    return it == infos_with_text_index_predicates.end() ? read_info : it->second;
+}
+
+void MergeTreeReadPoolBase::computeTextIndexColumnsInTask(MergeTreeReadTask & task, const NameSet & columns)
+{
+    const auto & task_info = task.getInfo();
+    const size_t part_index = task_info.part_index_in_pool;
+    const auto & part_with_ranges = parts_ranges.at(part_index);
+
+    /// Another task of the part may have been here before.
+    auto new_info = getActualInfo(per_part_infos.at(part_index));
+
+    auto all_columns = columns;
+    for (const auto & part_prewhere : {task_info.part_prewhere, new_info->part_prewhere})
+        if (part_prewhere)
+            all_columns.insert(part_prewhere->computed_text_index_columns.begin(), part_prewhere->computed_text_index_columns.end());
+
+    auto part_prewhere = getPartPrewhereWithTextIndexPredicates(all_columns);
+    if (new_info->part_prewhere != part_prewhere)
+    {
+        const auto & settings = getContext()->getSettingsRef();
+        auto info = std::make_shared<MergeTreeReadTaskInfo>(
+            buildReadTaskInfo(part_with_ranges, settings, task_info.alter_conversions, part_prewhere));
+        info->part_index_in_pool = part_index;
+
+        std::lock_guard lock(text_index_predicates_mutex);
+        auto & actual_info = infos_with_text_index_predicates[part_index];
+        if (!actual_info || actual_info->part_prewhere != part_prewhere)
+        {
+            actual_info = std::move(info);
+            reportTextIndexPredicates(*task_info.data_part_info, columns);
+
+            const size_t old_estimate = estimateColumnsCacheWriteBytes(part_with_ranges, task_info, settings);
+            const size_t new_estimate = estimateColumnsCacheWriteBytes(part_with_ranges, *actual_info, settings);
+            if (new_estimate > old_estimate)
+                chargeColumnsCacheWriteEstimate(
+                    new_estimate - old_estimate, settings[Setting::columns_cache_max_estimated_bytes_to_write_to_cache]);
+        }
+        new_info = actual_info;
+    }
+
+    task.changeInfo(std::move(new_info), getExtras());
 }
 
 MergeTreeReadTask::Extras MergeTreeReadPoolBase::getExtras() const

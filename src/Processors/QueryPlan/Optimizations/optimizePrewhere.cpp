@@ -25,7 +25,9 @@
 #include <Processors/QueryPlan/SourceStepWithFilter.h>
 #include <Storages/MergeTree/IMergeTreeDataPart.h>
 #include <Storages/MergeTree/MergeTreeWhereOptimizer.h>
+#include <Storages/MergeTree/PartPrewhere.h>
 #include <Storages/MergeTree/RPNBuilder.h>
+#include <Storages/MergeTree/TextIndexFallback.h>
 #include <Storages/Statistics/ConditionSelectivityEstimator.h>
 #include <Storages/StorageDummy.h>
 #include <Storages/StorageMerge.h>
@@ -118,6 +120,27 @@ static NameSet getColumnsUsedByEstimate(const StorageMetadataPtr & metadata, con
         columns.insert(element.not_null_check_columns.begin(), element.not_null_check_columns.end());
     }
     return columns;
+}
+
+/// A copy of `filter_dag` where the virtual columns of text indexes are computed by the predicates which they replaced,
+/// and `queried_columns` for it. Returns nullopt if `filter_dag` does not use such columns.
+static std::optional<ActionsDAG> replaceTextIndexColumnsInFilter(
+    const ActionsDAG & filter_dag, const IndexReadTasks & index_read_tasks, Names & queried_columns)
+{
+    const auto predicates = getTextIndexPredicates(index_read_tasks);
+    if (std::ranges::none_of(filter_dag.getInputs(), [&](const auto * input) { return predicates.contains(input->result_name); }))
+        return {};
+
+    auto result = filter_dag.clone();
+    std::erase_if(queried_columns, [&](const String & name) { return predicates.contains(name); });
+    for (const auto & [name, predicate] : predicates)
+    {
+        replaceInput(result, name, *predicate);
+        for (const auto & column : predicate->getRequiredColumnsNames())
+            if (!std::ranges::contains(queried_columns, column))
+                queried_columns.push_back(column);
+    }
+    return result;
 }
 
 static void removeFromOutput(ActionsDAG & dag, const std::string & name)
@@ -474,23 +497,25 @@ bool optimizePrewhere(
         return description && !description->statistics.empty();
     };
 
-    Names statistics_columns;
-    if (has_multiple_conditions && read_from_merge_tree_step && settings[Setting::use_statistics]
-        && settings[Setting::allow_reorder_prewhere_conditions] && read_from_merge_tree_step->getStorageMetadata()->hasStatistics())
+    auto get_statistics_columns = [&](const ActionsDAG::Node & filter_node, const Names & filter_queried_columns)
     {
-        const auto columns = getColumnsUsedByEstimate(storage_snapshot->metadata, filter_root_node, context);
+        Names columns;
         /// Only a read column or the parent of a read NULL map: an expression named like a column is not that column.
-        const NameSet read_columns(queried_columns.begin(), queried_columns.end());
-        for (const auto & column : columns)
+        const NameSet read_columns(filter_queried_columns.begin(), filter_queried_columns.end());
+        for (const auto & column : getColumnsUsedByEstimate(storage_snapshot->metadata, filter_node, context))
             if (read_columns.contains(column) || read_columns.contains(column + ".null"))
-                statistics_columns.push_back(column);
+                columns.push_back(column);
 
         /// The estimator exists only with statistics, and its default estimates order the conditions that read none.
         /// So if the parts have no statistics of these columns, the statistics of the read columns are requested:
         /// here if none of them declares statistics, below if the parts have none of them.
-        if (std::ranges::none_of(statistics_columns, declares_statistics))
-            statistics_columns = queried_columns;
-    }
+        return std::ranges::none_of(columns, declares_statistics) ? filter_queried_columns : columns;
+    };
+
+    Names statistics_columns;
+    if (has_multiple_conditions && read_from_merge_tree_step && settings[Setting::use_statistics]
+        && settings[Setting::allow_reorder_prewhere_conditions] && read_from_merge_tree_step->getStorageMetadata()->hasStatistics())
+        statistics_columns = get_statistics_columns(filter_root_node, queried_columns);
 
     /// A read analyzed by indexes sizes the conditions over the parts left. A read of the probe plan of automatic parallel
     /// replicas has no index analysis of its own: sized over whole parts, its conditions could come out unlike those of
@@ -609,18 +634,59 @@ bool optimizePrewhere(
             top_k_filter_column = column;
     }
 
-    auto optimize_result = where_optimizer.optimize(filter_step->getExpression(),
-        filter_step->getFilterColumnName(),
-        source_step_with_filter->getContext(),
-        is_final,
-        columns_read_before_filter,
-        top_k_filter_column,
-        existing_prewhere_info ? &existing_prewhere_info->prewhere_actions : nullptr);
+    auto run_optimizer = [&](MergeTreeWhereOptimizer & optimizer, const ActionsDAG & filter_dag)
+    {
+        return optimizer.optimize(filter_dag,
+            filter_step->getFilterColumnName(),
+            source_step_with_filter->getContext(),
+            is_final,
+            columns_read_before_filter,
+            top_k_filter_column,
+            existing_prewhere_info ? &existing_prewhere_info->prewhere_actions : nullptr);
+    };
+
+    auto optimize_result = run_optimizer(where_optimizer, filter_step->getExpression());
 
     if (optimize_result.prewhere_nodes.empty())
         return false;
 
     PrewhereInfoPtr prewhere_info = std::make_shared<PrewhereInfo>();
+
+    /// Order the conditions once more for the parts where the virtual columns of text indexes are computed by their predicates.
+    if (use_pruned_parts && optimize_result.prewhere_nodes.size() > 1 && settings[Setting::allow_reorder_prewhere_conditions])
+    {
+        Names columns = queried_columns;
+        if (auto filter_dag = replaceTextIndexColumnsInFilter(filter_step->getExpression(), read_from_merge_tree_step->getIndexReadTasks(), columns))
+        {
+            UnorderedMapWithMemoryTracking<std::string, UInt64> sizes;
+            for (const auto & [name, size] : read_from_merge_tree_step->getColumnSizesForPrewhere(columns, prewhere_parts.parts))
+                sizes[name] = size.data_compressed;
+
+            ConditionSelectivityEstimatorPtr estimator;
+            if (!statistics_columns.empty() && prewhere_parts.use_statistics)
+                estimator = read_from_merge_tree_step->getConditionSelectivityEstimator(
+                    get_statistics_columns(filter_dag->findInOutputs(filter_step->getFilterColumnName()), columns), prewhere_parts.parts);
+
+            MergeTreeWhereOptimizer optimizer{
+                std::move(sizes),
+                storage_snapshot,
+                std::move(estimator),
+                columns,
+                storage.supportedPrewhereColumns(),
+                storage.supportedPrewhereColumnsIncludeSubcolumns(),
+                getLogger("QueryPlanOptimizePrewhere")};
+
+            auto & ranks = prewhere_info->condition_ranks_without_text_index;
+            for (const auto * condition : run_optimizer(optimizer, *filter_dag).prewhere_nodes_list)
+                ranks.emplace(condition->result_name, ranks.size() + 1);
+
+            /// The conditions that would stay in WHERE are the last ones.
+            const size_t last_rank = ranks.size() + 1;
+            for (const auto * condition : optimize_result.prewhere_nodes_list)
+                ranks.emplace(condition->result_name, last_rank);
+        }
+    }
+
     bool fully_moved_to_prewhere = optimize_result.fully_moved_to_prewhere;
     ActionsDAG remaining_expr;
     if (is_final)

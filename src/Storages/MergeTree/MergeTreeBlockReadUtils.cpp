@@ -66,7 +66,9 @@ bool canReadTextIndexVirtualColumnInPart(
     if (it == index_read_tasks.end())
         return false;
 
-    return canReadTextIndexInPart(*it->second.index.index, data_part_info_for_reader);
+    /// A column can be removed from the read task of the index to compute it by its default expression in this part.
+    return std::ranges::contains(it->second.columns, virtual_column_name, &IndexReadTask::Column::name)
+        && canReadTextIndexInPart(*it->second.index.index, data_part_info_for_reader);
 }
 
 /// Columns absent in part may depend on other absent columns so we are
