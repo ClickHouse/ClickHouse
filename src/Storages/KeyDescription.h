@@ -115,6 +115,16 @@ struct KeyDescription
     /// Substitute modulo with moduloLegacy. Used in KeyCondition to allow proper comparison with keys.
     static bool moduloToModuloLegacyRecursive(ASTPtr node_expr);
 
+    /// The number of leading key columns that are the same in both keys: the same expression with the same direction.
+    /// Rows sorted by `lhs` are also sorted by the first `getCommonPrefixSize(lhs, rhs)` columns of `rhs`.
+    static size_t getCommonPrefixSize(const KeyDescription & lhs, const KeyDescription & rhs);
+
+    /// True if rows sorted by `key` are also sorted by `other`, i.e. `other` is a prefix of `key`.
+    static bool isSortedBy(const KeyDescription & key, const KeyDescription & other)
+    {
+        return getCommonPrefixSize(key, other) == other.column_names.size();
+    }
+
     /// Parse description from string
     static KeyDescription parse(
         const String & str,

@@ -1,0 +1,22 @@
+-- MODIFY PRIMARY KEY with the columns that the primary key already has makes it explicitly defined
+CREATE TABLE default.t_modify_pk_r1\n(\n    `a` UInt64,\n    `b` UInt64,\n    `c` UInt64\n)\nENGINE = ReplicatedMergeTree(\'/clickhouse/tables/default/t_modify_pk\', \'r1\')\nPRIMARY KEY (a, b)\nORDER BY (a, b)\nSETTINGS merge_parts_with_previous_sorting_key = 0, index_granularity = 8192
+CREATE TABLE default.t_modify_pk_r2\n(\n    `a` UInt64,\n    `b` UInt64,\n    `c` UInt64\n)\nENGINE = ReplicatedMergeTree(\'/clickhouse/tables/default/t_modify_pk\', \'r2\')\nPRIMARY KEY (a, b)\nORDER BY (a, b)\nSETTINGS merge_parts_with_previous_sorting_key = 0, index_granularity = 8192
+all_0_0_0	0
+1
+CREATE TABLE default.t_modify_pk_r1\n(\n    `a` UInt64,\n    `b` UInt64,\n    `c` UInt64\n)\nENGINE = ReplicatedMergeTree(\'/clickhouse/tables/default/t_modify_pk\', \'r1\')\nPRIMARY KEY (a, b)\nORDER BY (a, b, c)\nPREVIOUS PRIMARY KEY (a, b) ORDER BY (a, b)\nSETTINGS merge_parts_with_previous_sorting_key = 0, index_granularity = 8192
+CREATE TABLE default.t_modify_pk_r2\n(\n    `a` UInt64,\n    `b` UInt64,\n    `c` UInt64\n)\nENGINE = ReplicatedMergeTree(\'/clickhouse/tables/default/t_modify_pk\', \'r2\')\nPRIMARY KEY (a, b)\nORDER BY (a, b, c)\nPREVIOUS PRIMARY KEY (a, b) ORDER BY (a, b)\nSETTINGS merge_parts_with_previous_sorting_key = 0, index_granularity = 8192
+100	4950
+-- a primary key that was defined explicitly becomes the same as the sorting key
+CREATE TABLE default.t_modify_pk_empty_r1\n(\n    `a` UInt64,\n    `b` UInt64,\n    `c` UInt64\n)\nENGINE = ReplicatedMergeTree(\'/clickhouse/tables/default/t_modify_pk_empty\', \'r1\')\nORDER BY tuple()\nPREVIOUS PRIMARY KEY a ORDER BY (a, b)\nSETTINGS merge_parts_with_previous_sorting_key = 0, index_granularity = 8192
+CREATE TABLE default.t_modify_pk_empty_r2\n(\n    `a` UInt64,\n    `b` UInt64,\n    `c` UInt64\n)\nENGINE = ReplicatedMergeTree(\'/clickhouse/tables/default/t_modify_pk_empty\', \'r2\')\nORDER BY tuple()\nPREVIOUS PRIMARY KEY a ORDER BY (a, b)\nSETTINGS merge_parts_with_previous_sorting_key = 0, index_granularity = 8192
+CREATE TABLE default.t_modify_pk_empty_r2\n(\n    `a` UInt64,\n    `b` UInt64,\n    `c` UInt64\n)\nENGINE = ReplicatedMergeTree(\'/clickhouse/tables/default/t_modify_pk_empty\', \'r2\')\nORDER BY tuple()\nPREVIOUS PRIMARY KEY a ORDER BY (a, b)\nSETTINGS merge_parts_with_previous_sorting_key = 0, index_granularity = 8192
+all_0_0_0	0
+all_2_2_0	1
+100	4950
+100	4950
+CREATE TABLE default.t_modify_pk_empty_r1\n(\n    `a` UInt64,\n    `b` UInt64,\n    `c` UInt64\n)\nENGINE = ReplicatedMergeTree(\'/clickhouse/tables/default/t_modify_pk_empty\', \'r1\')\nPRIMARY KEY c\nORDER BY (c, b)\nPREVIOUS PRIMARY KEY a ORDER BY (a, b)\nPREVIOUS ORDER BY tuple()\nSETTINGS merge_parts_with_previous_sorting_key = 0, index_granularity = 8192
+1
+-- a replica that has not applied the change of the sorting key does not accept mutations
+102	10
+101	20
+0

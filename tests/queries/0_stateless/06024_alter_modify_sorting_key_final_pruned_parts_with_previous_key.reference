@@ -1,0 +1,16 @@
+-- the parts
+0	0	1
+1	1	1
+-- lazy FINAL: only the partition with the current sorting key is read
+1
+2	201
+-- lazy FINAL: the partition with the previous sorting key is read
+0
+3	301
+-- skip indexes with FINAL in the exact mode: only the partition with the current sorting key is read
+1
+2
+-- skip indexes with FINAL in the exact mode: the partition with the previous sorting key is read
+0
+0	1
+1	1

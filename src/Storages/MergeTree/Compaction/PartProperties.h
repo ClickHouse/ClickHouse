@@ -29,6 +29,12 @@ struct PartProperties
     const bool all_ttl_calculated_if_any = false;
     const bool is_in_volume_where_merges_avoid = false;
 
+    /// Version of the sorting key that the part was written with, see `IMergeTreeDataPart::getSortingKeyVersion`.
+    /// A part with a version lower than the one of the table is merged alone to get the current sorting key
+    /// (see `MergeSelectorApplier`), so whatever builds the properties of the parts of a table that can have
+    /// such versions (see `MergeTreeData::supportsSortingKeyVersions`) has to fill it.
+    const UInt32 sorting_key_version = 0;
+
     /// Size of data part in bytes.
     const size_t size = 0;
 

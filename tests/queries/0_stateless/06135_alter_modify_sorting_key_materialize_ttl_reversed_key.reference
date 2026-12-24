@@ -1,0 +1,8 @@
+after MATERIALIZE TTL
+25
+10
+20
+25
+after merge
+25
+2

@@ -1,0 +1,43 @@
+-- before the merge
+5000	0
+5000	0
+5000	1
+15000	112492500	7424172	543075395203949390
+0	1573	11781489
+1	1536	11469741
+2	1490	11168469
+77	806
+377	72
+677	818
+15
+-- the parts with the previous and with the current sorting key are merged together
+15000	1
+15000	112492500	7424172	543075395203949390
+1
+0	1573	11781489
+1	1536	11469741
+2	1490	11168469
+77	806
+377	72
+677	818
+15
+-- the parts with the current sorting key are merged as usual
+20000	1
+1
+15000	Horizontal
+20000	Vertical
+-- a single part of a partition is merged to get the current sorting key
+2000	1	0
+2000	2	1
+2000	2	1
+1
+-- the rows are collapsed by the current sorting key
+111000
+20	111000
+20	111000
+0	6100
+1	6100
+2	6100
+19	5000
+18	5000
+17	5000

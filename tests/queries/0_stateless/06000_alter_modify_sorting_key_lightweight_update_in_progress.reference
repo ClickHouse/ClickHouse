@@ -1,0 +1,62 @@
+-- MergeTree: the keys are not changed while a lightweight update has a block number and no patch part
+a lightweight update is in progress. Try again later. (CANNOT_ASSIGN_ALTER)
+-- then its patch part has to be applied
+there are 1 unapplied patch parts
+b
+1	30	1
+2	20	1
+3	10	1
+-- MergeTree: a lightweight update is refused if the keys were changed before it has got a block number
+the update is refused
+b
+1	30	0
+2	20	0
+3	10	0
+0
+-- MergeTree: a change of the sorting key without a new version of the keys does not refuse the update
+a, c
+1	30	0	1
+2	20	0	1
+3	10	0	1
+-- MergeTree: a lightweight update does not get a block number while the keys are being changed
+the sorting key of the table is being changed. Try again later. (CANNOT_ASSIGN_ALTER)
+b
+1	30	0
+2	20	0
+3	10	0
+0
+-- ReplicatedMergeTree: the keys are not changed on a replica while a lightweight update is in progress on another one
+a lightweight update is in progress. Try again later. (CANNOT_ASSIGN_ALTER)
+-- nor until the replica has got the patch part of that update
+this replica has not got the patch part
+-- then its patch part has to be applied
+there are 1 unapplied patch parts
+-- ReplicatedMergeTree: a lightweight update that starts while the keys are being changed waits and is refused
+the update is refused
+t_modify_key_lwu_wait_r1	b
+t_modify_key_lwu_wait_r2	b
+1	30	0
+2	20	0
+3	10	0
+0
+-- the same without update_sequential_consistency
+the update is refused
+t_modify_key_lwu_nowait_r1	b
+t_modify_key_lwu_nowait_r2	b
+1	30	0
+2	20	0
+3	10	0
+0
+-- ReplicatedMergeTree: a replica refuses a lightweight update until it has applied the change of the keys
+t_modify_key_lwu_r1	a
+t_modify_key_lwu_r2	b
+this replica has not applied the change yet
+t_modify_key_lwu_r1	b
+t_modify_key_lwu_r2	b
+NOT_IMPLEMENTED
+1	30	1
+2	20	1
+3	10	1
+1	30	1
+2	20	1
+3	10	1

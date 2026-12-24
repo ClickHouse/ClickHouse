@@ -2360,6 +2360,11 @@ static bool splitReadInOrderIntoLayers(size_t prefix, ReadFromMergeTree & readin
     if (prefix == 0 || reading.isQueryWithFinal() || reading.isParallelReadingFromReplicas() || reading.getNumStreams() <= 1)
         return false;
 
+    /// The layers are ranges of the primary key, and the parts written with a previous sorting key of the table
+    /// cannot be compared with the others by their primary index. Only the parts that the query reads count.
+    if (reading.hasPartsToReadWithPreviousSortingKey())
+        return false;
+
     const auto & metadata = reading.getStorageMetadata();
     const auto & primary_key = metadata->getPrimaryKey();
     if (prefix > primary_key.column_names.size())
@@ -2690,7 +2695,12 @@ static bool readsConsecutiveRangesOfOnePart(const ReadFromMergeTree & reading)
 
     /// It does not hold for several parts: the index has only the first row of a granule, which does not bound the rows of another part.
     const auto analysis = reading.getOrCreateAnalyzedResult();
-    return analysis->split_parts.layers.empty() && analysis->parts_with_ranges.size() == 1;
+    if (!analysis->split_parts.layers.empty() || analysis->parts_with_ranges.size() != 1)
+        return false;
+
+    /// The ranges of a part that is not sorted by the sorting key (it was written before `ALTER TABLE ... MODIFY ORDER BY`)
+    /// are sorted separately in `ReadFromMergeTree::readInOrder`, so they are not in the order of each other.
+    return analysis->parts_with_ranges.front().data_part->isSortedBySortingKeyOf(reading.getStorageMetadata());
 }
 
 bool givesConsecutiveRangesOfOnePart(const QueryPlan::Node & node)

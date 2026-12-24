@@ -30,13 +30,18 @@ public:
     const bool aggressive = false;
     const IMergeSelector::RangeFilter range_filter = nullptr;
     const StorageID storage_id;
+    /// If nothing else is chosen, a part with a previous sorting key can be merged alone to get the current one
+    /// (see `StorageInMemoryMetadata::previous_sorting_keys`). A storage does not allow it while it has mutations to do:
+    /// there is always such a merge to choose until all these parts are rewritten, and merges are chosen before mutations.
+    const bool merge_parts_with_previous_sorting_key_allowed = true;
 
     MergeSelectorApplier(
         std::vector<MergeConstraint> && merge_constraints_,
         bool merge_with_ttl_allowed_,
         bool aggressive_,
         IMergeSelector::RangeFilter range_filter_,
-        StorageID storage_id_);
+        StorageID storage_id_,
+        bool merge_parts_with_previous_sorting_key_allowed_ = true);
 
     MergeSelectorChoices chooseMergesFrom(
         const PartsRanges & ranges,

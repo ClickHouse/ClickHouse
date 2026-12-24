@@ -1,0 +1,9 @@
+ALTER is refused, or its mutation does not cover the part with the previous sorting key
+t_modify_key_alter_delay_r1	0
+t_modify_key_alter_delay_r2	0
+1	20	0
+2	10	0
+10	100	1
+1	20	0
+2	10	0
+10	100	1
