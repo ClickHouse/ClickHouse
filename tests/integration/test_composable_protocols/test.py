@@ -2,6 +2,8 @@ import http.client
 import os
 import socket
 import ssl
+import subprocess
+import sys
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -10,7 +12,7 @@ import warnings
 
 import pytest
 
-from helpers.client import Client
+from helpers.client import Client, CommandRequest
 from helpers.cluster import ClickHouseCluster
 from helpers.proxy1 import Proxy1
 from helpers.test_tools import assert_eq_with_retry
@@ -19,6 +21,29 @@ SCRIPT_DIR = os.path.dirname(os.path.realpath(__file__))
 
 ALLOWED_TLS13_SUITE = "TLS_AES_256_GCM_SHA384"
 EXCLUDED_TLS13_SUITE = "TLS_CHACHA20_POLY1305_SHA256"
+
+# Runs without the runner's OpenSSL configuration, whose FIPS provider cannot do TLSv1 and TLSv1.1.
+SECLEVEL0_CLIENT = r"""
+import socket, ssl, sys, warnings
+warnings.filterwarnings("ignore", category=DeprecationWarning)
+host, port, version = sys.argv[1], int(sys.argv[2]), getattr(ssl.TLSVersion, sys.argv[3])
+context = ssl.create_default_context()
+context.check_hostname = False
+context.verify_mode = ssl.CERT_NONE
+context.set_ciphers("DEFAULT@SECLEVEL=0")
+context.minimum_version = version
+context.maximum_version = version
+try:
+    with socket.create_connection((host, port), timeout=30) as connection:
+        with context.wrap_socket(connection) as tls:
+            tls.sendall(b"GET /?query=SELECT%201 HTTP/1.0\r\nHost: localhost\r\n\r\n")
+            response = b""
+            while chunk := tls.recv(65536):
+                response += chunk
+    print(response.split(b"\r\n\r\n", 1)[1].decode(), end="")
+except Exception as e:
+    print(e, end="")
+"""
 
 cluster = ClickHouseCluster(__file__)
 server = cluster.add_instance(
@@ -65,6 +90,43 @@ def execute_query_https_unsupported(host, port, query, version=None):
     return False
 
 
+def query_https_at_seclevel0(port, version):
+    """Run `SELECT 1` with the client's OpenSSL security level lowered to 0; return the response or the error."""
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            "-c",
+            SECLEVEL0_CLIENT,
+            server.ip_address,
+            str(port),
+            version,
+        ],
+        env=dict(os.environ, OPENSSL_CONF="/dev/null"),
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert result.returncode == 0, result.stderr
+    return result.stdout
+
+
+def query_native_tls_at_seclevel0(port, config):
+    """Run `SELECT 1` with `clickhouse-client` and a client config from `configs/`; return the result or the error."""
+    client = Client(
+        server.ip_address,
+        port,
+        command=cluster.client_bin_path,
+        secure=True,
+        config=f"{SCRIPT_DIR}/configs/{config}",
+    )
+    # Without the runner's OpenSSL configuration, as `SECLEVEL0_CLIENT`.
+    stdout, stderr = CommandRequest(
+        client.command, stdin="SELECT 1", timeout=60, env={"OPENSSL_CONF": "/dev/null"}
+    ).get_answer_and_error()
+    return stdout or stderr
+
+
 def execute_query_http(host, port, query, headers=None):
     url = f"http://{host}:{port}/?query={urllib.parse.quote(query)}"
 
@@ -103,6 +165,42 @@ def offer_single_tls13_suite(port, suite):
         ]
     )
     return f"Ciphersuite: {suite}" in result
+
+
+def resume_tls_session(port, version, second_port=None):
+    """Run `SELECT 1` over two TLS connections, to `port` and then to `second_port` (default: `port`),
+    the second offering the session of the first.
+
+    Returns whether each connection resumed a session, and the two results.
+    """
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.check_hostname = False
+    context.verify_mode = ssl.CERT_NONE
+    context.minimum_version = version
+    context.maximum_version = version
+
+    def request(port, session):
+        with socket.create_connection(
+            (server.ip_address, port), timeout=30
+        ) as connection:
+            with context.wrap_socket(connection, session=session) as tls:
+                # HTTP/1.0: the server closes the connection after the response, which ends the loop below.
+                tls.sendall(
+                    b"GET /?query=SELECT%201 HTTP/1.0\r\nHost: localhost\r\n\r\n"
+                )
+                response = b""
+                while chunk := tls.recv(65536):
+                    response += chunk
+                # Taken after the response: a TLS 1.3 server sends the session ticket after the handshake.
+                return (
+                    tls.session,
+                    tls.session_reused,
+                    response.split(b"\r\n\r\n", 1)[1],
+                )
+
+    session, first_reused, first = request(port, None)
+    _, second_reused, second = request(second_port or port, session)
+    return first_reused, first, second_reused, second
 
 
 def test_connections():
@@ -197,6 +295,102 @@ def test_tls13_cipher_suites_per_endpoint():
     assert offer_single_tls13_suite(8445, EXCLUDED_TLS13_SUITE)
     assert offer_single_tls13_suite(8446, ALLOWED_TLS13_SUITE)
     assert not offer_single_tls13_suite(8446, EXCLUDED_TLS13_SUITE)
+
+
+def test_minimum_tls_version():
+    # 8448-8452, 9442 and 9443 lower the OpenSSL security level to 0, which alone allows TLSv1 and TLSv1.1.
+    # The client offers TLSv1.1 and the endpoint that requires only TLSv1.1 accepts it.
+    result = query_https_at_seclevel0(8449, "TLSv1_1")
+    assert result == "1\n", result
+
+    # The server's alert, not a refusal by the client itself (`NO_PROTOCOLS_AVAILABLE`).
+    for version in ("TLSv1", "TLSv1_1"):
+        result = query_https_at_seclevel0(8448, version)
+        assert "TLSV1_ALERT_PROTOCOL_VERSION" in result, result
+    for version in ("TLSv1_2", "TLSv1_3"):
+        result = query_https_at_seclevel0(8448, version)
+        assert result == "1\n", result
+
+    # `requireTLSv1_1` and `requireTLSv1` set a minimum: newer versions still connect.
+    result = query_https_at_seclevel0(8450, "TLSv1")
+    assert "TLSV1_ALERT_PROTOCOL_VERSION" in result, result
+    for version in ("TLSv1_1", "TLSv1_2", "TLSv1_3"):
+        result = query_https_at_seclevel0(8450, version)
+        assert result == "1\n", result
+    for version in ("TLSv1", "TLSv1_1", "TLSv1_2", "TLSv1_3"):
+        result = query_https_at_seclevel0(8451, version)
+        assert result == "1\n", result
+    # `requireTLSv1_2` sets the default minimum.
+    for version in ("TLSv1", "TLSv1_1"):
+        result = query_https_at_seclevel0(8452, version)
+        assert "TLSV1_ALERT_PROTOCOL_VERSION" in result, result
+    for version in ("TLSv1_2", "TLSv1_3"):
+        result = query_https_at_seclevel0(8452, version)
+        assert result == "1\n", result
+
+    # The server's default client context, also at security level 0.
+    error = server.query_and_get_error(
+        "SELECT * FROM url('https://127.0.0.1:8449/?query=SELECT%201', RawBLOB) "
+        "SETTINGS http_max_tries = 1"
+    )
+    assert "alert protocol version" in error, error
+
+    # The client's `requireTLSv1_x` set a minimum, not an exact version; 9440 accepts only TLSv1.2.
+    result = query_native_tls_at_seclevel0(9443, "client_tls1_1.xml")
+    assert result == "1\n", result
+    result = query_native_tls_at_seclevel0(9442, "client_tls1_1.xml")
+    assert "alert protocol version" in result, result
+    result = query_native_tls_at_seclevel0(9442, "client_tls1.xml")
+    assert result == "1\n", result
+    for config in ("client_tls1.xml", "client_tls1_1.xml", "client_tls1_2.xml"):
+        result = query_native_tls_at_seclevel0(9440, config)
+        assert result == "1\n", (config, result)
+    result = query_native_tls_at_seclevel0(9443, "client_tls1_2.xml")
+    assert "alert protocol version" in result, result
+
+    # Every client minimum also allows TLSv1.3: 9444 and 8446 accept only TLSv1.3.
+    for config in ("client_tls1.xml", "client_tls1_1.xml", "client_tls1_2.xml"):
+        result = query_native_tls_at_seclevel0(9444, config)
+        assert result == "1\n", (config, result)
+    result = server.query(
+        "SELECT * FROM url('https://127.0.0.1:8446/?query=SELECT%201', TSV, 'x UInt8') "
+        "SETTINGS http_max_tries = 1"
+    )
+    assert result == "1\n", result
+
+
+@pytest.mark.parametrize(
+    "port, version",
+    [
+        # The default server context.
+        (8443, ssl.TLSVersion.TLSv1_2),
+        # An endpoint with its own certificate that requests the client certificate (the default `verificationMode`,
+        # `relaxed`). https://github.com/ClickHouse/ClickHouse/issues/139519
+        (8445, ssl.TLSVersion.TLSv1_2),
+        (8445, ssl.TLSVersion.TLSv1_3),
+    ],
+)
+def test_tls_session_resumption(port, version):
+    assert resume_tls_session(port, version) == (False, b"1\n", True, b"1\n")
+
+
+@pytest.mark.parametrize(
+    "port, second_port",
+    [
+        # From the default server context to an endpoint with its own certificate, and back.
+        (8443, 8445),
+        (8445, 8443),
+        # Between two endpoints with their own certificates.
+        (8445, 8447),
+    ],
+)
+def test_tls_session_not_resumed_on_another_endpoint(port, second_port):
+    assert resume_tls_session(port, ssl.TLSVersion.TLSv1_2, second_port) == (
+        False,
+        b"1\n",
+        False,
+        b"1\n",
+    )
 
 
 # tests when using PROXYv1 with enabled auth_use_forwarded_address that forwarded address is used for authentication and query's source address

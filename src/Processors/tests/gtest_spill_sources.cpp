@@ -27,7 +27,7 @@ class SpillSourceTest : public testing::TestWithParam<std::tuple<SourceKind, IPr
 {
 protected:
     SharedHeader header = std::make_shared<const Block>(
-        Block{ColumnWithTypeAndName(std::make_shared<DataTypeUInt64>(), "key")});
+        Block{ColumnWithTypeAndName(DB::make_intrusive<DataTypeUInt64>(), "key")});
     InputPort completion{Block{}};
     DiskPtr disk;
     TemporaryDataOnDiskScopePtr tmp_data;
