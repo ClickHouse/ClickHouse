@@ -2,6 +2,7 @@
 
 # Writing through a target table function of a TimeSeries table needs INSERT on that table and on the target,
 # like `INSERT INTO` the TimeSeries table, and does not need SELECT.
+# The table is of version 12, the latest version with the TIME RANGES target (version 13 and later have no such target).
 
 CLICKHOUSE_CLIENT_SERVER_LOGS_LEVEL=none
 
@@ -15,7 +16,7 @@ db="${CLICKHOUSE_DATABASE}"
 ${CLICKHOUSE_CLIENT} --allow_experimental_time_series_table 1 -q "
     DROP USER IF EXISTS ${user};
     CREATE USER ${user};
-    CREATE TABLE ${db}.ts ENGINE = TimeSeries;
+    CREATE TABLE ${db}.ts ENGINE = TimeSeries SETTINGS version = 12;
     GRANT SELECT ON ${db}.ts TO ${user};
     GRANT CREATE TEMPORARY TABLE ON *.* TO ${user};
 "

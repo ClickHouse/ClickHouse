@@ -444,8 +444,9 @@ void StorageTimeSeries::createOrDropTagsDeduplicationCache()
     /// The cache is used only by supported versions. Every insert changes `min_time` and `max_time`, so the rows of the tags table
     /// can be deduplicated only if it doesn't store these columns (tables of earlier versions with `store_min_time_and_max_time` enabled store them).
     UInt64 version = settings[TimeSeriesSetting::version];
+    /// An external tags table can lose rows by its own TRUNCATE, TTL or DELETE, which the cache can't see.
     bool enabled = isTimeSeriesVersionSupported(version) && (version >= TimeSeriesVersion::MIN_WITH_DEDUPLICATION_CACHES)
-        && !settings.hasMinTimeAndMaxTimeInTagsTable() && max_size_bytes && expiration_seconds;
+        && !settings.hasMinTimeAndMaxTimeInTagsTable() && isInnerTable(ViewTarget::Tags) && max_size_bytes && expiration_seconds;
     if (!enabled)
     {
         tags_deduplication_cache = nullptr;
@@ -475,8 +476,9 @@ void StorageTimeSeries::createOrDropMetricFamiliesDeduplicationCache()
 
     /// The cache is used only by supported versions.
     UInt64 version = settings[TimeSeriesSetting::version];
+    /// An external metric families table can lose rows by its own TRUNCATE, TTL or DELETE, which the cache can't see.
     bool enabled = isTimeSeriesVersionSupported(version) && (version >= TimeSeriesVersion::MIN_WITH_DEDUPLICATION_CACHES)
-        && max_size_bytes && expiration_seconds;
+        && isInnerTable(ViewTarget::MetricFamilies) && max_size_bytes && expiration_seconds;
     if (!enabled)
     {
         metric_families_deduplication_cache = nullptr;

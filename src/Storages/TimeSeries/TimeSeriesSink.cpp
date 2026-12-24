@@ -12,7 +12,6 @@
 #include <Core/DecimalFunctions.h>
 #include <Core/Field.h>
 #include <Core/Settings.h>
-#include <Core/Settings.h>
 #include <Core/TimeSeries/TimeSeriesTimestampLimits.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeLowCardinality.h>
@@ -60,12 +59,8 @@ namespace DB
 
 namespace Setting
 {
-    extern const SettingsString insert_deduplication_token;
-}
-
-namespace Setting
-{
     extern const SettingsBool optimize_on_insert;
+    extern const SettingsString insert_deduplication_token;
 }
 
 namespace TimeSeriesSetting
@@ -1671,15 +1666,8 @@ void TimeSeriesSink::consumeTagsAndSamples(const Block & block)
     /// time series would be invisible to queries filtering time series by time.
     if (time_ranges_header.columns() && total_samples)
     {
-        /// The time range of a series covers its samples of both kinds.
-        std::vector<TimestampsArray> timestamps_arrays;
-        timestamps_arrays.push_back({ts_offsets, ts_timestamps});
-        if (histograms)
-            timestamps_arrays.push_back({*histograms->outer_offsets, histograms->timestamps});
-
         if (!time_ranges_pipeline)
             time_ranges_pipeline = createTargetPipeline(ViewTarget::TimeRanges, time_ranges_header);
-    if (time_ranges_pipeline && total_samples)
         time_ranges_pipeline->push(makeTimeRangesBlock(filter, *id_column, id_type, timestamps_arrays, timestamp_type, num_time_series));
         time_ranges_pipeline->executor->finish();
         time_ranges_pipeline.reset();
