@@ -126,6 +126,11 @@ protected:
         feeds_request_body_to_query = feeds_to_query;
     }
 
+    /// Names of the external tables uploaded by the parts of the current request, set by `getQuery`.
+    /// The temporary tables of the session are not included: a parameter like `<name>_decompress` is
+    /// the metadata of an external table only when this request uploads a table of that name.
+    NameSet request_external_table_names;
+
 private:
     [[nodiscard]] String getURIForLogging(const HTTPServerRequest & request) const;
 
