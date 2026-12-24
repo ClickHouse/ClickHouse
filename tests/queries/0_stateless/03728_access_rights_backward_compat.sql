@@ -21,3 +21,10 @@ GRANT POSTGRES ON *.* TO test_u_03728;
 SHOW GRANTS FOR test_u_03728;
 
 DROP USER IF EXISTS test_u_03728;
+
+-- Complementary READ and WRITE elements on the same source are merged into the backward-compatible form
+-- even when other privileges are interleaved between them, so that older replicas can parse the query.
+SELECT formatQuery('GRANT READ ON FILE, SELECT ON db.t, WRITE ON FILE TO x');
+SELECT formatQuery('GRANT WRITE ON S3, READ ON URL, READ ON S3 TO x');
+-- A unidirectional source grant stays precise.
+SELECT formatQuery('GRANT READ ON FILE, SELECT ON db.t TO x');

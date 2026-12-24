@@ -8,6 +8,7 @@
 #include <Interpreters/Context.h>
 #include <Parsers/IAST.h>
 #include <Common/re2.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <unordered_map>
 
 
@@ -467,50 +468,65 @@ String AccessRightsElements::toStringWithoutOptions() const { return toStringImp
 
 namespace
 {
-    /// The parser splits `GRANT READ, WRITE ON FILE` into two sibling elements
-    /// (one READ, one WRITE) on the same source. makeBackwardCompatible() only
-    /// collapses the combined READ|WRITE form, so unless these siblings are merged
-    /// first they are emitted as modern syntax (READ, WRITE ON FILE) instead of the
-    /// backward-compatible deprecated form (FILE ON *.*). Merge each adjacent
-    /// READ+WRITE pair (in either order) that is otherwise identical.
+    /// The parser splits `GRANT READ, WRITE ON FILE` into two elements (one `READ`, one `WRITE`) on the same source,
+    /// and the elements of a statement such as `GRANT READ ON FILE, SELECT ON db.t, WRITE ON FILE` are not even adjacent.
+    /// `makeBackwardCompatible` only collapses the combined `READ|WRITE` form, so unless these elements are merged first
+    /// they are emitted in the modern syntax (`READ, WRITE ON FILE`) instead of the backward-compatible deprecated form
+    /// (`FILE ON *.*`) that older replicas understand.
+    ///
+    /// For each unidirectional `READ` or `WRITE` element, find the complementary element with the same target later in
+    /// the list and merge it into the first one. The search stops at the first other element on the same source, so
+    /// that a grant is never moved across another grant or partial revoke of the same source.
     AccessRightsElements mergeReadWriteSiblings(const AccessRightsElements & elements)
     {
         static const AccessFlags read_flags = AccessFlags(AccessType::READ);
         static const AccessFlags write_flags = AccessFlags(AccessType::WRITE);
 
+        auto same_target = [](const AccessRightsElement & lhs, const AccessRightsElement & rhs)
+        {
+            return (lhs.parameter == rhs.parameter) && (lhs.database == rhs.database)
+                && (lhs.table == rhs.table) && (lhs.columns == rhs.columns)
+                && (lhs.filter == rhs.filter) && (lhs.wildcard == rhs.wildcard)
+                && (lhs.default_database == rhs.default_database)
+                && (lhs.grant_option == rhs.grant_option)
+                && (lhs.is_partial_revoke == rhs.is_partial_revoke);
+        };
+
         AccessRightsElements result;
         result.reserve(elements.size());
+        VectorWithMemoryTracking<UInt8> consumed(elements.size(), 0);
 
         for (size_t i = 0; i != elements.size(); ++i)
         {
-            if (i + 1 < elements.size())
+            if (consumed[i])
+                continue;
+
+            AccessRightsElement element = elements[i];
+            const bool is_read = element.access_flags == read_flags;
+            const bool is_write = element.access_flags == write_flags;
+
+            if ((is_read || is_write) && element.isGlobalWithParameter())
             {
-                const auto & cur = elements[i];
-                const auto & next = elements[i + 1];
-
-                const bool complementary_read_write =
-                    ((cur.access_flags == read_flags && next.access_flags == write_flags)
-                     || (cur.access_flags == write_flags && next.access_flags == read_flags));
-
-                const bool same_target =
-                    (cur.parameter == next.parameter) && (cur.database == next.database)
-                    && (cur.table == next.table) && (cur.columns == next.columns)
-                    && (cur.filter == next.filter) && (cur.wildcard == next.wildcard)
-                    && (cur.default_database == next.default_database)
-                    && (cur.grant_option == next.grant_option)
-                    && (cur.is_partial_revoke == next.is_partial_revoke);
-
-                if (complementary_read_write && same_target)
+                const AccessFlags & complementary_flags = is_read ? write_flags : read_flags;
+                for (size_t j = i + 1; j != elements.size(); ++j)
                 {
-                    AccessRightsElement merged = cur;
-                    merged.access_flags = read_flags | write_flags;
-                    result.push_back(std::move(merged));
-                    ++i;
-                    continue;
+                    if (consumed[j])
+                        continue;
+
+                    const auto & other = elements[j];
+                    if (!other.isGlobalWithParameter() || other.parameter != element.parameter)
+                        continue;
+
+                    if (other.access_flags == complementary_flags && same_target(element, other))
+                    {
+                        element.access_flags = read_flags | write_flags;
+                        consumed[j] = 1;
+                    }
+                    break;
                 }
             }
 
-            result.push_back(elements[i]);
+            result.push_back(std::move(element));
         }
 
         return result;
@@ -519,7 +535,11 @@ namespace
 
 void AccessRightsElements::formatElementsWithoutOptions(WriteBuffer & buffer, bool precise) const
 {
-    const AccessRightsElements merged = mergeReadWriteSiblings(*this);
+    /// Merging only serves the backward-compatible form; the precise form renders the elements as they are.
+    AccessRightsElements merged_storage;
+    if (!precise)
+        merged_storage = mergeReadWriteSiblings(*this);
+    const AccessRightsElements & merged = precise ? *this : merged_storage;
 
     bool no_output = true;
     /// Track which access flags have already been output within the current group
