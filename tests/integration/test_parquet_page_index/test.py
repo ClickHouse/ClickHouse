@@ -128,10 +128,12 @@ def test_parquet_metadata_shared_by_readers_of_a_file(start_cluster):
             f"CREATE TABLE {table} (id Int64, s String) ENGINE = IcebergLocal('{table_path}', 'Parquet') "
             "SETTINGS output_format_parquet_row_group_size = 1000"
         )
+        # The Parquet writer cuts each block into whole row groups, so a smaller block size gives fewer of them.
         insert_settings = {
             "allow_insert_into_iceberg": 1,
             "max_insert_threads": 1,
             "max_threads": 1,
+            "max_block_size": 100000,
         }
 
         def insert(offset):
