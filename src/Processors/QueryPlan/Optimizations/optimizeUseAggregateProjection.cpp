@@ -861,6 +861,11 @@ static AggregateProjectionCandidates getAggregateProjectionCandidates(
         return candidates;
     }
 
+    /// There are no steps with expressions between the aggregation and the read
+    /// (for example, an identity `ExpressionStep` was removed), use the identity DAG.
+    if (!dag.dag)
+        dag.dag = ActionsDAG(node.children.front()->step->getOutputHeader()->getColumnsWithTypeAndName());
+
     auto query_index = buildDAGIndex(*dag.dag);
 
     candidates.has_filter = dag.filter_node;
@@ -986,6 +991,11 @@ static AggregateProjectionCandidates getAggregateProjectionCandidates(
         rejectProjections(candidates.reject_reasons, agg_projections, {}, "the steps between the aggregation and the read cannot be rewritten onto a projection");
         return candidates;
     }
+
+    /// There are no steps with expressions between the aggregation and the read
+    /// (for example, an identity `ExpressionStep` was removed), use the identity DAG.
+    if (!dag.dag)
+        dag.dag = ActionsDAG(node.children.front()->step->getOutputHeader()->getColumnsWithTypeAndName());
 
     auto query_index = buildDAGIndex(*dag.dag);
     candidates.has_filter = dag.filter_node;

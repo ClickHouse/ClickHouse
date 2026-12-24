@@ -95,6 +95,10 @@ namespace
         for (auto & actions : actions_chain)
         {
             auto tmp_actions = buildActionsForPlanPath(actions);
+            /// No expressions between the steps (for example, an identity `ExpressionStep` was removed): the names are kept.
+            if (!tmp_actions)
+                continue;
+
             FindOriginalNodeForOutputName original_node_finder(*tmp_actions);
             for (const auto & column : current_columns)
             {

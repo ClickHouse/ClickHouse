@@ -1,4 +1,5 @@
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
+#include <Processors/QueryPlan/CommonSubplanStep.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Interpreters/ActionsDAG.h>
 #include <Common/typeid_cast.h>
@@ -54,6 +55,12 @@ size_t tryRemoveTrivialExpressions(QueryPlan::Node * parent_node, QueryPlan::Nod
         return 0;
 
     QueryPlan::Node * child_node = parent_node->children.front();
+
+    /// The child step is moved into the parent node. A `CommonSubplanStep` node is referenced
+    /// by pointer from `CommonSubplanReferenceStep`, so it must stay in its own node.
+    if (typeid_cast<const CommonSubplanStep *>(child_node->step.get()))
+        return 0;
+
     parent_node->step = std::move(child_node->step);
     parent_node->children.swap(child_node->children);
     return 1;
