@@ -427,6 +427,11 @@ ProjectionDescription ProjectionDescription::getProjectionFromAST(
     /// `WITH SETTINGS` is part of the table definition, so it is checked whenever that is
     if (isFreshDefinition(mode))
     {
+        /// The reader supplies the granule number, but the insert block used to build a projection has no such virtual column.
+        if (std::ranges::contains(result.required_columns, "_part_granule_offset") && !columns.has("_part_granule_offset"))
+            throw Exception(ErrorCodes::INCORRECT_QUERY,
+                "Projection '{}' cannot use the virtual column _part_granule_offset because it is unavailable during insertion", result.name);
+
         /// `arrayJoin` is the one function that changes the number of rows, while a projection part is
         /// written alongside the parent part row by row: `ProjectionDataSink` rejects a block with more
         /// rows than the parent with a `LOGICAL_ERROR`, so such a projection makes every insert fail.
