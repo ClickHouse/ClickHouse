@@ -104,6 +104,10 @@ public:
     /// `RENAME TABLE` neither moves the table to another znode nor is refused because of those macros.
     static void setMergeTreeEngine(ASTCreateQuery & create_query, ContextPtr context, bool replicated, const TableZnodeInfo * ordinary_znode_info);
 
+    /// The name of the engine that `setMergeTreeEngine` sets for a table of the engine `engine_name`.
+    /// For `replicated = false`, `engine_name` must start with `Replicated`.
+    static String getConvertedMergeTreeEngineName(const String & engine_name, bool replicated);
+
     /// Rejects a conversion to a replicated engine whose Keeper path would not be a safe one.
     /// Contacts nothing and mutates nothing, so a caller can run it before its own side effects.
     /// Returns the resolved path, split into the Keeper cluster name and the raw path inside it.
@@ -118,6 +122,13 @@ public:
     /// (the `convert_to_replicated` flag and `ATTACH TABLE ... AS REPLICATED`) have to refuse such a
     /// table before their side effects.
     static bool isTableReadonlyAsReplicated(const ASTCreateQuery & create_query, ContextPtr local_context);
+
+    /// The same for `leader_election`, which `StorageReplicatedMergeTree` refuses to attach with.
+    static bool hasLeaderElectionAsReplicated(const ASTCreateQuery & create_query, ContextPtr local_context);
+
+    /// Whether the table has `leader_election = 1` as it is (not replicated): from its stored definition, or, if that
+    /// does not set it, from the server's `merge_tree` defaults. Both conversion entrypoints refuse such a table too.
+    static bool hasLeaderElectionAsNotReplicated(const ASTCreateQuery & create_query, ContextPtr local_context);
 
 protected:
     /// Erase pending async load/startup task references for a table. Must hold `mutex`.
@@ -153,6 +164,8 @@ protected:
     std::atomic<size_t> total_tables_to_startup{0};
     std::atomic<size_t> tables_started{0};
     AtomicStopwatch startup_watch;
+
+    [[nodiscard]] bool loadsTablesLazily() const override;
 
     DatabaseMetadataDiskSettings database_metadata_disk_settings;
     DiskPtr metadata_disk_ptr;
