@@ -2392,6 +2392,7 @@ inline ALWAYS_INLINE UInt64 Aggregator::bucketTopKRank(AggregateDataPtr & mapped
             return getCountState(mapped + offsets_of_aggregate_states[params.bucket_top_k_rank_index]);
         case BucketTopKRank::FinalizedResult:
         case BucketTopKRank::Extremum:
+            chassert(scratch);
             return finalizeBucketTopKRank(mapped, *scratch, arena);
     }
 }
