@@ -124,6 +124,7 @@ namespace Setting
     extern const SettingsBool asterisk_include_materialized_columns;
     extern const SettingsBool asterisk_include_virtual_columns;
     extern const SettingsString count_distinct_implementation;
+    extern const SettingsDateTimeInputFormat date_time_input_format;
     extern const SettingsBool enable_global_with_statement;
     extern const SettingsBool enable_materialized_cte;
     extern const SettingsBool enable_scopes_for_with_statement;
@@ -6800,7 +6801,9 @@ void QueryAnalyzer::resolveTableFunction(QueryTreeNodePtr & table_function_node,
 
     table_function_node_typed.getArguments().getNodes() = std::move(result_table_function_arguments);
 
-    auto table_function_ast = table_function_node_typed.toAST();
+    auto table_function_ast = table_function_node_typed.toAST({
+        .date_time_input_format = scope_context->getSettingsRef()[Setting::date_time_input_format].value,
+    });
     table_function_ptr->parseArguments(table_function_ast, scope_context);
 
     uint64_t use_structure_from_insertion_table_in_table_functions

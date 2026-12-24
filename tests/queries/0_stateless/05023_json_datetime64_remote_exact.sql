@@ -158,3 +158,47 @@ SETTINGS date_time_input_format = 'basic';
 DROP TABLE buf_05023;
 DROP TABLE dist_05023;
 DROP TABLE dest_05023;
+
+-- Standalone expression conversions (`values(...)` table function arguments and `JOIN ... ON`) must
+-- also use the effective `date_time_input_format` of their scope.
+SELECT 'local, values, before 1970, basic';
+SELECT toUnixTimestamp64Milli(j.a)
+FROM values(
+    'j JSON(a DateTime64(3, \'UTC\'))',
+    CAST('{"a":"1969-12-31 23:59:58.000"}', 'JSON(a DateTime64(3, \'UTC\'))'))
+SETTINGS date_time_input_format = 'basic';
+
+SELECT 'local, nested values basic inside outer best_effort';
+SELECT toUnixTimestamp64Milli(j.a)
+FROM
+(
+    SELECT j
+    FROM values(
+        'j JSON(a DateTime64(3, \'UTC\'))',
+        CAST('{"a":"1969-12-31 23:59:58.000"}', 'JSON(a DateTime64(3, \'UTC\'))'))
+    SETTINGS date_time_input_format = 'basic'
+)
+SETTINGS date_time_input_format = 'best_effort';
+
+SELECT 'remote, join on, before 1970, basic';
+SELECT count()
+FROM remote('127.0.0.1', numbers(1)) AS l
+INNER JOIN numbers(1) AS r
+    ON l.number = r.number + toUnixTimestamp64Milli(materialize(CAST(
+        '{"a":"1969-12-31 23:59:58.000"}',
+        'JSON(a DateTime64(3, \'UTC\'))')).a) + 2000
+SETTINGS date_time_input_format = 'basic';
+
+SELECT 'remote, nested join on basic inside outer best_effort';
+SELECT count()
+FROM
+(
+    SELECT l.number
+    FROM remote('127.0.0.1', numbers(1)) AS l
+    INNER JOIN numbers(1) AS r
+        ON l.number = r.number + toUnixTimestamp64Milli(materialize(CAST(
+            '{"a":"1969-12-31 23:59:58.000"}',
+            'JSON(a DateTime64(3, \'UTC\'))')).a) + 2000
+    SETTINGS date_time_input_format = 'basic'
+)
+SETTINGS date_time_input_format = 'best_effort';

@@ -122,6 +122,7 @@ namespace DB
 namespace Setting
 {
     extern const SettingsBool distributed_aggregation_memory_efficient;
+    extern const SettingsDateTimeInputFormat date_time_input_format;
     extern const SettingsSeconds lock_acquire_timeout;
     extern const SettingsFloat max_streams_multiplier_for_merge_tables;
     extern const SettingsUInt64 merge_table_max_tables_to_look_for_schema_inference;
@@ -2392,7 +2393,13 @@ SelectQueryInfo ReadFromMerge::getModifiedQueryInfo(const ContextMutablePtr & mo
                     visitor.visit(column_node);
 
                     column_name_to_node.emplace(column, column_node);
-                    aliases.push_back({ .name = column, .type = column_type, .expression = column_node->toAST() });
+                    aliases.push_back({
+                        .name = column,
+                        .type = column_type,
+                        .expression = column_node->toAST({
+                            .date_time_input_format = modified_context->getSettingsRef()[Setting::date_time_input_format].value,
+                        }),
+                    });
                     add_subcolumn_of_owning_alias();
                 }
                 else

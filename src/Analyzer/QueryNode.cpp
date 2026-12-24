@@ -534,7 +534,7 @@ ASTPtr QueryNode::toASTImpl(const ConvertToASTOptions & options) const
 {
     ConvertToASTOptions node_options = options;
     if (const auto & query_context = getContext())
-        node_options.date_time_input_format = query_context->getSettingsRef()[Setting::date_time_input_format];
+        node_options.date_time_input_format = query_context->getSettingsRef()[Setting::date_time_input_format].value;
 
     auto select_query = make_intrusive<ASTSelectQuery>();
     /// Preserve the parser invariant `recursive_with -> with() != nullptr`.

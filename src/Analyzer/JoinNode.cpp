@@ -95,7 +95,7 @@ static ASTPtr tryMakeUsingColumnASTWithAlias(const QueryTreeNodePtr & node)
     return node_ast;
 }
 
-static ASTPtr makeUsingAST(const QueryTreeNodePtr & node)
+static ASTPtr makeUsingAST(const QueryTreeNodePtr & node, const ConvertToASTOptions & options)
 {
     const auto & list_node = node->as<ListNode &>();
 
@@ -107,7 +107,7 @@ static ASTPtr makeUsingAST(const QueryTreeNodePtr & node)
         ASTPtr node_ast = tryMakeUsingColumnASTWithAlias(child);
 
         if (!node_ast)
-            node_ast = child->toAST();
+            node_ast = child->toAST(options);
 
         expr_list->children.push_back(std::move(node_ast));
     }
@@ -115,7 +115,7 @@ static ASTPtr makeUsingAST(const QueryTreeNodePtr & node)
     return expr_list;
 }
 
-ASTPtr JoinNode::toASTTableJoin() const
+ASTPtr JoinNode::toASTTableJoin(const ConvertToASTOptions & options) const
 {
     auto join_ast = make_intrusive<ASTTableJoin>();
     join_ast->locality = locality;
@@ -128,12 +128,12 @@ ASTPtr JoinNode::toASTTableJoin() const
     {
         if (is_using_join_expression)
         {
-            join_ast->using_expression_list = makeUsingAST(children[join_expression_child_index]);
+            join_ast->using_expression_list = makeUsingAST(children[join_expression_child_index], options);
             join_ast->children.push_back(join_ast->using_expression_list);
         }
         else
         {
-            join_ast->on_expression = children[join_expression_child_index]->toAST();
+            join_ast->on_expression = children[join_expression_child_index]->toAST(options);
             join_ast->children.push_back(join_ast->on_expression);
         }
     }
@@ -211,7 +211,7 @@ ASTPtr JoinNode::toASTImpl(const ConvertToASTOptions & options) const
 
     size_t join_table_index = tables_in_select_query_ast->children.size();
 
-    auto join_ast = toASTTableJoin();
+    auto join_ast = toASTTableJoin(options);
 
     addTableExpressionOrJoinIntoTablesInSelectQuery(tables_in_select_query_ast, children[right_table_expression_child_index], options);
 

@@ -345,7 +345,7 @@ ASTPtr UnionNode::toASTImpl(const ConvertToASTOptions & options) const
 {
     ConvertToASTOptions node_options = options;
     if (const auto & union_context = getContext())
-        node_options.date_time_input_format = union_context->getSettingsRef()[Setting::date_time_input_format];
+        node_options.date_time_input_format = union_context->getSettingsRef()[Setting::date_time_input_format].value;
 
     /// The union's own query-level `SETTINGS` clause is intentionally NOT serialized onto the
     /// `ASTSelectWithUnionQuery` here. The SQL grammar has no place for it on a *nested* union: the

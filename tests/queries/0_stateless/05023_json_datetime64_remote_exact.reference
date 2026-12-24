@@ -38,3 +38,11 @@ remote, nested best_effort inside outer basic
 10000000000123456
 buffer over distributed, basic
 2	10000000000123456
+local, values, before 1970, basic
+-2000
+local, nested values basic inside outer best_effort
+-2000
+remote, join on, before 1970, basic
+1
+remote, nested join on basic inside outer best_effort
+1

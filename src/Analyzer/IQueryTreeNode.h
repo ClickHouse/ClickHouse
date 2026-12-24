@@ -1,6 +1,7 @@
 #pragma once
 
 #include <memory>
+#include <optional>
 #include <vector>
 
 #include <DataTypes/DataTypePtr_fwd.h>
@@ -85,7 +86,8 @@ struct ConvertToASTOptions
 
     /// The `date_time_input_format` the consumer parses a `JSON` constant with. A typed `DateTime64` leaf that
     /// not every format reads back from the same text is written in the form this one reads exactly.
-    FormatSettings::DateTimeInputFormat date_time_input_format = FormatSettings::DateTimeInputFormat::BestEffort;
+    /// When unset, `ConstantNode::toASTImpl` falls back to the active query context's setting (or `BestEffort`).
+    std::optional<FormatSettings::DateTimeInputFormat> date_time_input_format = std::nullopt;
 
     bool use_source_expression_for_constants = false;
 
