@@ -613,8 +613,11 @@ std::shared_ptr<AdaptivePrewhereStepOrder> FormatFilterInfo::getPrewhereStepOrde
     if (prewhere_step_order_built)
         return prewhere_step_order;
 
+    /// Split with the arguments `Parquet::Reader::addSteps` gives its own split: the reader runs these steps instead.
     if (auto ctx = context.lock(); ctx && ctx->getSettingsRef()[Setting::parquet_adaptive_prewhere_step_order])
-        prewhere_step_order = AdaptivePrewhereStepOrder::create(prewhere_info, ctx->getSettingsRef(), /*split_arguments=*/ {});
+        prewhere_step_order = AdaptivePrewhereStepOrder::create(
+            prewhere_info, ctx->getSettingsRef(),
+            {.actions_settings = ExpressionActionsSettings(ctx), .force_short_circuit_execution = false});
     prewhere_step_order_built = true;
     return prewhere_step_order;
 }

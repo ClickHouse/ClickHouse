@@ -75,6 +75,7 @@ public:
     /// What the reader's own split of the PREWHERE gives `tryBuildPrewhereSteps`, so that the planned steps are the reader's.
     struct SplitArguments
     {
+        /// The query's: the split, and how the steps evaluate short-circuit functions, depend on them.
         ExpressionActionsSettings actions_settings;
         bool force_short_circuit_execution = false;
         bool read_ahead_columns = false;
