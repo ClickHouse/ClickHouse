@@ -43,6 +43,7 @@
 #include <Storages/PartitionCommands.h>
 #include <Storages/MergeTree/EphemeralLockInZooKeeper.h>
 #include <Interpreters/PartLog.h>
+#include <Interpreters/MergeTreeTransaction/VersionInfo.h>
 #include <Poco/Timestamp.h>
 #include <Common/ThreadPool_fwd.h>
 #include <Storages/MergeTree/PatchParts/PatchPartsUtils.h>
@@ -2475,7 +2476,7 @@ protected:
 
             bool is_loaded = false;
             /// Set from the ancestor that loaded `Active` and therefore covers this part.
-            bool covering_part_is_non_transactional = false;
+            VersionInfo covering_part_version;
             String covering_part_name;
             std::map<MergeTreePartInfo, std::shared_ptr<Node>> children;
         };

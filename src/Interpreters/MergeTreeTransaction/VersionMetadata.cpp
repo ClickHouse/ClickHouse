@@ -152,6 +152,19 @@ void VersionMetadata::setAndStoreRemovalCSN(CSN csn)
     updateInfoWithRefreshDataThenStoreAndSetMetadata(update_function);
 }
 
+void VersionMetadata::setAndStoreCommittedRemoval(const TransactionID & tid, CSN csn)
+{
+    LOG_DEBUG(log, "Object {}, setAndStoreCommittedRemoval {} {}", getObjectName(), tid, csn);
+    auto update_function = [&](VersionInfo & info)
+    {
+        chassert(info.removal_tid.isEmpty(), fmt::format("removal_tid {}", info.removal_tid));
+        info.removal_tid = tid;
+        info.removal_csn = csn;
+        return true;
+    };
+    updateInfoWithRefreshDataThenStoreAndSetMetadata(update_function);
+}
+
 void VersionMetadata::setAndStoreCreationCSN(CSN csn)
 {
     LOG_DEBUG(log, "Object {}, setAndStoreCreationCSN {}", getObjectName(), csn);

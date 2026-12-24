@@ -1,4 +1,5 @@
 import concurrent.futures
+import time
 
 import pytest
 
@@ -645,6 +646,130 @@ def test_recover_removal_tid_before_covering_parts_are_mutated(start_cluster):
     assert node.query("SELECT count() FROM mt6") == "0\n"
 
     node.query("DROP TABLE IF EXISTS mt6 SYNC")
+
+
+def test_recover_removal_tid_after_log_truncation(start_cluster):
+    """
+    A merge is committed, but the server is killed before it stores the removal CSN in the source parts.
+    After the restart the merged part is loaded and the merges' entries are removed from the transaction
+    log, all before the source parts are loaded: their removal then looks rolled back.
+    Red if the server terminates on this start or a later one.
+    Partition 0 is loaded as the kill left it, partition 1 with the removal TID already reset on disk.
+    In `mt7_uk` the sources hold delete bitmaps for a part outside the merge.  They must be recorded as
+    removed by the merge, which carries these bitmaps: otherwise they are never deleted.
+    """
+    for table in ("mt7", "mt7_uk", "mt7_other"):
+        node.query(f"DROP TABLE IF EXISTS {table} SYNC")
+    node.query(
+        "CREATE TABLE mt7 (n int) ENGINE=MergeTree ORDER BY n PARTITION BY n % 2"
+        " SETTINGS merge_selector_algorithm = 'Manual'"
+    )
+    node.query(
+        "CREATE TABLE mt7_uk (n int) ENGINE=MergeTree ORDER BY n UNIQUE KEY n"
+        " SETTINGS merge_selector_algorithm = 'Manual', old_parts_lifetime = 1,"
+        " cleanup_delay_period = 1, max_cleanup_delay_period = 1, cleanup_delay_period_random_add = 0,"
+        " merge_tree_clear_old_parts_interval_seconds = 1",
+        settings={"enable_unique_key": 1},
+    )
+    node.query("CREATE TABLE mt7_other (n int) ENGINE=MergeTree ORDER BY n")
+
+    for k in range(1, 5):
+        tx(k, "BEGIN TRANSACTION")
+        tx(k, f"INSERT INTO mt7 VALUES({k})")
+        tx(k, "COMMIT")
+    for values in ("(1), (2), (3)", "(1)", "(2)"):
+        node.query(f"INSERT INTO mt7_uk VALUES {values}")
+
+    log_entries = "FROM system.zookeeper WHERE path = '/clickhouse/txn/log' AND name"
+    last_entry = node.query(f"SELECT max(name) {log_entries} LIKE 'csn-%'").strip()
+    pause_loading = "merge_tree_load_outdated_parts_pause"
+    try:
+        # The commits land in Keeper, and nothing stores their CSN in the parts.
+        node.query("SYSTEM ENABLE FAILPOINT transaction_hold_unknown_state")
+        node.query("SYSTEM ENABLE FAILPOINT transaction_force_unknown_state_after_commit")
+        tx(5, "SET wait_changes_become_visible_after_commit_mode = 'async'")
+        tx(5, "BEGIN TRANSACTION")
+        tx(5, "OPTIMIZE TABLE mt7 FINAL")
+        assert "UNKNOWN_STATUS_OF_TRANSACTION" in node.http_query_and_get_error(
+            None, data="COMMIT", params={"session_id": "session_5"}
+        )
+        node.query("SYSTEM SCHEDULE MERGE mt7_uk PARTS 'all_2_2_0', 'all_3_3_0'")
+        assert_eq_with_retry(node, f"SELECT count() {log_entries} > '{last_entry}'", "2")
+
+        config = "/etc/clickhouse-server/config.d/pause_outdated_parts.xml"
+        node.replace_config(
+            config,
+            f"<clickhouse><fail_points_active><{pause_loading}>1</{pause_loading}></fail_points_active></clickhouse>",
+        )
+        try:
+            node.restart_clickhouse(kill=True)
+        finally:
+            node.exec_in_container(["rm", config])
+
+        parts = "FROM system.parts WHERE database='default' AND table"
+        assert node.query(f"SELECT name, active {parts} = 'mt7' ORDER BY name") == "0_2_4_1\t1\n1_1_3_1\t1\n"
+        assert node.query(f"SELECT name, active {parts} = 'mt7_uk' ORDER BY name") == "all_1_1_0\t1\nall_2_3_1\t1\n"
+
+        # Later commits let the log be truncated past the merges.
+        merge_csn = int(node.query(f"SELECT any(creation_csn) {parts} = 'mt7'"))
+        uk_merge_csn = int(node.query(f"SELECT creation_csn {parts} = 'mt7_uk' AND name = 'all_2_3_1'"))
+        merge_entries = f"SELECT count() {log_entries} IN ('csn-{merge_csn:010}', 'csn-{uk_merge_csn:010}')"
+        for k in range(120):
+            tx(6, "BEGIN TRANSACTION")
+            tx(6, f"INSERT INTO mt7_other VALUES({k})")
+            tx(6, "COMMIT")
+            if node.query(merge_entries) == "0\n":
+                break
+            time.sleep(1)
+        else:
+            assert False, f"the log still has the entries {merge_csn} and {uk_merge_csn} of the merges"
+
+        # A removal TID already reset on disk, as by a start that took the removal for rolled back.
+        data_path = node.query("SELECT data_paths[1] FROM system.tables WHERE name = 'mt7'").strip()
+        empty_tid = "(0, 0, 00000000-0000-0000-0000-000000000000)"
+        for part in ("1_1_1_0", "1_3_3_0"):
+            path = f"{data_path}{part}/txn_version.txt"
+            node.exec_in_container(["sed", "-i", f"s/^removal_tid: .*/removal_tid: {empty_tid}/", path])
+            assert f"removal_tid: {empty_tid}\nremoval_csn: 0" in node.exec_in_container(["cat", path])
+    finally:
+        for failpoint in (
+            pause_loading,
+            "transaction_hold_unknown_state",
+            "transaction_force_unknown_state_after_commit",
+        ):
+            node.query(f"SYSTEM DISABLE FAILPOINT {failpoint}")
+
+    def check_sources_are_removed_by_the_merge():
+        node.query("SYSTEM WAIT LOADING PARTS mt7")
+        merge_tid = f"(SELECT any(creation_tid) {parts} = 'mt7' AND active)"
+        assert node.query(
+            f"SELECT name, active, removal_tid = {merge_tid}, removal_csn {parts} = 'mt7' ORDER BY name"
+        ) == (
+            f"0_2_2_0\t0\t1\t{merge_csn}\n0_2_4_1\t1\t0\t0\n0_4_4_0\t0\t1\t{merge_csn}\n"
+            f"1_1_1_0\t0\t1\t{merge_csn}\n1_1_3_1\t1\t0\t0\n1_3_3_0\t0\t1\t{merge_csn}\n"
+        )
+        assert node.query("SELECT n FROM mt7 ORDER BY n") == "1\n2\n3\n4\n"
+
+    node.query("SYSTEM WAIT LOADING PARTS mt7_uk")
+    assert_eq_with_retry(
+        node, f"SELECT groupArray(name) FROM (SELECT name {parts} = 'mt7_uk' ORDER BY name)", "['all_1_1_0','all_2_3_1']"
+    )
+    uk_path = node.query("SELECT data_paths[1] FROM system.tables WHERE name = 'mt7_uk'").strip()
+    # A part leaves `system.parts` before its directory is deleted.
+    for _ in range(60):
+        source_dirs = {"all_2_2_0", "all_3_3_0"} & set(node.exec_in_container(["ls", uk_path]).split())
+        if not source_dirs:
+            break
+        time.sleep(1)
+    assert not source_dirs
+    assert node.query("SELECT n FROM mt7_uk ORDER BY n") == "1\n2\n3\n"
+
+    check_sources_are_removed_by_the_merge()
+    node.restart_clickhouse(kill=True)
+    check_sources_are_removed_by_the_merge()
+
+    for table in ("mt7", "mt7_uk", "mt7_other"):
+        node.query(f"DROP TABLE {table} SYNC")
 
 
 def test_mutate_transaction_involved_parts(start_cluster):

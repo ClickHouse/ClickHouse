@@ -3512,35 +3512,46 @@ static void preparePartForRemoval(const MergeTreeMutableDataPartPtr & part)
     }
 }
 
-/// A part covered by an `Active` part has been removed even when its removal TID is not on disk: a commit makes
-/// the covering part durable before `MergeTreeTransaction::addNewPartAndRemoveCovered` stores the TID.
+/// A part covered by a committed `Active` part has been removed even when its removal TID is not on disk:
+/// - a commit without a transaction makes the covering part durable before `MergeTreeTransaction::addNewPartAndRemoveCovered`
+///   stores the TID;
+/// - a removal by a transaction looks rolled back, and `updateCSNIfNeeded` resets its TID, when the server was killed before
+///   it stored the removal CSN and the transaction log was truncated before this part was loaded.
 static void completeRemovalOfCoveredPart(
     const MergeTreeMutableDataPartPtr & part,
-    bool covering_part_is_non_transactional,
+    const VersionInfo & covering_part_version,
     const String & covering_part_name,
     const LoggerPtr & log)
 {
     auto current_version_info = part->version->getInfo();
 
-    /// `Tx::NonTransactionalTID` marks a removal visible from the beginning of time: truthful only for an unremoved part
-    /// created by a committed transaction and covered by a non-transactional part. Other states keep failing the check above.
-    if (current_version_info.isRemoved())
+    /// A set removal TID is either final or still unresolved, not lost.
+    if (!current_version_info.removal_tid.isEmpty())
         return;
 
     if (!current_version_info.isCreated() || current_version_info.creation_tid.isNonTransactional()
         || current_version_info.creation_tid.local_tid <= Tx::MaxReservedLocalTID)
         return;
 
-    if (!covering_part_is_non_transactional)
+    /// Without a committed covering part the state keeps failing the check in `preparePartForRemoval`.
+    if (!covering_part_version.isCreated())
         return;
 
     LOG_WARNING(
         log,
-        "Part {} is covered by {}, which was created without a transaction, but its removal TID was not stored: {}. "
+        "Part {} is covered by {}, which is committed, but its own removal is not recorded: {}. "
         "Completing the interrupted removal",
         part->name,
         covering_part_name,
         current_version_info.toString(/*one_line=*/true));
+
+    /// The transaction that created the covering part removed this one. `Tx::NonTransactionalTID` would hide that:
+    /// `DeleteBitmapStore::hasPublishedInwardLink` would keep the part forever, and an older snapshot would miss its rows.
+    if (!covering_part_version.creation_tid.isNonTransactional())
+    {
+        part->version->setAndStoreCommittedRemoval(covering_part_version.creation_tid, covering_part_version.creation_csn);
+        return;
+    }
 
     TransactionInfoContext transaction_context{part->storage.getStorageID(), part->name};
     part->version->setAndStoreNonTransactionalRemovalTID(LockKind::REMOVAL, transaction_context);
@@ -3731,7 +3742,7 @@ MergeTreeData::LoadPartResult MergeTreeData::loadDataPart(
     /// and a part does not change its own files on the shared storage while it is loaded, whoever holds the lease.
     if (part_loading_node && !(*getSettings())[MergeTreeSetting::leader_election])
         completeRemovalOfCoveredPart(
-            res.part, part_loading_node->covering_part_is_non_transactional, part_loading_node->covering_part_name,
+            res.part, part_loading_node->covering_part_version, part_loading_node->covering_part_name,
             log.load());
 
     res.part->setState(to_state);
@@ -3900,14 +3911,12 @@ std::vector<MergeTreeData::LoadPartResult> MergeTreeData::loadDataPartsFromDisk(
                 /// An `Active` part covers its whole subtree; a part that is not `Active` requeues its children below.
                 if (is_active_part && !part->children.empty())
                 {
-                    auto covering_info = res.part->version->getInfo();
-                    bool non_transactional = covering_info.creation_tid == Tx::NonTransactionalTID
-                        && covering_info.creation_csn == Tx::NonTransactionalCSN;
+                    const auto covering_part_version = res.part->version->getInfo();
 
                     std::function<void(const PartLoadingTree::NodePtr &)> mark_subtree
                         = [&](const PartLoadingTree::NodePtr & node)
                     {
-                        node->covering_part_is_non_transactional = non_transactional;
+                        node->covering_part_version = covering_part_version;
                         node->covering_part_name = res.part->name;
                         for (const auto & [_, child] : node->children)
                             mark_subtree(child);
