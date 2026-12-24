@@ -161,6 +161,13 @@ namespace
         return getHivePart(file_path);
     }
 
+    /// Older versions found no hive part in such a file and kept its position in the bucket node.
+    bool usesBucketNodeInOldVersions(const std::string & file_path)
+    {
+        const auto old_node_name = getOldPartitionNodeName(file_path, ObjectStorageQueuePartitioningMode::HIVE);
+        return old_node_name && old_node_name->empty();
+    }
+
     bool isSameHivePartition(const std::string & file_path, const std::string & stored_path)
     {
         return !stored_path.empty() && findLiteralHivePart(stored_path) == findLiteralHivePart(file_path);
@@ -980,8 +987,8 @@ void ObjectStorageQueueOrderedFileMetadata::doPrepareProcessedRequests(
     LastProcessedFileInfoMapPtr created_nodes)
 {
     auto state = getProcessingStateFromKeeper(/* check_failed */false, log);
-    if (partitioning_mode == ObjectStorageQueuePartitioningMode::HIVE && processed_node_path_ == processed_bucket_path)
-        replaced_bucket_file_path = state.processed_bucket_file_path;
+    const bool writes_hive_bucket_node
+        = partitioning_mode == ObjectStorageQueuePartitioningMode::HIVE && processed_node_path_ == processed_bucket_path;
 
     if (state.last_processed_path.has_value())
     {
@@ -1005,24 +1012,33 @@ void ObjectStorageQueueOrderedFileMetadata::doPrepareProcessedRequests(
             state.last_processed_path.value(), path);
     }
 
+    /// Older versions read the bucket node as the position of the partitions in which they found no hive part,
+    /// so it does not move back past a file of theirs.
+    NodeMetadata metadata = node_metadata;
+    if (writes_hive_bucket_node && metadata.file_path < state.processed_bucket_file_path
+        && (usesBucketNodeInOldVersions(path) || usesBucketNodeInOldVersions(state.processed_bucket_file_path)))
+        metadata.file_path = state.processed_bucket_file_path;
+    if (writes_hive_bucket_node && metadata.file_path != state.processed_bucket_file_path)
+        replaced_bucket_file_path = state.processed_bucket_file_path;
+
     Coordination::RequestPtr request;
     if (state.processed_bucket_version.has_value())
-        request = zkutil::makeSetRequest(processed_node_path_, node_metadata.toString(), *state.processed_bucket_version);
+        request = zkutil::makeSetRequest(processed_node_path_, metadata.toString(), *state.processed_bucket_version);
     else
-        request = zkutil::makeCreateRequest(processed_node_path_, node_metadata.toString(), zkutil::CreateMode::Persistent);
+        request = zkutil::makeCreateRequest(processed_node_path_, metadata.toString(), zkutil::CreateMode::Persistent);
 
     if (created_nodes)
     {
         if (auto it = created_nodes->find(processed_node_path_); it != created_nodes->end())
         {
-            if (it->second.file_path < path)
+            if (it->second.file_path < metadata.file_path)
             {
                 /// Node was added in requests before, which is possible if processing_threads_num > 1
                 LOG_TEST(
                     log, "Path {} was already created in this request pack, overridden with {}",
                     processed_node_path_, path);
 
-                it->second.file_path = path;
+                it->second.file_path = metadata.file_path;
                 requests[it->second.index] = std::move(request);
             }
         }
@@ -1030,7 +1046,7 @@ void ObjectStorageQueueOrderedFileMetadata::doPrepareProcessedRequests(
         {
             created_nodes->emplace(
                 processed_node_path_,
-                LastProcessedFileInfo({/* last_processed_path */path, /* request_index */requests.size()}));
+                LastProcessedFileInfo({/* last_processed_path */metadata.file_path, /* request_index */requests.size()}));
 
             LOG_TEST(
                 log, "Adding {} request for path {} (processed_node_path: {})",

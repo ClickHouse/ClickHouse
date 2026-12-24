@@ -61,6 +61,15 @@ function nodes()
     "
 }
 
+function bucket()
+{
+    local queue=$1
+    $CLICKHOUSE_CLIENT -q "
+        SELECT 'bucket node', replaceOne(JSONExtractString(value, 'file_path'), '${CLICKHOUSE_DATABASE}_05876_${queue}/', '')
+        FROM system.zookeeper WHERE path = '/clickhouse/${CLICKHOUSE_DATABASE}/05876_${queue}' AND name = 'processed';
+    "
+}
+
 function show()
 {
     local queue=$1
@@ -209,4 +218,28 @@ create_mv qg
 flush qg "date=2025-01-01/_/city=x/a.csv"
 show qg
 
-$CLICKHOUSE_CLIENT -q "DROP TABLE dst_qa; DROP TABLE dst_qb; DROP TABLE dst_qc; DROP TABLE dst_qd; DROP TABLE dst_qe; DROP TABLE dst_qf; DROP TABLE dst_qg;"
+# Older versions read the bucket node as the position of `p=a"1` and `p=b"2`: commits of smaller files must not move it back,
+# whichever of the two files is in such a partition.
+echo "Double quotes, smaller files after the bucket node of an older version"
+P="${CLICKHOUSE_DATABASE}_05876_qh"
+KH="/clickhouse/${CLICKHOUSE_DATABASE}/05876_qh"
+create_queue qh '*/*.csv'
+$CLICKHOUSE_CLIENT -q "
+    INSERT INTO system.zookeeper (path, name, value) SELECT '${KH}', 'processed',
+        format('{{\"file_path\":{},\"last_processed_timestamp\":0,\"last_exception\":\"\",\"retries\":0,\"processor_id\":\"\"}}',
+            toJSONString('${P}/p=b\"2/a.csv'));
+"
+upload "${P}/p=b\"2/a.csv" 80
+flush qh 'p=b"2/a.csv'
+create_mv qh
+upload "${P}/p=\"a\"b/a.csv" 82
+flush qh 'p="a"b/a.csv'
+bucket qh
+upload "${P}/q=1/a.csv" 83
+flush qh 'q=1/a.csv'
+upload "${P}/p=a\"1/a.csv" 81
+flush qh 'p=a"1/a.csv'
+bucket qh
+show qh
+
+$CLICKHOUSE_CLIENT -q "DROP TABLE dst_qa; DROP TABLE dst_qb; DROP TABLE dst_qc; DROP TABLE dst_qd; DROP TABLE dst_qe; DROP TABLE dst_qf; DROP TABLE dst_qg; DROP TABLE dst_qh;"
