@@ -266,7 +266,7 @@ std::optional<Range> Range::unionWith(const Range & r) const
     bool left_bound_use_mine = false;
     bool right_bound_use_mine = false;
 
-    if (less(left, r.left) || ((!left_included && r.left_included) && equals(left, r.left)))
+    if (less(left, r.left) || ((left_included && !r.left_included) && equals(left, r.left)))
         left_bound_use_mine = true;
 
     if (less(r.right, right) || ((!r.right_included && right_included) && equals(r.right, right)))
