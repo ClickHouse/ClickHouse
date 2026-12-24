@@ -1246,25 +1246,17 @@ public:
 
     /// Try to clear parts from filesystem.
     /// If we fail to remove some part and throw_on_error equal to `true` will throw an exception on the first failed part.
-    /// If `is_cancelled` returns `true`, the remaining parts are not removed and are reported as failed.
-    void clearPartsFromFilesystemImpl(
-        const DataPartsVector & parts,
-        bool throw_on_error,
-        NameSet * parts_failed_to_delete,
-        const std::function<bool()> & is_cancelled = {});
+    void clearPartsFromFilesystemImpl(const DataPartsVector & parts, bool throw_on_error, NameSet * parts_failed_to_delete);
 
     /// Remove parts from disk calling part->remove(). Can do it in parallel in case of big set of parts and enabled settings.
     /// Throw exception in case of errors.
     /// Otherwise, in non-parallel case will break and return.
-    /// `is_cancelled` is checked before removing each part.
-    void clearPartsFromFilesystemImplMaybeInParallel(
-        const DataPartsVector & parts_to_remove, NameSet * part_names_succeed, const std::function<bool()> & is_cancelled);
+    void clearPartsFromFilesystemImplMaybeInParallel(const DataPartsVector & parts_to_remove, NameSet * part_names_succeed);
 
     /// Try to clear parts from filesystem.
     /// In case of error at some point for the rest of the parts its part's state is rollback Deleting - > Outdated.
     /// That allows to schedule them for deletion a bit later
-    size_t clearPartsFromFilesystemAndRollbackIfError(
-        const DataPartsVector & parts_to_delete, const String & parts_type, const std::function<bool()> & is_cancelled = {});
+    size_t clearPartsFromFilesystemAndRollbackIfError(const DataPartsVector & parts_to_delete, const String & parts_type);
 
     /// Whether destructive background cleanup (removing outdated parts from the filesystem, ...)
     /// is currently allowed. Always true here; `StorageMergeTree` overrides it under

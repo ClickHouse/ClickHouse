@@ -1798,6 +1798,15 @@ If there are a lot of outdated parts cleanup thread will try to delete up to
 `simultaneous_parts_removal_limit` parts during one iteration.
 `simultaneous_parts_removal_limit` set to `0` means unlimited.
 )", 0) \
+    DECLARE(UInt64, old_parts_removal_chunk_size, 1000, R"(
+The cleanup thread of `ReplicatedMergeTree` removes old parts from ZooKeeper
+and from the filesystem in chunks of this many parts, and checks between the
+chunks whether the table is shutting down. Then the remaining parts are left
+for a later cleanup, so a shutdown or a restart after a ZooKeeper session
+expiration does not wait for the removal of a large number of parts.
+`0` means that all parts of one iteration are removed as one chunk.
+)", 0, \
+        {"27.1", 0, 1000, "New setting. Remove old parts in chunks and stop between chunks on shutdown"}) \
     DECLARE(UInt64, reduce_blocking_parts_sleep_ms, 5000, R"(
 Only available in ClickHouse Cloud. Minimum time to wait before trying to
 reduce blocking parts again after no ranges were dropped/replaced. A lower
