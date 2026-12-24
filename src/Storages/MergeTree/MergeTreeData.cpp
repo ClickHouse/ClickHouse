@@ -14533,6 +14533,9 @@ MergeTreeData::MutableDataPartsVector MergeTreeData::tryLoadPartsToAttach(const 
         loaded_parts.push_back(part);
     }
 
+    /// The parts are still renamed in `detached`, so a rejected part stays there.
+    checkColumnFilenamesForCollisionInPartsToAttach(loaded_parts);
+
     return loaded_parts;
 }
 
@@ -15828,53 +15831,28 @@ std::optional<StreamFileNameCollision> findStreamFileNameCollision(
     return {};
 }
 
-}
-
-void MergeTreeData::checkColumnFilenamesForCollision(const ColumnsDescription & columns, const MergeTreeSettings & settings, bool throw_on_error) const
+struct StreamFileNameCollisionMessage
 {
-    /// Physical columns, because that is what the writer renders stream names from.
-    auto columns_list = columns.getAllPhysical();
-    if (settings[MergeTreeSetting::share_nested_offsets])
-    {
-        /// The members of a flattened Nested read their array sizes as the group's `size0`, so no member can have that name.
-        /// A column of type `Nested` has no shared offsets: its own `size0` is resolved like any other name.
-        auto physical_names = columns_list.getNameSet();
-        for (const auto & column : Nested::collect(columns_list))
-        {
-            if (!isNested(column.type) || physical_names.contains(column.name))
-                continue;
+    String message;
+    MergeTreeSubstreamNamingVersion naming_version;
+};
 
-            const auto & member_names = assert_cast<const DataTypeNestedCustomName &>(*column.type->getCustomName()).getNames();
-            if (std::ranges::find(member_names, "size0") == member_names.end())
-                continue;
-
-            String message = fmt::format(
-                "Column '{}' is named like the array sizes the columns of Nested '{}' share (setting 'share_nested_offsets'). "
-                "Reading the array sizes of the other columns of '{}' fails until it is renamed",
-                Nested::concatenateName(column.name, "size0"), column.name, column.name);
-
-            if (throw_on_error)
-                throw Exception(ErrorCodes::BAD_ARGUMENTS, "{}", message);
-
-            LOG_ERROR(log, "Table definition is incorrect. {}", message);
-        }
-    }
-
+/// Checks the columns as they would be written in parts of each of the naming schemes.
+std::optional<StreamFileNameCollisionMessage> findStreamFileNameCollisionMessage(
+    const NamesAndTypesList & columns_list,
+    const MergeTreeSettings & settings,
+    const SetWithMemoryTracking<MergeTreeSubstreamNamingVersion> & naming_versions)
+{
     /// A part may be written with any combination of these versions: the `Map` version depends on whether the part is
     /// inserted or merged, the JSON shared data version on the size of the part. A collision under any
     /// combination corrupts the parts written with it. Checked separately, as parts of different configurations never
     /// share a file.
-    std::set<MergeTreeMapSerializationVersion> map_versions{
+    SetWithMemoryTracking<MergeTreeMapSerializationVersion> map_versions{
         settings[MergeTreeSetting::map_serialization_version],
         settings[MergeTreeSetting::map_serialization_version_for_zero_level_parts]};
-    std::set<MergeTreeObjectSharedDataSerializationVersion> shared_data_versions{
+    SetWithMemoryTracking<MergeTreeObjectSharedDataSerializationVersion> shared_data_versions{
         settings[MergeTreeSetting::object_shared_data_serialization_version],
         settings[MergeTreeSetting::object_shared_data_serialization_version_for_small_parts]};
-    /// A part keeps its naming scheme until it is merged, mutations included, so the schema applies to the parts of
-    /// every scheme the active parts have.
-    std::set<MergeTreeSubstreamNamingVersion> naming_versions{settings[MergeTreeSetting::substream_naming_version]};
-    for (const auto & part : getDataPartsVectorForInternalUsage())
-        naming_versions.insert(part->getSerializationInfos().getSettings().substream_naming_version);
 
     /// Some types have different streams in Wide and Compact parts.
     std::vector<MergeTreeDataPartType> part_types{MergeTreeDataPartType::Wide, MergeTreeDataPartType::Compact};
@@ -15907,7 +15885,7 @@ void MergeTreeData::checkColumnFilenamesForCollision(const ColumnsDescription & 
     }
 
     if (!collision)
-        return;
+        return {};
 
     String message = collision->other_column.has_value()
         ? fmt::format(
@@ -15928,16 +15906,90 @@ void MergeTreeData::checkColumnFilenamesForCollision(const ColumnsDescription & 
             : ". It may be a collision between a filename for one stream and a hash of filename for another stream"
               " (see setting 'replace_long_file_name_to_hash')";
 
-    if (collision_naming_version != settings[MergeTreeSetting::substream_naming_version])
+    return StreamFileNameCollisionMessage{std::move(message), collision_naming_version};
+}
+
+}
+
+void MergeTreeData::checkColumnFilenamesForCollision(const ColumnsDescription & columns, const MergeTreeSettings & settings, bool throw_on_error) const
+{
+    /// Physical columns, because that is what the writer renders stream names from.
+    auto columns_list = columns.getAllPhysical();
+    if (settings[MergeTreeSetting::share_nested_offsets])
+    {
+        /// The members of a flattened Nested read their array sizes as the group's `size0`, so no member can have that name.
+        /// A column of type `Nested` has no shared offsets: its own `size0` is resolved like any other name.
+        auto physical_names = columns_list.getNameSet();
+        for (const auto & column : Nested::collect(columns_list))
+        {
+            if (!isNested(column.type) || physical_names.contains(column.name))
+                continue;
+
+            const auto & member_names = assert_cast<const DataTypeNestedCustomName &>(*column.type->getCustomName()).getNames();
+            if (std::ranges::find(member_names, "size0") == member_names.end())
+                continue;
+
+            String message = fmt::format(
+                "Column '{}' is named like the array sizes the columns of Nested '{}' share (setting 'share_nested_offsets'). "
+                "Reading the array sizes of the other columns of '{}' fails until it is renamed",
+                Nested::concatenateName(column.name, "size0"), column.name, column.name);
+
+            if (throw_on_error)
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "{}", message);
+
+            LOG_ERROR(log, "Table definition is incorrect. {}", message);
+        }
+    }
+
+    /// A part keeps its naming scheme until it is merged, mutations included, so the schema applies to the parts of
+    /// every scheme the active parts have. `tryLoadPartsToAttach` checks the schemes of the parts it attaches.
+    SetWithMemoryTracking<MergeTreeSubstreamNamingVersion> naming_versions{settings[MergeTreeSetting::substream_naming_version]};
+    for (const auto & part : getDataPartsVectorForInternalUsage())
+        naming_versions.insert(part->getSerializationInfos().getSettings().substream_naming_version);
+
+    auto collision = findStreamFileNameCollisionMessage(columns_list, settings, naming_versions);
+    if (!collision)
+        return;
+
+    String message = std::move(collision->message);
+    if (collision->naming_version != settings[MergeTreeSetting::substream_naming_version])
         message += fmt::format(
             ". The collision is in the naming scheme '{}' of existing parts (setting 'substream_naming_version'), which they keep "
             "until they are merged",
-            SettingFieldMergeTreeSubstreamNamingVersionTraits::toString(collision_naming_version));
+            SettingFieldMergeTreeSubstreamNamingVersionTraits::toString(collision->naming_version));
 
     if (throw_on_error)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "{}", message);
 
     LOG_ERROR(log, "Table definition is incorrect. {}. It may lead to corruption of data or crashes. You need to resolve it manually", message);
+}
+
+void MergeTreeData::checkColumnFilenamesForCollisionInPartsToAttach(const MutableDataPartsVector & parts) const
+{
+    /// An attached part keeps its naming scheme until it is merged, and a mutation writes the current columns into it
+    /// with that scheme. The table's own scheme is checked whenever the columns change.
+    const auto settings = getSettings();
+    SetWithMemoryTracking<MergeTreeSubstreamNamingVersion> checked_naming_versions{(*settings)[MergeTreeSetting::substream_naming_version]};
+    std::optional<NamesAndTypesList> columns_list;
+
+    for (const auto & part : parts)
+    {
+        auto naming_version = part->getSerializationInfos().getSettings().substream_naming_version;
+        if (!checked_naming_versions.insert(naming_version).second)
+            continue;
+
+        if (!columns_list)
+        {
+            auto metadata_snapshot = getInMemoryMetadataPtr(getContext(), false);
+            columns_list = metadata_snapshot->getColumns().getAllPhysical();
+        }
+
+        if (auto collision = findStreamFileNameCollisionMessage(*columns_list, *settings, {naming_version}))
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "Cannot attach part {}: it has the naming scheme '{}' (setting 'substream_naming_version'), which it keeps until it is "
+                "merged, and the columns of the table collide in it. {}",
+                part->name, SettingFieldMergeTreeSubstreamNamingVersionTraits::toString(naming_version), collision->message);
+    }
 }
 
 bool MergeTreeData::hasSamePartitionKey(const StorageInMemoryMetadata & lhs, const StorageInMemoryMetadata & rhs)
