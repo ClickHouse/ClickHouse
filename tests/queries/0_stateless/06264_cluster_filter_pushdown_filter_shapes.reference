@@ -1,0 +1,13 @@
+partially_serializable
+300	150300
+300	150300
+nothing_serializable
+700	350700
+700	350700
+set_from_tuple
+400	199800
+400	199800
+rows_the_replicas_sent
+nothing_serializable	1000	0
+partially_serializable	500	1
+set_from_tuple	400	1

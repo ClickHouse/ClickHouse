@@ -177,14 +177,13 @@ void QueryGraph::buildColumnEquivalences()
 
 bool QueryGraph::areTransitivelyConnected(const BitSet & left, const BitSet & right) const
 {
-    for (const auto & [member, _] : column_equivalences.getMemberToClassMap())
+    for (const auto & [member, equiv_class] : column_equivalences.getMembersInOrder())
     {
         auto member_rel = member.getSourceRelations().getSingleBit();
 
         if (!member_rel || !left.test(*member_rel))
             continue;
 
-        auto equiv_class = column_equivalences.getClass(member);
         if (!equiv_class)
             continue;
 
@@ -311,13 +310,12 @@ static void cleanupJoinPredicates(
             using ConstClassPtr = EquivClasses::ConstClassPtr;
             UnorderedSetWithMemoryTracking<ConstClassPtr> visited;
 
-            for (const auto & [member, _] : column_equivalences.getMemberToClassMap())
+            for (const auto & [member, equiv_class] : column_equivalences.getMembersInOrder())
             {
                 auto member_rel = member.getSourceRelations().getSingleBit();
                 if (!member_rel || !left_rels.test(*member_rel))
                     continue;
 
-                auto equiv_class = column_equivalences.getClass(member);
                 if (!equiv_class || !visited.insert(equiv_class).second)
                     continue;
 
@@ -467,7 +465,6 @@ DPJoinEntryPtr optimizeJoinOrder(QueryGraph query_graph, const QueryPlanOptimiza
     /// Carry the conflict-detector setting on the graph so DPsub (which only receives the
     /// `QueryGraph`) can decide whether to build its reordering constraints from CD-A/CD-C.
     query_graph.conflict_detector = optimization_settings.query_plan_optimize_join_order_conflict_detector;
-    query_graph.join_swap_table = optimization_settings.join_swap_table;
     query_graph.use_interesting_orders = query_graph.use_interesting_orders && optimization_settings.enable_join_transitive_predicates;
     query_graph.reuse_join_output_order = optimization_settings.optimize_sorting_by_input_stream_properties;
     /// The runtime filter skips granules at read time only with `use_skip_indexes_on_data_read`, taken as the query runs it.

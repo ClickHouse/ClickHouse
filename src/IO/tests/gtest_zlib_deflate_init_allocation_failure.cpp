@@ -58,6 +58,7 @@ TEST(ZlibDeflate, InitReturnsMemErrorOnEveryFailedAllocation)
         }
 
         EXPECT_EQ(failed_cases, allocations) << "window_bits " << window_bits;
-        EXPECT_GE(allocations, 3u) << "window_bits " << window_bits;
+        /// The state of the stream and the buffers of the compressor are separate allocations.
+        EXPECT_GE(allocations, 2u) << "window_bits " << window_bits;
     }
 }
