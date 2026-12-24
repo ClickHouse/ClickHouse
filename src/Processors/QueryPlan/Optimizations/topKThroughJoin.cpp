@@ -60,6 +60,9 @@ std::optional<JoinSemantics> getJoinSemanticsFromStep(IQueryPlanStep * step)
         if (isSensitiveToEvaluationCount(logical->getActionsDAG()))
             return {};
         const auto & op = logical->getJoinOperator();
+        /// a filter after the join drops rows of the preserved side
+        if (!op.residual_filter.empty())
+            return {};
         return JoinSemantics{op.kind, op.strictness};
     }
     return {};
