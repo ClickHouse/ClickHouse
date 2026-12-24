@@ -41,9 +41,9 @@ public:
     AggregateFunctionMeanZTest(const DataTypes & arguments, const Array & params)
         : IAggregateFunctionDataHelper<Data, AggregateFunctionMeanZTest<Data>>({arguments}, params, createResultType())
     {
-        pop_var_x = params.at(0).safeGet<Float64>();
-        pop_var_y = params.at(1).safeGet<Float64>();
-        confidence_level = params.at(2).safeGet<Float64>();
+        pop_var_x = getStatisticalTestParameter(params, 0, Data::name, "population_variance_x");
+        pop_var_y = getStatisticalTestParameter(params, 1, Data::name, "population_variance_y");
+        confidence_level = getStatisticalTestParameter(params, 2, Data::name, "confidence_level");
 
         if (!std::isfinite(pop_var_x) || !std::isfinite(pop_var_y) || !std::isfinite(confidence_level))
         {
@@ -63,7 +63,7 @@ public:
         }
     }
 
-    String getName() const override
+    [[nodiscard]] String getName() const override
     {
         return Data::name;
     }
@@ -72,10 +72,10 @@ public:
     {
         DataTypes types
         {
-            std::make_shared<DataTypeNumber<Float64>>(),
-            std::make_shared<DataTypeNumber<Float64>>(),
-            std::make_shared<DataTypeNumber<Float64>>(),
-            std::make_shared<DataTypeNumber<Float64>>(),
+            make_intrusive<DataTypeNumber<Float64>>(),
+            make_intrusive<DataTypeNumber<Float64>>(),
+            make_intrusive<DataTypeNumber<Float64>>(),
+            make_intrusive<DataTypeNumber<Float64>>(),
         };
 
         Strings names
@@ -86,13 +86,13 @@ public:
             "confidence_interval_high"
         };
 
-        return std::make_shared<DataTypeTuple>(
+        return make_intrusive<DataTypeTuple>(
             std::move(types),
             std::move(names)
         );
     }
 
-    bool allocatesMemoryInArena() const override { return false; }
+    [[nodiscard]] bool allocatesMemoryInArena() const override { return false; }
 
     void add(AggregateDataPtr __restrict place, const IColumn ** columns, size_t row_num, Arena *) const override
     {
@@ -147,7 +147,7 @@ struct MeanZTestData : public ZTestMoments<Float64>
 {
     static constexpr auto name = "meanZTest";
 
-    std::pair<Float64, Float64> getResult(Float64 pop_var_x, Float64 pop_var_y) const
+    [[nodiscard]] std::pair<Float64, Float64> getResult(Float64 pop_var_x, Float64 pop_var_y) const
     {
         Float64 mean_x = getMeanX();
         Float64 mean_y = getMeanY();
