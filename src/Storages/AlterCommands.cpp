@@ -2980,25 +2980,6 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
     /// committed the query, maybe with a version that did not have the check.
     const bool check_default_cycles = !isSecondaryDDLReplay(context);
 
-    /// A cycle through a default that the query sets is rejected, with the other defaults as they are after the query.
-    /// A cycle through stored defaults only is left alone: a table may hold one from before that check, and the whole
-    /// resulting metadata is analysed again without it (`validateCreateQuery`).
-    if (check_default_cycles && !new_default_expressions.empty())
-    {
-        auto resulting_defaults = make_intrusive<ASTExpressionList>();
-        NameSet changed_columns;
-        for (const auto & [name, expression] : new_default_expressions)
-        {
-            changed_columns.insert(name);
-            if (expression)
-                resulting_defaults->children.emplace_back(setAlias(expression->clone(), name));
-        }
-        for (const auto & column : all_columns)
-            if (column.default_desc.expression && !new_default_expressions.contains(column.name))
-                resulting_defaults->children.emplace_back(setAlias(column.default_desc.expression->clone(), column.name));
-        checkNoDefaultCyclesThrough(resulting_defaults, all_columns.getAll(), changed_columns);
-    }
-
     validateColumnsDefaultsAndGetSampleBlock(default_expr_list, all_columns.getAll(), context, insert_time_default_columns, check_default_cycles);
 
     /// The existing defaults were checked against the settings of the query that defined them, so the aggregates in them are
@@ -3019,6 +3000,26 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
         auto background_context = Context::createCopy(context);
         background_context->setAnalyzingBackgroundExpressions(true);
         validateColumnsDefaultsAndGetSampleBlock(background_default_expr_list, all_columns.getAll(), background_context, {});
+    }
+
+    /// A cycle through a default that the query sets is rejected, with the other defaults as they are after the query.
+    /// A cycle through stored defaults only is left alone: a table may hold one from before that check, and the whole
+    /// resulting metadata is analysed again without it (`validateCreateQuery`). It is checked last, as that analysis
+    /// checked it before, so the other errors of the query come first.
+    if (check_default_cycles && !new_default_expressions.empty())
+    {
+        auto resulting_defaults = make_intrusive<ASTExpressionList>();
+        NameSet changed_columns;
+        for (const auto & [name, expression] : new_default_expressions)
+        {
+            changed_columns.insert(name);
+            if (expression)
+                resulting_defaults->children.emplace_back(setAlias(expression->clone(), name));
+        }
+        for (const auto & column : all_columns)
+            if (column.default_desc.expression && !new_default_expressions.contains(column.name))
+                resulting_defaults->children.emplace_back(setAlias(column.default_desc.expression->clone(), column.name));
+        checkNoDefaultCyclesThrough(resulting_defaults, all_columns.getAll(), changed_columns);
     }
 }
 
