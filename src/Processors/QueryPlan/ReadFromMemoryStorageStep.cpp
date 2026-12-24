@@ -577,6 +577,8 @@ private:
 
             const size_t filter_column_position = block.getPositionByName(step.filter_column_name);
             ColumnPtr filter_column = block.getByPosition(filter_column_position).column;
+            if (step.remove_filter_column)
+                block.erase(filter_column_position);
 
             ConstantFilterDescription constant_filter(*filter_column);
             if (constant_filter.always_false)
@@ -609,19 +611,13 @@ private:
                     else
                     {
                         /// This step's mask indexes the rows that passed the previous steps.
-                        size_t pos = 0;
-                        for (auto & passed : combined_mask)
-                            if (passed)
-                                passed = (*filter_description.data)[pos++];
-                        chassert(pos == filter_description.data->size());
+                        chassert(countBytesInFilter(combined_mask) == filter_description.data->size());
+                        combineFiltersInPlace(combined_mask, *filter_description.data);
                     }
                 }
 
                 num_rows = num_passed_rows;
             }
-
-            if (step.remove_filter_column)
-                block.erase(filter_column_position);
         }
 
         write_to_query_condition_cache(/*no_rows_passed=*/ false);
