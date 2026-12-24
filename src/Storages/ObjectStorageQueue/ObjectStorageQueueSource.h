@@ -40,7 +40,7 @@ public:
 
         FileMetadataPtr file_metadata;
 
-        std::shared_ptr<ObjectInfo> clone() const override { return std::make_shared<ObjectStorageQueueObjectInfo>(*this); }
+        [[nodiscard]] std::shared_ptr<ObjectInfo> clone() const override { return std::make_shared<ObjectStorageQueueObjectInfo>(*this); }
     };
 
     class FileIterator : public IObjectIterator, private WithContext
@@ -61,6 +61,8 @@ public:
             bool file_deletion_on_processed_enabled_,
             std::atomic<bool> & shutdown_called_);
 
+        ~FileIterator() override;
+
         bool isFinished();
 
         ObjectInfoPtr next(size_t processor) override;
@@ -75,12 +77,18 @@ public:
         /// In fact, they could be released in destructors of BucketHolder,
         /// but we anyway try to release them explicitly,
         /// because we want to be able to rethrow exceptions if they might happen.
-        void releaseFinishedBuckets();
+        /// Only the holders of the given `processors` are released: with `parallel_inserts`
+        /// each streaming task has its own processors and commits independently, so a task
+        /// must not release the buckets of another task whose insert may still be running.
+        void releaseFinishedBuckets(const std::vector<size_t> & processors);
 
         /// Refresh bucket locks which were not refreshed for more than a quarter of
         /// the TTL, after which the cleanup removes them as abandoned (the TTL is
         /// meant to remove locks of dead servers).
         void refreshExpiringBucketLocks();
+
+        /// Stop the iterator, so that the next streaming cycle lists the files again.
+        void invalidate() { iterator_invalidated = true; }
 
         bool useBucketsForProcessing() const { return use_buckets_for_processing; }
 
@@ -133,7 +141,7 @@ public:
         /// Is glob_iterator finished?
         std::atomic_bool iterator_finished = false;
 
-        /// Set when a bucket lock refresh or release fails (e.g. lost ownership):
+        /// Set when a bucket lock refresh or release fails (e.g. lost ownership), or by `invalidate`:
         /// next() stops returning keys, isFinished returns true.
         std::atomic_bool iterator_invalidated = false;
 
@@ -168,7 +176,11 @@ public:
 
     struct ProcessingProgress
     {
+        /// Counted only when `max_processed_files_before_commit` is set, to enforce that limit.
         std::atomic<size_t> processed_files = 0;
+        /// The number of files taken for processing (including the ones which failed to read),
+        /// counted regardless of the commit limits.
+        std::atomic<size_t> acquired_files = 0;
         std::atomic<size_t> processed_rows = 0;
         std::atomic<size_t> processed_bytes = 0;
         Stopwatch elapsed_time{CLOCK_MONOTONIC_COARSE};
@@ -198,7 +210,6 @@ public:
         LoggerPtr log_,
         bool commit_once_processed_,
         bool is_direct_select_,
-        bool add_deduplication_info_,
         bool is_deduplication_v2_,
         IStreamingStorage & streaming_storage_);
 
@@ -230,6 +241,9 @@ public:
     /// Called when a commit may have succeeded in ZK but the connection was lost before
     /// we received the response ("failed after operation").
     void setUncertainCommit();
+
+    /// Whether some file was taken from the iterator, was not committed as processed and can be retried.
+    bool hasFilesForRetry(bool insert_succeeded) const;
 
     /// Do some work after Processed/Failed files were successfully committed to keeper.
     void finalizeCommit(
@@ -277,8 +291,7 @@ private:
     const bool is_direct_select;
     IStreamingStorage & streaming_storage;
     const UInt64 cancel_epoch;
-    const bool add_deduplication_info;
-    /// Effective dedup: gates whether shutdown can abort mid-file.
+    /// The insert pipeline's deduplication mode controls both chunk tokens and mid-file cancellation.
     const bool is_deduplication_v2;
     time_t transaction_start_time;
 
@@ -305,6 +318,8 @@ private:
         time_t last_modified = 0;
     };
     std::vector<ProcessedFile> processed_files;
+    /// `createReader` failed and the file which it took from the iterator, if any, is not in `processed_files`.
+    bool failed_without_file = false;
     Source::ReaderHolder reader;
 };
 
