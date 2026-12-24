@@ -237,6 +237,9 @@ void parseKerberosParams(GSSAcceptorContext::Params & params, const Poco::Util::
     params.realm = config.getString("kerberos.realm", "");
     params.principal = config.getString("kerberos.principal", "");
     params.keytab = config.getString("kerberos.keytab", "");
+    /// There is no default keytab (no `KRB5_KTNAME`, no `/etc/krb5.keytab`).
+    if (params.keytab.empty())
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "The Kerberos section needs `kerberos.keytab`: there is no default keytab");
 }
 
 HTTPAuthClientParams parseHTTPAuthParams(const Poco::Util::AbstractConfiguration & config, const String & prefix)

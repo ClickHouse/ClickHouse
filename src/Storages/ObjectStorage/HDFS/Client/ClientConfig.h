@@ -27,6 +27,7 @@ public:
     void loadXML(const String & path);
     void set(const String & key, const String & value) { values[key] = value; }
 
+    [[nodiscard]] bool has(const String & key) const { return values.contains(key); }
     [[nodiscard]] String getString(const String & key, const String & default_value) const;
     [[nodiscard]] Int64 getInt(const String & key, Int64 default_value) const;
     [[nodiscard]] bool getBool(const String & key, bool default_value) const;
@@ -72,6 +73,8 @@ struct ClientSettings
     /// `_HOST` is replaced with the canonical name of the host. Required with Kerberos.
     String namenode_kerberos_principal;
     String datanode_kerberos_principal;
+    /// The longest random pause before a retry after a refused Kerberos authentication, as in Hadoop. Not configurable.
+    UInt64 kerberos_authentication_retry_max_pause_ms = 5000;
 
     /// Hadoop IPC to the namenodes and the datanodes.
     Poco::Timespan rpc_connect_timeout;

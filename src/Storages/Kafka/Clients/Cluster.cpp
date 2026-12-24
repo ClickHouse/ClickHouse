@@ -101,8 +101,8 @@ Cluster::Cluster(ClientConfig config_, TransportFactory factory_)
             ErrorKind::Config,
             "SASL credentials are set, but the security protocol '{}' does not use SASL",
             securityProtocolName(config.security_protocol));
-    /// Catch mechanisms this build cannot speak (SCRAM without SSL, GSSAPI
-    /// without krb5) and incomplete credentials at construction, not at the
+    /// Catch mechanisms this build cannot speak (SCRAM and GSSAPI without
+    /// SSL) and incomplete credentials at construction, not at the
     /// first connect.
     if (config.sasl)
         checkSASLMechanismSupported(*config.sasl);

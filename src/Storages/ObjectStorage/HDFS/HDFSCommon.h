@@ -23,7 +23,6 @@ struct HDFSKerberosParameters
 {
     String keytab;
     String principal;
-    String ticket_cache_path;
     bool need_kinit = false;
 };
 

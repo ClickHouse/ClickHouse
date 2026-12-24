@@ -8,7 +8,6 @@
 /// definition has a previous declaration, satisfying `-Wmissing-prototypes`
 /// in the `arm_tidy` build.
 
-int mainEntryExampleKerberosInit(int argc, char ** argv);
 int mainEntryExampleQuantileTDigest(int argc, char ** argv);
 int mainEntryExampleGroupArraySorted(int argc, char ** argv);
 int mainEntryExampleTimeSeriesToGridTwoStackVsRecompute(int argc, char ** argv);

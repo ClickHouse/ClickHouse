@@ -265,12 +265,16 @@ TEST(KafkaClientSASL, SCRAMSHA512Name)
 
 TEST(KafkaClientSASL, GSSAPISupportMatchesTheBuild)
 {
-#if USE_KRB5
+#if USE_SSL
     auto mechanism = createSASLMechanism(SASLConfig{DB::Kafka::SASLGSSAPIConfig{}}, "broker.test");
     EXPECT_STREQ(mechanism->name(), "GSSAPI");
     DB::Kafka::checkSASLMechanismSupported(SASLConfig{DB::Kafka::SASLGSSAPIConfig{}});
-    /// There is no KDC and no ticket in the test environment, so the first
-    /// handshake step must fail with a Kafka exception (and must not crash).
+    /// There is no ticket in this cache.
+    auto with_cache = createSASLMechanism(
+        SASLConfig{DB::Kafka::SASLGSSAPIConfig{.service_name = "kafka", .principal = {}, .cache_name = "MEMORY:gtest_kafka_client_sasl_nothing"}},
+        "broker.test");
+    EXPECT_THROW(with_cache->firstMessage(), Exception);
+    /// Without a cache: there is no default one.
     EXPECT_THROW(mechanism->firstMessage(), Exception);
 #else
     EXPECT_THROW(createSASLMechanism(SASLConfig{DB::Kafka::SASLGSSAPIConfig{}}, "broker.test"), Exception);
@@ -294,7 +298,7 @@ TEST(KafkaClientSASL, CheckSASLMechanismSupportedValidatesCredentials)
         EXPECT_EQ(e.getKind(), ErrorKind::Config);
     }
 
-    /// GSSAPI with an empty service name is invalid in krb5 builds and
+    /// GSSAPI with an empty service name is invalid in SSL builds and
     /// unsupported otherwise; either way it must throw.
     EXPECT_THROW(
         DB::Kafka::checkSASLMechanismSupported(SASLConfig{DB::Kafka::SASLGSSAPIConfig{.service_name = "", .principal = {}}}), Exception);

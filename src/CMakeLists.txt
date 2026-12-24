@@ -154,6 +154,9 @@ clickhouse_add_no_lto_sources(clickhouse_common_io
     Common/ProfileEvents.cpp Common/CurrentMetrics.cpp Common/ErrorCodes.cpp Common/FailPoint.cpp)
 add_headers_and_sources(clickhouse_common_io Common/RegexpJIT)
 add_headers_and_sources(clickhouse_common_io Common/Crypto)
+if (ENABLE_SSL)
+    add_headers_and_sources(clickhouse_common_io Common/Kerberos)
+endif ()
 add_headers_and_sources(clickhouse_common_io Common/JSONParsers)
 add_headers_and_sources(clickhouse_common_io Common/HashTable)
 add_headers_and_sources(clickhouse_common_io Common/Geometry)
@@ -789,11 +792,6 @@ if (TARGET ch_contrib::fastpfor)
     target_link_libraries(dbms PUBLIC ch_contrib::fastpfor)
 endif()
 
-if (TARGET ch_contrib::krb5)
-    target_link_libraries(dbms PRIVATE ch_contrib::krb5)
-    target_link_libraries(clickhouse_compression PRIVATE ch_contrib::krb5)
-endif()
-
 if (TARGET ch_contrib::nuraft)
     target_link_libraries(dbms PUBLIC ch_contrib::nuraft)
     target_link_libraries(clickhouse_compression PUBLIC ch_contrib::nuraft)
@@ -1070,6 +1068,10 @@ if (ENABLE_TESTS)
     # attach all dbms gtest sources
     grep_gtest_sources("${ClickHouse_SOURCE_DIR}/src" dbms_gtest_sources)
     list(FILTER dbms_gtest_sources EXCLUDE REGEX "(^|/)gtest_wyrd[^/]*\\.cpp$")
+    if (NOT ENABLE_SSL)
+        # The Kerberos code is built only with OpenSSL.
+        list(FILTER dbms_gtest_sources EXCLUDE REGEX "(^|/)gtest_kerberos[^/]*\\.cpp$")
+    endif ()
     clickhouse_add_executable(unit_tests_dbms ${dbms_gtest_sources})
     add_dependencies (unit_tests_dbms clickhouse-microbenchmarks-objects)
 
@@ -1118,10 +1120,6 @@ if (ENABLE_TESTS)
     # `gtest_memchr_strlen_page_boundary` calls every x86_64 `memchr` / `strlen` tier directly.
     if (TARGET libllvmlibc_str_test_candidates)
         target_link_libraries(unit_tests_dbms PRIVATE libllvmlibc_str_test_candidates)
-    endif()
-
-    if (TARGET ch_contrib::krb5)
-        target_link_libraries(unit_tests_dbms PRIVATE ch_contrib::krb5)
     endif()
 
     if (TARGET ch_contrib::brotli)

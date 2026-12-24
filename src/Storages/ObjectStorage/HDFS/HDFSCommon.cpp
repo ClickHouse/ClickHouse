@@ -14,7 +14,7 @@
 #include <pwd.h>
 #include <unistd.h>
 
-#if USE_KRB5
+#if USE_SSL
     #include <Access/KerberosInit.h>
 #endif
 
@@ -26,10 +26,10 @@ namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
     extern const int FAILED_TO_GETPWUID;
-    #if USE_KRB5
+    #if USE_SSL
     extern const int EXCESSIVE_ELEMENT_IN_CONFIG;
     extern const int KERBEROS_ERROR;
-    #endif // USE_KRB5
+    #endif // USE_SSL
 }
 
 namespace fs = std::filesystem;
@@ -57,64 +57,60 @@ void loadFromConfig(
 
         if (key == "hadoop_kerberos_keytab")
         {
-            #if USE_KRB5
+            #if USE_SSL
             kerberos.need_kinit = true;
             kerberos.keytab = config.getString(key_path);
-            #else // USE_KRB5
-            LOG_WARNING(getLogger("HDFSClient"), "hadoop_kerberos_keytab parameter is ignored because ClickHouse was built without support of krb5 library.");
-            #endif // USE_KRB5
+            #else // USE_SSL
+            LOG_WARNING(getLogger("HDFSClient"), "hadoop_kerberos_keytab parameter is ignored because ClickHouse was built without SSL.");
+            #endif // USE_SSL
             continue;
         }
         if (key == "hadoop_kerberos_principal")
         {
-            #if USE_KRB5
+            #if USE_SSL
             kerberos.need_kinit = true;
             kerberos.principal = config.getString(key_path);
-            #else // USE_KRB5
+            #else // USE_SSL
             LOG_WARNING(
                 getLogger("HDFSClient"),
-                "hadoop_kerberos_principal parameter is ignored because ClickHouse was built without support of krb5 library.");
-            #endif // USE_KRB5
+                "hadoop_kerberos_principal parameter is ignored because ClickHouse was built without SSL.");
+            #endif // USE_SSL
             continue;
         }
         if (key == "hadoop_security_kerberos_ticket_cache_path")
         {
-            #if USE_KRB5
+            #if USE_SSL
             if (is_user)
             {
                 throw Exception(
                     ErrorCodes::EXCESSIVE_ELEMENT_IN_CONFIG, "hadoop.security.kerberos.ticket.cache.path cannot be set per user");
             }
-
-            kerberos.ticket_cache_path = config.getString(key_path);
-            // standard param - pass further
-            #else // USE_KRB5
+            /// Read only by the connections without `hadoop_kerberos_principal`; a login never writes it.
+            #else // USE_SSL
             LOG_WARNING(
                 getLogger("HDFSClient"),
-                "hadoop.security.kerberos.ticket.cache.path parameter is ignored because ClickHouse was built without support of krb5 "
-                "library.");
-            #endif // USE_KRB5
+                "hadoop.security.kerberos.ticket.cache.path parameter is ignored because ClickHouse was built without SSL.");
+            #endif // USE_SSL
         }
 
         configuration.set(boost::replace_all_copy(key, "_", "."), config.getString(key_path));
     }
 }
 
-#if USE_KRB5
-void runKinit(const KerberosParameters & kerberos, bool force)
+#if USE_SSL
+/// The login goes into the in-memory cache of the principal, which only the connections with this principal use.
+void runKinit(const KerberosParameters & kerberos, const String & login_cache)
 {
-    LOG_DEBUG(getLogger("HDFSClient"), "Running KerberosInit");
     try
     {
-        kerberosInit(kerberos.keytab, kerberos.principal, kerberos.ticket_cache_path, force);
+        kerberosInit(kerberos.keytab, kerberos.principal, login_cache);
     }
     catch (const DB::Exception & e)
     {
         throw Exception(ErrorCodes::KERBEROS_ERROR, "KerberosInit failure: {}", getExceptionMessage(e, false));
     }
-    LOG_DEBUG(getLogger("HDFSClient"), "Finished KerberosInit");
 }
-#endif // USE_KRB5
+#endif // USE_SSL
 
 /// The user of the process, which is the user of HDFS with the simple authentication if the URI has no user.
 String getProcessUserName()
@@ -223,20 +219,30 @@ HDFS::ClientPtr createHDFSClient(const HDFSClientParameters & parameters)
     credentials.use_kerberos = settings.use_kerberos;
     credentials.kerberos_ticket_cache_path = settings.kerberos_ticket_cache_path;
 
-    #if USE_KRB5
+    String kerberos_principal = kerberos.principal;
+    #if USE_SSL
     if (kerberos.need_kinit)
     {
-        runKinit(kerberos, /* force= */ false);
-        /// The server refused the ticket: renew it even if the cache has a fresh one.
-        credentials.refresh_kerberos_ticket = [kerberos] { runKinit(kerberos, /* force= */ true); };
+        /// Resolved once, so that the login, the refreshes and the connections use the same name.
+        KerberosParameters login = kerberos;
+        login.principal = resolveKeytabLoginPrincipal(kerberos.principal);
+        kerberos_principal = login.principal;
+        /// Connections with a principal and a keytab use only the cache of its login, the others only the configured cache.
+        const String login_cache = getKeytabLoginCacheName(login.principal);
+        runKinit(login, login_cache);
+        credentials.kerberos_ticket_cache_path = login_cache;
+        credentials.kerberos_ticket_cache_is_login = true;
+        /// A fresh ticket granting ticket is kept: the refusal may come from anybody on the network.
+        credentials.refresh_kerberos_ticket = [login, login_cache] { runKinit(login, login_cache); };
     }
-    #endif // USE_KRB5
+    #endif // USE_SSL
 
     if (credentials.use_kerberos)
     {
-        credentials.kerberos_principal = kerberos.principal;
+        credentials.kerberos_principal = kerberos_principal;
         /// The full name, as the namenode authenticates it: a configured name without the realm would be a different user.
-        credentials.user = HDFS::getKerberosPrincipalFromCache(kerberos.principal, settings.kerberos_ticket_cache_path);
+        credentials.user = HDFS::getKerberosPrincipalFromCache(
+            kerberos_principal, credentials.kerberos_ticket_cache_path, credentials.kerberos_ticket_cache_is_login);
     }
     else
     {

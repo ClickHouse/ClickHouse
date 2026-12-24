@@ -117,7 +117,6 @@ if (OS_WASM)
     set (ENABLE_HIVE OFF CACHE INTERNAL "")
     set (ENABLE_ODBC OFF CACHE INTERNAL "")
     set (ENABLE_LDAP OFF CACHE INTERNAL "")
-    set (ENABLE_KRB5 OFF CACHE INTERNAL "")
     set (ENABLE_GSASL_LIBRARY OFF CACHE INTERNAL "")
     set (ENABLE_CURL OFF CACHE INTERNAL "")
     # `libssh` needs raw sockets, and its config headers are pregenerated per platform.
