@@ -33,16 +33,16 @@ public:
         : types(std::move(types_))
     {}
 
-    SetPtr get() const override
+    [[nodiscard]] SetPtr get() const override
     {
         return nullptr;
     }
 
-    DataTypes getTypes() const override { return types; }
+    [[nodiscard]] DataTypes getTypes() const override { return types; }
     SetPtr buildOrderedSetInplace(const ContextPtr &) override { return nullptr; }
-    Hash getHash() const override { return Hash{0, 0}; }
-    ASTPtr getSourceAST() const override { return nullptr; }
-    bool isMutableDuringQuery() const override { return false; }
+    [[nodiscard]] Hash getHash() const override { return Hash{0, 0}; }
+    [[nodiscard]] ASTPtr getSourceAST() const override { return nullptr; }
+    [[nodiscard]] bool isMutableDuringQuery() const override { return false; }
 
 private:
     DataTypes types;
@@ -58,17 +58,17 @@ public:
         return std::make_shared<FunctionTestNotReadySetProbe>();
     }
 
-    String getName() const override { return name; }
-    size_t getNumberOfArguments() const override { return 2; }
-    bool isSuitableForConstantFolding() const override { return false; }
-    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo &) const override { return false; }
+    [[nodiscard]] String getName() const override { return name; }
+    [[nodiscard]] size_t getNumberOfArguments() const override { return 2; }
+    [[nodiscard]] bool isSuitableForConstantFolding() const override { return false; }
+    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo &) const override { return false; }
 
-    DataTypePtr getReturnTypeImpl(const DataTypes &) const override
+    [[nodiscard]] DataTypePtr getReturnTypeImpl(const DataTypes &) const override
     {
-        return std::make_shared<DataTypeUInt8>();
+        return DB::make_intrusive<DataTypeUInt8>();
     }
 
-    ColumnPtr executeImpl(const ColumnsWithTypeAndName &, const DataTypePtr &, size_t input_rows_count) const override
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName &, const DataTypePtr &, size_t input_rows_count) const override
     {
         g_test_not_ready_set_probe_triggered = true;
         return ColumnUInt8::create(input_rows_count, static_cast<UInt8>(0));
@@ -88,14 +88,14 @@ ActionsDAG makePreActionsDagWithNotReadySetFunction(const FunctionOverloadResolv
 
     const auto & lhs_node = dag.addColumn(
         ColumnConst::create(ColumnUInt32::create(1, 1), 0),
-        std::make_shared<DataTypeUInt32>(),
+        DB::make_intrusive<DataTypeUInt32>(),
         "lhs");
 
     const auto & set_node = dag.addColumn(
         ColumnConst::create(
-            ColumnSet::create(1, std::make_shared<MockNotReadyFutureSet>(DataTypes{std::make_shared<DataTypeUInt32>()})),
+            ColumnSet::create(1, std::make_shared<MockNotReadyFutureSet>(DataTypes{DB::make_intrusive<DataTypeUInt32>()})),
             0),
-        std::make_shared<DataTypeSet>(),
+        DB::make_intrusive<DataTypeSet>(),
         set_column_name);
 
     ActionsDAG::NodeRawConstPtrs children = {&lhs_node, &set_node};
@@ -110,7 +110,7 @@ ActionsDAG makePreActionsDagWithNotReadySetFunction(const FunctionOverloadResolv
 ActionsDAG makeFlagFilterDag()
 {
     ActionsDAG dag;
-    const auto & flag_input = dag.addInput("flag", std::make_shared<DataTypeUInt8>());
+    const auto & flag_input = dag.addInput("flag", DB::make_intrusive<DataTypeUInt8>());
     dag.getOutputs().clear();
     dag.getOutputs().push_back(&flag_input);
     return dag;

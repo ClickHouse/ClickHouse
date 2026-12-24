@@ -1,0 +1,203 @@
+---
+title: 'Как справиться с дубликатами, лавинами повторных попыток и некорректными временными метками от агентов доставки логов, таких как Vector или Cribl'
+sidebarTitle: 'Конвейеры логов: дубликаты, повторные попытки, временные метки'
+slug: /resources/support-center/knowledge-base/integrations/log-pipeline-best-practices-duplicates-retry-storms-timestamps
+description: 'Конвейеры логов с доставкой at-least-once («как минимум один раз») порождают дублирующиеся строки, лавины повторных попыток и отклонённые пакеты. Как распознать каждую из этих проблем в ClickHouse и что изменить в конвейере.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Data Ingestion', 'Best Practices', 'Troubleshooting']
+keywords: ['logs', 'Vector', 'Cribl', 'duplicates', 'retry', 'TOO_MANY_SIMULTANEOUS_QUERIES', 'async_insert', 'DateTime64', 'at-least-once']
+---
+
+Конвейер логов, который буферизует события и отправляет их повторно, если запрос завершился ошибкой или по тайм-ауту (например, агенты Vector, передающие данные центральному процессору, такому как Cribl), доставляет каждое событие как минимум один раз.
+Это корректное поведение, но оно приводит к трём симптомам, которые выглядят как проблемы ClickHouse:
+
+| Симптом                                                                                 | Исправление в конвейере                                                                | Что может сделать ClickHouse                                                      |
+| --------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
+| Дублирующиеся строки                                                                    | Подтверждать получение вышестоящему отправителю только после записи в надёжную очередь | Выполнять дедупликацию идентичных повторных вставок, `ReplacingMergeTree`         |
+| Лавина повторных попыток, которая заканчивается ошибкой `TOO_MANY_SIMULTANEOUS_QUERIES` | Ограничить параллелизм, использовать экспоненциальную задержку                         | Ограничить число параллельных запросов пользователя, выполняющего вставку         |
+| Целые пакеты отклоняются из-за нескольких некорректных временных меток                   | Нормализовать временные метки, использовать dead-letter-вывод                          | Пропускать строки, не поддающиеся разбору, смягчить ограничение на число партиций |
+
+Устранить первопричину позволяют именно исправления на стороне конвейера. Соответствующие параметры называются по-разному в разных продуктах, поэтому ищите в своём агенте доставки логов настройки повторных попыток, параллелизма, пакетов и буфера.
+
+## Дублирующиеся строки {#duplicate-rows}
+
+Любой промежуточный узел с гарантией доставки «как минимум один раз» (at-least-once) может порождать копии. ClickHouse удаляет только те копии, которые способен распознать, — повторную попытку того же `INSERT` с теми же данными. Копия, повторно отправленная одним из предыдущих узлов, приходит в составе другого пакета и вставляется заново:
+
+```sql
+CREATE TABLE app_logs
+(
+    timestamp DateTime64(3, 'UTC'),
+    event_id String,
+    service LowCardinality(String),
+    message String
+)
+ENGINE = MergeTree
+ORDER BY (service, timestamp)
+SETTINGS non_replicated_deduplication_window = 1000;
+
+-- First attempt
+INSERT INTO app_logs VALUES
+    ('2025-12-01 10:00:01.000', 'evt-001', 'api', 'request started'),
+    ('2025-12-01 10:00:02.000', 'evt-002', 'api', 'request finished');
+
+-- Retry of the same request: recognized as a duplicate and not inserted
+INSERT INTO app_logs VALUES
+    ('2025-12-01 10:00:01.000', 'evt-001', 'api', 'request started'),
+    ('2025-12-01 10:00:02.000', 'evt-002', 'api', 'request finished');
+
+-- The same event re-sent by an earlier hop arrives in a different batch: inserted again
+INSERT INTO app_logs VALUES
+    ('2025-12-01 10:00:02.000', 'evt-002', 'api', 'request finished'),
+    ('2025-12-01 10:00:03.000', 'evt-003', 'api', 'cache miss');
+```
+
+Если у событий есть уникальный id, подсчитайте число копий в каждом временном интервале. У копий одного события одинаковое время события, поэтому они попадают в один и тот же интервал:
+
+```sql
+SELECT
+    toStartOfInterval(timestamp, INTERVAL 15 MINUTE) AS t,
+    count() AS events,
+    events - uniqExact(event_id) AS duplicates,
+    round(100 * duplicates / events, 2) AS duplicate_pct
+FROM app_logs
+GROUP BY t
+ORDER BY t;
+```
+
+```text
+   ┌───────────────────────t─┬─events─┬─duplicates─┬─duplicate_pct─┐
+1. │ 2025-12-01 10:00:00.000 │      4 │          1 │            25 │
+   └─────────────────────────┴────────┴────────────┴───────────────┘
+```
+
+Что помогает:
+
+* **Найдите этап, на котором появляются копии.** Если каждый этап добавляет к событию собственные метаданные (время обработки, идентификатор воркера), сравните копии с одним и тем же id. Копии, которые различаются метаданными последнего этапа, были созданы до него. Копии, идентичные во всех столбцах, были повторно отправлены последним этапом.
+* **Подтверждайте получение вышестоящему этапу как можно раньше.** Если центральный процессор подтверждает пакет пограничному агенту доставки только после вставки в ClickHouse, каждая медленная вставка приводит к повторной отправке с периферии. Надёжная очередь на входе процессора устраняет эту зависимость.
+* **Делайте повторные попытки идентичными.** [Дедупликация вставок](/ru/concepts/features/operations/insert/deduplicating-inserts-on-retries) работает для таблиц, которые ведут журнал дедупликации: таблицы `Replicated*MergeTree` делают это по умолчанию, а для обычной таблицы `MergeTree` нужна настройка [`non_replicated_deduplication_window`](/ru/reference/settings/merge-tree-settings/other#non_replicated_deduplication_window), как в примере. Начиная с ClickHouse 26.2 она по умолчанию распространяется и на асинхронные вставки. Однако она помогает, только если агент доставки повторно отправляет те же строки в том же запросе.
+* **Выполняйте дедупликацию по id.** Для точных результатов храните события в таблице [`ReplacingMergeTree`](/ru/reference/engines/table-engines/mergetree-family/replacingmergetree), ключ сортировки которой содержит id (здесь — `ORDER BY (service, timestamp, event_id)`), и читайте её с `FINAL` или с настройкой [`final`](/ru/reference/settings/session-settings/other#final), равной `1`. Слияния удаляют копии в фоновом режиме в непредсказуемый момент, а `FINAL` делает чтение более затратным, поэтому решите, нужно ли это вашим панелям мониторинга.
+
+## Лавина повторных попыток {#retry-storms}
+
+Лавина повторных попыток возникает, когда вставки начинают замедляться, например потому, что серверу не хватает памяти или он занят слияниями:
+
+1. В агенте доставки истекает тайм-аут запросов, и он отправляет их повторно, хотя первые попытки ещё выполняются.
+2. Каждая выполняющаяся вставка занимает один слот серверного лимита [`max_concurrent_queries`](/ru/reference/settings/server-settings/settings/max-concurrent#max_concurrent_queries). В ClickHouse Cloud лимит составляет [1000 параллельных запросов на реплику](/ru/products/cloud/guides/cloud-compatibility#max_concurrent_queries-1000).
+3. Когда все слоты заняты, новые запросы завершаются с ошибкой `TOO_MANY_SIMULTANEOUS_QUERIES` (код 202, `Too many simultaneous queries. Maximum: 1000`). Агент доставки повторяет и их, поэтому нагрузка растёт, а ни один запрос не завершается. Панели мониторинга и ваши собственные диагностические запросы тоже отклоняются.
+
+Повышение лимита помогает редко: слоты удерживаются вставками, которые не могут завершиться, и дополнительные слоты заполнятся точно так же. Лавина прекращается, когда сервер завершает вставки быстрее, чем они отправляются повторно. Чтобы предотвратить следующую:
+
+* В агенте доставки ограничьте число параллельных запросов к ClickHouse и выполняйте повторные попытки с экспоненциальной задержкой, особенно после ошибок `TOO_MANY_SIMULTANEOUS_QUERIES` (202) и `MEMORY_LIMIT_EXCEEDED` (241).
+* В ClickHouse выполняйте вставку от имени отдельного пользователя и задайте для него [`max_concurrent_queries_for_user`](/ru/reference/settings/session-settings/max-concurrent#max_concurrent_queries_for_user) со значением значительно ниже лимита сервера. Тогда агент доставки сам по себе не сможет занять все слоты:
+
+```sql
+CREATE SETTINGS PROFILE log_ingest SETTINGS
+    max_concurrent_queries_for_user = 100,
+    async_insert = 1,
+    wait_for_async_insert = 1,
+    async_insert_busy_timeout_min_ms = 1000,
+    async_insert_busy_timeout_max_ms = 2000;
+
+CREATE USER log_shipper IDENTIFIED BY 'Str0ng_password_here'
+SETTINGS PROFILE 'log_ingest';
+
+GRANT INSERT ON default.app_logs TO log_shipper;
+```
+
+Чтобы выявить лавину повторных попыток на стороне ClickHouse, подсчитайте вставки с группировкой по результату. Во время лавины неудачных вставок становится больше, чем успешных:
+
+```sql
+SELECT
+    toStartOfInterval(event_time, INTERVAL 10 MINUTE) AS t,
+    user,
+    countIf(type = 'QueryFinish') AS succeeded,
+    countIf(type != 'QueryFinish') AS failed,
+    topKIf(3)(errorCodeToName(exception_code), exception_code != 0) AS top_errors,
+    round(median(query_duration_ms)) AS median_ms
+FROM system.query_log
+WHERE query_kind = 'Insert'
+    AND type != 'QueryStart'
+    AND event_time >= now() - INTERVAL 6 HOUR
+GROUP BY t, user
+ORDER BY t, user;
+```
+
+В ClickHouse Cloud выполняйте запросы к `clusterAllReplicas(default, system.query_log)` вместо `system.query_log`, чтобы [получить данные со всех реплик](/ru/products/cloud/features/monitoring/system-tables#querying-across-nodes).
+
+## Некорректные временные метки {#bad-timestamps}
+
+Достаточно одной строки, которую невозможно разобрать или сохранить, чтобы вся вставка завершилась ошибкой. Пакет обычного для агента доставки размера представляет собой один блок, а блок записывается либо целиком, либо не записывается вовсе, поэтому отклоняется весь пакет. Затем агент доставки повторно отправляет пакет, который никогда не будет успешно вставлен, и доля неудачных запросов растёт. Крупная вставка, разделённая на несколько блоков или партиций, может завершиться ошибкой уже после того, как предыдущие блоки были сохранены (см. [условия атомарной вставки](/ru/concepts/features/operations/insert/transactions)); повторная попытка такого запроса вставит эти строки снова, если для них не выполняется дедупликация. Две ошибки связаны с временными метками событий:
+
+```sql
+CREATE TABLE raw_logs
+(
+    timestamp DateTime64(9, 'UTC'),
+    message String
+)
+ENGINE = MergeTree
+PARTITION BY toDate(timestamp)
+ORDER BY timestamp;
+
+-- Accepted: epoch seconds and ISO 8601
+INSERT INTO raw_logs FORMAT JSONEachRow {"timestamp": 1764583200, "message": "epoch seconds"}
+{"timestamp": "2025-12-01T10:00:01.5Z", "message": "ISO 8601"}
+
+-- Rejected: epoch milliseconds
+INSERT INTO raw_logs FORMAT JSONEachRow {"timestamp": 1764583202, "message": "good row"}
+{"timestamp": 1764583203000, "message": "epoch milliseconds"}
+```
+
+```text
+Code: 407. DB::Exception: Numeric value is out of range for DateTime64: (while reading the value of key timestamp): While executing ParallelParsingBlockInputFormat. (DECIMAL_OVERFLOW)
+```
+
+Начиная с ClickHouse 26.8, число без кавычек в формате JSON интерпретируется как Unix-временная метка в секундах, в том числе для `DateTime64`, поэтому значения в миллисекундах и наносекундах выходят за пределы допустимого диапазона. До версии 26.8 такое число считывалось как количество тиков столбца (наносекунд для `DateTime64(9)`); вернуть прежнее поведение можно с помощью настройки [`input_format_read_datetime_number_as_raw_value`](/ru/reference/settings/formats/input-format#input_format_read_datetime_number_as_raw_value).
+
+Вторая ошибка вызвана событиями, датированными 1970 годом или отстоящими на несколько месяцев в прошлое: из-за них один пакет распределяется по множеству партиций:
+
+```sql
+INSERT INTO raw_logs
+SELECT
+    toDateTime64('2025-12-01 10:00:00', 9, 'UTC') - toIntervalDay(number),
+    'old event'
+FROM numbers(150);
+```
+
+```text
+Code: 252. DB::Exception: Too many partitions for single INSERT block (more than 100). The limit is controlled by 'max_partitions_per_insert_block' setting. [...] (TOO_MANY_PARTS)
+```
+
+Несмотря на код ошибки, это не состояние таблицы [«too many parts»](/ru/resources/support-center/knowledge-base/troubleshooting/exception-too-many-parts). Чтобы различить эти два случая, прочитайте текст исключения в столбце `exception` таблицы `system.query_log`.
+
+Исправлять проблему нужно в конвейере: преобразуйте временную метку в формат ISO 8601 или в секунды от начала отсчёта времени, отбрасывайте или ограничивайте значения, выходящие за разумное окно вокруг текущего времени, а остальные направляйте в dead-letter-вывод, где их можно будет просмотреть. До тех пор выручить могут настройки пользователя, выполняющего вставку:
+
+* [`input_format_allow_errors_num`](/ru/reference/settings/formats/input-format#input_format_allow_errors_num) и [`input_format_allow_errors_ratio`](/ru/reference/settings/formats/input-format#input_format_allow_errors_ratio) пропускают строки текстовых форматов, которые не удаётся разобрать, например `"timestamp": "yesterday"`. Числа, выходящие за допустимый диапазон (`DECIMAL_OVERFLOW`), они не пропускают, а пропущенные строки теряются.
+* Если установить [`throw_on_max_partitions_per_insert_block`](/ru/reference/settings/session-settings/throw-on#throw_on_max_partitions_per_insert_block) в `0`, пакет будет записан, а вместо генерации исключения в журнал попадёт предупреждение. Тогда 150 строк из примера выше превратятся в 150 частей в 150 партициях, поэтому уберите эту настройку, как только конвейер будет исправлен.
+
+## Объединение небольших запросов в пакеты на сервере {#batch-small-requests-on-the-server}
+
+Агенты доставки отправляют множество небольших запросов. При использовании [асинхронных вставок](/ru/concepts/features/operations/insert/asyncinserts) (включены по умолчанию начиная с ClickHouse 26.2) сервер накапливает их в буфере и записывает буфер, как только достигается первый из следующих лимитов:
+
+| Настройка                                                                                                                | По умолчанию | В ClickHouse Cloud |
+| ------------------------------------------------------------------------------------------------------------------------ | ------------ | ------------------ |
+| [`async_insert_busy_timeout_max_ms`](/ru/reference/settings/session-settings/async-insert#async_insert_busy_timeout_max_ms) | `200`        | `1000`             |
+| [`async_insert_max_data_size`](/ru/reference/settings/session-settings/async-insert#async_insert_max_data_size)             | `10485760`   | `104857600`        |
+| [`async_insert_max_query_number`](/ru/reference/settings/session-settings/async-insert#async_insert_max_query_number)       | `450`        |                    |
+
+Тайм-аут адаптивный: при частых вставках он постепенно растёт от `async_insert_busy_timeout_min_ms` (по умолчанию `50`) до максимума. При каждом сбросе на диск записывается как минимум одна часть по каждой партиции, поэтому непрерывный поток при тайм-аутах по умолчанию создаёт несколько небольших частей в секунду. Более высокие тайм-ауты в профиле пользователя, выполняющего вставку (как в `log_ingest` выше), дают меньше частей, но большего размера. При `wait_for_async_insert = 1` клиент получает ответ только после сброса на диск, поэтому задайте тайм-аут запроса агента доставки значительно выше `async_insert_busy_timeout_max_ms`.
+
+Чтобы проверить, как часто буферы сбрасываются на диск и какой тайм-аут при этом использовался, выполните:
+
+```sql
+SELECT
+    toStartOfMinute(flush_time) AS minute,
+    table,
+    uniqExact(flush_query_id) AS flushes,
+    count() AS insert_queries,
+    max(timeout_milliseconds) AS max_timeout_ms
+FROM system.asynchronous_insert_log
+WHERE event_time >= now() - INTERVAL 1 HOUR
+GROUP BY minute, table
+ORDER BY minute, table;
+```

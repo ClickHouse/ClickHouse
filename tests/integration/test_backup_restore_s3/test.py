@@ -1,5 +1,6 @@
 import io
 import os
+import re
 import uuid
 from typing import Dict
 
@@ -233,10 +234,14 @@ def check_backup_and_restore(
     # policy_s3_plain_rewritable), avoiding the 180s flush timeout.
     node.query("TRUNCATE TABLE IF EXISTS system.query_log")
 
+    # min_bytes_for_full_part_storage = 0: the callers check the events of copying and reading the separate
+    # files of a part (S3CopyObject for the small files, the filesystem cache events of RESTORE). On object
+    # storage a part smaller than min_bytes_for_full_part_storage_on_object_storage would otherwise be written
+    # in packed storage, as a single object.
     node.query(
         f"""
     DROP TABLE IF EXISTS data SYNC;
-    CREATE TABLE data (key Int, value String, array Array(String)) Engine=MergeTree() ORDER BY tuple() SETTINGS storage_policy='{storage_policy}';
+    CREATE TABLE data (key Int, value String, array Array(String)) Engine=MergeTree() ORDER BY tuple() SETTINGS storage_policy='{storage_policy}', min_bytes_for_full_part_storage = 0, enable_adaptive_codec_selection = 0;
     INSERT INTO data SELECT * FROM generateRandom('key Int, value String, array Array(String)') LIMIT {size} {format_settings(insert_settings)};
     {optimize_table_query}
     """
@@ -289,6 +294,7 @@ def check_system_tables(cluster, backup_query_id=None):
     expected_disks = (
         ("default", "Local", "None", "None"),
         ("disk_s3", "ObjectStorage", "S3", "Local"),
+        ("disk_s3_broken", "ObjectStorage", "S3", "Local"),
         ("disk_s3_cache", "ObjectStorage", "S3", "Local"),
         ("disk_s3_encrypted", "ObjectStorage", "S3", "Local"),
         ("disk_s3_other_bucket", "ObjectStorage", "S3", "Local"),
@@ -357,6 +363,10 @@ def test_backup_to_s3_disk_fsyncs_local_metadata(cluster):
     # actually stored plus the .backup manifest, so FileSync must equal num_entries + 1, which fails if
     # any single metadata file is left unsynced. num_entries, not num_files: num_files also counts the
     # entries that were skipped (e.g. as empty), and a file that is never written is never synced.
+    # disk_s3 has `persistent_removal_log` enabled, and a backup removes its lock file when it finishes:
+    # that is one more synced write per backup, whatever fsync_backup_files is.
+    lock_file_removal_syncs = 1
+
     def assert_every_file_synced(backup_events):
         num_entries = int(
             node.query(
@@ -364,7 +374,7 @@ def test_backup_to_s3_disk_fsyncs_local_metadata(cluster):
                 f" WHERE query_id = '{backup_events['query_id']}'"
             ).strip()
         )
-        assert backup_events["FileSync"] == num_entries + 1, (num_entries, backup_events)
+        assert backup_events["FileSync"] == num_entries + 1 + lock_file_removal_syncs, (num_entries, backup_events)
         # The directory count follows the part layout, so it is only bounded here; the archive arm
         # below pins an exact count.
         assert backup_events["DirectorySync"] >= 1, backup_events
@@ -372,7 +382,7 @@ def test_backup_to_s3_disk_fsyncs_local_metadata(cluster):
     # An archive (`.tar`: zip is rejected on object storage) is packed into one file written directly
     # into the disk root, so exactly one metadata file and one metadata directory are synced.
     def assert_archive_synced(backup_events):
-        assert backup_events["FileSync"] == 1, backup_events
+        assert backup_events["FileSync"] == 1 + lock_file_removal_syncs, backup_events
         assert backup_events["DirectorySync"] == 1, backup_events
 
     backup_events, _ = check_backup_and_restore(
@@ -391,14 +401,15 @@ def test_backup_to_s3_disk_fsyncs_local_metadata(cluster):
     )
     assert_archive_synced(backup_events)
 
-    # The opt-out issues no sync of either kind, so the counts above are attributable to the setting.
+    # The opt-out leaves only the sync of the lock file removal, so the rest of the counts above is
+    # attributable to the setting.
     backup_events, _ = check_backup_and_restore(
         cluster,
         "default",
         f"Disk('disk_s3', '{new_backup_name()}')",
         backup_settings={"fsync_backup_files": 0},
     )
-    assert backup_events.get("FileSync", 0) == 0, backup_events
+    assert backup_events.get("FileSync", 0) == lock_file_removal_syncs, backup_events
     assert backup_events.get("DirectorySync", 0) == 0, backup_events
 
     # A plain-rewritable disk keeps its metadata in the object storage too, so there is no local file
@@ -708,6 +719,178 @@ def test_backup_to_s3_native_copy_multipart(cluster):
         )
         > 0
     )
+
+
+def _list_backup_objects(cluster, backup_name):
+    return list(
+        cluster.minio_client.list_objects(
+            "root", f"data/backups/{backup_name}/", recursive=True
+        )
+    )
+
+
+def test_backup_to_s3_packed_format(cluster):
+    # Packing coalesces many small backup data files into a few pack objects, cutting the objects (and PUT
+    # requests) written. Restore downloads each pack with one GET and writes each member with one PUT.
+    node = cluster.instances["node"]
+    storage_policy = "policy_s3"
+    backup_name = new_backup_name()
+    backup_destination = f"S3('http://minio1:9001/root/data/backups/{backup_name}', 'minio', '{minio_secret_key}')"
+    _, restore_events = check_backup_and_restore(
+        cluster,
+        storage_policy,
+        backup_destination,
+        backup_settings={"backup_use_packed_format": 1, "id": backup_name},
+    )
+
+    # Each member read is bounded to its range. Restore reads the metadata, each pack's index (at most the whole
+    # pack) and every stored byte once, so at most twice the backup; an unbounded read per member pulls the rest
+    # of its pack each time.
+    backup_objects = _list_backup_objects(cluster, backup_name)
+    backup_size = sum(o.size for o in backup_objects)
+    assert (
+        restore_events["ReadBufferFromS3Bytes"] <= 2 * backup_size
+    ), f"restore read {restore_events['ReadBufferFromS3Bytes']} bytes from a backup of {backup_size} bytes"
+    packs = sum(1 for o in backup_objects if o.object_name.rsplit("/", 1)[-1].startswith("packs_"))
+    assert restore_events.get("BackupPackDownloads", 0) == packs, f"events={restore_events} packs={packs}"
+
+    # Fewer objects than files: the MinIO listing holds one object per entry plus the .backup manifest. The
+    # listing is the ground truth, since native-copy CopyObject / UploadPartCopy events are not recorded in
+    # system.blob_storage_log.
+    num_files, num_entries = map(
+        int,
+        node.query(
+            f"SELECT num_files, num_entries FROM system.backups WHERE id = '{backup_name}'"
+        ).split(),
+    )
+    objects = len(backup_objects)
+    assert (
+        objects == num_entries + 1 and num_entries < num_files
+    ), f"packing did not reduce backup object count: objects={objects} entries={num_entries} files={num_files}"
+
+
+def test_backup_to_s3_full_pack_is_single_put(cluster):
+    # backup_pack_size bounds the whole pack object, front index included, and its default is the single-part
+    # upload limit, so a full pack is one PutObject. Files of ~20 KB leave a full pack less slack than its index.
+    node = cluster.instances["node"]
+    name = f"full_pack_{uuid.uuid4().hex}"
+    columns = ", ".join(f"c{i} String" for i in range(100))
+    # The second argument keeps the 100 calls distinct, otherwise they collapse into one column of duplicates.
+    values = ", ".join(f"randomString(10, {i})" for i in range(100))
+    try:
+        node.query(
+            f"CREATE TABLE {name} ({columns}) ENGINE=MergeTree ORDER BY tuple() "
+            "SETTINGS min_bytes_for_wide_part=0, min_bytes_for_full_part_storage=0"
+        )
+        node.query(f"SYSTEM STOP MERGES {name}")
+        for _ in range(20):
+            node.query(f"INSERT INTO {name} SELECT {values} FROM numbers(2000)")
+
+        query_id = uuid.uuid4().hex
+        node.query(
+            f"BACKUP TABLE {name} TO S3('http://minio1:9001/root/data/backups/{name}', 'minio', '{minio_secret_key}') "
+            "SETTINGS backup_use_packed_format=1",
+            query_id=query_id,
+        )
+        events = get_events_for_query(node, query_id)
+        requests = {
+            event: events.get(event, 0)
+            for event in ("S3PutObject", "S3CreateMultipartUpload", "S3UploadPart", "S3CompleteMultipartUpload")
+        }
+        pack_sizes = sorted(
+            o.size for o in _list_backup_objects(cluster, name) if o.object_name.rsplit("/", 1)[-1].startswith("packs_")
+        )
+        # More than one pack: the first one filled up to backup_pack_size.
+        assert len(pack_sizes) > 1, pack_sizes
+        assert pack_sizes[-1] <= 32 * 1024 * 1024, pack_sizes
+        assert requests["S3PutObject"] >= len(pack_sizes), requests
+        assert requests["S3CreateMultipartUpload"] == 0, f"requests={requests} pack_sizes={pack_sizes}"
+    finally:
+        node.query(f"DROP TABLE IF EXISTS {name} SYNC")
+
+
+def test_restore_from_s3_incremental_downloads_each_pack_once(cluster):
+    # RESTORE from object storage downloads each pack of a backup and of its base once, and reads members from there.
+    # Red if BackupPackDownloads != the number of pack objects, if a Log file that grew since the base restores wrong, if
+    # the downloaded packs bypass the query's temporary data, or if they outlive the restore.
+    node = cluster.instances["node"]
+    name = f"pack_download_{uuid.uuid4().hex}"
+    log_table = f"{name}_log"
+    backups = [f"{name}_base", name]
+    small_parts = (
+        "max_block_size=100, max_insert_block_size=100, min_insert_block_size_rows=0, min_insert_block_size_bytes=0, "
+        "max_insert_threads=1"
+    )
+
+    def insert(start):
+        node.query(
+            f"INSERT INTO {name} SELECT number, toString(number) FROM numbers({start}, 3000) SETTINGS {small_parts}"
+        )
+        # A Log table's files grow on insert, so the incremental backup stores only their new bytes.
+        node.query(f"INSERT INTO {log_table} SELECT number, toString(number) FROM numbers({start}, 3000)")
+
+    def destination(backup):
+        return f"S3('http://minio1:9001/root/data/backups/{backup}', 'minio', '{minio_secret_key}')"
+
+    def manifest(backup):
+        response = cluster.minio_client.get_object("root", f"data/backups/{backup}/.backup")
+        try:
+            return response.read().decode("utf-8")
+        finally:
+            response.close()
+            response.release_conn()
+
+    # Truncate system.query_log so the flush below covers only this test's rows.
+    node.query("TRUNCATE TABLE IF EXISTS system.query_log")
+    try:
+        node.query(
+            f"CREATE TABLE {name} (a UInt64, s String) ENGINE=MergeTree ORDER BY a "
+            "SETTINGS min_bytes_for_wide_part=0, min_bytes_for_full_part_storage=0"
+        )
+        node.query(f"SYSTEM STOP MERGES {name}")
+        node.query(f"CREATE TABLE {log_table} (a UInt64, s String) ENGINE=Log")
+        insert(0)
+        node.query(
+            f"BACKUP TABLE {name}, TABLE {log_table} TO {destination(backups[0])} SETTINGS backup_use_packed_format=1"
+        )
+        insert(3000)
+        node.query(
+            f"BACKUP TABLE {name}, TABLE {log_table} TO {destination(backups[1])} "
+            f"SETTINGS backup_use_packed_format=1, base_backup={destination(backups[0])}"
+        )
+
+        files = re.findall(r"<file>.*?</file>", manifest(backups[1]), re.S)
+        assert any("<base_size>" in f and "<packed>true</packed>" in f for f in files), "no packed file grew"
+        pack_sizes = [
+            o.size
+            for backup in backups
+            for o in _list_backup_objects(cluster, backup)
+            if o.object_name.rsplit("/", 1)[-1].startswith("packs_")
+        ]
+        assert len(pack_sizes) >= 2, pack_sizes
+
+        temporary_files_query = "SELECT value FROM system.metrics WHERE metric = 'TemporaryFilesForBackupPacks'"
+        temporary_files_before = node.query(temporary_files_query)
+        query_id = uuid.uuid4().hex
+        node.query(
+            f"RESTORE TABLE {name} AS {name}_restored, TABLE {log_table} AS {log_table}_restored "
+            f"FROM {destination(backups[1])}",
+            query_id=query_id,
+        )
+        for table in (name, log_table):
+            expected = node.query(f"SELECT count(), sum(sipHash64(*)) FROM {table}")
+            assert node.query(f"SELECT count(), sum(sipHash64(*)) FROM {table}_restored") == expected, table
+
+        events = get_events_for_query(node, query_id)
+        assert events.get("BackupPackDownloads", 0) == len(pack_sizes), f"events={events} pack_sizes={pack_sizes}"
+        # The downloaded packs are written to their scope in the query's temporary data, which counts their bytes.
+        assert events.get("BackupPackDownloadBytes", 0) == sum(pack_sizes), f"events={events} pack_sizes={pack_sizes}"
+        # The files are released with the backup at the end of the restore.
+        assert node.query(temporary_files_query) == temporary_files_before
+    finally:
+        for table in (name, log_table):
+            node.query(f"DROP TABLE IF EXISTS {table} SYNC")
+            node.query(f"DROP TABLE IF EXISTS {table}_restored SYNC")
 
 
 @pytest.fixture(scope="module")
@@ -1368,6 +1551,201 @@ def test_backup_restore_s3_plain(cluster):
     instance.query("DROP TABLE sample_restored SYNC")
 
 
+def test_backup_restore_s3_plain_backup_metadata_only(cluster):
+    # A table on a storage policy marked `backup_metadata_only` keeps its data on the storage: `BACKUP` stores only its
+    # metadata, and `RESTORE` recreates it with its UUID from the backup, so it finds its data on the storage again.
+    # An `Alias` of such a table keeps no data, so it is backed up and restored like any other `Alias`. Materialized views
+    # and `TimeSeries` tables with inner tables on such a policy are not supported.
+    instance = cluster.instances["node"]
+    backup_name = new_backup_name()
+    backup_destination = f"S3('http://minio1:9001/root/data/backups/{backup_name}', 'minio', '{minio_secret_key}')"
+    policy = "policy_s3_plain_backup_metadata_only"
+
+    def new_backup_destination():
+        return f"S3('http://minio1:9001/root/data/backups/{new_backup_name()}', 'minio', '{minio_secret_key}')"
+
+    instance.query(
+        """
+        DROP TABLE IF EXISTS sample_alias SYNC;
+        DROP TABLE IF EXISTS sample_alias_copy SYNC;
+        DROP TABLE IF EXISTS sample_structure_only SYNC;
+        DROP TABLE IF EXISTS ts SYNC;
+        DROP TABLE IF EXISTS sample SYNC;
+        DROP TABLE IF EXISTS mv SYNC;
+        DROP TABLE IF EXISTS src SYNC;
+        CREATE TABLE sample (key Int, value String) ENGINE = MergeTree PARTITION BY key % 2 ORDER BY key
+        AS SELECT number, concat('name_', toString(number)) FROM numbers(100);
+        """
+    )
+
+    def get_uuid(table):
+        return instance.query(
+            f"SELECT uuid FROM system.tables WHERE database = 'default' AND name = '{table}'"
+        ).strip()
+
+    sample_uuid = get_uuid("sample")
+
+    # Copy the parts to the read-only plain disk, where a table with the same UUID finds them.
+    minio = cluster.minio_client
+    table_data_path = (
+        instance.query(f"SELECT data_paths[1] FROM system.tables WHERE uuid = '{sample_uuid}'")
+        .strip()
+        .replace("/var/lib/clickhouse/", "")
+        .strip("/")
+    )
+    remote_blob_path = f"data/disks/disk_s3_plain/{table_data_path}"
+    remove_directory(minio, cluster.minio_bucket, remote_blob_path)
+    upload_directory(
+        minio,
+        cluster.minio_bucket,
+        os.path.join(instance.path, "database", table_data_path),
+        remote_blob_path,
+        use_relpath=True,
+    )
+
+    instance.query(
+        f"""
+        DROP TABLE sample SYNC;
+        ATTACH TABLE sample UUID '{sample_uuid}' (key Int, value String) ENGINE = MergeTree PARTITION BY key % 2 ORDER BY key
+        SETTINGS storage_policy = '{policy}';
+        """
+    )
+    instance.query("CREATE TABLE sample_alias ENGINE = Alias(sample)")
+    assert instance.query("SELECT count() FROM sample") == "100\n"
+    assert instance.query("SELECT count() FROM sample_alias") == "100\n"
+
+    instance.query(f"BACKUP TABLE sample, TABLE sample_alias TO {backup_destination}")
+
+    # The backup has the definitions of the tables, but none of their data.
+    backup_manifest = (
+        minio.get_object(cluster.minio_bucket, f"data/backups/{backup_name}/.backup").read().decode()
+    )
+    assert "<name>metadata/default/sample.sql</name>" in backup_manifest, backup_manifest
+    assert "<name>data/" not in backup_manifest, backup_manifest
+
+    # Only the definition is backed up, so a backup of some partitions would restore as the whole table.
+    err = instance.query_and_get_error(f"BACKUP TABLE sample PARTITIONS 0 TO {new_backup_destination()}")
+    assert "CANNOT_BACKUP_TABLE" in err and "Cannot backup specific partitions" in err, err
+
+    # The inner tables of a materialized view and a `TimeSeries` table on such a policy are not supported: the flag is
+    # ignored for them with a warning, and they are backed up as usual.
+    instance.query(
+        f"""
+        CREATE TABLE src (key Int) ENGINE = Null;
+        CREATE MATERIALIZED VIEW mv ENGINE = MergeTree ORDER BY key SETTINGS storage_policy = '{policy}' AS SELECT key FROM src;
+        """
+    )
+    instance.query(
+        f"""
+        CREATE TABLE ts ENGINE = TimeSeries SETTINGS recent_samples_ttl_seconds = 0
+        DATA INNER ENGINE = AggregatingMergeTree SETTINGS storage_policy = '{policy}'
+        TAGS INNER ENGINE = Memory
+        METRICS INNER ENGINE = ReplacingMergeTree SETTINGS storage_policy = '{policy}'
+        """,
+        settings={"allow_experimental_time_series_table": 1},
+    )
+    for table, kind in [("mv", "materialized view"), ("ts", "TimeSeries table")]:
+        instance.query(f"BACKUP TABLE {table} TO {new_backup_destination()}")
+        assert instance.contains_in_log(
+            f"default.{table} (" + get_uuid(table)
+        ), f"no warning for {table}"
+        assert instance.contains_in_log(f"but it is a {kind} with the inner table"), f"no warning for {table}"
+
+    instance.query("DROP TABLE ts SYNC")
+    instance.query("DROP TABLE mv SYNC")
+    instance.query("DROP TABLE src SYNC")
+
+    # The restored table keeps its UUID, so it can't be restored next to the source table.
+    err = instance.query_and_get_error(
+        f"RESTORE TABLE sample AS sample_copy FROM {backup_destination}"
+    )
+    assert "CANNOT_RESTORE_TABLE" in err and "another table already has this UUID" in err, err
+
+    # A restore that leaves out the data has nothing to find on the storage, so it keeps no UUID either: it is an
+    # ordinary empty table and fits next to the source table.
+    instance.query(
+        f"RESTORE TABLE sample AS sample_structure_only FROM {backup_destination} SETTINGS structure_only = 1"
+    )
+    assert get_uuid("sample_structure_only") != sample_uuid
+    assert instance.query("SELECT count() FROM sample_structure_only") == "0\n"
+    instance.query("DROP TABLE sample_structure_only SYNC")
+
+    # The other table can be in a database the restoring user may not see, so the error doesn't name it.
+    instance.query(
+        """
+        CREATE DATABASE private_db;
+        RENAME TABLE sample TO private_db.secret_table;
+        CREATE DATABASE restore_db;
+        CREATE USER restore_user;
+        GRANT CREATE TABLE, INSERT ON restore_db.* TO restore_user;
+        GRANT READ ON S3 TO restore_user;
+        """
+    )
+    try:
+        err = instance.query_and_get_error(
+            f"RESTORE TABLE sample AS restore_db.sample FROM {backup_destination}", user="restore_user"
+        )
+        assert "CANNOT_RESTORE_TABLE" in err and "another table already has this UUID" in err, err
+        assert "private_db" not in err and "secret_table" not in err, err
+    finally:
+        instance.query(
+            """
+            RENAME TABLE private_db.secret_table TO sample;
+            DROP DATABASE private_db;
+            DROP DATABASE restore_db;
+            DROP USER restore_user;
+            """
+        )
+
+    instance.query("DROP TABLE sample_alias SYNC")
+    instance.query("DROP TABLE sample SYNC")
+
+    # The table shows all the data of its storage, so a partition filter can't be applied.
+    err = instance.query_and_get_error(
+        f"RESTORE TABLE sample PARTITIONS 0 FROM {backup_destination}"
+    )
+    assert "CANNOT_RESTORE_TABLE" in err and "partition filter cannot be applied" in err, err
+    instance.query("DROP TABLE IF EXISTS sample SYNC")
+
+    # A table in an `Ordinary` database has no UUID: its data would be under a path derived from its name.
+    instance.query(
+        "CREATE DATABASE ordinary_db ENGINE = Ordinary",
+        settings={"allow_deprecated_database_ordinary": 1},
+    )
+    err = instance.query_and_get_error(
+        f"RESTORE TABLE sample AS ordinary_db.sample FROM {backup_destination}"
+    )
+    assert "CANNOT_RESTORE_TABLE" in err and "its database doesn't give tables UUIDs" in err, err
+    instance.query("DROP DATABASE ordinary_db SYNC")
+
+    # An existing table with another UUID doesn't see the data of the table from the backup.
+    instance.query(
+        f"""
+        ATTACH TABLE sample UUID '{uuid.uuid4()}' (key Int, value String) ENGINE = MergeTree PARTITION BY key % 2 ORDER BY key
+        SETTINGS storage_policy = '{policy}'
+        """
+    )
+    err = instance.query_and_get_error(
+        f"RESTORE TABLE sample FROM {backup_destination} SETTINGS create_table = 'must-exist'"
+    )
+    assert "CANNOT_RESTORE_TABLE" in err and f"the table with UUID {sample_uuid} in the backup has UUID" in err, err
+    instance.query("DROP TABLE sample SYNC")
+
+    instance.query(f"RESTORE TABLE sample FROM {backup_destination}")
+    assert get_uuid("sample") == sample_uuid
+    assert instance.query("SELECT count(), sum(key) FROM sample") == "100\t4950\n"
+
+    # The `Alias` gets a new UUID like any table without data on such a policy, also when it is restored under another name.
+    instance.query(f"RESTORE TABLE sample_alias FROM {backup_destination}")
+    instance.query(f"RESTORE TABLE sample_alias AS sample_alias_copy FROM {backup_destination}")
+    assert instance.query("SELECT count(), sum(key) FROM sample_alias") == "100\t4950\n"
+    assert instance.query("SELECT count(), sum(key) FROM sample_alias_copy") == "100\t4950\n"
+
+    instance.query("DROP TABLE sample_alias SYNC")
+    instance.query("DROP TABLE sample_alias_copy SYNC")
+    instance.query("DROP TABLE sample SYNC")
+
+
 @pytest.mark.parametrize(
     "to_disk",
     [
@@ -1396,7 +1774,6 @@ def test_backup_restore_with_s3_throttle(cluster, broken_s3, to_disk):
         "backup_restore_s3_retry_initial_backoff_ms": "100",
         "backup_restore_s3_retry_max_backoff_ms": "10000",
         "backup_restore_s3_retry_jitter_factor": "0.1",
-        "backup_threads": 16,
         "enable_s3_requests_logging": "1",
         "backup_slow_all_threads_after_retryable_s3_error": "true",
         "s3_slow_all_threads_after_network_error": "false",
@@ -1491,3 +1868,74 @@ def test_backup_to_object_storage_disk_zip_not_supported(cluster):
         assert "Zip archive format is not supported for backups on disk" in error, error
     finally:
         node.query("DROP TABLE data SYNC;")
+
+
+def backup_table_on_broken_disk(node, backup_destination):
+    """Fills a table on the disk reached through the mock and backs it up, with nothing injected yet."""
+    node.query("DROP TABLE IF EXISTS data SYNC;")
+    node.query(
+        "CREATE TABLE data (key Int) Engine=MergeTree() ORDER BY tuple() SETTINGS storage_policy='policy_s3_broken';"
+    )
+    # One part and no merges, so the data blobs of the restore are the only uploads into the destination:
+    # the metadata of an `s3` disk is local.
+    node.query("SYSTEM STOP MERGES data;")
+    node.query("INSERT INTO data SELECT * FROM numbers(100);")
+    node.query(f"BACKUP TABLE data TO {backup_destination}")
+
+
+def prepare_restore_target(node):
+    """Creates the table the restore writes into, before anything is injected. Creating a `MergeTree` table
+    writes `format_version.txt`, a one-byte object, with the client of the disk, which allows no retries, so an
+    injected answer landing on that write fails the restore before it copies anything. It is not the write
+    these tests are about."""
+    node.query("DROP TABLE IF EXISTS data_restored SYNC;")
+    node.query(
+        "CREATE TABLE data_restored (key Int) Engine=MergeTree() ORDER BY tuple() SETTINGS storage_policy='policy_s3_broken';"
+    )
+
+
+def restore_from_broken_disk_backup(backup_destination, retry_attempts):
+    """`allow_s3_native_copy=0` is what makes the restore upload into the destination disk itself, which is the
+    only thing the client of that disk does during a restore. `allow_different_table_def` accepts the table
+    created above, whose definition differs from the one in the backup only by its name."""
+    return f"""
+        RESTORE TABLE data AS data_restored FROM {backup_destination}
+        SETTINGS allow_s3_native_copy=0, allow_different_table_def=1,
+                 backup_restore_s3_retry_attempts={retry_attempts}
+    """
+
+
+def test_restore_retries_the_upload_into_the_destination(cluster, broken_s3):
+    # `disk_s3_broken` allows no retries, so the restore gets its data in only if the upload into the
+    # destination is retried with the `backup_restore_s3_retry_attempts` of the restore instead.
+    #
+    # The backup is on the endpoint of the disk because `DataSourceDescription::sameKind` compares it: on another
+    # endpoint the restore would copy through buffers instead, which is the path this does not cover.
+    node = cluster.instances["node"]
+    backup_name = new_backup_name()
+    backup_destination = f"S3('http://resolver:8084/root/data/backups/{backup_name}', 'minio', '{minio_secret_key}')"
+    backup_table_on_broken_disk(node, backup_destination)
+
+    prepare_restore_target(node)
+    broken_s3.setup_at_object_upload(after=0, count=3, action="slow_down")
+
+    node.query(restore_from_broken_disk_backup(backup_destination, retry_attempts=100))
+
+    assert node.query("SELECT count() FROM data_restored") == "100\n"
+
+
+def test_restore_gives_up_the_upload_into_the_destination_without_retries(cluster, broken_s3):
+    # The mirror of the test above: with the retries of the restore set to none, a single injected answer is
+    # enough to fail it, so that test cannot pass on a client that merely retries a lot.
+    node = cluster.instances["node"]
+    backup_name = new_backup_name()
+    backup_destination = f"S3('http://resolver:8084/root/data/backups/{backup_name}', 'minio', '{minio_secret_key}')"
+    backup_table_on_broken_disk(node, backup_destination)
+
+    prepare_restore_target(node)
+    broken_s3.setup_at_object_upload(after=0, count=1, action="slow_down")
+
+    error = node.query_and_get_error(
+        restore_from_broken_disk_backup(backup_destination, retry_attempts=0)
+    )
+    assert "Slow Down" in error, error
