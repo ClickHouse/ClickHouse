@@ -7,9 +7,12 @@
 #include <Common/AsynchronousMetrics.h>
 #include <Common/CurrentMetrics.h>
 #include <Common/Documentation.h>
+#include <Common/Exception.h>
 #include <Common/FunctionDocumentation.h>
+#include <Common/Logger.h>
 #include <Common/ProfileEvents.h>
 #include <Common/StringUtils.h>
+#include <Common/logger_useful.h>
 #include <Common/re2.h>
 #include <Compression/CompressionFactory.h>
 #include <Core/Field.h>
@@ -29,9 +32,11 @@
 #include <Disks/DiskFactory.h>
 #include <Formats/FormatFactory.h>
 #include <Functions/FunctionFactory.h>
+#include <Functions/IFunction.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Parsers/IAST.h>
+#include <Parsers/Lexer.h>
 #include <Parsers/ParserRegistry.h>
 #include <Storages/ColumnsDescription.h>
 #include <Storages/MergeTree/MergeTreeIndices.h>
@@ -46,6 +51,7 @@
 #include <algorithm>
 #include <source_location>
 #include <string_view>
+#include <type_traits>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -410,6 +416,85 @@ String renderFunctionDoc(const FunctionDocumentation & doc)
         /*related=*/ {});
 }
 
+/// The declarative signature of a regular function (see `DataTypes/FunctionSignature.h`), as in the `signature` column
+/// of `system.functions`. It is empty for a function that has none.
+String getFunctionSignature(const String & name, const ContextPtr & context)
+{
+    try
+    {
+        if (const auto resolver = FunctionFactory::instance().tryGet(name, context))
+            return resolver->getSignatureString();
+    }
+    catch (...)
+    {
+        /// Some functions cannot be created unless a setting allows them or the embedded dictionaries are loaded
+        /// (`neighbor`, `regionToName`). `system.functions` shows no signature for them, and neither does this table.
+        LOG_TEST(
+            getLogger("system.documentation"),
+            "Cannot create the function {} to read its signature: {}",
+            name,
+            getCurrentExceptionMessage(/*with_stacktrace=*/ false));
+    }
+    return {};
+}
+
+/// Appends the declarative signature of a regular function to its documentation as the last section: one alternative
+/// per line, with the name of the function in front, because the signatures are declared without it.
+///
+/// The alternatives are separated by the keyword `OR` at the top level:
+/// `(DateTime | DateTime64, [String]) -> String OR (Any) -> String`. The signature is cut with the lexer that its
+/// parser uses, so a quoted type literal such as `"Enum8('a' = 1)"` is a single token, whatever it contains.
+void appendSignature(String & document, std::string_view name, std::string_view signature)
+{
+    if (signature.empty())
+        return;
+
+    document += "\n\n**Signature**\n\n```text\n";
+
+    auto add_alternative = [&](const char * begin, const char * end)
+    {
+        const std::string_view alternative = trimMarkdownLine(std::string_view(begin, end));
+        if (alternative.starts_with('('))
+            document += name;
+        document += alternative;
+        document += '\n';
+    };
+
+    Lexer lexer(signature.data(), signature.data() + signature.size());
+    const char * alternative_begin = signature.data();
+    size_t depth = 0;
+    while (true)
+    {
+        const Token token = lexer.nextToken();
+        if (token.isEnd() || token.isError())
+            break;
+
+        if (token.type == TokenType::OpeningRoundBracket
+            || token.type == TokenType::OpeningSquareBracket
+            || token.type == TokenType::OpeningCurlyBrace)
+        {
+            ++depth;
+        }
+        else if (token.type == TokenType::ClosingRoundBracket
+            || token.type == TokenType::ClosingSquareBracket
+            || token.type == TokenType::ClosingCurlyBrace)
+        {
+            if (depth)
+                --depth;
+        }
+        else if (token.type == TokenType::BareWord
+            && depth == 0
+            && equalsCaseInsensitive(std::string_view(token.begin, token.end), "OR"))
+        {
+            add_alternative(alternative_begin, token.begin);
+            alternative_begin = token.end;
+        }
+    }
+    add_alternative(alternative_begin, signature.data() + signature.size());
+
+    document += "```";
+}
+
 void addRow(MutableColumns & res_columns, EntityType type, const String & name, const String & description, std::string_view source)
 {
     /// `system.documentation` is a help surface, so an entity without any documentation (an empty `description`)
@@ -436,7 +521,7 @@ std::string_view aliasSource(const std::unordered_map<String, String> & source_b
 
 /// For function-like factories (regular, aggregate and window functions) which carry `FunctionDocumentation` and have aliases.
 template <typename Factory>
-void addFunctionLike(MutableColumns & res_columns, EntityType type, const Factory & factory)
+void addFunctionLike(MutableColumns & res_columns, EntityType type, const Factory & factory, const ContextPtr & context)
 {
     /// Document the canonical functions first, remembering each one's source by (lower-cased) name, so that an alias
     /// can reference the source of its canonical function without calling `getDocumentation` on the alias' target
@@ -457,7 +542,16 @@ void addFunctionLike(MutableColumns & res_columns, EntityType type, const Factor
             continue;
         const String source = makeRepoRelative(documentation.source);
         source_by_name.emplace(Poco::toLower(name), source);
-        addRow(res_columns, type, name, renderFunctionDoc(documentation), source);
+
+        String document = renderFunctionDoc(documentation);
+        /// Only regular functions have declarative signatures. A full page is published as it is, without composed
+        /// sections, and a function without documentation is not exposed: neither gets a signature.
+        if constexpr (std::is_same_v<Factory, FunctionFactory>)
+        {
+            if (!document.empty() && !isFullPageDescription(documentation.description))
+                appendSignature(document, name, getFunctionSignature(name, context));
+        }
+        addRow(res_columns, type, name, document, source);
     }
 
     for (const auto & name : alias_names)
@@ -1242,9 +1336,15 @@ ColumnsDescription StorageSystemDocumentation::getColumnsDescription()
 
 void StorageSystemDocumentation::fillData(MutableColumns & res_columns, ContextPtr context, const ActionsDAG::Node *, std::vector<UInt8>) const
 {
-    addFunctionLike(res_columns, EntityType::Function, FunctionFactory::instance());
-    addFunctionLike(res_columns, EntityType::AggregateFunction, AggregateFunctionFactory::instance());
-    addFunctionLike(res_columns, EntityType::WindowFunction, WindowFunctionFactory::instance());
+    {
+        /// The signature of a regular function is read from its resolver. Creating the resolver of every function is
+        /// not a use of these functions by the query, so it must not get into `query_log.used_functions`: this is the
+        /// guard that the read of `system.functions` has for the same reason.
+        Context::SuppressQueryFactoriesInfoScope suppress_factory_info;
+        addFunctionLike(res_columns, EntityType::Function, FunctionFactory::instance(), context);
+    }
+    addFunctionLike(res_columns, EntityType::AggregateFunction, AggregateFunctionFactory::instance(), context);
+    addFunctionLike(res_columns, EntityType::WindowFunction, WindowFunctionFactory::instance(), context);
 
     {
         const auto & factory = TableFunctionFactory::instance();
