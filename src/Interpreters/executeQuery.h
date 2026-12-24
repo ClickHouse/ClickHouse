@@ -178,8 +178,11 @@ QueryLogElement logQueryStart(
     /// The AST to use for the `formatted_query` column. Defaults to `query_ast`. When a rewrite
     /// rule changed the query, pass the original (pre-rewrite) AST so `formatted_query` matches
     /// the original `query` column and does not expose secrets from the result template.
-    const ASTPtr & ast_for_formatted_query = {});
+    const ASTPtr & ast_for_formatted_query = {},
+    bool * added_to_query_log = nullptr);
 
+/// If `added_to_query_log` is set, it is set to true when the element is added to `system.query_log`, and the element keeps
+/// its `profile_counters`, so that the caller can take the element as it was logged.
 void logQueryFinish(
     QueryLogElement & elem,
     const ContextMutablePtr & context,
@@ -189,7 +192,8 @@ void logQueryFinish(
     std::shared_ptr<OpenTelemetry::SpanHolder> query_span,
     QueryResultCacheUsage query_result_cache_usage,
     bool internal,
-    bool log_as_internal);
+    bool log_as_internal,
+    bool * added_to_query_log = nullptr);
 
 void logQueryException(
     QueryLogElement & elem,
@@ -200,7 +204,8 @@ void logQueryException(
     bool internal,
     bool log_as_internal,
     bool log_error,
-    bool charge_quota_profile_events = true);
+    bool charge_quota_profile_events = true,
+    bool * added_to_query_log = nullptr);
 
 void logExceptionBeforeStart(
     const String & query_for_logging,
