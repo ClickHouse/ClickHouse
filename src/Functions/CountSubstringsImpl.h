@@ -39,7 +39,7 @@ struct CountSubstringsImpl
         const std::string & needle,
         const ColumnPtr & start_pos,
         PaddedPODArray<UInt64> & res,
-        [[maybe_unused]] ColumnUInt8 * res_null,
+        ColumnUInt8 * res_null,
         size_t input_rows_count)
     {
         /// `res_null` serves as an output parameter for implementing an XYZOrNull variant, and it's irrelevant for this function.
@@ -131,7 +131,7 @@ struct CountSubstringsImpl
         ColumnString::OffsetsView needle_offsets,
         const ColumnPtr & start_pos,
         PaddedPODArray<UInt64> & res,
-        [[maybe_unused]] ColumnUInt8 * res_null,
+        ColumnUInt8 * res_null,
         size_t input_rows_count)
     {
         chassert(input_rows_count == haystack_offsets.size());
@@ -241,7 +241,7 @@ struct CountSubstringsImpl
         ColumnString::OffsetsView needle_offsets,
         const ColumnPtr & start_pos,
         PaddedPODArray<UInt64> & res,
-        [[maybe_unused]] ColumnUInt8 * res_null,
+        ColumnUInt8 * res_null,
         size_t input_rows_count)
     {
         chassert(input_rows_count == needle_offsets.size());
@@ -282,7 +282,7 @@ struct CountSubstringsImpl
         const String & needle,
         const ColumnPtr & start_pos,
         PaddedPODArray<UInt64> & res,
-        [[maybe_unused]] ColumnUInt8 * res_null)
+        ColumnUInt8 * res_null)
     {
         /// `res_null` serves as an output parameter for implementing an XYZOrNull variant.
         chassert(!res_null);

@@ -205,7 +205,7 @@ struct AmacFindPolicy
     const UInt8 * used_flags = nullptr;
     const bool * bucket_is_robin_hood = nullptr;
 
-    [[nodiscard]] ALWAYS_INLINE const Bucket & bucketAt(size_t bucket [[maybe_unused]]) const
+    [[nodiscard]] ALWAYS_INLINE const Bucket & bucketAt(size_t bucket) const
     {
         if constexpr (one_bucket)
             return table;
@@ -213,7 +213,7 @@ struct AmacFindPolicy
             return buckets[bucket];
     }
 
-    [[nodiscard]] ALWAYS_INLINE const Bucket & bucketOf(const Ring & ring [[maybe_unused]], size_t s [[maybe_unused]]) const
+    [[nodiscard]] ALWAYS_INLINE const Bucket & bucketOf(const Ring & ring, size_t s) const
     {
         if constexpr (one_bucket)
             return table;
@@ -400,7 +400,7 @@ struct AmacLookup
     }();
 
     template <typename Policy, typename KeyGetter, bool is_asof_join>
-    ALWAYS_INLINE static decltype(auto) keyGetterFor(const FindKeysArgs & args [[maybe_unused]])
+    ALWAYS_INLINE static decltype(auto) keyGetterFor(const FindKeysArgs & args)
     {
         if constexpr (Policy::reads_ready_keys)
             return typename Policy::NoKeyGetter{};

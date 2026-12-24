@@ -474,7 +474,7 @@ static ALWAYS_INLINE ReturnType parseComplexEscapeSequence(Vector & s, ReadBuffe
 {
     static constexpr bool throw_exception = std::is_same_v<ReturnType, void>;
 
-    auto error = [](const char * message [[maybe_unused]], int code [[maybe_unused]])
+    auto error = [](const char * message, int code)
     {
         if constexpr (throw_exception)
             throw Exception::createDeprecated(message, code);
@@ -552,7 +552,7 @@ static ReturnType parseJSONEscapeSequence(Vector & s, ReadBuffer & buf, bool kee
 {
     static constexpr bool throw_exception = std::is_same_v<ReturnType, void>;
 
-    auto error = [](const char * message [[maybe_unused]], int code [[maybe_unused]])
+    auto error = [](const char * message, int code)
     {
         if constexpr (throw_exception)
             throw Exception::createDeprecated(message, code);
@@ -1345,7 +1345,7 @@ ReturnType readJSONStringInto(Vector & s, ReadBuffer & buf, const FormatSettings
 {
     static constexpr bool throw_exception = std::is_same_v<ReturnType, void>;
 
-    auto error = [](FormatStringHelper<> message [[maybe_unused]], int code [[maybe_unused]])
+    auto error = [](FormatStringHelper<> message, int code)
     {
         if constexpr (throw_exception)
             throw Exception(code, std::move(message));
@@ -1407,7 +1407,7 @@ ReturnType readJSONObjectOrArrayPossiblyInvalid(Vector & s, ReadBuffer & buf)
 {
     static constexpr bool throw_exception = std::is_same_v<ReturnType, void>;
 
-    auto error = [](FormatStringHelper<> message [[maybe_unused]], int code [[maybe_unused]])
+    auto error = [](FormatStringHelper<> message, int code)
     {
         if constexpr (throw_exception)
             throw Exception(code, std::move(message));

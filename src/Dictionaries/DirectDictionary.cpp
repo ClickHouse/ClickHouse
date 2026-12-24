@@ -234,7 +234,7 @@ ColumnPtr DirectDictionary<dictionary_key_type>::getColumn(
 template <DictionaryKeyType dictionary_key_type>
 ColumnUInt8::Ptr DirectDictionary<dictionary_key_type>::hasKeys(
     const Columns & key_columns,
-    const DataTypes & key_types [[maybe_unused]]) const
+    const DataTypes & key_types) const
 {
     if constexpr (dictionary_key_type == DictionaryKeyType::Complex)
         dict_struct.validateKeyTypes(key_types);

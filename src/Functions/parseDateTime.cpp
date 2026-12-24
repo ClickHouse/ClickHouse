@@ -1047,7 +1047,7 @@ namespace
 
             template <typename T, NeedCheckSpace need_check_space>
             [[nodiscard]]
-            static ALWAYS_INLINE PosOrError readNumber2(Pos cur, Pos end, [[maybe_unused]] const String & fragment, T & res)
+            static ALWAYS_INLINE PosOrError readNumber2(Pos cur, Pos end, const String & fragment, T & res)
             {
                 if constexpr (need_check_space == NeedCheckSpace::Yes)
                     RETURN_ERROR_IF_FAILED(checkSpace(cur, end, 2, "readNumber2 requires size >= 2", fragment))
@@ -1075,7 +1075,7 @@ namespace
 
             template <typename T, NeedCheckSpace need_check_space>
             [[nodiscard]]
-            static ALWAYS_INLINE PosOrError readNumber3(Pos cur, Pos end, [[maybe_unused]] const String & fragment, T & res)
+            static ALWAYS_INLINE PosOrError readNumber3(Pos cur, Pos end, const String & fragment, T & res)
             {
                 if constexpr (need_check_space == NeedCheckSpace::Yes)
                     RETURN_ERROR_IF_FAILED(checkSpace(cur, end, 3, "readNumber3 requires size >= 3", fragment))
@@ -1090,7 +1090,7 @@ namespace
 
             template <typename T, NeedCheckSpace need_check_space>
             [[nodiscard]]
-            static ALWAYS_INLINE PosOrError readNumber4(Pos cur, Pos end, [[maybe_unused]] const String & fragment, T & res)
+            static ALWAYS_INLINE PosOrError readNumber4(Pos cur, Pos end, const String & fragment, T & res)
             {
                 if constexpr (need_check_space == NeedCheckSpace::Yes)
                     RETURN_ERROR_IF_FAILED(checkSpace(cur, end, 4, "readNumber4 requires size >= 4", fragment))

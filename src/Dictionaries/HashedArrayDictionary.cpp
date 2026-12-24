@@ -403,7 +403,7 @@ ColumnUInt8::Ptr HashedArrayDictionary<dictionary_key_type, sharded>::hasKeys(co
 }
 
 template <DictionaryKeyType dictionary_key_type, bool sharded>
-ColumnPtr HashedArrayDictionary<dictionary_key_type, sharded>::getHierarchy(ColumnPtr key_column [[maybe_unused]], const DataTypePtr &) const
+ColumnPtr HashedArrayDictionary<dictionary_key_type, sharded>::getHierarchy(ColumnPtr key_column, const DataTypePtr &) const
 {
     if constexpr (dictionary_key_type == DictionaryKeyType::Simple)
     {
@@ -471,8 +471,8 @@ ColumnPtr HashedArrayDictionary<dictionary_key_type, sharded>::getHierarchy(Colu
 
 template <DictionaryKeyType dictionary_key_type, bool sharded>
 ColumnUInt8::Ptr HashedArrayDictionary<dictionary_key_type, sharded>::isInHierarchy(
-    ColumnPtr key_column [[maybe_unused]],
-    ColumnPtr in_key_column [[maybe_unused]],
+    ColumnPtr key_column,
+    ColumnPtr in_key_column,
     const DataTypePtr &) const
 {
     if constexpr (dictionary_key_type == DictionaryKeyType::Simple)
@@ -592,10 +592,10 @@ DictionaryHierarchicalParentToChildIndexPtr HashedArrayDictionary<dictionary_key
 
 template <DictionaryKeyType dictionary_key_type, bool sharded>
 ColumnPtr HashedArrayDictionary<dictionary_key_type, sharded>::getDescendants(
-    ColumnPtr key_column [[maybe_unused]],
+    ColumnPtr key_column,
     const DataTypePtr &,
-    size_t level [[maybe_unused]],
-    DictionaryHierarchicalParentToChildIndexPtr parent_to_child_index [[maybe_unused]]) const
+    size_t level,
+    DictionaryHierarchicalParentToChildIndexPtr parent_to_child_index) const
 {
     if constexpr (dictionary_key_type == DictionaryKeyType::Simple)
     {

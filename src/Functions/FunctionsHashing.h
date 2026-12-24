@@ -2377,7 +2377,7 @@ private:
         return std::make_unique<TargetSpecific::Default::FunctionAnyHash<Impl, Keyed, KeyType, KeyColumnsType>>();
     }
 
-    static bool wantsAVX512([[maybe_unused]] const ColumnsWithTypeAndName & arguments)
+    static bool wantsAVX512(const ColumnsWithTypeAndName & arguments)
     {
         if constexpr (hash_avx512_usage<Impl> == HashAVX512Usage::NarrowOnly)
         {

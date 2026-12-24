@@ -497,7 +497,7 @@ struct FixedStringOperationImpl
     template <OpCase op_case>
     static void NO_INLINE process(
         const UInt8 * __restrict a, const UInt8 * __restrict b, UInt8 * __restrict result,
-        size_t size, [[maybe_unused]] size_t N)
+        size_t size, size_t N)
     {
         if constexpr (op_case == OpCase::Vector)
             for (size_t i = 0; i < size; ++i)

@@ -1575,8 +1575,8 @@ struct ConvertThroughParsingImpl
     template <typename Additions = void *>
     static ColumnPtr execute(
         const char * function_name, const ColumnsWithTypeAndName & arguments, const DataTypePtr & res_type, size_t input_rows_count,
-        const FunctionConvertSettings & settings, Additions additions [[maybe_unused]] = Additions(),
-        const UInt8 * source_null_map [[maybe_unused]] = nullptr)
+        const FunctionConvertSettings & settings, Additions additions = Additions(),
+        const UInt8 * source_null_map = nullptr)
     {
         using ColVecTo = typename ToDataType::ColumnType;
 
@@ -2347,7 +2347,7 @@ static ColumnPtr NO_SANITIZE_UNDEFINED convertDecimal(ColTo && col_to, ColFrom &
     }
     else
     {
-        auto convert = [&]([[maybe_unused]] const auto & from, [[maybe_unused]] size_t i)
+        auto convert = [&](const auto & from, size_t i)
         {
             if constexpr (IsDataTypeDecimal<FromDataType> && IsDataTypeDecimal<ToDataType>)
                 vec_to[i] = convertDecimals<FromDataType, ToDataType>(from, col_from->getScale(), col_to->getScale());
@@ -2638,10 +2638,10 @@ struct ConvertTypesImpl
     /// `may_have_wide_scale`: see `ConvertImpl`.
     template <typename Additions = void *, bool may_have_wide_scale = false>
     static ColumnPtr NO_SANITIZE_UNDEFINED execute(
-        const char * function_name [[maybe_unused]],
-        const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type [[maybe_unused]], size_t input_rows_count,
-        BehaviourOnErrorFromString from_string_tag [[maybe_unused]], const FunctionConvertSettings & settings, Additions additions = Additions(),
-        const UInt8 * source_null_map [[maybe_unused]] = nullptr)
+        const char * function_name,
+        const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count,
+        BehaviourOnErrorFromString from_string_tag, const FunctionConvertSettings & settings, Additions additions = Additions(),
+        const UInt8 * source_null_map = nullptr)
     {
         const ColumnWithTypeAndName & named_from = arguments[0];
 
@@ -5072,7 +5072,7 @@ public:
 
     template <typename FromDataType, typename ConvertToDataType, ConvertFromStringParsingMode mode = parsing_mode>
     [[nodiscard]] ColumnPtr parse(
-        const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count, UInt32 scale [[maybe_unused]]) const
+        const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count, UInt32 scale) const
     {
         /// Same as in ConvertImpl: toDateTimeOrNull and similar functions parse according to cast_string_to_date_time_mode, like toDateTime.
         if constexpr (mode == ConvertFromStringParsingMode::Basic && has_best_effort_parsing_modes<ConvertToDataType>)

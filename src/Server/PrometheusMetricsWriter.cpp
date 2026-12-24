@@ -512,7 +512,7 @@ void KeeperPrometheusMetricsWriter::writeErrors(WriteBuffer &) const
 }
 
 std::unordered_set<std::string> KeeperPrometheusMetricsWriter::getReservedLabelNames(
-    [[maybe_unused]] bool expose_info,
+    bool expose_info,
     [[maybe_unused]] bool expose_asynchronous_metrics,
     [[maybe_unused]] AsynchronousMetricsKeyValuesMode async_metrics_mode,
     [[maybe_unused]] bool expose_histograms,

@@ -200,7 +200,7 @@ void FunctionArrayUniq::executeMethodImpl(
     ColumnArray::OffsetsView offsets,
     const ColumnRawPtrs & columns,
     const Sizes & key_sizes,
-    [[maybe_unused]] std::optional<NullMapView> null_map,
+    std::optional<NullMapView> null_map,
     ColumnUInt32::Container & res_values) const
 {
     typename Method::Set set;

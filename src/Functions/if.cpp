@@ -308,7 +308,7 @@ private:
     bool use_low_cardinality_optimisation = false;
 
     template <typename T0, typename T1>
-    static UInt32 decimalScale(const ColumnsWithTypeAndName & arguments [[maybe_unused]])
+    static UInt32 decimalScale(const ColumnsWithTypeAndName & arguments)
     {
         if constexpr (is_decimal<T0> && is_decimal<T1>)
         {
@@ -324,9 +324,9 @@ private:
 
     template <typename T0, typename T1, typename ColVecT0, typename ColVecT1>
     ColumnPtr executeRightType(
-        [[maybe_unused]] const ColumnUInt8 * cond_col,
-        [[maybe_unused]] const ColumnsWithTypeAndName & arguments,
-        [[maybe_unused]] const ColVecT0 * col_left) const
+        const ColumnUInt8 * cond_col,
+        const ColumnsWithTypeAndName & arguments,
+        const ColVecT0 * col_left) const
     {
         using ResultType = typename NumberTraits::ResultOfIf<T0, T1>::Type;
 
@@ -356,9 +356,9 @@ private:
 
     template <typename T0, typename T1, typename ColVecT0, typename ColVecT1>
     ColumnPtr executeConstRightType(
-        [[maybe_unused]] const ColumnUInt8 * cond_col,
-        [[maybe_unused]] const ColumnsWithTypeAndName & arguments,
-        [[maybe_unused]] const ColumnConst * col_left) const
+        const ColumnUInt8 * cond_col,
+        const ColumnsWithTypeAndName & arguments,
+        const ColumnConst * col_left) const
     {
         using ResultType = typename NumberTraits::ResultOfIf<T0, T1>::Type;
 
@@ -388,11 +388,11 @@ private:
 
     template <typename T0, typename T1, typename ColVecT0, typename ColVecT1>
     ColumnPtr executeRightTypeArray(
-        [[maybe_unused]] const ColumnUInt8 * cond_col,
-        [[maybe_unused]] const ColumnsWithTypeAndName & arguments,
-        [[maybe_unused]] const DataTypePtr & result_type,
-        [[maybe_unused]] const ColumnArray * col_left_array,
-        [[maybe_unused]] size_t input_rows_count) const
+        const ColumnUInt8 * cond_col,
+        const ColumnsWithTypeAndName & arguments,
+        const DataTypePtr & result_type,
+        const ColumnArray * col_left_array,
+        size_t input_rows_count) const
     {
         using ResultType = typename NumberTraits::ResultOfIf<T0, T1>::Type;
 
@@ -445,11 +445,11 @@ private:
 
     template <typename T0, typename T1, typename ColVecT0, typename ColVecT1>
     ColumnPtr executeConstRightTypeArray(
-        [[maybe_unused]] const ColumnUInt8 * cond_col,
-        [[maybe_unused]] const ColumnsWithTypeAndName & arguments,
-        [[maybe_unused]] const DataTypePtr & result_type,
-        [[maybe_unused]] const ColumnConst * col_left_const_array,
-        [[maybe_unused]] size_t input_rows_count) const
+        const ColumnUInt8 * cond_col,
+        const ColumnsWithTypeAndName & arguments,
+        const DataTypePtr & result_type,
+        const ColumnConst * col_left_const_array,
+        size_t input_rows_count) const
     {
         using ResultType = typename NumberTraits::ResultOfIf<T0, T1>::Type;
 

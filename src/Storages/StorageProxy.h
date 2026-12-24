@@ -220,8 +220,8 @@ public:
         return getNested()->checkDataNext(check_task_list);
     }
 
-    void checkTableCanBeDropped([[ maybe_unused ]] ContextPtr query_context) const override { getNested()->checkTableCanBeDropped(query_context); }
-    void checkTableSizeBelowDropLimit([[ maybe_unused ]] ContextPtr query_context) const override { getNested()->checkTableSizeBelowDropLimit(query_context); }
+    void checkTableCanBeDropped(ContextPtr query_context) const override { getNested()->checkTableCanBeDropped(query_context); }
+    void checkTableSizeBelowDropLimit(ContextPtr query_context) const override { getNested()->checkTableSizeBelowDropLimit(query_context); }
 
     bool storesDataOnDisk() const override { return getNested()->storesDataOnDisk(); }
     bool hasUnreplicatedTableDataOnDisk() const override { return getNested()->hasUnreplicatedTableDataOnDisk(); }

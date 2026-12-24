@@ -629,7 +629,7 @@ void ColumnVector<T>::getValueNameImpl(WriteBufferFromOwnString & name_buf, size
 }
 
 template <typename T>
-UInt64 ColumnVector<T>::get64(size_t n [[maybe_unused]]) const
+UInt64 ColumnVector<T>::get64(size_t n) const
 {
     if constexpr (is_arithmetic_v<T>)
         return bit_cast<UInt64>(data[n]);
@@ -638,7 +638,7 @@ UInt64 ColumnVector<T>::get64(size_t n [[maybe_unused]]) const
 }
 
 template <typename T>
-inline Float64 ColumnVector<T>::getFloat64(size_t n [[maybe_unused]]) const
+inline Float64 ColumnVector<T>::getFloat64(size_t n) const
 {
     if constexpr (is_arithmetic_v<T>)
         return static_cast<Float64>(data[n]);
@@ -647,7 +647,7 @@ inline Float64 ColumnVector<T>::getFloat64(size_t n [[maybe_unused]]) const
 }
 
 template <typename T>
-Float32 ColumnVector<T>::getFloat32(size_t n [[maybe_unused]]) const
+Float32 ColumnVector<T>::getFloat32(size_t n) const
 {
     if constexpr (is_arithmetic_v<T>)
         return static_cast<Float32>(data[n]);
@@ -1080,7 +1080,7 @@ namespace
 MULTITARGET_FUNCTION_X86_V4(
 MULTITARGET_FUNCTION_HEADER(template <typename ValueType, bool use_window, int padding_elements = std::min(size_t(4), ColumnVector<ValueType>::Container::pad_right / sizeof(ValueType))> void),
 replicateImpl,
-MULTITARGET_FUNCTION_BODY((const ValueType * __restrict data, size_t size, [[maybe_unused]] size_t window_size, IColumn::OffsetsView offsets, ValueType * __restrict result) /// NOLINT
+MULTITARGET_FUNCTION_BODY((const ValueType * __restrict data, size_t size, size_t window_size, IColumn::OffsetsView offsets, ValueType * __restrict result) /// NOLINT
 {
     auto *it = result;
 

@@ -395,14 +395,14 @@ namespace
         {
         }
 
-        void setColumns(const ColumnPtr * columns, [[maybe_unused]] size_t num_columns) override
+        void setColumns(const ColumnPtr * columns, size_t num_columns) override
         {
             if (num_columns != 1)
                 wrongNumberOfColumns(num_columns, "1");
             column = columns[0];
         }
 
-        void setColumns(const MutableColumnPtr * columns, [[maybe_unused]] size_t num_columns) override
+        void setColumns(const MutableColumnPtr * columns, size_t num_columns) override
         {
             if (num_columns != 1)
                 wrongNumberOfColumns(num_columns, "1");
@@ -2392,7 +2392,7 @@ namespace
         {
         }
 
-        void setColumns(const ColumnPtr * columns, [[maybe_unused]] size_t num_columns) override
+        void setColumns(const ColumnPtr * columns, size_t num_columns) override
         {
             if (num_columns != 1)
                 wrongNumberOfColumns(num_columns, "1");
@@ -2402,7 +2402,7 @@ namespace
             nested_serializer->setColumns(&nested_column, 1);
         }
 
-        void setColumns(const MutableColumnPtr * columns, [[maybe_unused]] size_t num_columns) override
+        void setColumns(const MutableColumnPtr * columns, size_t num_columns) override
         {
             if (num_columns != 1)
                 wrongNumberOfColumns(num_columns, "1");
@@ -2562,7 +2562,7 @@ namespace
         {
         }
 
-        void setColumns(const ColumnPtr * columns, [[maybe_unused]] size_t num_columns) override
+        void setColumns(const ColumnPtr * columns, size_t num_columns) override
         {
             if (num_columns != 1)
                 wrongNumberOfColumns(num_columns, "1");
@@ -2571,7 +2571,7 @@ namespace
             nested_serializer->setColumns(&nested_column, 1);
         }
 
-        void setColumns(const MutableColumnPtr * columns, [[maybe_unused]] size_t num_columns) override
+        void setColumns(const MutableColumnPtr * columns, size_t num_columns) override
         {
             if (num_columns != 1)
                 wrongNumberOfColumns(num_columns, "1");
@@ -2604,7 +2604,7 @@ namespace
         {
         }
 
-        void setColumns(const ColumnPtr * columns, [[maybe_unused]] size_t num_columns) override
+        void setColumns(const ColumnPtr * columns, size_t num_columns) override
         {
             if (num_columns != 1)
                 wrongNumberOfColumns(num_columns, "1");
@@ -2615,7 +2615,7 @@ namespace
             read_value_column_set = false;
         }
 
-        void setColumns(const MutableColumnPtr * columns, [[maybe_unused]] size_t num_columns) override
+        void setColumns(const MutableColumnPtr * columns, size_t num_columns) override
         {
             if (num_columns != 1)
                 wrongNumberOfColumns(num_columns, "1");
@@ -2730,7 +2730,7 @@ namespace
         {
         }
 
-        void setColumns(const ColumnPtr * columns, [[maybe_unused]] size_t num_columns) override
+        void setColumns(const ColumnPtr * columns, size_t num_columns) override
         {
             if (num_columns != 1)
                 wrongNumberOfColumns(num_columns, "1");
@@ -2740,7 +2740,7 @@ namespace
             element_serializer->setColumns(&data_column, 1);
         }
 
-        void setColumns(const MutableColumnPtr * columns, [[maybe_unused]] size_t num_columns) override
+        void setColumns(const MutableColumnPtr * columns, size_t num_columns) override
         {
             if (num_columns != 1)
                 wrongNumberOfColumns(num_columns, "1");
@@ -2831,7 +2831,7 @@ namespace
             chassert(tuple_size == element_serializers.size());
         }
 
-        void setColumns(const ColumnPtr * columns, [[maybe_unused]] size_t num_columns) override
+        void setColumns(const ColumnPtr * columns, size_t num_columns) override
         {
             if (num_columns != 1)
                 wrongNumberOfColumns(num_columns, "1");
@@ -2845,7 +2845,7 @@ namespace
             current_element_index = 0;
         }
 
-        void setColumns(const MutableColumnPtr * columns, [[maybe_unused]] size_t num_columns) override
+        void setColumns(const MutableColumnPtr * columns, size_t num_columns) override
         {
             if (num_columns != 1)
                 wrongNumberOfColumns(num_columns, "1");
@@ -3530,7 +3530,7 @@ namespace
         {
         }
 
-        void setColumns(const ColumnPtr * columns, [[maybe_unused]] size_t num_columns) override
+        void setColumns(const ColumnPtr * columns, size_t num_columns) override
         {
             if (num_columns != 1)
                 wrongNumberOfColumns(num_columns, "1");
@@ -3544,7 +3544,7 @@ namespace
             message_serializer->setColumns(element_columns.data(), element_columns.size());
         }
 
-        void setColumns(const MutableColumnPtr * columns, [[maybe_unused]] size_t num_columns) override
+        void setColumns(const MutableColumnPtr * columns, size_t num_columns) override
         {
             if (num_columns != 1)
                 wrongNumberOfColumns(num_columns, "1");

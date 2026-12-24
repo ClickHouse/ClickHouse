@@ -987,7 +987,7 @@ bool DefaultCoordinator::isReadingCompleted() const
 class InOrderCoordinator : public ParallelReplicasReadingCoordinator::ImplInterface
 {
 public:
-    InOrderCoordinator([[maybe_unused]] size_t replicas_count_, CoordinationMode mode_, const String & stream_id_ = {})
+    InOrderCoordinator(size_t replicas_count_, CoordinationMode mode_, const String & stream_id_ = {})
         : ParallelReplicasReadingCoordinator::ImplInterface(replicas_count_, mode_, stream_id_)
         , log(getLogger(stream_id_.empty()
             ? fmt::format("{}Coordinator", magic_enum::enum_name(mode))
@@ -1000,8 +1000,8 @@ public:
         LOG_TRACE(log, "Coordination done: {}", toString(stats));
     }
 
-    ParallelReadResponse handleRequest([[ maybe_unused ]]  ParallelReadRequest request) override;
-    void doHandleInitialAllRangesAnnouncement([[maybe_unused]] InitialAllRangesAnnouncement announcement) override;
+    ParallelReadResponse handleRequest(ParallelReadRequest request) override;
+    void doHandleInitialAllRangesAnnouncement(InitialAllRangesAnnouncement announcement) override;
     void markReplicaAsUnavailable(size_t replica_number) override;
     bool isReadingCompleted() const override;
 

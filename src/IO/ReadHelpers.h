@@ -909,7 +909,7 @@ ReturnType readDateTimeTextFallback(time_t & datetime, ReadBuffer & buf, const D
 
 /// A digit-only timestamp is read as a plain integer, so its range has to be checked separately
 template <typename ReturnType, bool dt64_mode>
-inline ReturnType checkParsedDateTimeRange(time_t datetime [[maybe_unused]], bool saturate_on_overflow [[maybe_unused]])
+inline ReturnType checkParsedDateTimeRange(time_t datetime, bool saturate_on_overflow)
 {
     if constexpr (!dt64_mode)
     {

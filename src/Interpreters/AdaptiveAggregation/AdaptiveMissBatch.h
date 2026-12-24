@@ -312,7 +312,7 @@ private:
     }
 
     template <typename RecordKey, typename Key>
-    ALWAYS_INLINE void addKey(const Key & key, [[maybe_unused]] bool keep_key_bytes)
+    ALWAYS_INLINE void addKey(const Key & key, bool keep_key_bytes)
     {
         if constexpr (is_keys_and_packed_string<RecordKey>)
         {

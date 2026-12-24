@@ -4081,7 +4081,7 @@ void ReadFromMergeTree::buildOffsetAndSkipIndexConditions(
     const StorageMetadataPtr & metadata_snapshot,
     const MergeTreeSettings & data_settings,
     [[maybe_unused]] const std::optional<VectorSearchParameters> & vector_search_parameters,
-    [[maybe_unused]] const std::optional<TopKFilterInfo> & top_k_filter_info,
+    const std::optional<TopKFilterInfo> & top_k_filter_info,
     const ContextPtr & query_context,
     bool is_final)
 {
@@ -4219,8 +4219,8 @@ void ReadFromMergeTree::buildIndexes(
     const ActionsDAG * filter_actions_dag_,
     const MergeTreeData & data,
     const RangesInDataParts & parts,
-    [[maybe_unused]] const std::optional<VectorSearchParameters> & vector_search_parameters,
-    [[maybe_unused]] const std::optional<TopKFilterInfo> & top_k_filter_info,
+    const std::optional<VectorSearchParameters> & vector_search_parameters,
+    const std::optional<TopKFilterInfo> & top_k_filter_info,
     const ContextPtr & query_context,
     const SelectQueryInfo & query_info_,
     const StorageMetadataPtr & metadata_snapshot,
@@ -6669,7 +6669,7 @@ bool ReadFromMergeTree::canRecordInQueryConditionCache(const RangesInDataParts &
     return true;
 }
 
-void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[maybe_unused]] const BuildQueryPipelineSettings & settings)
+void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings & settings)
 {
     /// A distributed worker reads its per-read bucket task parameter: the coordinator's marks, whether it
     /// needs a FINAL merge, and (for a merge layer) the borders + index. It is read before the index

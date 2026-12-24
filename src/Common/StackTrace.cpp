@@ -157,7 +157,7 @@ static bool isCFICheckTrap([[maybe_unused]] int sig, [[maybe_unused]] const ucon
 #endif
 }
 
-std::string signalToErrorMessage(int sig, const siginfo_t & info, [[maybe_unused]] const ucontext_t & context)
+std::string signalToErrorMessage(int sig, const siginfo_t & info, const ucontext_t & context)
 {
     std::string message = getSignalCodeDescription(sig, info.si_code);
 
@@ -1265,7 +1265,7 @@ static constexpr bool operator<(const MaybeRef auto & left, const MaybeRef auto 
 }
 
 static void
-toStringEveryLineImpl([[maybe_unused]] bool fatal, const StackTraceRefTriple & stack_trace, Fn<void(std::string_view)> auto && callback)
+toStringEveryLineImpl(bool fatal, const StackTraceRefTriple & stack_trace, Fn<void(std::string_view)> auto && callback)
 {
     if (stack_trace.size == 0)
         return callback("<Empty trace>");

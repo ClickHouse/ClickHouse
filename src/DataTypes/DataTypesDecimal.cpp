@@ -240,7 +240,7 @@ static NO_SANITIZE_UNDEFINED void convertDecimalsBatchImpl(
     UInt32 scale_from,
     UInt32 scale_to,
     ReturnType * __restrict nullmap,
-    [[maybe_unused]] const UInt8 * __restrict source_null_map)
+    const UInt8 * __restrict source_null_map)
 {
     using FromFieldType = typename FromDataType::FieldType;
     using ToFieldType = typename ToDataType::FieldType;
@@ -697,7 +697,7 @@ static NO_SANITIZE_UNDEFINED void convertToDecimalBatchImpl(
     size_t size,
     UInt32 scale,
     ReturnType * __restrict nullmap,
-    [[maybe_unused]] const UInt8 * __restrict source_null_map)
+    const UInt8 * __restrict source_null_map)
 {
     using FromFieldType = typename FromDataType::FieldType;
     using ToNativeType = typename ToDataType::FieldType::NativeType;

@@ -67,7 +67,7 @@ public:
 
     ~StorageDictionary() override;
 
-    void checkTableCanBeDropped([[ maybe_unused ]] ContextPtr query_context) const override;
+    void checkTableCanBeDropped(ContextPtr query_context) const override;
     void checkTableCanBeDetached() const override;
 
     /// Loads the dictionary after checking that the user of `query_context` may read it, see `checkDictionaryAccess`.

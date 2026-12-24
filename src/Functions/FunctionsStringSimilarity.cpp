@@ -195,7 +195,7 @@ struct NgramDistanceImpl
         const char * data,
         const size_t size,
         NgramCount * ngram_stats,
-        [[maybe_unused]] NgramCount * ngram_storage,
+        NgramCount * ngram_storage,
         size_t (*read_code_points)(CodePoint *, const char *&, const char *),
         UInt16 (*hash_functor)(const CodePoint *))
     {
@@ -232,7 +232,7 @@ struct NgramDistanceImpl
         const size_t size,
         NgramCount * ngram_stats,
         size_t & distance,
-        [[maybe_unused]] UInt16 * ngram_storage,
+        UInt16 * ngram_storage,
         size_t (*read_code_points)(CodePoint *, const char *&, const char *),
         UInt16 (*hash_functor)(const CodePoint *))
     {

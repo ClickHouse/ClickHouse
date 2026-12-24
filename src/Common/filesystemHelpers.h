@@ -38,9 +38,9 @@ std::unique_ptr<Poco::TemporaryFile> createTemporaryFile(const std::string & fol
 #if !defined(OS_LINUX)
 [[noreturn]]
 #endif
-String getBlockDeviceId([[maybe_unused]] const String & path);
+String getBlockDeviceId(const String & path);
 
-std::optional<String> tryGetBlockDeviceId([[maybe_unused]] const String & path);
+std::optional<String> tryGetBlockDeviceId(const String & path);
 
 enum class BlockDeviceType : uint8_t
 {
@@ -53,13 +53,13 @@ enum class BlockDeviceType : uint8_t
 #if !defined(OS_LINUX)
 [[noreturn]]
 #endif
-BlockDeviceType getBlockDeviceType([[maybe_unused]] const String & device_id);
+BlockDeviceType getBlockDeviceType(const String & device_id);
 
 // Get size of read-ahead in bytes for specified block device
 #if !defined(OS_LINUX)
 [[noreturn]]
 #endif
-UInt64 getBlockDeviceReadAheadBytes([[maybe_unused]] const String & device_id);
+UInt64 getBlockDeviceReadAheadBytes(const String & device_id);
 
 /// Returns mount point of filesystem where absolute_path (must exist) is located
 std::filesystem::path getMountPoint(std::filesystem::path absolute_path);
@@ -68,7 +68,7 @@ std::filesystem::path getMountPoint(std::filesystem::path absolute_path);
 #if !defined(OS_LINUX)
 [[noreturn]]
 #endif
-String getFilesystemName([[maybe_unused]] const String & mount_point);
+String getFilesystemName(const String & mount_point);
 
 struct statvfs getStatVFS(String path);
 

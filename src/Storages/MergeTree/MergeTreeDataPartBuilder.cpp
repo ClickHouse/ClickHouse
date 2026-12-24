@@ -111,7 +111,7 @@ MutableDataPartStoragePtr MergeTreeDataPartBuilder::getPartStorageByType(
     const String & root_path_,
     const String & part_dir_,
     bool initialize,
-    [[maybe_unused]] const ReadSettings & read_settings)
+    const ReadSettings & read_settings)
 {
     if (!volume_)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot create part storage, because volume is not specified");

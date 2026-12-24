@@ -2316,7 +2316,7 @@ void NO_INLINE Aggregator::executeImplBatch(
     AggregateFunctionInstruction * aggregate_instructions,
     bool no_more_keys,
     bool all_keys_are_const,
-    bool use_compiled_functions [[maybe_unused]],
+    bool use_compiled_functions,
     AggregateDataPtr overflow_row,
     AdaptiveDistinctKeyCounter * distinct_key_counter) const
 {
@@ -5018,7 +5018,7 @@ void NO_INLINE Aggregator::mergeSingleLevelPartitionsImpl(
     /// Merges into `dst_table` a source cell that a walk of its table or its cell index handed out. `dst_table` is
     /// the destination table, or the sub-table of the destination that pairs with the walked sub-table of the
     /// source.
-    auto merge_cell_into = [&](auto & dst_table, const auto & key, [[maybe_unused]] auto && src_data, size_t hash_value)
+    auto merge_cell_into = [&](auto & dst_table, const auto & key, auto && src_data, size_t hash_value)
     {
         typename std::decay_t<decltype(dst_table)>::LookupResult it;
         bool inserted = false;
@@ -5059,7 +5059,7 @@ void NO_INLINE Aggregator::mergeSingleLevelPartitionsImpl(
 
     /// The NULL key of the single-key nullable methods lives in a dedicated slot outside the cells,
     /// so partition 0's worker merges it.
-    auto merge_null_slot = [&]([[maybe_unused]] auto & src_table)
+    auto merge_null_slot = [&](auto & src_table)
     {
         if constexpr (Method::low_cardinality_optimization || Method::one_key_nullable_optimization)
         {
@@ -5711,7 +5711,7 @@ Chunks Aggregator::convertToBlockImplFinal(
     Table & data,
     Arena * arena,
     Arenas & aggregates_pools,
-    bool use_compiled_functions [[maybe_unused]],
+    bool use_compiled_functions,
     bool return_single_block,
     size_t max_rows_per_block,
     bool allow_having_prefilter,
@@ -6402,7 +6402,7 @@ void Aggregator::mergeAndDestroyDetachedBatch(
     DeferredMerges * deferred,
     Arena * arena,
     std::atomic<bool> & is_cancelled,
-    [[maybe_unused]] bool skip_compiled) const
+    bool skip_compiled) const
 {
     auto is_skipped = [&]([[maybe_unused]] size_t i)
     {

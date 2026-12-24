@@ -1495,7 +1495,7 @@ Coordination::ZooKeeperResponsePtr processCheckRequestImpl(const Coordination::Z
 {
     auto response = std::static_pointer_cast<Coordination::ZooKeeperCheckResponse>(zk_request.makeResponse());
 
-    const auto on_error = [&]([[maybe_unused]] const auto error_code)
+    const auto on_error = [&](const auto error_code)
     {
         if constexpr (local)
             response->error = error_code;

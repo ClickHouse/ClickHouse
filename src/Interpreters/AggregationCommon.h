@@ -324,8 +324,8 @@ void fillFixedColumnsData(const ColumnRawPtrs & key_columns, const Sizes & key_s
 template <typename T, bool has_low_cardinality = false>
 static inline T ALWAYS_INLINE packFixed(
     size_t i, size_t keys_size, const char * const * columns_data, const Sizes & key_sizes,
-    const ColumnRawPtrs * low_cardinality_positions [[maybe_unused]] = nullptr,
-    const Sizes * low_cardinality_sizes [[maybe_unused]] = nullptr)
+    const ColumnRawPtrs * low_cardinality_positions = nullptr,
+    const Sizes * low_cardinality_sizes = nullptr)
 {
     T key{};
     char * bytes = reinterpret_cast<char *>(&key);

@@ -435,7 +435,7 @@ private:
     static void visitVariant(
         [[maybe_unused]] void * data,
         [[maybe_unused]] uintptr_t sibling_list_id,
-        [[maybe_unused]] ::KernelStringSlice name,
+        ::KernelStringSlice name,
         [[maybe_unused]] bool nullable,
         [[maybe_unused]] const ::CMetadataMap * metadata)
     {

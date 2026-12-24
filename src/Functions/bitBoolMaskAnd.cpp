@@ -26,7 +26,7 @@ struct BitBoolMaskAndImpl
     static constexpr auto signature = "(UInt8, UInt8) -> UInt8";
 
     template <typename Result = ResultType>
-    static Result apply([[maybe_unused]] A left, [[maybe_unused]] B right)
+    static Result apply(A left, B right)
     {
         // Should be a logical error, but this function is callable from SQL.
         // Need to investigate this.

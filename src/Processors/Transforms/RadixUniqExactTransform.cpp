@@ -513,8 +513,8 @@ public:
         const UInt8 * null_map,
         Extract && extract,
         Same && same,
-        [[maybe_unused]] Defer && defer = nullptr,
-        [[maybe_unused]] ExtractDeferred && extract_deferred = nullptr)
+        Defer && defer = nullptr,
+        ExtractDeferred && extract_deferred = nullptr)
     {
         constexpr bool has_deferred = !std::is_same_v<std::decay_t<Defer>, std::nullptr_t>;
         auto & stream = streams[stream_index];

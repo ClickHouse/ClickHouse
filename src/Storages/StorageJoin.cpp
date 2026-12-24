@@ -906,7 +906,7 @@ private:
             max_block_size,
             key_outputs,
             columns,
-            [&]([[maybe_unused]] const auto & mapped) -> size_t
+            [&](const auto & mapped) -> size_t
             {
                 if constexpr (STRICTNESS == JoinStrictness::Asof)
                     throw Exception(ErrorCodes::NOT_IMPLEMENTED, "This JOIN is not implemented yet");

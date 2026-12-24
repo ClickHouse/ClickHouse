@@ -3334,7 +3334,7 @@ struct Transformer
     /// `source_nulls_check`: which values under the NULLs of `source_null_map` the transform does not see.
     template <SourceNullsCheck source_nulls_check = SourceNullsCheck::None, typename FromTypeVector, typename ToTypeVector>
     static void vector(const FromTypeVector & vec_from, ToTypeVector & vec_to, const DateLUTImpl & time_zone, const Transform & transform,
-        [[maybe_unused]] ColumnUInt8::Container * vec_null_map_to, size_t input_rows_count, [[maybe_unused]] const UInt8 * source_null_map = nullptr)
+        ColumnUInt8::Container * vec_null_map_to, size_t input_rows_count, const UInt8 * source_null_map = nullptr)
     {
         using ValueType = typename ToTypeVector::value_type;
         vec_to.resize(input_rows_count);

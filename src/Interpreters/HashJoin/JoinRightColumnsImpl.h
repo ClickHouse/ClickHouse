@@ -30,7 +30,7 @@ extern const int LOGICAL_ERROR;
 }
 
 template <bool add_missing, bool need_offset, typename AddedColumns>
-void addNotFoundRow(AddedColumns & added [[maybe_unused]], IColumn::Offset & current_offset [[maybe_unused]])
+void addNotFoundRow(AddedColumns & added, IColumn::Offset & current_offset)
 {
     if constexpr (add_missing)
     {
@@ -41,7 +41,7 @@ void addNotFoundRow(AddedColumns & added [[maybe_unused]], IColumn::Offset & cur
 }
 
 template <bool need_filter>
-void setUsed(IColumn::Filter & filter [[maybe_unused]], size_t pos [[maybe_unused]], IColumn::Offsets & matched_rows [[maybe_unused]])
+void setUsed(IColumn::Filter & filter, size_t pos, IColumn::Offsets & matched_rows)
 {
     if constexpr (need_filter)
     {
@@ -181,7 +181,7 @@ public:
     /// A row whose key was found. `word_of_key` gives its match word. The word is read only when the row needs it, after the
     /// claim of an ANY join.
     template <typename WordOfKey>
-    ALWAYS_INLINE void addFound(size_t i, size_t key_offset [[maybe_unused]], WordOfKey && word_of_key)
+    ALWAYS_INLINE void addFound(size_t i, size_t key_offset, WordOfKey && word_of_key)
     {
         /// A `RIGHT ANTI` join emits no probe rows, so it counts hits during lookup.
         if constexpr (Handling::mark_only)
@@ -214,7 +214,7 @@ public:
         }
     }
 
-    ALWAYS_INLINE void addMiss(size_t i [[maybe_unused]])
+    ALWAYS_INLINE void addMiss(size_t i)
     {
         if (Handling::keeps_rows_without_match && needFilter())
         {
@@ -319,7 +319,7 @@ private:
             return need_filter_at_run_time;
     }
 
-    ALWAYS_INLINE void addMatch(size_t i [[maybe_unused]], MatchWord word [[maybe_unused]])
+    ALWAYS_INLINE void addMatch(size_t i, MatchWord word)
     {
         if (Handling::sets_filter_on_match && needFilter())
         {
@@ -412,7 +412,7 @@ public:
     }
 
     template <typename Result>
-    ALWAYS_INLINE void addFound(size_t i, size_t source_row [[maybe_unused]], const Result & result)
+    ALWAYS_INLINE void addFound(size_t i, size_t source_row, const Result & result)
     {
         ++found_keys_in_batch;
         if constexpr (Handling::used_flag_action == UsedFlagAction::SetUsedOnce)
@@ -491,7 +491,7 @@ public:
 
 private:
     template <bool hit>
-    ALWAYS_INLINE void write(size_t i [[maybe_unused]], MatchWord word [[maybe_unused]])
+    ALWAYS_INLINE void write(size_t i, MatchWord word)
     {
         constexpr bool keep = hit ? Handling::on_match != OnMatch::NoOutput : Handling::add_missing || Handling::keeps_rows_without_match;
         if constexpr (layout == MatchLayout::MarkOnly)

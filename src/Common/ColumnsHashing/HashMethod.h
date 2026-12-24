@@ -258,7 +258,7 @@ struct HashMethodString : public columns_hashing_impl::HashMethodBase<
         return {reinterpret_cast<const char *>(chars) + offsets[row - 1], offsets[row] - offsets[row - 1]};
     }
 
-    auto getKeyHolder(ssize_t row, [[maybe_unused]] Arena & pool) const
+    auto getKeyHolder(ssize_t row, Arena & pool) const
     {
         const auto key = getKeyBytes(row);
 
@@ -1064,7 +1064,7 @@ struct HashMethodFixedString : public columns_hashing_impl::HashMethodBase<
         return {reinterpret_cast<const char *>(&chars[row * n]), n};
     }
 
-    auto getKeyHolder(size_t row, [[maybe_unused]] Arena & pool) const
+    auto getKeyHolder(size_t row, Arena & pool) const
     {
         const auto key = getKeyBytes(row);
         if constexpr (place_string_to_arena)
@@ -1706,7 +1706,7 @@ struct HashMethodHashed
     struct NoPreparedKeys {};
     [[no_unique_address]] std::conditional_t<prepare_keys, PreparedKeys, NoPreparedKeys> prepared;
 
-    HashMethodHashed(ColumnRawPtrs key_columns_, const Sizes &, const HashMethodContextPtr &, [[maybe_unused]] RowRange rows = {})
+    HashMethodHashed(ColumnRawPtrs key_columns_, const Sizes &, const HashMethodContextPtr &, RowRange rows = {})
         : key_columns(std::move(key_columns_))
     {
         if constexpr (use_cache)
@@ -1786,7 +1786,7 @@ private:
             return false;
     }
 
-    ALWAYS_INLINE void onEqualRows([[maybe_unused]] size_t row)
+    ALWAYS_INLINE void onEqualRows(size_t row)
     {
         if constexpr (prepare_keys)
         {

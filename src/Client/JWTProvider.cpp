@@ -57,7 +57,7 @@ namespace ErrorCodes
 namespace
 {
 #if defined(OS_DARWIN) || defined(OS_LINUX)
-void closeFD([[maybe_unused]] int fd)
+void closeFD(int fd)
 {
     [[maybe_unused]] int err = close(fd);
 }

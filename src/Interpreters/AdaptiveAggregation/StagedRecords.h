@@ -250,7 +250,7 @@ using AdaptiveBucketTable = typename Method::Data::Impl;
 /// needs the record until the table is converted or written: the merge frees a partition's records only after that,
 /// and copies the keys of the records it reads back from a spill, whose blocks go before.
 template <typename Key>
-Key ALWAYS_INLINE readStagedKey(const char * key_pos, size_t key_size, [[maybe_unused]] size_t routing_hash)
+Key ALWAYS_INLINE readStagedKey(const char * key_pos, size_t key_size, size_t routing_hash)
 {
     if constexpr (std::is_same_v<Key, std::string_view>)
     {

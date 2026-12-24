@@ -194,7 +194,7 @@ NO_INLINE BuildResult insertKeys(Map & map, KeyGetter & key_getter, const Insert
         map,
         key_getter,
         args,
-        [&]([[maybe_unused]] size_t ind, auto & emplace_result) __attribute__((always_inline))
+        [&](size_t ind, auto & emplace_result) __attribute__((always_inline))
         {
             new_keys += emplace_result.isInserted();
 

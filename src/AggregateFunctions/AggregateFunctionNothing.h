@@ -39,7 +39,7 @@ using AggregateFunctionNothingUInt64 = AggregateFunctionNothingImpl<NameAggregat
 template <typename Name>
 class AggregateFunctionNothingImpl final : public IAggregateFunctionHelper<AggregateFunctionNothingImpl<Name>>
 {
-    static DataTypePtr getReturnType(const DataTypes & arguments [[maybe_unused]])
+    static DataTypePtr getReturnType(const DataTypes & arguments)
     {
         if constexpr (std::is_same_v<Name, NameAggregateFunctionNothingUInt64>)
             return make_intrusive<DataTypeUInt64>();

@@ -864,9 +864,9 @@ bool ContextAccess::checkAccessImplHelper(QueryPrivilegesInfo & privileges_info,
         return true;
     };
 
-    auto access_denied = [&]<typename... FmtArgs>(int error_code [[maybe_unused]],
-                                               FormatStringHelper<String, FmtArgs...> fmt_string [[maybe_unused]],
-                                               FmtArgs && ...fmt_args [[maybe_unused]])
+    auto access_denied = [&]<typename... FmtArgs>(int error_code,
+                                               FormatStringHelper<String, FmtArgs...> fmt_string,
+                                               FmtArgs && ...fmt_args)
     {
         if constexpr (throw_if_denied)
         {
@@ -1155,9 +1155,9 @@ void ContextAccess::checkGrantOption(const ContextPtr & context, const AccessRig
 template <bool throw_if_denied, typename Container, typename GetNameFunction>
 bool ContextAccess::checkAdminOptionImplHelper(const ContextPtr & context, const Container & role_ids, const GetNameFunction & get_name_function) const
 {
-    auto show_error = []<typename... FmtArgs>(int error_code [[maybe_unused]],
-                                                  FormatStringHelper<FmtArgs...> fmt_string [[maybe_unused]],
-                                                  FmtArgs && ...fmt_args [[maybe_unused]])
+    auto show_error = []<typename... FmtArgs>(int error_code,
+                                                  FormatStringHelper<FmtArgs...> fmt_string,
+                                                  FmtArgs && ...fmt_args)
     {
         if constexpr (throw_if_denied)
             throw Exception(error_code, std::move(fmt_string), std::forward<FmtArgs>(fmt_args)...);

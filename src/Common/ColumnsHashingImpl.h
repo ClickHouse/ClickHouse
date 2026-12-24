@@ -654,7 +654,7 @@ protected:
     }
 
     template <bool compute_hash, typename Data, typename KeyHolder>
-    ALWAYS_INLINE EmplaceResult emplaceImpl(KeyHolder & key_holder, Data & data, [[maybe_unused]] size_t hash_value)
+    ALWAYS_INLINE EmplaceResult emplaceImpl(KeyHolder & key_holder, Data & data, size_t hash_value)
     {
         if constexpr (consecutive_keys_optimization)
         {
