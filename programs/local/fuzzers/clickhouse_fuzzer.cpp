@@ -1,3 +1,4 @@
+#include <base/clickhouseGetEnv.h>
 #include <base/phdr_cache.h>
 #include <base/scope_guard.h>
 #include <base/defines.h>
@@ -6,6 +7,8 @@
 #include <Client/ClientBase.h>
 #include <Common/EnvironmentChecks.h>
 #include <Common/Exception.h>
+#include <Common/StackTrace.h>
+#include <Common/StackTraceServiceSignal.h>
 #include <Common/StringUtils.h>
 #include <Common/getHashOfLoadedBinary.h>
 #include <Common/Crypto/OpenSSLInitializer.h>
@@ -17,7 +20,6 @@
 #include <csignal>
 #include <ctime>
 #include <pthread.h>
-#include <sanitizer/common_interface_defs.h>
 #include <poll.h>
 #include <unistd.h>
 
@@ -87,12 +89,12 @@ static int clickhouseMain(int argc_, char ** argv_)
     updatePHDRCache();
 
 #if !defined(USE_MUSL)
-    checkHarmfulEnvironmentVariables(argv_);
+    checkHarmfulEnvironment(argv_);
 #endif
 
     /// This is used for testing. For example,
     /// clickhouse-local should be able to run a simple query without throw/catch.
-    if (getenv("CLICKHOUSE_TERMINATE_ON_ANY_EXCEPTION")) // NOLINT(concurrency-mt-unsafe)
+    if (clickhouseGetEnv("CLICKHOUSE_TERMINATE_ON_ANY_EXCEPTION"))
         DB::terminate_on_any_exception = true;
 
     /// Reset new handler to default (that throws std::bad_alloc)
@@ -129,6 +131,21 @@ enum class FuzzerState
 std::atomic<FuzzerState> state{FuzzerState::NONE};
 String query;
 
+/// A fuzzer built from this file together with another source can override these: the queries an input
+/// runs, made while the runner waits, and the queries run once before the first input.
+String makeFuzzerQuery(const uint8_t * data, size_t size);
+String makeFuzzerSetupQuery();
+
+__attribute__((weak)) String makeFuzzerQuery(const uint8_t * data, size_t size)
+{
+    return {reinterpret_cast<const char *>(data), size};
+}
+
+__attribute__((weak)) String makeFuzzerSetupQuery()
+{
+    return {};
+}
+
 std::optional<std::thread> runner;
 pthread_t runner_thread_id{};
 struct sigaction original_sigalrm_action{};
@@ -146,8 +163,16 @@ static void signalSafeWrite(const char * msg)
     (void)write(STDERR_FILENO, msg, __builtin_strlen(msg));
 }
 
-/// Flag set by the SIGUSR1 handler on the runner thread after printing its stack.
-static std::atomic<bool> runner_stack_printed{false};
+/// The stack of the runner thread, captured by its SIGUSR1 handler. The handler
+/// only records the frame addresses: symbolizing a multi-gigabyte binary takes
+/// many seconds, and while a thread is inside a signal handler it cannot run
+/// anything else - a symbolizing runner could not take the next input, so the
+/// dump made the next input time out. The main thread symbolizes and prints the
+/// frames after libfuzzer's timeout is certain.
+static StackTrace runner_stack_trace{NoCapture{}};
+
+/// Flag set by the SIGUSR1 handler on the runner thread after capturing its stack.
+static std::atomic<bool> runner_stack_captured{false};
 
 /// Forward a signal to the handler that was installed before ours.
 static void forwardToOriginalHandler(const struct sigaction & original, int sig, siginfo_t * info, void * ctx)
@@ -206,10 +231,10 @@ static void fuzzerSigusr1Handler(int sig, siginfo_t * info, void * ctx)
 {
     if (info && info->si_code == SI_TKILL)
     {
-        signalSafeWrite("\n=== Runner thread stack trace (where the query is stuck) ===\n");
-        __sanitizer_print_stack_trace();
-        signalSafeWrite("=== End runner thread stack trace ===\n\n");
-        runner_stack_printed.store(true, std::memory_order_release);
+        /// The same async-signal-safe capture of the interrupted code that
+        /// `system.stack_trace` uses for other threads.
+        runner_stack_trace = StackTrace(*reinterpret_cast<const ucontext_t *>(ctx));
+        runner_stack_captured.store(true, std::memory_order_release);
         return;
     }
 
@@ -235,7 +260,7 @@ static void fuzzerSigalrmHandler(int sig, siginfo_t * info, void * ctx)
         {
             signalSafeWrite("[fuzzer] SIGALRM handler: sending SIGUSR1 to runner thread\n");
 
-            runner_stack_printed.store(false, std::memory_order_release);
+            runner_stack_captured.store(false, std::memory_order_release);
             int rc = pthread_kill(runner_thread_id, SIGUSR1);
 
             if (rc != 0)
@@ -255,16 +280,31 @@ static void fuzzerSigalrmHandler(int sig, siginfo_t * info, void * ctx)
                 signalSafeWrite(err_buf + pos);
             }
 
-            /// Wait for the runner thread to print its stack, yielding CPU.
+            /// Wait for the runner thread to capture its stack, yielding CPU.
             constexpr int max_iterations = 3000;
             int i = 0;
-            for (; i < max_iterations && !runner_stack_printed.load(std::memory_order_acquire); ++i)
+            for (; i < max_iterations && !runner_stack_captured.load(std::memory_order_acquire); ++i)
                 signal_safe_sleep_ms(1);
 
             if (i == max_iterations)
+            {
                 signalSafeWrite("[fuzzer] Timed out waiting for runner thread stack trace\n");
+            }
             else
-                signalSafeWrite("[fuzzer] Runner thread stack trace printed successfully\n");
+            {
+                /// Symbolization allocates, which is not async-signal-safe. The
+                /// main thread is blocked in `LLVMFuzzerTestOneInput` waiting for
+                /// the runner, not inside the allocator, and libfuzzer's own
+                /// handler symbolizes the main-thread stack right after this in
+                /// the same way before it calls `_Exit`.
+                signalSafeWrite("\n=== Runner thread stack trace (where the query is stuck) ===\n");
+                runner_stack_trace.toStringEveryLine([](std::string_view line)
+                {
+                    (void)write(STDERR_FILENO, line.data(), line.size());
+                    signalSafeWrite("\n");
+                });
+                signalSafeWrite("=== End runner thread stack trace ===\n\n");
+            }
         }
     }
 
@@ -361,6 +401,14 @@ int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size)
         struct sigaction usr1 = {};
         usr1.sa_sigaction = fuzzerSigusr1Handler;
         usr1.sa_flags = SA_SIGINFO;
+        /// `StackTrace(const ucontext_t &)` shares one thread-local unwind-fault recovery
+        /// (`asynchronous_stack_unwinding` and its `sigjmp_buf`) with the query profiler,
+        /// `system.stack_trace` and the `SIGTSTP` stack dumper. Block their signals while
+        /// this handler runs, so none of them can nest and clobber that state.
+        sigemptyset(&usr1.sa_mask);
+        sigaddset(&usr1.sa_mask, SIGUSR2);
+        sigaddset(&usr1.sa_mask, STACK_TRACE_SERVICE_SIGNAL);
+        sigaddset(&usr1.sa_mask, SIGTSTP);
         sigaction(SIGUSR1, &usr1, &original_sigusr1_action);
 #pragma clang diagnostic pop
         handlers_installed = true;
@@ -369,7 +417,7 @@ int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size)
     {
         std::unique_lock lock(mutex);
         cv.wait(lock, []{ return state == FuzzerState::WAITING_FOR_INPUT; });
-        query = {reinterpret_cast<const char *>(data), size};
+        query = makeFuzzerQuery(data, size);
         state = FuzzerState::DATA_READY;
         cv.notify_one();
 
@@ -399,6 +447,17 @@ void DB::ClientBase::runLibFuzzer()
         sigemptyset(&set);
         sigaddset(&set, SIGALRM);
         (void)pthread_sigmask(SIG_BLOCK, &set, nullptr);
+    }
+
+    /// Every input relies on the setup, so a failed one stops the fuzzer.
+    if (String setup = makeFuzzerSetupQuery(); !setup.empty())
+    {
+        processQueryText(setup);
+        if (have_error)
+        {
+            signalSafeWrite("[fuzzer] The setup queries failed\n");
+            abort();
+        }
     }
 
     {

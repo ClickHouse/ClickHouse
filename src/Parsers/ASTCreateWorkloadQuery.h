@@ -4,6 +4,7 @@
 #include <Parsers/IAST.h>
 #include <Parsers/ASTQueryWithOnCluster.h>
 #include <Common/SettingsChanges.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
@@ -11,6 +12,7 @@ namespace DB
 class ASTCreateWorkloadQuery : public IAST, public ASTQueryWithOnCluster
 {
 public:
+    /// Null for the root workload (empty name), which has no SQL text form.
     ASTPtr workload_name;
     ASTPtr workload_parent;
 
@@ -29,7 +31,7 @@ public:
         friend bool operator !=(const SettingChange & lhs, const SettingChange & rhs) { return !(lhs == rhs); }
     };
 
-    using SettingsChanges = std::vector<SettingChange>;
+    using SettingsChanges = VectorWithMemoryTracking<SettingChange>;
     SettingsChanges changes;
 
     bool or_replace = false;
