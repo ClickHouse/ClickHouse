@@ -3726,32 +3726,21 @@ void ClientBase::processParsedSingleQuery(
         is_async_insert_with_inlined_data = client_context->getSettingsRef()[Setting::async_insert]
             && insert && insert->hasInlinedData() && !is_inline_insert_data;
 
-        if (is_async_insert_with_inlined_data)
+        if (is_async_insert_with_inlined_data || is_inline_insert_data)
         {
             auto stdin_state = StdinState::EndOfFile;
             if (!is_interactive && !stdin_is_a_tty)
                 stdin_state = getStdinStateNonBlocking(*std_in, stdin_fd);
 
             const bool have_data_in_stdin = stdin_state == StdinState::Data && isStdinNotEmptyAndValid(*std_in);
-            bool have_external_data = have_data_in_stdin || insert->infile;
-
-            if (have_external_data)
-                throw Exception(ErrorCodes::NOT_IMPLEMENTED,
-                    "Processing async inserts with both inlined and external data (from stdin or infile) is not supported");
-        }
-
-        if (is_inline_insert_data)
-        {
-            auto stdin_state = StdinState::EndOfFile;
-            if (!is_interactive && !stdin_is_a_tty)
-                stdin_state = getStdinStateNonBlocking(*std_in, stdin_fd);
-
-            const bool have_data_in_stdin = stdin_state == StdinState::Data && isStdinNotEmptyAndValid(*std_in);
-            bool have_external_data = have_data_in_stdin || insert->infile;
-
-            if (have_external_data)
+            if (have_data_in_stdin || insert->infile)
+            {
+                if (is_async_insert_with_inlined_data)
+                    throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                        "Processing async inserts with both inlined and external data (from stdin or infile) is not supported");
                 throw Exception(ErrorCodes::NOT_IMPLEMENTED,
                     "Processing inline insert data with both inlined and external data (from stdin or infile) is not supported");
+            }
         }
 
         String query;
