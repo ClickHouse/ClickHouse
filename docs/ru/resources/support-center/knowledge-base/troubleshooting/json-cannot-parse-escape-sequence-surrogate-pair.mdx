@@ -1,0 +1,141 @@
+---
+title: 'Устранение ошибки «Cannot parse escape sequence: missing second part of surrogate pair» при вставке JSON'
+sidebarTitle: 'JSON: отсутствует вторая часть суррогатной пары'
+slug: /resources/support-center/knowledge-base/troubleshooting/json-cannot-parse-escape-sequence-surrogate-pair
+description: 'Почему вставка JSON завершается ошибкой CANNOT_PARSE_ESCAPE_SEQUENCE (код 25) из-за непарного суррогата или некорректного предложения `ESCAPE` Unicode и как пропустить такие строки или сохранить их как есть.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Errors and Exceptions', 'Data Formats', 'Troubleshooting']
+keywords: ['CANNOT_PARSE_ESCAPE_SEQUENCE', 'surrogate pair', 'unicode escape', 'JSONEachRow', 'input_format_json_throw_on_bad_escape_sequence']
+---
+
+ClickHouse генерирует исключение `CANNOT_PARSE_ESCAPE_SEQUENCE` (код 25), если строка во входных данных JSON содержит предложение `ESCAPE` `\u`, которое не удаётся декодировать. Чаще всего причина — непарный суррогат UTF-16, например `\ud834` без обязательного второго предложения `ESCAPE`. Поскольку входные данные некорректны, исправлять проблему окончательно нужно в приложении, которое их формирует. На стороне ClickHouse можно пропустить затронутые строки или сохранить некорректную последовательность как буквальный текст, установив `input_format_json_throw_on_bad_escape_sequence = 0`.
+
+## Воспроизведение ошибки {#reproduce-the-error}
+
+В JSON символ за пределами базовой многоязычной плоскости (Basic Multilingual Plane) записывается двумя предложениями `ESCAPE` `\u`, которые образуют суррогатную пару UTF-16: сначала идёт старший суррогат в диапазоне от `\ud800` до `\udbff`, а за ним — младший суррогат в диапазоне от `\udc00` до `\udfff`. Например, музыкальный символ «скрипичный ключ» (U+1D11E) записывается как `\ud834\udd1e`:
+
+```sql
+CREATE TABLE messages
+(
+    id UInt32,
+    body String
+)
+ENGINE = MergeTree
+ORDER BY id;
+
+INSERT INTO messages FORMAT JSONEachRow {"id":1,"body":"G clef: \ud834\udd1e"}
+```
+
+Эта вставка выполняется успешно. Если вторая половина пары отсутствует, вставка завершается с ошибкой:
+
+```sql
+INSERT INTO messages FORMAT JSONEachRow {"id":2,"body":"G clef: \ud834"}
+```
+
+```text
+Code: 25. DB::Exception: Cannot parse escape sequence: missing second part of surrogate pair. In JSON input formats you can disable setting input_format_json_throw_on_bad_escape_sequence to save bad escape sequences as is: (while reading the value of key body): (at row 1)
+: While executing ParallelParsingBlockInputFormat. (CANNOT_PARSE_ESCAPE_SEQUENCE)
+```
+
+В сообщении указаны ключ (`while reading the value of key body`) и строка входных данных (`at row 1`), на которой остановился разбор, — по ним легко найти проблемную запись.
+
+## Варианты сообщения {#variants-of-the-message}
+
+Один и тот же код ошибки сопровождается одним из четырёх сообщений — в зависимости от того, как именно повреждено предложение `ESCAPE`:
+
+| Строковое значение во входных данных                                                                                     | Сообщение                                                                                      |
+| ------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------- |
+| `"\ud834"`: старший суррогат, за которым не следует `\u`                                                                 | `Cannot parse escape sequence: missing second part of surrogate pair`                          |
+| `"\ud834\u0041"`: старший суррогат, за которым следует предложение `ESCAPE`, не являющееся младшим суррогатом | `Incorrect surrogate pair of unicode escape sequences in JSON`                                 |
+| `"\u"`, когда после `\u` во входных данных остаётся менее четырёх байтов                                                 | `Cannot parse escape sequence: less than four bytes after \u`                                  |
+| `"\ud834\u"`, когда после второго `\u` во входных данных остаётся менее четырёх байтов                                   | `Cannot parse escape sequence: less than four bytes after \u of second part of surrogate pair` |
+
+Предложение `ESCAPE`, содержащее менее четырёх шестнадцатеричных цифр и расположенное не в самом конце входных данных, может также привести к другой ошибке. Синтаксический анализатор берёт четыре байта, следующих за `\u`, как есть, поэтому укороченное предложение `ESCAPE` захватывает закрывающую кавычку строки, и вставка завершается ошибкой наподобие `Cannot parse JSON string: expected closing quote` (`CANNOT_PARSE_QUOTED_STRING`):
+
+```sql
+INSERT INTO messages FORMAT JSONEachRow {"id":2,"body":"G clef: \ud8"}
+```
+
+```text
+Code: 26. DB::Exception: Cannot parse JSON string: expected closing quote: (while reading the value of key body): (at row 1)
+: While executing ParallelParsingBlockInputFormat. (CANNOT_PARSE_QUOTED_STRING)
+```
+
+## Откуда берутся некорректные данные {#where-the-bad-data-comes-from}
+
+Одиночный старший суррогат обычно означает, что producer обрезал строку посреди символа. В языках, где строки представляют собой последовательности кодовых единиц UTF-16 (JavaScript, Java, C#), эмодзи или любой другой символ за пределами базовой многоязычной плоскости (Basic Multilingual Plane) занимает две единицы. Поэтому при усечении строки до фиксированного числа единиц первая половина пары может сохраниться, а вторая — потеряться. Исправьте усечение на стороне producer, чтобы оно не разрывало пары. Описанные ниже параметры лишь определяют, как ClickHouse обрабатывает уже повреждённые записи.
+
+## Пропуск повреждённых строк {#skip-the-broken-rows}
+
+Чтобы загрузить корректные строки и отбросить повреждённые, задайте допустимое количество ошибок разбора с помощью настройки [`input_format_allow_errors_num`](/ru/reference/settings/formats/input-format#input_format_allow_errors_num) или [`input_format_allow_errors_ratio`](/ru/reference/settings/formats/input-format#input_format_allow_errors_ratio):
+
+```sql
+INSERT INTO messages SETTINGS input_format_allow_errors_num = 10 FORMAT JSONEachRow
+{"id":2,"body":"G clef: \ud834"}
+{"id":3,"body":"no escapes here"}
+```
+
+```sql
+SELECT
+    id,
+    body,
+    length(body) AS bytes
+FROM messages
+ORDER BY id;
+```
+
+```text
+   ┌─id─┬─body────────────┬─bytes─┐
+1. │  1 │ G clef: 𝄞       │    12 │
+2. │  3 │ no escapes here │    15 │
+   └────┴─────────────────┴───────┘
+```
+
+После ошибки `JSONEachRow` продолжает разбор со следующей строки текста, поэтому этот способ подходит, если каждая строка данных записана на отдельной строке.
+
+## Сохранение некорректной последовательности без изменений {#store-the-bad-sequence-as-is}
+
+Чтобы сохранить строки, отключите настройку [`input_format_json_throw_on_bad_escape_sequence`](/ru/reference/settings/formats/input-format#input_format_json_throw_on_bad_escape_sequence). Она включена по умолчанию и доступна начиная с версии 24.4. Если настройка отключена, предложение `ESCAPE`, которое не удаётся декодировать, копируется в значение в виде исходных символов из входных данных:
+
+```sql
+INSERT INTO messages SETTINGS input_format_json_throw_on_bad_escape_sequence = 0 FORMAT JSONEachRow {"id":2,"body":"G clef: \ud834"}
+```
+
+```sql
+SELECT
+    id,
+    body,
+    length(body) AS bytes
+FROM messages
+ORDER BY id;
+```
+
+```text
+   ┌─id─┬─body────────────┬─bytes─┐
+1. │  1 │ G clef: 𝄞       │    12 │
+2. │  2 │ G clef: \ud834  │    14 │
+3. │  3 │ no escapes here │    15 │
+   └────┴─────────────────┴───────┘
+```
+
+Ничего не исправляется: теперь строка 2 содержит обратную косую черту, букву `u` и четыре шестнадцатеричные цифры, то есть шесть байтов вместо одного символа. При записи значения обратно в JSON обратная косая черта экранируется (`"G clef: \\ud834"`), поэтому потребители ваших данных получают те же шесть символов. Впоследствии такие строки можно найти с помощью регулярного выражения:
+
+```sql
+SELECT id, body
+FROM messages
+WHERE match(body, '\\\\u[dD][89abAB][0-9a-fA-F]{2}');
+```
+
+```text
+   ┌─id─┬─body───────────┐
+1. │  2 │ G clef: \ud834 │
+   └────┴────────────────┘
+```
+
+Эта настройка применяется к значениям типа `String`, которые считываются входными форматами JSON. Столбец типа [`JSON`](/ru/reference/data-types/newjson) разбирает объекты иначе: непарный суррогат внутри него отклоняется с ошибкой `Cannot parse JSON object here` (`INCORRECT_DATA`) независимо от значения настройки.
+
+## Связанные страницы {#related-pages}
+
+* [Настройки формата JSON](/ru/reference/formats/JSON/format-settings)
+* [Формат `JSONEachRow`](/ru/reference/formats/JSON/JSONEachRow)

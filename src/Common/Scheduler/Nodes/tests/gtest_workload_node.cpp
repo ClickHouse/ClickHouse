@@ -5,6 +5,7 @@
 
 #include <Common/Scheduler/ResourceGuard.h>
 #include <Common/Scheduler/ResourceLink.h>
+#include <Common/Scheduler/ResourceSchedulingContext.h>
 #include <Common/Scheduler/Nodes/tests/ResourceTest.h>
 
 #include <Common/Priority.h>
@@ -21,9 +22,9 @@ TEST(SchedulerTimeSharedWorkloadNode, Smoke)
 
     t.addCustom<TimeSharedWorkloadNode>("/", WorkloadSettings{}, CostUnit::IOByte, "test_resource");
 
-    t.enqueue("/fifo", {10, 10});
+    t.enqueue("/queue", {10, 10});
     t.dequeue(2);
-    t.consumed("fifo", 20);
+    t.consumed("queue", 20);
 }
 
 TEST(SchedulerTimeSharedWorkloadNode, FairnessWeight)
@@ -462,7 +463,11 @@ TEST(SchedulerTimeSharedWorkloadNode, ResourceGuardException)
     t.enqueue(all, {10, 10}); // enqueue reqeuests to be canceled
 
     std::atomic<bool> request_enqueued{false};
-    std::thread consumer([link = all->getLink(), &request_enqueued]
+    // Production links carry the query's scheduling context (stamped by the classifier); mirror that.
+    auto sched_context = std::make_shared<ResourceSchedulingContext>(0, 1.0, 1.0, 0.0, 0.0, 0.0, Priority{});
+    ResourceLink guard_link = all->getLink();
+    guard_link.scheduling_context = sched_context.get();
+    std::thread consumer([link = guard_link, &request_enqueued]
     {
         bool caught = false;
         try
@@ -804,4 +809,53 @@ TEST(SchedulerTimeSharedWorkloadNode, UpdateSemaphoreCancelsStaleActivation)
     t.dequeue();
     delete r1;
     delete r2;
+}
+
+/// Checks that the `fair` node of `parent` counts exactly its active `children`
+static void expectFairActiveChildren(const TimeSharedWorkloadNodePtr & parent, const std::vector<TimeSharedWorkloadNodePtr> & children)
+{
+    size_t active = 0;
+    for (const auto & child : children)
+        active += static_cast<ITimeSharedNode &>(*child).isActive();
+
+    FairPolicy * fair = nullptr;
+    parent->forEachSchedulerNode([&](ISchedulerNode * node)
+    {
+        if (auto * fair_node = dynamic_cast<FairPolicy *>(node))
+            fair = fair_node;
+    });
+    ASSERT_NE(fair, nullptr);
+    EXPECT_EQ(fair->activeChildren(), active);
+}
+
+TEST(SchedulerTimeSharedWorkloadNode, UpdateSemaphoreOfChildOfFairPolicy)
+{
+    ResourceTest t;
+
+    auto all = t.createUnifiedNode("all");
+    auto a = t.createUnifiedNode("A", all, {.priority = Priority{}, .precedence = Priority{}, .max_bytes_inflight = 100});
+    auto b = t.createUnifiedNode("B", all);
+    auto c = t.createUnifiedNode("C", all);
+
+    t.enqueue(a, {10, 10, 10, 10});
+    t.enqueue(b, {10, 10, 10, 10});
+    t.dequeue(2);
+    t.consumed("A", 10);
+    t.consumed("B", 10);
+
+    // Lower the limit below the in-flight amount and raise it back with no dequeue in between
+    t.updateUnifiedNode(a, all, all, {.priority = Priority{}, .precedence = Priority{}, .max_bytes_inflight = 5});
+    t.updateUnifiedNode(a, all, all, {.priority = Priority{}, .precedence = Priority{}, .max_bytes_inflight = 100});
+    expectFairActiveChildren(all, {a, b, c});
+
+    // Requests are never finished in this test, so `A` must not dequeue anything under the lowered limit
+    t.updateUnifiedNode(a, all, all, {.priority = Priority{}, .precedence = Priority{}, .max_bytes_inflight = 5});
+    t.dequeue();
+    t.consumed("A", 0);
+    t.consumed("B", 30);
+    expectFairActiveChildren(all, {a, b, c});
+
+    t.updateUnifiedNode(a, all, all, {.priority = Priority{}, .precedence = Priority{}, .max_bytes_inflight = 100});
+    t.dequeue();
+    t.consumed("A", 30);
 }
