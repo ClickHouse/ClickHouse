@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Tags: no-fasttest
 
-# Issue 130004: PuffinMetadata lists blobs of every type, Puffin still rejects blobs other than deletion-vector-v1.
+# Issue 130004: PuffinMetadata lists blobs of every type, Puffin reads only the deletion-vector-v1 blobs.
 
 CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -20,12 +20,8 @@ $CLICKHOUSE_LOCAL -q "SELECT $COLUMNS FROM file('$STATS/retained_table/metadata/
 echo "--- deletion vector, theta sketch and an unknown blob type"
 $CLICKHOUSE_LOCAL -q "SELECT $COLUMNS FROM file('$DATA/mixed_blob_types.puffin', PuffinMetadata) ORDER BY offset"
 
-echo "--- Puffin rejects the same file"
-for columns in referenced_data_file deleted_rows
-do
-    $CLICKHOUSE_LOCAL -q "SELECT $columns FROM file('$DATA/mixed_blob_types.puffin', Puffin)" 2>&1 \
-        | grep -oF -e "Puffin blob 1: unsupported blob type 'apache-datasketches-theta-v1'" -e "/data/table/part-00000.parquet" -e "[2,5]"
-done
+echo "--- Puffin reads only the deletion vector of the same file"
+$CLICKHOUSE_LOCAL -q "SELECT referenced_data_file, deleted_rows FROM file('$DATA/mixed_blob_types.puffin', Puffin)"
 
 echo "--- the generic blob metadata rules still apply"
 $CLICKHOUSE_LOCAL -q "SELECT * FROM file('$DATA/other_blob_codec_number.puffin', PuffinMetadata)" 2>&1 \

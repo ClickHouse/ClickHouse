@@ -631,7 +631,7 @@ def generate_unparseable_footer_json() -> None:
 
 
 def generate_other_blob_types() -> None:
-    """Blobs other than deletion-vector-v1: PuffinMetadata lists them, Puffin rejects them."""
+    """Blobs other than deletion-vector-v1: PuffinMetadata lists them, Puffin skips them."""
     bitmap = pyroaring.BitMap([2, 5])
     dv_blob = wrap_deletion_vector_blob(struct.pack("<qi", 1, 0) + bitmap.serialize())
     theta_blob = b"\x01" * 8

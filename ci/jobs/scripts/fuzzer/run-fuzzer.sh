@@ -40,7 +40,9 @@ unset _san _var
 # itself from prof_prefix and does not create the directory.
 JEMALLOC_PROFILES_DIR="/workspace/jemalloc_profiles"
 mkdir -p "$JEMALLOC_PROFILES_DIR"
-export MALLOC_CONF="${MALLOC_CONF:+${MALLOC_CONF},}prof_prefix:${JEMALLOC_PROFILES_DIR}/clickhouse.jemalloc"
+# junk:true fills memory on allocation and free, so a use-after-free or uninitialized read
+# fails close to the bug instead of silently corrupting the heap.
+export MALLOC_CONF="${MALLOC_CONF:+${MALLOC_CONF},}junk:true,prof_prefix:${JEMALLOC_PROFILES_DIR}/clickhouse.jemalloc"
 
 function collect_sanitizer_reports
 {
@@ -94,6 +96,10 @@ function configure
     cp -av --dereference "$repo_dir"/tests/config/config.d/macros.xml $CONFIG_DIR/config.d
     cp -av --dereference "$repo_dir"/tests/config/config.d/jemalloc_enable_global_profiler.yaml $CONFIG_DIR/config.d
     cp -av --dereference "$repo_dir"/tests/config/config.d/jemalloc_flush_profile.yaml $CONFIG_DIR/config.d
+    # 128MB caches, so evictions happen under the fuzzer's load.
+    cp -av --dereference "$repo_dir"/tests/config/config.d/small_caches.xml $CONFIG_DIR/config.d
+    # What the isolated server sees, as in the stateless tests: without `/usr`, sanitizer reports cannot run `llvm-symbolizer`.
+    cp -av --dereference "$repo_dir"/tests/config/config.d/filesystem_isolation.xml $CONFIG_DIR/config.d
     cp -av --dereference "$repo_dir"/tests/config/server.crt "$repo_dir"/tests/config/server.key $CONFIG_DIR
     cp -av --dereference "$repo_dir"/tests/config/users.d/ci_logs_sender.yaml $CONFIG_DIR/users.d
     cp -av --dereference "$repo_dir"/ci/jobs/scripts/fuzzer/query-fuzzer-tweaks-users.xml $CONFIG_DIR/users.d
@@ -110,8 +116,31 @@ function configure
 </clickhouse>
 EOL
 
+    # Half of the runs read through a small userspace page cache that drops pages at random, local disks
+    # too, which needs the `pread` read method. The server has no page cache by default.
+    if (( RANDOM % 4 )); then
+        echo "Using the userspace page cache with page_cache_inject_eviction"
+        cat > $CONFIG_DIR/config.d/page_cache.xml <<EOL
+<clickhouse>
+    <page_cache_min_size>67108864</page_cache_min_size>
+    <page_cache_max_size>134217728</page_cache_max_size>
+</clickhouse>
+EOL
+        cat > $CONFIG_DIR/users.d/page_cache.xml <<EOL
+<clickhouse>
+    <profiles>
+        <default>
+            <page_cache_inject_eviction>1</page_cache_inject_eviction>
+            <use_page_cache_for_local_disks>1</use_page_cache_for_local_disks>
+            <local_filesystem_read_method>pread</local_filesystem_read_method>
+        </default>
+    </profiles>
+</clickhouse>
+EOL
+    fi
 
-    (cd $repo_dir && python3 $repo_dir/ci/jobs/scripts/clickhouse_proc.py logs_export_config) || echo "Failed to create log export config"
+
+    (cd $repo_dir && python3 $repo_dir/ci/jobs/scripts/clickhouse_proc.py logs_export_config)
 }
 
 function collect_jemalloc_profiles
@@ -172,7 +201,8 @@ function start_object_storages
         && exec azurite-rs --host 0.0.0.0 --blob-port 10000 --silent --in-memory ) > azurite.log 2>&1 &
     for _ in {1..30}
     do
-        if curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:10000/ | grep -qE '400|200'
+        # Any HTTP response means that it listens: azurite-rs refuses this unsigned request with 403.
+        if curl -s -o /dev/null http://127.0.0.1:10000/
         then
             return 0
         fi
@@ -192,6 +222,43 @@ function stop_server
     sleep 10
     jobs
     pstree -aspgT
+}
+
+# The /proc sections need no ptrace, so they are written even when the debugger cannot stop the threads.
+function collect_hung_server_diagnostics
+{
+    { set +x; } 2>/dev/null
+    echo "Server is hung, saving its state to hung_server.log"
+    local out=hung_server.log path task
+    {
+        echo "Hung server $server_pid at $(date -u '+%Y-%m-%d %H:%M:%S UTC')"
+        for path in /proc/pressure/{cpu,memory,io} /sys/fs/cgroup/{memory.current,memory.max,memory.events,memory.pressure,cpu.pressure,io.pressure}; do
+            if [[ -r "$path" ]]; then
+                echo "$path: $(tr '\n' ' ' < "$path")"
+            fi
+        done
+        echo "--- threads by state and wait channel"
+        for task in /proc/"$server_pid"/task/*; do
+            echo "$(sed 's/.*) //' "$task/stat" | cut -d' ' -f1) $(cat "$task/wchan")"
+        done | sort | uniq -c | sort -rn
+        echo "--- per-thread: tid state wchan comm, then the kernel stack"
+        for task in /proc/"$server_pid"/task/*; do
+            echo "TID ${task##*/} $(sed 's/.*) //' "$task/stat" | cut -d' ' -f1) $(cat "$task/wchan") $(cat "$task/comm")"
+            cat "$task/stack" 2>/dev/null
+        done
+    } > "$out" 2>&1 ||:
+
+    if [[ "${IS_ASAN:-}" != "1" ]]; then
+        if [[ -n "${server_gdb_pid:-}" ]] && kill -0 "$server_gdb_pid" 2>/dev/null; then
+            kill -TERM "$server_gdb_pid" ||:
+            timeout 60 tail --pid="$server_gdb_pid" -f /dev/null ||:
+            kill -KILL "$server_gdb_pid" 2>/dev/null ||:
+        fi
+        kill -CONT "$server_pid" ||:
+        echo "--- gdb: thread apply all backtrace" >> "$out" ||:
+        timeout --verbose --signal=TERM --kill-after=60 300 gdb -batch -ex 'thread apply all backtrace' -p "$server_pid" >> "$out" 2>&1 ||:
+    fi
+    set -x
 }
 
 function fuzz
@@ -236,6 +303,15 @@ function fuzz
         sleep 1
     done
     server_pid=$(cat /var/run/clickhouse-server/clickhouse-server.pid)
+    # With the filesystem isolation and `CAP_SYS_ADMIN`, the pid file has the PID of its supervisor, whose child is the
+    # init of the PID namespace, whose child is the watchdog or the server.
+    if [[ "$(cat "/proc/$server_pid/comm" 2>/dev/null)" == clickhouse-isol ]]; then
+        server_pid=$(cut -d' ' -f1 "/proc/$server_pid/task/$server_pid/children")
+        server_pid=$(cut -d' ' -f1 "/proc/$server_pid/task/$server_pid/children")
+        if [[ "$(cat "/proc/$server_pid/comm" 2>/dev/null)" == ClickHouseWatch ]]; then
+            server_pid=$(cut -d' ' -f1 "/proc/$server_pid/task/$server_pid/children")
+        fi
+    fi
 
     kill -0 $server_pid
 
@@ -248,8 +324,9 @@ function fuzz
         # and clickhouse-server can do fork-exec, for example, to run some bridge.
         # Do not set nostop noprint for all signals, because some it may cause gdb to hang,
         # explicitly ignore non-fatal signals that are used by server.
-        # Number of SIGRTMIN can be determined only in runtime.
-        RTMIN=$(kill -l SIGRTMIN)
+        # The server uses SIGRTMIN for system.stack_trace. Its number is a property of the libc
+        # the server is linked with, not of this shell: 34 with glibc, 35 with musl (which
+        # reserves 34 for itself), so handle both.
         echo "
     set follow-fork-mode parent
     handle SIGHUP nostop noprint pass
@@ -259,7 +336,8 @@ function fuzz
     handle SIGTERM nostop noprint pass
     handle SIGUSR1 nostop noprint pass
     handle SIGUSR2 nostop noprint pass
-    handle SIG$RTMIN nostop noprint pass
+    handle SIG34 nostop noprint pass
+    handle SIG35 nostop noprint pass
     info signals
     continue
     backtrace full
@@ -276,6 +354,7 @@ function fuzz
     " > script.gdb
 
         gdb -batch -command script.gdb -p $server_pid &
+        server_gdb_pid=$!
         sleep 5
         # gdb will send SIGSTOP, spend some time loading debug info, and then send SIGCONT, wait for it (up to send_timeout, 300s)
         time clickhouse-client $NO_AST_FUZZER --query "SELECT 'Connected to clickhouse-server after attaching gdb'" ||:
@@ -447,6 +526,7 @@ function fuzz
     # turns a clean (exit 143) run into a bogus "server died" FAIL.
     # BEGIN: server-liveness probe loop
     server_died=0
+    server_hung=0
     timeouts=0
     timeouts_max=12
 
@@ -491,6 +571,7 @@ function fuzz
                     echo "Server live check: probe timed out $timeouts times, treating server as hung"
                     cat err
                     server_died=1
+                    server_hung=1
                     break
                 fi
                 sleep 1
@@ -503,6 +584,10 @@ function fuzz
         fi
     done
     # END: server-liveness probe loop
+
+    if [[ "$server_hung" == 1 ]]; then
+        collect_hung_server_diagnostics
+    fi
 
     # Stop the server in background so we can wait for the subshell to
     # finish in the foreground. We wait on server_bg_pid (the subshell running

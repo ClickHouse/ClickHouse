@@ -1,0 +1,19 @@
+-- baseline
+1
+-- VACUUM INTO as the whole query
+SQLITE_ENGINE_ERROR
+SQLITE_ENGINE_ERROR
+-- VACUUM INTO after closing the wrapping subquery: only the first statement runs
+1
+c	Nullable(Int64)
+-- ATTACH as the whole query, and after closing the wrapping subquery
+SQLITE_ENGINE_ERROR
+1
+-- the attached database is not visible
+SQLITE_ENGINE_ERROR
+-- the engine with a query
+SQLITE_ENGINE_ERROR
+OK
+1
+-- the file outside of user_files was not created
+not created
