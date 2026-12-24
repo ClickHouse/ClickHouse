@@ -1,9 +1,9 @@
 -- Tags: no-fasttest
 -- Tag no-fasttest: the fasttest build is compiled without the Snappy library.
 
--- A valid compressed chunk can be larger than `snappy::MaxCompressedLength(65536)`,
--- which only bounds what the snappy compressor writes. Both chunks below decode to
--- 65536 bytes 'a' with a correct CRC-32C, using only 1-byte literals.
+-- A valid compressed chunk can be larger than the output bound of the snappy compressor.
+-- Both chunks below decode to 65536 bytes of 'a' with a correct CRC-32C, using only
+-- 1-byte literals.
 
 SET engine_file_truncate_on_insert = 1;
 
