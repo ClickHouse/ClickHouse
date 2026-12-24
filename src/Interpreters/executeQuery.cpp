@@ -187,6 +187,7 @@ namespace DB
 {
 namespace Setting
 {
+    extern const SettingsString additional_result_filter;
     extern const SettingsBool allow_experimental_analyzer;
     extern const SettingsBool enable_json_ast_dialect;
     extern const SettingsBool enable_polyglot_dialect;
@@ -2489,8 +2490,13 @@ static void applyQueryConstructionSettings(
     const Float64 limit_setting = settings[Setting::limit];
     const Float64 offset_setting = settings[Setting::offset];
 
+    /// The planner applies `additional_result_filter` to every top-level `SELECT`, including each `SELECT` of a set
+    /// operation with its own column names. Wrap a set operation so the filter sees its result once.
+    const bool wrap_set_operation_for_result_filter = !settings[Setting::additional_result_filter].value.empty()
+        && base_select->list_of_selects->children.size() > 1;
+
     if (select_expr.empty() && filter_expr.empty() && order_expr.empty() && sort_expr.empty()
-        && limit_setting == 0 && offset_setting == 0)
+        && limit_setting == 0 && offset_setting == 0 && !wrap_set_operation_for_result_filter)
         return;
 
     if (!sort_expr.empty() && !order_expr.empty())

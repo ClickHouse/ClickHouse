@@ -1,0 +1,25 @@
+UNION ALL
+2
+1	2
+1	2
+1
+1
+UNION DISTINCT
+2
+1	2
+INTERSECT
+1
+1	2
+EXCEPT
+1
+nested
+1	2
+1	2
+1	2
+1	2
+1	2
+1	2
+other
+2
+1	2
+1	2
