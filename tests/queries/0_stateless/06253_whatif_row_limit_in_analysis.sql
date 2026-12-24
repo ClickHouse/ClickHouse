@@ -59,5 +59,17 @@ WHERE match(explain, '^ +(status|empirical_status):');
 SELECT a, v FROM v_definer WHERE b = 42 FORMAT Null SETTINGS max_rows_to_read = 20000; -- { serverError TOO_MANY_ROWS }
 DROP VIEW v_definer;
 
+SELECT '-- the validation of a hypothetical projection does not apply a forced projection to its scalar subqueries';
+DROP TABLE IF EXISTS lookup;
+CREATE TABLE lookup (x UInt64) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO lookup SELECT number FROM numbers(1000);
+DROP HYPOTHETICAL INDEX i_b ON t;
+CREATE HYPOTHETICAL PROJECTION p_c ON t (SELECT a, b + (SELECT sum(x) FROM lookup WHERE x % 3 = 1) AS c ORDER BY c);
+SELECT replaceRegexpAll(trim(explain), '\\s+', ' ')
+FROM (EXPLAIN WHATIF SELECT a FROM t WHERE a = 42 SETTINGS force_optimize_projection = 1)
+WHERE match(explain, '^ +(status|verdict):');
+DROP HYPOTHETICAL PROJECTION p_c ON t;
+DROP TABLE lookup;
+
 DROP TABLE t;
 DROP TABLE twin;

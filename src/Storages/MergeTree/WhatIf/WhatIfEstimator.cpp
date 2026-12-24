@@ -490,6 +490,11 @@ WhatIfResult estimateHypotheticalObjects(
     std::vector<String> forced_strings;
     stripWhatIfControlledSettings(select_query_copy.get(), forced_strings);
 
+    /// the validation runs the scalar subqueries of the objects as `ADD PROJECTION` does: a read limit fails them,
+    /// a forced projection does not, as they cannot see the hypothetical projections
+    auto validation_context = Context::createCopy(local_context);
+    validation_context->resetSettingsToDefaultValue({"force_optimize_projection"});
+
     /// the plans of the statement cannot see hypothetical projections, so a forced projection must not fail them,
     /// and the row limit bounds what the estimates read, so it must not fail the analysis of their reads
     local_context->setExplainWhatIf();
@@ -530,7 +535,7 @@ WhatIfResult estimateHypotheticalObjects(
         if (const auto mt = tryResolveSingleMergeTree(analyzed_query))
         {
             const auto objects = validateHypotheticalObjects(
-                context->getHypotheticalObjectStore(), *mt, getCurrentMetadata(*mt, context), local_context);
+                context->getHypotheticalObjectStore(), *mt, getCurrentMetadata(*mt, context), validation_context);
 
             /// Empty table -> ReadNothing, report a zero baseline
             if (mt->getActivePartsCount() == 0)
@@ -610,7 +615,7 @@ WhatIfResult estimateHypotheticalObjects(
         context->getHypotheticalObjectStore(),
         data,
         analysis.readFromProjection() ? getCurrentMetadata(data, context) : read_step->getStorageMetadata(),
-        local_context);
+        validation_context);
 
     const RangesInDataParts & baseline_parts = analysis.parts_with_ranges;
 

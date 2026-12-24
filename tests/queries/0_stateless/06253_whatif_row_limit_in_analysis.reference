@@ -13,3 +13,6 @@ empirical_status: ok
 -- through a view with SQL SECURITY DEFINER
 status: applicable
 empirical_status: ok
+-- the validation of a hypothetical projection does not apply a forced projection to its scalar subqueries
+status: applicable
+verdict: chosen (forced)
