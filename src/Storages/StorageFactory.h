@@ -242,6 +242,10 @@ void checkStorageSettingNames(const StorageFactory::Arguments & args);
 /// rather than written by the user now. Refusing a replayed definition would block loading or retry forever.
 bool isReplayedTableDefinition(LoadingStrictnessLevel mode, const ASTCreateQuery & query, const ContextPtr & local_context);
 
+/// Whether a secondary replica replays a new definition: it retries the query until it makes the table its initiator made.
+/// `ATTACH TABLE t` and the recovery from Keeper only load a definition that is already stored.
+bool isReplayedNewTableDefinition(const ASTCreateQuery & query, const ContextPtr & local_context);
+
 /// Rejects columns that conflict with the virtual columns of the storage. Engines that know their virtual columns
 /// from the definition call it before construction, so that a rejected definition leaves no state behind.
 void validateColumnsAgainstVirtuals(

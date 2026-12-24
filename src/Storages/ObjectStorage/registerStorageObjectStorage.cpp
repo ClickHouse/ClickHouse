@@ -90,6 +90,7 @@ createStorageObjectStorage(const StorageFactory::Arguments & args, StorageObject
 {
     const auto context = args.getLocalContext();
     configuration->is_replayed_definition = isReplayedTableDefinition(args.mode, args.query, context);
+    configuration->may_keep_format_unresolved = configuration->is_replayed_definition && !isReplayedNewTableDefinition(args.query, context);
     configuration->belongs_to_table = true;
     StorageObjectStorageConfiguration::initialize(*configuration, args.engine_args, context, false, &args.table_id);
 

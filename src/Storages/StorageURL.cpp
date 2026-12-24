@@ -3886,6 +3886,7 @@ void registerStorageURL(StorageFactory & factory)
 
             auto configuration = std::make_shared<StorageWebConfiguration>(tableEngineURLCaller());
             configuration->is_replayed_definition = is_replayed_definition;
+            configuration->may_keep_format_unresolved = is_replayed_definition && !isReplayedNewTableDefinition(args.query, context);
             StorageObjectStorageConfiguration::initialize(*configuration, object_storage_args, context, /* with_table_structure */ false);
 
             /// Same contract as `createStorageObjectStorage`: only a user-issued `CREATE` applies the

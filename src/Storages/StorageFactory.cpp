@@ -73,6 +73,11 @@ bool isReplayedTableDefinition(
         || local_context->isRecoveryFromStoredMetadata();
 }
 
+bool isReplayedNewTableDefinition(const ASTCreateQuery & query, const ContextPtr & local_context)
+{
+    return isSecondaryDDLReplay(local_context) && !query.attach_short_syntax && !local_context->isRecoveryFromStoredMetadata();
+}
+
 
 void validateColumnsAgainstVirtuals(
     const ColumnsDescription & columns, const VirtualColumnsDescription & virtuals, bool reject_reserved_names, const String & engine_name)

@@ -247,8 +247,6 @@ StorageObjectStorage::StorageObjectStorage(
         && (!columns_in_table_or_function_definition.empty() || columnless_catalog_create);
 
     const bool is_stored_definition = configuration->is_replayed_definition || configuration->arguments_from_stored_definition;
-    /// A stored table function built on first use by `StorageTableFunctionProxy` keeps throwing: the proxy retries a failed build.
-    const bool may_keep_format_unresolved = configuration->is_replayed_definition || configuration->built_at_load;
     const bool need_resolve_columns_or_format = columns_in_table_or_function_definition.empty() || (configuration->format == "auto");
     const bool need_resolve_sample_path = context->getSettingsRef()[Setting::use_hive_partitioning]
         && !configuration->partition_strategy
@@ -336,7 +334,7 @@ StorageObjectStorage::StorageObjectStorage(
         catch (const Exception &)
         {
             /// A stored definition loads with the format unresolved: its reads and writes detect it again, see `checkHeadersAndFormat`.
-            if (!may_keep_format_unresolved || configuration->format != "auto" || columns_in_table_or_function_definition.empty())
+            if (!configuration->may_keep_format_unresolved || configuration->format != "auto" || columns_in_table_or_function_definition.empty())
                 throw;
             tryLogCurrentException(log, "Cannot detect the format, it stays unresolved", LogsLevel::warning);
             format_unresolved = true;

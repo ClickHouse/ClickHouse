@@ -479,9 +479,10 @@ public:
     /// the load. Unlike `is_replayed_definition`, it exempts no other check.
     bool arguments_from_stored_definition = false;
 
-    /// Set by the table function when it builds the storage of a stored definition when the table is loaded, not on first use by
-    /// `StorageTableFunctionProxy` (see `ITableFunction::execute`): only such a storage loads with its format unresolved.
-    bool built_at_load = false;
+    /// Whether the storage loads with its format unresolved when it cannot be detected: only a stored definition that is loaded.
+    /// The other builds from a replayed definition are retried when they fail: a new definition on a secondary replica
+    /// (see `isReplayedNewTableDefinition`), and a table function that `StorageTableFunctionProxy` builds on first use.
+    bool may_keep_format_unresolved = false;
 
     /// Set by `initialize` to the named collection the arguments come from.
     String named_collection_name;

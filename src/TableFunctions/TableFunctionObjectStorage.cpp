@@ -375,8 +375,8 @@ StoragePtr TableFunctionObjectStorage<Definition, Configuration, is_data_lake>::
     else if (!cached_columns.empty())
         columns = cached_columns;
 
-    /// The condition on which `ITableFunction::execute` builds the storage now instead of in `StorageTableFunctionProxy`.
-    configuration->built_at_load = arguments_from_stored_definition
+    /// On the last condition `ITableFunction::execute` builds the storage now, else `StorageTableFunctionProxy` builds it on first use.
+    configuration->may_keep_format_unresolved = arguments_from_stored_definition && !replays_new_definition
         && (!isTableDefinition(cached_columns) || (hasStaticStructure() && cached_columns == columns));
 
     StoragePtr storage;
