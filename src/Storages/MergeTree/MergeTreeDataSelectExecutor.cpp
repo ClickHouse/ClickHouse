@@ -353,7 +353,8 @@ size_t MergeTreeDataSelectExecutor::getApproximateTotalRowsToRead(
     const StorageMetadataPtr & metadata_snapshot,
     const KeyCondition & key_condition,
     const Settings & settings,
-    LoggerPtr log)
+    LoggerPtr log,
+    QueryStatus * query_status)
 {
     size_t rows_count = 0;
 
@@ -368,7 +369,8 @@ size_t MergeTreeDataSelectExecutor::getApproximateTotalRowsToRead(
     for (const auto & part : parts)
     {
         MarkRanges part_ranges = markRangesFromPKRange(
-            part, metadata_snapshot, key_condition, nullptr, nullptr, /*exact_ranges=*/nullptr, pk_to_minmax_slot_ptr, settings, log);
+            part, metadata_snapshot, key_condition, nullptr, nullptr, /*exact_ranges=*/nullptr, pk_to_minmax_slot_ptr, settings, log,
+            /*stop_at_first_match=*/false, query_status);
         for (const auto & range : part_ranges)
             rows_count += part.data_part->index_granularity->getRowsCountInRange(range);
     }
@@ -592,7 +594,8 @@ MergeTreeDataSelectSamplingData MergeTreeDataSelectExecutor::getSampling(
         /// read) into the relative `SAMPLE 0.1` (how much data to read).
         size_t approx_total_rows = 0;
         if (relative_sample_size > 1 || relative_sample_offset > 1)
-            approx_total_rows = getApproximateTotalRowsToRead(parts, metadata_snapshot, key_condition->generateUnsubstituted(), settings, log);
+            approx_total_rows = getApproximateTotalRowsToRead(
+                parts, metadata_snapshot, key_condition->generateUnsubstituted(), settings, log, context->getProcessListElementSafe().get());
 
         if (relative_sample_size > 1)
         {
@@ -2836,7 +2839,8 @@ MarkRanges MergeTreeDataSelectExecutor::markRangesFromPKRange(
     const std::vector<std::optional<size_t>> * pk_to_minmax_slot,
     const Settings & settings,
     LoggerPtr log,
-    bool stop_at_first_match)
+    bool stop_at_first_match,
+    QueryStatus * query_status)
 {
     return markRangesFromPKRange(
         part_with_ranges.data_part,
@@ -2850,7 +2854,8 @@ MarkRanges MergeTreeDataSelectExecutor::markRangesFromPKRange(
         pk_to_minmax_slot,
         settings,
         log,
-        stop_at_first_match);
+        stop_at_first_match,
+        query_status);
 }
 
 MarkRanges MergeTreeDataSelectExecutor::markRangesFromPKRange(
@@ -2865,7 +2870,8 @@ MarkRanges MergeTreeDataSelectExecutor::markRangesFromPKRange(
     const std::vector<std::optional<size_t>> * pk_to_minmax_slot,
     const Settings & settings,
     LoggerPtr log,
-    bool stop_at_first_match)
+    bool stop_at_first_match,
+    QueryStatus * query_status)
 {
     return markRangesFromPKRange(
         LoadedMergeTreeDataPartInfoForReader(part, /*alter_conversions_=*/ nullptr),
@@ -2879,7 +2885,8 @@ MarkRanges MergeTreeDataSelectExecutor::markRangesFromPKRange(
         pk_to_minmax_slot,
         settings,
         log,
-        stop_at_first_match);
+        stop_at_first_match,
+        query_status);
 }
 
 MarkRanges MergeTreeDataSelectExecutor::markRangesFromPKRange(

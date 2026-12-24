@@ -66,7 +66,9 @@ MarkRanges RuntimeFilterReadRangesRefiner::refine(const MergeTreeReadTaskInfo & 
         /*exact_ranges=*/nullptr,
         /*pk_to_minmax_slot=*/nullptr,
         context->getSettingsRef(),
-        getLogger("RuntimeFilterReadRangesRefiner"));
+        getLogger("RuntimeFilterReadRangesRefiner"),
+        /*stop_at_first_match=*/false,
+        context->getProcessListElementSafe().get());
 }
 
 }
