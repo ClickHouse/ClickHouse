@@ -395,10 +395,7 @@ namespace
     constexpr size_t CHUNKED_SNAPSHOT_TRAILER_SIZE = sizeof(UInt64) + sizeof(UInt32);
     constexpr size_t CHUNKED_SNAPSHOT_MAX_CHUNK_BYTES = 32_MiB;
 
-    /// Many nodes of a snapshot hold the same or almost the same data, often megabytes apart. The window of the
-    /// fast levels is too small to reach such a repeat (512 KiB at level 1, 2 MiB at level 3), so the setting
-    /// `snapshot_zstd_window_log` replaces it. The hash table of level 1 is too small to index a wide window, so
-    /// use one of at least 256 KiB with it.
+    /// The hash table of level 1 (2^14 entries) is too small to index a wide window.
     constexpr unsigned SNAPSHOT_ZSTD_MIN_HASH_LOG = 16;
 
     /// Compresses into `out` with ZSTD. `endFrame` closes the current frame, so that every part of the
@@ -406,7 +403,6 @@ namespace
     class ZstdFramesWriteBuffer : public BufferWithOwnMemory<WriteBuffer>
     {
     public:
-        /// `window_log` = 0 keeps the window and the hash table of `compression_level`.
         ZstdFramesWriteBuffer(WriteBuffer & out_, int compression_level, int window_log)
             : out(out_)
         {

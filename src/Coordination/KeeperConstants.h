@@ -30,8 +30,7 @@ constexpr std::string_view keeper_availability_zone_path = "/keeper/availability
 const Int64 keeper_internal_get_session_id = -1;
 const Int64 keeper_internal_ttl_garbage_collector_session_id = -2;
 const Int64 keeper_internal_container_garbage_collector_session_id = -3;
-/// Level 1 takes about a quarter less CPU than level 3 on Keeper's node data. The chunked snapshot writer pairs it with a
-/// wider window than the level's own (see the setting `snapshot_zstd_window_log`), otherwise a snapshot can be bigger than at level 3.
+/// The chunked snapshot writer pairs this level with a wider window, see the setting `snapshot_zstd_window_log`.
 constexpr Int64 DEFAULT_KEEPER_SNAPSHOT_ZSTD_COMPRESSION_LEVEL = 1;
 
 /// Maximum allowed TTL value in milliseconds, matching ZooKeeper's
