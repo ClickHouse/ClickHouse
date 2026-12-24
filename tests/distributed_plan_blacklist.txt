@@ -1130,6 +1130,7 @@
     The failpoint is hit in a task, or not at all
 05210_merge_read_in_order_prefix_wider_than_key
 05500_distributed_plan_cancel_before_start
+05829_kill_query_while_remerge_sort
 05876_distinct_sorted_stream_transform_cancel
 06039_grace_hash_join_parallel_bucket_load_exception
 06187_reattach_tables_before_query_create_as_select
