@@ -19,8 +19,8 @@ SELECT count() FROM t_aj_lift ARRAY JOIN items AS item ARRAY JOIN tags AS tag WH
 DROP TABLE t_aj_lift;
 
 -- Broadcasting the numeric array into the element filter would require 8000 * 8000 * 8 bytes.
-CREATE TABLE t_aj_lift (items Array(UInt64)) ENGINE = Memory;
-INSERT INTO t_aj_lift SELECT range(8000);
+CREATE TABLE t_aj_lift (items Array(UInt64), needle Nullable(UInt64)) ENGINE = Memory;
+INSERT INTO t_aj_lift SELECT range(8000), toUInt64(1);
 SELECT count() FROM t_aj_lift ARRAY JOIN items AS item
 WHERE NOT (has(items, toUInt64(1)) AND item = 1)
 SETTINGS max_memory_usage = '100Mi', query_plan_fuse_filter_into_array_join = 1, query_plan_lift_up_array_join = 1;
@@ -30,6 +30,25 @@ SETTINGS max_memory_usage = '100Mi', query_plan_fuse_filter_into_array_join = 1,
 SELECT count() FROM t_aj_lift ARRAY JOIN items AS item
 WHERE NOT (arraySum(items) > 0 AND item = 1)
 SETTINGS max_memory_usage = '100Mi', query_plan_fuse_filter_into_array_join = 1, query_plan_lift_up_array_join = 1;
+SELECT count() FROM t_aj_lift ARRAY JOIN items AS item
+WHERE NOT (has(items, needle) AND item = 1)
+SETTINGS max_memory_usage = '100Mi', query_plan_fuse_filter_into_array_join = 1, query_plan_lift_up_array_join = 1;
+SELECT count() FROM t_aj_lift ARRAY JOIN items AS item
+WHERE NOT (arraySum(x -> x, items) > 0 AND item = 1)
+SETTINGS max_memory_usage = '100Mi', query_plan_fuse_filter_into_array_join = 1, query_plan_lift_up_array_join = 1;
+SELECT count() FROM t_aj_lift ARRAY JOIN items AS item
+WHERE NOT (countEqual(items, toUInt64(1)) > 0 AND item = 1)
+SETTINGS max_memory_usage = '100Mi', query_plan_fuse_filter_into_array_join = 1, query_plan_lift_up_array_join = 1;
+SELECT count() FROM t_aj_lift ARRAY JOIN items AS item
+WHERE NOT (arrayMax(items) > 0 AND item = 1)
+SETTINGS max_memory_usage = '100Mi', query_plan_fuse_filter_into_array_join = 1, query_plan_lift_up_array_join = 1;
+
+-- Skip empty slices, keep the tail of the large row and resume at the following row.
+TRUNCATE TABLE t_aj_lift;
+INSERT INTO t_aj_lift SELECT multiIf(number = 0, range(8000), number = 1, [], [42, 43]), if(number = 0, 1, 42) FROM numbers(3);
+SELECT item, needle FROM t_aj_lift ARRAY JOIN items AS item
+WHERE NOT (arrayMax(items) > 100 AND item < 7998)
+ORDER BY item SETTINGS max_memory_usage = '100Mi', query_plan_fuse_filter_into_array_join = 1;
 DROP TABLE t_aj_lift;
 
 CREATE TABLE t_aj_lift (items Array(Nullable(UInt64))) ENGINE = Memory;

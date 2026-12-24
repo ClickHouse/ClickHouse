@@ -390,21 +390,62 @@ Block ArrayJoinResultIterator::nextWithElementFilter()
     const auto & columns = array_join->columns;
     const bool is_unaligned = array_join->is_unaligned;
 
+    std::vector<const ColumnWithTypeAndName *> broadcast_columns;
+    for (const auto & required : array_join->element_filter->getRequiredColumnsWithTypes())
+        if (!columns.contains(required.name))
+            broadcast_columns.push_back(&block.getByName(required.name));
+
     /// Skip fully-dead windows here, the inflating transform would push each empty chunk otherwise
     while (current_row < total_rows)
     {
+        /// Limit eager broadcast even when one row alone exceeds the budget. Keep
+        /// evaluation after `ARRAY JOIN` so empty rows and guarded branches stay safe.
+        constexpr size_t broadcast_budget = 8 * 1024 * 1024;
+        size_t remaining = broadcast_budget;
         size_t next_row = current_row;
+        size_t slice_size = 0;
+        size_t next_offset = 0;
         for (; next_row < total_rows; ++next_row)
-            if (offsets[next_row] - offsets[static_cast<ssize_t>(current_row) - 1] >= max_block_size)
+        {
+            if (next_row != current_row && offsets[next_row] - offsets[static_cast<ssize_t>(current_row) - 1] >= max_block_size)
                 break;
-        if (next_row == current_row)
-            ++next_row;
 
-        const size_t window_rows = next_row - current_row;
+            const size_t count = offsets[next_row] - offsets[static_cast<ssize_t>(next_row) - 1];
+            if (!count || broadcast_columns.empty())
+                continue;
+
+            size_t width = 0;
+            for (const auto * column : broadcast_columns)
+                width += column->column->byteSizeAt(next_row);
+
+            if (element_offset || (width && count > remaining / width))
+            {
+                /// Finish any preceding whole rows before splitting this one.
+                if (next_row != current_row)
+                    break;
+
+                const size_t capacity = std::max<size_t>(1, broadcast_budget / std::max<size_t>(1, width));
+                slice_size = std::min(count - element_offset, capacity);
+                if (element_offset + slice_size < count)
+                    next_offset = element_offset + slice_size;
+                else
+                    ++next_row;
+                break;
+            }
+            remaining -= count * width;
+        }
+
+        const size_t window_rows = slice_size ? 1 : next_row - current_row;
         auto cut_any_col = cutAnyArray(current_row, window_rows);
         const auto * cut_any_array = typeid_cast<const ColumnArray *>(cut_any_col.get());
-        const auto & win_offsets = cut_any_array->getOffsets();
-        size_t num_elements = cut_any_array->getData().size();
+        IColumn::Offsets slice_offsets;
+        IColumn::OffsetsView win_offsets = cut_any_array->getOffsets();
+        if (slice_size)
+        {
+            slice_offsets.push_back(slice_size);
+            win_offsets = slice_offsets;
+        }
+        size_t num_elements = slice_size ? slice_size : cut_any_array->getData().size();
 
         /// Element block, the nested element column of each joined column, keyed by name
         Block element_block;
@@ -420,17 +461,17 @@ Block ArrayJoinResultIterator::nextWithElementFilter()
             if (!is_unaligned && !array.hasEqualOffsets(*cut_any_array))
                 throw Exception(ErrorCodes::SIZES_OF_ARRAYS_DONT_MATCH, "Sizes of ARRAY-JOIN-ed arrays do not match");
 
-            element_block.insert({array.getDataPtr(), type->getNestedType(), name});
+            auto data = array.getDataPtr();
+            if (slice_size)
+                data = data->cut(element_offset, slice_size);
+            element_block.insert({data, type->getNestedType(), name});
         }
 
         /// Row columns the filter reads are broadcast to the row's elements.
-        for (const auto & required : array_join->element_filter->getRequiredColumnsWithTypes())
+        for (const auto * src : broadcast_columns)
         {
-            if (columns.contains(required.name))
-                continue;
-            const auto & src = block.getByName(required.name);
-            auto cut_col = src.column->cut(current_row, window_rows)->convertToFullColumnIfReplicated();
-            element_block.insert({cut_col->replicate(win_offsets), src.type, required.name});
+            auto cut_col = src->column->cut(current_row, window_rows)->convertToFullColumnIfReplicated();
+            element_block.insert({cut_col->replicate(win_offsets), src->type, src->name});
         }
         array_join->element_filter->execute(element_block, num_elements);
         auto filter_column = element_block.getByName(array_join->element_filter_column_name).column;
@@ -458,6 +499,7 @@ Block ArrayJoinResultIterator::nextWithElementFilter()
         }
         IColumn::FilterView mask = *mask_data;
 
+        element_offset = next_offset;
         size_t survivors = countBytesInFilter(mask);
         /// Skip dead windows, but still emit one structured empty block for the last one
         if (survivors == 0 && next_row < total_rows)
