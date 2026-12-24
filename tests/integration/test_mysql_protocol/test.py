@@ -820,6 +820,7 @@ def test_mysql_federated(started_cluster):
         assert code == 0
 
         assert stdout.decode() == "\n".join(["col", "0", "0", "1", "1", "5", "5", ""])
+        break
 
 
 def test_mysql_set_variables(started_cluster):
