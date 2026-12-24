@@ -53,11 +53,13 @@ void parseAndInsertValues(
             ColumnPtr value_column = value.getColumn();
             DataTypePtr value_type = value.getType();
 
-            /// The structure was inferred from the elements of the tuple (`getTypesFromArgument`).
+            /// The structure was inferred from the elements of the tuple (`getTypesFromArgument`), possibly with other settings.
             const auto * type_tuple = typeid_cast<const DataTypeTuple *>(value_type.get());
             if (tuple_arguments_are_rows && type_tuple)
             {
-                chassert(type_tuple->getElements().size() == 1);
+                if (type_tuple->getElements().size() != 1)
+                    throw Exception(ErrorCodes::BAD_ARGUMENTS, "Values size should match with the number of columns");
+
                 ColumnPtr full_tuple = value_column->convertToFullColumnIfConst();
                 value_column = assert_cast<const ColumnTuple &>(*full_tuple).getColumnPtr(0);
                 value_type = type_tuple->getElement(0);
