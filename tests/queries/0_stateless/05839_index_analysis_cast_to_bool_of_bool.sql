@@ -4,6 +4,8 @@ SET use_skip_indexes = 1;
 SET use_skip_indexes_on_data_read = 0;
 SET use_query_condition_cache = 0;
 SET allow_suspicious_low_cardinality_types = 1;
+-- Disable force_primary_key_reverse_order: the primary key checks need an ascending key.
+SET force_primary_key_reverse_order = 0;
 
 DROP TABLE IF EXISTS tab;
 
@@ -27,9 +29,16 @@ ENGINE = MergeTree
 ORDER BY id
 SETTINGS index_granularity = 1;
 
--- Rows with the bytes 0, 1 and 2 in every column, which `RowBinary` input stores as they are.
-INSERT INTO tab SELECT * FROM format(RowBinary, 'id UInt32, x Bool, n Nullable(Bool), a Array(Bool), s SimpleAggregateFunction(any, Bool), l LowCardinality(Bool), ln LowCardinality(Nullable(Bool))',
-    '\x01\x00\x00\x00\x00\x00\x00\x01\x00\x00\x00\x00\x00' || '\x02\x00\x00\x00\x01\x00\x01\x01\x01\x01\x01\x00\x01' || '\x03\x00\x00\x00\x02\x00\x02\x01\x02\x02\x02\x00\x02');
+-- Rows with the bytes 0, 1 and 2 in every column: `reinterpret` and the wrapping functions keep the byte as it is.
+INSERT INTO tab SELECT
+    number + 1,
+    reinterpret(toUInt8(number), 'Bool') AS b,
+    toNullable(b),
+    [b],
+    reinterpret(toUInt8(number), 'SimpleAggregateFunction(any, Bool)'),
+    toLowCardinality(b),
+    toLowCardinality(toNullable(b))
+FROM numbers(3);
 
 SELECT id, reinterpret(x, 'UInt8'), reinterpret(assumeNotNull(n), 'UInt8'), arrayMap(e -> reinterpret(e, 'UInt8'), a), reinterpret(s, 'UInt8'), CAST(l, 'UInt8'), CAST(ln, 'Nullable(UInt8)') FROM tab ORDER BY id;
 
@@ -59,7 +68,7 @@ ENGINE = MergeTree
 ORDER BY k
 SETTINGS index_granularity = 1;
 
-INSERT INTO tab_key SELECT * FROM format(RowBinary, 'k Bool, id UInt32', '\x00\x01\x00\x00\x00' || '\x01\x02\x00\x00\x00' || '\x02\x03\x00\x00\x00');
+INSERT INTO tab_key SELECT reinterpret(toUInt8(number), 'Bool'), number + 1 FROM numbers(3);
 
 SELECT id FROM tab_key WHERE CAST(k, 'Bool') = true ORDER BY id SETTINGS use_skip_indexes = 0, force_primary_key = 1;
 SELECT id FROM tab_key WHERE CAST(k, 'Bool') IN (true) ORDER BY id SETTINGS use_skip_indexes = 0, force_primary_key = 1;
