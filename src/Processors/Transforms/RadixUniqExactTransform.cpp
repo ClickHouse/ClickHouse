@@ -475,9 +475,10 @@ public:
         , max_bytes_before_spill(spill_params.max_bytes)
         , min_bytes_before_spill(std::max(spill_params.min_bytes, spill_params.max_bytes / (2 * num_streams_)))
         , min_free_disk_space(spill_params.min_free_disk_space)
+        , spill_on_request(spill_params.spill_on_request)
     {
         /// Not compressed, so that the builds read their frames at their positions, as the set of `IN` on disk does.
-        if (spill_params.max_bytes && spill_params.tmp_data_scope && getMemoryTracker())
+        if ((spill_params.max_bytes || spill_on_request) && spill_params.tmp_data_scope && getMemoryTracker())
         {
             spill_scope = spill_params.tmp_data_scope->childScope(
                 {.current_metric = CurrentMetrics::TemporaryFilesForAggregation,
@@ -811,6 +812,7 @@ public:
             stream.estimated_distinct = sampled_distinct * num_buckets / std::max<size_t>(num_sampled, 1);
         }
 
+        stream.finished = true;
         /// The keys moved from the local set may exceed the threshold.
         checkSpill(stream);
         if (stream.spill_file)
@@ -976,6 +978,37 @@ public:
         set.forEach([&](Key key) { part.push_back(key); });
     }
 
+    bool canSpillOnRequest() const override { return spill_scope && spill_on_request; }
+
+    ProcessorMemoryStats getStreamMemoryStats(size_t stream_index) const override
+    {
+        const auto & stream = streams[stream_index];
+        if (!canSpillOnRequest() || stream.finished)
+            return {};
+
+        ProcessorMemoryStats res;
+        res.spillable_memory_bytes = static_cast<Int64>(stream.arena->allocatedBytes() + stream.local_set.capacity() * sizeof(Key));
+        /// A spill moves the keys of the local set to the buffers first, and holds a frame while it writes it.
+        const size_t moved_keys = stream.mode == Mode::Routing ? 0 : stream.local_set.size();
+        res.need_reserved_memory_bytes = static_cast<Int64>(moved_keys * sizeof(Key) + SPILL_FRAME_BYTES);
+        return res;
+    }
+
+    size_t spillStream(size_t stream_index) override
+    {
+        auto & stream = streams[stream_index];
+        if (!canSpillOnRequest() || stream.finished)
+            return 0;
+
+        RADIX_UNIQ_EXACT_TRACK_MEMORY(this);
+        const Int64 bytes_before = getMemoryTracker()->get();
+        spill(stream);
+        const Int64 bytes_after = getMemoryTracker()->get();
+        return bytes_before > bytes_after ? static_cast<size_t>(bytes_before - bytes_after) : 0;
+    }
+
+    const TemporaryDataOnDiskScope * getSpillScope() const override { return spill_scope.get(); }
+
     void recordStatistics(size_t num_distinct) override
     {
         /// A run without keys tells nothing about the next one: it would start every stream in an unbounded set. A stream that
@@ -1120,6 +1153,9 @@ private:
         /// keys of the stream when it is finished.
         size_t num_routed = 0;
         size_t estimated_distinct = 0;
+
+        /// The builds read the buffers of a finished stream, so it is not spilled on request any more.
+        bool finished = false;
     };
 
     /// Starts the stream in the mode and with the budget that the statistics of a previous run tell (see the statistics in
@@ -1450,7 +1486,8 @@ private:
     /// A set over the spill threshold would be spilled right away, and allocated again by the next switch to it.
     bool setWouldSpill(size_t set_bytes) const
     {
-        return spill_scope && queryMemoryUsage() + static_cast<Int64>(set_bytes) > static_cast<Int64>(max_bytes_before_spill);
+        return spill_scope && max_bytes_before_spill
+            && queryMemoryUsage() + static_cast<Int64>(set_bytes) > static_cast<Int64>(max_bytes_before_spill);
     }
 
     static size_t keysBytes(const Stream & stream) { return (stream.num_buffered + stream.local_set.capacity()) * sizeof(Key); }
@@ -1458,7 +1495,7 @@ private:
     /// Spills the stream if the state uses more memory than the threshold.
     void checkSpill(Stream & stream)
     {
-        if (!spill_scope)
+        if (!spill_scope || !max_bytes_before_spill)
             return;
 
         /// The growth follows the keys, not the arena: the arena doubles, so it is half free right after it grows, and `spill`
@@ -1504,7 +1541,7 @@ private:
         /// With half of the arena free, the keys are moved to a new arena instead of written, if that brings the state under
         /// the threshold: the free blocks are of the classes that the buffers outgrew, and they would hold the memory.
         const size_t arena_bytes = stream.arena->allocatedBytes();
-        if (!from_set && stream.num_buffered * sizeof(Key) * 2 <= arena_bytes
+        if (!from_set && max_bytes_before_spill && stream.num_buffered * sizeof(Key) * 2 <= arena_bytes
             && queryMemoryUsage() - static_cast<Int64>(arena_bytes / 2) <= static_cast<Int64>(max_bytes_before_spill))
         {
             compact(stream);
@@ -1676,6 +1713,7 @@ private:
     /// A trickle of small spills would cost more than the memory it frees.
     const size_t min_bytes_before_spill;
     const size_t min_free_disk_space;
+    const bool spill_on_request;
     /// The scope of the files of the streams. Null if the keys are not spilled.
     TemporaryDataOnDiskScopePtr spill_scope;
     std::atomic<bool> has_spilled{false};
@@ -2045,6 +2083,18 @@ IProcessor::Status RadixUniqExactRouteTransform::prepare()
     current_chunk = input.pull();
     has_chunk = true;
     return Status::Ready;
+}
+
+std::span<ISpillable * const> RadixUniqExactRouteTransform::getSpillables()
+{
+    if (!state->canSpillOnRequest())
+        return {};
+    return {&spillable_ptr, 1};
+}
+
+size_t RadixUniqExactRouteTransform::spill(size_t /*at_least_bytes*/)
+{
+    return state->spillStream(stream);
 }
 
 void RadixUniqExactRouteTransform::work()

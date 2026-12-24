@@ -263,7 +263,8 @@ private:
         const AggregatingTransformParamsPtr & transform_params,
         size_t max_threads,
         size_t new_temporary_data_merge_threads,
-        const StatsCollectingParams & stats_collecting_params) const;
+        const StatsCollectingParams & stats_collecting_params,
+        bool spill_on_request) const;
 
     Aggregator::Params params;
     GroupingSetsParamsList grouping_sets_params;
