@@ -3052,6 +3052,14 @@ std::vector<MergeTreeMutationStatus> ReplicatedMergeTreeQueue::getMutationsStatu
                     if (queue_it == entries_by_virtual_part.end())
                         continue;
 
+                    /// The inserting replica can still have a `GET_PART` queued after committing the part.
+                    /// Check for a local part or an active covering part as in `StorageReplicatedMergeTree::executeLogEntry`.
+                    const auto part_info = MergeTreePartInfo::fromPartName(part_name, format_version);
+                    if (auto parts_lock = storage.readLockParts();
+                        storage.getPartIfExistsUnlocked(part_info, {MergeTreeDataPartState::PreActive}, parts_lock)
+                        || storage.getActiveContainingPart(part_info, MergeTreeDataPartState::Active, parts_lock))
+                        continue;
+
                     const LogEntry & producing_entry = *queue_it->second;
                     String reason = fmt::format("{} {} ({})",
                         PostponeReasons::PART_NOT_CREATED_YET, producing_entry.znode_name, producing_entry.typeToString());
