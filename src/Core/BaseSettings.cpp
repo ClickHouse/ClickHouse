@@ -1,4 +1,5 @@
 #include <Core/BaseSettings.h>
+#include <Client/sanitizeUntrustedServerString.h>
 #include <Formats/ParseError.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
@@ -129,7 +130,9 @@ String BaseSettingsHelpers::formatValueForErrorMessage(String str)
 /// Log the summary of unknown settings as a warning instead of warning for each one separately.
 void BaseSettingsHelpers::warningSettingNotFound(std::string_view name)
 {
-    unknown_settings.push_back(fmt::format("`{}`", name));
+    String sanitized_name{name};
+    sanitizeUntrustedServerString(sanitized_name);
+    unknown_settings.push_back(fmt::format("`{}`", sanitized_name));
 
     if (!unknown_settings_warning_logged)
     {
