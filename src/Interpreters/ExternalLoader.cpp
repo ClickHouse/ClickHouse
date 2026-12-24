@@ -1091,7 +1091,12 @@ private:
             /// otherwise make this predicate see loading_id < min_id again on every wake-up and spawn
             /// another doomed loading attempt forever.
             if (reload_blocked && info->blocked)
+            {
+                /// The blocked attempt can be a periodic update: a forced reload requested after it (`SYSTEM RELOAD DICTIONARY`)
+                /// must still be replayed as forced by `SYSTEM START RELOAD DICTIONARIES`, not as an incremental update.
+                info->forced_to_reload |= forced_to_reload;
                 return true; /// Stop if blocked
+            }
 
             /// While reload is blocked, a loaded object is still returned: it already has `state_id >= min_id`,
             /// unless this thread is loading another object that needs its newer version, which is then blocked.
