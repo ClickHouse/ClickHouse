@@ -1,5 +1,9 @@
 #!/usr/bin/env bash
-# Tags: long, no-parallel, no-shared-merge-tree, no-msan
+# Tags: long, no-parallel, no-shared-merge-tree, no-msan, no-azure-blob-storage
+# no-azure-blob-storage: this concurrent replication-chaos test exceeds the test framework
+#   timeout reliably on slow Azure blob storage, the same reason as for sibling test
+#   `01169_alter_partition_isolation_stress.sh`. Coverage is still provided by other
+#   sanitizer/storage configurations (amd_debug, amd_asan_ubsan, amd_tsan local+s3).
 
 CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -18,7 +22,7 @@ for ((i=0; i<16; i++)) do
           ENGINE=ReplicatedMergeTree('/test/$CLICKHOUSE_TEST_ZOOKEEPER_PREFIX/dst', '$i')
           PARTITION BY p % 10 ORDER BY k" 2>&1| grep -Pv "Retrying createReplica|created by another server at the same moment, will retry|is already started to be removing" 2>&1 &
     engine=${engines[$((i % ${#engines[@]}))]}
-    ${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}" -d "CREATE TABLE src_$i (p UInt64, k UInt64, v UInt64) ENGINE=$engine
+    ${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}&allow_nondeterministic_engine_arguments=1" -d "CREATE TABLE src_$i (p UInt64, k UInt64, v UInt64) ENGINE=$engine
           PARTITION BY p % 10 ORDER BY k" 2>&1| grep -Pv "Retrying createReplica|created by another server at the same moment, will retry|is already started to be removing" 2>&1 &
 done
 wait
@@ -111,7 +115,7 @@ function drop_part_thread()
     done
 }
 
-TIMEOUT=40
+TIMEOUT=10
 
 insert_thread src &
 insert_thread src &

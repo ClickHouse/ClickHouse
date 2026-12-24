@@ -1,0 +1,146 @@
+---
+title: 'Почему небольшой INSERT в таблицу с большим количеством столбцов потребляет так много памяти?'
+sidebarTitle: 'Высокое использование памяти небольшими вставками'
+slug: /resources/support-center/knowledge-base/troubleshooting/insert-high-memory-many-partitions-wide-table
+description: 'INSERT, записывающий части в формате Wide, резервирует около 2 МиБ буферов записи на каждый поток столбца каждой открытой части, независимо от количества строк. Как найти такие вставки и сократить использование памяти.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Troubleshooting', 'Performance and Optimizations', 'Data Ingestion']
+keywords: ['INSERT memory usage', 'wide parts', 'write buffers', 'many columns', 'partitions', 'min_bytes_for_wide_part', 'adaptive write buffer']
+---
+
+Когда ClickHouse записывает часть данных в формате `Wide`, он ещё до записи первой строки резервирует два буфера записи по 1 МиБ для каждого потока столбца этой части. Для таблицы с сотнями столбцов это сотни мегабайт на одну часть, сколько бы строк вы ни вставляли. `INSERT`, строки которого относятся к нескольким партициям или который выполняется в несколько потоков вставки, одновременно удерживает буферы нескольких частей.
+
+## Воспроизведение поведения {#reproduce-the-behaviour}
+
+Приведённые ниже команды создают таблицу со 102 столбцами, партиционированную по дням, и вставляют 5000 строк, распределённых по 10 партициям. Настройка `min_bytes_for_wide_part = 0` делает каждую часть `Wide` независимо от её размера. Командная оболочка разворачивает `$(seq ...)` в список из 100 столбцов.
+
+```bash
+clickhouse-client --query "
+    CREATE TABLE metrics (day Date, id UInt64, $(seq -f 'm%g Float64' -s ', ' 1 100))
+    ENGINE = MergeTree
+    PARTITION BY day
+    ORDER BY id
+    SETTINGS min_bytes_for_wide_part = 0"
+
+clickhouse-client --query "
+    INSERT INTO metrics
+    SELECT toDate('2026-01-01') + number % 10, number, $(seq -f 'number + %g' -s ', ' 1 100)
+    FROM numbers(5000)"
+```
+
+[`system.query_log`](/ru/reference/system-tables/query_log) показывает, во что обошлась вставка:
+
+```sql
+SYSTEM FLUSH LOGS;
+
+SELECT
+    written_rows,
+    formatReadableSize(written_bytes) AS written,
+    formatReadableSize(memory_usage) AS memory,
+    ProfileEvents['InsertedWideParts'] AS wide_parts,
+    ProfileEvents['InsertedCompactParts'] AS compact_parts
+FROM system.query_log
+WHERE event_date >= today() - 1
+    AND type = 'QueryFinish'
+    AND query_kind = 'Insert'
+    AND has(tables, 'default.metrics')
+ORDER BY event_time_microseconds;
+```
+
+```text
+   ┌─written_rows─┬─written──┬─memory─────┬─wide_parts─┬─compact_parts─┐
+1. │         5000 │ 3.86 MiB │ 448.88 MiB │         10 │             0 │
+   └──────────────┴──────────┴────────────┴────────────┴───────────────┘
+```
+
+При вставке было записано менее 4 МиБ данных и использовано около 450 МиБ памяти. Значения потребления памяти в этой статье могут отличаться на несколько МиБ от запуска к запуску.
+
+## На что расходуется память {#where-the-memory-goes}
+
+* **Два буфера на поток.** Часть формата `Wide` хранит каждый столбец в отдельных файлах. Для каждого из них пишущий компонент выделяет файловый буфер и буфер сжатия размером [`max_compress_block_size`](/ru/reference/settings/session-settings/max#max_compress_block_size) байт каждый (по умолчанию 1 МиБ). Поэтому часть со 102 простыми столбцами резервирует чуть более 200 МиБ.
+* **Несколько потоков на столбец.** Столбец типа `Nullable`, `Array`, `LowCardinality` или `String` записывается в виде двух потоков, а `Map(String, Float64)` — в виде четырёх. В тесте, где записывалась одна часть с 50 столбцами одного типа, столбцы `Float64` заняли 110 МиБ, столбцы `Nullable(Float64)` или `String` — 213 МиБ, а столбцы `Map(String, Float64)` — 421 МиБ.
+* **Одна часть на партицию.** ClickHouse разбивает вставляемый блок по ключу партиционирования и записывает отдельную часть для каждой партиции. Предыдущая часть завершается только после записи следующей, поэтому одновременно открыты две части — отсюда и указанные выше 449 МиБ. На локальных дисках потребление памяти с ростом числа партиций дальше не увеличивается.
+* **Больше открытых частей в объектном хранилище.** На дисках с поддержкой параллельной записи (S3, Azure Blob Storage) ClickHouse откладывает завершение частей, чтобы загружать их файлы параллельно. Части остаются открытыми, пока суммарное число их потоков не достигнет [`max_insert_delayed_streams_for_parallel_write`](/ru/reference/settings/session-settings/max-insert#max_insert_delayed_streams_for_parallel_write) (по умолчанию 100 на таких дисках); это существенно для таблиц, у которых столбцов меньше этого значения. Настройка действует и на локальном диске, если задать её явно: при значении `100000` вставка в 6 партиций этой таблицы держала открытыми все шесть частей и потребовала 1.26 ГиБ.
+* **Потоки вставки.** Каждый параллельный поток вставки записывает собственные части. `INSERT ... SELECT` 400000 строк в две партиции этой таблицы потребовал 484 МиБ при `max_insert_threads = 1` и 958 МиБ при двух потоках вставки.
+
+Количество строк роли не играет: вставка 10 строк в те же 10 партиций потребовала 436 МиБ.
+
+## Как найти такие вставки {#how-to-find-such-inserts}
+
+Найдите запросы `INSERT` с высоким использованием памяти, создавшие части типа `Wide`:
+
+```sql
+SELECT
+    event_time,
+    query_id,
+    written_rows,
+    formatReadableSize(memory_usage) AS memory,
+    ProfileEvents['InsertedWideParts'] AS wide_parts,
+    ProfileEvents['InsertedCompactParts'] AS compact_parts
+FROM system.query_log
+WHERE event_date >= today() - 1
+    AND type = 'QueryFinish'
+    AND query_kind = 'Insert'
+    AND memory_usage > 100000000
+ORDER BY memory_usage DESC
+LIMIT 10;
+```
+
+Затем проверьте, сколько столбцов в таблице, а также сколько частей и партиций создают вставки, — по таблице [`system.part_log`](/ru/reference/system-tables/part_log):
+
+```sql
+SELECT count() AS columns
+FROM system.columns
+WHERE database = 'default' AND table = 'metrics';
+```
+
+```text
+   ┌─columns─┐
+1. │     102 │
+   └─────────┘
+```
+
+```sql
+SELECT
+    part_type,
+    count() AS parts,
+    uniqExact(partition_id) AS partitions,
+    sum(rows) AS rows
+FROM system.part_log
+WHERE event_date >= today() - 1
+    AND event_type = 'NewPart'
+    AND database = 'default'
+    AND table = 'metrics'
+GROUP BY part_type;
+```
+
+```text
+   ┌─part_type─┬─parts─┬─partitions─┬─rows─┐
+1. │ Wide      │    10 │         10 │ 5000 │
+   └───────────┴───────┴────────────┴──────┘
+```
+
+## Как сократить потребление памяти {#how-to-reduce-the-memory}
+
+**Используйте адаптивные буферы записи.** При использовании адаптивных буферов поток начинает работу с буфера размером [`adaptive_write_buffer_initial_size`](/ru/reference/settings/merge-tree-settings/other#adaptive_write_buffer_initial_size) байт (по умолчанию 16 КиБ), который увеличивается по мере поступления данных. Они применяются, если у части данных не менее [`min_columns_to_activate_adaptive_write_buffer`](/ru/reference/settings/merge-tree-settings/min#min_columns_to_activate_adaptive_write_buffer) потоков (по умолчанию 500; настройка доступна начиная с версии 26.1). Понизьте этот порог для таблицы:
+
+```sql
+ALTER TABLE metrics MODIFY SETTING min_columns_to_activate_adaptive_write_buffer = 50;
+```
+
+Та же вставка теперь использует около 38 МиБ и по-прежнему записывает 10 частей `Wide`. Начиная с версии 26.11 адаптивные буферы также включаются автоматически, если буферы одной части заняли бы не менее 1/32 ограничения памяти сервера ([`max_memory_ratio_to_activate_adaptive_write_buffer`](/ru/reference/settings/merge-tree-settings/max#max_memory_ratio_to_activate_adaptive_write_buffer)).
+
+**Оставьте небольшие части в формате `Compact`.** Часть `Compact` хранит все столбцы в одном файле, поэтому при её записи не резервируются большие буферы для каждого столбца. При значении [`min_bytes_for_wide_part`](/ru/reference/settings/merge-tree-settings/min-bytes#min_bytes_for_wide_part) по умолчанию (10 МиБ) новая часть создаётся в формате `Compact`, если размер её несжатых данных ниже этого порога. Если эта настройка переопределена для таблицы, как в таблице из примера, удалите переопределение:
+
+```sql
+ALTER TABLE metrics RESET SETTING min_bytes_for_wide_part;
+```
+
+В этом случае та же вставка записывает 10 частей `Compact` и расходует около 30 МиБ. При более крупных вставках значение по умолчанию не помогает: 40000 строк (31 МиБ) в двух партициях таблицы с настройками по умолчанию были записаны как две части `Wide`, и на это ушло 512 МиБ. Компромиссы между форматами описаны в статье [Понимание типов частей и форматов хранения](/ru/resources/support-center/knowledge-base/data-management/understanding-part-types-and-storage-formats).
+
+**Вставляйте данные в меньшее число партиций за раз.** Вставка тех же строк в одну партицию таблицы из примера потребовала 225 МиБ — вдвое меньше. Группируйте строки по ключу партиционирования на стороне клиента или выберите более крупный ключ партиционирования. Запись во множество партиций также создаёт много небольших частей; настройка [`max_partitions_per_insert_block`](/ru/reference/settings/session-settings/max-partitions#max_partitions_per_insert_block) (по умолчанию 100) отклоняет вставки, затрагивающие больше партиций, с ошибкой `TOO_MANY_PARTS`.
+
+**Ограничьте параллелизм записи.** Для вставок в очень широкие таблицы установите [`max_insert_threads`](/ru/reference/settings/session-settings/max-insert#max_insert_threads) в значение `1`. В объектном хранилище `max_insert_delayed_streams_for_parallel_write` ограничивает число одновременно открытых потоков: более низкое значение позволяет сэкономить память ценой снижения параллелизма загрузки.
+
+О памяти, которую занимают сами строки при `INSERT ... SELECT`, см. [Как уменьшить использование памяти `INSERT INTO ... SELECT`](/ru/resources/support-center/knowledge-base/troubleshooting/memory-limit-exceeded-insert-select).

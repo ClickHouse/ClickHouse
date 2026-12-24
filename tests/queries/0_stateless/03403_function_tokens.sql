@@ -1,3 +1,6 @@
+-- Disable force_primary_key_reverse_order: tests tokens function, creates MergeTree with order-dependent output
+SET force_primary_key_reverse_order = 0;
+
 SELECT 'Constants: tokens should be constant';
 SELECT 'Negative tests';
 -- Must accept one to three arguments
@@ -28,6 +31,8 @@ SELECT tokens('a', 'splitByString', toFixedString('c', 1)); -- { serverError ILL
 SELECT tokens('a', 'splitByString', materialize(['c'])); -- { serverError ILLEGAL_COLUMN }
 SELECT tokens('a', 'splitByString', [1, 2]); -- { serverError BAD_ARGUMENTS }
 SELECT tokens('  a  bc d', 'splitByString', []); -- { serverError BAD_ARGUMENTS }
+SELECT tokens('  a  bc d', 'splitByString', ['']); -- { serverError BAD_ARGUMENTS }
+SELECT tokens('  a  bc d', 'splitByString', [' ', '']); -- { serverError BAD_ARGUMENTS }
 
 
 SELECT 'Default tokenizer';
@@ -123,11 +128,15 @@ SELECT tokens('abc def cba', 'sparseGrams') AS tokenized;
 SELECT tokens('abc def cba', 'sparseGrams', 4, 10) AS tokenized;
 SELECT tokens('abc def cba', 'sparseGrams', 4, 10, 6) AS tokenized;
 
-SELECT 'unicodeWord tokenizer';
+SELECT arrayAll(t -> length(t) >= 5, tokens('hello world', 'sparseGrams', 5, 5));
+SELECT arrayAll(t -> length(t) <= 5, tokens('hello world', 'sparseGrams', 5, 5));
+SELECT tokens('abcde', 'sparseGrams', 5, 5) AS tokenized;
 
-SELECT tokens('', 'unicodeWord') AS tokenized, toTypeName(tokenized), isConstant(tokenized);
-SELECT tokens('hello world', 'unicodeWord') AS tokenized, toTypeName(tokenized), isConstant(tokenized);
-SELECT tokens('hello_world', 'unicodeWord') AS tokenized, toTypeName(tokenized), isConstant(tokenized);
-SELECT tokens('你好世界', 'unicodeWord') AS tokenized, toTypeName(tokenized), isConstant(tokenized);
-SELECT tokens('错误503', 'unicodeWord') AS tokenized, toTypeName(tokenized), isConstant(tokenized);
-SELECT tokens('hello，world', 'unicodeWord') AS tokenized, toTypeName(tokenized), isConstant(tokenized);
+SELECT 'asciiCJK tokenizer';
+
+SELECT tokens('', 'asciiCJK') AS tokenized, toTypeName(tokenized), isConstant(tokenized);
+SELECT tokens('hello world', 'asciiCJK') AS tokenized, toTypeName(tokenized), isConstant(tokenized);
+SELECT tokens('hello_world', 'asciiCJK') AS tokenized, toTypeName(tokenized), isConstant(tokenized);
+SELECT tokens('你好世界', 'asciiCJK') AS tokenized, toTypeName(tokenized), isConstant(tokenized);
+SELECT tokens('错误503', 'asciiCJK') AS tokenized, toTypeName(tokenized), isConstant(tokenized);
+SELECT tokens('hello，world', 'asciiCJK') AS tokenized, toTypeName(tokenized), isConstant(tokenized);

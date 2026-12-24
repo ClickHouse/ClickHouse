@@ -1,8 +1,7 @@
 #pragma once
 
-#include <map>
-#include <vector>
 #include <base/types.h>
+#include <Interpreters/CancellationBudget.h>
 
 
 namespace DB
@@ -11,14 +10,6 @@ namespace DB
 size_t geohashEncode(Float64 longitude, Float64 latitude, uint8_t precision, char * out);
 
 void geohashDecode(const char * encoded_string, size_t encoded_len, Float64 * longitude, Float64 * latitude);
-
-std::vector<std::pair<Float64, Float64>> geohashCoverBox(
-    Float64 longitude_min,
-    Float64 latitude_min,
-    Float64 longitude_max,
-    Float64 latitude_max,
-    uint8_t precision,
-    UInt32 max_items = 0);
 
 struct GeohashesInBoxPreparedArgs
 {
@@ -43,6 +34,9 @@ GeohashesInBoxPreparedArgs geohashesInBoxPrepare(
     Float64 latitude_max,
     uint8_t precision);
 
-UInt64 geohashesInBox(const GeohashesInBoxPreparedArgs & args, char * out);
+/// Writes the geohashes covering the prepared box to `out`, charging `budget` for every one of them so that
+/// the expansion of a single box can observe a timeout or `KILL QUERY` while it runs. A box holding no
+/// geohashes is charged once, so the cost of a row is counted whether or not it produces anything.
+UInt64 geohashesInBox(const GeohashesInBoxPreparedArgs & args, char * out, CancellationBudget & budget);
 
 }

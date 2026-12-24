@@ -12,7 +12,10 @@ DICTIONARY_FILES = [
 
 cluster = ClickHouseCluster(__file__)
 instance = cluster.add_instance(
-    "instance", dictionaries=DICTIONARY_FILES, stay_alive=True
+    "instance",
+    main_configs=["configs/no_async_load_databases.xml"],
+    dictionaries=DICTIONARY_FILES,
+    stay_alive=True,
 )
 
 
@@ -96,7 +99,17 @@ def test_get_data(started_cluster):
     )
     assert query("SELECT dictGetString('dep_x', 'a', toUInt64(3))") == "fire\n"
     assert query("SELECT dictGetString('dep_y', 'a', toUInt64(3))") == "fire\n"
-    assert query("SELECT dictGetString('dep_z', 'a', toUInt64(3))") == "fire\n"
+    # dep_z has invalidate_query = `intDiv(count(), 4) from dict.dep_y`. With 4 rows, intDiv(4,4)=1 ≠ 0,
+    # so dep_z must reload. Wait for it to pick up key 3 before proceeding, so its cached invalidation
+    # result is 1. Without this wait, dep_z might not have fired its lifetime check yet (still cached 0
+    # from when dep_y had 3 rows), causing the second INSERT to trigger an unexpected reload.
+    assert_eq_with_retry(
+        instance,
+        "SELECT dictGetString('dep_z', 'a', toUInt64(3))",
+        "fire",
+        sleep_time=2,
+        retry_count=10,
+    )
 
     # dep_z (and hence dep_x) are updated only when there `intDiv(count(), 4)` is changed, now `count()==4`,
     # so dep_x and dep_z are not going to be updated after the following INSERT.
@@ -170,3 +183,93 @@ def test_xml_dict_same_name(started_cluster):
     instance.restart_clickhouse()
     assert "node" in instance.query("show tables from default")
     instance.query("drop table default.node")
+
+
+@pytest.mark.parametrize("database", ["default", "system"])
+def test_projection_with_xml_dict(started_cluster, database):
+    # The dictionaries from the configuration files have to be known when the tables are attached at startup,
+    # otherwise the projection cannot be analyzed and is skipped. The `system` database is loaded before the others.
+    table = f"{database}.prj"
+    instance.query(f"DROP TABLE IF EXISTS {table}")
+    instance.query(
+        f"CREATE TABLE {table} (x UInt64, "
+        "PROJECTION p (SELECT x, dictGet('node', 'name', x % 2) AS v GROUP BY x, v)) "
+        "ENGINE = MergeTree ORDER BY x"
+    )
+    instance.query(f"INSERT INTO {table} SELECT number FROM numbers(10)")
+    instance.restart_clickhouse()
+    assert (
+        instance.query(
+            f"SELECT name FROM system.projections WHERE database = '{database}' AND table = 'prj'"
+        )
+        == "p\n"
+    )
+    instance.query(f"ALTER TABLE {table} ADD COLUMN y UInt64")
+    assert instance.query(f"SELECT count() FROM {table}") == "10\n"
+    instance.query(f"DROP TABLE {table}")
+
+
+def test_dependency_on_removed_dictionary(started_cluster):
+    # `DROP` and `DETACH ... PERMANENTLY` finish when a dependent is registered concurrently, after the object
+    # has been shut down (see `04648_detach_post_shutdown_dependency_recheck`), so the dependent is left with
+    # a dependency on an object that is gone. The dependency is rebuilt from the metadata of the dependent on
+    # every startup, so the state persists, and the server must start with it. The instance loads the tables
+    # synchronously, where a table that fails to load stops the startup.
+    #
+    # The state is produced by disabling the dependency checks instead of winning the race: it is the same.
+    query = instance.query
+    database = "removed_dependency"
+    query(f"DROP DATABASE IF EXISTS {database} SYNC")
+    query(f"CREATE DATABASE {database}")
+    query(
+        f"CREATE TABLE {database}.src (id UInt64, val String) ENGINE = MergeTree ORDER BY id"
+    )
+
+    def create_dictionary():
+        query(
+            f"CREATE DICTIONARY {database}.dict (id UInt64, val String) PRIMARY KEY id "
+            f"SOURCE(CLICKHOUSE(TABLE 'src' DB '{database}')) LAYOUT(FLAT()) LIFETIME(0)"
+        )
+
+    create_dictionary()
+    query(
+        f"CREATE TABLE {database}.dep (id UInt64, v String DEFAULT dictGetString('{database}.dict', 'val', id)) "
+        "ENGINE = MergeTree ORDER BY id"
+    )
+    # A table without dependencies in the same database: its loading must not be affected.
+    query(f"CREATE TABLE {database}.other (id UInt64) ENGINE = MergeTree ORDER BY id")
+    query(f"INSERT INTO {database}.other VALUES (7)")
+
+    query(
+        f"DROP DICTIONARY {database}.dict",
+        settings={
+            "check_table_dependencies": 0,
+            "check_referential_table_dependencies": 0,
+        },
+    )
+
+    instance.restart_clickhouse()
+
+    assert query(f"SELECT count() FROM {database}.other") == "1\n"
+
+    # The dependent is attached and readable; only the default that cannot be resolved fails.
+    assert query(f"SELECT count() FROM {database}.dep") == "0\n"
+    assert "dict" in instance.query_and_get_error(
+        f"INSERT INTO {database}.dep (id) VALUES (1)"
+    )
+
+    # The loader reported the dependency that cannot be resolved.
+    assert instance.contains_in_log(
+        f"depend on {database}.dict, but seems like that does not exist"
+    )
+
+    # The dependency was rebuilt from the metadata of `dep`: a dictionary created under the same name
+    # is protected again, until the dependent is dropped.
+    create_dictionary()
+    assert "HAVE_DEPENDENT_OBJECTS" in instance.query_and_get_error(
+        f"DROP DICTIONARY {database}.dict"
+    )
+    query(f"DROP TABLE {database}.dep")
+    query(f"DROP DICTIONARY {database}.dict")
+
+    query(f"DROP DATABASE {database} SYNC")

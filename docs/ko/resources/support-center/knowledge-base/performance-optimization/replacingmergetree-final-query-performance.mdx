@@ -1,0 +1,140 @@
+---
+title: 'ReplacingMergeTree에서 FINAL 쿼리를 빠르게 유지하는 방법'
+sidebarTitle: 'ReplacingMergeTree에서 FINAL 쿼리 빠르게 실행하기'
+slug: /resources/support-center/knowledge-base/performance-optimization/replacingmergetree-final-query-performance
+description: 'ReplacingMergeTree에서 SELECT ... FINAL이 읽는 데이터 양을 줄이는 방법을 설명합니다. 정렬 키의 선행 컬럼으로 필터링하고, 파티션 키를 정렬 키에 포함하며, 관련 설정을 알아 두십시오.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Performance and Optimizations', 'Best Practices', 'Core Data Concepts']
+keywords: ['FINAL', 'ReplacingMergeTree', 'deduplication', 'partition pruning', 'sorting key', 'do_not_merge_across_partitions_select_final', 'max_final_threads']
+---
+
+`ReplacingMergeTree` 테이블의 백그라운드 머지는 오래된 행 버전을 언젠가는 제거하지만, 어느 시점에서든 테이블에는 같은 행의 여러 버전이 남아 있을 수 있습니다. `SELECT ... FINAL`은 쿼리 시점에 중복 제거된 결과를 반환합니다. 그 비용은 읽고 머지해야 하는 행 수에 따라 달라지므로, 성능을 유지하려면 중복 제거가 시작되기 전에 쿼리가 데이터를 건너뛸 수 있도록 해야 합니다. 즉, 정렬 키의 선행 컬럼으로 필터링하고 파티션 키(partition key)를 정렬 키에 포함하십시오.
+
+## 예시 테이블 {#example-table}
+
+```sql
+CREATE TABLE orders
+(
+    customer_id UInt32,
+    created_at DateTime,
+    order_id UInt64,
+    status LowCardinality(String),
+    amount Decimal(18, 2),
+    updated_at DateTime
+)
+ENGINE = ReplacingMergeTree(updated_at)
+PARTITION BY toYYYYMM(created_at)
+ORDER BY (customer_id, created_at, order_id);
+
+-- Keep the parts as inserted, so that the numbers below are reproducible.
+SYSTEM STOP MERGES orders;
+
+-- 1,000,000 orders of 10,000 customers, spread over six months.
+INSERT INTO orders
+SELECT
+    number % 10000,
+    toDateTime('2026-01-01 00:00:00') + INTERVAL (number % 180) DAY,
+    number,
+    'new',
+    number % 500,
+    toDateTime('2026-07-01 00:00:00')
+FROM numbers(1000000);
+
+-- A newer version of every tenth order.
+INSERT INTO orders
+SELECT
+    number % 10000,
+    toDateTime('2026-01-01 00:00:00') + INTERVAL (number % 180) DAY,
+    number,
+    'shipped',
+    number % 500,
+    toDateTime('2026-07-02 00:00:00')
+FROM numbers(1000000)
+WHERE number % 10 = 0;
+```
+
+이제 테이블에는 12개의 파트(월별 2개)에 걸쳐 1,100,000개의 행(rows)이 저장되어 있으며, `SELECT count() FROM orders FINAL`은 1,000,000을 반환합니다.
+
+## 선행 정렬 키 컬럼으로 필터링하기 {#filter-on-the-leading-sorting-key-columns}
+
+`FINAL`은 프라이머리 인덱스가 선택한 범위에 대해서만 중복 제거를 수행하면 됩니다. `EXPLAIN ESTIMATE`를 사용하면 쿼리가 읽는 데이터의 양을 확인할 수 있습니다. 정렬 키에 포함되지 않은 컬럼으로 필터링하면 테이블 전체를 읽게 됩니다.
+
+```sql
+EXPLAIN ESTIMATE
+SELECT sum(amount) FROM orders FINAL WHERE status = 'shipped';
+```
+
+```text
+   ┌─database─┬─table──┬─parts─┬────rows─┬─marks─┐
+1. │ default  │ orders │    12 │ 1100000 │   134 │
+   └──────────┴────────┴───────┴─────────┴───────┘
+```
+
+정렬 키의 첫 번째 컬럼에 필터(filter)를 적용하면 파트당 그래뉼(granule)을 하나씩만 읽습니다:
+
+```sql
+EXPLAIN ESTIMATE
+SELECT sum(amount) FROM orders FINAL WHERE customer_id = 42;
+```
+
+```text
+   ┌─database─┬─table──┬─parts─┬───rows─┬─marks─┐
+1. │ default  │ orders │    12 │ 104142 │    12 │
+   └──────────┴────────┴───────┴────────┴───────┘
+```
+
+정렬 키는 `FINAL` 쿼리에서 필터링에 사용하는 컬럼으로 시작하고, 그 뒤에 행을 식별하는 컬럼이 오도록 구성하십시오.
+
+## 파티션 키를 정렬 키 안에 포함하기 {#keep-the-partition-key-inside-the-sorting-key}
+
+예시에서 파티션 키(partition key) `toYYYYMM(created_at)`는 정렬 키의 컬럼만 사용합니다. 따라서 정렬 키가 같은 행(rows)은 항상 같은 파티션에 저장되며, ClickHouse는 이를 두 가지 방식으로 활용합니다.
+
+첫째, `FINAL`을 적용하기 전에 파티션이 프루닝되어 제외됩니다.
+
+```sql
+EXPLAIN ESTIMATE
+SELECT sum(amount) FROM orders FINAL WHERE created_at >= '2026-06-01 00:00:00';
+```
+
+```text
+   ┌─database─┬─table──┬─parts─┬───rows─┬─marks─┐
+1. │ default  │ orders │     2 │ 172205 │    21 │
+   └──────────┴────────┴───────┴────────┴───────┘
+```
+
+각 파티션은 테이블의 모든 파트를 함께 머지하지 않고 파티션별로 따로 중복 제거됩니다. 하나의 병합된 파트로만 구성된 파티션은 중복 제거 작업 없이 읽히므로, 이미 하나의 파트로 머지된 월은 `FINAL`을 사용하지 않을 때와 비용이 같습니다. [`enable_automatic_decision_for_merging_across_partitions_for_final`](/ko/reference/settings/session-settings/enable#enable_automatic_decision_for_merging_across_partitions_for_final)이 활성화되어 있으면(기본값) ClickHouse가 이를 자동으로 결정합니다. 이때 ClickHouse는 전체 정렬 키가 아니라 프라이머리 키를 기준으로 판단합니다. 테이블에 `ORDER BY`보다 짧은 `PRIMARY KEY`가 명시되어 있다면 파티션 키의 컬럼도 `PRIMARY KEY`에 포함되어야 합니다. 예시 테이블에 `PRIMARY KEY customer_id`를 지정하면 파티션 프루닝은 여전히 이루어지지만, 나머지 모든 파티션의 파트가 함께 머지됩니다.
+
+파티션 키가 정렬 키에 없는 컬럼을 사용하면 두 가지 모두 적용되지 않습니다. 이 테이블을 `ORDER BY (customer_id, order_id)`로 복사한 테이블에서는 위 쿼리가 12개 파트 전체와 1,100,000개의 행을 읽습니다. 이런 테이블에서는 한 행의 두 버전이 서로 다른 파티션에 있을 수 있으므로, 버전 26.3부터 `FINAL` 사용 시 파티션 프루닝이 적용되지 않습니다. 한 행의 모든 버전이 항상 같은 파티션에 남아 있다는 것이 확실하다면 다음 설정으로 이 동작을 직접 변경할 수 있습니다.
+
+* [`do_not_merge_across_partitions_select_final = 1`](/ko/reference/settings/session-settings/other#do_not_merge_across_partitions_select_final)은 파티션을 프루닝하고 각 파티션을 개별적으로 중복 제거합니다. 이 설정을 적용하면 복사한 테이블에서 쿼리가 다시 2개의 파트와 172,205개의 행만 읽습니다.
+* [`defer_partition_pruning_after_final = 0`](/ko/reference/settings/session-settings/other#defer_partition_pruning_after_final)은 파티션 프루닝만 다시 활성화합니다.
+
+이 전제가 성립하지 않으면 두 설정 모두 중복된 행이나 오래된 버전을 반환할 수 있습니다. 기존 테이블의 파티션 키는 변경할 수 없으므로, 파티션을 다시 구성하려면 새 테이블을 생성한 후 데이터를 복사하십시오.
+
+<Warning>
+  파티션 컬럼은 한 행의 버전 간에 그 값이 절대 바뀌지 않는 경우에만 정렬 키에 추가하십시오. `ReplacingMergeTree`에서는 정렬 키로 행을 식별합니다. 정렬 키 컬럼 중 하나라도 값이 다른 두 행은 서로 다른 행으로 취급되어 절대 중복 제거되지 않습니다. `PARTITION BY month ORDER BY (id, month)`를 사용하면, 새 버전에서 `month`가 바뀐 주문은 `FINAL` 결과에 월마다 한 번씩, 총 두 번 나타납니다. `ORDER BY id`를 사용하면 쿼리는 최신 버전만 반환합니다.
+</Warning>
+
+## ClickHouse가 이미 자동으로 처리하는 부분 {#what-clickhouse-already-does-for-you}
+
+업그레이드는 가장 비용이 적게 드는 최적화인 경우가 많습니다. [`compatibility`](/ko/reference/settings/session-settings/compatibility#compatibility) 설정으로 이전 버전을 고정하지 않았다면, 다음 변경 사항은 별도의 조치 없이 적용됩니다.
+
+| 버전    | 변경 사항                                                                                                                           |
+| ----- | ------------------------------------------------------------------------------------------------------------------------------- |
+| 23.12 | 정렬 키 기준으로 다른 파트와 겹치지 않는 파트 범위는 `FINAL`의 머지 단계 없이 읽습니다. 중복이 적으면 `FINAL` 쿼리의 비용은 `FINAL`이 없는 쿼리와 거의 같습니다.                         |
+| 25.6  | `FINAL`과 함께 데이터 스키핑 인덱스를 사용합니다(`use_skip_indexes_if_final`, `use_skip_indexes_if_final_exact_mode`).                            |
+| 25.10 | `is_deleted` 컬럼이 있는 테이블에서도 단일 파트 파티션과 겹치지 않는 파트 범위는 `FINAL`의 머지 단계를 건너뜁니다.                                                      |
+| 26.9  | `ORDER BY key DESC LIMIT n`처럼 정렬 키의 역순으로 정렬하는 `FINAL` 쿼리는 데이터를 따로 정렬하지 않고 해당 순서대로 읽습니다(`optimize_read_in_reverse_order_final`). |
+| 26.10 | `FINAL` 사용 시 정렬 키 컬럼에 대한 조건을 `PREWHERE`로 이동합니다(`optimize_move_to_prewhere_if_final`).                                           |
+
+이 밖에도 알아 두면 좋은 설정이 두 가지 있습니다.
+
+* [`max_final_threads`](/ko/reference/settings/session-settings/max#max_final_threads)는 `FINAL` 쿼리에서 데이터를 읽는 스레드 수를 제한합니다. 기본값은 CPU 코어 수이므로, 설정 프로파일(Settings Profile)에서 이 값을 낮추고 있지 않은지 확인하십시오.
+* [`query_plan_optimize_lazy_final`](/ko/reference/settings/session-settings/query-plan#query_plan_optimize_lazy_final)(26.4에서 추가, 기본값은 비활성화)은 `WHERE` 조건과 일치하는 행이 적은 쿼리에 유용합니다. ClickHouse는 먼저 조건과 일치하는 행의 프라이머리 키를 수집하고, 이를 사용해 `FINAL`이 처리해야 할 범위를 좁힌 다음, 남은 행에 대해서만 나머지 컬럼을 읽습니다. 조건의 선택도가 충분히 높지 않으면 일반 `FINAL`로 폴백합니다.
+
+## 관련 페이지 {#related-pages}
+
+* [`ReplacingMergeTree` 가이드](/ko/concepts/features/operations/update/replacing-merge-tree)
+* [`FINAL` 수정자](/ko/reference/statements/select/from#final-modifier)
+* [`OPTIMIZE FINAL`과 `FINAL`의 차이점은 무엇입니까?](/ko/resources/support-center/knowledge-base/performance-optimization/optimize-final-vs-final)
