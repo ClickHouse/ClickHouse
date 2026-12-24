@@ -8,3 +8,11 @@ UInt8	[1]
 0
 1
 1
+UInt8 and UInt16	1
+UInt8 and Int32	0
+Float32 and Float64	1
+Float32 -0. and Float64 0.	0
+3
+3
+-inf
+inf

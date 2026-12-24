@@ -27,18 +27,21 @@ static bool containsAggregateStateColumn(const IColumn & column)
     return found;
 }
 
-/// Not `Field` equality: it is true for `0.` and `-0.`, and for the values of other types in `Dynamic`, so one constant
-/// would replace the values of the other branches. The types must also be the same: the constant of the result is the constant
-/// of one branch, and `ActionsDAG::makeConvertingActions` checks it against the constant of each branch as `Field`, which is
-/// other for `toUInt8(1)` and `toInt32(1)`. Aggregate states are never kept constant, as before: the `Field` comparison of the
-/// check throws when the aggregate function names differ, and they can differ between `UNION` branches with the same state
-/// representation (e.g. `quantileState` and `quantilesState(0.9)`).
+/// `Field` equality alone is true for `0.` and `-0.`, and for the values of other types in `Dynamic`, so one constant would
+/// replace the values of the other branches: `isSameValue` is exact. The `Field` values must also be equal: the constant of the
+/// result is the constant of one branch converted to the common type, and `ActionsDAG::makeConvertingActions` checks it against
+/// the constant of each branch as `Field`. The `Field` values are equal for `toUInt8(3)` and `toUInt16(3)`, which keep the
+/// constant, and other for `toUInt8(1)` and `toInt32(1)` (`UInt64` and `Int64`), which do not. Aggregate states are never kept
+/// constant, as before: the `Field` comparison throws when the aggregate function names differ, and they can differ between
+/// `UNION` branches with the same state representation (e.g. `quantileState` and `quantilesState(0.9)`).
 static bool sameConstants(const ColumnWithTypeAndName & a, const ColumnWithTypeAndName & b)
 {
-    if (containsAggregateStateColumn(assert_cast<const ColumnConst &>(*a.column).getDataColumn()))
+    const auto & a_const = assert_cast<const ColumnConst &>(*a.column);
+    if (containsAggregateStateColumn(a_const.getDataColumn()))
         return false;
 
-    return isSameType(*a.type, *b.type) && isSameValue(*a.column, *a.type, 0, *b.column, *b.type, 0);
+    return isSameValue(*a.column, *a.type, 0, *b.column, *b.type, 0)
+        && a_const.getField() == assert_cast<const ColumnConst &>(*b.column).getField();
 }
 
 ColumnsWithTypeAndName reconcileConstness(
