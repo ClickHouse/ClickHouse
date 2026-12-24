@@ -971,23 +971,13 @@ bool insertCell(
         return inserted;
     }
 
-    if (const auto * nullable_type = typeid_cast<const DataTypeNullable *>(type.get()))
-    {
-        auto & nullable_column = assert_cast<ColumnNullable &>(column);
-        if (cell.isNull())
-        {
-            nullable_column.insertDefault();
-            return true;
-        }
-        const auto & nested_type = nullable_type->getNestedType();
-        insertNotNullCell(
-            nullable_column.getNestedColumn(), nested_type, nested_type->getDefaultSerialization(), cell, date1904, format_settings);
-        nullable_column.getNullMapData().push_back(false);
-        return true;
-    }
-
     if (cell.isNull())
     {
+        if (canContainNull(*type))
+        {
+            column.insertDefault();
+            return true;
+        }
         if (!format_settings.null_as_default)
             throw Exception(
                 ErrorCodes::INCORRECT_DATA,
@@ -996,6 +986,16 @@ bool insertCell(
                 type->getName());
         column.insertDefault();
         return false;
+    }
+
+    if (const auto * nullable_type = typeid_cast<const DataTypeNullable *>(type.get()))
+    {
+        auto & nullable_column = assert_cast<ColumnNullable &>(column);
+        const auto & nested_type = nullable_type->getNestedType();
+        insertNotNullCell(
+            nullable_column.getNestedColumn(), nested_type, nested_type->getDefaultSerialization(), cell, date1904, format_settings);
+        nullable_column.getNullMapData().push_back(false);
+        return true;
     }
 
     insertNotNullCell(column, type, serialization, cell, date1904, format_settings);

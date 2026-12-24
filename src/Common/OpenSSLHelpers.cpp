@@ -234,7 +234,7 @@ std::vector<uint8_t, NoDumpAllocator<uint8_t>> pbkdf2SHA256(std::string_view pas
     return derived_key;
 }
 
-std::string generateCSR(const std::vector<std::string> domain_names, EVP_PKEY * key)
+std::string generateCSR(const std::vector<std::string> & domain_names, EVP_PKEY * key)
 {
     if (domain_names.empty())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "No domain names provided");
@@ -322,15 +322,23 @@ std::string generateCSR(const std::vector<std::string> domain_names, EVP_PKEY * 
 
 String getOpenSSLErrors()
 {
+    /// Not `ERR_print_errors_cb`: it starts each line with the thread id, which is the address of the thread.
     String res;
-    ERR_print_errors_cb([](const char * str, size_t len, void * ctx)
+    const char * data = nullptr;
+    int flags = 0;
+    while (auto code = ERR_get_error_all(nullptr, nullptr, nullptr, &data, &flags))
     {
-        String & out = *reinterpret_cast<String*>(ctx);
-        if (!out.empty())
-            out += ", ";
-        out.append(str, len);
-        return 1;
-    }, &res);
+        char buf[256];
+        ERR_error_string_n(code, buf, sizeof(buf));
+        if (!res.empty())
+            res += ", ";
+        res += buf;
+        if ((flags & ERR_TXT_STRING) && data && *data)
+        {
+            res += ':';
+            res += data;
+        }
+    }
     return res;
 }
 
