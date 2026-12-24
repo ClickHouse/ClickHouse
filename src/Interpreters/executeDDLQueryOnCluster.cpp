@@ -15,6 +15,7 @@
 #include <Interpreters/StorageID.h>
 #include <Interpreters/executeDDLQueryOnCluster.h>
 #include <Parsers/ASTAlterQuery.h>
+#include <Parsers/ASTBackupQuery.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTHelpers.h>
@@ -104,13 +105,32 @@ static bool isLiteralPartitionValue(const IAST & ast)
     return false;
 }
 
-/// The first partition whose value is not a literal; null if there is none. The partitions of the elements of `BACKUP` and
-/// `RESTORE` are among the children too.
+/// The first partition whose value is not a literal; null if there is none.
 static const ASTPartition * findPartitionWithNonLiteralValue(const IAST & ast)
 {
     if (const auto * partition = ast.as<ASTPartition>())
     {
         return partition->value && !isLiteralPartitionValue(*partition->value) ? partition : nullptr;
+    }
+
+    /// The partitions of the elements of `BACKUP` and `RESTORE` are not among the children.
+    if (const auto * backup_query = ast.as<ASTBackupQuery>())
+    {
+        for (const auto & element : backup_query->elements)
+        {
+            if (!element.partitions)
+            {
+                continue;
+            }
+
+            for (const auto & partition : *element.partitions)
+            {
+                if (const auto * found = findPartitionWithNonLiteralValue(*partition))
+                {
+                    return found;
+                }
+            }
+        }
     }
 
     for (const auto & child : ast.children)
