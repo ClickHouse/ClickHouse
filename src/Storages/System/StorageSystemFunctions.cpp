@@ -177,26 +177,26 @@ ColumnsDescription StorageSystemFunctions::getColumnsDescription()
 {
     return ColumnsDescription
     {
-        {"name", std::make_shared<DataTypeString>(), "The name of the function."},
-        {"is_aggregate", std::make_shared<DataTypeUInt8>(), "Whether the function is an aggregate function."},
-        {"is_window", std::make_shared<DataTypeUInt8>(), "Whether the function is a window function that can only be used with an `OVER` clause."},
-        {"case_insensitive", std::make_shared<DataTypeUInt8>(), "Whether the function name can be used case-insensitively."},
-        {"alias_to", std::make_shared<DataTypeString>(), "The original function name, if the function name is an alias."},
-        {"create_query", std::make_shared<DataTypeString>(), "Obsolete."},
-        {"origin", std::make_shared<DataTypeEnum8>(getOriginEnumsValues()), "Obsolete."},
-        {"description", std::make_shared<DataTypeString>(), "A high-level description what the function does."},
-        {"syntax", std::make_shared<DataTypeString>(), "Signature of the function."},
-        {"arguments", std::make_shared<DataTypeString>(), "The function arguments."},
-        {"parameters", std::make_shared<DataTypeString>(), "The function parameters (only for aggregate function)."},
-        {"returned_value", std::make_shared<DataTypeString>(), "What does the function return."},
-        {"examples", std::make_shared<DataTypeString>(), "Usage example."},
-        {"introduced_in", std::make_shared<DataTypeString>(), "ClickHouse version in which the function was first introduced."},
-        {"categories", std::make_shared<DataTypeString>(), "The category of the function."},
-        {"deterministic", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt8>()),
+        {"name", make_intrusive<DataTypeString>(), "The name of the function."},
+        {"is_aggregate", make_intrusive<DataTypeUInt8>(), "Whether the function is an aggregate function."},
+        {"is_window", make_intrusive<DataTypeUInt8>(), "Whether the function is a window function that can only be used with an `OVER` clause."},
+        {"case_insensitive", make_intrusive<DataTypeUInt8>(), "Whether the function name can be used case-insensitively."},
+        {"alias_to", make_intrusive<DataTypeString>(), "The original function name, if the function name is an alias."},
+        {"create_query", make_intrusive<DataTypeString>(), "Obsolete."},
+        {"origin", make_intrusive<DataTypeEnum8>(getOriginEnumsValues()), "Obsolete."},
+        {"description", make_intrusive<DataTypeString>(), "A high-level description what the function does."},
+        {"syntax", make_intrusive<DataTypeString>(), "Signature of the function."},
+        {"arguments", make_intrusive<DataTypeString>(), "The function arguments."},
+        {"parameters", make_intrusive<DataTypeString>(), "The function parameters (only for aggregate function)."},
+        {"returned_value", make_intrusive<DataTypeString>(), "What does the function return."},
+        {"examples", make_intrusive<DataTypeString>(), "Usage example."},
+        {"introduced_in", make_intrusive<DataTypeString>(), "ClickHouse version in which the function was first introduced."},
+        {"categories", make_intrusive<DataTypeString>(), "The category of the function."},
+        {"deterministic", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt8>()),
             "Whether the function returns the same result for the same arguments. NULL when unknown (e.g. aggregate or user-defined functions)."},
-        {"higher_order", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt8>()),
+        {"higher_order", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt8>()),
             "Whether the function is higher-order — i.e. accepts at least one lambda expression as an argument (e.g. arrayMap, arrayFilter, mapApply). NULL when unknown."},
-        {"signature", std::make_shared<DataTypeString>(), "Declarative signature of the function, when available."}
+        {"signature", make_intrusive<DataTypeString>(), "Declarative signature of the function, when available."}
     };
 }
 
