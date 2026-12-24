@@ -472,6 +472,8 @@ ISerialization::SerializeBinaryBulkSettings getObjectPathDataSerializationSettin
     path_settings.object_shared_data_serialization_version = nested_shared_data_version;
     path_settings.object_shared_data_target_chunk_rows = settings.object_shared_data_target_chunk_rows;
     path_settings.object_typed_shared_data_serialization_version = settings.object_typed_shared_data_serialization_version;
+    path_settings.max_shared_typed_paths_to_store_separately_in_compact_parts
+        = settings.max_shared_typed_paths_to_store_separately_in_compact_parts;
     path_settings.write_statistics = ISerialization::SerializeBinaryBulkSettings::StatisticsMode::NONE;
     path_settings.min_compress_block_size = settings.min_compress_block_size;
     return path_settings;

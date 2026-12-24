@@ -185,6 +185,9 @@ public:
 
     [[nodiscard]] const ColumnDependencies & getColumnDependencies() const;
 
+    /// Columns whose values the commands change, including the `MATERIALIZED` columns recomputed from them.
+    [[nodiscard]] const NameSet & getColumnsChangedByCommands() const { return columns_changed_by_commands; }
+
     /// Latest mutation stage affects all columns in storage
     [[nodiscard]] bool isAffectingAllColumns() const;
 
@@ -286,6 +289,11 @@ private:
 
     ASTPtr getPartitionAndPredicateExpressionForMutationCommand(
         const ASTAlterCommand * alter, const std::optional<NameSet> & resolved_partition_ids) const;
+
+    /// The members of `Nested` table `table` that the source part stores as arrays, in metadata order, minus `excluded`:
+    /// with `share_nested_offsets`, a member the part does not store reads with their sizes.
+    /// TODO: the P5 helper of https://github.com/ClickHouse/ClickHouse/issues/142052 replaces it.
+    [[nodiscard]] Names getStoredNestedMembers(const String & table, const NameSet & excluded) const;
 
     Source source;
     StorageMetadataPtr metadata_snapshot;
@@ -419,6 +427,8 @@ private:
 
     /// Columns, that we need to read for calculation of skip indices, projections or TTL expressions.
     ColumnDependencies dependencies;
+
+    NameSet columns_changed_by_commands;
 };
 
 }
