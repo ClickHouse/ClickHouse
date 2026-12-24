@@ -1098,7 +1098,7 @@ static size_t tryPushDownOverJoinStep(QueryPlan::Node * parent_node, QueryPlan::
                 return;
             const auto & target_type = replaced->type;
             if (!areTypesIdentical(*target_type, *supertype)
-                && !areTypesIdentical(*target_type, *makeNullableOrLowCardinalityNullableSafe(supertype)))
+                && !areTypesIdentical(*target_type, *makeNullableOrLowCardinalityNullableSafe(removeSimpleAggregateFunction(supertype))))
                 return;
 
             if (!canSubstituteJoinKey(*supertype))

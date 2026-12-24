@@ -10,7 +10,7 @@
 
 #include <Core/Defines.h>
 #include <Core/Settings.h>
-#include <Core/ProtocolDefines.h>
+#include <Core/QueryPlanProtocolDefines.h>
 #include <DataTypes/DataTypesBinaryEncoding.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/SetSerialization.h>
@@ -245,7 +245,8 @@ bool QueryPlan::isSerialized() const
     return serialized_plan != nullptr;
 }
 
-QueryPlanAndSets QueryPlan::deserialize(ReadBuffer & in, const ContextPtr & context, size_t max_type_complexity, bool skip_data)
+QueryPlanAndSets QueryPlan::deserialize(
+    ReadBuffer & in, const ContextPtr & context, size_t max_type_complexity, bool skip_data, bool external_data)
 {
     UInt64 version_in_stream = 0;
     readVarUInt(version_in_stream, in);
@@ -257,7 +258,11 @@ QueryPlanAndSets QueryPlan::deserialize(ReadBuffer & in, const ContextPtr & cont
         readVarUInt(format, in);
     checkSupportedFormat(format);
 
-    SerializationFlags flags{.version = version, .format = static_cast<QueryPlanSerializationFormat>(format), .skip_data = skip_data};
+    SerializationFlags flags{
+        .version = version,
+        .format = static_cast<QueryPlanSerializationFormat>(format),
+        .skip_data = skip_data,
+        .header_mismatch_error_code = external_data ? ErrorCodes::INCORRECT_DATA : ErrorCodes::LOGICAL_ERROR};
     return deserialize(in, context, flags, max_type_complexity);
 }
 
@@ -336,7 +341,7 @@ QueryPlanAndSets QueryPlan::deserialize(ReadBuffer & in, const ContextPtr & cont
 
         IQueryPlanStep::Deserialization ctx(
             in, sets_registry, context, input_headers, output_header, settings,
-            flags.version, step_version, max_type_complexity, flags.skip_data);
+            flags.version, step_version, max_type_complexity, flags.skip_data, flags.header_mismatch_error_code);
         auto step = step_registry.createStep(step_name, ctx);
 
         /// The plan tree assumes that a step has exactly one input per child, e.g. optimizations iterate
@@ -349,7 +354,8 @@ QueryPlanAndSets QueryPlan::deserialize(ReadBuffer & in, const ContextPtr & cont
         if (step->hasOutputHeader())
         {
             assertCompatibleHeader(
-                *step->getOutputHeader(), *output_header, fmt::format("deserialization of query plan {} step", step_name));
+                *step->getOutputHeader(), *output_header, fmt::format("deserialization of query plan {} step", step_name),
+                flags.header_mismatch_error_code);
         }
         else if (output_header->columns())
             throw Exception(ErrorCodes::INCORRECT_DATA,
