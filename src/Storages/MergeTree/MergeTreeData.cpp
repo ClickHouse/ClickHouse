@@ -2839,7 +2839,7 @@ void MergeTreeData::checkSimpleAggregateFunctionArraysInNested(
 
     auto find_structures = [&](const ColumnsDescription & description)
     {
-        std::map<String, NamesAndTypes> structures;
+        MapWithMemoryTracking<String, NamesAndTypes> structures;
         for (const auto & column : description.getAllPhysical())
             if (Nested::extractTableName(column.name) != column.name && isArray(column.type))
                 structures[Nested::extractTableName(column.name)].push_back(column);
@@ -2856,7 +2856,7 @@ void MergeTreeData::checkSimpleAggregateFunctionArraysInNested(
     if (structures.empty())
         return;
 
-    std::set<std::pair<String, String>> old_arrays;
+    SetWithMemoryTracking<std::pair<String, String>> old_arrays;
     if (old_columns)
         for (const auto & [_, arrays] : find_structures(*old_columns))
             for (const auto & array : arrays)
