@@ -1130,12 +1130,13 @@ Assuming a named collection is called abc, we grant privilege CREATE NAMED COLLE
 
 `GRANT TABLE ENGINE` is not supported in ClickHouse Cloud. See [GRANT in ClickHouse Cloud](#grant-in-clickhouse-cloud) for other Cloud differences.
 
-Allows using a specified table engine when creating a table. Applies to [table engines](/reference/engines/table-engines/index).
+Allows using a specified engine when creating a table or a database. Applies to [table engines](/reference/engines/table-engines/index) and [database engines](/reference/engines/database-engines/index).
 
 **Examples**
 
 - `GRANT TABLE ENGINE ON * TO john`
 - `GRANT TABLE ENGINE ON TinyLog TO john`
+- `GRANT TABLE ENGINE ON Atomic TO john`
 
 <Note>
 By default, for backward compatibility reasons, creating a table with a specific table engine ignores grants,

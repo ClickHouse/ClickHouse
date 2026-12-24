@@ -7,6 +7,7 @@
 #include <Access/Role.h>
 #include <Access/RolesOrUsersSet.h>
 #include <Access/User.h>
+#include <Databases/DatabaseFactory.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/removeOnClusterClauseIfNeeded.h>
 #include <Interpreters/QueryLog.h>
@@ -448,8 +449,10 @@ BlockIO InterpreterGrantQuery::execute()
             && (element.access_flags.getParameterType() == AccessFlags::TABLE_ENGINE)
             && !element.anyParameter())
         {
+            /// `CREATE DATABASE` checks `TABLE ENGINE` by the name of the database engine, so these names are valid too.
             /// Will throw UNKNOWN_STORAGE if engine is unknown
-            (void)StorageFactory::instance().getStorageFeatures(element.parameter);
+            if (!DatabaseFactory::instance().getDatabaseEngines().contains(element.parameter))
+                (void)StorageFactory::instance().getStorageFeatures(element.parameter);
         }
     }
 
