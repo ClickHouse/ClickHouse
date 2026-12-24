@@ -1,0 +1,14 @@
+-- the real granules of the twin table
+10/20
+-- a full scan
+marks: 20
+marks: 10
+skip_ratio: 50.0%
+empirical_status: ok
+sampled_marks: 20 / 20
+-- a budget below the rows of one window
+marks: 20
+marks: 10
+skip_ratio: 50.0%
+empirical_status: ok
+sampled_marks: 20 / 20
