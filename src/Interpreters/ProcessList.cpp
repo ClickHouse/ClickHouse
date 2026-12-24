@@ -229,14 +229,14 @@ ProcessList::EntryPtr ProcessList::insert(
             if (ResourceLink link = query_context->getWorkloadClassifier()->get(query_resource_name); link.unit == CostUnit::QuerySlot)
                 query_slot = std::make_unique<QuerySlot>(link, admission_deadline, client_info.current_query_id);
         }
-        String memory_reservation_resource_name = workload_entity_storage->getMemoryReservationResourceName();
+        /// No reservation for BACKUP and RESTORE: an ASYNC one runs pipelines after its request has released the reservation.
+        String memory_reservation_resource_name;
+        if (query_kind != IAST::QueryKind::Backup && query_kind != IAST::QueryKind::Restore)
+            memory_reservation_resource_name = workload_entity_storage->getMemoryReservationResourceName();
         if (!memory_reservation_resource_name.empty())
         {
-            /// No reservation for BACKUP and RESTORE: an ASYNC one runs pipelines after its request has released the reservation.
-            const bool is_backup_or_restore = query_kind == IAST::QueryKind::Backup || query_kind == IAST::QueryKind::Restore;
             // The same for a resource being recreated: run without a reservation
-            if (ResourceLink link = query_context->getWorkloadClassifier()->get(memory_reservation_resource_name);
-                link.unit == CostUnit::MemoryByte && !is_backup_or_restore)
+            if (ResourceLink link = query_context->getWorkloadClassifier()->get(memory_reservation_resource_name); link.unit == CostUnit::MemoryByte)
             {
                 memory_reservation = std::make_unique<MemoryReservation>(
                     link, client_info.current_query_id, settings[Setting::reserve_memory], settings[Setting::min_bytes_to_spill], admission_deadline);
