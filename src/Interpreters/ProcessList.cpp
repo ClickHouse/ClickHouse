@@ -18,6 +18,7 @@
 #include <Common/Exception.h>
 #include <Common/CurrentThread.h>
 #include <Common/ThreadStatus.h>
+#include <Common/WakeupFd.h>
 #include <Common/ServerOwnedMemory.h>
 #include <Common/OvercommitTracker.h>
 #include <Common/Scheduler/Workload/IWorkloadEntityStorage.h>
@@ -1133,6 +1134,24 @@ static UInt64 addUpToMax(std::atomic<UInt64> & total, UInt64 value)
 std::pair<UInt64, UInt64> QueryStatus::addSelected(UInt64 rows, UInt64 bytes)
 {
     return {addUpToMax(selected_rows, rows), addUpToMax(selected_bytes, bytes)};
+}
+
+
+void QueryStatus::addReadLimitWakeup(WakeupFdPtr wake)
+{
+    std::lock_guard lock(read_limit_wakeups_mutex);
+    read_limit_wakeups.emplace_back(std::move(wake));
+}
+
+
+void QueryStatus::notifyReadLimitReached()
+{
+    std::lock_guard lock(read_limit_wakeups_mutex);
+    std::erase_if(read_limit_wakeups, [](const std::weak_ptr<const WakeupFd> & wakeup) { return wakeup.expired(); });
+
+    for (const auto & wakeup : read_limit_wakeups)
+        if (const auto wake = wakeup.lock())
+            wake->notify();
 }
 
 

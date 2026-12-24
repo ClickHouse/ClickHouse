@@ -16,6 +16,7 @@
 #include <Parsers/IAST.h>
 #include <Common/CurrentMetrics.h>
 #include <Common/UniqueLock.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/MemoryPressureMonitor.h>
 #include <Common/MemoryTracker.h>
 #include <Common/ProfileEvents.h>
@@ -49,6 +50,8 @@ class ThreadStatus;
 class ThreadGroup;
 using ThreadGroupPtr = std::shared_ptr<ThreadGroup>;
 class ProcessListEntry;
+class WakeupFd;
+using WakeupFdPtr = std::shared_ptr<WakeupFd>;
 
 /// True for statements that change only metadata, judged by the kind of statement: e.g. DROP, RENAME,
 /// access control, SYSTEM, CREATE without a `SELECT` or a table function, and ALTER without commands
@@ -157,6 +160,10 @@ protected:
     /// What `ReadProgressCallback` has added to `SelectedRows` / `SelectedBytes` of `thread_group` (see `addSelected`).
     std::atomic<UInt64> selected_rows = 0;
     std::atomic<UInt64> selected_bytes = 0;
+
+    /// Wake-ups of the readers to notify when a read limit of the query is reached (see `addReadLimitWakeup`).
+    mutable std::mutex read_limit_wakeups_mutex;
+    VectorWithMemoryTracking<std::weak_ptr<const WakeupFd>> read_limit_wakeups TSA_GUARDED_BY(read_limit_wakeups_mutex);
 
     /// Whether a scalar subquery not exempt from quotas has been executed while this query was analyzed. Such a subquery runs
     /// in the thread group of this query, so what it consumes is charged to the quotas over profile events with this query,
@@ -320,6 +327,12 @@ public:
 
     /// Adds read progress to `selected_rows` / `selected_bytes` saturating, and returns how much of it was added.
     std::pair<UInt64, UInt64> addSelected(UInt64 rows, UInt64 bytes);
+
+    /// Adds a wake-up of a reader that sleeps while the query can still read more.
+    void addReadLimitWakeup(WakeupFdPtr wake);
+
+    /// Notifies every such reader: a read limit of the query is reached.
+    void notifyReadLimitReached();
 
     /// See `executed_non_exempt_scalar_subquery`.
     void markNonExemptScalarSubqueryExecuted() { executed_non_exempt_scalar_subquery.store(true, std::memory_order_relaxed); }

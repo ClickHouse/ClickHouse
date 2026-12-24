@@ -92,6 +92,7 @@ bool ReadProgressCallback::onProgress(uint64_t read_rows, uint64_t read_bytes, c
                         rows_to_check_limit, progress.read_bytes, "rows or bytes to read",
                         ErrorCodes::TOO_MANY_ROWS, ErrorCodes::TOO_MANY_BYTES))
                 {
+                    process_list_elem->notifyReadLimitReached();
                     return false;
                 }
             }
@@ -100,6 +101,7 @@ bool ReadProgressCallback::onProgress(uint64_t read_rows, uint64_t read_bytes, c
                     rows_to_check_limit, progress.read_bytes, "rows or bytes to read on leaf node",
                     ErrorCodes::TOO_MANY_ROWS, ErrorCodes::TOO_MANY_BYTES))
             {
+                process_list_elem->notifyReadLimitReached();
                 return false;
             }
         }

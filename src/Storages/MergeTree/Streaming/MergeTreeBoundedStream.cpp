@@ -25,6 +25,7 @@
 #include <Common/logger_useful.h>
 
 #include <memory>
+#include <tuple>
 #include <utility>
 
 namespace DB
@@ -59,7 +60,7 @@ MergeTreeBoundedStream::MergeTreeBoundedStream(
     , step_id(std::move(step_id_))
     , log(getLogger("MergeTreeBoundedStream"))
     , read_state(stream_settings)
-    , read_budget(reading_context.context, query_info_.storage_limits)
+    , read_budget(reading_context.context, query_info_.storage_limits, wake)
     , read_manager(reading_context, read_budget)
 {
 }
@@ -143,8 +144,9 @@ IProcessor::Status MergeTreeBoundedStream::prepare()
     const bool is_subscription_updated = subscription->snapshot().was_updated;
     if (is_subscription_updated)
         return Status::Ready;
-    else
-        return Status::Async;
+
+    std::ignore = read_budget.isExhausted();
+    return Status::Async;
 }
 
 void MergeTreeBoundedStream::work()
@@ -167,7 +169,7 @@ void MergeTreeBoundedStream::work()
 
 std::tuple<int, uint32_t, Int64> MergeTreeBoundedStream::scheduleForEvent()
 {
-    return {wake->fd(), EPOLLIN | EPOLLERR, /*check_interval_ms=*/1000};
+    return {wake->fd(), EPOLLIN | EPOLLERR, read_budget.getRemainingTimeMs().value_or(-1)};
 }
 
 void MergeTreeBoundedStream::updatePipeline(PipelineUpdate & update)

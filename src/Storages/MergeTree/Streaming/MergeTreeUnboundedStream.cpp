@@ -24,13 +24,13 @@
 #include <Core/Streaming/Settings.h>
 
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
-#include <Common/DelayWithJitter.h>
 #include <Common/Exception.h>
 #include <Common/logger_useful.h>
 #include <Common/Epoll.h>
 
 #include <base/defines.h>
 
+#include <algorithm>
 #include <memory>
 #include <utility>
 
@@ -46,14 +46,6 @@ namespace ErrorCodes
 
 namespace
 {
-
-Int64 getReadLimitsCheckIntervalMs()
-{
-    static constexpr Int64 read_limits_check_interval_ms = 1000;
-    static constexpr Int64 read_limits_check_jitter_ms = 500;
-    static const DelayWithJitter interval(read_limits_check_interval_ms);
-    return interval.getDelayWithJitter(-read_limits_check_jitter_ms, read_limits_check_jitter_ms);
-}
 
 std::string explainPipeline(const Pipe & pipe)
 {
@@ -82,7 +74,7 @@ MergeTreeUnboundedStream::MergeTreeUnboundedStream(
     , reading_context(makeReadRoundContext(storage_, query_info_, std::move(context_), std::move(user_requested_columns_), requested_num_streams_, max_block_size_, header))
     , log(getLogger(fmt::format("MergeTreeUnboundedStream::{}", UUIDHelpers::generateV4())))
     , read_state(stream_settings)
-    , read_budget(reading_context.context, query_info_.storage_limits)
+    , read_budget(reading_context.context, query_info_.storage_limits, wake)
     , read_manager(reading_context, read_budget)
 {
 }
@@ -236,17 +228,16 @@ void MergeTreeUnboundedStream::work()
 
 std::tuple<int, uint32_t, Int64> MergeTreeUnboundedStream::scheduleForEvent()
 {
-    Int64 timeout_ms = read_state.calculateTimeToNextIdle(stream_settings);
+    const Int64 no_timeout_ms = -1;
+    const auto time_to_next_idle_ms = read_state.getTimeToNextPartitionIdle(stream_settings);
+    const auto remaining_time_ms = read_budget.getRemainingTimeMs();
 
-    if (read_budget.hasLimits())
-    {
-        const Int64 read_limits_check_ms = getReadLimitsCheckIntervalMs();
-        const bool is_idle_later = timeout_ms < 0 || timeout_ms > read_limits_check_ms;
-        if (is_idle_later)
-            timeout_ms = read_limits_check_ms;
-    }
-
-    return {wake->fd(), EPOLLIN | EPOLLERR, timeout_ms};
+    if (time_to_next_idle_ms && remaining_time_ms)
+        return {wake->fd(), EPOLLIN | EPOLLERR, std::min(*time_to_next_idle_ms, *remaining_time_ms)};
+    else if (time_to_next_idle_ms.has_value())
+        return {wake->fd(), EPOLLIN | EPOLLERR, *time_to_next_idle_ms};
+    else
+        return {wake->fd(), EPOLLIN | EPOLLERR, remaining_time_ms.value_or(no_timeout_ms)};
 }
 
 void MergeTreeUnboundedStream::updatePipeline(PipelineUpdate & update)
