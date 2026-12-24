@@ -140,3 +140,13 @@ def test_backupview_1():
             assert calculate_total_size(temp_dir) == num_bytes
             assert num_files == 32
             assert num_bytes == 1728
+
+
+def test_extract_all_with_output_path(tmp_path):
+    with open_backup(os.path.join(script_dir, "test_backup_1.zip")) as backup:
+        backup.extract_all(out=str(tmp_path), out_path="snapshot")
+
+        target = tmp_path / "snapshot"
+        assert list(tmp_path.iterdir()) == [target]
+        for name in backup.get_files():
+            assert (target / name.lstrip("/")).read_bytes() == backup.read_file(name)

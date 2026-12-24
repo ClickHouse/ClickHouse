@@ -6,7 +6,6 @@
 -- comparison operand or as a branch condition it makes the restricted filter stronger instead, and the
 -- projection index then prunes granules holding rows that do match.
 
-SET enable_analyzer = 1;
 SET optimize_use_projections = 1, optimize_use_projection_filtering = 1;
 SET use_indexes_refiner_in_read_pools = 0;  -- decides whether pruned ranges are dropped or skipped while reading, which moves read_rows
 SET use_query_condition_cache = 0;          -- a cached granule set would leak between the read_rows arms below
@@ -14,7 +13,7 @@ SET use_query_condition_cache = 0;          -- a cached granule set would leak b
 DROP TABLE IF EXISTS t_projection_polarity;
 
 CREATE TABLE t_projection_polarity (id UInt64, a UInt64, x UInt64, b UInt64) ENGINE = MergeTree ORDER BY id
-SETTINGS index_granularity = 8192, index_granularity_bytes = 0, min_bytes_for_wide_part = 0;
+SETTINGS index_granularity = 8192, index_granularity_bytes = 0, min_bytes_for_wide_part = 0, add_minmax_index_for_numeric_columns = 0;
 
 -- `b` is outside the projection, which is what makes a conjunct over it non-computable there.
 ALTER TABLE t_projection_polarity ADD PROJECTION p (SELECT a, x, _part_offset ORDER BY a);
