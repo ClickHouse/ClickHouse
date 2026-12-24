@@ -1,6 +1,7 @@
 #include <Processors/Transforms/ExternalGroupLimitTransform.h>
 
 #include <algorithm>
+#include <bit>
 #include <limits>
 #include <type_traits>
 #include <utility>
@@ -84,12 +85,45 @@ bool NO_SANITIZE_UNSIGNED_OVERFLOW trySortAsNarrowOffsets(PaddedPODArray<T> & da
     return true;
 }
 
+/// The keys of a seen run are distinct. Sorts them through a bitmap of their span if it takes at most a byte per key;
+/// returns false and leaves `data` unchanged if the keys are sparser or repeat.
+template <typename T>
+bool NO_SANITIZE_UNSIGNED_OVERFLOW trySortDistinctAsBitmap(PaddedPODArray<T> & data, T min_value, T max_value)
+{
+    using Unsigned = std::make_unsigned_t<T>;
+    const Unsigned base = static_cast<Unsigned>(min_value);
+    const Unsigned span = static_cast<Unsigned>(static_cast<Unsigned>(max_value) - base);
+    if (span / 8 >= data.size())
+        return false;
+
+    PaddedPODArray<UInt64> bits(span / 64 + 1, UInt64{0});
+    for (const T value : data)
+    {
+        const Unsigned offset = static_cast<Unsigned>(static_cast<Unsigned>(value) - base);
+        bits[offset / 64] |= UInt64{1} << (offset % 64);
+    }
+
+    size_t set_bits = 0;
+    for (const UInt64 word : bits)
+        set_bits += std::popcount(word);
+    if (set_bits != data.size())
+        return false;
+
+    T * out = data.data();
+    for (size_t word = 0; word < bits.size(); ++word)
+        for (UInt64 mask = bits[word]; mask; mask &= mask - 1)
+            *out++ = static_cast<T>(static_cast<Unsigned>(base + word * 64 + std::countr_zero(mask)));
+    return true;
+}
+
 template <typename T>
 void sortIntegers(PaddedPODArray<T> & data)
 {
     if (data.size() > 1)
     {
         const auto [min_value, max_value] = std::ranges::minmax(data);
+        if (trySortDistinctAsBitmap(data, min_value, max_value))
+            return;
         if constexpr (sizeof(T) > sizeof(UInt16))
             if (trySortAsNarrowOffsets<UInt16>(data, min_value, max_value))
                 return;
@@ -1332,6 +1366,7 @@ Pipe ExternalGroupLimitTransform<Traits>::createMergePipe(Chunks tail)
             /*remerge_lowered_memory_bytes_ratio_=*/ 2.,
             max_bytes_before_external ? minBytesInRun() : 0,
             max_bytes_before_external,
+            /*min_bytes_in_block_before_external_sort_=*/ 0,
             tmp_data,
             min_free_disk_space,
             max_external_merge_fan_in));

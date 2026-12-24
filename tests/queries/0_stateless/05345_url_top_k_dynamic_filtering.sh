@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Tags: no-fasttest
+# Random settings limits: input_format_parquet_preserve_order=(0, 0)
 # - no-fasttest: reads Parquet files over HTTP from MinIO
 
 # TopN dynamic filtering (`ORDER BY <column> LIMIT n`) for Parquet reads through the `url` table

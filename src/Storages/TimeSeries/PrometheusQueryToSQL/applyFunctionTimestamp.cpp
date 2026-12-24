@@ -83,8 +83,7 @@ namespace
                 res.start_time = argument.start_time;
                 res.end_time = argument.end_time;
                 res.step = argument.step;
-                res.metric_name_dropped = argument.metric_name_dropped;
-                res.single_metric_name = argument.single_metric_name;
+                res.metric_name_count = argument.metric_name_count;
 
                 SelectQueryBuilder builder;
                 builder.from_table = subquery_name;

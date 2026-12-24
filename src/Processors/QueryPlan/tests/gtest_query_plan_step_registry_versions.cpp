@@ -3,7 +3,7 @@
 #include <Common/Exception.h>
 #include <Common/tests/gtest_global_context.h>
 #include <Core/Block.h>
-#include <Core/ProtocolDefines.h>
+#include <Core/QueryPlanProtocolDefines.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/VarInt.h>
@@ -156,7 +156,7 @@ void tryRegisterVersionedTestStep()
             QueryPlanStepRegistry::instance().registerStep(
                 "VersionedTest",
                 &VersionedTestStep::deserialize,
-                {{0, 0}, {1, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_STEP_VERSIONS}});
+                {{0, 0}, {1, DBMS_QUERY_PLAN_SERIALIZATION_VERSION}});
         }
     } registered;
 }
@@ -176,7 +176,7 @@ QueryPlan roundTrip(UInt64 payload, UInt64 plan_version)
     plan.addStep(std::make_unique<VersionedTestStep>(makeHeader(), payload));
 
     WriteBufferFromOwnString out;
-    plan.serialize(out, plan_version);
+    plan.serialize(out, QueryPlanSerializationChoice{.version = QueryPlanSerializationVersion(plan_version)});
 
     ReadBufferFromString in(out.str());
     auto deserialized = QueryPlan::deserialize(in, getContext().context, /*max_type_complexity=*/0);

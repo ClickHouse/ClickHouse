@@ -6,7 +6,6 @@
 #include <Core/SettingsFields.h>
 #include <Core/SettingsTierType.h>
 #include <base/types.h>
-#include <Common/FlatStringMap.h>
 #include <Common/SettingsChanges.h>
 #include <Common/VectorWithMemoryTracking.h>
 
@@ -135,6 +134,8 @@ class WriteBuffer;
     M(CLASS_NAME, JoinOrderAlgorithm) \
     M(CLASS_NAME, JoinOrderConflictDetector) \
     M(CLASS_NAME, HashJoinLayout) \
+    M(CLASS_NAME, JoinRuntimeBloomFilterBuiltByJoin) \
+    M(CLASS_NAME, HashJoinAmacMode) \
     M(CLASS_NAME, DeduplicateInsertSelectMode) \
     M(CLASS_NAME, DeduplicateInsertMode) \
     M(CLASS_NAME, FileLikeEngineDefaultPartitionStrategy) \
@@ -210,7 +211,11 @@ struct Settings
 
     void dumpToSystemSettingsColumns(MutableColumnsAndConstraints & params, bool show_secrets) const;
     void dumpToMapColumn(IColumn * column, bool changed_only, bool show_secrets) const;
-    [[nodiscard]] FlatStringMap changedToFlatMap(bool show_secrets) const;
+
+    /// The changed settings in a compact form without the secrets, for the logs that keep them in memory for every query:
+    /// `compatibility` alone changes hundreds of settings. It refers to the settings of this process, so it is valid only here.
+    [[nodiscard]] String changedToPackedString() const;
+    static void insertPackedStringIntoMapColumn(std::string_view packed, IColumn & column);
 
     void write(WriteBuffer & out) const;
     void read(ReadBuffer & in, bool skip_invalid_values = false);
@@ -228,6 +233,8 @@ struct Settings
     static Field stringToValueUtil(std::string_view name, const String & str);
     static bool hasBuiltin(std::string_view name);
     static std::optional<SettingsTierType> tryGetTierOfBuiltin(std::string_view name);
+    /// Names of the settings marked as `FEATURE_GATE`: the ones that only permit using a feature.
+    static const std::vector<std::string_view> & getFeatureGateNames();
     static std::string_view resolveName(std::string_view name);
     static void checkNoSettingNamesAtTopLevel(const Poco::Util::AbstractConfiguration & config, const String & config_path);
 
