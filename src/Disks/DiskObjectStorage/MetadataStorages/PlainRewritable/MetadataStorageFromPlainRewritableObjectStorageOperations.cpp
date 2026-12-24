@@ -1,3 +1,4 @@
+#include <base/pathToString.h>
 #include <Disks/DiskObjectStorage/MetadataStorages/PlainRewritable/MetadataStorageFromPlainRewritableObjectStorageOperations.h>
 #include <Disks/DiskObjectStorage/MetadataStorages/PlainRewritable/Metadata/FsSnapshot.h>
 #include <Disks/DiskObjectStorage/MetadataStorages/PlainRewritable/Metadata/PrefixPath.h>
@@ -18,7 +19,6 @@
 #include <Common/LockMemoryExceptionInThread.h>
 #include <Common/MemoryTrackerBlockerInThread.h>
 #include <Common/SharedLockGuard.h>
-#include <Common/getRandomASCIIString.h>
 #include <Common/logger_useful.h>
 
 namespace DB
@@ -35,6 +35,7 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
     extern const int CANNOT_RMDIR;
     extern const int CANNOT_CREATE_DIRECTORY;
+    extern const int CORRUPTED_DATA;
 };
 
 namespace FailPoints
@@ -44,6 +45,71 @@ namespace FailPoints
     extern const char plain_object_storage_copy_fail_on_file_move[];
     extern const char plain_object_storage_copy_temp_source_file_fail_on_file_move[];
     extern const char plain_object_storage_copy_temp_target_file_fail_on_file_move[];
+    extern const char plain_object_storage_fail_after_copy_on_file_move[];
+    extern const char plain_object_storage_pause_on_file_copy[];
+    extern const char plain_object_storage_pause_before_unlink_file_finalize[];
+    extern const char plain_object_storage_pause_before_remove_recursive_finalize[];
+    extern const char plain_object_storage_pause_before_remove_recursive_metadata[];
+    extern const char plain_object_storage_fail_on_finalize[];
+}
+
+namespace
+{
+
+/// A name of the shape of `generateRemovedName` is garbage only if it is marked as such: the marker object is
+/// written before the removal is committed and deleted only after all the objects of the removal are gone.
+/// The shape of the name decides nothing by itself, because an older version, which reserved nothing, could
+/// have created a name of this shape as ordinary data.
+///
+/// A marker written with `pending_original_path` belongs to a removal that is not committed yet, see
+/// `PlainRewritableLayout::PENDING_TOMBSTONE_PREFIX`.
+void writeTombstoneMarkerContent(
+    IObjectStorage & object_storage,
+    const PlainRewritableLayout & layout,
+    const std::string & removed_name,
+    const std::string & content)
+{
+    StoredObject marker_object(layout.constructTombstoneMarkerKey(removed_name));
+    auto buf = object_storage.writeObject(
+        marker_object,
+        WriteMode::Rewrite,
+        /*object_attributes*/ std::nullopt,
+        /*buf_size*/ 128,
+        /*settings*/ getWriteSettingsForMetadata());
+
+    writeString(content, *buf);
+    buf->finalize();
+}
+
+void writeTombstoneMarker(
+    IObjectStorage & object_storage,
+    const PlainRewritableLayout & layout,
+    const std::string & removed_name,
+    const std::optional<std::string> & pending_original_path = std::nullopt)
+{
+    writeTombstoneMarkerContent(
+        object_storage,
+        layout,
+        removed_name,
+        pending_original_path ? PlainRewritableLayout::makePendingTombstoneContent(*pending_original_path)
+                              : PlainRewritableLayout::makeCommittedTombstoneContent(removed_name));
+}
+
+/// See `PlainRewritableLayout::PENDING_REPLACE_TOMBSTONE_PREFIX`.
+void writePendingReplaceTombstoneMarker(
+    IObjectStorage & object_storage,
+    const PlainRewritableLayout & layout,
+    const std::string & removed_name,
+    const PlainRewritableLayout::PendingReplace & pending_replace)
+{
+    writeTombstoneMarkerContent(object_storage, layout, removed_name, PlainRewritableLayout::makePendingReplaceTombstoneContent(pending_replace));
+}
+
+void removeTombstoneMarker(IObjectStorage & object_storage, const PlainRewritableLayout & layout, const std::string & removed_name)
+{
+    object_storage.removeObjectIfExists(StoredObject(layout.constructTombstoneMarkerKey(removed_name)));
+}
+
 }
 
 namespace
@@ -54,7 +120,7 @@ std::string getLogicalDirectoryPath(const NormalizedPath & directory)
 {
     if (directory.empty())
         return "/";
-    return directory.string() + "/";
+    return pathToGenericString(directory) + "/";
 }
 
 /// Rewrites the `prefix.path` object of a directory with the given contents.
@@ -68,12 +134,12 @@ void writeDirectoryMetadata(
     LOG_TRACE(
         getLogger("MetadataStorageFromPlainRewritableObjectStorage"),
         "Rewriting metadata for directory '{}' with remote path='{}', {} files listed explicitly",
-        directory.string(),
+        pathToGenericString(directory),
         metadata_object_key,
         info.has_explicit_file_list ? info.files.size() : 0);
 
     auto buf = object_storage.writeObject(
-        StoredObject(metadata_object_key, directory.string()),
+        StoredObject(metadata_object_key, pathToGenericString(directory)),
         WriteMode::Rewrite,
         /*object_attributes*/ std::nullopt,
         /*buf_size*/ 128,
@@ -85,9 +151,9 @@ void writeDirectoryMetadata(
 
 DirectoryRemoteInfo getDirectoryInfoOrThrow(const FsSnapshot & fs_tree, const NormalizedPath & directory)
 {
-    auto info = fs_tree.getDirectoryRemoteInfo(directory);
+    auto info = fs_tree.getDirectoryRemoteInfo(pathToGenericString(directory));
     if (!info)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Directory '{}' does not exist or is virtual", directory.string());
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Directory '{}' does not exist or is virtual", pathToGenericString(directory));
     return std::move(*info);
 }
 
@@ -101,6 +167,38 @@ std::optional<StoredObject> removeLinkAndGetBlobToRemove(
 
     fs_tree.removeBlobLink(blob_key);
     return std::nullopt;
+}
+
+/// A listed blob that is missing means metadata and object storage diverged before this transaction.
+void copyBlobOfListedFile(
+    IObjectStorage & object_storage,
+    const std::filesystem::path & path,
+    const std::string & remote_path,
+    const std::string & remote_path_to,
+    const ReadSettings & read_settings,
+    const WriteSettings & write_settings)
+{
+    try
+    {
+        object_storage.copyObject(StoredObject(remote_path), StoredObject(remote_path_to), read_settings, write_settings);
+    }
+    catch (...)
+    {
+        /// Some object storages (Azure) throw their own exception types.
+        if (!object_storage.exists(StoredObject(remote_path)))
+            throw Exception(
+                ErrorCodes::CORRUPTED_DATA,
+                "The metadata lists the file '{}', but its blob '{}' does not exist: metadata and object storage diverged "
+                "before this transaction. Copying the blob to '{}' failed with: {}",
+                path,
+                remote_path,
+                remote_path_to,
+                getCurrentExceptionMessage(/*with_stacktrace=*/ false));
+
+        if (auto * e = current_exception_cast<Exception *>())
+            e->addMessage(fmt::format("While copying the blob '{}' of the file '{}' to '{}'", remote_path, path, remote_path_to));
+        throw;
+    }
 }
 
 }
@@ -133,6 +231,40 @@ void MetadataStorageFromPlainObjectStorageValidatePreconditionsOperation::execut
     preconditions->runChecks(fs_tree);
 }
 
+MetadataStorageFromPlainObjectStoragePublishOperation::MetadataStorageFromPlainObjectStoragePublishOperation(
+    std::shared_ptr<FsSnapshot> fs_tree_,
+    FsMetadata & fs_,
+    std::shared_ptr<IObjectStorage> object_storage_,
+    std::shared_ptr<PlainRewritableLayout> layout_,
+    StoredObjects & removed_objects_)
+    : fs_tree(std::move(fs_tree_))
+    , fs(fs_)
+    , object_storage(std::move(object_storage_))
+    , layout(std::move(layout_))
+    , removed_objects(removed_objects_)
+{
+}
+
+void MetadataStorageFromPlainObjectStoragePublishOperation::execute()
+{
+    /// A transaction that removes a link to a shared blob does not exclude the transactions removing the other links
+    /// to it, because they lock only the paths of their own files. Each of them may see the other link left and keep
+    /// the blob, so the last link is found only here, where the publications are serialized.
+    for (const auto & blob_key : fs.applyJournal(fs_tree->getJournal()))
+        unlinked_blobs.emplace_back(layout->constructBlobObjectKey(blob_key));
+}
+
+void MetadataStorageFromPlainObjectStoragePublishOperation::finalize()
+{
+    if (unlinked_blobs.empty())
+        return;
+
+    LOG_TRACE(getLogger("MetadataStorageFromPlainObjectStoragePublishOperation"),
+        "Removing {} blobs whose last links were removed by concurrent transactions", unlinked_blobs.size());
+    object_storage->removeObjectsIfExist(unlinked_blobs);
+    removed_objects.append_range(unlinked_blobs);
+}
+
 MetadataStorageFromPlainObjectStorageCreateDirectoryOperation::MetadataStorageFromPlainObjectStorageCreateDirectoryOperation(
     bool recursive_,
     std::filesystem::path path_,
@@ -149,25 +281,25 @@ MetadataStorageFromPlainObjectStorageCreateDirectoryOperation::MetadataStorageFr
     , layout(std::move(layout_))
     , metrics(std::move(metrics_))
 {
-    chassert(path.empty() || path.string().ends_with('/'));
+    chassert(path.empty() || pathToGenericString(path).ends_with('/'));
     chassert(metrics);
 }
 
 void MetadataStorageFromPlainObjectStorageCreateDirectoryOperation::execute()
 {
-    if (fs_tree->getDirectoryRemoteInfo(path))
+    if (fs_tree->getDirectoryRemoteInfo(pathToGenericString(path)))
         return;
 
-    if (fs_tree->existsFile(path))
+    if (fs_tree->existsFile(pathToGenericString(path)))
         throw Exception(ErrorCodes::CANNOT_CREATE_DIRECTORY, "File '{}' already exists", path.parent_path());
 
     if (!recursive)
-        if (!fs_tree->existsDirectory(path.parent_path().parent_path()))
+        if (!fs_tree->existsDirectory(pathToGenericString(path.parent_path().parent_path())))
             throw Exception(ErrorCodes::DIRECTORY_DOESNT_EXIST, "Directory '{}' does not exist", path.parent_path().parent_path());
 
     auto metadata_object_key = layout->constructDirectoryObjectKey(directory_remote_path);
 
-    if (fs_tree->existsDirectory(path))
+    if (fs_tree->existsDirectory(pathToGenericString(path)))
         LOG_TRACE(
             getLogger("MetadataStorageFromPlainObjectStorageCreateDirectoryOperation"),
             "Materializing virtual directory '{}' with remote path='{}'",
@@ -180,7 +312,7 @@ void MetadataStorageFromPlainObjectStorageCreateDirectoryOperation::execute()
             path,
             metadata_object_key);
 
-    auto metadata_object = StoredObject(metadata_object_key, path);
+    auto metadata_object = StoredObject(metadata_object_key, pathToGenericString(path));
 
     write_attempted = true;
     auto buf = object_storage->writeObject(
@@ -190,7 +322,7 @@ void MetadataStorageFromPlainObjectStorageCreateDirectoryOperation::execute()
         /*buf_size*/ 128,
         /*settings*/ getWriteSettings());
 
-    writeString(path.string(), *buf);
+    writeString(pathToGenericString(path), *buf);
     fiu_do_on(FailPoints::plain_object_storage_write_fail_on_directory_create, {
         throw Exception(ErrorCodes::FAULT_INJECTED, "Injecting fault when creating '{}' directory", path);
     });
@@ -198,18 +330,22 @@ void MetadataStorageFromPlainObjectStorageCreateDirectoryOperation::execute()
 
     ProfileEvents::increment(metrics->directory_created);
     auto metadata = object_storage->getObjectMetadata(metadata_object.remote_path, /*with_tags=*/ false);
-    fs_tree->recordDirectoryPath(path, DirectoryRemoteInfo{directory_remote_path, metadata.etag, metadata.last_modified.epochTime(), {}});
+    fs_tree->recordDirectoryPath(pathToGenericString(path), DirectoryRemoteInfo{directory_remote_path, metadata.etag, metadata.last_modified.epochTime(), {}});
 }
 
 void MetadataStorageFromPlainObjectStorageCreateDirectoryOperation::undo()
 {
-    LOG_TRACE(getLogger("MetadataStorageFromPlainObjectStorageCreateDirectoryOperation"), "Reversing directory creation for path '{}'", path);
+    auto log = getLogger("MetadataStorageFromPlainObjectStorageCreateDirectoryOperation");
+    LOG_TRACE(log, "Reversing directory creation for path '{}'", path);
 
-    if (write_attempted)
+    if (!write_attempted)
+        return;
+
+    undoWithRetries(log, fmt::format("remove the metadata of the directory '{}'", path), [&]
     {
         auto metadata_object_key = layout->constructDirectoryObjectKey(directory_remote_path);
-        object_storage->removeObjectIfExists(StoredObject(metadata_object_key, path));
-    }
+        object_storage->removeObjectIfExists(StoredObject(metadata_object_key, pathToGenericString(path)));
+    });
 }
 
 MetadataStorageFromPlainObjectStorageMoveDirectoryOperation::MetadataStorageFromPlainObjectStorageMoveDirectoryOperation(
@@ -226,8 +362,8 @@ MetadataStorageFromPlainObjectStorageMoveDirectoryOperation::MetadataStorageFrom
     , layout(std::move(layout_))
     , metrics(std::move(metrics_))
 {
-    chassert(path_from.empty() || path_from.string().ends_with('/'));
-    chassert(path_to.empty() || path_to.string().ends_with('/'));
+    chassert(path_from.empty() || pathToGenericString(path_from).ends_with('/'));
+    chassert(path_to.empty() || pathToGenericString(path_to).ends_with('/'));
     chassert(metrics);
 }
 
@@ -276,13 +412,7 @@ void MetadataStorageFromPlainObjectStorageMoveDirectoryOperation::rewriteSingleD
 {
     LOG_TRACE(getLogger("MetadataStorageFromPlainObjectStorageMoveDirectoryOperation"), "Rewriting '{}' to '{}'", from, to);
 
-    writeString(serializePrefixPath(to.string(), remote_info), buffer);
-
-    fiu_do_on(FailPoints::plain_object_storage_write_fail_on_directory_move,
-    {
-        throw Exception(ErrorCodes::FAULT_INJECTED, "Injecting fault when moving from '{}' to '{}'", from, to);
-    });
-
+    writeString(serializePrefixPath(pathToGenericString(to), remote_info), buffer);
     buffer.finalize();
 
     LOG_TRACE(getLogger("MetadataStorageFromPlainObjectStorageMoveDirectoryOperation"), "Updated '{}' to '{}'", from, to);
@@ -296,19 +426,19 @@ void MetadataStorageFromPlainObjectStorageMoveDirectoryOperation::execute()
     constexpr bool validate_content = false;
 #endif
 
-    if (!fs_tree->existsDirectory(path_from))
+    if (!fs_tree->existsDirectory(pathToGenericString(path_from)))
         throw Exception(ErrorCodes::DIRECTORY_DOESNT_EXIST, "Directory '{}' does not exist", path_from);
-    else if (fs_tree->existsDirectory(path_to))
+    else if (fs_tree->existsDirectory(pathToGenericString(path_to)))
         throw Exception(ErrorCodes::DIRECTORY_ALREADY_EXISTS, "Directory '{}' already exists", path_to);
-    else if (normalizePath(path_from).empty())
+    else if (normalizePath(pathToGenericString(path_from)).empty())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Can't move root folder");
 
-    from_tree_info = fs_tree->getSubtreeRemoteInfo(path_from);
+    from_tree_info = fs_tree->getSubtreeRemoteInfo(pathToGenericString(path_from));
 
     for (const auto & [subdir, remote_info] : from_tree_info)
     {
-        auto sub_path_to = path_to / subdir / "";
-        auto sub_path_from = path_from / subdir / "";
+        auto sub_path_to = path_to / pathFromString(subdir) / "";
+        auto sub_path_from = path_from / pathFromString(subdir) / "";
 
         if (!remote_info.has_value())
         {
@@ -316,29 +446,42 @@ void MetadataStorageFromPlainObjectStorageMoveDirectoryOperation::execute()
             continue;
         }
 
-        auto write_buf = createWriteBuf(remote_info.value(), /*expected_logical_path*/validate_content ? std::make_optional(sub_path_from) : std::nullopt);
+        auto write_buf = createWriteBuf(remote_info.value(), /*expected_logical_path*/validate_content ? std::make_optional(pathToGenericString(sub_path_from)) : std::nullopt);
 
-        changed_paths.insert(sub_path_from);
+        /// Forward pass only: the reversal rewrites markers through the same helper, and a fault that never stops
+        /// firing cannot be retried to an end.
+        fiu_do_on(FailPoints::plain_object_storage_write_fail_on_directory_move,
+        {
+            throw Exception(
+                ErrorCodes::FAULT_INJECTED, "Injecting fault when moving from '{}' to '{}'", sub_path_from, sub_path_to);
+        });
+
         rewriteSingleDirectory(sub_path_from, sub_path_to, remote_info.value(), *write_buf);
     }
 
-    fs_tree->moveDirectory(path_from, path_to);
+    fs_tree->moveDirectory(pathToGenericString(path_from), pathToGenericString(path_to));
 }
 
 void MetadataStorageFromPlainObjectStorageMoveDirectoryOperation::undo()
 {
-    LOG_TRACE(getLogger("MetadataStorageFromPlainObjectStorageMoveDirectoryOperation"), "Reversing directory move from '{}' to '{}'", path_from, path_to);
+    auto log = getLogger("MetadataStorageFromPlainObjectStorageMoveDirectoryOperation");
+    LOG_TRACE(log, "Reversing directory move from '{}' to '{}'", path_from, path_to);
 
+    /// Every marker of the subtree is rewritten, not only the ones `execute` reported as written: each old logical
+    /// path is known here, so rewriting one that `execute` never reached costs a write and changes nothing.
     for (const auto & [subdir, remote_info] : from_tree_info)
     {
-        auto sub_path_to = path_to / subdir / "";
-        auto sub_path_from = path_from / subdir / "";
+        auto sub_path_to = path_to / pathFromString(subdir) / "";
+        auto sub_path_from = path_from / pathFromString(subdir) / "";
 
-        if (!changed_paths.contains(sub_path_from))
+        if (!remote_info.has_value())
             continue;
 
-        auto write_buf = createWriteBuf(remote_info.value(), /*expected_logical_path*/std::nullopt);
-        rewriteSingleDirectory(sub_path_to, sub_path_from, remote_info.value(), *write_buf);
+        undoWithRetries(log, fmt::format("restore the metadata of the directory '{}'", sub_path_from), [&]
+        {
+            auto write_buf = createWriteBuf(remote_info.value(), /*expected_logical_path*/std::nullopt);
+            rewriteSingleDirectory(sub_path_to, sub_path_from, remote_info.value(), *write_buf);
+        });
     }
 }
 
@@ -354,29 +497,30 @@ MetadataStorageFromPlainObjectStorageRemoveDirectoryOperation::MetadataStorageFr
     , layout(std::move(layout_))
     , metrics(std::move(metrics_))
 {
-    chassert(path.empty() || path.string().ends_with('/'));
+    chassert(path.empty() || pathToGenericString(path).ends_with('/'));
     chassert(metrics);
 }
 
 void MetadataStorageFromPlainObjectStorageRemoveDirectoryOperation::execute()
 {
-    if (!fs_tree->existsDirectory(path))
+    if (!fs_tree->existsDirectory(pathToGenericString(path)))
         throw Exception(ErrorCodes::DIRECTORY_DOESNT_EXIST, "Directory '{}' does not exist", path);
-    else if (auto children = fs_tree->listDirectory(path); !children.empty())
+    else if (auto children = fs_tree->listDirectory(pathToGenericString(path)); !children.empty())
         throw Exception(ErrorCodes::CANNOT_RMDIR, "Directory '{}' is not empty. Children: [{}]", path, fmt::join(children, ", "));
-    else if (normalizePath(path).empty())
+    else if (normalizePath(pathToGenericString(path)).empty())
         return;
 
-    info = fs_tree->getDirectoryRemoteInfo(path).value();
+    info = fs_tree->getDirectoryRemoteInfo(pathToGenericString(path)).value();
 
     LOG_TRACE(getLogger("MetadataStorageFromPlainObjectStorageRemoveDirectoryOperation"), "Removing directory '{}'", path);
 
     remove_attempted = true;
     auto metadata_object_key = layout->constructDirectoryObjectKey(info.remote_path);
-    auto metadata_object = StoredObject(/*remote_path*/ metadata_object_key, /*local_path*/ path, path.string().length());
+    const auto path_string = pathToGenericString(path);
+    auto metadata_object = StoredObject(/*remote_path*/ metadata_object_key, path_string, path_string.length());
     object_storage->removeObjectIfExists(metadata_object);
 
-    fs_tree->removeDirectory(path);
+    fs_tree->removeDirectory(pathToGenericString(path));
     ProfileEvents::increment(metrics->directory_removed);
 }
 
@@ -385,19 +529,23 @@ void MetadataStorageFromPlainObjectStorageRemoveDirectoryOperation::undo()
     if (!remove_attempted)
         return;
 
-    LOG_TRACE(getLogger("MetadataStorageFromPlainObjectStorageRemoveDirectoryOperation"), "Reversing directory removal for '{}'", path);
+    auto log = getLogger("MetadataStorageFromPlainObjectStorageRemoveDirectoryOperation");
+    LOG_TRACE(log, "Reversing directory removal for '{}'", path);
 
-    auto metadata_object_key = layout->constructDirectoryObjectKey(info.remote_path);
-    auto metadata_object = StoredObject(metadata_object_key, path);
+    undoWithRetries(log, fmt::format("restore the metadata of the directory '{}'", path), [&]
+    {
+        auto metadata_object_key = layout->constructDirectoryObjectKey(info.remote_path);
+        auto metadata_object = StoredObject(metadata_object_key, pathToGenericString(path));
 
-    auto buf = object_storage->writeObject(
-        metadata_object,
-        WriteMode::Rewrite,
-        /*object_attributes*/ std::nullopt,
-        /*buf_size*/ 128,
-        /*settings*/ DB::getWriteSettings());
-    writeString(serializePrefixPath(path.string(), info), *buf);
-    buf->finalize();
+        auto buf = object_storage->writeObject(
+            metadata_object,
+            WriteMode::Rewrite,
+            /*object_attributes*/ std::nullopt,
+            /*buf_size*/ 128,
+            /*settings*/ DB::getWriteSettings());
+        writeString(serializePrefixPath(pathToGenericString(path), info), *buf);
+        buf->finalize();
+    });
 }
 
 MetadataStorageFromPlainObjectStorageWriteFileOperation::MetadataStorageFromPlainObjectStorageWriteFileOperation(
@@ -409,7 +557,7 @@ MetadataStorageFromPlainObjectStorageWriteFileOperation::MetadataStorageFromPlai
     std::shared_ptr<PlainRewritableLayout> layout_,
     std::shared_ptr<PlainRewritableMetrics> metrics_,
     StoredObjects & removed_objects_)
-    : path(std::move(path_))
+    : path(pathFromString(path_))
     , object(std::move(object_))
     , blob_key(std::move(blob_key_))
     , fs_tree(std::move(fs_tree_))
@@ -425,9 +573,9 @@ void MetadataStorageFromPlainObjectStorageWriteFileOperation::execute()
 {
     LOG_TEST(getLogger("MetadataStorageFromPlainObjectStorageWriteFileOperation"), "Creating metadata for a file '{}', size: {}, blob key: '{}'", path, object.bytes_size, blob_key);
 
-    const auto normalized_path = normalizePath(path);
+    const auto normalized_path = normalizePath(pathToGenericString(path));
     const auto directory = normalized_path.parent_path();
-    const auto file_name = normalized_path.filename().string();
+    const auto file_name = pathToGenericString(normalized_path.filename());
 
     auto directory_info = getDirectoryInfoOrThrow(*fs_tree, directory);
     const std::string default_blob_key = getDefaultBlobKey(directory_info.remote_path, file_name);
@@ -445,10 +593,10 @@ void MetadataStorageFromPlainObjectStorageWriteFileOperation::execute()
         if (existing_blob_key != new_blob_key)
             replaced_blob = removeLinkAndGetBlobToRemove(*fs_tree, *layout, existing_blob_key);
 
-        fs_tree->removeFile(path);
+        fs_tree->removeFile(pathToGenericString(path));
     }
 
-    fs_tree->recordFile(path, FileRemoteInfo{.bytes_size = object.bytes_size, .last_modified = std::time(nullptr), .blob_key = new_blob_key});
+    fs_tree->recordFile(pathToGenericString(path), FileRemoteInfo{.bytes_size = object.bytes_size, .last_modified = std::time(nullptr), .blob_key = new_blob_key});
 
     /// An explicit directory does not list its blobs, so the new file must be added to `prefix.path`. A blob outside
     /// of the default location cannot be discovered by listing either, so it forces the directory to the explicit form.
@@ -456,7 +604,7 @@ void MetadataStorageFromPlainObjectStorageWriteFileOperation::execute()
         return;
 
     previous_directory_info = directory_info;
-    fs_tree->markDirectoryExplicit(directory);
+    fs_tree->markDirectoryExplicit(pathToGenericString(directory));
 
     prefix_path_written = true;
     writeDirectoryMetadata(*object_storage, *layout, directory, getDirectoryInfoOrThrow(*fs_tree, directory));
@@ -468,7 +616,10 @@ void MetadataStorageFromPlainObjectStorageWriteFileOperation::undo()
         return;
 
     LOG_TRACE(getLogger("MetadataStorageFromPlainObjectStorageWriteFileOperation"), "Reversing the metadata rewrite for the directory of '{}'", path);
-    writeDirectoryMetadata(*object_storage, *layout, normalizePath(path).parent_path(), previous_directory_info.value());
+    undoWithRetries(getLogger("MetadataStorageFromPlainObjectStorageWriteFileOperation"), fmt::format("restore the metadata of the directory of '{}'", path), [&]
+    {
+        writeDirectoryMetadata(*object_storage, *layout, normalizePath(pathToGenericString(path)).parent_path(), previous_directory_info.value());
+    });
 }
 
 void MetadataStorageFromPlainObjectStorageWriteFileOperation::finalize()
@@ -507,7 +658,7 @@ void MetadataStorageFromPlainObjectStorageUnlinkMetadataFileOperation::execute()
         "Unlinking metadata for a write '{}'",
         path);
 
-    if (!fs_tree->existsFile(path))
+    if (!fs_tree->existsFile(pathToGenericString(path)))
     {
         if (if_exists)
             return;
@@ -515,9 +666,9 @@ void MetadataStorageFromPlainObjectStorageUnlinkMetadataFileOperation::execute()
         throw Exception(ErrorCodes::FILE_DOESNT_EXIST, "File '{}' does not exist", path);
     }
 
-    const auto normalized_path = normalizePath(path);
+    const auto normalized_path = normalizePath(pathToGenericString(path));
     const auto directory = normalized_path.parent_path();
-    const auto file_name = normalized_path.filename().string();
+    const auto file_name = pathToGenericString(normalized_path.filename());
 
     auto directory_info = getDirectoryInfoOrThrow(*fs_tree, directory);
     const auto blob_key = getBlobKey(directory_info, file_name, directory_info.files.at(file_name));
@@ -527,9 +678,9 @@ void MetadataStorageFromPlainObjectStorageUnlinkMetadataFileOperation::execute()
         /// The file is dropped from the explicit file list; the blob stays until the last link is gone, and is removed after the commit.
         previous_directory_info = directory_info;
 
-        fs_tree->removeFile(path);
+        fs_tree->removeFile(pathToGenericString(path));
         blob_to_remove = removeLinkAndGetBlobToRemove(*fs_tree, *layout, blob_key);
-        fs_tree->markDirectoryExplicit(directory);
+        fs_tree->markDirectoryExplicit(pathToGenericString(directory));
 
         prefix_path_written = true;
         writeDirectoryMetadata(*object_storage, *layout, directory, getDirectoryInfoOrThrow(*fs_tree, directory));
@@ -537,15 +688,20 @@ void MetadataStorageFromPlainObjectStorageUnlinkMetadataFileOperation::execute()
     }
 
     remote_source_path = layout->constructBlobObjectKey(blob_key);
-    remote_tmp_path = layout->constructFileObjectKey(PlainRewritableLayout::ROOT_DIRECTORY_TOKEN, getRandomASCIIString(16));
+    tmp_name = PlainRewritableLayout::generateRemovedName();
+    remote_tmp_path = layout->constructFileObjectKey(PlainRewritableLayout::ROOT_DIRECTORY_TOKEN, tmp_name);
 
-    copy_started = true;
-    object_storage->copyObject(StoredObject(remote_source_path), StoredObject(remote_tmp_path), getReadSettings(), getWriteSettings());
+    copy_attempted = true;
 
-    remove_started = true;
+    /// The marker has to be there before the backup copy exists, so that a load never sees the copy unmarked.
+    writeTombstoneMarker(*object_storage, *layout, tmp_name);
+
+    copyBlobOfListedFile(*object_storage, path, remote_source_path, remote_tmp_path, getReadSettings(), getWriteSettings());
+
+    remove_attempted = true;
     object_storage->removeObjectIfExists(StoredObject(remote_source_path));
 
-    fs_tree->removeFile(path);
+    fs_tree->removeFile(pathToGenericString(path));
 }
 
 void MetadataStorageFromPlainObjectStorageUnlinkMetadataFileOperation::undo()
@@ -553,21 +709,56 @@ void MetadataStorageFromPlainObjectStorageUnlinkMetadataFileOperation::undo()
     if (prefix_path_written)
     {
         LOG_TRACE(getLogger("MetadataStorageFromPlainObjectStorageUnlinkMetadataFileOperation"), "Reversing the metadata rewrite for the directory of '{}'", path);
-        writeDirectoryMetadata(*object_storage, *layout, normalizePath(path).parent_path(), previous_directory_info.value());
+        undoWithRetries(getLogger("MetadataStorageFromPlainObjectStorageUnlinkMetadataFileOperation"), fmt::format("restore the metadata of the directory of '{}'", path), [&]
+        {
+            writeDirectoryMetadata(*object_storage, *layout, normalizePath(pathToGenericString(path)).parent_path(), previous_directory_info.value());
+        });
         return;
     }
 
-    if (!copy_started)
+    if (!copy_attempted)
         return;
 
-    if (remove_started)
-        object_storage->copyObject(StoredObject(remote_tmp_path), StoredObject(remote_source_path), getReadSettings(), getWriteSettings());
+    auto log = getLogger("MetadataStorageFromPlainObjectStorageUnlinkMetadataFileOperation");
 
-    object_storage->removeObjectIfExists(StoredObject(remote_tmp_path));
+    /// The temporary copy is dropped in a later stage, so a failure never strands the restore.
+    if (remove_attempted)
+    {
+        undoWithRetries(log, fmt::format("restore the blob of the file '{}'", path), [&]
+        {
+            if (object_storage->exists(StoredObject(remote_source_path)))
+                return;
+
+            if (!object_storage->exists(StoredObject(remote_tmp_path)))
+                throw Exception(
+                    ErrorCodes::CORRUPTED_DATA,
+                    "Cannot restore the blob of the file '{}': it is absent both under its own key '{}' and under the "
+                    "temporary key '{}' the removal copied it to",
+                    path,
+                    remote_source_path,
+                    remote_tmp_path);
+
+            object_storage->copyObject(StoredObject(remote_tmp_path), StoredObject(remote_source_path), getReadSettings(), getWriteSettings());
+        });
+    }
+
+    undoWithRetries(log, fmt::format("remove the temporary copy of the blob of the file '{}'", path), [&]
+    {
+        object_storage->removeObjectIfExists(StoredObject(remote_tmp_path));
+    });
+
+    /// The marker outlives the objects it marks, so that a process that dies in the middle of this always
+    /// leaves either nothing or a marked leftover, never an unmarked one.
+    undoWithRetries(log, fmt::format("remove the tombstone marker of the temporary copy of the blob of the file '{}'", path), [&]
+    {
+        removeTombstoneMarker(*object_storage, *layout, tmp_name);
+    });
 }
 
 void MetadataStorageFromPlainObjectStorageUnlinkMetadataFileOperation::finalize()
 {
+    FailPointInjection::pauseFailPoint(FailPoints::plain_object_storage_pause_before_unlink_file_finalize);
+
     if (blob_to_remove)
     {
         LOG_TRACE(getLogger("MetadataStorageFromPlainObjectStorageUnlinkMetadataFileOperation"), "Removing the blob '{}' of the unlinked file '{}'", blob_to_remove->remote_path, path);
@@ -575,22 +766,31 @@ void MetadataStorageFromPlainObjectStorageUnlinkMetadataFileOperation::finalize(
         removed_objects.push_back(*blob_to_remove);
     }
 
-    if (copy_started)
+    if (copy_attempted)
     {
+        fiu_do_on(FailPoints::plain_object_storage_fail_on_finalize, {
+            throw Exception(ErrorCodes::FAULT_INJECTED, "Injecting fault when finalizing the removal of '{}'", path);
+        });
+
         removed_objects.push_back(StoredObject(remote_source_path));
         object_storage->removeObjectIfExists(StoredObject(remote_tmp_path));
+        /// The marker outlives the objects it marks, so that a process that dies in the middle of this always
+        /// leaves either nothing or a marked leftover, never an unmarked one.
+        removeTombstoneMarker(*object_storage, *layout, tmp_name);
     }
 }
 
 MetadataStorageFromPlainObjectStorageCopyFileOperation::MetadataStorageFromPlainObjectStorageCopyFileOperation(
     std::filesystem::path path_from_,
     std::filesystem::path path_to_,
+    std::string blob_key_,
     std::shared_ptr<FsSnapshot> fs_tree_,
     std::shared_ptr<IObjectStorage> object_storage_,
     std::shared_ptr<PlainRewritableLayout> layout_,
     std::shared_ptr<PlainRewritableMetrics> metrics_)
     : path_from(std::move(path_from_))
     , path_to(std::move(path_to_))
+    , blob_key(std::move(blob_key_))
     , fs_tree(std::move(fs_tree_))
     , object_storage(std::move(object_storage_))
     , layout(std::move(layout_))
@@ -601,39 +801,54 @@ MetadataStorageFromPlainObjectStorageCopyFileOperation::MetadataStorageFromPlain
 
 void MetadataStorageFromPlainObjectStorageCopyFileOperation::execute()
 {
+    if (superseded)
+    {
+        LOG_TEST(getLogger("MetadataStorageFromPlainObjectStorageCopyFileOperation"), "Skipping the copy from '{}' to '{}': the transaction rewrites the target", path_from, path_to);
+        return;
+    }
+
     LOG_TEST(getLogger("MetadataStorageFromPlainObjectStorageCopyFileOperation"), "Copying file from '{}' to '{}'", path_from, path_to);
 
-    if (!fs_tree->existsFile(path_from))
+    if (!fs_tree->existsFile(pathToGenericString(path_from)))
         throw Exception(ErrorCodes::FILE_DOESNT_EXIST, "Metadata object for the source path '{}' does not exist", path_from);
 
-    if (!fs_tree->existsDirectory(normalizePath(path_to).parent_path()))
-        throw Exception(ErrorCodes::DIRECTORY_DOESNT_EXIST, "Target directory '{}' does not exist", normalizePath(path_to).parent_path().string());
+    if (!fs_tree->existsDirectory(pathToGenericString(normalizePath(pathToGenericString(path_to)).parent_path())))
+        throw Exception(ErrorCodes::DIRECTORY_DOESNT_EXIST, "Target directory '{}' does not exist", pathToGenericString(normalizePath(pathToGenericString(path_to)).parent_path()));
 
-    if (fs_tree->existsFile(path_to))
+    if (fs_tree->existsFile(pathToGenericString(path_to)))
         throw Exception(ErrorCodes::FILE_ALREADY_EXISTS, "Target file '{}' already exists", path_to);
 
-    const auto normalized_path_from = normalizePath(path_from);
+    const auto normalized_path_from = normalizePath(pathToGenericString(path_from));
     const auto directory_info_from = getDirectoryInfoOrThrow(*fs_tree, normalized_path_from.parent_path());
-    const auto & file_info_from = directory_info_from.files.at(normalized_path_from.filename());
+    const auto & file_info_from = directory_info_from.files.at(pathToGenericString(normalized_path_from.filename()));
     /// The source may belong to a directory in the explicit form, written while hard links were enabled.
-    remote_path_from = layout->constructBlobObjectKey(getBlobKey(directory_info_from, normalized_path_from.filename(), file_info_from));
+    remote_path_from = layout->constructBlobObjectKey(getBlobKey(directory_info_from, pathToGenericString(normalized_path_from.filename()), file_info_from));
 
-    const auto normalized_path_to = normalizePath(path_to);
+    const auto normalized_path_to = normalizePath(pathToGenericString(path_to));
     const auto directory_to = normalized_path_to.parent_path();
     const auto directory_info_to = getDirectoryInfoOrThrow(*fs_tree, directory_to);
-    /// The copy is a new blob at the default location, so it needs no explicit file list of its own.
-    remote_path_to = layout->constructFileObjectKey(directory_info_to.remote_path, normalized_path_to.filename());
+    /// The default key of a directory in the explicit form may hold a blob that is still linked from elsewhere.
+    if (directory_info_to.has_explicit_file_list && blob_key.empty())
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "The copy of '{}' to the directory '{}' in the explicit form has no blob key", path_from, pathToGenericString(directory_to));
+
+    const std::string default_blob_key = getDefaultBlobKey(directory_info_to.remote_path, pathToGenericString(normalized_path_to.filename()));
+    const std::string new_blob_key = blob_key.empty() ? default_blob_key : blob_key;
+    remote_path_to = layout->constructBlobObjectKey(new_blob_key);
+
+    FailPointInjection::pauseFailPoint(FailPoints::plain_object_storage_pause_on_file_copy);
 
     copy_attempted = true;
-    object_storage->copyObject(StoredObject(remote_path_from), StoredObject(remote_path_to), getReadSettings(), getWriteSettings());
-    fs_tree->recordFile(path_to, FileRemoteInfo{.bytes_size = file_info_from.bytes_size, .last_modified = file_info_from.last_modified, .blob_key = {}});
+    copyBlobOfListedFile(*object_storage, path_from, remote_path_from, remote_path_to, getReadSettings(), getWriteSettings());
+    fs_tree->recordFile(pathToGenericString(path_to), FileRemoteInfo{.bytes_size = file_info_from.bytes_size, .last_modified = file_info_from.last_modified, .blob_key = new_blob_key});
 
+    /// A blob at the default location of an implicit directory is found by listing, so it needs no explicit file list.
     /// A directory in the explicit form does not list its blobs, so the copy has to be added to `prefix.path`.
     /// This happens only on a disk that had hard links enabled before.
-    if (!directory_info_to.has_explicit_file_list)
+    if (!directory_info_to.has_explicit_file_list && new_blob_key == default_blob_key)
         return;
 
     previous_directory_info = directory_info_to;
+    fs_tree->markDirectoryExplicit(pathToGenericString(directory_to));
     prefix_path_written = true;
     writeDirectoryMetadata(*object_storage, *layout, directory_to, getDirectoryInfoOrThrow(*fs_tree, directory_to));
 }
@@ -643,19 +858,23 @@ void MetadataStorageFromPlainObjectStorageCopyFileOperation::undo()
     if (prefix_path_written)
     {
         LOG_TRACE(getLogger("MetadataStorageFromPlainObjectStorageCopyFileOperation"), "Reversing the metadata rewrite for the directory of '{}'", path_to);
-        writeDirectoryMetadata(*object_storage, *layout, normalizePath(path_to).parent_path(), previous_directory_info.value());
+        undoWithRetries(getLogger("MetadataStorageFromPlainObjectStorageCopyFileOperation"), fmt::format("restore the metadata of the directory of '{}'", path_to), [&]
+        {
+            writeDirectoryMetadata(*object_storage, *layout, normalizePath(pathToGenericString(path_to)).parent_path(), previous_directory_info.value());
+        });
     }
 
     if (!copy_attempted)
         return;
 
-    LOG_WARNING(
-        getLogger("MetadataStorageFromPlainObjectStorageCopyFileOperation"),
-        "Removing file '{}' that was copied from '{}",
-        path_to,
-        path_from);
+    auto log = getLogger("MetadataStorageFromPlainObjectStorageCopyFileOperation");
+    LOG_WARNING(log, "Removing file '{}' that was copied from '{}", path_to, path_from);
 
-    object_storage->removeObjectIfExists(StoredObject(remote_path_to));
+    /// The target held no file before the copy, so the key has to be empty again whether or not the copy said so.
+    undoWithRetries(log, fmt::format("remove the copy of the file '{}'", path_to), [&]
+    {
+        object_storage->removeObjectIfExists(StoredObject(remote_path_to));
+    });
 }
 
 MetadataStorageFromPlainObjectStorageHardLinkOperation::MetadataStorageFromPlainObjectStorageHardLinkOperation(
@@ -679,26 +898,26 @@ void MetadataStorageFromPlainObjectStorageHardLinkOperation::execute()
 {
     LOG_TEST(getLogger("MetadataStorageFromPlainObjectStorageHardLinkOperation"), "Creating hard link '{}' to '{}'", path_to, path_from);
 
-    if (!fs_tree->existsFile(path_from))
+    if (!fs_tree->existsFile(pathToGenericString(path_from)))
         throw Exception(ErrorCodes::FILE_DOESNT_EXIST, "Metadata object for the source path '{}' does not exist", path_from);
-    else if (!fs_tree->existsDirectory(path_to.parent_path()))
+    else if (!fs_tree->existsDirectory(pathToGenericString(path_to.parent_path())))
         throw Exception(ErrorCodes::DIRECTORY_DOESNT_EXIST, "Directory '{}' does not exist", path_to.parent_path());
-    else if (!fs_tree->getDirectoryRemoteInfo(path_to.parent_path()))
+    else if (!fs_tree->getDirectoryRemoteInfo(pathToGenericString(path_to.parent_path())))
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Directory '{}' is virtual", path_to.parent_path());
-    else if (fs_tree->existsFile(path_to))
+    else if (fs_tree->existsFile(pathToGenericString(path_to)))
         throw Exception(ErrorCodes::FILE_ALREADY_EXISTS, "Target file '{}' already exists", path_to);
 
-    const auto normalized_path_from = normalizePath(path_from);
+    const auto normalized_path_from = normalizePath(pathToGenericString(path_from));
     const auto directory_info_from = getDirectoryInfoOrThrow(*fs_tree, normalized_path_from.parent_path());
-    const auto & file_info_from = directory_info_from.files.at(normalized_path_from.filename());
-    const auto blob_key = getBlobKey(directory_info_from, normalized_path_from.filename(), file_info_from);
+    const auto & file_info_from = directory_info_from.files.at(pathToGenericString(normalized_path_from.filename()));
+    const auto blob_key = getBlobKey(directory_info_from, pathToGenericString(normalized_path_from.filename()), file_info_from);
 
-    const auto directory_to = normalizePath(path_to).parent_path();
+    const auto directory_to = normalizePath(pathToGenericString(path_to)).parent_path();
     previous_directory_info = getDirectoryInfoOrThrow(*fs_tree, directory_to);
 
-    fs_tree->recordFile(path_to, FileRemoteInfo{.bytes_size = file_info_from.bytes_size, .last_modified = file_info_from.last_modified, .blob_key = blob_key});
+    fs_tree->recordFile(pathToGenericString(path_to), FileRemoteInfo{.bytes_size = file_info_from.bytes_size, .last_modified = file_info_from.last_modified, .blob_key = blob_key});
     fs_tree->addBlobLink(blob_key);
-    fs_tree->markDirectoryExplicit(directory_to);
+    fs_tree->markDirectoryExplicit(pathToGenericString(directory_to));
 
     prefix_path_written = true;
     writeDirectoryMetadata(*object_storage, *layout, directory_to, getDirectoryInfoOrThrow(*fs_tree, directory_to));
@@ -710,7 +929,10 @@ void MetadataStorageFromPlainObjectStorageHardLinkOperation::undo()
         return;
 
     LOG_TRACE(getLogger("MetadataStorageFromPlainObjectStorageHardLinkOperation"), "Reversing the hard link '{}' to '{}'", path_to, path_from);
-    writeDirectoryMetadata(*object_storage, *layout, normalizePath(path_to).parent_path(), previous_directory_info.value());
+    undoWithRetries(getLogger("MetadataStorageFromPlainObjectStorageHardLinkOperation"), fmt::format("restore the metadata of the directory of '{}'", path_to), [&]
+    {
+        writeDirectoryMetadata(*object_storage, *layout, normalizePath(pathToGenericString(path_to)).parent_path(), previous_directory_info.value());
+    });
 }
 
 MetadataStorageFromPlainObjectStorageMoveFileOperation::MetadataStorageFromPlainObjectStorageMoveFileOperation(
@@ -743,26 +965,26 @@ void MetadataStorageFromPlainObjectStorageMoveFileOperation::execute()
         path_from,
         path_to);
 
-    if (!fs_tree->existsFile(path_from))
+    if (!fs_tree->existsFile(pathToGenericString(path_from)))
         throw Exception(ErrorCodes::FILE_DOESNT_EXIST, "File '{}' does not exist", path_from);
-    else if (!fs_tree->existsDirectory(path_to.parent_path()))
+    else if (!fs_tree->existsDirectory(pathToGenericString(path_to.parent_path())))
         throw Exception(ErrorCodes::DIRECTORY_DOESNT_EXIST, "Directory '{}' does not exist", path_to.parent_path());
-    else if (!fs_tree->getDirectoryRemoteInfo(path_to.parent_path()))
+    else if (!fs_tree->getDirectoryRemoteInfo(pathToGenericString(path_to.parent_path())))
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Directory '{}' is virtual", path_to.parent_path());
 
-    const auto normalized_path_from = normalizePath(path_from);
-    const auto normalized_path_to = normalizePath(path_to);
+    const auto normalized_path_from = normalizePath(pathToGenericString(path_from));
+    const auto normalized_path_to = normalizePath(pathToGenericString(path_to));
     const auto directory_from = normalized_path_from.parent_path();
     const auto directory_to = normalized_path_to.parent_path();
     const auto directory_info_from = getDirectoryInfoOrThrow(*fs_tree, directory_from);
     const auto directory_info_to = getDirectoryInfoOrThrow(*fs_tree, directory_to);
 
-    file_from_remote_info = directory_info_from.files.at(normalized_path_from.filename());
-    const auto blob_key_from = getBlobKey(directory_info_from, normalized_path_from.filename(), file_from_remote_info.value());
+    file_from_remote_info = directory_info_from.files.at(pathToGenericString(normalized_path_from.filename()));
+    const auto blob_key_from = getBlobKey(directory_info_from, pathToGenericString(normalized_path_from.filename()), file_from_remote_info.value());
 
     std::optional<std::string> blob_key_of_existing_target;
-    if (const auto it = directory_info_to.files.find(normalized_path_to.filename()); it != directory_info_to.files.end())
-        blob_key_of_existing_target = getBlobKey(directory_info_to, normalized_path_to.filename(), it->second);
+    if (const auto it = directory_info_to.files.find(pathToGenericString(normalized_path_to.filename())); it != directory_info_to.files.end())
+        blob_key_of_existing_target = getBlobKey(directory_info_to, pathToGenericString(normalized_path_to.filename()), it->second);
 
     if (isMetadataOnlyMove(*fs_tree, directory_info_from, directory_info_to, blob_key_from, blob_key_of_existing_target))
     {
@@ -775,15 +997,15 @@ void MetadataStorageFromPlainObjectStorageMoveFileOperation::execute()
             if (!replaceable)
                 throw Exception(ErrorCodes::FILE_ALREADY_EXISTS, "Target file '{}' already exists", path_to);
 
-            fs_tree->removeFile(path_to);
+            fs_tree->removeFile(pathToGenericString(path_to));
             replaced_blob = removeLinkAndGetBlobToRemove(*fs_tree, *layout, *blob_key_of_existing_target);
         }
 
         /// The blob stays in place, only the file lists change.
-        fs_tree->removeFile(path_from);
-        fs_tree->recordFile(path_to, FileRemoteInfo{.bytes_size = file_from_remote_info->bytes_size, .last_modified = file_from_remote_info->last_modified, .blob_key = blob_key_from});
-        fs_tree->markDirectoryExplicit(directory_to);
-        fs_tree->markDirectoryExplicit(directory_from);
+        fs_tree->removeFile(pathToGenericString(path_from));
+        fs_tree->recordFile(pathToGenericString(path_to), FileRemoteInfo{.bytes_size = file_from_remote_info->bytes_size, .last_modified = file_from_remote_info->last_modified, .blob_key = blob_key_from});
+        fs_tree->markDirectoryExplicit(pathToGenericString(directory_to));
+        fs_tree->markDirectoryExplicit(pathToGenericString(directory_from));
 
         prefix_path_written_to = true;
         writeDirectoryMetadata(*object_storage, *layout, directory_to, getDirectoryInfoOrThrow(*fs_tree, directory_to));
@@ -797,50 +1019,55 @@ void MetadataStorageFromPlainObjectStorageMoveFileOperation::execute()
         return;
     }
 
-    remote_path_from = layout->constructFileObjectKey(directory_info_from.remote_path, normalized_path_from.filename());
-    remote_path_to = layout->constructFileObjectKey(directory_info_to.remote_path, normalized_path_to.filename());
-    tmp_remote_path_from = layout->constructFileObjectKey(PlainRewritableLayout::ROOT_DIRECTORY_TOKEN, getRandomASCIIString(16));
-    tmp_remote_path_to = layout->constructFileObjectKey(PlainRewritableLayout::ROOT_DIRECTORY_TOKEN, getRandomASCIIString(16));
+    remote_path_from = layout->constructFileObjectKey(directory_info_from.remote_path, pathToGenericString(normalized_path_from.filename()));
+    remote_path_to = layout->constructFileObjectKey(directory_info_to.remote_path, pathToGenericString(normalized_path_to.filename()));
+    tmp_name_from = PlainRewritableLayout::generateRemovedName();
+    tmp_name_to = PlainRewritableLayout::generateRemovedName();
+    tmp_remote_path_from = layout->constructFileObjectKey(PlainRewritableLayout::ROOT_DIRECTORY_TOKEN, tmp_name_from);
+    tmp_remote_path_to = layout->constructFileObjectKey(PlainRewritableLayout::ROOT_DIRECTORY_TOKEN, tmp_name_to);
     const auto read_settings = getReadSettingsForMetadata();
     const auto write_settings = getWriteSettingsForMetadata();
 
-    if (fs_tree->existsFile(path_to))
-    {
-        if (!replaceable)
-            throw Exception(ErrorCodes::FILE_ALREADY_EXISTS, "Target file '{}' already exists", path_to);
+    had_existing_target = fs_tree->existsFile(pathToGenericString(path_to));
+    if (had_existing_target && !replaceable)
+        throw Exception(ErrorCodes::FILE_ALREADY_EXISTS, "Target file '{}' already exists", path_to);
 
-        fiu_do_on(FailPoints::plain_object_storage_copy_temp_target_file_fail_on_file_move, {
-            throw Exception(ErrorCodes::FAULT_INJECTED, "Injecting fault when moving from '{}' to '{}'", path_from, path_to);
-        });
-
-        object_storage->copyObject(
-            /*object_from=*/StoredObject(remote_path_to),
-            /*object_to=*/StoredObject(tmp_remote_path_to),
-            read_settings,
-            write_settings);
-        moved_existing_target_file = true;
-
-        fs_tree->removeFile(path_to);
-        fs_tree->recordFile(path_to, file_from_remote_info.value());
-
-        object_storage->removeObjectIfExists(StoredObject(remote_path_to));
-    }
-    else
-    {
-        fs_tree->recordFile(path_to, file_from_remote_info.value());
-    }
-
+    /// Save the source before touching the target.
+    source_copy_attempted = true;
     {
         fiu_do_on(FailPoints::plain_object_storage_copy_temp_source_file_fail_on_file_move, {
             throw Exception(ErrorCodes::FAULT_INJECTED, "Injecting fault when moving from '{}' to '{}'", path_from, path_to);
         });
 
-        object_storage->copyObject(
-            /*object_from=*/StoredObject(remote_path_from),
-            /*object_to=*/StoredObject(tmp_remote_path_from),
-            read_settings,
-            write_settings);
-        moved_existing_source_file = true;
+        writeTombstoneMarker(*object_storage, *layout, tmp_name_from);
+        copyBlobOfListedFile(*object_storage, path_from, remote_path_from, tmp_remote_path_from, read_settings, write_settings);
+    }
+
+    if (had_existing_target)
+    {
+        fiu_do_on(FailPoints::plain_object_storage_copy_temp_target_file_fail_on_file_move, {
+            throw Exception(ErrorCodes::FAULT_INJECTED, "Injecting fault when moving from '{}' to '{}'", path_from, path_to);
+        });
+
+        /// The target is deleted below and replaced only later, so until then the backup is its only copy: the marker
+        /// says the replacement is pending, which makes a load restore the backup rather than reclaim it.
+        pending_replace = PlainRewritableLayout::PendingReplace{
+            .directory_remote_path = directory_info_to.remote_path,
+            .file_name = pathToGenericString(normalized_path_to.filename()),
+            .size = fs_tree->getFileRemoteInfo(pathToGenericString(path_to)).value().bytes_size,
+        };
+        writePendingReplaceTombstoneMarker(*object_storage, *layout, tmp_name_to, *pending_replace);
+        copyBlobOfListedFile(*object_storage, path_to, remote_path_to, tmp_remote_path_to, read_settings, write_settings);
+
+        fs_tree->removeFile(pathToGenericString(path_to));
+        fs_tree->recordFile(pathToGenericString(path_to), file_from_remote_info.value());
+
+        target_remove_attempted = true;
+        object_storage->removeObjectIfExists(StoredObject(remote_path_to));
+    }
+    else
+    {
+        fs_tree->recordFile(pathToGenericString(path_to), file_from_remote_info.value());
     }
 
     {
@@ -849,11 +1076,22 @@ void MetadataStorageFromPlainObjectStorageMoveFileOperation::execute()
         });
         object_storage->copyObject(
             /*object_from=*/StoredObject(remote_path_from), /*object_to=*/StoredObject(remote_path_to), read_settings, write_settings);
+
+        /// Fires once the blob is published and before this method knows it.
+        fiu_do_on(FailPoints::plain_object_storage_fail_after_copy_on_file_move, {
+            throw Exception(ErrorCodes::FAULT_INJECTED, "Injecting fault after moving from '{}' to '{}'", path_from, path_to);
+        });
+
+        /// The replacement is in place, and the source is deleted only after this, so the move is complete as seen
+        /// from the object storage: from now on the backup of the target is garbage.
+        if (had_existing_target)
+            writeTombstoneMarker(*object_storage, *layout, tmp_name_to);
+
+        source_remove_attempted = true;
         object_storage->removeObjectIfExists(StoredObject(remote_path_from));
-        moved_file = true;
     }
 
-    fs_tree->removeFile(path_from);
+    fs_tree->removeFile(pathToGenericString(path_from));
 }
 
 void MetadataStorageFromPlainObjectStorageMoveFileOperation::undo()
@@ -863,50 +1101,123 @@ void MetadataStorageFromPlainObjectStorageMoveFileOperation::undo()
         LOG_TRACE(getLogger("MetadataStorageFromPlainObjectStorageMoveFileOperation"), "Reversing the metadata rewrite for the move from '{}' to '{}'", path_from, path_to);
 
         if (prefix_path_written_to)
-            writeDirectoryMetadata(*object_storage, *layout, normalizePath(path_to).parent_path(), previous_directory_info_to.value());
+        {
+            undoWithRetries(getLogger("MetadataStorageFromPlainObjectStorageMoveFileOperation"), fmt::format("restore the metadata of the directory of '{}'", path_to), [&]
+            {
+                writeDirectoryMetadata(*object_storage, *layout, normalizePath(pathToGenericString(path_to)).parent_path(), previous_directory_info_to.value());
+            });
+        }
 
         if (prefix_path_written_from)
-            writeDirectoryMetadata(*object_storage, *layout, normalizePath(path_from).parent_path(), previous_directory_info_from.value());
+        {
+            undoWithRetries(getLogger("MetadataStorageFromPlainObjectStorageMoveFileOperation"), fmt::format("restore the metadata of the directory of '{}'", path_from), [&]
+            {
+                writeDirectoryMetadata(*object_storage, *layout, normalizePath(pathToGenericString(path_from)).parent_path(), previous_directory_info_from.value());
+            });
+        }
 
         return;
     }
 
+    if (!source_copy_attempted)
+        return;
+
     const auto read_settings = getReadSettings();
     const auto write_settings = getWriteSettings();
 
-    if (moved_file)
-    {
-        LOG_WARNING(
-            getLogger("MetadataStorageFromPlainObjectStorageMoveFileOperation"),
-            "Removing file '{}' that was moved (replaceable = {}) from '{}",
-            path_to,
-            replaceable,
-            path_from);
+    auto log = getLogger("MetadataStorageFromPlainObjectStorageMoveFileOperation");
+    LOG_WARNING(log, "Reversing the move (replaceable = {}) of '{}' to '{}'", replaceable, path_from, path_to);
 
-        object_storage->removeObjectIfExists(StoredObject(remote_path_to));
+    /// Each stage says where one key has to end up and asks object storage whether it is already there, so it holds
+    /// whether the matching step of `execute` never ran, ran, or ran and lost its answer.
+    if (source_remove_attempted)
+    {
+        undoWithRetries(log, fmt::format("restore the blob of the source file '{}'", path_from), [&]
+        {
+            if (object_storage->exists(StoredObject(remote_path_from)))
+                return;
+
+            /// Stops the reversal: with both keys gone, `remote_path_to` may hold the last copy of the source, which the
+            /// stages below would overwrite or remove.
+            if (!object_storage->exists(StoredObject(tmp_remote_path_from)))
+                throw Exception(
+                    ErrorCodes::CORRUPTED_DATA,
+                    "Cannot restore the blob of the file '{}': it is absent both under its own key '{}' and under the "
+                    "temporary key '{}' the move copied it to",
+                    path_from,
+                    remote_path_from,
+                    tmp_remote_path_from);
+
+            object_storage->copyObject(
+                /*object_from=*/StoredObject(tmp_remote_path_from),
+                /*object_to=*/StoredObject(remote_path_from),
+                read_settings,
+                write_settings);
+        });
     }
 
-    if (moved_existing_source_file)
+    /// The source is back under its own key, so rolling the target back completes the rollback. The marker may already
+    /// say that the replacement is committed, so a process that dies in the middle of this has to find it pending
+    /// again, to restore the target from the backup rather than reclaim the backup.
+    if (pending_replace)
     {
-        object_storage->copyObject(
-            /*object_from=*/StoredObject(tmp_remote_path_from),
-            /*object_to=*/StoredObject(remote_path_from),
-            read_settings,
-            write_settings);
-
-        object_storage->removeObjectIfExists(StoredObject(tmp_remote_path_from));
+        undoWithRetries(log, fmt::format("mark the replacement of '{}' as pending", path_to), [&]
+        {
+            writePendingReplaceTombstoneMarker(*object_storage, *layout, tmp_name_to, *pending_replace);
+        });
     }
 
-    if (moved_existing_target_file)
+    undoWithRetries(log, fmt::format("restore the blob of the target file '{}'", path_to), [&]
     {
+        if (!had_existing_target)
+        {
+            /// The key held no file before the move, so nothing of value can be there.
+            object_storage->removeObjectIfExists(StoredObject(remote_path_to));
+            return;
+        }
+
+        /// The target is untouched until its removal is attempted, and by then its backup has completed.
+        if (!target_remove_attempted)
+            return;
+
+        if (!object_storage->exists(StoredObject(tmp_remote_path_to)))
+            throw Exception(
+                ErrorCodes::CORRUPTED_DATA,
+                "Cannot restore the blob of the file '{}': its temporary copy '{}' is gone, and the move may have removed "
+                "or overwritten its own key '{}'",
+                path_to,
+                tmp_remote_path_to,
+                remote_path_to);
+
         object_storage->copyObject(
             /*object_from=*/StoredObject(tmp_remote_path_to),
             /*object_to=*/StoredObject(remote_path_to),
             read_settings,
             write_settings);
+    });
 
+    /// The temporary copies go last, so a stage that fails never leaves the reversal without a copy it still needs.
+    /// Each marker outlives the copy it marks, so that a process that dies in the middle of this always leaves
+    /// either nothing or a marked leftover, never an unmarked one.
+    undoWithRetries(log, fmt::format("remove the temporary copy of the blob of the source file '{}'", path_from), [&]
+    {
+        object_storage->removeObjectIfExists(StoredObject(tmp_remote_path_from));
+    });
+
+    undoWithRetries(log, fmt::format("remove the tombstone marker of the temporary copy of the blob of the source file '{}'", path_from), [&]
+    {
+        removeTombstoneMarker(*object_storage, *layout, tmp_name_from);
+    });
+
+    undoWithRetries(log, fmt::format("remove the temporary copy of the blob of the target file '{}'", path_to), [&]
+    {
         object_storage->removeObjectIfExists(StoredObject(tmp_remote_path_to));
-    }
+    });
+
+    undoWithRetries(log, fmt::format("remove the tombstone marker of the temporary copy of the blob of the target file '{}'", path_to), [&]
+    {
+        removeTombstoneMarker(*object_storage, *layout, tmp_name_to);
+    });
 }
 
 void MetadataStorageFromPlainObjectStorageMoveFileOperation::finalize()
@@ -925,11 +1236,19 @@ void MetadataStorageFromPlainObjectStorageMoveFileOperation::finalize()
 
     removed_objects.push_back(StoredObject(remote_path_from));
 
-    if (moved_existing_source_file)
-        object_storage->removeObjectIfExists(StoredObject(tmp_remote_path_from));
+    if (source_copy_attempted)
+    {
+        fiu_do_on(FailPoints::plain_object_storage_fail_on_finalize, {
+            throw Exception(ErrorCodes::FAULT_INJECTED, "Injecting fault when finalizing the move from '{}' to '{}'", path_from, path_to);
+        });
 
-    if (moved_existing_target_file)
+        object_storage->removeObjectIfExists(StoredObject(tmp_remote_path_from));
         object_storage->removeObjectIfExists(StoredObject(tmp_remote_path_to));
+        /// The markers outlive the objects they mark, so that a process that dies in the middle of this always
+        /// leaves either nothing or a marked leftover, never an unmarked one.
+        removeTombstoneMarker(*object_storage, *layout, tmp_name_from);
+        removeTombstoneMarker(*object_storage, *layout, tmp_name_to);
+    }
 }
 
 MetadataStorageFromPlainObjectStorageRemoveRecursiveOperation::MetadataStorageFromPlainObjectStorageRemoveRecursiveOperation(
@@ -948,24 +1267,34 @@ MetadataStorageFromPlainObjectStorageRemoveRecursiveOperation::MetadataStorageFr
     , log(getLogger("MetadataStorageFromPlainObjectStorageRemoveRecursiveOperation"))
 {
     chassert(metrics);
-    tmp_path = getRandomASCIIString(16);
+    /// The subtree is moved under a reserved name, so that a concurrent load does not resurrect it under the original path,
+    /// and so that the objects can be reclaimed on the next load if the process dies before `finalize` deletes them.
+    tmp_name = PlainRewritableLayout::generateRemovedName();
+    tmp_path = tmp_name;
     move_to_tmp_op = std::make_unique<MetadataStorageFromPlainObjectStorageMoveDirectoryOperation>(path / "", tmp_path / "", fs_tree, object_storage, layout, metrics);
 }
 
 void MetadataStorageFromPlainObjectStorageRemoveRecursiveOperation::execute()
 {
-    /// Unfortunately we are able to create merge tree unlinked from database directory.
-    /// In this case during the dropAllData method removeRecursive can be called pointing to the root folder.
-    /// I don't know what to do in this case, so right now it is a no-op.
-    if (normalizePath(path).empty())
-        return;
+    if (normalizePath(pathToGenericString(path)).empty())
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Can't remove root folder");
 
-    if (fs_tree->existsDirectory(path))
+    if (fs_tree->existsDirectory(pathToGenericString(path)))
     {
+        /// The marker has to be there before the subtree is moved under the reserved name, so that a load
+        /// never sees the moved subtree unmarked, which would make it look like ordinary data.
+        /// The move rewrites the directories one at a time, so until it is complete the marker says that the
+        /// removal is pending: a load that finds it moves whatever is under the reserved name back.
+        writeTombstoneMarker(*object_storage, *layout, tmp_name, pathToGenericString(path / ""));
+        marker_written = true;
+
         move_tried = true;
         move_to_tmp_op->execute();
 
-        for (const auto & [subdir, remote_info] : fs_tree->getSubtreeRemoteInfo(tmp_path))
+        /// Only now the whole subtree is under the reserved name, and the removal can be reclaimed instead.
+        writeTombstoneMarker(*object_storage, *layout, tmp_name);
+
+        for (const auto & [subdir, remote_info] : fs_tree->getSubtreeRemoteInfo(pathToGenericString(tmp_path)))
         {
             auto subdir_path = tmp_path / subdir;
 
@@ -978,7 +1307,7 @@ void MetadataStorageFromPlainObjectStorageRemoveRecursiveOperation::execute()
             LOG_TRACE(log, "Removing directory '{}'", subdir_path);
 
             auto metadata_object_key = layout->constructDirectoryObjectKey(remote_info->remote_path);
-            objects_to_remove.emplace_back(metadata_object_key, path);
+            metadata_objects_to_remove.emplace_back(metadata_object_key, pathToGenericString(path));
 
             /// We also need to remove all files inside each of the subdirectories, but only the blobs that are not shared with files outside.
             for (const auto & [filename, file_info] : remote_info->files)
@@ -989,7 +1318,7 @@ void MetadataStorageFromPlainObjectStorageRemoveRecursiveOperation::execute()
                 if (fs_tree->getBlobLinkCount(blob_key) == 1)
                 {
                     LOG_TRACE(log, "Removing file '{}'", file_path);
-                    objects_to_remove.emplace_back(layout->constructBlobObjectKey(blob_key), file_path);
+                    data_objects_to_remove.emplace_back(layout->constructBlobObjectKey(blob_key), pathToGenericString(file_path));
                 }
                 else
                 {
@@ -999,7 +1328,7 @@ void MetadataStorageFromPlainObjectStorageRemoveRecursiveOperation::execute()
             }
         }
 
-        fs_tree->removeDirectory(tmp_path);
+        fs_tree->removeDirectory(pathToGenericString(tmp_path));
     }
 }
 
@@ -1007,8 +1336,19 @@ void MetadataStorageFromPlainObjectStorageRemoveRecursiveOperation::undo()
 {
     if (move_tried)
     {
+        /// The marker may already say that the removal is committed. Moving the subtree back rewrites the
+        /// directories one at a time again, so a process that dies in the middle of it must find the removal
+        /// pending, to finish moving the subtree back rather than reclaim what is still under the reserved name.
+        undoWithRetries(log, fmt::format("mark the removal of '{}' as pending", path), [&]
+        {
+            writeTombstoneMarker(*object_storage, *layout, tmp_name, pathToGenericString(path / ""));
+        });
+
         move_to_tmp_op->undo();
     }
+
+    if (marker_written)
+        removeTombstoneMarker(*object_storage, *layout, tmp_name);
 }
 
 void MetadataStorageFromPlainObjectStorageRemoveRecursiveOperation::finalize()
@@ -1016,8 +1356,30 @@ void MetadataStorageFromPlainObjectStorageRemoveRecursiveOperation::finalize()
     if (!move_tried)
         return;
 
-    object_storage->removeObjectsIfExist(objects_to_remove);
-    removed_objects.append_range(objects_to_remove);
+    FailPointInjection::pauseFailPoint(FailPoints::plain_object_storage_pause_before_remove_recursive_finalize);
+
+    fiu_do_on(FailPoints::plain_object_storage_fail_on_finalize, {
+        throw Exception(ErrorCodes::FAULT_INJECTED, "Injecting fault when finalizing the removal of '{}'", path);
+    });
+
+    /// The `prefix.path` object of a directory is the only thing that lets the next load find the objects of this
+    /// subtree, so it has to outlive them: the data objects are deleted first, and the `prefix.path` objects only
+    /// once all of them are gone. A single pass would not do, because the multi-object delete of S3 and Azure
+    /// gives no ordering guarantees within a request: a directory could lose its `prefix.path` while still having
+    /// data objects, and if the process died at that moment, they would become unreachable forever.
+    /// The objects were chosen by `execute`, which keeps the blobs shared with the files outside of the subtree.
+    object_storage->removeObjectsIfExist(data_objects_to_remove);
+
+    FailPointInjection::pauseFailPoint(FailPoints::plain_object_storage_pause_before_remove_recursive_metadata);
+
+    object_storage->removeObjectsIfExist(metadata_objects_to_remove);
+
+    /// The marker is deleted last: it is what tells the next load that the leftovers of this removal are
+    /// garbage, so it has to outlive every object it covers.
+    removeTombstoneMarker(*object_storage, *layout, tmp_name);
+
+    removed_objects.append_range(data_objects_to_remove);
+    removed_objects.append_range(metadata_objects_to_remove);
 }
 
 }

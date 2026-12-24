@@ -58,16 +58,26 @@ class Workflow:
         enable_job_filtering_by_changes: bool = False
         enable_cache: bool = False
         enable_report: bool = False
+        # When true (or when Settings.PRAKTIKA_DEBUG is set), the
+        # praktika-controller's full per-job log is attached to each job's result
+        # for debugging (native engine only).
+        praktika_debug: bool = False
         # do a best effort to merge the PR if all jobs are successful
         enable_automerge: bool = False
         enable_merge_ready_status: bool = False
+        # Merge queue workflows only. When a job fails in a merge group and the same job
+        # passed in the group below it, remove the pull request of the group from the
+        # merge queue at once instead of leaving it there until the queue reaches it,
+        # see `merge_queue.py`. The token of the workflow must be allowed to do that.
+        enable_merge_queue_culprit_removal: bool = False
         enable_gh_summary_comment: bool = False
         # GitHub Actions engine only: post commit statuses for failed jobs.
         # Ignored (no-op) on the Praktika engine, which always publishes
         # workflow/job status via the GitHub Checks API.
         enable_commit_status_on_failure: bool = False
         enable_cidb: bool = False
-        enable_merge_commit: bool = False
+        # Emit `queue: max` so pending runs queue (up to 100) instead of coalescing to the latest.
+        enable_concurrency_queue: bool = False
         cron_schedules: List[str] = field(default_factory=list)
         inputs: List["Workflow.Config.InputConfig"] = field(default_factory=list)
         pre_hooks: List[Union[str, callable]] = field(default_factory=list)
@@ -93,6 +103,10 @@ class Workflow:
         # Optional runner label override for Praktika-native jobs such as
         # Config Workflow and Finish Workflow.
         native_job_runs_on: List[str] = field(default_factory=list)
+        # Optional timeout (seconds) override for the Praktika-native Config
+        # Workflow job, for a workflow whose .pre_hooks legitimately wait longer
+        # than the default allows. 0 keeps the default.
+        config_job_timeout: int = 0
         # Simple mode: the job is not required to dump a Result and praktika
         # derives the job outcome purely from the script exit code
         # (0 -> OK, non-zero -> FAIL). Setup-env / pre-run failures and
@@ -108,6 +122,8 @@ class Workflow:
         # If set, every runs_on label across user-defined and Praktika-injected
         # jobs is prefixed with this string, except "self-hosted".
         runs_on_label_prefix: str = ""
+        # Override the dispatch and schedule `concurrency.group`; empty keeps `${{ github.workflow }}`.
+        concurrency_group: str = ""
         # If set, GHAuth mints the GitHub token for this workflow's jobs by
         # invoking this AWS Lambda instead of Settings.GH_AUTH_LAMBDA_NAME. Lets
         # a workflow control its token's permission scope - e.g. a more
@@ -178,12 +194,20 @@ class Workflow:
             raise RuntimeError(message)
 
         def _enabled_workflow_config(self):
+            from .settings import Settings
+
             return (
                 self.enable_cache
                 or self.enable_report
                 or self.dockers
                 or self.enable_merge_ready_status
                 or self.pre_hooks
+                # The repo snapshot is built by the Config Workflow, so a native
+                # workflow needs one injected even if it enables nothing else.
+                or (
+                    self.engine == Workflow.Engine.PRAKTIKA
+                    and Settings.ENABLE_S3_REPO_SNAPSHOT
+                )
             )
 
         @dataclass

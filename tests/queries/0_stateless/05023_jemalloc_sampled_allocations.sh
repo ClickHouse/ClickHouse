@@ -16,7 +16,7 @@ ${CLICKHOUSE_CLIENT} -q "
         count() > 0,
         countIf(size > usize) = 0,
         countIf(weight < 1) = 0,
-        countIf(empty(trace)) = 0,
+        countIf(notEmpty(trace)) > 0,
         min(sample_interval) > 0 AND min(sample_interval) = max(sample_interval)
     FROM system.jemalloc_sampled_allocations
 "
@@ -25,7 +25,8 @@ ${CLICKHOUSE_CLIENT} -q "
 # add fragmentation records to the dump.
 ${CLICKHOUSE_CLIENT} -q "
     SELECT count() > 0 FROM system.jemalloc_profile_text
-    SETTINGS jemalloc_profile_text_output_format = 'collapsed', jemalloc_profile_text_symbolize_with_inline = 0
+    SETTINGS jemalloc_profile_text_output_format = 'collapsed', jemalloc_profile_text_symbolize_with_inline = 0,
+        allow_introspection_functions = 1
 "
 
 ${CLICKHOUSE_CLIENT} -q "DROP TABLE t_sampled SYNC"

@@ -53,7 +53,7 @@ PRIMARY KEY Id
 * `AttrName AttrType` — 数据列。属性可以有多个。
 
 <div id="key">
-  ## 键
+  ## 键 {#key}
 </div>
 
 ClickHouse 支持以下几种键类型：
@@ -68,7 +68,7 @@ XML 结构中只能包含 `<id>` 或 `<key>` 其中之一。DDL 查询中必须�
 </Note>
 
 <div id="numeric-key">
-  ### 数值键
+  ### 数值键 {#numeric-key}
 </div>
 
 类型：`UInt64`。
@@ -98,11 +98,9 @@ PRIMARY KEY Id
 
 * `PRIMARY KEY` – 键所在列的名称。
 
-<div id="composite-key">
-  ### 复合键
-</div>
+### 复合键 {#composite-key}
 
-键可以是由任意类型的字段组成的 `tuple`。在这种情况下，[布局](/zh/reference/statements/create/dictionary/layouts/overview)必须为 `complex_key_hashed` 或 `complex_key_cache`。
+键可以是由任意类型的字段组成的 `tuple`。对于一般的复合键，请选择 `complex_key_*` [布局](/zh/reference/statements/create/dictionary/layouts/overview)。
 
 <Tip>
   复合键也可以只包含一个元素。例如，这样就可以使用字符串作为键。
@@ -124,6 +122,7 @@ PRIMARY KEY Id
         ...
     </key>
 ...
+</structure>
 ```
 
 或
@@ -142,8 +141,14 @@ PRIMARY KEY field1, field2
 
 当复合键仅由一个属性组成时，可以直接传递键值，而无需将其包装在 `tuple` 中。例如，`dictGetString('dict_name', 'attr_name', 'key')` 和 `dictGetString('dict_name', 'attr_name', tuple('key'))` 都是有效的。
 
+复合键按其序列化后的字节进行匹配，而不是按 SQL 浮点相等性进行匹配。对于 `Float32` 和 `Float64` 类型的键分量，正零和负零是不同的键，位模式不同的 NaN 也是不同的键。例如，如果字典中只存储了 `0.0`，则对 `tuple(-0.0)` 调用 `dictHas` 会返回 `0`，而 `dictGetOrDefault` 会返回所提供的默认值。此规则适用于 `complex_key_*` 布局，包括 `complex_key_direct`。
+
+使用 `direct` 算法的连接会按照与字典相同的方式匹配键。当右表是字典且按其键进行连接时，默认的 [`join_algorithm`](/zh/reference/settings/session-settings/join#join_algorithm) 会首选该算法。其他 JOIN 算法则会读取整个字典，并按各自的规则匹配浮点键：例如，基于哈希的算法会将 `0.0` 和 `-0.0` 视为同一个键。
+
+如果不希望出现这些差异，请在字典源和查找表达式中以一致的方式对键进行规范化，或改用非浮点类型的键。对于 `direct` 和 `cache` 布局，源端的比较和类型转换也会影响能够拉取到哪些行。
+
 <div id="attributes">
-  ## 属性
+  ## 属性 {#attributes}
 </div>
 
 配置示例：
