@@ -1117,10 +1117,14 @@ struct ToTime64Transform
 template <typename DataType>
 struct FormatImpl
 {
+    /// Inlined into the per-value loops of every conversion, whichever translation unit instantiates them.
     template <typename ReturnType = void>
-    static ReturnType execute(const typename DataType::FieldType x, WriteBuffer & wb, const DataType *, const DateLUTImpl *)
+    ALWAYS_INLINE static ReturnType execute(IntTextArgument<typename DataType::FieldType> x, WriteBuffer & wb, const DataType *, const DateLUTImpl *)
     {
-        writeText(x, wb);
+        if constexpr (is_floating_point<typename DataType::FieldType>)
+            writeFloatText(x, wb);
+        else
+            writeText(x, wb);
         return ReturnType(true);
     }
 };
@@ -2314,7 +2318,18 @@ static ColumnPtr NO_SANITIZE_UNDEFINED convertDecimal(ColTo && col_to, ColFrom &
                 convert_result = tryConvertToDecimal<FromDataType, ToDataType>(vec_from[i], col_to->getScale(), result);
 
             if (!convert_result)
-                throw Exception(ErrorCodes::CANNOT_CONVERT_TYPE, "Value {} cannot be safely converted into type {}", static_cast<double>(vec_from[i]), ToDataType::family_name);
+            {
+                const auto value = [&]
+                {
+                    if constexpr (IsDataTypeDecimal<FromDataType>)
+                        return toString(vec_from[i], col_from->getScale());
+                    else
+                        return toString(vec_from[i]);
+                }();
+
+                throw Exception(
+                    ErrorCodes::CANNOT_CONVERT_TYPE, "Value {} cannot be safely converted into type {}", value, ToDataType::family_name);
+            }
 
             vec_to[i] = result;
         }
@@ -3983,7 +3998,7 @@ struct ConvertImplFromDynamicToColumn
         const ColumnsWithTypeAndName & arguments,
         const DataTypePtr & result_type,
         size_t input_rows_count,
-        const std::function<ColumnPtr(ColumnsWithTypeAndName &, const DataTypePtr)> & nested_convert,
+        const std::function<ColumnPtr(ColumnsWithTypeAndName &, const DataTypePtr &)> & nested_convert,
         bool throw_on_null = false);
 };
 
@@ -3993,7 +4008,7 @@ struct ConvertImplFromVariantToColumn
         const ColumnsWithTypeAndName & arguments,
         const DataTypePtr & result_type,
         size_t input_rows_count,
-        const std::function<ColumnPtr(ColumnsWithTypeAndName &, const DataTypePtr)> & nested_convert,
+        const std::function<ColumnPtr(ColumnsWithTypeAndName &, const DataTypePtr &)> & nested_convert,
         bool throw_on_null = false);
 };
 
@@ -6560,7 +6575,7 @@ private:
     /// throws.
     WrapperType createStringParsingWrapper(bool requested_result_is_nullable) const;
 
-    WrapperType createUInt8ToBoolWrapper(DataTypePtr from_type, DataTypePtr to_type) const;
+    WrapperType createUInt8ToBoolWrapper(const DataTypePtr & from_type, const DataTypePtr & to_type) const;
 
     WrapperType createStringWrapper(const DataTypePtr & from_type) const;
 
@@ -6729,7 +6744,7 @@ FunctionBasePtr createFunctionBaseCast(
     const char * name,
     const ColumnsWithTypeAndName & arguments,
     const DataTypePtr & return_type,
-    std::optional<CastDiagnostic> diagnostic,
+    const std::optional<CastDiagnostic> & diagnostic,
     CastType cast_type,
     bool nulls_from_source_only);
 

@@ -90,6 +90,7 @@ namespace ProfileEvents
     extern const Event FilesystemCacheEvictionReusedIterator;
     extern const Event FilesystemCacheSkippedBusyPriorityLock;
     extern const Event ExternalProcessingFilesFallbackFromCache;
+    extern const Event FilesystemCacheLoadMetadataMicroseconds;
     extern const Event FilesystemCacheFreeSpaceKeepingThreadRun;
     extern const Event FilesystemCacheFreeSpaceKeepingThreadNothingToEvict;
     extern const Event FilesystemCacheFreeSpaceKeepingThreadNoCandidates;
@@ -119,6 +120,7 @@ namespace DB::ErrorCodes
 {
     extern const int FILECACHE_ACCESS_DENIED;
     extern const int CANNOT_READ_ALL_DATA;
+    extern const int CANNOT_SCHEDULE_TASK;
 }
 namespace DB::FileCacheSetting
 {
@@ -393,6 +395,21 @@ static void increasePriority(const HolderPtr & holder)
 {
     for (auto & it : *holder)
         it->increasePriority();
+}
+
+/// A promotion skips its downgrade walk when a writer holds or waits for the priority guard, e.g. the
+/// background maintenance task of the cache; the hit is then repeated, as the next read of the segment would do.
+static void increasePriorityWhenGuardIsFree(const HolderPtr & holder)
+{
+    for (size_t attempt = 0; attempt < 1000; ++attempt)
+    {
+        const auto skipped_before = ProfileEvents::global_counters[ProfileEvents::FilesystemCacheSkippedBusyPriorityLock];
+        increasePriority(holder);
+        if (ProfileEvents::global_counters[ProfileEvents::FilesystemCacheSkippedBusyPriorityLock] == skipped_before)
+            return;
+        sleepForMilliseconds(1);
+    }
+    ADD_FAILURE() << "The promotion was skipped because the priority guard stayed busy";
 }
 
 [[maybe_unused]] static void increasePriority(const HolderPtr & holder, size_t pos)
@@ -2137,7 +2154,7 @@ try
             assertEqual(holder, { Range(offset, offset + size - 1) }, { State::DOWNLOADED });
         };
 
-        auto check_covering_range = [&](size_t offset, size_t size, Ranges covering_ranges)
+        auto check_covering_range = [&](size_t offset, size_t size, const Ranges & covering_ranges)
         {
             auto holder = cache.getOrSet(key, offset, size, file_size, {}, 0, user);
             std::vector<State> states(covering_ranges.size(), State::DOWNLOADED);
@@ -3544,7 +3561,7 @@ TEST_F(FileCacheTest, EvictionMetricsTryIncreasePriority)
 
     /// Promote C: protected full → downgrade A (releasable) → probationary has no
     /// room (C holds its slot with a Moving flag) → D (releasable) is evicted.
-    increasePriority(holderC);
+    increasePriorityWhenGuardIsFree(holderC);
 
     EXPECT_GT(sum_dim("filesystem_cache_evictions_total") - evictions_before, 0.0)
         << "Promotion-induced probationary eviction must be counted in the metric";
@@ -3800,14 +3817,14 @@ namespace
     /// Creators for SplitFileCachePriority inner queues used by the split-cache tests below.
     std::unique_ptr<IFileCachePriority> makeLRUInner(
         IFileCachePriority::QueueType queue_type, size_t max_size, size_t max_elements,
-        double /* size_ratio */, size_t /* overcommit_step */, String desc)
+        double /* size_ratio */, size_t /* overcommit_step */, const String & desc)
     {
         return std::make_unique<LRUFileCachePriority>(queue_type, max_size, max_elements, desc);
     }
 
     std::unique_ptr<IFileCachePriority> makeSLRUInner(
         IFileCachePriority::QueueType queue_type, size_t max_size, size_t max_elements,
-        double size_ratio, size_t /* overcommit_step */, String desc)
+        double size_ratio, size_t /* overcommit_step */, const String & desc)
     {
         return std::make_unique<SLRUFileCachePriority>(queue_type, max_size, max_elements, size_ratio, desc);
     }
@@ -4923,7 +4940,7 @@ TEST_F(FileCacheTest, SLRUPromotionSkippedWhilePriorityGuardIsBusy)
     assertProbationary(cache->dumpQueue(), { Range(50, 59) });
 
     /// With the guard free the same hit downgrades [0, 9] and promotes.
-    hit(50, 10);
+    increasePriorityWhenGuardIsFree(cache->getOrSet(key, 50, 10, file_size, {}, 0, user));
     assertProtected(cache->dumpQueue(), { Range(10, 29), Range(30, 49), Range(50, 59) });
     assertProbationary(cache->dumpQueue(), { Range(0, 9) });
 }
@@ -6359,6 +6376,63 @@ TEST_F(FileCacheTest, FailedLoadDoesNotLeaveEmptyKeyDirectoriesInCleanupQueue)
     cache.reset();
     for (const auto & directory : empty_key_directories)
         ASSERT_FALSE(fs::exists(directory)) << directory;
+}
+
+TEST_F(FileCacheTest, FailedAsynchronousLoadDoesNotLeakIntoGlobalThreadPool)
+{
+    ServerUUID::setRandomForUnitTests();
+    DB::ThreadStatus thread_status;
+
+    /// A directory which is not empty and not named by a key fails the load.
+    const auto bad_directory = getKeyDirectory(FileCacheKey::fromPath("key")).parent_path() / "not_a_key";
+    fs::create_directories(bad_directory);
+    std::ofstream(bad_directory / "0").close();
+
+    /// Take an error which an earlier test may have left in the global thread pool.
+    {
+        CannotAllocateThreadFaultInjector::setFaultProbability(1.0);
+        SCOPE_EXIT({ CannotAllocateThreadFaultInjector::setFaultProbability(0.0); });
+        try
+        {
+            ThreadFromGlobalPool([] {}).join();
+        }
+        catch (...) // NOLINT(bugprone-empty-catch) Ok: only the error of the failed load below is checked
+        {
+        }
+    }
+
+    auto settings = getSettingsForLoadTests(/* max_size */ 1000);
+    settings[FileCacheSetting::load_metadata_asynchronously] = true;
+    const auto load_metadata_microseconds_before = ProfileEvents::global_counters[ProfileEvents::FilesystemCacheLoadMetadataMicroseconds];
+    {
+        auto cache = DB::FileCache("FailedAsynchronousLoad", settings);
+        cache.initialize();
+
+        /// The cache shutdown stops the load, so it must fail before the cache is destroyed.
+        Stopwatch watch;
+        while (ProfileEvents::global_counters[ProfileEvents::FilesystemCacheLoadMetadataMicroseconds] == load_metadata_microseconds_before)
+        {
+            ASSERT_LT(watch.elapsedSeconds(), 60) << "The metadata load did not finish";
+            sleepForMilliseconds(10);
+        }
+        ASSERT_THROW(cache.getEvictionPolicyType(), DB::Exception);
+    }
+
+    /// The pool worker keeps the error of a finished job only after `join` returns.
+    sleepForMilliseconds(100);
+
+    /// A thread which fails to start must report its own error and not the one of the failed load.
+    CannotAllocateThreadFaultInjector::setFaultProbability(1.0);
+    SCOPE_EXIT({ CannotAllocateThreadFaultInjector::setFaultProbability(0.0); });
+    try
+    {
+        ThreadFromGlobalPool([] {}).join();
+        FAIL() << "Expected CANNOT_SCHEDULE_TASK";
+    }
+    catch (const DB::Exception & e)
+    {
+        ASSERT_EQ(e.code(), DB::ErrorCodes::CANNOT_SCHEDULE_TASK) << e.displayText();
+    }
 }
 
 TEST_F(FileCacheTest, LoadMetadataCountsKeysWithoutFileSegments)
