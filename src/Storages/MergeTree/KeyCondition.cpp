@@ -4181,10 +4181,10 @@ bool KeyCondition::tryPrepareSetColumnsForIndex(
                         filter[i] = 0;
                 }
 
-                const DataTypePtr narrowed_type = std::make_shared<DataTypeFixedString>(width);
+                const DataTypePtr narrowed_type = make_intrusive<DataTypeFixedString>(width);
                 if (nullable_column)
                 {
-                    set_column = ColumnNullable::create(std::move(narrowed_values), nullable_column->getNullMapColumnPtr());
+                    set_column = ColumnNullable::create(ColumnPtr(std::move(narrowed_values)), nullable_column->tryGetNullMapColumnPtr());
                     set_element_type = makeNullable(narrowed_type);
                 }
                 else
