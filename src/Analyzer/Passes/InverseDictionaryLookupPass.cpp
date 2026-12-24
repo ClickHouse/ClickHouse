@@ -681,10 +681,10 @@ public:
                     return;
                 }
 
-                /// The set of a constant array also respects `max_rows_in_set` and `max_bytes_in_set`, and with
-                /// `set_overflow_mode = 'throw'` it fails although the original `dictGet` does not build a set.
-                if ((getSettings()[Setting::max_rows_in_set] != 0 || getSettings()[Setting::max_bytes_in_set] != 0)
-                    && getSettings()[Setting::set_overflow_mode] == OverflowMode::THROW)
+                /// The set of a constant array respects `max_rows_in_set` and `max_bytes_in_set` and fails with
+                /// `set_overflow_mode = 'throw'`, although the original `dictGet` does not build a set.
+                /// With `'break'` a constant set is not truncated, so the fold stays.
+                if (hasSetSizeLimits() && getSettings()[Setting::set_overflow_mode] == OverflowMode::THROW)
                     return;
 
                 /// Multiple keys and the keys above use membership in the constant array of keys.
@@ -953,7 +953,7 @@ private:
         /// can be truncated and not contain all required elements, so the optimization can produce
         /// wrong results. With `set_overflow_mode = 'throw'`, the query fails although the original
         /// `dictGet` does not build a set. Skip optimization for both cases.
-        if (getSettings()[Setting::max_rows_in_set] != 0 || getSettings()[Setting::max_bytes_in_set] != 0)
+        if (hasSetSizeLimits())
             return false;
 
         /// Only the `IN (SELECT ... FROM dictionary(...))` rewrite uses the `dictionary()`
@@ -1068,6 +1068,11 @@ private:
         if (original_result_type && !replacement_node->getResultType()->equals(*original_result_type))
             return createCastFunction(std::move(replacement_node), original_result_type, getContext());
         return replacement_node;
+    }
+
+    bool hasSetSizeLimits() const
+    {
+        return getSettings()[Setting::max_rows_in_set] != 0 || getSettings()[Setting::max_bytes_in_set] != 0;
     }
 
     bool isCreateTemporaryTableGranted()
