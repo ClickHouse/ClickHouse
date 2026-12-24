@@ -17327,10 +17327,19 @@ NameSet MergeTreeData::getColumnsReadByMutationCommand(
     NameSet read;
     NameSet updated;
 
+    /// The names are compared with real column names: read them as written.
+    ContextPtr build_context = local_context;
+    if (local_context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
+    {
+        auto context_copy = Context::createCopy(local_context);
+        context_copy->setSetting("enable_case_insensitive_syntax", false);
+        build_context = std::move(context_copy);
+    }
+
     auto add_identifiers = [&](ASTPtr expression)
     {
         normalizeSetOperations(expression, local_context);
-        collectReadNames(buildQueryTree(expression, local_context), /*in_subquery=*/ false, columns, read);
+        collectReadNames(buildQueryTree(expression, build_context), /*in_subquery=*/ false, columns, read);
     };
 
     /// The mutation writes the column from its default. A recalculated column is overwritten afterwards.
