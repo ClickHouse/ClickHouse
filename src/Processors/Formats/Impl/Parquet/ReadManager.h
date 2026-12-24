@@ -100,6 +100,9 @@ private:
         size_t row_subgroup_idx = UINT64_MAX;
         size_t column_idx = UINT64_MAX;
         size_t cost_estimate_bytes = 0;
+        /// For a task that forms a column served from the columns cache, see `addTasksToReadColumns`: the index
+        /// of the column in the output block. Such a task has no `column_idx`.
+        size_t cached_idx_in_output_block = UINT64_MAX;
 
         struct Comparator
         {
@@ -164,6 +167,8 @@ private:
 
     /// Whether readAheadColumnData starts ColumnData prefetches of schedulable row groups ahead of their decoding.
     bool column_data_read_ahead = false;
+    /// Row groups a reader may keep in flight, decoding or read ahead, at least.
+    size_t min_read_ahead_depth = 0;
     /// Held shared by ColumnData admission rounds and exclusively by readAheadColumnData, which never overlaps them.
     SharedMutex column_data_prefetch_mutex;
     /// Row groups whose current ColumnData prefetches were started by read-ahead and whose decoding
@@ -188,6 +193,8 @@ private:
     void scheduleTask(Task task, bool is_first_in_group, MemoryUsageDiff & diff, VectorWithMemoryTracking<Task> & out_tasks);
     /// The estimated memory of the output of the primitive column `column_idx` in the row subgroup.
     MemoryUsageToken reserveOutputColumnMemory(size_t column_idx, const RowGroup & row_group, const RowSubgroup & row_subgroup, MemoryUsageDiff & diff);
+    /// Charges an estimate of memory to the stage of `diff`, bounded by `Reader::memoryEstimateLimit`.
+    MemoryUsageToken reserveEstimatedMemory(double estimate, MemoryUsageDiff & diff) const;
     void runTask(Task task, bool last_in_batch, MemoryUsageDiff & diff);
     /// A live reservation handle on the memory the dictionary-filter pruning path may still use: the
     /// reader's memory high watermark minus what the `Dictionary` stage already holds (the decoded
@@ -212,6 +219,8 @@ private:
     void addTasksToReadColumns(size_t row_group_idx, size_t row_subgroup_idx, ReadStage stage, size_t step_idx, MemoryUsageDiff & diff);
     void advanceDeliveryPtrIfNeeded(size_t row_group_idx, MemoryUsageDiff & diff);
     void admitTopKRowGroups(MemoryUsageDiff & diff);
+    /// Drops the task's row subgroup if the top-K threshold now excludes its row group.
+    void skipIfExcludedByTopK(const Task & task);
     /// Called when the row group is fully read or skipped; no-op if it wasn't admitted by admitTopKRowGroups.
     void releaseTopKAdmission(size_t row_group_idx, MemoryUsageDiff & diff);
     void flushMemoryUsageDiff(MemoryUsageDiff && diff);

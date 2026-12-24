@@ -173,7 +173,7 @@ StatelessWorkersProviderPtr StatelessWorkersProviderRegistry::getProvider(const 
     if (!global_context)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "No global context to resolve a stateless worker cluster");
     /// One configuration for the whole lookup, so the selection, the signature and the build agree.
-    const auto & config = global_context->getConfigRef();
+    const auto & config = global_context->getConfigRefSlow();
     if (!config.getBool("stateless_worker_client.enabled", false))
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "Stateless worker client is not enabled in configuration");
     /// The default cluster is cached under one key whether it was selected by an empty value or by name.
@@ -210,7 +210,7 @@ StatelessWorkersProviderPtr StatelessWorkersProviderRegistry::tryGetProvider(con
     String canonical;
     try
     {
-        canonical = canonicalizeClusterName(global_context->getConfigRef(), cluster_name);
+        canonical = canonicalizeClusterName(global_context->getConfigRefSlow(), cluster_name);
     }
     catch (const Exception &)
     {
@@ -238,6 +238,12 @@ String StatelessWorkersProviderRegistry::getClusterDisplayName(const Poco::Util:
     if (!cluster_name.empty())
         return cluster_name;
     return config.getString("stateless_worker_client.default_cluster_name", "");
+}
+
+String StatelessWorkersProviderRegistry::getClusterLogName(const Poco::Util::AbstractConfiguration & config, const String & cluster_name)
+{
+    const String alias = tryReadAlias(config, clusterConfigPrefix(cluster_name) + ".alias", cluster_name, nullptr);
+    return alias.empty() ? getClusterDisplayName(config, cluster_name) : alias;
 }
 
 String StatelessWorkersProviderRegistry::getClusterAlias(const Poco::Util::AbstractConfiguration & config, const String & cluster_name)
