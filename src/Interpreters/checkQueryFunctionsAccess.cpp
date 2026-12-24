@@ -99,7 +99,11 @@ void checkFunctionReference(const IAST & argument, const ContextPtr & context)
         return;
 
     if (auto resolver = FunctionFactory::instance().tryGet(identifier->name(), context))
+    {
         resolver->checkAccessOnBuild();
+        /// Its arguments are not known before execution, e.g. the name of a macro of `getMacro`.
+        resolver->checkArgumentsAccessOnBuild({});
+    }
     checkSQLFunctionBody(identifier->name(), context);
 }
 
