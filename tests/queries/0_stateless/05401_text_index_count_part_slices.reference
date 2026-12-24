@@ -1,8 +1,10 @@
 one part
 (ReadFromTextIndexCount)
-TextIndexCount × 5 0 → 1
+TextIndexCount 0 → 1
 all folded	1
 any folded	1599
+(ReadFromTextIndexCount)
+TextIndexCount × 5 0 → 1
 all	200
 any	200400
 normal read all	200
@@ -13,7 +15,7 @@ TextIndexCount × 6 0 → 1
 (ReadFromTextIndexCount)
 TextIndexCount × 4 0 → 1
 (ReadFromTextIndexCount)
-TextIndexCount × 2 0 → 1
+TextIndexCount 0 → 1
 max_threads = 1
 all	103000
 all edge	714
@@ -55,7 +57,7 @@ normal read all three	14286
 any	128572
 codec none
 (ReadFromTextIndexCount)
-TextIndexCount × 4 0 → 1
+TextIndexCount 0 → 1
 all rare	50
 all	100000
 all three	100000

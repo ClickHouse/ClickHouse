@@ -1,8 +1,9 @@
 -- Tags: no-parallel-replicas
--- `ReadFromTextIndexCount` counts the parts in slices of rows claimed by all streams, so a large part is not counted by
--- a single stream. A part gets a multiple of its share of the streams in slices of whole windows of the cursors
--- (65536 rows). The counts of one token and of a phrase of one term are given by the dictionary of each part, so their
--- parts are not split. The counts and the read rows must match the normal read path.
+-- `ReadFromTextIndexCount` reads the dictionaries of the parts while the pipeline is built. They give the counts of one token
+-- and of a phrase of one term, and the counts of the tokens with one block of postings each. The rows of the other parts are
+-- divided into slices of whole windows of the cursors (65536 rows) claimed by all streams, so a large part is not counted by
+-- a single stream, and the pipeline is wide only if there are postings to read.
+-- The counts and the read rows must match the normal read path.
 
 SET enable_analyzer = 1;
 SET use_skip_indexes = 1;
@@ -52,15 +53,16 @@ FROM numbers(600000);
 OPTIMIZE TABLE tab FINAL;
 SYSTEM STOP MERGES tab;
 
--- The part is split into 5 slices. The analysis folds the postings of `needle` and `rare` for the whole part, so the first
--- slice reports the count of the part.
+-- The analysis folds the postings of `needle` and `rare` for the whole part, so the part is not split.
 SELECT 'one part';
 SELECT trimLeft(explain) FROM (EXPLAIN PIPELINE SELECT count() FROM tab WHERE hasAllTokens(text, ['needle', 'rare']) SETTINGS max_threads = 8)
 WHERE explain LIKE '%TextIndexCount%';
 SELECT 'all folded', count() FROM tab WHERE hasAllTokens(text, ['needle', 'rare']) SETTINGS max_threads = 8, query_plan_optimize_count_from_text_index = 1;
 SELECT 'any folded', count() FROM tab WHERE hasAnyTokens(text, ['needle', 'rare']) SETTINGS max_threads = 8, query_plan_optimize_count_from_text_index = 1;
 
--- Each slice decodes the compressed postings of `third` in its rows.
+-- The part is split into 5 slices, and each of them decodes the compressed postings of `third` in its rows.
+SELECT trimLeft(explain) FROM (EXPLAIN PIPELINE SELECT count() FROM tab WHERE hasAllTokens(text, ['third', 'rare']) SETTINGS max_threads = 8)
+WHERE explain LIKE '%TextIndexCount%';
 SELECT 'all', count() FROM tab WHERE hasAllTokens(text, ['third', 'rare']) SETTINGS max_threads = 8, query_plan_optimize_count_from_text_index = 1;
 SELECT 'any', count() FROM tab WHERE hasAnyTokens(text, ['third', 'rare']) SETTINGS max_threads = 8, query_plan_optimize_count_from_text_index = 1;
 SELECT 'normal read all', count() FROM tab WHERE hasAllTokens(text, ['third', 'rare']) SETTINGS query_plan_optimize_count_from_text_index = 0;
@@ -79,7 +81,7 @@ WHERE explain LIKE '%TextIndexCount%';
 SELECT trimLeft(explain) FROM (EXPLAIN PIPELINE SELECT count() FROM tab WHERE hasAllTokens(text, ['half', 'third']) SETTINGS max_threads = 4)
 WHERE explain LIKE '%TextIndexCount%';
 
--- A count of one token is given by the dictionary of each part, so each part is one slice.
+-- A count of one token is given by the dictionaries of the parts.
 SELECT trimLeft(explain) FROM (EXPLAIN PIPELINE SELECT count() FROM tab WHERE hasToken(text, 'third') SETTINGS max_threads = 8)
 WHERE explain LIKE '%TextIndexCount%';
 
@@ -115,9 +117,8 @@ SELECT 'any', count() FROM tab WHERE hasAnyTokens(text, ['seventh', 'tail']) SET
 SELECT 'any edge', count() FROM tab WHERE hasAnyTokens(text, ['edge', 'tail']) SETTINGS query_plan_optimize_count_from_text_index = 0;
 SELECT 'single token', count() FROM tab WHERE hasToken(text, 'third') SETTINGS query_plan_optimize_count_from_text_index = 0;
 
--- The index prunes granules by the rows of `needle` and `pin` at plan time, so the small part is skipped and the slices
--- of the large part are selected partially: they report the rows of the selected granules they cover, the same as
--- the normal read.
+-- The index prunes granules by the rows of `needle` and `pin` at plan time, so the small part is skipped and the large part
+-- is selected partially: the rows of the selected granules are reported as read, the same as by the normal read.
 SET use_skip_indexes_on_data_read = 0;
 
 SELECT 'selected ranges';
@@ -126,7 +127,7 @@ SETTINGS max_threads = 4, query_plan_optimize_count_from_text_index = 1, log_com
 SELECT count() FROM tab WHERE hasAnyTokens(text, ['needle', 'pin'])
 SETTINGS query_plan_optimize_count_from_text_index = 0, log_comment = '05401_selected_ranges_off';
 
--- The slices report the rows of the selected ranges they cover, which add up to the rows of the parts.
+-- The first slice of a part reports the rows of the selected ranges of the part.
 SYSTEM FLUSH LOGS query_log;
 SELECT read_rows FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = '05401_all_sliced';
@@ -160,7 +161,7 @@ FROM numbers(600000);
 
 OPTIMIZE TABLE tab_none FINAL;
 
--- The slices clip the uncompressed blocks and the postings folded by the analysis (`rare`) to their rows.
+-- The uncompressed blocks are cheap to combine, so a part of this size is not split.
 SELECT 'codec none';
 SELECT trimLeft(explain) FROM (EXPLAIN PIPELINE SELECT count() FROM tab_none WHERE hasAllTokens(text, ['rare', 'half']) SETTINGS max_threads = 4)
 WHERE explain LIKE '%TextIndexCount%';
