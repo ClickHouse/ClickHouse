@@ -2,6 +2,10 @@
 
 
 #include <Columns/IColumn.h>
+#include <Common/DateLUTImpl.h>
+#include <Common/assert_cast.h>
+#include <DataTypes/DataTypeDateTime.h>
+#include <DataTypes/DataTypeDateTime64.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/IDataType.h>
 #include <DataTypes/TypeTree.h>
@@ -533,6 +537,27 @@ void ExternalQueryBuilder::writeKeyValue(size_t key_index, const IColumn & colum
     /// CQL has unquoted UUID constants and does not accept a string constant for `uuid` and `timeuuid` columns.
     if (method == CASSANDRA_SEPARATE_PARTITION_KEY && isUUID(type) && !column.isNullAt(row))
         key_description.type_serialization->serializeText(column, row, out, format_settings);
+    else if (quoting_style == IdentifierQuotingStyle::DoubleQuotesPostgreSQL && isDateTimeOrDateTime64(type) && !column.isNullAt(row))
+    {
+        /// PostgreSQL uses the offset for timestamptz and ignores it for timestamp without time zone.
+        /// Keep the key's wall time and append the offset at this instant, including during a DST overlap.
+        Int64 offset;
+        if (const auto * datetime64 = typeid_cast<const DataTypeDateTime64 *>(&type))
+        {
+            const Int64 ticks = column.getInt(row);
+            const Int64 scale = datetime64->getScaleMultiplier().value;
+            /// Floor negative fractional timestamps to the second that contains them.
+            offset = datetime64->getTimeZone().timezoneOffset(ticks / scale - (ticks % scale < 0));
+        }
+        else
+            offset = assert_cast<const DataTypeDateTime &>(type).getTimeZone().timezoneOffset(column.getUInt(row));
+
+        writeChar('\'', out);
+        key_description.type_serialization->serializeText(column, row, out, format_settings);
+        const auto magnitude = std::abs(offset);
+        writeString(fmt::format("{}{:02}:{:02}:{:02}", offset < 0 ? '-' : '+', magnitude / 3600, magnitude / 60 % 60, magnitude % 60), out);
+        writeChar('\'', out);
+    }
     else if (non_null_clickhouse_key && needsNumberQuoting(type))
     {
         /// `IN` converts strings directly to the key type. Bare wide integers and `Decimal` literals can lose precision as `Float64`.
