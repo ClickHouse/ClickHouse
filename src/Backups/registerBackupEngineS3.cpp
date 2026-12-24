@@ -56,11 +56,7 @@ namespace
     struct ResolvedS3BackupLocation
     {
         String uri;
-        String archive_name;
         NamedCollectionPtr collection;
-        /// `uri` before a trailing archive filename is stripped off it, which is the form the `s3`
-        /// table function authorizes.
-        String uri_with_archive;
     };
 
     String stripTrailingSlashes(String str)
@@ -114,11 +110,16 @@ namespace
         }
 
         location.uri = removeURLUserInfo(location.uri);
-        location.uri_with_archive = location.uri;
-        /// A query string that `S3::URI` does not recognize is a part of the key.
-        if (hasRegisteredArchiveFileExtension(S3::URI(location.uri).key))
-            location.archive_name = removeFileNameFromURL(location.uri);
         return location;
+    }
+
+    /// Removes a trailing archive file name from `uri` and returns it. Returns an empty string if there is none.
+    String extractArchiveName(String & uri)
+    {
+        /// A query string that `S3::URI` does not recognize is a part of the key.
+        if (!hasRegisteredArchiveFileExtension(S3::URI(uri).key))
+            return {};
+        return removeFileNameFromURL(uri);
     }
 
     void validateS3CredentialsForIdentity(const BackupInfo & backup_info, const ResolvedS3BackupLocation & location, ContextPtr context)
@@ -162,7 +163,8 @@ namespace
             return target;
         }
 
-        target.uri = resolveS3BackupLocation(backup_info, context).uri_with_archive;
+        /// The URL with the archive file name is the form the `s3` table function authorizes.
+        target.uri = resolveS3BackupLocation(backup_info, context).uri;
         return target;
     }
 
@@ -172,13 +174,14 @@ namespace
         validateS3CredentialsForIdentity(backup_info, location, context);
         try
         {
+            const String archive_name = extractArchiveName(location.uri);
             S3::URI uri(location.uri);
             return {
                 "endpoint=" + uri.endpoint,
                 "bucket=" + uri.bucket,
                 "key=" + stripTrailingSlashes(uri.key),
                 "version_id=" + uri.version_id,
-                "archive=" + location.archive_name,
+                "archive=" + archive_name,
             };
         }
         catch (const Poco::Exception &)
@@ -312,12 +315,13 @@ void registerBackupEngineS3(BackupFactory & factory)
             }
         }
 
-        if (hasSupportedZipExtension(location.archive_name))
+        const String archive_name = extractArchiveName(s3_uri);
+        if (hasSupportedZipExtension(archive_name))
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
                 "Zip archive format is not supported for S3 backups because zip requires seeking which S3 does not support efficiently. "
                 "Use tar.gz or other tar-based formats instead");
 
-        auto archive_params = makeBackupArchiveParams(params, location.archive_name);
+        auto archive_params = makeBackupArchiveParams(params, archive_name);
 
         /// Everything is captured by value: `snapshot_reader_creator` takes this lambda into `BackupImpl`, which keeps it
         /// after this function returns.
