@@ -5,12 +5,15 @@
 #include <Storages/ObjectStorage/Local/Configuration.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/Local/LocalObjectStorage.h>
 #include <Storages/ObjectStorage/DataLakes/DeltaLake/KernelHelper.h>
+#include <Storages/ObjectStorage/DataLakes/DeltaLake/KernelObjectStorage.h>
+#include <Storages/ObjectStorage/DataLakes/DataLakeStorageSettings.h>
 #include <Storages/ObjectStorage/DataLakes/DeltaLake/KernelUtils.h>
 #include <Storages/ObjectStorage/DataLakes/Common/Common.h>
 #include <Access/ContextAccess.h>
 #include <Interpreters/Context.h>
 #include <Common/FailPoint.h>
 #include <Common/FullyQualifiedObjectPath.h>
+#include <Common/HTTPHeaderFilter.h>
 #include <Common/SipHash.h>
 #include <Common/escapeForFileName.h>
 #include <Common/isValidUTF8.h>
@@ -107,6 +110,19 @@ std::string escapeForKernelUrl(std::string path)
 
 }
 
+::ExclusiveEngineBuilder * IKernelHelper::createReadBuilder(ObjectMetadataCachePtr metadata_cache) const
+{
+    auto * builder = createBuilder();
+    if (!read_object_storage)
+        return builder;
+    return builderWithObjectStorage(
+        builder,
+        read_object_storage,
+        getTableLocation(),
+        getTableDirectoryKey(),
+        metadata_cache ? std::move(metadata_cache) : createObjectMetadataCache());
+}
+
 std::string IKernelHelper::resolveDataFilePath(const std::string & path, const DB::ContextPtr &) const
 {
     return DB::resolvePathInsideTable(getDataPath(), DB::unescapeForFileName(path));
@@ -191,6 +207,13 @@ public:
 
     [[nodiscard]] ::ExclusiveEngineBuilder * createBuilder() const override
     {
+        /// The object store of the kernel does not send its requests through `PocoHTTPClient::MakeRequest`, which checks
+        /// the headers of the client against the current `http_forbid_headers`.
+        const auto client = object_storage->getS3StorageClient();
+        const auto & client_configuration = client->getClientConfiguration();
+        if (client_configuration.http_header_filter)
+            client_configuration.http_header_filter->checkHeaders(client_configuration.headers_to_check);
+
         BuilderGuard guard(KernelUtils::unwrapResult(
             ::get_engine_builder(
                 KernelUtils::toDeltaString(table_location),
@@ -203,7 +226,7 @@ public:
         };
 
         /// Read credentials from the *current* client — see `getCredentialsFingerprint`.
-        const auto & credentials = object_storage->getS3StorageClient()->getCredentials();
+        const auto & credentials = client->getCredentials();
         auto access_key_id = credentials.GetAWSAccessKeyId();
         auto secret_access_key = credentials.GetAWSSecretKey();
         auto token = credentials.GetSessionToken();
@@ -671,6 +694,11 @@ public:
             "get_engine_builder");
     }
 
+    [[nodiscard]] std::string getTableDirectoryKey() const override
+    {
+        return std::filesystem::absolute(directory).lexically_normal().string();
+    }
+
     /// The kernel's local `object_store` backend requires the table directory to exist before `get_engine_builder`; create it here.
     void prepareForTableCreation() const override
     {
@@ -705,7 +733,15 @@ namespace S3AuthSetting
     extern const S3AuthSettingsString region;
 }
 
-DeltaLake::KernelHelperPtr getKernelHelper(
+namespace DataLakeStorageSetting
+{
+    extern const DataLakeStorageSettingsBool delta_lake_read_through_object_storage;
+}
+
+namespace
+{
+
+DeltaLake::KernelHelperPtr createKernelHelper(
     const StorageObjectStorageConfigurationPtr & configuration,
     const ObjectStoragePtr & object_storage)
 {
@@ -740,6 +776,18 @@ DeltaLake::KernelHelperPtr getKernelHelper(
                                 "Unsupported storage type: {}", configuration->getType());
         }
     }
+}
+
+}
+
+DeltaLake::KernelHelperPtr getKernelHelper(
+    const StorageObjectStorageConfigurationPtr & configuration,
+    const ObjectStoragePtr & object_storage)
+{
+    auto helper = createKernelHelper(configuration, object_storage);
+    if ((*configuration->getDataLakeSettings())[DataLakeStorageSetting::delta_lake_read_through_object_storage])
+        helper->readThroughObjectStorage(object_storage);
+    return helper;
 }
 
 }
