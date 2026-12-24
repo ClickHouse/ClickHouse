@@ -61,6 +61,7 @@
 #include <Analyzer/JoinNode.h>
 #include <Analyzer/ArrayJoinNode.h>
 #include <Analyzer/ListNode.h>
+#include <Analyzer/InterpolateNode.h>
 #include <Analyzer/SortNode.h>
 #include <Analyzer/StreamColumnsUtils.h>
 #include <Analyzer/Utils.h>
@@ -215,7 +216,8 @@ namespace ErrorCodes
 namespace
 {
 
-/// Returns `query_tree` with every repeated projection name (`SELECT *, x + 1 AS x`) replaced by a unique one.
+/// Returns `query_tree` with every repeated projection name (`SELECT *, x + 1 AS x`) replaced by a unique one,
+/// except a name that an `INTERPOLATE` item targets: the shard finds that target by its name.
 /// `table_expression` stays the same node in the returned tree.
 QueryTreeNodePtr makeProjectionNamesUnique(const QueryTreeNodePtr & query_tree, const TableExpressionNodePtr & table_expression)
 {
@@ -230,21 +232,31 @@ QueryTreeNodePtr makeProjectionNamesUnique(const QueryTreeNodePtr & query_tree, 
     if (names.size() == projection_columns.size())
         return query_tree;
 
+    NameSet interpolate_targets;
+    if (query_node->hasInterpolate())
+        for (const auto & interpolate_node : query_node->getInterpolate()->as<ListNode &>().getNodes())
+            interpolate_targets.insert(interpolate_node->as<InterpolateNode &>().getExpressionName());
+
     NameSet used_names;
+    bool renamed = false;
     for (auto & column : projection_columns)
     {
-        if (used_names.insert(column.name).second)
+        if (used_names.insert(column.name).second || interpolate_targets.contains(column.name))
             continue;
 
         String unique_name;
         size_t suffix = 1;
         do
             unique_name = fmt::format("{}_{}", column.name, suffix++);
-        while (names.contains(unique_name) || used_names.contains(unique_name));
+        while (names.contains(unique_name) || used_names.contains(unique_name) || interpolate_targets.contains(unique_name));
 
         column.name = unique_name;
         used_names.insert(unique_name);
+        renamed = true;
     }
+
+    if (!renamed)
+        return query_tree;
 
     auto result = query_tree->cloneAndReplace(table_expression, table_expression);
     result->as<QueryNode &>().resolveProjectionColumns(std::move(projection_columns));

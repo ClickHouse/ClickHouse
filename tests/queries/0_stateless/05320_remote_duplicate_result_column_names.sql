@@ -3,6 +3,7 @@
 -- A projection alias that reuses the name of a column expanded from `*` gives a result with two
 -- columns of the same name. Each of them must keep its own values when a shard runs the query.
 
+DROP TABLE IF EXISTS t_05320_fill;
 DROP TABLE IF EXISTS t_05320_merge;
 DROP TABLE IF EXISTS t_05320_dist;
 DROP TABLE IF EXISTS t_05320;
@@ -37,6 +38,15 @@ SELECT *, d + 365 AS d FROM merge(currentDatabase(), '^t_05320_dist$') ORDER BY 
 CREATE TABLE t_05320_merge AS t_05320 ENGINE = Merge(currentDatabase(), '^t_05320_dist$');
 SELECT *, d + 365 AS d FROM merge(currentDatabase(), '^t_05320_merge$') ORDER BY v;
 
+-- An INTERPOLATE item finds its target column by name on the shard.
+SELECT number, number FROM remote('127.0.0.1', numbers(2)) ORDER BY number * 2 WITH FILL FROM 0 TO 4 INTERPOLATE (number AS number + 1) SETTINGS prefer_localhost_replica = 0;
+SELECT number, toUInt64(number) AS number FROM remote('127.0.0.2', numbers(2)) ORDER BY number * 2 WITH FILL FROM 0 TO 4 INTERPOLATE (number AS number + 1);
+SELECT *, d + 365 AS d, toString(v) AS s FROM remote('127.0.0.2', currentDatabase(), t_05320) ORDER BY v WITH FILL FROM 0 TO 4 INTERPOLATE (s AS s || 'x');
+CREATE TABLE t_05320_fill (k UInt64, number UInt64, number_1 UInt64) ENGINE = MergeTree ORDER BY k;
+INSERT INTO t_05320_fill VALUES (0, 0, 100), (2, 1, 200);
+SELECT * EXCEPT number_1, number + 10 AS number FROM remote('127.0.0.2', currentDatabase(), t_05320_fill) ORDER BY k WITH FILL FROM 0 TO 4 INTERPOLATE (number_1 AS number_1 + 1);
+
+DROP TABLE t_05320_fill;
 DROP TABLE t_05320_merge;
 DROP TABLE t_05320_dist;
 DROP TABLE t_05320;
