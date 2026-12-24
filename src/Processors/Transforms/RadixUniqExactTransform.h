@@ -85,8 +85,9 @@ class IDataType;
 ///   many times, and the bound is far from the one of the switch during the routing, so that the estimate of the
 ///   distinct keys does not move the streams between the modes from run to run.
 /// - A stream in `Routing` with at most 16 times as many keys as distinct keys is not deduplicated, because that costs a pass
-///   over keys that the build repeats anyway. This needs the memory for all the keys: at most half of the available memory,
-///   and at most the spill threshold. Otherwise, it is deduplicated as without the statistics.
+///   over keys that the build repeats anyway. A stream with more keys starts as without the statistics.
+/// The sets allocated from the start and the keys that are not deduplicated may take at most half of the available memory, and
+/// at most the spill threshold. Otherwise, the streams start as without the statistics.
 ///
 /// On `hits` with 16 streams, the later runs of `count(DISTINCT WatchID)` are 1.3x faster than without the statistics,
 /// `URLHash` 1.7x, and `EventTime` 1.4x.
