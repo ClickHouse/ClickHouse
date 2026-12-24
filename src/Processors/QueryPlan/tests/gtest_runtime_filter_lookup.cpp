@@ -1,10 +1,12 @@
 #include <gtest/gtest.h>
 
 #include <Columns/ColumnConst.h>
+#include <Columns/ColumnNullable.h>
 #include <Columns/ColumnsCommon.h>
 #include <Columns/ColumnsNumber.h>
 #include <DataTypes/DataTypeFixedString.h>
 #include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Functions/FunctionFactory.h>
@@ -79,7 +81,7 @@ void expectMask(ColumnPtr mask, std::initializer_list<UInt8> expected_values)
 DataTypePtr makeUInt64Type()
 {
     tryRegisterFunctions();
-    return std::make_shared<DataTypeUInt64>();
+    return make_intrusive<DataTypeUInt64>();
 }
 
 RuntimeFilterConfig makeRuntimeFilterConfig()
@@ -262,7 +264,7 @@ TEST(RuntimeFilterLookup, SplitBlockIsNotPredictedSaturatedBelowTheEquivalentRat
 template <typename T>
 void checkDenseBitsetFindsExactlyTheKeys()
 {
-    const auto type = std::make_shared<DataTypeNumber<T>>();
+    const auto type = make_intrusive<DataTypeNumber<T>>();
     auto make_filter = [&](size_t filters_to_merge)
     {
         return std::make_unique<RuntimeFilter>(
@@ -328,7 +330,7 @@ TEST(RuntimeFilterLookup, AdaptiveFilterSwitchesAtTheFirstNewKeyPastTheLimit)
     /// Duplicates at the limit stay in the exact set. The first new key switches it to a dense bitset, which takes the
     /// rows after that key.
     tryRegisterFunctions();
-    const auto type = std::make_shared<DataTypeUInt16>();
+    const auto type = make_intrusive<DataTypeUInt16>();
     auto make_keys = [](std::initializer_list<UInt16> keys)
     {
         auto column = ColumnUInt16::create();
@@ -422,7 +424,7 @@ TEST(RuntimeFilterLookup, ReplacementFiltersTakeTheRowsFromFirstRow)
 {
     /// The rows before `first_row` are in the exact set that seeds the replacement, so they are not inserted again.
     tryRegisterFunctions();
-    const auto type = std::make_shared<DataTypeUInt16>();
+    const auto type = make_intrusive<DataTypeUInt16>();
     auto column = ColumnUInt16::create();
     for (UInt16 key = 1; key <= 4; ++key)
         column->insertValue(key);
@@ -437,6 +439,79 @@ TEST(RuntimeFilterLookup, ReplacementFiltersTakeTheRowsFromFirstRow)
     ApproximateSetRuntimeFilter bloom_filter(1_MiB, 3);
     bloom_filter.insert(keys, /*first_row=*/2);
     expectMask(bloom_filter.find(probe, rows_passed), {0, 0, 1, 1});
+}
+
+TEST(RuntimeFilterLookup, ReplacementBloomFilterOfANullableKeySkipsTheNullRowsFromFirstRow)
+{
+    /// Row 0 is before `first_row`. The NULL rows keep the nested values 2 and 4, which are not keys.
+    tryRegisterFunctions();
+    const auto type = makeNullable(make_intrusive<DataTypeUInt64>());
+    auto make_keys = [](std::initializer_list<std::pair<UInt64, bool>> rows) -> ColumnPtr
+    {
+        auto nested = ColumnUInt64::create();
+        auto null_map = ColumnUInt8::create();
+        for (const auto & [value, is_null] : rows)
+        {
+            nested->insertValue(value);
+            null_map->insertValue(is_null);
+        }
+        return ColumnNullable::create(std::move(nested), std::move(null_map));
+    };
+    std::optional<size_t> rows_passed;
+
+    ApproximateSetRuntimeFilter bloom_filter(1_MiB, 3);
+    bloom_filter.insert(make_keys({{1, false}, {2, true}, {3, false}, {4, true}, {5, false}}), /*first_row=*/1);
+    const ColumnWithTypeAndName probe(make_keys({{1, false}, {2, false}, {3, false}, {4, false}, {5, false}, {3, true}}), type, "k");
+    expectMask(bloom_filter.find(probe, rows_passed), {0, 0, 1, 0, 1, 0});
+    ASSERT_TRUE(rows_passed.has_value());
+    EXPECT_EQ(*rows_passed, 2);
+}
+
+TEST(RuntimeFilterLookup, DenseBitsetOfANullableKeySkipsTheNullRows)
+{
+    /// The NULL rows keep the nested values 2 and 4, which are not keys.
+    tryRegisterFunctions();
+    const auto type = makeNullable(make_intrusive<DataTypeUInt16>());
+    auto make_keys = [](std::initializer_list<std::pair<UInt16, bool>> rows) -> ColumnPtr
+    {
+        auto nested = ColumnUInt16::create();
+        auto null_map = ColumnUInt8::create();
+        for (const auto & [value, is_null] : rows)
+        {
+            nested->insertValue(value);
+            null_map->insertValue(is_null);
+        }
+        return ColumnNullable::create(std::move(nested), std::move(null_map));
+    };
+    const ColumnWithTypeAndName probe(make_keys({{1, false}, {2, false}, {3, false}, {4, false}, {5, false}, {3, true}}), type, "k");
+    std::optional<size_t> rows_passed;
+
+    /// Row 0 is before `first_row`.
+    DenseBitsetRuntimeFilter bitset_filter(type);
+    bitset_filter.insert(make_keys({{1, false}, {2, true}, {3, false}, {4, true}, {5, false}}), /*first_row=*/1);
+    expectMask(bitset_filter.find(probe, rows_passed), {0, 0, 1, 0, 1, 0});
+    ASSERT_TRUE(rows_passed.has_value());
+    EXPECT_EQ(*rows_passed, 2);
+
+    /// The source overflows its exact set and switches to a dense bitset. The destination takes its keys as values of
+    /// the type of the filter when its own exact set is merged with it, and switches too.
+    auto make_filter = [&](size_t filters_to_merge)
+    {
+        return std::make_unique<RuntimeFilter>(
+            filters_to_merge,
+            makeRuntimeFilterConfig(),
+            RuntimeFilter::Adaptive(type, makeGeometry(1_MiB, /*exact_values_limit=*/2, 3, 1.0), std::nullopt, false));
+    };
+    auto source = make_filter(0);
+    source->insert(make_keys({{1, false}, {2, true}, {3, false}, {4, true}, {5, false}}));
+    source->finishInsert();
+    auto destination = make_filter(1);
+    destination->insert(make_keys({{7, false}, {0, true}}));
+    destination->merge(*source);
+    destination->finishInsert();
+    EXPECT_EQ(destination->describe().kind, RuntimeFilterKind::DenseBitset);
+    expectMask(destination->find(probe), {1, 0, 1, 0, 1, 0});
+    expectMask(destination->find(ColumnWithTypeAndName(make_keys({{7, false}, {0, false}, {0, true}}), type, "k")), {1, 0, 0});
 }
 
 TEST(RuntimeFilterLookup, ExactSetReportsTheRowsItTookUntilItIsFull)
@@ -508,7 +583,7 @@ TEST(RuntimeFilterLookup, LookupMergesExactContainsFilters)
     auto thread_group = std::make_shared<ThreadGroup>(query_context, 0);
     ThreadGroupSwitcher thread_group_switcher(thread_group, ThreadName::UNKNOWN, /*allow_existing_group=*/true);
 
-    const auto id_type = std::make_shared<DataTypeString>();
+    const auto id_type = make_intrusive<DataTypeString>();
     ColumnsWithTypeAndName arguments{
         {id_type->createColumnConst(3, "runtime_filter"), id_type, "filter_id"}, makeUInt64ColumnWithType({1, 3, 5}, type)};
     auto apply_filter = FunctionFactory::instance().get("__applyFilter", query_context)->build(arguments);
@@ -886,7 +961,7 @@ TEST(RuntimeFilterLookup, LateAddAfterSharedFilterPublicationFailsOpenForIndexMe
 
 TEST(RuntimeFilterLookup, SharedFixedHashTableSuppressesUnsupportedRange)
 {
-    const auto type = std::make_shared<DataTypeFloat64>();
+    const auto type = make_intrusive<DataTypeFloat64>();
     auto mutable_exact_values = ColumnFloat64::create();
     mutable_exact_values->insertValue(3.0);
     ColumnPtr exact_values = std::move(mutable_exact_values);
@@ -1044,13 +1119,13 @@ TEST(RuntimeFilterLookup, SplitBlockBloomFilterFindsEveryInsertedKey)
     /// The probe blocks are larger than the hash batch, so a key is found across a batch boundary too.
     tryRegisterFunctions();
     const DataTypes types{
-        std::make_shared<DataTypeUInt8>(),
-        std::make_shared<DataTypeUInt32>(),
-        std::make_shared<DataTypeUInt64>(),
-        std::make_shared<DataTypeUInt128>(),
-        std::make_shared<DataTypeString>(),
-        std::make_shared<DataTypeFixedString>(3),
-        std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>())};
+        make_intrusive<DataTypeUInt8>(),
+        make_intrusive<DataTypeUInt32>(),
+        make_intrusive<DataTypeUInt64>(),
+        make_intrusive<DataTypeUInt128>(),
+        make_intrusive<DataTypeString>(),
+        make_intrusive<DataTypeFixedString>(3),
+        make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>())};
     for (const auto & type : types)
     {
         ApproximateSetRuntimeFilter filter(64_KiB, 3);

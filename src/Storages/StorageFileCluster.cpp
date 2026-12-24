@@ -100,7 +100,7 @@ namespace
 void checkWriteAccessIfFilesAreRenamed(const ContextPtr & context)
 {
     if (!context->getSettingsRef()[Setting::rename_files_after_processing].value.empty())
-        StorageFile::checkAccessForRenamingFiles(context);
+        StorageFile::checkAccessForWritingFiles(context);
 }
 
 }
@@ -148,6 +148,7 @@ RemoteQueryExecutor::Extension StorageFileCluster::getTaskIteratorExtension(
     /// A distributed `INSERT ... SELECT` hands the workers their tasks from here without going
     /// through `IStorageCluster::read`, so this is the one place every path shares.
     checkWriteAccessIfFilesAreRenamed(context);
+    checkWriteAccessIfErrorsAreRecorded(context);
 
     /// A task is a whole archive: the worker reads the entries of it that match the path.
     auto iterator = std::make_shared<StorageFileSource::FilesIterator>(
