@@ -364,13 +364,8 @@ bool equalsMatchesSeveralValues(
     return false;
 }
 
-/// Whether `set_node` is a ready set with exactly one element, like the right side of `x IN ('a')`,
-/// so that `probe IN set` fixes `probe` to a single value.
-/// A subquery set shipped as values is already materialized when the initiator plans its local read.
-/// A `FutureSetFromTuple` may also be a shipped subquery set that kept the subquery's type,
-/// e.g. `d IN (SELECT 1.0)` for `d Decimal`. `Set::execute` converts the probe to the set key type,
-/// and this conversion may be non-injective, so require the key type to be the probe type
-/// (up to `LowCardinality` and `Nullable`), so that the conversion is an identity.
+/// Whether `probe IN set_node` fixes `probe` to one value: the set is already built with one element (a tuple set, or a subquery
+/// set shipped to replicas as its values), and its element type equals the type of `probe`, ignoring `LowCardinality` and `Nullable`.
 bool isSingleElementSetForProbe(const ActionsDAG::Node & set_node, const ActionsDAG::Node & probe)
 {
     if (set_node.type != ActionsDAG::ActionType::COLUMN || !set_node.column)
@@ -382,44 +377,23 @@ bool isSingleElementSetForProbe(const ActionsDAG::Node & set_node, const Actions
 
     const auto & future_set = column_set->getData();
     const auto * tuple_set = typeid_cast<const FutureSetFromTuple *>(future_set.get());
-    if (!tuple_set)
-    {
-        const auto * subquery = typeid_cast<const FutureSetFromSubquery *>(future_set.get());
-        if (!subquery || !subquery->isShippedAsValues())
-            return false;
-    }
+    const auto * subquery_set = typeid_cast<const FutureSetFromSubquery *>(future_set.get());
+    if (!tuple_set && !(subquery_set && subquery_set->isShippedAsValues()))
+        return false;
 
     auto set = future_set->get();
-    if (!set || !set->isCreated() || set->getTotalRowCount() != 1)
+    if (!set || !set->isCreated() || set->getTotalRowCount() != 1 || set->getElementsTypes().size() != 1)
         return false;
 
-    /// `FutureSetFromTuple::getTypes` returns the element types sent to replicas, which strip nested `LowCardinality`.
-    /// Compare against the same types here so the initiator and replicas agree on the read direction.
-    const auto & set_types = set->getElementsTypes();
-    if (set_types.size() != 1)
-        return false;
-
-    /// A worker receives the subquery as a tuple set without nested `LowCardinality`.
-    /// The wrapper can be on the probe, on the original set column, or on both.
-    if (!tuple_set && set->getDataTypes().front()->equals(*set_types.front()))
-    {
-        const auto nested = removeLowCardinalityAndNullable(probe.result_type);
-        if (nested->equals(*recursiveRemoveLowCardinality(nested)))
-            return false;
-    }
-
-    /// LowCardinality at any level changes no value, and getElementsTypes has none.
     auto probe_type = removeNullable(recursiveRemoveLowCardinality(probe.result_type));
-    auto set_type = removeLowCardinalityAndNullable(set_types.front());
-    if (!probe_type->equals(*set_type))
+    auto set_type = removeNullable(set->getElementsTypes().front());
+    /// `IN` casts the probe to a `Bool` key, which turns every non-zero value into `true`.
+    if (isBool(set_type) || !isSameType(*probe_type, *set_type))
         return false;
 
-    /// Set::execute normalizes signed zeros even inside compound keys. A singleton containing
-    /// zero can match both signs, so an expression such as 1 / k[1].1 is not fixed.
+    /// A float zero matches both signs.
     if (!hasTypeThatCanContainFloat(probe_type))
         return true;
-
-    /// A literal set may not have materialized its elements yet, e.g. with `use_primary_key = 0`.
     const auto elements = tuple_set ? tuple_set->getKeyColumns() : set->getSetElements();
     return elements.size() == 1 && elements.front()->size() == 1 && !anyFieldSatisfies((*elements.front())[0], isFloatZeroField);
 }
