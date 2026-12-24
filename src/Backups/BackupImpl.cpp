@@ -291,7 +291,7 @@ namespace
     {
         const auto write_file = [&](const String & file_name)
         {
-            auto out = archive_writer.writeFile(file_name, info.size);
+            auto out = archive_writer.writeFile(file_name, info.size - info.base_size);
             auto read_buffer = entry->getReadBuffer(writer.getReadSettings());
             if (info.base_size != 0)
                 read_buffer->seek(info.base_size, SEEK_SET);
