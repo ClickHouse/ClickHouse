@@ -22,14 +22,6 @@
 namespace DB
 {
 
-namespace
-{
-
-bool isEnumType(const String & type_name_upper)
-{
-    return type_name_upper == "ENUM" || type_name_upper == "ENUM8" || type_name_upper == "ENUM16";
-}
-
 /// Integer type names (and MySQL aliases) that accept the MySQL display-width modifier `(N)` and the
 /// SIGNED/UNSIGNED suffix. Matched by exact (uppercased) name: a loose substring test on "INT" also
 /// matched unrelated names like `quantileInterpolatedWeighted`, silently eating their first `(...)`
@@ -43,6 +35,14 @@ bool isIntegerTypeName(const String & type_name_upper)
         "TINYINT", "SMALLINT", "MEDIUMINT", "INT", "INTEGER", "BIGINT", "INT1",
     };
     return integer_type_names.contains(type_name_upper);
+}
+
+namespace
+{
+
+bool isEnumType(const String & type_name_upper)
+{
+    return type_name_upper == "ENUM" || type_name_upper == "ENUM8" || type_name_upper == "ENUM16";
 }
 
 /// Parse enum values directly into the vector without creating ASTLiteral nodes.

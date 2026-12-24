@@ -44,7 +44,7 @@ struct SSTKeyRange
 /// when it is set (the server's UNIQUE KEY index cache), and a lookup then allocates as the server; index and filter
 /// blocks stay in the reader.
 /// Load-time validation passes no cache: it would only pollute it.
-/// Each call that reads (the open, `multiGet`, `verifyChecksum`, `SSTProbeTargetPart::findRowIndexBatch`) opens at most
+/// Each call that reads (the open, `multiGet`, `SSTProbeTargetPart::findRowIndexBatch`) opens at most
 /// one buffer, with the calling query's read settings, and frees it before it returns, so any query can use the reader.
 class SSTFileReader
 {
@@ -76,9 +76,6 @@ public:
     /// Bytes the reader keeps, measured at its open by `openCachedSSTReaderFromStorage`; 0 for other readers.
     /// The reader cache's weight.
     [[nodiscard]] size_t memoryUsage() const { return memory_usage; }
-
-    /// Delegates to `SstFileReader::VerifyChecksum` - re-reads every block.
-    [[nodiscard]] rocksdb::Status verifyChecksum() const;
 
 private:
     /// Declared before `index_reader` so the Env outlives the reader.

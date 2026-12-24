@@ -3,14 +3,14 @@
 
 SET allow_experimental_time_series_aggregate_functions = 1;
 
--- A valid state of `timeSeriesGroupArray`: format version, number of elements, the timestamps, the values.
-SELECT finalizeAggregation(CAST(unhex('0100' || '0200000000000000' || 'E803000000000000' || 'D007000000000000' || '000000000000F83F' || '0000000000000440') AS AggregateFunction(timeSeriesGroupArray, DateTime64(3, 'UTC'), Float64)));
+-- A valid state of `timeSeriesGroupArray`: format version, number of samples, then a timestamp and a value for every sample.
+SELECT finalizeAggregation(CAST(unhex('0200' || '0200000000000000' || 'E803000000000000' || '000000000000F83F' || 'D007000000000000' || '0000000000000440') AS AggregateFunction(timeSeriesGroupArray, DateTime64(3, 'UTC'), Float64)));
 
--- The number of elements is so big that its size in bytes overflows.
-SELECT finalizeAggregation(CAST(unhex('0100' || '0000000000000010') AS AggregateFunction(timeSeriesGroupArray, DateTime64(3, 'UTC'), Float64))); -- { serverError CANNOT_READ_ALL_DATA }
-SELECT finalizeAggregation(CAST(unhex('0100' || 'FFFFFFFFFFFFFFFF') AS AggregateFunction(timeSeriesGroupArray, DateTime64(3, 'UTC'), Float64))); -- { serverError CANNOT_READ_ALL_DATA }
+-- The number of samples is so big that its size in bytes overflows.
+SELECT finalizeAggregation(CAST(unhex('0200' || '0000000000000010') AS AggregateFunction(timeSeriesGroupArray, DateTime64(3, 'UTC'), Float64))); -- { serverError CANNOT_READ_ALL_DATA }
+SELECT finalizeAggregation(CAST(unhex('0200' || 'FFFFFFFFFFFFFFFF') AS AggregateFunction(timeSeriesGroupArray, DateTime64(3, 'UTC'), Float64))); -- { serverError CANNOT_READ_ALL_DATA }
 
--- A state with more elements than are reserved before reading, so the array grows while it is read.
+-- A state with more samples than one chunk holds, so it is read as several chunks.
 SELECT length(finalizeAggregation(CAST(CAST(state AS String) AS AggregateFunction(timeSeriesGroupArray, DateTime64(3, 'UTC'), Float64))))
 FROM (SELECT timeSeriesGroupArrayState(toDateTime64(number, 3, 'UTC'), number::Float64) AS state FROM numbers(10000));
 
