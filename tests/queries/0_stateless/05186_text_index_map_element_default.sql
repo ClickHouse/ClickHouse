@@ -312,6 +312,28 @@ SELECT count() FROM tab_values_fs WHERE m[toNullable('abc')] LIKE '%bcd%' SETTIN
 
 DROP TABLE tab_values_fs;
 
+DROP TABLE IF EXISTS tab_constructed;
+CREATE TABLE tab_constructed
+(
+    n UInt8,
+    INDEX idx_keys mapKeys(map(concat('key', toString(n)), 'hello')) TYPE ngrambf_v1(3, 512, 3, 0),
+    INDEX idx_values mapValues(map(concat('key', toString(n)), toFixedString(concat('abc', toString(n), 'de'), 6))) TYPE ngrambf_v1(3, 512, 3, 0)
+)
+ENGINE = MergeTree ORDER BY tuple() SETTINGS index_granularity = 8192;
+INSERT INTO tab_constructed VALUES (1);
+
+-- The default of `n` builds a map holding `key0`, so it does not stand for the stored row, which lacks that key.
+SELECT '-- a map built from another column declines both carriers';
+SELECT count() FROM tab_constructed WHERE map(concat('key', toString(n)), 'hello')['key0'] = ''
+SETTINGS optimize_empty_string_comparisons = 0;
+SELECT count() FROM tab_constructed WHERE map(concat('key', toString(n)), 'hello')['key0'] = ''
+SETTINGS optimize_empty_string_comparisons = 0, ignore_data_skipping_indices = 'idx_keys';
+SELECT count() FROM tab_constructed WHERE map(concat('key', toString(n)), toFixedString(concat('abc', toString(n), 'de'), 6))['key0'] LIKE '%\0\0\0%';
+SELECT count() FROM tab_constructed WHERE map(concat('key', toString(n)), toFixedString(concat('abc', toString(n), 'de'), 6))['key0'] LIKE '%\0\0\0%'
+SETTINGS ignore_data_skipping_indices = 'idx_values';
+
+DROP TABLE tab_constructed;
+
 DROP TABLE IF EXISTS tab_token;
 CREATE TABLE tab_token (m Map(String, UInt32), INDEX idx mapKeys(m) TYPE tokenbf_v1(512, 3, 0))
 ENGINE = MergeTree ORDER BY tuple() SETTINGS index_granularity = 8192;

@@ -664,7 +664,12 @@ bool functionIgnoresFixedStringPadding(const String & function_name)
 /// A key the row does not have reads as the map value type's default. A matching atom's granule mask claims
 /// "nothing here matches" when the key term is absent, a negating atom's claims the mirror, so each is unusable
 /// on the opposite condition. A shape this cannot evaluate declines, which only costs pruning.
-bool mapElementDefaultBreaksIndex(const String & function_name, const ActionsDAG::Node * predicate_node, const ContextPtr & context)
+/// `element_source` is the map or map subcolumn the element is read from: only its default stands for a row without the key.
+bool mapElementDefaultBreaksIndex(
+    const String & function_name,
+    const ActionsDAG::Node * predicate_node,
+    const ActionsDAG::Node * element_source,
+    const ContextPtr & context)
 {
     const bool negating = function_name == "notEquals" || function_name == "notLike";
 
@@ -680,6 +685,11 @@ bool mapElementDefaultBreaksIndex(const String & function_name, const ActionsDAG
 
     const auto & required_column = required_columns.front();
     const auto output_name = outputs.front()->result_name;
+
+    while (element_source && element_source->type == ActionsDAG::ActionType::ALIAS)
+        element_source = element_source->children.front();
+    if (!element_source || element_source->type != ActionsDAG::ActionType::INPUT || element_source->result_name != required_column.name)
+        return true;
 
     /// The evaluation below runs the predicate's own functions, so a predicate holding one that analysis
     /// may not run is declined instead; `sleep` refuses constant folding for exactly that reason.
@@ -813,7 +823,7 @@ bool MergeTreeConditionBloomFilterText::traverseTreeEquals(
                 return false;
 
             /// `arrayElement` returns the map value type's default for a key the row does not have.
-            if (mapElementDefaultBreaksIndex(function_name, predicate_node, key_node.getContext()))
+            if (mapElementDefaultBreaksIndex(function_name, predicate_node, first_argument.getDAGNode(), key_node.getContext()))
                 return false;
 
             if (map_keys_index)
@@ -856,7 +866,7 @@ bool MergeTreeConditionBloomFilterText::traverseTreeEquals(
                 return false;
 
             /// The subcolumn reads the map value type's default for an absent key, as `arrayElement` does.
-            if (mapElementDefaultBreaksIndex(function_name, predicate_node, key_node.getContext()))
+            if (mapElementDefaultBreaksIndex(function_name, predicate_node, key_node.getDAGNode(), key_node.getContext()))
                 return false;
 
             if (map_keys_index)
