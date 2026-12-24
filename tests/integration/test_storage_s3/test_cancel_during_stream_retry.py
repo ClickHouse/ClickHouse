@@ -12,7 +12,13 @@ from helpers.test_tools import assert_eq_with_retry, wait_condition
 
 
 SCRIPT_DIR = os.path.dirname(os.path.realpath(__file__))
-FAILPOINT = "s3_read_buffer_pause_before_cancellation_check"
+# `s3_read_buffer_pause_before_cancellation_check` holds `processException` before it decides
+# whether to retry; `s3_read_buffer_pause_after_retry_backoff` holds the retry loop after the
+# decision to retry and the back-off sleep, right before the next `GetObject` would be sent.
+FAILPOINTS = [
+    "s3_read_buffer_pause_before_cancellation_check",
+    "s3_read_buffer_pause_after_retry_backoff",
+]
 MOCK_PORT = 8081
 
 
@@ -37,15 +43,17 @@ def cluster():
         cluster.shutdown()
 
 
-def test_storage_s3_cancel_during_stream_retry(cluster):
+@pytest.mark.parametrize("failpoint", FAILPOINTS)
+def test_storage_s3_cancel_during_stream_retry(cluster, failpoint):
     # Reproduce a failure while consuming a successful `GetObject` response. The mock first blocks
     # after sending a response prefix. Releasing it truncates the body and makes `ReadBufferFromS3`
-    # enter `processException`; the failpoint holds that method immediately before its cancellation
-    # check. Cancelling and then resuming the query verifies that the outer read loop does not issue
-    # another `GetObject` and reports cancellation instead of the stream exception.
+    # enter its retry path; the failpoint holds the read either before the cancellation check in
+    # `processException` or after the back-off sleep of the retry loop. Cancelling and then resuming
+    # the query verifies that the read loop does not issue another `GetObject` and reports
+    # cancellation instead of the stream exception.
     instance = cluster.instances["node"]
     resolver_id = cluster.get_container_id("resolver")
-    query_id = f"s3_cancel_during_stream_retry_{uuid.uuid4()}"
+    query_id = f"s3_cancel_during_stream_retry_{failpoint}_{uuid.uuid4()}"
     max_read_attempts = 3
 
     def control(action):
@@ -81,7 +89,7 @@ def test_storage_s3_cancel_during_stream_retry(cluster):
 
     try:
         control("reset")
-        instance.query(f"SYSTEM ENABLE FAILPOINT {FAILPOINT}")
+        instance.query(f"SYSTEM ENABLE FAILPOINT {failpoint}")
         request = instance.get_query_request(
             f"""
             SELECT count() FROM s3(
@@ -115,7 +123,7 @@ def test_storage_s3_cancel_during_stream_retry(cluster):
         assert get_requests == 1
 
         control("release")
-        instance.query(f"SYSTEM WAIT FAILPOINT {FAILPOINT} PAUSE", timeout=60)
+        instance.query(f"SYSTEM WAIT FAILPOINT {failpoint} PAUSE", timeout=60)
 
         assert_eq_with_retry(
             instance,
@@ -130,7 +138,7 @@ def test_storage_s3_cancel_during_stream_retry(cluster):
             "1",
         )
 
-        instance.query(f"SYSTEM NOTIFY FAILPOINT {FAILPOINT}")
+        instance.query(f"SYSTEM NOTIFY FAILPOINT {failpoint}")
         error = request.get_error()
         request_consumed = True
 
@@ -160,7 +168,7 @@ def test_storage_s3_cancel_during_stream_retry(cluster):
         cleanup(
             "failpoint",
             lambda: instance.query(
-                f"SYSTEM DISABLE FAILPOINT {FAILPOINT}", ignore_error=True
+                f"SYSTEM DISABLE FAILPOINT {failpoint}", ignore_error=True
             ),
         )
         if request is not None and not request_consumed:

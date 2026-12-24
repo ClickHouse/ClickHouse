@@ -60,6 +60,7 @@ namespace FailPoints
     extern const char s3_send_request_throw_expired_token[];
     extern const char s3_read_inject_etag_mismatch[];
     extern const char s3_read_buffer_pause_before_cancellation_check[];
+    extern const char s3_read_buffer_pause_after_retry_backoff[];
 }
 
 namespace ErrorCodes
@@ -246,6 +247,8 @@ bool ReadBufferFromS3::nextImpl()
 
             /// Pause before next attempt.
             sleepForMilliseconds(sleep_time_with_backoff_milliseconds);
+            /// The query may have been cancelled during the back-off: do not send another request then.
+            FailPointInjection::pauseFailPoint(FailPoints::s3_read_buffer_pause_after_retry_backoff);
             CurrentThread::checkIfNotCancelled();
             sleep_time_with_backoff_milliseconds *= 2;
         }
@@ -367,6 +370,8 @@ size_t ReadBufferFromS3::readBigAt(char * to, size_t n, size_t range_begin, cons
             result.reset();
 
             sleepForMilliseconds(sleep_time_with_backoff_milliseconds);
+            /// The query may have been cancelled during the back-off: do not send another request then.
+            FailPointInjection::pauseFailPoint(FailPoints::s3_read_buffer_pause_after_retry_backoff);
             CurrentThread::checkIfNotCancelled();
             sleep_time_with_backoff_milliseconds *= 2;
         }

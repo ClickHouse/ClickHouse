@@ -104,6 +104,7 @@ namespace DB
     ONCE(s3_send_request_throw_expired_token) \
     REGULAR(s3_read_inject_etag_mismatch) \
     PAUSEABLE_ONCE(s3_read_buffer_pause_before_cancellation_check) \
+    PAUSEABLE_ONCE(s3_read_buffer_pause_after_retry_backoff) \
     REGULAR(file_read_inject_version_token_mismatch) \
     REGULAR(file_read_corrupt_data_without_direct_io) \
     REGULAR(file_top_k_query_condition_cache_inject_file_change) \
