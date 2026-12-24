@@ -206,13 +206,9 @@ private:
     /// Apply the following settings:
     /// - optimize_skip_unused_shards
     /// - force_optimize_skip_unused_shards
-    ClusterPtr getOptimizedCluster(
-        ContextPtr local_context,
-        const StorageSnapshotPtr & storage_snapshot,
-        const SelectQueryInfo & query_info) const;
+    ClusterPtr getOptimizedCluster(ContextPtr local_context, const SelectQueryInfo & query_info) const;
 
-    ClusterPtr skipUnusedShardsWithAnalyzer(
-        ClusterPtr cluster, const SelectQueryInfo & query_info, const StorageSnapshotPtr & storage_snapshot, ContextPtr context) const;
+    ClusterPtr skipUnusedShardsWithAnalyzer(ClusterPtr cluster, const SelectQueryInfo & query_info, ContextPtr context) const;
 
     /// This method returns optimal query processing stage.
     ///

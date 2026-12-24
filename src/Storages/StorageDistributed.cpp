@@ -774,7 +774,7 @@ QueryProcessingStage::Enum StorageDistributed::getQueryProcessingStage(
         {
             /// Always calculate optimized cluster here, to avoid conditions during read()
             /// (Anyway it will be calculated in the read())
-            ClusterPtr optimized_cluster = getOptimizedCluster(local_context, storage_snapshot, query_info);
+            ClusterPtr optimized_cluster = getOptimizedCluster(local_context, query_info);
             if (optimized_cluster)
             {
                 LOG_DEBUG(log, "Skipping irrelevant shards - the query will be sent to the following shards of the cluster (shard numbers): {}",
@@ -2294,10 +2294,7 @@ ClusterPtr StorageDistributed::tryGetCluster() const
     return owned_cluster ? owned_cluster : getContext()->tryGetCluster(cluster_name);
 }
 
-ClusterPtr StorageDistributed::getOptimizedCluster(
-    ContextPtr local_context,
-    const StorageSnapshotPtr & storage_snapshot,
-    const SelectQueryInfo & query_info) const
+ClusterPtr StorageDistributed::getOptimizedCluster(ContextPtr local_context, const SelectQueryInfo & query_info) const
 {
     ClusterPtr cluster = getCluster();
     const Settings & settings = local_context->getSettingsRef();
@@ -2307,7 +2304,7 @@ ClusterPtr StorageDistributed::getOptimizedCluster(
 
     if (hasShardingKeyForReads() && sharding_key_is_usable)
     {
-        ClusterPtr optimized = skipUnusedShardsWithAnalyzer(cluster, query_info, storage_snapshot, local_context);
+        ClusterPtr optimized = skipUnusedShardsWithAnalyzer(cluster, query_info, local_context);
         if (optimized)
             return optimized;
     }
@@ -2365,7 +2362,6 @@ IColumn::Selector StorageDistributed::createSelector(const ClusterPtr & cluster,
 ClusterPtr StorageDistributed::skipUnusedShardsWithAnalyzer(
     ClusterPtr cluster,
     const SelectQueryInfo & query_info,
-    [[maybe_unused]] const StorageSnapshotPtr & storage_snapshot,
     ContextPtr local_context) const
 {
     if (!query_info.filter_actions_dag)
