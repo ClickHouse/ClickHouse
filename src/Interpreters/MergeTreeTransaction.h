@@ -189,7 +189,8 @@ public:
 
 private:
     scope_guard beforeCommit();
-    void afterCommit(CSN assigned_csn) noexcept;
+    void afterCommit(CSN assigned_csn, bool memory_is_ahead) noexcept;
+    void setCreationCSNInMemory(CSN assigned_csn);
 
     /// Outcome of `rollback`. `NotNeeded`: committed/cancelled concurrently. `Ok`: rolled back
     /// cleanly. `Failed`: rolled back, but a best-effort Keeper write failed, so the caller bumps

@@ -137,7 +137,10 @@ public:
     /// Throw if transaction was concurrently killed or if some precommit check failed.
     /// May throw if ZK connection is lost. Transaction status is unknown in this case.
     /// Returns CommittingCSN if throw_on_unknown_status is false and connection was lost.
-    CSN commitTransaction(const MergeTreeTransactionPtr & txn, bool throw_on_unknown_status);
+    /// With a `finalizer`, returns once the created parts have the csn in memory, and `finalizer` gets the rest of the commit.
+    /// The caller must run it soon: until then the csn is not stored, and the transaction keeps its snapshot.
+    /// `finalizer` stays empty if nothing is left to the caller: CommittingCSN is returned, or the transaction was read-only.
+    CSN commitTransaction(const MergeTreeTransactionPtr & txn, bool throw_on_unknown_status, scope_guard * finalizer = nullptr);
 
     /// Releases locks that were acquired by transaction, releases snapshot, removes transaction from the list of active transactions.
     /// Normally it should not throw, but if it does for some reason (global memory limit exceeded, disk failure, etc)
@@ -288,7 +291,7 @@ private:
     /// the snapshot and the local-TID counter under it as one pair.
     void publishLoadedSnapshot(std::optional<CSN> new_snapshot);
 
-    CSN finalizeCommittedTransaction(MergeTreeTransaction * txn, CSN allocated_csn, scope_guard & state_guard) noexcept;
+    CSN finalizeCommittedTransaction(MergeTreeTransaction * txn, CSN allocated_csn, bool memory_is_ahead = false) noexcept;
 
     void tryFinalizeUnknownStateTransactions();
 
