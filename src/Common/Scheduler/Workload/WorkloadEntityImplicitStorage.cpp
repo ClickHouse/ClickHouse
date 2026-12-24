@@ -80,9 +80,8 @@ WorkloadEntities makeImplicitEntities(const ImplicitWorkloadEntitiesConfig & con
     {
         entities.emplace(WorkloadEntityKey{WorkloadEntityType::Resource, String(IMPLICIT_MEMORY_RESOURCE_NAME)},
             makeResource(IMPLICIT_MEMORY_RESOURCE_NAME, {ResourceAccessMode::MemoryReservation}));
-        /// Shared caches have lower precedence than queries with the default precedence of zero.
         entities.emplace(WorkloadEntityKey{WorkloadEntityType::Workload, String(SYSTEM_WORKLOAD_NAME)},
-            makeWorkload(SYSTEM_WORKLOAD_NAME, {{"precedence", Field(Int64(1)), ""}}));
+            makeWorkload(SYSTEM_WORKLOAD_NAME, {}));
     }
     if (config.implicit_default_workload)
         entities.emplace(WorkloadEntityKey{WorkloadEntityType::Workload, String(DEFAULT_WORKLOAD_NAME)},

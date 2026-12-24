@@ -1522,7 +1522,7 @@ Enable `implicit_default_workload` together with this setting (or define a `defa
 
 The memory worker periodically reports tracked server memory. Memory outside workloads, including background merges and mutations, counts towards the root admission and spill thresholds. The root `allocation_limit` row in `system.scheduler` shows this estimate in `unattributed`. Unused query reservations still count against the budget.
 
-With a finite server memory limit, shared caches report their estimated size as `consumed` under the implicit `system` workload (`precedence = 1`). This includes the mark, uncompressed, primary index, statistics, page and columns caches. Cache inserts do not wait for admission. An explicit `system` workload overrides the implicit one. If it has children, the cache memory stays in `unattributed` at the root.
+With a finite server memory limit, shared caches report their estimated size as `consumed` under the implicit `system` workload, which uses the default precedence. This includes the mark, uncompressed, primary index, statistics, page and columns caches. Cache inserts do not wait for admission. An explicit `system` workload overrides the implicit one. If it has children, the cache memory stays in `unattributed` at the root.
 
 Changeable at runtime. Disabled by default.
 
