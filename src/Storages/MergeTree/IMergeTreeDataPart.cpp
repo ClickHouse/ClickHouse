@@ -5,6 +5,7 @@
 #include <Storages/MergeTree/PrimaryIndexLoader.h>
 #include <Storages/MergeTree/MergeTreeDataPartCompact.h>
 #include <Storages/MergeTree/IDataPartStorage.h>
+#include <Storages/MergeTree/ReplicatedMergeTreePartHeader.h>
 #include <Storages/MergeTree/DataPartStorageOnDiskBase.h>
 #include <Storages/MergeTree/ColumnsCache.h>
 
@@ -51,6 +52,7 @@
 #include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Storages/MergeTree/PatchParts/PatchPartsUtils.h>
 #include <Storages/MergeTree/UniqueKey/DeleteBitmapCache.h>
+#include <Storages/MergeTree/UniqueKey/DeleteBitmapFileOps.h>
 #include <Storages/MergeTree/PrimaryIndexCache.h>
 #include <Storages/MergeTree/StatisticsCache.h>
 #include <Storages/MergeTree/StatisticsSerialization.h>
@@ -1562,6 +1564,19 @@ PackedFilesReader * IMergeTreeDataPart::getStatisticsPackedReader() const
     return statistics_reader.get();
 }
 
+const PackedFilesReader * IMergeTreeDataPart::getDeleteBitmapsPackReader() const
+{
+    std::lock_guard lock(delete_bitmaps_pack_mutex);
+    if (!delete_bitmaps_pack_reader && checksums.has(DeleteBitmapFileOps::PACKED_FILE_NAME))
+    {
+        /// Part-lifetime metadata: not charged to the query that reads it first, see `setColumns`.
+        ServerOwnedMemoryScope not_charged_to_the_query;
+        delete_bitmaps_pack_reader = std::make_unique<PackedFilesReader>(PackedFilesReader::readIndex(*getDataPartStorage().readFile(
+            DeleteBitmapFileOps::PACKED_FILE_NAME, ReadSettings{}.adjustBufferSize(4096), /*read_hint=*/{})));
+    }
+    return delete_bitmaps_pack_reader.get();
+}
+
 static const ColumnDescription * getColumnForStatisticsFile(const String & filename, const ColumnsDescription & all_columns)
 {
     chassert(filename.starts_with(STATS_FILE_PREFIX));
@@ -2821,6 +2836,17 @@ CompressionCodecPtr IMergeTreeDataPart::detectDefaultCompressionCodec(const std:
     return result;
 }
 
+/// On s390x, `getSipHash128AsHexString` returned zeros for a number of releases, so every partition with a key
+/// that is not a number got the identifier of 32 zeros there. The parts written with it keep it: they are
+/// loaded as they are, and only new parts of the same partition value get the calculated identifier.
+static bool isPartitionIdWrittenWithZeroHash(const String & partition_id, const String & calculated_partition_id)
+{
+    if constexpr (std::endian::native == std::endian::big)
+        return partition_id == "00000000000000000000000000000000" && calculated_partition_id.size() == partition_id.size();
+    else
+        return false;
+}
+
 void IMergeTreeDataPart::loadPartitionAndMinMaxIndex()
 {
     auto metadata_snaphost = getMetadataSnapshot();
@@ -2860,7 +2886,8 @@ void IMergeTreeDataPart::loadPartitionAndMinMaxIndex()
     else
         calculated_partition_id = partition.getID(metadata_snaphost->getPartitionKey().sample_block);
 
-    if (calculated_partition_id != info.getPartitionId())
+    if (calculated_partition_id != info.getPartitionId()
+        && !isPartitionIdWrittenWithZeroHash(info.getPartitionId(), calculated_partition_id))
         throw Exception(ErrorCodes::CORRUPTED_DATA, "While loading part {}: "
             "calculated partition ID: {} differs from partition ID in part name: {}",
             getDataPartStorage().getFullPath(), calculated_partition_id, info.getPartitionId());
@@ -2876,6 +2903,7 @@ void IMergeTreeDataPart::loadChecksums(bool require)
     /// An existing but empty checksums.txt is treated like an absent one (recalculated from the
     /// data files), not as fatal: a zero-byte file left by an interrupted repair would otherwise
     /// brick an intact part, which is strictly worse than the missing-file state that self-heals.
+    /// Except in a UNIQUE KEY part, see below.
     if (buf && !buf->eof())
     {
         if (checksums.read(*buf))
@@ -2891,6 +2919,12 @@ void IMergeTreeDataPart::loadChecksums(bool require)
     {
         if (require)
             throw Exception(ErrorCodes::NO_FILE_IN_DATA_PART, "No checksums.txt in part {}", name);
+
+        /// Not calculated for a UNIQUE KEY part, which fails to load instead: the power loss that emptied `checksums.txt`
+        /// can have lost a delete bitmap too, and checksums of the files that are left would not show it.
+        if (storage.hasUniqueKey())
+            throw Exception(ErrorCodes::NO_FILE_IN_DATA_PART,
+                "checksums.txt of part {} is missing or empty, and a UNIQUE KEY part does not calculate it from the files on disk", name);
 
         /// If the checksums file is not present (or empty), calculate the checksums and write
         /// them to disk. Check the data while we are at it.
@@ -3226,7 +3260,21 @@ void IMergeTreeDataPart::loadColumns(bool require, bool load_metadata_version)
 
     if (columns_file && !columns_file_is_empty)
     {
-        loaded_columns.readText(*columns_file);
+        String columns_text;
+        readStringUntilEOF(columns_text, *columns_file);
+        {
+            ReadBufferFromString columns_buf(columns_text);
+            loaded_columns.readText(columns_buf);
+        }
+
+        /// The file stays as it is, and so does its hash published in ZooKeeper, see `ReplicatedMergeTreePartHeader::fromPart`.
+        legacy_columns_hash.reset();
+        if (columns_text.contains("SimpleAggregateFunction"))
+        {
+            ReadBufferFromString columns_buf(columns_text);
+            if (NamesAndTypesList::hasRewrittenStoredDataTypes(columns_buf))
+                legacy_columns_hash = ReplicatedMergeTreePartHeader::getColumnsHash(columns_text);
+        }
 
         for (auto & column : loaded_columns)
             setVersionToAggregateFunctions(column.type, true);
