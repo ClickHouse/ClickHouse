@@ -5,6 +5,7 @@
 #include <IO/WriteBuffer.h>
 #include <IO/WriteHelpers.h>
 #include <IO/WriteBufferFromString.h>
+#include <base/unaligned.h>
 #include <DataTypes/Serializations/ISerialization.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 
@@ -26,12 +27,30 @@ static void writeODBCString(WriteBuffer & out, std::string_view str)
     out.write(str.data(), str.size());
 }
 
+/// More than the text of a value of any number type, `Decimal512` and `UInt512` included.
+static constexpr size_t max_number_text_size = 256;
+
 template <bool with_number_columns>
 void ODBCDriver2BlockOutputFormat::writeRow(size_t row_idx, WriteBufferFromOwnString & text_out)
 {
     for (const TextOutputColumn & column : chunk_columns)
     {
-        if ((!with_number_columns || column.number_type == TypeIndex::Nothing) && column.column->isNullAt(row_idx))
+        if (with_number_columns && column.number_type != TypeIndex::Nothing && out.available() >= sizeof(Int32) + max_number_text_size)
+        {
+            char * size_pos = out.position();
+            out.position() += sizeof(Int32);
+            try
+            {
+                writeNumberText(column, row_idx, out, format_settings);
+            }
+            catch (...)
+            {
+                out.position() = size_pos;
+                throw;
+            }
+            unalignedStoreLittleEndian<Int32>(size_pos, static_cast<Int32>(out.position() - size_pos - sizeof(Int32)));
+        }
+        else if ((!with_number_columns || column.number_type == TypeIndex::Nothing) && column.column->isNullAt(row_idx))
         {
             writeBinaryLittleEndian(Int32(-1), out);
         }

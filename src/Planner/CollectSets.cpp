@@ -111,9 +111,8 @@ public:
             };
 
             std::optional<ColumnsWithTypeAndName> set_from_values;
-            if (const auto deferred_field = constant_node->tryGetDeferredField())
-                set_from_values = tryGetSetElementsForTupleOfPlainValues(
-                    in_first_argument->getResultType(), deferred_field->safeGet<Tuple>(), params);
+            if (const auto deferred_values = constant_node->tryGetDeferredValues())
+                set_from_values = tryGetSetElementsForTupleOfPlainValues(in_first_argument->getResultType(), deferred_values, params);
 
             auto set = set_from_values
                 ? std::move(*set_from_values)
