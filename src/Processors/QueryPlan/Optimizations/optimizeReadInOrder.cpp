@@ -362,7 +362,8 @@ bool equalsMatchesSeveralValues(
 
 /// Whether `set_node` is a ready set with exactly one element, like the right side of `x IN ('a')`,
 /// so that `probe IN set` fixes `probe` to a single value.
-/// A subquery set shipped as values is already materialized when the initiator plans its local read.
+/// A subquery set shipped as values is already materialized when the initiator plans its local read,
+/// and the replicas get it as a `FutureSetFromTuple`, so the initiator decides as they do.
 /// A `FutureSetFromTuple` may also be a shipped subquery set that kept the subquery's type,
 /// e.g. `d IN (SELECT 1.0)` for `d Decimal`. `Set::execute` converts the probe to the set key type,
 /// and this conversion may be non-injective, so require the key type to be the probe type
@@ -395,20 +396,12 @@ bool isSingleElementSetForProbe(const ActionsDAG::Node & set_node, const Actions
     if (set_types.size() != 1)
         return false;
 
-    /// A worker receives the subquery as a tuple set without nested `LowCardinality`.
-    /// The wrapper can be on the probe, on the original set column, or on both.
-    if (!tuple_set && set->getDataTypes().front()->equals(*set_types.front()))
-    {
-        const auto nested = removeLowCardinalityAndNullable(probe.result_type);
-        if (nested->equals(*recursiveRemoveLowCardinality(nested)))
-            return false;
-    }
-
     /// LowCardinality at any level changes no value, and getElementsTypes has none.
     auto probe_type = removeNullable(recursiveRemoveLowCardinality(probe.result_type));
-    auto set_type = removeLowCardinalityAndNullable(set_types.front());
+    auto set_type = removeNullable(set_types.front());
     /// With `transform_null_in = 0`, `Set::execute` casts the probe to a `Bool` key, which turns every non-zero byte into `true`.
-    if (isBool(set_type) && !set->transformNullIn())
+    /// A replica can rebuild a shipped set under another `transform_null_in`, so refuse a `Bool` set under either value.
+    if (isBool(set_type))
         return false;
     if (!isSameType(*probe_type, *set_type))
         return false;

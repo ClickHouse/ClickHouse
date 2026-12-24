@@ -78,7 +78,7 @@ SELECT count() > 0 FROM (
     EXPLAIN SELECT key, val FROM t_data WHERE key GLOBAL IN (SELECT * FROM t_filter WHERE key = 3) ORDER BY key
 ) WHERE explain ILIKE '%ReadFromParallelReplicas%';
 SELECT trim(explain) FROM (
-    EXPLAIN actions = 1 SELECT key, val FROM (SELECT * FROM t_data WHERE key GLOBAL IN (SELECT * FROM t_filter WHERE key = 3)) ORDER BY key
+    EXPLAIN actions = 1 SELECT key, val FROM t_data WHERE key GLOBAL IN (SELECT * FROM t_filter WHERE key = 3) ORDER BY key
 ) WHERE explain ILIKE '%ReadType%';
 SELECT trim(explain) FROM (
     EXPLAIN actions = 1 SELECT key, val FROM t_data WHERE key IN (SELECT * FROM t_filter WHERE key = 3) ORDER BY key
@@ -135,6 +135,10 @@ SELECT trim(explain) FROM (
     EXPLAIN actions = 1 SELECT key, val FROM t_null WHERE key IN (SELECT k FROM f_null WHERE k IS NULL) ORDER BY key DESC
 ) WHERE explain ILIKE '%ReadType%';
 SELECT reinterpret(b, 'UInt8') FROM t_rawbool WHERE b IN (SELECT true) ORDER BY b LIMIT 1;
+-- The replicas rebuild the set under the `transform_null_in` of the inner read, so a `Bool` set fixes nothing here either.
+SELECT trim(explain) FROM (
+    EXPLAIN actions = 1 SELECT b FROM (SELECT b FROM t_rawbool SETTINGS transform_null_in = 0) WHERE b IN (SELECT true) ORDER BY b LIMIT 1
+) WHERE explain ILIKE '%ReadType%';
 
 DROP TABLE t_filter;
 DROP TABLE t_data;
