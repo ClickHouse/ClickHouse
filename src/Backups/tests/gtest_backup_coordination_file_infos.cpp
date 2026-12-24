@@ -133,8 +133,8 @@ void expectPrepared(const BackupCoordinationFileInfos & coordination, BackupData
         EXPECT_EQ(info.base_size, expected.base_size);
         EXPECT_EQ(info.base_checksum, expected.base_checksum);
     }
-    EXPECT_EQ(coordination.getNumFiles(), expected_num_entries);
-    EXPECT_EQ(coordination.getTotalSizeOfFiles(), expected_size_of_entries);
+    EXPECT_EQ(coordination.getNumEntries(), expected_num_entries);
+    EXPECT_EQ(coordination.getSizeOfEntries(), expected_size_of_entries);
 }
 
 }
@@ -189,7 +189,7 @@ TEST(BackupCoordinationFileInfosPrepare, PrepareAgainAfterMemoryLimitExceeded)
     int code = 0;
     try
     {
-        coordination.getNumFiles();
+        coordination.getNumEntries();
     }
     catch (const Exception & e)
     {

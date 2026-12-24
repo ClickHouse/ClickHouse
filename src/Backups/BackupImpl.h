@@ -145,6 +145,9 @@ private:
     /// Returns the base backup or null if there is no base backup.
     std::shared_ptr<const IBackup> getBaseBackupUnlocked() const TSA_REQUIRES(mutex);
 
+    /// Returns the size and checksum of a file by its name without a leading slash, or null if there is no such file.
+    const SizeAndChecksum * findFileUnlocked(const String & file_name) const TSA_REQUIRES(mutex);
+
     /// Checks that a new backup doesn't exist yet.
     void checkBackupDoesntExist() const;
 
@@ -178,8 +181,6 @@ private:
     String original_endpoint; /// endpoint of source disk, we need to write it to metafile to restore a snapshot.
     String original_namespace; /// namespace of source disk, we need to write it to metafile to restore a snapshot.
 
-    BackupDataFileNameGeneratorType data_file_name_generator = BackupDataFileNameGeneratorType::FirstFileName;
-    size_t data_file_name_prefix_length = 3;
     std::shared_ptr<IBackupCoordination> coordination;
 
     mutable std::mutex mutex;
@@ -190,6 +191,11 @@ private:
     /// Instead of `file_infos` when the backup is opened only for lookups (`CreateParams::for_file_lookups_only`): the sizes
     /// and checksums of its files, sorted and without duplicates. Without empty files.
     std::vector<SizeAndChecksum> sizes_and_checksums TSA_GUARDED_BY(mutex);
+    /// Instead of `file_names` when the backup is opened only for lookups: the size and checksum of each file by the
+    /// 128-bit hash of its name, sorted by the hash. A backup being written only asks its base about a file with the
+    /// same name and takes data from the base only if the checksums match, so the names themselves aren't kept:
+    /// a collision of the hashes of two names never makes a wrong backup, at worst a file that grew is stored whole.
+    VectorWithMemoryTracking<std::pair<UInt128 /* hash of file_name */, SizeAndChecksum>> sizes_and_checksums_by_name_hash TSA_GUARDED_BY(mutex);
     /// object_key -> file name, only used by lightweight snapshot
     std::unordered_map<String, String> file_object_keys TSA_GUARDED_BY(mutex);
     std::unordered_map<String, BackupFileInfo> lightweight_snapshot_file_infos TSA_GUARDED_BY(mutex);
