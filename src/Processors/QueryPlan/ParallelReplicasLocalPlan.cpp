@@ -32,6 +32,7 @@ namespace DB
 
 namespace Setting
 {
+    extern const SettingsDateTimeInputFormat date_time_input_format;
     extern const SettingsBool parallel_replicas_allow_view_over_mergetree;
 }
 
@@ -135,6 +136,7 @@ std::shared_ptr<const QueryPlan> createRemotePlanForParallelReplicas(
 
     auto select_query_options = SelectQueryOptions(processed_stage);
     select_query_options.build_logical_plan = true;
+    select_query_options.logical_plan_date_time_input_format = new_context->getSettingsRef()[Setting::date_time_input_format].value;
 
     new_context->setSetting("allow_experimental_parallel_reading_from_replicas", Field(0));
 

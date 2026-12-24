@@ -1,0 +1,14 @@
+outer basic, inner values best_effort, before 1970
+-2000
+outer best_effort, inner values basic, before 1970
+-2000
+outer basic, inner values best_effort, before 1970, compatibility 26.7
+-2000
+outer basic, inner values best_effort, after 2286
+10000000000123456
+outer best_effort_us, inner values basic, after 2286
+10000000000123456
+3-level nested: outer best_effort, middle remote basic, inner values best_effort
+-2000
+IN subquery set: outer basic, inner values best_effort
+1

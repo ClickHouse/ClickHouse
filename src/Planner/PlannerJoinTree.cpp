@@ -3133,8 +3133,14 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
                     }
                     else if (table_function_node)
                     {
+                        /// A serialized `ReadFromTableFunctionStep` carries only the function AST and modifiers,
+                        /// and the receiving shard resolves it in the outer query context (`QueryPlan::resolveStorages`).
+                        /// Encode typed `DateTime64` leaves in `JSON` constants using that outer format rather than
+                        /// a nested subquery's `effective_context`.
+                        const auto date_time_input_format = select_query_options.logical_plan_date_time_input_format
+                            .value_or(effective_context->getSettingsRef()[Setting::date_time_input_format].value);
                         auto table_function_ast = table_function_node->toAST({
-                            .date_time_input_format = effective_context->getSettingsRef()[Setting::date_time_input_format].value,
+                            .date_time_input_format = date_time_input_format,
                         });
                         table_function_ast->setAlias({});
 

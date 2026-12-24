@@ -10,6 +10,7 @@ namespace DB
 {
 namespace Setting
 {
+    extern const SettingsDateTimeInputFormat date_time_input_format;
 }
 
 std::unique_ptr<QueryPlan> createLocalPlan(
@@ -46,6 +47,8 @@ std::unique_ptr<QueryPlan> createLocalPlan(
         .ignoreASTOptimizations();
 
     select_query_options.build_logical_plan = build_logical_plan;
+    if (build_logical_plan)
+        select_query_options.logical_plan_date_time_input_format = new_context->getSettingsRef()[Setting::date_time_input_format].value;
     select_query_options.is_local_shard_plan = !build_logical_plan
         && (processed_stage == QueryProcessingStage::WithMergeableState
             || processed_stage == QueryProcessingStage::WithMergeableStateAfterAggregationAndLimit);

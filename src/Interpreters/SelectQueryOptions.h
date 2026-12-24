@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Core/QueryProcessingStage.h>
+#include <Formats/FormatSettingsEnums.h>
 #include <optional>
 
 namespace DB
@@ -62,6 +63,10 @@ struct SelectQueryOptions
     std::optional<UInt32> shard_count;
 
     bool build_logical_plan = false;
+    /// The `date_time_input_format` the receiving shard applies when resolving steps of a serialized
+    /// logical plan (`QueryPlan::resolveStorages`). Propagates through `subquery` so nested table
+    /// functions serialize typed `DateTime64` `JSON` leaves in the format the shard parses them with.
+    std::optional<FormatSettingsEnums::DateTimeInputFormat> logical_plan_date_time_input_format;
     bool is_local_shard_plan = false;
     bool ignore_rename_columns = false;
 
