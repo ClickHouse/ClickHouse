@@ -1,0 +1,16 @@
+Before the merge, the parts have statistics only for b
+tab_full	a	[0]
+tab_full	b	[1]
+tab_full	k	[0]
+tab_packed	a	[0]
+tab_packed	b	[1]
+tab_packed	k	[0]
+After the merge, the part has statistics for a and none for b
+tab_full	1
+tab_packed	1
+tab_full	a	1
+tab_full	b	0
+tab_full	k	0
+tab_packed	a	1
+tab_packed	b	0
+tab_packed	k	0

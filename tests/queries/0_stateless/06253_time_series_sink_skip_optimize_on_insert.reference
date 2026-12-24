@@ -1,0 +1,10 @@
+metricfamilies	1	0	2
+recentsamples	1	0	2
+samples	1	0	2
+tags	1	0	2
+up	{'__name__':'up','job':'api'}	[('2099-01-01 00:00:10.000',1),('2099-01-01 00:00:20.000',3),('2099-01-01 00:00:30.000',4)]	up	gauge		Target up
+metricfamilies	1	1	1
+recentsamples	1	1	1
+samples	1	1	1
+tags	1	1	1
+up	{'__name__':'up','job':'api'}	[('2099-01-01 00:00:10.000',1),('2099-01-01 00:00:20.000',3),('2099-01-01 00:00:30.000',4)]	up	gauge		Target up

@@ -98,7 +98,7 @@ CREATE TABLE mt (x UInt64) ENGINE = MergeTree ORDER BY x;
 INSERT INTO mt VALUES (1), (2), (3);
 -- A row of the samples table is a bucket of a series, so this joins on the first sample of each bucket.
 SELECT count() FROM mt AS l INNER JOIN timeSeriesSamples({CLICKHOUSE_DATABASE:Identifier}.ts) AS r ON l.x = toUInt64(r.samples[1].2);
-SELECT count() FROM mt AS l INNER JOIN timeSeriesSelector({CLICKHOUSE_DATABASE:Identifier}.ts, 'm1', toDateTime64(0, 3), toDateTime64(10, 3), 'timestamp_and_value') AS r ON l.x = toUInt64(r.value);
+SELECT count() FROM mt AS l INNER JOIN timeSeriesSelector({CLICKHOUSE_DATABASE:Identifier}.ts, 'm1', min_time = toDateTime64(0, 3), max_time = toDateTime64(10, 3), return_columns = 'timestamp_and_value') AS r ON l.x = toUInt64(r.value);
 SELECT count() FROM mt AS l INNER JOIN prometheusQuery({CLICKHOUSE_DATABASE:Identifier}.ts, 'm1', toDateTime64(10, 3)) AS r ON l.x = toUInt64(r.value);
 SELECT count() FROM mt AS l INNER JOIN (SELECT toUInt64(arrayMax(x -> x.2, samples)) AS x FROM prometheusQueryRange({CLICKHOUSE_DATABASE:Identifier}.ts, 'm1', toDateTime64(0, 3), toDateTime64(10, 3), INTERVAL 1 SECOND)) AS r ON l.x = r.x;
 
@@ -123,7 +123,7 @@ LIMIT 1;
 -- has, so it must not drive the read. `timeSeriesSelector` reads through the `TimeSeries` table but
 -- returns a storage of its own, so it stays on a single replica and still returns each row once.
 SELECT '-- a table function that is not a plain table reference';
-SELECT count() FROM (SELECT * FROM timeSeriesSelector({CLICKHOUSE_DATABASE:Identifier}.ts, 'm1', toDateTime64(0, 3), toDateTime64(10, 3), 'timestamp_and_value')) SETTINGS optimize_trivial_count_query = 0;
+SELECT count() FROM (SELECT * FROM timeSeriesSelector({CLICKHOUSE_DATABASE:Identifier}.ts, 'm1', min_time = toDateTime64(0, 3), max_time = toDateTime64(10, 3), return_columns = 'timestamp_and_value')) SETTINGS optimize_trivial_count_query = 0;
 
 DROP VIEW pv;
 DROP TABLE pv_src;
