@@ -48,18 +48,26 @@ def test_global_overcommit():
     node.query("CREATE USER IF NOT EXISTS B")
     node.query("GRANT ALL ON *.* TO B")
 
-    request_A = node.get_query_request(GLOBAL_TEST_QUERY_A, user="A")
-    assert_eq_with_retry(
-        node,
-        "SELECT count() FROM system.processes WHERE user = 'A' AND memory_usage > 800000000",
-        "1",
-        retry_count=120,
-    )
+    for _ in range(10):
+        request_A = node.get_query_request(GLOBAL_TEST_QUERY_A, user="A")
+        assert_eq_with_retry(
+            node,
+            "SELECT count() FROM system.processes WHERE user = 'A' AND memory_usage > 800000000",
+            "1",
+            retry_count=120,
+        )
 
-    assert node.query(GLOBAL_TEST_QUERY_B, user="B").strip() == "89999999"
+        answer_B, err_B = node.query_and_get_answer_with_error(GLOBAL_TEST_QUERY_B, user="B")
+        # B can be refused when A ends before B wakes up, so it is enough that B finishes in one round.
+        assert answer_B or "Memory overcommit has not freed enough memory" in err_B, err_B
 
-    _, err = request_A.get_answer_and_error()
-    assert "Query was selected to stop by OvercommitTracker" in err
+        _, err_A = request_A.get_answer_and_error()
+        assert "Query was selected to stop by OvercommitTracker" in err_A
+
+        if answer_B:
+            break
+
+    assert answer_B.strip() == "89999999", "all tasks are killed"
 
     node.query("DROP USER IF EXISTS A")
     node.query("DROP USER IF EXISTS B")
