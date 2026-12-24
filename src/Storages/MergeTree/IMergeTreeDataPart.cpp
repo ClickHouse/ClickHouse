@@ -2469,6 +2469,22 @@ SSTFileReaderPtr IMergeTreeDataPart::getOrOpenSSTReader() const
 }
 #endif
 
+void IMergeTreeDataPart::writeDefaultCompressionCodec(WriteBuffer & out, const CompressionCodecPtr & codec) const
+{
+    if (default_codec_is_approximate)
+    {
+        writeText(UNKNOWN_DEFAULT_COMPRESSION_CODEC, out);
+        return;
+    }
+
+    writeText(codec->getFullCodecDescription()->formatWithSecretsOneLine(), out);
+    if (declared_zstd_tail_is_lz4)
+    {
+        writeChar('\n', out);
+        writeText(DECLARED_ZSTD_TAIL_IS_LZ4, out);
+    }
+}
+
 void IMergeTreeDataPart::loadDefaultCompressionCodec()
 {
     String path = pathToGenericString(fs::path(getDataPartStorage().getRelativePath()) / DEFAULT_COMPRESSION_CODEC_FILE_NAME);
@@ -2522,7 +2538,10 @@ void IMergeTreeDataPart::loadDefaultCompressionCodec()
             /// below. A post-change part with no column proof must fail closed rather than report
             /// an unrelated default codec.
             default_codec = detectDefaultCompressionCodec([&] { return detectDefaultCompressionCodecFromChecksums(); });
+            return;
         }
+
+        declared_zstd_tail_is_lz4 = checkChar('\n', *file_buf) && checkString(DECLARED_ZSTD_TAIL_IS_LZ4, *file_buf);
     }
     else
     {

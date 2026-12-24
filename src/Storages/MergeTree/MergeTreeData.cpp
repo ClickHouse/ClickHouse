@@ -446,6 +446,7 @@ namespace MergeTreeSetting
     extern const MergeTreeSettingsUInt64 max_uncompressed_bytes_in_patches;
     extern const MergeTreeSettingsString auto_statistics_types;
     extern const MergeTreeSettingsString default_compression_codec;
+    extern const MergeTreeSettingsUInt64 min_bytes_for_declared_zstd_tail;
     extern const MergeTreeSettingsMergeTreeSerializationInfoVersion serialization_info_version;
     extern const MergeTreeSettingsMergeTreeStringSerializationVersion string_serialization_version;
     extern const MergeTreeSettingsMergeTreeNullableSerializationVersion nullable_serialization_version;
@@ -15084,6 +15085,16 @@ MergeTreeData::PartCompressionCodec MergeTreeData::getCompressionCodecForPart(
     return {.codec = getContext()->chooseCompressionCodec(part_size_compressed, part_size_ratio)};
 }
 
+bool MergeTreeData::useLZ4ForDeclaredZSTDTail(
+    const StorageMetadataPtr & metadata_snapshot, size_t part_size, const DataPartsVector & source_parts) const
+{
+    const auto settings = getSettings();
+    return part_size < (*settings)[MergeTreeSetting::min_bytes_for_declared_zstd_tail]
+        && (*settings)[MergeTreeSetting::default_compression_codec].value.empty()
+        && metadata_snapshot->getRecompressionTTLs().empty()
+        && std::ranges::all_of(source_parts, [](const auto & part) { return part->declared_zstd_tail_is_lz4; });
+}
+
 MergeTreeData::DataParts MergeTreeData::getDataParts(const DataPartStates & affordable_states, const DataPartsKinds & affordable_kinds) const
 {
     DataParts res;
@@ -18800,6 +18811,7 @@ std::pair<MergeTreeData::MutableDataPartPtr, scope_guard> MergeTreeData::createE
 
     /// Zero size picks the minimal compression method. Empty TTL infos so no `RECOMPRESS` codec is selected for an empty part.
     auto compression_codec = getCompressionCodecForPart(metadata_snapshot, 0, {}, time(nullptr)).codec;
+    new_data_part->declared_zstd_tail_is_lz4 = useLZ4ForDeclaredZSTDTail(metadata_snapshot, 0, {});
 
     const auto & index_factory = MergeTreeIndexFactory::instance();
     auto skip_indices = index_factory.getMany(metadata_snapshot, metadata_snapshot->getSecondaryIndices(), *getSettings());

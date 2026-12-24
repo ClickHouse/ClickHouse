@@ -1273,6 +1273,7 @@ MergeTreeTemporaryPartPtr MergeTreeDataWriter::writeTempPartImpl(
     /// used as an estimate: a large insert gets the better compression right away, instead of writing
     /// the data with `LZ4` and rewriting it with the default codec on the first merge.
     auto compression_codec = data.getCompressionCodecForPart(metadata_snapshot, block.bytes(), {}, time(nullptr)).codec;
+    new_data_part->declared_zstd_tail_is_lz4 = data.useLZ4ForDeclaredZSTDTail(metadata_snapshot, block.bytes(), {});
 
     auto index_granularity_ptr = createMergeTreeIndexGranularity(
         block,

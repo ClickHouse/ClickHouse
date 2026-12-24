@@ -1335,6 +1335,10 @@ bool MergeTask::ExecuteAndFinalizeHorizontalPart::prepare() const
             global_ctx->time_of_merge);
         global_ctx->compression_codec = std::move(part_compression_codec.codec);
         global_ctx->is_explicit_recompression = part_compression_codec.is_explicit_recompression;
+        global_ctx->new_data_part->declared_zstd_tail_is_lz4 = global_ctx->data->useLZ4ForDeclaredZSTDTail(
+            global_ctx->metadata_snapshot,
+            global_ctx->merge_list_element_ptr->total_size_bytes_compressed,
+            global_ctx->future_part->parts);
     }
 
     /// Record the chosen codec on the part so that its projections (merged by the sub-merge above,
@@ -4466,6 +4470,8 @@ MergeCheckpointIdentity MergeTask::makeMergeCheckpointIdentity(const GlobalRunti
     }
     identity.metadata_version = global_ctx.metadata_snapshot->getMetadataVersion();
     identity.codec = global_ctx.compression_codec->getFullCodecDescription()->formatWithSecretsOneLine();
+    if (global_ctx.new_data_part->declared_zstd_tail_is_lz4)
+        identity.codec += fmt::format(", {}", IMergeTreeDataPart::DECLARED_ZSTD_TAIL_IS_LZ4);
     identity.marks_extension = global_ctx.new_data_part->getMarksFileExtension();
     identity.storage_type = global_ctx.future_part->part_format.storage_type;
     SipHash serialization_settings;

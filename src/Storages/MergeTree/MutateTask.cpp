@@ -3042,13 +3042,9 @@ static void finalizeMutatedPart(
     /// written `checksums.txt` is modern and therefore cannot prove the old part's default either.
     /// The marker preserves the approximate provenance across reloads without laundering a guessed
     /// codec into authoritative metadata.
-    const bool codec_is_approximate = source_part->default_codec_is_approximate;
     {
         auto out_comp = new_data_part->getDataPartStorage().writeFile(IMergeTreeDataPart::DEFAULT_COMPRESSION_CODEC_FILE_NAME, 4096, context->getWriteSettings());
-        if (codec_is_approximate)
-            DB::writeText(IMergeTreeDataPart::UNKNOWN_DEFAULT_COMPRESSION_CODEC, *out_comp);
-        else
-            DB::writeText(codec->getFullCodecDescription()->formatWithSecretsOneLine(), *out_comp);
+        new_data_part->writeDefaultCompressionCodec(*out_comp, codec);
         written_files.push_back(std::move(out_comp));
     }
 
@@ -3111,9 +3107,6 @@ static void finalizeMutatedPart(
         new_data_part->calculateColumnsAndSecondaryIndicesSizesOnDisk();
 
     new_data_part->default_codec = codec;
-    /// Keep the provenance with the value: nothing on disk claims this codec is exact anymore, and the
-    /// in-memory part must not claim it either until it is reloaded from disk.
-    new_data_part->default_codec_is_approximate = codec_is_approximate;
 
     /// This hardlink / mutate-some-columns path assembles the checksums and index granularity in the
     /// default arenas (the full-rewrite path re-homes them in `MergedBlockOutputStream::finalizePartAsync`).
@@ -3967,6 +3960,8 @@ private:
         /// `MergeTask` (see the projection branch there) inherit the same codec, together with
         /// whether it was asked for by an explicit `RECOMPRESS` TTL.
         ctx->new_data_part->default_codec = ctx->compression_codec;
+        ctx->new_data_part->declared_zstd_tail_is_lz4 = ctx->data->useLZ4ForDeclaredZSTDTail(
+            ctx->metadata_snapshot, ctx->source_part->getBytesOnDisk(), {ctx->source_part});
         /// When only recalculating TTL (no data rewrite), keep the source part's
         /// codec metadata. Writing the policy-selected codec would falsely mark
         /// bytes as recompressed even though they are hardlinked unchanged.
@@ -4639,6 +4634,10 @@ private:
         ctx->new_data_part->default_codec = ctx->compression_codec;
         ctx->new_data_part->default_codec_is_approximate = codec_is_approximate;
         ctx->new_data_part->default_codec_is_explicit_recompression = ctx->is_explicit_recompression;
+        /// A mutation that only recalculates the TTL hardlinks all data files.
+        ctx->new_data_part->declared_zstd_tail_is_lz4 = ctx->recalculate_ttl_only
+            ? ctx->source_part->declared_zstd_tail_is_lz4
+            : ctx->data->useLZ4ForDeclaredZSTDTail(ctx->metadata_snapshot, ctx->source_part->getBytesOnDisk(), {ctx->source_part});
 
         if (ctx->mutating_pipeline_builder.initialized())
         {

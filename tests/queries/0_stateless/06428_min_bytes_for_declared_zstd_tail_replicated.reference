@@ -1,0 +1,26 @@
+-- A merge of inserted parts; the second replica fetched them and was restarted
+1	id	['Delta, LZ4']
+1	lone	['LZ4']
+2	id	['Delta, LZ4']
+2	lone	['LZ4']
+2	1
+-- A mutation of one column
+1	id	['Delta, LZ4']
+1	lone	['LZ4']
+2	id	['Delta, LZ4']
+2	lone	['LZ4']
+2	1
+-- The merge reaches the threshold
+1	id	['Delta, ZSTD']
+1	lone	['ZSTD']
+2	id	['Delta, ZSTD']
+2	lone	['ZSTD']
+2	1
+-- Below the threshold again: a merge with a new part
+1	id	['Delta, ZSTD']
+1	lone	['ZSTD']
+2	id	['Delta, ZSTD']
+2	lone	['ZSTD']
+2	1
+-- The second replica fetched only inserted parts, and did every merge and mutation itself
+4	0	1	1	0

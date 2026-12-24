@@ -3253,6 +3253,25 @@ alternatives must be applicable to any data type, and lossy codecs are not allow
 Default value: an empty string (not defined).
 )", 0, \
         {"25.4", "", "", "New setting"}) \
+    DECLARE(UInt64, min_bytes_for_declared_zstd_tail, 0, R"(
+Below this size of a new data part, the final `ZSTD` of a codec declared for a column or a subcolumn is written as `LZ4`.
+For example, `CODEC(ALP, ZSTD(4))` is written as `ALP, LZ4`, and `CODEC(ZSTD(3))` as `LZ4`.
+
+Small parts are soon merged into larger ones, so `LZ4` saves CPU time of inserts and merges.
+Until then the parts take more space on disk.
+
+- The size is an estimate: the uncompressed size of an inserted block, or the compressed size of the source parts of a merge or a mutation.
+- A merge or a mutation writes the declared codec if a source part already has it.
+- Parts written before the setting was enabled count as parts with the declared codec.
+- The setting has no effect if `default_compression_codec` is set or the table has a `TTL ... RECOMPRESS`.
+
+Possible values:
+- 0: disabled, the declared codecs are always used.
+- Any positive integer: the size in bytes.
+
+The setting is available since version 27.1.
+)", 0, \
+        {"27.1", 0, 0, "New setting"}) \
     DECLARE(SearchOrphanedPartsDisks, search_orphaned_parts_disks, SearchOrphanedPartsDisks::ANY, R"(
 ClickHouse scans all disks for orphaned parts upon any ATTACH or CREATE table
 in order to not allow to miss data parts at undefined (not included in policy) disks.

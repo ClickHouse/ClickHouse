@@ -1129,6 +1129,7 @@ void registerStorageTimeSeries(StorageFactory & factory)
     const String plain_default_id_version = std::to_string(TimeSeriesVersion::MIN_WITH_PLAIN_DEFAULT_ID);
     const String last_low_cardinality_default_id_version = std::to_string(TimeSeriesVersion::MIN_WITH_PLAIN_DEFAULT_ID - 1);
     const String downsampling_version = std::to_string(TimeSeriesVersion::MIN_WITH_SAMPLES_DOWNSAMPLING);
+    const String lz4_tail_version = std::to_string(TimeSeriesVersion::MIN_WITH_LZ4_TAIL_OF_SMALL_PARTS);
 
     /// The documentation of the histogram columns is rendered from their registry, so that the names, the types, the codecs and
     /// the descriptions are written once; the fragments are spliced into the markdown below at the places where they are shown.
@@ -1370,6 +1371,9 @@ The `samples` column the engine creates itself gets time-series compression code
 codecs in the same form, see the example in [Creation](#creation).
 Near-monotonic timestamps barely compress under generic codecs and can otherwise dominate the on-disk size of the samples table. The `bucket`, `min_time` and `max_time` columns the engine
 creates itself get the codec of the timestamps, `CODEC(Delta, T64, ZSTD(3))`: they dominate the size of the rows with few samples.
+From [version](#schema-versioning) )DOCS_MD" + lz4_tail_version + R"DOCS_MD(, parts smaller than 1 GiB are written with `LZ4` in place of the final `ZSTD` of these codecs, because they are
+merged again soon. The setting [min_bytes_for_declared_zstd_tail](/reference/settings/merge-tree-settings/min-bytes#min_bytes_for_declared_zstd_tail) of the
+inner samples and recent samples tables controls it.
 Tables of [version](#schema-versioning) 10 and earlier store one sample per row in the columns `timestamp` and `value`, and the columns the engine
 created itself got the codecs `timestamp CODEC(Delta, T64, ZSTD(3))` and `value CODEC(ALP, ZSTD(3))`.
 The engine enables the codecs for subcolumns for its inner samples and recent samples tables without requiring the setting
@@ -1532,7 +1536,7 @@ SAMPLES INNER COLUMNS
     CODEC `samples.value` (ALP, ZSTD(4)),
 )DOCS_MD" + histograms_codecs + R"DOCS_MD(
 )
-SAMPLES INNER ENGINE = AggregatingMergeTree PARTITION BY toYYYYMM(toDateTime64(bucket, 0, 'UTC') - 1) ORDER BY (id, bucket) SETTINGS index_granularity = 256, index_granularity_bytes = 262144
+SAMPLES INNER ENGINE = AggregatingMergeTree PARTITION BY toYYYYMM(toDateTime64(bucket, 0, 'UTC') - 1) ORDER BY (id, bucket) SETTINGS index_granularity = 256, index_granularity_bytes = 262144, min_bytes_for_declared_zstd_tail = 1073741824
 RECENT SAMPLES INNER COLUMNS
 (
     `id` Tuple(UInt64, UUID),
@@ -1545,7 +1549,7 @@ RECENT SAMPLES INNER COLUMNS
     CODEC `samples.value` (ALP, ZSTD(4)),
 )DOCS_MD" + histograms_codecs + R"DOCS_MD(
 )
-RECENT SAMPLES INNER ENGINE = AggregatingMergeTree PARTITION BY toStartOfInterval(toDateTime(bucket, 'UTC') - 1, toIntervalHour(5)) ORDER BY (id, bucket) TTL toDateTime(bucket) + toIntervalSecond(345600) SETTINGS index_granularity = 256, index_granularity_bytes = 131072, ttl_only_drop_parts = 1
+RECENT SAMPLES INNER ENGINE = AggregatingMergeTree PARTITION BY toStartOfInterval(toDateTime(bucket, 'UTC') - 1, toIntervalHour(5)) ORDER BY (id, bucket) TTL toDateTime(bucket) + toIntervalSecond(345600) SETTINGS index_granularity = 256, index_granularity_bytes = 131072, min_bytes_for_declared_zstd_tail = 1073741824, ttl_only_drop_parts = 1
 TAGS INNER COLUMNS
 (
     `id` Tuple(UInt64, UUID) DEFAULT tuple(sipHash64(metric_name), reinterpretAsUUID(sipHash128(tags))),
@@ -1592,7 +1596,7 @@ CREATE TABLE default.`.inner_id.samples.xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx`
 ENGINE = AggregatingMergeTree
 PARTITION BY toYYYYMM(toDateTime64(bucket, 0, 'UTC') - 1)
 ORDER BY (id, bucket)
-SETTINGS index_granularity = 256, index_granularity_bytes = 262144
+SETTINGS index_granularity = 256, index_granularity_bytes = 262144, min_bytes_for_declared_zstd_tail = 1073741824
 ```
 
 ```sql
@@ -1612,7 +1616,7 @@ ENGINE = AggregatingMergeTree
 PARTITION BY toStartOfInterval(toDateTime(bucket, 'UTC') - 1, toIntervalHour(5))
 ORDER BY (id, bucket)
 TTL toDateTime(bucket) + toIntervalSecond(345600)
-SETTINGS index_granularity = 256, index_granularity_bytes = 131072, ttl_only_drop_parts = 1
+SETTINGS index_granularity = 256, index_granularity_bytes = 131072, min_bytes_for_declared_zstd_tail = 1073741824, ttl_only_drop_parts = 1
 ```
 
 ```sql
@@ -1924,6 +1928,7 @@ the `promql` dialect, and the Prometheus HTTP query API):
 | )DOCS_MD" + end_inclusive_buckets_version + R"DOCS_MD( | The time buckets of the [samples](#samples-table), [recent samples](#recent-samples-table) and [tags](#tags-table) tables are left-open and right-closed: a bucket contains the timestamps in `(bucket - step, bucket]`, and the column `bucket` is the end of the bucket, i.e. the timestamp rounded up to a multiple of the length of the buckets. PromQL reads samples in ranges `(t - window, t]`, so such a range with `t` and `window` aligned to the buckets covers whole buckets. The TTL of an inner recent samples table counts from the end of the bucket, and the default partition keys of the inner tables take the time one second before it: `toYYYYMM(toDateTime64(bucket, 0, 'UTC') - 1)` for the samples and tags tables, `toStartOfInterval(toDateTime(bucket, 'UTC') - 1, toIntervalHour(5))` for the recent samples table |
 | )DOCS_MD" + plain_default_id_version + R"DOCS_MD( | The default type of the `id` column is `Tuple(UInt64, UUID)`, generated by `tuple(sipHash64(metric_name), reinterpretAsUUID(sipHash128(tags)))`. Tables of earlier versions use `Tuple(UInt64, LowCardinality(UUID))` by default. A table of any version can declare another type (see [The `id` column](#id-column)) |
 | )DOCS_MD" + downsampling_version + R"DOCS_MD( | The [`samples_downsampling_periods`](#settings) setting was introduced: levels of the form `offset:interval` become `TTL ... GROUP BY` rules of the inner [samples](#samples-table) table that keep the last float sample and the last histogram sample of each interval. Tables of earlier versions must not have the setting |
+| )DOCS_MD" + lz4_tail_version + R"DOCS_MD( | The inner [samples](#samples-table) and [recent samples](#recent-samples-table) tables have the setting `min_bytes_for_declared_zstd_tail = 1073741824`: their parts smaller than 1 GiB are written with `LZ4` in place of the final `ZSTD` of the declared codecs. Tables of earlier versions use the declared codecs for all parts |
 
 # Functions {#functions}
 

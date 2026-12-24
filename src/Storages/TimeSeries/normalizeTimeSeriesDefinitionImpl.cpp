@@ -649,6 +649,10 @@ namespace
         return makeASTFunction("CODEC", make_intrusive<ASTIdentifier>("ALP"), makeASTFunction("ZSTD", make_intrusive<ASTLiteral>(zstd_level)));
     }
 
+    /// The value of `min_bytes_for_declared_zstd_tail` generated for the inner samples tables: a smaller part is likely
+    /// to be merged again soon.
+    constexpr UInt64 MIN_BYTES_FOR_DECLARED_ZSTD_TAIL = 1024 * 1024 * 1024;
+
     /// Parses a codec written as `CODEC(...)`, e.g. `CODEC(ALP, ZSTD(3))`: the form the registry of the histogram elements uses.
     ASTPtr parseCodec(std::string_view codec)
     {
@@ -1537,6 +1541,8 @@ namespace
                         ? TimeSeriesSetting::samples_index_granularity_bytes : TimeSeriesSetting::recent_samples_index_granularity_bytes];
                     expected_inner_settings.emplace("index_granularity_bytes", index_granularity_bytes.value);
                 }
+                if (settings[TimeSeriesSetting::version] >= TimeSeriesVersion::MIN_WITH_LZ4_TAIL_OF_SMALL_PARTS)
+                    expected_inner_settings.emplace("min_bytes_for_declared_zstd_tail", MIN_BYTES_FOR_DECLARED_ZSTD_TAIL);
 
                 if (inner_table_kind == ViewTarget::Samples)
                 {
@@ -2328,6 +2334,10 @@ namespace
                         ? TimeSeriesSetting::samples_index_granularity_bytes : TimeSeriesSetting::recent_samples_index_granularity_bytes];
                     set_merge_tree_setting("index_granularity_bytes", index_granularity_bytes, index_granularity_bytes.value);
                 }
+
+                if (settings[TimeSeriesSetting::version] >= TimeSeriesVersion::MIN_WITH_LZ4_TAIL_OF_SMALL_PARTS
+                    && is_merge_tree() && !has_engine_setting("min_bytes_for_declared_zstd_tail"))
+                    set_engine_setting("min_bytes_for_declared_zstd_tail", MIN_BYTES_FOR_DECLARED_ZSTD_TAIL);
 
                 if (is_samples)
                 {

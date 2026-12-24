@@ -551,6 +551,10 @@ public:
     /// that is producing the part: nothing on disk records it, so it stays `false` for a loaded part.
     bool default_codec_is_explicit_recompression = false;
 
+    /// True if the final `ZSTD` of the declared codecs was written as `LZ4` when the part was written, see
+    /// `min_bytes_for_declared_zstd_tail`. False also means "not known", which is treated as `ZSTD`.
+    bool declared_zstd_tail_is_lz4 = false;
+
     /// Shared data serialization version of the `JSON` columns written into this part, chosen by
     /// `MergeTreeData::chooseObjectSharedDataSerializationVersion` by the code that creates the part.
     /// In-memory state of the write: each written column stores its version in its serialization prefix.
@@ -772,6 +776,11 @@ public:
     /// Stored in `default_compression_codec.txt` when the part has no authoritative default codec.
     /// It is deliberately not a `CODEC` expression, so it cannot be mistaken for a concrete codec.
     static constexpr auto UNKNOWN_DEFAULT_COMPRESSION_CODEC = "UNKNOWN";
+    /// The optional second line of `default_compression_codec.txt`, see `declared_zstd_tail_is_lz4`.
+    static constexpr auto DECLARED_ZSTD_TAIL_IS_LZ4 = "DECLARED_ZSTD_TAIL_IS_LZ4";
+
+    /// Writes the content of `default_compression_codec.txt`.
+    void writeDefaultCompressionCodec(WriteBuffer & out, const CompressionCodecPtr & codec) const;
 
     /// "delete-on-destroy.txt" is deprecated. It is no longer being created, only is removed.
     static constexpr auto DELETE_ON_DESTROY_MARKER_FILE_NAME_DEPRECATED = "delete-on-destroy.txt";

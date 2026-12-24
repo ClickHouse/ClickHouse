@@ -1,0 +1,95 @@
+-- Two inserted parts
+id	['Delta, LZ4']
+lone	['LZ4']
+lz4	['Delta, LZ4']
+undeclared	['LZ4']
+-- A vertical merge
+id	['Delta, LZ4']
+lone	['LZ4']
+lz4	['Delta, LZ4']
+undeclared	['LZ4']
+-- A mutation of one column
+id	['Delta, LZ4']
+lone	['LZ4']
+lz4	['Delta, LZ4']
+undeclared	['LZ4']
+-- A mutation of all columns
+id	['Delta, LZ4']
+lone	['LZ4']
+lz4	['Delta, LZ4']
+undeclared	['LZ4']
+-- A horizontal merge after the part was loaded from disk
+id	['Delta, LZ4']
+lone	['LZ4']
+lz4	['Delta, LZ4']
+undeclared	['LZ4']
+-- The merge reaches the threshold
+id	['Delta, ZSTD']
+lone	['ZSTD']
+lz4	['Delta, LZ4']
+undeclared	['LZ4']
+-- Below the threshold again: two merges
+id	['Delta, ZSTD']
+lone	['ZSTD']
+lz4	['Delta, LZ4']
+undeclared	['LZ4']
+-- A merge with a new part
+id	['Delta, LZ4','Delta, ZSTD']
+lone	['LZ4','ZSTD']
+lz4	['Delta, LZ4']
+undeclared	['LZ4']
+id	['Delta, ZSTD']
+lone	['ZSTD']
+lz4	['Delta, LZ4']
+undeclared	['LZ4']
+-- Both mutations
+id	['Delta, ZSTD']
+lone	['ZSTD']
+lz4	['Delta, LZ4']
+undeclared	['LZ4']
+-- A mutation of one column reaches the threshold, then a merge below it
+id	['Delta, LZ4']
+lone	['ZSTD']
+lz4	['Delta, LZ4']
+undeclared	['LZ4']
+id	['Delta, ZSTD']
+lone	['ZSTD']
+lz4	['Delta, LZ4']
+undeclared	['LZ4']
+-- A mutation that only recalculates the TTL of a compact part writes no data, so the part keeps its codecs above the threshold
+1
+id	['Delta, LZ4']
+lone	['LZ4']
+lz4	['Delta, LZ4']
+undeclared	['LZ4']
+-- A merge with an empty part
+1
+id	['Delta, LZ4']
+lone	['LZ4']
+lz4	['Delta, LZ4']
+undeclared	['LZ4']
+-- Compact parts: with LZ4 and with the declared codecs
+id	['Delta, LZ4']
+lone	['LZ4']
+lz4	['Delta, LZ4']
+undeclared	['LZ4']
+id	['Delta, ZSTD']
+lone	['ZSTD']
+lz4	['Delta, LZ4']
+undeclared	['LZ4']
+['Compact']	LZ4
+-- The setting is 0
+id	['Delta, ZSTD']
+lone	['ZSTD']
+lz4	['Delta, LZ4']
+undeclared	['LZ4']
+-- `default_compression_codec` is set
+id	['Delta, ZSTD']
+lone	['ZSTD']
+lz4	['Delta, LZ4']
+undeclared	['LZ4']
+-- The table has a TTL with RECOMPRESS
+id	['Delta, ZSTD']
+lone	['ZSTD']
+lz4	['Delta, LZ4']
+undeclared	['LZ4']

@@ -1,0 +1,41 @@
+-- The latest version
+metricfamilies	
+recentsamples	1073741824
+samples	1073741824
+tags	
+bucket	['Delta, T64, LZ4']
+histograms.count_int	['T64, LZ4']
+histograms.positive_int.index	['Delta, LZ4']
+histograms.sum	['LZ4']
+histograms.timestamp	['Delta, T64, LZ4']
+samples.timestamp	['Delta, T64, LZ4']
+samples.value	['ALP, LZ4']
+-- Version 16
+metricfamilies	
+recentsamples	
+samples	
+tags	
+bucket	['Delta, T64, ZSTD']
+histograms.count_int	['T64, ZSTD']
+histograms.positive_int.index	['Delta, ZSTD']
+histograms.sum	['ZSTD']
+histograms.timestamp	['Delta, T64, ZSTD']
+samples.timestamp	['Delta, T64, ZSTD']
+samples.value	['ALP, ZSTD']
+-- Version 16 created from a table of the latest version
+metricfamilies	
+recentsamples	
+samples	
+tags	
+-- The declared value is kept
+metricfamilies	
+recentsamples	1073741824
+samples	0
+tags	
+bucket	['Delta, T64, ZSTD']
+histograms.count_int	['T64, ZSTD']
+histograms.positive_int.index	['Delta, ZSTD']
+histograms.sum	['ZSTD']
+histograms.timestamp	['Delta, T64, ZSTD']
+samples.timestamp	['Delta, T64, ZSTD']
+samples.value	['ALP, ZSTD']

@@ -12,6 +12,8 @@
 #include <Storages/SubcolumnCodecs.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ProcessList.h>
+#include <Parsers/ASTFunction.h>
+#include <Parsers/ASTIdentifier.h>
 #include <Common/CurrentThread.h>
 #include <Common/ElapsedTimeProfileEventIncrement.h>
 #include <Common/Jemalloc.h>
@@ -783,6 +785,18 @@ void MergeTreeDataPartWriterOnDisk::initColumnsSubstreamsIfNeeded()
     }
 }
 
+/// The declared codec with `LZ4` in place of its last stage if that is `ZSTD`, otherwise the declared codec itself.
+static ASTPtr replaceZSTDTailWithLZ4(const ASTPtr & declared_codec_desc)
+{
+    const auto & stages = declared_codec_desc->as<const ASTFunction &>().arguments->children;
+    if (CompressionCodecFactory::getCodecNameAndArguments(stages.back()).first != "ZSTD")
+        return declared_codec_desc;
+
+    auto result = declared_codec_desc->clone();
+    result->as<ASTFunction &>().arguments->children.back() = make_intrusive<ASTIdentifier>("LZ4");
+    return result;
+}
+
 CompressionCodecPtr MergeTreeDataPartWriterOnDisk::getSubstreamCodec(
     const NameAndTypePair & name_and_type, const ISerialization::SubstreamPath & substream_path) const
 {
@@ -794,6 +808,8 @@ CompressionCodecPtr MergeTreeDataPartWriterOnDisk::getSubstreamCodec(
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected column name: {}", column_name);
 
     ASTPtr declared_codec_desc = getSubstreamCodecDescription(substream_path, *column_desc);
+    if (declared_codec_desc && settings.write_declared_zstd_tail_as_lz4)
+        declared_codec_desc = replaceZSTDTailWithLZ4(declared_codec_desc);
     /// No declaration, or an explicit lone `CODEC(Default)`.
     const bool use_default_codec = CompressionCodecFactory::isDefaultCodec(declared_codec_desc);
     /// `default_codec` comes from `MergeTreeData::getCompressionCodecForPart` and already accounts for

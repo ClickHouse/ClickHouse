@@ -155,6 +155,7 @@ MergeTreeWriterSettings::MergeTreeWriterSettings(
         ? static_cast<float>((*storage_settings)[MergeTreeSetting::max_memory_ratio_to_activate_adaptive_write_buffer]) : 0.f)
     , compress_per_column_in_compact_parts((*storage_settings)[MergeTreeSetting::compress_per_column_in_compact_parts])
     , compress_per_substream_in_compact_parts((*storage_settings)[MergeTreeSetting::compress_per_substream_in_compact_parts])
+    , write_declared_zstd_tail_as_lz4(data_part->declared_zstd_tail_is_lz4)
     , apply_adaptive_codec(try_adaptive_codec_ && (*storage_settings)[MergeTreeSetting::enable_adaptive_codec_selection])
     , adaptive_codec_selection_period(isCompactPart(data_part) ? 1 : (*storage_settings)[MergeTreeSetting::adaptive_codec_selection_period])
 {
