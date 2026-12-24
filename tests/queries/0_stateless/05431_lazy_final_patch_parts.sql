@@ -38,7 +38,8 @@ DROP TABLE IF EXISTS t_lazy_final_row_address;
 CREATE TABLE t_lazy_final_row_address (k Nullable(UInt64), a UInt32, _part_offset UInt64 DEFAULT 0, _part_starting_offset UInt64 DEFAULT 0)
 ENGINE = ReplacingMergeTree
 ORDER BY k
-SETTINGS allow_nullable_key = 1, index_granularity = 3;
+SETTINGS allow_nullable_key = 1, index_granularity = 3
+SETTINGS allow_reserved_column_names = 1;
 
 SYSTEM STOP MERGES t_lazy_final_row_address;
 
