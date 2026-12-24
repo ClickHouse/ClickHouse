@@ -16,7 +16,6 @@
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
 #include <IO/copyData.h>
-#include <Parsers/IAST.h>
 #include <Compression/CompressionFactory.h>
 #include <Common/TerminalSize.h>
 #include <Common/ThreadPool.h>
@@ -58,7 +57,9 @@ void checkAndWriteHeader(DB::ReadBuffer & in, DB::WriteBuffer & out)
         if (size_compressed > DBMS_MAX_COMPRESSED_SIZE)
             throw DB::Exception(DB::ErrorCodes::TOO_LARGE_SIZE_COMPRESSED, "Too large size_compressed. Most likely corrupted data.");
 
-        DB::writeText(codec->getFullCodecDescription()->formatWithSecretsOneLine(), out);
+        DB::writeString("CODEC(", out);
+        DB::writeString(DB::getCodecFamilyChain(codec), out);
+        DB::writeChar(')', out);
         DB::writeChar('\t', out);
         DB::writeText(size_decompressed, out);
         DB::writeChar('\t', out);
@@ -94,7 +95,7 @@ int mainEntryClickHouseCompressor(int argc, char ** argv)
             ("decompress,d", "decompress")
             ("offset-in-compressed-file", po::value<size_t>()->default_value(0ULL), "offset to the compressed block (i.e. physical file offset)")
             ("offset-in-decompressed-block", po::value<size_t>()->default_value(0ULL), "offset to the decompressed block (i.e. virtual offset)")
-            ("block-size,b", po::value<size_t>()->default_value(DBMS_DEFAULT_BUFFER_SIZE), "compress in blocks of specified size")
+            ("block-size,b", po::value<size_t>()->default_value(DBMS_DEFAULT_BUFFER_SIZE), "compress in blocks of specified size, at most 256 MiB (larger values are reduced to it)")
             ("hc", "use LZ4HC instead of LZ4")
             ("zstd", "use ZSTD instead of LZ4")
             ("codec", po::value<std::vector<std::string>>()->multitoken(), "use codecs combination instead of LZ4")
@@ -192,7 +193,7 @@ int mainEntryClickHouseCompressor(int argc, char ** argv)
 
             if (offset_in_compressed_file || offset_in_decompressed_block)
             {
-                CompressedReadBufferFromFile compressed_file(std::move(rb));
+                CompressedReadBufferFromFile compressed_file(std::move(rb), /* allow_different_codecs */ true);
                 if (options.contains("no-checksum-validation"))
                     compressed_file.disableChecksumming();
                 compressed_file.seek(offset_in_compressed_file, offset_in_decompressed_block);
@@ -200,7 +201,7 @@ int mainEntryClickHouseCompressor(int argc, char ** argv)
             }
             else
             {
-                CompressedReadBuffer from(*rb);
+                CompressedReadBuffer from(*rb, /* allow_different_codecs */ true);
                 if (options.contains("no-checksum-validation"))
                     from.disableChecksumming();
                 copyData(from, *wb);
