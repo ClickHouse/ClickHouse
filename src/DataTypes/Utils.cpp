@@ -16,6 +16,8 @@
 #include <Formats/FormatSettings.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/TypeTree.h>
+#include <AggregateFunctions/IAggregateFunction.h>
+#include <Columns/ColumnAggregateFunction.h>
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnDynamic.h>
@@ -28,9 +30,9 @@
 #include <Columns/ColumnVariant.h>
 #include <Columns/ColumnVector.h>
 #include <Core/AccurateComparison.h>
-#include <Common/Arena.h>
 #include <Common/DateLUTImpl.h>
 #include <IO/ReadBufferFromMemory.h>
+#include <IO/WriteBufferFromString.h>
 #include <Functions/castTypeToEither.h>
 #include <base/TypeList.h>
 
@@ -488,17 +490,18 @@ std::optional<bool> isSameFloat(const IColumn & lhs, const IDataType & lhs_type,
 }
 
 
-/// Whether two rows have the same binary form, which `GROUP BY` uses for its keys. For `Dynamic` and `JSON` it does not depend
-/// on how the column stores the value: it has the type and the binary value of each value of `Dynamic`, and the paths of `JSON`
-/// in sorted order without NULLs. It has the bits of the floating point values, so `0.` and `-0.` differ.
-bool haveSameBinaryForm(const IColumn & lhs, size_t n, const IColumn & rhs, size_t m)
+/// Whether the aggregate function states in row `n` of `lhs` and in row `m` of `rhs` are the same. `compareAt` cannot compare them,
+/// but the same serialized state is the same state. The same state can also be serialized in other ways, e.g. a hash table in
+/// another order, so other serialized states are not known to be other states.
+std::optional<bool> isSameAggregateState(const ColumnAggregateFunction & lhs, size_t n, const ColumnAggregateFunction & rhs, size_t m)
 {
-    Arena arena;
-    const char * lhs_begin = nullptr;
-    const auto lhs_value = lhs.serializeValueIntoArena(n, arena, lhs_begin, nullptr);
-    const char * rhs_begin = nullptr;
-    const auto rhs_value = rhs.serializeValueIntoArena(m, arena, rhs_begin, nullptr);
-    return lhs_value == rhs_value;
+    WriteBufferFromOwnString lhs_state;
+    lhs.getAggregateFunction()->serialize(lhs.getData()[n], lhs_state);
+    WriteBufferFromOwnString rhs_state;
+    rhs.getAggregateFunction()->serialize(rhs.getData()[m], rhs_state);
+    if (lhs_state.str() == rhs_state.str())
+        return true;
+    return std::nullopt;
 }
 
 }
@@ -793,17 +796,20 @@ std::optional<bool> tryIsSameValueImpl(
             assert_cast<const ColumnObject &>(rhs), m, decoded);
     }
 
-    /// An aggregate function state cannot be compared, but the same state has the same binary form. A `QBit` has the bit planes
-    /// of its floating point values, so its binary form has their bits. The types are compared with their time zones: e.g. the
-    /// argument of an aggregate function can be `DateTime`.
-    if ((lhs_which.isAggregateFunction() || lhs_which.isQBit()) && isSameTypeWithTimeZones(lhs_type, rhs_type))
-        return haveSameBinaryForm(lhs, n, rhs, m);
+    /// The argument of an aggregate function can be `DateTime`, so the types are compared with their time zones.
+    if (lhs_which.isAggregateFunction() && rhs_which.isAggregateFunction())
+    {
+        if (!isSameTypeWithTimeZones(lhs_type, rhs_type))
+            return std::nullopt;
+        return isSameAggregateState(assert_cast<const ColumnAggregateFunction &>(lhs), n, assert_cast<const ColumnAggregateFunction &>(rhs), m);
+    }
 
-    /// The types that have no floating point values, and in which `compareAt` finds only the same values equal.
-    const bool is_scalar_without_floats = lhs_which.isStringOrFixedString() || lhs_which.isDateOrDate32OrTimeOrTime64OrDateTimeOrDateTime64()
+    /// The types in which `compareAt` finds only the same values equal: the types without floating point values, and `QBit`, which
+    /// compares the bit planes of its floating point values as `FixedString`, so `0.` and `-0.` differ.
+    const bool is_compared_exactly = lhs_which.isStringOrFixedString() || lhs_which.isDateOrDate32OrTimeOrTime64OrDateTimeOrDateTime64()
         || lhs_which.isDecimal() || lhs_which.isEnum() || lhs_which.isUUID() || lhs_which.isIPv4() || lhs_which.isIPv6()
-        || lhs_which.isInterval();
-    if (!is_scalar_without_floats)
+        || lhs_which.isInterval() || lhs_which.isQBit();
+    if (!is_compared_exactly)
         return std::nullopt;
     if (!lhs_type.equals(rhs_type))
         return false;

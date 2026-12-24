@@ -60,8 +60,9 @@ bool conversionPreservesOrder(const IDataType & from, const IDataType & to);
   * - A value in the shared variant of `Dynamic` or in the shared data of `JSON` is decoded from its binary form. The binary form has
   *   no time zone of a `DateTime` type without an explicit time zone, so the result is false if such a type is in a decoded value:
   *   e.g. for `CAST(toDateTime(0), 'Dynamic(max_types=0)')`.
-  * - `QBit` and an aggregate function state need the same type (`isSameTypeWithTimeZones`) and are compared by the binary form of
-  *   `IColumn::serializeValueIntoArena`, which has the bits of the floating point values.
+  * - `QBit` needs equal types and is compared with `compareAt`, which compares the bits of its floating point values.
+  * - An aggregate function state needs the same type (`isSameTypeWithTimeZones`) and the same serialized state. The same state
+  *   can be serialized in other ways, e.g. a hash table in another order, so the result is false for other serialized states.
   * In all other cases, e.g. for `Set` or `Function`, the result is false.
   *
   * The type is not a part of the value: e.g. `DateTime` with other time zones or `Bool` and `UInt8` can have the same value,
@@ -72,8 +73,8 @@ bool conversionPreservesOrder(const IDataType & from, const IDataType & to);
   */
 bool isSameValue(const IColumn & lhs, const IDataType & lhs_type, size_t n, const IColumn & rhs, const IDataType & rhs_type, size_t m);
 
-/** Like `isSameValue`, but empty if it is not known whether the values are the same, e.g. for `Set` or `Function`, or for a
-  * decoded value with a `DateTime` type without an explicit time zone.
+/** Like `isSameValue`, but empty if it is not known whether the values are the same, e.g. for `Set` or `Function`, for a
+  * decoded value with a `DateTime` type without an explicit time zone, or for other serialized aggregate function states.
   * False only if the values are known to be other values, e.g. `0.` and `-0.`,
   * or the values of other types in `Dynamic`. The result does not depend on how the columns store the values, e.g. on the other
   * variants of `Dynamic`. A caller for which a false result is an error, e.g. the analyzer when it finds the `GROUP BY` keys,

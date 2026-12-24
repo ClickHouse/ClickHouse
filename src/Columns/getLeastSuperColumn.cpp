@@ -4,9 +4,9 @@
 #include <Columns/ColumnAggregateFunction.h>
 #include <Columns/ColumnConst.h>
 #include <Common/assert_cast.h>
-#include <Core/Field.h>
 #include <DataTypes/getLeastSupertype.h>
 #include <DataTypes/Utils.h>
+#include <Interpreters/castColumn.h>
 
 
 namespace DB
@@ -27,21 +27,25 @@ static bool containsAggregateStateColumn(const IColumn & column)
     return found;
 }
 
-/// `Field` equality alone is true for `0.` and `-0.`, and for the values of other types in `Dynamic`, so one constant would
-/// replace the values of the other branches: `isSameValue` is exact. The `Field` values must also be equal: the constant of the
-/// result is the constant of one branch converted to the common type, and `ActionsDAG::makeConvertingActions` checks it against
-/// the constant of each branch as `Field`. The `Field` values are equal for `toUInt8(3)` and `toUInt16(3)`, which keep the
-/// constant, and other for `toUInt8(1)` and `toInt32(1)` (`UInt64` and `Int64`), which do not. Aggregate states are never kept
-/// constant, as before: the `Field` comparison throws when the aggregate function names differ, and they can differ between
-/// `UNION` branches with the same state representation (e.g. `quantileState` and `quantilesState(0.9)`).
-static bool sameConstants(const ColumnWithTypeAndName & a, const ColumnWithTypeAndName & b)
+/// The constant of `column` converted to `type`. The constant of a header can have no rows: it is converted with one row.
+static ColumnPtr castConstant(const ColumnWithTypeAndName & column, const DataTypePtr & type)
 {
-    const auto & a_const = assert_cast<const ColumnConst &>(*a.column);
-    if (containsAggregateStateColumn(a_const.getDataColumn()))
+    const ColumnWithTypeAndName value{
+        ColumnConst::create(assert_cast<const ColumnConst &>(*column.column).getDataColumnPtr(), 1), column.type, column.name};
+    return castColumn(value, type);
+}
+
+/// Whether the constants `a` and `b` are the same value after the conversion to `type`, which `ActionsDAG::makeConvertingActions`
+/// checks. Not `Field` equality: it is true for `0.` and `-0.`, and for the values of other types in `Dynamic`, so one constant
+/// would replace the values of the other branches. The constants are compared after the conversion, because it can depend on
+/// their types: `toUInt8(1)` and `toInt32(1)` are the same in `Int32`, but other values in `Variant(Int32, UInt8)`.
+/// Aggregate states are never kept constant, as before.
+static bool sameConstants(const ColumnWithTypeAndName & a, const ColumnWithTypeAndName & b, const DataTypePtr & type)
+{
+    if (containsAggregateStateColumn(assert_cast<const ColumnConst &>(*a.column).getDataColumn()))
         return false;
 
-    return isSameValue(*a.column, *a.type, 0, *b.column, *b.type, 0)
-        && a_const.getField() == assert_cast<const ColumnConst &>(*b.column).getField();
+    return isSameValue(*castConstant(a, type), *type, 0, *castConstant(b, type), *type, 0);
 }
 
 ColumnsWithTypeAndName reconcileConstness(
@@ -70,7 +74,7 @@ ColumnsWithTypeAndName reconcileConstness(
         {
             const auto * branch = lookup(sibling, col, common[col].name);
             if (!branch || !branch->column || !isColumnConst(*branch->column)
-                || !sameConstants(common[col], *branch))
+                || !sameConstants(common[col], *branch, common[col].type))
             {
                 keep_const = false;
                 break;
@@ -119,7 +123,7 @@ ColumnWithTypeAndName getLeastSuperColumn(const VectorWithMemoryTracking<const C
             const ColumnWithTypeAndName & first = *columns[0];
             const ColumnWithTypeAndName & other = *columns[i];
 
-            if (!sameConstants(first, other))
+            if (!sameConstants(first, other, result.type))
             {
                 save_constness = false;
                 break;
@@ -128,7 +132,7 @@ ColumnWithTypeAndName getLeastSuperColumn(const VectorWithMemoryTracking<const C
     }
 
     if (save_constness)
-        result.column = result.type->createColumnConst(0, assert_cast<const ColumnConst &>(*columns[0]->column).getField());
+        result.column = castConstant(*columns[0], result.type)->cloneResized(0);
     else
         result.column = result.type->createColumn();
 

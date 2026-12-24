@@ -13,6 +13,7 @@
 #include <DataTypes/DataTypeFunction.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
+#include <DataTypes/Utils.h>
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeTuple.h>
@@ -3013,6 +3014,18 @@ void ActionsDAG::removeTrivialWrappers()
     removeUnusedActions();
 }
 
+/// Whether the constants `lhs` and `rhs` of the same type are the same value. When `tryIsSameValue` does not know, e.g. for a
+/// decoded `DateTime` in `Dynamic`, `compareAt` decides: the constants come from the same query, and the check only finds a
+/// constant of the result that does not come from the source.
+static bool isSameConstantValue(const IColumn & lhs, const IDataType & lhs_type, const IColumn & rhs, const IDataType & rhs_type)
+{
+    if (const auto is_same_value = tryIsSameValue(lhs, lhs_type, 0, rhs, rhs_type, 0))
+        return *is_same_value;
+    const auto & lhs_data = isColumnConst(lhs) ? assert_cast<const ColumnConst &>(lhs).getDataColumn() : lhs;
+    const auto & rhs_data = isColumnConst(rhs) ? assert_cast<const ColumnConst &>(rhs).getDataColumn() : rhs;
+    return lhs_type.equals(rhs_type) && lhs_data.compareAt(0, 0, rhs_data, /*nan_direction_hint=*/1) == 0;
+}
+
 ActionsDAG ActionsDAG::makeConvertingActions(
     const ColumnsWithTypeAndName & source,
     const ColumnsWithTypeAndName & result,
@@ -3085,17 +3098,16 @@ ActionsDAG ActionsDAG::makeConvertingActions(
         }
 
         /// Check constants.
-        if (const auto * res_const = typeid_cast<const ColumnConst *>(res_elem.column.get()))
+        const auto * res_const = typeid_cast<const ColumnConst *>(res_elem.column.get());
+        bool check_constant_value = false;
+        if (res_const)
         {
             if (dst_node->column)
             {
                 if (ignore_constant_values)
                     dst_node = &actions_dag.addColumn(res_const->getPtr(), res_elem.type, res_elem.name);
-                else if (res_const->getField() != dst_node->column->getField())
-                    throw Exception(
-                        ErrorCodes::ILLEGAL_COLUMN,
-                        "Cannot convert column `{}` because it is constant but values of constants are different in source and result",
-                        res_elem.name);
+                else
+                    check_constant_value = true;
             }
             else if (columns_contain_compiled_function && columns_contain_compiled_function->contains(res_elem.name))
             {
@@ -3137,6 +3149,15 @@ ActionsDAG ActionsDAG::makeConvertingActions(
             NodeRawConstPtrs children = { left_arg, right_arg };
             dst_node = &actions_dag.addFunction(func_base_cast, std::move(children), {});
         }
+
+        /// The constant of the source is converted to the type of the result: the `CAST` of a constant is folded to a constant.
+        /// It must be the same value as the constant of the result, which the next steps can use instead of the column.
+        if (check_constant_value
+            && (!dst_node->column || !isSameConstantValue(*res_const, *res_elem.type, *dst_node->column, *dst_node->result_type)))
+            throw Exception(
+                ErrorCodes::ILLEGAL_COLUMN,
+                "Cannot convert column `{}` because it is constant but values of constants are different in source and result",
+                res_elem.name);
 
         if (materialize_constants && dst_node->column && !(res_elem.column && isColumnConst(*res_elem.column)))
         {

@@ -9,8 +9,7 @@ SELECT dynamicType(x[1]), x FROM (SELECT CAST([toUInt8(1)], 'Array(Dynamic)') AS
 SELECT x FROM (SELECT 0. AS x UNION ALL SELECT 0. AS x);
 SELECT x FROM (SELECT 1 AS x UNION ALL SELECT toUInt8(1) AS x);
 
--- Equal constants of other types keep the constant if their `Field` values are equal, which
--- `ActionsDAG::makeConvertingActions` checks: `UInt8` and `UInt16` are `UInt64`, but `Int32` is `Int64`.
+-- Equal constants of other types keep the constant if their conversions to the common type are the same values.
 SELECT 'UInt8 and UInt16', countIf(explain LIKE '%Header: x UInt16: x UInt16 Const%') > 0
 FROM (EXPLAIN PIPELINE header = 1 SELECT x FROM (SELECT toUInt8(3) AS x UNION ALL SELECT toUInt16(3) AS x));
 SELECT 'UInt8 and Int32', countIf(explain LIKE '%Header: x Int32: x Int32 Const%') > 0
@@ -22,3 +21,6 @@ FROM (EXPLAIN PIPELINE header = 1 SELECT x FROM (SELECT toFloat32(-0.) AS x UNIO
 SELECT DISTINCT x FROM (SELECT toUInt8(3) AS x FROM numbers(10) UNION ALL SELECT toUInt16(3) AS x FROM numbers(10));
 SELECT DISTINCT x FROM (SELECT toUInt8(3) AS x FROM numbers(10) UNION ALL SELECT toInt32(3) AS x FROM numbers(10));
 SELECT 1 / x AS y FROM (SELECT toFloat32(-0.) AS x UNION ALL SELECT toFloat64(0.) AS x) ORDER BY y;
+-- In `Variant`, the conversions of `toUInt8(1)`, `toInt32(1)` and `toUInt64(1)` are other values.
+SELECT x, toTypeName(x), variantType(x) FROM (SELECT toUInt8(1) AS x UNION ALL SELECT toInt32(1) UNION ALL SELECT toUInt64(1)) ORDER BY 3 SETTINGS enable_analyzer = 1;
+SELECT x, toTypeName(x), variantType(x) FROM (SELECT toUInt8(1) AS x UNION ALL SELECT toInt32(1) UNION ALL SELECT toUInt64(1)) ORDER BY 3 SETTINGS enable_analyzer = 0;
