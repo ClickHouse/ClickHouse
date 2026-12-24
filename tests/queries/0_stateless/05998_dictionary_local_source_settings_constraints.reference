@@ -1,0 +1,13 @@
+above max	1000000000	10
+within	1000000000	5
+readonly	10
+readonly change	1
+filters	1	0
+own readonly	1	0
+profile change	10
+unchanged value	b
+unknown name	5
+READONLY
+should not be changed
+do not allow its source user to change them
+CANNOT_PARSE_NUMBER

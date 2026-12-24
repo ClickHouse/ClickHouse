@@ -23,7 +23,6 @@ set(LLVMDEBUGINFODWARF_SOURCES
     ${LLVM_SOURCE_DIR}/lib/DebugInfo/DWARF/DWARFFormValue.cpp
     ${LLVM_SOURCE_DIR}/lib/DebugInfo/DWARF/DWARFGdbIndex.cpp
     ${LLVM_SOURCE_DIR}/lib/DebugInfo/DWARF/DWARFListTable.cpp
-    ${LLVM_SOURCE_DIR}/lib/DebugInfo/DWARF/DWARFLocationExpression.cpp
     ${LLVM_SOURCE_DIR}/lib/DebugInfo/DWARF/DWARFTypeUnit.cpp
     ${LLVM_SOURCE_DIR}/lib/DebugInfo/DWARF/DWARFUnit.cpp
     ${LLVM_SOURCE_DIR}/lib/DebugInfo/DWARF/DWARFUnitIndex.cpp

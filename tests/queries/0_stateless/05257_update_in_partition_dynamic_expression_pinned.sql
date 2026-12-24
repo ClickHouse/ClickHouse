@@ -1,4 +1,5 @@
--- Tags: zookeeper
+-- Tags: zookeeper, no-replicated-database
+-- no-replicated-database: a partition value that is not a literal is refused in a `Replicated` database.
 
 -- The partitions of a command scoped with `IN PARTITION` are resolved once, when the mutation is
 -- created, and the partition expression is replaced in the stored command with the `ID` it resolved to.

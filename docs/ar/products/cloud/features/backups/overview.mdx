@@ -38,6 +38,12 @@ import { ScalePlanFeatureBadge } from "/snippets/ar/components/ScalePlanFeatureB
 
 راجع [&quot;مراجعة النسخ الاحتياطية واستعادتها&quot;](/ar/products/cloud/guides/backups/review-and-restore-backups) لمزيد من التفاصيل.
 
+### النسخ الاحتياطية وحذف الخدمة {#backups-and-service-deletion}
+
+ترتبط النسخ الاحتياطية المخزَّنة في التخزين المُدار من ClickHouse Cloud بخدمة المصدر الخاصة بها. وبعد حذف الخدمة، لا تعود هذه النسخ الاحتياطية متاحة عبر سير عمل الاستعادة المعتاد. كما أن فترة الاحتفاظ بالنسخ الاحتياطية التي قمت بتهيئتها لا تضمن إمكانية الاسترداد بعد حذف الخدمة؛ لذا لا تعتمد على هذه النسخ الاحتياطية لاسترداد خدمة محذوفة.
+
+للاحتفاظ بالنسخ الاحتياطية بمعزل عن الخدمة، [صدِّر النسخ الاحتياطية إلى حاوية التخزين الخاصة بك](#byob) قبل حذف الخدمة، إن كان ذلك مدعومًا. وتقع على عاتقك إدارة دورة حياة كائنات النسخ الاحتياطية في حاوية التخزين الخاصة بك. ويمكن استعادة أي نسخة احتياطية كاملة يمكن الوصول إليها إلى خدمة ClickHouse Cloud جديدة ومتوافقة.
+
 ## النسخ الاحتياطية القابلة للتهيئة {#configurable-backups}
 
 <ScalePlanFeatureBadge feature="Configurable Backups" linking_verb_are="True" />
@@ -79,12 +85,12 @@ import { ScalePlanFeatureBadge } from "/snippets/ar/components/ScalePlanFeatureB
 <Warning>
   **الخدمات التي لا يمكنها تصدير النسخ الاحتياطية إلى حاوية التخزين الخاصة بك**
 
-  لا يتوفر النسخ الاحتياطي إلى حاوية التخزين الخاصة بك للخدمات التي أُنشئت بنوع المنطقة **متوافق مع HIPAA** أو **متوافق مع معايير PCI** (الخدمات الخاضعة للمتطلبات التنظيمية)، ولا للخدمات التي تستخدم [Transparent Data Encryption (TDE)](/ar/products/cloud/guides/security/cmek#transparent-data-encryption-tde).
+  لا يتوفر النسخ الاحتياطي إلى حاوية التخزين الخاصة بك للخدمات التي أُنشئت بنوع الامتثال **HIPAA** أو **PCI** (الخدمات الخاضعة للمتطلبات التنظيمية)، ولا للخدمات التي تستخدم [Transparent Data Encryption (TDE)](/ar/products/cloud/guides/security/cmek#transparent-data-encryption-tde).
 
-  في الخدمات الخاضعة للمتطلبات التنظيمية، يُعد هذا ضابطًا أمنيًا تفرضه البيئة التنظيمية، لا إعدادًا قابلًا للتغيير: فخيار **Set up external backup** معطّل في وحدة التحكم، ولا يُمنح امتياز `BACKUP`، وبالتالي لا يُسمح كذلك بتنفيذ `BACKUP ... TO` إلى حاوية تخزين خارجية. وتظل متاحةً النسخُ الاحتياطية التي يديرها ClickHouse، وجداول النسخ الاحتياطي القابلة للتهيئة، وعمليات الاستعادة إلى خدمة جديدة في المنطقة نفسها. راجع [الإعداد الأولي لـ HIPAA](/ar/products/cloud/guides/security/compliance/hipaa-onboarding#backups) و[الإعداد الأولي لـ PCI](/ar/products/cloud/guides/security/compliance/pci-onboarding#backups).
+  في الخدمات الخاضعة للمتطلبات التنظيمية، يُعد هذا ضابطًا أمنيًا تفرضه البيئة التنظيمية، لا إعدادًا قابلًا للتغيير: فخيار **إعداد نسخ احتياطي خارجي** معطّل في وحدة التحكم، ولا يُمنح امتياز `BACKUP`، وبالتالي لا يُسمح كذلك بتنفيذ `BACKUP ... TO` إلى حاوية تخزين خارجية. وتظل متاحةً النسخُ الاحتياطية التي يديرها ClickHouse، وجداول النسخ الاحتياطي القابلة للتهيئة، وعمليات الاستعادة إلى خدمة جديدة في المنطقة نفسها. راجع [الإعداد الأولي لـ HIPAA](/ar/products/cloud/guides/security/compliance/hipaa-onboarding#backups) و[الإعداد الأولي لـ PCI](/ar/products/cloud/guides/security/compliance/pci-onboarding#backups).
 </Warning>
 
-راجع [&quot;تصدير النسخ الاحتياطية إلى حسابك السحابي الخاص&quot;](/ar/products/cloud/guides/backups/bring-your-own-backup/export-backups-to-own-cloud-account) للاطلاع على أمثلة حول كيفية إنشاء نسخ احتياطية كاملة وتزايدية على تخزين الكائنات في AWS وGCP وAzure، وكذلك كيفية الاستعادة من هذه النسخ الاحتياطية.
+راجع [«تصدير النسخ الاحتياطية إلى حسابك السحابي الخاص»](/ar/products/cloud/guides/backups/bring-your-own-backup/export-backups-to-own-cloud-account) للاطلاع على أمثلة حول كيفية إنشاء نسخ احتياطية كاملة وتزايدية على تخزين الكائنات في AWS وGCP وAzure، وكذلك كيفية الاستعادة من هذه النسخ الاحتياطية.
 
 ### خيارات النسخ الاحتياطي {#backup-options}
 
