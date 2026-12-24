@@ -94,6 +94,11 @@ void ASTSystemQuery::setTable(const String & name)
 
 ASTPtr ASTSystemQuery::getRewrittenASTWithoutOnCluster(const WithoutOnClusterASTRewriteParams & params) const
 {
+    /// Without `FROM DATABASE` or `FROM ZKPATH`, the command applies to all `Replicated` databases.
+    /// Adding the worker's default database would turn it into a single-database drop.
+    if (type == Type::DROP_DATABASE_REPLICA)
+        return removeOnCluster<ASTSystemQuery>(clone());
+
     auto query_ptr = removeOnCluster<ASTSystemQuery>(clone(), params.default_database);
     if (type == Type::FLUSH_ASYNC_INSERT_QUEUE && !params.default_database.empty())
         for (auto & entry : query_ptr->as<ASTSystemQuery &>().tables)
