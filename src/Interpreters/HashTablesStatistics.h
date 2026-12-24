@@ -94,15 +94,15 @@ struct AggregationEntry
     /// sub-tables.
     size_t sum_of_sizes_with_empty_string = 0;
     /// The adaptive verdicts of the runs of the query (see `Aggregator::adaptiveStagingVerdict`): the staged
-    /// streams of a run were repeat-dominated, so freezing cannot pay for such a run, and later runs of its
-    /// kind do not engage the adaptive aggregation at all. Runs without a verdict of their own carry the
-    /// stored ones over (see `updateStatistics`).
+    /// streams of a run were repeat-dominated, so freezing cannot pay for such a run, and the producers of later
+    /// runs of its kind start thawed (see `Aggregator::adaptiveProducersStartThawed`). Runs without a verdict of
+    /// their own carry the stored ones over (see `updateStatistics`).
     /// There is one verdict for the runs with several producers and one for the runs with a lone producer,
     /// because a lone producer thaws by a lower bound (see
     /// `adaptive_thaw_lone_producer_state_cost_multiplier`): the verdict of one kind of run says nothing
     /// about the other. A run stores and consults the verdict of its own kind (see
     /// `adaptiveStagingRepeatDominated`). For example, a query that a loaded server plans with one thread
-    /// thaws and marks only its one-producer runs, and its later runs with 16 threads still engage.
+    /// thaws and marks only its one-producer runs, and its later runs with 16 threads still freeze.
     bool adaptive_several_producers_staging_repeat_dominated = false;
     bool adaptive_lone_producer_staging_repeat_dominated = false;
 };

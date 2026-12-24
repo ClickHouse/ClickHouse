@@ -297,6 +297,16 @@ then
         | xargs -r -I{} timeout 1m clickhouse-client --query "CREATE NAMED COLLECTION IF NOT EXISTS {} AS cluster_username = 'default'" ||:
 fi
 
+# The new server does not read the delete bitmap files that earlier releases write for UNIQUE KEY tables
+# (https://github.com/ClickHouse/ClickHouse/pull/145819), so the rows that they delete come back and every merge of such a
+# table fails (`CORRUPTED_DATA`). Such tables have to be created again, so mark every UNIQUE KEY table that the previous
+# release's tests leave detached permanently, except in a `Replicated` database as above.
+if previous_release_at_most 26.12 "the permanent detach of the UNIQUE KEY tables, whose delete bitmap files 27.1 does not read"
+then
+    find -L /var/lib/clickhouse/metadata -mindepth 2 -maxdepth 2 -name '*.sql' -exec grep -lsZ '^UNIQUE KEY ' {} + \
+        | xargs -0r -n1 sh -c 'grep -qs "^ENGINE = Replicated(" "${1%/*}.sql" || touch "$1.detached"' sh ||:
+fi
+
 detached_objects=unknown
 if database_metadata_files=$(find /var/lib/clickhouse/metadata -maxdepth 1 -name '*.sql' -printf '%f ' 2> /test_output/detached_objects_error.txt)
 then
