@@ -27,7 +27,18 @@ INSERT INTO t_write VALUES (1), (2);
 DROP TABLE t_write;
 "
 
-(cd "$DIR/t" && find . -type f -printf '%P\n') | while read -r file; do
+# Data files first, then the log in version order, so a copy that stops at a failed statement leaves no commit that references a missing file.
+function table_files()
+{
+    (
+        cd "$1" || exit 1
+        find . -type f -not -path './_delta_log/*' -printf '%P\n'
+        find _delta_log -type f -name '*.json' | LC_ALL=C sort
+        find _delta_log -type f -not -name '*.json' | LC_ALL=C sort
+    )
+}
+
+table_files "$DIR/t" | while read -r file; do
     echo "INSERT INTO FUNCTION s3('$S3/t/$file', 'test', 'testtest', 'RawBLOB') SELECT * FROM file('$DIR/t/$file', 'RawBLOB');"
 done | $CLICKHOUSE_CLIENT -m
 

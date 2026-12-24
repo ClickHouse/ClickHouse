@@ -16,7 +16,6 @@
 #include <Interpreters/Aggregator.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ExpressionActions.h>
-#include <Interpreters/HashTablesStatistics.h>
 #include <Processors/ISimpleTransform.h>
 #include <Processors/Merges/AggregatingSortedTransform.h>
 #include <Processors/Merges/FinishAggregatingInOrderTransform.h>
@@ -41,7 +40,7 @@
 #include <QueryPipeline/QueryPipelineBuilder.h>
 #include <Common/JSONBuilder.h>
 #include <Common/typeid_cast.h>
-#include <Core/ProtocolDefines.h>
+#include <Core/QueryPlanProtocolDefines.h>
 #include <Core/SettingsEnums.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
@@ -102,7 +101,7 @@ namespace ErrorCodes
 static bool memoryBoundMergingWillBeUsed(
     bool should_produce_results_in_order_of_bucket_number,
     bool memory_bound_merging_of_aggregation_results_enabled,
-    SortDescription sort_description_for_merging)
+    const SortDescription & sort_description_for_merging)
 {
     return should_produce_results_in_order_of_bucket_number && memory_bound_merging_of_aggregation_results_enabled && !sort_description_for_merging.empty();
 }
@@ -521,22 +520,6 @@ const char * AggregatingStep::adaptiveAggregatorRejectionReason(const QueryPipel
 
     if (!final && params.group_by_two_level_threshold == 0 && params.group_by_two_level_threshold_bytes == 0)
         return "two-level aggregation is disabled for a partial aggregation";
-
-    /// The verdict of a prior run found the staged streams repeat-dominated (see
-    /// `Aggregator::adaptiveStagingVerdict`): freezing cannot pay for this query, so do not engage it again.
-    /// The verdict lives in the hash-table statistics; a run without it takes the ordinary path with the
-    /// statistics-driven initialization, exactly as if the feature were off. A run that may not thaw does not
-    /// ask: the verdict is the thaw's. A run with the top-K pruning by a count asks for the verdict of its own runs,
-    /// because it keeps its statistics apart from those of the query without its `LIMIT` (see
-    /// `setAggregationHashTableCacheKeys`). A run with one stream, which has a lone producer, and a run with
-    /// several ask for the verdict of their own kind, because the two thaw by different bounds (see
-    /// `AggregationEntry`).
-    if (params.stats_collecting_params.isCollectionAndUseEnabled() && params.adaptiveMayThaw())
-    {
-        const auto hint = getHashTablesStatistics<AggregationEntry>().getSizeHint(params.stats_collecting_params);
-        if (hint && hint->adaptiveStagingRepeatDominated(/*lone_producer=*/pipeline.getNumStreams() == 1))
-            return "a prior run measured the staged streams as repeat-dominated";
-    }
 
     /// TODO (nihalzp): Support LowCardinality keys.
     for (const auto & key : params.keys)
@@ -1269,8 +1252,8 @@ std::unique_ptr<AggregatingProjectionStep> AggregatingStep::convertToAggregating
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot aggregate from projection");
 
     /// The projection pipeline never runs the adaptive admission and never creates the
-    /// adaptive shared state, so the flag it receives must not claim otherwise: it would only
-    /// mis-drive the size-hint branch of `initDataVariantsWithSizeHint`.
+    /// adaptive shared state, so the flag it receives must not claim otherwise: its aggregators
+    /// would only prepare record formats that nothing stages.
     auto params_without_adaptive = params;
     params_without_adaptive.enable_adaptive_aggregator = false;
 
