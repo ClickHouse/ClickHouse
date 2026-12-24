@@ -21,6 +21,7 @@ struct BitSwapLastTwoImpl
 {
     using ResultType = UInt8;
     static constexpr const bool allow_string_or_fixed_string = false;
+    static constexpr auto signature = "(UInt8) -> UInt8";
 
     static ResultType NO_SANITIZE_UNDEFINED apply([[maybe_unused]] A a)
     {
@@ -59,7 +60,10 @@ public:
 
     static FunctionPtr create(ContextPtr context_) { return std::make_shared<FunctionBitSwapLastTwo>(context_); }
 
-    DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
+    /// The `signature` of `BitSwapLastTwoImpl` already rejects other argument types on the usual
+    /// `ColumnsWithTypeAndName` path. This overload is also called directly by some callers, and the
+    /// `FunctionUnaryArithmetic` implementation of it does not consult the signature, so check here too.
+    [[nodiscard]] DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
     {
         if (!isUInt8(arguments[0]))
             throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Illegal type {} of argument of function {}",
@@ -67,9 +71,9 @@ public:
         return FunctionUnaryArithmetic::getReturnTypeImpl(arguments);
     }
 
-    DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
+    [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
     {
-        return std::make_shared<DataTypeUInt8>();
+        return make_intrusive<DataTypeUInt8>();
     }
 };
 

@@ -1,0 +1,123 @@
+---
+title: 'Запросы ON CLUSTER завершаются с ошибкой после замены отказавшей реплики'
+sidebarTitle: 'Сбой ON CLUSTER после замены реплики'
+slug: /resources/support-center/knowledge-base/troubleshooting/on-cluster-ddl-fails-after-replacing-failed-replica
+description: 'После потери и замены реплики запросы ON CLUSTER завершаются по тайм-ауту или с ошибкой на новом хосте. Обновите определение кластера, повторно создайте таблицы на новом хосте и удалите потерянную реплику.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Troubleshooting', 'Deployments and Scaling', 'Server Admin']
+keywords: ['ON CLUSTER', 'distributed DDL', 'replace replica', 'distributed_ddl_queue', 'TIMEOUT_EXCEEDED', 'SYSTEM DROP REPLICA', 'distributed_ddl_task_timeout']
+---
+
+Запрос [`ON CLUSTER`](/ru/reference/statements/distributed-ddl) записывается в очередь в ClickHouse Keeper вместе со списком хостов, которые на этот момент указаны в определении кластера. Каждый из этих хостов выполняет запрос, а сервер, принявший его, ожидает ответа от всех них. Если реплика самоуправляемого кластера потеряна и заменена, возникают две разные проблемы:
+
+* Пока потерянный хост остаётся в определении кластера, каждый запрос `ON CLUSTER` ожидает его и завершается с ошибкой `TIMEOUT_EXCEEDED`.
+* Новый хост запускается без баз данных и таблиц, а очередь не создаёт их на нём. Поэтому запросы `ON CLUSTER`, затрагивающие существующие таблицы, завершаются на этом хосте с ошибкой.
+
+Чтобы устранить обе проблемы, обновите определение кластера на всех серверах, повторно создайте схему на новом хосте и удалите потерянную реплику из реплицируемых таблиц.
+
+В примерах используются кластер `my_cluster` с одним сегментом, потерянный хост `host-3` с именем реплики `replica_3` и заменяющий его хост `host-4`.
+
+## Превышено время ожидания запроса {#the-query-times-out}
+
+```sql
+ALTER TABLE db.events ON CLUSTER my_cluster ADD COLUMN level String;
+```
+
+```text
+Code: 159. DB::Exception: Distributed DDL task /clickhouse/task_queue/ddl/query-0000000042 is not finished on 1 of 3 hosts (0 of them are currently executing the task, 0 are inactive). They are going to execute the query in background. Was waiting for ... seconds, which is longer than distributed_ddl_task_timeout. (TIMEOUT_EXCEEDED)
+```
+
+Доступные хосты выполнили запрос. Сбой произошёл только на этапе ожидания: сервер в течение [`distributed_ddl_task_timeout`](/ru/reference/settings/session-settings/distributed-ddl#distributed_ddl_task_timeout) секунд (по умолчанию 180) ждал ответа от хоста, который уже никогда не ответит.
+
+Удалите потерянный хост из `remote_servers` в конфигурации каждого сервера или замените его новым хостом. Определения кластеров перезагружаются без перезапуска, и на всех серверах они должны быть одинаковыми. Проверьте результат на каждом сервере:
+
+```sql
+SELECT cluster, shard_num, replica_num, host_name, port
+FROM system.clusters
+WHERE cluster = 'my_cluster'
+ORDER BY shard_num, replica_num;
+```
+
+Если запросы с `ON CLUSTER` необходимо выполнять до исправления конфигурации, измените для сеанса настройку [`distributed_ddl_output_mode`](/ru/reference/settings/session-settings/distributed-ddl#distributed_ddl_output_mode). При значении `null_status_on_timeout` запрос вместо исключения возвращает статус `NULL` для хоста, на котором выполнение не завершилось, а при значении `throw_only_active` он не ожидает недоступные хосты.
+
+## Запрос завершается ошибкой на замещающем хосте {#the-query-fails-on-the-replacement-host}
+
+Как только новый хост включается в определение кластера, тот же запрос `ALTER TABLE ... ON CLUSTER` доходит до него и завершается на нём ошибкой, поскольку на этом хосте ещё нет такой базы данных или таблицы:
+
+```text
+Code: 81. DB::Exception: There was an error on [host-4:9000]: Code: 81. DB::Exception: Database db does not exist. (UNKNOWN_DATABASE) ...
+```
+
+Остальные хосты уже выполнили запрос. Очередь запросов `ON CLUSTER` не приводит новый хост в актуальное состояние, поскольку каждая запись адресована хостам, которые входили в определение кластера на момент отправки запроса:
+
+* Хост-замена с новым именем хоста не указан в существующих записях и пропускает их.
+* Хост-замена, повторно использующий имя хоста и порт утраченного хоста, выполняет только те записи, которые утраченный хост не завершил и которые всё ещё находятся в очереди. Записи удаляются, если они старше `task_max_lifetime` (по умолчанию 7 дней) или если в очереди больше `max_tasks_in_queue` записей (по умолчанию 1000), см. [`distributed_ddl`](/ru/reference/settings/server-settings/settings/distributed-ddl#distributed_ddl).
+
+В обоих случаях базы данных и таблицы, существовавшие до сбоя, на новом хосте отсутствуют. Создайте их там с помощью тех же операторов, но без `ON CLUSTER`. Определения возьмите с работоспособной реплики с помощью `SHOW CREATE TABLE`. Для таблицы `ReplicatedMergeTree`:
+
+* Используйте тот же путь в ClickHouse Keeper, что и у других реплик, и имя реплики, которое ещё не зарегистрировано для этой таблицы. Если аргументы движка содержат макросы `{shard}` и `{replica}`, определите эти макросы в конфигурации нового хоста и оставьте оператор без изменений.
+* Если путь содержит макрос `{uuid}`, таблица должна иметь одинаковый UUID на всех репликах. `SHOW CREATE TABLE db.events SETTINGS show_table_uuid_in_table_create_query_if_not_nil = 1` выводит определение вместе с секцией `UUID`.
+
+После выполнения `CREATE TABLE` новая реплика самостоятельно копирует данные с других реплик.
+
+Если новый хост сохраняет имя реплики утраченного хоста, `CREATE TABLE` завершается с ошибкой, пока утраченная реплика остаётся зарегистрированной:
+
+```text
+Code: 253. DB::Exception: Replica /clickhouse/tables/01/db/events/replicas/replica_3 already exists. (REPLICA_ALREADY_EXISTS)
+```
+
+Либо сначала удалите потерянную реплику, как описано в следующем разделе, либо восстановите реплику под её прежним именем, как описано в статьях [Как восстановить реплику после сбоя хранилища](/ru/resources/support-center/knowledge-base/troubleshooting/restore-replica-after-storage-failure) и [Восстановление после полной потери данных](/ru/reference/engines/table-engines/mergetree-family/replication#recovery-after-complete-data-loss).
+
+## Удаление потерянной реплики {#drop-the-lost-replica}
+
+Потерянная реплика по-прежнему зарегистрирована в ClickHouse Keeper для каждой реплицируемой таблицы. На исправной реплике `system.replicas` показывает её как неактивную:
+
+```sql
+SELECT database, table, replica_name, replica_is_active
+FROM system.replicas
+WHERE database = 'db';
+```
+
+В Map `replica_is_active` потерянная реплика имеет значение `0`. Удалите её с помощью [`SYSTEM DROP REPLICA`](/ru/reference/statements/system#drop-replica), выполнив команду на работоспособной реплике:
+
+```sql
+SYSTEM DROP REPLICA 'replica_3' FROM TABLE db.events;
+```
+
+`SYSTEM DROP REPLICA 'replica_3' FROM DATABASE db` делает то же самое для всех реплицируемых таблиц базы данных, а без предложения `FROM` — для всех реплицируемых таблиц сервера. Оператор работает с подключённой таблицей, удаляет только неактивную реплику и никогда не затрагивает локальные данные.
+
+## Записи, оставшиеся в очереди {#entries-left-in-the-queue}
+
+Запросы, отправленные, пока хост был недоступен, остаются в очереди как незавершённые для этого хоста. Их список можно получить из [`system.distributed_ddl_queue`](/ru/reference/system-tables/distributed_ddl_queue):
+
+```sql
+SELECT entry, host, port, status, exception_code, query
+FROM system.distributed_ddl_queue
+WHERE status != 'Finished'
+ORDER BY entry, host;
+```
+
+Хост, который ни разу не выполнял запись из очереди, имеет статус `Inactive`. Такие строки не требуют очистки: остальные хосты их не ждут, а записи удаляются автоматически, как описано выше.
+
+## Если хост не может продвинуться дальше записи в очереди {#if-a-host-does-not-get-past-a-queue-entry}
+
+Хост обрабатывает очередь по порядку. Если его DDL-воркер завершается неожиданной ошибкой на какой-либо записи, он пишет в журнал сервера сообщение `Unexpected error (N times in a row), will try to restart main thread`, ожидает и запускается заново. В результате последующие записи на этом хосте не выполняются, а запросы `ON CLUSTER` на нём завершаются по тайм-ауту. Проблемную запись можно определить по предшествующим сообщениям `DDLWorker` (`Checking task query-...`).
+
+1. По возможности устраните причину, указанную в сообщении об ошибке.
+2. Начиная с ClickHouse 26.2, команда [`SYSTEM RESET DDL WORKER`](/ru/reference/statements/system#reset-ddl-worker) заставляет воркер хоста сбросить своё состояние и заново прочитать очередь.
+3. В крайнем случае, если запись никак не удаётся обработать, удалите её из ClickHouse Keeper с помощью [`clickhouse-keeper-client`](/ru/concepts/features/tools-and-utilities/clickhouse-keeper-client):
+
+```bash
+clickhouse-keeper-client -h localhost -p 9181 -q "rmr '/clickhouse/task_queue/ddl/query-0000000042'"
+```
+
+<Warning>
+  Удалённая запись пропадает для всех хостов. Хосты, которые ещё не выполнили её, уже никогда её не выполнят, поэтому сначала проверьте в `system.distributed_ddl_queue`, на каких хостах выполнение не завершено, а затем, если это ещё требуется, самостоятельно выполните оператор из этой записи на этих хостах.
+</Warning>
+
+## Связанные страницы {#related-pages}
+
+* [Распределённые DDL-запросы (`ON CLUSTER`)](/ru/reference/statements/distributed-ddl)
+* [Репликация данных](/ru/reference/engines/table-engines/mergetree-family/replication)
+* [Как восстановить реплику после сбоя хранилища](/ru/resources/support-center/knowledge-base/troubleshooting/restore-replica-after-storage-failure)

@@ -1,5 +1,5 @@
 -- Verifies that the nine TextIndexLazy* ProfileEvents fire when the corresponding
--- code paths in MergeTreeIndexTextPostingListCursor are exercised. Without this guard,
+-- code paths in `PostingListCursor` are exercised. Without this guard,
 -- a regression that silently disables a skip optimisation (or never reaches the lazy
 -- cursor path) would not be caught: the query results would stay correct because the
 -- materialize path is functionally equivalent.
@@ -8,6 +8,8 @@
 -- (dense segment padded whole), `SegmentsSkippedResolved` and `BlocksSkippedResolved`
 -- (region already resolved: all-ones for OR, all-zeros for AND). The OR and AND queries
 -- below still exercise both sides of each counter.
+-- Disable force_primary_key_reverse_order: Test output depends on the physical sort order or on index analysis of an ascending key
+SET force_primary_key_reverse_order = 0;
 
 SET enable_full_text_index = 1;
 SET text_index_posting_list_apply_mode = 'lazy';

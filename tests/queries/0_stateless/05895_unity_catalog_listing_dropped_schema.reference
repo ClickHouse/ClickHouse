@@ -1,0 +1,8 @@
+use_unity_catalog_v2 = 0
+alive.t
+alive.t
+probe: HTTP status code: 404 (RECEIVED_ERROR_FROM_REMOTE_IO_SERVER)
+use_unity_catalog_v2 = 1
+alive.t
+alive.t
+probe: HTTP status code: 404 (RECEIVED_ERROR_FROM_REMOTE_IO_SERVER)
