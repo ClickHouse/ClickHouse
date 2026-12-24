@@ -7,13 +7,20 @@ from helpers.cluster import ClickHouseCluster
 cluster = ClickHouseCluster(__file__)
 instance = cluster.add_instance("node", user_configs=["configs/users.xml"])
 
-SCRIPT_DIR = os.path.dirname(os.path.realpath(__file__))
+# The client runs inside the container, so the keys and the client configuration files are copied there.
+LOCAL_DIR = os.path.dirname(os.path.realpath(__file__))
+SCRIPT_DIR = "/ssh_keys_authentication"
 
 
 @pytest.fixture(scope="module", autouse=True)
 def started_cluster():
     try:
         cluster.start()
+        for subdir in ["keys", "configs"]:
+            for name in os.listdir(os.path.join(LOCAL_DIR, subdir)):
+                instance.copy_file_to_container(
+                    os.path.join(LOCAL_DIR, subdir, name), f"{SCRIPT_DIR}/{subdir}/{name}"
+                )
         yield cluster
 
     finally:
@@ -72,6 +79,14 @@ def test_configuration_key():
     ) == "lucy"
 
 
+# Top-level <ssh_key_file/> and <ssh_key_passphrase/> work like --ssh-key-file and --ssh-key-passphrase
+def test_configuration_top_level_key():
+    assert execute(
+        arguments=f"--config-file {SCRIPT_DIR}/configs/client_key_top_level.xml",
+        environment=f"TEST_SSH_KEY_FILE={SCRIPT_DIR}/keys/passphrase CLICKHOUSE_PASSWORD=wrong"
+    ) == "lucy"
+
+
 # CP AP -> AP: command line argument wins over configuration file
 def test_configuration_password_argument_password():
     assert execute(
@@ -106,13 +121,13 @@ def test_argument_password_argument_key():
 # AP EP -> AP: command line argument wins over environment variable
 def test_argument_password_environment_password():
     assert execute(
-        arguments=f"--user larry --password password",
+        arguments="--user larry --password password",
         environment="CLICKHOUSE_USER=larry CLICKHOUSE_PASSWORD=wrong"
     ) == "larry"
 
 
 # AK EP -> AK: command line argument wins over environment variable
-def test_argument_password_environment_password():
+def test_argument_key_environment_password():
     assert execute(
         arguments=f"--user lucy --ssh-key-file {SCRIPT_DIR}/keys/passphrase --ssh-key-passphrase \"passphrase\"",
         environment="CLICKHOUSE_USER=larry CLICKHOUSE_PASSWORD=wrong"
