@@ -208,7 +208,8 @@ A compile finds an entry of CI only when all of these hold:
 - The CMake options are those of a CI build type (`BUILD_TYPE_TO_CMAKE` in `ci/jobs/build_clickhouse.py`).
 - The CPU architecture is the one of the CI machines that build this type, because the compiler binary is part of the cache key.
   On x86_64, that is `amd_release`.
-  On aarch64, that is `arm_release` and the debug and sanitizer types.
+  On aarch64, that is `arm_release` and the sanitizer types.
+- The build type is not a Debug one (`amd_debug`, `arm_debug`): Debug builds do not map build paths (`ENABLE_BUILD_PATH_MAPPING` is off), so their entries match only the checkout and build paths of CI.
 
 For example, on x86_64, with the options of `amd_release` as CI builds it for pull requests:
 
