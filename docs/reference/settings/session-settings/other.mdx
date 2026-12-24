@@ -61,6 +61,18 @@ Adds the `Access-Control-Allow-Origin: *` header to responses of the HTTP interf
 
 The header is added only if the request contains the `Origin` header and the `http_options_response` server configuration is not set. Because the setting is read from the settings of the authenticated user, the header is not added to responses for requests that fail authentication.
 
+## analyze_index_match_key_by_structure {#analyze_index_match_key_by_structure}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "1"},{"label": "New setting to match the condition with the key expressions by their structure during index analysis, instead of by their names."}]}]}/>
+
+Match the expressions of the `WHERE`/`PREWHERE` condition with the expressions of the primary key, the partition key and the `minmax` skip indexes by their structure, instead of by their names, during index analysis.
+
+Two expressions match when they read the same columns and call the same functions with the same result types on matching arguments; constants match when they have the same type and the same value. A constant argument of an arithmetic function matches a constant of another integer type with the same value, if the result types are equal. For example, with an `Int64` column `x` and `ORDER BY x + 1`, the condition `x + toInt32(1) = 10` uses the primary key. With a `UInt64` column `x` it does not, because `x + toInt32(1)` is `Int64` and `x + 1` is `UInt64`.
+
+When the setting is disabled, the expressions match by their names, as in earlier versions. A filter column named like a key expression is then not used for the analysis of that key.
+
 ## analyze_index_with_multiple_key_columns_per_condition {#analyze_index_with_multiple_key_columns_per_condition}
 
 <SettingsInfoBlock type="Bool" default_value="1" />
@@ -375,6 +387,8 @@ Possible values:
 
 - 1 — The data types in column definitions are set to `Nullable` by default.
 - 0 — The data types in column definitions are set to not `Nullable` by default.
+
+A `SimpleAggregateFunction` cannot be `Nullable`: with 1, declare it `NOT NULL` or with a `Nullable` argument type, for example `SimpleAggregateFunction(sum, Nullable(UInt64))`.
 
 ## decimal_check_overflow {#decimal_check_overflow}
 

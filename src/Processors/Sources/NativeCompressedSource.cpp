@@ -1,6 +1,5 @@
 #include <Processors/Sources/NativeCompressedSource.h>
 #include <Processors/Transforms/AggregatingTransform.h>
-#include <Core/ProtocolDefines.h>
 #include <IO/ReadHelpers.h>
 #include <Common/logger_useful.h>
 
@@ -25,7 +24,7 @@ Chunk NativeCompressedSource::generate()
         if (!reader)
         {
             compressed_buf = std::make_unique<CompressedReadBuffer>(*in);
-            reader = std::make_unique<NativeReader>(*compressed_buf, output.getHeader(), DBMS_DISTRIBUTED_PLAN_NATIVE_REVISION);
+            reader = std::make_unique<NativeReader>(*compressed_buf, output.getHeader(), native_revision);
         }
 
         /// Each block is prefixed with a per-block flag, and a chunk_num when it carries aggregation
