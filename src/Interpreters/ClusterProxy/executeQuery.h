@@ -99,7 +99,8 @@ bool isInitiatorOnlySettingName(std::string_view name);
 /// via `formatWithSecretsOneLine()` in addition to the (already stripped) inter-server settings packet.
 void stripInitiatorOnlySettingsFromQuery(const ASTPtr & query);
 
-/// The temporary tables of `context` whose names occur as identifiers in `query` or in an `additional_table_filters` value.
+/// The temporary tables of `context` whose names occur as identifiers in `query`, in an `additional_table_filters` value,
+/// or in the body of a SQL UDF or the stored query of a view that those read.
 Tables getExternalTablesUsedInQuery(const ASTPtr & query, const ContextPtr & context);
 
 /// Like `stripInitiatorOnlySettingsFromQuery`, for the text of a distributed DDL query.
